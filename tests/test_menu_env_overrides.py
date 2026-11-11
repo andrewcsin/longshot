@@ -113,6 +113,11 @@ struct Host { int (*binding)(int, int, int); } host_value{nullptr}, *host = &hos
 bool can_bind() { return host->binding != nullptr; }
 void logf(const char*, ...) {}   // (save()'s line when the file cannot be written)
 /* INI_KEY */
+// (the Co-op tab's part of save(): its name and relay fields, and row_key for the Room rules rows' keys; none of them in
+// this fixture's rows, so the file's lines are ini_key's: tests/test_menu_coop_tab.py checks the tab's part)
+struct { int len; const char* text; } coop_name_field{0, ""}, coop_relay_field{0, ""};
+bool coop_relay_whole = true;
+const char* row_key(const Row&, const char* named) { return named; }
 /* SAVE */
 void env_part() {
 /* ENV */

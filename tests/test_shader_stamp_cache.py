@@ -65,6 +65,8 @@ class ShaderStampCacheTests(unittest.TestCase):
             "host/mingw_msvc_shims.c": "int shims;\n",
             "host/pgo_rt.c": "int pgo_rt;\n",
             "host/audio_output_devices.h": "enum { HOS_OUTPUT_ID_CAP = 4096 };\n",
+            "host/hos_fopen_write.h": "struct FopenWrite {};\n",   # (the host's headers the back end includes: its keys)
+            "host/hos_wide_size.h": "struct WideSize {};\n",
             "gpu/vk/eden/translate.cpp": "int translator;\n",
             "gpu/vk/eden/ir.h": "struct IR {};\n",
             "gpu/vk/sirit/src/sirit.cpp": "int sirit;\n",

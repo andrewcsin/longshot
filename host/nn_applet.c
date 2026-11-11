@@ -101,7 +101,9 @@ static int ini_text(const char *key, char *out, size_t size) {
     if (!size) return 0;
     FILE *f = fopen(hos_options_file(), "r");
     if (!f) return 0;
-    char line[80];
+    /* (256, not 80: co-op's relay, coop_server=, is up to 159 bytes (host/coop.c). A longer line came in pieces of 79: the
+       value was cut and the rest read as a line of its own. The menu's save reads the lines it keeps with 256 too) */
+    char line[256];
     const size_t len = strlen(key);
     int found = 0;
     while (fgets(line, sizeof line, f))
@@ -117,6 +119,7 @@ int hos_ini_option(const char *key, int otherwise) {   /* (longshot: the Insert 
     char text[80];
     return ini_text(key, text, sizeof text) ? atoi(text) : otherwise;
 }
+int hos_ini_text(const char *key, char *out, size_t size) { return ini_text(key, out, size); }   /* (longshot: host/coop.c's names) */
 static int handheld(void) {
     static int v = -1;
     if (v < 0) {

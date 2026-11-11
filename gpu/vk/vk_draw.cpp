@@ -100,6 +100,7 @@
 #include "crash_markers.h"   // (the files that count the starts that crashed in a step: a close puts them back)
 #include "compute_gate.h"
 #include "compute_pin.h"
+#include "../../host/hos_fopen_write.h"   // (the pipeline caches, lists and markers: not through a link)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -1226,7 +1227,7 @@ void driver_fault_note(uint64_t key) {
     static std::mutex mu;
     std::lock_guard lk(mu);
     const std::string path = driver_faults_path();
-    FILE* f = fopen(path.c_str(), "ab");
+    FILE* f = hos_fopen_write(path.c_str(), "ab");
     if (!f) {   // (a folder the game cannot write to: Program Files)
         static bool told;
         if (!told) told = true, logf("vk: %s could not be written: the faulted programs are kept out for this run only", path.c_str());
@@ -1743,7 +1744,7 @@ void precompile_built_write(size_t notes, uint64_t compute_coverage) {
     // ("kept 0 of 32"), so the first play after a preparation found none of the noted pipelines in a cache and compiled them
     // in play with draws left out. Left unwritten, the first play start builds them itself, and its cache does answer)
     if (env_on("LONGSHOT_PREPARE_ONLY")) return;
-    if (FILE* f = fopen(precompile_built_path().c_str(), "wb")) {
+    if (FILE* f = hos_fopen_write(precompile_built_path().c_str(), "wb")) {
         const uint64_t rec[] = {program_cache_stamp(), (uint64_t)notes, compute_coverage};
         fwrite(rec, sizeof rec, 1, f);
         fclose(f);
@@ -1849,7 +1850,7 @@ void notes_open_locked(const std::vector<std::unique_ptr<PipeNote>>* known) {
             fclose(f);
         }
     }
-    note_file = fopen(path.c_str(), same ? "ab" : "wb");
+    note_file = hos_fopen_write(path.c_str(), same ? "ab" : "wb");
     if (note_file && !same) {
         const uint64_t h[2] = {stamp, sizeof(PipeNote)};
         fwrite(h, 8, 2, note_file);
@@ -1905,7 +1906,7 @@ void compute_note(uint64_t key) {
     if (!compute_note_file) {
         computes_noted = computes_read();
         const bool append = !computes_noted.empty();   // (none read: a new file, or one that is not a list)
-        compute_note_file = fopen(computes_path().c_str(), append ? "ab" : "wb");
+        compute_note_file = hos_fopen_write(computes_path().c_str(), append ? "ab" : "wb");
         if (compute_note_file && !append) fwrite(kComputesMagic, 1, 8, compute_note_file);
     }
     if (compute_note_file && computes_noted.insert(key).second) fwrite(&key, 8, 1, compute_note_file), fflush(compute_note_file);
@@ -1938,7 +1939,7 @@ void compute_variant_note(uint64_t key, uint64_t variant) {
     if (!compute_variant_file) {
         const auto had = compute_variants_read();
         for (const auto& [k, v] : had) compute_variants_noted.insert(mix(k, v));
-        compute_variant_file = fopen(compute_variants_path().c_str(), had.empty() ? "wb" : "ab");
+        compute_variant_file = hos_fopen_write(compute_variants_path().c_str(), had.empty() ? "wb" : "ab");
         if (compute_variant_file && had.empty()) fwrite(kComputeVariantsMagic, 1, 8, compute_variant_file);
     }
     if (compute_variant_file && compute_variants_noted.insert(mix(key, variant)).second) {
@@ -2211,7 +2212,7 @@ void state_open_locked() {
         }
     }
     if (keep) cut_part_record(path, 12, sizeof(StateRec2));   // (the magic and the record size)
-    state_file = fopen(path.c_str(), keep ? "ab" : "wb");
+    state_file = hos_fopen_write(path.c_str(), keep ? "ab" : "wb");
     if (state_file && !keep) {
         const uint32_t size = sizeof(StateRec2);
         fwrite(kStateMagic2, 8, 1, state_file), fwrite(&size, 4, 1, state_file);
@@ -9602,7 +9603,7 @@ int prepared_read(const std::string& path, PreparedFor* had) {
 }
 void prepared_write(const std::string& path, const PreparedFor& now) {
     const uint64_t r[6] = {now.stamp, now.seed_hash, now.seed_size, (uint64_t)now.seed_time, (uint64_t)file_clock_now(), now.warmed};
-    if (FILE* f = fopen(path.c_str(), "wb")) fwrite(r, 8, 6, f), fclose(f);
+    if (FILE* f = hos_fopen_write(path.c_str(), "wb")) fwrite(r, 8, 6, f), fclose(f);
 }
 /// Whether to prepare (and why), and what for: *now, written once the prepare is done. No seed: the translator alone, as before.
 /// *hash_ms: how long the seed's hash took (0: not taken). now->warmed is the record's, for this translator: the caller's to renew
@@ -10980,7 +10981,7 @@ void predicted_sample_write(const std::vector<std::unique_ptr<PipeNote>>& predic
     for (size_t i = 0; i < predicted.size() && pick.size() < kSample; i += std::max<size_t>(1, predicted.size() / kSample))
         pick.push_back(*predicted[i]);
     const std::string path = predicted_sample_path();
-    if (FILE* f = fopen(path.c_str(), "wb")) {
+    if (FILE* f = hos_fopen_write(path.c_str(), "wb")) {
         const uint64_t head[3] = {program_cache_stamp(), sizeof(PipeNote), pick.size()};
         const bool ok = fwrite(head, 8, 3, f) == 3 && fwrite(pick.data(), sizeof(PipeNote), pick.size(), f) == pick.size();
         if (fclose(f) != 0 || !ok) remove(path.c_str());
@@ -10999,7 +11000,7 @@ void predicted_keys_write(std::vector<uint64_t> keys) {
     std::sort(keys.begin(), keys.end());
     keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
     const std::string path = predicted_keys_path();
-    if (FILE* f = fopen(path.c_str(), "wb")) {
+    if (FILE* f = hos_fopen_write(path.c_str(), "wb")) {
         const uint64_t head[2] = {program_cache_stamp(), keys.size()};
         const bool ok = fwrite(head, 8, 2, f) == 2 && fwrite(keys.data(), 8, keys.size(), f) == keys.size();
         if (fclose(f) != 0 || !ok) remove(path.c_str());

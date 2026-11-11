@@ -50,6 +50,7 @@
 #include "../../host/audio_output_devices.h"
 #include "monitor_choice.h"
 #include "menu/controller.h"   // (the host's report of what plays the controller, which Test vibration shows: #1633)
+#include "../../host/hos_fopen_write.h"   // (longshot_options.ini: not through a link)
 #include "vk_fsr3.h"      // (the Upscaler row: whether AMD FSR 3.1 runs on this GPU)
 #include "vk_fsr3fi.h"    // (the Frame generation row: whether FSR 3.1 makes the frame)
 #include "vk_fsr4.h"
@@ -1102,7 +1103,7 @@ void save() {
 #endif
     const std::string part = path + ".new";
     if (!in_place) {
-        FILE* f = fopen(part.c_str(), "w");
+        FILE* f = hos_fopen_write(part.c_str(), "w");   // (a link planted at the part file is refused)
         if (!f) {
             const std::string e = why();
             say_once(1, part + " cannot be made beside it (" + e + "): " + path + " is written in place");

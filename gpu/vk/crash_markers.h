@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+#include "../../host/hos_fopen_write.h"   // (the step files: not through a link at their name)
+
 namespace crash_markers {
 
 /// A count for no file at all
@@ -39,7 +41,7 @@ inline State& state() {
 /// The file holds `count` (none: there is no file)
 inline void put(const std::string& path, int count) {
     if (count == none) std::remove(path.c_str());
-    else if (FILE* f = std::fopen(path.c_str(), "wb")) std::fprintf(f, "%d\n", count), std::fclose(f);
+    else if (FILE* f = hos_fopen_write(path.c_str(), "wb")) std::fprintf(f, "%d\n", count), std::fclose(f);
 }
 inline void forget(State& s, const std::string& path) {
     for (std::size_t i = 0; i < s.open.size(); i++)

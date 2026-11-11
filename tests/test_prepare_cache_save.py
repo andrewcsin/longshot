@@ -28,6 +28,7 @@ cpp=r"""
 using namespace mkwvk;
 #include <cstdio>
 #include <cstdint>
+#include "HOS_FOPEN_WRITE_H"   // (the game's own writes: host/hos_fopen_write.h)
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -120,7 +121,7 @@ int main(int argc,char** argv){
 }
 """
 with tempfile.TemporaryDirectory(prefix='prepare-cache-') as tmp:
-    src=Path(tmp)/'fixture.cpp';exe=Path(tmp)/'fixture.exe';src.write_text(cpp)
+    src=Path(tmp)/'fixture.cpp';exe=Path(tmp)/'fixture.exe';src.write_text(cpp.replace("HOS_FOPEN_WRITE_H", (a.source / "host" / "hos_fopen_write.h").as_posix()))
     subprocess.run([a.cxx,'-std=c++20','-include',str(a.source/'gpu'/'vk'/'compat'/'longshot_env.h'),'-I',str(a.source/'gpu'/'vk'),str(src),'-o',str(exe)],check=True)   # (env_on: the switches' rule, gpu/vk/compat/longshot_env.h)
     env={k:v for k,v in os.environ.items() if k not in ('RX_VK_SEED_CHECK','RX_VK_PREPARE_AGAIN')}
     # (Most: the prediction's part of the bar goes after a fresh seed too, out of the total (0.600 at half the noted pipelines).

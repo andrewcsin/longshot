@@ -3574,15 +3574,14 @@ void menu_row_top(const int* value, int hi) {
 }
 void menu_redraw() { menu_refresh = true; }
 const char* menu_version() { return LONGSHOT_VERSION; }
-/// (as the restart question's Restart now: the window closes, then the game starts again, host/hos_relaunch.c)
+/// (as the restart question's Restart now: the window closes, then the game starts again, host/hos_relaunch.c; posted without a window
+/// too: a headless run has none, and its loop still serves both, host/posix/display_sdl.c)
 void menu_restart_game() {
     logf("menu: restart");
     open_now = false;
-    if (const HWND window = app_window()) PostMessageA(window, WM_APP + 9, 0, 0);
+    PostMessageA(app_window(), WM_APP + 9, 0, 0);
 }
-void menu_quit_game() {
-    if (const HWND window = app_window()) PostMessageA(window, WM_CLOSE, 0, 0);
-}
+void menu_quit_game() { PostMessageA(app_window(), WM_CLOSE, 0, 0); }
 bool menu_on_tab(const char* tab) { return open_now.load() && page == 0 && !strcmp(kTabIds[cur_tab], tab); }
 const char* motion_gyro_text(int v) { return tx_gyro(v); }
 void menu_rumble_test() {
@@ -4928,16 +4927,19 @@ void menu_tick() {
             }
             Row& r = rows[tab_row_to_global(cur_tab, selected)];
             const bool confirm_selected = r.setting && r.setting->confirm;   // (#1633: Restart, Quit: gpu/vk/menu/session.cpp)
-            if (pending && (pending != &r || !mine)) pending = nullptr, changed = true;
+            // (both presses with the game's window in front, or from RX_VK_MENU_SCRIPT, whose runs never have the focus)
+            static const bool scripted = getenv("RX_VK_MENU_SCRIPT") != nullptr;
+            const bool own = mine || scripted;
+            if (pending && (pending != &r || !own)) pending = nullptr, changed = true;
             if (press[7] && confirm_selected) {
-                if (mine && !press[5]) {
+                if (own && !press[5]) {
                     if (pending != &r) {
                         pending = &r, changed = true;
                     } else {   // (as Restart now: saved first, as the window's own close does not force the pipeline cache)
                         save();
                         pipeline_cache_save(true);
                         pending = nullptr;
-                        if (r.setting->on_activate) r.setting->on_activate();   // (Restart's, Quit's: menu_restart_game, menu_quit_game)
+                        if (r.setting->on_activate) r.setting->on_activate();   // (Restart's, Quit's: menu_restart_game, menu_quit_game, posted without a window too: a headless run has none, and its loop still serves both, display_sdl.c)
                         changed = true;
                     }
                 }

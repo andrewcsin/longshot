@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = r"""
 #include <atomic>
 #include <cstdio>
+#include "HOS_FOPEN_HEADER"
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -91,7 +92,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="menu-env-on-") as tmp:
         work = Path(tmp)
         source, exe = work / "fixture.cpp", work / "fixture.exe"
-        source.write_text(FIXTURE.replace("BODY", body).replace("LEVEL", level), encoding="utf-8")
+        source.write_text(FIXTURE.replace("BODY", body).replace("LEVEL", level).replace("HOS_FOPEN_HEADER", (ROOT / "host" / "hos_fopen_read.h").as_posix()), encoding="utf-8")
         subprocess.run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS",
                         "-I", str(ROOT / "gpu/vk/compat"), str(source), "-o", str(exe)], check=True)
         for text, env_value, reuse, sampler in CASES:

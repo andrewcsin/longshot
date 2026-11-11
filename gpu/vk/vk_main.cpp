@@ -3,6 +3,7 @@
 // swapchain, and the rx_* table (vk_api.h). The NVN replay itself is vk_replay.cpp.
 #include "vk_paths.h"
 #include "vk_loader.h"
+#include "../../host/hos_fopen_read.h"   // (longshot_options.ini and the skip marker: regular files only)
 
 #include <algorithm>
 #include <atomic>
@@ -384,7 +385,7 @@ bool create_device() {
     // fallback the GTX 10xx and RX 5000 cards run can be tried on any GPU. A mesh_shaders= line in longshot_options.ini
     // does not choose: it is only told of in the log)
     static const mesh_rule::Choice mesh_choice = [] {
-        if (FILE* fl = fopen(options_path().c_str(), "r")) {   // (vk_paths.h)
+        if (FILE* fl = hos_fopen_read(options_path().c_str())) {   // (vk_paths.h)
             char line[80];
             int old = 0;
             while (fgets(line, sizeof line, fl))
@@ -635,7 +636,7 @@ bool create_device() {
     static const bool robust = []() -> bool {
         if (const char* e = getenv("RX_VK_ROBUST")) return atoi(e) != 0;
         int v = 0;   // (Auto)
-        if (FILE* f = fopen(options_path().c_str(), "r")) {   // (vk_paths.h)
+        if (FILE* f = hos_fopen_read(options_path().c_str())) {   // (vk_paths.h)
             char line[80];
             while (fgets(line, sizeof line, f))
                 if (!strncmp(line, "robust_buffers=", 15)) {
@@ -1686,7 +1687,7 @@ bool started_up() {
         }
         return true;
     }
-    if (FILE* f = fopen(skipped_path().c_str(), "rb")) {
+    if (FILE* f = hos_fopen_read_binary(skipped_path().c_str())) {
         fclose(f);
         logf("vk: the shaders' preparation was skipped at the build: left to when each is first drawn");
         return true;

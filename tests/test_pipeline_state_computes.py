@@ -308,7 +308,7 @@ typedef uint32_t VkFormatFeatureFlags;
 constexpr uint32_t VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT = 0x80, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT = 0x200;
 struct VkFormatProperties { uint32_t linearTilingFeatures, optimalTilingFeatures, bufferFeatures; };
 constexpr int VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA = 6;
-struct { void* physical = (void*)1; int driver_id = 0; } dev;
+struct { void* physical = (void*)1; int driver_id = 0; struct { struct { uint32_t framebufferColorSampleCounts = 0xF, framebufferDepthSampleCounts = 0xF; } limits; } props; } dev;
 static bool all_mode = false;
 static bool compile_level_all() { return all_mode; }
 static const char* override_computes = nullptr;

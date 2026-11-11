@@ -980,7 +980,7 @@ void save() {
     // (longshot) the lines that are not the menu's are kept: the controls, pad_ and key_ (host/nn_hid.c), and their toggle_ flags
     // (and every other line the menu does not write, such as discord_app_id=: they were dropped at the next save)
     std::string kept, others;
-    if (FILE* f = fopen(ini_path().c_str(), "r")) {
+    if (FILE* f = hos_fopen_read(ini_path().c_str())) {
         char line[4096];
         while (fgets(line, sizeof line, f)) {
             if (!strchr(line, '\n') && !feof(f)) {
@@ -3646,7 +3646,7 @@ void menu_init() {
         const char* hearts = getenv("HOS_OOT_PROTECT_HEARTS");
         protect_hearts.store(hearts && !strcmp(hearts, "1"));
     }
-    if (FILE* f = fopen(ini_path().c_str(), "r")) {
+    if (FILE* f = hos_fopen_read(ini_path().c_str())) {
         char line[4096]; // Endpoint IDs are opaque and must not be cut into multiple settings.
         bool has_resolution = false;
         bool has_vibration = false;   // (longshot: an options file from before the Vibration row has no vibration= line)

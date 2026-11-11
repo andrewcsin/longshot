@@ -193,7 +193,7 @@ def menu_fixture():
     if not described:
         raise SystemExit("gpu/vk/menu/controller.cpp: no Vibration strength row")
     load = menu.index("bool has_resolution = false;")   # (the ini's load, not save()'s read of its other lines)
-    load = block(menu, menu.rindex('if (FILE* f = fopen(ini_path().c_str(), "r"))', 0, load))
+    load = block(menu, menu.rindex('if (FILE* f = hos_fopen_read(ini_path().c_str()))', 0, load))
     if "opts.rumble = rumble_step(opts.rumble);" not in load:
         raise SystemExit("the ini's Vibration strength is not put on the row's steps")
     # (Rumble strength's Off, from an options file before the Vibration row: Vibration Off, before the snap to 25%)

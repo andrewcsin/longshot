@@ -23,6 +23,7 @@
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
+#include "hos_fopen_write.h"   /* (longshot_options.ini read as a regular file only) */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -155,7 +156,7 @@ static DiscordSettings settings;
 static void read_app_id(char *out, size_t cap) {
     snprintf(out, cap, "%s", LONGSHOT_DISCORD_APP_ID_DEFAULT);
     discord_settings_default(&settings);
-    FILE *f = fopen(hos_options_file(), "r");   /* (host/options_path.c) */
+    FILE *f = hos_fopen_read(hos_options_file());   /* (host/options_path.c) */
     if (f) {
         char line[600];
         while (fgets(line, sizeof line, f)) {

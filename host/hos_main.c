@@ -559,7 +559,7 @@ static void load_longshot_env(void) {
         while (n && path[n - 1] != 92 && path[n - 1] != 47) n--;
         memcpy(path + n, "longshot_env.txt", 17);
     }
-    FILE *f = fopen(path, "r");
+    FILE *f = hos_fopen_read(path);
     if (!f) return;
     /* The environment the game was started with wins over the file: a switch set for one launch (HOS_FULLSCREEN=0 in a
        shell, a script's RX_VK_PACE=1) beats the same name saved in the file. The file's own later lines still replace its
@@ -2245,7 +2245,7 @@ static int game_main(int argc, char **argv) {
         float want = e ? (float)atof(e) : 0.0f;
         if (!e) {
             int saved = -1, version = 0;   /* (the Aspect ratio's ultrawide= and options_version=, -1 / 0 without them) */
-            FILE *o = fopen(hos_options_file(), "r");
+            FILE *o = hos_fopen_read(hos_options_file());
             if (o) {
                 char line[80];
                 while (fgets(line, sizeof line, o)) {

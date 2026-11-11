@@ -217,7 +217,7 @@ static void mouse_setup(void) {   /* (once: the sensitivity kept in <user>/mouse
         hos_mouse_sens = 1.0;
         char path[512];
         snprintf(path, sizeof path, "%s/mouse_sens.txt", hos_user_dir ? hos_user_dir : "user");
-        FILE *f = fopen(path, "r");
+        FILE *f = hos_fopen_read(path);
         if (f) {
             double v;
             if (fscanf(f, "%lf", &v) == 1 && v > 0) hos_mouse_sens = v;
@@ -583,7 +583,7 @@ static void binds_load(void) {
         return;
     }
     binds_default();
-    FILE *f = fopen(hos_options_file(), "r");   /* (host/options_path.c) */
+    FILE *f = hos_fopen_read(hos_options_file());   /* (host/options_path.c) */
     int changed = 0;
     if (f) {
         char line[80];

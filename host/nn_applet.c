@@ -44,7 +44,7 @@ static const char *desired_language(void) {
         while (n > 0 && path[n - 1] != 92 && path[n - 1] != 47) n--;
         snprintf(path + n, sizeof path - n, "language.txt");
 #endif
-        FILE *f = fopen(path, "r");
+        FILE *f = hos_fopen_read(path);
         if (f) {
             char line[80];
             int whole = 1;   /* (the first line is longer than this: its second piece, "ave, and start...", was taken for the code) */
@@ -99,7 +99,7 @@ int hos_ini_option(const char *key, int otherwise);
    host/options_path.c), the last line that sets it, its line end cut: whether there was one */
 static int ini_text(const char *key, char *out, size_t size) {
     if (!size) return 0;
-    FILE *f = fopen(hos_options_file(), "r");
+    FILE *f = hos_fopen_read(hos_options_file());
     if (!f) return 0;
     char line[80];
     const size_t len = strlen(key);

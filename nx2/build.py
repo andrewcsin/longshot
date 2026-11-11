@@ -2041,7 +2041,7 @@ def main():
         output_device_deps = open(os.path.join(HOST, "audio_output_devices.h"), "rb").read()
         # (longshot) and the host's headers the back end includes (vk_menu.cpp, vk_draw.cpp): a change to one of them
         # rebuilt nothing, and the objects kept the old code
-        vdeps += b"".join(open(os.path.join(HOST, h), "rb").read() for h in ("hos_fopen_write.h", "hos_wide_size.h"))
+        vdeps += b"".join(open(os.path.join(HOST, h), "rb").read() for h in ("hos_fopen_write.h", "hos_fopen_read.h", "hos_wide_size.h"))
         # (longshot) Dear ImGui (third_party/imgui) draws the overlays over the window's image (gpu/vk/vk_imgui.cpp; vk_menu.cpp
         # draws with it). Its objects see only its own headers; its headers are a dependency of the two files that include them
         imgui = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "imgui"))

@@ -39,6 +39,7 @@
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
+#include "hos_fopen_write.h"   /* (longshot_options.ini read as a regular file only) */
 
 void hos_system_event_init(uint64_t key, int autoclear);
 void hos_system_event_signal(uint64_t key);
@@ -835,7 +836,7 @@ static int au_device_channels(void) { return hos_sdl_audio_channels(); }
    it. Read from the file, as host/nn_applet.c reads the Handheld profile: the game asks for its speakers only once,
    at its start */
 static int au_menu_output(void) {
-    FILE *f = fopen(hos_options_file(), "r");
+    FILE *f = hos_fopen_read(hos_options_file());
     if (!f) return 0;
     char line[80];
     int v = 0;

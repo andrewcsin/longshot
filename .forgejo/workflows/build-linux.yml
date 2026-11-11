@@ -121,7 +121,7 @@ jobs:
           path: |
             build-linux/deps
             !build-linux/deps/downloads
-          key: linux-deps-built-${{ hashFiles('scripts/linux/deps.sh', 'requirements.txt', 'nx2/prompt_requirements.txt') }}
+          key: linux-deps-built-${{ hashFiles('scripts/linux/deps.sh', 'requirements.txt', 'nx2/prompt_requirements.txt', 'requirements-lock.txt') }}
       - if: env.RELEASE_TAG != ''
         uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

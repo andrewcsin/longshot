@@ -29,6 +29,7 @@ static unsigned loads, inits, windows, threads, offscreen, signals, sleeps, flus
 static std::vector<std::string> logs;
 void hos_discord_start() {} // Inert optional IPC startup; the fixture exercises display startup only.
 int hos_crash_helper_main(int, char**) { return -1; } // (host/hos_crash_dialog.c: not a crash window's helper, the game itself)
+void coop_init() {}         // Inert co-op startup (host/coop.c: off unless switched on), likewise.
 
 static void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);

@@ -119,6 +119,33 @@ def say(*words):
     print("@@" + " ".join(str(w) for w in words), flush=True)
 
 
+# (longshot) what this builder writes at the top of a game folder (and in its bin): a link at one of these names, which a folder
+# from elsewhere can hold (an update builds into the folder as it is), was written through, and the file or folder it named
+# rewritten. tests/test_game_folder_links.py checks the list against the names this file joins to the folder
+FOLDER_WRITES = ["bin", "image.bin", "longshot_version.txt", "language.txt", "longshot.png", "longshot_pipelines.bin",
+                 "longshot_pipeline_states_shipped.bin", "longshot_shaders.bin", "prompts", "ngx", "ffx", "romfs", ".game",
+                 ".longshot_exefs", ".longshot_romfs", ".longshot_romfs_checked", ".longshot_romfs_heads",
+                 ".longshot_write_check"]
+
+
+def refuse_written_links(out, launcher_dir="bin"):
+    """No link at a name this builder writes in the game folder (FOLDER_WRITES, the game's files and their staged .new
+    copies), before anything is written there"""
+    staged = BESIDE + ["image.bin", "longshot_pipeline_states_shipped.bin"]
+    names = [(out, n) for n in FOLDER_WRITES + BESIDE + [n + ".new" for n in staged]]
+    names += [(os.path.join(out, launcher_dir), n) for n in BESIDE + [n + ".new" for n in BESIDE]]
+    for folder, name in names:
+        path = os.path.join(folder, name)
+        at = long_path(path)   # (a path past 260 characters on Windows)
+        try:   # (WSL's links carry a tag of their own, which islink and isjunction do not see)
+            tag = getattr(os.lstat(at), "st_reparse_tag", 0)
+        except OSError:
+            tag = 0
+        if os.path.islink(at) or (hasattr(os.path, "isjunction") and os.path.isjunction(at)) or tag in LINK_TAGS:
+            fail("%s is a link, which Longshot Builder never makes there: remove it, or choose an empty folder to build into."
+                 % path)
+
+
 def check_writable(out):
     """The game folder must take new files before anything is read into it. A folder under Program Files (or another protected
     place) only takes them with administrator rights, and the build would stop minutes later inside nup.py with a bare
@@ -632,7 +659,7 @@ def romfs_from_build(other, out, stamp, romfs, kept, exefs):
     if problem:
         print("the game folder %s's copy of the game's code can't be built from (%s): this .nup is read" % (other, problem), flush=True)
         return False
-    link = first_link(src_kept, "the game folder %s's copy of the game's code" % other)   # (copytree below follows links)
+    link = first_link(src_kept, "the game folder %s's copy of the game's code" % other, any_reparse=False)   # (copytree below follows links)
     if link:
         print("the game folder %s's copy of the game's code holds a link (%s): this .nup is read" % (other, link), flush=True)
         return False
@@ -2008,11 +2035,16 @@ def check_unpacked_romfs(romfs, source):
              "choose the complete dump in Longshot Builder." % (source, missing))
 
 
-def first_link(folder, what):
-    """The first link or reparse point under folder (not folder itself), or None; what names the folder when it cannot be
-    listed. (Walked as a long path. Read from the folders' listings: on Windows a listing carries each entry's
-    attributes, where an lstat of each of a romfs's ~186,000 files takes many seconds)"""
-    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+# (Windows) the reparse points that are links: a symbolic link, a junction (mount point), WSL's link. OneDrive marks its files
+# with others, and those are files
+LINK_TAGS = (0xA000000C, 0xA0000003, 0xA000001D)
+
+
+def first_link(folder, what, any_reparse=True):
+    """The first link under folder (not folder itself), or None; any_reparse: any reparse point counts; what names the folder
+    when it cannot be listed. (Walked as a long path. Read from the folders' listings: on Windows a listing carries
+    each entry's attributes and reparse tag, where an lstat of each of a romfs's ~186,000 files takes many seconds)"""
+    reparse_bit = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
     folders = [long_path(folder)]
     while folders:
         d = folders.pop()
@@ -2023,7 +2055,8 @@ def first_link(folder, what):
         with listing:
             for entry in listing:
                 attrs = entry.stat(follow_symlinks=False)
-                if entry.is_symlink() or getattr(attrs, "st_file_attributes", 0) & reparse:
+                reparse = getattr(attrs, "st_file_attributes", 0) & reparse_bit
+                if entry.is_symlink() or (reparse and (any_reparse or getattr(attrs, "st_reparse_tag", 0) in LINK_TAGS)):
                     return entry.path
                 if entry.is_dir(follow_symlinks=False):
                     folders.append(entry.path)
@@ -2042,7 +2075,8 @@ def refuse_folder_links(folder):
     """What this builder made in a game folder (its romfs, the kept .longshot_exefs) holds only files and
     folders: a link in one, as a folder from elsewhere can carry, was followed by the copy and the hard links into it and
     read or wrote files outside the game folder"""
-    path = first_link(folder, "the game folder's %s" % os.path.basename(folder)) if os.path.isdir(folder) else None
+    path = (first_link(folder, "the game folder's %s" % os.path.basename(folder), any_reparse=False)
+            if os.path.isdir(folder) else None)   # (a folder OneDrive keeps: as it is)
     if path:
         fail("The game folder's %s contains a link (%s), which this builder never makes: choose an empty folder to build "
              "into." % (os.path.basename(folder), path))
@@ -3056,6 +3090,7 @@ def main(a=None):
     lock_work(work)   # (before anything is read or cleared in it: stop_stray_compilers, drop_stale_objects, the lift)
     a.language = build_language(a, out)   # (now: the folder's own language.txt is still the one the player left)
     warn_slow_disk(out, work)   # (a warning, not a stop: a hard drive still builds, only much slower)
+    refuse_written_links(out)
     check_writable(out)
     # (AMD FSR 4: the build's switch for nx2/build.py, set or cleared here, before the checks: the Vulkan back end is compiled
     # with it, and its headers are checked. One set in the shell is not taken for this build's: --fsr, or the folder's mark, decides)
@@ -3434,7 +3469,7 @@ def main(a=None):
     staged = [(src, dst) for src, dst in staged if not installed_already(src, dst, out, installed)]
     for src, dst in staged:
         try:
-            if os.path.exists(dst + ".new"):
+            if os.path.lexists(dst + ".new"):   # (longshot: a dangling link too, which copy2 wrote through)
                 os.remove(dst + ".new")
             shutil.copy2(src, dst + ".new")
         except PermissionError:

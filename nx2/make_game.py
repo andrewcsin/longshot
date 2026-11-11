@@ -632,6 +632,10 @@ def romfs_from_build(other, out, stamp, romfs, kept, exefs):
     if problem:
         print("the game folder %s's copy of the game's code can't be built from (%s): this .nup is read" % (other, problem), flush=True)
         return False
+    link = first_link(src_kept, "the game folder %s's copy of the game's code" % other)   # (copytree below follows links)
+    if link:
+        print("the game folder %s's copy of the game's code holds a link (%s): this .nup is read" % (other, link), flush=True)
+        return False
     refuse_dump_links(src_romfs)
     probe = os.path.join(out, ".longshot-link-probe")
     check_cache_paths(out, [probe])
@@ -720,15 +724,27 @@ def stand_in_damaged_files(out, romfs):
             known = nup.read_heads_text(rest)
     except OSError:
         pass
-    if known is None:
+    damaged = None
+    if known is not None and os.path.normcase(os.path.abspath(romfs)) == os.path.normcase(os.path.abspath(
+            os.path.join(out, "romfs"))):
+        # (each a .zs file under the romfs, by the extraction's own path rule: no .., absolute path or link on the way, as
+        # a folder from elsewhere carries this list too. One that is not: every file is checked instead)
+        try:
+            if all(rel.endswith(".zs") for rel in known):
+                for rel in known:
+                    nup.extraction_path(out, "romfs", rel)   # (the check alone: it stops on a path that does not pass)
+                damaged = [os.path.normpath(os.path.join(romfs, rel)) for rel in known]
+        except SystemExit:
+            damaged = None
+    if damaged is None:
         print("checking your game files for damaged textures (once after an unpack): every .zs file is opened, which can take "
               "minutes", flush=True)
         done = nup.stand_in_damaged(romfs, file_progress("checked"))
     else:   # (found while the .nup was extracted: no file opened again)
-        if known:   # (said before the stand-ins are looked for, so the log does not end at the extraction's last line)
+        if damaged:   # (said before the stand-ins are looked for, so the log does not end at the extraction's last line)
             print("%d damaged game file%s found while reading your game files: looking for stand-ins" %
-                  (len(known), "" if len(known) == 1 else "s"), flush=True)
-        done = nup.stand_in_damaged(romfs, damaged=[os.path.normpath(os.path.join(romfs, rel)) for rel in known])
+                  (len(damaged), "" if len(damaged) == 1 else "s"), flush=True)
+        done = nup.stand_in_damaged(romfs, damaged=damaged)
     note = os.path.join(out, DAMAGED_NOTE)
     if not done:
         with contextlib.suppress(FileNotFoundError):   # (a whole dump unpacked over a damaged one)
@@ -1992,11 +2008,10 @@ def check_unpacked_romfs(romfs, source):
              "choose the complete dump in Longshot Builder." % (source, missing))
 
 
-def refuse_dump_links(folder):
-    """An extracted dump holds only files and folders: a link in it was followed, and hard-linked or copied the file it
-    names (anywhere on this PC) into the game folder. The folder itself may be one. (Walked as a long path. Read from
-    the folders' listings: on Windows a listing carries each entry's attributes, where an lstat of each of a romfs's
-    ~186,000 files takes many seconds)"""
+def first_link(folder, what):
+    """The first link or reparse point under folder (not folder itself), or None; what names the folder when it cannot be
+    listed. (Walked as a long path. Read from the folders' listings: on Windows a listing carries each entry's
+    attributes, where an lstat of each of a romfs's ~186,000 files takes many seconds)"""
     reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
     folders = [long_path(folder)]
     while folders:
@@ -2004,15 +2019,33 @@ def refuse_dump_links(folder):
         try:
             listing = os.scandir(d)
         except OSError as e:   # (os.walk, before, passed over a folder it could not list, and its files went missing)
-            fail("Could not read the game files at %s (%s): %s" % (folder, d, e.strerror or e))
+            fail("Could not read %s (%s): %s" % (what, d, e.strerror or e))
         with listing:
             for entry in listing:
                 attrs = entry.stat(follow_symlinks=False)
                 if entry.is_symlink() or getattr(attrs, "st_file_attributes", 0) & reparse:
-                    fail("The game files at %s contain a link (%s): copy them without links and choose that folder."
-                         % (folder, entry.path))
+                    return entry.path
                 if entry.is_dir(follow_symlinks=False):
                     folders.append(entry.path)
+    return None
+
+
+def refuse_dump_links(folder):
+    """An extracted dump holds only files and folders: a link in it was followed, and hard-linked or copied the file it
+    names (anywhere on this PC) into the game folder. The folder itself may be one"""
+    path = first_link(folder, "the game files at %s" % folder)
+    if path:
+        fail("The game files at %s contain a link (%s): copy them without links and choose that folder." % (folder, path))
+
+
+def refuse_folder_links(folder):
+    """What this builder made in a game folder (its romfs, the kept .longshot_exefs) holds only files and
+    folders: a link in one, as a folder from elsewhere can carry, was followed by the copy and the hard links into it and
+    read or wrote files outside the game folder"""
+    path = first_link(folder, "the game folder's %s" % os.path.basename(folder)) if os.path.isdir(folder) else None
+    if path:
+        fail("The game folder's %s contains a link (%s), which this builder never makes: choose an empty folder to build "
+             "into." % (os.path.basename(folder), path))
 
 
 def long_path(p):
@@ -3065,6 +3098,7 @@ def main(a=None):
                  "in Longshot Builder and build into the same folder once; updates after that work by themselves.")
         check_cache_paths(out, (kept, romfs))
         check_unpacked_romfs(romfs, "This game folder's copy of the game files (%s)" % romfs)
+        refuse_folder_links(kept)
         shutil.copytree(kept, exefs)
         check_modules(exefs)
         stand_in_damaged_files(out, romfs)   # (a folder unpacked by an earlier builder from a 23.3 GB dump)
@@ -3087,6 +3121,7 @@ def main(a=None):
         if same:
             print("the game was read from this .nup before: reading it again is skipped", flush=True)
             check_unpacked_romfs(romfs, "Your .nup file %s" % a.nup)   # (unpacked by a builder before this check)
+            refuse_folder_links(kept)
             shutil.copytree(kept, exefs)
         elif romfs_from_build(a.romfs_from, out, stamp, romfs, kept, exefs):
             shutil.rmtree(game, ignore_errors=True)
@@ -3150,6 +3185,7 @@ def main(a=None):
         shutil.copytree(a.exefs, exefs)   # (unpacked in place: the user's copy stays as it is)
         run(PY + ["nx2/unpack.py", exefs])
         if not in_place:
+            refuse_folder_links(romfs)   # (the earlier build's romfs the links go into)
             link_or_copy(a.romfs, romfs)
         shutil.rmtree(kept, ignore_errors=True)
         shutil.copytree(exefs, kept)

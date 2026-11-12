@@ -96,6 +96,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "queue_submits_line": "&opts.fps_dev_show[9]",
     "render_passes_line": "&opts.fps_dev_show[4]",
     "resolution": "&opts.resolution",
+    "restart_in_place": "&opts.restart_in_place",
     "robust_buffers": "&opts.robust",
     "rumble_strength": "&opts.rumble",
     "sampler_cache": "&opts.sampler_cache",

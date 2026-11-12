@@ -127,6 +127,7 @@ struct Options {
                           // VRAM budgets: one rule by the card (texture_budget.h, mirror_budget.h)
     int audio_output = 0; // (longshot) the speakers the game mixes for: 0 Auto (the default output's), 1 Stereo, 2 5.1, 3 Mono; layout read at the start (host/nn_audio.c; HOS_AUDIO_CHANNELS)
     int discord = 1;   // (longshot) the Discord status (host/discord_rpc.c): 1 on, shown while a Discord client runs on this PC
+    int restart_in_place = 1;   // (longshot) Restart has the game save first and comes back in play at that save (host/oot_restart.c): 1 on; 0: Restart goes to the title
     int debug_tools = 0;   // (longshot) the Debug tab's tools (flight, free camera, teleport, inventory): 0 off; HOS_OOT_CHEATS=1 also turns them on
     int volume = 100;     // (longshot) the game's sound in percent, 0 to 100 (host/nn_audio.c: HOS_OPT_VOLUME, 27)
     int mute_background = 0;   // (longshot) no sound while another window has the focus (host/nn_audio.c: HOS_OPT_MUTE_BACKGROUND, 28)
@@ -166,6 +167,7 @@ int resolution_scale();       // (the fixed path's scale in 1/10000: the Resolut
 void menu_option_set(int id, int value);   // (from the game's side: 7 the mouse's sensitivity, the - and = keys)
 int menu_setting(int index, MkwVkSetting* out);   // (the control bridge, host/control.c: the rows with a value)
 int menu_setting_set(const char* key, int value, MkwVkSetting* out);
+int menu_restart_place();   // (HOS_OPT_RESTART_PLACE: what the menu's Restart wants of the game's side, host/oot_restart.c)
 int menu_heart_protection();
 int menu_player_flight();
 int menu_free_camera();

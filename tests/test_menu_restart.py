@@ -132,7 +132,8 @@ def sources():
     if "restart_state.note(" not in function(menu, "void set_row("):
         raise SystemExit("set_row does not tell the restart state of a change")
     tick = function(menu, "void menu_tick() {")
-    for need in ("restart_ask()", "choose_later(", "menu_hit::kButton", "PostMessageA(app_window(), WM_APP + 9", "save();",
+    # (Restart now posts WM_APP + 9 through restart_go, below: checked with the Restart row's)
+    for need in ("restart_ask()", "choose_later(", "menu_hit::kButton", "restart_go()", "save();",
                  "pipeline_cache_save(true)"):
         if need not in tick:
             raise SystemExit("menu_tick: the restart question lacks " + need)
@@ -185,8 +186,13 @@ def sources():
             raise SystemExit("menu_tick: the Restart and Quit rows do not work in a scripted run without a window: no " + need)
     if "void menu_quit_game() { PostMessageA(app_window(), WM_CLOSE, 0, 0); }" not in menu:
         raise SystemExit("menu_quit_game: the Quit row is not posted without a window")
-    if "PostMessageA(app_window(), WM_APP + 9, 0, 0);" not in function(menu, "void menu_restart_game() {"):
-        raise SystemExit("menu_restart_game: the Restart row is not posted without a window")
+    # (the Restart row, the restart question and a restart in place once the game has saved all go through restart_go, which posts
+    # whether there is a window or not)
+    go = function(menu, "void restart_go() {")
+    if "PostMessageA(app_window(), WM_APP + 9, 0, 0);" not in go or "restart_go();" not in function(menu, "void menu_restart_game() {") or \
+            tick.count("restart_go()") < 2 or \
+            re.search(r"if \((const HWND window = )?app_window\(\)\)\s*PostMessageA\(\w+(\(\))?, WM_APP \+ 9", menu):
+        raise SystemExit("menu_tick: the Restart row is not posted without a window")
     headless = sdl[sdl.index("void hos_display_loop(void) {"):]
     headless = headless[headless.index("if (!sdl_ready) {"):headless.index("HosSdlEvent e;")]
     for need in ("restart_asked", "close_asked", "hos_relaunch_ask();", "rx_close_asked();", "hos_window_closed_exit();"):

@@ -97,6 +97,16 @@ enum { HOS_OPT_VIBRATION_STATUS = 64 };
    screen fitted to its width, as the menus). HOS_WIDE_UI, when set, stands over it. The existing option callback: no new
    member. 62 to 70, 80, 88 and 90 are taken by open pull requests.) */
 enum { HOS_OPT_HUD_LAYOUT = 71 };
+/* (longshot) the Insert menu's Restart with its Restart in place row on (host/oot_restart.c). The option reads what the menu
+   wants of the game's side: 0 nothing, HOS_RESTART_SAVE the game's own save before the restart. option_set carries the
+   game's side's word back: HOS_RESTART_GO (on with the restart: the game has saved, or no game is in play),
+   HOS_RESTART_REFUSED (the game takes no save here: the player decides), HOS_RESTART_SAVING (the request is taken), and
+   HOS_RESTART_WAIT + the seconds until the game takes one (+ 0: not known). 76 is the first number above main's highest
+   (71) that no open pull request's header takes (checked 18 Nov: 72 to 75 are taken, as are 62 to 66, 80 to 91 and 96); the
+   existing option callback: no new member. */
+enum { HOS_OPT_RESTART_PLACE = 76 };
+enum { HOS_RESTART_SAVE = 1 };
+enum { HOS_RESTART_GO = 1, HOS_RESTART_REFUSED, HOS_RESTART_SAVING, HOS_RESTART_WAIT = 100 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:

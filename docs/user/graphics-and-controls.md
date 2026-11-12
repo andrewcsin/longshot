@@ -26,8 +26,9 @@ A and B on. Beside the rows, the help says what the row does and what the chosen
 Your choices are saved as you go, in `longshot_options.ini`: in `%APPDATA%\Longshot` when the launcher starts the game
 on Windows, so every version shares them, otherwise in the game folder ([where the files go](updates-and-saves.md#where-the-files-go)).
 A setting marked **After a restart** applies the next time the game starts: when you close the menu it asks whether to
-restart. **Later** keeps the change for next time; **Restart now** starts the game again, and you lose any progress
-since your last save.
+restart. **Later** keeps the change for next time; **Restart now** starts the game again. With **Restart in place** on, the
+game saves where you stand first and you come back there; where the game takes no save, or with that row off, it starts at
+its title and you lose any progress since your last save.
 
 A row for something your PC can't use is not shown: NVIDIA Reflex and AMD Anti-Lag 2 without a GPU and driver that have
 them, the DLSS rows where DLSS doesn't run, the HDR rows while HDR is off.
@@ -112,6 +113,7 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Text speed | Normal, 2x, 4x, Instant | Normal |
 | | Text size | Original, 110%, 125%, 150%, 175% (dialogue, Navi and signs) | Original |
 | | Skip title screen | Off, On (after a restart) | Off |
+| | Restart in place | Off, On | On |
 | | Game language | The game's 16 languages, each by its own name (after a restart) | `language.txt`'s, else English (US) |
 | | Menu language | Auto (the game's language), or English, Português (Brasil), Español (Latinoamérica), Español (España), Français, Deutsch, Italiano, Nederlands, Polski, Русский, 日本語, 한국어, 简体中文, 繁體中文 | Auto |
 | | Discord status | Off, On ("Playing Longshot" and the time played in your Discord status, while Discord runs on this PC) | On |
@@ -219,6 +221,13 @@ helper asks you to.
 - **Game speed:** Per frame slows the game whenever it is below 60 fps; Real time keeps normal speed down to 15 fps.
 - **Field of view** changes the gameplay camera's angle: 100% is the game's. Cutscenes, the HUD and movies keep theirs.
 - **Skip title screen** loads your most recent save at the start, once you have saved once.
+- **Restart in place** makes the menu's Restart, and Restart now, bring you back where you stood. The game is asked for
+  its own autosave, the one it makes by itself as you play, and only where it allows one: not during a cutscene, a talk
+  or a loading screen. For some seconds after its last autosave it takes no other; Restart then waits, and its row shows
+  for how long. Once the game has saved, it is started again, the title is passed for you (as Skip title screen does it)
+  and that save loaded. The save holds where you stand and your progress, not the enemies around you or anything in
+  flight. Where the game takes no save, Restart says so and asks once more before it goes to the title. Off: Restart
+  always goes to the title.
 - **Game language** writes `language.txt` in the game folder, read at the next start. **Menu language** is this
   menu's: its translations are machine-made, and corrections are welcome.
 - **Bug report** saves what a report needs in a new folder ([what is in it](reporting-and-contributing.md#report-a-bug)).

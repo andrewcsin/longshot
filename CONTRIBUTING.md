@@ -223,7 +223,7 @@ hot code at `-O1`, about a quarter less compile time; never use it for fps, timi
 
 ### Game-free checks
 
-They need no dump. One command runs them all:
+They need no dump. One command runs the source checks:
 
 ```
 python -I -B tests/run_all.py
@@ -242,6 +242,12 @@ CircleCI on Forgejo (see [docs/ci.md](docs/ci.md)) runs path-filtered game-free 
 `main`. Run `mise run ci:smoke` and `mise run test` locally before you push, and put results in
 the pull request. Forgejo Actions workflows under `.forgejo/workflows/` remain until cutover; they still match what
 CI reproduces.
+
+The included GitHub workflow also runs `tests/run_vulkan_fixtures.py` on Ubuntu 24.04 with Mesa's lavapipe software
+driver and the Khronos validation layer. It executes the authored write-back shader, copy-span and seven offscreen
+aspect/crop cases; missing devices, skipped cases and validation errors fail the job. This is CPU Vulkan execution,
+not hardware GPU coverage, a swapchain or a game run. The ordinary source checks keep their GPU opt-ins/skips for
+machines without Vulkan.
 
 ### Checks that need your dump or a run
 

@@ -376,7 +376,8 @@ def compile_fixture(cc, folder, source, tsan=False, relay_text=None, coop_text=N
     commands = [
         [cc, "-std=c99", "-O2", "-w", "-c", str(source / "third_party/monocypher/monocypher.c"), "-o", str(mono)] + flags,
         [cc, "-std=c11", "-D_GNU_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I" + str(source / "host"),
-         str(path), str(coop), str(source / "host/coop_net.c"), str(source / "host/coop_proto.c"), str(mono), "-o", str(exe)] + flags + libs]
+         str(path), str(coop), str(source / "host/coop_net.c"), str(source / "host/coop_portmap.c"),
+         str(source / "host/coop_proto.c"), str(mono), "-o", str(exe)] + flags + libs]
     for command in commands:
         result = subprocess.run(command, capture_output=True, text=True, timeout=300)
         if result.returncode:

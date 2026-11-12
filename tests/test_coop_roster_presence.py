@@ -185,7 +185,7 @@ def main():
         fixture.write_text(FIXTURE.replace("@@CONTEXT@@", context))
         libs = ["-lws2_32", "-lbcrypt", "-liphlpapi"] if os.name == "nt" else ["-pthread", "-lm"]
         sources = [args.source_root / path for path in ("host/coop_net.c", "host/coop_proto.c", "host/coop_relay.c",
-                                                      "third_party/monocypher/monocypher.c")]
+                                                      "host/coop_portmap.c", "third_party/monocypher/monocypher.c")]
         cmd = [args.cc, "-std=gnu11", "-D_GNU_SOURCE", "-D_CRT_SECURE_NO_WARNINGS", "-O1", "-Wall", "-Wextra", "-Werror",
                "-I" + str(args.source_root / "host"), str(fixture), *map(str, sources), "-o", str(exe), *libs]
         print("COMPILE", " ".join(cmd), flush=True)

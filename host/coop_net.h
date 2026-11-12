@@ -57,6 +57,10 @@ void coop_addr_host(const CoopAddr *a, char *out, size_t cap);   /* "1.2.3.4" or
 /* Numeric, non-loopback addresses of this PC, no DNS or network traffic; at most cap, with port attached.
    Used once when hosting to check the configured host and show LAN addresses. */
 unsigned coop_net_local_addresses(CoopAddr *out, unsigned cap, uint16_t port);
+/* IPv4 default gateway from the OS route table, port 5351. No packets or DNS lookups. */
+int coop_net_gateway(CoopAddr *out);
+/* Pin a UDP socket to one gateway and read its local source address; UDP connect sends no packet. */
+int coop_udp_connect(CoopUdp *u, const CoopAddr *gateway, CoopAddr *local);
 /* A UDP socket bound to port (0: any) on every address, IPv6 and IPv4; NULL when none could be made */
 CoopUdp *coop_udp_open(uint16_t port);
 uint16_t coop_udp_port(const CoopUdp *u);   /* the port it is bound to */

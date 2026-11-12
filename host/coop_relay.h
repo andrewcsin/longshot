@@ -21,6 +21,8 @@ int coop_relay_stun_enabled(void);
    port=0 chooses a free port (tests); the game's configured default is 24680. NULL on any failure. */
 CoopRelay *coop_relay_start(uint16_t port, const uint8_t locator[COOP_KEY_LEN], uint64_t maker, uint16_t maker_port);
 uint16_t coop_relay_port(const CoopRelay *relay);
+/* Current automatic-mapping guidance for the hosting session; empty while the option is off. */
+void coop_relay_status(CoopRelay *relay, char *out, size_t cap);
 /* Ask, join within COOP_RELAY_STOP_MS, then free. On a scheduling timeout leaves *relay owned by the caller so a
    later stop can join it; its thread still closes its socket before returning. NULL is already stopped. */
 int coop_relay_stop(CoopRelay **relay);

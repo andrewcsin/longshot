@@ -1,5 +1,8 @@
 /* (longshot) co-op's operating-system layer (coop_net.h): Winsock and the Win32 primitives on Windows, BSD sockets and
    pthreads on Linux, as host/discord_rpc.c splits its pipe. */
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
 #include "coop_net.h"
 
 #include <stdio.h>
@@ -325,6 +328,37 @@ unsigned coop_net_local_addresses(CoopAddr *out, unsigned cap, uint16_t port) {
     return count;
 }
 
+int coop_net_gateway(CoopAddr *out) {
+    uint32_t gateway = 0;
+#ifdef _WIN32
+    MIB_IPFORWARDROW route;
+    if (GetBestRoute(0, 0, &route) != NO_ERROR || route.dwForwardMask != 0) return 0;
+    gateway = route.dwForwardNextHop;
+#else
+    FILE *f = fopen("/proc/net/route", "r");
+    if (!f) return 0;
+    char line[512], interface[64];
+    unsigned long destination, next, mask;
+    unsigned flags, metric, best = ~0u;
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf(line, "%63s %lx %lx %x %*u %*u %u %lx", interface, &destination, &next,
+                   &flags, &metric, &mask) != 6) continue;
+        if (destination || mask || !next || next > UINT32_MAX || (flags & 3) != 3 ||
+            (flags & 0x200) || metric >= best) continue;
+        gateway = (uint32_t)next; /* /proc prints the native-endian IPv4 word. */
+        best = metric;
+    }
+    fclose(f);
+#endif
+    const uint32_t host = ntohl(gateway);
+    if (!host || (host >> 24) == 127 || (host >> 24) == 0 || (host >> 28) >= 14) return 0;
+    memset(out, 0, sizeof *out);
+    out->ip[10] = out->ip[11] = 0xff;
+    memcpy(out->ip + 12, &gateway, 4);
+    out->port = 5351;
+    return 1;
+}
+
 /* ---- the socket */
 
 CoopUdp *coop_udp_open(uint16_t port) {
@@ -378,6 +412,16 @@ CoopUdp *coop_udp_open(uint16_t port) {
 }
 
 uint16_t coop_udp_port(const CoopUdp *u) { return u ? u->port : 0; }
+
+int coop_udp_connect(CoopUdp *u, const CoopAddr *gateway, CoopAddr *local) {
+    struct sockaddr_in6 sa;
+    addr_to(gateway, &sa);
+    if (connect(u->s, (struct sockaddr *)&sa, sizeof sa)) return 0;
+    socklen_t len = sizeof sa;
+    if (getsockname(u->s, (struct sockaddr *)&sa, &len)) return 0;
+    addr_from(local, (struct sockaddr *)&sa);
+    return is_v4(local);
+}
 
 int coop_udp_send(CoopUdp *u, const CoopAddr *to, const void *p, size_t n) {
     struct sockaddr_in6 sa;

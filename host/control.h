@@ -100,6 +100,8 @@ typedef struct HosControlGame {
     /* Local-only checkpoint operations; never a mount or progress acceptance. */
     int (*save_exchange)(const char *action, int member, unsigned slot, uint32_t token, const uint8_t hash[32],
                          CoopSaveView *out, CoopOffer *preview);
+    /* The Co-op tab's status text only: no room secret or game memory, safe to copy on the bridge thread. */
+    void (*coop_status)(char *out, size_t cap);
 } HosControlGame;
 
 /* Listens on path and serves on a thread of its own. 0 when it could not (logged) */

@@ -1807,6 +1807,11 @@ void coop_sess_step(CoopSess *s) {
     }
     timers(s, coop_now_ms());
     paths_sync(s, coop_now_ms());
+    if (s->state == COOP_JOINED && s->host_relay) {
+        char hosting[sizeof s->status];
+        coop_relay_status(s->host_relay, hosting, sizeof hosting);
+        if (hosting[0] && strcmp(hosting, s->status)) set_status(s, "%s", hosting);
+    }
     publish(s);
     TickHook ticks[TICK_HOOKS];
     coop_lock(&s->lock);

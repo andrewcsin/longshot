@@ -937,6 +937,10 @@ static void status_reply(int ci, const char *id, const char *sample, int64_t now
     buf_puts(&b, ",\"renderer\":");
     if (r) buf_str(&b, r);
     else buf_puts(&b, "null");
+    char coop[96] = "";
+    if (G.game->coop_status) G.game->coop_status(coop, sizeof coop);
+    buf_puts(&b, ",\"coop_status\":");
+    buf_str(&b, coop);
     reply_end(&G.conns[ci], &b);
 }
 static void cmd_status(int ci, const char *id) {
@@ -2584,6 +2588,7 @@ int hos_oot_sample(uint64_t ticket, char *out, size_t cap);
 void hos_oot_watch(int slot, const HosControlOotWatch *watch);
 int hos_oot_poll(int slot, char *out, size_t cap);
 int hos_coop_save_exchange(const char *, int, unsigned, uint32_t, const uint8_t[32], CoopSaveView *, CoopOffer *);
+void hos_coop_menu_status(char *out, size_t cap);
 static HosControlGame game = {
     .frame = game_frame, .frame_info = rx_control_frame_info, .shot = rx_control_shot, .setting = rx_control_setting,
     .setting_set = rx_control_setting_set, .mem_region = game_mem_region, .mem_read = game_mem_read,
@@ -2594,7 +2599,7 @@ static HosControlGame game = {
     .oot_sample_ask = hos_oot_sample_ask, .oot_sample_cancel = hos_oot_sample_cancel,
     .oot_sample = hos_oot_sample, .oot_watch = hos_oot_watch, .oot_poll = hos_oot_poll,
     .relaunch = game_relaunch,
-    .save_exchange = hos_coop_save_exchange};
+    .save_exchange = hos_coop_save_exchange, .coop_status = hos_coop_menu_status};
 
 void hos_control_start(const char *version) {
     const char *path = getenv("HOS_CONTROL");

@@ -1,0 +1,3 @@
+| Date | Build | OS / desktop | GPU / driver | CPU / RAM | Settings | Where | Result |
+|---|---|---|---|---|---|---|---|
+| 2026-11-12 | v2.1.0-rc.3-258-gb9bee8e06 (source 1e54aa0d), co-op port mapping on a4c080e0 (the older co-op line, before the Longshot rename) | Arch Linux 7.2.15, Hyprland; windowless | Intel UHD 770, Mesa ANV 26.2.5 | i9-13900K, 93 GB | Hosted relay; mapping off; loopback responder still listening; precompile off; captures 1280x720 | Startup, 9.1 s | Run portmap-off-b9bee8e0, 11:40:59-11:41:08 local. Room hosted but no mapping datagram received; graceful quit, exit 0; no fatal, crash, device-lost or kernel fault line. No performance claim |

@@ -352,7 +352,7 @@ class PortmapTests(unittest.TestCase):
 
 
 def compile_fixture(cc, folder, source=ROOT, without=False):
-    flags = [] if os.name == "nt" else ["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"]
+    flags = ["-D_CRT_SECURE_NO_WARNINGS"] if os.name == "nt" else ["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"]
     libs = ["-lws2_32", "-lbcrypt", "-liphlpapi"] if os.name == "nt" else ["-pthread"]
     mono = folder / "mono.o"
     exe = folder / "portmap.exe"

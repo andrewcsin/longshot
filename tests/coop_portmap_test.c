@@ -1,5 +1,7 @@
 /* Author-written loopback gateway driver. Production mapper/session/menu, no guest game or real router. */
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #define main session_fixture_main
 #include "coop_session_test.c"
 #undef main

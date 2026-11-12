@@ -54,6 +54,10 @@ A switch is an environment variable the game reads ([how switches work](referenc
   outside them, in a new folder with its own provenance note. For a deliberate refresh from upstream, say so in the
   part's note and run `python -I scripts/check_third_party.py --update <part>` in the same commit.
 - **New code is GPL-compatible** ([Licensing](../../CONTRIBUTING.md#licensing)).
+- **The optional local MCP adapter** and its protocol tests are a narrow exception: they use the exact FastMCP pin in
+  `scripts/mcp_requirements.txt`, installed separately in CI on both systems. No game, build pipeline, control client,
+  fake bridge or general documentation check may depend on it. Use a separate virtual environment and `python -I`; see
+  [the MCP guide](../mcp.md). This exception is proposed for this tool alone, not for other scripts.
 - **Recorded user-guide screenshots:** a change to recorded menu, Launcher, font or shared renderer inputs triggers the
   [user-guide screenshot source review](../user/images/guide/README.md#developer-maintenance-plan).
 

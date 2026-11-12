@@ -6,6 +6,7 @@
 #include "coop_net.h"
 #include "coop_relay.h"
 #include "coop.h"
+#include "coop_portmap.h"
 #include "../gpu/vk/compat/longshot_env.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,6 +51,7 @@ enum { R_RX, R_MALFORMED, R_BAD_TAG, R_NO_MEMBER, R_WRONG_ADDR, R_RATE, R_CHALLE
 struct CoopRelay {
     CoopUdp *socket;
     CoopThread thread;
+    CoopPortmap *portmap;
     int stop;
     uint16_t port;
     uint8_t locator[COOP_KEY_LEN], cookie_key[32];
@@ -541,8 +543,10 @@ static void relay_main(void *arg) {
         double now = (double)coop_now_ns() / 1e9;
         if (n > 0) relay_handle(r, bytes, (size_t)n, &from, now);
         if (now - tick >= .25) relay_tick(r, now), tick = now;
+        coop_portmap_step(r->portmap, coop_now_ms());
         if (n < 0) coop_sleep_ms(RELAY_POLL_MS); /* Socket errors cannot make an unbounded busy loop. */
     }
+    coop_portmap_finish(r->portmap);
     coop_udp_close(r->socket);
     r->socket = NULL;
 }
@@ -568,15 +572,25 @@ CoopRelay *coop_relay_start(uint16_t port, const uint8_t locator[COOP_KEY_LEN], 
     if (!r->socket) { free(r); return NULL; }
     r->port = coop_udp_port(r->socket);
     r->emit = relay_udp_emit;
-    if (!coop_thread_start(&r->thread, relay_main, r)) { coop_udp_close(r->socket); free(r); return NULL; }
+    r->portmap = coop_portmap_new(r->port);
+    if (!coop_thread_start(&r->thread, relay_main, r)) {
+        coop_portmap_free(r->portmap);
+        coop_udp_close(r->socket);
+        free(r);
+        return NULL;
+    }
     return r;
 }
 uint16_t coop_relay_port(const CoopRelay *r) { return r ? r->port : 0; }
+void coop_relay_status(CoopRelay *r, char *out, size_t cap) {
+    coop_portmap_status(r ? r->portmap : NULL, out, cap);
+}
 int coop_relay_stop(CoopRelay **relay) {
     if (!relay || !*relay) return 1;
     CoopRelay *r = *relay;
     __atomic_store_n(&r->stop, 1, __ATOMIC_RELEASE);
     if (!coop_thread_join(&r->thread, COOP_RELAY_STOP_MS)) return 0;
+    coop_portmap_free(r->portmap);
     memset(r->cookie_key, 0, sizeof r->cookie_key);
     free(r);
     *relay = NULL;

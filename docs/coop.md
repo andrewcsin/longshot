@@ -121,8 +121,9 @@ connects over loopback; the relay listens for IPv4 and IPv6 on its own UDP socke
 messages without reading them, and never touches game memory.
 
 Across the internet, forward that **one UDP port** on the router to the maker's PC, allow it through the PC's firewall,
-and give friends the router's public address and port. A router behind carrier-grade NAT may not accept a port forward;
-use a reachable relay elsewhere in that case. The game does not discover a public address or change a router or firewall.
+and give friends the router's public address and port, or opt in to automatic mapping below. A router behind
+carrier-grade NAT may not accept a port forward; use a reachable relay elsewhere or a VPN mesh in that case. Without
+that opt-in the game does not discover a public address or change a router or firewall.
 Windows may ask whether to allow Longshot on a network: allow the network you intend to host on, not every network
 indiscriminately. A Windows PC hosting from its own game, with a Linux PC on the same home network joining its address
 with the room secret, has been run once, on an earlier build of this co-op code: the Linux game joined, both players
@@ -131,6 +132,30 @@ bodies. On that PC Windows had asked when that copy first hosted, and the answer
 networks (the prompt's own wording was not looked at). Not tested: internet play through a router forward, IPv6, other
 Windows setups. In the other direction (Linux hosting, Windows joining) the Linux PC's own firewall dropped the game's
 inbound UDP port, so the port has to be allowed on whichever PC hosts.
+
+**Automatic port mapping (off by default):** set `coop_portmap=1` in `longshot_options.ini`, or
+`HOS_COOP_PORTMAP=1` in your own environment, as well as `coop_host=1`, before making a room. This asks your router
+to open **one UDP port to this PC while you host**, using PCP or NAT-PMP. Routers with those protocols disabled
+(sometimes under a single \"UPnP\" switch) refuse or do not answer. UPnP IGD itself is not implemented: a router that
+offers only UPnP still needs manual forwarding. No PC firewall rule is changed. The mapper talks only to the numeric
+IPv4 default gateway on UDP 5351, never a third-party service; it sends no room secret. Linux reads the default route
+from `/proc/net/route`; Windows uses IP Helper. Policy routing, multiple gateways and IPv6-only mapping are not covered.
+
+The log and the Co-op tab say `hosting: players on the internet can try <address>:<port>` using the gateway's
+**returned** address and port. Give those to friends, and the secret separately. This is not an internet reachability
+test: another NAT or a firewall can still block it. A private address or the shared carrier-grade range
+`100.64.0.0/10` instead gets a warning that internet forwarding will not work. Automatic mapping is never used when
+joining or using somebody else's relay. It requests a 300-second lease and renews around halfway while hosting.
+A gateway that grants more than 300 seconds gets a removal request, not a success message. Leave, co-op off and
+graceful game exit request removal; the log distinguishes confirmation from a lost/unanswered removal. A crash leaves
+the last granted lease until the router expires it. Router bugs, an overlong grant or implicit traffic-created state
+can last longer; the game cannot force a router to delete it. A refusal or timeout leaves LAN hosting working: use
+manual forwarding, or leave and make a room again after fixing the network.
+
+A VPN mesh such as **Tailscale or ZeroTier** also works with hosting as it is: friends on the same mesh put the
+host's mesh address (and relay port) in **Relay**, then join with the room secret. No router port forward is needed;
+leave automatic mapping off, and permit the mesh's traffic in the PC firewall if necessary. These meshes have not
+been tested here.
 
 The maker pays for forwarding: each member has 480 forwarded copies and 256 KiB per second, with a two-second burst;
 a broadcast to seven costs seven copies and seven times its bytes. With eight members this bounds DATA forwarding at
@@ -156,6 +181,13 @@ join budget again, even if the reason later changes back.
 against both relays, using real loopback UDP for the C fixture. It also runs the session fixture through the C relay
 at 0% and 30% simulated receive loss, and counts threads and sockets across starts, stops and hosted settings.
 
+`tests/test_coop_portmap.py` uses authored PCP/NAT-PMP gateways on loopback, not a router: success, refusal, timeout,
+non-public addresses, renewal/removal, malformed or oversized replies, off-by-default silence, a Join that sends
+nothing even with `coop_host` and `coop_portmap` on, and the real hosted session's Leave/off/exit paths and Co-op tab
+status. For a controlled test only, `HOS_COOP_PORTMAP_TEST_GATEWAY=127.0.0.1:<port>` redirects mapping to that
+loopback responder. Any other or malformed value fails closed without contacting the default gateway. It does not
+enable mapping by itself.
+
 ## Rooms and secrets
 
 A room is its secret: 18 characters of `23456789BCDFGHJKMNPRSTVWXYZ` (no vowels, no 0/1/O/I/L, no Q or E), typed in
@@ -178,6 +210,7 @@ game, and the environment over it (a variable that is set wins over the file's l
 | `coop_server=` | `HOS_COOP_SERVER` | the relay: `host`, `host:port`, `[IPv6]:port` or a bare IPv6 address | none (the players run one); port 24680 |
 | `coop_port=` | `HOS_COOP_PORT` | the game's own UDP port (one forwarded on the router, say) | 0: any free one |
 | `coop_host=1` | `HOS_COOP_HOST=1` | Make a room hosts the relay on this PC; `coop_server` selects its local address/port, as above | off |
+| `coop_portmap=1` | `HOS_COOP_PORTMAP=1` | ask the local IPv4 gateway for a short PCP/NAT-PMP UDP lease, only while hosting on this PC | off |
 | | `HOS_COOP_AUTO=create\|join` with `HOS_COOP_ROOM=<secret>` | make or join that room at start, and stay: a room the relay lost (a restart) is made again by its maker and waited for by the others. `create` without a room makes a new one. For tests; with `HOS_COOP_ROOM` alone, the tab's Make a room makes the room of that secret | off |
 | | `HOS_COOP_DROP=<percent>` | a test's loss: that share of the received datagrams is thrown away | 0 |
 | | `HOS_COOP_TRACE=1` | a log line for every datagram sent and received, and the relay's address | off |
@@ -282,6 +315,8 @@ side sends a PROBE over it and waits for the ECHO. Then the pair is direct, and 
   public address helps, and only if each router keeps one outside port for the game (the common "easy" kind).
 - **Ports.** The game uses one UDP port from `coop_direct_port` to that plus nine for all its pairs. A firewall that
   blocks it, a router that does not map it and carrier-grade NAT leave the pair on the relay; nothing is lost.
+  [Automatic port mapping](#hosting-a-room-on-your-own-pc) (`coop_portmap`) asks the router for the hosted relay's
+  port only; it does not map these ports, and a router's mapping for them is still yours to make.
 - **Ends and tries again.** A pair that finds nothing in 20 s, that ICE reports failed, or that hears nothing from the
   member for 4 s, is closed (`no direct path`) and tried again after 10, 30, 60, 120 and 120 s, then not until the roster
   changes or the game joins again. A room whose relay runs on the maker's PC makes no pair with the maker: the relay is that
@@ -313,7 +348,8 @@ runs the library alone. They need no game, no network and no second PC. Real rou
 Every line of the session starts with `coop: `. The room's secret never reaches the log: a room is named by its first
 three characters and `…` (`room H7K…`). A remote relay's address is logged only with `HOS_COOP_TRACE` on (`=1`; `=0`
 is off, as for every on/off switch: `env_on`). Hosting deliberately logs this PC's candidate LAN addresses and port
-so that the maker can give one to friends; it never logs the room secret.
+so that the maker can give one to friends; automatic mapping also logs the gateway's returned address/port and lease.
+It never logs the room secret.
 
 | Line | When |
 |---|---|
@@ -326,6 +362,10 @@ so that the maker can give one to friends; it never logs the room secret.
 | `coop_direct=probe`: the lines of [Direct connections](#direct-connections) | when the setting is on |
 | `relay lost; rejoining`, `room XXX… is gone from the relay`, `creating room XXX… again`, `room XXX… is open already; joining it` | the relay went silent or restarted |
 | `left room (<why>)` | leaving: `leave requested`, `the game is closing`, `co-op turned off`, `the server changed`, `the room's maker removed this player`, ... |
+| `hosting: players on the internet can try <address>:<port>` | a short automatic mapping was granted; a candidate, not a reachability test; also the Co-op tab's status |
+| `hosting: <address>:<port> is private/shared/non-public; internet forwarding will not work` | the gateway's answer cannot be used as a public internet address |
+| `hosting: <PCP\|NAT-PMP> UDP mapping, lease <n> seconds; renewed while hosting` | a grant or renewal |
+| `hosting: UDP mapping removal confirmed by the gateway`, or `... requested; no confirmation, ...` | leaving, co-op off or graceful exit; an unanswered request can leave the lease until expiry |
 | `no room: <why>` | an attempt refused: `no such room`, `the room is full`, `a room with this secret is already open on the relay: join it`, `update required: ...`, ... |
 | `removing <name> (member <n>) from the room` | the room's maker removed a member |
 | `a datagram that is not a co-op datagram was thrown away`, `... from an address that is not the relay ...`, `a message that does not open with the room's key ...`, `a message of member <n> that is not of its present session, or seen before, ...` | at most every 30 s each; the stats line has the counts |

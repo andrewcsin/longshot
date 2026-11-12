@@ -250,6 +250,9 @@ static int fake_save_exchange(const char *action, int member, unsigned slot, uin
     if (!strcmp(action, "accept")) return hash[0] == 0xab;
     return !strcmp(action, "cancel");
 }
+static void fake_coop_status(char *out, size_t cap) {
+    snprintf(out, cap, "%s", "hosting: players on the internet can try 8.8.4.4:45678");
+}
 static HosControlGame game = {
     .frame = fake_frame, .frame_info = fake_frame_info, .shot = fake_shot, .setting = fake_setting,
     .setting_set = fake_setting_set, .mem_region = fake_mem_region, .mem_read = fake_mem_read,
@@ -257,7 +260,8 @@ static HosControlGame game = {
     .renderer = fake_renderer, .version = "test", .map = fake_map, .destination = fake_destination,
     .teleport = fake_teleport, .teleport_result = fake_teleport_result, .teleport_cancel = fake_teleport_cancel,
     .age = fake_age, .oot_state = fake_state, .oot_sample_ask = fake_sample_ask,
-    .oot_sample_cancel = fake_sample_cancel, .oot_sample = fake_sample, .save_exchange = fake_save_exchange};
+    .oot_sample_cancel = fake_sample_cancel, .oot_sample = fake_sample, .save_exchange = fake_save_exchange,
+    .coop_status = fake_coop_status};
 
 static void *game_thread(void *unused) {
     (void)unused;
@@ -722,6 +726,7 @@ int main(int argc, char **argv) {
     ask(c, "{\"id\":1,\"cmd\":\"status\"}\n", "1", line, sizeof line, 2000);
     CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"frame\":") && strstr(line, "\"version\":\"test\"") &&
           strstr(line, "\"renderer\":\"fake\"") && strstr(line, "\"window\":{\"width\":1280,\"height\":720}"));
+    CHECK(strstr(line, "\"coop_status\":\"hosting: players on the internet can try 8.8.4.4:45678\""));
     puts("PASS: status");
 
     /* malformed requests: an error, and the connection goes on */

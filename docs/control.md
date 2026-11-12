@@ -199,6 +199,9 @@ With no pending `status` request, due `oot` subscriber or unfinished requested c
 returns after a cheap atomic deadline check: no guest reads, clock queries, JSON formatting or snapshot lock. Merely
 opening the bridge does not capture every present. A disconnected/timed-out status request drops its demand.
 
+`coop_status` is the Co-op tab's session status text, including the hosted relay's automatic-mapping result when
+enabled. It is copied from host state, not guest memory, and never includes the room secret. Empty when co-op is off.
+
 `state` is a guess from the draws a frame, the way test scripts read the log:
 
 | state | meaning |

@@ -41,7 +41,7 @@ def compile_fixture(cc, source, folder, tsan=False, mutation=None):
         [cc, "-std=c99", "-O2", "-w", "-c", str(source / "third_party/monocypher/monocypher.c"), "-o", str(mono)] + flags,
         [cc, "-std=c11", "-D_GNU_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I" + str(folder), "-I" + str(source / "host"),
          str(ROOT / "tests/coop_events_test.c"), str(source / "host/coop_net.c"), str(source / "host/coop_proto.c"),
-         str(source / "host/coop_relay.c"), str(mono), "-o", str(exe)] + flags + libs,
+         str(source / "host/coop_relay.c"), str(source / "host/coop_portmap.c"), str(mono), "-o", str(exe)] + flags + libs,
     ]
     for command in commands:
         r = subprocess.run(command, capture_output=True, text=True, timeout=300)

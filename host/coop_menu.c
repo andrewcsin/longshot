@@ -295,6 +295,13 @@ void hos_coop_menu_view(MkwVkCoopView *out) {
     hos_coop_duel_menu_view(out, &v, &offer);
 }
 
+/* The same read-only status copied into the tab above, without its room secret or progress offer. */
+void hos_coop_menu_status(char *out, size_t cap) {
+    CoopView v;
+    coop_view_get(&v);
+    copy_text(out, cap, v.status);
+}
+
 int hos_coop_menu_command(int cmd, const char *text, uint32_t number) {
     if (cmd == HOS_COOP_CMD_NAME || cmd == HOS_COOP_CMD_SERVER) {
         char host[160];

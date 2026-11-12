@@ -47,7 +47,7 @@ def main():
         command = [args.cc, "-std=gnu11", "-D_GNU_SOURCE", "-D_CRT_SECURE_NO_WARNINGS", "-O1", "-Wall", "-Wextra", "-Werror",
                    "-I" + str(folder), "-I" + str(root / "host"), str(ROOT / "tests/coop_join_publication_test.c"),
                    *[str(root / path) for path in ("host/coop_net.c", "host/coop_proto.c", "host/coop_relay.c",
-                                                   "host/coop_state.c", "third_party/monocypher/monocypher.c")],
+                                                   "host/coop_portmap.c", "host/coop_state.c", "third_party/monocypher/monocypher.c")],
                    "-o", str(exe), *libs]
         print("COMPILE", " ".join(command), flush=True)
         subprocess.run(command, check=True)

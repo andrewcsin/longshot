@@ -76,7 +76,9 @@ def check_make_game():
     check("the lift key leaves the renderer's profile switches out (a profile made or taken away translates nothing again)",
           {"RX_VK_PGO", "RX_VK_PGO_FILE"} <= set(make_game.COMPILE_ONLY_ENV))
     check("make_game.py copies the profile from the checkout's work/ with the game's", '"longshot_pieces.prof", VK_PROFILE,' in text)
-    check("make_game.py passes it to the compile", 'env["RX_VK_PGO"] = vk_profile' in text)
+    check("make_game.py passes it to the compile (through nx2/profiles.py's build_env)",
+          "profiles.build_env(work, exefs, romfs, out, profile_readable, profiles.profile(), vk_profile_for(work, os.environ))" in text
+          and 'env["RX_VK_PGO"] = vk_profile' in (ROOT / "nx2" / "profiles.py").read_text(encoding="utf-8"))
 
 
 def check_dev_packs():

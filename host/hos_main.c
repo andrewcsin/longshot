@@ -2100,10 +2100,10 @@ static int game_main(int argc, char **argv) {
 #endif
             /* (opened first: freopen closes stderr when it cannot open the file, and the next file opened would take its
                descriptor. A log that cannot be written leaves the stderr the game was started with) */
-            FILE *log = fopen(path, "w");
+            FILE *log = hos_fopen_write(path, "w");
             if (log) {
                 fclose(log);
-                if (freopen(path, "w", stderr)) setvbuf(stderr, NULL, _IONBF, 0);
+                if (hos_freopen_write(path, "w", stderr)) setvbuf(stderr, NULL, _IONBF, 0);
             }
         } else hos_crash_record_prepare(NULL);   /* an externally supplied stderr, not the game's log */
     }

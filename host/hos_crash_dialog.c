@@ -30,6 +30,7 @@
 #include "log_redact.h"
 #include "options_path.h"
 #include "../gpu/vk/crash_window_api.h"
+#include "hos_fopen_write.h"
 #include "../gpu/vk/compat/longshot_env.h"
 #include <errno.h>
 #include <stdarg.h>
@@ -86,17 +87,14 @@ static char *utf8_of(const wchar_t *w) {
     return s;
 }
 #endif
-static FILE *open_utf8(const char *path, const char *mode) {
+static FILE *open_utf8(const char *path) {   /* (to read: writes go through hos_fopen_write) */
 #ifdef _WIN32
-    wchar_t *w = wide_of(path), m[8];
-    size_t i = 0;
-    for (; mode[i] && i + 1 < 8; i++) m[i] = (wchar_t)mode[i];
-    m[i] = 0;
-    FILE *f = w ? _wfopen(w, m) : NULL;
+    wchar_t *w = wide_of(path);
+    FILE *f = w ? _wfopen(w, L"rb") : NULL;
     free(w);
     return f;
 #else
-    return fopen(path, mode);
+    return fopen(path, "rb");
 #endif
 }
 static int join(char *out, size_t cap, const char *a, const char *b) {
@@ -105,7 +103,7 @@ static int join(char *out, size_t cap, const char *a, const char *b) {
 }
 /* A file's first max bytes, ended by a NUL (malloc'd), NULL when it cannot be read */
 static char *read_text(const char *path, size_t max, size_t *len) {
-    FILE *f = open_utf8(path, "rb");
+    FILE *f = open_utf8(path);
     if (!f) return NULL;
     char *b = (char *)malloc(max + 1);
     size_t n = b ? fread(b, 1, max, f) : 0;
@@ -116,7 +114,7 @@ static char *read_text(const char *path, size_t max, size_t *len) {
     return b;
 }
 static int write_text(const char *path, const char *text, size_t n) {
-    FILE *f = open_utf8(path, "wb");
+    FILE *f = hos_fopen_write(path, "wb");   /* (not through a link at its name) */
     if (!f) return 0;
     const int ok = fwrite(text, 1, n, f) == n;
     return fclose(f) == 0 && ok;
@@ -294,7 +292,7 @@ static int find_run_log(RunLog *r, const char *log, const char *run_id) {
     return 0;
 }
 static void read_log(RunLog *r, const Who *who) {
-    FILE *f = r->path[0] ? open_utf8(r->path, "rb") : NULL;
+    FILE *f = r->path[0] ? open_utf8(r->path) : NULL;
     if (!f) return;
     r->found = 1;
     char line[4096];

@@ -44,6 +44,7 @@ FIXTURE = r'''
 #include "upscaler_rows.h"
 #include "auto_settings.h"
 #include "monitor_choice.h"
+#include "../../host/hos_fopen_write.h"   // (the options file: read as a regular file, not written through a link)
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -400,7 +401,7 @@ def fixture(source):
     menu = menu_text(source) if (source / "gpu/vk/menu").is_dir() else (source / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
     header = (source / "gpu/vk/vk_menu.h").read_text(encoding="utf-8")
     init = definition(menu, "void menu_init")
-    load_at = init.index('    if (FILE* f = fopen(ini_path().c_str(), "r")) {')
+    load_at = init.index('    if (FILE* f = hos_fopen_read(ini_path().c_str())) {')
     walk_at = menu.index("template <class State, class At, class Step>")
     auto_at = header.index("constexpr int kAutoPreset")
     replacements = {

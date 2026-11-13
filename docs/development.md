@@ -357,6 +357,7 @@ checks the decisions game-free, and on Linux runs the real helper against real p
 | `coop_labels=0/1/2` in `longshot_options.ini` | Co-op tab's local Friend labels: Off / Names (default) / Names and arrows. Live; no environment override. Signed presence/privacy rules still apply. See [finding friends](coop.md#finding-your-friends) |
 | `RX_VK_MENU_SCRIPT` chat action | `CHAT` opens the accepted room's chat field; `TYPE:<text>`, `ENTER` and `ESC` then use its ordinary text owner. It cannot bypass consent, signed chat permission or the native event gate. Chat input never reaches Link. |
 | `coop_social_permissions`, `coop_notices`, `key_chat` (options file) | Signed chat rule101 bit0 (default0); local notices0 Off/1 Joins only/2 Everything (default2); bindable chat key (default T). No chat text is saved. See [Chat and notices](coop.md#chat-and-notices). |
+| `HOS_COOP_ARENA_FILE=<local file>` | With `HOS_COOP_HITS_TRACE=1`, diagnostic Ready validates one private surveyed arena descriptor after room acceptance and temporary-copy checks. No coordinates ship; no combat starts. See [arena readiness](coop.md#diagnostic-arena-readiness-and-duel-ledger) |
 | `RX_VK_UI_GAME_FONT=0` | The menu, the counter and the start-up screen in the included Libertinus, not the game's own font |
 
 Go to friend uses the maker's named `coop_warp` setting (0 off, 1 allowed; default0), not a debug travel switch.

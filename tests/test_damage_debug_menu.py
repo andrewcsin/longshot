@@ -37,7 +37,7 @@ def main():
     assert len(entries) >= 18
     assert '{TAB_GAMEPLAY, "Damage taken"' not in table
     assert sum('"Damage taken"' in entry for entry in entries) == 1
-    source = '#include <atomic>\n#include <cassert>\n#include <cstring>\n#include <iterator>\n'
+    source = '#include "vk_api.h"\n#include <atomic>\n#include <cassert>\n#include <cstring>\n#include <iterator>\n'
     source += 'namespace menu { struct Setting; }   // (Row.setting: a module\'s row, #1633)\n'
     source += block(header, "struct Options {") + ';\nOptions opts;\n'
     source += block(menu, "enum MenuTab {") + ';\n'
@@ -50,6 +50,9 @@ def main():
     source += 'const char* hn_intel_compiles(int, int) { return nullptr; }\n'
     source += 'Row rows[] = {' + ',\n'.join(entries) + '};\n'
     source += 'constexpr int kRows = sizeof rows / sizeof rows[0];\n'
+    source += menu[menu.index("struct CoopTermRow {"):menu.index("bool coop_term_fixed(")]
+    source += menu[menu.index("struct CoopFeatureRow {"):menu.index("const char* tx_feature(")]
+    source += block(menu, "int menu_row_count(") + '\n' + block(menu, "Row& menu_row(") + '\n'
     source += '''
 bool cheats_env = false;
 bool quick_debug = false;
@@ -123,7 +126,13 @@ int main() {
     const char* expected[] = {"Debug tools", "Autosave:", "Heart protection", "Damage taken", "No-clip flight",
         "Movement speed", "Switch age", "Inventory", "Teleport", "Mark position", "Return to mark",
         "Free camera", "Set time"};
-    for (int env = 0; env < 2; ++env) for (int enabled = 0; enabled < 2; ++enabled) {
+    for (int dynamic = 0; dynamic < 2; ++dynamic) for (int readonly = 0; readonly < 2; ++readonly)
+        for (int env = 0; env < 2; ++env) for (int enabled = 0; enabled < 2; ++enabled) {
+        // Dynamic Room rules rows, editable or signed/read-only, must never alter Debug's traversal.
+        coop_feature_count = coop_terms_count = dynamic;
+        coop_rules_readonly = readonly != 0;
+        coop_feature_rows[0].def.id = 80;
+        std::strcpy(coop_terms[0].key, "coop_room_mode");
         cheats_env = env;
         opts.debug_tools = enabled;
         opts.damage_taken = 3;
@@ -137,7 +146,7 @@ int main() {
         assert(dev == (env || enabled ? (int)std::size(expected) : kDebugGeneralRows));
         assert(n == dev + 7); // Only the existing Developer rows follow (Frame pacing and Threaded rendering among them).
         for (int i = 0; i < dev; ++i) {
-            const Row& row = rows[tab_row_to_global(TAB_DEBUG, order[i])];
+            const Row& row = menu_row(tab_row_to_global(TAB_DEBUG, order[i]));
             assert(!std::strcmp(row.name, expected[i]));
             assert(debug_step(order[i], 1) == order[i + 1]);
             assert(debug_step(order[i + 1], -1) == order[i]);
@@ -165,7 +174,8 @@ int main() {
         cpp = Path(tmp) / "menu.cpp"
         exe = Path(tmp) / "menu.exe"
         cpp.write_text(source, encoding="utf-8")
-        subprocess.run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)], check=True)
+        subprocess.run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT / "gpu/vk"),
+                        str(cpp), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
     print("PASS: Debug navigation, visibility, and autosave behavior when enabling or cancelling")
 

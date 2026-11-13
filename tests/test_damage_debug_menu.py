@@ -54,6 +54,11 @@ bool laptop_row() { return false; }   // (a dedicated card: no Set up for a weak
 int upscalers_available() { return 1; }
 constexpr int DLSS_OK = 0;
 int dlss_why() { return 1; }
+int coop_now = 0;
+bool coop_row_shown(const Row&, int) {
+    assert(false && "the Debug-only fixture must not ask for Co-op row visibility");
+    return false;
+}
 namespace ur {
 bool upscaler_shown(int n) { return n > 1; }
 bool model_shown(bool available) { return available; }

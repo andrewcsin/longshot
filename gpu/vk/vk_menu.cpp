@@ -123,7 +123,7 @@ struct Row {
                                   // tests/test_preset_exempt.py)
     signed char cheat = -1;   // (a debug tool, on the Debug tab with the tools on: its index in the cheat_ tables, -1 none)
     bool heading = false;     // (a section's title on its tab, not a row: the selection steps over it)
-    // (a row kept elsewhere than the options file, the VR tab's in hookshot_vr.ini: called when its value changes, and the
+    // (a row kept elsewhere than the options file, the VR tab's in longshot_vr.ini: called when its value changes, and the
     // options file neither writes nor reads it)
     void (*apply)(const Row& r) = nullptr;
 };
@@ -1418,7 +1418,7 @@ MENU_HINTS(hn_prompts, 0,
            "The Switch's buttons.", "An Xbox controller's.", "A PlayStation 4 controller's.", "A PlayStation 5 controller's.",
            "A Steam Deck's.", "The keys and mouse buttons your controls put each action on.")
 
-// (hookshot-quest) the VR tab: its rows are vk_xr.cpp's settings (xr_opt[]), kept in hookshot_vr.ini, not in the options file
+// (longshot-vr) the VR tab: its rows are vk_xr.cpp's settings (xr_opt[]), kept in longshot_vr.ini, not in the options file
 const char* tx_cm(int v) {
     static char b[16];
     snprintf(b, sizeof b, "%.2f m", v / 100.0);
@@ -1455,7 +1455,7 @@ MENU_HINTS(hn_vr_upscaler, 0, "Sharper edges, more shimmer on fine detail such a
 MENU_HINTS(hn_vr_window, 0, "Each frame as the game drew it: the eyes in turn.", "Both eyes side by side.",
            "The left eye alone, filling the window: a steady picture to record or stream.")
 bool is_vr_recenter(const struct Row& r);
-void vr_apply(const Row& r) { xr_opt_changed((int)(r.value - xr_opt)); }   // (applied at once and kept in hookshot_vr.ini)
+void vr_apply(const Row& r) { xr_opt_changed((int)(r.value - xr_opt)); }   // (applied at once and kept in longshot_vr.ini)
 // ---- (longshot) text fields: rows whose value is typed (MkwVkHost.take_text: WM_CHAR on Windows, SDL's text input on Linux;
 // RX_VK_MENU_SCRIPT's TYPE). A field holds printable ASCII alone, as the menu's glyphs are baked for it (vk_imgui.cpp
 // bake_some): full-width digits and x are folded to ASCII, other characters are left out, and allow() can take fewer.
@@ -1844,7 +1844,7 @@ Row rows[] = {
     {TAB_NFC, "Scan tag on controller", nullptr, 0, 0, 0, nullptr,
      "Reads a tag you own with a Switch 2 Pro Controller's reader (over USB) and saves it in your NFC folder, so it can be "
      "tapped from this tab from then on. The tag itself is not changed."},
-    // VR (hookshot-quest): the headset. The 3D view's, the HUD's and Advanced's rows with the Stereo 3D view, the screen's with
+    // VR (longshot-vr): the headset. The 3D view's, the HUD's and Advanced's rows with the Stereo 3D view, the screen's with
     // the Flat screen: row_shown
     {TAB_VR, "VR headset", &xr_opt[XO_VR], 0, 1, 1, tx_onoff,
      "Shows the game in a headset over Quest Link, Air Link or Virtual Desktop. Off plays on the desktop only. Applies "
@@ -6271,7 +6271,7 @@ void menu_tick() {
     HWND fg = GetForegroundWindow();
     DWORD pid = 0;
     if (fg) GetWindowThreadProcessId(fg, &pid);
-    const bool mine = pid == GetCurrentProcessId() || xr_running();   // (hookshot-quest: the headset shows it)
+    const bool mine = pid == GetCurrentProcessId() || xr_running();   // (longshot-vr: the headset shows it)
     struct MicTick { bool focused; ~MicTick() { mic_test_tick(focused); } } mic_tick{mine};
     bool press[K_N] = {};
     for (int i = 0; i < K_N; i++) {

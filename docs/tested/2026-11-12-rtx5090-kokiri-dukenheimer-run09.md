@@ -1,0 +1,3 @@
+| Date | Build | OS / desktop | GPU / driver | CPU / RAM | Settings | Where | Result |
+|---|---|---|---|---|---|---|---|
+| 2026-11-12 | v2.1.0, built from source with the Longshot Builder's toolchain (emsdk clang + VS 18) and v2.1.0's profile and hot list, with DLSS | Windows 11, 2133x900 window (mailbox, V-Sync Auto), 165 Hz monitor | RTX 5090 32 GB, 621.14 | Core i7-13700K, 98 GB | 2048x1152, frame generation off, uncapped (`HOS_FPS_MAX=240`); builds alternated within each round, a warm-up run each | Kokiri Forest, the village autosave, standing; 40-70 s after the first present | Three runs: 61.2 fps, p50/p95/p99 16.1/19.4/22.8 ms. Readbacks: about 1,130 of 3,000 waited, 0.01-0.02 ms each: 0.1 ms a game frame. 5.2-5.3 cores |

@@ -4,6 +4,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "coop_save.h"
+#include "coop_state.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -95,6 +97,9 @@ typedef struct HosControlGame {
     /* the game started again as the Insert menu's Restart now does it (host/hos_relaunch.c: the same command and the
        environment it started with, so the bridge comes back on the same socket); does not return. NULL: no restart here */
     void (*relaunch)(void);
+    /* Local-only checkpoint operations; never a mount or progress acceptance. */
+    int (*save_exchange)(const char *action, int member, unsigned slot, uint32_t token, const uint8_t hash[32],
+                         CoopSaveView *out, CoopOffer *preview);
 } HosControlGame;
 
 /* Listens on path and serves on a thread of its own. 0 when it could not (logged) */

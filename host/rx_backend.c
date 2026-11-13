@@ -244,6 +244,7 @@ static void host_slept_ns(int64_t out[2]) {
 
 void hos_coop_menu_view(MkwVkCoopView *out);                          /* host/coop_menu.c: the Co-op tab */
 int hos_coop_menu_command(int cmd, const char *text, uint32_t number);
+int hos_coop_menu_feature(int index, MkwVkCoopFeature *out);
 
 /* (longshot) typed text for the Insert menu's text fields (MkwVkHost.take_text): the window's thread puts each character and
    editing key in (host/display.c WM_CHAR and WM_KEYDOWN, host/posix/display_sdl.c SDL's text input and key events), the menu
@@ -313,7 +314,7 @@ static const MkwVkHost vk_host = {
     hos_nfc_count, hos_nfc_name, hos_nfc_tap, hos_nfc_state, hos_nfc_dir, hos_nfc_scan, hos_nfc_scan_name,
     hos_ab_frame,   /* (version 34, longshot: the frame trace's ab_side, host/hos_ab.c) */
     hos_mod_info, hos_mod_edit, hos_mods_changed, hos_cheat_info, hos_cheat_set,
-    hos_coop_menu_view, hos_coop_menu_command,
+    hos_coop_menu_view, hos_coop_menu_command, hos_coop_menu_feature,
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

@@ -26,7 +26,8 @@ A and B on. Beside the rows, the help says what the row does and what the chosen
 Your choices are saved as you go, in `longshot_options.ini`: in `%APPDATA%\Longshot` when the launcher starts the game
 on Windows, so every version shares them, otherwise in the game folder ([where the files go](updates-and-saves.md#where-the-files-go)).
 A setting marked **After a restart** applies the next time the game starts: when you close the menu it asks whether to
-restart. **Later** keeps the change for next time; **Restart now** starts the game again, and you lose any progress
+restart, with a list of what the restart applies (the settings changed, and the mods switched on the Mods tab).
+**Later** keeps the change for next time (and is not asked again until you change one of those settings, or a mod); **Restart now** starts the game again, and you lose any progress
 since your last save.
 
 A row for something your PC can't use is not shown: NVIDIA Reflex and AMD Anti-Lag 2 without a GPU and driver that have

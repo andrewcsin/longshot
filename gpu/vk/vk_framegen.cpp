@@ -25,6 +25,7 @@
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
 #endif
 #include "framegen_idle.h"   // (longshot: when its images are let go, framegen_idle)
+#include "vk_anr.h"
 #include "vk_antilag.h"   // (AMD Anti-Lag 2: which game frame a set shows, antilag_frame / antilag_present_frame)
 #include "vk_dlss.h"   // (NVIDIA DLSS Frame Generation through NGX: dlss_fg_frames)
 #include "vk_reflex.h"   // (NVIDIA Reflex: which game frame a set shows, reflex_frame / reflex_present_frame)
@@ -1010,7 +1011,7 @@ void display_main() {
 // (longshot) The last sets' makers (framegen_maker): each framegen_record notes its set's on the replay thread; the menu's
 // thread reads the counts. A ring of kMakerSets, the counts of each maker in it
 constexpr int kMakerSets = 64;
-std::atomic<int> maker_count[5] = {kMakerSets, 0, 0, 0, 0};   // (by FgMaker)
+std::atomic<int> maker_count[6] = {kMakerSets, 0, 0, 0, 0, 0};   // (by FgMaker)
 uint8_t maker_ring[kMakerSets] = {};
 int maker_pos = 0;
 std::atomic<int64_t> maker_at{0};
@@ -1043,8 +1044,10 @@ FgMaker framegen_maker() {
     const int d = maker_count[(int)FgMaker::Dlss].load(std::memory_order_relaxed);
     const int f = maker_count[(int)FgMaker::Fsr3].load(std::memory_order_relaxed);
     const int p = maker_count[(int)FgMaker::DlssPaused].load(std::memory_order_relaxed);
-    if (!b && !d && !f && !p) return FgMaker::None;
-    if (p > b && p > d && p > f) return FgMaker::DlssPaused;
+    const int a = maker_count[(int)FgMaker::Anr].load(std::memory_order_relaxed);
+    if (!b && !d && !f && !p && !a) return FgMaker::None;
+    if (p > b && p > d && p > f && p > a) return FgMaker::DlssPaused;
+    if (a && a >= b && a >= d && a >= f && a >= p) return FgMaker::Anr;
     return d >= b && d >= f ? FgMaker::Dlss : f >= b ? FgMaker::Fsr3 : FgMaker::BuiltIn;
 }
 
@@ -1701,21 +1704,23 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     // (longshot) NVIDIA DLSS Frame Generation through NGX where it runs and the Frame generation by row asks for it (vk_dlss.cpp):
     // every made frame of the set, from the scene's own depth, motion and camera. A set it does not make goes on below as before
     // (asked every present: turned off, it lets its feature go)
+    const bool use_anr = anr_fg_selected();
     if (m > 1) {
         VkImage outs[kMaxMult];
         VkImageView views[kMaxMult];
         for (int k = 0; k < m - 1; k++) outs[k] = set->frame[k].image, views[k] = set->frame[k].view;
-        set->made = dlss_fg_frames(cmd, fg.frames[cur].image, fg.frames[cur].view, uw, uh, m - 1, outs, views, blend, sequence);
+        set->made = use_anr ? anr_fg_frames(cmd, fg.frames[cur].image, fg.frames[cur].view, uw, uh, m - 1, outs, views, blend, sequence)
+                           : dlss_fg_frames(cmd, fg.frames[cur].image, fg.frames[cur].view, uw, uh, m - 1, outs, views, blend, sequence);
     }
-    FgMaker maker = set->made ? FgMaker::Dlss : FgMaker::None;
+    FgMaker maker = set->made ? (use_anr ? FgMaker::Anr : FgMaker::Dlss) : FgMaker::None;
     // (longshot) DLSS FG chosen, on a temporal Upscaler, and no picture from it for this set (the game's own menus, movies and
     // loading screens draw no 3D: dlss_fg_holds): the game's frame alone, neither FSR 3.1's frames nor the built-in one's
-    const bool held = set->made == 0 && blend && m > 1 && dlss_fg_holds();
+    const bool held = !use_anr && set->made == 0 && blend && m > 1 && dlss_fg_holds();
     if (held) maker = FgMaker::DlssPaused;
     // (longshot) Where DLSS-G did not make them, AMD FSR 3.1's frame interpolation where it is asked (vk_fsr3fi.h): the set's
     // made frames at k/m, 1/2 at 2x, 1/3 and 2/3 at 3x. Given every present it is asked, with none to make too (nothing to
     // blend from), so the next set has its history; any it does not make stays with the interpolation below
-    if (!held && set->made == 0 && m > 1 && fsr3fi::frames_wanted()) {
+    if (!held && !use_anr && set->made == 0 && m > 1 && fsr3fi::frames_wanted()) {
         float made_t[kMaxMult];
         int made_slot[kMaxMult];
         for (int k = 1; k < m; k++) made_t[k - 1] = (float)k / (float)m, made_slot[k - 1] = k - 1;

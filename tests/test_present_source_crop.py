@@ -39,7 +39,9 @@ def main():
         call = "framegen_hdr(nullptr, 1, sw, sh, crop, 1920, 1080, false)"
         assert call in template
         template = template.replace(call, call[:-1] + ", 0)")
+    maker = block((a.source / "gpu/vk/vk_framegen.h").read_text(encoding="utf-8"), "enum class FgMaker {") + ";"
     fixture = template.replace("/* ACTUAL_STATE */", structs).replace("/* ACTUAL_FUNCTIONS */", functions)
+    fixture = fixture.replace("/* ACTUAL_MAKER */", maker)
     with tempfile.TemporaryDirectory(prefix="present-source-crop-") as temp:
         cpp, exe = Path(temp) / "fixture.cpp", Path(temp) / "fixture.exe"
         cpp.write_text(fixture, encoding="utf-8")

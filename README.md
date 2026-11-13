@@ -60,6 +60,7 @@ The player guide, also at [longshot.magicbean.dev](https://longshot.magicbean.de
 
 | Page | What it covers |
 |---|---|
+
 | [Getting started](docs/user/getting-started.md) | Download the launcher, build, play |
 | [System requirements](docs/user/requirements.md) | The game version, the PC, drivers and memory |
 | [Playing on the Steam Deck](docs/user/steam-deck-playbook.md) | The build, the settings and the switches that help on the Deck |

@@ -24,6 +24,7 @@
 #include "vk_api.h"
 #include "vk_draw.h"
 #include "vk_framegen.h"
+#include "vk_anr.h"
 #include "vk_internal.h"
 #include "vk_new.h"
 #include "cxx_escape.h"
@@ -2081,6 +2082,7 @@ void mkwvk_close_asked(void) {
         logf("vk: the window is closing with the queue busy: the swapchain goes with the process, as it always did");
         return;
     }
+    anr_fg_close();
     const bool had = dev.swapchain != VK_NULL_HANDLE;   // (a window that never presented: nothing was ever made)
     retire_swapchain();   // (device_wait_idle_locked, the rendered semaphores, the chain: vk_main.cpp above)
     if (had) logf("vk: the window is closing: the swapchain is let go with its images (what the compositor needs back for its final frames)");

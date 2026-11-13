@@ -7,10 +7,12 @@
 
 #ifndef MENU_LAYOUT_ONLY
 #include "menu/framegen.h"
+#include "vk_anr.h"
 #include "vk_antilag.h"
 #include "vk_dlss.h"
 #include "vk_framegen.h"
 #include "vk_fsr3fi.h"
+#include "vk_menu.h"
 #include "vk_reflex.h"
 #endif
 
@@ -65,11 +67,19 @@ const char* hn_framegen(int v, int variant) {
              : v == 5 ? "Four made frames" : v == 6 ? "Five made frames" : v == 7 ? "Six made frames" : "Seven made frames");
     return b[std::clamp(v, 2, 8)];
 }
-/// Frame generation by: the choice, DLSS FG (0), Built-in FG (1) or FSR 3.1 FG (2); where DLSS FG cannot run, 0 is FSR 3.1
+/// Frame generation by: the choice, DLSS FG (0), Built-in FG (1), FSR 3.1 FG (2) or ANR (3); where DLSS FG cannot run, 0 is FSR 3.1
 /// FG (AMD FSR 3.1's frame interpolation, vk_fsr3fi.cpp asked); DLSS FG with RX_VK_DLSS_FG=1.
 /// Who makes the frames now (the game's own menus give DLSS-G nothing to make them from) is the row's line and the FPS
 /// counter's (framegen_maker_name), not the choice's name
 const char* tx_framegen_by(int v) {
+    if (v == 3) {
+        const char* who = framegen_maker_name();
+        if (!who) return "ANR (experimental)";
+        if (framegen_maker() == FgMaker::Anr) return "ANR FG";
+        static char anr[64];
+        snprintf(anr, sizeof anr, "ANR: %s", who);
+        return anr;
+    }
     if (framegen_by_dlss_offered() && (v == 0 || dlss_fg_forced())) return "DLSS FG";
     return v == 1 ? "Built-in FG" : "FSR 3.1 FG";
 }
@@ -104,6 +114,12 @@ const char* framegen_skip_text(int why, unsigned most) {
 /// (every one): the choice's; at DLSS FG "Not DLSS FG now: " with each reason, and the paused line; the switch's line; then
 /// "DLSS FG cannot run: " with each of its reasons
 const char* hn_framegen_by(int v, int variant) {
+    if (v == 3) {
+        if (variant == 0) return "Experimental ANR provider, installed separately in the game's anr folder. Requires a fixed "
+                                  "multiplier and a temporal Upscaler's depth and motion. The built-in GPU generator makes "
+                                  "frames when ANR cannot; the current reason is shown here.";
+        return anr_fg_reason(variant > 0 ? variant - 1 : -1);
+    }
     static const char* const t[] = {
         "NVIDIA DLSS Frame Generation (RTX 40 and newer), made from the Upscaler's depth and motion.",
         "The renderer's own: made from the finished picture alone.",
@@ -222,7 +238,7 @@ MENU_MODULE(framegen) {
               .help = "Who makes the frames at 2x and up. NVIDIA DLSS Frame Generation needs a temporal Upscaler (DLSS, DLAA or FSR) for "
                       "the scene's depth and motion. Changes at once.",
               .value = &opts.framegen_by,
-              .lo = 0, .hi = 2,
+              .lo = 0, .hi = 3,
               .preset_exempt = true,
               .text = MENU_HOOK([](int v) { return std::string(tx_framegen_by(v)); }),
               .hint = MENU_HOOK(hn_framegen_by)})

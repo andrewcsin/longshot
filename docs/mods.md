@@ -53,7 +53,7 @@ mods' tables together. Combine the required entries in the mod that wins.
 
 `host/prompts.c` merges the button prompts' entries into that winning table, taking the larger size for each entry.
 It uses the table name belonging to the game's own RomFS, not a different version's table in a mod. If the table
-cannot be merged, it is used unchanged with the game's icons. The [README's Mods section](../README.md#mods) gives
+cannot be merged, it is used unchanged with the game's icons. The [Mods page](using-mods.md) gives
 the file and size details. `tests/test_mods_size_table.py` exercises this with made-up tables, including both open
 orders, two versions and malformed tables. A successful fixture does not certify a real mod's assets or progression.
 

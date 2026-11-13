@@ -5,7 +5,8 @@ Exits 1 when anything failed.
 
     python -I -B tests/run_all.py [--jobs N] [--timeout SECONDS] [--strict] [--no-skip] [--shard K/N]
                                   [--list] [--junit FILE] [--exact] [name ...]
-    python -I -B tests/run_all.py --changed [BASE]   (only the checks that read files changed since BASE, origin/main)
+    python -I -B tests/run_all.py --changed [BASE]   (only the checks that read files changed since BASE: main on the
+                                                     remote that points at Longshot, else origin/main)
 
 A name picks the checks whose path contains it (--exact: only a check whose path is exactly the name; with names given
 and none matching, nothing runs and it exits 2). --strict: a check that needs a tool this PC lacks (a compiler, the
@@ -343,6 +344,20 @@ class Result:
 # (--changed, the dev-loop proposal's D1) the checks that read what changed: most tests name the files they cut code from or run,
 # by path or by name, so a test whose text names a changed file is picked. A change to this runner, or to a shared .py of tests/
 # that is not a test, picks every check. Before a pull request the whole run is still the one that counts (docs/workflow.md)
+LONGSHOT_REMOTE = "git.magicbean.dev/magicbeandev/longshot"   # (scripts/forge.py's HOST and REPO, as add_remote matches them)
+
+
+def default_base():
+    """--changed's base when none is named: main on the remote that points at Longshot (scripts/forge.py adds one as forge
+    unless one already does: CONTRIBUTING.md's git rebase forge/main), else origin/main"""
+    r = subprocess.run(["git", "-C", ROOT, "remote", "-v"], capture_output=True, text=True)
+    for line in (r.stdout if r.returncode == 0 else "").splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and LONGSHOT_REMOTE in parts[1].lower().replace(".git", ""):
+            return parts[0] + "/main"
+    return "origin/main"
+
+
 def changed_files(base):
     """The files changed since base's merge base with HEAD, committed or not, and the untracked ones (git, repository paths)"""
     def git(*args):
@@ -453,8 +468,9 @@ def main():
     p.add_argument("--junit", metavar="FILE", help="also write the results as JUnit XML to FILE")
     p.add_argument("--exact", action="store_true",
                    help="a name must be a check's whole path, and with names given and none matching, run nothing")
-    p.add_argument("--changed", nargs="?", const="origin/main", metavar="BASE",
-                   help="only the checks that read a file changed since BASE's merge base (default origin/main), or an untracked one")
+    p.add_argument("--changed", nargs="?", const="", metavar="BASE",
+                   help="only the checks that read a file changed since BASE's merge base (default main on the remote that "
+                        "points at Longshot, forge/main as forge.py adds it, else origin/main), or an untracked one")
     a = p.parse_args()
     if a.write_times and (a.names or a.shard):
         p.error("--write-times needs a full run: no names, no --shard")
@@ -481,6 +497,7 @@ def main():
         tests = [rel for rel in tests if picked(rel)]
     changed, everything = None, True
     if a.changed is not None:
+        a.changed = a.changed or default_base()
         changed = changed_files(a.changed)
         tests, everything = reads_changed(tests, changed)
         print("--changed: %d files changed since %s, %s" % (

@@ -228,6 +228,8 @@ helper asks you to.
   and that save loaded. The save holds where you stand and your progress, not the enemies around you or anything in
   flight. Where the game takes no save, Restart says so and asks once more before it goes to the title. Off: Restart
   always goes to the title.
+  When no restart or automatic load is pending, the input and player-update hooks only check a shared demand flag;
+  they do not read restart clocks or poll the restart state.
 - **Game language** writes `language.txt` in the game folder, read at the next start. **Menu language** is this
   menu's: its translations are machine-made, and corrections are welcome.
 - **Bug report** saves what a report needs in a new folder ([what is in it](reporting-and-contributing.md#report-a-bug)).

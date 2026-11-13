@@ -12,6 +12,7 @@
 #include "../gpu/vk/dlss_math.h"
 #include "control.h"
 #include "audio_output_devices.h"
+#include "oot_autoload.h"
 int hos_monitor_count(void);
 int hos_monitor_info(int index, MkwVkMonitor *out);
 void hos_monitor_select(const char *id);
@@ -425,6 +426,7 @@ int rx_start(void *hwnd) {
     if (r) hos_log("report: renderer Vulkan");
     if (r && r->start(hwnd)) {
         vk = r;
+        hos_oot_autoload_start();
         hos_log("rx: renderer: Vulkan (%s)", dll);
         flush_early();
         return 1;
@@ -432,6 +434,7 @@ int rx_start(void *hwnd) {
     if (r) hos_log("rx: the Vulkan back end could not start on the window: nothing is drawn");
     const int ok = wgr_start(hwnd);
     if (ok) hos_log("report: renderer WebGPU (no usable Vulkan device)");
+    if (ok) hos_oot_autoload_start();
     flush_early();
     return ok;
 }

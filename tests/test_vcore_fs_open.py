@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 HARNESS = r"""
+#define _CRT_SECURE_NO_WARNINGS
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

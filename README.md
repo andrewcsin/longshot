@@ -501,6 +501,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | Accept the room | While the room is offered: share progress with the players listed, after your save is copied (press twice; compare the key fingerprints first) | |
 | | Remove a player, Reset the pools | The room's maker only, once the room is accepted: drop the player chosen with Left and Right, or start the shared keys, rupees and ammunition again (press twice) | |
 | | Room rules | Outside a room, and in a room you made: opens the Room rules page, the rules of a room you make: Progress, Items, Songs, Quest items (Shared, Per player; Shared), Small keys (One pool, Per player; One pool), Rupees, Ammunition (One pool, Per player; Per player), and Co-op at start (Off, On; Off): see [co-op](docs/coop.md) | |
+| | Native hit observations (Room rules) | Off, On: share committed native loss diagnostics with accepted peers; does not enable PvP or change anyone's hearts | Off |
 
 - **Quality preset** sets Render resolution, Window scaling filter, Sharpness, Frame pacing, Game speed, Profile
   and the video memory limits for a card with that much memory. It leaves the Upscaler and Frame generation as

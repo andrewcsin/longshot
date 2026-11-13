@@ -41,7 +41,9 @@ of its own.
 
 Open Longshot's menu in the game (<kbd>F1</kbd>) and go to the **Mods** tab (it is there when you have mods). It
 lists your mods, each On or Off: Left and Right switch the selected one. The change applies at the next start, and
-closing the menu offers the restart.
+closing the menu offers the restart: its question lists each mod switched, with On or Off, and the order when it
+changed. The menu's "Restart needed" line names one switched mod and counts more ("2 mods"), and a mod switched since
+the start has the gold mark a changed setting has.
 
 With the game closed you can also rename a mod's folder so that it starts with `_` or `-`, for example
 `_02-new-music`. Everything inside it is then left out, and the mod is not on the tab. Remove the `_` to bring it

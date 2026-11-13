@@ -3149,10 +3149,15 @@ def main(a=None):
         refuse_dump_links(a.romfs)
         shutil.copytree(a.exefs, exefs)   # (unpacked in place: the user's copy stays as it is)
         run(PY + ["nx2/unpack.py", exefs])
+        # (before the folder's copies are touched: a refused dump of another version must not replace .longshot_exefs, or the
+        # next build from the .nup those were read from takes them as its own and is refused too)
+        check_supported_build(exefs)
         if not in_place:
             link_or_copy(a.romfs, romfs)
         shutil.rmtree(kept, ignore_errors=True)
         shutil.copytree(exefs, kept)
+        with contextlib.suppress(FileNotFoundError):   # (the copies are this dump's now, not the .nup's that stamp names)
+            os.remove(os.path.join(out, ".longshot_romfs"))
     check_supported_build(exefs)
     game_name(out, work, None if a.update else a.nup)
 

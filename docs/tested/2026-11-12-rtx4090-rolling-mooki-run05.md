@@ -1,0 +1,3 @@
+| Date | Build | OS / desktop | GPU / driver | CPU / RAM | Settings | Where | Result |
+|---|---|---|---|---|---|---|---|
+| 2026-11-12 | v2.1.0-rc.3-251-gc5d578792 (source 15baef25); main 46780503, with diagnostic-only frame/readback instrumentation | Arch Linux (kernel 7.2.15-1-omarchy), Hyprland session, no window | RTX 4090 24 GB, NVIDIA 615.78.08 | Core i9-13900K, 93.98 GiB RAM visible | 2048x1152 output, game upscaler, 240 fps cap (not Uncapped); prepared/warmed caches | Hyrule Field (game upscaler), scripted camera sweep; 15-45 s after the save-load gap | Two runs, medians of complete 120-present log windows: 93.7 and 92.4 fps (ranges 86.4-97.4 and 87.6-96.3; 22 and 22 windows). Interleaved with ef81aee7 below. No fatal/device-lost or kernel-fault line. |

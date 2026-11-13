@@ -1,0 +1,3 @@
+| Date | Build | OS / desktop | GPU / driver | CPU / RAM | Settings | Where | Result |
+|---|---|---|---|---|---|---|---|
+| 2026-11-12 | v2.1.0-rc.3-192-gfb67112d (source 0b6776fa); main ef81aee7, with diagnostic-only frame/readback instrumentation | Arch Linux (kernel 7.2.15-1-omarchy), Hyprland session, no window | RTX 4090 24 GB, NVIDIA 615.78.08 | Core i9-13900K, 93.98 GiB RAM visible | 2048x1152 output, game upscaler, 240 fps cap (not Uncapped); prepared/warmed caches | Kokiri Forest (game upscaler), scripted camera sweep; 15-45 s after the save-load gap | Two runs, medians of complete 120-present log windows: 60.5 and 60.3 fps (ranges 46.8-82.9 and 47.7-82.2; 15 and 15 windows). Interleaved with 46780503 above. No fatal/device-lost or kernel-fault line. |

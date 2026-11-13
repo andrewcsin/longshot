@@ -65,6 +65,7 @@
 #endif
 #include "vk_reactive.h"   // (the upscalers' reactive mask: the scene copied before its transparent draws)
 #include "vk_dump.h"
+#include "vk_coop_overlay.h"
 #include "vk_gprof.h"
 #include "vk_jobs.h"
 #include "vk_shader.h"
@@ -9359,9 +9360,12 @@ bool temporal_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p)
     // share of the Render resolution row (67%: 6676619641320ba7, 58% f10782f9e58b6a7c, 50% 72ba090c70fe2614, 33%
     // 0775215f8da720e6 at 2048x1152), by their shape: a network sampling one texture into one image. temporal_upscale takes those
     // only when the texture is this frame's scene, in the gameplay networks' input format, and the image the picture)
-    // (Off: the network's stretch; with no engine, frame generation's inputs alone: temporal_fg_inputs, the network runs)
-    if ((!temporal_wanted() && !temporal_off() && !temporal_fg_inputs()) || p.stages.empty()) return false;
+    // (Off: the network's stretch; with no engine, frame generation's inputs alone: temporal_fg_inputs, the network runs; with neither, only
+    // the Co-op overlay's look at the gameplay network's output: coop_overlay_wants_camera, nothing drawn)
+    const bool replacing = temporal_wanted() || temporal_off() || temporal_fg_inputs();
+    if ((!replacing && !coop_overlay_wants_camera()) || p.stages.empty()) return false;
     const Stage& st = p.stages[0];
+    if (!replacing && !gameplay_network(p.key)) return false;
     if (!gameplay_network(p.key) && !(st.info.uses_cooperative_matrix && st.info.texture_descriptors.size() == 1 &&
                                       st.info.image_descriptors.size() == 1))
         return false;
@@ -9384,7 +9388,7 @@ bool temporal_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p)
     }
     const bool done = temporal_upscale(cmd, p.key, gameplay_network(p.key), in, in_view, out, out_view, level);
     // (its actor motion may have drawn with a pipeline, viewport and descriptors of its own: the next draw sets all of its again)
-    bound().reset();
+    if (replacing) bound().reset();
     return done;
 }
 /// (longshot) The picture a gameplay upscale writes (its output, found as temporal_stand_in finds it), for frame generation's

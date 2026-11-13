@@ -82,6 +82,7 @@
 #include "xess_rules.h"
 #include "vk_menu.h"
 #include "vk_texture.h"
+#include "vk_coop_overlay.h"
 
 #include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
 #include "shaders/dlss_actor_frag_spv.h"
@@ -948,8 +949,9 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     // below: the format, the camera's own size and perspective, the largest in the frame, and the upscale's input)
     if (!color0 || !depth || !camera || camera_size < 0x230 || !temporal_scene_size(width, height)) return;
     // (with the Upscaler Off too: its stretch takes the fixed shares' networks only with the frame's scene as their input)
-    // (and with no engine, for frame generation's inputs: temporal_fg_inputs)
-    if (!temporal_scene_format(color0->format) || (!temporal_wanted() && !temporal_off() && !temporal_fg_inputs())) return;
+    // (and with no engine, for frame generation's inputs: temporal_fg_inputs; and for the Co-op overlay's look at the output size)
+    if (!temporal_scene_format(color0->format) ||
+        (!temporal_wanted() && !temporal_off() && !temporal_fg_inputs() && !coop_overlay_wants_camera())) return;
     State& s = st();
     std::lock_guard lk(s.mu);
     const uint64_t now = texture_frame_no();
@@ -976,6 +978,7 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     k.width = width, k.height = height, k.depth = depth, k.depth_gen = texture_destroy_generation(), k.frame = now;
     k.scene_format = color0->format;
     k.color = color0;
+    coop_overlay_camera(k.current, k.jitter, now);
     k.valid = true;
     // (longshot) DLAA before the bloom: the scene at the output's size (as last seen: a frame that changed it runs DLAA at the
     // network), and this frame's pass list started (temporal_pre_bloom)
@@ -1640,7 +1643,13 @@ bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in
     // (longshot) no engine, and AMD FSR 3.1's frame interpolation asked for: the chain's motion for it all the same, the
     // network (or Off's stretch) drawing the picture as before
     if (temporal_fg_inputs()) fg_inputs(cmd, known, in, in_view, out, out_level);
-    if (mode == ur::GAME) return temporal_off() && stretch(cmd, key, known, in, in_view, out, out_view, out_level);
+    if (mode == ur::GAME) {
+        if (temporal_off()) return stretch(cmd, key, known, in, in_view, out, out_view, out_level);
+        // Observe the default game's output size for camera selection, without replacing its upscale.
+        if (coop_overlay_wants_camera() && known && out && out->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32)
+            note_output(out, out_level);
+        return false;
+    }
     State& s = st();
     std::lock_guard lk(s.mu);
     if (!known) {   // (another network of the upscale's shape: only the scene into the picture, the rest untouched and unsaid)

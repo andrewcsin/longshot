@@ -46,6 +46,7 @@ def main():
         'void guest_cpu_wrote(uint64_t gpu, uint64_t n) {'))
     fixture = r'''
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -92,6 +93,7 @@ bool shadow_written_all = false;
 std::vector<uint32_t> shadow_forgotten_last;   // (the forget's list of the collection's and the replay's pages, for the late pages' fix)
 bool shadow_forgotten_all = false;             // (and whether its lists overflowed)
 int64_t st_wbd_known_game = 0, st_wbd_known_collected = 0, st_wbd_known_replay = 0;
+std::atomic<uint64_t> replay_cpu_view{1};   // (guest_cpu_wrote bumps it: RX_VK_UB_SNAPSHOT's reuse key)
 void shadow_written_to(std::vector<uint32_t>& list, const uint32_t* pages, int64_t n);
 void guest_cpu_wrote(uint64_t gpu, uint64_t n);
 ''' + helper + r'''

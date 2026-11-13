@@ -276,6 +276,7 @@ struct {
 } dev;
 std::atomic<int64_t> par_lock_wait_ns{0}, par_locks{0};
 std::atomic<bool> par_active{false};
+std::atomic<uint64_t> par_runs{0};   // (the parallel block counts its runs: RX_VK_UB_SNAPSHOT's guard)
 std::vector<int> run_order;   // (the order the workers run in, one after another; empty: all at once)
 std::vector<std::thread> workers;
 bool jobs_started;

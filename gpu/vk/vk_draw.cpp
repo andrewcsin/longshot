@@ -415,6 +415,11 @@ struct RecordingRes {
     uint32_t idle = 0;             // (recordings of the slot that stayed in the first stream)
     // (flat (flat_map.h): an unordered_map put a malloc into every c1 upload kept, and a free into the next recording's clear)
     FlatMap<uintptr_t, std::pair<VkBuffer, uint64_t>> c1_at;   // (c1 of a stage, by the stage's address: uploaded once a recording)
+    // (longshot) a uniform buffer copied as submitted (RX_VK_UB_SNAPSHOT), by its address and size: the copy serves the
+    // recording's later draws of it while the capture view is the same, as a read then would give the same bytes.
+    // RX_VK_UB_SNAPSHOT_REUSE=0: a copy for every binding
+    struct UbSnap { uint64_t addr, n, view, cpu_view; VkBuffer buf; uint64_t at; };
+    std::unordered_map<uint64_t, UbSnap> ub_snap;
 };
 // (a recording's first stream: one for each of the kRecordings slots. RX_VK_STREAM_MB=<n>: that size, 2 by default; a recording
 // that needs more is given a bigger stream for the rest of it (RX_VK_STREAM_GROW_OFF=1: draws are skipped instead, and the default
@@ -3232,6 +3237,24 @@ thread_local uint64_t grid_patch_at = UINT64_MAX;
 thread_local VkBuffer grid_patch_buf = VK_NULL_HANDLE;   // (the stream c0 went to: PR 585's streams can move on)
 
 int desc_reuse_level();   // (below: RX_VK_DESC_REUSE and the Descriptor reuse row)
+/// Main's rule for the uniform-buffer copy (RX_VK_UB_SNAPSHOT): set, as set; else on Intel without VRAM mirrors
+/// (https://github.com/NotRexed/Hookshot/pull/2464). Kept while a parallel replay records (uniform_range)
+bool ub_snapshot_main_rule() {
+    static const bool snapshot = getenv("RX_VK_UB_SNAPSHOT") ? env_on("RX_VK_UB_SNAPSHOT")
+                                                             : dev.props.vendorID == 0x8086 && !pools_mirrored();
+    return snapshot;
+}
+bool ub_snapshot_on() {
+    static const bool snapshot = [] {
+        const char* e = getenv("RX_VK_UB_SNAPSHOT");
+        const bool on = e ? env_on("RX_VK_UB_SNAPSHOT")
+                          : !pools_mirrored() && (dev.props.vendorID == 0x8086 ||
+                                                  dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
+        logf("vk: uniform buffers %s (RX_VK_UB_SNAPSHOT=%d)", on ? "copied as submitted" : "bound in place", on ? 1 : 0);
+        return on;
+    }();
+    return snapshot;
+}
 VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index) {
     VkDescriptorBufferInfo bi{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
     const uint64_t align = std::max<uint64_t>(dev.props.limits.minUniformBufferOffsetAlignment, 16);
@@ -3326,28 +3349,65 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
                 return {cur->stream, at, n};
             }
         // (RX_VK_UB_SNAPSHOT=1: the contents as they are now, in the stream, not the pool the GPU reads later)
-        // (on by default on Intel when the pools have no VRAM mirror (vk_memory.cpp mirror_on() off): the GPU then reads the
-        // game's memory itself when it runs the frame, and by then the game has written the next frame's uniforms over the ones
-        // submitted (the per-object matrices are in memory it reuses frame after frame). The depth prepass drew the Kokiri ground
-        // with other objects' matrices, out of sight: the depth there stayed far, and the fog pass painted sky over the ground
-        // (the white forest on Intel Core Ultra iGPUs, still there after the split-submission fence fix #2419). A mirror is made
-        // at the submission and does not see the rewrite. Other GPUs with no mirror (AMD APUs, GCN since #2343, RX_VK_MIRROR=0)
-        // keep the default off until it is measured there. RX_VK_UB_SNAPSHOT=0: off)
-        static const bool snapshot = [] {
-            const char *e = getenv("RX_VK_UB_SNAPSHOT");
-            return e ? env_on("RX_VK_UB_SNAPSHOT") : dev.props.vendorID == 0x8086 && !pools_mirrored();
-        }();
-        BufferRef b = snapshot ? BufferRef{} : gpu_buffer_bind(u.addr, n, false);
+        // (on by default on integrated GPUs when the pools have no VRAM mirror (vk_memory.cpp mirror_on() off): the GPU then
+        // reads the game's memory itself when it runs the frame, and by then the game has written the next frame's uniforms
+        // over the ones submitted (the per-object matrices are in memory it reuses frame after frame). On Intel the depth
+        // prepass drew the Kokiri ground with other objects' matrices, out of sight: the depth there stayed far, and the fog
+        // pass painted sky over the ground (the white forest on Intel Core Ultra iGPUs, still there after the split-submission
+        // fence fix https://github.com/NotRexed/Hookshot/pull/2419). On a Steam Deck on main 6749ba21, bound in place, 1 of 3
+        // starts froze in a conversation (a capture's and a readback's write-back never came) where 0 of ~25 did with the copy;
+        // the copy's cost there is ~1 fps. A mirror is made at the submission and does not see the rewrite. Discrete GPUs with
+        // no mirror (GCN since https://github.com/NotRexed/Hookshot/pull/2343, RX_VK_MIRROR=0) keep the default off until it is
+        // measured there. RX_VK_UB_SNAPSHOT=0: off)
+        // (while a parallel replay records a submission's segments (RX_VK_PARALLEL), and for the rest of that submission, what
+        // the segments wrote isn't known here: main's rule then, Intel's copy and the in-place binding elsewhere
+        // (ub_snapshot_main_rule))
+        const bool par = par_active.load(std::memory_order_relaxed) || memory_gpu_write_recording_par();
+        const bool snapshot = par ? ub_snapshot_main_rule() : ub_snapshot_on();
+        const uint64_t guest = u.addr < (1ull << 40) ? u.addr : host->gpu_guest(u.addr);
+        // (a range the GPU writes earlier in this submission is bound in place, where the GPU reads it after that write: a copy
+        // now would not have it. memory_gpu_written_in_recording)
+        const bool gpu_written = snapshot && !par && memory_gpu_written_in_recording(guest, n);
+        BufferRef b = snapshot && !gpu_written ? BufferRef{} : gpu_buffer_bind(u.addr, n, false);
+        static std::atomic<int64_t> after_gpu{0}, after_gpu_copied{0};
+        if (gpu_written) (b && b.offset % align == 0 ? after_gpu : after_gpu_copied).fetch_add(1, std::memory_order_relaxed);
         if (b && b.offset % align == 0) return {b.buffer, b.offset, n};
+        // (a range the GPU wrote that can't be bound in place, unaligned or outside the pools, is still copied below, without
+        // that write, as main does; that copy is not kept for later bindings)
+        static const bool snap_reuse = [] {   // (Intel keeps its old copy-per-binding default; explicit values force either way)
+            const char* e = getenv("RX_VK_UB_SNAPSHOT_REUSE");
+            return e ? env_on("RX_VK_UB_SNAPSHOT_REUSE")
+                     : ub_snapshot_on() && dev.props.vendorID != 0x8086 &&
+                       dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && !pools_mirrored();
+        }();
+        const uint64_t snap_key = u.addr * 0x9E3779B97F4A7C15ull ^ n;
+        const uint64_t view = snapshot && snap_reuse && !gpu_written ? memory_capture_view() : 0;
+        const uint64_t cpu_view = view ? memory_replay_cpu_view() : 0;
+        static std::atomic<int64_t> snap_hits{0};
+        if (view) {
+            auto it = cur->ub_snap.find(snap_key);
+            if (it != cur->ub_snap.end() && it->second.addr == u.addr && it->second.n == n &&
+                it->second.view == view && it->second.cpu_view == cpu_view) {
+                snap_hits.fetch_add(1, std::memory_order_relaxed);
+                return {it->second.buf, it->second.at, n};
+            }
+        }
         const uint64_t at = stream_alloc(n, align);   // (unaligned or outside the pools: copied into the stream)
         if (at == UINT64_MAX) return bi;
         FINE_N(FC_UBO_STREAM, 1);
         // (as the submission had it, not as the game has rewritten it since: the captures' pages)
-        memory_read_as_submitted(u.addr, cur->mapped + at, n);
-        static int64_t copied;
-        if (++copied % 5000 == 1)
-            logf("vk: uniform buffer %#llx +%#llx copied into the stream (%s; %lld so)", (unsigned long long)u.addr,
-                 (unsigned long long)n, b ? "unaligned" : "outside the pools", (long long)copied);
+        // (a copy that could not be read is not kept for the recording's later bindings: each gets its own, as before)
+        if (memory_read_as_submitted(u.addr, cur->mapped + at, n) && view &&
+            cpu_view == memory_replay_cpu_view())
+            cur->ub_snap[snap_key] = {u.addr, n, view, cpu_view, cur->stream, at};
+        static std::atomic<int64_t> copied{0};
+        if (copied.fetch_add(1, std::memory_order_relaxed) % 5000 == 0)
+            logf("vk: uniform buffer %#llx +%#llx copied into the stream (%s; %lld so, %lld reused copies; after a GPU write in "
+                 "the submission: %lld bound in place, %lld copied all the same, unaligned or outside the pools)",
+                 (unsigned long long)u.addr, (unsigned long long)n,
+                 b ? "unaligned" : snapshot && !gpu_written ? "a snapshot" : "outside the pools",
+                 (long long)copied.load(std::memory_order_relaxed), (long long)snap_hits.load(std::memory_order_relaxed),
+                 (long long)after_gpu.load(std::memory_order_relaxed), (long long)after_gpu_copied.load(std::memory_order_relaxed));
         return {cur->stream, at, n};
     }
     return bi;
@@ -5369,6 +5429,7 @@ void draw_flush_recording(int slot) {
     }
 }
 
+bool draw_ub_snapshot_on() { return ub_snapshot_on(); }
 void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     rec_cmd = cmd;
     rec_value = value;
@@ -5417,6 +5478,8 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
              c1_peak.load(std::memory_order_relaxed));
     r.used = 0, r.before = 0;
     r.c1_at.reset();   // (its array kept: emptied at every recording's start, it fills again to about the same size)
+    r.ub_snap.clear();
+    r.ub_snap.reserve(32);
     cur = &r;
     pass() = Pass{};
     work_since_barrier = false;

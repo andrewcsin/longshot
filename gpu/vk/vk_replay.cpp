@@ -2219,6 +2219,7 @@ const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_st
     const auto t_seg0 = std::chrono::steady_clock::now();
     const int64_t wait0 = par_lock_wait_ns.load(), locks0 = par_locks.load();
     par_active = true;
+    par_runs.fetch_add(1, std::memory_order_relaxed);
     std::condition_variable seg_cv;
     std::mutex seg_mu;
     {
@@ -6224,6 +6225,7 @@ void fill_replay_table(MkwVkRenderer& t) {
 }
 
 std::atomic<bool> par_active{false};
+std::atomic<uint64_t> par_runs{0};
 std::atomic<int64_t> par_lock_wait_ns{0}, par_locks{0};
 std::recursive_mutex& par_mutex() {
     return par_mu;

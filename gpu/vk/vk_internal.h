@@ -238,6 +238,7 @@ void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind);
 /// what they share (textures and their uploads, programs, pipelines, samplers, pools and memory stamps) is used under
 /// one lock; the per-draw caches are each thread's own
 extern std::atomic<bool> par_active;
+extern std::atomic<uint64_t> par_runs;   // (each time segments begin to be recorded in parallel: RX_VK_UB_SNAPSHOT's guard)
 extern std::atomic<int64_t> par_lock_wait_ns, par_locks;   // (contention: the time threads waited for it)
 std::recursive_mutex& par_mutex();
 int64_t par_now_ns();
@@ -293,6 +294,11 @@ bool pools_mirrored();   // (vk_memory.cpp mirror_on: the buffer pools have VRAM
 bool memory_sparse_wait(VkSemaphoreSubmitInfo* w);   // (vk_memory.cpp, RX_VK_MIRROR_SPARSE: a submission's wait for the sparse binds; dev.present_mu held)
 uint64_t memory_capture_view();          // (bumped when a capture is published or any page is stamped)
 uint32_t memory_page_stamp(uint64_t gpu); // (that address's page only)
+uint64_t memory_replay_cpu_view();        // (bumped by guest_cpu_write/wrote: a copied range may have changed in this recording)
+void memory_gpu_write_recording_begin(bool track);   // (a submission's start: the GPU writes noted from here, all its parts)
+bool memory_gpu_written_in_recording(uint64_t guest, uint64_t size);
+bool memory_gpu_write_recording_par();   // (this submission has had segments recorded in parallel: their writes aren't noted)
+bool draw_ub_snapshot_on();   // (vk_draw.cpp, RX_VK_UB_SNAPSHOT: uniform buffers copied as submitted)
 uint64_t gpu_pool_end(uint64_t gpu);   // (longshot) where the memory pool holding that address ends, 0: in none (vk_memory.cpp)
 uint64_t gpu_pool_start(uint64_t gpu); // (EvilOOT) and where it begins
 bool create_buffer_cached(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation,

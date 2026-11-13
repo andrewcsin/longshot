@@ -61,6 +61,7 @@ struct Host {   // (GPU addresses below 1 TB are guest addresses)
 } const host_object;
 const Host* host = &host_object;
 std::atomic<bool> par_active{false};
+void memory_gpu_write_recording_note(uint64_t, uint64_t) {}   // (RX_VK_UB_SNAPSHOT's guard: not this model's)
 void memory_table_begin() {}
 bool memory_table_flush() { return false; }
 void memory_protect_gpu(uint64_t, uint64_t) {}

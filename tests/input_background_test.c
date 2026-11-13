@@ -26,6 +26,7 @@ enum { GWL_EXSTYLE = -20, WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x8000000,
        VK_LBUTTON = 1, VK_RBUTTON = 2, VK_MBUTTON = 4, VK_XBUTTON1 = 5, VK_XBUTTON2 = 6 };
 static int front, menu_background, menu_open, bridge_active, bootstrap_polls, pad_merges, key_queries, mouse_queries, focus_queries, commands;
 static uint64_t bridge_buttons;
+static int pads_up, pads_insert;   /* (pads-insert: the pad let go, nothing held; the case drives pad_raw_now) */
 typedef int64_t LONG64;
 volatile LONG64 hos_present_count = 1000;
 static int frame_reads;
@@ -47,7 +48,10 @@ static void ReleaseSRWLockExclusive(SRWLOCK *p) { (void)p; }
 static int pad_bind[HOS_KEY_N][2];   /* (the ocarina note layer reads it; hos_oc_wait stays 0, so nothing is consumed) */
 static SRWLOCK pad_bind_lock = SRWLOCK_INIT;
 static uint64_t pad_after_menu, pad_raw_game;   /* (pad_raw_now stays 0 here: no pad input waits after the menu) */
-static uint64_t bound_pad_buttons(uint64_t raw) { (void)raw; CHECK(!"a pad input waited after the menu"); return 0; }
+static uint64_t bound_pad_buttons(uint64_t raw) {   /* (pads-insert: only B, which the menu had, is held) */
+    CHECK(pads_insert && !raw);
+    return 0;
+}
 static LONG oc_consumed_keys[256];
 static uint64_t oc_consumed_pads;
 volatile uint64_t hos_oc_note_bits; volatile int hos_oc_wait; volatile int hos_oc_last_kind; volatile unsigned hos_oc_beat;
@@ -104,7 +108,9 @@ int hos_sdl_pads(uint64_t *buttons, int32_t stick[4]) {
 void pads_read(uint64_t *buttons, int32_t stick[4]) {
     /* The physical backend boundary is a spy; actual routing merges its result with the script below. */
     if (controls_case) { *buttons |= physical_buttons; return; }
-    pad_merges++; *buttons |= 1ULL << B_B; stick[0] = -12000; stick[2] = 8000;
+    pad_merges++;
+    if (pads_insert) pad_raw_now = !pads_up, pad_raw_game = (uint64_t)!pads_up;
+    if (!pads_up) *buttons |= 1ULL << B_B, stick[0] = -12000, stick[2] = 8000;
 }
 void binds_load(void) {
     key_bind[B_X][0] = 'P';
@@ -450,9 +456,10 @@ int main(int argc, char **argv) {
         return 0;
     }
     front = !strcmp(name, "foreground") || !strcmp(name, "exclusive-foreground");
-    menu_background = !strcmp(name, "pads-menu") || !strcmp(name, "pads-off");
+    menu_background = !strcmp(name, "pads-menu") || !strcmp(name, "pads-off") || !strcmp(name, "pads-insert");
     const int exclusive = !strncmp(name, "exclusive-", 10);
-    const int pads = !exclusive && (front || !strcmp(name, "pads-env") || !strcmp(name, "pads-menu"));
+    const int pads = !exclusive && (front || !strcmp(name, "pads-env") || !strcmp(name, "pads-menu") ||
+                                    !strcmp(name, "pads-insert"));
     const uint64_t physical = pads ? (1ULL << B_B) | (front ? 1ULL << B_X : 0) : 0;
     if (!strcmp(name, "live-background")) {
         packet(0, 0, 0, 0);
@@ -464,6 +471,17 @@ int main(int argc, char **argv) {
         packet(0, 0, 0, 0); /* consumed once, then released at the actual hold boundary */
     } else if (!strcmp(name, "no-script-background")) {
         packet(0, 0, 0, 0);
+    } else if (!strcmp(name, "pads-insert")) {   /* (behind another window, the pads allowed there, the menu open) */
+        pads_insert = 1;
+        menu_open = 1;
+        packet(0, 0, 0, 0);   /* the pad's B and sticks are the menu's */
+        CHECK(pad_merges > 0);   /* (read all the same, so the letting go is seen) */
+        menu_open = 0;
+        packet(0, -12000, 0, 8000);   /* the menu closed, B still held: B waits, the sticks are the game's */
+        pads_up = 1;
+        packet(0, 0, 0, 0);
+        pads_up = 0;
+        packet(1ULL << B_B, -12000, 0, 8000);   /* let go and pressed again: the game's */
     } else {
         packet((1ULL << B_A) | physical, pads ? (front ? 32767 : -12000) : 0, 32767, pads ? 8000 : 0);
         now_ns += 201000000;

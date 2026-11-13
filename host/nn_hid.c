@@ -1022,6 +1022,28 @@ static void move_keys_stick(int x, int y, int percent, int32_t out[2]) {
         logged = percent, hos_log("hid: walking: the movement keys tilt the left stick to %d%% (%d, %d)", percent, out[0], out[1]);
 }
 
+/* (longshot) The pads into the game's input, in front and behind other windows alike: while the Insert menu is open they
+   are its own, as the keyboard is (key()), and after it closed each input it had waits until it is let go (the press
+   that closed it never reaches the game); the others and the sticks count again at once, so one input that stays down
+   (a worn trigger, a second pad) no longer keeps the rest from the game. They are read either way, so the letting go
+   is seen. Whether they were used (a button, or a stick past a third) */
+static int pads_merge(uint64_t *buttons, int32_t stick[4]) {
+    uint64_t pb = 0;
+    int32_t ps[4] = {0};
+    pads_read(&pb, ps);
+    static int menu_was;
+    const int menu = rx_option(1, 0);
+    if (menu || menu_was) pad_after_menu |= (uint32_t)pad_raw_now;   /* (the first read after the close too) */
+    else pad_after_menu &= (uint32_t)pad_raw_now;
+    menu_was = menu;
+    if (!menu) {
+        *buttons |= pad_after_menu ? bound_pad_buttons(pad_raw_game & ~pad_after_menu) : pb;
+        stick_max(stick, ps);
+    }
+    return pb || ps[0] > 12000 || ps[0] < -12000 || ps[1] > 12000 || ps[1] < -12000 || ps[2] > 12000 || ps[2] < -12000 ||
+           ps[3] > 12000 || ps[3] < -12000;
+}
+
 /* *taps: the host's own presses (hos_hid_tap), apart from the rest */
 static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     *buttons = *taps = 0;
@@ -1061,30 +1083,11 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
         static const char *env;
         static int looked;
         if (!looked) looked = 1, env = getenv("HOS_INPUT_BACKGROUND");
-        if (pads_in_background(env, rx_option(4, 0))) pads_read(buttons, stick);
+        if (pads_in_background(env, rx_option(4, 0))) pads_merge(buttons, stick);
         walk_held(0, 0, rx_option(HOS_OPT_WALK_MODE, 0) == 1);   /* (behind: a toggled walk is kept) */
         return;
     }
-    {   /* (longshot) while the Insert menu is open the pads are its own, as the keyboard is (key()), and after it
-           closed each input it had waits until it is let go (the press that closed it never reaches the game); the
-           others and the sticks count again at once, so one input that stays down (a worn trigger, a second pad)
-           no longer keeps the rest from the game */
-        uint64_t pb = 0;
-        int32_t ps[4] = {0};
-        pads_read(&pb, ps);
-        static int menu_was;
-        const int menu = rx_option(1, 0);
-        if (menu || menu_was) pad_after_menu |= (uint32_t)pad_raw_now;   /* (the first read after the close too) */
-        else pad_after_menu &= (uint32_t)pad_raw_now;
-        menu_was = menu;
-        if (!menu) {
-            *buttons |= pad_after_menu ? bound_pad_buttons(pad_raw_game & ~pad_after_menu) : pb;
-            stick_max(stick, ps);
-        }
-        if (pb || ps[0] > 12000 || ps[0] < -12000 || ps[1] > 12000 || ps[1] < -12000 || ps[2] > 12000 || ps[2] < -12000 ||
-            ps[3] > 12000 || ps[3] < -12000)
-            player_used();
-    }
+    if (pads_merge(buttons, stick)) player_used();
     binds_load();   /* (the keys: key_default's, or longshot_options.ini's; the mouse's buttons once its capture is known) */
     for (int i = 0; i < HOS_SW_N; i++)
         if (bound_down(i, 0)) *buttons |= 1ULL << i, player_used();

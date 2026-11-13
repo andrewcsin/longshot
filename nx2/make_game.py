@@ -2538,8 +2538,8 @@ def main(a=None):
     if importlib.util.find_spec("fontTools") is None:
         shutil.rmtree(prompts, ignore_errors=True)
         print("the button prompts of other controllers were not made (no fontTools): the game shows its own", flush=True)
-    # (kept when nothing they are made from changed, in a packaged builder too: its update changes prompt_assets.py's own
-    # content, which the stamp covers, so a new builder still draws them again)
+    # (kept when nothing they are made from changed, in a packaged builder too: the stamp has the builder's release, so the
+    # first build after a builder update draws them again)
     elif run(PY + [os.path.join(HERE, "prompt_assets.py"), "--romfs", romfs, "--out", prompts, "--incremental"],
              check=False, output=sys.stderr):
         print("the button prompts of other controllers were not made: the game shows its own", flush=True)

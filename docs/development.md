@@ -549,12 +549,12 @@ up to 4 on Windows, still run under a smaller number). The builders' `--cli` pas
 Builds keep the button prompts when their source, fonts, game assets, button tables, image overrides,
 Python, package/library versions and generation options still match, and every generated file still has its recorded
 size and content hash. The inputs are checked before and after generation; changed or unreadable inputs leave no reusable
-stamp. The log says `prompts: unchanged, kept` or why it regenerated. Packaged builders keep them too: a builder update
-changes `nx2/prompt_assets.py` or the packages, which the stamp covers, so the first build after it draws them again.
+stamp. The log says `prompts: unchanged, kept` or why it regenerated. Packaged builders keep them too: the stamp has the builder's release, so the first build after a builder update draws
+them again whatever changed in it. `LONGSHOT_FORCE_PROMPTS=1` draws them in any build.
 Generation uses a fresh directory and publishes only a complete set. A failed generator still removes the prompts, so the game shows its own
 icons, as before. An interrupted builder can leave the old set without a stamp; the next build regenerates it.
-The files the game derives at run time are still cleared by every build, including a cache hit; they are not part of
-the stamp. If those files cannot be cleared, the build regenerates rather than trusting them.
+The files the game derives at run time (`host/prompts.c`) are kept with them: the stamp covers `host/prompts.c`, so they
+were made by the same code, and a game running from the folder keeps its files.
 Before checking the cache, builds sweep `.prompts-*` staging directories without following links or Windows reparse
 points. POSIX uses checked directory descriptors and owner locks, with a 24-hour grace period for unmarked legacy
 directories; it skips cleanup if descriptor-safe removal is unavailable. Windows uses only the 24-hour age rule,

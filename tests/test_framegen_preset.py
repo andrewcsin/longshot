@@ -55,6 +55,7 @@ bool menu_refresh = false;
 /* ROW */
 int saves = 0;
 void save() { ++saves; }
+void gfx_limits() {}
 void apply_pad_layout(int) {}
 int detect_pad_layout() { return opts.pad_layout; }
 constexpr int kAutoPreset = 6;   /* (the Quality preset Auto (this PC): apply_auto, not reached here) */

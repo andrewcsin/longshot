@@ -43,7 +43,13 @@ struct Choice {
     int upscaler = 0;
     int resolution = 0;         // (0: the tier's own, as the preset sets it)
     int framegen = -1;          // (the Frame generation row's value; -1: as the player set it. The Steam Deck profile's 2x)
+<<<<<<< HEAD
     bool deck_profile = false;  // (the Deck's menu defaults are eligible when the profile is chosen)
+=======
+    bool vram_auto = false;     // (the VRAM budget row at Auto, the renderer's own rule, over the tier's: the Steam Deck profile)
+    int foliage_distance = -1, object_detail = -1, grass_density = -1, shadow_distance = -1;
+    int contact_shadows = -1, base_quality = -1;
+>>>>>>> 36b74ab2 (feat(graphics): draw distances and low Steam Deck defaults)
     char why[480] = {};
 };
 
@@ -150,7 +156,9 @@ inline Choice choose(const Hardware& h) {
     }
     if (h.deck) {
         c.framegen = 2, c.deck_profile = true;
-        add(c, "Frame generation 2x");
+        c.foliage_distance = 25, c.object_detail = 100, c.grass_density = 0;
+        c.shadow_distance = 25, c.contact_shadows = 0, c.base_quality = 0;
+        add(c, "Frame generation 2x; foliage/shadows 25%; grass/contact shadows off; object detail 100%; base quality Normal");
     }
     return c;
 }

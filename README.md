@@ -367,6 +367,10 @@ The profile line describes the policy; the precompile log says whether graphics 
 (start mode only, never a shader-preparation process). Threaded rendering Off disables the profile's recorder too.
 Auto saves its profile transitions: turning `RX_VK_STEAM_DECK` off once and removing it can initialize Frame generation
 to 2x again next time. Keep `steam_deck=0` for a persistent opt-out.
+Auto also starts new draw-distance rows at foliage/shadows 25%, grass/contact shadows Off,
+object detail 100% and base quality Normal. Saved choices and `RX_OOT_*` overrides win.
+These values reduced draws 2400 to 2330 and GPU time 41 to 37 ms in Hookshot on the Deck;
+Longshot's warm-run FPS and draw count still need measurement on the Deck.
 
 The largest gain on the Deck is its GPU clock, which the game cannot set itself. In Gaming Mode, open the Quick Access
 menu (the **...** button), then **Performance**: turn on **Use per-game profile** and **Manual GPU clock control**, and
@@ -476,7 +480,13 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | HDR contrast | 50% to 200% around mid grey, in steps of 5 (while HDR is on) | 100% |
 | | HDR tone mapper | Vanilla (the game's curve), PsychoV35 (RenoDX's; with HDR set to Native). Compatible DLSS/DLAA, FSR 4/native AA and shared-chain FSR 3.1 upscaling run automatically; `RX_VK_PSYCHOV35_DLSS=0` disables that compatibility route. Off and the spatial/FXAA TAAU replacement support PsychoV35 directly. FSR 3.1 FG remains separately opt-in and 2x only; legacy own-input FSR upscaling remains unsupported | Vanilla |
 | | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x |
+| | Foliage distance | 25% to 150% (400% uncapped), in steps of 25; applies immediately | 100% (original) |
+| | Object detail | 100% to 250% (400% uncapped), in steps of 25; applies immediately | 100% (original) |
+| | Grass density | None, 25% to 200% (300% uncapped), in steps of 25; applies immediately | 100% (original) |
+| | Shadow distance | 25% to 200% (400% uncapped), in steps of 25; applies immediately | 100% (original) |
 | | Shadow resolution | Auto (for the card's memory), Game's (1600), High (2200), Highest (3072): the sun's shadow maps, applies at once | Auto |
+| | Contact shadows | On, Off | On |
+| | Base quality | Normal, Low (handheld) | Normal |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | | Threaded rendering | Auto, On, Off (after a restart). Auto is On with 12 or more processor threads for the game | Auto |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
@@ -525,6 +535,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | Developer: Descriptor reuse | Off, On (changes at once) | On |
 | | Developer: Sampler cache | Off, On (changes at once) | Off |
 | | Developer: Robust buffers | Auto, Off, On (after a restart) | Auto |
+| | Developer: Uncap detail sliders | Off, On: the four detail rows above past their safe max | Off |
 | | Developer: ASTC as RGBA8 | Off, On (after a restart) | Off |
 | | Developer: Intel shader compiles | Auto, Side by side, One at a time (after a restart; Intel graphics on Windows only) | Auto |
 

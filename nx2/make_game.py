@@ -1541,8 +1541,11 @@ def game_env(environ=None):
     return env
 
 
-def not_prepared(why):
-    print("%s (%s): the game prepares them at its first start" % (NOT_PREPARED, why), flush=True)
+FIRST_START = "the game prepares them at its first start"   # (the builders' windows tell this ending from the others)
+
+
+def not_prepared(why, then=FIRST_START):
+    print("%s (%s): %s" % (NOT_PREPARED, why, then), flush=True)
 
 
 # (Compile shaders, the builders' and the launcher's choice: compile_shaders= in the game folder's longshot_options.ini, the
@@ -1625,7 +1628,10 @@ def prepare_shaders(cmd, folder=None, silence=PREPARE_SILENCE):
     elif code == 3:
         not_prepared("no usable Vulkan here")
     elif code == 4:   # (gpu/vk/vk_main.cpp prepare_watchdog: nothing moved for minutes, the driver stuck after a fault in it)
-        not_prepared("the GPU driver stopped responding")
+        # (it left longshot_prepare_skipped beside the game: its starts skip the preparation too, so none stops in the same place,
+        # until a --prepare-shaders run goes through and removes it)
+        not_prepared("the GPU driver stopped responding",
+                     "the game builds each shader when it first draws it, and the next build or update tries the preparation again")
     elif code:
         not_prepared("the game stopped with exit status %d" % code)
     return code

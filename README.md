@@ -409,7 +409,8 @@ own menu font, read into memory from your game files (the romfs folder the game 
 drawn. It is never copied anywhere, and Longshot does not include it. Without it, or if it has no Latin letters, they use
 Libertinus, which Longshot includes.
 
-The rows marked "after a restart" below are read when the game starts. While one is changed, it is tagged "After
+The rows marked "after a restart" below are read when the game starts. The help of such a row says "Takes effect
+after a restart" before you change it, and in gold once you have. While one is changed, it is tagged "After
 restart" and the help on the Graphics tab lists it; closing the menu then asks whether to restart now. **Later** keeps
 the change for the next start (and is not asked again until you change one of those rows); **Restart now** saves your
 choices and starts the game again, so progress since your last save is lost.

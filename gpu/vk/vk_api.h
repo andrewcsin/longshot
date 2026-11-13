@@ -186,7 +186,7 @@ typedef struct MkwVkCoopView {
     uint8_t category[HOS_COOP_RULE_CATEGORIES], feature_count, feature_id[HOS_COOP_FEATURES];
     int16_t feature_value[HOS_COOP_FEATURES];
     char maker_key[24], room_title[40];
-    int32_t temporary_save;   /* native save mounts point to a local copy until exit */
+    int32_t temporary_save;   /* (version 26) native save mounts point to a local copy until exit */
     char save_note[160];
     /* (version 27; 26 belongs to the temporary-profile view) cancellation explanations only, not consent tokens. */
     uint32_t membership_revision;   /* signed admission/removal sets changed, even with an unchanged visible roster */

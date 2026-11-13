@@ -1,0 +1,3 @@
+| Date | Build | OS / desktop | GPU / driver | CPU / RAM | Settings | Where | Result |
+|---|---|---|---|---|---|---|---|
+| 2026-11-12 | v2.1.0-rc.3-249-g48e2fe4: https://github.com/NotRexed/Hookshot/pull/2306's three commits on main 87991bc, built from source (llvm-mingw, no FSR 4) | Windows 11 (build 26300), headless | RTX 5080 16 GB, 621.14 | Ryzen 9 9900X3D, 64 GB | Default options (2048x1152 output, Resolution 100%), 60 fps cap with normal pacing, sound off; https://github.com/NotRexed/Hookshot/pull/2306's native float add | Kakariko Village, then Death Mountain Trail, child, Link standing 150 s in each | GPU time median 6.70 ms (6.5-7.5, 75 reports) in Kakariko, 4.60 ms (4.4-5.2, 75) on the trail |

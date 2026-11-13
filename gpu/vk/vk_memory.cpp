@@ -92,6 +92,7 @@ struct Pool {
     enum : uint8_t { MIRROR_NONE, MIRROR_WANTED, MIRROR_ON, MIRROR_REFUSED } mstate = MIRROR_NONE;
     VkBuffer mirror = VK_NULL_HANDLE;
     VmaAllocation mirror_alloc = nullptr;
+    uint64_t mirror_retry_epoch = 0;   // (non-zero when refused due to transient VRAM budget: retry once past this epoch)
     uint64_t synced_gen = 0;     // every page stamped up to this generation is in the mirror
     uint64_t synced_epoch = 0;   // the submission that last brought it up to date
     uint64_t last_value = 0;     // (the newest submission that bound it: its mirror is in use until that one is done)
@@ -236,15 +237,23 @@ constexpr VkBufferUsageFlags kUsage =
 struct UdmabufCreate { uint32_t memfd, flags; uint64_t offset, size; };
 constexpr unsigned long kUdmabufCreate = (1ul << 30) | (sizeof(UdmabufCreate) << 16) | ('u' << 8) | 0x42;   // (_IOW('u', 0x42, ...))
 int dmabuf_memfd = -2, dmabuf_dev = -1, dmabuf_failures = 0;
-uint64_t dmabuf_limit = 0;
+uint64_t dmabuf_limit = 0, dmabuf_succeeded = 0;
+
+void disable_dmabuf_imports(const char* why) {
+    if (dmabuf_memfd >= 0) logf("vk: disabling udmabuf pool imports (%s); falling back to host-pointer imports", why);
+    dmabuf_memfd = -1;
+}
 
 /// The memory of guest [lo, lo + size) as an imported dma-buf; VK_NULL_HANDLE when udmabuf or the import refused it
 VkDeviceMemory dma_buf_memory(uint64_t lo, uint64_t size) {
     UdmabufCreate c{(uint32_t)dmabuf_memfd, 1 /* UDMABUF_FLAGS_CLOEXEC */, lo, size};
     const int fd = ioctl(dmabuf_dev, kUdmabufCreate, &c);
     if (fd < 0) {
+        const int err = errno;
         if (dmabuf_failures++ < 8)
-            logf("vk: guest %#llx..%#llx: no udmabuf (errno %d)", (unsigned long long)lo, (unsigned long long)(lo + size), errno);
+            logf("vk: guest %#llx..%#llx: no udmabuf (errno %d)", (unsigned long long)lo, (unsigned long long)(lo + size), err);
+        if (!dmabuf_succeeded && (err == EINVAL || err == EBADFD || err == EPERM))
+            disable_dmabuf_imports("udmabuf rejected guest memfd");
         return VK_NULL_HANDLE;
     }
     static uint32_t type = UINT32_MAX;   // (the same for every dma-buf of the window: asked once)
@@ -261,7 +270,7 @@ VkDeviceMemory dma_buf_memory(uint64_t lo, uint64_t size) {
         }
         if (type == UINT32_MAX) {
             close(fd);
-            if (dmabuf_failures++ < 8) logf("vk: a dma-buf of guest memory has no memory type");
+            disable_dmabuf_imports("driver reports no memory type for udmabuf");
             return VK_NULL_HANDLE;
         }
     }
@@ -282,8 +291,11 @@ VkDeviceMemory dma_buf_memory(uint64_t lo, uint64_t size) {
         if (dmabuf_failures++ < 8)
             logf("vk: guest %#llx..%#llx: its dma-buf not imported (VkResult %d)", (unsigned long long)lo,
                  (unsigned long long)(lo + size), (int)r);
+        if (!dmabuf_succeeded && r != VK_ERROR_OUT_OF_DEVICE_MEMORY)
+            disable_dmabuf_imports("driver rejected udmabuf import");
         return VK_NULL_HANDLE;
     }
+    dmabuf_succeeded++;
     return memory;
 }
 
@@ -5458,7 +5470,8 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
         const uint64_t off = guest - p->lo;
         if (p->last_value < mem_rec_value) p->last_value = mem_rec_value;
         __atomic_fetch_add(&p->heat, Pool::heat_of(size), __ATOMIC_RELAXED);   // (longshot: mirrors_by_heat)
-        if (!mirror_on() || !mirror_upload || p->mstate == Pool::MIRROR_REFUSED || p->mstate == Pool::MIRROR_WANTED) {
+        if (!mirror_on() || !mirror_upload || p->mstate == Pool::MIRROR_WANTED ||
+            (p->mstate == Pool::MIRROR_REFUSED && (!p->mirror_retry_epoch || mirror_epoch < p->mirror_retry_epoch))) {
             note_in_place_read(!mirror_upload);
             return remember({p->buffer, off, size, 0});
         }
@@ -5488,6 +5501,14 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
     if (p->last_value < mem_rec_value) p->last_value = mem_rec_value;
     __atomic_fetch_add(&p->heat, Pool::heat_of(size), __ATOMIC_RELAXED);   // (longshot: mirrors_by_heat)
     const uint64_t off = guest - p->lo;
+    if (p->mstate == Pool::MIRROR_REFUSED && p->mirror_retry_epoch && mirror_epoch >= p->mirror_retry_epoch) {
+        if (mirror_bytes + (p->hi - p->lo) <= mirror_budget()) {
+            p->mstate = Pool::MIRROR_NONE;
+            p->mirror_retry_epoch = 0;
+        } else {
+            p->mirror_retry_epoch = mirror_epoch + 120;
+        }
+    }
     if (!mirror_on() || !mirror_upload || p->mstate == Pool::MIRROR_REFUSED) {
         if (written) note_direct_write(*p, off, size);
         if (mirror_on()) { auto& e = direct_by_pool[p->lo]; e.first++, e.second = mirror_upload ? (int)p->mstate : 9; direct_bytes_by_pool[p->lo] += size; }
@@ -6378,6 +6399,7 @@ bool mirror_make(Pool& pool) {
         if (mirror_bytes + take > mirror_budget() || n > (1ull << 30) || tight || small_full) {
             if (sparse_buf) sparse_buffer_unused(sparse_buf, n, sparse_req, spare_after);
             p->mstate = n > (1ull << 30) ? Pool::MIRROR_REFUSED : Pool::MIRROR_NONE;
+            if (n > (1ull << 30)) p->mirror_retry_epoch = 0;
             static int logged;
             if (logged++ < 8)
                 logf("vk: pool %#llx (%llu MB, its mirror %llu MB) stays in system memory: the mirrors have %llu MB of %llu",
@@ -6397,16 +6419,19 @@ bool mirror_make(Pool& pool) {
         }
         if (sparse_buf) p->sparse_made = n;   // (what the next mirror of this size may take its buffer by, mirror_free)
         if (!sparse_buf && !create_device_buffer(n, kUsage, p->mirror, p->mirror_alloc)) {
-            // (longshot: again after 256, 512, ... submissions, eight times at most)
+            // (longshot: again after 256, 512, ... submissions, eight times at most; without mirrors_by_heat, once the budget has
+            // room 120 submissions on, gpu_buffer_bind)
             const bool again = mirror_heat_on() && p->refusals < 8;
             p->mstate = again ? Pool::MIRROR_NONE : Pool::MIRROR_REFUSED;
             if (again) p->retry_epoch = mirror_epoch + (256ull << p->refusals), p->refusals++;
+            else if (!mirror_heat_on()) p->mirror_retry_epoch = mirror_epoch + 120;
             static int logged_refused;
             if (logged_refused++ < 16)
                 logf("vk: pool %#llx (%llu MB): its mirror's VRAM refused by the driver (%s)", (unsigned long long)p->lo,
-                     (unsigned long long)(n >> 20), again ? "tried again later" : "never again");
+                     (unsigned long long)(n >> 20), again || p->mirror_retry_epoch ? "tried again later" : "never again");
             return false;
         }
+        p->mirror_retry_epoch = 0;
         {   // (longshot) the page table points at the mirror: what the GPU wrote is there, and guest memory has it only after the write-back
             const uint64_t ma = buffer_address(p->mirror);
             if (p->sparse)

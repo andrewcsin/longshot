@@ -2461,6 +2461,7 @@ int main(int argc, char **argv) {
 #endif
     int hos_display_init(void);
     void hos_display_loop(void);
+    void hos_display_poll_close(void);
     hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there, --prepare-shaders too: host/game_layout.c) */
     {
         void hos_relaunch_keep_env(void);   /* (host/hos_relaunch.c: whether the game was given a stderr, for a restart) */
@@ -2495,7 +2496,9 @@ int main(int argc, char **argv) {
     }
     SetThreadDescription(t, L"Game");
     if (window) hos_display_loop();   /* (does not return: the window's events until the process ends) */
-    WaitForSingleObject(t, INFINITE);
+    if (!window && !prepare_shaders) {
+        while (WaitForSingleObject(t, 50) == WAIT_TIMEOUT) hos_display_poll_close();
+    } else WaitForSingleObject(t, INFINITE);
     return 0;
 }
 #endif

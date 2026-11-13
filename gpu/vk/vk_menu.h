@@ -129,6 +129,9 @@ constexpr int kAutoPreset = 6;   // (the Quality preset Auto (this PC): menu_aut
 
 void menu_init();             // (the options from the file, once)
 void menu_auto_for_gpu(const VkPhysicalDeviceProperties& props, ::auto_settings::Hardware hw);   // (the card chosen: Auto's profile)
+/// (longshot) steam_deck= in the options file, a line no row writes (save keeps it): 1 on, 0 off, -1 none, the Steam Deck
+/// profile's Auto (auto_settings.h deck_mode)
+int menu_steam_deck();
 void menu_auto_tune(double gpu_ms, double draws, double fps);   // (the replay's 120-present windows: Auto (this PC) measured in play)
 /// (longshot) The V-Sync row as this run applies it: RX_VK_FIFO=1 is On and RX_VK_IMMEDIATE=1 Off, whatever the row says
 /// (for the run only: the row keeps the player's choice). 0 Auto, 1 On, 2 Off

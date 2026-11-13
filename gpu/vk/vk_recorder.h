@@ -184,10 +184,24 @@ inline bool parallel_configured() {
 /// menu_threaded_rendering, set by vk_replay.cpp before anything runs): true, the recorder thread, as RX_VK_RECORDER=thread.
 /// Asked only with RX_VK_RECORDER unset: the switch, when set, is over the row. Null: no menu (the checks), off
 inline bool (*g_setting_thread)() = nullptr;
-/// RX_VK_RECORDER: sync; defer, thread (serial only: refused, off, with RX_VK_PARALLEL); anything else, off.
-/// Unset: off, or thread where the Threaded rendering row says so (g_setting_thread), refused as the switch's thread is
+/// (longshot) The mode while RX_VK_RECORDER is unset: OFF, or what a profile asked for before the first vkCmd* (vk_main.cpp: the
+/// Steam Deck profile's THREAD), taken as the variable's value would be (refused with RX_VK_PARALLEL too)
+inline std::atomic<int> g_unset_mode{OFF};
+/// RX_VK_RECORDER's value, else the profile's mode by its name; null: neither
+inline const char* requested() {
+    if (const char* e = getenv("RX_VK_RECORDER")) return e;
+    const int m = g_unset_mode.load(std::memory_order_relaxed);
+    return m == SYNC ? "sync" : m == DEFER ? "defer" : m == THREAD ? "thread" : nullptr;
+}
+/// A profile's mode for while RX_VK_RECORDER is unset. false: too late, the mode was read already (a vkCmd* came first)
+inline bool set_unset_mode(int m) {
+    g_unset_mode.store(m, std::memory_order_relaxed);
+    return g_mode.load(std::memory_order_relaxed) < 0;
+}
+/// RX_VK_RECORDER (or the profile's mode): sync; defer, thread (serial only: refused, off, with RX_VK_PARALLEL); anything else,
+/// or unset, off
 inline int mode_from_env(bool* refused) {
-    const char* e = getenv("RX_VK_RECORDER");
+    const char* e = requested();
     *refused = false;
     if (!e && g_setting_thread && g_setting_thread()) e = "thread";
     if (!e) return OFF;
@@ -218,7 +232,7 @@ inline int mode_init() {
     if (refused)   // (once: the thread that set the mode)
         ::mkwvk::logf("vk: RX_VK_RECORDER=%s refused: RX_VK_PARALLEL=%s records a command buffer on several threads (deferred "
                       "packets are the recording thread's own); the recorder is off",
-                      getenv("RX_VK_RECORDER") ? getenv("RX_VK_RECORDER") : "thread (the Threaded rendering setting)",
+                      requested() ? requested() : "thread (the Threaded rendering setting)",
                       getenv("RX_VK_PARALLEL"));
     else if (m == DEFER)
         ::mkwvk::logf("vk: RX_VK_RECORDER=defer: vkCmd* packed and held, drained in order at each command buffer begin, end and "

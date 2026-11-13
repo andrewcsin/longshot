@@ -43,6 +43,8 @@ def build(cc, tmp):
     program = r'''#include <windows.h>
 #include <stdarg.h>
 #include "hos_atomic_file.h"
+#include "hos_fopen_read.h"
+#include "hos_fopen_write.h"
 #define SEP '/'
 #define SEP_S "/"
 static void hos_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); putchar(10); }

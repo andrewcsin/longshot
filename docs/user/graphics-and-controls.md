@@ -136,6 +136,7 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Skip opening | Off, On (skips the new-game opening: the story movie and Navi waking Link; later cutscenes and the title screen stay) | Off |
 | | Bug report | Saves a report into a new folder in `bug-reports` | |
 | Controls | Controller in background | Off, On | Off |
+| | Keyboard | Auto (only without a connected controller), On, Off; applies to gameplay and menu navigation; F1 and the enabled Insert shortcut remain available | Auto |
 | | Mouse camera | As the stick, Native, Off | As the stick |
 | | Disable camera centering | Off, On | Off |
 | | Mouse sensitivity | 0.10 to 5.00, in steps of 0.10 | 1.00 |

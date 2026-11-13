@@ -4689,13 +4689,19 @@ void menu_tick() {
     const bool mine = pid == GetCurrentProcessId();
     struct MicTick { bool focused; ~MicTick() { mic_test_tick(focused); } } mic_tick{mine};
     bool press[K_N] = {};
+    bool keyboard_enabled[K_N] = {};
     for (int i = 0; i < K_N; i++) {
         const bool down = mine && (GetAsyncKeyState(keys[i]) & 0x8000) != 0;
         const bool queued = host && host->take_key_press && host->take_key_press(keys[i]);
         // Read both keys even if one is disabled, so old presses cannot toggle the menu after a change.
         // (F1 always opens the menu; Menu shortcut's F1 only leaves Insert to an overlay)
-        const bool enabled = keys[i] != VK_INSERT || opts.menu_shortcut != 1;   // (Insert: all but F1 only)
-        press[i] = enabled && (host && host->take_key_press ? mine && queued : down && !held[i]);
+        // Drain queued events and track key edges even when the keyboard policy suppresses them (issue #1563):
+        // the same Auto/On/Off rule as gameplay's key(); F1 and the enabled Insert shortcut stay exempt.
+        const bool emergency = keys[i] == VK_INSERT || keys[i] == VK_F1;
+        const bool enabled = (keys[i] != VK_INSERT || opts.menu_shortcut != 1) &&
+                             (emergency || !host || !host->keyboard_counts || host->keyboard_counts(keys[i]));
+        keyboard_enabled[i] = enabled;
+        press[i] = keyboard_enabled[i] && (host && host->take_key_press ? mine && queued : down && !held[i]);
         held[i] = down;
         if (press[i]) pad_last = false;   // (the keys: their names in the prompts)
     }
@@ -4753,7 +4759,7 @@ void menu_tick() {
         const int pads[5] = {0, HOS_PAD_UP, HOS_PAD_DOWN, HOS_PAD_LEFT, HOS_PAD_RIGHT};
         const int64_t t = prof_now();
         for (int i = 1; i <= 4; i++) {
-            const bool down = held[i] || (open_now.load() && listening != 1 && (raw >> pads[i] & 1));
+            const bool down = (keyboard_enabled[i] && held[i]) || (open_now.load() && listening != 1 && (raw >> pads[i] & 1));
             if (!down) { held_since[i] = 0; continue; }
             if (!held_since[i]) { held_since[i] = t, next_repeat[i] = t + 350000000LL; continue; }
             if (t >= next_repeat[i] && open_now.load() && listening == 0) {

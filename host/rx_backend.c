@@ -369,6 +369,7 @@ static float host_wide_menus(uint32_t keep_mask) {   /* (MkwVkHost.wide_menus) *
 }
 int hos_mouse_pointer(MkwVkPointer *out);   /* display.c, posix/display_sdl.c */
 int hos_sdl_gyro_status(void);   /* pad_sdl.c */
+int hos_keyboard_counts(int key);   /* nn_hid.c: shared menu/gameplay keyboard policy */
 extern const char *hos_romfs_dir;   /* nn_fs.c, set by hos_main.c */
 static const char *host_romfs_dir(void) { return hos_romfs_dir; }
 const char *hos_options_file(void);   /* options_path.c */
@@ -476,6 +477,7 @@ static const MkwVkHost vk_host = {
     hos_mod_info, hos_mod_edit, hos_mods_changed, hos_cheat_info, hos_cheat_set,
     host_ab_value,  /* (version 36, longshot: a renderer switch's A/B value, host/hos_ab.c) */
     nvn_output_preview_request,
+    hos_keyboard_counts,   /* (version 42, longshot: the Keyboard Auto/On/Off policy, host/nn_hid.c, issue #1563) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

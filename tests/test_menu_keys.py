@@ -133,7 +133,8 @@ static struct {
     void (*audio_output_select)(const char*);
     void (*monitor_select)(const char*);
     int (*binding)(int, int, int);
-} queue_host{40, bind_test, take_key_press, nullptr, nullptr, nullptr, nullptr, binding_test}, *host;
+    int (*keyboard_counts)(int);
+} queue_host{40, bind_test, take_key_press, nullptr, nullptr, nullptr, nullptr, binding_test, nullptr}, *host;
 
 static bool keyboard_toggle(int mode, int key, bool queued, bool has_focus = true) {
     opts.menu_shortcut = mode;

@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 41   /* (40: HOS_BIND_SPRINT_TOGGLE; 41: live output preview) */
+#define MKWVK_API_VERSION 42   /* (40: HOS_BIND_SPRINT_TOGGLE; 41: live output preview; 42: shared keyboard policy) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -68,6 +68,12 @@ enum { HOS_OPT_SKIP_OPENING = 52 };
 enum { HOS_OPT_FPS_CAP = 53 };
 /* Hold-to-toggle's enabled Switch buttons, 1 << HOS_SW_*. Off (zero) by default; the existing option callback. */
 enum { HOS_OPT_HOLD_TOGGLE = 54 };
+/* (HOS_OPT_KEYBOARD, 99: Controls' Keyboard row, host/nn_hid.c keyboard_counts: 0 Auto, 1 On, 2 Off. Auto counts the
+   keyboard's controls and the Insert menu's keys only while no controller is connected; mouse buttons stay independent, and
+   F1 and the enabled Insert shortcut always answer. The renderer's key intake asks the same member, so gameplay and the menu
+   answer by one rule (issue #1563). The existing option callback: no new member. 99 because 62 to 70, 80, 88 and 90 are
+   taken by open pull requests and 93, 97 and 98 are main's) */
+enum { HOS_OPT_KEYBOARD = 99 };
 /* Audio output: 0 Auto, 1 Stereo, 2 5.1, 3 Mono. Only Mono averages final stereo output live. */
 enum { HOS_OPT_AUDIO_OUTPUT = 57 };
 /* (HOS_OPT_SPRINT, 97: the Controls tab's Sprint row, host/nn_hid.c sprint_step: 1 on, 0 Sprint's key and button do
@@ -363,6 +369,10 @@ typedef struct MkwVkHost {
     int (*ab_value)(const char *name, int normal);
     /* Version 41: request a live output preview. */
     int (*output_preview_request)(uint32_t width, uint32_t height);
+    /* (version 42, longshot) shared keyboard acceptance policy; mouse buttons stay independent. nn_hid.c's
+       keyboard_counts(): 0 Auto (the keyboard's controls count only while no controller is connected), 1 On, 2 Off —
+       gameplay's key() and the Insert menu's own key intake answer by the same rule (issue #1563) */
+    int (*keyboard_counts)(int key);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

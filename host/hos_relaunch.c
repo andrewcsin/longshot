@@ -17,6 +17,7 @@
 #include <string.h>
 #include <windows.h>
 #include "hos_relaunch.h"
+#include "coop_profile.h"
 
 static volatile LONG relaunch_asked;
 
@@ -45,17 +46,17 @@ void hos_relaunch_keep_env(void) {
     FreeEnvironmentStringsW(b);
 }
 
-static void relaunch(void) {
+static int relaunch(void) {
     wchar_t exe[MAX_PATH * 4];
     const DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH * 4);
     if (!n || n >= MAX_PATH * 4) {
         hos_log("restart: this executable's path was not found: the game only exits");
-        return;
+        return 0;
     }
     const wchar_t *line = GetCommandLineW();
     const size_t len = wcslen(line);
     wchar_t *cmd = (wchar_t *)malloc((len + 1) * sizeof *cmd);   /* (CreateProcessW may write into it) */
-    if (!cmd) return;
+    if (!cmd) return 0;
     memcpy(cmd, line, (len + 1) * sizeof *cmd);
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
@@ -68,6 +69,13 @@ static void relaunch(void) {
     swprintf(pid, 16, L"%lu", (unsigned long)GetCurrentProcessId());
     SetEnvironmentVariableW(L"HOS_RESTART_OF", pid);
     wchar_t *env = start_env ? hos_relaunch_env_block(start_env, L"HOS_RESTART_OF", pid) : NULL;   /* (NULL: this one's) */
+    const char *ticket = coop_profile_restart_token();
+    wchar_t value[33];
+    for (unsigned i = 0; i <= strlen(ticket); i++) value[i] = (unsigned char)ticket[i];
+    wchar_t *profile_env = env ? hos_relaunch_env_block(env, L"HOS_COOP_PROFILE_TICKET", value) : NULL;
+    if (!profile_env) { free(cmd); free(env); return 0; }
+    free(env);
+    env = profile_env;
     /* (a game given its standard handles (a run of scripts/longshot_ctl.py, whose log.txt is the game's stderr) passes
        them on, so the game started again logs where this one did. Only those handles are inherited
        (PROC_THREAD_ATTRIBUTE_HANDLE_LIST), never another this process holds open, and each only while it is still the
@@ -119,8 +127,8 @@ static void relaunch(void) {
             memcpy(cmd, line, (len + 1) * sizeof *cmd);   /* (as it was: CreateProcessW may have written into it) */
         }
     }
-    if (started ||
-        CreateProcessW(exe, cmd, NULL, NULL, FALSE, env ? CREATE_UNICODE_ENVIRONMENT : 0, env, NULL, &si, &pi)) {
+    if (!started) started = CreateProcessW(exe, cmd, NULL, NULL, FALSE, CREATE_UNICODE_ENVIRONMENT, env, NULL, &si, &pi) != 0;
+    if (started) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     } else {
@@ -129,6 +137,7 @@ static void relaunch(void) {
     }
     free(cmd);
     free(env);
+    return started;
 }
 #else
 #include <dirent.h>
@@ -146,13 +155,24 @@ void hos_relaunch_keep_env(void) {
     start_err_given = err && err != INVALID_HANDLE_VALUE && GetFileType(err) != FILE_TYPE_UNKNOWN;
 }
 
-static void relaunch(void) {
+static int relaunch(void) {
     HosRelaunch r;
     if (!hos_relaunch_command("/proc/self/cmdline", "/proc/self/environ", &r)) {
         hos_log("restart: this process's command was not found: the game only exits");
         hos_log_flush();
-        return;
+        return 0;
     }
+    /* Replace rather than inherit an earlier one-use ticket from /proc/environ. */
+    const char *ticket = coop_profile_restart_token();
+    char ticket_env[64];
+    snprintf(ticket_env, sizeof ticket_env, "HOS_COOP_PROFILE_TICKET=%s", ticket);
+    char **env = calloc((size_t)r.envc + 2, sizeof *env);
+    if (!env) return 0;
+    int count = 0;
+    for (int i = 0; i < r.envc; i++)
+        if (strncmp(r.envp[i], "HOS_COOP_PROFILE_TICKET=", 23)) env[count++] = r.envp[i];
+    if (*ticket) env[count++] = ticket_env;
+    r.envp = env;
     /* (every file this process opened closes with it, as at an exit: the new one opens its own) */
     DIR *d = opendir("/proc/self/fd");
     if (d) {
@@ -178,6 +198,7 @@ static void relaunch(void) {
     if (log_err >= 0) dup2(log_err, STDERR_FILENO), close(log_err);
     hos_log("restart: the game could not be started again: it only exits");
     hos_log_flush();
+    return 0;
 }
 #endif
 
@@ -203,6 +224,6 @@ void hos_window_closed_exit(void) {
     const int again = relaunch_asked != 0;
     hos_log(again ? "display: window closed for a restart (the Insert menu's Restart now)" : "display: window closed, exiting");
     hos_close_finish();
-    if (again) relaunch();
+    if (!again || !relaunch()) coop_profile_restart_failed();
     ExitProcess(0);
 }

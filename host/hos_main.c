@@ -2193,6 +2193,18 @@ static int game_main(int argc, char **argv) {
     recover_writes();   /* (what a write of a setting that a kill cut left: before anything reads the settings) */
     CreateDirectoryA(hos_user_dir, NULL);
     hos_options_carry();   /* (a game folder's settings from before into the user folder, once: host/options_path.c) */
+    {
+        int coop_profile_init(const char *, const char *);
+        if (!coop_profile_init(hos_user_dir, getenv("HOS_COOP_PROFILE_TICKET"))) {
+            hos_log("coop: temporary profile ticket failed; no save was mounted. Start again normally to use your own saves.");
+            return 1;
+        }
+#ifdef _WIN32
+        _putenv("HOS_COOP_PROFILE_TICKET=");
+#else
+        unsetenv("HOS_COOP_PROFILE_TICKET");
+#endif
+    }
     if (!reserve_guest()) {
         fprintf(stderr, "cannot reserve the guest window\n");
         return 1;

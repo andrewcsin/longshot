@@ -310,6 +310,7 @@ const char *hos_options_file(void) {   /* (host/options_path.c: beside the game,
     snprintf(p + n, sizeof p - n, "longshot_options.ini");
     return p;
 }
+int hos_ini_option(const char *key, int otherwise) { (void)key; return otherwise; }
 void hos_mods_init(const char *image_path);
 int hos_mods_romfs(const char *rel, char *out, size_t cap);
 const char *hos_romfs_dir;

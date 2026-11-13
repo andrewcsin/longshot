@@ -1,0 +1,3 @@
+| Date | Build | OS / desktop | GPU / driver | CPU / RAM | Settings | Where | Result |
+|---|---|---|---|---|---|---|---|
+| 2026-11-12 | v2.1.0-rc.3-313-g9b6072cd (source 006e7dfe), main built from source (llvm-mingw, no DLSS) | Windows 11 Home, fullscreen 5120x1440 (immediate, V-Sync off) | RTX 4090, 621.01 | Core i9-13900K, 64 GB | 2560x1440 output, uncapped (`HOS_FPS_MAX=1000`), `RX_VK_RECORDER=thread`; a warm-up run first; this run: without `RX_VK_RECORDER` (the default, off) | Kokiri Forest from a save, the same 2-minute walk each run (1,000-4,500 draws a frame) | Two runs: 8.74 and 8.62 ms replay a frame, 81.9 and 80.8 fps (medians); by draw-count bin as in the row above |

@@ -3474,6 +3474,10 @@ def main(a=None):
         print("the button prompts of other controllers were not made: the game shows its own", flush=True)
         shutil.rmtree(prompts, ignore_errors=True)
     PHASES.part("button prompts")
+    # Private co-op actors: model and animations from this user's game, loaded only with the animation switch.
+    run(PY + [os.path.join(HERE, "coop_players_assets.py"), "--romfs", romfs,
+              "--out", os.path.join(out, "coop-players", "romfs")], output=sys.stderr)
+    PHASES.part("co-op player assets")
     icon = os.path.join(ROOT, "assets", "longshot.png")
     if LINUX and not game_title.write_png(out, os.path.join(out, "longshot.png")) and os.path.exists(icon):   # (the window's icon: host/posix/display_sdl.c; the game's own when its .nup had one)
         copy_writable(icon, os.path.join(out, "longshot.png"))   # (a second build overwrites the first's)

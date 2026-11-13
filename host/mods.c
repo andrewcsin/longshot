@@ -37,6 +37,12 @@
 #include <ctype.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "../gpu/vk/compat/longshot_env.h"
+
+int hos_ini_option(const char *key, int otherwise);
+static int coop_assets_ready;
+static char coop_assets_root[MAX_PATH];
+int hos_coop_players_assets(void) { return coop_assets_ready; }
 
 uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit);   /* zs.c */
 uint64_t hos_zs_content_size(const char *path);
@@ -108,6 +114,11 @@ static void put(const char *key, const char *host, const char *rel, uint64_t siz
     if (!table[i].key) {
         table[i].key = _strdup(key), table_n++;
     } else {
+        if (coop_assets_ready && !table[i].is_dir &&
+            !strncmp(table[i].host, coop_assets_root, strlen(coop_assets_root))) {
+            coop_assets_ready = 0;
+            hos_log("coop: players: animation assets disabled: a mod replaces %s; rebuild compatible actor tables first", key);
+        }
         if (!is_dir && !table[i].is_dir && table[i].mod >= 0 && table[i].mod != mod) mods[table[i].mod].overridden++;
         free(table[i].host);
         free(table[i].rel);
@@ -844,6 +855,18 @@ static void mod_text(Mod *m);
 /* hos_main.c, once the image is loaded (image_path: unused; ExeFS patches are applied when the game is built) */
 void hos_mods_init(const char *image_path) {
     (void)image_path;
+    /* Generated locally by make_game.py, never shipped. Index first: user mods still win.
+       A mod replacing one of these files disables animated actors rather than mixing actor tables. */
+    const char *show = getenv("HOS_COOP_PLAYERS");
+    if (env_on("HOS_COOP_PLAYERS_ANIM") && (show ? !env_value_off(show) : hos_ini_option("coop_players", 0))) {
+        hos_game_path_a(coop_assets_root, sizeof coop_assets_root);
+        char *slash = (char *)last_sep(coop_assets_root);
+        if (slash) {
+            snprintf(slash + 1, sizeof coop_assets_root - (size_t)(slash + 1 - coop_assets_root), "coop-players\\romfs");
+            coop_assets_ready = index_romfs(coop_assets_root, "", 0, -1) == 5;
+            hos_log("coop: players: locally built animation assets %s", coop_assets_ready ? "loaded" : "missing or incomplete");
+        }
+    }
     char game_dir[MAX_PATH];
     hos_game_path_a(game_dir, sizeof game_dir);
     char *slash = (char *)last_sep(game_dir);

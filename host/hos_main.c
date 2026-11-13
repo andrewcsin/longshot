@@ -1812,6 +1812,10 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
     void hos_oot_note_link(uint64_t components);   /* host/oot_high_fps.c: his driven body's target above 60 fps (here, in the
                                                      debug tools' block, as the player's other hooks: built on both) */
     hos_oot_note_link(components);
+    {
+        void hos_oot_coop_players_update(Ctx *c, uint64_t actor);   /* (oot_coop_players.c: co-op's other players; off: one read) */
+        hos_oot_coop_players_update(c, actor);
+    }
 
     // Link can be updated by different guest workers on successive frames.
     static SRWLOCK cheats_lock = SRWLOCK_INIT;

@@ -1,4 +1,4 @@
-"""README.md's option table has a line for every row of the Insert menu's Graphics, Audio, Gameplay, Controls and NFC tabs.
+"""README.md's option table has a line for every row of the Insert menu's Graphics, Audio, Gameplay, Controls, NFC and VR tabs.
 
 Four rows had none: Ultrawide menus, Mesh shaders, Discord status (which is on by default) and the Controls page's
 Button prompts. The rows are read from gpu/vk/vk_menu.cpp's table and the lines from the readme's
@@ -24,7 +24,7 @@ HEADINGS = re.findall(HEADING, MENU)
 ROWS = re.sub(HEADING, "", MENU)
 
 
-def menu_rows(tabs="GRAPHICS|AUDIO|GAMEPLAY|CONTROLS|PAGE|NFC"):
+def menu_rows(tabs="GRAPHICS|AUDIO|GAMEPLAY|CONTROLS|PAGE|NFC|VR"):
     return re.findall(r'\{TAB_(%s),\s*"([^"]+)"' % tabs, ROWS)
 
 
@@ -43,7 +43,7 @@ class ReadmeMenuRowsTests(unittest.TestCase):
         self.assertIn(("GRAPHICS", "Quality preset"), menu_rows())
         self.assertIn("Resolution and upscaling", HEADINGS)
 
-    def test_every_row_of_the_four_tabs_has_a_line(self):
+    def test_every_row_of_the_tabs_has_a_line(self):
         listed = {cells[1] for cells in table_lines()}
         missing = [name for _, name in menu_rows() if name not in listed and name not in ACTIONS]
         self.assertEqual(missing, [], "menu rows with no line in README.md's option table")
@@ -55,8 +55,8 @@ class ReadmeMenuRowsTests(unittest.TestCase):
 
     def test_the_lines_keep_the_menus_order(self):
         page = {name for _, name in menu_rows("PAGE")}   # (the Controls page's rows: listed with the Controls tab's)
-        tabs = ["GRAPHICS", "AUDIO", "GAMEPLAY", "CONTROLS", "NFC"]   # (a tab shows its rows in the table's order, wherever they sit)
-        rows = sorted(menu_rows("GRAPHICS|AUDIO|GAMEPLAY|CONTROLS|NFC"), key=lambda row: tabs.index(row[0]))
+        tabs = ["GRAPHICS", "AUDIO", "GAMEPLAY", "CONTROLS", "NFC", "VR"]   # (a tab shows its rows in the table's order, wherever they sit)
+        rows = sorted(menu_rows("GRAPHICS|AUDIO|GAMEPLAY|CONTROLS|NFC|VR"), key=lambda row: tabs.index(row[0]))
         order = [name for _, name in rows if name not in ACTIONS and name not in page]
         listed = [cells[1] for cells in table_lines() if cells[1] not in page]
         self.assertEqual(listed, order)
@@ -77,7 +77,7 @@ class ReadmeMenuRowsTests(unittest.TestCase):
             with self.subTest(option=cells[1]):
                 self.assertEqual(len(cells), 4)
                 self.assertTrue(cells[2])
-                self.assertTrue(cells[3] or cells[1] in ("Motion", "Controls", "Bug report", "Tap tag", "Remove tag", "Scan tag on controller"))   # (they open a page or do a thing: no default)
+                self.assertTrue(cells[3] or cells[1] in ("Motion", "Controls", "Bug report", "Tap tag", "Remove tag", "Scan tag on controller", "Recentre view"))   # (they open a page or do a thing: no default)
 
 
 if __name__ == "__main__":

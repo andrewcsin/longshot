@@ -67,6 +67,8 @@ enum { HOS_OPT_DAMAGE_TAKEN = 55 };
    start (gpu/vk/vk_replay.cpp async_on: RX_VK_ASYNC=1, or unset and the Insert menu's Threaded rendering On, or its Auto's
    choice). host/nvn_native.c answers the game's present poll at once with it. The existing option callback: no new member.) */
 enum { HOS_OPT_RENDER_THREAD = 58 };
+/* Gameplay's authored cutscene skip override: 0 preserves the native permission. */
+enum { HOS_OPT_ALLOW_CUTSCENE_SKIP = 56 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:

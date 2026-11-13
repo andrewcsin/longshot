@@ -1849,7 +1849,9 @@ def main():
             "-I" + os.path.join(spirv_headers, "include"), "-I" + os.path.join(spirv_headers, "include", "spirv", "unified1"),
             "-I" + os.path.join(vk_headers, "include"), "-I" + os.path.join(vma_headers, "include"),
             "-I" + vk, "-I" + gen_dir,
-            "-I" + os.path.join(kit.ROOT, "third_party", "zbic")]
+            "-I" + os.path.join(kit.ROOT, "third_party", "zbic"),
+            "-I" + os.path.join(kit.ROOT, "third_party", "openxr", "include")]   # (hookshot-quest: vk_xr.cpp)
+
         # (the third-party parts' flags: the same, at THIRD_PARTY_CPU, and without the release's define, which none of them
         # reads, so a set made for players fits a developer's build too)
         tp_vflags = target() + THIRD_PARTY_CPU + [f for f in vflags[len(target()) + len(CPU):] if f != "-DLONGSHOT_RELEASE"]

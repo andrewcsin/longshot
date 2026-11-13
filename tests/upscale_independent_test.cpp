@@ -136,6 +136,7 @@ VkImage record_crt(int, VkImageView src, uint32_t sw, uint32_t sh, uint32_t dw, 
     if (!crt_available) return VK_NULL_HANDLE;
     view = 99; return 98;
 }
+bool xr_enabled() { return false; }   // (no headset, vk_xr.cpp)
 // PRODUCTION_FUNCTIONS
 void reset() {
     scale = {}; fg = {}; opts = {}; wide_now = WideSides{}; dev.push_descriptor = true; vkCmdPushDescriptorSetKHR = true;

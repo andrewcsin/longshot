@@ -30,6 +30,7 @@
 #include <unordered_set>
 
 #include "vk_temporal.h"
+#include "vk_xr.h"
 #include "vk_fsr3_inputs.h"   // (the camera jitter while AMD FSR 3.1 upscales)
 #include "status_line.h"
 #include "vk_reflex.h"
@@ -4987,6 +4988,7 @@ void frame_info(int64_t* replayed, int64_t* draws, int* width, int* height) {
     if (height) *height = (int)dev.swap_extent.height;
 }
 
+std::atomic<int> present_src_format{0};       // (hookshot-quest, do_present: the game's picture's format, for the eyes' copy of it)
 uint64_t present_value = 0;   // (the present job's value, handed out as it came; 0: the next one)
 struct PendingShot {
     bool on = false;
@@ -5042,7 +5044,7 @@ void do_present(const nvn_tex* t, const int crop[4]) {
             logf("vk: present texture %#llx %ux%u format %#x: %s", (unsigned long long)(t ? t->gpu : 0),
                  t ? t->d.width : 0, t ? t->d.height : 0, t ? t->d.format : 0,
                  tex ? (tex->gpu_written ? "rendered" : "never rendered") : "no image");
-        if (tex) src = tex->image, sw = tex->width, sh = tex->height;
+        if (tex) src = tex->image, sw = tex->width, sh = tex->height, tex->presented = true;   // (hookshot-quest: a window texture)
         // (the Insert menu's HDR set to Native: the game, told its display is HDR10, presents PQ codes in RGB10A2 (vk
         // A2B10G10R10); that picture goes to the HDR10 swapchain as PQ, not through the SDR-to-HDR expansion. Told by the format
         // the game presents, the one its view is made in (direct_view below), not by the cached image's: images are shared by
@@ -5050,6 +5052,7 @@ void do_present(const nvn_tex* t, const int crop[4]) {
         // was a view of an RGBA8 image and took the SDR expansion, a flat, grey picture. The image's format is not asked as well:
         // an image first made as RGB10A2 under an RGBA8 picture would take an SDR picture for PQ)
         const VkFormat shown_format = t ? vk_format(t->d.format).format : VK_FORMAT_UNDEFINED;
+        present_src_format.store(tex ? (int)tex->format : 0, std::memory_order_relaxed);   // (hookshot-quest)
         present_native_pq.store(tex && dev.hdr && opts.hdr == 2 && shown_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32,
                                 std::memory_order_relaxed);
         {   // (the presented picture's format, the game's and its image's, and the HDR path it takes, said when any of them
@@ -5084,6 +5087,8 @@ void do_present(const nvn_tex* t, const int crop[4]) {
         texture_frame(completed());
         full_barrier(r.cmd);
         presents++;
+        if (presents <= 3 && env_on("RX_VR_TEST"))   // (hookshot-quest: which frame number a shot's present shows)
+            logf("xr: test: present %lld shows frame %llu", (long long)presents, (unsigned long long)(texture_frame_no() - 1));
         presents_now = presents;
         new_refuse_test(presents);
         wide_sides_tick();
@@ -5837,7 +5842,11 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
         trace_route = 1;
         blit_crop_to_rect(f.cmd, scaled, rect.w, rect.h, nullptr, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, rect);
     } else if (src && !native_pq) {
-        blit_crop_to_rect(f.cmd, src, sw, sh, crop, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, rect);
+        // (hookshot-quest) a stereo frame: the window shows both eyes side by side, not the one eye this frame is
+        const PresentSourceRect game = present_source_rect(sw, sh, crop);
+        if (present_kind.load(std::memory_order_relaxed) != 0 ||
+            !xr_mirror(f.cmd, src, game.x, game.y, game.w, game.h, dst, dev.swap_extent.width, dev.swap_extent.height))
+            blit_crop_to_rect(f.cmd, src, sw, sh, crop, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, rect);
     } else {
         if (src) {   // (Native, unscaled, and the HDR pass not made: black, said once, rather than the picture converted)
             static bool told;
@@ -5895,7 +5904,28 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
     }
     menu_record(f.cmd, index, dev.swap_extent.width, dev.swap_extent.height);   // (longshot) Dear ImGui's overlays, over all of it
     menu_rumble_tick();   // (longshot: the Rumble strength row's own rumble, vk_menu.cpp)
-    image_barrier(f.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    // (hookshot-quest) the picture as the window shows it, overlays and all, into the headset's screen: the content rectangle only
+    // (no black bars), the whole window on the start-up screen and when the menu has no picture under it
+    XrCopy xr_copy;
+    if (dev.swap_transfer_src && !dev.hdr && xr_running()) {
+        const bool whole = !src || !rect.w || !rect.h;
+        // (an eye's picture is the game's own, at the size the game made it (the Output resolution), not the window's copy of it:
+        // a small window would be the eyes' sharpness. The screen's is the window's, overlays and all)
+        const PresentSourceRect game = src ? present_source_rect(sw, sh, crop) : PresentSourceRect{};
+        xr_copy = xr_copy_acquire(whole ? dev.swap_extent.width : rect.w, whole ? dev.swap_extent.height : rect.h,
+                                  src && present_kind.load(std::memory_order_relaxed) == 0, game.w, game.h,
+                                  (VkFormat)present_src_format.load(std::memory_order_relaxed));
+        if (xr_copy.image && xr_copy.from_game) {
+            xr_copy_record(f.cmd, xr_copy, src, VK_IMAGE_LAYOUT_GENERAL, game.x, game.y);
+        } else if (xr_copy.image) {
+            image_barrier(f.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            xr_copy_record(f.cmd, xr_copy, dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, whole ? 0 : rect.x, whole ? 0 : rect.y);
+        }
+    }
+    XrCopy xr_hud = xr_copy.eye >= 0 ? xr_hud_acquire() : XrCopy{};   // (hookshot-quest: the stereo frame's HUD, pinned to the view)
+    if (xr_hud.image) xr_hud_record(f.cmd, xr_hud);
+    image_barrier(f.cmd, dst, xr_copy.image && !xr_copy.from_game ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                  VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     if (vkEndCommandBuffer(f.cmd) == VK_ERROR_DEVICE_LOST) device_lost();
     // (no wait: the image was free before the copy was recorded, image_free above. Not on the timeline either: one queue runs
     // submits in order, and a wait for a value another thread had counted but not yet submitted blocked the queue for good)
@@ -5929,6 +5959,8 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
     si.pNext = reflex_submit_id(nullptr, reflex_present_frame);
     res = vkQueueSubmit2(dev.queue, 1, &si, f.done);
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
+    xr_copy_release(xr_copy);   // (hookshot-quest: after the submit that copies into it, dev.present_mu held)
+    xr_copy_release(xr_hud);
     if (present_defer_into) {   // (present ahead: the copy is queued; present_commit shows it at its time)
         present_defer_into->used = true;
         present_defer_into->index = index;
@@ -7116,7 +7148,7 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_HUD_LAYOUT) return opts.hud_layout;
         if (id == HOS_OPT_SKIP_TITLE) return opts.skip_title != 0;
         if (id == HOS_OPT_RENDER_THREAD) return async_on();   // (host/nvn_native.c: the present poll answered at once)
-        return id == 0 ? opts.realtime : id == 1 ? menu_is_open() : id == 2 ? resolution_auto() && !temporal_full_scale() : id == 3 ? (temporal_full_scale() ? 10000 : resolution_scale()) : id == 4 ? opts.pad_background : id == 5 ? opts.text_speed : id == 6 ? opts.mouse_native :
+        return id == 0 ? opts.realtime : id == 1 ? menu_is_open() : id == 2 ? resolution_auto() && !temporal_full_scale() : id == 3 ? (temporal_full_scale() ? 10000 : resolution_scale()) : id == 4 ? opts.pad_background || xr_enabled() : id == 5 ? opts.text_speed : id == 6 ? opts.mouse_native :
                id == 7 ? opts.mouse_sens : id == 8 ? opts.mouse_invert : id == 9 ? opts.rumble : id == 16 ? opts.invert_cam_x : id == 17 ? opts.invert_cam_y : id == HOS_OPT_GYRO ? opts.gyro : id == HOS_OPT_GYRO_SENS_X ? opts.gyro_sens_x : id == HOS_OPT_GYRO_SENS_Y ? opts.gyro_sens_y : id == HOS_OPT_GYRO_INV_X ? opts.gyro_inv_x : id == HOS_OPT_GYRO_INV_Y ? opts.gyro_inv_y : id == HOS_OPT_GYRO_DEADZONE ? opts.gyro_deadzone :
                id == HOS_OPT_DLSS_JITTER_W || id == HOS_OPT_DLSS_JITTER_H || id == HOS_OPT_DLSS_JITTER_PHASES ? jitter_option(id) : 0;
     };

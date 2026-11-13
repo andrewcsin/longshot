@@ -273,7 +273,7 @@ for scripted input, screenshots, frame dumps and profiles are in the development
   RUN_ALL_SKIP = {"windows": "POSIX signals: the Linux guard"}          # can't run there, and why
   ```
 
-  `{name}` is a tool the runner finds (`cxx`, `vulkan_headers`, `spirv_headers`, `spirv_val`, `glslang`, `dotnet`).
+  `{name}` is a tool the runner finds (`cxx`, `vulkan_headers`, `spirv_headers`, `spirv_val`, `glslang`, `dotnet`, `openssl`).
 - A check that cuts a function or a block out of a source file by its text uses `tests/srccut.py`: `block(text,
   marker)` from the marker to the brace that closes it (braces in strings, comments and preprocessor lines not
   counted), `between(text, start, end)`. A marker that is missing or appears twice stops the check with one message

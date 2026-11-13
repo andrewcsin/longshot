@@ -411,7 +411,7 @@ Libertinus, which Longshot includes.
 
 The rows marked "after a restart" below are read when the game starts. The help of such a row says "Takes effect
 after a restart" before you change it, and in gold once you have. While one is changed, it is tagged "After
-restart" and the help on the Graphics tab lists it; closing the menu then asks whether to restart now. **Later** keeps
+restart", and the help on the Graphics tab lists what waits for a restart when that is more than the selected row; closing the menu then asks whether to restart now. **Later** keeps
 the change for the next start (and is not asked again until you change one of those rows); **Restart now** saves your
 choices and starts the game again, so progress since your last save is lost.
 

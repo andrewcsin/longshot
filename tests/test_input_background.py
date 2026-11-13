@@ -84,6 +84,7 @@ void hos_oot_autoload_input(void) {}
 static void host_stick_read(int32_t stick[4]) { (void)stick; }
 static void host_drag_read(int32_t stick[4]) { (void)stick; }
 static void player_used(void) {}
+uint64_t hos_pausebtn_buttons(uint64_t buttons, uint64_t a) { (void)a; return buttons; }   /* (host/oot_pause_menu.c: not on a pause menu) */
 """
     actual = "\n".join(("static HoldToggle toggles;", cheat_state, cheat_spies, host_spies, block(hid, "static int key("), block(hid, "static int kmap_down("),
         block(hid, "static int game_in_front("), hid[start:end],

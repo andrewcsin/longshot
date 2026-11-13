@@ -1310,6 +1310,11 @@ only the movement-key stick, so it never receives a latched Switch button as ano
 not accepted; choose `walk_mode` instead. Walk's Toggle selection survives Insert, focus loss and Switch-button latch
 resets; a key held across Insert/focus return must be released before it can switch walking again.
 
+`longshot_perf.ini`, beside it, is the launcher's Send performance statistics tick: `send=1` is on, no file is off (the
+default). The game reads it at its first frame (`gpu/vk/perf_report.cpp`) and writes its summaries into `perf_pending/`;
+see [performance statistics](performance-statistics.md). `python -I nx2/perf_report.py <game folder>` prints what the
+launcher would send.
+
 `HOS_CONTROL=<socket path>` turns on the control bridge: a local socket a tool or coding agent drives the running game
 through (inputs timed in frames, screenshots, waits, the Insert menu's settings, quit), with `scripts/longshot_ctl.py`
 as its client. `status.game` holds Link's position/facing, the camera's yaw, event/loading/age, life, maximum life,

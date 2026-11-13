@@ -33,6 +33,11 @@ Read the guide for each task you perform:
   otherwise, and read the [team-updates skill](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/skills/team-updates/SKILL.md) before claiming.
 - **Before starting or claiming a change:** follow the [prior-work skill](.claude/skills/prior-work/SKILL.md) to find
   the pull requests, issues, claims and Hookshot changes that already do it.
+- **Setting up a new PC, or the code graph:** [docs/dev-starter.md](docs/dev-starter.md) has the first steps in
+  order; `python -I scripts/dev_setup.py --check` says what this PC has and lacks. Build the code graph (`graphify`)
+  only when the person you work for wants it, never with [.graphifyignore](.graphifyignore) changed or bypassed (it
+  keeps the game's files out), and never commit or send `graphify-out/`; it is static structure, so confirm in the
+  source.
 - **Building, running or changing code:** [docs/development.md](docs/development.md) has the layout, commands and
   switches.
 - **Fixing a bug:** follow the [fix-with-test skill](.claude/skills/fix-with-test/SKILL.md): a game-free test that

@@ -42,6 +42,9 @@ build-linux/
 # ---- a checkout's own development builds on Windows (scripts/dev_build.py) ----
 build-windows/
 
+# ---- graphify's code graph (scripts/dev_setup.py): each PC's own, never committed ----
+graphify-out/
+
 # ---- NVIDIA's DLSS SDK (scripts/ngx_sdk.py): NVIDIA's files, never committed ----
 ngx-sdk/
 test-results/

@@ -96,11 +96,53 @@ CAPABILITY_NAMES = {1: 'Shader', 11: 'Int64', 22: 'Int16', 25: 'ImageGatherExten
 
 def base_kind(tree):
     """The fixture's macro for an older tree: SEG_SHADER_BASE without RuntimeInfo::segmented, TEXEL_CODEC_BASE with it but without
-    RuntimeInfo::texel_codecs (None: this tree's back end, which has both)"""
+    RuntimeInfo::texel_codecs, NULL_SHADER_BASE with both but without the back end's Profile::emulate_null_descriptors (its
+    EmitContext::PresenceBit; None: this tree's back end, which has all three)"""
     runtime_info = (tree / 'gpu/vk/eden/shader_recompiler/runtime_info.h').read_text(encoding='utf-8')
     if 'texel_codecs' in runtime_info:
-        return None
+        context = (tree / 'gpu/vk/eden/shader_recompiler/backend/spirv/spirv_emit_context.h').read_text(encoding='utf-8')
+        return None if 'PresenceBit' in context else '-DNULL_SHADER_BASE=1'
     return '-DTEXEL_CODEC_BASE=1' if 'segmented' in runtime_info else '-DSEG_SHADER_BASE=1'
+
+
+NULL_PREFIXES = ('null-', 'nullseg-', 'nullcodec-', 'nullcodecseg-')   # (NullShader's modules, Profile::emulate_null_descriptors on)
+
+
+def presence_programs_text(path, folder):
+    """reports/TexelDesc-files/presence-programs.json in the fixture's text form (program and stage lines)"""
+    lines = []
+    for program in json.loads(Path(path).read_text(encoding='utf-8'))['programs']:
+        lines.append('program %s' % program['name'])
+        for stage in program['stages']:
+            lists = [','.join(str(c) for c in stage[k]) or '-' for k in ('texture_buffers', 'image_buffers', 'textures', 'images')]
+            lines.append('stage %s %s' % (stage['stage'], ' '.join(lists)))
+    out = folder / 'presence-programs.txt'
+    out.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    return out
+
+
+def write_presence_map(path, stdout):
+    """presence-map.json from the fixture's PRESENCE lines, in the schema agreed with TexelDesc: {"programs": [{"name", "stages",
+    "bits": [[stage_index, kind, desc_index, element, bit], ...] in bit order, "total", "words"}]} sorted by name, indent 1"""
+    fields = lambda line: dict(field.split('=', 1) for field in line.split()[1:])
+    programs = {}
+    for line in stdout.splitlines():
+        if line.startswith('PRESENCE '):
+            f = fields(line)
+            programs.setdefault(f['program'], {'bits': []})['bits'].append(
+                [int(f['stage']), f['kind'], int(f['desc']), int(f['element']), int(f['bit'])])
+        elif line.startswith('PRESENCE_PROGRAM '):
+            f = fields(line)
+            p = programs.setdefault(f['name'], {'bits': []})
+            p.update({'name': f['name'], 'stages': f['stages'].split(','), 'total': int(f['total']), 'words': int(f['words'])})
+    out = []
+    for name in sorted(programs):
+        p = programs[name]
+        p['bits'].sort(key=lambda b: b[4])
+        out.append(p)
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text(json.dumps({'programs': out}, indent=1, sort_keys=True) + '\n', encoding='utf-8')
+    print('presence map of %d programs in %s' % (len(out), path), flush=True)
 
 
 def capabilities(code):
@@ -114,7 +156,7 @@ def capabilities(code):
     return sorted(out)
 
 
-def build_and_run(args, tree, folder, base):
+def build_and_run(args, tree, folder, base, extra=()):
     vk = tree / 'gpu/vk'
     sources = sorted({p for directory in ('eden/shader_recompiler/backend/spirv',
                       'eden/shader_recompiler/frontend/ir', 'eden/shader_recompiler/ir_opt', 'sirit/src')
@@ -132,7 +174,7 @@ def build_and_run(args, tree, folder, base):
     exe = folder / 'fixture.exe'
     build_fixture(args.cxx, flags, [ROOT / 'tests/seg_shader_ir.cpp', *sources], exe, args.jobs)
     modules = folder / 'modules'
-    run = [str(exe), str(modules)]
+    run = [str(exe), str(modules), *map(str, extra)]
     if args.arch and sys.platform == 'darwin':
         run = ['arch', '-' + args.arch, *run]
     # (a clean environment for the translator's switches: RX_VK_* and EDEN_* change what it emits)
@@ -154,12 +196,20 @@ def main():
     parser.add_argument('--keep', type=Path, default=None)
     parser.add_argument('--arm-e', type=Path, default=None)
     parser.add_argument('--probe', type=Path, default=None)
+    # (NullShader) the presence programs (reports/TexelDesc-files/presence-programs.json; default the fixture's copy) and where the
+    # presence map goes; --source: the back end under test (default this tree), --expect-fail: exit 0 only if the checks fail (a
+    # negative run against a tree without the change)
+    parser.add_argument('--presence-programs', type=Path, default=None)
+    parser.add_argument('--presence-map', type=Path, default=None)
+    parser.add_argument('--source', type=Path, default=None)
+    parser.add_argument('--expect-fail', action='store_true')
     args = parser.parse_args()
     failures = []
     with tempfile.TemporaryDirectory(prefix='seg-shader-') as temp:
         folder = Path(temp).resolve()
         (folder / 'tree').mkdir()
-        emitted, modules = build_and_run(args, ROOT, folder / 'tree', None)
+        extra = [presence_programs_text(args.presence_programs, folder)] if args.presence_programs else []
+        emitted, modules = build_and_run(args, (args.source or ROOT).resolve(), folder / 'tree', None, extra)
         if emitted.returncode:
             failures.append('fixture exit %d' % emitted.returncode)
         spvs = sorted(modules.glob('*.spv'))
@@ -176,6 +226,8 @@ def main():
             failures.append('no segmented module')
         if not any(p.name.startswith('codec-') for p in spvs) or not any(p.name.startswith('codecseg-') for p in spvs):
             failures.append('no texel codec module')
+        if not any(p.name.startswith('null-presence-') for p in spvs) or not any(p.name.startswith('nullseg-') for p in spvs):
+            failures.append('no NullShader module (Profile::emulate_null_descriptors)')
         # (MslArrayPtr) no module passes a pointer into a storage buffer descriptor array to a function
         passing = {spv.name: array_pointer_calls(spv.read_bytes()) for spv in spvs}
         for name, calls in passing.items():
@@ -185,6 +237,8 @@ def main():
                 failures.append('%s: %d calls pass a pointer into a storage buffer array' % (name, len(calls)))
         print('array pointers: %d of %d modules pass no pointer into a buffer descriptor array to a function' % (
             sum(not c for c in passing.values()), len(passing)), flush=True)
+        if args.presence_map:
+            write_presence_map(args.presence_map, emitted.stdout)
         if args.base_tree:
             (folder / 'base').mkdir()
             kind = base_kind(args.base_tree.resolve())
@@ -200,6 +254,9 @@ def main():
                         failures.append('the base tree emitted no %s module' % prefix.rstrip('-'))
                 if sorted(p.name for p in theirs) != sorted(p.name for p in spvs):
                     failures.append('the base tree emitted another set of modules than this tree')
+            elif kind == '-DNULL_SHADER_BASE=1':   # (every module of the base's generation compared; ours adds the null ones)
+                if sorted(p.name for p in theirs) != sorted(p.name for p in spvs if not p.name.startswith(NULL_PREFIXES)):
+                    failures.append('the base tree emitted another set of modules than this tree without its null ones')
             same = 0
             for spv in theirs:
                 ours = modules / spv.name
@@ -232,9 +289,15 @@ def main():
             print('arm E module and bindings in', args.arm_e, flush=True)
         if args.probe and (modules / 'texel-probe.spv').exists():
             write_probe(args.probe, modules, emitted.stdout)
+    if args.expect_fail:
+        if not failures:
+            raise SystemExit('FAIL: expected a failure, and every check passed')
+        print('EXPECTED FAILURE (%d): %s' % (len(failures), '; '.join(failures)))
+        return
     if failures:
         raise SystemExit('FAIL: ' + '; '.join(failures))
-    print('PASS: segmented descriptors and texel codecs through the real back end; every module validates')
+    print('PASS: segmented descriptors, texel codecs and the null-descriptor emulation through the real back end; every module '
+          'validates')
 
 
 def write_probe(folder, modules, stdout):

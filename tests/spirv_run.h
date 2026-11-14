@@ -5,6 +5,10 @@
 // buffer and image accesses those programs make. What the back end does not emit there throws, so a module it cannot run is a
 // failure, never a pass. A texel buffer is its elements as an R8, R16 or R32 UINT view gives them: (v, 0, 0, 1) inside, zero
 // past the end (robust buffer access), and a write past the end or of a value its format cannot hold is counted.
+// (NullShader, reports/2026-11-14-null-shader.md) Storage buffers are addressed by the byte, as their blocks' Offset and ArrayStride
+// decorations lay them out, in views of 8, 16, 32 and 64-bit elements; each binding (and descriptor array element) has a bound
+// range, which OpArrayLength measures, and every access past it is counted (a read at byte 0 apart: a guard's clamped read);
+// 32-bit storage and texel atomics, the 8/16/32-bit conversions and the push constants run too
 #pragma once
 
 #include <array>
@@ -65,10 +69,18 @@ public:
         Run(functions.at(entry), nullptr, 0, 0);
     }
 
-    /// Texel buffers by (binding, array element: the piece), storage buffers' words by binding
+    /// Texel buffers by (binding, array element: the piece), storage buffers' words by binding (or by binding and array element
+    /// in storage_elements, element 0 too where storage has none), each bound over storage_range's bytes (default: all of them)
     std::map<std::pair<u32, u32>, TexelView> texels;
     std::map<u32, std::vector<u32>> storage;
-    size_t steps{};   // (instructions run)
+    std::map<std::pair<u32, u32>, std::vector<u32>> storage_elements;
+    std::map<std::pair<u32, u32>, u32> storage_range;
+    std::vector<u32> push;          // (the push constants, as words)
+    size_t steps{};                 // (instructions run)
+    size_t storage_reads_past{};    // (storage reads past a bound range, at byte 0 apart)
+    size_t storage_reads_at_zero{}; // (those at byte 0: past a range of fewer bytes than the read, the guards' clamped reads)
+    size_t storage_writes_past{};   // (storage stores and atomics past a bound range)
+    size_t atomics{};               // (storage and texel atomics run)
 
 private:
     struct Type {
@@ -87,8 +99,9 @@ private:
         std::vector<Ins> body;
         std::unordered_map<u32, size_t> labels;   // (label -> its OpLabel's index in body)
     };
-    // A pointer as a Val: space, object, word offset or element, its pointee type
-    enum Space : u32 { FunctionMemory = 1, StorageBuffer = 2, ImageVariable = 3, BuiltinInput = 4 };
+    // A pointer as a Val: space, object, offset (Function memory: words; storage and push constants: bytes) or element, and for a
+    // storage buffer its descriptor array element; a texel pointer: space, binding, element, texel
+    enum Space : u32 { FunctionMemory = 1, StorageBuffer = 2, ImageVariable = 3, BuiltinInput = 4, PushSpace = 5, TexelPointer = 6 };
 
     std::vector<u32> code;
     u32 bound{};
@@ -98,6 +111,9 @@ private:
     std::unordered_map<u32, u32> bindings;
     std::unordered_map<u32, u32> builtins;
     std::unordered_map<u32, std::vector<u32>> array_constants;   // (constant arrays' words)
+    std::unordered_map<u32, std::unordered_map<u32, u32>> member_offsets;   // (struct: member -> Offset)
+    std::unordered_map<u32, u32> strides;   // (array type: ArrayStride)
+    std::unordered_map<u32, bool> blocks;   // (struct types decorated Block)
     std::unordered_map<u32, Func> functions;
     std::vector<Val> base;          // (constants and global variables' pointers, by id)
     std::vector<u32> type_of;       // (each result's type)
@@ -114,8 +130,8 @@ private:
         switch (t.op) {
         case spv::Op::OpTypeInt:
         case spv::Op::OpTypeFloat:
-            if (t.a != 32) Fail("a type not 32 bits wide");
-            return 1;
+            if (t.a > 64) Fail("a type wider than 64 bits");
+            return t.a == 64 ? 2 : 1;
         case spv::Op::OpTypeBool:
             return 1;
         case spv::Op::OpTypeVector:
@@ -130,6 +146,39 @@ private:
         default:
             Fail("the size of type op " + std::to_string(static_cast<u32>(t.op)));
         }
+    }
+    /// A value's bytes as storage and push constant blocks lay them out
+    u32 ByteSize(u32 type) const {
+        const Type& t{types.at(type)};
+        switch (t.op) {
+        case spv::Op::OpTypeInt:
+        case spv::Op::OpTypeFloat:
+            return t.a / 8;
+        case spv::Op::OpTypeBool:
+            return 4;
+        case spv::Op::OpTypeVector:
+            return ByteSize(t.a) * t.b;
+        case spv::Op::OpTypeArray:
+            return Stride(type) * t.b;
+        case spv::Op::OpTypeStruct: {
+            u32 n{};
+            for (const u32 m : t.members) n += ByteSize(m);
+            return n;
+        }
+        default:
+            Fail("the byte size of type op " + std::to_string(static_cast<u32>(t.op)));
+        }
+    }
+    u32 Stride(u32 array_type) const {
+        const auto it{strides.find(array_type)};
+        return it != strides.end() ? it->second : ByteSize(types.at(array_type).a);
+    }
+    u32 MemberOffset(u32 struct_type, u32 member) const {
+        if (const auto it{member_offsets.find(struct_type)}; it != member_offsets.end())
+            if (const auto m{it->second.find(member)}; m != it->second.end()) return m->second;
+        u32 at{};
+        for (u32 i = 0; i < member; ++i) at += ByteSize(types.at(struct_type).members.at(i));
+        return at;
     }
     u32 Lanes(u32 type) const {
         const Type& t{types.at(type)};
@@ -154,6 +203,11 @@ private:
             case spv::Op::OpDecorate:
                 if (w[1] == static_cast<u32>(spv::DecorationBinding)) bindings[w[0]] = w[2];
                 if (w[1] == static_cast<u32>(spv::DecorationBuiltIn)) builtins[w[0]] = w[2];
+                if (w[1] == static_cast<u32>(spv::DecorationArrayStride)) strides[w[0]] = w[2];
+                if (w[1] == static_cast<u32>(spv::DecorationBlock)) blocks[w[0]] = true;
+                break;
+            case spv::Op::OpMemberDecorate:
+                if (w[2] == static_cast<u32>(spv::DecorationOffset)) member_offsets[w[0]][w[1]] = w[3];
                 break;
             case spv::Op::OpTypeVoid:
             case spv::Op::OpTypeBool: types[w[0]] = {op}; break;
@@ -169,9 +223,10 @@ private:
             case spv::Op::OpTypeSampledImage:
             case spv::Op::OpTypeSampler: types[w[0]] = {op}; break;
             case spv::Op::OpConstant:
-                if (n != 3) Fail("a constant not 32 bits wide");
+                if (n != 3 && n != 4) Fail("a constant wider than 64 bits");
                 type_of[w[1]] = w[0];
                 base[w[1]].w[0] = w[2];
+                base[w[1]].w[1] = n == 4 ? w[3] : 0;
                 break;
             case spv::Op::OpConstantTrue:
             case spv::Op::OpConstantFalse:
@@ -209,7 +264,8 @@ private:
                     case spv::StorageClassStorageBuffer: p.w = {StorageBuffer, w[1], 0, 0}; break;
                     case spv::StorageClassUniformConstant: p.w = {ImageVariable, w[1], 0, 0}; break;
                     case spv::StorageClassInput: p.w = {BuiltinInput, w[1], 0, 0}; break;
-                    default: break;   // (Uniform, PushConstant, Private, Workgroup, Output: a load or store of one throws)
+                    case spv::StorageClassPushConstant: p.w = {PushSpace, w[1], 0, 0}; break;
+                    default: break;   // (Uniform, Private, Workgroup, Output: a load or store of one throws)
                     }
                     break;
                 }
@@ -260,10 +316,31 @@ private:
         if (it == texels.end()) Fail("no texel buffer at binding " + std::to_string(image.w[0]) + " element " + std::to_string(image.w[1]));
         return it->second;
     }
-    std::vector<u32>& Buffer(u32 variable) {
-        const auto it{storage.find(bindings.at(variable))};
-        if (it == storage.end()) Fail("no storage buffer at binding " + std::to_string(bindings.at(variable)));
+    std::vector<u32>& Buffer(u32 variable, u32 element) {
+        const u32 binding{bindings.at(variable)};
+        if (element == 0)
+            if (const auto it{storage.find(binding)}; it != storage.end()) return it->second;
+        const auto it{storage_elements.find({binding, element})};
+        if (it == storage_elements.end())
+            Fail("no storage buffer at binding " + std::to_string(binding) + " element " + std::to_string(element));
         return it->second;
+    }
+    u32 Range(u32 variable, u32 element, const std::vector<u32>& m) const {
+        const auto it{storage_range.find({bindings.at(variable), element})};
+        return it == storage_range.end() ? static_cast<u32>(m.size() * 4) : it->second;
+    }
+    /// bytes little-endian from words m at byte offset at, into v's words (a value of 1 or 2 bytes zero-extended in w[0])
+    static void ReadBytes(const std::vector<u32>& m, u32 at, u32 bytes, Val& v) {
+        if (static_cast<size_t>(at) + bytes > m.size() * 4) Fail("a read past a buffer's memory");
+        for (u32 i = 0; i < bytes; ++i) v.w[i / 4] |= ((m[(at + i) / 4] >> (8 * ((at + i) % 4))) & 0xffu) << (8 * (i % 4));
+    }
+    static void WriteBytes(std::vector<u32>& m, u32 at, u32 bytes, const Val& v) {
+        if (static_cast<size_t>(at) + bytes > m.size() * 4) Fail("a write past a buffer's memory");
+        for (u32 i = 0; i < bytes; ++i) {
+            const u32 shift{8 * ((at + i) % 4)};
+            const u32 byte{(v.w[i / 4] >> (8 * (i % 4))) & 0xffu};
+            m[(at + i) / 4] = (m[(at + i) / 4] & ~(0xffu << shift)) | (byte << shift);
+        }
     }
 
     Val Load(const Val& p, u32 result_type) {
@@ -277,11 +354,17 @@ private:
             return v;
         }
         case StorageBuffer: {
-            const std::vector<u32>& m{Buffer(p.w[1])};
-            if (p.w[2] + words > m.size()) Fail("a storage buffer read past its end");
-            for (u32 i = 0; i < words; ++i) v.w[i] = m[p.w[2] + i];
+            const std::vector<u32>& m{Buffer(p.w[1], p.w[3])};
+            const u32 bytes{ByteSize(result_type)};
+            if (p.w[2] + bytes > Range(p.w[1], p.w[3], m)) {
+                ++(p.w[2] == 0 ? storage_reads_at_zero : storage_reads_past);
+            }
+            ReadBytes(m, p.w[2], bytes, v);
             return v;
         }
+        case PushSpace:
+            ReadBytes(push, p.w[2], ByteSize(result_type), v);
+            return v;
         case ImageVariable:
             if (types.at(result_type).op != spv::Op::OpTypeImage) Fail("a load of a descriptor not an image");
             v.w = {bindings.at(p.w[1]), p.w[2], 0, 0};
@@ -298,13 +381,44 @@ private:
         }
     }
     void Store(const Val& p, const Val& v, u32 value_type) {
+        if (p.w[0] == StorageBuffer) {
+            std::vector<u32>& m{Buffer(p.w[1], p.w[3])};
+            const u32 bytes{ByteSize(value_type)};
+            if (p.w[2] + bytes > Range(p.w[1], p.w[3], m)) ++storage_writes_past;
+            WriteBytes(m, p.w[2], bytes, v);
+            return;
+        }
+        if (p.w[0] != FunctionMemory) Fail("a store to a variable not run here");
         const u32 words{Words(value_type)};
-        std::vector<u32>* m{};
-        if (p.w[0] == FunctionMemory) m = &memory.at(p.w[1]);
-        else if (p.w[0] == StorageBuffer) m = &Buffer(p.w[1]);
-        else Fail("a store to a variable not run here");
-        if (p.w[2] + words > m->size()) Fail("a store past a variable's end");
-        for (u32 i = 0; i < words; ++i) (*m)[p.w[2] + i] = v.w[i];
+        std::vector<u32>& m{memory.at(p.w[1])};
+        if (p.w[2] + words > m.size()) Fail("a store past a variable's end");
+        for (u32 i = 0; i < words; ++i) m[p.w[2] + i] = v.w[i];
+    }
+    /// A 32-bit atomic's word: its old value, and the new one fn makes stored (a storage word or a texel)
+    template <typename Fn>
+    u32 Atomic(const Val& p, u32 type, Fn&& fn) {
+        ++atomics;
+        if (p.w[0] == TexelPointer) {
+            TexelView& view{View({p.w[1], p.w[2], 0, 0})};
+            if (p.w[3] >= view.elements.size()) {
+                ++view.bad_writes;
+                return 0;
+            }
+            const u32 old{view.elements[p.w[3]]};
+            const u32 now{fn(old)};
+            if (now > view.max) ++view.bad_writes;
+            else view.elements[p.w[3]] = now;
+            return old;
+        }
+        if (p.w[0] != StorageBuffer || ByteSize(type) != 4) Fail("an atomic not on a 32-bit storage word or texel");
+        std::vector<u32>& m{Buffer(p.w[1], p.w[3])};
+        if (p.w[2] + 4 > Range(p.w[1], p.w[3], m)) ++storage_writes_past;
+        Val v{};
+        ReadBytes(m, p.w[2], 4, v);
+        const u32 old{v.w[0]};
+        v.w[0] = fn(old);
+        WriteBytes(m, p.w[2], 4, v);
+        return old;
     }
 
     Val Run(const Func& f, const Val* args, size_t nargs, size_t depth) {
@@ -370,19 +484,23 @@ private:
             case spv::Op::OpInBoundsAccessChain: {
                 Val p{get(in.w[2])};
                 u32 type{types.at(type_of[in.w[2]]).b};
+                const bool bytes{p.w[0] == StorageBuffer || p.w[0] == PushSpace};   // (laid out by Offset and ArrayStride)
                 for (u32 i = 3; i < in.count; ++i) {
                     const u32 index{get(in.w[i]).w[0]};
                     const Type& t{types.at(type)};
                     if (t.op == spv::Op::OpTypeStruct) {
-                        for (u32 m = 0; m < index; ++m) p.w[2] += Words(t.members.at(m));
+                        if (bytes) p.w[2] += MemberOffset(type, index);
+                        else for (u32 m = 0; m < index; ++m) p.w[2] += Words(t.members.at(m));
                         type = t.members.at(index);
                     } else if (t.op == spv::Op::OpTypeArray || t.op == spv::Op::OpTypeRuntimeArray) {
                         if (t.op == spv::Op::OpTypeArray && index >= t.b) Fail("an access chain past an array's end");
                         const bool images{types.at(t.a).op == spv::Op::OpTypeImage};
-                        p.w[2] += images ? index : index * Words(t.a);
+                        if (bytes && blocks.contains(t.a)) p.w[3] = index;   // (a storage buffer descriptor array: its element)
+                        else if (bytes) p.w[2] += index * Stride(type);
+                        else p.w[2] += images ? index : index * Words(t.a);
                         type = t.a;
                     } else if (t.op == spv::Op::OpTypeVector) {
-                        p.w[2] += index;
+                        p.w[2] += bytes ? index * ByteSize(t.a) : index;
                         type = t.a;
                     } else {
                         Fail("an access chain into a type not run here");
@@ -525,6 +643,96 @@ private:
                 } else {
                     view.elements[at] = value;
                 }
+                break;
+            }
+            // (NullShader) storage buffer lengths, the 8/16/32-bit conversions, atomics, float adds and bit field inserts
+            case spv::Op::OpArrayLength: {
+                const Val& p{get(in.w[2])};
+                const u32 block_type{types.at(type_of[in.w[2]]).b};
+                const u32 member{in.w[3]};
+                const u32 array_type{types.at(block_type).members.at(member)};
+                if (p.w[0] != StorageBuffer || types.at(array_type).op != spv::Op::OpTypeRuntimeArray) Fail("an array length not run here");
+                const u32 at{p.w[2] + MemberOffset(block_type, member)};
+                const u32 range{Range(p.w[1], p.w[3], Buffer(p.w[1], p.w[3]))};
+                r[in.w[1]] = Val{};
+                r[in.w[1]].w[0] = range > at ? (range - at) / Stride(array_type) : 0;
+                break;
+            }
+            case spv::Op::OpUConvert:
+            case spv::Op::OpSConvert: {
+                const auto width{[&](u32 type) {
+                    const Type& t{types.at(types.at(type).op == spv::Op::OpTypeVector ? types.at(type).a : type)};
+                    return t.a;
+                }};
+                const u32 to{width(in.w[0])}, from{width(type_of[in.w[2]])};
+                if (to > 32 || from > 32) Fail("a 64-bit conversion not run here");
+                const bool sign{in.op == spv::Op::OpSConvert};
+                unary(in, [&](u32 x) {
+                    u32 v{from == 32 ? x : x & ((1u << from) - 1)};
+                    if (sign && from < 32 && (v >> (from - 1))) v |= ~((1u << from) - 1);
+                    return to == 32 ? v : v & ((1u << to) - 1);
+                });
+                break;
+            }
+            case spv::Op::OpAtomicIAdd:
+            case spv::Op::OpAtomicSMin:
+            case spv::Op::OpAtomicUMin:
+            case spv::Op::OpAtomicSMax:
+            case spv::Op::OpAtomicUMax:
+            case spv::Op::OpAtomicAnd:
+            case spv::Op::OpAtomicOr:
+            case spv::Op::OpAtomicXor:
+            case spv::Op::OpAtomicExchange: {
+                const u32 value{get(in.w[5]).w[0]};
+                const spv::Op op{in.op};
+                const u32 old{Atomic(get(in.w[2]), in.w[0], [&](u32 x) -> u32 {
+                    switch (op) {
+                    case spv::Op::OpAtomicIAdd: return x + value;
+                    case spv::Op::OpAtomicSMin: return s32(x) < s32(value) ? x : value;
+                    case spv::Op::OpAtomicUMin: return x < value ? x : value;
+                    case spv::Op::OpAtomicSMax: return s32(x) > s32(value) ? x : value;
+                    case spv::Op::OpAtomicUMax: return x > value ? x : value;
+                    case spv::Op::OpAtomicAnd: return x & value;
+                    case spv::Op::OpAtomicOr: return x | value;
+                    case spv::Op::OpAtomicXor: return x ^ value;
+                    default: return value;
+                    }
+                })};
+                r[in.w[1]] = Val{};
+                r[in.w[1]].w[0] = old;
+                break;
+            }
+            case spv::Op::OpAtomicCompareExchange: {
+                const u32 value{get(in.w[6]).w[0]};
+                const u32 comparator{get(in.w[7]).w[0]};
+                const u32 old{Atomic(get(in.w[2]), in.w[0], [&](u32 x) { return x == comparator ? value : x; })};
+                r[in.w[1]] = Val{};
+                r[in.w[1]].w[0] = old;
+                break;
+            }
+            case spv::Op::OpImageTexelPointer: {
+                const Val& image{get(in.w[2])};
+                if (image.w[0] != ImageVariable) Fail("a texel pointer not of an image variable");
+                r[in.w[1]].w = {TexelPointer, bindings.at(image.w[1]), image.w[2], get(in.w[3]).w[0]};
+                break;
+            }
+            case spv::Op::OpFAdd:
+                binary(in, [](u32 x, u32 y) {
+                    float a, b;
+                    std::memcpy(&a, &x, 4);
+                    std::memcpy(&b, &y, 4);
+                    const float c{a + b};
+                    u32 out;
+                    std::memcpy(&out, &c, 4);
+                    return out;
+                });
+                break;
+            case spv::Op::OpBitFieldInsert: {
+                const u32 offset{get(in.w[4]).w[0]};
+                const u32 width{get(in.w[5]).w[0]};
+                if (offset + width > 32) Fail("a bit field past the width");
+                const u32 mask{width == 32 ? ~0u : ((1u << width) - 1) << offset};
+                binary(in, [&](u32 x, u32 y) { return (x & ~mask) | ((y << offset) & mask); });
                 break;
             }
             default:

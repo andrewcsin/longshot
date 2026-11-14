@@ -4,6 +4,7 @@ only.
 
 Usage: python -I scripts/coop_relay.py [--host 0.0.0.0] [--port 24680] [--log-addrs] [--log-joins] [--max-rooms 1000]
        [--rooms-per-network 8] [--member-copies 480] [--member-bytes 262144] [--network-replies 20] [--room-removals 4096]
+       [--no-stun]
 
 The game's co-op layer talks to it over UDP; any player can run one on a machine the others can reach (forward the UDP
 port on a router) and give the others its address. docs/coop.md describes the setup. The relay keeps only who is in
@@ -42,6 +43,12 @@ CONNECT: an error for a bad tag or a refusal, JOINED again for a CONNECT sent ag
 budget for its network (--network-replies a second, a burst five times that), and a CONNECT over it is not answered at
 all. A room remembers the players its maker removed, so that none comes back as itself, for as long as it lasts: after
 --room-removals of them it removes no more and takes no new member (those in it come back as before).
+
+The relay also answers STUN (RFC 8489) on its port, so that a game can learn its public address from the relay it already
+uses: a Binding request (two zero bits first and the magic cookie 0x2112A442; the relay's own datagrams start with 0x4E)
+gets a Binding success response that carries XOR-MAPPED-ADDRESS and nothing else, with no authentication, no room or
+member made, and no answer larger than a tenth more than the request. Each answer takes a token from the relay's budget
+for strangers (the one its challenges use) and from the network's budget of answers; --no-stun turns it off.
 """
 from __future__ import annotations
 
@@ -292,6 +299,53 @@ def prefix_of(addr):
     return network_of(addr[0])
 
 
+# ---- STUN (RFC 8489): a Binding request, and its answer with the sender's address
+
+STUN_COOKIE = 0x2112A442
+STUN_HEAD = 20
+
+
+def stun_transaction(data):
+    """The transaction id (12 bytes) of data when it is a well-formed STUN Binding request, else None: type 0x0001, the magic
+    cookie, a length that is a multiple of 4 and covers the rest, and attributes that each fit in it (they are not read)."""
+    if len(data) < STUN_HEAD:
+        return None
+    mtype, mlen, cookie = struct.unpack_from('>HHI', data)
+    if mtype != 0x0001 or cookie != STUN_COOKIE or mlen != len(data) - STUN_HEAD or mlen % 4:
+        return None
+    at = STUN_HEAD
+    while at < len(data):
+        if len(data) - at < 4:
+            return None
+        padded = (struct.unpack_from('>H', data, at + 2)[0] + 3) & ~3
+        if padded > len(data) - at - 4:
+            return None
+        at += 4 + padded
+    return data[8:STUN_HEAD]
+
+
+@functools.lru_cache(maxsize=MAX_NETWORKS)
+def stun_host(host):
+    """(family, address bytes) of a sender's host text as XOR-MAPPED-ADDRESS names them (1: IPv4, 2: IPv6; IPv4 on a
+    dual-stack socket is IPv4), or None when it is no address."""
+    try:
+        ip = ipaddress.ip_address(host.split('%')[0])
+    except ValueError:
+        return None
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return (1 if ip.version == 4 else 2), ip.packed
+
+
+def stun_answer(txid, family, packed, port):
+    """The Binding success response: XOR-MAPPED-ADDRESS and nothing else (32 bytes for IPv4, 44 for IPv6). The port is masked
+    by the cookie's top 16 bits, the address by the cookie (IPv4) or the cookie and the transaction id (IPv6)."""
+    mask = struct.pack('>I', STUN_COOKIE) + txid
+    value = struct.pack('>BBH', 0, family, port ^ (STUN_COOKIE >> 16)) + bytes(a ^ b for a, b in zip(packed, mask))
+    attr = struct.pack('>HH', 0x0020, len(value)) + value
+    return struct.pack('>HHI', 0x0101, len(attr), STUN_COOKIE) + txid + attr
+
+
 # ---- the relay
 
 class Bucket:
@@ -378,7 +432,7 @@ class Relay:
                  pkt_rate=480, pkt_burst=None, byte_rate=256 << 10, byte_burst=None, join_rate=1 / 3, join_burst=20,
                  challenge_rate=5000, prefix_challenge_rate=20, prefix_challenge_burst=40, rooms_per_prefix=8,
                  egress_rate=8 << 20, rejoin_challenge_rate=1000, log_joins=False,
-                 reply_rate=20, reply_burst=None, room_removals=REMOVALS_KEPT):
+                 reply_rate=20, reply_burst=None, room_removals=REMOVALS_KEPT, stun=True):
         self.max_rooms = max_rooms
         self.log_fn = log
         self.log_addrs = log_addrs
@@ -392,6 +446,7 @@ class Relay:
         self.prefix_challenge = (prefix_challenge_rate, prefix_challenge_burst)
         self.reply_limit = (reply_rate, reply_rate * 5 if reply_burst is None else reply_burst)
         self.room_removals = room_removals
+        self.stun = stun   # answers STUN binding requests on its port
         self.rooms_per_prefix = rooms_per_prefix
         self.egress_rate = egress_rate
         self.rooms = {}        # room id -> Room
@@ -412,7 +467,7 @@ class Relay:
         self.stats = {k: 0 for k in ('rx', 'malformed', 'bad_tag', 'no_member', 'wrong_addr', 'rate_limited',
                                      'challenges', 'joins', 'rejoins', 'leaves', 'drops', 'forwarded', 'rooms_made',
                                      'kicks', 'egress_limited', 'repeats', 'join_charges', 'replies_limited',
-                                     'removals_limited')}
+                                     'removals_limited', 'stun', 'stun_small')}
     # -- helpers
 
     def log(self, text):
@@ -504,7 +559,7 @@ class Relay:
         self.stats['replies_limited'] += 1
         if now - self.reply_said >= 10:   # a line every 10 s at most: a flood does not fill the log
             self.reply_said = now
-            self.log(f'a CONNECT not answered: too many answers to {net if self.log_addrs else "one network"} '
+            self.log(f'a request not answered: too many answers to {net if self.log_addrs else "one network"} '
                      f'({self.stats["replies_limited"]} so far)')
 
     def removal_limited(self, room, what, now):
@@ -523,13 +578,24 @@ class Relay:
             home = prefix_of(addr) == prefix_of(member.addr)
             mine = member.home_challenges if home else member.away_challenges
             return mine.take(1, now) and self.take_rejoin(room, member, home, now)
+        relay = self.relay_budget(now)
+        if relay.tokens < 1:
+            return False
+        mine = self.bucket(self.challenge_buckets, prefix_of(addr), *self.prefix_challenge, now)
+        return mine is not None and mine.take(1, now) and relay.take(1, now)
+
+    def relay_budget(self, now):
+        """The relay's own budget for answers to senders that proved nothing (challenges, STUN), refilled."""
         if self.challenges is None:
             self.challenges = Bucket(self.challenge_rate, self.challenge_rate, now)
         self.challenges.refill(now)
-        if self.challenges.tokens < 1:
-            return False
-        mine = self.bucket(self.challenge_buckets, prefix_of(addr), *self.prefix_challenge, now)
-        return mine is not None and mine.take(1, now) and self.challenges.take(1, now)
+        return self.challenges
+
+    def take_stun(self, net, now):
+        """An answer to a STUN request, which proves nothing: the relay's budget first, so that a flood it refuses leaves no
+        state behind (not even a network's budget of answers), then the network's budget of answers."""
+        relay = self.relay_budget(now)
+        return relay.tokens >= 1 and self.take_reply(net, now) and relay.take(1, now)
 
     def take_rejoin(self, room, member, home, now):
         """A challenge from the share set aside for rejoins: rejoin_challenge_rate a second split equally among the open
@@ -593,6 +659,8 @@ class Relay:
 
     def handle(self, data, addr, now):
         self.stats['rx'] += 1
+        if self.stun and data and not data[0] & 0xC0:   # two zero bits first: a STUN message, never a datagram of the relay's
+            return self.answer_stun(data, addr, now)
         dg = parse(data)
         if dg is None:
             self.stats['malformed'] += 1
@@ -635,6 +703,25 @@ class Relay:
         elif dg.type == T_DATA:
             out += self.forward(room, member, dg, data, now)
         return out
+
+    def answer_stun(self, data, addr, now):
+        """A datagram of STUN's shape (two zero bits first): the Binding success response when it is a well-formed Binding
+        request the relay may answer, else nothing. It makes no member, room or address entry."""
+        txid = stun_transaction(data)
+        host = stun_host(addr[0])
+        if txid is None or host is None:
+            self.stats['malformed'] += 1
+            return []
+        answer = stun_answer(txid, *host, addr[1])
+        if len(answer) * 10 > len(data) * 11:   # a forged source address gains nothing: no answer more than a tenth larger
+            self.stats['stun_small'] += 1
+            return []
+        net = prefix_of(addr)
+        if not self.take_stun(net, now):
+            self.reply_limited(net, now)
+            return []
+        self.stats['stun'] += 1
+        return [(addr, answer)]
 
     def forward(self, room, member, dg, data, now):
         if dg.dst == DST_ALL:
@@ -935,6 +1022,8 @@ def main():
     ap.add_argument('--room-removals', type=int, default=REMOVALS_KEPT,
                     help="players one room's maker may remove (default 4096); a room that removed that many removes no more "
                          'and takes no new member')
+    ap.add_argument('--no-stun', action='store_true',
+                    help="do not answer STUN binding requests (by default a game can learn its public address from the relay)")
     a = ap.parse_args()
     if a.member_copies <= 0 or a.member_bytes <= 0:
         ap.error('member limits must be positive')
@@ -946,7 +1035,7 @@ def main():
 
     relay = Relay(max_rooms=a.max_rooms, log=log, log_addrs=a.log_addrs, rooms_per_prefix=a.rooms_per_network,
                   log_joins=a.log_joins, pkt_rate=a.member_copies, byte_rate=a.member_bytes,
-                  reply_rate=a.network_replies, room_removals=a.room_removals)
+                  reply_rate=a.network_replies, room_removals=a.room_removals, stun=not a.no_stun)
     sock = open_socket(a.host, a.port)
     log(f'coop_relay: listening on {a.host}:{sock.getsockname()[1]}')
     try:

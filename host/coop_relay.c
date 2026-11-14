@@ -41,11 +41,12 @@ typedef struct {
 typedef struct { uint64_t cid; CoopAddr addr; } RelayBan;
 typedef struct {
     double pkt_rate, pkt_burst, byte_rate, byte_burst, join_rate, join_burst;
-    double challenge_rate, prefix_rate, prefix_burst, egress_rate, rejoin_rate;
+    double challenge_rate, prefix_rate, prefix_burst, egress_rate, rejoin_rate, reply_rate, reply_burst;
 } RelayLimits;
 /* Names match the Python relay's counters, including counters used by the shared fake-clock tests. */
 enum { R_RX, R_MALFORMED, R_BAD_TAG, R_NO_MEMBER, R_WRONG_ADDR, R_RATE, R_CHALLENGES, R_JOINS,
-       R_REJOINS, R_LEAVES, R_DROPS, R_FORWARDED, R_ROOMS, R_KICKS, R_EGRESS, R_REPEATS, R_CHARGES, R_STATS };
+       R_REJOINS, R_LEAVES, R_DROPS, R_FORWARDED, R_ROOMS, R_KICKS, R_EGRESS, R_REPEATS, R_CHARGES, R_STUN, R_STUN_SMALL,
+       R_REPLIES_LIMITED, R_STATS };
 struct CoopRelay {
     CoopUdp *socket;
     CoopThread thread;
@@ -69,6 +70,8 @@ struct CoopRelay {
     RelayBucket challenges, rejoins, egress;
     RelayLimits limits;
     uint64_t stats[R_STATS];
+    int stun;           /* answers STUN binding requests on its port (HOS_COOP_RELAY_STUN, on unless it says off) */
+    double reply_said;  /* when the log last told of an answer refused for a network's budget */
     /* Production sends on socket. The fixture supplies a sink to inspect the same state machine on a fake clock. */
     void (*emit)(struct CoopRelay *, const CoopAddr *, const uint8_t *, size_t);
     void *emit_user;
@@ -136,10 +139,18 @@ static RelayBucket *relay_network(CoopRelay *r, const CoopAddr *addr, unsigned k
     RelayNetwork *n = &r->networks[free_slot];
     memcpy(n->prefix, prefix, 7);
     n->kind = (uint8_t)kind, n->state = 1;
-    relay_bucket_init(&n->bucket, kind == 1 ? r->limits.join_rate : r->limits.prefix_rate,
-                      kind == 1 ? r->limits.join_burst : r->limits.prefix_burst, now);
+    relay_bucket_init(&n->bucket, kind == 1 ? r->limits.join_rate : kind == 3 ? r->limits.reply_rate : r->limits.prefix_rate,
+                      kind == 1 ? r->limits.join_burst : kind == 3 ? r->limits.reply_burst : r->limits.prefix_burst, now);
     r->network_count++;
     return &n->bucket;
+}
+/* An answer to a sender that has proven nothing: the relay's budget first (a flood it refuses leaves no network state
+   behind), then the network's (kind 2: challenges, kind 3: STUN answers). */
+static int relay_unproven(CoopRelay *r, const CoopAddr *addr, unsigned kind, double now) {
+    relay_refill(&r->challenges, now);
+    if (r->challenges.tokens < 1) return 0;
+    RelayBucket *mine = relay_network(r, addr, kind, now);
+    return mine && relay_take(mine, 1, now) && relay_take(&r->challenges, 1, now);
 }
 static int relay_challenge(CoopRelay *r, const CoopAddr *addr, RelayMember *m, double now) {
     if (m) {
@@ -149,10 +160,7 @@ static int relay_challenge(CoopRelay *r, const CoopAddr *addr, RelayMember *m, d
         return relay_take(home ? &m->home : &m->away_challenges, 1, now) &&
                relay_take(home ? &m->home_rejoins : &r->rejoins, 1, now);
     }
-    relay_refill(&r->challenges, now);
-    if (r->challenges.tokens < 1) return 0; /* No network state for traffic refused globally. */
-    RelayBucket *mine = relay_network(r, addr, 2, now);
-    return mine && relay_take(mine, 1, now) && relay_take(&r->challenges, 1, now);
+    return relay_unproven(r, addr, 2, now);
 }
 /* Cookies are opaque on the wire. Keyed BLAKE2b reuses the protocol's primitive instead of adding HMAC-SHA256.
    Address bytes, port, scope and minute are encoded explicitly, never a padded C struct. */
@@ -197,6 +205,60 @@ static void relay_error(CoopRelay *r, const CoopAddr *addr, unsigned reason, uin
     uint8_t p[80];
     size_t n = coop_error_pack(p, sizeof p, &e);
     relay_send(r, addr, COOP_T_ERROR, room, dst, p, n, key);
+}
+/* A request over its network's budget of answers (kind 3) is not answered at all: counted, and in the log every 10 s. */
+static void relay_reply_limited(CoopRelay *r, double now) {
+    r->stats[R_REPLIES_LIMITED]++;
+    if (now - r->reply_said >= 10) {
+        r->reply_said = now;
+        hos_log("coop: relay: a request not answered: too many answers to one network (%llu so far)",
+                (unsigned long long)r->stats[R_REPLIES_LIMITED]);
+    }
+}
+/* STUN (RFC 8489), so that a game can learn its public address from the relay it already uses: a Binding request gets a
+   Binding success response with XOR-MAPPED-ADDRESS and nothing else, no authentication. A relay datagram starts with
+   0x4E (the low byte of its magic), a STUN message with two zero bits, so the two never meet. Only a well-formed request
+   is answered (its attributes are checked to fit, not read), and no answer is larger than a tenth more than the request:
+   a forged source address gains nothing. */
+enum { STUN_HEAD = 20, STUN_BINDING = 0x0001 };
+#define STUN_COOKIE 0x2112A442u
+static int relay_stun_request(const uint8_t *d, size_t n) {
+    if (n < STUN_HEAD || (d[0] & 0xC0)) return 0;
+    unsigned type = (unsigned)d[0] << 8 | d[1];
+    size_t len = (size_t)d[2] << 8 | d[3];
+    uint32_t cookie = (uint32_t)d[4] << 24 | (uint32_t)d[5] << 16 | (uint32_t)d[6] << 8 | d[7];
+    if (type != STUN_BINDING || cookie != STUN_COOKIE || len != n - STUN_HEAD || len % 4) return 0;
+    for (size_t at = STUN_HEAD; at < n;) {
+        if (n - at < 4) return 0;
+        size_t padded = (((size_t)d[at + 2] << 8 | d[at + 3]) + 3) & ~(size_t)3;
+        if (padded > n - at - 4) return 0;
+        at += 4 + padded;
+    }
+    return 1;
+}
+static size_t relay_stun_answer(const uint8_t *request, const CoopAddr *from, uint8_t out[44]) {
+    static const uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255};
+    int v4 = !memcmp(from->ip, mapped, 12);   /* IPv4 reaches the dual-stack socket as ::ffff:a.b.c.d: answered as IPv4 */
+    size_t value = v4 ? 8 : 20;               /* the attribute: family, port, address */
+    out[0] = 0x01, out[1] = 0x01;             /* Binding success response */
+    out[2] = 0, out[3] = (uint8_t)(4 + value);
+    out[4] = 0x21, out[5] = 0x12, out[6] = 0xA4, out[7] = 0x42;
+    memcpy(out + 8, request + 8, 12);         /* the transaction id */
+    out[20] = 0x00, out[21] = 0x20, out[22] = 0, out[23] = (uint8_t)value;   /* XOR-MAPPED-ADDRESS */
+    out[24] = 0, out[25] = v4 ? 1 : 2;
+    out[26] = (uint8_t)((from->port ^ 0x2112) >> 8), out[27] = (uint8_t)(from->port ^ 0x2112);
+    const uint8_t *ip = v4 ? from->ip + 12 : from->ip;
+    for (size_t i = 0; i < value - 4; i++) out[28 + i] = ip[i] ^ out[4 + i];   /* masked by the cookie, then the transaction id */
+    return 24 + value;
+}
+static void relay_stun(CoopRelay *r, const uint8_t *d, size_t n, const CoopAddr *addr, double now) {
+    if (!relay_stun_request(d, n)) { r->stats[R_MALFORMED]++; return; }
+    uint8_t out[44];
+    size_t len = relay_stun_answer(d, addr, out);
+    if (len * 10 > n * 11) { r->stats[R_STUN_SMALL]++; return; }
+    if (!relay_unproven(r, addr, 3, now)) { relay_reply_limited(r, now); return; }
+    r->stats[R_STUN]++;
+    r->emit(r, addr, out, len);
 }
 static CoopRoster relay_roster(CoopRelay *r) {
     CoopRoster roster = {0};
@@ -298,6 +360,11 @@ static void relay_connect(CoopRelay *r, const CoopHdr *h, const uint8_t *p, cons
         relay_send(r, addr, COOP_T_CHALLENGE, 0, 0, payload, sizeof payload, c.locator);
         return;
     }
+    /* From here the sender has shown its address (a cookie, or its token from its own address), and what the relay says to it
+       is paid by no other budget (a bad tag, the same CONNECT again, a refusal it has had, a refused join): the network has a
+       budget of answers, and a CONNECT over it is not answered at all. */
+    RelayBucket *answers = relay_network(r, addr, 3, now);
+    if (!answers || !relay_take(answers, 1, now)) { relay_reply_limited(r, now); return; }
     if (!coop_dgram_verify(data, n, c.locator)) {
         r->stats[R_BAD_TAG]++;
         relay_error(r, addr, COOP_E_BAD_TAG, c.nonce, c.locator, 0, 0); return;
@@ -380,6 +447,7 @@ static void relay_connect(CoopRelay *r, const CoopHdr *h, const uint8_t *p, cons
 }
 static void relay_handle(CoopRelay *r, const uint8_t *data, size_t n, const CoopAddr *addr, double now) {
     r->stats[R_RX]++;
+    if (r->stun && n && (data[0] & 0xC0) == 0) { relay_stun(r, data, n, addr, now); return; }
     CoopHdr h;
     const uint8_t *p;
     if (!coop_dgram_parse(data, n, &h, &p)) { r->stats[R_MALFORMED]++; return; }
@@ -454,10 +522,11 @@ static void relay_tick(CoopRelay *r, double now) {
 }
 static void relay_init(CoopRelay *r, double now) {
     r->limits = (RelayLimits){COOP_RELAY_PACKET_RATE, COOP_RELAY_PACKET_BURST, COOP_RELAY_BYTE_RATE,
-        COOP_RELAY_BYTE_BURST, 1.0 / 3, 20, 5000, 20, 40, 8 << 20, 1000};
+        COOP_RELAY_BYTE_BURST, 1.0 / 3, 20, 5000, 20, 40, 8 << 20, 1000, COOP_RELAY_ANSWER_RATE, COOP_RELAY_ANSWER_BURST};
     relay_bucket_init(&r->challenges, r->limits.challenge_rate, r->limits.challenge_rate, now);
     relay_bucket_init(&r->rejoins, r->limits.rejoin_rate, r->limits.rejoin_rate, now);
     relay_bucket_init(&r->egress, r->limits.egress_rate, r->limits.egress_rate, now);
+    r->stun = 1, r->reply_said = -10;
 }
 static void relay_udp_emit(CoopRelay *r, const CoopAddr *addr, const uint8_t *p, size_t n) {
     coop_udp_send(r->socket, addr, p, n);
@@ -481,11 +550,17 @@ int coop_relay_enabled(void) {
     const char *on = getenv("HOS_COOP_HOST");
     return on ? !env_value_off(on) : hos_ini_option("coop_host", 0) != 0;
 }
+int coop_relay_stun_enabled(void) {
+    const char *on = getenv("HOS_COOP_RELAY_STUN");
+    return !on || !env_value_off(on);
+}
 CoopRelay *coop_relay_start(uint16_t port, const uint8_t locator[COOP_KEY_LEN], uint64_t maker, uint16_t maker_port) {
     if (!locator || !maker || !maker_port) return NULL;
     CoopRelay *r = calloc(1, sizeof *r);
     if (!r) return NULL;
     relay_init(r, (double)coop_now_ns() / 1e9);
+    r->stun = coop_relay_stun_enabled();
+    if (!r->stun) hos_log("coop: relay: STUN answers are off (HOS_COOP_RELAY_STUN)");
     r->maker = maker;
     memcpy(r->locator, locator, COOP_KEY_LEN);
     if (!coop_random(r->cookie_key, sizeof r->cookie_key) || !coop_net_resolve("127.0.0.1", maker_port, &r->maker_addr)) { free(r); return NULL; }

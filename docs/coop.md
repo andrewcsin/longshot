@@ -25,7 +25,7 @@ unchanged. The byte vectors and exact-domain tests pin this boundary; do not reg
 ## Running a relay
 
 ```
-python -I scripts/coop_relay.py [--host 0.0.0.0] [--port 24680] [--log-addrs] [--log-joins] [--max-rooms 1000] [--rooms-per-network 8] [--member-copies 480] [--member-bytes 262144] [--network-replies 20] [--room-removals 4096]
+python -I scripts/coop_relay.py [--host 0.0.0.0] [--port 24680] [--log-addrs] [--log-joins] [--max-rooms 1000] [--rooms-per-network 8] [--member-copies 480] [--member-bytes 262144] [--network-replies 20] [--room-removals 4096] [--no-stun]
 ```
 
 Python 3, standard library only. A player who can reach it by UDP (forward the port on the router, open it in the
@@ -59,13 +59,26 @@ of removed players is full (each at most every 10 s); and with `--log-joins`, wh
   asks again for a room that is not there yet) is answered from memory without a charge while the answer is the same
   refusal. A sender that has shown its address (it answered a challenge, or it is a member rejoining with its token from
   its own address) still gets an answer to every CONNECT it sends: an error for a bad tag or a refusal, the joined
-  answer again for a CONNECT sent again. Those answers are paid from one budget for the sender's network, 20 a second
-  after a burst of 100 (`--network-replies` sets the rate; the burst is five times it), and a CONNECT over the budget is
-  not answered at all. A game's CONNECT burst is four, 250 ms apart, so eight games behind one address that lose every
-  answer use 32 of the 100. The relay keeps the budgets of at most 4096 networks, all three kinds together, and forgets
-  a budget that is full again, and checks its own challenge budget first, so a flood from spoofed addresses leaves no
+  answer again for a CONNECT sent again. Those answers, and the answers to STUN requests (below), are paid from one budget
+  for the sender's network, 20 a second after a burst of 100 (`--network-replies` sets the rate; the burst is five times it),
+  and a CONNECT over the budget is not answered at all. A game's CONNECT burst is four, 250 ms apart, so eight games
+  behind one address that lose every answer use 32 of the 100. The relay keeps the budgets of at most 4096 networks, all
+  three kinds together, and forgets a budget that is full again, and checks its own challenge budget first, so a flood
+  from spoofed addresses leaves no
   state behind. The log says when a network's answers ran out (at most every 10 s), and the relay counts them
   (`replies_limited`).
+- STUN: the relay answers a STUN Binding request (RFC 8489) on the port it already listens on, so that a game can learn its
+  public address and port from the relay it uses. The answer is a Binding success response with the sender's
+  XOR-MAPPED-ADDRESS and nothing else (an IPv4 sender on a dual-stack socket is answered as IPv4), without authentication
+  and without making a room or a member: the only thing kept is the network's budget of answers. A relay datagram starts
+  with the byte 0x4E and a STUN message with two zero bits and the magic cookie, so the two are never mistaken for each
+  other. A request that is not a well-formed Binding request gets no answer,
+  and neither does one smaller than its answer would be, because a forged source address must gain nothing: the answer is
+  32 bytes (IPv4) or 44 (IPv6) and needs a request of 30 or 40 bytes (a common client sends 40). Each answer takes a token
+  from the network's budget of answers, the one above, and from the relay's own budget for strangers (the 5000 a second of
+  the challenges), so a flood of forged requests leaves no state behind. `--no-stun` turns the answers off: a STUN message
+  is then dropped like any datagram that is not the relay's. The relay counts the answers (`stun`) and the requests that
+  were too small (`stun_small`).
 - A member that rejoins with its token from its own address and in its own session needs no challenge; from another
   address, or with a new session, it answers one first, so someone who saw its CONNECT cannot take its place. The
   challenges for a CONNECT with a member's valid token come from that member's own challenges (2 a second, 8 at once,
@@ -127,8 +140,9 @@ cannot start another room. Multiple-room fairness and per-network room counts th
 opaque cookies use keyed BLAKE2b rather than HMAC-SHA256, still bound to the address, port and current/previous minute.
 It remembers 4096 sessions and refusals, and at most 4096 network budgets. Like the script's removal bound
 (`--room-removals`), it keeps at most 4096 removals; once full, it refuses new members rather than forgetting a removed
-player. It does not have the script's budget of answers per network (`--network-replies`): a sender that has shown its
-address gets an answer to every CONNECT it sends.
+player. Like the script it has the budget of answers per network (20 a second after a burst of 100, shared by the answers
+to CONNECTs and to STUN requests) and answers STUN requests on its port; `HOS_COOP_RELAY_STUN=0` turns the STUN answers
+off on this PC (read when the room is made).
 Only the latest refusal of a join attempt is remembered: when the reason changes, the attempt pays the network's
 join budget again, even if the reason later changes back.
 
@@ -161,6 +175,7 @@ game, and the environment over it (a variable that is set wins over the file's l
 | | `HOS_COOP_AUTO=create\|join` with `HOS_COOP_ROOM=<secret>` | make or join that room at start, and stay: a room the relay lost (a restart) is made again by its maker and waited for by the others. `create` without a room makes a new one. For tests; with `HOS_COOP_ROOM` alone, the tab's Make a room makes the room of that secret | off |
 | | `HOS_COOP_DROP=<percent>` | a test's loss: that share of the received datagrams is thrown away | 0 |
 | | `HOS_COOP_TRACE=1` | a log line for every datagram sent and received, and the relay's address | off |
+| | `HOS_COOP_RELAY_STUN=0` | the relay this PC hosts does not answer STUN requests: by default a game can learn its public address from the relay it uses. Unset is on; set, the switches' rule (empty, 0, false, off and no are off). Read when the room is made | on |
 
 None of these variables is taken from `longshot_env.txt`: the game leaves out every line of it whose name begins
 `HOS_COOP`. That file is passed around between players and comes with packs; one that could set them would switch

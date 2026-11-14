@@ -374,6 +374,7 @@ checks the decisions game-free, and on Linux runs the real helper against real p
 | `HOS_COOP_SERVER=<host[:port]>` | The player's relay address, over `coop_server`. Unset uses the saved value; the default is no remote relay, with port 24680 when omitted from an address. IPv6 is accepted too. A player hosting on this PC must name a local address or leave Relay empty |
 | `HOS_COOP_PORT=<port>` | The player's local client UDP port, over `coop_port` (default 0, any free port). It is not the hosted relay's port. Values outside 0 to 65535 fall back to a free port; normally leave 0 |
 | `HOS_COOP_HOST=1` | The maker's opt-in to host the relay inside this game, over `coop_host` (default Off). Make hosts; Join never does. Relay empty uses UDP 24680, or a local address with a port selects another. It changes no router or firewall rule; see [hosting](coop.md#hosting-a-room-on-your-own-pc) |
+| `HOS_COOP_RELAY_STUN=0` | The relay a maker hosts in this game (`HOS_COOP_HOST`) answers STUN binding requests on its port by default, so that a game can learn its public address from the relay it uses; this turns the answers off. Unset is on; set, the switches' rule (empty, 0, false, off and no are off). Read when the room is made. See [the relay](coop.md#running-a-relay) |
 | `RX_VK_UI_GAME_FONT=0` | The menu, the counter and the start-up screen in the included Libertinus, not the game's own font |
 
 Set `HOS_COOP*` variables only in the player's own launch environment or an explicitly selected test file named by

@@ -35,7 +35,7 @@ Session storage prevents an immediate repeat across reloads in the same tab when
 available. Blocked storage still allows a random line; no JavaScript keeps the
 original “Slightly emotional beans.” There is no timed rotation or animation.
 
-At narrower widths splash pages use a Menu disclosure, including a no-JavaScript
+At narrower widths splash pages use a hamburger disclosure, including a no-JavaScript
 fallback. Documentation pages use one Starlight navigation drawer, with Home and
 Download launcher links alongside the guide links. With JavaScript, Escape, an outside click or choosing a link
 closes it. Shared-memory GPUs have a separate checker choice; their memory remains

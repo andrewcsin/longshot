@@ -95,6 +95,20 @@ class NameTests(unittest.TestCase):
         self.assertRegex(pr_builds.tag_of(2147483, HEAD), pr_builds.TAG)
 
 
+class ArtifactsTests(unittest.TestCase):
+    def test_forgejos_list_and_githubs_object(self):
+        saved = pr_builds.api
+        try:
+            for answer in (BOTH, {"artifacts": BOTH}):
+                pr_builds.api = lambda path, missing_ok=False, answer=answer: answer
+                self.assertEqual(pr_builds.run_artifacts(10), BOTH)
+                self.assertTrue(pr_builds.has_builders(10))
+            pr_builds.api = lambda path, missing_ok=False: None
+            self.assertEqual(pr_builds.run_artifacts(10), [])
+        finally:
+            pr_builds.api = saved
+
+
 class PendingTests(unittest.TestCase):
     def pending(self, pulls, releases=(), runs=None, artifacts=None):
         runs = runs or {HEAD: [run(10)], OTHER: [run(11, number=223, head=OTHER)]}

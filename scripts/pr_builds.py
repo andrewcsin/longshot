@@ -180,7 +180,9 @@ def pending(pulls=None, releases=None, runs=None, artifacts=None):
 
 
 def run_artifacts(run_id):
-    return (api("/repos/%s/actions/runs/%d/artifacts" % (repo(), run_id)) or {}).get("artifacts") or []
+    """A run's artifacts: Forgejo answers a list, GitHub {"artifacts": [...]}; either is read"""
+    got = api("/repos/%s/actions/runs/%d/artifacts" % (repo(), run_id)) or []
+    return (got.get("artifacts") or []) if isinstance(got, dict) else got
 
 
 def take(zip_path, want, folder):

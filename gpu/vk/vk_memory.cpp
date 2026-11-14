@@ -172,6 +172,9 @@ struct Pool {
     uint64_t resident_bytes = 0;
     std::vector<std::pair<uint64_t, uint64_t>> refill;   // (offset, size: written in guest memory where blocks had memory)
     bool shadow_wanted = false;   // (its write-back was worth one: one given back under VRAM pressure is made again)
+    // (longshot, alias isolation: memory_admit) retired or evicted after work was recorded in this handoff epoch: that work may
+    // still reach it, so no other memory over its bytes may be made until the next handoff (alias_conflict). 0: never
+    uint64_t alias_ref = 0;
 };
 
 // Published views are released only at their existing completion gates. Move-only Apple ownership also unwinds
@@ -233,6 +236,13 @@ uint32_t generation = ~0u;
 uint64_t align = 4096;
 uint64_t max_import_size = UINT64_MAX;
 int failures = 0;
+// (longshot) Alias isolation (memory_admit, vk_internal.h): no two memories over the same guest bytes within one handoff epoch,
+// where two host imports of the same bytes read stale data within a submission (memory_init: macOS). Elsewhere it stays off and
+// every path below is as it was.
+bool alias_isolation = false;
+uint64_t alias_epoch = 1;   // (pools_mu) bumped at each handoff: every submission before it is done (memory_admit_after_handoff)
+bool alias_dirty = false;   // (pools_mu) work that may reach the live imports (a binding, or the page table) recorded since then
+bool admitting = false;     // (pools_mu) memory_admit makes its plan: pool_lookup's guard does not refuse the planner's own growth
 ImportHolds import_holds;          // (issue 218: a failed import is not tried again for ImportHolds::kGapMs)
 std::mutex import_holds_mu;
 thread_local bool import_cooling = false;
@@ -850,8 +860,11 @@ bool memory_init() {
     GetSystemInfo(&system);
     align = std::max<uint64_t>(align, system.dwPageSize);
     if (!align || (align & (align - 1)) || max_import_size < align) return false;
+    // (MoltenVK: two host imports of the same bytes read stale data in one submission; one memory's several views do not)
+    alias_isolation = true;
 #endif
-    logf("vk: guest memory imported in place (alignment %llu)", (unsigned long long)align);
+    logf("vk: guest memory imported in place (alignment %llu)%s", (unsigned long long)align,
+         alias_isolation ? "; one memory per guest byte in each handoff epoch (memory_admit)" : "");
     return true;
 }
 
@@ -2952,6 +2965,7 @@ thread_local TlPool tl_pools[1024];   // (a parallel replay thread's: by 64 KB p
 
 Pool* pool_of(uint64_t guest, uint64_t size) {
     if (!size || size > UINT64_MAX - guest) return nullptr;
+    alias_dirty = true;   // (a binding: what it binds, and the page table, are reached by recorded work from here on: memory_admit)
     if (last_pool && guest >= last_pool->lo && guest + size <= last_pool->hi) return last_pool;
     Pool*& slot = pool_cache[(guest >> 16) & 4095];
     if (slot && guest >= slot->lo && guest + size <= slot->hi) return last_pool = slot;
@@ -3028,7 +3042,9 @@ void bg_drain() {
             overlap = true;
             break;
         }
-        if (overlap) {
+        // (alias isolation: one replacing the import at its start would be a second memory over that import's bytes, which recorded
+        // work may still reach; dropped as an overlapping one is, and the planner grows the import when an operation needs it)
+        if (overlap || (alias_isolation && imp != imported.end())) {
             st_prefetch_dropped++;
             destroy_import(p);
             continue;
@@ -3125,6 +3141,155 @@ void span_game_pools(uint64_t& lo, uint64_t& hi, uint64_t chunk) {
     }
 }
 
+// ---- (longshot) Admission's state (memory_admit, below): the guard's debts and the counts (pools_mu held) ----
+struct AdmitRange { uint64_t lo, hi; bool written; };
+std::vector<AdmitRange> admit_debt;   // (ranges the guard refused outside an admission: the next admission plans them too)
+AdmissionStats admit_st;
+bool alias_conflict(uint64_t lo, uint64_t hi, VkDeviceMemory same = VK_NULL_HANDLE);   // (below, with the retirement queues)
+
+/// The import pool_lookup binds [lo, hi) from (pools_mu held): one holding the whole range (the last starting at or below lo, or one
+/// further down: import_reach.h), else the one at the range's first chunk, which a new import takes in. covers: it holds the whole
+/// range. (chunk 0, RX_VK_IMPORT_CHUNK_MB=0: imports are whole game pools, found by their start)
+std::map<uint64_t, Pool>::iterator import_for(uint64_t lo, uint64_t hi, uint64_t chunk, bool& covers) {
+    auto imp = imported.end();
+    if (chunk) {
+        for (auto c = imported.upper_bound(lo); c != imported.begin();) {
+            --c;
+            if (c->second.hi >= hi) {
+                imp = c;
+                break;
+            }
+            if (import_reach::beyond(live_reach, c->second.lo, hi)) break;   // (none further down reaches hi)
+        }
+        if (imp == imported.end()) imp = imported.find(lo / chunk * chunk);   // (a smaller one there: made again, larger)
+    } else {
+        imp = imported.find(lo);
+    }
+    covers = imp != imported.end() && imp->second.lo <= lo && imp->second.hi >= hi;
+    return imp;
+}
+
+// The import a range needs. The new pool takes in every imported pool its range overlaps, and they are retired: the imported pools
+// stay disjoint. A range crossing a chunk's end made the chunk's pool again, larger, over the next chunk, whose own pool stayed:
+// two mirrors of the same memory. MKW's GPU culling wrote its instance data (a 2.4 MB storage buffer) through one, the draws read
+// it through the other, synced from guest memory before the submission's write-back: the instances of a frame before or older,
+// objects popping in and out, one-frame flashes. pool_lookup and memory_admit plan it the same way, here.
+struct ImportPlan {
+    uint64_t lo = 0, hi = 0;
+    std::vector<uint64_t> overlapped;   // (the imports it takes in, by start: retired once it is made)
+    bool escaped = false;               // (over kMergeMax: the chunks alone, the other imports it overlaps left as they are)
+};
+constexpr uint64_t kMergeMax = 1ull << 30;   // (no merge larger: then as before, the chunk's pool alone, overlaps logged)
+/// [pl.lo, pl.hi) grown over every import it overlaps until none reaches past it; those imports in pl.overlapped (pools_mu held)
+void grow_over_imports(ImportPlan& pl) {
+    for (bool grew = true; grew;) {
+        grew = false;
+        pl.overlapped.clear();
+        auto it = imported.lower_bound(pl.hi);   // (the pools starting below hi, the last ones first)
+        while (it != imported.begin()) {
+            --it;
+            if (it->second.hi <= pl.lo) {
+                if (import_reach::beyond(live_reach, it->second.lo, pl.lo)) break;   // (none further down reaches lo)
+                continue;
+            }
+            pl.overlapped.push_back(it->first);
+            if (it->second.lo < pl.lo) pl.lo = it->second.lo, grew = true;
+            if (it->second.hi > pl.hi) pl.hi = it->second.hi, grew = true;
+        }
+    }
+}
+/// The import of the chunks [want_lo, want_hi) (keep: the import at want_lo it remakes larger, or null); spanned: with the game
+/// pools across its ends (span_game_pools) (pools_mu held)
+ImportPlan plan_import(uint64_t want_lo, uint64_t want_hi, const Pool* keep, uint64_t chunk, bool spanned) {
+    ImportPlan pl;
+    pl.lo = want_lo, pl.hi = std::max(want_hi, keep ? keep->hi : 0);
+    if (spanned && chunk) span_game_pools(pl.lo, pl.hi, chunk);
+    grow_over_imports(pl);
+    if (pl.hi - pl.lo > kMergeMax) {
+        static int logged_big;
+        if (logged_big++ < 8)
+            logf("vk: pool %#llx..%#llx would take in %zu pools, %llu MB: left overlapping", (unsigned long long)pl.lo,
+                 (unsigned long long)pl.hi, pl.overlapped.size(), (unsigned long long)((pl.hi - pl.lo) >> 20));
+        pl.lo = want_lo, pl.hi = std::max(want_hi, keep ? keep->hi : 0);
+        pl.overlapped.clear();
+        if (keep) pl.overlapped.push_back(keep->lo);
+        pl.escaped = true;
+    }
+    return pl;
+}
+
+/// (alias isolation) An import pool_lookup was asked for outside an admission would be a second memory over bytes recorded work may
+/// still reach (or leave two overlapping live imports): not made. The binding fails as an unimportable one does, and the range is
+/// a debt the next admission plans, with a handoff. A binding path the operation's resolver missed: logged (pools_mu held)
+void admission_guard(uint64_t lo, uint64_t hi) {
+    admit_st.guarded++;
+    bool owed = false;   // (one debt a range: the next admission settles it however often its binding is asked meanwhile)
+    for (const AdmitRange& r : admit_debt) owed |= r.lo == lo && r.hi == hi;
+    if (!owed) admit_debt.push_back({lo, hi, false});
+    static int logged;
+    if (logged++ < 40 || admit_st.guarded % 1000 == 0)
+        logf("vk: binding %#llx+%#llx needs an import over memory recorded work may reach, outside an operation's admission: "
+             "not bound now, admitted at the next operation (%lld so far)", (unsigned long long)lo, (unsigned long long)(hi - lo),
+             (long long)admit_st.guarded);
+}
+
+/// A plan made (pools_mu held): imported (pl, and when that import fails the plain plan replan() gives, as pool_lookup always
+/// did), the imports it takes in retired with their marks, the new one published. imported.end(): not imported (logged), or refused
+/// by the guard. [ask_lo, ask_hi): the range asked for (the log, the guard's debt)
+template <class Replan>
+std::map<uint64_t, Pool>::iterator import_planned(uint64_t ask_lo, uint64_t ask_hi, ImportPlan pl, uint64_t chunk, Replan&& replan) {
+    const uint64_t spanned_lo = pl.lo, spanned_hi = pl.hi;
+    Pool p;
+    bool ok = false;
+    for (int pass = 0; pass < 2 && !ok; pass++) {
+        if (pass) {   // (a spanned import that failed: the range without the span, as imported before)
+            pl = replan();
+            if (pl.lo == spanned_lo && pl.hi == spanned_hi) break;
+        }
+        if (alias_isolation && !admitting && (pl.escaped || alias_conflict(pl.lo, pl.hi))) {
+            admission_guard(ask_lo, ask_hi);
+            return imported.end();
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        ok = import_pool(pl.lo, pl.hi, p);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        static double total_ms;
+        static int n, logged;
+        total_ms += ms, n++;
+        if ((ms >= 2.0 && logged++ < 200) || n % 256 == 0)
+            logf("vk: pool %#llx+%#llx imported in %.1f ms as %#llx..%#llx (%d imports, %.0f ms in all)", (unsigned long long)ask_lo,
+                 (unsigned long long)(ask_hi - ask_lo), ms, (unsigned long long)pl.lo, (unsigned long long)pl.hi, n, total_ms);
+    }
+    if (!ok) {
+        if (!import_cooling && failures++ < 16) {
+            if (import_result != VK_SUCCESS)
+                logf("vk: pool %#llx+%#llx not imported (VkResult %d)", (unsigned long long)ask_lo, (unsigned long long)(ask_hi - ask_lo),
+                     (int)import_result);
+            else
+                logf("vk: pool %#llx+%#llx not imported", (unsigned long long)ask_lo, (unsigned long long)(ask_hi - ask_lo));
+        }
+        return imported.end();
+    }
+    for (uint64_t k : pl.overlapped) {   // (the pools it took in)
+        auto o = imported.find(k);
+        if (o != imported.end())   // (their mirrors' contents come with them; and how often the range was trimmed: mirror_trim.h)
+            p.gpu_only |= o->second.gpu_only, p.gpu_written |= o->second.gpu_written, p.trims = std::max(p.trims, o->second.trims),
+                p.trim_epoch = std::max(p.trim_epoch, o->second.trim_epoch), retire_pool(o);
+    }
+    const auto made = imported_add(std::move(p));
+    guest_pages_set(made->second.lo, made->second.hi, made->second.address);
+    if (chunk) prefetch_chunks(made->second.lo, made->second.hi, chunk);
+    if (pl.overlapped.size() > 1) {
+        static int logged_merge;
+        if (logged_merge++ < 16)
+            logf("vk: pool %#llx..%#llx took in %zu pools", (unsigned long long)made->second.lo, (unsigned long long)made->second.hi,
+                 pl.overlapped.size());
+    }
+    static int logged;
+    if (logged++ < 8 || imported.size() % 256 == 0) logf("vk: %zu pools imported", imported.size());
+    return made;
+}
+
 Pool* pool_lookup(uint64_t guest, uint64_t size) {
     if (guest_pools.empty()) return nullptr;
     bg_drain();
@@ -3135,20 +3300,12 @@ Pool* pool_lookup(uint64_t guest, uint64_t size) {
     if (guest < it->lo || guest >= it->hi || !size || size > it->hi - guest) return nullptr;
     const uint64_t chunk = import_chunk();
     const GuestPool range = chunk ? GuestPool{guest, guest + size} : *it;
-    auto covering = [&]() {   // (the import holding the whole range: the last one starting at or below it, or one further down)
-        for (auto c = imported.upper_bound(range.lo); c != imported.begin();) {
-            --c;
-            if (c->second.hi >= range.hi) return c;
-            if (import_reach::beyond(live_reach, c->second.lo, range.hi)) break;   // (none further down reaches range.hi)
-        }
-        return imported.end();
-    };
-    auto imp = chunk ? covering() : imported.find(range.lo);
     if (chunk && range.hi > UINT64_MAX - (chunk - 1)) return nullptr;
+    bool covers = false;
+    auto imp = import_for(range.lo, range.hi, chunk, covers);
     const uint64_t want_lo = chunk ? range.lo / chunk * chunk : range.lo;
     const uint64_t want_hi = chunk ? (range.hi + chunk - 1) / chunk * chunk : range.hi;
-    if (chunk && imp == imported.end()) imp = imported.find(want_lo);   // (a smaller one there: made again, larger)
-    if (imp == imported.end() || imp->second.hi < range.hi) {   // (under way in the background: waited for)
+    if (!covers) {   // (under way in the background: waited for)
         bool waited = false;
         {
             std::unique_lock lk(bg_mu);
@@ -3165,95 +3322,14 @@ Pool* pool_lookup(uint64_t guest, uint64_t size) {
         }
         if (waited) {
             bg_drain();
-            imp = chunk ? covering() : imported.find(range.lo);
-            if (chunk && imp == imported.end()) imp = imported.find(want_lo);
+            imp = import_for(range.lo, range.hi, chunk, covers);
         }
     }
-    if (imp == imported.end() || imp->second.hi < range.hi || imp->second.lo > range.lo) {
-        // (the new pool takes in every imported pool its range overlaps, and they are retired: the imported pools stay
-        // disjoint. A range crossing a chunk's end made the chunk's pool again, larger, over the next chunk, whose own
-        // pool stayed: two mirrors of the same memory. MKW's GPU culling wrote its instance data (a 2.4 MB storage
-        // buffer) through one, the draws read it through the other, synced from guest memory before the submission's
-        // write-back: the instances of a frame before or older, objects popping in and out, one-frame flashes.)
-        uint64_t lo = 0, hi = 0;
-        std::vector<uint64_t> overlapped;
-        auto plan = [&](bool spanned) {   // (the range, the imported pools it takes in; spanned: span_game_pools's chunks too)
-            lo = want_lo, hi = std::max(want_hi, imp != imported.end() ? imp->second.hi : 0);
-            if (spanned && chunk) span_game_pools(lo, hi, chunk);
-            for (bool grew = true; grew;) {
-                grew = false;
-                overlapped.clear();
-                auto it = imported.lower_bound(hi);   // (the pools starting below hi, the last ones first)
-                while (it != imported.begin()) {
-                    --it;
-                    if (it->second.hi <= lo) {
-                        if (import_reach::beyond(live_reach, it->second.lo, lo)) break;   // (none further down reaches lo)
-                        continue;
-                    }
-                    overlapped.push_back(it->first);
-                    if (it->second.lo < lo) lo = it->second.lo, grew = true;
-                    if (it->second.hi > hi) hi = it->second.hi, grew = true;
-                }
-            }
-            if (hi - lo > (1ull << 30)) {   // (no larger than 1 GB: then as before, the chunk's pool alone, overlaps logged)
-                static int logged_big;
-                if (logged_big++ < 8)
-                    logf("vk: pool %#llx..%#llx would take in %zu pools, %llu MB: left overlapping", (unsigned long long)lo,
-                         (unsigned long long)hi, overlapped.size(), (unsigned long long)((hi - lo) >> 20));
-                lo = want_lo, hi = std::max(want_hi, imp != imported.end() ? imp->second.hi : 0);
-                overlapped.clear();
-                if (imp != imported.end()) overlapped.push_back(imp->first);
-            }
-        };
-        plan(true);
-        const uint64_t spanned_lo = lo, spanned_hi = hi;
-        Pool p;
-        bool ok = false;
-        for (int pass = 0; pass < 2 && !ok; pass++) {
-            if (pass) {   // (a spanned import that failed: the range without the span, as imported before)
-                plan(false);
-                if (lo == spanned_lo && hi == spanned_hi) break;
-            }
-            const auto t0 = std::chrono::steady_clock::now();
-            ok = import_pool(lo, hi, p);
-            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-            static double total_ms;
-            static int n, logged;
-            total_ms += ms, n++;
-            if ((ms >= 2.0 && logged++ < 200) || n % 256 == 0)
-                logf("vk: pool %#llx+%#llx imported in %.1f ms as %#llx..%#llx (%d imports, %.0f ms in all)",
-                     (unsigned long long)range.lo, (unsigned long long)(range.hi - range.lo), ms, (unsigned long long)lo,
-                     (unsigned long long)hi, n, total_ms);
-        }
-        if (!ok) {
-            if (!import_cooling && failures++ < 16) {
-                if (import_result != VK_SUCCESS)
-                    logf("vk: pool %#llx+%#llx not imported (VkResult %d)", (unsigned long long)range.lo,
-                         (unsigned long long)(range.hi - range.lo), (int)import_result);
-                else
-                    logf("vk: pool %#llx+%#llx not imported", (unsigned long long)range.lo,
-                         (unsigned long long)(range.hi - range.lo));
-            }
-            return nullptr;
-        }
-        for (uint64_t k : overlapped) {   // (the pools it took in)
-            auto o = imported.find(k);
-            if (o != imported.end())   // (their mirrors' contents come with them; and how often the range was trimmed: mirror_trim.h)
-                p.gpu_only |= o->second.gpu_only, p.gpu_written |= o->second.gpu_written, p.trims = std::max(p.trims, o->second.trims),
-                    p.trim_epoch = std::max(p.trim_epoch, o->second.trim_epoch), retire_pool(o);
-        }
-        imp = imported_add(std::move(p));
-        const Pool& made = imp->second;
-        guest_pages_set(made.lo, made.hi, made.address);
-        if (chunk) prefetch_chunks(made.lo, made.hi, chunk);
-        if (overlapped.size() > 1) {
-            static int logged_merge;
-            if (logged_merge++ < 16)
-                logf("vk: pool %#llx..%#llx took in %zu pools", (unsigned long long)made.lo, (unsigned long long)made.hi,
-                     overlapped.size());
-        }
-        static int logged;
-        if (logged++ < 8 || imported.size() % 256 == 0) logf("vk: %zu pools imported", imported.size());
+    if (!covers) {
+        const Pool* keep = imp != imported.end() ? &imp->second : nullptr;
+        imp = import_planned(range.lo, range.hi, plan_import(want_lo, want_hi, keep, chunk, true), chunk,
+                             [&] { return plan_import(want_lo, want_hi, keep, chunk, false); });
+        if (imp == imported.end()) return nullptr;
     }
     if (imp->second.prefetched) {   // (first bound: its neighbours ahead in turn)
         imp->second.prefetched = false;
@@ -3702,6 +3778,7 @@ void retire_pool(std::map<uint64_t, Pool>::iterator it) {
     shadow_free(*old);   // (its write-backs in this submission, if any, copied whole)
     guest_pages_set(old->lo, old->hi, 0);
     old->retired_value = std::max(old->last_value, mem_rec_value);
+    if (alias_dirty) old->alias_ref = alias_epoch;   // (recorded work may still reach it: no memory over its bytes until a handoff)
     old->retired_ms = import_now_ms();   // (the wait before its import is given back counts from here)
     std::erase(mirror_wanted, old);   // (the new pool gets the mirror)
     if (old->any_wanted) std::erase(sparse_wanted, old), old->any_wanted = false;   // (and the blocks a binding wanted)
@@ -4148,8 +4225,19 @@ bool guest_span_covers(uint64_t gpu, uint64_t lo, uint64_t hi, uint64_t cached_g
 }
 struct GuestSpan { uint64_t lo = 1, hi = 0, gen = 0; };
 thread_local GuestSpan guest_span;
+/// RX_VK_POOL_END_IMPORTED=1 (A/B): a pool's end is its import's, imported to ask. Not under alias isolation: there the operation's
+/// resolver asks it (vk_draw.cpp storage_binding) before the operation's imports are made, and an import made to answer it, or an
+/// answer that changes once they are made, would bind what was never admitted. The game pool's end, as everywhere by default
+bool pool_end_imported() {
+    static const bool on = [] {
+        const bool asked = env_on("RX_VK_POOL_END_IMPORTED");
+        if (asked && alias_isolation) logf("vk: RX_VK_POOL_END_IMPORTED ignored under alias isolation: a pool's end is its game pool's");
+        return asked && !alias_isolation;
+    }();
+    return on;
+}
 bool guest_span_cached(uint64_t gpu, uint64_t* lo, uint64_t* hi) {
-    static const bool imported_only = env_on("RX_VK_POOL_END_IMPORTED");   // (A/B: the import's end, as before)
+    const bool imported_only = pool_end_imported();   // (A/B: the import's end, as before)
     if (imported_only || gpu >= (1ull << 40)) return false;
     const uint64_t gen = guest_pools_gen.load(std::memory_order_relaxed);
     if (!guest_span_covers(gpu, guest_span.lo, guest_span.hi, guest_span.gen, gen)) return false;
@@ -4167,7 +4255,7 @@ uint64_t gpu_pool_end(uint64_t gpu) {
     if (guest_span_cached(gpu, &lo, &hi)) return hi;
     ParLock plk;   // (before pools_mu, always)
     std::lock_guard lk(pools_mu);
-    static const bool imported_only = env_on("RX_VK_POOL_END_IMPORTED");   // (A/B: the import's end, as before)
+    const bool imported_only = pool_end_imported();   // (A/B: the import's end, as before)
     if (!imported_only && game_pool_of(gpu, lo, hi)) {
         guest_span_store(lo, hi);
         return hi;
@@ -4180,7 +4268,7 @@ uint64_t gpu_pool_start(uint64_t gpu) {   // (EvilOOT) where it begins
     if (guest_span_cached(gpu, &lo, &hi)) return lo;
     ParLock plk;
     std::lock_guard lk(pools_mu);
-    static const bool imported_only = env_on("RX_VK_POOL_END_IMPORTED");
+    const bool imported_only = pool_end_imported();
     if (!imported_only && game_pool_of(gpu, lo, hi)) {
         guest_span_store(lo, hi);
         return lo;
@@ -4390,6 +4478,7 @@ struct DeadImport {
 #if defined(__APPLE__)
     DarwinImportView import_view;
 #endif
+    uint64_t lo = 0, hi = 0, alias_ref = 0;   // (its guest range, and Pool::alias_ref: alias_conflict until it is freed)
 };
 #if defined(__APPLE__)
 auto& dead_imports = *new std::deque<DeadImport>;
@@ -4478,6 +4567,7 @@ void retired_imports_give_back() {   // (pools_mu held)
             p.last_value <= mem_completed && retired_give_back::due(mode, idle, idle_ms, floor_ms, want > 0)) {
             DeadImport& dead = dead_imports.emplace_back();   // A failed queue allocation leaves p's ownership intact.
             dead.buffer = p.buffer, dead.memory = p.memory, dead.value = std::max(mem_rec_value, p.last_value), dead.bytes = p.hi - p.lo;
+            dead.lo = p.lo, dead.hi = p.hi, dead.alias_ref = p.alias_ref;
             dead.pieces = std::move(p.pieces);
 #if defined(__APPLE__)
             dead.import_view = std::move(p.import_view);
@@ -4680,6 +4770,7 @@ void imports_give_back() {   // (pools_mu held)
         guest_pages_set(p.lo, p.hi, 0);
         p.retired_value = mem_rec_value;   // (this submission's recording is being made: freed once it is done)
         if (grace) p.retired_value = ~0ull, p.retired_ms = import_now_ms();   // (AMD, Intel on Windows: after the wait, above)
+        if (alias_dirty) p.alias_ref = alias_epoch;   // (as retire_pool: alias_conflict)
         freed += p.hi - p.lo;
         n++;
         evicted_pools.emplace_back();
@@ -4702,6 +4793,281 @@ void imports_give_back() {   // (pools_mu held)
         logf("vk: system heap %llu of %llu MB: %d idle imports given back (%llu MB); %lld (%llu MB) in all",
              (unsigned long long)(used >> 20), (unsigned long long)(budget >> 20), n, (unsigned long long)(freed >> 20),
              (long long)st_imports_evicted, (unsigned long long)(st_import_bytes_evicted >> 20));
+}
+
+// ---- (longshot) Admission: an operation's guest buffers, planned before it binds the first (vk_internal.h memory_admit) ----
+// Alias isolation keeps one memory per guest byte within a handoff epoch: an import is replaced (grown, or a cohort changed) only
+// where no recorded work may still reach it, and otherwise after the replay's handoff (vk_replay.cpp replay_admit): the
+// recording ended with a device-to-host barrier, submitted and waited for, as the AliasDiscriminator's growth arms that passed.
+// The plan is pool_lookup's own (import_for, plan_import, import_planned); what differs is only where its merge would pass
+// kMergeMax: there pool_lookup leaves the other imports overlapping, and the planner instead takes in the imports the
+// operation needs and retires the rest (a cohort: different operations whose union passes the cap get one each, with a
+// handoff between, never one memory over the union).
+namespace {
+bool alias_conflict(uint64_t lo, uint64_t hi, VkDeviceMemory same) {
+    // (a new memory over [lo, hi) and another one recorded work may reach in this epoch: live imports once anything was recorded
+    // since the handoff (alias_dirty: a binding, or a shader through the page table); retired, evicted or queued-dead ones still
+    // alive when they were retired after that (alias_ref). Views on the same memory share their bytes and never conflict)
+    const auto other = [&](uint64_t a, uint64_t b, VkDeviceMemory m) { return m && m != same && a < hi && lo < b; };
+#if defined(__APPLE__)
+    // (a memory's bytes are its whole backing, which may reach past its view: the driver's requirements made it larger, or the view
+    // is one on a backing imported for another (covering_backing). Views do not bound their backings, so the live table is read
+    // whole: an admission plans an import only for a range no live import holds, which is rare)
+    const auto over = [&](const auto& p) {
+        const auto& k = p.import_view.backing;
+        return other(k ? std::min(p.lo, k->lo) : p.lo, k ? std::max(p.hi, k->hi) : p.hi, p.memory);
+    };
+    if (alias_dirty)
+        for (const auto& [start, p] : imported)
+            if (over(p)) return true;
+    for (const auto* queue : {&retired_pools, &evicted_pools})
+        for (const auto& nh : *queue)
+            if (nh.mapped().alias_ref == alias_epoch && over(nh.mapped())) return true;
+    for (const DeadImport& d : dead_imports)
+        if (d.alias_ref == alias_epoch && over(d)) return true;
+    return false;
+#else
+    if (alias_dirty)
+        for (auto it = imported.lower_bound(hi); it != imported.begin();) {
+            --it;
+            if (other(it->second.lo, it->second.hi, it->second.memory)) return true;
+            if (it->second.hi <= lo && import_reach::beyond(live_reach, it->second.lo, lo)) break;
+        }
+    for (const auto* queue : {&retired_pools, &evicted_pools})
+        for (const auto& nh : *queue) {
+            const Pool& p = nh.mapped();
+            if (p.alias_ref == alias_epoch && other(p.lo, p.hi, p.memory)) return true;
+        }
+    for (const DeadImport& d : dead_imports)
+        if (d.alias_ref == alias_epoch && other(d.lo, d.hi, d.memory)) return true;
+    return false;
+#endif
+}
+
+std::vector<AdmitRange> admit_ranges;   // (an operation's ranges memory_admit holds for after its handoff)
+
+struct AdmitPlan {
+    ImportPlan pl;
+    uint64_t ask_lo = 0, ask_hi = 0;           // (the range it was first planned for: the logs)
+    VkDeviceMemory view_of = VK_NULL_HANDLE;   // (a view on that live memory: nothing imported, nothing retired)
+#if defined(__APPLE__)
+    std::shared_ptr<DarwinImportBacking> backing;
+#endif
+};
+enum class Planned { Ready, Conflict, OverCap };
+
+/// [lo, hi) (keep: an import at its start it remakes, or null) grown over the live imports it overlaps that hold a range of the
+/// operation; every live import over the result is in overlapped, retired when it is made (pools_mu held)
+ImportPlan plan_cohort(uint64_t lo, uint64_t hi, const Pool* keep, const std::vector<AdmitRange>& ranges) {
+    ImportPlan pl;
+    pl.lo = lo, pl.hi = std::max(hi, keep ? keep->hi : 0);
+    const auto needed = [&](const Pool& o) {
+        for (const AdmitRange& r : ranges)
+            if (o.lo <= r.lo && r.hi <= o.hi) return true;
+        return false;
+    };
+    for (bool grew = true; grew;) {
+        grew = false;
+        pl.overlapped.clear();
+        for (auto it = imported.lower_bound(pl.hi); it != imported.begin();) {
+            --it;
+            if (it->second.hi <= pl.lo) {
+                if (import_reach::beyond(live_reach, it->second.lo, pl.lo)) break;
+                continue;
+            }
+            pl.overlapped.push_back(it->first);
+            if (!needed(it->second)) continue;   // (out of this cohort: retired, not taken in)
+            if (it->second.lo < pl.lo) pl.lo = it->second.lo, grew = true;
+            if (it->second.hi > pl.hi) pl.hi = it->second.hi, grew = true;
+        }
+    }
+    return pl;
+}
+
+#if defined(__APPLE__)
+/// A live import whose memory already holds [lo, hi) past its own view (its backing was imported larger, for the buffer's
+/// requirements): a new view on that memory needs no import and no handoff (pools_mu held)
+std::shared_ptr<DarwinImportBacking> covering_backing(uint64_t lo, uint64_t hi) {
+    for (auto it = imported.upper_bound(lo); it != imported.begin();) {
+        --it;
+        const auto& b = it->second.import_view.backing;
+        if (b && b->memory && b->lo <= lo && hi <= b->hi) return b;
+        if (import_reach::beyond(live_reach, it->second.lo, lo)) break;
+    }
+    return {};
+}
+#endif
+
+/// The operation's ranges planned (pools_mu held): each no live import holds, as pool_lookup would import it (where its merge would
+/// pass kMergeMax, the cohort instead); a range a live memory already holds, as a view on it; plans that overlap one another made
+/// one. Conflict: a plan replaces memory recorded work may reach (a handoff first). OverCap: one plan is larger than the device
+/// imports as one memory
+Planned admit_plan(const std::vector<AdmitRange>& ranges, std::vector<AdmitPlan>& plans) {
+    plans.clear();
+    const uint64_t chunk = import_chunk();
+    for (const AdmitRange& r : ranges) {
+        bool covers = false;
+        const auto imp = import_for(r.lo, r.hi, chunk, covers);
+        if (covers) continue;
+        bool planned = false;
+        for (const AdmitPlan& a : plans) planned |= a.pl.lo <= r.lo && r.hi <= a.pl.hi;
+        if (planned) continue;
+        const uint64_t want_lo = chunk ? r.lo / chunk * chunk : r.lo, want_hi = chunk ? (r.hi + chunk - 1) / chunk * chunk : r.hi;
+#if defined(__APPLE__)
+        if (auto b = covering_backing(r.lo, r.hi)) {
+            AdmitPlan a;
+            a.pl.lo = std::max(want_lo, b->lo), a.pl.hi = std::min(want_hi, b->hi);
+            a.ask_lo = r.lo, a.ask_hi = r.hi, a.view_of = b->memory, a.backing = std::move(b);
+            plans.push_back(std::move(a));
+            continue;
+        }
+#endif
+        const Pool* keep = imp != imported.end() ? &imp->second : nullptr;
+        AdmitPlan a;
+        a.pl = plan_import(want_lo, want_hi, keep, chunk, true);
+        if (a.pl.escaped) a.pl = plan_cohort(want_lo, want_hi, keep, ranges);
+        a.ask_lo = r.lo, a.ask_hi = r.hi;
+        plans.push_back(std::move(a));
+    }
+    // (one memory per byte: two plans that overlap are one, grown over the imports again)
+    for (bool merged = true; merged;) {
+        merged = false;
+        for (size_t i = 0; i < plans.size() && !merged; i++)
+            for (size_t j = i + 1; j < plans.size() && !merged; j++) {
+                ImportPlan& a = plans[i].pl;
+                const ImportPlan& b = plans[j].pl;
+                if (b.hi <= a.lo || a.hi <= b.lo) continue;
+                ImportPlan u;
+                u.lo = std::min(a.lo, b.lo), u.hi = std::max(a.hi, b.hi);
+                grow_over_imports(u);
+                if (u.hi - u.lo > kMergeMax) u = plan_cohort(std::min(a.lo, b.lo), std::max(a.hi, b.hi), nullptr, ranges);
+                a = std::move(u);
+                plans[i].view_of = VK_NULL_HANDLE;
+#if defined(__APPLE__)
+                plans[i].backing.reset();
+#endif
+                plans.erase(plans.begin() + (ptrdiff_t)j);
+                merged = true;
+            }
+    }
+    for (const AdmitPlan& a : plans)
+        if (a.pl.hi - a.pl.lo > max_import_size) return Planned::OverCap;
+    for (const AdmitPlan& a : plans)
+        if (alias_conflict(a.pl.lo, a.pl.hi, a.view_of)) return Planned::Conflict;
+    return Planned::Ready;
+}
+
+/// The plans made (pools_mu held): views on live memory, and imports as pool_lookup makes them (import_planned: what they take in
+/// retired, kept until its submissions are done). What is made is the asking operation's (last_value): no give-back takes it first
+void admit_apply(const std::vector<AdmitPlan>& plans) {
+    admitting = true;
+    const uint64_t chunk = import_chunk();
+    for (const AdmitPlan& a : plans) {
+#if defined(__APPLE__)
+        if (a.backing) {
+            Pool v;
+            if (darwin_import_view(a.pl.lo, a.pl.hi, v, a.backing)) {
+                const auto it = imported_add(std::move(v));
+                guest_pages_set(it->second.lo, it->second.hi, it->second.address);
+                it->second.last_value = mem_rec_value;
+                admit_st.reused++;
+            }   // (else: its binding imports it as pool_lookup would)
+            continue;
+        }
+#endif
+        const auto it = import_planned(a.ask_lo, a.ask_hi, a.pl, chunk, [&] { return a.pl; });
+        if (it != imported.end()) it->second.last_value = std::max(it->second.last_value, mem_rec_value);
+        admit_st.planned++;
+    }
+    admitting = false;
+}
+
+/// The operation's demands as guest ranges, each inside one game pool as pool_lookup asks (and the guard's debts) (pools_mu held)
+void admit_ranges_of(const BufferDemand* d, size_t n, std::vector<AdmitRange>& out) {
+    out.clear();
+    const uint64_t chunk = import_chunk();
+    for (size_t i = 0; i < n; i++) {
+        const uint64_t size = d[i].size;
+        uint64_t guest = d[i].gpu;
+        if (!size) continue;
+        if (guest >= (1ull << 40)) {   // (as gpu_buffer_bind)
+            uint64_t avail = 0;
+            if (!host->gpu_ptr(guest, &avail) || avail < size) continue;
+            guest = host->gpu_guest(guest);
+        }
+        if (size > UINT64_MAX - guest) continue;
+        auto g = std::upper_bound(guest_pools.begin(), guest_pools.end(), guest, [](uint64_t a, const GuestPool& p) { return a < p.lo; });
+        if (g == guest_pools.begin()) continue;
+        --g;
+        if (guest < g->lo || guest >= g->hi || size > g->hi - guest) continue;   // (in no game pool: pool_lookup binds nothing either)
+        const uint64_t lo = chunk ? guest : g->lo, hi = chunk ? guest + size : g->hi;
+        if (chunk && hi > UINT64_MAX - (chunk - 1)) continue;
+        out.push_back({lo, hi, d[i].written});
+    }
+    for (const AdmitRange& r : admit_debt) out.push_back(r);
+}
+
+/// An operation's plans that cannot be one memory each (OverCap) and the parts that can: the parts made (pools_mu held)
+void admit_over_cap(std::vector<AdmitPlan>& plans) {
+    static int logged;
+    for (const AdmitPlan& a : plans)
+        if (a.pl.hi - a.pl.lo > max_import_size && logged++ < 16)
+            logf("vk: one operation binds %#llx..%#llx (%llu MB) at once, past the device's %llu MB import: segmented", (unsigned long long)a.pl.lo,
+                 (unsigned long long)a.pl.hi, (unsigned long long)((a.pl.hi - a.pl.lo) >> 20), (unsigned long long)(max_import_size >> 20));
+    std::erase_if(plans, [](const AdmitPlan& a) { return a.pl.hi - a.pl.lo > max_import_size; });
+}
+} // namespace
+
+bool memory_admission_on() { return alias_isolation; }
+
+Admit memory_admit(const BufferDemand* d, size_t n, bool batch) {
+    if (!alias_isolation) return Admit::Ready;
+    std::lock_guard lk(pools_mu);
+    admit_st.ops++;
+    if (!guest_pools.empty()) {
+        bg_drain();
+        admit_ranges_of(d, n, admit_ranges);
+        std::vector<AdmitPlan> plans;
+        Planned planned = admit_plan(admit_ranges, plans);
+        if (planned == Planned::OverCap) {
+            if (batch) {   // (the segments need more than one cohort: the replay records them serially, each admitted alone)
+                admit_st.splits++;
+                admit_ranges.clear();
+                return Admit::Split;
+            }
+            admit_over_cap(plans);
+            planned = Planned::Ready;
+            for (const AdmitPlan& a : plans)
+                if (alias_conflict(a.pl.lo, a.pl.hi, a.view_of)) planned = Planned::Conflict;
+        }
+        if (planned == Planned::Conflict) {   // (admit_ranges kept for memory_admit_after_handoff)
+            admit_st.handoffs++;
+            return Admit::Handoff;
+        }
+        admit_apply(plans);
+        if (!admit_debt.empty()) admit_st.debts_settled += (int64_t)admit_debt.size(), admit_debt.clear();
+    }
+    admit_ranges.clear();
+    alias_dirty = true;   // (the operation records next)
+    return Admit::Ready;
+}
+
+void memory_admit_after_handoff() {
+    if (!alias_isolation) return;
+    std::lock_guard lk(pools_mu);
+    alias_epoch++;          // (every submission before the handoff is done: what they reached is reached by nothing now)
+    alias_dirty = false;
+    std::vector<AdmitPlan> plans;
+    if (admit_plan(admit_ranges, plans) == Planned::OverCap) admit_over_cap(plans);
+    admit_apply(plans);
+    if (!admit_debt.empty()) admit_st.debts_settled += (int64_t)admit_debt.size(), admit_debt.clear();
+    admit_ranges.clear();
+    alias_dirty = true;
+}
+
+void memory_admission_stats(AdmissionStats* out) {
+    std::lock_guard lk(pools_mu);
+    *out = admit_st;
 }
 
 #if defined(__APPLE__)
@@ -4742,7 +5108,9 @@ bool mirrors_trim() {   // (pools_mu held; true when one was trimmed: its parts 
         return !v || !env_value_off(v);   // (on unless set off: the switches' one rule, longshot_env.h)
     }();
     const uint64_t chunk = import_chunk();
-    if (!on || !chunk || mirror_epoch % 64 || par_active.load(std::memory_order_relaxed)) return false;
+    // (alias isolation: the parts are new memories over the old import's bytes, which recorded work may reach; and the mirrors it
+    // serves are a discrete GPU's, which macOS's has not)
+    if (!on || !chunk || mirror_epoch % 64 || par_active.load(std::memory_order_relaxed) || alias_isolation) return false;
     uint64_t used = 0, allowed = 0;
     const bool pressed = vram_usage(&used, &allowed) && mirror_trim::pressed(used, allowed);
     Pool* pick = nullptr;

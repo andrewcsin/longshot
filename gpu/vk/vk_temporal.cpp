@@ -542,6 +542,15 @@ uint64_t device_address(const BufferRef& r) {
 
 constexpr uint64_t kPoseBytes = 4 << 20;   // (a pose buffer: 280 bones of 48 bytes are 13 KB a draw, 300 of them)
 
+/// (longshot) What actor_motion binds of guest memory for one skinned draw, in its order: its bones, its origin (at the object's
+/// 0x40), its vertices and its indices. actor_motion's, and the operation resolver's (temporal_actor_demands, admitted with the
+/// dispatch whose stand-in runs it)
+struct ActorReads { uint64_t gpu[4], size[4]; };
+ActorReads actor_reads(const State::Skin& k) {
+    return {{k.k.bones, k.k.object + 0x40, k.k.vbuf, k.k.ibuf},
+            {(uint64_t)k.nbones * 48, 12, k.k.vsize, (uint64_t)k.k.count << k.k.itype}};
+}
+
 /// The skinned draws into the scene (cam's depth) with a pose of the frame before (the engine's last), drawn into the motion
 /// image over the camera's motion. Each one's pose (bones and origin), as its draw read it (temporal_note_skinned_draw),
 /// else copied on the GPU from where the game has it, goes into this frame's pose buffer, for this frame and the next.
@@ -657,14 +666,15 @@ int actor_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, ui
         if (at + bytes > kPoseBytes) break;
         const bool placed = read_at_draw(k);
         const float* place = &places[i * 3];
+        const ActorReads reads = actor_reads(k);
         if (placed) {
             std::memcpy((uint8_t*)stage.map + at, s.pose_bytes.data() + k.pose, bytes);
             staged.push_back({at, at, bytes});
             s.poses_read++;
         } else {
             // (this frame's pose, from where the game has it now: its bones, then its origin at the object's 0x40)
-            const BufferRef bones = gpu_buffer_bind(k.k.bones, (uint64_t)k.nbones * 48, false);
-            const BufferRef origin = gpu_buffer_bind(k.k.object + 0x40, 12, false);
+            const BufferRef bones = gpu_buffer_bind(reads.gpu[0], reads.size[0], false);
+            const BufferRef origin = gpu_buffer_bind(reads.gpu[1], reads.size[1], false);
             if (!bones || !origin) {
                 s.actor_skipped++;
                 continue;
@@ -692,8 +702,8 @@ int actor_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, ui
             continue;
         }
         // (the vertices and indices where the game has them: its buffers as this recording binds them)
-        const uint64_t va = device_address(gpu_buffer_bind(k.k.vbuf, k.k.vsize, false));
-        const uint64_t ia = device_address(gpu_buffer_bind(k.k.ibuf, (uint64_t)k.k.count << k.k.itype, false));
+        const uint64_t va = device_address(gpu_buffer_bind(reads.gpu[2], reads.size[2], false));
+        const uint64_t ia = device_address(gpu_buffer_bind(reads.gpu[3], reads.size[3], false));
         if (!va || !ia || va % 4 || k.k.count <= 0 || k.k.itype < 0 || k.k.itype > 2) {
             s.actor_skipped++;
             continue;
@@ -1021,6 +1031,19 @@ void temporal_note_skinned_draw(const SkinnedDraw& k) {
     d.key = dlss_actor::key(k.vbuf, k.ibuf, k.count, k.base_vertex, k.program, nth);
     s.skins.push_back(std::move(d));
     spent();
+}
+
+void temporal_actor_demands(DemandList& out) {
+    static const bool off = env_switch("RX_VK_DLSS_ACTORS") == 0;   // (actor_motion's switch)
+    if (off) return;
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    if (!s.cam.valid) return;   // (temporal_upscale stops before its actor motion without this frame's camera)
+    for (const State::Skin& k : s.skins) {
+        if (k.k.depth != s.cam.depth) continue;   // (actor_motion's own: the skinned draws into the scene's depth)
+        const ActorReads r = actor_reads(k);
+        for (int i = 0; i < 4; i++) out.push_back({r.gpu[i], r.size[i], DemandClass::Gather, false});
+    }
 }
 
 namespace {

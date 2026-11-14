@@ -299,6 +299,15 @@ static void raw_lifetime_topology() {
     const VkBuffer a = first->buffer; const VkDeviceMemory owner = first->memory;
     first->last_value = mem_rec_value;
     fill_later(a, chunk_bytes - 4096, 0xa7);
+#if HAVE_ADMISSION
+    // (alias isolation: the binding path alone makes no second memory over bytes recorded work reaches; the admission asks for a
+    // handoff, the fixture's queue completes the recorded fill (the handoff's wait), and only then is the grown import made)
+    check(pool_of(base + chunk_bytes - 4096, 8192) == nullptr && allocations == 1, "an unadmitted growth made a second memory over reachable bytes");
+    const BufferDemand straddle{base + chunk_bytes - 4096, 8192, DemandClass::Storage, false};
+    check(memory_admit(&straddle, 1) == Admit::Handoff, "the straddling admission did not ask for a handoff");
+    execute_commands();
+    memory_admit_after_handoff();
+#endif
     Pool* second = pool_of(base + chunk_bytes - 4096, 8192);
     check(second && second != first && retired_pools.size() == 1, "actual lookup did not grow and retire its old logical pool");
     check(second->memory != owner && first->memory == owner, "baseline import topology changed without alias qualification");
@@ -428,6 +437,49 @@ static void valid_small_views() {
     check(!gpu_buffer(base, 4096) && allocations == 0 && pin_calls == 0, "pool-less CPU address fabricated a Vulkan import");
     clean();
 }
+#if HAVE_ADMISSION
+// The Apple covering reuse (vk_memory.cpp admit_plan's covering_backing, admit_apply's darwin_import_view): an import whose backing the
+// driver made larger than its view (the buffer's requirements) holds the bytes past the view, and an operation binding there gets a new
+// view on that memory: no import, no pin, no handoff, while recorded work still reaches the first view. A range that crosses the
+// backing's end is not inside it: a new memory over part of the backing's bytes, which recorded work reaches, waits for a handoff
+static void spare_backing_view() {
+    reset(); requirements_oversize = true; host_pools = {{base, 16 * chunk_bytes}}; ++host_generation; admit();
+    Pool* first = pool_of(base + 4096, 4096); check(first != nullptr, "first import over a padded backing");
+    const VkDeviceMemory owner = first->memory; const VkBuffer a = first->buffer;
+    const DarwinImportBacking* const backing = first->import_view.backing.get();   // (not a share of it: clean() checks it is freed)
+    check(backing && backing->lo == base && backing->hi == base + 5 * chunk_bytes && first->lo == base && first->hi == base + chunk_bytes,
+          "the first view does not sit at the start of a backing four chunks larger");
+    requirements_oversize = false;   // (the imports after it as large as asked)
+    first->last_value = mem_rec_value;
+    fill_later(a, 4096, 0x5c);   // (recorded work reaches the first view's memory in this epoch)
+    const unsigned allocs = allocations, pins_before = pin_calls, overlaps_before = overlapping_payloads;
+    AdmissionStats before{}; memory_admission_stats(&before);
+    const BufferDemand spare{base + 2 * chunk_bytes + 4096, 8192, DemandClass::Storage, false};
+    check(memory_admit(&spare, 1) == Admit::Ready, "a range inside the live backing asked for a handoff");
+    AdmissionStats after{}; memory_admission_stats(&after);
+    check(after.reused == before.reused + 1 && after.handoffs == before.handoffs && after.planned == before.planned,
+          "the spare backing was not reused as a view (or was imported, or handed off)");
+    check(allocations == allocs && pin_calls == pins_before && overlapping_payloads == overlaps_before,
+          "the spare backing's bytes were imported again");
+    Pool* view = pool_of(base + 2 * chunk_bytes + 4096, 8192);
+    check(view && view != first && view->memory == owner && view->import_view.backing.get() == backing && view->buffer != a,
+          "the binding is not a new view on the live memory");
+    check(view->lo == base + 2 * chunk_bytes && view->hi == base + 3 * chunk_bytes, "the view is not the chunk inside the spare backing");
+    check(view->address == first->address + (view->lo - first->lo), "the view's device address is not the memory's at its offset");
+    check(allocations == allocs, "binding the view imported");
+    fill_later(view->buffer, 0, 0x6d); read_later(view->buffer, 0, 0x6d);   // (a write through the new view, read through it)
+    // (a range across the backing's end: not inside it, and a new memory over its last chunk, which recorded work reaches)
+    const BufferDemand cross{base + 5 * chunk_bytes - 4096, 8192, DemandClass::Storage, false};
+    check(memory_admit(&cross, 1) == Admit::Handoff && allocations == allocs,
+          "a range over part of a reached backing was imported in the same handoff epoch");
+    execute_commands();   // (the handoff's wait: the recorded work done)
+    check(memories.at(owner).bytes.at((size_t)(view->lo - backing->lo)) == 0x6d && memories.at(owner).bytes.at(4096) == 0x5c,
+          "the two views do not write the one shared payload");
+    memory_admit_after_handoff();
+    check(allocations == allocs + 1 && pool_of(base + 5 * chunk_bytes - 4096, 8192) != nullptr, "the crossing range not imported after the handoff");
+    clean(); check(pin_calls == unpin_calls, "spare backing pin balance");
+}
+#endif
 #endif
 
 static void run(bool leave_process_owned) {
@@ -442,7 +494,11 @@ static void run(bool leave_process_owned) {
         process_exit_probe = true;
         return;   // The late global guard runs after the actual extracted storage declarations' teardown.
     }
-    raw_lifetime_topology(); shared_owner_consumer(); retained_sources(); failures_unwind(); valid_small_views(); clean();
+    raw_lifetime_topology(); shared_owner_consumer(); retained_sources(); failures_unwind(); valid_small_views();
+#if HAVE_ADMISSION
+    spare_backing_view();
+#endif
+    clean();
     std::printf("PASS: %u import-owner checks; full-range pins, actual retirement/error paths, explicit shared-owner consumer and no new whole-pool cap; alias GPU qualification pending\n", checks);
 #else
     reset(); admit();

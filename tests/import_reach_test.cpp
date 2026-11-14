@@ -92,7 +92,13 @@ static thread_local VkResult import_result = VK_SUCCESS;
 static Pool* pool_lookup(uint64_t, uint64_t);
 static void retire_pool(std::map<uint64_t, Pool>::iterator);
 
+#if HAVE_ADMISSION
+struct AdmissionStats { int64_t ops = 0, planned = 0, handoffs = 0, splits = 0, reused = 0, guarded = 0, debts_settled = 0, wait_ns = 0; };
+#endif
 /* ACTUAL */
+#if HAVE_ADMISSION
+bool alias_conflict(uint64_t, uint64_t, VkDeviceMemory) { return false; }   // (alias isolation is off here: tests/test_alias_admission.py)
+#endif
 
 static void reset() {
     imported.clear(), retired_pools.clear(), evicted_pools.clear(), bg_ready.clear(), bg_queue.clear(), bg_inflight.clear();

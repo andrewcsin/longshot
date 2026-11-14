@@ -8,7 +8,7 @@ game) and checks that every scan finds the large import, and that import_reach.h
 The source check: the table has no way in or out but imported_add and imported_take, which keep that count, and no scan
 keeps the 1 GiB stop.
 
-python -I -B tests/test_import_reach.py --headers <Vulkan headers> [--cxx clang++] [--source <tree>]
+python -I -B tests/test_import_reach.py --headers <Vulkan headers> [--cxx clang++] [--source <tree>] [--arch arm64 --arch x86_64]
 """
 import argparse
 import importlib.util
@@ -58,11 +58,21 @@ def excerpts(memory):
         code += memory[start:memory.index(";", start) + 1] + "\n" + block(memory, ADD) + "\n" + block(memory, TAKE) + "\n"
     if "template<class T> void destroy_import(" in memory:   # (#491's one release of an import, which bg_drain calls)
         code += block(memory, "template<class T> void destroy_import(") + "\n"
+    lookup = "Pool* pool_lookup(uint64_t guest, uint64_t size) {"
+    admission = "Admit memory_admit(" in memory
+    if admission:   # (the alias isolation globals pool_lookup's guard reads: off in this fixture)
+        start = memory.index("bool alias_isolation = false;")
+        code += memory[start:memory.index("\n", memory.index("bool admitting = false;"))] + "\n"
     for marker in ("void retire_pool(std::map<uint64_t, Pool>::iterator it) {", "void bg_drain(", "void prefetch_chunks(",
-                   "void span_game_pools(", "Pool* pool_lookup(uint64_t guest, uint64_t size) {", "Pool* pool_of(",
-                   "bool import_in_background(", "void memory_note_gpu_write(", "int memory_guest_imported("):
-        code += block(memory, marker) + "\n"
-    return windows_and_linux(types), windows_and_linux(code), reach
+                   "void span_game_pools(", lookup, "Pool* pool_of(", "bool import_in_background(",
+                   "void memory_note_gpu_write(", "int memory_guest_imported("):
+        if admission and marker == lookup:   # (pool_lookup with the plan it shares with memory_admit)
+            start = memory.index("// ---- (longshot) Admission's state")
+            body = block(memory, lookup)
+            code += memory[start:memory.index(body) + len(body)] + "\n"
+        else:
+            code += block(memory, marker) + "\n"
+    return windows_and_linux(types), windows_and_linux(code), reach, admission
 
 
 def source_problems(memory):
@@ -86,31 +96,41 @@ def main():
     p.add_argument("--source", type=Path, default=ROOT, help="the tree whose vk_memory.cpp is run (default: this one)")
     p.add_argument("--headers", type=Path, required=True)
     p.add_argument("--cxx", default="clang++")
+    p.add_argument("--arch", action="append", choices=("arm64", "x86_64"))
     a = p.parse_args()
+    if a.arch and sys.platform != "darwin":
+        p.error("--arch is macOS-only")
     memory = (a.source / "gpu/vk/vk_memory.cpp").read_text(encoding="utf-8")
     failed = ["source: " + problem for problem in source_problems(memory)]
     for problem in failed:
         print("FAIL", problem, flush=True)
-    types, code, reach = excerpts(memory)
+    types, code, reach, admission = excerpts(memory)
     fixture = (ROOT / "tests/import_reach_test.cpp").read_text(encoding="utf-8")
     fixture = fixture.replace("/* TYPES */", types).replace("/* ACTUAL */", code)
     with tempfile.TemporaryDirectory(prefix="import-reach-") as temp:
         cpp = Path(temp) / "fixture.cpp"
         cpp.write_text(fixture, encoding="utf-8")
-        exe = Path(temp) / "fixture.exe"
-        command = [a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-variable",
-                   "-Wno-missing-field-initializers", "-pthread", "-DHAVE_REACH=" + str(int(reach)),
-                   "-I" + str(a.headers), "-I" + str(a.source), str(cpp), "-o", str(exe)]
-        print("COMPILE:", " ".join(command), flush=True)
-        subprocess.run(command, check=True)
-        for case in CASES + (["header"] if reach else []):   # (one that fails does not hide the others)
-            print("RUN:", exe.name, case, flush=True)
-            if subprocess.run([str(exe), case], timeout=60).returncode:
-                failed.append(case)
+        for arch in a.arch or [None]:
+            exe = Path(temp) / ("fixture-" + (arch or "native"))
+            command = [a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-variable",
+                       "-Wno-missing-field-initializers", "-pthread", "-DHAVE_REACH=" + str(int(reach)),
+                       "-DHAVE_ADMISSION=" + str(int(admission)),
+                       "-I" + str(a.headers), "-I" + str(a.source), str(cpp), "-o", str(exe)]
+            if sys.platform == "darwin":
+                command += ["-mmacosx-version-min=14.4"] + (["-arch", arch] if arch else [])
+            print("COMPILE:", " ".join(command), flush=True)
+            subprocess.run(command, check=True)
+            # (each case in a process of its own: one that fails does not hide the others)
+            for case in CASES + (["header"] if reach else []):
+                run = (["arch", "-" + arch] if arch else []) + [str(exe), case]
+                print("RUN:", " ".join(run), flush=True)
+                if subprocess.run(run, timeout=60).returncode:
+                    failed.append((arch or "native") + " " + case)
     if failed:
         print("FAILED:", ", ".join(failed), flush=True)
         sys.exit(1)
-    print("PASS: every scan finds the import above 1 GiB, and only imported_add / imported_take change the table", flush=True)
+    print("PASS: every scan finds the import above 1 GiB, and only imported_add / imported_take change the table, on",
+          ", ".join(a.arch or ["native"]), flush=True)
 
 
 if __name__ == "__main__":

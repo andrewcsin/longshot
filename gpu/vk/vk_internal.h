@@ -195,6 +195,45 @@ BufferRef gpu_buffer(uint64_t gpu, uint64_t size);   // (empty when no pool hold
 /// A range as a binding of the replay sees it: the pool's VRAM mirror when it has one (vk_memory.cpp), else the
 /// imported pool. written: the GPU may write it (copied back to guest memory at the submission's end).
 BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written);
+// ---- (longshot) Admission: the guest buffers one operation binds, planned before it binds the first ----
+// Two host imports of the same bytes read stale data within one submission on MoltenVK (reports/2026-11-13-vk-import-probe.md);
+// one memory with several buffer views, and a growth after an explicit device-to-host handoff, read right (AliasDiscriminator).
+// Where that holds (memory_admission_on: macOS), no import is replaced while recorded work may still reach it: the replay asks
+// memory_admit for each operation's buffers before the operation binds any (vk_replay.cpp replay_admit, under replay_mu, no
+// parallel worker), and a growth over an import recorded work may reach ends the recording, hands its writes to the host and
+// waits for it first. Elsewhere memory_admission_on() is false: nothing of this runs, and every binding path is as it was.
+enum class DemandClass : uint8_t { Gather, Uniform, Texel, Storage };   // (span_segments.h ConsumerClass's order: heaviest cut first)
+struct BufferDemand {
+    uint64_t gpu = 0, size = 0;   // as the binding path passes them to gpu_buffer_bind / gpu_buffer (a guest address below 1 TB)
+    DemandClass cls = DemandClass::Gather;
+    bool written = false;
+};
+using DemandList = std::vector<BufferDemand>;
+bool memory_admission_on();
+enum class Admit : uint8_t {
+    Ready,     // every demand is bound from the memories as they are now (planned imports made): bind them
+    Handoff,   // a planned import replaces one recorded work may reach: replay_admit hands off, then memory_admit_after_handoff
+    Split,     // (batch only) the demands of a parallel replay's segments need more than one cohort: record them serially
+};
+/// (replay_mu held, no parallel worker) The buffers one operation binds (or, batch, every operation of a parallel replay's
+/// segments), before it binds the first. Plans each range not covered by a live import as pool_lookup would import it, grown
+/// over the operation's other ranges; makes the plan at once when no recorded work may reach what it replaces
+Admit memory_admit(const BufferDemand* d, size_t n, bool batch = false);
+/// After the handoff (the recording ended with a device-to-host barrier, submitted, and waited for: every earlier submission is
+/// done): the planned imports made, what they replace retired (kept until their submissions are done), and the epoch fresh
+void memory_admit_after_handoff();
+/// (vk_replay.cpp) An operation's buffers admitted on the replay thread before it binds them: cmd, or the command buffer of the
+/// recording a handoff began, which the caller records into from then on. Off memory_admission_on, or on a worker: cmd as it is
+VkCommandBuffer replay_admit(VkCommandBuffer cmd, const BufferDemand* d, size_t n);
+/// (vk_replay.cpp) After an inner call that may have handed off (a mesh fallback's task batches): the command buffer to go on with
+VkCommandBuffer replay_handoff_cmd(VkCommandBuffer cmd);
+/// (vk_temporal.cpp) What the temporal upscaler's actor motion binds of guest memory when a dispatch's stand-in runs it now (each
+/// skinned draw's bones, origin, vertices and indices, as actor_motion binds them), appended to out; nothing binds. The resolver's
+void temporal_actor_demands(DemandList& out);
+struct AdmissionStats {
+    int64_t ops = 0, planned = 0, handoffs = 0, splits = 0, reused = 0, guarded = 0, debts_settled = 0, wait_ns = 0;
+};
+void memory_admission_stats(AdmissionStats* out);
 BufferRef stream_copy(const void* src, uint64_t n);   // vk_draw.cpp: bytes in the recording's stream, as a binding
 /// Authored constants in the recording's stream: never recycled until its recording completes.
 /// Fill mapped, then flush memory through binding.offset + binding.size before GPU use.

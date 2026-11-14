@@ -70,11 +70,12 @@ PGO = os.environ.get("RX_PGO", "")
 # against that root (the AppImage's: glibc 2.35, so the game runs on older systems than the one that built it). The Vulkan back
 # end is compiled by every build, the AppImage's player builds too, from the sources the AppImage carries (no prebuilt one since
 # 2026-11-14: one way to build it, with this PC's CPU and the committed play profile)
-SYSTEM = toolchain.system()
-LINUX = SYSTEM == "linux"
-DARWIN = sys.platform == "darwin" and SYSTEM == "macos"
+# (macOS: Mach-O, longshot_vk.dylib; nx2/darwin_build.py, and a64-kit's toolchain made for it in nx2/darwin_toolchain.py)
+LINUX = not toolchain.windows() and sys.platform != "darwin"   # (longshot: RX_TARGET=windows on Linux builds the Windows game, with llvm-mingw)
+DARWIN = sys.platform == "darwin" and not toolchain.windows()
 if DARWIN:
     import darwin_build
+    import darwin_toolchain
 POSIX = os.path.join(kit.HERE, "..", "host", "posix")
 SYSROOT = os.environ.get("LONGSHOT_SYSROOT", "")
 EXE = darwin_build.EXE if DARWIN else ("longshot" if LINUX else "longshot.exe")
@@ -700,9 +701,9 @@ from host_cpu import host_march, native_cpu   # (make_game.py asks it too: the A
 
 MARCH = os.environ.get("RX_MARCH") or host_march()
 if DARWIN:
-    if toolchain.architecture() == "arm64" and MARCH.startswith(("x86", "znver", "haswell", "skylake")):
+    if darwin_toolchain.architecture() == "arm64" and MARCH.startswith(("x86", "znver", "haswell", "skylake")):
         raise SystemExit("RX_MARCH=%s is x86-specific; use RX_ARCH=x86_64, or an ARM level for arm64" % MARCH)
-    print("build: macOS %s%s" % (toolchain.architecture(), " -march=" + MARCH if MARCH else " (baseline ISA)"), flush=True)
+    print("build: macOS %s%s" % (darwin_toolchain.architecture(), " -march=" + MARCH if MARCH else " (baseline ISA)"), flush=True)
 elif os.environ.get("RX_MARCH"):
     if MARCH != "x86-64-v3":
         print("build: the game is built for %s (RX_MARCH)" % MARCH, flush=True)
@@ -728,7 +729,7 @@ if MARCH == "native" and not _native:
 if _native:
     print("build: the game is built for this PC's CPU (%s)" % _native, flush=True)
     CPU += ["-DLONGSHOT_NATIVE_CPU=" + _native]
-CX16 = [] if DARWIN and toolchain.architecture() == "arm64" else ["-mcx16"]
+CX16 = [] if DARWIN and darwin_toolchain.architecture() == "arm64" else ["-mcx16"]
 # The third-party code (nx2/third_party_objects.py SOURCES: Eden's recompiler, sirit, Dear ImGui, zstd, libopus) is built for
 # x86-64-v3 on every CPU that has it, not -march=native: the release ships it compiled for that level, so a player's build
 # links it instead of compiling it (its keys name no CPU). A CPU below v3, or an RX_MARCH, builds it as the rest

@@ -51,6 +51,7 @@
 #include "vk_jobs.h"
 #include "vk_shader.h"
 #include "vk_texture.h"
+#include "null_dummies.h"   // (TexelDesc: the null descriptors' stand-ins and the texel zero views' formats)
 #include "movie_upscale_policy.h"
 #include "skip_code.h"
 #include "driver_faults.h"
@@ -3128,11 +3129,34 @@ VkFormat image_format(Shader::ImageFormat f) {
     }
 }
 
-// Dummy descriptors for what does not resolve (the null descriptor where the device has it)
-struct Dummies {
-    Texture* tex[7]{};
-    VkImageView view[7]{};
-} dummies;
+// Dummy descriptors for what does not resolve (the null descriptor where the device has it). (TexelDesc) On Apple without
+// nullDescriptor: zero stand-ins by view type and class (null_dummies.h; vk_texture.cpp null_dummies_make, at make_dummies); made is
+// false elsewhere, where a failed descriptor stays VK_NULL_HANDLE as before
+NullDummies dummies;
+std::atomic<int64_t> st_stand_in_missing{0};
+/// A stand-in the device could not make (logged at startup): the descriptor stays VK_NULL_HANDLE, counted and logged
+void stand_in_missing(const char* kind, uint32_t a, uint32_t b) {
+    const int64_t n = ++st_stand_in_missing;
+    if (n <= 16 || n % 1000 == 0)
+        logf_at(log_error, "vk: null descriptors: no %s stand-in (%u, %u): VK_NULL_HANDLE bound (%lld so far)", kind, a, b, (long long)n);
+}
+/// The sampled stand-in of a texture descriptor: its view type, class (float, uint, depth) and multisample
+VkImageView dummy_sampled(const Shader::TextureDescriptor& d) {
+    const VkImageViewType vt = null_dummies::view_type(d.type);
+    const null_dummies::SampledClass c = null_dummies::sampled_class(d.is_depth, d.is_integer, d.type);
+    const bool ms = null_dummies::sampled_multisample(d.is_multisample, d.type);
+    const VkImageView v = null_dummies::sampled_exists(vt, c, ms) ? dummies.sampled[(int)vt][(int)c][ms ? 1 : 0] : VK_NULL_HANDLE;
+    if (!v) stand_in_missing("sampled image", (uint32_t)vt, (uint32_t)c << 1 | (ms ? 1u : 0u));
+    return v;
+}
+/// The storage image stand-in of an image descriptor: its view type and the format it declares (Typeless: by is_integer)
+VkImageView dummy_storage(const Shader::ImageDescriptor& d) {
+    const VkImageViewType vt = null_dummies::view_type(d.type);
+    const uint32_t f = null_dummies::storage_index(d.format, d.is_integer);
+    const VkImageView v = null_dummies::storage_exists(vt) && f < null_dummies::kStorageFormats ? dummies.storage[(int)vt][f] : VK_NULL_HANDLE;
+    if (!v) stand_in_missing("storage image", (uint32_t)vt, f);
+    return v;
+}
 
 /// A handle word pair as the shader reads it (Eden's TexturePair: primary, optionally ORed with a secondary)
 template <class D>
@@ -3443,13 +3467,37 @@ struct DescWriter {
     std::vector<VkDescriptorImageInfo> imgs;
     std::vector<VkBufferView> views;
     const Program* prog = nullptr;   // (the program they were built for: a dispatch builds its own over a draw's)
+    // (TexelDesc) the presence bits of the build (shader_recompiler/backend/bindings.h: one per element of the texel, sampled and
+    // storage image descriptors, in build order; set: a real resource, clear: a null stand-in), which push_constants pushes at
+    // PRESENCE_PUSH_OFFSET for a program whose shaders read them (Program::presence_words)
+    std::vector<uint32_t> presence;
+    uint32_t presence_bits = 0;
+    // (TexelDesc) each texel write's first view (writes index, views index): a segmented variant's piece views can make views
+    // outgrow what desc_counts reserved, so the writes' pointers into views are set once the build is whole
+    std::vector<std::pair<uint32_t, uint32_t>> texel_firsts;
     void reset() {
         writes.clear(), bufs.clear(), imgs.clear(), views.clear();
+        presence.clear(), presence_bits = 0, texel_firsts.clear();
+    }
+    void present(bool real) {   // (the next element's bit)
+        if (presence_bits % 32 == 0) presence.push_back(0);
+        if (real) presence.back() |= 1u << (presence_bits % 32);
+        presence_bits++;
     }
 };
 TLS_OBJECT(dw, DescWriter)
 TLS_OBJECT(draw_sampled, std::vector<const Texture*>)   // (the textures the descriptors being built sample or store)
 TLS_OBJECT(gfx_sampled, std::vector<const Texture*>)    // (the last draw's: kept while its descriptors are reused)
+// (TexelDesc) The last graphics build's presence words (built: at its build's end), and the ones its draw pushed (pushed): a dispatch
+// between two draws builds its own descriptors over dw(), and a draw that reuses its descriptors builds nothing, so push_constants
+// takes a graphics program's words from here, the build's while it is that program's, else the last pushed ones of that program
+struct GfxPresence {
+    const Program* prog = nullptr;
+    uint64_t gen = 0;   // (each graphics build's number: pushed copies built's words once a build)
+    std::vector<uint32_t> words;
+};
+TLS_OBJECT(gfx_presence_built, GfxPresence)
+TLS_OBJECT(gfx_presence_pushed, GfxPresence)
 
 /// Fills dw with the program's descriptors for the bound state (bindings in Eden's order). Storage the program
 /// writes is noted: textures it stores into are GPU-written, buffers it stores into are stamped (vk_memory.cpp).
@@ -3993,25 +4041,64 @@ void build_descriptors(const NvnState& s, const Program& p) {
             w.pBufferInfo = &out.bufs[first];
             out.writes.push_back(w);
         }
+        // (TexelDesc) each element's view as the variant's shader reads it: texel_plan's (texel_codec.h; a count-1 descriptor may
+        // take a codec, an array never: texel_plan_native), as pieces where the variant binds it as pieces (its SegSig entry), and,
+        // where it is absent (unbound, no view, a zero plan, a piece that failed), the stand-in of the format its shader declares
+        // (null_dummies.h texel_zero_format, from the variant's texel answer) with its presence bit clear; on a device with
+        // nullDescriptor, or off Apple, an absent one stays VK_NULL_HANDLE as before
         auto texel_views = [&](const auto& list, VkDescriptorType type, bool storage) {
-            for (const auto& d : list) {
-                VkWriteDescriptorSet w = write(type, d.count);
-                const size_t first = out.views.size();
+            const uint16_t stage_index = (uint16_t)(&st - p.stages.data());
+            const Shader::SegEntry::Kind kind = storage ? Shader::SegEntry::Kind::ImgBuf : Shader::SegEntry::Kind::TexBuf;
+            for (size_t index = 0; index < list.size(); index++) {
+                const auto& d = list[index];
+                uint32_t pieces = 1;
+                if (d.count == 1 && p.seg.hash)
+                    for (const SegSig::Entry& e : p.seg.entries)
+                        if (e.stage == stage_index && e.e.kind == kind && e.e.desc == index) pieces = std::max<uint32_t>(e.e.pieces, 1);
+                uint8_t answer = null_dummies::kNoAnswer;   // (the variant's codec for it: its texel answer, desc | kTexelAnswer)
+                for (const Program::Answer& a : p.answers)
+                    if ((a.desc & Program::kTexelAnswer) && (size_t)(a.desc & ~Program::kTexelAnswer) == index && a.image == storage &&
+                        a.stage == stage_index)
+                        answer = a.type;
+                Shader::ImageFormat declared = Shader::ImageFormat::Typeless;   // (a uniform texel buffer's accesses declare none)
+                bool is_integer = false;
+                if constexpr (requires { d.format; }) declared = d.format, is_integer = d.is_integer;
+                VkWriteDescriptorSet w = write(type, d.count == 1 ? pieces : d.count);
+                out.texel_firsts.push_back({(uint32_t)out.writes.size(), (uint32_t)out.views.size()});
                 for (uint32_t k = 0; k < d.count; k++) {
                     const uint32_t handle = handle_of(s, st, d, k);
                     desc_fp_note(handle);   // (Descriptor reuse)
                     nvn_tex t;
                     nvn_view v;
                     bool has_view = false;
-                    VkBufferView bv = VK_NULL_HANDLE;
+                    const uint32_t slots = d.count == 1 ? pieces : 1;
+                    const size_t at = out.views.size();
+                    out.views.resize(at + slots, VK_NULL_HANDLE);
+                    bool real = false;
                     if (handle && texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view)) {
+                        const nvn_view* vp = has_view ? &v : nullptr;
+                        const VkFormat native = vk_format(view_nvn_format(&t, vp)).format;
+                        const texel_codec::Plan plan = d.count == 1 ? texel_plan(native, declared, storage)
+                                                                    : texel_plan_native(native, declared, storage);
                         ParLock lk;
-                        bv = texel_buffer_view(&t, has_view ? &v : nullptr, storage);
+                        if (slots > 1)
+                            real = texel_piece_views(&t, vp, storage, plan, slots, &out.views[at]);
+                        else
+                            real = (out.views[at] = texel_buffer_view(&t, vp, storage, plan)) != VK_NULL_HANDLE;
+                        real = real && !plan.zero;   // (a zero view on a bound slot is read as absent: consumer plan R3c)
                     }
-                    out.views.push_back(bv);
+                    if (!real) {   // (absent: every slot the stand-in, or VK_NULL_HANDLE where none are made; never a partial array)
+                        VkBufferView z = VK_NULL_HANDLE;
+                        if (dummies.made) {
+                            const VkFormat zf = null_dummies::texel_zero_format(storage, answer, declared, is_integer);
+                            z = texel_zero_view(zf, storage);
+                            if (!z) stand_in_missing(storage ? "storage texel" : "uniform texel", (uint32_t)zf, (uint32_t)index);
+                        }
+                        for (uint32_t j = 0; j < slots; j++) out.views[at + j] = z;
+                    }
+                    out.present(real);
                 }
-                w.pTexelBufferView = &out.views[first];
-                out.writes.push_back(w);
+                out.writes.push_back(w);   // (pTexelBufferView set at the build's end: texel_firsts)
             }
         };
         texel_views(info.texture_buffer_descriptors, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, false);
@@ -4100,8 +4187,26 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                tex ? tex->width : 0, tex ? tex->height : 0, tex ? tex->layers : 0, tex ? (void*)tex->image : nullptr,
                                (void*)view, view ? "" : " (dummy)");
                 if (view && tex && tex->gpu_written) draw_sampled().push_back(tex);
-                if (!view) view = dummies.view[(int)vt], st_dummy_textures += handle != 0;
-                out.imgs.push_back({sampler_for((int)(handle >> 20), d.is_depth), view, VK_IMAGE_LAYOUT_GENERAL});
+                // (TexelDesc) a stand-in where nothing real is bound: the zero image of its view type and class, sampled through the
+                // null samplers (a depth one comparing NEVER: 0); a real view whose sampler could not be made takes the default one
+                // (VUID-VkWriteDescriptorSet-descriptorType-00325). Only where the stand-ins are made (dummies.made)
+                const bool real = view != VK_NULL_HANDLE;
+                VkSampler sampler = VK_NULL_HANDLE;
+                if (!real) {
+                    st_dummy_textures += handle != 0;
+                    if (dummies.made) {
+                        view = dummy_sampled(d);
+                        sampler = null_dummies::sampled_class(d.is_depth, d.is_integer, d.type) == null_dummies::SampledClass::Depth
+                                      ? dummies.null_compare_sampler
+                                      : dummies.null_sampler;
+                    }
+                }
+                if (!sampler) {
+                    sampler = sampler_for((int)(handle >> 20), d.is_depth);
+                    if (!sampler && real && dummies.made) sampler = d.is_depth ? dummies.default_compare_sampler : dummies.default_sampler;
+                }
+                out.imgs.push_back({sampler, view, VK_IMAGE_LAYOUT_GENERAL});
+                out.present(real);
             }
             w.pImageInfo = &out.imgs[first];
             out.writes.push_back(w);
@@ -4136,12 +4241,20 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 }
                 if (view && tex && d.is_written && (dump_on() || probe_on())) dump_written().push_back({tex, level});
                 if (dump_on()) dump_input(d.is_written ? 'W' : 'R', (uint32_t)out.imgs.size(), handle, view ? tex : nullptr);
-                if (!view && !dev.null_descriptor) view = VK_NULL_HANDLE;
+                const bool real = view != VK_NULL_HANDLE;
+                if (!real && dummies.made) view = dummy_storage(d);   // (TexelDesc: the zero image of its view type and format)
                 out.imgs.push_back({VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL});
+                out.present(real);
             }
             w.pImageInfo = &out.imgs[first];
             out.writes.push_back(w);
         }
+    }
+    // (TexelDesc) the texel writes' views, now that no more are added; and a graphics build's presence words kept for its draws
+    for (const auto& [wi, vi] : out.texel_firsts) out.writes[wi].pTexelBufferView = out.views.data() + vi;
+    if (!p.compute) {
+        GfxPresence& g = gfx_presence_built();
+        g.prog = &p, g.gen++, g.words = out.presence;
     }
 }
 
@@ -4402,6 +4515,32 @@ const char* checkpoint_kind(char c) {
 thread_local uint64_t fallback_payload_address = 0, fallback_records_address = 0;   // (the draw's fallback buffers)
 thread_local uint64_t fallback_indirect_input = 0;
 
+/// (TexelDesc) A program's presence words (Program::presence_words of them) pushed at PRESENCE_PUSH_OFFSET, after the 88 bytes: a
+/// dispatch's from the build it just made (dw()), a draw's from its graphics build (gfx_presence_built, which a dispatch in between
+/// leaves alone), or, when the draw reused its descriptors, the words its program last pushed. Words the build lacks are 0 (absent)
+void push_presence(VkCommandBuffer cmd, const Program& p) {
+    static_assert(Shader::Backend::SPIRV::PRESENCE_PUSH_OFFSET == kPushSize, "the presence words follow the 88 bytes");
+    const std::vector<uint32_t>* words = nullptr;
+    if (p.compute) {
+        if (dw().prog == &p) words = &dw().presence;
+    } else {
+        const GfxPresence& built = gfx_presence_built();
+        GfxPresence& pushed = gfx_presence_pushed();
+        if (built.prog == &p && (pushed.prog != &p || pushed.gen != built.gen)) pushed.prog = &p, pushed.gen = built.gen, pushed.words = built.words;
+        if (pushed.prog == &p) words = &pushed.words;
+    }
+    if (!words) {
+        static std::atomic<int> told{0};
+        if (told++ < 16)
+            logf_at(log_error, "vk: program %016llx: no presence words built for its push: every element pushed as absent",
+                    (unsigned long long)p.key);
+    }
+    static thread_local std::vector<uint32_t> data;
+    data.assign(p.presence_words, 0u);
+    if (words) std::copy_n(words->begin(), std::min<size_t>(words->size(), p.presence_words), data.begin());
+    vkCmdPushConstants(cmd, p.layout, p.push_stages, Shader::Backend::SPIRV::PRESENCE_PUSH_OFFSET, 4u * p.presence_words, data.data());
+}
+
 void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, uint32_t fallback_first = 0) {
     checkpoint(cmd, p, at ? 'd' : 'c');
     if (!p.uses_push) return;   // (most programs read none: a push a draw was ~5% of the replay's commands)
@@ -4433,6 +4572,7 @@ void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, ui
         std::memcpy(data + Shader::Backend::SPIRV::RENDERAREA_LAYOUT_OFFSET, ra, sizeof ra);
     }
     vkCmdPushConstants(cmd, p.layout, p.push_stages, 0, kPushSize, data);
+    if (p.presence_words) push_presence(cmd, p);
 }
 
 } // namespace
@@ -5075,7 +5215,8 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
 #undef DYN_CHANGED
 
 void make_dummies() {
-    if (dummies.view[0] || dev.null_descriptor) return;
+    if (dummies.made || !null_dummies_on()) return;   // (TexelDesc: the stand-ins, once, on Apple without nullDescriptor)
+    null_dummies_make(&dummies);
 }
 
 

@@ -112,6 +112,40 @@ class, and the null samplers (`null_dummies.h`, `make_dummies`); and the presenc
 words, written per the numbering rule and pushed at offset 88. Sites:
 `SITES_TEXEL`.
 
+What it does (all of it Apple-gated where it is new, by the parent's rule):
+- **Views.** `texel_buffer_view(t, v, storage, plan)` binds `plan.view` over the
+  texture's bytes: the format's own, an alias (D16, D32F, S8), a typed access's
+  declared format, or a carrier (R8, R16, R32 UINT, k elements a texel). The range
+  is whole texels, at most `maxTexelBufferElements` of the view's elements.
+  `plan.zero` gives a cached 16-byte view over zeros. The key stays
+  `(format, offset, range)` with the backing. With codecs off, nothing changes.
+- **Pieces.** `texel_view_pieces` counts as `texel_piece_views` cuts: at a domain's
+  cuts (`span_segments::texel_pieces`, in view elements) and at runs of at most
+  `maxTexelBufferElements` on Apple, even with no domain (an over-long view). The
+  count can pass 255; SegBind then refuses the variant loudly.
+  - Each piece view sits on its segment's buffer, in the same cache.
+  - A seam (a native 3- or 12-byte texel a cut splits, codecs off only) is refused
+    loudly, as is a written seam. The whole element is then absent.
+- **Stand-ins.** These exist only where `null_dummies_on()`: Apple without
+  nullDescriptor. An absent texel element gets the zero view of the format its
+  variant's shader declares (from its texel answer), every slot of it. Sampled
+  and storage images get 1x1 zero images by view type and class or format. A
+  stand-in element samples through the null samplers (nearest, clamp to edge,
+  LOD 0; NEVER for a depth one). A real view whose sampler failed takes the
+  default sampler. Elsewhere a failed descriptor stays `VK_NULL_HANDLE`, byte for
+  byte as before.
+- **Presence.** `DescWriter::presence` holds one bit per element of the four
+  kinds, in build order: set for a real resource, clear for a stand-in, including
+  a zero plan on a bound slot. A graphics build's words are kept per thread, so a
+  dispatch in between leaves them alone. `push_presence` pushes
+  `Program::presence_words` of them at offset 88, after the 88-byte push.
+
+Checks: `tests/test_texel_buffer_ownership.py` (views, pieces, release),
+`test_texel_views_plan.py` (the lambda's plans, zero formats, pieces, the
+emitted modules), `test_null_dummies.py` (the tables and `null_dummies_make`),
+`test_null_descriptors.py` (stand-ins, bits, B2 identity, `presence-map.json`) and
+`test_null_layout_push.py` (the push). Probe: `reports/TexelDescProbe-files/`.
+
 ## NullShader (L4)
 
 Scope: the back end's half of the null-descriptor design:

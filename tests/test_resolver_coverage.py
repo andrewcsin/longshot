@@ -123,7 +123,17 @@ SITES_XFER = {
 
 # ---- TexelDesc's sites (L3 alone adds to this block): the texel views and their pieces ----
 SITES_TEXEL = {
+    # (texel_piece_views: the element's bytes as texel_buffer_view binds them, one memory, else one piece a segment; both inside the
+    # texel buffer's demand, which descriptor_demands takes from texel_buffer_extent as texel_buffer_view does)
+    ("vk_texture.cpp", "texel_piece_views", "gpu_buffer(t->gpu, size)"):
+        ("descriptor_demands", ["texel_buffer_extent(&t, has_view ? &v : nullptr, &f, &bpb, &size)", "{t.gpu, size,"],
+         ["texel_buffer_extent(t, v, &f, &bpb, &size)"]),
+    ("vk_texture.cpp", "texel_piece_views", "gpu_span(t->gpu, size)"):
+        ("descriptor_demands", ["texel_buffer_extent(&t, has_view ? &v : nullptr, &f, &bpb, &size)", "{t.gpu, size,"],
+         ["texel_buffer_extent(t, v, &f, &bpb, &size)"]),
 }
+# (TexelDesc's binders: called only from the seamed descriptor build)
+CALLERS_TEXEL = {"texel_piece_views": {"build_descriptors"}}
 
 
 def merged_sites():
@@ -157,6 +167,7 @@ CALLERS = {
     "texture_unswizzle_source": {"texture_demand", "texture_admit"},
 }
 CALLER_FILES = ("vk_draw.cpp", "vk_replay.cpp", "vk_xfer.cpp", "vk_texture.cpp", "vk_temporal.cpp", "vk_memory.cpp")
+CALLERS.update(CALLERS_TEXEL)
 
 # The resolver's own functions: no binding, import, upload, view or command may happen in them
 RESOLVER = {

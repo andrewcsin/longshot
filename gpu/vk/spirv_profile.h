@@ -208,13 +208,15 @@ inline Counts count(const uint32_t* words, size_t count) {
     copies[entry_at->second] = 1;
     for (auto f = post.rbegin(); f != post.rend(); ++f)
         for (const uint32_t callee : functions[*f].callees)
-            if (const auto k = index.find(callee); k != index.end() && k->second != *f) copies[k->second] = sat_add(copies[k->second], copies[*f]);
+            if (const auto k = index.find(callee); k != index.end() && k->second != *f)
+                copies[k->second] = sat_add(copies[k->second], copies[*f]);
     uint64_t top = 0;
     for (size_t i = 0; i < functions.size(); i++) {
         const uint64_t weight = sat_mul(copies[i], functions[i].words);
         c.inlined = sat_add(c.inlined, weight);
         c.share[category[i]].inlined = sat_add(c.share[category[i]].inlined, weight);
-        if (category[i] != kEntry && weight > top) top = weight, c.top_id = functions[i].id, c.top_copies = copies[i], c.top_words = functions[i].words;
+        if (category[i] != kEntry && weight > top)
+            top = weight, c.top_id = functions[i].id, c.top_copies = copies[i], c.top_words = functions[i].words;
     }
     if (c.top_id) c.top_name = name_of(c.top_id);
     c.ok = true;
@@ -320,7 +322,7 @@ inline int take_line(bool* cap_line) {
     return n <= kLines ? n : 0;
 }
 
-/// The measures emit_measured made, until vk_progcache.cpp program_cache_save prints the module's line, by the module's words (its
+/// The measures emit_measured made, until vk_shader.cpp spv_profile_lines prints the module's line, by the module's words (its
 /// size and an FNV-1a hash of them: the same words are the same module, whichever translation made them). One measured and never
 /// printed (a seed trial left out, a translation that threw after its emission) stays until kKept are held; then all are dropped
 constexpr size_t kKept = 512;

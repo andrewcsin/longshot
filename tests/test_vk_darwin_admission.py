@@ -2,7 +2,7 @@
 
 Compile the actual loader/instance code and device-extension selection against authored call recorders, plus the pure
 Darwin decisions. Windows' System32 loader and Linux's names/surface list are pinned to main 514591a3. A fixed semantic
-contract pins the non-Apple API version, host size and named member offsets; Apple appends two callbacks at version 22.
+contract pins the non-Apple API version, host size and named member offsets; Apple appends two callbacks at version 24.
 SDL2/SDL3's loader and extension bridge is exercised with ABI-correct stand-ins, not a real video driver.
 
     python -I -B tests/test_vk_darwin_admission.py --cxx clang++ --headers <Vulkan-Headers/include>
@@ -30,6 +30,7 @@ HOST_ABI_BASE = (
     ("aspect_ratio", 232), ("take_key_press", 240), ("pointer", 248), ("mic_count", 256), ("mic_name", 264),
     ("mic_select", 272), ("gyro_status", 280), ("log_flush", 288), ("prompt_face", 296), ("romfs_dir", 304),
     ("wide_menus", 312), ("slept_ns", 320), ("fps_timing", 328), ("prompts_live", 336), ("screen_size", 344),
+    ("take_text", 352), ("options_path", 360),
 )
 
 
@@ -195,6 +196,7 @@ static void logf(const char* fmt, ...) { char b[1024]; va_list a; va_start(a, fm
 static bool logged(const char* text) { return std::find(logs.begin(), logs.end(), text) != logs.end(); }
 static const char* fixture_env(const char*) { return nullptr; }
 static unsigned game_module_path(char* path, unsigned cap) { return (unsigned)std::snprintf(path, cap, "/not-an-LS-install/longshot"); }
+static std::string options_path() { return "/not-an-LS-install/longshot_options.ini"; }   // (vk_paths.h, main's #729: no settings file)
 static VkResult vkEnumerateDeviceExtensionProperties(VkPhysicalDevice, const char*, uint32_t* n, VkExtensionProperties* p) {
     if (p) std::copy(advertised.begin(), advertised.end(), p); *n = (uint32_t)advertised.size(); return VK_SUCCESS;
 }
@@ -375,8 +377,8 @@ def abi_fixture(api):
         if definition is None:
             raise ValueError("cannot extract the host API version definition")
         code += definition.group().replace("MKWVK_API_VERSION", name, 1) + "\n"
-    code += 'static_assert(FIXTURE_NONAPPLE_API_VERSION == 21);\n'
-    code += 'static_assert(sizeof(NonAppleHost) == 352);\n'
+    code += 'static_assert(FIXTURE_NONAPPLE_API_VERSION == 23);\n'
+    code += 'static_assert(sizeof(NonAppleHost) == 368);\n'
     for field, offset in HOST_ABI_BASE:
         code += f'static_assert(offsetof(NonAppleHost, {field}) == {offset});\n'
         code += f'static_assert(offsetof(AppleHost, {field}) == {offset});\n'
@@ -384,9 +386,9 @@ def abi_fixture(api):
     code += r'''
 template<class T> static void apple_abi() {
     if constexpr (requires(T host) { host.vulkan_library; host.vulkan_extensions; }) {
-        static_assert(offsetof(T, vulkan_library) == 352);
-        static_assert(offsetof(T, vulkan_extensions) == 360);
-        static_assert(sizeof(T) == 368);
+        static_assert(offsetof(T, vulkan_library) == 368);
+        static_assert(offsetof(T, vulkan_extensions) == 376);
+        static_assert(sizeof(T) == 384);
         static_assert(std::is_same_v<decltype(T::vulkan_library), void* (*)(void)>);
         static_assert(std::is_same_v<decltype(T::vulkan_extensions), int (*)(uint32_t*, const char* const**)>);
     } else {
@@ -396,14 +398,14 @@ template<class T> static void apple_abi() {
 #if defined(__APPLE__)
 static_assert(sizeof(MkwVkHost) == sizeof(AppleHost) && MKWVK_API_VERSION == FIXTURE_APPLE_API_VERSION);
 #else
-static_assert(sizeof(MkwVkHost) == 352 && MKWVK_API_VERSION == 21);
+static_assert(sizeof(MkwVkHost) == 368 && MKWVK_API_VERSION == 23);
 #endif
 static void abi_run() {
     const int before = failures;
-    check(FIXTURE_APPLE_API_VERSION == 22, "Apple host API version is 22");
+    check(FIXTURE_APPLE_API_VERSION == 24, "Apple host API version is 24");
     apple_abi<AppleHost>();
     if (before == failures)
-        std::printf("PASS: fixed non-Apple ABI: version 21, size %zu, all 44 named offsets; Apple version 22, size %zu, typed callbacks at 352/360\n",
+        std::printf("PASS: fixed non-Apple ABI: version 23, size %zu, all 46 named offsets; Apple version 24, size %zu, typed callbacks at 368/376\n",
                     sizeof(NonAppleHost), sizeof(AppleHost));
 }
 '''

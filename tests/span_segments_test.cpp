@@ -79,7 +79,15 @@ struct Score {
     uint64_t straddled[kClasses] = {};
 };
 
-Score score(const Case& c, const std::vector<uint64_t>& cuts) {
+std::vector<uint64_t> previous_inside(const Case& c) {   // the previous cuts inside the domain, once each
+    std::vector<uint64_t> p;
+    for (uint64_t x : c.prev)
+        if (c.L < x && x < c.H && std::find(p.begin(), p.end(), x) == p.end()) p.push_back(x);
+    return p;
+}
+
+// The cost of a list by the contract's definition; fewest is k_min
+Score score(const Case& c, const std::vector<uint64_t>& cuts, size_t fewest) {
     Score s;
     for (const Demand& d : c.d) {
         uint64_t in = 0;
@@ -88,21 +96,34 @@ Score score(const Case& c, const std::vector<uint64_t>& cuts) {
         s.straddled[size_t(d.cls)]++;
         s.cost += weight_of(d, c.w) + u128(c.w.piece) * (in - 1);
     }
-    std::vector<uint64_t> p;
-    for (uint64_t x : c.prev)
-        if (c.L < x && x < c.H && std::find(p.begin(), p.end(), x) == p.end()) p.push_back(x);
-    for (uint64_t x : p) s.moved += std::find(cuts.begin(), cuts.end(), x) == cuts.end();
-    s.cost += u128(c.w.move) * s.moved;
+    for (uint64_t x : previous_inside(c)) s.moved += std::find(cuts.begin(), cuts.end(), x) == cuts.end();
+    s.cost += u128(c.w.move) * s.moved + u128(c.w.segment) * (cuts.size() + 1 - fewest);
     return s;
 }
 
+// At most the cost of every list of `segments` segments that starts with path: the demands path's cuts are inside (later cuts
+// only add to them), the previous cuts below its last that it skips, and the segments beyond the fewest
+u128 lower(const Case& c, const std::vector<uint64_t>& path, const std::vector<uint64_t>& prev, size_t segments, size_t fewest) {
+    u128 lb = u128(c.w.segment) * (segments - fewest);
+    for (const Demand& d : c.d) {
+        uint64_t in = 0;
+        for (uint64_t x : path) in += d.lo < x && x < d.hi;
+        if (in) lb += weight_of(d, c.w) + u128(c.w.piece) * (in - 1);
+    }
+    const uint64_t last = path.empty() ? c.L : path.back();
+    for (uint64_t x : prev)
+        if (x < last && std::find(path.begin(), path.end(), x) == path.end()) lb += c.w.move;
+    return lb;
+}
+
 struct Brute {
-    size_t segments = 0;
+    size_t fewest = 0, most = 0;   // the segment counts searched: k_min up to the contract's bound
     bool found = false;
     std::vector<uint64_t> best;
     Score score;
-    std::vector<std::vector<uint64_t>> seen;   // the values each cut takes over all valid lists
-    std::vector<std::vector<uint64_t>>* all = nullptr;
+    std::vector<std::vector<uint64_t>> seen;              // the values each cut takes over all lists of the fewest segments
+    std::vector<std::vector<uint64_t>>* all = nullptr;    // (those lists)
+    std::vector<uint64_t> prev;
     uint64_t lists = 0;
 };
 
@@ -131,16 +152,24 @@ size_t fewest(const Case& c, const std::vector<uint64_t>& at) {   // breadth fir
     return 0;
 }
 
-void walk(const Case& c, const std::vector<uint64_t>& at, Brute& b, std::vector<uint64_t>& path) {
-    const size_t cuts = b.segments - 1;
+// Every list of exactly `segments` segments, in lexicographic order. With the fewest, all of them (and the values each cut
+// takes); with more, the ones whose lower bound is under the best so far (a list of equal cost and as many or more segments
+// comes later in this order, or has more segments, so it loses)
+void walk(const Case& c, const std::vector<uint64_t>& at, Brute& b, std::vector<uint64_t>& path, size_t segments) {
+    const size_t cuts = segments - 1;
+    const bool full = segments == b.fewest;
+    if (!full && b.found && lower(c, path, b.prev, segments, b.fewest) >= b.score.cost) return;
     const uint64_t last = path.empty() ? c.L : path.back();
     if (path.size() == cuts) {
         if (c.H - last > c.cap) return;
         b.lists++;
-        for (size_t i = 0; i < cuts; i++) b.seen[i].push_back(path[i]);
-        if (b.all) b.all->push_back(path);
-        const Score s = score(c, path);
-        if (!b.found || s.cost < b.score.cost || (s.cost == b.score.cost && path < b.best)) {
+        if (full) {
+            for (size_t i = 0; i < cuts; i++) b.seen[i].push_back(path[i]);
+            if (b.all) b.all->push_back(path);
+        }
+        const Score s = score(c, path, b.fewest);
+        if (!b.found || s.cost < b.score.cost || (s.cost == b.score.cost && path.size() < b.best.size()) ||
+            (s.cost == b.score.cost && path.size() == b.best.size() && path < b.best)) {
             b.found = true;
             b.best = path;
             b.score = s;
@@ -151,25 +180,88 @@ void walk(const Case& c, const std::vector<uint64_t>& at, Brute& b, std::vector<
     for (auto it = std::upper_bound(at.begin(), at.end(), last); it != at.end() && *it - last <= c.cap; ++it) {
         if (u128(c.H - *it) > u128(c.cap) * left) continue;
         path.push_back(*it);
-        walk(c, at, b, path);
+        walk(c, at, b, path, segments);
         path.pop_back();
     }
 }
 
-Brute brute(const Case& c, std::vector<std::vector<uint64_t>>* all = nullptr) {
+// The least list over k_min up to the contract's bound, k_min + min(mu, C0 / segment) capped at kMaxSegments, with mu and C0
+// found here from their definitions; `beyond` searches that many counts further too (the bound must not change the answer)
+Brute brute(const Case& c, std::vector<std::vector<uint64_t>>* all = nullptr, size_t beyond = 0) {
     Brute b;
     const std::vector<uint64_t> at = grid(c);
-    b.segments = fewest(c, at);
-    CHECK(b.segments);
-    b.seen.resize(b.segments - 1);
+    b.fewest = fewest(c, at);
+    CHECK(b.fewest);
+    b.prev = previous_inside(c);
+    b.seen.resize(b.fewest - 1);
     b.all = all;
     std::vector<uint64_t> path;
-    walk(c, at, b, path);
+    walk(c, at, b, path, b.fewest);
+    CHECK(b.found);
+    std::vector<uint64_t> marks;
+    for (const Demand& d : c.d) {
+        const u128 m = (u128(d.hi) + c.g - 1) / c.g * c.g;
+        if (m > c.L && m < c.H && std::find(marks.begin(), marks.end(), uint64_t(m)) == marks.end()) marks.push_back(uint64_t(m));
+    }
+    for (uint64_t x : b.prev)
+        if (x % c.g == 0 && std::find(marks.begin(), marks.end(), x) == marks.end()) marks.push_back(x);
+    b.most = b.fewest + marks.size();
+    if (c.w.segment) b.most = size_t(std::min<u128>(b.most, b.fewest + b.score.cost / c.w.segment));
+    b.most = std::min(b.most, kMaxSegments);
+    const size_t top = std::min(b.most + beyond, at.size() + 1);
+    for (size_t k = b.fewest + 1; k <= top; k++) walk(c, at, b, path, k);
     for (auto& s : b.seen) {
         std::sort(s.begin(), s.end());
         s.erase(std::unique(s.begin(), s.end()), s.end());
     }
     return b;
+}
+
+// A second oracle with no candidate set and no bound: a DP over every multiple of g and every count of segments, the least
+// (cost, segments) and then the lowest list
+std::vector<uint64_t> every_count(const Case& c) {
+    const std::vector<uint64_t> at = grid(c), prev = previous_inside(c);
+    const size_t n = at.size();
+    auto inside = [](const Demand& d, uint64_t x) { return d.lo < x && x < d.hi; };
+    auto skipped = [&](uint64_t a, uint64_t b) {
+        u128 s = 0;
+        for (uint64_t x : prev)
+            if (a < x && x < b) s += c.w.move;
+        return s;
+    };
+    auto edge = [&](size_t u, size_t v) {   // (u == n: from L)
+        u128 s = u128(c.w.segment) + skipped(u == n ? c.L : at[u], at[v]);
+        for (const Demand& d : c.d)
+            if (inside(d, at[v])) s += u < n && inside(d, at[u]) ? u128(c.w.piece) : weight_of(d, c.w);
+        return s;
+    };
+    std::vector<u128> cost(n + 1);
+    std::vector<uint64_t> cuts(n + 1);
+    std::vector<bool> ok(n + 1);
+    auto solve = [&](size_t u) {   // (u == n: from L)
+        const uint64_t from = u == n ? c.L : at[u];
+        bool any = false;
+        if (c.H - from <= c.cap) cost[u] = skipped(from, c.H), cuts[u] = 0, any = true;
+        for (size_t v = u == n ? 0 : u + 1; v < n && at[v] - from <= c.cap; v++) {
+            if (!ok[v]) continue;
+            const u128 x = edge(u, v) + cost[v];
+            if (!any || x < cost[u] || (x == cost[u] && cuts[v] + 1 < cuts[u])) cost[u] = x, cuts[u] = cuts[v] + 1, any = true;
+        }
+        ok[u] = any;
+    };
+    for (size_t u = n; u-- > 0;) solve(u);
+    solve(n);
+    CHECK(ok[n]);
+    std::vector<uint64_t> out;
+    for (size_t u = n; cuts[u];) {
+        const uint64_t from = u == n ? c.L : at[u];
+        size_t v = u == n ? 0 : u + 1;
+        while (v < n && !(ok[v] && at[v] - from <= c.cap && cuts[v] + 1 == cuts[u] && edge(u, v) + cost[v] == cost[u])) v++;
+        CHECK(v < n);
+        out.push_back(at[v]);
+        u = v;
+    }
+    return out;
 }
 
 // ---- properties ----
@@ -206,35 +298,44 @@ Plan run(const Case& c) { return plan(c.L, c.H, c.cap, c.g, c.d, c.prev, c.w); }
 
 uint64_t compared = 0, enumerated = 0;
 
-// The plan equals the brute force's least list of least cost, and the windows are exactly the values valid lists take
-Plan compare(const Case& c, std::vector<std::vector<uint64_t>>* all = nullptr) {
+uint64_t extra_plans = 0, oracle_plans = 0;
+
+// The plan equals the brute force's least list over the same segment counts (and, with `oracle`, the DP over every count),
+// and the windows are exactly the values lists of the fewest segments take
+Plan compare(const Case& c, std::vector<std::vector<uint64_t>>* all = nullptr, bool oracle = false, size_t beyond = 0) {
     current = &c;
     const Plan p = run(c);
     CHECK(p.ok());
     invariants(c.L, c.H, c.cap, c.g, p.cuts);
-    const Brute b = brute(c, all);
+    const Brute b = brute(c, all, beyond);
     CHECK(b.found);
-    CHECK(p.cuts.size() + 1 == b.segments);
+    CHECK(p.cuts.size() + 1 >= b.fewest && p.cuts.size() + 1 <= b.most);
     {   // the fewest segments: ceil(span / cap) with every end and the cap aligned, at most one more with only the cap aligned
         const uint64_t span = c.H - c.L, least = span / c.cap + (span % c.cap != 0);
-        if (c.cap % c.g == 0) CHECK(b.segments == least || (b.segments == least + 1 && (c.L % c.g || c.H % c.g)));
+        if (c.cap % c.g == 0) CHECK(b.fewest == least || (b.fewest == least + 1 && (c.L % c.g || c.H % c.g)));
     }
     CHECK(p.cuts == b.best);
     CHECK(wide(p.cost) == b.score.cost);
     CHECK(p.moved == b.score.moved);
+    CHECK(p.extra == p.cuts.size() + 1 - b.fewest);
     for (size_t i = 0; i < kClasses; i++) CHECK(p.straddled[i] == b.score.straddled[i]);
+    if (oracle) {
+        CHECK(every_count(c) == p.cuts);
+        oracle_plans++;
+    }
     std::vector<Window> win;
     CHECK(windows(c.L, c.H, c.cap, c.g, win) == Status::Ok);
-    CHECK(win.size() == p.cuts.size());
+    CHECK(win.size() + 1 == b.fewest);
     for (size_t i = 0; i < win.size(); i++) {
         const std::vector<uint64_t>& s = b.seen[i];
         CHECK(win[i].lo % c.g == 0 && win[i].hi % c.g == 0 && win[i].lo <= win[i].hi);
         CHECK(!s.empty() && s.front() == win[i].lo && s.back() == win[i].hi && s.size() == (win[i].hi - win[i].lo) / c.g + 1);
-        CHECK(p.cuts[i] >= win[i].lo && p.cuts[i] <= win[i].hi);
+        if (!p.extra) CHECK(p.cuts[i] >= win[i].lo && p.cuts[i] <= win[i].hi);
         if (i) CHECK(win[i - 1].hi < win[i].lo);
     }
     compared++;
     enumerated += b.lists;
+    extra_plans += p.extra != 0;
     current = nullptr;
     return p;
 }
@@ -283,14 +384,19 @@ Case random_case(uint64_t cap, uint64_t max_span) {
         if (!c.prev.empty()) c.prev.push_back(c.prev[0]);
         break;
     }
+    // (the brute force searches up to k_min + min(mu, C0 / segment) segments: with many multiples of g in the domain, a small
+    // segment weight would make that search too long, so there the weight keeps it to a few counts)
+    const bool small_grid = span / kG <= 16;
     switch (below(3)) {
     case 0: break;   // production weights
     case 1:          // small: many ties, so the lowest-address rule decides
-        c.w = Weights{below(4), below(4), below(4), below(4), below(3), below(5)};
+        c.w = Weights{below(4), below(4), below(4), below(4), below(3), below(5), below(4)};
+        if (!small_grid) c.w.segment = 1ull << 40;
         break;
     default: {
         auto any = [] { return below(3) ? 0 : 1ull << below(40); };
-        c.w = Weights{any(), any(), any(), any(), any(), any()};
+        c.w = Weights{any(), any(), any(), any(), any(), any(), any()};
+        if (!small_grid) c.w.segment = std::max<uint64_t>(c.w.segment, 1ull << 40);
         break;
     }
     }
@@ -330,6 +436,8 @@ void refusals() {
         invariants(0, kMaxSegments * kG, kG, kG, p.cuts);
     }
     CHECK(windows(0, 1 * MiB, 64 * KiB, 0, win) == Status::BadGranularity && win.empty());
+    CHECK(windows(0, (kMaxSegments + 1) * kG, kG, kG, win) == Status::TooManySegments && win.empty());
+    CHECK(windows(0, kMaxSegments * kG, kG, kG, win) == Status::Ok && win.size() == kMaxSegments - 1);
     CHECK(windows(0, 0, 64 * KiB, kG, win) == Status::EmptyDomain && win.empty());
     // check_cuts
     const std::vector<uint64_t> good{48 * KiB}, odd{40 * KiB + 1}, wide_gap{16 * KiB}, flat{48 * KiB, 48 * KiB},
@@ -575,7 +683,7 @@ void randomized() {
         where = s.name;
         for (int i = 0; i < s.cases; i++) {
             Case c = random_case(s.cap, s.max_span);
-            const Plan p = compare(c);
+            const Plan p = compare(c, nullptr, (c.H - c.L) / kG <= 24);
             // the same with the demands and previous cuts in another order
             Case shuffled = c;
             for (size_t k = shuffled.d.size(); k > 1; k--) std::swap(shuffled.d[k - 1], shuffled.d[below(k)]);
@@ -596,12 +704,13 @@ void randomized() {
                 const uint64_t lo = n.L + below(n.H - n.L);
                 n.d.push_back(Demand{lo, lo + 1 + below(n.H - lo), ConsumerClass(below(kClasses)), below(2) == 1});
             }
-            compare(n);
+            compare(n, nullptr, (n.H - n.L) / kG <= 24);
         }
     }
 }
 
-// Every single demand (4 KiB steps, every class) in small domains, against the brute force
+// Every single demand (4 KiB steps, every class; a gather also with a segment priced under it) in small domains, against the
+// brute force and the DP over every count
 void exhaustive_single() {
     for (const uint64_t cap : {48 * KiB, 64 * KiB}) {
         where = cap == 48 * KiB ? "exhaustive single demand, cap 48 KiB" : "exhaustive single demand, cap 64 KiB";
@@ -609,14 +718,15 @@ void exhaustive_single() {
             for (uint64_t span = cap + 4 * KiB; span <= 3 * cap; span += 4 * KiB)
                 for (uint64_t lo = base; lo < base + span; lo += 4 * KiB)
                     for (uint64_t hi = lo + 4 * KiB; hi <= base + span; hi += 4 * KiB)
-                        for (int k = 0; k < 5; k++) {
+                        for (int k = 0; k < 6; k++) {
                             Case c;
                             c.cap = cap;
                             c.L = base;
                             c.H = base + span;
-                            const ConsumerClass cls = k == 4 ? ConsumerClass::Gather : ConsumerClass(k);
+                            const ConsumerClass cls = k >= 4 ? ConsumerClass::Gather : ConsumerClass(k);
                             c.d.push_back(Demand{lo, hi, cls, k == 4});
-                            compare(c);
+                            if (k == 5) c.w.segment = 1ull << 12;
+                            compare(c, nullptr, true);
                         }
     }
 }
@@ -673,6 +783,126 @@ void stability() {
     c.w.gather = 1ull << 31;
     p = compare(c);
     CHECK(p.cuts == std::vector<uint64_t>{32 * KiB} && p.moved == 1);   // (now the gather costs more than the move)
+}
+
+// More segments than the fewest, when they cost less: the 32 GiB index extent at the real cap, equal costs, the 4096 limit
+void extra_segments() {
+    for (const uint64_t base : {uint64_t(0), kHeap}) {
+        where = base ? "the 32 GiB index extent at the heap base" : "the 32 GiB index extent";
+        // [8, 40) GiB gathered in [0, 48) GiB: two segments must cut it (the window is [9.12, 38.88] GiB); three need not
+        const uint64_t L = base, H = base + 48 * GiB, low = base + 40 * GiB - kCap;
+        CHECK(40 * GiB - kCap == 1202585600ull);
+        const std::vector<Demand> idx{{base + 8 * GiB, base + 40 * GiB, ConsumerClass::Gather, false}};
+        const std::vector<uint64_t> none;
+        const Weights w;
+        Plan p = plan(L, H, kCap, kG, idx, none);
+        CHECK(p.ok() && p.cuts == (std::vector<uint64_t>{low, base + 40 * GiB}));   // ([0, 1.12), [1.12, 40) = cap, [40, 48))
+        CHECK(p.extra == 1 && p.straddled[size_t(ConsumerClass::Gather)] == 0 && p.cost == Cost{0, w.segment});
+        invariants(L, H, kCap, kG, p.cuts);
+        std::vector<Piece> got;
+        CHECK(pieces(L, H, p.cuts, base + 8 * GiB, base + 40 * GiB, [&](const Piece& x) { got.push_back(x); }) == Status::Ok);
+        CHECK(got.size() == 1 && got[0].segment == 1 && got[0].offset == base + 8 * GiB - low);   // (whole, no gather)
+        // from the two-segment plan's cut at 9.12 GiB: moved, as the gather costs more than a segment and a move
+        const std::vector<uint64_t> old{base + 48 * GiB - kCap};
+        p = plan(L, H, kCap, kG, idx, old);
+        CHECK(p.ok() && p.cuts == (std::vector<uint64_t>{low, base + 40 * GiB}) && p.moved == 1 && p.extra == 1);
+        CHECK(wide(p.cost) == u128(w.segment) + w.move);
+        // a segment priced over the gather: two segments, the gather cut
+        Weights dear;
+        dear.segment = 64 * GiB;
+        p = plan(L, H, kCap, kG, idx, none, dear);
+        CHECK(p.ok() && p.cuts == old && p.extra == 0 && p.straddled[size_t(ConsumerClass::Gather)] == 1);
+        CHECK(wide(p.cost) == u128(dear.gather) + 32 * GiB);
+    }
+
+    where = "equal costs: the fewer segments";
+    Case c;
+    c.cap = 64 * KiB;
+    c.L = 0;
+    c.H = 96 * KiB;
+    c.d = {Demand{16 * KiB, 80 * KiB, ConsumerClass::Gather, false}};   // (every cut of two segments is inside it)
+    c.w.gather = 0;
+    c.w.segment = 64 * KiB;   // (three segments, {16K, 80K}, cost exactly what gathering its 64 KiB does)
+    Plan p = compare(c, nullptr, true, 2);
+    CHECK(p.cuts == std::vector<uint64_t>{32 * KiB} && p.extra == 0 && wide(p.cost) == 64 * KiB);
+    c.w.segment = 64 * KiB - 1;
+    p = compare(c, nullptr, true, 2);
+    CHECK(p.cuts == (std::vector<uint64_t>{16 * KiB, 80 * KiB}) && p.extra == 1 && wide(p.cost) == 64 * KiB - 1);
+
+    where = "one segment needed, a previous cut kept for less than a move";
+    c = Case{};
+    c.cap = 64 * KiB;
+    c.L = 0;
+    c.H = 40 * KiB;
+    c.prev = {16 * KiB};
+    p = compare(c, nullptr, true, 2);   // (production: a segment costs more than the move)
+    CHECK(p.cuts.empty() && p.moved == 1 && wide(p.cost) == c.w.move);
+    c.w.segment = 1;
+    c.w.move = 10;
+    p = compare(c, nullptr, true, 2);
+    CHECK(p.cuts == std::vector<uint64_t>{16 * KiB} && p.extra == 1 && p.moved == 0 && wide(p.cost) == 1);
+
+    where = "a least plan over kMaxSegments";
+    // cap 2g over 8192g: 4096 segments of exactly 2g, every cut at an even multiple of g, inside one of 4095 gathers there
+    c = Case{};
+    c.cap = 2 * kG;
+    c.L = 0;
+    c.H = 2 * kG * kMaxSegments;
+    for (uint64_t j = 1; j < kMaxSegments; j++) c.d.push_back(Demand{2 * j * kG - 1, 2 * j * kG + 1, ConsumerClass::Gather, false});
+    current = &c;
+    p = run(c);   // (production: the 4095 gathers cost less than one more segment)
+    CHECK(p.ok() && p.cuts.size() == kMaxSegments - 1 && p.extra == 0 && p.straddled[size_t(ConsumerClass::Gather)] == kMaxSegments - 1);
+    c.w.segment = 1;
+    p = run(c);   // (the least plan: every odd multiple of g, 4097 segments)
+    CHECK(p.status == Status::TooManySegments && p.cuts.empty());
+    c.H -= 2 * kG;
+    c.d.pop_back();
+    p = run(c);   // (one pair shorter: the odd multiples are 4096 segments, allowed)
+    CHECK(p.ok() && p.cuts.size() == kMaxSegments - 1 && p.extra == 1 && p.straddled[size_t(ConsumerClass::Gather)] == 0);
+    for (size_t i = 0; i < p.cuts.size(); i++) CHECK(p.cuts[i] == (2 * i + 1) * kG);
+    invariants(c.L, c.H, c.cap, c.g, p.cuts);
+    current = nullptr;
+}
+
+// Random cases where more segments can pay: demands a list of the fewest segments may have to cut, segments priced near
+// them. Each against the brute force over the same counts and two beyond the bound, and against the DP over every count
+void random_extra() {
+    struct Size {
+        uint64_t cap, max_span, demands;
+        bool prev;
+        int cases;
+        const char* name;
+    };
+    const Size sizes[] = {{48 * KiB, 16 * kG, 6, true, 3000, "more segments, cap 48 KiB"},
+                          {64 * KiB, 16 * kG, 6, true, 3000, "more segments, cap 64 KiB"},
+                          {96 * KiB, 24 * kG, 5, true, 2000, "more segments, cap 96 KiB"},
+                          {1 * MiB, 1 * MiB + 600 * KiB, 2, false, 300, "more segments, cap 1 MiB"}};
+    static const uint64_t units[] = {16 * KiB, 4 * KiB, 1};
+    for (const Size& s : sizes) {
+        where = s.name;
+        for (int i = 0; i < s.cases; i++) {
+            Case c;
+            c.cap = s.cap;
+            const uint64_t unit = units[below(3)];
+            c.L = aligned(kHeap + below(4 * kG), unit);
+            c.H = c.L + std::max(unit, aligned(s.cap + 1 + below(s.max_span - s.cap), unit));
+            const uint64_t span = c.H - c.L;
+            for (uint64_t n = 1 + below(s.demands); n--;) {
+                const uint64_t lo = c.L + below(span);
+                const uint64_t len = 1 + below(s.cap);
+                const ConsumerClass cls = below(3) ? ConsumerClass::Gather : ConsumerClass(below(kClasses));
+                c.d.push_back(Demand{lo, lo + std::min(len, c.H - lo), cls, below(4) == 0});
+            }
+            if (s.prev)
+                for (uint64_t n = below(3); n--;) {
+                    const uint64_t x = c.L + below(span);
+                    c.prev.push_back(below(2) ? aligned(x, kG) : x);
+                }
+            c.w.segment = 1ull << (12 + 2 * below(5));   // (4 KiB to 1 MiB of gathered bytes)
+            if (below(2)) c.w.move = 1ull << (10 + 2 * below(6));
+            compare(c, nullptr, true, 2);
+        }
+    }
 }
 
 // Random ranges and texel views over random plans: pieces exact, seams exactly the elements a cut is strictly inside
@@ -764,11 +994,15 @@ int main() {
     worked_example();
     real_scale();
     stability();
+    extra_segments();
     exhaustive_single();
     randomized();
+    random_extra();
     mapping();
-    std::printf("span_segments: ok (%llu plans against brute force, %llu cut lists enumerated)\n", (unsigned long long)compared,
-                (unsigned long long)enumerated);
+    std::printf("span_segments: ok (%llu plans against brute force, %llu cut lists enumerated; %llu plans with more than the "
+                "fewest segments; %llu also against the DP over every count)\n",
+                (unsigned long long)compared, (unsigned long long)enumerated, (unsigned long long)extra_plans,
+                (unsigned long long)oracle_plans);
 #if defined(__APPLE__)
     int translated = 0;   // (1: an x86_64 build running under Rosetta)
     size_t size = sizeof translated;

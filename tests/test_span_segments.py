@@ -1,9 +1,11 @@
 """Compile and run the segment planner's checks (gpu/vk/span_segments.h; no game or GPU required): where a guest span larger
 than one device allocation is cut, against brute force at caps of 48 KiB, 64 KiB, 96 KiB and 1 MiB with 16 KiB granularity
-(segments at most the cap, disjoint, adjacent and covering the domain, cuts multiples of g, the least cost and then the
-lowest cuts, previous cuts kept when nothing outweighs a move, the exact feasible windows); the 48 GiB example and the
-512 GiB guest window at the real cap of 41,747,087,360 bytes, and domains at the top of the u64 range; the explicit
-refusals; piece mapping; seams of 12-byte texel elements. The header must stay free of Vulkan.
+(segments at most the cap, disjoint, adjacent and covering the domain, cuts multiples of g, the least cost, then the fewest
+segments, then the lowest cuts, over the same range of segment counts as the planner's derived bound, and against a DP over
+every count; previous cuts kept when nothing outweighs a move; the exact feasible windows); the 48 GiB example, the 32 GiB
+index extent that three segments keep whole, and the 512 GiB guest window at the real cap of 41,747,087,360 bytes, and
+domains at the top of the u64 range; the explicit refusals, the 4096-segment limit among them; piece mapping; seams of
+12-byte texel elements. The header must stay free of Vulkan.
 
     python -I -B tests/test_span_segments.py [--cxx clang++] [--sanitize]
     # On macOS only, also --arch arm64 and/or --arch x86_64 (the latter runs through arch -x86_64).

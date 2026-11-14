@@ -13,21 +13,31 @@
 //
 // plan(L, H, cap, g, demands, previous, weights)
 //   Refuses, with an empty cut list: g 0 or not a power of two (BadGranularity); cap < g (CapBelowGranularity); H <= L
-//   (EmptyDomain); a demand with lo >= hi, not inside [L, H) or of no known class (BadDemand); a domain that needs more than
-//   kMaxSegments segments (TooManySegments).
+//   (EmptyDomain); a demand with lo >= hi, not inside [L, H) or of no known class (BadDemand); a domain whose fewest segments,
+//   or whose least-cost plan, passes kMaxSegments (TooManySegments).
 //   Otherwise returns the cuts c[0] < ... < c[k-2], each a multiple of g with L < c < H: segment 0 is [L, c[0]), segment j
-//   [c[j-1], c[j]), the last [c[k-2], H), each at most cap bytes. k is the fewest segments any such cuts give (never more
-//   segments to spare a demand): ceil((H - L) / cap) when L, H and cap are multiples of g; at most one more when L or H is
-//   not but cap is; possibly more when cap is not a multiple of g. H - L <= cap: no cuts.
-//   Cut i lies in windows()[i]. Of all such cut lists, the one returned has the least cost: each demand some cut is strictly
-//   inside (lo < c < hi) costs its class's weight once (a gather its weight plus its bytes, twice its bytes when it may write:
-//   gathered, then scattered back), and weights.piece for each further cut inside it; each previous cut strictly inside
-//   (L, H) that is not one of the cuts costs weights.move (a handoff). Of equal costs, the lowest cuts (the lexicographically
-//   least list). previous may be in any order, repeat and hold values outside the domain (ignored); a value inside that is
-//   not a multiple of g can never be kept, so it always counts as moved. The result depends on neither order.
+//   [c[j-1], c[j]), the last [c[k-2], H), each at most cap bytes. Of all such lists, with any number of segments, the one
+//   returned has the least cost, then the fewest segments, then the lowest cuts (the lexicographically least list). The cost:
+//   - each demand some cut is strictly inside (lo < c < hi): its class's weight once (a gather its weight plus its bytes,
+//     twice its bytes when it may write: gathered, then scattered back), and weights.piece for each further cut inside it;
+//   - each previous cut strictly inside (L, H) that is not one of the cuts: weights.move (a handoff);
+//   - each segment beyond the fewest any list needs (k_min): weights.segment (one more import).
+//   previous may be in any order, repeat and hold values outside the domain (ignored); a value inside that is not a multiple
+//   of g can never be kept, so it always counts as moved. The result depends on neither order.
+//   The range of segment counts. A mark is the first multiple of g at or above a demand's hi, or a previous cut that is a
+//   multiple of g, inside (L, H); mu is the number of distinct marks; C0 is the least cost with k_min segments. In the least
+//   plan, a cut that is not a mark is needed (without it the segments either side pass the cap; removing it would cost
+//   nothing) and cannot come down by g (moving it would cost nothing), so it sits at ceil(next cut - cap). So the cuts between
+//   two consecutive mark cuts (or L, H) are the fewest that span them, and as splitting a span at one point adds at most one
+//   segment, k <= k_min + (mark cuts) <= k_min + mu. Its cost is at most C0 and at least weights.segment * (k - k_min), so
+//   k <= k_min + C0 / weights.segment. plan() searches every k over the marks and those steps down from them (and from H),
+//   so it is exact over [k_min, k_min + min(mu, C0 / weights.segment)]; a least plan over kMaxSegments is refused.
+//   k_min is ceil((H - L) / cap) when L, H and cap are multiples of g; at most one more when L or H is not but cap is;
+//   possibly more when cap is not a multiple of g. H - L <= cap: k_min is 1.
 // windows(L, H, cap, g, out)
-//   Cut i of every valid k-segment list, and every multiple of g from out[i].lo to out[i].hi is cut i of one:
-//   [H - (k-1-i)*cap, L + (i+1)*cap] when L, H and cap are multiples of g. The windows are disjoint and ascending.
+//   For lists of k_min segments: cut i of every one, and every multiple of g from out[i].lo to out[i].hi is cut i of one:
+//   [H - (k_min-1-i)*cap, L + (i+1)*cap] when L, H and cap are multiples of g. The windows are disjoint and ascending. A
+//   plan with k_min segments has cut i in out[i].
 // pieces(L, H, cuts, lo, hi, each)
 //   Calls each(Piece) for the parts of [lo, hi) in each segment, ascending: they are adjacent and cover [lo, hi) exactly.
 //   Refuses before any call: cuts not strictly ascending inside (L, H) (BadCuts); lo >= hi or not inside [L, H) (OutsideDomain).
@@ -83,7 +93,7 @@ enum class Status : uint8_t {
 // 1 GiB, the 512 GiB guest window is 512 segments
 inline constexpr size_t kMaxSegments = 4096;
 
-// The cost of a cut through a demand, in bytes-copied equivalents. Production uses these; tests vary them
+// The costs a plan weighs, in bytes-copied equivalents. Production uses these; tests vary them
 struct Weights {
     uint64_t gather = 1ull << 20;    // plus the demand's bytes (twice when it may write): a copy each run, maybe a pass break
     uint64_t uniform = 1ull << 18;   // a gather of at most maxUniformBufferRange, and no descriptor set reuse
@@ -91,6 +101,9 @@ struct Weights {
     uint64_t storage = 1ull << 16;   // a storage piece-array variant: a length query and a branch per piece per access
     uint64_t piece = 1ull << 12;     // each further cut inside a demand already cut: one more piece or copy region
     uint64_t move = 1ull << 30;      // a previous cut not kept: a handoff (submit, fence wait, two imports again)
+    uint64_t segment = 1ull << 32;   // a segment beyond the fewest: one more import and memory (of the device's 4096), more
+                                     // pieces for views across it. Above move: only a gather of more than ~4 GiB (or as
+                                     // many straddles) a cut cannot avoid otherwise is worth one
 };
 
 // A 128-bit sum: any number of demands of up to 2^64 bytes each cannot wrap it
@@ -125,6 +138,7 @@ struct Plan {
     Cost cost;                             // the cost of these cuts (see the contract above)
     uint64_t straddled[kClasses] = {};     // demands some cut is inside, by class
     uint64_t moved = 0;                    // previous cuts inside (L, H) not kept
+    uint64_t extra = 0;                    // segments beyond the fewest (k_min)
     bool ok() const { return status == Status::Ok; }
 };
 
@@ -193,9 +207,9 @@ inline uint32_t segment_of(std::span<const uint64_t> cuts, uint64_t addr) {
 inline uint64_t start_of(uint64_t L, std::span<const uint64_t> cuts, uint32_t s) { return s ? cuts[s - 1] : L; }
 inline uint64_t end_of(uint64_t H, std::span<const uint64_t> cuts, uint32_t s) { return s < cuts.size() ? cuts[s] : H; }
 
-// The cost of these cuts by the contract, counted from its definition; prev is ascending and unique
+// The cost of these cuts by the contract, counted from its definition; prev is ascending and unique, fewest is k_min - 1
 inline void tally(Plan& p, std::span<const Demand> demands, std::span<const Cost> wd, const std::vector<uint64_t>& prev,
-                  const Weights& w) {
+                  const Weights& w, size_t fewest) {
     const std::vector<uint64_t>& cuts = p.cuts;
     for (size_t i = 0; i < demands.size(); i++) {
         const Demand& d = demands[i];
@@ -207,6 +221,8 @@ inline void tally(Plan& p, std::span<const Demand> demands, std::span<const Cost
     }
     for (uint64_t c : prev) p.moved += !std::binary_search(cuts.begin(), cuts.end(), c);
     p.cost.add_times(w.move, p.moved);
+    p.extra = cuts.size() - fewest;
+    p.cost.add_times(w.segment, p.extra);
 }
 
 } // namespace detail
@@ -266,113 +282,109 @@ inline Plan plan(uint64_t L, uint64_t H, uint64_t cap, uint64_t g, std::span<con
     prev.erase(std::unique(prev.begin(), prev.end()), prev.end());
     std::vector<Cost> wd(demands.size());
     for (size_t i = 0; i < demands.size(); i++) wd[i] = detail::weight(demands[i], w);
-    const size_t n = win.size();   // (cuts)
-    if (!n) {
-        detail::tally(p, demands, wd, prev, w);
-        return p;
-    }
+    const size_t fewest = win.size();   // (the cuts of the fewest segments, k_min - 1)
 
-    // The previous cuts, when they are a valid list of this length and cut no demand: nothing has a lower cost, and with a
-    // cost to moving any other list moves one of them
-    if (w.move && prev.size() == n && check_cuts(L, H, cap, g, prev) == Status::Ok &&
+    // The previous cuts, when they are a list of the fewest segments that cuts no demand: nothing costs less, and of the other
+    // lists of no cost, with a cost to moving, none keeps them all without more segments
+    if ((w.move || prev.empty()) && prev.size() == fewest && check_cuts(L, H, cap, g, prev) == Status::Ok &&
         std::none_of(demands.begin(), demands.end(), [&](const Demand& d) {
             const auto a = std::upper_bound(prev.begin(), prev.end(), d.lo);
             return a != prev.end() && *a < d.hi;
         })) {
         p.cuts = prev;
-        detail::tally(p, demands, wd, prev, w);
+        detail::tally(p, demands, wd, prev, w, fewest);
         return p;
     }
 
-    // Candidates. In the least list of least cost, cut i cannot come down by g while keeping the cost. So it is at the bottom of
-    // its window, at a mark (the first multiple of g at or above a demand's hi, below which it would cut that demand, or a
-    // previous cut), or the lowest that keeps the segment above it within the cap from cut i+1, itself a candidate
-    std::vector<uint64_t> marks;
+    // Candidates: the marks (the first multiple of g at or above each demand's hi, below which a cut would be inside it, and
+    // the previous cuts that can be kept), and the steps down by ceil(x - cap) from each mark and from H. In the least plan a
+    // cut that is not a mark sits one such step below the next cut (the contract's argument), so every cut is a candidate
+    std::vector<uint64_t> at;
     for (const Demand& d : demands) {
         uint64_t m;
-        if (detail::up(d.hi, g, m)) marks.push_back(m);
+        if (detail::up(d.hi, g, m) && L < m && m < H) at.push_back(m);
     }
     for (uint64_t c : prev)
-        if (!(c & (g - 1))) marks.push_back(c);
-    std::sort(marks.begin(), marks.end());
-    std::vector<std::vector<uint64_t>> at(n);
-    for (size_t i = n; i-- > 0;) {
-        std::vector<uint64_t>& s = at[i];
-        s.push_back(win[i].lo);
-        s.insert(s.end(), std::lower_bound(marks.begin(), marks.end(), win[i].lo),
-                 std::upper_bound(marks.begin(), marks.end(), win[i].hi));
-        if (i + 1 < n)
-            for (uint64_t x : at[i + 1])
-                if (x - L > cap) {
-                    const uint64_t y = detail::ceil_to(x - cap, g);   // (x - cap <= H - g: no wrap)
-                    if (y >= win[i].lo && y <= win[i].hi) s.push_back(y);
-                }
-        std::sort(s.begin(), s.end());
-        s.erase(std::unique(s.begin(), s.end()), s.end());
-    }
+        if (!(c & (g - 1))) at.push_back(c);
+    const size_t marks = at.size();
+    for (size_t i = 0; i <= marks; i++)
+        for (uint64_t x = i < marks ? at[i] : H; x - L > cap;) {
+            x = detail::ceil_to(x - cap, g);   // (x - cap <= H - g: no wrap; above L)
+            at.push_back(x);
+        }
+    std::sort(at.begin(), at.end());
+    at.erase(std::unique(at.begin(), at.end()), at.end());
 
-    // Each candidate's demands (the ones it is strictly inside) and the least cost of the cuts after it
     struct Node {
         uint64_t at;
-        std::vector<size_t> in;     // demand indices
-        Cost rest;                  // the least cost of the cuts after this one, with this one here
+        std::vector<size_t> in;   // the demands it is strictly inside
+        Cost rest;                // the least cost after a cut here: later cuts, their segments, previous cuts skipped
+        uint64_t later;           // the cuts after it in that least plan (of equal costs, the fewest)
     };
-    std::vector<std::vector<Node>> nodes(n);
-    for (size_t i = 0; i < n; i++)
-        for (uint64_t c : at[i]) {
-            Node& v = nodes[i].emplace_back(Node{c, {}, {}});
-            for (size_t k = 0; k < demands.size(); k++)
-                if (detail::inside(demands[k], c)) v.in.push_back(k);
-        }
-    auto pen = [&](uint64_t c) { return std::binary_search(prev.begin(), prev.end(), c) ? 0 : w.move; };
-    // the cost a cut at v adds after a cut at u (u null: v is the first): each demand v is inside costs its weight, or a piece
-    // when u is inside it too; plus v's move cost
+    std::vector<Node> nodes;
+    nodes.reserve(at.size());
+    for (uint64_t c : at) {
+        Node& v = nodes.emplace_back(Node{c, {}, {}, 0});
+        for (size_t k = 0; k < demands.size(); k++)
+            if (detail::inside(demands[k], c)) v.in.push_back(k);
+    }
+    auto skipped = [&](uint64_t a, uint64_t b) {   // (previous cuts strictly between a < b: not kept)
+        return uint64_t(std::lower_bound(prev.begin(), prev.end(), b) - std::upper_bound(prev.begin(), prev.end(), a));
+    };
+    // A cut at v after a cut at u (u null: after L): each demand v is inside costs its weight, or a piece when u is inside it
+    // too; the previous cuts between them are not kept; one more segment
     auto step = [&](const Node* u, const Node& v) {
         Cost c;
         for (size_t k : v.in) {
             if (u && detail::inside(demands[k], u->at)) c.add(w.piece);
             else c.add(wd[k]);
         }
-        c.add(pen(v.at));
-        return c;
-    };
-    auto then = [&](const Node& u, const Node& v) {
-        Cost c = step(&u, v);
+        c.add_times(w.move, skipped(u ? u->at : L, v.at));
+        c.add(w.segment);
         c.add(v.rest);
         return c;
     };
-    // From the last cut back: a cut's next lies above it (the windows are disjoint), at most cap above
-    for (size_t i = n - 1; i-- > 0;)
-        for (Node& u : nodes[i]) {
-            bool any = false;
-            for (const Node& v : nodes[i + 1]) {
-                if (v.at - u.at > cap) break;
-                const Cost c = then(u, v);
-                if (!any || c < u.rest) u.rest = c, any = true;
-            }
+    struct Best {
+        Cost cost;
+        uint64_t cuts = 0;
+        bool any = false;
+    };
+    auto better = [](const Cost& c, uint64_t cuts, const Best& b) {   // (the cost first, then fewer segments)
+        return !b.any || c < b.cost || (c == b.cost && cuts < b.cuts);
+    };
+    // The least (cost, cuts) from position `from` (a cut there, or L) on: no more cuts when H is within the cap, or a next
+    // candidate within the cap. Every candidate has one: the steps down from H are at most cap apart and reach within cap of L
+    auto least = [&](uint64_t from, size_t j, const Node* u) {
+        Best b;
+        if (H - from <= cap) {
+            b.any = true;
+            b.cost.add_times(w.move, skipped(from, H));
         }
-    // Forward, the lowest candidate of least cost at each cut
+        for (; j < nodes.size() && nodes[j].at - from <= cap; j++)
+            if (const Cost c = step(u, nodes[j]); better(c, nodes[j].later + 1, b)) b = {c, nodes[j].later + 1, true};
+        return b;
+    };
+    for (size_t i = nodes.size(); i-- > 0;) {
+        const Best b = least(nodes[i].at, i + 1, &nodes[i]);
+        nodes[i].rest = b.cost;
+        nodes[i].later = b.cuts;
+    }
+    Best t = least(L, 0, nullptr);
+    if (t.cuts + 1 > kMaxSegments) {
+        p.status = Status::TooManySegments;
+        return p;
+    }
+    // Forward, the lowest next cut that keeps the least (cost, cuts). The candidates within the cap come first, and one of
+    // them gave t, so the scan stops there (the bound only keeps the index in range)
     const Node* u = nullptr;
-    Cost best;
-    for (const Node& v : nodes[0]) {
-        Cost c = step(nullptr, v);
-        c.add(v.rest);
-        if (!u || c < best) u = &v, best = c;
+    for (size_t j = 0; t.cuts && j < nodes.size(); j++) {
+        const Node& v = nodes[j];
+        if (v.later + 1 != t.cuts || step(u, v) != t.cost) continue;
+        u = &v;
+        p.cuts.push_back(v.at);
+        t = {v.rest, v.later, true};
     }
-    p.cuts.push_back(u->at);
-    for (size_t i = 1; i < n; i++) {
-        const Node* next = nullptr;
-        for (const Node& v : nodes[i]) {
-            if (v.at - u->at > cap) break;
-            if (then(*u, v) == u->rest) {
-                next = &v;
-                break;
-            }
-        }
-        u = next;
-        p.cuts.push_back(u->at);
-    }
-    detail::tally(p, demands, wd, prev, w);
+    detail::tally(p, demands, wd, prev, w, fewest);
     return p;
 }
 

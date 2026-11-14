@@ -185,9 +185,15 @@ int main() {
 
 
 def check_source(fails):
+    def part(text, marker):   # (a piece the source lacks is a failure said, not a stop: a tree from before shows each)
+        try:
+            return block(text, marker)
+        except ValueError:
+            fails.append("vk_draw.cpp has no " + marker)
+            return ""
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
-    run = block(draw, "void precompile_run(void (*progress)(size_t done, size_t total)) {")
-    classic = block(run, "const auto worker = [pre, total] {")
+    run = part(draw, "void precompile_run(void (*progress)(size_t done, size_t total)) {")
+    classic = part(run, "const auto worker = [pre, total] {")
     for gone in ("pre->hand", "behind", "slots", "order["):
         if gone in classic:
             fails.append("precompile_run's worker (every driver's) has compiler_service's " + gone)
@@ -201,7 +207,7 @@ def check_source(fails):
                    "pre->hand = compiler_service_on();"):
         if needle not in run:
             fails.append("precompile_run lacks: " + needle)
-    behind = block(run, "const auto behind_worker = [pre, total, tag_of, behind_done] {")
+    behind = part(run, "const auto behind_worker = [pre, total, tag_of, behind_done] {")
     for needle in ("if (!pre->behind->go_on()) return;", "pre->behind->leave()", "const size_t item = pre->order[i];",
                    "if (!p.compute_state.compare_exchange_strong(none, 1)) {",
                    "p.compute_state.store(made ? 2 : 0, std::memory_order_release);",
@@ -214,13 +220,13 @@ def check_source(fails):
         fails.append("behind_worker lets go of a compute pipeline made behind the game")
     for fn, call in (("VkResult cached_graphics(", "return create_watched(guarded_graphics, ci, pl);"),
                      ("VkResult cached_compute(", "return create_watched(guarded_compute, ci, pl);")):
-        if call not in block(draw, fn):
+        if call not in part(draw, fn):
             fails.append(fn + " does not go through create_watched")
-    watched = block(draw, "VkResult create_watched(")
+    watched = part(draw, "VkResult create_watched(")
     if "(ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT)" not in watched or \
             "if (r == VK_ERROR_INITIALIZATION_FAILED && service) r = compile_again(create, ci, pl);" not in watched:
         fails.append("create_watched: an ask is watched or tried again, or a failure is not tried again")
-    if "return compiler_service_on() ? 10.0 : 0.0;" not in block(draw, "double slow_compile_s() {"):
+    if "return compiler_service_on() ? 10.0 : 0.0;" not in part(draw, "double slow_compile_s() {"):
         fails.append("slow_compile_s: not 10 s with compiler_service and none elsewhere")
     tags = {"VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, int part, bool* cold) {":
             "const Tagged tagged(graphics_tag(p));",
@@ -228,7 +234,7 @@ def check_source(fails):
             "bool prepare_run(": "const Tagged tagged(compute_tag(p));",
             "void precompile_warm(": "const Tagged tagged(compute_tag(p));"}
     for fn, tag in tags.items():
-        if tag not in block(draw, fn):
+        if tag not in part(draw, fn):
             fails.append(fn.split("(")[0] + " does not name what it compiles: " + tag)
     if draw.count("const Tagged tagged(compute_tag(q));") != 1 or draw.count("const Tagged tagged(compute_tag(plain));") != 1:
         fails.append("the dispatch's compiles are not named")

@@ -22,11 +22,16 @@ Open a [new report](https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new) 
   system, the menu options and switches you changed) and a link that opens the form with them filled in;
 - `longshot_log.txt` (this run's log so far) and `longshot_log.1.txt` (the run before's, which has the crash if the game
   crashed last time);
-- `picture.png`, the game's picture without the menu.
+- `picture.png`, the game's picture without the menu;
+- `manifest.json`, the same [file inventory](../dev/developing.md#local-bug-report-inventory) in machine-readable form: each
+  file's size, whether it was included, missing or failed, shortened logs and the categories left out on purpose. It adds
+  no collected data and sends nothing.
 
 Your home folder and user name are taken out, and nothing else goes in: no saves, no game files, not your settings
-files. Nothing is sent: open the form, write what happened, and drag the folder's files into it. Never attach game
-files, keys or saves.
+files. Nothing is sent. Review the files before sharing: diagnostic register and nearby-memory rows in the logs are not
+filtered, and taking out the paths cannot guarantee privacy. Open the form, write what happened, and attach only the
+files in this report folder. Crash and unclean-end texts in `bug-reports/pending` stay separate, and never attach
+`bug-reports/running` markers or `bug-reports/local-only` dumps. Never attach game files, keys or saves.
 
 If the problem is that the game runs slowly or stutters, [report slow performance](performance-report.md) shows how to
 have the game measure itself first.

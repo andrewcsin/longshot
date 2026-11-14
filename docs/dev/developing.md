@@ -280,6 +280,47 @@ start. The newest 15 are kept. A helper then shows the [crash window](reference/
 | `HOS_CRASH_TEST=start` or `<seconds>` | Crash on purpose at the start or after that many seconds (environment only) |
 | `HOS_CRASH_MINIDUMP=1` | Windows: also a minidump in `bug-reports/local-only/`. It holds game and private data: **never share it** |
 
+### Local bug-report inventory
+
+**Gameplay → Bug report** writes its existing `report.txt`, current/previous log copies and optional `picture.png`
+under `bug-reports/<date>_<time>/`. `manifest.json` describes that same collection. Nothing is uploaded, no browser
+opens and no launcher is started. No new diagnostic probe, input history, save scan or ZIP is added.
+
+The manifest uses **schema 1**: `schema`, `report_id` (the report directory's basename), `when` (local report time
+with UTC offset when available), and a `files` array. This is a local file contract, not a network envelope.
+Each entry has:
+
+| Field | Meaning |
+|---|---|
+| `name` | Relative filename; a trailing slash denotes an excluded category, not a directory to attach |
+| `size` | Actual output bytes for an included file, including `report.txt` and `manifest.json` themselves; zero for omitted/failed entries, not an observed source size |
+| `status` | `included`, `omitted` (missing/unavailable or deliberately excluded), or `failed` (an attempted copy failed) |
+| `reason` | Purpose or omission/failure explanation. An included shortened log says `middle omitted (bounded copy)` |
+| `shareable` | Only included ordinary report files are candidates for review; `true` is not consent or permission to send |
+
+Human-readable inventory lines in `report.txt` come from the same entries. Log sizes count redacted bytes as they
+are written, not a second scan. The existing long-log rule keeps the first 1 MiB and last 9 MiB with whole-line
+boundaries and an omission note. Empty logs remain included with size zero. Read/seek/short-copy/write/close
+failures cannot be listed as successful copies; failed output files are removed on a best-effort basis.
+
+Excluded entries have `status: "omitted"`, `shareable: false` and a reason beginning `excluded;`:
+`save/`, `game-files/` (keys too), raw `longshot_options.ini`/`longshot_env.txt`, `pending/`, `running/` and
+`local-only/`. These categories are not scanned. In particular, crash and unclean-end texts remain in
+`bug-reports/pending` ([crash records](#crash-records)); the inventory neither copies nor acknowledges them. Private
+running markers and all `bug-reports/local-only` files, including Windows dumps and their outcome notes, must not be
+attached.
+
+Copied logs keep the existing path redaction and diagnostic content. Both inventories explicitly disclose that
+register and nearby-memory rows are not filtered. Review files before sharing; neither a `shareable` flag nor
+path redaction guarantees that a log contains no private or game data.
+
+The manifest is closed and renamed from `manifest.json.new` only after `report.txt` is written. Failure of either
+required file gives the existing failed-report state; missing optional files still allow a useful report with
+their reasons. A missing/invalid manifest is not a completed schema-1 report. Consumers must reject unknown schema
+versions, ignore unknown fields, review only included/shareable entries, and never recurse into excluded categories.
+This slice emits no `incident_id`; that optional schema-1 field belongs to a later incident importer. Launcher
+consent, sending, deduplication and acknowledgement are separate work.
+
 ### Scripted input
 
 | Switch | What it does |

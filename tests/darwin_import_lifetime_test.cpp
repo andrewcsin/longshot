@@ -44,6 +44,7 @@ struct { VkDevice device{}; VkPhysicalDevice physical{}; VkPhysicalDeviceMemoryP
          bool external_memory_host = true; } dev;
 static unsigned host_page = 16384, driver_alignment = 16384;
 static bool pin_failure, query_failure, commit_failure, reserved, watched, noaccess, zero_address, requirements_oversize, wrong_types, wait_failure;
+static bool view_bind_failure;   // (the driver refuses a buffer on a memory another buffer is bound to: a view on a live backing)
 static VkResult create_failure = VK_SUCCESS, allocation_failure = VK_SUCCESS, bind_failure = VK_SUCCESS, properties_failure = VK_SUCCESS;
 static uint32_t host_generation = 1;
 static std::vector<std::array<uint64_t, 2>> host_pools;
@@ -158,6 +159,9 @@ static VkResult vkAllocateMemory(VkDevice, const VkMemoryAllocateInfo* ai, const
 static VkResult vkBindBufferMemory(VkDevice, VkBuffer b, VkDeviceMemory m, VkDeviceSize offset) {
     events.push_back("bind"); check(buffers.count(b) && memories.count(m), "bind of unowned handles");
     if (bind_failure != VK_SUCCESS) return bind_failure;
+    if (view_bind_failure)
+        for (const auto& [other, v] : buffers)
+            if (other != b && v.memory == m) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     check(offset + buffers[b].size <= memories[m].bytes.size(), "view exceeds full pinned backing");
     buffers[b].memory = m, buffers[b].offset = offset; return VK_SUCCESS;
 }
@@ -287,6 +291,7 @@ static void reset() {
     import_holds.rows.clear(); events.clear(); table_pending.clear(); table_defer = false;
     std::fill(page_storage.begin(), page_storage.end(), 0);
     query_failure = pin_failure = commit_failure = reserved = watched = noaccess = zero_address = requirements_oversize = wrong_types = wait_failure = false;
+    view_bind_failure = false;
     create_failure = allocation_failure = bind_failure = properties_failure = VK_SUCCESS;
     commits = allocations = frees = buffer_destroys = pin_calls = unpin_calls = overlapping_payloads = peak_payloads = waits = finishes = 0;
     host->guest_import_pin = pin; host->guest_import_unpin = unpin;
@@ -481,11 +486,94 @@ static void spare_backing_view() {
     check(allocations == allocs + 1 && pool_of(base + 5 * chunk_bytes - 4096, 8192) != nullptr, "the crossing range not imported after the handoff");
     clean(); check(pin_calls == unpin_calls, "spare backing pin balance");
 }
+// The live imports disjoint: no two views over the same bytes (one memory per byte in the table; the page table holds one each)
+static bool live_disjoint() {
+    uint64_t prev_hi = 0;
+    for (const auto& [lo, p] : imported) {
+        if (p.lo < prev_hi) return false;
+        prev_hi = p.hi;
+    }
+    return true;
+}
+// An import over a backing the driver padded by four chunks (the first binding, [lo, lo+size)), reached by recorded work in this epoch
+static Pool* padded_owner(uint64_t lo, uint64_t size) {
+    reset(); requirements_oversize = true; host_pools = {{base, 16 * chunk_bytes}}; ++host_generation; admit();
+    Pool* first = pool_of(lo, size); check(first != nullptr, "first import over a padded backing");
+    requirements_oversize = false;   // (the imports after it as large as asked)
+    first->last_value = mem_rec_value;
+    fill_later(first->buffer, 4096, 0x5c);
+    return first;
+}
+// (review P2.1a, P3.3) A range across the owner view's end, inside its backing: the view that holds it would start at the owner's own
+// key. One view on the memory over both replaces the owner (the same memory: no import, no handoff; the owner kept until its work is
+// done), and the range binds from it. reuse_count: reuse is counted when, and only when, a view goes into the table
+static void spare_backing_cross(bool reuse_count) {
+    Pool* first = padded_owner(base + 4096, 4096);
+    const VkDeviceMemory owner = first->memory; const VkBuffer a = first->buffer;
+    const DarwinImportBacking* const backing = first->import_view.backing.get();
+    check(backing && backing->hi == base + 5 * chunk_bytes && first->lo == base && first->hi == base + chunk_bytes, "fixture: the owner and its backing");
+    const unsigned allocs = allocations, pins_before = pin_calls;
+    AdmissionStats before{}; memory_admission_stats(&before);
+    const BufferDemand cross{base + chunk_bytes - 4096, 8192, DemandClass::Storage, false};
+    check(memory_admit(&cross, 1) == Admit::Ready, "a range inside the live backing asked for a handoff");
+    AdmissionStats after{}; memory_admission_stats(&after);
+    bool viewed = false;
+    for (const auto& [lo, p] : imported) viewed |= p.memory == owner && p.lo <= cross.gpu && cross.gpu + cross.size <= p.hi;
+    if (reuse_count) {
+        check(after.reused == before.reused + (viewed ? 1 : 0), "reuse counted for a view that is not in the table");
+        execute_commands(); clean();
+        return;
+    }
+    check(viewed && after.reused == before.reused + 1 && after.handoffs == before.handoffs && allocations == allocs && pin_calls == pins_before,
+          "a range across the owner view's end, inside its backing, was admitted but no view on the live memory holds it");
+    check(live_disjoint(), "two live views over the same bytes");
+    Pool* view = pool_of(cross.gpu, cross.size);
+    check(view && view->memory == owner && view->import_view.backing.get() == backing && view->lo == base && view->hi == base + 2 * chunk_bytes,
+          "the range across the owner view's end does not bind from one view over both chunks");
+    check(retired_pools.size() == 1 && buffers.count(a), "the owner view was not kept until its recorded work is done");
+    fill_later(view->buffer, 8192, 0x6d);   // (through the new view: the owner's payload)
+    execute_commands();
+    check(memories.at(owner).bytes.at(8192) == 0x6d && memories.at(owner).bytes.at(4096) == 0x5c, "the two views do not write the one payload");
+    clean(); check(pin_calls == unpin_calls, "spare backing pin balance");
+}
+// (review P2.1b) An owner of two chunks; a range across its end, inside its backing: the view that holds it would overlap the owner.
+// One view over both instead, the owner retired: no two live views over the same bytes
+static void spare_backing_overlap() {
+    Pool* first = padded_owner(base + chunk_bytes - 4096, 8192);
+    const VkDeviceMemory owner = first->memory;
+    check(first->lo == base && first->hi == base + 2 * chunk_bytes && first->import_view.backing->hi == base + 6 * chunk_bytes,
+          "fixture: a two-chunk owner and its backing");
+    const BufferDemand cross{base + 2 * chunk_bytes - 4096, 8192, DemandClass::Storage, false};
+    check(memory_admit(&cross, 1) == Admit::Ready, "a range inside the live backing asked for a handoff");
+    check(live_disjoint(), "two live views over the same bytes (a view on the backing over part of its owner)");
+    Pool* view = pool_of(cross.gpu, cross.size);
+    check(view && view->memory == owner && view->lo == base && view->hi == base + 3 * chunk_bytes, "the range does not bind from one view over both");
+    execute_commands(); clean();
+}
+// (review P2.1, the loop) The view on the live backing fails (the driver): the binding is held back as a debt, and the next admission
+// imports the range on its own after a handoff instead of trying the view again and again
+static void spare_view_failure() {
+    Pool* first = padded_owner(base + 4096, 4096);
+    const VkDeviceMemory owner = first->memory;
+    view_bind_failure = true;
+    const BufferDemand spare{base + 2 * chunk_bytes + 4096, 8192, DemandClass::Storage, false};
+    check(memory_admit(&spare, 1) == Admit::Ready, "a range inside the live backing asked for a handoff");
+    check(pool_of(spare.gpu, spare.size) == nullptr, "fixture: the range bound without its view, over reached memory");
+    if (memory_admit(&spare, 1) == Admit::Handoff) {
+        execute_commands();   // (the handoff's wait)
+        memory_admit_after_handoff();
+    }
+    Pool* p = pool_of(spare.gpu, spare.size);
+    check(p != nullptr, "a range whose view on the live backing failed is never bound (the view tried again at every admission)");
+    check(p->memory != owner && live_disjoint(), "the range's own import is not its own memory, or overlaps a live view");
+    view_bind_failure = false;
+    execute_commands(); clean(); check(pin_calls == unpin_calls, "spare view failure pin balance");
+}
 #endif
 #endif
 
-static void run(bool leave_process_owned) {
-    (void)leave_process_owned;
+static void run(bool leave_process_owned, const char* only) {
+    (void)leave_process_owned; (void)only;
     dev.memory.memoryTypeCount = 2;
     dev.memory.memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     dev.memory.memoryTypes[1].propertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -496,9 +584,22 @@ static void run(bool leave_process_owned) {
         process_exit_probe = true;
         return;   // The late global guard runs after the actual extracted storage declarations' teardown.
     }
+#if HAVE_ADMISSION
+    if (only) {   // (one case alone: --case NAME)
+        if (!std::strcmp(only, "spare-cross")) spare_backing_cross(false);
+        else if (!std::strcmp(only, "spare-reuse-count")) spare_backing_cross(true);
+        else if (!std::strcmp(only, "spare-overlap")) spare_backing_overlap();
+        else if (!std::strcmp(only, "spare-view-failure")) spare_view_failure();
+        else check(false, "unknown case");
+        clean();
+        std::printf("PASS %s: %u import-owner checks\n", only, checks);
+        return;
+    }
+#endif
     raw_lifetime_topology(); shared_owner_consumer(); retained_sources(); failures_unwind(); valid_small_views();
 #if HAVE_ADMISSION
     spare_backing_view();
+    spare_backing_cross(false); spare_backing_cross(true); spare_backing_overlap(); spare_view_failure();
 #endif
     clean();
     std::printf("PASS: %u import-owner checks; full-range pins, actual retirement/error paths, explicit shared-owner consumer and no new whole-pool cap; alias GPU qualification pending\n", checks);
@@ -515,4 +616,6 @@ static void run(bool leave_process_owned) {
 #endif
 }
 } // namespace mkwvk
-int main(int argc, char**) { mkwvk::run(argc > 1); }
+int main(int argc, char** argv) {
+    mkwvk::run(argc > 1 && !std::strcmp(argv[1], "--process-exit"), argc > 2 && !std::strcmp(argv[1], "--case") ? argv[2] : nullptr);
+}

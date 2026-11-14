@@ -4892,7 +4892,7 @@ std::vector<AdmitRange> admit_ranges;   // (an operation's ranges memory_admit h
 struct AdmitPlan {
     ImportPlan pl;
     uint64_t ask_lo = 0, ask_hi = 0;           // (the range it was first planned for: the logs)
-    VkDeviceMemory view_of = VK_NULL_HANDLE;   // (a view on that live memory: nothing imported, nothing retired)
+    VkDeviceMemory view_of = VK_NULL_HANDLE;   // (a view on that live memory: nothing imported; the views on it it takes in retired)
 #if defined(__APPLE__)
     std::shared_ptr<DarwinImportBacking> backing;
 #endif
@@ -5072,6 +5072,33 @@ std::shared_ptr<DarwinImportBacking> covering_backing(uint64_t lo, uint64_t hi) 
     }
     return {};
 }
+std::vector<std::weak_ptr<DarwinImportBacking>> unviewable;   // (pools_mu) backings a view on failed (admit_apply): no view on them again
+/// The view on live backing b for the chunks [want_lo, want_hi) (pools_mu held): clipped to b, grown over every live view on b it
+/// overlaps (one view a byte; those views retired when it is made, kept until their work is done: the same memory, so nothing waits
+/// for them). False: a live import of another memory over it, or a view on b failed before: no view, the range planned as pool_lookup
+/// would import it
+bool view_plan(uint64_t want_lo, uint64_t want_hi, const std::shared_ptr<DarwinImportBacking>& b, ImportPlan& pl) {
+    std::erase_if(unviewable, [](const std::weak_ptr<DarwinImportBacking>& w) { return w.expired(); });
+    for (const auto& w : unviewable)
+        if (w.lock() == b) return false;
+    pl.lo = std::max(want_lo, b->lo), pl.hi = std::min(want_hi, b->hi);
+    for (bool grew = true; grew;) {
+        grew = false;
+        pl.overlapped.clear();
+        for (auto it = imported.lower_bound(pl.hi); it != imported.begin();) {
+            --it;
+            if (it->second.hi <= pl.lo) {
+                if (import_reach::beyond(live_reach, it->second.lo, pl.lo)) break;
+                continue;
+            }
+            if (it->second.import_view.backing != b) return false;
+            pl.overlapped.push_back(it->first);
+            if (it->second.lo < pl.lo) pl.lo = it->second.lo, grew = true;
+            if (it->second.hi > pl.hi) pl.hi = it->second.hi, grew = true;
+        }
+    }
+    return true;
+}
 #endif
 
 /// The bytes of the live imports the plans retire that no plan holds, each import's in the first plan that retires it, imported again
@@ -5125,10 +5152,11 @@ Planned admit_plan(const std::vector<AdmitRange>& ranges, std::vector<AdmitPlan>
 #if defined(__APPLE__)
         if (auto b = covering_backing(r.lo, r.hi)) {
             AdmitPlan a;
-            a.pl.lo = std::max(want_lo, b->lo), a.pl.hi = std::min(want_hi, b->hi);
-            a.ask_lo = r.lo, a.ask_hi = r.hi, a.view_of = b->memory, a.backing = std::move(b);
-            plans.push_back(std::move(a));
-            continue;
+            if (view_plan(want_lo, want_hi, b, a.pl)) {
+                a.ask_lo = r.lo, a.ask_hi = r.hi, a.view_of = b->memory, a.backing = std::move(b);
+                plans.push_back(std::move(a));
+                continue;
+            }
         }
 #endif
         const Pool* keep = imp != imported.end() ? &imp->second : nullptr;
@@ -5227,12 +5255,32 @@ void admit_apply(const std::vector<AdmitPlan>& plans) {
 #if defined(__APPLE__)
         if (a.backing) {
             Pool v;
-            if (darwin_import_view(a.pl.lo, a.pl.hi, v, a.backing)) {
-                const auto it = imported_add(std::move(v));
-                guest_pages_set(it->second.lo, it->second.hi, it->second.address);
-                it->second.last_value = mem_rec_value;
-                admit_st.reused++;
-            }   // (else: its binding imports it as pool_lookup would)
+            if (!darwin_import_view(a.pl.lo, a.pl.hi, v, a.backing)) {
+                // (not made: nothing retired; its range is imported on its own, as pool_lookup would (the binding, or the guard's debt
+                // and the next admission's handoff), never as a view on that backing again)
+                unviewable.push_back(a.backing);
+                static int logged;
+                if (logged++ < 16)
+                    logf("vk: a view %#llx..%#llx on live imported memory could not be made (VkResult %d): imported on its own",
+                         (unsigned long long)a.pl.lo, (unsigned long long)a.pl.hi, (int)import_result);
+                continue;
+            }
+            for (const uint64_t k : a.pl.overlapped) {   // (the views on the same memory it takes in)
+                const auto o = imported.find(k);
+                if (o == imported.end() || o->second.import_view.backing != a.backing) continue;
+                v.gpu_only |= o->second.gpu_only, v.gpu_written |= o->second.gpu_written;
+                retire_pool(o);
+            }
+            const VkBuffer made = v.buffer;
+            const auto it = imported_add(std::move(v));
+            if (it->second.buffer != made) {   // (every view over its bytes was retired above: never so)
+                logf("vk: a view %#llx..%#llx on live imported memory found another import at its start: not added",
+                     (unsigned long long)a.pl.lo, (unsigned long long)a.pl.hi);
+                continue;
+            }
+            guest_pages_set(it->second.lo, it->second.hi, it->second.address);
+            it->second.last_value = mem_rec_value;
+            admit_st.reused++;
             continue;
         }
 #endif

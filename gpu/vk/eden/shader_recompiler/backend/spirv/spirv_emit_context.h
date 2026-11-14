@@ -348,6 +348,8 @@ public:
     Id f32x2_add_cas{};
     Id f32x2_min_cas{};
     Id f32x2_max_cas{};
+    // (longshot, MslArrayPtr) each CasLoop function's operation (its CasFunction), by the loop function's id: CasLoopHere calls it
+    std::unordered_map<u32, Id> cas_operations;
 
     Id write_storage_cas_loop_func{};
 
@@ -488,10 +490,19 @@ public:
     /// that holds element index, the elements counted from the descriptor's start. One helper per descriptor, view, op and
     /// result type, made after main (DefineSegmentedHelpers): it tests the pieces in order by their OpArrayLength, with
     /// constant indices, so no descriptor array is indexed dynamically, and the caller's block is not split (a loop header
-    /// stays with its merge)
+    /// stays with its merge). (MslArrayPtr) cas_loop: access writes a compare-exchange loop out in the piece (CasLoopHere,
+    /// CasStoreHere): the helper makes the loop's two variables first
     Id SegmentedStorageCall(u32 binding, const StorageTypeDefinition& type_def, Id StorageDefinitions::*member,
                             std::string_view op, Id result_type, Id index, std::initializer_list<SegArg> args,
-                            SegAccess access);
+                            SegAccess access, bool cas_loop = false);
+    /// (longshot, MslArrayPtr) The compare-exchange loop of CasLoop function `function` (increment_cas_ssbo .. f32x2_max_cas) on
+    /// word index of the storage buffer block at block_pointer, op_b its operand, written out here (in a segmented helper made
+    /// with cas_loop), attempt for attempt as the function runs it. A piece of a descriptor bound as pieces is an element of a
+    /// storage buffer array, and SPIRV-Cross's MSL passes such an element to a function as the address of the pointer the array
+    /// holds, which Metal refuses (reports/2026-11-14-msl-arrayptr.md): no pointer into one is passed to a function
+    Id CasLoopHere(Id function, Id value_type, Id op_b, Id block_pointer, Id index);
+    /// The same for write_storage_cas_loop_func's loop: value's bit_count bits inserted at bit_offset of the word
+    void CasStoreHere(Id block_pointer, Id index, Id value, Id bit_offset, Id bit_count);
     /// The same for texel coord of texture buffer index, the pieces tested by their OpImageQuerySize
     Id SegmentedTextureBufferCall(u32 index, std::string_view op, Id result_type, Id coord,
                                   std::initializer_list<SegArg> args, SegAccess access);
@@ -546,9 +557,13 @@ private:
         std::vector<Id> param_types;
         Id placeholder;     // (what main's calls name until PatchSegmentedCalls)
         Id function;
+        bool cas_loop{};    // (MslArrayPtr: the access writes a compare-exchange loop out: its variables, cas_vars, made first)
     };
     std::vector<SegHelper> seg_helpers;
     std::unordered_map<std::string, size_t> seg_helper_keys;
+    std::array<Id, 2> cas_vars{};   // (MslArrayPtr: the helper being made's loop variables, expected word and attempts; else Id{})
+    /// The loop CasLoopHere and CasStoreHere write out: desired(expected word) -> the word to store; returns the last exchange's
+    Id CasWordHere(Id block_pointer, Id index, const std::function<Id(Id expected)>& desired);
     Id SegmentedCall(std::string key, SegHelper helper, Id index, std::initializer_list<SegArg> args);
 };
 

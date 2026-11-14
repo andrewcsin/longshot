@@ -61,6 +61,7 @@ FIXTURE = r"""
 #include <span>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 #include <sirit/sirit.h>
@@ -93,6 +94,7 @@ struct EmitContext : Sirit::Module {
     std::array<StorageDefinitions, 1> ssbos{};
     Id f32_add_cas{};
     bool native_f32_add{};
+    std::unordered_map<u32, Id> cas_operations;   // (CasLoop records its operation: MslArrayPtr's CasLoopHere calls it)
     Id Const(u32 value) { return Constant(U32[1], value); }
     Id Def(const IR::Value&) { return u32_zero_value; }
     void define_storage_buffers(const Info& info);
@@ -102,7 +104,8 @@ struct EmitContext : Sirit::Module {
     using SegAccess = std::function<Id(EmitContext&, const SegPiece&, std::span<const Id>)>;
     bool IsSegmentedStorage(const IR::Value&) const { return false; }
     Id SegmentedStorageCall(u32, const StorageTypeDefinition&, Id StorageDefinitions::*, std::string_view, Id, Id,
-                            std::initializer_list<SegArg>, SegAccess) { throw std::logic_error("no segmented storage here"); }
+                            std::initializer_list<SegArg>, SegAccess, bool = false) { throw std::logic_error("no segmented storage here"); }
+    Id CasLoopHere(Id, Id, Id, Id, Id) { throw std::logic_error("no loop written out in a piece here"); }
 };
 @@CAS@@
 void EmitContext::define_storage_buffers(const Info& info) {

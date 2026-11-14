@@ -9,6 +9,9 @@ python -I -B tests/test_seg_shader.py --headers <SPIRV-Headers/include> --spirv-
 --base-tree builds the same fixture against that tree's back end (SEG_SHADER_BASE: plain programs only) and asserts every plain
 module is byte for byte what this tree emits: with no descriptor in pieces nothing changed. --arch x86_64 compiles for Intel and
 runs under Rosetta (macOS). --arm-e writes the GPU probe's arm E module and its bindings (JSON) to a folder.
+Every module this tree emits must pass no pointer into a storage (or uniform) buffer descriptor array to a function
+(array_pointer_calls): SPIRV-Cross's MSL passes such an element as the address of the pointer the array holds, which Metal refuses
+(reports/2026-11-14-msl-arrayptr.md).
 """
 # SPDX-License-Identifier: GPL-3.0-or-later
 import argparse
@@ -27,6 +30,44 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{spirv_headers}", "--spirv-val",
 RUN_ALL_SKIP = {"windows": "needs spirv-val: checked on Linux"}
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+# (MslArrayPtr) the ops array_pointer_calls follows: what makes a pointer from a pointer, and a call
+OP_NAME, OP_TYPE_ARRAY, OP_TYPE_RUNTIME_ARRAY, OP_TYPE_POINTER, OP_FUNCTION_CALL, OP_VARIABLE, OP_DECORATE = 5, 28, 29, 32, 57, 59, 71
+POINTER_OPS = {65, 66, 67, 70, 83}   # (OpAccessChain, OpInBoundsAccessChain, OpPtrAccessChain, OpInBoundsPtrAccessChain, OpCopyObject)
+OP_SELECT, OP_PHI = 169, 245
+
+
+def array_pointer_calls(code):
+    """(MslArrayPtr) Each OpFunctionCall argument that is a pointer into a storage or uniform buffer descriptor array: a variable of
+    StorageBuffer or Uniform storage whose type is an array of Block or BufferBlock structs, or a pointer made from one (access
+    chains, copies, selects, phis). -> [(callee's name, the array variable's name)]"""
+    words = [int.from_bytes(code[i:i + 4], 'little') for i in range(0, len(code), 4)]
+    names, pointers, arrays, blocks, root, calls = {}, {}, {}, set(), {}, []
+    at = 5
+    while at < len(words):
+        count, op = words[at] >> 16, words[at] & 0xffff
+        w = words[at + 1:at + count]
+        if op == OP_NAME:
+            names[w[0]] = b''.join(x.to_bytes(4, 'little') for x in w[1:]).split(b'\0')[0].decode()
+        elif op == OP_DECORATE and w[1] in (2, 3):   # (Block, BufferBlock)
+            blocks.add(w[0])
+        elif op in (OP_TYPE_ARRAY, OP_TYPE_RUNTIME_ARRAY):
+            arrays[w[0]] = w[1]
+        elif op == OP_TYPE_POINTER:
+            pointers[w[0]] = w[2]
+        elif op == OP_VARIABLE and w[2] in (2, 12) and arrays.get(pointers.get(w[0])) in blocks:   # (Uniform, StorageBuffer)
+            root[w[1]] = w[1]
+        elif op in POINTER_OPS and w[2] in root:
+            root[w[1]] = root[w[2]]
+        elif op == OP_SELECT and (w[3] in root or w[4] in root):
+            root[w[1]] = root.get(w[3], root.get(w[4]))
+        elif op == OP_PHI and any(v in root for v in w[2::2]):
+            root[w[1]] = next(root[v] for v in w[2::2] if v in root)
+        elif op == OP_FUNCTION_CALL:
+            calls += [(names.get(w[2], '%%%d' % w[2]), names.get(root[a], '%%%d' % root[a])) for a in w[3:] if a in root]
+        at += max(count, 1)
+    return calls
 
 
 def build_fixture(cxx, flags, sources, exe, jobs):
@@ -98,6 +139,15 @@ def main():
                 failures.append(spv.name + ': spirv-val')
         if not any(p.name.startswith('seg-') for p in spvs):
             failures.append('no segmented module')
+        # (MslArrayPtr) no module passes a pointer into a storage buffer descriptor array to a function
+        passing = {spv.name: array_pointer_calls(spv.read_bytes()) for spv in spvs}
+        for name, calls in passing.items():
+            if calls:
+                print('%s: %d calls pass a pointer into a buffer array: %s' % (
+                    name, len(calls), ', '.join(sorted({'%s(%s)' % c for c in calls}))), flush=True)
+                failures.append('%s: %d calls pass a pointer into a storage buffer array' % (name, len(calls)))
+        print('array pointers: %d of %d modules pass no pointer into a buffer descriptor array to a function' % (
+            sum(not c for c in passing.values()), len(passing)), flush=True)
         if args.base_tree:
             (folder / 'base').mkdir()
             base_emitted, base_modules = build_and_run(args, args.base_tree.resolve(), folder / 'base', True)

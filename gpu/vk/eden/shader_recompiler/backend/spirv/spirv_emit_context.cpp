@@ -483,6 +483,7 @@ Id CasLoop(EmitContext& ctx, Operation operation, Id array_pointer, Id element_p
     ctx.AddLabel(merge_block);
     ctx.OpReturnValue(from_word(atomic_res));
     ctx.OpFunctionEnd();
+    ctx.cas_operations.emplace(func.value, cas_func);   // (MslArrayPtr: for CasLoopHere, which writes this loop out)
     return func;
 }
 
@@ -2218,7 +2219,7 @@ Id EmitContext::SegmentedCall(std::string key, SegHelper helper, Id index, std::
 
 Id EmitContext::SegmentedStorageCall(u32 binding, const StorageTypeDefinition& type_def, Id StorageDefinitions::*member,
                                      std::string_view op, Id result_type, Id index, std::initializer_list<SegArg> args,
-                                     SegAccess access) {
+                                     SegAccess access, bool cas_loop) {
     const Id var{ssbos[binding].*member};
     if (!Sirit::ValidId(var) || !Sirit::ValidId(type_def.array)) {
         throw LogicError("Segmented storage buffer {} has no view for {}", binding, op);
@@ -2229,8 +2230,65 @@ Id EmitContext::SegmentedStorageCall(u32 binding, const StorageTypeDefinition& t
                                    .pieces = seg_storage_pieces[binding],
                                    .result_type = result_type,
                                    .access = std::move(access),
-                                   .name = fmt::format("seg_ssbo{}_{}", binding, op)},
+                                   .name = fmt::format("seg_ssbo{}_{}", binding, op),
+                                   .cas_loop = cas_loop},
                          index, args);
+}
+
+// (longshot, MslArrayPtr) CasLoop's loop, and write_storage_cas_loop_func's, written out in a segmented helper's piece: each attempt
+// expects the word the previous compare-exchange returned, and the loop ends on success or at the ceiling, as theirs do
+Id EmitContext::CasWordHere(Id block_pointer, Id index, const std::function<Id(Id expected)>& desired) {
+    if (!Sirit::ValidId(cas_vars[0]) || !Sirit::ValidId(cas_vars[1])) {
+        throw LogicError("A compare-exchange loop written out where no segmented helper made its variables");
+    }
+    const Id expected_var{cas_vars[0]};
+    const Id tries_var{cas_vars[1]};
+    const Id zero{u32_zero_value};
+    const Id scope{Const(static_cast<u32>(spv::Scope::Device))};
+    const Id word_pointer{OpAccessChain(storage_types.U32.element, block_pointer, zero, index)};
+    OpStore(tries_var, zero);   // (this loop's attempts from zero: the variables are the helper's)
+    OpStore(expected_var, OpLoad(U32[1], word_pointer));
+    const Id loop_header{OpLabel()};
+    const Id continue_block{OpLabel()};
+    const Id merge_block{OpLabel()};
+    OpBranch(loop_header);
+    AddLabel(loop_header);
+    OpLoopMerge(merge_block, continue_block, spv::LoopControlMask::MaskNone);
+    OpBranch(continue_block);
+    AddLabel(continue_block);
+    const Id expected{OpLoad(U32[1], expected_var)};
+    const Id new_word{desired(expected)};
+    const Id actual{OpAtomicCompareExchange(U32[1], word_pointer, scope, zero, zero, new_word, expected)};
+    OpStore(expected_var, actual);
+    const Id success{OpIEqual(U1, actual, expected)};
+    OpBranchConditional(CasLoopDone(*this, tries_var, success), merge_block, loop_header);
+    AddLabel(merge_block);
+    return actual;
+}
+
+Id EmitContext::CasLoopHere(Id function, Id value_type, Id op_b, Id block_pointer, Id index) {
+    const auto operation{cas_operations.find(function.value)};
+    if (operation == cas_operations.end()) {
+        throw LogicError("A compare-exchange loop written out for a function that is no CasLoop");
+    }
+    // (the word holds a u32, an f32, an f16x2, or an f32x2 packed as two halves, as in CasLoop)
+    const bool packed_half{value_type.value == F32[2].value};
+    const bool is_u32{value_type.value == U32[1].value};
+    const auto from_word{[&](Id word) {
+        if (packed_half) {
+            return OpUnpackHalf2x16(F32[2], word);
+        }
+        return is_u32 ? word : OpBitcast(value_type, word);
+    }};
+    const Id word{CasWordHere(block_pointer, index, [&](Id expected) {
+        const Id new_value{OpFunctionCall(value_type, operation->second, from_word(expected), op_b)};
+        return packed_half ? OpPackHalf2x16(U32[1], new_value) : is_u32 ? new_value : OpBitcast(U32[1], new_value);
+    })};
+    return from_word(word);
+}
+
+void EmitContext::CasStoreHere(Id block_pointer, Id index, Id value, Id bit_offset, Id bit_count) {
+    CasWordHere(block_pointer, index, [&](Id expected) { return OpBitFieldInsert(U32[1], expected, value, bit_offset, bit_count); });
 }
 
 Id EmitContext::SegmentedTextureBufferCall(u32 index, std::string_view op, Id result_type, Id coord,
@@ -2295,6 +2353,12 @@ void EmitContext::DefineSegmentedHelpers() {
             params.push_back(OpFunctionParameter(type));
         }
         AddLabel();
+        // (MslArrayPtr: a compare-exchange loop written out in a piece, CasLoopHere: its variables, which must lead the function)
+        cas_vars = {};
+        if (helper.cas_loop) {
+            const Id variable{TypePointer(spv::StorageClass::Function, U32[1])};
+            cas_vars = {AddLocalVariable(variable, spv::StorageClass::Function), AddLocalVariable(variable, spv::StorageClass::Function)};
+        }
         const bool storage{!Sirit::ValidId(helper.image_type)};
         const auto access{[&](const SegPiece& piece) {
             const Id result{helper.access(*this, piece, params)};
@@ -2322,6 +2386,7 @@ void EmitContext::DefineSegmentedHelpers() {
             AddLabel(next_label);
             index = OpISub(U32[1], index, length);
         }
+        cas_vars = {};
         OpFunctionEnd();
     }
 }

@@ -2,10 +2,16 @@
 
 Under alias isolation (macOS) an import is made only where an operation's admission planned it: a binding whose range no
 admission covered is held back by vk_memory.cpp's guard and comes back EMPTY for that operation. So every call of
-gpu_buffer_bind / gpu_buffer in gpu/ must be listed below with the resolver function that admits the same bytes before the
-operation binds them, and the token that shows it computes them from the binder's own helper. A new call site, a call site
-that moved to another function, a resolver that no longer names the binder's helper, a seam after a binding, a binder called
-from an operation with no seam, or a resolver that binds, imports or records anything fails this check.
+gpu_buffer_bind / gpu_buffer, and of SegMem's per-piece forms gpu_span_bind / gpu_span, in gpu/ must be listed below with the
+resolver function that admits the same bytes before the operation binds them, and the token that shows it computes them from the
+binder's own helper. A new call site, a call site that moved to another function, a resolver that no longer names the binder's
+helper, a seam after a binding, a binder called from an operation with no seam, a resolver that binds, imports or records
+anything, or a gpu_span_bind / gpu_span that does not follow its own gpu_buffer_bind / gpu_buffer of the same arguments fails this
+check.
+
+The list is SITES_BASE plus one block per consumer lane (docs/segmented-binding.md): SITES_BIND (SegBind), SITES_XFER (SegXfer),
+SITES_TEXEL (TexelDesc), merged when the check runs; each lane adds its new sites only to its own block, so their merges never
+touch the same lines, and a key in two blocks fails.
 
     python -I -B tests/test_resolver_coverage.py [--source <tree>]
 """
@@ -15,12 +21,12 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-CALL = re.compile(r"\bgpu_buffer(?:_bind)?\(")
+CALL = re.compile(r"\bgpu_(?:buffer|span)(?:_bind)?\(")   # (gpu_buffer, gpu_buffer_bind, and SegMem's gpu_span, gpu_span_bind)
 HEAD = re.compile(r"^(?!\s)(?!#)(?!//)(?![{}])[^;=]*?\b((?:\w+::)?~?\w+)\s*\(")
 NOT_FUNCTIONS = ("struct ", "class ", "namespace", "enum ", "typedef", "using ", "template")
 
 # (file, function, call) -> (resolver function, tokens the resolver must contain, tokens the binder's function must contain)
-SITES = {
+SITES_BASE = {
     ("vk_draw.cpp", "uniform_range", "gpu_buffer_bind(u.addr, n, false)"):
         ("descriptor_demands", ["uniform_bind_size(u, uniform_used(st, index))"], ["uniform_bind_size(u, used)", "uniform_used(st, index)"]),
     ("vk_draw.cpp", "build_descriptors", "gpu_buffer_bind(base, n, d.is_written && !bare)"):
@@ -98,7 +104,41 @@ SITES = {
         ("seg_plan", ["needed |= m.lo < s_hi && s_lo < m.hi"], ["gpu_span_layout(guest, size, &l)"]),
     ("vk_memory.cpp", "gpu_span_bind", "gpu_buffer_bind(p.lo, p.hi - p.lo, written)"):
         ("seg_plan", ["static_cast<ss::ConsumerClass>(r.cls)"], ["span_segments::pieces(l.lo, l.hi, l.cuts, guest, guest + size,"]),
+    # (gpu_span: gpu_buffer's flavour of gpu_span_bind, for the gpu_buffer readers: the texel views, the GPU unswizzle's source)
+    ("vk_memory.cpp", "gpu_span", "gpu_buffer(gpu, size)"):
+        ("seg_plan", ["needed |= m.lo < s_hi && s_lo < m.hi"], ["gpu_span_layout(guest, size, &l)"]),
+    ("vk_memory.cpp", "gpu_span", "gpu_buffer(p.lo, p.hi - p.lo)"):
+        ("seg_plan", ["static_cast<ss::ConsumerClass>(r.cls)"], ["span_segments::pieces(l.lo, l.hi, l.cuts, guest, guest + size,"]),
 }
+
+# ---- SegBind's sites (L1 alone adds to this block): vk_draw.cpp's descriptor core, gathers, draw() and dispatch() ----
+SITES_BIND = {
+}
+
+
+# ---- SegXfer's sites (L2 alone adds to this block): replay writes and copies, B2T/T2B, the GPU unswizzle, the side readers ----
+SITES_XFER = {
+}
+
+
+# ---- TexelDesc's sites (L3 alone adds to this block): the texel views and their pieces ----
+SITES_TEXEL = {
+}
+
+
+def merged_sites():
+    """SITES_BASE and the lanes' blocks as one list, with every key named in more than one block (two owners of one site)"""
+    sites, twice = {}, []
+    for name, part in (("SITES_BASE", SITES_BASE), ("SITES_BIND", SITES_BIND), ("SITES_XFER", SITES_XFER),
+                       ("SITES_TEXEL", SITES_TEXEL)):
+        for key, value in part.items():
+            if key in sites:
+                twice.append("%s %s in %s: listed in %s and in an earlier block" % (key[0], key[2], key[1], name))
+            sites[key] = value
+    return sites, twice
+
+
+SITES, SITES_TWICE = merged_sites()
 
 # A function holding a binding (or reaching one) -> the only functions that may call it: each runs where its operation's seam came first
 CALLERS = {
@@ -126,7 +166,7 @@ RESOLVER = {
     "vk_texture.cpp": ["texture_unswizzle_source", "unswizzle_shape", "unswizzle_may_run", "texel_buffer_extent"],
     "vk_temporal.cpp": ["temporal_actor_demands", "actor_reads", "pose_read_at_draw"],
     "vk_xfer.cpp": ["buffer_extent"],
-    "vk_memory.cpp": ["seg_plan", "seg_invariants", "gpu_span_layout", "gpu_span_pieces"],
+    "vk_memory.cpp": ["seg_plan", "seg_invariants", "gpu_span_layout", "gpu_span_pieces", "gpu_span_any"],
 }
 FORBIDDEN = ("gpu_buffer", "pool_of(", "pool_lookup(", "import_pool(", "texture_get(", "texture_touch(", "texture_view_of(",
              "upload(", "unswizzle_ready(", "replay_admit(", "memory_admit(")
@@ -171,6 +211,12 @@ def sources(root):
             yield path
 
 
+def vulkan(root, path):
+    """path is the Vulkan renderer's (gpu/vk): SegMem's names are its own (gpu/render, the other renderer, has an rx::gpu_span of
+    its own, a host pointer to guest bytes, which binds nothing)"""
+    return path.relative_to(root / "gpu").parts[0] == "vk"
+
+
 def call_sites(root):
     found = []
     for path in sources(root):
@@ -180,8 +226,10 @@ def call_sites(root):
         for n, line in enumerate(lines):
             code = strip_comment(line)
             for m in CALL.finditer(code):
-                if re.match(r"\s*BufferRef\s+$", code[:m.start()]):
+                if re.match(r"\s*(?:BufferRef|SpanRef)\s+$", code[:m.start()]):
                     continue   # (the definitions in vk_memory.cpp, the declarations in vk_internal.h)
+                if m.group(0).startswith("gpu_span") and not vulkan(root, path):
+                    continue
                 fn, _ = function_of(lines, n)
                 found.append((path.name, fn, call_text(text, offset + m.start()), n + 1))
             offset += len(line)
@@ -231,7 +279,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--source", type=Path, default=ROOT)
     root = ap.parse_args().source.resolve()
-    failures = []
+    failures = list(SITES_TWICE)
     seen = {}
     for file, fn, call, line in call_sites(root):
         key = (file, fn, call)
@@ -325,18 +373,25 @@ def main():
             before(b, "pool_end_imported()", "pool_of(gpu, 1)", fn + ": the A/B import-to-ask off under alias isolation")
         if "asked && !alias_isolation" not in block(memory, "bool pool_end_imported("):
             failures.append("pool_end_imported(): RX_VK_POOL_END_IMPORTED would import from the resolver under alias isolation")
-        # (gpu_span_bind only from a consumer's failure branch: after its own gpu_buffer_bind of the same range came back empty)
-        span_call = re.compile(r"\bgpu_span_bind\((.*?)\)")
+        # (gpu_span_bind / gpu_span only from a consumer's failure branch: after its own gpu_buffer_bind / gpu_buffer of the same
+        # arguments came back empty, earlier in the same function; whitespace and // comments aside, the arguments' text alike)
+        span_call = re.compile(r"\bgpu_span(_bind)?\(")
         for path in sources(root):
-            if path.name == "vk_memory.cpp" or path.suffix == ".h":
+            if path.name == "vk_memory.cpp" or path.suffix == ".h" or not vulkan(root, path):
                 continue
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+            text = path.read_text(encoding="utf-8", errors="replace")
+            lines = text.splitlines(keepends=True)
+            offset = 0
             for n, line in enumerate(lines):
-                for m in span_call.finditer(strip_comment(line)):
+                code = strip_comment(line)
+                for m in span_call.finditer(code):
                     fn, head = function_of(lines, n)
-                    if "gpu_buffer_bind(" + m.group(1) + ")" not in "".join(lines[head:n]):
-                        failures.append("%s:%d gpu_span_bind(%s) in %s: not in the failure branch of the same gpu_buffer_bind" %
-                                        (path.name, n + 1, m.group(1), fn))
+                    call = call_text(text, offset + m.start())
+                    single = ("gpu_buffer_bind" if m.group(1) else "gpu_buffer") + call[call.index("("):]
+                    earlier = " ".join((code_of("".join(lines[head:n])) + "\n" + code[:m.start()]).split())
+                    if single not in earlier:
+                        failures.append("%s:%d %s in %s: not in the failure branch of the same %s" % (path.name, n + 1, call, fn, single))
+                offset += len(line)
     except (ValueError, SystemExit) as e:
         failures.append(str(e))
     if failures:

@@ -147,6 +147,7 @@ CACHE = r"""
 // Replay actual cache decisions; buffer resolution and Vulkan calls are authored stand-ins.
 #define FINE_SCOPE(...)
 #define FINE_N(...)
+#define private_memory_bound(...)   // (vk_draw.cpp's RX_VK_LMEM_LOG first binds: log-only)
 VkPipeline last_pipeline = VK_NULL_HANDLE;
 /* LAST_VB */
 LastVb last_vb{};

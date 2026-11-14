@@ -1948,7 +1948,7 @@ void maybe_split(VkCommandBuffer& cmd) {
 // its caches of buffer references start empty (draw_begin_recording) and the pools' generation stales the threads' pool caches and
 // bind memos (retire_pool). No payload byte is read or written by the CPU. replay_mu held, on the replay thread, no worker
 std::atomic<int64_t> st_handoff_ns{0};
-int64_t st_handoffs = 0;
+int64_t st_handoffs = 0, st_admit_in_order = 0;   // (the handoffs; a parallel replay's batches its dry pass could not know)
 void host_handoff_barrier(VkCommandBuffer cmd, bool to_host) {
     VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
     if (to_host) {
@@ -1994,7 +1994,7 @@ VkCommandBuffer admission_handoff() {
         logf("vk: admission handoff %lld (%.2f ms; %.1f ms in all): %lld operations admitted, %lld imports planned, %lld views on "
              "imported memory, %lld batches recorded in order, %lld bindings the guard held back (%lld settled)",
              (long long)st_handoffs, ns / 1e6, st_handoff_ns.load() / 1e6, (long long)a.ops, (long long)a.planned, (long long)a.reused,
-             (long long)a.splits, (long long)a.guarded, (long long)a.debts_settled);
+             (long long)st_admit_in_order, (long long)a.guarded, (long long)a.debts_settled);
     }
     return r.cmd;
 }
@@ -2193,12 +2193,13 @@ const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_st
     seg.back().end = stop;
     if (batch_admit) {
         // (the segments' buffers admitted at once, on this thread, before a worker starts: their memories are then the ones every
-        // segment binds, frozen while par_active. A batch that needs a handoff has it here, before the segments' recordings begin;
-        // one that needs more than one cohort, or is unknown, is recorded here in order from its start, as one segment, each
-        // operation admitted as the serial replay admits it: parallel replay stays on wherever one cohort holds a command buffer)
-        const Admit admitted = dry_unknown ? Admit::Split : memory_admit(dry_batch.data(), dry_batch.size(), true);
+        // segment binds, frozen while par_active (a span past the cap as segments too, SegMem). A batch that needs a handoff has it
+        // here, before the segments' recordings begin; one its dry pass could not know is recorded here in order from its start,
+        // as one segment, each operation admitted as the serial replay admits it)
+        const Admit admitted = dry_unknown ? Admit::Split : memory_admit(dry_batch.data(), dry_batch.size());
         if (admitted == Admit::Handoff) cmd = admission_handoff();
         if (admitted == Admit::Split) {
+            st_admit_in_order++;
             Segment whole = seg[0];
             whole.end = stop;
             admit_fallback = true;

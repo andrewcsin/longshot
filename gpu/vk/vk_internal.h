@@ -213,12 +213,13 @@ bool memory_admission_on();
 enum class Admit : uint8_t {
     Ready,     // every demand is bound from the memories as they are now (planned imports made): bind them
     Handoff,   // a planned import replaces one recorded work may reach: replay_admit hands off, then memory_admit_after_handoff
-    Split,     // (batch only) the demands of a parallel replay's segments need more than one cohort: record them serially
+    Split,     // (vk_replay.cpp replay_handle's own) a parallel replay's batch its dry pass could not know: recorded in order
 };
-/// (replay_mu held, no parallel worker) The buffers one operation binds (or, batch, every operation of a parallel replay's
-/// segments), before it binds the first. Plans each range not covered by a live import as pool_lookup would import it, grown
-/// over the operation's other ranges; makes the plan at once when no recorded work may reach what it replaces
-Admit memory_admit(const BufferDemand* d, size_t n, bool batch = false);
+/// (replay_mu held, no parallel worker) The buffers one operation binds (or every operation of a parallel replay's batch), before
+/// it binds the first. Plans each range not covered by a live import as pool_lookup would import it, grown over the operation's
+/// other ranges; a connected span past the device's import cap (or over a segmented domain) as that domain's segments (SegMem,
+/// below); makes the plans at once when no recorded work may reach what they replace
+Admit memory_admit(const BufferDemand* d, size_t n);
 /// After the handoff (the recording ended with a device-to-host barrier, submitted, and waited for: every earlier submission is
 /// done): the planned imports made, what they replace retired (kept until their submissions are done), and the epoch fresh
 void memory_admit_after_handoff();
@@ -231,9 +232,67 @@ VkCommandBuffer replay_handoff_cmd(VkCommandBuffer cmd);
 /// skinned draw's bones, origin, vertices and indices, as actor_motion binds them), appended to out; nothing binds. The resolver's
 void temporal_actor_demands(DemandList& out);
 struct AdmissionStats {
-    int64_t ops = 0, planned = 0, handoffs = 0, splits = 0, reused = 0, guarded = 0, debts_settled = 0, wait_ns = 0;
+    int64_t ops = 0, planned = 0, handoffs = 0, reused = 0, guarded = 0, debts_settled = 0, wait_ns = 0;
 };
 void memory_admission_stats(AdmissionStats* out);
+// ---- (longshot) SegMem: a guest span past one device allocation, as segments (reports/2026-11-14-full-range-design.md 2.1) ----
+// A connected span one operation needs that is larger than max_import_size is imported as disjoint, adjacent segments, each an
+// ordinary pool of at most the cap, cut where span_segments.h's planner puts them (memory_admit). A view inside one segment binds
+// as any other (gpu_buffer_bind). A view across a cut is never one memory: gpu_buffer_bind returns it empty (logged, counted),
+// and the consumer's failure branch binds it piece by piece with gpu_span_bind. SegMem keeps no arena and records nothing: the
+// pieces are the segments' own buffers; gathering pieces into a renderer buffer (vertex, index, indirect, uniform, B2T/T2B) and
+// piece-array descriptors are the consumers' (SegBind, SegXfer). The consumer contract:
+//  - call gpu_span_bind only where gpu_buffer_bind for the same (gpu, size, written) came back empty, after the operation's
+//    admission (the span is admitted with its operation: its resolver demands the same bytes);
+//  - pieces come in ascending guest order, adjacent, covering [guest, guest + size) exactly, one per segment, each bound as a
+//    binding of its segment's pool (mirror sync, write-back, written marks): all of them or none (count 0);
+//  - a piece's offset is where its bytes start in the buffer of the pool holding it: after the operation's admission that is its
+//    segment's own pool, so piece 0 sits at the view's offset in the first segment and every later piece at offset 0 (a later
+//    piece starts at a cut: a multiple of max(minImportedHostPointerAlignment, 16 KiB));
+//    a storage piece array rounds piece 0's descriptor offset down to the storage alignment itself, as build_descriptors does;
+//  - the layout (gpu_span_layout: the domain and its cuts, cut_gen) is stable within an operation and changes only at an
+//    admission; cut_gen changes whenever the cuts do: a remembered piece layout (a SegSig, a descriptor set) is stale then.
+struct SpanPiece {
+    VkBuffer buffer = VK_NULL_HANDLE;   // the segment's buffer (its mirror when it has one)
+    uint64_t offset = 0, size = 0;      // the piece's bytes in that buffer
+    VkDeviceAddress address = 0;        // buffer's device address plus offset (0 where gpu_buffer_bind gives none: a mirror's)
+    uint64_t guest = 0;                 // the guest address the piece starts at
+};
+struct SpanRef {
+    static constexpr uint32_t kInline = 4;   // (design 2.1: small_vector<SpanPiece, 4>; a storage buffer of at most 4 GiB is 2)
+    uint64_t guest = 0, size = 0;            // the range asked for
+    uint32_t count = 0;                      // 0: nothing bound; 1: the ordinary binding (one memory); more: one per segment
+    SpanPiece inline_piece[kInline];
+    std::vector<SpanPiece> more;             // (the pieces past the fourth)
+    explicit operator bool() const { return count != 0; }
+    const SpanPiece& at(uint32_t i) const { return i < kInline ? inline_piece[i] : more[i - kInline]; }
+    void push(const SpanPiece& p) {
+        if (count < kInline) inline_piece[count] = p;
+        else more.push_back(p);
+        count++;
+    }
+    void clear() { count = 0, more.clear(); }
+};
+/// [gpu, gpu + size) bound: one piece when one memory holds it (the ordinary binding), else one piece per segment it spans. gpu as
+/// gpu_buffer_bind takes it (a virtual pool's address is translated first). Only from a consumer's failure branch (above)
+SpanRef gpu_span_bind(uint64_t gpu, uint64_t size, bool written);
+/// How many pieces gpu_span_bind would give a guest range now, binding nothing: 1 unless it spans a segment's cut (SegSig counts)
+uint32_t gpu_span_pieces(uint64_t gpu, uint64_t size);
+struct SpanLayout {
+    uint64_t lo = 0, hi = 0;      // the segmented domain holding the range
+    uint64_t cut_gen = 0;         // (changes whenever the cuts do)
+    std::vector<uint64_t> cuts;   // its interior cuts, ascending: span_segments::pieces / texel_pieces take (lo, hi, cuts)
+};
+/// The segmented domain holding a guest range whole, binding nothing; false: none holds it (one memory, or not imported)
+bool gpu_span_layout(uint64_t gpu, uint64_t size, SpanLayout* out);
+/// (NullDesc hook) The descriptor an unused piece slot of a segmented storage table (design 3, "Storage, table": entry k's piece j
+/// is element k*P + j, P the most pieces any entry needs) takes. Vulkan's nullDescriptor would make it a zero-length binding the
+/// shader skips; MoltenVK 1.4.2 has none, so a null buffer or a zero range is not allowed there. The NullDesc design lane defines
+/// the replacement (its buffer, and how the emitted shader tells it from a real piece) and sets this pointer; until then it is null
+/// and SegBind must refuse such a table loudly (report it), never write a null or invented descriptor. piece_align: the storage
+/// offset alignment the table's descriptors use
+using SpanUnusedPieceFn = SpanPiece (*)(uint64_t piece_align);
+extern SpanUnusedPieceFn span_unused_piece;
 BufferRef stream_copy(const void* src, uint64_t n);   // vk_draw.cpp: bytes in the recording's stream, as a binding
 /// Authored constants in the recording's stream: never recycled until its recording completes.
 /// Fill mapped, then flush memory through binding.offset + binding.size before GPU use.

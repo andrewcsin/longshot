@@ -120,7 +120,9 @@ def main():
         "void host_handoff_barrier(", "VkCommandBuffer admission_handoff() {", "VkCommandBuffer replay_admit("))
     with tempfile.TemporaryDirectory(prefix="admission-handoff-") as temp:
         cpp = Path(temp) / "fixture.cpp"
-        cpp.write_text(FIXTURE.replace("/* ACTUAL */", "std::atomic<int64_t> st_handoff_ns{0};\nint64_t st_handoffs = 0;\n" + actual),
+        # (the handoff's counters, as the source declares them)
+        counters = replay[replay.index("std::atomic<int64_t> st_handoff_ns{0};"):replay.index("\n", replay.index("int64_t st_handoffs = 0"))]
+        cpp.write_text(FIXTURE.replace("/* ACTUAL */", counters + "\n" + actual),
                        encoding="utf-8")
         for arch in a.arch or [None]:
             exe = Path(temp) / ("fixture-" + (arch or "native"))

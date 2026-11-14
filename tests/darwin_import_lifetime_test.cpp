@@ -24,6 +24,7 @@
 #include "gpu/vk/darwin_import.h"
 #include "gpu/vk/import_hold.h"
 #include "gpu/vk/import_reach.h"   // (the live-import reach the table's helpers keep; unused by the legacy topology)
+#include "gpu/vk/span_segments.h"   // (SegMem's planning sits in the admission excerpt)
 #include "gpu/vk/retired_give_back.h"
 
 namespace mkwvk {
@@ -201,6 +202,7 @@ struct TeardownGuard {
 #include "import_types.inc"
 
 static uint64_t mem_rec_value = 7, mem_completed = 0, align = 16384, max_import_size = 1ull << 30, mirror_epoch = 10;
+static std::atomic<bool> par_active{false};   // (SegMem asserts its segments change only while no parallel worker runs)
 static std::vector<GuestPool> guest_pools;
 static std::atomic<uint64_t> guest_pools_gen{1}, pools_gen{1};
 #if !HAVE_DARWIN_IMPORTS

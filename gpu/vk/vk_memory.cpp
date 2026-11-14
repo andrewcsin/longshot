@@ -34,6 +34,7 @@
 #include "import_reach.h"
 #include "mirror_budget.h"   // (mirror_budget's rule, by the card)
 #include "mirror_trim.h"
+#include "span_segments.h"   // (longshot: SegMem's cuts, below with the admission)
 #include "wb_learn.h"
 #include "mirror_inherit.h"
 #include "retired_give_back.h"
@@ -3142,10 +3143,48 @@ void span_game_pools(uint64_t& lo, uint64_t& hi, uint64_t chunk) {
 }
 
 // ---- (longshot) Admission's state (memory_admit, below): the guard's debts and the counts (pools_mu held) ----
-struct AdmitRange { uint64_t lo, hi; bool written; };
+struct AdmitRange { uint64_t lo, hi; bool written; DemandClass cls = DemandClass::Storage; };   // (a debt's class: unknown, the least)
 std::vector<AdmitRange> admit_debt;   // (ranges the guard refused outside an admission: the next admission plans them too)
 AdmissionStats admit_st;
 bool alias_conflict(uint64_t lo, uint64_t hi, VkDeviceMemory same = VK_NULL_HANDLE);   // (below, with the retirement queues)
+// ---- (longshot) SegMem: segmented domains (reports/2026-11-14-full-range-design.md 2.1, 2.3, 5.3-5.5) ----
+// A connected guest span one operation needs that is larger than one import (max_import_size) is a segmented domain: disjoint,
+// adjacent segments, each an ordinary Pool in imported of at most the cap, cut where span_segments::plan puts them (the
+// operation's views kept whole where they can be, the domain's previous cuts kept unless moving one is worth a handoff, a
+// segment more where it pays). A segment's page-table entries, mirror, write-backs and retirement are every Pool's. A view
+// inside one segment binds as any other; one across a cut is never one memory: its consumer binds it piece by piece
+// (gpu_span_bind, from its failure branch). Only under alias isolation, and only at an operation's admission (memory_admit):
+// the one place a domain is planned or its cuts move, never while a parallel replay's workers run (par_active).
+struct SegDomain {
+    uint64_t lo = 0, hi = 0;      // [lo, hi), larger than one import when it was planned
+    std::vector<uint64_t> cuts;   // span_segments::plan's: segment 0 [lo, cuts[0]), segment j [cuts[j-1], cuts[j]), the last to hi
+    uint64_t cut_gen = 0;         // (a new one whenever the cuts change: a consumer's remembered layout is stale)
+    uint32_t extra = 0, cut = 0, moved = 0;   // (its plan's segments beyond the fewest, views across a cut, cuts moved: the log)
+};
+std::vector<SegDomain> seg_domains;   // (pools_mu) disjoint, by lo
+int64_t st_seg_straddles = 0;         // (bindings across a cut refused as one memory)
+/// The domain holding [lo, hi) whole, or null (pools_mu held)
+const SegDomain* seg_domain_of(uint64_t lo, uint64_t hi) {
+    for (const SegDomain& d : seg_domains)
+        if (d.lo <= lo && hi <= d.hi) return &d;
+    return nullptr;
+}
+/// [lo, hi) in a segmented domain across one of its cuts: never one memory (pools_mu held)
+bool seg_straddles(uint64_t lo, uint64_t hi) {
+    const SegDomain* d = seg_domain_of(lo, hi);
+    if (!d) return false;
+    const auto c = std::upper_bound(d->cuts.begin(), d->cuts.end(), lo);
+    return c != d->cuts.end() && *c < hi;
+}
+/// A binding across a cut, asked of pool_lookup: not planned, not owed to an admission (it is admitted: as the segments it
+/// spans), and not silent: its consumer binds it piece by piece (gpu_span_bind) from its failure branch (pools_mu held)
+void seg_straddle_refused(uint64_t lo, uint64_t hi) {
+    st_seg_straddles++;
+    static int logged;
+    if (logged++ < 40 || st_seg_straddles % 1000 == 0)
+        logf("vk: binding %#llx+%#llx is across a segment's cut: not one memory, its pieces are (gpu_span_bind) (%lld so far)",
+             (unsigned long long)lo, (unsigned long long)(hi - lo), (long long)st_seg_straddles);
+}
 
 /// The import pool_lookup binds [lo, hi) from (pools_mu held): one holding the whole range (the last starting at or below lo, or one
 /// further down: import_reach.h), else the one at the range's first chunk, which a new import takes in. covers: it holds the whole
@@ -3271,8 +3310,9 @@ std::map<uint64_t, Pool>::iterator import_planned(uint64_t ask_lo, uint64_t ask_
         return imported.end();
     }
     for (uint64_t k : pl.overlapped) {   // (the pools it took in)
+        // (still over the plan's bytes: a segment an earlier plan of the same admission made may sit at a key taken in here)
         auto o = imported.find(k);
-        if (o != imported.end())   // (their mirrors' contents come with them; and how often the range was trimmed: mirror_trim.h)
+        if (o != imported.end() && o->second.lo < pl.hi && pl.lo < o->second.hi)   // (their mirrors' contents come with them; and how often the range was trimmed: mirror_trim.h)
             p.gpu_only |= o->second.gpu_only, p.gpu_written |= o->second.gpu_written, p.trims = std::max(p.trims, o->second.trims),
                 p.trim_epoch = std::max(p.trim_epoch, o->second.trim_epoch), retire_pool(o);
     }
@@ -3325,6 +3365,7 @@ Pool* pool_lookup(uint64_t guest, uint64_t size) {
             imp = import_for(range.lo, range.hi, chunk, covers);
         }
     }
+    if (!covers && alias_isolation && seg_straddles(range.lo, range.hi)) return seg_straddle_refused(range.lo, range.hi), nullptr;
     if (!covers) {
         const Pool* keep = imp != imported.end() ? &imp->second : nullptr;
         imp = import_planned(range.lo, range.hi, plan_import(want_lo, want_hi, keep, chunk, true), chunk,
@@ -4853,8 +4894,118 @@ struct AdmitPlan {
 #if defined(__APPLE__)
     std::shared_ptr<DarwinImportBacking> backing;
 #endif
+    bool segment = false;                      // (a segment of a domain: imported exactly, no chunks around it fetched ahead)
 };
-enum class Planned { Ready, Conflict, OverCap };
+enum class Planned { Ready, Conflict };
+
+// ---- (longshot) SegMem's planning (the domains: with the admission's state, above pool_lookup) ----
+std::vector<SegDomain> admit_domains;   // (the domains an admission planned, committed with its plans: admit_apply)
+int64_t st_seg_domains = 0, st_seg_extra = 0, st_seg_refused = 0;
+uint64_t seg_cut_gen = 0;
+uint64_t seg_granularity() { return std::max<uint64_t>(align, 16384); }   // (design 2.2: max(import alignment, 16 KiB))
+bool seg_overlaps(uint64_t lo, uint64_t hi) {   // (pools_mu held)
+    for (const SegDomain& d : seg_domains)
+        if (d.lo < hi && lo < d.hi) return true;
+    return false;
+}
+/// Domain [L, H)'s segments the operation needs, planned (pools_mu held): cut where span_segments::plan puts them for the
+/// operation's ranges in it, the cuts of the domains it takes in kept where it can; each segment holding one of those ranges that
+/// is not a live import already, as a plan that retires every live import over its bytes (one memory per byte: the handoff's
+/// conflict test, alias_conflict, decides whether it waits). The domain is committed with the plans (admit_apply). False: the
+/// planner refused the domain (said, never silent): its ranges are not planned, as before SegMem
+bool seg_plan(uint64_t L, uint64_t H, const std::vector<AdmitRange>& ranges, std::vector<AdmitPlan>& out) {
+    namespace ss = span_segments;
+    std::vector<uint64_t> previous;
+    uint64_t gen = 0;
+    for (const SegDomain& d : seg_domains)
+        if (d.lo < H && L < d.hi) previous.insert(previous.end(), d.cuts.begin(), d.cuts.end()), gen = d.cut_gen;
+    std::vector<ss::Demand> demands;
+    for (const AdmitRange& r : ranges) {
+        const uint64_t lo = std::max(r.lo, L), hi = std::min(r.hi, H);
+        if (lo < hi) demands.push_back({lo, hi, static_cast<ss::ConsumerClass>(r.cls), r.written});
+    }
+    const ss::Plan p = ss::plan(L, H, max_import_size, seg_granularity(), demands, previous);
+    if (!p.ok()) {
+        st_seg_refused++;
+        static int logged;
+        if (logged++ < 16 || st_seg_refused % 1000 == 0)
+            logf("vk: one operation binds %#llx..%#llx (%llu MB) at once, past the device's %llu MB import, and its segments could not "
+                 "be planned (span_segments status %d): not bound (%lld so far)", (unsigned long long)L, (unsigned long long)H,
+                 (unsigned long long)((H - L) >> 20), (unsigned long long)(max_import_size >> 20), (int)p.status, (long long)st_seg_refused);
+        return false;
+    }
+    // (the cuts as they were: the same generation; any change, a new one: what a consumer remembers of the layout is stale)
+    std::sort(previous.begin(), previous.end());
+    previous.erase(std::unique(previous.begin(), previous.end()), previous.end());
+    if (p.cuts != previous) gen = ++seg_cut_gen;
+    admit_domains.push_back({L, H, p.cuts, gen, (uint32_t)p.extra,
+                             (uint32_t)(p.straddled[0] + p.straddled[1] + p.straddled[2] + p.straddled[3]), (uint32_t)p.moved});
+    uint64_t s_lo = L;
+    for (size_t j = 0; j <= p.cuts.size(); j++) {
+        const uint64_t s_hi = j < p.cuts.size() ? p.cuts[j] : H;
+        bool needed = false;
+        for (const ss::Demand& m : demands) needed |= m.lo < s_hi && s_lo < m.hi;
+        const auto live = imported.find(s_lo);
+        if (needed && !(live != imported.end() && live->second.hi == s_hi)) {
+            AdmitPlan a;
+            a.pl.lo = s_lo, a.pl.hi = s_hi;
+            for (auto it = imported.lower_bound(s_hi); it != imported.begin();) {   // (every live import over its bytes: retired)
+                --it;
+                if (it->second.hi > s_lo) a.pl.overlapped.push_back(it->first);
+                else if (import_reach::beyond(live_reach, it->second.lo, s_lo)) break;
+            }
+            a.ask_lo = s_lo, a.ask_hi = s_hi, a.segment = true;
+            out.push_back(std::move(a));
+        }
+        s_lo = s_hi;
+    }
+    return true;
+}
+/// SegMem's invariants (design 2.3) as the tables show them (pools_mu held): null when they hold, else the one that does not.
+/// 1. no two live imports over a domain's bytes overlap (an epoch's memories: alias_conflict keeps the retired apart);
+/// 2. every byte of a domain is in exactly one segment: the cuts ascend inside it; 3. every segment is at most the cap, which is
+/// at most maxBufferSize (max_import_size); 4. frozen while a parallel replay's workers run (seg_commit asserts it)
+const char* seg_invariants() {
+    namespace ss = span_segments;
+    uint64_t prev_hi = 0;
+    for (const SegDomain& d : seg_domains) {
+        if (d.lo < prev_hi || d.hi <= d.lo) return "two domains overlap, or one is empty";
+        prev_hi = d.hi;
+        if (ss::check_cuts(d.lo, d.hi, max_import_size, seg_granularity(), d.cuts) != ss::Status::Ok)
+            return "a domain's cuts are not ascending multiples of the granularity inside it, or a segment is over the cap";
+        uint64_t live_hi = d.lo;   // (the live imports over the domain, ascending: each starts at or past the one before's end)
+        if (auto below = imported.lower_bound(d.lo); below != imported.begin() && std::prev(below)->second.hi > d.lo)
+            live_hi = std::prev(below)->second.hi;   // (one starting below the domain, reaching into it)
+        for (auto it = imported.lower_bound(d.lo); it != imported.end() && it->second.lo < d.hi; ++it) {
+            if (it->second.lo < live_hi) return "two live imports over a domain's bytes overlap";
+            live_hi = it->second.hi;
+        }
+    }
+    return nullptr;
+}
+/// The domains an admission planned made the live ones (pools_mu held): each replaces those it took in
+void seg_commit() {
+    for (SegDomain& d : admit_domains) {
+        static int logged;
+        st_seg_extra += d.extra;
+        if (logged++ < 16 || ++st_seg_domains % 256 == 0)
+            logf("vk: one operation binds %#llx..%#llx (%llu MB) at once, past the device's %llu MB import: %zu segments (%u beyond the "
+                 "fewest), %u views across a cut, %u cuts moved", (unsigned long long)d.lo, (unsigned long long)d.hi,
+                 (unsigned long long)((d.hi - d.lo) >> 20), (unsigned long long)(max_import_size >> 20), d.cuts.size() + 1, d.extra, d.cut,
+                 d.moved);
+        std::erase_if(seg_domains, [&](const SegDomain& o) { return o.lo < d.hi && d.lo < o.hi; });
+        seg_domains.insert(std::upper_bound(seg_domains.begin(), seg_domains.end(), d.lo,
+                                            [](uint64_t lo, const SegDomain& o) { return lo < o.lo; }),
+                           std::move(d));
+    }
+    admit_domains.clear();
+#ifndef NDEBUG   // (design 2.3, debug builds and the fixtures: segments change only at an admission, never under workers)
+    if (const char* broken = par_active.load(std::memory_order_relaxed) ? "a domain changed while parallel workers run" : seg_invariants()) {
+        logf("vk: SegMem invariant broken: %s", broken);
+        std::abort();
+    }
+#endif
+}
 
 /// [lo, hi) (keep: an import at its start it remakes, or null) grown over the live imports it overlaps that hold a range of the
 /// operation; every live import over the result is in overlapped, retired when it is made (pools_mu held)
@@ -4900,8 +5051,8 @@ std::shared_ptr<DarwinImportBacking> covering_backing(uint64_t lo, uint64_t hi) 
 
 /// The operation's ranges planned (pools_mu held): each no live import holds, as pool_lookup would import it (where its merge would
 /// pass kMergeMax, the cohort instead); a range a live memory already holds, as a view on it; plans that overlap one another made
-/// one. Conflict: a plan replaces memory recorded work may reach (a handoff first). OverCap: one plan is larger than the device
-/// imports as one memory
+/// one; a plan larger than one import, or over a segmented domain, that domain's segments (seg_plan). Conflict: a plan replaces
+/// memory recorded work may reach (a handoff first)
 Planned admit_plan(const std::vector<AdmitRange>& ranges, std::vector<AdmitPlan>& plans) {
     plans.clear();
     const uint64_t chunk = import_chunk();
@@ -4950,8 +5101,39 @@ Planned admit_plan(const std::vector<AdmitRange>& ranges, std::vector<AdmitPlan>
                 merged = true;
             }
     }
+    // (SegMem: a plan past the cap, or over a domain, is a domain: the domains it overlaps and every plan over them taken in, to a
+    // fixpoint, then its segments planned in its plans' place)
+    std::vector<std::pair<uint64_t, uint64_t>> spans;
+    admit_domains.clear();
     for (const AdmitPlan& a : plans)
-        if (a.pl.hi - a.pl.lo > max_import_size) return Planned::OverCap;
+        if (a.pl.hi - a.pl.lo > max_import_size || seg_overlaps(a.pl.lo, a.pl.hi)) spans.push_back({a.pl.lo, a.pl.hi});
+    if (!spans.empty()) {
+        for (bool grew = true; grew;) {
+            grew = false;
+            for (auto& [lo, hi] : spans) {
+                const auto take = [&](uint64_t a, uint64_t b) {
+                    if (a < hi && lo < b && (a < lo || b > hi)) lo = std::min(lo, a), hi = std::max(hi, b), grew = true;
+                };
+                for (const SegDomain& d : seg_domains) take(d.lo, d.hi);
+                for (const AdmitPlan& a : plans) take(a.pl.lo, a.pl.hi);
+            }
+            std::sort(spans.begin(), spans.end());
+            for (size_t i = 1; i < spans.size();)   // (spans that overlap: one)
+                if (spans[i].first < spans[i - 1].second) {
+                    spans[i - 1].second = std::max(spans[i - 1].second, spans[i].second);
+                    spans.erase(spans.begin() + (ptrdiff_t)i);
+                    grew = true;
+                } else {
+                    i++;
+                }
+        }
+        std::erase_if(plans, [&](const AdmitPlan& a) {
+            for (const auto& [lo, hi] : spans)
+                if (a.pl.lo < hi && lo < a.pl.hi) return true;
+            return false;
+        });
+        for (const auto& [lo, hi] : spans) seg_plan(lo, hi, ranges, plans);
+    }
     for (const AdmitPlan& a : plans)
         if (alias_conflict(a.pl.lo, a.pl.hi, a.view_of)) return Planned::Conflict;
     return Planned::Ready;
@@ -4975,10 +5157,11 @@ void admit_apply(const std::vector<AdmitPlan>& plans) {
             continue;
         }
 #endif
-        const auto it = import_planned(a.ask_lo, a.ask_hi, a.pl, chunk, [&] { return a.pl; });
+        const auto it = import_planned(a.ask_lo, a.ask_hi, a.pl, a.segment ? 0 : chunk, [&] { return a.pl; });
         if (it != imported.end()) it->second.last_value = std::max(it->second.last_value, mem_rec_value);
         admit_st.planned++;
     }
+    seg_commit();
     admitting = false;
 }
 
@@ -5002,25 +5185,16 @@ void admit_ranges_of(const BufferDemand* d, size_t n, std::vector<AdmitRange>& o
         if (guest < g->lo || guest >= g->hi || size > g->hi - guest) continue;   // (in no game pool: pool_lookup binds nothing either)
         const uint64_t lo = chunk ? guest : g->lo, hi = chunk ? guest + size : g->hi;
         if (chunk && hi > UINT64_MAX - (chunk - 1)) continue;
-        out.push_back({lo, hi, d[i].written});
+        out.push_back({lo, hi, d[i].written, d[i].cls});
     }
     for (const AdmitRange& r : admit_debt) out.push_back(r);
 }
 
-/// An operation's plans that cannot be one memory each (OverCap) and the parts that can: the parts made (pools_mu held)
-void admit_over_cap(std::vector<AdmitPlan>& plans) {
-    static int logged;
-    for (const AdmitPlan& a : plans)
-        if (a.pl.hi - a.pl.lo > max_import_size && logged++ < 16)
-            logf("vk: one operation binds %#llx..%#llx (%llu MB) at once, past the device's %llu MB import: segmented", (unsigned long long)a.pl.lo,
-                 (unsigned long long)a.pl.hi, (unsigned long long)((a.pl.hi - a.pl.lo) >> 20), (unsigned long long)(max_import_size >> 20));
-    std::erase_if(plans, [](const AdmitPlan& a) { return a.pl.hi - a.pl.lo > max_import_size; });
-}
 } // namespace
 
 bool memory_admission_on() { return alias_isolation; }
 
-Admit memory_admit(const BufferDemand* d, size_t n, bool batch) {
+Admit memory_admit(const BufferDemand* d, size_t n) {
     if (!alias_isolation) return Admit::Ready;
     std::lock_guard lk(pools_mu);
     admit_st.ops++;
@@ -5028,19 +5202,7 @@ Admit memory_admit(const BufferDemand* d, size_t n, bool batch) {
         bg_drain();
         admit_ranges_of(d, n, admit_ranges);
         std::vector<AdmitPlan> plans;
-        Planned planned = admit_plan(admit_ranges, plans);
-        if (planned == Planned::OverCap) {
-            if (batch) {   // (the segments need more than one cohort: the replay records them serially, each admitted alone)
-                admit_st.splits++;
-                admit_ranges.clear();
-                return Admit::Split;
-            }
-            admit_over_cap(plans);
-            planned = Planned::Ready;
-            for (const AdmitPlan& a : plans)
-                if (alias_conflict(a.pl.lo, a.pl.hi, a.view_of)) planned = Planned::Conflict;
-        }
-        if (planned == Planned::Conflict) {   // (admit_ranges kept for memory_admit_after_handoff)
+        if (admit_plan(admit_ranges, plans) == Planned::Conflict) {   // (admit_ranges kept for memory_admit_after_handoff)
             admit_st.handoffs++;
             return Admit::Handoff;
         }
@@ -5058,7 +5220,7 @@ void memory_admit_after_handoff() {
     alias_epoch++;          // (every submission before the handoff is done: what they reached is reached by nothing now)
     alias_dirty = false;
     std::vector<AdmitPlan> plans;
-    if (admit_plan(admit_ranges, plans) == Planned::OverCap) admit_over_cap(plans);
+    admit_plan(admit_ranges, plans);
     admit_apply(plans);
     if (!admit_debt.empty()) admit_st.debts_settled += (int64_t)admit_debt.size(), admit_debt.clear();
     admit_ranges.clear();
@@ -5068,6 +5230,56 @@ void memory_admit_after_handoff() {
 void memory_admission_stats(AdmissionStats* out) {
     std::lock_guard lk(pools_mu);
     *out = admit_st;
+}
+
+// ---- (longshot) SegMem's consumer interface (vk_internal.h SpanRef): a view across a segment's cut, bound piece by piece ----
+SpanUnusedPieceFn span_unused_piece = nullptr;   // (the NullDesc design's, once it lands: vk_internal.h)
+
+bool gpu_span_layout(uint64_t gpu, uint64_t size, SpanLayout* out) {
+    if (!size || gpu >= (1ull << 40) || size > UINT64_MAX - gpu) return false;   // (a guest address: gpu_span_bind translates)
+    ParLock plk;   // (before pools_mu, always)
+    std::lock_guard lk(pools_mu);
+    const SegDomain* d = seg_domain_of(gpu, gpu + size);
+    if (!d) return false;
+    out->lo = d->lo, out->hi = d->hi, out->cut_gen = d->cut_gen, out->cuts = d->cuts;
+    return true;
+}
+
+uint32_t gpu_span_pieces(uint64_t gpu, uint64_t size) {
+    SpanLayout l;
+    if (!gpu_span_layout(gpu, size, &l)) return 1;
+    const auto first = std::upper_bound(l.cuts.begin(), l.cuts.end(), gpu);
+    const auto last = std::lower_bound(first, l.cuts.end(), gpu + size);   // (cuts strictly inside (gpu, gpu + size))
+    return 1 + (uint32_t)(last - first);
+}
+
+SpanRef gpu_span_bind(uint64_t gpu, uint64_t size, bool written) {
+    SpanRef r;
+    r.guest = gpu, r.size = size;
+    if (!size || size > UINT64_MAX - gpu) return r;
+    uint64_t guest = gpu;
+    if (gpu >= (1ull << 40)) {   // (as gpu_buffer_bind: a virtual pool's address, the whole range in one pool of the host's)
+        uint64_t avail = 0;
+        if (!host->gpu_ptr(gpu, &avail) || avail < size) return r;
+        guest = host->gpu_guest(gpu);
+    }
+    SpanLayout l;
+    const bool across = gpu_span_layout(guest, size, &l) && gpu_span_pieces(guest, size) > 1;
+    if (!across) {   // (one memory: the ordinary binding, one piece)
+        const BufferRef b = gpu_buffer_bind(gpu, size, written);
+        if (b) r.push({b.buffer, b.offset, size, b.address, gpu});
+        return r;
+    }
+    // (a piece a segment: each bound as any binding of that segment's Pool is, its mirror sync, write-back and written marks
+    // included; all of them or none: a consumer never gets part of a view)
+    bool all = true;
+    span_segments::pieces(l.lo, l.hi, l.cuts, guest, guest + size, [&](const span_segments::Piece& p) {
+        const BufferRef b = all ? gpu_buffer_bind(p.lo, p.hi - p.lo, written) : BufferRef{};
+        if (!b) all = false;
+        else r.push({b.buffer, b.offset, p.hi - p.lo, b.address, p.lo});
+    });
+    if (!all) r.clear();
+    return r;
 }
 
 #if defined(__APPLE__)

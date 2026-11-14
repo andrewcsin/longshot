@@ -89,6 +89,12 @@ SITES = {
          ["texel_buffer_extent(t, v, &f, &bpb, &size)"]),
     ("vk_xfer.cpp", "buffer_side", "gpu_buffer_bind(addr, size, written)"):
         ("copy_b2t", ["buffer_extent(st, s, row, bytes)", "{p.buf, bytes,"], ["buffer_extent(st, s, row, size)"]),
+    # (SegMem's consumer interface: the view a consumer's resolver demanded, whole or a piece a segment; every segment holding a
+    # demand is planned and imported at the admission, so each piece lies in an admitted segment)
+    ("vk_memory.cpp", "gpu_span_bind", "gpu_buffer_bind(gpu, size, written)"):
+        ("seg_plan", ["needed |= m.lo < s_hi && s_lo < m.hi"], ["gpu_span_layout(guest, size, &l)"]),
+    ("vk_memory.cpp", "gpu_span_bind", "gpu_buffer_bind(p.lo, p.hi - p.lo, written)"):
+        ("seg_plan", ["static_cast<ss::ConsumerClass>(r.cls)"], ["span_segments::pieces(l.lo, l.hi, l.cuts, guest, guest + size,"]),
 }
 
 # A function holding a binding (or reaching one) -> the only functions that may call it: each runs where its operation's seam came first
@@ -117,6 +123,7 @@ RESOLVER = {
     "vk_texture.cpp": ["texture_unswizzle_source", "unswizzle_shape", "unswizzle_may_run", "texel_buffer_extent"],
     "vk_temporal.cpp": ["temporal_actor_demands", "actor_reads"],
     "vk_xfer.cpp": ["buffer_extent"],
+    "vk_memory.cpp": ["seg_plan", "seg_invariants", "gpu_span_layout", "gpu_span_pieces"],
 }
 FORBIDDEN = ("gpu_buffer", "pool_of(", "pool_lookup(", "import_pool(", "texture_get(", "texture_touch(", "texture_view_of(",
              "upload(", "unswizzle_ready(", "replay_admit(", "memory_admit(")
@@ -237,7 +244,7 @@ def main():
         if (file, fn, call) not in seen:
             continue
         rfile = {"texture_unswizzle_source": "vk_texture.cpp", "temporal_actor_demands": "vk_temporal.cpp", "copy_b2t": "vk_xfer.cpp",
-                 "replay": "vk_replay.cpp"}.get(resolver, "vk_draw.cpp")
+                 "replay": "vk_replay.cpp", "seg_plan": "vk_memory.cpp"}.get(resolver, "vk_draw.cpp")
         try:
             rbody = code_of(body(root, rfile, resolver))
         except SystemExit as e:
@@ -315,6 +322,18 @@ def main():
             before(b, "pool_end_imported()", "pool_of(gpu, 1)", fn + ": the A/B import-to-ask off under alias isolation")
         if "asked && !alias_isolation" not in block(memory, "bool pool_end_imported("):
             failures.append("pool_end_imported(): RX_VK_POOL_END_IMPORTED would import from the resolver under alias isolation")
+        # (gpu_span_bind only from a consumer's failure branch: after its own gpu_buffer_bind of the same range came back empty)
+        span_call = re.compile(r"\bgpu_span_bind\((.*?)\)")
+        for path in sources(root):
+            if path.name == "vk_memory.cpp" or path.suffix == ".h":
+                continue
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+            for n, line in enumerate(lines):
+                for m in span_call.finditer(strip_comment(line)):
+                    fn, head = function_of(lines, n)
+                    if "gpu_buffer_bind(" + m.group(1) + ")" not in "".join(lines[head:n]):
+                        failures.append("%s:%d gpu_span_bind(%s) in %s: not in the failure branch of the same gpu_buffer_bind" %
+                                        (path.name, n + 1, m.group(1), fn))
     except (ValueError, SystemExit) as e:
         failures.append(str(e))
     if failures:

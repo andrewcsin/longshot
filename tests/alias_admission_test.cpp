@@ -19,6 +19,7 @@
 #include <mutex>
 #include <vector>
 #include "gpu/vk/import_reach.h"
+#include "gpu/vk/span_segments.h"   // (SegMem's planning sits in the admission excerpt: tests/test_segmented_domains.py tests it)
 
 namespace mkwvk {
 static unsigned checks;
@@ -43,8 +44,8 @@ static bool env_on(const char*) { return false; }
 enum class DemandClass : uint8_t { Gather, Uniform, Texel, Storage };
 struct BufferDemand { uint64_t gpu = 0, size = 0; DemandClass cls = DemandClass::Gather; bool written = false; };
 enum class Admit : uint8_t { Ready, Handoff, Split };
-struct AdmissionStats { int64_t ops = 0, planned = 0, handoffs = 0, splits = 0, reused = 0, guarded = 0, debts_settled = 0, wait_ns = 0; };
-Admit memory_admit(const BufferDemand* d, size_t n, bool batch = false);   // (vk_internal.h's declaration)
+struct AdmissionStats { int64_t ops = 0, planned = 0, handoffs = 0, reused = 0, guarded = 0, debts_settled = 0, wait_ns = 0; };
+Admit memory_admit(const BufferDemand* d, size_t n);   // (vk_internal.h's declaration)
 #endif
 
 /* TYPES */
@@ -91,7 +92,8 @@ static std::vector<uint64_t> bg_inflight;
 static std::vector<std::pair<uint64_t, Pool>> bg_ready;
 static int64_t st_bg_waits, st_prefetch_sent, st_prefetch_used, st_prefetch_dropped;
 static std::vector<Pool*> mirror_wanted;
-static uint64_t mem_rec_value = 7, mirror_epoch = 10, max_import_size = UINT64_MAX;
+static uint64_t mem_rec_value = 7, mirror_epoch = 10, max_import_size = UINT64_MAX, align = 16384;
+static std::atomic<bool> par_active{false};
 static int failures;
 static thread_local bool import_cooling;
 static thread_local VkResult import_result = VK_SUCCESS;

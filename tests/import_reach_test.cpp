@@ -93,7 +93,8 @@ static Pool* pool_lookup(uint64_t, uint64_t);
 static void retire_pool(std::map<uint64_t, Pool>::iterator);
 
 #if HAVE_ADMISSION
-struct AdmissionStats { int64_t ops = 0, planned = 0, handoffs = 0, splits = 0, reused = 0, guarded = 0, debts_settled = 0, wait_ns = 0; };
+enum class DemandClass : uint8_t { Gather, Uniform, Texel, Storage };   // (vk_internal.h: an admitted range's class, SegMem's cut weight)
+struct AdmissionStats { int64_t ops = 0, planned = 0, handoffs = 0, reused = 0, guarded = 0, debts_settled = 0, wait_ns = 0; };
 #endif
 /* ACTUAL */
 #if HAVE_ADMISSION

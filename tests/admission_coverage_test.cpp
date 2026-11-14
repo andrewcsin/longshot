@@ -257,8 +257,8 @@ static void run(const char* only) {
     const auto want = [only](const char* name) { return !only || !std::strcmp(only, name); };
     constexpr uint64_t cap = 41747087360ull;   // (MoltenVK 1.4.2, M4 Max: min(maxMemoryAllocationSize, maxBufferSize))
     const uint64_t L = base + GiB;             // (a domain's start, with guest memory below it)
-    if (want("merge-table")) {   // Two live imports X, Y of 768 MiB side by side; one operation binds 4 MiB across their seam. Their
-        reset(true, cap);        // union (1.5 GiB) is one import within the device's cap: the page table reaches X's and Y's bytes after
+    if (want("merge-table")) {   // Two live imports X, Y of 768 MiB side by side; one operation binds 4 MiB across their seam, at the
+        reset(true, cap);        // real cap: the page table reaches X's and Y's bytes after
         handoffs = 0;
         op({{base, 768 * MiB, 3, false}});
         op({{base + 768 * MiB, 768 * MiB, 3, false}});
@@ -281,6 +281,19 @@ static void run(const char* only) {
         check(table_is_live(), "the page table is not the live imports");
         check(pool_of(base, 4096) != nullptr && pool_of(base + 1536 * MiB - 4096, 4096) != nullptr, "X's or Y's bytes do not bind after the cohort");
         check(handoffs == 1, "binding X's or Y's bytes after the cohort needed another handoff");
+    }
+    if (want("merge-mirror")) {   // (review N1) The same seam at the real cap: no import the admission makes is larger than mirror_make
+        reset(true, cap);         // mirrors (MIRROR_MAX: past it a pool's mirror is refused, and on a discrete GPU every binding in it
+        handoffs = 0;             // reads host memory): X's and Y's bytes stay mapped as a cohort and the leftovers of X and Y
+        op({{base, 768 * MiB, 3, false}});
+        op({{base + 768 * MiB, 768 * MiB, 3, false}});
+        const std::vector<TableRun> before = table_now();
+        check(op({{base + 766 * MiB, 4 * MiB, 3, false}}), "the view across the seam is not bound");
+        uint64_t largest = 0;
+        for (const auto& [lo, p] : imported) largest = std::max(largest, p.hi - p.lo);
+        check(largest <= MIRROR_MAX, "an admission merged imports past 1 GiB, a pool mirror_make refuses a mirror");
+        check(handoffs == 1 && violations == 0 && oversize == 0 && still_reached(before) && table_is_live(),
+              "the seam's imports were made over reached memory, not handed off once, or left a byte unmapped");
     }
     if (want("segment-table")) {   // A domain [L, L+208M) at a 100 MiB cap: cuts at L+8M and L+108M. Its first two segments are given
         reset(true, 100 * MiB);    // back, a binding imports the chunk [L, L+16M) across the first cut, and an operation binds in the

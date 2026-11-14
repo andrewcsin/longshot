@@ -4,20 +4,23 @@ Under alias isolation (macOS) an admission retires imports that a new plan overl
 admission cut out of the source with recorded imports and a recorded page table (the fixture's cap and chunk: no environment
 variable, no production switch) and checks that no byte the page table reached before an operation's admission is unreachable
 after it (design 5.5: page-table reach keeps memory live), after a merge past 1 GiB, a cohort past the cap and a segment that
-retires an import reaching into another segment; that a covered view across a domain's edge or across a cut is admitted with the
-domain (bound, or refused only as a straddle); that bg_drain publishes no background import over bytes a memory retired in the
-same handoff epoch holds, nor across a domain's cut; and that off alias isolation bg_drain publishes as before.
+retires an import reaching into another segment; that no admission merges imports past the size mirror_make mirrors; that a
+covered view across a domain's edge or across a cut is admitted with the domain (bound, or refused only as a straddle);
+that bg_drain publishes no background import over bytes a memory retired in the same handoff epoch holds, nor across a domain's
+cut; and that off alias isolation bg_drain publishes as before.
 """
 import argparse
 import importlib.util
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 ROOT = Path(__file__).resolve().parents[1]
-CASES = ["merge-table", "cohort-table", "segment-table", "domain-edge", "covered-straddle", "bg-epoch", "bg-domain", "bg-elsewhere"]
+CASES = ["merge-table", "cohort-table", "merge-mirror", "segment-table", "domain-edge", "covered-straddle", "bg-epoch", "bg-domain",
+         "bg-elsewhere"]
 
 
 def module(name, path):
@@ -50,6 +53,11 @@ def main():
     interface = internal[start:internal.index(marker) + len(marker)]
     fixture = (ROOT / "tests/admission_coverage_test.cpp").read_text(encoding="utf-8")
     fixture = fixture.replace("/* INTERFACE */", interface).replace("/* TYPES */", types).replace("/* ACTUAL */", code)
+    # (the largest pool mirror_make gives a VRAM mirror: n > MIRROR_MAX is refused)
+    limit = re.search(r"n > \((1ull << \d+)\)", alias.helpers()[0](memory, "bool mirror_make(Pool& pool) {"))
+    if not limit:
+        p.error("mirror_make's size limit was not found")
+    fixture = "#define MIRROR_MAX (" + limit.group(1) + ")\n" + fixture
     failed = []
     with tempfile.TemporaryDirectory(prefix="admission-coverage-") as temp:
         cpp = Path(temp) / "fixture.cpp"

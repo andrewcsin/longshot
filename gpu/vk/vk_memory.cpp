@@ -3233,7 +3233,7 @@ std::map<uint64_t, Pool>::iterator import_for(uint64_t lo, uint64_t hi, uint64_t
 struct ImportPlan {
     uint64_t lo = 0, hi = 0;
     std::vector<uint64_t> overlapped;   // (the imports it takes in, by start: retired once it is made)
-    bool escaped = false;               // (over its merge limit: the chunks alone, the other imports it overlaps left as they are)
+    bool escaped = false;               // (over kMergeMax: the chunks alone, the other imports it overlaps left as they are)
 };
 constexpr uint64_t kMergeMax = 1ull << 30;   // (no merge larger: then as before, the chunk's pool alone, overlaps logged)
 /// [pl.lo, pl.hi) grown over every import it overlaps until none reaches past it; those imports in pl.overlapped (pools_mu held)
@@ -3255,13 +3255,13 @@ void grow_over_imports(ImportPlan& pl) {
     }
 }
 /// The import of the chunks [want_lo, want_hi) (keep: the import at want_lo it remakes larger, or null); spanned: with the game
-/// pools across its ends (span_game_pools); merge_max: no merge larger (memory_admit's: the device's import cap) (pools_mu held)
-ImportPlan plan_import(uint64_t want_lo, uint64_t want_hi, const Pool* keep, uint64_t chunk, bool spanned, uint64_t merge_max = kMergeMax) {
+/// pools across its ends (span_game_pools) (pools_mu held)
+ImportPlan plan_import(uint64_t want_lo, uint64_t want_hi, const Pool* keep, uint64_t chunk, bool spanned) {
     ImportPlan pl;
     pl.lo = want_lo, pl.hi = std::max(want_hi, keep ? keep->hi : 0);
     if (spanned && chunk) span_game_pools(pl.lo, pl.hi, chunk);
     grow_over_imports(pl);
-    if (pl.hi - pl.lo > merge_max) {
+    if (pl.hi - pl.lo > kMergeMax) {
         static int logged_big;
         if (logged_big++ < 8)
             logf("vk: pool %#llx..%#llx would take in %zu pools, %llu MB: left overlapping", (unsigned long long)pl.lo,
@@ -4857,12 +4857,13 @@ void imports_give_back() {   // (pools_mu held)
 // Alias isolation keeps one memory per guest byte within a handoff epoch: an import is replaced (grown, or a cohort changed) only
 // where no recorded work may still reach it, and otherwise after the replay's handoff (vk_replay.cpp replay_admit): the
 // recording ended with a device-to-host barrier, submitted and waited for, as the AliasDiscriminator's growth arms that passed.
-// The plan is pool_lookup's own (import_for, plan_import, import_planned); what differs is only where its merge would pass a limit:
-// pool_lookup's, kMergeMax, leaves the other imports overlapping, and the planner instead merges up to the device's import cap
-// (max_import_size), past it takes in the imports the operation needs and retires the rest (a cohort: different operations whose
-// union passes the cap get one each, with a handoff between, never one memory over the union). An import a plan retires is retired
-// whole, and the page table reaches all of it until then (design 5.5): its bytes no plan holds are imported again with the plan
-// (admit_rest), and a domain's segment retires an import only with every segment over it.
+// The plan is pool_lookup's own (import_for, plan_import, import_planned); what differs is only where its merge would pass
+// kMergeMax: there pool_lookup leaves the other imports overlapping, and the planner instead takes in the imports the
+// operation needs and retires the rest (a cohort: different operations whose union passes the cap get one each, with a
+// handoff between, never one memory over the union). No import it makes is larger for a merge (mirror_make mirrors none past
+// 1 GiB). An import a plan retires is retired whole, and the page table reaches all of it until then (design 5.5): its bytes
+// no plan holds are imported again with the plan (admit_rest), and a domain's segment retires an import only with every
+// segment over it.
 namespace {
 bool alias_conflict(uint64_t lo, uint64_t hi, VkDeviceMemory same) {
     // (a new memory over [lo, hi) and another one recorded work may reach in this epoch: live imports once anything was recorded
@@ -5140,7 +5141,7 @@ void admit_rest(std::vector<AdmitPlan>& plans) {
 }
 
 /// The operation's ranges planned (pools_mu held): each no live import holds, as pool_lookup would import it (where its merge would
-/// pass the device's cap, the cohort instead); a range a live memory already holds, as a view on it; plans that overlap one another
+/// pass kMergeMax, the cohort instead); a range a live memory already holds, as a view on it; plans that overlap one another
 /// made one; a plan larger than one import, over a segmented domain, or a range one live import holds across a domain's cut, that
 /// domain's segments (seg_plan); then what the plans retire and none holds (admit_rest). Conflict: a plan replaces memory recorded
 /// work may reach (a handoff first)
@@ -5173,7 +5174,7 @@ Planned admit_plan(const std::vector<AdmitRange>& ranges, std::vector<AdmitPlan>
 #endif
         const Pool* keep = imp != imported.end() ? &imp->second : nullptr;
         AdmitPlan a;
-        a.pl = plan_import(want_lo, want_hi, keep, chunk, true, max_import_size);
+        a.pl = plan_import(want_lo, want_hi, keep, chunk, true);
         if (a.pl.escaped) a.pl = plan_cohort(want_lo, want_hi, keep, ranges);
         a.ask_lo = r.lo, a.ask_hi = r.hi;
         plans.push_back(std::move(a));
@@ -5189,7 +5190,7 @@ Planned admit_plan(const std::vector<AdmitRange>& ranges, std::vector<AdmitPlan>
                 ImportPlan u;
                 u.lo = std::min(a.lo, b.lo), u.hi = std::max(a.hi, b.hi);
                 grow_over_imports(u);
-                if (u.hi - u.lo > max_import_size) u = plan_cohort(std::min(a.lo, b.lo), std::max(a.hi, b.hi), nullptr, ranges);
+                if (u.hi - u.lo > kMergeMax) u = plan_cohort(std::min(a.lo, b.lo), std::max(a.hi, b.hi), nullptr, ranges);
                 a = std::move(u);
                 plans[i].view_of = VK_NULL_HANDLE;
 #if defined(__APPLE__)

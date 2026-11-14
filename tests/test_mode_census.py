@@ -48,7 +48,7 @@ def source_checks(src):
     draw = function(draw_cpp, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
     calls = [m.start() for m in re.finditer(r"census_restart\(s, d, topo, p\.key\);", draw)]
     indirect = draw.find("vkCmdDrawIndexedIndirectCount(cmd, args.buffer")
-    direct = draw.find("vkCmdDrawIndexed(cmd, (uint32_t)d.count")
+    direct = draw.find("vkCmdDrawIndexed(cmd, ri.w[0]")   # (DrawIdDirect: the direct call made from its record's words)
     if len(calls) != 2 or indirect < 0 or direct < 0:
         bad.append("draw(): %d census_restart calls, expected 2 (indexed indirect, indexed direct)" % len(calls))
     else:

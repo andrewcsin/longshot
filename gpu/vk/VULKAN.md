@@ -155,6 +155,13 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   draw whose pipeline reads the draw index zeroes the first word of the temporary buffer its own draw index lies in
   (`MVKCmdDraw.mm:212`, fixed upstream after the release), so an update staged there lost its first word before the GPU
   copied it (`reports/2026-11-14-copy-race.md`, CR-01). Elsewhere `vkCmdUpdateBuffer` as before.
+- **Direct draws that read the draw index** (a program whose `Shader::Info` loads `DrawID`, which the SPIR-V back end
+  declares as `DrawIndex`): on MoltenVK `draw()` records them as a one-record `vkCmdDraw(Indexed)Indirect` from the
+  recording's stream, the record holding the direct draw's own parameters (`drawid_direct.h`). MoltenVK 1.4.2 writes a
+  direct draw's draw index into the first word of its temporary buffer, not its own (`MVKCmdDraw.mm:212`, `:495`), so the
+  draw read a stale index; its indirect draws write theirs (`reports/2026-11-14-drawid-direct.md`, DI-01). Tessellated
+  draws, fans and a first instance without `drawIndirectFirstInstance` stay direct, counted; a `vk: direct draws reading
+  the draw index` line with the frame statistics counts them. Every other driver records the direct draw as before.
 - **The VRAM mirror** (`vk_memory.cpp`, TOTK's): pools bound as buffers get a device-local copy at the next
   submission; CPU-written pages are copied in at each submission's first use, GPU writes go back to guest memory at
   its end. `RX_VK_MIRROR=0` turns it off, `RX_VK_MIRROR_MB` (3072) is its budget.

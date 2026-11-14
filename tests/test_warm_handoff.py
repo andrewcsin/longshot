@@ -213,7 +213,11 @@ def check_source(fails):
         fails.append("prepare_run: the compute warm is not left out under compiler_service before its .warming marker")
     shader = (VK / "vk_shader.cpp").read_text(encoding="utf-8")
     seed = part(shader, "SeedVariants seed_compute(", "vk_shader.cpp")
-    if "program_cache_save(*t.p, t.spirv), r.variants++;" not in seed or "if (made) made(*t.p);" not in seed:
+    # (the save, then the warm given the variant on the next line; what else the save's line calls before it, and a comment after
+    # it, as RX_VK_SPV_PROFILE's spv_profile_lines, do not matter)
+    code = [line.split("//")[0].rstrip() for line in seed.splitlines()]
+    if not any(a.endswith("program_cache_save(*t.p, t.spirv), r.variants++;") and b.strip() == "if (made) made(*t.p);"
+               for a, b in zip(code, code[1:])):
         fails.append("seed_compute: a variant is not kept (program_cache_save) before the warm is given it")
     if "disk_listing = true;" not in part(shader, "size_t seed_open() {", "vk_shader.cpp"):
         fails.append("seed_open: the program cache does not list what the preparation saves")

@@ -21,6 +21,9 @@ FIXTURE = r'''
 
 enum VkShaderStageFlagBits : uint32_t {
     VK_SHADER_STAGE_VERTEX_BIT = 1,
+    VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT = 2,
+    VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT = 4,
+    VK_SHADER_STAGE_GEOMETRY_BIT = 8,
     VK_SHADER_STAGE_FRAGMENT_BIT = 16,
     VK_SHADER_STAGE_COMPUTE_BIT = 32,
     VK_SHADER_STAGE_TASK_BIT_EXT = 64,
@@ -33,6 +36,9 @@ constexpr uint32_t VK_DRIVER_ID_AMD_PROPRIETARY = 1;
 constexpr uint32_t VK_DRIVER_ID_MOLTENVK = 14;   // (make_profile reads it: on Apple, Profile::materialize_image_reads; the MSL nesting bound, MoltenVK's driver only)
 struct {
     uint32_t sg32_stages = 0, subgroup_size = 32, subgroup_max = 32, driver_id = 0;
+    // (subgroupSupportedStages: MoltenVK 1.4.2's, fragment, compute and tessellation control, on every device here; make_profile
+    // reads it on MoltenVK only)
+    uint32_t subgroup_stages = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT;
     struct { bool shaderFloat16 = true; } vk12;   // (k10: f16 lowered where the GPU has none; here it has)
     bool float_atomic_add = false;
     bool null_descriptor = false;   // (vk_internal.h: make_profile reads it on Apple, Profile::emulate_null_descriptors)
@@ -80,6 +86,14 @@ int main(int argc, char** argv) {
     // (msl_depth.h's bound on MoltenVK only, and in every stage's profile)
     assert(profile().bound_forwarded_depth == (dev.driver_id == VK_DRIVER_ID_MOLTENVK));
     assert(profile_pinned().bound_forwarded_depth == profile().bound_forwarded_depth);
+    // (SubgroupVertex: one-lane warps in the stages Metal runs as vertex functions, VertexA and VertexB, tessellation evaluation
+    // and geometry, on MoltenVK only; every other driver keeps every stage whatever it lists, and every stage's profile has it)
+    const uint32_t vertex_functions = 1u << uint32_t(Stage::VertexA) | 1u << uint32_t(Stage::VertexB) |
+                                      1u << uint32_t(Stage::TessellationEval) | 1u << uint32_t(Stage::Geometry);
+    assert(profile().supported_subgroup_stages ==
+           (dev.driver_id == VK_DRIVER_ID_MOLTENVK ? VK_SHADER_STAGE_ALL & ~vertex_functions : VK_SHADER_STAGE_ALL));
+    assert(profile_pinned().supported_subgroup_stages == profile().supported_subgroup_stages);
+    assert(profile_graphics(VK_SHADER_STAGE_VERTEX_BIT).supported_subgroup_stages == profile().supported_subgroup_stages);
     assert(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT).bound_forwarded_depth == profile().bound_forwarded_depth);
     check(profile_graphics(VK_SHADER_STAGE_VERTEX_BIT), number(6));
     check(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT), number(7));

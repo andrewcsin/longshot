@@ -240,6 +240,15 @@ std::shared_mutex pcache_mu;
 bool worker_caches_flag = false;
 bool worker_caches_on() { return worker_caches_flag; }
 #include "worker_caches.h"
+// (vk_draw.cpp's worker_cache_calls: the model's caches)
+const worker_caches::Calls worker_cache_calls{
+    [](VkPipelineCache* out) {
+        const VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+        return vkCreatePipelineCache(dev.device, &ci, nullptr, out);
+    },
+    [](VkPipelineCache cache) { vkDestroyPipelineCache(dev.device, cache, nullptr); },
+    [](VkPipelineCache dst, uint32_t count, const VkPipelineCache* src) { return vkMergePipelineCaches(dev.device, dst, count, src); },
+};
 #include "pipeline_play_cache.inc"
 
 std::string cache_path(const char*) { return pcache_dir; }

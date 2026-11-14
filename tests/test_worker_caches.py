@@ -244,7 +244,7 @@ int main() {
     {
         reset_calls();
         const size_t made_before = made_order.size();
-        worker_caches::Set set(dev.device, 4);
+        worker_caches::Set set(worker_cache_calls, 4);
         CHECK(made_order.size() == made_before + 4 && set.size() == 4);
         std::vector<VkPipelineCache> slots(made_order.begin() + made_before, made_order.end());
         for (VkPipelineCache c : slots) CHECK(fake(c)->flags == 0);   // (not externally synchronized)
@@ -312,7 +312,7 @@ int main() {
     // a slot whose cache could not be made: that worker compiles with pcache, as before
     {
         refuse_cache_creation = true;
-        worker_caches::Set set(dev.device, 1);
+        worker_caches::Set set(worker_cache_calls, 1);
         refuse_cache_creation = false;
         reset_calls();
         std::thread([&] {
@@ -415,7 +415,7 @@ int main() {
     pcache = new_cache(0);
     together = 4;
 #ifdef HAVE_SETS
-    worker_caches::Set set(dev.device, 4);
+    worker_caches::Set set(worker_cache_calls, 4);
     worker_caches::Set* phase = &set;
 #endif
     std::vector<std::thread> workers;
@@ -461,6 +461,7 @@ def pieces(draw, fails):
         out.append(struct(draw, "struct PlayCache {"))
         out.append("std::atomic<PlayCache*> play_cache{nullptr};")
         out.append("std::shared_mutex pcache_mu;")
+        out.append(struct(draw, "const worker_caches::Calls worker_cache_calls{"))
         out.append(block(draw, "bool worker_caches_on() {"))
         out.append(block(draw, "void worker_caches_merge(const worker_caches::Set& set, const char* what) {"))
         out.append(block(draw, "PlayCache* play_cache_make() {"))
@@ -528,8 +529,9 @@ def main():
         fails.append("gpu/vk/worker_caches.h is missing")
     # (the four workers against the source's create_cached, whatever else it has)
     try:
+        calls = [struct(draw, "const worker_caches::Calls worker_cache_calls{")] if "worker_caches::Calls worker_cache_calls{" in draw else []
         least = "\n".join([struct(draw, "struct PlayCache {"), "std::atomic<PlayCache*> play_cache{nullptr};",
-                           "std::shared_mutex pcache_mu;", "template <class CI>\n" + block(draw, "VkResult create_cached(")])
+                           "std::shared_mutex pcache_mu;"] + calls + ["template <class CI>\n" + block(draw, "VkResult create_cached(")])
         header = '#if __has_include("worker_caches.h")\n#include "worker_caches.h"\n#define HAVE_SETS 1\n#endif'
         common = FIXTURE[:FIXTURE.index("int main() {")]
         compile_run(a.cxx, a.headers, common.replace("@@HEADER@@", header).replace("@@PIECES@@", least) + PHASE_MAIN,

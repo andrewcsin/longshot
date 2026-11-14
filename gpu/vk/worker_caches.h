@@ -18,6 +18,9 @@
 // externsync="maybe", without VK_PIPELINE_CACHE_CREATE_INTERNALLY_SYNCHRONIZED_MERGE_BIT_KHR), which the callers' locks see to;
 // the sources need nothing.
 //
+// The header makes no Vulkan call itself: the includer gives the three it needs (Calls; vk_draw.cpp worker_cache_calls, made
+// after vk_work.h, where destroying a cache is a recorder boundary: tests/test_recorder_sync.py).
+//
 // MoltenVK's driver only (vk_vendor.h worker_caches, RX_VK_WORKER_CACHES): elsewhere nothing measured says a driver's cache holds
 // a lock across its compiles, and a cache per worker would only add merges. tests/test_worker_caches.py.
 #pragma once
@@ -33,17 +36,23 @@
 
 namespace worker_caches {
 
+/// The Vulkan calls a set makes, from the file that includes this
+struct Calls {
+    VkResult (*make)(VkPipelineCache* out);   // (a new, empty cache)
+    void (*destroy)(VkPipelineCache cache);
+    VkResult (*merge)(VkPipelineCache dst, uint32_t count, const VkPipelineCache* src);
+};
+
 /// A pipeline cache for each worker of one phase, empty when made
 class Set {
 public:
-    Set(VkDevice device, unsigned workers) : device_(device), id_(next_id()), caches_(workers ? workers : 1, VK_NULL_HANDLE) {
-        const VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, nullptr, 0, 0, nullptr};
+    Set(const Calls& calls, unsigned workers) : calls_(calls), id_(next_id()), caches_(workers ? workers : 1, VK_NULL_HANDLE) {
         for (VkPipelineCache& c : caches_)
-            if (vkCreatePipelineCache(device_, &ci, nullptr, &c) != VK_SUCCESS) c = VK_NULL_HANDLE;   // (that slot: the shared cache)
+            if (calls_.make(&c) != VK_SUCCESS) c = VK_NULL_HANDLE;   // (that slot: the shared cache)
     }
     ~Set() {
         for (VkPipelineCache c : caches_)
-            if (c) vkDestroyPipelineCache(device_, c, nullptr);
+            if (c) calls_.destroy(c);
     }
     Set(const Set&) = delete;
     Set& operator=(const Set&) = delete;
@@ -68,7 +77,7 @@ public:
         for (VkPipelineCache c : caches_)
             if (c && c != dst) src.push_back(c);
         if (!dst || src.empty()) return VK_SUCCESS;
-        return vkMergePipelineCaches(device_, dst, (uint32_t)src.size(), src.data());
+        return calls_.merge(dst, (uint32_t)src.size(), src.data());
     }
 
 private:
@@ -76,7 +85,7 @@ private:
         static std::atomic<uint64_t> n{0};
         return n.fetch_add(1, std::memory_order_relaxed) + 1;
     }
-    VkDevice device_;
+    Calls calls_;
     uint64_t id_;   // (a set made where a destroyed one was is still another set for mine)
     std::vector<VkPipelineCache> caches_;
     std::atomic<size_t> claimed_{0};
@@ -117,13 +126,12 @@ VkResult create(const CI* ci, VkPipeline* pl, Shared&& shared, Own&& own) {
 /// A compile in play: make(cache) with a new cache of its own, then merge(cache) puts it into the generation's (holding that alone)
 /// and the cache goes. Where no cache can be made, fallback() (the generation's own, as before)
 template <class Make, class Merge, class Fallback>
-VkResult made_alone(VkDevice device, Make&& make, Merge&& merge, Fallback&& fallback) {
-    const VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, nullptr, 0, 0, nullptr};
+VkResult made_alone(const Calls& calls, Make&& make, Merge&& merge, Fallback&& fallback) {
     VkPipelineCache own = VK_NULL_HANDLE;
-    if (vkCreatePipelineCache(device, &ci, nullptr, &own) != VK_SUCCESS || !own) return fallback();
+    if (calls.make(&own) != VK_SUCCESS || !own) return fallback();
     const VkResult r = make(own);
     if (r == VK_SUCCESS) merge(own);
-    vkDestroyPipelineCache(device, own, nullptr);
+    calls.destroy(own);
     return r;
 }
 

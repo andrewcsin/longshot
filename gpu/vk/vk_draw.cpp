@@ -741,6 +741,15 @@ std::shared_mutex pcache_mu;
 /// compiles with caches of their own merged into the generation's at once (worker_caches.h): dev.fixes.worker_caches (MoltenVK,
 /// RX_VK_WORKER_CACHES), with pipelineCreationCacheControl, which lets pcache be asked first without compiling
 bool worker_caches_on() { return dev.fixes.worker_caches && dev.vk13.pipelineCreationCacheControl; }
+/// (longshot) The Vulkan calls of worker_caches.h's sets, made here, after vk_work.h: a cache's destruction is a recorder boundary
+const worker_caches::Calls worker_cache_calls{
+    [](VkPipelineCache* out) {
+        const VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+        return vkCreatePipelineCache(dev.device, &ci, nullptr, out);
+    },
+    [](VkPipelineCache cache) { vkDestroyPipelineCache(dev.device, cache, nullptr); },
+    [](VkPipelineCache dst, uint32_t count, const VkPipelineCache* src) { return vkMergePipelineCaches(dev.device, dst, count, src); },
+};
 /// (longshot) A phase's worker caches merged into pcache in their slot order, alone with it; what: the phase, for the log
 void worker_caches_merge(const worker_caches::Set& set, const char* what) {
     const auto t0 = std::chrono::steady_clock::now();
@@ -1038,7 +1047,7 @@ VkResult create_cached(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline
     const auto compile = [&](const CI* c) -> VkResult {
         if (!g->alone) return generation(c);
         return worker_caches::made_alone(
-            dev.device, [&](VkPipelineCache own) { return create(own, c, pl); },
+            worker_cache_calls, [&](VkPipelineCache own) { return create(own, c, pl); },
             [&](VkPipelineCache own) {
                 std::unique_lock lk(g->mu);
                 vkMergePipelineCaches(dev.device, g->cache, 1, &own);
@@ -8942,7 +8951,7 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     // (in play: a quarter of the CPUs, two to four, the game's own threads before them)
     const unsigned quarter = std::clamp(std::max(1u, std::thread::hardware_concurrency()) / 4, 2u, 4u);
     const unsigned workers = background ? std::min(quarter, cpus) : prepare_cpus();
-    if (!background && warm_cs && worker_caches_on()) caches = std::make_unique<worker_caches::Set>(dev.device, workers);
+    if (!background && warm_cs && worker_caches_on()) caches = std::make_unique<worker_caches::Set>(worker_cache_calls, workers);
     if (!background)
         logf("vk: preparation: %u workers for the shader programs (%u CPUs usable; %s)%s", workers, cpus,
              prepare_workers::kEveryCpu ? "every one: macOS, whose compiles run in Metal's compiler service"
@@ -9057,7 +9066,7 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
     const unsigned threads = std::min(usable_cpus(), 16u);
     // (longshot, worker_caches_on: MoltenVK) each pass's workers with a pipeline cache of their own, merged into pcache after it
     const auto worker_set = [&](size_t n) {
-        return worker_caches_on() && n ? std::make_unique<worker_caches::Set>(dev.device, (unsigned)std::min<size_t>(threads, n))
+        return worker_caches_on() && n ? std::make_unique<worker_caches::Set>(worker_cache_calls, (unsigned)std::min<size_t>(threads, n))
                                        : std::unique_ptr<worker_caches::Set>();
     };
     std::unique_ptr<worker_caches::Set> caches = worker_set(progs.size());
@@ -9179,7 +9188,7 @@ void precompile_at_create() {
     const unsigned workers = (unsigned)std::min<size_t>(usable_cpus(), kept.size());
     // (longshot, worker_caches_on: MoltenVK) each worker compiles the fallback's compute pipelines with a cache of its own
     std::unique_ptr<worker_caches::Set> caches;
-    if (workers && worker_caches_on()) caches = std::make_unique<worker_caches::Set>(dev.device, workers);
+    if (workers && worker_caches_on()) caches = std::make_unique<worker_caches::Set>(worker_cache_calls, workers);
     const auto worker = [&] {
         ub_thread_off();
         const worker_caches::Scope own_cache(caches.get());
@@ -9391,7 +9400,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     std::vector<std::thread> threads;
     const unsigned cpus = usable_cpus();
     if (own_caches) {
-        pre->caches = std::make_unique<worker_caches::Set>(dev.device, std::min(cpus, 64u));
+        pre->caches = std::make_unique<worker_caches::Set>(worker_cache_calls, std::min(cpus, 64u));
         const size_t singles = computes_n + fallbacks_n;
         pre->runs = worker_caches::runs(total, singles, [pre, singles](size_t a, size_t b) {
             const PipeNote& x = *pre->notes[a - singles];

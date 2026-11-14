@@ -175,6 +175,9 @@ def metal_verdict(models, constructs):
             'BuiltIn SubgroupLeMask', 'BuiltIn SubgroupLtMask'}
     if lane & set(constructs):
         return 'SPIRV-Cross refuses (Subgroup builtins are not available in this type of function.)'
+    if all(c.startswith(('OpControlBarrier', 'OpMemoryBarrier')) for c in constructs):
+        # (emit_barrier prints no barrier outside compute, task, mesh and tessellation control functions: spirv_msl.cpp 11000-11008)
+        return 'SPIRV-Cross drops the barrier (none in a vertex function)'
     return 'Metal refuses (SIMD-group functions in kernel and fragment functions only)'
 
 

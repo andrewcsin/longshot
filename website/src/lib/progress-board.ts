@@ -38,7 +38,11 @@ export class ProgressBoard extends HTMLElement {
     const options = { signal: this.events.signal };
     this.form.addEventListener('submit', e => e.preventDefault(), options);
     this.form.addEventListener('input', () => { this.limit = 20; this.renderResults(); }, options);
-    this.form.addEventListener('reset', () => queueMicrotask(() => { this.limit = 20; this.renderResults(); }), options);
+    this.form.addEventListener('change', () => { this.limit = 20; this.renderResults(); }, options);
+    // The reset event precedes the browser's default reset; a microtask can still read the old values.
+    this.form.addEventListener('reset', () => requestAnimationFrame(() => {
+      if (this.isConnected) { this.limit = 20; this.renderResults(); }
+    }), options);
     this.region('more').addEventListener('click', () => { this.limit += 20; this.renderResults(); }, options);
     this.region('refresh').addEventListener('click', () => this.refresh(), options);
     window.addEventListener('hashchange', () => this.openProblemSearch(), options);

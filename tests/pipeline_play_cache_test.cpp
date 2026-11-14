@@ -14,6 +14,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <shared_mutex>
 #include <set>
 #include <shared_mutex>
 #include <string>
@@ -28,6 +29,7 @@ void Sleep(unsigned ms) { std::this_thread::sleep_for(std::chrono::milliseconds(
 #endif
 
 using VkResult = int;
+using VkDevice = int;
 constexpr VkResult VK_SUCCESS = 0, VK_ERROR_UNKNOWN = -13, VK_PIPELINE_COMPILE_REQUIRED = 1000297000;
 constexpr unsigned VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT = 0x100;
 constexpr unsigned VK_PIPELINE_CREATE_LIBRARY_BIT_KHR = 0x800;
@@ -154,6 +156,7 @@ std::mutex driver_mu;
 std::set<uint64_t> driver;
 std::atomic<uint64_t> block_key{0};   // (a compile of this key waits for release: one under way while a save comes)
 std::atomic<bool> blocked{false}, release{false};
+std::atomic<FakeCache*> compiled_with{nullptr};   // (the cache the last compile went into)
 struct FakeCI {
     unsigned flags = 0;
     uint64_t key = 0;
@@ -179,6 +182,7 @@ VkResult fake_create(VkPipelineCache c, const FakeCI* ci, VkPipeline* pl) {
         return *pl = &the_pipeline, VK_SUCCESS;
     }
     ++compiles;
+    compiled_with = c;
     if (ci->key == block_key.load()) {
         blocked = true;
         while (!release.load()) Sleep(1);
@@ -230,6 +234,12 @@ using mkwvk::PipelineCacheFile;
 // (the census's counters, gpu/vk/vk_programs.h: counted, not checked here)
 struct { std::atomic<int64_t> play_from_driver{0}, play_from_start{0}, play_compiled{0}; } census;
 thread_local struct { uint8_t made_how = 0; } use_counters;
+// (vk_draw.cpp, before the play caches: pcache's lock against a merge into it, and whether play's compiles go into caches of
+// their own merged into the generation's at once: worker_caches_on, dev.fixes.worker_caches on MoltenVK; off here but in "alone")
+std::shared_mutex pcache_mu;
+bool worker_caches_flag = false;
+bool worker_caches_on() { return worker_caches_flag; }
+#include "worker_caches.h"
 #include "pipeline_play_cache.inc"
 
 std::string cache_path(const char*) { return pcache_dir; }
@@ -538,6 +548,34 @@ int run(const std::string& name) {
         CHECK(play_files_merge() == kPlayFilesKept);
         CHECK(file_keys(pcache_path) == std::set<uint64_t>{1});   // (not in place: the play files stay for the next start)
         for (uint32_t i = 1; i <= kPlayFilesKept; i++) CHECK(exists(play_path(i)));
+    } else if (name == "alone") {
+        // (worker_caches_on: a compile in play goes into a new cache of its own, merged into the generation's at once and then
+        // destroyed; the asks keep their order, and the generation's file holds what play compiled)
+        worker_caches_flag = true;
+        pcache = cache_of({1});
+        driver = {2};
+        play_cache_begin();
+        PlayCache* g = play_cache.load();
+        CHECK(g && g->alone);
+        const int creates0 = creates.load(), destroys0 = destroys.load(), merges0 = merges.load();
+        CHECK(make(1) == VK_SUCCESS && g->from_start == 1 && compiles == 0);       // (the start's cache's: from it)
+        CHECK(make(2) == VK_SUCCESS && g->from_driver == 1 && has(g->cache, 2));   // (the driver's: into the generation)
+        CHECK(make(4) == VK_SUCCESS && g->compiled == 1 && compiles == 1);         // (none has it: compiled,
+        CHECK(compiled_with.load() != g->cache && compiled_with.load() != pcache);   // with a cache of its own,
+        CHECK(has(g->cache, 4) && !has(pcache, 4));                                // merged into the generation's,
+        CHECK(creates == creates0 + 1 && merges == merges0 + 1 && destroys == destroys0 + 1);   // and let go)
+        constexpr unsigned ask = VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+        CHECK(make(4, ask) == VK_SUCCESS && make(5, ask) == VK_PIPELINE_COMPILE_REQUIRED && compiles == 1);
+        // (a compile under way holds neither the generation nor its lock: an ask of it and another compile go on meanwhile)
+        block_key = 30;
+        std::thread maker([] { make(30); });
+        CHECK(wait_for([] { return blocked.load(); }));
+        CHECK(make(4, ask) == VK_SUCCESS && make(31) == VK_SUCCESS && has(g->cache, 31) && !has(g->cache, 30));
+        release = true;
+        maker.join();
+        CHECK(has(g->cache, 30) && g->compiled == 3);
+        play_cache_save();
+        CHECK(file_keys(play_path(1)) == (std::set<uint64_t>{2, 4, 30, 31}) && keys_of(pcache) == std::set<uint64_t>{1});
     } else if (name == "off" || name == "no-control") {
         if (name == "no-control") dev.vk13.pipelineCreationCacheControl = false;
         pcache = cache_of({});

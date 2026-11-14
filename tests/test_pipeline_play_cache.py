@@ -10,7 +10,9 @@ land is tried again; a save waits for a pipeline being made in the generation it
 drops another driver's, ignores other names and numbers on from the highest; at 16 they are written into the one file, and kept
 when that write fails; RX_VK_PLAY_CACHE=0 and a device without pipelineCreationCacheControl keep the one cache; with the fetch lock on (Intel), a
 save while a build sits between two of create_cached's builds finishes holding no lock, and a save with a bound (the window's
-close) keeps a generation a stuck build is in rather than hang.
+close) keeps a generation a stuck build is in rather than hang. With the worker caches (worker_caches_on, MoltenVK's) a compile
+in play goes into a cache of its own, merged into the generation's at once and let go (gpu/vk/worker_caches.h made_alone), the
+asks in the same order.
 Cache loading off skips persistent imports/compaction and new play saves while required pipelines still build in memory, and
 pcache_saved_now (the warm pass's save, before prepare_run's record) says not saved.
 
@@ -27,7 +29,8 @@ import tempfile
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-CASES = ["route", "save", "retry", "users", "merge", "merge-read-failed", "merge-create-failed", "compact", "compact-failed", "off", "no-control", "lock-users"]
+CASES = ["route", "save", "retry", "users", "merge", "merge-read-failed", "merge-create-failed", "compact", "compact-failed", "alone",
+         "off", "no-control", "lock-users"]
 CASES += ["load-default", "load-one", "load-default-play-off", "load-off", "load-off-word", "load-off-play-on", "load-off-play-off"]
 
 

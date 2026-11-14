@@ -10,6 +10,7 @@
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -44,6 +45,7 @@ using VkResult = int;
 constexpr VkResult VK_SUCCESS = 0, VK_ERROR_UNKNOWN = -13;
 struct { int device = 1; } dev;
 int pcache = 2;
+std::shared_mutex pcache_mu;   // (vk_draw.cpp: a merge into pcache holds it alone, a save's reads of its data shared)
 std::string pcache_path;
 std::atomic<int64_t> pcache_built_since_save{32};
 std::atomic<std::size_t> pcache_saved_size{0};

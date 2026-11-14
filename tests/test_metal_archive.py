@@ -1035,7 +1035,9 @@ def main():
         src, exe = tmp / "fixture.cpp", tmp / "fixture"
         src.write_text(fixture, encoding="utf-8")
         command = [args.cxx, "-std=c++20", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                   "-Wno-missing-field-initializers", "-I" + str(root / "gpu/vk"), str(src), "-o", str(exe), "-pthread"]
+                   "-Wno-missing-field-initializers", "-I" + str(root / "gpu/vk"), str(src), "-o", str(exe)]
+        if sys.platform != "win32":
+            command.append("-pthread")
         if darwin:
             command += ["-mmacosx-version-min=14.4", "-fblocks", "-lobjc", "-framework", "CoreFoundation", "-framework", "Foundation"]
         r = subprocess.run(command, capture_output=True, text=True, timeout=300)

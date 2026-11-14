@@ -109,6 +109,11 @@ On Windows with the installed nightly Launcher, paste `%APPDATA%\Longshot\save\`
 and press **Enter**. `%APPDATA%` is your **Roaming** folder; `%LOCALAPPDATA%` is **Local**, where the launcher keeps backups.
 Starting `longshot.exe` directly without `--user` does not use the launcher's shared save folder.
 
+`save-work/<user id>/` beside `save/` is the game's working copy: the game writes there, and a finished save goes into
+`save/` whole. You can delete that folder while the game is closed. Leave `<user id>.journal` beside it alone: when it is
+there, a save was interrupted while it was being put in place, and the next start finishes it. `<user id>.lock` marks the
+running game that uses the folder; it holds nothing and may stay. Save tools copy only `save/`.
+
 To keep your own copy, copy the save folder while the game is closed. Keep save files private.
 
 ## Where the emulators keep them

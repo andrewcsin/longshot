@@ -118,11 +118,12 @@ int rx_option(int id, int otherwise) {
 }
 static short GetAsyncKeyState(int vk) { return held[vk & 255] ? (short)0x8000 : 0; }
 static int64_t hos_now_ns(void) { return 0; }
-/* read_input's other sources: no script, no control bridge, the window as front says */
+/* read_input's other sources: no script, no Skip title presses, no control bridge, the window as front says */
 static int npresses;
 static int64_t script_end_ms;
 static int64_t script_elapsed_ms(int64_t now) { (void)now; return 0; }
 static void scripted_input(uint64_t *b, int32_t s[4]) { (void)b; (void)s; }
+void hos_oot_autoload_input(void) {}   /* (host/oot_autoload.c: Skip title screen off) */
 int hos_control_input(uint64_t *buttons, int32_t stick[4]) { (void)buttons; (void)stick; return 0; }   /* (host/control.c: off) */
 static int game_in_front(void) { return front; }
 static volatile LONG pad_raw_now;

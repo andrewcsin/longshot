@@ -945,6 +945,16 @@ Id EmitImageFetch(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id c
         // This image is multisampled, lod must be implicit
         lod = Id{};
     }
+    if (!fetch_bounds && Sirit::ValidId(present)) {
+        // (longshot, NullShader: a texel buffer's presence bit without FetchInBounds; the path below stays the old one word for word,
+        // tests/test_vendor_translation.py)
+        const ImageOperands operands(lod, ms);
+        const Id color{Emit(&EmitContext::OpImageSparseFetch, &EmitContext::OpImageFetch, ctx, inst,
+                            result_type, TextureImage(ctx, info, index), coords,
+                            operands.MaskOptional(), operands.Span())};
+        const Id kept{ctx.OpSelect(result_type, present, color, ctx.ConstantNull(result_type))};
+        return is_integer ? ctx.OpBitcast(ctx.F32[4], kept) : kept;
+    }
     if (fetch_bounds) {   // (longshot: FetchInBounds)
         const Id image{TextureImage(ctx, info, index)};
         Id in_bounds{FetchInBounds(ctx, info, image, coords, lod, ms)};
@@ -960,12 +970,9 @@ Id EmitImageFetch(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id c
         return is_integer ? ctx.OpBitcast(ctx.F32[4], color) : color;
     }
     const ImageOperands operands(lod, ms);
-    Id color{Emit(&EmitContext::OpImageSparseFetch, &EmitContext::OpImageFetch, ctx, inst,
-                  result_type, TextureImage(ctx, info, index), coords,
-                  operands.MaskOptional(), operands.Span())};
-    if (Sirit::ValidId(present)) {
-        color = ctx.OpSelect(result_type, present, color, ctx.ConstantNull(result_type));
-    }
+    const Id color{Emit(&EmitContext::OpImageSparseFetch, &EmitContext::OpImageFetch, ctx, inst,
+                        result_type, TextureImage(ctx, info, index), coords,
+                        operands.MaskOptional(), operands.Span())};
     return is_integer ? ctx.OpBitcast(ctx.F32[4], color) : color;
 }
 

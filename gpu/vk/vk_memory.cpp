@@ -260,6 +260,12 @@ constexpr VkBufferUsageFlags kUsage =
 #if defined(__APPLE__)
 int darwin_guest_imported(uint64_t lo, uint64_t hi);   // Existing resource owners only; no second guest lifetime registry.
 
+// The import's backing must be mapped guest memory. Reserved pages are committed; committed pages are left exactly as they are,
+// whatever their CPU protection: a read-only CPU write watch, or a page the guest or a diagnostic made NOACCESS, is CPU-side
+// state (Darwin's VirtualQuery reports the demand-paged guest window committed, with each page's own protection). The GPU's
+// access to the pages it imports is its own mapping, not the CPU's page protection: refusing the whole import for one such
+// page left every binding in its range unbound (reading zeros), where the driver itself decides whether it can import them and
+// says so in its VkResult (import_pool's failure path, logged and held). Only an unmapped page or a failed query refuses.
 bool darwin_import_commit(uint64_t lo, uint64_t hi) {
     uint8_t* const base = host->guest_base();
     for (uint64_t at = lo; at < hi;) {
@@ -270,8 +276,8 @@ bool darwin_import_commit(uint64_t lo, uint64_t hi) {
         const uint64_t end = at + std::min<uint64_t>(hi - at, start + mi.RegionSize - here);
         if (mi.State == MEM_RESERVE) {
             if (VirtualAlloc(base + at, (SIZE_T)(end - at), MEM_COMMIT, PAGE_READWRITE) != base + at) return false;
-        } else if (mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
-        at = end;   // Existing committed pages (including read-only write watches) are never recommitted.
+        } else if (mi.State != MEM_COMMIT) return false;
+        at = end;   // Existing committed pages (write watches, NOACCESS) are never recommitted or reprotected.
     }
     return true;
 }

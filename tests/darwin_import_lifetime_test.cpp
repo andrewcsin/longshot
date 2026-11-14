@@ -42,7 +42,7 @@ struct SYSTEM_INFO { unsigned dwPageSize{}; };
 struct { VkDevice device{}; VkPhysicalDevice physical{}; VkPhysicalDeviceMemoryProperties memory{}; VkPhysicalDeviceProperties props{};
          bool external_memory_host = true; } dev;
 static unsigned host_page = 16384, driver_alignment = 16384;
-static bool pin_failure, query_failure, commit_failure, reserved, watched, zero_address, requirements_oversize, wrong_types, wait_failure;
+static bool pin_failure, query_failure, commit_failure, reserved, watched, noaccess, zero_address, requirements_oversize, wrong_types, wait_failure;
 static VkResult create_failure = VK_SUCCESS, allocation_failure = VK_SUCCESS, bind_failure = VK_SUCCESS, properties_failure = VK_SUCCESS;
 static uint32_t host_generation = 1;
 static std::vector<std::array<uint64_t, 2>> host_pools;
@@ -99,7 +99,8 @@ static size_t VirtualQuery(const void* p, MEMORY_BASIC_INFORMATION* mi, size_t s
     events.push_back("query"); if (query_failure) return 0;
     const uint64_t lo = (uintptr_t)p - pointer_base;
     require_pin(lo, lo + 1);
-    *mi = {const_cast<void*>(p), host_page, reserved ? MEM_RESERVE : MEM_COMMIT, watched ? PAGE_READONLY : PAGE_READWRITE};
+    *mi = {const_cast<void*>(p), host_page, reserved ? MEM_RESERVE : MEM_COMMIT,
+           noaccess ? PAGE_NOACCESS : watched ? PAGE_READONLY : PAGE_READWRITE};
     return size;
 }
 static void* VirtualAlloc(void* p, size_t size, unsigned, unsigned) {
@@ -283,7 +284,7 @@ static void reset() {
     host_pools = {{base, 2 * chunk_bytes}}; guest_pools.clear();
     import_holds.rows.clear(); events.clear(); table_pending.clear(); table_defer = false;
     std::fill(page_storage.begin(), page_storage.end(), 0);
-    query_failure = pin_failure = commit_failure = reserved = watched = zero_address = requirements_oversize = wrong_types = wait_failure = false;
+    query_failure = pin_failure = commit_failure = reserved = watched = noaccess = zero_address = requirements_oversize = wrong_types = wait_failure = false;
     create_failure = allocation_failure = bind_failure = properties_failure = VK_SUCCESS;
     commits = allocations = frees = buffer_destroys = pin_calls = unpin_calls = overlapping_payloads = peak_payloads = waits = finishes = 0;
     host->guest_import_pin = pin; host->guest_import_unpin = unpin;
@@ -379,6 +380,12 @@ static void failures_unwind() {
     }
     reset(); watched = true; admit(); Pool p;
     check(import_pool(base, base + chunk_bytes, p) && commits == 0, "existing read-only watch was recommitted"); release(p); clean();
+    // A committed page the CPU may not touch (an explicit NOACCESS, a diagnostic watch) is CPU-side state: the import proceeds,
+    // its protection untouched, and the driver's own result decides (it once refused the whole range: bindings read zeros)
+    reset(); noaccess = true; admit(); Pool hidden;
+    check(import_pool(base, base + chunk_bytes, hidden) && commits == 0 && hidden.memory,
+          "a committed NOACCESS page refused the whole import, or was reprotected");
+    release(hidden); clean();
     reset(); requirements_oversize = true; Pool padded;
     check(import_pool(base, base + chunk_bytes, padded), "required allocation padding not imported");
     check(padded.import_view.backing->hi == base + 5 * chunk_bytes && pin_calls == 2 && unpin_calls == 1,

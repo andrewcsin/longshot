@@ -25,6 +25,8 @@
 // - behind the game no giant starts until the game has shown its first frame (Giants::hold): run 17's game thread waited about
 //   four minutes in its first submit, for a driver blit program whose compile request was queued behind giants on Metal's
 //   compiler connections; and the workers build behind the game, and every giant, at a QoS class below the game's (Qos).
+// - behind the game, a compile play waits for goes ahead of every giant not started yet, and one of play's that failed beside a
+//   giant compile is tried again alone (Board).
 // Every other driver keeps Rule::Classic, which is the rule as it was, and none of the rest.
 //
 // No Vulkan here: tests/test_precompile_handoff.py runs it with a create that blocks.
@@ -37,6 +39,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <condition_variable>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -165,6 +168,135 @@ inline unsigned giant_compiles(const char* e) { return e && *e ? (unsigned)std::
 /// RX_VK_GIANT_WORDS: a compile of more SPIR-V words than this is a giant one, 100,000 unset
 inline uint64_t giant_words(const char* e) { return e && *e ? (uint64_t)std::strtoull(e, nullptr, 10) : 100000ull; }
 
+/// Play's compiles against the precompile's giant compiles (compiler_service: MoltenVK). In starts 17 and 18
+/// (reports/2026-11-14-mac-startup-17.md, -18.md) the precompile went on behind the game with three or four giants in flight for
+/// minutes, and Metal's compiler service ended under 13 and 8 compiles; MoltenVK reports such an end as it reports any failed
+/// compile (VK_ERROR_INITIALIZATION_FAILED, compile_again in vk_draw.cpp), and a compute pipeline that failed where a dispatch
+/// made it was failed for good: its program was never picked again (vk_shader.cpp program_pick). Here:
+/// - a compile play waits for (a dispatch's compute pipeline not made yet) is wanted (want) from when it is asked for until it
+///   ends: while one is, the precompile starts no giant (Giants::share); play's own compiles never wait on the giant bound;
+/// - a compile of play's that failed while another giant compile was in flight (overlapped) is tried again alone (retry_alone):
+///   once no giant compile is in flight, with none beginning beside it, a bounded number of times;
+/// - a giant compile of play's waits only while such a retry runs (play_begin), never for the precompile's giants.
+/// One board a process (vk_draw.cpp compile_board); no Vulkan here: tests/loading_stall_test.cpp drives it with threads
+class Board {
+public:
+    explicit Board(uint64_t words = 100000) : words_(words) {}
+    uint64_t words() const { return words_; }
+    bool giant(uint64_t w) const { return w > words_; }
+    /// A compile play waits for, from when it is asked for (queued) until it ends or is given up
+    void want() {
+        std::lock_guard lk(mu_);
+        wanted_++;
+    }
+    void unwant() {
+        std::lock_guard lk(mu_);
+        if (wanted_) wanted_--;
+        cv_.notify_all();
+    }
+    unsigned wanted() const {
+        std::lock_guard lk(mu_);
+        return wanted_;
+    }
+    /// Whether the precompile is to start no giant compile now: play wants one, or a retry waits to run alone or runs
+    bool holds() const {
+        std::lock_guard lk(mu_);
+        return wanted_ || alone_waiting_ || alone_running_;
+    }
+    /// A giant compile in flight: the precompile's (Giants, while it shares this board) or play's (play_begin)
+    void giant_begin() {
+        std::lock_guard lk(mu_);
+        giants_++, begun_++;
+    }
+    void giant_end() {
+        std::lock_guard lk(mu_);
+        if (giants_) giants_--;
+        cv_.notify_all();
+    }
+    unsigned giants() const {
+        std::lock_guard lk(mu_);
+        return giants_;
+    }
+    /// What was in flight as one of play's compiles began, for overlapped()
+    struct Span {
+        uint64_t begun = 0;     // (giant compiles begun before it)
+        unsigned in_flight = 0; // (giant compiles in flight as it began)
+        bool giant = false;     // (it is one: counted in flight until play_end)
+    };
+    /// One of play's compiles of this many SPIR-V words begins: a giant one waits while a retry runs alone, then counts in flight
+    Span play_begin(uint64_t w) {
+        std::unique_lock lk(mu_);
+        Span s;
+        s.giant = giant(w);
+        if (s.giant) cv_.wait(lk, [this] { return !alone_running_; });
+        s.begun = begun_, s.in_flight = giants_;
+        if (s.giant) giants_++, begun_++;
+        return s;
+    }
+    void play_end(const Span& s) {
+        if (s.giant) giant_end();
+    }
+    /// Whether another giant compile was in flight at any time during the one the span began (before its play_end): one in flight
+    /// as it began, or one begun since
+    bool overlapped(const Span& s) const {
+        std::lock_guard lk(mu_);
+        return s.in_flight > 0 || begun_ - s.begun > (s.giant ? 1u : 0u);
+    }
+    /// A retry alone: waits until no giant compile is in flight and no other retry runs (none starting meanwhile: holds), then runs
+    /// with none beginning beside it until alone_end
+    void alone_begin() {
+        std::unique_lock lk(mu_);
+        alone_waiting_++;
+        cv_.wait(lk, [this] { return giants_ == 0 && !alone_running_; });
+        alone_waiting_--;
+        alone_running_ = true;
+    }
+    void alone_end() {
+        std::lock_guard lk(mu_);
+        alone_running_ = false;
+        cv_.notify_all();
+    }
+    unsigned alone_waiting() const {
+        std::lock_guard lk(mu_);
+        return alone_waiting_;
+    }
+    bool alone_running() const {
+        std::lock_guard lk(mu_);
+        return alone_running_;
+    }
+
+private:
+    mutable std::mutex mu_;
+    std::condition_variable cv_;
+    const uint64_t words_;
+    unsigned wanted_ = 0, giants_ = 0, alone_waiting_ = 0;
+    bool alone_running_ = false;
+    uint64_t begun_ = 0;
+};
+
+/// RX_VK_ALONE_TRIES: how many times a compile of play's that failed beside another giant compile is tried again alone, 2 unset;
+/// 0: none (it is failed at once, as before)
+inline unsigned alone_tries(const char* e) { return e && *e ? (unsigned)std::strtoul(e, nullptr, 10) : 2u; }
+
+/// A compile tried again alone (Board): at most tries times, each once no giant compile is in flight and with none beginning beside
+/// it. attempt(k) says whether try k (from 1) made it; said(k, made) after each try. True once one did
+template <class Attempt, class Said> bool retry_alone(Board& board, unsigned tries, Attempt&& attempt, Said&& said) {
+    for (unsigned k = 1; k <= tries; k++) {
+        board.alone_begin();
+        bool made = false;
+        try {
+            made = attempt(k);
+        } catch (...) {
+            board.alone_end();
+            throw;
+        }
+        board.alone_end();
+        said(k, made);
+        if (made) return true;
+    }
+    return false;
+}
+
 /// The giant compiles: at most limit of them in flight at once among the precompile's workers, before the game and behind it. On
 /// the Mac's cold start 14 (reports/2026-11-14-mac-startup-14.md) 13 compute compiles of 122k-209k SPIR-V words were in flight
 /// together, each for 205-274 s, while the other programs went at 0.1-0.3 a second, and Metal's compiler service aborted twice
@@ -213,6 +345,12 @@ public:
     unsigned cap() const { return cap_; }
     uint64_t words() const { return words_; }
     bool giant(uint64_t w) const { return cap_ && w > words_; }
+    /// The board play's compiles share (Board): while it holds (play wants a compile, or a retry waits to run alone or runs), no
+    /// giant starts here, deferred ones included; each giant run here is counted in flight on it until end()
+    void share(Board* board) {
+        std::lock_guard lk(mu_);
+        board_ = board;
+    }
     enum class Got { Run, Wait, None };
     /// The next run for a worker. claim(&n): the first item of the next run in the order and n, or total when none is left
     /// (claim_below); words_of(at): the SPIR-V words of the run at at; deferred(at, count): once for each run deferred, count
@@ -223,10 +361,10 @@ public:
         *held = false;
         {
             std::lock_guard lk(mu_);
-            if (!deferred_.empty() && may_start()) {
+            if (!deferred_.empty() && may_start() && !held_back()) {
                 *at = deferred_.front().first, *n = deferred_.front().second;
                 deferred_.pop_front();
-                running_++, peak_ = std::max(peak_, running_);
+                begin_locked();
                 *held = true;
                 return Got::Run;
             }
@@ -245,8 +383,8 @@ public:
             size_t count = 0;
             {
                 std::lock_guard lk(mu_);
-                if (may_start()) {
-                    running_++, peak_ = std::max(peak_, running_);
+                if (may_start() && !held_back()) {
+                    begin_locked();
                     *at = i, *n = take, *held = true;
                     return Got::Run;
                 }
@@ -259,7 +397,9 @@ public:
     /// A giant's run done (or left): its place free
     void end() {
         std::lock_guard lk(mu_);
-        if (running_) running_--;
+        if (!running_) return;
+        running_--;
+        if (board_) board_->giant_end();
     }
     unsigned running() const {
         std::lock_guard lk(mu_);
@@ -320,6 +460,11 @@ public:
 private:
     /// (under mu_) A giant may start: no hold, none alone or queued to go alone, and a place free
     bool may_start() const { return !held_ && !alone_ && solo_.empty() && running_ < limit_; }
+    bool held_back() const { return board_ && board_->holds(); }   // (under mu_; the board never calls in here)
+    void begin_locked() {
+        running_++, peak_ = std::max(peak_, running_);
+        if (board_) board_->giant_begin();
+    }
     mutable std::mutex mu_;
     const unsigned cap_;
     const uint64_t words_;
@@ -328,6 +473,7 @@ private:
     std::deque<std::pair<size_t, size_t>> deferred_;
     std::deque<size_t> solo_;
     size_t ever_ = 0, tickets_ = 0, solos_ = 0;
+    Board* board_ = nullptr;
 };
 
 /// How vk_draw.cpp create_watched treats a compile that fails (VK_ERROR_INITIALIZATION_FAILED, which a compiler service that ended

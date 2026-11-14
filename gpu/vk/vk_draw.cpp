@@ -51,6 +51,7 @@
 #include "prepare_workers.h"   // (kEveryCpu: the preparation's log line)
 #include "worker_caches.h"     // (a pipeline cache per preparation worker: dev.fixes.worker_caches)
 #include "precompile_handoff.h"   // (the precompile behind the game, slow compiles named: dev.fixes.compiler_service)
+#include "skip_log.h"   // (RX_VK_SKIP_LOG: each dispatch left out named once, dispatch's skip_named)
 #include "thread_stack.h"      // (the preparation's workers: MoltenVK's shader conversion recurses deep on macOS)
 #include <shared_mutex>
 #include "vk_reactive.h"   // (the upscalers' reactive mask: the scene copied before its transparent draws)
@@ -1124,6 +1125,12 @@ bool play_cache_in_use() { return play_cache.load() != nullptr; }
 // ---- (longshot, dev.fixes.compiler_service: MoltenVK) Metal's compiler service: slow compiles named, a failed one tried once more
 // (precompile_handoff.h) ----
 bool compiler_service_on() { return dev.fixes.compiler_service; }
+/// The compiles play waits for against the precompile's giants behind the game (precompile_handoff.h Board): one board, its giant
+/// size the precompile's (RX_VK_GIANT_WORDS). Used under compiler_service alone
+precompile_handoff::Board& compile_board() {
+    static precompile_handoff::Board board(precompile_handoff::giant_words(getenv("RX_VK_GIANT_WORDS")));
+    return board;
+}
 /// RX_VK_SLOW_COMPILE_S=<s>: a pipeline compile running longer is named while it runs and when it ends, and written to the slow
 /// list. 10 where compiler_service is on, none elsewhere unless set; 0: none. Read at the first compile, after the device is made
 double slow_compile_s() {
@@ -9703,10 +9710,17 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
             pre->giants->solo_end();
             return made;
         };
-        // (a giant deferred while the bound is reached, or while the game has shown no frame: named once, with how many have been
-        // so far)
+        // (a giant deferred while the bound is reached, while the game has shown no frame, or while play waits for a compile
+        // (Board): named once, with how many have been so far)
         const auto deferred = [&](size_t at, size_t count) {
             const precompile_handoff::Tag t = tag_of(pre->order[at]);
+            if (compile_board().holds()) {
+                logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words) deferred: play waits for a compile, which goes "
+                     "ahead of every giant not started yet (%u giant compiles in flight); built once it ends (%zu deferred so far)",
+                     t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage, (unsigned long long)t.words,
+                     compile_board().giants(), count);
+                return;
+            }
             if (pre->giants->held())
                 logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words) deferred: behind the game no compile of more "
                      "than %llu SPIR-V words starts until the game has shown a frame (RX_VK_GIANT_HOLD_PRESENTS); built after that "
@@ -9877,6 +9891,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                                                [&](size_t i) { return words_of[i]; });
         pre->words = std::move(words_of);
         pre->giants = std::make_unique<precompile_handoff::Giants>(gate.cap(), gate.words(), workers);
+        pre->giants->share(&compile_board());   // (behind the game, a compile play waits for goes first: precompile_handoff.h Board)
         pre->slots = std::make_unique<precompile_handoff::Slots>(workers);
         pre->behind = std::make_unique<precompile_handoff::Behind>(workers);
         pre->hold_presents = precompile_handoff::giant_hold_presents(getenv("RX_VK_GIANT_HOLD_PRESENTS"));
@@ -10429,6 +10444,112 @@ void compute_optimize(Program& q) {
         logf("vk: compute pipeline of %016llx: optimized in %lld ms, bound from now on", (unsigned long long)q.key, (long long)ms);
 }
 
+/// (longshot) RX_VK_SKIP_LOG=1: a dispatch left out, named with its program key and why, once per key and reason (skip_log.h)
+void skip_named(uint64_t key, const char* why) {
+    static const bool on = env_on("RX_VK_SKIP_LOG");
+    if (!on) return;
+    static skip_log::Seen seen;
+    if (seen.first(key, why)) logf("vk: dispatch of %016llx left out: %s (RX_VK_SKIP_LOG)", (unsigned long long)key, why);
+    else if (seen.capped()) logf("vk: dispatches left out: %zu programs and reasons named, no more are (RX_VK_SKIP_LOG)", seen.size());
+}
+#define SKIP_DISPATCH(key, why) do { skip_named((key), (why)); SKIP_HERE(); } while (0)
+/// Why a dispatch has no program to run (dispatch: no program, or not translated, or failed)
+const char* why_no_program(const Program* cp, const NvnState& s) {
+    if (!cp) return compute_code_key(s) ? "its program did not translate" : "no compute program bound";
+    if (!cp->ready.load(std::memory_order_acquire)) return "its program is not translated yet";
+    return "its program or its compute pipeline failed";
+}
+
+// ---- (longshot, compiler_service: MoltenVK) a dispatch's compute pipeline that failed beside a giant compile, tried again alone ----
+/// RX_VK_ALONE_TRIES (precompile_handoff.h alone_tries): 2 unset, 0 none
+unsigned compute_alone_tries() {
+    static const unsigned n = precompile_handoff::alone_tries(getenv("RX_VK_ALONE_TRIES"));
+    return n;
+}
+std::mutex alone_mu;
+std::condition_variable alone_cv;
+std::deque<Program*> alone_queue;
+std::unordered_set<const Program*> alone_pending;   // (queued or being tried: its dispatches' skip names that)
+bool compute_retry_pending(const Program& p) {
+    std::lock_guard lk(alone_mu);
+    return alone_pending.count(&p) != 0;
+}
+/// One retry alone: at most compute_alone_tries() times, each once no giant compile is in flight and with none beginning beside it
+/// (precompile_handoff.h retry_alone). Made: its pipeline kept; not made alone either: failed, as a compile that fails is. Then its
+/// compute_state is 2 and the want its dispatch's build took is let go
+void compute_alone_one(Program& q) {
+    const precompile_handoff::Tag t = compute_tag(q);
+    bool made = false;
+    VkResult last = VK_ERROR_INITIALIZATION_FAILED;
+    const auto t0 = std::chrono::steady_clock::now();
+    try {
+        made = precompile_handoff::retry_alone(
+            compile_board(), compute_alone_tries(),
+            [&](unsigned) {
+                VkComputePipelineCreateInfo ci = compute_pipeline_info(q, true);
+                VkPipeline pl = VK_NULL_HANDLE;
+                const Tagged named(t);   // (what a slow compile's line names)
+                last = cached_compute(&ci, &pl);
+                if (last != VK_SUCCESS || !pl) return false;
+                q.compute_pipeline = pl;
+                return true;
+            },
+            [&](unsigned k, bool ok) {
+                logf("vk: compute pipeline of %016llx variant %016llx (%llu SPIR-V words), tried again alone (%u of %u, no other giant "
+                     "compile in flight; RX_VK_ALONE_TRIES): %s (%d)", (unsigned long long)t.key, (unsigned long long)t.variant,
+                     (unsigned long long)t.words, k, compute_alone_tries(), ok ? "made" : "not made", (int)last);
+            });
+    } catch (const std::exception& e) {
+        logf("vk: compute pipeline of %016llx: its retry alone failed: %s", (unsigned long long)t.key, e.what());
+    } catch (...) {
+        logf("vk: compute pipeline of %016llx: its retry alone failed", (unsigned long long)t.key);
+    }
+    if (!made) {
+        q.compute_pipeline = VK_NULL_HANDLE;
+        q.failed = true;
+        logf("vk: compute pipeline of %016llx variant %016llx not made alone either (%u tries): its dispatches are left out",
+             (unsigned long long)t.key, (unsigned long long)t.variant, compute_alone_tries());
+    }
+    st_pipeline_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+    st_pipelines++;
+    pcache_built_since_save++;
+    {
+        std::lock_guard lk(alone_mu);
+        alone_pending.erase(&q);
+    }
+    q.compute_state.store(2, std::memory_order_release);
+    compile_board().unwant();
+}
+/// A dispatch's build that could not make q's pipeline beside a giant compile hands it here (first: what that compile gave): the
+/// retries run on a thread of their own, one at a time in the order they came, so no worker waits for the giants to end. q's
+/// compute_state stays 1 meanwhile: its dispatches are left out and counted as still compiling, never as failed
+void compute_retry_alone(Program& q, VkResult first) {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        thread_stack::thread([] {
+            ub_thread_off();   // (a background thread: see ub_thread_off)
+            for (;;) {
+                Program* q = nullptr;
+                {
+                    std::unique_lock lk(alone_mu);
+                    alone_cv.wait(lk, [] { return !alone_queue.empty(); });
+                    q = alone_queue.front();
+                    alone_queue.pop_front();
+                }
+                compute_alone_one(*q);
+            }
+        }).detach();
+    });
+    const precompile_handoff::Tag t = compute_tag(q);
+    logf("vk: compute pipeline of %016llx variant %016llx (%llu SPIR-V words) not made (%d) beside another giant compile (Metal's "
+         "compiler service may have ended under it): tried again alone, at most %u times; its dispatches are left out until then",
+         (unsigned long long)t.key, (unsigned long long)t.variant, (unsigned long long)t.words, (int)first, compute_alone_tries());
+    std::lock_guard lk(alone_mu);
+    alone_pending.insert(&q);
+    alone_queue.push_back(&q);
+    alone_cv.notify_one();
+}
+
 void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
     PROF(PROF_DISPATCH);
     DispatchClock dclock;
@@ -10501,8 +10622,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                                (force_stub && cp->stages[0].info.uses_cooperative_matrix &&
                                 (force_stub >= 2 || !gameplay_network(cp->key))));
     if ((!cp || cp->failed || slow_network) && upscale_stub(cmd, s, compute_code_key(s))) return void(st_dispatches++);
-    if (slow_network) SKIP_HERE();   // (an earlier pass of the network: the stub is its last pass)
-    if (!cp || !cp->ready.load(std::memory_order_acquire) || cp->failed) SKIP_HERE();
+    if (slow_network) SKIP_DISPATCH(cp->key, "an earlier pass of a network left out here (its stand-in is the last pass)");
+    if (!cp || !cp->ready.load(std::memory_order_acquire) || cp->failed) SKIP_DISPATCH(cp ? cp->key : compute_code_key(s), why_no_program(cp, s));
     {   // (longshot, RX_VK_SKIP_PROG=<key prefix,...>: those programs' dispatches left out, for diagnosis)
         static const char* skip = getenv("RX_VK_SKIP_PROG");
         if (skip) {
@@ -10511,7 +10632,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             for (const char* q = skip; *q;) {
                 const char* e = q;
                 while (*e && *e != ',') e++;
-                if (e > q && !strncmp(hex, q, (size_t)(e - q))) return;
+                if (e > q && !strncmp(hex, q, (size_t)(e - q))) return skip_named(cp->key, "RX_VK_SKIP_PROG");
                 q = *e ? e + 1 : e;
             }
         }
@@ -10566,7 +10687,11 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             // behind their graphics builds, and its dispatch was left out)
             const VkPipeline cached = on_worker ? VK_NULL_HANDLE : compute_pipeline_cached(p, true);
             if (on_worker) made_how = std::make_shared<std::atomic<uint8_t>>(0);
-            auto build = [job, on_worker, made_how] {
+            // (longshot, compiler_service: MoltenVK) wanted from here until it is made or given up: the precompile behind the game
+            // starts no giant meanwhile (precompile_handoff.h Board), and one this build could not make beside another giant compile
+            // is tried again alone (compute_retry_alone), its dispatches left out and counted as still compiling until then
+            const bool board_on = compiler_service_on();
+            auto build = [job, on_worker, made_how, board_on] {
                 Program& q = const_cast<Program&>(*job);
                 use_counters.made_how = 0;
                 if (on_worker) {
@@ -10591,7 +10716,15 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                 const auto t0 = std::chrono::steady_clock::now();
                 VkPipeline made = VK_NULL_HANDLE;
                 const Tagged tagged(compute_tag(q));   // (what a slow compile's line names)
-                if (const VkResult r = cached_compute(&ci, &made); r != VK_SUCCESS || !made) {
+                precompile_handoff::Board::Span span;
+                if (board_on) span = compile_board().play_begin(compile_tag.words);
+                const VkResult r = cached_compute(&ci, &made);
+                const bool beside = board_on && compile_board().overlapped(span);
+                if (board_on) compile_board().play_end(span);
+                const bool retry = (r != VK_SUCCESS || !made) && beside && r == VK_ERROR_INITIALIZATION_FAILED && compute_alone_tries() > 0;
+                if (retry) {
+                    if (made) vkDestroyPipeline(dev.device, made, nullptr);
+                } else if (r != VK_SUCCESS || !made) {
                     static std::atomic<int> told{0};
                     if (told++ < 20) logf("vk: compute pipeline of %016llx not made (%d)", (unsigned long long)q.key, (int)r);
                     q.failed = true;
@@ -10607,7 +10740,9 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                 st_pipelines++;
                 pcache_built_since_save++;
                 if (made_how) made_how->store(use_counters.made_how ? use_counters.made_how : 3, std::memory_order_relaxed);
+                if (retry) return compute_retry_alone(q, r);   // (compute_state stays 1; the want goes when the retry ends)
                 q.compute_state.store(2, std::memory_order_release);
+                if (board_on) compile_board().unwant();
             };
             // (from a cache, or compiled on a worker; on_worker: as the worker made it, once it has, below)
             if (use.on) use.pipeline(false, true);
@@ -10617,14 +10752,16 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                 st_pipelines++;
                 p.compute_state.store(2, std::memory_order_release);
             } else {
-                auto failed = [job]() noexcept {
+                auto failed = [job, board_on]() noexcept {
                     Program& q = const_cast<Program&>(*job);
                     q.compute_pipeline = VK_NULL_HANDLE;
                     q.failed = true;
                     q.compute_state.store(2, std::memory_order_release);
+                    if (board_on) compile_board().unwant();
                 };
                 // (first: a dispatch is a pass over the scene (its light, its exposure), left out while it builds; the
                 // mesh fallback's are a model each. Kokiri Forest's first dispatch on a UHD Graphics waited minutes behind them)
+                if (board_on) compile_board().want();
                 if (serial) jobs_push_serial(std::move(build), failed, true);
                 else jobs_push(std::move(build), true, nullptr, failed);
             }
@@ -10640,15 +10777,17 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         if (p.compute_state.load(std::memory_order_acquire) != 2) {
             static std::atomic<int> told{0};
             if (told++ < 40) logf_at(log_debug, "vk: dispatch of %016llx left out: its compute pipeline is still compiling", (unsigned long long)p.key);
+            skip_named(p.key, compute_retry_pending(p) ? "its compute pipeline waits to be tried again alone (RX_VK_ALONE_TRIES)"
+                                                       : "its compute pipeline is still compiling");
             st_pending_skips++;
             use.skipped();
             return;
         }
-        if (p.failed || !p.compute_pipeline) SKIP_HERE();
+        if (p.failed || !p.compute_pipeline) SKIP_DISPATCH(p.key, "its compute pipeline was not made");
     }
     ParLock plk(!p.compute_pipeline);
     if (!p.compute_pipeline && !taau_key(p.key)) {   // (a stood-in network is never compiled)
-        if (!program_cache_complete(p)) SKIP_HERE();   // (read without its code: see above)
+        if (!program_cache_complete(p)) SKIP_DISPATCH(p.key, "its code did not read from the program cache");   // (read without its code: see above)
         pcache_init();
         VkComputePipelineCreateInfo ci = compute_pipeline_info(p, true);   // (RX_VK_NOOPT=1, as for graphics pipelines above)
         const auto t0 = std::chrono::steady_clock::now();
@@ -10662,7 +10801,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             if (told++ < 20) logf("vk: compute pipeline of %016llx not made (%d)", (unsigned long long)p.key, (int)made);
             p.compute_pipeline = VK_NULL_HANDLE;
             p.failed = true;
-            SKIP_HERE();
+            SKIP_DISPATCH(p.key, "its compute pipeline was not made");
         }
         {
             const int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
@@ -10728,7 +10867,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     if (fsr3_stand_in(cmd, s, p)) return void(st_dispatches++);
     if (temporal_stand_in(cmd, s, p)) return void(st_dispatches++);
     if (taau_stand_in(cmd, s, p)) return void(st_dispatches++);
-    if (!p.compute_pipeline) SKIP_HERE();
+    if (!p.compute_pipeline) SKIP_DISPATCH(p.key, "no compute pipeline (a network whose stand-in did not take it)");
     dump_ssbos(cmd, p, "before");
     if (!p.dispatched.load(std::memory_order_relaxed)) compute_variant_note(p.key, p.variant);   // (which variant: this install's own)
     if (!p.dispatched.exchange(true, std::memory_order_relaxed)) compute_note(p.key), state_record_compute(p.key);
@@ -10738,7 +10877,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     }
     const VkPipeline optimized = p.compute_optimized.load(std::memory_order_acquire);   // (compute_optimize)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, optimized ? optimized : p.compute_pipeline);
-    if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) SKIP_HERE();
+    if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) SKIP_DISPATCH(p.key, "its descriptors were not bound");
     push_constants(cmd, p, nullptr);
     gprof_begin(cmd);
     if (stats_frame_now()) {   // (EvilOOT, RX_VK_DRAW_STATS) the pointers this dispatch's small buffers hold
@@ -10787,7 +10926,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         }
         if (indirect) {
             BufferRef args = gpu_buffer_bind(indirect, 12, false);
-            if (!args) SKIP_HERE();
+            if (!args) SKIP_DISPATCH(p.key, "its indirect grid's buffer was not bound");
             if (grid_patch_at != UINT64_MAX) {   // (PR 252) the grid as the GPU has it, into the program's c0 (the full barrier
                 // above: the pass that wrote the arguments is done)
                 const VkBufferCopy gc{args.offset, grid_patch_at, 12};

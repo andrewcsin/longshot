@@ -208,15 +208,16 @@ def build(args, tree, folder):
     return exe
 
 
-def run(args, exe, *argv):
+def run(args, exe, *argv, quiet=False):
     command = [str(exe), *map(str, argv)]
     if args.arch and sys.platform == 'darwin':
         command = ['arch', '-' + args.arch, *command]
     # (a clean environment for the translator's switches: RX_VK_* and EDEN_* change what it emits)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('RX_', 'EDEN_'))}
     done = subprocess.run(command, capture_output=True, text=True, env=env)
-    print(done.stdout, end='', flush=True)
-    print(done.stderr, end='', flush=True)
+    if not quiet:
+        print(done.stdout, end='', flush=True)
+        print(done.stderr, end='', flush=True)
     return done
 
 
@@ -277,7 +278,8 @@ def main():
         if args.base_tree:
             base = build(args, args.base_tree.resolve(), folder / 'base')
             base_out = folder / 'base-modules'
-            run(args, base, base_out, '%x' % ALL)   # (its own checks may fail: only its native modules are compared)
+            # (its own checks do not apply, MoltenVK there being every stage, and are not printed: only its native modules count)
+            run(args, base, base_out, '%x' % ALL, quiet=True)
             same = 0
             for spv in sorted(out.glob('*-native.spv')):
                 other = base_out / spv.name

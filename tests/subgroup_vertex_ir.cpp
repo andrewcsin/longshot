@@ -362,9 +362,9 @@ void program(Stage stage, const char* stage_name, Op op, const char* op_name, u3
         if (!want.defined && er != words[0]) ++bad_own;   // (the moltenvk module's choice where the guest's is undefined)
         if (er != nr || ep != np) ++bad_same;
         // (where the model says the guest reads a lane that is not active, the native module read another invocation; it may read
-        // one elsewhere too, a shuffle out of bounds or one REDUX.SUM drops, which the select or the ballot then discards)
+        // one elsewhere too, a shuffle out of bounds or one REDUX.SUM drops, which the select or the ballot then discards. The
+        // moltenvk module must run no subgroup operation at all: checked below)
         if (!want.defined && !n.undefined[i]) ++bad_flag;
-        if (e.undefined[i]) ++bad_flag;
     }
     if (e.subgroup_ops) fail(name, "the moltenvk module still runs " + std::to_string(e.subgroup_ops) + " subgroup operations");
     if (bad_model_e) fail(name, std::to_string(bad_model_e) + " invocations of the moltenvk module differ from the guest's lane 0");

@@ -732,7 +732,7 @@ std::atomic<int64_t> pcache_built_since_save{0};
 // size: data the cache took in since. The pipeline creation feedback cannot tell the new ones apart: NVIDIA's driver reports
 // most precompiled pipelines as not found in the app's cache (~460 of ~12,900 here), which it then serves from its own.
 std::atomic<size_t> pcache_saved_size{0};
-bool pcache_no_save = false;   // (RX_VK_PCACHE_LOAD=0: pcache_init)
+bool pcache_no_save = false;   // (the files not read: pcache_init)
 // (longshot) Held shared by what uses pcache once other threads may (create_cached; a save's reads of its data), and alone by a
 // merge into it (a preparation phase's worker caches, worker_caches.h): vkMergePipelineCaches needs its destination to itself
 // (vk.xml: dstCache externsync), and the asks of pcache by a phase's stragglers go on beside the merge of a phase left running
@@ -942,10 +942,15 @@ PlayCache* play_cache_make() {
     g->alone = worker_caches_on();
     return g;
 }
+bool pcache_files_unused();  // (below, with pcache_load_off)
 /// (the start-up done, vk_main's start) play begins: what is made from now on goes into the play generations
 void play_cache_begin() {
     static const bool off = getenv("RX_VK_PLAY_CACHE") && atoi(getenv("RX_VK_PLAY_CACHE")) == 0;
-    if (pcache_no_save || off || !pcache || !dev.vk13.pipelineCreationCacheControl || play_cache.load()) return;
+    // (the files not read, RX_VK_PCACHE_LOAD=0: no play generation, what play makes goes into the one cache and nothing is saved;
+    // but where the files are not used at all, MoltenVK's pcache_files_unused, play still makes its pipelines into a generation,
+    // in memory, for its compiles in caches of their own (alone), and play_cache_save writes none of it)
+    if ((pcache_no_save && !pcache_files_unused()) || off || !pcache || !dev.vk13.pipelineCreationCacheControl || play_cache.load())
+        return;
     if (PlayCache* g = play_cache_make()) {
         play_cache.store(g);
         logf("vk: pipeline cache: what play makes goes into play files (RX_VK_PLAY_CACHE=0: into the one cache)");
@@ -957,8 +962,12 @@ void predicted_use_log();   // (below, with the predicted pipelines)
 /// (PcacheFetch), which is never held across the wait for a generation's users. With the fetch lock on, a bounded save (the
 /// window's close, the background save's poll) waits for the users that long too: a build stuck in the driver leaves its
 /// generation for a next save, and neither the save nor a close behind it (mu) hangs. With the lock off the users are waited
-/// for as before. The close's worst case: wait_ms for the users, then wait_ms for each of play_file_write's two fetches
+/// for as before. The close's worst case: wait_ms for the users, then wait_ms for each of play_file_write's two fetches.
+/// Where the cache's files are not used (pcache_files_unused: MoltenVK), nothing: the generation stays as it is, in memory, and
+/// no play file is written, as no start reads one (written, they would pile up: they are taken into the main file only where
+/// they are read, play_files_merge)
 void play_cache_save(int wait_ms = -1, bool queue = true) {
+    if (pcache_files_unused()) return;
     static std::mutex mu;   // (a save's thread and the window's close, pipeline_cache_close)
     std::lock_guard lk(mu);
     static std::vector<PlayCache*> unsaved;
@@ -1094,10 +1103,25 @@ bool play_cache_in_use() { return play_cache.load() != nullptr; }
 
 // (RX_VK_PCACHE_LOAD=0, an A/B of what the file costs in memory: its 2.5 GB read whole and held by the driver. The cache
 // starts empty and is not saved; the driver's own shader cache is all there is)
+// (longshot) Unset, the device's default: not read on MoltenVK (vk_vendor.h pcache_no_load), read everywhere else as before.
+// RX_VK_PCACHE_LOAD=1 reads them on MoltenVK too. Read once, after the device is made (pcache_drop_stale and pcache_init ask)
 bool pcache_load_off() {
-    static const bool off = [] { const char* e = getenv("RX_VK_PCACHE_LOAD"); return e && env_value_off(e); }();   // (longshot_env.h: 0/off/false/no)
+    static const bool off = [] {
+        if (const char* e = getenv("RX_VK_PCACHE_LOAD")) return env_value_off(e);   // (longshot_env.h: 0/off/false/no, or empty)
+        return dev.fixes.pcache_no_load;
+    }();
     return off;
 }
+/// (longshot) The files not read, on a driver whose own cache carries nothing across runs that a cache-only ask finds (MoltenVK,
+/// vk_vendor.h pcache_no_load): then nothing at all goes from one start to the next through the pipeline cache. Neither the main
+/// file nor the play files are read, neither is written (pcache_no_save; play_cache_save), the stamp is left alone
+/// (pcache_drop_stale), and RX_VK_LOAD=create's marker that the notes are in the cache does not hold at a later start
+/// (precompile_run). Saving was kept nowhere it is still read: the prepare's record (prepared_for, its own file and stamp),
+/// --prepare-shaders (whose saved cache only a play start that reads it would use) and the warm pass's libraries
+/// (pcache_saved_now, graphics pipeline libraries, which MoltenVK does not have) read nothing of it; a start with
+/// RX_VK_PCACHE_LOAD=1 makes and saves its own, and its stamp, as on every other driver. Elsewhere RX_VK_PCACHE_LOAD=0 keeps its
+/// meaning: the driver's own cache answers there, nothing is read or saved and play makes no generation (play_cache_begin)
+bool pcache_files_unused() { return pcache_load_off() && dev.fixes.pcache_no_load; }
 /// (longshot) The pipeline cache's files go when they were made for another translator than this one (program_cache_stamp,
 /// which the program cache and the prepare record start over by): their pipelines can no longer be hit, and the file only grew,
 /// read whole at every start and held by the driver (pcache_stamp.h). Once a run, before the first of pcache_init and
@@ -1135,6 +1159,9 @@ void pcache_init() {
     }
     logf("vk: pipeline cache %s (%zu KB)", pcache_path.c_str(), data.size() >> 10);
     data = {};
+    if (pcache_files_unused())
+        logf("vk: pipeline cache: its files are neither read nor written on MoltenVK, play files neither: a cache read in is compiled "
+             "again one library after another, slower than its pipelines compiled anew (RX_VK_PCACHE_LOAD=1: read and written)");
     if (pcache && !off) play_files_merge();
     // (what it holds as read, the play files too: a save of data that size has nothing to add to the files)
     size_t held = 0;
@@ -9236,8 +9263,9 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     // caches alone never meets a pipeline the prepare should have compiled. The first start after a preparation builds them
     // there and lets each go, precompile_warm: before the game, and never more of them alive than workers)
     if (programs_load_at_create()) {
-        // (the pipeline cache's files dropped at this start, pcache_drop_stale: what the marker says is in them is gone)
-        if (pcache_drop_stale()) remove(precompile_built_path().c_str());
+        // (the pipeline cache's files dropped at this start, pcache_drop_stale: what the marker says is in them is gone; nor where
+        // they are not used, pcache_files_unused: a later start's cache holds nothing of what the warm built)
+        if (pcache_drop_stale() || pcache_files_unused()) remove(precompile_built_path().c_str());
         if (!precompile_covers_notes()) precompile_warm(progress);
         if (precompile_covers_notes()) return precompile_at_create();
         // (the window was closed in it; or this is the preparation's own process, which leaves no marker: its warm filled

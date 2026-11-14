@@ -138,7 +138,8 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   is not ready is left out when its targets hold an earlier frame's picture and waits otherwise (TOTK's
   `TOTK_PIPE_SKIP` rule; `RX_VK_PIPE_WAIT=1` always waits). The pipeline cache persists (`cache/longshot_vk_pipelines.bin` in
   the game folder); on MoltenVK, which locks a pipeline cache across each compile, every preparation worker compiles with a
-  cache of its own, merged into it after (`worker_caches.h`).
+  cache of its own, merged into it after (`worker_caches.h`), and the cache's files are neither read nor written (`vk_vendor.h`
+  `pcache_no_load`: a saved MoltenVK cache is compiled again one library at a time as it is read; `RX_VK_PCACHE_LOAD=1`).
 - **Uniform updates** (`UPDATE_UB`) go to guest memory at the end of their recording; draws after one bind a copy
   of the range with it applied (`ub_overlay`).
 - **The VRAM mirror** (`vk_memory.cpp`, TOTK's): pools bound as buffers get a device-local copy at the next

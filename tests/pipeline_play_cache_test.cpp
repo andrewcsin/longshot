@@ -53,6 +53,7 @@ struct {
     int device = 1;
     struct { bool pipelineCreationCacheControl = true; } vk13;
     struct { unsigned vendorID = 0; } props;   // (not Intel: the fetch lock only with RX_VK_PCACHE_FETCH_LOCK=1)
+    struct { bool pcache_no_load = false; } fixes;   // (vk_vendor.h: MoltenVK's, the cache's files not used; but in "unused")
 } dev;
 VkPipelineCache pcache = nullptr;
 bool pcache_no_save = false;   // (pcache_init sets this in the renderer)
@@ -239,6 +240,7 @@ thread_local struct { uint8_t made_how = 0; } use_counters;
 std::shared_mutex pcache_mu;
 bool worker_caches_flag = false;
 bool worker_caches_on() { return worker_caches_flag; }
+// (vk_draw.cpp's pcache_files_unused comes with pcache_init, below: MoltenVK's dev.fixes.pcache_no_load, set in "unused")
 #include "worker_caches.h"
 // (vk_draw.cpp's worker_cache_calls: the model's caches)
 const worker_caches::Calls worker_cache_calls{
@@ -585,6 +587,23 @@ int run(const std::string& name) {
         CHECK(has(g->cache, 30) && g->compiled == 3);
         play_cache_save();
         CHECK(file_keys(play_path(1)) == (std::set<uint64_t>{2, 4, 30, 31}) && keys_of(pcache) == std::set<uint64_t>{1});
+    } else if (name == "unused") {
+        // (pcache_files_unused, MoltenVK's: play still makes its pipelines into a generation, but a save writes no play file and
+        // leaves the generation in place, in memory: no start reads one, and unread they would pile up)
+        dev.fixes.pcache_no_load = true;
+        write_file(pcache_path, "FAKE", {1});
+        pcache_init();   // (as a start does: the file left unread, nothing to be saved)
+        CHECK(pcache && pcache_files_unused() && pcache_no_save && cache_reads == 0 && keys_of(pcache).empty());
+        play_cache_begin();
+        PlayCache* g = play_cache.load();
+        CHECK(g && g->cache);
+        CHECK(make(60) == VK_SUCCESS && make(61) == VK_SUCCESS && has(g->cache, 60) && has(g->cache, 61));
+        play_cache_save();
+        CHECK(!exists(play_path(1)) && play_cache.load() == g && destroys == 0 && play_seq == 0);
+        CHECK(make(60, VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) == VK_SUCCESS && compiles == 2);   // (still there)
+        play_cache_save();
+        CHECK(!exists(play_path(1)) && !exists(play_path(2)) && keys_of(pcache).empty());
+        CHECK(!pcache_saved_now() && file_keys(pcache_path) == std::set<uint64_t>{1});   // (the file as it was)
     } else if (name == "off" || name == "no-control") {
         if (name == "no-control") dev.vk13.pipelineCreationCacheControl = false;
         pcache = cache_of({});

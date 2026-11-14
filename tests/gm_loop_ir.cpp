@@ -495,16 +495,24 @@ int main(int argc, char** argv) {
             if (!kTree) throw std::runtime_error("--gpu needs Profile::search_tables_in_loops");
             gpu::dir = argv[3];
             std::filesystem::create_directories(gpu::dir);
+            // (this Mac's profile; the loop forms first, then the written-out ones, smaller first: a written-out compile that runs
+            // past the route's time, or ends in a compiler-service failure, leaves the loop forms measured)
             const Profile m{mac(renderer)};
-            for (const BigShape& s : {big, two}) {
+            struct Made {
+                BigShape shape;
+                std::vector<u32> written, looped, expect;
+            };
+            std::vector<Made> made;
+            for (const BigShape& s : {two, big}) {
                 const auto build{[s](Fixture& f) { build_big(f, s); }};
-                const std::vector<u32> written{emit_form(build, m, {}, Form::Written)};
-                const std::vector<u32> looped{emit_form(build, m, {}, Form::Apple)};
-                const std::vector<u32> expect{big_run(written, s, 0, nullptr)};
-                if (big_run(looped, s, 0, nullptr) != expect) throw std::runtime_error(s.name + ": the GPU inputs' CPU runs differ");
-                gpu::big_case("gl-" + s.name + "-written", "gl-" + s.name + "-written", written, s, expect);
-                gpu::big_case("gl-" + s.name + "-loop", "gl-" + s.name + "-loop", looped, s, expect);
+                Made x{s, emit_form(build, m, {}, Form::Written), emit_form(build, m, {}, Form::Apple), {}};
+                x.expect = big_run(x.written, s, 0, nullptr);
+                if (big_run(x.looped, s, 0, nullptr) != x.expect) throw std::runtime_error(s.name + ": the GPU inputs' CPU runs differ");
+                made.push_back(std::move(x));
             }
+            for (const Made& x : made) gpu::big_case("gl-" + x.shape.name + "-loop", "gl-" + x.shape.name + "-loop", x.looped, x.shape, x.expect);
+            for (const Made& x : made)
+                gpu::big_case("gl-" + x.shape.name + "-written", "gl-" + x.shape.name + "-written", x.written, x.shape, x.expect);
             std::ofstream manifest(gpu::dir / "manifest.txt", std::ios::binary);
             manifest << gpu::manifest;
             if (!manifest) throw std::runtime_error("cannot write manifest.txt");

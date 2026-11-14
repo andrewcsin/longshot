@@ -30,7 +30,8 @@ static void carrier_emit(CoopRelay *r, const CoopAddr *to, const uint8_t *data, 
 }
 static void snapshot(CoopRelay *r) {
     static const char *const names[] = {"rx", "malformed", "bad_tag", "no_member", "wrong_addr", "rate_limited",
-        "challenges", "joins", "rejoins", "leaves", "drops", "forwarded", "rooms_made", "kicks", "egress_limited", "repeats", "join_charges"};
+        "challenges", "joins", "rejoins", "leaves", "drops", "forwarded", "rooms_made", "kicks", "egress_limited", "repeats", "join_charges",
+        "stun", "stun_small", "replies_limited"};
     printf("S {\"room\":%u,\"locator\":\"", r->room);
     hex_out(r->locator, 16);
     printf("\",\"members\":[");
@@ -44,12 +45,12 @@ static void snapshot(CoopRelay *r) {
                comma ? "," : "", i, m->live, m->maker, (unsigned long long)m->session, address);
         comma = 1;
     }
-    unsigned joins = 0, challenges = 0, failed = 0;
+    unsigned joins = 0, challenges = 0, replies = 0, failed = 0;
     for (unsigned i = 0; i < RELAY_NET_SLOTS; i++) if (r->networks[i].state == 1) {
-        if (r->networks[i].kind == 1) joins++; else challenges++;
+        if (r->networks[i].kind == 1) joins++; else if (r->networks[i].kind == 3) replies++; else challenges++;
     }
     for (unsigned i = 0; i < RELAY_HISTORY; i++) failed += r->failed[i].reason != 0;
-    printf("],\"netjoins\":%u,\"netchallenges\":%u,\"failed\":%u,\"sessions\":%u,\"stats\":{", joins, challenges, failed, r->session_count);
+    printf("],\"netjoins\":%u,\"netchallenges\":%u,\"netreplies\":%u,\"failed\":%u,\"sessions\":%u,\"stats\":{", joins, challenges, replies, failed, r->session_count);
     for (unsigned i = 0; i < R_STATS; i++) printf("%s\"%s\":%llu", i ? "," : "", names[i], (unsigned long long)r->stats[i]);
     printf("}}\n");
     if (log_len) { printf("L "); hex_out(log_text, log_len); printf("\n"); log_len = 0; log_text[0] = 0; }
@@ -113,6 +114,10 @@ static int drive(void) {
         } else if (line[0] == 'B') {
             /* Bound reached without 4096 handshakes: use the actual refusal and kick paths afterwards. */
             r->banned_count = RELAY_HISTORY;
+        } else if (line[0] == 'S') {
+            int on = 1;
+            CHECK(sscanf(line + 1, "%d", &on) == 1, "STUN switch");
+            r->stun = on != 0;
         } else CHECK(0, "unknown driver command");
         snapshot(r);
     }
@@ -272,6 +277,28 @@ static void host_settings(const char *mode) {
     if (fails) printf("%s", log_text ? log_text : "");
     printf("host-relay: settings %s %s\n", mode, fails ? "FAILED" : "passed");
 }
+/* HOS_COOP_RELAY_STUN: unset is on; set, the switches' rule (env_value_off: empty, 0, false, off, no are off). */
+static void host_stun_settings(void) {
+    static const struct { const char *value; int on; } cases[] = {
+        {NULL, 1}, {"", 0}, {"0", 0}, {" 0 ", 0}, {"false", 0}, {"FALSE", 0}, {"off", 0}, {"no", 0}, {"1", 1}, {"on", 1}, {"yes", 1}, {"x", 1}};
+    uint8_t locator[16], key[32];
+    coop_room_keys(ROOM_SECRET, locator, key);
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; i++) {
+        int expected = cases[i].on;
+#ifdef _WIN32
+        if (cases[i].value && !cases[i].value[0]) expected = 1;   /* a Windows process cannot hold an empty variable: it is unset */
+#endif
+        set_env("HOS_COOP_RELAY_STUN", cases[i].value);
+        CHECK(coop_relay_stun_enabled() == expected, "STUN switch environment rule");
+        CoopRelay *r = coop_relay_start(0, locator, 17, 12345);
+        CHECK(r != NULL, "relay starts");
+        if (!r) continue;
+        CHECK((r->stun != 0) == expected, "the started relay has the switch");
+        CHECK(coop_relay_stop(&r) && !r, "relay stops");
+    }
+    set_env("HOS_COOP_RELAY_STUN", NULL);
+    printf("host-relay: stun settings %s\n", fails ? "FAILED" : "passed");
+}
 int main(int argc, char **argv) {
     if (argc > 1 && (!strcmp(argv[1], "--relay") || !strcmp(argv[1], "--signal-child"))) return session_fixture_main(argc, argv);
     coop_lock_init(&log_lock);
@@ -283,9 +310,18 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "--serve")) return serve((unsigned)atoi(argv[2]));
     if (argc == 2 && !strcmp(argv[1], "--lifetime")) host_lifetime();
     else if (argc == 3 && !strcmp(argv[1], "--settings")) host_settings(argv[2]);
+    else if (argc == 2 && !strcmp(argv[1], "--stun-settings")) host_stun_settings();
     else if (argc == 2 && !strcmp(argv[1], "--defaults")) {
         CHECK(COOP_RELAY_PACKET_RATE == 480 && COOP_RELAY_PACKET_BURST == 960 && COOP_RELAY_BYTE_RATE == 262144 &&
               COOP_RELAY_BYTE_BURST == 524288, "promised member defaults");
+        CoopRelay *fresh = calloc(1, sizeof *fresh);
+        CHECK(fresh != NULL, "allocate relay");
+        if (fresh) {
+            relay_init(fresh, 0);
+            CHECK(fresh->limits.reply_rate == 20 && fresh->limits.reply_burst == 100 && fresh->stun == 1,
+                  "promised answer budget (20 a second, burst 100) and STUN on by default");
+            free(fresh);
+        }
         printf("host-relay: defaults %s; fixed state %u bytes\n", fails ? "FAILED" : "passed", (unsigned)sizeof(CoopRelay));
     } else return 2;
     return fails != 0;

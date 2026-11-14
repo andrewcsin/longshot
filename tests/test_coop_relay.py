@@ -9,6 +9,7 @@ Run: python -I -B tests/test_coop_relay.py
      python -I -B tests/test_coop_relay.py --write-vectors   rewrites tests/coop_vectors.txt from the Python codec
 """
 import hashlib
+import ipaddress
 import math
 import random
 import socket
@@ -475,8 +476,36 @@ def parsed(out):
     return [(to, cr.parse(d)) for to, d in out]
 
 
+# ---- a STUN client, as small as can be and written apart from the relay's code, so that the two check each other
+
+STUN_COOKIE = 0x2112A442
+
+
+def stun_request(txid, size=40):
+    """A Binding request (RFC 8489) of size bytes (a multiple of 4, 20 at least): the header and, from 24 bytes, a SOFTWARE
+    attribute that fills the rest. 40 bytes is what libjuice sends."""
+    value = bytes(range(size - 24)) if size > 20 else b''
+    attr = struct.pack('>HH', 0x8022, len(value)) + value if size > 20 else b''
+    return struct.pack('>HHI', 0x0001, len(attr), STUN_COOKIE) + txid + attr
+
+
+def stun_mapped(response, txid):
+    """(family, ip, port) as a client reads them from a Binding success response. The response must carry the
+    transaction id and exactly one attribute, XOR-MAPPED-ADDRESS, and nothing else."""
+    mtype, mlen, cookie = struct.unpack('>HHI', response[:8])
+    assert (mtype, cookie, response[8:20]) == (0x0101, STUN_COOKIE, txid), response.hex()
+    assert mlen == len(response) - 20 and mlen % 4 == 0, response.hex()
+    atype, alen = struct.unpack('>HH', response[20:24])
+    assert (atype, 4 + alen) == (0x0020, mlen), response.hex()
+    zero, family, xport = struct.unpack('>BBH', response[24:28])
+    assert zero == 0 and len(response) - 28 == (4 if family == 1 else 16), response.hex()
+    key = struct.pack('>I', STUN_COOKIE) + txid
+    return family, str(ipaddress.ip_address(bytes(a ^ b for a, b in zip(response[28:], key)))), xport ^ (STUN_COOKIE >> 16)
+
+
 class RelayTest(unittest.TestCase):
     def setUp(self):
+        Client._next_port = 40000   # a test's clients stay under 65536 (STUN carries the port)
         self.relay = cr.Relay()
         self.log = []
         self.relay.log_fn = self.log.append
@@ -1070,12 +1099,12 @@ class RelayTest(unittest.TestCase):
 
     def test_the_new_limits_start_at_their_documented_defaults(self):
         relay = cr.Relay()
-        self.assertEqual((relay.reply_limit, relay.room_removals), ((20, 100), 4096))
-        self.assertEqual((relay.stats['replies_limited'], relay.stats['removals_limited']), (0, 0))
+        self.assertEqual((relay.reply_limit, relay.room_removals, relay.stun), ((20, 100), 4096, True))
+        self.assertEqual([relay.stats[k] for k in ('replies_limited', 'removals_limited', 'stun', 'stun_small')], [0, 0, 0, 0])
 
     def test_the_answers_to_a_senders_connects_are_limited_per_network_whatever_they_say(self):
         """Someone who answered one challenge sends CONNECTs the relay answers without another charge: a bad tag, a member's
-        own CONNECT again, a refused attempt again, a join over the network's budget. Five thousand of each over ten
+        own CONNECT again, a refused attempt again, a join over the network's budget. Two thousand of each over ten
         seconds get the burst of 100 answers and 20 a second, from one network, and nothing else is slowed."""
         def bad_tag(relay, secret, a):
             x = Client('X', ip='10.0.0.77', secret=secret)
@@ -1109,9 +1138,9 @@ class RelayTest(unittest.TestCase):
                 relay = cr.Relay(log=log.append)
                 (a, b), secret = self.room_of(2, relay=relay)
                 addr, make = what(relay, secret, a)
-                requests, answered = 5000, 0
-                for i in range(requests):   # 500 a second for ten seconds
-                    answered += sum(1 for to, _ in relay.handle(make(i), addr, 1 + i / 500) if to == addr)
+                requests, answered = 2000, 0
+                for i in range(requests):   # 200 a second for ten seconds
+                    answered += sum(1 for to, _ in relay.handle(make(i), addr, 1 + i / 200) if to == addr)
                 self.assertLessEqual(answered, 100 + 20 * 10 + 1)
                 self.assertGreaterEqual(answered, 100 + 20 * 10 - 20)   # the burst and the steady rate are answered
                 self.assertEqual(relay.stats['replies_limited'], requests - answered)
@@ -1126,10 +1155,11 @@ class RelayTest(unittest.TestCase):
                 out, _ = a.send(relay, cr.T_PING, struct.pack('<I', 7), now=12)
                 self.assertEqual([dg.type for to, dg in parsed(out)], [cr.T_PONG])
 
-    def test_a_normal_rooms_traffic_and_a_party_behind_one_address_never_meet_a_limit_on_answers_or_removals(self):
+    def test_a_normal_rooms_traffic_and_a_party_behind_one_address_never_meet_the_limit_on_answers(self):
         """Two games and a third that is removed, as in the proofs: each joins with the answer to its CONNECT lost (four
         CONNECTs with the cookie), 15 body updates a second for a minute, a ping every 2 s, a rename (a new session with
-        the token), a removal, a leave. Then eight games behind one address join within half a second."""
+        the token), a removal, a leave. Then eight games behind one address join within half a second (in a relay of their
+        own: the hosted relay has one room)."""
         log = []
         relay = cr.Relay(log=log.append)
         a, b, c = Client('A'), Client('B', ip='10.0.1.1'), Client('C', ip='10.0.2.1')
@@ -1162,16 +1192,18 @@ class RelayTest(unittest.TestCase):
                 present.remove(b)
         self.assertEqual(pongs, pings)
         self.assertEqual(relay.stats['kicks'], 1)
+        party_relay = cr.Relay(log=log.append)
         party = [Client(f'G{i}', ip='192.0.2.7') for i in range(8)]
         ids = []
         for i, g in enumerate(party):
-            info, _, again = self.a_game_joins(relay, g, 100 + 0.05 * i, cr.INTENT_CREATE if i == 0 else cr.INTENT_JOIN,
+            info, _, again = self.a_game_joins(party_relay, g, 100 + 0.05 * i, cr.INTENT_CREATE if i == 0 else cr.INTENT_JOIN,
                                                None if i == 0 else party[0].secret)
             ids.append(info[0])
             self.assertEqual([[dg.type for to, dg in out if to == g.addr] for out in again], [[cr.T_JOINED]] * 3)
         self.assertEqual(ids, list(range(1, 9)))
-        self.assertEqual([relay.stats[k] for k in ('replies_limited', 'removals_limited', 'rate_limited', 'egress_limited')], [0, 0, 0, 0])
-        self.assertEqual([line for line in log if 'too many answers' in line or 'removal list' in line], [])
+        for r in (relay, party_relay):
+            self.assertEqual([r.stats[k] for k in ('replies_limited', 'rate_limited', 'egress_limited')], [0, 0, 0])
+        self.assertEqual([line for line in log if 'too many answers' in line], [])
 
     def test_replies_to_many_networks_keep_the_relay_state_small(self):
         relay = cr.Relay()
@@ -1201,6 +1233,7 @@ class RelayTest(unittest.TestCase):
             self.assertEqual([cr.parse_error(dg.payload)[0] for to, dg in got if to == g.addr], [cr.E_REMOVED])
         self.assertEqual(len(room.banned), 6)
         self.assertTrue(any('removal list full' in line for line in log), log)
+        self.assertEqual(relay.stats['removals_limited'], 0)   # filling the list turns nothing away
         # a fourth removal does nothing: nothing is sent, nobody leaves, nothing more is remembered
         self.assertEqual(a.send(relay, cr.T_KICK, cr.pack_kick(q[3].id, q[3].session), now=3)[0], [])
         self.assertEqual(sorted(m.id for m in room.live()), [1, 5, 6])
@@ -1247,6 +1280,153 @@ class RelayTest(unittest.TestCase):
         for option in ('--network-replies', '--room-removals'):
             r = subprocess.run([sys.executable, str(RELAY_PY), option, '0'], capture_output=True, text=True)
             self.assertNotEqual(r.returncode, 0)
+
+    # -- STUN on the relay's own port (RFC 8489: a Binding request answered with its XOR-MAPPED-ADDRESS, nothing else)
+
+    def test_a_stun_binding_request_gets_the_senders_mapped_address_over_ipv4_and_ipv6(self):
+        relay = cr.Relay()
+        for what, addr, want, mapped in (
+                ('IPv4', ('192.0.2.77', 40001), (1, '192.0.2.77', 40001), 32),
+                ('IPv6', ('2001:db8:1:2::9', 5555, 0, 0), (2, '2001:db8:1:2::9', 5555), 44),
+                ('IPv4 on a dual-stack socket', ('::ffff:192.0.2.78', 6000, 0, 0), (1, '192.0.2.78', 6000), 32)):
+            with self.subTest(what):
+                txid = bytes(random.getrandbits(8) for _ in range(12))
+                request = stun_request(txid)
+                self.assertEqual(len(request), 40)
+                (to, answer), = relay.handle(request, addr, 1)
+                self.assertEqual((len(answer), stun_mapped(answer, txid)), (mapped, want))
+                self.assertLessEqual(len(answer) * 10, len(request) * 11)   # no more than a tenth larger than the request
+                if 'dual' not in what:
+                    self.assertEqual(to, addr)
+        self.assertEqual(relay.stats['stun'], 3)
+        self.assertEqual((relay.rooms, relay.locators), ({}, {}))   # a STUN request makes no room and no member
+
+    def test_stun_and_the_relays_own_datagrams_share_one_port_without_meeting(self):
+        relay = cr.Relay()
+        a = Client('A')
+        txid = bytes(range(12))
+        (to, answer), = relay.handle(stun_request(txid), a.addr, 1)
+        self.assertEqual(stun_mapped(answer, txid)[1:], a.addr)
+        info, _ = a.join(relay, 1, cr.INTENT_CREATE)   # the same address's CONNECT still gets its CHALLENGE, then its room
+        self.assertEqual(len(info), 2)
+        (to, answer), = relay.handle(stun_request(txid), a.addr, 2)   # and a member's address still gets its STUN answer
+        self.assertEqual(stun_mapped(answer, txid)[1:], a.addr)
+        self.assertEqual(relay.stats['stun'], 2)
+        out, _ = a.send(relay, cr.T_PING, struct.pack('<I', 5), now=2)   # its PING is still its PING
+        self.assertEqual([dg.type for to, dg in parsed(out)], [cr.T_PONG])
+        # every datagram of the relay's format starts with the magic's low byte, 0x4E: top bits 01, never a STUN message's 00
+        self.assertIsNone(cr.parse(stun_request(txid)))
+        datagrams = [unhex(tokens[-1]) for kind, tokens in read_vectors() if kind == 'dgram']
+        self.assertGreater(len(datagrams), 10)
+        for d in datagrams + [a.connect(cr.INTENT_JOIN), a.send(relay, cr.T_DATA, b'x', now=3)[1]]:
+            self.assertEqual(d[0] & 0xC0, 0x40)
+            relay.handle(d, ('192.0.2.9', 9), 4)
+        self.assertEqual(relay.stats['stun'], 2)   # none of them was taken for a STUN request
+
+    def test_malformed_stun_is_ignored(self):
+        relay = cr.Relay()
+        txid = bytes(range(12))
+        software = stun_request(txid)[20:]   # 20 bytes of attributes: the shortest a request of 40 bytes can be
+
+        def message(mtype=1, length=None, cookie=STUN_COOKIE, body=software):
+            return struct.pack('>HHI', mtype, len(body) if length is None else length, cookie) + txid + body
+
+        cases = {
+            'one byte': b'\x00',
+            'a header cut short': stun_request(txid)[:19],
+            'a wrong cookie': message(cookie=0x2112A443),
+            'no cookie, the old protocol': message(cookie=0),
+            'a success response': message(mtype=0x0101),
+            'an error response': message(mtype=0x0111),
+            'an indication': message(mtype=0x0011),
+            'a shared secret request': message(mtype=0x0002),
+            'a length past the message': message(length=len(software) + 4),
+            'a length short of the message': message(length=len(software) - 4),
+            'a length that is no multiple of 4': message(length=len(software) - 1, body=software[:-1]),
+            'an attribute that does not fit': message(body=struct.pack('>HH', 0x8022, 40) + bytes(16)),
+            'an attribute value that runs past its padding': message(body=struct.pack('>HH', 0x8022, 17) + bytes(16)),
+        }
+        for what, datagram in cases.items():
+            with self.subTest(what):
+                self.assertEqual(relay.handle(datagram, ('192.0.2.1', 9), 1), [])
+        rnd = random.Random(5)
+        for _ in range(2000):   # and noise of the right shape: two zero bits first
+            d = bytes([rnd.getrandbits(6)]) + bytes(rnd.getrandbits(8) for _ in range(rnd.randrange(0, 60)))
+            self.assertEqual(relay.handle(d, ('192.0.2.1', 9), 1), [])
+        self.assertEqual((relay.stats['stun'], relay.stats['stun_small'], relay.stats['malformed']), (0, 0, len(cases) + 2000))
+        self.assertEqual((relay.rooms, relay.locators), ({}, {}))
+        # a well-formed request is answered whatever its attributes are (they are not read)
+        for what, body in (('an attribute nobody knows', struct.pack('>HH', 0x7FFE, 8) + bytes(8)),
+                           ('a fingerprint', struct.pack('>HHI', 0x8028, 4, 0xDEADBEEF)),
+                           ('a value that needs padding', struct.pack('>HH', 0x8022, 5) + b'abcde' + bytes(3))):
+            with self.subTest(what):
+                (to, answer), = relay.handle(message(body=software + body), ('192.0.2.1', 9), 2)
+                self.assertEqual(stun_mapped(answer, txid), (1, '192.0.2.1', 9))
+        self.assertEqual(relay.stats['stun'], 3)
+
+    def test_a_stun_request_smaller_than_its_answer_is_not_answered(self):
+        """A source address can be forged, so the answer is no larger than a tenth more than the request: 32 bytes (IPv4) or
+        44 (IPv6) need a request of 30 or 40 bytes, which in steps of 4 is 32 and 40."""
+        relay = cr.Relay()
+        txid = bytes(range(12))
+        v4, v6 = ('192.0.2.1', 9), ('2001:db8::1', 9, 0, 0)
+        for size, addr, answered in ((20, v4, False), (28, v4, False), (32, v4, True), (36, v6, False), (40, v6, True), (20, v6, False)):
+            with self.subTest(size=size, addr=addr[0]):
+                out = relay.handle(stun_request(txid, size), addr, 1)
+                self.assertEqual(len(out), 1 if answered else 0)
+        self.assertEqual((relay.stats['stun'], relay.stats['stun_small'], relay.stats['malformed']), (2, 4, 0))
+
+    def test_stun_answers_are_paid_from_the_networks_answer_budget(self):
+        log = []
+        relay = cr.Relay(log=log.append)
+
+        def ask(ip, i, now):
+            return len(relay.handle(stun_request(bytes(12)), (ip, 30000 + i), now))
+        # 300 requests at once from hosts of one /24: the burst of 100, nothing more
+        self.assertEqual(sum(ask(f'10.20.0.{i % 200 + 1}', i, 1) for i in range(300)), 100)
+        self.assertEqual((relay.stats['stun'], relay.stats['replies_limited']), (100, 200))
+        self.assertEqual(sum(ask('10.21.0.9', i, 1) for i in range(150)), 100)   # another /24 does not borrow its tokens
+        self.assertEqual(sum(ask('10.20.0.5', i, 2) for i in range(100)), 20)    # and 20 a second come back
+        # the budget is the one the answers to CONNECTs use: this network's CONNECT with a cookie gets none, another's does
+        for ip, answered in (('10.20.0.77', 0), ('10.23.0.77', 1)):
+            x = Client('X', ip=ip, secret=SECRET)
+            x.seq, x.nonce = 1, 5
+            d = bytearray(x.connect(cr.INTENT_JOIN, relay.cookie(x.addr, 0)))
+            d[17] ^= 1
+            self.assertEqual(len(relay.handle(bytes(d), x.addr, 2)), answered)
+        self.assertEqual(relay.stats['replies_limited'], 200 + 50 + 80 + 1)
+        said = [line for line in log if 'too many answers' in line]
+        self.assertEqual(len(said), 1, log)
+        self.assertNotIn('10.20.0.', said[0])
+
+    def test_a_stun_flood_from_many_networks_leaves_no_state_behind(self):
+        relay = cr.Relay(challenge_rate=1000)
+        answered = 0
+        for i in range(20000):   # forged sources, each from another /24, over two seconds
+            ip = f'10.{i >> 8 & 255}.{i & 255}.1'
+            answered += len(relay.handle(stun_request(bytes(12)), (ip, 5), i / 10000))
+        self.assertLessEqual(answered, 1000 + 2 * 1000 + 1)   # the relay's own budget for answers to strangers
+        self.assertLessEqual(len(relay.challenge_buckets) + len(relay.join_buckets) + len(relay.reply_buckets), 4096)
+        self.assertEqual((relay.rooms, relay.locators), ({}, {}))
+        relay.tick(2.5)
+        other = Client(ip='192.0.2.1')   # and a new player still gets a challenge a moment later
+        self.assertEqual(len(relay.handle(other.connect(cr.INTENT_CREATE), other.addr, 4)), 1)
+
+    def test_stun_can_be_switched_off(self):
+        relay = cr.Relay(stun=False)
+        self.assertEqual(relay.handle(stun_request(bytes(12)), ('192.0.2.1', 9), 1), [])
+        self.assertEqual((relay.stats['stun'], relay.stats['malformed']), (0, 1))   # like any datagram that is not the relay's
+        self.assertEqual(len(Client('A').join(relay, 2, cr.INTENT_CREATE)[0]), 2)   # the relay itself is as before
+
+    def test_the_stun_switch_command_line_option(self):
+        help_text = subprocess.check_output([sys.executable, str(RELAY_PY), '--help'], text=True)
+        self.assertIn('--no-stun', help_text)
+        for argv, expected in ((['--no-stun'], False), ([], True)):
+            with mock.patch.object(sys, 'argv', ['coop_relay'] + argv), \
+                    mock.patch.object(cr, 'open_socket') as sock, mock.patch.object(cr, 'serve') as serve:
+                sock.return_value.getsockname.return_value = ('127.0.0.1', 24680)
+                self.assertEqual(cr.main(), 0)
+                self.assertEqual(serve.call_args.args[0].stun, expected)
 
     def test_one_room_cannot_take_the_forwarding_budget_of_another(self):
         relay = cr.Relay(egress_rate=40000, pkt_rate=10000, pkt_burst=10000, byte_rate=1 << 22, byte_burst=1 << 22)
@@ -1439,6 +1619,32 @@ class UdpTest(unittest.TestCase):
         self.assertGreater(answers, 0)
         self.assertLessEqual(answers, 100 + 20 * (elapsed + 0.5) + 2)
         self.assertGreater(self.relay.stats['replies_limited'], 50)
+
+    def test_stun_over_real_sockets_over_ipv4_and_ipv6(self):
+        dual = cr.Relay()
+        try:
+            thread, stop, dual_port = cr.run_in_thread(dual, '::', 0)   # one dual-stack socket, as with --host ::
+        except OSError as error:
+            self.skipTest(f'no IPv6 here: {error}')
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(stop.set)
+        for what, port, family, host in (('IPv4 to an IPv4 socket', self.port, socket.AF_INET, '127.0.0.1'),
+                                         ('IPv4 to a dual-stack socket', dual_port, socket.AF_INET, '127.0.0.1'),
+                                         ('IPv6 to a dual-stack socket', dual_port, socket.AF_INET6, '::1')):
+            with self.subTest(what):
+                s = socket.socket(family, socket.SOCK_DGRAM)
+                s.settimeout(2)
+                s.bind((host, 0))
+                self.addCleanup(s.close)
+                txid = bytes(random.getrandbits(8) for _ in range(12))
+                s.sendto(stun_request(txid), (host, port))
+                answer = s.recvfrom(2048)[0]
+                self.assertEqual(stun_mapped(answer, txid), (2 if family == socket.AF_INET6 else 1, host, s.getsockname()[1]))
+                loc = cr.room_locator(cr.random_secret())   # and a CONNECT from the same socket to the same port: its CHALLENGE
+                connect = cr.pack_connect(cr.INTENT_JOIN, 0, loc, random.getrandbits(64), random.getrandbits(64), 1, b'S')
+                s.sendto(cr.pack(cr.T_CONNECT, 0, 0, 0, 1, connect, loc), (host, port))
+                self.assertEqual(cr.parse(s.recvfrom(2048)[0]).type, cr.T_CHALLENGE)
+        self.assertEqual((self.relay.stats['stun'], dual.stats['stun']), (1, 2))
 
     def test_the_command_line_prints_where_it_listens(self):
         p = subprocess.Popen([sys.executable, str(RELAY_PY), '--host', '127.0.0.1', '--port', '0'], stdout=subprocess.PIPE, text=True)

@@ -7,8 +7,10 @@ run unchanged against the C relay. No game or GPU is used.
 
 Multi-room fairness/capacity, Python's command-line options and optional address logging are Python-only. The host
 has exactly one pre-authorized locator/maker, and a fixed ban table that closes admission instead of forgetting bans.
-These intentional differences have dedicated assertions below. --source-root checks another source tree with this
-fixture; --mutations proves the new behavioral assertions reject disabled protection, not just missing files.
+These intentional differences have dedicated assertions below. The answer budget per network and the STUN answers
+(HOS_COOP_RELAY_STUN there, --no-stun in the script) are shared cases that run on both relays. --source-root checks
+another source tree with this fixture; --mutations proves the new behavioral assertions reject disabled protection,
+not just missing files.
 """
 import argparse
 import concurrent.futures
@@ -55,15 +57,14 @@ PYTHON_ONLY = {
     "test_a_room_its_maker_left_alone_closes_at_once",  # second half creates an unrelated locator; covered below
     "test_log_has_no_secret_locator_or_address",  # second half enables Python-only log_addrs; host log tested in C
     "test_member_limit_command_line_options",  # operator CLI; retained in the complete Python relay test
-    # The script's answer limit per network and its removal bound (the hosted relay has one room and keeps a fixed table
-    # that closes admission when full: test_bans_have_a_bound_without_forgetting_removed_players, below).
+    # The script's removal bound and the defaults and options of its switches (the hosted relay has one room and keeps a
+    # fixed table that closes admission when full: test_bans_have_a_bound_without_forgetting_removed_players, below; its
+    # STUN switch is an environment variable, tested by the fixture's --stun-settings).
     "test_the_new_limits_start_at_their_documented_defaults",
-    "test_the_answers_to_a_senders_connects_are_limited_per_network_whatever_they_say",
-    "test_a_normal_rooms_traffic_and_a_party_behind_one_address_never_meet_a_limit_on_answers_or_removals",
-    "test_replies_to_many_networks_keep_the_relay_state_small",
     "test_a_room_whose_removal_list_is_full_removes_no_more_and_takes_no_newcomer_but_forgets_no_one",
     "test_one_network_cannot_grow_a_rooms_removal_list_without_end",
     "test_answer_and_removal_limit_command_line_options",
+    "test_the_stun_switch_command_line_option",
 }
 
 
@@ -107,6 +108,8 @@ class CRelay:
                 values[burst] = 2 * values[burst - 1]
         self.limits = tuple(values[:4])  # exactly the limits supplied to the C state below
         self.call("N " + " ".join(map(str, values)))
+        if options.get("stun") is False:
+            self.call("S 0")
 
     def close(self):
         self.p.stdin.write("Q\n")
@@ -200,6 +203,10 @@ class CRelay:
     @property
     def challenge_buckets(self):
         return range(self.snapshot["netchallenges"])
+
+    @property
+    def reply_buckets(self):
+        return range(self.snapshot["netreplies"])
 
 
 class HostOnly(unittest.TestCase):
@@ -317,6 +324,32 @@ class HostOnly(unittest.TestCase):
                 self.assertEqual(cr.parse_error(cr.parse(out[0][1]).payload)[0], reason)
             self.assertEqual(relay.stats["join_charges"] - before, 3)
 
+    exe = None
+
+    def test_stun_over_a_real_socket_from_ipv4_and_ipv6(self):
+        """The production socket is dual-stack: an IPv4 sender arrives as ::ffff:a.b.c.d and is answered as IPv4."""
+        p = subprocess.Popen([str(self.exe), "--serve", "0"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait, 5)
+        self.addCleanup(p.kill)
+        port = int(p.stdout.readline().split()[1])
+        for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+            with self.subTest(host):
+                s = socket.socket(family, socket.SOCK_DGRAM)
+                self.addCleanup(s.close)
+                s.settimeout(3)
+                try:
+                    s.bind((host, 0))
+                except OSError as error:
+                    self.skipTest("no %s here: %s" % (host, error))
+                txid = bytes(random.getrandbits(8) for _ in range(12))
+                s.sendto(shared.stun_request(txid), (host, port))
+                self.assertEqual(shared.stun_mapped(s.recvfrom(2048)[0], txid), (2 if family == socket.AF_INET6 else 1, host, s.getsockname()[1]))
+                loc = cr.room_locator(cr.random_secret())   # and its CONNECT to the same port: the CHALLENGE
+                connect = cr.pack_connect(cr.INTENT_JOIN, 0, loc, random.getrandbits(64), random.getrandbits(64), 1, b"S")
+                s.sendto(cr.pack(cr.T_CONNECT, 0, 0, 0, 1, connect, loc), (host, port))
+                self.assertEqual(cr.parse(s.recvfrom(2048)[0]).type, cr.T_CHALLENGE)
+
 
 def compile_fixture(cc, folder, source, tsan=False, relay_text=None, coop_text=None):
     flags = ["-fsanitize=thread"] if tsan else ["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"]
@@ -355,18 +388,8 @@ def compile_fixture(cc, folder, source, tsan=False, relay_text=None, coop_text=N
     return exe
 
 
-def run_shared(exe):
-    selected = sorted(set(unittest.defaultTestLoader.getTestCaseNames(shared.RelayTest)) - PYTHON_ONLY)
-    class PythonShared(shared.RelayTest):
-        def setUp(self):
-            shared.Client._next_port = 40000
-            super().setUp()
-
-    suite = unittest.TestSuite(PythonShared(n) for n in selected)
-    print("Python relay: %d unchanged shared cases" % len(selected), flush=True)
-    if not unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful():
-        return False
-
+def host_shared_case(exe, name):
+    """The shared RelayTest case name, against the C relay of exe."""
     class HostShared(shared.RelayTest):
         def setUp(self):
             shared.Client._next_port = 40000
@@ -382,10 +405,25 @@ def run_shared(exe):
             self.addCleanup(setattr, cr, "Relay", original)
             self.addCleanup(lambda: [relay.close() for relay in instances])
             super().setUp()
+    return HostShared(name)
+
+
+def run_shared(exe):
+    selected = sorted(set(unittest.defaultTestLoader.getTestCaseNames(shared.RelayTest)) - PYTHON_ONLY)
+    class PythonShared(shared.RelayTest):
+        def setUp(self):
+            shared.Client._next_port = 40000
+            super().setUp()
+
+    suite = unittest.TestSuite(PythonShared(n) for n in selected)
+    print("Python relay: %d unchanged shared cases" % len(selected), flush=True)
+    if not unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful():
+        return False
 
     print("C relay: the same %d unchanged cases, real UDP carrier" % len(selected), flush=True)
-    result = unittest.TextTestRunner(verbosity=1).run(unittest.TestSuite(HostShared(n) for n in selected))
+    result = unittest.TextTestRunner(verbosity=1).run(unittest.TestSuite(host_shared_case(exe, n) for n in selected))
     HostOnly.factory = staticmethod(lambda: CRelay(exe))
+    HostOnly.exe = exe
     extra = unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.loadTestsFromTestCase(HostOnly))
     print("Python-only cases: " + ", ".join(sorted(PYTHON_ONLY)), flush=True)
     return result.wasSuccessful() and extra.wasSuccessful()
@@ -393,7 +431,8 @@ def run_shared(exe):
 
 def run_lifetime(exe, tsan=False):
     modes = [["--lifetime"], ["--settings", "ini"], ["--settings", "1"], ["--settings", "0"],
-             ["--settings", "false"], ["--settings", "off"], ["--settings", "no"], ["--settings", ""], ["--settings", "foreign"]]
+             ["--settings", "false"], ["--settings", "off"], ["--settings", "no"], ["--settings", ""], ["--settings", "foreign"],
+             ["--stun-settings"]]
     for mode in modes:
         result = subprocess.run([str(exe)] + mode, capture_output=True, text=True, timeout=45)
         text = result.stdout + result.stderr
@@ -450,14 +489,26 @@ def mutations(cc, folder, source):
         ("malformed silence", "if (!coop_dgram_parse(data, n, &h, &p)) { r->stats[R_MALFORMED]++; return; }",
          "if (!coop_dgram_parse(data, n, &h, &p)) { relay_error(r, addr, COOP_E_PROTO, 0, NULL, 0, 0); return; }", "test_every_datagram_length_and_truncation_is_checked"),
         ("join budget", "!relay_take(budget, 1, now)", "!relay_take(budget, 0, now)", "test_refused_joins_still_pay_the_network_budget"),
+        ("answer budget on CONNECTs", "if (!answers || !relay_take(answers, 1, now))", "if (!answers || !relay_take(answers, 0, now))", "test_the_answers_to_a_senders_connects_are_limited_per_network_whatever_they_say", True),
+        ("STUN cookie", "cookie != STUN_COOKIE", "(cookie != STUN_COOKIE && cookie != 0)", "test_malformed_stun_is_ignored", True),
+        ("STUN length", "len != n - STUN_HEAD", "len > n - STUN_HEAD", "test_malformed_stun_is_ignored", True),
+        ("STUN attribute bounds", "padded > n - at - 4", "padded > 4 * n", "test_malformed_stun_is_ignored", True),
+        ("STUN request class", "type != STUN_BINDING", "(type != STUN_BINDING && type != 0x0101)", "test_malformed_stun_is_ignored", True),
+        ("STUN size rule", "len * 10 > n * 11", "0", "test_a_stun_request_smaller_than_its_answer_is_not_answered", True),
+        ("STUN answer budget", "if (!relay_unproven(r, addr, 3, now))", "if (0)", "test_stun_answers_are_paid_from_the_networks_answer_budget", True),
+        ("STUN port mask", "from->port ^ 0x2112", "from->port ^ 0x2113", "test_a_stun_binding_request_gets_the_senders_mapped_address_over_ipv4_and_ipv6", True),
+        ("STUN IPv4 family", "v4 ? 1 : 2", "2", "test_a_stun_binding_request_gets_the_senders_mapped_address_over_ipv4_and_ipv6", True),
+        ("STUN switch", "if (r->stun && n", "if (1 && n", "test_stun_can_be_switched_off", True),
+        ("STUN before the parser", "(data[0] & 0xC0) == 0)", "(data[0] & 0xC0) == 0x40)", "test_stun_and_the_relays_own_datagrams_share_one_port_without_meeting", True),
     ]
-    for label, old, new, case in cases:
-        assert old in relay
+    for label, old, new, case, *is_shared in cases:
+        assert old in relay, label
         sub = folder / label.replace(" ", "_")
         sub.mkdir()
         exe = compile_fixture(cc, sub, source, relay_text=relay.replace(old, new))
         HostOnly.factory = staticmethod(lambda: CRelay(exe))
-        result = unittest.TextTestRunner(verbosity=1).run(unittest.TestSuite([HostOnly(case)]))
+        test = host_shared_case(exe, case) if is_shared else HostOnly(case)
+        result = unittest.TextTestRunner(verbosity=1).run(unittest.TestSuite([test]))
         if result.wasSuccessful():
             raise AssertionError("mutation not detected: " + label)
         print("CAUGHT mutation: " + label, flush=True)
@@ -470,6 +521,15 @@ def mutations(cc, folder, source):
     print(result.stdout + result.stderr)
     assert result.returncode and "maker joins its own relay" in result.stderr
     print("CAUGHT mutation: process host start call", flush=True)
+    sub = folder / "stun_default"
+    sub.mkdir()
+    old = "return !on || !env_value_off(on);"
+    assert old in relay
+    exe = compile_fixture(cc, sub, source, relay_text=relay.replace(old, "return on && !env_value_off(on);"))
+    result = subprocess.run([str(exe), "--stun-settings"], capture_output=True, text=True, timeout=45)
+    print(result.stdout + result.stderr)
+    assert result.returncode, "mutation not detected: STUN on by default"
+    print("CAUGHT mutation: STUN on by default", flush=True)
 
 
 def main():

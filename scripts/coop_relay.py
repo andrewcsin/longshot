@@ -3,6 +3,7 @@
 only.
 
 Usage: python -I scripts/coop_relay.py [--host 0.0.0.0] [--port 24680] [--log-addrs] [--log-joins] [--max-rooms 1000]
+       [--rooms-per-network 8] [--member-copies 480] [--member-bytes 262144] [--network-replies 20] [--room-removals 4096]
 
 The game's co-op layer talks to it over UDP; any player can run one on a machine the others can reach (forward the UDP
 port on a router) and give the others its address. docs/coop.md describes the setup. The relay keeps only who is in
@@ -29,16 +30,23 @@ a cookie, from another address or with another session only with one), one witho
 was in the room before is refused: the players' games bind a member's signed identity to its session.
 
 Limits: per member (datagrams and bytes, a forwarded datagram counted once for each receiver), per network (/24 for
-IPv4, /48 for IPv6: challenges, joins, rooms made; at most MAX_NETWORKS of them are tracked), per room (an equal share
-of the bytes the relay forwards among the rooms that forwarded to someone in the last ACTIVE seconds), and for the
-whole relay (challenges, with a share set aside for members that rejoin with their token, and bytes sent). A join
-attempt costs its network one join, whatever the answer; the same attempt sent again (the same client, address and
-CONNECT sequence) while the answer would be the same refusal is answered from memory without a charge, so a player
-who waits for a room that is not there yet costs one join per attempt, not one per question.
+IPv4, /48 for IPv6: challenges, joins, answers, rooms made; at most MAX_NETWORKS of them are tracked), per room (an equal
+share of the bytes the relay forwards among the rooms that forwarded to someone in the last ACTIVE seconds, and the
+players its maker may remove), and for the whole relay (challenges, with a share set aside for members that rejoin with
+their token, and bytes sent). A join attempt costs its network one join, whatever the answer; the same attempt sent again
+(the same client, address and CONNECT sequence) while the answer would be the same refusal is answered from memory without
+a charge, so a player who waits for a room that is not there yet costs one join per attempt, not one per question.
+
+A sender that has shown its address (a cookie, or a member's token from its own address) still gets an answer to each
+CONNECT: an error for a bad tag or a refusal, JOINED again for a CONNECT sent again. Those answers are paid from one
+budget for its network (--network-replies a second, a burst five times that), and a CONNECT over it is not answered at
+all. A room remembers the players its maker removed, so that none comes back as itself, for as long as it lasts: after
+--room-removals of them it removes no more and takes no new member (those in it come back as before).
 """
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import hmac
 import ipaddress
@@ -80,8 +88,9 @@ REJOIN_KEEP = 60      # a dropped member's id is kept this long after its last d
 ROOM_EMPTY_TTL = 600  # a room with nobody in it is deleted after this; one nobody but its maker ever joined, at REJOIN_KEEP
 ROSTER_EVERY = 5      # the roster is sent again this often: a lost update repairs itself
 ROSTER_AGAIN = (0.25, 0.75)   # and after a change, again this long after it: three chances against loss, as the game's CONNECT bursts
-MAX_NETWORKS = 4096   # networks whose challenge or join budget is tracked at once; a budget that is full again is forgotten
+MAX_NETWORKS = 4096   # networks whose challenge, join or answer budget is tracked at once; a budget that is full again is forgotten
 SESSIONS_KEPT = 4096  # sessions a room remembers having seen, so that none is taken twice (the oldest forgotten first)
+REMOVALS_KEPT = 4096  # players a room's maker may remove: they are remembered for as long as the room lasts, so the list has an end
 ACTIVE = 2           # a room that forwarded to someone within this many seconds shares the forwarding budget
 FAILED_KEPT = 4096   # join attempts whose refusal is remembered, so that the same attempt again costs nothing
 FAILED_TTL = 120     # and for this long (a cookie lasts one to two minutes)
@@ -263,17 +272,24 @@ def parse_kick(payload):
     return struct.unpack('<BQ', payload) if len(payload) == 9 else None
 
 
-def prefix_of(addr):
-    """The network an address belongs to for the limits: its /24 for IPv4 (and IPv4 in IPv6), its /48 for IPv6 (the
-    smallest block a provider usually hands one customer, who may hold every /64 in it)."""
+@functools.lru_cache(maxsize=MAX_NETWORKS)
+def network_of(host):
+    """The network of an address's host text (see prefix_of); kept for the last MAX_NETWORKS hosts, because every datagram
+    the relay answers or refuses asks for it and the two address parses are most of what the budget check costs."""
     try:
-        ip = ipaddress.ip_address(addr[0].split('%')[0])
+        ip = ipaddress.ip_address(host.split('%')[0])
     except ValueError:
-        return addr[0]
+        return host
     if ip.version == 6 and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
     bits = 24 if ip.version == 4 else 48
     return str(ipaddress.ip_network(f'{ip}/{bits}', strict=False))
+
+
+def prefix_of(addr):
+    """The network an address belongs to for the limits: its /24 for IPv4 (and IPv4 in IPv6), its /48 for IPv6 (the
+    smallest block a provider usually hands one customer, who may hold every /64 in it)."""
+    return network_of(addr[0])
 
 
 # ---- the relay
@@ -320,7 +336,7 @@ class Member:
 
 class Room:
     __slots__ = ('id', 'locator', 'members', 'empty_since', 'next_roster', 'again', 'banned', 'prefix', 'shared', 'egress',
-                 'sessions', 'forwarded_at', 'rejoins')
+                 'sessions', 'forwarded_at', 'rejoins', 'removals')
 
     def __init__(self, rid, locator, prefix, now):
         self.id, self.locator, self.prefix = rid, locator, prefix
@@ -329,6 +345,7 @@ class Room:
         self.next_roster = now + ROSTER_EVERY
         self.again = []     # when the roster goes out once more after a change
         self.banned = set()  # client ids and addresses the maker removed
+        self.removals = 0    # how many players the maker removed: at most Relay.room_removals, for the room's whole life
         self.shared = False  # someone besides its maker joined it once
         self.egress = None   # its share of the bytes the relay forwards (Relay.share_egress)
         self.sessions = {}   # sessions its members used (insertion order: the oldest first), never taken again
@@ -360,7 +377,8 @@ class Relay:
     def __init__(self, max_rooms=1000, log=None, log_addrs=False, secret=None,
                  pkt_rate=480, pkt_burst=None, byte_rate=256 << 10, byte_burst=None, join_rate=1 / 3, join_burst=20,
                  challenge_rate=5000, prefix_challenge_rate=20, prefix_challenge_burst=40, rooms_per_prefix=8,
-                 egress_rate=8 << 20, rejoin_challenge_rate=1000, log_joins=False):
+                 egress_rate=8 << 20, rejoin_challenge_rate=1000, log_joins=False,
+                 reply_rate=20, reply_burst=None, room_removals=REMOVALS_KEPT):
         self.max_rooms = max_rooms
         self.log_fn = log
         self.log_addrs = log_addrs
@@ -372,6 +390,8 @@ class Relay:
         self.challenge_rate = challenge_rate
         self.rejoin_challenge_rate = rejoin_challenge_rate
         self.prefix_challenge = (prefix_challenge_rate, prefix_challenge_burst)
+        self.reply_limit = (reply_rate, reply_rate * 5 if reply_burst is None else reply_burst)
+        self.room_removals = room_removals
         self.rooms_per_prefix = rooms_per_prefix
         self.egress_rate = egress_rate
         self.rooms = {}        # room id -> Room
@@ -379,16 +399,20 @@ class Relay:
         self.by_addr = {}      # address -> (Room, Member)
         self.join_buckets = {}       # network prefix -> Bucket
         self.challenge_buckets = {}  # network prefix -> Bucket
+        self.reply_buckets = {}      # network prefix -> Bucket
         self.prefix_rooms = {}       # network prefix -> rooms it made that are open
         self.failed = {}       # (client id, address, CONNECT seq, locator) -> (reason, when): refusals of an attempt (oldest first)
         self.challenges = None
         self.next_prune = 0
         self.egress = None
         self.rate_said = -10.0   # when the log last told of a join refused for the network's budget
+        self.reply_said = -10.0     # and for an answer refused for it
+        self.removal_said = -10.0   # and for a removal or a new member a room's full list turned away
         self.seq = 0
         self.stats = {k: 0 for k in ('rx', 'malformed', 'bad_tag', 'no_member', 'wrong_addr', 'rate_limited',
                                      'challenges', 'joins', 'rejoins', 'leaves', 'drops', 'forwarded', 'rooms_made',
-                                     'kicks', 'egress_limited', 'repeats', 'join_charges')}
+                                     'kicks', 'egress_limited', 'repeats', 'join_charges', 'replies_limited',
+                                     'removals_limited')}
     # -- helpers
 
     def log(self, text):
@@ -443,7 +467,7 @@ class Relay:
     def prune(self, now):
         """Forgets the networks whose budgets are full again (as good as new): the tables hold only networks that sent
         something in the last seconds. And the refusals older than FAILED_TTL."""
-        for table in (self.join_buckets, self.challenge_buckets):
+        for table in (self.join_buckets, self.challenge_buckets, self.reply_buckets):
             for k in [k for k, b in table.items() if b.full(now)]:
                 del table[k]
         for k in [k for k, (_, when) in self.failed.items() if now - when >= FAILED_TTL]:
@@ -459,12 +483,36 @@ class Relay:
         """The budget of network key, or None when MAX_NETWORKS networks are tracked and none of them is done."""
         b = table.get(key)
         if b is None:
-            if len(self.join_buckets) + len(self.challenge_buckets) >= MAX_NETWORKS:
+            if self.tracked() >= MAX_NETWORKS:
                 self.prune(now)
-                if len(self.join_buckets) + len(self.challenge_buckets) >= MAX_NETWORKS:
+                if self.tracked() >= MAX_NETWORKS:
                     return None
             b = table[key] = Bucket(rate, burst, now)
         return b
+
+    def tracked(self):
+        """The networks whose budgets are kept, of every kind."""
+        return len(self.join_buckets) + len(self.challenge_buckets) + len(self.reply_buckets)
+
+    def take_reply(self, net, now):
+        """One answer to a CONNECT from network net, whose sender showed its address: the network's budget of answers (the
+        replies_limited counter and a log line, at most every 10 s, when it is spent)."""
+        b = self.bucket(self.reply_buckets, net, *self.reply_limit, now)
+        return b is not None and b.take(1, now)
+
+    def reply_limited(self, net, now):
+        self.stats['replies_limited'] += 1
+        if now - self.reply_said >= 10:   # a line every 10 s at most: a flood does not fill the log
+            self.reply_said = now
+            self.log(f'a CONNECT not answered: too many answers to {net if self.log_addrs else "one network"} '
+                     f'({self.stats["replies_limited"]} so far)')
+
+    def removal_limited(self, room, what, now):
+        """What a room whose list of removed players is full turned away: counted, and in the log every 10 s at most."""
+        self.stats['removals_limited'] += 1
+        if now - self.removal_said >= 10:
+            self.removal_said = now
+            self.log(f'room {room.label}: removal list full ({self.room_removals}): {what} ({self.stats["removals_limited"]} so far)')
 
     def take_challenge(self, addr, now, member=None, room=None):
         """A challenge (or an answer to another protocol version) for addr: the relay's budget first (a flood it refuses
@@ -614,7 +662,13 @@ class Relay:
         target = room.members.get(k[0])
         if target is None or target is member or target.session != k[1]:
             return []   # an earlier session of that id, or nobody: a KICK sent again later removes no one else
+        if room.removals >= self.room_removals:   # the list forgets none, so it takes no more
+            self.removal_limited(room, 'a removal ignored', now)
+            return []
         room.banned.update((target.cid, target.addr))
+        room.removals += 1
+        if room.removals == self.room_removals:
+            self.log(f'room {room.label}: removal list full ({self.room_removals}): no more removals, and no new members')
         self.stats['kicks'] += 1
         out = []
         if target.live:
@@ -645,6 +699,13 @@ class Relay:
                 return []
             self.stats['challenges'] += 1
             return [(addr, pack(T_CHALLENGE, 0, 0, 0, self.next_seq(), pack_challenge(nonce, self.cookie(addr, int(now // 60))), key))]
+        # from here the sender has shown its address (a cookie, or its token from its own address), and what the relay says
+        # to it is paid by no other budget: a bad tag, the same CONNECT again, a refusal it has had, a join over the
+        # network's budget. The network has a budget of answers, and a CONNECT over it is not answered at all
+        net = prefix_of(addr)
+        if not self.take_reply(net, now):
+            self.reply_limited(net, now)
+            return []
         if not dg.verify(key):
             self.stats['bad_tag'] += 1
             return self.error(addr, E_BAD_TAG, nonce, 'bad tag', key)
@@ -652,7 +713,6 @@ class Relay:
         if known and known[1].cid == cid and known[1].connect_seq == dg.seq and known[1].live and known[0] is room:
             known[1].last_seen = now   # a CONNECT sent again because its answer was lost: the answer again
             return self.joined(known[0], known[1], nonce)
-        net = prefix_of(addr)
         refusal = self.refusal(intent, room, rejoin, cid, addr, session, net)
         attempt = (cid, addr[:2], dg.seq, locator)
         if refusal is not None and self.failed.get(attempt, (None,))[0] == refusal[0]:
@@ -674,6 +734,8 @@ class Relay:
             if len(self.failed) > FAILED_KEPT:
                 del self.failed[next(iter(self.failed))]
             self.note_join(net, bucket, f'charged 1 for a refused attempt ({refusal[1]})')
+            if refusal[0] == E_ROOM_FULL:   # the only refusal with this reason: the room's list of removals is full
+                self.removal_limited(room, 'a new member refused', now)
             return self.error(addr, refusal[0], nonce, refusal[1], key)
         self.note_join(net, bucket, 'charged 1 for a ' + ('rejoin' if rejoin else 'join' if room else 'new room'))
         name = clean_name(raw_name) or b'Player'
@@ -729,6 +791,10 @@ class Relay:
             return None
         if cid in room.banned or addr in room.banned:
             return E_REMOVED, 'removed by the room\'s maker'
+        if rejoin is None and room.removals >= self.room_removals:
+            # the list of the players the maker removed forgets none, so a room that cannot add to it takes no new member
+            # (a member that was in the room comes back as before): the list has an end
+            return E_ROOM_FULL, 'room full'
         if session in room.sessions and (rejoin is None or session != rejoin.session):
             # a session is the member's identity to the others (their games bind its signature to it): one that was in
             # the room before is someone else's, replayed
@@ -863,15 +929,24 @@ def main():
                     help='forwarded copies per member per second (default 480; burst twice this)')
     ap.add_argument('--member-bytes', type=int, default=256 << 10,
                     help='forwarded bytes per member per second (default 262144; burst twice this)')
+    ap.add_argument('--network-replies', type=int, default=20,
+                    help='answers per second to one network (an IPv4 /24, an IPv6 /48) whose senders have shown their addresses: '
+                         'errors and joins again (default 20; burst five times this)')
+    ap.add_argument('--room-removals', type=int, default=REMOVALS_KEPT,
+                    help="players one room's maker may remove (default 4096); a room that removed that many removes no more "
+                         'and takes no new member')
     a = ap.parse_args()
     if a.member_copies <= 0 or a.member_bytes <= 0:
         ap.error('member limits must be positive')
+    if a.network_replies <= 0 or a.room_removals <= 0:
+        ap.error('the answer and removal limits must be positive')
 
     def log(text):
         print(time.strftime('%H:%M:%S ') + text, flush=True)
 
     relay = Relay(max_rooms=a.max_rooms, log=log, log_addrs=a.log_addrs, rooms_per_prefix=a.rooms_per_network,
-                  log_joins=a.log_joins, pkt_rate=a.member_copies, byte_rate=a.member_bytes)
+                  log_joins=a.log_joins, pkt_rate=a.member_copies, byte_rate=a.member_bytes,
+                  reply_rate=a.network_replies, room_removals=a.room_removals)
     sock = open_socket(a.host, a.port)
     log(f'coop_relay: listening on {a.host}:{sock.getsockname()[1]}')
     try:

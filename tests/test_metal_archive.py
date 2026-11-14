@@ -1,27 +1,42 @@
 """macOS: MoltenVK's pipelines kept in Metal binary archives in the folder RX_VK_METAL_ARCHIVE_DIR names
 (gpu/vk/metal_archive.h), without a GPU, Metal or game.
 
-The real metal_archive.h runs against made-up Metal calls and a made-up folder, on any OS. Checked:
+The real metal_archive.h runs against made-up Metal calls, a made-up folder and a made-up renderer (giant compiles in flight,
+the game in play), on any OS. Checked:
 - unset or empty: nothing is looked at, replaced or logged; a relative or too long path, a missing folder, a nameless machine,
   a folder that cannot be made and calls that cannot be replaced are each logged once as NOT applied, with nothing kept;
 - a first start adds every pipeline to a run archive (one compile each), hands it to MoltenVK's handler exactly once and saves
   the archive at the close; the next start finds every one in the saved archive and compiles none;
-- each failure (no add, not found after the add, no run archive, a save that fails) still ends in exactly one call of the
-  handler, through MoltenVK's own call with the descriptor as MoltenVK made it; the add path is given up after 4 failures
-  with none added; a descriptor with archives of its own, a call that asked to fail on a miss, and every call after the close
-  go to MoltenVK's call unchanged;
-- saves come every 64 pipelines, at once after a slow add and after 30 s, through a .tmp renamed in place; a run archive
-  saved at 64 MiB is let go; two adds at once use two run archives; a leftover .tmp is removed, an unreadable archive is
-  skipped and logged; one still compiling at the close is saved when it ends; every object made is released.
+- each failure (no add, not found after the add, no run archive) still ends in exactly one call of the handler, through
+  MoltenVK's own call with the descriptor as MoltenVK made it; the add path is given up after 4 failures with none added; a
+  descriptor with archives of its own, a call that asked to fail on a miss, and every call after the close go to MoltenVK's
+  call unchanged;
+- run #21's defects (reports/2026-11-14-device-lost-21.md), each failing on the hook as it was:
+  1. one save a run archive: it takes pipelines until estimated at 64 MiB (each kind's bytes a pipeline as this start's saves
+     measured them, 64 KiB before), is saved once and let go; a pipeline added later goes to another archive and rewrites
+     none; at most 16 take pipelines at once and those not saved yet hold an estimated 1 GiB at most, past which a pipeline is
+     compiled without them;
+  2. a failed save is logged with Metal's reason every time, tried once more 5 s later, and let go after the second failure;
+     render pipelines without a fragment function have archives of their own, and once one of those is let go for Metal's
+     "stage in pipeline no." they are compiled without the archives;
+  3. Metal's gpuarchiver-* staging folder of each run archive (getArchiveIDWithError:) is removed after its save, the new one
+     of a second try too; nothing outside Metal's archiver folder is removed, and one Metal does not name is left and logged;
+  4. saves only on the saver (never on a compile's thread before the close), one at a time; it waits while a giant compiles or
+     the game is in play unless 512 MiB or more wait; from the game's first frame pipelines are only looked up;
+  5. the close line gives the time spent adding, making, looking up and saving;
+- a leftover .tmp is removed, an unreadable archive is skipped and logged; two adds at once use two run archives; one still
+  compiling at the close is saved when it ends; the saver's own thread saves what is due; every object made is released.
 On macOS the same header's Objective-C binding is also run against made-up classes registered with libobjc (no Metal): the
 two calls replaced on a device class that has them itself and on one that inherits them, MoltenVK's completion blocks called
-through the blocks ABI, NSURL and NSArray made as CoreFoundation types, and the original method reached for the fallback.
+through the blocks ABI, NSURL and NSArray made as CoreFoundation types, the original method reached for the fallback, a job at
+its requester's QoS class, and the staging folder an archive names removed after its save by the saver's thread.
 The source: the header is included and both calls are made on macOS only, begin() after create_device and the Metal cache
-check, close() in mkwvk_close_asked after the pipeline cache's save, and docs/development.md has the switch's row.
+check with the renderer's gate (the compile board's giants, the game's presents), close() in mkwvk_close_asked after the
+pipeline cache's save, and docs/development.md has the switch's row.
 
     python -I -B tests/test_metal_archive.py --cxx clang++ [--source <tree>]
 
---source <tree> runs it on another checkout: on one from before the switch it fails.
+--source <tree> runs it on another checkout: on one from before the switch, or before these fixes, it fails.
 """
 import argparse
 from pathlib import Path
@@ -32,7 +47,9 @@ import tempfile
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
-BEGIN = "metal_archive::begin(vkx::metal_archives, mkwvk::logf);"
+BEGIN = "metal_archive::begin(vkx::metal_archives, mkwvk::logf, vkx::metal_archive_gate);"
+GATE = ("static const metal_archive::Gate metal_archive_gate{\n    [] { return mkwvk::compile_board().giants(); },\n"
+        "    [] { return __atomic_load_n(&mkwvk::presents_now, __ATOMIC_RELAXED) > 0; }};")
 CLOSE = "vkx::metal_archives.close();"
 CACHE_CHECK = "metal_cache::check(vkx::metal_cache_asked, mkwvk::logf);"
 
@@ -84,10 +101,13 @@ def check_source(root):
     if not (root / "gpu/vk/metal_archive.h").is_file():
         return ["gpu/vk/metal_archive.h is missing"]
     main = (root / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8")
-    if '#include "metal_archive.h"' not in select(main, True):
+    apple = select(main, True)
+    if '#include "metal_archive.h"' not in apple:
         failures.append("vk_main.cpp does not include metal_archive.h on macOS")
     if any("metal_archive" in select(main, False, windows) for windows in (False, True)):
         failures.append("the Windows or Linux text of vk_main.cpp mentions metal_archive: it must be macOS only")
+    if GATE not in apple:
+        failures.append("vk_main.cpp has no archive gate of the compile board's giant compiles and the game's presents")
     init = select(block(main, "const MkwVkRenderer* mkwvk_init("), True)
     if BEGIN not in init:
         failures.append("mkwvk_init does not call on macOS: " + BEGIN)
@@ -99,8 +119,11 @@ def check_source(root):
     elif close.index(CLOSE) < close.index("pipeline_cache_close();"):
         failures.append("mkwvk_close_asked closes the archives before the pipeline cache's save")
     docs = (root / "docs/development.md").read_text(encoding="utf-8")
-    if not re.search(r"^\| `RX_VK_METAL_ARCHIVE_DIR=<folder>` \| macOS only", docs, re.M):
+    row = re.search(r"^\| `RX_VK_METAL_ARCHIVE_DIR=<folder>` \| macOS only.*$", docs, re.M)
+    if not row:
         failures.append("docs/development.md has no RX_VK_METAL_ARCHIVE_DIR row")
+    elif not all(w in row.group(0) for w in ("saved once", "gpuarchiver-", "giant", "in play")):
+        failures.append("the docs row does not say how run archives are saved, their staging removed and the saver gated")
     return failures
 
 
@@ -122,6 +145,7 @@ FIXTURE = r'''
 namespace ma = metal_archive;
 static std::atomic<int> failures{0};
 static void expect(bool ok, const char* why) { if (!ok) { std::printf("FAIL: %s\n", why); failures++; } }
+static void expect(bool ok, const std::string& why) { expect(ok, why.c_str()); }
 
 // ---- the made-up log ----
 static std::mutex log_mutex;
@@ -149,8 +173,8 @@ static void dump_logs() {
 // ---- the made-up Metal ----
 enum Type { kDesc, kArchive, kPipeline };
 struct Obj { Type type; };
-struct Desc : Obj { int key; bool own; std::vector<int> archives; };
-struct Archive : Obj { int id; std::set<int> keys; bool from_file; };
+struct Desc : Obj { int key; bool own; bool nofrag; std::vector<int> archives; };
+struct Archive : Obj { int id; std::set<int> keys; bool from_file; std::string staging; };
 struct Pipeline : Obj { int key; };
 struct Handler { std::atomic<int> calls{0}; std::atomic<int> key{-1}; std::atomic<int> by_metal{0}; };
 
@@ -158,26 +182,54 @@ static std::mutex world;   // (guards everything below)
 static std::map<std::string, std::string> env;
 static std::set<std::string> dirs;
 static std::map<std::string, std::string> files;   // (path -> content: the keys, "k1,k2,", or "bad")
+static std::map<std::string, int> saves_of;        // (archive path -> saves that wrote it)
 static std::map<int, Archive*> archives_by_id;
 static std::map<Obj*, bool> alive;
-static int next_archive, made[3], released[3], kept_handlers, dropped_handlers;
-static int adds, makes_lookup, originals, saves, opens_from_file, installs;
+static int next_archive, next_staging, made[3], released[3], kept_handlers, dropped_handlers;
+static int adds, makes_lookup, originals, saves, failed_saves, opens_from_file, installs, saves_in_job, removed_trees;
 static double clock_s;
 static uint64_t bytes_per_key = 1000;
 static int originals_with_archives;   // (MoltenVK's calls that got a descriptor with archives on it: none should)
+static std::vector<std::string> removed;   // (the folders remove_tree took)
 // knobs
-static bool fail_install, fail_make_dir, nameless, fail_open_empty, fail_add, fail_save, lost_after_add, threaded;
+static bool fail_install, fail_make_dir, nameless, fail_open_empty, fail_add, lost_after_add, threaded;
+static int fail_saves;                 // (the next saves that fail)
+static std::string fail_reason = "made-up: disk full";
+static int stage_mode;                 // (0: Metal names the folder; 1: it names none; 2: it names one outside its archiver folder)
 static double add_seconds;
+static std::atomic<unsigned> giants_now{0};
+static std::atomic<bool> in_play_now{false};
+static thread_local bool in_job = false;
 // threads: the jobs, and a gate that holds adds until released
 static std::vector<std::thread> jobs;
 static std::mutex gate_mutex;
 static std::condition_variable gate_cv;
 static bool gate_closed;
 static int in_add;
+// the saver: started on a thread of its own only when a test asks for it (saver_threaded); else stepped with service()
+static bool saver_threaded;
+static std::thread saver_thread;
+static int savers_started;
+
+static const std::string kDir = "/runs/r/cache/metal-archive";
+static const std::string kKey = kDir + "/25G241-Fake_GPU";
+static const std::string kArchiver = "/runs/r/cache/metal";
 
 template <class T> static T* make_obj(T* o, Type t) { o->type = t; made[t]++; alive[o] = true; return o; }
 
 static std::string parent(const std::string& path) { return path.substr(0, path.rfind('/')); }
+static bool under(const std::string& path, const std::string& folder) { return path.rfind(folder + "/", 0) == 0; }
+static void erase_tree(const std::string& folder) {   // (under world)
+    dirs.erase(folder);
+    for (auto it = files.begin(); it != files.end();) it = under(it->first, folder) ? files.erase(it) : std::next(it);
+    for (auto it = dirs.begin(); it != dirs.end();) it = under(*it, folder) ? dirs.erase(it) : std::next(it);
+}
+static int staging_folders() {
+    std::lock_guard<std::mutex> l(world);
+    int n = 0;
+    for (const std::string& d : dirs) n += parent(d) == kArchiver && d.find("/gpuarchiver-") != std::string::npos;
+    return n;
+}
 
 static ma::Calls fake_calls() {
     ma::Calls c{};
@@ -213,15 +265,20 @@ static ma::Calls fake_calls() {
         if (it == files.end()) return false;
         files[to] = it->second;
         files.erase(from);
+        saves_of[to]++;
         return true;
     };
     c.remove = [](const char* p) { std::lock_guard<std::mutex> l(world); return files.erase(p) > 0; };
     c.now = [] { std::lock_guard<std::mutex> l(world); return clock_s; };
     c.stamp = [] { return std::string("100-7"); };
     c.spawn = [](void (*fn)(void*), void* arg) {
-        if (!threaded) { fn(arg); return; }
+        if (!threaded) { in_job = true; fn(arg); in_job = false; return; }
         std::lock_guard<std::mutex> l(world);
-        jobs.emplace_back(fn, arg);
+        jobs.emplace_back([fn, arg] { in_job = true; fn(arg); });
+    };
+    c.saver = [](void (*fn)(void*), void* arg) {
+        savers_started++;
+        if (saver_threaded) saver_thread = std::thread(fn, arg);
     };
     c.key = [](void*) { return nameless ? std::string() : std::string("25G241-Fake_GPU"); };
     c.open = [](void*, const char* path, std::string* why) -> void* {
@@ -254,15 +311,32 @@ static ma::Calls fake_calls() {
         Desc* d = static_cast<Desc*>(desc);
         expect(d->archives.empty(), "a pipeline is added with no archives on its descriptor");
         if (fail_add) { *why = "made-up: no add"; return false; }
-        static_cast<Archive*>(archive)->keys.insert(d->key);
+        Archive* a = static_cast<Archive*>(archive);
+        if (a->staging.empty()) {   // (as Metal's first add: the compiler service makes the archive's writer folder)
+            a->staging = kArchiver + "/gpuarchiver-" + std::to_string(next_staging++);
+            dirs.insert(a->staging);
+        }
+        files[a->staging + "/descriptor/descriptor-" + std::to_string(d->key) + ".airp"] = "dd";
+        a->keys.insert(d->key);
         return true;
     };
     c.save = [](void* archive, const char* path, std::string* why) {
         std::lock_guard<std::mutex> l(world);
         expect(std::string(path).size() > 4 && std::string(path).substr(std::strlen(path) - 4) == ".tmp", "saved through a .tmp");
-        if (fail_save) { files[path] = "partial"; *why = "made-up: disk full"; return false; }
+        saves_in_job += in_job;
+        Archive* a = static_cast<Archive*>(archive);
+        const std::string staged = a->staging;
+        a->staging.clear();   // (the save hands the writer to the compiler service: the archive forgets it)
+        if (fail_saves > 0) {   // (the service deletes the writer's folder when it fails, MTLGPUArchiverDeleteWithId)
+            fail_saves--, failed_saves++;
+            if (!staged.empty()) erase_tree(staged);
+            files[path] = "partial";
+            *why = fail_reason;
+            return false;
+        }
+        if (!staged.empty()) files[staged + "/applegpu_g16s/default-0.metallib"] = "packedpacked";   // (and leaves it)
         std::string s;
-        for (int k : static_cast<Archive*>(archive)->keys) s += std::to_string(k) + ",";
+        for (int k : a->keys) s += std::to_string(k) + ",";
         files[path] = s;
         saves++;
         return true;
@@ -303,6 +377,7 @@ static ma::Calls fake_calls() {
         return make_obj(d, kDesc);
     };
     c.plain = [](ma::Kind, void* desc) { return !static_cast<Desc*>(desc)->own; };
+    c.fragmentless = [](void* desc) { return static_cast<Desc*>(desc)->nofrag; };
     c.attach = [](ma::Kind, void* desc, void* const* list, size_t count) {
         std::lock_guard<std::mutex> l(world);
         Desc* d = static_cast<Desc*>(desc);
@@ -327,30 +402,66 @@ static ma::Calls fake_calls() {
         installs++;
         return true;
     };
+    c.archiver = [] { return kArchiver; };
+    c.stage = [](void* archive, std::string* why) -> std::string {
+        std::lock_guard<std::mutex> l(world);
+        if (stage_mode == 1) { *why = "made-up: no getArchiveIDWithError:"; return std::string(); }
+        if (stage_mode == 2) return std::string("/elsewhere/gpuarchiver-9");
+        Archive* a = static_cast<Archive*>(archive);
+        if (a->staging.empty()) {   // (getArchiveIDWithErrorInternal: made now, the one its adds stage in)
+            a->staging = kArchiver + "/gpuarchiver-" + std::to_string(next_staging++);
+            dirs.insert(a->staging);
+            files[a->staging + "/PersistentState"] = "pspsps";
+        }
+        return a->staging;
+    };
+    c.tree_bytes = [](const char* p) -> uint64_t {
+        std::lock_guard<std::mutex> l(world);
+        uint64_t n = 0;
+        for (auto& f : files) if (under(f.first, p)) n += f.second.size();
+        return n;
+    };
+    c.remove_tree = [](const char* p) {
+        std::lock_guard<std::mutex> l(world);
+        expect(under(p, kArchiver) && std::string(p).find("/gpuarchiver-") != std::string::npos,
+               std::string("only Metal's own staging folders are removed (") + p + ")");
+        removed.push_back(p);
+        removed_trees++;
+        erase_tree(p);
+        return true;
+    };
     return c;
 }
-
-static const std::string kDir = "/runs/r/cache/metal-archive";
-static const std::string kKey = kDir + "/25G241-Fake_GPU";
+static const ma::Gate fake_gate{[] { return giants_now.load(); }, [] { return in_play_now.load(); }};
+static bool begin(ma::Archives& a) { return a.start(fake_calls(), fake_gate, (void*)0x1, logf); }
 
 static void reset_counts() {
     std::lock_guard<std::mutex> l(world);
-    adds = makes_lookup = originals = saves = opens_from_file = installs = originals_with_archives = 0;
+    adds = makes_lookup = originals = saves = failed_saves = opens_from_file = installs = originals_with_archives = 0;
+    saves_in_job = removed_trees = savers_started = 0;
     kept_handlers = dropped_handlers = 0;
     std::fill(std::begin(made), std::end(made), 0);
     std::fill(std::begin(released), std::end(released), 0);
-    fail_install = fail_make_dir = nameless = fail_open_empty = fail_add = fail_save = lost_after_add = threaded = false;
+    fail_install = fail_make_dir = nameless = fail_open_empty = fail_add = lost_after_add = threaded = saver_threaded = false;
+    fail_saves = stage_mode = 0;
+    fail_reason = "made-up: disk full";
     add_seconds = 0;
     bytes_per_key = 1000;
+    giants_now = 0;
+    in_play_now = false;
+    removed.clear();
+    saves_of.clear();
     logs.clear();
 }
 static void reset_world() {
     reset_counts();
     std::lock_guard<std::mutex> l(world);
     env.clear(), dirs.clear(), files.clear();
+    next_staging = 0;
     clock_s = 1000;
     env[ma::kSwitch] = kDir;
     dirs.insert(kDir);
+    dirs.insert(kArchiver);
 }
 static void join_jobs() {
     for (;;) {
@@ -378,6 +489,13 @@ static void balanced(const char* what) {
     std::snprintf(buf, sizeof buf, "%s: every handler kept is dropped (%d/%d)", what, kept_handlers, dropped_handlers);
     expect(kept_handlers == dropped_handlers, buf);
 }
+static void archives_released(const char* what) {
+    std::lock_guard<std::mutex> l(world);
+    char buf[256];
+    std::snprintf(buf, sizeof buf, "%s: every run archive is let go (%d made, %d released, %d from files)", what, made[kArchive],
+                  released[kArchive], opens_from_file);
+    expect(made[kArchive] - released[kArchive] <= opens_from_file, buf);
+}
 
 // MoltenVK's calls: n pipelines with keys first.., half compute, half render; returns the handlers
 static std::vector<Handler*> ask(ma::Archives& a, int first, int n, uint64_t options = 0, bool own = false) {
@@ -392,6 +510,19 @@ static std::vector<Handler*> ask(ma::Archives& a, int first, int n, uint64_t opt
     }
     return hs;
 }
+// n pipelines of one kind (nofrag: render pipelines without a fragment function)
+static std::vector<Handler*> ask_kind(ma::Archives& a, ma::Kind kind, int first, int n, bool nofrag = false) {
+    std::vector<Handler*> hs;
+    for (int i = 0; i < n; i++) {
+        Desc d{};
+        d.type = kDesc;
+        d.key = first + i, d.nofrag = nofrag;
+        Handler* h = new Handler;
+        hs.push_back(h);
+        a.request(kind, (void*)0x1, &d, 0, h);
+    }
+    return hs;
+}
 static void each_once(const std::vector<Handler*>& hs, int first, const char* what) {
     bool ok = true;
     for (size_t i = 0; i < hs.size(); i++) ok = ok && hs[i]->calls == 1 && hs[i]->key == first + (int)i;
@@ -400,10 +531,21 @@ static void each_once(const std::vector<Handler*>& hs, int first, const char* wh
     expect(ok, buf);
     for (Handler* h : hs) delete h;
 }
+static int by_metal(const std::vector<Handler*>& hs) {
+    int n = 0;
+    for (Handler* h : hs) n += h->by_metal;
+    return n;
+}
+static int max_saves_of_one() {
+    std::lock_guard<std::mutex> l(world);
+    int m = 0;
+    for (auto& s : saves_of) m = std::max(m, s.second);
+    return m;
+}
 
 static void refused(const char* what, const char* reason) {
     ma::Archives a;
-    const bool on = a.start(fake_calls(), (void*)0x1, logf);
+    const bool on = begin(a);
     char buf[512];
     std::snprintf(buf, sizeof buf, "%s: start() refuses", what);
     expect(!on && !a.on(), buf);
@@ -412,8 +554,8 @@ static void refused(const char* what, const char* reason) {
     std::snprintf(buf, sizeof buf, "%s: logged once as NOT applied (%s)", what, reason);
     if (!(logs.size() == 1 && logs[0] == want)) dump_logs();
     expect(logs.size() == 1 && logs[0] == want, buf);
-    std::snprintf(buf, sizeof buf, "%s: nothing kept (archives %d/%d)", what, made[kArchive], released[kArchive]);
-    expect(made[kArchive] == released[kArchive], buf);
+    std::snprintf(buf, sizeof buf, "%s: nothing kept, no saver (archives %d/%d)", what, made[kArchive], released[kArchive]);
+    expect(made[kArchive] == released[kArchive] && savers_started == 0, buf);
     // the calls stay MoltenVK's
     auto hs = ask(a, 1, 2);
     std::snprintf(buf, sizeof buf, "%s: pipelines go to MoltenVK's call", what);
@@ -424,13 +566,15 @@ static void refused(const char* what, const char* reason) {
 @@MAC_HELPERS@@
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // (every line out, even if a check crashes)
+    const uint64_t full = ma::kRunBytes / ma::kGuess;   // (pipelines a run archive takes before a save measured them: 1024)
     // unset and empty: nothing at all
     for (const char* value : {(const char*)nullptr, ""}) {
         reset_world();
         if (value) env[ma::kSwitch] = value; else env.erase(ma::kSwitch);
         ma::Archives a;
-        expect(!a.start(fake_calls(), (void*)0x1, logf), "unset/empty: start() is off");
-        expect(logs.empty() && installs == 0 && made[kArchive] == 0, "unset/empty: nothing is looked at, replaced or logged");
+        expect(!begin(a), "unset/empty: start() is off");
+        expect(logs.empty() && installs == 0 && made[kArchive] == 0 && savers_started == 0,
+               "unset/empty: nothing is looked at, replaced, started or logged");
         a.close();
         expect(logs.empty(), "unset/empty: the close logs nothing");
     }
@@ -450,58 +594,59 @@ int main() {
     reset_world();
     {
         ma::Archives a;
-        expect(a.start(fake_calls(), (void*)0x1, logf) && a.on(), "first start: on");
+        expect(begin(a) && a.on(), "first start: on");
+        expect(savers_started == 1, "first start: one saver is started");
         expect(dirs.count(kKey) == 1, "first start: the <build>-<GPU> folder is made");
         expect(logged("vk: Metal binary archives: 0 from earlier starts (0 MB) in " + kKey + " (RX_VK_METAL_ARCHIVE_DIR)") == 1,
                "first start: the start line names the folder and no earlier archives");
+        expect(logged("saved once at 64 MB or at the close (at most 16 taking pipelines, 1024 MB not saved yet") == 1 &&
+                   logged("staging for it in " + kArchiver + " removed after the save") == 1,
+               "first start: the start line says how run archives are saved and their staging removed");
         auto hs = ask(a, 1, 8);
         expect(adds == 8 && originals == 0 && makes_lookup == 8, "first start: one add and one make from the run archive each");
         each_once(hs, 1, "first start");
-        expect(run_files().empty(), "first start: nothing saved before 64 pipelines, a slow one or the close");
+        expect(!a.service(), "first start: nothing due before the archives are full");
+        expect(run_files().empty() && saves == 0, "first start: nothing saved before an archive is full or the close");
         a.close();
         auto f = run_files();
-        expect(f.size() == 1 && f[0] == "run-100-7-0.metallib" && files[kKey + "/run-100-7-0.metallib"] == "1,2,3,4,5,6,7,8,",
-               "first start: the close saves the run archive with all 8");
-        expect(logged("vk: Metal binary archives: 0 pipelines from the archives, 8 compiled and added, 0 compiled without them, "
-                      "0 as MoltenVK asked; 1 saves of 1 run archives (0 failed) in " + kKey + "; 0 still compiling at the close") == 1,
+        expect(f.size() == 2 && files[kKey + "/run-100-7-0.metallib"] == "1,3,5,7," && files[kKey + "/run-100-7-1.metallib"] == "2,4,6,8,",
+               "first start: the close saves the compute and the render run archive, each with its own");
+        expect(saves == 2 && saves_in_job == 0, "first start: two saves, none on a compile's thread");
+        expect(logged("vk: Metal binary archives: 0 pipelines from the archives, 8 compiled and added, 0 compiled without them (0 past "
+                      "the bounds, 0 after a failure, 0 missed in play), 0 in play with nothing to look up, 0 as MoltenVK asked; 2 run "
+                      "archives saved once each (0 MB), 0 saves failed, 0 archives let go unsaved (0 pipelines) in " + kKey +
+                      "; 0 still compiling at the close") == 1,
                "first start: the close line counts them");
+        expect(logged("vk: Metal binary archives: time in all: ") == 1 && logged("s adding, ") == 1 && logged("s saving; Metal's staging: 2 folders removed") == 1,
+               "first start: the close says the time spent and the staging removed");
         a.close();
         expect(logged("pipelines from the archives") == 1, "a second close logs nothing");
         auto after = ask(a, 50, 2);
         expect(originals == 2 && adds == 8, "after the close: pipelines go to MoltenVK's call");
         each_once(after, 50, "after the close");
         balanced("first start");
+        archives_released("first start");
+        expect(staging_folders() == 0, "first start: no gpuarchiver-* folder is left");
     }
     // the next start: every pipeline found, none compiled
     reset_counts();
     {
         ma::Archives a;
-        expect(a.start(fake_calls(), (void*)0x1, logf), "next start: on");
-        expect(logged("vk: Metal binary archives: 1 from earlier starts") == 1, "next start: the saved archive is loaded");
+        expect(begin(a), "next start: on");
+        expect(logged("vk: Metal binary archives: 2 from earlier starts") == 1, "next start: the saved archives are loaded");
         auto hs = ask(a, 1, 8);
         expect(adds == 0 && originals == 0, "next start: no pipeline is compiled");
         each_once(hs, 1, "next start");
-        auto more = ask(a, 9, 2);   // (two new ones: added to a new run archive)
+        auto more = ask(a, 9, 2);   // (two new ones: added to new run archives)
         expect(adds == 2, "next start: new pipelines are added");
         each_once(more, 9, "next start, new ones");
         a.close();
         expect(logged("8 pipelines from the archives, 2 compiled and added, 0 compiled without them") == 1, "next start: counted");
         auto names = run_files();
-        expect(names.size() == 2 && names[0] == "run-100-7-0.metallib" && names[1] == "run-100-7.2-0.metallib",
-               "next start: one new run archive beside the old one, never under an earlier start's name");
-        expect(files[kKey + "/run-100-7-0.metallib"] == "1,2,3,4,5,6,7,8,", "next start: the earlier archive is left as it was");
+        expect(names.size() == 4 && names[2] == "run-100-7.2-0.metallib" && names[3] == "run-100-7.2-1.metallib",
+               "next start: new run archives beside the old ones, never under an earlier start's name");
+        expect(files[kKey + "/run-100-7-0.metallib"] == "1,3,5,7,", "next start: the earlier archive is left as it was");
         balanced("next start");
-    }
-    reset_counts();
-    {
-        ma::Archives a;   // (both archives found)
-        a.start(fake_calls(), (void*)0x1, logf);
-        auto hs = ask(a, 1, 10);
-        expect(adds == 0 && originals == 0, "third start: all 10 from the two archives");
-        each_once(hs, 1, "third start");
-        a.close();
-        expect(run_files().size() == 2, "third start: nothing new saved");
-        balanced("third start");
     }
 
     // failures: each pipeline still made, through MoltenVK's call with its own descriptor
@@ -509,7 +654,7 @@ int main() {
     {
         ma::Archives a;
         fail_add = true;
-        a.start(fake_calls(), (void*)0x1, logf);
+        begin(a);
         auto hs = ask(a, 1, 6);
         expect(originals == 6, "no add: every pipeline goes to MoltenVK's call");
         expect(originals_with_archives == 0, "no add: MoltenVK's call gets the descriptor as MoltenVK made it (no archives)");
@@ -523,13 +668,15 @@ int main() {
         each_once(hs, 1, "no add");
         a.close();
         expect(run_files().empty(), "no add: nothing saved");
+        expect(staging_folders() == 0, "no add: the empty run archives' staging folders are removed too");
         balanced("no add");
+        archives_released("no add");
     }
     reset_world();
     {
         ma::Archives a;
         lost_after_add = true;
-        a.start(fake_calls(), (void*)0x1, logf);
+        begin(a);
         auto hs = ask(a, 1, 5);
         expect(originals == 5 && adds == 4, "not found after the add: MoltenVK's call for each, given up after 4");
         expect(originals_with_archives == 0, "not found after the add: MoltenVK's call gets the descriptor as MoltenVK made it");
@@ -543,7 +690,7 @@ int main() {
     {
         ma::Archives a;
         fail_open_empty = true;
-        a.start(fake_calls(), (void*)0x1, logf);
+        begin(a);
         auto hs = ask(a, 1, 2);
         expect(originals == 2 && adds == 0, "no run archive: MoltenVK's call");
         expect(logged("(no run archive: made-up: no archive)") == 2, "no run archive: logged");
@@ -554,7 +701,7 @@ int main() {
     reset_world();
     {
         ma::Archives a;   // (archives of its own, or asked to fail on a miss: as MoltenVK asked, at once)
-        a.start(fake_calls(), (void*)0x1, logf);
+        begin(a);
         threaded = true;
         auto own = ask(a, 1, 2, 0, true);
         auto fom = ask(a, 3, 2, ma::kFailOnMiss);
@@ -565,56 +712,255 @@ int main() {
         expect(logged("4 as MoltenVK asked") == 1, "own archives / fail on miss: counted");
     }
 
-    // saves: a failing one, then every 64, a slow add, an old archive, and 64 MiB
+    // defect 1: one save a run archive, at its estimated 64 MiB, then let go; later pipelines rewrite none
     reset_world();
     {
         ma::Archives a;
-        a.start(fake_calls(), (void*)0x1, logf);
-        fail_save = true;
-        auto hs = ask(a, 1, 64);
-        each_once(hs, 1, "a failing save");
-        expect(logged("vk: Metal binary archives: " + kKey + "/run-100-7-0.metallib NOT saved: made-up: disk full") == 1,
-               "a failing save: logged");
-        expect(run_files().empty(), "a failing save: its .tmp is removed, nothing else written");
-        fail_save = false;
-        auto more = ask(a, 65, 1);   // (the archive still holds all 65: saved with the next add once due)
-        each_once(more, 65, "after a failing save");
-        expect(run_files().size() == 1, "after a failing save: the next due save writes the archive");
+        begin(a);
+        auto first = ask_kind(a, ma::kCompute, 1, (int)full - 1);
+        expect(!a.service() && saves == 0, "1: a run archive one pipeline short of 64 MiB is not due");
+        auto last = ask_kind(a, ma::kCompute, (int)full, 1);
+        expect(saves == 0 && saves_in_job == 0, "1: the full one is not saved on the compile's thread");
+        expect(a.service() && saves == 1, "1: the saver saves the full one");
+        expect(files[kKey + "/run-100-7-0.metallib"].size() > 0 && saves_of[kKey + "/run-100-7-0.metallib"] == 1,
+               "1: written once");
+        expect(released[kArchive] == 1, "1: a saved run archive is let go, its memory with it");
+        bytes_per_key = 1000;   // (the file measured: 1024 pipelines at 1000 bytes; the next archive's estimate follows it)
+        auto later = ask_kind(a, ma::kCompute, 5000, 10);
+        expect(adds == (int)full + 10 && max_saves_of_one() == 1, "1: pipelines added later go to another archive and rewrite none");
+        expect(!a.service(), "1: the second archive, estimated at 10 KB now, is not due");
         a.close();
-        balanced("a failing save");
+        expect(saves == 2 && max_saves_of_one() == 1 && run_files().size() == 2, "1: two archives, each written once");
+        each_once(first, 1, "1"), each_once(last, (int)full, "1"), each_once(later, 5000, "1");
+        balanced("1: save once");
+        archives_released("1: save once");
+    }
+    reset_world();
+    {
+        ma::Archives a;   // (the estimate learns each kind's bytes from its saves: 128 KiB a pipeline makes the next full at half)
+        begin(a);
+        bytes_per_key = 128 << 10;
+        auto one = ask_kind(a, ma::kCompute, 1, (int)full);
+        expect(a.service() && saves == 1, "1: the first compute archive saved at 1024");
+        auto two = ask_kind(a, ma::kCompute, 2000, (int)full / 2);
+        expect(a.service() && saves == 2, "1: measured at 128 KiB a pipeline, the next is full at 512");
+        auto renders = ask_kind(a, ma::kRender, 4000, (int)full / 2);
+        expect(!a.service(), "1: render pipelines keep their own estimate (64 KiB until a render archive is saved)");
+        a.close();
+        each_once(one, 1, "1 learn"), each_once(two, 2000, "1 learn"), each_once(renders, 4000, "1 learn");
+        balanced("1: learn");
+    }
+    reset_world();
+    {
+        ma::Archives a;   // (bounded: 16 run archives taking pipelines at once; a 17th add at the same time is compiled without them)
+        begin(a);
+        threaded = true;
+        { std::lock_guard<std::mutex> g(gate_mutex); gate_closed = true; in_add = 0; }
+        auto hs = ask_kind(a, ma::kCompute, 1, 17);
+        {
+            std::unique_lock<std::mutex> g(gate_mutex);
+            expect(gate_cv.wait_for(g, std::chrono::seconds(10), [] { return in_add == 16; }), "1: 16 adds at once");
+        }
+        for (int i = 0; i < 1000 && originals < 1; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        expect(originals == 1 && by_metal(hs) == 1, "1: the 17th is compiled without them, by MoltenVK's call");
+        expect(logged("a compute pipeline is compiled without them (16 run archives take pipelines already (at most 16))") == 1,
+               "1: the bound is logged");
+        { std::lock_guard<std::mutex> g(gate_mutex); gate_closed = false; gate_cv.notify_all(); }
+        join_jobs();
+        a.close();
+        expect(saves == 16 && logged("(1 past the bounds, 0 after a failure, 0 missed in play)") == 1, "1: 16 saved, 1 counted past the bounds");
+        each_once(hs, 1, "1: 16 at once");
+        balanced("1: 16 at once");
+    }
+    reset_world();
+    {
+        ma::Archives a;   // (bounded: 1 GiB estimated not saved yet; past 512 MiB the saver saves while a giant compiles)
+        begin(a);
+        giants_now = 1;
+        bytes_per_key = ma::kGuess;   // (the saves measure 64 KiB a pipeline: the estimate stays where it began)
+        auto seven = ask_kind(a, ma::kCompute, 1, 7 * (int)full);
+        expect(!a.service() && saves == 0, "1/4: seven full archives (448 MiB) wait while a giant compiles");
+        auto eighth = ask_kind(a, ma::kCompute, 100000, (int)full);
+        expect(a.service() && saves == 1, "1/4: at 512 MiB the saver saves one while a giant compiles");
+        expect(logged("the run archives not saved yet hold about 512 MB (512 or more): saved while a giant compiles") == 1,
+               "1/4: the pressure is logged");
+        expect(!a.service(), "1/4: below 512 MiB again it waits");
+        auto more = ask_kind(a, ma::kCompute, 200000, 9 * (int)full);   // (16 not saved: 1 GiB)
+        auto past = ask_kind(a, ma::kCompute, 900000, 1);
+        expect(by_metal(past) == 1, "1: past 1 GiB not saved yet no run archive opens: compiled without them");
+        expect(logged("(the run archives not saved yet hold about 1024 MB (at most 1024))") == 1, "1: the bytes bound is logged");
+        giants_now = 0;
+        while (a.service()) {
+        }
+        expect(saves == 17 && saves_in_job == 0, "1/4: the giant done, the saver saves the rest (16 more)");
+        a.close();
+        each_once(seven, 1, "1 bytes"), each_once(eighth, 100000, "1 bytes"), each_once(more, 200000, "1 bytes");
+        each_once(past, 900000, "1 bytes");
+        balanced("1: bytes bound");
+        archives_released("1: bytes bound");
+    }
+
+    // defect 2: a failed save is logged with its reason, tried once more 5 s later, let go after the second
+    reset_world();
+    {
+        ma::Archives a;
+        begin(a);
+        fail_saves = 1;
+        auto hs = ask_kind(a, ma::kCompute, 1, (int)full);
+        expect(a.service() && saves == 0 && failed_saves == 1, "2: the first save fails");
+        expect(logged("vk: Metal binary archives: " + kKey + "/run-100-7-0.metallib (1024 compute pipelines) NOT saved, try 1 of 2: "
+                      "made-up: disk full; tried again in 5 s") == 1,
+               "2: the failure is logged with Metal's reason");
+        expect(run_files().empty(), "2: its .tmp is removed, nothing else written");
+        auto later = ask_kind(a, ma::kCompute, 5000, 3);
+        expect(failed_saves == 1 && saves == 0, "2: later adds do not save it again");
+        expect(!a.service(), "2: not tried again before 5 s");
+        clock_s += 5;
+        expect(a.service() && saves == 1 && run_files().size() == 1, "2: tried again 5 s later, saved");
+        a.close();
+        expect(logged("1 saves failed, 0 archives let go unsaved") == 1, "2: counted");
+        each_once(hs, 1, "2"), each_once(later, 5000, "2");
+        balanced("2: one failure");
+        archives_released("2: one failure");
     }
     reset_world();
     {
         ma::Archives a;
-        a.start(fake_calls(), (void*)0x1, logf);
-        auto hs = ask(a, 1, 63);
-        expect(run_files().empty(), "63 added: not yet saved");
-        auto h64 = ask(a, 64, 1);
-        expect(run_files().size() == 1 && saves == 1, "the 64th: saved");
-        add_seconds = 2.5;
-        auto slow = ask(a, 65, 1);
-        expect(saves == 2, "a slow add (2.5 s): saved at once");
-        add_seconds = 0;
-        auto quick = ask(a, 66, 1);
-        expect(saves == 2, "a quick add after it: not saved");
-        clock_s += 31;
-        auto late = ask(a, 67, 1);
-        expect(saves == 3, "an add 31 s after the last save: saved");
-        bytes_per_key = uint64_t{1} << 20;   // (67 keys of 1 MiB: past 64 MiB at the next save)
-        add_seconds = 3;
-        auto big = ask(a, 68, 1);
-        add_seconds = 0;
-        auto next = ask(a, 69, 1);
-        expect(released[kArchive] == 1, "a run archive saved at 64 MiB: released");
-        each_once(hs, 1, "saves"), each_once(h64, 64, "saves"), each_once(slow, 65, "saves"), each_once(quick, 66, "saves");
-        each_once(late, 67, "saves"), each_once(big, 68, "saves"), each_once(next, 69, "saves");
+        begin(a);
+        fail_saves = 100;
+        auto hs = ask_kind(a, ma::kCompute, 1, 2 * (int)full);
+        a.service();
+        a.service();
+        clock_s += 5;
+        a.service();
+        a.service();
+        expect(failed_saves == 4 && saves == 0, "2: two archives, two failed tries each");
+        expect(logged("NOT saved, try 1 of 2") == 2 && logged("NOT saved, try 2 of 2: made-up: disk full; let go: the next start compiles them again") == 2,
+               "2: every failure logged, past the first 3 too");
+        expect(released[kArchive] == 2, "2: both let go after their second failure");
+        clock_s += 60;
+        expect(!a.service() && failed_saves == 4, "2: never tried again");
         a.close();
-        auto f = run_files();
-        expect(f.size() == 2 && f[0] == "run-100-7-0.metallib" && f[1] == "run-100-7-1.metallib" &&
-                   files[kKey + "/run-100-7-1.metallib"] == "69,",
-               "a run archive saved at 64 MiB is let go: the next add starts run-...-1");
-        balanced("saves");
+        expect(failed_saves == 4 && logged("4 saves failed, 2 archives let go unsaved (2048 pipelines)") == 1, "2: counted at the close");
+        each_once(hs, 1, "2 let go");
+        balanced("2: let go");
     }
+    reset_world();
+    {
+        ma::Archives a;   // (render pipelines without a fragment function: archives of their own; once one is let go for Metal's
+                          // "stage in pipeline no." the rest are compiled without them)
+        begin(a);
+        auto with = ask_kind(a, ma::kRender, 1, 3);
+        auto without = ask_kind(a, ma::kRender, 100, (int)full, true);
+        fail_saves = 2;
+        fail_reason = "Failed to generate machO:error: cannot pack '/x/gpuarchiver-1/applegpu_g16s': expecting 'fragment' stage in pipeline no. '62'";
+        a.service();
+        clock_s += 5;
+        a.service();
+        expect(failed_saves == 2, "2: the vertex-only archive failed twice");
+        expect(logged("(1024 render pipelines without a fragment function) NOT saved, try 2 of 2: Failed to generate machO") == 1,
+               "2: logged with its class and Metal's reason");
+        expect(logged("Metal could not pack render pipelines without a fragment function") == 1, "2: the exclusion is logged once");
+        auto after = ask_kind(a, ma::kRender, 5000, 2, true);
+        expect(by_metal(after) == 2, "2: later render pipelines without a fragment function are compiled without them");
+        auto still = ask_kind(a, ma::kRender, 6000, 2);
+        expect(by_metal(still) == 0, "2: render pipelines with one are still added");
+        a.close();
+        auto names = run_files();
+        expect(saves == 1 && files[kKey + "/run-100-7-0.metallib"] == "1,2,3,6000,6001,", "2: the render archive with fragments is saved");
+        each_once(with, 1, "2 vertex-only"), each_once(without, 100, "2 vertex-only"), each_once(after, 5000, "2 vertex-only");
+        each_once(still, 6000, "2 vertex-only");
+        balanced("2: vertex-only");
+    }
+
+    // defect 3: Metal's staging folder of each run archive removed after its save, a second try's too
+    reset_world();
+    {
+        ma::Archives a;
+        begin(a);
+        bytes_per_key = ma::kGuess;   // (the saves measure 64 KiB a pipeline: each archive full at 1024)
+        auto hs = ask_kind(a, ma::kCompute, 1, (int)full);
+        expect(staging_folders() == 1, "3: the run archive's staging folder is made at its open");
+        a.service();
+        expect(staging_folders() == 0 && removed_trees == 1 && removed[0] == kArchiver + "/gpuarchiver-0",
+               "3: removed after the save");
+        fail_saves = 1;
+        auto two = ask_kind(a, ma::kCompute, 5000, (int)full);
+        a.service();   // (the failed save: Metal deleted its folder itself)
+        expect(staging_folders() == 0 && removed_trees == 1, "3: a failed save's folder is gone (Metal deleted it)");
+        clock_s += 5;
+        a.service();   // (the second try: Metal makes a new folder for it, removed after)
+        expect(saves == 2 && staging_folders() == 0 && removed_trees == 2 && removed[1] == kArchiver + "/gpuarchiver-2",
+               "3: the second try's own folder is removed after it");
+        a.close();
+        expect(logged("Metal's staging: 2 folders removed after the saves") == 1, "3: counted");
+        each_once(hs, 1, "3"), each_once(two, 5000, "3");
+        balanced("3");
+    }
+    for (int mode : {1, 2}) {
+        reset_world();
+        ma::Archives a;   // (Metal names no folder, or one outside its archiver folder: nothing removed, said once)
+        begin(a);
+        stage_mode = mode;
+        auto hs = ask_kind(a, ma::kCompute, 1, 3);
+        a.close();
+        expect(removed_trees == 0 && staging_folders() == 1, "3: a folder Metal does not name is left");
+        expect(logged("Metal names no staging folder for a run archive (") == 1 && logged("left as Metal leaves it") == 1,
+               "3: said once");
+        each_once(hs, 1, "3 unnamed");
+    }
+
+    // defect 4: the saver waits while a giant compiles or the game is in play; in play pipelines are only looked up
+    reset_world();
+    {
+        ma::Archives a;
+        begin(a);
+        giants_now = 2;
+        auto hs = ask_kind(a, ma::kRender, 1, (int)full);
+        expect(!a.service() && saves == 0, "4: a full archive waits while giants compile");
+        giants_now = 0;
+        expect(a.service() && saves == 1, "4: saved once they are done");
+        auto open = ask_kind(a, ma::kRender, 5000, 5);
+        in_play_now = true;
+        auto miss = ask_kind(a, ma::kRender, 6000, 3);
+        expect(adds == (int)full + 5 && by_metal(miss) == 3, "4: in play a pipeline is not added");
+        expect(logged("vk: Metal binary archives: the game is in play: pipelines are only looked up from now on; 1 run archives (5 "
+                      "pipelines, about 0 MB) wait for their save") == 1,
+               "4: the first frame is said once");
+        expect(!a.service() && saves == 1, "4: in play the open archive waits for the close");
+        a.close();
+        expect(saves == 2 && saves_in_job == 0, "4: the close saves it");
+        expect(logged("3 in play with nothing to look up") == 1, "4: counted");
+        each_once(hs, 1, "4"), each_once(open, 5000, "4"), each_once(miss, 6000, "4");
+        balanced("4: in play");
+    }
+    reset_counts();
+    {
+        ma::Archives a;   // (in play with the archives of earlier starts: looked up, a miss compiled without them)
+        begin(a);
+        in_play_now = true;
+        auto found = ask_kind(a, ma::kRender, 1, 3);
+        auto miss = ask_kind(a, ma::kRender, 7000, 2);
+        expect(by_metal(found) == 0 && by_metal(miss) == 2 && adds == 0, "4: in play, found ones made from the archives, misses by Metal");
+        a.close();
+        expect(logged("(0 past the bounds, 0 after a failure, 2 missed in play)") == 1, "4: misses in play counted");
+        each_once(found, 1, "4 found"), each_once(miss, 7000, "4 found");
+        balanced("4: look-ups in play");
+    }
+    reset_world();
+    {
+        ma::Archives a;   // (the saver's own thread saves what is due; the close ends it)
+        saver_threaded = true;
+        begin(a);
+        auto hs = ask_kind(a, ma::kCompute, 1, (int)full);
+        for (int i = 0; i < 400 && saves < 1; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        expect(saves == 1 && saves_in_job == 0, "4: the saver's thread saves the full archive");
+        a.close();
+        saver_thread.join();
+        each_once(hs, 1, "4 saver");
+        balanced("4: saver thread");
+    }
+
     // the folder: a leftover .tmp removed, an unreadable archive skipped and logged, other files and folders left alone
     reset_world();
     {
@@ -625,7 +971,7 @@ int main() {
         files[kKey + "/notes.txt"] = "x";
         files[kDir + "/24A1-Other_GPU/run-9-9-0.metallib"] = "1,";
         ma::Archives a;
-        expect(a.start(fake_calls(), (void*)0x1, logf), "the folder: on");
+        expect(begin(a), "the folder: on");
         expect(files.count(kKey + "/run-1-1-1.metallib.tmp") == 0, "the folder: a leftover .tmp is removed");
         expect(logged("vk: Metal binary archives: " + kKey + "/run-1-1-2.metallib is not used: made-up: not an archive") == 1,
                "the folder: an unreadable archive is logged");
@@ -640,10 +986,10 @@ int main() {
     reset_world();
     {
         ma::Archives a;
-        a.start(fake_calls(), (void*)0x1, logf);
+        begin(a);
         threaded = true;
         { std::lock_guard<std::mutex> g(gate_mutex); gate_closed = true; in_add = 0; }
-        auto hs = ask(a, 1, 2);
+        auto hs = ask_kind(a, ma::kCompute, 1, 2);
         {
             std::unique_lock<std::mutex> g(gate_mutex);
             expect(gate_cv.wait_for(g, std::chrono::seconds(10), [] { return in_add == 2; }), "two at once: both are in their add");
@@ -659,7 +1005,7 @@ int main() {
     reset_world();
     {
         ma::Archives a;
-        a.start(fake_calls(), (void*)0x1, logf);
+        begin(a);
         threaded = true;
         { std::lock_guard<std::mutex> g(gate_mutex); gate_closed = true; in_add = 0; }
         auto hs = ask(a, 1, 1);
@@ -668,17 +1014,19 @@ int main() {
             gate_cv.wait_for(g, std::chrono::seconds(10), [] { return in_add == 1; });
         }
         a.close();
-        expect(logged("0 saves of 1 run archives (0 failed) in " + kKey + "; 1 still compiling at the close") == 1,
+        expect(logged("0 run archives saved once each (0 MB), 0 saves failed, 0 archives let go unsaved (0 pipelines) in " + kKey +
+                      "; 1 still compiling at the close") == 1,
                "busy at the close: counted");
         { std::lock_guard<std::mutex> g(gate_mutex); gate_closed = false; gate_cv.notify_all(); }
         join_jobs();
         each_once(hs, 1, "busy at the close");
-        expect(run_files().size() == 1, "busy at the close: saved when its compile ends");
+        expect(run_files().size() == 1 && staging_folders() == 0, "busy at the close: saved when its compile ends, its staging removed");
         balanced("busy at the close");
     }
 @@MAC@@
-    if (!failures) std::puts("PASS: RX_VK_METAL_ARCHIVE_DIR: found pipelines are not compiled, new ones are added once and saved; "
-                             "every refusal and failure leaves MoltenVK's call, each handler called once, nothing leaked");
+    if (!failures) std::puts("PASS: RX_VK_METAL_ARCHIVE_DIR: found pipelines are not compiled, new ones are added once and each run "
+                             "archive saved once by one gated saver, a failed save let go after two, Metal's staging removed; every "
+                             "refusal and failure leaves MoltenVK's call, each handler called once, nothing leaked");
     return failures != 0;
 }
 '''
@@ -689,6 +1037,7 @@ MAC = r'''
         reset_world();
         std::string dir = mac_dir();
         setenv(ma::kSwitch, dir.c_str(), 1);
+        mac_archiver = mac_dir();
         for (int inherited = 0; inherited < 2; inherited++) {
             mac_reset();
             const size_t objects_before = mac_live_objects();
@@ -696,33 +1045,38 @@ MAC = r'''
             std::string why;
             void* objc = dlopen(ma::kObjc, RTLD_NOW | RTLD_LOCAL);
             void* cf = dlopen(ma::kCoreFoundation, RTLD_NOW | RTLD_LOCAL);
-            expect(ma::mac::load(objc, cf, device, &why), "mac: the runtime's calls are found");
+            expect(ma::mac::load(objc, cf, nullptr, device, &why), "mac: the runtime's calls are found");
             ma::mac::rt.archive_descriptor = (void*)objc_getClass("FakeArchiveDescriptor");   // (made up: no Metal here)
-            ma::Archives first;
+            ma::mac::rt.archiver_path = &mac_archiver_path;
+            ma::Archives& first = *new ma::Archives;   // (never destroyed, as the renderer's: its saver's thread may outlive a close)
             ma::mac::live = &first;
             logs.clear();
-            const bool on = first.start(ma::mac::calls(), device, logf);
+            const bool on = first.start(ma::mac::calls(), fake_gate, device, logf);
             if (!on) dump_logs();
             expect(on, inherited ? "mac: on (inherited methods)" : "mac: on (the class's own methods)");
+            pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);   // (as a precompile worker behind the game)
             mac_compute(device, 1);
+            pthread_set_qos_class_self_np(QOS_CLASS_DEFAULT, 0);
             mac_render(device, 2);
             mac_wait(2);
             expect(mac_handled[1] == 1 && mac_handled[2] == 1, "mac: each block called once");
             expect(mac_adds == 2 && mac_originals == 0, "mac: added to a run archive, not compiled by the original method");
+            expect(mac_qos[1] == QOS_CLASS_UTILITY && mac_qos[2] == QOS_CLASS_DEFAULT, "mac: each job compiles at its requester's QoS class");
+            expect(mac_staging_dirs() == 2, "mac: each run archive's staging folder (getArchiveIDWithError:) is made at its open");
             first.close();
-            for (int i = 0; i < 500 && mac_saved(dir) == 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            const size_t saved = mac_saved(dir);   // (one run archive, or two when both adds ran at once)
-            expect(saved == 1 || saved == 2, "mac: the close saves the run archives");
+            const size_t saved = mac_saved(dir);
+            expect(saved == 2, "mac: the close saves the compute and the render run archive");
+            expect(mac_staging_dirs() == 0, "mac: their staging folders are removed after the saves");
             // the next start (the calls replaced already): both found
             mac_reset_counts();
-            ma::Archives next;
+            ma::Archives& next = *new ma::Archives;
             ma::mac::live = &next;
-            expect(next.start(ma::mac::calls(), device, logf), "mac: the next start is on");
+            expect(next.start(ma::mac::calls(), fake_gate, device, logf), "mac: the next start is on");
             mac_compute(device, 1);
             mac_render(device, 2);
             mac_wait(2);
             expect(mac_handled[1] == 1 && mac_handled[2] == 1 && mac_adds == 0 && mac_originals == 0,
-                   "mac: the next start finds both in the saved archive");
+                   "mac: the next start finds both in the saved archives");
             // a failing add: the original method makes it, its block called once
             mac_reset_counts();
             mac_fail_add = true;
@@ -731,7 +1085,16 @@ MAC = r'''
             mac_wait(2);
             expect(mac_originals == 2 && mac_handled[3] == 1 && mac_handled[4] == 1, "mac: a failing add goes to the original method");
             mac_fail_add = false;
+            // a full run archive saved by the saver's own thread, at utility QoS, its staging removed
+            mac_reset_counts();
+            for (int k = 0; k < (int)(ma::kRunBytes / ma::kGuess); k++) {   // (one after another: all into one run archive)
+                mac_compute(device, 100 + k);
+                mac_settle();
+            }
+            for (int i = 0; i < 400 && mac_saved(dir) < saved + 1; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            expect(mac_saved(dir) == saved + 1 && mac_save_qos == QOS_CLASS_UTILITY, "mac: the saver's thread saves the full one at utility QoS");
             next.close();
+            expect(mac_staging_dirs() == 0, "mac: no staging folder is left");
             expect(mac_live_objects() == objects_before + saved,
                    "mac: every descriptor, archive and pipeline is released but the archives the next start keeps");
             remove_tree(dir);
@@ -739,6 +1102,7 @@ MAC = r'''
         }
         unsetenv(ma::kSwitch);
         rmdir(dir.c_str());
+        remove_tree(mac_archiver);
     }
 '''
 
@@ -748,6 +1112,8 @@ MAC_HELPERS = r'''
 #include <objc/runtime.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <ftw.h>
+#include <pthread.h>
+#include <pthread/qos.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -757,27 +1123,41 @@ static std::map<void*, int> mac_desc_key;            // (descriptor -> pipeline 
 static std::map<void*, void*> mac_desc_archives;     // (descriptor -> its NSArray, retained)
 static std::map<void*, std::set<int>> mac_archive;   // (archive -> keys)
 static std::map<void*, std::string> mac_url;          // (archive descriptor -> path)
+static std::map<void*, CFStringRef> mac_archive_id;  // (archive -> its staging folder's path, as getArchiveIDWithError: gives it)
 static std::set<void*> mac_objects;
 static std::map<int, int> mac_handled;
-static int mac_adds, mac_originals;
+static std::map<int, qos_class_t> mac_qos;           // (key -> the QoS class its add ran at)
+static qos_class_t mac_save_qos = QOS_CLASS_UNSPECIFIED;
+static int mac_adds, mac_originals, mac_ids, mac_transient;
 static bool mac_fail_add;
+static std::string mac_archiver;
 
+static void* mac_archiver_path() {
+    static CFStringRef s = nullptr;
+    if (!s) s = CFStringCreateWithCString(nullptr, mac_archiver.c_str(), kCFStringEncodingUTF8);
+    return (void*)s;
+}
 static id mac_new(const char* cls) {
     id o = ((id (*)(id, SEL))objc_msgSend)(((id (*)(id, SEL))objc_msgSend)((id)objc_getClass(cls), sel_registerName("alloc")),
                                            sel_registerName("init"));
     std::lock_guard<std::mutex> l(mac_m);
     mac_objects.insert(o);
+    mac_transient += !std::strcmp(cls, "FakeDescriptor") || !std::strcmp(cls, "FakePipeline");
     return o;
 }
 static void mac_dealloc(id self, SEL) {
     {
         std::lock_guard<std::mutex> l(mac_m);
         mac_objects.erase(self);
+        const char* name = object_getClassName(self);
+        mac_transient -= !std::strcmp(name, "FakeDescriptor") || !std::strcmp(name, "FakePipeline");
         mac_desc_key.erase(self);
         mac_archive.erase(self);
         mac_url.erase(self);
         auto it = mac_desc_archives.find(self);
         if (it != mac_desc_archives.end()) { if (it->second) CFRelease(it->second); mac_desc_archives.erase(it); }
+        auto id_it = mac_archive_id.find(self);
+        if (id_it != mac_archive_id.end()) { CFRelease(id_it->second); mac_archive_id.erase(id_it); }
     }
     struct objc_super s = {self, class_getSuperclass(object_getClass(self))};
     ((void (*)(struct objc_super*, SEL))objc_msgSendSuper)(&s, sel_registerName("dealloc"));
@@ -797,6 +1177,7 @@ static void desc_set_archives(id self, SEL, id array) {
     if (slot) CFRelease(slot);
     slot = array ? (void*)CFArrayCreateCopy(nullptr, (CFArrayRef)array) : nullptr;
 }
+static id desc_fragment(id self, SEL) { return self; }   // (every made-up render pipeline has a fragment function)
 static void archive_desc_set_url(id self, SEL, id url) {
     char path[1024] = {};
     CFURLGetFileSystemRepresentation((CFURLRef)url, true, (UInt8*)path, sizeof path);
@@ -823,10 +1204,24 @@ static id device_new_archive(id, SEL, id d, id* error) {
     mac_archive[a] = keys;
     return a;
 }
+// getArchiveIDWithError: the archive's staging folder in Metal's archiver folder, made when it has none (+0, as Metal's)
+static id archive_id(id self, SEL, id* error) {
+    if (error) *error = nil;
+    std::lock_guard<std::mutex> l(mac_m);
+    auto it = mac_archive_id.find(self);
+    if (it != mac_archive_id.end()) return (id)it->second;
+    const std::string folder = mac_archiver + "/gpuarchiver-" + std::to_string(mac_ids++);
+    mkdir(folder.c_str(), 0700);
+    if (FILE* f = std::fopen((folder + "/PersistentState").c_str(), "w")) { std::fputs("ps", f); std::fclose(f); }
+    CFStringRef s = CFStringCreateWithCString(nullptr, folder.c_str(), kCFStringEncodingUTF8);
+    mac_archive_id[self] = s;
+    return (id)s;
+}
 static BOOL archive_add(id self, SEL, id desc, id* error) {
     if (error) *error = nil;
     std::lock_guard<std::mutex> l(mac_m);
     mac_adds++;
+    mac_qos[mac_desc_key[desc]] = qos_class_self();
     if (mac_fail_add) return NO;
     mac_archive[self].insert(mac_desc_key[desc]);
     return YES;
@@ -836,10 +1231,19 @@ static BOOL archive_serialize(id self, SEL, id url, id* error) {
     char path[1024] = {};
     CFURLGetFileSystemRepresentation((CFURLRef)url, true, (UInt8*)path, sizeof path);
     std::lock_guard<std::mutex> l(mac_m);
+    mac_save_qos = qos_class_self();
     FILE* f = std::fopen(path, "w");
     if (!f) return NO;
     for (int k : mac_archive[self]) std::fprintf(f, "%d,", k);
     std::fclose(f);
+    auto it = mac_archive_id.find(self);   // (Metal hands the writer over and forgets it: the folder stays, packed)
+    if (it != mac_archive_id.end()) {
+        char folder[1024] = {};
+        CFStringGetCString(it->second, folder, sizeof folder, kCFStringEncodingUTF8);
+        if (FILE* p = std::fopen((std::string(folder) + "/default.metallib").c_str(), "w")) { std::fputs("packed", p); std::fclose(p); }
+        CFRelease(it->second);
+        mac_archive_id.erase(it);
+    }
     return YES;
 }
 static id device_make(id, SEL, id desc, unsigned long options, id* reflection, id* error) {
@@ -905,6 +1309,7 @@ static void mac_classes() {
     class_addMethod(desc, sel_registerName("copy"), (IMP)desc_copy, "@@:");
     class_addMethod(desc, sel_registerName("binaryArchives"), (IMP)desc_archives, "@@:");
     class_addMethod(desc, sel_registerName("setBinaryArchives:"), (IMP)desc_set_archives, "v@:@");
+    class_addMethod(desc, sel_registerName("fragmentFunction"), (IMP)desc_fragment, "@@:");
     objc_registerClassPair(desc);
     Class ad = mac_class("FakeArchiveDescriptor", root);
     class_addMethod(ad, sel_registerName("setUrl:"), (IMP)archive_desc_set_url, "v@:@");
@@ -913,6 +1318,7 @@ static void mac_classes() {
     class_addMethod(ar, sel_registerName("addComputePipelineFunctionsWithDescriptor:error:"), (IMP)archive_add, "B@:@^@");
     class_addMethod(ar, sel_registerName("addRenderPipelineFunctionsWithDescriptor:error:"), (IMP)archive_add, "B@:@^@");
     class_addMethod(ar, sel_registerName("serializeToURL:error:"), (IMP)archive_serialize, "B@:@^@");
+    class_addMethod(ar, sel_registerName("getArchiveIDWithError:"), (IMP)archive_id, "@@:^@");
     objc_registerClassPair(ar);
     objc_registerClassPair(mac_class("FakePipeline", root));
     for (int inherited = 0; inherited < 2; inherited++) {
@@ -944,6 +1350,7 @@ static void* mac_device(int inherited) {
 static void mac_reset_counts() {
     std::lock_guard<std::mutex> l(mac_m);
     mac_handled.clear();
+    mac_qos.clear();
     mac_adds = mac_originals = 0;
 }
 static void mac_reset() { mac_reset_counts(); mac_fail_add = false; }
@@ -975,7 +1382,7 @@ static void mac_call(void* device, int key, bool compute) {
 static void mac_compute(void* device, int key) { mac_call(device, key, true); }
 static void mac_render(void* device, int key) { mac_call(device, key, false); }
 static void mac_wait(int n) {
-    for (int i = 0; i < 1000; i++) {
+    for (int i = 0; i < 2000; i++) {
         {
             std::lock_guard<std::mutex> l(mac_m);
             int done = 0;
@@ -987,6 +1394,17 @@ static void mac_wait(int n) {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));   // (the jobs' releases after the blocks)
 }
 static size_t mac_live_objects() { std::lock_guard<std::mutex> l(mac_m); return mac_objects.size(); }
+// (a job's end: its descriptor copies and pipelines are released after it gave its run archive back)
+static void mac_settle() {
+    for (int i = 0; i < 200000; i++) {
+        {
+            std::lock_guard<std::mutex> l(mac_m);
+            if (!mac_transient) return;
+        }
+        std::this_thread::yield();
+    }
+    expect(false, "mac: a job ends");
+}
 // (the run archives saved under <dir>/<build>-<GPU>/)
 static size_t mac_saved(const std::string& dir) {
     size_t n = 0;
@@ -1002,6 +1420,14 @@ static size_t mac_saved(const std::string& dir) {
             }
         }
         closedir(top);
+    }
+    return n;
+}
+static size_t mac_staging_dirs() {
+    size_t n = 0;
+    if (DIR* d = opendir(mac_archiver.c_str())) {
+        while (dirent* e = readdir(d)) n += std::strncmp(e->d_name, "gpuarchiver-", 12) == 0;
+        closedir(d);
     }
     return n;
 }
@@ -1044,13 +1470,13 @@ def main():
         if r.returncode:
             print(r.stdout + r.stderr)
             raise SystemExit("FAIL: the fixture did not build")
-        r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+        r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=180)
         print(r.stdout, end="")
         if r.returncode:
             print(r.stderr, end="")
             raise SystemExit("FAIL: the fixture reported failures")
-    print("ok: source: macOS only, begun after create_device and the Metal cache check, closed after the pipeline cache's save, "
-          "the docs row" + ("; the Objective-C binding against made-up classes" if darwin else ""))
+    print("ok: source: macOS only, begun after create_device and the Metal cache check with the renderer's gate, closed after the "
+          "pipeline cache's save, the docs row" + ("; the Objective-C binding against made-up classes" if darwin else ""))
 
 
 if __name__ == "__main__":

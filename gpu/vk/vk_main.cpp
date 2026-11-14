@@ -54,7 +54,9 @@ VKX_DEVICE3(VKX_DEFINE)
 static PFN_vkGetInstanceProcAddr get_instance_proc;
 #if defined(__APPLE__)
 static metal_cache::Asked metal_cache_asked;   // (RX_VK_METAL_CACHE_DIR: asked before the library, checked after the device)
-static metal_archive::Archives metal_archives;   // (RX_VK_METAL_ARCHIVE_DIR: begun after the device, closed with the window)
+// (RX_VK_METAL_ARCHIVE_DIR: begun after the device, closed with the window; never destroyed, because a pipeline's job may still run
+// on its own thread while the process exits)
+static metal_archive::Archives& metal_archives = *new metal_archive::Archives;
 #endif
 
 bool load_global() {

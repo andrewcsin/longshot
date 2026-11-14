@@ -61,7 +61,7 @@ bool load_global() {
                 if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
                     char path[MAX_PATH];
                     snprintf(path, sizeof(path), "C:\\Windows\\System32\\DriverStore\\FileRepository\\%s\\nv-vk64.json", fd.cFileName);
-                    if (GetFileAttributesA(path) != INVALID_HANDLE_ATTRIBUTES) {
+                    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
                         SetEnvironmentVariableA("VK_ICD_FILENAMES", path);
                         break;
                     }

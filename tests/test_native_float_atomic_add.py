@@ -56,7 +56,11 @@ FIXTURE = r"""
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
+#include <initializer_list>
+#include <span>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include <sirit/sirit.h>
@@ -92,6 +96,13 @@ struct EmitContext : Sirit::Module {
     Id Const(u32 value) { return Constant(U32[1], value); }
     Id Def(const IR::Value&) { return u32_zero_value; }
     void define_storage_buffers(const Info& info);
+    // (RuntimeInfo::segmented: no descriptor in pieces here, tests/test_seg_shader.py emits those; the helpers' call is never made)
+    struct SegArg { Id type; Id value; };
+    struct SegPiece { Id pointer; Id image; Id index; };
+    using SegAccess = std::function<Id(EmitContext&, const SegPiece&, std::span<const Id>)>;
+    bool IsSegmentedStorage(const IR::Value&) const { return false; }
+    Id SegmentedStorageCall(u32, const StorageTypeDefinition&, Id StorageDefinitions::*, std::string_view, Id, Id,
+                            std::initializer_list<SegArg>, SegAccess) { throw std::logic_error("no segmented storage here"); }
 };
 @@CAS@@
 void EmitContext::define_storage_buffers(const Info& info) {
@@ -314,7 +325,7 @@ def main():
                      cut(context, "Id CasLoop(EmitContext& ctx", "CasLoop")])
     helpers = "\n".join(cut(atomic, marker, "emit_spirv_atomic.cpp") for marker in (
         "Id StorageIndex(EmitContext& ctx", "Id StoragePointer(EmitContext& ctx", "std::pair<Id, Id> AtomicArgs(EmitContext& ctx",
-        "Id EmitStorageAtomicAddF32(EmitContext& ctx"))
+        "Id SegmentedAtomic(EmitContext& ctx", "Id SegmentedCasLoop(EmitContext& ctx", "Id EmitStorageAtomicAddF32(EmitContext& ctx"))
     helpers = "namespace Shader::Backend::SPIRV {\n" + helpers + "\n}\n"
     fixture = (FIXTURE.replace("@@CAS@@", cas).replace("@@DECIDE@@", decide).replace("@@LOOP@@", "    " + loop)
                .replace("@@ATOMIC@@", helpers))

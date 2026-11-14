@@ -45,6 +45,7 @@
 #include "reactive_policy.h"
 #include "upscaler_rows.h"
 #include "pcache_stamp.h"
+#include "thread_stack.h"      // (the preparation's workers: MoltenVK's shader conversion recurses deep on macOS)
 #include "vk_reactive.h"   // (the upscalers' reactive mask: the scene copied before its transparent draws)
 #include "vk_dump.h"
 #include "vk_gprof.h"
@@ -2062,9 +2063,9 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
             report_done();
         }
     };
-    std::vector<std::thread> threads;
+    std::vector<thread_stack::thread> threads;
     for (unsigned i = 0; i < std::clamp(half_cpus(), 1u, 32u); i++) threads.emplace_back(worker);
-    for (std::thread& t : threads) t.join();
+    for (thread_stack::thread& t : threads) t.join();
     // then each pipeline, noted as a draw would note it
     std::unordered_set<uint64_t> keys;
     for (const Want& w : want)
@@ -2118,7 +2119,7 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
     };
     threads.clear();
     for (unsigned i = 0; i < std::clamp(half_cpus(), 1u, 32u); i++) threads.emplace_back(variant_worker);
-    for (std::thread& t : threads) t.join();
+    for (thread_stack::thread& t : threads) t.join();
     std::unordered_map<uint64_t, const Program*> plain_of;   // (by program key: the variant nothing bound makes)
     for (size_t i = 0; i < variant_of.size(); i++)
         if (made_plain[i]) plain_of.emplace(want[rec_program[variant_of[i]]].key, made_plain[i]);
@@ -8696,14 +8697,14 @@ bool warm_libraries(void (*progress)(size_t done, size_t total)) {
             done++;
         }
     };
-    std::vector<std::thread> threads;
+    std::vector<thread_stack::thread> threads;
     for (unsigned i = 0; i < std::clamp(half_cpus(), 1u, 32u); i++) threads.emplace_back(worker);
     while (done.load() < total && !prepare_stopped()) {
         if (progress) progress(done.load(), total);
         Sleep(100);
         if (next.load() >= total + threads.size()) break;
     }
-    for (std::thread& t : threads) t.join();
+    for (thread_stack::thread& t : threads) t.join();
     if (prepare_stopped()) {   // (what was built is in the driver's cache: the next start goes through those quickly)
         logf("vk: the stage libraries stopped at %zu of %zu programs (the window was closed): the next start makes them again",
              done.load(), total);
@@ -8873,7 +8874,7 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
             done++;
         }
     };
-    std::vector<std::thread> threads;
+    std::vector<thread_stack::thread> threads;
     const unsigned cpus = usable_cpus();
     // (in play: a quarter of the CPUs, two to four, the game's own threads before them)
     const unsigned quarter = std::clamp(std::max(1u, std::thread::hardware_concurrency()) / 4, 2u, 4u);
@@ -8887,7 +8888,7 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
         Sleep(100);
         if (next.load() >= total + threads.size()) break;
     }
-    for (std::thread& t : threads) t.join();
+    for (thread_stack::thread& t : threads) t.join();
     if (!background) state_list_prepare(nullptr);   // (in play it is too late for the precompile: an update's is state_list_run, before)
     if (!env_on("RX_VK_SEED_CHECK")) seed_close();
     if (prepare_stopped()) {   // (closed: what was made is in the program cache already, the rest is made at the next start)
@@ -8922,7 +8923,7 @@ void state_list_run() {
     state_list_prepare(nullptr, true);
 }
 void prepare_background() {
-    std::thread([] {
+    thread_stack::thread([] {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
         Sleep(20000);   // (past the title screen's own loading)
         logf("vk: an update: the shaders not met yet are translated in play, behind the game");
@@ -9121,9 +9122,9 @@ void precompile_at_create() {
         }
         if (in) fclose(in);
     };
-    std::vector<std::thread> threads;
+    std::vector<thread_stack::thread> threads;
     for (unsigned i = 0; i < std::min<size_t>(usable_cpus(), kept.size()); i++) threads.emplace_back(worker);
-    for (std::thread& t : threads) t.join();
+    for (thread_stack::thread& t : threads) t.join();
     const size_t notes_n = refs.size();
     programs_index(std::move(refs), plan.none ? std::unordered_set<uint64_t>{} : plan.keys);
     logf("vk: precompile: load at create (RX_VK_LOAD=create): %zu noted pipelines found, none built; %zu compute programs "
@@ -9284,7 +9285,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
             pre->done++;
         }
     };
-    std::vector<std::thread> threads;
+    std::vector<thread_stack::thread> threads;
     const unsigned cpus = usable_cpus();
     for (unsigned i = 0; i < std::min(cpus, 64u); i++) threads.emplace_back(worker);
     static const int stall_s = getenv("RX_VK_PRECOMPILE_STALL_S") ? atoi(getenv("RX_VK_PRECOMPILE_STALL_S")) : 30;
@@ -9316,9 +9317,9 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     };
     if (gone_on) {
         compute_counts();   // (as far as they got: the stragglers go on)
-        for (std::thread& t : threads) t.detach();
+        for (thread_stack::thread& t : threads) t.detach();
     } else {
-        for (std::thread& t : threads) t.join();
+        for (thread_stack::thread& t : threads) t.join();
         compute_counts();
         delete pre;
     }
@@ -9538,7 +9539,7 @@ void predict_run(void (*progress)(size_t done, size_t total)) {
     };
     // (the driver's faults before this run's workers start: one in their first milliseconds counts as this run's, below)
     const int faults_before = driver_faults();
-    std::vector<std::thread> threads;
+    std::vector<thread_stack::thread> threads;
     const unsigned cpus = usable_cpus();
     for (unsigned i = 0; i < std::min(cpus, 64u); i++) threads.emplace_back(worker);
     // (longshot) Nothing finished for this long, on any worker (each pipeline counts as it finishes): the run goes on, the stuck
@@ -9571,9 +9572,9 @@ void predict_run(void (*progress)(size_t done, size_t total)) {
         }
     }
     if (gone_on) {
-        for (std::thread& t : threads) t.detach();
+        for (thread_stack::thread& t : threads) t.detach();
     } else {
-        for (std::thread& t : threads) t.join();
+        for (thread_stack::thread& t : threads) t.join();
     }
     if (progress) progress(gone_on ? predicted_n : done.load(), predicted_n);
     const double all_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -9723,7 +9724,7 @@ void predicted_check() {
         fclose(f);
     }
     if (sample.empty()) return;
-    std::thread([sample] {
+    thread_stack::thread([sample] {
         ub_thread_off();   // (a background thread: see ub_thread_off)
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
         const auto t0 = std::chrono::steady_clock::now();
@@ -10537,7 +10538,7 @@ void pipeline_cache_save(bool force) {
     if (force || between) save();
     else {
         try {
-            std::thread(save).detach();
+            thread_stack::thread(save).detach();
         } catch (const std::exception& e) {
             busy = false;
             logf("vk: could not start pipeline cache save: %s", e.what());

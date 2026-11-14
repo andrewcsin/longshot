@@ -40,6 +40,7 @@
 #include "vk_gprof.h"
 #include "vk_paths.h"
 #include "vk_texture.h"
+#include "thread_stack.h"
 
 #include "api/include/ffx_api.h"
 #include "api/include/ffx_api_types.h"
@@ -769,7 +770,7 @@ VKAPI_ATTR VkResult VKAPI_CALL create_compute_pipelines(VkDevice d, VkPipelineCa
         VkComputePipelineCreateInfo job = ci[i];
         job.pNext = nullptr, job.stage.pNext = nullptr;
         { std::lock_guard jl(jobs().mu); jobs().running++; }
-        std::thread(build_unrolled, p[i], code[i], entry[i], job, layout, std::move(sets)).detach();   // (counted: fsr4_close)
+        thread_stack::thread(build_unrolled, p[i], code[i], entry[i], job, layout, std::move(sets)).detach();   // (counted: fsr4_close)
     }
     static bool told_lanes = false;
     if (!told_lanes && layers64) told_lanes = true, logf("vk: AMD FSR 4: tuned: its network's layers run 64 lanes wide (%d so far)", layers64);

@@ -124,7 +124,12 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   (`host_shaders/`, with the Switch 2 tiling), straight from the block-linear storage; other formats are unswizzled
   on the CPU into the staging memory. Huge textures leave out top levels (`RX_VK_TEX_MAX_DIM` 2048,
   `RX_VK_TEX_MAX_MB` 512: the terrain arrays are 8192 x 8192 x 68 ASTC, 24 GB as RGBA8). New images are cleared.
-  An LRU budget (`RX_VK_VRAM_MB`, 4096, less when `VK_EXT_memory_budget` says the process is near its share).
+  An LRU budget (`RX_VK_VRAM_MB`, 4096, less when `VK_EXT_memory_budget` says the process is near its share). On a
+  Mac's unified memory that share is not the driver's (Metal's recommended working set, 53 GB of a 64 GB Mac) but the
+  least of it, RAM less the process's CPU memory less a quarter for the rest of the Mac, and what the GPU holds plus what
+  the system has available less an eighth of RAM kept available (`unified_budget.h`; `RX_VK_UNIFIED_BUDGET=0`: the
+  driver's); past 90% of it the spare capture buffers and idle staging are not kept, and a `vk: unified memory` line
+  says what holds the GPU's memory, the renderer's blocks or Metal's own, as it moves.
   Images are VRAM only (`requiredFlags`): VMA's fallback to system memory is what ate the user's RAM once.
 - **Uploads never end a pass**: each recording has a second command buffer, submitted right before it, for uploads,
   new images' layout changes and mirror syncs.

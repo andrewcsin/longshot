@@ -983,13 +983,27 @@ void cap_buf_free(VkBuffer buffer, VmaAllocation alloc, void* map, uint64_t size
     // vkAllocateMemory on AMD's driver. RX_VK_CAPTURE_KEEP_OLD=1: as before)
     static const bool keep_old = env_on("RX_VK_CAPTURE_KEEP_OLD");
     if (cap_free.size() < 12 && size <= (keep_old ? 64ull << 20 : 256ull << 20) &&
-        cap_free_bytes + size <= std::min<uint64_t>(cap_spare_max(), keep_old ? ~0ull : 768ull << 20)) {
+        cap_free_bytes + size <= std::min<uint64_t>(cap_spare_max(), keep_old ? ~0ull : 768ull << 20)
+#if defined(__APPLE__)
+        && !unified_memory_short()   // (longshot, macOS: unified memory short: not kept, made again by a capture that needs one)
+#endif
+    ) {
         cap_free.push_back({buffer, alloc, map, size});
         cap_free_bytes += size;
     } else {
         destroy_buffer(buffer, alloc);
     }
 }
+#if defined(__APPLE__)
+/// (longshot, macOS) Unified memory short (unified_budget.h): the spare buffers given back, each made again by a capture that needs
+/// one. None of them is in use: a spare is one the GPU is past (cap_free_mu held)
+void cap_spares_drop() {
+    if (cap_free.empty() || !unified_memory_short()) return;
+    for (const FreeBuf& f : cap_free) destroy_buffer(f.buffer, f.alloc);
+    cap_free.clear();
+    cap_free_bytes = 0;
+}
+#endif
 void cap_buf_retire(std::map<uint32_t, CapBuf>::iterator it) {
     cap_bytes -= it->second.size;
     cap_buf_free(it->second.buffer, it->second.alloc, it->second.map, it->second.size);
@@ -1061,6 +1075,9 @@ void cap_spare_make(uint64_t size, int index) {
 /// A spare of at least `size` (32, 64 or 128 MB classes only) is there, or one of its class is being made (cap_free_mu held)
 void cap_prewarm_class(uint64_t size) {
     if (!cap_prewarm_on()) return;
+#if defined(__APPLE__)
+    if (unified_memory_short()) return;   // (longshot, macOS: unified memory short: no spare made ahead)
+#endif
     const int index = cap_prewarm_index(size);
     if (index < 0 || size > cap_spare_max()) return;   // (not the 256 MB class, and not past what spares may hold)
     static const uint64_t kCls[4] = {32, 64, 128, 192};
@@ -1096,8 +1113,14 @@ bool cap_buf_get(uint64_t need, VkBuffer& buffer, VmaAllocation& alloc, void*& m
         buffer = cap_free[best].buffer, alloc = cap_free[best].alloc, map = cap_free[best].map, size = cap_free[best].size;
         cap_free_bytes -= size;
         cap_free.erase(cap_free.begin() + (ptrdiff_t)best);
+#if defined(__APPLE__)
+        cap_spares_drop();   // (longshot, macOS: unified memory short: the others go back)
+#endif
         return map != nullptr;
     }
+#if defined(__APPLE__)
+    cap_spares_drop();
+#endif
     size = cap_buf_size(need);
     map = nullptr;
     return create_buffer_cached(size, cap_usage(), buffer, alloc, &map,

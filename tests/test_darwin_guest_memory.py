@@ -119,6 +119,8 @@ int64_t hos_now_ns(void) {
     struct timespec t; CHECK(!clock_gettime(CLOCK_UPTIME_RAW, &t));
     return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
+int hos_hle_stats; /* main's HLE call counts (HOS_HLE_STATS), off: each HLE body runs directly */
+void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c) { (void)h; fn(c); }
 static unsigned commit_init_calls, import_checks;
 void hos_commit_init(void) { commit_init_calls++; }
 int rx_guest_imported(uint64_t lo, uint64_t hi) {
@@ -155,7 +157,8 @@ static void *observe_commit(void *p, SIZE_T n, DWORD type, DWORD protect) {
 def run(root, out, cc, arches):
     helpers = prepare(root, out)
     failures = []
-    common = [cc, "-x", "c", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=14.4",
+    common = [cc, "-x", "c", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
+              "-mmacosx-version-min=14.4",
               "-I", str(out), "-I", str(root / "host/posix"), "-I", str(root / "host"),
               "-I", str(root / "gpu/vk/compat")]
     for arch in arches:

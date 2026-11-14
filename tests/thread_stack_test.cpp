@@ -44,7 +44,10 @@ void expect(bool ok, const char* what) {
 
 std::atomic<const char*> g_kind{"none"};
 void say(const char* text) { (void)!write(2, text, std::strlen(text)); }
+std::atomic<bool> told{false};
 void overflowed(int sig) {   // (on the thread's alternate stack: write and _exit only)
+    if (told.exchange(true))   // (the first thread to overflow says it and ends the process; the others wait for that)
+        for (;;) pause();
     say("OVERFLOW: ");
     say(sig == SIGBUS ? "SIGBUS" : "SIGSEGV");
     say(" on a thread of the kind ");

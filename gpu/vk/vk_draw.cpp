@@ -9026,6 +9026,18 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     // did not end, and the next start goes without it. Those libraries are then built when a draw first needs them
     bool warm = libraries && !background;
     bool warm_cs = !env_on("RX_VK_NO_WARM") && !background;
+    // (longshot, compiler_service: MoltenVK) the compute programs' Metal compiles are not made here, where nothing can hand them
+    // to the game: on the Mac's cold start 14 (reports/2026-11-14-mac-startup-14.md) 13 of the 16 workers were each held by one
+    // compile of 122k-209k SPIR-V words for 205-274 s, and the preparation reached 278 of its 38,809 programs in 430 s. Each
+    // variant is still translated and kept here (seed_compute, program_cache_save), and the state list and the record follow as
+    // before; its pipeline is compiled by precompile_run, which takes every kept compute program on a first start (computes_plan),
+    // smallest first, a few giants at a time, and behind the game once it has started (precompile_handoff.h). One it does not take
+    // is compiled at its first dispatch, as any program is that this start did not prepare
+    if (warm_cs && compiler_service_on()) {
+        warm_cs = false;
+        logf("vk: preparation: the compute programs are translated and kept; their pipelines are compiled by the precompile, which "
+             "hands what is still compiling to the game (RX_VK_COMPILER_SERVICE: Metal's compiler service)");
+    }
     if (background) {
     } else if (FILE* f = fopen(warming.c_str(), "rb")) {
         fclose(f);

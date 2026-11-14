@@ -149,6 +149,12 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   `TOTK_PIPE_SKIP` rule; `RX_VK_PIPE_WAIT=1` always waits). The pipeline cache persists (`cache/longshot_vk_pipelines.bin` in the game folder).
 - **Uniform updates** (`UPDATE_UB`) go to guest memory at the end of their recording; draws after one bind a copy
   of the range with it applied (`ub_overlay`).
+- **Buffer updates** (the stream's GPU-timeline writes: events, uniform updates, `gpu_write`) are recorded through
+  `cmd_update_buffer`. On MoltenVK the bytes go into the recording's stream and are copied from there: MoltenVK (1.4.2,
+  its newest release) stages a `vkCmdUpdateBuffer`'s bytes in its command pool's temporary buffers, and every direct
+  draw whose pipeline reads the draw index zeroes the first word of the temporary buffer its own draw index lies in
+  (`MVKCmdDraw.mm:212`, fixed upstream after the release), so an update staged there lost its first word before the GPU
+  copied it (`reports/2026-11-14-copy-race.md`, CR-01). Elsewhere `vkCmdUpdateBuffer` as before.
 - **The VRAM mirror** (`vk_memory.cpp`, TOTK's): pools bound as buffers get a device-local copy at the next
   submission; CPU-written pages are copied in at each submission's first use, GPU writes go back to guest memory at
   its end. `RX_VK_MIRROR=0` turns it off, `RX_VK_MIRROR_MB` (3072) is its budget.

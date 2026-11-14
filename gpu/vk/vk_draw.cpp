@@ -11919,4 +11919,36 @@ UniformUpload uniform_upload(uint64_t size) {
     return {{cur->stream, at, size, 0}, cur->mapped + at, cur->stream_alloc};
 }
 
+std::atomic<int64_t> st_update_unstaged{0};
+/// (longshot, CopyRace: reports/2026-11-14-copy-race.md) vkCmdUpdateBuffer as the renderer records it. MoltenVK (1.4.2, the newest
+/// release) stages an update's bytes in its command pool's temporary MTLBuffers when it encodes the command buffer, and every direct
+/// draw (vkCmdDraw, vkCmdDrawIndexed) whose pipeline reads the draw index zeroes the first word of the temporary MTLBuffer its own
+/// draw-index word lies in, not that word (MVKCmdDraw.mm:212, :495; fixed upstream after the release, bc0d5bf733). An update staged
+/// at that buffer's start lost its first word before the GPU copied it, whenever such a draw was encoded after it in the pool (CR-01:
+/// every count trial so placed, as 0; never a copy from memory of the renderer's own). So on MoltenVK the bytes go into the
+/// recording's stream (cmd must be the recording's: rec_cmd) and a copy from there takes the update's place in the command order,
+/// with the same transfer write. Every other driver records vkCmdUpdateBuffer as before; so does MoltenVK when the stream has no
+/// room or cmd is another command buffer, logged and counted
+void cmd_update_buffer(VkCommandBuffer cmd, VkBuffer dst, uint64_t offset, uint64_t n, const void* data) {
+    if (dev.driver_id == VK_DRIVER_ID_MOLTENVK && n) {
+        ParLock lk;
+        const uint64_t at = cur && cur->stream && cur->mapped && cmd == rec_cmd ? stream_alloc(n, 16) : UINT64_MAX;
+        if (at != UINT64_MAX) {
+            std::memcpy(cur->mapped + at, data, n);
+            const VkBufferCopy c{at, offset, n};
+            vkCmdCopyBuffer(cmd, cur->stream, dst, 1, &c);
+            return;
+        }
+        const int64_t k = ++st_update_unstaged;
+        if (k <= 16 || k % 1000 == 0)
+            logf_at(log_error, "vk: a buffer update of %llu bytes recorded as vkCmdUpdateBuffer on MoltenVK (%s): a direct draw encoded "
+                    "after it may zero its first word (%lld so far)", (unsigned long long)n,
+                    !cur || !cur->stream || !cur->mapped ? "no recording"
+                    : cmd != rec_cmd                      ? "not the recording's command buffer"
+                                                          : "no room in the recording's stream",
+                    (long long)k);
+    }
+    vkCmdUpdateBuffer(cmd, dst, offset, n, data);
+}
+
 } // namespace mkwvk

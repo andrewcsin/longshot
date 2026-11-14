@@ -33,6 +33,9 @@ permissions:
 env:
   # (the version this run is for, from the Release workflow; empty on other runs)
   RELEASE_TAG: ${{ inputs.tag }}
+  # (a channel's version: the tag of a release or the nightly, built without the caches other runs write. Not a pull
+  # request's build (pr-<number>-<8 hex>, pr-build.yml), which is named by its tag but builds as a pull request does)
+  RELEASE_BUILD: ${{ inputs.tag != '' && !startsWith(inputs.tag, 'pr-') && '1' || '' }}
   # (a published release of the same commit, when there is one: the back end's build checks, passed in its run, are not run again)
   RELEASE_CHECKED: ${{ inputs.checked }}
 concurrency:
@@ -114,14 +117,14 @@ jobs:
       # (a release builds what the AppImage carries from its checked downloads: no built deps from a cache, which other
       # runs write. Other runs take the built deps, without the downloads they were built from: deps.sh fetches only a
       # part it has not built (its .<part> marks), and the downloads were most of the cache, about 1.4 of 2.3 GB)
-      - if: env.RELEASE_TAG == ''
+      - if: env.RELEASE_BUILD == ''
         uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build-linux/deps
             !build-linux/deps/downloads
           key: linux-deps-built-${{ hashFiles('scripts/linux/deps.sh', 'requirements.txt', 'nx2/prompt_requirements.txt') }}
-      - if: env.RELEASE_TAG != ''
+      - if: env.RELEASE_BUILD != ''
         uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build-linux/deps/downloads
@@ -132,7 +135,7 @@ jobs:
 
       # (tools.lock's linux-x64 tools, from Longshot's packages, each checked by its SHA-256: what the player's builder
       # downloads. Kept between runs by tools.lock's own hash; a release fetches them again)
-      - if: env.RELEASE_TAG == ''
+      - if: env.RELEASE_BUILD == ''
         uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build-linux/tools
@@ -148,7 +151,7 @@ jobs:
       # key also names the compiler (tools.lock pins it) and this system's C and C++ library headers, which the objects'
       # own keys leave out.
       - name: Object cache key
-        if: env.RELEASE_TAG == ''
+        if: env.RELEASE_BUILD == ''
         id: objkey
         env:
           COMPILER: ${{ hashFiles('tools.lock') }}
@@ -157,7 +160,7 @@ jobs:
           system=$(dpkg-query -W -f '${Package}=${Version}\n' libc6-dev libstdc++-13-dev libstdc++-12-dev | sha256sum | cut -c1-16)
           echo "prefix=linux-vk-objects-$COMPILER-$system-" >> "$GITHUB_OUTPUT"
           echo "key=linux-vk-objects-$COMPILER-$system-$SOURCES" >> "$GITHUB_OUTPUT"
-      - if: env.RELEASE_TAG == '' && github.event_name == 'pull_request'
+      - if: env.RELEASE_BUILD == '' && github.event_name == 'pull_request'
         uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build-linux/vk-work/objcache
@@ -195,7 +198,7 @@ jobs:
       # (the object cache down to the objects this build used, as nx2/make_game.py prune_object_cache does: each object in
       # sa/build/obj names its key in <obj>.sha1. Nothing goes when no stamp is found)
       - name: Object cache for pull requests
-        if: env.RELEASE_TAG == ''
+        if: env.RELEASE_BUILD == ''
         shell: bash
         run: |
           W=build-linux/vk-work
@@ -210,7 +213,7 @@ jobs:
           done
           left=("$W"/objcache/*.o)
           echo "objcache: ${#left[@]} objects, $(du -sh "$W/objcache" | cut -f1)"
-      - if: env.RELEASE_TAG == ''
+      - if: env.RELEASE_BUILD == ''
         uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build-linux/vk-work/objcache

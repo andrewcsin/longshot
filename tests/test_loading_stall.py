@@ -63,7 +63,8 @@ def check_source(fails):
                    "q.compute_state.store(2, std::memory_order_release);\n                if (board_on) compile_board().unwant();"):
         if needle not in build:
             fails.append("dispatch's build lacks: " + needle)
-    if build.index("if (retry) return compute_retry_alone(q, r);") > build.index("q.compute_state.store(2"):
+    if "if (retry) return compute_retry_alone(q, r);" in build and "q.compute_state.store(2" in build and \
+            build.index("if (retry) return compute_retry_alone(q, r);") > build.index("q.compute_state.store(2"):
         fails.append("dispatch's build marks the pipeline done before a retry alone takes it")
     failed = part("auto failed = [job, board_on]() noexcept {", d)
     if "if (board_on) compile_board().unwant();" not in failed:

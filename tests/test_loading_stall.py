@@ -55,20 +55,23 @@ def check_source(fails):
         fails.append("compile_board: not one board with the precompile's giant size")
     d = part("void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {")
     build = part("auto build = [job, board_on] {", d)
-    for needle in ("if (board_on) span = compile_board().play_begin(compile_tag.words);",
+    retry_block = "if (retry) {   // (compute_state stays 1; the want goes when the retry ends)\n" \
+                  "                    compute_retry_alone(q, r);\n                    want.on = false;\n                    return;\n"
+    for needle in ("BuildWant want{board_on};",
+                   "if (board_on) span = compile_board().play_begin(compile_tag.words);",
                    "const bool beside = board_on && compile_board().overlapped(span);",
                    "if (board_on) compile_board().play_end(span);",
                    "&& beside && r == VK_ERROR_INITIALIZATION_FAILED && compute_alone_tries() > 0;",
-                   "if (retry) return compute_retry_alone(q, r);",
-                   "q.compute_state.store(2, std::memory_order_release);\n                if (board_on) compile_board().unwant();"):
+                   retry_block, "q.compute_state.store(2, std::memory_order_release);"):
         if needle not in build:
             fails.append("dispatch's build lacks: " + needle)
-    if "if (retry) return compute_retry_alone(q, r);" in build and "q.compute_state.store(2" in build and \
-            build.index("if (retry) return compute_retry_alone(q, r);") > build.index("q.compute_state.store(2"):
+    if retry_block in build and "q.compute_state.store(2" in build and build.index(retry_block) > build.index("q.compute_state.store(2"):
         fails.append("dispatch's build marks the pipeline done before a retry alone takes it")
-    failed = part("auto failed = [job, board_on]() noexcept {", d)
-    if "if (board_on) compile_board().unwant();" not in failed:
-        fails.append("dispatch's build that throws keeps play's want")
+    # (the want goes when the build ends, by return or throw, before its failed() runs: test_jobs_failure runs failed() as it is)
+    if "~BuildWant() {\n        if (on) compile_board().unwant();" not in part("struct BuildWant {"):
+        fails.append("BuildWant: a build that ends or throws keeps play's want")
+    if "auto failed = [job]() noexcept {" not in d:
+        fails.append("dispatch: the build's failed() is not the one test_jobs_failure runs")
     push = "if (board_on) compile_board().want();\n                if (serial) jobs_push_serial(std::move(build), failed);\n" \
            "                else jobs_push(std::move(build), true, nullptr, failed);"
     if push not in d or "const bool board_on = compiler_service_on();" not in d:

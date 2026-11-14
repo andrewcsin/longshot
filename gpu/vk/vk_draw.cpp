@@ -10523,6 +10523,14 @@ void compute_alone_one(Program& q) {
     q.compute_state.store(2, std::memory_order_release);
     compile_board().unwant();
 }
+/// The want a dispatch's build holds on the board from its push (compiler_service): let go when the build ends, by return or by a
+/// throw (before the job's failed() runs), unless a retry alone has taken it over (compute_alone_one lets it go then)
+struct BuildWant {
+    bool on;
+    ~BuildWant() {
+        if (on) compile_board().unwant();
+    }
+};
 /// A dispatch's build that could not make q's pipeline beside a giant compile hands it here (first: what that compile gave): the
 /// retries run on a thread of their own, one at a time in the order they came, so no worker waits for the giants to end. q's
 /// compute_state stays 1 meanwhile: its dispatches are left out and counted as still compiling, never as failed
@@ -10719,6 +10727,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                 const auto t0 = std::chrono::steady_clock::now();
                 VkPipeline made = VK_NULL_HANDLE;
                 const Tagged tagged(compute_tag(q));   // (what a slow compile's line names)
+                BuildWant want{board_on};
                 precompile_handoff::Board::Span span;
                 if (board_on) span = compile_board().play_begin(compile_tag.words);
                 const VkResult r = cached_compute(&ci, &made);
@@ -10743,9 +10752,12 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                 st_pipelines++;
                 pcache_built_since_save++;
                 if (made_how) made_how->store(use_counters.made_how ? use_counters.made_how : 3, std::memory_order_relaxed);
-                if (retry) return compute_retry_alone(q, r);   // (compute_state stays 1; the want goes when the retry ends)
+                if (retry) {   // (compute_state stays 1; the want goes when the retry ends)
+                    compute_retry_alone(q, r);
+                    want.on = false;
+                    return;
+                }
                 q.compute_state.store(2, std::memory_order_release);
-                if (board_on) compile_board().unwant();
             };
             // (from a cache, or compiled on a worker; on_worker: as the worker made it, once it has, below)
             if (use.on) use.pipeline(false, true);
@@ -10755,12 +10767,11 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                 st_pipelines++;
                 p.compute_state.store(2, std::memory_order_release);
             } else {
-                auto failed = [job, board_on]() noexcept {
+                auto failed = [job]() noexcept {
                     Program& q = const_cast<Program&>(*job);
                     q.compute_pipeline = VK_NULL_HANDLE;
                     q.failed = true;
                     q.compute_state.store(2, std::memory_order_release);
-                    if (board_on) compile_board().unwant();
                 };
                 // (first: a dispatch is a pass over the scene (its light, its exposure), left out while it builds; the
                 // mesh fallback's are a model each. Kokiri Forest's first dispatch on a UHD Graphics waited minutes behind them)

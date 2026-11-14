@@ -15,13 +15,13 @@
 #include "longshot_env.h"
 #endif
 #include "vram_compact.h"
-#include "vk_work.h"   // (last: RX_VK_RECORDER=defer drains before the destructions and the invalidate below)
 #if defined(__APPLE__)
 #include <chrono>
 #include <mutex>
 #include "system_memory.h"
 #include "unified_budget.h"
 #endif
+#include "vk_work.h"   // (last: RX_VK_RECORDER=defer drains before the destructions and the invalidate below)
 
 namespace mkwvk {
 

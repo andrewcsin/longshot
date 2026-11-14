@@ -1518,6 +1518,9 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         case NOP_UPDATE_UB: {
             const auto u = payload<nvn_p_update_ub>(a, avail);
             if (worker) {   // (appended by the dry pass: the draws after it read it from here on)
+                // (longshot) a parallel replay's batch recorded here in order (admit_fallback): its destination admitted as the serial
+                // replay admits it (below), before it counts as passed: a handoff there writes only the updates before it
+                if (admit_fallback && u.size && u.size <= avail - sizeof u) op_admit(cmd, dry, {{u.dst, u.size, DemandClass::Gather, true}});
                 // (longshot) counted only when the dry pass appended it (the same test as below): an update of no bytes, or of more
                 // than the stream holds, is not in ub_updates, and counting it moved every later draw of the segment one update ahead
                 if (u.size && u.size <= avail - sizeof u) ub_limit++, ub_gen++;
@@ -1963,14 +1966,15 @@ void host_handoff_barrier(VkCommandBuffer cmd, bool to_host) {
     di.memoryBarrierCount = 1, di.pMemoryBarriers = &mb;
     vkCmdPipelineBarrier2(cmd, &di);
 }
-VkCommandBuffer admission_handoff() {
+VkCommandBuffer admission_handoff(size_t ub_end = SIZE_MAX) {
     const auto t0 = std::chrono::steady_clock::now();
     Recording& old = *rec_cur;
     const VkCommandBuffer cmd = old.cmd;
     end_pass(cmd);
     // (the uniform updates before this place: in a command buffer the dry pass walked (a parallel replay's segments recorded here),
-    // the ones after it are listed already, and go into guest memory only at their own recording's end)
-    const size_t upto = rmode == Mode::Worker ? std::min(ub_limit, ub_updates.size()) : ub_updates.size();
+    // the ones after it are listed already, and go into guest memory only at their own recording's end; ub_end: a batch's, whose
+    // dry pass listed its own from there)
+    const size_t upto = std::min(rmode == Mode::Worker ? ub_limit : ub_end, ub_updates.size());
     flush_ub_updates(cmd, upto);
     memory_end_submission(cmd, old.part);
     full_barrier(cmd, "barrier (recording end)");
@@ -2194,10 +2198,11 @@ const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_st
     if (batch_admit) {
         // (the segments' buffers admitted at once, on this thread, before a worker starts: their memories are then the ones every
         // segment binds, frozen while par_active (a span past the cap as segments too, SegMem). A batch that needs a handoff has it
-        // here, before the segments' recordings begin; one its dry pass could not know is recorded here in order from its start,
-        // as one segment, each operation admitted as the serial replay admits it)
+        // here, before the segments' recordings begin (the updates its dry pass listed, from ub0, written at the new recording's
+        // end); one its dry pass could not know is recorded here in order from its start, as one segment, each operation admitted as
+        // the serial replay admits it)
         const Admit admitted = dry_unknown ? Admit::Split : memory_admit(dry_batch.data(), dry_batch.size());
-        if (admitted == Admit::Handoff) cmd = admission_handoff();
+        if (admitted == Admit::Handoff) cmd = admission_handoff(ub0);
         if (admitted == Admit::Split) {
             st_admit_in_order++;
             Segment whole = seg[0];

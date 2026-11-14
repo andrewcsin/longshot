@@ -117,7 +117,7 @@ def main():
     spec.loader.exec_module(helpers)
     replay = (a.source / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     actual = "\n".join(helpers.block(replay, m) for m in (
-        "void host_handoff_barrier(", "VkCommandBuffer admission_handoff() {", "VkCommandBuffer replay_admit("))
+        "void host_handoff_barrier(", "VkCommandBuffer admission_handoff(", "VkCommandBuffer replay_admit("))
     with tempfile.TemporaryDirectory(prefix="admission-handoff-") as temp:
         cpp = Path(temp) / "fixture.cpp"
         # (the handoff's counters, as the source declares them)

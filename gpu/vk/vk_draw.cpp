@@ -8444,7 +8444,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     SegArenaRef seg_vb[16], seg_ib, seg_args;
     uint64_t seg_vb_bytes[16]{};
     bool seg_vertex = false;
-    if (same_desc) seg_build().pending.clear();   // (nothing built: no gather of an earlier build that was left out)
+    // (nothing built: no gather, and no refusal, of an earlier build or signature that was left out; its lost flag would leave this
+    // draw out too)
+    if (same_desc) seg_build().reset();
     if (gpu_span_any() && !(p.fallback && d.mesh)) {
         const auto gather = [&](uint64_t gpu, uint64_t bytes, const SpanRef& span, uint64_t align, const char* what) -> SegArenaRef {
             const SegArenaRef a = span ? seg_arena_take(bytes, align) : SegArenaRef{};

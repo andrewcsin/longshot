@@ -13,6 +13,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "thread_stack.h"   // (pipeline_cache_save starts its save with it)
 #ifdef _WIN32
 #include <windows.h>
 #else

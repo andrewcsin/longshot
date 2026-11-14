@@ -1,4 +1,4 @@
-"""Compile the actual opt-in scene gate and exercise HDR/mode/format transitions without a game."""
+"""Compile the actual scene gate and exercise HDR/mode/format transitions without a game."""
 import argparse
 import hashlib
 import os
@@ -166,10 +166,12 @@ int main(int argc, char**) {
         cpp, exe = Path(folder)/'test.cpp', Path(folder)/'test.exe'
         cpp.write_text(fixture, encoding='utf-8')
         subprocess.run([a.cxx, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-I'+str(ROOT), str(cpp), '-o', str(exe)], check=True)
-        for value in ('', '0', '1', '2'):
+        for value in (None, '', '0', '1', '2'):
             env = os.environ.copy()
-            env['RX_VK_PSYCHOV35_DLSS'] = value
-            subprocess.run([str(exe), *(['enabled'] if value=='1' else [])], env=env, check=True)
+            env.pop('RX_VK_PSYCHOV35_DLSS', None)
+            if value is not None:
+                env['RX_VK_PSYCHOV35_DLSS'] = value
+            subprocess.run([str(exe), *(['enabled'] if value!='0' else [])], env=env, check=True)
     print('PsychoV35 DLSS and FSR 4: 3,670,016 input/output combinations, scene gate, history and RGBA SPIR-V checks passed')
 
 if __name__ == '__main__':

@@ -54,7 +54,7 @@ State state;
 State& st() { return state; }
 int mode=ur::OFF, enabled=-1;
 bool tone=true, pipelines=true, rgba_pipeline=true;
-int temporal_mode() { return mode; }
+int temporal_mode() { return mode==ur::OFF ? ur::GAME : mode; }
 bool temporal_off() { return mode==ur::OFF; }
 bool scene_tonemap_on() { return tone; }
 int env_switch(const char*) { return enabled; }
@@ -82,6 +82,8 @@ void vkCmdPushConstants(int,int layout,int,int,size_t,const void*) { assert(layo
 void vkCmdDispatch(int,uint32_t x,uint32_t y,int) { ++dispatches;groups_x=x;groups_y=y; }
 /* PRODUCTION */
 bool run(Texture& in,Texture& out,bool known=true,uint32_t level=0) {
+ // temporal_upscale calls stretch only for the effective GAME mode with Off selected.
+ if (temporal_mode()!=ur::GAME || !temporal_off()) return false;
  return stretch(1,123,known,&in,31,&out,32,level);
 }
 int main() {
@@ -120,6 +122,7 @@ int main() {
     if 'bool make_rgba_stretch(' in source:
         signatures.insert(2, 'bool make_rgba_stretch(')
     production = '\n'.join(function(source, signature) for signature in signatures)
+    assert 'if (mode == ur::GAME) return temporal_off() && stretch(' in function(source, 'bool temporal_upscale(')
     fixture = fixture.replace('/* PRODUCTION */', production)
     with tempfile.TemporaryDirectory(prefix='psycho-off-') as folder:
         cpp, exe = Path(folder)/'test.cpp', Path(folder)/'test.exe'

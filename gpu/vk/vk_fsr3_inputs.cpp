@@ -20,6 +20,7 @@
 
 #include "dlss_math.h"
 #include "temporal_jitter.h"
+#include "upscaler_rows.h"
 #include "vk_draw.h"   // (descriptors_disturbed)
 #include "vk_fsr3.h"
 #include "vk_fsr3fi.h"
@@ -218,7 +219,7 @@ bool wanted() { return fsr3_wanted() || fsr3fi::frames_wanted() != 0; }
 
 bool scene_format(VkFormat format) {
     if (format == VK_FORMAT_B10G11R11_UFLOAT_PACK32) return true;
-    static const bool enabled = env_switch("RX_VK_PSYCHOV35_DLSS") == 1;
+    static const bool enabled = upscaler_rows::psychov35_compatibility(env_switch("RX_VK_PSYCHOV35_DLSS"));
     return enabled && format == VK_FORMAT_R16G16B16A16_SFLOAT && scene_tonemap_on() && opts.framegen == 2 &&
            fsr3fi::frames_wanted() != 0;
 }

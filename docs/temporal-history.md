@@ -6,14 +6,14 @@ Validate both input matrices and each result coefficient before converting to fl
 
 The game-free fixture compiles actual reprojection math, both preparation policies, the shared frame reset and all three consumer assignments (DLSS, FSR4, FSR3.1). It covers singular and non-finite inputs, float overflow/boundaries, recovery, frame gaps, FSR3.1 size changes and valid perspectives at16:9 and ultrawide. Engine SDKs and a GPU are not required. CPU cases do not prove in-game frequency, visual gains or GPU handling of injected invalid matrices.
 
-## PsychoV35 with temporal upscalers (opt-in)
+## PsychoV35 with temporal upscalers
 
 The gameplay TAAU replacement also supports Native HDR PsychoV35's RGBA16F buffers without this switch. It remains a
 spatial upscale with FXAA, used where the game network cannot run correctly; this does not restore temporal AA. Its
 input and output views, output shader and history all use the matching format. A format change discards its history;
 the prior image stays alive until in-flight work can no longer use it. Its perceptual input is decoded once on output.
 
-`RX_VK_PSYCHOV35_DLSS=1` lets NVIDIA DLSS/DLAA, AMD FSR 4 (and its Native AA) and FSR 3.1 on the shared chain take the Native HDR PsychoV35 scene, whose gameplay network input and output are RGBA16F (`upscaler_rows.h` `takes_psychov35`: the engines the chain gives linear light in HDR). It is off by default. Vanilla's packed B10G11R11 route is unchanged. FSR 3.1's legacy `RX_VK_FSR3_CHAIN=0` route and FSR 3.1 frame interpolation are not enabled for PsychoV35 by this change; TAAU is also separate.
+NVIDIA DLSS/DLAA, AMD FSR 4 (and its Native AA) and FSR 3.1 on the shared chain automatically take the Native HDR PsychoV35 scene, whose gameplay network input and output are RGBA16F (`upscaler_rows.h` `takes_psychov35`: the engines the chain gives linear light in HDR). `RX_VK_PSYCHOV35_DLSS=0` disables this compatibility route; unset, empty or nonzero enables it. Both this chain and independent FSR FG admission use `upscaler_rows::psychov35_compatibility`, cached once per process. Vanilla's packed B10G11R11 route is unchanged. FSR 3.1's legacy `RX_VK_FSR3_CHAIN=0` upscaler remains unsupported; TAAU and Off are separate paths independent of this switch.
 
 FSR 3.1's passes are already compiled for HDR input (`scripts/fsr3_shaders.py`). Its shared-chain engine opts into
 linear HDR preparation/output only for Native HDR PsychoV35. Vanilla retains its existing perceptual preparation.
@@ -35,7 +35,7 @@ Regenerate the output variant with glslang 16.6.0:
 python -I -B tests/test_psychov35_dlss.py --write --glslang glslang --cxx clang++
 ```
 
-The existing packed output header is unchanged. `tests/test_psychov35_dlss.py` checks the opt-in format pairs, the same policy at camera/actor/reactive consumers, history resets, HDR prep selection and the compiled output's RGBA16F storage image type.
+The existing packed output header is unchanged. `tests/test_psychov35_dlss.py` checks format pairs, the same policy at camera/actor/reactive consumers, history resets, HDR prep selection and the compiled output's RGBA16F storage image type. `tests/test_psychov35_default.py` executes both admission gates with unset/empty/0/1/2, real Native HDR selection, mixed formats and unsupported FG multipliers.
 
 ### Hookshot review and NVIDIA frame generation
 
@@ -74,9 +74,9 @@ frame after a hot switch is insufficient evidence; a menu selection alone is ins
 
 FSR 3.1 interpolation prepares its own scene depth and camera motion, independently of the shared upscaler chain.
 `RX_VK_FSR_FG=1` asks for its midpoint at Frame generation 2x. Native HDR PsychoV35 also needs the existing
-`RX_VK_PSYCHOV35_DLSS=1` opt-in to accept matching RGBA16F network buffers. Known and shape-detected networks use
+compatibility policy (enabled unless `RX_VK_PSYCHOV35_DLSS=0`) to accept matching RGBA16F network buffers. Known and shape-detected networks use
 matching sampled/storage views; mixed formats and unrelated dispatches are rejected. This does not enable the legacy
-FSR 3.1 upscaler, which still needs its separate compatibility work. No new default or environment switch is added.
+FSR 3.1 upscaler. Frame generation remains a separate opt-in; its PsychoV35 input compatibility now defaults on.
 
 The present copied into frame generation can contain PQ codes despite its UNORM capture storage. Pass the captured
 present's native-PQ flag from both presentation paths; give the same transfer function and peak luminance to the AMD

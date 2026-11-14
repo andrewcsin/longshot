@@ -11,7 +11,7 @@ Do not merge the default change until these support fixes have merged and their 
 - [FSR 3.1 upscaling](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/536)
 - [FSR 3.1 frame generation](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/605)
 
-The compatibility switch `RX_VK_PSYCHOV35_DLSS` is intended to default on when unset, with explicit `0` retaining a troubleshooting rollback. This does not opt into FSR frame generation, change its 2x limitation, or enable HDR on an SDR display.
+The compatibility switch `RX_VK_PSYCHOV35_DLSS` defaults on when unset or empty, with explicit `0` retaining a troubleshooting rollback. The shared temporal chain and independent FSR FG path use the same policy. This does not opt into FSR frame generation, change its 2x limitation, or enable HDR on an SDR display. Off and the spatial/FXAA replacement remain independent of this switch.
 
 ## Validation before rollout
 

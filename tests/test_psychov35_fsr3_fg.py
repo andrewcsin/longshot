@@ -91,6 +91,8 @@ void color_cases(){
 #include <cmath>
 #include <limits>
 #include <cstddef>
+#include "gpu/vk/upscaler_rows.h"
+namespace upscaler_rows = mkwvk::upscaler_rows;
 using VkFormat=int;
 constexpr int VK_FORMAT_B10G11R11_UFLOAT_PACK32=122,VK_FORMAT_R16G16B16A16_SFLOAT=97;
 struct Texture{int format=122;};
@@ -125,7 +127,7 @@ int main(int argc,char**){
     with tempfile.TemporaryDirectory(prefix='psycho-fsr3-fg-') as folder:
         cpp, exe = Path(folder)/'test.cpp', Path(folder)/'test.exe'
         cpp.write_text(fixture, encoding='utf-8')
-        subprocess.run([a.cxx, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', str(cpp), '-o', str(exe)], check=True)
+        subprocess.run([a.cxx, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-I'+str(ROOT), str(cpp), '-o', str(exe)], check=True)
         subprocess.run([str(exe), 'enabled'], check=True)
         subprocess.run([str(exe)], check=True)
     if 'void colour_constants(' in fi:

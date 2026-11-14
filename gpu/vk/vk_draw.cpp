@@ -30,6 +30,9 @@
 #include <thread>
 #include <setjmp.h>
 #include <signal.h>
+#if defined(__APPLE__)
+#include <pthread/qos.h>   // (the precompile's workers below the game's QoS class: compile_qos_apply)
+#endif
 
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 
@@ -1133,6 +1136,21 @@ double slow_compile_s() {
 /// Whether a compile goes through create_watched: compiler_service, or a slow time set (RX_VK_SLOW_COMPILE_S). Elsewhere the
 /// callers make it through create_cached, as before
 bool compiles_watched() { return compiler_service_on() || slow_compile_s() > 0; }
+/// (longshot, compiler_service: macOS) The calling precompile worker's QoS class, as precompile_handoff::ThreadQos asks for it.
+/// Metal's compiler serves the requests of higher classes first and its service compiles each at its requester's class (WWDC25
+/// 205 and 254). MoltenVK makes the request in a block it dispatches from this thread to the default global queue, whose QoS is
+/// only a fallback, so the block runs at this thread's class (MVKSync.mm MVKMetalCompiler::compile; libdispatch). Keep: back to
+/// QOS_CLASS_DEFAULT, pthread_create's, which the game's threads have too. Nothing elsewhere
+void compile_qos_apply(precompile_handoff::Qos q) {
+#if defined(__APPLE__)
+    pthread_set_qos_class_self_np(q == precompile_handoff::Qos::Utility      ? QOS_CLASS_UTILITY
+                                  : q == precompile_handoff::Qos::Background ? QOS_CLASS_BACKGROUND
+                                                                             : QOS_CLASS_DEFAULT,
+                                  0);
+#else
+    (void)q;
+#endif
+}
 std::string pipe_notes_path();
 /// longshot_pipelines.bin.slow, beside the notes: what precompile_handoff.h slow_line writes, read by the next precompile's order
 std::string slow_list_path() { return pipe_notes_path() + ".slow"; }
@@ -9513,6 +9531,12 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         // (the SPIR-V words of each item, and the bound on the giant compiles in flight at once: precompile_handoff.h Giants)
         std::vector<uint64_t> words;
         std::unique_ptr<precompile_handoff::Giants> giants;
+        // (behind the game no giant starts until the game has shown hold_presents frames since the hand-off (presents_at), or
+        // for hold_s at most: Giants::hold; and the QoS class the workers build at, below the game's: precompile_handoff::qos_for)
+        unsigned hold_presents = 0;
+        double hold_s = 0;
+        std::atomic<int64_t> presents_at{0};
+        precompile_handoff::Qos qos = precompile_handoff::Qos::Keep;
         std::atomic<int64_t> handed_ns{0};
         std::atomic<size_t> notes_failed{0}, computes_to_play{0};
         std::atomic<bool> merged{false};
@@ -9646,13 +9670,21 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         };
         size_t i = 0, run_end = 0;   // (the place in the order, and the end of the run this worker took)
         bool giant = false;          // (that run is a giant compile's: one of the places Giants bounds, until the run ends)
-        // (a giant deferred while the bound is reached: named once, with how many have been so far)
+        precompile_handoff::ThreadQos thread_qos;   // (this thread's QoS class: below the game's behind it and for a giant)
+        // (a giant deferred while the bound is reached, or while the game has shown no frame: named once, with how many have been
+        // so far)
         const auto deferred = [&](size_t at, size_t count) {
             const precompile_handoff::Tag t = tag_of(pre->order[at]);
-            logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words) deferred: %u compiles of more than %llu SPIR-V "
-                 "words are in flight (RX_VK_GIANT_COMPILES, RX_VK_GIANT_WORDS); built when one of them ends (%zu deferred so far)",
-                 t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage, (unsigned long long)t.words,
-                 pre->giants->limit(), (unsigned long long)pre->giants->words(), count);
+            if (pre->giants->held())
+                logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words) deferred: behind the game no compile of more "
+                     "than %llu SPIR-V words starts until the game has shown a frame (RX_VK_GIANT_HOLD_PRESENTS); built after that "
+                     "(%zu deferred so far)", t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage,
+                     (unsigned long long)t.words, (unsigned long long)pre->giants->words(), count);
+            else
+                logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words) deferred: %u compiles of more than %llu SPIR-V "
+                     "words are in flight (RX_VK_GIANT_COMPILES, RX_VK_GIANT_WORDS); built when one of them ends (%zu deferred so far)",
+                     t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage, (unsigned long long)t.words,
+                     pre->giants->limit(), (unsigned long long)pre->giants->words(), count);
         };
         for (;;) {
             if (prepare_stopped()) {
@@ -9663,6 +9695,18 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                 if (giant) pre->giants->end(), giant = false;
                 if (!pre->behind->go_on()) return;   // (behind the game, more workers than its share: this one stops here)
                 size_t n = 1;
+                // (behind the game: the giants' hold ends once the game has shown its first frames since the hand-off, or after
+                // hold_s whatever it has shown; the line once, by the worker whose release ended it)
+                if (pre->giants->held()) {
+                    const int64_t shown = __atomic_load_n(&presents_now, __ATOMIC_RELAXED) - pre->presents_at.load();
+                    const double held_s = (double)(steady_ns() - pre->handed_ns.load()) / 1e9;
+                    const int why = precompile_handoff::hold_over(shown, pre->hold_presents, held_s, pre->hold_s);
+                    if (why && pre->giants->release())
+                        logf("vk: precompile: behind the game: giant compiles go on, %.1f s after the game started, which has shown "
+                             "%lld frames since (they waited for %u%s; %zu deferred until then; RX_VK_GIANT_HOLD_PRESENTS, "
+                             "RX_VK_GIANT_HOLD_S)", held_s, (long long)shown, pre->hold_presents, why == 1 ? "" : ", or the hold's "
+                             "time", pre->giants->waiting());
+                }
                 // (a deferred giant first once a place is free; else the next in the order, a giant there deferred while the bound
                 // is reached and the next taken instead; nothing left to hand out but a giant deferred: waited for, never left)
                 const precompile_handoff::Giants::Got got = pre->giants->next(
@@ -9678,6 +9722,9 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                     return leave();
                 }
                 run_end = i + n;
+                // (behind the game every run, and a giant's before it, below the game's QoS class: Metal serves the game's own
+                // compile requests first. The title waits for the rest, which keep the thread's class)
+                thread_qos.want(precompile_handoff::qos_for(pre->qos, pre->behind->on(), giant), compile_qos_apply);
             }
             const size_t item = pre->order[i];
             pre->slots->begin(slot, item, steady_ns());
@@ -9795,12 +9842,20 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         pre->giants = std::make_unique<precompile_handoff::Giants>(gate.cap(), gate.words(), workers);
         pre->slots = std::make_unique<precompile_handoff::Slots>(workers);
         pre->behind = std::make_unique<precompile_handoff::Behind>(workers);
+        pre->hold_presents = precompile_handoff::giant_hold_presents(getenv("RX_VK_GIANT_HOLD_PRESENTS"));
+        pre->hold_s = precompile_handoff::giant_hold_s(getenv("RX_VK_GIANT_HOLD_S"));
+        pre->qos = precompile_handoff::compile_qos(getenv("RX_VK_COMPILE_QOS"));
         logf("vk: precompile: in this order for Metal's compiler service (RX_VK_COMPILER_SERVICE): %zu noted pipelines, then %zu mesh "
              "fallback programs and %zu compute programs by their SPIR-V size, and last %zu an earlier run found slow (%zu in %s); at "
              "most %u compiles of more than %llu SPIR-V words in flight at once (RX_VK_GIANT_COMPILES=%u, never all %u workers), %zu "
              "such items here (RX_VK_GIANT_WORDS)", graphics_n, fallbacks_n, computes_n, slow_n, slow_list.size(),
              slow_list_path().c_str(), pre->giants->limit(), (unsigned long long)pre->giants->words(), pre->giants->cap(), workers,
              giants_n);
+        logf("vk: precompile: behind the game, no giant compile starts until the game has shown %u frames (0: none waits), %g s at "
+             "most (RX_VK_GIANT_HOLD_PRESENTS, RX_VK_GIANT_HOLD_S); the workers build %s (RX_VK_COMPILE_QOS)", pre->hold_presents,
+             pre->hold_s, pre->qos == precompile_handoff::Qos::Keep ? "at their own QoS class" :
+             pre->qos == precompile_handoff::Qos::Utility ? "the giants, and everything behind the game, at QoS class utility" :
+             "the giants, and everything behind the game, at QoS class background");
     }
     if (own_caches) {
         pre->caches = std::make_unique<worker_caches::Set>(worker_cache_calls, workers);
@@ -9851,6 +9906,10 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
             }
             const unsigned share = precompile_handoff::behind_workers(std::thread::hardware_concurrency());
             pre->handed_ns = steady_ns();
+            if (pre->hold_presents) {   // (behind the game no giant starts until the game has shown its first frames: Giants::hold)
+                pre->presents_at = __atomic_load_n(&presents_now, __ATOMIC_RELAXED);
+                pre->giants->hold();
+            }
             pre->behind->start(share);
             pre->giants->phase(share);   // (behind the game: never every one of the share on a giant compile)
             logf("vk: precompile: %zu of %zu done (%zu handed out), %s: the game starts, the rest go on behind it on %u workers, every "

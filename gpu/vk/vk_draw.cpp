@@ -2678,7 +2678,6 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
 /// shader, 3 fragment output
 /// cold: made only if the driver has it compiled already; set, and nothing made, when it would have had to compile
 VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, int part, bool* cold) {
-    const Tagged tagged(graphics_tag(p));   // (what a slow compile's line names: compiler_service, RX_VK_SLOW_COMPILE_S)
     if (at.n < 0 || at.n > 8) return VK_NULL_HANDLE;   // (longshot: at most 8 colour targets)
     const Shader::Info& vs = *vertex_info(p);
     const auto t0 = std::chrono::steady_clock::now();
@@ -9253,6 +9252,7 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
             for (const NoteRef* r : list) {
                 if (r->variant != p.variant || prepare_stopped() || !pipe_note_at(in, r->at, note.get())) continue;
                 found++;
+                const Tagged tagged(graphics_tag(p));   // (what a slow compile's line names: compiler_service, RX_VK_SLOW_COMPILE_S)
                 const VkPipeline made = build_graphics(p, note->s, note_targets(*note), (VkPrimitiveTopology)note->topo);
                 if (made) vkDestroyPipeline(dev.device, made, nullptr);   // (it is in the cache now: that is all it was built for)
                 (made ? built : failed)++;
@@ -9665,6 +9665,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                         first.lock();
                         if (pre->graphics_begun.load()) first.unlock();
                     }
+                    const Tagged tagged(graphics_tag(*p));   // (what a slow compile's line names)
                     const VkPipeline made = build_graphics(*p, n.s, note_targets(n), (VkPrimitiveTopology)n.topo);
                     pre->graphics_begun = true;
                     if (first.owns_lock()) first.unlock();

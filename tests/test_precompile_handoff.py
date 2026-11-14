@@ -213,7 +213,7 @@ def check_source(fails):
                    "p.compute_state.store(made ? 2 : 0, std::memory_order_release);",
                    "behind = pre->abandoned;", "if (behind && made) pipeline_keep_ready(n.key, made);",
                    "pre->slots->begin(slot, item, steady_ns());", "pre->slots->end(slot, steady_ns(), &straggler)",
-                   "fallback_compute_pipelines(p)"):
+                   "fallback_compute_pipelines(p)", "const Tagged tagged(graphics_tag(*p));"):
         if needle not in behind:
             fails.append("precompile_run's behind_worker lacks: " + needle)
     if "vkDestroyPipeline(dev.device, made, nullptr);   // (the game went on" in behind:
@@ -228,11 +228,12 @@ def check_source(fails):
         fails.append("create_watched: an ask is watched or tried again, or a failure is not tried again")
     if "return compiler_service_on() ? 10.0 : 0.0;" not in part(draw, "double slow_compile_s() {"):
         fails.append("slow_compile_s: not 10 s with compiler_service and none elsewhere")
-    tags = {"VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, int part, bool* cold) {":
-            "const Tagged tagged(graphics_tag(p));",
-            "bool fallback_compute_pipelines(Program& p) {": "const Tagged tagged(tag);",
+    # (build_graphics itself is left as it is: test_fallback_pipeline_state compiles it cut from the source; its callers name it)
+    tags = {"bool fallback_compute_pipelines(Program& p) {": "const Tagged tagged(tag);",
             "bool prepare_run(": "const Tagged tagged(compute_tag(p));",
-            "void precompile_warm(": "const Tagged tagged(compute_tag(p));"}
+            "void precompile_warm(": "const Tagged tagged(graphics_tag(p));"}
+    if "const Tagged tagged(compute_tag(p));" not in part(draw, "void precompile_warm("):
+        fails.append("precompile_warm does not name the compute pipelines it compiles")
     for fn, tag in tags.items():
         if tag not in part(draw, fn):
             fails.append(fn.split("(")[0] + " does not name what it compiles: " + tag)

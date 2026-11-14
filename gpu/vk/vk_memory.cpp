@@ -243,6 +243,8 @@ int failures = 0;
 bool alias_isolation = false;
 uint64_t alias_epoch = 1;   // (pools_mu) bumped at each handoff: every submission before it is done (memory_admit_after_handoff)
 bool alias_dirty = false;   // (pools_mu) work that may reach the live imports (a binding, or the page table) recorded since then
+bool alias_conflict(uint64_t lo, uint64_t hi, VkDeviceMemory same = VK_NULL_HANDLE);   // (with the retirement queues, below)
+bool seg_overlaps(uint64_t lo, uint64_t hi);   // ([lo, hi) over a segmented domain: SegMem, with the admission's state below)
 bool admitting = false;     // (pools_mu) memory_admit makes its plan: pool_lookup's guard does not refuse the planner's own growth
 ImportHolds import_holds;          // (issue 218: a failed import is not tried again for ImportHolds::kGapMs)
 std::mutex import_holds_mu;
@@ -3044,8 +3046,18 @@ void bg_drain() {
             break;
         }
         // (alias isolation: one replacing the import at its start would be a second memory over that import's bytes, which recorded
-        // work may still reach; dropped as an overlapping one is, and the planner grows the import when an operation needs it)
-        if (overlap || (alias_isolation && imp != imported.end())) {
+        // work may still reach; dropped as an overlapping one is, and the planner grows the import when an operation needs it. So is
+        // one over bytes a memory retired, evicted or queued dead in this handoff epoch still holds (alias_conflict, over its memory's
+        // bytes: on Apple its whole backing), and one over a segmented domain, whose bytes are its segments' (seg_overlaps))
+        bool aliased = false;
+        if (alias_isolation && !overlap && imp == imported.end()) {
+            uint64_t bytes_lo = p.lo, bytes_hi = p.hi;
+#if defined(__APPLE__)
+            if (const auto& k = p.import_view.backing) bytes_lo = std::min(bytes_lo, k->lo), bytes_hi = std::max(bytes_hi, k->hi);
+#endif
+            aliased = alias_conflict(bytes_lo, bytes_hi) || seg_overlaps(p.lo, p.hi);
+        }
+        if (overlap || (alias_isolation && imp != imported.end()) || aliased) {
             st_prefetch_dropped++;
             destroy_import(p);
             continue;
@@ -3146,7 +3158,6 @@ void span_game_pools(uint64_t& lo, uint64_t& hi, uint64_t chunk) {
 struct AdmitRange { uint64_t lo, hi; bool written; DemandClass cls = DemandClass::Storage; };   // (a debt's class: unknown, the least)
 std::vector<AdmitRange> admit_debt;   // (ranges the guard refused outside an admission: the next admission plans them too)
 AdmissionStats admit_st;
-bool alias_conflict(uint64_t lo, uint64_t hi, VkDeviceMemory same = VK_NULL_HANDLE);   // (below, with the retirement queues)
 // ---- (longshot) SegMem: segmented domains (reports/2026-11-14-full-range-design.md 2.1, 2.3, 5.3-5.5) ----
 // A connected guest span one operation needs that is larger than one import (max_import_size) is a segmented domain: disjoint,
 // adjacent segments, each an ordinary Pool in imported of at most the cap, cut where span_segments::plan puts them (the
@@ -3184,6 +3195,12 @@ void seg_straddle_refused(uint64_t lo, uint64_t hi) {
     if (logged++ < 40 || st_seg_straddles % 1000 == 0)
         logf("vk: binding %#llx+%#llx is across a segment's cut: not one memory, its pieces are (gpu_span_bind) (%lld so far)",
              (unsigned long long)lo, (unsigned long long)(hi - lo), (long long)st_seg_straddles);
+}
+/// [lo, hi) over a segmented domain's bytes (pools_mu held)
+bool seg_overlaps(uint64_t lo, uint64_t hi) {
+    for (const SegDomain& d : seg_domains)
+        if (d.lo < hi && lo < d.hi) return true;
+    return false;
 }
 
 /// The import pool_lookup binds [lo, hi) from (pools_mu held): one holding the whole range (the last starting at or below lo, or one
@@ -4907,11 +4924,6 @@ std::vector<SegDomain> admit_domains;   // (the domains an admission planned, co
 int64_t st_seg_domains = 0, st_seg_extra = 0, st_seg_refused = 0;
 uint64_t seg_cut_gen = 0;
 uint64_t seg_granularity() { return std::max<uint64_t>(align, 16384); }   // (design 2.2: max(import alignment, 16 KiB))
-bool seg_overlaps(uint64_t lo, uint64_t hi) {   // (pools_mu held)
-    for (const SegDomain& d : seg_domains)
-        if (d.lo < hi && lo < d.hi) return true;
-    return false;
-}
 /// Domain [L, H)'s segments the operation needs, planned (pools_mu held): cut where span_segments::plan puts them for the
 /// operation's ranges in it, the cuts of the domains it takes in kept where it can; each segment holding one of those ranges that
 /// is not a live import already, as a plan that retires every live import over its bytes (one memory per byte: the handoff's

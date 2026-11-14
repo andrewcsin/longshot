@@ -3,8 +3,9 @@
 // tests/segmented_domains_test.cpp; the page table is the list of guest_pages_set's writes. The cap and the chunk are this
 // fixture's variables. Checked: no byte the page table reached before an operation's admission is unreachable after it (design
 // 5.5: page-table reach keeps memory live; the fixture's handoff completes within the operation); the page table points every page
-// at the live import over it; and a view across a segment's cut is never one memory. The bodies between the markers are cut out of
-// the source under test.
+// at the live import over it; a view across a segment's cut is never one memory; and a background import is never published over
+// bytes a memory retired in the same handoff epoch holds, nor across a domain. The bodies between the markers are cut out of the
+// source under test.
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include <algorithm>
@@ -119,6 +120,7 @@ static void reset(bool isolation, uint64_t cap) {
     imported.clear(), retired_pools.clear(), evicted_pools.clear(), dead_imports.clear(), bg_ready.clear();
     allocations.clear(), table.clear(), logged_lines.clear();
     epoch = 1, violations = imports = oversize = 0, max_import_size = cap, chunk_bytes = 16 * MiB, align = 16384;
+    st_prefetch_dropped = 0;
     last_pool = nullptr;
     std::fill(std::begin(pool_cache), std::end(pool_cache), nullptr);
     guest_pools = {{base, base + 256 * GiB}};
@@ -159,6 +161,19 @@ static void give_back(uint64_t lo) {
     const auto it = imported.find(lo);
     check(it != imported.end(), "fixture: no import to give back there");
     retire_pool(it);
+}
+// A background import made (bg_main's import_pool), waiting in bg_ready for bg_drain: the fixture's import model, made in the
+// background thread before anything reached it (no violation counted at the import: what counts is where it is published)
+static void background(uint64_t lo, uint64_t hi) {
+    Pool p;
+    p.lo = lo, p.hi = hi;
+    p.memory = reinterpret_cast<VkDeviceMemory>(next_handle);
+    p.buffer = reinterpret_cast<VkBuffer>(next_handle);
+    p.address = next_handle << 44;
+    p.prefetched = true;
+    allocations.push_back({lo, hi, true, 0, p.memory});
+    ++next_handle;
+    bg_ready.push_back({lo, std::move(p)});
 }
 
 // The page table as its writes left it, in order: the runs that point somewhere now
@@ -221,6 +236,20 @@ static bool crosses_cut() {
             for (uint64_t c : d.cuts)
                 if (p.lo < c && c < p.hi) return true;
         }
+    return false;
+}
+// A live import over bytes a memory retired, evicted or queued dead in the current handoff epoch holds (alias_ref): two memories
+// over the same bytes within one epoch, the stale read alias isolation exists to prevent
+static bool epoch_overlap() {
+    for (const auto& [lo, p] : imported) {
+        for (const auto* queue : {&retired_pools, &evicted_pools})
+            for (const auto& nh : *queue) {
+                const Pool& r = nh.mapped();
+                if (r.alias_ref == alias_epoch && r.memory != p.memory && r.lo < p.hi && p.lo < r.hi) return true;
+            }
+        for (const DeadImport& d : dead_imports)
+            if (d.alias_ref == alias_epoch && d.lo < p.hi && p.lo < d.hi) return true;
+    }
     return false;
 }
 
@@ -304,6 +333,36 @@ static void run(const char* only) {
         check(violations == 0 && oversize == 0, "imported over reached memory or over the cap");
         check(still_reached(before), "a byte the page table reached before the admission is unreachable after it (straddle)");
         check(table_is_live() && !crosses_cut() && seg_invariants() == nullptr, "the page table is not the live imports, or one crosses a cut");
+    }
+    if (want("bg-epoch")) {   // An idle import is given back after work reached it (alias_ref: this epoch); a background import of the
+        reset(true, cap);     // same bytes waits; the next admission's bg_drain must not publish it in this epoch
+        handoffs = 0;
+        op({{base, 4096, 3, false}});
+        give_back(base);
+        check(!retired_pools.empty() && retired_pools.back().mapped().alias_ref == alias_epoch, "fixture: the given-back import's epoch");
+        background(base, base + 16 * MiB);
+        op({{base + GiB, 4096, 3, false}});
+        check(!epoch_overlap(), "a background import was published over bytes a memory retired in this epoch holds");
+        check(table_is_live() && st_prefetch_dropped == 1, "the background import was not dropped, or the page table is not the live imports");
+    }
+    if (want("bg-domain")) {   // A background chunk across a domain's cut, after its segments were given back (another epoch): not
+        reset(true, 100 * MiB);   // published (a domain's bytes are its segments')
+        handoffs = 0;
+        op({{L, 208 * MiB, 3, false}}, false);
+        give_back(L), give_back(L + 8 * MiB);
+        handoff();
+        background(L, L + 16 * MiB);
+        op({{base, 4096, 3, false}});
+        check(!crosses_cut(), "a background import was published across a domain's cut");
+        check(table_is_live() && st_prefetch_dropped == 1, "the background import was not dropped, or the page table is not the live imports");
+    }
+    if (want("bg-elsewhere")) {   // Off alias isolation (Windows, Linux) a background import over no live import is published as before
+        reset(false, cap);
+        background(base, base + 16 * MiB);
+        check(pool_of(base + 32 * MiB, 4096) != nullptr, "a binding off alias isolation did not import");
+        check(imported.count(base) && imported.at(base).hi == base + 16 * MiB && st_prefetch_dropped == 0 && admit_st.ops == 0,
+              "off alias isolation the background import was not published as before");
+        check(table_is_live(), "the page table is not the live imports");
     }
     std::printf("PASS %s: %u admission-coverage checks\n", only ? only : "all", checks);
 }

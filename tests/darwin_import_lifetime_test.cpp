@@ -569,6 +569,22 @@ static void spare_view_failure() {
     view_bind_failure = false;
     execute_commands(); clean(); check(pin_calls == unpin_calls, "spare view failure pin balance");
 }
+// (review P2.4) An import given back after recorded work reached it in this epoch (alias_ref); a background import of the same bytes
+// waits: bg_drain drops it (Apple's alias_conflict: whole backings) instead of publishing a second memory over them in the epoch
+static void background_epoch() {
+    reset(); admit();
+    Pool* first = pool_of(base + 4096, 4096); check(first != nullptr, "first import");
+    first->last_value = mem_rec_value;
+    fill_later(first->buffer, 4096, 0x5c);
+    retire_pool(imported.find(base));   // (imports_give_back's eviction, as retire_pool records it: page-table entries 0, alias_ref)
+    check(retired_pools.size() == 1 && retired_pools.back().mapped().alias_ref == alias_epoch, "fixture: the given-back import's epoch");
+    Pool background; check(import_pool(base, base + chunk_bytes, background), "fixture: the background import");
+    bg_ready.push_back({base, std::move(background)});
+    const int64_t dropped = st_prefetch_dropped;
+    bg_drain();
+    check(imported.empty() && st_prefetch_dropped == dropped + 1, "a background import was published over bytes a memory retired in this epoch holds");
+    execute_commands(); clean(); check(pin_calls == unpin_calls, "background epoch pin balance");
+}
 #endif
 #endif
 
@@ -590,6 +606,7 @@ static void run(bool leave_process_owned, const char* only) {
         else if (!std::strcmp(only, "spare-reuse-count")) spare_backing_cross(true);
         else if (!std::strcmp(only, "spare-overlap")) spare_backing_overlap();
         else if (!std::strcmp(only, "spare-view-failure")) spare_view_failure();
+        else if (!std::strcmp(only, "apple-bg-epoch")) background_epoch();
         else check(false, "unknown case");
         clean();
         std::printf("PASS %s: %u import-owner checks\n", only, checks);
@@ -599,7 +616,7 @@ static void run(bool leave_process_owned, const char* only) {
     raw_lifetime_topology(); shared_owner_consumer(); retained_sources(); failures_unwind(); valid_small_views();
 #if HAVE_ADMISSION
     spare_backing_view();
-    spare_backing_cross(false); spare_backing_cross(true); spare_backing_overlap(); spare_view_failure();
+    spare_backing_cross(false); spare_backing_cross(true); spare_backing_overlap(); spare_view_failure(); background_epoch();
 #endif
     clean();
     std::printf("PASS: %u import-owner checks; full-range pins, actual retirement/error paths, explicit shared-owner consumer and no new whole-pool cap; alias GPU qualification pending\n", checks);

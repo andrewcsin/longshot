@@ -118,8 +118,10 @@ def main():
         for case in cases:
             command = run_prefix + [str(exe), case]
             print("RUN:", " ".join(command), flush=True)
-            r = subprocess.run(command, check=True, timeout=60, capture_output=True, text=True)
+            r = subprocess.run(command, timeout=60, capture_output=True, text=True)
             sys.stderr.write(r.stderr)
+            if r.returncode:
+                raise SystemExit("FAIL: case %s exited %d" % (case, r.returncode))
             for line in r.stdout.splitlines():
                 if line.startswith("JSON "):
                     tag, _, body = line[5:].partition(" ")

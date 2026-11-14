@@ -53,9 +53,6 @@
 #include "mem_account.h"
 #include <atomic>
 #include <unordered_set>
-#if defined(__APPLE__)
-#include "darwin_import.h"
-#endif
 #ifdef __linux__
 #include <cerrno>
 #include <dlfcn.h>
@@ -84,56 +81,11 @@ void destroy_import_buffer(VkBuffer buffer) {
     vkDestroyBuffer(dev.device, buffer, nullptr);
 }
 
-#if defined(__APPLE__)
-// The full imported host payload owns one host pin. Buffer views and retirement queues retain this owner until
-// their final Vulkan destruction. Sharing an owner is not, by itself, an alias-visibility proof.
-struct DarwinImportBacking {
-    uint64_t lo = 0, hi = 0;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    uint32_t type = UINT32_MAX;
-    bool pinned = false;
-    ~DarwinImportBacking() {
-        if (memory) vkFreeMemory(dev.device, memory, nullptr);
-        if (pinned) host->guest_import_unpin(lo, hi);
-    }
-};
-
-// Move-only and inline in Pool/DeadImport: no extra allocation per view. An unpublished pool unwinding after a
-// failed container insertion still destroys the buffer before the memory owner can unpin its backing.
-struct DarwinImportView {
-    VkBuffer buffer = VK_NULL_HANDLE;
-    std::shared_ptr<DarwinImportBacking> backing;
-    DarwinImportView() = default;
-    DarwinImportView(const DarwinImportView&) = delete;
-    DarwinImportView& operator=(const DarwinImportView&) = delete;
-    DarwinImportView(DarwinImportView&& other) noexcept : buffer(other.buffer), backing(std::move(other.backing)) {
-        other.buffer = VK_NULL_HANDLE;
-    }
-    DarwinImportView& operator=(DarwinImportView&& other) noexcept {
-        if (this != &other) {
-            reset();
-            buffer = other.buffer, other.buffer = VK_NULL_HANDLE;
-            backing = std::move(other.backing);
-        }
-        return *this;
-    }
-    void reset() {
-        if (buffer) destroy_import_buffer(buffer);
-        buffer = VK_NULL_HANDLE;
-        backing.reset();
-    }
-    ~DarwinImportView() { reset(); }
-};
-#endif
-
 struct Pool {
     uint64_t lo = 0, hi = 0;   // guest range imported (aligned outwards)
     uint64_t range_lo = 0, range_hi = 0;   // (the game's pool range it was found for: pool_of's last hit)
     VkDeviceMemory memory = VK_NULL_HANDLE;
     std::vector<VkDeviceMemory> pieces;   // (a pool imported as several dma-bufs: the ones after `memory`)
-#if defined(__APPLE__)
-    DarwinImportView import_view;
-#endif
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceAddress address = 0;
     // its VRAM mirror (see "the VRAM mirror" below)
@@ -205,20 +157,6 @@ struct Pool {
     std::vector<std::pair<uint64_t, uint64_t>> refill;   // (offset, size: written in guest memory where blocks had memory)
     bool shadow_wanted = false;   // (its write-back was worth one: one given back under VRAM pressure is made again)
 };
-
-// Published views are released only at their existing completion gates. Move-only Apple ownership also unwinds
-// unpublished/failed imports, always destroying the buffer before the final memory owner releases its host pin.
-template<class T> void destroy_import(T& p) {
-#if defined(__APPLE__)
-    p.import_view.reset();
-#else
-    if (p.buffer) destroy_import_buffer(p.buffer);
-    if (p.memory) vkFreeMemory(dev.device, p.memory, nullptr);
-    for (VkDeviceMemory m : p.pieces) vkFreeMemory(dev.device, m, nullptr);
-#endif
-    p.buffer = VK_NULL_HANDLE, p.memory = VK_NULL_HANDLE;
-    p.pieces.clear();
-}
 uint64_t mem_rec_value = 0, mem_completed = 0;   // (the recording being made, and the GPU's progress)
 
 struct GuestPool {
@@ -227,14 +165,7 @@ struct GuestPool {
 
 std::vector<GuestPool> guest_pools;   // by lo, from the host
 std::atomic<uint64_t> guest_pools_gen{1};   // (bumped when that table is replaced: a span cached without the lock goes stale)
-#if defined(__APPLE__)
-// As vk_recorder's process-owned recorder: exit/dlclose is not a GPU-completion gate, and the loader may already
-// be tearing down. Published imports live in process-owned containers; ONLY the runtime retirement gates release
-// them. Local/unpublished Pool values still unwind their views and pins on failure.
-auto& imported = *new std::map<uint64_t, Pool>;
-#else
 std::map<uint64_t, Pool> imported;    // by lo, made on first use
-#endif
 Pool* last_pool = nullptr;            // (the last pool_of hit: draws in a row bind buffers of the same pools)
 extern Pool* pool_cache[4096];
 void retire_pool(std::map<uint64_t, Pool>::iterator it);
@@ -242,11 +173,10 @@ Pool* pool_lookup(uint64_t guest, uint64_t size);
 // (longshot) The spans of the imports in `imported`, for the scans down the table by start (import_reach.h): how far below an
 // address one that reaches it may start. Kept by imported_add and imported_take, the only ways in and out (pools_mu held)
 import_reach::Reach live_reach;
-/// An import into the table, taken in, counted in live_reach (pools_mu held)
-std::map<uint64_t, Pool>::iterator imported_add(Pool p) {
-    const uint64_t lo = p.lo, hi = p.hi;
-    const auto [it, added] = imported.emplace(lo, std::move(p));
-    if (added) live_reach.add(hi - lo);
+/// An import into the table, counted in live_reach (pools_mu held)
+std::map<uint64_t, Pool>::iterator imported_add(const Pool& p) {
+    const auto [it, added] = imported.emplace(p.lo, p);
+    if (added) live_reach.add(p.hi - p.lo);
     return it;
 }
 /// An import out of the table, its node (and the Pool in it) kept where it is, no longer counted (pools_mu held)
@@ -292,138 +222,6 @@ constexpr VkBufferUsageFlags kUsage =
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
     VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
     VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT;
-
-#if defined(__APPLE__)
-int darwin_guest_imported(uint64_t lo, uint64_t hi);   // Existing resource owners only; no second guest lifetime registry.
-
-bool darwin_import_commit(uint64_t lo, uint64_t hi) {
-    uint8_t* const base = host->guest_base();
-    for (uint64_t at = lo; at < hi;) {
-        MEMORY_BASIC_INFORMATION mi{};
-        if (VirtualQuery(base + at, &mi, sizeof mi) != sizeof mi || !mi.RegionSize) return false;
-        const uintptr_t start = (uintptr_t)mi.BaseAddress, here = (uintptr_t)(base + at);
-        if (start > here || mi.RegionSize > UINTPTR_MAX - start || start + mi.RegionSize <= here) return false;
-        const uint64_t end = at + std::min<uint64_t>(hi - at, start + mi.RegionSize - here);
-        if (mi.State == MEM_RESERVE) {
-            if (VirtualAlloc(base + at, (SIZE_T)(end - at), MEM_COMMIT, PAGE_READWRITE) != base + at) return false;
-        } else if (mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
-        at = end;   // Existing committed pages (including read-only write watches) are never recommitted.
-    }
-    return true;
-}
-
-std::shared_ptr<DarwinImportBacking> darwin_pin_backing(darwin_import::Range range) {
-    darwin_import::Range checked;
-    if (!darwin_import::rounded(range.lo, range.hi, align, host->guest_size(), checked) ||
-        checked.lo != range.lo || checked.hi != range.hi || range.hi - range.lo > max_import_size) {
-        import_result = VK_ERROR_MEMORY_MAP_FAILED;
-        return {};
-    }
-    std::shared_ptr<DarwinImportBacking> b;
-    try { b = std::make_shared<DarwinImportBacking>(); }
-    catch (const std::bad_alloc&) { import_result = VK_ERROR_OUT_OF_HOST_MEMORY; return {}; }
-    b->lo = range.lo, b->hi = range.hi;
-    if (!host->guest_import_pin || !host->guest_import_unpin || host->guest_import_pin(range.lo, range.hi) != 1) {
-        import_result = VK_ERROR_MEMORY_MAP_FAILED;
-        return {};
-    }
-    b->pinned = true;
-    return b;
-}
-
-bool darwin_allocate_backing(DarwinImportBacking& b, uint32_t buffer_types) {
-    if (!darwin_import_commit(b.lo, b.hi)) {
-        import_result = VK_ERROR_MEMORY_MAP_FAILED;
-        return false;
-    }
-    VkMemoryHostPointerPropertiesEXT hp{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
-    import_result = vkGetMemoryHostPointerPropertiesEXT(dev.device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
-                                                       host->guest_base() + b.lo, &hp);
-    if (import_result != VK_SUCCESS) return false;
-    const VkMemoryPropertyFlags need = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    for (uint32_t i = 0; i < dev.memory.memoryTypeCount; ++i)
-        if ((hp.memoryTypeBits & buffer_types & (1u << i)) && (dev.memory.memoryTypes[i].propertyFlags & need) == need) {
-            b.type = i;
-            break;
-        }
-    if (b.type == UINT32_MAX) {
-        import_result = VK_ERROR_FEATURE_NOT_PRESENT;
-        return false;
-    }
-    VkMemoryAllocateFlagsInfo flags{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
-    flags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
-    VkImportMemoryHostPointerInfoEXT im{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT};
-    im.pNext = &flags;
-    im.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
-    im.pHostPointer = host->guest_base() + b.lo;
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.pNext = &im, ai.allocationSize = b.hi - b.lo, ai.memoryTypeIndex = b.type;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    import_result = vkAllocateMemory(dev.device, &ai, nullptr, &memory);
-    if (import_result != VK_SUCCESS) return false;   // The output of a failed allocation is not an owned handle.
-    b.memory = memory;
-    return true;
-}
-
-bool darwin_import_view(uint64_t lo, uint64_t hi, Pool& p, std::shared_ptr<DarwinImportBacking> b, bool extend_unallocated = false) {
-    if (!b || !b->pinned || lo < b->lo || hi > b->hi || hi <= lo || p.buffer || p.memory) {
-        import_result = VK_ERROR_MEMORY_MAP_FAILED;
-        return false;
-    }
-    VkExternalMemoryBufferCreateInfo eb{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
-    eb.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
-    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bi.pNext = &eb, bi.size = hi - lo, bi.usage = kUsage;
-    VkBuffer buffer = VK_NULL_HANDLE;
-    import_result = vkCreateBuffer(dev.device, &bi, nullptr, &buffer);
-    if (import_result != VK_SUCCESS) return false;
-    DarwinImportView view;
-    view.buffer = buffer;
-    view.backing = b;
-    VkMemoryRequirements req{};
-    vkGetBufferMemoryRequirements(dev.device, buffer, &req);
-    if (extend_unallocated && !b->memory && req.size > b->hi - lo) {
-        darwin_import::Range full;
-        if (req.size > UINT64_MAX - lo || !darwin_import::rounded(b->lo, lo + req.size, align, host->guest_size(), full)) {
-            import_result = VK_ERROR_MEMORY_MAP_FAILED;
-            return false;
-        }
-        auto enlarged = darwin_pin_backing(full);
-        if (!enlarged) return false;
-        b = std::move(enlarged);   // Full new pin before the preparatory pin ends; no driver payload exists yet.
-        view.backing = b;
-    }
-    const uint64_t offset = lo - b->lo;
-    if (!req.alignment || offset % req.alignment || req.size < hi - lo || req.size > b->hi - lo ||
-        (b->memory && !(req.memoryTypeBits & (1u << b->type)))) {
-        import_result = VK_ERROR_MEMORY_MAP_FAILED;
-        return false;
-    }
-    if (!b->memory && !darwin_allocate_backing(*b, req.memoryTypeBits)) return false;
-    import_result = vkBindBufferMemory(dev.device, buffer, b->memory, offset);
-    if (import_result != VK_SUCCESS) return false;
-    VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
-    da.buffer = buffer;
-    const VkDeviceAddress address = vkGetBufferDeviceAddress(dev.device, &da);
-    if (!address) {
-        import_result = VK_ERROR_UNKNOWN;
-        return false;
-    }
-    p.lo = lo, p.hi = hi, p.buffer = buffer, p.memory = b->memory, p.address = address;
-    p.import_view = std::move(view);
-    return true;
-}
-
-bool darwin_import_pool(uint64_t lo, uint64_t hi, Pool& p) {
-    darwin_import::Range backing;
-    if (!darwin_import::rounded(lo, hi, align, host->guest_size(), backing)) {
-        import_result = VK_ERROR_MEMORY_MAP_FAILED;
-        return false;
-    }
-    auto b = darwin_pin_backing(backing);
-    return b && darwin_import_view(backing.lo, backing.hi, p, std::move(b), true);
-}
-#endif
 
 #ifdef __linux__
 // Guest memory handed to the GPU as a dma-buf over the game's own pages: the window is a memfd's (host/hos_main.c),
@@ -648,11 +446,6 @@ bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {
         import_remember_failure(lo, hi);
         return false;
     }
-#if defined(__APPLE__)
-    const bool ok = darwin_import_pool(lo, hi, p);
-    if (!ok && import_result != VK_NOT_READY) import_remember_failure(lo, hi);
-    return ok;
-#else
     p.lo = lo;
     p.hi = hi;
     uint8_t* ptr = host->guest_base() + lo;
@@ -759,7 +552,6 @@ bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {
              (unsigned long long)p.address, (unsigned long long)(p.address + (hi - lo)));
     t4 = clk::now();
     return true;
-#endif
 }
 
 } // namespace
@@ -1012,12 +804,6 @@ bool memory_init() {
         logf("vk: no VK_EXT_external_memory_host: the guest memory cannot be imported (needed for now)");
         return false;
     }
-#if defined(__APPLE__)
-    if (!host->guest_import_pin || !host->guest_import_unpin) {
-        logf("vk: macOS host import pin/unpin callbacks are required");
-        return false;
-    }
-#endif
     VkPhysicalDeviceExternalMemoryHostPropertiesEXT hp{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
     VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
@@ -1029,12 +815,6 @@ bool memory_init() {
     vkGetPhysicalDeviceProperties2(dev.physical, &p2);
     align = std::max<uint64_t>(hp.minImportedHostPointerAlignment, 4096);
     max_import_size = std::min(p11.maxMemoryAllocationSize, p13.maxBufferSize);
-#if defined(__APPLE__)
-    SYSTEM_INFO system{};
-    GetSystemInfo(&system);
-    align = std::max<uint64_t>(align, system.dwPageSize);
-    if (!align || (align & (align - 1)) || max_import_size < align) return false;
-#endif
     logf("vk: guest memory imported in place (alignment %llu)", (unsigned long long)align);
     return true;
 }
@@ -1660,11 +1440,7 @@ void cap_buf_free(VkBuffer buffer, VmaAllocation alloc, void* map, uint64_t size
             }
         }
         if (!(from_worker && pressure) && cap_free.size() + workers < 12 && size <= (256ull << 20) &&
-            cap_free_bytes + size + pending <= limit
-#if defined(__APPLE__)
-            && !unified_memory_short()   // (longshot, macOS: unified memory short: not kept, made again by a capture that needs one)
-#endif
-        ) {
+            cap_free_bytes + size + pending <= limit) {
             cap_free.push_back({buffer, alloc, map, size});
             cap_free_bytes += size;
             kept = true;
@@ -1680,20 +1456,6 @@ void cap_buf_free(VkBuffer buffer, VmaAllocation alloc, void* map, uint64_t size
     if (cap_free_async_on() && !cap_shutting_down.load()) return destroy_buffer_later(buffer, alloc);
     destroy_buffer(buffer, alloc);
 }
-#if defined(__APPLE__)
-/// (longshot, macOS) Unified memory short (unified_budget.h): the spare buffers given back, each made again by a capture that needs
-/// one. None of them is in use: a spare is one the GPU is past (cap_free_mu held)
-static void cap_spares_drop_locked() {
-    if (cap_free.empty() || !unified_memory_short()) return;
-    for (const FreeBuf& f : cap_free) destroy_buffer(f.buffer, f.alloc);
-    cap_free.clear();
-    cap_free_bytes = 0;
-}
-void cap_spares_drop() {
-    std::lock_guard lk(cap_free_mu);
-    cap_spares_drop_locked();
-}
-#endif
 void cap_buf_retire(std::map<uint64_t, CapBuf>::iterator it) {
     cap_bytes -= it->second.size;
     cap_buf_free(it->second.buffer, it->second.alloc, it->second.map, it->second.size);
@@ -1789,9 +1551,6 @@ void cap_spare_make(uint64_t size, int index) {
 }
 /// A spare of at least `size` (32, 64 or 128 MB classes only) is there, or one of its class is being made (cap_free_mu held)
 void cap_prewarm_class(uint64_t size) {
-#if defined(__APPLE__)
-    if (unified_memory_short()) return;   // (longshot, macOS: unified memory short: no spare made ahead)
-#endif
     const int index = cap_prewarm_index(size);
     if (index < 0 || cap_shutting_down.load() || linux_pressure_shortfall()) return;
     static const uint64_t kCls[4] = {32, 64, 128, 192};
@@ -1835,17 +1594,11 @@ bool cap_buf_get(uint64_t need, VkBuffer& buffer, VmaAllocation& alloc, void*& m
         buffer = f.buffer, alloc = f.alloc, map = f.map, size = f.size;
         cap_free_bytes -= size;
         cap_free.erase(cap_free.begin() + (ptrdiff_t)best);
-#if defined(__APPLE__)
-        cap_spares_drop_locked();   // (longshot, macOS: unified memory short: the others go back)
-#endif
         if (!any_size && wanted >= (32ull << 20)) cap_prewarm_class(wanted);
         return true;
     };
     // Reuse any suitable buffer immediately on a tight budget, including while Linux is reclaiming RAM.
     if (take_spare(linux_pressure_shortfall() || cap_spare_max() <= (32ull << 20))) return true;
-#if defined(__APPLE__)
-    cap_spares_drop();
-#endif
     size = wanted;
     map = nullptr;
     // Retirements can add a suitable spare while the driver is allocating.
@@ -4183,11 +3936,7 @@ std::mutex bg_mu;
 std::condition_variable bg_cv, bg_done_cv;
 std::deque<std::pair<uint64_t, uint64_t>> bg_queue;
 std::map<uint64_t, uint64_t> bg_inflight;   // [lo, hi) queued or being imported, under bg_mu
-#if defined(__APPLE__)
-auto& bg_ready = *new std::vector<std::pair<uint64_t, Pool>>;
-#else
 std::vector<std::pair<uint64_t, Pool>> bg_ready;
-#endif
 int64_t st_bg_imports, st_bg_waits, st_prefetch_sent, st_prefetch_used, st_prefetch_dropped;
 // (longshot, #859) pool_lookup's import attempts, counted apart by how they ended: made, refused by the driver (import_pool
 // failed after asking it), or held: the range failed within ImportHolds::kGapMs, so import_pool returned at once without
@@ -4217,7 +3966,7 @@ void bg_main() {
         const bool ok = import_pool(r.first, r.second, p);
         std::lock_guard lk(bg_mu);
         p.prefetched = true;
-        if (ok) bg_ready.push_back({r.first, std::move(p)}), st_bg_imports++;
+        if (ok) bg_ready.push_back({r.first, p}), st_bg_imports++;
         bg_inflight.erase(r.first);
         bg_done_cv.notify_all();
     }
@@ -4234,7 +3983,9 @@ void bg_drain() {
     for (auto& [lo, p] : ready) {
         auto imp = imported.find(lo);
         if (imp != imported.end() && imp->second.hi >= p.hi) {
-            destroy_import(p);
+            destroy_import_buffer(p.buffer);
+            vkFreeMemory(dev.device, p.memory, nullptr);
+            for (VkDeviceMemory m : p.pieces) vkFreeMemory(dev.device, m, nullptr);
             continue;
         }
         bool overlap = false;   // (amd-fix: a chunk imported ahead that an import made since covers in part: the pools stay disjoint)
@@ -4250,12 +4001,14 @@ void bg_drain() {
         }
         if (overlap) {
             st_prefetch_dropped++;
-            destroy_import(p);
+            destroy_import_buffer(p.buffer);
+            vkFreeMemory(dev.device, p.memory, nullptr);
+            for (VkDeviceMemory m : p.pieces) vkFreeMemory(dev.device, m, nullptr);
             continue;
         }
         if (imp != imported.end()) retire_pool(imp);
-        auto added = imported_add(std::move(p));
-        guest_pages_set(added->second.lo, added->second.hi, added->second.address);
+        imported_add(p);
+        guest_pages_set(p.lo, p.hi, p.address);
     }
 }
 
@@ -4489,14 +4242,13 @@ Pool* pool_lookup(uint64_t guest, uint64_t size) {
                 p.gpu_only |= o->second.gpu_only, p.gpu_written |= o->second.gpu_written, p.trims = std::max(p.trims, o->second.trims),
                     p.trim_epoch = std::max(p.trim_epoch, o->second.trim_epoch), retire_pool(o);
         }
-        imp = imported_add(std::move(p));
-        const Pool& made = imp->second;
-        guest_pages_set(made.lo, made.hi, made.address);
-        if (chunk) prefetch_chunks(made.lo, made.hi, chunk);
+        imp = imported_add(p);
+        guest_pages_set(p.lo, p.hi, p.address);
+        if (chunk) prefetch_chunks(p.lo, p.hi, chunk);
         if (overlapped.size() > 1) {
             static int logged_merge;
             if (logged_merge++ < 16)
-                logf("vk: pool %#llx..%#llx took in %zu pools", (unsigned long long)made.lo, (unsigned long long)made.hi,
+                logf("vk: pool %#llx..%#llx took in %zu pools", (unsigned long long)p.lo, (unsigned long long)p.hi,
                      overlapped.size());
         }
         static int logged;
@@ -5046,11 +4798,7 @@ void cut_cpu_words(const Pool& p, std::vector<VkBufferCopy>& runs) {
 // daytime title scene, whose pools cross chunk ends). Retired pools are kept (a few, never reused). ----
 // (Extracted from the table, not erased: the node, and the Pool in it, stay where they were, so the mirror's lists and
 // the pool cache still point at a live one.)
-#if defined(__APPLE__)
-auto& retired_pools = *new std::deque<std::map<uint64_t, Pool>::node_type>;
-#else
 std::deque<std::map<uint64_t, Pool>::node_type> retired_pools;
-#endif
 
 void retire_pool(std::map<uint64_t, Pool>::iterator it) {
     Pool* old = &it->second;
@@ -5558,26 +5306,13 @@ void memory_pool_created(uint64_t gpu, uint64_t size) {
     bg_cv.notify_one();
 }
 
-struct DeadImport {
-    VkBuffer buffer; VkDeviceMemory memory; uint64_t value; uint64_t lo, bytes; std::vector<VkDeviceMemory> pieces;
-#if defined(__APPLE__)
-    DarwinImportView import_view;
-#endif
-};
-#if defined(__APPLE__)
-auto& dead_imports = *new std::deque<DeadImport>;
-#else
+struct DeadImport { VkBuffer buffer; VkDeviceMemory memory; uint64_t value; uint64_t lo, bytes; std::vector<VkDeviceMemory> pieces; };
 std::deque<DeadImport> dead_imports;
-#endif
-#if !defined(__APPLE__)   // (on macOS it is a process-owned reference, defined below, and only darwin_guest_imported reads it)
+
 extern std::deque<std::map<uint64_t, Pool>::node_type> evicted_pools;   // (imports_give_back's, below)
-#endif
 int memory_guest_imported(uint64_t lo, uint64_t hi) {
     if (hi <= lo) return 0;
     std::lock_guard lk(pools_mu);
-#if defined(__APPLE__)
-    return darwin_guest_imported(lo, hi);
-#else
     auto it = imported.lower_bound(hi);   // (pools by lo: those starting below hi, the last ones checked first)
     while (it != imported.begin()) {
         --it;
@@ -5602,7 +5337,6 @@ int memory_guest_imported(uint64_t lo, uint64_t hi) {
     for (const auto& [start, p] : bg_ready)
         if (start < hi && lo < p.hi) return 1;
     return 0;
-#endif
 }
 
 bool mirror_make(Pool& pool);   // (below)
@@ -5897,7 +5631,9 @@ void reap_mirrors() {   // (pools_mu held)
         dead_mirrors.pop_front();
     }
     while (!dead_imports.empty() && dead_imports.front().value <= mem_completed) {
-        destroy_import(dead_imports.front());
+        destroy_import_buffer(dead_imports.front().buffer);
+        vkFreeMemory(dev.device, dead_imports.front().memory, nullptr);
+        for (VkDeviceMemory m : dead_imports.front().pieces) vkFreeMemory(dev.device, m, nullptr);
         st_retired_imports_freed++, st_retired_import_bytes_freed += dead_imports.front().bytes;
         dead_import_bytes -= std::min(dead_import_bytes, dead_imports.front().bytes);
         dead_imports.pop_front();
@@ -6075,13 +5811,7 @@ void retired_imports_give_back() {   // (pools_mu held)
         if ((p.mstate == Pool::MIRROR_NONE || p.mstate == Pool::MIRROR_REFUSED) && !p.inherit_pending &&
             p.retired_value <= mem_completed &&
             p.last_value <= mem_completed && retired_give_back::due(mode, idle, idle_ms, floor_ms, want > 0)) {
-            DeadImport& dead = dead_imports.emplace_back();   // A failed queue allocation leaves p's ownership intact.
-            dead.buffer = p.buffer, dead.memory = p.memory, dead.value = std::max(mem_rec_value, p.last_value);
-            dead.lo = p.lo, dead.bytes = p.hi - p.lo;
-            dead.pieces = std::move(p.pieces);
-#if defined(__APPLE__)
-            dead.import_view = std::move(p.import_view);
-#endif
+            dead_imports.push_back({p.buffer, p.memory, std::max(mem_rec_value, p.last_value), p.lo, p.hi - p.lo, std::move(p.pieces)});
             dead_import_bytes += p.hi - p.lo;
             p.pieces.clear();
             p.buffer = VK_NULL_HANDLE, p.memory = VK_NULL_HANDLE, p.address = 0;
@@ -6213,11 +5943,7 @@ void mirrors_give_back(uint64_t want_bytes) {   // (pools_mu held)
 // reaching a pool through the page table; a pool only reached that way would read zeros until it is bound again. Not seen in
 // play: the pools given back were long unbound.) ----
 bool system_heap_usage(uint64_t* used, uint64_t* budget);   // (vk_vma.cpp)
-#if defined(__APPLE__)
-auto& evicted_pools = *new std::deque<std::map<uint64_t, Pool>::node_type>;
-#else
 std::deque<std::map<uint64_t, Pool>::node_type> evicted_pools;
-#endif
 uint64_t evicted_import_bytes = 0;
 int64_t st_imports_evicted = 0;
 uint64_t st_import_bytes_evicted = 0;
@@ -6227,7 +5953,9 @@ void imports_give_back() {   // (pools_mu held)
     while (!evicted_pools.empty() && evicted_pools.front().mapped().retired_value <= mem_completed) {
         Pool& p = evicted_pools.front().mapped();
         evicted_import_bytes -= std::min(evicted_import_bytes, p.hi - p.lo);
-        destroy_import(p);
+        destroy_import_buffer(p.buffer);
+        vkFreeMemory(dev.device, p.memory, nullptr);
+        for (VkDeviceMemory m : p.pieces) vkFreeMemory(dev.device, m, nullptr);   // (a pool imported as several dma-bufs)
         evicted_pools.pop_front();
     }
     // (longshot) Default by OS and vendor: on off Windows, and on Windows NVIDIA (below); off on Windows AMD and Intel (device
@@ -6360,27 +6088,6 @@ void imports_give_back() {   // (pools_mu held)
     }
 }
 
-#if defined(__APPLE__)
-namespace {
-// pools_mu is held. The host pin already protects an in-progress import before its view can be published here;
-// this informational query is never the discard/remap authority. All completed view owners use their FULL backing.
-int darwin_guest_imported(uint64_t lo, uint64_t hi) {
-    if (hi <= lo) return 0;
-    const auto overlaps = [&](const DarwinImportView& view) {
-        const auto& b = view.backing;
-        return b && b->memory && darwin_import::overlaps({lo, hi}, {b->lo, b->hi});
-    };
-    for (const auto& [start, p] : imported) if (overlaps(p.import_view)) return 1;
-    for (const auto& node : retired_pools) if (overlaps(node.mapped().import_view)) return 1;
-    for (const auto& node : evicted_pools) if (overlaps(node.mapped().import_view)) return 1;
-    for (const auto& p : dead_imports) if (overlaps(p.import_view)) return 1;
-    std::lock_guard lk(bg_mu);
-    for (const auto& [start, p] : bg_ready) if (overlaps(p.import_view)) return 1;
-    return 0;
-}
-} // namespace
-#endif
-
 // ---- (longshot) an import trimmed back to the game's live pools (mirror_trim.h) ----
 // Every 64 submissions, while VRAM is short: the mirrored import that has been mostly outside every game pool the longest
 // (mirror_trim::wait) is retired, and each of its live parts imported again on its own, with a mirror wanted at once: made in
@@ -6427,7 +6134,9 @@ bool mirrors_trim() {   // (pools_mu held; true when one was trimmed: its parts 
         Pool np;
         if (!import_pool(r.lo, r.hi, np)) {
             for (Pool& m : made) {
-                destroy_import(m);
+                destroy_import_buffer(m.buffer);
+                vkFreeMemory(dev.device, m.memory, nullptr);
+                for (VkDeviceMemory piece : m.pieces) vkFreeMemory(dev.device, piece, nullptr);
             }
             pick->dead_since = mirror_epoch;   // (not again for a while)
             return false;
@@ -6442,7 +6151,7 @@ bool mirrors_trim() {   // (pools_mu held; true when one was trimmed: its parts 
     trims_waiting++;
     for (Pool& m : made) {
         m.gpu_only = gpu_only, m.gpu_written = gpu_written, m.trims = trims, m.trim_epoch = mirror_epoch;
-        auto it = imported_add(std::move(m));
+        auto it = imported_add(m);
         guest_pages_set(it->second.lo, it->second.hi, it->second.address);
         it->second.mstate = Pool::MIRROR_WANTED;
         mirror_wanted.push_back(&it->second);

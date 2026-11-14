@@ -56,9 +56,11 @@ def check_source():
                                                           "if (turn.ok() && guarded_compute_held(pcache, &ci, &pl) == VK_SUCCESS && pl) {"]):
         raise SystemExit("guarded_compute_held is reached by something else than the two gated callers: %r"
                          % callers["guarded_compute_held"])
-    wrappers = [line for line in callers["guarded_compute"] if line == "return guarded_compute(cache, ci, pl);"]
+    # (the two wrappers: guarded_compute_held, which counts the driver running out of memory, and extern_guarded_compute)
+    wrapper_lines = ("return note_out_of_memory(guarded_compute(cache, ci, pl));", "return guarded_compute(cache, ci, pl);")
+    wrappers = [line for line in callers["guarded_compute"] if line in wrapper_lines]
     own = [line for line in callers["guarded_compute"] if "guarded_compute(VK_NULL_HANDLE, " in line]
-    if len(wrappers) != 2 or len(wrappers) + len(own) != len(callers["guarded_compute"]):
+    if sorted(wrappers) != sorted(wrapper_lines) or len(wrappers) + len(own) != len(callers["guarded_compute"]):
         raise SystemExit("guarded_compute is reached beside the gate with a pipeline cache (a game compute program?): %r"
                          % callers["guarded_compute"])
     for other in sorted((ROOT / "gpu/vk").glob("*.cpp")):

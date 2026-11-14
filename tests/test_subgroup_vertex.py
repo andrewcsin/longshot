@@ -76,6 +76,7 @@ struct {
 } dev;
 bool texel_codecs_on() { return false; }
 bool table_loops_on() { return false; }
+bool local_zero_loop_on() { return false; }
 '''
 
 STUB_MAIN = r'''

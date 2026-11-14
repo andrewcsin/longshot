@@ -39,6 +39,7 @@ static_assert(mkwvk::kQueueGraphics == VK_QUEUE_GRAPHICS_BIT && mkwvk::kQueueCom
 #endif
 #if defined(__APPLE__)
 #include "metal_cache.h"
+#include "metal_archive.h"
 #endif
 
 namespace vkx {
@@ -53,6 +54,7 @@ VKX_DEVICE3(VKX_DEFINE)
 static PFN_vkGetInstanceProcAddr get_instance_proc;
 #if defined(__APPLE__)
 static metal_cache::Asked metal_cache_asked;   // (RX_VK_METAL_CACHE_DIR: asked before the library, checked after the device)
+static metal_archive::Archives metal_archives;   // (RX_VK_METAL_ARCHIVE_DIR: begun after the device, closed with the window)
 #endif
 
 bool load_global() {
@@ -1749,6 +1751,9 @@ void mkwvk_close_asked(void) {
     module_ids_flush();
     fsr4_close();             // (AMD FSR 4's tuned layers: their background builds stopped first, what they made then saved below)
     pipeline_cache_close();   // (in play: the pipelines made since the last save, kept for the next start)
+#if defined(__APPLE__)
+    vkx::metal_archives.close();   // (this start's binary archives saved: the next start makes their pipelines without a compile)
+#endif
     if (prep_running.load() && !prepare_stopped()) {
         logf("vk: the window was closed while the shaders were prepared: stopping, what is done is kept");
         prepare_stop();
@@ -1794,6 +1799,7 @@ const MkwVkRenderer* mkwvk_init(const MkwVkHost* h) {
     }
 #if defined(__APPLE__)
     metal_cache::check(vkx::metal_cache_asked, mkwvk::logf);   // (Metal has fixed its shader cache's folder by now: did it take ours?)
+    metal_archive::begin(vkx::metal_archives, mkwvk::logf);   // (before any pipeline: MoltenVK's are kept in binary archives)
     logf("vk: the renderer's threads start with %zu MiB of stack (thread_stack.h; a macOS thread's own is 512 KiB)",
          thread_stack::kBytes >> 20);
 #endif

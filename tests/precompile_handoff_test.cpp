@@ -136,11 +136,13 @@ static void check_all_built(Run& r, const char* what) {
 }
 
 /// (6) The giant compiles (Giants): vk_draw.cpp behind_worker's loop, before the game and behind it, with the real claim_below and
-/// Giants. A giant item (more words than the gate's) waits on the gate until the test opens it and then runs 20 ms; every other
-/// item takes a millisecond. in_flight counts the giants being built as the fake create sees them, whatever the gate counts
+/// Giants. A giant item (more words than the gate's) waits on the gate until the test opens it and then runs 20 ms (50 ms when it
+/// starts behind the game); every other item takes a millisecond, but `stuck`, which waits for unstick. in_flight counts the
+/// giants being built as the fake create sees them, whatever the gate counts; behind_in_flight those begun behind the game
 struct GiantRun {
     GiantRun(size_t total, unsigned workers, std::set<size_t> giants, unsigned cap)
-        : total(total), workers(workers), giants(std::move(giants)), gate(cap, 100000), slots(workers), behind(workers), built(total) {
+        : total(total), workers(workers), giants(std::move(giants)), gate(cap, 100000, workers), slots(workers), behind(workers),
+          built(total) {
         for (auto& b : built) b = 0;
     }
     size_t total;
@@ -152,9 +154,12 @@ struct GiantRun {
     Behind behind;
     std::atomic<size_t> next{0}, done{0}, small_while_deferred{0};
     std::vector<std::atomic<int>> built;
-    std::atomic<int> in_flight{0}, peak{0};
+    std::atomic<int> in_flight{0}, peak{0}, behind_in_flight{0}, behind_peak{0};
     std::atomic<unsigned> took_behind{0};
-    std::atomic<bool> last_out{false};
+    std::atomic<bool> last_out{false}, handed{false};
+    size_t stuck = ~size_t(0);
+    Gate unstick;
+    std::atomic<size_t> small_beside_giants{0};   // (small items built behind the game while a giant begun there was in flight)
     std::mutex mu;
     std::vector<std::pair<size_t, size_t>> deferrals;   // (item, the count its line says)
     const std::vector<uint32_t> runs;                   // (one item at a time, as the compute programs are taken)
@@ -191,14 +196,23 @@ struct GiantRun {
             if (behind.on() && !counted) counted = true, took_behind++;
             slots.begin(slot, i, now_ns());
             if (giants.count(i)) {
+                const bool after = handed.load();
                 const int f = ++in_flight;
                 for (int p = peak.load(); f > p && !peak.compare_exchange_weak(p, f);) {
                 }
+                if (after) {
+                    const int b = ++behind_in_flight;
+                    for (int p = behind_peak.load(); b > p && !behind_peak.compare_exchange_weak(p, b);) {
+                    }
+                }
                 open.wait();
-                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                std::this_thread::sleep_for(std::chrono::milliseconds(after ? 50 : 20));
+                if (after) behind_in_flight--;
                 in_flight--;
             } else {
+                if (i == stuck) unstick.wait();
                 if (gate.waiting()) small_while_deferred++;
+                if (handed.load() && behind_in_flight.load() > 0) small_beside_giants++;
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
             built[i]++;
@@ -264,6 +278,7 @@ static void giants_behind_the_game() {
         [&](double) {
             done_at = r.done.load(), next_at = r.next.load(), waiting_at = r.gate.waiting();
             r.behind.start(2);
+            r.gate.phase(2);   // (as precompile_run's hand-off: the share's bound, min(2, 2 - 1))
             r.slots.mark_stragglers(now_ns(), [](size_t, double) {});
             if (r.behind.alive() == 0) r.last_out = true;
         });
@@ -277,6 +292,47 @@ static void giants_behind_the_game() {
     r.check("giants behind", 2);
     CHECK(r.took_behind.load() <= 2, "giants behind: %u workers took items behind the game, its share is 2", r.took_behind.load());
     CHECK(r.last_out.load(), "giants behind: the last worker out behind the game did not say so");
+}
+
+/// Behind the game the share is two workers: one giant at a time there (min(4, 2 - 1)), so the other one stays on the small items
+/// still to hand out. Before it, four workers: three giants at a time (min(4, 4 - 1)). The hand-off comes by the stall time, with
+/// those three giants and one stuck small item holding all four workers and most of the list still to hand out
+static void giants_keep_a_worker() {
+    std::set<size_t> giants;
+    for (size_t g = 40; g < 48; g++) giants.insert(g);
+    GiantRun r(200, 4, giants, 4);
+    r.stuck = 48;
+    CHECK(r.gate.limit() == 3, "keep a worker: %u giants at once among 4 workers, expected 3", r.gate.limit());
+    std::vector<std::thread> pool;
+    for (unsigned w = 0; w < r.workers; w++) pool.emplace_back([&r] { r.worker(); });
+    size_t done_at = 0, next_at = 0, waiting_at = 0;
+    unsigned running_at = 0, limit_after = 0;
+    const bool handed = wait(
+        r.done, r.next, r.total, pool.size(), 1, 0, Rule::Behind, [] {}, [] { return false; },
+        [] { std::this_thread::sleep_for(std::chrono::milliseconds(20)); }, now_s, [&] { return r.slots.youngest_s(now_ns()); },
+        [&](double) {
+            done_at = r.done.load(), next_at = r.next.load(), waiting_at = r.gate.waiting(), running_at = r.gate.running();
+            r.behind.start(2);
+            r.gate.phase(2);
+            limit_after = r.gate.limit();
+            r.slots.mark_stragglers(now_ns(), [](size_t, double) {});
+            r.handed = true;
+            if (r.behind.alive() == 0) r.last_out = true;
+        });
+    r.open.release();
+    r.unstick.release();
+    for (auto& t : pool) t.join();
+    CHECK(handed, "keep a worker: no hand-off while every worker was held");
+    CHECK(done_at == 40 && next_at == 49 && running_at == 3 && waiting_at == 5, "keep a worker: handed off at %zu done, %zu handed "
+          "out, %u giants in flight, %zu deferred; expected 40, 49, 3 and 5", done_at, next_at, running_at, waiting_at);
+    CHECK(limit_after == 1, "keep a worker: %u giants at once behind the game on a share of 2, expected 1", limit_after);
+    r.check("keep a worker", 3);
+    CHECK(r.behind_peak.load() == 1, "keep a worker: %d giants at once behind the game on a share of 2 workers (1 expected: one "
+          "worker stays on the small items)", r.behind_peak.load());
+    CHECK(r.small_beside_giants.load() > 20, "keep a worker: %zu small items built behind the game beside a giant, expected most of "
+          "the 151 left", r.small_beside_giants.load());
+    CHECK(r.took_behind.load() <= 2, "keep a worker: %u workers took items behind the game, its share is 2", r.took_behind.load());
+    CHECK(r.last_out.load(), "keep a worker: the last worker out behind the game did not say so");
 }
 
 int main() {
@@ -379,6 +435,20 @@ int main() {
     // count, every one built; behind the game too. Then the pieces: the switches, the claim that stops at the end, no bound at 0
     giants_before_the_game();
     giants_behind_the_game();
+    giants_keep_a_worker();
+    // (the bound of a phase: never every worker, at least one; the precompile's 16 workers and the 4 behind the game on an M4 Max)
+    CHECK(Giants::limit_for(4, 16) == 4 && Giants::limit_for(4, 4) == 3 && Giants::limit_for(4, 2) == 1 &&
+              Giants::limit_for(4, 1) == 1 && Giants::limit_for(4, 0) == 1 && Giants::limit_for(2, 4) == 2 &&
+              Giants::limit_for(0, 16) == 0,
+          "limit_for: %u %u %u %u %u %u %u (expected 4 3 1 1 1 2 0)", Giants::limit_for(4, 16), Giants::limit_for(4, 4),
+          Giants::limit_for(4, 2), Giants::limit_for(4, 1), Giants::limit_for(4, 0), Giants::limit_for(2, 4), Giants::limit_for(0, 16));
+    {
+        Giants g(4, 100000, 16);
+        const unsigned before = g.limit();
+        g.phase(4);
+        CHECK(before == 4 && g.limit() == 3, "phase: %u before the game, %u behind it on 4 workers (expected 4 and 3)", before,
+              g.limit());
+    }
     CHECK(giant_compiles(nullptr) == 4 && giant_compiles("") == 4 && giant_compiles("0") == 0 && giant_compiles("8") == 8,
           "RX_VK_GIANT_COMPILES: %u %u %u %u", giant_compiles(nullptr), giant_compiles(""), giant_compiles("0"), giant_compiles("8"));
     CHECK(giant_words(nullptr) == 100000 && giant_words("250000") == 250000, "RX_VK_GIANT_WORDS: %llu %llu",
@@ -397,7 +467,7 @@ int main() {
         CHECK(a == 5 && next.load() == 5, "claim_below: past the end gave %zu, next %zu (expected 5 and 5)", a, next.load());
     }
     {
-        Giants off(0, 100000);
+        Giants off(0, 100000, 4);
         std::atomic<size_t> next{0};
         const std::vector<uint32_t> none;
         size_t at = 0, n = 0, deferred = 0;

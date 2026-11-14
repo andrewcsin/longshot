@@ -9652,7 +9652,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
             logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words) deferred: %u compiles of more than %llu SPIR-V "
                  "words are in flight (RX_VK_GIANT_COMPILES, RX_VK_GIANT_WORDS); built when one of them ends (%zu deferred so far)",
                  t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage, (unsigned long long)t.words,
-                 pre->giants->cap(), (unsigned long long)pre->giants->words(), count);
+                 pre->giants->limit(), (unsigned long long)pre->giants->words(), count);
         };
         for (;;) {
             if (prepare_stopped()) {
@@ -9780,7 +9780,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         std::vector<uint64_t> words_of(total, 0);
         size_t slow_n = 0, giants_n = 0;
         const precompile_handoff::Giants gate(precompile_handoff::giant_compiles(getenv("RX_VK_GIANT_COMPILES")),
-                                              precompile_handoff::giant_words(getenv("RX_VK_GIANT_WORDS")));
+                                              precompile_handoff::giant_words(getenv("RX_VK_GIANT_WORDS")), workers);
         for (size_t item = 0; item < total; item++) {
             const precompile_handoff::Tag t = tag_of(item);   // (a note's words too, for Giants; the order sorts no note by them)
             const PipeNote* n = item < computes_n + fallbacks_n ? nullptr : pre->notes[item - computes_n - fallbacks_n].get();
@@ -9792,14 +9792,15 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         pre->order = precompile_handoff::order(computes_n, fallbacks_n, graphics_n, [&](size_t i) { return slow_of[i]; },
                                                [&](size_t i) { return words_of[i]; });
         pre->words = std::move(words_of);
-        pre->giants = std::make_unique<precompile_handoff::Giants>(gate.cap(), gate.words());
+        pre->giants = std::make_unique<precompile_handoff::Giants>(gate.cap(), gate.words(), workers);
         pre->slots = std::make_unique<precompile_handoff::Slots>(workers);
         pre->behind = std::make_unique<precompile_handoff::Behind>(workers);
         logf("vk: precompile: in this order for Metal's compiler service (RX_VK_COMPILER_SERVICE): %zu noted pipelines, then %zu mesh "
              "fallback programs and %zu compute programs by their SPIR-V size, and last %zu an earlier run found slow (%zu in %s); at "
-             "most %u compiles of more than %llu SPIR-V words in flight at once, %zu such items here (RX_VK_GIANT_COMPILES, "
-             "RX_VK_GIANT_WORDS)", graphics_n, fallbacks_n, computes_n, slow_n, slow_list.size(), slow_list_path().c_str(),
-             pre->giants->cap(), (unsigned long long)pre->giants->words(), giants_n);
+             "most %u compiles of more than %llu SPIR-V words in flight at once (RX_VK_GIANT_COMPILES=%u, never all %u workers), %zu "
+             "such items here (RX_VK_GIANT_WORDS)", graphics_n, fallbacks_n, computes_n, slow_n, slow_list.size(),
+             slow_list_path().c_str(), pre->giants->limit(), (unsigned long long)pre->giants->words(), pre->giants->cap(), workers,
+             giants_n);
     }
     if (own_caches) {
         pre->caches = std::make_unique<worker_caches::Set>(worker_cache_calls, workers);
@@ -9851,10 +9852,11 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
             const unsigned share = precompile_handoff::behind_workers(std::thread::hardware_concurrency());
             pre->handed_ns = steady_ns();
             pre->behind->start(share);
+            pre->giants->phase(share);   // (behind the game: never every one of the share on a giant compile)
             logf("vk: precompile: %zu of %zu done (%zu handed out), %s: the game starts, the rest go on behind it on %u workers, every "
-                 "one of them still built (RX_VK_PRECOMPILE_STALL_S, RX_VK_SLOW_COMPILE_S)", done.load(), total,
-                 std::min(next.load(), total), quiet_s > stall_s ? "nothing finished for longer than the stall time" :
-                 "every item still running has run for longer than the slow time", share);
+                 "one of them still built (RX_VK_PRECOMPILE_STALL_S, RX_VK_SLOW_COMPILE_S); at most %u giant compiles at once there",
+                 done.load(), total, std::min(next.load(), total), quiet_s > stall_s ? "nothing finished for longer than the stall time" :
+                 "every item still running has run for longer than the slow time", share, pre->giants->limit());
             pre->slots->mark_stragglers(steady_ns(), [&](size_t item, double s) {
                 const precompile_handoff::Tag t = tag_of(item);
                 logf("vk: precompile: in hand when the game started: %s %016llx variant %016llx (%s, %llu SPIR-V words), for %.1f s so far",

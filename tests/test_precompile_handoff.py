@@ -215,7 +215,9 @@ def check_source(fails):
                    'precompile_handoff::giant_compiles(getenv("RX_VK_GIANT_COMPILES"))',
                    'precompile_handoff::giant_words(getenv("RX_VK_GIANT_WORDS"))',
                    "pre->words = std::move(words_of);",
-                   "pre->giants = std::make_unique<precompile_handoff::Giants>(gate.cap(), gate.words());"):
+                   "pre->giants = std::make_unique<precompile_handoff::Giants>(gate.cap(), gate.words(), workers);",
+                   # (behind the game the share's bound: never every one of the share on a giant compile)
+                   "pre->behind->start(share);\n            pre->giants->phase(share);"):
         if needle not in run:
             fails.append("precompile_run lacks: " + needle)
     behind = part(run, "const auto behind_worker = [pre, total, tag_of, behind_done] {")

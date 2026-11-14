@@ -37,6 +37,7 @@ struct {
     struct { struct { uint64_t minStorageBufferOffsetAlignment = 16; } limits; } props;
     struct { bool gather_offset = false; } fixes;   // (vk_vendor.h: make_profile reads the gather offset from it)
 } dev;
+bool texel_codecs_on() { return false; }   // (make_profile asks: a GPU that views every texel buffer format)
 
 using Shader::Stage;
 using Id = uint32_t;

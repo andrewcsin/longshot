@@ -1,14 +1,18 @@
-"""Descriptors bound as pieces (Shader::RuntimeInfo::segmented, reports/2026-11-14-full-range-design.md section 4) through the
-real back end, without game files or a GPU: tests/seg_shader_ir.cpp emits synthetic IR programs plain and with descriptors in
-pieces and checks the segmented modules' structure; every module goes through spirv-val as CI validates the back end's (Vulkan
-1.3, uniform buffer standard layout: the renderer's SPIR-V 1.6 on a device with every Vulkan 1.2 feature it has).
+"""Descriptors bound as pieces (Shader::RuntimeInfo::segmented, reports/2026-11-14-full-range-design.md section 4) and texel codecs
+(Shader::RuntimeInfo::texel_codecs, reports/2026-11-14-texel-formats-design.md section 4) through the real back end, without game
+files or a GPU: tests/seg_shader_ir.cpp emits synthetic IR programs plain, with descriptors in pieces and with texel codecs, checks
+the modules' structure, and runs the codecs' decode and encode functions and whole entry points on the CPU (tests/spirv_run.h)
+against reference conversions; every module goes through spirv-val as CI validates the back end's (Vulkan 1.3, uniform buffer
+standard layout: the renderer's SPIR-V 1.6 on a device with every Vulkan 1.2 feature it has).
 
 python -I -B tests/test_seg_shader.py --headers <SPIRV-Headers/include> --spirv-val spirv-val [--cxx clang++] [--jobs N]
-    [--arch x86_64] [--base-tree <an older checkout or git archive>] [--keep <folder>] [--arm-e <folder>]
+    [--arch x86_64] [--base-tree <an older checkout or git archive>] [--keep <folder>] [--arm-e <folder>] [--probe <folder>]
 
---base-tree builds the same fixture against that tree's back end (SEG_SHADER_BASE: plain programs only) and asserts every plain
-module is byte for byte what this tree emits: with no descriptor in pieces nothing changed. --arch x86_64 compiles for Intel and
-runs under Rosetta (macOS). --arm-e writes the GPU probe's arm E module and its bindings (JSON) to a folder.
+--base-tree builds the same fixture against that tree's back end and asserts every module it emits is byte for byte what this tree
+emits: a tree without RuntimeInfo::segmented (SEG_SHADER_BASE) emits the plain programs, one with it but without texel codecs
+(TEXEL_CODEC_BASE) the plain and segmented ones: with no descriptor in pieces and no codec nothing changed. --arch x86_64 compiles
+for Intel and runs under Rosetta (macOS). --arm-e writes the GPU probe's arm E module and its bindings (JSON) to a folder; --probe
+the texel codec probe's module, its bindings (JSON) and its input and expected output vectors.
 Every module this tree emits must pass no pointer into a storage (or uniform) buffer descriptor array to a function
 (array_pointer_calls): SPIRV-Cross's MSL passes such an element as the address of the pointer the array holds, which Metal refuses
 (reports/2026-11-14-msl-arrayptr.md).
@@ -80,6 +84,34 @@ def build_fixture(cxx, flags, sources, exe, jobs):
     subprocess.run([cxx, *flags, *map(str, objs), '-o', str(exe)], check=True)
 
 
+# (the capabilities a probe's JSON names: the ones the back end's compute modules declare)
+CAPABILITY_NAMES = {1: 'Shader', 11: 'Int64', 22: 'Int16', 25: 'ImageGatherExtended', 39: 'Int8', 46: 'SampledBuffer',
+                    47: 'ImageBuffer', 49: 'StorageImageExtendedFormats', 50: 'ImageQuery', 55: 'StorageImageReadWithoutFormat',
+                    56: 'StorageImageWriteWithoutFormat', 4433: 'StorageBuffer16BitAccess', 4434: 'UniformAndStorageBuffer16BitAccess',
+                    4448: 'StorageBuffer8BitAccess', 4449: 'UniformAndStorageBuffer8BitAccess', 4464: 'DenormPreserve',
+                    4465: 'DenormFlushToZero', 4466: 'SignedZeroInfNanPreserve', 4467: 'RoundingModeRTE'}
+
+
+def base_kind(tree):
+    """The fixture's macro for an older tree: SEG_SHADER_BASE without RuntimeInfo::segmented, TEXEL_CODEC_BASE with it but without
+    RuntimeInfo::texel_codecs (None: this tree's back end, which has both)"""
+    runtime_info = (tree / 'gpu/vk/eden/shader_recompiler/runtime_info.h').read_text(encoding='utf-8')
+    if 'texel_codecs' in runtime_info:
+        return None
+    return '-DTEXEL_CODEC_BASE=1' if 'segmented' in runtime_info else '-DSEG_SHADER_BASE=1'
+
+
+def capabilities(code):
+    words = [int.from_bytes(code[i:i + 4], 'little') for i in range(0, len(code), 4)]
+    out, at = [], 5
+    while at < len(words):
+        count, op = words[at] >> 16, words[at] & 0xffff
+        if op == 17:   # (OpCapability)
+            out.append(CAPABILITY_NAMES.get(words[at + 1], str(words[at + 1])))
+        at += max(count, 1)
+    return sorted(out)
+
+
 def build_and_run(args, tree, folder, base):
     vk = tree / 'gpu/vk'
     sources = sorted({p for directory in ('eden/shader_recompiler/backend/spirv',
@@ -88,7 +120,7 @@ def build_and_run(args, tree, folder, base):
     flags = ['-std=c++20', '-include', str(vk / 'compat' / 'longshot_env.h'), '-O1', '-w', '-D_CRT_SECURE_NO_WARNINGS',
              '-DVK_NO_PROTOTYPES', '-DMKWVK_INCLUDES=2']
     if base:
-        flags.append('-DSEG_SHADER_BASE=1')
+        flags.append(base)
     if args.arch:
         flags += ['-arch', args.arch]
     for header in ('algorithm', 'cstdio', 'cstdlib', 'cstring', 'functional', 'string', 'vector'):
@@ -119,12 +151,13 @@ def main():
     parser.add_argument('--base-tree', type=Path, default=None)
     parser.add_argument('--keep', type=Path, default=None)
     parser.add_argument('--arm-e', type=Path, default=None)
+    parser.add_argument('--probe', type=Path, default=None)
     args = parser.parse_args()
     failures = []
     with tempfile.TemporaryDirectory(prefix='seg-shader-') as temp:
         folder = Path(temp).resolve()
         (folder / 'tree').mkdir()
-        emitted, modules = build_and_run(args, ROOT, folder / 'tree', False)
+        emitted, modules = build_and_run(args, ROOT, folder / 'tree', None)
         if emitted.returncode:
             failures.append('fixture exit %d' % emitted.returncode)
         spvs = sorted(modules.glob('*.spv'))
@@ -139,6 +172,8 @@ def main():
                 failures.append(spv.name + ': spirv-val')
         if not any(p.name.startswith('seg-') for p in spvs):
             failures.append('no segmented module')
+        if not any(p.name.startswith('codec-') for p in spvs) or not any(p.name.startswith('codecseg-') for p in spvs):
+            failures.append('no texel codec module')
         # (MslArrayPtr) no module passes a pointer into a storage buffer descriptor array to a function
         passing = {spv.name: array_pointer_calls(spv.read_bytes()) for spv in spvs}
         for name, calls in passing.items():
@@ -150,20 +185,24 @@ def main():
             sum(not c for c in passing.values()), len(passing)), flush=True)
         if args.base_tree:
             (folder / 'base').mkdir()
-            base_emitted, base_modules = build_and_run(args, args.base_tree.resolve(), folder / 'base', True)
+            kind = base_kind(args.base_tree.resolve())
+            if not kind:
+                failures.append('the base tree has texel codecs: not an older tree')
+            base_emitted, base_modules = build_and_run(args, args.base_tree.resolve(), folder / 'base', kind)
             if base_emitted.returncode:
                 failures.append('base fixture exit %d' % base_emitted.returncode)
-            plain = sorted(base_modules.glob('plain-*.spv'))
-            if not plain:
+            theirs = sorted(base_modules.glob('*.spv'))
+            if not any(p.name.startswith('plain-') for p in theirs):
                 failures.append('the base tree emitted no plain module')
             same = 0
-            for spv in plain:
+            for spv in theirs:
                 ours = modules / spv.name
                 if not ours.exists() or ours.read_bytes() != spv.read_bytes():
                     failures.append(spv.name + ': not byte for byte the base tree\'s')
                 else:
                     same += 1
-            print('base tree %s: %d of %d plain modules byte-identical' % (args.base_tree, same, len(plain)), flush=True)
+            print('base tree %s (%s): %d of %d modules byte-identical (%d plain)' % (
+                args.base_tree, kind, same, len(theirs), sum(p.name.startswith('plain-') for p in theirs)), flush=True)
             if args.keep:
                 shutil.copytree(base_modules, args.keep / 'base-modules', dirs_exist_ok=True)
         if args.keep:
@@ -183,9 +222,49 @@ def main():
                                      'segmented word w; mode 1: segmented word w = out[w]'})
             (args.arm_e / 'arm-e.json').write_text(json.dumps(abi, indent=2, sort_keys=True) + '\n', encoding='utf-8')
             print('arm E module and bindings in', args.arm_e, flush=True)
+        if args.probe and (modules / 'texel-probe.spv').exists():
+            write_probe(args.probe, modules, emitted.stdout)
     if failures:
         raise SystemExit('FAIL: ' + '; '.join(failures))
-    print('PASS: segmented descriptors through the real back end; every module validates')
+    print('PASS: segmented descriptors and texel codecs through the real back end; every module validates')
+
+
+def write_probe(folder, modules, stdout):
+    """The texel codec probe's module, its vectors and its bindings (texel-probe.json) for a GPU probe arm"""
+    folder.mkdir(parents=True, exist_ok=True)
+    files = ['texel-probe.spv'] + ['probe-%s.bin' % n for n in ('texbuf', 'imgbuf', 'colors', 'expected-out', 'expected-imgbuf')]
+    for name in files:
+        shutil.copyfile(modules / name, folder / name)
+    line = next(text for text in stdout.splitlines() if text.startswith('PROBE '))
+    abi: dict[str, object] = {k: int(v) for k, v in (field.split('=') for field in line.split()[1:])}
+    code = (modules / 'texel-probe.spv').read_bytes()
+    abi.update({
+        'module': 'texel-probe.spv', 'sha256': hashlib.sha256(code).hexdigest(), 'entry_point': 'main', 'descriptor_set': 0,
+        'push_constant_bytes': 0, 'capabilities': capabilities(code),
+        'files': {name: {'bytes': (modules / name).stat().st_size, 'sha256': hashlib.sha256((modules / name).read_bytes()).hexdigest()}
+                  for name in files},
+        'out': 'binding out_binding: a storage buffer of lanes * out_words_per_lane uint, zeroed before the dispatch',
+        'colors': 'binding colors_binding: a storage buffer, probe-colors.bin (4 uint a lane: the float bits each lane writes)',
+        'texbuf': 'binding texbuf_binding: a uniform texel buffer, a VK_FORMAT_R32_UINT view of texbuf_elements elements over '
+                  'probe-texbuf.bin (R32G32B32_SFLOAT texels, 3 elements each, and 2 elements of a texel past the last whole one); '
+                  'the codec reads texel t at elements 3t .. 3t + 2',
+        'imgbuf': 'binding imgbuf_binding: a storage texel buffer, a VK_FORMAT_R8_UINT view of imgbuf_elements elements over '
+                  'probe-imgbuf.bin (R8G8B8_UNORM texels, 3 bytes each, and 1 byte past the last whole one), read and then written '
+                  'by the dispatch',
+        'views': 'both buffers with VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT, as LS imports '
+                 'carry them; view offsets 16-byte aligned (minTexelBufferOffsetAlignment). The native R32G32B32_SFLOAT and '
+                 'R8G8B8_UNORM formats are the expected gate: no texel buffer features on MoltenVK 1.4.2',
+        'dispatch': 'workgroups x 1 x 1 of local_size_x lanes; lane w = WorkgroupId.x * local_size_x + LocalInvocationId.x',
+        'behaviour': 'out[12w .. 12w + 3] = texture buffer texel w as float bits (R, G, B, 1.0), (0, 0, 0, 0) from texbuf_texels on; '
+                     'out[12w + 4 .. 12w + 7] = image buffer texel w as float bits (R, G, B, 1.0) as read before this lane writes it, '
+                     '(0, 0, 0, 0) from imgbuf_texels on; out[12w + 8] = texbuf_texels (the size query); then image buffer texel w = '
+                     'colors[4w .. 4w + 2] clamped to [0, 1] and rounded to the nearest 255th (half to even, NaN 0), nothing written '
+                     'from imgbuf_texels on',
+        'expected': 'after the dispatch, out equals probe-expected-out.bin and the image buffer\'s bytes equal '
+                    'probe-expected-imgbuf.bin, bit for bit (the reference conversions of tests/seg_shader_ir.cpp; the module run on '
+                    'the CPU over the same vectors gave them too)'})
+    (folder / 'texel-probe.json').write_text(json.dumps(abi, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    print('texel codec probe module, bindings and vectors in', folder, flush=True)
 
 
 if __name__ == '__main__':

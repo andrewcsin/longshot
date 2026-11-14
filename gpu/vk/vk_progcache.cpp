@@ -45,9 +45,10 @@
 
 namespace mkwvk {
 
-/// (longshot) The cache's own format: raise it with any change to what a record holds or how the file or its index is laid out
-constexpr uint32_t kProgramCacheFormat = 1;
-// (what a record holds as it lies in memory, as format 1 has it: a build that changes one stops here. Raise kProgramCacheFormat, then
+/// (longshot) The cache's own format: raise it with any change to what a record holds or how the file or its index is laid out.
+/// 2: a record's answers may hold texel buffer codecs (Program::Answer with desc | Program::kTexelAnswer, vk_shader.cpp texel_entries)
+constexpr uint32_t kProgramCacheFormat = 2;
+// (what a record holds as it lies in memory, as format 2 has it: a build that changes one stops here. Raise kProgramCacheFormat, then
 // change these to the new layout)
 static_assert(sizeof(Program::Answer) == 6 && offsetof(Program::Answer, stage) == 0 && offsetof(Program::Answer, desc) == 2 &&
               offsetof(Program::Answer, type) == 4 && offsetof(Program::Answer, image) == 5 &&

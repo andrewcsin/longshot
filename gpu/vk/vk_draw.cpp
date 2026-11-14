@@ -39,6 +39,7 @@
 #include "vk_menu.h"          // (opts.anisotropy: the Anisotropic filtering row; resolution_scale)
 #include "upscaler_rows.h"    // (upscale_lod_bias: which upscalers draw the 3D smaller)
 #include "dlss_actor.h"
+#include "span_xfer.h"   // (SegXfer: the side readers' copies of a range across a segment's cut, per piece)
 #include "vk_temporal.h"
 #include "vk_fsr3.h"          // (AMD FSR 3.1 in the gameplay upscale's place)
 #include "vk_fsr3_inputs.h"
@@ -6170,6 +6171,35 @@ void probe_log(uint64_t f) {
 // the pass, where no copy can be recorded) and copied out once the pass ends ("dump buffer ... mesh indirect")
 namespace {
 TLS_OBJECT(dump_mesh_indirect, std::vector<std::pair<uint64_t, uint64_t>>)   // (program key, indirect address)
+// ---- (longshot) SegXfer: the side readers of a range across a segment's cut (docs/segmented-binding.md): the frame dump's mesh
+// arguments, the draw statistics' copies, the mesh-indirect convert and the mesh fallback's indirect input. gpu_buffer_bind returns
+// such a range empty; their failure branches bind it piece by piece (gpu_span_bind, after the operation's admission, which
+// demanded it) and copy per piece. Only where a domain exists (gpu_span_any: macOS) ----
+/// The bytes of s into dst at at: one vkCmdCopyBuffer per piece, in order (the caller records the barriers around them). False,
+/// nothing recorded: no pieces (a piece in no live import, reported as the empty binding is)
+bool copy_span_into(VkCommandBuffer cmd, const SpanRef& s, VkBuffer dst, uint64_t at) {
+    return span_xfer::split(s, 0, s.size, [&](uint32_t, const SpanPiece& q, uint64_t offset, uint64_t from, uint64_t bytes) {
+        const VkBufferCopy c{offset, at + from, bytes};
+        vkCmdCopyBuffer(cmd, q.buffer, dst, 1, &c);
+    });
+}
+/// The frame dump of s: one dump per piece, labelled what and its piece
+void dump_pieces(VkCommandBuffer cmd, const SpanRef& s, const char* what) {
+    span_xfer::split(s, 0, s.size, [&](uint32_t i, const SpanPiece& q, uint64_t offset, uint64_t, uint64_t bytes) {
+        char label[120];
+        snprintf(label, sizeof label, "%s, piece %u of %u", what, i + 1, s.count);
+        dump_buffer(cmd, q.buffer, offset, bytes, label);
+    });
+}
+/// A side read that cannot be recorded (no room in the recording's arena): logged at error level and counted (the first 16, then
+/// every 1000th); its draw is left out
+std::atomic<int64_t> st_seg_xfer_refused{0};
+void seg_xfer_refused(const char* what, uint64_t gpu, uint64_t size, const char* why) {
+    const int64_t n = ++st_seg_xfer_refused;
+    if (n <= 16 || n % 1000 == 0)
+        logf_at(log_error, "vk: %s of %#llx+%#llx across a segment's cut: %s: left out (%lld so far)", what, (unsigned long long)gpu,
+                (unsigned long long)size, why, (long long)n);
+}
 } // namespace
 void end_pass(VkCommandBuffer cmd) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
@@ -6190,6 +6220,7 @@ void end_pass(VkCommandBuffer cmd) {
             char what[80];
             snprintf(what, sizeof what, "mesh indirect prog %016llx at %#llx", (unsigned long long)key, (unsigned long long)addr);
             if (r.buffer) dump_buffer(cmd, r.buffer, r.offset, 16, what);
+            else if (gpu_span_any()) dump_pieces(cmd, gpu_span_bind(addr, 16, false), what);   // (longshot, SegXfer)
         }
         dump_mesh_indirect().clear();
     }
@@ -6893,7 +6924,10 @@ void StatsQuery::copy_watch(VkCommandBuffer cmd, uint32_t index) {
     vkCmdPipelineBarrier2(cmd, &di);
     for (size_t k = 0; k < w.size(); k++) {
         const BufferRef r = gpu_buffer_bind(w[k], 16, false);
-        if (!r) continue;
+        if (!r) {   // (longshot, SegXfer: across a segment's cut, a copy per piece)
+            if (gpu_span_any()) copy_span_into(cmd, gpu_span_bind(w[k], 16, false), stats_watch, ((VkDeviceSize)index * kWatchMax + k) * 16);
+            continue;
+        }
         VkBufferCopy c{r.offset, ((VkDeviceSize)index * kWatchMax + k) * 16, 16};
         vkCmdCopyBuffer(cmd, r.buffer, stats_watch, 1, &c);
     }
@@ -6926,10 +6960,14 @@ void StatsQuery::gpu_dump(VkCommandBuffer cmd, const NvnState& s, uint64_t prog,
             if (!b.addr || !b.size || stats_gpu_recs.size() >= kGpuDumpSlots) continue;
             const uint32_t bytes = (uint32_t)std::min<uint64_t>(b.size, kGpuDumpSlot) & ~3u;
             const BufferRef r = gpu_buffer_bind(b.addr, bytes, false);
-            if (!r) continue;
             const uint32_t slot = (uint32_t)stats_gpu_recs.size();
-            VkBufferCopy c{r.offset, (VkDeviceSize)slot * kGpuDumpSlot, bytes};
-            vkCmdCopyBuffer(cmd, r.buffer, stats_gpu, 1, &c);
+            if (r) {
+                VkBufferCopy c{r.offset, (VkDeviceSize)slot * kGpuDumpSlot, bytes};
+                vkCmdCopyBuffer(cmd, r.buffer, stats_gpu, 1, &c);
+            } else if (!gpu_span_any() ||   // (longshot, SegXfer: across a segment's cut, a copy per piece)
+                       !copy_span_into(cmd, gpu_span_bind(b.addr, bytes, false), stats_gpu, (VkDeviceSize)slot * kGpuDumpSlot)) {
+                continue;
+            }
             stats_gpu_recs.push_back({prog, b.addr, slot, bytes, stage, i});
         }
     mb.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT, mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
@@ -6977,8 +7015,14 @@ void StatsQuery::copy_args(VkCommandBuffer cmd, const DrawArgs& d, uint32_t inde
         if (!d.indirect || !stats_args) return;
         const BufferRef args = gpu_buffer_bind(d.indirect, 16, false);
         const BufferRef cnt = d.count_addr ? gpu_buffer_bind(d.count_addr, 4, false) : BufferRef{};
-        if (!args) return;
-        stats_meta[index].args_vkbuf = (uint64_t)(uintptr_t)args.buffer, stats_meta[index].args_vkoff = args.offset;
+        // (longshot, SegXfer) either across a segment's cut: bound piece by piece, a copy per piece (only where a domain exists)
+        const bool spans = (!args || (d.count_addr && !cnt)) && gpu_span_any();
+        const SpanRef args_pieces = !args && spans ? gpu_span_bind(d.indirect, 16, false) : SpanRef{};
+        const SpanRef cnt_pieces = d.count_addr && !cnt && spans ? gpu_span_bind(d.count_addr, 4, false) : SpanRef{};
+        if (!args && !args_pieces) return;
+        const VkBuffer args_buffer = args ? args.buffer : args_pieces.at(0).buffer;
+        stats_meta[index].args_vkbuf = (uint64_t)(uintptr_t)args_buffer;
+        stats_meta[index].args_vkoff = args ? args.offset : args_pieces.at(0).offset;
         end_pass(cmd);
         VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
         mb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, mb.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
@@ -6986,11 +7030,17 @@ void StatsQuery::copy_args(VkCommandBuffer cmd, const DrawArgs& d, uint32_t inde
         VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
         di.memoryBarrierCount = 1, di.pMemoryBarriers = &mb;
         vkCmdPipelineBarrier2(cmd, &di);
-        VkBufferCopy c{args.offset, (VkDeviceSize)index * 32, 16};
-        vkCmdCopyBuffer(cmd, args.buffer, stats_args, 1, &c);
+        if (args) {
+            VkBufferCopy c{args.offset, (VkDeviceSize)index * 32, 16};
+            vkCmdCopyBuffer(cmd, args.buffer, stats_args, 1, &c);
+        } else {
+            copy_span_into(cmd, args_pieces, stats_args, (VkDeviceSize)index * 32);
+        }
         if (cnt) {
             VkBufferCopy cc{cnt.offset, (VkDeviceSize)index * 32 + 16, 4};
             vkCmdCopyBuffer(cmd, cnt.buffer, stats_args, 1, &cc);
+        } else if (cnt_pieces) {
+            copy_span_into(cmd, cnt_pieces, stats_args, (VkDeviceSize)index * 32 + 16);
         }
         VkMemoryBarrier2 back{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
         back.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT, back.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
@@ -7046,7 +7096,13 @@ bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
     const uint32_t n = (uint32_t)std::clamp(d.max, 1, 4096);
     const uint32_t stride = d.stride > 0 ? (uint32_t)d.stride : 8;
     const BufferRef args = gpu_buffer_bind(d.indirect, bytes, false);
-    if (!args) return false;
+    // (longshot, SegXfer) records across a segment's cut: bound piece by piece, each count word copied from the piece holding it
+    std::optional<SpanRef> pieces;
+    if (!args && gpu_span_any()) {
+        pieces.emplace(gpu_span_bind(d.indirect, bytes, false));
+        if (!pieces->count) pieces.reset();
+    }
+    if (!args && !pieces) return false;
     uint64_t off;
     {
         std::lock_guard lk(mesh_ring_mu);
@@ -7072,9 +7128,20 @@ bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
     mb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
     mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, mb.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
     vkCmdPipelineBarrier2(cmd, &di);
-    std::vector<VkBufferCopy> regions(n);
-    for (uint32_t i = 0; i < n; i++) regions[i] = {args.offset + (uint64_t)i * stride + 4 * word, off + (uint64_t)i * 12, 4};
-    vkCmdCopyBuffer(cmd, args.buffer, mesh_ring, n, regions.data());
+    if (args) {
+        std::vector<VkBufferCopy> regions(n);
+        for (uint32_t i = 0; i < n; i++) regions[i] = {args.offset + (uint64_t)i * stride + 4 * word, off + (uint64_t)i * 12, 4};
+        vkCmdCopyBuffer(cmd, args.buffer, mesh_ring, n, regions.data());
+    } else {   // (longshot, SegXfer: one copy per piece, of the words in it; a word across a cut, which 4-aligned records never have, in two)
+        std::vector<std::vector<VkBufferCopy>> per(pieces->count);
+        for (uint32_t i = 0; i < n; i++)
+            span_xfer::split(*pieces, (uint64_t)i * stride + 4 * word, 4,
+                             [&](uint32_t j, const SpanPiece&, uint64_t offset, uint64_t from, uint64_t part) {
+                                 per[j].push_back({offset, off + (uint64_t)i * 12 + from, part});
+                             });
+        for (uint32_t j = 0; j < pieces->count; j++)
+            if (!per[j].empty()) vkCmdCopyBuffer(cmd, pieces->at(j).buffer, mesh_ring, (uint32_t)per[j].size(), per[j].data());
+    }
     mb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
     mb.dstStageMask = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, mb.dstAccessMask = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
     vkCmdPipelineBarrier2(cmd, &di);
@@ -7355,14 +7422,29 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     FallbackBuffers* f = nullptr;
     if (!fallback_buffers_of(p, f) || !fallback_pipelines_ready(p)) return false;
     const BufferRef input = p.fallback_task && d.indirect ? gpu_buffer_bind(d.indirect, 8, false) : BufferRef{};
+    // (longshot, SegXfer) the 8 bytes across a segment's cut: bound piece by piece, gathered into the recording's arena once the
+    // pass has ended (below), and read there by address. No room: the draw is left out, loudly
+    std::optional<SpanRef> input_pieces;
+    SegArenaRef input_arena;
+    if (p.fallback_task && d.indirect && !input && gpu_span_any()) {
+        input_pieces.emplace(gpu_span_bind(d.indirect, 8, false));
+        if (!input_pieces->count) {
+            input_pieces.reset();
+        } else if (!(input_arena = seg_arena_take(8, 16)) || !input_arena.address) {
+            seg_xfer_refused("a fallback draw's indirect input", d.indirect, 8,
+                             input_arena ? "the arena has no device address" : "no room in the arena");
+            return false;
+        }
+    }
     const VkDeviceAddress input_base = input ? fallback_buffer_address(input.buffer) : 0;
-    fallback_indirect_input = input_base ? input_base + input.offset : 0;
+    fallback_indirect_input = input_base ? input_base + input.offset : input_arena.address;
     fallback_payload_address = f->payload_address;
     fallback_records_address = f->records_address;
     const uint32_t capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
     end_pass(cmd);
     // (the shared pair: the last fallback draw on it, of any program of this thread, has read it before it is reset)
     full_barrier(cmd);
+    if (input_arena) seg_gather(cmd, *input_pieces, input_arena, 0);   // (longshot, SegXfer: before the barrier after the fills)
     const uint32_t groups{(uint32_t)std::clamp(d.groups[0], 0, (int)capacity)};
     // (the records' header: the draw's command with no vertices and one instance, the allocator at 0, and the mesh dispatch
     // with no workgroups, its y and z 1. The records past it need nothing: the draw reaches only those taken this time; nor

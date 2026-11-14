@@ -153,6 +153,46 @@ SITES_BIND = {
 
 # ---- SegXfer's sites (L2 alone adds to this block): replay writes and copies, B2T/T2B, the GPU unswizzle, the side readers ----
 SITES_XFER = {
+    # (each in the failure branch of the site SITES_BASE lists with the same arguments: the same bytes, the same demand)
+    ("vk_replay.cpp", "gpu_write", "gpu_span_bind(gpu, k, true)"):
+        ("replay", ["op_admit(cmd, dry, {{payload<nvn_p_signal>(a, avail).gpu, 4,", "op_admit(cmd, dry, {{u.dst, u.size,"],
+         ["if (!b && !(k & 3) && gpu_span_any()"]),
+    ("vk_replay.cpp", "replay", "gpu_span_bind(c.src, c.size, false)"):
+        ("replay", ["{c.src, c.size, DemandClass::Gather, false}"], ["if ((!src || !dst) && gpu_span_any())"]),
+    ("vk_replay.cpp", "replay", "gpu_span_bind(c.dst, c.size, true)"):
+        ("replay", ["{c.dst, c.size, DemandClass::Gather, true}", "op_admit(cmd, dry, {{c0.dst, c0.size,"],
+         ["if ((!src || !dst) && gpu_span_any())", "if (!dst && gpu_span_any())"]),
+    ("vk_xfer.cpp", "buffer_side", "gpu_span_bind(addr, size, written)"):
+        ("copy_b2t", ["buffer_extent(st, s, row, bytes)", "{p.buf, bytes,"],
+         ["buffer_extent(st, s, row, size)", "if (addr && !span && pieces && gpu_span_any())"]),
+    ("vk_texture.cpp", "upload_unswizzle_gpu", "gpu_span(tex.gpu, total)"):
+        ("texture_unswizzle_source", ["unswizzle_shape(", "*gpu = t->gpu, *size = t->L.size;", "unswizzle_may_run()"],
+         ["unswizzle_shape(", "unswizzle_ready()", "if (!src && gpu_span_any())"]),
+    ("vk_temporal.cpp", "actor_motion", "gpu_span_bind(reads.gpu[0], reads.size[0], false)"):
+        ("temporal_actor_demands", ["actor_reads(k)", "k.k.depth != s.cam.depth"],
+         ["const ActorReads reads = actor_reads(k);", "if (gpu_span_any())"]),
+    ("vk_temporal.cpp", "actor_motion", "gpu_span_bind(reads.gpu[1], reads.size[1], false)"):
+        ("temporal_actor_demands", ["for (int i = 0; i < 4; i++)"], ["if (gpu_span_any())"]),
+    ("vk_temporal.cpp", "actor_motion", "gpu_span_bind(reads.gpu[2], reads.size[2], false)"):
+        ("temporal_actor_demands", ["for (int i = 0; i < 4; i++)"], ["if ((!vb || !ib) && gpu_span_any()"]),
+    ("vk_temporal.cpp", "actor_motion", "gpu_span_bind(reads.gpu[3], reads.size[3], false)"):
+        ("temporal_actor_demands", ["for (int i = 0; i < 4; i++)"], ["if ((!vb || !ib) && gpu_span_any()"]),
+    ("vk_draw.cpp", "end_pass", "gpu_span_bind(addr, 16, false)"):
+        ("draw_demands", ["if (dump_on()) out.push_back({d.indirect, 16,"], ["dump_mesh_indirect()", "else if (gpu_span_any())"]),
+    ("vk_draw.cpp", "StatsQuery::copy_watch", "gpu_span_bind(w[k], 16, false)"):
+        ("stats_demands", ["if (dispatch && stats_watch)", "{w, 16,"], ["watch_addrs()", "if (gpu_span_any())"]),
+    ("vk_draw.cpp", "StatsQuery::gpu_dump", "gpu_span_bind(b.addr, bytes, false)"):
+        ("stats_demands", ["std::min<uint64_t>(b.size, kGpuDumpSlot) & ~3ull", "if ((stage == 5) != dispatch) continue;"],
+         ["std::min<uint64_t>(b.size, kGpuDumpSlot) & ~3u", "!gpu_span_any() ||"]),
+    ("vk_draw.cpp", "StatsQuery::copy_args", "gpu_span_bind(d.indirect, 16, false)"):
+        ("stats_demands", ["if (stats_args && d.indirect)", "{d.indirect, 16,"], ["(!args || (d.count_addr && !cnt)) && gpu_span_any()"]),
+    ("vk_draw.cpp", "StatsQuery::copy_args", "gpu_span_bind(d.count_addr, 4, false)"):
+        ("stats_demands", ["{d.count_addr, 4,"], ["(!args || (d.count_addr && !cnt)) && gpu_span_any()"]),
+    ("vk_draw.cpp", "mesh_indirect_convert", "gpu_span_bind(d.indirect, bytes, false)"):
+        ("draw", ["if (const uint64_t n = mesh_convert_bytes(d))"], ["const uint64_t bytes = mesh_convert_bytes(d);", "if (!args && gpu_span_any())"]),
+    ("vk_draw.cpp", "fallback_record", "gpu_span_bind(d.indirect, 8, false)"):
+        ("draw_demands", ["if (p.fallback_task && d.indirect) out.push_back({d.indirect, 8,"],
+         ["p.fallback_task && d.indirect && !input && gpu_span_any()"]),
 }
 
 

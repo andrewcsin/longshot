@@ -1209,6 +1209,17 @@ bool unswizzle_shape(VkImageType type, bool astc, VkFormat image, VkFormat sourc
     return true;
 }
 
+/// (longshot, SegXfer) A GPU unswizzle whose source is across a segment's cut and cannot be gathered (no room in the recording's
+/// arena): logged at error level and counted (the first 16, then every 1000th); the texture then goes the CPU's way, as one the
+/// GPU unswizzle does not take
+std::atomic<int64_t> st_seg_xfer_refused{0};
+void seg_xfer_refused(const char* what, uint64_t gpu, uint64_t size, const char* why) {
+    const int64_t n = ++st_seg_xfer_refused;
+    if (n <= 16 || n % 1000 == 0)
+        logf_at(log_error, "vk: %s of %#llx+%#llx across a segment's cut: %s (%lld so far)", what, (unsigned long long)gpu,
+                (unsigned long long)size, why, (long long)n);
+}
+
 /// The whole texture (every level and layer dirty overlaps) unswizzled on the GPU; false: not a texture for it
 bool upload_unswizzle_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
     VkFormat vf;
@@ -1220,7 +1231,11 @@ bool upload_unswizzle_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
     // (its source: texture_unswizzle_source's, admitted with the operation that samples the texture, vk_internal.h memory_admit)
     const BufferRef src = gpu_buffer(tex.gpu, total);
     const uint64_t align = std::max<uint64_t>(dev.props.limits.minStorageBufferOffsetAlignment, 16);
-    if (!src || (src.offset % align)) return false;
+    // (longshot, SegXfer) a source across a segment's cut: its pieces (gpu_span, gpu_buffer's flavour: no written marks), gathered
+    // below into the recording's arena at the storage alignment, in this upload command buffer ahead of the dispatches
+    SpanRef pieces;
+    if (!src && gpu_span_any()) pieces = gpu_span(tex.gpu, total);
+    if ((!src && !pieces) || (src && (src.offset % align))) return false;
     for (uint32_t level = 0; level < tex.levels; level++) {   // (every level must be possible before any is done)
         const LevelGeo g = level_geo(tex, level);
         if (g.td != 1 || g.tile_d || (g.offset % align) || g.offset >= total) return false;
@@ -1228,8 +1243,22 @@ bool upload_unswizzle_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
         // reads from a zero-padded copy, would read past the pool and fault the device)
         if (g.offset + (uint64_t)(tex.layers - 1) * tex.L.layer_size + g.swizzled > total) return false;
     }
+    SegArenaRef arena;
+    if (pieces) {
+        arena = seg_arena_take(total, align);
+        if (!arena) {
+            seg_xfer_refused("the GPU unswizzle's source", tex.gpu, total, "no room in the arena: unswizzled on the CPU");
+            return false;
+        }
+    }
     VkCommandBuffer cmd = upload_cmd();
     full_barrier(cmd);
+    if (arena) {
+        seg_gather(cmd, pieces, arena, 0);
+        full_barrier(cmd);
+    }
+    const VkBuffer src_buffer = arena ? arena.buffer : src.buffer;
+    const uint64_t src_offset = arena ? arena.offset : src.offset;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, unsw_pipe);
     for (uint32_t level = 0; level < tex.levels; level++) {
         const LevelGeo g = level_geo(tex, level);
@@ -1253,7 +1282,7 @@ bool upload_unswizzle_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
         pc.block_height = g.tile_h;
         pc.block_height_mask = (1u << g.tile_h) - 1;
         pc.native_tiling = 1;
-        VkDescriptorBufferInfo bi{src.buffer, src.offset + g.offset, total - g.offset};
+        VkDescriptorBufferInfo bi{src_buffer, src_offset + g.offset, total - g.offset};
         VkDescriptorImageInfo ii{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
         VkWriteDescriptorSet w[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
         w[0].dstBinding = 0, w[0].descriptorCount = 1, w[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;

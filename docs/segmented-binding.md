@@ -185,6 +185,38 @@ Scope: replay writes, copies and fills (`gpu_write`, `NOP_COPY_B2B`,
 
 Gathers and scatters go through the SegArena. Sites: `SITES_XFER`.
 
+Every path below starts in the failure branch of the consumer's own
+`gpu_buffer_bind` (or `gpu_buffer`) and tests `gpu_span_any()` first, so with no
+domain each consumer records exactly what it did before. The arithmetic (a range's
+parts per piece, a copy's regions between two piece lists, a texel block's
+offset) is in `gpu/vk/span_xfer.h`, pure and tested exhaustively.
+
+| Consumer | Across a cut |
+|---|---|
+| `gpu_write` (the stream's writes, `NOP_UPDATE_UB`'s flush, event signals) | Each 64 KiB chunk as one `vkCmdUpdateBuffer` per piece. A piece that is not 4-aligned, or a piece in no import, sends the chunk to the CPU, as an unaligned or unbound chunk always went. |
+| `NOP_COPY_B2B` | The side across a cut is bound per piece, the other as its one piece. The copy is split wherever either side's piece ends, with one `vkCmdCopyBuffer` per (source buffer, destination buffer) pair, and the destination is stamped as before. A copy whose sides each lie in one memory is unchanged, overlap included. |
+| `NOP_CLEAR_BUF` | One `vkCmdFillBuffer` per piece. The in-stream CPU write of small clears is unchanged, and so is the CPU path for unaligned clears. |
+| B2T, T2B (`copy_b2t`) | `buffer_side` binds the pieces. The span is gathered into the arena first: a B2T's source bytes, or a T2B's current bytes, so that row padding keeps them. The image is copied from or to the arena, with `bufferOffset` re-based to a multiple of the texel block (12-byte texels included). A T2B then scatters every byte back and is stamped and noted over the span. |
+| GPU unswizzle (`upload_unswizzle_gpu`) | The source pieces (`gpu_span`, so no written marks) are gathered into the arena at the storage offset alignment, in the upload command buffer ahead of the dispatches. The descriptors then read the arena. |
+| Temporal actor (`actor_motion`) | Bones and origin: one copy per piece into the pose buffer. Vertices and indices: an arena gather, read through the arena's device address. All recorded before the actor pass opens. |
+| Frame dump, `StatsQuery` (`copy_watch`, `gpu_dump`, `copy_args`) | One copy, or one dump, per piece. |
+| Mesh-indirect convert | Each record's count word is copied from the piece that holds it, with one `vkCmdCopyBuffer` per piece. |
+| Mesh fallback's indirect input (8 bytes) | An arena gather, recorded once the pass has ended and before the barrier ahead of the dispatches. The shader is given the arena's address. |
+
+**Refusals are loud.** When the arena has no room, the copy, draw or upload is
+not recorded. Instead it is logged at error level and counted (the first 16, then
+every 1000th). Nothing is bound in its place. The one exception is the GPU
+unswizzle: that texture then goes the CPU's way, as every texture the GPU
+unswizzle does not take always has. Until SegBind lands, the arena is C0's stub,
+so every one of these refuses.
+
+**Tests:**
+- `tests/test_seg_xfer.py` runs every consumer except `copy_b2t`, cut out of the
+  source, on a recording model that executes the commands on bytes.
+  `tests/test_vulkan_copy_span.py` runs `copy_b2t`.
+- Each test compares its common cases (no domain) with base B2's recorded commands,
+  and writes the GPU probe's inputs (`--json-out`).
+
 ## TexelDesc (L3)
 
 Scope: the renderer's half of the texel codecs (views of the carrier format,

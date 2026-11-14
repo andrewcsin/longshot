@@ -3216,7 +3216,7 @@ std::map<uint64_t, Pool>::iterator import_for(uint64_t lo, uint64_t hi, uint64_t
 struct ImportPlan {
     uint64_t lo = 0, hi = 0;
     std::vector<uint64_t> overlapped;   // (the imports it takes in, by start: retired once it is made)
-    bool escaped = false;               // (over kMergeMax: the chunks alone, the other imports it overlaps left as they are)
+    bool escaped = false;               // (over its merge limit: the chunks alone, the other imports it overlaps left as they are)
 };
 constexpr uint64_t kMergeMax = 1ull << 30;   // (no merge larger: then as before, the chunk's pool alone, overlaps logged)
 /// [pl.lo, pl.hi) grown over every import it overlaps until none reaches past it; those imports in pl.overlapped (pools_mu held)
@@ -3238,13 +3238,13 @@ void grow_over_imports(ImportPlan& pl) {
     }
 }
 /// The import of the chunks [want_lo, want_hi) (keep: the import at want_lo it remakes larger, or null); spanned: with the game
-/// pools across its ends (span_game_pools) (pools_mu held)
-ImportPlan plan_import(uint64_t want_lo, uint64_t want_hi, const Pool* keep, uint64_t chunk, bool spanned) {
+/// pools across its ends (span_game_pools); merge_max: no merge larger (memory_admit's: the device's import cap) (pools_mu held)
+ImportPlan plan_import(uint64_t want_lo, uint64_t want_hi, const Pool* keep, uint64_t chunk, bool spanned, uint64_t merge_max = kMergeMax) {
     ImportPlan pl;
     pl.lo = want_lo, pl.hi = std::max(want_hi, keep ? keep->hi : 0);
     if (spanned && chunk) span_game_pools(pl.lo, pl.hi, chunk);
     grow_over_imports(pl);
-    if (pl.hi - pl.lo > kMergeMax) {
+    if (pl.hi - pl.lo > merge_max) {
         static int logged_big;
         if (logged_big++ < 8)
             logf("vk: pool %#llx..%#llx would take in %zu pools, %llu MB: left overlapping", (unsigned long long)pl.lo,
@@ -4840,10 +4840,12 @@ void imports_give_back() {   // (pools_mu held)
 // Alias isolation keeps one memory per guest byte within a handoff epoch: an import is replaced (grown, or a cohort changed) only
 // where no recorded work may still reach it, and otherwise after the replay's handoff (vk_replay.cpp replay_admit): the
 // recording ended with a device-to-host barrier, submitted and waited for, as the AliasDiscriminator's growth arms that passed.
-// The plan is pool_lookup's own (import_for, plan_import, import_planned); what differs is only where its merge would pass
-// kMergeMax: there pool_lookup leaves the other imports overlapping, and the planner instead takes in the imports the
-// operation needs and retires the rest (a cohort: different operations whose union passes the cap get one each, with a
-// handoff between, never one memory over the union).
+// The plan is pool_lookup's own (import_for, plan_import, import_planned); what differs is only where its merge would pass a limit:
+// pool_lookup's, kMergeMax, leaves the other imports overlapping, and the planner instead merges up to the device's import cap
+// (max_import_size), past it takes in the imports the operation needs and retires the rest (a cohort: different operations whose
+// union passes the cap get one each, with a handoff between, never one memory over the union). An import a plan retires is retired
+// whole, and the page table reaches all of it until then (design 5.5): its bytes no plan holds are imported again with the plan
+// (admit_rest), and a domain's segment retires an import only with every segment over it.
 namespace {
 bool alias_conflict(uint64_t lo, uint64_t hi, VkDeviceMemory same) {
     // (a new memory over [lo, hi) and another one recorded work may reach in this epoch: live imports once anything was recorded
@@ -4895,6 +4897,8 @@ struct AdmitPlan {
     std::shared_ptr<DarwinImportBacking> backing;
 #endif
     bool segment = false;                      // (a segment of a domain: imported exactly, no chunks around it fetched ahead)
+    struct Rest { uint64_t lo, hi, from; };    // (bytes of the import at `from` it retires that no plan holds: admit_rest)
+    std::vector<Rest> rest;
 };
 enum class Planned { Ready, Conflict };
 
@@ -4911,8 +4915,10 @@ bool seg_overlaps(uint64_t lo, uint64_t hi) {   // (pools_mu held)
 /// Domain [L, H)'s segments the operation needs, planned (pools_mu held): cut where span_segments::plan puts them for the
 /// operation's ranges in it, the cuts of the domains it takes in kept where it can; each segment holding one of those ranges that
 /// is not a live import already, as a plan that retires every live import over its bytes (one memory per byte: the handoff's
-/// conflict test, alias_conflict, decides whether it waits). The domain is committed with the plans (admit_apply). False: the
-/// planner refused the domain (said, never silent): its ranges are not planned, as before SegMem
+/// conflict test, alias_conflict, decides whether it waits), and with it every other segment over those imports' bytes (an import is
+/// retired whole: no byte the page table reaches is left without memory, design 5.5; the domain holds each live import over it
+/// whole: admit_plan's span takes them in). The domain is committed with the plans (admit_apply). False: the planner refused the
+/// domain (said, never silent): its ranges are not planned, as before SegMem
 bool seg_plan(uint64_t L, uint64_t H, const std::vector<AdmitRange>& ranges, std::vector<AdmitPlan>& out) {
     namespace ss = span_segments;
     std::vector<uint64_t> previous;
@@ -4940,24 +4946,43 @@ bool seg_plan(uint64_t L, uint64_t H, const std::vector<AdmitRange>& ranges, std
     if (p.cuts != previous) gen = ++seg_cut_gen;
     admit_domains.push_back({L, H, p.cuts, gen, (uint32_t)p.extra,
                              (uint32_t)(p.straddled[0] + p.straddled[1] + p.straddled[2] + p.straddled[3]), (uint32_t)p.moved});
-    uint64_t s_lo = L;
-    for (size_t j = 0; j <= p.cuts.size(); j++) {
-        const uint64_t s_hi = j < p.cuts.size() ? p.cuts[j] : H;
+    std::vector<uint64_t> bounds{L};   // (segment j: [bounds[j], bounds[j + 1]))
+    bounds.insert(bounds.end(), p.cuts.begin(), p.cuts.end());
+    bounds.push_back(H);
+    const size_t n = bounds.size() - 1;
+    const auto segment_of = [&](uint64_t a) { return (size_t)(std::upper_bound(bounds.begin(), bounds.end(), a) - bounds.begin()) - 1; };
+    const auto each_over = [&](size_t j, auto&& fn) {   // (every live import over segment j's bytes)
+        for (auto it = imported.lower_bound(bounds[j + 1]); it != imported.begin();) {
+            --it;
+            if (it->second.hi > bounds[j]) fn(it);
+            else if (import_reach::beyond(live_reach, it->second.lo, bounds[j])) break;
+        }
+    };
+    std::vector<uint8_t> need(n), live(n);
+    for (size_t j = 0; j < n; j++) {
+        const uint64_t s_lo = bounds[j], s_hi = bounds[j + 1];
         bool needed = false;
         for (const ss::Demand& m : demands) needed |= m.lo < s_hi && s_lo < m.hi;
-        const auto live = imported.find(s_lo);
-        if (needed && !(live != imported.end() && live->second.hi == s_hi)) {
-            AdmitPlan a;
-            a.pl.lo = s_lo, a.pl.hi = s_hi;
-            for (auto it = imported.lower_bound(s_hi); it != imported.begin();) {   // (every live import over its bytes: retired)
-                --it;
-                if (it->second.hi > s_lo) a.pl.overlapped.push_back(it->first);
-                else if (import_reach::beyond(live_reach, it->second.lo, s_lo)) break;
-            }
-            a.ask_lo = s_lo, a.ask_hi = s_hi, a.segment = true;
-            out.push_back(std::move(a));
-        }
-        s_lo = s_hi;
+        const auto it = imported.find(s_lo);
+        need[j] = needed, live[j] = it != imported.end() && it->second.hi == s_hi;
+    }
+    for (bool grew = true; grew;) {   // (a segment that replaces live imports: every segment over them replaces them too)
+        grew = false;
+        for (size_t j = 0; j < n; j++)
+            if (need[j] && !live[j])
+                each_over(j, [&](auto it) {
+                    const size_t last = segment_of(std::min(it->second.hi, H) - 1);
+                    for (size_t k = segment_of(std::max(it->second.lo, L)); k <= last; k++)
+                        if (!need[k]) need[k] = 1, grew = true;
+                });
+    }
+    for (size_t j = 0; j < n; j++) {
+        if (!need[j] || live[j]) continue;
+        AdmitPlan a;
+        a.pl.lo = bounds[j], a.pl.hi = bounds[j + 1];
+        each_over(j, [&](auto it) { a.pl.overlapped.push_back(it->first); });   // (retired)
+        a.ask_lo = bounds[j], a.ask_hi = bounds[j + 1], a.segment = true;
+        out.push_back(std::move(a));
     }
     return true;
 }
@@ -5049,17 +5074,50 @@ std::shared_ptr<DarwinImportBacking> covering_backing(uint64_t lo, uint64_t hi) 
 }
 #endif
 
+/// The bytes of the live imports the plans retire that no plan holds, each import's in the first plan that retires it, imported again
+/// with it (pools_mu held): a cohort (plan_cohort) retires the imports it overlaps and does not need, and the page table reaches
+/// their bytes (design 5.5). A segment's imports are in its domain, every segment over them planned (seg_plan); a view takes its in
+void admit_rest(std::vector<AdmitPlan>& plans) {
+    std::vector<std::pair<uint64_t, uint64_t>> held;   // (the plans, disjoint)
+    for (const AdmitPlan& a : plans) held.push_back({a.pl.lo, a.pl.hi});
+    std::sort(held.begin(), held.end());
+    std::vector<uint64_t> seen;
+    for (AdmitPlan& a : plans) {
+        if (a.segment || a.view_of) continue;
+        for (const uint64_t k : a.pl.overlapped) {
+            const auto o = imported.find(k);
+            if (o == imported.end() || std::find(seen.begin(), seen.end(), k) != seen.end()) continue;
+            seen.push_back(k);
+            uint64_t at = o->second.lo;
+            for (const auto& [lo, hi] : held) {
+                if (hi <= at) continue;
+                if (lo >= o->second.hi) break;
+                if (lo > at) a.rest.push_back({at, lo, k});
+                at = hi;
+            }
+            if (at < o->second.hi) a.rest.push_back({at, o->second.hi, k});
+        }
+    }
+}
+
 /// The operation's ranges planned (pools_mu held): each no live import holds, as pool_lookup would import it (where its merge would
-/// pass kMergeMax, the cohort instead); a range a live memory already holds, as a view on it; plans that overlap one another made
-/// one; a plan larger than one import, or over a segmented domain, that domain's segments (seg_plan). Conflict: a plan replaces
-/// memory recorded work may reach (a handoff first)
+/// pass the device's cap, the cohort instead); a range a live memory already holds, as a view on it; plans that overlap one another
+/// made one; a plan larger than one import, over a segmented domain, or a range one live import holds across a domain's cut, that
+/// domain's segments (seg_plan); then what the plans retire and none holds (admit_rest). Conflict: a plan replaces memory recorded
+/// work may reach (a handoff first)
 Planned admit_plan(const std::vector<AdmitRange>& ranges, std::vector<AdmitPlan>& plans) {
     plans.clear();
     const uint64_t chunk = import_chunk();
+    std::vector<std::pair<uint64_t, uint64_t>> spans;   // (SegMem's, below)
     for (const AdmitRange& r : ranges) {
         bool covers = false;
         const auto imp = import_for(r.lo, r.hi, chunk, covers);
-        if (covers) continue;
+        if (covers) {
+            // (held by one live import across a domain's cut, where a view across a cut is never one memory: its domain is planned
+            // with it, and the import retired)
+            if (seg_straddles(r.lo, r.hi)) spans.push_back({r.lo, r.hi});
+            continue;
+        }
         bool planned = false;
         for (const AdmitPlan& a : plans) planned |= a.pl.lo <= r.lo && r.hi <= a.pl.hi;
         if (planned) continue;
@@ -5075,7 +5133,7 @@ Planned admit_plan(const std::vector<AdmitRange>& ranges, std::vector<AdmitPlan>
 #endif
         const Pool* keep = imp != imported.end() ? &imp->second : nullptr;
         AdmitPlan a;
-        a.pl = plan_import(want_lo, want_hi, keep, chunk, true);
+        a.pl = plan_import(want_lo, want_hi, keep, chunk, true, max_import_size);
         if (a.pl.escaped) a.pl = plan_cohort(want_lo, want_hi, keep, ranges);
         a.ask_lo = r.lo, a.ask_hi = r.hi;
         plans.push_back(std::move(a));
@@ -5091,7 +5149,7 @@ Planned admit_plan(const std::vector<AdmitRange>& ranges, std::vector<AdmitPlan>
                 ImportPlan u;
                 u.lo = std::min(a.lo, b.lo), u.hi = std::max(a.hi, b.hi);
                 grow_over_imports(u);
-                if (u.hi - u.lo > kMergeMax) u = plan_cohort(std::min(a.lo, b.lo), std::max(a.hi, b.hi), nullptr, ranges);
+                if (u.hi - u.lo > max_import_size) u = plan_cohort(std::min(a.lo, b.lo), std::max(a.hi, b.hi), nullptr, ranges);
                 a = std::move(u);
                 plans[i].view_of = VK_NULL_HANDLE;
 #if defined(__APPLE__)
@@ -5101,9 +5159,8 @@ Planned admit_plan(const std::vector<AdmitRange>& ranges, std::vector<AdmitPlan>
                 merged = true;
             }
     }
-    // (SegMem: a plan past the cap, or over a domain, is a domain: the domains it overlaps and every plan over them taken in, to a
-    // fixpoint, then its segments planned in its plans' place)
-    std::vector<std::pair<uint64_t, uint64_t>> spans;
+    // (SegMem: a plan past the cap, or over a domain, is a domain: the domains it overlaps, every plan over them and every live import
+    // over them taken in (a segment retires those whole), to a fixpoint, then its segments planned in its plans' place)
     admit_domains.clear();
     for (const AdmitPlan& a : plans)
         if (a.pl.hi - a.pl.lo > max_import_size || seg_overlaps(a.pl.lo, a.pl.hi)) spans.push_back({a.pl.lo, a.pl.hi});
@@ -5116,6 +5173,11 @@ Planned admit_plan(const std::vector<AdmitRange>& ranges, std::vector<AdmitPlan>
                 };
                 for (const SegDomain& d : seg_domains) take(d.lo, d.hi);
                 for (const AdmitPlan& a : plans) take(a.pl.lo, a.pl.hi);
+                for (auto it = imported.lower_bound(hi); it != imported.begin();) {
+                    --it;
+                    if (it->second.hi > lo) take(it->second.lo, it->second.hi);
+                    else if (import_reach::beyond(live_reach, it->second.lo, lo)) break;
+                }
             }
             std::sort(spans.begin(), spans.end());
             for (size_t i = 1; i < spans.size();)   // (spans that overlap: one)
@@ -5134,16 +5196,33 @@ Planned admit_plan(const std::vector<AdmitRange>& ranges, std::vector<AdmitPlan>
         });
         for (const auto& [lo, hi] : spans) seg_plan(lo, hi, ranges, plans);
     }
-    for (const AdmitPlan& a : plans)
+    admit_rest(plans);
+    for (const AdmitPlan& a : plans) {
         if (alias_conflict(a.pl.lo, a.pl.hi, a.view_of)) return Planned::Conflict;
+        for (const AdmitPlan::Rest& r : a.rest)
+            if (alias_conflict(r.lo, r.hi)) return Planned::Conflict;
+    }
     return Planned::Ready;
 }
 
 /// The plans made (pools_mu held): views on live memory, and imports as pool_lookup makes them (import_planned: what they take in
-/// retired, kept until its submissions are done). What is made is the asking operation's (last_value): no give-back takes it first
+/// retired, kept until its submissions are done), each with the bytes it retires that no plan holds (made first: one that fails
+/// leaves everything as it was, as mirrors_trim's parts). What is made is the asking operation's (last_value): no give-back takes it
+/// first. A plan not made keeps the imports it would retire, and no later plan retires them either (the page table keeps them)
 void admit_apply(const std::vector<AdmitPlan>& plans) {
     admitting = true;
     const uint64_t chunk = import_chunk();
+    std::vector<std::pair<uint64_t, VkDeviceMemory>> kept;   // (the live imports at those keys a plan not made would retire)
+    const auto keeps = [&](const AdmitPlan& a, bool add) {
+        bool any = false;
+        for (const uint64_t k : a.pl.overlapped) {
+            const auto o = imported.find(k);
+            if (o == imported.end()) continue;
+            for (const auto& [key, memory] : kept) any |= key == k && memory == o->second.memory;
+            if (add) kept.push_back({k, o->second.memory});
+        }
+        return any;
+    };
     for (const AdmitPlan& a : plans) {
 #if defined(__APPLE__)
         if (a.backing) {
@@ -5157,9 +5236,36 @@ void admit_apply(const std::vector<AdmitPlan>& plans) {
             continue;
         }
 #endif
-        const auto it = import_planned(a.ask_lo, a.ask_hi, a.pl, a.segment ? 0 : chunk, [&] { return a.pl; });
-        if (it != imported.end()) it->second.last_value = std::max(it->second.last_value, mem_rec_value);
         admit_st.planned++;
+        if (keeps(a, false)) {
+            keeps(a, true);
+            continue;
+        }
+        std::vector<Pool> rest;
+        for (const AdmitPlan::Rest& r : a.rest) {
+            Pool np;
+            if (!import_pool(r.lo, r.hi, np)) break;
+            const auto o = imported.find(r.from);   // (still live: this plan retires it; its marks come with its bytes)
+            if (o != imported.end())
+                np.gpu_only = o->second.gpu_only, np.gpu_written = o->second.gpu_written, np.trims = o->second.trims,
+                np.trim_epoch = o->second.trim_epoch, np.last_value = o->second.last_value;
+            rest.push_back(std::move(np));
+        }
+        const auto it = rest.size() == a.rest.size() ? import_planned(a.ask_lo, a.ask_hi, a.pl, a.segment ? 0 : chunk, [&] { return a.pl; })
+                                                     : imported.end();
+        if (it == imported.end()) {
+            if (rest.size() != a.rest.size() && failures++ < 16)
+                logf("vk: pool %#llx+%#llx: the bytes it would retire past it not imported again: not made", (unsigned long long)a.ask_lo,
+                     (unsigned long long)(a.ask_hi - a.ask_lo));
+            for (Pool& m : rest) destroy_import(m);
+            keeps(a, true);
+            continue;
+        }
+        it->second.last_value = std::max(it->second.last_value, mem_rec_value);
+        for (Pool& m : rest) {
+            const auto r = imported_add(std::move(m));
+            guest_pages_set(r->second.lo, r->second.hi, r->second.address);
+        }
     }
     seg_commit();
     admitting = false;

@@ -50,6 +50,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -209,12 +210,17 @@ struct State {
         float place[3]{};              // (dlss_actor::place_of)
     };
     std::unordered_map<uint64_t, Pose> poses;
-    // (RX_VK_DLSS_RIGID: every rigid draw's pose by model, this frame's and the frame before's: the origin, then the matrix)
+    // (RX_VK_DLSS_RIGID: every rigid draw's pose, this frame's and the frame before's: the origin, then the matrix. The frame
+    // before's are looked up by exact pose (model and bytes hashed: nearly every rigid draw stands still) and by model, both
+    // sorted once at the swap, so a draw costs a binary search and no map)
     struct RigidPose {
+        uint64_t model, exact;
         float place[3];
         uint8_t bytes[64];
     };
-    std::unordered_map<uint64_t, std::vector<RigidPose>> rigid_now, rigid_then;
+    std::vector<RigidPose> rigid_now, rigid_then;
+    std::vector<uint64_t> rigid_exact_then;                   // (sorted)
+    std::vector<std::pair<uint64_t, uint32_t>> rigid_by_model;   // (sorted: model, index in rigid_then)
     uint64_t rigid_seen = 0, rigid_moved = 0, rigid_origin_only = 0;
     std::unordered_map<uint64_t, uint32_t> model_bones;   // (by model: the bones its vertices use, 0 when unreadable)
     struct PoseBuffer {
@@ -553,8 +559,14 @@ int actor_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, ui
     std::vector<State::Skin> skins = std::move(s.skins);
     s.skins.clear();
     // (RX_VK_DLSS_RIGID: this frame's rigid poses are the next one's frame before. s.mu is held: temporal_upscale took it)
-    s.rigid_then = std::move(s.rigid_now);
+    std::swap(s.rigid_then, s.rigid_now);
     s.rigid_now.clear();
+    s.rigid_exact_then.clear();
+    s.rigid_by_model.clear();
+    for (uint32_t i = 0; i < (uint32_t)s.rigid_then.size(); i++)
+        s.rigid_exact_then.push_back(s.rigid_then[i].exact), s.rigid_by_model.push_back({s.rigid_then[i].model, i});
+    std::sort(s.rigid_exact_then.begin(), s.rigid_exact_then.end());
+    std::sort(s.rigid_by_model.begin(), s.rigid_by_model.end());
     std::unordered_map<uint64_t, State::Pose> old = std::move(s.poses);
     s.poses.clear();
     static const bool off = env_switch("RX_VK_DLSS_ACTORS") == 0;
@@ -1017,18 +1029,21 @@ void temporal_note_rigid_draw(const SkinnedDraw& k) {
     std::memcpy(now.bytes, o, sizeof o);
     std::memcpy(now.bytes + 16, m, sizeof m);
     now.place[0] = m[3] + o[0], now.place[1] = m[7] + o[1], now.place[2] = m[11] + o[2];
-    const uint64_t model = dlss_actor::key(k.vbuf, k.ibuf, k.count, k.base_vertex, k.program, 0) >> 8;
+    now.model = dlss_actor::key(k.vbuf, k.ibuf, k.count, k.base_vertex, k.program, 0) >> 8;
+    now.exact = now.model * 0x9E3779B97F4A7C15ull ^
+                std::hash<std::string_view>{}(std::string_view(reinterpret_cast<const char*>(now.bytes), sizeof now.bytes));
     State& s = st();
     std::lock_guard lk(s.mu);
     s.rigid_seen++;
     if (s.rigid_now.size() > 65536) s.rigid_now.clear();   // (no upscale for a while)
-    s.rigid_now[model].push_back(now);
-    const auto then = s.rigid_then.find(model);
-    if (then == s.rigid_then.end()) return;
+    s.rigid_now.push_back(now);
+    if (std::binary_search(s.rigid_exact_then.begin(), s.rigid_exact_then.end(), now.exact)) return;   // (it stood still)
     // (the frame before's copy of this model nearest to it, within 2 world units: actor motion's reach at its most)
     const State::RigidPose* best = nullptr;
     float best_d = 4.0f;
-    for (const State::RigidPose& p : then->second) {
+    for (auto it = std::lower_bound(s.rigid_by_model.begin(), s.rigid_by_model.end(), std::pair<uint64_t, uint32_t>{now.model, 0});
+         it != s.rigid_by_model.end() && it->first == now.model; ++it) {
+        const State::RigidPose& p = s.rigid_then[it->second];
         const float dx = p.place[0] - now.place[0], dy = p.place[1] - now.place[1], dz = p.place[2] - now.place[2];
         const float d = dx * dx + dy * dy + dz * dz;
         if (d <= best_d) best_d = d, best = &p;

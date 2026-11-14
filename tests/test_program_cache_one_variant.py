@@ -76,7 +76,7 @@ def main():
             < worker.index("compute_pipeline_info(q, true)")):
         raise SystemExit("the worker uses a compute program's module before program_cache_complete made it")
     # (the module is read where the pipeline's create info is made: compute_pipeline_info, and compute_pipeline_cached through it)
-    uses = sorted(i for m in ("compute_pipeline_cached(p, true)", "compute_pipeline_info(p, true)")
+    uses = sorted(i for m in ("compute_pipeline_cached(plain, true)", "compute_pipeline_info(plain, true)")
                   for i in range(len(d)) if d.startswith(m, i))
     info = draw[draw.index("VkComputePipelineCreateInfo compute_pipeline_info(const Program& q, bool noopt) {"):]
     if "ci.stage.module = q.stages[0].module;" not in info[:info.index("\n}\n")] or "stages[0].module" in d:

@@ -66,6 +66,7 @@ struct Program {
     bool push = false;
     VkShaderStageFlags push_stages = 0;
     bool uses_render_area = false, uses_push = true, fallback = false;
+    uint16_t presence_words = 0;   // (NullShader's presence words: 0 here; SegBind's ensure_layout grows the push range by them)
 };
 struct Device {
     VkDevice device = VK_NULL_HANDLE;
@@ -89,6 +90,21 @@ VkResult vkCreateDescriptorSetLayout(VkDevice, const VkDescriptorSetLayoutCreate
 VkResult vkCreatePipelineLayout(VkDevice, const VkPipelineLayoutCreateInfo*, const VkAllocationCallbacks*, VkPipelineLayout* out) {
     *out = reinterpret_cast<VkPipelineLayout>(uintptr_t(0x1000 + made.size()));
     return VK_SUCCESS;
+}
+
+// (SegBind: vk_draw.cpp's seg_layout_count, above kPushSize: a segmented variant's piece arrays. Here a storage buffer's count can be
+// given as its pieces make it, by "<stage>.ssbo.<index>"; any other descriptor keeps its own)
+std::map<std::string, uint32_t> seg_counts;
+uint32_t seg_layout_count(const Program& p, const void* d, uint32_t count) {
+    for (size_t s = 0; s < p.stages.size(); s++) {
+        const auto& v = p.stages[s].info.storage_buffers_descriptors;
+        for (size_t i = 0; i < v.size(); i++)
+            if (&v[i] == d) {
+                const auto it = seg_counts.find(std::to_string(s) + ".ssbo." + std::to_string(i));
+                return it == seg_counts.end() ? count : it->second;
+            }
+    }
+    return count;
 }
 
 @@EXCERPT@@
@@ -300,6 +316,12 @@ int main() {
     run("moltenvk.switch_empty.table_compute", mvk, 0x106B, table_compute(), false);
     run("nvidia.switch_empty.table_compute", VK_DRIVER_ID_NVIDIA_PROPRIETARY, 0x10DE, table_compute(), true);
     env.clear();
+    // (SegBind) a segmented variant's single storage buffer in 3 pieces is an array at its binding: a set on MoltenVK, pushed on every
+    // other driver (none of which ever has a segmented domain)
+    seg_counts["0.ssbo.0"] = 3;
+    run("moltenvk.segmented_single", mvk, 0x106B, plain(), false);
+    for (const auto& o : others) run((std::string(o.name) + ".segmented_single").c_str(), o.id, o.vendor, plain(), true);
+    seg_counts.clear();
     // The same bindings pushed or not: only the flag differs
     const bool same = same_bindings(mvk_table, nvidia_table) && mvk_table.bindings.size() == 6 &&
                       mvk_table.bindings[2].descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && mvk_table.bindings[2].descriptorCount == 16;
@@ -337,7 +359,7 @@ int main() {
 }
 """
 
-CASES = 7 + 10 * 6 + 4 + 6 + 2 + 12 + 10 * 4 + 3
+CASES = 7 + 10 * 6 + 4 + 6 + 2 + 12 + 10 * 4 + 3 + 11
 RW_MOVED = 6 + 1   # (MoltenVK's six over 8 in a stage, and NVIDIA's with the switch on)
 COUNTED = '    std::printf("COUNTED rw=%lld\\n", (long long)st_sets_for_rw_textures.load());\n'
 

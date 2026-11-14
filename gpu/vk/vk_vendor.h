@@ -54,8 +54,11 @@ struct VendorFixes {
     // past 15, and MoltenVK keeps the top of each stage's buffer table for its implicit and vertex buffers, while its
     // maxPerStageDescriptorSampledImages (256) and maxPushDescriptors (287) count its argument buffers. All are shapes a pushed
     // set cannot take there: the pipeline fails, or a descriptor takes a vertex buffer's index, which MoltenVK does not check; an
-    // ordinary set takes them. Not a change to the translation: the SPIR-V and the program cache's stamp are the same either way.
-    // MoltenVK's driver only. RX_VK_SET_FOR_TABLES
+    // ordinary set takes them. Its ordinary sets are update-after-bind layouts from update-after-bind pools (vk_draw.cpp
+    // ensure_layout, make_pool), so that Vulkan's per-stage limits for them are the update-after-bind ones, which MoltenVK sets to
+    // what its argument buffers hold (500000 samplers a stage here), not the 16 samplers and 31 buffers of a Metal function;
+    // MoltenVK reads neither flag. Not a change to the translation: the SPIR-V and the program cache's stamp are the same either
+    // way. MoltenVK's driver only. RX_VK_SET_FOR_TABLES
     bool set_for_tables = false;
     // A program whose SPIR-V reads a storage buffer's length (OpArrayLength) in any stage gets an ordinary descriptor set instead
     // of a pushed one (vk_draw.cpp layout_pushes; each stage's note: Stage::array_length, made with spirv_lengths.h). MoltenVK

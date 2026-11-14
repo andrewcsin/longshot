@@ -146,6 +146,11 @@ def check_source():
     for count in ("st_sets_for_rw_textures", "st_sets_for_buffers", "st_sets_for_textures", "st_sets_for_samplers"):
         if count + "++" not in pushes or count not in cut(draw, "void draw_layouts_report() {"):
             raise SystemExit("FAIL: the programs set_for_tables gives a set are not counted for the close's log (%s)" % count)
+    # (set_for_tables' ordinary sets are update-after-bind layouts, test_set_for_tables; the recording's pools, which hold them, are
+    # made update-after-bind under the same fix)
+    pool_flag = "if (dev.fixes.set_for_tables) ci.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;"
+    if pool_flag not in cut(draw, "VkDescriptorPool make_pool() {"):
+        raise SystemExit("FAIL: make_pool does not make set_for_tables' pools update-after-bind")
     for fix in ("dev.fixes.set_for_tables", "dev.fixes.set_for_lengths"):
         if fix not in main[at:main.index("vkCreateDevice(dev.physical, &ci")]:
             raise SystemExit("FAIL: the vendor fixes' log line at device creation does not say %s" % fix)

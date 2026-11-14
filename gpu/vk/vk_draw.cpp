@@ -433,6 +433,9 @@ VkDescriptorPool make_pool() {
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 32768 / div}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4096 / div},
         {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 2048 / div}, {VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, 2048 / div}};
     VkDescriptorPoolCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    // (longshot, set_for_tables: MoltenVK's program sets are update-after-bind layouts, ensure_layout, which only such a pool may
+    // hold; it takes the others too)
+    if (dev.fixes.set_for_tables) ci.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
     ci.maxSets = 8192 / div;
     ci.poolSizeCount = (uint32_t)std::size(sizes);
     ci.pPoolSizes = sizes;
@@ -811,7 +814,15 @@ void ensure_layout(Program& p) {
     }
     p.push = layout_pushes(p, bindings, stage_first, total);
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    // (longshot) With dev.fixes.set_for_tables (MoltenVK), a set is an update-after-bind layout, so that Vulkan's per-stage
+    // limits for it are the update-after-bind ones (VUID-VkPipelineLayoutCreateInfo-descriptorType-03016 and the like count only
+    // the others), which MoltenVK sets to what its argument buffers hold (MVKDevice.mm:860-873: 500000 samplers a stage on an M4
+    // Max, 1e6 of the rest, with Tier 2), where the others are a Metal function's (16 samplers, 31 buffers). A stage given a set
+    // for more samplers than 16 (layout_pushes), or one with more storage buffers than 31, keeps within them. MoltenVK 1.4.2
+    // reads neither this flag nor the pool's (MVKDescriptorSet.mm: only push, host-only and free-descriptor-set): what is bound
+    // is the same
     if (p.push) li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+    else if (dev.fixes.set_for_tables) li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
     li.bindingCount = (uint32_t)bindings.size();
     li.pBindings = bindings.data();
     vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &p.set_layout);

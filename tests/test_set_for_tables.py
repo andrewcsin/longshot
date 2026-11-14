@@ -6,7 +6,9 @@ whose push sets are never argument buffers, where SPIRV-Cross cannot alias the t
 with an array of storage buffers is not pushed; a set without one is, and so is one whose only counts above 1 are a texture
 array's or a constant buffer's (the SPIR-V back end declares neither as an aliased array). Every other driver pushes as it
 did, and a set over the push limit or a device without push descriptors is never pushed. RX_VK_SET_FOR_TABLES forces the
-choice either way on any driver. The layout's bindings are the same pushed or not: only its push flag differs.
+choice either way on any driver. The layout's bindings are the same pushed or not: only its flags differ, the push bit for a
+pushed set and, wherever the fix is on, the update-after-bind pool bit for an ordinary one (so that Vulkan's per-stage limits
+for it are MoltenVK's argument buffers', not a Metal function's 16 samplers and 31 buffers); every case checks them whole.
 
 The same fix's second shape: a stage with more than 8 storage images and storage texel buffers, counted by descriptor (an
 array's count each), gets a set on MoltenVK, whose push sets meet Metal's limit of 8 read_write textures in a function (the back
@@ -324,11 +326,19 @@ static Made run(const char* what, VkDriverId driver, uint32_t vendor, Program p,
     ensure_layout(p);
     const bool one = made.size() == before + 1;
     const bool flag = one && (made.back().flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR) != 0;
-    const bool ok = one && p.layout && p.push == want_push && flag == want_push;
+    // (the layout's flags whole: a push set's the push bit; with set_for_tables (MoltenVK, or the switch) an ordinary set is an
+    // update-after-bind layout, so that Vulkan's per-stage limits for it are MoltenVK's argument buffers'; else none)
+    const VkDescriptorSetLayoutCreateFlags want_flags =
+        want_push                  ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR
+        : dev.fixes.set_for_tables ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT
+                                   : 0;
+    const VkDescriptorSetLayoutCreateFlags flags = one ? made.back().flags : ~0u;
+    const bool ok = one && p.layout && p.push == want_push && flag == want_push && flags == want_flags;
     std::string sw;
     for (const auto& [k, v] : env) sw += " " + k + "=" + v;
-    std::printf("CASE %s driver=%d%s want=%s got=%s flag=%d %s\n", what, (int)driver, sw.c_str(), want_push ? "push" : "set",
-                p.push ? "push" : "set", (int)flag, ok ? "ok" : "FAIL");
+    std::printf("CASE %s driver=%d%s want=%s got=%s flag=%d flags=%#x/%#x %s\n", what, (int)driver, sw.c_str(),
+                want_push ? "push" : "set", p.push ? "push" : "set", (int)flag, (unsigned)flags, (unsigned)want_flags,
+                ok ? "ok" : "FAIL");
     cases++;
     failures += !ok;
     return one ? made.back() : Made{};

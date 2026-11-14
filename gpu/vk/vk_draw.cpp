@@ -10444,15 +10444,18 @@ void compute_optimize(Program& q) {
         logf("vk: compute pipeline of %016llx: optimized in %lld ms, bound from now on", (unsigned long long)q.key, (long long)ms);
 }
 
-/// (longshot) RX_VK_SKIP_LOG=1: a dispatch left out, named with its program key and why, once per key and reason (skip_log.h)
-void skip_named(uint64_t key, const char* why) {
+/// (longshot) RX_VK_SKIP_LOG=1: a dispatch left out, named with its program key and why, once per key and reason (skip_log.h).
+/// Off, nothing of it is worked out: SKIP_DISPATCH asks skip_log_on() before its arguments
+bool skip_log_on() {
     static const bool on = env_on("RX_VK_SKIP_LOG");
-    if (!on) return;
+    return on;
+}
+void skip_named(uint64_t key, const char* why) {
     static skip_log::Seen seen;
     if (seen.first(key, why)) logf("vk: dispatch of %016llx left out: %s (RX_VK_SKIP_LOG)", (unsigned long long)key, why);
     else if (seen.capped()) logf("vk: dispatches left out: %zu programs and reasons named, no more are (RX_VK_SKIP_LOG)", seen.size());
 }
-#define SKIP_DISPATCH(key, why) do { skip_named((key), (why)); SKIP_HERE(); } while (0)
+#define SKIP_DISPATCH(key, why) do { if (skip_log_on()) skip_named((key), (why)); SKIP_HERE(); } while (0)
 /// Why a dispatch has no program to run (dispatch: no program, or not translated, or failed)
 const char* why_no_program(const Program* cp, const NvnState& s) {
     if (!cp) return compute_code_key(s) ? "its program did not translate" : "no compute program bound";
@@ -10632,7 +10635,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             for (const char* q = skip; *q;) {
                 const char* e = q;
                 while (*e && *e != ',') e++;
-                if (e > q && !strncmp(hex, q, (size_t)(e - q))) return skip_named(cp->key, "RX_VK_SKIP_PROG");
+                if (e > q && !strncmp(hex, q, (size_t)(e - q))) return skip_log_on() ? skip_named(cp->key, "RX_VK_SKIP_PROG") : void();
                 q = *e ? e + 1 : e;
             }
         }
@@ -10777,8 +10780,9 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         if (p.compute_state.load(std::memory_order_acquire) != 2) {
             static std::atomic<int> told{0};
             if (told++ < 40) logf_at(log_debug, "vk: dispatch of %016llx left out: its compute pipeline is still compiling", (unsigned long long)p.key);
-            skip_named(p.key, compute_retry_pending(p) ? "its compute pipeline waits to be tried again alone (RX_VK_ALONE_TRIES)"
-                                                       : "its compute pipeline is still compiling");
+            if (skip_log_on())
+                skip_named(p.key, compute_retry_pending(p) ? "its compute pipeline waits to be tried again alone (RX_VK_ALONE_TRIES)"
+                                                           : "its compute pipeline is still compiling");
             st_pending_skips++;
             use.skipped();
             return;

@@ -92,13 +92,16 @@ def check_source(fails):
         fails.append("dispatch: a SKIP_HERE() not named through SKIP_DISPATCH")
     if d.count("SKIP_DISPATCH(") < 13:
         fails.append("dispatch: %d dispatches left out are named (expected 13 or more)" % d.count("SKIP_DISPATCH("))
-    if "skip_named(plain.key, compute_retry_pending(plain) ?" not in d:
-        fails.append("dispatch: one left out while its pipeline compiles is not named")
-    named = part("void skip_named(uint64_t key, const char* why) {")
-    if 'static const bool on = env_on("RX_VK_SKIP_LOG");\n    if (!on) return;' not in named:
-        fails.append("skip_named: not off unless RX_VK_SKIP_LOG is set")
-    if "#define SKIP_DISPATCH(key, why) do { skip_named((key), (why)); SKIP_HERE(); } while (0)" not in draw:
-        fails.append("SKIP_DISPATCH: not a named SKIP_HERE")
+    if "if (skip_log_on())\n                skip_named(plain.key, compute_retry_pending(plain) ?" not in d:
+        fails.append("dispatch: one left out while its pipeline compiles is not named, or named with the log off")
+    # (off, nothing of it is worked out: every skip_named behind skip_log_on(), which is RX_VK_SKIP_LOG)
+    if 'static const bool on = env_on("RX_VK_SKIP_LOG");\n    return on;' not in part("bool skip_log_on() {"):
+        fails.append("skip_log_on: not RX_VK_SKIP_LOG")
+    if "#define SKIP_DISPATCH(key, why) do { if (skip_log_on()) skip_named((key), (why)); SKIP_HERE(); } while (0)" not in draw:
+        fails.append("SKIP_DISPATCH: not a SKIP_HERE named only with the log on")
+    for line in d.splitlines():
+        if "skip_named(" in line and "skip_log_on()" not in line and "compute_retry_pending" not in line:
+            fails.append("dispatch: skip_named not behind skip_log_on(): " + line.strip())
     header = (VK / "precompile_handoff.h").read_text(encoding="utf-8")
     giants = block(header, "class Giants {")
     if giants.count("!held_back()") != 2 or "if (board_) board_->giant_end();" not in giants:

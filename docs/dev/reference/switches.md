@@ -108,6 +108,7 @@ Keys whose numbers are not obvious from the row:
 | Key | Values |
 |---|---|
 | `hud_layout` | The HUD layout row, on a screen that is not 16:9: 0 the HUD at the screen's edges (default), 1 in the middle 16:9. Read at each present (`host/hos_wide_ui.c`); `HOS_WIDE_UI` stands over it |
+| `fps_counter` | 0 Off (default), 1 FPS, 2 Frame time, 3 Graph, 4 Breakdown, 5 Dev, 6 System. System samples CPU, RAM and the device-local GPU heap's usage and budget ([System readings](profiling.md#system-readings)); the earlier values keep their meaning |
 | `walk_mode` | 0 Hold, 1 Toggle |
 | `threaded_rendering` | The Debug tab's Threaded rendering row (`gpu/vk/threaded_rendering.h`): 0 Auto (default), 1 On (`RX_VK_ASYNC=1` and `RX_VK_RECORDER=thread`), 2 Off. Auto goes by the physical cores the process may run on (`usable_cores` in `gpu/vk/vk_progcache.cpp`): 6 or more cores, the render thread and the recorder thread, as On; 4 or 5, the render thread alone; fewer, Off. Auto is also Off, whatever the cores, where the mode is not safe on the run (the capture off, pools without mirrors, `RX_VK_LOW_SPEC`, a frame dump). `threaded::kAutoEnabled` turned off makes Auto Off on every PC |
 

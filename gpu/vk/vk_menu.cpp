@@ -36,6 +36,7 @@
 #include "vk_menu.h"
 #include "vk_menu_hit.h"
 #include "vk_fps.h"    // (the FPS counter's levels and numbers)
+#include "system_readings.h"
 #include "vk_draw.h"   // (pipeline_cache_save: Restart now keeps what was built)
 #include "vk_texture.h"   // (the FPS counter's Dev level: texture_count, texture_bytes, texture_stats)
 #include "oot_cheat_items.h"
@@ -1506,6 +1507,51 @@ bool fps_rt_on = false;                       // (a render thread was measured)
 char fps_built_text[16] = "", fps_left_text[16] = "";
 char fps_dev_text[fps_stats::kDevLines][32];   // (the Dev level's values, fps_texts)
 bool fps_vram_over = false;                    // (the VRAM line in red: past what the driver allows)
+namespace sr = system_readings;
+sr::Sampler system_sampler;
+FILE* system_file = nullptr;
+uint32_t system_interval_ms = 1000;
+bool system_config_valid = true;
+char system_text[5][32] = {"n/a", "n/a", "n/a", "n/a", "n/a"};
+
+void system_init() {
+    const char* interval = getenv("RX_VK_SYSTEM_INTERVAL_MS");
+    if (interval && !sr::parse_interval(interval, system_interval_ms)) {
+        logf("vk: system: RX_VK_SYSTEM_INTERVAL_MS must be 250..60000; system readings disabled");
+        system_config_valid = false;
+        return;
+    }
+    const char* path = getenv("RX_VK_SYSTEM_LOG");
+    if (!path || !*path) return;
+    system_file = sr::create_csv(path);
+    if (!system_file) logf("vk: system: cannot create requested CSV (existing files are never replaced)");
+    else {
+        sr::csv_header(system_file);
+        logf("vk: system: CSV enabled, interval %u ms; CPU 100%% is one logical CPU; bytes are not private commit",
+             system_interval_ms);
+    }
+}
+void system_tick() {
+    const bool enabled = system_config_valid && (opts.show_fps == fps_stats::kSystem || system_file);
+    system_sampler.tick(enabled, system_interval_ms, sr::monotonic_ns, [] {
+        sr::Sample sample = sr::read_process();
+        uint64_t used = 0, budget = 0;
+        if (dev.memory_budget && vram_usage(&used, &budget) && budget) {
+            sample.device_used_bytes = used;
+            sample.device_budget_bytes = budget;
+        }
+        return sample;
+    }, [](const sr::Sample& sample) {
+        sr::cpu_text(system_text[0], sizeof system_text[0], sample.cpu_hundredths);
+        const sr::Reading bytes[] = {sample.rss_bytes, sample.ram_available_bytes, sample.device_used_bytes, sample.device_budget_bytes};
+        for (int i = 0; i < 4; i++) sr::memory_text(system_text[i + 1], sizeof system_text[0], bytes[i]);
+        if (system_file && !sr::csv_sample(system_file, sample)) {
+            logf("vk: system: CSV write failed; file output stopped");
+            fclose(system_file);
+            system_file = nullptr;
+        }
+    });
+}
 /// The FPS counter's target frame time, ms: the Game frame rate cap row's (HOS_FPS_MAX over it, as host/nn_vi.c, which follows
 /// the row in play), or the display's refresh with V-Sync On and no frame generation when that is slower; 0 for none (Uncapped
 /// without V-Sync)
@@ -3145,9 +3191,14 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
     const float row = 17 * s, gh = 50 * s, lh = 16 * s;
     float h = 32 * s + (fps_sub[0] ? row : 0);
     if (level >= fs::kFrameTime && fps_ms_text[0]) h += row;
-    if (level >= fs::kGraph) h += 8 * s + gh + 4 * s;
+    // (System: FPS and frame time, then its readings in place of the graph, the Breakdown and the Dev lines. It is level 6, past
+    // Dev, but no step up from it: `dev_on` is Dev's own, and every test of a level below reads `!system` too)
+    const bool system = level == fs::kSystem;
+    const bool dev_on = level >= fs::kDev && !system;
+    if (system) h += 6 * s + 5 * lh;
+    if (!system && level >= fs::kGraph) h += 8 * s + gh + 4 * s;
     const bool rt_lane = fps_render_thread_on();   // (no render thread, threaded rendering off: no lane, no legend section)
-    if (level >= fs::kBreakdown) h += (rt_lane ? 36 * s + 6 * lh : 0) + 10 * s + 11 * lh + 12 * s;   // (the render lane, the legend's rows)
+    if (!system && level >= fs::kBreakdown) h += (rt_lane ? 36 * s + 6 * lh : 0) + 10 * s + 11 * lh + 12 * s;   // (the render lane, the legend's rows)
     // (the Dev lines the details page leaves on, laid out by their width: VRAM on a row of its own, the rest two to a row while the
     // name and the value fit in half the column, a row of their own when not ("2089, 3.9 GB"). A line that went wide stays wide
     // until it fits with room to spare: its value changes every half second, and it would jump between the two)
@@ -3155,7 +3206,7 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
     static DevRow dev_layout[fs::kDevLines];
     static bool dev_wide[fs::kDevLines];
     int dev_shown = 0, dev_rows = 0;
-    if (level >= fs::kDev) {
+    if (dev_on) {
         const float room = gw * 0.5f - 8 * s;
         int pending = -1;
         for (int i = 0; i < fs::kDevLines; i++) dev_shown += opts.fps_dev_show[i] != 0;
@@ -3170,10 +3221,10 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
         }
         if (pending >= 0) dev_layout[dev_rows++] = {pending, -2};
     }
-    if (level >= fs::kDev && dev_shown) h += 6 * s + dev_rows * lh;
+    if (dev_on && dev_shown) h += 6 * s + dev_rows * lh;
     // (the footer, under everything: the version, the CPU, the GPU and its driver, what the counter ran on: at Dev, or at every
-    // level with Version and hardware at every level; the CPU and GPU lines row turns the last three off)
-    const bool footer = level >= fs::kDev || opts.fps_version_always;
+    // level with Version and hardware at every level, System's too; the CPU and GPU lines row turns the last three off)
+    const bool footer = dev_on || opts.fps_version_always;
     const bool hw_lines = footer && opts.fps_dev_show[fs::kDevLines];
     const int foot = (footer ? 1 : 0) + (hw_lines ? 3 : 0);
     if (foot) h += 6 * s + foot * lh;
@@ -3245,6 +3296,17 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
         }
         float fy = top + h - foot * lh;
         for (int i = 0; i < foot; i++) lab.draw(c.d, at(lab.width(fit[i].c_str())), fy + 1 * s, soft, fit[i].c_str(), s), fy += lh;
+    }
+    if (system) {
+        static const char* const names[] = {"Process CPU", "Resident RAM", "Available RAM", "GPU heap used", "GPU heap budget"};
+        y += 6 * s;
+        const float x0 = at(gw);   // (the column's left edge, at either corner: the name there, the value against its right edge)
+        for (int i = 0; i < 5; i++) {
+            lab.draw(c.d, x0, y, soft, i18n::tr(names[i]), s);
+            tab.draw(c.d, x0 + gw - tab.width(system_text[i]), y, ink, system_text[i], s);
+            y += lh;
+        }
+        return;
     }
     if (level < fs::kGraph) return;
     // (the graph)
@@ -3762,7 +3824,8 @@ void menu_init() {
     if (opts.preset > 0 && !has_memory_budget) opts.budget = opts.preset;   // (a file from before memory_budget: its preset's)
     if (opts.preset == kAutoPreset && !has_memory_budget) opts.budget = 0;   // (Auto: its tier's, menu_auto_for_gpu)
     menu_debug_rows(opts.descriptor_reuse, opts.sampler_cache);   // (the Debug rows that apply in play: what was loaded)
-    fps_level_now.store(fps_stats::level_of(opts.show_fps), std::memory_order_relaxed);
+    fps_level_now.store(fps_stats::timing_level(opts.show_fps), std::memory_order_relaxed);
+    system_init();
     output_field_show();   // (longshot: Custom output size, the size of the player's own, as the file has it)
     // (the environment over the saved rows, for this run only: env_override, save)
     if (const char* e = getenv("RX_VK_FRAMEGEN_MULT")) env_override(&opts.framegen, std::min(std::max(atoi(e), 2), 8));
@@ -3975,6 +4038,7 @@ void fps_texts(int64_t now) {
     fs::low_text(fps_low_text, sizeof fps_low_text, half.low_fps);
     if (!half.frames) fps_ms_text[0] = 0;
     fps_ms_now = half.avg_ms;
+    if (level == fs::kSystem) return;
     if (level < fs::kBreakdown) return;
     for (int p = 0; p < fs::kParts; p++) fs::frame_time_text(fps_part_text[p], sizeof fps_part_text[p], half.part[p]);
     fs::frame_time_text(fps_gpu_text, sizeof fps_gpu_text, half.gpu_ms);
@@ -4983,7 +5047,8 @@ void menu_tick() {
             PostMessageA(app_window(), WM_APP + 8, (WPARAM)now_open, (LPARAM)(now_open && esc_opens));
         }
     }
-    fps_level_now.store(fps_stats::level_of(opts.show_fps), std::memory_order_relaxed);   // (what vk_fps.cpp measures)
+    fps_level_now.store(fps_stats::timing_level(opts.show_fps), std::memory_order_relaxed);   // (what vk_fps.cpp measures)
+    system_tick();
     if (opts.show_fps) {
         static int64_t next = 0, last_game = 0, last_shown = 0;
         const int64_t now = prof_now();

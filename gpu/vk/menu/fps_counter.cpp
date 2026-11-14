@@ -9,7 +9,7 @@
 namespace mkwvk {
 
 namespace {
-const char* tx_fps_level(int v) { return fps_stats::level_name(v); }
+const char* tx_fps_level(int v) { return v == fps_stats::kSystem ? "System" : fps_stats::level_name(v); }   // (the literal: the translation tables' key, tests/test_menu_i18n.py)
 const char* tx_fps_corner(int v) { return fps_stats::corner_name(v); }
 const char* tx_fps_size(int v) {   // (the FPS counter size row: Auto, then the Menu size row's names)
     static const char* t[] = {"Auto", "Small", "Medium", "Large"};
@@ -22,7 +22,9 @@ MODULE_HINTS(hn_fps, 0, nullptr, "The frame rate. With frame generation on, the 
              "and the GPU, pacing (frame rate cap, vsync); with threaded rendering, a lane for the render thread's time; the "
              "GPU's own time; red marks where shaders were built or draws left out.",
              "And, for debugging, the version, the CPU, GPU and driver, and the renderer's own numbers: video memory, textures, draws, "
-             "dispatches and render passes a frame, draws skipped, texture uploads and pipelines built.")
+             "dispatches and render passes a frame, draws skipped, texture uploads and pipelines built.",
+             "System readings instead of the graph: process CPU (100% is one logical CPU), resident RAM, available RAM and "
+             "GPU heap usage and budget. Updated once a second by default; n/a means unavailable.")
 const char* const kFpsDevLineHelp = "Whether the FPS counter's Dev level shows this line.";   // (the details page's rows)
 } // namespace
 

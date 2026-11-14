@@ -91,6 +91,38 @@ Read the GPU numbers as shares, not as an unprofiled frame's time, and never tak
 
 `RX_VK_FRAME_LOG=<csv>` is a lighter alternative: frame, seconds and frame time per present (it works headless too).
 
+## System readings
+
+The FPS counter's **System** choice is a compact alternative to Graph/Breakdown/Dev, keeping FPS and frame time.
+It samples process CPU use, resident memory and available system RAM, plus the existing selected-device Vulkan
+usage/budget snapshot. Linux reads `CLOCK_PROCESS_CPUTIME_ID`, `VmRSS` in `/proc/self/status` and `MemAvailable`
+in `/proc/meminfo`. Windows reads `GetProcessTimes`, `K32GetProcessMemoryInfo`'s working set, and
+`GlobalMemoryStatusEx`'s available physical memory. CPU 100% is one logical CPU, not the whole PC. The resident
+set includes shared pages and is not private commit. Device-local usage/budget requires `VK_EXT_memory_budget`;
+without it both values are unavailable on any GPU vendor. On integrated GPUs those heaps can be shared system RAM.
+The budget is a moving driver allowance, not capacity. GPU utilization, temperatures and busiest-thread sampling
+are later work, not readings supplied by this slice.
+
+`RX_VK_SYSTEM_LOG` creates a local CSV at the explicit path; it creates no directory and never overwrites a file.
+No samples are uploaded or automatically attached to a Bug report. The header is:
+
+```text
+# longshot_system,1
+monotonic_ns,cpu_process_pct,rss_bytes,ram_available_bytes,vram_used_bytes,vram_budget_bytes
+```
+
+Integers are bytes or monotonic nanoseconds as named; CPU is percent, with a decimal dot. `na` is unavailable
+(including CPU's first interval), not zero. Displayed memory uses MiB, bytes divided by 1048576. These names retain
+the earlier proposed monitor's units, but this smaller format is deliberately **not** its `perf.csv` V1 schema:
+there is no frame-clock join, frame statistics, completion summary or vendor-sensor protocol.
+
+One complete line is flushed per interval while frames reach the menu tick, without catching up missed intervals.
+The first sample is immediate; a long pause delays the next sample. CPU covers the actual time between samples.
+Reads and optional file writes run on that tick's thread, so enabling them can add latency, particularly on slow
+storage. Use a local file, not a network filesystem. A write failure stops file output with a diagnostic; System
+can still display readings. Choosing another counter level and leaving file output unset disables all monitor
+clock reads, OS reads, formatting and file operations. Its enable check remains; no zero-overhead timing claim is made.
+
 ## Reading the renderer's log lines
 
 - `vk: <n> presents, <fps> fps; a frame: ...` gives draws, dispatches, passes, submits and uploads a frame. Its
@@ -110,7 +142,7 @@ The profiling switches beyond those the profiling mode sets. Defaults and the fu
 [switches](switches.md) and [`switches.def`](../../../gpu/vk/switches.def).
 
 Switches that name a file (`HOS_SAMPLE_FILE`, `HOS_SAMPLE_ALL`, `HOS_SLOW_FRAMES`, `HOS_CHAIN`, `HOS_PRESENT_TRACE`,
-`RX_VK_FRAME_LOG`) take their value from the environment only, never from `longshot_env.txt`.
+`RX_VK_FRAME_LOG`, `RX_VK_SYSTEM_LOG`) take their value from the environment only, never from `longshot_env.txt`.
 
 | Switch | What it records |
 |---|---|
@@ -123,6 +155,8 @@ Switches that name a file (`HOS_SAMPLE_FILE`, `HOS_SAMPLE_ALL`, `HOS_SLOW_FRAMES
 | `HOS_FPS_LOG=1`, `HOS_PRESENT_TRACE=<csv>` | Frame limiter and game clock speed (1.000 is real time); one CSV line per present with host-clock (CPU, not scanout) times |
 | `RX_VK_PASS_TIMING=1` or `2` | GPU time per pass (`2`: per program too), logged every 600 presents |
 | `RX_VK_SLOW_LOG=<ms>` | The replay's times for each frame over `<ms>` |
+| `RX_VK_SYSTEM_LOG=<csv>` | Optional System readings file, even with the counter off ([System readings](#system-readings)). Unset or empty: no file. Relative to the process working directory; an absolute UTF-8 path is accepted. Exclusive creation refuses an existing path. Set in the process environment or a test-owned `HOS_ENV_FILE`, not the ordinary `longshot_env.txt` |
+| `RX_VK_SYSTEM_INTERVAL_MS=<250..60000>` | System readings interval in milliseconds (default 1000), for the System counter and file alike. Invalid or empty values disable the readings with a diagnostic. No effect on existing counter levels when file output is off |
 
 ## Draw statistics
 

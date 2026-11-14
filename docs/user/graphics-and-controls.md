@@ -102,7 +102,7 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Microphone | Off, Default, or each microphone by name | Default |
 | | Microphone gain | Software input level, 0–400%; applies to new samples without changing system volume | 100% |
 | | Test microphone | Start/stop capture; live levels appear in the help box for Test microphone and Microphone gain | Stopped |
-| Gameplay | FPS counter | Off, FPS, Frame time, Graph, Breakdown, Dev | Off |
+| Gameplay | FPS counter | Off, FPS, Frame time, Graph, Breakdown, Dev, System | Off |
 | | FPS counter position | Top right, Top left, Bottom right, Bottom left | Top right |
 | | FPS counter size | Auto, Small, Medium, Large | Auto |
 | | FPS counter details | Opens the FPS counter details page: Version and hardware at every level (Off, On; Off), then a line each of the Dev level (VRAM, Textures, Draws, Dispatches, Render passes, Draws skipped, Texture uploads, Pipelines built, GPU slot waits, Queue submits, Write-backs) and the CPU and GPU lines (Off, On; On) | Version and hardware off, every line on |
@@ -212,10 +212,20 @@ helper asks you to.
   **ASTC as RGBA8** is the [AMD texture workaround](common-issues.md#amd-blocky-textures-solid-rectangles-in-the-sky-or-dark-courtyard-surfaces).
   **Intel shader compiles** (Intel graphics on Windows): One at a time is the safe choice; Side by side builds faster
   on many cores but can crash in Intel's driver. Auto is side by side on the Arc B-series with driver 101.9154 or newer.
-- **FPS counter** has five levels: **FPS**; **Frame time** (with the 1% low, green at the cap's rate, amber under it,
+- **FPS counter** has six levels: **FPS**; **Frame time** (with the 1% low, green at the cap's rate, amber under it,
   red under two thirds of it); **Graph** (the last 4 seconds, red marks over frames that took twice the cap's time);
   **Breakdown** (where each frame's time went: the game, the renderer, the waits); **Dev** (the renderer's own numbers,
-  for bug reports). **FPS counter details** turns the Dev level's lines on or off.
+  for bug reports); **System** (FPS and frame time, then the process's CPU use, its resident RAM, the PC's available RAM
+  and the graphics card's device-local memory in use and its budget, in place of the graph, the renderer's details and
+  the Dev lines). **FPS counter details** turns the Dev level's lines on or off.
+  On the System level, CPU 100% means one logical CPU, so the process can exceed 100%. Memory is shown in MiB; resident
+  RAM includes shared pages, not private commit. An integrated GPU's device-local heaps may be system RAM, not dedicated
+  VRAM. `n/a` means the reading is unavailable, never zero. The first CPU sample needs an interval before it has a value.
+  GPU utilization, temperatures and the busiest thread are not part of this view yet. The readings refresh once a second,
+  only while System or a readings file is on. For a local capture, set `RX_VK_SYSTEM_LOG=system.csv` in the process
+  environment (relative to the working directory) or give an absolute UTF-8 path; an existing file is refused, never
+  replaced. `RX_VK_SYSTEM_INTERVAL_MS=250..60000` sets the interval in milliseconds. [The file's format and
+  limits](../dev/reference/profiling.md#system-readings).
 - **Game speed:** Per frame slows the game whenever it is below 60 fps; Real time keeps normal speed down to 15 fps.
 - **Field of view** changes the gameplay camera's angle: 100% is the game's. Cutscenes, the HUD and movies keep theirs.
 - **Skip title screen** loads your most recent save at the start, once you have saved once.

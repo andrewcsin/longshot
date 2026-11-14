@@ -655,6 +655,8 @@ SW(RX_VK_STREAM_MB, tune, int, "2 MB", "Size in MB of each recording's first str
 SW(RX_VK_SUBMIT_DELAY_US, diag, int, "0: no delay", "Spins for that many microseconds before each submit is replayed, to test for data arriving late.")
 SW(RX_VK_SYNC_PIPELINES, attempt, bool, "off (a new pipeline is queued for a worker)", "1 builds each new graphics pipeline in the draw that needs it, not on a worker.")
 SW(RX_VK_SYNC_SHADERS, attempt, bool, "off: graphics programs are translated on a worker, compute where they are", "=1 translates every graphics program at its draw, on the drawing thread.")
+SW(RX_VK_SYSTEM_INTERVAL_MS, tune, int, "1000 ms", "The interval in ms (250 to 60000) between System readings, for the System counter level and the readings file alike; another value switches the readings off with a log line.")
+SW(RX_VK_SYSTEM_LOG, diag, string, "unset: no file", "<csv> writes the System readings (process CPU, resident RAM, available RAM, GPU heap used and budget) to a new local file, even with the counter off; an existing file is refused.")
 SW(RX_VK_TAAU_CLAMP, attempt, bool, "off: history not clamped", "Bounds each TAAU stand-in pixel by the last frame's neighbourhood.")
 SW(RX_VK_TAAU_FXAA, kill, int, "1: FXAA in the stand-in's shader", "0 gives the plain linear upscale as before; 2 draws the pixels FXAA changed in red.")
 SW(RX_VK_TAAU_KEYS, hw, string, "fd029a317a9a4b94 where the network runs on software multiplies (or RX_VK_NO_F16), else '-' (the network runs)", "Program key prefixes whose upscale network is replaced by the renderer's TAAU stand-in; '-' replaces none.")

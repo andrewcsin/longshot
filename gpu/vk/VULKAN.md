@@ -132,9 +132,10 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   a full-screen triangle for channel masks); a target the fragment shader does not write keeps its texels (write
   mask 0); duplicate attachments are left unattached; draws without targets get the viewport's area.
 - **Descriptors**: one set in Eden's order, pushed (`VK_KHR_push_descriptor`) when it fits (on MoltenVK not a set with a
-  storage buffer table, `vk_vendor.h` `set_for_tables`, nor a program whose SPIR-V reads a storage buffer's length,
-  `set_for_lengths`: MoltenVK leaves a pushed buffer's length 0); storage images, texel buffers, custom border colours,
-  min/max samplers. Handles resolve once a recording (`handle_hits`).
+  storage buffer table or a stage with more than 8 storage images and storage texel buffers, `vk_vendor.h`
+  `set_for_tables`: Metal takes 8 read_write textures a function outside an argument buffer; nor a program whose SPIR-V
+  reads a storage buffer's length, `set_for_lengths`: MoltenVK leaves a pushed buffer's length 0); storage images, texel
+  buffers, custom border colours, min/max samplers. Handles resolve once a recording (`handle_hits`).
 - **Pipelines**: whatever Vulkan 1.3 and `VK_EXT_extended_dynamic_state3` take as dynamic is dynamic; graphics
   programs are translated and pipelines built on worker threads (`vk_jobs.cpp`). A draw whose program or pipeline
   is not ready is left out when its targets hold an earlier frame's picture and waits otherwise (TOTK's

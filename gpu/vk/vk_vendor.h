@@ -44,9 +44,13 @@ struct VendorFixes {
     // (6c09849f, the revision MoltenVK 1.4.2 pins) aliases a fixed-size descriptor array only inside a Metal argument buffer.
     // MoltenVK binds a push set's resources one by one, never through an argument buffer (MVKDescriptorSet.mm
     // pickArgumentBufferMode), so each such pipeline failed to translate ("Attempting to alias same binding with a descriptor
-    // array which is not implemented through argument buffers"); its ordinary sets are Metal 3 argument buffers. Not a change to
-    // the translation: the SPIR-V and the program cache's stamp are the same either way. MoltenVK's driver only.
-    // RX_VK_SET_FOR_TABLES
+    // array which is not implemented through argument buffers"); its ordinary sets are Metal 3 argument buffers. The same for a
+    // stage with more than 8 storage images and storage texel buffers: SPIRV-Cross declares each access::read_write (the back end
+    // marks none NonWritable or NonReadable), and Metal's compiler takes at most 8 read_write textures in a function outside an
+    // argument buffer ("number of textures with read_write access exceeds maximum supported (8)"), whatever the device's
+    // maxPerStageDescriptorStorageImages (256) says. Both are shapes a pushed set cannot take there, where the pipeline fails; an
+    // ordinary set takes them. Not a change to the translation: the SPIR-V and the program cache's stamp are the same either way.
+    // MoltenVK's driver only. RX_VK_SET_FOR_TABLES
     bool set_for_tables = false;
     // A program whose SPIR-V reads a storage buffer's length (OpArrayLength) in any stage gets an ordinary descriptor set instead
     // of a pushed one (vk_draw.cpp layout_pushes; each stage's note: Stage::array_length, made with spirv_lengths.h). MoltenVK

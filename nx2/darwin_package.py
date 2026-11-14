@@ -630,7 +630,7 @@ def _run(tool, *args):
 def icd_manifest(manifest):
     """The Vulkan loader's manifest for a packaged driver: its library_path relative to the manifest's own folder."""
     library, portability = ICD_MANIFESTS[manifest]
-    icd = {"library_path": "./" + library, "api_version": ICD_API_VERSION}
+    icd: dict[str, str | bool] = {"library_path": "./" + library, "api_version": ICD_API_VERSION}
     if portability:
         icd["is_portability_driver"] = True
     return json.dumps({"file_format_version": "1.0.0", "ICD": icd}, indent=4, sort_keys=True) + "\n"

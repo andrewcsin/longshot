@@ -9510,6 +9510,9 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         std::vector<uint32_t> order;
         std::unique_ptr<precompile_handoff::Slots> slots;
         std::unique_ptr<precompile_handoff::Behind> behind;
+        // (the SPIR-V words of each item, and the bound on the giant compiles in flight at once: precompile_handoff.h Giants)
+        std::vector<uint64_t> words;
+        std::unique_ptr<precompile_handoff::Giants> giants;
         std::atomic<int64_t> handed_ns{0};
         std::atomic<size_t> notes_failed{0}, computes_to_play{0};
         std::atomic<bool> merged{false};
@@ -9549,9 +9552,11 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         if (pre->merged.exchange(true)) return;
         if (pre->caches) worker_caches_merge(*pre->caches, "the precompile, behind the game");
         logf("vk: precompile: behind the game: done, %zu of %zu items, %.1f s after the game started (compute pipelines: %zu from the "
-             "caches, %zu compiled, %zu not made, %zu that play had begun; %zu noted pipelines not made, each made at its first draw)",
+             "caches, %zu compiled, %zu not made, %zu that play had begun; %zu noted pipelines not made, each made at its first draw; "
+             "%zu giant compiles deferred while others ran, RX_VK_GIANT_COMPILES)",
              pre->done.load(), total, (double)(steady_ns() - pre->handed_ns.load()) / 1e9, pre->computes_cached.load(),
-             pre->computes_compiled.load(), pre->computes_failed.load(), pre->computes_to_play.load(), pre->notes_failed.load());
+             pre->computes_compiled.load(), pre->computes_failed.load(), pre->computes_to_play.load(), pre->notes_failed.load(),
+             pre->giants->deferred_in_all());
     };
     const auto worker = [pre, total] {
         ub_thread_off();   // (a background thread: see ub_thread_off)
@@ -9640,13 +9645,38 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
             if (pre->behind->leave() && pre->behind->on()) behind_done();
         };
         size_t i = 0, run_end = 0;   // (the place in the order, and the end of the run this worker took)
+        bool giant = false;          // (that run is a giant compile's: one of the places Giants bounds, until the run ends)
+        // (a giant deferred while the bound is reached: named once, with how many have been so far)
+        const auto deferred = [&](size_t at, size_t count) {
+            const precompile_handoff::Tag t = tag_of(pre->order[at]);
+            logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words) deferred: %u compiles of more than %llu SPIR-V "
+                 "words are in flight (RX_VK_GIANT_COMPILES, RX_VK_GIANT_WORDS); built when one of them ends (%zu deferred so far)",
+                 t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage, (unsigned long long)t.words,
+                 pre->giants->cap(), (unsigned long long)pre->giants->words(), count);
+        };
         for (;;) {
-            if (prepare_stopped()) return leave();
+            if (prepare_stopped()) {
+                if (giant) pre->giants->end();
+                return leave();
+            }
             if (++i >= run_end) {
+                if (giant) pre->giants->end(), giant = false;
                 if (!pre->behind->go_on()) return;   // (behind the game, more workers than its share: this one stops here)
                 size_t n = 1;
-                i = worker_caches::claim(pre->next, pre->runs, &n);
-                if (i >= total) return leave();
+                // (a deferred giant first once a place is free; else the next in the order, a giant there deferred while the bound
+                // is reached and the next taken instead; nothing left to hand out but a giant deferred: waited for, never left)
+                const precompile_handoff::Giants::Got got = pre->giants->next(
+                    [pre, total](size_t* take) { return precompile_handoff::claim_below(pre->next, pre->runs, total, take); }, total,
+                    [pre](size_t at) { return pre->words[pre->order[at]]; }, deferred, &i, &n, &giant);
+                if (got == precompile_handoff::Giants::Got::Wait) {
+                    Sleep(100);
+                    i = run_end = 0;
+                    continue;
+                }
+                if (got == precompile_handoff::Giants::Got::None) {
+                    pre->next++;   // (this worker ran out: the wait counts those, next >= total + threads, claim_below)
+                    return leave();
+                }
                 run_end = i + n;
             }
             const size_t item = pre->order[i];
@@ -9748,21 +9778,28 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         }
         std::vector<double> slow_of(total, 0.0);
         std::vector<uint64_t> words_of(total, 0);
-        size_t slow_n = 0;
+        size_t slow_n = 0, giants_n = 0;
+        const precompile_handoff::Giants gate(precompile_handoff::giant_compiles(getenv("RX_VK_GIANT_COMPILES")),
+                                              precompile_handoff::giant_words(getenv("RX_VK_GIANT_WORDS")));
         for (size_t item = 0; item < total; item++) {
-            const precompile_handoff::Tag t = item < computes_n + fallbacks_n ? tag_of(item) : precompile_handoff::Tag{};
+            const precompile_handoff::Tag t = tag_of(item);   // (a note's words too, for Giants; the order sorts no note by them)
             const PipeNote* n = item < computes_n + fallbacks_n ? nullptr : pre->notes[item - computes_n - fallbacks_n].get();
             const auto it = slow_list.find(n ? std::make_pair(n->prog, n->variant) : std::make_pair(t.key, t.variant));
             if (it != slow_list.end()) slow_of[item] = it->second, slow_n++;
             words_of[item] = t.words;
+            giants_n += gate.giant(t.words);
         }
         pre->order = precompile_handoff::order(computes_n, fallbacks_n, graphics_n, [&](size_t i) { return slow_of[i]; },
                                                [&](size_t i) { return words_of[i]; });
+        pre->words = std::move(words_of);
+        pre->giants = std::make_unique<precompile_handoff::Giants>(gate.cap(), gate.words());
         pre->slots = std::make_unique<precompile_handoff::Slots>(workers);
         pre->behind = std::make_unique<precompile_handoff::Behind>(workers);
         logf("vk: precompile: in this order for Metal's compiler service (RX_VK_COMPILER_SERVICE): %zu noted pipelines, then %zu mesh "
-             "fallback programs and %zu compute programs by their SPIR-V size, and last %zu an earlier run found slow (%zu in %s)",
-             graphics_n, fallbacks_n, computes_n, slow_n, slow_list.size(), slow_list_path().c_str());
+             "fallback programs and %zu compute programs by their SPIR-V size, and last %zu an earlier run found slow (%zu in %s); at "
+             "most %u compiles of more than %llu SPIR-V words in flight at once, %zu such items here (RX_VK_GIANT_COMPILES, "
+             "RX_VK_GIANT_WORDS)", graphics_n, fallbacks_n, computes_n, slow_n, slow_list.size(), slow_list_path().c_str(),
+             pre->giants->cap(), (unsigned long long)pre->giants->words(), giants_n);
     }
     if (own_caches) {
         pre->caches = std::make_unique<worker_caches::Set>(worker_cache_calls, workers);

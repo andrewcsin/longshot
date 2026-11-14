@@ -149,6 +149,7 @@ static size_t hos_log_redact(char *out, size_t cap, const char *line) { snprintf
 void rx_close_asked(void) {}
 void hos_fs_wait_writes(void) {}
 /* CLOSE_FINISH */
+void coop_shutdown(void) {}   /* (host/coop.c: a co-op room's BYE and LEAVE; control.c's game_quit and the window's exit say it before the clean end) */
 /* CONTROL_QUIT */
 static int relaunch_asked = 1;
 static void relaunch(void) { assert(marker == NO_FILE && !ready); }

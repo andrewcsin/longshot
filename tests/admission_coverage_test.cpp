@@ -310,6 +310,24 @@ static void run(const char* only) {
         check(still_reached(before), "a byte the page table reached before the admission is unreachable after it (segment)");
         check(table_is_live() && !crosses_cut() && seg_invariants() == nullptr, "the page table is not the live imports, or one crosses a cut");
     }
+    if (want("segment-rest")) {   // (review N2) A chunk X = [L+96M, L+112M) across the cut at L+108M (made by a binding once the
+        reset(true, 100 * MiB);   // second and third segments were given back); an operation binds in the second segment, which
+        handoffs = 0;             // retires X: X's 4 MiB in the third segment stay mapped as a leftover clipped at the cut, not as
+        op({{L, 208 * MiB, 3, false}}, false);   // that whole 100 MiB segment no demand needs
+        give_back(L + 8 * MiB), give_back(L + 108 * MiB);
+        handoff();
+        check(pool_of(L + 100 * MiB, 4096) != nullptr && imported.count(L + 96 * MiB) && imported.at(L + 96 * MiB).hi == L + 112 * MiB,
+              "fixture: the chunk across the cut");
+        record_work();
+        const std::vector<TableRun> before = table_now();
+        check(op({{L + 50 * MiB, 4096, 3, false}}), "the view in the second segment is not bound");
+        check(mapped(table_now(), L + 112 * MiB, L + 208 * MiB) == 0,
+              "a segment no demand needs was imported whole to keep a crossing import's bytes mapped");
+        check(imported.count(L + 108 * MiB) && imported.at(L + 108 * MiB).hi == L + 112 * MiB,
+              "the crossing import's bytes in the third segment are not one import clipped at the cut");
+        check(violations == 0 && oversize == 0 && still_reached(before) && table_is_live() && !crosses_cut() && seg_invariants() == nullptr,
+              "imported over reached memory, left a byte unmapped, or one import crosses a cut");
+    }
     if (want("domain-edge")) {   // A live import X = [L-16M, L+16M) across a domain's lower edge holds a view R1 across that edge; the
         reset(true, 100 * MiB);  // same operation binds R2 in the domain's first segment. R1 is admitted with the domain, and binds
         handoffs = 0;

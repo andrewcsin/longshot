@@ -4862,8 +4862,7 @@ void imports_give_back() {   // (pools_mu held)
 // operation needs and retires the rest (a cohort: different operations whose union passes the cap get one each, with a
 // handoff between, never one memory over the union). No import it makes is larger for a merge (mirror_make mirrors none past
 // 1 GiB). An import a plan retires is retired whole, and the page table reaches all of it until then (design 5.5): its bytes
-// no plan holds are imported again with the plan (admit_rest), and a domain's segment retires an import only with every
-// segment over it.
+// no plan holds are imported again with the plan, clipped at a domain's cuts (admit_rest).
 namespace {
 bool alias_conflict(uint64_t lo, uint64_t hi, VkDeviceMemory same) {
     // (a new memory over [lo, hi) and another one recorded work may reach in this epoch: live imports once anything was recorded
@@ -4928,9 +4927,9 @@ uint64_t seg_granularity() { return std::max<uint64_t>(align, 16384); }   // (de
 /// Domain [L, H)'s segments the operation needs, planned (pools_mu held): cut where span_segments::plan puts them for the
 /// operation's ranges in it, the cuts of the domains it takes in kept where it can; each segment holding one of those ranges that
 /// is not a live import already, as a plan that retires every live import over its bytes (one memory per byte: the handoff's
-/// conflict test, alias_conflict, decides whether it waits), and with it every other segment over those imports' bytes (an import is
-/// retired whole: no byte the page table reaches is left without memory, design 5.5; the domain holds each live import over it
-/// whole: admit_plan's span takes them in). The domain is committed with the plans (admit_apply). False: the planner refused the
+/// conflict test, alias_conflict, decides whether it waits). Those imports' bytes in segments no range needs are imported again
+/// with it, clipped at the cuts (admit_rest), never as those whole segments; the domain holds each live import over it whole
+/// (admit_plan's span takes them in). The domain is committed with the plans (admit_apply). False: the planner refused the
 /// domain (said, never silent): its ranges are not planned, as before SegMem
 bool seg_plan(uint64_t L, uint64_t H, const std::vector<AdmitRange>& ranges, std::vector<AdmitPlan>& out) {
     namespace ss = span_segments;
@@ -4963,7 +4962,6 @@ bool seg_plan(uint64_t L, uint64_t H, const std::vector<AdmitRange>& ranges, std
     bounds.insert(bounds.end(), p.cuts.begin(), p.cuts.end());
     bounds.push_back(H);
     const size_t n = bounds.size() - 1;
-    const auto segment_of = [&](uint64_t a) { return (size_t)(std::upper_bound(bounds.begin(), bounds.end(), a) - bounds.begin()) - 1; };
     const auto each_over = [&](size_t j, auto&& fn) {   // (every live import over segment j's bytes)
         for (auto it = imported.lower_bound(bounds[j + 1]); it != imported.begin();) {
             --it;
@@ -4978,16 +4976,6 @@ bool seg_plan(uint64_t L, uint64_t H, const std::vector<AdmitRange>& ranges, std
         for (const ss::Demand& m : demands) needed |= m.lo < s_hi && s_lo < m.hi;
         const auto it = imported.find(s_lo);
         need[j] = needed, live[j] = it != imported.end() && it->second.hi == s_hi;
-    }
-    for (bool grew = true; grew;) {   // (a segment that replaces live imports: every segment over them replaces them too)
-        grew = false;
-        for (size_t j = 0; j < n; j++)
-            if (need[j] && !live[j])
-                each_over(j, [&](auto it) {
-                    const size_t last = segment_of(std::min(it->second.hi, H) - 1);
-                    for (size_t k = segment_of(std::max(it->second.lo, L)); k <= last; k++)
-                        if (!need[k]) need[k] = 1, grew = true;
-                });
     }
     for (size_t j = 0; j < n; j++) {
         if (!need[j] || live[j]) continue;
@@ -5115,15 +5103,22 @@ bool view_plan(uint64_t want_lo, uint64_t want_hi, const std::shared_ptr<DarwinI
 #endif
 
 /// The bytes of the live imports the plans retire that no plan holds, each import's in the first plan that retires it, imported again
-/// with it (pools_mu held): a cohort (plan_cohort) retires the imports it overlaps and does not need, and the page table reaches
-/// their bytes (design 5.5). A segment's imports are in its domain, every segment over them planned (seg_plan); a view takes its in
+/// with it (pools_mu held): a cohort (plan_cohort) retires the imports it overlaps and does not need, and a domain's segment those
+/// over its bytes, whose rest may lie in segments nobody needs; the page table reaches those bytes (design 5.5). A piece in a domain
+/// planned here is cut at its cuts, so it lies in one segment. A view takes its views in whole
 void admit_rest(std::vector<AdmitPlan>& plans) {
     std::vector<std::pair<uint64_t, uint64_t>> held;   // (the plans, disjoint)
     for (const AdmitPlan& a : plans) held.push_back({a.pl.lo, a.pl.hi});
     std::sort(held.begin(), held.end());
     std::vector<uint64_t> seen;
+    const auto add = [](AdmitPlan& a, uint64_t lo, uint64_t hi, uint64_t from) {
+        for (const SegDomain& d : admit_domains)
+            for (const uint64_t c : d.cuts)
+                if (lo < c && c < hi) a.rest.push_back({lo, c, from}), lo = c;
+        a.rest.push_back({lo, hi, from});
+    };
     for (AdmitPlan& a : plans) {
-        if (a.segment || a.view_of) continue;
+        if (a.view_of) continue;
         for (const uint64_t k : a.pl.overlapped) {
             const auto o = imported.find(k);
             if (o == imported.end() || std::find(seen.begin(), seen.end(), k) != seen.end()) continue;
@@ -5132,10 +5127,10 @@ void admit_rest(std::vector<AdmitPlan>& plans) {
             for (const auto& [lo, hi] : held) {
                 if (hi <= at) continue;
                 if (lo >= o->second.hi) break;
-                if (lo > at) a.rest.push_back({at, lo, k});
+                if (lo > at) add(a, at, lo, k);
                 at = hi;
             }
-            if (at < o->second.hi) a.rest.push_back({at, o->second.hi, k});
+            if (at < o->second.hi) add(a, at, o->second.hi, k);
         }
     }
 }

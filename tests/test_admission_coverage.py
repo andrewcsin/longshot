@@ -4,8 +4,9 @@ Under alias isolation (macOS) an admission retires imports that a new plan overl
 admission cut out of the source with recorded imports and a recorded page table (the fixture's cap and chunk: no environment
 variable, no production switch) and checks that no byte the page table reached before an operation's admission is unreachable
 after it (design 5.5: page-table reach keeps memory live), after a merge past 1 GiB, a cohort past the cap and a segment that
-retires an import reaching into another segment; that no admission merges imports past the size mirror_make mirrors; that a
-covered view across a domain's edge or across a cut is admitted with the domain (bound, or refused only as a straddle);
+retires an import reaching into another segment; that no admission merges imports past the size mirror_make mirrors, and that a
+segment keeps a crossing import's bytes in segments no demand needs as leftovers clipped at the cuts (not as those segments);
+that a covered view across a domain's edge or across a cut is admitted with the domain (bound, or refused only as a straddle);
 that bg_drain publishes no background import over bytes a memory retired in the same handoff epoch holds, nor across a domain's
 cut; and that off alias isolation bg_drain publishes as before.
 """
@@ -19,8 +20,8 @@ import tempfile
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 ROOT = Path(__file__).resolve().parents[1]
-CASES = ["merge-table", "cohort-table", "merge-mirror", "segment-table", "domain-edge", "covered-straddle", "bg-epoch", "bg-domain",
-         "bg-elsewhere"]
+CASES = ["merge-table", "cohort-table", "merge-mirror", "segment-table", "segment-rest", "domain-edge", "covered-straddle", "bg-epoch",
+         "bg-domain", "bg-elsewhere"]
 
 
 def module(name, path):

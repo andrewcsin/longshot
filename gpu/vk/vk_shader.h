@@ -32,6 +32,9 @@ struct Stage {
     // above: 1, 0, or -1 while its SPIR-V has not been seen, a compute program read from the cache without its code until its first
     // dispatch reads it (program_cache_read_light). vk_draw.cpp layout_pushes, MoltenVK's set_for_lengths
     mutable int8_t array_length = -1;
+    // (longshot, MetalScratch) with RX_VK_LMEM_LOG=1, its SPIR-V's Private and Function bytes a thread (private_memory.h), noted
+    // with phis above; 0 with the switch unset or while its SPIR-V has not been seen. vk_draw.cpp names first binds by it
+    mutable uint32_t private_bytes = 0;
 };
 
 /// A texture handle the stage reads from a storage buffer: its handle program (Shader::Info::handle_programs, Eden's

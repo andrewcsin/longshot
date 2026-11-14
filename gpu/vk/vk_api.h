@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 31
+#define MKWVK_API_VERSION 32
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
 typedef struct MkwVkMonitor {
     char id[512];             /* opaque persistent preference; never a runtime handle or list index */
@@ -289,6 +289,9 @@ typedef struct MkwVkHost {
     /* Version 30: the opt-in performance sample is being collected (1, at the first frame with the tick on) or not (0: the
        tick undone, the exit); the host reads Link's pose only while enabled, and forgets it at 0. */
     void (*perf_tracking)(int enabled);
+    /* (version 32, longshot) a short rumble on the controllers at the Rumble strength as it is now: the Insert menu's row plays it when
+       it is changed (host/pad_sdl.c) */
+    void (*rumble_test)(void);
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */

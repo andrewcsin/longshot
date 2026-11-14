@@ -1,8 +1,8 @@
 /* (longshot) The performance summary (perf_report.cpp gathers it, the launcher sends it: nx2/perf_report.py): what a
    player who ticked "Send performance statistics" in the launcher sends about their frames, split by the map they were
    on. Every few minutes and at the end the game writes one summary, the counts since the one before, into the game folder's
-   perf_pending folder; the launcher sends them to the perf relay (Bean-Ops deploy/perf-relay/perf_relay.py, whose format
-   this is) at its next start, and deletes them.
+   perf_pending folder; the launcher sends them to the perf relay (Longshot-api's telemetry, /telemetry/perf: telemetry/perf there, whose
+   format this is) at its next start, and deletes them.
 
    Plain functions and a summary's data: tests/test_perf_report.cpp checks them. The bucket lists are the relay's
    (FRAME_BUCKETS_MS, GPU_BUCKETS_MS): change both together. */

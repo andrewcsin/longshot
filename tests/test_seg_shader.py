@@ -20,6 +20,9 @@ Every module this tree emits must pass no pointer into a storage (or uniform) bu
 (reports/2026-11-14-msl-arrayptr.md). --changed-segmented, with a base tree of this back end's generation: the modules of a
 program with a descriptor in pieces may differ from the base's (each is listed), every other must be byte for byte the base's,
 and the CPU runs of the compare-exchange loop programs (*.cpurun) must be the base's word for word.
+(TexOrder) The order-* modules are made with Profile::materialize_image_reads: every image read stored at once, their CPU runs equal
+to the modules without it. A base tree without the flag builds them with TEX_ORDER_BASE (the rule not applied) and they are not
+compared; --source against such a tree applies the rule, and fails.
 """
 # SPDX-License-Identifier: GPL-3.0-or-later
 import argparse
@@ -70,6 +73,12 @@ def base_kind(tree):
 
 
 NULL_PREFIXES = ('null-', 'nullseg-', 'nullcodec-', 'nullcodecseg-')   # (NullShader's modules, Profile::emulate_null_descriptors on)
+# (TexOrder's modules: Profile::materialize_image_reads on where the tree has it; a base tree without the flag emits them unchanged)
+ORDER_PREFIX = 'order-'
+
+
+def has_order_flag(tree):
+    return 'materialize_image_reads' in (tree / 'gpu/vk/eden/shader_recompiler/profile.h').read_text(encoding='utf-8')
 
 
 def presence_programs_text(path, folder):
@@ -163,13 +172,13 @@ def segmented_module(name):
     return name.startswith(('seg-', 'nullseg-', 'codecseg-', 'nullcodecseg-')) or '-seg' in name or name == 'arm-e.spv'
 
 
-def build_and_run(args, tree, folder, base, extra=()):
+def build_and_run(args, tree, folder, base, extra=(), defines=()):
     vk = tree / 'gpu/vk'
     sources = sorted({p for directory in ('eden/shader_recompiler/backend/spirv',
                       'eden/shader_recompiler/frontend/ir', 'eden/shader_recompiler/ir_opt', 'sirit/src')
                       for p in (vk / directory).rglob('*.cpp')})
     flags = ['-std=c++20', '-include', str(vk / 'compat' / 'longshot_env.h'), '-O1', '-w', '-D_CRT_SECURE_NO_WARNINGS',
-             '-DVK_NO_PROTOTYPES', '-DMKWVK_INCLUDES=2']
+             '-DVK_NO_PROTOTYPES', '-DMKWVK_INCLUDES=2', *defines]
     if base:
         flags.append(base)
     if args.arch:
@@ -249,12 +258,16 @@ def main():
             sum(not c for c in passing.values()), len(passing)), flush=True)
         if not any(p.name.startswith('msl-') for p in spvs) or not any(modules.glob('*.cpurun')):
             failures.append('no MslArrayPtr module or CPU run')
+        if not any(p.name.startswith(ORDER_PREFIX) for p in spvs):
+            failures.append('no TexOrder module (Profile::materialize_image_reads)')
         if args.presence_map:
             write_presence_map(args.presence_map, emitted.stdout)
         if args.base_tree:
             (folder / 'base').mkdir()
             kind = base_kind(args.base_tree.resolve())
-            base_emitted, base_modules = build_and_run(args, args.base_tree.resolve(), folder / 'base', kind)
+            # (TexOrder: a base without Profile::materialize_image_reads emits its order- modules plain, the rule not applied there)
+            defines = () if has_order_flag(args.base_tree.resolve()) else ('-DTEX_ORDER_BASE=1',)
+            base_emitted, base_modules = build_and_run(args, args.base_tree.resolve(), folder / 'base', kind, defines=defines)
             if base_emitted.returncode:
                 failures.append('base fixture exit %d' % base_emitted.returncode)
             theirs = sorted(base_modules.glob('*.spv'))
@@ -267,12 +280,16 @@ def main():
                 if sorted(p.name for p in theirs) != sorted(p.name for p in spvs):
                     failures.append('the base tree emitted another set of modules than this tree')
             elif kind == '-DNULL_SHADER_BASE=1':   # (every module of the base's generation compared; ours adds the null ones)
-                if sorted(p.name for p in theirs) != sorted(p.name for p in spvs if not p.name.startswith(NULL_PREFIXES + ('msl-',))):
+                if sorted(p.name for p in theirs) != sorted(p.name for p in spvs if not p.name.startswith(NULL_PREFIXES + ('msl-', ORDER_PREFIX))):
                     failures.append('the base tree emitted another set of modules than this tree without its null ones')
-            same, changed = 0, []
+            # (a base without the flag emits the order- modules without it: theirs are the plain programs, not compared)
+            skip_order = not has_order_flag(args.base_tree.resolve())
+            same, changed, skipped = 0, [], 0
             for spv in theirs:
                 ours = modules / spv.name
-                if ours.exists() and ours.read_bytes() == spv.read_bytes():
+                if skip_order and spv.name.startswith(ORDER_PREFIX):
+                    skipped += 1
+                elif ours.exists() and ours.read_bytes() == spv.read_bytes():
                     same += 1
                 elif ours.exists() and not kind and args.changed_segmented and segmented_module(spv.name):
                     changed.append(spv.name)
@@ -280,6 +297,8 @@ def main():
                     failures.append(spv.name + ': not byte for byte the base tree\'s')
             if changed:
                 print('changed segmented modules (%d): %s' % (len(changed), ', '.join(changed)), flush=True)
+            if skipped:
+                print('base tree without Profile::materialize_image_reads: its %d order- modules not compared' % skipped, flush=True)
             if not kind:   # (MslArrayPtr: the CPU runs, word for word)
                 runs, base_runs = sorted(modules.glob('*.cpurun')), sorted(base_modules.glob('*.cpurun'))
                 if [p.name for p in runs] != [p.name for p in base_runs]:

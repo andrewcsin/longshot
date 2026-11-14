@@ -34,6 +34,13 @@ def main():
     # (the table's only ways in and out, which keep the live imports' reach the scans stop at: gpu/vk/import_reach.h)
     reach_at=source.index('import_reach::Reach live_reach;');reach=source[reach_at:source.index('\n',reach_at)]
     table=block(source,'std::map<uint64_t, Pool>::iterator imported_add(')+'\n'+block(source,'std::map<uint64_t, Pool>::node_type imported_take(')
+    # (alias isolation's globals and the admission types the lookup's guards read since ae1d7812: off, as on Windows and Linux;
+    # the Apple route is tests/test_alias_admission.py's)
+    at=source.index('bool alias_isolation = false;')
+    isolation=source[at:source.index('\n',source.index('bool admitting = false;',at))]
+    internal=(ROOT/'gpu/vk/vk_internal.h').read_text(encoding='utf-8')
+    at=internal.index('enum class DemandClass ')
+    admission=internal[at:internal.index('\n',at)]+'\n'+block(internal,'struct AdmissionStats {')+';'
     fixture='''#include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -62,7 +69,10 @@ void bg_start() { bg_starts++; } // Recording spy: no thread or GPU import is st
 void logf(const char*,...){} void bg_drain(){}
 void guest_pages_set(uint64_t,uint64_t,uint64_t){}
 void retire_pool(std::map<uint64_t,Pool>::iterator it) { imported_take(it);last_pool=nullptr;std::fill(std::begin(pool_cache),std::end(pool_cache),nullptr);retires++; }
+using VkDeviceMemory=struct VkDeviceMemory_T*;
+#define VK_NULL_HANDLE nullptr
 enum { VK_SUCCESS = 0 };
+'''+isolation+'\n'+admission+'''
 thread_local bool import_cooling = false;
 thread_local int import_result = 0;
 bool import_on_hold(uint64_t, uint64_t) { import_cooling = false; return false; }
@@ -72,6 +82,7 @@ bool mirror_on() { return true; } // (import_chunk's default: 4 MB with VRAM mir
     p.lo=lo;p.hi=hi;imports++;return true;
 }
 '''+prefetch+'\n'+chunking+'\n'+lookup+'\n'+cache+'''
+bool alias_conflict(uint64_t,uint64_t,VkDeviceMemory) { return false; } // (alias isolation is off here: tests/test_alias_admission.py)
 int check_prefetch(int mode) {
     const uint64_t base=0x1000000000ull,chunk=16ull<<20;
     guest_pools.push_back({base,base+8*chunk});

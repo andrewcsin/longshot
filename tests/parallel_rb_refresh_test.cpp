@@ -117,18 +117,32 @@ thread_local uint64_t tl_seg = 0;
 uint32_t epoch = 0;
 #include "rb_texture.inc"
 
-/// A storage descriptor bound as vk_draw.cpp binds it (its actual code: the bare entries' guess, then the binding)
+/// A storage descriptor bound as vk_draw.cpp binds it: storage_binding's actual lines (the bare entries' guess, then the range
+/// bound; the descriptor's words given, Fritchii's native_global_bounds pass left out), then build_descriptors' actual binding
 struct Desc {
     uint32_t count;
     bool is_written;
     uint32_t cbuf_index, cbuf_offset;
 };
-BufferRef bind_storage(const Desc& d, uint64_t addr, uint64_t size, uint64_t* base_out) {
+struct Words {   // (the descriptor's address and size words, as storage_binding reads them from the stage's banks)
+    uint64_t addr, size;
+};
+struct Stage {};
+#include "rb_storagebinding.inc"
+StorageBinding storage_binding(const Words& s, const Stage&, const Desc& d, uint32_t, uint64_t salign) {
     static const uint64_t bare_read = 64ull << 20;   // (the device's reach)
-    const uint64_t salign = 16;                      // (minStorageBufferOffsetAlignment)
-    bool bare = false;
+    StorageBinding b;
+    b.addr = s.addr, b.size = s.size;
+#include "rb_storage.inc"
+    return b;
+}
+BufferRef bind_storage(const Desc& d, uint64_t entry_addr, uint64_t entry_size, uint64_t* base_out) {
+    const Words s{entry_addr, entry_size};
+    const Stage st{};
+    const uint32_t k = 0;
+    const uint64_t salign = 16;   // (minStorageBufferOffsetAlignment)
 #include "rb_draw.inc"
-    (void)t0;
+    (void)t0, (void)size;
     *base_out = base;
     return b;
 }

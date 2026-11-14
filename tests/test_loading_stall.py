@@ -61,7 +61,7 @@ def check_source(fails):
                    "if (board_on) span = compile_board().play_begin(compile_tag.words);",
                    "const bool beside = board_on && compile_board().overlapped(span);",
                    "if (board_on) compile_board().play_end(span);",
-                   "&& beside && r == VK_ERROR_INITIALIZATION_FAILED && compute_alone_tries() > 0;",
+                   "&& beside && r == VK_ERROR_INITIALIZATION_FAILED && alone_left(compile_tag) > 0;",
                    retry_block, "q.compute_state.store(2, std::memory_order_release);"):
         if needle not in build:
             fails.append("dispatch's build lacks: " + needle)
@@ -80,7 +80,7 @@ def check_source(fails):
         if "compile_board()" in line and "board_on" not in line:
             fails.append("dispatch: a board call not behind compiler_service: " + line.strip())
     one = part("void compute_alone_one(Program& q) {")
-    for needle in ("precompile_handoff::retry_alone(\n            compile_board(), compute_alone_tries(),",
+    for needle in ("precompile_handoff::retry_alone(\n            compile_board(), alone_left(t),",
                    "q.compute_pipeline = pl;", "if (!made) {", "q.failed = true;",
                    "q.compute_state.store(2, std::memory_order_release);\n    compile_board().unwant();"):
         if needle not in one:

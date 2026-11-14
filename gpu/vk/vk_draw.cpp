@@ -1131,6 +1131,37 @@ precompile_handoff::Board& compile_board() {
     static precompile_handoff::Board board(precompile_handoff::giant_words(getenv("RX_VK_GIANT_WORDS")));
     return board;
 }
+/// RX_VK_ALONE_TRIES (precompile_handoff.h alone_tries): how many tries alone a program has in all, in compile_board()'s one place
+/// for them, a giant of the precompile's (behind_worker's compute_alone) and a dispatch's build (compute_retry_alone) together; 2
+/// unset, 0 none
+unsigned compute_alone_tries() {
+    static const unsigned n = precompile_handoff::alone_tries(getenv("RX_VK_ALONE_TRIES"));
+    return n;
+}
+/// The tries alone the program t names may still have (Board::alone_left), and one of them as it goes, with its number
+unsigned alone_left(const precompile_handoff::Tag& t) {
+    return compile_board().alone_left(t.key, t.variant, compute_alone_tries());
+}
+unsigned alone_spend(const precompile_handoff::Tag& t) { return compile_board().alone_spend(t.key, t.variant); }
+/// A try alone's lines, in one wording for the precompile's (who "precompile: ") and play's (who ""): when it is asked for (where it
+/// failed, and what goes on meanwhile), after each try (k: the program's try, whichever path had the ones before), and once a
+/// program when it has had them all and is not made (what then; Board::alone_used_up)
+void alone_asked(const char* who, const precompile_handoff::Tag& t, int r, const char* where, const char* meanwhile) {
+    logf("vk: %s%s %016llx variant %016llx (%s, %llu SPIR-V words) not made (%d) %s (Metal's compiler service may have ended under "
+         "it): tried again alone, at most %u more times (RX_VK_ALONE_TRIES); %s", who, t.kind, (unsigned long long)t.key,
+         (unsigned long long)t.variant, t.stage, (unsigned long long)t.words, r, where, alone_left(t), meanwhile);
+}
+void alone_tried(const char* who, const precompile_handoff::Tag& t, unsigned k, double waited_s, bool made, int r) {
+    logf("vk: %s%s %016llx variant %016llx (%s, %llu SPIR-V words) tried again alone (%u of %u, no other giant compile in flight, "
+         "after %.1f s waiting; RX_VK_ALONE_TRIES): %s (%d)", who, t.kind, (unsigned long long)t.key, (unsigned long long)t.variant,
+         t.stage, (unsigned long long)t.words, k, compute_alone_tries(), waited_s, made ? "made" : "not made", r);
+}
+void alone_used_up(const char* who, const precompile_handoff::Tag& t, const char* then) {
+    if (!compile_board().alone_used_up(t.key, t.variant, compute_alone_tries())) return;
+    logf("vk: %s%s %016llx variant %016llx (%s, %llu SPIR-V words) not made alone either: its %u tries alone are used up "
+         "(RX_VK_ALONE_TRIES, the precompile's and play's together), none more for it: %s", who, t.kind, (unsigned long long)t.key,
+         (unsigned long long)t.variant, t.stage, (unsigned long long)t.words, compute_alone_tries(), then);
+}
 /// RX_VK_SLOW_COMPILE_S=<s>: a pipeline compile running longer is named while it runs and when it ends, and written to the slow
 /// list. 10 where compiler_service is on, none elsewhere unless set; 0: none. Read at the first compile, after the device is made
 double slow_compile_s() {
@@ -9592,7 +9623,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         if (pre->caches) worker_caches_merge(*pre->caches, "the precompile, behind the game");
         logf("vk: precompile: behind the game: done, %zu of %zu items, %.1f s after the game started (compute pipelines: %zu from the "
              "caches, %zu compiled, %zu not made, %zu that play had begun; %zu noted pipelines not made, each made at its first draw; "
-             "%zu giant compiles deferred while others ran, RX_VK_GIANT_COMPILES; %zu failed ones tried once more alone)",
+             "%zu giant compiles deferred while others ran, RX_VK_GIANT_COMPILES; %zu tries alone of failed ones, RX_VK_ALONE_TRIES)",
              pre->done.load(), total, (double)(steady_ns() - pre->handed_ns.load()) / 1e9, pre->computes_cached.load(),
              pre->computes_compiled.load(), pre->computes_failed.load(), pre->computes_to_play.load(), pre->notes_failed.load(),
              pre->giants->deferred_in_all(), pre->giants->solos());
@@ -9687,41 +9718,58 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         bool giant = false;          // (that run is a giant compile's: one of the places Giants bounds, until the run ends)
         precompile_handoff::ThreadQos thread_qos;   // (this thread's QoS class: below the game's behind it and for a giant)
         // (a giant compute compile that failed, its compiler service having ended under it as in runs 12 to 18: its place given
-        // back, then once more alone, with a new pipeline cache, once no other giant is in flight and none is held (Giants::solo).
-        // Its compute_state stays claimed meanwhile, so a dispatch leaves it to this worker)
+        // back, then tried again alone, with a new pipeline cache, in compile_board()'s one place for that, behind play's, each try
+        // once no giant compile is in flight, none is held and play waits for none (Giants::solo), while the program has tries alone
+        // left (RX_VK_ALONE_TRIES in all, play's included: alone_left). Its compute_state stays claimed meanwhile, so a dispatch
+        // leaves it to this worker; not made, its first dispatch makes it, with no try alone if none is left)
         const auto compute_alone = [&](const VkComputePipelineCreateInfo& ci) -> VkPipeline {
+            const precompile_handoff::Tag t = compile_tag;
+            if (!alone_left(t)) {   // (RX_VK_ALONE_TRIES=0, or its tries used up)
+                alone_used_up("precompile: ", t, "made at its first dispatch");
+                return VK_NULL_HANDLE;
+            }
+            alone_asked("precompile: ", t, VK_ERROR_INITIALIZATION_FAILED, "among the giant compiles",
+                        "its place among them given back meanwhile");
             const size_t ticket = pre->giants->solo_ask();
             giant = false;   // (its place is given back: not ended again at the run's end)
-            const int64_t asked = steady_ns();
-            while (!pre->giants->solo(ticket)) {
-                if (prepare_stopped()) {
-                    pre->giants->solo_cancel(ticket);
-                    return VK_NULL_HANDLE;
+            for (;;) {
+                const int64_t asked = steady_ns();
+                while (!pre->giants->solo(ticket)) {
+                    if (prepare_stopped()) {
+                        pre->giants->solo_cancel(ticket);
+                        return VK_NULL_HANDLE;
+                    }
+                    Sleep(100);
                 }
-                Sleep(100);
+                const double waited_s = (double)(steady_ns() - asked) / 1e9;
+                const unsigned k = alone_spend(t);   // (one of the program's tries alone, whichever path has the others)
+                compile_retry = precompile_handoff::Retry::Fresh;
+                VkPipeline made = VK_NULL_HANDLE;
+                const VkResult r = cached_compute(&ci, &made);
+                if (r != VK_SUCCESS) made = VK_NULL_HANDLE;
+                pre->giants->solo_end();
+                alone_tried("precompile: ", t, k, waited_s, made != VK_NULL_HANDLE, (int)r);
+                if (made) return made;
+                if (!alone_left(t)) break;
+                pre->giants->solo_again(ticket);   // (its next try, behind the ones asked meanwhile)
             }
-            const precompile_handoff::Tag t = compile_tag;
-            logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words): its compile failed among other giant compiles; "
-                 "tried once more alone after %.1f s, when none was in flight", t.kind, (unsigned long long)t.key,
-                 (unsigned long long)t.variant, t.stage, (unsigned long long)t.words, (double)(steady_ns() - asked) / 1e9);
-            compile_retry = precompile_handoff::Retry::Fresh;
-            VkPipeline made = VK_NULL_HANDLE;
-            if (cached_compute(&ci, &made) != VK_SUCCESS) made = VK_NULL_HANDLE;
-            pre->giants->solo_end();
-            return made;
+            alone_used_up("precompile: ", t, "made at its first dispatch, with no try alone");
+            return VK_NULL_HANDLE;
         };
-        // (a giant deferred while the bound is reached, while the game has shown no frame, or while play waits for a compile
-        // (Board): named once, with how many have been so far)
+        // (a giant deferred while the bound is reached, while the game has shown no frame, while play waits for a compile or while
+        // a failed one is tried again alone (Board): named once, with how many have been so far)
         const auto deferred = [&](size_t at, size_t count) {
             const precompile_handoff::Tag t = tag_of(pre->order[at]);
-            if (compile_board().holds()) {
+            if (compile_board().wanted())
                 logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words) deferred: play waits for a compile, which goes "
                      "ahead of every giant not started yet (%u giant compiles in flight); built once it ends (%zu deferred so far)",
                      t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage, (unsigned long long)t.words,
                      compile_board().giants(), count);
-                return;
-            }
-            if (pre->giants->held())
+            else if (compile_board().alone_waiting() || compile_board().alone_running())
+                logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words) deferred: a failed compile is tried again alone, "
+                     "with no giant compile beside it (RX_VK_ALONE_TRIES); built once it ends (%zu deferred so far)", t.kind,
+                     (unsigned long long)t.key, (unsigned long long)t.variant, t.stage, (unsigned long long)t.words, count);
+            else if (pre->giants->held())
                 logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words) deferred: behind the game no compile of more "
                      "than %llu SPIR-V words starts until the game has shown a frame (RX_VK_GIANT_HOLD_PRESENTS); built after that "
                      "(%zu deferred so far)", t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage,
@@ -10463,12 +10511,8 @@ const char* why_no_program(const Program* cp, const NvnState& s) {
     return "its program or its compute pipeline failed";
 }
 
-// ---- (longshot, compiler_service: MoltenVK) a dispatch's compute pipeline that failed beside a giant compile, tried again alone ----
-/// RX_VK_ALONE_TRIES (precompile_handoff.h alone_tries): 2 unset, 0 none
-unsigned compute_alone_tries() {
-    static const unsigned n = precompile_handoff::alone_tries(getenv("RX_VK_ALONE_TRIES"));
-    return n;
-}
+// ---- (longshot, compiler_service: MoltenVK) a dispatch's compute pipeline that failed beside a giant compile, tried again alone
+// (in compile_board()'s one place for tries alone, ahead of the precompile's, with the tries the program has left: alone_left) ----
 std::mutex alone_mu;
 std::condition_variable alone_cv;
 std::deque<Program*> alone_queue;
@@ -10477,41 +10521,49 @@ bool compute_retry_pending(const Program& p) {
     std::lock_guard lk(alone_mu);
     return alone_pending.count(&p) != 0;
 }
-/// One retry alone: at most compute_alone_tries() times, each once no giant compile is in flight and with none beginning beside it
-/// (precompile_handoff.h retry_alone). Made: its pipeline kept; not made alone either: failed, as a compile that fails is. Then its
-/// compute_state is 2 and the want its dispatch's build took is let go
+/// One retry alone: as many times as the program has tries alone left (alone_left: RX_VK_ALONE_TRIES in all, the precompile's
+/// counted), each once no giant compile is in flight and with none beginning beside it (precompile_handoff.h retry_alone), with a new
+/// pipeline cache as the precompile's tries alone (Retry::Fresh). Made: its pipeline kept; not made alone either: failed, as a
+/// compile that fails is, its tries used up said once. Then its compute_state is 2 and the want its dispatch's build took is let go
 void compute_alone_one(Program& q) {
     const precompile_handoff::Tag t = compute_tag(q);
     bool made = false;
     VkResult last = VK_ERROR_INITIALIZATION_FAILED;
     const auto t0 = std::chrono::steady_clock::now();
+    auto asked = t0;
+    double waited_s = 0;
+    unsigned k_had = 0;   // (the program's try alone, the precompile's counted too)
     try {
         made = precompile_handoff::retry_alone(
-            compile_board(), compute_alone_tries(),
+            compile_board(), alone_left(t),
             [&](unsigned) {
+                waited_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - asked).count();
+                k_had = alone_spend(t);
                 VkComputePipelineCreateInfo ci = compute_pipeline_info(q, true);
                 VkPipeline pl = VK_NULL_HANDLE;
                 const Tagged named(t);   // (what a slow compile's line names)
+                compile_retry = precompile_handoff::Retry::Fresh;
                 last = cached_compute(&ci, &pl);
+                compile_retry = precompile_handoff::Retry::Now;
                 if (last != VK_SUCCESS || !pl) return false;
                 q.compute_pipeline = pl;
                 return true;
             },
-            [&](unsigned k, bool ok) {
-                logf("vk: compute pipeline of %016llx variant %016llx (%llu SPIR-V words), tried again alone (%u of %u, no other giant "
-                     "compile in flight; RX_VK_ALONE_TRIES): %s (%d)", (unsigned long long)t.key, (unsigned long long)t.variant,
-                     (unsigned long long)t.words, k, compute_alone_tries(), ok ? "made" : "not made", (int)last);
+            [&](unsigned, bool ok) {
+                alone_tried("", t, k_had, waited_s, ok, (int)last);
+                asked = std::chrono::steady_clock::now();
             });
     } catch (const std::exception& e) {
+        compile_retry = precompile_handoff::Retry::Now;
         logf("vk: compute pipeline of %016llx: its retry alone failed: %s", (unsigned long long)t.key, e.what());
     } catch (...) {
+        compile_retry = precompile_handoff::Retry::Now;
         logf("vk: compute pipeline of %016llx: its retry alone failed", (unsigned long long)t.key);
     }
     if (!made) {
         q.compute_pipeline = VK_NULL_HANDLE;
         q.failed = true;
-        logf("vk: compute pipeline of %016llx variant %016llx not made alone either (%u tries): its dispatches are left out",
-             (unsigned long long)t.key, (unsigned long long)t.variant, compute_alone_tries());
+        alone_used_up("", t, "its dispatches are left out");
     }
     st_pipeline_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
     st_pipelines++;
@@ -10551,10 +10603,7 @@ void compute_retry_alone(Program& q, VkResult first) {
             }
         }).detach();
     });
-    const precompile_handoff::Tag t = compute_tag(q);
-    logf("vk: compute pipeline of %016llx variant %016llx (%llu SPIR-V words) not made (%d) beside another giant compile (Metal's "
-         "compiler service may have ended under it): tried again alone, at most %u times; its dispatches are left out until then",
-         (unsigned long long)t.key, (unsigned long long)t.variant, (unsigned long long)t.words, (int)first, compute_alone_tries());
+    alone_asked("", compute_tag(q), (int)first, "beside another giant compile", "its dispatches are left out until then");
     std::lock_guard lk(alone_mu);
     alone_pending.insert(&q);
     alone_queue.push_back(&q);
@@ -10733,12 +10782,15 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                 const VkResult r = cached_compute(&ci, &made);
                 const bool beside = board_on && compile_board().overlapped(span);
                 if (board_on) compile_board().play_end(span);
-                const bool retry = (r != VK_SUCCESS || !made) && beside && r == VK_ERROR_INITIALIZATION_FAILED && compute_alone_tries() > 0;
+                // (a failure beside a giant compile, while the program has tries alone left: tried again alone; with none left (the
+                // precompile's or play's had them all), failed, as a failure alone twice is the program's own, and said once)
+                const bool retry = (r != VK_SUCCESS || !made) && beside && r == VK_ERROR_INITIALIZATION_FAILED && alone_left(compile_tag) > 0;
                 if (retry) {
                     if (made) vkDestroyPipeline(dev.device, made, nullptr);
                 } else if (r != VK_SUCCESS || !made) {
                     static std::atomic<int> told{0};
                     if (told++ < 20) logf("vk: compute pipeline of %016llx not made (%d)", (unsigned long long)q.key, (int)r);
+                    if (beside && r == VK_ERROR_INITIALIZATION_FAILED) alone_used_up("", compile_tag, "its dispatches are left out");
                     q.failed = true;
                 } else {
                     q.compute_pipeline = made;

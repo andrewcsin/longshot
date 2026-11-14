@@ -24,9 +24,10 @@
 //   never dropped, while the workers take the smaller items, and taken as soon as one of them ends (Giants);
 // - behind the game no giant starts until the game has shown its first frame (Giants::hold): run 17's game thread waited about
 //   four minutes in its first submit, for a driver blit program whose compile request was queued behind giants on Metal's
-//   compiler connections; and the workers build behind the game, and every giant, at a QoS class below the game's (Qos).
-// - behind the game, a compile play waits for goes ahead of every giant not started yet, and one of play's that failed beside a
-//   giant compile is tried again alone (Board).
+//   compiler connections; and the workers build behind the game, and every giant, at a QoS class below the game's (Qos);
+// - behind the game, a compile play waits for goes ahead of every giant not started yet (Board);
+// - a failed compile is tried again alone in one place for both, a giant of the precompile's (Giants::solo) and one of play's that
+//   failed beside a giant compile (retry_alone), play's first, with RX_VK_ALONE_TRIES tries alone a program in all (Board).
 // Every other driver keeps Rule::Classic, which is the rule as it was, and none of the rest.
 //
 // No Vulkan here: tests/test_precompile_handoff.py runs it with a create that blocks.
@@ -174,11 +175,17 @@ inline uint64_t giant_words(const char* e) { return e && *e ? (uint64_t)std::str
 /// compile (VK_ERROR_INITIALIZATION_FAILED, compile_again in vk_draw.cpp), and a compute pipeline that failed where a dispatch
 /// made it was failed for good: its program was never picked again (vk_shader.cpp program_pick). Here:
 /// - a compile play waits for (a dispatch's compute pipeline not made yet) is wanted (want) from when it is asked for until it
-///   ends: while one is, the precompile starts no giant (Giants::share); play's own compiles never wait on the giant bound;
-/// - a compile of play's that failed while another giant compile was in flight (overlapped) is tried again alone (retry_alone):
-///   once no giant compile is in flight, with none beginning beside it, a bounded number of times;
-/// - a giant compile of play's waits only while such a retry runs (play_begin), never for the precompile's giants.
-/// One board a process (vk_draw.cpp compile_board); no Vulkan here: tests/loading_stall_test.cpp drives it with threads
+///   ends: while one is, the precompile starts no giant (Giants::share) and tries none of its own alone; play's own compiles never
+///   wait on the giant bound;
+/// - the one place where a failed compile is tried again alone (alone_ask, alone_go; alone_begin): a compile of play's that failed
+///   while another giant compile was in flight (overlapped; retry_alone), and a giant of the precompile's that failed
+///   (Giants::solo). One try alone at a time, once no giant compile is in flight, with none beginning beside it; play's tries go
+///   ahead of the precompile's, each in the order asked; each program has alone_tries tries alone in all, the precompile's and
+///   play's together (alone_left, alone_spend; RX_VK_ALONE_TRIES): a failure that persists alone that often is the program's own,
+///   and more tries would only hold the giants back again. Used up, it is said once (alone_used_up);
+/// - a giant compile of play's waits only while a try alone runs (play_begin), never for the precompile's giants.
+/// One board a process (vk_draw.cpp compile_board); no Vulkan here: tests/loading_stall_test.cpp and tests/retry_alone_test.cpp
+/// drive it with threads
 class Board {
 public:
     explicit Board(uint64_t words = 100000) : words_(words) {}
@@ -198,10 +205,10 @@ public:
         std::lock_guard lk(mu_);
         return wanted_;
     }
-    /// Whether the precompile is to start no giant compile now: play wants one, or a retry waits to run alone or runs
+    /// Whether the precompile is to start no giant compile now: play wants one, or a try alone is queued or runs
     bool holds() const {
         std::lock_guard lk(mu_);
-        return wanted_ || alone_waiting_ || alone_running_;
+        return wanted_ || !queue_.empty() || alone_running_;
     }
     /// A giant compile in flight: the precompile's (Giants, while it shares this board) or play's (play_begin)
     void giant_begin() {
@@ -223,7 +230,7 @@ public:
         unsigned in_flight = 0; // (giant compiles in flight as it began)
         bool giant = false;     // (it is one: counted in flight until play_end)
     };
-    /// One of play's compiles of this many SPIR-V words begins: a giant one waits while a retry runs alone, then counts in flight
+    /// One of play's compiles of this many SPIR-V words begins: a giant one waits while a try alone runs, then counts in flight
     Span play_begin(uint64_t w) {
         std::unique_lock lk(mu_);
         Span s;
@@ -242,44 +249,123 @@ public:
         std::lock_guard lk(mu_);
         return s.in_flight > 0 || begun_ - s.begun > (s.giant ? 1u : 0u);
     }
-    /// A retry alone: waits until no giant compile is in flight and no other retry runs (none starting meanwhile: holds), then runs
-    /// with none beginning beside it until alone_end
+    /// A try alone asked for (play: a dispatch's build; else one of the precompile's giants): queued ahead of every one of the
+    /// precompile's if play's, behind the ones of its kind asked before. The ticket goes when alone_go says so; alone_end after its
+    /// try, alone_cancel if it never goes, alone_again to queue the same ticket for its next try (behind the ones asked meanwhile)
+    size_t alone_ask(bool play) {
+        std::lock_guard lk(mu_);
+        const size_t ticket = ++tickets_;
+        queue_locked(ticket, play);
+        return ticket;
+    }
+    void alone_again(size_t ticket, bool play) {
+        std::lock_guard lk(mu_);
+        queue_locked(ticket, play);
+    }
+    /// Whether the ticket's try goes now, and if so it runs (until alone_end): first in the queue, no giant compile in flight, no
+    /// other try running, and for one of the precompile's no compile that play waits for
+    bool alone_go(size_t ticket) {
+        std::lock_guard lk(mu_);
+        if (!may_go(ticket)) return false;
+        go_locked();
+        return true;
+    }
+    void alone_cancel(size_t ticket) {
+        std::lock_guard lk(mu_);
+        for (auto it = queue_.begin(); it != queue_.end(); ++it)
+            if (it->ticket == ticket) {
+                queue_.erase(it);
+                break;
+            }
+        cv_.notify_all();
+    }
+    /// Play's try alone (retry_alone): asked for, then waits until it goes, and runs with none beginning beside it until alone_end
     void alone_begin() {
         std::unique_lock lk(mu_);
-        alone_waiting_++;
-        cv_.wait(lk, [this] { return giants_ == 0 && !alone_running_; });
-        alone_waiting_--;
-        alone_running_ = true;
+        const size_t ticket = ++tickets_;
+        queue_locked(ticket, true);
+        cv_.wait(lk, [&] { return may_go(ticket); });
+        go_locked();
     }
     void alone_end() {
         std::lock_guard lk(mu_);
         alone_running_ = false;
         cv_.notify_all();
     }
+    /// The tries alone queued and not gone yet
     unsigned alone_waiting() const {
         std::lock_guard lk(mu_);
-        return alone_waiting_;
+        return (unsigned)queue_.size();
     }
     bool alone_running() const {
         std::lock_guard lk(mu_);
         return alone_running_;
     }
+    /// The tries alone that went, play's and the precompile's
+    size_t alones() const {
+        std::lock_guard lk(mu_);
+        return alones_;
+    }
+    /// A program's tries alone (by its key and variant), the precompile's and play's together, against one total of tries
+    /// (RX_VK_ALONE_TRIES): alone_left says how many it may still have; alone_spend counts one as it goes and gives its number;
+    /// alone_used_up is true once a program, when asked after it has had them all (with tries 0, never: none were given)
+    unsigned alone_left(uint64_t key, uint64_t variant, unsigned tries) const {
+        std::lock_guard lk(mu_);
+        const auto it = spent_.find({key, variant});
+        const unsigned had = it == spent_.end() ? 0u : it->second.had;
+        return had < tries ? tries - had : 0u;
+    }
+    unsigned alone_spend(uint64_t key, uint64_t variant) {
+        std::lock_guard lk(mu_);
+        return ++spent_[{key, variant}].had;
+    }
+    bool alone_used_up(uint64_t key, uint64_t variant, unsigned tries) {
+        std::lock_guard lk(mu_);
+        Spent& s = spent_[{key, variant}];
+        if (!tries || s.had < tries || s.told) return false;
+        return s.told = true;
+    }
 
 private:
+    struct Queued {
+        size_t ticket;
+        bool play;
+    };
+    struct Spent {
+        unsigned had = 0;   // (tries alone it has had)
+        bool told = false;  // (alone_used_up said so)
+    };
+    void queue_locked(size_t ticket, bool play) {   // (under mu_)
+        auto at = queue_.end();
+        if (play) at = std::find_if(queue_.begin(), queue_.end(), [](const Queued& q) { return !q.play; });
+        queue_.insert(at, Queued{ticket, play});
+    }
+    bool may_go(size_t ticket) const {   // (under mu_)
+        return !giants_ && !alone_running_ && !queue_.empty() && queue_.front().ticket == ticket &&
+               (queue_.front().play || !wanted_);
+    }
+    void go_locked() {   // (under mu_, may_go)
+        queue_.pop_front();
+        alone_running_ = true, alones_++;
+    }
     mutable std::mutex mu_;
     std::condition_variable cv_;
     const uint64_t words_;
-    unsigned wanted_ = 0, giants_ = 0, alone_waiting_ = 0;
+    unsigned wanted_ = 0, giants_ = 0;
     bool alone_running_ = false;
     uint64_t begun_ = 0;
+    std::deque<Queued> queue_;
+    size_t tickets_ = 0, alones_ = 0;
+    std::map<std::pair<uint64_t, uint64_t>, Spent> spent_;   // (the programs that had a try alone)
 };
 
-/// RX_VK_ALONE_TRIES: how many times a compile of play's that failed beside another giant compile is tried again alone, 2 unset;
-/// 0: none (it is failed at once, as before)
+/// RX_VK_ALONE_TRIES: how many tries alone a program has in all (Board::alone_left), the precompile's for one of its giants that
+/// failed and play's for a dispatch's build that failed beside another giant compile together, 2 unset; 0: none (play's is failed at
+/// once, as before; the precompile's is left to its first dispatch)
 inline unsigned alone_tries(const char* e) { return e && *e ? (unsigned)std::strtoul(e, nullptr, 10) : 2u; }
 
-/// A compile tried again alone (Board): at most tries times, each once no giant compile is in flight and with none beginning beside
-/// it. attempt(k) says whether try k (from 1) made it; said(k, made) after each try. True once one did
+/// Play's compile tried again alone (Board): at most tries times, each once no giant compile is in flight and with none beginning
+/// beside it. attempt(k) says whether try k (from 1) made it; said(k, made) after each try. True once one did
 template <class Attempt, class Said> bool retry_alone(Board& board, unsigned tries, Attempt&& attempt, Said&& said) {
     for (unsigned k = 1; k <= tries; k++) {
         board.alone_begin();
@@ -345,8 +431,10 @@ public:
     unsigned cap() const { return cap_; }
     uint64_t words() const { return words_; }
     bool giant(uint64_t w) const { return cap_ && w > words_; }
-    /// The board play's compiles share (Board): while it holds (play wants a compile, or a retry waits to run alone or runs), no
-    /// giant starts here, deferred ones included; each giant run here is counted in flight on it until end()
+    /// The board play's compiles share (Board): while it holds (play wants a compile, or a try alone is queued or runs), no giant
+    /// starts here, deferred ones included; each giant run here is counted in flight on it until end(); and this precompile's
+    /// failed giants are tried again alone in its one place for that (solo), behind play's. With none shared, a board of its own
+    /// holds those tries alone
     void share(Board* board) {
         std::lock_guard lk(mu_);
         board_ = board;
@@ -420,66 +508,74 @@ public:
         return ever_;
     }
     /// A giant whose compile failed, as when Metal's compiler service ended under it (runs 12 to 18: an LLVM allocation failure
-    /// in a service instance holding up to 8 compiles, XPC_ERROR_CONNECTION_INTERRUPTED after Metal's retries): tried once more
-    /// alone. solo_ask() gives its place back and queues it; solo(ticket) says when it may go: no other giant in flight, the hold
-    /// over, and the ones asked before it gone. No giant starts while one is queued or runs alone. solo_end() after it, or
-    /// solo_cancel() if its worker is stopped before it went
+    /// in a service instance holding up to 8 compiles, XPC_ERROR_CONNECTION_INTERRUPTED after Metal's retries): tried again
+    /// alone, in the board's one place for tries alone (Board::alone_ask), behind play's. solo_ask() gives its place back and
+    /// queues it; solo(ticket) says when it may go: the hold over, no giant compile in flight (this precompile's or play's), no
+    /// other try alone running, no compile that play waits for, and the tries asked before it gone. No giant starts while one is
+    /// queued or runs alone. solo_end() after each try; solo_again(ticket) queues it for its next (RX_VK_ALONE_TRIES), behind those
+    /// asked meanwhile; solo_cancel() if its worker is stopped before it went
     size_t solo_ask() {
         std::lock_guard lk(mu_);
-        if (running_) running_--;
-        solo_.push_back(++tickets_);
-        return tickets_;
+        if (running_) {
+            running_--;
+            if (board_) board_->giant_end();
+        }
+        return slot().alone_ask(false);
+    }
+    void solo_again(size_t ticket) {
+        std::lock_guard lk(mu_);
+        slot().alone_again(ticket, false);
     }
     bool solo(size_t ticket) {
         std::lock_guard lk(mu_);
-        if (held_ || running_ || solo_.empty() || solo_.front() != ticket) return false;
-        solo_.pop_front();
-        running_ = 1, alone_ = true, solos_++;
+        if (held_ || running_ || !slot().alone_go(ticket)) return false;
+        running_ = 1, solos_++;
         peak_ = std::max(peak_, running_);
         return true;
     }
     void solo_end() {
         std::lock_guard lk(mu_);
         if (running_) running_--;
-        alone_ = false;
+        slot().alone_end();
     }
     void solo_cancel(size_t ticket) {
         std::lock_guard lk(mu_);
-        for (auto it = solo_.begin(); it != solo_.end(); ++it)
-            if (*it == ticket) {
-                solo_.erase(it);
-                return;
-            }
+        slot().alone_cancel(ticket);
     }
-    /// The giants that were tried once more alone
+    /// The tries alone of this precompile's failed giants
     size_t solos() const {
         std::lock_guard lk(mu_);
         return solos_;
     }
 
 private:
-    /// (under mu_) A giant may start: no hold, none alone or queued to go alone, and a place free
-    bool may_start() const { return !held_ && !alone_ && solo_.empty() && running_ < limit_; }
-    bool held_back() const { return board_ && board_->holds(); }   // (under mu_; the board never calls in here)
+    /// (under mu_) A giant may start: no hold and a place free; a try alone queued or running holds it back too (held_back)
+    bool may_start() const { return !held_ && running_ < limit_; }
+    /// (under mu_; the board never calls in here) Play wants a compile, or a try alone is queued or runs: on the board shared, or
+    /// on this precompile's own
+    bool held_back() const { return board_ ? board_->holds() : own_.holds(); }
     void begin_locked() {
         running_++, peak_ = std::max(peak_, running_);
         if (board_) board_->giant_begin();
     }
+    /// (under mu_) Where this precompile's tries alone queue: the board shared, else its own (which counts no giant: solo asks
+    /// running_ for those)
+    Board& slot() { return board_ ? *board_ : own_; }
     mutable std::mutex mu_;
     const unsigned cap_;
     const uint64_t words_;
     unsigned limit_, running_ = 0, peak_ = 0;
-    bool held_ = false, alone_ = false;
+    bool held_ = false;
     std::deque<std::pair<size_t, size_t>> deferred_;
-    std::deque<size_t> solo_;
-    size_t ever_ = 0, tickets_ = 0, solos_ = 0;
+    size_t ever_ = 0, solos_ = 0;
+    Board own_;
     Board* board_ = nullptr;
 };
 
 /// How vk_draw.cpp create_watched treats a compile that fails (VK_ERROR_INITIALIZATION_FAILED, which a compiler service that ended
 /// under it gives too): Now, once more at once with a new pipeline cache (compile_again); Later, not now, only said
-/// (compile_failed_later): a giant's, tried once more alone (Giants::solo); Fresh, that try, with a new pipeline cache from the
-/// start (its first one left the failed library in the cache it was compiled with)
+/// (compile_failed_later): a giant's in the precompile, tried again alone (Giants::solo); Fresh, a try alone (the precompile's or
+/// play's), with a new pipeline cache from the start (its first one left the failed library in the cache it was compiled with)
 enum class Retry { Now, Later, Fresh };
 
 /// RX_VK_GIANT_HOLD_PRESENTS: behind the game, no giant compile starts until the game has shown this many frames since the

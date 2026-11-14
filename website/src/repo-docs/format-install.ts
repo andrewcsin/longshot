@@ -28,16 +28,16 @@ function downloadButtons(body) {
     const links = [...list.matchAll(/- \[([^\]]+)\]\(([^)\s]+)\)/g)];
     const buttons = `<div class="download-buttons">\n${links.map(([, text, url], i) =>
       `<a class="button${i < 2 ? ' primary' : ''}" href="${url}">${text}</a>`).join('\n')}\n</div>\n`;
-    return (links.some(([, , url]) => url.startsWith('/download/launcher/')) ? channelPicker() : '') + buttons;
+    return (links.some(([, , url]) => url.startsWith('/download/launcher/')) ? channelPicker() +
+      '<p class="launcher-version"><span data-launcher-version role="status">Enable JavaScript to see the current launcher version.</span></p>\n' : '') + buttons;
   });
 }
 
 // The launcher's channels (website/worker/index.ts): the buttons' links name one once a script picks it
 // (lib/launcher-channel.ts). Hidden until then, so without scripts the buttons keep the best channel there is.
-// While there is no stable launcher (v1.0.0 is still a candidate), Stable shows as coming soon and the release
-// candidate is picked: once it is out, drop `soon` and move `picked` to Stable.
+// These are initial placeholders only: live metadata enables available channels and selects the best one.
 export const launcherChannels = [
-  { value: '', name: 'Stable', note: 'For playing.', soon: true },
+  { value: 'stable', name: 'Stable', note: 'For playing.', soon: true },
   { value: 'rc', name: 'Release candidate', note: 'The next version, to try before it is stable.', picked: true },
   { value: 'nightly', name: 'Nightly', note: 'Every change, untested: it may break your saves or settings, so copy them first.' },
 ];

@@ -66,6 +66,10 @@
   --panel-hover: #e5e8e1;
 }
 @media (max-width: 70rem) { :root { --sl-nav-height: 8rem; } }
+@media (max-width: 49.99rem) {
+  :root[data-has-sidebar] { --sl-nav-height: 5rem; }
+  .sl-menu-button { min-width: 44px; min-height: 44px; }
+}
 
 * { scrollbar-color: var(--sl-color-gray-4) transparent; }
 ::selection { background: #466b4c; color: #fff9dc; }

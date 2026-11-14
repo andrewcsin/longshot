@@ -80,7 +80,7 @@ test('cards take the menu\'s help, the source restart flag and README conditions
   assert(settings.every(setting => setting.summary), 'every card has the menu\'s description');
   assert(!settings.some(setting => /Applies after/.test(setting.summary)));
   assert.deepEqual(settings.filter(setting => setting.restart).map(setting => setting.name),
-    ['Aspect ratio', 'Output resolution', 'Profile', 'GPU device', 'Audio output', 'Game language', 'Button prompts']);
+    ['Aspect ratio', 'Output resolution', 'Custom output size', 'Profile', 'GPU device', 'Threaded rendering', 'Audio output', 'Skip title screen', 'Game language', 'Button prompts']);
   assert.deepEqual(find('NVIDIA Reflex').badges, ['NVIDIA GPUs only']);
   assert.deepEqual(find('HDR tone mapper').badges, ['With HDR on Native']);
   assert(find('HDR contrast').badges.includes('While HDR is on'));
@@ -91,7 +91,7 @@ test('cards take the menu\'s help, the source restart flag and README conditions
 test('restart, coverage and condition drift between README and the menu stop publication', () => {
   // (README says after a restart where the menu applies at once, or not where it takes one)
   assert.throws(() => readGraphicsSettings(readme.replace('| | Fullscreen | Off, On', '| | Fullscreen | Off, On (after a restart)'), menu), /restart mismatch at Fullscreen/);
-  assert.throws(() => readGraphicsSettings(readme.replace('Auto, Stereo, 5.1 (after a restart)', 'Auto, Stereo, 5.1'), menu), /restart mismatch at Audio output/);
+  assert.throws(() => readGraphicsSettings(readme.replace(/(\| Audio output \|[^\n]*)after a restart/, '$1live'), menu), /restart mismatch at Audio output/);
   // (a row of another tab added to the menu, or one README lists that the menu lacks)
   assert.throws(() => readGraphicsSettings(readme, menu.replace('{TAB_AUDIO, "Volume"', '{TAB_AUDIO, "Balance", &opts.volume, 0, 1, 1, tx_onoff, "x"},\n    {TAB_AUDIO, "Volume"')), /Audio coverage mismatch/);
   assert.throws(() => readGraphicsSettings(readme.replace(/^\| \| Mute in background .*\n/m, ''), menu), /Audio coverage mismatch/);
@@ -223,4 +223,13 @@ test('a card whose choices show without a disclosure filters, deep-links and pri
   f.window.emit('afterprint');
   f.form.reset();
   assert.equal(f.count.textContent, '3 settings.');
+});
+
+
+test('registered text fields retain their source help and restart guard; unknown null rows fail', () => {
+  const field = readGraphicsSettings(readme, menu).flatMap(group => group.settings).find(s => s.name === 'Custom output size');
+  assert(field.restart);
+  assert.match(field.summary, /typed as width x height/);
+  assert.throws(() => readGraphicsSettings(readme, menu.replace('const FieldRow field_rows[]', 'const FieldRow removed_fields[]')), /coverage mismatch at Custom output size/);
+  assert.throws(() => readGraphicsSettings(readme.replace(/(Custom output size \|[^\n]*)after a restart/, '$1live'), menu), /restart mismatch at Custom output size/);
 });

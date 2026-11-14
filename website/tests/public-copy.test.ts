@@ -33,3 +33,9 @@ test('activity exports neutralize title and search copy without altering source 
   assert.equal(result.report, item.report);
   assert.match(item.originalTitle, /OoT/);
 });
+
+
+test('new report titles neutralize alternate location spelling and item names', () => {
+  assert.equal(publicGameText('Zora River water; Zora’s Domain'), 'the water region water; the water region');
+  assert.equal(publicGameText('Deku Stick preview'), 'wooden stick preview');
+});

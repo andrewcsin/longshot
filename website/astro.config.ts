@@ -16,6 +16,7 @@ export default defineConfig({
     customCss: ['./src/styles/theme.css', './src/styles/content.css'],
     components: {
       Header: './src/components/Header.astro',
+      Sidebar: './src/components/Sidebar.astro',
       Hero: './src/components/LongshotHero.astro',
       Footer: './src/components/Footer.astro',
     },

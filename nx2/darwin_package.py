@@ -592,17 +592,7 @@ def package(out, plan, executable="longshot", renderer="longshot_vk.dylib"):
     plan.unchanged()
     for name, kind in ((executable, "executable"), (renderer, "dylib")):
         key = str((out / name).resolve(strict=True))
-        previous_input = plan.names.get(name)
-        if previous_input and previous_input != key:
-            # build.py copied an admitted prebuilt renderer; its bytes must still be exactly those admitted.
-            if digest(key) != plan.files[previous_input]["sha256"]:
-                raise DependencyError("prebuilt product differs from its admitted input: " + name)
-            plan.files[key] = plan.files.pop(previous_input)
-            plan.names[name] = key
-            for item in plan.files.values():
-                item["dependencies"] = {n: key if p == previous_input else p for n, p in item["dependencies"].items()}
-        else:
-            plan.add(key, name)
+        plan.add(key, name)
         if plan.files[key]["kind"] != kind:
             raise DependencyError("wrong product type: " + name)
     with tempfile.TemporaryDirectory(prefix=".macos-package-", dir=out) as temporary:

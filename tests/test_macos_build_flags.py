@@ -404,7 +404,7 @@ class DiscoveryContracts(unittest.TestCase):
             ns, _ = command_space(SOURCE, arch=arch)
             tc, dt, commands, inspected = ns["toolchain"], ns["darwin_toolchain"], [], []
             plan = types.SimpleNamespace(ffmpeg=([], ["/authored/ffmpeg.dylib"]), sdl=([], ["/authored/SDL2.dylib"]))
-            build = types.SimpleNamespace(prebuilt_renderer=lambda: "/authored/renderer.dylib", FFMPEG_LIBS=ns["FFMPEG_LIBS"],
+            build = types.SimpleNamespace(VK_HEADERS=(), vulkan_headers=lambda work: (), FFMPEG_LIBS=ns["FFMPEG_LIBS"],
                                           darwin_build=types.SimpleNamespace(dependencies=lambda *a: plan), target=ns["target"])
             def run(command, **kwargs):
                 commands.append(command)

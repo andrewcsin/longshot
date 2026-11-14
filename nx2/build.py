@@ -1146,7 +1146,7 @@ def main():
     if DARWIN and a.standalone and not kit.env_on("RX_VK_ONLY"):
         global FFMPEG_MAC
         try:
-            mac_dependencies = darwin_build.dependencies(FFMPEG_LIBS, prebuilt_renderer(), executable_dir=out)
+            mac_dependencies = darwin_build.dependencies(FFMPEG_LIBS, executable_dir=out)
             FFMPEG_MAC = mac_dependencies.ffmpeg
         except (darwin_package.DependencyError, OSError) as e:
             print(str(e), flush=True)

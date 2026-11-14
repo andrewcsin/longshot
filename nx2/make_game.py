@@ -758,13 +758,10 @@ def check_darwin_prerequisites(work=None):
                 pin = re.match(r"([A-Za-z0-9_]+)==", line)
                 if pin and importlib.util.find_spec(pin[1]) is None:
                     missing.append("Python module %s (install requirements.txt with %s)" % (pin[1], sys.executable))
-    prebuilt = build.prebuilt_renderer()
-    if not prebuilt:
-        for (name, _, probe, env), found in zip(build.VK_HEADERS, build.vulkan_headers(work)):
-            if not found:
-                missing.append("%s header %s (RX_CPM, %s, /opt/homebrew, /usr/local or /usr)" % (name, probe, env))
-    plan = build.darwin_build.dependencies(build.FFMPEG_LIBS, prebuilt, missing,
-                                           os.path.join(work, "sa", "build") if work else "")
+    for (name, _, probe, env), found in zip(build.VK_HEADERS, build.vulkan_headers(work)):
+        if not found:
+            missing.append("%s header %s (RX_CPM, %s, /opt/homebrew, /usr/local or /usr)" % (name, probe, env))
+    plan = build.darwin_build.dependencies(build.FFMPEG_LIBS, missing, os.path.join(work, "sa", "build") if work else "")
     ffmpeg, sdl = (plan.ffmpeg, plan.sdl) if plan else (None, None)
     for name in ("clang", "clang++", "llvm-profdata"):
         try:

@@ -121,7 +121,7 @@ def names_sdl3(path):
     return False
 
 
-def dependencies(names, prebuilt="", missing=None, executable_dir=""):
+def dependencies(names, missing=None, executable_dir=""):
     """Use the same exact library files for admission, the link and packaging."""
     from darwin_package import DependencyError, Plan
     errors = []
@@ -174,13 +174,6 @@ def dependencies(names, prebuilt="", missing=None, executable_dir=""):
                 raise DependencyError("MoltenVK must be a dylib")
         except (DependencyError, OSError) as e:
             errors.append("MoltenVK for macOS: " + str(e))
-    if prebuilt:
-        try:
-            key = plan.add(prebuilt, VK_LIB)
-            if plan.files[key]["kind"] != "dylib":
-                raise DependencyError("prebuilt renderer must be a dylib")
-        except (DependencyError, OSError) as e:
-            errors.append("Vulkan renderer for macOS: " + str(e))
     for tool in ("lipo", "install_name_tool", "codesign"):
         try:
             toolchain.need(toolchain.find(tool))

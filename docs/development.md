@@ -68,7 +68,6 @@ Runtime inputs are explicit library files:
 | `LONGSHOT_SDL2` | SDL2 or SDL2-compat dylib, packaged as `libSDL2-2.0.0.dylib`; otherwise pkg-config selects SDL2 |
 | `LONGSHOT_SDL3` | SDL3 dylib when used, packaged as `libSDL3.0.dylib`, with the internal `libSDL3.dylib` symlink SDL2-compat dlopens |
 | `LONGSHOT_MOLTENVK` | Required approved MoltenVK dylib, packaged as `libMoltenVK.dylib`; not a Vulkan loader/ICD configuration download |
-| `LONGSHOT_VK_PREBUILT` | Optional already-built `longshot_vk.dylib`; its actual target/minimum-OS/closure is checked too |
 
 SDL2-compat's SDL3 is a dynamic `dlopen` dependency, not necessarily an `LC_LOAD_DYLIB` edge or an SDL3-named rpath
 (its own build has only `@loader_path`): supply both SDL files, normally from one target-specific prefix. An SDL2

@@ -203,7 +203,8 @@ static int rumble_step(int v) { return v; }
 struct Row { int tab; const char* name; int* value; int lo, hi; };
 // INI_KEY
 // BIND_NAMES
-static Row rows[] = {{0, "Menu shortcut", &opts.menu_shortcut, 0, 2}};
+static Row rows[] = {{0, "Menu shortcut", &opts.menu_shortcut, 0, 2},
+                     {0, "HUD mode", &opts.hud_mode, 0, 1}};
 
 // The Menu shortcut after menu_init reads a file with menu_shortcut=<shortcut> and options_version=<version> (-1: no line)
 static int loaded_as(int shortcut, int version, const char* toggles = "") {
@@ -229,6 +230,13 @@ static int input_option(int id) {
 }
 
 static void test_saved() {
+    CHECK(Options{}.hud_mode == 1);
+    loaded_as(2, SAVED_VERSION); CHECK(opts.hud_mode == 1);
+    loaded_as(2, SAVED_VERSION, "hud_mode=0\n"); CHECK(opts.hud_mode == 0);
+    loaded_as(2, SAVED_VERSION, "hud_mode=1\n"); CHECK(opts.hud_mode == 1);
+    loaded_as(2, SAVED_VERSION, "hud_mode=9\n"); CHECK(opts.hud_mode == 1);
+    loaded_as(2, SAVED_VERSION, "hud_mode=-1\n"); CHECK(opts.hud_mode == 0); // the menu clamps every numeric row
+    CHECK(!strcmp(ini_key(rows[1]), "hud_mode"));
     CHECK(Options{}.hold_toggle == 0);
     loaded_as(2, SAVED_VERSION, "toggle_r=1\ntoggle_zl=0\ntoggle_a=9\ntoggle_move_up=1\ntoggle_plus=1\ntoggle_minus=1\ntoggle_walk=1\n");
     CHECK(opts.hold_toggle == (1 << HOS_SW_R));

@@ -60,6 +60,19 @@ HUD = ("{ extern volatile float hos_wide_squeeze; if (hos_wide_squeeze > 0.0f) {
        % (UI_M00, UI_M11, " : ".join(["_vt == 0x%xULL ? %du" % (v, 1 << k) for k, v in enumerate(KEEP_VTABLES)] +
                                      ["_vt == 0x%xULL ? %du" % (v, 1 << k) for v, k in KEEP_ALSO]) + " : 0u"))
 
+# Gameplay screen identities from the owner's HUD patch (0007), not all UI except menus.
+# Keep dialogue, item messages, loading and unknown screens visible. The bottom guide and minimap are included.
+HUD_VTABLES = tuple(MAIN + off for off in (0x4beb710, 0x4be5a50, 0x4be2d48, 0x4be7400, 0x4bea140, 0x4be5318, 0x4be8300))
+# Do not change the stored canvas or game layout: the next setup loads the original rows again. Zero-area UI triangles
+# hide only this canvas. Normal bypasses even the guest read, at every aspect, independently of widescreen layout.
+HUD_HIDE = ("{ extern int hos_oot_hud_hidden(void); if (hos_oot_hud_hidden()) { float _hx, _hy; "
+            "memcpy(&_hx, c->vreg[1], 4); memcpy(&_hy, (const uint8_t *)c->vreg[4] + 4, 4); "
+            "if (_hx == %s && _hy == %s) { const uint64_t _hvt = recomp_load64(c, c->x[0] - 0x1b8); "
+            "if (%s) { memset(c->vreg[1], 0, 16); memset(c->vreg[4], 0, 16); } } } } "
+            "/* (nx2/oot_wide.py: optional Hidden gameplay HUD; no docking or size policy) */ "
+            % (UI_M00, UI_M11, " || ".join("_hvt == 0x%xULL" % v for v in HUD_VTABLES)))
+HUD = HUD_HIDE + HUD
+
 MOVIE = ("{ extern volatile float hos_wide_margin; const float _m = hos_wide_margin; if (_m > 0.0f) { "
          "const uint64_t _vp = c->x[29] - 40; uint32_t _ua = (uint32_t)recomp_load32(c, _vp + 8), _ub = (uint32_t)recomp_load32(c, _vp + 16); "
          "float _a, _b; memcpy(&_a, &_ua, 4); memcpy(&_b, &_ub, 4); const float _in = (_b - _a) * _m; _a += _in; _b -= _in; "

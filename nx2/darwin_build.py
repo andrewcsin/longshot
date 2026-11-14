@@ -175,9 +175,9 @@ def dependencies(names, missing=None, executable_dir=""):
         except (DependencyError, OSError) as e:
             errors.append("MoltenVK for macOS: " + str(e))
     # The Vulkan loader and KosmicKrisp (LunarG's macOS SDK), each optional: with the loader packaged the game points it at one
-    # packaged driver's manifest (host/posix/darwin_vulkan.c choose_driver), KosmicKrisp on Apple silicon with macOS 26 or
-    # later and MoltenVK otherwise; without it, MoltenVK is loaded directly, as before. KosmicKrisp has only an arm64 slice,
-    # and keeps the flat imports darwin_package.FLAT_IMPORTS["kosmickrisp"] names
+    # packaged driver's manifest (host/posix/darwin_vulkan.c choose_driver), MoltenVK unless RX_VK_DRIVER=kosmickrisp; without
+    # it, MoltenVK is loaded directly, as before. KosmicKrisp has only an arm64 slice, and keeps the flat imports
+    # darwin_package.FLAT_IMPORTS["kosmickrisp"] names
     loader, kosmickrisp = os.environ.get("LONGSHOT_VULKAN_LOADER", ""), os.environ.get("LONGSHOT_KOSMICKRISP", "")
     if kosmickrisp and not loader:
         errors.append("LONGSHOT_KOSMICKRISP needs LONGSHOT_VULKAN_LOADER: KosmicKrisp is used only through the Vulkan loader")

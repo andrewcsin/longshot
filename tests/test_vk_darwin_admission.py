@@ -388,27 +388,37 @@ def driver_fixture(root, c, h):
 static void driver_run() {
     const int before = failures;
     enum { L = HOS_DARWIN_VK_LOADER, K = HOS_DARWIN_VK_KOSMICKRISP, M = HOS_DARWIN_VK_MOLTENVK };
+    const char* const D = "default; RX_VK_DRIVER=kosmickrisp to measure KosmicKrisp";
+    const char* const OUT = "RX_VK_DRIVER=kosmickrisp, outside its Apple silicon and macOS 26";
     struct Case { const char* requested; const char* files; int arm64, os, kk, mvk, want; const char* why; const char* what; };
     for (const Case& t : {
-             Case{nullptr, nullptr, 1, 26, 1, 1, K, "Apple silicon, macOS 26 or later", "arm64 on 26: KosmicKrisp"},
-             Case{"", "", 1, 27, 1, 1, K, "Apple silicon, macOS 26 or later", "empty switches are unset"},
-             Case{nullptr, nullptr, 1, 15, 1, 1, M, "macOS before 26 (KosmicKrisp needs Metal 4)", "arm64 on 15: MoltenVK"},
-             Case{nullptr, nullptr, 1, 14, 1, 1, M, "macOS before 26 (KosmicKrisp needs Metal 4)", "arm64 on 14.4: MoltenVK"},
-             Case{nullptr, nullptr, 1, 0, 1, 1, M, "macOS before 26 (KosmicKrisp needs Metal 4)", "unknown macOS: MoltenVK"},
-             Case{nullptr, nullptr, 0, 26, 1, 1, M, "an x86_64 process (KosmicKrisp is arm64 only)", "Rosetta on 26: MoltenVK"},
-             Case{nullptr, nullptr, 1, 26, 0, 1, M, "KosmicKrisp is not packaged", "no KosmicKrisp: MoltenVK"},
-             Case{nullptr, nullptr, 1, 26, 1, 0, K, "Apple silicon, macOS 26 or later", "KosmicKrisp alone"},
+             Case{nullptr, nullptr, 1, 26, 1, 1, M, D, "arm64 on 26: MoltenVK by default"},
+             Case{"", "", 1, 27, 1, 1, M, D, "empty switches are unset"},
+             Case{nullptr, nullptr, 1, 15, 1, 1, M, D, "arm64 on 15: MoltenVK"},
+             Case{nullptr, nullptr, 1, 14, 1, 1, M, D, "arm64 on 14.4: MoltenVK"},
+             Case{nullptr, nullptr, 1, 0, 1, 1, M, D, "unknown macOS: MoltenVK"},
+             Case{nullptr, nullptr, 0, 26, 1, 1, M, D, "Rosetta on 26: MoltenVK"},
+             Case{nullptr, nullptr, 0, 15, 0, 1, M, D, "Rosetta on 15 (no KosmicKrisp in an x86_64 build): MoltenVK"},
+             Case{nullptr, nullptr, 1, 26, 0, 1, M, D, "no KosmicKrisp: MoltenVK"},
+             Case{nullptr, nullptr, 1, 26, 1, 0, K, "the only packaged driver", "KosmicKrisp alone on 26: never a system driver"},
              Case{nullptr, nullptr, 1, 15, 1, 0, K, "the only packaged driver, outside its Apple silicon and macOS 26", "KosmicKrisp alone on 15: never a system driver"},
              Case{nullptr, nullptr, 1, 26, 0, 0, L, "no driver manifest beside the executable", "no manifests (MoltenVK direct)"},
-             Case{"moltenvk", nullptr, 1, 26, 1, 1, M, "RX_VK_DRIVER=moltenvk", "measurement: MoltenVK on 26"},
-             Case{"kosmickrisp", nullptr, 1, 26, 1, 1, K, "RX_VK_DRIVER=kosmickrisp", "measurement: KosmicKrisp"},
-             Case{"kosmickrisp", nullptr, 1, 15, 1, 1, K, "RX_VK_DRIVER=kosmickrisp, outside its Apple silicon and macOS 26", "forced outside its range"},
-             Case{"kosmickrisp", nullptr, 1, 15, 0, 1, M, "KosmicKrisp is not packaged", "forced but not packaged"},
-             Case{"moltenvk", nullptr, 1, 26, 1, 0, K, "Apple silicon, macOS 26 or later", "MoltenVK forced, not packaged"},
-             Case{"MoltenVK", nullptr, 1, 26, 1, 1, K, "Apple silicon, macOS 26 or later", "only the exact lower-case names"},
-             Case{"swiftshader", nullptr, 1, 26, 1, 1, K, "Apple silicon, macOS 26 or later", "unknown name: the default"},
+             Case{"moltenvk", nullptr, 1, 26, 1, 1, M, "RX_VK_DRIVER=moltenvk", "MoltenVK forced on 26"},
+             Case{"moltenvk", nullptr, 0, 15, 0, 1, M, "RX_VK_DRIVER=moltenvk", "MoltenVK forced under Rosetta"},
+             Case{"kosmickrisp", nullptr, 1, 26, 1, 1, K, "RX_VK_DRIVER=kosmickrisp", "measurement: KosmicKrisp in its range"},
+             Case{"kosmickrisp", nullptr, 1, 15, 1, 1, K, OUT, "measurement: KosmicKrisp forced on 15"},
+             Case{"kosmickrisp", nullptr, 0, 26, 1, 1, K, OUT, "measurement: KosmicKrisp forced under Rosetta"},
+             Case{"kosmickrisp", nullptr, 1, 26, 0, 1, M, D, "KosmicKrisp forced, not packaged: MoltenVK"},
+             Case{"kosmickrisp", nullptr, 1, 15, 0, 1, M, D, "KosmicKrisp forced on 15, not packaged: MoltenVK"},
+             Case{"moltenvk", nullptr, 1, 26, 1, 0, K, "the only packaged driver", "MoltenVK forced, not packaged"},
+             Case{"KosmicKrisp", nullptr, 1, 26, 1, 1, M, D, "only the exact lower-case names (KosmicKrisp)"},
+             Case{"MoltenVK", nullptr, 1, 26, 1, 1, M, D, "only the exact lower-case names (MoltenVK)"},
+             Case{"swiftshader", nullptr, 1, 26, 1, 1, M, D, "unknown name: the default"},
              Case{nullptr, "/x/icd.json", 1, 26, 1, 1, L, "VK_DRIVER_FILES or VK_ICD_FILENAMES is set", "the user's own driver files"},
-             Case{"moltenvk", "/x/icd.json", 1, 26, 1, 1, M, "RX_VK_DRIVER=moltenvk", "RX_VK_DRIVER over the user's files"}}) {
+             Case{"swiftshader", "/x/icd.json", 1, 26, 1, 1, L, "VK_DRIVER_FILES or VK_ICD_FILENAMES is set", "unknown name: the user's files"},
+             Case{"kosmickrisp", "/x/icd.json", 1, 26, 1, 1, K, "RX_VK_DRIVER=kosmickrisp", "RX_VK_DRIVER=kosmickrisp over the user's files"},
+             Case{"moltenvk", "/x/icd.json", 1, 26, 1, 1, M, "RX_VK_DRIVER=moltenvk", "RX_VK_DRIVER=moltenvk over the user's files"},
+             Case{"kosmickrisp", "/x/icd.json", 1, 26, 0, 1, L, "VK_DRIVER_FILES or VK_ICD_FILENAMES is set", "KosmicKrisp forced, not packaged: the user's files"}}) {
         const char* why = "unset";
         const int got = hos_darwin_vulkan_driver(t.requested, t.files, t.arm64, t.os, t.kk, t.mvk, &why);
         check(got == t.want && same(why, t.why), t.what);
@@ -422,7 +432,7 @@ static void driver_run() {
     check(hos_darwin_vulkan_beside("longshot", HOS_DARWIN_VK_MOLTENVK_ICD, path, sizeof path) == 0, "Darwin: no manifest without an absolute executable");
     check(hos_darwin_vulkan_beside(nullptr, HOS_DARWIN_VK_MOLTENVK_ICD, path, sizeof path) == 0, "Darwin: no manifest without an executable");
     check(hos_darwin_vulkan_beside("/g/longshot", HOS_DARWIN_VK_KOSMICKRISP_ICD, path, 10) == -1, "Darwin: no truncated manifest path");
-    if (before == failures) std::puts("PASS: Darwin packaged Vulkan driver choice (19 cases) and manifest paths beside the executable");
+    if (before == failures) std::puts("PASS: Darwin packaged Vulkan driver choice (27 cases) and manifest paths beside the executable");
 }
 '''
     return code

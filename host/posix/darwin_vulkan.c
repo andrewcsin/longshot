@@ -47,7 +47,9 @@ int hos_darwin_vulkan_beside(const char *exe, const char *name, char *out, size_
 
 int hos_darwin_vulkan_driver(const char *requested, const char *user_files, int arm64, int os_major, int has_kosmickrisp,
                              int has_moltenvk, const char **why) {
-    /* KosmicKrisp needs Metal 4: Apple silicon and macOS 26 or later (LunarG SDK 1.4.363 getting started); no x86_64 slice */
+    /* MoltenVK unless RX_VK_DRIVER=kosmickrisp: on KosmicKrisp start #20 compiled 244 of the 38,809 pipelines in 14 minutes,
+       where MoltenVK's whole precompile took 626 s (#19). KosmicKrisp needs Metal 4: Apple silicon and macOS 26 or later
+       (LunarG SDK 1.4.363 getting started); no x86_64 slice. That range only words the log here; it chooses nothing */
     const int kosmickrisp_runs = arm64 && os_major >= 26;
     if (requested && *requested) {
         if (!strcmp(requested, "kosmickrisp") && has_kosmickrisp) {
@@ -63,17 +65,12 @@ int hos_darwin_vulkan_driver(const char *requested, const char *user_files, int 
         *why = "VK_DRIVER_FILES or VK_ICD_FILENAMES is set";
         return HOS_DARWIN_VK_LOADER;
     }
-    if (kosmickrisp_runs && has_kosmickrisp) {
-        *why = "Apple silicon, macOS 26 or later";
-        return HOS_DARWIN_VK_KOSMICKRISP;
-    }
     if (has_moltenvk) {
-        *why = !has_kosmickrisp ? "KosmicKrisp is not packaged" : !arm64 ? "an x86_64 process (KosmicKrisp is arm64 only)"
-                                                                        : "macOS before 26 (KosmicKrisp needs Metal 4)";
+        *why = "default; RX_VK_DRIVER=kosmickrisp to measure KosmicKrisp";
         return HOS_DARWIN_VK_MOLTENVK;
     }
     if (has_kosmickrisp) {   /* (never the loader's search of system folders while a packaged driver is there) */
-        *why = "the only packaged driver, outside its Apple silicon and macOS 26";
+        *why = kosmickrisp_runs ? "the only packaged driver" : "the only packaged driver, outside its Apple silicon and macOS 26";
         return HOS_DARWIN_VK_KOSMICKRISP;
     }
     *why = "no driver manifest beside the executable";
@@ -116,7 +113,7 @@ static void choose_driver(void) {
     if (requested && *requested && strncmp(why, "RX_VK_DRIVER=", 13) != 0)
         hos_log("vk: RX_VK_DRIVER=%s not used: kosmickrisp or moltenvk, with its manifest beside the executable", requested);
     if (driver == HOS_DARWIN_VK_LOADER) {
-        hos_log("vk: Vulkan driver: none chosen here (%s; macOS %s)", why, version[0] ? version : "unknown");
+        hos_log("vk: Vulkan driver: none chosen here (%s)", why);
         return;
     }
     const char *chosen = manifest[driver == HOS_DARWIN_VK_KOSMICKRISP ? 0 : 1];
@@ -125,8 +122,8 @@ static void choose_driver(void) {
         hos_log("vk: cannot set VK_DRIVER_FILES to %s", chosen);
         return;
     }
-    hos_log("vk: Vulkan driver: %s (%s; macOS %s): VK_DRIVER_FILES=%s", driver == HOS_DARWIN_VK_KOSMICKRISP ? "KosmicKrisp" : "MoltenVK",
-            why, version[0] ? version : "unknown", chosen);
+    hos_log("vk: Vulkan driver: %s (%s): VK_DRIVER_FILES=%s", driver == HOS_DARWIN_VK_KOSMICKRISP ? "KosmicKrisp" : "MoltenVK", why,
+            chosen);
 }
 void hos_darwin_vulkan_choose_driver(void) {
     pthread_once(&driver_once, choose_driver);

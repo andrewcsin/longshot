@@ -50,8 +50,10 @@ int hos_darwin_vulkan_beside(const char *exe, const char *name, char *out, size_
 /* Pure: the packaged driver VK_DRIVER_FILES names, or HOS_DARWIN_VK_LOADER to leave the loader's own search as it is.
    requested: RX_VK_DRIVER (kosmickrisp or moltenvk; another value, or a driver not packaged, is not used). user_files:
    VK_DRIVER_FILES or VK_ICD_FILENAMES as the caller found them (set: the loader's choice, unless RX_VK_DRIVER chose).
-   arm64: the process runs arm64 code (a Rosetta process is x86_64). os_major: macOS's major version (kern.osproductversion).
-   has_*: that driver's manifest is beside the executable. *why: what decided, for the log. */
+   Otherwise MoltenVK on every macOS; KosmicKrisp only when it is the only packaged driver. arm64: the process runs arm64
+   code (a Rosetta process is x86_64). os_major: macOS's major version (kern.osproductversion). Those two only word *why
+   (KosmicKrisp's Apple silicon and macOS 26). has_*: that driver's manifest is beside the executable. *why: what decided,
+   for the log. */
 int hos_darwin_vulkan_driver(const char *requested, const char *user_files, int arm64, int os_major, int has_kosmickrisp,
                              int has_moltenvk, const char **why);
 /* Once: points VK_DRIVER_FILES at the packaged driver hos_darwin_vulkan_driver chose (setenv), logged. main() calls it after

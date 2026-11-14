@@ -1206,6 +1206,9 @@ The startup profile line announces the policy, not the live Frame generation or 
 precompile lines report those separately. Explicit Threaded rendering Off also suppresses the profile's recorder.
 `RX_VK_PRECOMPILE_GRAPHICS` accepts `none` and `all` without case sensitivity; other values log a warning and keep all.
 
+Bug reports list these six detail rows under "default depends on this PC" when Auto's current choice sets them.
+On other profiles, their built-in defaults remain known and manual changes appear under "Changes from the defaults".
+
 The other rows are 0 Off and 1 On. Some are read at the start, before the menu exists, by the code that needs them:
 `handheld_profile` and `output_res` (`host/nn_applet.c`), `ultrawide` (`host/hos_main.c`), `robust_buffers`
 (`gpu/vk/vk_main.cpp`), the controls (`host/nn_hid.c`) and `skip_title_screen` (`host/oot_autoload.c`).

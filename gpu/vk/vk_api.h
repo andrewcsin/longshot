@@ -89,9 +89,6 @@ enum { HOS_OPT_MOUSE_INVERT_X = 61 };
    screen fitted to its width, as the menus). HOS_WIDE_UI, when set, stands over it. The existing option callback: no new
    member. 62 to 70, 80, 88 and 90 are taken by open pull requests.) */
 enum { HOS_OPT_HUD_LAYOUT = 71 };
-/* (longshot) Achievements paused (host/oot_achievements.c): 1 once the Debug tools have been on in this run (vk_menu.cpp
-   menu_achievements_paused), so their inventory editor and teleport hand none out. The existing option callback. */
-enum { HOS_OPT_ACHIEVEMENTS_PAUSED = 72 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:

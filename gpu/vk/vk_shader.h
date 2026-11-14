@@ -27,6 +27,9 @@ struct Stage {
     // program cache (vk_progcache.cpp), which every translated program passes. Not in vk_shader.cpp, whose bytes are part of
     // the translator's stamp: a change there translates every player's programs again
     mutable uint32_t phis = 0;
+    // (longshot) its SPIR-V's size in 32-bit words, noted with phis above: what a slow compile's line gives and the precompile's
+    // order sorts by where Metal's compiler service compiles (precompile_handoff.h); 0 while its SPIR-V has not been seen
+    mutable uint32_t words = 0;
 };
 
 /// A texture handle the stage reads from a storage buffer: its handle program (Shader::Info::handle_programs, Eden's

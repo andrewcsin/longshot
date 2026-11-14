@@ -56,6 +56,15 @@ struct VendorFixes {
     // for these drivers (the AMD and Intel ones, and the mobile ones Eden runs on): shadow edges drawn as dashed lines without it.
     // RX_VK_GATHER_OFFSET
     bool gather_offset = false;
+    // The compiles run in Metal's compiler service, a process of its own whose compiles of the biggest programs take minutes and
+    // which can end in one (an LLVM bad_alloc on an M4 Max, reports/2026-11-14-mac-startup-12.md), so (precompile_handoff.h):
+    // the start's precompile lets the title start once nothing has finished for RX_VK_PRECOMPILE_STALL_S seconds, or once
+    // everything is handed out and only long compiles still run, and builds the rest behind the game (every item still built);
+    // it takes the noted pipelines first and what an earlier run found slow last; a compile over RX_VK_SLOW_COMPILE_S seconds
+    // is named with its program, kind, stage and SPIR-V words while it runs and when it ends; and a pipeline whose compile failed
+    // is compiled once more with a new pipeline cache, as MoltenVK keeps a failed library in the cache it was compiled with
+    // (MVKShaderModule.mm addShaderLibrary). MoltenVK's driver only. RX_VK_COMPILER_SERVICE
+    bool compiler_service = false;
 };
 
 /// Which of the fixes the device needs (before the RX_VK_ switches: vendor_fixes_env)
@@ -78,6 +87,7 @@ inline VendorFixes vendor_fixes(const VendorFacts& f) {
     default:
         break;
     }
+    x.compiler_service = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     return x;
 }
 
@@ -90,6 +100,7 @@ template <class Get> void vendor_fixes_env(VendorFixes& x, Get get) {
     over("RX_VK_FETCH_BOUNDS", x.fetch_bounds);
     over("RX_VK_NAN_BITS", x.nan_bits);
     over("RX_VK_GATHER_OFFSET", x.gather_offset);
+    over("RX_VK_COMPILER_SERVICE", x.compiler_service);
 }
 
 } // namespace mkwvk

@@ -23,6 +23,10 @@ further headers, and was inspected along with the changed sources. The remaining
 58-input capture set, except for the four files above, is unchanged. Fonts,
 translations, ImGui and the capture helpers are unchanged.
 
+Main advanced again to `2b1d38c682baaa4d52f2cacc75fffb9505c1f34f` before
+publication. That revision is also integrated. All 59 reviewed menu inputs and
+both capture helpers are unchanged from the reviewed e9bed614 sources.
+
 Retention means the image still teaches the labelled controls; it does not mean
 that a new capture would be pixel-identical. The additional off-screen row changes
 the proportional scrollbar thumb (`scroll_bar` uses the total row count), and the

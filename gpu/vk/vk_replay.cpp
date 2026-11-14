@@ -4075,6 +4075,7 @@ void log_frame_stats() {
         {   // (ModeCensus, Apple only: polygon modes and restart-off strips so far, vk_draw.h)
             char when[48];
             snprintf(when, sizeof when, "at present %lld", (long long)presents);
+            draw_count_report(when, 120.0);   // (CountDraws: only where the device has no drawIndirectCount, vk_draw.h)
             draw_mode_census_report(when);
         }
         {   // (longshot: the full barriers recorded and the ones left out as the second of two in a row, RX_VK_BARRIER_DEDUPE_OFF=1)

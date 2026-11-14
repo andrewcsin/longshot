@@ -25,7 +25,8 @@ layout(push_constant) uniform P {
     uint joints[2], weights[2];
     uint formats;            // (1: the position RGBA16F, else RGB32F; 2 << set: that set's joints RGBA8UI, else RGBA16UI;
                              // 8 << set: a single influence, an R8 weight and an R8UI (2 << set) or R16UI joint;
-                             // 32 << set: two, RG8 weights and RG8UI joints; 128 << set: no weight, the joint weighs 1)
+                             // 32 << set: two, RG8 weights and RG8UI joints; 128 << set: no weight, the joint weighs 1;
+                             // 512: rigid, no joints at all: every vertex on bone 0, which weighs 1 (sets 0))
     uint tolerance;          // (the fragment stage's)
 } pc;
 layout(location = 0) out vec4 before;
@@ -79,6 +80,10 @@ void main() {
         }
         skin(Words(pc.bones[0]), j, wt, p, now);
         skin(Words(pc.bones[1]), j, wt, p, then);
+    }
+    if ((pc.formats & 512u) != 0u) {   // (an object placed by a matrix of its own, no skinning: its object block's, as bone 0)
+        skin(Words(pc.bones[0]), uvec4(0u), vec4(1.0, 0.0, 0.0, 0.0), p, now);
+        skin(Words(pc.bones[1]), uvec4(0u), vec4(1.0, 0.0, 0.0, 0.0), p, then);
     }
     const vec3 o0 = row(Words(pc.origins[0]), 0u).xyz, o1 = row(Words(pc.origins[1]), 0u).xyz;
     const vec4 clip = camera(0u) * vec4(now + o0, 1.0);

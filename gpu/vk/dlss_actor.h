@@ -150,6 +150,9 @@ constexpr uint32_t kPair = 32;
 /// Push::formats: set n has no weights, its one joint weighs 1 (rigid models bound to one bone: Navi's body,
 /// props, held items; with kSingle)
 constexpr uint32_t kNoWeight = 128;
+/// Push::formats: rigid, no joints at all: every vertex on bone 0, which weighs 1 (an object placed by a matrix of its own, its
+/// object block's; sets 0)
+constexpr uint32_t kRigid = 512;
 
 /// The cameras' buffer, 36 words: this frame's camera (as drawn, jittered), the frame before's (its jitter taken off), this
 /// frame's jitter in clip space, the render size

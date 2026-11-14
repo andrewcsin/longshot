@@ -195,6 +195,7 @@ struct State {
         // as before)
         static constexpr uint32_t kNoPose = UINT32_MAX;
         uint32_t pose = kNoPose;
+        uint32_t prev = kNoPose;   // (a rigid draw's: the frame before's pose, after its own in pose_bytes; it pairs by itself)
     };
     std::vector<Skin> skins;
     // (the poses of skins read at their draws, one after another: one buffer kept from frame to frame, its room reused, in
@@ -208,6 +209,13 @@ struct State {
         float place[3]{};              // (dlss_actor::place_of)
     };
     std::unordered_map<uint64_t, Pose> poses;
+    // (RX_VK_DLSS_RIGID: every rigid draw's pose by model, this frame's and the frame before's: the origin, then the matrix)
+    struct RigidPose {
+        float place[3];
+        uint8_t bytes[64];
+    };
+    std::unordered_map<uint64_t, std::vector<RigidPose>> rigid_now, rigid_then;
+    uint64_t rigid_seen = 0, rigid_moved = 0, rigid_origin_only = 0;
     std::unordered_map<uint64_t, uint32_t> model_bones;   // (by model: the bones its vertices use, 0 when unreadable)
     struct PoseBuffer {
         VkBuffer buffer = VK_NULL_HANDLE;
@@ -544,6 +552,9 @@ int actor_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, ui
     } timed{s};
     std::vector<State::Skin> skins = std::move(s.skins);
     s.skins.clear();
+    // (RX_VK_DLSS_RIGID: this frame's rigid poses are the next one's frame before. s.mu is held: temporal_upscale took it)
+    s.rigid_then = std::move(s.rigid_now);
+    s.rigid_now.clear();
     std::unordered_map<uint64_t, State::Pose> old = std::move(s.poses);
     s.poses.clear();
     static const bool off = env_switch("RX_VK_DLSS_ACTORS") == 0;
@@ -619,7 +630,7 @@ int actor_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, ui
     std::vector<float> places(skins.size() * 3, 0.0f);
     for (size_t i = 0; i < skins.size(); i++) {
         const State::Skin& k = skins[i];
-        if (k.k.depth != cam.depth || !read_at_draw(k)) continue;
+        if (k.k.depth != cam.depth || k.prev != State::Skin::kNoPose || !read_at_draw(k)) continue;
         float* place = &places[i * 3];
         dlss_actor::place_of(s.pose_bytes.data() + k.pose, k.nbones, place);
         Copies& c = models[k.key >> 8];
@@ -642,6 +653,37 @@ int actor_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, ui
         if (k.k.depth != cam.depth) continue;
         const uint32_t bytes = 16 + k.nbones * 48;
         if (at + bytes > kPoseBytes) break;
+        if (k.prev != State::Skin::kNoPose) {   // (a rigid draw: its pose and the frame before's, both read at the draws)
+            if (!history || !stage.map || at + 128 > kPoseBytes || (size_t)k.prev + 64 > s.pose_bytes.size() ||
+                (size_t)k.pose + 64 > s.pose_bytes.size()) {
+                s.actor_skipped++;
+                continue;
+            }
+            std::memcpy((uint8_t*)stage.map + at, s.pose_bytes.data() + k.pose, 64);
+            std::memcpy((uint8_t*)stage.map + at + 64, s.pose_bytes.data() + k.prev, 64);
+            staged.push_back({at, at, 128});
+            const uint32_t mine = at;
+            at += 128;
+            const uint64_t va = device_address(gpu_buffer_bind(k.k.vbuf, k.k.vsize, false));
+            const uint64_t ia = device_address(gpu_buffer_bind(k.k.ibuf, (uint64_t)k.k.count << k.k.itype, false));
+            if (!va || !ia || va % 4 || k.k.count <= 0 || k.k.itype < 0 || k.k.itype > 2) {
+                s.actor_skipped++;
+                continue;
+            }
+            ActorPush a{};
+            a.vertices = va, a.count = (uint32_t)std::min<uint64_t>(k.k.vsize / k.k.stride, UINT32_MAX);
+            dlss_actor::index_start(ia, k.k.itype, &a.indices, &a.first);
+            a.origins[0] = here.address + mine, a.origins[1] = here.address + mine + 64;
+            a.bones[0] = a.origins[0] + 16, a.bones[1] = a.origins[1] + 16;
+            a.nbones = 1, a.sets = 0;
+            a.itype = (uint32_t)k.k.itype, a.base_vertex = k.k.base_vertex;
+            a.stride = k.k.stride / 4, a.pos = k.k.pos;
+            a.formats = k.k.formats;
+            a.tolerance = tolerance;
+            draws.push_back(a);
+            counts.push_back((uint32_t)k.k.count);
+            continue;
+        }
         const bool placed = read_at_draw(k);
         const float* place = &places[i * 3];
         if (placed) {
@@ -905,8 +947,14 @@ int temporal_status(char* b, size_t n) {
              s.status_jitter[0], s.status_jitter[1], s.status_motion ? "" : " (no motion)",
              (unsigned long long)draws, (unsigned long long)frames, frames ? s.actor_ns / 1e6 / (double)frames : 0.0,
              (unsigned long long)s.poses_read, (unsigned long long)s.poses_copied, (unsigned long long)(own >> 20), feature);
+    if (s.rigid_seen) {   // (RX_VK_DLSS_RIGID)
+        const size_t used = strlen(b);
+        snprintf(b + used, n > used ? n - used : 0, "; rigid draws %llu seen, %llu moved, %llu of them by their origin alone",
+                 (unsigned long long)s.rigid_seen, (unsigned long long)s.rigid_moved, (unsigned long long)s.rigid_origin_only);
+    }
     s.status_draws = s.actor_draws, s.status_frames = s.actor_frames, s.actor_ns = 0, s.status_drawn = s.status_passed = 0;
     s.poses_read = s.poses_copied = 0;
+    s.rigid_seen = s.rigid_moved = s.rigid_origin_only = 0;
     return mode;
 }
 
@@ -944,6 +992,61 @@ void temporal_idle() {
     s.last_frame = 0;   // (a new history when it comes back)
     free_dead(false);
     s.holding = !s.dead.empty();
+}
+
+/// (local) RX_VK_DLSS_RIGID=1: motion for rigid objects. A scene draw with no joints whose program reads its object block (NVN
+/// binding 1) as far as the origin is placed by that block's 3 x 4 matrix and the origin at 0x40, as the windmill's sails and
+/// frame are (the Windmill actor turns a bone; the draws get it as this matrix). Where the pose differs from the frame before's
+/// nearest copy of the same model, the draw is drawn again into the motion image with both poses, as a skinned draw with one
+/// bone; a pose that stayed put adds nothing (the camera's motion is right there). The matrix is taken only when its rows look
+/// like a rotation times one scale, so a block that holds something else is left alone
+void temporal_note_rigid_draw(const SkinnedDraw& k) {
+    static const bool on = env_switch("RX_VK_DLSS_RIGID") == 1;
+    static const bool off = env_switch("RX_VK_DLSS_ACTORS") == 0;
+    if (!on || off || !temporal_wanted() || !k.depth || !k.object || k.object_size < 0x4c) return;
+    float m[12], o[3];
+    if (!ub_read(k.object, m, sizeof m) || !ub_read(k.object + 0x40, o, sizeof o)) return;
+    float n[3];
+    for (int r = 0; r < 3; r++) n[r] = std::sqrt(m[r * 4] * m[r * 4] + m[r * 4 + 1] * m[r * 4 + 1] + m[r * 4 + 2] * m[r * 4 + 2]);
+    const float big = std::max({n[0], n[1], n[2]});
+    if (!(big > 1e-3f && big < 1e4f) || std::fabs(n[0] - n[1]) > 0.01f * big || std::fabs(n[1] - n[2]) > 0.01f * big) return;
+    for (int a = 0; a < 3; a++)
+        for (int b = a + 1; b < 3; b++)
+            if (std::fabs(m[a * 4] * m[b * 4] + m[a * 4 + 1] * m[b * 4 + 1] + m[a * 4 + 2] * m[b * 4 + 2]) > 0.01f * big * big) return;
+    State::RigidPose now{};
+    std::memcpy(now.bytes, o, sizeof o);
+    std::memcpy(now.bytes + 16, m, sizeof m);
+    now.place[0] = m[3] + o[0], now.place[1] = m[7] + o[1], now.place[2] = m[11] + o[2];
+    const uint64_t model = dlss_actor::key(k.vbuf, k.ibuf, k.count, k.base_vertex, k.program, 0) >> 8;
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    s.rigid_seen++;
+    if (s.rigid_now.size() > 65536) s.rigid_now.clear();   // (no upscale for a while)
+    s.rigid_now[model].push_back(now);
+    const auto then = s.rigid_then.find(model);
+    if (then == s.rigid_then.end()) return;
+    // (the frame before's copy of this model nearest to it, within 2 world units: actor motion's reach at its most)
+    const State::RigidPose* best = nullptr;
+    float best_d = 4.0f;
+    for (const State::RigidPose& p : then->second) {
+        const float dx = p.place[0] - now.place[0], dy = p.place[1] - now.place[1], dz = p.place[2] - now.place[2];
+        const float d = dx * dx + dy * dy + dz * dz;
+        if (d <= best_d) best_d = d, best = &p;
+    }
+    if (!best || !std::memcmp(best->bytes, now.bytes, sizeof now.bytes)) return;
+    if (!std::memcmp(best->bytes + 16, now.bytes + 16, 48)) s.rigid_origin_only++;
+    s.rigid_moved++;
+    if (s.skins.size() >= 512) s.skins.clear();   // (as temporal_note_skinned_draw: no upscale for a while)
+    if (s.skins.empty()) s.pose_bytes.clear();
+    State::Skin d;
+    d.k = k;
+    d.nbones = 1;
+    d.pose = (uint32_t)s.pose_bytes.size();
+    s.pose_bytes.insert(s.pose_bytes.end(), now.bytes, now.bytes + 64);
+    d.prev = (uint32_t)s.pose_bytes.size();
+    s.pose_bytes.insert(s.pose_bytes.end(), best->bytes, best->bytes + 64);
+    d.key = dlss_actor::key(k.vbuf, k.ibuf, k.count, k.base_vertex, k.program, 0);
+    s.skins.push_back(std::move(d));
 }
 
 void temporal_note_skinned_draw(const SkinnedDraw& k) {

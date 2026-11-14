@@ -252,12 +252,14 @@ def renderer_link(cc, cxx, vdll, vrsp):
         return [cxx] + target() + toolchain.native_link() + ["-dynamiclib", "-o", vdll] + \
             linker("-map", vdll + ".map", "-dead_strip", "-undefined", "error", "-install_name",
                    "@rpath/" + os.path.basename(vdll), "-rpath", "@loader_path") + ["@" + vrsp, "-stdlib=libc++"]
-    if LINUX:
+    if LINUX:   # (its C++ runtime inside: the game folder runs where the AppImage's sysroot is older than the system)
         return [cxx] + target() + ["-fuse-ld=lld", "-shared", "-o", vdll] + \
             linker("-Map=" + vdll + ".map") + ["-Wl,-Bsymbolic", "-Wl,--gc-sections", "-static-libstdc++", "-static-libgcc", "@" + vrsp] + \
             ([ngx_library(NGX_SDK, True)] if NGX_SDK else []) + ["-ldl", "-lpthread", "-lm"]
+    # (RX_VK_PGO=gen: no profile library, as in the game's link; host/pgo_rt.c writes the counters)
     return [cc] + toolchain.native_target() + toolchain.native_link() + \
         ["-shared", "-o", vdll] + linker("/map:" + vdll[:-4] + ".map") + ["@" + vrsp, "-luser32"] + \
+        (linker("/nodefaultlib:clang_rt.profile.lib") if os.environ.get("RX_VK_PGO") == "gen" else []) + \
         (["-lc++", "-lunwind"] if toolchain.mingw() else []) + ngx_link(NGX_SDK, toolchain.mingw())
 
 

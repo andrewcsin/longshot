@@ -757,19 +757,9 @@ def check_darwin_prerequisites(work=None):
                 pin = re.match(r"([A-Za-z0-9_]+)==", line)
                 if pin and importlib.util.find_spec(pin[1]) is None:
                     missing.append("Python module %s (install requirements.txt with %s)" % (pin[1], sys.executable))
-    prebuilt = build.prebuilt_renderer()
-    if prebuilt:
-        try:
-            r = subprocess.run([_toolchain.need(_toolchain.find("lipo")), "-verify_arch", _darwin.architecture(), prebuilt],
-                               capture_output=True, text=True, timeout=15)
-            if r.returncode:
-                missing.append("macOS renderer %s has no %s Mach-O slice: %s" % (prebuilt, _darwin.architecture(), r.stderr.strip()))
-        except (OSError, SystemExit, subprocess.TimeoutExpired) as e:
-            missing.append("macOS renderer architecture check: %s" % e)
-    else:
-        for (name, _, probe, env), found in zip(build.VK_HEADERS, build.vulkan_headers(work)):
-            if not found:
-                missing.append("%s header %s (RX_CPM, %s, /opt/homebrew, /usr/local or /usr)" % (name, probe, env))
+    for (name, _, probe, env), found in zip(build.VK_HEADERS, build.vulkan_headers(work)):
+        if not found:
+            missing.append("%s header %s (RX_CPM, %s, /opt/homebrew, /usr/local or /usr)" % (name, probe, env))
     ffmpeg = build.darwin_build.ffmpeg_flags(build.FFMPEG_LIBS, missing)
     sdl = build.darwin_build.sdl_flags(missing)
     for name in ("clang", "clang++", "llvm-profdata"):

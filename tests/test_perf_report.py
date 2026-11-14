@@ -72,7 +72,8 @@ def game_folder(tmp, name, summaries=3, tick=True, version="v3.1.0", source="abc
     for i in range(summaries):
         (f / pr.PENDING / ("17000000%02d-%d.json" % (i, i))).write_text(json.dumps({"v": 1, "version": wrote, "n": i}))
     (f / pr.VERSION_FILE).write_text("version=%s\nsource=%s\n" % (version, source))
-    (f / "longshot_log.txt").write_text("[hos host] longshot %s (source %s)\n" % (version, log_source))
+    (f / "logs").mkdir()
+    (f / "logs" / "longshot_log.txt").write_text("[hos host] longshot %s (source %s)\n" % (version, log_source))
     if tick:
         pr.set_sending(str(f), True)
     return f
@@ -184,6 +185,16 @@ def launcher_side(tmp):
     check(pr.start_sending(str(game_folder(tmp, "nothing waits", summaries=0))) is None and
           pr.start_sending(str(game_folder(tmp, "off again", tick=False))) is None,
           "nothing started when nothing waits or the tick is off")
+
+    f10 = game_folder(tmp, "ticked from the launcher", tick=False)
+    script = str(ROOT / "nx2" / "perf_report.py")
+    on = subprocess.run([sys.executable, "-I", script, str(f10), "--tick", "on"], capture_output=True, text=True)
+    check(on.returncode == 0 and pr.sending(str(f10)), "--tick on: the launcher's tick, send=1 (%s)" % on.stderr.strip())
+    off = subprocess.run([sys.executable, "-I", script, str(f10), "--tick", "off"], capture_output=True, text=True)
+    check(off.returncode == 0 and not pr.sending(str(f10)) and not list((f10 / pr.PENDING).glob("*.json")),
+          "--tick off: no tick, and what waited deleted")
+    bad = subprocess.run([sys.executable, "-I", script, str(f10), "--tick", "maybe"], capture_output=True, text=True)
+    check(bad.returncode != 0 and not pr.sending(str(f10)), "--tick takes on or off only")
 
     f7 = game_folder(tmp, "unreachable")
     got = pr.send_waiting(str(f7), url="http://127.0.0.1:9/perf", timeout=2)

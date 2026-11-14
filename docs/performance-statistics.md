@@ -59,7 +59,8 @@ summary carries no ID, so two summaries can't be tied to one player.
   send short. It sends what is waiting to `perf_reports` in `nx2/addresses.ini`, oldest first. A summary the relay took
   or refused is deleted (one it took is kept as sent in `perf_sent/`); one it couldn't reach (or a 429 or 5xx) stays for
   next time.
-- **The relay** (Bean-Ops `deploy/perf-relay`): checks each summary, caps every label's values (the rest become
+- **The relay** (Longshot-api's telemetry service, `POST https://api.magicbean.gmatte.xyz/telemetry/perf`, run by
+  Bean-Ops): checks each summary, caps every label's values (the rest become
   `other`), and exposes them as Prometheus metrics. Grafana's **Longshot performance** dashboard reads them, with a
   toggle between official builds, unofficial ones and both.
 

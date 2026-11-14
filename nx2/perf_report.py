@@ -4,7 +4,7 @@ the game left in the game folder's perf_pending/.
   - The launcher's "Send performance statistics" tick is send=1 in the game folder's longshot_perf.ini, off by default.
     The game reads it at its start: off, it measures nothing and writes nothing.
   - On, the game writes a summary (JSON, the relay's version 1) every 5 minutes and at exit into perf_pending/. The
-    launcher sends them at its next start, in a process of its own (start_sending), to perf_reports in nx2/addresses.ini (Bean-Ops' perf relay),
+    launcher sends them at its next start, in a process of its own (start_sending), to perf_reports in nx2/addresses.ini (Longshot-api's telemetry),
     oldest first, and deletes each one the relay took or refused; one it couldn't reach stays for next time.
   - The sender fills in version and release (the release flag as the crash report has it: a release's version, built
     from the release's own sources), which the game can't know.
@@ -14,6 +14,7 @@ the game left in the game folder's perf_pending/.
 
 python -I nx2/perf_report.py <game folder>            what would be sent, sends nothing
 python -I nx2/perf_report.py <game folder> --send     sends it (what the launchers start: start_sending)
+python -I nx2/perf_report.py <game folder> --tick on|off   the launcher's tick (set_sending): off deletes what waits
 """
 import json
 import os
@@ -31,7 +32,8 @@ CHOICE = "longshot_perf.ini"   # (send=1: the launcher's tick; the game reads it
 PENDING = "perf_pending"
 SENT = "perf_sent"   # (a copy of each summary the relay took, as sent: the newest MAX_PENDING)
 VERSION_FILE = "longshot_version.txt"
-LOGS = ["longshot_log.txt"] + ["longshot_log.%d.txt" % k for k in range(1, 5)]
+# The game's logs, newest first: in logs/ (host/game_layout.c), else at the top of folders made before it moved there
+LOGS = [os.path.join(d, name) for d in ("logs", "") for name in ["longshot_log.txt"] + ["longshot_log.%d.txt" % k for k in range(1, 5)]]
 MAX_PENDING = 48   # (the newest kept when the launcher hasn't been back for long: older ones go unsent)
 MAX_BODY = 60 * 1024   # (the relay's limit is 64 KiB: a bigger one is refused there anyway)
 # A release's version (docs/versioning.md), as nx2/crash_report.py has it
@@ -238,6 +240,12 @@ def main():
     folder = sys.argv[1]
     if "--send" in sys.argv[2:]:
         print(send_waiting(folder))
+        return
+    if sys.argv[2:3] == ["--tick"]:
+        if sys.argv[3:4] not in (["on"], ["off"]):
+            sys.exit("--tick on or --tick off")
+        set_sending(folder, sys.argv[3] == "on")
+        print("tick: %s" % sys.argv[3])
         return
     version, release = build_facts(folder)
     kept = len(listed(folder, SENT))

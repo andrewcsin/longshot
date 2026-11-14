@@ -90,11 +90,11 @@ inline uint64_t reclaimable(uint64_t block_free, uint64_t pool_free) { return st
 inline constexpr uint64_t GLOBAL_MIN_GRAPHICS_REQ = 8192ull << 20;
 
 /// Dynamic shared VRAM headroom on constrained GPUs (< 8 GB).
-/// Bridges the deficit using up to 2.5 GB of WDDM shared memory to match native console memory headroom.
+/// Capped at 256 MB so pressure rules (90%/97%) and render-target trimming fire before WDDM pages to system RAM.
 inline uint64_t shared_vram_headroom(uint64_t allowed) {
     if (!allowed || allowed >= GLOBAL_MIN_GRAPHICS_REQ) return 0;
     const uint64_t deficit = GLOBAL_MIN_GRAPHICS_REQ - allowed;
-    return std::min<uint64_t>(deficit, 2560ull << 20);
+    return std::min<uint64_t>(deficit, 256ull << 20);
 }
 
 /// Sane texture working set floor to prevent thrashing and downward budget ratcheting.

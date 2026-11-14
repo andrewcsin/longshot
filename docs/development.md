@@ -284,6 +284,7 @@ format, tone mapper, encoding and luminance changes reset the corresponding hist
 | Switch | What it does |
 |---|---|
 | `RX_VK_GPU_WRITE_WHOLE` (set) | A/B for the gpu-write re-upload: copy the whole image again where the game's GPU write only covered part of it (`gpu_wrote_into` in `gpu/vk/vk_texture.cpp`); `RX_VK_NO_PARTIAL` turns all partial uploads off, this one only that path |
+| `RX_VK_GPU_WRITE_LOG` (set) | One `vk: gpu-write upload` line per event - the bytes the upload path took, the written ranges it was handed, and the whole image the old rule would have taken - instead of the running tally that speaks again every 50 events, so a short scene or a single burst shows the same numbers |
 | `HOS_HEADLESS` (set) | No window: the renderer draws offscreen, for screenshots and frame dumps. The menu's Save my pipeline list then opens nothing (no browser, folder or clipboard) |
 | `HOS_WINDOW_SIZE=<w>x<h>` | The window's size in pixels (1280x720 by default, wider for an ultrawide picture) |
 | `HOS_WINDOW_NOACTIVATE` (set) | The window opens behind the others and does not take the focus (Windows) |

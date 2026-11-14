@@ -233,6 +233,7 @@ static std::deque<std::map<uint64_t, Pool>::node_type> retired_pools, evicted_po
 #endif
 static std::vector<Pool*> mirror_wanted;
 static std::vector<Pool*> sparse_wanted;   // (main's #250: pools a binding found a sparse block with no memory in)
+static int trims_waiting;   // (vk_memory.cpp's mirrors_trim count, which the admission's excerpt declares and adds to)
 #if !HAVE_DARWIN_IMPORTS
 static std::deque<DeadImport> dead_imports;
 #endif

@@ -92,6 +92,7 @@ static std::vector<uint64_t> bg_inflight;
 static std::vector<std::pair<uint64_t, Pool>> bg_ready;
 static int64_t st_bg_waits, st_prefetch_sent, st_prefetch_used, st_prefetch_dropped;
 static std::vector<Pool*> mirror_wanted;
+static int trims_waiting;   // (vk_memory.cpp's mirrors_trim count, which the admission's excerpt declares and adds to)
 static uint64_t mem_rec_value = 7, mirror_epoch = 10, max_import_size = UINT64_MAX, align = 16384;
 static std::atomic<bool> par_active{false};
 static int failures;

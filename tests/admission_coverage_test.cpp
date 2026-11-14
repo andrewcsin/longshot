@@ -107,6 +107,7 @@ static std::vector<uint64_t> bg_inflight;
 static std::vector<std::pair<uint64_t, Pool>> bg_ready;
 static int64_t st_bg_waits, st_prefetch_sent, st_prefetch_used, st_prefetch_dropped;
 static std::vector<Pool*> mirror_wanted;
+static int trims_waiting;   // (vk_memory.cpp's: retired imports whose mirror each of several new pools still wants: trims_settle)
 static uint64_t mem_rec_value = 7, mirror_epoch = 10;
 static int failures;
 static thread_local bool import_cooling;
@@ -115,6 +116,7 @@ static Pool* pool_lookup(uint64_t, uint64_t);
 static void retire_pool(std::map<uint64_t, Pool>::iterator);
 
 /* ACTUAL */
+/* SETTLE */
 
 static void reset(bool isolation, uint64_t cap) {
     imported.clear(), retired_pools.clear(), evicted_pools.clear(), dead_imports.clear(), bg_ready.clear();
@@ -132,6 +134,7 @@ static void reset(bool isolation, uint64_t cap) {
     admit_st = {};
     seg_domains.clear();
     st_seg_straddles = 0;
+    mirror_wanted.clear(), trims_waiting = 0;
 }
 static void record_work() {   // (an operation recorded: every live import is reachable through the page table in this epoch)
     for (Allocation& a : allocations)
@@ -174,6 +177,35 @@ static void background(uint64_t lo, uint64_t hi) {
     allocations.push_back({lo, hi, true, 0, p.memory});
     ++next_handle;
     bg_ready.push_back({lo, std::move(p)});
+}
+// A live import's VRAM mirror made (mirror_on: a discrete GPU, or RX_VK_MIRROR=1), holding what the GPU wrote there and nowhere else
+static void mirrored(uint64_t lo) {
+    Pool& p = imported.at(lo);
+    p.mstate = Pool::MIRROR_ON, p.mirror = reinterpret_cast<VkBuffer>(next_handle++);
+}
+// mirror_make's inheritance, as the source has it (the driver checks these very tests are in mirror_make): a new pool's mirror is
+// made, and what the GPU wrote into each retired pool's mirror over it, still pending, is copied in; that retired pool's wait ends
+// there unless it is trimmed (then each of its parts takes its own, and trims_settle ends the wait)
+static std::vector<std::pair<uint64_t, uint64_t>> inherited;   // (the retired pool's lo, the new pool's lo)
+static void mirror_made(Pool& p) {
+    p.mstate = Pool::MIRROR_ON, p.mirror = reinterpret_cast<VkBuffer>(next_handle++);
+    for (auto& nh : retired_pools) {
+        Pool& r = nh.mapped();
+        if (!r.inherit_pending || r.mstate != Pool::MIRROR_ON || !r.mirror || r.hi <= p.lo || r.lo >= p.hi) continue;
+        inherited.push_back({r.lo, p.lo});
+        if (!r.trimmed) r.inherit_pending = false;
+    }
+}
+static bool inherits(uint64_t from, uint64_t to) {
+    return std::find(inherited.begin(), inherited.end(), std::pair<uint64_t, uint64_t>{from, to}) != inherited.end();
+}
+static Pool* retired_at(uint64_t lo) {
+    for (auto& nh : retired_pools)
+        if (nh.mapped().lo == lo) return &nh.mapped();
+    return nullptr;
+}
+static bool wanted(const Pool& p) {
+    return p.mstate == Pool::MIRROR_WANTED && std::find(mirror_wanted.begin(), mirror_wanted.end(), &p) != mirror_wanted.end();
 }
 
 // The page table as its writes left it, in order: the runs that point somewhere now
@@ -364,6 +396,55 @@ static void run(const char* only) {
         check(violations == 0 && oversize == 0, "imported over reached memory or over the cap");
         check(still_reached(before), "a byte the page table reached before the admission is unreachable after it (straddle)");
         check(table_is_live() && !crosses_cut() && seg_invariants() == nullptr, "the page table is not the live imports, or one crosses a cut");
+    }
+    if (want("mirror-cohort")) {   // (review open item 1) Mirrors on: X has a VRAM mirror. The seam's cohort retires X; X's bytes go to
+        reset(true, cap);          // two new imports, the cohort and X's leftover. Each takes its share of what the GPU wrote into X's
+        handoffs = 0, inherited.clear();   // mirror, whichever's mirror is made first; X's mirror goes once both have their own
+        op({{base, 768 * MiB, 3, false}});
+        op({{base + 768 * MiB, 768 * MiB, 3, false}});
+        mirrored(base);
+        check(op({{base + 766 * MiB, 4 * MiB, 3, false}}), "the view across the seam is not bound");
+        check(imported.count(base) && imported.at(base).hi == base + 752 * MiB && imported.count(base + 752 * MiB),
+              "fixture: the cohort and X's leftover");
+        Pool& cohort = imported.at(base + 752 * MiB);
+        Pool& rest = imported.at(base);
+        const bool rest_wanted = wanted(rest);
+        mirror_made(cohort);   // (the cohort is the operation's: bound first)
+        mirror_made(rest);
+        check(inherits(base, cohort.lo) && inherits(base, rest.lo),
+              "only the first successor inherited the retired import's GPU-only mirror data");
+        check(rest_wanted, "the leftover of a mirrored import does not want a mirror of its own");
+        trims_settle();
+        const Pool* x = retired_at(base);
+        check(x && !x->inherit_pending && !x->trimmed && trims_waiting == 0, "the retired import's mirror was not let go once each successor had its own");
+    }
+    if (want("mirror-segments")) {   // (review open item 1) Mirrors on: a chunk X across the cut at L+108M has a mirror; the operation
+        reset(true, 100 * MiB);      // needs both segments X crosses, and each takes its share of X's mirror
+        handoffs = 0, inherited.clear();
+        op({{L, 208 * MiB, 3, false}}, false);
+        give_back(L + 8 * MiB), give_back(L + 108 * MiB);
+        handoff();
+        check(pool_of(L + 100 * MiB, 4096) != nullptr && imported.count(L + 96 * MiB), "fixture: the chunk across the cut");
+        mirrored(L + 96 * MiB);
+        record_work();
+        check(op({{L + 50 * MiB, 4096, 3, false}, {L + 150 * MiB, 4096, 3, false}}), "the views in both segments are not bound");
+        check(imported.count(L + 8 * MiB) && imported.count(L + 108 * MiB), "fixture: both segments imported");
+        mirror_made(imported.at(L + 8 * MiB));
+        mirror_made(imported.at(L + 108 * MiB));
+        check(inherits(L + 96 * MiB, L + 8 * MiB) && inherits(L + 96 * MiB, L + 108 * MiB),
+              "only the first segment over a retired import inherited its GPU-only mirror data");
+        trims_settle();
+        const Pool* x = retired_at(L + 96 * MiB);
+        check(x && !x->inherit_pending && !x->trimmed && trims_waiting == 0, "the retired import's mirror was not let go once each segment had its own");
+    }
+    if (want("mirror-off")) {   // Mirrors off (Apple Silicon's default): the same cohort marks nothing and wants no mirror
+        reset(true, cap);
+        op({{base, 768 * MiB, 3, false}});
+        op({{base + 768 * MiB, 768 * MiB, 3, false}});
+        check(op({{base + 766 * MiB, 4 * MiB, 3, false}}), "the view across the seam is not bound");
+        bool marked = false;
+        for (auto& nh : retired_pools) marked |= nh.mapped().trimmed || nh.mapped().inherit_pending;
+        check(!marked && trims_waiting == 0 && mirror_wanted.empty(), "with mirrors off an admission marked a retired import or wanted a mirror");
     }
     if (want("bg-epoch")) {   // An idle import is given back after work reached it (alias_ref: this epoch); a background import of the
         reset(true, cap);     // same bytes waits; the next admission's bg_drain must not publish it in this epoch

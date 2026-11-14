@@ -4863,6 +4863,7 @@ void imports_give_back() {   // (pools_mu held)
 // handoff between, never one memory over the union). No import it makes is larger for a merge (mirror_make mirrors none past
 // 1 GiB). An import a plan retires is retired whole, and the page table reaches all of it until then (design 5.5): its bytes
 // no plan holds are imported again with the plan, clipped at a domain's cuts (admit_rest).
+extern int trims_waiting;   // (mirrors_trim's, below: retired imports whose VRAM mirror several new pools still want, trims_settle)
 namespace {
 bool alias_conflict(uint64_t lo, uint64_t hi, VkDeviceMemory same) {
     // (a new memory over [lo, hi) and another one recorded work may reach in this epoch: live imports once anything was recorded
@@ -5244,7 +5245,9 @@ Planned admit_plan(const std::vector<AdmitRange>& ranges, std::vector<AdmitPlan>
 /// The plans made (pools_mu held): views on live memory, and imports as pool_lookup makes them (import_planned: what they take in
 /// retired, kept until its submissions are done), each with the bytes it retires that no plan holds (made first: one that fails
 /// leaves everything as it was, as mirrors_trim's parts). What is made is the asking operation's (last_value): no give-back takes it
-/// first. A plan not made keeps the imports it would retire, and no later plan retires them either (the page table keeps them)
+/// first. A plan not made keeps the imports it would retire, and no later plan retires them either (the page table keeps them). A
+/// retired import with a mirror whose bytes go to several new pools (its leftovers, or more than one plan) is marked as a trim's is:
+/// each of them takes its share of what the GPU wrote into that mirror (mirror_make), and trims_settle lets it go
 void admit_apply(const std::vector<AdmitPlan>& plans) {
     admitting = true;
     const uint64_t chunk = import_chunk();
@@ -5259,6 +5262,12 @@ void admit_apply(const std::vector<AdmitPlan>& plans) {
         }
         return any;
     };
+    std::map<uint64_t, int> successors;   // (the new pools each import a plan retires gives its bytes to: plans over it, and leftovers)
+    for (const AdmitPlan& a : plans) {
+        if (a.view_of) continue;
+        for (const uint64_t k : a.pl.overlapped) successors[k]++;
+        for (const AdmitPlan::Rest& r : a.rest) successors[r.from]++;
+    }
     for (const AdmitPlan& a : plans) {
 #if defined(__APPLE__)
         if (a.backing) {
@@ -5297,6 +5306,9 @@ void admit_apply(const std::vector<AdmitPlan>& plans) {
             keeps(a, true);
             continue;
         }
+        std::vector<std::pair<uint64_t, VkDeviceMemory>> shared;   // (what it retires that several new pools take bytes of)
+        for (const uint64_t k : a.pl.overlapped)
+            if (const auto o = imported.find(k); o != imported.end() && successors[k] > 1) shared.push_back({o->second.lo, o->second.memory});
         std::vector<Pool> rest;
         for (const AdmitPlan::Rest& r : a.rest) {
             Pool np;
@@ -5305,6 +5317,7 @@ void admit_apply(const std::vector<AdmitPlan>& plans) {
             if (o != imported.end())
                 np.gpu_only = o->second.gpu_only, np.gpu_written = o->second.gpu_written, np.trims = o->second.trims,
                 np.trim_epoch = o->second.trim_epoch, np.last_value = o->second.last_value;
+            if (o != imported.end() && o->second.mstate == Pool::MIRROR_ON) np.mstate = Pool::MIRROR_WANTED;   // (as a trim's parts)
             rest.push_back(std::move(np));
         }
         const auto it = rest.size() == a.rest.size() ? import_planned(a.ask_lo, a.ask_hi, a.pl, a.segment ? 0 : chunk, [&] { return a.pl; })
@@ -5318,9 +5331,17 @@ void admit_apply(const std::vector<AdmitPlan>& plans) {
             continue;
         }
         it->second.last_value = std::max(it->second.last_value, mem_rec_value);
+        for (const auto& [lo, memory] : shared)   // (found again among the retired, as mirrors_trim marks its own)
+            for (auto r = retired_pools.rbegin(); r != retired_pools.rend(); ++r) {
+                Pool& old = r->mapped();
+                if (old.lo != lo || old.memory != memory) continue;
+                if (old.inherit_pending && !old.trimmed) old.trimmed = true, trims_waiting++;
+                break;
+            }
         for (Pool& m : rest) {
             const auto r = imported_add(std::move(m));
             guest_pages_set(r->second.lo, r->second.hi, r->second.address);
+            if (r->second.mstate == Pool::MIRROR_WANTED) mirror_wanted.push_back(&r->second);
         }
     }
     seg_commit();

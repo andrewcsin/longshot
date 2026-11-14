@@ -7,8 +7,10 @@ after it (design 5.5: page-table reach keeps memory live), after a merge past 1 
 retires an import reaching into another segment; that no admission merges imports past the size mirror_make mirrors, and that a
 segment keeps a crossing import's bytes in segments no demand needs as leftovers clipped at the cuts (not as those segments);
 that a covered view across a domain's edge or across a cut is admitted with the domain (bound, or refused only as a straddle);
-that bg_drain publishes no background import over bytes a memory retired in the same handoff epoch holds, nor across a domain's
-cut; and that off alias isolation bg_drain publishes as before.
+that with mirrors on, each new import that takes a retired import's bytes inherits its share of that import's VRAM mirror (the
+retired one marked as a trim's parts mark it: trims_settle lets it go), and that with mirrors off nothing is marked; that bg_drain
+publishes no background import over bytes a memory retired in the same handoff epoch holds, nor across a domain's cut; and that
+off alias isolation bg_drain publishes as before.
 """
 import argparse
 import importlib.util
@@ -20,8 +22,8 @@ import tempfile
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 ROOT = Path(__file__).resolve().parents[1]
-CASES = ["merge-table", "cohort-table", "merge-mirror", "segment-table", "segment-rest", "domain-edge", "covered-straddle", "bg-epoch",
-         "bg-domain", "bg-elsewhere"]
+CASES = ["merge-table", "cohort-table", "merge-mirror", "segment-table", "segment-rest", "domain-edge", "covered-straddle", "mirror-cohort",
+         "mirror-segments", "mirror-off", "bg-epoch", "bg-domain", "bg-elsewhere"]
 
 
 def module(name, path):
@@ -59,6 +61,14 @@ def main():
     if not limit:
         p.error("mirror_make's size limit was not found")
     fixture = "#define MIRROR_MAX (" + limit.group(1) + ")\n" + fixture
+    # (mirror_make's inheritance, which the fixture models: these very tests in mirror_make; trims_settle itself, cut out)
+    block = alias.helpers()[0]
+    make = block(memory, "bool mirror_make(Pool& pool) {")
+    for test in ("if (!r.inherit_pending || r.mstate != Pool::MIRROR_ON || !r.mirror || r.hi <= p->lo || r.lo >= p->hi) continue;",
+                 "if (!r.trimmed) r.inherit_pending = false;"):
+        if test not in make:
+            p.error("mirror_make's inheritance changed: update admission_coverage_test.cpp's mirror_made (" + test + ")")
+    fixture = fixture.replace("/* SETTLE */", alias.helpers()[1](block(memory, "void trims_settle() {"), False, False))
     failed = []
     with tempfile.TemporaryDirectory(prefix="admission-coverage-") as temp:
         cpp = Path(temp) / "fixture.cpp"

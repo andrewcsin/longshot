@@ -668,8 +668,12 @@ Shader::Profile make_profile() {
     // parent's gate: another GPU without nullDescriptor keeps the translation it has
     p.emulate_null_descriptors = !dev.null_descriptor;
     // (longshot, TexOrder) SPIRV-Cross prints a storage image's or image buffer's read where its value is used, after the same
-    // invocation's later writes and atomics on that image (reports/2026-11-14-tex-order.md): each read is stored in place on MoltenVK
-    p.materialize_image_reads = dev.driver_id == VK_DRIVER_ID_MOLTENVK;
+    // invocation's later writes and atomics on that image (reports/2026-11-14-tex-order.md): each read is stored in place on MoltenVK,
+    // with an image barrier before each write and atomic (TO-02: Metal itself returned a texture_buffer read stored before a native
+    // atomic as the atomic's result). KosmicKrisp has no SPIRV-Cross, but its Metal does the same: TO-01 with the flag off read a whole
+    // image buffer after the same invocation's later atomic (128 of 128 lanes; 4 of 128 without the write), and with it on all 44
+    // cases read before (reports/2026-11-14-kosmickrisp.md, section 6). So both drivers get it
+    p.materialize_image_reads = dev.driver_id == VK_DRIVER_ID_MOLTENVK || dev.driver_id == VK_DRIVER_ID_MESA_KOSMICKRISP;
 #endif
     p.support_derivative_control = true;
     p.support_native_ndc = false;   // (the vertex stage converts NVN's -1..1 depth: RuntimeInfo::convert_depth_mode)
@@ -1522,8 +1526,8 @@ uint64_t translator_stamp() {
         const uint32_t null_descriptors = 0x6e6e756cu;   // ("nnul")
         add(&null_descriptors, sizeof null_descriptors);
     }
-    // (longshot, TexOrder) and the reads stored in place (make_profile: MoltenVK): its programs have a store and a load after every
-    // storage image and image buffer read. Only then, as the f16 word: every other GPU keeps its cache
+    // (longshot, TexOrder) and the reads stored in place (make_profile: MoltenVK and KosmicKrisp): its programs have a store and a
+    // load after every storage image and image buffer read. Only then, as the f16 word: every other GPU keeps its cache
     if (profile().materialize_image_reads) {
         const uint32_t image_reads = 0x726f7264u;   // ("rord")
         add(&image_reads, sizeof image_reads);

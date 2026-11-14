@@ -31,6 +31,7 @@ enum VkShaderStageFlagBits : uint32_t {
 using VkShaderStageFlags = uint32_t;
 constexpr uint32_t VK_DRIVER_ID_AMD_PROPRIETARY = 1;
 constexpr uint32_t VK_DRIVER_ID_MOLTENVK = 14;   // (make_profile reads it on Apple, Profile::materialize_image_reads)
+constexpr uint32_t VK_DRIVER_ID_MESA_KOSMICKRISP = 28;   // (make_profile reads it: on Apple, Profile::materialize_image_reads too)
 struct {
     uint32_t sg32_stages = 0, subgroup_size = 32, subgroup_max = 32, driver_id = 0;
     struct { bool shaderFloat16 = true; } vk12;   // (k10: f16 lowered where the GPU has none; here it has)
@@ -77,6 +78,15 @@ int main(int argc, char** argv) {
     dev.props.limits.minStorageBufferOffsetAlignment = 4;
     check(profile(), number(5));
     assert(profile().min_ssbo_alignment == 16);
+    // (TexOrder's stored reads and image barriers on Apple, for MoltenVK and KosmicKrisp, and in every stage's profile)
+#if defined(__APPLE__)
+    assert(profile().materialize_image_reads ==
+           (dev.driver_id == VK_DRIVER_ID_MOLTENVK || dev.driver_id == VK_DRIVER_ID_MESA_KOSMICKRISP));
+#else
+    assert(!profile().materialize_image_reads);
+#endif
+    assert(profile_pinned().materialize_image_reads == profile().materialize_image_reads);
+    assert(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT).materialize_image_reads == profile().materialize_image_reads);
     check(profile_graphics(VK_SHADER_STAGE_VERTEX_BIT), number(6));
     check(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT), number(7));
     check(profile_pinned(), number(8));
@@ -136,10 +146,11 @@ void check_stamp(uint32_t size, uint32_t pinned, bool workaround, bool forced) {
         subprocess.run([args.cxx, "-std=c++20", "-I", str(VK / "eden"), "-I", str(ROOT / "gpu/third_party/suyu"),
                         str(cpp), "-o", str(exe)], check=True, timeout=60)
         # A fresh process per device: the real profiles are cached once for the selected GPU.
-        # Inputs: default lanes, maximum lanes, pinned-stage mask, proprietary AMD driver.
+        # Inputs: default lanes, maximum lanes, pinned-stage mask, driver (1: AMD's proprietary one, 28: KosmicKrisp).
         # Expected widths: base, vertex, fragment, compute, task, mesh; then fragment workaround.
         cases = [
             ((32, 32, 0, 0), (32, 32, 32, 32, 32, 32, 0), {}),
+            ((32, 32, 0, 28), (32, 32, 32, 32, 32, 32, 0), {}),   # (KosmicKrisp: on Apple the stored reads)
             ((64, 64, 32, 1), (64, 64, 64, 32, 64, 64, 1), {}),
             ((32, 64, 32, 1), (64, 64, 64, 32, 64, 64, 1), {}),
             ((32, 64, 0, 0), (64, 64, 64, 64, 64, 64, 0), {}),

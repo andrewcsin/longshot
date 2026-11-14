@@ -23,6 +23,7 @@ TOOLS = [
     r"static int oot_pouch_change\(",
     r"static void oot_update_player_cheats\(",
     r"int hos_oot_flight_shortcut_ready\(void\) \{",
+    r"int hos_oot_player_seen\(void\) \{",   # (#399 moved the flight readiness read here; Skip title screen asks it too)
     r"static void oot_write_flight_rotation\(",
     r"void hos_oot_flight_rotation\(",
     r"void hos_oot_flight_pose\(",

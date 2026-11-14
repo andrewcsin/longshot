@@ -45,6 +45,7 @@
 #include "reactive_policy.h"
 #include "upscaler_rows.h"
 #include "pcache_stamp.h"
+#include "prepare_workers.h"   // (kEveryCpu: the preparation's log line)
 #include "vk_reactive.h"   // (the upscalers' reactive mask: the scene copied before its transparent draws)
 #include "vk_dump.h"
 #include "vk_gprof.h"
@@ -8837,7 +8838,7 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     };
     const auto worker = [&] {
         ub_thread_off();   // (a background thread: see ub_thread_off)
-        // (below normal, and half the CPUs, below: on all of them at High the driver's compiles froze the whole PC)
+        // (below normal, and half the CPUs but on macOS, prepare_cpus: on all of them at High the driver's compiles froze the whole PC)
         SetThreadPriority(GetCurrentThread(), background ? THREAD_PRIORITY_IDLE : THREAD_PRIORITY_BELOW_NORMAL);
         for (;;) {
             if (prepare_stopped()) return;
@@ -8880,7 +8881,9 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     const unsigned workers = background ? std::min(quarter, cpus) : prepare_cpus();
     if (!background)
         logf("vk: preparation: %u workers for the shader programs (%u CPUs usable; %s)", workers, cpus,
-             segment_heap() ? "the segment heap: as many as the free memory allows" : "half the CPUs");
+             prepare_workers::kEveryCpu ? "every one: macOS, whose compiles run in Metal's compiler service"
+             : segment_heap()           ? "the segment heap: as many as the free memory allows"
+                                        : "half the CPUs");
     for (unsigned i = 0; i < workers; i++) threads.emplace_back(worker);
     while (done.load() < total && !prepare_stopped()) {
         if (progress) progress(done.load() / 3, programs);   // (in programs, as the log counts them, not programs times variants)

@@ -15,7 +15,7 @@ sampled images and uniform texel buffers do not count; the count is per stage, a
 apart, and the mesh fallback's task and mesh stages (both compute) apart too. Every other driver pushes them, the switch forces
 it both ways, and the programs given a set for it are counted for the log at close.
 
-    python -I -B tests/test_set_for_tables.py --headers <Vulkan-Headers/include> [--cxx g++]
+    python -I -B tests/test_set_for_tables.py --headers <Vulkan-Headers/include> [--cxx g++] [--source <tree>]
 """
 import argparse
 from pathlib import Path
@@ -25,7 +25,6 @@ import tempfile
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-VK = ROOT / "gpu" / "vk"
 
 FIXTURE = r"""
 #define VK_NO_PROTOTYPES
@@ -373,9 +372,9 @@ def block_end(text, start):
     return end
 
 
-def excerpt():
+def excerpt(vk):
     """vk_draw.cpp from kPushSize to the end of ensure_layout: the layout code with whatever it calls there"""
-    source = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
+    source = (vk / "vk_draw.cpp").read_text(encoding="utf-8")
     start = source.index("constexpr uint32_t kPushSize = ")
     at = source.index("void ensure_layout(Program& p) {", start)
     return source[start:block_end(source, at)]
@@ -385,14 +384,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--headers", type=Path, required=True)
     parser.add_argument("--cxx", default="g++")
+    parser.add_argument("--source", type=Path, default=ROOT, help="the tree whose vk_draw.cpp is cut (B2: the segmented case fails)")
     args = parser.parse_args()
-    code = excerpt()
+    vk = args.source.resolve() / "gpu" / "vk"
+    code = excerpt(vk)
     counted = "st_sets_for_rw_textures" in code   # (an older tree keeps no count: the cases still run, and the check fails)
     with tempfile.TemporaryDirectory(prefix="set-for-tables-") as tmp:
         tmp = Path(tmp)
         cpp, exe = tmp / "fixture.cpp", tmp / "fixture"
         cpp.write_text(FIXTURE.replace("@@EXCERPT@@", code).replace("@@COUNTED@@", COUNTED if counted else ""), encoding="utf-8")
-        r = subprocess.run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Werror", "-I" + str(VK), "-I" + str(args.headers),
+        r = subprocess.run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Werror", "-I" + str(vk), "-I" + str(args.headers),
                             str(cpp), "-o", str(exe)], capture_output=True, text=True, timeout=300)
         if r.returncode:
             print(r.stdout + r.stderr)

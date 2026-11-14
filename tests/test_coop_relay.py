@@ -15,6 +15,7 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -1056,6 +1057,197 @@ class RelayTest(unittest.TestCase):
         other = Client(ip='192.0.2.1')   # and a new player still gets a challenge a moment later
         self.assertEqual(len(relay.handle(other.connect(cr.INTENT_CREATE), other.addr, 4)), 1)
 
+    # -- the answers a relay pays for, and the list of the players a room removed
+
+    def a_game_joins(self, relay, c, now, intent, secret=None):
+        """A game joining as coop.c does when the answer to its CONNECT with the cookie is lost: the CONNECT, the
+        challenge, the CONNECT with the cookie at once, and the three more of the burst, 250 ms apart. (JOINED fields,
+        the datagrams for the others, the answers to the three)."""
+        info, rest = c.join(relay, now, intent, secret)
+        cookie = relay.cookie(c.addr, int(now // 60))
+        again = [parsed(relay.handle(c.connect(intent, cookie, token=bytes(16)), c.addr, now + 0.25 * k)) for k in (1, 2, 3)]
+        return info, rest, again
+
+    def test_the_new_limits_start_at_their_documented_defaults(self):
+        relay = cr.Relay()
+        self.assertEqual((relay.reply_limit, relay.room_removals), ((20, 100), 4096))
+        self.assertEqual((relay.stats['replies_limited'], relay.stats['removals_limited']), (0, 0))
+
+    def test_the_answers_to_a_senders_connects_are_limited_per_network_whatever_they_say(self):
+        """Someone who answered one challenge sends CONNECTs the relay answers without another charge: a bad tag, a member's
+        own CONNECT again, a refused attempt again, a join over the network's budget. Five thousand of each over ten
+        seconds get the burst of 100 answers and 20 a second, from one network, and nothing else is slowed."""
+        def bad_tag(relay, secret, a):
+            x = Client('X', ip='10.0.0.77', secret=secret)
+            x.seq, x.nonce = 1, 5
+            d = bytearray(x.connect(cr.INTENT_JOIN, relay.cookie(x.addr, 0)))
+            d[17] ^= 1
+            return x.addr, lambda i: bytes(d)
+
+        def a_member_again(relay, secret, a):
+            d = a.connect(cr.INTENT_CREATE, relay.cookie(a.addr, 0))
+            return a.addr, lambda i: d
+
+        def a_refusal_again(relay, secret, a):
+            x = Client('X', ip='10.0.0.77', secret=cr.random_secret())
+            x.seq, x.nonce = 1, 5
+            d = x.connect(cr.INTENT_JOIN, relay.cookie(x.addr, 0))
+            return x.addr, lambda i: d
+
+        def a_join_over_the_budget(relay, secret, a):
+            x = Client('X', ip='10.0.0.77', secret=cr.random_secret())
+            cookie = relay.cookie(x.addr, 0)
+
+            def send(i):
+                x.seq, x.nonce = i + 1, i
+                return x.connect(cr.INTENT_JOIN, cookie)
+            return x.addr, send
+
+        for what in (bad_tag, a_member_again, a_refusal_again, a_join_over_the_budget):
+            with self.subTest(what.__name__):
+                log = []
+                relay = cr.Relay(log=log.append)
+                (a, b), secret = self.room_of(2, relay=relay)
+                addr, make = what(relay, secret, a)
+                requests, answered = 5000, 0
+                for i in range(requests):   # 500 a second for ten seconds
+                    answered += sum(1 for to, _ in relay.handle(make(i), addr, 1 + i / 500) if to == addr)
+                self.assertLessEqual(answered, 100 + 20 * 10 + 1)
+                self.assertGreaterEqual(answered, 100 + 20 * 10 - 20)   # the burst and the steady rate are answered
+                self.assertEqual(relay.stats['replies_limited'], requests - answered)
+                said = [line for line in log if 'too many answers' in line]
+                self.assertEqual(len(said), 1, log)   # one line for a flood of ten seconds, not one for every datagram
+                self.assertNotIn('10.0.0.', said[0])
+                # the flood takes nothing else: a player from another network joins, and the room's members keep playing
+                late = Client('late', ip='10.77.0.1', secret=secret)
+                self.assertEqual(late.join(relay, 12, cr.INTENT_JOIN)[0][0], 3)
+                out, _ = a.send(relay, cr.T_DATA, b'\x01x', dst=cr.DST_ALL, now=12)
+                self.assertEqual(sorted(to for to, _ in out), sorted([b.addr, late.addr]))
+                out, _ = a.send(relay, cr.T_PING, struct.pack('<I', 7), now=12)
+                self.assertEqual([dg.type for to, dg in parsed(out)], [cr.T_PONG])
+
+    def test_a_normal_rooms_traffic_and_a_party_behind_one_address_never_meet_a_limit_on_answers_or_removals(self):
+        """Two games and a third that is removed, as in the proofs: each joins with the answer to its CONNECT lost (four
+        CONNECTs with the cookie), 15 body updates a second for a minute, a ping every 2 s, a rename (a new session with
+        the token), a removal, a leave. Then eight games behind one address join within half a second."""
+        log = []
+        relay = cr.Relay(log=log.append)
+        a, b, c = Client('A'), Client('B', ip='10.0.1.1'), Client('C', ip='10.0.2.1')
+        for t, (g, intent) in enumerate(((a, cr.INTENT_CREATE), (b, cr.INTENT_JOIN), (c, cr.INTENT_JOIN))):
+            info, _, again = self.a_game_joins(relay, g, t, intent, None if g is a else a.secret)
+            self.assertEqual((g.id, len(info)), (t + 1, 2))
+            self.assertEqual([[dg.type for to, dg in out if to == g.addr] for out in again], [[cr.T_JOINED]] * 3)
+        pings = pongs = 0
+        present = [a, b, c]
+        for step in range(60 * 30):
+            now = 3 + step / 30
+            for g in present:
+                if step % 2 == 0:
+                    out, _ = g.send(relay, cr.T_DATA, b'\x01body', dst=cr.DST_ALL, now=now)
+                    self.assertEqual(len(out), len(present) - 1)
+                if step % 60 == 0:
+                    out, _ = g.send(relay, cr.T_PING, struct.pack('<I', step), now=now)
+                    pings, pongs = pings + 1, pongs + len(out)
+            if step % 8 == 0:
+                relay.tick(now)
+            if step == 600:
+                a.send(relay, cr.T_KICK, cr.pack_kick(c.id, c.session), now=now)
+                present.remove(c)
+            if step == 900:
+                a.session = random.getrandbits(64)
+                self.assertEqual(a.join(relay, now, cr.INTENT_JOIN)[0][0], 1)
+            if step == 1500:
+                b.send(relay, cr.T_LEAVE, now=now)
+                b.send(relay, cr.T_LEAVE, now=now)
+                present.remove(b)
+        self.assertEqual(pongs, pings)
+        self.assertEqual(relay.stats['kicks'], 1)
+        party = [Client(f'G{i}', ip='192.0.2.7') for i in range(8)]
+        ids = []
+        for i, g in enumerate(party):
+            info, _, again = self.a_game_joins(relay, g, 100 + 0.05 * i, cr.INTENT_CREATE if i == 0 else cr.INTENT_JOIN,
+                                               None if i == 0 else party[0].secret)
+            ids.append(info[0])
+            self.assertEqual([[dg.type for to, dg in out if to == g.addr] for out in again], [[cr.T_JOINED]] * 3)
+        self.assertEqual(ids, list(range(1, 9)))
+        self.assertEqual([relay.stats[k] for k in ('replies_limited', 'removals_limited', 'rate_limited', 'egress_limited')], [0, 0, 0, 0])
+        self.assertEqual([line for line in log if 'too many answers' in line or 'removal list' in line], [])
+
+    def test_replies_to_many_networks_keep_the_relay_state_small(self):
+        relay = cr.Relay()
+        for i in range(6000):   # a CONNECT with a cookie from each of 6000 networks, over six seconds
+            c = Client(ip=f'10.{i >> 8 & 255}.{i & 255}.1', secret=SECRET)
+            d = bytearray(c.connect(cr.INTENT_JOIN, relay.cookie(c.addr, 0)))
+            d[17] ^= 1
+            relay.handle(bytes(d), c.addr, i / 1000)
+            self.assertLessEqual(len(relay.challenge_buckets) + len(relay.join_buckets) + len(relay.reply_buckets), 4096)
+        relay.tick(10)
+        self.assertEqual(len(relay.reply_buckets), 0)   # a budget that is full again is forgotten
+        other = Client(ip='192.0.2.1', secret=SECRET)
+        d = bytearray(other.connect(cr.INTENT_JOIN, relay.cookie(other.addr, 0)))
+        d[17] ^= 1
+        self.assertEqual(len(relay.handle(bytes(d), other.addr, 12)), 1)
+
+    def test_a_room_whose_removal_list_is_full_removes_no_more_and_takes_no_newcomer_but_forgets_no_one(self):
+        log = []
+        relay = cr.Relay(room_removals=3, log=log.append)
+        (a,), secret = self.room_of(1, relay=relay)
+        q = [Client(f'Q{i}', ip=f'10.1.{i}.1', secret=secret) for i in range(5)]
+        for i, g in enumerate(q):
+            self.assertEqual(g.join(relay, 1, cr.INTENT_JOIN)[0][0], i + 2)
+        room = relay.rooms[a.room]
+        for g in q[:3]:
+            got = parsed(a.send(relay, cr.T_KICK, cr.pack_kick(g.id, g.session), now=2)[0])
+            self.assertEqual([cr.parse_error(dg.payload)[0] for to, dg in got if to == g.addr], [cr.E_REMOVED])
+        self.assertEqual(len(room.banned), 6)
+        self.assertTrue(any('removal list full' in line for line in log), log)
+        # a fourth removal does nothing: nothing is sent, nobody leaves, nothing more is remembered
+        self.assertEqual(a.send(relay, cr.T_KICK, cr.pack_kick(q[3].id, q[3].session), now=3)[0], [])
+        self.assertEqual(sorted(m.id for m in room.live()), [1, 5, 6])
+        self.assertEqual((len(room.banned), relay.stats['kicks'], relay.stats['removals_limited']), (6, 3, 1))
+        # no newcomer either: the list forgets no one, so the room is closed to new members (as the hosted relay's is)
+        info, _ = Client('N', ip='10.2.0.1', secret=secret).join(relay, 4, cr.INTENT_JOIN)
+        self.assertEqual((info[0], len(info)), (cr.E_ROOM_FULL, 3))
+        self.assertEqual(relay.stats['removals_limited'], 2)
+        self.assertEqual(q[0].join(relay, 5, cr.INTENT_JOIN)[0][0], cr.E_REMOVED)   # a removed player is still refused
+        self.assertEqual(a.join(relay, 6, cr.INTENT_JOIN)[0][0], 1)   # and the members of the room still come back and play
+        out, _ = q[3].send(relay, cr.T_DATA, b'\x01x', dst=a.id, now=6)
+        self.assertEqual([to for to, _ in out], [a.addr])
+
+    def test_one_network_cannot_grow_a_rooms_removal_list_without_end(self):
+        """Someone who makes a room joins a player of their own from one network every 3 s, the join budget, and removes
+        it: 4096 times in three and a half hours, and again every 3 s after that. The list stays at 4096 removals."""
+        relay = cr.Relay()
+        (a,), secret = self.room_of(1, relay=relay)
+        room = relay.rooms[a.room]
+        refused = 0
+        for i in range(4096 + 20):
+            now = 3.1 * (i + 1)
+            p = Client(f'Q{i}', ip='10.9.0.1', secret=secret)
+            info, _ = p.join(relay, now, cr.INTENT_JOIN)
+            if len(info) == 3:   # an ERROR: the list is full, the room takes no newcomer
+                self.assertEqual(info[0], cr.E_ROOM_FULL)
+                refused += 1
+                continue
+            a.send(relay, cr.T_KICK, cr.pack_kick(p.id, p.session), now=now)
+        self.assertEqual((relay.stats['kicks'], len(room.banned), refused), (4096, 2 * 4096, 20))
+        self.assertEqual(relay.stats['removals_limited'], 20)
+
+    def test_answer_and_removal_limit_command_line_options(self):
+        help_text = subprocess.check_output([sys.executable, str(RELAY_PY), '--help'], text=True)
+        self.assertIn('--network-replies', help_text)
+        self.assertIn('--room-removals', help_text)
+        for argv, expected in ((['--network-replies', '7', '--room-removals', '9'], ((7, 35), 9)), ([], ((20, 100), 4096))):
+            with mock.patch.object(sys, 'argv', ['coop_relay'] + argv), \
+                    mock.patch.object(cr, 'open_socket') as sock, mock.patch.object(cr, 'serve') as serve:
+                sock.return_value.getsockname.return_value = ('127.0.0.1', 24680)
+                self.assertEqual(cr.main(), 0)
+                relay = serve.call_args.args[0]
+                self.assertEqual((relay.reply_limit, relay.room_removals), expected)
+        for option in ('--network-replies', '--room-removals'):
+            r = subprocess.run([sys.executable, str(RELAY_PY), option, '0'], capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+
     def test_one_room_cannot_take_the_forwarding_budget_of_another(self):
         relay = cr.Relay(egress_rate=40000, pkt_rate=10000, pkt_burst=10000, byte_rate=1 << 22, byte_burst=1 << 22)
         busy, _ = self.room_of(8, relay=relay)
@@ -1222,6 +1414,31 @@ class UdpTest(unittest.TestCase):
         self.assertEqual(b.recvfrom(2048)[0], d)
         pong = self.exchange(a, cr.pack(cr.T_PING, ja.room, 1, 0, 12, b'\x01\x02\x03\x04', key))
         self.assertEqual((pong.type, pong.payload), (cr.T_PONG, b'\x01\x02\x03\x04'))
+
+    def test_a_flood_of_bad_connects_with_a_cookie_gets_a_burst_of_answers_not_one_each(self):
+        s = self.sock()
+        secret = cr.random_secret()
+        loc, cid, sess = cr.room_locator(secret), random.getrandbits(64), random.getrandbits(64)
+        ch = self.exchange(s, cr.pack(cr.T_CONNECT, 0, 0, 0, 1, cr.pack_connect(cr.INTENT_JOIN, 0, loc, cid, sess, 1, b'X'), loc))
+        cookie = cr.parse_challenge(ch.payload)[1]
+        bad = bytearray(cr.pack(cr.T_CONNECT, 0, 0, 0, 1, cr.pack_connect(cr.INTENT_JOIN, 0, loc, cid, sess, 1, b'X', cookie), loc))
+        bad[17] ^= 1
+        started = time.monotonic()
+        for _ in range(400):   # paced, so that the relay's socket keeps them all
+            s.sendto(bytes(bad), ('127.0.0.1', self.port))
+            time.sleep(0.001)
+        elapsed = time.monotonic() - started
+        s.settimeout(0.3)
+        answers = 0
+        try:
+            while True:
+                self.assertEqual(cr.parse(s.recvfrom(2048)[0]).type, cr.T_ERROR)
+                answers += 1
+        except socket.timeout:
+            pass
+        self.assertGreater(answers, 0)
+        self.assertLessEqual(answers, 100 + 20 * (elapsed + 0.5) + 2)
+        self.assertGreater(self.relay.stats['replies_limited'], 50)
 
     def test_the_command_line_prints_where_it_listens(self):
         p = subprocess.Popen([sys.executable, str(RELAY_PY), '--host', '127.0.0.1', '--port', '0'], stdout=subprocess.PIPE, text=True)

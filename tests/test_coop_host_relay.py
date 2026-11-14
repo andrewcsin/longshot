@@ -55,6 +55,15 @@ PYTHON_ONLY = {
     "test_a_room_its_maker_left_alone_closes_at_once",  # second half creates an unrelated locator; covered below
     "test_log_has_no_secret_locator_or_address",  # second half enables Python-only log_addrs; host log tested in C
     "test_member_limit_command_line_options",  # operator CLI; retained in the complete Python relay test
+    # The script's answer limit per network and its removal bound (the hosted relay has one room and keeps a fixed table
+    # that closes admission when full: test_bans_have_a_bound_without_forgetting_removed_players, below).
+    "test_the_new_limits_start_at_their_documented_defaults",
+    "test_the_answers_to_a_senders_connects_are_limited_per_network_whatever_they_say",
+    "test_a_normal_rooms_traffic_and_a_party_behind_one_address_never_meet_a_limit_on_answers_or_removals",
+    "test_replies_to_many_networks_keep_the_relay_state_small",
+    "test_a_room_whose_removal_list_is_full_removes_no_more_and_takes_no_newcomer_but_forgets_no_one",
+    "test_one_network_cannot_grow_a_rooms_removal_list_without_end",
+    "test_answer_and_removal_limit_command_line_options",
 }
 
 

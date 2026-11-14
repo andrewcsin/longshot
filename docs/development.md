@@ -179,6 +179,15 @@ the perceptual input once. `RX_VK_TAAU_KEYS=fd029a317a9a4b94` exercises that rep
 runs the native network; this is a test override, not a requirement for GPUs already using the fallback.
 
 
+
+For **FSR 3.1 frame generation**, use Frame generation **2x**, `RX_VK_FSR_FG=1`, and, with Native HDR PsychoV35,
+`RX_VK_PSYCHOV35_DLSS=1` as well. This enables the independent RGBA16F depth/motion input path, not the legacy FSR
+upscaler. To isolate FSR generation on NVIDIA hardware, select Frame generation by **Built-in FG** or use
+`RX_VK_DLSS_FG=0`; confirm actual `fsr3fi` made-frame counts, not only the menu selection. Both opt-ins remain off.
+The captured present's actual PQ/sRGB encoding and HDR peak are given to both AMD interpolation and optical flow;
+format, tone mapper, encoding and luminance changes reset the corresponding histories. See
+[FSR frame generation](temporal-history.md#native-hdr-and-fsr-31-frame-generation) for limits and validation.
+
 ### Running a test
 
 | Switch | What it does |

@@ -45,5 +45,12 @@ inline bool nan_bits = false;
 // compiler did not finish in minutes, and every compute pipeline queued behind it on Intel's one build thread waited:
 // mesh-drawn rocks and doors white, the forest grey. In a loop: 12 s. On for Intel's Mesa driver (vk_coopmat.cpp); RX_VK_GM_LOOP=0 or 1
 inline bool global_table_loop = false;
+// (longshot) The mesh fallback's task and mesh stages read global memory through the guest page table alone, the way the console's
+// GPU reads it, not by searching the program's storage buffers (DefineGlobalMemoryFunctions). The search is the cost there: on an
+// Iris Xe the fallback's colour mesh stages are held to 32 lanes at the register file's limit, and each of their global loads,
+// inlined with its four buffers and three table entries, filled the program with spill code: 739acd67 (Hyrule Castle's) took
+// 12.3 ms a frame, 5.7 ms with its loads through the table, its 243 million loads the same words both ways. A storage buffer in a
+// virtual pool (from 1 TB) is not in the table and reads 0. On for Intel's Mesa driver (vk_coopmat.cpp); RX_VK_MESH_PAGES=0 or 1
+inline bool mesh_fallback_pages = false;
 
 } // namespace Shader::Backend::SPIRV

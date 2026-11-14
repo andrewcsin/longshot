@@ -144,7 +144,10 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   `eden/.../backend/spirv/msl_depth.h`): it prints a value used once inside its user's expression, Metal's compiler refuses
   more than 256 nested brackets (4 variants of a compute program were not made in a Mac start), and its own limit of 64
   dependencies does not hold through a call; a value that would nest deeper than 32 instructions is stored to a Function
-  variable and loaded back (`tests/test_msl_depth.py`).
+  variable and loaded back (`tests/test_msl_depth.py`). Only reads SPIRV-Cross certainly makes count toward a temporary:
+  a vector's scalar extracts merged into one swizzle or never used read it once, and the first model, which counted every
+  user, missed such chains. A Mac start still failed with the first model (`program_source:2591:1025`); `tools/msl-shape.py`
+  prints a failing program's nesting without its code.
 - **Uniform updates** (`UPDATE_UB`) go to guest memory at the end of their recording; draws after one bind a copy
   of the range with it applied (`ub_overlay`).
 - **The VRAM mirror** (`vk_memory.cpp`, TOTK's): pools bound as buffers get a device-local copy at the next

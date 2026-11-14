@@ -723,7 +723,7 @@ GONE(RX_VK_DREF_FROM_SAMPLER, "2026-11-16", "it does nothing: a comparing shader
 GONE(RX_VK_DRY_LAST_KEPT, "2026-11-16", "it does nothing: each dry pass always forgets the last draw's targets")
 GONE(RX_VK_DYN_PROG_KEY, "2026-11-16", "it does nothing: dynamic state is always keyed by the program's write-mask word")
 GONE(RX_VK_EVENT_WAITS, "2026-11-16", "it does nothing: a queue's replay always stops at its event waits (except in a dump)")
-GONE(RX_VK_EVICT_EXCESS, "2026-11-16", "it does nothing: the 90% rule and the driver's limit always evict their excess only")
+GONE(RX_VK_EVICT_EXCESS, "2026-11-16", "it does nothing: the 90% rule and the driver's limit trim a small excess and cut a large one to 7/8")
 GONE(RX_VK_EVICT_NO_FLUSH, "2026-11-16", "it does nothing: an evicted GPU-drawn texture is always written back first")
 GONE(RX_VK_EVICT_RENDERED, "2026-11-16", "it does nothing: live GPU-written textures always keep their eviction guards")
 GONE(RX_VK_FALLBACK_DEPTH_HOLD, "2026-11-16", "it does nothing: a fallback's depth-only draw is always held with its colour draw")

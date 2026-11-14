@@ -710,6 +710,20 @@ Id CodecRead(EmitContext& ctx, IR::Inst* inst, bool texbuf, u32 index, Id coords
 }
 } // Anonymous namespace
 
+// (longshot, TexOrder) Profile::materialize_image_reads (MoltenVK): an image memory barrier right before each storage image or image
+// buffer write and atomic, or the call of the helper doing it. Metal orders a thread's own accesses to a read_write texture only
+// through a fence, and SPIRV-Cross prints one only before reads: a texture_buffer read stored before a native atomic on the texel
+// still returned the atomic's result (TO-02 on the GPU). Printed as atomic_thread_fence(mem_flags::mem_texture, memory_order_seq_cst,
+// thread_scope_device) (MSL 3.2 and up, no execution scope): texture memory only; device scope, the scope TO-02 proved. Plain reads
+// cost nothing. Off: nothing, no new ID
+void OrderImageWrite(EmitContext& ctx) {
+    if (!ctx.profile.materialize_image_reads) {
+        return;
+    }
+    ctx.OpMemoryBarrier(ctx.Const(static_cast<u32>(spv::Scope::Device)),
+                        ctx.Const(static_cast<u32>(spv::MemorySemanticsMask::AcquireRelease | spv::MemorySemanticsMask::ImageMemory)));
+}
+
 Id EmitBindlessImageSampleImplicitLod(EmitContext&) {
     throw LogicError("Unreachable instruction");
 }
@@ -1126,6 +1140,7 @@ void EmitImageWrite(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id
     if (info.type == TextureType::Buffer && IsTexelCarrierCodec(ctx.image_buffers.at(info.descriptor_index).codec)) {
         // (longshot: a carrier codec, RuntimeInfo::texel_codecs: encoded and written by its write function, which drops a texel
         // past the last, and with a clear presence bit every one)
+        OrderImageWrite(ctx);
         if (Sirit::ValidId(present)) {
             ctx.OpFunctionCall(ctx.void_id, ctx.texel_write.at(info.descriptor_index), coords, color, present);
         } else {
@@ -1143,6 +1158,7 @@ void EmitImageWrite(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id
         if (!is_integer) {
             color = ctx.OpBitcast(ctx.F32[4], color);
         }
+        OrderImageWrite(ctx);
         ctx.SegmentedImageBufferCall(info.descriptor_index, "write", ctx.void_id, coords,
                                      {{is_integer ? ctx.U32[4] : ctx.F32[4], color}}, write, present);
         return;
@@ -1154,6 +1170,7 @@ void EmitImageWrite(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id
         if (!is_integer) {
             color = ctx.OpBitcast(ctx.F32[4], color);
         }
+        OrderImageWrite(ctx);
         GuardedImage(ctx, info, index, "write", ctx.void_id, coords, present, {{is_integer ? ctx.U32[4] : ctx.F32[4], color}},
                      write);
         return;
@@ -1162,6 +1179,7 @@ void EmitImageWrite(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id
     if (!is_integer) {
         color = ctx.OpBitcast(ctx.F32[4], color);
     }
+    OrderImageWrite(ctx);
     ctx.OpImageWrite(image, coords, color);
 }
 

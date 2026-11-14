@@ -326,8 +326,19 @@ the NullShader bit (`reports/2026-11-14-tex-order.md`).
 - The variable is Private because a Function variable must lead its function's first
   block, and the read is mid-body. On SPIR-V 1.4 and later it is in the entry point's
   interface.
+- With the flag, `OrderImageWrite` also puts an image memory barrier (`ImageMemory |
+  AcquireRelease`, Device scope) right before each storage image and image buffer write
+  and atomic, or before the call of the helper doing it. TO-02 showed that a
+  `texture_buffer` read stored before a native atomic on the same texel can still return
+  the atomic's result: Metal orders a thread's own texture accesses only through a fence,
+  and SPIRV-Cross prints `fence()` only before reads. SPIRV-Cross prints this barrier as
+  `atomic_thread_fence(mem_flags::mem_texture, memory_order_seq_cst,
+  thread_scope_device)`. TO-03 measures whether Workgroup scope is enough.
 - With the flag off, every module stays byte for byte as it is
   (`tests/test_seg_shader.py --base-tree`).
 - The fixture's `order-*` modules check that every read and read helper call is stored at
-  once, and that their CPU runs equal the modules without the flag.
-- `tests/spirv_run.h` runs Private variables, fresh for each invocation.
+  once, and that every image write, image atomic and write helper call has the barrier
+  before it in its block. They also check that their CPU runs equal the modules without
+  the flag.
+- `tests/spirv_run.h` runs Private variables, fresh for each invocation, and treats
+  `OpMemoryBarrier` as a no-op.

@@ -23,6 +23,9 @@ struct VkBufferDeviceAddressInfo { int sType; VkBuffer buffer = 0; };
 struct { int device = 1; } dev;
 namespace Shader::Backend::SPIRV {
 constexpr uint64_t MESH_FALLBACK_CAPACITY = 5, MESH_FALLBACK_HEADER_WORDS = 8, MESH_FALLBACK_RECORD_WORDS = 16;
+// (mma_layout.h mesh_fallback_global_attributes: the records buffer then holds the attribute regions' pool past the records)
+constexpr uint64_t MESH_FALLBACK_POOL_OFFSET = 128, MESH_FALLBACK_POOL_BYTES = 64;
+inline bool mesh_fallback_global_attributes = false;
 }
 struct Program {
     uint32_t fallback_vertices_per_workgroup = 3;
@@ -143,6 +146,12 @@ static void run(const std::string& name) {
         success_reuse(false);
     } else if (name == "task_success") {
         success_reuse(true);
+    } else if (name == "pool_records") {
+        // (the attribute regions' pool: the records buffer reaches its end, the payload as without it)
+        Shader::Backend::SPIRV::mesh_fallback_global_attributes = true;
+        require(fallback_buffers_of(p, out) && out && out->records_address, "initialization with the pool failed");
+        require(out->records_bytes == 128 + 64, "the records buffer does not hold the pool past the records");
+        require(out->payload_bytes == 44, "the pool changed the payload buffer");
     } else if (name == "invalid_program") {
         p.fallback_record_words = 0;
         require(!fallback_buffers_of(p, out), "invalid program was accepted");

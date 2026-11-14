@@ -406,6 +406,15 @@ public:
     Id mesh_fallback_slot{};
     Id mesh_fallback_epilogue_word{};   ///< (longshot) the fallback epilogue's loop index, a function variable of the entry block
     Id mesh_fallback_epilogue_line{};   ///< (longshot) the Soa records' line, WriteFallbackLines' inner loop index, as above
+    /// (longshot, mma_layout.h mesh_fallback_global_attributes) the attribute region in a pool slot, not in workgroup memory: the
+    /// slot's bytes, the function that takes a ticket for it (thread 0, into the workgroup word), and in the entry block the
+    /// ticket and the region's device address (EmitMeshPrologue)
+    bool mesh_attributes_global{};
+    u32 mesh_attribute_slot_bytes{};
+    Id mesh_attribute_ticket_shared{};
+    Id mesh_attribute_claim{};
+    Id mesh_attribute_ticket{};
+    Id mesh_attribute_base{};
     Id mesh_shared_u32{};   ///< pointer type to one workgroup word
     Id mesh_primitive_indices{};
     MeshInfo mesh_info{};

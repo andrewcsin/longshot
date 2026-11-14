@@ -2388,15 +2388,77 @@ void EmitContext::DefineMesh(const IR::Program& program) {
     // triangles over Kokiri's foliage and ground (as nxnative found: "primitive index bytes for every primitive block")
     mesh_map_bytes = 4 + mesh_info.Corners() * Common::DivCeil(mesh_info.max_primitives, 32U) * 32;
     mesh_shared_u32 = TypePointer(spv::StorageClass::Workgroup, U32[1]);
-    mesh_attributes = DefineVariable(*this, TypeArray(U32[1], Const(mesh_attribute_words)),
-                                     std::nullopt, spv::StorageClass::Workgroup);
-    Name(mesh_attributes, "isbe_attributes");
+    // (longshot, mma_layout.h mesh_fallback_global_attributes) the region in a slot of the records buffer's pool, where it fits one
+    const u32 slot_bytes{(mesh_attribute_words * 4 + 255) & ~255U};
+    mesh_attributes_global = mesh_fallback && stage == Stage::Mesh && mesh_fallback_global_attributes &&
+                             slot_bytes <= MESH_FALLBACK_POOL_SLOT_BYTES;
+    if (!mesh_attributes_global) {
+        mesh_attributes = DefineVariable(*this, TypeArray(U32[1], Const(mesh_attribute_words)),
+                                         std::nullopt, spv::StorageClass::Workgroup);
+        Name(mesh_attributes, "isbe_attributes");
+    }
     mesh_map = DefineVariable(*this, TypeArray(U32[1], Const(mesh_map_bytes)), std::nullopt,
                               spv::StorageClass::Workgroup);
     Name(mesh_map, "isbe_map");
     mesh_primitive_count =
         DefineVariable(*this, U32[1], std::nullopt, spv::StorageClass::Workgroup);
     Name(mesh_primitive_count, "isbe_primitive_count");
+
+    if (mesh_attributes_global) {
+        mesh_attribute_slot_bytes = slot_bytes;
+        mesh_attribute_ticket_shared = DefineVariable(*this, U32[1], std::nullopt, spv::StorageClass::Workgroup);
+        Name(mesh_attribute_ticket_shared, "isbe_attribute_ticket");
+        // (thread 0 takes the next ticket, waits until the slot's holder a pool's length of tickets before has handed it on, and
+        // leaves the ticket in the workgroup word. In a function of its own: the prologue must not branch, its block is a phi
+        // predecessor of later ones. The holder started before, so it runs and hands the slot on; the wait is bounded all the
+        // same, as a hung GPU is worse than a wrong region: MESH_FALLBACK_POOL_WAIT reads)
+        const Id function_type{TypeFunction(void_id, U32[1])};
+        mesh_attribute_claim = OpFunction(void_id, spv::FunctionControlMask::MaskNone, function_type);
+        Name(mesh_attribute_claim, "isbe_attribute_claim");
+        const Id local{OpFunctionParameter(U32[1])};
+        AddLabel();
+        const Id waited{AddLocalVariable(TypePointer(spv::StorageClass::Function, U32[1]), spv::StorageClass::Function)};
+        const Id records{OpLoad(U64, OpAccessChain(TypePointer(spv::StorageClass::PushConstant, U64), rescaling_push_constants,
+                                                   Const(mesh_fallback_records_member_index)))};
+        const Id pool{OpIAdd(U64, records, Constant(U64, u64{MESH_FALLBACK_POOL_OFFSET}))};
+        const auto pool_word = [&](Id word) {
+            return MeshFallbackWord(OpIAdd(U64, pool, OpUConvert(U64, OpShiftLeftLogical(U32[1], word, Const(2U)))));
+        };
+        const Id device{Const(static_cast<u32>(spv::Scope::Device))};
+        const Id first_label{OpLabel()};
+        const Id end_label{OpLabel()};
+        const Id is_first{OpIEqual(U1, local, u32_zero_value)};   // (before the merge: it must stand right before its branch)
+        OpSelectionMerge(end_label, spv::SelectionControlMask::MaskNone);
+        OpBranchConditional(is_first, first_label, end_label);
+        AddLabel(first_label);
+        const Id ticket{OpAtomicIAdd(U32[1], pool_word(u32_zero_value), device, u32_zero_value, Const(1U))};
+        const Id slot{OpBitwiseAnd(U32[1], ticket, Const(MESH_FALLBACK_POOL_SLOTS - 1))};
+        const Id generation{OpShiftRightLogical(U32[1], ticket, Const(MESH_FALLBACK_POOL_SLOT_SHIFT))};
+        const Id slot_word{pool_word(OpIAdd(U32[1], slot, Const(1U)))};
+        OpStore(waited, u32_zero_value);
+        const Id header{OpLabel()};
+        const Id body{OpLabel()};
+        const Id next{OpLabel()};
+        const Id done{OpLabel()};
+        OpBranch(header);
+        AddLabel(header);
+        OpLoopMerge(done, next, spv::LoopControlMask::DontUnroll);
+        OpBranch(body);
+        AddLabel(body);
+        const Id seen{OpAtomicLoad(U32[1], slot_word, device, u32_zero_value)};
+        const Id count{OpLoad(U32[1], waited)};
+        const Id go{OpLogicalOr(U1, OpIEqual(U1, seen, generation), OpUGreaterThanEqual(U1, count, Const(MESH_FALLBACK_POOL_WAIT)))};
+        OpBranchConditional(go, done, next);
+        AddLabel(next);
+        OpStore(waited, OpIAdd(U32[1], count, Const(1U)));
+        OpBranch(header);
+        AddLabel(done);
+        OpStore(mesh_attribute_ticket_shared, ticket);
+        OpBranch(end_label);
+        AddLabel(end_label);
+        OpReturn();
+        OpFunctionEnd();
+    }
 
     if (mesh_fallback) {
         return;   // (no mesh outputs here: the epilogue writes records)

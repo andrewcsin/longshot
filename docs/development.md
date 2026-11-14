@@ -465,7 +465,7 @@ case-sensitive, and an unknown one is ignored.
 |---|---|
 | `HOS_PROFILE=<seconds>` | Every interval, the busiest threads in the log; it also starts the samplers below |
 | `HOS_SAMPLE=<thread>` + `HOS_SAMPLE_FILE=<file>` | One thread's stacks, sampled every millisecond (needs `HOS_PROFILE`); `python -I scripts/prof.py <file>` reads them |
-| `HOS_SAMPLE_ALL=<file>` | Every game and renderer thread every 2 ms while `<file>.go` exists (needs `HOS_PROFILE`); `scripts/crit.py`, `scripts/vkprof.py`, `scripts/hotlist.py` and `scripts/cpu_report.py` (the [CPU profile](cpu-profile.md): CPU time by category, thread and function, and what limits the frame) read it (on Linux with `RX_MAPS=<game folder>`: they name frames from its `longshot` and `longshot_vk.so`) |
+| `HOS_SAMPLE_ALL=<file>` | Every game and renderer thread every 2 ms while `<file>.go` exists (needs `HOS_PROFILE`); `scripts/crit.py`, `scripts/vkprof.py`, `scripts/hotlist.py` and `scripts/cpu_report.py` (the [CPU profile](cpu-profile.md): CPU time by category, thread and function, and what limits the frame) read it (on Linux with `RX_MAPS=<game folder>`: they name frames from its `longshot` and `longshot_vk.so`; macOS below) |
 | `HOS_CHAIN=<file>` | While `<file>.go` exists, every wait of a game thread that blocks, every signal that can end one, every sleep and every present, with the time, the thread, the object and the caller; written to `<file>` when `<file>.go` goes away (about 2 million records at most). `python -I scripts/chain.py <file> [<HOS_SAMPLE_ALL file>]` walks each frame back from its present (the thread that ran, the wait that stopped it, the thread whose signal ended it) and prints the frame's critical path by thread: running, wake-ups, sleeps, and, with a sample file of the same run, the functions on it |
 | `HOS_HLE_STATS=1` | About every 5 s, calls of each HLE function and host call (`hle:` lines, most called first), with measured monotonic clock boundaries. `scripts/cpu_report.py --calls` joins complete blocks to native frames in that clock span; per-call occupancy estimates require the same run's timestamped stacks. Off by default; take performance numbers from a run without counting |
 | `HOS_THREAD_TIMES=<seconds>` | Every interval, the threads that used over 5% of a core |
@@ -497,6 +497,24 @@ ordinary timestamp-result polls without that bit do not count.
 The game-free `test_gpu_wait_stats`, `test_recorder_sync` and `test_recorder_own_idle` checks use the real accounting
 header. The recorder's source check ignores comments, but still requires every boundary macro to drain first and
 call its own driver function, including sparse-memory release.
+
+On macOS the readers' commands are unchanged: `python -I scripts/prof.py <stacks file>`, `scripts/crit.py`,
+`scripts/chain.py` and `scripts/hotlist.py` take the same arguments. A frame is `longshot+<offset>` or
+`longshot_vk.dylib+<offset>`, the PC minus the address the image is loaded at. `RX_MAPS=<folder>` must name the folder
+holding the unstripped, thin `longshot` and `longshot_vk.dylib` of the same build that was sampled, and of the
+architecture that was sampled (arm64 for a native run, x86_64 for a Rosetta run), whatever architecture the reader
+runs on. A universal (fat) image is refused: a `module+offset` capture does not say which slice ran. Without
+`RX_MAPS` the readers look in `work/sa/build`. The loader reads the Mach-O header, load commands and symbol table,
+not the code; it takes the function symbols of code sections, as offsets from the image's preferred header address
+(commonly 0x100000000 for the executable and 0 for the dylib). C++ names need `c++filt` on PATH (the Command Line
+Tools have it), run with `-n`; their argument lists, overloads and anonymous namespaces are kept. A `.map` beside the
+binaries that is not an MSVC/lld-link map (an Apple or GNU linker map) is ignored rather than taken for
+`longshot.exe`. An image that cannot be read (fat, 32-bit, not linked, truncated, no symbol table, or `c++filt`
+missing or failing) is reported on stderr as `prof: cannot load Mach-O symbols from <file>: <reason>`, and its frames
+stay `module+offset`; `hotlist.py` stops when it finds no game binary. A stripped image is not detected: its frames
+take the name of the nearest symbol left before them, or none. `scripts/cpu_report.py` reads Windows captures only.
+`tests/test_prof_symbols.py` builds both images for each `--arch` and checks the four readers against `nm`, `otool`
+and `c++filt`.
 
 ### The GPU
 

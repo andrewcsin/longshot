@@ -123,10 +123,11 @@ def bind_opcodes(*binds, lazy=False):
     return stream + b"\x00"
 
 
-def bound_image(chained=None, streams=None, symbol_ordinal=None, loads=("/usr/lib/libSystem.B.dylib",)):
+def bound_image(chained=None, streams=None, symbol_ordinal=None, loads=("/usr/lib/libSystem.B.dylib",), symbol_name="_symbol_fixture",
+                symbol_weak=False):
     """An authored dylib whose authoritative binding is chained-fixups imports or LC_DYLD_INFO_ONLY streams.
 
-    symbol_ordinal adds one undefined LC_SYMTAB entry naming that library ordinal."""
+    symbol_ordinal adds one undefined LC_SYMTAB entry naming that library ordinal (and symbol_weak: N_WEAK_REF)."""
     base = image(loads=list(loads))
     header = list(struct.unpack("<8I", base[:32]))
     commands, sizes = [], []
@@ -149,10 +150,10 @@ def bound_image(chained=None, streams=None, symbol_ordinal=None, loads=("/usr/li
             data += stream
         commands.append(struct.pack("<12I", 0x80000022, 48, 0, 0, *fields, 0, 0))
     if symbol_ordinal is not None:
-        names = b"\0_symbol_fixture\0"
+        names = b"\0" + symbol_name.encode() + b"\0"
         symbols = data_at + len(data)
         commands.append(struct.pack("<6I", 2, 24, symbols, 1, symbols + 16, len(names)))
-        data += struct.pack("<IBBHQ", 1, 1, 0, symbol_ordinal << 8, 0) + names
+        data += struct.pack("<IBBHQ", 1, 1, 0, symbol_ordinal << 8 | (0x40 if symbol_weak else 0), 0) + names
     header[4] += len(commands)
     header[5] += sum(sizes)
     return struct.pack("<8I", *header) + base[32:] + b"".join(commands) + data
@@ -426,6 +427,151 @@ class MetadataContracts(PackageFixture):
         self.assertEqual({p: package.digest(p) for p in original}, original)
         self.assertFalse((out / package.MANIFEST).exists())
         self.assertEqual(sorted(p.name for p in out.iterdir()), ["longshot", "longshot_vk.dylib"])
+
+
+class VulkanDriverPackage(PackageFixture):
+    """The Vulkan loader and its two drivers (LunarG's SDK: KosmicKrisp and MoltenVK) packaged beside the game, each driver with a
+    loader manifest whose library_path is relative to the manifest's own folder (host/posix/darwin_vulkan.c points
+    VK_DRIVER_FILES at the one it chose). KosmicKrisp's flat imports are admitted by name only."""
+
+    def flat(self, name, symbol, weak, chained=True):
+        """An authored driver image with one flat-lookup import (ordinal -2) of symbol, weak or not, in its binding data and
+        its symbol table."""
+        if chained:
+            raw = 0xfe | (1 << 8 if weak else 0) | 1 << 9
+            data = struct.pack("<7I", 0, 0, 28, 32, 1, 1, 0) + struct.pack("<I", raw) + b"\0" + symbol.encode() + b"\0"
+            streams = None
+        else:
+            data = None
+            streams = {"bind": b"\x3e\x72\x10" + bytes([0x40 | (1 if weak else 0)]) + symbol.encode() + b"\0\x51\x90\x00"}
+        return self.put(name, bound_image(chained=data, streams=streams, symbol_ordinal=0xfe, symbol_name=symbol, symbol_weak=weak))
+
+    def test_kosmickrisp_flat_imports_admitted_by_name_only(self):
+        rule = package.FLAT_IMPORTS["kosmickrisp"]
+        for chained in (True, False):
+            for symbol, weak, admitted in (("_kk_CreateDevice", True, True), ("_wsi_QueuePresentKHR", True, True),
+                                           ("_vk_common_CmdDraw", True, True), ("_vk_cmd_enqueue_CmdDraw", True, True),
+                                           ("_vk_cmd_enqueue_unless_primary_CmdDraw", True, True),
+                                           ("_kCGColorSpaceSRGB", False, True), ("_CGColorSpaceCreateWithName", False, True),
+                                           ("_kk_CreateDevice", False, False), ("_malloc", True, False), ("_vkCreateDevice", True, False),
+                                           ("_kk_", True, False), ("_CGImageCreate", False, False)):
+                path = self.flat("flat %s %s %d.dylib" % (symbol, weak, chained), symbol, weak, chained)
+                with self.assertRaisesRegex(package.DependencyError, "flat lookup"):
+                    package.inspect(path, "arm64")  # (never without the rule)
+                if admitted:
+                    self.assertEqual(package.inspect(path, "arm64", flat=rule)["kind"], "dylib")
+                else:
+                    with self.assertRaisesRegex(package.DependencyError, "flat lookup"):
+                        package.inspect(path, "arm64", flat=rule)
+        plan = package.Plan("arm64", self.sdk)
+        driver = self.flat("SDK/lib/libvulkan_kosmickrisp.dylib", "_kk_CreateDevice", True)
+        with self.assertRaisesRegex(package.DependencyError, "flat lookup"):
+            plan.add(driver, "libvulkan_kosmickrisp.dylib")
+        with self.assertRaisesRegex(package.DependencyError, "unknown flat-import rule"):
+            plan.add(driver, "libvulkan_kosmickrisp.dylib", flat="moltenvk")
+        key = plan.add(driver, "libvulkan_kosmickrisp.dylib", flat="kosmickrisp")
+        self.assertEqual(plan.files[key]["flat_imports"], "kosmickrisp")
+
+    def test_manifests_need_the_loader_and_their_driver(self):
+        plan = package.Plan("arm64", self.sdk)
+        molten = self.put("Vulkan/libMoltenVK.dylib", image(install_id="@rpath/libMoltenVK.dylib"))
+        plan.add(molten, "libMoltenVK.dylib")
+        with self.assertRaisesRegex(package.DependencyError, "needs an admitted libvulkan.1.dylib"):
+            plan.icd("vulkan_moltenvk_icd.json")
+        plan.add(self.put("SDK/lib/libvulkan.1.4.363.dylib", image(install_id="@rpath/libvulkan.1.dylib")), "libvulkan.1.dylib")
+        with self.assertRaisesRegex(package.DependencyError, "needs an admitted libvulkan_kosmickrisp.dylib"):
+            plan.icd("vulkan_kosmickrisp_icd.json")
+        with self.assertRaisesRegex(package.DependencyError, "unknown or colliding"):
+            plan.icd("MoltenVK_icd.json")
+        plan.icd("vulkan_moltenvk_icd.json")
+        with self.assertRaisesRegex(package.DependencyError, "unknown or colliding"):
+            plan.icd("vulkan_moltenvk_icd.json")
+
+    def build_plan(self, arch="arm64", kosmickrisp=True, loader=True):
+        names = ("avcodec",)
+        lib = self.root / "prefix/lib"
+        self.put("prefix/lib/libavcodec.dylib", image(arch, install_id="@rpath/libavcodec.dylib"))
+        self.put("prefix/include/libavcodec/avcodec.h", b"/* authored codec API */\n")
+        sdl = self.put("SDL2/libSDL2.dylib", image(arch, install_id="@rpath/libSDL2.dylib"))
+        env = {"LONGSHOT_MOLTENVK": str(self.put("Vulkan/libMoltenVK.dylib", image(arch, install_id="@rpath/libMoltenVK.dylib"))),
+               "LONGSHOT_SDL2": str(sdl), "LONGSHOT_SDL3": "", "LONGSHOT_VULKAN_LOADER": "", "LONGSHOT_KOSMICKRISP": ""}
+        if loader:
+            env["LONGSHOT_VULKAN_LOADER"] = str(self.put("SDK/lib/libvulkan.1.4.363.dylib", image(arch, install_id="@rpath/libvulkan.1.dylib")))
+        if kosmickrisp:
+            env["LONGSHOT_KOSMICKRISP"] = str(self.flat("SDK/lib/libvulkan_kosmickrisp.dylib", "_kk_CreateDevice", True))
+        with mock.patch.object(darwin_build, "ffmpeg_flags", return_value=(["-I" + str(lib.parent / "include")], ["-L" + str(lib), "-lavcodec"])), \
+                mock.patch.object(darwin_build, "sdl_flags", return_value=([], [str(sdl)])), \
+                mock.patch.dict(os.environ, env), \
+                mock.patch.object(darwin_build.toolchain, "architecture", return_value=arch), \
+                mock.patch.object(darwin_build.toolchain, "darwin_sdk", return_value=str(self.sdk)), \
+                mock.patch.object(darwin_build.toolchain, "need", side_effect=lambda p: p):
+            missing = []
+            return darwin_build.dependencies(names, missing=missing), missing
+
+    def test_build_admits_the_loader_and_both_drivers(self):
+        plan, missing = self.build_plan()
+        self.assertEqual(missing, [])
+        for name in ("libvulkan.1.dylib", "libvulkan_kosmickrisp.dylib", "libMoltenVK.dylib"):
+            self.assertIn(name, plan.names)
+        self.assertEqual(plan.icds, ["vulkan_kosmickrisp_icd.json", "vulkan_moltenvk_icd.json"])
+        plan, missing = self.build_plan(kosmickrisp=False)
+        self.assertEqual((missing, plan.icds), ([], ["vulkan_moltenvk_icd.json"]))
+        plan, missing = self.build_plan(kosmickrisp=False, loader=False)  # (as before: MoltenVK loaded directly, no manifest)
+        self.assertEqual((missing, plan.icds, "libvulkan.1.dylib" in plan.names), ([], [], False))
+        plan, missing = self.build_plan(loader=False)
+        self.assertIsNone(plan)
+        self.assertTrue(any("needs LONGSHOT_VULKAN_LOADER" in m for m in missing), missing)
+        plan, missing = self.build_plan("x86_64")
+        self.assertIsNone(plan)
+        self.assertTrue(any("arm64 builds only" in m for m in missing), missing)
+
+    def test_package_writes_relative_manifests_beside_their_drivers(self):
+        out = self.root / "out"
+        out.mkdir()
+        self.put("out/longshot", image(kind=2))
+        self.put("out/longshot_vk.dylib", image(install_id="@rpath/longshot_vk.dylib"))
+        plan = package.Plan("arm64", self.sdk, out)
+        plan.add(self.put("Vulkan/libMoltenVK.dylib", image(install_id="@rpath/libMoltenVK.dylib")), "libMoltenVK.dylib")
+        plan.add(self.put("SDK/lib/libvulkan.1.4.363.dylib", image(install_id="@rpath/libvulkan.1.dylib")), "libvulkan.1.dylib")
+        plan.add(self.flat("SDK/lib/libvulkan_kosmickrisp.dylib", "_kk_CreateDevice", True), "libvulkan_kosmickrisp.dylib",
+                 flat="kosmickrisp")
+        for manifest in package.ICD_MANIFESTS:
+            plan.icd(manifest)
+        with mock.patch.object(package, "_run"):  # (authored images: nothing to thin, rewrite or sign)
+            manifest = package.package(out, plan)
+        moved = self.root / "moved game"
+        out.rename(moved)
+        (self.root / "SDK").rename(self.root / "SDK unavailable")
+        for name, (library, portability) in package.ICD_MANIFESTS.items():
+            icd = json.loads((moved / name).read_text(encoding="utf-8"))
+            self.assertEqual(icd["file_format_version"], "1.0.0")
+            self.assertEqual(icd["ICD"]["api_version"], package.ICD_API_VERSION)
+            self.assertEqual(icd["ICD"].get("is_portability_driver", False), portability)
+            # The loader resolves a relative library_path against the manifest's own folder: the packaged driver beside it.
+            path = icd["ICD"]["library_path"]
+            self.assertFalse(os.path.isabs(path))
+            self.assertEqual((moved / name).parent.joinpath(path).resolve(), (moved / library).resolve())
+            self.assertTrue((moved / library).is_file())
+            self.assertEqual(manifest["files"][name], {"sha256": package.digest(moved / name), "kind": "icd", "library": library})
+        self.assertEqual(manifest["files"]["libvulkan_kosmickrisp.dylib"]["flat_imports"], "kosmickrisp")
+        self.assertEqual(package.package_files(moved), sorted(manifest["files"]) + [package.MANIFEST])
+        (moved / "vulkan_moltenvk_icd.json").write_text("{}\n", encoding="utf-8")
+        with self.assertRaisesRegex(package.DependencyError, "changed before deployment"):
+            package.package_files(moved)
+        data = package.read_manifest(moved)
+        data["files"]["vulkan_moltenvk_icd.json"]["library"] = "libvulkan.1.dylib"
+        (moved / package.MANIFEST).write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaisesRegex(package.DependencyError, "invalid Vulkan driver manifest record"):
+            package.read_manifest(moved)
+
+    def test_leftover_driver_or_manifest_cannot_shadow_a_package(self):
+        out = self.root / "game"
+        out.mkdir()
+        for name in ("libvulkan_kosmickrisp.dylib", "vulkan_kosmickrisp_icd.json"):
+            leftover = self.put("game/" + name, b"left by someone else")
+            with self.assertRaisesRegex(package.DependencyError, "would shadow this package"):
+                package.check_destination(out, {"files": {}})
+            leftover.unlink()
 
 
 class ArchiveFramingContracts(PackageFixture):

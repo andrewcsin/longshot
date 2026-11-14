@@ -2104,6 +2104,12 @@ int main(int argc, char **argv) {
     hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there, --prepare-shaders too: host/game_layout.c) */
     load_longshot_env();
     hos_options_choose(argc, argv);   /* (before the Discord status reads it, below: host/options_path.c) */
+#if defined(__APPLE__)
+    {   /* (the packaged Vulkan driver, KosmicKrisp or MoltenVK, set in the environment before any thread reads it) */
+        void hos_darwin_vulkan_choose_driver(void);
+        hos_darwin_vulkan_choose_driver();
+    }
+#endif
     driver_cache_room();
     driver_cache_folder();
     game_argc = argc, game_argv = argv;

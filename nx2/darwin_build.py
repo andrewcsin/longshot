@@ -174,6 +174,30 @@ def dependencies(names, missing=None, executable_dir=""):
                 raise DependencyError("MoltenVK must be a dylib")
         except (DependencyError, OSError) as e:
             errors.append("MoltenVK for macOS: " + str(e))
+    # The Vulkan loader and KosmicKrisp (LunarG's macOS SDK), each optional: with the loader packaged the game points it at one
+    # packaged driver's manifest (host/posix/darwin_vulkan.c choose_driver), KosmicKrisp on Apple silicon with macOS 26 or
+    # later and MoltenVK otherwise; without it, MoltenVK is loaded directly, as before. KosmicKrisp has only an arm64 slice,
+    # and keeps the flat imports darwin_package.FLAT_IMPORTS["kosmickrisp"] names
+    loader, kosmickrisp = os.environ.get("LONGSHOT_VULKAN_LOADER", ""), os.environ.get("LONGSHOT_KOSMICKRISP", "")
+    if kosmickrisp and not loader:
+        errors.append("LONGSHOT_KOSMICKRISP needs LONGSHOT_VULKAN_LOADER: KosmicKrisp is used only through the Vulkan loader")
+    elif kosmickrisp and plan.arch != "arm64":
+        errors.append("LONGSHOT_KOSMICKRISP is for arm64 builds only: KosmicKrisp has no %s slice" % plan.arch)
+    for path, name, label, flat in ((loader, "libvulkan.1.dylib", "Vulkan loader", None),
+                                    (kosmickrisp if loader and plan.arch == "arm64" else "", "libvulkan_kosmickrisp.dylib",
+                                     "KosmicKrisp", "kosmickrisp")):
+        if path:
+            try:
+                key = plan.add(path, name, flat=flat)
+                if plan.files[key]["kind"] != "dylib":
+                    raise DependencyError(label + " must be a dylib")
+            except (DependencyError, OSError) as e:
+                errors.append("%s for macOS: %s" % (label, e))
+    if loader and not errors:
+        from darwin_package import ICD_MANIFESTS
+        for manifest, (library, _) in ICD_MANIFESTS.items():
+            if library in plan.names:
+                plan.icd(manifest)
     for tool in ("lipo", "install_name_tool", "codesign"):
         try:
             toolchain.need(toolchain.find(tool))

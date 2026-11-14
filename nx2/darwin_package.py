@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import struct
@@ -18,7 +19,22 @@ MINIMUM_OS = "14.4"
 MANIFEST = "longshot-macos.json"
 CPU = {"arm64": 0x100000c, "x86_64": 0x1000007}
 LOAD_DYLIB = {0xc, 0x80000018, 0x20, 0x8000001f, 0x80000023}
-RUNTIME_NAMES = ("libSDL2-2.0.0.dylib", "libSDL3.0.dylib", "libSDL3.dylib", "libMoltenVK.dylib", "libvulkan.1.dylib")
+# The Vulkan loader's driver manifests, beside the executable: host/posix/darwin_vulkan.h HOS_DARWIN_VK_*_ICD names them, and
+# the game points VK_DRIVER_FILES at the one it chose. {manifest: (driver library, is_portability_driver)}
+ICD_MANIFESTS = {"vulkan_kosmickrisp_icd.json": ("libvulkan_kosmickrisp.dylib", False),
+                 "vulkan_moltenvk_icd.json": ("libMoltenVK.dylib", True)}
+ICD_API_VERSION = "1.4.0"  # (both upstream manifests': LunarG SDK 1.4.363.1 icd.d, MoltenVK 1.4.2's MoltenVK_icd.json)
+RUNTIME_NAMES = ("libSDL2-2.0.0.dylib", "libSDL3.0.dylib", "libSDL3.dylib", "libMoltenVK.dylib", "libvulkan.1.dylib",
+                 "libvulkan_kosmickrisp.dylib") + tuple(ICD_MANIFESTS)
+# The flat (dynamic-lookup) imports one input may keep, by name, where the strict two-level contract (_import) refuses every
+# other. KosmicKrisp (LunarG SDK 1.4.363.1's libvulkan_kosmickrisp.dylib, Mesa) is linked -undefined dynamic_lookup: Mesa's
+# generated dispatch tables are weak references to its own entrypoints (kk_, wsi_, vk_common_, vk_cmd_enqueue_ and
+# vk_cmd_enqueue_unless_primary_; null where a driver leaves one out), and its colour spaces come from CoreGraphics, which the
+# QuartzCore it loads loads. Those, and nothing else, not even a strong Mesa entrypoint.
+_KOSMICKRISP_WEAK = re.compile(r"_(?:kk|wsi|vk_common|vk_cmd_enqueue|vk_cmd_enqueue_unless_primary)_[A-Za-z0-9]+")
+_KOSMICKRISP_COREGRAPHICS = re.compile(r"_k?CGColorSpace[A-Za-z0-9_]+")
+FLAT_IMPORTS = {"kosmickrisp": lambda symbol, weak: bool(_KOSMICKRISP_COREGRAPHICS.fullmatch(symbol) or
+                                                         (weak and _KOSMICKRISP_WEAK.fullmatch(symbol)))}
 # Load commands whose file data is in a linkedit_data_command (dataoff, datasize).
 LINKEDIT_DATA = {0x1d, 0x1e, 0x26, 0x29, 0x2b, 0x2e, 0x36, 0x37, 0x38, 0x3a, 0x80000033, 0x80000034}
 # Load commands that own no file range outside themselves.
@@ -134,13 +150,14 @@ def _uleb(data, at):
             raise DependencyError("oversized Mach-O binding number")
 
 
-def _bind_stream(data, lazy=False, weak=False):
-    """(library ordinal, symbol) for every bind an LC_DYLD_INFO opcode stream performs.
+def _bind_stream(data, lazy=False, weak=False, flags=False):
+    """(library ordinal, symbol) for every bind an LC_DYLD_INFO opcode stream performs; flags: and whether the symbol is a
+    weak import (BIND_SYMBOL_FLAGS_WEAK_IMPORT: a missing symbol binds null), as a third item.
 
     In the lazy stream DONE ends one entry: like dyld it clears the symbol but keeps the library ordinal already set, so
     a later entry without its own SET_DYLIB binds through that ordinal. Weak binding coalesces by name and ignores
     ordinals; any ordinal a weak stream nevertheless sets is checked like the others."""
-    binds, ordinal, symbol, at = [], None if weak else 0, None, 0
+    binds, ordinal, symbol, at, weak_import = [], None if weak else 0, None, 0, False
     while at < len(data):
         opcode, immediate = data[at] & 0xf0, data[at] & 0x0f
         at += 1
@@ -158,7 +175,7 @@ def _bind_stream(data, lazy=False, weak=False):
             name_end = data.find(b"\0", at)
             if name_end < 0:
                 raise DependencyError("unterminated Mach-O bind symbol")
-            symbol, at = data[at:name_end].decode("utf-8"), name_end + 1
+            symbol, at, weak_import = data[at:name_end].decode("utf-8"), name_end + 1, bool(immediate & 1)
         elif opcode == 0x50:  # SET_TYPE_IMM
             pass
         elif opcode in (0x60, 0x70, 0x80):  # SET_ADDEND_SLEB, SET_SEGMENT_AND_OFFSET_ULEB, ADD_ADDR_ULEB
@@ -169,7 +186,7 @@ def _bind_stream(data, lazy=False, weak=False):
             if symbol is None:
                 raise DependencyError("Mach-O bind has no symbol")
             if ordinal is not None:
-                binds.append((ordinal, symbol))
+                binds.append((ordinal, symbol, weak_import) if flags else (ordinal, symbol))
         elif opcode == 0xd0 and immediate in (0, 1):  # THREADED: SET_BIND_ORDINAL_TABLE_SIZE_ULEB or APPLY
             if immediate == 0:
                 _, at = _uleb(data, at)
@@ -178,8 +195,9 @@ def _bind_stream(data, lazy=False, weak=False):
     return binds
 
 
-def _chained_imports(data):
-    """(library ordinal, symbol) for every LC_DYLD_CHAINED_FIXUPS import; dyld resolves each one at load."""
+def _chained_imports(data, weak=False):
+    """(library ordinal, symbol) for every LC_DYLD_CHAINED_FIXUPS import; dyld resolves each one at load. weak: and
+    whether the import is weak (a missing symbol binds null), as a third item."""
     if len(data) < 28:
         raise DependencyError("truncated Mach-O chained-fixups header")
     version, _, imports, symbols, count, form, names = struct.unpack_from("<7I", data)
@@ -193,16 +211,17 @@ def _chained_imports(data):
     for i in range(count):
         if width == 16:  # DYLD_CHAINED_IMPORT_ADDEND64: 16-bit ordinal, 0xfff1..0xffff are the negative specials
             raw = struct.unpack_from("<Q", data, imports + 16 * i)[0]
-            ordinal, offset = raw & 0xffff, raw >> 32
+            ordinal, offset, is_weak = raw & 0xffff, raw >> 32, bool(raw >> 16 & 1)
             ordinal -= 0x10000 if ordinal > 0xfff0 else 0
         else:  # DYLD_CHAINED_IMPORT[_ADDEND]: 8-bit ordinal, 0xf1..0xff are the negative specials
             raw = struct.unpack_from("<I", data, imports + width * i)[0]
-            ordinal, offset = raw & 0xff, raw >> 9
+            ordinal, offset, is_weak = raw & 0xff, raw >> 9, bool(raw >> 8 & 1)
             ordinal -= 0x100 if ordinal > 0xf0 else 0
         name_end = data.find(b"\0", symbols + offset)
         if symbols + offset >= len(data) or name_end < 0:
             raise DependencyError("invalid Mach-O chained-fixups import name")
-        result.append((ordinal, data[symbols + offset:name_end].decode("utf-8")))
+        symbol = data[symbols + offset:name_end].decode("utf-8")
+        result.append((ordinal, symbol, is_weak) if weak else (ordinal, symbol))
     return result
 
 
@@ -220,7 +239,7 @@ def _import(ordinal, dylibs, symbol):
         raise DependencyError("unresolved two-level import %s: library ordinal %d, %d loaded dylibs" % (symbol, ordinal, dylibs))
 
 
-def _inspect(f, start, length, arch, read_symbols=False, member=False):
+def _inspect(f, start, length, arch, read_symbols=False, member=False, flat=None):
     end = start + length
     magic = _read(f, start, 8, end)
     fat = {b"\xca\xfe\xba\xbe": (">", False), b"\xbe\xba\xfe\xca": ("<", False),
@@ -280,7 +299,7 @@ def _inspect(f, start, length, arch, read_symbols=False, member=False):
             if cpu == CPU[arch] and (subtype & 0xffffff) in ((0, 1) if arch == "arm64" else (3,)):
                 if offset < 8 + n * width or offset + size > length:
                     raise DependencyError("Mach-O slice extends past the input or overlaps its header")
-                return _inspect(f, start + offset, size, arch, read_symbols)
+                return _inspect(f, start + offset, size, arch, read_symbols, flat=flat)
         raise DependencyError("no baseline %s Mach-O slice" % arch)
     if magic[:4] != b"\xcf\xfa\xed\xfe":
         raise DependencyError("not a 64-bit little-endian Mach-O input for " + arch)
@@ -362,22 +381,26 @@ def _inspect(f, start, length, arch, read_symbols=False, member=False):
     if symtab and (filetype != 1 or read_symbols):
         offset, count, stroff, strsize = symtab
         symbols = _read(f, start + offset, count * 16, end)
-        strings = _read(f, start + stroff, strsize, end) if read_symbols else b""
+        strings = _read(f, start + stroff, strsize, end) if read_symbols or flat else b""
         for i in range(count):
             string_index, kind, section, desc, value = struct.unpack_from("<IBBHQ", symbols, i * 16)
             if kind & 0xe0 or not kind & 1:  # debugging/local symbols are not external bindings
                 continue
             is_undefined = kind & 0x0e == 0 and not value
-            if filetype != 1 and is_undefined:
-                # 0xfe is a library ordinal only in an image with that many dylibs (mach-o/nlist.h).
-                library = desc >> 8
-                _import(-1 if library == 0xff else -2 if library == 0xfe and len(loads) < 0xfe else library, len(loads),
-                        "symbol table entry %d" % i)
-            if read_symbols:
+            name = ""
+            if read_symbols or flat:
                 name_end = strings.find(b"\0", string_index)
                 if string_index >= len(strings) or name_end < 0:
                     raise DependencyError("invalid Mach-O symbol string")
                 name = strings[string_index:name_end].decode("utf-8")
+            if filetype != 1 and is_undefined:
+                # 0xfe is a library ordinal only in an image with that many dylibs (mach-o/nlist.h).
+                library = desc >> 8
+                ordinal = -1 if library == 0xff else -2 if library == 0xfe and len(loads) < 0xfe else library
+                # (a flat lookup the input's FLAT_IMPORTS rule names; N_WEAK_REF 0x40 marks a weak reference)
+                if not (ordinal == -2 and flat and flat(name, bool(desc & 0x40))):
+                    _import(ordinal, len(loads), "symbol table entry %d%s" % (i, " " + name if flat else ""))
+            if read_symbols:
                 (undefined if is_undefined else defined).add(name)
                 if not is_undefined and section in code_sections:
                     entries.add(name)
@@ -386,11 +409,13 @@ def _inspect(f, start, length, arch, read_symbols=False, member=False):
         for offset, size, is_lazy, is_weak in ((bind, bind_size, False, False), (weak, weak_size, False, True),
                                                (lazy, lazy_size, True, False)):
             if size:
-                for ordinal, symbol in _bind_stream(_read(f, start + offset, size, end), is_lazy, is_weak):
-                    _import(ordinal, len(loads), symbol)
+                for ordinal, symbol, weak_import in _bind_stream(_read(f, start + offset, size, end), is_lazy, is_weak, True):
+                    if not (ordinal == -2 and flat and flat(symbol, weak_import)):
+                        _import(ordinal, len(loads), symbol)
     for offset, size in chained:
-        for ordinal, symbol in _chained_imports(_read(f, start + offset, size, end)):
-            _import(ordinal, len(loads), symbol)
+        for ordinal, symbol, weak_import in _chained_imports(_read(f, start + offset, size, end), weak=True):
+            if not (ordinal == -2 and flat and flat(symbol, weak_import)):
+                _import(ordinal, len(loads), symbol)
     result = {"kind": kinds[filetype], "arch": arch, "minimum_os": floor, "loads": loads,
               "rpaths": rpaths, "id": install_id}
     if member:
@@ -401,20 +426,20 @@ def _inspect(f, start, length, arch, read_symbols=False, member=False):
     return result
 
 
-def raw_metadata(path, arch, symbols=False):
-    """Read identity/symbol metadata. An unstamped OBJECT is data here, not an admitted input."""
+def raw_metadata(path, arch, symbols=False, flat=None):
+    """Read identity/symbol metadata. An unstamped OBJECT is data here, not an admitted input. flat: a FLAT_IMPORTS rule."""
     if arch not in CPU:
         raise DependencyError("unsupported macOS architecture: " + arch)
     try:
         with open(path, "rb") as f:
-            return _inspect(f, 0, os.fstat(f.fileno()).st_size, arch, symbols)
+            return _inspect(f, 0, os.fstat(f.fileno()).st_size, arch, symbols, flat=flat)
     except (OSError, ValueError, UnicodeError, struct.error) as e:
         raise DependencyError("%s: %s" % (path, e)) from e
 
 
-def inspect(path, arch, qualifications=None):
-    """Admit load-command-proven inputs, or precisely receipt-qualified archive members."""
-    info = raw_metadata(path, arch)
+def inspect(path, arch, qualifications=None, flat=None):
+    """Admit load-command-proven inputs, or precisely receipt-qualified archive members. flat: a FLAT_IMPORTS rule."""
+    info = raw_metadata(path, arch, flat=flat)
     if info["kind"] == "archive":
         unstamped = [m for m in info["archive_members"] if m["minimum_os"] is None]
         if unstamped:
@@ -454,6 +479,7 @@ class Plan:
         self.ffmpeg: tuple[list[str], list[str]] | None = None
         self.sdl: tuple[list[str], list[str]] | None = None
         self.aliases: dict[str, str] = {}
+        self.icds: list[str] = []
         self.header_key = b""
         from darwin_archive import from_environment
         self.qualifications = from_environment(arch)
@@ -465,6 +491,16 @@ class Plan:
             raise DependencyError("runtime alias must name an admitted dylib: " + target)
         self.aliases[name] = target
         self.names[name] = self.names[target]
+
+    def icd(self, manifest):
+        """A loader manifest for an admitted driver dylib, written beside it (ICD_MANIFESTS); only with the loader packaged."""
+        if manifest not in ICD_MANIFESTS or manifest in self.names or manifest in self.icds:
+            raise DependencyError("unknown or colliding Vulkan driver manifest: " + manifest)
+        library = ICD_MANIFESTS[manifest][0]
+        for name in ("libvulkan.1.dylib", library):
+            if name not in self.names or self.files[self.names[name]]["kind"] != "dylib":
+                raise DependencyError("Vulkan driver manifest %s needs an admitted %s" % (manifest, name))
+        self.icds.append(manifest)
 
     def _resolve(self, name, source, rpaths):
         if system_library(name):
@@ -480,7 +516,8 @@ class Plan:
             raise DependencyError("%s: %s dependency %s" % (source, "ambiguous" if found else "unresolved", name))
         return found[0]
 
-    def add(self, path, name=None, inherited=()):
+    def add(self, path, name=None, inherited=(), flat=None):
+        """flat: the FLAT_IMPORTS rule (its name) this one input's flat imports are admitted by; none for its dependencies."""
         source = Path(path).resolve(strict=True)
         key = str(source)
         if key in self.files:
@@ -492,7 +529,9 @@ class Plan:
                 self.names[name] = key
                 self.files[key]["name"] = name
             return key
-        info = inspect(source, self.arch, self.qualifications)
+        if flat is not None and flat not in FLAT_IMPORTS:
+            raise DependencyError("unknown flat-import rule: " + flat)
+        info = inspect(source, self.arch, self.qualifications, FLAT_IMPORTS[flat] if flat else None)
         name = name or (Path(info["id"]).name if info["id"] else source.name)
         if name != Path(name).name or name in ("", ".", "..", MANIFEST):
             raise DependencyError("invalid packaged filename: " + name)
@@ -500,6 +539,8 @@ class Plan:
             raise DependencyError("colliding packaged library name: " + name)
         self.names[name] = key
         item: dict = dict(info, name=name, sha256=digest(source), dependencies={})
+        if flat:
+            item["flat_imports"] = flat
         self.files[key] = item
         local = [_expand(p, str(source.parent), self.executable_dir) for p in info["rpaths"]]
         if any(p is None for p in local):
@@ -586,6 +627,15 @@ def _run(tool, *args):
         raise DependencyError("%s failed (%d): %s" % (tool, result.returncode, (result.stdout + result.stderr).strip()))
 
 
+def icd_manifest(manifest):
+    """The Vulkan loader's manifest for a packaged driver: its library_path relative to the manifest's own folder."""
+    library, portability = ICD_MANIFESTS[manifest]
+    icd = {"library_path": "./" + library, "api_version": ICD_API_VERSION}
+    if portability:
+        icd["is_portability_driver"] = True
+    return json.dumps({"file_format_version": "1.0.0", "ICD": icd}, indent=4, sort_keys=True) + "\n"
+
+
 def package(out, plan, executable="longshot", renderer="longshot_vk.dylib"):
     """Relocate only copied files. A failed admission/rewrite/sign leaves inputs untouched."""
     out = Path(out).resolve()
@@ -618,16 +668,21 @@ def package(out, plan, executable="longshot", renderer="longshot_vk.dylib"):
         records = {}
         for path, item in products.items():
             target = staged / item["name"]
-            info = inspect(target, plan.arch)
+            info = inspect(target, plan.arch, flat=FLAT_IMPORTS[item["flat_imports"]] if item.get("flat_imports") else None)
             for name in info["loads"]:
                 if not system_library(name) and (not name.startswith("@loader_path/") or
                                                  not (staged / name[len("@loader_path/"):]).is_file()):
                     raise DependencyError("package still depends on an external path: " + name)
             records[item["name"]] = {"sha256": digest(target), "input_sha256": item["sha256"],
                                      "kind": info["kind"], "minimum_os": info["minimum_os"]}
+            if item.get("flat_imports"):
+                records[item["name"]]["flat_imports"] = item["flat_imports"]
         for alias, target in plan.aliases.items():
             (staged / alias).symlink_to(target)
             records[alias] = dict(records[target], kind="alias", target=target)
+        for name in plan.icds:
+            (staged / name).write_text(icd_manifest(name), encoding="utf-8")
+            records[name] = {"sha256": digest(staged / name), "kind": "icd", "library": ICD_MANIFESTS[name][0]}
         plan.unchanged()
         manifest = {"schema": 1, "arch": plan.arch, "minimum_os": MINIMUM_OS, "files": records}
         (staged / MANIFEST).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -658,6 +713,9 @@ def read_manifest(folder, optional=False):
             if item.get("kind") == "alias" and (item.get("target") not in data["files"] or
                                                   data["files"][item["target"]].get("kind") != "dylib"):
                 raise ValueError("invalid package alias target")
+            if item.get("kind") == "icd" and (name not in ICD_MANIFESTS or item.get("library") != ICD_MANIFESTS[name][0] or
+                                              data["files"].get(item["library"], {}).get("kind") != "dylib"):
+                raise ValueError("invalid Vulkan driver manifest record")
         return data
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         raise DependencyError("invalid macOS package manifest %s: %s" % (path, e)) from e

@@ -4076,6 +4076,7 @@ void log_frame_stats() {
             char when[48];
             snprintf(when, sizeof when, "at present %lld", (long long)presents);
             draw_mode_census_report(when);
+            draw_index8_report(when);   // (MoltenVK only: its 8-bit indexed draws so far, vk_vendor.h index8_size)
         }
         {   // (longshot: the full barriers recorded and the ones left out as the second of two in a row, RX_VK_BARRIER_DEDUPE_OFF=1)
             static int64_t l_made, l_left;

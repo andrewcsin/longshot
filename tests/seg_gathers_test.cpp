@@ -55,7 +55,7 @@ struct Device {
     VkDevice device = VK_NULL_HANDLE;
     VkPhysicalDeviceProperties props{};
     VkPhysicalDeviceVulkan12Features vk12{};
-    bool index_uint8 = true, null_descriptor = false;
+    bool index_uint8 = true, null_descriptor = false, index8_size = false;
 } dev;
 struct Program { uint64_t key = 0x5E6A000000000001ull; bool fallback = false; };
 struct VBuf { uint64_t address = 0, size = 0; };
@@ -106,6 +106,9 @@ void vkCmdBindVertexBuffers2(VkCommandBuffer, uint32_t, uint32_t n, const VkBuff
         if (b[i] != zero_buffer) cmds.push_back({"vb", b[i], VK_NULL_HANDLE, i, o[i], z[i], s[i]});
 }
 void vkCmdBindIndexBuffer(VkCommandBuffer, VkBuffer b, VkDeviceSize o, VkIndexType t) { cmds.push_back({"ib", b, VK_NULL_HANDLE, o, (uint64_t)t}); }
+void vkCmdBindIndexBuffer2KHR(VkCommandBuffer, VkBuffer b, VkDeviceSize o, VkDeviceSize z, VkIndexType t) {
+    cmds.push_back({"ib2", b, VK_NULL_HANDLE, o, (uint64_t)t, z});
+}
 void vkCmdDraw(VkCommandBuffer, uint32_t n, uint32_t i, uint32_t f, uint32_t) { cmds.push_back({"draw", VK_NULL_HANDLE, VK_NULL_HANDLE, n, i, f}); }
 void vkCmdDrawIndexed(VkCommandBuffer, uint32_t n, uint32_t i, uint32_t, int32_t, uint32_t) { cmds.push_back({"draw_indexed", VK_NULL_HANDLE, VK_NULL_HANDLE, n, i}); }
 void vkCmdDrawIndirect(VkCommandBuffer, VkBuffer b, VkDeviceSize o, uint32_t n, uint32_t s) { cmds.push_back({"draw_indirect", b, VK_NULL_HANDLE, o, n, s}); }

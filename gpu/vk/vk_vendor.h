@@ -64,6 +64,17 @@ struct VendorFixes {
     // 0. Not a change to the translation: the SPIR-V and the program cache's stamp are the same either way. MoltenVK's driver
     // only. RX_VK_SET_FOR_LENGTHS
     bool set_for_lengths = false;
+    // A direct draw's 8-bit indices are bound with their own size (vkCmdBindIndexBuffer2KHR, VK_KHR_maintenance5), not to the end
+    // of their buffer. MoltenVK 1.4.2 widens 8-bit indices to 16 bits on the GPU before every indexed draw, all the bound buffer
+    // holds: the bind's offset to the buffer's end when no size is given (MVKCmdDraw.mm convertUint8IndexBuffer, setContent). LS
+    // binds a guest pool's whole buffer at the indices, so a six-index draw in a 64 MB pool widened 64 MB into a temporary of the
+    // next power of two over twice that, 128 MB. The command pool takes each from a pool of shared MTLBuffers that it never frees
+    // while it lives, keeps every one that one command buffer needed at once (MVKMTLBufferAllocation.mm), and LS has 48 recording
+    // pools: run #23's 128 MB IOAccelerator regions (98 at the title, 385 after the A) and the GPU's wire limit. With the draw's
+    // size MoltenVK widens exactly the indices the draw reads, at the same point of the command buffer: what is drawn is the same.
+    // An indirect draw's indices are read where the GPU finds them, any to its pool's end (index_extent), so it keeps the whole
+    // buffer. MoltenVK's driver only. RX_VK_INDEX8_SIZE
+    bool index8_size = false;
 };
 
 /// Which of the fixes the device needs (before the RX_VK_ switches: vendor_fixes_env)
@@ -86,6 +97,7 @@ inline VendorFixes vendor_fixes(const VendorFacts& f) {
     }
     x.set_for_tables = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     x.set_for_lengths = f.driver_id == VK_DRIVER_ID_MOLTENVK;
+    x.index8_size = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     return x;
 }
 
@@ -99,6 +111,7 @@ template <class Get> void vendor_fixes_env(VendorFixes& x, Get get) {
     over("RX_VK_GATHER_OFFSET", x.gather_offset);
     over("RX_VK_SET_FOR_TABLES", x.set_for_tables);
     over("RX_VK_SET_FOR_LENGTHS", x.set_for_lengths);
+    over("RX_VK_INDEX8_SIZE", x.index8_size);
 }
 
 } // namespace mkwvk

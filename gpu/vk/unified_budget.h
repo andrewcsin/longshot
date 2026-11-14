@@ -109,4 +109,21 @@ constexpr bool line_due(bool first, uint64_t allowed, uint64_t used, uint64_t la
     return da >= kLineStep || du >= kLineStep;
 }
 
+/// The system's memory read at most every kReadMs, the allowance asked again by the presents at most every kWatchMs
+constexpr int64_t kReadMs = 100, kWatchMs = 250;
+
+/// A gate that opens at its first ask, whatever the clock reads, then at most every `ms`: steady_clock's epoch is unspecified
+/// (on macOS the time since boot). Both gates started from INT64_MIN before: now - INT64_MIN overflows (undefined; built, a
+/// large negative number), so neither ever opened. Run 23 (552cc3d4) printed "the system's memory unread" on every line and
+/// the driver's 53,084 MB stayed the allowance; the presents never asked again either
+struct Gate {
+    bool opened = false;
+    int64_t last = 0;
+    bool take(int64_t now, int64_t ms) {
+        if (opened && now >= last && now - last < ms) return false;   // (a clock that went back opens it too)
+        opened = true, last = now;
+        return true;
+    }
+};
+
 }  // namespace unified_budget

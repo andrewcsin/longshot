@@ -77,12 +77,21 @@ def check_source():
     need("vk_vma.cpp: the unified allowance", vma,
          ['#include "system_memory.h"', '#include "unified_budget.h"',
           "unified_budget::unified(dev.memory) && !(e && env_value_off(e))", 'getenv("RX_VK_UNIFIED_BUDGET")',
-          "if (now - unified_read_at >= 100) unified_sys = system_memory_read(), unified_read_at = now;",
+          "unified_budget::Gate unified_read_gate;",
+          "if (unified_read_gate.take(now, unified_budget::kReadMs)) unified_sys = system_memory_read();",
           "const unified_budget::Budget a = unified_budget::compute(in);",
           "unified_budget::line_due(!unified_lined, a.allowed, used, unified_line_allowed, unified_line_used, now - unified_line_at)",
           'logf("vk: unified memory: the GPU\'s memory allowed %llu MB (the driver allows %llu; RAM %llu less this process\'s CPU "',
           "return a.allowed;", "vram_usage_now(&used, &allowed);",
           "unified_budget::short_of(unified_used.load(std::memory_order_relaxed), unified_allowed.load(std::memory_order_relaxed))"])
+    # (both gates open at their first ask: run 23 at 552cc3d4 started them from INT64_MIN, now - INT64_MIN overflowed, and the
+    # system's memory was never read ("the system's memory unread"), nor did the presents ever ask again)
+    watch = block(vma, "void unified_memory_watch() {")
+    need("vk_vma.cpp: unified_memory_watch()", watch,
+         ["static unified_budget::Gate gate;", "if (!gate.take(unified_now_ms(), unified_budget::kWatchMs)) return;"])
+    for old in ("INT64_MIN", "now - unified_read_at", "now - at.load"):
+        if old in vma:
+            raise SystemExit("vk_vma.cpp: a unified gate starts from or subtracts a sentinel again (%s): it never opens" % old)
     need("vk_internal.h", internal, ["bool unified_memory_short();", "void unified_memory_watch();"])
     # (the textures' frame asks again every present, before the every-10-presents return; idle staging not kept when short)
     frame = block(tex, "void texture_frame(uint64_t completed) {")

@@ -154,6 +154,28 @@ int main() {
     // ---- short: past 90% of the allowance, never without one ----
     CHECK(!unified_budget::short_of(21959 * MB, 24399 * MB) && unified_budget::short_of(21960 * MB, 24399 * MB));
     CHECK(!unified_budget::short_of(60000 * MB, 0));
+    // ---- the gates: the system's memory read at the first ask, whatever steady_clock's epoch, then at most every kReadMs ----
+    // (run 23, 552cc3d4: the read and the presents' watch started from INT64_MIN; now - INT64_MIN overflowed to a large negative
+    // number, never >= 100, so the system's memory was never read: "the system's memory unread" on all 11 lines. The same sum,
+    // made with unsigned arithmetic so the test itself is defined, for clocks since boot of 1 s and of run 22's 568,435 s)
+    for (const int64_t boot_ms : {int64_t{1000}, int64_t{568435968}}) {
+        const int64_t old_gap = (int64_t)((uint64_t)boot_ms - (uint64_t)INT64_MIN);
+        CHECK(old_gap < unified_budget::kReadMs);   // (the old gate: shut for good)
+    }
+    for (const int64_t start : {int64_t{0}, int64_t{1000}, int64_t{568435968}, int64_t{-5}}) {
+        unified_budget::Gate g;
+        CHECK(g.take(start, unified_budget::kReadMs));          // (open at the first ask)
+        CHECK(!g.take(start + 50, unified_budget::kReadMs));    // (not again within 100 ms)
+        CHECK(!g.take(start + 99, unified_budget::kReadMs));
+        CHECK(g.take(start + 100, unified_budget::kReadMs));    // (again at 100 ms)
+        CHECK(!g.take(start + 150, unified_budget::kReadMs));
+        CHECK(g.take(start + 90, unified_budget::kReadMs));     // (a clock that went back: open, not shut until it catches up)
+    }
+    {
+        unified_budget::Gate w;   // (the presents' watch: every 250 ms)
+        CHECK(w.take(568435968, unified_budget::kWatchMs) && !w.take(568435968 + 249, unified_budget::kWatchMs) &&
+              w.take(568435968 + 250, unified_budget::kWatchMs));
+    }
     std::printf("unified_budget: all checks passed\n");
     return 0;
 }

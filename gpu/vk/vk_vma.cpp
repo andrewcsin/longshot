@@ -425,8 +425,8 @@ int64_t unified_now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 std::mutex unified_mu;
-SystemMemory unified_sys;                  // (unified_mu: the system's memory, read at most every 100 ms)
-int64_t unified_read_at = INT64_MIN;
+SystemMemory unified_sys;                  // (unified_mu: the system's memory, read at most every kReadMs)
+unified_budget::Gate unified_read_gate;    // (unified_mu)
 bool unified_lined = false;                // (unified_mu: the line's last numbers)
 uint64_t unified_line_allowed = 0, unified_line_used = 0;
 int64_t unified_line_at = 0;
@@ -437,7 +437,7 @@ uint64_t unified_allowance(uint64_t used, uint64_t driver, uint64_t blocks) {
     if (!unified_on()) return driver;
     std::lock_guard lk(unified_mu);
     const int64_t now = unified_now_ms();
-    if (now - unified_read_at >= 100) unified_sys = system_memory_read(), unified_read_at = now;
+    if (unified_read_gate.take(now, unified_budget::kReadMs)) unified_sys = system_memory_read();
     unified_budget::Inputs in;
     in.driver = driver, in.used = used, in.known = unified_sys.known;
     in.physical = unified_sys.physical_mb << 20, in.footprint = unified_sys.footprint_mb << 20;
@@ -514,11 +514,13 @@ bool unified_memory_short() {
     return unified_on() && unified_budget::short_of(unified_used.load(std::memory_order_relaxed), unified_allowed.load(std::memory_order_relaxed));
 }
 void unified_memory_watch() {
-    static std::atomic<int64_t> at{INT64_MIN};
     if (!unified_on()) return;
-    const int64_t now = unified_now_ms();
-    if (now - at.load(std::memory_order_relaxed) < 250) return;
-    at.store(now, std::memory_order_relaxed);
+    {
+        static std::mutex mu;
+        static unified_budget::Gate gate;
+        std::lock_guard lk(mu);
+        if (!gate.take(unified_now_ms(), unified_budget::kWatchMs)) return;
+    }
     uint64_t used = 0, allowed = 0;
     vram_usage_now(&used, &allowed);   // (the driver asked again: the allowance, its answer kept, and the line when it is due)
 }

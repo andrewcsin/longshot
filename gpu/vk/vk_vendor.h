@@ -48,7 +48,12 @@ struct VendorFixes {
     // stage with more than 8 storage images and storage texel buffers: SPIRV-Cross declares each access::read_write (the back end
     // marks none NonWritable or NonReadable), and Metal's compiler takes at most 8 read_write textures in a function outside an
     // argument buffer ("number of textures with read_write access exceeds maximum supported (8)"), whatever the device's
-    // maxPerStageDescriptorStorageImages (256) says. Both are shapes a pushed set cannot take there, where the pipeline fails; an
+    // maxPerStageDescriptorStorageImages (256) says. And for a stage whose descriptors would not fit the Metal function's own
+    // argument tables, where MoltenVK numbers a pushed set's buffers, textures and samplers by stage (vk_draw.cpp push_buffers,
+    // kPushTextures, kPushSamplers): Metal's compiler refuses a buffer index past 30, a texture index past 127 and a sampler index
+    // past 15, and MoltenVK keeps the top of each stage's buffer table for its implicit and vertex buffers, while its
+    // maxPerStageDescriptorSampledImages (256) and maxPushDescriptors (287) count its argument buffers. All are shapes a pushed
+    // set cannot take there: the pipeline fails, or a descriptor takes a vertex buffer's index, which MoltenVK does not check; an
     // ordinary set takes them. Not a change to the translation: the SPIR-V and the program cache's stamp are the same either way.
     // MoltenVK's driver only. RX_VK_SET_FOR_TABLES
     bool set_for_tables = false;

@@ -83,10 +83,11 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # (in the game folder: the pipeline notes and the lists play adds to are in cache/, the shipped list beside the game
 # (gpu/vk/vk_draw.cpp state_list_path, pipe_notes_path; host/game_layout.c), and a build from before left its loose beside the
-# game, which the game's start moves into cache/)
+# game, which the game's start moves into cache/. longshot_computes.bin: the compute programs earlier play dispatched, which the
+# game writes into the list when it opens it (vk_draw.cpp state_open_locked): aside too, or every run's list starts with them)
 STATE_FILES = ("cache/longshot_pipelines.bin", "cache/longshot_pipeline_states.bin", "cache/longshot_pipeline_states_v1.bin",
-               "longshot_pipeline_states_shipped.bin", "longshot_pipelines.bin", "longshot_pipeline_states.bin",
-               "longshot_pipeline_states_v1.bin")
+               "cache/longshot_computes.bin", "longshot_pipeline_states_shipped.bin", "longshot_pipelines.bin",
+               "longshot_pipeline_states.bin", "longshot_pipeline_states_v1.bin", "longshot_computes.bin")
 LIST = "cache/longshot_pipeline_states.bin"
 OPTIONS = "longshot_options.ini"
 
@@ -357,12 +358,18 @@ def state_tool():
     return mod
 
 
+_CTL = []
+
+
 def ctl_module():
-    """scripts/longshot_ctl.py, the bridge's client: its Bridge (one connection, replies matched to requests) and Failed"""
-    spec = importlib.util.spec_from_file_location("longshot_ctl", os.path.join(ROOT, "scripts", "longshot_ctl.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    """scripts/longshot_ctl.py, the bridge's client: its Bridge (one connection, replies matched to requests) and Failed. Loaded
+    once: Game.ask catches its Failed, which is another class in each load"""
+    if not _CTL:
+        spec = importlib.util.spec_from_file_location("longshot_ctl", os.path.join(ROOT, "scripts", "longshot_ctl.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _CTL.append(mod)
+    return _CTL[0]
 
 
 def list_counts(tool, path):
@@ -630,7 +637,10 @@ class Game:
     def ask(self, cmd, timeout=None, **args):
         """One request; its reply (ok or not), the frame taken from it"""
         self.check()
-        r = self.b.request(cmd, timeout=timeout, **args)
+        try:
+            r = self.b.request(cmd, timeout=timeout, **args)
+        except ctl_module().Failed as e:   # (the game closed the bridge, or did not answer: a crash, mostly in a wait)
+            raise Failed("%s: the bridge: %s%s" % (cmd, e, "" if self.alive() else " (the game ended)"))
         if isinstance(r.get("frame"), int):
             self.frame = max(self.frame, r["frame"])
         return r
@@ -648,7 +658,7 @@ class Game:
         game = r.get("game") or {}
         self.last = {"map": r.get("map"), "event": game.get("event"), "loading": game.get("loading"), "age": game.get("age"),
                      "state": r.get("state"), "draws": r.get("draws") or 0, "version": r.get("version"),
-                     "renderer": r.get("renderer")}
+                     "renderer": r.get("renderer"), "fresh": fresh(r)}
         return self.last
 
     def frames(self, n, limit_s=300):
@@ -752,11 +762,21 @@ class Game:
         start = self.frame
         while True:
             st = self.status()
-            if st["map"] and want(st) and st["loading"] is False and st["event"] is False:
+            if st["map"] and want(st) and st["loading"] is False and st["event"] is False and st["fresh"]:
                 return st
             if self.frame - start > limit_frames:
                 raise Failed("not settled after %d frames (last state %s)" % (self.frame - start, st))
             self.frames(every)
+
+
+STALE_FRAMES = 10   # (a status's game snapshot taken more presents than this before its reply: kept from before a load or a pause)
+
+
+def fresh(r):
+    """A status reply's game snapshot is of now (docs/control.md: compare game.frame with the reply's frame; a snapshot kept
+    through a load says nothing of control)"""
+    taken, now = (r.get("game") or {}).get("frame"), r.get("frame")
+    return isinstance(taken, int) and isinstance(now, int) and 0 <= now - taken <= STALE_FRAMES
 
 
 def calm_after(g, want, start, limit_frames):
@@ -768,9 +788,11 @@ def calm_after(g, want, start, limit_frames):
 # Link's age there, no such destination, a request the game could not build, Link's age not in its data); the rest (an event
 # playing, a map loading, another teleport in the last 8 s, the event manager not there yet) pass
 PERMANENT = ("no such destination", "has no map", "could not be", "not in the game's data", "out of memory")
+# (the refusal of a teleport within 8 s of the last, counted in wall time (hos_now_ns): waited out, not pressed at)
+COOLDOWN = "another teleport is still in progress"
 
 
-def map_change(g, cmd, want, limit_frames=60 * 60 * 3, arrive_s=60, **args):
+def map_change(g, cmd, want, limit_frames=60 * 60 * 3, arrive_s=60, reload=False, **args):
     """A teleport or the age switch through the bridge, asked again while the game is busy (refused: an event playing, a map
     loading, another teleport in the last 8 s; timeout: Link not being updated; cancelled), with presses that end what holds
     it back (a conversation, a prompt) once it has been busy for a while; done once the game is in the map wanted (want(state)),
@@ -789,7 +811,8 @@ def map_change(g, cmd, want, limit_frames=60 * 60 * 3, arrive_s=60, **args):
             if cmd == "age" and r.get("sent") is False:   # (Link is that age already)
                 return calm_after(g, want, start, limit_frames)
             if r.get("sent"):
-                wait = {"event": "map", "map": r.get("map")} if cmd == "teleport" else {"event": "loading_end"}
+                # (reload: a teleport to the map Link is in, whose wait for that map is met at once: the load's end instead)
+                wait = {"event": "map", "map": r.get("map")} if cmd == "teleport" and not reload else {"event": "loading_end"}
                 w = g.ask("wait", timeout=arrive_s, **wait)
                 if w.get("ok"):
                     return calm_after(g, want, start, limit_frames)
@@ -809,6 +832,9 @@ def map_change(g, cmd, want, limit_frames=60 * 60 * 3, arrive_s=60, **args):
         if error not in ("refused", "timeout", "cancelled", "busy"):
             raise Failed("%s %s: %s: %s" % (cmd, args, error, message))
         g.note("%s: %s" % (error, message))
+        if error == "refused" and COOLDOWN in message:   # (the 8 s are wall time: nothing to press away, only to wait out)
+            g.frames(60)
+            continue
         busy_since = g.frame if busy_since is None else busy_since
         if g.frame - busy_since > 240:   # (an event that waits for a button: a conversation the tour started, a question)
             g.press(UNSTICK[unstick % len(UNSTICK)], "unstick")
@@ -848,7 +874,7 @@ def new_game(g, limit_s=1200, title_draws=15, first_frame_s=1800):
             if st["map"] and "player" not in phases:
                 phases["player"] = (g.frame, round(g.now(), 1))
                 g.note("Link is there: %s" % st)
-            calm = calm + 1 if st["map"] and st["event"] is False and st["loading"] is False else 0
+            calm = calm + 1 if st["map"] and st["event"] is False and st["loading"] is False and st["fresh"] else 0
             if calm == 0 and g.frame >= next_a:
                 g.tap("A")
                 next_a = g.frame + 45
@@ -861,9 +887,9 @@ def new_game(g, limit_s=1200, title_draws=15, first_frame_s=1800):
 
 
 def game_exe(game):
-    """The game's executable in its folder (a game folder's, or one with it in bin/)"""
-    exe = os.path.join(game, "longshot")
-    return exe if os.path.exists(exe) else os.path.join(game, "bin", "longshot")
+    """The game's executable in its folder: bin/'s whenever there is a bin/ (a builder's folder, whose top-level longshot starts
+    the launcher), else the folder's own (a source build); as scripts/longshot_ctl.py game_exe"""
+    return ctl_module().game_exe(game)
 
 
 def start_game(game, run_dir, data, env, prefix=(), timeout=900, ctl=None):
@@ -878,27 +904,42 @@ def start_game(game, run_dir, data, env, prefix=(), timeout=900, ctl=None):
         raise SystemExit("pipeline_tour: %s is too long for a socket: give a shorter --out" % sock)
     live = os.path.join(run_dir, "live.txt")
     open(live, "w").close()
-    full = dict(os.environ)
-    full.update(env)
-    full.update({"XDG_DATA_HOME": data, "HOS_INPUT_LIVE": live, "HOS_CONTROL": sock})
+    user = os.path.join(data, "user")   # (the saves: the run's own, whatever the folder's user/ is or links to)
+    os.makedirs(user, exist_ok=True)
+    no_env = os.path.join(run_dir, "empty-env.txt")   # (HOS_ENV_FILE: not the folder's longshot_env.txt, as longshot_ctl's test profile)
+    open(no_env, "w").close()
+    full = run_environ(os.environ, env)
+    full.update({"XDG_DATA_HOME": data, "HOS_INPUT_LIVE": live, "HOS_CONTROL": sock, "HOS_ENV_FILE": no_env})
     exe = game_exe(game)
-    logf = open(os.path.join(run_dir, "log.txt"), "wb")
-    proc = subprocess.Popen(list(prefix) + [exe], cwd=game, env=full, stdout=logf, stderr=subprocess.STDOUT,
-                            stdin=subprocess.DEVNULL, start_new_session=True)
+    with open(os.path.join(run_dir, "log.txt"), "wb") as logf:   # (the game has its own copy of the handle)
+        proc = subprocess.Popen(list(prefix) + [exe, "--user", user], cwd=game, env=full, stdout=logf, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
     end = time.monotonic() + timeout
-    while True:
-        if proc.poll() is not None:
-            raise Failed("the game ended (%d) before its bridge answered: %s" % (proc.returncode, os.path.join(run_dir, "log.txt")))
-        try:
-            b = ctl.Bridge(sock, 5)
-            if b.request("status", timeout=5).get("ok"):
-                return proc, b, live
-            b.close()
-        except ctl.Failed:
-            pass
-        if time.monotonic() > end:
-            raise Failed("the game's bridge did not answer in %d s" % timeout)
-        time.sleep(0.1)   # (no frames to count yet: the bridge is not there)
+    try:
+        while True:
+            if proc.poll() is not None:
+                raise Failed("the game ended (%d) before its bridge answered: %s" % (proc.returncode, os.path.join(run_dir, "log.txt")))
+            try:
+                b = ctl.Bridge(sock, 5)
+                if b.request("status", timeout=5).get("ok"):
+                    return proc, b, live
+                b.close()
+            except ctl.Failed:
+                pass
+            if time.monotonic() > end:
+                raise Failed("the game's bridge did not answer in %d s" % timeout)
+            time.sleep(0.1)   # (no frames to count yet: the bridge is not there)
+    except BaseException:   # (no bridge, or Ctrl+C while waiting: the game is not left running in the folder put back under it)
+        stop_game(proc, None, 3)
+        raise
+
+
+def run_environ(current, env):
+    """The game's environment: this one's without its own Longshot switches (a player's RX_VK_NO_STATE_LIST=1 in the shell would
+    change the list unsaid), then the run's (env, which report.json records)"""
+    full = {k: v for k, v in current.items() if not k.startswith(("HOS_", "RX_", "A64_", "OOT_"))}
+    full.update(env)
+    return full
 
 
 def stop_game(proc, bridge=None, grace=15):
@@ -929,7 +970,7 @@ def stop_game(proc, bridge=None, grace=15):
 # ---- a run ----
 
 def set_ini(path, pairs):
-    """The options file with these keys set: the original's text, to put back"""
+    """The options file with these keys set: the original's text, to put back (None: there was none, restore_ini removes it)"""
     old = open(path, encoding="utf-8").read() if os.path.exists(path) else None
     lines = (old or "").splitlines()
     for key, value in pairs:
@@ -942,6 +983,46 @@ def set_ini(path, pairs):
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     return old
+
+
+def restore_ini(path, old):
+    """The options file as set_ini found it: its text, or no file (a folder never played keeps none of the run's options)"""
+    if old is None:
+        if os.path.exists(path):
+            os.remove(path)
+        return
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(old)
+
+
+def set_aside(game, aside):
+    """The folder's pipeline notes and lists (STATE_FILES) moved into aside (in the game folder: a rename), so only what the run
+    meets counts"""
+    os.makedirs(aside)
+    for name in STATE_FILES:
+        if os.path.exists(os.path.join(game, name)):
+            os.replace(os.path.join(game, name), os.path.join(aside, aside_name(name)))
+
+
+def put_back(game, aside, run_dir):
+    """The run's notes and lists moved into its folder (shutil.move: --out may be on another drive), then the folder's own put
+    back from aside, each file on its own: one that cannot move is named and the rest still go. aside is removed once empty.
+    Returns the problems ([] when all went back)"""
+    problems = []
+    for name in STATE_FILES:
+        mine, kept = os.path.join(game, name), os.path.join(aside, aside_name(name))
+        try:
+            if os.path.exists(mine):
+                shutil.move(mine, os.path.join(run_dir, aside_name(name)))
+            if os.path.exists(kept):
+                os.replace(kept, mine)
+        except OSError as e:
+            problems.append("%s: %s" % (name, e))
+    try:
+        os.rmdir(aside)
+    except OSError as e:
+        problems.append("%s left: %s (its files go back to %s by their names)" % (aside, e, game))
+    return problems
 
 
 def write_report(run_dir, rows, meta):
@@ -1064,7 +1145,7 @@ def play(g, a, steps, rows_out, count, args):
                 count("%s (%s)" % (name, age))
                 g.press(UNDERWATER_GEAR, "iron boots, Zora tunic")
                 try:   # (arrived again, in the water: with the boots Link sinks to the bottom)
-                    map_change(g, "teleport", lambda st: True, 60 * 60, to=i)
+                    map_change(g, "teleport", lambda st: True, 60 * 60, reload=True, to=i)
                     g.frames(300)
                     g.press(LOOK, "look")
                     g.settle(quiet, most)
@@ -1092,23 +1173,37 @@ def play(g, a, steps, rows_out, count, args):
 
 
 def run(args):
+    """One game of the route (main sends --dry-run to dry_route). The game folder is changed only inside the try whose finally
+    puts it back: the notes and lists aside, the options file; what can fail before that (--cpus, the memory wait) fails first"""
     a = actions()
     steps = route(a, args.part, args.stops, args.first)
     run_dir = os.path.join(os.path.abspath(args.out), args.name)
     os.makedirs(run_dir, exist_ok=True)
+    for old in ("states.bin", "report.json", "report.txt"):   # (an earlier tour's, with the same --out and --name: not this run's)
+        if os.path.exists(os.path.join(run_dir, old)):
+            os.remove(os.path.join(run_dir, old))
     env = run_env(args)
     game = os.path.abspath(args.game)
     vk_out = os.path.abspath(args.vk_profile) if getattr(args, "vk_profile", None) else None
-    if vk_out and not args.dry_run and not counting_renderer(os.path.dirname(game_exe(game))):
-        raise SystemExit("pipeline_tour: --vk-profile: the renderer beside %s does not count (no %s in %s): build a counting "
-                         "pack (RX_VK_PGO=gen python -I scripts/dev_packs.py pack <base> vk-count) and run a runtime of it"
-                         % (game_exe(game), PGO_ENV, " or ".join(RENDERERS)))
-    if vk_out:   # (the renderer's counters: written here, then moved to <vk_out>/<name>.profraw)
-        env[PGO_ENV] = os.path.join(run_dir, "vk.profraw")
+    if vk_out:
+        refuse_uncounted(game)
+        env[PGO_ENV] = os.path.join(run_dir, "vk.profraw")   # (the renderer's counters: written here, then moved to <vk_out>/<name>.profraw)
+    if not any(kv.startswith("RX_VK_SHOTS=") for kv in args.env):   # (--env RX_VK_SHOTS=-: none)
+        env["RX_VK_SHOTS"] = os.path.join(run_dir, "shots")
+    if env.get("RX_VK_SHOTS"):
+        os.makedirs(env["RX_VK_SHOTS"], exist_ok=True)
+    cpus = cpu_list(args.cpus) if args.cpus else None
+    if hasattr(os, "sched_setaffinity"):   # (the game inherits them)
+        if cpus:
+            try:
+                os.sched_setaffinity(0, cpus)
+            except OSError as e:
+                raise SystemExit("pipeline_tour: --cpus %s: %s" % (args.cpus, e))
+        os.nice(max(0, args.nice - os.nice(0)))
     tool = state_tool()
     mem = mem_settings(args)
     prefix = []
-    if not args.dry_run and mem:
+    if mem:
         why = wait_memory(mem)
         if why:   # (nothing touched yet: the tour may try again later)
             print("pipeline tour %s: not started, memory: %s" % (args.name, why), flush=True)
@@ -1118,49 +1213,33 @@ def run(args):
             return 3
         prefix = scope_prefix(mem)
     aside = os.path.join(game, ".pipeline_tour_aside")
+    if os.path.exists(aside):
+        raise SystemExit("pipeline_tour: %s exists (an earlier run did not end): put its files back first" % aside)
     data = os.path.join(run_dir, "data")
-    old_ini = None
-    if not args.dry_run:
-        if os.path.exists(aside):
-            raise SystemExit("pipeline_tour: %s exists (an earlier run did not end): put its files back first" % aside)
-        os.makedirs(aside)
-        for name in STATE_FILES:
-            if os.path.exists(os.path.join(game, name)):
-                os.replace(os.path.join(game, name), os.path.join(aside, aside_name(name)))
+    ini = dict(BASE_INI)
+    ini.update(kv.split("=", 1) for kv in args.ini)
+    rows, seen = [], set()
+    proc = bridge = g = profile_meta = None
+    touched, old_ini = False, None
+    error, memory_stop, left, hard, interrupted = None, None, [], False, False
+    try:
+        touched = True
+        set_aside(game, aside)
+        old_ini = set_ini(os.path.join(game, OPTIONS), sorted(ini.items()))
         shutil.rmtree(data, ignore_errors=True)
         os.makedirs(data)   # (no save: the run makes its own)
-        ini = dict(BASE_INI)
-        ini.update(kv.split("=", 1) for kv in args.ini)
-        old_ini = set_ini(os.path.join(game, OPTIONS), sorted(ini.items()))
-    rows, seen = [], set()
-    if not any(kv.startswith("RX_VK_SHOTS=") for kv in args.env):   # (--env RX_VK_SHOTS=-: none)
-        env["RX_VK_SHOTS"] = os.path.join(run_dir, "shots")
-    if not args.dry_run and env.get("RX_VK_SHOTS"):
-        os.makedirs(env["RX_VK_SHOTS"], exist_ok=True)
-    if not args.dry_run and hasattr(os, "sched_setaffinity"):   # (the game inherits them)
-        if args.cpus:
-            os.sched_setaffinity(0, cpu_list(args.cpus))
-        os.nice(max(0, args.nice - os.nice(0)))
-    proc = bridge = None
-    error, memory_stop, left, hard = None, None, [], False
-    g = profile_meta = None
-    try:
-        if not args.dry_run:
-            proc, bridge, live = start_game(game, run_dir, data, env, prefix)
-        else:
-            live = None
-        g = Game(bridge, run_dir, os.path.join(game, LIST), live, proc, mem, args.dry_run)
-        if vk_out and not args.dry_run:
+        proc, bridge, live = start_game(game, run_dir, data, env, prefix)
+        g = Game(bridge, run_dir, os.path.join(game, LIST), live, proc, mem)
+        if vk_out:
             g.profile = Profile(env[PGO_ENV], vk_out, args.name)
         g.at = 0
         mark = [0.0, 0]
 
         def count(label):
             nonlocal seen
-            n, progs, recs = list_counts(tool, g.list_path) if not args.dry_run else (0, 0, set())
+            n, progs, recs = list_counts(tool, g.list_path)
             rows.append({"stop": label, "seconds": round(g.now(), 1), "took": round(g.now() - mark[0], 1), "frames": g.frame - mark[1],
-                         "pipelines": n, "programs": progs, "new": len(recs - seen), "memory": g.memory() if not g.dry else {},
-                         "marks": g.marks})
+                         "pipelines": n, "programs": progs, "new": len(recs - seen), "memory": g.memory(), "marks": g.marks})
             g.marks = []
             seen |= recs
             g.note("%s: %d pipelines (+%d), %d programs" % (label, n, rows[-1]["new"], progs))
@@ -1178,7 +1257,12 @@ def run(args):
         error = str(e)
         if g:
             g.note("FAILED: " + error)
+    except KeyboardInterrupt:   # (Ctrl+C, or SIGTERM: stopped. The game is ended and the folder put back, and the report written)
+        error, interrupted = "stopped (Ctrl+C or SIGTERM)", True
+        if g:
+            g.note("STOPPED")
     finally:
+        hold_stops()
         if g is not None and g.profile is not None:   # (failed or not: what the game counted since control)
             try:
                 profile_meta, why = profile_end(g.profile, proc is not None and proc.poll() is None, hard)
@@ -1188,18 +1272,20 @@ def run(args):
                 error = why
             g.note("vk profile: %s" % profile_meta)
         stop_game(proc, bridge if not hard else None, 3 if hard else 15)
-        if not args.dry_run:
+        if bridge is not None:
+            bridge.close()
+        if touched:
             if os.path.exists(os.path.join(game, LIST)):
                 shutil.copyfile(os.path.join(game, LIST), os.path.join(run_dir, "states.bin"))
-            for name in STATE_FILES:
-                if os.path.exists(os.path.join(game, name)):
-                    os.replace(os.path.join(game, name), os.path.join(run_dir, aside_name(name)))
-                if os.path.exists(os.path.join(aside, aside_name(name))):
-                    os.replace(os.path.join(aside, aside_name(name)), os.path.join(game, name))
-            os.rmdir(aside)
-            if old_ini is not None:
-                with open(os.path.join(game, OPTIONS), "w", encoding="utf-8") as f:
-                    f.write(old_ini)
+            problems = put_back(game, aside, run_dir)
+            try:
+                restore_ini(os.path.join(game, OPTIONS), old_ini)
+            except OSError as e:
+                problems.append("%s: %s" % (OPTIONS, e))
+            for p in problems:
+                print("pipeline tour %s: NOT PUT BACK: %s" % (args.name, p), flush=True)
+            if problems and error is None:
+                error = "the game folder was not all put back: " + "; ".join(problems)
     seconds = round(g.now(), 1) if g else 0
     frames = g.frame if g else 0
     last = (g.last or {}) if g else {}
@@ -1215,6 +1301,8 @@ def run(args):
                 json.dump({k: meta[k] for k in ("name", "part", "seconds", "frames", "completed", "error", "version", "renderer")},
                           f, indent=1)
     print(write_report(run_dir, rows, meta), end="")
+    if interrupted:
+        return 130
     return 1 if error is not None else 4 if left else 0
 
 
@@ -1237,12 +1325,27 @@ def mem_settings(args):
 
 
 def cpu_list(text):
-    """"0-3,12-15" -> {0, 1, 2, 3, 12, 13, 14, 15}"""
+    """"0-3,12-15" -> {0, 1, 2, 3, 12, 13, 14, 15}; anything else refused (before the run touches the game folder)"""
     out = set()
     for piece in text.split(","):
-        lo, _, hi = piece.partition("-")
-        out.update(range(int(lo), int(hi or lo) + 1))
+        lo, _, hi = piece.strip().partition("-")
+        try:
+            first, last = int(lo), int(hi or lo)
+        except ValueError:
+            raise SystemExit("pipeline_tour: --cpus %s: CPU numbers and ranges, as 0-3,12-15" % text)
+        if first < 0 or last < first:
+            raise SystemExit("pipeline_tour: --cpus %s: %s is not a range" % (text, piece))
+        out.update(range(first, last + 1))
     return out
+
+
+def refuse_uncounted(game):
+    """--vk-profile with a renderer that does not count: refused before anything is touched"""
+    exe = game_exe(game)
+    if not counting_renderer(os.path.dirname(exe)):
+        raise SystemExit("pipeline_tour: --vk-profile: the renderer beside %s does not count (no %s in %s): make a counting "
+                         "runtime (RX_VK_PGO=gen python -I scripts/dev_packs.py pack <base> vk-count, then python -I "
+                         "scripts/dev_packs.py rt <base> <runtime> vk-count) and tour that" % (exe, PGO_ENV, " or ".join(RENDERERS)))
 
 
 def chunks(a, part, size, limit=None):
@@ -1307,6 +1410,34 @@ def run_command(args, part, name, first, stops, skip_opening):
     return cmd
 
 
+def run_child(cmd, grace=120, popen=subprocess.Popen):
+    """A `run`, waited for; its code. Stopped (Ctrl+C, SIGTERM) while it runs: it is sent SIGTERM (Ctrl+C reached it already when
+    it came from the terminal) and given `grace` seconds to end its game, dump the profile and put the folder back, before it is
+    killed; then the stop goes on. (subprocess.run would kill it a quarter of a second in, its game left running)"""
+    child = popen(cmd)
+    try:
+        return child.wait()
+    except KeyboardInterrupt:
+        end = time.monotonic() + grace
+        if TERMINATED:   # (Ctrl+C reached the run itself: a second signal would only be held)
+            try:
+                child.send_signal(signal.SIGTERM)
+            except OSError:
+                pass
+        while True:
+            try:
+                child.wait(max(0.1, end - time.monotonic()))
+                break
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+                break
+            except KeyboardInterrupt:   # (pressed again: still waited for, the folder is being put back)
+                print("tour: waiting for the run to put the game folder back (%.0f s at most)" % max(0, end - time.monotonic()),
+                      flush=True)
+        raise
+
+
 def tour(args):
     """The parts one after another (one game at a time: one game can hold 14 GB), each in a reflinked copy of the game folder
     and in games of --chunk stops, under the memory guard; then merged"""
@@ -1317,10 +1448,7 @@ def tour(args):
             raise SystemExit("pipeline_tour: no part %r (%s)" % (part, ", ".join(PARTS)))
     if getattr(args, "vk_profile", None):   # (refused before the copy, as each run would refuse it)
         args.vk_profile = os.path.abspath(args.vk_profile)
-        if not counting_renderer(os.path.dirname(game_exe(os.path.abspath(args.game)))):
-            raise SystemExit("pipeline_tour: --vk-profile: the renderer beside %s does not count (no %s in %s): build a counting "
-                             "pack (RX_VK_PGO=gen python -I scripts/dev_packs.py pack <base> vk-count) and run a runtime of it"
-                             % (game_exe(os.path.abspath(args.game)), PGO_ENV, " or ".join(RENDERERS)))
+        refuse_uncounted(os.path.abspath(args.game))
         os.makedirs(args.vk_profile, exist_ok=True)
         had = [n for n in os.listdir(args.vk_profile) if n.endswith(".profraw")]
         if had:
@@ -1330,8 +1458,13 @@ def tour(args):
     os.makedirs(out, exist_ok=True)
     t0 = time.monotonic()
     args.copy = copy = os.path.abspath(args.game).rstrip("/") + "-tour"
-    if not os.path.exists(copy):
-        subprocess.run(["cp", "-a", "--reflink=always", os.path.abspath(args.game), copy], check=True)
+    if os.path.exists(copy):   # (an earlier tour's, kept or cut short: maybe of another build, maybe with its files still aside)
+        raise SystemExit("pipeline_tour: %s exists (an earlier tour's copy): remove it, and the tour copies the game folder again"
+                         % copy)
+    if subprocess.run(["cp", "-a", "--reflink=always", os.path.abspath(args.game), copy]).returncode:
+        shutil.rmtree(copy, ignore_errors=True)
+        raise SystemExit("pipeline_tour: the game folder could not be copied with --reflink=always (a copy-on-write copy, on btrfs "
+                         "or XFS): put it on such a drive, as a full copy of the game per tour is not made")
     results = []
 
     def start_for(part):
@@ -1340,7 +1473,7 @@ def tour(args):
             # (the opening is watched whole once: by its own part, else by the first part's first game)
             skip = part != "opening" and ("opening" in parts or part != parts[0] or k > 0)
             print("tour: %s" % name, flush=True)
-            code = subprocess.run(run_command(args, part, name, first, stops, skip)).returncode
+            code = run_child(run_command(args, part, name, first, stops, skip))
             results.append((part, os.path.join(out, name), code))
             try:
                 with open(os.path.join(out, name, "report.json"), encoding="utf-8") as f:
@@ -1379,14 +1512,24 @@ def tour(args):
     return rc
 
 
+NOT_SETTINGS = (PGO_ENV, "RX_VK_SHOTS")   # (paths of the run's, in the committed tour.md otherwise)
+
+
+def published_settings(env):
+    """The run's switches tour.md names: the output, the frame rate and the renderer's, without the ones that are paths of the run"""
+    return {k: v for k, v in env.items() if k.startswith(("HOS_OUTPUT", "HOS_FPS", "RX_VK")) and k not in NOT_SETTINGS
+            and not os.path.isabs(v)}
+
+
 def publish(lists, run_dirs, parts, sources=None):
     """nx2/pipeline_states.py tour: the repository's tour list replaced by these, its note from what the runs' bridges said
     (the build, the renderer: GPU and driver) and their settings"""
     gpu = build = ""
-    settings, minutes = {}, 0.0
+    settings, ini, minutes = {}, None, 0.0
     for d in run_dirs:
         try:
-            meta = json.load(open(os.path.join(d, "report.json"), encoding="utf-8"))["meta"]
+            with open(os.path.join(d, "report.json"), encoding="utf-8") as f:
+                meta = json.load(f)["meta"]
         except (OSError, ValueError, KeyError):
             continue
         gpu = gpu or meta.get("renderer") or ""
@@ -1398,10 +1541,12 @@ def publish(lists, run_dirs, parts, sources=None):
                 log = ""
             m = re.search(r"vk: (.+?), Vulkan [\d.]+, driver (\S+); mesh shaders", log)
             gpu = (m and "%s (driver %s)" % (m.group(1), m.group(2))) or ""
-        settings = settings or {k: v for k, v in meta.get("env", {}).items() if k.startswith(("HOS_OUTPUT", "HOS_FPS", "RX_VK"))
-                                and k != PGO_ENV}   # (a path of the run's: no setting)
+        settings = settings or published_settings(meta.get("env", {}))
+        if ini is None:   # (the options file as the runs had it: BASE_INI with their --ini over it)
+            ini = dict(BASE_INI)
+            ini.update(kv.split("=", 1) for kv in meta.get("ini") or [])
         minutes += meta.get("seconds", 0) / 60
-    ini = " ".join("%s=%s" % kv for kv in sorted(BASE_INI.items()))
+    ini = " ".join("%s=%s" % kv for kv in sorted((ini or BASE_INI).items()))
     cmd = [sys.executable, "-I", os.path.join(ROOT, "nx2", "pipeline_states.py"), "tour"] + lists + [
         "--gpu", gpu or "unknown", "--build", build or "unknown",
         "--settings", ini + " " + " ".join("%s=%s" % kv for kv in sorted(settings.items())),
@@ -1614,8 +1759,8 @@ def value(args):
     (against,), _ = tool.as_v2([against], force=True)
     runs = [run_steps(tool, d, args.sub) for d in args.runs]
     rows = worth(runs, against, args.floor)
-    print("%d runs; against %d pipelines (%s)" % (len(runs), len(set(against)),
-                                                 "players' lists" if not args.no_contrib else "") + " ".join(args.against))
+    sources = (["players' lists"] if not args.no_contrib else []) + list(args.against)
+    print("%d runs; against %d pipelines (%s)" % (len(runs), len(set(against)), ", ".join(sources) or "none"))
     print("%6s %6s %6s %6s %4s  %-5s %s" % ("met", "beyond", "only", "secs", "runs", "", "step"))
     for r in rows:
         print("%6d %6d %6d %6.0f %4d  %-5s %s" % (r["met"], r["beyond"], r["only"], r["seconds"], r["runs"],
@@ -1651,8 +1796,22 @@ def dry_route(args):
     return 0
 
 
+TERMINATED = []   # (SIGTERM came: a tour passes it on to its run, which Ctrl+C at the terminal reaches by itself)
+
+
 def stopped(signum, frame):
+    TERMINATED.append(signum)
     raise KeyboardInterrupt   # (SIGTERM as SIGINT: the run's finally ends the game and puts the game folder's files back)
+
+
+def hold_stops():
+    """No more Ctrl+C or SIGTERM from here: a run putting the game folder back is not cut short by a second one (a tour that
+    waited too long kills it instead)"""
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            signal.signal(sig, signal.SIG_IGN)
+        except ValueError:   # (not the main thread: the tests')
+            pass
 
 
 def settle_options(p):

@@ -149,7 +149,9 @@ def source(tour, a):
         fail("the pipeline notes and lists are no longer in the game folder's cache/ (vk_draw.cpp, vk_paths.h)")
     if tour.LIST != "cache/longshot_pipeline_states.bin" or tour.LIST not in tour.STATE_FILES:
         fail("the tour's list is not cache/longshot_pipeline_states.bin: %s" % tour.LIST)
-    for name in ("longshot_pipelines.bin", "longshot_pipeline_states.bin", "longshot_pipeline_states_v1.bin"):
+    if "for (const uint64_t key : computes_read())" not in draw:
+        fail("the state list no longer takes the earlier play's compute programs in (vk_draw.cpp): longshot_computes.bin need not go aside")
+    for name in ("longshot_pipelines.bin", "longshot_pipeline_states.bin", "longshot_pipeline_states_v1.bin", "longshot_computes.bin"):
         if '"%s"' % name not in layout.split("to_cache[] = {", 1)[1].split("};", 1)[0] or "cache/" + name not in tour.STATE_FILES \
                 or name not in tour.STATE_FILES:
             fail("%s: not put aside in cache/ and beside the game, or the game no longer moves it into cache/" % name)
@@ -473,6 +475,8 @@ class FakeGame:
         self.refuse = {}     # (index: refusals still to give)
         self.stuck = set()   # (indices sent but never arriving)
         self.inputs = []
+        self.stale_from, self.stale_until = 0, 0   # (status.game kept from stale_from until stale_until: a load's)
+        self.refuse_text = None   # (the refusals' message: an event playing unless set)
 
     def advance(self, n):
         self.frame += n
@@ -491,8 +495,9 @@ class FakeGame:
                 r.update(state="play" if self.map else "menu" if self.frame >= self.title_at else "intro",
                          draws=400.0 if self.frame >= self.title_at else 5.0, map=self.map, version="v0.0.0-test",
                          renderer="Vulkan: Fake GPU, driver 1")
-                if self.map:
-                    r["game"] = {"event": event, "loading": self.loading, "age": self.age}
+                if self.map:   # (the snapshot is of this frame, or of the last before a stale spell: docs/control.md)
+                    taken = self.frame if self.frame >= self.stale_until else self.stale_from
+                    r["game"] = {"event": event, "loading": self.loading, "age": self.age, "frame": taken}
             elif cmd == "press":
                 self.advance(1)
                 if req.get("buttons") == "A" and self.frame >= self.title_at:
@@ -530,8 +535,8 @@ class FakeGame:
                 key = to if cmd == "teleport" else "age"
                 if self.refuse.get(key):
                     self.refuse[key] -= 1
-                    r = {"id": req["id"], "ok": False, "error": "refused",
-                         "message": "the game refused the teleport: an event is playing (a cutscene, a map change's)"}
+                    r = {"id": req["id"], "ok": False, "error": "refused", "message": self.refuse_text or
+                         "the game refused the teleport: an event is playing (a cutscene, a map change's)"}
                 elif event:
                     r = {"id": req["id"], "ok": False, "error": "refused",
                          "message": "the game refused the teleport: an event is playing (a cutscene, a map change's)"}
@@ -671,10 +676,129 @@ def bridge_driving(tour, a, states, rec):
         g.settle(tour.SETTLE_QUIET, tour.SETTLE_MAX)
         if not tour.SETTLE_QUIET <= fake.frame - before <= tour.SETTLE_QUIET + 50:
             fail("the default settle took %d frames, wanted about %d" % (fake.frame - before, tour.SETTLE_QUIET))
+        # a snapshot kept from before a load (game.frame behind the reply's) is not taken for control
+        fake.stale_from, fake.stale_until = fake.frame - 1, fake.frame + 200
+        g.calm(lambda st: True, 2000)
+        if fake.frame < fake.stale_until:
+            fail("calm took a stale snapshot (game.frame %d, reply %d) for control" % (fake.stale_from, fake.frame))
+        # the teleport's 8 s (wall time) refusal: waited out, never pressed at
+        presses = sum(1 for r in fake.requests if r.get("cmd") == "sequence")
+        adult_stop = next(i for i, (_, adult) in enumerate(a["bancs"]) if adult and i != adult_only)
+        fake.refuse_text = "the game refused the teleport: another teleport is still in progress (one every 8 s)"
+        fake.refuse[adult_stop] = 12   # (720 frames of refusals: past the 240 after which a busy game is pressed at)
+        st = tour.teleport(g, adult_stop, a["bancs"][adult_stop][1], "adult")
+        fake.refuse_text = None
+        if st["map"] != a["bancs"][adult_stop][1] or sum(1 for r in fake.requests if r.get("cmd") == "sequence") != presses:
+            fail("the teleport's 8 s refusal is pressed at (unstick), where it is only waited out: %s" % st)
         g.steps.close()
         tour.stop_game(None, b)
         b.close()
         srv.close()
+
+
+def folder_kept(tour):
+    """What a run does to the game folder is undone: the notes and lists back from aside whatever the run left (and the run's moved
+    out, across drives too), the options file as it was or none, the executable in bin/ in a builder's folder, a bad --cpus
+    refused before anything; tour.md names no path of the run's and the run's own options; a stopped tour waits for its run"""
+    with tempfile.TemporaryDirectory() as d:
+        game, run_dir = os.path.join(d, "game"), os.path.join(d, "run")
+        os.makedirs(os.path.join(game, "cache"))
+        os.makedirs(run_dir)
+        for name, body in (("cache/longshot_pipeline_states.bin", "player's list"), ("cache/longshot_computes.bin", "player's"),
+                           ("longshot_pipeline_states_shipped.bin", "shipped")):
+            open(os.path.join(game, name), "w").write(body)
+        aside = os.path.join(game, ".pipeline_tour_aside")
+        tour.set_aside(game, aside)
+        if any(os.path.exists(os.path.join(game, n)) for n in tour.STATE_FILES):
+            fail("set_aside left a list or note in the game folder")
+        open(os.path.join(game, "cache", "longshot_pipeline_states.bin"), "w").write("the run's list")
+        open(os.path.join(game, "cache", "longshot_pipelines.bin"), "w").write("the run's notes")
+        moved = []
+        saved = tour.shutil.move
+        tour.shutil.move = lambda src, dst: (moved.append(src), saved(src, dst))[1]   # (shutil.move: a copy across drives)
+        try:
+            problems = tour.put_back(game, aside, run_dir)
+        finally:
+            tour.shutil.move = saved
+        if problems or os.path.exists(aside) or len(moved) != 2:
+            fail("put_back: %s, aside %s, moved %s" % (problems, os.path.exists(aside), moved))
+        if open(os.path.join(game, "cache", "longshot_pipeline_states.bin")).read() != "player's list" or \
+                open(os.path.join(game, "cache", "longshot_computes.bin")).read() != "player's" or \
+                os.path.exists(os.path.join(game, "cache", "longshot_pipelines.bin")) or \
+                open(os.path.join(run_dir, "longshot_pipeline_states.bin")).read() != "the run's list":
+            fail("put_back did not put the player's files back and the run's in its folder")
+        # the options file: as it was, or none when there was none
+        ini = os.path.join(game, tour.OPTIONS)
+        old = tour.set_ini(ini, [("dlss", "0")])
+        tour.restore_ini(ini, old)
+        if old is not None or os.path.exists(ini):
+            fail("a folder with no options file keeps the run's")
+        open(ini, "w").write("dlss=1\n")
+        tour.restore_ini(ini, tour.set_ini(ini, [("dlss", "0")]))
+        if open(ini).read() != "dlss=1\n":
+            fail("the options file is not put back")
+        # the executable: bin/'s in a builder's folder, whose top-level longshot starts the launcher
+        open(os.path.join(game, "longshot"), "w").close()
+        os.makedirs(os.path.join(game, "bin"))
+        if tour.game_exe(game) != os.path.join(game, "bin", "longshot.exe" if os.name == "nt" else "longshot"):
+            fail("game_exe starts the builder's launcher, not bin/'s game: %s" % tour.game_exe(game))
+    for bad in ("0-3,", "x", "5-2"):
+        try:
+            tour.cpu_list(bad)
+            fail("--cpus %s taken" % bad)
+        except SystemExit as e:
+            if "--cpus" not in str(e):
+                raise
+    if tour.cpu_list("0-3, 12") != {0, 1, 2, 3, 12}:
+        fail("cpu_list")
+    src = TOUR.read_text(encoding="utf-8")
+    body = src.split("\ndef run(args):", 1)[1].split("\ndef ", 1)[0]
+    if "try:\n        touched = True\n        set_aside(game, aside)" not in body or \
+            body.index("cpu_list(args.cpus)") > body.index("set_aside(game, aside)"):
+        fail("the run changes the game folder before what can fail, or outside the try that puts it back")
+    if "except KeyboardInterrupt:" not in body or "hold_stops()" not in body.split("finally:", 1)[1][:40]:
+        fail("a stopped run does not write its report, or a second stop can cut its putting back short")
+    # the environment: the shell's Longshot switches are not the run's
+    env = tour.run_environ({"PATH": "/bin", "RX_VK_NO_STATE_LIST": "1", "HOS_FPS_MAX": "30", "HOME": "/h"}, {"HOS_FPS_MAX": "1000"})
+    if env != {"PATH": "/bin", "HOME": "/h", "HOS_FPS_MAX": "1000"}:
+        fail("run_environ: %s" % env)
+    if '"HOS_ENV_FILE": no_env' not in src or '[exe, "--user", user]' not in src:
+        fail("the game reads the folder's longshot_env.txt, or its saves are not the run's own")
+    # tour.md: no path of the run's, the options as the runs had them
+    if tour.published_settings({"RX_VK_SHOTS": "/home/u/run/shots", "RX_VK_PGO_FILE": "/r/vk.profraw", "RX_VK_SHOT_W": "320",
+                                "HOS_OUTPUT_RES": "640x360", "RX_VK_X": "/abs"}) != {"RX_VK_SHOT_W": "320", "HOS_OUTPUT_RES": "640x360"}:
+        fail("tour.md would name a path of the run's")
+    # a stopped tour: its run given time to put the folder back, not killed a quarter of a second in
+    class Child:
+        def __init__(self):
+            self.calls, self.signals = 0, []
+
+        def wait(self, timeout=None):
+            self.calls += 1
+            if self.calls == 1:
+                raise KeyboardInterrupt
+            return 130
+
+        def send_signal(self, sig):
+            self.signals.append(sig)
+
+        def kill(self):
+            fail("a stopped tour killed its run at once")
+    for term in (False, True):
+        child = Child()
+        del tour.TERMINATED[:]
+        if term:
+            tour.TERMINATED.append(15)
+        try:
+            tour.run_child(["run"], popen=lambda cmd: child)
+            fail("a stopped tour went on")
+        except KeyboardInterrupt:
+            pass
+        if child.calls != 2 or child.signals != ([tour.signal.SIGTERM] if term else []):
+            fail("run_child (%s): waited %d times, signals %s" % ("SIGTERM" if term else "Ctrl+C", child.calls, child.signals))
+    del tour.TERMINATED[:]
+    if "run_child(run_command(" not in src:
+        fail("the tour does not start its runs through run_child")
 
 
 def memory_guard(tour, a):
@@ -990,6 +1114,7 @@ def main():
     cli(tour, a)
     lists(tour, states, rec)
     bridge_driving(tour, a, states, rec)
+    folder_kept(tour)
     memory_guard(tour, a)
     worth(tour, states, rec)
     vk_profile(tour, a)

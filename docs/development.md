@@ -606,6 +606,7 @@ its place, and `RX_VK_PGO` set by hand (`gen`, or another file) in place of both
    dumped to a file of their own. [The pipeline tour](#the-pipeline-tour) does this on its whole route (on Linux), with
    a runtime of the counting pack as its game folder:
    ```
+   RX_VK_PGO=gen python -I scripts/dev_packs.py pack <dir> vk-count     (step 1, if not done)
    python -I scripts/dev_packs.py rt <dir> <runtime> vk-count
    python -I scripts/pipeline_tour.py tour --game <runtime> --out <tour dir> --name play --vk-profile <tour dir>/vk
    ```
@@ -859,7 +860,8 @@ python -I scripts/pipeline_tour.py compare <new tour dir>/play.bin <old tour dir
 ```
 
 `tour` runs its parts (the opening; the child overworld; the dungeons at both ages; the adult overworld) one after another,
-one game at a time, in a reflinked copy of the game folder, at nice 19 (on `--cpus` if given), in games of `--chunk` stops
+one game at a time, in a reflinked copy of the game folder (`<game folder>-tour`: on btrfs or XFS, and refused when one is
+there from an earlier tour), at nice 19 (on `--cpus` if given), in games of `--chunk` stops
 (8; a fresh game each, as one game's memory only grows), and merges their lists; `--publish` then runs
 `nx2/pipeline_states.py tour` with the GPU and build the bridge reported and the settings and route the runs used
 (`merge` merges any lists). Each game runs under a memory guard (the script's `MEM`, `--mem key=value`): it starts only with
@@ -868,7 +870,8 @@ stop ends there and a fresh one goes on from the next stop; past 12 GB, under 3 
 stopped at once and a fresh game goes on from the stop it was at (a stop that does it twice is left out). With systemd the
 game also runs in a scope of its own with `MemoryMax` (16 GB).
 
-Each part starts with no save, in a data folder of its own: the title, New Game and the opening (watched whole by the
+Each game starts with no save, in a data and `--user` folder of its own and with none of the shell's or `longshot_env.txt`'s
+switches (`HOS_*`, `RX_*`, `A64_*`, `OOT_*`; an empty `HOS_ENV_FILE`), only the run's: the title, New Game and the opening (watched whole by the
 opening part, skipped by the game itself, `HOS_SKIP_OPENING`, in the others), until the bridge's `status` says Link is in a
 map with no event playing and nothing loading; then every item from the Debug tab's inventory but the story's (medallions,
 stones and songs start scenes that wait for the player), and each Teleport destination: the camera all around, at Lake
@@ -884,24 +887,28 @@ dirs>` measures that: each step's pipelines that neither the players' lists (`co
 seconds, and the steps under `--floor` (10) cut (`--sub`: a stop's arrival, look around, item use and settling apart).
 
 It is driven through the bridge (`HOS_CONTROL`, a socket in the run's folder): `teleport` by the destination's index and
-`age`, asked again while the game answers `refused` (an event playing, a map loading, another teleport in the last 8 s),
+`age`, asked again while the game answers `refused` (an event playing, a map loading; another teleport in the last 8 s of wall
+time, which is waited out and never pressed at),
 `timeout` or `cancelled`, with A or B now and then when a conversation holds the game; given up on when the refusal is one
 asking again cannot change (no map for Link's age) or a request is sent five times without Link moving (the Haunted
-Wasteland, visited last). Arrival is `wait map` (`loading_end` after the age switch), then `status` until the arrival's
-event is over; the presses are `sequence` in game frames, the waits `wait present`. Only the Debug tab's inventory, which
+Wasteland, visited last). Arrival is `wait map` (`loading_end` after the age switch and the teleport to the lake's bottom, the map Link is in), then
+`status` until the arrival's event is over in a fresh snapshot (`game.frame` within 10 presents of the reply's); the presses are `sequence` in game frames, the waits `wait present`. Only the Debug tab's inventory, which
 the bridge does not do, goes through `HOS_INPUT_LIVE`'s `!cheat` lines (`HOS_OOT_CHEATS=1`). No controller is opened
 (`HOS_NO_SDL`) and nothing reaches the desktop. It runs as fast as the game goes, with settings that change no pipeline's
 key (formats and draw state, not sizes or rates): headless, 640x360 with the game's own upscaler at 50%, the cap Uncapped
 (`HOS_FPS_MAX=1000`) with every frame a 60th of a second of game time (`HOS_FPS_STEP=0`, Game speed Per frame), pacing and
 V-Sync off, text at once, no frame generation, sharpening or HDR, in the run's own copy of the options file (restored
-after). Every wait on the game counts its frames, so a faster game waits less wall time; the inventory's `!cheat` lines alone
+after, or removed when the folder had none). Every wait on the game counts its frames, so a faster game waits less wall time; the inventory's `!cheat` lines alone
 are also 32 ms apart (the game reads the live file every 30 ms), then three frames. `run` is one part (`--part`, `--first <stop>`
 to start again at a stop, `--stops N`, `--dry-run`); `--env` and
 `--ini` change the settings (a list for the mesh fallback: `--env RX_VK_FORCE_MESH_FALLBACK=1`), and `--window WxH` shows
 it. Each run writes `states.bin`, `report.txt` and `report.json` (each step's pipelines, the new ones it added, its frames,
 seconds and the game's memory: a flattening curve says the list is nearly whole; and the settle's frames), `log.txt`,
 `steps.txt` (each request, at
-its frame) and a small picture every 600 frames (`shots/`). `tests/test_pipeline_tour.py` checks it without the game,
+its frame) and a small picture every 600 frames (`shots/`). The game folder's pipeline notes and lists, and
+`longshot_computes.bin` (the compute programs earlier play dispatched, which the game writes into a new list), are put
+aside for a run and back after it, failed, stopped (Ctrl+C or SIGTERM: a tour gives its run two minutes to end its game
+and put them back) or not; a file that could not go back is named in the run's output. `tests/test_pipeline_tour.py` checks it without the game,
 against a fake bridge.
 
 A changed route or wait is checked by the lists, not the clock alone: a tour each way on the same PC and game folder, then

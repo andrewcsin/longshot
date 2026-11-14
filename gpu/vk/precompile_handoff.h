@@ -223,7 +223,7 @@ public:
         *held = false;
         {
             std::lock_guard lk(mu_);
-            if (!deferred_.empty() && !held_ && running_ < limit_) {
+            if (!deferred_.empty() && may_start()) {
                 *at = deferred_.front().first, *n = deferred_.front().second;
                 deferred_.pop_front();
                 running_++, peak_ = std::max(peak_, running_);
@@ -245,7 +245,7 @@ public:
             size_t count = 0;
             {
                 std::lock_guard lk(mu_);
-                if (!held_ && running_ < limit_) {
+                if (may_start()) {
                     running_++, peak_ = std::max(peak_, running_);
                     *at = i, *n = take, *held = true;
                     return Got::Run;
@@ -279,16 +279,62 @@ public:
         std::lock_guard lk(mu_);
         return ever_;
     }
+    /// A giant whose compile failed, as when Metal's compiler service ended under it (runs 12 to 18: an LLVM allocation failure
+    /// in a service instance holding up to 8 compiles, XPC_ERROR_CONNECTION_INTERRUPTED after Metal's retries): tried once more
+    /// alone. solo_ask() gives its place back and queues it; solo(ticket) says when it may go: no other giant in flight, the hold
+    /// over, and the ones asked before it gone. No giant starts while one is queued or runs alone. solo_end() after it, or
+    /// solo_cancel() if its worker is stopped before it went
+    size_t solo_ask() {
+        std::lock_guard lk(mu_);
+        if (running_) running_--;
+        solo_.push_back(++tickets_);
+        return tickets_;
+    }
+    bool solo(size_t ticket) {
+        std::lock_guard lk(mu_);
+        if (held_ || running_ || solo_.empty() || solo_.front() != ticket) return false;
+        solo_.pop_front();
+        running_ = 1, alone_ = true, solos_++;
+        peak_ = std::max(peak_, running_);
+        return true;
+    }
+    void solo_end() {
+        std::lock_guard lk(mu_);
+        if (running_) running_--;
+        alone_ = false;
+    }
+    void solo_cancel(size_t ticket) {
+        std::lock_guard lk(mu_);
+        for (auto it = solo_.begin(); it != solo_.end(); ++it)
+            if (*it == ticket) {
+                solo_.erase(it);
+                return;
+            }
+    }
+    /// The giants that were tried once more alone
+    size_t solos() const {
+        std::lock_guard lk(mu_);
+        return solos_;
+    }
 
 private:
+    /// (under mu_) A giant may start: no hold, none alone or queued to go alone, and a place free
+    bool may_start() const { return !held_ && !alone_ && solo_.empty() && running_ < limit_; }
     mutable std::mutex mu_;
     const unsigned cap_;
     const uint64_t words_;
     unsigned limit_, running_ = 0, peak_ = 0;
-    bool held_ = false;
+    bool held_ = false, alone_ = false;
     std::deque<std::pair<size_t, size_t>> deferred_;
-    size_t ever_ = 0;
+    std::deque<size_t> solo_;
+    size_t ever_ = 0, tickets_ = 0, solos_ = 0;
 };
+
+/// How vk_draw.cpp create_watched treats a compile that fails (VK_ERROR_INITIALIZATION_FAILED, which a compiler service that ended
+/// under it gives too): Now, once more at once with a new pipeline cache (compile_again); Later, not now, only said
+/// (compile_failed_later): a giant's, tried once more alone (Giants::solo); Fresh, that try, with a new pipeline cache from the
+/// start (its first one left the failed library in the cache it was compiled with)
+enum class Retry { Now, Later, Fresh };
 
 /// RX_VK_GIANT_HOLD_PRESENTS: behind the game, no giant compile starts until the game has shown this many frames since the
 /// hand-off (Giants::hold); 1 unset, 0: no hold

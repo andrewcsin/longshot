@@ -70,6 +70,8 @@ static double slow = 0;
 bool compiler_service_on() { return service; }
 double slow_compile_s() { return slow; }
 thread_local precompile_handoff::Tag compile_tag;
+thread_local precompile_handoff::Retry compile_retry = precompile_handoff::Retry::Now;
+thread_local bool compile_failed_later = false;
 static int begun = 0, ended = 0;
 uint64_t compile_watch_begin() { return (uint64_t)++begun; }
 void compile_watch_end(uint64_t, VkResult) { ended++; }
@@ -171,6 +173,23 @@ int main() {
     make(3, 0, &pl);
     make(3, VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, &pl);
     CHECK(begun == 1 && ended == 1, "watch: %d begun, %d ended, expected 1 and 1", begun, ended);
+    // (a giant's compile in the precompile: its failure only said (Later), not tried at once among the other giants; then its try
+    // alone (Fresh): a new pipeline cache from the start, made, and the line says alone)
+    logged.clear(), crashed = 0, shared_cache = Cache{};
+    const int compiles_before = compiles, caches_before = made_caches;
+    compile_retry = precompile_handoff::Retry::Later, compile_failed_later = false;
+    r = make(1, 0, &pl);
+    CHECK(r == VK_ERROR_INITIALIZATION_FAILED && compile_failed_later && compiles == compiles_before + 1 &&
+              made_caches == caches_before && logged.empty(),
+          "later: %d, said %d, %d compiles, %d caches made, line: %s", (int)r, (int)compile_failed_later, compiles - compiles_before,
+          made_caches - caches_before, logged.c_str());
+    compile_retry = precompile_handoff::Retry::Fresh;
+    r = make(1, 0, &pl);
+    CHECK(r == VK_SUCCESS && pl && compiles == compiles_before + 2 && made_caches == caches_before + 1 &&
+              logged.find("once more, alone (no other giant compile in flight), with a new pipeline cache: made (0)") != std::string::npos,
+          "alone: %d, %d compiles, %d caches made, line: %s", (int)r, compiles - compiles_before, made_caches - caches_before,
+          logged.c_str());
+    compile_retry = precompile_handoff::Retry::Now;
     // (vk_vendor.h: MoltenVK's driver alone, the switch over it)
     using namespace mkwvk;
     VendorFacts f;
@@ -349,8 +368,20 @@ def check_source(fails):
         fails.append("compile_qos_apply is named somewhere other than its include's note, its definition and behind_worker")
     watched = part(draw, "VkResult create_watched(")
     if "(ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT)" not in watched or \
-            "if (r == VK_ERROR_INITIALIZATION_FAILED && service) r = compile_again(create, ci, pl);" not in watched:
+            "if (r == VK_ERROR_INITIALIZATION_FAILED && service && compile_retry == Retry::Now) r = compile_again(create, ci, pl);" \
+            not in watched:
         fails.append("create_watched: an ask is watched or tried again, or a failure is not tried again")
+    # (a giant compute compile in the precompile that failed: tried once more alone, not at once among the other giants)
+    behind = part(run, "const auto behind_worker = [pre, total, tag_of, behind_done] {")
+    for needle in ("compile_retry = giant ? precompile_handoff::Retry::Later : precompile_handoff::Retry::Now;",
+                   "else if (compile_failed_later && (made = compute_alone(ci))) pre->computes_compiled++;",
+                   "const size_t ticket = pre->giants->solo_ask();", "while (!pre->giants->solo(ticket)) {",
+                   "compile_retry = precompile_handoff::Retry::Fresh;", "pre->giants->solo_end();",
+                   "pre->giants->solo_cancel(ticket);"):
+        if needle not in behind:
+            fails.append("behind_worker lacks the giant's retry alone: " + needle)
+    if "Retry::" in classic or "compile_retry" in classic:
+        fails.append("precompile_run's worker (every driver's) changes how a failed compile is tried again")
     if "return compiler_service_on() ? 10.0 : 0.0;" not in part(draw, "double slow_compile_s() {"):
         fails.append("slow_compile_s: not 10 s with compiler_service and none elsewhere")
     # (build_graphics itself is left as it is: test_fallback_pipeline_state compiles it cut from the source; its callers name it)

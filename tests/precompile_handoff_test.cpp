@@ -169,6 +169,10 @@ struct GiantRun {
     unsigned hold_presents = 0;
     double hold_s = 1e9;
     std::atomic<int> releases{0}, begun_before_present{0};
+    // (giants whose first compile fails, as when the compiler service ends under them: tried once more alone, as behind_worker's
+    // compute_alone; any other giant in flight during such a try is counted)
+    std::set<size_t> fail_once;
+    std::atomic<int> solo_runs{0}, solo_overlap{0};
     // (the QoS class each run is built at, as behind_worker sets it through ThreadQos: what was set against what is due, by kind)
     Qos lowered = Qos::Keep;
     std::atomic<int> qos_wrong{0}, qos_applies{0}, small_kept{0}, giants_lowered{0}, behind_lowered{0};
@@ -227,6 +231,18 @@ struct GiantRun {
                 std::this_thread::sleep_for(std::chrono::milliseconds(after ? 50 : 20));
                 if (after) behind_in_flight--;
                 in_flight--;
+                if (fail_once.count(i)) {   // (its compile failed: its place given back, then once more alone)
+                    const size_t ticket = gate.solo_ask();
+                    held = false;
+                    while (!gate.solo(ticket)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    if (in_flight.load() != 0) solo_overlap++;
+                    ++in_flight;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    if (in_flight.load() != 1) solo_overlap++;
+                    in_flight--;
+                    gate.solo_end();
+                    solo_runs++;
+                }
             } else {
                 if (i == stuck) unstick.wait();
                 if (gate.waiting()) small_while_deferred++;
@@ -359,6 +375,23 @@ static void giants_keep_a_worker() {
           "the 151 left", r.small_beside_giants.load());
     CHECK(r.took_behind.load() <= 2, "keep a worker: %u workers took items behind the game, its share is 2", r.took_behind.load());
     CHECK(r.last_out.load(), "keep a worker: the last worker out behind the game did not say so");
+}
+
+/// (8) Two giants whose first compile fails (191 and 196 of 190-199; three giants at once among four workers): each is tried once
+/// more alone, after the giants in flight end and with none started meanwhile, in the order they failed; every item is built once
+static void giants_retry_alone() {
+    std::set<size_t> giants;
+    for (size_t g = 190; g < 200; g++) giants.insert(g);
+    GiantRun r(200, 4, giants, 4);
+    r.fail_once = {191, 196};
+    r.open.release();
+    std::vector<std::thread> pool;
+    for (unsigned w = 0; w < r.workers; w++) pool.emplace_back([&r] { r.worker(); });
+    for (auto& t : pool) t.join();
+    r.check("retry alone", 3);
+    CHECK(r.solo_runs.load() == 2 && r.gate.solos() == 2 && r.solo_overlap.load() == 0,
+          "retry alone: %d tries alone (the gate says %zu), %d with another giant in flight; expected 2, 2 and 0", r.solo_runs.load(),
+          r.gate.solos(), r.solo_overlap.load());
 }
 
 /// (7) The hold behind the game (Giants::hold) and the workers' QoS class (qos_for, ThreadQos), as precompile_run's hand-off and
@@ -520,6 +553,36 @@ int main() {
     giants_keep_a_worker();
     giants_hold("hold until the first frame", true, 60);
     giants_hold("hold's time, no frame shown", false, 0.4);
+    giants_retry_alone();
+    {   // (a try alone waits for the giants in flight and for the hold; while it is asked for or runs, no giant starts)
+        Giants g(4, 100000, 16);
+        std::atomic<size_t> next{0};
+        const std::vector<uint32_t> none;
+        size_t at = 0, n = 0, deferred = 0;
+        bool held = false;
+        const auto words = [](size_t) -> uint64_t { return 900000; };
+        const auto claim = [&](size_t* take) { return claim_below(next, none, 3, take); };
+        const auto defer = [&](size_t, size_t) { deferred++; };
+        CHECK(g.next(claim, 3, words, defer, &at, &n, &held) == Giants::Got::Run && at == 0 && held, "solo: giant 0 not given");
+        CHECK(g.next(claim, 3, words, defer, &at, &n, &held) == Giants::Got::Run && at == 1 && held, "solo: giant 1 not given");
+        const size_t t = g.solo_ask();   // (giant 1 failed: its place back)
+        CHECK(g.running() == 1 && !g.solo(t), "solo: went with giant 0 still in flight (%u running)", g.running());
+        CHECK(g.next(claim, 3, words, defer, &at, &n, &held) == Giants::Got::Wait && deferred == 1,
+              "solo: giant 2 started while a try alone was asked for (%zu deferred)", deferred);
+        g.end();   // (giant 0 done)
+        g.hold();
+        CHECK(!g.solo(t), "solo: went while held");
+        g.release();
+        CHECK(g.solo(t) && g.running() == 1, "solo: did not go with nothing in flight");
+        CHECK(g.next(claim, 3, words, defer, &at, &n, &held) == Giants::Got::Wait, "solo: a deferred giant was given beside it");
+        g.solo_end();
+        CHECK(g.next(claim, 3, words, defer, &at, &n, &held) == Giants::Got::Run && at == 2 && held && g.solos() == 1,
+              "solo: the deferred giant was not given after it (at %zu, %zu alone)", at, g.solos());
+        const size_t u = g.solo_ask(), v = g.solo_ask();
+        g.solo_cancel(u);
+        CHECK(g.solo(v), "solo: a cancelled ticket held up the next one");
+        g.solo_end();
+    }
     CHECK(giant_hold_presents(nullptr) == 1 && giant_hold_presents("") == 1 && giant_hold_presents("0") == 0 &&
               giant_hold_presents("3") == 3, "RX_VK_GIANT_HOLD_PRESENTS: %u %u %u %u", giant_hold_presents(nullptr),
           giant_hold_presents(""), giant_hold_presents("0"), giant_hold_presents("3"));

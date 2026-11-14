@@ -1162,6 +1162,10 @@ void slow_list_add(const precompile_handoff::Tag& t, double seconds, bool finish
 }
 /// What the calling thread compiles now, for those lines (Tagged); untagged: "pipeline", key 0
 thread_local precompile_handoff::Tag compile_tag;
+/// How create_watched treats the calling thread's failed compile (precompile_handoff::Retry): at once with a new cache, as every
+/// compile but a giant's in the precompile; or only said here (compile_failed_later), for behind_worker to try it alone
+thread_local precompile_handoff::Retry compile_retry = precompile_handoff::Retry::Now;
+thread_local bool compile_failed_later = false;
 struct Tagged {
     explicit Tagged(const precompile_handoff::Tag& t) : before(compile_tag) { compile_tag = t; }
     ~Tagged() { compile_tag = before; }
@@ -1236,22 +1240,26 @@ VkResult compile_again(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline
     static std::atomic<int> told{0};
     if (told++ < 256)
         logf("vk: %s %016llx variant %016llx (%s, %llu SPIR-V words): its compile failed (VK_ERROR_INITIALIZATION_FAILED); compiled "
-             "once more with a new pipeline cache: %s (%d)%s", t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage,
-             (unsigned long long)t.words, r == VK_SUCCESS ? "made" : "not made", (int)r,
+             "once more%s with a new pipeline cache: %s (%d)%s", t.kind, (unsigned long long)t.key, (unsigned long long)t.variant,
+             t.stage, (unsigned long long)t.words, compile_retry == precompile_handoff::Retry::Fresh ? ", alone (no other giant "
+             "compile in flight)," : "", r == VK_SUCCESS ? "made" : "not made", (int)r,
              r == VK_SUCCESS ? "" : "; it is asked for again where it is next needed");
     return r;
 }
 /// A pipeline through the caches (create_cached), and with compiler_service the slow ones named (Watch) and a failed compile tried
-/// once more (compile_again). An ask alone (VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) compiles nothing: neither
-/// applies to it. Elsewhere, and with neither on, create_cached as it is
+/// once more (compile_again): at once, or (compile_retry Later) left for behind_worker to try alone, Fresh being that try. An ask
+/// alone (VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) compiles nothing: none of it applies to it. Elsewhere, and
+/// with neither on, create_cached as it is
 template <class CI>
 VkResult create_watched(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline*), const CI* ci, VkPipeline* pl) {
     const bool service = compiler_service_on(), slow = slow_compile_s() > 0;
     if ((!service && !slow) || (ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT))
         return create_cached(create, ci, pl);
     const uint64_t id = slow ? compile_watch_begin() : 0;
-    VkResult r = create_cached(create, ci, pl);
-    if (r == VK_ERROR_INITIALIZATION_FAILED && service) r = compile_again(create, ci, pl);
+    using precompile_handoff::Retry;
+    VkResult r = service && compile_retry == Retry::Fresh ? compile_again(create, ci, pl) : create_cached(create, ci, pl);
+    if (r == VK_ERROR_INITIALIZATION_FAILED && service && compile_retry == Retry::Now) r = compile_again(create, ci, pl);
+    else if (r == VK_ERROR_INITIALIZATION_FAILED && service && compile_retry == Retry::Later) compile_failed_later = true;
     if (id) compile_watch_end(id, r);
     return r;
 }
@@ -9577,10 +9585,10 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         if (pre->caches) worker_caches_merge(*pre->caches, "the precompile, behind the game");
         logf("vk: precompile: behind the game: done, %zu of %zu items, %.1f s after the game started (compute pipelines: %zu from the "
              "caches, %zu compiled, %zu not made, %zu that play had begun; %zu noted pipelines not made, each made at its first draw; "
-             "%zu giant compiles deferred while others ran, RX_VK_GIANT_COMPILES)",
+             "%zu giant compiles deferred while others ran, RX_VK_GIANT_COMPILES; %zu failed ones tried once more alone)",
              pre->done.load(), total, (double)(steady_ns() - pre->handed_ns.load()) / 1e9, pre->computes_cached.load(),
              pre->computes_compiled.load(), pre->computes_failed.load(), pre->computes_to_play.load(), pre->notes_failed.load(),
-             pre->giants->deferred_in_all());
+             pre->giants->deferred_in_all(), pre->giants->solos());
     };
     const auto worker = [pre, total] {
         ub_thread_off();   // (a background thread: see ub_thread_off)
@@ -9671,6 +9679,30 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         size_t i = 0, run_end = 0;   // (the place in the order, and the end of the run this worker took)
         bool giant = false;          // (that run is a giant compile's: one of the places Giants bounds, until the run ends)
         precompile_handoff::ThreadQos thread_qos;   // (this thread's QoS class: below the game's behind it and for a giant)
+        // (a giant compute compile that failed, its compiler service having ended under it as in runs 12 to 18: its place given
+        // back, then once more alone, with a new pipeline cache, once no other giant is in flight and none is held (Giants::solo).
+        // Its compute_state stays claimed meanwhile, so a dispatch leaves it to this worker)
+        const auto compute_alone = [&](const VkComputePipelineCreateInfo& ci) -> VkPipeline {
+            const size_t ticket = pre->giants->solo_ask();
+            giant = false;   // (its place is given back: not ended again at the run's end)
+            const int64_t asked = steady_ns();
+            while (!pre->giants->solo(ticket)) {
+                if (prepare_stopped()) {
+                    pre->giants->solo_cancel(ticket);
+                    return VK_NULL_HANDLE;
+                }
+                Sleep(100);
+            }
+            const precompile_handoff::Tag t = compile_tag;
+            logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words): its compile failed among other giant compiles; "
+                 "tried once more alone after %.1f s, when none was in flight", t.kind, (unsigned long long)t.key,
+                 (unsigned long long)t.variant, t.stage, (unsigned long long)t.words, (double)(steady_ns() - asked) / 1e9);
+            compile_retry = precompile_handoff::Retry::Fresh;
+            VkPipeline made = VK_NULL_HANDLE;
+            if (cached_compute(&ci, &made) != VK_SUCCESS) made = VK_NULL_HANDLE;
+            pre->giants->solo_end();
+            return made;
+        };
         // (a giant deferred while the bound is reached, or while the game has shown no frame: named once, with how many have been
         // so far)
         const auto deferred = [&](size_t at, size_t count) {
@@ -9739,13 +9771,18 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                     const Tagged tagged(compute_tag(p));   // (what a slow compile's line names)
                     VkPipeline made = compute_pipeline_cached(p, false);
                     bool quick = false;   // (as worker's: on Intel's one-at-a-time builds, without the optimizer first, #252)
+                    // (a giant's failed compile is not tried again at once among the other giants: alone, compute_alone)
+                    compile_retry = giant ? precompile_handoff::Retry::Later : precompile_handoff::Retry::Now;
+                    compile_failed_later = false;
                     if (made) {
                         pre->computes_cached++;
                     } else {
                         quick = precompile_compute_quick(ci);
                         if (cached_compute(&ci, &made) == VK_SUCCESS && made) pre->computes_compiled++;
+                        else if (compile_failed_later && (made = compute_alone(ci))) pre->computes_compiled++;
                         else made = VK_NULL_HANDLE, pre->computes_failed++;
                     }
+                    compile_retry = precompile_handoff::Retry::Now;
                     made_it = made != VK_NULL_HANDLE;
                     if (made) {
                         p.compute_pipeline = made;

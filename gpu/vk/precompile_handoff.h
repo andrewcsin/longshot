@@ -27,7 +27,12 @@
 //   compiler connections; and the workers build behind the game, and every giant, at a QoS class below the game's (Qos);
 // - behind the game, a compile play waits for goes ahead of every giant not started yet (Board);
 // - a failed compile is tried again alone in one place for both, a giant of the precompile's (Giants::solo) and one of play's that
-//   failed beside a giant compile (retry_alone), play's first, with RX_VK_ALONE_TRIES tries alone a program in all (Board).
+//   failed beside a giant compile (retry_alone), play's first, with RX_VK_ALONE_TRIES tries alone a program in all (Board);
+// - behind the game, memory too (Giants::memory, Board::memory; system_memory.h): a giant starts only while the system's memory
+//   pressure is normal and one giant's room is available, and no more are in flight at once than fit beside the game in RAM; the
+//   ones in flight finish, none is dropped; play's own giant compile waits while the pressure is critical (run 21: a compiler
+//   service compiling giants reached 12.7-15.1 GB, and the Mac went to critical pressure as the save's first scene loaded with
+//   three giants in flight behind the game; Metal then aborted a command buffer for want of memory and the device was lost).
 // Every other driver keeps Rule::Classic, which is the rule as it was, and none of the rest.
 //
 // No Vulkan here: tests/test_precompile_handoff.py runs it with a create that blocks.
@@ -35,6 +40,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -42,11 +48,15 @@
 #include <cstring>
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
+
+#include "system_memory.h"
 
 namespace precompile_handoff {
 
@@ -168,6 +178,26 @@ inline size_t claim_below(std::atomic<size_t>& next, const std::vector<uint32_t>
 inline unsigned giant_compiles(const char* e) { return e && *e ? (unsigned)std::strtoul(e, nullptr, 10) : 4u; }
 /// RX_VK_GIANT_WORDS: a compile of more SPIR-V words than this is a giant one, 100,000 unset
 inline uint64_t giant_words(const char* e) { return e && *e ? (uint64_t)std::strtoull(e, nullptr, 10) : 100000ull; }
+/// RX_VK_GIANT_ROOM_MB: behind the game, the memory one giant compile is given room for (Giants::memory): a giant starts only
+/// while the system's memory pressure is normal and this many MB are available, and no more giants are in flight at once than
+/// fit beside the game's footprint in physical memory. Unset: a quarter of physical memory, 16384 at most (run 21's compiler
+/// services reached 12.7-15.1 GB each compiling giants: 16 GiB on a 64 GiB Mac); 0: no memory gate
+inline uint64_t giant_room_mb(const char* e, uint64_t physical_mb) {
+    if (e && *e) return std::strtoull(e, nullptr, 10);
+    return std::min<uint64_t>(16384, physical_mb / 4);
+}
+/// Whether memory lets a giant compile start behind the game: the pressure normal and room_mb available
+inline bool memory_lets_giant_start(const SystemMemory& m, uint64_t room_mb) { return m.level < 2 && m.available_mb >= room_mb; }
+/// How many giant compiles fit beside the game: what physical memory leaves beside this process's footprint, in rooms; 1 at
+/// least (the gate above still asks for one room available) and cap at most. Run 21: (65536 - 36121) / 16384, 1
+inline unsigned memory_giant_limit(const SystemMemory& m, uint64_t room_mb, unsigned cap) {
+    if (!room_mb || !cap) return cap;
+    const uint64_t left = m.physical_mb > m.footprint_mb ? m.physical_mb - m.footprint_mb : 0;
+    return (unsigned)std::clamp<uint64_t>(left / room_mb, 1, cap);
+}
+/// Whether play's own giant compile waits (Board::play_begin): the system's memory pressure critical. Not at warning: run 19 sat
+/// at warning for 16 minutes at the title, and a dispatch is left out while its compile waits
+inline bool memory_holds_play(const SystemMemory& m) { return m.known && m.level >= 4; }
 
 /// Play's compiles against the precompile's giant compiles (compiler_service: MoltenVK). In starts 17 and 18
 /// (reports/2026-11-14-mac-startup-17.md, -18.md) the precompile went on behind the game with three or four giants in flight for
@@ -183,9 +213,11 @@ inline uint64_t giant_words(const char* e) { return e && *e ? (uint64_t)std::str
 ///   ahead of the precompile's, each in the order asked; each program has alone_tries tries alone in all, the precompile's and
 ///   play's together (alone_left, alone_spend; RX_VK_ALONE_TRIES): a failure that persists alone that often is the program's own,
 ///   and more tries would only hold the giants back again. Used up, it is said once (alone_used_up);
-/// - a giant compile of play's waits only while a try alone runs (play_begin), never for the precompile's giants.
-/// One board a process (vk_draw.cpp compile_board); no Vulkan here: tests/loading_stall_test.cpp and tests/retry_alone_test.cpp
-/// drive it with threads
+/// - a giant compile of play's waits only while a try alone runs (play_begin), never for the precompile's giants, and while the
+///   system's memory pressure is critical (memory; memory_holds_play): it still goes ahead of every giant of the precompile's
+///   not started yet, as it is wanted from its push on.
+/// One board a process (vk_draw.cpp compile_board); no Vulkan here: tests/loading_stall_test.cpp, tests/retry_alone_test.cpp and
+/// tests/giant_memory_test.cpp drive it with threads
 class Board {
 public:
     explicit Board(uint64_t words = 100000) : words_(words) {}
@@ -229,12 +261,23 @@ public:
         uint64_t begun = 0;     // (giant compiles begun before it)
         unsigned in_flight = 0; // (giant compiles in flight as it began)
         bool giant = false;     // (it is one: counted in flight until play_end)
+        double memory_wait_s = 0;   // (how long it waited for the memory pressure to leave critical: memory_wait)
     };
-    /// One of play's compiles of this many SPIR-V words begins: a giant one waits while a try alone runs, then counts in flight
+    /// (compiler_service on macOS) The system's memory for play's giant compiles: read() gives it now; said(waits, m, waited_s)
+    /// once as one begins to wait (waits true) and once as it goes on (false, waited_s its wait); polled every poll_ms meanwhile
+    using Read = std::function<SystemMemory()>;
+    using Said = std::function<void(bool waits, const SystemMemory& m, double waited_s)>;
+    void memory(Read read, Said said, unsigned poll_ms = 250) {
+        std::lock_guard lk(mu_);
+        read_ = std::move(read), said_ = std::move(said), poll_ms_ = poll_ms ? poll_ms : 1;
+    }
+    /// One of play's compiles of this many SPIR-V words begins: a giant one waits while the memory pressure is critical, and while
+    /// a try alone runs; then it counts in flight
     Span play_begin(uint64_t w) {
-        std::unique_lock lk(mu_);
         Span s;
         s.giant = giant(w);
+        if (s.giant) s.memory_wait_s = memory_wait();
+        std::unique_lock lk(mu_);
         if (s.giant) cv_.wait(lk, [this] { return !alone_running_; });
         s.begun = begun_, s.in_flight = giants_;
         if (s.giant) giants_++, begun_++;
@@ -348,6 +391,29 @@ private:
         queue_.pop_front();
         alone_running_ = true, alones_++;
     }
+    /// (play_begin, no lock held) Waits while the memory pressure is critical, saying so once as it begins and once as it ends;
+    /// how long, in seconds
+    double memory_wait() {
+        Read read;
+        Said said;
+        unsigned poll = 250;
+        {
+            std::lock_guard lk(mu_);
+            read = read_, said = said_, poll = poll_ms_;
+        }
+        if (!read) return 0;
+        SystemMemory m = read();
+        if (!memory_holds_play(m)) return 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        if (said) said(true, m, 0);
+        do {
+            std::this_thread::sleep_for(std::chrono::milliseconds(poll));
+            m = read();
+        } while (memory_holds_play(m));
+        const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (said) said(false, m, s);
+        return s;
+    }
     mutable std::mutex mu_;
     std::condition_variable cv_;
     const uint64_t words_;
@@ -357,6 +423,9 @@ private:
     std::deque<Queued> queue_;
     size_t tickets_ = 0, alones_ = 0;
     std::map<std::pair<uint64_t, uint64_t>, Spent> spent_;   // (the programs that had a try alone)
+    Read read_;          // (memory: none, no wait)
+    Said said_;
+    unsigned poll_ms_ = 250;
 };
 
 /// RX_VK_ALONE_TRIES: how many tries alone a program has in all (Board::alone_left), the precompile's for one of its giants that
@@ -383,6 +452,18 @@ template <class Attempt, class Said> bool retry_alone(Board& board, unsigned tri
     return false;
 }
 
+/// What the memory gate behind the game said (Giants::memory): giant compiles paused (Paused) or going on again (Resumed, after
+/// paused_s), or the limit beside the game changed (Limit); with the memory then, the giants in flight and deferred, the limit
+/// now, the phase's (Giants::limit) and one giant's room
+struct MemoryTurn {
+    enum Kind { Paused, Resumed, Limit } kind = Paused;
+    SystemMemory m;
+    double paused_s = 0;
+    unsigned running = 0, limit = 0, bound = 0;
+    size_t waiting = 0;
+    uint64_t room_mb = 0;
+};
+
 /// The giant compiles: at most limit of them in flight at once among the precompile's workers, before the game and behind it. On
 /// the Mac's cold start 14 (reports/2026-11-14-mac-startup-14.md) 13 compute compiles of 122k-209k SPIR-V words were in flight
 /// together, each for 205-274 s, while the other programs went at 0.1-0.3 a second, and Metal's compiler service aborted twice
@@ -390,7 +471,8 @@ template <class Attempt, class Said> bool retry_alone(Board& board, unsigned tri
 /// instead, and the deferred ones are taken first, in the order they were deferred, by whichever worker asks once a giant has
 /// ended. A worker with nothing else to take waits for that (Got::Wait) and leaves only when no giant is deferred (Got::None), so
 /// every deferred one is built by a worker still there: the one that deferred it at the latest. The limit is the phase's
-/// (phase): giants never hold every worker of it
+/// (phase): giants never hold every worker of it. Behind the game, memory too (memory): while the system's memory is short a
+/// giant is deferred as at the limit, and the limit is what fits beside the game
 class Giants {
 public:
     Giants(unsigned cap, uint64_t words, unsigned workers) : cap_(cap), words_(words), limit_(limit_for(cap, workers)) {}
@@ -408,6 +490,32 @@ public:
     unsigned limit() const {
         std::lock_guard lk(mu_);
         return limit_;
+    }
+    /// The limit as the giants start now: behind the game with memory, the fewer of limit() and what fits beside the game as last
+    /// read (memory_giant_limit)
+    unsigned limit_now() const {
+        std::lock_guard lk(mu_);
+        return read_ && mem_limit_ ? std::min(limit_, mem_limit_) : limit_;
+    }
+    /// Behind the game (vk_draw.cpp, at the hand-off; compiler_service on macOS): a giant starts only while memory lets it
+    /// (memory_lets_giant_start: the pressure normal and room_mb available), the deferred ones and a try alone included, and no
+    /// more are in flight at once than fit beside the game (memory_giant_limit); the ones in flight finish. read() gives the
+    /// memory now, read at each start asked for; said(turn) once as giants are paused, once as they go on, and as the limit beside
+    /// the game changes (under this gate's lock: it must not call in here). room_mb 0, or memory unread (known false): as before
+    using Read = std::function<SystemMemory()>;
+    using Said = std::function<void(const MemoryTurn&)>;
+    void memory(uint64_t room_mb, Read read, Said said) {
+        std::lock_guard lk(mu_);
+        room_mb_ = room_mb, read_ = std::move(read), said_ = std::move(said);
+    }
+    /// Giants paused for memory now, and the pauses so far
+    bool memory_paused() const {
+        std::lock_guard lk(mu_);
+        return paused_;
+    }
+    size_t memory_pauses() const {
+        std::lock_guard lk(mu_);
+        return pauses_;
     }
     /// Behind the game until it has shown its first frames: no giant starts, the deferred ones included; the ones in flight
     /// finish. A giant claimed meanwhile is deferred as at the bound. Metal's compiler service serves a compile on one of a fixed
@@ -449,7 +557,7 @@ public:
         *held = false;
         {
             std::lock_guard lk(mu_);
-            if (!deferred_.empty() && may_start() && !held_back()) {
+            if (!deferred_.empty() && !held_back() && may_start()) {
                 *at = deferred_.front().first, *n = deferred_.front().second;
                 deferred_.pop_front();
                 begin_locked();
@@ -471,7 +579,7 @@ public:
             size_t count = 0;
             {
                 std::lock_guard lk(mu_);
-                if (may_start() && !held_back()) {
+                if (!held_back() && may_start()) {
                     begin_locked();
                     *at = i, *n = take, *held = true;
                     return Got::Run;
@@ -528,7 +636,7 @@ public:
     }
     bool solo(size_t ticket) {
         std::lock_guard lk(mu_);
-        if (held_ || running_ || !slot().alone_go(ticket)) return false;
+        if (held_ || running_ || !memory_lets(false) || !slot().alone_go(ticket)) return false;
         running_ = 1, solos_++;
         peak_ = std::max(peak_, running_);
         return true;
@@ -549,8 +657,41 @@ public:
     }
 
 private:
-    /// (under mu_) A giant may start: no hold and a place free; a try alone queued or running holds it back too (held_back)
-    bool may_start() const { return !held_ && running_ < limit_; }
+    /// (under mu_) A giant may start: no hold, a place free and memory letting it (memory_lets); a try alone queued or running
+    /// holds it back too (held_back)
+    bool may_start() { return !held_ && running_ < limit_ && memory_lets(true); }
+    /// (under mu_) Behind the game with memory (memory): whether it lets a giant start, its pause and its resume said once each;
+    /// with limit, also no more in flight than fit beside the game, a change of that said
+    bool memory_lets(bool limit) {
+        if (!read_ || !room_mb_) return true;
+        const SystemMemory m = read_();
+        if (!m.known) return true;
+        if (!memory_lets_giant_start(m, room_mb_)) {
+            if (!paused_) {
+                paused_ = true, pauses_++, paused_at_ = std::chrono::steady_clock::now();
+                turn(MemoryTurn::Paused, m, 0);
+            }
+            return false;
+        }
+        if (paused_) {
+            paused_ = false;
+            turn(MemoryTurn::Resumed, m, std::chrono::duration<double>(std::chrono::steady_clock::now() - paused_at_).count());
+        }
+        if (!limit) return true;
+        const unsigned fit = memory_giant_limit(m, room_mb_, limit_);
+        if (fit != mem_limit_) {
+            mem_limit_ = fit;
+            turn(MemoryTurn::Limit, m, 0);
+        }
+        return running_ < fit;
+    }
+    void turn(MemoryTurn::Kind kind, const SystemMemory& m, double paused_s) {   // (under mu_)
+        if (!said_) return;
+        MemoryTurn t;
+        t.kind = kind, t.m = m, t.paused_s = paused_s, t.running = running_, t.waiting = deferred_.size(), t.room_mb = room_mb_;
+        t.limit = mem_limit_ ? std::min(limit_, mem_limit_) : limit_, t.bound = limit_;
+        said_(t);
+    }
     /// (under mu_; the board never calls in here) Play wants a compile, or a try alone is queued or runs: on the board shared, or
     /// on this precompile's own
     bool held_back() const { return board_ ? board_->holds() : own_.holds(); }
@@ -570,6 +711,14 @@ private:
     size_t ever_ = 0, solos_ = 0;
     Board own_;
     Board* board_ = nullptr;
+    // (memory behind the game: memory())
+    uint64_t room_mb_ = 0;
+    Read read_;
+    Said said_;
+    bool paused_ = false;
+    size_t pauses_ = 0;
+    unsigned mem_limit_ = 0;   // (what fits beside the game, as last read; 0 not yet)
+    std::chrono::steady_clock::time_point paused_at_{};
 };
 
 /// How vk_draw.cpp create_watched treats a compile that fails (VK_ERROR_INITIALIZATION_FAILED, which a compiler service that ended

@@ -300,3 +300,10 @@ How it is done (`backend/spirv`):
 - The storage guard adds `OpArrayLength` to every program with a direct storage
   access: on MoltenVK those programs get a descriptor set through MvkPush's
   `set_for_lengths`, because pushed lengths read 0 there.
+- Known gap, before NullShader and on every platform: `DefineImages` and
+  `DefineImageBuffers` declare one image whatever the descriptor's `count`
+  (texture buffers refuse a count above 1, textures declare arrays), while
+  `Image()` indexes the variable for a count above 1: such a module fails
+  spirv-val ("OpAccessChain reached non-composite type"). The `null_img*` /
+  `null_imgbuf*` helpers take the element the same way, so they share the gap;
+  declaring those arrays changes every platform's SPIR-V and is the owner's call.

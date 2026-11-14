@@ -888,7 +888,7 @@
       },
       "reviewed_source": {
         "repository": "https://git.magicbean.dev/MagicBeanDev/Longshot",
-        "revision": "b2911d33405e84fdad97248b409814a40dce69cb",
+        "revision": "e9bed6147fbbe052c53bb883ae5f93bd2f6025c5",
         "files": {
           "gpu/render/nvn_api.h": "f40e44b4b63aa20892399547167d367a652c1ed0793ca4a0f9299a8988289b82",
           "gpu/render/rx_nvn.h": "1e0ddee230142034e7859d859a12e9201b92b280d66cb992f5f2883cbdc96b4d",
@@ -902,9 +902,10 @@
           "gpu/vk/menu_restart.h": "89dc8e1be7471344dd5aef1ebcde3378dec986b648c69dc86b9da4a72f23e55c",
           "gpu/vk/oot_cheat_items.h": "8500b50a9a779967d889741fe80e24dae1031ba7127aaed449207f9b8d43648c",
           "gpu/vk/pipeline_share.h": "e14e2cf56f4164ae00f4b7e2b7a647b9d75131ccb69b349c22d5ab75ee6f8487",
+          "gpu/vk/threaded_rendering.h": "82c8f5a5b7cc463f980f6517814150698eb1394114d029116d44ee7b63108f8c",
           "gpu/vk/upscaler_rows.h": "c4f3a8c7f80e03ede367aad2c71fc74bec0e4337d98d7a440d3ce314de34a1a8",
           "gpu/vk/vk_antilag.h": "e43538dde4493328eef266c1580a983e2187645c613d00a108fa92ed1376b5be",
-          "gpu/vk/vk_api.h": "21d63e45e51abcc987d5ea99d6d7a7ec3409ca44864de6c715fe0149f3649635",
+          "gpu/vk/vk_api.h": "06f8bfde615bc843177cfea2baeec5e96c0bc308f8ce3ac4c1d066d0fb6d131d",
           "gpu/vk/vk_bug_report.h": "10ad5fd5c08ed1ef90f1985ce621753bf4c8e02f129c8d116f15b54f05f4598a",
           "gpu/vk/vk_dlss.h": "c0cfc35832f194fffe4e07215a92a713ecffcd535945fc5b7ae78d127ddab9c9",
           "gpu/vk/vk_draw.h": "e03bfff1bf980710785baeed5d1a847c98654df852a1bcd18a87f2adffc8c996",
@@ -916,15 +917,15 @@
           "gpu/vk/vk_imgui.h": "30375ca257a12b18e83d091e5ef53a5f5b25be7a1b8156e06508eebd467cb205",
           "gpu/vk/vk_internal.h": "183d18918b28fa647428b219b518680080248b2ae82876097387316ba8411fc6",
           "gpu/vk/vk_loader.h": "39ab0d15d59867f2234f797e795f7268d0f21460e0bc58ea753ee8ca2970170d",
-          "gpu/vk/vk_menu.cpp": "d31571e592d20faef58d9f2bda5d30fa543345f66f06355c81418c780e331f03",
-          "gpu/vk/vk_menu.h": "39c7f302e0f45053a2ca52080a19022136f842fa39e1840faa7b1c4c0a5428b2",
+          "gpu/vk/vk_menu.cpp": "0f1b41bbe52b7e8930870f5e5e50f2e4f6bff98e9fe61d7d287f1cf02ba2809b",
+          "gpu/vk/vk_menu.h": "21ea724ee0124a696c55284c6eeb116a20dc7c3110b6c9a76c23d7c0751d7748",
           "gpu/vk/vk_menu_hit.h": "bec415bc52f29b1429cfb6164ff02af6122e6f43861642b79ded7b2cb8b713f9",
           "gpu/vk/vk_menu_i18n.cpp": "40568e770876197cfcea870a382c49bcded29d31319b90a3e4ee5b847501fc36",
           "gpu/vk/vk_menu_i18n.h": "4123574ca3bb9dd6afe35967f25095e3737c1e143b67e5ed63e5fde3c3179caa",
           "gpu/vk/vk_menu_keys.h": "152e46c0d7ecfb97af4433fc7e9e98bc100ff32f1b747970e0c66241c5be2d0a",
           "gpu/vk/vk_paths.h": "2ee60c5251ecdbffc631bbb17ac4de41967388cd23a81992038e2f7531720156",
           "gpu/vk/vk_progress.h": "7a827a85310a23f95e2cff9c60c9fbabf1403af846c0d8d4c6fc51e05d6c254c",
-          "gpu/vk/vk_recorder.h": "aa1008c49923373020941a19c39dfe9648041e726528568b5da1a986d1c8efae",
+          "gpu/vk/vk_recorder.h": "7ddce5de8f3adce0235d09c40ff3283185484ec43251958fbdf6852cda545d19",
           "gpu/vk/vk_reflex.h": "a617d12dc9bd0600afd7e3d941b4eb1996472393cf0ab31fbdde9768af2710ed",
           "gpu/vk/vk_state.h": "667332378ab8c3a7690d50f75d8be890485f8dec6b48bc8bae86be3e8b189d78",
           "gpu/vk/vk_temporal.h": "61ed2a8b381ee7609c5b438bae1ebc93f2766f78e9838b9f3375954e6bbc632d",
@@ -972,7 +973,7 @@
         "contains_save_data": false,
         "contains_private_paths": false,
         "font_source": "Bundled Libertinus Sans Regular/Bold and Serif Semibold; third_party/fonts/libertinus/OFL.txt.",
-        "notes": "New capture from main b2911d33, replacing the older image after the visible Custom output size row was added. Inspected the actual PNG: new row between Output resolution and Profile, no spurious restart warning, readable tab/help/navigation labels. Fixture now supplies a zero-initialized Device for hardware-dependent Debug visibility and uses the maintained row_restart_value for the startup snapshot. Compiled dependency set refreshed, including new text-field dependencies. No game, real GPU device, game assets or private files used. Custom settings are illustrative, not recommendations. Browser layout and live Vulkan equivalence remain unverified."
+        "notes": "New capture from main b2911d33, replacing the older image after the visible Custom output size row was added. Inspected the actual PNG: new row between Output resolution and Profile, no spurious restart warning, readable tab/help/navigation labels. Fixture now supplies a zero-initialized Device for hardware-dependent Debug visibility and uses the maintained row_restart_value for the startup snapshot. Compiled dependency set refreshed, including new text-field dependencies. No game, real GPU device, game assets or private files used. Custom settings are illustrative, not recommendations. Browser layout and live Vulkan equivalence remain unverified. Retained after source review against main e9bed6147fbbe052c53bb883ae5f93bd2f6025c5: see source-review-e9bed614.md for the four changed inputs and new threaded_rendering.h dependency. The new Threaded rendering row is below the pictured view; pictured labels, values and navigation remain applicable. A fresh scrollbar thumb would differ, and layout/pixel equivalence was not rendered or claimed. Original capture provenance and PNG are preserved."
       }
     },
     {

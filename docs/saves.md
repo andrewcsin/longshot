@@ -100,8 +100,9 @@ The emulator's save is backed up before it's replaced. The launcher doesn't expo
 
 | | Your saves | The launcher's backups |
 |---|---|---|
-| Windows, pictured nightly Launcher | `%APPDATA%\Longshot\save\`; a portable launcher's saves are in `LongshotLauncher-data\user\save\` beside it | `%LOCALAPPDATA%\Longshot\oot-save-backups` |
-| Windows, Launcher v1.0.0-rc.3 or game started directly | `<game folder>\user\save\` (the game folder is `%USERPROFILE%\Games\Longshot` unless you chose another) | `%LOCALAPPDATA%\Longshot\oot-save-backups` |
+| Windows, pictured nightly Launcher, installed | `%APPDATA%\Longshot\save\` | `%LOCALAPPDATA%\Longshot\oot-save-backups` |
+| Windows, pictured nightly Launcher, portable | `LongshotLauncher-data\user\save\` beside the launcher | `LongshotLauncher-data\save-backups\` beside the launcher |
+| Windows, Launcher v1.0.0-rc.3 or game started directly | `<game folder>\user\save\` (the game folder is `%USERPROFILE%\Games\Longshot` unless you chose another) | `%LOCALAPPDATA%\Longshot\oot-save-backups`; a portable launcher's backups are in `LongshotLauncher-data\save-backups\` beside it |
 | Linux and Steam Deck | `~/.local/share/longshot/save/` | `~/.local/share/oot-save-backups` |
 
 To keep your own copy, copy the save folder while the game is closed. Keep save files private.
@@ -114,14 +115,14 @@ copying again and [ask on Discord](https://discord.gg/magicbean), without postin
 
 ## For advanced users: the save script
 
-Longshot has the same transfers on the command line: [`scripts/oot_saves.py`](../scripts/oot_saves.py), which needs only
+Longshot has the same transfers on the command line: [`scripts/longshot_saves.py`](../scripts/longshot_saves.py), which needs only
 Python 3. It also exports to Hookshot, handles custom folders, portable installs and several profiles, and previews a
 copy with `--dry-run`:
 
 ```sh
-python -I scripts/oot_saves.py list              # every save it finds, its slots and when each was saved
-python -I scripts/oot_saves.py import lichii     # Lichii -> Longshot
-python -I scripts/oot_saves.py export lichii     # Longshot -> Lichii
+python -I scripts/longshot_saves.py list              # every save it finds, its slots and when each was saved
+python -I scripts/longshot_saves.py import lichii     # Lichii -> Longshot
+python -I scripts/longshot_saves.py export lichii     # Longshot -> Lichii
 ```
 
 [Saves: the files, the script and the emulators](saves-script.md) has every command and option, where each emulator

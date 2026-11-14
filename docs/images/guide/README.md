@@ -11,6 +11,8 @@ links to those public files.
 source hashes. All six launcher images are UI-only captures built from Launcher nightly-52-b1d9f7a9 source
 `b1d9f7a9b19fa99b91ec3e8cd24455d4703d6d25`; they replace the earlier official-AppImage and rc.3 fixture captures.
 The Graphics image is rendered from Longshot main `b2911d33405e84fdad97248b409814a40dce69cb`.
+It was subsequently retained after [source review against main e9bed614](source-review-e9bed614.md).
+That review records the new dependency and the limits of retaining an older, explicitly captioned example.
 These are real maintained views rendered with synthetic state, not screenshots of a running game or a claim of
 reproducible official binaries. `captured_source` and `reviewed_source` record the exact sources used.
 

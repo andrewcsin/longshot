@@ -147,6 +147,7 @@ CACHE = r"""
 // Replay actual cache decisions; buffer resolution and Vulkan calls are authored stand-ins.
 #define FINE_SCOPE(...)
 #define FINE_N(...)
+#define private_memory_bound(...)   // (vk_draw.cpp's RX_VK_LMEM_LOG first binds: log-only)
 VkPipeline last_pipeline = VK_NULL_HANDLE;
 /* LAST_VB */
 LastVb last_vb{};
@@ -189,6 +190,10 @@ void replay_vertex_binding(const Program& p, VkPipeline pl, const NvnState& s) {
     VkCommandBuffer cmd = reinterpret_cast<VkCommandBuffer>(uintptr_t{1});
     /* BIND_PIPELINE */
     if (p.mesh || p.fallback) return; // These draw paths return before ordinary vertex-buffer binding.
+    // (draw()'s SegBind pre-pass gathers, before the vertex block: none here; no stream of these draws lies across a segment's cut)
+    struct { VkBuffer buffer = VK_NULL_HANDLE; uint64_t offset = 0; explicit operator bool() const { return buffer != VK_NULL_HANDLE; } } seg_vb[16];
+    const uint64_t seg_vb_bytes[16]{};
+    const bool seg_vertex = false;
     /* BIND_VERTICES */
 }
 """

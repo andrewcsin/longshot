@@ -3,10 +3,12 @@
 vendor_fixes() is compiled with the Vulkan headers and run on the properties of GPUs players have: NVIDIA's driver on
 Windows and Linux (and NVK on the same cards), AMD's Windows driver in its two branches (RDNA 1/2: "AMD proprietary
 shader compiler"; RDNA 3/4: LLPC), RADV, AMDVLK, Intel's Windows driver on an integrated GPU and on an Arc card, ANV,
-llvmpipe. Each fix must be on for the GPUs it is for and off for every other, and NVIDIA's driver must get none: that is
-what keeps the renderer and the translated shaders on NVIDIA as they were. The RX_VK_ switches force each one either way.
-Then the source: the device's fixes are made from its properties at device creation, and the translator is told
-fetch_bounds, nan_bits and the gather offset (and the program cache's stamp tells the three apart).
+llvmpipe, MoltenVK on Apple silicon. Each fix must be on for the GPUs it is for and off for every other, and NVIDIA's
+driver must get none: that is what keeps the renderer and the translated shaders on NVIDIA as they were. The RX_VK_
+switches force each one either way. Then the source: the device's fixes are made from its properties at device creation,
+the translator is told fetch_bounds, nan_bits and the gather offset (and the program cache's stamp tells the three apart),
+and the pipeline layouts are told set_for_tables and set_for_lengths, which are not translation inputs (in neither the profile
+nor the stamp); set_for_lengths reads each stage's OpArrayLength note, made where the program cache writes or reads its SPIR-V.
 
     python -I -B tests/test_vendor_fixes.py --headers <Vulkan-Headers/include> [--cxx g++]
 """
@@ -20,29 +22,32 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
 
-# name, vendor, driver id, device type, driverInfo -> fetch_bounds, nan_bits, gather_offset
+# name, vendor, driver id, device type, driverInfo -> fetch_bounds, nan_bits, gather_offset, set_for_tables, set_for_lengths
 DEVICES = [
-    ("RTX 3090, NVIDIA's Linux driver", 0x10DE, "NVIDIA_PROPRIETARY", "DISCRETE_GPU", "580.105.08", "000"),
-    ("RTX 4070 laptop, NVIDIA's Windows driver", 0x10DE, "NVIDIA_PROPRIETARY", "DISCRETE_GPU", "581.57", "000"),
-    ("GTX 1650, NVK", 0x10DE, "MESA_NVK", "DISCRETE_GPU", "Mesa 26.0.1", "000"),
+    ("RTX 3090, NVIDIA's Linux driver", 0x10DE, "NVIDIA_PROPRIETARY", "DISCRETE_GPU", "580.105.08", "00000"),
+    ("RTX 4070 laptop, NVIDIA's Windows driver", 0x10DE, "NVIDIA_PROPRIETARY", "DISCRETE_GPU", "581.57", "00000"),
+    ("GTX 1650, NVK", 0x10DE, "MESA_NVK", "DISCRETE_GPU", "Mesa 26.0.1", "00000"),
     ("RX 6700 XT, AMD's Windows driver (RDNA 2 branch)", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU",
-     "26.10.1 (AMD proprietary shader compiler)", "111"),
+     "26.10.1 (AMD proprietary shader compiler)", "11100"),
     ("RX 5700, AMD's Windows driver (RDNA 1 branch)", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU",
-     "25.9.1 (AMD proprietary shader compiler)", "111"),
-    ("RX 9070 XT, AMD's Windows driver (LLPC)", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU", "26.10.1 (LLPC)", "101"),
-    ("RX 7600, AMD's Windows driver, no driverInfo", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU", "", "101"),
+     "25.9.1 (AMD proprietary shader compiler)", "11100"),
+    ("RX 9070 XT, AMD's Windows driver (LLPC)", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU", "26.10.1 (LLPC)", "10100"),
+    ("RX 7600, AMD's Windows driver, no driverInfo", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU", "", "10100"),
     ("AMD's driver naming another shader compiler", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU", "26.10.1 (LLPC shader compiler)",
-     "101"),
-    ("RX 580, RADV", 0x1002, "MESA_RADV", "DISCRETE_GPU", "Mesa 26.2.5", "101"),
-    ("Steam Deck, RADV", 0x1002, "MESA_RADV", "INTEGRATED_GPU", "Mesa 25.1.0", "101"),
-    ("RX 6800, AMDVLK", 0x1002, "AMD_OPEN_SOURCE", "DISCRETE_GPU", "2025.Q2.1 (LLPC)", "101"),
-    ("UHD Graphics, Intel's Windows driver", 0x8086, "INTEL_PROPRIETARY_WINDOWS", "INTEGRATED_GPU", "101.7088", "101"),
-    ("Iris Xe, Intel's Windows driver", 0x8086, "INTEL_PROPRIETARY_WINDOWS", "INTEGRATED_GPU", "101.7092", "101"),
-    ("Arc B580, Intel's Windows driver", 0x8086, "INTEL_PROPRIETARY_WINDOWS", "DISCRETE_GPU", "101.8132", "101"),
-    ("Iris Xe, ANV", 0x8086, "INTEL_OPEN_SOURCE_MESA", "INTEGRATED_GPU", "Mesa 26.0.1", "101"),
-    ("llvmpipe", 0x10005, "MESA_LLVMPIPE", "CPU", "Mesa 26.0.1 (LLVM 20.1.8)", "100"),
+     "10100"),
+    ("RX 580, RADV", 0x1002, "MESA_RADV", "DISCRETE_GPU", "Mesa 26.2.5", "10100"),
+    ("Steam Deck, RADV", 0x1002, "MESA_RADV", "INTEGRATED_GPU", "Mesa 25.1.0", "10100"),
+    ("RX 6800, AMDVLK", 0x1002, "AMD_OPEN_SOURCE", "DISCRETE_GPU", "2025.Q2.1 (LLPC)", "10100"),
+    ("UHD Graphics, Intel's Windows driver", 0x8086, "INTEL_PROPRIETARY_WINDOWS", "INTEGRATED_GPU", "101.7088", "10100"),
+    ("Iris Xe, Intel's Windows driver", 0x8086, "INTEL_PROPRIETARY_WINDOWS", "INTEGRATED_GPU", "101.7092", "10100"),
+    ("Arc B580, Intel's Windows driver", 0x8086, "INTEL_PROPRIETARY_WINDOWS", "DISCRETE_GPU", "101.8132", "10100"),
+    ("Iris Xe, ANV", 0x8086, "INTEL_OPEN_SOURCE_MESA", "INTEGRATED_GPU", "Mesa 26.0.1", "10100"),
+    ("llvmpipe", 0x10005, "MESA_LLVMPIPE", "CPU", "Mesa 26.0.1 (LLVM 20.1.8)", "10000"),
+    ("Apple M4 Max, MoltenVK", 0x106B, "MOLTENVK", "INTEGRATED_GPU", "1.4.2", "10011"),
 ]
-FIELDS = ['fetch_bounds', 'nan_bits', 'gather_offset']
+FIELDS = ['fetch_bounds', 'nan_bits', 'gather_offset', 'set_for_tables', 'set_for_lengths']
+SWITCHES = ["RX_VK_FETCH_BOUNDS", "RX_VK_NAN_BITS", "RX_VK_GATHER_OFFSET", "RX_VK_SET_FOR_TABLES",
+            "RX_VK_SET_FOR_LENGTHS"]   # (FIELDS' order)
 
 FIXTURE = r"""
 #include <cstdio>
@@ -57,7 +62,7 @@ static const char* get(const char* name) {
     return it == env.end() ? nullptr : it->second.c_str();
 }
 static void print(const char* what, const VendorFixes& x) {
-    std::printf("%s %d%d%d\n", what, x.fetch_bounds, x.nan_bits, x.gather_offset);
+    std::printf("%s %d%d%d%d%d\n", what, x.fetch_bounds, x.nan_bits, x.gather_offset, x.set_for_tables, x.set_for_lengths);
 }
 int main() {
     struct D { const char* name; uint32_t vendor; VkDriverId driver; VkPhysicalDeviceType type; const char* info; };
@@ -71,7 +76,7 @@ int main() {
         print(d.name, x);
         vendor_fixes_env(x, get);   // (no switch set: as it was)
         print(d.name, x);
-        const char* names[] = {"RX_VK_FETCH_BOUNDS", "RX_VK_NAN_BITS", "RX_VK_GATHER_OFFSET"};
+        const char* names[] = {@@SWITCHES@@};
         for (const char* n : names)
             for (const char* v : {"0", "1", ""}) {
                 env.clear();
@@ -123,6 +128,36 @@ def check_source():
                  "fetch_bounds_buffers ? 128u : 0u"):
         if text not in stamp:
             raise SystemExit("FAIL: the program cache's stamp lacks %s" % text)
+    # (set_for_tables and set_for_lengths choose how a set is bound, not what the shaders are: the layouts read them, the
+    # translation does not)
+    for fix in ("set_for_tables", "set_for_lengths", "array_length"):
+        if fix in stamp or fix in cut(shader, "Shader::Profile make_profile() {"):
+            raise SystemExit("FAIL: %s reaches the translation: it would translate every program again" % fix)
+    draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
+    pushes = cut(draw, "bool layout_pushes(")
+    for text in ("dev.fixes.set_for_tables", "dev.fixes.set_for_lengths", "st.array_length > 0",
+                 "st.array_length < 0 && st.info.uses_global_memory"):
+        if text not in pushes:
+            raise SystemExit("FAIL: layout_pushes does not read %s" % text)
+    if "p.push = layout_pushes(p, bindings, stage_first, total);" not in cut(draw, "void ensure_layout(Program& p) {"):
+        raise SystemExit("FAIL: ensure_layout does not decide the push through layout_pushes")
+    # (the programs set_for_tables gives a set for their read_write textures are counted, and logged at close)
+    if "st_sets_for_rw_textures++" not in pushes or "st_sets_for_rw_textures" not in cut(draw, "void draw_layouts_report() {"):
+        raise SystemExit("FAIL: the programs given a set for their read_write textures are not counted for the close's log")
+    for fix in ("dev.fixes.set_for_tables", "dev.fixes.set_for_lengths"):
+        if fix not in main[at:main.index("vkCreateDevice(dev.physical, &ci")]:
+            raise SystemExit("FAIL: the vendor fixes' log line at device creation does not say %s" % fix)
+    if "draw_layouts_report();" not in cut(main, "void mkwvk_close_asked(void) {"):
+        raise SystemExit("FAIL: the close does not log how many programs set_for_lengths gave a set")
+    # (each stage's note is made wherever its SPIR-V passes the program cache: saved after translation, read whole, and read
+    # later for a program read without its code), beside its phis
+    cache = (VK / "vk_progcache.cpp").read_text(encoding="utf-8")
+    note = "array_length = spirv_lengths::array_length(spirv%s.data(), spirv%s.size());"
+    for where, text in (("void program_cache_save(", "p.stages[k]." + note % ("[k]", "[k]")),
+                        ("void program_cache_read(FILE* in,", "st." + note % ("", "")),
+                        ("bool complete_from(", "st." + note % ("", ""))):
+        if text not in cut(cache, where):
+            raise SystemExit("FAIL: vk_progcache.cpp %s does not note the stage's OpArrayLength" % where)
 
 
 def main():
@@ -136,7 +171,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="vendor-fixes-") as tmp:
         tmp = Path(tmp)
         cpp, exe = tmp / "fixture.cpp", tmp / "fixture"
-        cpp.write_text(FIXTURE.replace("@@DEVICES@@", rows), encoding="utf-8")
+        cpp.write_text(FIXTURE.replace("@@DEVICES@@", rows).replace("@@SWITCHES@@", ", ".join('"%s"' % s for s in SWITCHES)),
+                       encoding="utf-8")
         r = subprocess.run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Werror", "-I" + str(VK), "-I" + str(args.headers),
                             str(cpp), "-o", str(exe)], capture_output=True, text=True, timeout=300)
         if r.returncode:
@@ -153,7 +189,7 @@ def main():
             if line.split()[-1] != want:
                 failures.append("%s: %s, expected %s" % (name, line.split()[-1], want))
         for i, line in enumerate(lines[2:]):
-            switch, value = ["RX_VK_FETCH_BOUNDS", "RX_VK_NAN_BITS", "RX_VK_GATHER_OFFSET"][i // 3], ["0", "1", ""][i % 3]
+            switch, value = SWITCHES[i // 3], ["0", "1", ""][i % 3]
             got = list(line.split()[-1])
             expect = list(want)
             if value:

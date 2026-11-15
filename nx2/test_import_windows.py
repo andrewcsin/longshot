@@ -21,10 +21,26 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--cxx',default='clang++');a=p.parse_args()
     source=(ROOT/'gpu/vk/vk_memory.cpp').read_text(encoding='utf-8')
     guard=source[source.index('bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {'):source.index('    p.lo = lo;',source.index('bool import_pool('))]
+    # (the guards both routes share, then the import as Windows and Linux make it, which the fixture's continuation models:
+    # darwin_import_pool, the Apple route since 044635ea, is darwin_import_lifetime_test's)
+    if '#if defined(__APPLE__)' in guard:
+        if guard.count('#if defined(__APPLE__)')!=1 or not guard.endswith('#else\n'):
+            raise SystemExit('import_pool: the Apple route is no longer one #if just before the import: update this test')
+        guard=guard[:guard.index('#if defined(__APPLE__)')]
     lookup=block(source,'Pool* pool_lookup(uint64_t guest, uint64_t size) {')
     chunking=source[source.index('uint64_t import_chunk() {'):source.index('Pool* pool_lookup(uint64_t guest, uint64_t size) {')]
     cache=block(source,'Pool* pool_of(uint64_t guest, uint64_t size) {')
     prefetch=block(source,'void prefetch_chunks(uint64_t lo, uint64_t hi, uint64_t chunk) {')
+    # (the table's only ways in and out, which keep the live imports' reach the scans stop at: gpu/vk/import_reach.h)
+    reach_at=source.index('import_reach::Reach live_reach;');reach=source[reach_at:source.index('\n',reach_at)]
+    table=block(source,'std::map<uint64_t, Pool>::iterator imported_add(')+'\n'+block(source,'std::map<uint64_t, Pool>::node_type imported_take(')
+    # (alias isolation's globals and the admission types the lookup's guards read since ae1d7812: off, as on Windows and Linux;
+    # the Apple route is tests/test_alias_admission.py's)
+    at=source.index('bool alias_isolation = false;')
+    isolation=source[at:source.index('\n',source.index('bool admitting = false;',at))]
+    internal=(ROOT/'gpu/vk/vk_internal.h').read_text(encoding='utf-8')
+    at=internal.index('enum class DemandClass ')
+    admission=internal[at:internal.index('\n',at)]+'\n'+block(internal,'struct AdmissionStats {')+';'
     fixture='''#include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -35,11 +51,13 @@ def main():
 #include <map>
 #include <mutex>
 #include <vector>
+#include "gpu/vk/import_reach.h"
 #define CHECK(x) do { if(!(x)){std::fprintf(stderr,"FAIL:%d %s\\n",__LINE__,#x);std::exit(1);} }while(0)
 struct Pool { uint64_t lo=0,hi=0,range_lo=0,range_hi=0,address=0; bool prefetched=false,gpu_only=false,gpu_written=false; uint8_t trims=0; uint64_t trim_epoch=0; };
 struct GuestPool { uint64_t lo,hi; };
 std::vector<GuestPool> guest_pools;
 std::map<uint64_t,Pool> imported;
+'''+reach+'\n'+table+'''
 Pool *last_pool=nullptr,*pool_cache[4096]{};
 uint64_t max_import_size=128ull<<20;
 int failures=0,imports=0,retires=0,bg_starts=0;
@@ -50,8 +68,11 @@ std::deque<std::pair<uint64_t,uint64_t>> bg_queue;
 void bg_start() { bg_starts++; } // Recording spy: no thread or GPU import is started.
 void logf(const char*,...){} void bg_drain(){}
 void guest_pages_set(uint64_t,uint64_t,uint64_t){}
-void retire_pool(std::map<uint64_t,Pool>::iterator it) { imported.erase(it);last_pool=nullptr;std::fill(std::begin(pool_cache),std::end(pool_cache),nullptr);retires++; }
+void retire_pool(std::map<uint64_t,Pool>::iterator it) { imported_take(it);last_pool=nullptr;std::fill(std::begin(pool_cache),std::end(pool_cache),nullptr);retires++; }
+using VkDeviceMemory=struct VkDeviceMemory_T*;
+#define VK_NULL_HANDLE nullptr
 enum { VK_SUCCESS = 0 };
+'''+isolation+'\n'+admission+'''
 thread_local bool import_cooling = false;
 thread_local int import_result = 0;
 bool import_on_hold(uint64_t, uint64_t) { import_cooling = false; return false; }
@@ -61,12 +82,13 @@ bool mirror_on() { return true; } // (import_chunk's default: 4 MB with VRAM mir
     p.lo=lo;p.hi=hi;imports++;return true;
 }
 '''+prefetch+'\n'+chunking+'\n'+lookup+'\n'+cache+'''
+bool alias_conflict(uint64_t,uint64_t,VkDeviceMemory) { return false; } // (alias isolation is off here: tests/test_alias_admission.py)
 int check_prefetch(int mode) {
     const uint64_t base=0x1000000000ull,chunk=16ull<<20;
     guest_pools.push_back({base,base+8*chunk});
     dev.external_memory_host=mode!=2;
     Pool seed;seed.lo=base+3*chunk;seed.hi=base+4*chunk;seed.prefetched=true;
-    auto &ready=imported.emplace(seed.lo,seed).first->second;
+    auto &ready=imported_add(Pool(seed))->second;
     CHECK(pool_lookup(seed.lo+64,64)==&ready && !ready.prefetched && st_prefetch_used==1 && imports==0);
     if(mode==1) {
         CHECK(bg_queue.size()==2 && bg_starts==2 && st_prefetch_sent==2);
@@ -75,7 +97,7 @@ int check_prefetch(int mode) {
     } else CHECK(bg_queue.empty() && bg_starts==0 && st_prefetch_sent==0);
     CHECK(pool_lookup(seed.lo+128,64)==&ready && st_prefetch_used==1 && imports==0);
     Pool plain;plain.lo=base+6*chunk;plain.hi=base+7*chunk;
-    auto &unprefetched=imported.emplace(plain.lo,plain).first->second;
+    auto &unprefetched=imported_add(Pool(plain))->second;
     CHECK(pool_lookup(plain.lo+64,64)==&unprefetched && !unprefetched.prefetched && st_prefetch_used==1 && imports==0);
     CHECK(bg_starts==(mode==1?2:0) && st_prefetch_sent==(mode==1?2:0));
     auto demand=pool_lookup(base+64,64);
@@ -129,7 +151,7 @@ int main(int argc,char **argv) {
     work=ROOT/'work';work.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='import-windows-',dir=work) as temp:
         directory=Path(temp).resolve();directory.relative_to(work.resolve());cpp=directory/'fixture.cpp';exe=directory/'fixture.exe';cpp.write_text(fixture,encoding='utf-8')
-        subprocess.run([a.cxx,'-std=c++20','-O2','-D_CRT_SECURE_NO_WARNINGS',str(cpp),'-o',str(exe)],check=True)
+        subprocess.run([a.cxx,'-std=c++20','-O2','-D_CRT_SECURE_NO_WARNINGS','-I'+str(ROOT),str(cpp),'-o',str(exe)],check=True)
         for chunk in ('16','3','0'):
             subprocess.run([str(exe)],env=dict(os.environ,RX_VK_IMPORT_CHUNK_MB=chunk,RX_VK_PREFETCH_CHUNKS='0'),check=True)
         for mode in ('1','0','2'):

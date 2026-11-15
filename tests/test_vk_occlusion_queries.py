@@ -64,7 +64,7 @@ def guard_code(text):
 def batch_code(text):
     """draw()'s mesh fallback task batches: one draw of the game's as several"""
     return block(block(text, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {"),
-                 "if (p.fallback_task && !d.indirect) {")
+                 "if (plain.fallback_task && !d.indirect) {")
 
 
 COMMON = r'''
@@ -216,10 +216,14 @@ struct Program { bool fallback_task = false; } prog;
 uint32_t task_batch = 0;
 uint32_t fallback_task_groups(const Program&) { return task_batch; }
 #define SKIP_HERE() return
+// (longshot, vk_internal.h: after a task batch's draw, whose admission may have begun a new recording, the command buffer to go on
+// with; counted: one ask per batch draw)
+int handoff_asks = 0;
+VkCommandBuffer replay_handoff_cmd(VkCommandBuffer c) { return ++handoff_asks, c; }
 enum Path { kDraws, kReturnsEarly, kVertexMissing } path = kDraws;
 uint64_t samples_each = 0;
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
-    Program& p = prog;
+    Program& plain = prog;   // (draw()'s name for the bound state's program before its seam: SegBind)
     (void)s;
 ''' + "%BATCH%" + r'''
     OccGuard occ(cmd, d);
@@ -529,7 +533,9 @@ int main() {
         one(0x3010, kReturnsEarly);
         one(0x3020, kVertexMissing);
         prog.fallback_task = true, task_batch = 2;
+        handoff_asks = 0;
         one(0x3030, kDraws, 5);   // (5 task groups in batches of 2: three draws of the batch path)
+        CHECK(handoff_asks == 3);   // (each batch's draw followed by its command buffer to go on with)
         prog.fallback_task = false;
         CHECK(!begun_twice && open_q.empty() && begins == ends && begins == 1);
         uint64_t nd[3];
@@ -779,7 +785,13 @@ def check_wiring(replay, draw):
     for case in ("case NOP_DRAW: {", "case NOP_DRAW_IDX: {", "case NOP_DRAW_INDIRECT: {", "case NOP_DRAW_MESH: {"):
         body = block(replay, case)
         take = body.index("occ_take(s, da, dry);")
-        assert take < body.index("if (s.render_enabled && !s.raster_discard && !dry) {"), case
+        # (longshot: under alias isolation's batch admission the dry pass enters the case too, to note the draw unknown to the
+        # batch, and records it only outside the dry pass)
+        cond = next(c for c in ("if (s.render_enabled && !s.raster_discard && !dry) {",
+                                "if (s.render_enabled && !s.raster_discard && (!dry || dry_demands)) {") if c in body)
+        assert take < body.index(cond), case
+        if "dry_demands" in cond:
+            assert "if (!dry) draw(cmd, s, da);" in body and "else dry_unknown = true;" in body, case
         assert "DrawArgs da;" not in body[take:], "%s: a second DrawArgs after the query was taken" % case
     # a report closes its run in every mode, before the workers leave the case; the reset and report pass the submission
     # being recorded, not the last begin_recording's value
@@ -833,6 +845,9 @@ def check_wiring(replay, draw):
     assert "if (!vertex_complete) occ.drop(kOccVertexInput);" in fn
     batches = batch_code(draw)
     assert batches.index("batch.occ_pool = VK_NULL_HANDLE") < batches.index("draw(cmd, s, batch);")
+    if "replay_handoff_cmd" in batches:   # (longshot: each batch's draw, then the recording a handoff in it may have begun)
+        assert batches.index("draw(cmd, s, batch);") < batches.index("cmd = replay_handoff_cmd(cmd);") < batches.index(
+            "batch.first_task +=")
 
 
 def compile_and_run(cxx, tmp, name, code, env=None):

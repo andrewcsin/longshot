@@ -99,6 +99,47 @@ Launcher's build log shows info and above unless its level picker asks for more;
 shows the line with it. Per-item lines a player can't act on (one per program or pipeline, a decoder's details) are debug or
 trace; `HOS_TRACE`'s calls are trace. `tests/test_log_levels.py` checks the tags.
 
+### macOS guest-memory groundwork
+
+`host/posix/darwin_mem.c` supplies the memory primitives for macOS, targeting 14.4 or later. It keeps no state, and
+the macOS source lists link it wherever they link `host/posix/win32_posix.c`, including the renderer. The executable
+alone links `host/posix/darwin_guest_mem.c`, the one owner of the guest window: it reserves the 512 GiB window at its
+fixed address without replacing an occupant, and holds the import pins and the watch states. The window is
+readable/writable and demand-paged; a 64 KiB guest commit preserves existing bytes, and a commit that fails is fatal.
+Each copy of `win32_posix.c` finds the owner's commit, discard and protect once through `dlsym(RTLD_MAIN_ONLY, ...)`
+and refuses guest changes without them; it cannot reserve or release a range inside the window itself.
+
+The low-level discard zeroes exactly the requested bytes. Complete interior host pages get fresh anonymous backing;
+partial host-page edges are zeroed in place, so adjacent live 4 KiB guest pages survive a free on native 16 KiB hosts.
+The Win32 layer retains its existing guest-page contracts: MEM_DECOMMIT rounds outward to 4 KiB, and MEM_RESET
+discards only complete 4 KiB pages inside the request. The Darwin helper adapts that range to the host granule.
+`MADV_DONTNEED` is not used for zero-on-free on Darwin. Host allocation and protection use the process's real page
+size (16 KiB on native Apple Silicon, 4 KiB under Rosetta), not the guest's granule.
+
+Frees keep their range until its bytes are gone: the address-region and page frees zero or discard under the
+allocator's lock, so an allocation cannot get the range back while the free still writes it, and a page allocation
+over pages already in use keeps their bytes (`HOS_ZERO_ALL_PAGES=1` still clears them). A free that fails returns its
+error (`0xCA01`), or is fatal for an address region, and the pages it did not free stay counted as mapped. A GPU
+import pins its whole host-page backing with `hos_posix_guest_import_pin(lo, hi)` until its last owner is gone
+(`hos_posix_guest_import_unpin`); duplicate and overlapping pins each count, and a free under a pin zeroes in place
+instead of replacing the backing. Asking the renderer whether a range is imported is no pin, so the frees no longer
+ask: the renderer's pins are its own change. Heap shrink still zeroes without reclaiming.
+
+`VirtualQuery` reads the real Mach regions, holes and protections included, and `VirtualProtect` returns the real
+previous protection. Protection is per host page, not per 4 KiB guest page. The `RX_NVN_WATCH_TEXELS_SRC` write watch
+covers whole host pages: a fault marks every 4 KiB dirty page of its host page, the handler takes no lock and
+allocates nothing, and the log line comes later from the rearm thread, with the fault's PC. The dirty-page scan reads
+the write marks with byte atomics, as they are written. All of this is macOS only: Windows and Linux keep their code
+as it was (issue #432 is the version for every platform).
+
+`python -I -B tests/test_darwin_guest_memory.py --cc clang` compiles the real helpers and text-extracted callers for
+the current native architecture. On Apple Silicon, add `--arch arm64 --arch x86_64` for explicit two-route acceptance
+(the latter requires Rosetta; the test never installs it). It uses no game or graphics device, checks collision
+refusal, neighboring subpages, byte-exact helper discard, guest-rounded wrappers, errors, import pins, a free racing
+an allocation or a pin, real write faults through the vectored handler, protection failures, and resident memory
+before readback. `--behavior-only` leaves out the resident-memory experiment, `--watch-protection-only` runs only the
+watch and protection checks, and `--source <tree>` runs the same check against another source tree.
+
 ## Switches for testing and debugging
 
 The running game reads its switches from the environment or from `longshot_env.txt` beside `image.bin` (one
@@ -455,6 +496,7 @@ Pipeline-cache file ownership, temporary storage and failure behavior are descri
 | Switch | What it does |
 |---|---|
 | `RX_VK_VALIDATION` (set) | The Khronos validation layer |
+| `RX_VK_LIBRARY=<path>` | macOS only: first Vulkan loader or MoltenVK dylib to try. Unset or empty: no override. Next, beside the actual game executable (including `bin/` in a packaged layout), `libvulkan.1.dylib` then `libMoltenVK.dylib`; last, `libvulkan.1.dylib` through dyld's normal library search. A failed candidate is logged before the next is tried. No Vulkan library is installed or assumed to exist on macOS. The dylib needs an arm64 slice for a native build or x86_64 for Rosetta. SDL and the renderer use the same selected library; the log names it and the selected driver. This admits an instance and device, not a qualified macOS rendering path |
 | `RX_VK_CHECKPOINTS=0` | No NVIDIA checkpoints (on by default; after a lost device they name the draw it stopped at) |
 | `RX_VK_HANG_DUMP=<file>` | Every thread's stack to the file once no frame was shown for `RX_VK_HANG_SEC` seconds (20) (Windows) |
 | `RX_VK_GPU_HANG_SEC=<s>` | Work sent to the GPU that finishes nothing for this long (30) is a hang: the lost-device report, then the game ends. `0`: the stall is logged and the game waits |
@@ -479,6 +521,8 @@ Pipeline-cache file ownership, temporary storage and failure behavior are descri
 | `RX_VK_GIANT_ROOM_MB=<MB>` | With `RX_VK_COMPILER_SERVICE` on macOS, from the hand-off on: the memory one giant compile (more than `RX_VK_GIANT_WORDS`) is given room for. Behind the game a giant starts only while the system's memory pressure is normal and this many MB are available, and no more of them at once than fit beside the game (physical memory less the game's footprint, in rooms of this size; 1 at least, `RX_VK_GIANT_COMPILES`' bound at most); one held back is deferred and built once memory is back, never dropped, and the precompile's tries alone wait the same way. Play's own giant compile waits while the pressure is critical. The log says the gate once, and each pause and resume (`gpu/vk/precompile_handoff.h`, `gpu/vk/system_memory.h`). Unset: a quarter of physical memory, 16384 at most; `0`: no memory gate, the precompile's and play's |
 | `RX_VK_ALONE_TRIES=<n>` | With `RX_VK_COMPILER_SERVICE`: how many tries alone a program has in all, the precompile's and play's together (2; `0`: none), in one place for both (`gpu/vk/precompile_handoff.h` Board): one try alone at a time, each with a new pipeline cache, once no giant compile is in flight and with none beginning beside it, while the precompile starts no giant. A failure that persists alone `n` times is the program's own: once its tries are used up, whichever path had them, it gets no more, and one line says so with its key (`vk: [precompile: ]compute <key> variant … not made alone either: its n tries alone are used up …`). Play's: a dispatch's compute pipeline goes ahead of every giant compile the precompile behind the game has not started (none starts while one is wanted), and one its build could not make while another giant compile was in flight (Metal's compiler service ending under it reaches LS as any failed compile) is tried again alone, ahead of the precompile's tries, while it has tries left; its dispatches are left out and counted as still compiling until then, and one not made alone either is left out as a failed one (`0`, or none left: failed at once). The precompile's: a giant compute compile that failed is tried again alone after play's, once the game has shown its first frame (`RX_VK_GIANT_HOLD_PRESENTS`) and while play waits for no compile; not made alone either, its first dispatch makes it, with no try alone left. The other lines: `… not made (r) …: tried again alone, at most m more times` and `… tried again alone (k of n, no other giant compile in flight, after S s waiting; RX_VK_ALONE_TRIES): made (0)`, k counting the program's tries on both paths |
 | `RX_VK_SKIP_LOG=1` | Off by default. Each dispatch left out is named once per program key and reason: `vk: dispatch of <key> left out: <why> (RX_VK_SKIP_LOG)` (its program did not translate, its compute pipeline is still compiling or waits to be tried again alone, was not made, an earlier pass of a network left out here, ...), at most 512 lines (`gpu/vk/skip_log.h`) |
+| `RX_VK_LMEM_LOG=1` | Off by default; macOS only (ignored on other platforms); log-only. What each SPIR-V module asks of memory a thread, for Metal's private memory (`gpu/vk/private_memory.h`, `reports/2026-11-14-metal-scratch.md`): the program's local memory is a Private array of the size it declares, which SPIRV-Cross makes a thread array. One `vk: private memory: <kind> <key> variant … , <stage> stage: …` line per module (translated or read from the program cache) of at least `RX_VK_LMEM_LOG_MIN` bytes a thread in Private and Function variables, with its largest variable and how many of that variable's access chains use a computed index, its workgroup memory and a compute module's local size, at most 2000 lines; a count of all modules by size every 4096. And once a second at most, `vk: private memory: first binds in … s: …`: the pipelines bound for the first time since the last line, naming the ones whose programs ask for at least the minimum, with the driver's memory in use (on MoltenVK the Metal device's `currentAllocatedSize`) |
+| `RX_VK_LMEM_LOG_MIN=<bytes>` | The bytes a thread from which `RX_VK_LMEM_LOG` names a module or a first bind (1024) |
 | `RX_VK_MESH_SHADERS=native` or `compute` | How task and mesh programs run, read as the device is made (`gpu/vk/mesh_mode.h`; it was the Graphics tab's Mesh shaders row). Unset or any other value: Automatic, the GPU's own mesh shaders where it has them; the compute fallback where it has not, on Linux AMD (RADV, issue 2245), and for the task + mesh draws of the GPUs `RX_VK_TASK_MESH_FALLBACK`'s default names. `native`: the GPU's own for every draw (a GPU without them still gets the fallback). `compute`: the fallback on every GPU. `RX_VK_FORCE_MESH_FALLBACK=1` is `compute` over it. The log's `vk: mesh shaders:` line says which and where it came from. A change translates the programs again, as the program cache's stamp holds the GPU's mesh path (and every `RX_VK_MESH*` switch's text). The old `mesh_shaders=` line in `longshot_options.ini` is no longer read: the log names it, and the menu's next save drops it |
 | `RX_VK_TASK_MESH_FALLBACK=0` or `1` | Task + mesh draws through the compute fallback (1) or the driver's mesh shaders (0). By default the fallback is on for AMD's Navi 21 (RX 6800, 6800 XT, 6900 XT, 6950 XT, Radeon Pro W6800, W6900X, V620), Navi 22 (RX 6700, 6700 XT, 6750 XT, 6700M to 6850M XT) and Navi 23 (RX 6600, 6600 XT, 6650 XT, their mobile models, Radeon Pro W6600, W6600M) on Windows: each chip's every ID that pci-ids or amdgpu.ids name a card for, where the native path timed out the driver ([Hookshot #996](https://github.com/NotRexed/Hookshot/issues/996)). Navi 24 (RX 6300, 6400, 6500 XT, Radeon Pro W6300 to W6500M) is not on by default: no report yet; `RX_VK_TASK_MESH_FALLBACK=1` to try. The device IDs: `mesh_rule::task_mesh_fallback_default` in `gpu/vk/mesh_mode.h` |
 | `RX_VK_FALLBACK_LOADED=0` | Where mesh programs are drawn through the compute fallback: the start makes the compute pipelines only of the fallback programs it reads in for that, as before, and not of those read in earlier in the same start (the state lists' programs, in the start that prepares the shaders), whose first draws are then left out until their pipelines are compiled in play |
@@ -498,7 +542,10 @@ Pipeline-cache file ownership, temporary storage and failure behavior are descri
 | `RX_VK_PCACHE_LOAD=0` or `1` | 0 (or empty): the pipeline cache's main file (`cache/longshot_vk_pipelines.bin`) is neither read nor saved, an A/B of what it costs in memory: the cache starts empty and the driver's own shader cache is all there is; the play files are still read and written. 1: read and saved. Unset: read and saved, but on MoltenVK neither, nor the play files (`gpu/vk/vk_vendor.h` `pcache_no_load`, `pcache_files_unused` in `gpu/vk/vk_draw.cpp`): MoltenVK compiles every stored library again, one after another, as a cache is read (a GPU check on an M4 Max: 6.6 s for 64 pipelines read in against 1.4 s compiled anew on 16 threads), and its driver keeps nothing across runs that a cache-only ask finds. There the cache lives in memory for the run, the stamp is left alone and `RX_VK_LOAD=create`'s marker is dropped at each start (`docs/pipeline-cache-storage.md`) |
 | `RX_VK_PCACHE_FETCH_LOCK=0` or `1` | A pipeline cache's data fetched (`vkGetPipelineCacheData`, the saves) only while no pipeline is being built with a cache, and a build waiting for a fetch: Intel's Windows driver crashes in `igvk64.dll` when the two overlap. The lock is held around `vkGetPipelineCacheData` alone, never across a file's write nor a wait for the builds. The background save waits up to 2 s for a moment with no build, else is put off to the next one (after 3 in a row the next one queues, up to 10 s); the forced saves wait; the window's close waits up to 10 s for the builds under way, then leaves the play file unwritten rather than hang (and up to 10 s more for each of its two fetches). With it off every wait is as before: the close waits for the builds. Default 1 with Intel's Windows driver, 0 elsewhere |
 | `RX_VK_FETCH_BOUNDS=0` or `1`, `RX_VK_NAN_BITS=0` or `1`, `RX_VK_GATHER_OFFSET=0` or `1` | The translation's vendor and driver workarounds (`gpu/vk/vk_vendor.h`) off or on for one run, whatever the GPU; the log's `vk: vendor fixes` line says which are on. By default: out-of-bounds texel fetches answered with 0 on every GPU but NVIDIA's; NaN tests on a value's bits on AMD's older Windows shader compiler (RX 5000 and RX 6000); gathers nudged by 1/512 of a texel on AMD's and Intel's drivers. They change the shaders' translation (one preparation of the shaders) |
+| `RX_VK_SET_FOR_TABLES=0` or `1` | A program whose descriptors include a storage buffer table (an array of storage buffers), or a stage with more than 8 storage images and storage texel buffers (counted by descriptor), gets an ordinary descriptor set from the recording's pool (1) instead of being pushed like the others where it fits the push limit (0) (`gpu/vk/vk_vendor.h`; `layout_pushes` in `gpu/vk/vk_draw.cpp`). On by default on MoltenVK only: it binds pushed descriptors one by one, outside Metal's argument buffers, where SPIRV-Cross cannot translate a shader that reads one table through several typed views (`Attempting to alias same binding with a descriptor array…`), and Metal's compiler takes at most 8 read_write textures in a function (`number of textures with read_write access exceeds maximum supported (8)`): either way the pipeline fails. The log's `vk: vendor fixes` line says whether it is on, and a line at close how many programs it gave a set for their read_write textures. Not a change to the translation: the shaders and the program cache stay as they are |
+| `RX_VK_SET_FOR_LENGTHS=0` or `1` | A program whose SPIR-V reads a storage buffer's length (`OpArrayLength`) in any stage gets an ordinary descriptor set from the recording's pool (1) instead of being pushed (0) (`gpu/vk/vk_vendor.h`; `layout_pushes` in `gpu/vk/vk_draw.cpp`; each stage's SPIR-V is looked at where the program cache writes or reads it, and a compute program read without its code is decided by its global memory use until then). On by default on MoltenVK only: it fills the buffer sizes those lengths read only for a set bound with `vkCmdBindDescriptorSets`, never for a pushed one, so every pushed storage buffer's length read 0 and the global memory accesses the back end finds by those lengths (its stores and atomics above all) were lost. The log's `vk: vendor fixes` line says whether it is on, and a line at close how many programs it gave a set. Not a change to the translation: the shaders and the program cache stay as they are |
 | `RX_VK_NATIVE_FADD=0` or `1` | The shaders' float adds to storage buffers: 1 the GPU's own atomic where it has `VK_EXT_shader_atomic_float`'s `shaderBufferFloat32AtomicAdd`, 0 a compare-exchange loop on every GPU, the extension not enabled. By default the GPU's own on NVIDIA's driver, on Intel's Windows driver from 101.9175 with the Meteor Lake and Arrow Lake iGPUs (PCI device 0x7Dxx), and from 101.9154 with the Arc B-series cards (Battlemage, 0xE2xx; the loop lost the device on entering Kokiri Forest on a B580): what it was tried on in the game. Changing it, or the first start after an update that changes it, empties the whole program cache and `mkw_vk_pipelines.bin` (the translator's stamp holds it): everything is translated and prepared again, one long start on an iGPU. Elsewhere (AMD, Mesa's Intel driver, Intel's other GPUs and older drivers on Windows) the loop until runs there show the native add works (the log's `vk: float atomic add on storage buffers:` line says which, and why). The loop gives up after 1024 attempts, and an add that gives up is lost |
+| `RX_VK_TEXEL_CODECS=0` or `1` | Texel buffers whose format the GPU gives no texel buffer view (MoltenVK on a Mac: R32G32B32_SFLOAT, the R8G8B8 formats and the 16-bit packed ones) read and written through an R8, R16 or R32 UINT view of the same bytes, the format's decode and encode in the shader, exact (`gpu/vk/texel_codec.h`); an integer format's own view read as integers. 1 on, 0 off, whatever the GPU. By default on macOS when the GPU's format query lacks one of those formats, off on every other system; the log's `vk: texel codecs:` line says which, and the formats missing. It changes the shaders' translation (one preparation of the shaders) |
 | `RX_VK_UB_WORD_HASH=0` | A/B test: use the old low-address-bit index for cached uniform words (default: mix upper address bits to reduce aligned-buffer collisions) |
 | `RX_VK_SPLIT_UBFLUSH=0` or `1` | A submission cut into parts (`RX_VK_CHUNK`): 1 each part writes the uniform updates recorded so far into game memory at its end, as before; 0 only the last part writes them all, as an unsplit submission does. Default 0 on Intel without VRAM mirrors, the iGPUs (white blocks and flashes in Kokiri Forest otherwise, https://github.com/NotRexed/Hookshot/issues/999), 1 elsewhere, Arc discrete included (mirrors on), where it was not measured |
 | `RX_VK_MIRROR=0`, `RX_VK_MIRROR_MB=<MB>` | No VRAM mirrors of the game's memory pools (on for discrete cards); their budget (a quarter of the card, at most 2 GB under 15 GB and 3 GB from there, and at most 256 MB on cards of 4.5 GB or less: `gpu/vk/mirror_budget.h`; no menu row or Quality preset sets it) |
@@ -539,6 +586,15 @@ Pipeline-cache file ownership, temporary storage and failure behavior are descri
 | `RX_VK_NAN_GUARD=0` | No NaN guard on float colour outputs (on by default on every card: one NaN texel spreads through bloom into glowing blocks) |
 | `RX_VK_FIFO=1`, `RX_VK_IMMEDIATE=1` | V-Sync On (FIFO) or Off (immediate) for one run, over the menu's V-Sync row |
 | `HOS_VCORES=0`, `HOS_CORES=<1..8>`, `HOS_RESERVE_CORE=0` | No virtual cores; the cores the game sees (6); no core kept for the replay (one is, with 8 or more logical processors) |
+
+On macOS the window's main thread captures SDL2/SDL3's Vulkan instance extensions, rather than requesting X11 or
+Wayland extensions. Headless Vulkan startup needs no SDL and requests no Metal-surface extensions; the generic surface and
+swapchain extensions remain requirements, as on the other platforms. `VK_KHR_portability_enumeration` and its instance
+flag are enabled only when advertised. An advertised `VK_KHR_portability_subset` is enabled with its supported feature
+bits, as [VUID-VkDeviceCreateInfo-pProperties-04451](https://docs.vulkan.org/refpages/latest/refpages/source/VkDeviceCreateInfo.html)
+requires. The feature chain otherwise stays the renderer's own; a creation failure logs its `VkResult`, and a missing
+required extension, queue, or core feature is named. This does not resolve shaders, descriptor limits, formats, or
+host-memory-import correctness on Metal. Window and surface operation need separate testing.
 
 ### Building
 
@@ -1053,6 +1109,42 @@ See [control.md](control.md) for the fields, sampling, bounds and examples.
 agent sets it when it runs the game as its low-rights user. Only a local user account's SID is taken (`S-1-5-21-...`, a
 RID of 1000 or more); a group such as Everyone or Users is refused and logged. Unset, the pipe is the game's user's
 alone. See [control.md](control.md#security).
+
+## macOS fault-context bridge
+
+`host/posix/darwin_fault.c` supplies the signal-context part of the POSIX layer for macOS 14.4 and later; this
+alone is not a working macOS host build. It must be included alongside `win32_posix.c` in a Darwin build's source
+list. The Linux signal code and Windows implementation are unchanged.
+
+The layer's existing x64-shaped `CONTEXT` keeps its layout. On Darwin x86-64 it carries the integer registers,
+instruction and stack pointers and flags. On arm64, `Rip` means the native program counter and `Rsp` the native
+stack pointer, with `CONTEXT_CONTROL`; x64-only integer, flags and debug fields are zero, not aliases for ARM
+registers. The native ARM registers, flags and SIMD state remain in the signal frame, untouched on return.
+`ExceptionAddress` is the faulting PC; `ExceptionInformation[1]` is `si_addr`. The access kind is 0 for a read,
+1 for a write and 8 for an instruction fetch when the architecture's fault syndrome identifies it. Other
+syndromes are not classified as writes. `EXCEPTION_CONTINUE_EXECUTION` copies supported context edits back:
+fixing a page retries the original instruction; changing `Rip` resumes at the replacement PC.
+
+Both SIGBUS and SIGSEGV enter the bridge. A declined fault reaches the previous signal handler with the original
+signal context. Darwin keeps synchronous faults deliverable: blocking one can retry it indefinitely. A per-thread
+guard terminates a nested fault instead of dispatching callbacks again. An existing per-thread alternate signal
+stack is used, but the bridge does not create one or promise recovery from stack exhaustion. The crash reporter's
+logging/unwinding and the platform's lazy TLS access are not made async-signal-safe here. Callbacks, including prior
+signal handlers, must return normally (not jump out past the bridge). Thread suspension, sampling and hardware watchpoints are
+not implemented by this bridge. The optional NVN write watch still assumes 4 KiB host pages and needs separate
+host-page accounting before use on native 16 KiB hosts.
+
+`python -I -B tests/test_darwin_fault_context.py` compiles the real helper and source-extracted bridge for the
+running Python process's architecture by default: an ordinary native arm64 suite does not need Rosetta. To
+qualify both routes on Apple Silicon with Rosetta installed, use:
+
+```
+python -I -B tests/test_darwin_fault_context.py --arch arm64 --arch x86_64
+```
+
+Apple clang builds both targets natively; the x86-64 test executes with `arch -x86_64`. No game or graphics
+device is needed. Each target's protected-handler-stack child intentionally terminates; core dumps are
+disabled, but macOS can write crash reports.
 
 ## Layout
 

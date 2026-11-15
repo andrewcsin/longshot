@@ -4,11 +4,13 @@
 #include <atomic>
 #include <algorithm>
 #include <cstring>
+#include <optional>
 #include <vector>
 
 #include "vk_xfer.h"
 #include "vk_draw.h"   // (end_pass: a pass cannot stay open across a transfer)
 #include "vk_texture.h"
+#include "span_xfer.h"   // (SegXfer: a buffer side across a segment's cut, gathered into the arena)
 #include "vk_gprof.h"
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
@@ -130,12 +132,12 @@ VkExtent3D extent(const Sub& s) {
     return {s.w, s.h, s.d};
 }
 
-/// The buffer side: rows of the copy stride when the game set one, else of the region's blocks
-bool buffer_side(const NvnState& st, const Sub& s, uint64_t addr, uint64_t& size, VkBufferImageCopy& c,
-                 BufferRef& span, bool written) {
+/// The buffer side's bytes: rows of the copy stride when the game set one, else of the region's blocks. False: no copy (warned).
+/// buffer_side binds them, and copy_b2t admits them first (vk_internal.h memory_admit)
+bool buffer_extent(const NvnState& st, const Sub& s, uint64_t& row, uint64_t& size) {
     const uint32_t wb = (s.w + (uint32_t)s.bw - 1) / (uint32_t)s.bw;
     const uint32_t hb = (s.h + (uint32_t)s.bh - 1) / (uint32_t)s.bh;
-    const uint64_t row = st.copy_stride > 0 ? (uint64_t)st.copy_stride : (uint64_t)wb * s.bpb;
+    row = st.copy_stride > 0 ? (uint64_t)st.copy_stride : (uint64_t)wb * s.bpb;
     if (row % s.bpb || row < (uint64_t)wb * s.bpb || row / s.bpb * (uint64_t)s.bw > UINT32_MAX) {
         warn(3, "copy row stride does not fit the level's blocks: skipped");
         return false;
@@ -148,8 +150,24 @@ bool buffer_side(const NvnState& st, const Sub& s, uint64_t addr, uint64_t& size
         warn(3, "copy buffer size overflows: skipped");
         return false;
     }
+    return true;
+}
+
+/// The buffer side: buffer_extent's bytes bound, and the copy's region. pieces (copy_b2t's, SegXfer): where the bytes are across a
+/// segment's cut (gpu_buffer_bind returns them empty; only where a domain exists), they are bound piece by piece into *pieces,
+/// span stays empty and c.bufferOffset is 0: copy_b2t gathers them into the arena and re-bases it there. Without pieces (or
+/// with none bound) such bytes are skipped as before
+bool buffer_side(const NvnState& st, const Sub& s, uint64_t addr, uint64_t& size, VkBufferImageCopy& c,
+                 BufferRef& span, bool written, std::optional<SpanRef>* pieces = nullptr) {
+    const uint32_t hb = (s.h + (uint32_t)s.bh - 1) / (uint32_t)s.bh;
+    uint64_t row = 0;
+    if (!buffer_extent(st, s, row, size)) return false;
     span = gpu_buffer_bind(addr, size, written);
-    if (!addr || !span) {
+    if (addr && !span && pieces && gpu_span_any()) {
+        pieces->emplace(gpu_span_bind(addr, size, written));
+        if (!(*pieces)->count) pieces->reset();   // (a piece in no live import: as gpu_buffer_bind's empty result)
+    }
+    if (!addr || (!span && !(pieces && *pieces))) {
         warn(3, "copy buffer is not one mapped pool span: skipped");
         return false;
     }
@@ -165,6 +183,16 @@ bool buffer_side(const NvnState& st, const Sub& s, uint64_t addr, uint64_t& size
 
 bool size_compatible(const Sub& a, const Sub& b) {
     return a.bpb == b.bpb && a.bw == b.bw && a.bh == b.bh;
+}
+
+/// (longshot, SegXfer) A copy whose buffer side is across a segment's cut and cannot be recorded (no room in the recording's
+/// arena): skipped, logged at error level and counted (the first 16, then every 1000th), never silently
+std::atomic<int64_t> st_seg_xfer_refused{0};
+void seg_xfer_refused(const char* what, uint64_t gpu, uint64_t size, const char* why) {
+    const int64_t n = ++st_seg_xfer_refused;
+    if (n <= 16 || n % 1000 == 0)
+        logf_at(log_error, "vk: %s of %#llx+%#llx across a segment's cut: %s: skipped (%lld so far)", what, (unsigned long long)gpu,
+                (unsigned long long)size, why, (long long)n);
 }
 
 } // namespace
@@ -215,7 +243,15 @@ void copy_b2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_bt& p, bool to
     uint64_t size = 0;
     VkBufferImageCopy c{};
     BufferRef span;
-    if (!buffer_side(st, s, p.buf, size, c, span, !to_image)) return;
+    if (memory_admission_on()) {   // (longshot: the buffer side admitted before it is bound; buffer_side warns of a bad one)
+        uint64_t row = 0, bytes = 0;
+        if (p.buf && buffer_extent(st, s, row, bytes)) {
+            const BufferDemand dm{p.buf, bytes, DemandClass::Gather, !to_image};
+            cmd = replay_admit(cmd, &dm, 1);
+        }
+    }
+    std::optional<SpanRef> pieces;   // (longshot, SegXfer: the buffer side across a segment's cut, piece by piece)
+    if (!buffer_side(st, s, p.buf, size, c, span, !to_image, &pieces)) return;
     if (s.tex->astc && !to_image) {
         warn(4, "copy of a decoded ASTC texture to a buffer: skipped");
         return;
@@ -224,15 +260,41 @@ void copy_b2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_bt& p, bool to
         warn(5, "copy of a buffer into a depth-stencil texture: skipped");
         return;
     }
+    // (longshot, SegXfer) A buffer side across a segment's cut goes through the recording's arena: its current bytes gathered in
+    // first (a B2T's source; a T2B's row padding and every byte the image does not write keep the guest's bytes), the image
+    // copied from or to it there (bufferOffset re-based onto the arena, a multiple of the texel block), and a T2B's bytes then
+    // scattered back over the whole span. The scatter stays inside the bytes the admission demanded (p.buf, size, written)
+    SegArenaRef arena;
+    uint64_t at = 0;
+    if (pieces) {
+        const uint64_t block = s.bpb;
+        const bool pow2 = !(block & (block - 1));
+        arena = seg_arena_take(pow2 ? size : size + block, pow2 ? std::max<uint64_t>(block, 4) : 4);
+        if (!arena) {
+            seg_xfer_refused(to_image ? "buffer-to-texture copy" : "texture-to-buffer copy", p.buf, size, "no room in the arena");
+            return;
+        }
+        at = span_xfer::block_at(arena.offset, block);
+        c.bufferOffset = arena.offset + at;
+    }
     end_pass(cmd);
     GprofSpan gp(cmd, to_image ? "xfer copy buffer->texture (with its barriers)" : "xfer copy texture->buffer (with its barriers)");
     gp.bytes = size;
     full_barrier(cmd);
+    if (arena) {
+        seg_gather(cmd, *pieces, arena, at);
+        full_barrier(cmd);
+    }
+    const VkBuffer buffer = arena ? arena.buffer : span.buffer;
     if (to_image) {
-        vkCmdCopyBufferToImage(cmd, span.buffer, s.tex->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        vkCmdCopyBufferToImage(cmd, buffer, s.tex->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
         texture_written(s.tex, "a buffer-to-texture copy");
     } else {
-        vkCmdCopyImageToBuffer(cmd, s.tex->image, VK_IMAGE_LAYOUT_GENERAL, span.buffer, 1, &c);
+        vkCmdCopyImageToBuffer(cmd, s.tex->image, VK_IMAGE_LAYOUT_GENERAL, buffer, 1, &c);
+        if (arena) {
+            full_barrier(cmd);
+            seg_scatter(cmd, arena, at, *pieces);
+        }
         const uint64_t guest = host->gpu_guest(p.buf);
         if (guest) memory_stamp_gpu(guest, size);   // (textures over that memory are uploaded again)
         texture_gpu_wrote(p.buf, size);           // (and once the copy is done: the stamp came before it ran)

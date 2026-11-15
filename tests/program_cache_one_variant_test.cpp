@@ -17,6 +17,8 @@
 #include <vector>
 
 #include "../gpu/vk/fallback_size_policy.h"
+#include "../gpu/vk/spirv_lengths.h"   // (program_cache_save and _read note each stage's OpArrayLength too)
+#include "../gpu/vk/private_memory.h"   // (and, with RX_VK_LMEM_LOG, what it asks of memory a thread)
 #ifdef _WIN32
 #include <io.h>
 #else

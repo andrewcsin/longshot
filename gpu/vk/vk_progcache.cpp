@@ -37,6 +37,8 @@
 #include "longshot_env.h"
 #include "fallback_loaded.h"
 #include "fallback_size_policy.h"
+#include "spirv_lengths.h"
+#include "private_memory.h"
 #include "vk_paths.h"
 #include "vk_internal.h"
 #include "vk_progcache.h"
@@ -46,9 +48,10 @@
 
 namespace mkwvk {
 
-/// (longshot) The cache's own format: raise it with any change to what a record holds or how the file or its index is laid out
-constexpr uint32_t kProgramCacheFormat = 1;
-// (what a record holds as it lies in memory, as format 1 has it: a build that changes one stops here. Raise kProgramCacheFormat, then
+/// (longshot) The cache's own format: raise it with any change to what a record holds or how the file or its index is laid out.
+/// 2: a record's answers may hold texel buffer codecs (Program::Answer with desc | Program::kTexelAnswer, vk_shader.cpp texel_entries)
+constexpr uint32_t kProgramCacheFormat = 2;
+// (what a record holds as it lies in memory, as format 2 has it: a build that changes one stops here. Raise kProgramCacheFormat, then
 // change these to the new layout)
 static_assert(sizeof(Program::Answer) == 6 && offsetof(Program::Answer, stage) == 0 && offsetof(Program::Answer, desc) == 2 &&
               offsetof(Program::Answer, type) == 4 && offsetof(Program::Answer, image) == 5 &&
@@ -366,15 +369,35 @@ void get_info(Reader& r, Shader::Info& i) {
     if (!descriptor_counts_fit(i)) r.bad = true;   // (left out, and translated again)
 }
 
+// (longshot, MetalScratch: private_memory.h) RX_VK_LMEM_LOG=1: what stage k of p asks of memory a thread, noted on the stage for its
+// pipelines' first binds and logged once for the module; noted with its phis, so for every translated program and every one read
+// from the cache. Unset: nothing scanned
+static void note_private_memory(const Program& p, size_t k, const std::vector<uint32_t>& spirv) {
+    if (!private_memory::on() || k >= p.stages.size()) return;
+    const private_memory::Sizes s = private_memory::scan(spirv.data(), spirv.size());
+    const Stage& st = p.stages[k];
+    st.private_bytes = (uint32_t)std::min<uint64_t>(s.per_thread(), UINT32_MAX);
+    const uint32_t bits = (uint32_t)st.vk_stage;
+    for (const std::string& line : private_memory::census().note(private_memory::kind_name(p.compute, p.fallback, bits), p.key, p.variant,
+                                                                 k, private_memory::stage_name(bits), s, spirv.size(),
+                                                                 private_memory::min_bytes()))
+        logf("%s", line.c_str());
+}
+
 void program_cache_save(const Program& p, const std::vector<std::vector<uint32_t>>& spirv) {
-    // (each stage's phis, for fallback_compute_pipelines: the SPIR-V is not kept after this. Before the program is published)
+    // (each stage's phis, for fallback_compute_pipelines, and whether it reads a storage buffer's length, for layout_pushes: the
+    // SPIR-V is not kept after this. Before the program is published, so before its layout is made)
     if (spirv.size() == p.stages.size())
         for (size_t k = 0; k < p.stages.size(); k++) {
             p.stages[k].phis = fallback_size::spirv_phis(spirv[k].data(), spirv[k].size());
+            p.stages[k].array_length = spirv_lengths::array_length(spirv[k].data(), spirv[k].size());
             p.stages[k].words = (uint32_t)std::min<size_t>(spirv[k].size(), UINT32_MAX);
+            note_private_memory(p, k, spirv[k]);   // (RX_VK_LMEM_LOG)
         }
     disk_init();
-    if (!disk_on || spirv.size() != p.stages.size()) return;
+    // (longshot) a segmented variant (Program::seg) is made for one draw's memory layout, with the plain variant's descriptors in
+    // pieces: never kept, so the file holds plain variants only. Its phis above are still noted: the fallback's pipelines read them
+    if (!disk_on || spirv.size() != p.stages.size() || p.seg.hash != 0) return;
     std::vector<uint8_t> o;
     o.reserve(256 << 10);
     put_head(o, p);
@@ -506,7 +529,9 @@ void program_cache_read(FILE* in, std::mutex* mu, uint64_t key, const std::vecto
             }
             st.module = make_module(spirv, key, nullptr);
             st.phis = fallback_size::spirv_phis(spirv.data(), spirv.size());
+            st.array_length = spirv_lengths::array_length(spirv.data(), spirv.size());
             st.words = (uint32_t)std::min<size_t>(spirv.size(), UINT32_MAX);
+            note_private_memory(*p, (size_t)k, spirv);   // (RX_VK_LMEM_LOG)
             ok = ok && st.module;
         }
         ok = ok && answers_fit(*p, p->answers);   // (longshot: an answer past the stages or their slots: not this record)
@@ -630,7 +655,9 @@ bool complete_from(Program& p, FILE* in, std::mutex* mu, bool* busy = nullptr) {
         return false;
     }
     st.phis = fallback_size::spirv_phis(spirv.data(), spirv.size());
+    st.array_length = spirv_lengths::array_length(spirv.data(), spirv.size());   // (a light program's layout may be made already)
     st.words = (uint32_t)std::min<size_t>(spirv.size(), UINT32_MAX);
+    note_private_memory(p, 0, spirv);   // (RX_VK_LMEM_LOG)
     module_id_learned(p.key, p.variant, st.module);   // (the next run's load makes its pipeline without this read: vk_programs.h)
     return true;
 }
@@ -872,8 +899,8 @@ std::vector<uint64_t> program_cache_keys(std::vector<Program*>* loaded) {
     for (const auto& a : at) keys.push_back(a.second);
     std::lock_guard lk(shader_mu);
     for (const auto& kv : programs)
-        for (const auto& p : kv.second)
-            if (p->ready.load(std::memory_order_acquire) && !p->failed && !p->compute) loaded->push_back(p.get());
+        for (const auto& p : kv.second)   // (longshot: not a segmented variant, which is no kept program's)
+            if (p->ready.load(std::memory_order_acquire) && !p->failed && !p->compute && p->seg.hash == 0) loaded->push_back(p.get());
     return keys;
 }
 

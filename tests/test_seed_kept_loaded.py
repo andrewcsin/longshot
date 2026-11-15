@@ -48,6 +48,7 @@ struct Program {
     std::atomic<bool> ready{false};
     bool failed = false;
     uint64_t variant = 0;
+    struct { uint64_t hash = 0; } seg;   // (vk_shader.h SegSig: a segmented variant is not counted)
 };
 std::mutex shader_mu;
 std::unordered_map<uint64_t, std::vector<std::unique_ptr<Program>>> programs;

@@ -42,6 +42,7 @@
 #include "vk_menu.h"          // (opts.anisotropy: the Anisotropic filtering row; resolution_scale)
 #include "upscaler_rows.h"    // (upscale_lod_bias: which upscalers draw the 3D smaller)
 #include "dlss_actor.h"
+#include "span_xfer.h"   // (SegXfer: the side readers' copies of a range across a segment's cut, per piece)
 #include "vk_temporal.h"
 #include "vk_fsr3.h"          // (AMD FSR 3.1 in the gameplay upscale's place)
 #include "vk_fsr3_inputs.h"
@@ -60,12 +61,14 @@
 #include "vk_jobs.h"
 #include "vk_shader.h"
 #include "vk_texture.h"
+#include "null_dummies.h"   // (TexelDesc: the null descriptors' stand-ins and the texel zero views' formats)
 #include "movie_upscale_policy.h"
 #include "skip_code.h"
 #include "driver_faults.h"
 #include "fallback_size_policy.h"
 #include "translate_wait.h"
 #include "quick_pipe.h"
+#include "private_memory.h"   // (MetalScratch: RX_VK_LMEM_LOG's first binds; log-only)
 
 #include "shaders/clear_f_frag_spv.h"
 #include "shaders/clear_i_frag_spv.h"
@@ -260,8 +263,16 @@ VkDescriptorBufferInfo miss_binding(uint64_t prog) {
     std::lock_guard lk(miss_mu);
     if (!miss_buf) {
         void* m = nullptr;
-        if (!create_buffer((uint64_t)kMissSlice * kMissSlices, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, miss_buf, miss_mem, &m))
+        if (!create_buffer((uint64_t)kMissSlice * kMissSlices, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, miss_buf, miss_mem, &m)) {
+#if defined(__APPLE__)
+            // (SegBind, null design row M: no nullDescriptor on MoltenVK; the zero-length storage range, never VK_NULL_HANDLE)
+            if (!dev.null_descriptor && span_unused_piece) {
+                const SpanPiece z = span_unused_piece(storage_binding_align());
+                return {z.buffer, z.offset, z.size};
+            }
+#endif
             return {VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
+        }
         miss_map = (uint32_t*)m;
         std::memset(miss_map, 0, (size_t)kMissSlice * kMissSlices);
     }
@@ -418,6 +429,12 @@ struct RecordingRes {
     uint64_t before = 0;           // (what the recording used of the streams before this one)
     uint32_t idle = 0;             // (recordings of the slot that stayed in the first stream)
     std::unordered_map<const void*, std::pair<VkBuffer, uint64_t>> c1_at;   // (c1 of a stage: uploaded once a recording)
+    // (longshot, SegBind) the gather arena (vk_internal.h SegArena): device-local buffers made on demand, the first at the first take
+    struct Arena { VkBuffer buffer; VmaAllocation alloc; uint64_t size; VkDeviceAddress address; };
+    std::vector<Arena> arenas;     // (the ones made: kept for the slot's next recordings, given back as the streams are)
+    size_t ai = 0;                 // (the one in use)
+    uint64_t arena_used = 0;       // (what the recording took of it)
+    uint32_t arena_idle = 0;       // (recordings of the slot that stayed in the first arena)
 };
 // (a recording's first stream: one for each of the kRecordings slots. RX_VK_STREAM_MB=<n>: that size, 2 by default; a recording
 // that needs more is given a bigger stream for the rest of it (RX_VK_STREAM_GROW_OFF=1: draws are skipped instead, and the default
@@ -518,9 +535,157 @@ uint64_t stream_alloc(uint64_t n, uint64_t align) {
     cur->used = at + n;
     return at;
 }
+// ---- (longshot) SegArena (vk_internal.h: the contract), SegBind's: each recording slot's own (RecordingRes::arenas, the thread's
+// cur, no lock), device-local, made at the first take and grown on demand: a buffer twice the last one's size, or the size asked,
+// each growth logged and counted. Reset at the slot's reuse (draw_begin_recording, whose last submission is fenced: vk_replay.cpp
+// recording_wait); the buffers grown into are given back after 120 recordings of the slot that stayed in the first. Counters: the
+// bytes gathered, the gathers and the pass breaks they cost ----
+constexpr uint64_t kSegArenaFirst = 4ull << 20;
+std::atomic<int64_t> st_seg_arena_unrecorded{0}, st_seg_arena_full{0}, st_seg_arena_grown{0}, st_seg_gathers{0},
+    st_seg_gather_bytes{0}, st_seg_scatters{0}, st_seg_gather_breaks{0};
+std::atomic<uint64_t> seg_arena_made{0};   // (bytes of arena buffers alive, every slot)
+void seg_arena_unrecorded(const char* what, const SpanRef& span, uint64_t at) {
+    const int64_t n = ++st_seg_arena_unrecorded;
+    if (n <= 16 || n % 1000 == 0)
+        logf_at(log_error, "vk: %s of %#llx+%#llx at %llu not recorded: an empty span or arena ref, a range past it, a piece "
+                "without a buffer or no command buffer (%lld so far)", what, (unsigned long long)span.guest,
+                (unsigned long long)span.size, (unsigned long long)at, (long long)n);
+}
+VkBufferUsageFlags seg_arena_usage() {
+    VkBufferUsageFlags u = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                           VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                           VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT |
+                           VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (dev.vk12.bufferDeviceAddress) u |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+    return u;
+}
+/// One more arena buffer of `bytes` at the end of r's (false: not made, nothing changed)
+bool seg_arena_add(RecordingRes& r, uint64_t bytes) {
+    RecordingRes::Arena a{VK_NULL_HANDLE, nullptr, bytes, 0};
+    if (!create_device_buffer(bytes, seg_arena_usage(), a.buffer, a.alloc, true) || !a.buffer) {
+        if (a.buffer || a.alloc) destroy_buffer(a.buffer, a.alloc);
+        return false;
+    }
+    if (dev.vk12.bufferDeviceAddress) {
+        VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+        da.buffer = a.buffer;
+        a.address = vkGetBufferDeviceAddress(dev.device, &da);
+    }
+    try {
+        r.arenas.push_back(a);
+    } catch (const std::exception&) {
+        destroy_buffer(a.buffer, a.alloc);
+        return false;
+    }
+    seg_arena_made += bytes;
+    return true;
+}
+} // namespace
+SegArenaRef seg_arena_take(uint64_t n, uint64_t align) {
+    if (!cur || !n || !align || (align & (align - 1)) || n > (UINT64_MAX >> 2)) return {};
+    RecordingRes& r = *cur;
+    for (;;) {
+        if (r.ai < r.arenas.size()) {
+            const RecordingRes::Arena& a = r.arenas[r.ai];
+            const uint64_t at = (r.arena_used + align - 1) & ~(align - 1);
+            if (at <= a.size && n <= a.size - at) {
+                r.arena_used = at + n;
+                return {a.buffer, at, n, a.address ? a.address + at : 0};
+            }
+            if (r.ai + 1 < r.arenas.size()) {   // (the next one kept from an earlier recording of the slot)
+                r.ai++, r.arena_used = 0;
+                continue;
+            }
+        }
+        constexpr uint64_t mb = 1ull << 20;
+        const uint64_t last = r.arenas.empty() ? 0 : r.arenas.back().size;
+        const uint64_t bytes = std::max<uint64_t>((n + align + mb - 1) & ~(mb - 1), std::max<uint64_t>(kSegArenaFirst, last * 2));
+        if (!seg_arena_add(r, bytes)) {
+            const int64_t k = ++st_seg_arena_full;
+            if (k <= 16 || k % 1000 == 0)
+                logf_at(log_error, "vk: segment gather: no room for %llu bytes in the recording's arena (%llu MB made, a buffer of %llu "
+                        "MB not made): its operation is left out (%lld so far)", (unsigned long long)n,
+                        (unsigned long long)(seg_arena_made.load() >> 20), (unsigned long long)(bytes >> 20), (long long)k);
+            return {};
+        }
+        r.ai = r.arenas.size() - 1, r.arena_used = 0;
+        const int64_t g = ++st_seg_arena_grown;
+        if (g <= 16 || g % 1000 == 0)
+            logf("vk: segment gather: an arena buffer of %llu MB made for a recording (%llu MB of them in all, %lld made)",
+                 (unsigned long long)(bytes >> 20), (unsigned long long)(seg_arena_made.load() >> 20), (long long)g);
+    }
+}
+void seg_gather(VkCommandBuffer cmd, const SpanRef& src, const SegArenaRef& dst, uint64_t at) {
+    uint64_t sum = 0;
+    bool whole = cmd && src && dst && at <= dst.size && src.size <= dst.size - at;
+    for (uint32_t i = 0; whole && i < src.count; i++) whole = src.at(i).buffer && src.at(i).size, sum += src.at(i).size;
+    if (!whole || sum != src.size) return seg_arena_unrecorded("seg_gather", src, at);
+    for (uint32_t i = 0; i < src.count; i++) {
+        const SpanPiece& pc = src.at(i);
+        const VkBufferCopy c{pc.offset, dst.offset + at, pc.size};
+        vkCmdCopyBuffer(cmd, pc.buffer, dst.buffer, 1, &c);
+        at += pc.size;
+    }
+    st_seg_gathers++, st_seg_gather_bytes += (int64_t)src.size;
+}
+void seg_scatter(VkCommandBuffer cmd, const SegArenaRef& src, uint64_t at, const SpanRef& dst) {
+    uint64_t sum = 0;
+    bool whole = cmd && src && dst && at <= src.size && dst.size <= src.size - at;
+    for (uint32_t i = 0; whole && i < dst.count; i++) whole = dst.at(i).buffer && dst.at(i).size, sum += dst.at(i).size;
+    if (!whole || sum != dst.size) return seg_arena_unrecorded("seg_scatter", dst, at);
+    for (uint32_t i = 0; i < dst.count; i++) {
+        const SpanPiece& pc = dst.at(i);
+        const VkBufferCopy c{src.offset + at, pc.offset, pc.size};
+        vkCmdCopyBuffer(cmd, src.buffer, pc.buffer, 1, &c);
+        at += pc.size;
+    }
+    st_seg_scatters++;
+}
+namespace {
 
 VkBuffer zero_buffer = VK_NULL_HANDLE;   // (attributes the program reads that no stream supplies; 64 KB of zeros)
 VmaAllocation zero_alloc = nullptr;
+#if defined(__APPLE__)
+// (longshot, SegBind: reports/2026-11-14-null-descriptors-design.md 3.2, plan O4; MoltenVK 1.4.2 has no nullDescriptor) The storage
+// buffer an unbound storage descriptor, a failed miss log and an unused piece slot of a segmented storage array take, bound with a
+// 1-byte range: OpArrayLength is 0 in every view the shaders measure, so their searches pass it over (exact in a descriptor set;
+// MoltenVK reads every pushed length as 0 anyway: NullRangeProbe). 64 KiB of zeros, STORAGE only, so a direct access before
+// NullShader's guard reads zeros as zero_buffer's did; and never zero_buffer itself, which the vertex streams and uniform buffers read
+VkBuffer null_storage = VK_NULL_HANDLE;
+VmaAllocation null_storage_alloc = nullptr;
+SpanPiece null_storage_piece(uint64_t) {   // (span_unused_piece: offset 0 meets any alignment)
+    return {null_storage, 0, 1, 0, 0};
+}
+void null_storage_make() {
+    void* mapped = nullptr;
+    if (create_buffer(65536, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, null_storage, null_storage_alloc, &mapped) && null_storage &&
+        mapped) {
+        std::memset(mapped, 0, 65536);
+        span_unused_piece = null_storage_piece;
+        return;
+    }
+    logf_at(log_error, "vk: the zero-length storage buffer (null_storage) was not made: unbound storage descriptors bind nothing, and "
+            "segmented storage arrays with an unused piece slot are refused");
+}
+#endif
+/// An unbound storage descriptor's: VK_NULL_HANDLE where the device has nullDescriptor; on Apple (SegBind) null_storage's zero-length
+/// range; elsewhere 16 bytes of zero_buffer, as before
+VkDescriptorBufferInfo storage_absent() {
+    if (dev.null_descriptor) return {VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
+#if defined(__APPLE__)
+    return {null_storage, 0, null_storage ? 1u : VK_WHOLE_SIZE};
+#else
+    return {zero_buffer, 0, 16};
+#endif
+}
+/// An unbound or unfilled uniform buffer's: on Apple without nullDescriptor (SegBind, null design 3.4) 64 KiB of zero_buffer, all of
+/// the constant buffer array the shaders declare; elsewhere VK_NULL_HANDLE, as before
+VkDescriptorBufferInfo null_ubo() {
+#if defined(__APPLE__)
+    if (!dev.null_descriptor && zero_buffer) return {zero_buffer, 0, 65536};
+#endif
+    return {VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
+}
 
 // ---- NVN state to Vulkan ----
 VkCompareOp compare_op(uint32_t f) {
@@ -672,22 +837,117 @@ VkFormat supported_vertex_format(VkFormat f) {
     return out;
 }
 
+// ---- (longshot, SegBind) a segmented variant's piece arrays (vk_shader.h SegSig; reports/2026-11-14-full-range-design.md 4.3) ----
+/// The pieces descriptor d (one of p's stages' storage buffer or texel buffer descriptors, by address) is bound as in p: its SegSig
+/// entry's (a table's: each entry's), 0 when it has none, as in every plain variant
+uint32_t seg_pieces_at(const Program& p, const void* d) {
+    for (const SegSig::Entry& e : p.seg.entries) {
+        if (e.stage >= p.stages.size()) continue;
+        const Shader::Info& info = p.stages[e.stage].info;
+        const void* at = nullptr;
+        switch (e.e.kind) {
+        case Shader::SegEntry::Kind::Storage:
+        case Shader::SegEntry::Kind::Table:
+            if (e.e.desc < info.storage_buffers_descriptors.size()) at = &info.storage_buffers_descriptors[e.e.desc];
+            break;
+        case Shader::SegEntry::Kind::TexBuf:
+            if (e.e.desc < info.texture_buffer_descriptors.size()) at = &info.texture_buffer_descriptors[e.e.desc];
+            break;
+        case Shader::SegEntry::Kind::ImgBuf:
+            if (e.e.desc < info.image_buffer_descriptors.size()) at = &info.image_buffer_descriptors[e.e.desc];
+            break;
+        }
+        if (at == d) return e.e.pieces;
+    }
+    return 0;
+}
+/// The descriptors descriptor d's binding holds in p's layout: its count, or bound as pieces (design 4.3) count * pieces for a table
+/// (entry k's piece j at element k * pieces + j) and pieces for a single storage buffer or a texel buffer
+uint32_t seg_layout_count(const Program& p, const void* d, uint32_t count) {
+    const uint32_t pieces = p.seg.entries.empty() ? 0 : seg_pieces_at(p, d);
+    return pieces ? (count > 1 ? count * pieces : pieces) : count;
+}
+
 // ---- pipeline layouts and pipelines ----
 // (+ the guest page table's address, a task draw's first, and the fallback's two buffer addresses)
 constexpr uint32_t kPushSize = Shader::Backend::SPIRV::MESH_FALLBACK_PUSH_END;
 
+/// (longshot) The programs given a set for their storage buffer lengths (set_for_lengths): all of them, and those of them decided
+/// before their code was read; and those given one for their read_write textures (set_for_tables). draw_layouts_report logs them
+/// at close
+std::atomic<int64_t> st_sets_for_lengths{0}, st_sets_for_lengths_unread{0}, st_sets_for_rw_textures{0};
+
+/// (longshot) The read_write textures a Metal function takes outside an argument buffer: its compiler refuses a ninth ("number of
+/// textures with read_write access exceeds maximum supported (8)": a GPU check on an M4 Max with MoltenVK 1.4.2, 40 storage images
+/// and 9 storage texel buffers in one compute stage, reports/2026-11-14-texel-desc.md TD5), where maxPerStageDescriptorStorageImages
+/// says 256 (MoltenVK reports its argument buffers' texture count for it: MVKDevice.mm maxPerStageStorageTextureCount)
+constexpr uint64_t kPushReadWriteTextures = 8;
+
+/// Whether a program's set is pushed (VK_KHR_push_descriptor) or allocated from the recording's pool (bind_descriptors): pushed
+/// where the device pushes and the set fits its limit, but not, with dev.fixes.set_for_tables (MoltenVK: vk_vendor.h), a set whose
+/// shape a pushed set cannot take there, where it is bound outside an argument buffer and the pipeline fails:
+///  - a set that has an array of storage buffers. The SPIR-V back end declares each storage buffer array once per typed view at its
+///    one binding (spirv_emit_context.cpp DefineSsbos), the only arrays it aliases: a texture array is one variable at its binding,
+///    and a constant buffer one variable whatever its count;
+///  - a stage with more than kPushReadWriteTextures storage images and storage texel buffers, counted by their descriptors (a
+///    descriptor array or pieces, each). The back end decorates none NonWritable or NonReadable, so SPIRV-Cross declares every one
+///    access::read_write (spirv_msl.cpp image_type_glsl); sampled images and uniform texel buffers are read-only. Per stage: each
+///    is a Metal function of its own (the mesh fallback's task and mesh stages too, both compute).
+/// Nor, with dev.fixes.set_for_lengths (MoltenVK), a program whose SPIR-V reads a storage buffer's length in any stage
+/// (Stage::array_length). A stage whose SPIR-V has not been seen yet, a compute program read from the cache without its code, is
+/// taken to read one where it uses global memory: the back end measures storage buffers only in its global memory search
+/// (spirv_emit_context.cpp DefineGlobalMemoryFunctions) and in segmented variants, which the cache never keeps (vk_progcache.cpp
+/// program_cache_save). p: the program; bindings: its set's, as ensure_layout makes them, stage_first: where each stage's begin;
+/// total: their descriptors
+bool layout_pushes(const Program& p, const std::vector<VkDescriptorSetLayoutBinding>& bindings, const std::vector<size_t>& stage_first,
+                   uint64_t total) {
+    if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR || total > dev.max_push_descriptors) return false;
+    if (dev.fixes.set_for_tables) {
+        for (const VkDescriptorSetLayoutBinding& b : bindings)
+            if (b.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && b.descriptorCount > 1) return false;
+        for (size_t s = 0; s < stage_first.size(); s++) {
+            const size_t end = s + 1 < stage_first.size() ? stage_first[s + 1] : bindings.size();
+            uint64_t read_write = 0;
+            for (size_t i = stage_first[s]; i < end && i < bindings.size(); i++)
+                if (bindings[i].descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
+                    bindings[i].descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)
+                    read_write += bindings[i].descriptorCount;
+            if (read_write > kPushReadWriteTextures) {
+                st_sets_for_rw_textures++;
+                return false;
+            }
+        }
+    }
+    if (dev.fixes.set_for_lengths) {
+        bool seen = false, unread = false;
+        for (const Stage& st : p.stages) {
+            seen |= st.array_length > 0;
+            unread |= st.array_length < 0 && st.info.uses_global_memory;
+        }
+        if (seen || unread) {
+            st_sets_for_lengths++;
+            if (!seen) st_sets_for_lengths_unread++;
+            return false;
+        }
+    }
+    return true;
+}
+
 void ensure_layout(Program& p) {
     if (p.layout) return;
     std::vector<VkDescriptorSetLayoutBinding> bindings;
+    std::vector<size_t> stage_first;   // (where each stage's bindings begin: layout_pushes counts by stage)
     uint64_t total = 0;   // (64-bit: a sum of 32-bit counts)
     auto add = [&](VkDescriptorType type, VkShaderStageFlags stage, const auto& descriptors) {
         for (const auto& d : descriptors) {
-            bindings.push_back({(uint32_t)bindings.size(), type, d.count, stage, nullptr});
+            const uint32_t count = seg_layout_count(p, &d, d.count);   // (SegBind: a segmented variant's pieces; else d.count)
+            bindings.push_back({(uint32_t)bindings.size(), type, count, stage, nullptr});
             p.binding_types.push_back(type);
-            total += d.count;
+            total += count;
         }
     };
     for (const Stage& st : p.stages) {   // (Eden's order, as the SPIR-V back end numbered them)
+        stage_first.push_back(bindings.size());
         add(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, st.vk_stage, st.info.constant_buffer_descriptors);
         add(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, st.vk_stage, st.info.storage_buffers_descriptors);
         add(VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, st.vk_stage, st.info.texture_buffer_descriptors);
@@ -695,7 +955,7 @@ void ensure_layout(Program& p) {
         add(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, st.vk_stage, st.info.texture_descriptors);
         add(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, st.vk_stage, st.info.image_descriptors);
     }
-    p.push = dev.push_descriptor && vkCmdPushDescriptorSetKHR && total <= dev.max_push_descriptors;
+    p.push = layout_pushes(p, bindings, stage_first, total);
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     if (p.push) li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
     li.bindingCount = (uint32_t)bindings.size();
@@ -703,7 +963,8 @@ void ensure_layout(Program& p) {
     vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &p.set_layout);
     VkShaderStageFlags stages = 0;
     for (const Stage& st : p.stages) stages |= st.vk_stage;
-    const VkPushConstantRange range{stages, 0, kPushSize};
+    // (SegBind: and the presence words NullShader's stages read, at PRESENCE_PUSH_OFFSET = kPushSize; 0 off Apple: as before)
+    const VkPushConstantRange range{stages, 0, kPushSize + 4u * p.presence_words};
     VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pi.setLayoutCount = 1;
     pi.pSetLayouts = &p.set_layout;
@@ -722,6 +983,7 @@ void ensure_layout(Program& p) {
                        st.info.uses_global_memory;
     for (const Stage& st : p.stages) p.uses_push |= (st.vk_stage & VK_SHADER_STAGE_TASK_BIT_EXT) != 0;   // (its first workgroup)
     if (p.fallback) p.uses_push = true;   // (its records' and payloads' addresses)
+    if (p.presence_words) p.uses_push = true;   // (SegBind: TexelDesc's push_constants writes them each draw)
     std::atomic_thread_fence(std::memory_order_release);   // (the layout last: a thread that sees it sees the rest)
     p.layout = layout;
 }
@@ -1952,6 +2214,9 @@ bool pipeline_note(uint64_t key, const Program& p, const NvnState& s, const Targ
                    const uint8_t* color_types = nullptr) {
     static const bool off = env_on("RX_VK_NO_PROGRAM_CACHE");
     if (off) return false;
+    // (SegBind) a segmented variant (program_segmented's: descriptors bound as pieces) is never kept: not in the notes, not in the
+    // pipeline state list. Its draws are never predicted (graphics_pipeline: fresh only feeds predicted)
+    if (p.seg.hash != 0) return false;
     if (color_types) state_record(p, s, at, topo, color_types);
     auto rec = std::make_unique<PipeNote>();
     rec->key = key, rec->prog = p.key, rec->variant = p.variant, rec->topo = (uint32_t)topo, rec->n = (uint32_t)at.n;
@@ -2664,6 +2929,36 @@ uint64_t pipeline_key(const Program& p, const NvnState& s, const Targets& at, Vk
     if (!dev.eds3_clamp) key = mix(key, (uint64_t)s.depth_clamp);
     if (!dev.eds3_a2c) key = mix(key, (uint64_t)s.ms.a2c);
     return key;
+}
+
+// ---- (longshot, MetalScratch: private_memory.h) RX_VK_LMEM_LOG=1: each pipeline's first bind; once a second at most, a line of those
+// since the last, naming the ones whose programs ask a thread for at least RX_VK_LMEM_LOG_MIN bytes, with the driver's memory in use
+// (VK_EXT_memory_budget: on MoltenVK the Metal device's currentAllocatedSize), to set beside a run's memory samples. stage: the
+// program stage the pipeline runs (a mesh fallback's compute stage), -1 for all of them. Log-only; unset, one test of a constant ----
+static void private_memory_bound(VkPipeline pl, const Program& p, bool compute, int stage = -1) {
+    if (!private_memory::on() || pl == VK_NULL_HANDLE) return;
+    uint32_t most = 0, bits = 0;
+    for (size_t i = 0; i < p.stages.size(); i++) {
+        if (stage >= 0 && (size_t)stage != i) continue;
+        if (!bits || p.stages[i].private_bytes > most) most = p.stages[i].private_bytes, bits = (uint32_t)p.stages[i].vk_stage;
+    }
+    const uint64_t min = private_memory::min_bytes();
+    private_memory::first_binds().bound((uint64_t)pl, compute, private_memory::kind_name(p.compute, p.fallback, bits), p.key, most,
+                                        private_memory::stage_name(bits), min);
+    std::string line;
+    double seconds = 0;
+    if (!private_memory::first_binds().due(&line, &seconds, min)) return;
+    static std::atomic<uint64_t> last_used{0};
+    uint64_t used = 0, allowed = 0;
+    char b[192];
+    if (vram_usage_now(&used, &allowed)) {
+        const uint64_t before = last_used.exchange(used);
+        snprintf(b, sizeof b, "; the driver's memory in use %llu MB (%+lld MB since the last line)", (unsigned long long)(used >> 20),
+                 before ? (long long)(used >> 20) - (long long)(before >> 20) : 0LL);
+    } else {
+        snprintf(b, sizeof b, "; the driver gives no memory in use (no VK_EXT_memory_budget)");
+    }
+    logf("%s%s (RX_VK_LMEM_LOG)", line.c_str(), b);
 }
 
 bool predicted_key(uint64_t key);   // (the predicted pipelines' keys, below)
@@ -3397,11 +3692,34 @@ VkFormat image_format(Shader::ImageFormat f) {
     }
 }
 
-// Dummy descriptors for what does not resolve (the null descriptor where the device has it)
-struct Dummies {
-    Texture* tex[7]{};
-    VkImageView view[7]{};
-} dummies;
+// Dummy descriptors for what does not resolve (the null descriptor where the device has it). (TexelDesc) On Apple without
+// nullDescriptor: zero stand-ins by view type and class (null_dummies.h; vk_texture.cpp null_dummies_make, at make_dummies); made is
+// false elsewhere, where a failed descriptor stays VK_NULL_HANDLE as before
+NullDummies dummies;
+std::atomic<int64_t> st_stand_in_missing{0};
+/// A stand-in the device could not make (logged at startup): the descriptor stays VK_NULL_HANDLE, counted and logged
+void stand_in_missing(const char* kind, uint32_t a, uint32_t b) {
+    const int64_t n = ++st_stand_in_missing;
+    if (n <= 16 || n % 1000 == 0)
+        logf_at(log_error, "vk: null descriptors: no %s stand-in (%u, %u): VK_NULL_HANDLE bound (%lld so far)", kind, a, b, (long long)n);
+}
+/// The sampled stand-in of a texture descriptor: its view type, class (float, uint, depth) and multisample
+VkImageView dummy_sampled(const Shader::TextureDescriptor& d) {
+    const VkImageViewType vt = null_dummies::view_type(d.type);
+    const null_dummies::SampledClass c = null_dummies::sampled_class(d.is_depth, d.is_integer, d.type);
+    const bool ms = null_dummies::sampled_multisample(d.is_multisample, d.type);
+    const VkImageView v = null_dummies::sampled_exists(vt, c, ms) ? dummies.sampled[(int)vt][(int)c][ms ? 1 : 0] : VK_NULL_HANDLE;
+    if (!v) stand_in_missing("sampled image", (uint32_t)vt, (uint32_t)c << 1 | (ms ? 1u : 0u));
+    return v;
+}
+/// The storage image stand-in of an image descriptor: its view type and the format it declares (Typeless: by is_integer)
+VkImageView dummy_storage(const Shader::ImageDescriptor& d) {
+    const VkImageViewType vt = null_dummies::view_type(d.type);
+    const uint32_t f = null_dummies::storage_index(d.format, d.is_integer);
+    const VkImageView v = null_dummies::storage_exists(vt) && f < null_dummies::kStorageFormats ? dummies.storage[(int)vt][f] : VK_NULL_HANDLE;
+    if (!v) stand_in_missing("storage image", (uint32_t)vt, f);
+    return v;
+}
 
 /// A handle word pair as the shader reads it (Eden's TexturePair: primary, optionally ORed with a secondary)
 template <class D>
@@ -3572,14 +3890,94 @@ thread_local uint64_t grid_patch_at = UINT64_MAX;
 thread_local VkBuffer grid_patch_buf = VK_NULL_HANDLE;   // (the stream c0 went to: PR 585's streams can move on)
 
 int desc_reuse_level();   // (below: RX_VK_DESC_REUSE and the Descriptor reuse row)
-VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index) {
-    VkDescriptorBufferInfo bi{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
-    const uint64_t align = std::max<uint64_t>(dev.props.limits.minUniformBufferOffsetAlignment, 16);
+/// (longshot) The bytes a stage's program reads of its constant buffer index: its own size, and the descriptor words the global
+/// fallbacks read (added after the IR's constant-bank usage was collected). uniform_range's, and the resolver's (draw_demands)
+uint32_t uniform_used(const Stage& st, uint32_t index) {
     uint32_t used = index < Shader::Info::MAX_CBUFS ? st.info.constant_buffer_used_sizes[index] : 0;
-    // Global fallbacks read descriptor words added after the IR's constant-bank usage was collected.
     if (st.info.uses_global_memory)
         for (const auto& d : st.info.storage_buffers_descriptors)
             if (d.cbuf_index == index) used = std::max(used, d.cbuf_offset + d.count * 16u);
+    return used;
+}
+/// (longshot) The bytes uniform_range binds of a game uniform buffer u (index 3 and up) its program reads `used` bytes of
+uint64_t uniform_bind_size(const nvn_p_bind_buf& u, uint32_t used) {
+    const uint64_t want = used ? std::max<uint64_t>(used, 16) : std::max<uint64_t>(u.size, 16);
+    return std::min<uint64_t>(std::min<uint64_t>(want, u.size ? std::max<uint64_t>(u.size, 16) : want),
+                              dev.props.limits.maxUniformBufferRange);
+}
+/// RX_VK_UB_SNAPSHOT=1: the contents as they are now, in the stream, not the pool the GPU reads later.
+/// (on by default on Intel when the pools have no VRAM mirror (vk_memory.cpp mirror_on() off): the GPU then reads the
+/// game's memory itself when it runs the frame, and by then the game has written the next frame's uniforms over the ones
+/// submitted (the per-object matrices are in memory it reuses frame after frame). The depth prepass drew the Kokiri ground
+/// with other objects' matrices, out of sight: the depth there stayed far, and the fog pass painted sky over the ground
+/// (the white forest on Intel Core Ultra iGPUs, still there after the split-submission fence fix #2419). A mirror is made
+/// at the submission and does not see the rewrite. Other GPUs with no mirror (AMD APUs, GCN since #2343, RX_VK_MIRROR=0)
+/// keep the default off until it is measured there. RX_VK_UB_SNAPSHOT=0: off)
+bool ub_snapshot_on() {
+    static const bool snapshot = [] {
+        const char *e = getenv("RX_VK_UB_SNAPSHOT");
+        return e ? env_on("RX_VK_UB_SNAPSHOT") : dev.props.vendorID == 0x8086 && !pools_mirrored();
+    }();
+    return snapshot;
+}
+/// (longshot, SegBind) What the descriptors being built (build_descriptors, reset at its start) did with segmented domains: the gathers
+/// queued for the operation's pre-pass point (a uniform buffer across a cut, gathered into the recording's arena; draw() and dispatch()
+/// add their fixed-function inputs' and record them all between two full barriers, outside any pass), whether the build holds such a
+/// gather (a snapshot: its set is never reused) or a piece array (stale once gpu_bind_stamp() moves: the stamp it was made at), and
+/// whether something could not be bound as the variant needs (no arena room, a refused piece array): the operation is then left out,
+/// counted, never drawn with something else in its place. The thread's own, as the descriptor writer is
+struct SegGather {
+    SpanRef src;       // (the pieces, bound for reading)
+    SegArenaRef dst;   // (where they land, piece after piece)
+};
+struct SegBuild {
+    std::vector<SegGather> pending;
+    bool gathered = false, pieces = false, lost = false;
+    uint64_t stamp = 0;   // (gpu_bind_stamp() at the build, when it bound pieces)
+    void reset() { pending.clear(), gathered = pieces = lost = false, stamp = 0; }
+};
+TLS_OBJECT(seg_build, SegBuild)
+// (SegBind: what the graphics set last pushed or bound holds, draw()'s descriptor reuse: a gathered snapshot is never reused, a set
+// over pieces only while gpu_bind_stamp() stays what it was made at)
+thread_local bool last_desc_seg_gathered = false, last_desc_seg_pieces = false;
+thread_local uint64_t last_desc_seg_stamp = 0;
+std::atomic<int64_t> st_seg_split_words{0};
+/// (SegBind) Records copy regions whose source offsets are relative to span src's start (draw()'s mesh-args rewrite: 4-byte words) from
+/// the piece holding each, one vkCmdCopyBuffer a piece. A region across a piece's end cannot happen (a word on a 4-byte boundary never
+/// crosses a cut, on 16 KiB): one is not copied, and logged and counted
+void seg_copy_regions(VkCommandBuffer cmd, const SpanRef& src, VkBuffer dst, const std::vector<VkBufferCopy>& regions) {
+    static thread_local std::vector<VkBufferCopy> part;
+    uint64_t lo = 0;
+    for (uint32_t j = 0; j < src.count; j++) {
+        const SpanPiece& pc = src.at(j);
+        part.clear();
+        for (const VkBufferCopy& r : regions) {
+            if (r.srcOffset < lo || r.srcOffset >= lo + pc.size) continue;
+            if (r.size > lo + pc.size - r.srcOffset) {
+                const int64_t n = ++st_seg_split_words;
+                if (n <= 16) logf_at(log_error, "vk: a copied word at +%#llx crosses a segment's cut: not copied (%lld so far)",
+                                     (unsigned long long)r.srcOffset, (long long)n);
+                continue;
+            }
+            part.push_back({pc.offset + (r.srcOffset - lo), r.dstOffset, r.size});
+        }
+        if (!part.empty()) vkCmdCopyBuffer(cmd, pc.buffer, dst, (uint32_t)part.size(), part.data());
+        lo += pc.size;
+    }
+}
+std::atomic<int64_t> st_seg_lost{0}, st_seg_variant_skips{0};
+/// (SegBind) An operation left out because a segmented binding could not be made as its variant needs: logged and counted
+void seg_lost(const char* what, uint64_t prog, uint64_t gpu, uint64_t size) {
+    seg_build().lost = true;
+    const int64_t n = ++st_seg_lost;
+    if (n <= 30 || n % 1000 == 0)
+        logf_at(log_error, "vk: program %016llx: %s at %#llx+%#llx: its draw or dispatch is left out (%lld so far)", (unsigned long long)prog,
+                what, (unsigned long long)gpu, (unsigned long long)size, (long long)n);
+}
+VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index) {
+    VkDescriptorBufferInfo bi = null_ubo();   // (SegBind: on Apple without nullDescriptor 64 KiB of zero_buffer; else VK_NULL_HANDLE)
+    const uint64_t align = std::max<uint64_t>(dev.props.limits.minUniformBufferOffsetAlignment, 16);
+    const uint32_t used = uniform_used(st, index);
     if (index == 0 || index == 2) {   // the driver's banks: only what the program reads of them
         FINE_SCOPE(FT_BANK);
         FINE_N(FC_BANK_CALLS, 1);
@@ -3654,9 +4052,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         FINE_N(FC_UBO_CALLS, 1);
         const nvn_p_bind_buf& u = s.ubo[std::clamp(st.nvn_stage, 0, kNvnStages - 1)][index - 3];
         if (!u.addr) return bi;
-        const uint64_t want = used ? std::max<uint64_t>(used, 16) : std::max<uint64_t>(u.size, 16);
-        const uint64_t n = std::min<uint64_t>(std::min<uint64_t>(want, u.size ? std::max<uint64_t>(u.size, 16) : want),
-                                              dev.props.limits.maxUniformBufferRange);
+        const uint64_t n = uniform_bind_size(u, used);
         // (updates the stream made to this range in this submission or ones still in flight: a copy with them in)
         // (room first: the overlay copies into the stream's mapping, which a move to a bigger stream in the middle would change)
         if (stream_reserve(n, align))
@@ -3665,20 +4061,23 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
                 FINE_N(FC_UBO_OVERLAY, 1);
                 return {cur->stream, at, n};
             }
-        // (RX_VK_UB_SNAPSHOT=1: the contents as they are now, in the stream, not the pool the GPU reads later)
-        // (on by default on Intel when the pools have no VRAM mirror (vk_memory.cpp mirror_on() off): the GPU then reads the
-        // game's memory itself when it runs the frame, and by then the game has written the next frame's uniforms over the ones
-        // submitted (the per-object matrices are in memory it reuses frame after frame). The depth prepass drew the Kokiri ground
-        // with other objects' matrices, out of sight: the depth there stayed far, and the fog pass painted sky over the ground
-        // (the white forest on Intel Core Ultra iGPUs, still there after the split-submission fence fix #2419). A mirror is made
-        // at the submission and does not see the rewrite. Other GPUs with no mirror (AMD APUs, GCN since #2343, RX_VK_MIRROR=0)
-        // keep the default off until it is measured there. RX_VK_UB_SNAPSHOT=0: off)
-        static const bool snapshot = [] {
-            const char *e = getenv("RX_VK_UB_SNAPSHOT");
-            return e ? env_on("RX_VK_UB_SNAPSHOT") : dev.props.vendorID == 0x8086 && !pools_mirrored();
-        }();
-        BufferRef b = snapshot ? BufferRef{} : gpu_buffer_bind(u.addr, n, false);
+        // (RX_VK_UB_SNAPSHOT: ub_snapshot_on)
+        BufferRef b = ub_snapshot_on() ? BufferRef{} : gpu_buffer_bind(u.addr, n, false);
         if (b && b.offset % align == 0) return {b.buffer, b.offset, n};
+        if (!b && gpu_span_any() && !ub_snapshot_on()) {   // (SegBind: across a segment's cut: its pieces gathered into the arena)
+            const SpanRef sp = gpu_span_bind(u.addr, n, false);
+            if (sp.count == 1 && sp.at(0).offset % align == 0) return {sp.at(0).buffer, sp.at(0).offset, n};   // (one memory now)
+            if (sp.count > 1) {
+                const SegArenaRef a = seg_arena_take(n, align);
+                if (!a) {
+                    seg_lost("a uniform buffer across a segment's cut found no arena room", 0, u.addr, n);
+                    return bi;
+                }
+                seg_build().pending.push_back({sp, a});   // (recorded at the operation's pre-pass point)
+                seg_build().gathered = true;
+                return {a.buffer, a.offset, n};
+            }
+        }
         const uint64_t at = stream_alloc(n, align);   // (unaligned or outside the pools: copied into the stream)
         if (at == UINT64_MAX) return bi;
         FINE_N(FC_UBO_STREAM, 1);
@@ -3699,13 +4098,37 @@ struct DescWriter {
     std::vector<VkDescriptorImageInfo> imgs;
     std::vector<VkBufferView> views;
     const Program* prog = nullptr;   // (the program they were built for: a dispatch builds its own over a draw's)
+    // (TexelDesc) the presence bits of the build (shader_recompiler/backend/bindings.h: one per element of the texel, sampled and
+    // storage image descriptors, in build order; set: a real resource, clear: a null stand-in), which push_constants pushes at
+    // PRESENCE_PUSH_OFFSET for a program whose shaders read them (Program::presence_words)
+    std::vector<uint32_t> presence;
+    uint32_t presence_bits = 0;
+    // (TexelDesc) each texel write's first view (writes index, views index): a segmented variant's piece views can make views
+    // outgrow what desc_counts reserved, so the writes' pointers into views are set once the build is whole
+    std::vector<std::pair<uint32_t, uint32_t>> texel_firsts;
     void reset() {
         writes.clear(), bufs.clear(), imgs.clear(), views.clear();
+        presence.clear(), presence_bits = 0, texel_firsts.clear();
+    }
+    void present(bool real) {   // (the next element's bit)
+        if (presence_bits % 32 == 0) presence.push_back(0);
+        if (real) presence.back() |= 1u << (presence_bits % 32);
+        presence_bits++;
     }
 };
 TLS_OBJECT(dw, DescWriter)
 TLS_OBJECT(draw_sampled, std::vector<const Texture*>)   // (the textures the descriptors being built sample or store)
 TLS_OBJECT(gfx_sampled, std::vector<const Texture*>)    // (the last draw's: kept while its descriptors are reused)
+// (TexelDesc) The last graphics build's presence words (built: at its build's end), and the ones its draw pushed (pushed): a dispatch
+// between two draws builds its own descriptors over dw(), and a draw that reuses its descriptors builds nothing, so push_constants
+// takes a graphics program's words from here, the build's while it is that program's, else the last pushed ones of that program
+struct GfxPresence {
+    const Program* prog = nullptr;
+    uint64_t gen = 0;   // (each graphics build's number: pushed copies built's words once a build)
+    std::vector<uint32_t> words;
+};
+TLS_OBJECT(gfx_presence_built, GfxPresence)
+TLS_OBJECT(gfx_presence_pushed, GfxPresence)
 
 /// Fills dw with the program's descriptors for the bound state (bindings in Eden's order). Storage the program
 /// writes is noted: textures it stores into are GPU-written, buffers it stores into are stamped (vk_memory.cpp).
@@ -3934,6 +4357,80 @@ void desc_counts_unpack(uint64_t packed, size_t* nbuf, size_t* nimg, size_t* nvi
     *nbuf = (size_t)(packed & kMask), *nimg = (size_t)(packed >> 21 & kMask), *nview = (size_t)(packed >> 42 & kMask);
 }
 
+/// (longshot) A storage buffer descriptor's binding as the stage's banks name it (entry k of descriptor d): build_descriptors binds
+/// it, and the operation's resolver (draw_demands) admits it, from this one source
+struct StorageBinding {
+    uint64_t addr = 0, size = 0;   // (the descriptor's words: the address, and the size word or a bare entry's guess)
+    uint64_t base = 0, n = 0;      // (bound from base, addr aligned down to the translator's storage alignment, n bytes)
+    uint64_t wide_n = 0;           // (RX_VK_SSBO_WIDE: the longer binding of the same buffer, nothing more written)
+    bool bare = false;             // (a guessed range: not written back)
+    bool plausible = false;        // (a table entry past the table's end that does not look like a buffer: not bound)
+};
+StorageBinding storage_binding(const NvnState& s, const Stage& st, const Shader::StorageBufferDescriptor& d, uint32_t k,
+                               uint64_t salign) {
+    StorageBinding b;
+    const Shader::Info& info = st.info;
+    const uint32_t off = d.cbuf_offset + k * 16;
+    // (AyyBeeDee20738, PR 138; EvilOOT the same before it, for OoT's culling tables in c4) through the stage's banks as
+    // its program reads them (c1 from the program, c3+ from the bound uniform buffer with the stream's inline updates):
+    // a storage buffer named there read 0 from the driver banks and was bound to nothing
+    b.addr = stage_cbuf_word(s, st, d.cbuf_index, off) | (uint64_t)stage_cbuf_word(s, st, d.cbuf_index, off + 4) << 32;
+    b.size = stage_cbuf_word(s, st, d.cbuf_index, off + 8);
+    // (EvilOOT) a table entry that is a bare pointer (its size word 0, as OoT's culling setup keeps them): bound up to
+    // 1 MB of its pool, as the mesh pointer table's regions are; the shader takes the binding's length as its end.
+    // Not marked written: the 1 MB is a guess past the real buffer, and its copy back to guest memory overwrote
+    // the CPU's own data beside it (a pool header's pointer, the game crashed). What the GPU writes there (the
+    // culling passes' group counts) is read by later GPU work, which binds the same mirror.
+    // (Fritchii 8193f926f, jpkto, Lichii #351) A read-only one is the base of an object pool the shader reads
+    // anywhere in: bound to the pool's end, as far as a storage buffer reaches (at most 1 GB). OoT's froxel fog
+    // finds its light probes this way, up to ~130 MB past the pointer: the probes past the binding read 0 and the
+    // fog took an overbright constant from them (the white haze, zones overexposed or too dark). Written ones keep
+    // 1 MB. RX_VK_BARE_READ_MB=<MB> caps it (1: as before)
+    static const uint64_t bare_read = [] {
+        const uint64_t reach = std::min<uint64_t>(dev.props.limits.maxStorageBufferRange, 1ull << 30);
+        const uint64_t cap = getenv("RX_VK_BARE_READ_MB") ? (uint64_t)atoll(getenv("RX_VK_BARE_READ_MB")) << 20 : reach;
+        return std::max<uint64_t>(1ull << 20, std::min(cap, reach - std::min<uint64_t>(reach, 64ull << 10)));
+    }();
+    if (d.count > 1 && !b.size && b.addr && !(b.addr & 3) && host->gpu_guest(b.addr))
+        if (const uint64_t end = gpu_pool_end(b.addr); end > b.addr)
+            b.size = std::min<uint64_t>(end - b.addr, d.is_written ? (1ull << 20) : bare_read) & ~3ull, b.bare = true;
+    // (EvilOOT) the pointer table's regions (c0+0x880, vk_bank.cpp pointer_table) are guesses too: GPU-only, as above
+    if (d.cbuf_index == 0 && d.cbuf_offset == 0x880 && d.count == 3) b.bare = true;
+    // (Fritchii's storage buffer pass, Info::native_global_bounds) a program whose accesses pick among candidate
+    // pointers at run time: those are bare 8-byte arguments, the word after one another argument (a stride, a
+    // handle), not an NVN size. Unless that word looks like this pointer's size (its high half 0, inside the
+    // pool), bound to the pool's end, 8 MB at most (Fritchii's limit), 1 MB and GPU-only if written, as the
+    // bare table entries above; the shaders take the binding's length as the end
+    if (info.native_global_bounds && d.count == 1 && d.cbuf_index != 0 && b.addr && !(b.addr & 3) && host->gpu_guest(b.addr)) {
+        const uint64_t end = gpu_pool_end(b.addr);
+        const bool sized = b.size && !stage_cbuf_word(s, st, d.cbuf_index, off + 12) && end > b.addr && b.size <= end - b.addr;
+        if (!sized && end > b.addr)
+            b.size = std::min<uint64_t>(end - b.addr, d.is_written ? (1ull << 20) : (8ull << 20)) & ~3ull, b.bare = true;
+    }
+    b.base = b.addr & ~(salign - 1);
+    b.n = std::max<uint64_t>(((b.size + (b.addr - b.base)) + 3) & ~3ull, 16);
+    {   // (longshot, RX_VK_SSBO_STRETCH=1: a read-only buffer bound to its pool's end, up to 64 MB. Lichii bf3f395c9: the grass's
+        // task and mesh programs read records 12-18 MB past a base whose size word said less, read 0 and culled every blade)
+        static const bool stretch = env_on("RX_VK_SSBO_STRETCH");
+        if (stretch && !d.is_written && b.addr && d.count == 1)
+            if (const uint64_t end = gpu_pool_end(b.base); end > b.base + b.n)
+                b.n = std::max<uint64_t>(b.n, std::min<uint64_t>(end - b.base, 64ull << 20) & ~uint64_t{3});
+    }
+    // (EvilOOT) RX_VK_SSBO_WIDE=<MB>, experiment: single storage buffers bound from their base to the end of their
+    // pool (that many MB at most), so that a pointer loaded through the buffer and used with the buffer's binding
+    // (the pointer pass's split accesses) reads its target instead of 0 past the descriptor's size. Only the
+    // descriptor's own range is marked written (copied back to guest memory): the rest stays the GPU's.
+    {
+        static const uint64_t wide = getenv("RX_VK_SSBO_WIDE") ? (uint64_t)atoll(getenv("RX_VK_SSBO_WIDE")) << 20 : 0;
+        if (wide && d.count == 1 && b.addr)
+            if (const uint64_t end = gpu_pool_end(b.base); end > b.base + b.n) b.wide_n = std::min(end - b.base, wide) & ~3ull;
+    }
+    // (longshot) a storage buffer table's entries (count > 1, Info::global_tables): the ones past the table's
+    // end are whatever the constant buffer holds there, bound only when they look like a buffer
+    b.plausible = d.count == 1 || (b.size && b.size <= (256ull << 20) && host->gpu_guest(b.base));
+    return b;
+}
+
 void build_descriptors(const NvnState& s, const Program& p) {
     // (longshot) the thread's writer asked for once: each dw() is a thread-local lookup, a call in a shared library, and a
     // build made dozens of them
@@ -3949,6 +4446,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
     dump_inputs().clear();
     // (longshot) how many of each the program has: its own, the same at every build. Counted once and kept with the program
     // (desc_counts): every build walked six lists a stage only for these three numbers. RX_VK_DESC_COUNTS=0: counted each time
+    seg_build().reset();   // (SegBind: this build's gathers, pieces and refusals)
     size_t nbuf = 0, nimg = 0, nview = 0;
     static const bool keep_counts = !getenv("RX_VK_DESC_COUNTS") || strcmp(getenv("RX_VK_DESC_COUNTS"), "0") != 0;
     const uint64_t kept = keep_counts ? p.desc_counts.load(std::memory_order_relaxed) : ~0ull;
@@ -3957,9 +4455,9 @@ void build_descriptors(const NvnState& s, const Program& p) {
     } else {
         for (const Stage& st : p.stages) {
             for (const auto& d : st.info.constant_buffer_descriptors) nbuf += d.count;
-            for (const auto& d : st.info.storage_buffers_descriptors) nbuf += d.count;
-            for (const auto& d : st.info.texture_buffer_descriptors) nview += d.count;
-            for (const auto& d : st.info.image_buffer_descriptors) nview += d.count;
+            for (const auto& d : st.info.storage_buffers_descriptors) nbuf += seg_layout_count(p, &d, d.count);   // (SegBind: pieces)
+            for (const auto& d : st.info.texture_buffer_descriptors) nview += seg_layout_count(p, &d, d.count);
+            for (const auto& d : st.info.image_buffer_descriptors) nview += seg_layout_count(p, &d, d.count);
             for (const auto& d : st.info.texture_descriptors) nimg += d.count;
             for (const auto& d : st.info.image_descriptors) nimg += d.count;
         }
@@ -3997,7 +4495,10 @@ void build_descriptors(const NvnState& s, const Program& p) {
         for (const auto& d : info.storage_buffers_descriptors) {
             FINE_SCOPE(FT_STORAGE);
             FINE_N(FC_SSBO_DESCS, d.count);
-            VkWriteDescriptorSet w = write(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, d.count);
+            // (SegBind) a segmented variant's descriptor: P slots an entry (a table's entry k at k * P .. k * P + P - 1); P 0: bound whole
+            const uint32_t P = seg_pieces_at(p, &d);
+            VkWriteDescriptorSet w = write(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, seg_layout_count(p, &d, d.count));
+            bool refused = false;   // (SegBind: a piece array that cannot be written as the variant needs: no write for it at all)
             const size_t first = out.bufs.size();
             for (uint32_t k = 0; k < d.count; k++) {
                 const uint32_t off = d.cbuf_offset + k * 16;
@@ -4005,74 +4506,43 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     out.bufs.push_back(miss_binding(p.key));
                     continue;
                 }
-                // (AyyBeeDee20738, PR 138; EvilOOT the same before it, for OoT's culling tables in c4) through the stage's banks as
-                // its program reads them (c1 from the program, c3+ from the bound uniform buffer with the stream's inline updates):
-                // a storage buffer named there read 0 from the driver banks and was bound to nothing
-                const uint64_t addr = stage_cbuf_word(s, st, d.cbuf_index, off) |
-                                      (uint64_t)stage_cbuf_word(s, st, d.cbuf_index, off + 4) << 32;
-                uint64_t size = stage_cbuf_word(s, st, d.cbuf_index, off + 8);
-                // (EvilOOT) a table entry that is a bare pointer (its size word 0, as OoT's culling setup keeps them): bound up to
-                // 1 MB of its pool, as the mesh pointer table's regions are; the shader takes the binding's length as its end.
-                // Not marked written: the 1 MB is a guess past the real buffer, and its copy back to guest memory overwrote
-                // the CPU's own data beside it (a pool header's pointer, the game crashed). What the GPU writes there (the
-                // culling passes' group counts) is read by later GPU work, which binds the same mirror.
-                bool bare = false;
-                // (Fritchii 8193f926f, jpkto, Lichii #351) A read-only one is the base of an object pool the shader reads
-                // anywhere in: bound to the pool's end, as far as a storage buffer reaches (at most 1 GB). OoT's froxel fog
-                // finds its light probes this way, up to ~130 MB past the pointer: the probes past the binding read 0 and the
-                // fog took an overbright constant from them (the white haze, zones overexposed or too dark). Written ones keep
-                // 1 MB. RX_VK_BARE_READ_MB=<MB> caps it (1: as before)
-                static const uint64_t bare_read = [] {
-                    const uint64_t reach = std::min<uint64_t>(dev.props.limits.maxStorageBufferRange, 1ull << 30);
-                    const uint64_t cap = getenv("RX_VK_BARE_READ_MB") ? (uint64_t)atoll(getenv("RX_VK_BARE_READ_MB")) << 20 : reach;
-                    return std::max<uint64_t>(1ull << 20, std::min(cap, reach - std::min<uint64_t>(reach, 64ull << 10)));
-                }();
-                if (d.count > 1 && !size && addr && !(addr & 3) && host->gpu_guest(addr))
-                    if (const uint64_t end = gpu_pool_end(addr); end > addr)
-                        size = std::min<uint64_t>(end - addr, d.is_written ? (1ull << 20) : bare_read) & ~3ull, bare = true;
-                // (EvilOOT) the pointer table's regions (c0+0x880, vk_bank.cpp pointer_table) are guesses too: GPU-only, as above
-                if (d.cbuf_index == 0 && d.cbuf_offset == 0x880 && d.count == 3) bare = true;
-                // (Fritchii's storage buffer pass, Info::native_global_bounds) a program whose accesses pick among candidate
-                // pointers at run time: those are bare 8-byte arguments, the word after one another argument (a stride, a
-                // handle), not an NVN size. Unless that word looks like this pointer's size (its high half 0, inside the
-                // pool), bound to the pool's end, 8 MB at most (Fritchii's limit), 1 MB and GPU-only if written, as the
-                // bare table entries above; the shaders take the binding's length as the end
-                if (info.native_global_bounds && d.count == 1 && d.cbuf_index != 0 && addr && !(addr & 3) &&
-                    host->gpu_guest(addr)) {
-                    const uint64_t end = gpu_pool_end(addr);
-                    const bool sized = size && !stage_cbuf_word(s, st, d.cbuf_index, off + 12) && end > addr && size <= end - addr;
-                    if (!sized && end > addr)
-                        size = std::min<uint64_t>(end - addr, d.is_written ? (1ull << 20) : (8ull << 20)) & ~3ull, bare = true;
-                }
-                const uint64_t base = addr & ~(salign - 1);
-                uint64_t n = std::max<uint64_t>(((size + (addr - base)) + 3) & ~3ull, 16);
-                {   // (longshot, RX_VK_SSBO_STRETCH=1: a read-only buffer bound to its pool's end, up to 64 MB. Lichii bf3f395c9: the grass's
-                    // task and mesh programs read records 12-18 MB past a base whose size word said less, read 0 and culled every blade)
-                    static const bool stretch = env_on("RX_VK_SSBO_STRETCH");
-                    if (stretch && !d.is_written && addr && d.count == 1)
-                        if (const uint64_t end = gpu_pool_end(base); end > base + n)
-                            n = std::max<uint64_t>(n, std::min<uint64_t>(end - base, 64ull << 20) & ~uint64_t{3});
-                }
-                // (EvilOOT) RX_VK_SSBO_WIDE=<MB>, experiment: single storage buffers bound from their base to the end of their
-                // pool (that many MB at most), so that a pointer loaded through the buffer and used with the buffer's binding
-                // (the pointer pass's split accesses) reads its target instead of 0 past the descriptor's size. Only the
-                // descriptor's own range is marked written (copied back to guest memory): the rest stays the GPU's.
-                uint64_t wide_n = 0;
-                {
-                    static const uint64_t wide = getenv("RX_VK_SSBO_WIDE") ? (uint64_t)atoll(getenv("RX_VK_SSBO_WIDE")) << 20 : 0;
-                    if (wide && d.count == 1 && addr)
-                        if (const uint64_t end = gpu_pool_end(base); end > base + n) wide_n = std::min(end - base, wide) & ~3ull;
-                }
+                // (the binding as the stage's banks name it, with every guess about its reach: storage_binding, the resolver's too)
+                const StorageBinding sb = storage_binding(s, st, d, k, salign);
+                const uint64_t addr = sb.addr, size = sb.size, base = sb.base, wide_n = sb.wide_n;
+                uint64_t n = sb.n;
+                const bool bare = sb.bare;
                 const auto t0 = slow_desc_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                 // (longshot) a storage buffer table's entries (count > 1, Info::global_tables): the ones past the table's
                 // end are whatever the constant buffer holds there, bound only when they look like a buffer
-                const bool plausible = d.count == 1 || (size && size <= (256ull << 20) && host->gpu_guest(base));
+                const bool plausible = sb.plausible;
                 BufferRef b = addr && plausible ? gpu_buffer_bind(base, n, d.is_written && !bare) : BufferRef{};
+                // (SegBind) an entry of a segmented variant whose bytes lie across a segment's cut: bound as its pieces (gpu_span_bind,
+                // all or none), never by the shrink loop below. Should they not bind, the longest run of whole pieces from piece 0 that
+                // does (the prefix rule, null design 3.3: a real piece after a hole would shift every later one); past it the search
+                // goes on to the page table, as past a shrunk binding
+                const bool straddle = P && !b && addr && plausible && gpu_span_pieces(base, n) > 1;
+                SpanRef sp;
+                if (straddle) {
+                    sp = gpu_span_bind(base, n, d.is_written && !bare);
+                    SpanLayout l;
+                    if (!sp && gpu_span_layout(base, n, &l))
+                        for (auto c = std::lower_bound(l.cuts.begin(), l.cuts.end(), base + n); !b && !sp && c != l.cuts.begin();) {
+                            if (*--c <= base) break;
+                            const uint64_t m = *c - base;
+                            b = gpu_buffer_bind(base, m, d.is_written && !bare);
+                            if (!b) sp = gpu_span_bind(base, m, d.is_written && !bare);
+                            if (b || sp) n = m;
+                        }
+                }
+                const auto each_piece = [&](const auto& fn) {   // (SegBind: each piece with the GPU address it starts at)
+                    uint64_t at = base;
+                    for (uint32_t j = 0; j < sp.count; j++) fn(at, sp.at(j)), at += sp.at(j).size;
+                };
                 // (AyyBeeDee20738, PR 138) a table entry's region that does not fit its pool this moment bound nothing, and the next
                 // frame bound it again: its reads flipped between the data and 0, the picture between bright and dark. Smaller,
                 // down to 1 MB, rather than nothing (and past what is bound the shaders' search now goes on to the page table)
                 static const bool no_shrink = env_on("RX_VK_NO_TABLE_SHRINK");   // (A/B: unbound as before)
-                if (!b.buffer && d.count > 1 && addr && plausible && !no_shrink) {
+                if (!b.buffer && d.count > 1 && addr && plausible && !no_shrink && !straddle) {
                     uint64_t m = n;
                     if (const uint64_t end = gpu_pool_end(base); end > base) m = std::min<uint64_t>(m, end - base);
                     for (; !b.buffer && m >= (1ull << 20); m = (m / 2) & ~3ull) {
@@ -4087,21 +4557,32 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 // the counts and records the culling setup writes there survive the mirror's syncs from guest memory and go
                 // back to it, as on the console; the rest of the guessed 1 MB stays the GPU's (copied back whole, it
                 // overwrote the CPU's own data beside it)
-                if (b && bare && d.is_written && d.cbuf_offset != 0x880) {
+                if ((b || sp) && bare && d.is_written && d.cbuf_offset != 0x880) {
                     const uint64_t head = std::min<uint64_t>(n, (addr - base) + 0x40);
-                    (void)gpu_buffer_bind(base, (head + 3) & ~3ull, true);
+                    if (!gpu_buffer_bind(base, (head + 3) & ~3ull, true) && sp)   // (SegBind: a head across a cut, piece by piece)
+                        (void)gpu_span_bind(base, (head + 3) & ~3ull, true);
                 }
                 // (RX_VK_PROTECT_BARE=1: the whole range kept for the GPU against the CPU's page syncs, vk_memory.cpp prot_pages)
                 if (b && bare && d.is_written)
                     if (const uint64_t guest = host->gpu_guest(base)) memory_protect_gpu(guest, n);
-                if (b && wide_n) {   // (the same buffer, its binding longer, nothing more marked written)
+                if (sp && bare && d.is_written)   // (SegBind: piece by piece)
+                    each_piece([&](uint64_t at, const SpanPiece& pc) {
+                        if (const uint64_t guest = host->gpu_guest(at)) memory_protect_gpu(guest, pc.size);
+                    });
+                if ((b || sp) && wide_n) {   // (the same buffer, its binding longer, nothing more marked written)
                     const BufferRef w = gpu_buffer_bind(base, wide_n, false);
-                    if (w && w.buffer == b.buffer && w.offset == b.offset) b = w, n = wide_n;
+                    if (b && w && w.buffer == b.buffer && w.offset == b.offset) b = w, n = wide_n;
+                    else if (P && !w) {   // (SegBind: the longer binding across a cut, its pieces from the same first one)
+                        const SpanRef sw = gpu_span_bind(base, wide_n, false);
+                        if (sw && sw.at(0).buffer == (b ? b.buffer : sp.at(0).buffer) && sw.at(0).offset == (b ? b.offset : sp.at(0).offset))
+                            sp = sw, b = BufferRef{}, n = wide_n;
+                    }
                 }
                 // (longshot) all a program may write through it, past what is marked written (a bare entry's guessed range, the
                 // pointer table's, a wide binding's): not copied back, but a GPU write hazard for the readback refresh of a later
                 // recording in the submission (vk_memory.cpp memory_rb_refresh)
                 if (b && d.is_written && (bare || wide_n)) memory_note_gpu_write(base, n);
+                if (sp && d.is_written && (bare || wide_n)) each_piece([&](uint64_t at, const SpanPiece& pc) { memory_note_gpu_write(at, pc.size); });
                 {   // (EvilOOT) the wanted programs' storage descriptors in order, once: descriptor n = the IR's "#n"
                     static std::mutex lm;
                     static std::unordered_set<uint64_t> told;
@@ -4197,16 +4678,36 @@ void build_descriptors(const NvnState& s, const Program& p) {
                              (unsigned long long)ptr, ok2 ? "" : "(unreadable) ", q[0], q[1], q[2], q[3], q[4], q[5]);
                     }
                 }
-                if (addr && plausible && !b) {   // (a storage buffer that could not be bound: the program reads zeros from it)
+                if (addr && plausible && !b && !sp) {   // (a storage buffer that could not be bound: the program reads zeros from it)
                     static std::atomic<int> unbound{0};
                     if (unbound++ < 40)
                         logf("vk: storage buffer NOT bound (reads zeros): program %016llx stage %d c%u+%#x addr %#llx size "
                              "%#llx%s", (unsigned long long)p.key, ns, (unsigned)d.cbuf_index, off,
                              (unsigned long long)addr, (unsigned long long)size, d.is_written ? " (written)" : "");
                 }
-                out.bufs.push_back(b ? VkDescriptorBufferInfo{b.buffer, b.offset, n}
-                                    : VkDescriptorBufferInfo{dev.null_descriptor ? VK_NULL_HANDLE : zero_buffer, 0,
-                                                             dev.null_descriptor ? VK_WHOLE_SIZE : 16});
+                if (!P) {
+                    out.bufs.push_back(b ? VkDescriptorBufferInfo{b.buffer, b.offset, n} : storage_absent());
+                } else {   // (SegBind: the entry's P slots: its pieces in order, piece 0 at the storage-aligned base and later ones at offset
+                           // 0 (gpu_span_bind's), the ranges summing to n; past them the zero-length range (span_unused_piece))
+                    const uint32_t real = b ? 1u : sp.count;
+                    if (real > P || (real < P && !span_unused_piece)) {
+                        seg_lost(real > P ? "a storage buffer in more pieces than its segmented variant's array"
+                                          : "a segmented storage array's unused slot with no zero-length range (span_unused_piece null)",
+                                 p.key, base, n);
+                        refused = true;
+                        break;
+                    }
+                    for (uint32_t j = 0; j < P; j++) {
+                        if (j < real) {
+                            out.bufs.push_back(b ? VkDescriptorBufferInfo{b.buffer, b.offset, n}
+                                                 : VkDescriptorBufferInfo{sp.at(j).buffer, sp.at(j).offset, sp.at(j).size});
+                        } else {
+                            const SpanPiece z = span_unused_piece(salign);
+                            out.bufs.push_back({z.buffer, z.offset, z.size});
+                        }
+                    }
+                    if (sp) seg_build().pieces = true, seg_build().stamp = gpu_bind_stamp();
+                }
                 {   // (RX_VK_LOG_WRITTEN=1: every storage buffer range a program writes, once, 300 of them)
                     static const bool on = env_on("RX_VK_LOG_WRITTEN");
                     if (on && d.is_written) {
@@ -4224,29 +4725,76 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     if (guest) { ParLock lk; memory_stamp_gpu(guest, n); }
                     if (slow_desc_timing()) slow_descriptor(t1, "stamp", base, n);
                 }
+                if (sp && d.is_written)   // (SegBind: piece by piece)
+                    each_piece([&](uint64_t at, const SpanPiece& pc) {
+                        if (const uint64_t guest = host->gpu_guest(at)) { ParLock lk; memory_stamp_gpu(guest, pc.size); }
+                    });
+            }
+            if (refused) {   // (SegBind: no write for it, never a null or invented one; the operation is left out: seg_lost)
+                out.bufs.resize(first);
+                continue;
             }
             w.pBufferInfo = &out.bufs[first];
             out.writes.push_back(w);
         }
+        // (TexelDesc) each element's view as the variant's shader reads it: texel_plan's (texel_codec.h; a count-1 descriptor may
+        // take a codec, an array never: texel_plan_native), as pieces where the variant binds it as pieces (its SegSig entry), and,
+        // where it is absent (unbound, no view, a zero plan, a piece that failed), the stand-in of the format its shader declares
+        // (null_dummies.h texel_zero_format, from the variant's texel answer) with its presence bit clear; on a device with
+        // nullDescriptor, or off Apple, an absent one stays VK_NULL_HANDLE as before
         auto texel_views = [&](const auto& list, VkDescriptorType type, bool storage) {
-            for (const auto& d : list) {
-                VkWriteDescriptorSet w = write(type, d.count);
-                const size_t first = out.views.size();
+            const uint16_t stage_index = (uint16_t)(&st - p.stages.data());
+            const Shader::SegEntry::Kind kind = storage ? Shader::SegEntry::Kind::ImgBuf : Shader::SegEntry::Kind::TexBuf;
+            for (size_t index = 0; index < list.size(); index++) {
+                const auto& d = list[index];
+                uint32_t pieces = 1;
+                if (d.count == 1 && p.seg.hash)
+                    for (const SegSig::Entry& e : p.seg.entries)
+                        if (e.stage == stage_index && e.e.kind == kind && e.e.desc == index) pieces = std::max<uint32_t>(e.e.pieces, 1);
+                uint8_t answer = null_dummies::kNoAnswer;   // (the variant's codec for it: its texel answer, desc | kTexelAnswer)
+                for (const Program::Answer& a : p.answers)
+                    if ((a.desc & Program::kTexelAnswer) && (size_t)(a.desc & ~Program::kTexelAnswer) == index && a.image == storage &&
+                        a.stage == stage_index)
+                        answer = a.type;
+                Shader::ImageFormat declared = Shader::ImageFormat::Typeless;   // (a uniform texel buffer's accesses declare none)
+                bool is_integer = false;
+                if constexpr (requires { d.format; }) declared = d.format, is_integer = d.is_integer;
+                VkWriteDescriptorSet w = write(type, d.count == 1 ? pieces : d.count);
+                out.texel_firsts.push_back({(uint32_t)out.writes.size(), (uint32_t)out.views.size()});
                 for (uint32_t k = 0; k < d.count; k++) {
                     const uint32_t handle = handle_of(s, st, d, k);
                     desc_fp_note(handle);   // (Descriptor reuse)
                     nvn_tex t;
                     nvn_view v;
                     bool has_view = false;
-                    VkBufferView bv = VK_NULL_HANDLE;
+                    const uint32_t slots = d.count == 1 ? pieces : 1;
+                    const size_t at = out.views.size();
+                    out.views.resize(at + slots, VK_NULL_HANDLE);
+                    bool real = false;
                     if (handle && texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view)) {
+                        const nvn_view* vp = has_view ? &v : nullptr;
+                        const VkFormat native = vk_format(view_nvn_format(&t, vp)).format;
+                        const texel_codec::Plan plan = d.count == 1 ? texel_plan(native, declared, storage)
+                                                                    : texel_plan_native(native, declared, storage);
                         ParLock lk;
-                        bv = texel_buffer_view(&t, has_view ? &v : nullptr, storage);
+                        if (slots > 1)
+                            real = texel_piece_views(&t, vp, storage, plan, slots, &out.views[at]);
+                        else
+                            real = (out.views[at] = texel_buffer_view(&t, vp, storage, plan)) != VK_NULL_HANDLE;
+                        real = real && !plan.zero;   // (a zero view on a bound slot is read as absent: consumer plan R3c)
                     }
-                    out.views.push_back(bv);
+                    if (!real) {   // (absent: every slot the stand-in, or VK_NULL_HANDLE where none are made; never a partial array)
+                        VkBufferView z = VK_NULL_HANDLE;
+                        if (dummies.made) {
+                            const VkFormat zf = null_dummies::texel_zero_format(storage, answer, declared, is_integer);
+                            z = texel_zero_view(zf, storage);
+                            if (!z) stand_in_missing(storage ? "storage texel" : "uniform texel", (uint32_t)zf, (uint32_t)index);
+                        }
+                        for (uint32_t j = 0; j < slots; j++) out.views[at + j] = z;
+                    }
+                    out.present(real);
                 }
-                w.pTexelBufferView = &out.views[first];
-                out.writes.push_back(w);
+                out.writes.push_back(w);   // (pTexelBufferView set at the build's end: texel_firsts)
             }
         };
         texel_views(info.texture_buffer_descriptors, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, false);
@@ -4335,8 +4883,26 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                tex ? tex->width : 0, tex ? tex->height : 0, tex ? tex->layers : 0, tex ? (void*)tex->image : nullptr,
                                (void*)view, view ? "" : " (dummy)");
                 if (view && tex && tex->gpu_written) draw_sampled().push_back(tex);
-                if (!view) view = dummies.view[(int)vt], st_dummy_textures += handle != 0;
-                out.imgs.push_back({sampler_for((int)(handle >> 20), d.is_depth), view, VK_IMAGE_LAYOUT_GENERAL});
+                // (TexelDesc) a stand-in where nothing real is bound: the zero image of its view type and class, sampled through the
+                // null samplers (a depth one comparing NEVER: 0); a real view whose sampler could not be made takes the default one
+                // (VUID-VkWriteDescriptorSet-descriptorType-00325). Only where the stand-ins are made (dummies.made)
+                const bool real = view != VK_NULL_HANDLE;
+                VkSampler sampler = VK_NULL_HANDLE;
+                if (!real) {
+                    st_dummy_textures += handle != 0;
+                    if (dummies.made) {
+                        view = dummy_sampled(d);
+                        sampler = null_dummies::sampled_class(d.is_depth, d.is_integer, d.type) == null_dummies::SampledClass::Depth
+                                      ? dummies.null_compare_sampler
+                                      : dummies.null_sampler;
+                    }
+                }
+                if (!sampler) {
+                    sampler = sampler_for((int)(handle >> 20), d.is_depth);
+                    if (!sampler && real && dummies.made) sampler = d.is_depth ? dummies.default_compare_sampler : dummies.default_sampler;
+                }
+                out.imgs.push_back({sampler, view, VK_IMAGE_LAYOUT_GENERAL});
+                out.present(real);
             }
             w.pImageInfo = &out.imgs[first];
             out.writes.push_back(w);
@@ -4371,12 +4937,20 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 }
                 if (view && tex && d.is_written && (dump_on() || probe_on())) dump_written().push_back({tex, level});
                 if (dump_on()) dump_input(d.is_written ? 'W' : 'R', (uint32_t)out.imgs.size(), handle, view ? tex : nullptr);
-                if (!view && !dev.null_descriptor) view = VK_NULL_HANDLE;
+                const bool real = view != VK_NULL_HANDLE;
+                if (!real && dummies.made) view = dummy_storage(d);   // (TexelDesc: the zero image of its view type and format)
                 out.imgs.push_back({VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL});
+                out.present(real);
             }
             w.pImageInfo = &out.imgs[first];
             out.writes.push_back(w);
         }
+    }
+    // (TexelDesc) the texel writes' views, now that no more are added; and a graphics build's presence words kept for its draws
+    for (const auto& [wi, vi] : out.texel_firsts) out.writes[wi].pTexelBufferView = out.views.data() + vi;
+    if (!p.compute) {
+        GfxPresence& g = gfx_presence_built();
+        g.prog = &p, g.gen++, g.words = out.presence;
     }
 }
 
@@ -4637,6 +5211,32 @@ const char* checkpoint_kind(char c) {
 thread_local uint64_t fallback_payload_address = 0, fallback_records_address = 0;   // (the draw's fallback buffers)
 thread_local uint64_t fallback_indirect_input = 0;
 
+/// (TexelDesc) A program's presence words (Program::presence_words of them) pushed at PRESENCE_PUSH_OFFSET, after the 88 bytes: a
+/// dispatch's from the build it just made (dw()), a draw's from its graphics build (gfx_presence_built, which a dispatch in between
+/// leaves alone), or, when the draw reused its descriptors, the words its program last pushed. Words the build lacks are 0 (absent)
+void push_presence(VkCommandBuffer cmd, const Program& p) {
+    static_assert(Shader::Backend::SPIRV::PRESENCE_PUSH_OFFSET == kPushSize, "the presence words follow the 88 bytes");
+    const std::vector<uint32_t>* words = nullptr;
+    if (p.compute) {
+        if (dw().prog == &p) words = &dw().presence;
+    } else {
+        const GfxPresence& built = gfx_presence_built();
+        GfxPresence& pushed = gfx_presence_pushed();
+        if (built.prog == &p && (pushed.prog != &p || pushed.gen != built.gen)) pushed.prog = &p, pushed.gen = built.gen, pushed.words = built.words;
+        if (pushed.prog == &p) words = &pushed.words;
+    }
+    if (!words) {
+        static std::atomic<int> told{0};
+        if (told++ < 16)
+            logf_at(log_error, "vk: program %016llx: no presence words built for its push: every element pushed as absent",
+                    (unsigned long long)p.key);
+    }
+    static thread_local std::vector<uint32_t> data;
+    data.assign(p.presence_words, 0u);
+    if (words) std::copy_n(words->begin(), std::min<size_t>(words->size(), p.presence_words), data.begin());
+    vkCmdPushConstants(cmd, p.layout, p.push_stages, Shader::Backend::SPIRV::PRESENCE_PUSH_OFFSET, 4u * p.presence_words, data.data());
+}
+
 void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, uint32_t fallback_first = 0) {
     checkpoint(cmd, p, at ? 'd' : 'c');
     if (!p.uses_push) return;   // (most programs read none: a push a draw was ~5% of the replay's commands)
@@ -4668,6 +5268,7 @@ void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, ui
         std::memcpy(data + Shader::Backend::SPIRV::RENDERAREA_LAYOUT_OFFSET, ra, sizeof ra);
     }
     vkCmdPushConstants(cmd, p.layout, p.push_stages, 0, kPushSize, data);
+    if (p.presence_words) push_presence(cmd, p);
 }
 
 } // namespace
@@ -5310,7 +5911,8 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
 #undef DYN_CHANGED
 
 void make_dummies() {
-    if (dummies.view[0] || dev.null_descriptor) return;
+    if (dummies.made || !null_dummies_on()) return;   // (TexelDesc: the stand-ins, once, on Apple without nullDescriptor)
+    null_dummies_make(&dummies);
 }
 
 
@@ -5669,6 +6271,17 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
                 r.streams.resize(1);
             }
         }
+        // (SegBind: the arena buffers grown into, the same way: given back after 120 recordings of the slot that stayed in the first)
+        if (r.arenas.size() > 1 && !keep) {
+            if (r.ai > 0) r.arena_idle = 0;
+            else if (++r.arena_idle >= 120) {
+                for (size_t i = 1; i < r.arenas.size(); i++) {
+                    seg_arena_made -= r.arenas[i].size;
+                    destroy_buffer(r.arenas[i].buffer, r.arenas[i].alloc);
+                }
+                r.arenas.resize(1);
+            }
+        }
     }
     if (r.streams.empty()) stream_insert(r, 0, kStream);
     if (!r.streams.empty()) {
@@ -5684,6 +6297,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
              (unsigned long long)(kStream >> 20), (unsigned long long)(stream_peak.load(std::memory_order_relaxed) >> 10),
              (unsigned long long)stream_grown.load(), (unsigned long long)(stream_extra.load() >> 20));
     r.used = 0, r.before = 0;
+    r.ai = 0, r.arena_used = 0;   // (SegBind: the arena from its start: the slot's last recording is done, recording_wait)
     r.c1_at.clear();
     cur = &r;
     pass() = Pass{};
@@ -5701,9 +6315,17 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
         for (BankCache& c : row) c = BankCache{}, c.at = UINT64_MAX;
     if (!zero_buffer) {
         void* mapped = nullptr;
+#if defined(__APPLE__)
+        // (SegBind: zero_buffer is a vertex stand-in and the uniform null only; null_storage is the storage buffer an unbound one takes)
+        create_buffer(65536, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, zero_buffer, zero_alloc, &mapped);
+#else
         create_buffer(65536, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                  VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, zero_buffer, zero_alloc, &mapped);
+#endif
         if (mapped) std::memset(mapped, 0, 65536);
+#if defined(__APPLE__)
+        null_storage_make();   // (and span_unused_piece set, before any recording reads it)
+#endif
         make_dummies();
     }
 }
@@ -5934,6 +6556,35 @@ void probe_log(uint64_t f) {
 // the pass, where no copy can be recorded) and copied out once the pass ends ("dump buffer ... mesh indirect")
 namespace {
 TLS_OBJECT(dump_mesh_indirect, std::vector<std::pair<uint64_t, uint64_t>>)   // (program key, indirect address)
+// ---- (longshot) SegXfer: the side readers of a range across a segment's cut (docs/segmented-binding.md): the frame dump's mesh
+// arguments, the draw statistics' copies, the mesh-indirect convert and the mesh fallback's indirect input. gpu_buffer_bind returns
+// such a range empty; their failure branches bind it piece by piece (gpu_span_bind, after the operation's admission, which
+// demanded it) and copy per piece. Only where a domain exists (gpu_span_any: macOS) ----
+/// The bytes of s into dst at at: one vkCmdCopyBuffer per piece, in order (the caller records the barriers around them). False,
+/// nothing recorded: no pieces (a piece in no live import, reported as the empty binding is)
+bool copy_span_into(VkCommandBuffer cmd, const SpanRef& s, VkBuffer dst, uint64_t at) {
+    return span_xfer::split(s, 0, s.size, [&](uint32_t, const SpanPiece& q, uint64_t offset, uint64_t from, uint64_t bytes) {
+        const VkBufferCopy c{offset, at + from, bytes};
+        vkCmdCopyBuffer(cmd, q.buffer, dst, 1, &c);
+    });
+}
+/// The frame dump of s: one dump per piece, labelled what and its piece
+void dump_pieces(VkCommandBuffer cmd, const SpanRef& s, const char* what) {
+    span_xfer::split(s, 0, s.size, [&](uint32_t i, const SpanPiece& q, uint64_t offset, uint64_t, uint64_t bytes) {
+        char label[120];
+        snprintf(label, sizeof label, "%s, piece %u of %u", what, i + 1, s.count);
+        dump_buffer(cmd, q.buffer, offset, bytes, label);
+    });
+}
+/// A side read that cannot be recorded (no room in the recording's arena): logged at error level and counted (the first 16, then
+/// every 1000th); its draw is left out
+std::atomic<int64_t> st_seg_xfer_refused{0};
+void seg_xfer_refused(const char* what, uint64_t gpu, uint64_t size, const char* why) {
+    const int64_t n = ++st_seg_xfer_refused;
+    if (n <= 16 || n % 1000 == 0)
+        logf_at(log_error, "vk: %s of %#llx+%#llx across a segment's cut: %s: left out (%lld so far)", what, (unsigned long long)gpu,
+                (unsigned long long)size, why, (long long)n);
+}
 } // namespace
 void end_pass(VkCommandBuffer cmd) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
@@ -5954,6 +6605,7 @@ void end_pass(VkCommandBuffer cmd) {
             char what[80];
             snprintf(what, sizeof what, "mesh indirect prog %016llx at %#llx", (unsigned long long)key, (unsigned long long)addr);
             if (r.buffer) dump_buffer(cmd, r.buffer, r.offset, 16, what);
+            else if (gpu_span_any()) dump_pieces(cmd, gpu_span_bind(addr, 16, false), what);   // (longshot, SegXfer)
         }
         dump_mesh_indirect().clear();
     }
@@ -6593,6 +7245,10 @@ void stats_tick() {
     logf("vk: draw stats: frame %lld, %u draws of %zu programs -> %s", (long long)at, n, rows.size(), path.c_str());
     stats_frame.store(-1);   // (ready for another trigger)
 }
+/// (StatsQuery::begin's test before it takes a query; the resolver's too, stats_demands: what the query then copies is admitted)
+bool stats_query_may_begin() {
+    return stats_pool && stats_frame_now();
+}
 /// One draw's query, ended on every way out of draw()
 struct StatsQuery {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -6609,9 +7265,7 @@ struct StatsQuery {
         begin(c, prog, d, true, grid);
     }
     void begin(VkCommandBuffer c, uint64_t prog, const DrawArgs& d, bool dispatch, const uint32_t* grid) {
-        if (!stats_dir() || !stats_pool) return;
-        const int64_t at = stats_frame.load(std::memory_order_relaxed);
-        if (at < 0 || (int64_t)texture_frame_no() != at || stats_written.load(std::memory_order_relaxed)) return;
+        if (!stats_query_may_begin()) return;
         const uint32_t i = stats_used.fetch_add(1);
         if (i >= kStatsQueries) return;
         stats_meta[i] = {prog, (uint8_t)d.mesh, (uint8_t)(d.indirect != 0), (uint8_t)d.indexed, 0, d.count, d.instances, d.max,
@@ -6655,7 +7309,10 @@ void StatsQuery::copy_watch(VkCommandBuffer cmd, uint32_t index) {
     vkCmdPipelineBarrier2(cmd, &di);
     for (size_t k = 0; k < w.size(); k++) {
         const BufferRef r = gpu_buffer_bind(w[k], 16, false);
-        if (!r) continue;
+        if (!r) {   // (longshot, SegXfer: across a segment's cut, a copy per piece)
+            if (gpu_span_any()) copy_span_into(cmd, gpu_span_bind(w[k], 16, false), stats_watch, ((VkDeviceSize)index * kWatchMax + k) * 16);
+            continue;
+        }
         VkBufferCopy c{r.offset, ((VkDeviceSize)index * kWatchMax + k) * 16, 16};
         vkCmdCopyBuffer(cmd, r.buffer, stats_watch, 1, &c);
     }
@@ -6688,10 +7345,14 @@ void StatsQuery::gpu_dump(VkCommandBuffer cmd, const NvnState& s, uint64_t prog,
             if (!b.addr || !b.size || stats_gpu_recs.size() >= kGpuDumpSlots) continue;
             const uint32_t bytes = (uint32_t)std::min<uint64_t>(b.size, kGpuDumpSlot) & ~3u;
             const BufferRef r = gpu_buffer_bind(b.addr, bytes, false);
-            if (!r) continue;
             const uint32_t slot = (uint32_t)stats_gpu_recs.size();
-            VkBufferCopy c{r.offset, (VkDeviceSize)slot * kGpuDumpSlot, bytes};
-            vkCmdCopyBuffer(cmd, r.buffer, stats_gpu, 1, &c);
+            if (r) {
+                VkBufferCopy c{r.offset, (VkDeviceSize)slot * kGpuDumpSlot, bytes};
+                vkCmdCopyBuffer(cmd, r.buffer, stats_gpu, 1, &c);
+            } else if (!gpu_span_any() ||   // (longshot, SegXfer: across a segment's cut, a copy per piece)
+                       !copy_span_into(cmd, gpu_span_bind(b.addr, bytes, false), stats_gpu, (VkDeviceSize)slot * kGpuDumpSlot)) {
+                continue;
+            }
             stats_gpu_recs.push_back({prog, b.addr, slot, bytes, stage, i});
         }
     mb.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT, mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
@@ -6739,8 +7400,14 @@ void StatsQuery::copy_args(VkCommandBuffer cmd, const DrawArgs& d, uint32_t inde
         if (!d.indirect || !stats_args) return;
         const BufferRef args = gpu_buffer_bind(d.indirect, 16, false);
         const BufferRef cnt = d.count_addr ? gpu_buffer_bind(d.count_addr, 4, false) : BufferRef{};
-        if (!args) return;
-        stats_meta[index].args_vkbuf = (uint64_t)(uintptr_t)args.buffer, stats_meta[index].args_vkoff = args.offset;
+        // (longshot, SegXfer) either across a segment's cut: bound piece by piece, a copy per piece (only where a domain exists)
+        const bool spans = (!args || (d.count_addr && !cnt)) && gpu_span_any();
+        const SpanRef args_pieces = !args && spans ? gpu_span_bind(d.indirect, 16, false) : SpanRef{};
+        const SpanRef cnt_pieces = d.count_addr && !cnt && spans ? gpu_span_bind(d.count_addr, 4, false) : SpanRef{};
+        if (!args && !args_pieces) return;
+        const VkBuffer args_buffer = args ? args.buffer : args_pieces.at(0).buffer;
+        stats_meta[index].args_vkbuf = (uint64_t)(uintptr_t)args_buffer;
+        stats_meta[index].args_vkoff = args ? args.offset : args_pieces.at(0).offset;
         end_pass(cmd);
         VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
         mb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, mb.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
@@ -6748,11 +7415,17 @@ void StatsQuery::copy_args(VkCommandBuffer cmd, const DrawArgs& d, uint32_t inde
         VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
         di.memoryBarrierCount = 1, di.pMemoryBarriers = &mb;
         vkCmdPipelineBarrier2(cmd, &di);
-        VkBufferCopy c{args.offset, (VkDeviceSize)index * 32, 16};
-        vkCmdCopyBuffer(cmd, args.buffer, stats_args, 1, &c);
+        if (args) {
+            VkBufferCopy c{args.offset, (VkDeviceSize)index * 32, 16};
+            vkCmdCopyBuffer(cmd, args.buffer, stats_args, 1, &c);
+        } else {
+            copy_span_into(cmd, args_pieces, stats_args, (VkDeviceSize)index * 32);
+        }
         if (cnt) {
             VkBufferCopy cc{cnt.offset, (VkDeviceSize)index * 32 + 16, 4};
             vkCmdCopyBuffer(cmd, cnt.buffer, stats_args, 1, &cc);
+        } else if (cnt_pieces) {
+            copy_span_into(cmd, cnt_pieces, stats_args, (VkDeviceSize)index * 32 + 16);
         }
         VkMemoryBarrier2 back{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
         back.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT, back.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
@@ -6785,18 +7458,36 @@ std::mutex mesh_ring_mu;
 uint64_t mesh_ring_at = 0;
 thread_local VkBuffer mesh_conv_buf = VK_NULL_HANDLE;   // (the converted records for the draw in progress)
 thread_local uint64_t mesh_conv_off = 0;
-bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
-    mesh_conv_buf = VK_NULL_HANDLE;
+// (RX_VK_MESH_ARGS=1: an indirect mesh draw's records rewritten {count, 1, 1, first}; sharkiix version: off, as upstream)
+bool mesh_args_rewrite_on() {
+    static const bool v = getenv("RX_VK_MESH_ARGS") && atoi(getenv("RX_VK_MESH_ARGS")) != 0;
+    return v;
+}
+uint64_t mesh_convert_bytes(const DrawArgs& d) {   // (mesh_indirect_convert's read of the records, the resolver's too; 0: it does not run)
     static const bool raw = getenv("RX_VK_MESH_IND_RAW") && atoi(getenv("RX_VK_MESH_IND_RAW")) != 0;
     static const uint32_t word = getenv("RX_VK_MESH_IND_COUNT_WORD") ? (uint32_t)atoi(getenv("RX_VK_MESH_IND_COUNT_WORD")) & 3 : 0;
-    // (amd-fix: the rewrite with the firsts in the draw does it, RX_VK_MESH_ARGS; this one drew every draw from its first 0)
-    static const bool rewrite = getenv("RX_VK_MESH_ARGS") && atoi(getenv("RX_VK_MESH_ARGS")) != 0;   // (sharkiix version: off, as upstream)
-    if (raw || rewrite || !d.mesh || !d.indirect) return false;
+    if (raw || mesh_args_rewrite_on() || !d.mesh || !d.indirect) return 0;
+    const uint32_t n = (uint32_t)std::clamp(d.max, 1, 4096), stride = d.stride > 0 ? (uint32_t)d.stride : 8;
+    return (uint64_t)(n - 1) * stride + 4 * (word + 1);
+}
+bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
+    mesh_conv_buf = VK_NULL_HANDLE;
+    static const uint32_t word = getenv("RX_VK_MESH_IND_COUNT_WORD") ? (uint32_t)atoi(getenv("RX_VK_MESH_IND_COUNT_WORD")) & 3 : 0;
+    // (amd-fix: the rewrite with the firsts in the draw does it, RX_VK_MESH_ARGS; this one drew every draw from its first 0.
+    // RX_VK_MESH_IND_RAW=1: the records as the game wrote them; both: mesh_convert_bytes 0)
+    const uint64_t bytes = mesh_convert_bytes(d);
+    if (!bytes) return false;
     PROF_EXACT();   // (a pass ended and three barriers: not one of the cheap per-draw steps PROF_DRAW samples)
     const uint32_t n = (uint32_t)std::clamp(d.max, 1, 4096);
     const uint32_t stride = d.stride > 0 ? (uint32_t)d.stride : 8;
-    const BufferRef args = gpu_buffer_bind(d.indirect, (uint64_t)(n - 1) * stride + 4 * (word + 1), false);
-    if (!args) return false;
+    const BufferRef args = gpu_buffer_bind(d.indirect, bytes, false);
+    // (longshot, SegXfer) records across a segment's cut: bound piece by piece, each count word copied from the piece holding it
+    std::optional<SpanRef> pieces;
+    if (!args && gpu_span_any()) {
+        pieces.emplace(gpu_span_bind(d.indirect, bytes, false));
+        if (!pieces->count) pieces.reset();
+    }
+    if (!args && !pieces) return false;
     uint64_t off;
     {
         std::lock_guard lk(mesh_ring_mu);
@@ -6822,9 +7513,20 @@ bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
     mb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
     mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, mb.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
     vkCmdPipelineBarrier2(cmd, &di);
-    std::vector<VkBufferCopy> regions(n);
-    for (uint32_t i = 0; i < n; i++) regions[i] = {args.offset + (uint64_t)i * stride + 4 * word, off + (uint64_t)i * 12, 4};
-    vkCmdCopyBuffer(cmd, args.buffer, mesh_ring, n, regions.data());
+    if (args) {
+        std::vector<VkBufferCopy> regions(n);
+        for (uint32_t i = 0; i < n; i++) regions[i] = {args.offset + (uint64_t)i * stride + 4 * word, off + (uint64_t)i * 12, 4};
+        vkCmdCopyBuffer(cmd, args.buffer, mesh_ring, n, regions.data());
+    } else {   // (longshot, SegXfer: one copy per piece, of the words in it; a word across a cut, which 4-aligned records never have, in two)
+        std::vector<std::vector<VkBufferCopy>> per(pieces->count);
+        for (uint32_t i = 0; i < n; i++)
+            span_xfer::split(*pieces, (uint64_t)i * stride + 4 * word, 4,
+                             [&](uint32_t j, const SpanPiece&, uint64_t offset, uint64_t from, uint64_t part) {
+                                 per[j].push_back({offset, off + (uint64_t)i * 12 + from, part});
+                             });
+        for (uint32_t j = 0; j < pieces->count; j++)
+            if (!per[j].empty()) vkCmdCopyBuffer(cmd, pieces->at(j).buffer, mesh_ring, (uint32_t)per[j].size(), per[j].data());
+    }
     mb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
     mb.dstStageMask = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, mb.dstAccessMask = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
     vkCmdPipelineBarrier2(cmd, &di);
@@ -7109,14 +7811,29 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     FallbackBuffers* f = nullptr;
     if (!fallback_buffers_of(p, f) || !fallback_pipelines_ready(p)) return false;
     const BufferRef input = p.fallback_task && d.indirect ? gpu_buffer_bind(d.indirect, 8, false) : BufferRef{};
+    // (longshot, SegXfer) the 8 bytes across a segment's cut: bound piece by piece, gathered into the recording's arena once the
+    // pass has ended (below), and read there by address. No room: the draw is left out, loudly
+    std::optional<SpanRef> input_pieces;
+    SegArenaRef input_arena;
+    if (p.fallback_task && d.indirect && !input && gpu_span_any()) {
+        input_pieces.emplace(gpu_span_bind(d.indirect, 8, false));
+        if (!input_pieces->count) {
+            input_pieces.reset();
+        } else if (!(input_arena = seg_arena_take(8, 16)) || !input_arena.address) {
+            seg_xfer_refused("a fallback draw's indirect input", d.indirect, 8,
+                             input_arena ? "the arena has no device address" : "no room in the arena");
+            return false;
+        }
+    }
     const VkDeviceAddress input_base = input ? fallback_buffer_address(input.buffer) : 0;
-    fallback_indirect_input = input_base ? input_base + input.offset : 0;
+    fallback_indirect_input = input_base ? input_base + input.offset : input_arena.address;
     fallback_payload_address = f->payload_address;
     fallback_records_address = f->records_address;
     const uint32_t capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
     end_pass(cmd);
     // (the shared pair: the last fallback draw on it, of any program of this thread, has read it before it is reset)
     full_barrier(cmd);
+    if (input_arena) seg_gather(cmd, *input_pieces, input_arena, 0);   // (longshot, SegXfer: before the barrier after the fills)
     const uint32_t groups{(uint32_t)std::clamp(d.groups[0], 0, (int)capacity)};
     // (the records' header: the draw's command with no vertices and one instance, the allocator at 0, and the mesh dispatch
     // with no workgroups, its y and z 1. The records past it need nothing: the draw reaches only those taken this time; nor
@@ -7141,6 +7858,7 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     auto send = [&](size_t stage, bool mesh_stage) {
         if (stage >= p.fallback_compute.size() || !p.fallback_compute[stage]) return false;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.fallback_compute[stage]);
+        private_memory_bound(p.fallback_compute[stage], p, true, (int)stage);   // (RX_VK_LMEM_LOG)
         if (mesh_stage && p.fallback_task) {
             // (the mesh workgroups the task's started threads counted into the records' header, each its slot in the map:
             // direct or indirect, the CPU need not know the task count (DrawMeshTasksIndirect records none))
@@ -7456,11 +8174,284 @@ static bool fallback_list_held(uint64_t list) {
     return false;
 }
 
+// ---- (longshot) The operation's resolver: what a draw or a dispatch binds of guest memory (vk_internal.h memory_admit) ----
+// Every buffer the binding paths below bind, from the helpers they bind with, binding none: the uniform buffers (uniform_range:
+// uniform_used, uniform_bind_size; a range the stream's updates overlay is admitted too, needed or not), the storage buffers
+// (storage_binding, its wide binding and a table entry's first shrink), the texel buffers (texel_buffer_extent), the storage of
+// every image it samples or writes, whose upload as the view is made may take the GPU unswizzle (texture_unswizzle_source), the
+// vertex, index, indirect, count and mesh argument buffers as draw() and dispatch() bind them (the *_bytes helpers), the
+// temporal upscaler's actor motion where a dispatch's stand-in may run it (temporal_actor_demands), and the diagnostic readers'
+// copies (RX_VK_DRAW_STATS: stats_demands; RX_VK_DUMP: a mesh draw's arguments). tests/test_resolver_coverage.py holds every
+// binding call site of the renderer to one of these.
+bool gameplay_network(uint64_t key);   // (below, with the upscale stand-ins)
+DemandList& demand_scratch() {
+    static thread_local DemandList list;
+    return list;
+}
+uint64_t indirect_bytes(const DrawArgs& d) {   // (an indirect draw's records, at the stride it reads them with)
+    return (uint64_t)std::max(d.max, 1) * (uint64_t)std::max(d.stride, d.indexed ? 20 : 16);
+}
+uint64_t index_bytes(const DrawArgs& d) {   // (a direct indexed draw's indices)
+    const uint32_t unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
+    return (uint64_t)std::max(d.count, 1) * unit;
+}
+uint64_t mesh_args_bytes(const DrawArgs& d) {   // (an indirect mesh draw's own records)
+    return (uint64_t)std::max(d.max, 1) * (uint64_t)std::max(d.stride, 12);
+}
+uint64_t mesh_rewrite_bytes(const DrawArgs& d) {   // (draw()'s mesh-args rewrite (RX_VK_MESH_ARGS): the records it copies)
+    const uint32_t n = (uint32_t)std::clamp(d.max, 1, (int)kMeshArgs - 1), stride = d.stride ? (uint32_t)d.stride : 16u;
+    return (uint64_t)n * stride;
+}
+/// (SegBind, plan O9; design 3 "Index, indirect") The bytes an indexed indirect draw may read of its index buffer: its records are read
+/// on the GPU, so any index in [ibuf, ibuf + 2^33 units) (a 32-bit first index plus a 32-bit count), to the end of the pool holding
+/// ibuf; at least the 4 bytes draw() binds, which is all where no pool holds it. Its admission's demand, and its gather (clipped to
+/// the segmented domain holding ibuf) when that span lies across a segment's cut. Admitted only under alias isolation (macOS)
+uint64_t index_extent(const DrawArgs& d) {
+    const uint32_t unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
+    const uint64_t end = gpu_pool_end(d.ibuf);
+    if (end <= d.ibuf) return 4;
+    return std::max<uint64_t>(4, std::min<uint64_t>(end - d.ibuf, (uint64_t)unit << 33));
+}
+/// (SegBind, design 3 "Vertex") The bytes vertex stream b's gather takes when they lie across a segment's cut: its size, or for a
+/// stream bound whole (size 0, VK_WHOLE_SIZE: the vertex fetch may read up to the end of what holds it) up to its pool's end, clipped
+/// to the segmented domain holding its start; 1, the byte draw() binds, when no domain holds it. 0: no stream. Binding nothing
+uint64_t vertex_gather_bytes(const NvnState& s, uint32_t b) {
+    const uint64_t addr = s.vbuf[b].address;
+    if (!addr) return 0;
+    if (s.vbuf[b].size) return s.vbuf[b].size;
+    SpanLayout l;
+    const uint64_t end = gpu_pool_end(addr);
+    if (end <= addr + 1 || !gpu_span_layout(addr, 1, &l) || l.hi <= addr) return 1;
+    return std::min(end, l.hi) - addr;
+}
+/// A texture slot's image storage, should the image's upload take the GPU unswizzle when the operation makes its view
+/// (texture_view_of, xfer resolve, upscale_stub: texture_get for sampling, upload_unswizzle_gpu)
+void texture_demand(uint32_t handle, DemandList& out) {
+    nvn_tex t;
+    nvn_view v;
+    bool has_view = false;
+    uint64_t gpu = 0, size = 0;
+    if (handle && texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view) && texture_unswizzle_source(&t, &gpu, &size))
+        out.push_back({gpu, size, DemandClass::Storage, false});
+}
+/// (EvilOOT, RX_VK_DRAW_STATS) What the operation's StatsQuery copies out of guest memory, when its query may begin: the indirect
+/// arguments and count (copy_args), a dispatch's watched words (copy_watch), a wanted program's storage buffers (gpu_dump)
+void stats_demands(const NvnState& s, uint64_t prog, const DrawArgs& d, bool dispatch, DemandList& out) {
+    if (!stats_query_may_begin()) return;
+    if (stats_args && d.indirect) {
+        out.push_back({d.indirect, 16, DemandClass::Gather, false});
+        if (d.count_addr) out.push_back({d.count_addr, 4, DemandClass::Gather, false});
+    }
+    if (dispatch && stats_watch)
+        for (const uint64_t w : watch_addrs()) out.push_back({w, 16, DemandClass::Gather, false});
+    static const bool gpu_dump_on = env_on("RX_VK_GPU_DUMP");
+    if (gpu_dump_on && stats_prog_wanted(prog))
+        for (const int stage : {7, 6, 5}) {
+            if ((stage == 5) != dispatch) continue;
+            for (int i = 0; i < 16; i++) {
+                const nvn_p_bind_buf& b = s.ssbo[stage][i];
+                if (b.addr && b.size) out.push_back({b.addr, std::min<uint64_t>(b.size, kGpuDumpSlot) & ~3ull, DemandClass::Gather, false});
+            }
+        }
+}
+/// The descriptors' buffers of program p, as build_descriptors binds them
+void descriptor_demands(const NvnState& s, const Program& p, DemandList& out) {
+    const uint64_t salign = storage_binding_align();
+    for (const Stage& st : p.stages) {
+        const Shader::Info& info = st.info;
+        if (!ub_snapshot_on())   // (a snapshot is a copy in the stream; the driver's banks and c1 are the stream's always)
+            for (const auto& d : info.constant_buffer_descriptors)
+                for (uint32_t k = 0; k < d.count; k++) {
+                    const uint32_t index = d.index + k;
+                    if (index < 3 || index >= 3 + 16) continue;
+                    const nvn_p_bind_buf& u = s.ubo[std::clamp(st.nvn_stage, 0, kNvnStages - 1)][index - 3];
+                    if (u.addr) out.push_back({u.addr, uniform_bind_size(u, uniform_used(st, index)), DemandClass::Uniform, false});
+                }
+        for (const auto& d : info.storage_buffers_descriptors)
+            for (uint32_t k = 0; k < d.count; k++) {
+                if (d.count == 1 && d.cbuf_index == 0 && d.cbuf_offset == 0xff0) continue;   // (miss_binding: the renderer's own)
+                const StorageBinding b = storage_binding(s, st, d, k, salign);
+                if (!b.addr || !b.plausible) continue;
+                const bool written = d.is_written && !b.bare;
+                out.push_back({b.base, b.n, DemandClass::Storage, written});
+                if (b.wide_n) out.push_back({b.base, b.wide_n, DemandClass::Storage, false});
+                if (d.count > 1)   // (a table entry over its pool's end: build_descriptors' first smaller try)
+                    if (const uint64_t end = gpu_pool_end(b.base); end > b.base && end - b.base < b.n && end - b.base >= (1ull << 20))
+                        out.push_back({b.base, end - b.base, DemandClass::Storage, written});
+            }
+        const auto texels = [&](const auto& list, bool storage) {
+            for (const auto& d : list)
+                for (uint32_t k = 0; k < d.count; k++) {
+                    const uint32_t handle = handle_of(s, st, d, k);
+                    nvn_tex t;
+                    nvn_view v;
+                    bool has_view = false;
+                    VkFormat f = VK_FORMAT_UNDEFINED;
+                    uint32_t bpb = 0;
+                    uint64_t size = 0;
+                    if (handle && texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view) &&
+                        texel_buffer_extent(&t, has_view ? &v : nullptr, &f, &bpb, &size))
+                        out.push_back({t.gpu, size, DemandClass::Texel, storage});
+                }
+        };
+        texels(info.texture_buffer_descriptors, false);
+        texels(info.image_buffer_descriptors, true);
+        const auto images = [&](const auto& list) {   // (texture_view_of for sampling or storage: its image may be uploaded)
+            for (const auto& d : list)
+                for (uint32_t k = 0; k < d.count; k++) texture_demand(handle_of(s, st, d, k), out);
+        };
+        images(info.texture_descriptors);
+        images(info.image_descriptors);
+    }
+}
+/// A draw's buffers once its program p is ready (draw(), from its admission seam on)
+void draw_demands(const NvnState& s, const DrawArgs& d, const Program& p, DemandList& out) {
+    descriptor_demands(s, p, out);
+    stats_demands(s, p.key, d, false, out);
+    if (mesh_args_rewrite_on() && d.mesh && d.indirect)   // (draw()'s mesh-args rewrite reads the records)
+        out.push_back({d.indirect, mesh_rewrite_bytes(d), DemandClass::Gather, false});
+    if (d.mesh) {
+        if (p.fallback) {   // (fallback_record: its task program's indirect input; the draw reads its own records)
+            if (p.fallback_task && d.indirect) out.push_back({d.indirect, 8, DemandClass::Gather, false});
+            return;
+        }
+        if (d.indirect) {
+            if (d.count_addr) out.push_back({d.count_addr, 4, DemandClass::Gather, false});
+            if (d.max >= 0 && d.stride >= 0) out.push_back({d.indirect, mesh_args_bytes(d), DemandClass::Gather, false});
+            if (dump_on()) out.push_back({d.indirect, 16, DemandClass::Gather, false});   // (end_pass's dump of its arguments)
+        }
+        return;
+    }
+    for (uint32_t b = 0; b < 15; b++)
+        if (s.vbuf[b].address) out.push_back({s.vbuf[b].address, std::max<uint64_t>(s.vbuf[b].size, 1), DemandClass::Gather, false});
+    if (gpu_span_any())   // (SegBind: a stream bound whole whose start a segmented domain holds: up to its pool's end, its gather's)
+        for (uint32_t b = 0; b < 15; b++)
+            if (s.vbuf[b].address && !s.vbuf[b].size) out.push_back({s.vbuf[b].address, vertex_gather_bytes(s, b), DemandClass::Gather, false});
+    if (d.prim == NVN_DRAW_PRIMITIVE_QUADS) return;   // (its indices are read on the CPU into the stream)
+    if (d.indirect) {
+        if (d.max < 0 || d.stride < 0) return;
+        out.push_back({d.indirect, indirect_bytes(d), DemandClass::Gather, false});
+        if (d.count_addr) out.push_back({d.count_addr, 4, DemandClass::Gather, false});
+        if (d.indexed) out.push_back({d.ibuf, index_extent(d), DemandClass::Gather, false});   // (SegBind, O9: all it may read)
+    } else if (d.indexed) {
+        out.push_back({d.ibuf, index_bytes(d), DemandClass::Gather, false});
+    }
+}
+/// A dispatch's buffers once its program p is ready (dispatch(), from its admission seam on)
+void dispatch_demands(const NvnState& s, const Program& p, uint64_t indirect, DemandList& out) {
+    descriptor_demands(s, p, out);
+    if (indirect) out.push_back({indirect, 12, DemandClass::Gather, false});
+    // (temporal_stand_in: the temporal upscaler in place of a network, its actor motion binding the skinned draws' buffers. A
+    // superset of its own test: every network the upscaler may take)
+    if ((temporal_wanted() || temporal_off()) && !p.stages.empty() &&
+        (gameplay_network(p.key) || p.stages[0].info.uses_cooperative_matrix))
+        temporal_actor_demands(out);
+    DrawArgs a{};
+    a.indirect = indirect;
+    stats_demands(s, p.key, a, true, out);
+}
+/// (SegBind) Whether a draw or dispatch asks for its segmented variant (seg_sig_of): on Apple always, since a texel view longer than
+/// maxTexelBufferElements is cut into pieces with no domain at all (TexelDesc's texel_view_pieces, under the parent's Apple gate);
+/// elsewhere only while a segmented domain exists, which never happens off alias isolation: nothing runs there
+bool seg_variants_on() {
+#if defined(__APPLE__)
+    return true;
+#else
+    return gpu_span_any();
+#endif
+}
+/// (SegBind) The descriptors of p (a plain variant, its draw or dispatch just admitted) bound as pieces: its storage buffers whose
+/// bytes, as build_descriptors binds them, lie across a segmented domain's cut (while one exists, gpu_span_any), each with the pieces
+/// gpu_span_bind will give (a table's: the most any entry needs; gpu_span_pieces), and its count-1 texel buffers TexelDesc's
+/// texel_view_pieces cuts (a cut, or a view past maxTexelBufferElements); binding nothing. seg_sig's signature of them, hash 0 when
+/// there are none (the plain variant is drawn). *refused: one needs more pieces than a SegEntry holds (255): left out, logged and
+/// counted, never truncated. One span-layout lock a storage descriptor while a domain exists (plan R1e: cache it by (program,
+/// bind_gen, cut_gen) once measured)
+SegSig seg_sig_of(const NvnState& s, const Program& p, bool* refused) {
+    std::vector<SegSig::Entry> entries;
+    const uint64_t salign = storage_binding_align();
+    const bool spans = gpu_span_any();
+    *refused = false;
+    const auto add = [&](size_t stage, Shader::SegEntry::Kind kind, size_t desc, uint32_t pieces) {
+        if (pieces < 2) return;
+        if (pieces > 255) {
+            *refused = true;
+            return seg_lost("a descriptor across more than 255 segments", p.key, 0, pieces);
+        }
+        entries.push_back({(uint16_t)stage, {kind, (uint16_t)desc, (uint8_t)pieces}});
+    };
+    for (size_t si = 0; si < p.stages.size(); si++) {
+        const Stage& st = p.stages[si];
+        const Shader::Info& info = st.info;
+        for (size_t i = 0; spans && i < info.storage_buffers_descriptors.size(); i++) {
+            const auto& d = info.storage_buffers_descriptors[i];
+            if (d.count == 1 && d.cbuf_index == 0 && d.cbuf_offset == 0xff0) continue;   // (miss_binding: the renderer's own)
+            uint32_t most = 0;
+            for (uint32_t k = 0; k < d.count; k++) {
+                const StorageBinding b = storage_binding(s, st, d, k, salign);
+                if (!b.addr || !b.plausible) continue;
+                most = std::max(most, gpu_span_pieces(b.base, b.n));
+                if (b.wide_n) most = std::max(most, gpu_span_pieces(b.base, b.wide_n));   // (a wide binding's pieces)
+            }
+            add(si, d.count > 1 ? Shader::SegEntry::Kind::Table : Shader::SegEntry::Kind::Storage, i, most);
+        }
+        for (size_t i = 0; i < info.texture_buffer_descriptors.size(); i++) {   // (TexelDesc's texel_view_pieces: 1 until it lands)
+            const auto& d = info.texture_buffer_descriptors[i];
+            nvn_tex t;
+            nvn_view v;
+            bool has_view = false;
+            const uint32_t handle = d.count == 1 ? handle_of(s, st, d, 0) : 0;
+            if (!handle || !texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view)) continue;
+            const texel_codec::Plan plan = texel_plan(vk_format(view_nvn_format(&t, has_view ? &v : nullptr)).format,
+                                                      Shader::ImageFormat::Typeless, false);
+            add(si, Shader::SegEntry::Kind::TexBuf, i, texel_view_pieces(&t, has_view ? &v : nullptr, false, plan));
+        }
+        for (size_t i = 0; i < info.image_buffer_descriptors.size(); i++) {
+            const auto& d = info.image_buffer_descriptors[i];
+            nvn_tex t;
+            nvn_view v;
+            bool has_view = false;
+            const uint32_t handle = d.count == 1 ? handle_of(s, st, d, 0) : 0;
+            if (!handle || !texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view)) continue;
+            const texel_codec::Plan plan = texel_plan(vk_format(view_nvn_format(&t, has_view ? &v : nullptr)).format, d.format, true);
+            add(si, Shader::SegEntry::Kind::ImgBuf, i, texel_view_pieces(&t, has_view ? &v : nullptr, true, plan));
+        }
+    }
+    return seg_sig(std::move(entries));
+}
+/// (SegBind) A draw or dispatch whose segmented variant did not translate (program_segmented null): left out, logged and counted,
+/// never drawn with its plain variant, whose single descriptors would not reach every piece
+void seg_variant_lost(const Program& plain, const SegSig& sig) {
+    const int64_t n = ++st_seg_variant_skips;
+    if (n <= 30 || n % 1000 == 0)
+        logf_at(log_error, "vk: program %016llx: segmented variant not translated (%zu descriptors in pieces, signature %016llx): its "
+                "draw or dispatch is left out (%lld so far)", (unsigned long long)plain.key, sig.entries.size(),
+                (unsigned long long)sig.hash, (long long)n);
+}
+/// What upscale_stub may bind for a dispatch whose program is missing, failed or a slow network (dispatch(), its admission seam
+/// before the stub): the images of the program's texture and image slots (it samples the largest texture and writes the largest
+/// image, each made as it is resolved) and, when it offers the frame to the temporal upscaler (temporal_rejected_network), the
+/// actor motion's buffers
+void upscale_stub_demands(const NvnState& s, DemandList& out) {
+    static const bool off = env_on("RX_VK_NO_UPSCALE_STUB");   // (upscale_stub's switch)
+    if (off) return;
+    uint32_t ntex = 0, nimg = 0;
+    cs_slot_counts(s, &ntex, &nimg);
+    for (uint32_t i = 0; i < std::min(ntex, 128u); i++) texture_demand((uint32_t)s.tex[5][i], out);
+    for (uint32_t i = 0; i < std::min(nimg, 32u); i++) texture_demand((uint32_t)s.img[5][i], out);
+    if (temporal_wanted() || temporal_off()) temporal_actor_demands(out);
+}
+
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
     PROF_HOT(PROF_DRAW);
     FINE_N(FC_DRAWS, 1);
     stats_tick();
+    if (memory_admission_on())   // (longshot: the records it copies, admitted before they are bound: vk_internal.h memory_admit)
+        if (const uint64_t n = mesh_convert_bytes(d)) {
+            const BufferDemand dm{d.indirect, n, DemandClass::Gather, false};
+            cmd = replay_admit(cmd, &dm, 1);
+        }
     mesh_indirect_convert(cmd, d);   // (EvilOOT: before the pass opens; sets mesh_conv_buf for the mesh draw below)
     VkPrimitiveTopology topo = kMeshDrawTopology;
     if (!d.mesh && !topology(d.prim, topo)) {
@@ -7638,9 +8629,10 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     if (exposure_log_on() && cp) exposure_note(s, *cp);
     if (cp->failed) SKIP_HERE();
-    Program& p = const_cast<Program&>(*cp);
-    if (p.fallback_task && !d.indirect) {
-        const int batch_size = (int)fallback_task_groups(p);
+    // (the program for the bound state; after the seam, p: it, or its segmented variant, SegBind)
+    Program& plain = const_cast<Program&>(*cp);
+    if (plain.fallback_task && !d.indirect) {
+        const int batch_size = (int)fallback_task_groups(plain);
         if (!batch_size) SKIP_HERE();
         if (d.groups[0] > batch_size) {
             DrawArgs batch = d;
@@ -7650,33 +8642,34 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             for (int remaining = d.groups[0]; remaining > 0; remaining -= batch.groups[0]) {
                 batch.groups[0] = std::min(remaining, batch_size);
                 draw(cmd, s, batch);
+                cmd = replay_handoff_cmd(cmd);   // (a batch's admission may have begun a new recording)
                 batch.first_task += (uint32_t)batch.groups[0];
             }
             return;
         }
     }
-    topo = pipeline_topology(p, topo);   // (the mesh fallback's: its mesh program's points, lines or triangles)
+    topo = pipeline_topology(plain, topo);   // (the mesh fallback's: its mesh program's points, lines or triangles)
     PipeEntry* pe;
     {
         PROF_HOT(PROF_PIPE);
-        if (!p.layout) {
+        if (!plain.layout) {
             PROF_EXACT();
             ParLock lk;
-            ensure_layout(p);
+            ensure_layout(plain);
         }
         const int64_t pipes_new = use_counters.pipes_new;
-        pe = graphics_pipeline(p, s, at, topo, types);
+        pe = graphics_pipeline(plain, s, at, topo, types);
         if (use.on) use.pipeline(pe->ready.load(std::memory_order_acquire), use_counters.pipes_new != pipes_new);
     }
     if (!pe->ready.load(std::memory_order_acquire)) {
-        const bool may_skip = !always_wait && targets_persistent(at) && !writes_memory(p);
+        const bool may_skip = !always_wait && targets_persistent(at) && !writes_memory(plain);
         // (longshot, from Mako) one to draw with until the full build is done: from the caches, or quick (quick_pipeline). Else a
         // draw that may be left out first waits briefly for its build, moved to the queue's front (RX_VK_PIPE_WAIT_MS, off unless
         // set), and one that may not waits for it, running it here if no worker has (jobs_wait). RX_VK_PIPE_SKIP=0 waits for
         // every full pipeline, as it says: no quick one
         if (always_wait) {
             wait_for(pe->ready);
-        } else if (!pe->pipeline.load(std::memory_order_acquire) && !quick_pipeline(*pe, p, s, at, topo, !may_skip)) {
+        } else if (!pe->pipeline.load(std::memory_order_acquire) && !quick_pipeline(*pe, plain, s, at, topo, !may_skip)) {
             if (may_skip) {
                 static thread_local quick_pipe::FrameBudget wait_budget;
                 const auto now_ms = [] {
@@ -7701,8 +8694,42 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
     }
     if (use.on) use.pipeline_made(pe->how.load(std::memory_order_relaxed));
-    const VkPipeline pl = pe->pipeline;
+    VkPipeline pl = pe->pipeline;
     if (!pl) SKIP_HERE();
+    if (memory_admission_on()) {   // (longshot: its buffers admitted before the first is bound: vk_internal.h memory_admit)
+        DemandList& dl = demand_scratch();
+        dl.clear();
+        draw_demands(s, d, plain, dl);
+        cmd = replay_admit(cmd, dl.data(), dl.size());
+    }
+    // (longshot, SegBind: after the seam, with the operation's segments as admitted) a draw whose descriptors' bytes lie across a
+    // segmented domain's cut draws with its segmented variant (program_segmented: those descriptors as arrays of their pieces; Info
+    // as the plain one's, so the seam's demands stand), translated now on this thread if new, its layout and pipeline made and waited
+    // for: never left out by the skip rule above (plan R1a: the plain pipeline asked for first is still made). One that does not
+    // translate is left out, logged and counted, never drawn with the plain one in its place
+    Program* seg = nullptr;
+    if (seg_variants_on()) {
+        bool refused = false;
+        const SegSig sig = seg_sig_of(s, plain, &refused);
+        if (refused) SKIP_HERE();
+        if (sig.hash != 0) {
+            const Program* sp = program_segmented(s, plain, sig, types);
+            if (!sp) {
+                seg_variant_lost(plain, sig);
+                SKIP_HERE();
+            }
+            seg = const_cast<Program*>(sp);
+            if (!seg->layout) {
+                ParLock lk;
+                ensure_layout(*seg);
+            }
+            pe = graphics_pipeline(*seg, s, at, topo, types);
+            if (!pe->ready.load(std::memory_order_acquire)) wait_for(pe->ready);   // (a variant is always waited for)
+            pl = pe->pipeline;
+            if (!pl) SKIP_HERE();
+        }
+    }
+    Program& p = seg ? *seg : plain;
     cur_program = &p;
     dlss_trace_draw(s, p, d, at);
     skin_check(s, p, d, at);
@@ -7771,7 +8798,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     const bool same_desc = !no_reuse && last_desc_valid && last_desc_prog == &p && last_desc_bind == s.bind_gen &&
                            last_desc_ub == ub_gen && last_desc_dgen == dgen &&
                            (slotgen ? last_desc_fp_on && desc_slots_kept(reg_gen) : last_desc_reg == reg_gen) &&
-                           (!p.fallback || dw().prog == &p);
+                           (!p.fallback || dw().prog == &p) &&
+                           // (SegBind: never a set holding a gathered snapshot, nor one over pieces since gpu_bind_stamp() moved)
+                           !last_desc_seg_gathered && (!last_desc_seg_pieces || last_desc_seg_stamp == gpu_bind_stamp());
     if (p.fallback && !same_desc && dw().prog != &p && last_desc_valid && last_desc_prog == &p) {
         static std::atomic<int> told{0};
         if (told++ < 3) logf("vk: fallback: %016llx's descriptors built again after a dispatch", (unsigned long long)p.key);
@@ -7782,6 +8811,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         FINE_N(FC_BUILDS, 1);
         trace_tex_hit = nullptr, trace_tex_mask = 0;
         build_descriptors(s, p);   // (textures first used here are uploaded by the recording's upload command buffer)
+        if (seg_build().lost) SKIP_HERE();   // (SegBind: a piece array or a gather it needs could not be made: seg_lost)
         FINE_N(FC_WRITES, (int64_t)dw().writes.size());
         static std::string last_logged;
         if (dump_on()) {
@@ -7814,11 +8844,13 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // (RX_VK_MESH_ARGS=1: rewritten {count, 1, 1, first}. Off: it did not bring the canopies back, and it ends the pass at each draw)
     // (amd-fix, 11-07: on by default with the firsts (RX_VK_MESH_FIRST), the canopies back; RX_VK_MESH_ARGS=0: off. A single indirect
     // draw has no stride of its own: its entry is NVN's 16 bytes, taken as 8 the first was never copied)
-    static const bool mesh_rewrite = getenv("RX_VK_MESH_ARGS") && atoi(getenv("RX_VK_MESH_ARGS")) != 0;   // (sharkiix version: off, as upstream)
+    const bool mesh_rewrite = mesh_args_rewrite_on();
     if (mesh_rewrite && d.mesh && d.indirect) {   // (out of the pass: a copy cannot be made in one)
         const uint32_t n = (uint32_t)std::clamp(d.max, 1, (int)kMeshArgs - 1), stride = d.stride ? (uint32_t)d.stride : 16u;
-        BufferRef src = gpu_buffer_bind(d.indirect, (uint64_t)n * stride, false);
-        if (!src) SKIP_HERE();
+        BufferRef src = gpu_buffer_bind(d.indirect, mesh_rewrite_bytes(d), false);   // ((uint64_t)n * stride)
+        SpanRef src_pieces;   // (SegBind: records across a segment's cut: each word copied from the piece holding it)
+        if (!src && gpu_span_any()) src_pieces = gpu_span_bind(d.indirect, mesh_rewrite_bytes(d), false);
+        if (!src && !src_pieces) SKIP_HERE();
         if (mesh_args_ready()) {
             static const uint32_t word = getenv("RX_VK_MESH_COUNT_WORD") ? (uint32_t)atoi(getenv("RX_VK_MESH_COUNT_WORD")) : 0;
             end_pass(cmd);
@@ -7868,10 +8900,81 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 static const uint32_t first_word = getenv("RX_VK_MESH_FIRST_WORD") ? (uint32_t)atoi(getenv("RX_VK_MESH_FIRST_WORD")) : 1u;
                 if (stride >= 8) copies.push_back({src.offset + i * stride + first_word * 4, (VkDeviceSize)(mesh_args_at + i) * 16 + 12, 4});
             }
-            vkCmdCopyBuffer(cmd, src.buffer, mesh_args_buffer, (uint32_t)copies.size(), copies.data());
+            if (src) vkCmdCopyBuffer(cmd, src.buffer, mesh_args_buffer, (uint32_t)copies.size(), copies.data());
+            else seg_copy_regions(cmd, src_pieces, mesh_args_buffer, copies);   // (src.offset 0: the regions are the records')
             full_barrier(cmd);
             mesh_args = {mesh_args_buffer, (VkDeviceSize)mesh_args_at * 16, (VkDeviceSize)n * 16, 0};
         }
+    }
+    // (longshot, SegBind: the pre-pass point, design 3.1) what the draw reads through fixed function whose bytes lie across a
+    // segmented domain's cut, gathered into the recording's arena: a vertex stream (one bound whole: to its pool's end, clipped to the
+    // domain), the indices (a direct draw's count x unit; an indexed indirect one's whole extent, O9), the indirect or mesh draw
+    // arguments (max x stride). A count is 4 bytes on a 4-byte boundary and never crosses a cut (checked: left out if it did). With the
+    // uniform buffers build_descriptors queued they are recorded here, outside the pass and before the mesh fallback's dispatches,
+    // between two full barriers: exact, for a pass break each (plan R1c). The gathered refs are this draw's: never kept in kept_vb,
+    // vertex_set or last_ib
+    SegArenaRef seg_vb[16], seg_ib, seg_args;
+    uint64_t seg_vb_bytes[16]{};
+    bool seg_vertex = false;
+    // (nothing built: no gather, and no refusal, of an earlier build or signature that was left out; its lost flag would leave this
+    // draw out too)
+    if (same_desc) seg_build().reset();
+    if (gpu_span_any() && !(p.fallback && d.mesh)) {
+        const auto gather = [&](uint64_t gpu, uint64_t bytes, const SpanRef& span, uint64_t align, const char* what) -> SegArenaRef {
+            const SegArenaRef a = span ? seg_arena_take(bytes, align) : SegArenaRef{};
+            if (!a) {
+                seg_lost(what, p.key, gpu, bytes);
+                return {};
+            }
+            seg_build().pending.push_back({span, a});
+            return a;
+        };
+        if (!d.mesh) {
+            for (uint32_t b = 0; b < 15; b++) {
+                const uint64_t vx_addr = s.vbuf[b].address, vx_bytes = vertex_gather_bytes(s, b);
+                if (!vx_addr || gpu_span_pieces(vx_addr, vx_bytes) < 2 || gpu_buffer_bind(vx_addr, vx_bytes, false)) continue;
+                seg_vb[b] = gather(vx_addr, vx_bytes, gpu_span_bind(vx_addr, vx_bytes, false), 16,
+                                   "a vertex stream across a segment's cut not gathered (not bound, or no arena room)");
+                seg_vb_bytes[b] = vx_bytes, seg_vertex = true;
+            }
+            const uint32_t unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
+            if (d.prim == NVN_DRAW_PRIMITIVE_QUADS) {   // (its indices are read on the CPU into the stream)
+            } else if (d.indirect && d.max >= 0 && d.stride >= 0) {
+                if (gpu_span_pieces(d.indirect, indirect_bytes(d)) > 1 && !gpu_buffer_bind(d.indirect, indirect_bytes(d), false))
+                    seg_args = gather(d.indirect, indirect_bytes(d), gpu_span_bind(d.indirect, indirect_bytes(d), false), 4,
+                                      "indirect draw arguments across a segment's cut not gathered");
+                if (d.count_addr && gpu_span_pieces(d.count_addr, 4) > 1)
+                    seg_lost("an indirect draw count across a segment's cut (never gathered)", p.key, d.count_addr, 4);
+                if (d.indexed) {
+                    SpanLayout l;
+                    const uint64_t ix_bytes = gpu_span_layout(d.ibuf, 4, &l) && l.hi > d.ibuf ? std::min(index_extent(d), l.hi - d.ibuf)
+                                                                                             : index_extent(d);
+                    if (gpu_span_pieces(d.ibuf, ix_bytes) > 1 && !gpu_buffer_bind(d.ibuf, ix_bytes, false))
+                        seg_ib = gather(d.ibuf, ix_bytes, gpu_span_bind(d.ibuf, ix_bytes, false), unit,
+                                        "an indexed indirect draw's index extent across a segment's cut not gathered");
+                }
+            } else if (!d.indirect && d.indexed) {
+                if (gpu_span_pieces(d.ibuf, index_bytes(d)) > 1 && !gpu_buffer_bind(d.ibuf, index_bytes(d), false))
+                    seg_ib = gather(d.ibuf, index_bytes(d), gpu_span_bind(d.ibuf, index_bytes(d), false), unit,
+                                    "indices across a segment's cut not gathered");
+            }
+        } else if (d.indirect && !mesh_conv_buf && !mesh_args.buffer && d.max >= 0 && d.stride >= 0) {   // (a native mesh draw)
+            if (d.count_addr && gpu_span_pieces(d.count_addr, 4) > 1)
+                seg_lost("a mesh draw count across a segment's cut (never gathered)", p.key, d.count_addr, 4);
+            if (gpu_span_pieces(d.indirect, mesh_args_bytes(d)) > 1 && !gpu_buffer_bind(d.indirect, mesh_args_bytes(d), false))
+                if (const SegArenaRef a = gather(d.indirect, mesh_args_bytes(d), gpu_span_bind(d.indirect, mesh_args_bytes(d), false), 4,
+                                                 "mesh draw arguments across a segment's cut not gathered"))
+                    mesh_args = {a.buffer, a.offset, a.size, a.address};
+        }
+        if (seg_build().lost) SKIP_HERE();
+    }
+    if (!seg_build().pending.empty()) {
+        end_pass(cmd);
+        full_barrier(cmd, "barrier (before segment gathers)");
+        for (const SegGather& g : seg_build().pending) seg_gather(cmd, g.src, g.dst, 0);
+        full_barrier(cmd, "barrier (after segment gathers)");
+        seg_build().pending.clear();
+        st_seg_gather_breaks++;
     }
     const FallbackRole fallback_role = p.fallback && d.mesh ? fallback_role_of(p, s, at, d) : FallbackRole::None;
     if (fallback_role == FallbackRole::DepthOnly && fallback_list_held(d.indirect)) SKIP_HERE();
@@ -7903,6 +9006,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         FINE_SCOPE(FT_BINDPL);
         FINE_N(FC_BIND_PIPE, 1);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl), last_pipeline = pl;
+        private_memory_bound(pl, p, false);   // (RX_VK_LMEM_LOG)
         if (p.fallback) {
             // A static-stride pipeline invalidates the dynamic strides, even with no vertex bindings.
             // Drop both bind-skip caches; the resolved buffer references themselves are still reusable.
@@ -7914,6 +9018,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         FINE_SCOPE(FT_BINDDESC);
         if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p)) SKIP_HERE();
         last_desc_valid = true, last_desc_prog = &p, last_desc_bind = s.bind_gen, last_desc_reg = reg_gen;
+        last_desc_seg_gathered = seg_build().gathered, last_desc_seg_pieces = seg_build().pieces;   // (SegBind)
+        last_desc_seg_stamp = seg_build().stamp;
         last_desc_ub = ub_gen, last_desc_dgen = dgen;
         last_desc_fp_on = desc_fp_on;
         if (desc_fp_on)   // (Descriptor reuse: what its handles resolved; the next such draw may keep it through other slots' churn)
@@ -8075,7 +9181,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             }
             if (d.max < 0 || d.stride < 0) SKIP_HERE();   // (longshot: the game's ints; a negative count was ~4e9 draws)
             if (!mesh_args.buffer) {
-                mesh_args = gpu_buffer_bind(d.indirect, (uint64_t)std::max(d.max, 1) * std::max(d.stride, 12), false);
+                mesh_args = gpu_buffer_bind(d.indirect, mesh_args_bytes(d), false);
                 if (!mesh_args) SKIP_HERE();
             }
             const uint32_t step = mesh_args.buffer == mesh_args_buffer && mesh_args_buffer ? 16u : (uint32_t)std::max(d.stride, 12);
@@ -8120,7 +9226,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     const uint64_t vstamp = gpu_bind_stamp();
     bool vertex_complete = true;   // (longshot: every stream bound; else a zero_buffer stands in, and a count means nothing)
-    if (!vertex_set_same(vstamp, vaddr, vsize, vstride_key, vertex_set.stamp, vertex_set.addr, vertex_set.size,
+    if (seg_vertex || !vertex_set_same(vstamp, vaddr, vsize, vstride_key, vertex_set.stamp, vertex_set.addr, vertex_set.size,
                          vertex_set.stride, vertex_set.on)) {
         VkBuffer vbufs[16];
         VkDeviceSize voffs[16], vsizes[16], vstrides[16];
@@ -8128,6 +9234,10 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         for (uint32_t b = 0; b < 16; b++) {
             vbufs[b] = zero_buffer, voffs[b] = 0, vsizes[b] = 65536, vstrides[b] = 0;
             if (b == 15 || !s.vbuf[b].address) continue;
+            if (seg_vb[b]) {   // (SegBind: gathered into the arena: this draw's alone, never kept)
+                vbufs[b] = seg_vb[b].buffer, voffs[b] = seg_vb[b].offset, vsizes[b] = seg_vb_bytes[b], vstrides[b] = s.vstream[b].stride;
+                continue;
+            }
             const uint64_t vb_addr = s.vbuf[b].address, vb_size = std::max<uint64_t>(s.vbuf[b].size, 1);
             const uint64_t vb_stamp = gpu_bind_stamp();
             BufferRef r;
@@ -8153,7 +9263,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             last_vb_valid = true;
         }
         vertex_complete = complete;
-        if (complete && gpu_bind_stamp() == vstamp) {
+        if (complete && !seg_vertex && gpu_bind_stamp() == vstamp) {
             vertex_set.stamp = vstamp;
             for (int i = 0; i < 16; i++) {
                 const bool used = i != 15 && vaddr[i];
@@ -8205,13 +9315,16 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         // negative count or stride from the game is no draw
         if (d.max < 0 || d.stride < 0) SKIP_HERE();
         const int ind_stride = std::max(d.stride, d.indexed ? 20 : 16);
-        BufferRef args = gpu_buffer_bind(d.indirect, (uint64_t)std::max(d.max, 1) * (uint64_t)ind_stride, false);
+        BufferRef args = seg_args ? BufferRef{seg_args.buffer, seg_args.offset, seg_args.size, seg_args.address}   // (SegBind)
+                                  : gpu_buffer_bind(d.indirect, indirect_bytes(d), false);
         BufferRef cnt = d.count_addr ? gpu_buffer_bind(d.count_addr, 4, false) : BufferRef{};
         if (!args) SKIP_HERE();
         if (d.indexed) {
-            BufferRef ib = gpu_buffer_bind(d.ibuf, 4, false);
+            BufferRef ib = seg_ib ? BufferRef{seg_ib.buffer, seg_ib.offset, seg_ib.size, seg_ib.address}   // (SegBind: gathered)
+                                  : gpu_buffer_bind(d.ibuf, 4, false);
             if (!ib) SKIP_HERE();
             bind_index(cmd, ib.buffer, ib.offset, itype);
+            if (seg_ib) last_ib.on = false;   // (SegBind: a gathered extent is never kept as the bound index buffer)
             occ.issue();
             if (cnt) vkCmdDrawIndexedIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride);
             else vkCmdDrawIndexedIndirect(cmd, args.buffer, args.offset, std::max(d.max, 1), ind_stride);
@@ -8225,10 +9338,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         BufferRef ib;
         {
             FINE_SCOPE(FT_VERTEX);
-            ib = gpu_buffer_bind(d.ibuf, (uint64_t)std::max(d.count, 1) * unit, false);
+            ib = seg_ib ? BufferRef{seg_ib.buffer, seg_ib.offset, seg_ib.size, seg_ib.address}   // (SegBind: gathered)
+                        : gpu_buffer_bind(d.ibuf, index_bytes(d), false);
             if (!ib) SKIP_HERE();
             FINE_N(FC_IBIND, 1);
             bind_index(cmd, ib.buffer, ib.offset, itype);
+            if (seg_ib) last_ib.on = false;   // (SegBind: gathered indices are never kept as the bound index buffer)
         }
         FINE_SCOPE(FT_DRAWCALL);
         occ.issue();
@@ -10761,7 +11876,14 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                                   cp->stages[0].info.uses_cooperative_matrix, gameplay_network(cp->key)) ||
                                (force_stub && cp->stages[0].info.uses_cooperative_matrix &&
                                 (force_stub >= 2 || !gameplay_network(cp->key))));
-    if ((!cp || cp->failed || slow_network) && upscale_stub(cmd, s, compute_code_key(s))) return void(st_dispatches++);
+    const bool stub = !cp || cp->failed || slow_network;
+    if (stub && memory_admission_on()) {   // (longshot: what the stand-in may bind, admitted first: upscale_stub_demands)
+        DemandList& dl = demand_scratch();
+        dl.clear();
+        upscale_stub_demands(s, dl);
+        cmd = replay_admit(cmd, dl.data(), dl.size());
+    }
+    if (stub && upscale_stub(cmd, s, compute_code_key(s))) return void(st_dispatches++);
     if (slow_network) SKIP_DISPATCH(cp->key, "an earlier pass of a network left out here (its stand-in is the last pass)");
     if (!cp || !cp->ready.load(std::memory_order_acquire) || cp->failed) SKIP_DISPATCH(cp ? cp->key : compute_code_key(s), why_no_program(cp, s));
     {   // (longshot, RX_VK_SKIP_PROG=<key prefix,...>: those programs' dispatches left out, for diagnosis)
@@ -10793,18 +11915,19 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             logf("%s", line);
         }
     }
-    Program& p = const_cast<Program&>(*cp);
-    if (!p.layout) {
+    // (the program for the bound state; after the seam, p: it, or its segmented variant, SegBind)
+    Program& plain = const_cast<Program&>(*cp);
+    if (!plain.layout) {
         ParLock lk;
-        ensure_layout(p);
+        ensure_layout(plain);
     }
     // (the compute pipeline is compiled on a worker, not here with the recording lock held: AMD's compiler took 15-23 s on the
     // culling programs, every recording thread stopped behind it and the screen stayed black after the opening (6950 XT, RX 6600,
     // 2026-11-08). The dispatch waits up to 50 ms for it, which covers NVIDIA's compiles; one still compiling after that is left
     // out until it is ready, as graphics draws are. RX_VK_COMPUTE_WAIT=1: waited for, as before)
     static const bool compute_wait = env_on("RX_VK_COMPUTE_WAIT");
-    if (use.on) use.pipeline(p.compute_pipeline != VK_NULL_HANDLE, false);
-    if (!compute_wait && !p.compute_pipeline && !taau_key(p.key) && p.compute_state.load(std::memory_order_acquire) != 2) {
+    if (use.on) use.pipeline(plain.compute_pipeline != VK_NULL_HANDLE, false);
+    if (!compute_wait && !plain.compute_pipeline && !taau_key(plain.key) && plain.compute_state.load(std::memory_order_acquire) != 2) {
         int none = 0;
         // (a program read from the cache without its code, vk_progcache.cpp: its module made now, by the dispatch that starts its
         // pipeline. One whose code does not read is failed, and left out below. On Windows Intel the compiler's gate is only
@@ -10813,19 +11936,19 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         // waited for here. Its code is looked at once the CAS is won, under the cache's lock: before that, a worker started by
         // another dispatch may be clearing it, complete_from)
         bool on_worker = false;
-        const bool fresh = p.compute_state.compare_exchange_strong(none, 1) &&
-                           (program_cache_complete_ask(p, &on_worker) || on_worker ||
-                            (p.compute_state.store(2, std::memory_order_release), false));
+        const bool fresh = plain.compute_state.compare_exchange_strong(none, 1) &&
+                           (program_cache_complete_ask(plain, &on_worker) || on_worker ||
+                            (plain.compute_state.store(2, std::memory_order_release), false));
         if (on_worker) intel_gate_busy();
         std::shared_ptr<std::atomic<uint8_t>> made_how;   // (on_worker: how the worker made it, for the census)
         if (fresh) {
             { ParLock lk; pcache_init(); }
-            const Program* job = &p;
+            const Program* job = &plain;
             // (issue 496: one at a time on Intel: serial_builds_on)
             static const bool serial = serial_builds_on();
             // (one the prepare left in our cache is only asked for here: it comes back at once. Queued, it waited for a worker
             // behind their graphics builds, and its dispatch was left out)
-            const VkPipeline cached = on_worker ? VK_NULL_HANDLE : compute_pipeline_cached(p, true);
+            const VkPipeline cached = on_worker ? VK_NULL_HANDLE : compute_pipeline_cached(plain, true);
             if (on_worker) made_how = std::make_shared<std::atomic<uint8_t>>(0);
             // (longshot, compiler_service: MoltenVK) wanted from here until it is made or given up: the precompile behind the game
             // starts no giant meanwhile (precompile_handoff.h Board), and one this build could not make beside another giant compile
@@ -10895,9 +12018,9 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             if (use.on) use.pipeline(false, true);
             if (use.on && !on_worker) use.pipeline_made(cached ? 2 : 3);
             if (cached) {
-                p.compute_pipeline = cached;
+                plain.compute_pipeline = cached;
                 st_pipelines++;
-                p.compute_state.store(2, std::memory_order_release);
+                plain.compute_state.store(2, std::memory_order_release);
             } else {
                 auto failed = [job]() noexcept {
                     Program& q = const_cast<Program&>(*job);
@@ -10915,44 +12038,44 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         // (only the dispatch that started the build waits: later ones while it still compiles are left out at once, not 50 ms
         // each, which stalled every frame by 50 ms per compute program still building)
         const auto t0 = std::chrono::steady_clock::now();
-        while (fresh && p.compute_state.load(std::memory_order_acquire) != 2 &&
+        while (fresh && plain.compute_state.load(std::memory_order_acquire) != 2 &&
                std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(50))
             std::this_thread::sleep_for(std::chrono::microseconds(200));
-        if (use.on && made_how && p.compute_state.load(std::memory_order_acquire) == 2)
+        if (use.on && made_how && plain.compute_state.load(std::memory_order_acquire) == 2)
             use.pipeline_made(made_how->load(std::memory_order_relaxed));
-        if (p.compute_state.load(std::memory_order_acquire) != 2) {
+        if (plain.compute_state.load(std::memory_order_acquire) != 2) {
             static std::atomic<int> told{0};
-            if (told++ < 40) logf_at(log_debug, "vk: dispatch of %016llx left out: its compute pipeline is still compiling", (unsigned long long)p.key);
+            if (told++ < 40) logf_at(log_debug, "vk: dispatch of %016llx left out: its compute pipeline is still compiling", (unsigned long long)plain.key);
             if (skip_log_on())
-                skip_named(p.key, compute_retry_pending(p) ? "its compute pipeline waits to be tried again alone (RX_VK_ALONE_TRIES)"
-                                                           : "its compute pipeline is still compiling");
+                skip_named(plain.key, compute_retry_pending(plain) ? "its compute pipeline waits to be tried again alone (RX_VK_ALONE_TRIES)"
+                                                                   : "its compute pipeline is still compiling");
             st_pending_skips++;
             use.skipped();
             return;
         }
-        if (p.failed || !p.compute_pipeline) SKIP_DISPATCH(p.key, "its compute pipeline was not made");
+        if (plain.failed || !plain.compute_pipeline) SKIP_DISPATCH(plain.key, "its compute pipeline was not made");
     }
-    ParLock plk(!p.compute_pipeline);
-    if (!p.compute_pipeline && !taau_key(p.key)) {   // (a stood-in network is never compiled)
-        if (!program_cache_complete(p)) SKIP_DISPATCH(p.key, "its code did not read from the program cache");   // (read without its code: see above)
+    ParLock plk(!plain.compute_pipeline);
+    if (!plain.compute_pipeline && !taau_key(plain.key)) {   // (a stood-in network is never compiled)
+        if (!program_cache_complete(plain)) SKIP_DISPATCH(plain.key, "its code did not read from the program cache");   // (read without its code: see above)
         pcache_init();
-        VkComputePipelineCreateInfo ci = compute_pipeline_info(p, true);   // (RX_VK_NOOPT=1, as for graphics pipelines above)
+        VkComputePipelineCreateInfo ci = compute_pipeline_info(plain, true);   // (RX_VK_NOOPT=1, as for graphics pipelines above)
         const auto t0 = std::chrono::steady_clock::now();
         {   // (EvilOOT, 11-07: a freeze after Load was the driver's compiler on one compute pipeline, here, on the submit's thread)
             static std::atomic<int> told{0};
-            if (told++ < 400) logf_at(log_trace, "vk: compute pipeline of %016llx: compiling", (unsigned long long)p.key);
+            if (told++ < 400) logf_at(log_trace, "vk: compute pipeline of %016llx: compiling", (unsigned long long)plain.key);
         }
-        const Tagged tagged(compute_tag(p));   // (what a slow compile's line names)
-        if (const VkResult made = cached_compute(&ci, &p.compute_pipeline); made != VK_SUCCESS) {
+        const Tagged tagged(compute_tag(plain));   // (what a slow compile's line names)
+        if (const VkResult made = cached_compute(&ci, &plain.compute_pipeline); made != VK_SUCCESS) {
             static std::atomic<int> told{0};
-            if (told++ < 20) logf("vk: compute pipeline of %016llx not made (%d)", (unsigned long long)p.key, (int)made);
-            p.compute_pipeline = VK_NULL_HANDLE;
-            p.failed = true;
-            SKIP_DISPATCH(p.key, "its compute pipeline was not made");
+            if (told++ < 20) logf("vk: compute pipeline of %016llx not made (%d)", (unsigned long long)plain.key, (int)made);
+            plain.compute_pipeline = VK_NULL_HANDLE;
+            plain.failed = true;
+            SKIP_DISPATCH(plain.key, "its compute pipeline was not made");
         }
         {
             const int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-            if (ms >= 200) logf("vk: compute pipeline of %016llx: SLOW compile, %lld ms", (unsigned long long)p.key, (long long)ms);
+            if (ms >= 200) logf("vk: compute pipeline of %016llx: SLOW compile, %lld ms", (unsigned long long)plain.key, (long long)ms);
         }
         st_pipeline_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
         st_pipelines++;
@@ -10960,11 +12083,63 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     }
     if (plk.on) par_mutex().unlock(), plk.on = false;
     dclock.t_pipe = slow_dispatch_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    if (memory_admission_on()) {   // (longshot: its buffers admitted before the first is bound: vk_internal.h memory_admit)
+        DemandList& dl = demand_scratch();
+        dl.clear();
+        dispatch_demands(s, plain, indirect, dl);
+        cmd = replay_admit(cmd, dl.data(), dl.size());
+    }
+    // (longshot, SegBind: after the seam) a dispatch whose descriptors are bound as pieces runs its segmented variant, as draw() does;
+    // its compute pipeline made here, synchronously: never left out by the 50 ms give-up above, which is the plain one's. One that
+    // does not translate or compile is left out, logged and counted
+    Program* seg = nullptr;
+    if (seg_variants_on()) {
+        bool refused = false;
+        const SegSig sig = seg_sig_of(s, plain, &refused);
+        if (refused) SKIP_HERE();
+        if (sig.hash != 0) {
+            const Program* sp = program_segmented(s, plain, sig, types);
+            if (!sp) {
+                seg_variant_lost(plain, sig);
+                SKIP_HERE();
+            }
+            seg = const_cast<Program*>(sp);
+            ParLock lk;
+            if (!seg->layout) ensure_layout(*seg);
+            if (!seg->compute_pipeline && !seg->failed && !taau_key(seg->key)) {
+                pcache_init();
+                VkComputePipelineCreateInfo ci = compute_pipeline_info(*seg, true);
+                if (const VkResult made = cached_compute(&ci, &seg->compute_pipeline); made != VK_SUCCESS || !seg->compute_pipeline) {
+                    seg->compute_pipeline = VK_NULL_HANDLE, seg->failed = true;
+                    seg_variant_lost(plain, sig);
+                }
+            }
+            if (seg->failed) SKIP_HERE();
+        }
+    }
+    Program& p = seg ? *seg : plain;
     end_pass(cmd);
     static const bool no_grid_patch = env_on("RX_VK_NO_GRID_PATCH");
     grid_patch_want = indirect && !no_grid_patch, grid_patch_at = UINT64_MAX;
     build_descriptors(s, p);
     grid_patch_want = false;
+    if (seg_build().lost) SKIP_HERE();   // (SegBind: a piece array or a gather it needs could not be made: seg_lost)
+    SegArenaRef seg_args;   // (SegBind: an indirect grid across a segment's cut, gathered into the arena with the uniform buffers)
+    if (indirect && gpu_span_any() && gpu_span_pieces(indirect, 12) > 1 && !gpu_buffer_bind(indirect, 12, false)) {
+        const SpanRef sp = gpu_span_bind(indirect, 12, false);
+        seg_args = sp ? seg_arena_take(12, 4) : SegArenaRef{};
+        if (!seg_args) {
+            seg_lost("an indirect dispatch's grid across a segment's cut not gathered (not bound, or no arena room)", p.key, indirect, 12);
+            SKIP_HERE();
+        }
+        seg_build().pending.push_back({sp, seg_args});
+    }
+    if (!seg_build().pending.empty()) {   // (SegBind: outside any pass (end_pass above), between two full barriers)
+        full_barrier(cmd, "barrier (before segment gathers)");
+        for (const SegGather& g : seg_build().pending) seg_gather(cmd, g.src, g.dst, 0);
+        full_barrier(cmd, "barrier (after segment gathers)");
+        seg_build().pending.clear();
+    }
     dclock.t_desc = slow_dispatch_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (dump_on())
         logf("vk: dump-in %03d dispatch %ux%ux%u prog %016llx:%s", dump_seq(), x, y, z, (unsigned long long)p.key,
@@ -11016,14 +12191,17 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     if (taau_stand_in(cmd, s, p)) return void(st_dispatches++);
     if (!p.compute_pipeline) SKIP_DISPATCH(p.key, "no compute pipeline (a network whose stand-in did not take it)");
     dump_ssbos(cmd, p, "before");
-    if (!p.dispatched.load(std::memory_order_relaxed)) compute_variant_note(p.key, p.variant);   // (which variant: this install's own)
-    if (!p.dispatched.exchange(true, std::memory_order_relaxed)) compute_note(p.key), state_record_compute(p.key);
+    if (p.seg.hash == 0) {   // (SegBind: a segmented variant is never noted, nor in the state list)
+        if (!p.dispatched.load(std::memory_order_relaxed)) compute_variant_note(p.key, p.variant);   // (which variant: this install's own)
+        if (!p.dispatched.exchange(true, std::memory_order_relaxed)) compute_note(p.key), state_record_compute(p.key);
+    }
     if (p.optimize_owed.load(std::memory_order_relaxed) && p.optimize_owed.exchange(false, std::memory_order_acq_rel)) {
         Program* q = &p;
         jobs_push_serial([q] { compute_optimize(*q); });
     }
     const VkPipeline optimized = p.compute_optimized.load(std::memory_order_acquire);   // (compute_optimize)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, optimized ? optimized : p.compute_pipeline);
+    private_memory_bound(optimized ? optimized : p.compute_pipeline, p, true);   // (RX_VK_LMEM_LOG: the pipeline bound)
     if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) SKIP_DISPATCH(p.key, "its descriptors were not bound");
     push_constants(cmd, p, nullptr);
     gprof_begin(cmd);
@@ -11072,7 +12250,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             if (gpu_dump_on && stats_query.cmd && stats_prog_wanted(p.key)) stats_query.state = &s, stats_query.prog = p.key;
         }
         if (indirect) {
-            BufferRef args = gpu_buffer_bind(indirect, 12, false);
+            BufferRef args = seg_args ? BufferRef{seg_args.buffer, seg_args.offset, seg_args.size, seg_args.address}   // (SegBind)
+                                      : gpu_buffer_bind(indirect, 12, false);
             if (!args) SKIP_DISPATCH(p.key, "its indirect grid's buffer was not bound");
             if (grid_patch_at != UINT64_MAX) {   // (PR 252) the grid as the GPU has it, into the program's c0 (the full barrier
                 // above: the pass that wrote the arguments is done)
@@ -11366,6 +12545,18 @@ std::string load_fallback_path() {
     return notes.substr(0, notes.find_last_of("\\/") + 1) + "longshot_load_start.txt";
 }
 void program_layout(Program& p) { ensure_layout(p); }
+void draw_layouts_report() {
+    if (dev.fixes.set_for_tables)
+        logf("vk: read_write textures (RX_VK_SET_FOR_TABLES): %lld programs given a descriptor set, not pushed, because a stage has "
+             "more storage images and storage texel buffers than the %llu read_write textures a Metal function takes outside an "
+             "argument buffer",
+             (long long)st_sets_for_rw_textures.load(), (unsigned long long)kPushReadWriteTextures);
+    if (!dev.fixes.set_for_lengths) return;
+    logf("vk: storage buffer lengths (RX_VK_SET_FOR_LENGTHS): %lld programs given a descriptor set, not pushed, because a stage "
+         "reads a storage buffer's length, which MoltenVK leaves 0 in a pushed set (%lld of them laid out before their code was "
+         "read, by their global memory use)",
+         (long long)st_sets_for_lengths.load(), (long long)st_sets_for_lengths_unread.load());
+}
 std::vector<std::pair<uint64_t, uint64_t>> compute_variants_learned() { return compute_variants_read(); }
 void pipeline_cache_close() {
     try {   // (with the fetch lock on, bounded: a build stuck in the driver costs the play file, not the close)

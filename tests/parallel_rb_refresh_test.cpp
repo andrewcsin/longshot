@@ -17,6 +17,7 @@
 #include <unordered_map>
 #include <vector>
 #include <algorithm>
+#include "../gpu/vk/import_reach.h"
 
 struct FakeBuf {
     const char* name;
@@ -74,6 +75,7 @@ bool memory_rb_refresh(VkCommandBuffer up);
 std::mutex pools_mu;
 #include "rb_pool.inc"
 std::map<uint64_t, Pool> imported;
+#include "rb_table.inc"
 uint64_t mirror_epoch = 0;
 bool mirror_upload = false;
 #include "rb_writeback.inc"
@@ -115,18 +117,38 @@ thread_local uint64_t tl_seg = 0;
 uint32_t epoch = 0;
 #include "rb_texture.inc"
 
-/// A storage descriptor bound as vk_draw.cpp binds it (its actual code: the bare entries' guess, then the binding)
+/// A storage descriptor bound as vk_draw.cpp binds it: storage_binding's actual lines (the bare entries' guess, then the range
+/// bound; the descriptor's words given, Fritchii's native_global_bounds pass left out), then build_descriptors' actual binding
 struct Desc {
     uint32_t count;
     bool is_written;
     uint32_t cbuf_index, cbuf_offset;
 };
-BufferRef bind_storage(const Desc& d, uint64_t addr, uint64_t size, uint64_t* base_out) {
+struct Words {   // (the descriptor's address and size words, as storage_binding reads them from the stage's banks)
+    uint64_t addr, size;
+};
+struct Stage {};
+#include "rb_storagebinding.inc"
+StorageBinding storage_binding(const Words& s, const Stage&, const Desc& d, uint32_t, uint64_t salign) {
     static const uint64_t bare_read = 64ull << 20;   // (the device's reach)
-    const uint64_t salign = 16;                      // (minStorageBufferOffsetAlignment)
-    bool bare = false;
+    StorageBinding b;
+    b.addr = s.addr, b.size = s.size;
+#include "rb_storage.inc"
+    return b;
+}
+// (SegBind's piece path in the cut: only a segmented variant's descriptors take it; a plain one's P is 0, so it never runs here)
+#include "rb_span.inc"
+uint32_t gpu_span_pieces(uint64_t, uint64_t) { std::abort(); }
+SpanRef gpu_span_bind(uint64_t, uint64_t, bool) { std::abort(); }
+bool gpu_span_layout(uint64_t, uint64_t, SpanLayout*) { std::abort(); }
+BufferRef bind_storage(const Desc& d, uint64_t entry_addr, uint64_t entry_size, uint64_t* base_out) {
+    const Words s{entry_addr, entry_size};
+    const Stage st{};
+    const uint32_t k = 0;
+    const uint64_t salign = 16;   // (minStorageBufferOffsetAlignment)
+    const uint32_t P = 0;   // (a plain variant: no descriptor bound as pieces, SegBind)
 #include "rb_draw.inc"
-    (void)t0;
+    (void)t0, (void)size;
     *base_out = base;
     return b;
 }
@@ -160,7 +182,7 @@ void run_gpu() {
 void setup() {
     Pool p;
     p.lo = LO, p.hi = LO + SZ, p.buffer = &G, p.mirror = &M, p.mstate = Pool::MIRROR_ON;
-    imported.emplace(LO, p);
+    imported_add(std::move(p));
 }
 // (memory_begin_submission / memory_end_submission, modelled: the epoch, and the write-back of what was marked written)
 void begin_submission() {

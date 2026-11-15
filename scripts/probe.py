@@ -14,6 +14,8 @@ def half(h):
 
 def uf(v, mbits):
     e, m = v >> mbits, v & ((1 << mbits) - 1)
+    if e == 31 and m:
+        return math.nan
     return (m / (1 << mbits)) * 2.0 ** -14 if e == 0 else 1e30 if e == 31 else (1 + m / (1 << mbits)) * 2.0 ** (e - 15)
 
 

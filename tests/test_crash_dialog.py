@@ -141,7 +141,15 @@ int main(int argc, char **argv) {
     } else if (!strcmp(cmd, "epoch")) {
         printf("%lld\n", (long long)hos_crash_epoch(argv[2]));
     } else if (!strcmp(cmd, "atstart")) {   /* name shown-list now */
-        printf("%d\n", hos_crash_show_at_start(argv[2], argv[3], strtoll(argv[4], NULL, 10)));
+        printf("%d\n", hos_crash_show_at_start(argv[2], argv[3], strtoll(argv[4], NULL, 10), argc > 5 && atoi(argv[5])));
+    } else if (!strcmp(cmd, "cgevents")) {   /* a /proc/<pid>/cgroup file */
+        char *text = slurp(argv[2]), out[512];
+        printf("%d %s\n", hos_crash_cgroup_events(text ? text : "", out, sizeof out), out);
+        free(text);
+    } else if (!strcmp(cmd, "oomkills")) {   /* a memory.events file */
+        char *text = slurp(argv[2]);
+        printf("%ld\n", hos_crash_oom_kills(text ? text : ""));
+        free(text);
     } else if (!strcmp(cmd, "recname")) {
         char when[17] = "";
         printf("%d %s\n", hos_crash_record_name(argv[2], when), when);
@@ -155,6 +163,13 @@ int main(int argc, char **argv) {
         char *answer = strcmp(argv[2], "-") ? slurp(argv[2]) : NULL, out[1000], link[200];
         printf("%d|%s|%s\n", hos_crash_sent_text(out, sizeof out, answer, link, sizeof link), link, out);
         free(answer);
+    } else if (!strcmp(cmd, "window")) {   /* verdict stage cause record send report issue logs ("-": empty) */
+        char out[4096];
+        const char *v[4];
+        for (int i = 0; i < 4; i++) v[i] = strcmp(argv[5 + (i ? i + 1 : 0)], "-") ? argv[5 + (i ? i + 1 : 0)] : "";
+        const size_t n = hos_crash_window_text(out, sizeof out, atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), v[0], atoi(argv[6]),
+                                               v[1], v[2], v[3]);
+        printf("%zu\n%s", n, n ? out : "");
     } else {
         return 2;
     }
@@ -369,8 +384,16 @@ def source_checks():
     assert "HOS_STAGE_UNKNOWN" in helper_fn, "no log found: the stage is not known"
     ledger = dialog[dialog.index("static int ledger_add("):]
     assert "replace_text(path," in ledger[:ledger.index("\n}\n")], "the ledger is replaced whole, never read half-written"
-    report_fn = dialog[dialog.index("static void report(const Shown *s) {"):]
+    report_fn = dialog[dialog.index("static int make_report(const Shown *s, Made *out) {"):]
     assert "prune_reports(pending);" in report_fn[:report_fn.index("\n}\n")], "the saved reports are pruned"
+    window_fn = dialog[dialog.index("static int window_in_launcher(const Shown *s) {"):]
+    window_fn = window_fn[:window_fn.index("\n}\n")]
+    assert "spawn_exe(s->sender, args, 3, -1, &code) == 1 && code == 0" in window_fn, \
+        "the launcher's window has no time limit, and only its 0 means it was shown"
+    assert "remove_utf8(path);" in window_fn, "window.txt is removed once the launcher is done"
+    show_fn = dialog[dialog.index("static void show(Shown *s) {"):]
+    assert show_fn.index("if (window_in_launcher(s)) return;") < show_fn.index("ui_box("), \
+        "the launcher's window first, the boxes only when it could not be shown"
     record = (ROOT / "host/hos_crash_record.c").read_text(encoding="utf-8")
     quit_fn = record[record.index("void hos_crash_quit_asked(void) {"):]
     quit_fn = quit_fn[:quit_fn.index("\n}\n")]
@@ -498,6 +521,9 @@ def logic_checks(exe, menu, tmp, form):
     assert run(exe, "atstart", "crash-20261114T101112Z.txt", "crash-20261114T101112Z.txt\n", now).strip() == "0", "shown already"
     assert run(exe, "atstart", "crash-20261114T101112Z.txt", "crash-20261114T101112Z.txt.x\n", now).strip() == "1", "whole names"
     assert run(exe, "atstart", "unclean-20261114T101112Z.txt", "", now).strip() == "0", "an unclean end is not shown at a start"
+    assert run(exe, "atstart", "unclean-20261114T101112Z.txt", "", now, 1).strip() == "1", \
+        "an out-of-memory end is shown at a start (its helper may have been stopped with the game's scope)"
+    assert run(exe, "atstart", "unclean-20261114T101112Z.txt", "unclean-20261114T101112Z.txt\n", now, 1).strip() == "0"
     assert run(exe, "atstart", "crash-20261112T101112Z.txt", "", now).strip() == "0", "older than a day"
     assert run(exe, "atstart", "crash-20271114T101112Z.txt", "", now).strip() == "0", "from the future"
     print("PASS: a start shows a crash record of the last day nobody showed, never an unclean end")
@@ -526,6 +552,52 @@ def logic_checks(exe, menu, tmp, form):
     ok, link, text = run(exe, "senttext", "-").rstrip("\n").split("|", 2)
     assert (ok, link) == ("0", "") and "no answer" in text, text
     print("PASS: Send to the team: the launcher's sender=, offered for a crash record not sent yet, the answer's box")
+
+    # the window in the launcher: window.txt, the words it says what happened with
+    def window(*a):
+        n, text = run(exe, "window", *a).split("\n", 1)
+        return int(n), dict(l.split(": ", 1) for l in text.splitlines()) if text else {}
+    n, w = window(1, 2, 4, "crash-20261114T120000Z.txt", 1, "/g/bug-reports/pending/report-x.txt", "https://x/new?a=b c",
+                  "/g/logs")
+    assert n and w == {"verdict": "crash", "stage": "play", "cause": "memory", "record": "crash-20261114T120000Z.txt",
+                       "send": "yes", "report": "/g/bug-reports/pending/report-x.txt", "issue": "https://x/new?a=b c",
+                       "logs": "/g/logs"}, w
+    words = [window(v, s, c, "-", 0, "-", "-", "-")[1] for v, s, c in [(2, 0, 6), (3, 1, 1), (1, 3, 0), (1, 0, 2), (1, 0, 3),
+                                                                     (1, 0, 5)]]
+    assert [(x["verdict"], x["stage"], x["cause"]) for x in words] == [
+        ("unclean", "start", "ended"), ("start", "shaders", "files"), ("crash", "unknown", "unknown"),
+        ("crash", "start", "vulkan"), ("crash", "start", "window"), ("crash", "start", "driver")], words
+    assert words[0]["record"] == "" and words[0]["send"] == "no"
+    assert window(1, 0, 0, "-", 0, "-", "-", "/g/two\nlines")[0] == 0, "a value that would not keep to its line: no file"
+    print("PASS: the launcher's window: window.txt's words and paths, a line each")
+
+    # out of memory: the game's cgroup's memory.events, and the helper out of the game's scope
+    cg = tmp / "cgroup.txt"
+    cg.write_text("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-x-1.scope\n", encoding="utf-8")
+    assert run(exe, "cgevents", cg).strip() == \
+        "1 /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-x-1.scope/memory.events"
+    cg.write_text("0::/\n", encoding="utf-8")
+    assert run(exe, "cgevents", cg).strip() == "1 /sys/fs/cgroup/memory.events", "the root cgroup"
+    cg.write_text("12:memory:/x\n", encoding="utf-8")
+    assert run(exe, "cgevents", cg).split()[0] == "0", "cgroup v1 only: no count"
+    ev = tmp / "memory.events"
+    ev.write_text("low 0\nhigh 0\nmax 12\noom 3\noom_kill 2\noom_group_kill 0\n", encoding="utf-8")
+    assert run(exe, "oomkills", ev).strip() == "2"
+    ev.write_text("low 0\n", encoding="utf-8")
+    assert run(exe, "oomkills", ev).strip() == "-1"
+    dialog = (ROOT / "host/hos_crash_dialog.c").read_text(encoding="utf-8")
+    helper_fn = dialog[dialog.index("static int helper(const HosCrashArgs *a) {"):]
+    helper_fn = helper_fn[:helper_fn.index("\n}\n")]
+    assert helper_fn.index("oom_before = oom_kills(events);") < helper_fn.index("own_scope();") < helper_fn.index("wait_game("), \
+        "the game's OOM count read, then out of its scope, before the wait"
+    assert "if (name[0] && !r.oom) ledger_add" in helper_fn and "if (name[0] && r.oom) ledger_add" in helper_fn, \
+        "an out-of-memory end is listed as shown only after its window"
+    held = helper_fn.index("sigprocmask(SIG_BLOCK, &term, NULL);")
+    assert held < helper_fn.index("wait_game(") < helper_fn.index("mark_oom(") < helper_fn.index("sigprocmask(SIG_UNBLOCK, &term, NULL);"), \
+        "SIGTERM held back from the wait until the record says out of memory (systemd stops the scope right after the kill)"
+    scope_fn = dialog[dialog.index("static void own_scope(void) {"):]
+    assert '"StartTransientUnit"' in scope_fn and '"PIDs", "au", "1", pid' in scope_fn and "waited >= 2000" in scope_fn[:scope_fn.index("\n}\n")]
+    print("PASS: out of memory: the game's oom_kill count, the record marked, shown at a start, the helper out of the scope")
 
     # the log: what it says, the stage
     def facts(*lines):
@@ -621,6 +693,9 @@ def logic_checks(exe, menu, tmp, form):
     assert verdict(quit_crash, plain)[0] == CRASH, "a crash after a quit still shows (as PR 498 counts it)"
     unclean = record("unclean", reason="ended without a clean exit", crash_handler="not observed")
     assert verdict(unclean, plain)[:2] == (UNCLEAN, ENDED)
+    oom = record("unclean", reason="ended without a clean exit", oom_kill="yes")
+    assert verdict(oom, plain)[:2] == (UNCLEAN, MEMORY), "the OOM killer's end: out of memory, not ended from outside"
+    assert "ran out of memory" in verdict(oom, plain)[4]
     assert "ended without a crash report" in verdict(unclean, plain)[4]
     assert verdict(unclean, log("[hos host] boot: LOW MEMORY: 7000 MB of memory"))[:2] == (UNCLEAN, MEMORY)
     assert verdict(unclean, plain, 1, 1)[0] == UNCLEAN, "Task Manager's End task: exit code 1"
@@ -782,6 +857,9 @@ def behaviour(cc, tmp):
     sender.write_text("""#!/bin/sh
 echo "$*" >> "$2/sender-calls.txt"
 case "$1" in
+--crash-window)   # (an older launcher, or one that could not open a window: the boxes here show instead)
+    [ -n "$SENDER_WINDOW" ] || exit 3
+    cp "$3" "$2/window-seen.txt"; exit "$SENDER_WINDOW" ;;
 --crash-preview) printf '{"version": "vtest-1"}\\n' > "$4"; printf 'Version: vtest-1\\nCrash: 0xc0000005 (read) at driver+0x39a0\\n' > "$5" ;;
 --crash-send)
     if [ "$SENDER_ANSWER" = no ]; then printf 'sent: no\\nsaid: The crash server is busy.\\nlink: \\n' > "$5"; exit 1; fi
@@ -798,7 +876,8 @@ esac
                       extra={"SENDER_ANSWER": answer})
         kinds = [e[0] for e in got]
         calls = (folder / "sender-calls.txt").read_text(encoding="utf-8").splitlines()
-        assert [c.split()[0] for c in calls] == ["--crash-preview", "--crash-send"], calls
+        assert [c.split()[0] for c in calls] == ["--crash-window", "--crash-preview", "--crash-send"], calls
+        calls = calls[1:]
         record = calls[0].split()[2]
         assert calls[0].split()[1] == str(folder) and re.fullmatch(r"crash-\d{8}T\d{6}Z(-\d+-\d+)?\.txt", record), calls
         assert got[0][1].split("\n")[-1].startswith("Send to the team|Report|Open the log folder|Close"), got[0]
@@ -816,6 +895,27 @@ esac
             assert got[3][1].split("\n")[-1].startswith("Send to the team|"), "not sent: offered still"
         assert not list((folder / "bug-reports/pending").glob("sending-*")), "the report's files go once the window is done"
     print("PASS: Send to the team: the launcher's preview shown, Show all of it, Send, the answer and its link, offered once")
+
+    # The window in the launcher: shown there (its 0), no box here; window.txt says what happened and is removed after
+    folder = home / "window-shown"
+    folder.mkdir()
+    (folder / "longshot_version.txt").write_text("version=vtest-1\nsender=%s\n" % sender, encoding="utf-8")
+    _, got = game("crash", folder=folder, extra={"SENDER_WINDOW": "0"})
+    assert boxes(got) == [] and [e[0] for e in got] == ["END"], got
+    calls = (folder / "sender-calls.txt").read_text(encoding="utf-8").splitlines()
+    assert len(calls) == 1 and calls[0].split()[:2] == ["--crash-window", str(folder)], calls
+    seen = dict(l.split(": ", 1) for l in (folder / "window-seen.txt").read_text(encoding="utf-8").splitlines())
+    assert (seen["verdict"], seen["send"]) == ("crash", "yes") and re.fullmatch(r"crash-\d{8}T\d{6}Z(-\d+-\d+)?\.txt", seen["record"]), seen
+    assert Path(seen["report"]).name.startswith("report-") and Path(seen["report"]).is_file(), "Report's text, saved for the launcher"
+    assert seen["issue"].startswith("https://git.magicbean.dev/") and seen["logs"], seen
+    assert not list((folder / "bug-reports/pending").glob("window-*")), "window.txt is removed once the launcher is done"
+    # (it answered something else: the boxes show)
+    folder = home / "window-failed"
+    folder.mkdir()
+    (folder / "longshot_version.txt").write_text("version=vtest-1\nsender=%s\n" % sender, encoding="utf-8")
+    _, got = game("crash", folder=folder, buttons="3", extra={"SENDER_WINDOW": "1"})
+    assert boxes(got) == ["Longshot closed unexpectedly"], got
+    print("PASS: the launcher's window: shown there with window.txt, the boxes only when it can't")
 
     # Report: what it holds, and what it never does
     folder = home / "Longshot report"

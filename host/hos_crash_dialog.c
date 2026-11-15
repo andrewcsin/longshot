@@ -344,10 +344,19 @@ static int ledger_add(const char *dir, const char *name, int all) {
     free(old), free(out.s);
     return ok;
 }
-typedef struct Newest { const char *shown; int64_t now; char name[128]; } Newest;
+typedef struct Newest { const char *shown, *pending; int64_t now; char name[128]; } Newest;
 static void newest_unshown(const char *name, void *user) {
     Newest *n = (Newest *)user;
-    if (hos_crash_show_at_start(name, n->shown, n->now) && (!n->name[0] || strcmp(name, n->name) > 0))
+    int oom = 0;
+    char path[PATH_MAX_UTF8];
+    if (hos_crash_record_name(name, NULL) == 2 && join(path, sizeof path, n->pending, name)) {   /* (unclean: out of memory?) */
+        char *text = read_text(path, 64 << 10, NULL);
+        HosCrashRecord r;
+        hos_crash_record_parse(text ? text : "", &r);
+        oom = r.oom;
+        free(text);
+    }
+    if (hos_crash_show_at_start(name, n->shown, n->now, oom) && (!n->name[0] || strcmp(name, n->name) > 0))
         snprintf(n->name, sizeof n->name, "%s", name);
 }
 
@@ -895,7 +904,16 @@ static void prune_reports(const char *pending) {
         if (join(path, sizeof path, pending, r.names[i])) remove_utf8(path);
     }
 }
-static void report(const Shown *s) {
+/* Report's report: its text, saved beside the crash records (bug-reports/pending/report-<UTC>.txt; local is that path as the
+   system writes paths, "" when it could not be saved), and the issue form filled in for it. 0 when there is no text */
+typedef struct Made {
+    char *text;
+    size_t n;
+    char local[PATH_MAX_UTF8];
+    char url[HOS_CRASH_LINK_MAX + 1];
+} Made;
+static int make_report(const Shown *s, Made *out) {
+    memset(out, 0, sizeof *out);
     Report in;
     memset(&in, 0, sizeof in);
     in.verdict = s->verdict, in.stage = s->stage, in.cause = s->cause;
@@ -907,49 +925,54 @@ static void report(const Shown *s) {
     char record_version[160] = "";
     if (s->record) hos_crash_record_value(s->record, "version", record_version, sizeof record_version);
     snprintf(in.version, sizeof in.version, "%s", f->version[0] ? f->version : record_version[0] ? record_version : "not known");
-    size_t n = 0;
-    char *text = report_text(&in, &n);
-    if (!text) return;
-    /* (beside the crash records: bug-reports/pending/report-<UTC>.txt) */
+    out->text = report_text(&in, &out->n);
+    if (!out->text) return 0;
     char pending[PATH_MAX_UTF8], path[PATH_MAX_UTF8], leaf[64], stamp[17];
     utc_now(stamp);
     snprintf(leaf, sizeof leaf, "report-%s.txt", stamp);
-    const int saved = pending_of(s->dir, pending, sizeof pending) && join(path, sizeof path, pending, leaf) && write_text(path, text, n);
+    const int saved = pending_of(s->dir, pending, sizeof pending) && join(path, sizeof path, pending, leaf) &&
+                      write_text(path, out->text, out->n);
     if (saved) prune_reports(pending);
-    const int copied = clipboard(text);
-    char headline[160], title[200], what[400], url[HOS_CRASH_LINK_MAX + 1];
+    char headline[160], title[200], what[400];
     hos_crash_headline(headline, sizeof headline, hos_crash_title(s->verdict), s->stage);
     snprintf(title, sizeof title, "Game: %s", headline);
     snprintf(what, sizeof what, "%s. %s (The report from the crash window is pasted below.)", headline,
              hos_crash_cause_text(s->cause));
-    hos_crash_issue_url(url, sizeof url, title, in.version, f->gpu[0] ? in.gpu : "", in.system, what);
-    const int opened = open_thing(url);
-    char local[PATH_MAX_UTF8];   /* (the saved report, as the system writes paths: what the box names and Open the report opens) */
+    hos_crash_issue_url(out->url, sizeof out->url, title, in.version, f->gpu[0] ? in.gpu : "", in.system, what);
     {   /* (one separator between names: the game folder ends with one; a share's leading two kept) */
         const char *from = saved ? path : "";
         size_t o = 0;
-        for (size_t i = 0; from[i] && o + 1 < sizeof local; i++) {
+        for (size_t i = 0; from[i] && o + 1 < sizeof out->local; i++) {
             const int sep = from[i] == '/' || from[i] == '\\';
-            if (sep && i > 1 && o && (local[o - 1] == '/' || local[o - 1] == '\\')) continue;
+            if (sep && i > 1 && o && (out->local[o - 1] == '/' || out->local[o - 1] == '\\')) continue;
 #ifdef _WIN32
-            local[o++] = sep ? '\\' : from[i];
+            out->local[o++] = sep ? '\\' : from[i];
 #else
-            local[o++] = from[i];
+            out->local[o++] = from[i];
 #endif
         }
-        local[o] = 0;
+        out->local[o] = 0;
     }
+    return 1;
+}
+static void report(const Shown *s) {
+    Made *made = (Made *)malloc(sizeof *made);
+    if (!made || !make_report(s, made)) {
+        free(made);
+        return;
+    }
+    const int copied = clipboard(made->text), opened = open_thing(made->url), saved = made->local[0] != 0;
     char *m = (char *)malloc(PATH_MAX_UTF8 + 1024);
-    if (m) hos_crash_ready_text(m, PATH_MAX_UTF8 + 1024, copied, opened, saved ? local : NULL, HOS_CRASH_ISSUES);
+    if (m) hos_crash_ready_text(m, PATH_MAX_UTF8 + 1024, copied, opened, saved ? made->local : NULL, HOS_CRASH_ISSUES);
     const char *const buttons[] = {"Open the report", "Done"};
     for (int shown = 0;; shown++) {
         const int hit = box_serving("Longshot: report ready", m ? m : "", saved ? buttons : buttons + 1, saved ? 2 : 1);
         /* (no box could be shown at all: the saved report opened instead, so the player has it in front of them) */
-        if (hit == -2 && !shown && saved) open_thing(local);
+        if (hit == -2 && !shown && saved) open_thing(made->local);
         if (!saved || hit != 0) break;
-        open_thing(local);
+        open_thing(made->local);
     }
-    free(m), free(text);
+    free(m), free(made->text), free(made);
 }
 /* ---- Send to the team: crash_report.py's report, made and sent by the launcher (sender=, hos_crash_sender) ---- */
 static int spawn_exe(const char *exe_path, const char *const *args, int n, int wait_ms, int *code);
@@ -1030,9 +1053,37 @@ static int send_report(const Shown *s) {
     free(m.s), remove_utf8(payload), remove_utf8(shown), remove_utf8(answer);
     return sent;
 }
+/* The window in the launcher (HOS_CRASH_WINDOW_ARG): 1 when it showed it and the player closed it, 0 to show the boxes here */
+static int window_in_launcher(const Shown *s) {
+    if (!s->sender[0]) return 0;
+    enum { WINDOW_CAP = 2 * PATH_MAX_UTF8 + HOS_CRASH_LINK_MAX + 512 };
+    Made *made = (Made *)calloc(1, sizeof *made);
+    char *text = (char *)malloc(WINDOW_CAP);
+    char folder[PATH_MAX_UTF8], pending[PATH_MAX_UTF8], path[PATH_MAX_UTF8], leaf[64], stamp[17];
+    int shown = 0;
+    if (made && text && make_report(s, made) && pending_of(s->dir, pending, sizeof pending)) {
+        log_folder(s, folder, sizeof folder);
+        const int send = hos_crash_send_offered(s->record_name, 1, s->record_name && sent_already(s));
+        const size_t n = hos_crash_window_text(text, WINDOW_CAP, s->verdict, s->stage, s->cause, s->record_name, send,
+                                               made->local, made->url, folder);
+        utc_now(stamp);
+        snprintf(leaf, sizeof leaf, "window-%s.txt", stamp);
+        if (n && join(path, sizeof path, pending, leaf) && write_text(path, text, n)) {
+            /* (no time limit: the launcher's window is the window, open as long as the player keeps it) */
+            const char *const args[] = {HOS_CRASH_WINDOW_ARG, s->dir, path};
+            int code = 1;
+            shown = spawn_exe(s->sender, args, 3, -1, &code) == 1 && code == 0;
+            remove_utf8(path);
+        }
+    }
+    if (made) free(made->text);
+    free(made), free(text);
+    return shown;
+}
 static void show(Shown *s) {
     char message[1400];
     find_sender(s);
+    if (window_in_launcher(s)) return;
     for (;;) {
         /* (Send to the team first when it can be: a crash record, the launcher's sender=, not sent already) */
         const int offered = hos_crash_send_offered(s->record_name, s->sender[0] != 0, s->record_name && sent_already(s));
@@ -1102,6 +1153,64 @@ static int wait_game(const HosCrashArgs *a, int *have_exit, unsigned long *code)
     return 1;
 #endif
 }
+#ifndef _WIN32
+/* (Linux) The game's cgroup's oom_kill count (hos_crash_oom_kills), from the memory.events path; -1 when it can't be read */
+static long oom_kills(const char *events) {
+    char *text = events[0] ? read_text(events, 4096, NULL) : NULL;
+    const long n = text ? hos_crash_oom_kills(text) : -1;
+    free(text);
+    return n;
+}
+/* (Linux) This helper out of the game's systemd scope, into a scope of its own (longshot-crash-<pid>.scope, through the
+   user manager's StartTransientUnit, as busctl asks it): the OOM killer ends the game, then systemd stops the scope the
+   game was in (DefaultOOMPolicy=stop) and everything in it, which must not be this helper. Where it can't (no systemd, or
+   in a Flatpak, which keeps the sandbox's processes in its scope), it stays; an out-of-memory end is then shown at the
+   next start (hos_crash_show_at_start). At most 2 s, its output nowhere, without the game's library paths */
+static void own_scope(void) {
+    char unit[64], pid[24];
+    snprintf(pid, sizeof pid, "%ld", (long)getpid());
+    snprintf(unit, sizeof unit, "longshot-crash-%s.scope", pid);
+    char *const argv[] = {"busctl", "--user", "--quiet", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                          "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))", unit, "fail", "2",
+                          "PIDs", "au", "1", pid, "CollectMode", "s", "inactive-or-failed", "0", NULL};
+    char *env[256];
+    int k = 0;
+    for (char **e = environ; *e && k < 255; e++)
+        if (strncmp(*e, "LD_LIBRARY_PATH=", 16) && strncmp(*e, "LD_PRELOAD=", 11)) env[k++] = *e;
+    env[k] = NULL;
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    pid_t child;
+    const int ok = posix_spawnp(&child, "busctl", &fa, NULL, argv, env) == 0;
+    posix_spawn_file_actions_destroy(&fa);
+    if (!ok) return;
+    for (int waited = 0;; waited += 20) {
+        int status;
+        const pid_t got = waitpid(child, &status, WNOHANG);
+        if (got == child || (got < 0 && errno != EINTR)) return;
+        if (waited >= 2000) {
+            kill(child, SIGKILL);
+            waitpid(child, &status, 0);
+            return;
+        }
+        sleep_ms(20);
+    }
+}
+#endif
+/* An unclean end the OOM killer made: "oom_kill: yes" added to its record (pending/name), and to *text */
+static void mark_oom(const char *dir, const char *name, char **text) {
+    char pending[PATH_MAX_UTF8], path[PATH_MAX_UTF8];
+    const size_t n = *text ? strlen(*text) : 0;
+    char *more = (char *)malloc(n + 32);
+    if (!more) return;
+    snprintf(more, n + 32, "%s%soom_kill: yes\n", *text ? *text : "", n && (*text)[n - 1] != '\n' ? "\n" : "");
+    if (pending_of(dir, pending, sizeof pending) && join(path, sizeof path, pending, name)) write_text(path, more, strlen(more));
+    free(*text);
+    *text = more;
+}
 static int helper(const HosCrashArgs *a) {
     Shown s;
     memset(&s, 0, sizeof s);
@@ -1114,8 +1223,33 @@ static int helper(const HosCrashArgs *a) {
     char *record = NULL;
     int have_exit = 0;
     unsigned long code = 0;
+#ifndef _WIN32
+    long oom_before = -1;
+    char events[PATH_MAX_UTF8] = "";
+    /* (SIGTERM held back until the run's record is written: systemd stops the game's scope at once after an OOM kill, this
+       helper with it where it could not leave it, and the record must say out of memory first; let through after it) */
+    sigset_t term;
+    sigemptyset(&term);
+    sigaddset(&term, SIGTERM);
+    if (a->mode == 1) sigprocmask(SIG_BLOCK, &term, NULL);
+    if (a->mode == 1) {   /* (the game's cgroup and its OOM count first, then out of the game's scope) */
+        char cgroup_path[64];
+        snprintf(cgroup_path, sizeof cgroup_path, "/proc/%llu/cgroup", (unsigned long long)a->pid);
+        char *cg = read_text(cgroup_path, 16 << 10, NULL);
+        if (!cg || !hos_crash_cgroup_events(cg, events, sizeof events)) events[0] = 0;
+        free(cg);
+        oom_before = oom_kills(events);
+        own_scope();
+    }
+#endif
+    int oom = 0;
     if (a->mode == 1) {
         if (!wait_game(a, &have_exit, &code)) return 0;
+#ifndef _WIN32
+        /* (at once: systemd stops the game's scope a moment after the kill, and its cgroup goes with it) */
+        const long oom_after = oom_kills(events);
+        oom = oom_before >= 0 && oom_after > oom_before;
+#endif
         /* (its marker becomes an unclean record once the process is gone; Windows lets go of the marker's lock a moment
            after the process ends, so a while) */
         for (int i = 0; i < 30; i++) {
@@ -1127,6 +1261,10 @@ static int helper(const HosCrashArgs *a) {
         }
         snprintf(run_id, sizeof run_id, "%s", a->run_id);
         record = run_record(a->dir, run_id, name, sizeof name);
+        if (oom && record && hos_crash_record_name(name, NULL) == 2) mark_oom(a->dir, name, &record);
+#ifndef _WIN32
+        sigprocmask(SIG_UNBLOCK, &term, NULL);
+#endif
     } else {
         char pending[PATH_MAX_UTF8], path[PATH_MAX_UTF8];
         if (pending_of(a->dir, pending, sizeof pending) && join(path, sizeof path, pending, a->record))
@@ -1139,7 +1277,7 @@ static int helper(const HosCrashArgs *a) {
     hos_crash_record_parse(record ? record : "", &r);
     if (find_run_log(log, a->log, run_id)) read_log(log, &s.who);
     s.verdict = hos_crash_verdict(&r, &log->facts, have_exit, code, 0);
-    if (a->mode == 2 && r.kind != 1) s.verdict = HOS_CRASH_QUIET;
+    if (a->mode == 2 && r.kind != 1 && !r.oom) s.verdict = HOS_CRASH_QUIET;
 #ifdef _WIN32
     /* (a logoff or a shutdown ended the game: no window, which would hold the shutdown up; nor listed as shown, so a crash
        record of the run is still shown at the next start) */
@@ -1157,8 +1295,11 @@ static int helper(const HosCrashArgs *a) {
         s.stage = log->found ? hos_crash_stage(&log->facts) : HOS_STAGE_UNKNOWN;
         s.cause = hos_crash_cause(s.verdict, &r, &log->facts, have_exit, code);
         s.record = record, s.record_name = name[0] ? name : NULL;
-        if (name[0]) ledger_add(a->dir, name, 0);   /* (before the window: a start meanwhile does not show it again) */
+        /* (before the window: a start meanwhile does not show it again. Out of memory: after it, so a helper that systemd
+           stopped with the game's scope (in a Flatpak) leaves it to the next start) */
+        if (name[0] && !r.oom) ledger_add(a->dir, name, 0);
         show(&s);
+        if (name[0] && r.oom) ledger_add(a->dir, name, 0);
     } else if (name[0]) {
         ledger_add(a->dir, name, 0);   /* (an end that says nothing: never shown at a start either) */
     }
@@ -1303,7 +1444,7 @@ void hos_crash_watch_start(int argc, char **argv) {
         if (!shown) {
             ledger_add(dir, NULL, 1);   /* (the first start with this window: what was pending before is not news) */
         } else {
-            Newest pick = {shown, (int64_t)time(NULL), ""};
+            Newest pick = {shown, pending, (int64_t)time(NULL), ""};
             each_name(pending, newest_unshown, &pick);
             if (pick.name[0] && ledger_add(dir, pick.name, 0)) {
                 hos_log("crash window: %s was not shown after its run: shown now", pick.name);

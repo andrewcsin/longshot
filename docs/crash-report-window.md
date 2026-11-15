@@ -47,6 +47,26 @@ The game logs what the report needs at startup, worded as the Insert menu's Bug 
 (the back end that started, `host/rx_backend.c`), and from the renderer (`gpu/vk/vk_main.cpp`) `report: gpu`,
 `report: cpu` (with the RAM) and `report: os`.
 
+## Out of memory (Linux)
+
+The kernel's out-of-memory killer ends the game with SIGKILL, so no crash handler runs: the end is unclean. systemd then
+stops the scope the game ran in (`DefaultOOMPolicy=stop`), and everything in it with it, which on its own would take the
+crash window's helper too: the player would see nothing. So `host/hos_crash_dialog.c`'s helper:
+
+- reads the game's cgroup's `memory.events` (`oom_kill`, the processes any OOM killer took there) when it starts, and
+  again the moment the game ends: when it grew, it writes `oom_kill: yes` into the run's unclean record, and the window
+  says the PC ran out of memory;
+- moves itself into a scope of its own (`longshot-crash-<pid>.scope`, the user manager's `StartTransientUnit` through
+  `busctl`) before it waits, so stopping the game's scope leaves it running. A Flatpak keeps its processes in its own
+  scope, so there it can't;
+- holds SIGTERM back from the wait until the record is written, so a stop of the scope it is still in comes after;
+- lists an out-of-memory end as shown only once its window is done. A helper that systemd stopped with the game leaves it
+  unlisted, and the next start shows it (`hos_crash_show_at_start`: crash records and out-of-memory ends, never another
+  unclean end).
+
+Tested in the game with `systemd-run --user --scope -p MemoryMax=1200M -p MemorySwapMax=0 -p OOMPolicy=stop`: the window
+right after the kill, and, with `busctl` out of reach (as in a Flatpak), at the next start.
+
 ## What a report holds, and what it never holds
 
 The fields are the ones the relay takes (Longshot-api's `telemetry/crash/report.go`), each capped there:

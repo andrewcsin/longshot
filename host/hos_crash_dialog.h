@@ -230,6 +230,7 @@ typedef struct HosCrashRecord {
     int quit;                 /* (unclean) the player had asked to quit: "quit_asked: yes" */
     uint32_t code;            /* exception: 0x... */
     int signal_number;
+    int oom;                  /* (unclean) the out-of-memory killer took the game: "oom_kill: yes" (the helper adds it) */
     char reason[40], module[160], run_id[33], when[17], uptime[24];
 } HosCrashRecord;
 static inline int hos_crash_record_value(const char *text, const char *key, char *out, size_t cap) {
@@ -257,6 +258,28 @@ static inline void hos_crash_record_parse(const char *text, HosCrashRecord *r) {
     if (hos_crash_record_value(text, "exception", v, sizeof v)) r->code = (uint32_t)strtoul(v, NULL, 16);
     if (hos_crash_record_value(text, "signal", v, sizeof v)) r->signal_number = atoi(v);
     r->quit = hos_crash_record_value(text, "quit_asked", v, sizeof v) && !strcmp(v, "yes");
+    r->oom = hos_crash_record_value(text, "oom_kill", v, sizeof v) && !strcmp(v, "yes");
+}
+/* (Linux) Out of memory. The kernel's OOM killer ends the game with SIGKILL: no handler runs, so the end is unclean, and
+   systemd then stops the game's whole scope (DefaultOOMPolicy=stop), the helper with it unless it left that scope. The
+   helper reads the game's cgroup's memory.events (its oom_kill: the processes any OOM killer took there) when the game
+   starts and when it ends, and writes "oom_kill: yes" in the unclean record when it grew */
+/* The memory.events file of the cgroup in /proc/<pid>/cgroup's text (cgroup v2: "0::<path>"): 0 when it has none */
+static inline int hos_crash_cgroup_events(const char *cgroup, char *out, size_t cap) {
+    for (const char *p = cgroup; p && *p; p = strchr(p, '\n'), p = p ? p + 1 : NULL) {
+        if (strncmp(p, "0::/", 4)) continue;
+        size_t n = 0;
+        while (p[3 + n] && p[3 + n] != '\n' && p[3 + n] != '\r') n++;
+        const int k = snprintf(out, cap, "/sys/fs/cgroup%.*s%smemory.events", (int)n, p + 3, n > 1 ? "/" : "");
+        return k > 0 && (size_t)k < cap;
+    }
+    return 0;
+}
+/* memory.events' oom_kill count; -1 when the text has none */
+static inline long hos_crash_oom_kills(const char *events) {
+    for (const char *p = events; p && *p; p = strchr(p, '\n'), p = p ? p + 1 : NULL)
+        if (!strncmp(p, "oom_kill ", 9)) return strtol(p + 9, NULL, 10);
+    return -1;
 }
 /* A crash in the graphics driver's own code: the record's module (a file name, never a path) */
 static inline int hos_crash_driver_module(const char *module) {
@@ -301,7 +324,7 @@ static inline int hos_crash_cause(int verdict, const HosCrashRecord *r, const Ho
     if (f->files && !f->map) return HOS_CAUSE_FILES;
     if (f->vulkan && !f->map) return HOS_CAUSE_VULKAN;
     if (f->window && !f->map) return HOS_CAUSE_WINDOW;
-    if (f->reserve || f->memory || r->code == 0xC0000017u || (have_exit && exit_code == 0xC0000017ul)) return HOS_CAUSE_MEMORY;
+    if (f->reserve || f->memory || r->oom || r->code == 0xC0000017u || (have_exit && exit_code == 0xC0000017ul)) return HOS_CAUSE_MEMORY;
     if (!strcmp(r->reason, "device lost") || !strcmp(r->reason, "Vulkan fatal") || f->device_lost ||
         (r->kind == 1 && hos_crash_driver_module(r->module)))
         return HOS_CAUSE_GPU_DRIVER;
@@ -541,11 +564,13 @@ static inline int64_t hos_crash_epoch(const char when[17]) {
     return days * 86400 + v[3] * 3600 + v[4] * 60 + v[5];
 }
 /* Whether a start shows a record no helper showed (its helper could not run, or was ended with the game): a crash record,
-   not an unclean end (a game a launcher or a logout stopped leaves one of those, and is no crash), a day old at most, and
-   not listed as shown */
-static inline int hos_crash_show_at_start(const char *name, const char *shown, int64_t now) {
+   or an unclean end the out-of-memory killer made (oom: its "oom_kill: yes"; systemd stops the game's scope after it, the
+   helper with it when it could not leave it, in a Flatpak); not another unclean end (a game a launcher or a logout stopped
+   leaves one of those, and is no crash). A day old at most, and not listed as shown */
+static inline int hos_crash_show_at_start(const char *name, const char *shown, int64_t now, int oom) {
     char when[17];
-    if (hos_crash_record_name(name, when) != 1 || hos_crash_listed(shown, name)) return 0;
+    const int kind = hos_crash_record_name(name, when);
+    if (!(kind == 1 || (kind == 2 && oom)) || hos_crash_listed(shown, name)) return 0;
     const int64_t t = hos_crash_epoch(when);
     return t <= now + 300 && now - t <= 86400;
 }
@@ -592,4 +617,43 @@ static inline int hos_crash_sent_text(char *out, size_t cap, const char *answer,
     if (link_cap) link[0] = 0;
     snprintf(out, cap, "Not sent: %s", said[0] ? said : "the launcher gave no answer (it may have been closed meanwhile).");
     return 0;
+}
+
+/* ---- the window in the launcher: drawn by the Longshot Launcher, in its look and language ---- */
+/* <sender> --crash-window <game folder> <window.txt>: the launcher shows the window from what window.txt says (below), Send
+   to the team included, and answers 0 once the player closed it. Anything else (it could not start, or open a window) and
+   the boxes here show instead */
+#define HOS_CRASH_WINDOW_ARG "--crash-window"
+/* What happened, why and when, as words: the launcher says them in the player's language */
+static inline const char *hos_crash_verdict_word(int verdict) {
+    return verdict == HOS_CRASH_SHOW_START ? "start" : verdict == HOS_CRASH_SHOW_UNCLEAN ? "unclean" : "crash";
+}
+static inline const char *hos_crash_stage_word(int stage) {
+    return stage == HOS_STAGE_START ? "start" : stage == HOS_STAGE_PREPARING ? "shaders" : stage == HOS_STAGE_PLAY ? "play"
+         : "unknown";
+}
+static inline const char *hos_crash_cause_word(int cause) {
+    switch (cause) {
+    case HOS_CAUSE_FILES: return "files";
+    case HOS_CAUSE_VULKAN: return "vulkan";
+    case HOS_CAUSE_WINDOW: return "window";
+    case HOS_CAUSE_MEMORY: return "memory";
+    case HOS_CAUSE_GPU_DRIVER: return "driver";
+    case HOS_CAUSE_ENDED: return "ended";
+    default: return "unknown";
+    }
+}
+/* window.txt, "key: value" lines as the records are: verdict, stage, cause (the words above), record (the crash record's
+   name, or empty for none), send (yes when Send to the team is offered: hos_crash_send_offered), report (Report's text,
+   saved: its path, or empty), issue (the issue form, filled in: hos_crash_issue_url) and logs (the log folder). Its length,
+   or 0 when a value would not keep to its line, or it does not fit */
+static inline size_t hos_crash_window_text(char *out, size_t cap, int verdict, int stage, int cause, const char *record, int send,
+                                           const char *report, const char *issue, const char *logs) {
+    const char *const values[] = {record ? record : "", report ? report : "", issue ? issue : "", logs ? logs : ""};
+    for (int i = 0; i < 4; i++)
+        if (strpbrk(values[i], "\r\n")) return 0;
+    const int n = snprintf(out, cap, "verdict: %s\nstage: %s\ncause: %s\nrecord: %s\nsend: %s\nreport: %s\nissue: %s\nlogs: %s\n",
+                           hos_crash_verdict_word(verdict), hos_crash_stage_word(stage), hos_crash_cause_word(cause), values[0],
+                           send ? "yes" : "no", values[1], values[2], values[3]);
+    return n < 0 || (size_t)n >= cap ? 0 : (size_t)n;
 }

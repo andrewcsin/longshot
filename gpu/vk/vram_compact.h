@@ -117,8 +117,9 @@ inline constexpr uint64_t kReserveUnused = 1800;
 /// the reserve's waits above, which are ten and thirty seconds at 60 fps. Counted as presents they stretch with the frame rate: at
 /// 3.5 fps (a UHD Graphics laptop, i3-1115G4) three and nine minutes, and the hold let go of next to nothing (1,776 MB of textures
 /// against a budget of 1,299 MB, 0 to 13 of them retired a pass). At 60 fps or more, or with no rate known, as counted; under
-/// kMinFps as at kMinFps, so that a load's stall does not age every texture at once. The eviction's own wait and the rendered
-/// textures' keep stay in presents: the game samples some of those every so many of its frames, whatever the frame rate
+/// kMinFps as at kMinFps, so that a load's stall does not age every texture at once. The eviction's own wait stays in presents,
+/// and the rendered textures' keep has a floor in presents (keep_rendered::at_rate): the game samples some of those every so
+/// many of its frames, whatever the frame rate
 inline constexpr double kMinFps = 2.0;
 inline uint64_t age_at_60(uint64_t unused, double fps) {
     if (!(fps > 0) || fps >= 60) return unused;

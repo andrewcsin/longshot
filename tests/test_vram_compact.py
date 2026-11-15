@@ -59,9 +59,9 @@ def check_source():
           "if (shifted || drawn_over(tex)) hold_dead += tex->bytes + tex->pad;",
           "if ((!sweep && !by_hold && (pending_bytes >= total_bytes || total_bytes - pending_bytes <= budget / 8 * 7)) ||",
           "const uint64_t to = vram_compact::hold_target(vram_compact::age_at_60(frame_no - last, present_rate), need_unused,",
-          # (the hold's waits by the frame rate of the last ten seconds, RX_VK_HOLD_BY_PRESENTS=1 in presents; the eviction's own
+          # (the hold's waits by the frame rate of the last ten seconds, RX_VK_EVICT_BY_PRESENTS=1 in presents; the eviction's own
           # wait stays in presents: the game samples some textures every so many of its frames)
-          'static const bool by_presents = env_on("RX_VK_HOLD_BY_PRESENTS");',
+          'static const bool by_presents = env_on("RX_VK_EVICT_BY_PRESENTS");',
           "if (!by_presents && span >= 2) present_rate = (double)(frame_no - marks.front().second) / span;",
           "if (frame_no - last < need_unused && !shifted) continue;   // (younger: only a dead transient target goes)",
           # (and what the other rules ask on their own is kept from before the hold's lines, the 97% rule's with it, for the

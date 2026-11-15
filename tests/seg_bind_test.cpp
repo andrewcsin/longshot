@@ -235,7 +235,11 @@ struct ParLock { explicit ParLock(bool = true) {} };
 
 // ---- the recording's stream and arena ----
 const VkBuffer STREAM = (VkBuffer)(uintptr_t)0x57EA, ARENA = (VkBuffer)(uintptr_t)0xA4E0;
+#if HAVE_FLAT_C1   // (main's #231: the c1 uploads by the stage's address, a FlatMap)
+struct RecordingRes { VkBuffer stream = STREAM; uint8_t* mapped = nullptr; uint64_t used = 0, size = 1 << 20; FlatMap<uintptr_t, std::pair<VkBuffer, uint64_t>> c1_at; };
+#else
 struct RecordingRes { VkBuffer stream = STREAM; uint8_t* mapped = nullptr; uint64_t used = 0, size = 1 << 20; std::unordered_map<const void*, std::pair<VkBuffer, uint64_t>> c1_at; };
+#endif
 uint8_t stream_bytes[1 << 20];
 RecordingRes rec{STREAM, stream_bytes};
 RecordingRes* cur = &rec;

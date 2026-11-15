@@ -54,7 +54,7 @@ def compile_fixture(build, folder, direct=False):
         extra_flags = ["-DCOOP_SOAK_DIRECT", "-DJUICE_STATIC", "-I" + str(juice / "include")]
     if r.returncode == 0:
         r = run(["gcc", "-std=gnu11", "-D_GNU_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT / "host"), "-I" + str(ROOT / "tests"),
-                 *extra_flags, str(ROOT / "tests/coop_soak_test.c"), str(ROOT / "host/coop.c"), str(ROOT / "host/coop_net.c"), str(ROOT / "host/coop_portmap.c"),
+                 *extra_flags, str(ROOT / "tests/coop_soak_test.c"), str(ROOT / "host/coop.c"), str(ROOT / "host/coop_net.c"), str(ROOT / "host/coop_portmap.c"), str(ROOT / "host/coop_upnp.c"),
                  str(ROOT / "host/coop_proto.c"), *extra_sources, *objects, "-o", str(exe)] + flags + ["-pthread"])
     if r.returncode:
         raise SystemExit("the fixture does not compile:\n" + r.stdout + r.stderr)

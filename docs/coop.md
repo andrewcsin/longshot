@@ -242,21 +242,30 @@ inbound UDP port, so the port has to be allowed on whichever PC hosts.
 
 **Automatic port mapping (off by default):** set `coop_portmap=1` in `longshot_options.ini`, or
 `HOS_COOP_PORTMAP=1` in your own environment, as well as `coop_host=1`, before making a room. This asks your router
-to open **one UDP port to this PC while you host**, using PCP or NAT-PMP. Routers with those protocols disabled
-(sometimes under a single \"UPnP\" switch) refuse or do not answer. UPnP IGD itself is not implemented: a router that
-offers only UPnP still needs manual forwarding. No PC firewall rule is changed. The mapper talks only to the numeric
-IPv4 default gateway on UDP 5351, never a third-party service; it sends no room secret. Linux reads the default route
-from `/proc/net/route`; Windows uses IP Helper. Policy routing, multiple gateways and IPv6-only mapping are not covered.
+to open **one UDP port to this PC while you host**, using PCP or NAT-PMP and, only when the router answers neither of them,
+**UPnP IGD** (a search, the router's description of a few kilobytes, and three SOAP requests). A router that answers PCP or
+NAT-PMP and says no (not authorized, no resources) is not asked again in UPnP: it has decided. No PC firewall rule is changed. The
+mapper talks only to the numeric IPv4 default gateway, never a third-party service: PCP and NAT-PMP on UDP 5351; the UPnP search to the
+gateway on UDP 1900 and, only when the gateway stayed silent, once to the multicast group `239.255.255.250`. An answer counts only when the
+gateway sent it, and its `LOCATION` must be the gateway's own numeric `http://` address: no name lookup, no redirect, no other host (nor a
+control URL on another host, a `URLBase`, a document type in the XML or a reply over 64 KiB). It sends no room secret. Linux reads the default
+route from `/proc/net/route`; Windows uses IP Helper. Policy routing, multiple gateways and IPv6-only mapping are not covered. UPnP runs
+as a state machine on the thread that already steps the mapper (the relay's, or the session's for the direct paths): never the game's thread,
+and no step waits for the router.
 
 The log and the Co-op tab say `hosting: players on the internet can try <address>:<port>` using the gateway's
 **returned** address and port. Give those to friends, and the secret separately. This is not an internet reachability
 test: another NAT or a firewall can still block it. A private address or the shared carrier-grade range
 `100.64.0.0/10` instead gets a warning that internet forwarding will not work. This mapping of the relay's port is never made when
 joining or using somebody else's relay (the same switch maps [the direct paths' port](#direct-connections) of a player with
-`coop_direct` on, and never in the same game as the relay's). It requests a 300-second lease and renews around halfway while hosting.
-A gateway that grants more than 300 seconds gets a removal request, not a success message. Leave, co-op off and
-graceful game exit request removal; the log distinguishes confirmation from a lost/unanswered removal. A crash leaves
-the last granted lease until the router expires it. Router bugs, an overlong grant or implicit traffic-created state
+`coop_direct` on, and never in the same game as the relay's). It requests a 300-second lease from PCP or NAT-PMP and a 600-second one from UPnP, and
+renews around halfway while hosting. A PCP or NAT-PMP gateway that grants more than 300 seconds gets a removal request, not a success message.
+UPnP's answer to a mapping carries no lease: a router that answers error 725 (it keeps only permanent mappings) is asked for one that stays until
+it is removed, and the log says `UPnP UDP mapping with no lease; it stays until it is removed`; Leave removes it, a crash does not (remove it in
+the router's page). A router that says the external port is taken (error 718) is asked for another one from 49152 up, and the Co-op tab shows the
+port it granted. A UPnP gateway whose own address is private or shared gets nothing asked of it, and the same warning as above. Leave, co-op off and
+graceful game exit request removal and wait for the answer at most 100 ms; the log distinguishes confirmation from a lost/unanswered removal. A crash
+leaves the last granted lease until the router expires it. Router bugs, an overlong grant or implicit traffic-created state
 can last longer; the game cannot force a router to delete it. A refusal or timeout leaves LAN hosting working: use
 manual forwarding, or leave and make a room again after fixing the network.
 
@@ -294,7 +303,19 @@ non-public addresses, renewal/removal, malformed or oversized replies, off-by-de
 nothing even with `coop_host` and `coop_portmap` on, and the real hosted session's Leave/off/exit paths and Co-op tab
 status. For a controlled test only, `HOS_COOP_PORTMAP_TEST_GATEWAY=127.0.0.1:<port>` redirects mapping to that
 loopback responder. Any other or malformed value fails closed without contacting the default gateway. It does not
-enable mapping by itself.
+enable mapping by itself. UPnP is not tried under that override unless `HOS_COOP_PORTMAP_TEST_UPNP=127.0.0.1:<port>` names the
+loopback fake IGD's SSDP port too (never the multicast group, never the real gateway; a malformed value, or one without the gateway override, sends nothing).
+
+`tests/test_coop_upnp.py` runs the UPnP mapper (`host/coop_upnp.c`) against an authored fake IGD on loopback (SSDP, the description, the three SOAP
+calls, a mapping table, leases, the faults 725, 718, 714, 606 and 402, every request kept): the exact requests, renewal at half the lease, removal,
+the permanent lease after 725, another port after 718, a gateway behind CGNAT asked nothing, locations and control URLs on another host never
+contacted, a redirect not followed, hostile or oversized descriptions, a router that never answers (no step waits; no thread is made), and
+the mapper as `host/coop_portmap.c` has it: the fallback only when the gateway speaks neither PCP nor NAT-PMP, never after a refusal, the
+words of the Co-op tab and of the direct paths, and a hosted game's relay thread mapping and removing. `tests/test_coop_upnp_ns.py` (Linux, no
+root, skips itself where namespaces are refused) hosts a room in a network namespace whose default route leads to a fake router in
+another: no test override, the gateway read from the route table, the game's own LAN address as the internal client, a router that answers
+the unicast search and one that answers only the multicast group, and Leave removing the mapping. Neither is a real router, and the Windows
+build of the mapper was only compiled for syntax.
 
 `tests/test_coop_portmap_ice.py` runs the same gateway against the game's direct paths: sessions with an ICE backend (a fake whose wire the test
 controls, and libjuice over loopback) in a room, with `coop_direct` probe and on. Nothing is asked of the gateway before a member is accepted; then
@@ -325,7 +346,7 @@ game, or in the launcher's user folder when it starts the game with `--user`), a
 | `coop_server=` | `HOS_COOP_SERVER` | the relay: `host`, `host:port`, `[IPv6]:port` or a bare IPv6 address | none (the players run one); port 24680 |
 | `coop_port=` | `HOS_COOP_PORT` | the game's own UDP port (one forwarded on the router, say) | 0: any free one |
 | `coop_host=1` | `HOS_COOP_HOST=1` | Make a room hosts the relay on this PC; `coop_server` selects its local address/port, as above | off |
-| `coop_portmap=1` | `HOS_COOP_PORTMAP=1` | ask the local IPv4 gateway for a short PCP/NAT-PMP UDP lease: for the hosted relay's port while hosting on this PC, and, with `coop_direct` probe or on, for the direct paths' port while a pair is looked for | off |
+| `coop_portmap=1` | `HOS_COOP_PORTMAP=1` | ask the local IPv4 gateway for a short PCP/NAT-PMP UDP lease (UPnP IGD when it answers neither): for the hosted relay's port while hosting on this PC, and, with `coop_direct` probe or on, for the direct paths' port while a pair is looked for | off |
 | | `HOS_COOP_AUTO=create\|join` with `HOS_COOP_ROOM=<secret>` | make or join that room at start, and stay: a room the relay lost (a restart) is made again by its maker and waited for by the others, for as long as the game runs (a room made on the Co-op tab comes back the same way but is waited for two minutes: [A relay that restarts](#a-relay-that-restarts)). `create` without a room makes a new one. For tests; with `HOS_COOP_ROOM` alone, the tab's Make a room makes the room of that secret | off |
 | | `HOS_COOP_DROP=<percent>` | a test's loss: that share of the received datagrams is thrown away | 0 |
 | | `HOS_COOP_TRACE=1` | a log line for every datagram sent and received, and the relay's address | off |
@@ -522,14 +543,14 @@ enough for `on`: a message uses the pair only after a sealed PROBE has come back
   blocks it, a router that does not map it and carrier-grade NAT leave the pair on the relay; nothing is lost.
   The game's agents share one UDP socket, on whichever of those ten ports is free (not always the first); every pair uses it until the last agent closes.
 - **Automatic port mapping of that port.** With `coop_portmap=1` or `HOS_COOP_PORTMAP=1` (the switch of [the relay's mapping](#hosting-a-room-on-your-own-pc);
-  no `coop_host` needed) and `coop_direct` probe or on, the game asks the router (PCP, then NAT-PMP, the numeric IPv4 default gateway only) for a
-  300-second mapping of the port the agents are bound to, once the first agent has told which it is (so only after a member was accepted), renews it
+  no `coop_host` needed) and `coop_direct` probe or on, the game asks the router (PCP, then NAT-PMP, then UPnP when it answers neither; the numeric IPv4 default gateway only) for a
+  300-second mapping (UPnP: 600) of the port the agents are bound to, once the first agent has told which it is (so only after a member was accepted), renews it
   around halfway, and asks for its removal when the last agent closes, the room is left, co-op or Direct connections go off or the game closes; agents that
   come back on another port get a mapping of that one. A public address in the answer is offered to the members this player accepted as one more
   candidate (`srflx`, an address a member can send a check to before this PC has sent it anything); the STUN server's answer is the same address when the
   router maps the game's outgoing datagrams as it mapped the port, and then there is still one candidate. A private, shared or non-public answer is logged
   and not offered, and a refusal or no answer leaves the pair to the relay. Never both mappings in one game: a maker who hosts the relay opens no agent
-  and maps the relay's port only. It does not open the PC's firewall, covers IPv4 and one default gateway, and UPnP is not implemented.
+  and maps the relay's port only. It does not open the PC's firewall and covers IPv4 and one default gateway.
 - **Ends and tries again.** A pair that finds nothing in 20 s, that ICE reports failed, or that hears nothing from the
   member for 4 s, is closed (`no direct path`) and tried again after 10, 30, 60, 120 and 120 s, then not until the roster
   changes or the game joins again; a pair that then stays direct for a minute (not suspect in between) forgets the failed
@@ -594,9 +615,11 @@ sleeps between steps (its CPU time with and without a pair is measured in `tests
 | `direct paths: no public STUN server answered; only the addresses already offered are` | every listed server was silent for 4 s, not found, or gave no public IPv4 address |
 | `direct paths: asking the local gateway for a UDP mapping` | `coop_portmap` is on and the first agent has told its port |
 | `direct paths: router UDP port <n> is mapped to this game; offered to accepted members` | the router granted the mapping; `<n>` is the port it returned, the address is not logged |
-| `direct paths: <PCP\|NAT-PMP> UDP mapping, lease <n> seconds; renewed while the direct paths are open` | a grant or a renewal |
+| `direct paths: PCP and NAT-PMP are not available; trying UPnP on the same gateway`, `direct paths: asking the local gateway for a UPnP mapping` | the gateway speaks neither, and `coop_portmap` is on: [UPnP](#hosting-a-room-on-your-own-pc) is tried |
+| `direct paths: <PCP\|NAT-PMP\|UPnP> UDP mapping, lease <n> seconds; renewed while the direct paths are open` | a grant or a renewal |
+| `direct paths: UPnP: the gateway answered the search`, `... the gateway's answer names another host; ignored`, `... the router refused the mapping (error <n>)`, `... the router already forwards that port; asking for another`, `... the router only keeps mappings until they are removed; asking for one of those`, `... UPnP UDP mapping with no lease; it stays until it is removed` | UPnP's steps; numbers only, never a router's text or an address |
 | `direct paths: the router's answer is private/shared/non-public; not offered` | the router's address cannot be reached from the internet |
-| `direct paths: gateway refused automatic mapping; the relay carries the game`, `... gateway mapping timed out ...`, `... no IPv4 default gateway found ...` | the router has no PCP or NAT-PMP, refused, or did not answer: nothing is offered |
+| `direct paths: gateway refused automatic mapping; the relay carries the game`, `... gateway mapping timed out ...`, `... no IPv4 default gateway found ...` | the router has none of PCP, NAT-PMP and UPnP, refused, or did not answer: nothing is offered (the UPnP words: `no gateway answered PCP, NAT-PMP or UPnP`, `gateway has no UPnP port-mapping service`, `gateway has no internet address to map`) |
 | `direct paths: the router's mapping expired; no mapped address is offered` | the lease ran out without a renewal |
 | `direct paths: UDP mapping removal confirmed by the gateway`, or `... requested; no confirmation, ...` | the last agent closed, the room was left, co-op or Direct connections went off, or the game closed |
 | `a datagram over a direct path that is not a message of its member to this player was thrown away` | at most every 30 s |
@@ -644,7 +667,9 @@ It never logs the room secret.
 | `left room (<why>)` | leaving: `leave requested`, `the game is closing`, `co-op turned off`, `the server changed`, `the room's maker removed this player`, ... |
 | `hosting: players on the internet can try <address>:<port>` | a short automatic mapping was granted; a candidate, not a reachability test; also the Co-op tab's status |
 | `hosting: <address>:<port> is private/shared/non-public; internet forwarding will not work` | the gateway's answer cannot be used as a public internet address |
-| `hosting: <PCP\|NAT-PMP> UDP mapping, lease <n> seconds; renewed while hosting` | a grant or renewal |
+| `hosting: <PCP\|NAT-PMP\|UPnP> UDP mapping, lease <n> seconds; renewed while hosting`, `hosting: UPnP UDP mapping with no lease; it stays until it is removed` | a grant or renewal; the second: the router keeps only permanent mappings (error 725) |
+| `hosting: PCP and NAT-PMP are not available; trying UPnP on the same gateway`, `hosting: asking the local gateway for a UPnP mapping`, `hosting: UPnP: the gateway answered the search` | the gateway speaks neither: UPnP is tried at the same gateway |
+| `hosting: UPnP: the router refused the mapping (error <n>)`, `... (HTTP <n>)`, `hosting: UPnP: the router already forwards that port; asking for another`, `hosting: UPnP: the gateway's answer names another host; ignored`, `hosting: UPnP gateway's own address is private/shared/non-public; nothing was mapped`, `hosting: that mapping has no lease: remove it in the router's page` | what UPnP met; the lines carry numbers only, never a router's text |
 | `hosting: UDP mapping removal confirmed by the gateway`, or `... requested; no confirmation, ...` | leaving, co-op off or graceful exit; an unanswered request can leave the lease until expiry |
 | `no room: <why>` | an attempt refused: `no such room`, `the room is full`, `a room with this secret is already open on the relay: join it`, `update required: the relay speaks another protocol version`, `the relay cannot take another room`, `the room is closed` (a room the relay lost did not come back), ... (the Co-op tab's status says it shorter and ends with what to do next, `no such room: check its secret`; the log keeps the reason) |
 | `member <n> (<name>) uses co-op version <k> (<label>), this game's is <m> (<label>): the pair is refused, nothing crosses it. <words>`, `member <n> (<name>) sends no co-op version, so it is a build from before the gate; ...`, `... uses co-op version <k> (<label>) now, as this game does: the pair is no longer refused` | the co-op version gate judged a member ([Co-op version](#co-op-version)); once for each change of the verdict |

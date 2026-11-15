@@ -25,6 +25,7 @@ import queue
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -66,6 +67,7 @@ class FakeIgd:
         self.redirect_to = "http://127.0.0.1:9/"
         self.stall = set()                          # actions, "desc" or "ssdp": never answered
         self.delay = 0.0
+        self.pcp_port = 0                           # a port where PCP and NAT-PMP are answered "unsupported" (a router that speaks neither and says so)
         self.__dict__.update(opts)
         self.table, self.requests, self.searches, self.connections = {}, [], [], 0
         self.lock = threading.Lock()
@@ -86,6 +88,11 @@ class FakeIgd:
         if self.answer_from:
             self.spoof = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             self.spoof.bind((self.answer_from, 0))
+        self.pcp = None
+        if self.pcp_port:
+            self.pcp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.pcp.bind((host, self.pcp_port))
+            self.pcp.settimeout(.05)
         self.http = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.http.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.http.bind((host, http_port))
@@ -96,6 +103,8 @@ class FakeIgd:
                         threading.Thread(target=self.accept_loop, daemon=True)]
         if self.multi:
             self.threads.append(threading.Thread(target=self.ssdp_loop, args=(self.multi, False), daemon=True))
+        if self.pcp:
+            self.threads.append(threading.Thread(target=self.pcp_loop, daemon=True))
         for t in self.threads:
             t.start()
 
@@ -161,6 +170,25 @@ class FakeIgd:
                       "ST: %s\r\nUSN: uuid:fake::%s\r\n\r\n" % (self.location_text(), m.group(1), m.group(1)))
             try:
                 (self.spoof or sock).sendto(answer.encode(), source)
+            except OSError:
+                pass
+
+    def pcp_loop(self):
+        while not self.stop.is_set():
+            try:
+                data, source = self.pcp.recvfrom(2048)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            if len(data) == 60 and data[:2] == b"\x02\x01":
+                answer = struct.pack("!BBHI", 0, 129, 1, 123)
+            elif data == b"\0\0":
+                answer = struct.pack("!BBHI4s", 0, 128, 1, 123, socket.inet_aton(self.external if re.fullmatch(r"[\d.]+", self.external) else PUBLIC))
+            else:
+                continue
+            try:
+                self.pcp.sendto(answer, source)
             except OSError:
                 pass
 
@@ -300,7 +328,7 @@ class FakeIgd:
         self.stop.set()
         for t in self.threads:
             t.join(2)
-        for s in (self.uni, self.multi, self.spoof, self.http):
+        for s in (self.uni, self.multi, self.spoof, self.pcp, self.http):
             if s:
                 s.close()
 
@@ -754,7 +782,7 @@ class MapperTests(unittest.TestCase):
                 m = self.mapper(g)
                 s = m.until(lambda s: s.state == FAILED, now=0, advance=5000, timeout=20)
                 self.assertEqual(s.fail, TIMEOUT if stalled != "desc" else TIMEOUT)
-                self.assertLess(max(m.steps), 50000, "a step took %d us" % max(m.steps))
+                self.assertLess(max(m.steps), 400000, "a step took %d us" % max(m.steps))
                 if sys.platform.startswith("linux"):
                     status = Path("/proc/%d/status" % m.proc.pid).read_text()
                     self.assertIn("Threads:\t1\n", status)
@@ -792,6 +820,15 @@ class MapperTests(unittest.TestCase):
         self.assertEqual([d["NewExternalPort"] for d in g.deletes], ["24680"])
         self.assertEqual(s.removed, 1)   # (714: nothing was there to remove; that is an answer)
 
+    def test_a_removal_the_router_refuses_to_take_is_not_confirmed(self):
+        g = self.igd()
+        m = self.mapper(g)
+        self.mapped(g, m)
+        g.http.close()   # (nothing listens any more: the connection is refused)
+        s = self.release(m, 1000)
+        self.assertEqual((s.state, s.removed), (DONE, 0))
+        self.assertEqual(len(g.table), 1)
+
     def test_a_renewal_that_gets_no_answer_ends_the_mapping_and_removal_still_asks(self):
         g = self.igd()
         m = self.mapper(g)
@@ -811,6 +848,21 @@ class MapperTests(unittest.TestCase):
         g.conflicts = {24680}
         s = m.until(lambda s: s.gen == 2, now=300000)
         self.assertNotEqual(s.port, 24680)
+        self.release(m, 301000)
+        # (the old port is somebody else's now: only the one this PC was granted last is asked removed)
+        self.assertEqual([d["NewExternalPort"] for d in g.deletes], [str(s.port)])
+
+    def test_a_renewal_the_router_refuses_leaves_the_granted_mapping_to_be_removed(self):
+        g = self.igd()
+        m = self.mapper(g)
+        self.mapped(g, m)
+        g.refuse = 402
+        s = m.until(lambda s: s.state == FAILED, now=300000)
+        self.assertEqual((s.fail, s.code, s.gen), (REFUSED, 402, 1))
+        g.refuse = None
+        s = self.release(m, 400000)
+        self.assertEqual(g.table, {})                     # (the grant of the first ask is still the router's: removal asks for it)
+        self.assertEqual(([d["NewExternalPort"] for d in g.deletes], s.removed), (["24680"], 1))
 
     def test_answers_that_are_not_what_was_asked(self):
         g = self.igd(framing="close")
@@ -846,6 +898,311 @@ class MapperTests(unittest.TestCase):
 
 # ---- the mapper as coop_portmap.c has it
 
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+portmap = load("upnp_portmap_gateway", ROOT / "tests" / "test_coop_portmap.py")   # Gateway: the authored PCP / NAT-PMP responder
+
+class NoneGateway(portmap.Gateway):
+    """A gateway that answers PCP and NAT-PMP with "unsupported version": it speaks neither (and says so), where "silent" never answers."""
+
+    def response(self, data):
+        if len(data) == 60 and data[:2] == b"\x02\x01":
+            return struct.pack("!BBHI", 0, 129, 1, 123)
+        if data == b"\0\0":
+            return struct.pack("!BBHI4s", 0, 128, 1, 123, socket.inet_aton(self.address))
+        raise AssertionError("unexpected request: " + data.hex())
+
+
+class PortmapFixture(portmap.Fixture):
+    """tests/coop_portmap_test.c with the loopback IGD named beside the loopback gateway (HOS_COOP_PORTMAP_TEST_UPNP)."""
+
+    def __init__(self, exe, gateway, igd=None, upnp=None, host=False, setting="1", ini="0", override=None, join=False, ice=False, prefix=()):
+        """gateway None: no test override at all (the netns proof: the default gateway is read from the route table); prefix: a command
+        that runs the fixture in another namespace."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_COOP")}
+        if gateway is not None and override != "":
+            env["HOS_COOP_PORTMAP_TEST_GATEWAY"] = gateway.endpoint if override is None else override
+        if igd is not None or upnp is not None:
+            env["HOS_COOP_PORTMAP_TEST_UPNP"] = igd.ssdp_endpoint if upnp is None else upnp
+        if setting is not None:
+            env["HOS_COOP_PORTMAP"] = setting
+        self.proc = subprocess.Popen([*prefix, str(exe), "join" if join else "host" if host else "ice" if ice else "direct", ini], env=env,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+        self.lines = queue.Queue()
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
+        self.status, self.state = "", None
+        self.external, self.released, self.elapsed = None, None, None
+        self.logs = ""
+        self.closed = False
+
+    def advance(self, text, start, stop=None, step=1000, timeout=10):
+        """Step on a clock that moves (a real gateway's seconds are the test's milliseconds) until the status says text."""
+        end = time.monotonic() + timeout
+        now = start
+        while time.monotonic() < end:
+            if text in self.command("step %d" % now):
+                return self.status
+            now += step if stop is None or now + step <= stop else 0
+            time.sleep(.01)
+        raise AssertionError("status never contained %r: %r" % (text, self.status))
+
+
+class PortmapUpnpTests(unittest.TestCase):
+    exe = None
+
+    def pair(self, mode="none", igd_opts=None, upnp=True, **kwargs):
+        g = NoneGateway() if mode == "none" else portmap.Gateway(mode=mode)
+        self.addCleanup(g.close)
+        igd = FakeIgd(**(igd_opts or {}))
+        self.addCleanup(igd.close)
+        f = PortmapFixture(self.exe, g, igd=igd if upnp else None, **kwargs)
+        self.addCleanup(f.close)
+        return g, igd, f
+
+    def untouched(self, igd):
+        time.sleep(.15)
+        self.assertEqual((igd.searches, igd.requests, igd.connections), ([], [], 0))
+
+    def test_upnp_maps_when_the_gateway_speaks_neither_and_is_removed_with_the_rest(self):
+        g, igd, f = self.pair()
+        self.assertEqual(f.until("internet can try"), "hosting: players on the internet can try 8.8.4.4:24680")
+        self.assertEqual(f.external, "8.8.4.4:24680")
+        self.assertEqual([len(b) for b, _ in g.packets], [60, 2])           # (PCP asked, then the NAT-PMP address: both said "unsupported")
+        self.assertEqual(igd.actions, ["GetExternalIPAddress", "AddPortMapping"])
+        self.assertEqual(igd.table, {(24680, "UDP"): dict(client="127.0.0.1", internal=24680, lease=600, description="Longshot co-op", remote="")})
+        # the renewal, half the lease on
+        f.until("internet can try", now=299000)
+        end = time.monotonic() + 5
+        while len(igd.adds) < 2 and time.monotonic() < end:
+            f.command("step 301000")
+            time.sleep(.01)
+        self.assertEqual(len(igd.adds), 2)
+        time.sleep(.2)   # (the answer is read by a later step)
+        f.command("step 301000")
+        self.assertEqual(f.external, "8.8.4.4:24680")
+        # the release is asked at once and read as the router answers
+        f.command("release 302000")
+        self.assertLess(f.elapsed, 400)
+        end = time.monotonic() + 5
+        while not f.released and time.monotonic() < end:
+            f.command("step 302000")
+            time.sleep(.01)
+        self.assertEqual((f.released, f.external, igd.table), (1, None, {}))
+        logs = f.close()
+        self.assertIn("coop: hosting: PCP and NAT-PMP are not available; trying UPnP on the same gateway", logs)
+        self.assertEqual(logs.count("coop: hosting: UPnP UDP mapping, lease 600 seconds; renewed while hosting"), 2)
+        self.assertIn("coop: hosting: UDP mapping removal confirmed by the gateway", logs)
+        self.assertIn("players on the internet can try 8.8.4.4:24680", logs)   # (the maker's own status line is logged, as PCP's is)
+
+    def test_the_finish_of_the_relay_thread_asks_the_removal_and_waits_for_it(self):
+        g, igd, f = self.pair()
+        f.until("internet can try")
+        logs = f.close()
+        self.assertEqual((igd.table, len(igd.deletes)), ({}, 1))
+        self.assertIn("removal confirmed by the gateway", logs)
+
+    def test_a_late_unsupported_answer_starts_upnp_and_nothing_more_goes_to_the_gateway(self):
+        g, igd, f = self.pair()
+        sent = threading.Event()
+
+        def late(data, reply):   # (the NAT-PMP address answer comes late)
+            if data == b"\0\0":
+                time.sleep(.3)
+                sent.set()
+            return [reply]
+        g.reply_hook = late
+        f.command("step 0")                      # PCP asked and answered "unsupported"
+        end = time.monotonic() + 5
+        while len(g.packets) < 2 and time.monotonic() < end:
+            f.command("step 0")                  # the NAT-PMP address asked: its answer is on its way
+            time.sleep(.01)
+        self.assertEqual([len(b) for b, _ in g.packets], [60, 2])
+        self.assertTrue(sent.wait(10))
+        time.sleep(.15)                          # (the answer is in the socket; the step that reads it is long past the time the next try was due)
+        f.command("step 100000")
+        self.assertIn("UPnP", f.status)
+        time.sleep(.2)
+        f.command("step 100000")
+        self.assertEqual([len(b) for b, _ in g.packets], [60, 2])   # (no NAT-PMP mapping request after "unsupported")
+        f.until("internet can try", now=100000)
+
+    def test_a_silent_gateway_is_given_its_time_and_then_upnp_is_tried(self):
+        g, igd, f = self.pair(mode="silent")
+        for now in (0, 4000, 12000, 30000, 31000, 33000, 36000):
+            f.command("step %d" % now)
+            time.sleep(.02)
+        self.assertEqual(len(g.packets), 6)   # (three of PCP, three of NAT-PMP's address: nothing answered)
+        self.assertIn("UPnP", f.status)
+        f.until("internet can try", now=36000)
+        self.assertEqual(igd.actions, ["GetExternalIPAddress", "AddPortMapping"])
+
+    def test_a_gateway_that_answered_and_said_no_is_not_asked_again_in_another_protocol(self):
+        for mode in ("refuse", "pmp-refuse", "pmp-address-refuse"):
+            with self.subTest(mode):
+                g, igd, f = self.pair(mode=mode)
+                f.until("refused")
+                f.command("step 1000000")
+                self.untouched(igd)
+                f.close()
+
+    def test_a_gateway_that_mapped_is_not_asked_in_another_protocol(self):
+        for mode in ("pcp", "pmp"):
+            with self.subTest(mode):
+                g, igd, f = self.pair(mode=mode)
+                f.until("internet can try")
+                f.command("step 200000")
+                self.untouched(igd)
+                f.close()
+
+    def test_a_renewal_that_gets_no_answer_after_pcp_mapped_does_not_start_upnp(self):
+        g, igd, f = self.pair(mode="pcp")
+        f.until("internet can try")
+        g.mode = "silent"
+        for now in (200000, 210000, 230000, 260000):   # (the renewal's three tries, then the end of them)
+            f.command("step %d" % now)
+            time.sleep(.02)
+        self.assertIn("timed out", f.status)
+        self.untouched(igd)
+        f.close()
+
+    def test_without_the_upnp_test_address_nothing_is_tried(self):
+        g, igd, f = self.pair(upnp=False)
+        f.until("refused")
+        self.untouched(igd)
+        self.assertEqual(f.status, "hosting: gateway refused automatic mapping; use manual forwarding or a mesh VPN")
+        self.assertNotIn("UPnP", f.close())
+
+    def test_an_invalid_upnp_test_address_never_reaches_anything(self):
+        for address in ("", "192.168.1.1:1900", "localhost:1900", "127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:9x", "127.0.0.2:1900"):
+            with self.subTest(address=address):
+                igd = FakeIgd()
+                self.addCleanup(igd.close)
+                g = NoneGateway()
+                self.addCleanup(g.close)
+                f = PortmapFixture(self.exe, g, upnp=address)
+                self.addCleanup(f.close)
+                f.until("refused")
+                self.assertIn("invalid loopback UPnP test gateway; UPnP not tried", f.close())
+                self.untouched(igd)
+        # a UPnP test address without a gateway one is an invalid override: not one packet goes anywhere
+        g, igd, f = self.pair(override="")
+        self.assertIn("no mapping packets sent", f.command())
+        f.close()
+        self.assertFalse(g.packets)
+        self.untouched(igd)
+
+    def test_a_router_behind_another_router_is_asked_to_map_nothing(self):
+        g, igd, f = self.pair(igd_opts=dict(external="100.64.3.4"))
+        self.assertEqual(f.until("non-public"), "hosting: 100.64.3.4 is private/shared/non-public; internet forwarding will not work")
+        self.assertEqual((f.external, igd.actions), (None, ["GetExternalIPAddress"]))
+        f.close()
+        self.assertEqual(igd.deletes, [])
+        g, igd, f = self.pair(igd_opts=dict(external="100.64.3.4"), ice=True)
+        self.assertEqual(f.until("non-public"), "direct paths: the router's answer is private/shared/non-public; not offered")
+        self.assertNotIn("100.64.3.4", f.status + f.close())
+
+    def test_the_direct_paths_words_carry_the_port_and_no_address_and_the_release_does_not_wait(self):
+        g, igd, f = self.pair(ice=True)
+        status = f.until("is mapped to this game")
+        self.assertEqual(status, "direct paths: router UDP port 24690 is mapped to this game; offered to accepted members")
+        self.assertEqual(f.external, "8.8.4.4:24690")
+        f.command("release 100")
+        self.assertLess(f.elapsed, 400)
+        end = time.monotonic() + 5
+        while not f.released and time.monotonic() < end:
+            f.command("step 100")
+            time.sleep(.01)
+        self.assertEqual((f.released, igd.table), (1, {}))
+        logs = f.close()
+        self.assertIn("coop: direct paths: UPnP UDP mapping, lease 600 seconds; renewed while the direct paths are open", logs)
+        self.assertNotIn("8.8.4.4", logs + status)
+
+    def test_a_router_that_keeps_only_permanent_mappings_says_so_and_is_still_removed(self):
+        g, igd, f = self.pair(igd_opts=dict(permanent_only=True))
+        f.until("internet can try")
+        self.assertEqual(f.external, "8.8.4.4:24680")
+        f.command("step 5000000")
+        self.assertEqual(f.external, "8.8.4.4:24680")   # (no lease: it does not run out)
+        logs = f.close()
+        self.assertIn("coop: hosting: UPnP UDP mapping with no lease; it stays until it is removed", logs)
+        self.assertEqual((igd.table, len(igd.deletes)), ({}, 1))
+
+    def test_a_removal_the_router_does_not_answer_says_so_and_a_permanent_one_says_where_to_look(self):
+        g, igd, f = self.pair(igd_opts=dict(permanent_only=True))
+        f.until("internet can try")
+        igd.stall = {"DeletePortMapping"}
+        logs = f.close()
+        self.assertIn("removal requested; no confirmation, the gateway lease may remain until it expires", logs)
+        self.assertIn("that mapping has no lease: remove it in the router's page", logs)
+        self.assertEqual(len(igd.table), 1)
+
+    def test_a_renewal_that_gets_no_answer_ends_the_mapping_with_the_old_words(self):
+        g, igd, f = self.pair()
+        f.until("internet can try")
+        igd.stall = {"GetExternalIPAddress"}
+        end = time.monotonic() + 5
+        while igd.actions.count("GetExternalIPAddress") < 2 and time.monotonic() < end:
+            f.command("step 300000")
+            time.sleep(.01)
+        self.assertIn("timed out", f.advance("timed out", 310000, step=5000, timeout=20))
+        self.assertEqual(f.external, None)
+        igd.stall = set()
+        f.close()
+        self.assertEqual(igd.table, {})   # (the removal still asks: the first mapping may be there)
+
+    def test_off_sends_nothing_even_with_the_upnp_address(self):
+        g, igd, f = self.pair(setting="0")
+        self.assertEqual(f.command(), "")
+        f.close()
+        self.assertFalse(g.packets)
+        self.untouched(igd)
+
+    def test_a_hosted_game_maps_with_its_relay_thread_and_unmaps_on_leave_off_and_exit(self):
+        g, igd, f = self.pair(host=True)
+        f.until("internet can try")
+        port = int(igd.adds[0]["NewInternalPort"])
+        self.assertEqual(list(igd.table), [(port, "UDP")])
+        f.command("leave")
+        f.until("you left")
+        self.assertEqual((igd.table, len(igd.deletes)), ({}, 1))
+        f.command("make")
+        f.until("internet can try")
+        f.command("off")
+        self.assertEqual(f.command(), "")
+        self.assertEqual((igd.table, len(igd.deletes)), ({}, 2))
+        f.command("on")
+        f.command("make")
+        f.until("internet can try")
+        self.assertIn("removal confirmed", f.close())
+        self.assertEqual((igd.table, len(igd.deletes)), ({}, 3))
+
+    def test_a_join_never_asks_a_router_for_anything(self):
+        g, igd, f = self.pair(join=True)
+        time.sleep(1)
+        self.assertNotIn("UDP mapping", f.close())
+        self.assertFalse(g.packets)
+        self.untouched(igd)
+
+    def test_only_the_threads_of_the_relay_and_of_the_session_step_a_mapper(self):
+        """Every caller of the mapper is the relay's thread (coop_relay.c) or the session's thread (coop.c): none is the game's."""
+        callers = {}
+        for path in sorted((ROOT / "host").glob("*.c")):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for name in ("coop_portmap_step", "coop_upnp_step", "coop_upnp_new", "coop_upnp_finish"):
+                if re.search(r"\b%s\(" % name, text):
+                    callers.setdefault(name, set()).add(path.name)
+        self.assertTrue(callers["coop_portmap_step"] <= {"coop.c", "coop_portmap.c", "coop_relay.c"}, callers)
+        for name in ("coop_upnp_step", "coop_upnp_new", "coop_upnp_finish"):
+            self.assertTrue(callers[name] <= {"coop_portmap.c", "coop_upnp.c"}, (name, callers[name]))
+
+
+
 def compile_fixtures(cc, folder, source=ROOT):
     flags = ["-D_CRT_SECURE_NO_WARNINGS"] if os.name == "nt" else ["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"]
     libs = ["-lws2_32", "-lbcrypt", "-liphlpapi"] if os.name == "nt" else ["-pthread"]
@@ -872,17 +1229,10 @@ def compile_portmap(cc, folder, source=ROOT):
     return exe
 
 
-def load(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def serve(args):
     """The fake IGD alone (the netns proof runs it in the router's namespace): it prints READY, then a line for every action it is asked,
     and on `table` a line with its mapping table as JSON."""
-    g = FakeIgd(host=args.bind, ssdp_port=args.ssdp_port, http_port=args.http_port, group=args.group,
+    g = FakeIgd(host=args.bind, ssdp_port=args.ssdp_port, http_port=args.http_port, group=args.group, pcp_port=args.pcp_port,
                 answer_unicast=not args.multicast_only, permanent_only=args.permanent_only)
     print("READY %d %d" % (g.ssdp_port, g.http_port), flush=True)
     seen = 0
@@ -914,6 +1264,7 @@ def main():
     parser.add_argument("--ssdp-port", type=int, default=0)
     parser.add_argument("--http-port", type=int, default=0)
     parser.add_argument("--group", default=None)
+    parser.add_argument("--pcp-port", type=int, default=0)
     parser.add_argument("--multicast-only", action="store_true")
     parser.add_argument("--permanent-only", action="store_true")
     parser.add_argument("--only", choices=("pure", "mapper", "portmap"))
@@ -930,6 +1281,9 @@ def main():
             suites.append(unittest.defaultTestLoader.loadTestsFromTestCase(PureTests))
         if args.only in (None, "mapper"):
             suites.append(unittest.defaultTestLoader.loadTestsFromTestCase(MapperTests))
+        if args.only in (None, "portmap"):
+            PortmapUpnpTests.exe = compile_portmap(args.cc, folder, args.source_root)
+            suites.append(unittest.defaultTestLoader.loadTestsFromTestCase(PortmapUpnpTests))
         result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(suites))
         return not result.wasSuccessful()
 

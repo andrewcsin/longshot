@@ -10,7 +10,7 @@
 #include "../gpu/vk/vk_api.h"
 
 int64_t hos_now_ns(void) { return (int64_t)coop_now_ns(); }
-int hos_oot_coop_offer(CoopOffer *out) { (void)out; return 0; }
+int hos_oot_coop_offer(CoopOffer *out) { memset(out, 0, sizeof *out); return 0; }   /* (no offer: and no stack garbage for the Co-op tab to read as its refusal) */
 int hos_oot_coop_accept(uint32_t token) { (void)token; return 0; }
 int hos_oot_coop_is_maker(void) { return 0; }
 int hos_oot_coop_reset_pools(void) { return 0; }
@@ -77,9 +77,13 @@ int main(int argc, char **argv) {
         char status[96];
         if (host) {
             MkwVkCoopView view;
-            hos_coop_menu_view(&view);
-            hos_coop_menu_status(status, sizeof status);
-            CHECK(!strcmp(view.status, status), "bridge status is the Co-op tab's exact text");
+            int same = 0;
+            for (int attempt = 0; attempt < 50 && !same; attempt++) {   /* (the relay's thread may change the status between the two reads: they are read again) */
+                hos_coop_menu_view(&view);
+                hos_coop_menu_status(status, sizeof status);
+                same = !strcmp(view.status, status);
+            }
+            CHECK(same, "bridge status is the Co-op tab's exact text");
             printf("STATE %d\n", view.state);
         } else {
             uint8_t ip[4];

@@ -40,7 +40,7 @@ def main():
                "-Wno-unused-function", "-I" + str(root / "host"), "-I" + str(ROOT / "tests"),
                str(ROOT / "tests/coop_save_test.c"), str(c), str(root / "host/coop_profile.c"),
                str(root / "host/coop_net.c"), str(root / "host/coop_proto.c"), str(root / "host/coop_relay.c"),
-               str(root / "host/coop_portmap.c"),
+               str(root / "host/coop_portmap.c"), str(root / "host/coop_upnp.c"),
                str(root / "third_party/monocypher/monocypher.c"), "-o", str(exe)] + libs
         subprocess.run(cmd, check=True)
         for case in CASES:

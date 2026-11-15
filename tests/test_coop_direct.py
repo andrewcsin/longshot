@@ -70,7 +70,7 @@ def load(name, path):
 session = load("direct_session", ROOT / "tests" / "test_coop_session.py")   # RelayProc, free_udp_port
 DEFINES = ["-DUSE_NETTLE=0", "-DJUICE_STATIC", "-DRELEASE=1", "-DNO_SERVER", "-DJUICE_ENABLE_LOCALHOST_ADDRESS=1"]
 SOURCES = ["tests/coop_direct_test.c", "tests/coop_ice_fake.c", "host/coop.c", "host/coop_net.c", "host/coop_relay.c",
-           "host/coop_portmap.c", "host/coop_proto.c", "host/coop_path.c"]
+           "host/coop_portmap.c", "host/coop_upnp.c", "host/coop_proto.c", "host/coop_path.c"]
 MOST_SESSIONS = 4   # (the most sessions one run has: the "on" runs; each session has a thread of its own, and so has each pair's agent)
 PORTS = object()    # (in a run's arguments: the first of 64 UDP ports in a row that are free when the run starts, not when it was planned)
 

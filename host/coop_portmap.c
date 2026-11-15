@@ -1,5 +1,6 @@
-/* PCP MAP (RFC 6887) and NAT-PMP (RFC 6886), deliberately no SSDP/HTTP, third-party mapping or public service.
-   One numeric default gateway, one UDP port, bounded datagrams and timers; no allocation in step/receive.
+/* PCP MAP (RFC 6887) and NAT-PMP (RFC 6886), and UPnP IGD (coop_upnp.c) when the gateway speaks neither; no third-party mapping or
+   public service. One numeric default gateway, one UDP port, bounded datagrams and timers; no allocation in step/receive (UPnP's one,
+   made only when it is needed, is the mapper itself).
    Two owners (coop_portmap.h): the hosted relay's thread, for the relay's port, and the session's thread, for the one port
    the direct paths' ICE agents are bound to. The second is "direct": its lines say "direct paths", carry no address and,
    since the relay still carries the game, never advise manual forwarding; its removal does not hold the session's thread. */
@@ -8,6 +9,7 @@
 #endif
 #include "coop_net.h"
 #include "coop_portmap.h"
+#include "coop_upnp.h"
 #include "../gpu/vk/compat/longshot_env.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,18 +18,19 @@
 void hos_log(const char *fmt, ...);
 int hos_ini_option(const char *key, int otherwise);
 
-enum { PM_NEW, PM_PCP, PM_ADDRESS, PM_PMP, PM_ACTIVE, PM_FAILED, PM_RELEASING, PM_DONE };
-enum { PM_USE_PCP = 1, PM_USE_PMP = 2, PM_LEASE = 300, PM_REMOVAL_MS = 100 };
+enum { PM_NEW, PM_PCP, PM_ADDRESS, PM_PMP, PM_UPNP, PM_ACTIVE, PM_FAILED, PM_RELEASING, PM_DONE };
+enum { PM_USE_PCP = 1, PM_USE_PMP = 2, PM_USE_UPNP = 4, PM_LEASE = 300, PM_REMOVAL_MS = 100 };
 struct CoopPortmap {
     CoopUdp *socket;
     CoopAddr gateway, local, external, granted; /* granted: the answer of the last accepted lease */
     CoopLock lock; /* status only; all other fields belong to the relay thread */
-    char status[96], test_gateway[64];
+    char status[96], test_gateway[64], test_upnp[64];
     uint8_t nonce[12];
     uint16_t port;
-    unsigned stage, protocol, requested, attempts, pending;
+    unsigned stage, protocol, requested, attempts, pending, upnp_gen;
     uint64_t due, expires;
-    int test_override, direct;
+    int test_override, test_upnp_set, direct, upnp_permanent;
+    CoopUpnp *upnp; /* made when PCP and NAT-PMP got no answer; the stage is PM_UPNP until it holds a mapping, then PM_ACTIVE */
 };
 static uint16_t pm_u16(const uint8_t *p) { return (uint16_t)((unsigned)p[0] << 8 | p[1]); }
 static uint32_t pm_u32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
@@ -78,9 +81,10 @@ static CoopPortmap *pm_new(uint16_t port, int direct) {
     coop_lock_init(&p->lock);
     p->port = port;
     p->direct = direct;
-    const char *test = getenv("HOS_COOP_PORTMAP_TEST_GATEWAY");
-    p->test_override = test != NULL;
+    const char *test = getenv("HOS_COOP_PORTMAP_TEST_GATEWAY"), *test_upnp = getenv("HOS_COOP_PORTMAP_TEST_UPNP");
+    p->test_override = test != NULL || test_upnp != NULL;   /* (a UPnP test address without a gateway is an invalid override: nothing is sent) */
     if (test) snprintf(p->test_gateway, sizeof p->test_gateway, "%s", test);
+    if (test_upnp) snprintf(p->test_upnp, sizeof p->test_upnp, "%s", test_upnp), p->test_upnp_set = 1;
     char text[96];
     snprintf(text, sizeof text, "%s: asking the local gateway for a UDP mapping", pm_who(p));
     pm_status(p, text);
@@ -97,9 +101,9 @@ static void pm_fail(CoopPortmap *p, const char *what, const char *advice) {
     p->stage = PM_FAILED;
     pm_status(p, text);
 }
-static int pm_test_gateway(CoopPortmap *p) {
-    /* A present but invalid test override must NEVER fall back to a real router. No DNS is consulted. */
-    const char *s = p->test_gateway;
+static int pm_upnp_start(CoopPortmap *p);
+/* "127.0.0.1:<port>" and nothing else, into out. No DNS is consulted. */
+static int pm_loopback(const char *s, CoopAddr *out) {
     if (strncmp(s, "127.0.0.1:", 10)) return 0;
     unsigned port = 0;
     s += 10;
@@ -109,11 +113,15 @@ static int pm_test_gateway(CoopPortmap *p) {
         port = port * 10 + (unsigned)(*s - '0');
     }
     if (!port || port > 65535) return 0;
-    memset(&p->gateway, 0, sizeof p->gateway);
-    p->gateway.ip[10] = p->gateway.ip[11] = 0xff;
-    p->gateway.ip[12] = 127; p->gateway.ip[15] = 1;
-    p->gateway.port = (uint16_t)port;
+    memset(out, 0, sizeof *out);
+    out->ip[10] = out->ip[11] = 0xff;
+    out->ip[12] = 127; out->ip[15] = 1;
+    out->port = (uint16_t)port;
     return 1;
+}
+static int pm_test_gateway(CoopPortmap *p) {
+    /* A present but invalid test override must NEVER fall back to a real router. */
+    return pm_loopback(p->test_gateway, &p->gateway);
 }
 static int pm_send(CoopPortmap *p, unsigned protocol, uint32_t lifetime) {
     uint8_t bytes[60] = {0};
@@ -148,6 +156,33 @@ static int pm_pcp_match(CoopPortmap *p, const uint8_t *b, size_t n) {
 static int pm_pmp_match(CoopPortmap *p, const uint8_t *b, size_t n) {
     return n == 16 && b[0] == 0 && b[1] == 129 && pm_u16(b + 8) == p->port;
 }
+/* What a granted mapping says: the Co-op tab's text (or the direct paths' words) and the log. lifetime 0: a mapping that stays until
+   it is removed (a UPnP router that keeps no timed leases). */
+static void pm_announce(CoopPortmap *p, const char *name, uint32_t lifetime) {
+    char status[96];
+    const int pub = pm_public(p->external.ip);
+    if (p->direct) {   /* (an address is for the members this player accepted, in the PATH messages: never for a log or a tab) */
+        if (pub)
+            snprintf(status, sizeof status, "direct paths: router UDP port %u is mapped to this game; offered to accepted members",
+                     (unsigned)p->external.port);
+        else
+            snprintf(status, sizeof status, "direct paths: the router's answer is private/shared/non-public; not offered");
+    } else {
+        char address[64];
+        coop_addr_str(&p->external, address, sizeof address);
+        if (pub)
+            snprintf(status, sizeof status, "hosting: players on the internet can try %.40s", address);
+        else
+            snprintf(status, sizeof status, "hosting: %.21s is private/shared/non-public; internet forwarding will not work", address);
+    }
+    pm_status(p, status);
+    if (lifetime)
+        hos_log(p->direct ? "coop: direct paths: %s UDP mapping, lease %u seconds; renewed while the direct paths are open"
+                          : "coop: hosting: %s UDP mapping, lease %u seconds; renewed while hosting",
+                name, (unsigned)lifetime);
+    else
+        hos_log("coop: %s: %s UDP mapping with no lease; it stays until it is removed", pm_who(p), name);
+}
 static void pm_mapped(CoopPortmap *p, unsigned protocol, uint32_t lifetime, uint64_t now) {
     if (!lifetime || !p->external.port || !pm_v4(p->external.ip)) {
         pm_fail(p, "gateway gave an unusable UDP mapping", "use manual forwarding");
@@ -168,26 +203,7 @@ static void pm_mapped(CoopPortmap *p, unsigned protocol, uint32_t lifetime, uint
     /* PCP renewals are jittered in [1/2, 5/8]; NAT-PMP renews halfway. */
     p->due = now + (uint64_t)lifetime * (protocol == PM_USE_PCP ? 500 + p->nonce[0] * 125 / 255 : 500);
     p->attempts = 0;
-    char status[96];
-    const int pub = pm_public(p->external.ip);
-    if (p->direct) {   /* (an address is for the members this player accepted, in the PATH messages: never for a log or a tab) */
-        if (pub)
-            snprintf(status, sizeof status, "direct paths: router UDP port %u is mapped to this game; offered to accepted members",
-                     (unsigned)p->external.port);
-        else
-            snprintf(status, sizeof status, "direct paths: the router's answer is private/shared/non-public; not offered");
-    } else {
-        char address[64];
-        coop_addr_str(&p->external, address, sizeof address);
-        if (pub)
-            snprintf(status, sizeof status, "hosting: players on the internet can try %.40s", address);
-        else
-            snprintf(status, sizeof status, "hosting: %.21s is private/shared/non-public; internet forwarding will not work", address);
-    }
-    pm_status(p, status);
-    hos_log(p->direct ? "coop: direct paths: %s UDP mapping, lease %u seconds; renewed while the direct paths are open"
-                      : "coop: hosting: %s UDP mapping, lease %u seconds; renewed while hosting",
-            protocol == PM_USE_PCP ? "PCP" : "NAT-PMP", (unsigned)lifetime);
+    pm_announce(p, protocol == PM_USE_PCP ? "PCP" : "NAT-PMP", lifetime);
 }
 static void pm_receive(CoopPortmap *p, const uint8_t *b, size_t n, uint64_t now) {
     if (p->stage == PM_PCP) {
@@ -214,6 +230,7 @@ static void pm_receive(CoopPortmap *p, const uint8_t *b, size_t n, uint64_t now)
         pm_mapped(p, PM_USE_PCP, pm_u32(b + 4), now);
     } else if (p->stage == PM_ADDRESS) {
         if (n != 12 || b[0] != 0 || b[1] != 128) return;
+        if (pm_u16(b + 2) && (pm_u16(b + 2) == 1 || pm_u16(b + 2) == 5) && pm_upnp_start(p)) return;   /* (unsupported version or opcode: it does not speak it) */
         if (pm_u16(b + 2)) {
             hos_log("coop: %s: NAT-PMP address request refused (result %u)", pm_who(p), (unsigned)pm_u16(b + 2));
             pm_fail(p, "gateway refused automatic mapping", "use manual forwarding or a mesh VPN");
@@ -254,8 +271,113 @@ static void pm_close(CoopPortmap *p, unsigned pending) {
     p->socket = NULL;
     p->stage = PM_DONE;
 }
+/* ---- UPnP (coop_upnp.h) on the same gateway, only when it speaks neither PCP nor NAT-PMP. A gateway that answered and said no (not
+   authorized, no resources) has decided: that is not asked again in another protocol. */
+static int pm_public4(const uint8_t *ip) {
+    uint8_t wide[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+    memcpy(wide + 12, ip, 4);
+    return pm_public(wide);
+}
+static int pm_upnp_start(CoopPortmap *p) {
+    CoopUpnpConfig c;
+    memset(&c, 0, sizeof c);
+    if (p->test_override) {   /* (only the loopback IGD a test names; never the real gateway, never the multicast group) */
+        if (!p->test_upnp_set) return 0;
+        if (!pm_loopback(p->test_upnp, &c.gateway)) {
+            hos_log("coop: %s: invalid loopback UPnP test gateway; UPnP not tried", pm_who(p));
+            return 0;
+        }
+    } else {
+        c.gateway = p->gateway;
+        c.gateway.port = 1900;
+        c.multicast = 1;
+    }
+    c.port = p->port;
+    c.is_public = pm_public4;
+    c.who = pm_who(p);
+    p->upnp = coop_upnp_new(&c);
+    if (!p->upnp) return 0;
+    hos_log("coop: %s: PCP and NAT-PMP are not available; trying UPnP on the same gateway", pm_who(p));
+    p->stage = PM_UPNP;
+    char text[96];
+    snprintf(text, sizeof text, "%s: asking the local gateway for a UPnP mapping", pm_who(p));
+    pm_status(p, text);
+    return 1;
+}
+static void pm_upnp_failed(CoopPortmap *p) {
+    int code = 0;
+    uint8_t ip[4] = {0};
+    switch (coop_upnp_failure(p->upnp, &code, ip)) {
+    case COOP_UPNP_NOT_PUBLIC: {   /* (the router is behind another one: nothing was mapped) */
+        char text[96], address[16];
+        snprintf(address, sizeof address, "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
+        if (p->direct) snprintf(text, sizeof text, "direct paths: the router's answer is private/shared/non-public; not offered");
+        else snprintf(text, sizeof text, "hosting: %.21s is private/shared/non-public; internet forwarding will not work", address);
+        hos_log("coop: %s: UPnP gateway's own address is private/shared/non-public; nothing was mapped", pm_who(p));
+        p->stage = PM_FAILED;
+        pm_status(p, text);
+        break;
+    }
+    case COOP_UPNP_NO_GATEWAY: pm_fail(p, "no gateway answered PCP, NAT-PMP or UPnP", "use manual forwarding or a mesh VPN"); break;
+    case COOP_UPNP_NO_SERVICE: pm_fail(p, "gateway has no UPnP port-mapping service", "use manual forwarding or a mesh VPN"); break;
+    case COOP_UPNP_REFUSED: pm_fail(p, "gateway refused automatic mapping", "use manual forwarding or a mesh VPN"); break;
+    case COOP_UPNP_NO_ADDRESS: pm_fail(p, "gateway has no internet address to map", "use manual forwarding or a mesh VPN"); break;
+    case COOP_UPNP_ERROR: pm_fail(p, "cannot start the gateway mapper", "use manual forwarding"); break;
+    default: pm_fail(p, "gateway mapping timed out", "use manual forwarding or a mesh VPN"); break;
+    }
+}
+static void pm_expired(CoopPortmap *p) {
+    p->expires = 0;
+    char text[96];
+    snprintf(text, sizeof text, "%s", p->direct ? "direct paths: the router's mapping expired; no mapped address is offered" :
+             "hosting: automatic mapping expired; internet address is no longer confirmed");
+    pm_status(p, text);
+}
+static void pm_upnp_close(CoopPortmap *p) {
+    const int removed = coop_upnp_removed(p->upnp);
+    if (p->upnp_gen || !removed) hos_log("coop: %s: UDP mapping removal %s", pm_who(p), removed ? "confirmed by the gateway" :
+        "requested; no confirmation, the gateway lease may remain until it expires");
+    if (!removed && p->upnp_permanent)
+        hos_log("coop: %s: that mapping has no lease: remove it in the router's page", pm_who(p));
+    coop_upnp_finish(p->upnp, 0);   /* (whatever is still open is given up) */
+    coop_udp_close(p->socket);
+    p->socket = NULL;
+    p->stage = PM_DONE;
+}
+static void pm_upnp_step(CoopPortmap *p, uint64_t now) {
+    coop_upnp_step(p->upnp, now);
+    if (p->stage == PM_RELEASING) {   /* the caller keeps stepping until the router has answered the removal or its time is up */
+        if (coop_upnp_done(p->upnp) || now >= p->due) pm_upnp_close(p);
+        return;
+    }
+    if (p->expires && now >= p->expires) pm_expired(p);
+    if (coop_upnp_state(p->upnp) == COOP_UPNP_FAILED) {
+        pm_upnp_failed(p);
+        return;
+    }
+    uint8_t ip[4];
+    uint16_t port;
+    uint32_t lease;
+    const unsigned gen = coop_upnp_mapping(p->upnp, ip, &port, &lease);
+    if (!gen || gen == p->upnp_gen) return;
+    p->upnp_gen = gen;
+    p->upnp_permanent = !lease;
+    memset(p->external.ip, 0, 16);
+    p->external.ip[10] = p->external.ip[11] = 0xff;
+    memcpy(p->external.ip + 12, ip, 4);
+    p->external.port = port;
+    p->protocol = PM_USE_UPNP;
+    p->stage = PM_ACTIVE;
+    p->granted = p->external;
+    p->expires = lease ? now + (uint64_t)lease * 1000 : UINT64_MAX;
+    pm_announce(p, "UPnP", lease);
+}
 void coop_portmap_step(CoopPortmap *p, uint64_t now) {
     if (!p || p->stage == PM_FAILED || p->stage == PM_DONE) return;
+    if (p->upnp) {
+        pm_upnp_step(p, now);
+        return;
+    }
     if (p->stage == PM_NEW) {
         if (!(p->test_override ? pm_test_gateway(p) : coop_net_gateway(&p->gateway))) {
             pm_fail(p, p->test_override ? "invalid loopback test gateway; no mapping packets sent" :
@@ -279,17 +401,12 @@ void coop_portmap_step(CoopPortmap *p, uint64_t now) {
         if (p->stage == PM_RELEASING) p->pending = pm_removed(p, p->pending, bytes, (size_t)n);
         else pm_receive(p, bytes, (size_t)n, now);
     }
+    if (p->upnp) return;   /* (an answer just read started UPnP: its steps begin with the next call, and no PCP or NAT-PMP packet follows an "unsupported") */
     if (p->stage == PM_RELEASING) { /* the caller keeps stepping until the removal is confirmed or its time is up */
         if (!p->pending || now >= p->due) pm_close(p, p->pending);
         return;
     }
-    if (p->expires && now >= p->expires) {
-        p->expires = 0;
-        char text[96];
-        snprintf(text, sizeof text, "%s", p->direct ? "direct paths: the router's mapping expired; no mapped address is offered" :
-                 "hosting: automatic mapping expired; internet address is no longer confirmed");
-        pm_status(p, text);
-    }
+    if (p->expires && now >= p->expires) pm_expired(p);
     if (p->stage == PM_ACTIVE && now >= p->due)
         pm_begin(p, p->protocol == PM_USE_PCP ? PM_PCP : PM_ADDRESS, now);
     if (p->stage == PM_ACTIVE || p->stage == PM_FAILED || now < p->due) return;
@@ -298,6 +415,7 @@ void coop_portmap_step(CoopPortmap *p, uint64_t now) {
             hos_log("coop: %s: PCP did not answer; trying NAT-PMP on the same gateway", pm_who(p));
             pm_begin(p, PM_ADDRESS, now);
         } else {
+            if (!p->protocol && pm_upnp_start(p)) return;   /* (a renewal that gets no answer is not a gateway that speaks none) */
             pm_fail(p, "gateway mapping timed out", "use manual forwarding or a mesh VPN");
             return;
         }
@@ -321,6 +439,13 @@ int coop_portmap_external(const CoopPortmap *p, uint8_t ip[4], uint16_t *port) {
 }
 void coop_portmap_release(CoopPortmap *p, uint64_t now) {
     if (!p || p->stage == PM_RELEASING || p->stage == PM_DONE) return;
+    if (p->upnp) {
+        coop_upnp_release(p->upnp, now);
+        p->stage = PM_RELEASING;
+        p->due = now + PM_REMOVAL_MS;
+        if (coop_upnp_done(p->upnp)) pm_upnp_close(p);
+        return;
+    }
     if (!p->socket) {   /* never started: nothing was asked of any gateway */
         p->stage = PM_DONE;
         return;
@@ -333,6 +458,11 @@ void coop_portmap_release(CoopPortmap *p, uint64_t now) {
 int coop_portmap_done(const CoopPortmap *p) { return !p || p->stage == PM_DONE; }
 void coop_portmap_finish(CoopPortmap *p) {
     if (!p || !p->socket) return;
+    if (p->upnp) {   /* (its removal is HTTP: asked now and waited for, at most as long) */
+        coop_upnp_finish(p->upnp, PM_REMOVAL_MS);
+        pm_upnp_close(p);
+        return;
+    }
     unsigned pending = pm_remove(p);
     uint64_t end = coop_now_ms() + PM_REMOVAL_MS;
     /* Keep shutdown bounded even while the gateway floods malformed replies. */
@@ -349,6 +479,7 @@ void coop_portmap_finish(CoopPortmap *p) {
 }
 void coop_portmap_free(CoopPortmap *p) {
     if (!p) return;
+    coop_upnp_free(p->upnp);
     if (p->socket) coop_udp_close(p->socket); /* (freed with no finish or release: never leave the socket) */
 #ifndef _WIN32
     pthread_mutex_destroy(&p->lock.m);

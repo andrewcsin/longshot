@@ -148,6 +148,11 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   programs are translated and pipelines built on worker threads (`vk_jobs.cpp`). A draw whose program or pipeline
   is not ready is left out when its targets hold an earlier frame's picture and waits otherwise (TOTK's
   `TOTK_PIPE_SKIP` rule; `RX_VK_PIPE_WAIT=1` always waits). The pipeline cache persists (`cache/longshot_vk_pipelines.bin` in the game folder).
+  On MoltenVK the translation also bounds how deep SPIRV-Cross can nest one expression (`Profile::bound_forwarded_depth`,
+  `eden/.../backend/spirv/msl_depth.h`): it prints a value used once inside its user's expression, Metal's compiler refuses
+  more than 256 nested brackets (4 variants of a compute program were not made in a Mac start), and its own limit of 64
+  dependencies does not hold through a call; a value that would nest deeper than 32 instructions is stored to a Function
+  variable and loaded back (`tests/test_msl_depth.py`).
 - **Uniform updates** (`UPDATE_UB`) go to guest memory at the end of their recording; draws after one bind a copy
   of the range with it applied (`ub_overlay`).
 - **The VRAM mirror** (`vk_memory.cpp`, TOTK's): pools bound as buffers get a device-local copy at the next

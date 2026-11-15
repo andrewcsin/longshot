@@ -15,8 +15,8 @@ without it.
 One profile for every build for now. It ages rather than breaks: a function changed since the recording is compiled as
 if there were no profile, the rest keep theirs. Record it again before a release, and when the renderer has changed much.
 
-Three recordings of an `RX_VK_PGO=gen` renderer, merged with `llvm-profdata merge` (LLVM 23.1.5); 1,744 of the
-renderer's functions ran in at least one of them:
+Recorded: three recordings of an `RX_VK_PGO=gen` renderer, merged with `llvm-profdata merge` (LLVM 23.1.5); 1,744
+of the renderer's functions ran in at least one of them:
 
 1. 2026-11-14, main 0caf0618, NVIDIA GeForce RTX 3090 (mesh shaders), Linux, Ryzen 9 7900X: one session, counters
    cleared once Kokiri Forest had loaded and written at the end of the Market walk (Kokiri Forest standing, the

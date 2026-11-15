@@ -19,7 +19,7 @@ class RotationalGraphTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="longshot-rotational-")
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
 
     def device(self, name, rotational=None):
         node = self.root / name

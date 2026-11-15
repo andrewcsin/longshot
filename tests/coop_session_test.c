@@ -1010,6 +1010,18 @@ static int in_room(Player *p, int members) {
     return v.state == COOP_JOINED && v.n == members;
 }
 
+// The other members' co-op version numbers are here and match (host/coop.c's gate: until then a game says nothing to a member and takes nothing of it,
+// which takes the round trip of the first BUILD, or a few of them at 30 % loss): the moment from which messages are counted.
+static int numbers_here(const CoopView *v) {
+    for (int i = 0; i < v->n; i++)
+        if (v->member[i].id != v->self && v->member[i].compat != COOP_COMPAT_SAME) return 0;
+    return v->state == COOP_JOINED;
+}
+static int numbers_of(Player *p) {
+    CoopView v = view_of(p);
+    return numbers_here(&v);
+}
+
 // p's roster names q's present session, both in the room: p takes q's messages. With q = p: the last roster p took
 // lists its own session, so no rejoin of p waits for its turn (roster_rejoin in coop.c).
 static int names_session(Player *p, Player *q) {
@@ -1050,6 +1062,7 @@ static unsigned send_messages(Player *a, Player *b, int to, int n, uint32_t firs
 }
 
 static void exchange(Player *a, Player *b, unsigned drop, const char *what, uint32_t *first) {
+    CHECK(WAIT_FOR(numbers_of(a) && numbers_of(b), 20000), "%s: the co-op version numbers came", what);
     int ida = view_of(a).self, idb = view_of(b).self;
     a->expect_from = idb, b->expect_from = ida;
     unsigned min = drop ? 20 : 55;
@@ -1101,6 +1114,7 @@ static void check_process(const char *server, unsigned drop, Player *alice, uint
     CHECK(!log_count(ROOM_SECRET) && !log_count("H7K3WM-BCDFGH") && !log_count(server), "the log has neither the room's secret nor the relay's address");
     CHECK(WAIT_FOR(in_room(alice, 3), ROSTER_WAIT_MS), "Alice sees three members");
     CHECK(proc.views > 0, "the view hook ran");
+    CHECK(WAIT_FOR((coop_view_get(&v), numbers_here(&v)) && numbers_of(alice), 20000), "the co-op version numbers of the three came");
 
     // messages both ways through the interface other layers use
     alice->expect_from = 3, proc.expect_from = 1;

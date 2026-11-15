@@ -40,6 +40,15 @@
 // receiver takes the first copy and counts the second as a path duplicate, not as lost), and through the relay alone otherwise;
 // a message for everyone is split into one copy for each member as soon as any pair carries one, and each copy takes its member's
 // route. Acceptance is asked again at every send: a member this player no longer accepts is sent nothing over a pair.
+//
+// The co-op version gate (docs/coop.md, "Co-op version"). A game says its co-op version to every member with BUILD (coop_proto.h), a sealed
+// message the session owns, when it joins or a member does and every two seconds after; each game judges the number it hears against
+// its own. A member whose number is not this game's, or that was heard for BUILD_WAIT_MS and sent none (every build before the gate), is
+// refused. Until a member's number has come and matches this game's, and also while it is refused, nothing it sends reaches a layer and
+// nothing but BUILD and BYE is sent to it (a message for everyone becomes one for each of the others): the games of a room that match lose
+// only the round trip of the first BUILD to it, and no game that cannot say its version is shown a word of this one's. The view says so
+// (CoopPeer.compat) and the status says who and what to do in words (coop_version_words). The older game of a refused pair cannot say why
+// (one from before the gate); it sees a member that never identifies itself, a room it cannot accept.
 #include "coop_net.h"   // (first: winsock2.h before windows.h)
 
 #include <stdarg.h>
@@ -74,6 +83,8 @@ enum {
     DEFAULT_PORT = 24680,
     VIEW_HOOKS = 8,
     TICK_HOOKS = 4,
+    BUILD_MS = 2000,                 // BUILD to everyone this often, once the first few have gone
+    BUILD_WAIT_MS = 5000,            // a member heard this long that sent no BUILD is a game from before the gate
 };
 
 typedef struct {
@@ -83,6 +94,16 @@ typedef struct {
     uint8_t data[COOP_MAX_MESSAGE];
 } OutMsg;
 typedef struct { CoopMsgFn fn; void *user; } MsgHandler;
+// What one member's game said of its co-op version and what the gate made of it (the stepping thread's). It is of one session of the member:
+// while the roster names another for the member the verdict is PENDING, and when the roster names this one again (a forged roster, a relay that
+// lists the member's session again after another) so is the verdict; the first message of another session starts the record again.
+typedef struct {
+    uint64_t session;         // the session of the member this is the record of (0: none)
+    uint64_t first_heard;     // the first message of that session that opened (0: none yet)
+    uint16_t version;         // the number it said (when known)
+    char label[COOP_BUILD_LABEL_MAX + 1];
+    uint8_t known, compat;    // COOP_COMPAT_*
+} PeerBuild;
 typedef struct { CoopViewFn fn; void *user; } ViewHook;
 typedef struct { CoopTickFn fn; void *user; } TickHook;
 
@@ -155,6 +176,7 @@ struct CoopSess {
     OutMsg *out;
     unsigned out_head, out_tail;
     CoopView view;
+    PeerBuild peer_build[COOP_MAX_MEMBERS + 1]; // the gate's verdicts, by member id: the stepping thread writes and reads them; the view copies them under the lock
     uint64_t heard_at[COOP_MAX_MEMBERS + 1];    // last message of each member that opened, by id; 0 never
     CoopPathInfo path_pub[COOP_MAX_MEMBERS + 1]; // what each pair shows, copied by the thread that owns the path layer; valid while path_pub_valid
     int path_pub_valid;
@@ -206,6 +228,11 @@ struct CoopSess {
     int have_cookie, have_token, said_answer, heard_relay;
     uint32_t connect_seq, out_seq, out_counter;
     uint64_t next_tx, last_connect_tx, last_rx, next_ping, next_stats, rename_at;
+    uint16_t build_version;                     // this game's co-op version and the name of its build (coop_proto.h), what BUILD says
+    char build_label[COOP_BUILD_LABEL_MAX + 1];
+    int gate_off;                               // tests: this session plays a build from before the gate: it sends no BUILD, takes none and refuses nobody
+    uint64_t build_at;                          // when BUILD goes next (0: now)
+    unsigned build_sent;                        // BUILD sent since the roster last changed: the first few come close together
     uint64_t roster_at, roster_rejoin_at;       // when a roster was last taken; the last rejoin a roster asked for
     int own_taken;                              // the roster taken last lists another session for this player
     uint32_t backoff;
@@ -283,6 +310,25 @@ static const char *type_name(unsigned t) {
     case COOP_T_DATA: return "DATA";
     default: return "?";
     }
+}
+
+// ---- the co-op version gate (the header of this file; coop_proto.h's BUILD)
+
+// 1 when the gate lets messages of this member through, both ways: only when its number matches this game's (a member whose number has
+// not come is held back as one that is refused is, and for a build from before the gate that is for good).
+static int gate_open(const CoopSess *s, int id) {
+    return s->gate_off || id < 1 || id > COOP_MAX_MEMBERS || s->peer_build[id].compat == COOP_COMPAT_SAME;
+}
+// What the gate holds back from a member that is not the same: everything but BUILD (the number must go on, so that the member that updates is
+// let in) and BYE.
+static int gate_kind(uint8_t kind) { return kind != COOP_K_BUILD && kind != COOP_K_BYE; }
+// A member nothing is known of: its number has not come (and it has not been heard), so its verdict is PENDING.
+static void build_forget(CoopSess *s, int id) {
+    memset(&s->peer_build[id], 0, sizeof s->peer_build[id]);
+    s->peer_build[id].compat = COOP_COMPAT_PENDING;
+}
+static void build_forget_all(CoopSess *s) {
+    for (int id = 0; id <= COOP_MAX_MEMBERS; id++) build_forget(s, id);
 }
 
 // ---- small things
@@ -422,6 +468,7 @@ static int route_of(CoopSess *s, int member, int held) {
 // the pair's, or both, in which case the receiver takes the first copy that arrives. A pair that does not take the datagram
 // leaves it to the relay. 0 when the session ended doing it.
 static int seal_to(CoopSess *s, uint8_t dst, uint8_t kind, const void *bytes, size_t n, int held) {
+    if (dst != COOP_DST_ALL && gate_kind(kind) && !gate_open(s, dst)) return 1;   // a member refused for its co-op version is sent nothing
     if (s->out_counter == UINT32_MAX) {   // the nonce includes this counter: a new join must supply a new session
         go_left(s, "encrypted message counter exhausted; join the room again", 1);
         return 0;
@@ -444,9 +491,14 @@ static int seal_to(CoopSess *s, uint8_t dst, uint8_t kind, const void *bytes, si
 // the relay to copy until a pair carries some member's messages; then each member gets a copy of its own (sealed for it, as a
 // message to one member is), over its own route. held: the caller holds s->lock (the final check of a pose and its send are one step).
 static void send_sealed_x(CoopSess *s, uint8_t dst, uint8_t kind, const void *bytes, size_t n, int held) {
-    if (dst == COOP_DST_ALL && s->paths) {
+    if (dst == COOP_DST_ALL) {
+        // (one datagram for the relay to copy does not keep a member that is refused for its co-op version out of it: each of the others gets its own)
         int split = 0;
-        for (int i = 0; i < s->roster.n; i++) split |= s->roster.m[i].id != s->self && route_of(s, s->roster.m[i].id, held) != COOP_ROUTE_RELAY;
+        for (int i = 0; i < s->roster.n; i++) {
+            const int id = s->roster.m[i].id;
+            if (id == s->self) continue;
+            split |= (s->paths && route_of(s, id, held) != COOP_ROUTE_RELAY) || (gate_kind(kind) && !gate_open(s, id));
+        }
         if (split) {
             for (int i = 0; i < s->roster.n; i++)
                 if (s->roster.m[i].id != s->self && !seal_to(s, s->roster.m[i].id, kind, bytes, n, held)) return;
@@ -508,6 +560,8 @@ static void go_left(CoopSess *s, const char *why, int log_it) {
     s->roster.n = 0;
     s->have_token = 0;
     memset(s->rw, 0, sizeof s->rw);
+    build_forget_all(s);
+    s->build_at = 0, s->build_sent = 0;
     events_reset(s);
     set_state(s, COOP_LEFT);
     set_status(s, "%s", why);
@@ -611,6 +665,71 @@ static const CoopMemberInfo *member_of(const CoopSess *s, int id) {
     for (int i = 0; i < s->roster.n; i++)
         if (s->roster.m[i].id == id) return &s->roster.m[i];
     return NULL;
+}
+
+// ---- the co-op version gate: BUILD out, in, and the verdicts
+
+// What the gate makes of a member now: the number it said against this game's, or, when none came and it was heard for BUILD_WAIT_MS, an
+// older build than the gate. Says it once when the verdict changes (the view is published, the log has the words).
+static void build_judge(CoopSess *s, int id, uint64_t now) {
+    PeerBuild *b = &s->peer_build[id];
+    const CoopMemberInfo *m = member_of(s, id);
+    int verdict = COOP_COMPAT_PENDING;
+    if (m && b->session == m->session) {   // (what is known is of the session the roster names now)
+        if (b->known) verdict = coop_build_judge(s->build_version, b->version);
+        else if (b->first_heard && now - b->first_heard >= BUILD_WAIT_MS) verdict = COOP_COMPAT_NONE;
+    }
+    if (verdict == b->compat) return;
+    const int was = b->compat;
+    b->compat = (uint8_t)verdict;
+    s->dirty = 1;
+    const char *name = m ? m->name : "";
+    CoopVersionWords w;
+    if (coop_version_words(verdict, name, b->label, &w)) {
+        if (verdict == COOP_COMPAT_NONE) say(s, "member %d (%s) sends no co-op version, so it is a build from before the gate; this game's is %u (%s): the pair is refused, nothing crosses it. %s",
+                                              id, name, s->build_version, s->build_label, w.full);
+        else say(s, "member %d (%s) uses co-op version %u (%s), this game's is %u (%s): the pair is refused, nothing crosses it. %s",
+                 id, name, b->version, b->label, s->build_version, s->build_label, w.full);
+    } else if (verdict == COOP_COMPAT_SAME && coop_compat_refused(was)) {
+        say(s, "member %d (%s) uses co-op version %u (%s) now, as this game does: the pair is no longer refused", id, name, b->version, b->label);
+    }
+}
+
+// BUILD to everyone: this game's number and the name of its build.
+static void build_send(CoopSess *s) {
+    CoopBuild b = {.version = s->build_version};
+    copy_str(b.label, sizeof b.label, s->build_label);
+    uint8_t bytes[COOP_BUILD_LABEL_MAX + 4];
+    const size_t n = coop_build_pack(bytes, sizeof bytes, &b);
+    if (n) send_sealed(s, COOP_DST_ALL, COOP_K_BUILD, bytes, n);
+}
+
+// What the stepping thread does of it every step in a room: BUILD out (at once, then 0.3, 1 and 2 s later, and every BUILD_MS: a lost one
+// is made good at once, not at the next two seconds), and the members judged again (the wait for one that sends none runs out in here).
+static void build_timers(CoopSess *s, uint64_t now) {
+    if (s->gate_off) return;
+    if (!s->build_at || now >= s->build_at) {
+        static const uint32_t gaps[] = {300, 700, 1000};
+        build_send(s);
+        s->build_at = now + (s->build_sent < 3 ? gaps[s->build_sent] : BUILD_MS);
+        s->build_sent++;
+    }
+    for (int i = 0; i < s->roster.n; i++)
+        if (s->roster.m[i].id != s->self) build_judge(s, s->roster.m[i].id, now);
+}
+
+// BUILD of a member: its number and the name of its build, judged. A message that is not one decides nothing.
+static void build_receive(CoopSess *s, int from, const uint8_t *bytes, size_t n, uint64_t now) {
+    CoopBuild b;
+    if (!coop_build_parse(bytes, n, &b)) {
+        SAY_LIMITED(s, L_MALFORMED, now, "a BUILD message of member %d that is not one was thrown away", from);
+        return;
+    }
+    PeerBuild *p = &s->peer_build[from];
+    if (!p->known || p->version != b.version || strcmp(p->label, b.label)) s->dirty = 1;
+    p->known = 1, p->version = b.version;
+    copy_str(p->label, sizeof p->label, b.label);
+    build_judge(s, from, now);
 }
 
 // ---- reliable events and the consent owner's session-bound bindings
@@ -1047,6 +1166,7 @@ static int apply_roster(CoopSess *s, const CoopRoster *r) {
             coop_lock(&s->lock);
             s->heard_at[m->id] = 0;
             coop_unlock(&s->lock);
+            s->build_at = 0, s->build_sent = 0;   // (the game it comes back with may be another build, and has not heard this game's number)
         }
     }
     for (int j = 0; j < s->roster.n; j++) {
@@ -1057,10 +1177,15 @@ static int apply_roster(CoopSess *s, const CoopRoster *r) {
         coop_lock(&s->lock);
         s->heard_at[id] = 0;
         coop_unlock(&s->lock);
+        build_forget(s, id);
     }
     // A repeated heartbeat is not a new view: publishing it would expose a new version before the
     // consent hook has consumed it, briefly revoking an otherwise unchanged native context.
-    if (changed) s->roster = *r, s->dirty = 1;
+    if (changed) {
+        s->roster = *r, s->dirty = 1;
+        for (int i = 0; i < r->n; i++)   // (a member whose session changed is judged by nothing until a message of that session says it)
+            if (r->m[i].id != s->self) build_judge(s, r->m[i].id, coop_now_ms());
+    }
     return taken;
 }
 
@@ -1165,6 +1290,7 @@ static int on_joined(CoopSess *s, const uint8_t *d, size_t n, const CoopHdr *h, 
     s->roster_seq = h->seq;
     s->roster_at = now, s->own_taken = 0;
     s->last_rx = now;
+    s->build_at = 0, s->build_sent = 0;
     s->next_ping = now + s->ping_ms;
     s->next_stats = now + s->stats_ms;
     char label[8];
@@ -1383,6 +1509,19 @@ static int on_data(CoopSess *s, const uint8_t *d, size_t n, const CoopHdr *h, co
     s->heard_at[h->src] = now;
     coop_unlock(&s->lock);
     TRACE(s, "rx message kind %u from member %u, %u bytes", kind, h->src, (unsigned)nb);
+    if (!s->gate_off) {   // the co-op version gate: BUILD is the session's; a member refused for its version reaches no layer
+        PeerBuild *pb = &s->peer_build[h->src];
+        if (pb->session != m->session) build_forget(s, h->src), pb->session = m->session;   // (the first message of another session starts the record again)
+        if (!pb->first_heard) pb->first_heard = now;
+        if (kind == COOP_K_BUILD) {
+            build_receive(s, h->src, bytes, nb, now);
+            return 1;
+        }
+        if (gate_kind(kind) && !gate_open(s, h->src)) {   // (until the member's number matches, and while it does not: nothing of it reaches a layer)
+            bump(&s->n_lost);
+            return 0;
+        }
+    }
     if (kind == COOP_K_PATH)   // the path layer's, never a handler's; taken and ignored when coop_direct is off
         return h->dst == s->self && (!s->paths || s->path_ops->message(s->paths, h->src, via_direct, bytes, nb, now));
     if (kind == COOP_K_EVENT || kind == COOP_K_EVENT_ACK)
@@ -1456,7 +1595,7 @@ static int path_params_same(const CoopPathParams *a, const CoopPathParams *b) {
 // every send, against the live roster. held: the caller already holds s->lock (a pose's final check and its send are one step).
 static int path_accepted(CoopSess *s, int member, uint64_t *session, int held) {
     const CoopMemberInfo *m = member >= 1 && member <= COOP_MAX_MEMBERS && member != s->self ? member_of(s, member) : NULL;
-    if (!m || s->state != COOP_JOINED || (m->flags & COOP_FLAG_AWAY)) return 0;
+    if (!m || s->state != COOP_JOINED || (m->flags & COOP_FLAG_AWAY) || !gate_open(s, member)) return 0;
     if (!held) coop_lock(&s->lock);
     const int ok = s->accepted_self == s->room_session && s->accepted[member] && s->accepted[member] == m->session;
     if (!held) coop_unlock(&s->lock);
@@ -1724,7 +1863,7 @@ static void flush_outbox(CoopSess *s) {
 }
 
 int coop_sess_send(CoopSess *s, int member, uint8_t kind, const void *bytes, size_t n) {
-    if (kind == COOP_K_EVENT || kind == COOP_K_EVENT_ACK || kind == COOP_K_PATH ||
+    if (kind == COOP_K_EVENT || kind == COOP_K_EVENT_ACK || kind == COOP_K_PATH || kind == COOP_K_BUILD ||
         !__atomic_load_n(&s->pub_joined, __ATOMIC_ACQUIRE) || n > COOP_MAX_MESSAGE || member < 0 ||
         (member > COOP_MAX_MEMBERS && member != COOP_DST_ALL))
         return 0;
@@ -1964,6 +2103,7 @@ static void timers(CoopSess *s, uint64_t now) {
             roster_rejoin(s, now);
             break;
         }
+        build_timers(s, now);
         if (now >= s->next_ping) {
             uint8_t token[4];
             coop_u32_pack(token, sizeof token, (uint32_t)now);
@@ -2017,9 +2157,24 @@ static void view_rebuild(CoopSess *s) {
         if (v->member[i].maker) v->maker = v->member[i].id;
         v->member[i].session = s->roster.m[i].session;
         copy_str(v->member[i].name, sizeof v->member[i].name, s->roster.m[i].name);
+        const PeerBuild *pb = &s->peer_build[v->member[i].id];
+        const int said = pb->known && pb->session == s->roster.m[i].session;   // (what the member said, of the session the roster names now)
+        v->member[i].compat = s->gate_off || v->member[i].id == s->self ? COOP_COMPAT_SAME : pb->compat;
+        v->member[i].build_version = said ? pb->version : 0;
+        copy_str(v->member[i].build, sizeof v->member[i].build, said ? pb->label : "");
     }
     copy_str(v->status, sizeof v->status, s->status);
-    if (s->state == COOP_JOINED && s->note[0] && coop_now_ms() < s->note_until) copy_str(v->status, sizeof v->status, s->note);
+    const int noted = s->state == COOP_JOINED && s->note[0] && coop_now_ms() < s->note_until;
+    if (noted) copy_str(v->status, sizeof v->status, s->note);
+    // a member refused for its co-op version: the first of them is the status, unless the player's own request has just been refused
+    // (what the player must do about it is more than the news of the room, which the log has)
+    for (int i = 0; in_room && !noted && i < v->n; i++) {
+        CoopVersionWords w;
+        if (coop_version_words(v->member[i].compat, v->member[i].name, v->member[i].build, &w)) {
+            copy_str(v->status, sizeof v->status, w.line1);
+            break;
+        }
+    }
     if (s->state != COOP_JOINED) v->ping_ms = 0;
     v->version++;
     coop_unlock(&s->lock);
@@ -2115,6 +2270,9 @@ CoopSess *coop_sess_new(const CoopParams *p) {
         return NULL;
     }
     copy_str(s->tag, sizeof s->tag, p->tag);
+    s->build_version = COOP_VERSION;
+    copy_str(s->build_label, sizeof s->build_label, COOP_BUILD_LABEL);
+    build_forget_all(s);
     s->ping_ms = p->ping_ms ? p->ping_ms : PING_MS;
     s->silence_ms = p->silence_ms ? p->silence_ms : SILENCE_MS;
     s->burst_gap_ms = p->burst_gap_ms ? p->burst_gap_ms : BURST_GAP_MS;
@@ -2217,7 +2375,7 @@ int coop_sess_remove(CoopSess *s, int member) {
 int coop_sess_wait_off(CoopSess *s, uint32_t ms) { return coop_event_wait_ns(&s->off_done, (uint64_t)ms * 1000000u); }
 
 int coop_sess_on_message(CoopSess *s, uint8_t kind, CoopMsgFn fn, void *user) {
-    if (kind == COOP_K_EVENT || kind == COOP_K_EVENT_ACK || kind == COOP_K_PATH) return 0;
+    if (kind == COOP_K_EVENT || kind == COOP_K_EVENT_ACK || kind == COOP_K_PATH || kind == COOP_K_BUILD) return 0;
     s->msg[kind].user = user;
     __atomic_store_n(&s->msg[kind].fn, fn, __ATOMIC_RELEASE);
     return 1;

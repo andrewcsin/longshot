@@ -57,7 +57,8 @@ enum { COOP_K_HELLO = 1, COOP_K_POS = 2, COOP_K_DIGEST = 3, COOP_K_SECTION = 4, 
        COOP_K_EVENT = 16, COOP_K_EVENT_ACK = 17,
        COOP_K_SAVE_OFFER = 18, COOP_K_SAVE_CONTROL = 19, COOP_K_SAVE_CHUNK = 20, COOP_K_TEST = 0xF0 };
 // 21: PATH, the candidate exchange of the optional direct connections (docs/coop.md, "Direct connections"), below.
-enum { COOP_K_PATH = 21 };
+// 22: BUILD, the co-op version a game speaks (docs/coop.md, "Co-op version"), below.
+enum { COOP_K_PATH = 21, COOP_K_BUILD = 22 };
 
 typedef struct {
     uint8_t ver, type;
@@ -284,3 +285,47 @@ typedef struct {
 } CoopPathMsg;
 size_t coop_path_pack(uint8_t *out, size_t cap, const CoopPathMsg *m);   // 0 when it does not fit cap or m is not a message
 int coop_path_parse(const uint8_t *p, size_t n, CoopPathMsg *m);        // 1 when p is exactly one message of a known op
+
+// ---- BUILD (COOP_K_BUILD): which co-op version a game speaks, so that two players on builds that do not match are told so in words
+// and who has to update, and no message crosses between them (docs/coop.md, "Co-op version"). A sealed player message like the others,
+// owned by the session (host/coop.c): no layer sends or takes it. The relay forwards it and cannot read it, and never needs to know it.
+// The bytes after the kind, little endian:
+//   u8 format (COOP_BUILD_V1), u16 the co-op version, u8 label length (<= COOP_BUILD_LABEL_MAX), the label: the name of the test build
+//   players know this game by ("r17"), letters, digits and . - _ + only: it is shown to the other player, and nothing else of it is.
+// A later build only appends fields after the label; a parser takes the fields it knows and ignores the rest, and any format byte from 1
+// up, so that a game of this build can always read what a newer one says about itself. A message with no number (0), a label longer than
+// the limit or cut short is refused; a label with another character keeps its number and loses its text.
+// A game sends it to every member when it joins or a member joins and again every two seconds; the receiver judges the number against its
+// own (coop_build_judge), and until a member's number has matched its own nothing crosses between the two games but BUILD (and BYE).
+// Every build before the gate sends none: what a game that has been heard and sends no number is, is COOP_COMPAT_NONE (an older build), after a
+// wait (host/coop.c). COOP_VERSION is not COOP_PROTO: that is the datagram's and the relay's
+// (a relay and a client talk only when it is equal), this is what two players' games speak between them.
+// COOP_VERSION goes up by one whenever a message of any layer or the way a layer reads one changes, in the commit that changes it, with
+// a row in docs/coop.md's table and a new COOP_BUILD_LABEL: tests/test_coop_version.py checks the table ends with the pair below.
+enum { COOP_VERSION = 1, COOP_BUILD_V1 = 1, COOP_BUILD_LABEL_MAX = 15, COOP_VERSION_LINE = 72 };
+#define COOP_BUILD_LABEL "r17"
+#define COOP_BUILD_LAST_UNVERSIONED "r16"   // the newest build that sends no number: how an older one is named in words
+// What two numbers say of a pair of games, as the receiver sees it. SAME is 0: a view that nobody judged (a test's, a layer's own) refuses nobody.
+// PENDING: the other game's number has not come, and the wait for it is not over; NONE: it sends no number (an older build than the gate).
+enum { COOP_COMPAT_SAME, COOP_COMPAT_PENDING, COOP_COMPAT_OLDER, COOP_COMPAT_NEWER, COOP_COMPAT_NONE };
+typedef struct {
+    uint16_t version;
+    char label[COOP_BUILD_LABEL_MAX + 1];
+} CoopBuild;
+// 0 when the message is not sendable (no number, a label longer than the limit or with a character the receiver would drop) or does not fit cap.
+size_t coop_build_pack(uint8_t *out, size_t cap, const CoopBuild *b);
+// 1 when p is a BUILD (see above): *b has the number and the label ("" when it holds anything else than the allowed characters).
+int coop_build_parse(const uint8_t *p, size_t n, CoopBuild *b);
+// SAME, OLDER (theirs is lower than mine) or NEWER; NONE when theirs is 0.
+int coop_build_judge(unsigned mine, unsigned theirs);
+// 1 for the verdicts that refuse a pair (OLDER, NEWER, NONE): what a notice and the words are for. Until the verdict is SAME the layers above the
+// session are given nothing of the member and send it nothing (PENDING included).
+static inline int coop_compat_refused(int compat) { return compat == COOP_COMPAT_OLDER || compat == COOP_COMPAT_NEWER || compat == COOP_COMPAT_NONE; }
+// The words for a refused pair, as one player reads them: line1 and line2 are what the Co-op tab shows (each at most COOP_VERSION_LINE characters
+// for any name a game can have and any label), full is both sentences, for the log. name: the other player's (COOP_NAME_MAX bytes at most
+// are taken); label: its build's (NULL or "" for none; ignored for COOP_COMPAT_NONE, which is COOP_BUILD_LAST_UNVERSIONED and "or earlier").
+// 1, or 0 for a verdict that refuses nothing.
+typedef struct {
+    char line1[COOP_VERSION_LINE + 8], line2[COOP_VERSION_LINE + 8], full[224];
+} CoopVersionWords;
+int coop_version_words(int compat, const char *name, const char *label, CoopVersionWords *out);

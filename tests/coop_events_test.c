@@ -56,6 +56,7 @@ static void setup(void) {
     a = coop_sess_new(&p), b = coop_sess_new(&p);
     relay = coop_udp_open(0);
     assert(a && b && relay);
+    a->gate_off = b->gate_off = 1;   // (this fixture plays the relay and runs no timers, which send the co-op version: two builds from before the gate)
     CoopRoster roster = {.n = 2, .m = {{.id = 1, .session = 101}, {.id = 2, .session = 202}}};
     CoopSess *pair[] = {a, b};
     for (int i = 0; i < 2; i++) {

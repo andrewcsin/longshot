@@ -838,7 +838,15 @@ static void view_changed(const CoopView *v) {
     int ids[COOP_MAX_MEMBERS], n = 0;
     uint64_t sessions[COOP_MAX_MEMBERS];
     const int in_room = v->state == COOP_JOINED || v->state == COOP_RECONNECTING;
+    int maker = in_room ? v->maker : 0;
     for (int i = 0; in_room && i < v->n; i++) {
+        /* a member whose co-op version has not matched this game's yet, or is refused (host/coop.c's gate: nothing of it reaches here and nothing is
+           sent to it) is not the engine's: not waited for to identify itself, offered or accepted, and the room goes on without it. It is
+           the engine's from the moment its number matches, which is when the digest to a new member can go */
+        if (v->member[i].compat != COOP_COMPAT_SAME) {
+            if (v->member[i].id == maker) maker = 0;
+            continue;
+        }
         /* this player's own session is the one it joined with (the engine signs for it), whatever a roster lists */
         sessions[n] = v->member[i].id == v->self && v->session ? v->session : v->member[i].session;
         ids[n++] = v->member[i].id;
@@ -858,7 +866,7 @@ static void view_changed(const CoopView *v) {
         G.view_seen = v->version;
         coop_sync_name(G.eng, v->name);   /* the player's own name, signed: the relay's roster may say another */
         if (in_room && G.has_room_key) coop_sync_room_seed(G.eng, v->code, G.room_key);
-        coop_sync_room(G.eng, in_room ? v->code : "", v->self, ids, sessions, n, in_room ? v->maker : 0, coop_now_ms());
+        coop_sync_room(G.eng, in_room ? v->code : "", v->self, ids, sessions, n, maker, coop_now_ms());
         CoopRules mine;
         read_rules(&mine, 0);
         coop_sync_settings(G.eng, &mine, in_room && v->made);

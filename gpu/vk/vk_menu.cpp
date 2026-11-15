@@ -2522,6 +2522,7 @@ void draw_chat(ui::Ctx& c) {
                              line.kind == HOS_COOP_FEED_LOST ? "%s lost connection" :
                              line.kind == HOS_COOP_FEED_BACK ? "%s is back" : "%s shared %s";
         if (line.kind == HOS_COOP_FEED_CHAT) snprintf(text, sizeof text, "%s: %s", line.name, line.text);
+        else if (line.kind == HOS_COOP_FEED_VERSION) snprintf(text, sizeof text, "%s", line.text);   // (the host's own words, English like the tab's status)
         else snprintf(text, sizeof text, i18n::tr(format), line.name, line.text);
         c.d->AddText(c.f.body, px, ImVec2(left + 12 * scale, top + 6 * scale + i * pitch),
                      line.kind == HOS_COOP_FEED_CHAT ? ui::kInkBright : ui::kGoldHi, text);

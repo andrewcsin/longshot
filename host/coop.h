@@ -35,6 +35,13 @@ typedef struct {
     uint64_t session;           // its session in the room, as the relay lists it (progress sync binds its identity to it)
     uint32_t heard_ms;          // milliseconds since the last message of this member that opened with the room's key;
                                 // UINT32_MAX never (a member the relay lists but that has not shown it knows the secret)
+    // the co-op version of the member's game (coop_proto.h's BUILD; docs/coop.md, "Co-op version"): the verdict (COOP_COMPAT_*: SAME for this
+    // player itself and for a view nobody judged; PENDING until its number came, or until a member that was heard has gone without one for long
+    // enough to be an older build than the gate), the number it said (0: none) and the name of its build ("" when it gave none that can be
+    // shown). Only SAME is a member the layers above the session may take anything of or send anything to.
+    uint8_t compat;
+    uint16_t build_version;
+    char build[COOP_BUILD_LABEL_MAX + 1];
 } CoopPeer;
 
 typedef struct {

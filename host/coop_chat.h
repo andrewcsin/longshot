@@ -19,6 +19,8 @@ typedef struct {
     uint32_t epoch, terms, members, generation;   /* epoch: the charter's, the packets' tag; terms: a signature of the rules, which the lines belong to */
     int enabled, permission, self, notices, count, next;
     CoopChatPeer peer[COOP_MAX_MEMBERS + 1];
+    uint64_t version_session[COOP_MAX_MEMBERS + 1];   /* the session and verdict (host/coop.c's co-op version gate) a refusal was last said for, */
+    uint8_t version_compat[COOP_MAX_MEMBERS + 1];     /* by member id: said once, not at every roster */
     CoopChatLine history[COOP_CHAT_HISTORY];
 } CoopChat;
 void coop_chat_init(CoopChat *s);

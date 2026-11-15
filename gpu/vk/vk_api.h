@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 35
+#define MKWVK_API_VERSION 40
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
 typedef struct MkwVkMonitor {
     char id[512];             /* opaque persistent preference; never a runtime handle or list index */
@@ -242,8 +242,10 @@ typedef struct MkwVkCoopOverlay {
 /* (version 27) host-only transient feed. Text is data, never a format string or action. */
 enum { HOS_COOP_CHAT_BYTES = 192, HOS_COOP_FEED_LINES = 4 };
 enum { HOS_COOP_CHAT_SEND = 1, HOS_COOP_CHAT_MUTE, HOS_COOP_CHAT_NOTICES };
+/* (version 31) HOS_COOP_FEED_VERSION: a line of the host's own words about a player whose co-op version is not this game's (host/coop.c's gate,
+   docs/coop.md, "Co-op version"): drawn as its text alone, with no name before it. It needs no accepted room: two lines come together. */
 enum { HOS_COOP_FEED_CHAT, HOS_COOP_FEED_JOIN, HOS_COOP_FEED_LEFT,
-       HOS_COOP_FEED_LOST, HOS_COOP_FEED_BACK, HOS_COOP_FEED_ITEM };
+       HOS_COOP_FEED_LOST, HOS_COOP_FEED_BACK, HOS_COOP_FEED_ITEM, HOS_COOP_FEED_VERSION };
 typedef struct MkwVkCoopFeedLine {
     uint8_t kind, member;
     char name[32], text[HOS_COOP_CHAT_BYTES + 1];

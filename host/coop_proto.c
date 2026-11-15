@@ -2,6 +2,7 @@
 // relay messages and the sealed player messages. Pure functions on bytes.
 #include "coop_proto.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "../third_party/monocypher/monocypher.h"
@@ -648,5 +649,64 @@ int coop_path_parse(const uint8_t *p, size_t n, CoopPathMsg *m) {
     }
     if (!r.attempt) return 0;
     *m = r;
+    return 1;
+}
+
+// ---- BUILD
+
+static int build_label_char(uint8_t c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '.' || c == '-' || c == '_' || c == '+';
+}
+
+size_t coop_build_pack(uint8_t *out, size_t cap, const CoopBuild *b) {
+    const size_t n = bounded_len(b->label, COOP_BUILD_LABEL_MAX + 1);
+    if (!b->version || n > COOP_BUILD_LABEL_MAX || cap < 4 + n) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!build_label_char((uint8_t)b->label[i])) return 0;
+    out[0] = COOP_BUILD_V1;
+    put16(out + 1, b->version);
+    out[3] = (uint8_t)n;
+    memcpy(out + 4, b->label, n);
+    return 4 + n;
+}
+
+int coop_build_parse(const uint8_t *p, size_t n, CoopBuild *b) {
+    if (!p || n < 4 || p[0] < COOP_BUILD_V1) return 0;
+    const size_t len = p[3];
+    if (len > COOP_BUILD_LABEL_MAX || 4 + len > n) return 0;
+    const uint32_t version = get16(p + 1);
+    if (!version) return 0;
+    memset(b, 0, sizeof *b);
+    b->version = (uint16_t)version;
+    for (size_t i = 0; i < len; i++)
+        if (!build_label_char(p[4 + i])) return 1;   // the number stands; the text does not
+    memcpy(b->label, p + 4, len);
+    return 1;
+}
+
+int coop_build_judge(unsigned mine, unsigned theirs) {
+    if (!theirs) return COOP_COMPAT_NONE;
+    return theirs == mine ? COOP_COMPAT_SAME : theirs < mine ? COOP_COMPAT_OLDER : COOP_COMPAT_NEWER;
+}
+
+int coop_version_words(int compat, const char *name, const char *label, CoopVersionWords *out) {
+    if (compat != COOP_COMPAT_OLDER && compat != COOP_COMPAT_NEWER && compat != COOP_COMPAT_NONE) return 0;
+    char who[COOP_NAME_MAX + 1], build[COOP_BUILD_LABEL_MAX + 1];   // ("r16 or earlier" is 14 characters)
+    const size_t wn = name ? bounded_len(name, COOP_NAME_MAX) : 0;
+    if (wn) memcpy(who, name, wn);
+    who[wn] = 0;
+    if (compat == COOP_COMPAT_NONE) {
+        snprintf(build, sizeof build, "%s or earlier", COOP_BUILD_LAST_UNVERSIONED);
+    } else {
+        const size_t ln = label ? bounded_len(label, COOP_BUILD_LABEL_MAX) : 0;
+        if (ln) memcpy(build, label, ln);
+        build[ln] = 0;
+    }
+    const int older = compat != COOP_COMPAT_NEWER;
+    snprintf(out->line1, sizeof out->line1, "%s uses %s co-op version%s%s%s.", who, older ? "an older" : "a newer", build[0] ? " (" : "", build, build[0] ? ")" : "");
+    snprintf(out->line2, sizeof out->line2, "%s", older ? "Both players need the same Longshot test build; ask them to update." :
+                                                          "Both players need the same Longshot test build; update your game.");
+    if (older) snprintf(out->full, sizeof out->full, "%s Both players need the same Longshot test build: ask %s to update to the newest one.", out->line1, who);
+    else snprintf(out->full, sizeof out->full, "%s Both players need the same Longshot test build: update your game to the newest one.", out->line1);
     return 1;
 }

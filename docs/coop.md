@@ -22,6 +22,107 @@ compatibility; changing only the displayed project name does not make different 
 The Longshot domains are now wire-protocol constants, not branding text. A later project rename must leave them
 unchanged. The byte vectors and exact-domain tests pin this boundary; do not regenerate them just for a rename.
 
+Two Longshot builds whose **co-op version** differs refuse each other and say so in words, so that nobody is left with a room
+that does not work: see [Co-op version](#co-op-version).
+
+## Co-op version
+
+Two players on builds that do not match cannot always play together: a message one build sends is not the one the other reads
+(r16's pose and r17's, which carries the outfit, refuse each other, and the body is not shown), and an older build cannot tell
+its player why nothing shows. The **co-op version** is a number every build says to the others in the room,
+with the name of the test build it belongs to; a game whose number is not the other's refuses the pair, tells its player who
+has to update, and sends and takes nothing of that player's but the number itself. Nothing crosses between two games either until
+each has the other's number and it matches its own, which takes the round trip of the first message.
+
+| Version | Build | What changed |
+|---|---|---|
+| 0 | r16 and earlier | Builds that send no number (the builds before the gate: r14 to r16, and the r17 builds made before it). Another game takes one for older than itself once it has heard it for five seconds and no number came. |
+| 1 | r17 | The number itself. Against r16 the POS message is version 4, which carries the outfit (r16's is version 3: the two refuse each other's poses, which the tab showed as `Different build; body not shown.`); no other message of the layers changed. |
+
+**When the number goes up.** By one, in the commit that changes a message of any layer or the way a layer reads one (a new
+version of POS, a new field in a charter, a new kind a layer needs the other to have): `COOP_VERSION` in `host/coop_proto.h`,
+a new `COOP_BUILD_LABEL` (the name of the test build players know the build by, `r18`, at most 15 characters of letters,
+digits and `. - _ +`), and a row of the table above, in that commit. A build that changes nothing the players say to each
+other keeps its number and may keep its label. `tests/test_coop_version.py` fails when the table does not end with the number and
+label the header sends, when two versions have the same label, and when the words below are not the ones the game says.
+
+**Where the number travels.** In a sealed player message of its own, `COOP_K_BUILD` (22; `host/coop_proto.h`): `u8 format (1), u16
+version, u8 label length, label`, little endian, and nothing the older builds have to read. A build before the gate takes a message
+of a kind it does not know and drops it, so the number reaches no one that cannot use it (r14, r14b, r15 and r16 were read for this:
+`host/coop.c` hands a message to the layer registered for its kind and to none otherwise). Later builds only append fields after the
+label; the prefix stays, so that a build of any version can read what any newer one says about itself. The label is shown to the
+other player, so it is checked as it is read: any other character than the allowed ones drops the label and keeps the number.
+It is not in CONNECT (the relay would have to forward it) or in the roster (the relay would have to know it): the relay forwards the
+message as it forwards every other, sealed, and neither `scripts/coop_relay.py` nor `host/coop_relay.c` reads or knows the number, so
+a relay needs no update when the number goes up, and a relay of any version serves games of any version. It is not authenticated
+beyond the room's key, like every message of the session: whoever holds the secret can say another number in a member's name, which
+can make a game refuse that member until its own message is heard again, and nothing else; the relay, which does not hold the
+secret, cannot.
+
+**When it is sent.** To everyone as soon as a game has joined a room or a member joins it (a member the roster lists with another
+session is a new one), 0.3, 1 and 2 seconds later, and then every 2 seconds, so that a message that was lost is made good at once and
+a game that comes back is heard again.
+
+**How a game judges the other.** Each of the others, by member id and the session the roster lists for it:
+
+| What this game has of the member | Verdict | What it does |
+|---|---|---|
+| its number is this game's | same | nothing: the games talk |
+| its number is lower than this game's | older | refuses the pair |
+| its number is higher than this game's | newer | refuses the pair |
+| no number, and nothing of the member has opened with the room's key yet, or less than five seconds ago | no verdict yet | nothing crosses yet (below) and progress sync does not know the member yet; the round trip of the first BUILD ends it |
+| no number five seconds after its first message opened with the room's key | older: **a build before the gate** | refuses the pair; a number that comes later replaces the verdict |
+
+A member the relay lists and that has never shown it knows the secret is not judged at all. A member who comes back in another session
+(another start of its game, a rejoin the relay gave a new session) is judged again from nothing.
+
+**What holds a pair back, and what refusing it is.** Until a member's number matches this game's, and for as long as it does not,
+in both games: no message of the member reaches any layer (the session drops everything but the number itself, and its goodbye, before a
+layer's handler or the reliable events or the paths see it, counted as thrown away in the stats line); nothing is sent to it but those two (a message for everyone, which the relay copies, becomes one message for each of the others;
+a message to one member goes nowhere; no direct path is offered or used); and progress sync does not know the member (it is not waited for
+to identify itself, offered, accepted or merged, and the room can be accepted without it; the member is the engine's from the moment its
+number matches, so that the digest a new member is sent at once is the first thing it gets). Two games of the same version lose only the
+round trip of the first BUILD. A game before the gate in a pair that does not match is never sent a word of what this game says: what it
+sees of the newer game is a member that never says who it is (`not identified yet`), a room it cannot accept, and the status box tells
+nothing, which is how it sees the room refused; the newer game's Co-op tab, notice and log tell its player who has to update. Two games that
+are both from the gate or after it tell it in both directions: the maker's refuses the joiner and the joiner's refuses the maker with the
+same words, each in its own. Refusing a member does not end the room: the relay knows nothing of it, the other players in it go on, and the
+member's name stays in the room's list, which counts it.
+
+**The words.** The older game of a pair (this game's version is the higher) says:
+
+> PlayerX uses an older co-op version (r16). Both players need the same Longshot test build: ask PlayerX to update to the newest one.
+
+and the newer one (this game's version is the lower; the other's label is the other's own), when this game can tell:
+
+> PlayerX uses a newer co-op version (r18). Both players need the same Longshot test build: update your game to the newest one.
+
+A build before the gate has no label of its own: it is `r16 or earlier` (the newest build that sends no number; `COOP_BUILD_LAST_UNVERSIONED`), and
+a number whose label could not be read says `PlayerX uses a newer co-op version.` with no brackets. The Co-op tab's status box is
+the width of about 72 characters, so the words are two lines of at most 72 characters each, for any name of 24 bytes and any label
+(`tests/coop_proto_test.c` checks the widest): the status line holds the first sentence (`PlayerX uses an older co-op version (r16).`),
+the line under it (the one the save's own note uses: a temporary copy's note keeps it when there is one) holds `Both players need the
+same Longshot test build; ask them to update.` or, for a newer game, `...; update your game.`; the same two lines come up on the
+screen as notices (below), and the log has both sentences in one line. The name is the one the relay's roster gives for the member,
+cleaned as every name is. A removal's own refusal still shows in the status for its 15 seconds.
+
+**On screen.** Notices (**Notices** is not Off) show the two lines for 8 seconds, once for each session of the member and
+verdict, in the feed above the dialogue, even though no room was accepted: the feed kind `HOS_COOP_FEED_VERSION` (renderer API 31)
+carries the host's own words, drawn without a name before them; a scene or a cutscene hides them like the other lines, and leaving
+the room takes them away.
+
+**In the log.** `member <n> (<name>) uses co-op version <k> (<label>), this game's is <m> (<label>): the pair is refused, nothing
+crosses it. <both sentences>`; for a build before the gate `member <n> (<name>) sends no co-op version, so it is a build from before the
+gate; ...`; and when a later number makes the pair match again `member <n> (<name>) uses co-op version <k> (<label>) now, as this game does: the pair is no longer refused`.
+
+**Tests.** `tests/coop_proto_test.c` (the message, the verdict of two numbers, the words and their widths),
+`tests/coop_version_test.c` with `tests/test_coop_version.py` (real sessions: the same version, a newer maker and a newer joiner, a
+game that sends no number as maker and as joiner, a number that arrives late, junk, a member that is never heard, a member that
+comes back in another session, three in a room; and the docs' table), `tests/coop_chat_test.c` (the notice),
+`tests/test_menu_coop_tab.py` (the tab's two lines and the interface's version 31) and `tests/coop_join_publication_test.c` (progress sync
+does not wait for a refused member). Checked against real games: r17's build with the gate against r16's, in both directions
+(`reports/VersionGate.md`).
+
 ## Running a relay
 
 ```
@@ -332,6 +433,12 @@ waiting show **relay**, gathering, checking and suspect show **checking**, direc
 get no word; none shows while the row is Off. (Renderer API 30: `MkwVkCoopMember.path` and the host command `HOS_COOP_CMD_DIRECT`,
 `gpu/vk/vk_api.h`.)
 
+**A player whose game is another co-op version** ([Co-op version](#co-op-version)) is named in the status box's two lines, in words:
+`PlayerX uses an older co-op version (r16).` and, under it, `Both players need the same Longshot test build; ask them to update.` (a
+newer game's: `...; update your game.`). The first of such players, by member number, is the one named; a removal's own refusal
+(`the relay has no maker for this room ...`) shows in its place for its 15 seconds, and a temporary copy's note keeps the second line.
+The player stays in the list of the room and in its count, with no key and no accept: the room is for the others.
+
 The text fields take keyboard input or a paste. With a controller, Left and Right move the caret, the left shoulder
 removes a character, and Paste, Done and Cancel work as in Custom output size. Unlike that numeric field, the name,
 relay and room-secret fields have no character picker, so they do not show Character or Add prompts.
@@ -494,6 +601,7 @@ It never logs the room secret.
 | `hosting: <PCP\|NAT-PMP> UDP mapping, lease <n> seconds; renewed while hosting` | a grant or renewal |
 | `hosting: UDP mapping removal confirmed by the gateway`, or `... requested; no confirmation, ...` | leaving, co-op off or graceful exit; an unanswered request can leave the lease until expiry |
 | `no room: <why>` | an attempt refused: `no such room`, `the room is full`, `a room with this secret is already open on the relay: join it`, `update required: ...`, `the room is closed` (a room the relay lost did not come back), ... |
+| `member <n> (<name>) uses co-op version <k> (<label>), this game's is <m> (<label>): the pair is refused, nothing crosses it. <words>`, `member <n> (<name>) sends no co-op version, so it is a build from before the gate; ...`, `... uses co-op version <k> (<label>) now, as this game does: the pair is no longer refused` | the co-op version gate judged a member ([Co-op version](#co-op-version)); once for each change of the verdict |
 | `removing <name> (member <n>) from the room`, `removal refused: <why>` | the room's maker removed a member; the relay would ignore a removal from a game it does not name the maker (the same words are the tab's status) |
 | `a datagram that is not a co-op datagram was thrown away`, `... from an address that is not the relay ...`, `a message that does not open with the room's key ...`, `a message of member <n> that is not of its present session, or seen before, ...` | at most every 30 s each; the stats line has the counts |
 | `cannot open a UDP socket`, `cannot resolve the relay's name`, `the system's random source failed; co-op stays off`, `cannot start the co-op thread`, `HOS_COOP_AUTO must be off, create or join`, `HOS_COOP_ROOM is not a room secret ...` | what went wrong |
@@ -1698,6 +1806,10 @@ room/session, not on disk. **Notices** (`coop_notices`) is local:0 Off,1 Joins o
 leave, lost connection and return),2 Everything (default). These switches change no other player's screen.
 Notices are generated locally from accepted roster/identity transitions and newly raised,
 verified shared item/song flags. They send no additional NOTICE packets and grant nothing.
+A player whose game is another co-op version ([Co-op version](#co-op-version)) is told in two lines
+(`PlayerX uses an older co-op version (r16).` and `Both players need the same Longshot test build; ask them to update.`),
+once for each session of the player and verdict, for the same 8 seconds, with no accepted room: with Notices Joins only
+or Everything, and not with Off.
 The item names reuse the existing inventory catalogue (including Fairy Slingshot and songs);
 unknown song markers say “a song”, never an invented title. Because signed progress can be
 forwarded, a pickup line says **“Bob shared Fairy Slingshot”**, not that Bob was its original finder.

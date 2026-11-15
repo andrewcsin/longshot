@@ -310,6 +310,15 @@ void hos_coop_menu_view(MkwVkCoopView *out) {
         for (int k = 0; k < out->n; k++)
             if (presented_members & (1u << out->member[k].id)) friend_information(&out->member[k], &presented_rules);
     hos_oot_coop_kit_token(out->kit_token, sizeof out->kit_token);
+    /* (a member refused for its co-op version, host/coop.c's gate: the tab says who and what to do, in two lines, whatever else it had to say;
+       the second is the save's own note when there is one: the status line holds who and which way the version differs) */
+    for (int k = 0; k < v.n; k++) {
+        CoopVersionWords words;
+        if (!coop_version_words(v.member[k].compat, v.member[k].name, v.member[k].build, &words)) continue;
+        copy_text(out->status, sizeof out->status, words.line1);
+        if (!out->save_note[0]) copy_text(out->save_note, sizeof out->save_note, words.line2);
+        break;
+    }
     CoopContributor who[COOP_MAX_MEMBERS * 2];
     const int n = hos_oot_coop_contributors(who, COOP_MAX_MEMBERS * 2);
     for (int j = 0; j < n; j++)

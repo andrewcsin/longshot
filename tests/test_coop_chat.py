@@ -155,7 +155,7 @@ def main():
                 'mute':('if (p->muted || now < p->next_ms)', 'if (now < p->next_ms)'),
                 'replay':('if (!sequence || sequence <= p->received) return 0;', 'if (!sequence) return 0;'),
                 'rate':('if (p->muted || now < p->next_ms)', 'if (p->muted)'),
-                'acceptance':('if (!s->enabled) return 0;', 'if (0) return 0;'),
+                'acceptance':('if (!s->enabled && !version_live(s, now)) return 0;', 'if (0) return 0;'),
                 'history':('if (s->count < COOP_CHAT_HISTORY) s->count++;','s->count++;'),
                 'scene':('if (!safe) return 1;', 'if (0) return 1;'),
             }

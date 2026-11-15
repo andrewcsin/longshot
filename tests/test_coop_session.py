@@ -147,6 +147,8 @@ typedef struct {
     const CoopPathOps *path_ops;
     struct { int n; struct { int id; } m[COOP_MAX_MEMBERS]; } roster;
     int state;
+    int gate_off;                      // the co-op version gate (nobody is refused here: every member's verdict is 0)
+    struct { uint8_t compat; } peer_build[COOP_MAX_MEMBERS + 1];
 } CoopSess;
 static unsigned delivered;
 static uint8_t payload[COOP_MAX_PAYLOAD];
@@ -198,7 +200,7 @@ int main(void) {
 
 def check_counter(cc, folder, flags, source):
     src, exe = folder / "counter.c", folder / "counter.exe"
-    src.write_text(COUNTER_FIXTURE.replace("@@SEND@@", "\n".join(block(source, m) for m in ("static int seal_to(", "static void send_sealed_x(", "static void send_sealed("))),
+    src.write_text(COUNTER_FIXTURE.replace("@@SEND@@", "\n".join(block(source, m) for m in ("static int gate_open(", "static int gate_kind(", "static int seal_to(", "static void send_sealed_x(", "static void send_sealed("))),
                    encoding="utf-8")
     subprocess.run([cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                     "-I" + str(ROOT / "host"), str(src), str(ROOT / "host/coop_proto.c"),

@@ -71,11 +71,11 @@ MEMORY = r"""
 #include <unordered_map>
 #include <vector>
 constexpr uint64_t kPageShift = 12, kChunkPages = 16, kPages = 1024;
-static bool env_on(const char* name) {
-    const char* v = std::getenv(name);
-    return v && *v && std::strcmp(v, "0");
-}
+#include "readback_early.h"   // (and its rule; with compat/longshot_env.h's env_on)
 static void logf(const char*, ...) {}
+constexpr int VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU = 1;
+static struct { struct { char deviceName[256]; int deviceType; } props; } dev = {{"", 0}};   // (not the Steam Deck: the switch alone decides)
+static bool replay_render_thread_on() { return false; }
 constexpr uint32_t kRbWriterUb = 0x10000, kRbWriterWb = 0x10001;
 struct RbWriter {
     uint64_t value = 0, part = 0, work = 0, key = 0;
@@ -289,7 +289,7 @@ int main() {
 
 def run(cxx, src, exe, args=(), env=None):
     subprocess.run([cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-variable",
-                    "-pthread", str(src), "-o", str(exe)], check=True)
+                    "-pthread", "-I", str(ROOT / "gpu" / "vk"), str(src), "-o", str(exe)], check=True)
     r = subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=60, env=env)
     print(r.stdout, end="")
     if r.returncode:

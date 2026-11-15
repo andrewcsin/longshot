@@ -4027,6 +4027,9 @@ uint32_t crc32(const uint8_t* p, size_t n, uint32_t c = 0xFFFFFFFFu) {
 /// Whether the storage of a texture the game made reaches [gpu, gpu + size) (tex_pages_any: true where it is not
 /// tracked), for vk_memory.cpp's late pages left to their reads (RX_VK_LATE_DEFER)
 bool texture_storage_any(uint64_t gpu, uint64_t size) { return tex_pages_any(gpu, size); }
+/// Whether the replay runs on the render thread (async_on: RX_VK_ASYNC, or the Threaded rendering row), for
+/// vk_memory.cpp's defaults that were measured without it (RX_VK_READBACK_EARLY on the Steam Deck)
+bool replay_render_thread_on() { return async_on(); }
 
 // (vk_internal.h) One part of a submission done on the GPU: the late pages' fix reads a page of the capture whose fix an earlier
 // part of this submission recorded (vk_memory.cpp, late_fix_cpu_read), after that part's fix has run

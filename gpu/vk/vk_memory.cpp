@@ -28,6 +28,7 @@
 #include <windows.h>
 
 #include "vk_internal.h"
+#include "readback_early.h"  // (RX_VK_READBACK_EARLY's and RX_VK_LATE_DEFER's rules)
 #include "vk_texture.h"   // (upload_command_buffer)
 #include "vk_draw.h"      // (linux_pressure_shortfall)
 #include "vk_gprof.h"      // (RX_VK_PASS_TIMING)
@@ -2069,15 +2070,26 @@ bool rb_writers_on() {
 /// recordings' timeline (vk_replay.cpp begin_segment_recording), so a read of a page a segment wrote would wait for a part that
 /// never comes (250 ms); and the part a command buffer's segments follow had its write-back late there (ballotstomper, the team
 /// room). The reads then wait for their whole submission, as without the switch
+/// On by default on the Steam Deck's APU, without the render thread (readback_early.h: the rule and its numbers)
 bool readback_early_on() {
     static const bool on = [] {
-        if (!env_on("RX_VK_READBACK_EARLY")) return false;
-        const char* par = getenv("RX_VK_PARALLEL");
-        if (par && atoi(par) >= 2) {
-            logf("vk: RX_VK_READBACK_EARLY left off: RX_VK_PARALLEL=%s records segments whose parts a read cannot wait for", par);
-            return false;
-        }
-        return true;
+        readback_early::Facts f;
+        f.env = getenv("RX_VK_READBACK_EARLY"), f.parallel = getenv("RX_VK_PARALLEL");
+        f.deck = readback_early::steam_deck(dev.props.deviceName, getenv("SteamDeck"),
+                                            dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
+        f.render_thread = replay_render_thread_on();
+        const readback_early::Why w = readback_early::choose(f);
+        if (w == readback_early::OFF_PARALLEL)
+            logf("vk: RX_VK_READBACK_EARLY left off: RX_VK_PARALLEL=%s records segments whose parts a read cannot wait for", f.parallel);
+        else if (w == readback_early::ON_DECK)
+            logf("vk: reads of GPU results written in place wait for their writer's part: on by default on the Steam Deck's APU "
+                 "(RX_VK_READBACK_EARLY=0: off)");
+        else if (w == readback_early::OFF_RENDER_THREAD)
+            logf("vk: reads of GPU results written in place wait for their whole submission: the render thread is on, which "
+                 "RX_VK_READBACK_EARLY's default for the Steam Deck was not measured with (RX_VK_READBACK_EARLY=1: on)");
+        else if (w == readback_early::ON_SWITCH)
+            logf("vk: reads of GPU results written in place wait for their writer's part (RX_VK_READBACK_EARLY)");
+        return readback_early::on(w);
     }();
     return on;
 }
@@ -2843,13 +2855,14 @@ int64_t st_ld_takes, st_ld_pages, st_ld_kept, st_ld_reads, st_ld_read_waits;   /
 int64_t st_ld_tex;   // (late pages in a texture's storage, which wait: the replay's thread, logged with the rest)
 double st_ld_read_wait_ms;
 } // namespace
-bool late_defer_on() {
+bool late_defer_on() {   // (readback_early.h's defer: where no pool has a mirror, as RX_VK_READBACK_EARLY by default)
     static const bool on = [] {
         const char* e = getenv("RX_VK_LATE_DEFER");
-        const bool off = e && env_value_off(e), parallel = getenv("RX_VK_PARALLEL") && atoi(getenv("RX_VK_PARALLEL")) > 1;
-        const bool v = !off && !mirror_on() && !parallel;
-        logf("vk: late pages left to their reads %s", v ? "on: no buffer mirrors (RX_VK_LATE_DEFER=0: the capture waits, as before)"
-             : off ? "off (RX_VK_LATE_DEFER=0)" : parallel ? "off: the parallel replay" : "off: the pools have mirrors");
+        const char* par = getenv("RX_VK_PARALLEL");
+        const bool v = readback_early::defer(e, mirror_on(), par, readback_early_on());
+        logf("vk: late pages left to their reads %s", v ? (e ? "on (RX_VK_LATE_DEFER)" : "on, with the early reads (RX_VK_LATE_DEFER=0: off)")
+             : mirror_on() ? "off: the pools have mirrors" : readback_early::parallel(par) ? "off: the parallel replay"
+             : e ? "off (RX_VK_LATE_DEFER)" : "off, as the early reads (RX_VK_LATE_DEFER=1: on)");
         return v;
     }();
     return on;

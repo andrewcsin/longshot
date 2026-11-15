@@ -4,8 +4,10 @@ the first CPU read of it, which copies it again from guest memory after its own 
 late_defer_cpu_read, late_defer_split), the Capture struct and RangeWalk are taken from the source as they are and run with
 stand-ins for the GPU's progress, guest memory and the texture ranges:
 
-  - late_defer_on: on with no mirrors; off with RX_VK_LATE_DEFER=0, with mirrors (their syncs copy out of the captures), and with
-    the parallel replay (RX_VK_PARALLEL above 1);
+  - late_defer_on: with no mirrors, as the early reads (RX_VK_READBACK_EARLY) unless RX_VK_LATE_DEFER is given; off with mirrors
+    (their syncs copy out of the captures) and with the parallel replay (RX_VK_PARALLEL above 1), whatever is given;
+  - readback_early.h's rules: RX_VK_READBACK_EARLY on by default on the Steam Deck's APU only, not with the render thread, a
+    value given winning, never with the parallel replay; RX_VK_LATE_DEFER following it unless given;
   - late_defer_split: no late page in the texture storage: nothing waited for, every late page left to its reads; a late page in
     the shadow's spans (whole pools) but in no texture's own storage left to its reads too; a late page in a span and in a
     texture's storage: its write-back waited for, and the other late pages that write-back covers copied again with it; a page
@@ -55,6 +57,7 @@ def section(text, first, before):
 
 FIXTURE = r'''
 #include "gpu/vk/compat/longshot_env.h"
+#include "gpu/vk/readback_early.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -92,7 +95,8 @@ int copies = 0;
 bool guarded_copy(void* dst, const void* src, size_t n) { std::memcpy(dst, src, n); copies++; return true; }
 std::vector<std::pair<uint64_t, uint64_t>> flushed;   // (offset, size)
 void flush_mapped_range(VmaAllocation, uint64_t offset, uint64_t size) { flushed.push_back({offset, size}); }
-bool mirrors = false;
+bool mirrors = false, early = true;
+bool readback_early_on() { return early; }
 std::vector<uint64_t> texture_pages;   // (pages a texture's own storage covers: vk_replay.cpp's tex_pages)
 bool texture_storage_any(uint64_t gpu, uint64_t size) {
     for (uint64_t p : texture_pages)
@@ -164,6 +168,40 @@ int main() {
 }
 '''
 
+RULES = r'''
+#include "gpu/vk/readback_early.h"
+#include <cstdio>
+#include <cstdlib>
+#include <initializer_list>
+#define CHECK(ok) do { if (!(ok)) { std::fprintf(stderr, "failed line %d: %s\n", __LINE__, #ok); std::exit(1); } } while (0)
+using namespace readback_early;
+static Why pick(const char* env, const char* par, bool deck, bool render_thread) {
+    Facts f;
+    f.env = env, f.parallel = par, f.deck = deck, f.render_thread = render_thread;
+    return choose(f);
+}
+int main() {
+    CHECK(pick(nullptr, nullptr, false, false) == OFF);              // (elsewhere: off, as before)
+    CHECK(pick(nullptr, nullptr, true, false) == ON_DECK);           // (the Steam Deck's APU)
+    CHECK(pick(nullptr, nullptr, true, true) == OFF_RENDER_THREAD);  // (not measured with the render thread)
+    CHECK(pick("1", nullptr, true, true) == ON_SWITCH);              // (a value given wins)
+    CHECK(pick("1", nullptr, false, false) == ON_SWITCH);
+    for (const char* off : {"0", "off", "false", "no", ""}) CHECK(pick(off, nullptr, true, false) == OFF_SWITCH);
+    CHECK(pick(nullptr, "3", true, false) == OFF_PARALLEL);          // (never with the parallel replay)
+    CHECK(pick("1", "2", false, false) == OFF_PARALLEL);
+    CHECK(pick(nullptr, "2", false, false) == OFF);
+    CHECK(pick(nullptr, "1", true, false) == ON_DECK);               // (1 is not the parallel replay)
+    CHECK(on(ON_DECK) && on(ON_SWITCH) && !on(OFF) && !on(OFF_SWITCH) && !on(OFF_PARALLEL) && !on(OFF_RENDER_THREAD));
+    // RX_VK_LATE_DEFER: follows the early reads unless given; never with mirrors or the parallel replay
+    CHECK(defer(nullptr, false, nullptr, true) && !defer(nullptr, false, nullptr, false));
+    CHECK(defer("1", false, nullptr, false) && !defer("0", false, nullptr, true) && !defer("off", false, nullptr, true));
+    CHECK(!defer(nullptr, true, nullptr, true) && !defer("1", true, nullptr, true));
+    CHECK(!defer(nullptr, false, "4", true) && !defer("1", false, "2", true) && defer(nullptr, false, "1", true));
+    std::puts("rules ok");
+    return 0;
+}
+'''
+
 CHILD = r'''
 int main() {
     if (st_ld_reads || st_ld_read_waits || st_ld_read_wait_ms) return 1;   // (nothing read yet)
@@ -221,22 +259,27 @@ def main():
     env = {k: v for k, v in os.environ.items() if k not in ('RX_VK_LATE_DEFER', 'RX_VK_PARALLEL')}
     with tempfile.TemporaryDirectory(prefix='late-defer-') as tmp:
         for name, body in (('late_defer', fixture), ('late_defer_on', child), ('late_defer_mirrors', child.replace(
-                'bool mirrors = false;', 'bool mirrors = true;'))):
+                'bool mirrors = false, early = true;', 'bool mirrors = true, early = true;')),
+                           ('late_defer_no_early', child.replace('bool mirrors = false, early = true;', 'bool mirrors = false, early = false;')),
+                           ('rules', RULES)):
             src, exe = Path(tmp) / (name + '.cpp'), Path(tmp) / (name + '.exe')
             src.write_text(body, encoding='utf-8')
             subprocess.run([args.cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-variable', '-I', str(ROOT),
                             str(src), '-o', str(exe)], check=True)
         subprocess.run([str(Path(tmp) / 'late_defer.exe')], check=True, env=env, timeout=60)
+        subprocess.run([str(Path(tmp) / 'rules.exe')], check=True, env=env, timeout=60)
         on = lambda exe, **e: subprocess.run([str(Path(tmp) / exe)], check=True, env=dict(env, **e), timeout=60,
                                              capture_output=True, text=True).stdout.strip()
         for exe, e, want in (('late_defer_on.exe', {}, '1'), ('late_defer_on.exe', {'RX_VK_LATE_DEFER': '0'}, '0'),
                              ('late_defer_on.exe', {'RX_VK_LATE_DEFER': '1'}, '1'),
                              ('late_defer_on.exe', {'RX_VK_PARALLEL': '3'}, '0'), ('late_defer_on.exe', {'RX_VK_PARALLEL': '1'}, '1'),
-                             ('late_defer_mirrors.exe', {}, '0'), ('late_defer_mirrors.exe', {'RX_VK_LATE_DEFER': '1'}, '0')):
+                             ('late_defer_mirrors.exe', {}, '0'), ('late_defer_mirrors.exe', {'RX_VK_LATE_DEFER': '1'}, '0'),
+                             ('late_defer_no_early.exe', {}, '0'), ('late_defer_no_early.exe', {'RX_VK_LATE_DEFER': '1'}, '1')):
             got = on(exe, **e)
             if got != want:
-                raise SystemExit("late_defer_on with %s%s: %s, expected %s" % (
-                    e or "nothing set", " and mirrors" if 'mirrors' in exe else "", got, want))
+                raise SystemExit("late_defer_on with %s%s%s: %s, expected %s" % (
+                    e or "nothing set", " and mirrors" if 'mirrors' in exe else "", " and no early reads" if 'no_early' in exe else "",
+                    got, want))
     print("PASS: late_defer_on by mirrors, RX_VK_LATE_DEFER and the parallel replay; take_capture and the reads as submitted wired")
 
 

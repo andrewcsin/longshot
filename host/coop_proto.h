@@ -291,7 +291,7 @@ int coop_path_parse(const uint8_t *p, size_t n, CoopPathMsg *m);        // 1 whe
 // owned by the session (host/coop.c): no layer sends or takes it. The relay forwards it and cannot read it, and never needs to know it.
 // The bytes after the kind, little endian:
 //   u8 format (COOP_BUILD_V1), u16 the co-op version, u8 label length (<= COOP_BUILD_LABEL_MAX), the label: the name of the test build
-//   players know this game by ("r17"), letters, digits and . - _ + only: it is shown to the other player, and nothing else of it is.
+//   players know this game by ("r18"), letters, digits and . - _ + only: it is shown to the other player, and nothing else of it is.
 // A later build only appends fields after the label; a parser takes the fields it knows and ignores the rest, and any format byte from 1
 // up, so that a game of this build can always read what a newer one says about itself. A message with no number (0), a label longer than
 // the limit or cut short is refused; a label with another character keeps its number and loses its text.
@@ -303,8 +303,8 @@ int coop_path_parse(const uint8_t *p, size_t n, CoopPathMsg *m);        // 1 whe
 // COOP_VERSION goes up by one whenever a message of any layer or the way a layer reads one changes, in the commit that changes it, with
 // a row in docs/coop.md's table and a new COOP_BUILD_LABEL: tests/test_coop_version.py checks the table ends with the pair below.
 enum { COOP_VERSION = 1, COOP_BUILD_V1 = 1, COOP_BUILD_LABEL_MAX = 15, COOP_VERSION_LINE = 72 };
-#define COOP_BUILD_LABEL "r17"
-#define COOP_BUILD_LAST_UNVERSIONED "r16"   // the newest build that sends no number: how an older one is named in words
+#define COOP_BUILD_LABEL "r18"
+#define COOP_BUILD_LAST_UNVERSIONED "r17"   // the newest build that sends no number: how an older one is named in words
 // What two numbers say of a pair of games, as the receiver sees it. SAME is 0: a view that nobody judged (a test's, a layer's own) refuses nobody.
 // PENDING: the other game's number has not come, and the wait for it is not over; NONE: it sends no number (an older build than the gate).
 enum { COOP_COMPAT_SAME, COOP_COMPAT_PENDING, COOP_COMPAT_OLDER, COOP_COMPAT_NEWER, COOP_COMPAT_NONE };

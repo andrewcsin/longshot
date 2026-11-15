@@ -691,7 +691,7 @@ int coop_build_judge(unsigned mine, unsigned theirs) {
 
 int coop_version_words(int compat, const char *name, const char *label, CoopVersionWords *out) {
     if (compat != COOP_COMPAT_OLDER && compat != COOP_COMPAT_NEWER && compat != COOP_COMPAT_NONE) return 0;
-    char who[COOP_NAME_MAX + 1], build[COOP_BUILD_LABEL_MAX + 1];   // ("r16 or earlier" is 14 characters)
+    char who[COOP_NAME_MAX + 1], build[COOP_BUILD_LABEL_MAX + 1];   // ("r17 or earlier" is 14 characters)
     const size_t wn = name ? bounded_len(name, COOP_NAME_MAX) : 0;
     if (wn) memcpy(who, name, wn);
     who[wn] = 0;

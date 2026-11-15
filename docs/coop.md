@@ -36,19 +36,20 @@ each has the other's number and it matches its own, which takes the round trip o
 
 | Version | Build | What changed |
 |---|---|---|
-| 0 | r16 and earlier | Builds that send no number (the builds before the gate: r14 to r16, and the r17 builds made before it). Another game takes one for older than itself once it has heard it for five seconds and no number came. |
-| 1 | r17 | The number itself. Against r16 the POS message is version 4, which carries the outfit (r16's is version 3: the two refuse each other's poses, which the tab showed as `Different build; body not shown.`); no other message of the layers changed. |
+| 0 | r17 and earlier | Builds that send no number (the builds before the gate: r14 to r17). Another game takes one for older than itself once it has heard it for five seconds and no number came. |
+| 1 | r18 | The number itself, and the first build that sends it. Its messages are r17's: the POS message is version 4, which carries the outfit (r16's is version 3: the two refuse each other's poses, which the tab showed as `Different build; body not shown.`); no other message of the layers changed. |
 
 **When the number goes up.** By one, in the commit that changes a message of any layer or the way a layer reads one (a new
 version of POS, a new field in a charter, a new kind a layer needs the other to have): `COOP_VERSION` in `host/coop_proto.h`,
-a new `COOP_BUILD_LABEL` (the name of the test build players know the build by, `r18`, at most 15 characters of letters,
+a new `COOP_BUILD_LABEL` (the name of the test build players know the build by, `r19` for the next one, at most 15 characters of letters,
 digits and `. - _ +`), and a row of the table above, in that commit. A build that changes nothing the players say to each
 other keeps its number and may keep its label. `tests/test_coop_version.py` fails when the table does not end with the number and
 label the header sends, when two versions have the same label, and when the words below are not the ones the game says.
 
 **Where the number travels.** In a sealed player message of its own, `COOP_K_BUILD` (22; `host/coop_proto.h`): `u8 format (1), u16
 version, u8 label length, label`, little endian, and nothing the older builds have to read. A build before the gate takes a message
-of a kind it does not know and drops it, so the number reaches no one that cannot use it (r14, r14b, r15 and r16 were read for this:
+of a kind it does not know and drops it, so the number reaches no one that cannot use it (r14, r14b, r15, r16 and the r17 builds pre3 and
+rc1 were read for this:
 `host/coop.c` hands a message to the layer registered for its kind and to none otherwise). Later builds only append fields after the
 label; the prefix stays, so that a build of any version can read what any newer one says about itself. The label is shown to the
 other player, so it is checked as it is read: any other character than the allowed ones drops the label and keeps the number.
@@ -91,16 +92,16 @@ member's name stays in the room's list, which counts it.
 
 **The words.** The older game of a pair (this game's version is the higher) says:
 
-> PlayerX uses an older co-op version (r16). Both players need the same Longshot test build: ask PlayerX to update to the newest one.
+> PlayerX uses an older co-op version (r17 or earlier). Both players need the same Longshot test build: ask PlayerX to update to the newest one.
 
 and the newer one (this game's version is the lower; the other's label is the other's own), when this game can tell:
 
-> PlayerX uses a newer co-op version (r18). Both players need the same Longshot test build: update your game to the newest one.
+> PlayerX uses a newer co-op version (r19). Both players need the same Longshot test build: update your game to the newest one.
 
-A build before the gate has no label of its own: it is `r16 or earlier` (the newest build that sends no number; `COOP_BUILD_LAST_UNVERSIONED`), and
+A build before the gate has no label of its own: it is `r17 or earlier` (the newest build that sends no number; `COOP_BUILD_LAST_UNVERSIONED`), and
 a number whose label could not be read says `PlayerX uses a newer co-op version.` with no brackets. The Co-op tab's status box is
 the width of about 72 characters, so the words are two lines of at most 72 characters each, for any name of 24 bytes and any label
-(`tests/coop_proto_test.c` checks the widest): the status line holds the first sentence (`PlayerX uses an older co-op version (r16).`),
+(`tests/coop_proto_test.c` checks the widest): the status line holds the first sentence (`PlayerX uses an older co-op version (r17 or earlier).`),
 the line under it (the one the save's own note uses: a temporary copy's note keeps it when there is one) holds `Both players need the
 same Longshot test build; ask them to update.` or, for a newer game, `...; update your game.`; the same two lines come up on the
 screen as notices (below), and the log has both sentences in one line. The name is the one the relay's roster gives for the member,
@@ -120,7 +121,7 @@ gate; ...`; and when a later number makes the pair match again `member <n> (<nam
 game that sends no number as maker and as joiner, a number that arrives late, junk, a member that is never heard, a member that
 comes back in another session, three in a room; and the docs' table), `tests/coop_chat_test.c` (the notice),
 `tests/test_menu_coop_tab.py` (the tab's two lines and the interface's version 31) and `tests/coop_join_publication_test.c` (progress sync
-does not wait for a refused member). Checked against real games: r17's build with the gate against r16's, in both directions
+does not wait for a refused member). Checked against real games: the build with the gate against r16's, in both directions
 (`reports/VersionGate.md`).
 
 ## Running a relay
@@ -434,7 +435,7 @@ get no word; none shows while the row is Off. (Renderer API 30: `MkwVkCoopMember
 `gpu/vk/vk_api.h`.)
 
 **A player whose game is another co-op version** ([Co-op version](#co-op-version)) is named in the status box's two lines, in words:
-`PlayerX uses an older co-op version (r16).` and, under it, `Both players need the same Longshot test build; ask them to update.` (a
+`PlayerX uses an older co-op version (r17 or earlier).` and, under it, `Both players need the same Longshot test build; ask them to update.` (a
 newer game's: `...; update your game.`). The first of such players, by member number, is the one named; a removal's own refusal
 (`the relay has no maker for this room ...`) shows in its place for its 15 seconds, and a temporary copy's note keeps the second line.
 The player stays in the list of the room and in its count, with no key and no accept: the room is for the others.
@@ -1807,7 +1808,7 @@ leave, lost connection and return),2 Everything (default). These switches change
 Notices are generated locally from accepted roster/identity transitions and newly raised,
 verified shared item/song flags. They send no additional NOTICE packets and grant nothing.
 A player whose game is another co-op version ([Co-op version](#co-op-version)) is told in two lines
-(`PlayerX uses an older co-op version (r16).` and `Both players need the same Longshot test build; ask them to update.`),
+(`PlayerX uses an older co-op version (r17 or earlier).` and `Both players need the same Longshot test build; ask them to update.`),
 once for each session of the player and verdict, for the same 8 seconds, with no accepted room: with Notices Joins only
 or Everything, and not with Off.
 The item names reuse the existing inventory catalogue (including Fairy Slingshot and songs);

@@ -1122,21 +1122,21 @@ static void real(void) {
     incompatible_member = 0;
     {   /* (a member whose co-op version is not this game's: the tab says who and what to do, in two lines) */
         session.member[0].compat = COOP_COMPAT_OLDER, session.member[0].build_version = 1;
-        snprintf(session.member[0].build, sizeof session.member[0].build, "r16");
-        hos_coop_menu_view(&v);
-        CHECK(!strcmp(v.status, "Malon uses an older co-op version (r16).") && !strcmp(v.save_note, "Both players need the same Longshot test build; ask them to update."));
-        CHECK(strlen(v.status) <= 72 && strlen(v.save_note) <= 72);
-        session.member[0].compat = COOP_COMPAT_NEWER;
         snprintf(session.member[0].build, sizeof session.member[0].build, "r18");
         hos_coop_menu_view(&v);
-        CHECK(!strcmp(v.status, "Malon uses a newer co-op version (r18).") && !strcmp(v.save_note, "Both players need the same Longshot test build; update your game."));
+        CHECK(!strcmp(v.status, "Malon uses an older co-op version (r18).") && !strcmp(v.save_note, "Both players need the same Longshot test build; ask them to update."));
+        CHECK(strlen(v.status) <= 72 && strlen(v.save_note) <= 72);
+        session.member[0].compat = COOP_COMPAT_NEWER;
+        snprintf(session.member[0].build, sizeof session.member[0].build, "r19");
+        hos_coop_menu_view(&v);
+        CHECK(!strcmp(v.status, "Malon uses a newer co-op version (r19).") && !strcmp(v.save_note, "Both players need the same Longshot test build; update your game."));
         session.member[0].compat = COOP_COMPAT_NONE, session.member[0].build[0] = 0;
         hos_coop_menu_view(&v);
-        CHECK(!strcmp(v.status, "Malon uses an older co-op version (r16 or earlier).") && !strcmp(v.save_note, "Both players need the same Longshot test build; ask them to update."));
+        CHECK(!strcmp(v.status, "Malon uses an older co-op version (r17 or earlier).") && !strcmp(v.save_note, "Both players need the same Longshot test build; ask them to update."));
         /* (the note line is a temporary copy's own when it has one: the status still says who) */
         temporary = 1;
         hos_coop_menu_view(&v);
-        CHECK(!strcmp(v.status, "Malon uses an older co-op version (r16 or earlier).") && !strcmp(v.save_note, "Temporary copy"));
+        CHECK(!strcmp(v.status, "Malon uses an older co-op version (r17 or earlier).") && !strcmp(v.save_note, "Temporary copy"));
         temporary = 0;
         /* (one that matches, or has no verdict yet: the session's own words) */
         session.member[0].compat = COOP_COMPAT_SAME;

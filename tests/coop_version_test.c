@@ -198,7 +198,7 @@ static int path_to(int i, int id) {
 
 static void same_version(void) {
     const uint16_t v[] = {1, 1};
-    const char *const l[] = {"r17", "r17"};
+    const char *const l[] = {"r18", "r18"};
     room(2, v, l);
     // what a layer says before the other game's number is here is not sent, and what comes before ours is here is not taken
     CHECK(coop_sess_send(side[0].s, 0, COOP_K_TEST, "hi", 2) && coop_sess_send(side[1].s, 0, COOP_K_DIGEST, "hi", 2), "could not queue");
@@ -208,7 +208,7 @@ static void same_version(void) {
     for (int i = 0; i < 2; i++) {
         CoopView view = view_of(i);
         CoopPeer *p = peer(&view, 2 - i);
-        CHECK(p && p->compat == COOP_COMPAT_SAME && p->build_version == 1 && !strcmp(p->build, "r17"), "%s: the other game is not seen as the same (%d)", names[i], p ? p->compat : -1);
+        CHECK(p && p->compat == COOP_COMPAT_SAME && p->build_version == 1 && !strcmp(p->build, "r18"), "%s: the other game is not seen as the same (%d)", names[i], p ? p->compat : -1);
         CHECK(!view.status[0], "%s: a status for a pair that matches: %s", names[i], view.status);
     }
     say_all(0, COOP_K_TEST), say_all(1, COOP_K_TEST), say_all(0, COOP_K_DIGEST), say_all(1, COOP_K_SECTION);
@@ -226,7 +226,7 @@ static void same_version(void) {
 // The older game of a pair that does not match, as the newer one and as the older one see it; nothing crosses, either way.
 static void newer_and_older(int maker_newer) {
     const uint16_t v[] = {maker_newer ? 2 : 1, maker_newer ? 1 : 2};
-    const char *const l[] = {maker_newer ? "r18" : "r17", maker_newer ? "r17" : "r18"};
+    const char *const l[] = {maker_newer ? "r19" : "r18", maker_newer ? "r18" : "r19"};
     room(2, v, l);
     run(1000);
     // before the verdict is known nothing is lost either way (BUILD comes within a tick or two): here, afterwards
@@ -234,16 +234,16 @@ static void newer_and_older(int maker_newer) {
     const int newer = maker_newer ? 0 : 1, older = 1 - newer;
     CoopView vn = view_of(newer), vo = view_of(older);
     CoopPeer *on_n = peer(&vn, older + 1), *on_o = peer(&vo, newer + 1);
-    CHECK(on_n && on_n->compat == COOP_COMPAT_OLDER && on_n->build_version == 1 && !strcmp(on_n->build, "r17"), "the newer game did not find the other older (%d)", on_n ? on_n->compat : -1);
-    CHECK(on_o && on_o->compat == COOP_COMPAT_NEWER && on_o->build_version == 2 && !strcmp(on_o->build, "r18"), "the older game did not find the other newer (%d)", on_o ? on_o->compat : -1);
+    CHECK(on_n && on_n->compat == COOP_COMPAT_OLDER && on_n->build_version == 1 && !strcmp(on_n->build, "r18"), "the newer game did not find the other older (%d)", on_n ? on_n->compat : -1);
+    CHECK(on_o && on_o->compat == COOP_COMPAT_NEWER && on_o->build_version == 2 && !strcmp(on_o->build, "r19"), "the older game did not find the other newer (%d)", on_o ? on_o->compat : -1);
     char want_n[96], want_o[96];
-    snprintf(want_n, sizeof want_n, "%s uses an older co-op version (r17).", names[older]);
-    snprintf(want_o, sizeof want_o, "%s uses a newer co-op version (r18).", names[newer]);
+    snprintf(want_n, sizeof want_n, "%s uses an older co-op version (r18).", names[older]);
+    snprintf(want_o, sizeof want_o, "%s uses a newer co-op version (r19).", names[newer]);
     CHECK(!strcmp(vn.status, want_n), "the newer game's status: %s", vn.status);
     CHECK(!strcmp(vo.status, want_o), "the older game's status: %s", vo.status);
     char full_n[256], full_o[256];
-    snprintf(full_n, sizeof full_n, "%s uses an older co-op version (r17). Both players need the same Longshot test build: ask %s to update to the newest one.", names[older], names[older]);
-    snprintf(full_o, sizeof full_o, "%s uses a newer co-op version (r18). Both players need the same Longshot test build: update your game to the newest one.", names[newer]);
+    snprintf(full_n, sizeof full_n, "%s uses an older co-op version (r18). Both players need the same Longshot test build: ask %s to update to the newest one.", names[older], names[older]);
+    snprintf(full_o, sizeof full_o, "%s uses a newer co-op version (r19). Both players need the same Longshot test build: update your game to the newest one.", names[newer]);
     CHECK(has(full_n) && has(full_o), "the log lacks the words: %s", logged);
     // not even a member this player accepted has a path (or a path message taken): the gate is asked there too
     CHECK(!path_to(newer, older + 1) && !path_to(older, newer + 1), "a path to a member refused for its co-op version");
@@ -267,7 +267,7 @@ static void newer_and_older(int maker_newer) {
 // A game that sends no number (every build before the gate): after the wait, and only when it was heard.
 static void sends_none(int maker_old) {
     const uint16_t v[] = {maker_old ? 0 : 1, maker_old ? 1 : 0};
-    const char *const l[] = {"r17", "r17"};
+    const char *const l[] = {"r18", "r18"};
     room(2, v, l);
     const int old = maker_old ? 0 : 1, fresh = 1 - old;
     // the old game talks as soon as it is there (a digest, a pose): a game of this build waits for a number before it takes a word of it, and
@@ -286,10 +286,10 @@ static void sends_none(int maker_old) {
     p = peer(&view, old + 1);
     CHECK(p && p->compat == COOP_COMPAT_NONE && p->build_version == 0 && !p->build[0], "6 s in, the game that sends no number is not told (%d)", p ? p->compat : -1);
     char want[96];
-    snprintf(want, sizeof want, "%s uses an older co-op version (r16 or earlier).", names[old]);
+    snprintf(want, sizeof want, "%s uses an older co-op version (r17 or earlier).", names[old]);
     CHECK(!strcmp(view.status, want), "status: %s", view.status);
     char full[256];
-    snprintf(full, sizeof full, "%s uses an older co-op version (r16 or earlier). Both players need the same Longshot test build: ask %s to update to the newest one.", names[old], names[old]);
+    snprintf(full, sizeof full, "%s uses an older co-op version (r17 or earlier). Both players need the same Longshot test build: ask %s to update to the newest one.", names[old], names[old]);
     CHECK(has(full), "the log lacks the words: %s", logged);
     // from here nothing crosses: the old game's messages are not taken, and none of this game's reach it: what it sees is a member that
     // never says who it is, and a room it cannot accept
@@ -307,7 +307,7 @@ static void sends_none(int maker_old) {
         CHECK(got(old, fresh + 1, k) == seen_by_old[k], "the game that sends no number was sent a message of kind %u after the verdict", k);
     // a number that arrives late (the old game was not old: its BUILD was held up) replaces the verdict
     CoopBuild late = {.version = 1};
-    snprintf(late.label, sizeof late.label, "r17");
+    snprintf(late.label, sizeof late.label, "r18");
     uint8_t bytes[16];
     const size_t n = coop_build_pack(bytes, sizeof bytes, &late);
     side[old].s->gate_off = 0;
@@ -357,7 +357,7 @@ static void nothing_to_judge(void) {
 // A member that comes back in another session is judged again: the game it comes back with may be another build.
 static void rejoin(void) {
     const uint16_t v[] = {2, 1};
-    const char *const l[] = {"r18", "r17"};
+    const char *const l[] = {"r19", "r18"};
     room(2, v, l);
     run(3000);
     CoopView view = view_of(0);
@@ -366,7 +366,7 @@ static void rejoin(void) {
     // Bob's game is replaced by one of the maker's version, in a new session
     coop_sess_free(side[1].s);
     side[1].s = NULL;
-    start(1, 2, "r18", 0);
+    start(1, 2, "r19", 0);
     side[1].s->session = 909;
     CoopRoster r = roster_of(2, NULL);
     r.m[1].session = 909;
@@ -375,7 +375,7 @@ static void rejoin(void) {
     run(3000);
     view = view_of(0);
     p = peer(&view, 2);
-    CHECK(p && p->compat == COOP_COMPAT_SAME && !strcmp(p->build, "r18") && !view.status[0], "the member that came back in another session is still refused (%d, %s)", p ? p->compat : -1, view.status);
+    CHECK(p && p->compat == COOP_COMPAT_SAME && !strcmp(p->build, "r19") && !view.status[0], "the member that came back in another session is still refused (%d, %s)", p ? p->compat : -1, view.status);
     say_all(0, COOP_K_TEST), say_all(1, COOP_K_TEST);
     CHECK(got(1, 1, COOP_K_TEST) == 1 && got(0, 2, COOP_K_TEST) == 1, "messages did not cross after the rejoin");
     // and a game of the same member number that is a build from before the gate takes nothing from the one it replaced: not the number, not the verdict
@@ -394,7 +394,7 @@ static void rejoin(void) {
     run(6500);
     view = view_of(0);
     p = peer(&view, 2);
-    CHECK(p && p->compat == COOP_COMPAT_NONE && !strcmp(view.status, "Bob uses an older co-op version (r16 or earlier)."), "the build before the gate that came back was not told (%d, %s)", p ? p->compat : -1, view.status);
+    CHECK(p && p->compat == COOP_COMPAT_NONE && !strcmp(view.status, "Bob uses an older co-op version (r17 or earlier)."), "the build before the gate that came back was not told (%d, %s)", p ? p->compat : -1, view.status);
     say_all(0, COOP_K_TEST);
     CHECK(got(1, 1, COOP_K_TEST) == 0 && got(0, 2, COOP_K_DIGEST) == 0, "a message crossed to or from the build before the gate that came back");
     puts("PASS version: a member who comes back in another session is judged again, and one that comes back as a build before the gate is not taken for the one it replaced");
@@ -410,7 +410,7 @@ static void three(void) {
     CoopView a = view_of(0), b = view_of(1);
     CHECK(peer(&a, 2)->compat == COOP_COMPAT_SAME && peer(&a, 3)->compat == COOP_COMPAT_NONE &&
           peer(&b, 1)->compat == COOP_COMPAT_SAME && peer(&b, 3)->compat == COOP_COMPAT_NONE, "the verdicts of three: %d %d %d %d", peer(&a, 2)->compat, peer(&a, 3)->compat, peer(&b, 1)->compat, peer(&b, 3)->compat);
-    CHECK(!strcmp(a.status, "Cy uses an older co-op version (r16 or earlier).") && !strcmp(b.status, a.status), "the status names the one that is refused: %s | %s", a.status, b.status);
+    CHECK(!strcmp(a.status, "Cy uses an older co-op version (r17 or earlier).") && !strcmp(b.status, a.status), "the status names the one that is refused: %s | %s", a.status, b.status);
     unsigned c_seen[KINDS] = {0};
     for (unsigned k = 0; k < KINDS; k++) c_seen[k] = got(2, 1, k) + got(2, 2, k);
     say_all(0, COOP_K_TEST), say_all(1, COOP_K_DIGEST), say_all(0, COOP_K_SECTION);

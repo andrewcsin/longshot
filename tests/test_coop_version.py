@@ -107,8 +107,8 @@ def check_docs():
     if len(set(labels)) != len(labels):
         raise SystemExit("FAIL: docs/coop.md: two versions have the same label %r" % labels)
     # the words, as the game says them (tests/coop_proto_test.c pins the game's side of the same strings)
-    for text in ("PlayerX uses an older co-op version (r16). Both players need the same Longshot test build: ask PlayerX to update to the newest one.",
-                 "PlayerX uses a newer co-op version (r18). Both players need the same Longshot test build: update your game to the newest one."):
+    for text in ("PlayerX uses an older co-op version (r17 or earlier). Both players need the same Longshot test build: ask PlayerX to update to the newest one.",
+                 "PlayerX uses a newer co-op version (r19). Both players need the same Longshot test build: update your game to the newest one."):
         if text not in docs:
             raise SystemExit("FAIL: docs/coop.md does not quote the game's words: %s" % text)
     # the relay never reads the number: BUILD is a sealed message between the players, and a relay that does not know it keeps working

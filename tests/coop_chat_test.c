@@ -216,10 +216,10 @@ static void version_notices(void) {
     view.member[1].compat = COOP_COMPAT_SAME; coop_chat_room(&s, &view, &offer, 0, 10100);
     assert(!coop_chat_snapshot(&s, &feed, 10100, 1) && !feed.count);
     /* the other game is older: two lines, the same words as the tab, though no room was accepted and Bob has no key */
-    view.member[1].compat = COOP_COMPAT_OLDER; view.member[1].build_version = 1; strcpy(view.member[1].build, "r16");
+    view.member[1].compat = COOP_COMPAT_OLDER; view.member[1].build_version = 1; strcpy(view.member[1].build, "r18");
     coop_chat_room(&s, &view, &offer, 0, 11000);
     assert(coop_chat_snapshot(&s, &feed, 11000, 1) && feed.count == 2 && feed.visible && !feed.can_chat && !feed.members);
-    assert(feed.line[1].kind == HOS_COOP_FEED_VERSION && feed.line[1].member == 2 && !strcmp(feed.line[1].text, "Bob uses an older co-op version (r16)."));
+    assert(feed.line[1].kind == HOS_COOP_FEED_VERSION && feed.line[1].member == 2 && !strcmp(feed.line[1].text, "Bob uses an older co-op version (r18)."));
     assert(feed.line[0].kind == HOS_COOP_FEED_VERSION && !strcmp(feed.line[0].text, "Both players need the same Longshot test build; ask them to update."));
     /* said once for a member's session and verdict, whatever the roster does meanwhile; hidden while a scene hides the feed */
     view.version++; coop_chat_room(&s, &view, &offer, 0, 12000); coop_chat_room(&s, &view, &offer, 0, 13000);
@@ -230,16 +230,16 @@ static void version_notices(void) {
     coop_chat_room(&s, &view, &offer, 0, 21000);
     assert(!coop_chat_snapshot(&s, &feed, 21000, 1));
     /* the member's game is replaced by a newer one (another session, another verdict): said again, in the other direction */
-    view.member[1].session = 303; view.member[1].compat = COOP_COMPAT_NEWER; strcpy(view.member[1].build, "r18");
+    view.member[1].session = 303; view.member[1].compat = COOP_COMPAT_NEWER; strcpy(view.member[1].build, "r19");
     coop_chat_room(&s, &view, &offer, 0, 22000);
-    assert(coop_chat_snapshot(&s, &feed, 22000, 1) && feed.count == 2 && !strcmp(feed.line[1].text, "Bob uses a newer co-op version (r18)."));
+    assert(coop_chat_snapshot(&s, &feed, 22000, 1) && feed.count == 2 && !strcmp(feed.line[1].text, "Bob uses a newer co-op version (r19)."));
     assert(!strcmp(feed.line[0].text, "Both players need the same Longshot test build; update your game."));
     /* a verdict that changes for the same session is said again (a late number); one that goes back to matching says nothing */
     view.member[1].compat = COOP_COMPAT_SAME; coop_chat_room(&s, &view, &offer, 0, 40000);
     assert(!coop_chat_snapshot(&s, &feed, 40000, 1));
     view.member[1].compat = COOP_COMPAT_NONE; view.member[1].build[0] = 0; view.member[1].build_version = 0;
     coop_chat_room(&s, &view, &offer, 0, 41000);
-    assert(coop_chat_snapshot(&s, &feed, 41000, 1) && !strcmp(feed.line[1].text, "Bob uses an older co-op version (r16 or earlier)."));
+    assert(coop_chat_snapshot(&s, &feed, 41000, 1) && !strcmp(feed.line[1].text, "Bob uses an older co-op version (r17 or earlier)."));
     /* Notices Off says nothing, Joins only and Everything say it; a muted member is not a reason to hide a refusal */
     assert(coop_chat_notices(&s, 0));
     assert(!coop_chat_snapshot(&s, &feed, 41000, 1));
@@ -252,10 +252,10 @@ static void version_notices(void) {
     setup(&s);
     view.member[1].compat = COOP_COMPAT_SAME;
     view.n = 3; view.member[2].id = 3; view.member[2].session = 303; strcpy(view.member[2].name, "Cy");
-    view.member[2].compat = COOP_COMPAT_OLDER; strcpy(view.member[2].build, "r16");
+    view.member[2].compat = COOP_COMPAT_OLDER; strcpy(view.member[2].build, "r18");
     coop_chat_room(&s, &view, &offer, 4, clock_ms + 1000);
     assert(coop_chat_snapshot(&s, &feed, clock_ms + 1000, 1) && feed.count == 3 && feed.can_chat && s.members == 4);
-    assert(feed.line[1].kind == HOS_COOP_FEED_VERSION && !strcmp(feed.line[1].text, "Cy uses an older co-op version (r16)."));
+    assert(feed.line[1].kind == HOS_COOP_FEED_VERSION && !strcmp(feed.line[1].text, "Cy uses an older co-op version (r18)."));
     assert(feed.line[2].kind == HOS_COOP_FEED_JOIN);
     /* a room that is left takes them with it */
     coop_chat_room(&s, NULL, NULL, 0, 91000);

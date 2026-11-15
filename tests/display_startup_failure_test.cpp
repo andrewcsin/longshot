@@ -31,6 +31,7 @@ static std::string mode;
 static unsigned loads, inits, windows, threads, offscreen, signals, sleeps, flushes, waited, prepares;
 static std::vector<std::string> logs;
 void hos_discord_start() {} // Inert optional IPC startup; the fixture exercises display startup only.
+int hos_crash_helper_main(int, char**) { return -1; } // (host/hos_crash_dialog.c: not a crash window's helper, the game itself)
 
 static void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -44,6 +45,7 @@ static void hos_log(const char* format, ...) {
     logs.emplace_back(text);
 }
 [[maybe_unused]] static void hos_log_flush() { ++flushes; }
+void hos_crash_clean_end(void) { require(flushes != 0, "clean-end mark before log flush"); }
 static const char* hos_sdl_error() { return "authored missing Vulkan loader"; }
 static int hos_sdl_load() { ++loads; return mode == "load_failure" || mode.starts_with("prepare_") ? 0 : 3; }
 static void hos_sdl_identity(const char*, const char*) {}

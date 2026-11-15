@@ -39,7 +39,7 @@ static CoopPlayers poses;
 static CoopGameplay owner;
 static CoopGameplayContext context;
 static OotCoopWarpLocal local;
-static int playing, local_ok, placed, place_ok, travels, travel_ok, accepted, busy;
+static int playing, local_ok, placed, place_ok, travels, travel_ok, accepted, busy, overwrite;
 static uint32_t sequence;
 void coop_view_get(CoopView *out) { *out = view; }
 int hos_oot_coop_offer(CoopOffer *out) { *out = offer; return offer.token != 0; }
@@ -64,6 +64,7 @@ int hos_oot_coop_warp_place(Ctx *c, uint64_t comp, const float pos[3]) {
     if (!place_ok) return 0;
     placed++;
     memcpy(local.pos, pos, sizeof local.pos);
+    if (overwrite > 0) overwrite--, local.pos[0] += 100;   /* the game puts Link back at its own spawn */
     return 1;
 }
 int hos_oot_coop_warp_destination(const char *map, int child) {
@@ -104,7 +105,7 @@ static void reset(void) {
     context.room_session = 101, context.save_generation = 1, context.area_generation = 1;
     context.accepted_session[2] = 202; publish();
     playing = local_ok = place_ok = travel_ok = accepted = 1;
-    travels = placed = busy = sequence = 0;
+    travels = placed = busy = sequence = overwrite = 0;
     snprintf(local.map, sizeof local.map, "Map_A"); local.child = local.safe = 1;
     fresh();
 }
@@ -114,12 +115,20 @@ static void says(const char *word) { char text[160]; hos_oot_coop_warp_note(text
 static void refused(const char *word) { assert(!ask()); says(word); assert(!travels && !placed && !W.active); }
 static void queued_refusal(const char *word) { assert(ask()); tick(1); says(word); assert(!travels && !placed && !W.active); }
 static void start_travel(void) { assert(ask()); tick(1); assert(travels == 1 && W.phase == WARP_LOAD && !placed); }
-static void arrival(void) {
+static void land(void) {   /* the new map is current and Link updates; the game's own arrival event has not started yet */
     start_travel(); local.loading = 1; tick(1); assert(!placed);
-    snprintf(local.map, sizeof local.map, "Map_B"); local.loading = 0; local.event = 1; tick(1); assert(!placed);
-    local.event = 0; context.area_generation++; publish(); tick(1);
-    assert(W.phase == WARP_POSE && !placed);
+    snprintf(local.map, sizeof local.map, "Map_B"); local.loading = 0; context.area_generation++; publish(); tick(1);
+    assert(W.phase == WARP_LOAD && !placed); says("arrival");
 }
+static void arrival_event(void) {   /* it starts 0.3 s after the map is current, puts Link at the entrance, plays 0.6 s */
+    tick(300); assert(W.phase == WARP_LOAD && !placed);
+    local.event = 1; local.pos[0] = 198; tick(1); assert(W.phase == WARP_LOAD && !placed);
+    tick(600); assert(W.phase == WARP_LOAD && !placed);
+    local.event = 0; tick(1); assert(W.phase == WARP_LOAD && !placed);
+    tick(WARP_SETTLE_MS - 2); assert(W.phase == WARP_LOAD && !placed);
+    tick(2); assert(W.phase == WARP_POSE && !placed);
+}
+static void arrival(void) { land(); arrival_event(); }
 static void cancel_check(int started) {
     tick(1); says(started ? "Travel cancelled after the map had started loading" : "Travel cancelled, you stayed.");
     assert(!W.active && !placed && travels == started);
@@ -182,7 +191,31 @@ int main(void) {
     reset(); arrival(); place_ok = 0; fresh(); cancel_check(1);
     reset(); arrival(); now += WARP_POSE_MS; tick(1); says("Travel cancelled after"); assert(!placed);
     reset(); arrival(); fresh(); busy = 1; tick(1); assert(!placed); busy = 0; tick(1); assert(placed == 1);
-    reset(); arrival(); fresh(); tick(1); local.pos[0] += 100; tick(200); says("did not keep"); assert(placed == 1 && travels == 1);
+    reset(); arrival(); fresh(); tick(1); assert(placed == 1); local.pos[0] += 100;   /* never kept: three tries, then the plain text */
+    tick(200); assert(W.active && W.phase == WARP_POSE); says("again"); fresh(); tick(1); assert(placed == 2); local.pos[0] += 100;
+    tick(200); assert(W.active && W.phase == WARP_POSE); fresh(); tick(1); assert(placed == 3); local.pos[0] += 100;
+    tick(200); says("did not keep"); assert(!W.active && placed == 3 && travels == 1);
+    tick(100000); assert(placed == 3);
+    reset(); arrival(); overwrite = 1; fresh(); tick(1); assert(placed == 1);   /* put back once: placed again, then kept */
+    tick(200); assert(W.active && W.phase == WARP_POSE); fresh(); tick(1); assert(placed == 2);
+    tick(200); says("Arrived near"); assert(!W.active && placed == 2 && travels == 1 && fabsf(local.pos[0] - 31.25f) < .001f);
+    // The game's own arrival event starts after the map is current and puts Link at the entrance: nothing is placed before it ends.
+    reset(); land(); fresh(); tick(100); assert(!placed && W.phase == WARP_LOAD);
+    local.event = 1; local.pos[0] = 198; fresh(); tick(1); assert(!placed && W.phase == WARP_LOAD);
+    tick(900); fresh(); tick(1); assert(!placed && W.phase == WARP_LOAD);   /* a long event, fresh positions meanwhile */
+    local.event = 0; fresh(); tick(1); assert(!placed && W.phase == WARP_LOAD);   /* it just ended: Link is still settling */
+    tick(300); local.event = 1; tick(1); assert(!placed && W.phase == WARP_LOAD);   /* a second event follows: the quiet time restarts */
+    tick(700); local.event = 0; fresh(); tick(1); assert(!placed && W.phase == WARP_LOAD);
+    tick(WARP_SETTLE_MS); fresh(); tick(1); assert(placed == 1 && fabsf(local.pos[0] - 31.25f) < .001f);
+    tick(200); says("Arrived near"); assert(!W.active && travels == 1);
+    // A map with no arrival event: the new map is given WARP_ARRIVE_MS to start one, then Link is placed.
+    reset(); land(); tick(WARP_ARRIVE_MS - 1); assert(W.phase == WARP_LOAD && !placed);
+    tick(1); assert(W.phase == WARP_POSE && !placed); fresh(); tick(1); assert(placed == 1);
+    tick(200); says("Arrived near"); assert(!W.active);
+    // A second load after the map was current starts the wait again; the arrival wait never places Link mid-load.
+    reset(); land(); tick(WARP_ARRIVE_MS - 1); local.loading = 1; tick(1); assert(W.phase == WARP_LOAD && !placed);
+    local.loading = 0; tick(1); tick(WARP_ARRIVE_MS - 1); assert(W.phase == WARP_LOAD && !placed);
+    tick(1); assert(W.phase == WARP_POSE && !placed);
     reset(); poses.r[2].pose[poses.r[2].head].pos[0] = NAN; refused("unsafe");
     reset(); poses.r[2].pose[poses.r[2].head].yaw = INFINITY; refused("unsafe");
     puts("PASS: travel refusals, four cancellation phases, owner revoke/reaccept, first cross-map and same-map placement, no double travel");
@@ -320,12 +353,18 @@ def main():
                 "single_flight": ("if (W.phase != WARP_IDLE) {", "if (0 && W.phase != WARP_IDLE) {"),
                 "fresh_arrival": ("if (age > now - W.arrived)", "if (0 && age > now - W.arrived)"),
                 "cancel_message": ("finish(W.started ?", "finish(0 ?"),
+                "arrival_wait": ("} else if (now - W.landed < WARP_ARRIVE_MS) return;", "} else if (0 && now - W.landed < WARP_ARRIVE_MS) return;"),
+                "arrival_settle": ("if (now - W.settled < WARP_SETTLE_MS) return;", "if (0 && now - W.settled < WARP_SETTLE_MS) return;"),
+                "arrival_event": ("if (local.event) { W.seen = 1, W.settled = 0; return; }", "if (local.event) { W.seen = 1; return; }"),
+                "reload_restart": ("{ W.landed = W.settled = 0, W.seen = 0; return; }", "return;"),
+                "no_retry": ("} else if (W.tries < WARP_TRIES) {", "} else if (0) {"),
+                "unbounded_retry": ("} else if (W.tries < WARP_TRIES) {", "} else if (1) {"),
             }
             for name, (old, new) in mutations.items():
                 assert old in production, name
                 run(name, FIXTURE.replace("@@WARP@@", production.replace(old, new, 1)), extra, True)
             run("age_and_map", FIXTURE.replace("@@WARP@@", production).replace('return -1;\n}\nint hos_oot_coop_warp_travel', 'return 1;\n}\nint hos_oot_coop_warp_travel'), extra, True)
-            print("PASS: 8 compiled behavioral mutations caught", flush=True)
+            print("PASS: 14 compiled behavioral mutations caught", flush=True)
 
 
 if __name__ == "__main__":

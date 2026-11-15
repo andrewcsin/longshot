@@ -33,6 +33,7 @@ static unsigned drain(CoopUdp *relay, CoopSess *s, unsigned expected, size_t *by
 int main(void) {
     CoopParams p = {.name="fixture"}; CoopSess *s = coop_sess_new(&p);
     CoopUdp *relay = coop_udp_open(0); assert(s && relay);
+    s->gate_off = 1;   // (this fixture runs no timers, which send the co-op version: it plays a build from before the gate, which refuses nobody)
     s->sock=coop_udp_open(0); assert(s->sock);
     assert(coop_net_resolve("127.0.0.1",coop_udp_port(relay),&s->relay));
     s->relay_known=1; s->room=1; s->self=1; s->session=s->room_session=100;

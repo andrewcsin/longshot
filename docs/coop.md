@@ -1094,8 +1094,9 @@ compile then fail behaviorally, including silent overflow, shared-capacity regre
 
 ## Player bodies, swords and shields
 
-The maker signs `coop_presence_permissions` (feature99) and each player chooses `coop_players=1` or
-`HOS_COOP_PLAYERS=1` locally. Add the supported permission values: **1 child bodies, 2 adult bodies,
+The maker signs `coop_presence_permissions` (feature99); each player's own display of the other bodies is on by default,
+and `coop_players=0` or `HOS_COOP_PLAYERS=0` turns it off locally (co-op itself stays off until it is switched on, and the
+maker's signed permissions still decide what may be shown). Add the supported permission values: **1 child bodies, 2 adult bodies,
 16 swords and shields**. Thus **3** shows both ages and **19** also shares their equipment. The signed default is0;
 absent is off, and unsupported bits refuse the charter. Equipment alone does not permit a body or position.
 
@@ -1191,7 +1192,7 @@ starts no game. These checks cover the asset boundary, not animation quality in 
 | Setting | Default | Meaning |
 |---|---|---|
 | `coop_presence_permissions` |0|Maker-signed mask: 1 child, 2 adult, 4 health, 8 arrows, 16 sword/shield, 64 place. Add wanted bits; other bits refuse.|
-| `coop_players` / `HOS_COOP_PLAYERS` |0|Local body display, animation when assets exist, and precise pose sending; environment overrides the saved setting.|
+| `coop_players` / `HOS_COOP_PLAYERS` |1 (on)|Local body display, animation when assets exist, and precise pose sending; `0` turns it off. Environment overrides the saved setting.|
 | `HOS_COOP_PLAYERS_ANIM` |automatic|Diagnostic override: 0/off/false disables animation; 1 requests it but still requires generated assets. Only four bounded slots are replayed.|
 | `HOS_COOP_PLAYERS_ACTOR` |unset|Local diagnostic `child[,adult]` actor names, never a packet value. Custom actors animate only with explicit `HOS_COOP_PLAYERS_ANIM=1`.|
 | `HOS_COOP_PLAYERS_TEST` |unset|Diagnostic position feed for member8; it still needs that member's accepted presentation ticket, never synthetic consent.|

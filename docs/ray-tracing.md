@@ -304,7 +304,7 @@ cache prepared again), and overwriting the per-object probes (no per-pixel light
 At half the scene's size, before the first lit draw: `rt_gi_trace.comp` (1 cosine-weighted ray a pixel, each a ray query
 and a 16-step depth march, the nearer hit counting; a hit's light is the frame before's lit colour where it was on
 screen, else a world-space cache of what that place shone with when last seen, a hashed grid of half-metre cells by
-facing, 16 MB, forgotten over 30 s; back faces and misses bring nothing; rays reach 8 m), `rt_gi_temporal.comp` (32
+facing, 16 MB, forgotten over 30 s; back faces and misses bring nothing; rays reach 8 m; a hit within 15 cm of the ray's start, fading in by 30 cm, counts for neither light nor cover, so a clump such as hair cards or a fern's fronds does not light itself with its own sunlit colour: `RX_VK_RT_GI_SELF`), `rt_gi_temporal.comp` (32
 frames), `rt_gi_atrous.comp` (4 steps of 3 x 3 taps; `RX_VK_RT_GI_KERNEL=5` for 5 x 5), region means by blits, and `rt_gi_upsample.comp` to the scene's size. The lit
 colour is kept before the fog's composite by `rt_gi_capture.comp`, so light bounces again over the frames. A hit's own
 sun ray is traced only where neither the screen nor the cache knows the hit.

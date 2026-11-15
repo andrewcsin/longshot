@@ -149,6 +149,11 @@ struct Tune {
     float occlude = env_float("RX_VK_RT_GI_OCCLUDE", 0.0f, 0.0f, 1.0f);
     int region = env_int("RX_VK_RT_GI_REGION", 7, 3, 9);
     float near_reach = env_float("RX_VK_RT_GI_NEAR", 0.0f, 0.0f, 100.0f);
+    // (a hit nearer than this, world units, counts for nothing, neither light nor cover, fading in by twice it: the rays of a
+    // clump (hair cards, fronds) end on the clump a few centimetres off and brought back its own sunlit colour, which over a
+    // dimmer region lit Link's hair bright orange in specks (the user's test, 2026-11-15). Short enough that a corner's
+    // contact bounce stays. 0: every hit counts, as before)
+    float self_reach = env_float("RX_VK_RT_GI_SELF", 0.15f, 0.0f, 10.0f);
     float history = env_float("RX_VK_RT_GI_HISTORY", 32.0f, 1.0f, 255.0f);
     float thickness = env_float("RX_VK_RT_GI_THICKNESS", 0.05f, 0.001f, 1.0f);
     float ceiling = env_float("RX_VK_RT_GI_CLAMP", 8.0f, 0.01f, 65000.0f);
@@ -260,6 +265,7 @@ void read_ctl() {
         else if (!strncmp(w, "region=", 7)) t.region = std::clamp(atoi(w + 7), 3, 9);
         else if (!strncmp(w, "add=", 4)) t.add = std::clamp((float)atof(w + 4), 0.0f, 64.0f);
         else if (!strncmp(w, "near=", 5)) t.near_reach = std::clamp((float)atof(w + 5), 0.0f, 100.0f);
+        else if (!strncmp(w, "self=", 5)) t.self_reach = std::clamp((float)atof(w + 5), 0.0f, 10.0f);
         else if (!strncmp(w, "area=", 5)) area_set(t, w + 5);
         else if (!strncmp(w, "clock=", 6)) {   // (a test's: the world clock set to that hour once, as the Cheats page does)
             static int asked = -1;
@@ -279,8 +285,8 @@ void read_ctl() {
         else if (!strncmp(w, "filter=", 7)) t.filter = std::clamp(atoi(w + 7), 0, 6);
     }
     logf("vk: rt gi: switches now: %s, view %d, strength %.2f (region %d), add %.2f less %.2f of its mean, occlude %.2f, near %.1f, "
-         "length %.1f, rays %d, history %.0f, filter %d", t.off ? "off" : "on", t.debug, t.strength, t.region, t.add, t.replace,
-         t.occlude, t.near_reach, t.length, t.rays, t.history, t.filter);
+         "length %.1f, rays %d, history %.0f, filter %d, self %.2f", t.off ? "off" : "on", t.debug, t.strength, t.region, t.add, t.replace,
+         t.occlude, t.near_reach, t.length, t.rays, t.history, t.filter, t.self_reach);
 }
 bool gi_on() { return (mode() & kGI) != 0; }
 
@@ -696,6 +702,7 @@ bool compute(VkCommandBuffer cmd, State& k) {
     for (int i = 0; i < 3; i++) fb.sun[i] = v.sun[i];
     fb.sun[3] = v.sun_known ? 1.0f : 0.0f;
     fb.more[0] = t.add, fb.more[1] = (float)std::min(t.region, (int)k.mean.levels - 1), fb.more[2] = (float)(k.mean.levels - 1);
+    fb.more[3] = t.self_reach;
     if (t.add > 0.0f && !k.added.image) {   // (the added light's image: made when it is first asked for, and its set with it)
         if (make_image(cmd, k.added, VK_FORMAT_R16G16B16A16_SFLOAT, v.width, v.height, 1)) {
             if (const VkDescriptorSet set = make_set(k, k.light.view, k.added.view)) k.set_light = set;

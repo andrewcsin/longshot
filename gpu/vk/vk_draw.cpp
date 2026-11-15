@@ -43,6 +43,7 @@
 #include "vk_menu.h"          // (opts.anisotropy: the Anisotropic filtering row; resolution_scale)
 #include "upscaler_rows.h"    // (upscale_lod_bias: which upscalers draw the 3D smaller)
 #include "dlss_actor.h"
+#include "vk_rt.h"
 #include "vk_temporal.h"
 #include "vk_fsr3.h"          // (AMD FSR 3.1 in the gameplay upscale's place)
 #include "vk_fsr3_inputs.h"
@@ -704,6 +705,12 @@ void ensure_layout(Program& p) {
     VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pi.setLayoutCount = 1;
     pi.pSetLayouts = &p.set_layout;
+    // (longshot-rt) a lit program with global illumination's term samples one more texture, in a set 1 of its own (vk_rt.h)
+    // (and one with the traced reflection lookup the set after: 2 with both, else 1; vk_rt.h)
+    VkDescriptorSetLayout rt_sets[3] = {p.set_layout, p.rt_gi ? rt::gi_set_layout() : VK_NULL_HANDLE, VK_NULL_HANDLE};
+    uint32_t rt_set_count = p.rt_gi ? 2 : 1;
+    if (p.rt_refl) rt_sets[rt_set_count++] = rt::refl_set_layout();
+    if (rt_set_count > 1 && rt_sets[1] && rt_sets[rt_set_count - 1]) pi.setLayoutCount = rt_set_count, pi.pSetLayouts = rt_sets;
     pi.pushConstantRangeCount = 1;
     pi.pPushConstantRanges = &range;
     VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -4331,6 +4338,9 @@ void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, ui
 }
 
 } // namespace
+/// (longshot-rt, vk_rt_scene.cpp) The mesh fallback's records buffer as the last fallback draw on this thread left it: its
+/// device address (the header, then a record a primitive corner), 0 before any
+uint64_t fallback_records_now() { return fallback_records_address; }
 
 void device_fault_report() {
     if (!dev.device_fault || !vkGetDeviceFaultInfoEXT) {
@@ -7432,6 +7442,32 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     cur_program = &p;
     dlss_trace_draw(s, p, d, at);
     skin_check(s, p, d, at);
+    // (longshot-rt) Ray tracing (vk_rt.h, RX_VK_RT): each part is told of the draw before it is recorded and after it
+    struct RtGuard {
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        const NvnState* s = nullptr;
+        const Program* p = nullptr;
+        const DrawArgs* d = nullptr;
+        rt::DrawTargets at;
+        ~RtGuard() {
+            if (!cmd) return;
+            rt::scene_after_draw(cmd, *s, *p, *d, at);   // (the scene part's debug picture, RX_VK_RT_DEBUG=tlas)
+            rt::mask_after_draw(cmd, *s, *p, *d, at);
+            rt::gi_after_draw(cmd, *s, *p, *d, at);
+        }
+    } rt_guard;
+    if (rt::on()) {
+        rt::DrawTargets& ra = rt_guard.at;
+        for (int i = 0; i < 8; i++)
+            ra.color[i] = at.color[i], ra.color_format[i] = at.color_format[i], ra.color_level[i] = at.color_level[i],
+            ra.color_layer[i] = at.color_layer[i];
+        ra.depth = at.depth, ra.depth_view = at.depth_view, ra.depth_format = at.depth_format;
+        ra.depth_level = at.depth_level, ra.depth_layer = at.depth_layer, ra.n = at.n, ra.width = at.width, ra.height = at.height;
+        rt::scene_note_draw(s, p, d, ra);
+        rt::mask_note_draw(s, p, d, ra);
+        rt::gi_note_draw(s, p, d, ra);
+        rt_guard.cmd = cmd, rt_guard.s = &s, rt_guard.p = &p, rt_guard.d = &d;
+    }
     // (after OoT's tree-shadow pass has drawn its mask: the mask evened out over frames, at this draw's end: mask_stabilize)
     struct MaskGuard {
         VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -7530,6 +7566,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     static const bool barrier_every = env_on("RX_VK_BARRIER_EVERY_DRAW");   // (an experiment: a pass each)
     if (barrier_every) end_pass(cmd);
     reactive_scene_draw(cmd, p, s, at);
+    if (rt::on()) rt::gi_before_draw(cmd, s, p, d, rt_guard.at), rt::refl_before_draw(cmd, s, p, d, rt_guard.at);   // (longshot-rt, vk_rt.h: they may end the pass)
     uint16_t writes;
     {
         FINE_SCOPE(FT_HAZARD);
@@ -7648,6 +7685,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     } else {
         st_desc_reused++;
     }
+    if (p.rt_gi) rt::gi_bind_set(cmd, p, rt_guard.at);   // (longshot-rt, vk_rt.h: its set 1, once its own set is bound)
+    if (p.rt_refl) rt::refl_bind_set(cmd, p, rt_guard.at);   // (and the traced reflection lookup's set)
     {
         FINE_SCOPE(FT_PUSHC);
         push_constants(cmd, p, &at);
@@ -10256,6 +10295,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         }
     }
     if (dump_on() && dump_ssbo_wanted(p.key)) dump_ssbos(cmd, p, "after");
+    if (rt::on()) rt::mask_after_dispatch(cmd, s, p), rt::gi_after_dispatch(cmd, s, p), rt::refl_after_dispatch(cmd, s, p);   // (longshot-rt, vk_rt.h)
     if (gprof_on()) {
         char label[96];
         snprintf(label, sizeof label, "dispatch %s prog %016llx", indirect ? "indirect" : "", (unsigned long long)p.key);

@@ -13,8 +13,9 @@ test('publication check rejects the deployed error-only feed and malformed feeds
   const date = '2026-11-13T00:00:00Z';
   const valid = { version: 1, repository: REPOSITORY, collectionStartedAt: date, generatedAt: date,
     closedSince: date, warning: '', stableRelease: null, items: [] };
-  const validRelease = { version: 1, repository: REPOSITORY, generatedAt: date, status: 'empty',
-    latest: null, stable: null, baseline: null, compareUrl: null, changes: [] };
+  const emptyChannel = { status: 'empty', latest: null, stable: null, baseline: null, compareUrl: null, changes: [] };
+  const validRelease = { version: 2, repository: REPOSITORY, generatedAt: date, defaultChannel: 'nightly',
+    channels: { nightly: emptyChannel, rc: emptyChannel, stable: emptyChannel } };
   try {
     await mkdir(path.join(root, 'dist'));
     await writeFile(path.join(root, 'dist/index.html'), '<html><body>Longshot</body></html>');
@@ -26,7 +27,7 @@ test('publication check rejects the deployed error-only feed and malformed feeds
       assert.equal(result.status, data === valid ? 0 : 1, result.stderr);
       if (data !== valid) assert.match(result.stderr, /Progress feed is not publishable/);
     }
-    for (const data of [{ error: 'Release information unavailable.' }, { ...validRelease, latest: {} }, null, '{bad JSON', validRelease]) {
+    for (const data of [{ error: 'Release information unavailable.' }, { ...validRelease, channels: {} }, null, '{bad JSON', validRelease]) {
       await writeFile(path.join(root, 'dist/release-summary.json'), typeof data === 'string' ? data : JSON.stringify(data));
       const result = spawnSync(process.execPath, [script], { cwd: root, encoding: 'utf8' });
       assert.ifError(result.error);

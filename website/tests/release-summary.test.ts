@@ -26,7 +26,7 @@ function fixture(options = {}) {
     }
     if (u.pathname.includes('/tags/')) {
       const name = decodeURIComponent(u.pathname.split('/').at(-1));
-      const id = Number(name.split('-')[1]);
+      const id = name.includes('-rc.') ? Number(name.split('-rc.')[1]) : Number(name.split('-')[1]);
       return response({ name, id: sha(999), commit: { sha: options.badTag ? 'main' : sha(id) } });
     }
     if (u.pathname.includes('/compare/')) {
@@ -100,7 +100,7 @@ test('incomplete, duplicated and malformed comparisons fail closed', () => {
 
 test('collector resolves immutable tag commits, not target branch or annotated tag object', async () => {
   const { run, calls } = fixture();
-  const data = await run();
+  const data = (await run()).channels.nightly;
   assert.equal(data.latest.sha, sha(2));
   assert.equal(data.baseline.sha, sha(1));
   assert.equal(data.stable, null);
@@ -112,7 +112,7 @@ test('collector resolves immutable tag commits, not target branch or annotated t
 
 test('collector follows its own pages even if server returns fewer than requested or hostile links', async () => {
   const { run, calls } = fixture({ pages: page => page === 1 ? [release(1)] : page === 2 ? [release(3), release(2)] : [] });
-  const data = await run();
+  const data = (await run()).channels.nightly;
   assert.equal(data.latest.id, 3);
   assert.equal(data.baseline.id, 2);
   assert(calls.some(u => u.searchParams.get('page') === '3'));
@@ -139,7 +139,7 @@ test('unresolved tags, incomplete diffs and divergent release ancestry are rejec
 
 test('empty repository is an explicit valid state without tag or compare requests', async () => {
   const { run, calls } = fixture({ pages: () => [] });
-  const data = await run();
+  const data = (await run()).channels.nightly;
   assert.equal(data.status, 'empty');
   assert.equal(data.compareUrl, null);
   assert.deepEqual(data.changes, []);
@@ -155,6 +155,64 @@ test('snapshot validation rejects missing fields and forged output links', async
     d => { d.changes[0].url = `${ROOT}/commit/${sha(99)}`; },
     d => { d.baseline = null; d.compareUrl = null; },
     d => { d.status = 'empty'; },
+  ]) {
+    const bad = structuredClone(data); mutate(bad.channels.nightly);
+    assert.throws(() => validateReleaseSummary(bad));
+  }
+});
+
+
+test('RC tags get a release-candidate channel; other previews are not mislabeled', () => {
+  const rc = release(3, { tag_name: 'v3.0.0-rc.3' });
+  const pair = selectReleasePair([release(4), rc, release(2, { tag_name: 'v3.0.0-rc.2' })], null, 'Release candidate');
+  assert.equal(pair.latest.tag, 'v3.0.0-rc.3');
+  assert.equal(pair.latest.channel, 'Release candidate');
+  assert.equal(pair.baseline.id, 2);
+  assert.equal(selectReleasePair([release(3, { tag_name: 'v3.0.0-beta.1' })], null, 'Release candidate').latest, null);
+});
+
+test('an older RC never compares against a stable published after it', () => {
+  const rc = release(3, { tag_name: 'v3.0.0-rc.3' });
+  const stable = release(4, { prerelease: false });
+  const pair = selectReleasePair([rc, release(2, { prerelease: false })], stable, 'Release candidate');
+  assert.equal(pair.latest.id, 3);
+  assert.equal(pair.baseline.id, 2);
+  assert.equal(pair.stable.id, 2);
+  const first = selectReleasePair([rc], stable, 'Release candidate');
+  assert.equal(first.baseline, null);
+});
+
+test('collector builds all three channels with independent ranges and the newest channel selected', async () => {
+  const stable = release(2, { prerelease: false });
+  const releases = [release(6), release(5, { tag_name: 'v3.0.0-rc.5' }), stable, release(1, { prerelease: false })];
+  const { run, calls } = fixture({ stable, pages: page => page === 1 ? releases : [] });
+  const data = await run();
+  assert.equal(data.version, 2);
+  assert.equal(data.defaultChannel, 'nightly');
+  assert.deepEqual(Object.values(data.channels).map(c => c.latest.id), [6, 5, 2]);
+  assert.deepEqual(Object.values(data.channels).map(c => c.baseline.id), [2, 2, 1]);
+  assert.equal(calls.filter(u => u.pathname.endsWith('/tags/nightly-2-source')).length, 1);
+  for (const [id, panel] of Object.entries(data.channels)) {
+    assert.equal(panel.compareUrl, `${ROOT}/compare/${panel.baseline.sha}...${panel.latest.sha}`, id);
+  }
+});
+
+test('new RC or stable becomes default, while unavailable channels stay explicit', async () => {
+  for (const newest of [release(4, { tag_name: 'v3.0.0-rc.4' }), release(4, { prerelease: false })]) {
+    const data = await fixture({ stable: newest.prerelease ? null : newest, pages: page => page === 1 ? [newest, release(2)] : [] }).run();
+    assert.equal(data.defaultChannel, newest.prerelease ? 'rc' : 'stable');
+    assert.equal(data.channels[newest.prerelease ? 'stable' : 'rc'].status, 'empty');
+  }
+});
+
+test('publication rejects missing channels, channel mixing and invalid default selection', async () => {
+  const data = await fixture().run();
+  for (const mutate of [
+    d => { delete d.channels.rc; },
+    d => { d.channels.preview = d.channels.nightly; },
+    d => { d.channels.rc = d.channels.nightly; },
+    d => { d.defaultChannel = 'stable'; },
+    d => { d.channels.rc.changes = d.channels.nightly.changes; },
   ]) {
     const bad = structuredClone(data); mutate(bad);
     assert.throws(() => validateReleaseSummary(bad));

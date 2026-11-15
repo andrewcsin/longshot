@@ -7,6 +7,11 @@ const API = `https://git.magicbean.dev/api/v1/repos/${REPOSITORY}`;
 const shaPattern = /^[a-f0-9]{40}$/;
 const dateOK = (value) => typeof value === 'string' && Number.isFinite(Date.parse(value));
 const textOK = (value, max = 400) => typeof value === 'string' && value.trim().length > 0 && value.length <= max;
+export const releaseChannels = [
+  { id: 'nightly', label: 'Nightly' },
+  { id: 'rc', label: 'Release candidate' },
+  { id: 'stable', label: 'Stable' },
+];
 export const changeGroups = ['Features', 'Fixes', 'Performance', 'Other'];
 
 export function releaseInfo(raw) {
@@ -14,22 +19,24 @@ export function releaseInfo(raw) {
   if (raw?.draft !== false || !Number.isSafeInteger(raw.id) || raw.id <= 0 || !textOK(raw.tag_name, 200) ||
       !dateOK(raw.published_at) || typeof raw.prerelease !== 'boolean') throw new Error('Invalid published release.');
   return { id: raw.id, tag: raw.tag_name, publishedAt: raw.published_at,
-    channel: !raw.prerelease ? 'Stable' : /^nightly-/i.test(raw.tag_name) ? 'Nightly' : 'Preview',
+    channel: !raw.prerelease ? 'Stable' : /^nightly-/i.test(raw.tag_name) ? 'Nightly' : /^v?\d+\.\d+\.\d+-rc\.\d+$/i.test(raw.tag_name) ? 'Release candidate' : 'Preview',
     url: `${ROOT}/releases/tag/${encodeURIComponent(raw.tag_name)}` };
 }
 
 /** Published dates select releases, never merge dates, version guesses or the launcher's releases. */
-export function selectReleasePair(rawReleases, rawStable) {
+export function selectReleasePair(rawReleases, rawStable, channel = null) {
   if (!Array.isArray(rawReleases)) throw new Error('Invalid release list.');
-  const stable = rawStable ? releaseInfo(rawStable) : null;
-  if (rawStable && (!stable || stable.channel !== 'Stable')) throw new Error('Invalid stable release.');
+  const publishedStable = rawStable ? releaseInfo(rawStable) : null;
+  if (rawStable && (!publishedStable || publishedStable.channel !== 'Stable')) throw new Error('Invalid stable release.');
   const releases = new Map(rawReleases.map(releaseInfo).filter(Boolean).map(r => [r.id, r]));
-  if (stable) releases.set(stable.id, stable);
+  if (publishedStable) releases.set(publishedStable.id, publishedStable);
   const ordered = [...releases.values()].sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt) || b.id - a.id);
-  const latest = ordered[0] || null;
-  // A newly published stable compares with the previous stable, not an intervening nightly.
-  const baseline = !latest ? null : stable && stable.id !== latest.id ? stable :
-    ordered.find(r => r.id !== latest.id && (!stable || r.channel === 'Stable')) || null;
+  const latest = ordered.find(r => !channel || r.channel === channel) || null;
+  // A channel may be older than the current stable. Never compare it against a
+  // release published later: select the latest stable at this release's date.
+  const older = latest ? ordered.filter(r => r.id !== latest.id && Date.parse(r.publishedAt) <= Date.parse(latest.publishedAt)) : [];
+  const stable = latest?.channel === 'Stable' ? latest : older.find(r => r.channel === 'Stable') || null;
+  const baseline = latest?.channel === 'Stable' ? older.find(r => r.channel === 'Stable') || null : stable || older[0] || null;
   return { latest, stable, baseline };
 }
 
@@ -64,15 +71,14 @@ export function summarizeCommits(comparison, curated = {}) {
   });
 }
 
-export function validateReleaseSummary(data) {
-  if (!data || data.version !== 1 || data.repository !== REPOSITORY || !dateOK(data.generatedAt) ||
-      !['available', 'empty'].includes(data.status) || !Array.isArray(data.changes)) throw new Error('Release summary is unavailable or invalid.');
+function validateReleasePanel(data) {
+  if (!data || !['available', 'empty'].includes(data.status) || !Array.isArray(data.changes)) throw new Error('Release summary is unavailable or invalid.');
   for (const field of ['latest', 'stable', 'baseline']) {
     if (data[field] !== null && (!data[field] || typeof data[field] !== 'object')) throw new Error('Missing release metadata.');
   }
   for (const release of [data.latest, data.stable, data.baseline].filter(Boolean)) {
     if (!Number.isSafeInteger(release.id) || release.id <= 0 || !textOK(release.tag, 200) ||
-        !['Stable', 'Nightly', 'Preview'].includes(release.channel) || !dateOK(release.publishedAt) ||
+        !['Stable', 'Nightly', 'Release candidate', 'Preview'].includes(release.channel) || !dateOK(release.publishedAt) ||
         !shaPattern.test(release.sha) || release.url !== `${ROOT}/releases/tag/${encodeURIComponent(release.tag)}`) {
       throw new Error('Invalid release summary metadata.');
     }
@@ -93,6 +99,23 @@ export function validateReleaseSummary(data) {
     seen.add(change.sha);
   }
   return data;
+}
+
+export function validateReleaseSummary(data) {
+  if (!data || data.version !== 2 || data.repository !== REPOSITORY || !dateOK(data.generatedAt) ||
+      !data.channels || Object.keys(data.channels).sort().join(',') !== 'nightly,rc,stable') throw new Error('Invalid release channels.');
+  for (const channel of releaseChannels) {
+    const panel = validateReleasePanel(data.channels[channel.id]);
+    if (panel.latest && panel.latest.channel !== channel.label) throw new Error('Release is in the wrong channel.');
+  }
+  if (data.defaultChannel !== defaultReleaseChannel(data.channels)) throw new Error('Invalid default release channel.');
+  return data;
+}
+
+export function defaultReleaseChannel(channels) {
+  return releaseChannels.filter(c => channels[c.id].latest).sort((a, b) =>
+    Date.parse(channels[b.id].latest.publishedAt) - Date.parse(channels[a.id].latest.publishedAt) ||
+    channels[b.id].latest.id - channels[a.id].latest.id)[0]?.id || 'nightly';
 }
 
 export async function collectReleaseSummary({ fetcher = fetch, token = '', curated = {}, now = Date.now(), wait } = {}) {
@@ -122,7 +145,6 @@ export async function collectReleaseSummary({ fetcher = fetch, token = '', curat
     throw new Error('Release pagination limit reached; refusing a partial summary.');
   }
   const [releases, stable] = await Promise.all([publishedReleases(), request('/releases/latest', true)]);
-  const selected = selectReleasePair(releases, stable);
   const resolved = new Map();
   async function resolve(release) {
     if (!release) return null;
@@ -133,22 +155,31 @@ export async function collectReleaseSummary({ fetcher = fetch, token = '', curat
     }
     return resolved.get(release.id);
   }
-  const latest = await resolve(selected.latest);
-  const baseline = await resolve(selected.baseline);
-  const stableRelease = await resolve(selected.stable);
-  let changes = [];
-  const compareUrl = baseline ? `${ROOT}/compare/${baseline.sha}...${latest.sha}` : null;
-  if (baseline) {
-    const suffix = '?files=false&verification=false';
-    const comparison = await request(`/compare/${baseline.sha}...${latest.sha}${suffix}`);
-    const reverse = await request(`/compare/${latest.sha}...${baseline.sha}${suffix}`);
-    if (reverse?.total_commits !== 0 || !Array.isArray(reverse.commits) || reverse.commits.length) {
-      throw new Error('Release baseline is not an ancestor of the latest release.');
+  const channels = {};
+  const comparisons = new Map();
+  for (const channel of releaseChannels) {
+    const selected = selectReleasePair(releases, stable, channel.label);
+    const latest = await resolve(selected.latest);
+    const baseline = await resolve(selected.baseline);
+    const stableRelease = await resolve(selected.stable);
+    let changes = [];
+    const compareUrl = baseline ? `${ROOT}/compare/${baseline.sha}...${latest.sha}` : null;
+    if (baseline) {
+      if (!comparisons.has(compareUrl)) {
+        const suffix = '?files=false&verification=false';
+        const comparison = await request(`/compare/${baseline.sha}...${latest.sha}${suffix}`);
+        const reverse = await request(`/compare/${latest.sha}...${baseline.sha}${suffix}`);
+        if (reverse?.total_commits !== 0 || !Array.isArray(reverse.commits) || reverse.commits.length) {
+          throw new Error('Release baseline is not an ancestor of the latest release.');
+        }
+        comparisons.set(compareUrl, summarizeCommits(comparison, curated));
+      }
+      changes = comparisons.get(compareUrl);
     }
-    changes = summarizeCommits(comparison, curated);
+    channels[channel.id] = { status: latest ? 'available' : 'empty', latest, stable: stableRelease, baseline, compareUrl, changes };
   }
-  return validateReleaseSummary({ version: 1, repository: REPOSITORY, generatedAt: new Date(now).toISOString(),
-    status: latest ? 'available' : 'empty', latest, stable: stableRelease, baseline, compareUrl, changes });
+  return validateReleaseSummary({ version: 2, repository: REPOSITORY, generatedAt: new Date(now).toISOString(),
+    defaultChannel: defaultReleaseChannel(channels), channels });
 }
 
 let built;

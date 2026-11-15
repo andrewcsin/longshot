@@ -79,12 +79,19 @@ when one changes, change the other to match.
 The progress board and the front page's release and activity panels are collected from Forgejo when the site is
 built; see `PROGRESS.md`.
 
-The homepage's “What's new” section shows the most recently published Longshot game/build
-release, separately from the launcher's version. It compares that release with the latest
-stable release, or the previous published build while no stable exists. When the newest
-release is itself stable, its baseline is the previous stable. A first release has no
-invented comparison. The section follows the existing light/dark theme and uses a native
-disclosure for the full list, including without JavaScript.
+The homepage's “What's new” section has Nightly, Release candidate and Stable tabs,
+each showing its channel's newest published Longshot game/build, separately from the
+launcher's version. RC tags (`vX.Y.Z-rc.N`) receive an explicit Release candidate badge;
+other prereleases are not silently called RCs. The channel with the newest published
+build is selected initially. Empty channels stay selectable with a “No release yet”
+state. Arrow keys, Home/End, Enter/Space and normal Tab navigation are supported.
+Without JavaScript, the same links jump to three fully visible channel sections.
+
+Each prerelease compares with the most recent stable published at or before its date,
+or the previous published build if no earlier stable exists. This prevents an older RC
+being compared against a stable that came out later. A stable compares with the previous
+stable; a first release has no invented comparison. Native disclosures expose each
+channel's full change list. The existing light/dark theme applies throughout.
 
 `src/lib/release-summary.ts` resolves release tags to commit hashes and verifies the
 baseline's ancestry. Only the complete source-commit range is summarized; merged PRs
@@ -97,7 +104,7 @@ back to their source. The build timestamp makes the snapshot's age visible.
 Collection reads only the public Longshot repository, with bounded pagination (20 pages
 of up to 100 releases), and rejects incomplete comparisons, repeated pages and divergent
 history. Failed collection shows an unavailable state locally and fails `npm run check`
-through validation of `release-summary.json`; it cannot silently publish a partial list.
+through validation of the version-2, three-channel `release-summary.json`; it cannot silently publish a partial list.
 No browser polling or additional dependency is introduced. Run
 `node --test tests/release-summary.test.ts` for the release-selection and collector cases.
 

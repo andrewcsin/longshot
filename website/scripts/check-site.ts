@@ -57,7 +57,7 @@ try {
 }
 try {
   const summary = validateReleaseSummary(JSON.parse(await readFile(path.join(dist, 'release-summary.json'), 'utf8')));
-  for (const change of summary.changes) {
+  for (const change of Object.values(summary.channels).flatMap(channel => channel.changes)) {
     if ([change.title, change.highlight?.title || '', change.highlight?.summary || ''].some(value => gameBranding.test(value))) {
       errors.push(`Release change ${change.sha}: game branding remains in public copy`);
     }

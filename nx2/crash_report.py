@@ -1,5 +1,5 @@
 """A crash report from a game folder, for the game's crash window (host/hos_crash_dialog.c, docs/crash-report-window.md):
-what its Send to the team button shows the player, and sends only when they press Send. No UI here: the Longshot Launcher
+what its Report automatically button shows the player, and sends only when they press Send. No UI here: the Longshot Launcher
 runs this file with the build's own Python (the game folder has none) for the window, and the tests import it.
 
 The report is built from what is on disk, never from the crashed process:
@@ -19,9 +19,10 @@ the hardware hashes, anything else from the game folder, and the user's name in 
                                                                     record without --record)
 
 For the crash window (through the launcher's --crash-preview and --crash-send):
-    python -I nx2/crash_report.py <game folder> --record <name> --preview <payload.json> <shown.txt>
-        writes the exact report that would be sent, and the text the window shows of it; nothing sent. Exit 1, with the
-        reason in <shown.txt>, when the record has no report to send (an unclean end, or a run whose log is gone)
+    python -I nx2/crash_report.py <game folder> --record <name> --preview <payload.json> <shown.txt> [--card <card.json>]
+        writes the exact report that would be sent, and the text the window shows of it (with --card, its card as data,
+        which the launcher's window says in the player's language); nothing sent. Exit 1, with the reason in <shown.txt>,
+        when the record has no report to send (an unclean end, or a run whose log is gone)
     python -I nx2/crash_report.py <game folder> --record <name> --send-file <payload.json> --answer <answer.txt>
         posts <payload.json> as it is (what the player was shown) and writes the answer as the records' "key: value" lines:
         sent: yes|no, said: why (not sent) or the comment's link, link: where the window's Open it goes. Once sent, the
@@ -483,16 +484,29 @@ def one_line(text):
     return " ".join(str(text).split())
 
 
-def preview(folder, name, payload_path, shown_path):
-    """--preview: the report, exactly as it would be sent, and the window's text of it; nothing sent. False (the reason
-    in shown_path) when there's nothing to send"""
+def card_data(report, rows):
+    """--card: what the card shows, as data, for a window that says it in the player's language (the Longshot Launcher's):
+    the report's own fields, the counts card() makes text of, and what each Show opens"""
+    return {"version": report["version"], "release": report["release"], "os": report["os"], "renderer": report["renderer"],
+            "gpu": report["gpu"], "cpu": report["cpu"], "map": report["map"], "settings": len(rows),
+            "changed": sum(1 for _k, _v, c in rows if c), "crash": summary(report), "log_lines": len(report["log_tail"]),
+            "settings_text": settings_text(rows), "log_text": log_text(report), "issue_place": issue_place(),
+            "issue_number": issue_number()}
+
+
+def preview(folder, name, payload_path, shown_path, card_path=None):
+    """--preview: the report, exactly as it would be sent, and the window's text of it (and, with --card, its card as data);
+    nothing sent. False (the reason in shown_path) when there's nothing to send"""
     try:
         report = build(folder, crash_lines(folder, name))
     except NoReport as e:
         write_text(shown_path, str(e) + "\n")
         return False
+    rows = settings(folder)
     write_text(payload_path, json.dumps(report, indent=1) + "\n")
-    write_text(shown_path, shown_text(report, settings(folder)))
+    write_text(shown_path, shown_text(report, rows))
+    if card_path:
+        write_text(card_path, json.dumps(card_data(report, rows), indent=1) + "\n")
     return True
 
 
@@ -543,8 +557,9 @@ def main():
         out = option(args, "--preview", 2)
         if not out or not name:
             sys.exit(__doc__)
+        card = option(args, "--card")
         try:
-            ok = preview(folder, name, *out)
+            ok = preview(folder, name, *out, card_path=card[0] if card else None)
         except Exception as e:   # (an answer the window can show, never a traceback)
             write_text(out[1], "The crash report could not be made (%s: %s).\n" % (type(e).__name__, e))
             ok = False

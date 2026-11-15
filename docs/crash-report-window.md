@@ -1,27 +1,44 @@
-# Send to the team: a crash report from the crash window
+# Report automatically or manually: the crash window
 
 The window the game shows after a crash ([development.md](development.md#the-window-after-a-crash),
-`host/hos_crash_dialog.c`) has **Report**: a text report the player pastes into an issue form themselves. This adds
-**Send to the team**: the same crash, as a short structured report the player is shown in full, sent only when they
-press **Send**. It goes to Longshot-api's telemetry service, which posts it on
-[#81](https://git.magicbean.dev/MagicBeanDev/Longshot/issues/81) (one comment per crash, its repeats counted there) and
-counts it for Grafana. This is the in-game half of #81.
+`host/hos_crash_dialog.c`) offers two ways to report it:
+
+- **Report manually** (main's **Report**): a text report on the clipboard and Longshot's issue form opened in
+  the browser, prefilled, for the player to paste it into and send themselves. Nothing is sent by the game.
+- **Report automatically**: the same crash, as a short structured report the player is shown in full, sent only when
+  they press it. It goes to Longshot-api's telemetry service, which posts it on
+  [#81](https://git.magicbean.dev/MagicBeanDev/Longshot/issues/81) (one comment per crash, its repeats counted there)
+  and counts it for Grafana. This is the in-game half of #81.
 
 ## What the player sees
 
-1. The crash window, as before, with **Send to the team** first: **Send to the team**, **Report**, **Open the log
-   folder**, **Close**. It is there only for a crash record (an unclean end has no crash to report), for a build made
-   by the Longshot Launcher (`sender=` in `longshot_version.txt`, below), and until the report has been sent.
-2. **Send to the team** shows what would go, and nothing else: the version, whether it is a release build, the system,
-   the renderer, the graphics card, the CPU and RAM, the map, how many settings and how many changed, the crash in one
-   line, its first lines, and how many log lines go with it. **Show all of it** opens the report itself, every field as
-   it is sent (`bug-reports/pending/sending-<record>.json`). **Send** sends that file as it is; **Cancel** sends
-   nothing.
-3. Then **Sent** (with **Open it**: the report's comment on #81) or **Not sent** and why (the server busy or not reached,
-   or the report refused), with **Try again**. The window comes back after either, for Report or the log folder.
+In a build the Longshot Launcher made (`sender=` in `longshot_version.txt`, below), the window is the launcher's: the
+same window on Windows and Linux, in the launcher's look and the player's language (LongshotLauncher's
+`App/CrashWindow.cs`). The game's helper decides what it says and starts `<sender> --crash-window <folder>
+<window.txt>`; elsewhere, or when the launcher can't show it, the game's own boxes say the same in English.
 
-A report that was sent leaves its answer in `bug-reports/sent/<record>` (the newest 50), so Send is not offered for it
-again. The report's own files in `bug-reports/pending/sending-*` are removed once the window is done.
+1. What happened and when, and why: **Report automatically** first, then **Report manually**, **Open the log folder**,
+   **Close**. Report automatically is there only for a crash record (an unclean end has no crash to report), for a
+   build made by the launcher, and until the report has been sent.
+2. In the launcher's window, the card under it shows what Report automatically would send, and nothing else: the
+   version, whether it is a release build, the system, the renderer, the graphics card, the CPU and RAM, the map, how
+   many settings and how many changed, the crash, and how many log lines go with it, with **Show** for the settings
+   and the log, and **Show all of it** for the report itself, every field as it is sent
+   (`bug-reports/pending/sending-<record>.json`). The game's boxes show the same as text, with **Send** and **Cancel**.
+3. Then **Sent** (with **See it on #81**: the report's comment) or **Not sent** and why (the server busy or not
+   reached, or the report refused), with **Try again**. Report manually and the log folder stay to be had.
+
+A report that was sent leaves its answer in `bug-reports/sent/<record>` (the newest 50), so Report automatically is not
+offered for it again. The report's own files in `bug-reports/pending/sending-*` are removed once the window is done.
+
+### window.txt
+
+The helper's `bug-reports/pending/window-<UTC>.txt`, `key: value` lines (`hos_crash_window_text`): `verdict`
+(`crash`, `unclean`, `start`), `stage` (`start`, `shaders`, `play`, `unknown`), `cause` (`unknown`, `files`, `vulkan`,
+`window`, `memory`, `driver`, `ended`), `record` (the crash record's name, or empty), `send` (`yes` when Report
+automatically is offered), `report` (Report manually's saved text), `issue` (the prefilled issue form) and `logs` (the
+log folder). The launcher says the words in the player's language. It exits 0 once the window was shown and closed;
+anything else, and the game shows its boxes.
 
 ## How it fits together
 
@@ -30,10 +47,10 @@ The game folder has no Python, so the window doesn't build the report itself: th
 
 | Part | What it does |
 |---|---|
-| `host/hos_crash_dialog.c` | the button, the boxes, and starting the launcher: `<sender> --crash-preview <folder> <record> <payload.json> <shown.txt>` (at most 30 s), then `<sender> --crash-send <folder> <record> <payload.json> <answer.txt>` (at most 60 s). `spawn_exe` starts it as it starts its own helper: no console, no handle of the game's, output to nowhere. What decides (the sender, whether to offer it, the answer's box) is in `host/hos_crash_dialog.h` |
-| `nx2/make_game.py` | writes `sender=<path>` into `longshot_version.txt` from `LONGSHOT_CRASH_SENDER`, which the Longshot Launcher alone sets (to itself), so a build from a command-line builder has no Send. Also `source=`, for the release flag (below) |
-| the Longshot Launcher | `--crash-preview` and `--crash-send`, answered without a window: it finds the folder's own version's tools and runs `crash_report.py` with their Python, in the game's environment (LongshotLauncher's `Core/CrashReports.cs`) |
-| `nx2/crash_report.py` | `--record <name> --preview <payload.json> <shown.txt>`: the report and the window's text of it, nothing sent; `--record <name> --send-file <payload.json> --answer <answer.txt>`: posts the file and writes the answer as `key: value` lines (`sent`, `said`, `link`), as the window reads records |
+| `host/hos_crash_dialog.c` | the window's words (window.txt) and `<sender> --crash-window`, and, when the launcher can't show it, the boxes, starting the launcher for the report: `<sender> --crash-preview <folder> <record> <payload.json> <shown.txt>` (at most 30 s), then `<sender> --crash-send <folder> <record> <payload.json> <answer.txt>` (at most 60 s). `spawn_exe` starts it as it starts its own helper: no console, no handle of the game's, output to nowhere. What decides (the sender, whether to offer it, the answer's box) is in `host/hos_crash_dialog.h` |
+| `nx2/make_game.py` | writes `sender=<path>` into `longshot_version.txt` from `LONGSHOT_CRASH_SENDER`, which the Longshot Launcher alone sets (to itself), so a build from a command-line builder has no Report automatically, and the game's boxes. Also `source=`, for the release flag (below) |
+| the Longshot Launcher | `--crash-window`: the window (`App/CrashWindow.cs`, `Core/CrashWindowInfo.cs`), running `crash_report.py --card` for its card; `--crash-preview` and `--crash-send`, for the game's boxes, answered without a window: it finds the folder's own version's tools and runs `crash_report.py` with their Python, in the game's environment (LongshotLauncher's `Core/CrashReports.cs`) |
+| `nx2/crash_report.py` | `--record <name> --preview <payload.json> <shown.txt> [--card <card.json>]`: the report and the boxes' text of it (and the launcher window's card, as data), nothing sent; `--record <name> --send-file <payload.json> --answer <answer.txt>`: posts the file and writes the answer as `key: value` lines (`sent`, `said`, `link`), as the window reads records |
 | `nx2/addresses.ini` | `crash_reports` (Longshot-api's `https://api.magicbean.gmatte.xyz/telemetry/crash`) and `crash_issue` (#81, where Open it may go: only that issue or one of its comments), read through `nx2/addresses.py` |
 
 The report is made from what is on disk, never from the crashed process:

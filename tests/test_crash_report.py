@@ -436,6 +436,24 @@ class CrashReportTest(unittest.TestCase):
         self.assertFalse(os.path.exists(payload))
         self.run_cli(f.path, "--preview", payload, shown, code=1)   # (no --record: the usage)
 
+    def test_the_preview_s_card_as_data_for_the_launchers_window(self):
+        f = self.make()
+        payload, shown, card = (os.path.join(f.path, n) for n in ("p.json", "p.txt", "c.json"))
+        self.run_cli(f.path, "--record", RECORD, "--preview", payload, shown, "--card", card)
+        report = json.loads(Path(payload).read_text(encoding="utf-8"))
+        c = json.loads(Path(card).read_text(encoding="utf-8"))
+        self.assertEqual(set(c), {"version", "release", "os", "renderer", "gpu", "cpu", "map", "settings", "changed", "crash",
+                                  "log_lines", "settings_text", "log_text", "issue_place", "issue_number"})
+        for k in ("version", "release", "os", "renderer", "gpu", "cpu", "map"):
+            self.assertEqual(c[k], report[k], k)
+        self.assertEqual(c["log_lines"], len(report["log_tail"]))
+        self.assertEqual(c["crash"], "0xc0000005 (read) at mkw.exe+0x1a2b3c")
+        text = Path(shown).read_text(encoding="utf-8")
+        self.assertIn("Settings: %d, %d changed from the defaults" % (c["settings"], c["changed"]), text)
+        self.assertEqual(c["issue_number"], "81")
+        self.assertNotIn("x0  0000", c["log_text"])
+        self.assertFalse(Path(f.path, cr.SENT).exists(), "a preview sends nothing")
+
     def test_the_windows_send_posts_the_payload_as_it_is_once(self):
         f = self.make()
         payload, answer = os.path.join(f.path, "p.json"), os.path.join(f.path, "a.txt")

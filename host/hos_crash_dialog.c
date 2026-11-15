@@ -466,6 +466,10 @@ typedef struct Report {
     const RunLog *log;
     const Who *who;
     char system[400], gpu[400], version[160];
+    /* (Report automatically's card: the version without its source, whether it is a release build, the settings' count and the
+       changed ones as key=value lines) */
+    char bare_version[128], changed_list[1200];
+    int release, settings, changed;
 } Report;
 static int cmp_text(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 /* The game's switches and what loads code into it, NAME=VALUE, a value only as hos_crash_value_shown allows (the menu's
@@ -532,6 +536,42 @@ static void put_options(Buf *b, const char *options, const char *dir) {
     }
     free(text);
 }
+/* The settings as Report automatically counts them (nx2/crash_report.py's settings): longshot_options.ini's, or the defaults
+   when there is none yet; changed when longshot_defaults.ini has the key with another value. The changed ones go to list as
+   key=value lines, as many as fit */
+static void count_settings(Report *in) {
+    enum { MAX = 512 };
+    static char keys[MAX][64], values[MAX][32];
+    char path[PATH_MAX_UTF8], key[64], value[32];
+    int nd = 0;
+    char *defaults = join(path, sizeof path, in->dir, "longshot_defaults.ini") ? read_text(path, 256 << 10, NULL) : NULL;
+    for (char *line = defaults; line && *line && nd < MAX;) {
+        if (hos_crash_setting(line, keys[nd], sizeof keys[nd], values[nd], sizeof values[nd])) nd++;
+        line = strchr(line, '\n');
+        if (line) line++;
+    }
+    char *current = join(path, sizeof path, in->dir, "longshot_options.ini") ? read_text(path, 256 << 10, NULL) : NULL;
+    if (!current) in->settings = nd;
+    size_t used = 0;
+    for (char *line = current; line && *line;) {
+        if (hos_crash_setting(line, key, sizeof key, value, sizeof value)) {
+            in->settings++;
+            for (int i = 0; i < nd; i++)
+                if (!strcmp(keys[i], key)) {
+                    if (strcmp(values[i], value)) {
+                        in->changed++;
+                        const int n = snprintf(in->changed_list + used, sizeof in->changed_list - used, "%s=%s\n", key, value);
+                        if (n > 0 && used + (size_t)n < sizeof in->changed_list) used += (size_t)n;
+                        else in->changed_list[used] = 0;
+                    }
+                    break;
+                }
+        }
+        line = strchr(line, '\n');
+        if (line) line++;
+    }
+    free(defaults), free(current);
+}
 typedef struct Recent { int64_t now; int count; } Recent;
 static void count_recent(const char *name, void *user) {
     Recent *r = (Recent *)user;
@@ -556,6 +596,19 @@ static char *report_text(const Report *in, size_t *len) {
     Recent recent = {(int64_t)time(NULL), 0};
     if (pending_of(in->dir, pending, sizeof pending)) each_name(pending, count_recent, &recent);
     putf(&b, "Crash and unclean-end records in the last day: %d.\n\n", recent.count);
+    /* (the same fields as Report automatically's card, worded as it words them) */
+    const HosCrashLog *f = &in->log->facts;
+    put(&b, "### Summary (what Report automatically sends, too)\n\n");
+    putf(&b, "Version: %s\n", in->bare_version[0] ? in->bare_version : "not known");
+    putf(&b, "Release build: %s\n", in->release ? "Yes" : "No (a local or modified build)");
+    putf(&b, "Operating system: %s\n", f->os[0] ? f->os : "not known");
+    putf(&b, "Renderer: %s\n", f->renderer[0] ? f->renderer : "not known");
+    putf(&b, "Graphics card: %s\n", in->gpu);
+    putf(&b, "CPU and RAM: %s\n", f->cpu[0] ? f->cpu : "not known");
+    putf(&b, "Map: %s\n", f->place[0] ? f->place : in->log->found ? HOS_CRASH_TITLE_AND_INTRO : "not known");
+    putf(&b, "Settings: %d, %d changed from the defaults\n", in->settings, in->changed);
+    putf(&b, "Crash: %s\n", f->crash[0] ? f->crash : in->record ? "unknown" : "none (no crash record: an unclean end)");
+    putf(&b, "Log: %s\n\n", in->log->found ? "its end, below" : "not found");
     putf(&b, "### Longshot version\n\n%s\nChannel (from the version): %s\n\n", in->version, channel_of(in->version));
     putf(&b, "### Graphics card and driver version\n\n%s\n", in->gpu);
     if (in->log->facts.devices[0]) putf(&b, "Devices the log lists: %s\n", in->log->facts.devices);
@@ -869,7 +922,7 @@ typedef struct Shown {
     const char *dir, *record, *record_name, *options;
     RunLog *log;
     Who who;
-    char sender[PATH_MAX_UTF8];   /* (the program Send to the team runs: hos_crash_sender; "" for none) */
+    char sender[PATH_MAX_UTF8];   /* (the program Report automatically runs: hos_crash_sender; "" for none) */
 } Shown;
 static void log_folder(const Shown *s, char *out, size_t cap) {
     snprintf(out, cap, "%s", s->log->path[0] ? s->log->path : "");
@@ -925,6 +978,18 @@ static int make_report(const Shown *s, Made *out) {
     char record_version[160] = "";
     if (s->record) hos_crash_record_value(s->record, "version", record_version, sizeof record_version);
     snprintf(in.version, sizeof in.version, "%s", f->version[0] ? f->version : record_version[0] ? record_version : "not known");
+    char source[64], stamp_source[64] = "";
+    hos_crash_version_split(f->version[0] ? f->version : record_version, in.bare_version, sizeof in.bare_version, source, sizeof source);
+    {
+        char path[PATH_MAX_UTF8];
+        char *stamp = join(path, sizeof path, s->dir, "longshot_version.txt") ? read_text(path, 16 << 10, NULL) : NULL;
+        const char *at = stamp ? strstr(stamp, "source=") : NULL;
+        if (at && (at == stamp || at[-1] == '\n')) hos_crash_take(stamp_source, sizeof stamp_source, at + 7);
+        stamp_source[strcspn(stamp_source, " \t")] = 0;
+        free(stamp);
+    }
+    in.release = hos_crash_release(in.bare_version, source, stamp_source);
+    count_settings(&in);
     out->text = report_text(&in, &out->n);
     if (!out->text) return 0;
     char pending[PATH_MAX_UTF8], path[PATH_MAX_UTF8], leaf[64], stamp[17];
@@ -938,7 +1003,18 @@ static int make_report(const Shown *s, Made *out) {
     snprintf(title, sizeof title, "Game: %s", headline);
     snprintf(what, sizeof what, "%s. %s (The report from the crash window is pasted below.)", headline,
              hos_crash_cause_text(s->cause));
-    hos_crash_issue_url(out->url, sizeof out->url, title, in.version, f->gpu[0] ? in.gpu : "", in.system, what);
+    /* (the system as the card says it: the CPU and RAM, then the operating system, from the log's report: lines, else the
+       helper's own reading) */
+    char system[420];
+    if (f->cpu[0] && f->os[0]) snprintf(system, sizeof system, "%s; %s", f->cpu, f->os);
+    else snprintf(system, sizeof system, "%s", in.system);
+    /* (the form's Channel: a release build's from its version, anything else built from source) */
+    const char *track = !in.release ? "Built from source" : !strncmp(in.bare_version, "nightly-", 8) ? "Nightly"
+                      : strstr(in.bare_version, "-rc.") ? "Release candidate" : "Release";
+    char where[200];
+    snprintf(where, sizeof where, "%s", f->place[0] ? f->place : s->log->found ? HOS_CRASH_TITLE_AND_INTRO : "");
+    hos_crash_issue_url(out->url, sizeof out->url, title, in.version, f->gpu[0] ? in.gpu : "", system, what, track, where,
+                        in.changed_list);
     {   /* (one separator between names: the game folder ends with one; a share's leading two kept) */
         const char *from = saved ? path : "";
         size_t o = 0;
@@ -974,7 +1050,7 @@ static void report(const Shown *s) {
     }
     free(m), free(made->text), free(made);
 }
-/* ---- Send to the team: crash_report.py's report, made and sent by the launcher (sender=, hos_crash_sender) ---- */
+/* ---- Report automatically: crash_report.py's report, made and sent by the launcher (sender=, hos_crash_sender) ---- */
 static int spawn_exe(const char *exe_path, const char *const *args, int n, int wait_ms, int *code);
 /* (bug-reports/pending/sending-<record><ext>: the report shown, its text and the answer, removed once the window is done) */
 static int sending_path(const Shown *s, const char *ext, char *out, size_t cap) {
@@ -1071,8 +1147,11 @@ static int window_in_launcher(const Shown *s) {
         if (n && join(path, sizeof path, pending, leaf) && write_text(path, text, n)) {
             /* (no time limit: the launcher's window is the window, open as long as the player keeps it) */
             const char *const args[] = {HOS_CRASH_WINDOW_ARG, s->dir, path};
-            int code = 1;
-            shown = spawn_exe(s->sender, args, 3, -1, &code) == 1 && code == 0;
+            /* (the boxes only when the launcher could not be started, or said it can't show its window (3: no display it can
+               use, a window.txt it can't read): once it ran, its window was the window, however it ended, so the player never
+               gets the same crash twice) */
+            int code = 0;
+            shown = spawn_exe(s->sender, args, 3, -1, &code) == 1 && code != HOS_CRASH_WINDOW_UNSHOWN;
             remove_utf8(path);
         }
     }
@@ -1085,10 +1164,10 @@ static void show(Shown *s) {
     find_sender(s);
     if (window_in_launcher(s)) return;
     for (;;) {
-        /* (Send to the team first when it can be: a crash record, the launcher's sender=, not sent already) */
+        /* (Report automatically first when it can be: a crash record, the launcher's sender=, not sent already) */
         const int offered = hos_crash_send_offered(s->record_name, s->sender[0] != 0, s->record_name && sent_already(s));
         hos_crash_message(message, sizeof message, s->verdict, s->stage, s->cause, offered);
-        const char *const with_send[] = {"Send to the team", "Report", "Open the log folder", "Close"};
+        const char *const with_send[] = {"Report automatically", "Report manually", "Open the log folder", "Close"};
         const char *const *buttons = offered ? with_send : with_send + 1;
         const int hit = ui_box(hos_crash_title(s->verdict), message, buttons, offered ? 4 : 3) - offered;
         if (hit == -1) {

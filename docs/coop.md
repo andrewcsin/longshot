@@ -788,7 +788,9 @@ Read this before you join a room.
   copy waits while the game is writing its save (a file open for writing, or a change in the last half second), and a
   save the game starts meanwhile waits for the copy, so a copy never holds half a save. The first copy for a room in
   each start of the game is `first-<date-time>` and is kept until you delete it; later copies (another save loaded in
-  the room, say) are `<date-time>`, of which the newest eight are kept. Times are UTC.
+  the room, say) are `<date-time>`, of which the newest eight are kept. Times are UTC. A game closed in the middle of a
+  copy (a crash, a kill) leaves it as a folder that starts with a dot, `.partial-<name>`: that is not a backup, and the
+  next copy removes it.
 - **What the room can change in your save** is what its rules share. Values are applied through the game's own set
   routines, as if you had done it, and only raised: a flag can only be set to "done", an item count only raised and
   only up to 999, small keys only up to 15, a pooled counter only within its capacity; every value is checked against
@@ -807,11 +809,14 @@ Read this before you join a room.
 
 1. Close the game.
 2. In the user folder (`user` beside the game on Windows, `~/.local/share/longshot` on Linux, or the one `--user`
-   names), open `coop-backup` and pick the copy: `first-<date-time>` is the save as it was before you first accepted
-   that room, `<date-time>` a later acceptance.
+   names), open `coop-backup` and pick the copy: the oldest `first-<date-time>` is the save as it was before you first
+   accepted that room (every start of the game makes a `first-` copy of its own, holding the save as it was then, so a
+   later one is no longer from before the room if the game took values and saved in between), `<date-time>` a later
+   acceptance. Never a folder that starts with a dot: the game did not finish that copy.
 3. Move the folder `save/<numbers>` aside (keep it until you are sure), and copy the contents of the backup folder into
    a new `save/<numbers>` of the same name. `python -I scripts/longshot_saves.py import --from <backup folder>` does this
-   step and keeps a backup of its own first.
+   step, refuses a copy that is not whole and keeps a backup of its own first (add `--longshot <your user folder>` when
+   the game's saves are not where the script looks by default).
 4. Start the game: every slot is as it was when you accepted the room. Progress made after that is in the folder you
    moved aside.
 

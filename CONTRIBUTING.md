@@ -256,9 +256,14 @@ for scripted input, screenshots, frame dumps and profiles are in the development
   RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]   # a compiler, headers, spirv-val ...
   RUN_ALL_MODULES = ["zstandard"]                                       # packages it imports
   RUN_ALL_SKIP = {"windows": "POSIX signals: the Linux guard"}          # can't run there, and why
+  RUN_ALL_SANITIZE = ["--sanitize"]                                     # what turns its sanitizers on
   ```
 
   `{name}` is a tool the runner finds (`cxx`, `vulkan_headers`, `spirv_headers`, `spirv_val`, `glslang`, `dotnet`).
+- A check that compiles C or C++ can offer the address and undefined-behaviour sanitizers: take a `--sanitize` argument
+  that adds `-fsanitize=address,undefined`, and declare it with `RUN_ALL_SANITIZE`. `tests/run_all.py --sanitize` runs
+  those checks alone, with it (the sanitizer lane, on Linux; Windows skips it and says so), and CI runs the lane when a
+  maintainer starts the full checks by hand. A plain run is unchanged.
 - Keep it fast, and make it pass on Linux and Windows where it can.
 - For a renderer or runtime fix, say what you saw before and after, on which GPU and driver, and where in the game.
 

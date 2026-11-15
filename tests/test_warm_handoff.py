@@ -93,6 +93,15 @@ VkResult guarded_compute(VkPipelineCache, const VkComputePipelineCreateInfo*, Vk
     return VK_SUCCESS;
 }
 VkResult cached_compute(const VkComputePipelineCreateInfo* ci, VkPipeline* pl) { return guarded_compute(pcache, ci, pl); }
+// (main's warm, #252 and #190: under Intel's compiler gate, through guarded_compute_held; with worker caches, create_cached, or
+// create_watched where compiles are watched, compiles_watched. Without caches, as here, guarded_compute_held into pcache)
+struct IntelDriverGate { IntelDriverGate() {} };
+VkResult guarded_compute_held(VkPipelineCache c, const VkComputePipelineCreateInfo* ci, VkPipeline* pl) { return guarded_compute(c, ci, pl); }
+bool compiles_watched() { return compiler_service_on(); }
+template <class CI>
+VkResult create_cached(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline*), const CI* ci, VkPipeline* pl) { return create(pcache, ci, pl); }
+template <class CI>
+VkResult create_watched(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline*), const CI* ci, VkPipeline* pl) { return create(pcache, ci, pl); }
 static void vkDestroyPipeline(VkDevice, VkPipeline, const VkAllocationCallbacks*) { pipelines_destroyed++; }
 static void vkDestroyPipelineLayout(VkDevice, VkPipelineLayout, const VkAllocationCallbacks*) { layouts_destroyed++; }
 static void vkDestroyDescriptorSetLayout(VkDevice, VkDescriptorSetLayout, const VkAllocationCallbacks*) {}
@@ -106,7 +115,7 @@ struct Out {
 /// prepare_run's decision and its warm_compute, as they are in the source, for one compute variant the seed has just translated
 static Out run(const std::string& warming, bool background, bool libraries) {
     std::atomic<size_t> libs{0};
-    std::unique_ptr<int> caches;   // (no worker caches: guarded_compute, as on a driver without them)
+    std::unique_ptr<int> caches;   // (no worker caches: guarded_compute_held, as on a driver without them)
 @@DECIDE@@
 @@WARM@@;
     Out o;
@@ -210,7 +219,7 @@ def check_source(fails):
     if "}, plan.all, true);" not in pre or "computes.push_back(&p);" not in pre:
         fails.append("precompile_run: the plan's kept compute programs are not its work")
     # (one the precompile does not take, or does not make: its first dispatch starts its compile on a worker)
-    if "const bool fresh = plain.compute_state.compare_exchange_strong(none, 1) &&" not in draw or \
+    if "const bool fresh = p.compute_state.compare_exchange_strong(none, 1) &&" not in draw or \
             "else jobs_push(std::move(build), true, nullptr, failed);" not in draw:
         fails.append("the dispatch does not compile a compute pipeline it finds unmade")
 

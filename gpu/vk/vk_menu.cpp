@@ -727,6 +727,11 @@ const char* tx_anisotropy(int v) {
     static const char* t[] = {"Game's", "2x", "4x", "8x", "16x"};
     return (unsigned)v < 5 ? t[v] : t[4];
 }
+/// Reflections' max roughness (vk_rt_refl.cpp apply_menu)
+const char* tx_refl_rough(int v) {
+    static const char* t[] = {"Low", "Medium", "High", "Max"};
+    return (unsigned)v < 4 ? t[v] : t[1];
+}
 const char* tx_speed(int v) { return v ? "Real time" : "Per frame"; }
 const char* tx_text_speed(int v) {
     static const char* t[] = {"Normal", "2x", "4x", "Instant"};
@@ -1329,6 +1334,10 @@ Row rows[] = {
     {TAB_GRAPHICS, "Ray-traced reflections", &opts.rt_refl, 0, 1, 1, tx_onoff,
      "Water, metal and polished floors reflect the scene itself where the game shows its environment map. Needs a GPU with ray "
      "tracing. Applies after a restart.", nullptr, true, true},
+    {TAB_GRAPHICS, "Reflections: max roughness", &opts.rt_refl_rough, 0, 3, 1, tx_refl_rough,
+     "With Ray-traced reflections on: the roughest surface that still reflects the scene itself; rougher ones keep the game's "
+     "environment map. Higher reflects on more surfaces (duller metal, stone, wet ground) for a little GPU time; Low keeps "
+     "them to water, glass and polished metal.", nullptr, false, true},
     // (the rows to change when something is wrong, or on a card short of memory: last)
     {TAB_GRAPHICS, "GPU and memory", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     {TAB_GRAPHICS, "GPU device", &opts.gpu_device, 0, 8, 1, tx_gpu,

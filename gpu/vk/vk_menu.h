@@ -41,6 +41,9 @@ struct Options {
     int sharpness = 0;    // 0 to 100
     int anisotropy = 4;   // (longshot) Anisotropic filtering: 0 the game's own (1x or 2x), 1 2x, 2 4x, 3 8x, 4 16x (the
                           // device's limit at most; gpu/vk/vk_draw.cpp aniso_override, RX_VK_ANISO over it)
+    int rt_refl_rough = 1;   // the Reflections' max roughness row: 0 Low, 1 Medium, 2 High, 3 Max; the roughest surface the
+                             // reflections trace (vk_rt_refl.cpp apply_menu: ordinary and metal / glass), the game's environment
+                             // map past it. Applied at once (RX_VK_RT_REFL_ROUGH and the control file's rough= over it)
     // the Ray tracing rows, each 0 off or 1 on, read once at the start (vk_rt_scene.cpp rt::mode; RX_VK_RT over
     // them all): ambient occlusion and sun shadows written into the game's light mask, global illumination and reflections
     // linked into the lit programs. Off by default: about 2 to 5 ms a frame at 4K on an RTX 5090, and a GPU with ray queries

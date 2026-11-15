@@ -34,7 +34,8 @@ layout(set = 7, binding = 0, std140, row_major) uniform ReflFrame {
     vec4 eye;              // (xyz: the camera; w: 1 for a draw into the scene's colour, 0 anything else: the lookup is the game's)
     vec4 size;             // (the scene's size, and 1 / it)
     vec4 sun;              // (xyz: towards the sun; w: 1 when the sun lights this scene)
-    vec4 sun_light;        // (rgb: the sun's share of the scene's mean light on a hit lit flat, for one facing it; w: 1 when the kept picture is usable)
+    vec4 sun_light;        // (rgb: the sun's share of the scene's mean light on a hit lit flat, for one facing it; w: the kept picture,
+                           //  0 not usable, 1 for its light level only, 2 its colours too: screen-space hits)
     vec4 ambient;          // (rgb: the ambient's share of it)
     vec4 decode;           // (x: s, y: k of the game's decode rgb * pow(a, k) * s; z: the roughness limit of a program with a
                            //  material F0, where a rough reflection still weighs; w: the roughness from which such a pixel takes count.y rays)
@@ -188,7 +189,8 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
     const vec4 c = rf.prev_view_proj * vec4(at, 1.0);
     const float level = clamp(log2(max(width * rf.march.w / max(c.w, 0.05), 1.0)), 0.0, 8.0);
     // (a march's hit is on the picture where the march found it; a top level's where its place was drawn, at its depth)
-    const vec4 seen = kind == 2 ? vec4(textureLod(rt_refl_color, on_picture, level).rgb, 1.0) : rt_refl_screen(at, level);
+    const vec4 seen = kind == 2 ? vec4(textureLod(rt_refl_color, on_picture, level).rgb, 1.0)
+                    : rf.sun_light.w > 1.5 ? rt_refl_screen(at, level) : vec4(0.0);
     vec3 light = seen.rgb;
     if (seen.a < 1.0) {
         // (not on the kept picture: the instance's mean albedo, lit; a march's hit has no instance: the picture's own mean)

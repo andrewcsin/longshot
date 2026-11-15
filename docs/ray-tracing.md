@@ -14,7 +14,8 @@ The code is in `gpu/vk`: `vk_rt.h` (the interface), `vk_rt_scene.cpp` (the accel
 
 The Graphics tab has a **Ray tracing** section with four rows, each Off or On: Ray-traced ambient occlusion, Ray-traced
 sun shadows, Ray-traced global illumination and Ray-traced reflections. They are read once, at the start, so a change
-applies after a restart.
+applies after a restart. A fifth row, **Reflections: max roughness** (Low, Medium, High, Max), sets how rough a surface
+may be and still reflect the scene; it applies at once ([Reflections](#reflections)).
 
 `RX_VK_RT=<bits>` sets all four for one run and replaces the rows: 1 AO, 2 sun shadows, 4 GI, 8 reflections (15: all
 four; `0`: all off, whatever the rows say).
@@ -355,13 +356,18 @@ module with that lookup and calls it with the lookup's result, direction and rou
 cube's place, and the game weighs it as before. Of 44,709 fragment modules in a program cache, 21,319 get it (about 24
 KB larger each); 71 checked with `spirv-val`, none invalid. The descriptor set is 1, or 2 after GI's.
 
-A hit's colour is the frame before's picture (kept after the fog's composite by `rt_refl_capture.comp`, read at a level
-by the cone's width); a hit the picture does not show is its instance's mean albedo lit by the sun (one shadow ray) and
-the ambient, by its own face's normal where the device has position fetch; a miss keeps the game's cube. A ray the top level misses is marched 16 steps against the
-kept depth, for what the structure lacks.
+A hit is lit from the structure alone: its instance's mean albedo lit by the sun (one shadow ray) and the ambient, by its
+own face's normal where the device has position fetch; a miss keeps the game's cube. There are no screen-space hits, so
+nothing that exists only on screen (Navi's glow, particles, a lamp's halo) shows in a reflection, and a hit does not
+change as it leaves the screen. The frame before's picture (kept after the fog's composite by `rt_refl_capture.comp`)
+only sets the light level of a hit. `RX_VK_RT_REFL_SCREEN=1` brings back the screen-space hits for comparison: a hit's
+colour from that picture where it was on screen, and a 16-step march against the kept depth for rays the top level
+misses.
 
 Programs are told apart by how they weigh the lookup: a fixed `F0` of 0.04 traces under roughness 0.35 (fading from
-0.21), one ray; an `F0` from the material (water, armour, but also cloth) traces under 0.65, with 2 rays over the cone
+0.21), one ray; an `F0` from the material (water, armour, but also cloth) traces under 0.65 (these are the Medium step of
+the Graphics tab's **Reflections: max roughness** row: Low 0.2 and 0.45, High 0.5 and 0.8, Max 1 and 1; it applies at
+once), with 2 rays over the cone
 from roughness 0.2. The dither is fixed to the pixel, so nothing changes frame to frame by itself. Neighbours share their
 rays through quad subgroup swaps (`RX_VK_RT_REFL_SHARE`, 2 by default): for the material-`F0` class each pixel traces 2
 rays and the 2 x 2 quad averages them, which smooths rough armour without a temporal filter (as steady frame to frame as
@@ -408,7 +414,8 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_SUN_KEEP=1` | debug: the traced sun shadow added to the game's (the darker of the two) instead of in its place (0, the default) |
 | `RX_VK_RT_CHANNELS=<rgba>`, `RX_VK_RT_FORCE=r,g,b,a` | what goes into each mask channel; a channel forced to a value |
 | `RX_VK_RT_GI_ADD`, `RX_VK_RT_GI_STRENGTH`, `RX_VK_RT_GI_LENGTH`, `RX_VK_RT_GI_AREA=<map>` | the light added (2), the scale's strength (1), the rays' reach (8 m), an area's row |
-| `RX_VK_RT_REFL_STRENGTH`, `RX_VK_RT_REFL_ROUGH`, `RX_VK_RT_REFL_METAL_ROUGH`, `RX_VK_RT_REFL_MASK` | the traced share (1), the roughness cutoffs (0.35, and 0.65 for material `F0`), the rays' mask (151) |
+| `RX_VK_RT_REFL_STRENGTH`, `RX_VK_RT_REFL_ROUGH`, `RX_VK_RT_REFL_METAL_ROUGH`, `RX_VK_RT_REFL_MASK` | the traced share (1), the roughness cutoffs (0.35, and 0.65 for material `F0`; set, they hold over the max roughness row), the rays' mask (151) |
+| `RX_VK_RT_REFL_SCREEN=1` | screen-space hits back in the reflections (off: every hit from the structure) |
 | `RX_VK_RT_MESH_EVERY=<n>` | a mesh draw, or a draw captured by transform feedback, captured every n-th frame (4) |
 | `RX_VK_RT_XFB=0` | no transform feedback capture (the Lost Woods' falling leaves left out) |
 | `RX_VK_RT_REMEMBER=0` | static models out of the camera's view not kept as casters (interiors lose their roofs) |

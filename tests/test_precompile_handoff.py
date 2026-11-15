@@ -6,7 +6,9 @@ out, so the stall rule as it was (the game goes on only once every item has been
 came. It runs:
 - tests/precompile_handoff_test.cpp: workers whose create blocks, with the real header's wait, slots and share behind the game: the
   rule as it was does not hand off in that shape, the compiler service's does, every item is still built once, at most the share
-  of workers take items behind the game, each straggler is named; the slow-compile watch, the slow list and the order;
+  of workers take items behind the game, each straggler is named; the slow-compile watch, the slow list and the order; the giant
+  compiles (start 14: 13 of them at once), at most RX_VK_GIANT_COMPILES in flight before the game and behind it, the others
+  deferred while the small items go on, each named once with its count, and every one built;
 - vk_draw.cpp's own create_watched and compile_again against a made-up driver that, as MoltenVK 1.4.2 does
   (MVKShaderModule.mm MVKShaderLibraryCache::addShaderLibrary), keeps a failed library in the pipeline cache it was compiled with:
   a compile that failed once (the compiler service ended under it) is made by the second try with a new cache; one that always
@@ -198,7 +200,7 @@ def check_source(fails):
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
     run = part(draw, "void precompile_run(void (*progress)(size_t done, size_t total)) {")
     classic = part(run, "const auto worker = [pre, total] {")
-    for gone in ("pre->hand", "behind", "slots", "order["):
+    for gone in ("pre->hand", "behind", "slots", "order[", "giants", "claim_below"):
         if gone in classic:
             fails.append("precompile_run's worker (every driver's) has compiler_service's " + gone)
     for needle in ("const auto behind_worker = [pre, total, tag_of, behind_done] {",
@@ -208,7 +210,14 @@ def check_source(fails):
                    'logf("vk: precompile: %zu of %zu done, nothing finished for %d s: the game starts, the rest go on behind it", done.load(),',
                    "pre->behind->start(share);", "pre->slots->mark_stragglers(", "precompile_handoff::order(", "slow_list_path()",
                    "if (pre->caches && !pre->hand) worker_caches_merge(*pre->caches, \"the precompile, its stragglers left running\");",
-                   "pre->hand = compiler_service_on();"):
+                   "pre->hand = compiler_service_on();",
+                   # (the giant compiles: their words and the bound, from the two switches, under compiler_service alone)
+                   'precompile_handoff::giant_compiles(getenv("RX_VK_GIANT_COMPILES"))',
+                   'precompile_handoff::giant_words(getenv("RX_VK_GIANT_WORDS"))',
+                   "pre->words = std::move(words_of);",
+                   "pre->giants = std::make_unique<precompile_handoff::Giants>(gate.cap(), gate.words(), workers);",
+                   # (behind the game the share's bound: never every one of the share on a giant compile)
+                   "pre->behind->start(share);\n            pre->giants->phase(share);"):
         if needle not in run:
             fails.append("precompile_run lacks: " + needle)
     behind = part(run, "const auto behind_worker = [pre, total, tag_of, behind_done] {")
@@ -218,9 +227,20 @@ def check_source(fails):
                    "behind = pre->abandoned;", "if (behind && made) pipeline_keep_ready(n.key, made);",
                    "pre->slots->begin(slot, item, steady_ns());", "pre->slots->end(slot, steady_ns(), &straggler)",
                    "fallback_compute_pipelines(p)", "const Tagged tagged(graphics_tag(*p));",
-                   "quick = precompile_compute_quick(ci);", "if (quick) p.optimize_owed.store(true, std::memory_order_release);"):
+                   "quick = precompile_compute_quick(ci);", "if (quick) p.optimize_owed.store(true, std::memory_order_release);",
+                   # (the giant compiles: the next run through Giants, a claim that never passes the end, the place given
+                   # back when the run ends, a worker that waits for a deferred one, and one out said once)
+                   "pre->giants->next(", "precompile_handoff::claim_below(pre->next, pre->runs, total, take)",
+                   "[pre](size_t at) { return pre->words[pre->order[at]]; }",
+                   "if (giant) pre->giants->end(), giant = false;", "if (got == precompile_handoff::Giants::Got::Wait) {",
+                   "pre->next++;   // (this worker ran out"):
         if needle not in behind:
             fails.append("precompile_run's behind_worker lacks: " + needle)
+    if "worker_caches::claim(" in behind:
+        fails.append("behind_worker claims past the end (worker_caches::claim): a worker waiting for a deferred giant would count "
+                     "as one that ran out")
+    if "i = worker_caches::claim(pre->next, pre->runs, &n);" not in classic:
+        fails.append("precompile_run's worker (every driver's) no longer claims as it did")
     if "vkDestroyPipeline(dev.device, made, nullptr);   // (the game went on" in behind:
         fails.append("behind_worker lets go of a compute pipeline made behind the game")
     # (inside Intel's gate, #252; where compiles are watched through create_watched, elsewhere main's create_cached line as it is)

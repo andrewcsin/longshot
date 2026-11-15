@@ -130,7 +130,7 @@ struct Draw {
     bool indexed = false, has_count = false;
     uint32_t unit = 2, stride = 20, max_draws = 1, count = 0, pattern_quads = 16;
     uint64_t src_at = 0, count_at = 0, index_at = 0, index_bytes = 0, align = 16, max_range = 1ull << 32;
-    uint32_t max_groups_x = 65535, max_groups_y = 65535;
+    uint32_t max_groups_x = 1u << 30, max_groups_y = 1u << 30;   // (MoltenVK's maxComputeWorkGroupCount)
     std::vector<uint8_t> game, count_buf, indices;
 };
 struct Result {
@@ -444,6 +444,11 @@ void indexed_cases() {
 
 void plan_checks() {
     quad_draws::Expansion e;
+    // (MoltenVK's limits, 2^30 workgroups in x and in y: 2^66 threads, past a 64-bit product. Found by QD-01's plan)
+    expect(quad_draws::expansion(4096, 2, 8, 16, 0xFFFFFFFFull, 1u << 30, 1u << 30, e) && e.pieces == 1 && e.piece_quads == 512,
+           "expansion: MoltenVK's 2^30 x 2^30 workgroups saturate, one piece");
+    expect(quad_draws::expansion(4096, 2, 8, 16, 0xFFFFFFFFull, 0xFFFFFFFFu, 0xFFFFFFFFu, e) && e.pieces == 1,
+           "expansion: the largest workgroup limits saturate, one piece");
     expect(quad_draws::expansion(4096, 2, 1, 16, 1ull << 32, 65535, 65535, e) && e.slots == 1 && e.positions == 2048 && e.quads == 512 &&
            e.slot_entries == 3072 && e.out_unit == 4 && e.pieces == 1 && e.out_bytes == 3072ull * 4, "expansion: one record, one slot");
     expect(quad_draws::expansion(4096, 1, 9, 16, 1ull << 32, 65535, 65535, e) && e.slots == 4 && e.out_unit == 2 &&

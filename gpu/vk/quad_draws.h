@@ -166,7 +166,9 @@ inline bool expansion(uint64_t bytes, uint32_t unit, uint32_t max_draws, uint64_
     // its slot window: up to align - 4 bytes, then 6 indices a quad)
     const uint64_t by_index = max_range > align + 3ull * unit + 3 ? (max_range - align - 3ull * unit - 3) / (4ull * unit) : 0;
     const uint64_t by_out = max_range > align ? (max_range - align) / (6ull * e.out_unit) : 0;
-    const uint64_t by_groups = (uint64_t)max_groups_x * max_groups_y * kGroup;
+    // (the workgroups x by y, 64 threads each, saturated: MoltenVK's limits are 2^30 by 2^30, whose product times 64 is past 2^64)
+    const uint64_t groups_xy = (uint64_t)max_groups_x * max_groups_y;
+    const uint64_t by_groups = groups_xy > UINT64_MAX / kGroup ? UINT64_MAX : groups_xy * kGroup;
     uint64_t pq = e.quads;
     if (by_index < pq) pq = by_index;
     if (by_out < pq) pq = by_out;

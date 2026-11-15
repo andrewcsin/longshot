@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "../gpu/vk/fallback_size_policy.h"
+#include "../gpu/vk/spirv_lengths.h"   // (program_cache_save and _read note each stage's OpArrayLength too)
 #ifdef _WIN32
 #include <io.h>
 #else

@@ -61,15 +61,13 @@ const grassTile = (() => {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 ${TOP} ${PERIOD} ${BOTTOM - TOP}" width="${PERIOD}" height="${BOTTOM - TOP}">` +
     `<defs><g id="c" fill="#123a00">${clumps.map(d => `<path d="${d}"/>`).join('')}</g></defs>` +
     `<use href="#c"/><use href="#c" x="-${PERIOD}"/><use href="#c" x="${PERIOD}"/></svg>`;
-  return `--grass: url("data:image/svg+xml,${encodeURIComponent(svg)}"); --grass-height: ${(BOTTOM - TOP) / 2};`;
+  return `--grass-tile: url("data:image/svg+xml,${encodeURIComponent(svg)}"); --grass-height: ${(BOTTOM - TOP) / 2};`;
 })();
 ---
 {isHome ? (
 <section class="hero" aria-labelledby="_top">
   <div class="sky" aria-hidden="true">
-    <img class="cloud left" src={art('cloud-left')} alt="" />
-    <img class="cloud small" src={art('cloud-small')} alt="" />
-    <img class="cloud right" src={art('cloud-right')} alt="" />
+    {['left', 'small', 'right'].map(name => <span class={`cloud ${name}`} style={`--art: url(${art(`cloud-${name}`)})`} />)}
   </div>
   <div class="copy">
     <h1 id="_top" data-page-title><img src={art('longshot-wordmark')} alt="Longshot" fetchpriority="high" /></h1>
@@ -101,22 +99,27 @@ const grassTile = (() => {
      is about one screen tall on a laptop; the clouds and beans keep to the window's edges as it widens. */
   .hero {
     --u: clamp(1px, 100vw / 1000, 1.3px);
-    --blue: #146cea; --yellow: #ffe100; --grass: #123a00;
+    --sky: #146cea; --cloud: #fff; --grass: #123a00; --yellow: #ffe100;
     position: relative; isolation: isolate; overflow: hidden;
     display: flex; flex-direction: column; min-height: calc(650 * var(--u));
     /* Full width, out of the page's column, and up under the header (see the front page's rules in theme.css). */
     width: 100vw; margin-inline: calc(50% - 50vw);
-    background: var(--blue); color: #fff; text-align: center;
+    background: var(--sky); color: #fff; text-align: center;
   }
   .hero * { box-sizing: border-box; }
   .hero img { display: block; }
 
   .sky { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
-  .cloud { position: absolute; height: auto; }
-  .cloud.left { left: 0; top: 0; width: calc(287 * var(--u)); }
-  .cloud.small { left: calc(50% + 195 * var(--u)); top: calc(60 * var(--u)); width: calc(108 * var(--u)); }
+  /* The theme's colours: the design's by day, night colours in dark mode. The clouds and the grass are drawn as masks
+     filled with them, whatever colour their drawings use. */
+  :global(:root:not([data-theme='light'])) .hero { --sky: #18202d; --cloud: #212937; --grass: #091902; }
+
+  /* Each cloud keeps its drawing's proportions (the aspect ratios are their viewBoxes). */
+  .cloud { position: absolute; display: block; background: var(--cloud); mask: var(--art) center / 100% 100% no-repeat; }
+  .cloud.left { left: 0; top: 0; width: calc(287 * var(--u)); aspect-ratio: 287 / 178; }
+  .cloud.small { left: calc(50% + 195 * var(--u)); top: calc(60 * var(--u)); width: calc(108 * var(--u)); aspect-ratio: 108 / 42; }
   /* Narrower below 1000 px wide, so it stays clear of the intro. */
-  .cloud.right { right: 0; top: calc(175 * var(--u)); width: min(calc(332 * var(--u)), calc(50vw - 170 * var(--u))); }
+  .cloud.right { right: 0; top: calc(175 * var(--u)); width: min(calc(332 * var(--u)), calc(50vw - 170 * var(--u))); aspect-ratio: 332 / 175; }
 
   .copy { display: flex; flex-direction: column; align-items: center; padding: calc(152 * var(--u)) 1rem 0; }
   h1 { margin: 0; line-height: 0; }
@@ -140,7 +143,7 @@ const grassTile = (() => {
   .ground { --g: var(--u); position: relative; height: calc(153 * var(--g)); margin-top: auto; }
   .ground::after {
     content: ''; position: absolute; inset: auto 0 0; height: calc(var(--grass-height) * var(--g)); pointer-events: none;
-    background: var(--grass) repeat-x left bottom / auto 100%;
+    background: var(--grass); mask: var(--grass-tile) repeat-x left bottom / auto 100%;
   }
   .bean-art { position: absolute; width: 0; height: 0; }
   /* The rows end 105 units from the middle, leaving the design's 210 for the credit; a slot that doesn't fit wraps

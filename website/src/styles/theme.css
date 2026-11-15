@@ -137,7 +137,8 @@ header.header { border-bottom: 1px solid var(--border); }
 [data-has-hero] footer.sl-flex { display: none; }
 /* The hero runs the full width and starts at the top of the page, with the header on it (not fixed: it scrolls
    away with the hero). --hero-u is the hero's design unit (LongshotHero.astro), for the header's links. */
-:root[data-has-hero] { --hero-u: clamp(1px, 100vw / 1000, 1.3px); --hero-blue: #146cea; }
+:root[data-has-hero] { --hero-u: clamp(1px, 100vw / 1000, 1.3px); --hero-sky: #146cea; }
+:root[data-has-hero]:not([data-theme='light']) { --hero-sky: #18202d; }
 [data-has-hero] header.header { position: absolute; background: transparent; border-bottom: 0; }
 [data-has-hero] .main-frame { padding-top: 0; overflow-x: clip; }
 [data-has-hero] main { padding-top: 0; }

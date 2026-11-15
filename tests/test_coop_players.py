@@ -47,6 +47,13 @@ MUTATIONS = {
     "unknown-equipment": ('if (!id) {', 'if (!id && 0) {'),
     "stale-body": ('if (!actor_alive(c, p)) {', 'if (0) {'),
     "equipment-permission": ('const int permitted = (hos_oot_coop_presence() & COOP_PRESENCE_EQUIPMENT) != 0;', 'const int permitted = 1;'),
+    "outfit-kinds": ("static const unsigned outfit_kind[3] = {8, 9, 7};", "static const unsigned outfit_kind[3] = {7, 9, 8};"),
+    "outfit-age": ("    const int adult = (at->flags & COOP_POS_ADULT) != 0;\n    const uint8_t wire[3]", "    const int adult = 1;\n    const uint8_t wire[3]"),
+    "outfit-permission": ("outfit_play(c, p, eu, at, permitted, now);", "outfit_play(c, p, eu, at, 1, now);"),
+    "outfit-own-pieces-only": ("static int outfit_ours(unsigned part, const char *name) {",
+                               "static int outfit_ours(unsigned part, const char *name) { (void)part; return name[0] != 0; }\nstatic int outfit_ours_unused(unsigned part, const char *name) {"),
+    "outfit-removal-link": ("const Call remove = {.x = {eu, link, 0}};", "const Call remove = {.x = {eu, link + 1, 0}};"),
+    "outfit-backoff": ("now - p->outfit_at[part] < AGAIN_MS", "0"),
 }
 
 STEPS = """# seconds what

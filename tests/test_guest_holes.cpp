@@ -1,5 +1,6 @@
 // guest_holes::data_extents (gpu/vk/guest_holes.h): the parts of the guest window's memfd that hold pages, found without
-// reading the holes (a read of one makes the kernel give it a page). tests/test_guest_holes.py
+// reading the holes (a read of one makes the kernel give it a page); guest_holes::share: the threads' parts of them.
+// tests/test_guest_holes.py
 #include "../gpu/vk/guest_holes.h"
 
 #include <algorithm>
@@ -57,6 +58,22 @@ struct Model {
 
 using guest_holes::Extents;
 
+// The n threads' parts end to end, joined where one ends where the next starts: the extents again when they cover each byte once
+static Extents shares_joined(const Extents& scan, uint32_t n, uint64_t* largest) {
+    Extents all;
+    *largest = 0;
+    for (uint32_t t = 0; t < n; t++) {
+        uint64_t mine = 0;
+        for (const auto& e : guest_holes::share(scan, t, n)) {
+            mine += e.second - e.first;
+            if (!all.empty() && all.back().second == e.first) all.back().second = e.second;
+            else all.push_back(e);
+        }
+        *largest = std::max(*largest, mine);
+    }
+    return all;
+}
+
 int main() {
     const uint64_t MB = 1ull << 20, K = 4096;
     {
@@ -99,6 +116,19 @@ int main() {
         expect(guest_holes::data_extents(m, 0, 128 * K, e, 3) && e == Extents{{0, K}, {2 * K, 3 * K}, {4 * K, 128 * K}},
                "past the cap of extents the rest is read whole");
         expect(m.calls <= 8, "past the cap no more lseeks");
+    }
+    {
+        uint64_t largest = 0;
+        const Extents one{{0, 4 * MB + 3}};
+        expect(shares_joined(one, 4, &largest) == one, "shares: a size the threads don't divide evenly, its last bytes too");
+        const Extents end{{272 * MB, 288 * MB}};
+        expect(shares_joined(end, 8, &largest) == end && largest == 2 * MB,
+               "shares: data at one end of the storage, the same 2 MB to each of 8 threads");
+        const Extents several{{0, K}, {10 * K, 13 * K}, {100 * K, 101 * K + 5}};
+        for (uint32_t n = 1; n <= 9; n++)
+            expect(shares_joined(several, n, &largest) == several, "shares: several extents, each byte once, any thread count");
+        expect(shares_joined(Extents{}, 8, &largest).empty() && largest == 0, "shares: no data, nothing to read");
+        expect(guest_holes::share(one, 0, 0) == one, "shares: no thread count is one thread");
     }
 #if defined(__linux__)
     {   // (the kernel's own: a memfd, as the guest window's, MAP_SHARED and MAP_NORESERVE)

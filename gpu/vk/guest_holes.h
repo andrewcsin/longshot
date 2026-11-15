@@ -3,6 +3,7 @@
 // storage for zeros (vk_texture.cpp upload_all_zero) would make guest memory of every page it looks at. A page in swap counts as
 // data. tests/test_guest_holes.py
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -42,6 +43,30 @@ bool data_extents(Seek&& seek, uint64_t off, uint64_t len, Extents& out, size_t 
         pos = to;
     }
     return true;
+}
+
+/// Thread t of n's part of the extents' bytes, taken end to end: bytes t * per .. (t + 1) * per of the data, per the ceiling
+/// of the data over n rounded up to a page. The n parts cover all of it once, however it lies in the range: split by the
+/// range instead, data at one end (the shadow map's 16 MB of its 288) was one thread's to read while the others found none.
+/// Offsets as in the extents
+inline Extents share(const Extents& scan, uint32_t t, uint32_t n) {
+    uint64_t data = 0;
+    for (const auto& [a, b] : scan) data += b - a;
+    n = n ? n : 1;
+    const uint64_t per = (((data + n - 1) / n) + 4095) & ~4095ull;
+    uint64_t skip = (uint64_t)t * per, left = per;
+    Extents out;
+    for (const auto& [a, b] : scan) {
+        if (!left) break;
+        if (skip >= b - a) {
+            skip -= b - a;
+            continue;
+        }
+        const uint64_t from = a + skip, to = std::min(b, from + left);
+        out.push_back({from, to});
+        skip = 0, left -= to - from;
+    }
+    return out;
 }
 
 #if defined(__linux__)

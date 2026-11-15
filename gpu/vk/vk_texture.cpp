@@ -1591,13 +1591,9 @@ bool upload_all_zero(Texture& tex, uint64_t total, const Ranges* dirty, bool wid
     std::atomic<bool> found{false};
     std::atomic<uint64_t> nread{0};
     const uint32_t nthreads = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
-    // (the ceiling: the floor, already whole pages, left up to nthreads - 1 bytes at the storage's end unread)
-    const uint64_t per = (((total + nthreads - 1) / nthreads) + 4095) & ~4095ull;
-    auto part = [&](uint32_t t) {
-        const uint64_t a = std::min<uint64_t>(total, (uint64_t)t * per), b = std::min<uint64_t>(total, a + per);
+    auto part = [&](uint32_t t) {   // (the threads share the data, not the storage: guest_holes::share)
         uint64_t mine = 0;
-        for (const auto& [ea, eb] : scan) {
-            const uint64_t lo = std::max(a, ea), hi = std::min(b, eb);
+        for (const auto& [lo, hi] : guest_holes::share(scan, t, nthreads)) {
             for (uint64_t at = lo; at < hi && !found.load(std::memory_order_relaxed); at += 65536) {
                 const uint64_t end = std::min<uint64_t>(hi, at + 65536);
                 uint64_t acc = 0;

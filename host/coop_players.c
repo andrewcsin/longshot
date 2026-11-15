@@ -84,13 +84,29 @@ int coop_players_receive(CoopPlayers *p, int from, const uint8_t *bytes, size_t 
     return 1;
 }
 
+// Whether every other member of the room is known to stand in a map that is not me's: each one's newest position, heard within
+// COOP_PLAYERS_FRESH_MS, names an area, and another one. A member never heard, or heard longer ago, or in no map, is not known to be anywhere.
+static int all_apart(const CoopPlayers *p, const CoopPos *me, uint64_t now_ms) {
+    int others = 0;
+    for (int id = 1; id <= COOP_MAX_MEMBERS; id++) {
+        if (id == p->self || !p->listed[id]) continue;
+        const CoopPlayerTrack *r = &p->r[id];
+        if (!r->n) return 0;
+        const CoopPos *last = &r->pose[r->head];
+        if (now_ms - r->recv_ms[r->head] >= COOP_PLAYERS_FRESH_MS || !last->area[0] || !strcmp(last->area, me->area)) return 0;
+        others++;
+    }
+    return others > 0;
+}
+
 size_t coop_players_send(CoopPlayers *p, uint8_t *out, size_t cap, CoopPos *me, uint64_t now_ms) {
     if (!p->others) return 0;
     if (p->sent_any) {
         const uint64_t since = now_ms - p->sent_ms;
         const int full = (me->flags & COOP_POS_IN_WORLD) && !(me->flags & COOP_POS_SLOW);
         const int changed = me->flags != p->sent_flags || strcmp(me->area, p->sent_area);
-        if (since < COOP_PLAYERS_SEND_MS || (!full && !changed && since < COOP_PLAYERS_SLOW_MS)) return 0;
+        const uint64_t wait = !full ? COOP_PLAYERS_SLOW_MS : all_apart(p, me, now_ms) ? COOP_PLAYERS_APART_MS : COOP_PLAYERS_SEND_MS;
+        if (since < COOP_PLAYERS_SEND_MS || (!changed && since < wait)) return 0;
     }
     me->pseq = p->pseq + 1, me->t_ms = (uint32_t)now_ms;
     const size_t n = coop_pos_pack(out, cap, me);

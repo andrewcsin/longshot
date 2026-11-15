@@ -269,6 +269,124 @@ static void slow(void) {
            "last message kept for the Co-op tab\n");
 }
 
+/* a game whose every other member stands in another map sends one position in COOP_PLAYERS_APART_MS: nobody there can show it (the
+   receiver says OTHER_MAP), so the full rate would be sent for nothing; the full rate is back as soon as one member could show it
+   (the same map, or no place known, or one older than COOP_PLAYERS_FRESH_MS) */
+#ifndef COOP_PLAYERS_APART_MS
+#define COOP_PLAYERS_APART_MS 500   /* (the fixture runs against the head without the constant too, and fails there) */
+#endif
+static int sends_for(CoopPlayers *s, CoopPos *me, uint64_t from, uint64_t ms, uint64_t step) {   /* the sends in [from, from + ms), Link moving */
+    uint8_t out[COOP_MAX_MESSAGE];
+    int n = 0;
+    for (uint64_t t = 0; t < ms; t += step) {
+        me->pos[0] += 0.1f;                                                                       /* (a body on the move: the pose differs each time) */
+        n += coop_players_send(s, out, sizeof out, me, from + t) != 0;
+    }
+    return n;
+}
+
+static void apart(void) {
+    static CoopPlayers s;
+    uint8_t b[COOP_MAX_MESSAGE], out[COOP_MAX_MESSAGE];
+    CoopPos me = {.flags = COOP_POS_IN_WORLD | COOP_POS_LOADED, .area = "Forest", .pos = {1, 2, 3}, .yaw = 0.5f};
+    const int ids[3] = {1, 2, 3};
+    const uint64_t sessions[3] = {11, 22, 33};
+    const uint16_t both = COOP_POS_IN_WORLD | COOP_POS_LOADED;
+    uint64_t now = 3000000;
+    coop_players_roster(&s, 1, ids, sessions, 3);
+
+    /* nobody heard yet: nothing says they could not show this player, so the full rate (15 a second) */
+    int n = sends_for(&s, &me, now, 1000, 6);
+    CHECK(n >= 14 && n <= 16);
+    now += 1000;
+
+    /* one member in another map, the other not heard: still the full rate */
+    uint32_t seq = 1, sender_ms = 1000;
+    size_t k = pos_bytes(b, seq++, sender_ms, "Field", 1, 0, 1, 0, both);
+    CHECK(coop_players_receive(&s, 2, b, k, now));
+    n = sends_for(&s, &me, now, 1000, 6);
+    CHECK(n >= 14 && n <= 16);
+    now += 1000;
+
+    /* both in other maps, heard within 3 s: one in COOP_PLAYERS_APART_MS. Their poses keep coming (a fresh one every half second) */
+    int sent = 0;
+    for (int half = 0; half < 6; half++) {
+        k = pos_bytes(b, seq++, sender_ms += 500, "Field", 1, 0, 1, 0, both);
+        CHECK(coop_players_receive(&s, 2, b, k, now));
+        k = pos_bytes(b, seq++, sender_ms, "Castle", 5, 0, 5, 0, both);
+        CHECK(coop_players_receive(&s, 3, b, k, now));
+        sent += sends_for(&s, &me, now, 500, 6);
+        now += 500;
+    }
+    CHECK(sent >= 5 && sent <= 7);                                                                /* 6 in 3 s, not 45 */
+
+    /* the gap is under COOP_PLAYERS_FRESH_MS, and the next one goes when its time is up, not before */
+    CHECK(COOP_PLAYERS_APART_MS * 3 < COOP_PLAYERS_FRESH_MS);
+    me.pos[0] += 0.1f;
+    const uint64_t last = s.sent_ms;
+    CHECK(!coop_players_send(&s, out, sizeof out, &me, last + COOP_PLAYERS_APART_MS - 1));
+    CHECK(coop_players_send(&s, out, sizeof out, &me, last + COOP_PLAYERS_APART_MS));
+    now = last + COOP_PLAYERS_APART_MS;
+
+    /* a member comes into this player's map: the full rate at once (one send COOP_PLAYERS_SEND_MS after the last) */
+    k = pos_bytes(b, seq++, sender_ms += 100, "Forest", 4, 0, 4, 0, both);
+    CHECK(coop_players_receive(&s, 3, b, k, now + 10));
+    me.pos[0] += 0.1f;
+    CHECK(!coop_players_send(&s, out, sizeof out, &me, now + COOP_PLAYERS_SEND_MS - 1));
+    CHECK(coop_players_send(&s, out, sizeof out, &me, now + COOP_PLAYERS_SEND_MS));
+    CHECK(sends_for(&s, &me, now + 1000, 1000, 6) >= 14);
+    now += 2000;
+
+    /* it goes away again: the reduced rate returns once that member's newest place is in another map */
+    k = pos_bytes(b, seq++, sender_ms += 2000, "Castle", 5, 0, 5, 0, both);
+    CHECK(coop_players_receive(&s, 3, b, k, now));
+    k = pos_bytes(b, seq++, sender_ms, "Field", 1, 0, 1, 0, both);
+    CHECK(coop_players_receive(&s, 2, b, k, now));
+    n = sends_for(&s, &me, now, 2000, 6);
+    CHECK(n >= 3 && n <= 5);
+    now += 2000;
+
+    /* a member last heard more than COOP_PLAYERS_FRESH_MS ago is not known to be elsewhere: the full rate */
+    now += COOP_PLAYERS_FRESH_MS;
+    n = sends_for(&s, &me, now, 1000, 6);
+    CHECK(n >= 14 && n <= 16);
+    now += 1000;
+
+    /* a change of this player's own map or flags goes at once (not within COOP_PLAYERS_SEND_MS of the last one), at the reduced rate too */
+    k = pos_bytes(b, seq++, sender_ms += 5000, "Field", 1, 0, 1, 0, both);
+    CHECK(coop_players_receive(&s, 2, b, k, now));
+    k = pos_bytes(b, seq++, sender_ms, "Castle", 5, 0, 5, 0, both);
+    CHECK(coop_players_receive(&s, 3, b, k, now));
+    CHECK(sends_for(&s, &me, now, 600, 6) >= 1);
+    now += 600;
+    snprintf(me.area, sizeof me.area, "%s", "Hall");
+    CHECK(coop_players_send(&s, out, sizeof out, &me, now + COOP_PLAYERS_SEND_MS));
+    now += COOP_PLAYERS_SEND_MS;
+    me.flags |= COOP_POS_ADULT;
+    CHECK(coop_players_send(&s, out, sizeof out, &me, now + COOP_PLAYERS_SEND_MS));
+    now += COOP_PLAYERS_SEND_MS;
+
+    /* a member in no map (the title screen, no area) is not known to be elsewhere either: the full rate */
+    k = pos_bytes(b, seq++, sender_ms += 100, "", 0, 0, 0, 0, COOP_POS_LOADED);
+    CHECK(coop_players_receive(&s, 2, b, k, now));
+    n = sends_for(&s, &me, now, 1000, 6);
+    CHECK(n >= 14 && n <= 16);
+    now += 1000;
+
+    /* a game that shows nobody keeps its own low rate, whoever is where */
+    const int one[2] = {1, 2};
+    coop_players_roster(&s, 1, one, sessions, 2);
+    k = pos_bytes(b, seq++, sender_ms += 100, "Field", 1, 0, 1, 0, both);
+    CHECK(coop_players_receive(&s, 2, b, k, now));
+    snprintf(me.area, sizeof me.area, "%s", "Forest");
+    me.flags = both | COOP_POS_SLOW;
+    now += COOP_PLAYERS_SEND_MS;
+    CHECK(coop_players_send(&s, out, sizeof out, &me, now));                                      /* (a change of flags: at once) */
+    CHECK(!coop_players_send(&s, out, sizeof out, &me, now + COOP_PLAYERS_SLOW_MS - 1));
+    CHECK(coop_players_send(&s, out, sizeof out, &me, now + COOP_PLAYERS_SLOW_MS));
+    printf("coop players: every member in another map: one position in %d ms; the full rate at once when one could show it\n", COOP_PLAYERS_APART_MS);
+}
+
 static void clock_bounds(void) {
     CoopPlayers p = {0};
     const int ids[] = {1, 2};
@@ -1919,6 +2037,7 @@ static void pose_trace(const char *dir) {
 int main(int argc, char **argv) {
     messages();
     slow();
+    apart();
     clock_bounds();
     interpolation_bounds();
     if (argc < 2) { fprintf(stderr, "usage: %s <steps file>\n", argv[0]); return 2; }

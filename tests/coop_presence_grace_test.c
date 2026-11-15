@@ -136,7 +136,7 @@ static void immediate(const char *action, unsigned held_seconds) {
     else if (!strcmp(action, "leave")) { view.state = COOP_LEFT; view.n = 0; view.version++; view_fn(&view, NULL); }
     else if (!strcmp(action, "member")) { view.n = 1; view.version++; view_fn(&view, NULL); }
     else if (!strcmp(action, "replacement")) { view.member[1].session++; view.version++; view_fn(&view, NULL); }
-    else if (!strcmp(action, "rules")) { owner_rules++; owner_context(); }
+    else if (!strcmp(action, "rules")) { owner_terms++; owner_context(); }   /* the room's terms: the rules, a permission, the key, the save (not the charter's epoch) */
     else if (!strcmp(action, "permission")) presence = 0;
     else if (!strcmp(action, "consent")) { accepted = 0; owner_context(); }
     else if (!strcmp(action, "copy") || !strcmp(action, "return")) { owner_save++; presence = 0; owner_context(); }

@@ -101,7 +101,7 @@ static void reset(void) {
     assert(coop_feature_set(&offer.rules, COOP_RULE_WARP, 1));
     offer.rules.epoch = 1;
     context.version = COOP_GAMEPLAY_VERSION, context.size = sizeof context;
-    context.capabilities = COOP_GAMEPLAY_TEMPORARY, context.offer = 12, context.rules_epoch = 1;
+    context.capabilities = COOP_GAMEPLAY_TEMPORARY, context.offer = 12, context.rules_epoch = 1, context.terms = 5;
     context.room_session = 101, context.save_generation = 1, context.area_generation = 1;
     context.accepted_session[2] = 202; publish();
     playing = local_ok = place_ok = travel_ok = accepted = 1;

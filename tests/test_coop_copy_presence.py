@@ -11,7 +11,7 @@ import tempfile
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
-MUTATIONS = ("carry", "download", "revoke", "return", "durable", "consent", "position", "chat")
+MUTATIONS = ("carry", "download", "revoke", "return", "durable", "consent", "position", "chat", "member")
 
 
 def load(name, path):
@@ -63,10 +63,14 @@ def main():
             after = replace_once(before, "coop_sync_presence_revoke(s);", "if (active) coop_sync_presence_revoke(s);")
             engine = replace_once(engine, before, after)
         elif args.mutation == "durable":
-            host = replace_once(host, "context.capabilities = temporary ? 0 : COOP_GAMEPLAY_DURABLE;",
+            host = replace_once(host, "context.capabilities = temporary || !(present & 2) ? 0 : COOP_GAMEPLAY_DURABLE;",
                                 "context.capabilities = COOP_GAMEPLAY_DURABLE;")
         elif args.mutation == "consent":
-            host = replace_once(host, "return o->presence_accepted;", "return 1;")
+            engine = replace_once(engine, "static int presence_terms_ok(CoopSync *s) {\n",
+                                  "static int presence_terms_ok(CoopSync *s) {\n    if (s->temporary) return 1;\n")
+        elif args.mutation == "member":   # a member joining takes everyone's copy presence again (before 15 November: the member list closed it)
+            engine = replace_once(engine, "            if (s->temporary) s->presence_session[id] = 0;   // the member alone loses its record; nobody else does",
+                                  "            if (s->temporary) coop_sync_presence_revoke(s);")
         elif args.mutation == "position":
             players = replace_once(players,
                 "if (!hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_BODIES, (unsigned)from, &ticket)) return;",

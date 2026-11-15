@@ -42,21 +42,6 @@ python -I scripts/forge.py fork
 It makes your fork, `<you>/Longshot`, if you have none, and adds the remote `forge-fork` for it: push your branches
 there. (`pr create` does this too if it hasn't been done.)
 
-## Search before building
-
-```
-python -I scripts/forge.py search RX_VK_ASTC_BC1                  a switch name
-python -I scripts/forge.py search "mesh shaders" fallback         a phrase in quotes, and a word
-python -I scripts/forge.py search vk_upload --state all [--mine] [--limit N]
-```
-
-Before starting a change, look for one already open: `search` lists the pull requests and issues whose title or
-description has every word given (in any case; a phrase in quotes counts as one), newest first, with the number, PR or
-issue, the state (`open`, `wip`, `merged`, `closed`), the author, the title and the description's line with the match.
-It looks at open ones by default; `--state closed` or `all` for the rest, `--mine` for yours, `--limit N` for more or
-fewer than 50 (`0` for all). Nothing found says so. It reads every item and matches them itself, so a WIP PR that names
-your switch in its Flags table is found; comments are not searched.
-
 ## A change, start to finish
 
 ```
@@ -88,8 +73,6 @@ python -I scripts/forge.py pr edit 12 [--title T] [--body-file F]   the title or
 python -I scripts/forge.py pr update 12 [--body-file F] --comment "what changed and why"
 python -I scripts/forge.py pr comment 12 ("text" | --body-file F) [--attach FILE ...]   with pictures (below)
 python -I scripts/forge.py pr status 12                          WIP or ready, the check, the checklist, reviews, comments
-python -I scripts/forge.py pr close 12 --comment "Superseded by #15, merged."   [--force: someone else's]
-python -I scripts/forge.py pr reopen 12 [--comment "..."]
 python -I scripts/forge.py pr review 12 (--approve | --comment | --request-changes) [--body-file F] [--at PATH:LINE TEXT]...
 ```
 
@@ -105,12 +88,6 @@ python -I scripts/forge.py pr review 12 (--approve | --comment | --request-chang
   what changed, so the description stays the PR as it is now and the comments keep the history. With `--comment` only,
   it only comments.
 - `pr edit` and `pr update` warn when a PR marked ready no longer passes the check: `pr wip` it if it needs more work.
-- `pr close` is for a PR that is superseded (a merged change did it) or dropped: it posts the comment saying why, which
-  it requires, then closes. Someone else's PR is theirs to close: ask them in a comment, or `--force` it. `pr reopen`
-  opens a closed one again (not a merged one).
-- To edit the description as it is on the forge: `pr view 12 --body > pr.md` prints it alone, exactly as stored, then
-  `pr update 12 --body-file pr.md --comment "..."` puts it back. `pr view 12 --json` gives the PR's fields (state, WIP,
-  head and base commits, author, labels, description, times) to a script.
 - Take your PR out of WIP yourself (`pr ready`) as soon as it is complete: a WIP PR isn't reviewed, so it waits until
   you do. Forgejo shows a WIP PR as not mergeable, whether or not it needs a rebase.
 
@@ -150,9 +127,8 @@ Pick the verdict by what the review asks for:
 ## Other commands
 
 ```
-python -I scripts/forge.py search WORD|"A PHRASE" ... [--state open|closed|all] [--mine] [--limit N]
 python -I scripts/forge.py pr list [--mine] [--state open|closed|all]
-python -I scripts/forge.py pr view 12 [--comments | --body | --json]   --body: the description alone, to a file
+python -I scripts/forge.py pr view 12 [--comments]
 python -I scripts/forge.py pr comment 12 "Tested on an RX 6700 XT: fixed."   (or --body-file F)
 python -I scripts/forge.py pr comment 12 --body-file result.md --attach main.png pr.png   with pictures
 python -I scripts/forge.py pr checkout 12                         its head as the bookmark (jj) or branch (git) pr/12

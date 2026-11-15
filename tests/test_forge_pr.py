@@ -13,10 +13,7 @@ fork and the PR's head use the login Forgejo has now, not the one saved at sign-
 account can be renamed); pr status shows the state, the check, the checklist, the reviews and the last comments (and
 for a work-in-progress PR, which Forgejo never calls mergeable, whether main has moved past its base); pr
 review posts one review (approve, comment or request changes) with its inline comments on lines of the diff, refusing
-a line outside the diff's hunks before posting anything, and an approval of a work-in-progress PR; pr view --body
-prints the description as it is stored and nothing else (CRLF and a missing last newline too), --json the PR's fields;
-pr close posts the comment saying why, then closes, refusing without one and on someone else's PR (unless --force);
-pr reopen opens a closed one again, not a merged one.
+a line outside the diff's hunks before posting anything, and an approval of a work-in-progress PR.
 
     python -I -B tests/test_forge_pr.py
 """
@@ -693,95 +690,6 @@ deleted file mode 100644
         text = pipe.buffer.getvalue().decode("utf-8")
         self.assertEqual((code, pipe.encoding), (0, "utf-8"))
         self.assertIn("\N{ROBOT FACE} Generated", text)
-
-    # --- close and reopen ---
-
-    def test_close_says_why_then_closes(self):
-        self.forgejo.add(5, "WIP: perf(vk): x", "b")
-        code, out, err = self.run_forge("pr", "close", "5", "--comment", "Superseded by #7, merged.")
-        self.assertEqual(code, 0, err)
-        url = "https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/5"
-        self.assertEqual(self.forgejo.writes(), [
-            ("POST", "/repos/MagicBeanDev/Longshot/issues/5/comments", {"body": "Superseded by #7, merged."}),
-            ("PATCH", "/repos/MagicBeanDev/Longshot/pulls/5", {"state": "closed"})])
-        self.assertEqual(out, "Closed #5: %s\n%s#issuecomment-1\n" % (url, url))
-        self.assertEqual(self.forgejo.prs[5]["state"], "closed")
-        self.assertIn("is closed", self.run_forge("pr", "close", "5", "--comment", "again")[2])
-        self.forgejo.add(6, "fix: y", "b")
-        why = self.file("Fixed on main by #9.\n", "why.md")
-        self.assertEqual(self.run_forge("pr", "close", "6", "--comment-file", why)[0], 0)
-        self.assertEqual(self.forgejo.comments[6][0]["body"], "Fixed on main by #9.\n")
-        self.assertEqual(len(self.forgejo.writes()), 4)
-
-    def test_close_needs_a_reason_and_your_own_pr(self):
-        self.forgejo.add(5, "fix: x", "b")["user"] = {"login": "bob"}
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            forge.main(["pr", "close", "5"])
-        code, _, err = self.run_forge("pr", "close", "5", "--comment", "  \n")
-        self.assertEqual(code, 1)
-        self.assertIn("say why", err)
-        code, _, err = self.run_forge("pr", "close", "5", "--comment", "superseded")
-        self.assertEqual(code, 1)
-        self.assertIn("#5 is bob's, not yours", err)
-        self.assertIn("--force", err)
-        self.assertEqual(self.forgejo.writes(), [], "nothing is posted")
-        self.assertEqual(self.run_forge("pr", "close", "5", "--comment", "superseded", "--force")[0], 0)
-        self.assertEqual(self.forgejo.prs[5]["state"], "closed")
-        self.forgejo.prs[5].update(state="open", merged=True)
-        self.assertIn("#5 is merged", self.run_forge("pr", "close", "5", "--comment", "x", "--force")[2])
-
-    def test_reopen(self):
-        self.forgejo.add(5, "fix: x", "b")["state"] = "closed"
-        code, out, _ = self.run_forge("pr", "reopen", "5")
-        self.assertEqual((code, out), (0, "Reopened #5: https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/5\n"))
-        self.assertEqual(self.forgejo.writes(), [("PATCH", "/repos/MagicBeanDev/Longshot/pulls/5", {"state": "open"})])
-        self.assertEqual(self.run_forge("pr", "reopen", "5")[1], "#5 is open already.\n")
-        self.forgejo.prs[5]["state"] = "closed"
-        self.assertEqual(self.run_forge("pr", "reopen", "5", "--comment", "Not superseded after all.")[0], 0)
-        self.assertEqual([(m, b) for m, _, b in self.forgejo.writes()[1:]],
-                         [("PATCH", {"state": "open"}), ("POST", {"body": "Not superseded after all."})])
-        self.forgejo.prs[5].update(state="closed", merged=True)
-        code, _, err = self.run_forge("pr", "reopen", "5")
-        self.assertEqual(code, 1)
-        self.assertIn("#5 is merged", err)
-        self.assertEqual(len(self.forgejo.writes()), 3)
-
-    # --- view --body and --json ---
-
-    def test_view_body_prints_exactly_the_description(self):
-        # (the web editor saves CRLF; a description need not end in a newline: what is printed is what pr edit takes)
-        body = "**Type:** fix\r\n\r\n## Why\r\nThe walls \N{ROBOT FACE}\r\n  indented  "
-        self.forgejo.add(5, "WIP: fix: x", body)
-        code, out, err = self.run_forge("pr", "view", "5", "--body")
-        self.assertEqual((code, out, err), (0, body, ""))
-        pipe = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")   # (redirected to a file: the bytes as they are)
-        with contextlib.redirect_stdout(pipe), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(forge.main(["pr", "view", "5", "--body"]), 0)
-        pipe.flush()
-        self.assertEqual(pipe.buffer.getvalue(), body.encode("utf-8"))
-        self.forgejo.add(6, "fix: y", None)
-        self.assertEqual(self.run_forge("pr", "view", "6", "--body")[:2], (0, ""))
-        self.assertEqual([m for m, _, _ in self.forgejo.calls], ["GET"] * 3)
-
-    def test_view_json(self):
-        pr = self.forgejo.add(5, "WIP: fix: x", "the body", labels=["testing wanted"])
-        pr["head"].update(ref="fix", sha="ab" * 20)
-        pr["base"]["sha"] = "cd" * 20
-        pr.update(merge_base="ef" * 20, created_at="2026-11-14T10:00:00Z", updated_at="2026-11-15T09:30:00Z")
-        code, out, _ = self.run_forge("pr", "view", "5", "--json")
-        self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out), {
-            "number": 5, "title": "WIP: fix: x", "state": "open", "wip": True, "author": "alice",
-            "head": {"ref": "fix", "sha": "ab" * 20, "label": "alice:fix"}, "base": {"ref": "main", "sha": "cd" * 20},
-            "merge_base": "ef" * 20, "mergeable": True, "labels": ["testing wanted"], "body": "the body",
-            "created_at": "2026-11-14T10:00:00Z", "updated_at": "2026-11-15T09:30:00Z", "closed_at": None,
-            "merged_at": None, "html_url": "https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/5"})
-        pr.update(title="fix: x", draft=False, merged=True, state="closed", merged_at="2026-11-15T10:00:00Z")
-        got = json.loads(self.run_forge("pr", "view", "5", "--json")[1])
-        self.assertEqual((got["state"], got["wip"], got["merged_at"]), ("merged", False, "2026-11-15T10:00:00Z"))
-        for both in (["--body", "--json"], ["--body", "--comments"], ["--json", "--comments"]):
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                forge.main(["pr", "view", "5"] + both)
 
 
 if __name__ == "__main__":

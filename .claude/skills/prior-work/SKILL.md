@@ -10,7 +10,7 @@ Two people fixing the same thing is the most common waste here ([docs/workflow.m
 change touches. So before writing anything, look for it, and look again just before opening the pull request: work lands
 while you work.
 
-Run everything from the repository root with `python -I`, signed in (`python -I scripts/forge.py whoami` prints a user;
+Run everything from the repository root with `python -I`, signed in (`python -I ../Tooling/scripts/forge.py whoami` prints a user;
 otherwise the person you work for signs in as [docs/forge.md](../../../docs/forge.md) says).
 
 ## 1. What to search for
@@ -25,8 +25,8 @@ Write down three to six terms first, and search for each, in more than one wordi
 ## 2. Where to look
 
 **Longshot's pull requests and issues, open, merged and closed.**
-`python -I scripts/forge.py search --state all <term> ["a phrase"]` reads every title and description and says of each
-hit whether it is open, WIP, merged or closed; `python -I scripts/forge.py pr view <n> --comments` reads one.
+`python -I ../Tooling/scripts/forge.py search --state all <term> ["a phrase"]` reads every title and description and says of each
+hit whether it is open, WIP, merged or closed; `python -I ../Tooling/scripts/forge.py pr view <n> --comments` reads one.
 
 **Merged work.** `git fetch forge`, then `git log forge/main --oneline -i --grep <term>` and
 `git grep -n <term> forge/main`. A shallow clone sees only its own commits: `git fetch --unshallow forge` once.

@@ -7,9 +7,6 @@ Standard library only (Windows and Linux), so any agent can use it; people may p
     python -I scripts/forge.py whoami
     python -I scripts/forge.py logout
 
-    python -I scripts/forge.py search WORD|"A PHRASE" ... [--state open|closed|all] [--mine] [--limit N]
-                                  pull requests and issues whose title or description has them all: before building
-
     python -I scripts/forge.py pr create BRANCH --title T [--body TEXT | --body-file F] [--ready [--force]]
     python -I scripts/forge.py pr ready N [--force]                 take WIP: off, once the description is complete
     python -I scripts/forge.py pr wip N [--needs-measurements]      put WIP: back: it needs more work
@@ -18,11 +15,9 @@ Standard library only (Windows and Linux), so any agent can use it; people may p
     python -I scripts/forge.py pr comment N (TEXT | --body TEXT | --body-file F) [--attach FILE ...]   with pictures
     python -I scripts/forge.py pr review N (--approve | --comment | --request-changes) [--body TEXT | --body-file F]
                                   [--inline F.json] [--at PATH:LINE TEXT]...   a review, with comments on lines of the diff
-    python -I scripts/forge.py pr close N (--comment TEXT | --comment-file F) [--force]   superseded or dropped: say why
-    python -I scripts/forge.py pr reopen N [--comment TEXT | --comment-file F]
     python -I scripts/forge.py pr status N                          WIP or ready, the checklist, reviews, last comments
     python -I scripts/forge.py pr list [--mine] [--state open|closed|all]
-    python -I scripts/forge.py pr view N [--comments | --body | --json]   --body: the description alone, as stored
+    python -I scripts/forge.py pr view N [--comments]
     python -I scripts/forge.py pr checkout N                       its head as the local branch pr/N
 
     python -I scripts/forge.py issue list [--state open|closed|all] [--label L]
@@ -74,7 +69,6 @@ missing file and an attach: with no file of its name are refused before anything
 there, with no retry: the error names the comment, what went up and what didn't, and the comment shows those that did.
 """
 import argparse
-import concurrent.futures
 import getpass
 import json
 import os
@@ -326,96 +320,6 @@ def cmd_credential(args):
 def show_comments(number):
     for c in api("GET", "/repos/%s/issues/%d/comments" % (REPO, number)) or []:
         print("\n--- %s, %s\n%s" % (c["user"]["login"], c["created_at"][:16].replace("T", " "), c["body"].strip()))
-
-
-# --- search: pull requests and issues by their title and description ----------------------------------------------
-
-# Forgejo's own search (the issue listing's q=) goes through its indexer, which matched 70 of the 90 open and closed
-# items with "mesh" and "shaders" in their title or description, and was no faster than listing them all. So search
-# lists them (both kinds in one listing, 50 a page, a few pages at once) and matches here: every item, exactly.
-PAGE = 50
-PAGES_AT_ONCE = 4
-CONTEXT = 120   # (the most of a description's line shown, around the match)
-
-
-def listing(query):
-    """The items of a paged API listing, in its order, a few pages fetched at once"""
-    token()   # (renewed once here, not by each page's thread)
-    page = 1
-    with concurrent.futures.ThreadPoolExecutor(PAGES_AT_ONCE) as pool:
-        while True:
-            pages = list(pool.map(lambda n: api("GET", "%s&limit=%d&page=%d" % (query, PAGE, n)) or [],
-                                  range(page, page + PAGES_AT_ONCE)))
-            for items in pages:
-                yield from items
-                if len(items) < PAGE:
-                    return
-            page += PAGES_AT_ONCE
-
-
-def flat(text):
-    return " ".join(text.split())
-
-
-def matching_line(body, terms):
-    """The description's line with the first of terms it has, around the match; None when only the title has them"""
-    lines = [flat(line) for line in body.splitlines()]
-    for term in terms:
-        for line in lines + [flat(body)]:   # (last, the whole: a phrase across a line break)
-            at = line.lower().find(term)
-            if at < 0:
-                continue
-            if len(line) <= CONTEXT:
-                return line
-            start = max(0, min(at - CONTEXT // 3, len(line) - CONTEXT))
-            if start:
-                start = line.find(" ", start) + 1 or start
-            end = start + CONTEXT
-            if end < len(line):
-                end = max(line.rfind(" ", at + len(term), end), at + len(term))
-            return "%s%s%s" % ("..." if start else "", line[start:end].strip(), "..." if end < len(line) else "")
-    return None
-
-
-def item_state(item):
-    pr = item.get("pull_request")
-    if pr and pr.get("merged"):
-        return "merged"
-    if pr and item["state"] == "open" and desc.is_draft(item["title"], pr.get("draft")):
-        return "wip"
-    return item["state"]
-
-
-def cmd_search(args):
-    terms = [flat(w).lower() for w in args.words if w.strip()]
-    if not terms:
-        raise ForgeError("give what to search for: a switch name, a function name or words")
-    mine = me() if args.mine else None
-    where = "%s%spull requests and issues" % ("your " if mine else "", {
-        "open": "open ", "closed": "closed ", "all": "" if mine else "all "}[args.state])
-    query = "/repos/%s/issues?state=%s%s" % (REPO, args.state,
-                                             "&created_by=" + urllib.parse.quote(mine) if mine else "")
-    shown = 0
-    for item in listing(query):
-        if mine and item["user"]["login"] != mine:
-            continue
-        body = item.get("body") or ""
-        text = flat(item["title"] + "\n" + body).lower()
-        if not all(t in text for t in terms):
-            continue
-        if args.limit and shown == args.limit:
-            print("The newest %d found in %s; there may be more (--limit 0 for all)." % (shown, where))
-            return
-        print("#%-5d %-6s %-7s %-16s %s" % (item["number"], "PR" if item.get("pull_request") else "issue",
-                                           item_state(item), item["user"]["login"], item["title"]))
-        line = matching_line(body, terms)
-        if line:
-            print("       " + line)
-        shown += 1
-    if shown:
-        print("%d found in %s." % (shown, where))
-    else:
-        print("nothing found for %s in %s." % (" ".join('"%s"' % flat(w) for w in args.words if w.strip()), where))
 
 
 # --- pull requests: work in progress, ready, the description and the comments ------------------------------------
@@ -839,52 +743,13 @@ def cmd_pr_edit(args):
 
 
 def cmd_pr_update(args):
-    comment = comment_arg(args)
+    comment = text_arg(argparse.Namespace(body=args.comment, body_file=args.comment_file))
     if not comment.strip():
         raise ForgeError("say what changed: --comment TEXT or --comment-file F (the comments are the PR's history)")
     pr = get_pr(args.number)
     open_or_refuse(pr)
     edit_description(args, pr)
     print(post_comment(pr["number"], comment))
-
-
-def comment_arg(args):
-    return text_arg(argparse.Namespace(body=args.comment, body_file=args.comment_file))
-
-
-def cmd_pr_close(args):
-    """Posts the comment saying why, then closes: a closed PR always says why (superseded by a merged change, dropped).
-    Someone else's PR is theirs to close, unless --force."""
-    why = comment_arg(args)
-    if not why.strip():
-        raise ForgeError("say why it is closed: --comment TEXT or --comment-file F (superseded by which PR, dropped "
-                         "for what)")
-    pr = get_pr(args.number)
-    open_or_refuse(pr)
-    author = pr["user"]["login"]
-    if not args.force and author.lower() != me().lower():
-        raise ForgeError("#%d is %s's, not yours: ask them in a comment (pr comment %d), or close it anyway with "
-                         "--force" % (pr["number"], author, pr["number"]))
-    url = post_comment(pr["number"], why)
-    try:
-        edit_pr(pr["number"], state="closed")
-    except ForgeError as e:
-        raise ForgeError("the comment is posted (%s), but #%d is still open: %s" % (url, pr["number"], e))
-    print("Closed #%d: %s\n%s" % (pr["number"], pr["html_url"], url))
-
-
-def cmd_pr_reopen(args):
-    pr = get_pr(args.number)
-    if pr.get("merged"):
-        raise ForgeError("#%d is merged" % pr["number"])
-    if pr.get("state") == "open":
-        print("#%d is open already." % pr["number"])
-        return
-    edit_pr(pr["number"], state="open")
-    print("Reopened #%d: %s" % (pr["number"], pr["html_url"]))
-    comment = comment_arg(args)
-    if comment.strip():
-        print(post_comment(pr["number"], comment))
 
 
 def mergeable_note(pr, wip):
@@ -956,34 +821,9 @@ def cmd_pr_status(args):
                                     text if len(text) <= 100 else text[:99] + "..."))
 
 
-def print_raw(text):
-    """text exactly as it is: into a file or a pipe, its UTF-8 bytes (CRLF stays CRLF, where Windows' text mode would
-    double the CR); on a console, through its encoding"""
-    out = sys.stdout
-    if hasattr(out, "buffer") and not out.isatty():
-        out.flush()
-        out.buffer.write(text.encode("utf-8"))
-        out.buffer.flush()
-    else:
-        out.write(text)
-
-
-def pr_json(p):
-    """The fields a script reads off a pull request, named as pr view --json prints them"""
-    head, base = p.get("head") or {}, p.get("base") or {}
-    return {"number": p["number"], "title": p["title"],
-            "state": "merged" if p.get("merged") else p["state"], "wip": desc.is_draft(p["title"], p.get("draft")),
-            "author": p["user"]["login"], "head": {"ref": head.get("ref"), "sha": head.get("sha"),
-                                                   "label": head.get("label")},
-            "base": {"ref": base.get("ref"), "sha": base.get("sha")}, "merge_base": p.get("merge_base"),
-            "mergeable": p.get("mergeable"), "labels": [l["name"] for l in p.get("labels") or []],
-            "body": p.get("body") or "", "created_at": p.get("created_at"), "updated_at": p.get("updated_at"),
-            "closed_at": p.get("closed_at"), "merged_at": p.get("merged_at"), "html_url": p.get("html_url")}
-
-
 def cmd_pr(args):
     commands = {"ready": cmd_pr_ready, "wip": cmd_pr_wip, "edit": cmd_pr_edit, "update": cmd_pr_update,
-                "status": cmd_pr_status, "review": cmd_pr_review, "close": cmd_pr_close, "reopen": cmd_pr_reopen}
+                "status": cmd_pr_status, "review": cmd_pr_review}
     if args.action in commands:
         return commands[args.action](args)
     if args.action == "create":
@@ -1037,10 +877,6 @@ def cmd_pr(args):
             print("no pull requests")
     elif args.action == "view":
         p = get_pr(args.number)
-        if args.body:
-            return print_raw(p.get("body") or "")
-        if args.json:
-            return print(json.dumps(pr_json(p), indent=2, ensure_ascii=False))
         state = "merged" if p.get("merged") else ("work in progress" if p["state"] == "open" and desc.is_draft(
             p["title"], p.get("draft")) else p["state"])
         print("#%d %s\n%s, by %s: %s -> %s, %s\n%s\n\n%s" % (
@@ -1125,15 +961,6 @@ def main(argv=None):
     sub.add_parser("logout")
     s = sub.add_parser("credential")
     s.add_argument("action", choices=["get", "store", "erase"])
-    s = sub.add_parser("search", help="pull requests and issues by their title and description: search before building",
-                       description="Lists the pull requests and issues whose title or description has every WORD (a "
-                       "switch name, a function name, a word; \"a phrase\" in quotes is one), in any case, newest "
-                       "first: number, PR or issue, state (open, wip, merged, closed), author, title, and the "
-                       "description's line with the match.")
-    s.add_argument("words", nargs="+", metavar="WORD")
-    s.add_argument("--state", choices=["open", "closed", "all"], default="open", help="default open")
-    s.add_argument("--mine", action="store_true", help="yours only")
-    s.add_argument("--limit", type=int, default=50, metavar="N", help="the newest N found (default 50; 0 for all)")
 
     def body_args(s, text=False, what="the description"):
         if text:
@@ -1205,19 +1032,6 @@ def main(argv=None):
     body_args(s, what="the review's summary")
     s.add_argument("--inline", metavar="F", help="the inline comments, a JSON list (UTF-8)")
     s.add_argument("--at", nargs=2, action="append", metavar=("PATH:LINE", "TEXT"), help="an inline comment (repeatable)")
-    s = pr.add_parser("close", help="close it, saying why (superseded by a merged change, dropped)",
-                      description="Posts the comment saying why, then closes the pull request. Someone else's is theirs "
-                      "to close: ask them in a comment, or --force.")
-    s.add_argument("number", type=int)
-    g = s.add_mutually_exclusive_group(required=True)
-    g.add_argument("--comment", metavar="TEXT", help="why it is closed: superseded by which PR, dropped for what")
-    g.add_argument("--comment-file", metavar="F", help="why it is closed, from a file (UTF-8)")
-    s.add_argument("--force", action="store_true", help="close it even if it is someone else's")
-    s = pr.add_parser("reopen", help="open a closed pull request again (not a merged one)")
-    s.add_argument("number", type=int)
-    g = s.add_mutually_exclusive_group()
-    g.add_argument("--comment", metavar="TEXT", help="why it is open again")
-    g.add_argument("--comment-file", metavar="F", help="why it is open again, from a file (UTF-8)")
     s = pr.add_parser("status", help="WIP or ready, the description check, the checklist, mergeable, reviews, comments")
     s.add_argument("number", type=int)
     s.add_argument("--last", type=int, default=3, metavar="N", help="the last N comments (default 3)")
@@ -1226,12 +1040,7 @@ def main(argv=None):
     s.add_argument("--state", choices=["open", "closed", "all"], default="open")
     s = pr.add_parser("view", help="the title, state and description")
     s.add_argument("number", type=int)
-    g = s.add_mutually_exclusive_group()
-    g.add_argument("--comments", action="store_true", help="the comments too")
-    g.add_argument("--body", action="store_true",
-                   help="only the description, exactly as stored (to edit it: pr view N --body > F, pr edit N --body-file F)")
-    g.add_argument("--json", action="store_true", help="its number, title, state, WIP, refs, commits, author, labels, "
-                   "description and times, as JSON")
+    s.add_argument("--comments", action="store_true", help="the comments too")
     s = pr.add_parser("checkout", help="its head as the local bookmark (jj) or branch (git) pr/N")
     s.add_argument("number", type=int)
 
@@ -1251,7 +1060,7 @@ def main(argv=None):
 
     args = p.parse_args(argv)
     commands = {"login": cmd_login, "fork": cmd_fork, "whoami": cmd_whoami, "logout": cmd_logout, "credential": cmd_credential,
-                "search": cmd_search, "pr": cmd_pr, "issue": cmd_issue}
+                "pr": cmd_pr, "issue": cmd_issue}
     try:
         return commands[args.cmd](args) or 0
     except (ForgeError, auth.LoginError) as e:

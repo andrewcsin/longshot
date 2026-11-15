@@ -73,8 +73,7 @@ MEMORY = r"""
 constexpr uint64_t kPageShift = 12, kChunkPages = 16, kPages = 1024;
 #include "readback_early.h"   // (and its rule; with compat/longshot_env.h's env_on)
 static void logf(const char*, ...) {}
-constexpr int VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU = 1;
-static struct { struct { char deviceName[256]; int deviceType; } props; } dev = {{"", 0}};   // (not the Steam Deck: the switch alone decides)
+static struct { struct { char deviceName[256]; } props; } dev = {{""}};   // (not the Steam Deck: the switch alone decides)
 static bool replay_render_thread_on() { return false; }
 constexpr uint32_t kRbWriterUb = 0x10000, kRbWriterWb = 0x10001;
 struct RbWriter {
@@ -301,6 +300,7 @@ static void logf(const char*, ...) {}
 static std::mutex rec_map_mu;
 static std::condition_variable rec_map_cv;
 static bool rb_writers_on() { return true; }
+static bool readback_early_on() { return true; }
 static uint64_t closed_value;
 /* OPEN */
 /* CLOSE */

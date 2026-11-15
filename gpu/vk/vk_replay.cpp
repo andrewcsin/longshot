@@ -1997,7 +1997,10 @@ int64_t part_work = 0;
 // recordings), for the other threads: a read whose writer's submission is still being recorded has not seen all of its
 // writers yet (early_recorded_wait). Set where a recording opens (rec_open) and cleared where it is finished (rec_close)
 std::atomic<uint64_t> rec_open_tag{0};
-void rec_open(uint64_t tag) { rec_open_tag.store(tag, std::memory_order_release); }
+bool rec_tags_on() { return readback_early_on() || rb_writers_on(); }   // (their only readers: unset, nothing is kept)
+void rec_open(uint64_t tag) {
+    if (rec_tags_on()) rec_open_tag.store(tag, std::memory_order_release);
+}
 void rec_close();   // (below, with the recordings' timeline it wakes the waiters of)
 // (a slot is used again once its own submit is done (recording_wait): a submission's parts may outnumber the slots,
 // which a wait on the timeline value it signals at its end kept them from. A parallel replay's segments are recorded
@@ -3135,6 +3138,7 @@ bool wait_recorded_part(uint64_t part, uint64_t timeout_ns, int* ok) {
 /// (RX_VK_READBACK_EARLY) The recording being made is finished: no more of its writers will be noted (rec_open_tag)
 void rb_release_close(uint64_t value);   // (RX_VK_LOG_RB_WRITERS: below, with the readback's)
 void rec_close() {
+    if (!rec_tags_on()) return;
     if (rb_writers_on()) rb_release_close(rec_open_tag.load(std::memory_order_relaxed));
     rec_open_tag.store(0, std::memory_order_release);
     { std::lock_guard mk(rec_map_mu); }   // (a waiter in early_recorded_wait looks under rec_map_mu: it is asleep or sees 0)
@@ -4193,7 +4197,7 @@ uint32_t crc32(const uint8_t* p, size_t n, uint32_t c = 0xFFFFFFFFu) {
 /// tracked), for vk_memory.cpp's late pages left to their reads (RX_VK_LATE_DEFER)
 bool texture_storage_any(uint64_t gpu, uint64_t size) { return tex_pages_any(gpu, size); }
 /// Whether the replay runs on the render thread (async_on: RX_VK_ASYNC, or the Threaded rendering row), for
-/// vk_memory.cpp's defaults that were measured without it (RX_VK_READBACK_EARLY on the Steam Deck)
+/// vk_memory.cpp's RX_VK_READBACK_EARLY, which is left off with it
 bool replay_render_thread_on() { return async_on(); }
 
 // (vk_internal.h) One part of a submission done on the GPU: the late pages' fix reads a page of the capture whose fix an earlier

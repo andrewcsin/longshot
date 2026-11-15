@@ -8325,7 +8325,7 @@ struct ProvokingTally {
     // to its pool's end, index_extent, which a rewrite of its indices on the GPU could read)
     std::atomic<int64_t> ind{0}, ind_indexed{0}, ind_records{0}, ind_bound{0}, ind_bound_most{0};
     // (the fix: direct draws drawn as lists with each primitive's last vertex first, and those drawn as they were, by why)
-    std::atomic<int64_t> listed{0}, kept{0};
+    std::atomic<int64_t> listed{0}, kept{0}, rotated{0};
     // (every adjacency draw, of any program: MoltenVK has no geometry stage and draws them as plain lists, mvk_datatypes.mm:497-512)
     std::atomic<int64_t> adj[provoking::kKinds]{}, adj_geometry{0};
 };
@@ -8436,6 +8436,62 @@ ProvokingList provoking_list(VkCommandBuffer cmd, const NvnState& s, const Progr
     provoking_tally.listed++;
     return l;
 }
+/// (the fix for the mesh fallback) The static index list provoking::rotation(corners, j) for j < n (corners 2: lines, 3: triangles), in
+/// a host-visible index buffer made at the first draw that needs it and made again, larger, when one needs more: the old ones are kept,
+/// as a recording may still read them. VK_NULL_HANDLE: not made
+VkBuffer provoking_rotation(uint32_t corners, uint32_t n) {
+    struct List {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VmaAllocation alloc = nullptr;
+        uint32_t n = 0;
+    };
+    static std::mutex mu;
+    static List lists[2];
+    static std::vector<List> kept;
+    std::lock_guard lk(mu);
+    List& l = lists[corners == 3];
+    if (l.n >= n) return l.buffer;
+    List made;
+    void* mapped = nullptr;
+    if (!create_buffer((uint64_t)n * 4, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, true, made.buffer, made.alloc, &mapped, true) || !mapped) {
+        if (made.buffer || made.alloc) destroy_buffer(made.buffer, made.alloc);
+        return VK_NULL_HANDLE;
+    }
+    uint32_t* w = static_cast<uint32_t*>(mapped);
+    for (uint32_t j = 0; j < n; j++) w[j] = provoking::rotation(corners, j);
+    if (!flush_mapped_checked(made.alloc, (uint64_t)n * 4)) {
+        destroy_buffer(made.buffer, made.alloc);
+        return VK_NULL_HANDLE;
+    }
+    made.n = n;
+    if (l.buffer) kept.push_back(l);
+    l = made;
+    logf("vk: provoking vertex: the mesh fallback's %s drawn with their last corner first through a list of %u indices",
+         corners == 3 ? "triangles" : "lines", n);
+    return l.buffer;
+}
+/// On a device without provokingVertexLast, the mesh fallback program p's vertex draw when p depends on the provoking vertex: its
+/// rotation list, to draw the records' header as a VkDrawIndexedIndirectCommand through (the vertex count is its index count; the
+/// allocator's word after the header's four is its first instance, which nothing reads: the generated vertex stage reads only its
+/// vertex index and has no vertex input, so it needs drawIndirectFirstInstance). Its records hold at most
+/// MESH_FALLBACK_RECORD_WORDS / fallback_record_words corners (the epilogue's fit), so the list covers every one the draw reaches.
+/// VK_NULL_HANDLE: drawn as before (another device, points, a program that does not depend on it; or logged and counted)
+VkBuffer provoking_fallback(const Program& p, const DrawArgs& d) {
+    if (dev.provoking_vertex) return VK_NULL_HANDLE;
+    const uint32_t corners = p.fallback_topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ? 3u
+                           : p.fallback_topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST   ? 2u
+                                                                                      : 0u;
+    if (!corners || !provoking_need(p)) return VK_NULL_HANDLE;
+    if (dev.features.drawIndirectFirstInstance != VK_TRUE) {
+        provoking_kept(d, "the mesh fallback's draw, and no drawIndirectFirstInstance");
+        return VK_NULL_HANDLE;
+    }
+    const uint32_t fit = Shader::Backend::SPIRV::MESH_FALLBACK_RECORD_WORDS / std::max<uint32_t>(p.fallback_record_words, 1);
+    const VkBuffer b = provoking_rotation(corners, fit);
+    if (!b) provoking_kept(d, "the mesh fallback's draw, and its rotation list was not made");
+    else provoking_tally.rotated++;
+    return b;
+}
 } // namespace
 /// (ProvokingFirst) Only on a device without provokingVertexLast: the draws depending on the provoking vertex since the last report, a
 /// frame over `frames` frames, of all the draws, by kind and topology (the cells that are not 0), the indirect and count ones among
@@ -8444,7 +8500,7 @@ void draw_provoking_report(const char* when, double frames) {
     if (dev.provoking_vertex) return;
     const ProvokingTally& t = provoking_tally;
     static int64_t l_draws, l_by[provoking::kKinds][provoking::kTopos], l_flat, l_layer, l_geometry, l_unfilled, l_restart, l_ind,
-        l_ind_indexed, l_ind_records, l_ind_bound, l_adj[provoking::kKinds], l_adj_geometry, l_listed;
+        l_ind_indexed, l_ind_records, l_ind_bound, l_adj[provoking::kKinds], l_adj_geometry, l_listed, l_rotated;
     std::string cells, adj;
     int64_t sum = 0, total = 0, adj_sum = 0, adj_total = 0;
     for (int k = 0; k < provoking::kKinds; k++) {
@@ -8471,22 +8527,23 @@ void draw_provoking_report(const char* when, double frames) {
     const int64_t draws = t.draws.load(), flat = t.flat.load(), layer = t.layer.load(), geometry = t.geometry.load(),
                   unfilled = t.unfilled.load(), restart = t.restart.load(), ind = t.ind.load(), ind_indexed = t.ind_indexed.load(),
                   ind_records = t.ind_records.load(), ind_bound = t.ind_bound.load(), adj_geometry = t.adj_geometry.load(),
-                  listed = t.listed.load();
+                  listed = t.listed.load(), rotated = t.rotated.load();
     logf("vk: provoking vertex (%s; no provokingVertexLast: flat values from each primitive's first vertex, NVN's from its last): "
          "%.1f draws a frame depend on it, of %.1f (%.1f with flat inputs, %.1f writing the layer or viewport)%s%s; of them %.1f with a "
          "geometry stage, %.1f not filled, %.1f indexed strips, fans or line strips with restart on; indirect or count %.1f a frame "
          "(%.1f indexed, %.1f records, %.1f MB of bound index range, %lld bytes at most); %lld so far. Adjacency draws, any program: "
          "%.1f a frame%s%s%s, %.1f with a geometry stage; %lld so far. Drawn as lists with each primitive's last vertex first: %.1f a "
-         "frame, %lld so far; drawn as they were: %lld so far",
+         "frame, %lld so far; the mesh fallback's draws with each primitive's last corner first: %.1f a frame, %lld so far; drawn as "
+         "they were: %lld so far",
          when, sum / frames, (draws - l_draws) / frames, (flat - l_flat) / frames, (layer - l_layer) / frames, cells.empty() ? "" : ": ",
          cells.c_str(), (geometry - l_geometry) / frames, (unfilled - l_unfilled) / frames, (restart - l_restart) / frames,
          (ind - l_ind) / frames, (ind_indexed - l_ind_indexed) / frames, (ind_records - l_ind_records) / frames,
          (double)(ind_bound - l_ind_bound) / frames / 1048576.0, (long long)t.ind_bound_most.load(), (long long)total, adj_sum / frames,
          adj.empty() ? "" : " (", adj.c_str(), adj.empty() ? "" : ")", (adj_geometry - l_adj_geometry) / frames, (long long)adj_total,
-         (listed - l_listed) / frames, (long long)listed, (long long)t.kept.load());
+         (listed - l_listed) / frames, (long long)listed, (rotated - l_rotated) / frames, (long long)rotated, (long long)t.kept.load());
     l_draws = draws, l_flat = flat, l_layer = layer, l_geometry = geometry, l_unfilled = unfilled, l_restart = restart;
     l_ind = ind, l_ind_indexed = ind_indexed, l_ind_records = ind_records, l_ind_bound = ind_bound, l_adj_geometry = adj_geometry;
-    l_listed = listed;
+    l_listed = listed, l_rotated = rotated;
 }
 
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
@@ -9172,7 +9229,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (d.mesh) {
         if (p.fallback) {   // (longshot: the generated vertex stage reads the records; one vertex a corner)
             occ.issue();
-            vkCmdDrawIndirect(cmd, fallback_draw_records, 0, 1, sizeof(VkDrawIndirectCommand));   // (its count: the records taken)
+            const VkBuffer rot = provoking_fallback(p, d);   // (ProvokingFirst: each primitive's last corner first)
+            if (rot) {
+                bind_index(cmd, rot, 0, VK_INDEX_TYPE_UINT32);
+                vkCmdDrawIndexedIndirect(cmd, fallback_draw_records, 0, 1, sizeof(VkDrawIndexedIndirectCommand));
+            } else
+                vkCmdDrawIndirect(cmd, fallback_draw_records, 0, 1, sizeof(VkDrawIndirectCommand));   // (its count: the records taken)
             st_mesh++;
             st_draws++, ps.draws++, census_draw(s, p.key), provoking_note(s, p, d, game_topo);
             return;

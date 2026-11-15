@@ -175,10 +175,30 @@ static void lists() {
     CHECK(gap > 0);
 }
 
+// ---- the mesh fallback: the rotation list is convert's own list over positions, a permutation within each primitive
+static void fallback() {
+    for (const uint32_t corners : {1u, 2u, 3u})
+        for (uint32_t j = 0; j < 3000000; j++) {
+            const uint32_t r = rotation(corners, j), base = j - j % corners;
+            CHECK(r >= base && r < base + corners);   // (a record of the same primitive)
+            if (corners == 3) CHECK(r == base + (j % 3 == 0 ? 2 : j % 3 == 1 ? 0 : 1));
+            if (corners == 2) CHECK(r == base + (j % 2 == 0 ? 1 : 0));
+            if (corners == 1) CHECK(r == j);
+        }
+    for (const Topo t : {Topo::Tris, Topo::Lines}) {
+        const uint32_t corners = t == Topo::Tris ? 3 : 2, n = 3 * 2 * 1000;
+        std::vector<uint32_t> got;
+        convert(t, n, [](uint32_t i) { return i; }, false, 0, [&](uint32_t v) { got.push_back(v); });
+        CHECK(got.size() == n);
+        for (uint32_t j = 0; j < got.size(); j++) CHECK(got[j] == rotation(corners, j));
+    }
+}
+
 int main() {
     classes();
     needs();
     lists();
+    fallback();
     std::printf("%ld checks, %ld failures\n", checks, failures);
     std::printf(failures ? "FAILED\n" : "ALL PASS\n");
     return failures ? 1 : 0;

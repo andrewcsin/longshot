@@ -119,6 +119,12 @@ constexpr uint32_t list_topology(Topo t) {
 constexpr uint64_t list_bound(uint64_t n) { return 3 * n; }
 /// The index that restarts a draw of 8-, 16- or 32-bit indices (itype 0, 1, 2): Vulkan's, all ones
 constexpr uint32_t restart_value(int itype) { return itype == 0 ? 0xFFu : itype == 1 ? 0xFFFFu : 0xFFFFFFFFu; }
+/// (the fix for the mesh fallback) Its vertex draw takes one record a corner, its primitives' corners in the mesh program's order;
+/// drawn indexed through this static list instead, position j reads record rotation(corners, j): each triangle's corners
+/// {2, 0, 1} (its last first, the winding kept), each line's {1, 0}. Points (1 corner) as they are
+constexpr uint32_t rotation(uint32_t corners, uint32_t j) {
+    return corners == 3 ? j - j % 3 + (j % 3 == 0 ? 2u : j % 3 - 1) : corners == 2 ? j ^ 1u : j;
+}
 
 /// Positions [0, n) of a draw of topology t as the list with each primitive's last vertex first. src(i): the index at position i
 /// (the game's index, or i itself for a draw without indices). restart: a position whose index is restart_value ends the run of

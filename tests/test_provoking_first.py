@@ -110,6 +110,40 @@ def check_source():
     if body.find("} else if (pv.made) {") < body.find("if (d.indirect) {"):
         raise SystemExit("draw(): the list's draw is not among the direct draws")
 
+    # the mesh fallback: its header drawn as an indexed record through the rotation list, only without provokingVertexLast
+    fb = function(draw_src, "VkBuffer provoking_fallback(const Program& p, const DrawArgs& d) {", "provoking_fallback (vk_draw.cpp)")
+    if first_statement(fb) != "if (dev.provoking_vertex) return VK_NULL_HANDLE;":
+        raise SystemExit("provoking_fallback: its first statement is not the provokingVertexLast gate")
+    for want in ("if (!corners || !provoking_need(p)) return VK_NULL_HANDLE;", "if (dev.features.drawIndirectFirstInstance != VK_TRUE) {",
+                 "Shader::Backend::SPIRV::MESH_FALLBACK_RECORD_WORDS / std::max<uint32_t>(p.fallback_record_words, 1);",
+                 "p.fallback_topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ? 3u", "p.fallback_topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST   ? 2u"):
+        if want not in fb:
+            raise SystemExit("provoking_fallback: missing %r" % want)
+    site = ("const VkBuffer rot = provoking_fallback(p, d);   // (ProvokingFirst: each primitive's last corner first)\n"
+            "            if (rot) {\n                bind_index(cmd, rot, 0, VK_INDEX_TYPE_UINT32);\n"
+            "                vkCmdDrawIndexedIndirect(cmd, fallback_draw_records, 0, 1, sizeof(VkDrawIndexedIndirectCommand));\n"
+            "            } else\n                vkCmdDrawIndirect(cmd, fallback_draw_records, 0, 1, sizeof(VkDrawIndirectCommand));")
+    if body.count(site) != 1 or body.count("provoking_fallback(") != 1:
+        raise SystemExit("draw(): the mesh fallback's draw is not the rotation list's, made once")
+    # (the header as an indexed record: {count, 1, 0, 0} then the allocator, words 0-4; the list covers the epilogue's fit; the
+    # generated vertex stage reads its vertex index only and the fallback's pipeline has no vertex input, so the first instance
+    # (the allocator's word) is read by nothing)
+    mesh = (VK / "eden" / "shader_recompiler" / "backend" / "spirv" / "emit_spirv_mesh.cpp").read_text(encoding="utf-8")
+    for want, where, text in (
+            ("vkCmdFillBuffer(cmd, f->records, 0, 4, 0);    // (vertexCount)", "vk_draw.cpp", draw_src),
+            ("vkCmdFillBuffer(cmd, f->records, 4, 4, 1);    // (instanceCount)", "vk_draw.cpp", draw_src),
+            ("vkCmdFillBuffer(cmd, f->records, 8, 16, 0);   // (firstVertex, firstInstance, the allocator, the dispatch's x)", "vk_draw.cpp", draw_src),
+            ("p.fallback_record_words = 1 + static_cast<u32>(mi.vertex_lines.size()) +", "vk_shader.cpp", shader),
+            ("return 1 + static_cast<u32>(mesh.vertex_lines.size()) +\n           static_cast<u32>(mesh.primitive_lines.size());", "emit_spirv_mesh.cpp", mesh),
+            ("const u32 fit{MESH_FALLBACK_RECORD_WORDS / words};", "emit_spirv_mesh.cpp", mesh),
+            ("if (runtime_info.mesh_fallback_vertex) {\n        vertex_index = DefineInput(*this, U32[1], true, spv::BuiltIn::VertexIndex);", "spirv_emit_context.cpp", emit),
+            ("    if (!p.mesh && !p.fallback)\n", "vk_draw.cpp", draw_src)):
+        if want not in text:
+            raise SystemExit("%s: missing %r (the fallback's indexed record rests on it)" % (where, want))
+    vbody = function(mesh, "void EmitMeshFallbackVertexBody(EmitContext& ctx) {", "EmitMeshFallbackVertexBody")
+    if "nstance" in vbody:
+        raise SystemExit("EmitMeshFallbackVertexBody reads an instance value: the fallback's first instance would matter")
+
     if "void draw_provoking_report(const char* when, double frames);" not in header:
         raise SystemExit("vk_draw.h does not declare draw_provoking_report")
     if "draw_provoking_report(when, 120.0);" not in replay:

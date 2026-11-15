@@ -67,7 +67,7 @@ const grassTile = (() => {
 {isHome ? (
 <section class="hero" aria-labelledby="_top">
   <div class="sky" aria-hidden="true">
-    {['left', 'small', 'right'].map(name => <span class={`cloud ${name}`} style={`--art: url(${art(`cloud-${name}`)})`} />)}
+    {['left', 'small', 'right'].map(name => <span class={`cloud ${name}`} />)}
   </div>
   <div class="copy">
     <h1 id="_top" data-page-title><img src={art('longshot-wordmark')} alt="Longshot" fetchpriority="high" /></h1>
@@ -114,12 +114,18 @@ const grassTile = (() => {
      filled with them, whatever colour their drawings use. */
   :global(:root:not([data-theme='light'])) .hero { --sky: #18202d; --cloud: #212937; --grass: #091902; }
 
-  /* Each cloud keeps its drawing's proportions (the aspect ratios are their viewBoxes). */
-  .cloud { position: absolute; display: block; background: var(--cloud); mask: var(--art) center / 100% 100% no-repeat; }
-  .cloud.left { left: 0; top: 0; width: calc(287 * var(--u)); aspect-ratio: 287 / 178; }
-  .cloud.small { left: calc(50% + 195 * var(--u)); top: calc(60 * var(--u)); width: calc(108 * var(--u)); aspect-ratio: 166 / 55; }
-  /* Narrower below 1000 px wide, so it stays clear of the intro. */
-  .cloud.right { right: 0; top: calc(175 * var(--u)); width: min(calc(332 * var(--u)), calc(50vw - 170 * var(--u))); aspect-ratio: 332 / 175; }
+  /* The three clouds are one drawing (../assets/branding/hero/cloud.svg, 166 x 55) at three sizes, placed as in the
+     design (fitted to it): the big ones run off the window's edges. --c is their unit: the hero's, but smaller below
+     1000 px wide, so the right cloud stays clear of the intro. */
+  .sky { --c: min(var(--u), calc((50vw - 170 * var(--u)) / 330)); }
+  .cloud {
+    position: absolute; display: block; aspect-ratio: 166 / 55;
+    background: var(--cloud); mask: url('/branding/hero/cloud.svg') center / 100% 100% no-repeat;
+  }
+  .cloud.left { left: calc(-276 * var(--c)); top: calc(-10 * var(--c)); width: calc(566 * var(--c)); }
+  .cloud.small { left: calc(50% + 204 * var(--c)); top: calc(62 * var(--c)); width: calc(96 * var(--c)); }
+  .cloud.right { right: calc(-231 * var(--c)); top: calc(162 * var(--c)); width: calc(561 * var(--c)); }
+  @media (max-width: 62.5rem) { .cloud.small { display: none; } } /* it would meet the header's search and theme controls */
 
   .copy { display: flex; flex-direction: column; align-items: center; padding: calc(152 * var(--u)) 1rem 0; }
   h1 { margin: 0; line-height: 0; }
@@ -175,8 +181,8 @@ const grassTile = (() => {
   @media (max-width: 49.99rem) {
     .hero { --u: clamp(.75px, 100vw / 760, 1px); min-height: 0; }
     .copy { padding-top: calc(var(--sl-nav-height) + 5rem); }
-    .cloud.left { left: -6vw; top: -1.5rem; width: min(50vw, 15rem); }
-    .cloud.right { right: -12vw; top: calc(var(--sl-nav-height) - .25rem); width: min(48vw, 14rem); }
+    .sky { --c: min(100vw / 850, .55px); }
+    .cloud.right { top: calc(var(--sl-nav-height) - .5rem); }
     .cloud.small { display: none; }
     .tagline { font-size: 1.25rem; }
     .intro { font-size: 1.0625rem; }

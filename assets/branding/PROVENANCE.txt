@@ -11,4 +11,4 @@ hero/ holds the front page hero's art (wordmark, clouds, beans, grass), from the
 Files still marked "Placeholder" inside are stand-ins drawn for layout until the design's own SVGs replace them.
 hero/bean.svg supplied November 15, 2026, copied unchanged; the hero draws every bean in its row from it, each in its own colour, size and tilt.
 hero/grass.svg (the grass strip) supplied November 15, 2026, copied unchanged; the hero repeats one of its three identical frames across the window (its frame masks and 308 height, which cut clumps off, aren't used).
-hero/cloud-small.svg supplied November 15, 2026, copied unchanged.
+hero/cloud.svg supplied November 15, 2026, copied unchanged; the hero's three clouds are this drawing at three sizes.

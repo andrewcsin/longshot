@@ -4067,7 +4067,9 @@ void memory_pool_created(uint64_t gpu, uint64_t size) {
     bg_cv.notify_one();
 }
 
+#if !defined(__APPLE__)   // (on macOS it is a process-owned reference, defined below, and only darwin_guest_imported reads it)
 extern std::deque<std::map<uint64_t, Pool>::node_type> evicted_pools;   // (imports_give_back's, below)
+#endif
 int memory_guest_imported(uint64_t lo, uint64_t hi) {
     std::lock_guard lk(pools_mu);
 #if defined(__APPLE__)

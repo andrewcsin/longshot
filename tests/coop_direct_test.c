@@ -36,6 +36,10 @@
 //       Three sessions with libjuice over loopback and a STUN server of this file: a pair comes up, the STUN server was
 //       asked once for each agent, game messages stay on the relay (with --on: go over the pairs, ALL messages included), and
 //       leaving closes every agent, thread and socket.
+//   coop_direct_test --lab alice|bob|carol --dir DIR --ports N --relay HOST:PORT     (built with libjuice; tests/test_coop_ice_nat.py)
+//       One player of the NAT lab, in a network namespace of its own: tests/test_coop_ice_nat.py starts three, behind two
+//       port-restricted routers and one that picks a new outside port for every destination, with the relay outside all of
+//       them. DIR is where they signal each other (a file each).
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
 #endif
@@ -189,7 +193,7 @@ static const char *g_stun;           // the STUN server given to the sessions (N
 static int g_loopback = 1;
 static unsigned g_ports;             // --real: the first local port of the agents' range, 16 apart per player (--ports)
 
-static unsigned g_give_up = 4000, g_wait = 400;   // the path layer's give_up_ms and wait_ms
+static unsigned g_give_up = 4000, g_wait = 400;   // the path layer's give_up_ms and wait_ms (the lab's are longer)
 
 // mode: COOP_DIRECT_OFF, PROBE or ON. Probe mode shortens the path layer's silence (2 s); on mode runs with its own defaults: a
 // pair is suspect after 1.5 s and down after 4 s, a PROBE every 0.5 s.
@@ -1057,16 +1061,122 @@ static void check_real(const char *server, int mode) {
     coop_udp_close(stun.sock);
 }
 
+// ---- --lab
+
+// The files the three players of the lab signal each other with: dir/NAME.ROLE
+static void lab_touch(const char *dir, const char *name, const char *role) {
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s.%s", dir, name, role);
+    FILE *f = fopen(path, "w");
+    if (f) fclose(f);
+}
+static int lab_has(const char *dir, const char *name, const char *role) {
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s.%s", dir, name, role);
+    FILE *f = fopen(path, "r");
+    if (f) fclose(f);
+    return f != NULL;
+}
+static int lab_all(const char *dir, const char *name) { return lab_has(dir, name, "alice") && lab_has(dir, name, "bob") && lab_has(dir, name, "carol"); }
+
+static void check_lab(const char *server, const char *role, const char *dir) {
+    const int me = !strcmp(role, "alice") ? 1 : !strcmp(role, "bob") ? 2 : 3;
+    printf("coop-direct-test: lab, %s (member %d)\n", role, me);
+    if (!g_ports) FAIL_RET("--lab needs --ports N");
+    g_ice = &coop_ice_juice;
+    g_give_up = 8000, g_wait = 60000;
+    g_loopback = 0;
+    Player p;
+    player_start(&p, role, 0x1AB00u + (uint64_t)me, server, 0, (unsigned)me, COOP_DIRECT_ON);
+    if (!p.sess) FAIL_RET("the session did not start");
+    if (me == 1) {
+        coop_sess_command(p.sess, COOP_CMD_CREATE, ROOM_SECRET);
+        CHECK(WAIT_FOR(view_of(&p).state == COOP_JOINED, 30000), "the room was made");
+        lab_touch(dir, "in", "alice");
+    } else {
+        CHECK(WAIT_FOR(lab_has(dir, "in", me == 2 ? "alice" : "bob"), 60000), "the member before this one is in the room");
+        coop_sess_command(p.sess, COOP_CMD_JOIN, ROOM_SECRET);
+        CHECK(WAIT_FOR(view_of(&p).state == COOP_JOINED && view_of(&p).self == me, 30000), "joined as member %d", me);
+        lab_touch(dir, "in", role);
+    }
+    CHECK(WAIT_FOR(lab_all(dir, "in") && in_room(&p, 3), 60000), "all three are in the room");
+    CHECK(view_of(&p).self == me, "as member %d", me);
+    give_consent(&p, 0xEu & ~(1u << me));
+    // alice and bob are behind routers that keep a mapping per local port; carol's picks a new outside port for every destination
+    const int easy1 = me == 1 ? 2 : me == 2 ? 1 : 0, hard = 3;
+    int saw_hard_direct = 0;
+    const uint64_t until = coop_now_ms() + 90000;
+    for (;;) {
+        for (int m = 1; m <= 3; m++) {
+            if (m == me) continue;
+            const int st = info(&p, m).state;
+            if (m == hard || me == hard) saw_hard_direct |= st == COOP_PATH_DIRECT || st == COOP_PATH_SUSPECT;
+        }
+        const int easy_done = !easy1 || info(&p, easy1).state == COOP_PATH_DIRECT;
+        int hard_done = 1;
+        for (int m = 1; m <= 3; m++)
+            if (m != me && (m == hard || me == hard)) hard_done &= info(&p, m).state == COOP_PATH_WAIT;
+        if ((easy_done && hard_done) || coop_now_ms() > until) break;
+        coop_sleep_ms(50);
+    }
+    if (easy1) {
+        const CoopPathInfo i = info(&p, easy1);
+        CHECK(i.state == COOP_PATH_DIRECT, "the pair with member %d, behind a router like this one's, is direct (state %d)", easy1, i.state);
+        CHECK(!strcmp(i.pair, "srflx/srflx"), "and it is the pair of the two public addresses the relay's STUN answers made, srflx/srflx (%s)", i.pair);
+        printf("lab %s: direct with member %d: %s in %u ms\n", role, easy1, i.pair, i.direct_ms);
+    }
+    for (int m = 1; m <= 3; m++) {
+        if (m == me || !(m == hard || me == hard)) continue;
+        const CoopPathInfo i = info(&p, m);
+        CHECK(i.state == COOP_PATH_WAIT && i.failures >= 1, "the pair with member %d, one side behind a router that picks a new port for every destination, found no path and stays on the relay (state %d, %u failures)", m, i.state, i.failures);
+        printf("lab %s: relay with member %d (state %d)\n", role, m, i.state);
+    }
+    CHECK(!saw_hard_direct, "a pair with the member behind the port-randomizing router was never direct");
+    lab_touch(dir, "paired", role);
+    CHECK(WAIT_FOR(lab_all(dir, "paired"), 60000), "everyone has its pairs");
+
+    // messages to everyone, both ways, in mode on: direct where there is a pair, the relay elsewhere, nothing lost
+    for (int round = 0; round < 3; round++) {
+        for (int m = 1; m <= 3; m++) {
+            if (m == me) continue;
+            for (unsigned k = 0; k < 10; k++) {
+                uint8_t msg[9];
+                memcpy(msg, "probe", 5);
+                coop_u32_pack(msg + 5, 4, (uint32_t)((me * 4 + m) * 100 + round * 10 + (int)k));   // (below SEQ_MAX, and not the same for two senders to one member)
+                msg[4] = 0;
+                coop_sess_send(p.sess, m, COOP_K_TEST, msg, sizeof msg);
+                coop_sleep_ms(15);
+            }
+        }
+    }
+    coop_sleep_ms(1500);
+    for (int m = 1; m <= 3; m++) {
+        if (m == me) continue;
+        const CoopPathInfo i = info(&p, m);
+        const int direct = m == easy1;
+        CHECK(GET(p.got_from[m]) >= 29, "%u of the 30 messages of member %d arrived", GET(p.got_from[m]), m);
+        if (direct) {
+            CHECK(i.tx_direct >= 30 && i.rx_direct >= 29, "with member %d they went over the pair (sent %u, taken %u)", m, i.tx_direct, i.rx_direct);
+        } else {
+            CHECK(i.tx_direct == 0 && i.rx_direct == 0, "with member %d through the relay: nothing over a pair (sent %u, taken %u)", m, i.tx_direct, i.rx_direct);
+        }
+    }
+    CHECK(!GET(p.dups), "none twice");
+    lab_touch(dir, "done", role);
+    CHECK(WAIT_FOR(lab_all(dir, "done"), 60000), "everyone is done");
+    player_end(&p);
+}
+
 #endif
 
 int main(int argc, char **argv) {
     coop_lock_init(&log_lock);
     log_echo = getenv("COOP_TEST_VERBOSE") != NULL;
     setvbuf(stdout, NULL, _IOLBF, 0);
-    const char *relay = NULL, *settings = NULL;
+    const char *relay = NULL, *lab = NULL, *dir = NULL, *settings = NULL;
     unsigned drop = 0;
     int off = 0, fake = 0, real = 0, on = 0, hosted = 0;
-    const char *usage = "usage: %s --off | --fake [--drop N] | --on [--drop N] | --hosted | --settings on|probe|maybe|off|unset | --real [--on] --ports N  --relay HOST:PORT\n";
+    const char *usage = "usage: %s --off | --fake [--drop N] | --on [--drop N] | --hosted | --settings on|probe|maybe|off|unset | --real [--on] --ports N | --lab alice|bob|carol --dir DIR --ports N  --relay HOST:PORT\n";
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--off")) off = 1;
         else if (!strcmp(argv[i], "--fake")) fake = 1;
@@ -1076,13 +1186,15 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--relay") && i + 1 < argc) relay = argv[++i];
         else if (!strcmp(argv[i], "--drop") && i + 1 < argc) drop = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ports") && i + 1 < argc) g_ports = (unsigned)atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--lab") && i + 1 < argc) lab = argv[++i];
         else if (!strcmp(argv[i], "--settings") && i + 1 < argc) settings = argv[++i];
+        else if (!strcmp(argv[i], "--dir") && i + 1 < argc) dir = argv[++i];
         else {
             fprintf(stderr, usage, argv[0]);
             return 2;
         }
     }
-    if (!relay || (!off && !fake && !real && !on && !settings && !hosted)) {
+    if (!relay || (!off && !fake && !real && !on && !lab && !settings && !hosted) || (lab && (!dir || (strcmp(lab, "alice") && strcmp(lab, "bob") && strcmp(lab, "carol"))))) {
         fprintf(stderr, usage, argv[0]);
         return 2;
     }
@@ -1093,8 +1205,9 @@ int main(int argc, char **argv) {
     if (hosted) check_hosted();
 #ifdef COOP_TEST_JUICE
     if (real) check_real(relay, on ? COOP_DIRECT_ON : COOP_DIRECT_PROBE);
+    if (lab) check_lab(relay, lab, dir);
 #else
-    if (real) {
+    if (real || lab) {
         fprintf(stderr, "this build has no libjuice\n");
         return 2;
     }

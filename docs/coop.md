@@ -383,8 +383,11 @@ state and where a message goes in each; `tests/test_coop_events.py` has the case
 and over a pair; `tests/test_coop_direct.py` runs sessions through `scripts/coop_relay.py` with a stand-in ICE backend whose wire the test
 can block (one way or both), lose or reopen (`tests/coop_ice_fake.c`) and, with libjuice, over loopback, in `probe` and `on` mode, under
 AddressSanitizer, UBSan and ThreadSanitizer, with a room whose relay runs on the maker's PC and with the setting read from the environment;
-`tests/test_libjuice_ice.py` runs the library alone. They need no game, no network and no second PC. Real routers, a real WAN and Windows
-were not tried.
+`tests/test_libjuice_ice.py` runs the library alone. `tests/test_coop_ice_nat.py` (Linux, no root: it makes its own user and network
+namespaces with `unshare -Urn`, and skips itself where that is refused) runs three real sessions and the relay behind simulated routers:
+two port-restricted NATs find a direct path through the relay's STUN answers (`srflx/srflx`), the third, which picks a new outside port for
+every destination, stays on the relay, and nothing is lost. They need no game, no network and no second PC. Real routers, a real WAN and
+Windows were not tried.
 
 ## The log
 

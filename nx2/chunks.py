@@ -83,6 +83,15 @@ def save(img_dir, starts):
     whole_write.write_whole(os.path.join(img_dir, FILE), text, sync=True)   # (read by every later lift: issue #765)
 
 
+def with_mod_modules(starts, img):
+    """Saved boundaries, and one at the start of each mod's code module (nx2/exefs_modules.py: the modules after the
+    game's last): its functions get a chunk of their own, and the game's last chunk is the file it was without the mod,
+    not compiled again. Nothing saved (the size rule decides, and records its own): nothing added"""
+    if not starts:
+        return starts
+    return sorted(set(starts) | {m.base for m in getattr(img, "modules", ()) if getattr(m, "mod", None)})
+
+
 def seed_from_gen(gen_dir):
     """The boundaries of an existing size-chunked lift: the first function defined in each code_NNN.c after the
     first"""
@@ -397,6 +406,7 @@ def write(L, gen_dir, img_dir, rechunk=False, counters=(), jobs=None, took=None,
     starts = [] if rechunk else load(img_dir)
     if not starts and not rechunk:
         starts = seed_from_gen(gen_dir)
+    starts = with_mod_modules(starts, getattr(L, "img", None))
     b = Boundaries(a64_lift.CHUNK_BYTES, starts, L.funcs)
     plain = _plain(L)   # (before L.emit_function is set below)
     base_emit = L.emit_function

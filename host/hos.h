@@ -7,7 +7,8 @@
 
    Guest address map (mkw-recomp: the 64-bit window of a 39-bit process, reserved whole and committed as used):
      0x01000000 - 0x07000000      system region: our own guest objects (main stack, TLS blocks, thread regions)
-     0x80000000 - image end       rtld, main, subsdk0, subsdk1, sdk in Eden's layout (hos_image_base, the lift's)
+     0x80000000 - image end       rtld, main, subsdk0, subsdk1, sdk in Eden's layout (hos_image_base, the lift's),
+                                  then the mods' code modules (nx2/exefs_modules.py)
      0x1000000000 - ...           heap (SetMemoryHeapSize), up from 64 GB
      ... - 0x8000000000           address regions (AllocateAddressRegion), down from 512 GB */
 #ifndef HOS_H

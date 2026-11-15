@@ -1468,11 +1468,13 @@ void program_cache_borrow_all(uint64_t key, const std::function<void(std::vector
     for (auto& p : variants) {
         for (Stage& st : p->stages)
             if (st.module) vkDestroyShaderModule(dev.device, st.module, nullptr);
+        if (p->layout_shared) continue;   // (other programs have them: vk_draw.cpp layouts_for)
         if (p->layout) vkDestroyPipelineLayout(dev.device, p->layout, nullptr);
         if (p->set_layout) vkDestroyDescriptorSetLayout(dev.device, p->set_layout, nullptr);
     }
 }
-/// (longshot) Program key's kept variants made for fn, then let go (modules and layouts): the records stay for play
+/// (longshot) Program key's kept variants made for fn, then let go (modules and layouts of their own: the shared layouts stay, other
+/// programs have them, vk_draw.cpp layouts_for): the records stay for play
 void program_cache_borrow(uint64_t key, const std::function<void(Program&)>& fn) {
     std::vector<std::unique_ptr<Program>> variants;
     program_cache_load(key, variants, true);
@@ -1480,6 +1482,7 @@ void program_cache_borrow(uint64_t key, const std::function<void(Program&)>& fn)
         fn(*p);
         for (Stage& st : p->stages)
             if (st.module) vkDestroyShaderModule(dev.device, st.module, nullptr);
+        if (p->layout_shared) continue;
         if (p->layout) vkDestroyPipelineLayout(dev.device, p->layout, nullptr);
         if (p->set_layout) vkDestroyDescriptorSetLayout(dev.device, p->set_layout, nullptr);
     }
@@ -1770,6 +1773,7 @@ ProgramsGivenBack program_cache_give_back(const std::unordered_set<uint64_t>& ke
             vkDestroyShaderModule(dev.device, st.module, nullptr);
             out.modules++, out.code_bytes += st.code_words * 4;
         }
+        if (p->layout_shared) continue;   // (other programs have them: vk_draw.cpp layouts_for)
         if (p->layout) vkDestroyPipelineLayout(dev.device, p->layout, nullptr);
         if (p->set_layout) vkDestroyDescriptorSetLayout(dev.device, p->set_layout, nullptr);
     }

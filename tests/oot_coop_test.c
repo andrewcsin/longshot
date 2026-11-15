@@ -436,9 +436,15 @@ static void check_consent_keep_publication(void) {
     CHECK(coop_sync_offer(m.e[1], &o, now_ms) && o.rules.epoch > epoch && o.accepted);
     CHECK(presented_members == (1u << 2 | 1u << 3) && ticket_works(&tb) && ticket_works(&tc));
 
-    /* B leaves: A and C keep each other; in the frame before the engine hears of it nothing is lost either */
+    /* B leaves: A and C keep each other; in the frame before the engine hears of it nothing is lost either. The session thread's
+       publication (the live roster no longer lists B) can only narrow, and narrows B's binding alone: it must not close the
+       context for C, so it runs here BEFORE the game thread's frame has rebuilt the context from the same roster */
     m.present[2] = 0;
     mesh_live(&m);
+    CHECK(G.gameplay.context.accepted_session[2] == 202 && G.gameplay.context.accepted_session[3] == 303 && ticket_works(&tc));
+    publish_members();
+    CHECK(G.gameplay.context.capabilities && G.presence && ticket_works(&tc) && !ticket_works(&tb));
+    CHECK(!G.gameplay.context.accepted_session[2] && G.gameplay.context.accepted_session[3] == 303 && G.gameplay.context.terms);
     gameplay_context_locked();
     CHECK(G.presence && !ticket_works(&tb) && ticket_works(&tc) && !G.gameplay.context.accepted_session[2] && G.gameplay.context.accepted_session[3] == 303);
     mesh_roster(&m);

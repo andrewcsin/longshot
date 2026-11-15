@@ -9,8 +9,17 @@ the segments are the planner's cuts, each one import at most the cap, the page t
 memory, a view across a cut is never one memory (refused, not owed, counted) and gpu_span_bind gives its pieces, the priced
 extra segment, growth and a moved cut after a handoff with the old segments kept until their work is done, the segment set
 frozen while a parallel replay's workers run, a domain the planner refuses reported, and nothing of it off alias isolation.
+And the consumer contract the segmented consumer lanes code against (C0, docs/segmented-binding.md): gpu_span_any() is 0 before
+any domain, 1 after the segments, 2 with two disjoint domains and 1 again once one operation merges them, and 0 after the domain
+table is emptied and committed (production keeps a domain for the run; that is the fixture's retirement); gpu_span gives the same
+pieces as gpu_span_bind through gpu_buffer, never gpu_buffer_bind (no written marks, no mirror), all or none; every piece carries
+its buffer's device address (the import's, or the mirror's when the binding is the mirror; 0 with bufferDeviceAddress off) while
+the fixture's gpu_buffer_bind returns none, as the real one does; a segment imported again with its cut kept leaves cut_gen as it
+was but changes SpanLayout::bind_stamp, the key a remembered piece buffer also needs; and through a virtual pool's address (1 TB
+and up) every piece's guest is the translated guest address, in the one-piece path too.
 Against a source without SegMem (the planner without it, or the archived base) the same operation fails: the 32 GiB gather is
-not bound, or two live memories hold the same bytes.
+not bound, or two live memories hold the same bytes. Against one without the C0 contract (bacb7c59) the pieces carry no
+address, the one-piece path's guest is the virtual address, and the contract's cases fail.
 """
 import argparse
 import importlib.util
@@ -23,6 +32,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ["segments"]   # (and, where the source has them: the SegMem cases; "elsewhere" where it has admission)
 SEG_CASES = ["extra", "small", "grow-kept", "growth", "moved", "frozen", "refused"]
+CONTRACT_CASES = ["any", "span", "address", "restamp", "virtual"]   # (run wherever the source has SegMem; they fail without C0)
 
 
 def module(name, path):
@@ -49,14 +59,18 @@ def main():
     internal = (a.source / "gpu/vk/vk_internal.h").read_text(encoding="utf-8")
     types, code, reach, admission = alias.excerpts(memory)
     segments = "struct SegDomain {" in memory and "SpanRef gpu_span_bind(" in memory
+    contract = segments and "bool gpu_span_any()" in memory and "SpanRef gpu_span(" in memory
     interface = span = ""
     if admission:   # (vk_internal.h's admission interface, and SegMem's where the source has it)
         start = internal.index("enum class DemandClass")
         marker = "extern SpanUnusedPieceFn span_unused_piece;" if segments else "void memory_admission_stats(AdmissionStats* out);"
         interface = internal[start:internal.index(marker) + len(marker)]
-    if segments:   # (SegMem's consumer interface: gpu_span_layout, gpu_span_pieces, gpu_span_bind)
+    if segments:   # (SegMem's consumer interface: gpu_span_any, gpu_span_layout, gpu_span_pieces, gpu_span_bind, gpu_span)
         start = memory.index("// ---- (longshot) SegMem's consumer interface")
-        span = memory[start:memory.index(block(memory, "SpanRef gpu_span_bind(")) + len(block(memory, "SpanRef gpu_span_bind("))]
+        last = block(memory, "SpanRef gpu_span(" if contract else "SpanRef gpu_span_bind(")
+        span = memory[start:memory.index(last) + len(last)]
+        if contract:   # (SpanLayout::bind_stamp: the real gpu_bind_stamp over the fixture's pools_gen and mirror_epoch)
+            span = block(memory, "uint64_t gpu_bind_stamp() {") + "\n" + span
         span = select(span, False, False)
     fixture = (ROOT / "tests/segmented_domains_test.cpp").read_text(encoding="utf-8")
     fixture = (fixture.replace("/* INTERFACE */", interface).replace("/* TYPES */", types).replace("/* ACTUAL */", code)
@@ -70,12 +84,13 @@ def main():
             command = [a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-variable",
                        "-Wno-missing-field-initializers", "-Wno-unused-but-set-variable", "-pthread",
                        "-DHAVE_REACH=" + str(int(reach)), "-DHAVE_ADMISSION=" + str(int(admission)),
-                       "-DHAVE_SEGMENTS=" + str(int(segments)), "-I" + str(a.headers), "-I" + str(ROOT), str(cpp), "-o", str(exe)]
+                       "-DHAVE_SEGMENTS=" + str(int(segments)), "-DHAVE_CONTRACT=" + str(int(contract)), "-I" + str(a.headers),
+                       "-I" + str(ROOT), str(cpp), "-o", str(exe)]
             if sys.platform == "darwin":
                 command += ["-mmacosx-version-min=14.4"] + (["-arch", arch] if arch else [])
             print("COMPILE:", " ".join(command), flush=True)
             subprocess.run(command, check=True)
-            for case in CASES + (SEG_CASES if segments else []) + (["elsewhere"] if admission else []):
+            for case in CASES + (SEG_CASES + CONTRACT_CASES if segments else []) + (["elsewhere"] if admission else []):
                 run = (["arch", "-" + arch] if arch else []) + [str(exe), case]
                 print("RUN:", " ".join(run), flush=True)
                 if subprocess.run(run, timeout=120).returncode:

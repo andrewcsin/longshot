@@ -1,7 +1,38 @@
 ---
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import DefaultHero from '@astrojs/starlight/components/Hero.astro';
 const isHome = Astro.url.pathname === '/';
 const art = (name: string) => `/branding/hero/${name}.svg`;
+
+// One bean, as drawn (../assets/branding/hero/bean.svg): its body, and its face (everything drawn after the outline).
+// Every bean in the row is this one in its own colour, size and tilt. The body's outline is drawn outside it, as in
+// the drawing (there, a stroke masked to the outside; here, the stroke painted under the fill).
+const beanSvg = readFileSync(path.resolve('../assets/branding/hero/bean.svg'), 'utf8');
+const beanBody = beanSvg.match(/<defs>\s*<path [^>]*\sd="([^"]+)"/)![1];
+const beanFace = beanSvg.slice(beanSvg.indexOf('</mask>') + 7, beanSvg.indexOf('<defs>')).replace(/<path [^>]*mask=[^>]*\/>/, '').trim();
+const BODY = { left: 25.8, right: 123.5, top: 4.4 }; // the body's extent in the drawing's 154 x 207
+const SINK = 8; // a little lower than in the design, so the feet stay in the grass
+// From the design, in its units (see below): x is from the window's edge to the body's outer side, top from the top
+// of the hero's ground, w the body's width. The left beans are mirrored, so every bean faces the middle.
+const beans = [
+  { side: 'left', x: 10, top: 13, w: 62, color: '#f37678', tilt: -4 },
+  { side: 'left', x: 82, top: 17, w: 60, color: '#ffa95e', tilt: 3 },
+  { side: 'left', x: 142, top: 10, w: 62, color: '#c97bf6', tilt: -2 },
+  { side: 'left', x: 202, top: 4, w: 63, color: '#d0c658', tilt: 4 },
+  { side: 'left', x: 267, top: 10, w: 60, color: '#f880e2', tilt: -3 },
+  { side: 'left', x: 322, top: 1, w: 66, color: '#0babfb', tilt: 5 },
+  { side: 'right', x: 345, top: 10, w: 58, color: '#7199ff', tilt: -3 },
+  { side: 'right', x: 290, top: 20, w: 55, color: '#d09858', tilt: 4 },
+  { side: 'right', x: 225, top: 5, w: 65, color: '#35e4f0', tilt: -2 },
+  { side: 'right', x: 160, top: 8, w: 63, color: '#26de48', tilt: 3 },
+  { side: 'right', x: 20, top: 10, w: 65, color: '#9ed058', tilt: -4 },
+].map(b => {
+  const k = b.w / (BODY.right - BODY.left);
+  const edge = b.x - (154 - BODY.right) * k; // the drawing's edge, mirrored or not, is this far past the body
+  return `--edge: ${edge.toFixed(1)}; --top: ${(b.top + SINK - BODY.top * k).toFixed(1)}; --width: ${(154 * k).toFixed(1)}; ` +
+    `--tilt: ${b.tilt}deg; --bean: ${b.color}; ${b.side}: calc(var(--edge) * var(--g));` + (b.side === 'left' ? ' --flip: -1;' : '');
+});
 ---
 {isHome ? (
 <section class="hero" aria-labelledby="_top">
@@ -23,8 +54,10 @@ const art = (name: string) => `/branding/hero/${name}.svg`;
     </div>
   </div>
   <div class="ground">
-    <img class="beans left" src={art('beans-left')} alt="" />
-    <img class="beans right" src={art('beans-right')} alt="" />
+    <svg class="bean-art" aria-hidden="true"><defs><symbol id="bean" viewBox="0 0 154 207">
+      <path d={beanBody} stroke="#000" stroke-width="6" paint-order="stroke" /><g set:html={beanFace} />
+    </symbol></defs></svg>
+    {beans.map(style => <svg class="bean" viewBox="0 0 154 207" style={style} aria-hidden="true"><use href="#bean" /></svg>)}
     <p class="byline">by <a href="https://magicbean.dev/">Team MagicBean</a></p>
     <a class="discord" href="https://discord.gg/magicbean">Join the beans <br />on Discord</a>
   </div>
@@ -76,9 +109,11 @@ const art = (name: string) => `/branding/hero/${name}.svg`;
     content: ''; position: absolute; inset: auto 0 0; height: calc(75 * var(--g)); pointer-events: none;
     background: url('/branding/hero/grass.svg') repeat-x left bottom / auto 100%;
   }
-  .beans { position: absolute; bottom: 0; height: 100%; width: auto; }
-  .beans.left { left: 0; }
-  .beans.right { right: 0; }
+  .bean-art { position: absolute; width: 0; height: 0; }
+  .bean {
+    position: absolute; top: calc(var(--top) * var(--g) + var(--above, 0px)); width: calc(var(--width) * var(--g)); height: auto; overflow: visible;
+    fill: var(--bean); transform-origin: 50% 85%; transform: scaleX(var(--flip, 1)) rotate(var(--tilt));
+  }
   .byline { position: absolute; left: 50%; top: calc(56 * var(--u)); translate: -50% -50%; margin: 0; font-size: calc(16.5 * var(--u)); white-space: nowrap; }
   .byline a { color: inherit; text-decoration: none; }
   .byline a:hover { text-decoration: underline; }
@@ -99,8 +134,7 @@ const art = (name: string) => `/branding/hero/${name}.svg`;
     .tagline { font-size: 1.25rem; }
     .intro { font-size: 1.0625rem; }
     .pill { font-size: 1.0625rem; }
-    .ground { --g: calc(50vw / 408); height: calc(153 * var(--g) + 4.5rem); margin-top: 2rem; }
-    .beans { height: calc(153 * var(--g)); }
+    .ground { --g: calc(50vw / 408); --above: 4.5rem; height: calc(153 * var(--g) + var(--above)); margin-top: 2rem; }
     .byline, .discord { position: static; translate: none; rotate: none; display: block; font-size: 1rem; }
     .discord { margin-top: .25rem; }
     .discord br { display: none; }

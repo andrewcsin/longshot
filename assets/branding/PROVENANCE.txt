@@ -9,3 +9,4 @@ Team logo identified by user: https://magicbean.dev/logo.webp, retrieved Novembe
 Saved unchanged as magicbean-team-logo.webp (512x512 RGBA WebP); SHA-256 ab917dbf23483b73e1caa80b38bdbbbe1b136943e70db386e89605fc1d33d80c.
 hero/ holds the front page hero's art (wordmark, clouds, beans, grass), from the hero design supplied November 15, 2026.
 Files still marked "Placeholder" inside are stand-ins drawn for layout until the design's own SVGs replace them.
+hero/bean.svg supplied November 15, 2026, copied unchanged; the hero draws every bean in its row from it, each in its own colour, size and tilt.

@@ -96,6 +96,13 @@ struct CoopPaths {
 
 static uint32_t ms_or(uint32_t v, uint32_t otherwise) { return v ? v : otherwise; }
 
+// Milliseconds from then to now; 0 when then is the later. A time stored for a pair is not always older than the now of the step that reads
+// it: the session reads its own clock again for each datagram of a pair that it takes (host/coop.c path_deliver), and takes them while the
+// layer drains its queue, inside a step whose now was read before, so an ECHO taken in that step has a time a millisecond or more after the
+// step's. The unsigned difference of the two is then a silence of 584 million years: the pair that has just been answered goes suspect (and
+// logs "has not answered ... for 1.5 s", the limit and not what was measured) until the member's next datagram brings it back.
+static uint64_t since(uint64_t now, uint64_t then) { return now > then ? now - then : 0; }
+
 static uint32_t rnd32(CoopPaths *P) {
     P->rng ^= P->rng >> 12, P->rng ^= P->rng << 25, P->rng ^= P->rng >> 27;
     return (uint32_t)((P->rng * 0x2545F4914F6CDD1Dull) >> 32);
@@ -125,7 +132,7 @@ static void say(CoopPaths *P, const char *fmt, ...) {
 
 // The lines for a pair that goes suspect and comes back (see FLAP_LOG_MAX); text: what the line says after "path to member N: "
 static void flap_say(CoopPaths *P, int m, Pair *pr, uint64_t now, const char *text) {
-    if (now - pr->flap_from >= FLAP_LOG_MS) pr->flap_from = now, pr->flap_n = 0;
+    if (since(now, pr->flap_from) >= FLAP_LOG_MS) pr->flap_from = now, pr->flap_n = 0;
     if (pr->flap_n > FLAP_LOG_MAX) return;
     if (++pr->flap_n > FLAP_LOG_MAX) say(P, "path to member %d: it keeps going quiet and coming back; that is not logged again for a minute", m);
     else say(P, "path to member %d: %s", m, text);
@@ -231,7 +238,7 @@ static void heard(CoopPaths *P, int m, Pair *pr, uint64_t now) {
     pr->last_rx = now;
     if (pr->state != COOP_PATH_SUSPECT) return;
     const uint64_t limit = ms_or(P->p.suspect_ms, D_SUSPECT);
-    if (now - pr->last_rx > limit || now - pr->last_echo > limit) return;
+    if (since(now, pr->last_rx) > limit || since(now, pr->last_echo) > limit) return;
     pr->state = COOP_PATH_DIRECT;
     flap_say(P, m, pr, now, "direct again");
 }
@@ -476,7 +483,7 @@ static void step_pair(CoopPaths *P, int m, uint64_t now) {
             pr->probe_at = now + ms_or(P->p.probe_ms, D_PROBE) / 8 + 1;
         }
     } else if (pr->state == COOP_PATH_DIRECT || pr->state == COOP_PATH_SUSPECT) {
-        const uint64_t silent = now - pr->last_rx, unanswered = now - pr->last_echo, suspect = ms_or(P->p.suspect_ms, D_SUSPECT);
+        const uint64_t silent = since(now, pr->last_rx), unanswered = since(now, pr->last_echo), suspect = ms_or(P->p.suspect_ms, D_SUSPECT);
         if (silent > ms_or(P->p.silence_ms, D_SILENCE)) {   // (what is heard from the member says the pair lives: not down for being unanswered; the member, hearing nothing, closes it)
             fail(P, m, pr, now, "the direct path went silent", 1);
             return;

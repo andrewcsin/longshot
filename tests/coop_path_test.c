@@ -76,9 +76,19 @@ static int h_send(void *user, int member, int direct, const uint8_t *msg, size_t
     outs[nout++] = (Out){member, direct, T, m};
     return direct ? coop_paths_send_direct(P, member, msg, n) : 1;
 }
+// A message of the pair that h_deliver hands to coop_paths_message, as the session's path_deliver does inside the layer's drain, with the time
+// of a clock read again there: deliver_clock, which the test makes later than the step's own now
+static const uint8_t *deliver_inject;
+static size_t deliver_inject_n;
+static uint64_t deliver_clock;
 static int h_deliver(void *user, int member, const uint8_t *d, size_t n) {
     (void)user;
     if (ndelivered < 2048) delivered[ndelivered++] = (typeof(delivered[0])){member, n, n ? d[0] : 0};
+    if (deliver_inject) {
+        const uint8_t *msg = deliver_inject;
+        deliver_inject = NULL;
+        coop_paths_message(P, member, 1, msg, deliver_inject_n, deliver_clock);
+    }
     return deliver_result;
 }
 static void h_log(void *user, const char *line) {
@@ -822,6 +832,27 @@ static void check_on(void) {
     CHECK(inject_via(UP_MEMBER, echo, 1), "an ECHO comes");
     run(10);
     CHECK(info(UP_MEMBER).state == COOP_PATH_DIRECT, "and takes it back to direct");
+    finish();
+
+    // an ECHO taken inside a step, by a clock read again for it (the session's path_deliver reads its own), is a time later than the step's now:
+    // the pair that has just been answered is not silent for 584 million years, in a pair that does hear its member and is answered every time
+    setup_with(on_params(), 0);
+    f = handshake_up();
+    remote_known(UP_MEMBER);
+    make_direct(UP_MEMBER);
+    int spurious = 0;
+    for (int k = 0; k < 30; k++) {
+        const Out *probe = nth_out(UP_MEMBER, COOP_PATH_PROBE, count_out(UP_MEMBER, COOP_PATH_PROBE, 1) - 1);
+        CoopPathMsg answer = msg_from(UP_MEMBER, COOP_PATH_ECHO, 1);
+        answer.token = probe->m.token;
+        uint8_t bytes[300];
+        deliver_inject_n = coop_path_pack(bytes, sizeof bytes, &answer);
+        deliver_inject = bytes, deliver_clock = T + 11;   // (the step that run(10) makes is at T + 10: the message is 1 ms later)
+        f->sink.data(f->sink.user, f->tag, (const uint8_t *)"abc", 3);
+        run(10);
+        spurious += info(UP_MEMBER).state != COOP_PATH_DIRECT || route(UP_MEMBER) != COOP_ROUTE_DIRECT;
+    }
+    CHECK(!spurious && !log_has("has not answered"), "an ECHO taken 1 ms after its step's now: the pair stays direct, in all 30 steps (%d were not; the log: %s)", spurious, nlogs ? logs[nlogs - 1] : "");
     finish();
 
     // consent withdrawn closes the pair, whichever state it is in

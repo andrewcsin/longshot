@@ -2,12 +2,11 @@
 // so that a warm start compiles no pipeline an earlier start compiled. Apart from Vulkan, so that tests/test_metal_archive.py
 // can run it with made-up Metal calls.
 //
-// Why: Metal's own shader cache (RX_VK_METAL_CACHE_DIR, darwin_metal_cache.h) is two files, functions.data and
-// libraries.data, and in every run measured here each stopped growing at about 1 GiB: once a start has filled them, the
-// pipelines it compiles after that are not kept, and the next start compiles them again (observed only: Apple documents neither
-// the size nor which entries are kept). The game needs more than that, so on an M4 Max (macOS 26.7.1 25G241, MoltenVK 1.4.2)
-// both files stopped growing in the first minute of runs #17 and #18, and the large compute programs, compiled last, were
-// compiled again on every start (reports/2026-11-14-metal-cache2.md).
+// Why: Metal's own shader cache (RX_VK_METAL_CACHE_DIR, darwin_metal_cache.h) is two files, functions.data and libraries.data,
+// each capped at about 1 GiB; MTL_SHADER_CACHE_SIZE and FS_CACHE_SIZE can only lower that (public developer notes). The game
+// needs more than that: on an M4 Max (macOS 26.7.1 25G241, MoltenVK 1.4.2) every run since #17 left both files at the same
+// sizes, a warm start stopped writing them within a minute of the hand-off at the latest and kept nothing it compiled later,
+// so the large compute programs, compiled last, were compiled again on every start (reports/2026-11-15-metal-cache-cap.md).
 //
 // A binary archive (MTLBinaryArchive, public since macOS 11) is a file of compiled pipelines that the app owns, with no size
 // limit (WWDC20 10615), looked up through a descriptor's binaryArchives and written with serializeToURL:. MoltenVK 1.4.2 makes
@@ -36,17 +35,12 @@
 // - a save that fails is logged with Metal's reason and tried once more 5 s later; after two failures the archive is let go and
 //   its pipelines are compiled again by the next start;
 // - Metal stages each archive's code in a folder of its own, gpuarchiver-XXXXXX in MTLGetGPUArchiverCachePath() (the shader
-//   cache folder when RX_VK_METAL_CACHE_DIR set it): GPUCompiler's GPUArchiver::createWriter makes it with
-//   llvm::sys::fs::createUniqueDirectory at the archive's first add (MTLCompilerService's generateBinaryArchiveID, through
-//   -[_MTLBinaryArchive getArchiveIDWithErrorInternal:]); a save hands it to the compiler service and the archive forgets it
-//   (airntSerializeToURL), and the service deletes it only when the save fails (generateMachO: MTLGPUArchiverDeleteWithId),
-//   so every saved archive left one behind. The archive names it (getArchiveIDWithError:, its path), and the saver removes it
-//   after the save;
+//   cache folder when RX_VK_METAL_CACHE_DIR set it), and leaves it there after a save: run #21's saves left 1,042 of them,
+//   12 GB. The archive names it (getArchiveIDWithError:, its path), and the saver removes it after the save;
 // - render pipelines without a fragment function (a Vulkan pipeline without a fragment shader, or with rasterization off) go
-//   to run archives of their own: Metal's packer (llvm::air::MachOBuilder::buildPipelineTable) refuses a render pipeline whose
-//   second stage is not a fragment ("expecting 'fragment' stage in pipeline no. N", three saves of run #21), and the driver
-//   gives these pipelines a fragment stage of its own (AGX createFragmentProgramVariant in every render add). If such an archive
-//   is let go for that reason, they are compiled without the archives for the rest of the start.
+//   to run archives of their own, so that a save Metal refuses with "expecting 'fragment' stage in pipeline no. N" (three
+//   saves of run #21) loses none of the others: if such an archive is let go for that reason, they are compiled without the
+//   archives for the rest of the start.
 // Unset, nothing is loaded, replaced or logged. Every refusal is logged and the start goes on as without the switch.
 #pragma once
 
@@ -551,14 +545,14 @@ private:
             remove_staging(s);
             return true;
         }
-        if (s.failures) s.staging = staging_of(s.archive);   // (a failed save made Metal forget the folder: this try's own)
+        if (s.failures) s.staging = staging_of(s.archive);   // (after a failed save, asked again: the folder this try stages in)
         const std::string tmp = s.path + ".tmp";
         std::string why;
         const double t0 = c_.now();
         bool ok = c_.save(s.archive, tmp.c_str(), &why);
         if (ok && !c_.rename(tmp.c_str(), s.path.c_str())) ok = false, why = "cannot be renamed to " + s.path;
         ns_save_ += ns(since(t0));
-        remove_staging(s);   // (a failed save's folder Metal deleted itself: then nothing is there)
+        remove_staging(s);   // (removed if it is still there; after a failed save it may already be gone)
         if (ok) return true;
         c_.remove(tmp.c_str());
         save_failed_++;

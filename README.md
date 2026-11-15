@@ -355,9 +355,9 @@ report** in the [in-game menu](#in-game-menu) gathers all of it in one press.
 
 #### Steam Deck
 
-On a Steam Deck (LCD or OLED, found by its processor) the game turns on its Steam Deck profile by itself: the settings
-that ran fastest there. With the Quality preset on **Auto (this PC)** it sets Minimum's scaling, and when the profile is
-first chosen **Frame generation** 2x; if you change it afterwards it stays as you set it. VRAM budgets always follow the
+On a Steam Deck (LCD or OLED, found by its processor) the game turns on its Steam Deck profile by itself to reduce
+startup memory use and let the game reach play. With the Quality preset on **Auto (this PC)** it sets Minimum's scaling,
+and when the profile is first chosen **Frame generation** 2x; if you change it afterwards it stays as you set it. VRAM budgets always follow the
 card's rules, not this profile or a menu row. Whatever the preset, the renderer runs its commands on
 a thread of its own and keeps no graphics pipelines ready before the title, which ran the Deck out of memory.
 `RX_VK_STEAM_DECK=0` in `longshot_env.txt` (or a line `steam_deck=0` in `longshot_options.ini`) turns it off (Auto

@@ -54,9 +54,10 @@ const char* test_getenv(const char* name) {
     return nullptr;
 }
 #define getenv test_getenv
-struct VkPhysicalDeviceProperties { unsigned vendorID, deviceID; char deviceName[256]; };
+enum { VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU = 1, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU = 2 };
+struct VkPhysicalDeviceProperties { unsigned vendorID, deviceID; char deviceName[256]; int deviceType; };
 namespace mkwvk {
-struct { VkPhysicalDeviceProperties props{0x1002, 0x1435, "Authored Deck"}; } dev;
+struct { VkPhysicalDeviceProperties props{0x1002, 0x1435, "Authored Deck", VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU}; } dev;
 struct { int threaded_rendering = 0; } opts;
 bool deck_profile_now = false;
 bool deck_profile_on() { return deck_profile_now; }
@@ -80,9 +81,13 @@ bool set_unset_mode(int) { ++calls; return true; }
 using namespace mkwvk;
 void need(bool ok, const char* why) { if (!ok) { fprintf(stderr, "%s\n", why); exit(1); } }
 int main() {
-    VkPhysicalDeviceProperties other{0x1002, 0x1681, "Authored handheld"};
+    VkPhysicalDeviceProperties other{0x1002, 0x1681, "Authored handheld", VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU};
     steam = "1";
     need(!deck_found(other) && handheld_found(other), "session flag must not enable the Deck-only profile");
+    other.deviceType = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    need(!deck_found(other) && !handheld_found(other), "a discrete GPU in a Deck-style session is not a handheld");
+    steam = nullptr;
+    need(!deck_found(other) && !handheld_found(other), "a non-Deck desktop must not enable either policy");
     need(deck_found(dev.props), "OLED APU detection");
     dev.props.deviceID = 0x163f;
     need(deck_found(dev.props), "LCD APU detection");

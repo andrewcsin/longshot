@@ -137,7 +137,7 @@ def check_deck_profile(menu, main, auto):
          ['if (env_on("LONGSHOT_PREPARE_ONLY")) return false;', 'getenv("RX_VK_PRECOMPILE_GRAPHICS")', "return deck_profile_on();"])
     run = body(draw, "void precompile_run(void (*progress)(size_t done, size_t total)) {")
     if not run.index("if (!note_file) notes_open_locked(&notes);") < run.index("notes.clear();") < \
-            run.index("for (const auto& n : notes) wanted.insert(n->prog);"):
+            run.index("for (const auto& n : notes) wanted.insert(n->prog), wanted_variants.insert(mix(n->prog, n->variant));"):
         raise SystemExit("precompile_run: graphics none must drop the notes after they are noted and before their programs load")
     need("precompile_run", run, ["!graphics_none) precompile_built_write(graphics_n);"])
 

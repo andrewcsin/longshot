@@ -1,4 +1,4 @@
-"""The Quality preset Auto (this PC)'s handheld detection (gpu/vk/vk_main.cpp auto_profile), cut out of the source and compiled
+"""The Quality preset Auto (this PC)'s handheld detection (gpu/vk/vk_main.cpp auto_profile and helpers), cut out and compiled
 with stubs (no game, no GPU), then given to gpu/vk/auto_settings.h's choose().
 
 Steam sets SteamDeck=1 for the games it starts whenever it runs as on a Deck (-steamdeck), which Steam's Gaming Mode sessions on
@@ -51,7 +51,9 @@ CPP = r"""
 #include <cstdio>
 #include "gpu/vk/auto_settings.h"
 enum { VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU = 1, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU = 2 };
-struct Props { int deviceType; char deviceName[256]; unsigned vendorID; };
+struct VkPhysicalDeviceProperties { int deviceType; char deviceName[256]; unsigned vendorID, deviceID; };
+using Props = VkPhysicalDeviceProperties;
+@HELPERS@
 static ::auto_settings::Hardware detect(const Props& p) {
     ::auto_settings::Hardware hw;
     hw.vendor = ::auto_settings::AMD;
@@ -61,7 +63,7 @@ static ::auto_settings::Hardware detect(const Props& p) {
 static int fails;
 static void check(const char* what, int type, const char* name, const char* steamdeck, int handheld, int tier, unsigned vram) {
     // (handheld -1: either; an integrated GPU is Minimum whichever)
-    Props p{type, {}, 0x1002};
+    Props p{type, {}, 0x1002, 0};
     std::snprintf(p.deviceName, sizeof p.deviceName, "%s", name);
     if (steamdeck) setenv("SteamDeck", steamdeck, 1); else unsetenv("SteamDeck");
     ::auto_settings::Hardware hw = detect(p);
@@ -91,7 +93,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="g++")
     args = parser.parse_args()
-    code = CPP.replace("@DETECT@", detection())
+    source = (ROOT / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8")
+    helpers = "\n".join(body(source, marker) for marker in ("bool deck_found(", "bool handheld_found("))
+    code = CPP.replace("@HELPERS@", helpers).replace("@DETECT@", detection())
     with tempfile.TemporaryDirectory(prefix="auto-handheld-") as tmp:
         src, exe = Path(tmp) / "t.cpp", Path(tmp) / "t"
         src.write_text(code, encoding="utf-8")

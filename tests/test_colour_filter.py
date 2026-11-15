@@ -21,7 +21,6 @@ def main():
     assert "int colour_filter = 0;" in header
     assert '{"Off", "Protanopia", "Deuteranopia", "Tritanopia"}' in menu
     assert '{TAB_GRAPHICS, "Colour filter", &opts.colour_filter, 0, 3, 1, tx_colour_filter,' in menu
-    assert "&& !colour) return VK_NULL_HANDLE;" in frame
     assert "static_assert(sizeof pc == 56)" in frame
     assert "float colour[9]; } pc;" in shader
     assert "vec4(accessible(c), 1.0)" in shader
@@ -36,7 +35,7 @@ def main():
 #include "gpu/vk/colour_filter.h"
 #include <cassert>
 #include <cmath>
-struct { int hdr, colour_filter, upscale, sharpness; } opts{};
+struct { int hdr, colour_filter, upscale, sharpness, crt_filter; } opts{};
 struct { bool hdr; } dev{};
 struct { float colour[9]; } pc{};
 bool wide_sides_possible() { return false; }

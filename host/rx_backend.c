@@ -13,6 +13,7 @@
 #include "control.h"
 #if defined(__APPLE__)
 #include "posix/darwin_vulkan.h"
+#include "posix/darwin_mem.h"
 #endif
 
 /* the stand-ins when there is no Vulkan back end (host/rx_nowgpu.c, host/posix/linux_stubs.c) */
@@ -331,6 +332,7 @@ static const MkwVkHost vk_host = {
     host_take_text, hos_options_file,
 #if defined(__APPLE__)
     hos_darwin_vulkan_library, hos_darwin_vulkan_extensions,
+    hos_posix_guest_import_pin, hos_posix_guest_import_unpin,
 #endif
 };
 

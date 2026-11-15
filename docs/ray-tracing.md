@@ -278,8 +278,9 @@ native mesh shaders, the traced shadow too in compute mode (where the structure 
 The traced sun shadow takes the place of the game's in every channel the sun goes through: the cascades', the static
 shadow map's and the characters' (Link and the people are in the structure, skinned), so no caster is shadowed twice.
 The plants are traced in both mesh modes (`foliage_traced()`: the scene's native capture, or
-`RX_VK_MESH_SHADERS=compute`). Past 60 m the traced shadow hands over to the game's value, fully by 120 m
-(`RX_VK_RT_SUN_FADE`), where the structure's far geometry is coarser. `RX_VK_RT_SUN_KEEP=1` is a debug switch that adds
+`RX_VK_MESH_SHADERS=compute`). The traced shadow takes the game's place at every distance; past the game's own shadow
+(which ends near 120 m) the rays shadow far cliffs the game shows lit, which the fog hides in the picture.
+`RX_VK_RT_SUN_FADE=<m>` hands it back to the game's value from that depth to twice it. `RX_VK_RT_SUN_KEEP=1` is a debug switch that adds
 the traced shadow to the game's instead (the darker of the two), which shows what the rays miss.
 
 The sun gate is a safety net for a broken structure, not a match for the game: every frame the sunlight of the

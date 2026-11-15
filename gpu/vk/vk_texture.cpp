@@ -5920,6 +5920,9 @@ void texture_frame(uint64_t completed) {
             logf("vk: a submit was refused for want of memory: the idle staging arenas freed, and %llu MB of the reaper's queue",
                  (unsigned long long)(freed >> 20));
     }
+#if defined(__APPLE__)
+    unified_memory_watch();   // (longshot, macOS: the unified memory allowance asked again as the GPU's memory moves: vk_vma.cpp)
+#endif
     {   // (staging arenas the GPU is done with, beyond 256 MB of them, and any over 64 MB: freed. A scene change stages
         // hundreds of MB to over a GB (the course maps, the terrain's ASTC arrays), and that host memory was kept)
         // (longshot: 128 where the driver allows 6.5 GB or less, device_policy.h staging_keep. On one with resizable BAR the arenas are VRAM: VMA puts a host-visible buffer the GPU
@@ -5930,6 +5933,12 @@ void texture_frame(uint64_t completed) {
             uint64_t used = 0, allowed = 0;   // (the rule, asked with the allowance now, at the first frame)
             return policy_rule::staging_keep(vram_usage(&used, &allowed) ? allowed : 0);
         }();
+#if defined(__APPLE__)
+        // (longshot, macOS: unified memory short (unified_budget.h): no idle arena kept, the next upload that stages makes one)
+        const uint64_t keep_now = unified_memory_short() ? 0 : keep;
+#else
+        const uint64_t keep_now = keep;
+#endif
         uint64_t kept = 0;
         for (auto it = arenas.begin(); it != arenas.end();) {
             const bool idle = it->value <= completed && it->value != rec_value;
@@ -5948,7 +5957,7 @@ void texture_frame(uint64_t completed) {
             // less the arenas are VRAM behind the BAR, and the 192 MB more would come off what the load's textures need)
             static const int64_t burst_s = getenv("RX_VK_STAGING_BURST_S") ? atoll(getenv("RX_VK_STAGING_BURST_S")) : 2;
             const bool recent = burst_s && !pool_pressure && std::chrono::steady_clock::now() - it->used_at < std::chrono::seconds(burst_s);
-            const uint64_t allowed = recent ? std::max<uint64_t>(keep, 256ull << 20) : keep;
+            const uint64_t allowed = recent ? std::max<uint64_t>(keep_now, 256ull << 20) : keep_now;
             if (idle && (it->size > kArena || kept + it->size > allowed || (stale && kept + it->size > kArena * 2) || linux_entered_pressure)) {
                 destroy_buffer(it->buffer, it->allocation);
                 it = arenas.erase(it);

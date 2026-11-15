@@ -1660,7 +1660,11 @@ void cap_buf_free(VkBuffer buffer, VmaAllocation alloc, void* map, uint64_t size
             }
         }
         if (!(from_worker && pressure) && cap_free.size() + workers < 12 && size <= (256ull << 20) &&
-            cap_free_bytes + size + pending <= limit) {
+            cap_free_bytes + size + pending <= limit
+#if defined(__APPLE__)
+            && !unified_memory_short()   // (longshot, macOS: unified memory short: not kept, made again by a capture that needs one)
+#endif
+        ) {
             cap_free.push_back({buffer, alloc, map, size});
             cap_free_bytes += size;
             kept = true;
@@ -1676,6 +1680,20 @@ void cap_buf_free(VkBuffer buffer, VmaAllocation alloc, void* map, uint64_t size
     if (cap_free_async_on() && !cap_shutting_down.load()) return destroy_buffer_later(buffer, alloc);
     destroy_buffer(buffer, alloc);
 }
+#if defined(__APPLE__)
+/// (longshot, macOS) Unified memory short (unified_budget.h): the spare buffers given back, each made again by a capture that needs
+/// one. None of them is in use: a spare is one the GPU is past (cap_free_mu held)
+static void cap_spares_drop_locked() {
+    if (cap_free.empty() || !unified_memory_short()) return;
+    for (const FreeBuf& f : cap_free) destroy_buffer(f.buffer, f.alloc);
+    cap_free.clear();
+    cap_free_bytes = 0;
+}
+void cap_spares_drop() {
+    std::lock_guard lk(cap_free_mu);
+    cap_spares_drop_locked();
+}
+#endif
 void cap_buf_retire(std::map<uint64_t, CapBuf>::iterator it) {
     cap_bytes -= it->second.size;
     cap_buf_free(it->second.buffer, it->second.alloc, it->second.map, it->second.size);
@@ -1771,6 +1789,9 @@ void cap_spare_make(uint64_t size, int index) {
 }
 /// A spare of at least `size` (32, 64 or 128 MB classes only) is there, or one of its class is being made (cap_free_mu held)
 void cap_prewarm_class(uint64_t size) {
+#if defined(__APPLE__)
+    if (unified_memory_short()) return;   // (longshot, macOS: unified memory short: no spare made ahead)
+#endif
     const int index = cap_prewarm_index(size);
     if (index < 0 || cap_shutting_down.load() || linux_pressure_shortfall()) return;
     static const uint64_t kCls[4] = {32, 64, 128, 192};
@@ -1814,11 +1835,17 @@ bool cap_buf_get(uint64_t need, VkBuffer& buffer, VmaAllocation& alloc, void*& m
         buffer = f.buffer, alloc = f.alloc, map = f.map, size = f.size;
         cap_free_bytes -= size;
         cap_free.erase(cap_free.begin() + (ptrdiff_t)best);
+#if defined(__APPLE__)
+        cap_spares_drop_locked();   // (longshot, macOS: unified memory short: the others go back)
+#endif
         if (!any_size && wanted >= (32ull << 20)) cap_prewarm_class(wanted);
         return true;
     };
     // Reuse any suitable buffer immediately on a tight budget, including while Linux is reclaiming RAM.
     if (take_spare(linux_pressure_shortfall() || cap_spare_max() <= (32ull << 20))) return true;
+#if defined(__APPLE__)
+    cap_spares_drop();
+#endif
     size = wanted;
     map = nullptr;
     // Retirements can add a suitable spare while the driver is allocating.

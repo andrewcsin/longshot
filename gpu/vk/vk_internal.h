@@ -615,6 +615,14 @@ uint64_t test_vram_bytes(uint64_t heap);
 /// vram_usage asked of the driver now (VMA asks again for a new frame index), for the status line; false when the driver
 /// gives no budget (VK_EXT_memory_budget): used is then the game's own allocations
 bool vram_usage_now(uint64_t* used, uint64_t* budget);
+#if defined(__APPLE__)
+/// (longshot, macOS: unified_budget.h, vk_vma.cpp) On unified memory, vram_usage's allowance is what the GPU may hold of the Mac's
+/// RAM. Short: the GPU's memory past 90% of it, when what can be made again (spare capture buffers, idle staging) is not kept;
+/// false elsewhere and with RX_VK_UNIFIED_BUDGET=0
+bool unified_memory_short();
+/// (every present: the allowance asked again at most every 250 ms, and its "vk: unified memory" line when the memory moved)
+void unified_memory_watch();
+#endif
 void vma_log_heaps();
 void vma_log_image_blocks();   // (the image pools' blocks: what they hold, and their free ranges)
 PFN_vkGetInstanceProcAddr instance_proc();   // vk_main.cpp

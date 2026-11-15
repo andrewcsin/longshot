@@ -78,8 +78,12 @@ enum { HOS_OPT_TRANSITION_AUTOSAVE = 59 };
    transition autosave's and 60 stays the item wheel's.) */
 enum { HOS_OPT_MOUSE_INVERT_X = 61 };
 /* Graphics distance rows: keep optional voices (62) and Restart in place (64) separate. */
-enum { HOS_OPT_GFX_FOLIAGE = 63, HOS_OPT_GFX_OBJECTS = 70, HOS_OPT_GFX_GRASS = 65,
-       HOS_OPT_GFX_SHADOWS = 66, HOS_OPT_GFX_CONTACT_SHADOWS = 67, HOS_OPT_GFX_BASE_QUALITY = 68 };
+enum { HOS_OPT_GFX_FOLIAGE = 63 };
+enum { HOS_OPT_GFX_OBJECTS = 70 };
+enum { HOS_OPT_GFX_GRASS = 65 };
+enum { HOS_OPT_GFX_SHADOWS = 66 };
+enum { HOS_OPT_GFX_CONTACT_SHADOWS = 67 };
+enum { HOS_OPT_GFX_BASE_QUALITY = 68 };
 enum { HOS_OPT_GFX_UNCAPPED = 69 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):

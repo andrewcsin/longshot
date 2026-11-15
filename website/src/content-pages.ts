@@ -1,6 +1,11 @@
 // The pages published from the repository's own documents: the site path, then the file it is made from.
 // Only these are published; other notes stay on Forgejo until they are added here.
 export const contentPages: Record<string, string> = {
+  'multiplayer': 'docs/multiplayer/overview.md',
+  'multiplayer/saves': 'docs/multiplayer/saves.md',
+  'multiplayer/rooms': 'docs/multiplayer/rooms.md',
+  'multiplayer/playing': 'docs/multiplayer/playing.md',
+  'multiplayer/connections': 'docs/multiplayer/connections.md',
   'install': 'docs/getting-started.md',
   'settings': 'docs/graphics-and-controls.md',
   'tested-configurations': 'docs/tested-configurations.md',

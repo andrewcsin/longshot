@@ -38,6 +38,13 @@ export default defineConfig({
         { label: 'Updates & saves', slug: 'saves' },
         { label: 'Transfer a save', slug: 'saves/transfer' },
       ] },
+      { label: 'Multiplayer', items: [
+        { label: 'Overview', slug: 'multiplayer' },
+        { label: 'Protect your save', slug: 'multiplayer/saves' },
+        { label: 'Make or join a room', slug: 'multiplayer/rooms' },
+        { label: 'Playing together', slug: 'multiplayer/playing' },
+        { label: 'Connections & help', slug: 'multiplayer/connections' },
+      ] },
       { label: 'Help', items: [
         { label: 'Common problems', slug: 'help' },
         { label: 'Report a problem', slug: 'help/report' },

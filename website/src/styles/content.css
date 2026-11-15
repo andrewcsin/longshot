@@ -196,3 +196,12 @@
 /* File details share the same button treatment on installation and downloads. */
 .download-buttons .button { flex-direction: column; gap: .15rem; }
 .download-buttons .button small { font-size: var(--text-xs); font-weight: 400; }
+
+/* A short route through the experimental multiplayer guide. */
+.multiplayer-paths { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-block: 1.5rem; }
+.multiplayer-paths a { display: flex; flex-direction: column; gap: .5rem; padding: 1.1rem; border: 1px solid var(--border); border-radius: .6rem; background: var(--panel); text-decoration: none; }
+.multiplayer-paths strong { color: var(--sl-color-text-accent); }
+.multiplayer-paths span { color: var(--sl-color-text); font-size: var(--text-sm); }
+.multiplayer-paths a:hover { border-color: var(--sl-color-text-accent); }
+.multiplayer-paths a:focus-visible { outline: 2px solid var(--sl-color-text-accent); outline-offset: 3px; }
+@media (max-width: 35rem) { .multiplayer-paths { grid-template-columns: 1fr; } }

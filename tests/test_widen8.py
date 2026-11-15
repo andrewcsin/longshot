@@ -1,14 +1,17 @@
-"""8-bit indices widened by LS on MoltenVK (gpu/vk/widen8.h, gpu/vk/widen8_scan.h, gpu/vk/shaders/widen8.comp; Widen8). No game or
-GPU required.
+"""8-bit indices widened by LS on MoltenVK (gpu/vk/widen8.h, gpu/vk/widen8_scan.h, gpu/vk/shaders/widen8.comp; Widen8), and restart-off
+8-bit draws given NVN's 0xFF (vertex 255; vk_vendor.h index8_raw). No game or GPU required.
 
 MoltenVK widens every 8-bit indexed draw's indices to 16 bits itself, in a compute encoder that ends the Metal render pass and begins
-it again with loads (MVKCmdDraw.mm convertUint8IndexBuffer). On MoltenVK LS widens a pass's 8-bit indices itself before the pass
-begins, with MoltenVK's own values, and its draws bind them as 16-bit indices where that is exact. tests/widen8_test.cpp runs
-widen8.h, widen8_scan.h and the shader's own code (shaders/widen8_pair.glsl) on the CPU against MoltenVK's widening: every value,
-restart, base vertex and first index, direct and indirect draws, the table's rules, buffers updated after the widening, the scan.
-Then the shader: its push block is widen8::Push, its SPIR-V header made from it as it is now (when glslangValidator is here). Then
-the renderer's source: the fix on MoltenVK's driver only with its switch, the widening between begin_pass's barrier and the pass with
-its two barriers, the bind paths, the draws that may write memory, the replay's cursor, the report and the docs.
+it again with loads (MVKCmdDraw.mm convertUint8IndexBuffer), and on its public build makes 0xFF 0xFFFF whatever the draw's restart
+state, where Metal restarts. On MoltenVK LS widens a pass's 8-bit indices itself before the pass begins, both forms (restart's and the
+zero-extended one), and its draws bind the one their restart asks for; a restart-off draw no range of its pass serves is widened
+zero-extended at the draw. tests/widen8_test.cpp runs widen8.h, widen8_scan.h and the shader's own code (shaders/widen8_pair.glsl) on
+the CPU against NVN's indices and MoltenVK's widening: every value, both forms, restart on and off, base vertex and first index,
+direct and indirect draws, the table's rules, buffers updated after the widening with draws widened before their pass and at the draw,
+the census, the scan. Then the shader: its push block is widen8::Push, its census binding, its SPIR-V header made from it as it is now
+(when glslangValidator is here). Then the renderer's source: the fixes on MoltenVK's driver only with their switches, the widening
+between begin_pass's barrier and the pass with its two barriers, the widening at the draw before begin_pass (the arena taken before the
+pass ends, the pass end's reason), the bind paths, the draws that may write memory, the replay's cursor, the report and the docs.
 
 python -I -B tests/test_widen8.py [--cxx c++]
 """
@@ -47,29 +50,43 @@ def need(text, parts, what):
 
 
 def gate_checks():
-    """MoltenVK's driver only, with RX_VK_WIDEN8; push descriptors; the bench's B arm on MoltenVK only"""
+    """MoltenVK's driver only, with RX_VK_WIDEN8 and RX_VK_INDEX8_RAW; push descriptors; the bench's B arm on MoltenVK only"""
     vendor = (VK / "vk_vendor.h").read_text(encoding="utf-8")
     fixes = function(vendor, "inline VendorFixes vendor_fixes(const VendorFacts& f) {")
     if "x.widen8 = f.driver_id == VK_DRIVER_ID_MOLTENVK;" not in fixes or fixes.count("widen8") != 1:
         raise SystemExit("vk_vendor.h: widen8 is not on for MoltenVK's driver alone")
-    if 'over("RX_VK_WIDEN8", x.widen8);' not in vendor:
-        raise SystemExit("vk_vendor.h: RX_VK_WIDEN8 does not turn widen8 off and on")
+    if "x.index8_raw = f.driver_id == VK_DRIVER_ID_MOLTENVK;" not in fixes or fixes.count("index8_raw") != 1:
+        raise SystemExit("vk_vendor.h: index8_raw is not on for MoltenVK's driver alone")
+    if 'over("RX_VK_WIDEN8", x.widen8);' not in vendor or 'over("RX_VK_INDEX8_RAW", x.index8_raw);' not in vendor:
+        raise SystemExit("vk_vendor.h: RX_VK_WIDEN8 or RX_VK_INDEX8_RAW does not turn its fix off and on")
     main = (VK / "vk_main.cpp").read_text(encoding="utf-8")
     if main.count("dev.widen8 =") != 1 or "dev.widen8 = dev.fixes.widen8 && dev.push_descriptor;" not in main:
         raise SystemExit("vk_main.cpp: dev.widen8 is not the fix with push descriptors")
+    if main.count("dev.index8_raw =") != 1 or "dev.index8_raw = dev.fixes.index8_raw && dev.push_descriptor;" not in main:
+        raise SystemExit("vk_main.cpp: dev.index8_raw is not the fix with push descriptors (widen8 on or off)")
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
     on = function(draw, "bool widen8_on() {")
     need(on, ["dev.push_descriptor", "dev.driver_id == VK_DRIVER_ID_MOLTENVK", "dev.widen8", 'perf_lines::bench_b("widen8")'], "widen8_on")
-    for fn in ("void widen8_before_pass(VkCommandBuffer cmd, uint64_t serial) {",
-               "const widen8::Range* widen8_range(VkCommandBuffer cmd, const DrawArgs& d, const BufferRef& ib, bool restart) {"):
-        if "if (!widen8_on()" not in function(draw, fn):
-            raise SystemExit("%s: not behind widen8_on()" % fn.split("(")[0])
+    if "index8_raw" in on:
+        raise SystemExit("widen8_on: the bench's widen8 arm is not a speed-only comparison (index8_raw is on in both arms)")
+    before(function(draw, "void widen8_before_pass(VkCommandBuffer cmd, uint64_t serial) {"), "if (widen8_on()) {", "widen8::scan(",
+           "widen8_before_pass: the look ahead behind widen8_on()")
+    need(function(draw, "W8Bind widen8_range(VkCommandBuffer cmd, const DrawArgs& d, const BufferRef& ib, bool restart) {"),
+         ["if (!widen8_on() && !dev.index8_raw) return {};"], "widen8_range")
     if len(re.findall(r"dev\.widen8\b", draw)) != 2:   # (widen8_on and widen8_report: nowhere else)
         raise SystemExit("vk_draw.cpp: dev.widen8 read outside widen8_on and widen8_report")
+    raw_reads = len(re.findall(r"dev\.index8_raw\b", draw))
+    inside = sum(len(re.findall(r"dev\.index8_raw\b", function(draw, fn))) for fn in (
+        "void widen8_before_draw(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, VkPrimitiveTopology topo, const SegArenaRef& seg_ib,",
+        "W8Bind widen8_range(VkCommandBuffer cmd, const DrawArgs& d, const BufferRef& ib, bool restart) {",
+        "void widen8_report(const char* when) {"))
+    if raw_reads != inside:
+        raise SystemExit("vk_draw.cpp: dev.index8_raw read outside widen8_before_draw, widen8_range and widen8_report")
 
 
 def widening_checks(draw):
-    """Between begin_pass's pass-start barrier and the pass; a full barrier before, the index barrier after; its own bindings"""
+    """Between begin_pass's pass-start barrier and the pass; a full barrier before, the index barrier after; its own bindings; both forms
+    of each range ahead, and the range of the draw that asked for it"""
     bp = function(draw, "void begin_pass(VkCommandBuffer cmd, const Targets& at) {")
     call = "widen8_before_pass(cmd, ++w8_serial);"
     if bp.count(call) != 1:
@@ -77,12 +94,19 @@ def widening_checks(draw):
     before(bp, "pass_start_barrier(cmd);", call, "begin_pass: the widening after the pass-start barrier")
     before(bp, 'full_barrier(cmd, "barrier (after BC slice loads)");', call, "begin_pass: the widening after the BC slice loads")
     before(bp, call, "vkCmdBeginRendering(cmd, &ri);", "begin_pass: the widening before the pass")
-    before(bp, "if (same) return;", call, "begin_pass: no widening for a pass already open")
+    before(bp, "if (pass_keeps(ps, at)) return;", call, "begin_pass: no widening for a pass already open")
+    before(bp, "if (pass_keeps(ps, at)) return;", "end_pass(cmd);", "begin_pass: pass_keeps decides whether the pass is kept")
+    keeps = function(draw, "bool pass_keeps(const Pass& ps, const Targets& at) {")
+    need(keeps, ["ps.open && ps.depth == at.depth_view && ps.n == at.n && ps.width == at.width &&", "ps.height == at.height;",
+                 "same = ps.color[i] == at.color_view[i];"], "pass_keeps")
     wb = function(draw, "void widen8_before_pass(VkCommandBuffer cmd, uint64_t serial) {")
-    order = ["t.begin(serial, (uint64_t)(uintptr_t)cmd);", "if (!widen8_on() || cmd != rec_cmd || !cur) return;",
-             "replay_cursor(&end);", "widen8::scan(at, end, widen8::kMostRanges, wants);",
-             "gpu_buffer_bind_imported(w.ibuf, w.indirect ? 1 : w.count, &to_end);", "seg_arena_take(widen8::dst_bytes(n), align)",
-             "if (!n_jobs) return;", 'full_barrier(cmd, "barrier (before a pass\'s 8-bit indices are widened)");',
+    order = ["t.begin(serial, c);", "std::exchange(w8_at_draw, W8AtDraw{});", "if (cmd != rec_cmd || !cur) return;",
+             "replay_cursor(&end)", "widen8::scan(at, end, widen8::kMostRanges, wants);",
+             "gpu_buffer_bind_imported(w.ibuf, w.indirect ? 1 : w.count, &to_end);", "seg_arena_take(widen8::pair_bytes(n, align), align)",
+             "jobs[n_jobs++] = {src, dst.buffer, dst.offset, n, 1u, widen8::kCensusAhead};",
+             "jobs[n_jobs++] = {src, dst.buffer, raw, n, 0u, widen8::kCensusAhead};", "if (at_draw && !t.find(serial, c, ask.want.ibuf,",
+             "jobs[n_jobs++] = {ask.src, ask.dst.buffer, ask.dst.offset, ask.n, 0u, widen8::kCensusAtDraw};", "if (!n_jobs) return;",
+             'full_barrier(cmd, "barrier (before a pass\'s 8-bit indices are widened)");',
              "vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, wp.pipe);", "vkCmdPushDescriptorSetKHR(", "vkCmdDispatch(",
              "descriptors_disturbed();", "vkCmdPipelineBarrier2(cmd, &dep);"]
     for a, b in zip(order, order[1:]):
@@ -90,10 +114,20 @@ def widening_checks(draw):
     need(wb, ["const uint64_t n = w.indirect ? to_end : w.count;", "w.indirect ? widen8::kMostIndirect : widen8::kMostDirect",
               "if (t.has(w)) continue;", "b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;",
               "b.dstStageMask = VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT;", "b.dstAccessMask = VK_ACCESS_2_INDEX_READ_BIT;",
-              "const widen8::Push pc{(uint32_t)(j.src.offset - sw.offset), (uint32_t)j.n, 1u, 0u};",
-              "sw.range = (sw.range + 3) & ~3ull;", "dev.props.limits.minStorageBufferOffsetAlignment"], "widen8_before_pass")
+              "const widen8::Push pc{(uint32_t)(j.src.offset - sw.offset), (uint32_t)j.n, j.restart, j.census};",
+              "sw.range = (sw.range + 3) & ~3ull;", "dev.props.limits.minStorageBufferOffsetAlignment",
+              "const uint64_t raw = dst.offset + widen8::raw_at(n, align);",
+              "(uint64_t)(uintptr_t)dst.buffer, dst.offset, raw});", "const bool at_draw = ask.serial == serial && ask.cmd == c && ask.dst;",
+              "ask.src.offset,\n                           false)) {", "(uint64_t)(uintptr_t)ask.dst.buffer, widen8::kNone, ask.dst.offset});",
+              "{wp.census, 0, 4 * widen8::kCensusWords}", "vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, wp.layout, 0, 3, wr);"],
+         "widen8_before_pass")
     if re.search(r"\bgpu_buffer_bind\(", wb):
         raise SystemExit("widen8_before_pass: a binding that may import or sync, ahead of the draws' admission")
+    pipe = function(draw, "const W8Pipe& w8_pipe() {")
+    need(pipe, ["create_buffer_cached(census_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, c.census, c.census_alloc, &mapped, false)",
+                "std::memset(mapped, 0, census_bytes);", "flush_mapped(c.census_alloc, census_bytes);", "li.bindingCount = 3"], "w8_pipe")
+    need(function(draw, "uint32_t w8_census_word(const W8Pipe& wp, uint32_t w) {"),
+         ["invalidate_mapped(wp.census_alloc, 4 * widen8::kCensusWords);", "return wp.census_words[w];"], "w8_census_word")
     mem = (VK / "vk_memory.cpp").read_text(encoding="utf-8")
     bi = function(mem, "BufferRef gpu_buffer_bind_imported(uint64_t gpu, uint64_t size, uint64_t* to_end) {")
     for bad in ("pool_of(", "pool_lookup(", "import_for(", "mirror_sync(", "mirror_make("):
@@ -107,11 +141,60 @@ def widening_checks(draw):
         raise SystemExit("vk_internal.h: gpu_buffer_bind_imported is not declared")
 
 
-def bind_checks(draw):
-    """The two 8-bit binds: the range where Table::find gives one, else the 8-bit bind as before; the draws that may write memory"""
+def at_draw_checks(draw):
+    """(index8_raw) Before begin_pass, outside the pass and after the segment gathers: a restart-off 8-bit draw no range of the open pass
+    serves is widened at the draw from its own binding; the arena taken before its pass ends; the pass end said; restart as
+    dynamic_state sets it"""
+    fn = function(draw, "void widen8_before_draw(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, VkPrimitiveTopology topo, "
+                        "const SegArenaRef& seg_ib,")
+    order = ["if (!dev.index8_raw) return;", "const bool restart = draw_restart(s, topo, false);", "if (restart) return;",
+             "seg_ib ? BufferRef{seg_ib.buffer, seg_ib.offset, seg_ib.size, seg_ib.address}",
+             "gpu_buffer_bind(d.ibuf, indirect ? 4 : index_bytes(d), false);", "if (!ib) return;",
+             "const bool keeps = pass_keeps(pass(), at);", "const bool served = keeps && !t.last_writes &&",
+             "t.find(w8_serial, c, d.ibuf, indirect ? 0 : (uint64_t)d.count, indirect, (uint64_t)(uintptr_t)ib.buffer, ib.offset,",
+             "widen8::mapped(restart, dev.index8_raw, dev.provoking_vertex));",
+             "if (!widen8::at_draw(dev.index8_raw, restart, served)) return;",
+             "uint64_t n = (uint64_t)d.count;", "if (indirect && seg_ib) {", "n = seg_ib.size;",
+             "const BufferRef held = gpu_buffer_bind_imported(d.ibuf, 1, &to_end);",
+             "n = held.buffer == ib.buffer && held.offset == ib.offset ? to_end : 0;",
+             "if (!n || cmd != rec_cmd || !cur || n > (indirect ? widen8::kMostIndirect : widen8::kMostDirect) || !w8_pipe().pipe ||",
+             "!(dst = seg_arena_take(widen8::dst_bytes(n), align))) {", "w8_tally.at_draw_unbound.fetch_add(1",
+             "if (keeps) {", "perf_lines::why(perf_lines::PassEnd::Index8Raw);\n        end_pass(cmd);",
+             "w8_at_draw = {w8_serial + 1, c, {d.ibuf, indirect ? 0 : (uint64_t)d.count, indirect}, ib, dst, n};"]
+    for a, b in zip(order, order[1:]):
+        before(fn, a, b, "widen8_before_draw")
+    if fn.count("end_pass(") != 1 or fn.count("seg_arena_take(") != 1:
+        raise SystemExit("widen8_before_draw: one arena take, one pass end")
+    if not fn.rstrip().endswith("        end_pass(cmd);\n    }\n"
+                                "    w8_at_draw = {w8_serial + 1, c, {d.ibuf, indirect ? 0 : (uint64_t)d.count, indirect}, ib, dst, n};"):
+        raise SystemExit("widen8_before_draw: the request is not its last statement, made whenever the arena was taken")
     d = function(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
-    use = "const widen8::Range* w8 = d.itype == 0 && !seg_ib ? widen8_range(cmd, d, ib, last_dyn.restart) : nullptr;"
-    bind16 = "if (w8) bind_index(cmd, (VkBuffer)(uintptr_t)w8->dst_buffer, w8->dst_offset, VK_INDEX_TYPE_UINT16);"
+    for site in ("gpu_buffer_bind(d.ibuf, 4, false);", "gpu_buffer_bind(d.ibuf, index_bytes(d), false);"):
+        if site not in d:
+            raise SystemExit("draw: its 8-bit bind is not the binding widen8_before_draw widens (%s)" % site)
+    call = ("    if (d.indexed && d.itype == 0 && !d.mesh && !pv.made && d.prim != NVN_DRAW_PRIMITIVE_QUADS)\n"
+            "        widen8_before_draw(cmd, s, d, topo, seg_ib, at);")
+    if d.count("widen8_before_draw(") != 1 or call not in d:
+        raise SystemExit("draw: the widening at the draw is not asked for once, for the 8-bit indexed draws that bind 8-bit indices")
+    before(d, "if (!seg_build().pending.empty()) {", call, "draw: the widening at the draw after the segment gathers it may read")
+    before(d, "if (p.fallback && d.mesh && !fallback_record(cmd, p, d)) {", call, "draw: after the mesh fallback's dispatches")
+    before(d, call, "begin_pass(cmd, at);", "draw: the widening at the draw before its pass begins again")
+    rule = function(draw, "bool draw_restart(const NvnState& s, VkPrimitiveTopology topo, bool mesh) {")
+    dyn = function(draw, "void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool mesh) {")
+    mine = " ".join(rule[rule.index("return ") + 7:rule.index(";", rule.index("return "))].split())
+    theirs = " ".join(dyn[dyn.index("d.restart = ") + 12:dyn.index(";", dyn.index("d.restart = "))].split())
+    if mine != theirs:
+        raise SystemExit("draw_restart is not dynamic_state's primitive restart rule: %r, %r" % (mine, theirs))
+    perf = (VK / "perf_lines.h").read_text(encoding="utf-8")
+    if "Index8Raw," not in perf or '"a draw\'s other work",\n                                         "restart-off 8-bit indices"};' not in perf:
+        raise SystemExit("perf_lines.h: PerfInstr L1 does not name the pass ends of the widening at the draw")
+
+
+def bind_checks(draw):
+    """The two 8-bit binds: the range's form where Table::find gives one, else the 8-bit bind as before; the draws that may write memory"""
+    d = function(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
+    use = "const W8Bind w8 = d.itype == 0 ? widen8_range(cmd, d, ib, last_dyn.restart) : W8Bind{};"
+    bind16 = "if (w8) bind_index(cmd, w8.buffer, w8.offset, VK_INDEX_TYPE_UINT16);"
     if d.count(use) != 2 or d.count(bind16) != 2:
         raise SystemExit("draw: the direct and indirect 8-bit binds do not both ask widen8_range")
     if "else bind_index(cmd, ib.buffer, ib.offset, itype);" not in d or \
@@ -127,10 +210,14 @@ def bind_checks(draw):
     before(d, "widen8_drawn(cmd, p);", "if (d.prim == NVN_DRAW_PRIMITIVE_QUADS) {   // (quads", "draw: quad draws' writes noted")
     dr = function(draw, "void widen8_drawn(VkCommandBuffer cmd, const Program& p) {")
     need(dr, ["w8_drawn16 = false;", "t.live(w8_serial, (uint64_t)(uintptr_t)cmd)", "t.drawn(writes_memory(p));"], "widen8_drawn")
-    rg = function(draw, "const widen8::Range* widen8_range(VkCommandBuffer cmd, const DrawArgs& d, const BufferRef& ib, bool restart) {")
-    need(rg, ["pass().open ? t.find(w8_serial, c, d.ibuf, indirect ? 0 : (uint64_t)d.count, indirect,",
-              "(uint64_t)(uintptr_t)ib.buffer, ib.offset)", "widen8::usable(dev.provoking_vertex, restart)", "w8_drawn16 = true;"],
-         "widen8_range")
+    rg = function(draw, "W8Bind widen8_range(VkCommandBuffer cmd, const DrawArgs& d, const BufferRef& ib, bool restart) {")
+    need(rg, ["const bool mapped = widen8::mapped(restart, dev.index8_raw, dev.provoking_vertex);",
+              "pass().open ? t.find(w8_serial, c, d.ibuf, indirect ? 0 : (uint64_t)d.count, indirect,",
+              "(uint64_t)(uintptr_t)ib.buffer, ib.offset, mapped)", "w8_drawn16 = true;",
+              "return {(VkBuffer)(uintptr_t)r->dst_buffer, r->dst(mapped)};",
+              "if (!restart) (!r ? w8_tally.off_8bit : r->at_draw() ? w8_tally.off_at_draw : w8_tally.off_ahead)"], "widen8_range")
+    if "usable(" in draw or "usable(" in (VK / "widen8.h").read_text(encoding="utf-8"):
+        raise SystemExit("the private API's special case is back: mapped() is right on both builds")
     perf = function(draw, "static void perf_drawn(VkCommandBuffer cmd, const Program& p, const DrawArgs& d, VkPrimitiveTopology topo,")
     if "f.index8 = d.indexed && d.itype == 0 && d.prim != NVN_DRAW_PRIMITIVE_QUADS && !w8_drawn16;" not in perf:
         raise SystemExit("perf_drawn: PerfInstr's L3 counts a draw bound with widened indices as one MoltenVK splits for")
@@ -138,8 +225,9 @@ def bind_checks(draw):
     if "widen8_report(when);" not in rep:
         raise SystemExit("draw_index8_report: the widening is not reported with the frame statistics")
     wr = function(draw, "void widen8_report(const char* when) {")
-    if "if (!dev.widen8 && !t.passes.load()) return;" not in wr:
-        raise SystemExit("widen8_report: it prints where the widening was never on")
+    need(wr, ["if (!dev.widen8 && !dev.index8_raw && !made) return;", "w8_census_word(w8_pipe(), widen8::kCensusAhead)",
+              "w8_census_word(w8_pipe(), widen8::kCensusAtDraw)", "t.off_ahead.load()", "t.off_at_draw.load()", "t.off_8bit.load()",
+              "t.at_draw_splits.load()", "t.at_draw_unbound.load()"], "widen8_report")
 
 
 def replay_checks():
@@ -166,12 +254,19 @@ def shader_checks():
     if '#include "widen8_pair.glsl"' not in shader or "layout(local_size_x = 64) in;" not in shader or \
             "constexpr uint32_t kGroup = 64;" not in header or "widen8_pair(gl_GlobalInvocationID.x);" not in shader:
         raise SystemExit("widen8.comp does not run widen8_pair.glsl, the code the CPU test runs, in groups of kGroup")
+    if "layout(std430, binding = 2) buffer Census { uint census_words[]; };" not in shader:
+        raise SystemExit("widen8.comp: no census at binding 2, the third buffer widen8_before_pass pushes")
+    pair = (VK / "shaders" / "widen8_pair.glsl").read_text(encoding="utf-8")
+    if "if (pc.restart == 0u && ff != 0u) atomicAdd(census_words[pc.census], ff);" not in pair:
+        raise SystemExit("widen8_pair.glsl: the 0xFF met zero-extended are not counted in census word pc.census")
 
 
 def docs_checks():
     docs = (ROOT / "docs" / "development.md").read_text(encoding="utf-8")
     if "| `RX_VK_WIDEN8=0` or `1` |" not in docs or "`widen8` as `RX_VK_WIDEN8=1`" not in docs:
         raise SystemExit("docs/development.md: RX_VK_WIDEN8 or the bench's widen8 arm is not described")
+    if "| `RX_VK_INDEX8_RAW=0` or `1` |" not in docs or "`RX_VK_INDEX8_RAW` as it is, on in both by default" not in docs:
+        raise SystemExit("docs/development.md: RX_VK_INDEX8_RAW, or that it is on in both of the bench's widen8 arms, is not described")
 
 
 def spirv_words(text):
@@ -185,6 +280,7 @@ def main():
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
     gate_checks()
     widening_checks(draw)
+    at_draw_checks(draw)
     bind_checks(draw)
     replay_checks()
     shader_checks()

@@ -66,7 +66,8 @@ struct Device {
          coop_matrix = false,   // (VK_KHR_cooperative_matrix with its feature)
          native_mma = false,    // (HMMA on it: the cooperative matrix test passed, vk_coopmat.cpp)
          index8_size = false,   // (VK_KHR_maintenance5 on for vendor fix index8_size: a direct draw's 8-bit indices bound with their size)
-         widen8 = false;        // (vendor fix widen8 with push descriptors: a pass's 8-bit indices widened by LS before it, widen8.h)
+         widen8 = false,        // (vendor fix widen8 with push descriptors: a pass's 8-bit indices widened by LS before it, widen8.h)
+         index8_raw = false;    // (vendor fix index8_raw with push descriptors: restart-off 8-bit draws fetch 0xFF as vertex 255, widen8.h)
     bool float_atomic_add = false;   // (longshot) VK_EXT_shader_atomic_float's shaderBufferFloat32AtomicAdd: the translator's float adds
     bool eds3_polygon = false, eds3_clamp = false, eds3_blend = false, eds3_a2c = false;
     bool swapchain_colorspace = false;   // (longshot) VK_EXT_swapchain_colorspace: HDR10 surfaces are listed

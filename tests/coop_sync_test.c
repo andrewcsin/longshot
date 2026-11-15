@@ -3520,6 +3520,205 @@ static void check_member_acceptance(void) {
     puts("coop-sync-test: member acceptance: unaccepted, accepted, removed, left and changed session");
 }
 
+// ---- Consent keeps what it was given (the user's decision of 15 November): a friend this player accepted stays shown and
+// stays a chat partner while the room's members change; the newcomer gets nothing until it is accepted; the room's terms
+// still withdraw everyone. coop_sync_presence is what the game side may show now: the terms' number (0: none) and the
+// accepted members with the sessions they were accepted on.
+
+static CoopPresence presence_of(CoopSync *e, uint64_t now) {
+    CoopPresence p;
+    int has = coop_sync_presence(e, &p, now);
+    if (!has) p.terms = 0, p.members = 0;
+    return p;
+}
+
+static const CoopOfferMember *offer_member(const CoopOffer *o, int id) {
+    for (int i = 0; i < o->n; i++)
+        if (o->member[i].id == id) return &o->member[i];
+    return NULL;
+}
+
+static void check_consent_keep(void) {
+    const char *code = "CKEEP1";
+    Net net = {0};
+    Game a, b, c, d;
+    game_init(&a, 1, 0xCC01), game_init(&b, 2, 0xCC02), game_init(&c, 3, 0xCC03), game_init(&d, 4, 0xCC04);
+    defaults(&a, 1), defaults(&b, 0), defaults(&c, 0), defaults(&d, 1);
+    net.games[0] = &a, net.games[1] = &b, net.games[2] = &c, net.games[3] = &d;
+    net.present[0] = net.present[1] = 1;
+    // A and B accept each other (every offer, as with accept=always); from then on their players accept by hand
+    uint64_t now = run(&net, (net_roster(&net, code, 1000), 1000), 4000);
+    a.ask = b.ask = 1;
+    CoopPresence pa = presence_of(a.eng, now), pb = presence_of(b.eng, now);
+    const uint32_t terms = pa.terms, termsb = pb.terms;   // (each game's numbers are keyed with its own start's random value)
+    CHECK(terms && pa.members == 1u << 2 && pa.session[2] == b.session && pb.terms == termsb && pb.members == 1u << 1 && pb.session[1] == a.session,
+          "keep: two players that accepted each other are presented to each other (terms %08x %08x, masks %x %x)", pa.terms, pb.terms, pa.members, pb.members);
+
+    // C appears and is silent about who it is: for 2 s (the offer waits), then for good (unidentified)
+    net.present[2] = 1, net.mute[3] = 1;
+    now = run(&net, (net_roster(&net, code, now), now), 2000);
+    CoopOffer o;
+    pa = presence_of(a.eng, now), pb = presence_of(b.eng, now);
+    CHECK(!coop_sync_offer(a.eng, &o, now) && pa.terms == terms && pa.members == 1u << 2 && pb.terms == termsb && pb.members == 1u << 1,
+          "keep: a newcomer that appeared 2 s ago hides nobody (terms %08x, masks %x %x)", pa.terms, pa.members, pb.members);
+    now = run(&net, (net_roster(&net, code, now), now), 9000);
+    pa = presence_of(a.eng, now), pb = presence_of(b.eng, now);
+    CHECK(coop_sync_offer(a.eng, &o, now) && o.unidentified == 1 && !o.accepted && !coop_sync_accept(a.eng, o.token),
+          "keep: the whole room is not accepted while C is unidentified, and the player cannot accept it (unidentified %d, accepted %d)", o.unidentified, o.accepted);
+    CHECK(pa.terms == terms && pa.members == 1u << 2 && pb.terms == termsb && pb.members == 1u << 1 &&
+          !coop_sync_member_accepted(a.eng, 3, c.session),
+          "keep: C, silent for 11 s, takes nothing from A and B and hides nobody (terms %08x, masks %x %x)", pa.terms, pa.members, pb.members);
+    const CoopOfferMember *m = offer_member(&o, 2), *mc = offer_member(&o, 3);
+    CHECK(m && m->accepted && mc && !mc->accepted && !mc->heard, "keep: the offer lists B accepted and C not (B %d, C %d)", m ? m->accepted : -1, mc ? mc->accepted : -1);
+
+    // C says who it is: pending, until each player accepts it for itself
+    net.mute[3] = 0;
+    now = run(&net, (net_roster(&net, code, now), now), 4000);
+    pa = presence_of(a.eng, now), pb = presence_of(b.eng, now);
+    coop_sync_offer(a.eng, &o, now);
+    m = offer_member(&o, 2), mc = offer_member(&o, 3);
+    CHECK(o.pending == 1 && !o.accepted && o.token && m && m->accepted && mc && mc->heard && !mc->accepted,
+          "keep: an identified newcomer is pending, the friend accepted (pending %d, accepted %d)", o.pending, o.accepted);
+    CHECK(pa.terms == terms && pa.members == 1u << 2 && pb.terms == termsb && pb.members == 1u << 1,
+          "keep: the identified newcomer is in nobody's mask yet (masks %x %x)", pa.members, pb.members);
+    const uint32_t epoch_before = pa.rules.epoch;
+    CHECK(coop_sync_accept(a.eng, o.token), "keep: A accepts the room with C in it");
+    now = run(&net, now, 3000);   // the maker admits C to the pools: a new charter epoch, the same terms
+    pa = presence_of(a.eng, now), pb = presence_of(b.eng, now);
+    CHECK(pa.terms == terms && pa.members == (1u << 2 | 1u << 3) && pa.session[3] == c.session && pb.terms == termsb && pb.members == 1u << 1 && pb.rules.epoch > epoch_before,
+          "keep: A shows B and C and B only A, the charter epoch moved (%u to %u) and the terms did not (%08x)", epoch_before, pb.rules.epoch, pb.terms);
+    coop_sync_offer(b.eng, &o, now);
+    CHECK(coop_sync_accept(b.eng, o.token), "keep: B accepts the room with C in it");
+    now = run(&net, now, 2000);
+    pa = presence_of(a.eng, now), pb = presence_of(b.eng, now);
+    CHECK(pa.terms == terms && pa.members == (1u << 2 | 1u << 3) && pb.terms == termsb && pb.members == (1u << 1 | 1u << 3),
+          "keep: once B accepted too the three see each other, in the same terms (masks %x %x)", pa.members, pb.members);
+
+    // B leaves: A and C keep each other, and nobody's terms move
+    net.present[1] = 0;
+    now = run(&net, (net_roster(&net, code, now), now), 1000);
+    pa = presence_of(a.eng, now);
+    CHECK(pa.terms == terms && pa.members == 1u << 3 && pa.session[3] == c.session, "keep: B left: A keeps C (terms %08x, mask %x)", pa.terms, pa.members);
+    coop_sync_offer(a.eng, &o, now);
+    CHECK(o.accepted && !o.pending, "keep: a member that left leaves nobody pending (accepted %d, pending %d)", o.accepted, o.pending);
+    // B comes back in a new session with the key it had: it proves the session and is accepted again, as ever
+    b.session ^= 0x5a, net.present[1] = 1;
+    net_roster(&net, code, now);
+    pa = presence_of(a.eng, now);
+    CHECK(pa.terms == terms && pa.members == 1u << 3 && !coop_sync_member_accepted(a.eng, 2, b.session),
+          "keep: B back in a new session is out of the mask until it proves the session, C stays (mask %x)", pa.members);
+    now = run(&net, (net_roster(&net, code, now), now), 4000);
+    pa = presence_of(a.eng, now);
+    CHECK(pa.terms == terms && pa.members == (1u << 2 | 1u << 3) && pa.session[2] == b.session, "keep: and in it again (mask %x)", pa.members);
+
+    // C's game starts again: another key, a stranger until it is accepted; B stays
+    game_free(&c);
+    game_init(&c, 3, 0xCC13);
+    defaults(&c, 0);
+    net.games[2] = &c;
+    c.session ^= 0x33;
+    now = run(&net, (net_roster(&net, code, now), now), 4000);
+    pa = presence_of(a.eng, now);
+    coop_sync_offer(a.eng, &o, now);
+    CHECK(pa.terms == terms && pa.members == 1u << 2 && o.pending == 1, "keep: a restarted game is a new member: pending, B stays (mask %x, pending %d)", pa.members, o.pending);
+    coop_sync_accept(a.eng, o.token);
+    now = run(&net, now, 3000);
+    pa = presence_of(a.eng, now);
+    CHECK(pa.members == (1u << 2 | 1u << 3), "keep: and shown once accepted (mask %x)", pa.members);
+
+    // a newcomer that carries rules signed by another key (D made a room of its own under the same secret): it is not accepted, so its charter does not
+    // count against the friends; the offer still says so
+    net.present[3] = 1;
+    now = run(&net, (net_roster(&net, code, now), now), 8000);
+    pa = presence_of(a.eng, now);
+    coop_sync_offer(a.eng, &o, now);
+    CHECK(o.disagree && !pa.disagree && pa.terms == terms && pa.members == (1u << 2 | 1u << 3),
+          "keep: a newcomer's other charter is a disagreement of the offer (%d), not of the friends (%d), and hides nobody (mask %x)", o.disagree, pa.disagree, pa.members);
+    net.present[3] = 0;
+    now = run(&net, (net_roster(&net, code, now), now), 2000);
+
+    // the rules change: everyone is withdrawn, in every game, until each accepts the new terms
+    settings(&a, 1, COOP_MODE_OWN, COOP_MODE_OWN, COOP_MODE_OWN, COOP_MODE_OWN, COOP_MODE_OWN);
+    now = run(&net, now, 4000);
+    pa = presence_of(a.eng, now), pb = presence_of(b.eng, now);
+    CHECK(!pa.terms && !pa.members && !pb.terms && !pb.members, "withdraw: a rules change takes everyone from everybody (terms %08x %08x, masks %x %x)", pa.terms, pb.terms, pa.members, pb.members);
+    coop_sync_offer(b.eng, &o, now);
+    CHECK(!o.accepted && o.token && coop_sync_accept(b.eng, o.token), "withdraw: B accepts the new rules");
+    now = run(&net, now, 1000);
+    pb = presence_of(b.eng, now);
+    CHECK(pb.terms && pb.terms != termsb && pb.members == (1u << 1 | 1u << 3), "withdraw: and sees the friends again under other terms (terms %08x, mask %x)", pb.terms, pb.members);
+    settings(&a, 1, COOP_MODE_SHARED, COOP_MODE_POOL, COOP_MODE_OWN, COOP_MODE_OWN, COOP_MODE_SHARED);   // the rules back as they were
+    now = run(&net, now, 4000);
+    pb = presence_of(b.eng, now);
+    CHECK(!pb.terms && !pb.members, "withdraw: the rules changed again are another change, not the old acceptance (terms %08x)", pb.terms);
+
+    game_free(&a), game_free(&b), game_free(&c), game_free(&d);
+    free(net.q);
+    puts("coop-sync-test: consent keeps: a newcomer, unidentified, identified, accepted, a leave, a rejoin and a restart move nobody else; a rules change withdraws all");
+}
+
+// The same on a temporary copy, where the acceptance is see and talk only and bound to the sessions it saw.
+static void check_consent_keep_copy(void) {
+    const char *code = "CKEEP2";
+    Net net = {0};
+    Game a, b, c;
+    game_init(&a, 1, 0xCD01), game_init(&b, 2, 0xCD02), game_init(&c, 3, 0xCD03);
+    defaults(&a, 1), defaults(&b, 0), defaults(&c, 0);
+    coop_sync_temporary(a.eng, 1), coop_sync_temporary(b.eng, 1), coop_sync_temporary(c.eng, 1);
+    net.games[0] = &a, net.games[1] = &b, net.games[2] = &c;
+    net.present[0] = net.present[1] = 1;
+    uint64_t now = run(&net, (net_roster(&net, code, 1000), 1000), 4000);
+    CoopOffer o;
+    coop_sync_offer(a.eng, &o, now);
+    CHECK(coop_sync_presence_accept(a.eng, o.token), "copy keep: A accepts to see and talk");
+    coop_sync_offer(b.eng, &o, now);
+    CHECK(coop_sync_presence_accept(b.eng, o.token), "copy keep: B accepts to see and talk");
+    CoopPresence pa = presence_of(a.eng, now), pb = presence_of(b.eng, now);
+    const uint32_t terms = pa.terms, termsb = pb.terms;   // (each game's numbers are keyed with its own start's random value)
+    CHECK(terms && pa.members == 1u << 2 && pb.members == 1u << 1 && pb.terms == termsb, "copy keep: they see each other (masks %x %x)", pa.members, pb.members);
+    // C appears, silent: nothing moves, and the whole-offer flag says the room is not all accepted
+    net.present[2] = 1, net.mute[3] = 1;
+    now = run(&net, (net_roster(&net, code, now), now), 9000);
+    pa = presence_of(a.eng, now);
+    CHECK(pa.terms == terms && pa.members == 1u << 2, "copy keep: an unidentified newcomer hides nobody (mask %x)", pa.members);
+    coop_sync_offer(a.eng, &o, now);
+    CHECK(!o.presence_accepted && o.unidentified == 1 && !coop_sync_presence_accept(a.eng, o.token), "copy keep: the whole offer is not accepted and cannot be (presence %d)", o.presence_accepted);
+    net.mute[3] = 0;
+    now = run(&net, (net_roster(&net, code, now), now), 4000);
+    pa = presence_of(a.eng, now);
+    coop_sync_offer(a.eng, &o, now);
+    CHECK(pa.terms == terms && pa.members == 1u << 2 && !o.presence_accepted && o.pending == 1, "copy keep: C identified is pending, B stays (mask %x, pending %d)", pa.members, o.pending);
+    CHECK(coop_sync_presence_accept(a.eng, o.token), "copy keep: A accepts C");
+    pa = presence_of(a.eng, now), pb = presence_of(b.eng, now);
+    CHECK(pa.terms == terms && pa.members == (1u << 2 | 1u << 3) && pb.members == 1u << 1, "copy keep: A shows both, B still only A (masks %x %x)", pa.members, pb.members);
+    coop_sync_offer(a.eng, &o, now);
+    CHECK(o.presence_accepted, "copy keep: and A's whole offer is accepted");
+    // B leaves: A keeps C and the whole offer stays accepted
+    net.present[1] = 0;
+    now = run(&net, (net_roster(&net, code, now), now), 1000);
+    pa = presence_of(a.eng, now);
+    coop_sync_offer(a.eng, &o, now);
+    CHECK(pa.terms == terms && pa.members == 1u << 3 && o.presence_accepted, "copy keep: B left: A keeps C and its offer stays accepted (mask %x, accepted %d)", pa.members, o.presence_accepted);
+    // B comes back in a new session: a new member on a copy, pending, however it is named
+    b.session ^= 0x5a, net.present[1] = 1;
+    now = run(&net, (net_roster(&net, code, now), now), 4000);
+    pa = presence_of(a.eng, now);
+    coop_sync_offer(a.eng, &o, now);
+    CHECK(pa.terms == terms && pa.members == 1u << 3 && !o.presence_accepted && o.pending == 1, "copy keep: B back is pending, C stays (mask %x)", pa.members);
+    // the rules change: everyone, for good
+    settings(&a, 1, COOP_MODE_OWN, COOP_MODE_OWN, COOP_MODE_OWN, COOP_MODE_OWN, COOP_MODE_OWN);
+    now = run(&net, now, 4000);
+    pa = presence_of(a.eng, now), pb = presence_of(b.eng, now);
+    CHECK(!pa.terms && !pa.members && !pb.terms && !pb.members, "copy withdraw: a rules change takes everyone (masks %x %x)", pa.members, pb.members);
+    settings(&a, 1, COOP_MODE_SHARED, COOP_MODE_POOL, COOP_MODE_OWN, COOP_MODE_OWN, COOP_MODE_SHARED);
+    now = run(&net, now, 4000);
+    pa = presence_of(a.eng, now);
+    CHECK(!pa.terms && !pa.members, "copy withdraw: the old rules back do not bring the old acceptance back (terms %08x)", pa.terms);
+    game_free(&a), game_free(&b), game_free(&c);
+    free(net.q);
+    puts("coop-sync-test: consent keeps on a copy: a member's change moves only that member; the rules withdraw all for good");
+}
+
 int main(void) {
     fails = 0;
     if (getenv("COOP_ADVERSARY")) {
@@ -3527,6 +3726,8 @@ int main(void) {
         return fails != 0;
     }
     check_member_acceptance();
+    check_consent_keep();
+    check_consent_keep_copy();
     check_algebra();
     check_rooms(0, 2, 1);
     check_rooms(30, 4, 1);

@@ -624,7 +624,7 @@ int hos_coop_players_assets(void) { return assets_ready; }
 static int playing;
 static int *native_playing, *native_presence_play;
 static uint64_t owner_save = 1, owner_area = 1;
-static uint32_t owner_offer = 1, owner_rules = 1;
+static uint32_t owner_offer = 1, owner_rules = 1, owner_terms = 1;
 static uint32_t accepted;
 static int hos_oot_coop_playing(void) { return native_playing ? *native_playing : playing; }
 static int hos_oot_coop_presence_play(void) {
@@ -661,7 +661,7 @@ static void owner_context(void) {
     CoopGameplayContext c = {0};
     c.version = COOP_GAMEPLAY_VERSION, c.size = sizeof c;
     c.capabilities = presence ? COOP_GAMEPLAY_PRESENTATION : 0;
-    c.offer = owner_offer, c.rules_epoch = owner_rules, c.room_session = 11, c.save_generation = owner_save, c.area_generation = owner_area;
+    c.offer = owner_offer, c.rules_epoch = owner_rules, c.terms = owner_terms, c.room_session = 11, c.save_generation = owner_save, c.area_generation = owner_area;
     for (int i = 0; i < view.n; i++)
         if (accepted & (1u << view.member[i].id)) c.accepted_session[view.member[i].id] = view.member[i].session;
     coop_gameplay_publish(&gameplay, &c);
@@ -921,7 +921,7 @@ static void fresh(void) {
     memset(&P, 0, sizeof P), P.lock = 7;   /* (7: the store's lock, for store_busy) */
     memset(&gameplay, 0, sizeof gameplay), presence = 1;
     native_playing = native_presence_play = NULL;
-    owner_save = owner_area = 1, owner_offer = owner_rules = 1;
+    owner_save = owner_area = 1, owner_offer = owner_rules = owner_terms = 1;
     allocations = refuse_alloc = 0;
     memset(calls, 0, sizeof calls);
     log_clear();
@@ -1936,6 +1936,52 @@ static void hide_cause(void) {
     if (!failures) puts("PASS hide cause: withdrawn permission, game stopped, grace expired, room left each say their own reason");
 }
 
+/* A friend's body is not taken away by the room's other members: a newcomer (the engine's offer number covers the member list), its
+   identity, the maker admitting it to the pools (the charter's epoch), its acceptance and its leave leave member 2's body as it is, with
+   no new actor made and nothing logged as hidden; the room's terms changing still takes it (the rules are what the permission is for),
+   and so does the member's own binding. Member 3's pose is taken only while it is accepted. */
+static void consent_keep(void) {
+    fresh();
+    ini_players = 1;
+    room(3);
+    hos_oot_coop_players_start();
+    their_pseq = 0;
+    link_at("Forest", 10, 5, 20, 0.5f);
+    frame(16);
+    accepted = 1u << 2;
+    they_are_at("Forest", 12, 5, 24, 1.0f, COOP_POS_IN_WORLD);
+    frame(16);
+    CHECK(P.puppet[2].state == PP_SHOWN);
+    const unsigned made = P.made;
+    log_clear();
+    for (int step = 0; step < 7; step++) {
+        if (step == 0) view.n = 3, view.member[2].id = 3, view.member[2].session = 33, view.version++, owner_offer++, view_fn(&view, NULL);   /* C joins */
+        if (step == 1) {                                                               /* C says who it is, and speaks: nobody accepted it */
+            uint8_t b[COOP_MAX_MESSAGE];
+            owner_offer++;
+            pos_fn(3, b, pos_bytes(b, 1, (uint32_t)now_ms, "Forest", 14, 5, 22, 0.5f, COOP_POS_IN_WORLD), NULL);
+            CHECK(P.store.r[3].n == 0);
+        }
+        if (step == 2) owner_rules++, owner_offer++;                                   /* the maker admits it: the charter's epoch */
+        if (step == 3) accepted |= 1u << 3, owner_offer++;                             /* this player accepts it */
+        if (step == 4) {                                                               /* its pose is taken now, and not before */
+            uint8_t b[COOP_MAX_MESSAGE];
+            pos_fn(3, b, pos_bytes(b, 2, (uint32_t)now_ms, "Forest", 14, 5, 22, 0.5f, COOP_POS_IN_WORLD), NULL);
+            CHECK(P.store.r[3].n == 1);
+        }
+        if (step == 5) accepted &= ~(1u << 3), view.n = 2, view.version++, owner_offer++, view_fn(&view, NULL);   /* C leaves */
+        if (step == 6) owner_offer++, owner_rules++;                                   /* the room's charter moves for another reason */
+        they_are_at("Forest", 12.0f + (float)step, 5, 24, 1.0f, COOP_POS_IN_WORLD);
+        frame(16), frame(16);
+        CHECK(P.puppet[2].state == PP_SHOWN && P.made == made && !logged("is hidden"));
+    }
+    /* what the permission is for still takes everything: the terms (the rules, the key, the save) */
+    owner_terms++;
+    frame(16);
+    CHECK(P.puppet[2].state == PP_NONE && logged("is hidden"));
+    if (!failures) puts("PASS consent keep: a friend's body stays over a newcomer, its identity, the admission, its acceptance and its leave; the terms take it");
+}
+
 /* ---- the dense pose trace (HOS_COOP_POSE_TRACE): unset it costs nothing, set it follows every update of Link and of a shown body */
 
 static unsigned char *trace_bytes;
@@ -2161,6 +2207,7 @@ int main(int argc, char **argv) {
     hud_privacy();
     version_notice();
     hide_cause();
+    consent_keep();
     pose_trace(argc > 2 ? argv[2] : ".");
     if (failures) { fprintf(stderr, "%d checks failed\n", failures); return 1; }
     printf("coop players: all checks passed\n");

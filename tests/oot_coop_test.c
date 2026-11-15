@@ -141,8 +141,10 @@ int hos_oot_current_map(char *out, size_t cap) { (void)out; (void)cap; return 0;
 static int chat_safe, chat_accepted;
 static uint32_t chat_members, chat_epoch;
 void hos_coop_chat_start(void) {}
+static int chat_enabled;
 void hos_coop_chat_room(const CoopView *v, const CoopOffer *o, uint32_t mask) {
     chat_accepted = v && v->state == COOP_JOINED && o && o->accepted;
+    chat_enabled = chat_accepted && !o->disagree && !o->unidentified;   /* (as host/coop_chat.c's coop_chat_room decides it) */
     chat_members = mask;
     chat_epoch = o ? o->rules.epoch : 0;
 }
@@ -315,6 +317,149 @@ static void check_consent_publication(void) {
     CHECK(!presented_members && !chat_accepted && !chat_members && !chat_epoch && !chat_safe);
     G.eng = NULL;
     coop_sync_free(one), coop_sync_free(two);
+}
+
+/* ---- friends kept: three real engines meet and the host publishes A's consent (the user's decision of 15 November): a
+   member that joins, is silent about who it is, identifies, is accepted, or one that leaves, moves nobody else's body,
+   label or chat, in the frames between the session's publication and the consent callback too; the rules still take
+   everyone. B's body ticket is the witness: it works only while nothing about B or the room's terms changed. */
+typedef struct { CoopSync *e[4]; int present[4]; unsigned silent; } Mesh;
+typedef struct { Mesh *m; int from; } MeshLink;
+static int mesh_send(int member, uint8_t kind, const uint8_t *bytes, size_t n, void *user) {
+    MeshLink *l = user;
+    for (int to = 1; to <= 3; to++) {
+        if (to == l->from || !l->m->present[to] || (member && member != to) || (l->m->silent >> l->from & 1)) continue;
+        coop_sync_receive(l->m->e[to], l->from, kind, bytes, n, now_ms);
+    }
+    return 1;
+}
+static void mesh_run(Mesh *m, unsigned ms) {
+    for (unsigned t = 0; t < ms; t += 50) {
+        now_ms += 50;
+        for (int id = 1; id <= 3; id++) {
+            MeshLink l = {m, id};
+            if (m->present[id]) coop_sync_tick(m->e[id], now_ms, mesh_send, &l);
+        }
+    }
+}
+static const uint64_t mesh_session[4] = {0, 101, 202, 303};
+static void mesh_roster(Mesh *m) {
+    int ids[3], n = 0;
+    uint64_t sessions[3];
+    for (int id = 1; id <= 3; id++)
+        if (m->present[id]) ids[n] = id, sessions[n++] = mesh_session[id];
+    for (int id = 1; id <= 3; id++)
+        if (m->present[id]) coop_sync_room(m->e[id], "KEEPS1", id, ids, sessions, n, 1, now_ms);
+}
+/* the live view of A (the session's): who is present now, one version later */
+static void mesh_live(const Mesh *m) {
+    current_view.state = COOP_JOINED, current_view.self = 1, current_view.session = 101, current_view.n = 0, current_view.version++;
+    for (int id = 1; id <= 3; id++)
+        if (m->present[id]) current_view.member[current_view.n++] = (CoopPeer){.id = id, .session = mesh_session[id]};
+}
+static int body_ok(void *game, const void *payload) { (void)game; (void)payload; return 1; }
+static int ticket_works(const CoopGameplayTicket *t) { int pose = 0; return coop_gameplay_dispatch(&G.gameplay, t, &pose, sizeof pose, NULL); }
+
+static void check_consent_keep_publication(void) {
+    Mesh m = {0};
+    uint8_t seed[32] = {0};
+    CoopRules rules;
+    coop_rules_default(&rules);
+    CHECK(coop_feature_set(&rules, COOP_RULE_PRESENCE, COOP_PRESENCE_SUPPORTED));
+    for (int id = 1; id <= 3; id++) {
+        m.e[id] = coop_sync_new((uint64_t)id, 77);
+        seed[0] = (uint8_t)id, coop_sync_seed(m.e[id], seed);
+        char name[8];
+        snprintf(name, sizeof name, "P%d", id);
+        coop_sync_name(m.e[id], name);
+        coop_sync_settings(m.e[id], &rules, id == 1);
+    }
+    m.present[1] = m.present[2] = 1;
+    mesh_roster(&m);
+    mesh_run(&m, 4000);
+    G.eng = m.e[1];
+    G.gameplay = (CoopGameplay){0};
+    G.bound = G.gate = G.loaded = 1, G.save_generation = G.area_generation = 1, G.presence = 0;
+    const CoopGameplayWriter bodies = {COOP_GAMEPLAY_VERSION, sizeof bodies, COOP_GAMEPLAY_BODIES, COOP_GAMEPLAY_PRESENTATION, sizeof(int), body_ok};
+    CHECK(coop_gameplay_register(&G.gameplay, &bodies));
+    memset(&current_view, 0, sizeof current_view);
+    mesh_live(&m);
+    G.view = current_view;
+    CoopOffer o;
+    CHECK(coop_sync_offer(m.e[1], &o, now_ms) && coop_sync_accept(m.e[1], o.token));
+    coop_sync_copied(m.e[1], 1);
+    publish_members();
+    gameplay_context_locked();
+    CoopGameplayTicket tb, tc;
+    CHECK(presented_members == 1u << 2 && chat_enabled && chat_members == 1u << 2 && hits_share && G.presence == COOP_PRESENCE_SUPPORTED);
+    CHECK(coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_BODIES, 2, 202, &tb) && ticket_works(&tb));
+
+    /* C appears: in the frames before the engine hears of it, then in the engine, silent about who it is */
+    m.present[3] = 1, m.silent = 1u << 3;
+    mesh_live(&m);
+    gameplay_context_locked();   /* (the game thread's frame between the session's publication and the callback) */
+    CHECK(G.presence && ticket_works(&tb) && !G.gameplay.context.accepted_session[3]);
+    mesh_roster(&m);
+    G.view = current_view;
+    publish_members();
+    CHECK(presented_members == 1u << 2 && chat_enabled && chat_members == 1u << 2 && accepted_members == 1u << 2 && hits_share);
+    CHECK(ticket_works(&tb) && G.presence);   /* publish_members can only narrow: it has not taken B's ticket */
+    mesh_run(&m, 2000);
+    publish_members();
+    gameplay_context_locked();
+    CHECK(presented_members == 1u << 2 && chat_enabled && ticket_works(&tb) && G.presence);
+    mesh_run(&m, 9000);
+    publish_members();
+    gameplay_context_locked();
+    CHECK(coop_sync_offer(m.e[1], &o, now_ms) && o.unidentified == 1 && !o.accepted);
+    CHECK(presented_members == 1u << 2 && chat_enabled && chat_members == 1u << 2 && ticket_works(&tb) && G.presence &&
+          !G.gameplay.context.accepted_session[3] && !(G.gameplay.context.capabilities & COOP_GAMEPLAY_DURABLE));
+
+    /* C says who it is: pending until A accepts it */
+    m.silent = 0;
+    mesh_run(&m, 4000);
+    publish_members();
+    gameplay_context_locked();
+    CHECK(coop_sync_offer(m.e[1], &o, now_ms) && !o.unidentified && !o.accepted);
+    CHECK(presented_members == 1u << 2 && chat_enabled && chat_members == 1u << 2 && accepted_members == 1u << 2 && ticket_works(&tb));
+
+    /* A accepts it: C is shown and talks; B's ticket is not touched, nor by the maker admitting C to the pools */
+    CHECK(coop_sync_accept(m.e[1], o.token));
+    const uint32_t epoch = o.rules.epoch;
+    publish_members();
+    gameplay_context_locked();
+    CHECK(presented_members == (1u << 2 | 1u << 3) && chat_members == (1u << 2 | 1u << 3) && chat_enabled && ticket_works(&tb));
+    CHECK(G.gameplay.context.accepted_session[3] == 303 && coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_BODIES, 3, 303, &tc) && ticket_works(&tc));
+    mesh_run(&m, 3000);
+    publish_members();
+    gameplay_context_locked();
+    CHECK(coop_sync_offer(m.e[1], &o, now_ms) && o.rules.epoch > epoch && o.accepted);
+    CHECK(presented_members == (1u << 2 | 1u << 3) && ticket_works(&tb) && ticket_works(&tc));
+
+    /* B leaves: A and C keep each other; in the frame before the engine hears of it nothing is lost either */
+    m.present[2] = 0;
+    mesh_live(&m);
+    gameplay_context_locked();
+    CHECK(G.presence && !ticket_works(&tb) && ticket_works(&tc) && !G.gameplay.context.accepted_session[2] && G.gameplay.context.accepted_session[3] == 303);
+    mesh_roster(&m);
+    G.view = current_view;
+    publish_members();
+    CHECK(presented_members == 1u << 3 && chat_members == 1u << 3 && chat_enabled && ticket_works(&tc) && G.presence);
+    gameplay_context_locked();
+    CHECK(ticket_works(&tc) && G.presence);
+
+    /* the maker's rules change: everyone is withdrawn, at once */
+    CHECK(coop_feature_set(&rules, COOP_RULE_PRESENCE, COOP_PRESENCE_SUPPORTED & ~COOP_PRESENCE_HEALTH));
+    coop_sync_settings(m.e[1], &rules, 1);
+    mesh_run(&m, 3000);
+    publish_members();
+    CHECK(!presented_members && !chat_enabled && !chat_members && !hits_share && !ticket_works(&tc));
+    gameplay_context_locked();
+    CHECK(!G.presence && !ticket_works(&tc));
+
+    G.eng = NULL;
+    for (int id = 1; id <= 3; id++) coop_sync_free(m.e[id]);
+    if (!failures) puts("PASS: three real engines: a newcomer (silent, identified, accepted) and a leave move nobody else's body, chat or ticket; the rules take everyone");
 }
 
 static void check_accept_log(int mode) {
@@ -834,6 +979,7 @@ int main(int argc, char **argv) {
 #endif
 
     check_consent_publication();
+    check_consent_keep_publication();
     check_accept_log(COOP_ROOM_COOP);
     check_accept_log(COOP_ROOM_PVP_SETUP);
     if (failures) {

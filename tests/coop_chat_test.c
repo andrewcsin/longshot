@@ -116,13 +116,60 @@ static void receive_cases(void) {
     offer.accepted = 1; coop_chat_room(&s, &view, &offer, 4, 23000);
     message(1, "replay", 6); assert(!coop_chat_receive(&s, 2, 202, packet, packet_n, 24000));
     message(5, "fresh", 5); assert(coop_chat_receive(&s, 2, 202, packet, packet_n, 24000));
-    offer.rules.epoch++; coop_chat_room(&s, &view, &offer, 4, 25000);
+    offer.rules.epoch++; assert(coop_feature_set(&offer.rules, COOP_RULE_NAMES, 1)); coop_chat_room(&s, &view, &offer, 4, 25000);
     message(6, "old rules", 9); assert(!coop_chat_receive(&s, 2, 202, packet, packet_n, 26000));
-    assert(coop_chat_snapshot(&s, &feed, 26000, 1) && !feed.count);
+    assert(coop_chat_snapshot(&s, &feed, 26000, 1) && !feed.count);   /* other rules: the lines of the old ones go */
     offer.rules.features.count = 0; coop_chat_room(&s, &view, &offer, 4, 27000);
     assert(!s.permission && !coop_chat_prepare(&s, "no permission", packet, 28000));
     assert(!coop_feature_set(&offer.rules, COOP_RULE_SOCIAL, 2));
     puts("PASS chat-admission: unaccepted/declined/session/rule refusal, mute, duplicate/replay and consumed rate refusals");
+}
+/* The user's decision of 15 November: friends already accepted stay chat partners while the room's members change. The host gives the chat
+   the room's terms and the members this player accepted; a newcomer is in the view and the offer but not in that mask. */
+static void keep_cases(void) {
+    CoopChat s; setup(&s); MkwVkCoopFeed feed;
+    size_t n = message(1, "hello", 5);
+    assert(coop_chat_receive(&s, 2, 202, packet, n, 12000));
+    assert(coop_chat_snapshot(&s, &feed, 12000, 1) && feed.count == 2 && feed.line[0].kind == HOS_COOP_FEED_CHAT);
+    /* C appears and has not said who it is: in the view, in the offer, in no mask; nothing is said of it, nothing of B's is lost */
+    view.n = 3; view.member[2].id = 3; view.member[2].session = 303;
+    offer.n = 2; offer.member[1].id = 3;
+    coop_chat_room(&s, &view, &offer, 4, 13000);
+    assert(s.enabled && s.permission && s.members == 4 && s.peer[2].accepted && !s.peer[3].accepted);
+    assert(coop_chat_snapshot(&s, &feed, 13000, 1) && feed.count == 2 && feed.members == 4 && feed.can_chat);
+    message(2, "from C", 6); assert(!coop_chat_receive(&s, 3, 303, packet, packet_n, 15000));
+    n = message(2, "still here", 10); assert(coop_chat_receive(&s, 2, 202, packet, n, 15000));
+    /* C says who it is: pending, still no partner */
+    offer.member[1].heard = 1; strcpy(offer.member[1].name, "Carol"); strcpy(offer.member[1].key, "5555-6666-7777-8888");
+    coop_chat_room(&s, &view, &offer, 4, 16000);
+    assert(s.members == 4 && !s.peer[3].accepted);
+    message(3, "from C again", 12); assert(!coop_chat_receive(&s, 3, 303, packet, packet_n, 18000));
+    assert(coop_chat_snapshot(&s, &feed, 16000, 1) && feed.count == 3);
+    /* the maker admits C to the pools: the charter's epoch moves and the rules do not. The lines stay, and B's messages carry the new tag */
+    offer.rules.epoch++; coop_chat_room(&s, &view, &offer, 4, 17000);
+    assert(s.enabled && s.permission && coop_chat_snapshot(&s, &feed, 17000, 1) && feed.count == 3);
+    n = message(4, "after the admission", 19); write_le(packet + 1, offer.rules.epoch, 4);
+    assert(coop_chat_receive(&s, 2, 202, packet, n, 20000));
+    n = message(5, "old tag", 7);   /* (the tag of the epoch before the admission) */
+    assert(!coop_chat_receive(&s, 2, 202, packet, n, 22000));
+    /* this player accepts C: it joins the chat, once, and B is not announced again */
+    const int before = s.count;
+    coop_chat_room(&s, &view, &offer, 4 | 8, 23000);
+    assert(s.members == (4 | 8) && s.peer[3].accepted && s.peer[2].accepted && s.count == before + 1);
+    assert(coop_chat_snapshot(&s, &feed, 23000, 1) && feed.line[0].kind == HOS_COOP_FEED_JOIN && feed.line[0].member == 3);
+    n = message(6, "hi from C", 9); write_le(packet + 1, offer.rules.epoch, 4); write_le(packet + 5, 1, 8);
+    assert(coop_chat_receive(&s, 3, 303, packet, n, 25000));
+    /* B leaves: the others see it, and C stays a partner */
+    view.n = 2, view.member[1] = view.member[2], offer.n = 1, offer.member[0] = offer.member[1];
+    coop_chat_room(&s, &view, &offer, 8, 27000);
+    assert(s.enabled && s.permission && s.members == 8 && s.peer[3].accepted && !s.peer[2].present);
+    assert(coop_chat_snapshot(&s, &feed, 27000, 1) && feed.line[0].kind == HOS_COOP_FEED_LEFT && feed.line[0].member == 2);
+    /* a change of the rules or of a permission still takes it all: the lines, the partners */
+    assert(coop_feature_set(&offer.rules, COOP_RULE_SOCIAL, 0));
+    coop_chat_room(&s, &view, &offer, 8, 28000);
+    assert(!s.permission && !coop_chat_prepare(&s, "no permission", packet, 29000));
+    assert(coop_chat_snapshot(&s, &feed, 29000, 1) && !feed.count);
+    puts("PASS chat-keep: a newcomer (silent, identified, admitted, accepted) and a leave leave the other partners and the lines alone; other rules take them");
 }
 static void history_notices(void) {
     CoopChat s; setup(&s); MkwVkCoopFeed feed;
@@ -179,6 +226,6 @@ static void runtime(void) {
     puts("PASS chat-runtime: real callbacks, queue failure/no echo, presentation-only EVENT receive, scene cancellation, off");
 }
 int main(void) {
-    text_cases(); wire_cases(); receive_cases(); history_notices(); runtime();
+    text_cases(); wire_cases(); receive_cases(); keep_cases(); history_notices(); runtime();
     return 0;
 }

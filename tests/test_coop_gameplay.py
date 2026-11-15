@@ -11,13 +11,15 @@ FIXTURE = r'''
 #include <stdio.h>
 #include "coop_gameplay.h"
 static int calls, other_calls;
+static int kept;
 static int write_state(void *game, const void *payload) { calls++; *(int *)game = *(const int *)payload; return 1; }
+static int keep_write(void *game, const void *payload) { (void)game; (void)payload; kept++; return 1; }
 static int other_write(void *game, const void *payload) { (void)game; (void)payload; other_calls++; return 1; }
 static CoopGameplayContext context(void) {
     CoopGameplayContext c = {0};
     c.version = COOP_GAMEPLAY_VERSION; c.size = sizeof c;
     c.capabilities = COOP_GAMEPLAY_PRESENTATION | COOP_GAMEPLAY_DURABLE;
-    c.offer = 9; c.rules_epoch = 3; c.room_session = 101; c.save_generation = 4; c.area_generation = 5;
+    c.offer = 9; c.rules_epoch = 3; c.terms = 7; c.room_session = 101; c.save_generation = 4; c.area_generation = 5;
     c.accepted_session[2] = 202;
     return c;
 }
@@ -53,7 +55,7 @@ int main(void) {
         switch (change) {
         case 0: c.accepted_session[2] = 0; break;
         case 1: c.room_session++; break;
-        case 2: c.rules_epoch++; break;
+        case 2: c.terms++; break;   /* the room's terms (rules, key, save), not the charter's epoch */
         case 3: c.save_generation++; break;
         case 4: c.area_generation++; break;
         default: c.capabilities = 0; break;
@@ -72,6 +74,71 @@ int main(void) {
     c = context(); c.capabilities = 8; coop_gameplay_publish(&owner, &c);
     assert(!coop_gameplay_ticket(&owner, COOP_GAMEPLAY_BODIES, 2, 202, &ticket));
     assert(calls == 1 && !other_calls);
+    /* A presentation ticket is bound to the room's terms, this save and area and its own member, not to the whole
+       context: a newcomer, another member's acceptance, leave or restart, an admission (the charter's epoch) and the
+       whole offer's acceptance change nothing for it. A ticket of any other slot is bound to everything. */
+    {
+        CoopGameplay room = {0};
+        const CoopGameplayWriter bodies = {COOP_GAMEPLAY_VERSION, sizeof bodies, COOP_GAMEPLAY_BODIES, COOP_GAMEPLAY_PRESENTATION, sizeof(int), keep_write};
+        const CoopGameplayWriter progress = {COOP_GAMEPLAY_VERSION, sizeof progress, COOP_GAMEPLAY_PROGRESS, COOP_GAMEPLAY_DURABLE, sizeof(int), keep_write};
+        assert(coop_gameplay_register(&room, &bodies) && coop_gameplay_register(&room, &progress));
+        CoopGameplayTicket friend2, friend3, strict;
+        for (int change = 0; change < 9; change++) {
+            c = context(); c.accepted_session[3] = change == 4 || change == 5 ? 303 : 0;
+            coop_gameplay_publish(&room, &c);
+            assert(coop_gameplay_ticket(&room, COOP_GAMEPLAY_BODIES, 2, 202, &friend2));
+            assert(coop_gameplay_ticket(&room, COOP_GAMEPLAY_PROGRESS, 0, 101, &strict));
+            const int has3 = coop_gameplay_ticket(&room, COOP_GAMEPLAY_BODIES, 3, 303, &friend3);
+            assert(has3 == (change == 4 || change == 5));
+            CoopGameplayContext next = c;
+            switch (change) {
+            case 0: next.accepted_session[3] = 303; break;                    /* a newcomer is accepted */
+            case 1: next.rules_epoch++; break;                                /* the maker admits it: the charter's epoch */
+            case 2: next.offer++; break;                                      /* the offer's number covers the member list */
+            case 3: next.capabilities = COOP_GAMEPLAY_PRESENTATION; break;    /* the whole offer is not accepted now */
+            case 4: next.accepted_session[3] = 0; break;                      /* member 3 leaves */
+            case 5: next.accepted_session[3] = 404; break;                    /* a member that is not 2 changes session */
+            case 6: next.accepted_session[4] = 505; break;                    /* a fourth is accepted */
+            case 7: next.offer = 0; next.rules_epoch = 0; next.capabilities = COOP_GAMEPLAY_PRESENTATION; break;
+            default: next.accepted_session[3] = 303, next.rules_epoch += 5, next.offer += 5; break;
+            }
+            coop_gameplay_publish(&room, &next);
+            int pose = 0;
+            assert(coop_gameplay_dispatch(&room, &friend2, &pose, sizeof pose, NULL));   /* member 2's ticket is untouched */
+            assert(!coop_gameplay_dispatch(&room, &strict, &pose, sizeof pose, NULL));   /* every change of the context ends a strict ticket */
+            if (change == 4) assert(!coop_gameplay_dispatch(&room, &friend3, &pose, sizeof pose, NULL));   /* member 3's own binding ended */
+            if (change == 5) assert(!coop_gameplay_dispatch(&room, &friend3, &pose, sizeof pose, NULL));
+        }
+        /* a member's own binding: a ticket minted before it changed or ended never works again, also when it is given back */
+        c = context(); c.accepted_session[3] = 303; coop_gameplay_publish(&room, &c);
+        assert(coop_gameplay_ticket(&room, COOP_GAMEPLAY_BODIES, 3, 303, &friend3));
+        c.accepted_session[3] = 0; coop_gameplay_publish(&room, &c);
+        c.accepted_session[3] = 303; coop_gameplay_publish(&room, &c);
+        int pose = 0;
+        assert(!coop_gameplay_dispatch(&room, &friend3, &pose, sizeof pose, NULL));
+        assert(coop_gameplay_ticket(&room, COOP_GAMEPLAY_BODIES, 3, 303, &friend3) && coop_gameplay_dispatch(&room, &friend3, &pose, sizeof pose, NULL));
+        /* what presentation is bound to still ends everyone's ticket: terms, room, save, area, capability */
+        for (int change = 0; change < 5; change++) {
+            c = context(); c.accepted_session[3] = 303; coop_gameplay_publish(&room, &c);
+            assert(coop_gameplay_ticket(&room, COOP_GAMEPLAY_BODIES, 2, 202, &friend2) && coop_gameplay_ticket(&room, COOP_GAMEPLAY_BODIES, 3, 303, &friend3));
+            CoopGameplayContext next = c;
+            if (change == 0) next.terms++;
+            if (change == 1) next.room_session++;
+            if (change == 2) next.save_generation++;
+            if (change == 3) next.area_generation++;
+            if (change == 4) next.capabilities = COOP_GAMEPLAY_DURABLE;
+            coop_gameplay_publish(&room, &next);
+            assert(!coop_gameplay_dispatch(&room, &friend2, &pose, sizeof pose, NULL) && !coop_gameplay_dispatch(&room, &friend3, &pose, sizeof pose, NULL));
+        }
+        /* a context with no terms is no context; one with no offer is a presentation context only */
+        c = context(); c.terms = 0; coop_gameplay_publish(&room, &c);
+        assert(!coop_gameplay_ticket(&room, COOP_GAMEPLAY_BODIES, 2, 202, &friend2));
+        c = context(); c.capabilities = COOP_GAMEPLAY_PRESENTATION; c.offer = c.rules_epoch = 0; coop_gameplay_publish(&room, &c);
+        assert(coop_gameplay_ticket(&room, COOP_GAMEPLAY_BODIES, 2, 202, &friend2));
+        c = context(); c.offer = 0; coop_gameplay_publish(&room, &c);   /* a durable capability needs its offer */
+        assert(!coop_gameplay_ticket(&room, COOP_GAMEPLAY_BODIES, 2, 202, &friend2) && !coop_gameplay_ticket(&room, COOP_GAMEPLAY_PROGRESS, 0, 101, &strict));
+        assert(kept > 0);
+    }
     CoopGameplay travel = {0};
     writer.slot = COOP_GAMEPLAY_TRAVEL, writer.capability = COOP_GAMEPLAY_TEMPORARY;
     assert(coop_gameplay_register(&travel, &writer));

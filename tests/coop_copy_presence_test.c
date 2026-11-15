@@ -209,13 +209,30 @@ int main(void) {
     assert(!hos_oot_coop_presence_accept(copy.token));
     assert(coop_feature_set(&changed, COOP_RULE_PRESENCE, 1));
     coop_sync_settings(pair[0], &changed, 1); exchange(); closed(); grant_presence();
-    // Both arrival and departure change the membership token, even if nobody accepted the newcomer.
+    // The user's decision of 15 November: a newcomer (one not identified yet here) and its leaving move nobody else. The friend accepted stays
+    // presented, in the frames before the roster reaches the live view and after; the old offer (without the newcomer) is not accepted again by
+    // a stale number; the whole offer is not accepted while the newcomer is in it; and nothing durable follows.
     uint32_t before_member = offer().token;
     int ids[] = {1, 2, 3}; uint64_t sessions[] = {101, 202, 303};
     coop_sync_room(G.eng, G.eng->code, 2, ids, sessions, 3, 1, now);
-    closed(); assert(!hos_oot_coop_presence_accept(before_member));
-    coop_sync_room(G.eng, G.eng->code, 2, ids, sessions, 2, 1, now);
-    exchange(); closed(); assert(!hos_oot_coop_presence_accept(before_member)); grant_presence();
+    publish_members(); gameplay_context_locked();
+    {
+        CoopRules rules; uint32_t members = 0;
+        assert(hos_oot_coop_presentation(&rules, &members) && members == (1u << 1) && presence_mask == members && G.presence);
+        assert(chat_accepted && chat_mask == members && hit_share && !accepted_mask);
+        CoopGameplayTicket friend1;
+        assert(hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_BODIES, 1, &friend1) && G.gameplay.context.accepted_session[1] == 101);
+        assert(!hos_oot_coop_presence_accept(before_member));
+        no_durable();
+        pose_arrival(1);
+        coop_sync_room(G.eng, G.eng->code, 2, ids, sessions, 2, 1, now);   // the newcomer leaves again
+        exchange(); publish_members(); gameplay_context_locked();
+        assert(hos_oot_coop_presentation(&rules, &members) && members == (1u << 1) && presence_mask == members && G.presence);
+        int pose = 0;
+        assert(hos_oot_coop_gameplay_dispatch(&friend1, &pose, sizeof pose, NULL));   // the friend's ticket never changed
+        assert(!hos_oot_coop_presence_accept(before_member));   // an old number accepts nothing, but nothing is lost
+        pose_arrival(1);
+    }
     // Leave and rejoin the same room do not restore copy presence.
     coop_sync_room(G.eng, "", 0, NULL, NULL, 0, 0, now);
     live.state = COOP_LEFT; G.view = live;

@@ -1085,6 +1085,20 @@ static void real(void) {
     sync_offer.accepted = 1, sync_maker = 1;
     hos_coop_menu_view(&v);
     CHECK(v.accepted && v.member[0].accepted && !v.member[1].accepted && v.remedies);
+    {   /* (a newcomer waits: the offer is not accepted as a whole, the friend this player accepted still shows accepted, the newcomer does not) */
+        const CoopOffer whole = sync_offer;
+        session.n = 3, session.member[2].id = 3, snprintf(session.member[2].name, sizeof session.member[2].name, "Zelda");
+        sync_offer.accepted = 0, sync_offer.n = 2, sync_offer.member[0].accepted = 1, sync_offer.member[1].id = 3, sync_offer.member[1].heard = 1;
+        snprintf(sync_offer.member[1].key, sizeof sync_offer.member[1].key, "7c1d-e842-3b90-a5f6");
+        hos_coop_menu_view(&v);
+        CHECK(v.n == 3 && !v.accepted && v.offer == 77 && v.member[0].accepted && !v.member[2].accepted && !strcmp(v.member[2].key, "7c1d-e842-3b90-a5f6"));
+        sync_offer.member[0].accepted = 0;   /* (and a friend that was not accepted individually is not, whatever the others are) */
+        hos_coop_menu_view(&v);
+        CHECK(!v.member[0].accepted && !v.member[2].accepted);
+        session.n = 2, sync_offer = whole;
+        hos_coop_menu_view(&v);
+        CHECK(v.accepted && v.member[0].accepted);
+    }
     {   /* (accepted: the state of the pair, by words: found or not found, being looked for or tried, waiting is the relay's) */
         static const struct { int state, tag; } map[] = {
             {COOP_PATH_RELAY, HOS_COOP_PATH_RELAY},     {COOP_PATH_GATHER, HOS_COOP_PATH_CHECKING}, {COOP_PATH_CHECK, HOS_COOP_PATH_CHECKING},

@@ -1,4 +1,7 @@
-"""Repeated relay rosters must not revoke a live presentation context between view callbacks.
+"""Relay rosters must not revoke a live presentation context between view callbacks, and a real change of the roster
+must move only the members it concerns: a newcomer, a member that left or one that changed its session changes nobody
+else's body permission, in the frames between the session's publication and the consent callback and after them; this
+player's own room session, a state other than joined and the room's terms still close everything.
 Executes the real session publication and extracted native-context functions without a game.
 """
 import argparse
@@ -43,6 +46,11 @@ int coop_sync_member_accepted(const CoopSync *engine, int id, uint64_t serial) {
 uint32_t coop_sync_presence_members(CoopSync *engine) {
     (void)engine; return offer.presence_accepted ? 1u << 2 : 0;
 }
+/* what the stubbed engine presents: the terms accepted (0: none) and the members accepted on the sessions it knows */
+static CoopPresence presenting;
+int coop_sync_presence(CoopSync *engine, CoopPresence *out, uint64_t now) {
+    (void)engine; (void)now; *out = presenting; return presenting.terms != 0;
+}
 int coop_feature_present(const CoopRules *rules, int id, int *value) {
     (void)rules;
     if (id != COOP_RULE_PRESENCE) return 0;
@@ -66,7 +74,7 @@ static void before_sync(const CoopView *view, void *user) {
                 view->version, G.view.version);
         exit(1);
     }
-    if (expected_change) assert(!G.presence); /* real changes still fail closed before acknowledgement */
+    if (expected_change > 0) assert(!G.presence);   /* a change that concerns this player's own room still fails closed before acknowledgement */
     G.view = *view;
 }
 
@@ -78,6 +86,8 @@ static void reset_context(void) {
     coop_sess_view(session, &G.view);
     offer = (CoopOffer){.token = 9, .accepted = !temporary, .presence_accepted = temporary};
     offer.rules.epoch = 3;
+    presenting = (CoopPresence){.terms = 5, .members = 1u << 2};
+    presenting.session[2] = 202, presenting.rules.epoch = 3;
     const CoopGameplayWriter writer = {COOP_GAMEPLAY_VERSION, sizeof writer, COOP_GAMEPLAY_BODIES,
                                       COOP_GAMEPLAY_PRESENTATION, sizeof(int), body_write};
     assert(coop_gameplay_register(&G.gameplay, &writer));
@@ -134,9 +144,15 @@ int main(void) {
         assert(session->view.version == version && !callbacks && G.presence);
         puts("PASS: repeated roster keeps presence, body ticket and view generation; heartbeat clock advances");
 
+        /* The ten real changes of the roster. A change that concerns another member moves that member's binding only: B's
+           ticket (member 2) works after it exactly when B is still in the room on the session the engine knows, and the
+           context stays open in the gap before acknowledgement and after it. */
+        static const char *const what[10] = {"B renamed", "B away", "maker mark moved", "B's session changed", "B's number changed", "B left",
+                                              "C joined", "the roster reordered", "this player's name", "this player's session in the roster"};
+        static const int b_stays[10] = {1, 1, 1, 0, 0, 0, 1, 1, 1, 1};
         for (int change = 0; change < 10; change++) {
             session->roster = original; session->dirty = 1; session->n_hooks = 0; publish(session);
-            session->n_hooks = 1; reset_context(); expected_change = 1;
+            session->n_hooks = 1; reset_context(); expected_change = 0;
             assert(coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_BODIES, 2, 202, &ticket));
             CoopRoster changed = original;
             if (change == 0) strcpy(changed.m[1].name, "renamed");
@@ -151,16 +167,48 @@ int main(void) {
             if (change == 9) changed.m[0].session++;
             const unsigned old_version = session->view.version;
             assert(apply_roster(session, &changed) == (change == 9)); publish(session);
-            assert(session->view.version == old_version + 1 && callbacks == 1 && gap_seen == 1 && !G.presence);
-            assert(!coop_gameplay_dispatch(&G.gameplay, &ticket, &pose, sizeof pose, NULL));
+            if (session->view.version != old_version + 1 || callbacks != 1 || gap_seen) {
+                fprintf(stderr, "FAIL %s change %d (%s): view %u->%u, callbacks %d, gap without permission %d\n", temporary ? "copy" : "normal", change,
+                        what[change], old_version, session->view.version, callbacks, gap_seen);
+                exit(1);
+            }
+            assert(G.presence);   /* the room's permission is never dropped for a frame by another member's change */
+            gameplay_context_locked();
+            assert(G.presence);
+            assert(!G.gameplay.context.accepted_session[3]);   /* the newcomer is in no mask */
+            const int works = coop_gameplay_dispatch(&G.gameplay, &ticket, &pose, sizeof pose, NULL);
+            if (works != b_stays[change]) {
+                fprintf(stderr, "FAIL %s change %d (%s): B's body ticket %s\n", temporary ? "copy" : "normal", change, what[change],
+                        works ? "still works" : "was revoked");
+                exit(1);
+            }
+            if (b_stays[change]) assert(G.gameplay.context.accepted_session[2] == 202);
+            else assert(!G.gameplay.context.accepted_session[2]);
         }
+        printf("PASS: %s context keeps its permission and the other member's ticket over the ten real roster changes; only a member's own binding ends\n",
+               temporary ? "copy" : "normal");
+        /* what still closes everything: this player's own room session, a state other than joined, the room's terms */
+        for (int closing = 0; closing < 3; closing++) {
+            session->state = COOP_JOINED; session->room_session = 101;
+            session->roster = original; session->dirty = 1; session->n_hooks = 0; publish(session);
+            session->n_hooks = 1; reset_context(); expected_change = 1;
+            assert(coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_BODIES, 2, 202, &ticket));
+            if (closing == 0) session->room_session = 102, session->dirty = 1, publish(session);
+            if (closing == 1) session->state = COOP_RECONNECTING, session->dirty = 1, publish(session);
+            if (closing == 2) presenting.terms = 0, session->dirty = 1, publish(session), gameplay_context_locked();
+            gameplay_context_locked();
+            assert(!G.presence && !coop_gameplay_dispatch(&G.gameplay, &ticket, &pose, sizeof pose, NULL));
+        }
+        session->state = COOP_JOINED; session->room_session = 101;
         session->roster = original; session->dirty = 1; session->n_hooks = 0; publish(session);
-        session->n_hooks = 1; reset_context(); expected_change = 1;
-        /* An unchanged roster must not erase publication already requested by a separate state/status change. */
+        session->n_hooks = 1; reset_context(); expected_change = 0;
+        /* An unchanged roster must not erase publication already requested by a separate state/status change; that
+           publication is a new view, in whose gap nothing may be lost either. */
         set_status(session, "%s", temporary ? "copy status change" : "normal status change");
         assert(!apply_roster(session, &original)); publish(session);
-        assert(callbacks == 1 && !G.presence && gap_seen == 1);
-        printf("PASS: %s context still revokes on all ten real roster changes and pending status publication\n",
+        assert(callbacks == 1 && G.presence && !gap_seen);
+        assert(coop_gameplay_dispatch(&G.gameplay, &ticket, &pose, sizeof pose, NULL));
+        printf("PASS: %s context closes on this player's own room session, a state other than joined and lost terms, never on a status publication\n",
                temporary ? "copy" : "normal");
     }
     coop_sess_free(session);

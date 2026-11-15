@@ -762,8 +762,10 @@ void shadow_written_collected(const uint32_t* pages, int64_t n);   // (the write
 void memory_collect_written() {
     uint32_t* pages = nullptr;
     int64_t n = 0;
+    uint32_t ec_gen = 0;
     {   // (from taking the marks to marking the captured pages again: no capture scans in between, collect_mu)
         std::lock_guard lk(collect_mu);
+        ec_gen = early_check_collect_begin();   // (RX_VK_LOG_EARLY_CHECK: the CPU's writes, from here on)
         n = host->collect_written(&pages);
         if (n > 0) {
             const uint32_t g = ++gen_now;
@@ -782,6 +784,7 @@ void memory_collect_written() {
             }
         }
     }
+    if (ec_gen) early_check_cpu_pages(pages, n, true, ec_gen);   // (outside collect_mu: it takes ec_mu)
     if (n > 0) {
         pages_collected += (uint64_t)n;
         cap_view_bump();
@@ -1889,6 +1892,7 @@ std::unique_ptr<Capture> capture_make() {
     const auto t_lock = std::chrono::steady_clock::now();
     uint32_t* pages = nullptr;
     const int64_t n = capture_scan(mirrored, &pages);
+    if (n > 0) early_check_cpu_pages(pages, n, false, 0);   // (RX_VK_LOG_EARLY_CHECK: the CPU's writes)
     const auto t_scan = std::chrono::steady_clock::now();
     // (longshot) A page the CPU wrote that a submission still on the GPU writes back: the copy waits for that write-back.
     // OoT's exposure meter page is written by both: the GPU adds the frame's light into it and the CPU sets the sums back to
@@ -2110,9 +2114,11 @@ uint64_t memory_work_count() { return wr_work.load(std::memory_order_relaxed); }
 /// whose read waited reaches keeps it, whichever bytes of the page it writes (a read of the page's other bytes, or a range widened
 /// over them later, must not take an earlier part of the same submission: memory_in_place_writer_part), and a write of those
 /// ranges' bytes by anything but the uniform updates (written at their part's end already) asks for its part to end after it
+thread_local int ec_kind = 0;   // (RX_VK_LOG_EARLY_CHECK: 2 while memory_note_gpu_write notes a bare or wide storage range)
 void early_in_place_write(uint64_t lo, uint64_t hi, uint64_t value) {
     if (!readback_early_on() || hi <= lo || !early_any.load(std::memory_order_relaxed)) return;
     const uint64_t part = mem_rec_part.load(std::memory_order_relaxed);
+    early_check_gpu_write(lo, hi, value, part, ec_kind ? ec_kind : hi - lo > (1u << 20) ? 1 : 0);   // (RX_VK_LOG_EARLY_CHECK)
     constexpr uint64_t kPageMask = (1ull << kPageShift) - 1;
     bool hit = false;
     {
@@ -4165,7 +4171,9 @@ void memory_note_gpu_write(uint64_t gpu, uint64_t size) {
     // back before it (zeldaootr's review of https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/303, finding 4: on the Steam
     // Deck, Kokiri Forest to the Market, Kakariko and Hyrule Field, 3 of 637 waits for the 0x3980 camera block had 4-21 bytes
     // changed after their writer's part). Only ranges a read waited for are kept (early_in_place_write)
+    ec_kind = 2;
     early_in_place_write(guest, guest + size, mem_rec_value);
+    ec_kind = 0;
     // (and the pools it reaches keep their mirrors: down the table until none further down can reach guest, import_reach.h)
     for (auto it = imported.upper_bound(guest + size - 1); it != imported.begin();) {
         --it;

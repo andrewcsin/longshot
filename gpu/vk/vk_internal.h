@@ -340,6 +340,12 @@ bool memory_rb_writers(uint64_t guest, uint64_t size, RbWriter& first, RbWriter&
 // part to end right after it (memory_split_wanted; memory_rb_waited_range for a uniform update the stream makes).
 // memory_in_place_writer_part: that part, when the newest write in place it knows is the range's newest (whole), else 0
 bool readback_early_on();
+/// (RX_VK_LOG_EARLY_CHECK, vk_replay.cpp: log only) a GPU write in place the replay records now (kind 0 a binding, a copy or clear;
+/// 1 over 1 MiB; 2 a bare or wide storage range); the pages the soft write watch reported (full: memory_collect_written's, begun as
+/// collection gen, from early_check_collect_begin: 0 when the check is off)
+void early_check_gpu_write(uint64_t lo, uint64_t hi, uint64_t value, uint64_t part, int kind);
+void early_check_cpu_pages(const uint32_t* pages, int64_t n, bool full, uint32_t gen);
+uint32_t early_check_collect_begin();
 void early_in_place_write(uint64_t lo, uint64_t hi, uint64_t value);
 uint64_t memory_in_place_writer_part(uint64_t guest, uint64_t size, uint64_t whole);
 void memory_rb_waited(uint64_t guest, uint64_t size);

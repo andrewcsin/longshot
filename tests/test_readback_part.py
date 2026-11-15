@@ -109,6 +109,8 @@ static readback_late::Rules late_rules;   // (RX_VK_READBACK_LATE: none set, unt
 static bool readback_late_wanted(uint64_t size, bool newest) { return readback_late::wanted(late_rules, size, newest); }
 // (RX_VK_READBACK_EARLY, off here: tests/test_readback_early.py checks its wait)
 static bool readback_early_on() { return false; }
+static bool early_check_on() { return false; }
+static void early_check_read(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, bool) {}
 static void memory_rb_waited(uint64_t, uint64_t) {}
 static uint64_t memory_in_place_writer_part(uint64_t, uint64_t, uint64_t) { return 0; }
 static bool early_recorded_wait(uint64_t, double* ms) { *ms = 0; return true; }

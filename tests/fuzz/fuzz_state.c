@@ -21,7 +21,8 @@
 //    9 take       the game of L takes what the room has: values handed over, counters written, one handed back
 //   10 admin      remove a member or a key, reset the pools, another save, temporary save on or off, consent for presence or downloads
 // Checked: nothing that is sent is longer than a message; what the game is handed is within the limits it gave; the registers stay
-// bounded; a flag's merged value never goes down while the room stays; the offer's lists are in bounds; and AddressSanitizer and
+// bounded; a flag's merged value never goes down while the room's code stays (another code forgets everything merged: nothing of one
+// room reaches the next, host/coop_state.h); the offer's lists are in bounds; and AddressSanitizer and
 // UBSan watch every access.
 #include <string.h>
 
@@ -64,7 +65,8 @@ static CoopSync *L, *R;
 static uint64_t now_ms;
 static int made_by_l;
 static int in_room;
-static uint32_t last_flag[CATS][HASHES];   // the merged values seen: they never go down while the room stays
+static int room_code = -1;                 // the code (an index into ROOMS) both engines are in, -1 when L is in none
+static uint32_t last_flag[CATS][HASHES];   // the merged values seen: they never go down while the room's code stays
 
 static void forget(void) { memset(last_flag, 0, sizeof last_flag); }
 
@@ -79,6 +81,8 @@ static void make_engine(CoopSync **e, int id, const uint8_t seed[32], const char
 }
 
 static void put_room(int code, int maker, int n, const uint64_t *sessions) {
+    if (code != room_code) forget();   // (coop_sync_room drops what was merged whenever the code is another, whichever way)
+    room_code = code;
     int ids[COOP_MAX_MEMBERS];
     for (int i = 0; i < n; i++) ids[i] = i + 1;
     coop_sync_room(L, ROOMS[code], 1, ids, sessions, n, maker, now_ms);
@@ -103,6 +107,7 @@ static void setup(uint8_t cfg) {
     now_ms = 1000;
     memset(&box_l, 0, sizeof box_l), memset(&box_r, 0, sizeof box_r);
     forget();
+    room_code = -1;   // (new engines: in no room yet)
     put_room(0, made_by_l ? 1 : 2, 4, BASE_SESSIONS);
     in_room = 1;
 }
@@ -288,12 +293,12 @@ static void op_room(FzIn *f) {
     if (a & 0x80) {   // another room, or none, and back
         coop_sync_room(L, "", 0, NULL, NULL, 0, 0, now_ms);
         forget();
+        room_code = -1;
         in_room = 0;
         return;
     }
     put_room((a >> 5 & 1) % 2, maker, n < 2 ? 2 : n, sessions);
     in_room = 1;
-    if (a >> 5 & 1) forget();   // (the other room: nothing of the first one stays)
 }
 
 static void op_take(FzIn *f) {

@@ -29,7 +29,7 @@ typedef struct { struct Node *node; uint8_t kind; } Hook;
 typedef struct Node {
     CoopSess *s;
     int id;
-    uint64_t session;
+    uint64_t session;   // the session the relay knows this member by: the one of the last CONNECT the session sent (every join is a new session)
     Hook hook[KINDS];
     Got got[GOT];
     unsigned ngot, nmsg;
@@ -150,7 +150,13 @@ static void udp_hook(void *user, const CoopUdp *from_sock, const uint8_t to_ip[1
     CoopHdr h;
     const uint8_t *p;
     coop_dgram_parse(d, n, &h, &p);
-    if (h.type == COOP_T_PING && h.len >= 4) {   // the relay answers a PING with the token
+    if (h.type == COOP_T_CONNECT) {
+        // A session is drawn for every join (docs/coop.md, "The room's secret and the wire"): a session that joins the room again, as
+        // it does when the relay lists another session for it, is another one from its CONNECT on, and what it seals names that one.
+        CoopConnect c;
+        FZ_REQUIRE(coop_connect_parse(p, h.len, &c) && c.session, "a CONNECT of a session parses and names a session");
+        from->session = c.session;
+    } else if (h.type == COOP_T_PING && h.len >= 4) {   // the relay answers a PING with the token
         uint8_t out[COOP_MAX_DGRAM];
         CoopHdr r = {.ver = COOP_PROTO, .type = COOP_T_PONG, .room = ROOM_ID, .dst = (uint8_t)from->id, .seq = 1};
         size_t k = coop_dgram_pack(out, sizeof out, &r, p, 4, g_locator);
@@ -358,6 +364,8 @@ static void fixture_tick(void) {
     if (heartbeat && now >= next_heartbeat) {
         next_heartbeat = now + 2000;
         CoopRoster r = base_roster();
+        for (int i = 0; i < NODES; i++)
+            if (nodes[i].s) r.m[nodes[i].id - 1].session = nodes[i].session;   // (the relay lists each session as its member joined with it)
         ++roster_seq;
         for (int i = 0; i < NODES; i++) {
             uint8_t d[COOP_MAX_DGRAM];

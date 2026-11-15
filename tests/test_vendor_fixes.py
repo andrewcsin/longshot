@@ -141,9 +141,11 @@ def check_source():
                  "st.array_length < 0 && st.info.uses_global_memory"):
         if text not in pushes:
             raise SystemExit("FAIL: layout_pushes does not read %s" % text)
-    if "p.push = layout_pushes(p, bindings, total);" not in cut(draw, "void ensure_layout(Program& p) {"):
+    if "p.push = layout_pushes(p, bindings, stage_first, total);" not in cut(draw, "void ensure_layout(Program& p) {"):
         raise SystemExit("FAIL: ensure_layout does not decide the push through layout_pushes")
-        raise SystemExit("FAIL: ensure_layout does not decide the push through layout_pushes")
+    # (the programs set_for_tables gives a set for their read_write textures are counted, and logged at close)
+    if "st_sets_for_rw_textures++" not in pushes or "st_sets_for_rw_textures" not in cut(draw, "void draw_layouts_report() {"):
+        raise SystemExit("FAIL: the programs given a set for their read_write textures are not counted for the close's log")
     for fix in ("dev.policy.set_for_tables", "dev.policy.set_for_lengths"):
         if fix not in main[at:main.index("vkCreateDevice(dev.physical, &ci")]:
             raise SystemExit("FAIL: the vendor fixes' log line at device creation does not say %s" % fix)

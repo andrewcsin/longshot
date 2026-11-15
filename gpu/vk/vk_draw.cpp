@@ -933,24 +933,51 @@ VkFormat supported_vertex_format(VkFormat f) {
 constexpr uint32_t kPushSize = Shader::Backend::SPIRV::MESH_FALLBACK_PUSH_END;
 
 /// (longshot) The programs given a set for their storage buffer lengths (set_for_lengths): all of them, and those of them decided
-/// before their code was read (draw_layouts_report logs both at close)
-std::atomic<int64_t> st_sets_for_lengths{0}, st_sets_for_lengths_unread{0};
+/// before their code was read; and those given one for their read_write textures (set_for_tables). draw_layouts_report logs them
+/// at close
+std::atomic<int64_t> st_sets_for_lengths{0}, st_sets_for_lengths_unread{0}, st_sets_for_rw_textures{0};
+
+/// (longshot) The read_write textures a Metal function takes outside an argument buffer: its compiler refuses a ninth ("number of
+/// textures with read_write access exceeds maximum supported (8)": a GPU check on an M4 Max with MoltenVK 1.4.2, 40 storage images
+/// and 9 storage texel buffers in one compute stage, reports/2026-11-14-texel-desc.md TD5), where maxPerStageDescriptorStorageImages
+/// says 256 (MoltenVK reports its argument buffers' texture count for it: MVKDevice.mm maxPerStageStorageTextureCount)
+constexpr uint64_t kPushReadWriteTextures = 8;
 
 /// Whether a program's set is pushed (VK_KHR_push_descriptor) or allocated from the recording's pool (bind_descriptors): pushed
-/// where the device pushes and the set fits its limit, but not, with dev.policy.set_for_tables (MoltenVK: device_policy.h), a set that
-/// has an array of storage buffers. The SPIR-V back end declares each storage buffer array once per typed view at its one binding
-/// (spirv_emit_context.cpp DefineSsbos), the only arrays it aliases: a texture array is one variable at its binding, and a
-/// constant buffer one variable whatever its count. Nor, with dev.policy.set_for_lengths (MoltenVK), a program whose SPIR-V reads a
-/// storage buffer's length in any stage (Stage::array_length). A stage whose SPIR-V has not been seen yet, a compute program read
-/// from the cache without its code, is taken to read one where it uses global memory: the back end measures storage buffers only
-/// in its global memory search (spirv_emit_context.cpp DefineGlobalMemoryFunctions) and in segmented variants, which the cache
-/// never keeps (vk_progcache.cpp program_cache_save). p: the program; bindings: its set's, as ensure_layout makes them; total: their
-/// descriptors
-bool layout_pushes(const Program& p, const std::vector<VkDescriptorSetLayoutBinding>& bindings, uint64_t total) {
+/// where the device pushes and the set fits its limit, but not, with dev.policy.set_for_tables (MoltenVK: device_policy.h), a
+/// set whose shape a pushed set cannot take there, where it is bound outside an argument buffer and the pipeline fails:
+///  - a set that has an array of storage buffers. The SPIR-V back end declares each storage buffer array once per typed view at its
+///    one binding (spirv_emit_context.cpp DefineSsbos), the only arrays it aliases: a texture array is one variable at its binding,
+///    and a constant buffer one variable whatever its count;
+///  - a stage with more than kPushReadWriteTextures storage images and storage texel buffers, counted by their descriptors (a
+///    descriptor array or pieces, each). The back end decorates none NonWritable or NonReadable, so SPIRV-Cross declares every one
+///    access::read_write (spirv_msl.cpp image_type_glsl); sampled images and uniform texel buffers are read-only. Per stage: each
+///    is a Metal function of its own (the mesh fallback's task and mesh stages too, both compute).
+/// Nor, with dev.policy.set_for_lengths (MoltenVK), a program whose SPIR-V reads a storage buffer's length in any stage
+/// (Stage::array_length). A stage whose SPIR-V has not been seen yet, a compute program read from the cache without its code, is
+/// taken to read one where it uses global memory: the back end measures storage buffers only in its global memory search
+/// (spirv_emit_context.cpp DefineGlobalMemoryFunctions) and in segmented variants, which the cache never keeps (vk_progcache.cpp
+/// program_cache_save). p: the program; bindings: its set's, as ensure_layout makes them, stage_first: where each stage's begin;
+/// total: their descriptors
+bool layout_pushes(const Program& p, const std::vector<VkDescriptorSetLayoutBinding>& bindings, const std::vector<size_t>& stage_first,
+                   uint64_t total) {
     if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR || total > dev.max_push_descriptors) return false;
-    if (dev.policy.set_for_tables)
+    if (dev.policy.set_for_tables) {
         for (const VkDescriptorSetLayoutBinding& b : bindings)
             if (b.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && b.descriptorCount > 1) return false;
+        for (size_t s = 0; s < stage_first.size(); s++) {
+            const size_t end = s + 1 < stage_first.size() ? stage_first[s + 1] : bindings.size();
+            uint64_t read_write = 0;
+            for (size_t i = stage_first[s]; i < end && i < bindings.size(); i++)
+                if (bindings[i].descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
+                    bindings[i].descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)
+                    read_write += bindings[i].descriptorCount;
+            if (read_write > kPushReadWriteTextures) {
+                st_sets_for_rw_textures++;
+                return false;
+            }
+        }
+    }
     if (dev.policy.set_for_lengths) {
         bool seen = false, unread = false;
         for (const Stage& st : p.stages) {
@@ -969,6 +996,7 @@ bool layout_pushes(const Program& p, const std::vector<VkDescriptorSetLayoutBind
 void ensure_layout(Program& p) {
     if (p.layout) return;
     std::vector<VkDescriptorSetLayoutBinding> bindings;
+    std::vector<size_t> stage_first;   // (where each stage's bindings begin: layout_pushes counts by stage)
     uint64_t total = 0;   // (64-bit: a sum of 32-bit counts)
     auto add = [&](VkDescriptorType type, VkShaderStageFlags stage, const auto& descriptors) {
         for (const auto& d : descriptors) {
@@ -978,6 +1006,7 @@ void ensure_layout(Program& p) {
         }
     };
     for (const Stage& st : p.stages) {   // (Eden's order, as the SPIR-V back end numbered them)
+        stage_first.push_back(bindings.size());
         add(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, st.vk_stage, st.info.constant_buffer_descriptors);
         add(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, st.vk_stage, st.info.storage_buffers_descriptors);
         add(VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, st.vk_stage, st.info.texture_buffer_descriptors);
@@ -985,7 +1014,7 @@ void ensure_layout(Program& p) {
         add(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, st.vk_stage, st.info.texture_descriptors);
         add(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, st.vk_stage, st.info.image_descriptors);
     }
-    p.push = layout_pushes(p, bindings, total);
+    p.push = layout_pushes(p, bindings, stage_first, total);
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     if (p.push) li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
     li.bindingCount = (uint32_t)bindings.size();
@@ -13287,6 +13316,11 @@ std::string load_fallback_path() {
 }
 void program_layout(Program& p) { ensure_layout(p); }
 void draw_layouts_report() {
+    if (dev.policy.set_for_tables)
+        logf("vk: read_write textures (RX_VK_SET_FOR_TABLES): %lld programs given a descriptor set, not pushed, because a stage has "
+             "more storage images and storage texel buffers than the %llu read_write textures a Metal function takes outside an "
+             "argument buffer",
+             (long long)st_sets_for_rw_textures.load(), (unsigned long long)kPushReadWriteTextures);
     if (!dev.policy.set_for_lengths) return;
     logf("vk: storage buffer lengths (RX_VK_SET_FOR_LENGTHS): %lld programs given a descriptor set, not pushed, because a stage "
          "reads a storage buffer's length, which MoltenVK leaves 0 in a pushed set (%lld of them laid out before their code was "

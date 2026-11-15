@@ -1,6 +1,6 @@
 """Game-free build command contracts, including real Mach-O links on macOS.
 
-The frozen Windows/Linux arrays came from main 6c9edffe's expressions, not a
+The frozen Windows/Linux arrays came from main e090cc48's expressions, not a
 reimplementation of them. --source checks another tree without importing its
 builder or touching its work folder. --capture-main emits those reference arrays
 from the old main expressions for review; it is not used during a test run.
@@ -38,7 +38,7 @@ SOURCE = ROOT
 LLVM_PREFIX = None
 FIXTURES_OUT = None
 ARCHES = None
-BASE = "6c9edffe5da1f5b5383977aeab3f544c0de25d4c"
+BASE = "e090cc48b63e2fb4e655133807903ac59149b723"
 WORK = "/fixture/Games, Zelda"
 FUNCTIONS = {"target", "linker", "HOT_ORDER", "flags", "host_flags", "renderer_flags", "executable_link",
              "renderer_link", "ngx_library", "ngx_link", "ffmpeg_linux", "header_package", "cpm_dirs", "cpm_package",
@@ -146,7 +146,7 @@ def snapshot(ns, tree, old=False, extras=False):
     ns.update(values)
     main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
     if old:
-        # These are expressions in 6c9edffe, selected by their actual output variable/call, not rewritten flags.
+        # These are expressions in e090cc48, selected by their actual output variable/call, not rewritten flags.
         host = next(n.value for n in ast.walk(main) if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "host_fl" for t in n.targets))
         renderer = next(n.value for n in ast.walk(main) if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "vflags" for t in n.targets))
         links = [n.value for n in ast.walk(main) if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "link" for t in n.targets)]

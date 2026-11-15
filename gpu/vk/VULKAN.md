@@ -151,9 +151,11 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   first, the allocator kept so its draw command covers only its records, and one `vkCmdDrawIndirect` of maxDrawCount
   commands draws them in record order (`fallback_record_count`).
 - **Quads** have no Vulkan topology: each becomes two triangles, `{v0, v1, v2, v0, v2, v3}` (`quad_draws.h`), drawn as a
-  triangle list. A direct quad draw's indices are made in the recording's stream. An **indirect** quad draw (with or
-  without a count, every driver) has its records rewritten first (`shaders/quad_draws.comp`), outside the pass between
-  full barriers, into indexed triangle-list records that one
+  triangle list. A direct quad draw's indices are made in the recording's stream. Pipelines provoke the last vertex where
+  the device has `VK_EXT_provoking_vertex` (NVN's convention); on Apple without it (MoltenVK 1.4.2 offers it only with
+  Metal's private API) each triangle is rotated, its winding kept, to `{v2, v0, v1, v3, v0, v2}`, so the first vertex
+  provokes the same corner. An **indirect** quad draw (with or without a count, every driver) has its records rewritten
+  first (`shaders/quad_draws.comp`), outside the pass between full barriers, into indexed triangle-list records that one
   `vkCmdDrawIndexedIndirect` of maxDrawCount records draws, each record with its own draw index: a non-indexed record over
   a device-wide pattern of quads (sized from the streams' vertices, grown on demand), an indexed one over triangles a
   dispatch makes from its indices into a device-wide buffer of one slot a phase of firstIndex used (at most 4, each

@@ -119,6 +119,8 @@ def wiring(fs, nvn, coop):
     # (the game's own setters only: never a write of the flag table)
     assert not re.search(r"recomp_store(8|16|32|64)\s*\(", coop), "host/oot_coop.c writes guest memory only through the game's routines"
     assert not re.search(r"oot_gamedata_set_bool\s*\(", coop), "host/oot_coop.c never calls the debug tools' direct table write"
+    # (f_8059af30 is the game's UInt ADD, not its assign (the assign is f_8059bcc0): nothing here may call it as a setter)
+    assert "8059af30" not in coop.lower(), "host/oot_coop.c never calls the game's UInt add (f_8059af30) as if it assigned"
     tick = coop[coop.index("static void on_tick("):]
     assert tick[:tick.index("\n}\n")].split("\n")[2].strip() == "sync_on();", "the session's tick switches sync on, as its view hook does"
     for marker in ("static void on_message(", "static void view_changed(", "static void publish(",

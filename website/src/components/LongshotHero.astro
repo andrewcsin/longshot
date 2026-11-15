@@ -130,7 +130,8 @@ const grassTile = (() => {
   .copy { display: flex; flex-direction: column; align-items: center; padding: calc(152 * var(--u)) 1rem 0; }
   h1 { width: min(calc(474 * var(--u)), 100%); margin: 0; line-height: 0; }
   h1 img { width: 100%; height: auto; }
-  .tagline { margin: calc(8 * var(--u)) 0 0; color: var(--yellow); font-size: calc(23 * var(--u)); font-weight: 400; line-height: 1.2; }
+  /* Never under 24 px: the yellow is 3.7:1 on the day sky, enough for large text (WCAG: 3:1 from 24 px), not below. */
+  .tagline { margin: calc(8 * var(--u)) 0 0; color: var(--yellow); font-size: max(1.5rem, calc(23 * var(--u))); font-weight: 400; line-height: 1.2; }
   .intro { max-width: 58ch; margin: calc(24 * var(--u)) 0 0; font-size: calc(16.5 * var(--u)); font-weight: 400; line-height: 1.2; text-wrap: balance; }
   .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: calc(8 * var(--u)); margin-top: calc(22 * var(--u)); }
   .pill {
@@ -184,7 +185,7 @@ const grassTile = (() => {
     .sky { --c: min(100vw / 850, .55px); }
     .cloud.right { top: calc(var(--sl-nav-height) - .5rem); }
     .cloud.small { display: none; }
-    .tagline { font-size: 1.25rem; }
+    .tagline { font-size: 1.5rem; }
     .intro { font-size: 1.0625rem; }
     .pill { font-size: 1.0625rem; }
     .ground { --g: calc(50vw / 408); --above: 4.5rem; height: calc(153 * var(--g) + var(--above)); margin-top: 2rem; }

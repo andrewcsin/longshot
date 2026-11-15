@@ -6193,9 +6193,15 @@ static void wheel_icons_load() {
     ImGui::RegisterUserTexture(wheel_atlas);
     logf("wheel: %d icons of %d px from %s (one %dx%d texture)", count, s, path.c_str(), aw, ah);
 }
+// the game's name of a wheel item: a second bottle of the same content is "<name>#2" (host/oot_wheel.c plain_name)
+static std::string wheel_plain(const char* name) {
+    const char* mark = std::strchr(name, '#');
+    return mark ? std::string(name, mark - name) : std::string(name);
+}
 static const WheelIcon* wheel_icon(const char* name) {
+    const std::string n = wheel_plain(name);
     for (const WheelIcon& ic : wheel_icons)
-        if (!std::strcmp(ic.name, name)) return &ic;
+        if (n == ic.name) return &ic;
     return nullptr;
 }
 // The items' names in the game's language: wheel/names.bin (nx2/wheel_names.py makes it from the game's messages at every
@@ -6246,8 +6252,9 @@ static void wheel_names_load() {
 }
 // what the player reads for an item: the game's own name in its language, else the host's label
 static const char* wheel_name(const char* name, const char* label) {
+    const std::string p = wheel_plain(name);
     for (const auto& n : wheel_names)
-        if (n.first == name) return n.second.c_str();
+        if (n.first == p) return n.second.c_str();
     return label;
 }// an icon side px wide centred on m (its cell's texels, half a texel in from the edges)
 static void wheel_draw_icon(ui::Ctx& c, const WheelIcon& ic, ImVec2 m, float side, ImU32 tint = IM_COL32_WHITE) {

@@ -72,7 +72,16 @@ static int ident_at(uint64_t a, char *buf, size_t cap) {
 static const struct { const char *name, *label; } item_labels[] = {
     OOT_CHEAT_ITEMS(WHEEL_SECTION, WHEEL_ITEM)
 };
-static void label_of(const char *name, char *out, size_t cap) {
+/* Two bottles of the same content (two fairies) are two places of the row with one name: the wheel keeps the second as
+   "<name>#2" (the third "#3"), its own item and slot, and this is the game's name of either */
+static void plain_name(const char *name, char *out, size_t cap) {
+    snprintf(out, cap, "%s", name);
+    char *mark = strchr(out, '#');
+    if (mark) *mark = 0;
+}
+static void label_of(const char *name_in, char *out, size_t cap) {
+    char name[48];
+    plain_name(name_in, name, sizeof name);
     for (size_t i = 0; i < sizeof item_labels / sizeof item_labels[0]; i++)
         if (!strcmp(item_labels[i].name, name)) {
             snprintf(out, cap, "%s", item_labels[i].label);
@@ -120,11 +129,14 @@ static volatile int equip_item = -1, equip_seq;   /* (the input side: an item to
 static char equip_name[48];             /* (the menu tick's: the chosen item's name, for the row's places after it is equipped) */
 static int cy_item_of_name(Ctx *c, const char *name);   /* (below, with Cycle Items) */
 static int cy_zr_name(Ctx *c, char *out, size_t cap);    /* (below: the name of the item on ZR now) */
+static void cy_bottles(Ctx *c);                           /* (below: the bottles in the inventory's order) */
 
 /* The count the game shows on an item (the HUD's number): the pouch's own count of what it uses, as host/hos_main.c's
    inventory refresh publishes it twice a second (rx_option(OOT_CHEAT_ITEM_BASE + its place in OOT_CHEAT_ITEMS)); -1 for
    an item without one, or before the first refresh */
-static int amount_of(const char *name) {
+static int amount_of(const char *name_in) {
+    char name[48];
+    plain_name(name_in, name, sizeof name);
     int rx_option(int id, int otherwise);
     static const struct { const char *item, *counted; } counted[] = {
         {"Item_DekuStick", "Item_DekuStick"}, {"Item_DekuNut", "Item_DekuNut"}, {"Item_Bomb", "Item_Bomb"},
@@ -271,7 +283,10 @@ static void row_learn(uint64_t node, int count) {
             if (rec_part[k] == part) {
                 const int idx = rec_index[k];
                 if (idx >= 0 && idx < count && idx < MKWVK_WHEEL_MAX && strcmp(row_names[idx], name)) {
-                    for (int j = 0; j < MKWVK_WHEEL_MAX; j++)   /* (one place per item: an older place of it is stale) */
+                    /* (one place per item: an older place of it is stale. Not for a bottle: two of the same content are
+                       two places, and clearing one for the other kept the row unknown and the survey stuck between them) */
+                    const int bottle = !strncmp(name, "Item_Bottle", 11);
+                    for (int j = 0; j < MKWVK_WHEEL_MAX && !bottle; j++)
                         if (j != idx && !strcmp(row_names[j], name)) row_names[j][0] = 0;
                     if (wheel_trace()) hos_log("wheel: place %d is %s (was %s)", idx, name, row_names[idx][0] ? row_names[idx] : "not known");
                     snprintf(row_names[idx], sizeof row_names[idx], "%s", name);
@@ -283,16 +298,32 @@ static void row_learn(uint64_t node, int count) {
     /* every place known: the set is the row (an item used up or emptied leaves it) */
     int all = count > 0 && count <= MKWVK_WHEEL_MAX;
     for (int i = 0; all && i < count; i++) all = row_names[i][0] != 0;
-    if (all && item_n != count) {
-        if (wheel_trace()) hos_log("wheel: the whole row known: %d items (the wheel had %d)", count, item_n);
-        item_n = 0;
-        for (int i = 0; i < count; i++) items_add(row_names[i]);
+    if (all) {   /* (the row's items, a second bottle of the same content as "<name>#2": made again only when it differs) */
+        char set[MKWVK_WHEEL_MAX][48];
+        int n = 0;
+        for (int i = 0; i < count; i++) {
+            int same = 0;
+            for (int j = 0; j < i; j++) same += !strcmp(row_names[j], row_names[i]);
+            if (same) snprintf(set[n++], sizeof set[0], "%.40s#%d", row_names[i], same + 1);
+            else snprintf(set[n++], sizeof set[0], "%s", row_names[i]);
+        }
+        int differs = n != item_n;
+        for (int i = 0; i < n && !differs; i++) {
+            int found = 0;
+            for (int j = 0; j < item_n && !found; j++) found = !strcmp(set[i], item_names[j]);
+            differs = !found;
+        }
+        if (differs) {
+            if (wheel_trace()) hos_log("wheel: the whole row known: %d items (the wheel had %d)", count, item_n);
+            item_n = 0;
+            for (int i = 0; i < n; i++) items_add(set[i]);
+        }
     }
 }
 
 /* ---- the pages ----------------------------------------------------------------------------------------------------
    The player's, one set for the child and one for the adult (rx_option(OOT_CHEAT_AGE_ID), host/hos_main.c): pages of 8
-   slots, each slot an item's key (key_of: any bottle is "Item_Bottle*", the Longshot the Hookshot's slot) or empty. An item
+   slots, each slot an item's key (key_of: a bottle its content's, "Item_Bottle*" any bottle, the Longshot the Hookshot's slot) or empty. An item
    keeps its slot whether it is had or not: a slot whose item is not had shows empty. The items no slot names are laid out
    after them, on pages of their own ("others", in item_order's order). The pages are kept in wheel_layout.txt in the game
    folder, written again at each move (hold R, Y on an item, Y on the slot to put it in: the two swap; on the others' pages
@@ -333,17 +364,34 @@ static int item_rank(const char *name, int *group) {
     }
     return *group = g, 1000;
 }
+/* the bottles in the inventory's order (the pouch's five bottle slots, as its Items page shows them): each slot's content's
+   name, "" empty or not had; read at each opening (cy_bottles, below) */
+static char bottle_slots[5][48];
+/* a bottle's place in the inventory ("Item_Bottle_Fairy#2" the second fairy there), -1 not known */
+static int bottle_place(const char *name) {
+    char plain[48];
+    plain_name(name, plain, sizeof plain);
+    const char *mark = strchr(name, '#');
+    int nth = mark ? atoi(mark + 1) : 1;
+    for (int i = 0; i < 5; i++)
+        if (bottle_slots[i][0] && !strcmp(bottle_slots[i], plain) && --nth == 0) return i;
+    return -1;
+}
 static int item_before(int a, int b) {   /* item a before item b */
     int ga, gb;
     const int ra = item_rank(item_names[a], &ga), rb = item_rank(item_names[b], &gb);
+    if (ga == gb && !strncmp(item_names[a], "Item_Bottle", 11) && !strncmp(item_names[b], "Item_Bottle", 11)) {
+        const int pa = bottle_place(item_names[a]), pb = bottle_place(item_names[b]);   /* (the bottles: the inventory's order) */
+        if (pa >= 0 && pb >= 0 && pa != pb) return pa < pb;
+    }
     if (ga != gb) return ga < gb;
     if (ra != rb) return ra < rb;
     return strcmp(item_names[a], item_names[b]) < 0;
 }
-/* the slot key an item takes: one for every bottle (its content changes), the Hookshot's for the Longshot that replaces it */
+/* the slot key an item takes: a bottle its content's ("Item_Bottle_Fairy#2" for a second fairy: a bottle moved keeps its
+   own slot, wheel_layout), the Hookshot's for the Longshot that replaces it */
 static void key_of(const char *name, char *out, size_t cap) {
-    if (!strncmp(name, "Item_Bottle", 11)) snprintf(out, cap, "Item_Bottle*");
-    else if (!strcmp(name, "Item_Longshot")) snprintf(out, cap, "Item_Hookshot");
+    if (!strcmp(name, "Item_Longshot")) snprintf(out, cap, "Item_Hookshot");
     else if (!strcmp(name, "Armor_GlassTruth")) snprintf(out, cap, "Item_GlassTruth");
     /* (the bow takes other names with an arrow on it: "Item_Arrow_Normal" for the bow with its plain arrows,
        "Pouch_Range_BowAndArrow_Ice" for the Ice Arrow while it is the one on the bow; seen at the Gerudo Fortress) */
@@ -399,7 +447,8 @@ static void layout_save(void) {
         return;
     }
     fprintf(f, "# Longshot: the item wheel's pages (R held), one line a page: child or adult, the page's number, then its 8 slots\n"
-               "# from the top, clockwise (- an empty slot, Item_Bottle* any bottle). In the wheel: Y on an item, then Y on the\n"
+               "# from the top, clockwise (- an empty slot, Item_Bottle* any bottle; a bottle's own content first, then any\n"
+               "# bottle in a bottle slot left empty). In the wheel: Y on an item, then Y on the\n"
                "# slot to put it in. This file is written again at each move; delete it for the pages the game starts with.\n");
     for (int a = 0; a < 2; a++)
         for (int p = 0; p < layouts[a].pages; p++) {
@@ -465,20 +514,28 @@ static int wheel_layout(const AgeLayout *l, int moving, int at[LAYOUT_MAX], Page
         sorted[k] = i;
     }
     int pages = 0;
-    for (int p = 0; p < l->pages && pages < PAGES_MAX; p++, pages++) {
-        info[pages].kind = PAGE_LAYOUT, info[pages].page = p;
-        for (int k8 = 0; k8 < MKWVK_WHEEL_SLOTS; k8++) {
-            const int s = (k8 + 6) % MKWVK_WHEEL_SLOTS;   /* (from the left slot over the top: the bottles in reading order) */
-            if (!l->slot[p][s][0]) continue;
-            for (int k = 0; k < item_n; k++) {   /* (the first item, in item_order's order, not placed yet) */
-                char key[48];
-                key_of(item_names[sorted[k]], key, sizeof key);
-                if (used[sorted[k]] || strcmp(key, l->slot[p][s])) continue;
-                used[sorted[k]] = 1, at[pages * MKWVK_WHEEL_SLOTS + s] = sorted[k];
-                break;
+    /* (first each slot's own item; then the bottles left over, in item_order's order, fill the bottle slots still empty
+       from the left over the top: "Item_Bottle*" any bottle, and a bottle's slot whose content is gone, drunk or changed) */
+    for (int pass = 0; pass < 2; pass++)
+        for (int p = 0; p < l->pages && p < PAGES_MAX; p++) {
+            info[p].kind = PAGE_LAYOUT, info[p].page = p;
+            for (int k8 = 0; k8 < MKWVK_WHEEL_SLOTS; k8++) {
+                const int s = (k8 + 6) % MKWVK_WHEEL_SLOTS;   /* (from the left slot over the top: reading order) */
+                const char *want = l->slot[p][s];
+                if (!want[0] || at[p * MKWVK_WHEEL_SLOTS + s] >= 0) continue;
+                const int any_bottle = pass == 1 && !strncmp(want, "Item_Bottle", 11);
+                if (pass == 0 && !strcmp(want, "Item_Bottle*")) continue;
+                if (pass == 1 && !any_bottle) continue;
+                for (int k = 0; k < item_n; k++) {   /* (the first item, in item_order's order, not placed yet) */
+                    char key[48];
+                    key_of(item_names[sorted[k]], key, sizeof key);
+                    if (used[sorted[k]] || (any_bottle ? strncmp(key, "Item_Bottle", 11) : strcmp(key, want))) continue;
+                    used[sorted[k]] = 1, at[p * MKWVK_WHEEL_SLOTS + s] = sorted[k];
+                    break;
+                }
             }
         }
-    }
+    pages = l->pages < PAGES_MAX ? l->pages : PAGES_MAX;
     int slot = MKWVK_WHEEL_SLOTS;
     for (int k = 0; k < item_n; k++) {
         if (used[sorted[k]]) continue;
@@ -554,6 +611,7 @@ static void wheel_tick(Ctx *c, uint64_t screen, int opened) {
             row_to_front(last_cursor);
         }
         last_cursor = -1, open_cursor = -1, home_name[0] = 0, shown_name[0] = 0, opened_at = now;
+        cy_bottles(c);   /* (the bottles' order, as the inventory has them now) */
         __atomic_add_fetch(&wheel_opening, 1, __ATOMIC_ACQ_REL);
     }
     const int count = length < 0 ? 0 : length < MKWVK_WHEEL_MAX ? length : MKWVK_WHEEL_MAX;
@@ -567,7 +625,8 @@ static void wheel_tick(Ctx *c, uint64_t screen, int opened) {
         if (row_names[i][0]) known |= 1u << i;
     /* (the survey's places: only while the wheel lacks some of the row's items; a chosen item's place unknown is searched
        for by the menu tick below) */
-    __atomic_store_n(&row_known, item_n == count ? 0xffffffffu : known, __ATOMIC_RELEASE);
+    __atomic_store_n(&row_known, item_n == count || known == (count >= 32 ? 0xffffffffu : (1u << count) - 1) ? 0xffffffffu : known,
+                     __ATOMIC_RELEASE);
     __atomic_store_n(&row_count, count, __ATOMIC_RELEASE);
     __atomic_store_n(&row_cursor, cursor, __ATOMIC_RELEASE);
     /* the item equipped: the game's own answer (the item on ZR), asked as the opening starts; else the cursor's as the
@@ -606,6 +665,8 @@ static void wheel_tick(Ctx *c, uint64_t screen, int opened) {
         choice_name[0] = 0;
         if (key >= 0 && key < LAYOUT_MAX && at[key] >= 0) memcpy(choice_name, item_names[at[key]], sizeof choice_name);
         if (choice_name[0]) memcpy(shown_name, choice_name, sizeof shown_name);
+        plain_name(shown_name, choice_name, sizeof choice_name);   /* (the game's name, a second bottle's too) */
+        if (!(key >= 0 && key < LAYOUT_MAX && at[key] >= 0)) choice_name[0] = 0;
         /* (its number in the game: the wheel puts it on ZR itself once the row has closed, the row left where it was) */
         const int item = choice_name[0] ? cy_item_of_name(c, choice_name) : -1;
         if (item >= 0) memcpy(equip_name, choice_name, sizeof equip_name);
@@ -648,7 +709,9 @@ static void wheel_tick(Ctx *c, uint64_t screen, int opened) {
         snprintf(next.name[s], sizeof next.name[s], "%s", item_names[i]);
         label_of(item_names[i], next.label[s], sizeof next.label[s]);
         next.amount[s] = amount_of(item_names[i]);
-        if (home_name[0] && !strcmp(item_names[i], home_name)) next.cursor = s;
+        char plain[48];
+        plain_name(item_names[i], plain, sizeof plain);
+        if (home_name[0] && !strcmp(plain, home_name) && next.cursor < 0) next.cursor = s;
         if (shown_name[0] && !strcmp(item_names[i], shown_name)) next.pick = s;
     }
     __atomic_store_n(&page_mask, (uint32_t)page << 8 | mask, __ATOMIC_RELEASE);
@@ -796,6 +859,43 @@ static int cy_item_of_name(Ctx *c, const char *want) {
         return item >= 0 && item < CY_ITEMS ? item : -1;
     }
     return -1;
+}
+/* the bottles in the inventory's order: the pouch's bottle slots (items 14 to 17 and 50, its Items page's bottom row from
+   the left) and each one's content's name; left as they were when the pouch cannot be walked now */
+static void cy_bottles(Ctx *c) {
+    static const uint64_t calls[] = {CY_POUCH_ARRAY, CY_ARRAY_COUNT, CY_SLOT_ACTOR, CY_ACTOR_SHORT};
+    for (size_t i = 0; i < sizeof calls / sizeof calls[0]; i++)
+        if (!a64_lookup(calls[i])) return;
+    const uint64_t mgr = cy_peek(CY_POUCH_SLOT, 8);
+    if (!mgr) return;
+    const uint64_t scr = (c->x[31] - 0x100) & ~0xfULL;
+    const uint64_t kind[2] = {mgr, 0};
+    const uint64_t array = cy_guest(c, CY_POUCH_ARRAY, 2, kind);
+    const int n = array ? (int32_t)cy_guest(c, CY_ARRAY_COUNT, 1, &array) : 0;
+    if (n < 1 || n > 64) return;
+    char found[5][48];
+    memset(found, 0, sizeof found);
+    for (int i = 0; i < n; i++) {
+        recomp_store32_sp(c, scr, 0xffffffffu), recomp_store32_sp(c, scr + 4, 0);
+        const uint64_t at[5] = {mgr, 0, (uint32_t)i, scr, scr + 4};
+        const uint64_t actor = cy_guest(c, CY_SLOT_ACTOR, 5, at);
+        const uint64_t name = actor ? cy_guest(c, CY_ACTOR_SHORT, 1, &actor) : 0;
+        const uint64_t text = name ? cy_peek(name, 8) : 0;
+        const int32_t bottle = (int32_t)cy_peek(scr, 4);
+        if (!text || !cy_bottle(bottle)) continue;
+        const int slot = bottle == 50 ? 4 : bottle - 14;
+        size_t k = 0;
+        for (; k + 1 < sizeof found[slot] && hos_mem_region(text + k, 1); k++)
+            if (!(found[slot][k] = *(const char *)GP(text + k))) break;
+        found[slot][k] = 0;
+        canonical(found[slot], sizeof found[slot]);
+    }
+    if (memcmp(found, bottle_slots, sizeof found)) {
+        memcpy(bottle_slots, found, sizeof found);
+        if (wheel_trace())
+            hos_log("wheel: the bottles in the inventory: %s, %s, %s, %s, %s", found[0][0] ? found[0] : "-",
+                    found[1][0] ? found[1] : "-", found[2][0] ? found[2] : "-", found[3][0] ? found[3] : "-", found[4][0] ? found[4] : "-");
+    }
 }
 /* the name (canonical()'s) of the item on ZR now, from the pouch slot that holds it; 0 when not found */
 static int cy_zr_name(Ctx *c, char *out, size_t cap) {

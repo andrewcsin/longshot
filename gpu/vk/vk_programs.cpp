@@ -30,6 +30,7 @@
 #include "module_ids.h"
 #include "load_default.h"
 #include "vk_programs.h"
+#include "thread_stack.h"
 
 namespace mkwvk {
 
@@ -415,7 +416,7 @@ void programs_index(std::vector<NoteRef> notes, const std::unordered_set<uint64_
         if (!workers_started) {
             workers_started = true;
             const int n = workers_cap(true);
-            for (int i = 0; i < n; i++) std::thread(load_worker, i).detach();
+            for (int i = 0; i < n; i++) thread_stack::thread(load_worker, i).detach();
         }
     }
     logf("vk: programs: load at create: %zu notes of %zu programs indexed, %zu type signatures, %zu compute programs listed, in "

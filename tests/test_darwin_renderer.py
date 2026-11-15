@@ -138,7 +138,7 @@ def startup_excerpts(root):
     if len(fields) != len(names):
         raise ValueError("host callback initializer does not match its declared interface")
     wiring = "\n".join(f"static decltype(MkwVkHost::{f}) {n} = nullptr;" for f, n in zip(fields, names)
-                       if f not in ("guest_import_pin", "guest_import_unpin", "guest_backing_generation"))
+                       if f not in ("guest_import_pin", "guest_import_unpin", "guest_backing_generation", "metal_cache_check"))
     wiring += "\n" + initializer
     message = block((root / "host/posix/win32_posix.c").read_text(encoding="utf-8"), "int MessageBoxA(")
     messages = {"message_apple.inc": select(message, True, False), "message_linux.inc": select(message, False, False)}

@@ -33,12 +33,18 @@ static_assert(mkwvk::kQueueGraphics == VK_QUEUE_GRAPHICS_BIT && mkwvk::kQueueCom
 #include "vk_progress.h"
 #include "vk_programs.h"
 #include "mesh_mode.h"
+#include "thread_stack.h"
 #include "vk_perf.h"   // (PerfInstr: RX_VK_PERF_LINES, RX_VK_GPU_TIMELINE)
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
 #endif
 #if defined(__APPLE__)
-#include "metal_cache.h"
+#include "metal_archive.h"
+#include "precompile_handoff.h"   // (the compile board: the giant compiles in flight, which the archives' saver waits for)
+namespace mkwvk {
+precompile_handoff::Board& compile_board();   // (vk_draw.cpp)
+extern int64_t presents_now;                  // (vk_replay.cpp: the game's presents so far)
+}
 #endif
 
 namespace vkx {
@@ -52,7 +58,14 @@ VKX_DEVICE3(VKX_DEFINE)
 
 static PFN_vkGetInstanceProcAddr get_instance_proc;
 #if defined(__APPLE__)
-static metal_cache::Asked metal_cache_asked;   // (RX_VK_METAL_CACHE_DIR: asked before the library, checked after the device)
+// (RX_VK_METAL_ARCHIVE_DIR: begun after the device, closed with the window; never destroyed, because a pipeline's job may still run
+// on its own thread while the process exits)
+static metal_archive::Archives& metal_archives = *new metal_archive::Archives;
+// (what the archives wait on: their saver while a giant compile is in flight or the game is in play; their adds from the game's
+// first frame on, when pipelines are only looked up)
+static const metal_archive::Gate metal_archive_gate{
+    [] { return mkwvk::compile_board().giants(); },
+    [] { return __atomic_load_n(&mkwvk::presents_now, __ATOMIC_RELAXED) > 0; }};
 #endif
 
 bool load_global() {
@@ -61,7 +74,6 @@ bool load_global() {
         mkwvk::logf("vk: missing macOS host Vulkan library callback");
         return false;
     }
-    metal_cache_asked = metal_cache::ask(metal_cache::system(), mkwvk::logf);   // (before Metal is first used: metal_cache.h)
     HMODULE m = mkwvk::host->vulkan_library();
 #else
 #ifdef _WIN32   // (longshot: the loader from System32 only, not from the current folder or PATH)
@@ -756,9 +768,10 @@ bool create_device() {
         vendor_fixes_env(dev.fixes, [](const char* name) -> const char* { return getenv(name); });
         logf("vk: vendor fixes for %s (%s): out-of-bounds texel fetches 0 %d, NaN tests by bits %d, gather offset %d, "
              "storage buffer tables in descriptor sets, not pushed %d, programs reading storage buffer lengths in descriptor sets, "
-             "not pushed %d",
+             "not pushed %d, a pipeline cache per worker %d, the pipeline cache's files unread %d (RX_VK_PCACHE_LOAD over it)",
              drv.driverName, drv.driverInfo, (int)dev.fixes.fetch_bounds, (int)dev.fixes.nan_bits, (int)dev.fixes.gather_offset,
-             (int)dev.fixes.set_for_tables, (int)dev.fixes.set_for_lengths);
+             (int)dev.fixes.set_for_tables, (int)dev.fixes.set_for_lengths, (int)dev.fixes.worker_caches,
+             (int)dev.fixes.pcache_no_load);
         // (MoltenVK's sets are argument buffers unless this turns them off: then it binds every set's resources one by one, and
         // SPIRV-Cross cannot translate a storage buffer table there either, set_for_tables or not)
         const char* argument_buffers = getenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS");
@@ -1287,7 +1300,7 @@ void prepare_watchdog() {
     // (a status line after this long with no other line; RX_VK_PREPARE_STATUS_S=<s>, for the tests)
     static const int64_t quiet_s = getenv("RX_VK_PREPARE_STATUS_S") ? std::max(1, atoi(getenv("RX_VK_PREPARE_STATUS_S"))) : 30;
     prepare_moved(0, 0, 0);
-    std::thread([] {
+    thread_stack::thread([] {
         static const char* const parts[] = {"the shader programs", "the predicted pipelines", "the noted pipelines",
                                             "the pipeline cache's save"};
         const int64_t limit_s = stall_s > 0 ? stall_s : 300;   // (the save's lines stop after this, whatever RX_VK_PREPARE_STALL_S)
@@ -1398,7 +1411,7 @@ void window_size(uint32_t* w, uint32_t* h) {
 void prepare_with_screen() {
     prep_ended = CreateEventA(nullptr, TRUE, FALSE, nullptr);
     prep_running.store(true);
-    std::thread worker([] {
+    thread_stack::thread worker([] {
         const bool update = prepare_is_update();   // (an update, RX_VK_PREPARE_BACKGROUND=1: what the notes name now, the rest in play)
         {
             size_t guess[3];
@@ -1432,7 +1445,7 @@ void prepare_with_screen() {
     const auto t0 = clock::now();
     static std::atomic<bool> paint_stop{false};
     HANDLE painted = CreateEventA(nullptr, TRUE, FALSE, nullptr);
-    std::thread painter([t0, painted] {
+    thread_stack::thread painter([t0, painted] {
         ProgressClock eta;   // (over the whole bar: its units, PrepareBar)
         PrepareBar bar;
         double next_log = 10;
@@ -1807,6 +1820,9 @@ void mkwvk_close_asked(void) {
     module_ids_flush();
     fsr4_close();             // (AMD FSR 4's tuned layers: their background builds stopped first, what they made then saved below)
     pipeline_cache_close();   // (in play: the pipelines made since the last save, kept for the next start)
+#if defined(__APPLE__)
+    vkx::metal_archives.close();   // (this start's binary archives saved: the next start makes their pipelines without a compile)
+#endif
     if (prep_running.load() && !prepare_stopped()) {
         logf("vk: the window was closed while the shaders were prepared: stopping, what is done is kept");
         prepare_stop();
@@ -1851,7 +1867,11 @@ const MkwVkRenderer* mkwvk_init(const MkwVkHost* h) {
         return nullptr;
     }
 #if defined(__APPLE__)
-    metal_cache::check(vkx::metal_cache_asked, mkwvk::logf);   // (Metal has fixed its shader cache's folder by now: did it take ours?)
+    host->metal_cache_check();   // (RX_VK_METAL_CACHE_DIR, asked at the host's start: Metal has fixed its folder by now; did it take ours?)
+    // (before any pipeline: MoltenVK's are kept in binary archives)
+    metal_archive::begin(vkx::metal_archives, mkwvk::logf, vkx::metal_archive_gate);
+    logf("vk: the renderer's threads start with %zu MiB of stack (thread_stack.h; a macOS thread's own is 512 KiB)",
+         thread_stack::kBytes >> 20);
 #endif
     logf("vk: %s, Vulkan %u.%u, driver %#x; mesh shaders %s, host memory import %s, pipeline libraries %s",
          dev.props.deviceName, VK_VERSION_MAJOR(dev.props.apiVersion), VK_VERSION_MINOR(dev.props.apiVersion),
@@ -1864,7 +1884,7 @@ const MkwVkRenderer* mkwvk_init(const MkwVkHost* h) {
         // (a GPU with no buffer device addresses has no fallback to run either)
         logf("vk: this GPU has no mesh shaders: the game's foliage, grass and many effects cannot be drawn");
 #ifdef _WIN32
-        std::thread([name = std::string(dev.props.deviceName)] {
+        thread_stack::thread([name = std::string(dev.props.deviceName)] {
             const std::string text = "Your graphics card (" + name + ") or its driver has no mesh shader support, which Ocarina of Time "
                 "uses for foliage, grass and many effects, so parts of the picture will be missing or broken.\n\nLongshot needs a GPU "
                 "with mesh shaders: NVIDIA GeForce RTX 20 series or newer, AMD Radeon RX 6000 series or newer, or Intel Arc. If your "

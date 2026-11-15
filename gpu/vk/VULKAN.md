@@ -192,7 +192,10 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
 - **Pipelines**: whatever Vulkan 1.3 and `VK_EXT_extended_dynamic_state3` take as dynamic is dynamic; graphics
   programs are translated and pipelines built on worker threads (`vk_jobs.cpp`). A draw whose program or pipeline
   is not ready is left out when its targets hold an earlier frame's picture and waits otherwise (TOTK's
-  `TOTK_PIPE_SKIP` rule; `RX_VK_PIPE_WAIT=1` always waits). The pipeline cache persists (`cache/longshot_vk_pipelines.bin` in the game folder).
+  `TOTK_PIPE_SKIP` rule; `RX_VK_PIPE_WAIT=1` always waits). The pipeline cache persists (`cache/longshot_vk_pipelines.bin` in
+  the game folder); on MoltenVK, which locks a pipeline cache across each compile, every preparation worker compiles with a
+  cache of its own, merged into it after (`worker_caches.h`), and the cache's files are neither read nor written (`vk_vendor.h`
+  `pcache_no_load`: a saved MoltenVK cache is compiled again one library at a time as it is read; `RX_VK_PCACHE_LOAD=1`).
   On MoltenVK the translation also bounds how deep SPIRV-Cross can nest one expression (`Profile::bound_forwarded_depth`,
   `eden/.../backend/spirv/msl_depth.h`): it prints a value used once inside its user's expression, Metal's compiler refuses
   more than 256 nested brackets (4 variants of a compute program were not made in a Mac start), and its own limit of 64

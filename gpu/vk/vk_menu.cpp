@@ -35,6 +35,7 @@
 #include "vk_menu_hit.h"
 #include "vk_fps.h"    // (the FPS counter's levels and numbers)
 #include "vk_draw.h"   // (pipeline_cache_save: Restart now keeps what was built)
+#include "thread_stack.h"
 #include "vk_texture.h"   // (the FPS counter's Dev level: texture_count, texture_bytes, texture_stats)
 #include "oot_cheat_items.h"
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
@@ -2366,7 +2367,7 @@ bool share_spawn(std::vector<std::string> argv, const std::string* input = nullp
         return false;
     }
     if (!input) {   // (xdg-open: reaped whenever it ends)
-        std::thread([pid] {
+        thread_stack::thread([pid] {
             int status = 0;
             waitpid(pid, &status, 0);
         }).detach();
@@ -2563,7 +2564,7 @@ void share_pipeline_list() {
     share_busy.store(true);
     share_said = share_saved + "Opening the issue...";
     try {
-        std::thread([lines, path, dir] {
+        thread_stack::thread([lines, path, dir] {
 #ifdef _WIN32
             using CoInitFn = HRESULT(WINAPI*)(void*, DWORD);
             using CoUninitFn = void(WINAPI*)();
@@ -4484,7 +4485,7 @@ static void probe_upscalers_soon() {
     static std::once_flag once;
     std::call_once(once, [] {
         if (!dev.device) return;
-        std::thread([] {
+        thread_stack::thread([] {
             const auto t0 = std::chrono::steady_clock::now();
             dlss_probe();
             fsr4_probe();

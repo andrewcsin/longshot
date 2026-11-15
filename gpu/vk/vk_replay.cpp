@@ -51,6 +51,9 @@
 #include "span_xfer.h"   // (SegXfer: the stream's writes, copies and fills of a range across a segment's cut, per piece)
 #include "vk_present_rect.h"
 #include "vk_present_trace.h"
+#if defined(__APPLE__)
+#include "system_memory.h"   // (the Mac: system memory in the slow submit and frame lines and at a lost device)
+#endif
 
 #include "vk_internal.h"
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
@@ -59,6 +62,7 @@
 #include "vk_programs.h"
 #include "readback_late.h"
 #include "hold_gpu.h"   // (longshot: sync_watch's rule for queues stopped past hold_ms)
+#include "thread_stack.h"
 #include "vk_perf.h"   // (PerfInstr: RX_VK_PERF_LINES, RX_VK_GPU_TIMELINE, RX_VK_BENCH_AB)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
@@ -320,6 +324,21 @@ void wait_value(uint64_t v) {
     vkWaitSemaphores(dev.device, &wi, UINT64_MAX);
 }
 bool wait_recorded(uint64_t f, uint64_t timeout_ns, int* ok);
+#if defined(__APPLE__)
+/// (longshot, the Mac) A wait's result r: one that came back VK_ERROR_DEVICE_LOST is said as such (8 times at most) and ends the
+/// process there (device_lost), as a submit that sees it does; any other comes back as it was. Run 21 logged one as a capture's
+/// wait that "timed out (done 0)": MoltenVK 1.4.2 marks the device lost, signals every timeline waited on, returns
+/// VK_ERROR_DEVICE_LOST from the wait and leaves the counter's value unwritten (MVKSync.mm; vulkan.mm
+/// vkGetSemaphoreCounterValue), so completed() read 0
+VkResult wait_lost(VkResult r, const char* what, uint64_t v) {
+    const bool lost = r == VK_ERROR_DEVICE_LOST;
+    if (!lost) return r;
+    static std::atomic<int> logged{0};
+    if (logged++ < 8)
+        logf("vk: %s %llu came back VK_ERROR_DEVICE_LOST: the GPU device is lost", what, (unsigned long long)v);
+    device_lost();
+}
+#endif
 } // namespace
 uint64_t vk_timeline_completed() { return timeline ? completed() : 0; }
 void vk_timeline_wait(uint64_t v) {   // (at most 250 ms: a submission held back behind the caller's thread goes on without it)
@@ -341,10 +360,17 @@ void vk_timeline_wait(uint64_t v) {   // (at most 250 ms: a submission held back
     wi.semaphoreCount = 1;
     wi.pSemaphores = &timeline;
     wi.pValues = &v;
+#if defined(__APPLE__)
+    if (wait_lost(vkWaitSemaphores(dev.device, &wi, 250000000ull), "a capture's wait for write-back", v) == VK_TIMEOUT) {
+        static std::atomic<int> logged{0};
+        if (logged++ < 8) logf("vk: a capture's wait for write-back %llu timed out (done %llu)", (unsigned long long)v, (unsigned long long)completed());
+    }
+#else
     if (vkWaitSemaphores(dev.device, &wi, 250000000ull) == VK_TIMEOUT) {
         static std::atomic<int> logged{0};
         if (logged++ < 8) logf("vk: a capture's wait for write-back %llu timed out (done %llu)", (unsigned long long)v, (unsigned long long)completed());
     }
+#endif
 }
 namespace {
 
@@ -2377,7 +2403,7 @@ const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_st
     }
     if (!par_pool.started) {
         par_pool.started = true;
-        for (int i = 0; i < threads; i++) std::thread(par_worker_main).detach();
+        for (int i = 0; i < threads; i++) thread_stack::thread(par_worker_main).detach();
         logf("vk: parallel replay: big command buffers recorded on %d threads in segments of ~%lld draws and dispatches",
              threads, (long long)per);
     }
@@ -2712,6 +2738,10 @@ struct SlowWatch {
             if (a + b + c >= 1.0 || w >= 1.0)
                 k += snprintf(line + k, sizeof line - k, " [memory sync: maps %.1f (lock waits %.1f), capture %.1f, collect %.1f]", a, w, b, c);
         }
+#if defined(__APPLE__)
+        // (the Mac: the system's memory then, as run 21's loads went to critical pressure; other platforms' line as it was)
+        if (k >= 0 && k < (int)sizeof line) system_memory_suffix(line + k, sizeof line - k);
+#endif
         logf("%s", line);
     }
 };
@@ -3304,7 +3334,13 @@ static void wait_rec_seq(uint64_t seq, uint64_t timeout_ns, int* ok) {
     wi.pValues = &seq;
     {
         FpsWait fw(fps_stats::kGpuWait);   // (the FPS counter's Breakdown)
+#if defined(__APPLE__)
+        // (a lost device said as such, not as a wait that timed out, and the process ended here, as a submit that sees it does:
+        // run 21's capture waited on a device MoltenVK had already marked lost)
+        *ok = wait_lost(vkWaitSemaphores(dev.device, &wi, timeout_ns), "a wait for recording", seq) == VK_SUCCESS;
+#else
         *ok = vkWaitSemaphores(dev.device, &wi, timeout_ns) == VK_SUCCESS;
+#endif
     }
 }
 uint64_t fence();
@@ -4026,10 +4062,22 @@ uint64_t vk_retirement_value() {
 /// A submission or a wait came back VK_ERROR_DEVICE_LOST. Nothing sent from here on runs, and the replay kept going: no
 /// submission completed again, so no capture or staging arena was let go, and system memory filled until the window was
 /// closed (issue 1275: captures kept 25 -> 6527, staging 256 -> 1408 MB). Now the report once (a thread that sees the loss
-/// too waits for it, instead of ending the process before it is written), then the process ends as replay_fatal does
+/// too waits for it, instead of ending the process before it is written), then the process ends as replay_fatal does.
+/// (longshot) On the Mac the report also says what system memory was, and waits 200 ms before the end: MoltenVK's completed
+/// handler marks the device lost before it logs "[mvk-error] ... execution failed (code N)" with the command buffer's label
+/// (MVKQueue.mm), and in run 21 the submit that saw the loss ended the process before that line was written
 [[noreturn]] void device_lost(const char* why) {
     static std::once_flag once;
+#if defined(__APPLE__)
+    std::call_once(once, [] {
+        checkpoints_report();
+        char mem[200];
+        if (system_memory_text(system_memory_read(), mem, sizeof mem)) logf("vk: device lost: system memory: %s", mem);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    });
+#else
     std::call_once(once, checkpoints_report);
+#endif
     replay_fatal(why ? why
                      : "the GPU device was lost (VK_ERROR_DEVICE_LOST): the driver stopped or reset the GPU, and nothing sent "
                        "to it runs any more (on Linux, dmesg or journalctl -k around this time names the reset)");
@@ -4050,7 +4098,7 @@ void gpu_hang_watch_start() {
     // (atoi reads a typo as 0, which turns the exit off: the value it settled on is logged)
     if (limit) logf("vk: GPU hang watch: work that finishes nothing for %d s ends the game (RX_VK_GPU_HANG_SEC)", limit);
     else logf("vk: GPU hang watch: a stall is only logged (RX_VK_GPU_HANG_SEC=%s)", e);
-    std::thread([limit] {
+    thread_stack::thread([limit] {
         SetThreadDescription(GetCurrentThread(), L"mkw_vk gpu hang watch");
         uint64_t last = 0;
         int still = 0;
@@ -4204,11 +4252,21 @@ void log_slow_frame() {
     if (ms >= limit && d - last_d >= 500 && logged < 800) {
         logged++;
         const auto dp = [](int i) { return (prof_ns[i] - last[i]) / 1e6; };
+#if defined(__APPLE__)
+        char mem[200] = "";
+        system_memory_suffix(mem, sizeof mem);   // (the Mac: the system's memory then; other platforms' line as it was)
+        logf("vk: slow frame at present %lld: %.1f ms; submit %.1f, draw %.1f, descriptors %.1f, pipelines %.1f, programs %.1f, "
+             "commands %.1f, memory sync %.1f, queue submit %.1f, slot wait %.1f; %lld draws, %lld new pipelines, %lld new programs, "
+             "%lld uploads%s", (long long)presents, ms, dp(PROF_SUBMIT), dp(PROF_DRAW), dp(PROF_DESC), dp(PROF_PIPE), dp(PROF_PROGRAM),
+             dp(PROF_CMDS), dp(PROF_MEMSYNC), dp(PROF_QSUBMIT), dp(PROF_SLOTWAIT), (long long)(d - last_d), (long long)(pl - last_pl),
+             (long long)(tr - last_tr), (long long)(up - last_up), mem);
+#else
         logf("vk: slow frame at present %lld: %.1f ms; submit %.1f, draw %.1f, descriptors %.1f, pipelines %.1f, programs %.1f, "
              "commands %.1f, memory sync %.1f, queue submit %.1f, slot wait %.1f; %lld draws, %lld new pipelines, %lld new programs, "
              "%lld uploads", (long long)presents, ms, dp(PROF_SUBMIT), dp(PROF_DRAW), dp(PROF_DESC), dp(PROF_PIPE), dp(PROF_PROGRAM),
              dp(PROF_CMDS), dp(PROF_MEMSYNC), dp(PROF_QSUBMIT), dp(PROF_SLOTWAIT), (long long)(d - last_d), (long long)(pl - last_pl),
              (long long)(tr - last_tr), (long long)(up - last_up));
+#endif
     }
     for (int i = 0; i < PROF_COUNT; i++) last[i] = prof_ns[i];
     last_pl = pl, last_tr = tr, last_d = d, last_up = up;
@@ -4560,7 +4618,7 @@ void shot_ask_take() {
     ShotAsk a = std::move(shot_asked.ask);
     const int64_t at = shot_asked.present;
     shot_asked.on = false;
-    std::thread([px, a, at] {
+    thread_stack::thread([px, a, at] {
         // (through a file of its own and a rename: whoever is told the path never reads half a picture)
         const std::string part = a.path + ".part";
         bool ok = write_png(part.c_str(), px->data(), kShotW, kShotH);
@@ -4859,7 +4917,7 @@ void do_present(const nvn_tex* t, const int crop[4]) {
                          (unsigned long long)(ch[0] / n), (unsigned long long)(ch[1] / n), (unsigned long long)(ch[2] / n));
                     auto w0 = px;
                     const std::string name = std::string(shots) + "/white_" + std::to_string(at_present) + ".png";
-                    std::thread([w0, name] { write_png(name.c_str(), w0->data(), kShotW, kShotH); }).detach();
+                    thread_stack::thread([w0, name] { write_png(name.c_str(), w0->data(), kShotW, kShotH); }).detach();
                 }
                 const bool green = ch[1] * 10 > ch[0] * 12 && ch[1] * 10 > ch[2] * 14 && ch[1] / n > 120;
                 if (at_present > 600 && ((black * 8 > n && black * 100 < n * 97 && sum / (n * 3) > 4) || green)) {
@@ -4953,7 +5011,7 @@ void do_present(const nvn_tex* t, const int crop[4]) {
                              peak, minx, miny, maxx, maxy, (long long)presents, (unsigned long long)texture_frame_no());
                         const std::string base = std::string(shots) + "/flash_" + std::to_string(present_b);
                         auto a0 = pa, b0 = pb, c0 = px;
-                        std::thread([a0, b0, c0, base] {
+                        thread_stack::thread([a0, b0, c0, base] {
                             write_png((base + "_a.png").c_str(), a0->data(), kShotW, kShotH);
                             write_png((base + "_b.png").c_str(), b0->data(), kShotW, kShotH);
                             write_png((base + "_c.png").c_str(), c0->data(), kShotW, kShotH);
@@ -4969,7 +5027,7 @@ void do_present(const nvn_tex* t, const int crop[4]) {
                 if (at_present % 300) return;
             }
             std::string path = std::string(shots) + "/vk_" + std::to_string(1000000 + at_present).substr(1) + ".png";
-            std::thread([px, path, at_present] {
+            thread_stack::thread([px, path, at_present] {
                 if (write_png(path.c_str(), px->data(), kShotW, kShotH))
                     logf("vk: present %lld written to %s", (long long)at_present, path.c_str());
             }).detach();
@@ -5096,7 +5154,7 @@ bool framelog_ready() {
     // Other presenters are serialized by present_image_mu. Publish before the worker can report a failure.
     log_state.store(1, std::memory_order_release);
     try {
-        std::thread([f] { framelog_write(f); }).detach();
+        thread_stack::thread([f] { framelog_write(f); }).detach();
     } catch (const std::exception& e) {
         log_state.store(-1, std::memory_order_release);
         fclose(f);
@@ -5675,7 +5733,7 @@ void present_hand_off(uint32_t index, VkFence done) {
     std::unique_lock lk(presenter.mu);
     if (!presenter.started) {
         presenter.started = true;
-        std::thread(presenter_loop).detach();
+        thread_stack::thread(presenter_loop).detach();
     }
     presenter_wait_idle(lk);   // (the frame before's present made: one out at most; the presenter's own waits are bounded)
     presenter.index = index, presenter.swapchain = dev.swapchain, presenter.done = done, presenter.busy = true;
@@ -6099,7 +6157,7 @@ void enqueue(Job&& j) {
     static bool started;
     if (!started) {
         started = true;
-        std::thread(replay_thread_main).detach();
+        thread_stack::thread(replay_thread_main).detach();
         logf("vk: the replay runs on a thread of its own, the render thread (RX_VK_ASYNC=0: on the submitting thread)");
     }
     if (j.kind == JOB_PRESENT) {   // (the game waits here while the present before it is not replayed: a frame ahead at most)
@@ -6230,7 +6288,7 @@ void submit_q(const uint64_t* handles, int n, uint64_t queue) {
         }
         if (sync_waits_on()) {
             static std::once_flag watch;
-            std::call_once(watch, [] { std::thread(sync_watch).detach(); });
+            std::call_once(watch, [] { thread_stack::thread(sync_watch).detach(); });
             std::vector<uint64_t> h(handles, handles + std::max(n, 0));
             const uint64_t value = ++q_values;
             gf_note_value(value);

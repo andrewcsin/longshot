@@ -29,7 +29,7 @@ def main():
     source = (a.source / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     ready = block(source, "bool framelog_ready() {")
     # Only the thread factory is replaced; run the production startup/catch/rollback code.
-    ready = ready.replace("std::thread(", "FakeThread(")
+    ready = ready.replace("thread_stack::thread(", "FakeThread(")
     drop = block(source, "void framelog_resources_drop() {") if "void framelog_resources_drop() {" in source else "void framelog_resources_drop() {}"
     if "void framelog_write(FILE* f) {" in source:
         writer = block(source, "void framelog_write(FILE* f) {")

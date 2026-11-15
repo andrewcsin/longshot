@@ -289,6 +289,7 @@ thread_local VkBuffer mesh_conv_buf = VK_NULL_HANDLE;
         skipped++;           \
         return false;        \
     } while (0)
+#define SKIP_DISPATCH(key, why) SKIP_HERE()   // (dispatch()'s skips name their program and reason: RX_VK_SKIP_LOG, not here)
 int skipped = 0;
 int64_t st_draws = 0;
 struct OccGuard { void issue() {} };

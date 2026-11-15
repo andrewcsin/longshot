@@ -49,6 +49,7 @@ PIECES = [
     "enum {\n    C_BOOL", "#define S_POUCH", "#define M_STOCK", "#define S_FIRST_GET", "#define S_DUNGEON", "#define M_SMALL_KEYS",
     "#define S_CAPACITY", "#define F_RUPEES", "#define F_MAGIC_SIZE", "#define F_PLAY_CLOCK", "#define F_LOADING", "#define CAP_RUPEES",
     "static const uint32_t transition_flags[]", "static const uint32_t song_flags[]", "static const uint32_t heart_reward_flags[]",
+    "static const uint32_t unshared_flags[]",
     "static const uint32_t quest_counts[]", "static const uint32_t own_counts[]", "static const struct { uint32_t count, cap_member; } ammo[]",
     "static int in_list(", "#define COOP_FLAG_IN(", "typedef struct {\n    uint32_t hash;", "typedef struct { uint32_t *h; unsigned cap; } HSet;",
     "static void hset_add(", "static int hset_has(", "typedef struct { HSet first_get", "typedef struct { uint32_t hash; int32_t value; uint32_t frame;",
@@ -70,7 +71,7 @@ PIECES = [
 ]
 
 
-OPTIONAL_PIECES = {"int hos_oot_coop_presence_play(", "static int ring_room("}
+OPTIONAL_PIECES = {"int hos_oot_coop_presence_play(", "static const uint32_t unshared_flags[]", "static int ring_room("}
 
 
 def piece(text, marker):

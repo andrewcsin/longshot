@@ -548,6 +548,8 @@ int main(int argc, char **argv) {
     add(0, B_COLLIDE, 8, 0, 0, 1);        /* the same slot as B_FIRSTGET: found by probing */
     add(0, song_flags[3], 8, 0, 0, 0);
     add(0, heart_reward_flags[2], 8, 0, 0, 0);
+    static const uint32_t boss_area[] = {0xe44433dc, 0x88b1b922, 0xf0adbc2e, 0x3822d87a, 0x8046b089, 0x0d94327f};
+    for (size_t i = 0; i < sizeof boss_area / sizeof *boss_area; i++) add(0, boss_area[i], 8, 0, 0, 0);   /* saved, reset by a new game: the boss fights' */
     add(0, F_LOADING, 1, -1, 0, 0);
     for (int i = 0; i < 4; i++) add(0, transition_flags[i], 1, -1, 0, 0);
     const uint64_t e_pouch = add(1, I_POUCH, 8, 0, 0, 3);
@@ -589,6 +591,8 @@ int main(int argc, char **argv) {
                                         I_DUNGEON_OTHER, I_UNRELATED, F_PLAY_CLOCK};
     for (size_t i = 0; i < sizeof left_out / sizeof *left_out; i++) CHECK(!flag_by_hash(left_out[i]));
     CHECK(!flag_by_hash(heart_reward_flags[2]) && !flag_by_hash(own_counts[5]) && !flag_by_hash(transition_flags[0]));
+    for (size_t i = 0; i < sizeof boss_area / sizeof *boss_area; i++)   /* where one player stands in a boss fight: not what the group has done */
+        CHECK(!flag_by_hash(boss_area[i]));
     GFlag *f;
     if ((f = must(plain[0]))) CHECK(f->cat == COOP_CAT_PROGRESS && !f->is_int && f->max == 1 && !f->inv);
     if ((f = must(B_INV))) CHECK(f->cat == COOP_CAT_PROGRESS && f->inv && reg_of(f, 1) == 0 && reg_of(f, 0) == 1);

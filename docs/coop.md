@@ -1088,7 +1088,9 @@ game's flags is in the source.
 Never merged into your save by progress sync: where Link is, his health and the magic in the meter, the time of day,
 bottle contents and the equipment worn; heart containers and pieces and gold skulltula tokens (their pickups are flags of single objects this layer does
 not write, so a shared count would pay twice); items the game takes away again (the trade sequence, rented masks, the
-knife that breaks, amiibo items); flags the game resets itself at a scene change, a new day or a load.
+knife that breaks, amiibo items); six flags of where one player stands in a boss fight (the door that shuts behind whoever went
+in, the arena's floor as the fight starts: shared, they would shut the boss door on a player who is still outside, as
+another co-op's players found in the Deku Tree); flags the game resets itself at a scene change, a new day or a load.
 
 An item another player got arrives in your inventory as if you had picked it up, but without the game's message and
 pose for it (your game only sets the flags; no event runs); which sword, shield, tunic or boots you hold or wear stays

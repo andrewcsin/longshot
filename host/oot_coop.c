@@ -32,7 +32,8 @@
    - per player always: the trade sequence, rented masks, the knife that breaks, amiibo items and one unknown seed item
      (a highest-count merge would hand back what the game took away); heart pieces and gold skulltula tokens, and the 11
      heart reward flags (their pickups are mostly per-object flags this layer does not write, so a shared count would
-     pay a piece twice); life, the magic in the meter, bottle contents, equipment worn, the time of day, Link's place.
+     pay a piece twice); six flags that say where one player stands in a boss fight (shared, they shut the boss door on a
+     player outside it); life, the magic in the meter, bottle contents, equipment worn, the time of day, Link's place.
 
    Threads: the game's presenting thread reads and applies (hos_oot_coop_present), never waiting on the co-op thread (a
    frame in which the engine is busy reads nothing); the co-op thread (host/coop.c's hooks) carries the engine's
@@ -120,6 +121,11 @@ static const uint32_t song_flags[] = {0x01c20002, 0xb492ac33, 0xd3f8bfcc, 0x165d
                                       0x49041ab9, 0x3fa63986, 0xc2fb95f4, 0x802a36a8, 0xd6320ba4, 0x5e86fb4d};
 static const uint32_t heart_reward_flags[] = {0x6b8fc751, 0x1d1793e9, 0xb5127e75, 0xe41e1597, 0x98ca7aab, 0xf1891f6e,
                                               0x3f43245b, 0x1657d7d8, 0xa666baa8, 0x5ff7aa30, 0xf2fab510};
+/* Flags that say where ONE player is in a boss fight, not what the group has done (the door shut behind whoever went in, the
+   arena's floor as the fight starts): shared, they shut the boss door on a player who is still outside it (players of another
+   co-op were locked out of the Deku Tree's boss room that way). Saved Bools like the rest, so no mark of the game tells them
+   apart: six, of five dungeons. */
+static const uint32_t unshared_flags[] = {0xe44433dc, 0x88b1b922, 0xf0adbc2e, 0x3822d87a, 0x8046b089, 0x0d94327f};
 static const uint32_t quest_counts[] = {0x692d57cb, 0x5ce254a6, 0x0151a68f, 0x0c7a5fd0, 0x204d2063, 0x235c7d9a,
                                         0xcbd1e58c, 0x7d69ad47, 0xb8e3bf45, 0xf3b14ce2, 0xfeb4d56b};
 static const uint32_t own_counts[] = {0x07f10aaf, 0x0165e7ca, 0x51d89ef0, 0x07de3e6f, 0x58c9bc78, 0xa862d276, 0x2815c82a,
@@ -333,7 +339,8 @@ typedef struct { int cat; uint8_t inv; uint32_t max, cap_member; } Class;
 static Class classify(int is_int, uint32_t h, uint32_t reset, int32_t file, int default_true, const Sets *s) {
     Class k = {-1, 0, 0, 0};
     if (!is_int) {
-        if (file != 0 || reset & RESET_TEMPORARY || !(reset & RESET_NEW_GAME) || COOP_FLAG_IN(heart_reward_flags, h)) return k;
+        if (file != 0 || reset & RESET_TEMPORARY || !(reset & RESET_NEW_GAME) || COOP_FLAG_IN(heart_reward_flags, h) ||
+            COOP_FLAG_IN(unshared_flags, h)) return k;
         k.cat = COOP_FLAG_IN(song_flags, h) ? COOP_CAT_SONGS : hset_has(&s->first_get, h) ? COOP_CAT_ITEMS : COOP_CAT_PROGRESS;
         k.inv = default_true != 0;
     } else if (h == F_RUPEES) {

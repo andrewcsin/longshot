@@ -69,7 +69,9 @@
 //   RX_VK_RT_REFL_PROBE=<frames>   every that many frames, the game's light block and decode, logged
 //   RX_VK_RT_REFL_CTL=<file>       a test's switches while the game runs: the file is read once a frame, its words are
 //                                  off | on, view=<a debug picture's name, or none>, strength=, rough=, length=, rays=, cone=,
-//                                  steps=, stride=, thickness=, mask=, dither=, sun=, ambient=
+//                                  steps=, stride=, thickness=, mask=, dither=, sun=, ambient=, metal=, metalrays=, share=,
+//                                  clock=<hour> (a test's: the world clock set once, as the Cheats page does; a map keeps
+//                                  its hour until it is loaded again)
 // Off and free without the bit: no module is changed, no set made, and each hook is one load.
 #include "vk_rt.h"
 
@@ -86,6 +88,7 @@
 
 #include "rt_refl_spirv.h"
 #include "vk_gprof.h"   // (RX_VK_PASS_TIMING: a span per pass, so the report names them)
+#include "vk_menu.h"    // (menu_ask_cheat_action: the control file's clock=)
 #include "vk_shader.h"
 #include "vk_texture.h"
 
@@ -194,6 +197,11 @@ void read_ctl() {
         else if ((v = value("steps"))) t.steps = std::clamp(atoi(v), 0, 256);
         else if ((v = value("marchall"))) t.march_all = std::clamp(atoi(v), 0, 1);
         else if ((v = value("share"))) t.share = std::clamp(atoi(v), 0, 2);
+        else if ((v = value("clock"))) {   // (a test's: the world clock set to that hour once, as the Cheats page does)
+            static int asked = -1;
+            const int hour = std::clamp(atoi(v), 0, 23);
+            if (hour != asked) asked = hour, menu_ask_cheat_action(100 + hour), logf("vk: rt refl: the world clock asked to %02d:00", hour);
+        }
         else if ((v = value("dither"))) t.dither = std::clamp(atoi(v), 0, 2);
         else if ((v = value("mask"))) t.mask = std::clamp(atoi(v), 1, 255);
     }

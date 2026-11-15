@@ -124,6 +124,14 @@ const char* debug_view() {
 }
 
 namespace {
+// (VK_EXT_transform_feedback: a draw whose vertex rule is not known here (particles, instanced models) is run once more with
+// its own vertex stage, its clip positions captured: xfb_capture)
+bool xfb_asked = false, xfb_ok = false;
+VkPhysicalDeviceTransformFeedbackFeaturesEXT f_xfb{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT};
+PFN_vkCmdBindTransformFeedbackBuffersEXT xfb_bind = nullptr;
+PFN_vkCmdBeginTransformFeedbackEXT xfb_begin = nullptr;
+PFN_vkCmdEndTransformFeedbackEXT xfb_end = nullptr;
+thread_local bool xfb_wanted = false;   // (this thread's last draw: its capture asked for, scene_xfb_wanted)
 thread_local bool native_wanted = false;   // (this thread's last native mesh draw: its capture asked for, scene_mesh_capture_wanted)
 
 // ---- the device ---------------------------------------------------------------------------------------------------------
@@ -289,6 +297,7 @@ struct MeshEntry {
     bool ccw = false;                // (the draw's front face is counter-clockwise)
     uint64_t program = 0;
     bool cascade = false;            // (a draw of one of the sun's cascades: a caster as the sun sees it)
+    bool xfb = false;                // (captured by transform feedback: scene_xfb_end)
     bool cards = false;              // (its bottom level has an opacity micromap)
     VkMicromapEXT mm = VK_NULL_HANDLE;
     VkBuffer mm_buffer = VK_NULL_HANDLE;
@@ -449,6 +458,27 @@ struct State {
     VkBuffer mesh_arena = VK_NULL_HANDLE;
     VmaAllocation mesh_arena_memory = nullptr;
     uint64_t mesh_arena_address = 0, mesh_arena_bytes = 0, mesh_arena_used = 0;
+    // (the transform feedback captures: a frame's clip positions, 16 bytes a corner after 32 of header a draw)
+    VkBuffer xfb = VK_NULL_HANDLE;
+    VmaAllocation xfb_memory = nullptr;
+    uint64_t xfb_address = 0, xfb_bytes = 0, xfb_used = 0;
+    bool xfb_tried = false;
+    struct XfbPending {
+        bool on = false, begun = false;
+        uint64_t pk = 0, at = 0;   // (its draw's key; where its capture is in the buffer)
+        uint32_t corners = 0;
+        float vp[16]{};            // (its pass's view-projection, row major)
+        bool ccw = false;
+    } xfb_pending;
+    struct XfbModule {
+        VkShaderModule module = VK_NULL_HANDLE;
+        uint64_t retry = 0;        // (0: asked of the program cache, not answered yet; else the frame to ask again)
+        bool done = false;
+    };
+    std::unordered_map<uint64_t, XfbModule> xfb_modules;   // (by program key and variant: its vertex stage with the position captured)
+    std::mutex xfb_mu;
+    bool xfb_scanning = false;
+    uint64_t st_xfb = 0, st_xfb_dropped = 0;
     VkBuffer mesh_counts = VK_NULL_HANDLE;            // (each mesh draw's count, written by the GPU, read here)
     VmaAllocation mesh_counts_memory = nullptr;
     uint32_t* mesh_counts_map = nullptr;
@@ -1417,6 +1447,150 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     S.st_mesh++, S.st_mesh_tris += seen / 3, S.st_mesh_cap += e.cap / 3;
 }
 
+// ---- draws captured by transform feedback ------------------------------------------------------------------------------
+/// A vertex stage's SPIR-V with its position captured: the TransformFeedback capability, the Xfb execution mode, and the
+/// position (a variable or a block's member decorated BuiltIn Position) at offset 0 of buffer 0, 16 bytes a vertex
+bool xfb_patch(std::vector<uint32_t>& w) {
+    if (w.size() < 6 || w[0] != 0x07230203) return false;
+    size_t caps_end = 5, modes_at = 0, pos_at = 0;
+    uint32_t entry = 0, pos_id = 0, pos_member = 0;
+    bool has_cap = false, member = false;
+    for (size_t i = 5; i < w.size();) {
+        const uint32_t op = w[i] & 0xffff, n = w[i] >> 16;
+        if (!n || i + n > w.size()) return false;
+        if (op == 17) {   // (OpCapability)
+            has_cap |= w[i + 1] == 53;
+            caps_end = i + n;
+        } else if (op == 15) {   // (OpEntryPoint: the vertex stage's)
+            if (w[i + 1] == 0) entry = w[i + 2];
+            modes_at = i + n;
+        } else if (op == 16 || op == 331) {   // (OpExecutionMode, OpExecutionModeId)
+            modes_at = i + n;
+        } else if (op == 71 && n >= 4 && w[i + 2] == 11 && w[i + 3] == 0) {   // (OpDecorate id BuiltIn Position)
+            pos_at = i + n, pos_id = w[i + 1], member = false;
+        } else if (op == 72 && n >= 5 && w[i + 3] == 11 && w[i + 4] == 0) {   // (OpMemberDecorate type member BuiltIn Position)
+            pos_at = i + n, pos_id = w[i + 1], pos_member = w[i + 2], member = true;
+        } else if (op == 54) {   // (OpFunction: the declarations are over)
+            break;
+        }
+        i += n;
+    }
+    if (!entry || !pos_at || !modes_at || pos_at < modes_at) return false;
+    std::vector<uint32_t> dec;
+    for (const uint32_t d : {35u, 36u, 37u}) {   // (Offset 0, XfbBuffer 0, XfbStride 16)
+        const uint32_t value = d == 37 ? 16u : 0u;
+        if (member) dec.insert(dec.end(), {(5u << 16) | 72u, pos_id, pos_member, d, value});
+        else dec.insert(dec.end(), {(4u << 16) | 71u, pos_id, d, value});
+    }
+    w.insert(w.begin() + (ptrdiff_t)pos_at, dec.begin(), dec.end());   // (from the back: the places before stay)
+    const uint32_t mode[3] = {(3u << 16) | 16u, entry, 11u};         // (OpExecutionMode entry Xfb)
+    w.insert(w.begin() + (ptrdiff_t)modes_at, mode, mode + 3);
+    if (!has_cap) {
+        const uint32_t cap[2] = {(2u << 16) | 17u, 53u};             // (OpCapability TransformFeedback)
+        w.insert(w.begin() + (ptrdiff_t)caps_end, cap, cap + 2);
+    }
+    return true;
+}
+
+/// The asked programs' vertex stages read from the program cache, patched and made modules: on a thread of its own (the cache
+/// is read whole). A program not kept yet is asked again 600 frames on
+void xfb_scan(State& S) {
+    std::thread([&S] {
+        std::unordered_set<uint64_t> want;
+        {
+            std::lock_guard lk(S.xfb_mu);
+            for (const auto& [k, m] : S.xfb_modules)
+                if (!m.done) want.insert(k);
+        }
+        std::unordered_map<uint64_t, VkShaderModule> made;
+        std::mutex mu;
+        program_cache_each([&](const KeptProgram& k) {
+            const uint64_t id = mix(k.key, k.variant);
+            if (!want.count(id)) return;
+            for (const auto& st : k.stages) {
+                if (st.first != VK_SHADER_STAGE_VERTEX_BIT) continue;
+                std::vector<uint32_t> spv = st.second;
+                if (!xfb_patch(spv)) break;
+                VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+                mi.codeSize = spv.size() * 4, mi.pCode = spv.data();
+                VkShaderModule m{};
+                if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) break;
+                std::lock_guard lk(mu);
+                VkShaderModule& slot = made[id];
+                if (slot) vkDestroyShaderModule(dev.device, slot, nullptr);   // (two records of one variant: the later one)
+                slot = m;
+                break;
+            }
+        });
+        const uint64_t frame = texture_frame_no();
+        size_t got = 0;
+        std::lock_guard lk(S.xfb_mu);
+        for (const uint64_t id : want) {
+            State::XfbModule& m = S.xfb_modules[id];
+            const auto it = made.find(id);
+            if (it != made.end()) m.module = it->second, m.done = true, got++;
+            else m.retry = frame + 600;
+        }
+        S.xfb_scanning = false;
+        logf("vk: rt scene: %zu of %zu vertex stages made to capture their positions (transform feedback)", got, want.size());
+    }).detach();
+}
+
+bool make_xfb(State& S) {
+    if (S.xfb_tried) return S.xfb != VK_NULL_HANDLE;
+    S.xfb_tried = true;
+    static const uint64_t want = (uint64_t)std::clamp(env_int("RX_VK_RT_XFB_MB", 16), 1, 256) << 20;
+    if (!xfb_ok || !make_mesh(S) ||
+        !create_device_buffer(want, VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                        VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                              S.xfb, S.xfb_memory))
+        return S.xfb = VK_NULL_HANDLE, false;
+    S.xfb_address = address_of(S.xfb), S.xfb_bytes = want;
+    logf("vk: rt scene: draws of unknown vertex rules are captured by transform feedback (%llu MB)", (unsigned long long)(want >> 20));
+    return true;
+}
+
+/// A draw the notes cannot place (instanced, a layout of another family): taken by transform feedback when its vertex stage is
+/// of the particles' family: its uniform buffer 13 holds the pass's view (floats 16 to 31) and projection (32 to 47), both
+/// column major, read from the stages of the Lost Woods' falling leaves (e5d0b50dac040b67, 962f21bb3f31cb13). On the frames
+/// its bottom level is kept nothing is asked. True: taken (kept, or its capture asked for)
+bool xfb_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, uint64_t frame) {
+    static const bool on = env_int("RX_VK_RT_XFB", 1) != 0;
+    if (!on || !xfb_ok || d.mesh || !d.indexed || d.indirect || d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES || d.count < 3 ||
+        d.instances < 1 || d.instances > 4096 || (uint64_t)d.count * (uint64_t)d.instances > 300000)
+        return false;
+    const Stage* vs = nullptr;
+    for (const Stage& st : p.stages)
+        if (st.nvn_stage == 0) vs = &st;
+    if (!vs || !(vs->info.constant_buffer_mask & (1u << 13)) || vs->info.constant_buffer_used_sizes[13] < 192) return false;
+    const nvn_p_bind_buf& block = s.ubo[0][10];
+    float c[48];
+    if (!block.addr || block.size < sizeof c || !ub_read(block.addr, c, sizeof c)) return false;
+    State::XfbPending x;
+    for (int r = 0; r < 4; r++)
+        for (int k = 0; k < 4; k++) {
+            float sum = 0;
+            for (int i = 0; i < 4; i++) sum += c[32 + i * 4 + r] * c[16 + k * 4 + i];   // (P(r, i) V(i, k))
+            if (!std::isfinite(sum)) return false;
+            x.vp[r * 4 + k] = sum;
+        }
+    float inv[16];
+    if (!invert4(x.vp, inv) || !make_xfb(S)) return false;
+    const uint64_t pk = mix(p.key, 0xfeedbacc0ull);
+    const auto it = S.meshes.find(mix(pk, S.mesh_nth[pk]));
+    if (it != S.meshes.end() && it->second.slot && mesh_kept(S, it->second, frame)) {
+        const MeshEntry& e = it->second;
+        MeshDraw kept{mix(pk, S.mesh_nth[pk]++), 0, e.cap, e.cards, 0, true};
+        S.mesh_draws.push_back(kept);
+        S.st_mesh_kept++;
+        return true;
+    }
+    x.on = true, x.pk = pk, x.corners = (uint32_t)d.count / 3 * 3 * (uint32_t)d.instances, x.ccw = s.poly.front == NVN_FRONT_FACE_CCW;
+    S.xfb_pending = x;
+    xfb_wanted = true;
+    return true;
+}
+
 /// An alpha-tested draw's cut, when its program is of the family rt_scene_cut.comp's header tells of
 void cut_note(const NvnState& s, const Program& p, Cut& c) {
     static const bool on = env_int("RX_VK_RT_CUT", 1) != 0;
@@ -1533,6 +1707,7 @@ void begin_frame(State& S, uint64_t frame) {
     else S.carried.clear();
     S.late.clear(), S.geos.clear(), S.cam_block = 0, S.cascade_blocks.clear();
     S.mesh_draws.clear(), S.mesh_nth.clear(), S.mesh_arena_used = 0, S.mesh_pending = false, S.omm_arena_used = 0;
+    S.xfb_used = 0;
     S.frame = frame;
     if ((frame & 15) == 0) S.st_note_frames++;
     S.notes.clear();
@@ -1724,6 +1899,15 @@ void scene_device_extensions(std::vector<const char*>& want, const std::vector<V
                 omm_asked = true;
                 break;
             }
+    if (env_int("RX_VK_RT_XFB", 1) != 0)
+        for (const auto& e : all)
+            if (!strcmp(e.extensionName, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME)) {
+                bool listed = false;
+                for (const char* w : want) listed |= !strcmp(w, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME);
+                if (!listed) want.push_back(VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME);
+                xfb_asked = true;
+                break;
+            }
     if (env_int("RX_VK_RT_FETCH", 1) != 0)
         for (const auto& e : all)
             if (!strcmp(e.extensionName, VK_KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME)) {
@@ -1739,6 +1923,7 @@ void scene_device_features(void**& tail) {
     *tail = &f_rq, tail = &f_rq.pNext;
     if (omm_asked) *tail = &f_omm, tail = (void**)&f_omm.pNext;
     if (fetch_asked) *tail = &f_fetch, tail = (void**)&f_fetch.pNext;
+    if (xfb_asked) *tail = &f_xfb, tail = (void**)&f_xfb.pNext;
 }
 
 void scene_device_features_checked() {
@@ -1749,6 +1934,7 @@ void scene_device_features_checked() {
     f_as.accelerationStructureHostCommands = VK_FALSE;
     f_as.descriptorBindingAccelerationStructureUpdateAfterBind = VK_FALSE;
     f_omm.micromapCaptureReplay = VK_FALSE, f_omm.micromapHostCommands = VK_FALSE;
+    f_xfb.geometryStreams = VK_FALSE;
 }
 
 void scene_device_made() {
@@ -1767,6 +1953,12 @@ void scene_device_made() {
         omm_ok = mm_create && mm_destroy && mm_build && mm_sizes;
     }
     fetch_ok = fetch_asked && f_fetch.rayTracingPositionFetch;
+    if (xfb_asked && f_xfb.transformFeedback) {
+        RT_LOAD(xfb_bind, vkCmdBindTransformFeedbackBuffersEXT);
+        RT_LOAD(xfb_begin, vkCmdBeginTransformFeedbackEXT);
+        RT_LOAD(xfb_end, vkCmdEndTransformFeedbackEXT);
+        xfb_ok = xfb_bind && xfb_begin && xfb_end;
+    }
 #undef RT_LOAD
     VkPhysicalDeviceAccelerationStructurePropertiesKHR ap{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
     VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
@@ -1897,14 +2089,20 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
             if (area == S.area) return;   // (another target of the scene's size: the first one with a camera is the scene)
             S.notes.clear(), S.geos.clear();
             S.mesh_draws.clear(), S.mesh_nth.clear(), S.mesh_arena_used = 0, S.omm_arena_used = 0, S.mesh_pending = false;
+            S.xfb_used = 0;
             std::memset(S.reasons, 0, sizeof S.reasons);
             S.area = area, S.depth = at.depth, S.depth_level = at.depth_level, S.depth_layer = at.depth_layer, S.cam = S.cam_read;
             S.cam_block = s.ubo[0][0].addr;
         }
     }
     const auto leave = [&](Reason why) {
+        // (a caster of a cascade with a vertex rule not known here: by transform feedback, when its stage is of the family)
+        if (cascade && solid && !material_only && !late && (why == R_INSTANCED || why == R_FORMAT || why == R_LAYOUT) &&
+            xfb_note(S, s, p, d, frame))
+            return;
         if (cascade && why != R_TAKEN && solid && !material_only) {   // (a caster the sun's rays will not meet: counted apart)
             S.st_cascade_left[why]++;
+            if (S.log_frame) S.spv_keys.insert(p.key);   // (RX_VK_RT_SCENE_SPV: its stages written out, to read its rule)
             if (S.cascade_left_keys.size() < 24 && S.cascade_left_keys.insert(p.key).second)
                 logf("vk: rt scene: a draw of a sun cascade is left out, next line:"), log_candidate(s, p, d, why);
         }
@@ -2676,6 +2874,9 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             // (a cascade's foliage is the world out of view, never a shadow blocker: a caster a reflection may show)
             // (the scene's: cards, or the solid world (the tree house's trunk, rocks). A cascade's: its cards, or solid casters)
             in.mask = e.cascade ? (e.cards ? kCascade | kCaster : kCaster) : e.cards ? kFoliage : kOpaque;
+            // (RX_VK_RT_XFB_MASK=<mask>, a test: the draws captured by transform feedback under a mask of their own)
+            static const int xfb_mask = env_int("RX_VK_RT_XFB_MASK", 0);
+            if (xfb_mask && e.xfb) in.mask = (uint8_t)xfb_mask;
             in.instanceCustomIndex = e.material;
             in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR |
                        (e.ccw ? 0 : VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR);
@@ -2769,6 +2970,9 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         VkAccelerationStructureInstanceKHR in{};
         in.transform.matrix[0][0] = in.transform.matrix[1][1] = in.transform.matrix[2][2] = 1.0f;
         in.mask = e.cascade ? (md.cards ? kCascade | kCaster : kCaster) : md.cards ? kFoliage : kOpaque;
+        // (RX_VK_RT_XFB_MASK=<mask>, a test: the draws captured by transform feedback under a mask of their own)
+        static const int xfb_mask = env_int("RX_VK_RT_XFB_MASK", 0);
+        if (xfb_mask && e.xfb) in.mask = (uint8_t)xfb_mask;
         in.instanceCustomIndex = e.material;
         in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR |
                    (e.ccw ? 0 : VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR);
@@ -2917,6 +3121,104 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
 }
 
 // ---- the debug picture --------------------------------------------------------------------------------------------------
+bool scene_xfb_wanted(const Program& p) {
+    if (!xfb_wanted) return false;
+    xfb_wanted = false;
+    State& M = st();
+    std::lock_guard mk(M.mu);
+    // (asked for by this program's note: a draw left out between its note and its record leaves the asking behind)
+    if (M.xfb_pending.on && M.xfb_pending.pk == mix(p.key, 0xfeedbacc0ull)) return true;
+    M.xfb_pending = {};
+    return false;
+}
+
+VkShaderModule scene_xfb_module(const Program& p) {
+    State& S = st();
+    const uint64_t id = mix(p.key, p.variant), frame = texture_frame_no();
+    std::lock_guard lk(S.xfb_mu);
+    State::XfbModule& m = S.xfb_modules[id];
+    if (m.done) return m.module;
+    if (m.retry && frame >= m.retry) m.retry = 0;
+    if (!m.retry && !S.xfb_scanning) S.xfb_scanning = true, xfb_scan(S);
+    return VK_NULL_HANDLE;
+}
+
+void scene_xfb_drop() {
+    State& M = st();
+    std::lock_guard mk(M.mu);
+    if (M.xfb_pending.on) M.mesh_nth[M.xfb_pending.pk]++, M.st_xfb_dropped++;   // (its draw's number taken all the same)
+    M.xfb_pending = {};
+}
+
+bool scene_xfb_begin(VkCommandBuffer cmd) {
+    State& M = st();
+    std::lock_guard mk(M.mu);
+    State::XfbPending& x = M.xfb_pending;
+    const uint64_t bytes = (32 + (uint64_t)x.corners * 16 + 63) & ~63ull;
+    if (!x.on || !M.xfb || M.xfb_used + bytes > M.xfb_bytes) return false;
+    x.at = M.xfb_used, x.begun = true;
+    M.xfb_used += bytes;
+    const VkDeviceSize offset = x.at + 32, size = (VkDeviceSize)x.corners * 16;
+    xfb_bind(cmd, 0, 1, &M.xfb, &offset, &size);
+    xfb_begin(cmd, 0, 0, nullptr, nullptr);
+    return true;
+}
+
+void scene_xfb_end(VkCommandBuffer cmd) {
+    xfb_end(cmd, 0, 0, nullptr, nullptr);
+    State& M = st();
+    std::lock_guard mk(M.mu);
+    const State::XfbPending x = M.xfb_pending;
+    M.xfb_pending = {};
+    if (!x.on || !x.begun) return;
+    MeshEntry& e = M.meshes[mix(x.pk, M.mesh_nth[x.pk]++)];
+    e.cascade = true, e.ccw = x.ccw, e.program = x.pk, e.xfb = true;
+    if (!e.slot) {
+        if (M.mesh_slots + 1 >= kMeshSlots) return;
+        e.slot = ++M.mesh_slots;
+    }
+    // (the corners it is sized for: the draw's own count, by steps, so a few particles more or less keep the bottom level's room)
+    const uint32_t want = (x.corners + 3 * 256 - 1) / (3 * 256) * (3 * 256);
+    if (want > e.cap || want * 2 < e.cap || e.cards) {
+        drop_blas(M, e.b);
+        drop_micromap(M, e);
+        e.cap = want, e.cards = false;
+    }
+    const uint64_t bytes = ((uint64_t)e.cap * 12 + 15) & ~15ull;
+    MeshPush mp{};
+    if (M.mesh_arena_used + bytes > M.mesh_arena_bytes || !invert4(x.vp, mp.inv_vp)) return;
+    if (M.log_frame) {   // (the draw's first triangle as last read back: its clip positions, and where they are in the world)
+        invalidate_mapped(M.mesh_counts_memory, kMeshSlots * kMeshSlotWords * 4);
+        const uint32_t* slot = M.mesh_counts_map + (size_t)e.slot * kMeshSlotWords;
+        char line[700];
+        int n = snprintf(line, sizeof line, "vk: rt scene log: captured %016llx: %u corners now, %u read back;", (unsigned long long)x.pk, x.corners, slot[0]);
+        for (uint32_t c = 0; c < 3; c++) {
+            float q[4];
+            std::memcpy(q, &slot[1 + c * 40], 16);
+            q[2] = 2.0f * q[2] - q[3];
+            float w[4];
+            for (int r = 0; r < 4; r++) w[r] = mp.inv_vp[r * 4] * q[0] + mp.inv_vp[r * 4 + 1] * q[1] + mp.inv_vp[r * 4 + 2] * q[2] + mp.inv_vp[r * 4 + 3] * q[3];
+            n += snprintf(line + n, sizeof line - n, " clip %.3f %.3f %.3f %.3f -> world %.2f %.2f %.2f |", q[0], q[1], q[2], q[3], w[0] / w[3], w[1] / w[3], w[2] / w[3]);
+        }
+        logf("%s", line);
+    }
+    mp.records = M.xfb_address + x.at, mp.result = M.mesh_arena_address + M.mesh_arena_used;
+    mp.count = M.mesh_counts_address + (uint64_t)e.slot * kMeshSlotWords * 4;
+    mp.words = 4, mp.cap = e.cap, mp.pos = 0, mp.header = 8 | 0x80000000u;   // (no validity word; the depth as Vulkan's)
+    end_pass(cmd);
+    vkCmdFillBuffer(cmd, M.xfb, x.at, 4, x.corners);   // (the header's count)
+    full_barrier(cmd, "barrier (rt scene: before a captured draw's positions are read)");
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, M.mesh);
+    vkCmdPushConstants(cmd, M.mesh_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof mp, &mp);
+    vkCmdDispatch(cmd, (e.cap + 63) / 64, 1, 1);
+    full_barrier(cmd, "barrier (rt scene: a captured draw's triangles written)");
+    descriptors_disturbed();
+    MeshDraw md{mix(x.pk, M.mesh_nth[x.pk] - 1), M.mesh_arena_used, e.cap, false, 0};
+    M.mesh_draws.push_back(md);
+    M.mesh_arena_used += bytes;
+    M.st_mesh++, M.st_mesh_cascade++, M.st_xfb++, M.st_mesh_tris += x.corners / 3, M.st_mesh_cap += e.cap / 3;
+}
+
 bool scene_mesh_capture_wanted() {
     const bool w = native_wanted;
     native_wanted = false;
@@ -3083,7 +3385,7 @@ void scene_present() {
              "taken, %.0f triangles built, %.1f skinned draws "
              "(%.0f triangles) skinned and built, %.1f terrain patches (%.0f triangles) placed and built, %.1f builds waiting, %.3f "
              "ms CPU in the top level and %.3f in the draws' notes; %u materials (a frame: %.1f lit draws asked, %.1f known, %.1f "
-             "without textures, %.1f held off, %.1f looked up; %llu means asked, %llu taken); mesh draws: %.1f captured a frame (%.1f of them a cascade's; %.1f kept from a frame before; %.1f drawn natively run through their fallback, %.1f not run), %.0f "
+             "without textures, %.1f held off, %.1f looked up; %llu means asked, %llu taken); mesh draws: %.1f captured a frame (%.1f of them a cascade's; %.1f kept from a frame before; %.1f drawn natively run through their fallback, %.1f not run; %.1f captured by transform feedback, %.1f not), %.0f "
              "triangles in room for %.0f, %.1f in the top level, %.1f cut by a micromap; cutouts: %.1f cut by a micromap a frame, %llu "
              "micromaps built, %llu terrain patches' holes; left out: %s",
              S.blas.size(), S.skins.size(), (unsigned long long)(S.blas_bytes >> 20), (unsigned long long)S.st_built,
@@ -3091,7 +3393,7 @@ void scene_present() {
              S.st_masks[0] / f, S.st_masks[1] / f, S.st_masks[2] / f, S.st_offview / f, S.st_carried / f, S.st_reasons[R_TAKEN] / f, S.st_tris / f, S.st_skins / f, S.st_skin_tris / f, S.st_terrain / f, S.st_terrain_tris / f,
              S.st_waiting / f, S.st_ns / 1e6 / f, S.st_note_frames ? S.st_note_ns / 1e6 / (double)S.st_note_frames : 0.0, S.materials_next - 1,
              S.st_mat[0] / f, S.st_mat[1] / f, S.st_mat[2] / f, S.st_mat[3] / f, S.st_mat[4] / f, (unsigned long long)S.st_mat[5],
-             (unsigned long long)S.st_mat[6], S.st_mesh / f, S.st_mesh_cascade / f, S.st_mesh_kept / f, S.st_native_asked / f, S.st_native_dropped / f, S.st_mesh_tris / f, S.st_mesh_cap / f, S.st_foliage / f, S.st_cards / f,
+             (unsigned long long)S.st_mat[6], S.st_mesh / f, S.st_mesh_cascade / f, S.st_mesh_kept / f, S.st_native_asked / f, S.st_native_dropped / f, S.st_xfb / f, S.st_xfb_dropped / f, S.st_mesh_tris / f, S.st_mesh_cap / f, S.st_foliage / f, S.st_cards / f,
              S.st_cut / f, (unsigned long long)S.st_cut_built, (unsigned long long)S.st_holes, *left ? left : "nothing");
         S.st_frames = S.st_notes = S.st_instances = S.st_built = S.st_rebuilt = S.st_evicted = S.st_waiting = S.st_tris = 0;
         S.st_skins = S.st_skin_tris = S.st_terrain = S.st_terrain_tris = 0;
@@ -3099,7 +3401,7 @@ void scene_present() {
         S.st_offview = S.st_carried = 0;
         std::memset(S.st_mat, 0, sizeof S.st_mat);
         S.st_mesh = S.st_mesh_tris = S.st_mesh_cap = S.st_foliage = S.st_cards = S.st_cut = S.st_cut_built = S.st_mesh_kept = S.st_mesh_cascade = S.st_holes = 0;
-        S.st_native_asked = S.st_native_dropped = 0;
+        S.st_native_asked = S.st_native_dropped = S.st_xfb = S.st_xfb_dropped = 0;
         S.st_ns = S.st_note_ns = 0, S.st_note_frames = 0;
         {
             char casc[400] = "";

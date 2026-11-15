@@ -99,6 +99,7 @@
 
 #include "rt_gi_spirv.h"
 #include "vk_gprof.h"   // (RX_VK_PASS_TIMING: a span per pass, so the report names them)
+#include "vk_menu.h"    // (menu_ask_cheat_action: the control file's clock=)
 #include "vk_shader.h"
 #include "vk_texture.h"
 
@@ -260,6 +261,11 @@ void read_ctl() {
         else if (!strncmp(w, "add=", 4)) t.add = std::clamp((float)atof(w + 4), 0.0f, 64.0f);
         else if (!strncmp(w, "near=", 5)) t.near_reach = std::clamp((float)atof(w + 5), 0.0f, 100.0f);
         else if (!strncmp(w, "area=", 5)) area_set(t, w + 5);
+        else if (!strncmp(w, "clock=", 6)) {   // (a test's: the world clock set to that hour once, as the Cheats page does)
+            static int asked = -1;
+            const int hour = std::clamp(atoi(w + 6), 0, 23);
+            if (hour != asked) asked = hour, menu_ask_cheat_action(100 + hour), logf("vk: rt gi: the world clock asked to %02d:00", hour);
+        }
         else if (!strncmp(w, "trace=", 6)) t.trace = !strcmp(w + 6, "screen") ? 1 : !strcmp(w + 6, "tlas") ? 2 : 0;
         else if (!strncmp(w, "length=", 7)) t.length = std::clamp((float)atof(w + 7), 0.1f, 1000.0f);
         else if (!strncmp(w, "rays=", 5)) t.rays = std::clamp(atoi(w + 5), 1, 16);

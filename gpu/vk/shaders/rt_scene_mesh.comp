@@ -20,31 +20,35 @@ layout(push_constant) uniform P {
     uint words;                      // (a record's words)
     uint cap;                        // (corners written)
     uint pos;                        // (the clip position's first word in a record)
-    uint header;                     // (the header's words)
+    uint header;                     // (the header's words; bit 31: positions captured by transform feedback: no validity
+                                     // word, and the depth already Vulkan's, (z + w) / 2, turned back to the game's)
 } pc;
 
 void main() {
     const uint v = gl_GlobalInvocationID.x;
     if (v >= pc.cap) return;
     Words r = Words(pc.records);
+    const uint header = pc.header & 0xffffu;
+    const bool captured = (pc.header & 0x80000000u) != 0u;
     const uint n = r.w[0];
     if (v == 0u) {   // (the count, and the first triangle's records as they are: a diagnostic's, 40 words a corner)
         Count k = Count(pc.count);
         k.w[0] = n;
         for (uint c = 0u; c < 3u; c++)
-            for (uint i = 0u; i < min(pc.words, 40u); i++) k.w[1u + c * 40u + i] = r.w[pc.header + c * pc.words + i];
+            for (uint i = 0u; i < min(pc.words, 40u); i++) k.w[1u + c * 40u + i] = r.w[header + c * pc.words + i];
     }
     const uint tri = v - v % 3u;
     bool ok = tri + 2u < n;
     vec3 world = vec3(0.0);
     if (ok) {
         for (uint c = 0u; c < 3u; c++) {   // (the triangle whole, or not at all)
-            const uint at = pc.header + (tri + c) * pc.words;
-            ok = ok && r.w[at] != 0u && uintBitsToFloat(r.w[at + pc.pos + 3u]) != 0.0;
+            const uint at = header + (tri + c) * pc.words;
+            ok = ok && (captured || r.w[at] != 0u) && uintBitsToFloat(r.w[at + pc.pos + 3u]) != 0.0;
         }
-        const uint at = pc.header + v * pc.words + pc.pos;
-        const vec4 clip = vec4(uintBitsToFloat(r.w[at]), uintBitsToFloat(r.w[at + 1u]), uintBitsToFloat(r.w[at + 2u]),
+        const uint at = header + v * pc.words + pc.pos;
+        vec4 clip = vec4(uintBitsToFloat(r.w[at]), uintBitsToFloat(r.w[at + 1u]), uintBitsToFloat(r.w[at + 2u]),
                                uintBitsToFloat(r.w[at + 3u]));
+        if (captured) clip.z = 2.0 * clip.z - clip.w;
         const vec4 p = pc.inv_vp * clip;
         world = p.xyz / p.w;
         ok = ok && p.w != 0.0 && !any(isinf(world)) && !any(isnan(world));

@@ -326,6 +326,8 @@ void hos_display_loop(void) {
     if (!hos_darwin_vulkan_capture(window)) {
         hos_log("display: no Vulkan instance extensions for the SDL window");
         hos_log_flush();
+        void hos_crash_clean_end(void);
+        hos_crash_clean_end();
         ExitProcess(1);
     }
 #endif

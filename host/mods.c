@@ -205,10 +205,15 @@ void hos_mods_init(const char *image_path) {
     (void)image_path;
     char root[MAX_PATH];
     /* Generated locally by make_game.py, never shipped. Index first: user mods still win.
-       A mod replacing one of these files disables animated actors rather than mixing actor tables. The same switch as
-       host/oot_coop_players.c reads: on unless HOS_COOP_PLAYERS or coop_players says no. */
-    const char *show = getenv("HOS_COOP_PLAYERS"), *animation = getenv("HOS_COOP_PLAYERS_ANIM");
-    if ((!animation || !env_value_off(animation)) && (show ? !env_value_off(show) : hos_ini_option("coop_players", 1))) {
+       A mod replacing one of these files disables animated actors rather than mixing actor tables. Indexed when the
+       display was asked for (HOS_COOP_PLAYERS, or coop_players=1), or when nothing says no (the display is on by default)
+       and co-op is on now: a player who never turns co-op on gets no index, no line and no change to a mod's files.
+       Co-op is read as host/coop.c coop_init reads it. A run that starts with co-op off and has it switched on from the
+       menu shows standing bodies, since this table is built once, here, and nothing may add to it later. */
+    const char *show = getenv("HOS_COOP_PLAYERS"), *animation = getenv("HOS_COOP_PLAYERS_ANIM"), *coop = getenv("HOS_COOP");
+    const int display = show ? !env_value_off(show) : hos_ini_option("coop_players", -1);   /* 1 asked for, 0 off, -1 nothing says */
+    const int coop_on = coop ? !env_value_off(coop) : hos_ini_option("coop", 0) != 0;
+    if ((!animation || !env_value_off(animation)) && (display > 0 || (display < 0 && coop_on))) {
         hos_game_path_a(coop_assets_root, sizeof coop_assets_root);
         char *slash = (char *)last_sep(coop_assets_root);
         if (slash) {

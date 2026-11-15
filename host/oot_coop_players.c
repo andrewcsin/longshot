@@ -1046,7 +1046,9 @@ void hos_oot_coop_players_start(void) {
         P.gear = a64_lookup(EQUIP_FN) && a64_lookup(EQUIP_STATE_FN) && a64_lookup(EQUIP_HAND_FN) && a64_lookup(EQUIP_REMOVE_FN);
         if (!P.gear) hos_log("coop: players: sword/shield display unavailable: native equipment routines are missing");
         if (animate && !P.anim)
-            hos_log("coop: players: animation unavailable: using standing child/adult models of the correct age; rebuild local assets or remove the conflicting mod");
+            hos_log("coop: players: animation unavailable: using standing child/adult models of the correct age; the body assets "
+                    "are loaded at start, when co-op is on then or coop_players is set (restart with co-op on), and rebuild local "
+                    "assets or remove the conflicting mod if that is not the cause");
         text_copy(P.actor_name[0], sizeof P.actor_name[0], P.anim ? "CoopPuppet_Child" : "PouchPlayer_Child");
         text_copy(P.actor_name[1], sizeof P.actor_name[1], P.anim ? "CoopPuppet_Adult" : "PouchPlayer_Adult");
         if (names && *names) {

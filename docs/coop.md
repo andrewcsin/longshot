@@ -1162,7 +1162,11 @@ The receiver's clock offset saturates at the signed-integer limit rather than ov
 `nx2/coop_players_assets.py` generates separate child and adult actor packs and registration/resource tables during the normal build,
 only from that player's own game. No model, animation, extracted allocation value or table ships in the repository
 or over the network. Generated output under `coop-players/romfs` is private game data and must never be distributed.
-With local display on, animation is enabled automatically when these assets are available. The shared filename contract is
+With local display on, animation is enabled automatically when these assets are available. They are indexed once, at
+start, and only if the game starts with co-op on (`coop=1` or `HOS_COOP=1`) or the display was asked for (`coop_players=1`
+or `HOS_COOP_PLAYERS=1`): a player who never turns co-op on gets no index and no log line, and a mod replacing one of the
+files changes nothing for them. A run that starts with co-op off and has it switched on from the menu shows standing
+bodies of the right age until the next start, and the log says why. The shared filename contract is
 `host/coop_players_assets.h`: the actor packs, private animation graphs, ActorInfo, GameActorInfo and the
 resource size table. Its rows have the form `COOP_PLAYER_ASSET(kind, id, path)`. Every `actor` row generates the named
 `CoopPuppet_<id>` from that age's local source actors, paired with an `animation` row named `<id>_animation`.

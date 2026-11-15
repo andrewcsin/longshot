@@ -236,10 +236,14 @@ using mkwvk::PipelineCacheFile;
 struct { std::atomic<int64_t> play_from_driver{0}, play_from_start{0}, play_compiled{0}; } census;
 thread_local struct { uint8_t made_how = 0; } use_counters;
 // (vk_draw.cpp, before the play caches: pcache's lock against a merge into it, and whether play's compiles go into caches of
-// their own merged into the generation's at once: worker_caches_on, dev.fixes.worker_caches on MoltenVK; off here but in "alone")
+// their own merged into the generation's at once: worker_caches_on, dev.fixes.worker_caches on MoltenVK; off here but in "alone".
+// pcache_use_held: pcache_mu held shared where they are on, as vk_draw.cpp's)
 std::shared_mutex pcache_mu;
 bool worker_caches_flag = false;
 bool worker_caches_on() { return worker_caches_flag; }
+std::shared_lock<std::shared_mutex> pcache_use_held() {
+    return worker_caches_on() ? std::shared_lock<std::shared_mutex>(pcache_mu) : std::shared_lock<std::shared_mutex>();
+}
 // (vk_draw.cpp's pcache_files_unused comes with pcache_init, below: MoltenVK's dev.fixes.pcache_no_load, set in "unused")
 #include "worker_caches.h"
 // (vk_draw.cpp's worker_cache_calls: the model's caches)
@@ -401,6 +405,14 @@ int run(const std::string& name) {
         CHECK(compiles == 2 && keys_of(pcache) == (std::set<uint64_t>{1, 3, 8}));
         play_cache_begin();   // (once)
         CHECK(play_cache.load() == g);
+        {   // (the worker caches off, as on every driver but MoltenVK: neither pcache_mu nor the generation's lock is taken)
+            std::unique_lock held(pcache_mu), gen(g->mu);
+            std::atomic<bool> made{false};
+            std::thread maker([&] { made = make(10) == VK_SUCCESS && make(1, lib) == VK_SUCCESS; });
+            CHECK(wait_for([&] { return made.load(); }));
+            held.unlock(), gen.unlock();
+            maker.join();
+        }
     } else if (name == "save") {
         pcache = cache_of({1});
         play_cache_save();   // (before play: nothing)

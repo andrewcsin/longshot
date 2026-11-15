@@ -26,10 +26,11 @@ struct VendorFixes {
     // generation's at once. MoltenVK holds one lock per pipeline cache across the SPIR-V to MSL conversion and Metal's compile
     // (MVKPipeline.mm getShaderLibrary), so the workers sharing one cache compiled one pipeline at a time: 5 compute variants a
     // second in the Mac's first start. Not a change to what is built, nor to the cache's file: the same pipelines end up in the
-    // same cache. MoltenVK's driver only (on with pipelineCreationCacheControl, which keeps the start's cache asked first).
+    // same cache. MoltenVK's driver only (on with pipelineCreationCacheControl, which keeps the start's cache asked first, and never
+    // with vk_draw.cpp's fetch lock, Intel's: worker_caches_on).
     // RX_VK_WORKER_CACHES
     bool worker_caches = false;
-    // The pipeline cache's files (mkw_vk_pipelines.bin and its play files) are neither read at the start nor written (vk_draw.cpp
+    // The pipeline cache's files (cache/longshot_vk_pipelines.bin and its play files) are neither read at the start nor written (vk_draw.cpp
     // pcache_load_off, pcache_files_unused): the cache starts empty each run and lives in memory, and play's generations are not
     // written. MoltenVK 1.4.2 keeps MSL, not GPU code, in a pipeline cache, and reading one compiles every stored library one after
     // another on the reading thread (MVKPipeline.mm readData): a later start that read 80 saved libraries took 6.6 s to have its 64

@@ -18,10 +18,15 @@ holds it only to look. It runs vk_draw.cpp's own create_cached, play_cache_make,
 - in play, with worker caches, a compile goes into a new cache of its own that is merged into the generation's at once and then
   destroyed: compiles on two threads run at once, and a later ask of the generation finds the pipeline; without them
   (RX_VK_WORKER_CACHES=0, or a driver without pipelineCreationCacheControl) a compile goes into the generation's cache as before;
+- with the worker caches off (RX_VK_WORKER_CACHES=0, and wherever #190's fetch lock is on: Intel's Windows driver), none of their
+  locks is taken: a pipeline is made with pcache, and in play with the generation's cache, while pcache_mu and the generation's
+  lock are held alone by another thread; with them on, a pipeline made with pcache waits for pcache_mu;
 - worker_caches::runs and claim: a program variant's notes taken whole by one worker, cut at kRunMax, every item exactly once.
 In the source: vk_vendor.h turns the caches on for MoltenVK alone (RX_VK_WORKER_CACHES either way), and prepare_run, precompile_run,
 precompile_warm and precompile_at_create each make a set under worker_caches_on, enter it in their workers and merge it after the
-join; precompile_run puts a program variant's notes together and hands them out in runs only with the caches on.
+join; precompile_run puts a program variant's notes together and hands them out in runs only with the caches on; prepare_run's
+compute warm keeps Intel's gate around its compile (#252) and goes through create_cached with the caches on; and pcache_mu is
+taken before the fetch lock in the save (#190's PcacheFetch).
 
 No GPU or game. python -I -B tests/test_worker_caches.py --headers <Vulkan-Headers/include> [--cxx clang++]
 """
@@ -189,6 +194,8 @@ static struct { std::atomic<int64_t> play_from_start{0}, play_from_driver{0}, pl
 static thread_local struct { int made_how = 0; } use_counters;
 static VkPipelineCache pcache = VK_NULL_HANDLE;
 static thread_local bool ask_start_first = false;
+static bool fetch_lock = false;   // (vk_draw.cpp's #190 fetch lock: Intel's Windows driver, RX_VK_PCACHE_FETCH_LOCK)
+static bool pcache_fetch_lock_on() { return fetch_lock; }
 
 @@HEADER@@
 @@PIECES@@
@@ -219,18 +226,34 @@ static void reset_calls() {
     calls.clear();
     met = missed = arrived = 0;
 }
+// (whether make(key) on another thread finishes within a second while the calling thread holds held alone; let go after)
+template <class Lock>
+static bool made_beside(Lock& held, uint64_t key) {
+    std::atomic<bool> done{false};
+    std::thread t([&] {
+        CHECK(make(key) == VK_SUCCESS);
+        done = true;
+    });
+    for (int i = 0; i < 200 && !done; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const bool beside = done;
+    held.unlock();
+    t.join();
+    return beside;
+}
 
 int main() {
     pcache = new_cache(0);
     fake(pcache)->keys.insert(1);   // (from the saved file)
 
-    // worker_caches_on: MoltenVK's fix and pipelineCreationCacheControl, both
+    // worker_caches_on: MoltenVK's fix and pipelineCreationCacheControl, both; never with #190's fetch lock (Intel's Windows driver)
     CHECK(worker_caches_on());
     dev.vk13.pipelineCreationCacheControl = VK_FALSE;
     CHECK(!worker_caches_on());
     dev.vk13.pipelineCreationCacheControl = VK_TRUE, dev.fixes.worker_caches = false;
     CHECK(!worker_caches_on());
-    dev.fixes.worker_caches = true;
+    dev.fixes.worker_caches = true, fetch_lock = true;
+    CHECK(!worker_caches_on());
+    fetch_lock = false;
 
     // outside a phase, before play: made with pcache, one call, as before
     reset_calls();
@@ -307,6 +330,27 @@ int main() {
         together = 1;
         CHECK(met <= 1 && missed >= 3);
         for (int t = 0; t < 4; t++) CHECK(calls_for(500 + t).size() == 1 && calls_for(500 + t)[0].cache == pcache);
+    }
+
+    // the worker caches off (RX_VK_WORKER_CACHES=0, and wherever the fetch lock is on): none of their locks is taken, as before
+    // them. A pipeline is made with pcache while pcache_mu is held alone elsewhere, and in play with the generation's cache while
+    // its lock is; with them on, the one made with pcache waits for pcache_mu
+    {
+        dev.fixes.worker_caches = false;
+        std::unique_lock held(pcache_mu);
+        CHECK(made_beside(held, 600));
+        fetch_lock = true, dev.fixes.worker_caches = true;
+        held.lock();
+        CHECK(made_beside(held, 601));
+        PlayCache* g = play_cache_make();
+        CHECK(g && !g->alone);
+        play_cache.store(g);
+        std::unique_lock gen(g->mu);
+        CHECK(made_beside(gen, 602));
+        play_cache.store(nullptr);
+        fetch_lock = false;
+        held.lock();
+        CHECK(!made_beside(held, 603));   // (on: it waited for pcache_mu)
     }
 
     // a slot whose cache could not be made: that worker compiles with pcache, as before
@@ -463,6 +507,7 @@ def pieces(draw, fails):
         out.append("std::shared_mutex pcache_mu;")
         out.append(struct(draw, "const worker_caches::Calls worker_cache_calls{"))
         out.append(block(draw, "bool worker_caches_on() {"))
+        out.append(block(draw, "std::shared_lock<std::shared_mutex> pcache_use_held() {"))
         out.append(block(draw, "void worker_caches_merge(const worker_caches::Set& set, const char* what) {"))
         out.append(block(draw, "PlayCache* play_cache_make() {"))
         out.append("template <class CI>\n" + block(draw, "VkResult create_cached("))
@@ -480,7 +525,7 @@ def check_source(draw, vendor, fails):
             fails.append("vk_vendor.h lacks %s" % text)
     phases = {
         "bool prepare_run(": ("worker_caches_on()", "worker_caches::Scope own_cache(caches.get());",
-                              'worker_caches_merge(*caches, "the compute warm")', "cached_compute(&ci, &pl)"),
+                              'worker_caches_merge(*caches, "the compute warm")', "create_cached(guarded_compute_held, &ci, &pl)"),
         "void precompile_run(": ("const bool own_caches = worker_caches_on();", "worker_caches::Scope own_cache(pre->caches.get());",
                                  'worker_caches_merge(*pre->caches, "the precompile")', "worker_caches::claim(pre->next, pre->runs, &n)",
                                  "pre->runs = worker_caches::runs(", "std::stable_sort(notes.begin(), notes.end()"),
@@ -510,9 +555,27 @@ def check_source(draw, vendor, fails):
     run = block(draw, "void precompile_run(") if "void precompile_run(" in draw else ""
     if "if (own_caches)\n        std::stable_sort" not in run:
         fails.append("precompile_run does not sort the notes with the worker caches alone (other drivers keep the notes' order)")
-    if "guarded_compute(pcache, &ci, &pl)" in block(draw, "bool prepare_run(") and \
-            "caches ? cached_compute(&ci, &pl) : guarded_compute(pcache, &ci, &pl)" not in block(draw, "bool prepare_run("):
+    # (#252: Intel's gate around the warm's compile, whichever cache it goes into; with the caches, create_cached's path, which
+    # cached_compute would take under the gate a second time)
+    warm = block(draw, "bool prepare_run(") if "bool prepare_run(" in draw else ""
+    if "guarded_compute_held(pcache, &ci, &pl)" in warm and \
+            "IntelDriverGate gate;" not in warm[warm.index("const auto warm_compute = "):warm.index("guarded_compute_held(pcache, &ci, &pl)")]:
+        fails.append("prepare_run's compute warm compiles outside Intel's gate")
+    if "caches ? create_cached(guarded_compute_held, &ci, &pl) : guarded_compute_held(pcache, &ci, &pl)" not in warm:
         fails.append("prepare_run's compute warm compiles with pcache whatever the worker caches")
+    # (the worker caches' locks only where they are on; never with #190's fetch lock, and before it where both are)
+    on = block(draw, "bool worker_caches_on() {") if "bool worker_caches_on() {" in draw else ""
+    if "!pcache_fetch_lock_on()" not in on:
+        fails.append("worker_caches_on is on with #190's fetch lock (PcacheFetch)")
+    cached = block(draw, "VkResult create_cached(") if "VkResult create_cached(" in draw else ""
+    for text in ("const auto merges = pcache_use_held();\n        return create(pcache, c, pl);",
+                 "std::shared_lock lk(g->mu, std::defer_lock);\n        if (g->alone) lk.lock();"):
+        if text not in cached:
+            fails.append("create_cached lacks " + text.replace("\n", " "))
+    save = block(draw, "void pipeline_cache_save(bool force) {") if "void pipeline_cache_save(bool force) {" in draw else ""
+    if "const auto merges = pcache_use_held();" not in save or \
+            save.index("const auto merges = pcache_use_held();") > save.index("PcacheFetch lock(wait_ms, queue);"):
+        fails.append("pipeline_cache_save's fetch does not hold pcache_mu before the fetch lock")
 
 
 def main():
@@ -530,8 +593,10 @@ def main():
     # (the four workers against the source's create_cached, whatever else it has)
     try:
         calls = [struct(draw, "const worker_caches::Calls worker_cache_calls{")] if "worker_caches::Calls worker_cache_calls{" in draw else []
+        held = [block(draw, "bool worker_caches_on() {"), block(draw, "std::shared_lock<std::shared_mutex> pcache_use_held() {")] \
+            if "pcache_use_held() {" in draw else []
         least = "\n".join([struct(draw, "struct PlayCache {"), "std::atomic<PlayCache*> play_cache{nullptr};",
-                           "std::shared_mutex pcache_mu;"] + calls + ["template <class CI>\n" + block(draw, "VkResult create_cached(")])
+                           "std::shared_mutex pcache_mu;"] + calls + held + ["template <class CI>\n" + block(draw, "VkResult create_cached(")])
         header = '#if __has_include("worker_caches.h")\n#include "worker_caches.h"\n#define HAVE_SETS 1\n#endif'
         common = FIXTURE[:FIXTURE.index("int main() {")]
         compile_run(a.cxx, a.headers, common.replace("@@HEADER@@", header).replace("@@PIECES@@", least) + PHASE_MAIN,

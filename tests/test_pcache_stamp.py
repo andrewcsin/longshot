@@ -84,8 +84,6 @@ using VkPipelineCache = void*;
 constexpr VkResult VK_SUCCESS = 0;
 enum { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO = 17 };
 struct VkPipelineCacheCreateInfo { int sType; const void* pNext = nullptr; unsigned flags = 0; size_t initialDataSize = 0; const void* pInitialData = nullptr; };
-typedef unsigned long DWORD;
-constexpr DWORD MAX_PATH = 4096;
 static struct { int device = 1; struct { bool pcache_no_load = false; } fixes; } dev;
 static std::string folder;
 static int reads = 0, merges = 0, unused_logged = 0, created_with_data = 0;
@@ -97,11 +95,8 @@ static void logf(const char* fmt, ...) {
     va_end(a);
     if (std::strstr(line, "neither read nor written")) unused_logged++;
 }
-static DWORD game_module_path(char* out, DWORD n) {
-    const std::string p = folder + "/game";
-    std::snprintf(out, n, "%s", p.c_str());
-    return (DWORD)p.size();
-}
+// (vk_paths.h cache_path: the game folder's cache/, here the case's folder)
+static std::string cache_path(const char* name) { return folder + "/" + name; }
 static uint64_t program_cache_stamp() { return 42; }
 struct PipelineCacheFile {
     std::vector<uint8_t> bytes;
@@ -118,6 +113,9 @@ static VkResult vkCreatePipelineCache(int, const VkPipelineCacheCreateInfo* ci, 
     return VK_SUCCESS;
 }
 static VkResult vkGetPipelineCacheData(int, VkPipelineCache, size_t* n, void*) { *n = 64; return VK_SUCCESS; }
+struct PcacheFetch {   // (vk_draw.cpp's fetch lock, #190: Intel's; nothing builds here)
+    explicit PcacheFetch(int, bool = true) {}
+};
 static VkPipelineCache pcache = nullptr;
 static std::string pcache_dir, pcache_path;
 static std::atomic<size_t> pcache_saved_size{0};
@@ -164,7 +162,7 @@ def check_load_decision(cxx):
         for k, (driver, value, want) in enumerate(cases):
             work = tmp / ("folder-%d" % k)
             work.mkdir()
-            (work / "mkw_vk_pipelines.bin").write_bytes(b"x" * 64)
+            (work / "longshot_vk_pipelines.bin").write_bytes(b"x" * 64)
             env = {"PATH": "/usr/bin:/bin"}
             if value is not None:
                 env["RX_VK_PCACHE_LOAD"] = value
@@ -174,7 +172,7 @@ def check_load_decision(cxx):
                 fails.append("%s, RX_VK_PCACHE_LOAD %s: %s, expected %s (%s)" % (driver, "unset" if value is None else repr(value), got,
                                                                                 want, out.strip()))
     # (in the source: play files neither written nor read, and the create marker dropped, where the files are not used)
-    play = block(draw, "void play_cache_save()")
+    play = block(draw, "void play_cache_save(int wait_ms")   # (#190: the fetch lock's wait and queue)
     if not play[play.index("{") + 1:].lstrip().startswith("if (pcache_files_unused()) return;"):
         fails.append("vk_draw.cpp: play_cache_save writes a play file where the cache's files are not used")
     if "if (pcache_drop_stale() || pcache_files_unused()) remove(precompile_built_path().c_str());" not in block(draw, "void precompile_run("):

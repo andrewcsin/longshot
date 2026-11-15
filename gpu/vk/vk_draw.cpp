@@ -733,14 +733,25 @@ std::atomic<int64_t> pcache_built_since_save{0};
 // most precompiled pipelines as not found in the app's cache (~460 of ~12,900 here), which it then serves from its own.
 std::atomic<size_t> pcache_saved_size{0};
 bool pcache_no_save = false;   // (the files not read: pcache_init)
-// (longshot) Held shared by what uses pcache once other threads may (create_cached; a save's reads of its data), and alone by a
-// merge into it (a preparation phase's worker caches, worker_caches.h): vkMergePipelineCaches needs its destination to itself
-// (vk.xml: dstCache externsync), and the asks of pcache by a phase's stragglers go on beside the merge of a phase left running
+// (longshot) Held alone by a merge into pcache (a preparation phase's worker caches, worker_caches.h: vkMergePipelineCaches needs
+// its destination to itself, vk.xml: dstCache externsync), and shared by what uses pcache once other threads may (create_cached;
+// a fetch of its data): the asks of pcache by a phase's stragglers go on beside the merge of a phase left running. Only where the
+// worker caches are on (pcache_use_held): elsewhere no merge into pcache runs beside its users, and nothing is taken
 std::shared_mutex pcache_mu;
+bool pcache_fetch_lock_on();   // (below: #190's fetch lock, PcacheFetch)
 /// (longshot) The preparation's workers compile with pipeline caches of their own, merged into pcache after the join, and play's
 /// compiles with caches of their own merged into the generation's at once (worker_caches.h): dev.fixes.worker_caches (MoltenVK,
-/// RX_VK_WORKER_CACHES), with pipelineCreationCacheControl, which lets pcache be asked first without compiling
-bool worker_caches_on() { return dev.fixes.worker_caches && dev.vk13.pipelineCreationCacheControl; }
+/// RX_VK_WORKER_CACHES), with pipelineCreationCacheControl, which lets pcache be asked first without compiling. Never with the
+/// fetch lock (pcache_fetch_lock_on: Intel's Windows driver, RX_VK_PCACHE_FETCH_LOCK=1): a merge reads its caches' data as a
+/// fetch does, which that lock keeps apart from the builds there, and Intel's compiler is entered by one thread at a time there
+/// anyway (IntelDriverGate), which is what a cache per worker would undo
+bool worker_caches_on() { return dev.fixes.worker_caches && dev.vk13.pipelineCreationCacheControl && !pcache_fetch_lock_on(); }
+/// (longshot) pcache_mu, held shared for one use of pcache, where the worker caches are on; an empty lock elsewhere. The order
+/// of the locks: Intel's gate (IntelDriverGate), then this, then the fetch lock (PcacheFetch, PcacheUse); a merge takes this
+/// alone and no other
+std::shared_lock<std::shared_mutex> pcache_use_held() {
+    return worker_caches_on() ? std::shared_lock<std::shared_mutex>(pcache_mu) : std::shared_lock<std::shared_mutex>();
+}
 /// (longshot) The Vulkan calls of worker_caches.h's sets, made here, after vk_work.h: a cache's destruction is a recorder boundary
 const worker_caches::Calls worker_cache_calls{
     [](VkPipelineCache* out) {
@@ -750,7 +761,8 @@ const worker_caches::Calls worker_cache_calls{
     [](VkPipelineCache cache) { vkDestroyPipelineCache(dev.device, cache, nullptr); },
     [](VkPipelineCache dst, uint32_t count, const VkPipelineCache* src) { return vkMergePipelineCaches(dev.device, dst, count, src); },
 };
-/// (longshot) A phase's worker caches merged into pcache in their slot order, alone with it; what: the phase, for the log
+/// (longshot) A phase's worker caches merged into pcache in their slot order, alone with it; what: the phase, for the log. Only
+/// where the worker caches are on, so no fetch lock is ever held with it (worker_caches_on)
 void worker_caches_merge(const worker_caches::Set& set, const char* what) {
     const auto t0 = std::chrono::steady_clock::now();
     VkResult r;
@@ -1026,9 +1038,10 @@ void play_cache_save(int wait_ms = -1, bool queue = true) {
 thread_local bool ask_start_first = false;
 template <class CI>
 VkResult create_cached(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline*), const CI* ci, VkPipeline* pl) {
-    // (pcache under pcache_mu, held shared: a merge into it waits for the pipeline, worker_caches_merge)
+    // (pcache under pcache_mu, held shared where the worker caches are on: a merge into it waits for the pipeline,
+    // worker_caches_merge; pcache_use_held, taken before create's fetch lock, PcacheUse)
     const auto start = [&](const CI* c) {
-        std::shared_lock lk(pcache_mu);
+        const auto merges = pcache_use_held();
         return create(pcache, c, pl);
     };
     PlayCache* g = play_cache.load();
@@ -1048,9 +1061,11 @@ VkResult create_cached(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline
         if (play_cache.load() == g) break;
         g->users.fetch_sub(1);
     }
-    // (the generation's cache under its lock, held shared; with alone a compile goes into a cache of its own, merged into it at once)
+    // (the generation's cache under its lock, held shared where a compile goes into a cache of its own and is merged into it at
+    // once, alone; elsewhere nothing is merged into it while it is in use, and no lock is taken)
     const auto generation = [&](const CI* c) {
-        std::shared_lock lk(g->mu);
+        std::shared_lock lk(g->mu, std::defer_lock);
+        if (g->alone) lk.lock();
         return create(g->cache, c, pl);
     };
     const auto compile = [&](const CI* c) -> VkResult {
@@ -8737,6 +8752,7 @@ bool pcache_saved_now() {
     // would pass for it: the record is not written as done)
     if (!pcache || pcache_no_save) return false;
     {
+        const auto merges = pcache_use_held();   // (longshot: not beside a merge into pcache, worker_caches_merge)
         PcacheFetch fetch(-1);
         if (vkGetPipelineCacheData(dev.device, pcache, &before, nullptr) != VK_SUCCESS) return false;
     }
@@ -8924,7 +8940,8 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
         // (into the app's pipeline cache, saved to longshot_vk_pipelines.bin: without it the next start compiled them again in play
         // where the driver's own cache missed them, AMD's 15 s culling compiles each time)
         IntelDriverGate gate;
-        // (with a cache per worker: pcache asked first, without compiling, then compiled with the worker's own, create_cached)
+        // (with a cache per worker: pcache asked first, without compiling, then compiled with the worker's own, create_cached:
+        // cached_compute's path, under the gate above, which cached_compute would take a second time)
         const VkResult r = caches ? create_cached(guarded_compute_held, &ci, &pl) : guarded_compute_held(pcache, &ci, &pl);
         if (r == VK_SUCCESS && pl) {
             vkDestroyPipeline(dev.device, pl, nullptr);
@@ -10638,7 +10655,7 @@ void pipeline_cache_save(bool force) {
         const int wait_ms = force ? -1 : queue ? kFetchQueueMs : kFetchPollMs;
         bool had = true;
         auto fetch = [&](size_t* n, void* data) {
-            std::shared_lock merges(pcache_mu);   // (longshot: not beside a merge into pcache, worker_caches_merge)
+            const auto merges = pcache_use_held();   // (longshot: not beside a merge into pcache, worker_caches_merge)
             PcacheFetch lock(wait_ms, queue);
             had = lock.held();
             return had && vkGetPipelineCacheData(dev.device, pcache, n, data) == VK_SUCCESS;

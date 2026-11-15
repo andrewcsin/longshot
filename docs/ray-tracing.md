@@ -260,12 +260,13 @@ cache prepared again), and overwriting the per-object probes (no per-pixel light
 
 ### The pass
 
-At half the scene's size, before the first lit draw: `rt_gi_trace.comp` (2 cosine-weighted rays a pixel, each a ray query
+At half the scene's size, before the first lit draw: `rt_gi_trace.comp` (1 cosine-weighted ray a pixel, each a ray query
 and a 16-step depth march, the nearer hit counting; a hit's light is the frame before's lit colour where it was on
 screen, else a world-space cache of what that place shone with when last seen, a hashed grid of half-metre cells by
 facing, 16 MB, forgotten over 30 s; back faces and misses bring nothing; rays reach 8 m), `rt_gi_temporal.comp` (32
-frames), `rt_gi_atrous.comp` (4 steps), region means by blits, and `rt_gi_upsample.comp` to the scene's size. The lit
-colour is kept before the fog's composite by `rt_gi_capture.comp`, so light bounces again over the frames.
+frames), `rt_gi_atrous.comp` (4 steps of 3 x 3 taps; `RX_VK_RT_GI_KERNEL=5` for 5 x 5), region means by blits, and `rt_gi_upsample.comp` to the scene's size. The lit
+colour is kept before the fog's composite by `rt_gi_capture.comp`, so light bounces again over the frames. A hit's own
+sun ray is traced only where neither the screen nor the cache knows the hit.
 
 ### Energy
 
@@ -341,7 +342,7 @@ GPU time a frame, 4K scene with DLAA, RTX 5090, `RX_VK_PASS_TIMING=1` and the lo
 | The structure | 0.4-0.6 ms (CPU: 0.5-0.6 ms in `scene_tlas`) | Kokiri Forest |
 | `RX_VK_MESH_SHADERS=compute` itself, ray tracing or not | +1.3 ms (8.8 to 10.1 ms) | Kokiri Forest |
 | AO and sun shadows | 1.2-1.4 ms native mesh shaders, about 2 ms in compute mode; 365 MB of images | Kokiri Forest |
-| GI | about 1.4 ms of passes; +1.9 ms on the frame with the structure (8.6 to 10.4-10.7 ms) | Kokiri Forest |
+| GI | 0.94 ms of passes (1 ray, 3 x 3 filter; 1.4 ms with 2 rays and 5 x 5); +1.9 ms on the frame with the structure at the old settings | Kokiri Forest |
 | Reflections | +1.6-1.8 ms; +0.8-1.0 ms | Lake Hylia; Kakariko and the Market |
 
 The reflections run inside the game's lit passes, so the pass report cannot name them apart.

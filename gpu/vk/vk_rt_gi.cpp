@@ -34,17 +34,20 @@
 //  - added less its own regional mean (RX_VK_RT_GI_ADD=1, RX_VK_RT_GI_REPLACE=0.75): right in energy (+-1 % in every
 //    place) and next to invisible, the bounce being a few percent of what the probe holds.
 // What the probe cannot hold is how that light is spread from pixel to pixel and what colour it has there, and that is
-// what the rays know. So by default the ambient is SCALED. B / a is what the things round a pixel shine with (a: the
+// what the rays know. So the ambient is SCALED by it as well. B / a is what the things round a pixel shine with (a: the
 // covered share of its hemisphere), and L the same over the region of the picture round it; over its covered share the
 // ambient takes their ratio, channel by channel:
-//     scale = 1 + RX_VK_RT_GI_STRENGTH * (B / L - a)          (held between 0.3 and 2.5: rt_gi_upsample.comp)
-// Measured: a whole picture's light changes by -1.5 to +2.5 % (Kokiri Forest, Hyrule Field, Kakariko, the Deku Tree).
-// The probe gives the level, the rays the distribution and the colour: brighter and tinted beside what is lit, darker
-// where what stands near is darker than round about. Over a region the changes sum to zero, and it is a ratio: it does
-// not depend on how bright the place is or on what the bake held, so no area needs its own numbers.
+//     scale = 1 + RX_VK_RT_GI_STRENGTH * (B / L - a)          (held between 1 and 2.5: rt_gi_upsample.comp)
+// and, by default, the bounce itself is ADDED on top of that (RX_VK_RT_GI_ADD=2, RX_VK_RT_GI_REPLACE=0): plain to see,
+// and the game's light only ever gains. Neither term can darken a pixel: the scale's floor is 1 (at 0.3 it took 4 to 18 %
+// off shaded ground where what stands near is darker than round about), and the added term is never below 0. It counts
+// twice what the baked probe holds of that bounce. Pre-fog scene colour off -> on: Kokiri's spawn +11 %, Kakariko's gate
+// +5 %, the Deku Tree +17 to +30 %, Dodongo's Cavern +27 %. ADD=0 is the scale alone, which keeps the game's level within
+// -1.5 to +2.5 % (the ratio sums to zero over a region); the area's row (area_set) sets ADD and the reach per kind of place.
 //
 // SWITCHES (read once; all need RX_VK_RT's bit 4):
-//   RX_VK_RT_GI_RAYS=<1-16>       rays a half-size pixel a frame (2)
+//   RX_VK_RT_GI_RAYS=<1-16>       rays a half-size pixel a frame (1)
+//   RX_VK_RT_GI_KERNEL=3|5        the filter's taps a step: 3 x 3 (default) or 5 x 5
 //   RX_VK_RT_GI_LENGTH=<m>        how far a ray goes, world units = metres (8)
 //   RX_VK_RT_GI_STRENGTH=<x>      how far the ambient follows the rays' distribution (1; 0: not at all)
 //   RX_VK_RT_GI_REGION=<3-9>      the region the light is compared with: a level of the half-size picture (7: a texel about
@@ -63,6 +66,9 @@
 //   RX_VK_RT_GI_THICKNESS=<x>     depth-buffer march: how thick a surface is taken to be, as a share of its depth (0.05)
 //   RX_VK_RT_GI_CLAMP=<x>         a hit's radiance is held under this, scene units (8): fireflies from lamps' cores
 //   RX_VK_RT_GI_FALLBACK=<0-1>    the weight of the guess for hits the frame before did not show (0.5)
+//   RX_VK_RT_GI_HOLD=<x>          the range the history is held to round this frame's rays, times its default (1; 0: not held)
+//   RX_VK_RT_GI_FEEDBACK=1        the next frame gathers onto the first filter step's result, not the unfiltered history (0)
+//   RX_VK_RT_GI_STABLE=1          a measure: how much the light changes a frame where the same surface is seen, logged (0)
 //   RX_VK_RT_GI_FORGET=<frames>   the remembered light is forgotten a slice a frame, all of it in that many (1800: 30 s; 0: never)
 //   RX_VK_RT_GI_CACHE=0           a hit the screen does not show takes the screen's blurred colour (default 1: what that place
 //                                 shone with when the camera last saw it, rt_gi_cache.comp: the second bounce. Deku Tree: +39 % for +22 %)
@@ -74,7 +80,8 @@
 //   RX_VK_RT_GI_CTL=<file>        a test's switches while the game runs: the file is read once a frame, its words are
 //                                 off | on, view=<a debug picture's name, or none>, strength=<x>, region=<n>, add=<x>,
 //                                 replace=<x>, occlude=<x>, near=<m>, length=<m>, rays=<n>, history=<frames>, filter=<n>,
-//                                 trace=screen|tlas|auto, cache=0|1, forget=<frames>, area=<map>
+//                                 trace=screen|tlas|auto, cache=0|1, forget=<frames>, area=<map>,
+//                                 steps=<n>, kernel=3|5, hold=<x>, feedback=0|1
 //                                 (results/gi/gi_run.py: pictures of one place with and without)
 // Off and free without the bit: no module is changed, no set made, and each hook is one load.
 #include "vk_rt.h"
@@ -98,6 +105,7 @@
 #include "shaders/rt_gi_apply_comp_spv.h"
 #include "shaders/rt_gi_atrous_comp_spv.h"
 #include "shaders/rt_gi_cache_comp_spv.h"
+#include "shaders/rt_gi_stable_comp_spv.h"
 #include "shaders/rt_gi_capture_comp_spv.h"
 #include "shaders/rt_gi_temporal_comp_spv.h"
 #include "shaders/rt_gi_trace_comp_spv.h"
@@ -126,9 +134,13 @@ bool env_is(const char* name, const char* value) {
 }
 
 struct Tune {
-    int rays = env_int("RX_VK_RT_GI_RAYS", 2, 1, 16);
+    // (1 ray and the 3 x 3 filter: the passes 0.94 ms at 4K on an RTX 5090, Kokiri, against 1.68 with 2 rays and 5 x 5;
+    // the change a frame where the same surface is seen stays within the run's spread: still 7.0 % against 6.4, turning
+    // 14 to 16 % against 11 to 15, the lit colour's own 13 to 21 %)
+    int rays = env_int("RX_VK_RT_GI_RAYS", 1, 1, 16);
     int steps = env_int("RX_VK_RT_GI_STEPS", 16, 4, 64);
     int filter = env_int("RX_VK_RT_GI_FILTER", 4, 0, 6);
+    int kernel = env_int("RX_VK_RT_GI_KERNEL", 3, 3, 5);   // (the filter's kernel: 5 x 5 or 3 x 3 taps)
     float length = env_float("RX_VK_RT_GI_LENGTH", 8.0f, 0.1f, 1000.0f);
     float strength = env_float("RX_VK_RT_GI_STRENGTH", 1.0f, 0.0f, 64.0f);
     float add = env_float("RX_VK_RT_GI_ADD", 2.0f, 0.0f, 64.0f);
@@ -149,6 +161,14 @@ struct Tune {
     // written again at once, one out of view falls back to the screen's guess, so a door opened since or another hour
     // does not linger. 0: never)
     int forget = env_int("RX_VK_RT_GI_FORGET", 1800, 0, 1 << 20);
+    // (a measure, off by default: how much the bounce light changes a frame where the camera sees the same surface, beside
+    // the lit colour's own change, logged every 60 frames: rt_gi_stable.comp)
+    bool stable = env_int("RX_VK_RT_GI_STABLE", 0, 0, 1) != 0;
+    // (how wide the range the history is held to round this frame's rays is, times its default: two deviations, never
+    // under a quarter of their mean. 0: not held)
+    float clamp = env_float("RX_VK_RT_GI_HOLD", 1.0f, 0.0f, 16.0f);
+    // (1: the first filter step's result is what the next frame gathers onto, not the unfiltered history)
+    int feedback = env_int("RX_VK_RT_GI_FEEDBACK", 0, 0, 1);
     int trace = env_is("RX_VK_RT_GI_TRACE", "screen") ? 1 : env_is("RX_VK_RT_GI_TRACE", "tlas") ? 2 : 0;
     int debug = -1;   // (rt_gi_apply.comp's pc.view)
     bool off = false;   // (RX_VK_RT_GI_CTL's off: the lit programs sample the black texel, the passes do not run)
@@ -238,7 +258,11 @@ void read_ctl() {
         else if (!strncmp(w, "trace=", 6)) t.trace = !strcmp(w + 6, "screen") ? 1 : !strcmp(w + 6, "tlas") ? 2 : 0;
         else if (!strncmp(w, "length=", 7)) t.length = std::clamp((float)atof(w + 7), 0.1f, 1000.0f);
         else if (!strncmp(w, "rays=", 5)) t.rays = std::clamp(atoi(w + 5), 1, 16);
+        else if (!strncmp(w, "kernel=", 7)) t.kernel = atoi(w + 7) >= 5 ? 5 : 3;
+        else if (!strncmp(w, "steps=", 6)) t.steps = std::clamp(atoi(w + 6), 4, 64);
         else if (!strncmp(w, "cache=", 6)) t.cache = atoi(w + 6) != 0;
+        else if (!strncmp(w, "hold=", 5)) t.clamp = std::clamp((float)atof(w + 5), 0.0f, 16.0f);
+        else if (!strncmp(w, "feedback=", 9)) t.feedback = atoi(w + 9) != 0;
         else if (!strncmp(w, "forget=", 7)) t.forget = std::max(0, atoi(w + 7));
         else if (!strncmp(w, "history=", 8)) t.history = std::clamp((float)atof(w + 8), 1.0f, 255.0f);
         else if (!strncmp(w, "filter=", 7)) t.filter = std::clamp(atoi(w + 7), 0, 6);
@@ -255,6 +279,7 @@ struct FrameBlock {
     float eye[4], size[4], half_size[4], ray[4], tune[4], depth_k[4], more[4], sun[4];
     int32_t count[4];
 };
+constexpr uint32_t kStableSlots = 4;   // (a slot is read three frames after it was written)
 constexpr uint64_t kCells = 1u << 20;   // (16 MB: cells of half a metre, what the camera has seen)
 constexpr uint32_t kBlockSlots = 16, kBlockStride = 512;   // (a slot a frame, in turn: a frame's is read after later ones are written)
 static_assert(sizeof(FrameBlock) <= kBlockStride);
@@ -279,7 +304,13 @@ struct State {
     VkDescriptorPool pool = VK_NULL_HANDLE;
     VkDescriptorSet set_none = VK_NULL_HANDLE, set_light = VK_NULL_HANDLE;
     VkSampler nearest = VK_NULL_HANDLE, linear = VK_NULL_HANDLE;
-    Pipe trace, trace_rq, temporal, atrous, upsample, capture, apply, cache;
+    Pipe trace, trace_rq, temporal, atrous, upsample, capture, apply, cache, stable;
+    Image light_before, lit_before, added_before;   // (RX_VK_RT_GI_STABLE: the frame before's filtered light, lit colour, added term)
+    VkBuffer sums = VK_NULL_HANDLE;    // (RX_VK_RT_GI_STABLE: kStableSlots slots of 2 vec4 a workgroup, host-visible)
+    VmaAllocation sums_memory = nullptr;
+    float* sums_at = nullptr;
+    uint32_t stable_groups = 0, stable_slot = 0, stable_frames = 0;
+    double stable_total[7] = {};
     VkBuffer cells = VK_NULL_HANDLE;   // (rt_gi_cache.comp's memory: kCells vec4)
     VmaAllocation cells_memory = nullptr;
     uint64_t block_offset = 0;         // (this frame's block, for the passes after the lighting)
@@ -471,7 +502,7 @@ bool make_once(VkCommandBuffer cmd, State& k) {
                            I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     const bool ok = make_pipe(k.trace, RT_GI_TRACE_COMP_SPV, sizeof RT_GI_TRACE_COMP_SPV, {U, S, S, S, I, I}, 0) &&
                     make_pipe(k.temporal, RT_GI_TEMPORAL_COMP_SPV, sizeof RT_GI_TEMPORAL_COMP_SPV, {U, S, S, S, S, I, S, I}, 0) &&
-                    make_pipe(k.atrous, RT_GI_ATROUS_COMP_SPV, sizeof RT_GI_ATROUS_COMP_SPV, {U, S, S, I}, 4) &&
+                    make_pipe(k.atrous, RT_GI_ATROUS_COMP_SPV, sizeof RT_GI_ATROUS_COMP_SPV, {U, S, S, I}, 8) &&
                     make_pipe(k.upsample, RT_GI_UPSAMPLE_COMP_SPV, sizeof RT_GI_UPSAMPLE_COMP_SPV, {U, S, S, S, I, S, I}, 0) &&
                     make_pipe(k.capture, RT_GI_CAPTURE_COMP_SPV, sizeof RT_GI_CAPTURE_COMP_SPV, {S, I}, 12) &&
                     make_pipe(k.apply, RT_GI_APPLY_COMP_SPV, sizeof RT_GI_APPLY_COMP_SPV, {S, S, S, I}, 24);
@@ -510,7 +541,7 @@ bool make_once(VkCommandBuffer cmd, State& k) {
 bool make_sized(VkCommandBuffer cmd, State& k, uint32_t width, uint32_t height) {
     if (k.width == width && k.height == height && k.light.image) return true;
     for (Image* im : {&k.radiance, &k.gbuf[0], &k.gbuf[1], &k.raw, &k.history[0], &k.history[1], &k.frames[0], &k.frames[1],
-                      &k.filtered[0], &k.filtered[1], &k.mean, &k.light, &k.added})
+                      &k.filtered[0], &k.filtered[1], &k.mean, &k.light, &k.added, &k.light_before, &k.lit_before, &k.added_before})
         let_go(k, *im);
     k.width = k.height = 0, k.set_light = VK_NULL_HANDLE, k.computed_frame = k.captured_frame = 0;
     const uint32_t hw = (width + 1) / 2, hh = (height + 1) / 2;
@@ -528,6 +559,31 @@ bool make_sized(VkCommandBuffer cmd, State& k, uint32_t width, uint32_t height) 
                     make_image(cmd, k.mean, half, hw, hh, all_levels) &&
                     make_image(cmd, k.light, half, width, height, 1, 1.0f);
     if (!ok) return logf("vk: rt gi: its images were not made (%ux%u)", width, height), false;
+    if (tune().stable) {
+        const uint32_t groups = ((hw + 7) / 8) * ((hh + 7) / 8);
+        void* at = nullptr;
+        // (made once, for a scene of up to 4K or this one, whichever is larger: never let go while a frame may use it)
+        static uint32_t room = 0;
+        if (k.sums == VK_NULL_HANDLE) {
+            room = std::max(groups, 240u * 135u);
+            if (!create_buffer((uint64_t)kStableSlots * room * 32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, k.sums, k.sums_memory, &at) ||
+                !at || !make_pipe(k.stable, RT_GI_STABLE_COMP_SPV, sizeof RT_GI_STABLE_COMP_SPV,
+                                  {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                   VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                   VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                   VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                   VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER}, 4))
+                return logf("vk: rt gi: the measure's buffer or pass was not made"), false;
+            k.sums_at = (float*)at;
+        }
+        k.stable_groups = groups, k.stable_frames = 0;
+        for (double& v : k.stable_total) v = 0.0;
+        // (no images, no measure: capture() asks for lit_before)
+        if (groups > room) logf("vk: rt gi: the measure has no room for a scene this large: off");
+        else if (!make_image(cmd, k.light_before, half, hw, hh, 1) || !make_image(cmd, k.lit_before, half, hw, hh, 1) ||
+                 !make_image(cmd, k.added_before, half, width, height, 1))
+            logf("vk: rt gi: the measure's images were not made: off");
+    }
     k.set_light = make_set(k, k.light.view, k.none_added.view);
     if (!k.set_light) return false;
     k.width = width, k.height = height;
@@ -619,6 +675,7 @@ bool compute(VkCommandBuffer cmd, State& k) {
     std::memcpy(fb.view_proj, v.view_proj, sizeof fb.view_proj);
     std::memcpy(fb.prev_view_proj, v.prev_view_proj, sizeof fb.prev_view_proj);
     for (int i = 0; i < 3; i++) fb.eye[i] = v.eye[i];
+    fb.eye[3] = t.clamp;
     fb.size[0] = (float)v.width, fb.size[1] = (float)v.height, fb.size[2] = 1.0f / (float)v.width, fb.size[3] = 1.0f / (float)v.height;
     fb.half_size[0] = (float)hw, fb.half_size[1] = (float)hh, fb.half_size[2] = 1.0f / (float)hw, fb.half_size[3] = 1.0f / (float)hh;
     fb.ray[0] = t.length, fb.ray[1] = t.thickness, fb.ray[2] = t.ceiling, fb.ray[3] = t.fallback;
@@ -686,11 +743,19 @@ bool compute(VkCommandBuffer cmd, State& k) {
             w.sampled(k.nearest, filtered);
             w.sampled(k.nearest, k.gbuf[cur].view);
             w.stored(k.filtered[i & 1].view);
-            const int32_t step = 1 << i;
-            w.run(cmd, k.atrous, hw, hh, &step, sizeof step);
+            const int32_t step[2] = {1 << i, t.kernel >= 5 ? 2 : 1};
+            w.run(cmd, k.atrous, hw, hh, step, sizeof step);
         }
         full_barrier(cmd);   // (each step reads the one before)
         last = &k.filtered[i & 1], filtered = last->view;
+        if (i == 0 && t.feedback) {   // (the next frame gathers onto the first step's result)
+            VkImageBlit b{};
+            b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            b.srcOffsets[1] = b.dstOffsets[1] = {(int32_t)hw, (int32_t)hh, 1};
+            vkCmdBlitImage(cmd, k.filtered[0].image, VK_IMAGE_LAYOUT_GENERAL, k.history[cur].image, VK_IMAGE_LAYOUT_GENERAL, 1, &b,
+                           VK_FILTER_NEAREST);
+            full_barrier(cmd);
+        }
     }
     k.final_light = filtered;
     {   // (the light and the covered share over regions of the picture: the filter's result, and the levels above it)
@@ -739,7 +804,18 @@ void capture(VkCommandBuffer cmd, State& k, Texture* color, uint32_t level, uint
     if (!scene) return;
     const Tune& t = tune();
     const uint32_t hw = k.radiance.width, hh = k.radiance.height;
+    const bool measure = t.stable && k.light_ok && k.sums && k.lit_before.image;
+    auto copy = [&](const Image& from, const Image& to) {   // (level 0, the same size)
+        VkImageBlit b{};
+        b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        b.srcOffsets[1] = b.dstOffsets[1] = {(int32_t)hw, (int32_t)hh, 1};
+        vkCmdBlitImage(cmd, from.image, VK_IMAGE_LAYOUT_GENERAL, to.image, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
+    };
     full_barrier(cmd);   // (the lit draws)
+    if (measure) {   // (the frame before's lit colour, before this frame's goes over it)
+        copy(k.radiance, k.lit_before);
+        full_barrier(cmd);
+    }
     {
         GprofSpan timed(cmd, "rt gi: the lit colour kept");
         Writes w;
@@ -750,6 +826,50 @@ void capture(VkCommandBuffer cmd, State& k, Texture* color, uint32_t level, uint
     }
     make_levels(cmd, k.radiance);
     k.captured_frame = texture_frame_no();
+    if (measure) {
+        // (what the slot written kStableSlots - 1 frames ago says, added up; then this frame's into the slot after it)
+        const uint32_t per = k.stable_groups * 2;
+        if (k.stable_frames >= kStableSlots) {
+            const float* at = k.sums_at + (size_t)((k.stable_slot + 1) % kStableSlots) * per * 4;
+            for (uint32_t g = 0; g < k.stable_groups; g++) {
+                for (int c = 0; c < 4; c++) k.stable_total[c] += at[g * 8 + c];
+                for (int c = 4; c < 7; c++) k.stable_total[c] += at[g * 8 + c];
+            }
+            if (k.stable_frames % 60 == 0 && k.stable_total[4] > 0.0) {
+                const double* s = k.stable_total;
+                logf("vk: rt gi: stable (to frame %llu): a frame, where the same surface was seen (%.0f %% of the texels), the bounce light changes by "
+                     "%.2f %% of itself (mean %.4f), the lit colour by %.2f %% (mean %.4f), the added term at the scene's size by %.2f %% (mean %.4f)",
+                     (unsigned long long)texture_frame_no(), 100.0 * s[4] / (60.0 * hw * hh), 100.0 * s[0] / std::max(s[1], 1e-9), s[1] / s[4],
+                     100.0 * s[2] / std::max(s[3], 1e-9), s[3] / s[4], 100.0 * s[5] / std::max(s[6], 1e-9), s[6] / s[4]);
+                for (double& v : k.stable_total) v = 0.0;
+            }
+        }
+        k.stable_slot = (k.stable_slot + 1) % kStableSlots, k.stable_frames++;
+        full_barrier(cmd);
+        Writes w;
+        w.block(k.block, k.block_offset);
+        w.sampled(k.nearest, k.gbuf[k.turn].view);
+        w.sampled(k.nearest, k.gbuf[k.turn ^ 1].view);
+        w.sampled(k.nearest, k.mean.view);
+        w.sampled(k.linear, k.light_before.view);
+        w.sampled(k.nearest, k.radiance.view);
+        w.sampled(k.linear, k.lit_before.view);
+        w.cells(k.sums);
+        const bool added = k.added.image != VK_NULL_HANDLE;
+        w.sampled(k.nearest, added ? k.added.view : k.none_added.view);
+        w.sampled(k.linear, k.added_before.view);
+        const uint32_t first = k.stable_slot * per;
+        w.run(cmd, k.stable, hw, hh, &first, sizeof first);
+        full_barrier(cmd);
+        copy(k.mean, k.light_before);
+        if (added) {
+            VkImageBlit b{};
+            b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            b.srcOffsets[1] = b.dstOffsets[1] = {(int32_t)k.width, (int32_t)k.height, 1};
+            vkCmdBlitImage(cmd, k.added.image, VK_IMAGE_LAYOUT_GENERAL, k.added_before.image, VK_IMAGE_LAYOUT_GENERAL, 1, &b,
+                           VK_FILTER_NEAREST);
+        }
+    }
     if (k.light_ok) {   // (what the screen shows, remembered by its place: rt_gi_cache.comp. This frame's block and gbuf)
         if (t.forget > 0) {   // (a slice of the cells cleared: their tag 0 matches no cell, so they read as never seen)
             const uint64_t slice = std::max<uint64_t>(1, (kCells + t.forget - 1) / t.forget);

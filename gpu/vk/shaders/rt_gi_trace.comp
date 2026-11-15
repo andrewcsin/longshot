@@ -190,7 +190,6 @@ void main() {
         bool back = false;
         vec3 tint = vec3(1.0);
         vec3 looks = -dir;    // (the way the hit surface looks, for the remembered light: its face where it is known)
-        float unseen = 1.0;   // (what the guess for a hit the screen does not show is weighed by)
 #ifdef TLAS
         if (hit_t < 0.0 && traced) {
             hit_t = reach, hit = origin + dir * reach;
@@ -198,8 +197,7 @@ void main() {
             back = !rayQueryGetIntersectionFrontFaceEXT(q, true);
             tint = clamp(material[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true) & 4095].rgb * 2.0, vec3(0.0), vec3(2.0));
 #ifdef FULL
-            // (the hit's own face and whether the sun reaches it: the guess stands for a surface in middling light, so one
-            // facing the sun unshadowed sends up to twice that, one in shadow or turned away under half)
+            // (the hit's own face: which way it looks, for the remembered light and for the sun below)
             {
                 vec3 tri[3];
                 rayQueryGetIntersectionTriangleVertexPositionsEXT(q, true, tri);
@@ -207,32 +205,45 @@ void main() {
                 vec3 face = normalize(cross(turn * (tri[1] - tri[0]), turn * (tri[2] - tri[0])));
                 if (dot(face, dir) > 0.0) face = -face;
                 looks = face;
-                float lit = fb.sun.w > 0.5 ? max(dot(face, fb.sun.xyz), 0.0) : 0.0;
-                if (lit > 0.0) {
-                    rayQueryEXT shade;
-                    rayQueryInitializeEXT(shade, tlas, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT |
-                                          gl_RayFlagsForceOpacityMicromap2StateEXT, 0xdf, hit + face * 0.03, 0.0, fb.sun.xyz, 300.0);
-                    while (rayQueryProceedEXT(shade)) {}
-                    if (rayQueryGetIntersectionTypeEXT(shade, true) != gl_RayQueryCommittedIntersectionNoneEXT) lit = 0.0;
-                }
-                if (fb.sun.w > 0.5) unseen = 0.4 + 1.6 * lit;
             }
 #endif
         }
 #endif
         if (hit_t >= 0.0) {
+          // (a surface met from behind covers the ray and sends nothing: none of the work below)
+          vec3 light = vec3(0.0);
+          if (!back) {
             // (a level up the picture: one texel of it is a ray's whole answer, and a bright one alone is a firefly)
             const vec4 seen = radiance_of(hit, 1.0, tint);
-            vec3 light = seen.rgb * (seen.a > 0.5 ? 1.0 : unseen);
+            light = seen.rgb;
 #ifdef TLAS
             // (a hit the frame before did not show: what that place shone with when the camera last saw it, if it ever did,
             // in place of the guess. Asked a little in front of the surface, where rt_gi_cache.comp put it)
-            if (seen.a < 0.5 && fb.count.w != 0) {
+            bool known = seen.a > 0.5;
+            if (!known && fb.count.w != 0) {
                 const vec4 kept = remembered(hit + looks * 0.125, looks);
-                if (kept.a > 0.5) light = kept.rgb;
+                if (kept.a > 0.5) light = kept.rgb, known = true;
+            }
+#ifdef FULL
+            // (and with neither, the guess weighed by whether the sun reaches the hit: the guess stands for a surface in
+            // middling light, so one facing the sun unshadowed sends up to twice that, one in shadow or turned away under
+            // half. Only here: the sun's ray is the costliest part of a ray, and a hit the screen or the memory knows has
+            // its own light already)
+            if (!known && fb.sun.w > 0.5) {
+                float lit = max(dot(looks, fb.sun.xyz), 0.0);
+                if (lit > 0.0) {
+                    rayQueryEXT shade;
+                    rayQueryInitializeEXT(shade, tlas, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT |
+                                          gl_RayFlagsForceOpacityMicromap2StateEXT, 0xdf, hit + looks * 0.03, 0.0, fb.sun.xyz, 300.0);
+                    while (rayQueryProceedEXT(shade)) {}
+                    if (rayQueryGetIntersectionTypeEXT(shade, true) != gl_RayQueryCommittedIntersectionNoneEXT) lit = 0.0;
+                }
+                light *= 0.4 + 1.6 * lit;
             }
 #endif
-            const vec3 l = back ? vec3(0.0) : min(light, vec3(fb.ray.z));
+#endif
+          }
+            const vec3 l = min(light, vec3(fb.ray.z));
             const float near = 1.0 - smoothstep(0.5 * length_, length_, hit_t);
             sum += l * near;
             hits += near * smoothstep(0.5 * fb.depth_k.z, 1.5 * fb.depth_k.z, hit_t);

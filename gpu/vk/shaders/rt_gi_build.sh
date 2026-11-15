@@ -2,7 +2,7 @@
 # The global illumination's shaders into their committed headers (run in this folder after changing a .comp):
 #   sh rt_gi_build.sh [path to glslangValidator]
 G="${1:-G:/VulkanSDK/Bin/glslangValidator.exe}"
-for n in trace temporal atrous upsample capture apply cache; do
+for n in trace temporal atrous upsample capture apply cache stable; do
     U=$(echo "RT_GI_${n}_COMP_SPV" | tr a-z A-Z)
     "$G" -V --quiet --target-env vulkan1.3 --vn "$U" -o "rt_gi_${n}_comp_spv.h" "rt_gi_${n}.comp" || exit 1
 done

@@ -1,0 +1,87 @@
+#version 460
+// Global illumination, a measure only (vk_rt_gi.cpp, RX_VK_RT_GI_STABLE=1): how much the bounce light changes from one
+// frame to the next where the camera saw the same surface, beside how much the game's own lit colour does. Each half-size
+// texel is taken back into the frame before through the two cameras (as rt_gi_temporal.comp does); where the frame before
+// showed the same surface (depth within 5 %, normal within about 37 degrees), the luminance of the filtered light now and
+// then, and of the lit colour now and then, are summed. A workgroup's sums go to its own slot of a host-visible buffer,
+// which vk_rt_gi.cpp adds up a few frames later. A steady light under a moving camera changes by 0 here; boil and crawl
+// do not. The lit colour is a fair yardstick: it is what the player sees anyway, and it carries the game's own changes.
+layout(local_size_x = 8, local_size_y = 8) in;
+// ---- frame block: the same in every rt_gi_*.comp and vk_rt_gi.cpp's FrameBlock (std140) ----
+layout(binding = 0, std140, row_major) uniform Frame {
+    mat4 inv_view_proj;
+    mat4 view_proj;
+    mat4 prev_view_proj;
+    vec4 eye;
+    vec4 size;
+    vec4 half_size;
+    vec4 ray;
+    vec4 tune;
+    vec4 depth_k;
+    vec4 more;
+    vec4 sun;              // (xyz: towards the sun, world space; w: 1 when known)
+    ivec4 count;
+} fb;
+float view_depth(float d) { return fb.depth_k.y / (2.0 * d - 1.0 + fb.depth_k.x); }
+vec3 world_at(vec2 uv, float d) {
+    const vec4 h = fb.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d * 2.0 - 1.0, 1.0);
+    return h.xyz / h.w;
+}
+// ---- frame block end ----
+layout(binding = 1) uniform sampler2D gbuf;
+layout(binding = 2) uniform sampler2D gbuf_before;
+layout(binding = 3) uniform sampler2D light_now;      // (the filtered light: the regions' level 0)
+layout(binding = 4) uniform sampler2D light_before;   // (bilinear)
+layout(binding = 5) uniform sampler2D lit_now;        // (the lit colour kept at half size)
+layout(binding = 6) uniform sampler2D lit_before;     // (bilinear)
+layout(binding = 7, std430) writeonly buffer Sums { vec4 sums[]; };   // (2 a workgroup: light |d|, light, lit |d|, lit; count, added |d|, added)
+layout(binding = 8) uniform sampler2D added_now;      // (what the lighting adds, at the scene's size: after the upsample)
+layout(binding = 9) uniform sampler2D added_before;   // (bilinear)
+layout(push_constant) uniform Push { uint first; } pc;   // (the slot's first vec4)
+
+shared vec4 part[64];
+shared vec3 seen[64];
+
+float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 hs = ivec2(fb.half_size.xy);
+    vec4 mine = vec4(0.0);
+    vec3 n = vec3(0.0);
+    if (all(lessThan(g, hs))) {
+        const vec4 nd = texelFetch(gbuf, g, 0);
+        if (nd.w < 1.0) {
+            const vec3 p = world_at((vec2(g * 2) + 0.5) * fb.size.zw, nd.w);
+            const vec4 c = fb.prev_view_proj * vec4(p, 1.0);
+            if (c.w > 1e-4) {
+                const vec2 then = vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
+                const ivec2 q = ivec2(floor((then * fb.size.xy - 0.5) * 0.5 + 0.5));
+                if (all(greaterThanEqual(q, ivec2(1))) && all(lessThan(q, hs - 1))) {
+                    const vec4 nq = texelFetch(gbuf_before, q, 0);
+                    if (nq.w < 1.0 && abs(view_depth(nq.w) - c.w) <= 0.05 * c.w + 0.02 && dot(nq.xyz, nd.xyz) >= 0.8) {
+                        const float a = luma(texelFetch(light_now, g, 0).rgb), b = luma(textureLod(light_before, then, 0.0).rgb);
+                        const float l = luma(texelFetch(lit_now, g, 0).rgb), m = luma(textureLod(lit_before, then, 0.0).rgb);
+                        mine = vec4(abs(a - b), a, abs(l - m), l);
+                        // (the full-size term at this texel's scene pixel, and where it was: what the upsample made of it)
+                        const float e = luma(texelFetch(added_now, min(g * 2, ivec2(fb.size.xy) - 1), 0).rgb);
+                        const float h = luma(textureLod(added_before, then, 0.0).rgb);
+                        n = vec3(1.0, abs(e - h), e);
+                    }
+                }
+            }
+        }
+    }
+    const uint i = gl_LocalInvocationIndex;
+    part[i] = mine, seen[i] = n;
+    barrier();
+    for (uint s = 32; s > 0; s >>= 1) {
+        if (i < s) part[i] += part[i + s], seen[i] += seen[i + s];
+        barrier();
+    }
+    if (i == 0) {
+        const uint w = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+        sums[pc.first + w * 2] = part[0];
+        sums[pc.first + w * 2 + 1] = vec4(seen[0], 0.0);
+    }
+}

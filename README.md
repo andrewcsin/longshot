@@ -505,9 +505,8 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 
 - **Quality preset** sets Render resolution, Window scaling filter, Sharpness, Frame pacing, Game speed, Profile and
   Shadow resolution for a card with that much memory; how much video memory the textures use comes from the card itself.
-  It leaves the
-  Upscaler and Frame generation as you chose them: with DLSS, FSR 3.1 or FSR 4, the preset's resolution becomes their
-  nearest mode. Changing most other rows yourself sets it back to Custom.
+  It leaves the Upscaler and Frame generation as you chose them: with DLSS, FSR 3.1 or FSR 4, the preset's resolution
+  becomes their nearest mode. Changing most other rows yourself sets it back to Custom.
 - **Auto (this PC)**, which a first start begins on, chooses for the PC it runs on: the memory tier from the card's
   video memory (an integrated GPU, a Steam Deck or a card without mesh shaders at Minimum), DLSS on an NVIDIA RTX card
   or FSR 4 on an AMD RX 9000 where the build has them (else the game's own upscaler). It leaves the Output resolution as
@@ -626,8 +625,8 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   Game's is the console's own. `RX_VK_ANISO=<n>` sets it for one run (0: the game's).
 - **Shadow resolution** sets the size of the sun's shadow maps. The game draws them 1600 pixels a side, which at a PC's
   resolutions turns the shadows of thin things near Link (the drawbridge's chains, fences, ivy) into stair steps. High
-  (2200) and Highest (3072) are the game's own larger sizes, from its own table: Highest takes about 113 MB of video
-  memory against the game's 31 MB, and on an RTX 4090 about 0.07 ms more GPU time a frame. The Minimum and Low presets
+  (2200) and Highest (3072) are the game's own larger sizes, from its own table: by their size, Highest takes about
+  113 MB of video memory against the game's 31 MB, and on an RTX 4090 0.05 to 0.07 ms more GPU time a frame. The Minimum and Low presets
   keep the game's size and the others choose Highest; an options file from before the row follows the preset it came
   from. It applies at once and is saved as `shadow_resolution`.
 - **Upscaler Off** (`dlss=6` in `longshot_options.ini`) is for slow GPUs and for measuring: no DLSS, no FSR, and not the

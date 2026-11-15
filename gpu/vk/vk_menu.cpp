@@ -4919,6 +4919,7 @@ void menu_auto_for_gpu(const VkPhysicalDeviceProperties& props, ::auto_settings:
     // mip trimming: low_vram_texture_mips)
     if (opts.budget == 0) opts.budget = auto_choice.tier;
     if (shadow_res_unsaved && (opts.budget == 1 || opts.budget == 2)) opts.shadow_res = 0;   // (Auto on Minimum's or Low's tier)
+    shadow_res_unsaved = false;   // (once, at the start: from then on the row is the player's or the preset's)
     if (fp == auto_for) {
         logf("vk: Auto (this PC): the settings chosen for this PC before (%s)", hw_line);
         return;

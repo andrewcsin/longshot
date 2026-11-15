@@ -381,8 +381,8 @@ static void log_clear(void) { logat = 0, logbuf[0] = 0; }
 static uint64_t now_ms = 2000000;
 static uint64_t coop_now_ms(void) { return now_ms; }
 static char hos_main_build_id[64] = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
-static int ini_players;
-int hos_ini_option(const char *key, int otherwise) { return !strcmp(key, "coop_players") ? ini_players : otherwise; }
+static int ini_players = -1;   /* coop_players in the options file: 0 or 1, or -1 for no such line (the default decides) */
+int hos_ini_option(const char *key, int otherwise) { return !strcmp(key, "coop_players") && ini_players >= 0 ? ini_players : otherwise; }
 static int assets_ready = 1;
 int hos_coop_players_assets(void) { return assets_ready; }
 
@@ -671,7 +671,7 @@ static void fresh(void) {
     st(events + 104, 0, 8);
     unsetenv("HOS_COOP_PLAYERS"), unsetenv("HOS_COOP_PLAYERS_ACTOR"), unsetenv("HOS_COOP_PLAYERS_TEST"), unsetenv("HOS_COOP_TRACE");
     unsetenv("HOS_COOP_PLAYERS_ANIM");
-    ini_players = 0;
+    ini_players = -1;
     assets_ready = 0;   /* legacy lifetime cases deliberately use the standing fallback */
     equip_refuse = 0;
     snprintf(hos_main_build_id, sizeof hos_main_build_id, "%s", "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348");
@@ -693,8 +693,17 @@ static void game_side(const char *steps_path) {
     ctx.x[31] = 0x10000000ull + (3u << 20), ctx.x[19] = 19, ctx.x[30] = 30;
     link_at("Forest", 10, 5, 20, 0);
 
-    /* off (not switched on): registered all the same; until co-op is on and a save is played Link's update reads nothing */
+    /* the default: neither the environment nor the options file says, so the other players are shown (once co-op is on) */
     fresh();
+    room(3);
+    hos_oot_coop_players_start();
+    CHECK(P.on && P.show && pos_fn && view_fn && P.store.others == 1 && logged("child/adult bodies configured as PouchPlayer_Child") &&
+          !logged("coop_players is off"));
+
+    /* off (coop_players=0 in the options file, which was the default before): registered all the same; until co-op is on and
+       a save is played Link's update reads nothing */
+    fresh();
+    ini_players = 0;
     setenv("HOS_COOP_TRACE", "1", 1);
     room(3);
     hos_oot_coop_players_start();
@@ -760,8 +769,10 @@ static void game_side(const char *steps_path) {
     CHECK(sends == 7 && coop_pos_parse(sent, sent_n, &mine) && mine.flags == (COOP_POS_IN_WORLD | COOP_POS_LOADED | COOP_POS_SLOW));
     frame(COOP_PLAYERS_SEND_MS), hos_oot_coop_players_tick(1, 1);
     CHECK(sends == 7);
-    /* another build with the switch off: nothing runs, not a word */
+    /* another build with the switch off (coop_players=0: unset, the other players are shown, and that build says so): nothing
+       runs, not a word */
     fresh();
+    ini_players = 0;
     snprintf(hos_main_build_id, sizeof hos_main_build_id, "%s", "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3349");
     hos_oot_coop_players_start();
     frame(16), hos_oot_coop_players_tick(1, 0);
@@ -1322,8 +1333,8 @@ static void body_gear(void) {
     setenv("HOS_COOP_PLAYERS_ANIM", "off", 1);
     hos_oot_coop_players_start();
     CHECK(!P.anim && !strcmp(P.actor_name[0], "PouchPlayer_Child"));
-    /* Full local display off never samples native animation or equipment. */
-    fresh(); assets_ready = 1; presence = COOP_PRESENCE_SUPPORTED; room(1);
+    /* Full local display off (coop_players=0: unset it is on) never samples native animation or equipment. */
+    fresh(); assets_ready = 1; ini_players = 0; presence = COOP_PRESENCE_SUPPORTED; room(1);
     st(link_actor + A_FILE, gtext("Player_Child"), 8);
     give_anim(link_actor, 2, nodes); give_equipment(link_actor);
     hos_oot_coop_players_start(); frame(100);

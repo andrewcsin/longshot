@@ -4,10 +4,15 @@
 // (MVKCmdDraw.mm:183, :456, :731, :1052, MVKPipeline.mm:873), and draws a dynamic TRIANGLE_FAN as MTLPrimitiveTypeTriangle
 // (mvk_datatypes.mm:507): a fan drawn with a pipeline a list or strip draw made is drawn as a triangle list, and a list or strip
 // drawn with a pipeline a fan made is converted as a fan. NVN's POLYGON is drawn as a fan (vk_draw.cpp topology).
-// The census counts that on MoltenVK, log-only: nothing here changes a draw, a pipeline or a shader. Each whole graphics pipeline
-// built is registered by its handle with whether its static topology is a fan (a handle the driver reuses is registered again by
-// its new pipeline); each draw in the triangle class is compared with the pipeline it binds. Apart from Vulkan, so that
-// tests/test_fan_key.py can run it.
+// The fix: on MoltenVK a fan has a key of its own (key_class), so that a fan's pipeline is always built as a fan and no other
+// triangle draw's ever is (MoltenVK draws those by the topology set per draw); the pipelines and notes kept under the class key
+// are not used there (kStampWord, in program_cache_stamp). Every other driver keys as before, byte for byte. MoltenVK's other
+// static-topology decisions (the topology class of a pipeline's Metal descriptor, point sizes, line widths, cull state,
+// tessellation) follow the class, which LS's key already holds (reports/2026-11-14-fan-key.md).
+// The census counts the draws against their pipelines on MoltenVK, log-only: it changes no draw, pipeline or shader. Each whole
+// graphics pipeline built is registered by its handle with whether its static topology is a fan (a handle the driver reuses is
+// registered again by its new pipeline); each draw in the triangle class is compared with the pipeline it binds. Apart from
+// Vulkan, so that tests/test_fan_key.py can run it.
 #pragma once
 
 #include <atomic>
@@ -32,6 +37,17 @@ enum Drawn : int { kAsAsked = 0, kFanAsList = 1, kOtherAsFan = 2 };
 constexpr Drawn moltenvk_draws(bool static_fan, bool drawn_fan) {
     return static_fan == drawn_fan ? kAsAsked : drawn_fan ? kFanAsList : kOtherAsFan;
 }
+
+/// The topology class a graphics pipeline is keyed by (vk_draw.cpp pipeline_class: pipeline_key, graphics_pipeline's last-two
+/// cache, gpl_link's vertex input library): LS's own (topology_class: 0 points, 1 lines, 2 triangles, 3 patches), and on MoltenVK a
+/// class of their own for fans
+constexpr int kFanClass = 4;
+constexpr int key_class(int topology_class, bool moltenvk, bool fan) {
+    return moltenvk && fan ? kFanClass : topology_class;
+}
+/// (program_cache_stamp, vk_progcache.cpp) On MoltenVK the pipelines' stamp takes this word ("fank"): what was kept under the class
+/// key alone (the pipeline notes: a fan's note handed its fan pipeline to the lists and strips of its key) is not used
+constexpr uint32_t kStampWord = 0x66616e6bu;
 
 /// The census. made() at every whole graphics pipeline built, draw() at every draw recorded, report() for the log
 class Census {

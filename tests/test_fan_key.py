@@ -3,15 +3,22 @@
 LS keys a graphics pipeline by its topology's class, builds a class's pipeline with the topology of the draw that first asked for
 it, and sets the topology per draw. MoltenVK 1.4.2 converts a fan by the pipeline's static topology (MVKCmdDraw.mm:183, :456,
 :731, :1052) and draws a dynamic TRIANGLE_FAN as a triangle list (mvk_datatypes.mm:507): a fan drawn with a pipeline a list or
-strip made is drawn as a list, and a list or strip drawn with a pipeline a fan made is converted as a fan. The census counts that
-on MoltenVK, log-only.
+strip made is drawn as a list, and a list or strip drawn with a pipeline a fan made is converted as a fan. So on MoltenVK a fan has
+a key of its own (pipeline_class, fan_key::key_class), and program_cache_stamp takes a word there so that what was kept under the
+class key is not used; every other driver keys and stamps as before. The census counts the draws against their pipelines on
+MoltenVK, log-only.
 
-Runs tests/fan_key_test.cpp, which cuts topology, topology_class (CUT_TOPOLOGY) and the census's hooks (CUT_CENSUS) and its report
-(CUT_REPORT) out of vk_draw.cpp: the census against a model of MoltenVK 1.4.2's static-topology decision over every ordered pair
-and triple of topologies (NVN's polygons among the fans) drawn with one pipeline entry as LS makes it, on four drivers; quick
-pipelines replaced by full builds; handles the driver reuses; the per-thread answer; eight threads at once; the report's line.
-Then checks the source: the gates, where pipelines are registered and draws counted, that every pipeline with a static topology
-other than a triangle list is built where it is registered, and the report's wiring.
+Runs tests/fan_key_test.cpp, which cuts topology, topology_class and pipeline_class (CUT_TOPOLOGY), mix, vertex_info and
+pipeline_key (CUT_KEY), the census's hooks (CUT_CENSUS) and its report (CUT_REPORT) out of vk_draw.cpp and program_cache_stamp
+(CUT_STAMP, its value computed at every call) out of vk_progcache.cpp: the key's class over every topology and driver; the key over
+every topology, driver and a grid of states against the key before the fix (byte for byte off MoltenVK and for MoltenVK's other
+topologies; a fan's apart); the stamp against the one before the fix; LS's entries over every ordered pair and triple of NVN
+primitives on four drivers against a model of MoltenVK 1.4.2's static-topology decision, with the key (every draw as asked) and
+with the class key before it (the defect shown), the census counting both; quick pipelines replaced by full builds; handles the
+driver reuses; the per-thread answer; eight threads at once; the report's line. Then checks the source: every key site through
+pipeline_class and topology_class nowhere else, the files that hold keys stamped, the census's gates, where pipelines are
+registered and draws counted, that every pipeline with a static topology other than a triangle list is built where it is
+registered, and the report's wiring.
 
 python -I -B tests/test_fan_key.py --headers <Vulkan-Headers/include> [--cxx c++]
 """
@@ -50,10 +57,21 @@ def main():
     replay = (VK / "vk_replay.cpp").read_text(encoding="utf-8")
     main_src = (VK / "vk_main.cpp").read_text(encoding="utf-8")
     header = (VK / "vk_draw.h").read_text(encoding="utf-8")
+    progcache = (VK / "vk_progcache.cpp").read_text(encoding="utf-8")
 
-    # the cuts: NVN's topologies and their classes; the census's hooks; its report
+    # the cuts: NVN's topologies, their classes and the key's; the key; the stamp; the census's hooks; its report
+    pclass = function(draw_src, "int pipeline_class(VkPrimitiveTopology t) {", "pipeline_class (vk_draw.cpp)")
     cut_topology = function(draw_src, "bool topology(int prim, VkPrimitiveTopology& t) {", "topology (vk_draw.cpp)") + \
-        function(draw_src, "int topology_class(VkPrimitiveTopology t) {", "topology_class (vk_draw.cpp)")
+        function(draw_src, "int topology_class(VkPrimitiveTopology t) {", "topology_class (vk_draw.cpp)") + pclass
+    key = function(draw_src, "uint64_t pipeline_key(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo) {",
+                   "pipeline_key (vk_draw.cpp)")
+    cut_key = function(draw_src, "inline uint64_t mix(uint64_t h, uint64_t v) {", "mix (vk_draw.cpp)") + \
+        function(draw_src, "const Shader::Info* vertex_info(const Program& p) {", "vertex_info (vk_draw.cpp)") + key
+    stamp = function(progcache, "uint64_t program_cache_stamp() {", "program_cache_stamp (vk_progcache.cpp)")
+    if stamp.count("static const uint64_t stamp = [] {") != 1:
+        raise SystemExit("program_cache_stamp: not one value made once")
+    cut_stamp = re.search(r"\nconstexpr uint32_t kProgramCacheFormat = \d+;\n", progcache).group(0) + \
+        stamp.replace("static const uint64_t stamp = [] {", "const uint64_t stamp = [] {   // (the test's: made at every call)")
     start = draw_src.find("// ---- (longshot, FanKey: fan_key.h")
     if start < 0:
         raise SystemExit("the census (vk_draw.cpp) is missing")
@@ -84,6 +102,41 @@ def main():
                               "uint64_t cold[2]) {", "gpl_link (vk_draw.cpp)")
     if "!= VK_SUCCESS) return VK_NULL_HANDLE;\n    census_fan_made(pl, topo);" not in link:
         raise SystemExit("gpl_link: a linked pipeline is not registered with the census")
+
+    # the fix: every key through pipeline_class, and topology_class nowhere else
+    if pclass.split("{", 1)[1].strip() != ("return fan_key::key_class(topology_class(t), dev.driver_id == VK_DRIVER_ID_MOLTENVK, "
+                                           "t == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN);\n}"):
+        raise SystemExit("pipeline_class: not key_class of topology_class, MoltenVK's driver id and a fan")
+    if "(uint64_t)pipeline_class(topo) << 8 | (uint64_t)at.samples" not in key:
+        raise SystemExit("pipeline_key: not keyed by pipeline_class")
+    graphics = function(draw_src, "PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets& at, "
+                                  "VkPrimitiveTopology topo, const uint8_t color_types[8]) {", "graphics_pipeline (vk_draw.cpp)")
+    if "    const int topo_c = pipeline_class(topo);" not in graphics or "pipeline_key(p, s, at, topo)" not in graphics:
+        raise SystemExit("graphics_pipeline: its last two not compared by pipeline_class, or its entry not by pipeline_key")
+    if "    uint64_t input = (uint64_t)pipeline_class(topo) + 1;" not in link:
+        raise SystemExit("gpl_link: its vertex input library not keyed by pipeline_class")
+    for path in sorted(VK.glob("*.cpp")) + sorted(VK.glob("*.h")):
+        text = path.read_text(encoding="utf-8")
+        n = len(re.findall(r"\btopology_class\(", text))
+        if n != (2 if path.name == "vk_draw.cpp" else 0):
+            raise SystemExit("%s: topology_class called %d times (only pipeline_class may)" % (path.name, n))
+    if not re.search(r"\btopology_class\(", pclass):
+        raise SystemExit("pipeline_class does not call topology_class")
+    # the files that hold pipeline keys or the notes (the class key's before the fix) are stamped with program_cache_stamp
+    for name, start, text in (
+            ("pipe_notes_read", "std::vector<std::unique_ptr<PipeNote>> pipe_notes_read() {", "head[0] == program_cache_stamp()"),
+            ("notes_open_locked", "void notes_open_locked(const std::vector<std::unique_ptr<PipeNote>>* known) {",
+             "static const uint64_t stamp = program_cache_stamp();"),
+            ("precompile_built_write", "void precompile_built_write(size_t notes) {", "{program_cache_stamp(), (uint64_t)notes}"),
+            ("precompile_covers_notes", "bool precompile_covers_notes() {", "rec[0] == program_cache_stamp()"),
+            ("predicted_sample_write", "void predicted_sample_write(const std::vector<std::unique_ptr<PipeNote>>& predicted) {",
+             "{program_cache_stamp(), sizeof(PipeNote), pick.size()}"),
+            ("predicted_keys_write", "void predicted_keys_write(std::vector<uint64_t> keys) {", "{program_cache_stamp(), keys.size()}"),
+            ("predicted_keys", "const std::vector<uint64_t>& predicted_keys() {", "head[0] == program_cache_stamp()")):
+        if text not in function(draw_src, start, name + " (vk_draw.cpp)"):
+            raise SystemExit("%s: not stamped with program_cache_stamp" % name)
+    if "        if (dev.driver_id == VK_DRIVER_ID_MOLTENVK) {\n            const uint32_t fans = fan_key::kStampWord;\n" not in stamp:
+        raise SystemExit("program_cache_stamp: no fan word on MoltenVK alone")
     if draw_src.count("census_fan_made(") != 4:   # (its declaration, its definition, build_graphics, gpl_link)
         raise SystemExit("census_fan_made: not exactly at build_graphics and gpl_link")
     # every pipeline whose static topology is not a triangle list is made by build_graphics (registered): the renderer's own are lists
@@ -118,10 +171,12 @@ def main():
         raise SystemExit("mkwvk_close_asked does not report the fan census")
     if "void draw_fan_census_report(const char* when);" not in header:
         raise SystemExit("vk_draw.h: draw_fan_census_report is not declared")
-    print("PASS: the source registers every whole pipeline and counts the non-mesh draws, MoltenVK-gated")
+    print("PASS: the source keys every pipeline by pipeline_class and stamps its keys, registers every whole pipeline and counts the "
+          "non-mesh draws, MoltenVK-gated")
 
     fixture = (ROOT / "tests" / "fan_key_test.cpp").read_text(encoding="utf-8")
-    for mark, text in (("/* CUT_TOPOLOGY */", cut_topology), ("/* CUT_CENSUS */", cut_census), ("/* CUT_REPORT */", report)):
+    for mark, text in (("/* CUT_TOPOLOGY */", cut_topology), ("/* CUT_KEY */", cut_key), ("/* CUT_STAMP */", cut_stamp),
+                       ("/* CUT_CENSUS */", cut_census), ("/* CUT_REPORT */", report)):
         if mark not in fixture:
             raise SystemExit("fan_key_test.cpp: no %s" % mark)
         fixture = fixture.replace(mark, text)

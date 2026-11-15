@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// (longshot, FanKey) tests/test_fan_key.py: gpu/vk/fan_key.h's census, and vk_draw.cpp's topology and topology_class (CUT_TOPOLOGY),
-// census hooks (CUT_CENSUS) and report (CUT_REPORT), cut out of the source, against a model of MoltenVK 1.4.2 written out here from
-// its source (reports/2026-11-14-fan-key.md): a pipeline whose static topology is TRIANGLE_FAN converts every draw's vertices as a
-// fan and draws triangles (MVKCmdDraw.mm:183, :456, :731, :1052 through encodeIndexedIndirect); any other draws the Metal primitive
-// of the topology set per draw, a fan's being MTLPrimitiveTypeTriangle (mvk_datatypes.mm:491-517). LS's entries are made as
-// graphics_pipeline makes them: one for each key, its pipeline built with the topology of the draw that first asked for it.
+// (longshot, FanKey) tests/test_fan_key.py: gpu/vk/fan_key.h, and vk_draw.cpp's topology, topology_class and pipeline_class
+// (CUT_TOPOLOGY), mix, vertex_info and pipeline_key (CUT_KEY), census hooks (CUT_CENSUS) and report (CUT_REPORT), and
+// vk_progcache.cpp's program_cache_stamp (CUT_STAMP), cut out of the source. The key and the stamp are compared with the ones before
+// the fix (macos/fan-key's base 42493296, written out below as `before`). LS's entries, made as graphics_pipeline makes them (one for
+// each key, its pipeline built with the topology of the draw that first asked for it), are drawn on a model of MoltenVK 1.4.2
+// written out here from its source (reports/2026-11-14-fan-key.md): a pipeline whose static topology is TRIANGLE_FAN converts every
+// draw's vertices as a fan and draws triangles (MVKCmdDraw.mm:183, :456, :731, :1052 through encodeIndexedIndirect); any other draws
+// the Metal primitive of the topology set per draw, a fan's being MTLPrimitiveTypeTriangle (mvk_datatypes.mm:491-517).
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 
@@ -39,6 +41,16 @@ enum NVNdrawPrimitive : int {   // (gpu/render/nvn_api.h)
     NVN_DRAW_PRIMITIVE_PATCHES = 0xE,
 };
 
+namespace Shader {
+struct Loads {
+    uint32_t generic = 0;
+    bool Generic(int i) const { return generic >> i & 1; }
+};
+struct Info {
+    Loads loads;
+};
+}   // namespace Shader
+
 namespace mkwvk {
 std::vector<std::string> lines;   // (every log line)
 void logf(const char* fmt, ...) {
@@ -51,16 +63,97 @@ void logf(const char* fmt, ...) {
 }
 struct Device {
     VkDriverId driver_id{};
+    bool eds3_blend = true, eds3_polygon = true, eds3_clamp = true, eds3_a2c = true;
 } dev;
 struct PipeEntry {
     std::atomic<uint8_t> fan_drawn{0};
 };
+// (what pipeline_key reads of a program, a state and the targets)
+struct Stage {
+    VkShaderStageFlagBits vk_stage{};
+    Shader::Info info;
+};
+struct Program {
+    uint64_t key = 0, variant = 0;
+    bool mesh = false, fallback = false;
+    std::vector<Stage> stages;
+};
+struct NvnState {
+    uint32_t vattr[16]{};
+    int nvattr = 0;
+    struct {
+        uint32_t divisor = 0;
+    } vstream[16];
+    uint64_t blend[8]{};
+    struct {
+        uint32_t blend_en = 0;
+    } color;
+    struct {
+        uint32_t mode = 2;
+    } poly;
+    bool depth_clamp = false;
+    struct {
+        uint8_t a2c = 0;
+    } ms;
+    struct {
+        uint32_t mask = 0xFFFFFFFFu;
+    } chmask;
+};
+struct Targets {
+    int n = 0;
+    VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
+    VkFormat color_format[8]{};
+    VkFormat depth_format = VK_FORMAT_UNDEFINED;
+};
+uint32_t target_write_mask(const Program& p, const NvnState& s, int i) { return (s.chmask.mask >> (4 * i) & 0xF) ^ (uint32_t)(p.key & 1); }
+uint64_t translator_word = 0x0123456789abcdefull;
+uint64_t translator_stamp() { return translator_word; }
 
 /* CUT_TOPOLOGY */
+
+/* CUT_KEY */
+
+/* CUT_STAMP */
 
 /* CUT_CENSUS */
 
 /* CUT_REPORT */
+
+// ---- before the fix (42493296): the key by the class alone, and the stamp without the fan word ----
+uint64_t pipeline_key_before(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo) {
+    if (at.n < 0 || at.n > 8) return 0;   // (longshot: at most 8 colour targets)
+    uint64_t key = mix(mix(p.key, p.variant), (uint64_t)topology_class(topo) << 8 | (uint64_t)at.samples);
+    const Shader::Info& vs = *vertex_info(p);
+    if (!p.mesh && !p.fallback) {
+        for (int i = 0; i < 16; i++)
+            if (vs.loads.Generic(i)) key = mix(key, (uint64_t)s.vattr[i] << 8 | (i < s.nvattr));
+        for (int i = 0; i < 16; i++) key = mix(key, (uint64_t)s.vstream[i].divisor);
+    }
+    for (int i = 0; i < at.n; i++) {
+        key = mix(key, (uint64_t)at.color_format[i]);
+        if (!dev.eds3_blend) {
+            uint64_t b;
+            std::memcpy(&b, &s.blend[i], 8);
+            key = mix(key, (s.color.blend_en >> i & 1) ? b : 0);
+        }
+    }
+    key = mix(key, (uint64_t)at.depth_format);
+    if (!dev.eds3_blend) {
+        uint64_t wm = 0;
+        for (int i = 0; i < at.n; i++) wm |= (uint64_t)target_write_mask(p, s, i) << (4 * i);
+        key = mix(key, wm << 8 | s.color.blend_en);
+    }
+    if (!dev.eds3_polygon) key = mix(key, (uint64_t)s.poly.mode);
+    if (!dev.eds3_clamp) key = mix(key, (uint64_t)s.depth_clamp);
+    if (!dev.eds3_a2c) key = mix(key, (uint64_t)s.ms.a2c);
+    return key;
+}
+uint64_t program_cache_stamp_before() {
+    uint64_t h = translator_stamp();
+    const uint32_t format = kProgramCacheFormat;
+    for (size_t i = 0; i < sizeof format; i++) h = (h ^ ((const uint8_t*)&format)[i]) * 1099511628211ull;
+    return h;
+}
 }   // namespace mkwvk
 
 using namespace mkwvk;
@@ -126,7 +219,35 @@ std::string show(const fan_key::Census::Counts& c) {
 
 uint64_t next_handle = 0x1000;   // (each pipeline built a handle of its own, unless a case reuses one)
 
-// LS's entries for one program and state, as graphics_pipeline keys them (key_of), with what the census should have counted
+// One program and state (a vertex stage reading two attributes, two targets) as the model's entries are keyed
+const Program& model_program() {
+    static const Program p = [] {
+        Program q;
+        q.key = 0x5eed5eed12345678ull, q.variant = 7;
+        Stage vs;
+        vs.vk_stage = VK_SHADER_STAGE_VERTEX_BIT, vs.info.loads.generic = 0x3;
+        q.stages.push_back(vs);
+        return q;
+    }();
+    return p;
+}
+const NvnState& model_state() {
+    static const NvnState s = [] {
+        NvnState t;
+        t.vattr[0] = 0x11, t.vattr[1] = 0x2222, t.nvattr = 2;
+        return t;
+    }();
+    return s;
+}
+Targets model_targets() {
+    Targets at;
+    at.n = 2, at.color_format[0] = VK_FORMAT_R8G8B8A8_UNORM, at.color_format[1] = VK_FORMAT_R16G16B16A16_SFLOAT;
+    at.depth_format = VK_FORMAT_D32_SFLOAT;
+    return at;
+}
+
+// LS's entries for one program and state, as graphics_pipeline keys them (key_of: pipeline_key, or before the fix the key by the
+// class alone), with what the census should have counted
 struct Ls {
     struct Entry {
         PipeEntry pe;
@@ -134,11 +255,14 @@ struct Ls {
         VkPrimitiveTopology built = VK_PRIMITIVE_TOPOLOGY_MAX_ENUM;
         bool fan = false, other = false;
     };
-    std::map<int, std::unique_ptr<Entry>> entries;
+    std::map<uint64_t, std::unique_ptr<Entry>> entries;
     fan_key::Census::Counts want{};
     int wrong = 0;   // (draws MoltenVK draws otherwise than asked)
-    bool moltenvk = false;
-    static int key_of(VkPrimitiveTopology t) { return topology_class(t); }
+    bool moltenvk = false, fixed = true;
+    uint64_t key_of(VkPrimitiveTopology t) const {
+        return fixed ? pipeline_key(model_program(), model_state(), model_targets(), t)
+                     : pipeline_key_before(model_program(), model_state(), model_targets(), t);
+    }
     Entry& entry_for(VkPrimitiveTopology t) {
         auto& e = entries[key_of(t)];
         if (!e) {
@@ -192,28 +316,124 @@ void check_topologies() {
         }
 }
 
-/// Every sequence of NVN draws of one program and state (pairs and triples of every primitive), on every driver
-void check_sequences(int64_t* wrong_on_moltenvk) {
+/// The key's class: topology_class, and on MoltenVK a fan's apart from every other topology's
+void check_class() {
     for (VkDriverId driver : kDrivers) {
         dev.driver_id = driver;
         const bool mvk = driver == VK_DRIVER_ID_MOLTENVK;
-        for (int a : kPrims)
-            for (int b : kPrims)
-                for (int c = -1; c < (int)(sizeof kPrims / sizeof kPrims[0]); c++) {
-                    const auto before = now();
-                    const size_t lines_before = lines.size();
-                    Ls ls;
-                    ls.moltenvk = mvk;
-                    ls.draw_prim(a), ls.draw_prim(b);
-                    if (c >= 0) ls.draw_prim(kPrims[c]);
-                    const auto got = minus(now(), before);
-                    CHECK(same(got, ls.want), "driver %d, prims %x %x %d: counted %s, the model %s", (int)driver, a, b, c,
-                          show(got).c_str(), show(ls.want).c_str());
-                    if (mvk) *wrong_on_moltenvk += ls.wrong;
-                    for (size_t i = lines_before; i < lines.size(); i++)   // (topology's own line, its first five patches)
-                        CHECK(lines[i] == "vk: a draw with patches", "a draw or a build logged a line: %s", lines[i].c_str());
-                }
+        for (int t = 0; t <= (int)VK_PRIMITIVE_TOPOLOGY_PATCH_LIST; t++) {
+            const VkPrimitiveTopology topo = (VkPrimitiveTopology)t;
+            const bool fan = topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+            CHECK(pipeline_class(topo) == (mvk && fan ? fan_key::kFanClass : topology_class(topo)), "driver %d topology %d: class %d",
+                  (int)driver, t, pipeline_class(topo));
+            for (int u = 0; u <= (int)VK_PRIMITIVE_TOPOLOGY_PATCH_LIST; u++)
+                if (mvk && fan && u != t)
+                    CHECK(pipeline_class((VkPrimitiveTopology)u) != pipeline_class(topo), "MoltenVK: topology %d keyed with the fan", u);
+        }
     }
+}
+
+/// The key over every topology, driver and a grid of programs, states and targets, against the key before the fix
+void check_keys() {
+    std::vector<Program> programs;
+    for (int kind = 0; kind < 3; kind++)   // (an ordinary program, a mesh program, a mesh fallback's)
+        for (uint32_t loads : {0x0u, 0x3u, 0x8421u}) {
+            Program p;
+            p.key = 0x1000 + kind * 16 + loads, p.variant = loads ^ 5, p.mesh = kind == 1, p.fallback = kind == 2;
+            Stage st;
+            st.vk_stage = kind == 2 ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_VERTEX_BIT, st.info.loads.generic = loads;
+            p.stages.push_back(st);
+            programs.push_back(p);
+        }
+    std::vector<NvnState> states(4);
+    states[1].vattr[0] = 0x123, states[1].nvattr = 1, states[1].vstream[2].divisor = 3, states[1].color.blend_en = 1;
+    states[1].blend[0] = 0x1122334455667788ull;
+    states[2].poly.mode = 1, states[2].depth_clamp = true, states[2].ms.a2c = 1, states[2].chmask.mask = 0x0F0F;
+    states[3] = states[1], states[3].vattr[15] = 0x77, states[3].nvattr = 16, states[3].poly.mode = 0;
+    std::vector<Targets> targets(3);
+    targets[1].n = 1, targets[1].color_format[0] = VK_FORMAT_B8G8R8A8_UNORM, targets[1].samples = VK_SAMPLE_COUNT_4_BIT;
+    targets[2].n = 3, targets[2].color_format[1] = VK_FORMAT_R32_UINT, targets[2].depth_format = VK_FORMAT_D24_UNORM_S8_UINT;
+    int64_t fans = 0, same_keys = 0;
+    for (VkDriverId driver : kDrivers)
+        for (int eds3 = 0; eds3 < 2; eds3++) {
+            dev.driver_id = driver, dev.eds3_blend = dev.eds3_polygon = dev.eds3_clamp = dev.eds3_a2c = eds3 == 1;
+            const bool mvk = driver == VK_DRIVER_ID_MOLTENVK;
+            for (const Program& p : programs)
+                for (const NvnState& s : states)
+                    for (const Targets& at : targets) {
+                        const uint64_t fans_key = pipeline_key(p, s, at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN);
+                        for (int t = 0; t <= (int)VK_PRIMITIVE_TOPOLOGY_PATCH_LIST; t++) {
+                            const VkPrimitiveTopology topo = (VkPrimitiveTopology)t;
+                            const uint64_t now_key = pipeline_key(p, s, at, topo), before = pipeline_key_before(p, s, at, topo);
+                            if (mvk && topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN) {
+                                CHECK(now_key != before, "MoltenVK: a fan keyed as before (program %llx)", (unsigned long long)p.key);
+                                fans++;
+                            } else {
+                                CHECK(now_key == before, "driver %d topology %d: the key changed", (int)driver, t);
+                                same_keys += now_key == before;
+                            }
+                            if (mvk && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN)
+                                CHECK(now_key != fans_key, "MoltenVK: topology %d keyed with the fan", t);
+                            if (!mvk && topology_class(topo) == 2)
+                                CHECK(now_key == fans_key, "driver %d: the triangle class split (topology %d)", (int)driver, t);
+                        }
+                    }
+        }
+    dev.eds3_blend = dev.eds3_polygon = dev.eds3_clamp = dev.eds3_a2c = true;
+    printf("keys: %lld as before (every driver's but MoltenVK's fans), %lld MoltenVK fans apart\n", (long long)same_keys, (long long)fans);
+}
+
+/// The stamp: as before on every driver but MoltenVK, whose takes the fan word
+void check_stamp() {
+    for (uint64_t word : {0x0123456789abcdefull, 0ull, ~0ull})
+        for (VkDriverId driver : kDrivers) {
+            translator_word = word, dev.driver_id = driver;
+            uint64_t want = program_cache_stamp_before();
+            if (driver == VK_DRIVER_ID_MOLTENVK) {
+                const uint8_t fank[4] = {'k', 'n', 'a', 'f'};   // (0x66616e6b, little-endian)
+                for (uint8_t b : fank) want = (want ^ b) * 1099511628211ull;
+                CHECK(program_cache_stamp() != program_cache_stamp_before(), "MoltenVK's stamp is the one before the fix");
+            }
+            CHECK(program_cache_stamp() == want, "driver %d: the stamp %016llx, wanted %016llx", (int)driver,
+                  (unsigned long long)program_cache_stamp(), (unsigned long long)want);
+        }
+    translator_word = 0x0123456789abcdefull;
+}
+
+/// Every sequence of NVN draws of one program and state (pairs and triples of every primitive), on every driver, with the key and
+/// with the key before the fix
+void check_sequences(int64_t wrong_on_moltenvk[2]) {
+    for (int fixed = 0; fixed < 2; fixed++)
+        for (VkDriverId driver : kDrivers) {
+            dev.driver_id = driver;
+            const bool mvk = driver == VK_DRIVER_ID_MOLTENVK;
+            for (int a : kPrims)
+                for (int b : kPrims)
+                    for (int c = -1; c < (int)(sizeof kPrims / sizeof kPrims[0]); c++) {
+                        const auto before = now();
+                        const size_t lines_before = lines.size();
+                        Ls ls, old;
+                        ls.moltenvk = old.moltenvk = mvk, ls.fixed = fixed == 1, old.fixed = false;
+                        ls.draw_prim(a), ls.draw_prim(b);
+                        if (c >= 0) ls.draw_prim(kPrims[c]);
+                        const auto got = minus(now(), before);
+                        CHECK(same(got, ls.want), "driver %d, %s key, prims %x %x %d: counted %s, the model %s", (int)driver,
+                              fixed ? "the" : "the class", a, b, c, show(got).c_str(), show(ls.want).c_str());
+                        if (mvk) wrong_on_moltenvk[fixed] += ls.wrong;
+                        if (fixed && mvk) {
+                            CHECK(ls.wrong == 0 && got.fan_as_list == 0 && got.other_as_fan == 0 && got.both == 0,
+                                  "MoltenVK, prims %x %x %d: %d drawn otherwise than asked with the key; counted %s", a, b, c, ls.wrong,
+                                  show(got).c_str());
+                        } else if (fixed) {   // (every other driver: the entries the key before the fix made, as many)
+                            old.draw_prim(a), old.draw_prim(b);
+                            if (c >= 0) old.draw_prim(kPrims[c]);
+                            CHECK(ls.entries.size() == old.entries.size(), "driver %d, prims %x %x %d: %zu entries, %zu before", (int)driver,
+                                  a, b, c, ls.entries.size(), old.entries.size());
+                        }
+                        for (size_t i = lines_before; i < lines.size(); i++)   // (topology's own line, its first five patches)
+                            CHECK(lines[i] == "vk: a draw with patches", "a draw or a build logged a line: %s", lines[i].c_str());
+                    }
+        }
 }
 
 /// A quick pipeline made by a later draw before the entry's full build, then the full build in its place
@@ -336,9 +556,14 @@ void check_report() {
 
 int main() {
     check_topologies();
-    int64_t wrong = 0;
-    check_sequences(&wrong);
-    printf("sequences: %lld draws drawn otherwise than asked on MoltenVK, all counted\n", (long long)wrong);
+    check_class();
+    check_keys();
+    check_stamp();
+    int64_t wrong[2] = {0, 0};
+    check_sequences(wrong);
+    printf("sequences on MoltenVK: %lld draws drawn otherwise than asked with the key before the fix, %lld with the key; all counted\n",
+           (long long)wrong[0], (long long)wrong[1]);
+    CHECK(wrong[0] > 0 && wrong[1] == 0, "the model: the defect not shown before the fix, or not gone with it");
     check_quick_then_full();
     check_reuse();
     check_thread_answer();

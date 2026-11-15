@@ -938,56 +938,7 @@ bool create_device() {
     dev.eds3_clamp = dev.dynamic_state3 && eds3.extendedDynamicState3DepthClampEnable;
     dev.eds3_blend = dev.dynamic_state3 && eds3.extendedDynamicState3ColorBlendEnable &&
                      eds3.extendedDynamicState3ColorBlendEquation && eds3.extendedDynamicState3ColorWriteMask;
-    {   // (longshot) the vendor and driver workarounds this device needs: vk_vendor.h, each forced by its RX_VK_ switch
-        VkPhysicalDeviceDriverProperties drv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
-        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-        p2.pNext = &drv;
-        vkGetPhysicalDeviceProperties2(dev.physical, &p2);
-        VendorFacts facts;
-        facts.vendor_id = p2.properties.vendorID;
-        facts.driver_id = drv.driverID;
-        facts.device_type = p2.properties.deviceType;
-        facts.driver_info = drv.driverInfo;
-        dev.fixes = vendor_fixes(facts);
-        vendor_fixes_env(dev.fixes, [](const char* name) -> const char* { return getenv(name); });
-        logf("vk: vendor fixes for %s (%s): out-of-bounds texel fetches 0 %d, NaN tests by bits %d, gather offset %d, "
-             "storage buffer tables in descriptor sets, not pushed %d, programs reading storage buffer lengths in descriptor sets, "
-             "not pushed %d",
-             drv.driverName, drv.driverInfo, (int)dev.fixes.fetch_bounds, (int)dev.fixes.nan_bits, (int)dev.fixes.gather_offset,
-             (int)dev.fixes.set_for_tables, (int)dev.fixes.set_for_lengths);
-        // (MoltenVK's sets are argument buffers unless this turns them off: then it binds every set's resources one by one, and
-        // SPIRV-Cross cannot translate a storage buffer table there either, set_for_tables or not)
-        const char* argument_buffers = getenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS");
-        if (drv.driverID == VK_DRIVER_ID_MOLTENVK && argument_buffers && strcmp(argument_buffers, "0") == 0)
-            logf("vk: MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0: MoltenVK binds no descriptor set through an argument buffer, so the "
-                 "programs with a storage buffer table will not translate (their pipelines fail)");
-        // (vk_vendor.h load_clear: MacPerf #7) said once, on MoltenVK or wherever it is on (other drivers' logs as before); the first
-        // pass that takes it says so too (vk_draw.cpp load_cleared)
-        if (drv.driverID == VK_DRIVER_ID_MOLTENVK || dev.fixes.load_clear)
-            logf("vk: a pass's leading whole clears as its attachments' load ops (LOAD_OP_CLEAR): %s (RX_VK_LOAD_CLEAR)",
-                 dev.fixes.load_clear ? "on" : "off");
-    }
-    // (longshot, device_policy.h index8_size) VK_KHR_maintenance5 for vkCmdBindIndexBuffer2KHR: a direct draw's 8-bit indices bound with
-    // their own size, so MoltenVK widens only those. Asked for only where that fix is on (MoltenVK's driver): elsewhere the device
-    // is made as before
-    VkPhysicalDeviceMaintenance5FeaturesKHR m5{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR};
-    dev.index8_size = false;
-    if (dev.policy.index8_size && dev.index_uint8 && has_extension(exts, VK_KHR_MAINTENANCE_5_EXTENSION_NAME)) {
-        VkPhysicalDeviceFeatures2 m5q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &m5};
-        vkGetPhysicalDeviceFeatures2(dev.physical, &m5q);
-        m5.pNext = nullptr;
-        if (m5.maintenance5) {
-            *tail = &m5, tail = &m5.pNext;
-            want.push_back(VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
-            dev.index8_size = true;
-        }
-    }
-    if (dev.policy.index8_size)
-        logf("vk: 8-bit indices: a direct draw's bound with their own size, so MoltenVK widens only those (VK_KHR_maintenance5): %s",
-             dev.index8_size ? "yes" : !dev.index_uint8 ? "no, no 8-bit indices on this device" : "no, VK_KHR_maintenance5 missing");
-    // (longshot, PerfInstr: vk_perf.h) RX_VK_GPU_TIMELINE: the GPU's timestamps placed on the CPU's clock (VK_KHR_calibrated_timestamps,
-    // or the EXT). Asked for only with that switch: otherwise the device is made as before
-    if (const char* calibrated = perf_timeline_extension(exts)) want.push_back(calibrated);
+
     dev.eds3_a2c = dev.dynamic_state3 && eds3.extendedDynamicState3AlphaToCoverageEnable;
     dev.vk12 = f12;
     // (longshot, CountDraws: count_draws.h) MoltenVK 1.4.2 reports no drawIndirectCount, and its vkCmdDraw*IndirectCount are empty
@@ -1164,6 +1115,27 @@ bool create_device() {
         // (longshot) the translation's vendor and driver workarounds (device_policy.h fetch_bounds, nan_bits, gather_offset),
         // each forced by its RX_VK_ switch
         device_policy_fixes_env(dev.policy, [](const char* name) -> const char* { return getenv(name); });
+    // (longshot, device_policy.h index8_size) VK_KHR_maintenance5 for vkCmdBindIndexBuffer2KHR: a direct draw's 8-bit indices bound with
+    // their own size, so MoltenVK widens only those. Asked for only where that fix is on (MoltenVK's driver): elsewhere the device
+    // is made as before
+    VkPhysicalDeviceMaintenance5FeaturesKHR m5{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR};
+    dev.index8_size = false;
+    if (dev.policy.index8_size && dev.index_uint8 && has_extension(exts, VK_KHR_MAINTENANCE_5_EXTENSION_NAME)) {
+        VkPhysicalDeviceFeatures2 m5q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &m5};
+        vkGetPhysicalDeviceFeatures2(dev.physical, &m5q);
+        m5.pNext = nullptr;
+        if (m5.maintenance5) {
+            *tail = &m5, tail = &m5.pNext;
+            want.push_back(VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
+            dev.index8_size = true;
+        }
+    }
+    if (dev.policy.index8_size)
+        logf("vk: 8-bit indices: a direct draw's bound with their own size, so MoltenVK widens only those (VK_KHR_maintenance5): %s",
+             dev.index8_size ? "yes" : !dev.index_uint8 ? "no, no 8-bit indices on this device" : "no, VK_KHR_maintenance5 missing");
+    // (longshot, PerfInstr: vk_perf.h) RX_VK_GPU_TIMELINE: the GPU's timestamps placed on the CPU's clock (VK_KHR_calibrated_timestamps,
+    // or the EXT). Asked for only with that switch: otherwise the device is made as before
+    if (const char* calibrated = perf_timeline_extension(exts)) want.push_back(calibrated);
         native_zstd_default.store(dev.policy.native_zstd_keep_core ? 2 : 1, std::memory_order_release);
         logf("vk: vendor fixes for %s (%s): out-of-bounds texel fetches 0 %d, NaN tests by bits %d, gather offset %d, "
              "storage buffer tables in descriptor sets, not pushed %d, programs reading storage buffer lengths in descriptor sets, "
@@ -1177,6 +1149,13 @@ bool create_device() {
         if (dev.driver.driverID == VK_DRIVER_ID_MOLTENVK && argument_buffers && strcmp(argument_buffers, "0") == 0)
             logf("vk: MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0: MoltenVK binds no descriptor set through an argument buffer, so the "
                  "programs with a storage buffer table will not translate (their pipelines fail)");
+#if defined(__APPLE__)
+        // (device_policy.h load_clear: MacPerf #7) said once, on MoltenVK or wherever it is on (other drivers' logs as before); the first
+        // pass that takes it says so too (vk_draw.cpp load_cleared)
+        if (dev.driver.driverID == VK_DRIVER_ID_MOLTENVK || dev.policy.load_clear)
+            logf("vk: a pass's leading whole clears as its attachments' load ops (LOAD_OP_CLEAR): %s (RX_VK_LOAD_CLEAR)",
+                 dev.policy.load_clear ? "on" : "off");
+#endif
 #endif
     }
     // (longshot) Intel XeSS's features (vk_xess.cpp), last, into the chain as it will be made: the library sets what it needs in
@@ -1239,6 +1218,19 @@ bool create_device() {
         vkGetPhysicalDeviceProperties2(dev.physical, &p2);
         dev.max_vertex_divisor = vp.maxVertexAttribDivisor;
     }
+    // (longshot, vk_vendor.h widen8 and index8_raw: widen8.h) a pass's 8-bit indices widened by LS before it, and restart-off 8-bit
+    // draws given NVN's 0xFF (vertex 255), on MoltenVK's driver, through push descriptors (as the quad and count rewrites)
+    dev.widen8 = dev.policy.widen8 && dev.push_descriptor;
+    dev.index8_raw = dev.policy.index8_raw && dev.push_descriptor;
+    if (dev.policy.widen8)
+        logf("vk: 8-bit indices: a pass's widened to 16 bits by LS on the GPU before it begins, its draws bound with those (MoltenVK "
+             "otherwise ends the Metal pass at each 8-bit indexed draw to widen them; RX_VK_WIDEN8=0: as before): %s",
+             dev.widen8 ? "yes" : "no, no push descriptors");
+    if (dev.policy.index8_raw)
+        logf("vk: 8-bit indices with primitive restart off: 0xFF drawn as vertex 255 (NVN's), the draws bound with indices widened "
+             "zero-extended by LS, before their pass or at the draw (MoltenVK's own widening makes it 0xFFFF, a restart; "
+             "RX_VK_INDEX8_RAW=0: as before): %s",
+             dev.index8_raw ? "yes" : "no, no push descriptors");
     return true;
 }
 

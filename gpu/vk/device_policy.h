@@ -308,7 +308,7 @@ enum class Sw : unsigned {
     astc_on_cpu, batch_submits, compute_builds_serial, pcache_fetch_lock, split_before_draw, ub_snapshot, split_ub_flush,
     occ_copy, mirrors, fsr4_tune, position_invariant, equal_depth_bias, cap_spare_max, staging_keep, workers, acquire_ahead,
     mesh_fallback_strict_fmul, bc_copy_per_layer,
-    fetch_bounds, nan_bits, gather_offset, set_for_tables, set_for_lengths, index8_size,   // (device_policy_fixes_env's six)
+    fetch_bounds, nan_bits, gather_offset, set_for_tables, set_for_lengths, index8_size, load_clear, widen8, index8_raw,   // (device_policy_fixes_env's nine)
     count
 };
 
@@ -392,6 +392,32 @@ struct DevicePolicy {
     // buffer: what is drawn is the same. An indirect draw's indices are read where the GPU finds them, any to its pool's end
     // (index_extent), so it keeps the whole buffer. MoltenVK's driver only. RX_VK_INDEX8_SIZE. Read (vk_main.cpp's maintenance5 ask)
     bool index8_size = false;
+    // A render pass whose first operations clear whole attachments begins with those attachments' LOAD_OP_CLEAR (the depth's and the
+    // stencil's each its own) instead of LOAD_OP_LOAD and vkCmdClearAttachments (vk_draw.cpp begin_pass, pass_settle; load_clear.h).
+    // On a tile GPU a load reads the attachment from memory into tile memory, which a clear then overwrites: Metal's clear load action
+    // only fills the tiles. Run #31 (field-dawn hold): 37.8 passes a frame begin with whole clears, 76 MB of the 650 MB loaded
+    // (reports/2026-11-14-mac-startup-31.md, L2). Only where it is exact: every attachment the render area's size and single-sampled,
+    // the clear of the whole render area and of every channel, a value both of MoltenVK's ways write alike (load_clear.h; measured by
+    // LC-01, reports/2026-11-14-load-clear.md), nothing recorded between the pass's begin and the clears. Off by default: the E-series
+    // measured it under the run-to-run noise on MoltenVK (reports/2026-11-15-mac-perf-before-after.md; noise 0.17 ms), and only what is
+    // measured faster is adopted. RX_VK_LOAD_CLEAR=1 turns it on (with these values, which convert with no rounding, Vulkan's rules make
+    // it exact on every driver: an owner item)
+    bool load_clear = false;
+    // (Widen8: widen8.h) A pass's 8-bit indices are widened to 16 bits by LS on the GPU before the pass begins, and its draws bind those
+    // as VK_INDEX_TYPE_UINT16: MoltenVK widens every 8-bit indexed draw's itself in a compute encoder, which ends the Metal render pass
+    // (stored) and begins it again (loaded) at each such draw (MVKCmdDraw.mm convertUint8IndexBuffer). Both forms of each range
+    // (restart's, 0xFF to 0xFFFF, and the zero-extended one), read from the same binding with nothing between that may write it; a
+    // draw binds the one its restart asks for (widen8::mapped: index8_raw's rule, or MoltenVK's values with it off). MoltenVK's driver
+    // only (widen8_on). Off by default: the E-series measured it under the run-to-run noise (reports/2026-11-15-mac-perf-before-after.md).
+    // RX_VK_WIDEN8=1 turns it on. index8_raw's widening at the draw does not need it
+    bool widen8 = false;
+    // (Widen8: widen8.h) An 8-bit indexed draw with restart off draws vertex 255 where its indices hold 0xFF, as NVN draws it: MoltenVK's
+    // public build widens 0xFF to 0xFFFF whatever the draw's restart state (convertUint8Indices) and Metal restarts there, so those
+    // primitives were lost. The draw binds widened indices zero-extended (widen8::mapped), from the ranges widened before its pass
+    // (widen8) or, where none serves it, widened at the draw from its own binding, its pass ended and begun again for it as MoltenVK's
+    // own widening ends the Metal pass (widen8::at_draw). On with widen8 on or off. MoltenVK's driver only. RX_VK_INDEX8_RAW=0:
+    // MoltenVK's values, as before
+    bool index8_raw = false;
     // AMD's Windows driver: its compiler gets fragment-stage subgroup shuffles wrong, a basket in Link's house drew as a
     // white blob; broadcasts and selects there instead. RX_VK_FRAG_SHUFFLE_FALLBACK, read at the site. Read
     // (vk_shader.cpp make_profile; in the program cache's stamp)
@@ -675,6 +701,9 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.set_for_tables = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     p.set_for_lengths = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     p.index8_size = f.driver_id == VK_DRIVER_ID_MOLTENVK;
+    p.load_clear = false;   // (off by default: under the noise, reports/2026-11-15-mac-perf-before-after.md; RX_VK_LOAD_CLEAR=1)
+    p.widen8 = false;       // (off by default: under the noise, reports/2026-11-15-mac-perf-before-after.md; RX_VK_WIDEN8=1)
+    p.index8_raw = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     p.mesh_fallback_strict_fmul = p.nan_bits;
     p.bc_copy_per_layer = f.amd_win();
     switch (f.driver_id) {
@@ -883,6 +912,9 @@ template <class Get> void device_policy_fixes_env(DevicePolicy& p, Get get) {
     over(Sw::set_for_tables, "RX_VK_SET_FOR_TABLES", p.set_for_tables);
     over(Sw::set_for_lengths, "RX_VK_SET_FOR_LENGTHS", p.set_for_lengths);
     over(Sw::index8_size, "RX_VK_INDEX8_SIZE", p.index8_size);
+    over(Sw::load_clear, "RX_VK_LOAD_CLEAR", p.load_clear);
+    over(Sw::widen8, "RX_VK_WIDEN8", p.widen8);
+    over(Sw::index8_raw, "RX_VK_INDEX8_RAW", p.index8_raw);
 }
 
 /// One line of the block, built in a buffer under 900 characters whatever it is given (a long driverInfo is cut short)
@@ -939,6 +971,9 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("set_for_tables", p.set_for_tables, p.set(Sw::set_for_tables));
         l.flag("set_for_lengths", p.set_for_lengths, p.set(Sw::set_for_lengths));
         l.flag("index8_size", p.index8_size, p.set(Sw::index8_size));
+        l.flag("load_clear", p.load_clear, p.set(Sw::load_clear));
+        l.flag("widen8", p.widen8, p.set(Sw::widen8));
+        l.flag("index8_raw", p.index8_raw, p.set(Sw::index8_raw));
         l.flag("frag_shuffle_fallback", p.frag_shuffle_fallback);
         l.flag("position_invariant", p.position_invariant, p.set(Sw::position_invariant));
         l.add(" equal_depth_bias=%g%s", (double)p.equal_depth_bias, p.set(Sw::equal_depth_bias) ? "*" : "");

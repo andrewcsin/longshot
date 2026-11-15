@@ -1,7 +1,7 @@
 """MacPerf #7 (reports/2026-11-14-load-clear.md): a render pass's leading whole clears as its attachments' LOAD_OP_CLEAR on MoltenVK.
 
 A pass that begins with clears of whole attachments begins with those attachments' LOAD_OP_CLEAR instead of LOAD_OP_LOAD and
-vkCmdClearAttachments (gpu/vk/load_clear.h, vk_vendor.h load_clear, RX_VK_LOAD_CLEAR). On the CPU, with LS's own code cut from the
+vkCmdClearAttachments (gpu/vk/load_clear.h, device_policy.h load_clear, RX_VK_LOAD_CLEAR). On the CPU, with LS's own code cut from the
 source (vk_draw.cpp's targets, begin_pass, pass_settle, pass_on, the two clears, lead_why, load_clear_now, perf_cleared, load_cleared,
 draw_pass_held, draw_pass_settle; vk_replay.cpp's keeps_lead; vk_texture.cpp's level and layer rules; vk_formats.cpp's has_stencil):
 1. the fix: MoltenVK's driver alone, RX_VK_LOAD_CLEAR=0/1 over it; RX_VK_BENCH_AB=load_clear: off but in the bench's B block;
@@ -64,7 +64,7 @@ FIXTURE = r"""
 #define VK_NO_PROTOTYPES   // (the fakes below are the only vkCmd* functions)
 #include <vulkan/vulkan_core.h>
 #include "rx_nvn.h"
-#include "vk_vendor.h"
+#include "device_policy.h"
 #include "load_clear.h"
 #include "perf_lines.h"
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
@@ -81,7 +81,7 @@ struct Texture {
 };
 struct NvnState { nvn_p_set_rt rt{}; uint64_t rt_serial = 1; int32_t scissor[4]{}; };
 struct ParLock { ParLock() {} explicit ParLock(bool) {} };
-struct { VendorFixes fixes; } dev;
+struct { DevicePolicy fixes; } dev;
 template <class... T> void logf(const char*, T...) {}
 bool env_on(const char*) { return false; }
 struct TextureAttachment { VkImageView view = VK_NULL_HANDLE; VkFormat format = VK_FORMAT_UNDEFINED; VkImage blocks = VK_NULL_HANDLE; };
@@ -217,6 +217,13 @@ Pass& pass() { static Pass p; return p; }
 @CLEAR_RECT@
 @PASS_ON@
 @PASS_SETTLE@
+// (Integration 39: Widen8's look ahead, which begin_pass calls for each new pass. Its widening is a dispatch: it must be recorded
+// outside any pass and before the pass's begin, held or not, with nothing recorded between it and that begin, so that the folded
+// clears, the begin's load ops, still come first in the pass)
+uint64_t w8_serial = 0;
+struct WidenCall { size_t at; bool rendering, held; };
+std::vector<WidenCall> widen_calls;
+void widen8_before_pass(VkCommandBuffer, uint64_t) { widen_calls.push_back({cmds.size(), rendering, pass().lead.held}); }
 @BEGIN_PASS@
 int64_t st_clears, st_masked_clears, st_load_clears;
 @CLEAR_AFTER_DRAWS@
@@ -459,18 +466,24 @@ void rt_sets() {
 }
 
 // ---- a run: one sequence with the switch off or on ----
-struct Run { std::map<VkImageView, Image> mem; std::vector<Cmd> cmds; int violations = 0; int64_t folds = 0, clears = 0; std::string why; };
+struct Run { std::map<VkImageView, Image> mem; std::vector<Cmd> cmds; int violations = 0; int64_t folds = 0, clears = 0; std::string why; int w8_bad = 0; };
 Run run(const std::vector<Op>& ops, bool on) {
-    dev.fixes.load_clear = on;
+    dev.policy.load_clear = on;
     pass() = Pass{};
     targets_serial = ~0ull;
-    cmds.clear(), views.clear(), rendering = false, violations = 0, last_violation.clear(), draws = 0;
+    cmds.clear(), views.clear(), rendering = false, violations = 0, last_violation.clear(), draws = 0, widen_calls.clear();
     const int64_t folds0 = st_load_clears;
     NvnState s;
     s.rt = rts[0];
     replay(kCmd, s, ops);
     Run r;
     r.violations = violations + (rendering ? 1 : 0), r.why = last_violation, r.cmds = cmds, r.folds = st_load_clears - folds0;
+    // (Integration 39) one widening a pass begun, each outside a pass with no begin held, the pass's begin the next command recorded
+    size_t begins = 0;
+    for (const Cmd& c : cmds) begins += c.op == "begin";
+    r.w8_bad = widen_calls.size() != begins;
+    for (const WidenCall& w : widen_calls)
+        r.w8_bad += w.rendering || w.held || w.at >= cmds.size() || cmds[w.at].op != "begin";
     for (const Cmd& c : cmds) {
         if (c.cb != kCmd) r.violations++, r.why = "a command in another command buffer";
         r.clears += c.op == "clear";
@@ -497,6 +510,8 @@ std::string shape(const Cmd& c) {   // (a command without its load ops and clear
 int64_t check_pair(const Run& off, const Run& on, const char* what) {
     if (off.violations || on.violations) std::fprintf(stderr, "%s: %s\n", what, off.violations ? off.why.c_str() : on.why.c_str());
     CHECK(off.violations == 0 && on.violations == 0);
+    if (off.w8_bad || on.w8_bad) std::fprintf(stderr, "%s: Widen8's widening not right before its pass's begin\n", what);
+    CHECK(off.w8_bad == 0 && on.w8_bad == 0);
     CHECK(off.folds == 0);
     bool same = off.mem.size() == on.mem.size();
     for (const auto& [v, im] : off.mem) same = same && on.mem.count(v) && on.mem.at(v).px == im.px;
@@ -619,8 +634,8 @@ int normal_main() {
     auto fix_for = [](VkDriverId driver, uint32_t vendor, const char* setting) {
         VendorFacts f;
         f.vendor_id = vendor, f.driver_id = driver, f.device_type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, f.driver_info = "";
-        VendorFixes x = vendor_fixes(f);
-        vendor_fixes_env(x, [&](const char* name) -> const char* { return setting && !std::strcmp(name, "RX_VK_LOAD_CLEAR") ? setting : nullptr; });
+        DevicePolicy x = device_policy(f);
+        device_policy_fixes_env(x, [&](const char* name) -> const char* { return setting && !std::strcmp(name, "RX_VK_LOAD_CLEAR") ? setting : nullptr; });
         return x.load_clear;
     };
     // (Integration 40: off by default on every driver, MoltenVK's too: the E-series measured it under the noise; =1 turns it on)
@@ -634,9 +649,9 @@ int normal_main() {
     CHECK(!fix_for(VK_DRIVER_ID_MOLTENVK, 0x106B, "0"));
     CHECK(fix_for(VK_DRIVER_ID_NVIDIA_PROPRIETARY, 0x10DE, "1"));
     CHECK(!fix_for(VK_DRIVER_ID_MOLTENVK, 0x106B, ""));
-    dev.fixes.load_clear = true;
+    dev.policy.load_clear = true;
     CHECK(load_clear_now());   // (no bench named: the device's)
-    dev.fixes.load_clear = false;
+    dev.policy.load_clear = false;
     CHECK(!load_clear_now());
 
     // 2. the values (load_clear.h)
@@ -777,10 +792,10 @@ int normal_main() {
 /// whatever the device; PerfInstr L2's fates; random sequences through the two arms
 int bench_main() {
     const uint32_t D = NOP_DRAW;
-    dev.fixes.load_clear = true;
+    dev.policy.load_clear = true;
     CHECK(!load_clear_now() && !run({set(A), cc(0, 0, 0, 0, 1), op(D)}, true).folds);
     perf_lines::g_bench_b = true;
-    dev.fixes.load_clear = false;
+    dev.policy.load_clear = false;
     CHECK(load_clear_now() && run({set(A), cc(0, 0, 0, 0, 1), op(D)}, false).folds == 1);
     perf_lines::g_bench_b = false;
     // (L2: what each leading whole clear became)
@@ -845,10 +860,10 @@ def check_source():
     bad = []
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
     replay_cpp = (VK / "vk_replay.cpp").read_text(encoding="utf-8")
-    vendor = (VK / "vk_vendor.h").read_text(encoding="utf-8")
+    vendor = (VK / "device_policy.h").read_text(encoding="utf-8")
     for text in ("bool load_clear = false;", "x.load_clear = false;", 'over("RX_VK_LOAD_CLEAR", x.load_clear);'):
         if text not in vendor:
-            bad.append("vk_vendor.h: no %s" % text)
+            bad.append("device_policy.h: no %s" % text)
     # (the replay: its hook right after the op hook and before the switch; held again after each clear)
     rep = block(replay_cpp, "void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* end = nullptr) {")
     hook = "if (held && !keeps_lead(h.op)) [[unlikely]] held = false, draw_pass_settle();"
@@ -906,7 +921,7 @@ def check_source():
     if "load_clear::depth_value(at.depth_format, d)" not in block(draw, "void clear_depth_stencil("):
         bad.append("clear_depth_stencil: the depth's value is not asked")
     lead = block(draw, "load_clear::Why lead_why(")
-    if "dev.fixes.load_clear" not in block(draw, "bool load_clear_now(") or "load_clear_now()" not in lead or "at.whole_extent" not in lead:
+    if "dev.policy.load_clear" not in block(draw, "bool load_clear_now(") or "load_clear_now()" not in lead or "at.whole_extent" not in lead:
         bad.append("lead_why: not through the switch and whole_extent")
     if 'perf_lines::bench_b("load_clear")' not in block(draw, "bool load_clear_now("):
         bad.append("load_clear_now: no bench arm")
@@ -934,7 +949,7 @@ def main():
         "@TARGETS@": block(draw, "Targets targets(NvnState& s) {"),
         "@PASS_STRUCT@": block(draw, "struct Pass {"),
         "@CLEAR_RECT@": block(draw, "VkRect2D clear_rect("),
-        "@PASS_ON@": block(draw, "bool pass_on("),
+        "@PASS_ON@": block(draw, "bool pass_keeps("),   # (Integration 39: Widen8's pass_keeps, the same test, is begin_pass's)
         "@PASS_SETTLE@": block(draw, "void pass_settle(Pass& ps) {"),
         "@BEGIN_PASS@": block(draw, "void begin_pass(VkCommandBuffer cmd, const Targets& at, bool lead = false) {"),
         "@CLEAR_AFTER_DRAWS@": block(draw, "void clear_after_draws("),

@@ -42,7 +42,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
 
 # The yes/no fields, in DevicePolicy's order
-BOOLS = """fetch_bounds nan_bits mesh_fallback_strict_fmul bc_copy_per_layer gather_offset set_for_tables set_for_lengths index8_size frag_shuffle_fallback position_invariant mesh_no_optimizer
+BOOLS = """fetch_bounds nan_bits mesh_fallback_strict_fmul bc_copy_per_layer gather_offset set_for_tables set_for_lengths index8_size load_clear widen8 index8_raw frag_shuffle_fallback position_invariant mesh_no_optimizer
 amd_retry_no_optimizer amd_cloth_no_optimizer fault_gate_serial task_mesh_fallback intel_compile_gate compute_builds_serial
 pcache_fetch_lock split_before_draw astc_on_cpu inline_deku_web_loads networks_left_out dma_buf_imports nv_checkpoints
 maxwell_bc4_pass_split
@@ -281,7 +281,7 @@ PCS = [
     dict(name="Apple M4 Max, MoltenVK",
          facts=(0x106B, 0xFFFF, "MOLTENVK", 0, "INTEGRATED_GPU", "1.4.2", "Apple M4 Max", 0, 0,
                 49152, 40000, 65536, 16, 16, 12, 0, 1, 1, 0, 0, 1, 1, 32, 32, 0),
-         on="acquire_ahead fetch_bounds networks_left_out position_invariant set_for_tables set_for_lengths index8_size dma_buf_imports allowance_at_count_rule "
+         on="acquire_ahead fetch_bounds networks_left_out position_invariant set_for_tables set_for_lengths index8_size index8_raw dma_buf_imports allowance_at_count_rule "
             "split_ub_flush astc_bc_all linux_hold_caps_budget threaded_auto_render threaded_auto_recorder",
          num=(0, 0, 0, 1, 85, 16, 6144, 3072, 768, 512, 512, -1, 256, 0, 64, 32, 90, 1, 6, 4, 8, 6, 4)),
     # (a 6 GB card: the small spares and staging, the CNN model. The study doubts its 1700 MB of mirrors, set before
@@ -864,7 +864,7 @@ def main():
         cases.append("    env.clear();%s env_case(%d, devices[%d]);" % (sets, i, names.index(pc)))
     draw = block((VK / "vk_draw.cpp").read_text(encoding="utf-8"), "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
     hook = block(draw, "if (dev.policy.maxwell_bc4_pass_split")
-    if not draw.index("cp = program_for(") < draw.index(hook) < draw.index("begin_pass(cmd, at);") < draw.index("vkCmdDraw"):
+    if not draw.index("cp = program_for(") < draw.index(hook) < draw.index("begin_pass(cmd, at);") < draw.index("vkCmdDraw("):
         raise SystemExit("FAIL: the Maxwell hook must be in draw after program selection and before the pass and draw")
     source = FIXTURE.replace("@@DRAW_HOOK@@", hook).replace("@@DEVICES@@", "\n".join(c_row(pc) for pc in PCS)).replace("@@PRINTS@@", prints) \
                     .replace("@@RULES@@", rules).replace("@@ENV@@", "\n".join(cases))

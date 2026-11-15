@@ -1731,6 +1731,9 @@ void early_split(VkCommandBuffer& cmd);   // (RX_VK_READBACK_EARLY: a part's end
 bool early_split_pending = false;   // (RX_VK_READBACK_EARLY: a writer of a waited-for range is in the part being recorded)
 extern int64_t part_work;
 extern uint64_t rec_cur_value;   // (the submission being recorded: the occlusion queries' value)
+// (Widen8: widen8.h) the op this thread's innermost replay is at and its stream's end (null: to NOP_END); replay_cursor below
+thread_local const uint8_t* replay_at = nullptr;
+thread_local const uint8_t* replay_end = nullptr;
 
 /// The handles already stored, so a rebind of the same ones does not rebuild descriptors
 bool handles_unchanged(const uint64_t* have, const uint64_t* next, int n) {
@@ -1834,8 +1837,15 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
     static const bool rb_writers = rb_writers_on(), early = readback_early_on(), note_ops = rb_writers || early;
     perf_lines::OpScope perf_op_scope;   // (PerfInstr L1: a pass end after the replay names no op of it)
     bool held = draw_pass_held();   // (MacPerf #7: this thread's pass holds its vkCmdBeginRendering for its leading clears)
+    // (Widen8: replay_cursor, this replay's op for begin_pass's look ahead; the caller's again once it returns)
+    const struct CursorKeep {
+        const uint8_t *at = replay_at, *end = replay_end;
+        ~CursorKeep() { replay_at = at, replay_end = end; }
+    } cursor_keep;
+    replay_end = end;
     for (;;) {
         if (p == end) return;
+        replay_at = p;
         nvn_op_hdr h;
         std::memcpy(&h, p, sizeof h);
         if (note_ops) memory_writer_note(h.op, 0);
@@ -2610,6 +2620,13 @@ VkCommandBuffer admission_handoff(size_t ub_end = SIZE_MAX) {
     return r.cmd;
 }
 } // namespace
+
+// ---- (longshot, Widen8: widen8.h) where the replay is (replay_at, replay_end above): begin_pass's look ahead at the 8-bit indexed
+// draws of the pass it begins (vk_draw.cpp widen8_before_pass) ----
+const uint8_t* replay_cursor(const uint8_t** end) {
+    *end = replay_end;
+    return replay_at;
+}
 
 VkCommandBuffer replay_admit(VkCommandBuffer cmd, const BufferDemand* d, size_t n) {
     // (only where the replay may hand off: the replay thread's own recording; nothing is admitted in a background thread's upload)

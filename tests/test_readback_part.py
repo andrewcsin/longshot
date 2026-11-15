@@ -352,19 +352,21 @@ def main():
                  "vkCmdCopyBuffer(upload_command_buffer(), p->buffer, p->mirror, 1, &all);",
                  "vkCmdCopyBuffer(upload_command_buffer(), p->buffer, p->mirror, (uint32_t)parts.size(), parts.data());",
                  "vkCmdCopyBuffer(up, p.buffer, p.mirror, (uint32_t)fill.size(), fill.data());",
-                 "return {p->buffer, guest - p->lo, size, p->address + (guest - p->lo)};"):
+                 "return {p->buffer, guest - p->lo, size, p->address + (guest - p->lo)};",
+                 "return {p.buffer, gpu - p.lo, size, 0};"):   # (Widen8's gpu_buffer_bind_imported, a draw's index range ahead)
         at = 0
         while (at := memory_src.find(site, at)) >= 0:
             assert "note_in_place_read(" in memory_src[max(0, at - 200):at], \
                 "a read of guest memory in place is not noted for the readback's part wait: " + site
             at += 1
             noted += 1
-    # (9: a sparse mirror's binding of a block with no memory, its first fill of the blocks with memory, and sparse_grow's fill)
-    assert noted == 9, "the reads of guest memory in place have changed (%d found): look at each again" % noted
+    # (10: a sparse mirror's binding of a block with no memory, its first fill of the blocks with memory, and sparse_grow's fill;
+    # Widen8's binding of a draw's index range ahead)
+    assert noted == 10, "the reads of guest memory in place have changed (%d found): look at each again" % noted
     import re
     sources = re.findall(r"vkCmdCopyBuffer\([^,]+, (?:p|pp)(?:->|\.)buffer, [^,]+", memory_src)
     assert len(sources) == 6, "a new copy out of a guest pool (%d found): is it noted for the readback's part wait?" % len(sources)
-    assert memory_src.count("note_in_place_read(!mirror_upload);") == 2, \
+    assert memory_src.count("note_in_place_read(!mirror_upload);") == 3, \
         "a binding outside a recording's uploads must count for the next part (no part begun yet is the one that reads it)"
     refresh = block(memory_src, "bool memory_rb_refresh(VkCommandBuffer up) {")
     assert "not noted for the readback's part wait: see note_in_place_read" in refresh, \

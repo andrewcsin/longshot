@@ -34,7 +34,7 @@
 #include <vector>
 
 #include "span_segments.h"
-#include "vk_vendor.h"
+#include "device_policy.h"
 
 #define FINE_SCOPE(...) ((void)0)
 #define FINE_N(...) ((void)0)
@@ -110,7 +110,7 @@ struct Device {
     VkPhysicalDeviceProperties props{};
     bool push_descriptor = true, null_descriptor = false;
     uint32_t max_push_descriptors = 287;
-    VendorFixes fixes{};
+    DevicePolicy fixes{};
     VkPhysicalDeviceVulkan12Features vk12{};
 } dev;
 inline uint64_t storage_binding_align() {
@@ -816,7 +816,7 @@ int main(int argc, char** argv) {
     dev.vk12.bufferDeviceAddress = VK_TRUE;
     VendorFacts f;
     f.vendor_id = 0x106B, f.driver_id = VK_DRIVER_ID_MOLTENVK, f.device_type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, f.driver_info = "";
-    dev.fixes = vendor_fixes(f);
+    dev.policy = device_policy(f);
     make_zero_buffers();
     if (mode == "dump") return common_path(), 0;
     if (mode == "layout") return layout_from_stdin(), 0;

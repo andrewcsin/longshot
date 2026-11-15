@@ -5921,6 +5921,26 @@ void note_direct_write(Pool& p, uint64_t off, uint64_t size) {   // (pools_mu he
         wb_pages_note(p.lo + off, p.lo + std::min(off + size, p.hi - p.lo), mem_rec_value, 0);
 }
 
+/// (longshot, Widen8: widen8.h) A read binding of guest range [gpu, gpu + size) only where an imported pool already holds all of it and a
+/// draw's binding of it would be the pool itself (no mirror in use for it), the binding gpu_buffer_bind makes: nothing is imported,
+/// made, synced or waited for, so it may be asked for ahead of the operation's admission. *to_end: the pool buffer's bytes from the
+/// offset to its end. Empty: none such (a virtual pool's address, a range no one import holds, a mirror, a parallel replay)
+BufferRef gpu_buffer_bind_imported(uint64_t gpu, uint64_t size, uint64_t* to_end) {
+    if (to_end) *to_end = 0;
+    if (!size || gpu >= (1ull << 40) || size > UINT64_MAX - gpu || par_active.load(std::memory_order_relaxed)) return {};
+    std::lock_guard lk(pools_mu);
+    auto it = imported.upper_bound(gpu);   // (the imports are disjoint: only the last one starting at or below gpu can hold it)
+    if (it == imported.begin()) return {};
+    Pool& p = (--it)->second;
+    if (!p.buffer || gpu < p.lo || gpu >= p.hi || size > p.hi - gpu) return {};
+    if (mirror_on() && mirror_upload && p.mstate != Pool::MIRROR_REFUSED) return {};
+    alias_dirty = true;   // (as pool_of: recorded work reaches it from here on, memory_admit)
+    if (p.last_value < mem_rec_value) p.last_value = mem_rec_value;
+    note_in_place_read(!mirror_upload);
+    if (to_end) *to_end = p.hi - gpu;
+    return {p.buffer, gpu - p.lo, size, 0};
+}
+
 BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
     if (written) texture_gpu_wrote(gpu, size);
     // (below 1 TB a GPU address is the guest address itself, and a pool holds the whole range or nothing: the host's

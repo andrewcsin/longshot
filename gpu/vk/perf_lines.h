@@ -46,13 +46,15 @@ enum class PassEnd : uint8_t {
     MeshArgs,         // a mesh draw's arguments rewritten or converted
     ReactiveCopy,     // the reactive mask's scene copy
     DrawOther,        // a draw's other work (experiments, statistics, stand-ins)
+    Index8Raw,        // (Widen8, index8_raw) a restart-off 8-bit draw's indices widened at the draw (widen8_before_draw)
     kCount
 };
 constexpr int kEnds = (int)PassEnd::kCount;
 inline const char* name(PassEnd w) {
     static const char* const n[kEnds] = {"unnamed", "target change", "game barrier", "dispatch", "mesh fallback", "part split",
                                          "admission handoff", "recording end", "clear after draws", "hazard", "copy", "event signal",
-                                         "count draw", "segment gathers", "mesh arguments", "reactive copy", "a draw's other work"};
+                                         "count draw", "segment gathers", "mesh arguments", "reactive copy", "a draw's other work",
+                                         "restart-off 8-bit indices"};
     return (int)w < kEnds ? n[(int)w] : "?";
 }
 /// A pass's attachments as one number: the same attachments, the same key (views and extent)

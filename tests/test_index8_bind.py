@@ -1,4 +1,4 @@
-"""MoltenVK's 8-bit index widening (vk_vendor.h index8_size): a direct draw's 8-bit indices are bound with their own size.
+"""MoltenVK's 8-bit index widening (device_policy.h index8_size): a direct draw's 8-bit indices are bound with their own size.
 
 MoltenVK 1.4.2 widens 8-bit indices to 16 bits before every indexed draw, into a temporary of twice the bound size (MVKCmdDraw.mm
 convertUint8IndexBuffer), and without a size the bound size is the buffer from the bind's offset to its end (MVKCmdDraw.mm
@@ -54,7 +54,7 @@ FIXTURE = r"""
 #include <vector>
 #define VK_NO_PROTOTYPES   // (the fakes below are the only vkCmdBindIndexBuffer*)
 #include <vulkan/vulkan.h>
-#include "vk_vendor.h"
+#include "device_policy.h"
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 namespace mkwvk {
 @DRAWARGS@
@@ -68,6 +68,8 @@ void vkCmdBindIndexBuffer2KHR(VkCommandBuffer, VkBuffer b, VkDeviceSize o, VkDev
 }
 @INDEXBIND@;
 IndexBind last_ib;
+struct CmdBound { IndexBind& ib; };
+CmdBound& bound() { static CmdBound b{last_ib}; return b; }
 @SAME@
 @BIND@
 @SIZE@
@@ -93,12 +95,12 @@ static const char* get(const char* name) {
     return it == env.end() ? nullptr : it->second.c_str();
 }
 static bool fix_for(VkDriverId driver, uint32_t vendor, const char* setting) {
-    VendorFacts f;
+    DeviceFacts f;
     f.vendor_id = vendor, f.driver_id = driver, f.device_type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, f.driver_info = "";
     env.clear();
     if (setting) env["RX_VK_INDEX8_SIZE"] = setting;
-    VendorFixes x = vendor_fixes(f);
-    vendor_fixes_env(x, get);
+    DevicePolicy x = device_policy(f);
+    device_policy_fixes_env(x, get);
     return x.index8_size;
 }
 
@@ -219,17 +221,17 @@ int main() {
 
 def check_source():
     bad = []
-    vendor = (VK / "vk_vendor.h").read_text(encoding="utf-8")
-    for text in ("bool index8_size = false;", "x.index8_size = f.driver_id == VK_DRIVER_ID_MOLTENVK;",
-                 'over("RX_VK_INDEX8_SIZE", x.index8_size);'):
+    vendor = (VK / "device_policy.h").read_text(encoding="utf-8")
+    for text in ("bool index8_size = false;", "p.index8_size = f.driver_id == VK_DRIVER_ID_MOLTENVK;",
+                 'over(Sw::index8_size, "RX_VK_INDEX8_SIZE", p.index8_size);'):
         if text not in vendor:
-            bad.append("vk_vendor.h: no %s" % text)
+            bad.append("device_policy.h: no %s" % text)
     main = (VK / "vk_main.cpp").read_text(encoding="utf-8")
     asks = [m.start() for m in re.finditer(re.escape("want.push_back(VK_KHR_MAINTENANCE_5_EXTENSION_NAME);"), main)]
-    gate = main.find("if (dev.fixes.index8_size && dev.index_uint8 && has_extension(exts, VK_KHR_MAINTENANCE_5_EXTENSION_NAME)) {")
-    if len(asks) != 1 or gate < 0 or asks[0] not in range(gate, gate + len(block(main, "if (dev.fixes.index8_size && dev.index_uint8", gate))):
+    gate = main.find("if (dev.policy.index8_size && dev.index_uint8 && has_extension(exts, VK_KHR_MAINTENANCE_5_EXTENSION_NAME)) {")
+    if len(asks) != 1 or gate < 0 or asks[0] not in range(gate, gate + len(block(main, "if (dev.policy.index8_size && dev.index_uint8", gate))):
         bad.append("vk_main.cpp: VK_KHR_maintenance5 is not asked for once, inside the index8_size fix's test")
-    if gate >= 0 and not (main.index("dev.fixes = vendor_fixes(facts);") < gate < main.index("vkCreateDevice(dev.physical, &ci")):
+    if gate >= 0 and not (main.index("device_policy_fixes_env(dev.policy,") < gate < main.index("vkCreateDevice(dev.physical, &ci")):
         bad.append("vk_main.cpp: the extension is not chosen between the fixes and the device")
     if "*tail = &m5, tail = &m5.pNext;" not in main or "dev.index8_size = true;" not in main:
         bad.append("vk_main.cpp: maintenance5's feature not chained, or dev.index8_size not set")
@@ -276,7 +278,7 @@ def main():
     parts = {
         "@DRAWARGS@": block(draw_h, "struct DrawArgs {") + ";",
         "@INDEXBIND@": block(draw_cpp, "struct IndexBind {"),
-        "@SAME@": block(draw_cpp, "bool index_bind_same("),
+        "@SAME@": block((VK / "draw_key.h").read_text(encoding="utf-8"), "bool index_bind_same("),
         "@BIND@": block(draw_cpp, "void bind_index("),
         "@SIZE@": block(draw_cpp, "uint64_t index8_bind_size("),
     }

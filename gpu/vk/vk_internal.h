@@ -110,8 +110,10 @@ struct Device {
          native_mma = false,    // (HMMA on it: the cooperative matrix test passed, vk_coopmat.cpp)
          // (longshot) VK_VALVE_shader_mixed_float_dot_product with shaderMixedFloatDotProductFloat16AccFloat32: the software
          // multiplies' Dot2 form (mma_software.h; v_dot2_f32_f16 on RADV, RDNA 2 and later)
-         mixed_dot_f16 = false;
-         index8_size = false;   // (VK_KHR_maintenance5 on for vendor fix index8_size: a direct draw's 8-bit indices bound with their size)
+         mixed_dot_f16 = false,
+         index8_size = false,   // (VK_KHR_maintenance5 on for vendor fix index8_size: a direct draw's 8-bit indices bound with their size)
+         widen8 = false,        // (vendor fix widen8 with push descriptors: a pass's 8-bit indices widened by LS before it, widen8.h)
+         index8_raw = false;    // (vendor fix index8_raw with push descriptors: restart-off 8-bit draws fetch 0xFF as vertex 255, widen8.h)
     bool float_atomic_add = false;   // (longshot) VK_EXT_shader_atomic_float's shaderBufferFloat32AtomicAdd: the translator's float adds
     bool eds3_polygon = false, eds3_clamp = false, eds3_blend = false, eds3_a2c = false;
     bool swapchain_colorspace = false;   // (longshot) VK_EXT_swapchain_colorspace: HDR10 surfaces are listed
@@ -143,6 +145,9 @@ struct Device {
     VkPhysicalDeviceDriverProperties driver{};
     DeviceFacts facts{};
     DevicePolicy policy{};
+    // (longshot) the vendor and driver workarounds this device needs (vk_vendor.h vendor_fixes; vk_main.cpp create_device). Its
+    // load_clear, widen8 and index8_raw are the macOS fixes' switches (load_clear.h, widen8.h)
+    VendorFixes fixes{};
     uint32_t max_push_descriptors = 0;
     uint32_t max_vertex_divisor = 0;   // (maxVertexAttribDivisor, with dev.vertex_divisor)
     // no window (HOS_HEADLESS): presents go to an image of their own, which RX_VK_SHOTS can write out
@@ -312,6 +317,11 @@ BufferRef gpu_buffer(uint64_t gpu, uint64_t size);   // (empty when no pool hold
 /// A range as a binding of the replay sees it: the pool's VRAM mirror when it has one (vk_memory.cpp), else the
 /// imported pool. written: the GPU may write it (copied back to guest memory at the submission's end).
 BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written);
+/// (Widen8: widen8.h) gpu_buffer_bind's read binding of a range an imported pool already holds, bound in place, and nothing else: no
+/// import, mirror or sync (asked for ahead of the operation's admission). *to_end: the buffer's bytes from the offset to its end
+BufferRef gpu_buffer_bind_imported(uint64_t gpu, uint64_t size, uint64_t* to_end);
+/// (Widen8, vk_replay.cpp) The op this thread's innermost replay is at (null: not in a replay) and its stream's end (null: to NOP_END)
+const uint8_t* replay_cursor(const uint8_t** end);
 // ---- (longshot) Admission: the guest buffers one operation binds, planned before it binds the first ----
 // Two host imports of the same bytes read stale data within one submission on MoltenVK (reports/2026-11-13-vk-import-probe.md);
 // one memory with several buffer views, and a growth after an explicit device-to-host handoff, read right (AliasDiscriminator).

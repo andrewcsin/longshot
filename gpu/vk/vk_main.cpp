@@ -38,7 +38,6 @@ static_assert(mkwvk::kQueueGraphics == VK_QUEUE_GRAPHICS_BIT && mkwvk::kQueueCom
 #include "longshot_env.h"
 #endif
 #if defined(__APPLE__)
-#include "metal_cache.h"
 #include "metal_archive.h"
 #include "precompile_handoff.h"   // (the compile board: the giant compiles in flight, which the archives' saver waits for)
 namespace mkwvk {
@@ -58,7 +57,6 @@ VKX_DEVICE3(VKX_DEFINE)
 
 static PFN_vkGetInstanceProcAddr get_instance_proc;
 #if defined(__APPLE__)
-static metal_cache::Asked metal_cache_asked;   // (RX_VK_METAL_CACHE_DIR: asked before the library, checked after the device)
 // (RX_VK_METAL_ARCHIVE_DIR: begun after the device, closed with the window; never destroyed, because a pipeline's job may still run
 // on its own thread while the process exits)
 static metal_archive::Archives& metal_archives = *new metal_archive::Archives;
@@ -75,7 +73,6 @@ bool load_global() {
         mkwvk::logf("vk: missing macOS host Vulkan library callback");
         return false;
     }
-    metal_cache_asked = metal_cache::ask(metal_cache::system(), mkwvk::logf);   // (before Metal is first used: metal_cache.h)
     HMODULE m = mkwvk::host->vulkan_library();
 #else
 #ifdef _WIN32   // (longshot: the loader from System32 only, not from the current folder or PATH)
@@ -1824,7 +1821,7 @@ const MkwVkRenderer* mkwvk_init(const MkwVkHost* h) {
         return nullptr;
     }
 #if defined(__APPLE__)
-    metal_cache::check(vkx::metal_cache_asked, mkwvk::logf);   // (Metal has fixed its shader cache's folder by now: did it take ours?)
+    host->metal_cache_check();   // (RX_VK_METAL_CACHE_DIR, asked at the host's start: Metal has fixed its folder by now; did it take ours?)
     // (before any pipeline: MoltenVK's are kept in binary archives)
     metal_archive::begin(vkx::metal_archives, mkwvk::logf, vkx::metal_archive_gate);
     logf("vk: the renderer's threads start with %zu MiB of stack (thread_stack.h; a macOS thread's own is 512 KiB)",

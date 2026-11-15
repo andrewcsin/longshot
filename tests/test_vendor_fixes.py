@@ -213,16 +213,18 @@ def main():
 # whole image buffer after the same invocation's later atomic there, and every other MoltenVK fix's probe matched Vulkan without
 # it, or was not measured (the pipeline cache's and the compiler service's: reports/2026-11-14-kosmickrisp.md, section 6).
 # Segmented binding is every Apple driver's, the out-of-bounds fetches every GPU's but NVIDIA's. Built twice: as the compiler has
-# it, and with the Apple gates of make_profile and seg_variants_on taken as true, so a host that is not a Mac checks them too)
-APPLE_COLUMNS = ["materialize_image_reads", "bound_forwarded_depth", "emulate_null_descriptors", "set_for_tables", "set_for_lengths",
-                 "worker_caches", "pcache_no_load", "compiler_service", "fetch_bounds", "seg_variants_on"]
+# it, and with the Apple gates of make_profile and seg_variants_on taken as true, so a host that is not a Mac checks them too. The
+# columns are the fixes this tree makes; the MSL nesting bound's, the pipeline cache's and the compiler service's join them where
+# the tree has those)
+APPLE_COLUMNS = ["materialize_image_reads", "emulate_null_descriptors", "set_for_tables", "set_for_lengths", "fetch_bounds",
+                 "seg_variants_on"]
 APPLE_GATED = {"materialize_image_reads", "emulate_null_descriptors", "seg_variants_on"}   # (off, not Apple: no segmented domain)
 # name, vendor, driver id, nullDescriptor -> APPLE_COLUMNS on Apple
 APPLE_DEVICES = [
-    ("Apple M4 Max, MoltenVK", 0x106B, "MOLTENVK", 0, "1111111111"),
-    ("Apple M4 Max, KosmicKrisp", 0x106B, "MESA_KOSMICKRISP", 1, "1000000011"),
-    ("RTX 3090, NVIDIA's Linux driver", 0x10DE, "NVIDIA_PROPRIETARY", 1, "0000000001"),
-    ("RX 9070 XT, RADV", 0x1002, "MESA_RADV", 1, "0000000011"),
+    ("Apple M4 Max, MoltenVK", 0x106B, "MOLTENVK", 0, "111111"),
+    ("Apple M4 Max, KosmicKrisp", 0x106B, "MESA_KOSMICKRISP", 1, "100011"),
+    ("RTX 3090, NVIDIA's Linux driver", 0x10DE, "NVIDIA_PROPRIETARY", 1, "000001"),
+    ("RX 9070 XT, RADV", 0x1002, "MESA_RADV", 1, "000011"),
 ]
 APPLE_FIXTURE = r"""
 #include <cstdint>
@@ -255,9 +257,8 @@ int main() {
         dev.fixes = vendor_fixes(f);
         const Shader::Profile p = make_profile();
         const VendorFixes& x = dev.fixes;
-        std::printf("%s|%d%d%d%d%d%d%d%d%d%d\n", d.name, p.materialize_image_reads, p.bound_forwarded_depth, p.emulate_null_descriptors,
-                    x.set_for_tables, x.set_for_lengths, x.worker_caches, x.pcache_no_load, x.compiler_service, x.fetch_bounds,
-                    seg_variants_on());
+        std::printf("%s|%d%d%d%d%d%d\n", d.name, p.materialize_image_reads, p.emulate_null_descriptors, x.set_for_tables,
+                    x.set_for_lengths, x.fetch_bounds, seg_variants_on());
     }
 #if defined(__APPLE__)
     std::printf("apple|1\n");

@@ -986,10 +986,6 @@ static void check_cpu(const char *server) {
     printf("coop-direct-test: the session thread's CPU with and without a direct pair\n");
 #ifdef TEST_THREAD_CPU
 #ifdef _WIN32
-    // As the game: it asks for a 1 ms timer at its start (host/hos_main.c, timeBeginPeriod(1)); a console process that has not asked gets
-    // the 15.6 ms of the system's default, and select() and Sleep() wake no sooner. COOP_TEST_NO_TIMER_RAISE=1 leaves it out to see that.
-    const int raise_timer = !getenv("COOP_TEST_NO_TIMER_RAISE");
-    if (raise_timer) timeBeginPeriod(1);
     __atomic_store_n(&want_thread_handle, 1, __ATOMIC_RELEASE);
 #endif
     fake_reset();
@@ -1032,7 +1028,6 @@ static void check_cpu(const char *server) {
 #ifdef _WIN32
     if (tid) CloseHandle((HANDLE)tid);
     __atomic_store_n(&want_thread_handle, 0, __ATOMIC_RELEASE);
-    if (raise_timer) timeEndPeriod(1);
 #endif
 #else
     (void)server;
@@ -1373,6 +1368,13 @@ int main(int argc, char **argv) {
     coop_lock_init(&log_lock);
     log_echo = getenv("COOP_TEST_VERBOSE") != NULL;
     setvbuf(stdout, NULL, _IOLBF, 0);
+#ifdef _WIN32
+    // As the game, which asks for a 1 ms timer at its start (host/hos_main.c, timeBeginPeriod(1)): a console process that has not asked gets the
+    // system's 15.6 ms, and then every Sleep and the session thread's 2 and 8 ms waits last 16 ms, which the timings these runs check were not
+    // made for (a one-way block of 2.7 s, the flood's pace). COOP_TEST_NO_TIMER_RAISE=1 leaves it out, to see what that does.
+    const int raise_timer = !getenv("COOP_TEST_NO_TIMER_RAISE");
+    if (raise_timer) timeBeginPeriod(1);
+#endif
     const char *relay = NULL, *lab = NULL, *dir = NULL, *settings = NULL;
     unsigned drop = 0;
     int off = 0, fake = 0, real = 0, on = 0, hosted = 0, cpu = 0;
@@ -1419,6 +1421,9 @@ int main(int argc, char **argv) {
         printf("--- the sessions' log ---\n%s--- end of the log ---\n", log_text ? log_text : "");
         coop_unlock(&log_lock);
     }
+#ifdef _WIN32
+    if (raise_timer) timeEndPeriod(1);
+#endif
     printf("coop-direct-test: %s\n", fails ? "FAILED" : "passed");
     return fails != 0;
 }

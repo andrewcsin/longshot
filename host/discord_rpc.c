@@ -20,6 +20,7 @@
    SET_ACTIVITY frame by a frame; a Ping is echoed as a Pong. */
 #include "hos_paths.h"   /* (first: windows.h on Windows) */
 #include "options_path.h"
+#include "options_read.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -152,22 +153,26 @@ static int valid_app_id(const char *s) {
 /* the application id: HOS_DISCORD_APP_ID, then longshot_options.ini's discord_app_id=, then the default; and the status's
    texts, its discord_*= lines (host/discord_activity.c) */
 static DiscordSettings settings;
+typedef struct {
+    char *out;
+    size_t cap;
+} AppIdTarget;
+static void take_option(const char *key, const char *value, void *context) {
+    const AppIdTarget *target = (const AppIdTarget *)context;
+    if (!strcmp(key, "discord_app_id")) {
+        if (valid_app_id(value)) snprintf(target->out, target->cap, "%s", value);
+    } else {
+        char kv[600];
+        snprintf(kv, sizeof kv, "%s=%s", key, value);
+        discord_settings_line(&settings, kv);
+    }
+}
 static void read_app_id(char *out, size_t cap) {
     snprintf(out, cap, "%s", LONGSHOT_DISCORD_APP_ID_DEFAULT);
     discord_settings_default(&settings);
-    FILE *f = fopen(hos_options_file(), "r");   /* (host/options_path.c) */
-    if (f) {
-        char line[600];
-        while (fgets(line, sizeof line, f)) {
-            if (!strncmp(line, "discord_app_id=", 15)) {
-                line[strcspn(line, "\r\n")] = 0;
-                if (valid_app_id(line + 15)) snprintf(out, cap, "%s", line + 15);
-            } else {
-                discord_settings_line(&settings, line);
-            }
-        }
-        fclose(f);
-    }
+    char line[600];
+    AppIdTarget target = {out, cap};
+    hos_options_each(line, sizeof line, take_option, &target);
     const char *e = getenv("HOS_DISCORD_APP_ID");
     if (e && valid_app_id(e)) snprintf(out, cap, "%s", e);
     if (*out && !valid_app_id(out)) *out = 0;

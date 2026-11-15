@@ -312,6 +312,22 @@ bool count_rewrite(VkCommandBuffer, const DrawArgs& d, const BufferRef& args, co
 // (DrawIdDirect, vk_draw.cpp drawid_indirect: on MoltenVK a direct draw of a program that reads the draw index is drawn as one
 // indirect record from the stream. The fixture's device is not MoltenVK: the cut binds make the direct call from the record's words)
 bool drawid_indirect(VkCommandBuffer, const Program&, VkPrimitiveTopology, const drawid_direct::Record&) { return false; }
+// (IndirectQuads, vk_draw.cpp quad_rewrite: an indirect quad draw's records rewritten on the GPU; the stand-in records what it is
+// given, as draw() binds it: the records, the index extent and its bytes, the count, and hands back maxDrawCount records of the arena)
+struct QuadDraw {
+    BufferRef records;
+    VkBuffer index = VK_NULL_HANDLE;
+    VkIndexType type = VK_INDEX_TYPE_UINT32;
+};
+bool quad_rewrite(VkCommandBuffer, const NvnState&, const Program&, const DrawArgs& d, const BufferRef& args, const BufferRef& cnt,
+                  const BufferRef& ib, QuadDraw& out) {
+    cmds.push_back({"quad_rewrite", args.buffer, ib.buffer, args.offset, ib.offset, ib.size, (uint64_t)(uintptr_t)cnt.buffer});
+    cmds.push_back({"quad_count", cnt.buffer, VK_NULL_HANDLE, cnt.offset});
+    const SegArenaRef a = seg_arena_take((uint64_t)std::max(d.max, 1) * 20, 16);
+    if (!a) return false;
+    out.records = BufferRef{a.buffer, a.offset, a.size, a.address};
+    return true;
+}
 // (ProvokingFirst, vk_draw.cpp provoking_list/provoking_write: on a device without provokingVertexLast a direct triangle draw depending
 // on the provoking vertex is drawn as a triangle list written into the stream. The fixture's device has it: no draw is one)
 struct ProvokingList { bool made = false; };
@@ -609,6 +625,28 @@ void cases() {
         if (cmds[i].op == "begin_pass" && at_begin < 0) at_begin = i;
     }
     check(at_rewrite >= 0 && at_begin > at_rewrite, "count_rewrite: before the pass begins");
+
+    // ---- 8c. (IndirectQuads) an indexed indirect quad draw: its records across the 128 KiB cut and its index extent across the 192 KiB
+    // cut gathered, its count word in place; the rewrite given the gathered copies, right after the gathers' barrier, before the pass ----
+    fresh();
+    DrawArgs dq{};   // (case 9 goes on from case 8's draw)
+    dq.prim = NVN_DRAW_PRIMITIVE_QUADS, dq.indexed = true, dq.itype = 2, dq.ibuf = D + 190 * K, dq.indirect = D + 128 * K - 28, dq.max = 4;
+    dq.stride = 20, dq.count_addr = D + 192 * K - 4;
+    check(fixture_draw(s, dq, prog, false), "quad_rewrite: drawn");
+    const Cmd* qr = find("quad_rewrite");
+    check(qr && is_arena(qr->a) && pieces_are(arena_pieces(qr->a, qr->x, 80), {{1, 64 * K - 28, 28}, {2, 0, 52}}),
+          "quad_rewrite: given the gathered records, 4 x 20 bytes in two pieces");
+    check(qr && is_arena(qr->b) && qr->z == 66 * K && pieces_are(arena_pieces(qr->b, qr->y, 66 * K), {{2, 62 * K, 2 * K}, {3, 0, 64 * K}}),
+          "quad_rewrite: given the gathered index extent, [190K, 256K)");
+    const Cmd* qc = find("quad_count");
+    check(qc && qc->a == seg_buffer(0, 2) && qc->x == 64 * K - 4, "quad_rewrite: the count word read in place, never gathered");
+    check(ordered("quad_rewrite"), "quad_rewrite: right after the gathers and their barrier");
+    int at_quad = -1, at_quad_begin = -1;
+    for (int i = 0; i < (int)cmds.size(); i++) {
+        if (cmds[i].op == "quad_rewrite") at_quad = i;
+        if (cmds[i].op == "begin_pass" && at_quad_begin < 0) at_quad_begin = i;
+    }
+    check(at_quad >= 0 && at_quad_begin > at_quad, "quad_rewrite: before the pass begins");
 
     // ---- 9. a count word across a cut (unaligned): never gathered, the draw left out, loudly ----
     fresh();

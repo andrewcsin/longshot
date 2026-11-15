@@ -207,6 +207,9 @@ bool create_buffer(uint64_t, VkBufferUsageFlags, bool, VkBuffer&, VmaAllocation&
 VkResult vkResetDescriptorPool(VkDevice, VkDescriptorPool, VkDescriptorPoolResetFlags) { return VK_SUCCESS; }
 void vkDestroyDescriptorPool(VkDevice, VkDescriptorPool, const VkAllocationCallbacks*) {}
 struct ParLock { explicit ParLock(bool = true) {} };
+namespace rec {   // (vk_recorder.h's RX_VK_RECORDER_OWN mark in draw_begin_recording, main's #162: a scope, as the real one)
+struct OwnSlot { OwnSlot() {} ~OwnSlot() {} };
+}   // namespace rec
 
 @RECORDING_RES@;
 std::deque<RecordingRes> res;

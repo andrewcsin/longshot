@@ -143,7 +143,13 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   the fallback draws on: then, in one pass break, each record runs its task and mesh dispatches as a single draw does, with
   draw index `i` pushed (`MESH_DRAW_ID_PUSH_OFFSET`: a GLCompute stage has no `DrawIndex`) and its own record as the task's
   first, the allocator kept so its draw command covers only its records, and one `vkCmdDrawIndirect` of maxDrawCount
-  commands draws them in record order (`fallback_record_count`).
+  commands draws them in record order (`fallback_record_count`). On a device without `provokingVertexLast` (MoltenVK) a
+  fallback triangle program that depends on the provoking vertex draws its commands, a single draw's header or a count
+  draw's maxDrawCount, as `vkCmdDrawIndexedIndirect` records (20 bytes, first instance 0) through a static list that puts
+  each triangle's last corner first (`provoking.h`). The list covers what the draw's records area holds, growing with the
+  area within the renderer's allowance; where it is held back, the header's area word is what the list covers, so the
+  corners past it are cut and the census counts them (`provoking_fallback`; the `vk: provoking vertex` line counts the cut
+  draws).
 - **Descriptors**: one set in Eden's order, pushed (`VK_KHR_push_descriptor`) when it fits (on MoltenVK not a set with a
   storage buffer table or a stage with more than 8 storage images and storage texel buffers, `vk_vendor.h`
   `set_for_tables`: Metal takes 8 read_write textures a function outside an argument buffer; nor a program whose SPIR-V

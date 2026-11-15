@@ -540,7 +540,13 @@ uint64_t fallback_indirect_input = 0, fallback_payload_address = 0, fallback_rec
 VkBuffer fallback_draw_records = VK_NULL_HANDLE;
 uint64_t fallback_draw_offset = 0;   // (MeshCountDraws: the draw commands' place and number, and the pushed draw index)
 uint32_t fallback_draw_count = 1, fallback_draw_id = 0;
-uint64_t fallback_draw_area = 0;   // (Integration 37: the draw's records area, which provoking_fallback reads)
+// (MeshProvoking: fallback_record's decision, vk_draw.cpp provoking_fallback: no rotation here, the records area as it is)
+struct FallbackRotation {
+    VkBuffer list = VK_NULL_HANDLE;
+    uint64_t area = 0;
+};
+FallbackRotation fallback_rotation;
+FallbackRotation provoking_fallback(const Program&, const DrawArgs&, const FallbackBuffers& f) { return {VK_NULL_HANDLE, f.area_words}; }
 uint32_t mesh_ind_count_word() { return 0; }
 namespace Shader::Backend::SPIRV {
 constexpr uint32_t MESH_FALLBACK_CAPACITY = 1024, MESH_FALLBACK_DISPATCH_WORD = 5, MESH_FALLBACK_CENSUS_WORD = 8,
@@ -552,7 +558,7 @@ enum MeshLost : int { kLostRecords, kLostRewrite, kLostDescriptors, kLostBuffers
 void mesh_lost(MeshLost) {}
 struct { std::atomic<int64_t> groups_past{0}; } mesh_tally;
 uint64_t mesh_census_row(const Program&) { return 0; }
-bool fallback_record_count(VkCommandBuffer, Program&, const DrawArgs&, FallbackBuffers&) {   // (tests/test_mesh_count_fallback.py's)
+bool fallback_record_count(VkCommandBuffer, Program&, const DrawArgs&, FallbackBuffers&, const FallbackRotation&) {   // (tests/test_mesh_count_fallback.py's)
     rec("fallback count draw");
     return true;
 }

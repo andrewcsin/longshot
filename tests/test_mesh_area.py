@@ -5,7 +5,8 @@ Runs tests/mesh_area_test.cpp (the growth rule and the allowance), then checks t
   - emit_spirv.h: the header's MESH_FALLBACK_AREA_WORD (10) holds the area's words;
   - MeshFallbackEpilogue: a workgroup's fit is that word over its record's words, read from the header, not a constant; a workgroup
     that does not fit adds the words its draw needed (saturated) to the census's MESH_CENSUS_RECORDS_NEED;
-  - vk_draw.cpp: both header updates write the set's area words; fallback_buffers_of sizes the area by
+  - vk_draw.cpp: both header updates write the set's area words (MeshProvoking: or what a rotated draw's list covers, where fewer);
+    fallback_buffers_of sizes the area by
     mesh_area::words_for(mesh_area_need()), grows it only when mesh_area::affordable says the renderer's allowance (vram_usage, the
     unified budget on Apple) holds it, keeps the largest it has otherwise (logged; the cut counted), and the old fixed 128 MB refusal
     is gone; mesh_area_need reads the census's need, invalidated, at most once a frame.
@@ -53,9 +54,10 @@ def main():
             "MeshFallbackEpilogue: the census's need is not the words needed, saturated")
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
     require('#include "mesh_area.h"' in draw, "vk_draw.cpp: mesh_area.h not included")
-    require(draw.count("(uint32_t)census, (uint32_t)(census >> 32), (uint32_t)f.area_words,") == 1 and
-            draw.count("(uint32_t)census, (uint32_t)(census >> 32), (uint32_t)f->area_words,") == 1,
-            "vk_draw.cpp: a header update without the area's words")
+    require(draw.count("(uint32_t)census, (uint32_t)(census >> 32), (uint32_t)rot.area,") == 2 and
+            "explicit FallbackRotation(uint64_t area_words) : area(area_words), records(area_words) {}" in draw and
+            "r.area = provoking::fallback_area(f.area_words, l.n, words);" in draw,
+            "vk_draw.cpp: a header update without the area's words (the set's, or what ProvokingFirst's list covers)")
     buffers = block(draw, "bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {")
     for part in ("mesh_area::words_for(mesh_area_need())", "vram_usage(&used, &allowed)",
                  "mesh_area::affordable(records + payload, used, allowed)", "records = largest;", "f.area_words = records / 4 - header;"):

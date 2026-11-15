@@ -92,9 +92,13 @@ def main():
     for reason in ("kLostDescriptors", "kLostBuffers", "kLostCompiling", "kLostRefused", "kLostArena", "kLostConverted", "kLostBind"):
         require("mesh_lost(" in record and reason in record, "fallback_record: %s not counted" % reason)
     # (MeshCountDraws: a count draw is drawn, fallback_record_count; what it cannot bind or rewrite is counted, loudly)
-    counted = block(draw, "bool fallback_record_count(VkCommandBuffer cmd, Program& p, const DrawArgs& d, FallbackBuffers& f) {")
+    counted = block(draw, "bool fallback_record_count(VkCommandBuffer cmd, Program& p, const DrawArgs& d, FallbackBuffers& f, ")
     for reason in ("kLostRecords", "kLostRewrite", "kLostArena", "kLostRefused", "kLostBind"):
         require(reason in counted, "fallback_record_count: %s not counted" % reason)
+    # (MeshProvoking: a rotated draw whose list covers fewer corners than its area holds carries what the list covers in the header's
+    # area word, so the epilogue's census counts the corners past it as past the area; the draw is counted at the draw)
+    require(draw.count("(uint32_t)census, (uint32_t)(census >> 32), (uint32_t)rot.area,") == 2 and "++provoking_tally.cut;" in draw,
+            "a rotated draw's area cut to its list: not in the header's area word, or not counted")
     require("mesh_tally.groups_past++" in record, "fallback_record: a direct mesh-only draw past the slots not counted")
     body = block(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
     require("mesh_count(d);" in body[:body.index("mesh_indirect_convert(cmd, d);")], "draw: the game's mesh draws not counted at its entry")

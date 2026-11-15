@@ -48,7 +48,10 @@ class CacheModuleCleanupTests(unittest.TestCase):
         directory = Path(cls.temporary.name).resolve()
         source = _with_cache(SOURCE)
         header = (ROOT / 'gpu/vk/vk_shader.h').read_text(encoding='utf-8')
-        structs = '\n'.join(block(header, marker) + ';' for marker in ('struct Stage {', 'struct Program {'))
+        # (runtime_info.h's SegEntry, which vk_shader.h's SegSig holds: Program::seg)
+        structs = ('#include <compare>\nnamespace Shader { struct SegEntry { uint8_t kind; uint16_t desc; uint8_t pieces; '
+                   'auto operator<=>(const SegEntry&) const = default; }; }\n')
+        structs += '\n'.join(block(header, marker) + ';' for marker in ('struct SegSig {', 'struct Stage {', 'struct Program {'))
         structs += '\n' + block(source, 'struct DiskRecord {') + ';'
         functions = '\n'.join(block(source, marker) for marker in (
             'VkShaderModule make_module(', 'uint64_t answers_hash(', 'bool answers_fit(', 'void idx_put('))

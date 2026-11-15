@@ -1397,7 +1397,7 @@ game's own piece of that number, by the equipment kind the game names for it (th
 tunics, iron and hover boots and the eight masks are pieces; the Kokiri tunic is the body's own, as the game's own "no tunic" is
 that very name, so it is drawn by removing any piece. A part that changes or goes is removed first, through the game's removal
 of the piece in its armour link (the game's own routine for it), and the new piece is asked for on a later frame; a request not seen to
-be worn is repeated no sooner than every 2 s. Only pieces this adapter asks for are ever removed: another piece the game gave the
+be worn is repeated no sooner than every 2 s, and given up after four. Only pieces this adapter asks for are ever removed: another piece the game gave the
 body (a default head) stays. Nothing is drawn for an age that does not wear it (a child's Goron tunic, an adult's mask), for a number
 this build does not know, or without the equipment permission. `HOS_COOP_PLAYERS_OUTFIT=0` draws none (a diagnostic);
 `HOS_COOP_EQUIP_PROBE=1` with `HOS_COOP_TRACE=1` logs what a game's equipment user holds, per kind, hand slot and armour link.

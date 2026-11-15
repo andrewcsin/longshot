@@ -166,6 +166,11 @@ void mask_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, cons
 void mask_after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at);
 /// After a dispatch was recorded (the game's SSAO is compute)
 void mask_after_dispatch(VkCommandBuffer cmd, const NvnState& s, const Program& p);
+/// (RX_VK_RT_AO_INTO_SSAO) before the light mask's combine is recorded: the traced AO into the game's SSAO image
+void mask_before_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at);
+/// a compute dispatch that writes one storage image (its texture, level, layer): true when it is the game's SSAO and is left
+/// out, the traced AO standing in for it (vk_rt_mask.cpp)
+bool mask_ssao_stand_in(uint64_t key, Texture* out, uint32_t level, uint32_t layer);
 void mask_present();
 
 // ---- vk_rt_gi.cpp -----------------------------------------------------------------------------------------------------

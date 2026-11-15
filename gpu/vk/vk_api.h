@@ -67,6 +67,10 @@ enum { HOS_OPT_DAMAGE_TAKEN = 55 };
    start (gpu/vk/vk_replay.cpp async_on: RX_VK_ASYNC=1, or unset and the Insert menu's Threaded rendering On, or its Auto's
    choice). host/nvn_native.c answers the game's present poll at once with it. The existing option callback: no new member.) */
 enum { HOS_OPT_RENDER_THREAD = 58 };
+/* (HOS_OPT_PRESENT_NOWAIT, 70: the Insert menu's Don't wait for the GPU row, present_nowait= in longshot_options.ini: 1 On.
+   host/nvn_native.c present_nowait asks it at each present poll, so a change applies in play; HOS_PRESENT_NOWAIT, set, goes
+   over it for a run. 70: open pull requests hold 56 and 59 to 69. The existing option callback: no new member.) */
+enum { HOS_OPT_PRESENT_NOWAIT = 70 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:

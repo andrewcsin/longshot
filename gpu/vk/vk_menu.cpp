@@ -1335,6 +1335,13 @@ Row rows[] = {
      "narration). 60 is the safe choice. Uncapped: as fast as the PC can, still at real time; with V-Sync on, the display's "
      "refresh rate is the limit.",
      nullptr, false, true},
+    // (longshot: host/nvn_native.c present_nowait asks it at each present poll, HOS_OPT_PRESENT_NOWAIT; saved as present_nowait,
+    // HOS_PRESENT_NOWAIT over it for a run, as HOS_FPS_MAX over the cap. Off by default: the poll as before)
+    {TAB_GRAPHICS, "Don't wait for the GPU", &opts.present_nowait, 0, 1, 1, tx_onoff,
+     "Starts the game's next frame while the GPU is still drawing the last one, instead of waiting for it: more frames per "
+     "second where the GPU holds the game back, for up to one frame more input delay. Threaded rendering, when on, already "
+     "works this way. Still being tested. Changes at once.",
+     nullptr, false, true},
     {TAB_GRAPHICS, "NVIDIA Reflex", &opts.reflex, 0, 2, 1, tx_reflex,
      "NVIDIA GPUs: each frame starts as late as it can, for less input delay. With frame generation too: it paces the "
      "game's frames.", hn_reflex, false, true},
@@ -1940,6 +1947,7 @@ const char* ini_key(const Row& r) {
     // (rows renamed since their values were first saved keep their keys: an options file from before still loads)
     if (r.value == &opts.resolution) return "resolution";
     if (r.value == &opts.fps_cap) return "frame_rate_cap";   // (host/nn_vi.c reads it at the start, then HOS_OPT_FPS_CAP)
+    if (r.value == &opts.present_nowait) return "present_nowait";   // (host/nvn_native.c reads it at the start, then HOS_OPT_PRESENT_NOWAIT)
     if (r.value == &opts.upscale) return "upscaling";
     if (r.value == &opts.dlss) return "dlss";   // (as opts.dlss and RX_VK_DLSS)
     if (r.value == &opts.handheld) return "handheld_profile";   // (the Profile row; host/nn_applet.c reads it at the start)

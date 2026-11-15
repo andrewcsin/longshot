@@ -43,6 +43,8 @@ Output resolution starts at the game's own 2560x1440, or at your screen's size w
 
 - **Keep the frame rate cap at 60.** Caps from 90 to 240 and Uncapped are experimental: some bosses and cutscenes
   still count frames and can misbehave. For smoother motion, use frame generation instead.
+- **Don't wait for the GPU** (off by default) can give more frames per second when the GPU is what holds the frame
+  rate back, for up to one frame more input delay. It is still being tested; leave it off unless you want to try it.
 - **Frame generation** adds frames between the game's own. Motion is smoother, but the game itself doesn't run any
   faster and input delay goes up a little. **Auto** matches your display's refresh rate. On an NVIDIA RTX 40 card or
   newer, with DLSS, DLAA or FSR as the upscaler, NVIDIA DLSS Frame Generation makes the frames; otherwise Longshot's

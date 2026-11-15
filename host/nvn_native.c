@@ -1139,32 +1139,42 @@ int hos_nvn_event_value(uint64_t guest_event, uint32_t *v) {
     nvn_gpu_read(e->gpu, v, 4);
     return 1;
 }
-NV(nvnEventGetValue) {
-    {   /* (longshot, experiment) HOS_PRESENT_NOWAIT=1: OoT's present poll (hos_thread.c present_poll) sees its frame's
-           event signalled at once: the replay reads memory as submitted, so the game may go on to the next frame
-           while this one is replayed, as far as the window's textures and the replay's queue let it */
-        /* (longshot) RX_VK_ASYNC=1 (any value but 0), the render thread (gpu/vk/vk_replay.cpp async_on): the same, as its
-           rule. The event is signalled by the GPU at the end of the frame's work, so the poll held the game until the replay
-           it had just handed over was recorded and run: 20 of a 37 ms frame asleep here on the older replay thread, which
-           polled (profiled; removed). Answered at once, the
-           presenting thread goes on to its present, where the render thread holds it while the present before is not
-           replayed (RX_VK_PRESENTS_AHEAD), and holds the present itself until the main thread's signal for the frame. The
-           idea of answering the poll from the present's hand-over is Hookshot PR 2910's (rx_release_due):
-           https://git.notrexed.dev/Hookshot/Hookshot/pulls/2910. HOS_PRESENT_NOWAIT=0 with the render thread (a test): polled, as before */
-        /* (longshot) whether the render thread runs is the renderer's to say, once (HOS_OPT_RENDER_THREAD: vk_replay.cpp
-           async_on), not RX_VK_ASYNC read here: the Insert menu's Threaded rendering turns it on too, with the switch
-           unset, and the poll must then be answered exactly as with RX_VK_ASYNC=1. Kept once the renderer has answered
-           (-1: none loaded yet, or one without the option: polled, and asked again) */
-        int rx_option(int id, int otherwise);   /* (rx_backend.c: the renderer's answer, `otherwise` with none) */
-        static int nowait = -1;
-        int now = nowait;
-        if (now < 0) {
-            const char *e = getenv("HOS_PRESENT_NOWAIT");
-            now = e ? atoi(e) != 0 : rx_option(HOS_OPT_RENDER_THREAD, -1);
-            if (now >= 0) nowait = now = now != 0;
-        }
-        if (now > 0 && (c->x[30] == 0x805904a0 || c->x[30] == 0x80590530)) { RET(1); return; }
+/* (longshot) Whether OoT's present poll (hos_thread.c present_poll, nvnEventGetValue below) sees its frame's event
+   signalled at once, 1, or polls it, 0. At once, the replay reads memory as submitted, so the game may go on to the next
+   frame while this one is replayed, as far as the window's textures and the replay's queue let it: more frames where the
+   GPU is the limit, for up to a frame more input delay.
+   - HOS_PRESENT_NOWAIT, set, says it for the run (1 at once; 0 polled, also with the render thread, a test: as before).
+   - Unset, RX_VK_ASYNC=1 (any value but 0), the render thread (gpu/vk/vk_replay.cpp async_on): at once, as its rule. The
+     event is signalled by the GPU at the end of the frame's work, so the poll held the game until the replay it had just
+     handed over was recorded and run: 20 of a 37 ms frame asleep here on the older replay thread, which polled (profiled;
+     removed). Answered at once, the presenting thread goes on to its present, where the render thread holds it while the
+     present before is not replayed (RX_VK_PRESENTS_AHEAD), and holds the present itself until the main thread's signal for
+     the frame. The idea of answering the poll from the present's hand-over is Hookshot PR 2910's (rx_release_due):
+     https://git.notrexed.dev/Hookshot/Hookshot/pulls/2910. Whether the render thread runs is the renderer's to say, once
+     (HOS_OPT_RENDER_THREAD: vk_replay.cpp async_on), not RX_VK_ASYNC read here: the Insert menu's Threaded rendering turns
+     it on too, with the switch unset, and the poll must then be answered exactly as with RX_VK_ASYNC=1. Kept once the
+     renderer has answered (-1: none loaded yet, or one without the option: asked again).
+   - Without the render thread, the Insert menu's Don't wait for the GPU row (present_nowait=, Off by default: polled), asked
+     at each poll (HOS_OPT_PRESENT_NOWAIT) so a change applies in play; the options file's until the renderer answers, as
+     host/nn_vi.c fps_refresh reads the Game frame rate cap. */
+static int present_nowait(void) {
+    int rx_option(int id, int otherwise);                 /* (rx_backend.c: the renderer's answer, `otherwise` with none) */
+    int hos_ini_option(const char *key, int otherwise);   /* (nn_applet.c: longshot_options.ini's line, `otherwise` with none) */
+    static int run = -1, row_start = -1;   /* (run: 1 or 0 for the whole run, 2 the row's; -1 not known yet) */
+    if (run < 0) {
+        const char *e = getenv("HOS_PRESENT_NOWAIT");
+        const int thread = e ? -1 : rx_option(HOS_OPT_RENDER_THREAD, -1);
+        if (e) run = atoi(e) != 0;
+        else if (thread > 0) run = 1;
+        else if (thread == 0) run = 2;
     }
+    if (run == 0 || run == 1) return run;
+    if (row_start < 0) row_start = hos_ini_option("present_nowait", 0) != 0;
+    return rx_option(HOS_OPT_PRESENT_NOWAIT, row_start) != 0;
+}
+NV(nvnEventGetValue) {
+    /* (longshot) OoT's present poll, at its two call sites: its frame's event signalled at once where present_nowait says */
+    if ((c->x[30] == 0x805904a0 || c->x[30] == 0x80590530) && present_nowait()) { RET(1); return; }
     uint32_t v = 0; nvn_gpu_read(((const nvn_event *)P(0))->gpu, &v, 4); RET(v);
     if (sync_log()) hos_log("nvn: EventGetValue %p = %u (lr %#llx)", P(0), v, (unsigned long long)c->x[30]);
 }

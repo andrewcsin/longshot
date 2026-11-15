@@ -145,10 +145,13 @@ def main():
         raise SystemExit("vk_api.h: HOS_OPT_RENDER_THREAD is not option 58")
     if "if (id == HOS_OPT_RENDER_THREAD) return async_on();" not in block(replay, "t.option = [](int id) -> int {"):
         raise SystemExit("vk_replay.cpp: the option callback no longer answers HOS_OPT_RENDER_THREAD with async_on()")
-    poll = block(native, "NV(nvnEventGetValue) {")
-    if "now = e ? atoi(e) != 0 : rx_option(HOS_OPT_RENDER_THREAD, -1);" not in poll or 'getenv("HOS_PRESENT_NOWAIT")' not in poll:
-        raise SystemExit("nvn_native.c: the present poll is not HOS_PRESENT_NOWAIT when set, else the renderer's "
-                         "HOS_OPT_RENDER_THREAD")
+    decide = block(native, "static int present_nowait(void) {")
+    if 'const char *e = getenv("HOS_PRESENT_NOWAIT");' not in decide or "if (e) run = atoi(e) != 0;" not in decide or \
+            "rx_option(HOS_OPT_RENDER_THREAD, -1)" not in decide or "else if (thread > 0) run = 1;" not in decide:
+        raise SystemExit("nvn_native.c: the present poll is not HOS_PRESENT_NOWAIT when set, else at once with the "
+                         "renderer's HOS_OPT_RENDER_THREAD")
+    if "&& present_nowait()) { RET(1); return; }" not in block(native, "NV(nvnEventGetValue) {"):
+        raise SystemExit("nvn_native.c: nvnEventGetValue no longer answers the present poll by present_nowait()")
 
     # (said where the settings and the switches are)
     readme = (ROOT / "README.md").read_text(encoding="utf-8")

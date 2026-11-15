@@ -62,7 +62,7 @@ static void hold_defers_giants() {
     g.share(&board);
     Order o;
     o.words = {50, 500, 60, 700};
-    board.want();
+    board.want(0x51, 0);
     size_t at = 99;
     bool held = true;
     Giants::Got got = o.take(g, &at, &held);
@@ -73,7 +73,7 @@ static void hold_defers_giants() {
     got = o.take(g, &at, &held);
     CHECK(got == Giants::Got::Wait && o.deferred.size() == 2 && g.running() == 0 && board.giants() == 0,
           "hold: with only giants left, %d (expected Wait), %zu deferred, %u running", (int)got, o.deferred.size(), g.running());
-    board.unwant();
+    board.unwant(0x51, 0);
     got = o.take(g, &at, &held);
     CHECK(got == Giants::Got::Run && at == 1 && held && board.giants() == 1, "hold: the deferred giant not taken once play's ended "
           "(got %d at %zu, %u on the board)", (int)got, at, board.giants());
@@ -85,10 +85,10 @@ static void hold_defers_giants() {
     Giants alone(4, 100, 16);
     Order p;
     p.words = {500};
-    board.want();
+    board.want(0x52, 0);
     got = p.take(alone, &at, &held);
     CHECK(got == Giants::Got::Run && held && p.deferred.empty(), "a Giants without a board deferred a giant");
-    board.unwant();
+    board.unwant(0x52, 0);
 }
 
 /// (2) Play's own giant compile never waits for the precompile's giants; overlapped says whether another giant was in flight
@@ -204,7 +204,7 @@ static void start_18_shape() {
     bool held = false;
     for (int k = 0; k < 3; k++) o.take(g, &at, &held);
     CHECK(g.running() == 3 && board.giants() == 3, "start 18: %u giants in flight (expected 3)", g.running());
-    board.want();   // (a dispatch's compute pipeline not made: its build queued)
+    board.want(0x18, 0);   // (a dispatch's compute pipeline not made: its build queued)
     Board::Span s = board.play_begin(250083);
     CHECK(board.giants() == 4, "start 18: the dispatch's giant waited on the bound");
     const bool beside = board.overlapped(s);
@@ -216,7 +216,7 @@ static void start_18_shape() {
     std::thread retry([&] {
         made = retry_alone(board, 2, [&](unsigned) { seen_in_flight = (int)board.giants() + (int)g.running(), attempts++; return true; },
                            [](unsigned, bool) {});
-        board.unwant();
+        board.unwant(0x18, 0);
     });
     sleep_ms(30);
     CHECK(attempts == 0, "start 18: the retry ran beside the precompile's giants");

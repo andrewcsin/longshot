@@ -87,7 +87,7 @@ def check_source(fails):
     if "bool may_start() { return !held_ && running_ < limit_ && memory_lets(true); }" not in giants or \
             "if (held_ || running_ || !memory_lets(false) || !slot().alone_go(ticket)) return false;" not in giants:
         fails.append("precompile_handoff.h Giants: a start or a try alone does not ask the memory")
-    if "if (s.giant) s.memory_wait_s = memory_wait();" not in part("Span play_begin(uint64_t w) {", header):
+    if "if (s.giant) s.memory_wait_s = memory_wait();" not in part("Span play_begin(uint64_t w, bool heavy = false) {", header):
         fails.append("precompile_handoff.h Board::play_begin: play's giant does not wait for the memory")
     mem = (VK / "system_memory.h").read_text(encoding="utf-8") if (VK / "system_memory.h").exists() else ""
     if 'get("vm.pagesize", &page)' not in mem or '"hw.pagesize"' in mem:

@@ -381,7 +381,8 @@ def check_source(fails):
                    # (the hold asked before each claim and ended once, by frames shown or its time; the class set per run)
                    "if (pre->giants->held()) {", "precompile_handoff::hold_over(shown, pre->hold_presents, held_s, pre->hold_s);",
                    "if (why && pre->giants->release())", "precompile_handoff::ThreadQos thread_qos;",
-                   "thread_qos.want(precompile_handoff::qos_for(pre->qos, pre->behind->on(), giant), compile_qos_apply);"):
+                   "thread_qos.want(precompile_handoff::qos_for(pre->qos, pre->behind->on(), giant && run_at >= pre->first_n),\n"
+                   "                                compile_qos_apply);"):
         if needle not in behind:
             fails.append("precompile_run's behind_worker lacks: " + needle)
     if "worker_caches::claim(" in behind:
@@ -428,7 +429,7 @@ def check_source(fails):
     behind = part(run, "const auto behind_worker = [pre, total, tag_of, behind_done] {")
     for needle in ("compile_retry = giant ? precompile_handoff::Retry::Later : precompile_handoff::Retry::Now;",
                    "else if (compile_failed_later && (made = compute_alone(ci))) pre->computes_compiled++;",
-                   "const size_t ticket = pre->giants->solo_ask();", "while (!pre->giants->solo(ticket)) {",
+                   "const size_t ticket = pre->giants->solo_ask(run_at);", "while (!pre->giants->solo(ticket)) {",
                    "compile_retry = precompile_handoff::Retry::Fresh;", "pre->giants->solo_end();",
                    "pre->giants->solo_cancel(ticket);"):
         if needle not in behind:

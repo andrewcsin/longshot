@@ -62,7 +62,7 @@ def check_source(fails):
     # (the precompile's giant: tries alone while the program has any left, each counted, queued again between, a new cache each)
     run = part("void precompile_run(void (*progress)(size_t done, size_t total)) {")
     alone = part("const auto compute_alone = [&](const VkComputePipelineCreateInfo& ci) -> VkPipeline {", run) if run else ""
-    for needle in ("if (!alone_left(t)) {", "const size_t ticket = pre->giants->solo_ask();", "while (!pre->giants->solo(ticket)) {",
+    for needle in ("if (!alone_left(t)) {", "const size_t ticket = pre->giants->solo_ask(run_at);", "while (!pre->giants->solo(ticket)) {",
                    "const unsigned k = alone_spend(t);", "compile_retry = precompile_handoff::Retry::Fresh;", "pre->giants->solo_end();",
                    "if (!alone_left(t)) break;", "pre->giants->solo_again(ticket);", 'alone_asked("precompile: ", t,',
                    'alone_tried("precompile: ", t, k,', 'alone_used_up("precompile: ", t,'):
@@ -105,7 +105,7 @@ def check_source(fails):
                    "slot().alone_again(ticket, false);", "Board& slot() { return board_ ? *board_ : own_; }"):
         if needle not in giants:
             fails.append("precompile_handoff.h Giants lacks: " + needle)
-    solo_ask = part("size_t solo_ask() {", giants) if giants else ""
+    solo_ask = part("size_t solo_ask(size_t at) {", giants) if giants else ""
     if "if (board_) board_->giant_end();" not in solo_ask:
         fails.append("precompile_handoff.h Giants::solo_ask: the place given back stays counted on the board")
 

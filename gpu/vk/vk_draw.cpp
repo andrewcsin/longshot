@@ -1785,6 +1785,13 @@ double stale_compile() {
     static const double s = precompile_handoff::stale_compile_s(getenv("RX_VK_STALE_COMPILE_S"));
     return s;
 }
+/// RX_VK_SLOW_FIRST_S (precompile_handoff.h slow_first_s), read once: a compute or mesh fallback program an earlier run found slow
+/// this long or more goes first in the precompile's order, and is play's from the hand-off (precompile_handoff.h slow_first,
+/// Giants::hand_over)
+double slow_first_time() {
+    static const double s = precompile_handoff::slow_first_s(getenv("RX_VK_SLOW_FIRST_S"));
+    return s;
+}
 void play_memory_said(bool waits, const SystemMemory& m, double waited_s);
 } // namespace
 /// The compiles play waits for against the precompile's giants behind the game (precompile_handoff.h Board): one board, its giant
@@ -15942,6 +15949,9 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         // (GiantCompile2: each item's local memory weight, and whether it is a heavy compile, compiled alone: Giants)
         std::vector<uint64_t> weight;
         std::vector<uint8_t> heavy;
+        // (SlowFirst: the order's first places, what an earlier run found slow for minutes, handed to play at the hand-off:
+        // precompile_handoff.h slow_first, Giants::hand_over)
+        size_t first_n = 0;
         // (behind the game no giant starts until the game has shown hold_presents frames since the hand-off (presents_at), or
         // for hold_s at most: Giants::hold; and the QoS class the workers build at, below the game's: precompile_handoff::qos_for)
         unsigned hold_presents = 0;
@@ -16083,6 +16093,8 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         };
         size_t i = 0, run_end = 0;   // (the place in the order, and the end of the run this worker took)
         bool giant = false;          // (that run is a giant compile's: one of the places Giants bounds, until the run ends)
+        bool in_run = false, alone = false;   // (a run next() gave, until run_left; it is a heavy one's, run alone)
+        size_t run_at = 0;                    // (that run's first item, run_left's and solo_ask's)
         precompile_handoff::ThreadQos thread_qos;   // (this thread's QoS class: below the game's behind it and for a giant)
         // (a giant compute compile that failed, its compiler service having ended under it as in runs 12 to 18: its place given
         // back, then tried again alone, with a new pipeline cache, in compile_board()'s one place for that, behind play's, each try
@@ -16097,7 +16109,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
             }
             alone_asked("precompile: ", t, VK_ERROR_INITIALIZATION_FAILED, "among the giant compiles",
                         "its place among them given back meanwhile");
-            const size_t ticket = pre->giants->solo_ask();
+            const size_t ticket = pre->giants->solo_ask(run_at);
             giant = false;   // (its place is given back: not ended again at the run's end)
             for (;;) {
                 const int64_t asked = steady_ns();
@@ -16163,17 +16175,17 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                      t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage, (unsigned long long)t.words,
                      pre->giants->limit(), (unsigned long long)pre->giants->words(), count);
         };
-        bool in_run = false, alone = false;   // (a run next() gave, until run_left; it is a heavy one's, run alone)
-        size_t run_at = 0;                    // (that run's first item, run_left's)
         for (;;) {
+            // (a run left before its giant place is given back: one handed to play at the hand-off leaves the gate's count no
+            // earlier than its place, Giants::run_left)
             if (prepare_stopped()) {
-                if (giant) pre->giants->end();
                 if (in_run) pre->giants->run_left(run_at, alone);
+                if (giant) pre->giants->end();
                 return leave();
             }
             if (++i >= run_end) {
-                if (giant) pre->giants->end(), giant = false;
                 if (in_run) pre->giants->run_left(run_at, alone), in_run = alone = false;
+                if (giant) pre->giants->end(), giant = false;
                 if (!pre->behind->go_on()) return;   // (behind the game, more workers than its share: this one stops here)
                 size_t n = 1;
                 // (behind the game: the giants' hold ends once the game has shown its first frames since the hand-off, or after
@@ -16223,8 +16235,10 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                              (unsigned long long)pre->weight[pre->order[i]]);
                 }
                 // (behind the game every run, and a giant's before it, below the game's QoS class: Metal serves the game's own
-                // compile requests first. The title waits for the rest, which keep the thread's class)
-                thread_qos.want(precompile_handoff::qos_for(pre->qos, pre->behind->on(), giant), compile_qos_apply);
+                // compile requests first. The title waits for the rest, which keep the thread's class; so does a run the order put
+                // first (SlowFirst), at the class play's dispatch would have asked for it at: not slowed for the precompile's minutes)
+                thread_qos.want(precompile_handoff::qos_for(pre->qos, pre->behind->on(), giant && run_at >= pre->first_n),
+                                compile_qos_apply);
             }
             const size_t item = pre->order[i];
             pre->slots->begin(slot, item, steady_ns());
@@ -16318,8 +16332,10 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     const unsigned cpus = usable_cpus();
     const unsigned workers = prepare_pipeline_threads(std::min(cpus, 64u), "the precompile");
     if (pre->hand) {
-        // (compiler_service, precompile_handoff.h order: the noted pipelines first, then the mesh fallback programs and the compute
-        // programs by their SPIR-V words, the fewest first, and last what an earlier run found slow, longshot_pipelines.bin.slow)
+        // (compiler_service, precompile_handoff.h order: first the few compute and mesh fallback programs an earlier run found slow
+        // for minutes, the longest first (slow_first, RX_VK_SLOW_FIRST_S), then the noted pipelines, then the mesh fallback programs
+        // and the compute programs by their SPIR-V words, the fewest first, and last what else an earlier run found slow,
+        // longshot_pipelines.bin.slow)
         std::map<std::pair<uint64_t, uint64_t>, double> slow_list;
         if (FILE* f = fopen(slow_list_path().c_str(), "rb")) {
             std::string text;
@@ -16354,8 +16370,23 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
             pre->heavy[item] = precompile_handoff::heavy_compile(pre->weight[item], t.words, heavy_weight, heavy_words);
             heavy_n += pre->heavy[item];
         }
+        // (SlowFirst, reports/2026-11-15-slow-first.md: never a heavy one, which runs alone, nor more than the giant limit less one,
+        // so that they never hold every place of it; in the precompile each is a giant like any other, and at the hand-off the ones
+        // in flight are play's, as play's dispatch began 44511d69 in every run before: Giants::hand_over)
+        const std::vector<uint32_t> first = precompile_handoff::slow_first(
+            computes_n + fallbacks_n, [&](size_t i) { return slow_of[i]; }, slow_first_time(), gate.limit() > 1 ? gate.limit() - 1 : 0,
+            [pre](size_t i) { return !pre->heavy[i]; });
         pre->order = precompile_handoff::order(computes_n, fallbacks_n, graphics_n, [&](size_t i) { return slow_of[i]; },
-                                               [&](size_t i) { return words_of[i]; });
+                                               [&](size_t i) { return words_of[i]; }, first);
+        pre->first_n = first.size();
+        for (const uint32_t item : first) {
+            const precompile_handoff::Tag t = tag_of(item);
+            logf("vk: precompile: first: %s %016llx variant %016llx (%s, %llu SPIR-V words): an earlier run found it slow, %.1f s "
+                 "(RX_VK_SLOW_FIRST_S=%g): it compiles beside the rest from the start, at the thread's own QoS class, and is play's "
+                 "from the hand-off", t.kind,
+                 (unsigned long long)t.key, (unsigned long long)t.variant, t.stage, (unsigned long long)t.words, slow_of[item],
+                 slow_first_time());
+        }
         pre->words = std::move(words_of);
         pre->giants = std::make_unique<precompile_handoff::Giants>(gate.cap(), gate.words(), workers);
         pre->giants->share(&compile_board());   // (behind the game, a compile play waits for goes first: precompile_handoff.h Board)
@@ -16364,12 +16395,13 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         pre->hold_presents = precompile_handoff::giant_hold_presents(getenv("RX_VK_GIANT_HOLD_PRESENTS"));
         pre->hold_s = precompile_handoff::giant_hold_s(getenv("RX_VK_GIANT_HOLD_S"));
         pre->qos = precompile_handoff::compile_qos(getenv("RX_VK_COMPILE_QOS"));
-        logf("vk: precompile: in this order for Metal's compiler service (RX_VK_COMPILER_SERVICE): %zu noted pipelines, then %zu mesh "
-             "fallback programs and %zu compute programs by their SPIR-V size, and last %zu an earlier run found slow (%zu in %s); at "
-             "most %u compiles of more than %llu SPIR-V words in flight at once (RX_VK_GIANT_COMPILES=%u, never all %u workers), %zu "
-             "such items here (RX_VK_GIANT_WORDS)", graphics_n, fallbacks_n, computes_n, slow_n, slow_list.size(),
-             slow_list_path().c_str(), pre->giants->limit(), (unsigned long long)pre->giants->words(), pre->giants->cap(), workers,
-             giants_n);
+        logf("vk: precompile: in this order for Metal's compiler service (RX_VK_COMPILER_SERVICE): first %zu an earlier run found slow "
+             "for %g s or more (RX_VK_SLOW_FIRST_S, at most %u), then %zu noted pipelines, then %zu mesh fallback programs and %zu "
+             "compute programs by their SPIR-V size, and last %zu an earlier run found slow (%zu in %s); at most %u compiles of more "
+             "than %llu SPIR-V words in flight at once (RX_VK_GIANT_COMPILES=%u, never all %u workers), %zu such items here "
+             "(RX_VK_GIANT_WORDS)", pre->first_n, slow_first_time(), gate.limit() > 1 ? gate.limit() - 1 : 0u, graphics_n,
+             fallbacks_n, computes_n, slow_n - pre->first_n, slow_list.size(), slow_list_path().c_str(), pre->giants->limit(),
+             (unsigned long long)pre->giants->words(), pre->giants->cap(), workers, giants_n);
         logf("vk: precompile: %zu heavy compiles, each run alone: it starts once no other compile of the precompile is in flight (but "
              "ones in flight for %g s or more, RX_VK_STALE_COMPILE_S, and never beside a heavy one, play's included), and none starts "
              "until it ends (local memory weight %llu or more, its largest array's access chains times its words, RX_VK_HEAVY_WEIGHT; "
@@ -16457,6 +16489,9 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
             pre->giants->phase(share);   // (behind the game: never every one of the share on a giant compile)
             // (and memory: a giant starts only while it lets one, no more of them at once than fit beside the game)
             pre->giants->memory(giant_room(), system_memory_read, giant_memory_said);
+            // (SlowFirst: the giant runs in flight that the order put first are play's from now on, out of the limit and the memory
+            // gate behind the game, as play's own compile of the same program was in every run before: Giants::hand_over)
+            const size_t handed = pre->giants->hand_over(pre->first_n);
             logf("vk: precompile: %zu of %zu done (%zu handed out), %s: the game starts, the rest go on behind it on %u workers, every "
                  "one of them still built (RX_VK_PRECOMPILE_STALL_S, RX_VK_SLOW_COMPILE_S); at most %u giant compiles at once there",
                  done.load(), total, std::min(next.load(), total), quiet_s > stall_s ? "nothing finished for longer than the stall time" :
@@ -16466,6 +16501,11 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                 logf("vk: precompile: in hand when the game started: %s %016llx variant %016llx (%s, %llu SPIR-V words), for %.1f s so far",
                      t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage, (unsigned long long)t.words, s);
             });
+            if (handed)
+                logf("vk: precompile: behind the game: %zu compiles begun first, an earlier run having found them slow (RX_VK_SLOW_FIRST_S), "
+                     "are still in flight: play's from now on, as if play had begun them, none of the %u giant compiles at once there nor "
+                     "counted by the memory gate; a try alone still waits for them, and a heavy compile while they are younger than %g s "
+                     "(RX_VK_STALE_COMPILE_S)", handed, pre->giants->limit(), stale_compile());
             if (pre->behind->alive() == 0) behind_done();   // (the last worker left as the game started)
         });
     size_t cs_cached = 0, cs_compiled = 0, cs_failed = 0;

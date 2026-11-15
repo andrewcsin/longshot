@@ -84,7 +84,7 @@ def check_source(fails):
         fails.append("play_memory_said: play's wait not said")
     header = (VK / "precompile_handoff.h").read_text(encoding="utf-8")
     giants = part("class Giants {", header)
-    if "bool may_start() { return !held_ && running_ < limit_ && memory_lets(true); }" not in giants or \
+    if "bool may_start() { return !held_ && counted() < limit_ && memory_lets(true); }" not in giants or \
             "if (held_ || running_ || !memory_lets(false) || !slot().alone_go(ticket)) return false;" not in giants:
         fails.append("precompile_handoff.h Giants: a start or a try alone does not ask the memory")
     if "if (s.giant) s.memory_wait_s = memory_wait();" not in part("Span play_begin(uint64_t w, bool heavy = false) {", header):

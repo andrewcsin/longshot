@@ -104,7 +104,7 @@ static void one_count() {
     size_t at = 0;
     bool held = false;
     CHECK(o.take(g, &at, &held) == Giants::Got::Run && held && board.giants() == 1, "count: the first giant not counted on the board");
-    const size_t t = g.solo_ask();   // (its compile failed: its place given back)
+    const size_t t = g.solo_ask(at);   // (its compile failed: its place given back)
     CHECK(g.running() == 0 && board.giants() == 0, "count: a giant whose place was given back still counted (%u on the board, %u "
           "running)", board.giants(), g.running());
     CHECK(board.holds() && board.alone_waiting() == 1, "count: the precompile's try alone not queued on the board it shares (holds %d, "
@@ -138,7 +138,7 @@ static void one_slot() {
     size_t at = 0;
     bool held = false;
     o.take(g, &at, &held);
-    const size_t t = g.solo_ask();
+    const size_t t = g.solo_ask(at);
     CHECK(g.solo(t), "slot: the precompile's try alone did not go");
     std::atomic<bool> began{false};
     Board::Span ps;
@@ -152,7 +152,7 @@ static void one_slot() {
     if (!eventually([&] { return began.load(); })) stuck("slot: play's giant never began after the precompile's try alone");
     big.join();
     board.play_end(ps);
-    const size_t u = g.solo_ask();   // (a second giant of the precompile's failed; it holds no place now)
+    const size_t u = g.solo_ask(1);   // (a second giant of the precompile's failed, at 1; it holds no place now)
     CHECK(g.solo(u), "slot: the precompile's second try alone did not go");
     PlayTry play(board);
     CHECK(eventually([&] { return board.alone_waiting() == 1; }), "slot: play's try alone never asked");
@@ -173,7 +173,7 @@ static void play_first() {
     size_t at = 0;
     bool held = false;
     o.take(g, &at, &held), o.take(g, &at, &held);   // (giants A and B in flight)
-    const size_t t = g.solo_ask();                  // (B failed: queued while A runs)
+    const size_t t = g.solo_ask(at);                // (B failed: queued while A runs)
     CHECK(!g.solo(t), "first: the precompile's try alone went with a giant in flight");
     PlayTry play(board);
     CHECK(eventually([&] { return board.alone_waiting() == 2; }), "first: play's try alone never asked");
@@ -197,7 +197,7 @@ static void hold_is_the_precompiles() {
     size_t at = 0;
     bool held = false;
     o.take(g, &at, &held);
-    const size_t t = g.solo_ask();
+    const size_t t = g.solo_ask(at);
     g.hold();   // (behind the game, which has shown no frame yet)
     CHECK(!g.solo(t), "hold: the precompile's try alone went before the game's first frame");
     PlayTry play(board);
@@ -220,7 +220,7 @@ static void want_holds_the_precompiles() {
     size_t at = 0;
     bool held = false;
     o.take(g, &at, &held);
-    const size_t t = g.solo_ask();
+    const size_t t = g.solo_ask(at);
     board.want(0x224, 0);   // (a dispatch's compute pipeline not made: its build queued, then failed beside a giant)
     CHECK(!g.solo(t), "want: the precompile's try alone went while play waits for a compile");
     PlayTry play(board);   // (that build's try alone: compute_alone_one lets the want go after it)
@@ -247,7 +247,7 @@ static void tries_bounded() {
     o.take(g, &at, &held);
     const unsigned tries = alone_tries(nullptr);
     const uint64_t key = 0xd8b2729919914acfull, variant = 7;   // (the precompile's giant)
-    const size_t ticket = g.solo_ask();
+    const size_t ticket = g.solo_ask(at);
     std::unique_ptr<PlayTry> play;
     unsigned k = 0;
     for (;;) {
@@ -289,7 +289,7 @@ static void queued_holds_and_cancel() {
     size_t at = 0;
     bool held = false;
     o.take(g, &at, &held), o.take(g, &at, &held);   // (A and B)
-    const size_t t = g.solo_ask();                  // (B failed; A in flight)
+    const size_t t = g.solo_ask(at);                // (B failed; A in flight)
     CHECK(o.take(g, &at, &held) == Giants::Got::Wait && o.deferred.size() == 1, "queued: a giant started while a try alone was queued");
     g.solo_cancel(t);
     CHECK(!board.holds() && board.alone_waiting() == 0, "queued: a cancelled try alone still holds the giants");

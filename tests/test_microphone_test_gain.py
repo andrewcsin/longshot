@@ -42,16 +42,19 @@ def main():
     initializer = backend[backend.index('static const MkwVkHost vk_host'):backend.index('static const MkwVkRenderer *vk')]
     assert initializer.index('host_take_text,') < initializer.index('hos_audio_output_state,') < initializer.index('hos_mic_test,')
     assert 'int microphone_gain = 100;' in header
-    for row in ('Microphone gain', 'Test microphone', 'Microphone level'):
+    for row in ('Microphone gain', 'Test microphone'):
         assert '{TAB_AUDIO, "'+row+'"' in menu
+    assert '{TAB_AUDIO, "Microphone level"' not in menu
     assert 'mic_tick{mine}' in menu and '~MicTick() { mic_test_tick(focused); }' in menu
     assert 'mic_testing = !mic_testing;' in menu
     # The meter must never register slider hit bounds: it has no editable row value.
-    assert 'mic_levels[1], selected, t0, t1, false)' in menu
+    meter = block(menu, 'void mic_help_meter(ui::Ctx& c, ImVec2 a, ImVec2 b) {')
+    assert 'false, &unused0, &unused1, false)' in meter
+    assert 'hits.' not in meter
     slider = block(menu, 'void slider_cell(')
     assert 'ui::triangle' in block(slider, 'if (adjustable)')
     assert '*t0 = adjustable ? x0 : 0, *t1 = adjustable ? x1 : 0;' in slider
-    assert '"Microphone level")) press[7] = false;' in menu
+    assert 'mic_help_meter(c,' in block(menu, 'void help_box(')
     assert 'mic_testing' not in block(menu, 'void save()')
     assert 'mic_testing' not in block(menu, 'void menu_init()')
     # Gain uses the ordinary persisted row path; the test itself is session-only.

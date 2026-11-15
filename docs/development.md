@@ -1229,6 +1229,13 @@ source has no guest ring; its queued audio is drained before a first guest joins
 still referenced by the game. The test state is never saved, and menu-tick cleanup releases it on tab/page/close/focus/Off
 transitions. Levels expire after 250 ms without samples; clipping is held for one second. Silence arriving from SDL is valid
 input, not a stalled capture. No system mixer changes, audio playback or audio-file writes are introduced.
+The full menu shows the live read-only meter inside the help box for both Test microphone and Microphone gain; there is
+no separate Microphone level row. Each row's instructions share the same before/after-gain percentage bullets. During an
+explicit test the bar reads `Testing: <incoming>% -> <adjusted>%`, with clipping, fallback and capture availability shown
+separately. Both help measurement and drawing reserve the same meter/status space, so test start/stop does not resize the
+box. Navigating between Test microphone and Microphone gain keeps the existing Audio-tab capture lifetime.
+`tests/test_mic_help_meter.py` adds fake-UI fixtures for shared explanations, status flags, meter bounds and stable sizing
+at multiple scales and widths. Actual font metrics and visual layout still require a game play-test.
 `tests/test_microphone_test_gain.py` covers sample formats, gain, meter freshness and shared capture lifetime using fake SDL
 and clock inputs; actual Windows/Linux capture and menu rendering still require runtime verification.
 

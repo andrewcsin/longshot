@@ -464,8 +464,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | Speaker layout | Auto, Stereo, 5.1, Mono (layout changes after a restart; Mono/Stereo live on stereo output) | Auto |
 | | Microphone | Off, Default, or each microphone by name | Default |
 | | Microphone gain | Software input level, 0–400%; applies to new samples without changing system volume | 100% |
-| | Test microphone | Start/stop capture and show incoming/adjusted levels and clipping; stops on leaving Audio or losing focus | Stopped |
-| | Microphone level | Live peak meter during the explicit test; no playback or audio files | Inactive |
+| | Test microphone | Start/stop capture; live levels appear in the help box for Test microphone and Microphone gain | Stopped |
 | Gameplay | FPS counter | Off, FPS, Frame time, Graph, Breakdown, Dev | Off |
 | | FPS counter position | Top right, Top left, Bottom right, Bottom left | Top right |
 | | FPS counter size | Auto, Small, Medium, Large | Auto |
@@ -738,7 +737,9 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 - **Microphone gain** changes captured samples for Longshot only, from 0% to 400% (100% unchanged); it does not change
   the system's input volume. Boosting raises noise too, and excessive levels clip. It applies to newly captured samples;
   samples already buffered for the game keep their previous gain.
-- **Test microphone** starts/stops capture explicitly. Its level bar shows incoming and adjusted peaks and reports
+- **Test microphone** starts/stops capture explicitly. During a test, the help box for Test microphone and Microphone gain
+  shows a read-only bar labeled Testing, with the incoming percentage before gain and adjusted percentage after gain.
+  The same explanation and percentage bullets appear on both rows. The meter reports
   clipping, a default-device fallback, unavailable capture, or no recent samples. Opening Audio alone never starts a test;
   Microphone Off prevents one. Leaving Audio, closing the overlay or losing focus stops it at the next menu tick.
   The test shares the game's 48 kHz mono capture when active; stopping a test leaves capture needed by the game running.

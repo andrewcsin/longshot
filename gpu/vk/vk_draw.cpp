@@ -108,6 +108,7 @@
 #include "quad_draws.h"   // (IndirectQuads: the triangles a quad becomes)
 #include "widen8.h"   // (Widen8: restart-off 8-bit draws' indices widened zero-extended by LS at the draw, MoltenVK only: index8_raw)
 #include "mesh_batch.h"   // (MeshBatch: on MoltenVK, a pass's mesh fallback draws in that pass, their dispatches first)
+#include "private_memory.h"   // (MetalScratch: RX_VK_LMEM_LOG's first binds; log-only)
 
 #include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
 #include "shaders/clear_f_frag_spv.h"
@@ -3957,6 +3958,37 @@ static_assert(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN == fan_key::kTriangleFan && fan
                   !fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY) &&
                   !fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_PATCH_LIST),
               "fan_key.h's topologies are VkPrimitiveTopology's");
+
+
+// ---- (longshot, MetalScratch: private_memory.h) RX_VK_LMEM_LOG=1: each pipeline's first bind; once a second at most, a line of those
+// since the last, naming the ones whose programs ask a thread for at least RX_VK_LMEM_LOG_MIN bytes, with the driver's memory in use
+// (VK_EXT_memory_budget: on MoltenVK the Metal device's currentAllocatedSize), to set beside a run's memory samples. stage: the
+// program stage the pipeline runs (a mesh fallback's compute stage), -1 for all of them. Log-only; unset, one test of a constant ----
+static void private_memory_bound(VkPipeline pl, const Program& p, bool compute, int stage = -1) {
+    if (!private_memory::on() || pl == VK_NULL_HANDLE) return;
+    uint32_t most = 0, bits = 0;
+    for (size_t i = 0; i < p.stages.size(); i++) {
+        if (stage >= 0 && (size_t)stage != i) continue;
+        if (!bits || p.stages[i].private_bytes > most) most = p.stages[i].private_bytes, bits = (uint32_t)p.stages[i].vk_stage;
+    }
+    const uint64_t min = private_memory::min_bytes();
+    private_memory::first_binds().bound((uint64_t)pl, compute, private_memory::kind_name(p.compute, p.fallback, bits), p.key, most,
+                                        private_memory::stage_name(bits), min);
+    std::string line;
+    double seconds = 0;
+    if (!private_memory::first_binds().due(&line, &seconds, min)) return;
+    static std::atomic<uint64_t> last_used{0};
+    uint64_t used = 0, allowed = 0;
+    char b[192];
+    if (vram_usage_now(&used, &allowed)) {
+        const uint64_t before = last_used.exchange(used);
+        snprintf(b, sizeof b, "; the driver's memory in use %llu MB (%+lld MB since the last line)", (unsigned long long)(used >> 20),
+                 before ? (long long)(used >> 20) - (long long)(before >> 20) : 0LL);
+    } else {
+        snprintf(b, sizeof b, "; the driver gives no memory in use (no VK_EXT_memory_budget)");
+    }
+    logf("%s%s (RX_VK_LMEM_LOG)", line.c_str(), b);
+}
 
 bool predicted_key(uint64_t key);   // (the predicted pipelines' keys, below)
 void predicted_use(int how);
@@ -10819,6 +10851,7 @@ bool fallback_record_count(VkCommandBuffer cmd, Program& p, const DrawArgs& d, F
     push_constants(cmd, p, nullptr, 0);   // (record 0's: draw index 0, its own record; the task's first read from the record)
     const auto bind = [&](size_t stage) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.fallback_compute[stage]);
+        private_memory_bound(p.fallback_compute[stage], p, true, (int)stage);   // (RX_VK_LMEM_LOG)
     };
     for (uint32_t i = 0; i < m; i++) {
         if (i) {
@@ -10945,6 +10978,7 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     auto send = [&](size_t stage, bool mesh_stage) {
         if (stage >= p.fallback_compute.size() || !p.fallback_compute[stage]) return mesh_lost(kLostRefused), false;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.fallback_compute[stage]);
+        private_memory_bound(p.fallback_compute[stage], p, true, (int)stage);   // (RX_VK_LMEM_LOG)
         if (mesh_stage && p.fallback_task) {
             // (the mesh workgroups the task's started threads counted into the records' header, each its slot in the map:
             // direct or indirect, the CPU need not know the task count (DrawMeshTasksIndirect records none))
@@ -13506,6 +13540,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         FINE_SCOPE(FT_BINDPL);
         FINE_N(FC_BIND_PIPE, 1);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl), cb.pipeline = pl;
+        private_memory_bound(pl, p, false);   // (RX_VK_LMEM_LOG)
         if (p.fallback) {
             // A static-stride pipeline invalidates the dynamic strides, even with no vertex bindings.
             // Drop both bind-skip caches; the resolved buffer references themselves are still reusable.
@@ -17509,6 +17544,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     }
     const VkPipeline optimized = p.compute_optimized.load(std::memory_order_acquire);   // (compute_optimize)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, optimized ? optimized : pipe);
+    private_memory_bound(optimized ? optimized : pipe, p, true);   // (RX_VK_LMEM_LOG: the pipeline bound)
     if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) SKIP_DISPATCH(p.key, "its descriptors were not bound");
     push_constants(cmd, p, nullptr);
     if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_dispatched(cmd, p);

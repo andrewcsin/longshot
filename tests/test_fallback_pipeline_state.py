@@ -152,6 +152,8 @@ CACHE = r"""
 #define FINE_SCOPE(...)
 #define FINE_N(...)
 // (what the command buffer has bound: vk_draw.cpp's CmdBound and the structs it is made of, as they are there)
+#define private_memory_bound(...)   // (vk_draw.cpp's RX_VK_LMEM_LOG first binds: log-only)
+VkPipeline last_pipeline = VK_NULL_HANDLE;
 /* LAST_VB */
 /* VERTEX_SET */
 /* INDEX_BIND */

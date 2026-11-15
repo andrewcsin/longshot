@@ -617,6 +617,7 @@ bool bind_descriptors(VkCommandBuffer, VkPipelineBindPoint, const Program&) { re
 void push_constants(VkCommandBuffer, const Program&, const void*, uint32_t) {
     rec("push constants (indirect input %#llx)", (unsigned long long)fallback_indirect_input);
 }
+void private_memory_bound(VkPipeline, const Program&, bool, int = -1) {}   // (vk_draw.cpp's RX_VK_LMEM_LOG first binds: log-only)
 namespace draw_cut {
 std::atomic<int64_t> st_seg_xfer_refused{0};
 struct StatsQuery {

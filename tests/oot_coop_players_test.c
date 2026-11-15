@@ -628,16 +628,23 @@ static int total_calls(void) { int n = 0; for (int i = 0; i < FNS; i++) n += cal
 #include OOT_COOP_PLAYERS_BODY
 
 /* ---- the made-up game: Link, the map flag, the event manager */
-static uint64_t link_actor, map_text, events;
+static uint64_t link_actor, map_text, events, equip_text[3];
 static void world_init(void) {
     for (int i = 0; i < 2; i++) regions[i].mem = calloc(1, regions[i].size);
     const uint64_t gd_holder = galloc(8), gd = galloc(0xd80), ev_holder = galloc(8), sys = galloc(0x460);
     st(0x84c9e180ull, gd_holder, 8), st(gd_holder, gd, 8);
-    const uint64_t entries = galloc(0x108 * 4), table = galloc(8 * 16);
+    const uint64_t entries = galloc(0x108 * 8), table = galloc(8 * 16);
     map_text = galloc(64);
-    st(gd + 0x608 + 0x08, 4, 4), st(gd + 0x608 + 0x10, entries, 8), st(gd + 0x608 + 0x18, table, 8), st(gd + 0x608 + 0x24, 16, 4);
+    st(gd + 0x608 + 0x08, 8, 4), st(gd + 0x608 + 0x10, entries, 8), st(gd + 0x608 + 0x18, table, 8), st(gd + 0x608 + 0x24, 16, 4);
     st(table + 8ull * (0x1d6189dau % 16), 0x1d6189dau, 4), st(table + 8ull * (0x1d6189dau % 16) + 4, 2, 4);
     st(entries + 2 * 0x108 + 0x68, map_text, 8);
+    /* PlayerStatus.EquipArmor, EquipBoot and EquipHeadArmor: String64 flags in entries 3 to 5 */
+    static const uint32_t equip_hash[3] = {0x008d7f0cu, 0xd107a85du, 0x59d9c7b3u};
+    for (int i = 0; i < 3; i++) {
+        equip_text[i] = galloc(64);
+        st(table + 8ull * (equip_hash[i] % 16), equip_hash[i], 4), st(table + 8ull * (equip_hash[i] % 16) + 4, 3 + (uint64_t)i, 4);
+        st(entries + (3 + (uint64_t)i) * 0x108 + 0x68, equip_text[i], 8);
+    }
     events = galloc(0x100);
     st(0x84c9e090ull, ev_holder, 8), st(ev_holder, events, 8);
     the_mgr = galloc(0x100), the_queue = galloc(0x100);
@@ -1342,6 +1349,50 @@ static void body_gear(void) {
     puts("coop players: adult/default animation, bounded gear, lasting draw state, missing components, stale generations and off paths passed");
 }
 
+static void worn(const char *armor, const char *boot, const char *head) {
+    const char *name[3] = {armor, boot, head};
+    for (int i = 0; i < 3; i++) snprintf((char *)gp(equip_text[i]), 64, "%s", name[i]);
+}
+
+/* The outfit (v4): read from the game data's chosen names, fitted to the age, gated by the equipment permission, carried by the codec. */
+static void outfit_sender(void) {
+    CoopPos adult = {.flags = COOP_POS_IN_WORLD | COOP_POS_ADULT}, child = {.flags = COOP_POS_IN_WORLD}, me;
+    uint8_t bytes[COOP_MAX_MESSAGE];
+    fresh();
+    worn("Armor_Adult_Goron", "Armor_Adult_HeavyBoot", "");
+    me = adult; outfit_read(&ctx, &me);
+    CHECK(me.tunic == COOP_TUNIC_GORON && me.boots == COOP_BOOTS_IRON && me.mask == COOP_MASK_NONE);
+    worn("Armor_Adult_Zora", "Armor_Adult_HoverBoot", "Armor_Child_Mask_Bunny");
+    me = adult; outfit_read(&ctx, &me);
+    CHECK(me.tunic == COOP_TUNIC_ZORA && me.boots == COOP_BOOTS_HOVER && me.mask == COOP_MASK_NONE);   /* a mask is the child's */
+    worn("Armor_Adult_Normal", "", "");
+    me = adult; outfit_read(&ctx, &me);
+    CHECK(me.tunic == COOP_TUNIC_KOKIRI && !me.boots && !me.mask);
+    worn("Armor_Adult_Goron", "Armor_Adult_HeavyBoot", "Armor_Child_Mask_Bunny");
+    me = child; outfit_read(&ctx, &me);
+    CHECK(!me.tunic && !me.boots && me.mask == COOP_MASK_BUNNY);   /* the child has neither the adult's tunics nor boots */
+    worn("Obj_Armor_Child_Normal", "", "Armor_Child_Mask_Zora");
+    me = child; outfit_read(&ctx, &me);
+    CHECK(me.tunic == COOP_TUNIC_KOKIRI && me.mask == COOP_MASK_ZORA);
+    worn("Armor_Adult_Mystery", "Armor_Adult_HeavyBoot_B", "not a mask");
+    me = adult; outfit_read(&ctx, &me);
+    CHECK(!me.tunic && !me.boots && !me.mask);   /* a name the table does not have is nothing */
+    /* the permission: without equipment (16) the three outfit bytes are never sent */
+    worn("Armor_Adult_Goron", "Armor_Adult_HeavyBoot", "");
+    P.show = 1, presence = COOP_PRESENCE_BODIES | COOP_PRESENCE_EQUIPMENT;
+    me = adult; outfit_read(&ctx, &me); place_hidden(&me);
+    CHECK(me.tunic == COOP_TUNIC_GORON && me.boots == COOP_BOOTS_IRON);
+    presence = COOP_PRESENCE_BODIES;
+    me = adult; outfit_read(&ctx, &me); place_hidden(&me);
+    CHECK(!me.tunic && !me.boots && !me.mask && !me.sword);
+    /* the codec carries what was read */
+    me = adult, me.tunic = COOP_TUNIC_ZORA, me.boots = COOP_BOOTS_HOVER;
+    const size_t n = coop_pos_pack(bytes, sizeof bytes, &me);
+    CoopPos got;
+    CHECK(n && coop_pos_parse(bytes, n, &got) && got.tunic == COOP_TUNIC_ZORA && got.boots == COOP_BOOTS_HOVER && !got.mask);
+    puts("coop players: the outfit is read from the chosen names, fitted to the age, sent only with the equipment permission, and carried by POS4");
+}
+
 static void gear_codec(void) {
     CoopPos p = {.flags = COOP_POS_IN_WORLD | COOP_POS_ADULT, .sword = COOP_SWORD_BIGGORON,
                  .shield = COOP_SHIELD_MIRROR, .hands = 3, .nslots = 4};
@@ -1349,7 +1400,7 @@ static void gear_codec(void) {
     size_t n = coop_pos_pack(bytes, sizeof bytes, &p);
     CHECK(n && coop_pos_parse(bytes, n, &got) && got.sword == p.sword && got.shield == p.shield && got.hands == 3 && got.nslots == 4);
     CHECK(!coop_pos_parse(bytes, n - 1, &got) && !coop_pos_parse(bytes, n + 1, &got));
-    bytes[n - 5] = 4; CHECK(!coop_pos_parse(bytes, n, &got));
+    bytes[n - 8] = 4; CHECK(!coop_pos_parse(bytes, n, &got));   /* (the hands byte: ten bytes of tail, three of them the outfit) */
     p.hands = 4; CHECK(!coop_pos_pack(bytes, sizeof bytes, &p));
     p.hands = 0, p.nslots = 5; CHECK(!coop_pos_pack(bytes, sizeof bytes, &p));
     p.nslots = 4, p.sword = 255, p.shield = 255;
@@ -1481,6 +1532,7 @@ int main(int argc, char **argv) {
     game_side(argv[1]);
     body_gear();
     gear_codec();
+    outfit_sender();
     hud_privacy();
     version_notice();
     hide_cause();

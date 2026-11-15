@@ -317,6 +317,7 @@ static int g_loopback = 1;
 static unsigned g_ports;             // --real: the first local port of the agents' range, 16 apart per player (--ports)
 
 static unsigned g_give_up = 4000, g_wait = 400;   // the path layer's give_up_ms and wait_ms (the lab's are longer)
+static unsigned g_healthy;                         // its healthy_ms (0: a minute); check_fake takes 2 s, see there
 
 // mode: COOP_DIRECT_OFF, PROBE or ON. Probe mode shortens the path layer's silence (2 s); on mode runs with its own defaults: a
 // pair is suspect after 1.5 s and down after 4 s, a PROBE every 0.5 s.
@@ -326,7 +327,7 @@ static void player_start(Player *p, const char *name, uint64_t cid, const char *
                      .path_ops = &coop_path_ops, .stun = g_stun};
     if (mode) {
         cp.path = (CoopPathParams){.mode = mode, .ice = g_ice, .loopback = g_loopback, .hello_ms = 100, .cand_ms = 200, .give_up_ms = g_give_up,
-                                   .silence_ms = mode == COOP_DIRECT_ON ? 0 : 2000, .probe_ms = mode == COOP_DIRECT_ON ? 0 : 500, .wait_ms = g_wait};
+                                   .silence_ms = mode == COOP_DIRECT_ON ? 0 : 2000, .probe_ms = mode == COOP_DIRECT_ON ? 0 : 500, .wait_ms = g_wait, .healthy_ms = g_healthy};
         cp.path.cfg.port_first = (uint16_t)(g_ports ? g_ports + label * 16 : label);   // the fake's label; libjuice's first port
         cp.path.cfg.port_count = g_ports ? 10 : 0;
     }
@@ -487,6 +488,11 @@ static void check_fake(const char *server, unsigned drop) {
     printf("coop-direct-test: three sessions, the fake backend, %u%% of the datagrams from the relay dropped (relay silence time %u ms)\n", drop, relay_silence_ms(drop, 200));
     check_bounds();
     fake_reset();
+    // A pair that has failed five attempts in a row is not tried again until the roster changes (tests/coop_path_test.c has that), and this run fails
+    // a pair on purpose in three places (the blocked wire: two or three attempts, withdrawn consent, the setting off): one failure more, from a slow
+    // machine or a lost HELLO, would end the pair for the rest of the run, which is not what any of them is about. A pair that has been direct for
+    // healthy_ms forgets its failures, so here that is 2 s, and the run waits for it between the three places.
+    g_healthy = 2000;
     g_ice = &coop_ice_fake;
     Player alice, bob, carol;
     player_start(&alice, "Alice", 0xA11CE, server, drop, 101, COOP_DIRECT_PROBE);
@@ -542,6 +548,7 @@ static void check_fake(const char *server, unsigned drop) {
     CHECK(WAIT_FOR(info(&alice, b).failures >= 2 && info(&bob, a).failures >= 2, 60000), "they try again, and fail again: nothing gets through (%u, %u)", info(&alice, b).failures, info(&bob, a).failures);
     fake_wire_both(101, 102, FAKE_WIRE_OPEN, 0);
     CHECK(WAIT_FOR(is_direct(&alice, b, &bob, a), DIRECT_WAIT_MS), "with the wire open again the pair comes back (Alice %d, Bob %d)", info(&alice, b).state, info(&bob, a).state);
+    CHECK(WAIT_FOR(info(&alice, b).failures == 0 && info(&bob, a).failures == 0, 15000), "after 2 s direct the failed attempts of the blocked wire are forgotten (Alice %u, Bob %u failures)", info(&alice, b).failures, info(&bob, a).failures);
 
     // consent withdrawn: Alice's agent is closed at once, Bob's goes when Alice is silent
     const unsigned closed = fake_stats().closed;
@@ -550,6 +557,7 @@ static void check_fake(const char *server, unsigned drop) {
     CHECK(WAIT_FOR(fake_stats().live == 0 && info(&bob, a).state != COOP_PATH_DIRECT, 20000), "Bob's goes when Alice has gone silent (%u agents live)", fake_stats().live);
     give_consent(&alice, 1u << b);
     CHECK(WAIT_FOR(is_direct(&alice, b, &bob, a), DIRECT_WAIT_MS), "accepted again, the pair comes back (Alice %d, Bob %d)", info(&alice, b).state, info(&bob, a).state);
+    CHECK(WAIT_FOR(info(&alice, b).failures == 0 && info(&bob, a).failures == 0, 15000), "and so are the failures of the withdrawn consent (Alice %u, Bob %u)", info(&alice, b).failures, info(&bob, a).failures);
 
     // coop_direct switched off in a running session closes every agent; on again, the pair comes back
     player_direct(&alice, COOP_DIRECT_OFF);
@@ -558,6 +566,7 @@ static void check_fake(const char *server, unsigned drop) {
     CHECK(WAIT_FOR(fake_stats().live == 0, 20000), "and no agent is left open on either side (%u)", fake_stats().live);
     player_direct(&alice, COOP_DIRECT_PROBE);
     CHECK(WAIT_FOR(is_direct(&alice, b, &bob, a), DIRECT_WAIT_MS), "the setting on again, the pair comes back (Alice %d, Bob %d)", info(&alice, b).state, info(&bob, a).state);
+    CHECK(WAIT_FOR(info(&alice, b).failures == 0 && info(&bob, a).failures == 0, 15000), "and of the setting off (Alice %u, Bob %u)", info(&alice, b).failures, info(&bob, a).failures);
 
     // another pair beside it: Carol accepts Alice and Alice Carol
     give_consent(&carol, 1u << a);

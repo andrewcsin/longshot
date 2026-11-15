@@ -105,7 +105,9 @@ files, on Windows and Linux, without the game.
 A replacement that needs more memory must also have a suitable resource size table, or the game may reject it or
 wait at a loading screen. With the game's own table at hand the loader makes one table at each start: the game's, with
 the table of every mod that is on merged in (the larger entry wins) and the entry of every file a mod serves raised
-to fit, written to `modcache/rsizetable.zs` beside the executable. When that table cannot be made, **one** mod's
+to fit, written to `modcache/rsizetable.zs` beside the executable. The files inside a pack a mod serves have entries of
+their own and are raised the same way (`restbl_pack_raise`); `tests/test_mods_packs.py` checks that on made-up packs.
+When that table cannot be made, **one** mod's
 table is used as before, the last one's in the same order.
 
 `host/prompts.c` merges the button prompts' entries into the table that is served, taking the larger size for each entry.

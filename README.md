@@ -1013,7 +1013,10 @@ A mod file larger than the game's own needs a larger entry in the resource size 
 (`System/Resource/ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs`, which gives each file the memory the game
 sets aside for it). Longshot makes that table at each start with mods: the game's, with every mod's own table merged in
 (the larger entry wins) and the entry of every file a mod serves raised to fit its size, so mods that each grow files
-(HD textures, longer parameter files) load together, without one table holding all their entries. The button prompts'
+(HD textures, longer parameter files) load together, without one table holding all their entries. The files inside an
+actor pack (`Pack/Actor/*.pack.zs`) each have an entry of their own too: a mod's pack is compared with the game's, and the
+entry of every file in it that grew, or that the game's pack does not have, is raised the same way (without that the game
+can wait at a loading screen for ever). The button prompts'
 entries are kept in it too, so your controller's icons stay in texts. It is written to `modcache/rsizetable.zs` in the
 game folder. If it cannot be made, the last mod's own table is used with the button prompts' entries merged into it, as
 before.

@@ -575,7 +575,10 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   included. The **Upscaler** fills it from the 3D: the game's own network, NVIDIA DLSS or DLAA (the 3D at full size,
   edges smoothed), AMD FSR 3.1, or AMD FSR 4 or its Native AA (below). DLSS and DLAA look softer than the game's own: set
   **Sharpness** to around 80% with them. **Off** is no upscaler at all: the game's own network is left out too, and the 3D
-  is stretched to the output with a plain linear filter (the fastest choice, below). **DLSS model**
+  is stretched to the output with a plain linear filter (the fastest choice, below). On AMD and Intel GPUs and older
+  NVIDIA cards the game's own network at 3/4 is replaced by a linear upscale with FXAA on its edges. Its full-size pass
+  (100% render) still runs there, and is slow: about 9 ms a frame on a Steam Deck. `RX_VK_TAAU_FULL_SIZE=1` in
+  `longshot_env.txt` replaces it with FXAA too: faster, a little softer. **DLSS model**
   chooses their network (below). **Render
   resolution** is the 3D's share of the output. The **Window scaling filter** then scales the frame to your window,
   and **Sharpness** sharpens it, by the picture's pixels: when the window is much larger than the picture (the Handheld

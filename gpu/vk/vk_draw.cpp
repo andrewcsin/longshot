@@ -57,6 +57,7 @@
 #include "vk_shader.h"
 #include "vk_texture.h"
 #include "movie_upscale_policy.h"
+#include "taau_default.h"   // (which gameplay networks the FXAA stand-in takes: taau_key)
 #include "skip_code.h"
 #include "driver_faults.h"
 #include "fallback_size_policy.h"
@@ -8426,16 +8427,17 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
     return true;
 }
 
-/// (longshot) OoT's gameplay TAAU network (fd029a317a9a4b94) stood in for: its input upscaled into its output
-/// (shaders/taau_upscale.comp). The network's translation loses the blue channel, the yellow cast over every
-/// scene; with this the picture is right, without the network's temporal anti-aliasing.
-/// RX_VK_TAAU_KEYS=<program key prefixes,...> (default fd029a317a9a4b94; "-": none, the network runs)
+/// (longshot) OoT's gameplay upscale networks stood in for: the 3/4 TAAU network (fd029a317a9a4b94), and with
+/// RX_VK_TAAU_FULL_SIZE=1 the full-size pass (9dc98871eb7fc101), each one's input upscaled into its output with FXAA on its
+/// edges (shaders/taau_upscale.comp). The 3/4 network's translation loses the blue channel, the yellow cast over every scene;
+/// with this the picture is right, without the network's anti-aliasing. Which ones, GPU by GPU: taau_default.h.
+/// RX_VK_TAAU_KEYS=<program key prefixes,...> (over that default; "-": none, the networks run)
 bool taau_key(uint64_t key) {
     // (the real network where the card runs it as the console does; on the software multiplies it cost most of a frame on AMD's cards, and a
-    // locked 60 with this in its place: Longshot issue 52)
-    static const char* keys = getenv("RX_VK_TAAU_KEYS") ? getenv("RX_VK_TAAU_KEYS")
-                              : Shader::Backend::SPIRV::mma_software || env_on("RX_VK_NO_F16")
-                                    ? "fd029a317a9a4b94" : "-";   // (RX_VK_NO_F16: vk_shader.cpp leaves the network out)
+    // locked 60 with this in its place: Longshot issue 52. The full-size pass too when asked for: taau_default.h)
+    static const char* env = getenv("RX_VK_TAAU_KEYS");
+    static const char* keys = env ? env : taau_default::keys({Shader::Backend::SPIRV::mma_software, env_on("RX_VK_NO_F16")},
+                                                             env_on("RX_VK_TAAU_FULL_SIZE"));
     char hex[24];
     snprintf(hex, sizeof hex, "%016llx", (unsigned long long)key);
     bool match = false;
@@ -8444,6 +8446,17 @@ bool taau_key(uint64_t key) {
         while (*e && *e != ',') e++;
         match = e > q && *q != '-' && !strncmp(hex, q, (size_t)(e - q));
         q = *e ? e + 1 : e;
+    }
+    if (match && key == taau_default::kFullSize && !env) {
+        // (the switch's full-size pass, but not while PsychoV35 is on: its picture is RGBA16F there, which the stand-in does not
+        // write. Unlocked from the prepare's workers too, as the pipeline state list's read it for the seed's programs
+        // (scene_tonemap_for). Logged the first time each way)
+        const bool psychov35 = scene_tonemap_on();
+        static std::atomic<bool> told[2]{};
+        if (!told[psychov35].exchange(true, std::memory_order_relaxed))
+            logf(psychov35 ? "vk: the full-size network 9dc98871eb7fc101 runs while PsychoV35 is on (RX_VK_TAAU_FULL_SIZE)"
+                           : "vk: the full-size network 9dc98871eb7fc101 is stood in for by FXAA (RX_VK_TAAU_FULL_SIZE)");
+        match = !psychov35;
     }
     return match;
 }
@@ -8714,7 +8727,9 @@ bool taau_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
     } else if (out->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32) {
         return false;
     }
-    const char* keys = getenv("RX_VK_TAAU_KEYS") ? getenv("RX_VK_TAAU_KEYS") : "fd029a317a9a4b94";
+    char hex[24];   // (the helper's label: the network stood in for, or the keys asked for)
+    snprintf(hex, sizeof hex, "%016llx", (unsigned long long)p.key);
+    const char* keys = getenv("RX_VK_TAAU_KEYS") ? getenv("RX_VK_TAAU_KEYS") : hex;
     return typed_upscale(cmd, input_view, output_view, out, level, p.key, keys, true);
 }
 

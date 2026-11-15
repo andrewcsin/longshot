@@ -7766,7 +7766,6 @@ bool fallback_record_count(VkCommandBuffer cmd, Program& p, const DrawArgs& d, F
     push_constants(cmd, p, nullptr, 0);   // (record 0's: draw index 0, its own record; the task's first read from the record)
     const auto bind = [&](size_t stage) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.fallback_compute[stage]);
-        private_memory_bound(p.fallback_compute[stage], p, true, (int)stage);   // (RX_VK_LMEM_LOG)
     };
     for (uint32_t i = 0; i < m; i++) {
         if (i) {

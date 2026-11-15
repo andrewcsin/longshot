@@ -4241,6 +4241,19 @@ void texture_frame(uint64_t completed) {
     if (frame_no % 10) return;
     uint64_t used = 0, allowed = 0, block_free = 0;
     const bool known = vram_usage(&used, &allowed, &block_free);
+    // (longshot) the presents a second over the last ten seconds or so, for the hold's waits (vram_compact::age_at_60): a mark at
+    // each of these looks, the oldest kept the newest one ten seconds old. RX_VK_HOLD_BY_PRESENTS=1: those waits in presents
+    // whatever the frame rate, as before
+    double present_rate = 0;
+    {
+        static const bool by_presents = env_on("RX_VK_HOLD_BY_PRESENTS");
+        static std::deque<std::pair<std::chrono::steady_clock::time_point, uint64_t>> marks;
+        const auto now = std::chrono::steady_clock::now();
+        marks.push_back({now, frame_no});
+        while (marks.size() > 2 && now - marks[1].first >= std::chrono::seconds(10)) marks.pop_front();
+        const double span = std::chrono::duration<double>(now - marks.front().first).count();
+        if (!by_presents && span >= 2) present_rate = (double)(frame_no - marks.front().second) / span;
+    }
     // (longshot) RX_VK_VRAM_MB=<MB> for a test, else the one rule by what the driver allows at the first look: texture_budget.h.
     // No menu row or Quality preset sets it
     if (!own) {
@@ -4678,9 +4691,11 @@ void texture_frame(uint64_t completed) {
         const bool overwritten = shifted || drawn_over(tex);   // (above)
         // (longshot, RX_VK_COMPACT: the hold's pass, above. A live texture stays once the excess over its line is covered: the
         // reserve's line for one long unused, the hold's own for one unused ten seconds, and what the other rules ask (the 90%
-        // rule, the budget's size, the driver's limit) for one unused as long as an eviction asks with the compaction off)
+        // rule, the budget's size, the driver's limit) for one unused as long as an eviction asks with the compaction off. Its
+        // age as at 60 fps: vram_compact::age_at_60)
         if (by_hold && !overwritten) {
-            const uint64_t to = vram_compact::hold_target(frame_no - last, need_unused, rule_to, hold_to, evict_to);
+            const uint64_t to = vram_compact::hold_target(vram_compact::age_at_60(frame_no - last, present_rate), need_unused,
+                                                          rule_to, hold_to, evict_to);
             if (to == UINT64_MAX || vram_compact::hold_met(total_bytes, hold_live, hold_dead, to)) continue;
         }
         if (finalized_kept && keep_finalized(tex)) {   // (above. Oldest first: beyond the cap the least recently used go)

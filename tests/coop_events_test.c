@@ -82,7 +82,7 @@ static void deliver(const uint8_t *bytes, size_t n) {
     const uint8_t *payload;
     assert(coop_dgram_parse(bytes, n, &h, &payload));
     CoopSess *s = h.dst == 1 ? a : b;
-    on_data(s, bytes, n, &h, payload, clock_ms);
+    on_data(s, bytes, n, &h, payload, clock_ms, 0);   // (through the relay)
     forwarded++;
 }
 

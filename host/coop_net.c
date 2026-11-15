@@ -284,6 +284,13 @@ void coop_addr_str(const CoopAddr *a, char *out, size_t cap) {
     snprintf(out, cap, is_v4(a) ? "%s:%u" : "[%s]:%u", ip, (unsigned)a->port);
 }
 
+void coop_addr_host(const CoopAddr *a, char *out, size_t cap) {
+    char ip[64] = "?";
+    if (is_v4(a)) inet_ntop(AF_INET, a->ip + 12, ip, sizeof ip);
+    else inet_ntop(AF_INET6, a->ip, ip, sizeof ip);
+    snprintf(out, cap, "%s", ip);
+}
+
 static void local_address_add(CoopAddr *out, unsigned *count, unsigned cap, const struct sockaddr *sa, uint16_t port) {
     if (!sa || (sa->sa_family != AF_INET && sa->sa_family != AF_INET6) || *count >= cap) return;
     CoopAddr a;

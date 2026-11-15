@@ -2298,6 +2298,12 @@ static int game_main(int argc, char **argv) {
 #else
         unsetenv("HOS_COOP_PROFILE_TICKET");
 #endif
+        struct CoopPathOps;
+        struct CoopIceOps;
+        extern const struct CoopPathOps coop_path_ops;   /* host/coop_path.c */
+        extern const struct CoopIceOps coop_ice_juice;   /* host/coop_ice_juice.c: libjuice */
+        void coop_set_direct(const struct CoopPathOps *path, const struct CoopIceOps *ice);
+        coop_set_direct(&coop_path_ops, &coop_ice_juice);   /* the direct paths coop_direct=probe looks for (host/coop.c) */
         void coop_init(void);
         coop_init();   /* only after the native profile choice is settled */
     }

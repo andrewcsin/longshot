@@ -182,6 +182,11 @@ game, or in the launcher's user folder when it starts the game with `--user`), a
 | | `HOS_COOP_DROP=<percent>` | a test's loss: that share of the received datagrams is thrown away | 0 |
 | | `HOS_COOP_TRACE=1` | a log line for every datagram sent and received, and the relay's address | off |
 | | `HOS_COOP_RELAY_STUN=0` | the relay this PC hosts does not answer STUN requests: by default a game can learn its public address from the relay it uses. Unset is on; set, the switches' rule (empty, 0, false, off and no are off). Read when the room is made | on |
+| `coop_direct=` | `HOS_COOP_DIRECT` | `off` or `probe`: look for a direct UDP path to each member this player accepted, and report it ([Direct connections](#direct-connections)); every game message still goes through the relay. Anything else is off, and says so | off |
+| `coop_stun=` | `HOS_COOP_STUN` | the STUN server the direct paths ask for this game's public address: `host`, `host:port` (port 3478 when none) or `[IPv6]:port`; empty: the relay's own address and port | empty |
+| `coop_direct_port=` | `HOS_COOP_DIRECT_PORT` | the first of ten local UDP ports the direct paths use (one is taken, shared by every pair of this game) | 24690 |
+| `coop_direct_lan=0` | `HOS_COOP_DIRECT_LAN=0` | keep this PC's own (LAN, VPN) addresses out of what the members are told; the public address the STUN server reports still is | 1 |
+| | `HOS_COOP_DIRECT_DROP=<percent>` | a test's loss: that share of the datagrams that arrive over a direct path is thrown away | 0 |
 
 None of these variables is taken from `longshot_env.txt`: the game leaves out every line of it whose name begins
 `HOS_COOP`. That file is passed around between players and comes with packs; one that could set them would switch
@@ -246,6 +251,64 @@ The text-field fixture composes the actual raw-pad edge/repeat path with text re
 It retains the combined Mono/custom-size restart and gameplay-latch isolation cases; chat shortcut dispatch is
 exercised separately by the chat fixture, not replaced by a dummy implementation in the raw-pad test.
 
+## Direct connections
+
+With `coop_direct=probe` the game looks, for each other member of the room it has accepted ([Accepted members](#accepted-members);
+a member only present, as for chat, is not accepted), for a UDP path between the two PCs that does not go through the relay, and says
+what it found. It is the first step towards sending the game's messages over such a path; in this mode **every message
+of the game still goes through the relay**, as with `coop_direct=off`, which is the default and opens no extra socket, no
+thread and sends nothing.
+
+What happens, for a pair of players who accepted each other: each says HELLO to the other through the relay; then each
+opens an ICE agent ([libjuice](https://github.com/paullouisageneau/libjuice), `third_party/libjuice`, built into the
+game; the lower member's agent is the controlling one) and tells the other its credentials and the addresses it can be
+reached at (this PC's own, and the public one the STUN server reported) in a PATH message (kind 21, `host/coop_proto.h`),
+sealed with the room's key like any other message, through the relay; the agents check the pairs; when one works, each
+side sends a PROBE over it and waits for the ECHO. Then the pair is direct, and the log says so.
+
+- **Who is told what.** Only a member this player accepted is sent a HELLO or an address, and the acceptance is asked
+  again at every send: withdrawing it, the member leaving, a new session of the member (it joined again) or of this player
+  closes the agent at once. The addresses are in sealed messages: the relay forwards them and cannot read them (it already
+  sees where each player's datagrams come from). A member sees this PC's addresses, which is why only accepted members do.
+  `coop_direct_lan=0` keeps the LAN and VPN addresses out and offers the public one only.
+- **What is refused.** Loopback, link-local, unspecified and multicast addresses are never taken from a member nor
+  offered; more than eight candidates, a message of another session or attempt, one from a member that is not accepted,
+  and one on the wrong route (a PROBE through the relay) are thrown away and counted. A member's datagrams over a pair
+  have a budget (480 a second, 256 KiB a second), and so do its PATH messages (16 a second). A datagram over a pair must
+  be a sealed message of that member to this player, in this room and session, not seen before; anything else is
+  thrown away.
+- **STUN.** The relays answer STUN ([RFC 8489](https://www.rfc-editor.org/rfc/rfc8489)) on their own port, so by default no
+  other server learns that the game is played; `coop_stun=` names another. With no STUN server, or one that does not
+  answer, only this PC's own addresses are offered: two PCs on one LAN still find each other. Through two routers only a
+  public address helps, and only if each router keeps one outside port for the game (the common "easy" kind).
+- **Ports.** The game uses one UDP port from `coop_direct_port` to that plus nine for all its pairs. A firewall that
+  blocks it, a router that does not map it and carrier-grade NAT leave the pair on the relay; nothing is lost.
+- **Ends and tries again.** A pair that finds nothing in 20 s, that ICE reports failed, or that hears nothing from the
+  member for 4 s, is closed (`no direct path`) and tried again after 10, 30, 60, 120 and 120 s, then not until the roster
+  changes or the game joins again. A room whose relay runs on the maker's PC makes no pair with the maker: the relay is that
+  hop already.
+- **Not in this mode.** No game message over a pair, no change to the menu, no setting that sends game traffic directly.
+  `coop_direct=on` is not accepted yet (it is off, with a log line).
+
+| Log line | When |
+|---|---|
+| `coop_direct=probe (from <where>): a direct path is looked for to each member you accept, from local UDP ports <a> to <b>, with <the STUN server of coop_stun \| the relay's own address as the STUN server>[, without this PC's LAN addresses]; every message of the game still goes through the relay` | at start, with the setting on |
+| `coop_direct=<text> is not off or probe: direct paths stay off` | the setting is something else |
+| `direct paths: probing; every message of the game still goes through the relay` | each time the game is in a room with the setting on |
+| `path to member <n>: direct (<pair>) in <s> s` | a pair works; `<pair>` is the kinds of the two addresses, `host/host`, `srflx/host`, `host/prflx`, ... |
+| `path to member <n>: no direct path (<why>); the relay carries it` | nothing found in `<k>` s, `ICE failed`, `the direct path went silent`, `the other player gave up`, `cannot start ICE` |
+| `path to member <n>: its relay runs on its PC; no direct path is needed` | the member hosts the room's relay |
+| `direct paths are not available in this build`, `direct paths could not start` | the setting is on and no backend is linked, or the agents' memory ran out |
+| `direct paths: the STUN server of coop_stun could not be found; only this PC's own addresses are offered` | `coop_stun` names a host that does not resolve |
+| `a datagram over a direct path that is not a message of its member to this player was thrown away` | at most every 30 s |
+
+No line has an address in it.
+
+`tests/test_coop_path.py` runs the path layer (`host/coop_path.c`) against a scripted ICE backend on a clock the test
+moves; `tests/test_coop_direct.py` runs sessions through `scripts/coop_relay.py` with a stand-in ICE backend whose wire the
+test can block, lose or reopen (`tests/coop_ice_fake.c`) and, with libjuice, over loopback; `tests/test_libjuice_ice.py`
+runs the library alone. They need no game, no network and no second PC. Real routers were not tried.
+
 ## The log
 
 Every line of the session starts with `coop: `. The room's secret never reaches the log: a room is named by its first
@@ -261,6 +324,7 @@ so that the maker can give one to friends; it never logs the room secret.
 | `room XXX… created (member 1)`, `joined room XXX… as member <n>`, `rejoined room XXX… as member <n>` | in the room |
 | `<name> (member <n>) joined the room`, `... left the room`, `... is away`, `... is back`, `member <n> is now <name>` | the others, from the relay's roster |
 | `stats: sent <n>, accepted <n>, thrown away <n> (tag, sender, not co-op, replay), dropped by the test <n>, outbox full <n>, reliable retries <n>, events given up <n>, round trip <n> ms` | every minute in a room when counters change (keep-alives count) |
+| `coop_direct=probe`: the lines of [Direct connections](#direct-connections) | when the setting is on |
 | `relay lost; rejoining`, `room XXX… is gone from the relay`, `creating room XXX… again`, `room XXX… is open already; joining it` | the relay went silent or restarted |
 | `left room (<why>)` | leaving: `leave requested`, `the game is closing`, `co-op turned off`, `the server changed`, `the room's maker removed this player`, ... |
 | `no room: <why>` | an attempt refused: `no such room`, `the room is full`, `a room with this secret is already open on the relay: join it`, `update required: ...`, ... |

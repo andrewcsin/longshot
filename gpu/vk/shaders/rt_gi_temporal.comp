@@ -90,11 +90,11 @@ void main() {
                 const vec4 v = texelFetch(raw, q, 0);
                 m1 += v, m2 += v * v, n += 1.0;
             }
-        if (n > 3.0) {
+        if (n > 3.0 && fb.eye.w > 0.0) {
             m1 /= n;
             const vec4 dev = sqrt(max(m2 / n - m1 * m1, vec4(0.0)));
             // (a range never narrower than a share of the mean: a flat patch's own noise must not pull the history about)
-            const vec4 range = max(dev * 2.0, m1 * 0.25 + 1e-4);
+            const vec4 range = max(dev * 2.0, m1 * 0.25 + 1e-4) * fb.eye.w;   // (eye.w: RX_VK_RT_GI_HOLD, 1)
             kept = clamp(kept, m1 - range, m1 + range);
         }
     } else {

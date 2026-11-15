@@ -1,7 +1,7 @@
 #version 460
 // Global illumination, pass 3 of 4 (vk_rt_gi.cpp): the gathered light evened out over each surface, an a-trous
 // filter (a 5 x 5 B3 spline kernel whose taps are pc.step texels apart; run with steps 1, 2, 4, ...) at half the scene's
-// size. A tap counts by how near it lies to the centre's tangent plane (not by its depth alone: a floor seen at a grazing
+// size; with pc.radius 1 a 3 x 3 kernel (1/4, 1/2, 1/4), nine taps for twenty-five: what RX_VK_RT_GI_KERNEL=3 asks. A tap counts by how near it lies to the centre's tangent plane (not by its depth alone: a floor seen at a grazing
 // angle is one surface, and a depth test alone would cut it into bands) and by its normal, so the light does not leak
 // across an edge or round a corner. The covered share (a) is filtered with the light.
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -29,7 +29,7 @@ vec3 world_at(vec2 uv, float d) {
 layout(binding = 1) uniform sampler2D light;
 layout(binding = 2) uniform sampler2D gbuf;
 layout(binding = 3, rgba16f) uniform writeonly image2D filtered;
-layout(push_constant) uniform P { int step; } pc;
+layout(push_constant) uniform P { int step; int radius; } pc;
 
 void main() {
     const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
@@ -44,11 +44,13 @@ void main() {
     const vec3 p = world_at((vec2(g * 2) + 0.5) * fb.size.zw, nd.w);
     // (how far off the plane a tap may lie: what a texel is wide at that depth, times the taps' spacing)
     const float reach = view_depth(nd.w) * fb.half_size.w * 2.0 * float(pc.step) + 0.01;
-    const float kernel[3] = float[3](0.375, 0.25, 0.0625);
+    const bool small = pc.radius < 2;
+    const float kernel[3] = small ? float[3](0.5, 0.25, 0.0) : float[3](0.375, 0.25, 0.0625);
+    const int r = small ? 1 : 2;
     vec4 sum = mine * kernel[0] * kernel[0];
     float weight = kernel[0] * kernel[0];
-    for (int y = -2; y <= 2; y++)
-        for (int x = -2; x <= 2; x++) {
+    for (int y = -r; y <= r; y++)
+        for (int x = -r; x <= r; x++) {
             if (x == 0 && y == 0) continue;
             const ivec2 q = g + ivec2(x, y) * pc.step;
             if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, hs))) continue;

@@ -289,10 +289,11 @@ def check_drawn_only():
     users = [m.start() for m in re.finditer(r"(?<![\w:*])graphics_pipeline\(", draw)]
     users = [u for u in users if draw[max(0, u - 12):u] != "PipeEntry* " and not draw[max(0, u - 11):u].endswith("PipeEntry* ")]
     d = body_of(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
-    # (draw() asks twice: its plain variant's pipeline, and after the seam its segmented variant's (SegBind), which pipeline_note keeps
-    # out of the list: a variant with Program::seg is never noted)
-    assert len(users) == 2 and d.count("graphics_pipeline(") == 2 and "graphics_pipeline(*seg, s, at, topo, types)" in d, \
-        "graphics_pipeline() is reached from outside draw()"
+    # (draw() asks three times: its plain variant's pipeline; that variant's again with the game's topology when ProvokingFirst's list
+    # found no room after the admission and the draw is drawn as it was (StreamRoom); and after the seam its segmented variant's
+    # (SegBind), which pipeline_note keeps out of the list: a variant with Program::seg is never noted)
+    assert len(users) == 3 and d.count("graphics_pipeline(") == 3 and d.count("graphics_pipeline(plain, s, at, topo, types)") == 2 and \
+        "graphics_pipeline(*seg, s, at, topo, types)" in d, "graphics_pipeline() is reached from outside draw()"
     assert "if (p.seg.hash != 0) return false;" in note, "pipeline_note() keeps a segmented variant in the notes or the list"
     for fn in ("void precompile_run(", "void state_list_prepare("):
         if fn in draw:

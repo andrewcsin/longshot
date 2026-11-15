@@ -91,6 +91,13 @@ rays. Segments recorded out of order would break that. Parallel replay is off by
   there. The same geometry at the same place is in the top level once.
 - **Late draws**: what writes the scene's depth after the top level was built and was not in the pre-pass, carried into
   the next frame's.
+- **Remembered models**: a static model the pre-pass has drawn at one place for eight frames stays in the top level as a
+  caster (`0x80`; a cutout stays a cutout) on the frames it is not drawn. Indoors no cascade draws the walls and roof, so
+  the Temple of Time's vault left the structure whenever the camera looked level and the sun's rays reached the floor
+  (40 % of the picture open to the sun; 0.2 % with this). It is let go when its memory is rewritten, its bottom level is
+  freed, a frame passes with no scene (a loading screen) or the camera jumps 30 m, so the last area's models (which stand
+  at the same coordinates) are not kept. A roof the camera has not drawn since arriving is still missing.
+  `RX_VK_RT_REMEMBER=0` turns it off.
 
 Not taken: blended draws (the water's surface), the camera's instanced quads (sprites), terrain patches with another
 placement rule, characters in the cascades (they would be in twice). A small environment probe the game renders some frames with
@@ -159,7 +166,15 @@ copy made on a thread). `rt_scene_mesh.comp` turns the positions into world tria
 every `RX_VK_RT_MESH_EVERY` frames like the mesh draws. Its instances are `0x80`: the sun and the reflections take them,
 AO does not. The extension is asked for only when the device lists it (`RX_VK_RT_XFB=0` turns the capture off). In the
 Lost Woods the status line's count of cascade draws left out went from 5.5 a frame to none. The same leaf seen by two
-cascades is in twice, at the same place.
+cascades is in twice, at the same place. The capturing vertex stage is made from the program cache, so on the first
+visit to an area such draws are missing until the cache has saved their programs (the Market's particles); a capture
+that does not run is counted among the left-out draws as "not captured", with the reason logged, and retried every 180
+frames.
+
+Over 17 areas in the native mode (Kokiri Forest, the Lost Woods, Hyrule Field, Lake Hylia, inside the Deku Tree,
+Kakariko, the Graveyard, the Market, Hyrule Castle, the Sacred Forest Meadow, Death Mountain Trail and Crater, Goron City,
+Zora's River, Domain and Fountain, Gerudo Valley) no sun cascade draw is left out after the first visit, and the structure
+agrees with the game's depth on 88 % (the Graveyard's foliage edges) to 99.9 % of the screen.
 
 Measured against the game's depth (share of the pixels the game drew where a camera ray stops on the same surface,
 `RX_VK_RT_DEBUG=tlas`): Kokiri Forest 65 % with native mesh shaders, 90 % in compute mode; in compute mode 87 % (the
@@ -238,7 +253,7 @@ and the game's own shadow comes back only if the traced one keeps under 25 % of 
 40 %), or over 125 % (back under 115 %). A switch needs eight frames in a row, is blended over ten, is not read across a
 camera cut. When under 5 % of the game's picture is sunlit it is read only one way: the traced shadow lighting over a
 twentieth of the picture more than the game's counts as 150 %, so the game's shadow stays. Inside the Temple of Time
-the game keeps the sun out wholly and the structure has no roof over the hall: without this the rays lit 40 % of the
+the game keeps the sun out wholly and, before the remembered models, the structure had no roof over the hall: the rays lit 40 % of the
 picture and the floor burnt white. A Kakariko house, Link's house and the Bombchu Bowling Alley look as with the rays
 off either way. The log names its sums: `vk: rt mask: the traced
 sun keeps N % of the game's sunlight here (eye ...): written` or `not written`.
@@ -395,6 +410,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_REFL_STRENGTH`, `RX_VK_RT_REFL_ROUGH`, `RX_VK_RT_REFL_METAL_ROUGH`, `RX_VK_RT_REFL_MASK` | the traced share (1), the roughness cutoffs (0.35, and 0.65 for material `F0`), the rays' mask (151) |
 | `RX_VK_RT_MESH_EVERY=<n>` | a mesh draw, or a draw captured by transform feedback, captured every n-th frame (4) |
 | `RX_VK_RT_XFB=0` | no transform feedback capture (the Lost Woods' falling leaves left out) |
+| `RX_VK_RT_REMEMBER=0` | static models out of the camera's view not kept as casters (interiors lose their roofs) |
 | `RX_VK_RT_OMM=0`, `RX_VK_RT_FETCH=0`, `RX_VK_RT_CUT=0`, `RX_VK_RT_HOLES=0` | no micromaps, no position fetch, alpha-tested models whole, the ground whole |
 | `RX_VK_RT_CUTOUT`, `RX_VK_RT_SUN_CUTOUT=1` | the scene's rule for what is a cutout (1 default; 0 alpha to coverage only, 2 any discard); the sun's rays meet the alpha-tested cards by their coverage (off by default) |
 

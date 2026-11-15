@@ -1152,7 +1152,7 @@ static int on_joined(CoopSess *s, const uint8_t *d, size_t n, const CoopHdr *h, 
     return 1;
 }
 
-static void refused(CoopSess *s, uint8_t reason, uint64_t now) {
+static void refused(CoopSess *s, uint8_t reason, const char *text, uint64_t now) {   // text: the relay's words for the log, "" when it sent none
     char label[8];
     label_of(s->want, label);
     switch (reason) {
@@ -1183,18 +1183,25 @@ static void refused(CoopSess *s, uint8_t reason, uint64_t now) {
         break;
     case COOP_E_ROOM_FULL: go_left(s, "the room is full", 1); break;
     case COOP_E_PROTO: go_left(s, "update required: the relay speaks another protocol version", 1); break;
-    case COOP_E_RATE:
-        if (s->retry) {   // a session that keeps its room waits until the network's joins are back, and stays
+    case COOP_E_RATE: {
+        // the relay's reason is one of two limits: the network's joins (one every 3 s once its 20 are spent) or its open rooms (each
+        // stays 10 minutes after its last player left, so a minute does not help); the player is told which
+        const int rooms = text && !strncmp(text, "too many rooms", 14);
+        if (s->retry) {   // a session that keeps its room waits until the network's joins are back (or a room closed), and stays
             if (s->next_tx < now + RATE_WAIT_MS) {
-                say(s, "the relay refused: too many joins from this network; trying again in a minute");
+                say(s, rooms ? "the relay refused: too many rooms are open from this network; trying again in a minute"
+                             : "the relay refused: too many joins from this network; trying again in a minute");
                 s->next_tx = now + RATE_WAIT_MS;
             }
             s->heard_relay = 1, s->burst_left = 0;
-            set_status(s, "too many joins from this network; trying again in a minute");
+            set_status(s, rooms ? "too many rooms are open from this network; trying again in a minute"
+                                : "too many joins from this network; trying again in a minute");
         } else {
-            go_left(s, "too many joins from this network; try again in a minute", 1);
+            go_left(s, rooms ? "too many rooms are open from this network; wait for one to close (10 minutes) or join one"
+                             : "too many joins from this network; try again in a minute", 1);
         }
         break;
+    }
     case COOP_E_ROOM_EXISTS:
         if (s->retry && s->intent == COOP_INTENT_CREATE) {
             // a session that keeps its room (coop_auto): someone made the room again first after the relay lost it, or
@@ -1233,7 +1240,7 @@ static int on_error(CoopSess *s, const uint8_t *d, size_t n, const CoopHdr *h, c
     if (connecting ? !answer_ok(s, d, n, e.nonce) : s->state != COOP_JOINED || e.reason != COOP_E_REMOVED || h->room != s->room ||
                                                         !answer_ok(s, d, n, 0))
         return 0;
-    refused(s, e.reason, now);
+    refused(s, e.reason, e.text, now);
     return 1;
 }
 
@@ -1367,7 +1374,7 @@ static void handle_datagram(CoopSess *s, size_t n, const CoopAddr *from, uint64_
         if (h.type == COOP_T_ERROR && coop_dgram_tag_zero(s->rx) && !s->heard_relay &&
             (s->state == COOP_CONNECTING || s->state == COOP_RECONNECTING)) {
             bump(&s->n_rx);
-            refused(s, COOP_E_PROTO, now);
+            refused(s, COOP_E_PROTO, "", now);
         }
         return;
     }

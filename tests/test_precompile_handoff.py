@@ -1,0 +1,320 @@
+"""The precompile where Metal's compiler service compiles (gpu/vk/precompile_handoff.h; vk_draw.cpp precompile_run, create_watched,
+compile_again; device_policy.h compiler_service: MoltenVK only).
+
+On the Mac's start 12 every precompile worker was held by a compile of minutes while 37,600 of 42,234 items were still to hand
+out, so the stall rule as it was (the game goes on only once every item has been handed out) could not apply and the title never
+came. It runs:
+- tests/precompile_handoff_test.cpp: workers whose create blocks, with the real header's wait, slots and share behind the game: the
+  rule as it was does not hand off in that shape, the compiler service's does, every item is still built once, at most the share
+  of workers take items behind the game, each straggler is named; the slow-compile watch, the slow list and the order;
+- vk_draw.cpp's own create_watched and compile_again against a made-up driver that, as MoltenVK 1.4.2 does
+  (MVKShaderModule.mm MVKShaderLibraryCache::addShaderLibrary), keeps a failed library in the pipeline cache it was compiled with:
+  a compile that failed once (the compiler service ended under it) is made by the second try with a new cache; one that always
+  fails is tried twice and said not made; an ask alone and a driver without compiler_service are as before;
+- device_policy.h: compiler_service on MoltenVK's driver alone, RX_VK_COMPILER_SERVICE over it;
+- the source's wiring: the classic worker and log line as they were, the other worker and the wait under compiler_service, the
+  compiles named where they are made, the SPIR-V words noted where the program cache writes and reads them; on main's code
+  (#190's guarded_*_held, #252's Intel gate and quick compute builds, the worker caches' create_cached under the gate in
+  prepare_run's warm): cached_* and that warm go through create_watched inside the gate where compiles are watched
+  (compiles_watched) and through main's create_cached elsewhere, and the other worker builds a compute pipeline as the
+  classic one does.
+No GPU or game. python -I -B tests/test_precompile_handoff.py --headers <Vulkan-Headers/include> [--cxx clang++] [--arch x86_64]
+"""
+import argparse
+import subprocess
+import tempfile
+from pathlib import Path
+
+RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
+
+ROOT = Path(__file__).resolve().parents[1]
+VK = ROOT / "gpu" / "vk"
+
+
+def block(text, marker, start=0):
+    """From marker to the end of the braces it opens"""
+    at = text.index(marker, start)
+    end = text.index("{", at) + 1
+    depth = 1
+    while depth:
+        depth += (text[end] == "{") - (text[end] == "}")
+        end += 1
+    return text[at:end]
+
+
+RETRY = r"""
+#include <vulkan/vulkan_core.h>
+#include <atomic>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <set>
+#include <string>
+#include "precompile_handoff.h"
+#include "device_policy.h"
+
+static int fails = 0;
+#define CHECK(c, ...) do { if (!(c)) { std::printf("FAIL: " __VA_ARGS__); std::printf("\n"); fails++; } } while (0)
+
+// (stand-ins for what vk_draw.cpp has around the two functions)
+static bool service = true;
+static double slow = 0;
+bool compiler_service_on() { return service; }
+double slow_compile_s() { return slow; }
+thread_local precompile_handoff::Tag compile_tag;
+static int begun = 0, ended = 0;
+uint64_t compile_watch_begin() { return (uint64_t)++begun; }
+void compile_watch_end(uint64_t, VkResult) { ended++; }
+static std::string logged;
+void logf(const char* fmt, ...) {
+    char line[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    logged += line;
+    logged += "\n";
+}
+// (the made-up driver: a pipeline cache remembers a module whose compile failed and fails it again without compiling, as
+// MoltenVK's MVKShaderLibraryCache keeps the library with its nil MTLLibrary. Modules: 1 fails its first compile only (the
+// compiler service ended under it), 2 fails every compile, 3 compiles)
+struct Cache { std::set<uint64_t> failed, built; };
+static int compiles = 0, crashed = 0, made_caches = 0, destroyed_caches = 0;
+static Cache shared_cache;
+struct Calls {
+    VkResult (*make)(VkPipelineCache* out);
+    void (*destroy)(VkPipelineCache cache);
+};
+static const Calls worker_cache_calls{
+    [](VkPipelineCache* out) { *out = (VkPipelineCache)(void*)new Cache; made_caches++; return VK_SUCCESS; },
+    [](VkPipelineCache c) { delete (Cache*)(void*)c; destroyed_caches++; },
+};
+VkResult driver_compute(VkPipelineCache c, const VkComputePipelineCreateInfo* ci, VkPipeline* pl) {
+    Cache* k = (Cache*)(void*)c;
+    const uint64_t m = (uint64_t)(uintptr_t)ci->stage.module;
+    if (ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) {
+        if (k && k->built.count(m)) return *pl = (VkPipeline)(uintptr_t)(0x1000 + m), VK_SUCCESS;
+        return VK_PIPELINE_COMPILE_REQUIRED;
+    }
+    if (k && k->failed.count(m)) return VK_ERROR_INITIALIZATION_FAILED;   // (no compile: its failed library is found)
+    compiles++;
+    const bool fail = m == 2 || (m == 1 && crashed++ == 0);
+    if (fail) {
+        if (k) k->failed.insert(m);
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    if (k) k->built.insert(m);
+    *pl = (VkPipeline)(uintptr_t)(0x1000 + m);
+    return VK_SUCCESS;
+}
+template <class CI>
+VkResult create_cached(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline*), const CI* ci, VkPipeline* pl) {
+    return create((VkPipelineCache)(void*)&shared_cache, ci, pl);   // (a worker's own cache, as create_cached gives it)
+}
+
+@@SOURCE@@
+
+static VkResult make(uint64_t module, VkPipelineCreateFlags flags, VkPipeline* pl) {
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage.module = (VkShaderModule)(uintptr_t)module;
+    ci.flags = flags;
+    *pl = VK_NULL_HANDLE;
+    return create_watched(driver_compute, &ci, pl);
+}
+
+int main() {
+    precompile_handoff::Tag t;
+    t.key = 0xfeedfacecafebeefull, t.variant = 7, t.kind = "compute", t.stage = "compute", t.words = 4242;
+    compile_tag = t;
+    VkPipeline pl;
+    // (the service ended under the first compile: the same cache would fail it again unseen; a new one makes it)
+    VkResult r = make(1, 0, &pl);
+    CHECK(r == VK_SUCCESS && pl, "service ended once: %d, not made by the second try", (int)r);
+    CHECK(compiles == 2, "service ended once: %d compiles, expected 2", compiles);
+    CHECK(made_caches == 1 && destroyed_caches == 1, "service ended once: %d caches made, %d destroyed", made_caches, destroyed_caches);
+    CHECK(logged.find("feedfacecafebeef") != std::string::npos && logged.find("4242 SPIR-V words") != std::string::npos &&
+          logged.find(": made (0)") != std::string::npos, "service ended once: the line does not name it as made: %s", logged.c_str());
+    {   // (the model: the cache it first failed in fails it again without a compile, as MoltenVK's does)
+        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        ci.stage.module = (VkShaderModule)(uintptr_t)1;
+        VkPipeline again = VK_NULL_HANDLE;
+        CHECK(create_cached(driver_compute, &ci, &again) == VK_ERROR_INITIALIZATION_FAILED && compiles == 2,
+              "the made-up driver does not keep a failed library in its cache (%d compiles)", compiles);
+    }
+    // (one that always fails: tried twice, and said not made)
+    logged.clear();
+    r = make(2, 0, &pl);
+    CHECK(r == VK_ERROR_INITIALIZATION_FAILED && !pl, "always failing: %d", (int)r);
+    CHECK(compiles == 4, "always failing: %d compiles in all, expected 4", compiles);
+    CHECK(logged.find("not made") != std::string::npos, "always failing: not said not made: %s", logged.c_str());
+    // (an ask alone compiles nothing: never tried again)
+    logged.clear();
+    r = make(2, VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, &pl);
+    CHECK(r == VK_PIPELINE_COMPILE_REQUIRED && compiles == 4 && logged.empty() && made_caches == 2,
+          "an ask: %d, %d compiles, %d caches made, line: %s", (int)r, compiles, made_caches, logged.c_str());
+    // (a driver without compiler_service: as create_cached alone)
+    service = false, crashed = 0;
+    shared_cache = Cache{};
+    r = make(1, 0, &pl);
+    CHECK(r == VK_ERROR_INITIALIZATION_FAILED && compiles == 5 && made_caches == 2 && logged.empty(),
+          "without compiler_service: %d, %d compiles, %d caches made", (int)r, compiles, made_caches);
+    // (the watch: a compile named when the slow time is on, an ask never)
+    service = true, slow = 10;
+    make(3, 0, &pl);
+    make(3, VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, &pl);
+    CHECK(begun == 1 && ended == 1, "watch: %d begun, %d ended, expected 1 and 1", begun, ended);
+    // (device_policy.h: MoltenVK's driver alone, the switch over it)
+    using namespace mkwvk;
+    DeviceFacts f;
+    const VkDriverId ids[] = {VK_DRIVER_ID_NVIDIA_PROPRIETARY, VK_DRIVER_ID_AMD_PROPRIETARY, VK_DRIVER_ID_MESA_RADV,
+                              VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS, VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA, VK_DRIVER_ID_QUALCOMM_PROPRIETARY};
+    for (VkDriverId id : ids) {
+        f.driver_id = id;
+        CHECK(!device_policy(f).compiler_service, "compiler_service on for driver %d", (int)id);
+    }
+    f.driver_id = VK_DRIVER_ID_MOLTENVK;
+    DevicePolicy x = device_policy(f);
+    CHECK(x.compiler_service, "compiler_service off on MoltenVK");
+    device_policy_fixes_env(x, [](const char* n) -> const char* { return std::strcmp(n, "RX_VK_COMPILER_SERVICE") ? nullptr : "0"; });
+    CHECK(!x.compiler_service, "RX_VK_COMPILER_SERVICE=0 did not turn it off");
+    f.driver_id = VK_DRIVER_ID_NVIDIA_PROPRIETARY;
+    x = device_policy(f);
+    device_policy_fixes_env(x, [](const char* n) -> const char* { return std::strcmp(n, "RX_VK_COMPILER_SERVICE") ? nullptr : "1"; });
+    CHECK(x.compiler_service, "RX_VK_COMPILER_SERVICE=1 did not turn it on");
+    if (fails) return std::printf("compile_again: %d failures\n", fails), 1;
+    std::printf("compile_again: all checks passed\n");
+    return 0;
+}
+"""
+
+
+def check_source(fails):
+    def part(text, marker):   # (a piece the source lacks is a failure said, not a stop: a tree from before shows each)
+        try:
+            return block(text, marker)
+        except ValueError:
+            fails.append("vk_draw.cpp has no " + marker)
+            return ""
+    draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
+    run = part(draw, "void precompile_run(void (*progress)(size_t done, size_t total)) {")
+    classic = part(run, "const auto worker = [pre, total] {")
+    for gone in ("pre->hand", "behind", "slots", "order["):
+        if gone in classic:
+            fails.append("precompile_run's worker (every driver's) has compiler_service's " + gone)
+    for needle in ("const auto behind_worker = [pre, total, tag_of, behind_done] {",
+                   "if (pre->hand) threads.emplace_back(behind_worker);\n        else threads.emplace_back(worker);",
+                   "const precompile_handoff::Rule rule = pre->hand ? precompile_handoff::Rule::Behind : precompile_handoff::Rule::Classic;",
+                   "precompile_handoff::wait(",
+                   'logf("vk: precompile: %zu of %zu done, nothing finished for %d s: the game starts, the rest go on behind it", done.load(),',
+                   "pre->behind->start(share);", "pre->slots->mark_stragglers(", "precompile_handoff::order(", "slow_list_path()",
+                   "if (pre->caches && !pre->hand) worker_caches_merge(*pre->caches, \"the precompile, its stragglers left running\");",
+                   "pre->hand = compiler_service_on();"):
+        if needle not in run:
+            fails.append("precompile_run lacks: " + needle)
+    behind = part(run, "const auto behind_worker = [pre, total, tag_of, behind_done] {")
+    for needle in ("if (!pre->behind->go_on()) return;", "pre->behind->leave()", "const size_t item = pre->order[i];",
+                   "if (!p.compute_state.compare_exchange_strong(none, 1)) {",
+                   "p.compute_state.store(made ? 2 : 0, std::memory_order_release);",
+                   "behind = pre->abandoned;", "if (behind && made) pipeline_keep_ready(n.key, made);",
+                   "pre->slots->begin(slot, item, steady_ns());", "pre->slots->end(slot, steady_ns(), &straggler)",
+                   "fallback_compute_pipelines(p)", "const Tagged tagged(graphics_tag(*p));",
+                   "quick = precompile_compute_quick(ci);", "if (quick) p.optimize_owed.store(true, std::memory_order_release);"):
+        if needle not in behind:
+            fails.append("precompile_run's behind_worker lacks: " + needle)
+    if "vkDestroyPipeline(dev.device, made, nullptr);   // (the game went on" in behind:
+        fails.append("behind_worker lets go of a compute pipeline made behind the game")
+    # (inside Intel's gate, #252; where compiles are watched through create_watched, elsewhere main's create_cached line as it is)
+    for fn, kind in (("VkResult cached_graphics(", "graphics"), ("VkResult cached_compute(", "compute")):
+        body = part(draw, fn)
+        watch = "if (compiles_watched()) return create_watched(guarded_%s_held, ci, pl);" % kind
+        plain = "return create_cached(guarded_%s_held, ci, pl);" % kind
+        if watch not in body or plain not in body or body.index(watch) > body.index(plain):
+            fails.append(fn + " does not go through create_watched where compiles are watched, create_cached elsewhere")
+        elif "IntelDriverGate gate(compiles_nothing(ci->flags)" not in body[:body.index(watch)]:
+            fails.append(fn + " goes through create_watched outside Intel's gate")
+    if "bool compiles_watched() { return compiler_service_on() || slow_compile_s() > 0; }" not in draw:
+        fails.append("compiles_watched: not compiler_service or a slow time set")
+    warm = part(draw, "bool prepare_run(")
+    if "caches && compiles_watched() ? create_watched(guarded_compute_held, &ci, &pl)\n" \
+       "                                   : caches ? create_cached(guarded_compute_held, &ci, &pl) : guarded_compute_held(pcache, &ci, &pl);" \
+            not in warm:
+        fails.append("prepare_run's compute warm does not go through create_watched with the worker caches where compiles are watched")
+    watched = part(draw, "VkResult create_watched(")
+    if "(ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT)" not in watched or \
+            "if (r == VK_ERROR_INITIALIZATION_FAILED && service) r = compile_again(create, ci, pl);" not in watched:
+        fails.append("create_watched: an ask is watched or tried again, or a failure is not tried again")
+    if "return compiler_service_on() ? 10.0 : 0.0;" not in part(draw, "double slow_compile_s() {"):
+        fails.append("slow_compile_s: not 10 s with compiler_service and none elsewhere")
+    # (build_graphics itself is left as it is: test_fallback_pipeline_state compiles it cut from the source; its callers name it)
+    tags = {"bool fallback_compute_pipelines(Program& p) {": "const Tagged tagged(tag);",
+            "bool prepare_run(": "const Tagged tagged(compute_tag(p));",
+            "void precompile_warm(": "const Tagged tagged(graphics_tag(p));"}
+    if "const Tagged tagged(compute_tag(p));" not in part(draw, "void precompile_warm("):
+        fails.append("precompile_warm does not name the compute pipelines it compiles")
+    for fn, tag in tags.items():
+        if tag not in part(draw, fn):
+            fails.append(fn.split("(")[0] + " does not name what it compiles: " + tag)
+    if draw.count("const Tagged tagged(compute_tag(q));") != 1 or \
+            "const Tagged tagged(compute_tag(plain));   // (what a slow compile's line names)\n        " \
+            "VkPipeline built = VK_NULL_HANDLE;" not in draw or "cached_compute(&ci, &built)" not in draw:
+        fails.append("the dispatch's compiles are not named")
+    prog = (VK / "vk_progcache.cpp").read_text(encoding="utf-8")
+    if prog.count(".words = (uint32_t)std::min<size_t>(") != 3:
+        fails.append("vk_progcache.cpp: a stage's SPIR-V words are not noted where its phis are (3 places)")
+    policy = (VK / "device_policy.h").read_text(encoding="utf-8")
+    if "p.compiler_service = f.driver_id == VK_DRIVER_ID_MOLTENVK;" not in policy or \
+            'over(Sw::compiler_service, "RX_VK_COMPILER_SERVICE", p.compiler_service);' not in policy:
+        fails.append("device_policy.h: compiler_service not MoltenVK's alone with its switch")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--headers", type=Path, required=True)
+    p.add_argument("--cxx", default="clang++")
+    p.add_argument("--arch", help="build for this architecture and run under arch(1): x86_64 runs under Rosetta")
+    a = p.parse_args()
+    fails = []
+    check_source(fails)
+    draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
+    arch = ["-arch", a.arch] if a.arch else []
+    run = ["/usr/bin/arch", "-" + a.arch] if a.arch else []
+    with tempfile.TemporaryDirectory(prefix="precompile-handoff-") as tmp:
+        tmp = Path(tmp)
+        exe = tmp / "handoff"
+        built = subprocess.run([a.cxx, *arch, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-pthread", "-I" + str(VK),
+                                str(ROOT / "tests/precompile_handoff_test.cpp"), "-o", str(exe)], capture_output=True, text=True)
+        if built.returncode:
+            fails.append("the handoff fixture did not build (gpu/vk/precompile_handoff.h):\n" + (built.stdout + built.stderr)[-3000:])
+        else:
+            ran = subprocess.run([*run, str(exe)], capture_output=True, text=True, timeout=120)
+            print(ran.stdout.strip())
+            if ran.returncode:
+                fails.append("the handoff fixture failed:\n" + (ran.stdout + ran.stderr)[-3000:])
+        try:
+            source = "template <class CI>\n" + block(draw, "VkResult compile_again(") + "\ntemplate <class CI>\n" + \
+                     block(draw, "VkResult create_watched(")
+        except ValueError as e:
+            fails.append("vk_draw.cpp: no compile_again or create_watched (%s)" % e)
+            source = None
+        if source:
+            (tmp / "retry.cpp").write_text(RETRY.replace("@@SOURCE@@", source), encoding="utf-8")
+            exe = tmp / "retry"
+            built = subprocess.run([a.cxx, *arch, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                                    "-Wno-missing-field-initializers",
+                                    "-I" + str(VK), "-I" + str(a.headers), str(tmp / "retry.cpp"), "-o", str(exe)],
+                                   capture_output=True, text=True)
+            if built.returncode:
+                fails.append("the compile_again fixture did not build:\n" + (built.stdout + built.stderr)[-3000:])
+            else:
+                ran = subprocess.run([*run, str(exe)], capture_output=True, text=True, timeout=60)
+                print(ran.stdout.strip())
+                if ran.returncode:
+                    fails.append("the compile_again fixture failed:\n" + (ran.stdout + ran.stderr)[-3000:])
+    if fails:
+        raise SystemExit("FAIL:\n" + "\n".join(fails))
+    print("PASS: the precompile goes on behind the game where Metal's compiler service compiles, every item still built; slow "
+          "compiles named; a failed compile tried once more with a new cache; every other driver as before")
+
+
+if __name__ == "__main__":
+    main()

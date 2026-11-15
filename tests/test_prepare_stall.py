@@ -432,9 +432,10 @@ def check_sources():
     if precompile.count("prepare_left_workers_note();") != 1:
         raise SystemExit("precompile_run goes on from stuck workers without saying so to the save")
     # (the preparation's own process leaves a compile at work to the watchdog; a game start, and a compile with no CPU at work,
-    # keep the ordinary limit on every driver)
-    limit = "prepare_only_run && next.load() >= total && prepare_compiling() && prepare_compiler_busy() ? 0 : stall_s;"
-    if (limit not in " ".join(precompile.split()) or "std::chrono::seconds(limit_s)" not in precompile
+    # keep the ordinary limit on every driver. The wait takes that limit as its stall, 0 when the watchdog's case holds)
+    limit = "prepare_only_run && prepare_compiling() && prepare_compiler_busy() ? 0 : stall_s;"
+    if (limit not in " ".join(precompile.split()) or "precompile_handoff::wait(" not in precompile
+            or "wait_stall_s" not in precompile
             or 'static const bool prepare_only_run = env_on("LONGSHOT_PREPARE_ONLY");' not in precompile):
         raise SystemExit("precompile_run abandons a compute compile at work in the preparation's own process, where the watchdog "
                          "stops a stuck one, or waits longer than RX_VK_PRECOMPILE_STALL_S at a game start")

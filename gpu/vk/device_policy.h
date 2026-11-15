@@ -308,7 +308,7 @@ enum class Sw : unsigned {
     astc_on_cpu, batch_submits, compute_builds_serial, pcache_fetch_lock, split_before_draw, ub_snapshot, split_ub_flush,
     occ_copy, mirrors, fsr4_tune, position_invariant, equal_depth_bias, cap_spare_max, staging_keep, workers, acquire_ahead,
     mesh_fallback_strict_fmul, bc_copy_per_layer,
-    fetch_bounds, nan_bits, gather_offset, set_for_tables, set_for_lengths, index8_size, index8_raw, worker_caches,   // (device_policy_fixes_env's eight)
+    fetch_bounds, nan_bits, gather_offset, set_for_tables, set_for_lengths, index8_size, index8_raw, worker_caches, compiler_service,   // (device_policy_fixes_env's nine)
     count
 };
 
@@ -411,6 +411,14 @@ struct DevicePolicy {
     // driver only. Its switch is the cache file's own, RX_VK_PCACHE_LOAD (1: read and written as on every other driver), applied
     // where the files are read, not in device_policy_fixes_env
     bool pcache_no_load = false;
+    // The compiles run in Metal's compiler service, a process of its own whose compiles of the biggest programs take minutes and
+    // which can end in one, so (precompile_handoff.h): the start's precompile lets the title start once nothing has finished for
+    // RX_VK_PRECOMPILE_STALL_S seconds, or once everything is handed out and only long compiles still run, and builds the rest
+    // behind the game (every item still built); it takes the noted pipelines first and what an earlier run found slow last; a
+    // compile over RX_VK_SLOW_COMPILE_S seconds is named with its program, kind, stage and SPIR-V words while it runs and when it
+    // ends; and a pipeline whose compile failed is compiled once more with a new pipeline cache, as MoltenVK keeps a failed
+    // library in the cache it was compiled with. MoltenVK's driver only. RX_VK_COMPILER_SERVICE
+    bool compiler_service = false;
     // AMD's Windows driver: its compiler gets fragment-stage subgroup shuffles wrong, a basket in Link's house drew as a
     // white blob; broadcasts and selects there instead. RX_VK_FRAG_SHUFFLE_FALLBACK, read at the site. Read
     // (vk_shader.cpp make_profile; in the program cache's stamp)
@@ -697,6 +705,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.index8_raw = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     p.worker_caches = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     p.pcache_no_load = f.driver_id == VK_DRIVER_ID_MOLTENVK;
+    p.compiler_service = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     p.mesh_fallback_strict_fmul = p.nan_bits;
     p.bc_copy_per_layer = f.amd_win();
     switch (f.driver_id) {
@@ -907,6 +916,7 @@ template <class Get> void device_policy_fixes_env(DevicePolicy& p, Get get) {
     over(Sw::index8_size, "RX_VK_INDEX8_SIZE", p.index8_size);
     over(Sw::index8_raw, "RX_VK_INDEX8_RAW", p.index8_raw);
     over(Sw::worker_caches, "RX_VK_WORKER_CACHES", p.worker_caches);
+    over(Sw::compiler_service, "RX_VK_COMPILER_SERVICE", p.compiler_service);
 }
 
 /// One line of the block, built in a buffer under 900 characters whatever it is given (a long driverInfo is cut short)
@@ -965,6 +975,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("index8_size", p.index8_size, p.set(Sw::index8_size));
         l.flag("index8_raw", p.index8_raw, p.set(Sw::index8_raw));
         l.flag("worker_caches", p.worker_caches, p.set(Sw::worker_caches));
+        l.flag("compiler_service", p.compiler_service, p.set(Sw::compiler_service));
         l.flag("frag_shuffle_fallback", p.frag_shuffle_fallback);
         l.flag("position_invariant", p.position_invariant, p.set(Sw::position_invariant));
         l.add(" equal_depth_bias=%g%s", (double)p.equal_depth_bias, p.set(Sw::equal_depth_bias) ? "*" : "");

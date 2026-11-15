@@ -1,0 +1,272 @@
+// (longshot) The precompile where Metal's compiler service does the compiles (vk_vendor.h compiler_service: MoltenVK): what lets
+// the title start while that service is still on a few huge compiles, and what names those compiles for the next run.
+//
+// The start's precompile (vk_draw.cpp precompile_run) builds every noted pipeline, every listed compute program's pipeline and
+// every mesh fallback program's compute pipelines before vk_main.cpp's start returns, and the title waits for all of it. Its
+// stall rule (RX_VK_PRECOMPILE_STALL_S, 30 s) lets the game start only once every item has been handed out to a worker and
+// nothing has finished for that long: the last stragglers, never the bulk (a driver that never finishes two of 4,926). On an
+// M4 Max with MoltenVK 1.4.2 (reports/2026-11-14-mac-startup-12.md) the first 4,600 of 42,234 items were done in 10 s, then
+// about 13 compiles of minutes each held every worker for 160 s, and later 80 s more, with the game at 0.3% CPU and the
+// compiler service at about 1,300%; one of them crashed the service (an LLVM bad_alloc). 4,616 items had been handed out of
+// 42,234, so the rule could not apply, and the title never came in the 430 s the run had.
+//
+// Here, on such a driver (Rule::Behind):
+// - the rest goes on behind the game once nothing has finished for the stall time, whatever is still to hand out, or once
+//   everything has been handed out and each compile still running has run for the slow time or more (due);
+// - behind the game, at most a quarter of the CPUs' workers (two to four, as an update's preparation in play) take new items;
+//   the others finish the one they hold and stop (Behind). Every item is still built: none is left out, the last worker's
+//   line says when they are all done, and each straggler (an item in flight at the hand-off) is named when it finishes;
+// - the work list puts the noted graphics pipelines first, then the mesh fallback programs and then the compute programs
+//   by the size of their SPIR-V, and what an earlier run found slow (longshot_pipelines.bin.slow) last (order);
+// - a compile running for longer than the slow time is named while it runs, at the slow time and each doubling of it, and
+//   again when it ends, with its kind, key, variant, stage and SPIR-V words (Watch), and written to the slow list.
+// Every other driver keeps Rule::Classic, which is the rule as it was, and none of the rest.
+//
+// No Vulkan here: tests/test_precompile_handoff.py runs it with a create that blocks.
+#pragma once
+
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace precompile_handoff {
+
+enum class Rule { Classic, Behind };
+
+/// Whether the wait hands what is left to the game. quiet_s: since the last item finished; youngest_s: the shortest time any
+/// item still in a worker has been running (negative: none is). Classic: the rule as it was (everything handed out and
+/// nothing finished for more than stall_s). Behind: nothing finished for more than stall_s, or everything handed out and
+/// every item still running older than slow_s
+inline bool due(Rule rule, int stall_s, double slow_s, size_t next, size_t total, double quiet_s, double youngest_s) {
+    if (stall_s <= 0) return false;
+    if (rule == Rule::Classic) return next >= total && quiet_s > (double)stall_s;
+    if (quiet_s > (double)stall_s) return true;
+    return next >= total && slow_s > 0 && youngest_s >= slow_s;
+}
+
+/// What each worker of the precompile has in hand: the item and when it began (0: nothing), for the rule above and for naming the
+/// stragglers. One slot a worker; written by that worker, read by the waiting thread
+class Slots {
+public:
+    explicit Slots(size_t workers) : began_(workers ? workers : 1), item_(workers ? workers : 1), straggler_(workers ? workers : 1) {
+        for (size_t i = 0; i < began_.size(); i++) began_[i] = 0, item_[i] = 0, straggler_[i] = kNone;
+    }
+    static constexpr size_t kNone = ~size_t(0);
+    size_t size() const { return began_.size(); }
+    /// The next free slot for a starting worker (each worker takes one, once)
+    size_t take() { return taken_.fetch_add(1, std::memory_order_relaxed) % began_.size(); }
+    void begin(size_t slot, size_t item, int64_t now_ns) {
+        item_[slot].store(item, std::memory_order_relaxed);
+        began_[slot].store(now_ns ? now_ns : 1, std::memory_order_release);
+    }
+    /// The item done: how long it ran (ns), and whether it was in hand at the hand-off (a straggler, named when it ends)
+    int64_t end(size_t slot, int64_t now_ns, bool* straggler) {
+        const int64_t b = began_[slot].exchange(0, std::memory_order_acq_rel);
+        const size_t was = straggler_[slot].exchange(kNone, std::memory_order_acq_rel);
+        if (straggler) *straggler = b && was == item_[slot].load(std::memory_order_relaxed);
+        return b ? now_ns - b : 0;
+    }
+    /// The shortest time an item now in a worker has run, in seconds; negative when none is
+    double youngest_s(int64_t now_ns) const {
+        double best = -1;
+        for (const auto& b : began_) {
+            const int64_t t = b.load(std::memory_order_acquire);
+            if (!t) continue;
+            const double s = (double)(now_ns - t) / 1e9;
+            if (best < 0 || s < best) best = s;
+        }
+        return best;
+    }
+    /// At the hand-off: each item in a worker now is marked a straggler; fn(item, seconds so far) for each
+    template <class Fn> size_t mark_stragglers(int64_t now_ns, Fn&& fn) {
+        size_t n = 0;
+        for (size_t s = 0; s < began_.size(); s++) {
+            const int64_t t = began_[s].load(std::memory_order_acquire);
+            if (!t) continue;
+            const size_t item = item_[s].load(std::memory_order_relaxed);
+            straggler_[s].store(item, std::memory_order_release);
+            fn(item, (double)(now_ns - t) / 1e9);
+            n++;
+        }
+        return n;
+    }
+
+private:
+    std::vector<std::atomic<int64_t>> began_;
+    std::vector<std::atomic<size_t>> item_, straggler_;
+    std::atomic<size_t> taken_{0};
+};
+
+/// The workers behind the game: once on, at most cap of them take new items; the others stop after the one they hold
+class Behind {
+public:
+    explicit Behind(unsigned workers) : alive_(workers) {}
+    void start(unsigned cap) {
+        cap_.store(cap ? cap : 1, std::memory_order_relaxed);
+        on_.store(true, std::memory_order_release);
+    }
+    bool on() const { return on_.load(std::memory_order_acquire); }
+    /// Before a worker takes new items: false when it is to stop (it is then counted out)
+    bool go_on() {
+        if (!on()) return true;
+        unsigned a = alive_.load(std::memory_order_relaxed);
+        const unsigned cap = cap_.load(std::memory_order_relaxed);
+        while (a > cap)
+            if (alive_.compare_exchange_weak(a, a - 1, std::memory_order_acq_rel)) return false;
+        return true;
+    }
+    /// A worker that ran out of items (or was stopped) leaves: true for the last one out
+    bool leave() { return alive_.fetch_sub(1, std::memory_order_acq_rel) == 1; }
+    unsigned alive() const { return alive_.load(std::memory_order_relaxed); }
+
+private:
+    std::atomic<bool> on_{false};
+    std::atomic<unsigned> cap_{1};
+    std::atomic<unsigned> alive_;
+};
+
+/// Behind the game: a quarter of the CPUs, two to four (vk_draw.cpp prepare_run's in play)
+inline unsigned behind_workers(unsigned hardware) { return std::clamp(std::max(1u, hardware) / 4, 2u, 4u); }
+
+/// The precompile's wait on the calling thread, while its workers build: tick() then sleep() (100 ms) each round; it ends when
+/// every item is done, when stopped(), when the workers ran out of items, or when due() says the rest go on behind the game:
+/// hand_off() is called then, once, and true returned. now_s(): a clock in seconds. youngest_s(): Slots::youngest_s, or a
+/// negative number (the classic rule never asks it)
+template <class Tick, class Stopped, class Sleep, class Now, class Youngest, class HandOff>
+bool wait(const std::atomic<size_t>& done, const std::atomic<size_t>& next, size_t total, size_t threads, int stall_s, double slow_s,
+          Rule rule, Tick&& tick, Stopped&& stopped, Sleep&& sleep, Now&& now_s, Youngest&& youngest_s, HandOff&& hand_off) {
+    size_t last_done = 0;
+    double last_change = now_s();
+    while (done.load() < total && !stopped()) {
+        tick();
+        sleep();
+        if (next.load() >= total + threads) break;
+        const double now = now_s();
+        if (done.load() != last_done) last_done = done.load(), last_change = now;
+        else if (due(rule, stall_s, slow_s, next.load(), total, now - last_change, rule == Rule::Classic ? -1.0 : youngest_s())) {
+            hand_off(now - last_change);
+            return true;
+        }
+    }
+    return false;
+}
+
+/// The order the work is handed out in, as indices of the classic list [computes | fallbacks | notes]: the notes first as they are
+/// (a program variant's notes stay together), then the fallback programs and then the compute programs by their SPIR-V words,
+/// the fewest first, and last whatever slow_s(item) says an earlier run found slow (by those seconds, the least first)
+template <class SlowS, class Words>
+std::vector<uint32_t> order(size_t computes, size_t fallbacks, size_t notes, SlowS&& slow_s, Words&& words) {
+    std::vector<uint32_t> head, mid, tail, slow;
+    const size_t total = computes + fallbacks + notes;
+    for (size_t i = 0; i < total; i++) {
+        if (slow_s(i) > 0) slow.push_back((uint32_t)i);
+        else if (i >= computes + fallbacks) head.push_back((uint32_t)i);
+        else if (i >= computes) mid.push_back((uint32_t)i);
+        else tail.push_back((uint32_t)i);
+    }
+    const auto by_words = [&](uint32_t a, uint32_t b) { return words(a) < words(b); };
+    std::stable_sort(mid.begin(), mid.end(), by_words);
+    std::stable_sort(tail.begin(), tail.end(), by_words);
+    std::stable_sort(slow.begin(), slow.end(), [&](uint32_t a, uint32_t b) { return slow_s(a) < slow_s(b); });
+    head.insert(head.end(), mid.begin(), mid.end());
+    head.insert(head.end(), tail.begin(), tail.end());
+    head.insert(head.end(), slow.begin(), slow.end());
+    return head;
+}
+
+/// What a compile is of, for its lines: the program's key and variant, its kind, the stage compiled and its SPIR-V words
+struct Tag {
+    uint64_t key = 0, variant = 0;
+    const char* kind = "pipeline";   // (compute, graphics, mesh fallback, mesh fallback graphics)
+    const char* stage = "?";
+    uint64_t words = 0;
+};
+
+/// The compiles under way, for a watcher that names those that run long while they still run (a compile that never ends before
+/// the quit is named too), at slow_s and each doubling of it
+class Watch {
+public:
+    uint64_t begin(const Tag& tag, int64_t now_ns) {
+        std::lock_guard lk(mu_);
+        const uint64_t id = ++last_;
+        running_[id] = Entry{tag, now_ns, 0};
+        return id;
+    }
+    /// The compile done: how long it ran, in ns, and its tag
+    int64_t end(uint64_t id, int64_t now_ns, Tag* tag = nullptr) {
+        std::lock_guard lk(mu_);
+        const auto it = running_.find(id);
+        if (it == running_.end()) return 0;
+        const int64_t ns = now_ns - it->second.began;
+        if (tag) *tag = it->second.tag;
+        running_.erase(it);
+        return ns;
+    }
+    /// fn(tag, seconds so far) for each compile that has crossed slow_s, then 2, 4, 8... times it since it was last named
+    template <class Fn> size_t due(int64_t now_ns, double slow_s, Fn&& fn) {
+        if (slow_s <= 0) return 0;
+        std::vector<std::pair<Tag, double>> out;
+        {
+            std::lock_guard lk(mu_);
+            for (auto& [id, e] : running_) {
+                const double s = (double)(now_ns - e.began) / 1e9;
+                const double at = slow_s * (double)(1ull << std::min(e.told, 40u));
+                if (s < at) continue;
+                while (s >= slow_s * (double)(1ull << std::min(e.told, 40u))) e.told++;
+                out.emplace_back(e.tag, s);
+            }
+        }
+        for (const auto& [tag, s] : out) fn(tag, s);
+        return out.size();
+    }
+    size_t running() const {
+        std::lock_guard lk(mu_);
+        return running_.size();
+    }
+
+private:
+    struct Entry {
+        Tag tag;
+        int64_t began = 0;
+        unsigned told = 0;
+    };
+    mutable std::mutex mu_;
+    uint64_t last_ = 0;
+    std::map<uint64_t, Entry> running_;
+};
+
+/// The slow list (longshot_pipelines.bin.slow): a line a slow compile, "<key> <variant> <seconds> <words> <kind>", the key and
+/// variant in hex. Appended to; read whole at the precompile's start, the longest time per program variant kept
+inline std::string slow_line(const Tag& t, double seconds, bool finished) {
+    char line[160];
+    std::snprintf(line, sizeof line, "%016llx %016llx %.1f %llu %s%s\n", (unsigned long long)t.key, (unsigned long long)t.variant,
+                  seconds, (unsigned long long)t.words, t.kind, finished ? "" : " (running)");
+    return line;
+}
+inline std::map<std::pair<uint64_t, uint64_t>, double> slow_parse(const std::string& text) {
+    std::map<std::pair<uint64_t, uint64_t>, double> out;
+    size_t at = 0;
+    while (at < text.size()) {
+        size_t end = text.find('\n', at);
+        if (end == std::string::npos) end = text.size();
+        const std::string line = text.substr(at, end - at);
+        at = end + 1;
+        unsigned long long key = 0, variant = 0;
+        double s = 0;
+        if (std::sscanf(line.c_str(), "%16llx %16llx %lf", &key, &variant, &s) != 3 || !(s > 0)) continue;
+        double& kept = out[{key, variant}];
+        kept = std::max(kept, s);
+    }
+    return out;
+}
+
+} // namespace precompile_handoff

@@ -75,6 +75,7 @@ typedef struct {
     int files, replaced, added, overridden; /* its RomFS files; those the game has, those it has not; those a mod below takes */
     int exefs_files, exefs_built, exefs_waiting, exefs_other, exefs_bad;   /* its ExeFS patch files, by their state */
     char exefs_note[160];
+    char exefs_said[160];                   /* the note of a patch file built in: e.g. bytes another mod's file takes */
     int cheat_count;                        /* cheats.c: the cheats of its file */
     char detail[320], note[320];            /* the Mods tab's lines (mod_text) */
 } Mod;
@@ -626,6 +627,14 @@ static uint32_t fnv32_file(const char *path, int *ok) {
     fclose(f);
     return h;
 }
+/* the note after a list line's kind ("<kind>\t<note>\n", or "\r\n") into out, if out is empty */
+static void kind_note(const char *kind, char *out, size_t size) {
+    const char *tab = strchr(kind, '\t'), *end = tab ? strchr(tab + 1, '\n') : NULL;
+    if (!tab || out[0]) return;
+    long n = end ? (long)(end - tab - 1) : (long)strlen(tab + 1);
+    if (n > 0 && tab[n] == '\r') n--;
+    snprintf(out, size, "%.*s", (int)n, tab + 1);
+}
 static int ends_ci(const char *s, const char *tail) {
     const size_t n = strlen(s), t = strlen(tail);
     return n >= t && !_stricmp(s + n - t, tail);
@@ -665,15 +674,14 @@ static void exefs_status(const char *game_dir) {
             } else if (!strncmp(kind, "code", 4) || !strncmp(kind, "data", 4)) {
                 m->exefs_built++;
                 if (!m->enabled) stale++;
+                kind_note(kind, m->exefs_said, sizeof m->exefs_said);
             } else if (!strncmp(kind, "other", 5)) {
                 m->exefs_other++;
             } else if (!strncmp(kind, "empty", 5)) {
                 m->exefs_built++;
             } else {
                 m->exefs_bad++;
-                const char *tab = strchr(kind, '\t'), *end = tab ? strchr(tab + 1, '\n') : NULL;
-                if (tab && !m->exefs_note[0])
-                    snprintf(m->exefs_note, sizeof m->exefs_note, "%.*s", (int)(end ? end - tab - 1 : (long)strlen(tab + 1)), tab + 1);
+                kind_note(kind, m->exefs_note, sizeof m->exefs_note);
             }
             hos_log("mods: %s: ExeFS %s: %s", m->name, fd.cFileName, !line ? m->enabled ? "not in the game yet: it is applied when the game is built again" : "not applied: its mod is off"
                     : !strncmp(kind, "code", 4) || !strncmp(kind, "data", 4) ? "built into the game"
@@ -996,6 +1004,7 @@ static void mod_text(Mod *m) {
         ADD("Its ExeFS patches stay in the game until it is built again. ");
     if (m->exefs_other) ADD("%d ExeFS patch file%s for another game version. ", m->exefs_other, m->exefs_other == 1 ? " is" : "s are");
     if (m->exefs_bad) ADD("ExeFS: %s. ", m->exefs_note[0] ? m->exefs_note : "a patch file cannot be applied");
+    if (m->exefs_said[0]) ADD("ExeFS: %s. ", m->exefs_said);
     if (k && d[k - 1] == ' ') d[--k] = 0;
 #undef ADD
 }

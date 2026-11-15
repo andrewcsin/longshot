@@ -332,7 +332,7 @@ static const MkwVkHost vk_host = {
     host_take_text, hos_options_file,
 #if defined(__APPLE__)
     hos_darwin_vulkan_library, hos_darwin_vulkan_extensions,
-    hos_posix_guest_import_pin, hos_posix_guest_import_unpin,
+    hos_posix_guest_import_pin, hos_posix_guest_import_unpin, hos_posix_guest_backing_generation,
 #endif
 };
 

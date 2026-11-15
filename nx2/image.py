@@ -17,6 +17,7 @@ import nso2  # noqa: F401  (DT_RELR)
 import nso
 import nx_image
 import exefs_patches
+import exefs_modules
 
 PAGE = 0x1000
 CODE_39BIT = 0x80000000
@@ -38,6 +39,9 @@ class EdenImage(nx_image.NxImage):
         base = CODE_39BIT + aslr_offset
         nx_image.MAIN_BASE = base     # (NxImage's word/read/write index the image from this module global)
         self.modules = nso.load_exefs(exefs)
+        # (longshot) the mods' code modules (nx2/exefs_modules.py), after the game's last: no address of the game moves, and the
+        # game's own symbols are found first, as before
+        self.modules += exefs_modules.load()
         self.skipped = []
         for m in self.modules:
             m.base = base
@@ -68,6 +72,7 @@ class EdenImage(nx_image.NxImage):
         self.code = [(m.base + lo, m.base + hi, m.name) for m in self.modules for lo, hi in [m.code_range()]]
         self.lookups()
         self._entries()
+        self.entries |= exefs_modules.entries(self)   # (longshot) main's addresses a mod's module jumps to by a constant
         self.names = self.symbol_names()
 
     def lookups(self):

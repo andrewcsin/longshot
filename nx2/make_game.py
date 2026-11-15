@@ -3215,6 +3215,20 @@ def main(a=None):
             env[exefs_patches.ENV + "_SHA1"] = hashlib.sha1(f.read(), usedforsecurity=False).hexdigest()
     elif os.path.exists(patches_json):
         os.remove(patches_json)
+    # (longshot) the mods' code modules (nx2/exefs_modules.py): the lift loads them after the game's own, so they are part of its
+    # key the same way; they are listed with the patch files (a line a file, kind "module")
+    import exefs_modules
+    module_files = exefs_modules.collect(exefs, out, work)
+    modules_json = os.path.join(work, "exefs_modules.json")
+    if any(f["kind"] == "module" for f in module_files):
+        with open(modules_json, "w", encoding="utf-8") as f:   # (those built in only: another file's change is no new lift)
+            json.dump([m for m in module_files if m["kind"] == "module"], f)
+        env[exefs_modules.ENV] = modules_json
+        with open(modules_json, "rb") as f:
+            env[exefs_modules.ENV + "_SHA1"] = hashlib.sha1(f.read(), usedforsecurity=False).hexdigest()
+    elif os.path.exists(modules_json):
+        os.remove(modules_json)
+    patch_files = patch_files + module_files
     built_list = os.path.join(work, "exefs_patches.txt")   # (put in the game folder once the build is in: below)
     if patch_files:
         exefs_patches.write_list(patch_files, built_list)

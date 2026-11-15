@@ -295,8 +295,10 @@ struct MeshPush {
     float inv_vp[16];
     uint64_t records, result, count;
     uint32_t words, cap, pos, header;
+    uint64_t pool;                   // (a static shadow map's draw: the area's pool, header bit 30)
+    uint32_t pool_bytes, pad;
 };
-static_assert(sizeof(MeshPush) == 104, "rt_scene_mesh.comp's push constants");
+static_assert(sizeof(MeshPush) == 120, "rt_scene_mesh.comp's push constants");
 /// A mesh draw across frames (its program and which draw of it in the frame): its bottom level, the corners it is sized for
 struct MeshEntry {
     Blas b;
@@ -306,6 +308,8 @@ struct MeshEntry {
     uint64_t program = 0;
     bool cascade = false;            // (a draw of one of the sun's cascades: a caster as the sun sees it)
     bool xfb = false;                // (captured by transform feedback: scene_xfb_end)
+    bool pooled = false;             // (a mesh draw of the static shadow map: its triangles in the area's pool, capture_static_mesh)
+    uint64_t captured = 0;           // (the frame it was: its count is read back a few frames on)
     bool cards = false;              // (its bottom level has an opacity micromap)
     VkMicromapEXT mm = VK_NULL_HANDLE;
     VkBuffer mm_buffer = VK_NULL_HANDLE;
@@ -318,6 +322,7 @@ struct MeshDraw {
     bool cards;
     uint64_t omm;                    // (in the micromaps' arena: its triangles' states, then their VkMicromapTriangleEXT)
     bool kept = false;               // (not captured this frame: its bottom level of a frame before stands)
+    uint64_t vertices = 0, states = 0;   // (a pooled draw's: where its triangles and their opacity are; 0: in the frame's arenas)
 };
 /// shaders/rt_scene_omm.comp's push constants
 struct OmmPush {
@@ -405,6 +410,15 @@ struct State {
     std::unordered_set<uint64_t> static_keys;
     uint64_t static_frame = 0;   // (the frame of the last such draw: a new batch after a pause is another area's)
     uint64_t static_left[R_COUNT]{}, static_draws = 0, static_mesh = 0;   // (the batch's draws: all, mesh draws, left out by reason)
+    // (the static shadow map's mesh draws: captured once when the area loads into a pool that lasts the area)
+    VkBuffer pool = VK_NULL_HANDLE;
+    VmaAllocation pool_memory = nullptr;
+    uint64_t pool_address = 0, pool_bytes = 0;
+    bool pool_tried = false, pool_reset = true;
+    std::vector<uint64_t> static_mesh_keys;
+    std::unordered_map<uint64_t, uint32_t> static_mesh_nth;
+    bool mesh_static = false;   // (the mesh draw noted is one of the static shadow map's)
+    uint64_t static_mesh_asked = 0, static_mesh_done = 0;
     float remembered_eye[3]{};                             // (the camera's place the frame before: a jump is another place)
     uint64_t st_remembered = 0;
     std::unordered_map<uint64_t, Blas> skins;   // (the skinned draws' own, by geometry and which draw of it in the frame)
@@ -1314,8 +1328,105 @@ bool mesh_kept(const State& S, const MeshEntry& e, uint64_t frame) {
     return every > 1 && e.b.as && e.b.built && (frame + e.slot) % every != 0 && frame - e.b.built < 2 * every && !S.log_frame;
 }
 
+/// A mesh draw of the game's static shadow map (drawn once, while its area loads: scene_note_draw): its triangles for the
+/// area. No top level is built in a loading frame and the draw's count is not known to the CPU, so they do not go to the
+/// frame's arena: rt_scene_mesh.comp reserves their place in a pool itself (and their opacity states', a card's), says it in
+/// the draw's count slot, and the bottom level is built from there once the slot is read back (scene_tlas). By the map's own
+/// camera, as a cascade's draw. kStaticCorners: the most corners a draw may have
+constexpr uint32_t kStaticCorners = 3 * 600000;
+bool make_pool(State& S) {
+    if (S.pool_tried) return S.pool != VK_NULL_HANDLE;
+    S.pool_tried = true;
+    static const uint64_t want = (uint64_t)std::clamp(env_int("RX_VK_RT_STATIC_MESH_MB", 192), 16, 2048) << 20;
+    if (!create_device_buffer(want, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                        VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
+                                        (omm_ok ? VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT : 0),
+                              S.pool, S.pool_memory))
+        return S.pool = VK_NULL_HANDLE, false;
+    S.pool_address = address_of(S.pool), S.pool_bytes = want;
+    logf("vk: rt scene: the static shadow map's mesh draws are kept in a pool of %llu MB", (unsigned long long)(want >> 20));
+    return true;
+}
+
+void capture_static_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
+    const uint64_t records = fallback_records_now();
+    if (!records || !p.fallback_record_words || p.fallback_topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || !make_mesh(S) || !make_pool(S)) return;
+    float c[0xb0 / 4], vp[16];
+    if (!S.mesh_block || !ub_read(S.mesh_block, c, sizeof c)) return;
+    const float* proj = c + 0x70 / 4;
+    const float view[16] = {c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11], 0, 0, 0, 1};
+    for (int r = 0; r < 4; r++)
+        for (int k = 0; k < 4; k++) {
+            float sum = 0;
+            for (int i = 0; i < 4; i++) sum += proj[r * 4 + i] * view[i * 4 + k];
+            if (!std::isfinite(sum)) return;
+            vp[r * 4 + k] = sum;
+        }
+    MeshPush mp{};
+    if (!invert4(vp, mp.inv_vp)) return;
+    const uint64_t pk = mix(p.key, 0x57a71c57ull), key = mix(pk, S.static_mesh_nth[pk]++);
+    MeshEntry& e = S.meshes[key];
+    if (e.pooled) return;   // (taken already)
+    if (!e.slot) {
+        if (S.mesh_slots + 1 >= kMeshSlots) return;
+        e.slot = ++S.mesh_slots;
+    }
+    const uint64_t frame = texture_frame_no();
+    e.cascade = true, e.pooled = true, e.captured = frame, e.ccw = S.mesh_ccw, e.program = p.key, e.cap = 0;
+    // (a card: as capture_mesh has it)
+    VkImageView alpha = VK_NULL_HANDLE;
+    if (S.mesh_uv && S.mesh_tex && make_omm(S)) {
+        nvn_tex nt;
+        nvn_view nv;
+        bool has_view = false;
+        if (texture_of((int)(S.mesh_tex & 0xFFFFF), &nt, &nv, &has_view))
+            if (Texture* t = texture_get(&nt, true)) alpha = texture_view(t, &nt, has_view ? &nv : nullptr, VK_IMAGE_VIEW_TYPE_2D_ARRAY, ViewUse::Sample);
+    }
+    const bool shape = !alpha && S.mesh_shape && S.mesh_uv && make_omm(S) && S.omm_shape;
+    e.cards = alpha != VK_NULL_HANDLE || shape;
+    const uint32_t omm_words = (1u << (2 * mesh_omm_level())) / 32;
+    const uint64_t slot = S.mesh_counts_address + (uint64_t)e.slot * kMeshSlotWords * 4;
+    mp.records = records, mp.count = slot, mp.words = p.fallback_record_words, mp.pos = 1;
+    mp.pool = S.pool_address, mp.pool_bytes = (uint32_t)std::min<uint64_t>(S.pool_bytes, 0xffffffffull);
+    end_pass(cmd);
+    if (S.pool_reset) vkCmdFillBuffer(cmd, S.pool, 0, 16, 16), S.pool_reset = false;   // (the bytes used: after this word and its row)
+    full_barrier(cmd, "barrier (rt scene: before a static mesh draw's records are read)");
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.mesh);
+    mp.header = 8 | 0x40000000u | 0x20000000u, mp.cap = e.cards ? omm_words * 4 + 8 : 0;   // (the reservation)
+    vkCmdPushConstants(cmd, S.mesh_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof mp, &mp);
+    vkCmdDispatch(cmd, 1, 1, 1);
+    full_barrier(cmd, "barrier (rt scene: a static mesh draw's place taken)");
+    mp.header = 8 | 0x40000000u, mp.cap = kStaticCorners;
+    vkCmdPushConstants(cmd, S.mesh_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof mp, &mp);
+    vkCmdDispatch(cmd, (kStaticCorners + 63) / 64, 1, 1);
+    full_barrier(cmd, "barrier (rt scene: a static mesh draw's triangles written)");
+    if (e.cards) {
+        static const float threshold = getenv("RX_VK_RT_OMM_ALPHA") ? (float)atof(getenv("RX_VK_RT_OMM_ALPHA")) : 0.5f;
+        OmmPush op{};
+        op.records = records, op.data = S.pool_address, op.triangles = slot;
+        op.words = p.fallback_record_words, op.count = kStaticCorners / 3, op.uv = S.mesh_uv, op.header = 8 | 0x8000u | mesh_omm_level() << 16;
+        op.lod = 0.0f, op.threshold = shape ? S.mesh_threshold : threshold;
+        if (shape) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.omm_shape);
+        } else {
+            const VkDescriptorImageInfo ii{S.mips, alpha, VK_IMAGE_LAYOUT_GENERAL};
+            VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            w.dstBinding = 0, w.descriptorCount = 1, w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w.pImageInfo = &ii;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.omm);
+            vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.omm_layout, 0, 1, &w);
+        }
+        vkCmdPushConstants(cmd, S.omm_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof op, &op);
+        vkCmdDispatch(cmd, (op.count + 63) / 64, 1, 1);
+        full_barrier(cmd, "barrier (rt scene: a static mesh draw's opacity written)");
+    }
+    descriptors_disturbed();
+    S.static_mesh_keys.push_back(key);
+    S.static_mesh_done++;
+}
+
 void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     S.native_pending = false;   // (its draw is counted here)
+    if (S.mesh_static) return capture_static_mesh(S, cmd, p);
     const uint64_t records = fallback_records_now();
     if (!records || !p.fallback_record_words || p.fallback_topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || !S.cam.valid || !make_mesh(S)) return;
     // (a cascade's draw: by that pass's camera, the projection at 0x70 of its block times the view at its head, as the vertex
@@ -2152,6 +2263,15 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
             logf("vk: rt scene: the static shadow map is drawn again: %zu casters of the area before let go", S.statics.size());
             S.statics.clear(), S.static_keys.clear();
             std::memset(S.static_left, 0, sizeof S.static_left), S.static_draws = S.static_mesh = 0;
+            for (const uint64_t key : S.static_mesh_keys) {
+                const auto it = S.meshes.find(key);
+                if (it == S.meshes.end()) continue;
+                drop_blas(S, it->second.b);
+                drop_micromap(S, it->second);
+                S.meshes.erase(it);
+            }
+            S.static_mesh_keys.clear(), S.static_mesh_nth.clear(), S.pool_reset = true;
+            S.static_mesh_asked = S.static_mesh_done = 0;
         }
         S.static_frame = frame;
         S.static_draws++;
@@ -2198,7 +2318,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         S.reasons[why]++;
         if (S.log_frame) log_candidate(s, p, d, why), S.spv_keys.insert(p.key);
     };
-    if (d.mesh && static_map) return void(S.static_mesh++);   // (its mesh draws are not captured: thousands in one frame)
+    if (d.mesh && static_map && !p.fallback) S.static_mesh++;   // (counted once: the capture's own pass is the fallback's)
     if (d.mesh) {
         // (RX_VK_RT_MESH_TEST: what that program's draws are, said forty times)
         static const uint64_t test_key = getenv("RX_VK_RT_MESH_TEST") ? strtoull(getenv("RX_VK_RT_MESH_TEST"), nullptr, 16) : 0;
@@ -2225,7 +2345,11 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         // after the draw (vk_draw.cpp) on the frames its bottom level is built again; kept from before on the others
         static const bool native_meshes = env_int("RX_VK_RT_NATIVE_MESH", 1) != 0;
         bool take = meshes && (p.fallback || native_meshes) && solid && !late && !material_only;
-        if (take && cascade) {
+        if (take && static_map) {
+            // (one of the static shadow map's: captured once, for the area: capture_static_mesh. RX_VK_RT_STATIC_MESH=0: not)
+            static const bool static_meshes = env_int("RX_VK_RT_STATIC_MESH", 1) != 0;
+            take = static_meshes && block != 0;
+        } else if (take && cascade) {
             size_t which = 0;
             while (which < S.cascade_blocks.size() && S.cascade_blocks[which] != block) which++;
             if (which == S.cascade_blocks.size()) S.cascade_blocks.push_back(block);
@@ -2235,6 +2359,11 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
                      (unsigned long long)block, (unsigned long long)s.ubo[0][0].addr);
         } else if (take) {
             take = block == S.cam_block;
+        }
+        if (take && !p.fallback && static_map) {   // (natively drawn: its fallback run for the capture, this once)
+            native_wanted = true, S.native_pk = mix(p.key, 0x57a71c57ull), S.native_pending = true;
+            S.static_mesh_asked++;
+            return;
         }
         if (take && !p.fallback) {
             const uint64_t pk = cascade ? mix(p.key, 0xca5cadeull) : p.key;
@@ -2251,7 +2380,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
             return;
         }
         if (take) {
-            S.mesh_cascade = cascade, S.mesh_block = block;
+            S.mesh_cascade = cascade, S.mesh_block = block, S.mesh_static = static_map;
             // (a card, as the game's foliage programs have them: the mesh stage's last three lines one generic's x, y and z
             // (the texture coordinates and the layer), and an array texture in the fragment stage, its first the alpha's)
             // (or, the large leaves: its last two lines a generic's x and y, and a fragment stage that discards with no
@@ -3000,7 +3129,31 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     // (RX_VK_RT_MESH_TEST=<program key, hex>:<mask>, a test: that mesh program's instances under a mask of their own)
     static const uint64_t mesh_test_key = getenv("RX_VK_RT_MESH_TEST") ? strtoull(getenv("RX_VK_RT_MESH_TEST"), nullptr, 16) : 0;
     static const int mesh_test_mask = getenv("RX_VK_RT_MESH_TEST") && strchr(getenv("RX_VK_RT_MESH_TEST"), ':') ? (int)strtol(strchr(getenv("RX_VK_RT_MESH_TEST"), ':') + 1, nullptr, 0) : 0x80;
-    for (const MeshDraw& md : S.mesh_draws) {   // (the frame's mesh draws: their triangles are in the mesh arena already)
+    // (the static shadow map's mesh draws: built once their count is read back, then kept like a draw of a frame before)
+    std::vector<MeshDraw> pooled;
+    if (!S.static_mesh_keys.empty()) invalidate_mapped(S.mesh_counts_memory, kMeshSlots * kMeshSlotWords * 4);
+    for (const uint64_t key : S.static_mesh_keys) {
+        const auto it = S.meshes.find(key);
+        if (it == S.meshes.end()) continue;
+        MeshEntry& e = it->second;
+        MeshDraw md{key, 0, e.cap, e.cards, 0, e.b.as && e.b.built};
+        if (!md.kept) {
+            if (frame < e.captured + 4) continue;   // (its slot is not read back yet)
+            const uint32_t* slot = S.mesh_counts_map + (size_t)e.slot * kMeshSlotWords;
+            const uint32_t tris = slot[126];
+            static std::atomic<int> told{0};
+            if (frame == e.captured + 4 && told++ < 80)
+                logf("vk: rt scene: a static mesh draw's slot: program %016llx, %u corners in its records, taken %u triangles at %u (states at %u), cards %d, the pool at %u of %llu",
+                     (unsigned long long)e.program, slot[0], tris, slot[124], slot[125], (int)e.cards, slot[123], (unsigned long long)S.pool_bytes);
+            if (!tris || (uint64_t)slot[125] + tris * 8ull > S.pool_bytes) continue;   // (nothing drawn, or no room in the pool)
+            e.cap = md.cap = tris * 3;
+            md.vertices = S.pool_address + slot[124], md.states = S.pool_address + slot[125];
+        }
+        pooled.push_back(md);
+    }
+    const size_t frame_draws = S.mesh_draws.size();
+    for (size_t mi = 0; mi < frame_draws + pooled.size(); mi++) {   // (the frame's mesh draws: their triangles are in the mesh arena already)
+        const MeshDraw& md = mi < frame_draws ? S.mesh_draws[mi] : pooled[mi - frame_draws];
         MeshEntry& e = S.meshes[md.key];
         Blas& b = e.b;
         b.used = frame;
@@ -3057,7 +3210,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 continue;
             }
             mb.dstMicromap = e.mm;
-            mb.data.deviceAddress = S.omm_arena_address + md.omm;
+            mb.data.deviceAddress = md.states ? md.states : S.omm_arena_address + md.omm;
             mb.triangleArray.deviceAddress = mb.data.deviceAddress + (uint64_t)prims * ((1u << (2 * mesh_omm_level())) / 32) * 4;
             mb.triangleArrayStride = 8;
             mb.scratchData.deviceAddress = S.omm_scratch_address + omm_scratch_used;
@@ -3097,7 +3250,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             waiting++;
             continue;
         }
-        t.vertexData.deviceAddress = S.mesh_arena_address + md.offset;
+        t.vertexData.deviceAddress = md.vertices ? md.vertices : S.mesh_arena_address + md.offset;
         k.info.dstAccelerationStructure = b.as;
         k.info.scratchData.deviceAddress = S.scratch_address + scratch_used;
         k.range.primitiveCount = prims;
@@ -3589,9 +3742,13 @@ void scene_present() {
                 for (const Note& x : S.statics) terrain += x.terrain;
                 for (int i = 0; i < R_COUNT; i++)
                     if (S.static_left[i]) ln += snprintf(left + ln, sizeof left - ln, "%s%s %llu", ln ? ", " : "", reason_names[i], (unsigned long long)S.static_left[i]);
-                logf("vk: rt scene: the static shadow map's last batch: %llu draws, %llu of them mesh draws (not captured), %zu casters "
-                     "kept (%zu terrain patches); by reason: %s", (unsigned long long)S.static_draws, (unsigned long long)S.static_mesh,
-                     S.statics.size(), terrain, left);
+                size_t mesh_built = 0, mesh_tris = 0;
+                for (const uint64_t key : S.static_mesh_keys)
+                    if (const auto it = S.meshes.find(key); it != S.meshes.end() && it->second.b.built) mesh_built++, mesh_tris += it->second.cap / 3;
+                logf("vk: rt scene: the static shadow map's last batch: %llu draws, %llu of them mesh draws (%llu asked to run their "
+                     "fallback, %llu captured, %zu built: %zu triangles), %zu casters kept (%zu terrain patches); by reason: %s",
+                     (unsigned long long)S.static_draws, (unsigned long long)S.static_mesh, (unsigned long long)S.static_mesh_asked,
+                     (unsigned long long)S.static_mesh_done, mesh_built, mesh_tris, S.statics.size(), terrain, left);
             }
             S.st_remembered = 0;
         }

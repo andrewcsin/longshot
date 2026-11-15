@@ -17,6 +17,7 @@ layout(binding = 0) uniform sampler2DArray alpha;
 #endif
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Words { uint w[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Out { uint w[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Slot { uint w[]; };
 layout(push_constant) uniform P {
     uint64_t records;    // (the fallback's records buffer: the header, then a record a corner)
     uint64_t data;       // (two words a triangle: its 64 states)
@@ -24,7 +25,9 @@ layout(push_constant) uniform P {
     uint words;          // (a record's words)
     uint count;          // (triangles written)
     uint uv;             // (the texture coordinates' first word in a record; the layer is the third)
-    uint header;
+    uint header;         // (bit 15: a draw of the static shadow map (rt_scene_mesh.comp's pool): `data` is the pool, `triangles`
+                         // the draw's count slot, whose words 125 and 126 are the states' offset in the pool and the
+                         // triangles taken; the VkMicromapTriangleEXT array follows the states)
     float threshold;     // (alpha at or over it is opaque)
     float lod;
 } pc;
@@ -67,7 +70,14 @@ void main() {
     Words r = Words(pc.records);
     const uint n = r.w[0];
     // (the header's words in the low half of pc.header, the subdivision level in the high: 3 (64 micro-triangles) to 5)
-    const uint header = pc.header & 0xffffu, level = pc.header >> 16, words = (1u << (2u * level)) / 32u;
+    const uint header = pc.header & 0xffu, level = pc.header >> 16, words = (1u << (2u * level)) / 32u;
+    uint64_t data = pc.data, triangles = pc.triangles;
+    if ((pc.header & 0x8000u) != 0u) {
+        Slot slot = Slot(pc.triangles);
+        if (t >= slot.w[126]) return;
+        data = pc.data + uint64_t(slot.w[125]);
+        triangles = data + uint64_t(slot.w[126] * words * 4u);
+    }
     vec2 uv[3];
     bool ok = t * 3u + 2u < n;
     float layer = 0.0;
@@ -79,7 +89,7 @@ void main() {
         }
         layer = floor(uintBitsToFloat(r.w[header + t * 3u * pc.words + pc.uv + 2u]));
     }
-    Out d = Out(pc.data);
+    Out d = Out(data);
     for (uint w = 0u; w < words; w++) {
         uint bits = 0u;
         if (ok) {
@@ -97,7 +107,7 @@ void main() {
         }
         d.w[t * words + w] = bits;
     }
-    Out k = Out(pc.triangles);
+    Out k = Out(triangles);
     k.w[t * 2u] = t * words * 4u;         // (dataOffset)
     k.w[t * 2u + 1u] = level | (1u << 16);  // (subdivisionLevel, format: two states)
 }

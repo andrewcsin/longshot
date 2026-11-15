@@ -33,6 +33,7 @@ static_assert(mkwvk::kQueueGraphics == VK_QUEUE_GRAPHICS_BIT && mkwvk::kQueueCom
 #include "vk_progress.h"
 #include "vk_programs.h"
 #include "mesh_mode.h"
+#include "vk_perf.h"   // (PerfInstr: RX_VK_PERF_LINES, RX_VK_GPU_TIMELINE)
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
 #endif
@@ -756,6 +757,9 @@ bool create_device() {
             logf("vk: MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0: MoltenVK binds no descriptor set through an argument buffer, so the "
                  "programs with a storage buffer table will not translate (their pipelines fail)");
     }
+    // (longshot, PerfInstr: vk_perf.h) RX_VK_GPU_TIMELINE: the GPU's timestamps placed on the CPU's clock (VK_KHR_calibrated_timestamps,
+    // or the EXT). Asked for only with that switch: otherwise the device is made as before
+    if (const char* calibrated = perf_timeline_extension(exts)) want.push_back(calibrated);
     dev.eds3_a2c = dev.dynamic_state3 && eds3.extendedDynamicState3AlphaToCoverageEnable;
     dev.vk12 = f12;
     // (longshot, CountDraws: count_draws.h) MoltenVK 1.4.2 reports no drawIndirectCount, and its vkCmdDraw*IndirectCount are empty
@@ -849,6 +853,7 @@ bool create_device() {
 
 
     load_device(dev.device);
+    perf_device_made();   // (PerfInstr: the switches, and T1's functions and first calibration with RX_VK_GPU_TIMELINE)
     // (longshot: when programs are loaded, vk_programs.h. Without mesh shaders, or with the task + mesh draws through the
     // fallback, a start keeps the fallback's programs ready, and loads at create have not been shown to be as good there)
     programs_load_decide(dev.mesh_shader && !dev.mesh_fallback && !dev.task_mesh_fallback);

@@ -187,18 +187,29 @@ bool skipped = false;
         skipped = true;                                                                                                                \
         return;                                                                                                                        \
     } while (0)
+// (Widen8: the indirect site asks widen8_range where to bind 16-bit indices; nowhere here, as on every driver but MoltenVK: its 8-bit
+// bind as before)
+struct W8Bind {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    uint64_t offset = 0;
+    explicit operator bool() const { return buffer != VK_NULL_HANDLE; }
+};
+W8Bind widen8_range(VkCommandBuffer, const DrawArgs&, const BufferRef&, bool) { return {}; }
 void draw_sites(VkCommandBuffer cmd, const Program& p, VkPrimitiveTopology topo, const DrawArgs& d) {
     NvnState s;
     SegArenaRef seg_args, seg_ib;
     struct {
         bool on = true;
     } last_ib;
+    struct {
+        VkBool32 restart = VK_FALSE;
+    } last_dyn;
     const VkIndexType itype = d.itype == 0 ? VK_INDEX_TYPE_UINT8_EXT : d.itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
     /* CUT_SITE_WAY */
     /* CUT_SITE_GATE */
     /* CUT_SITE_INDIRECT */
     /* CUT_SITE_NOTE */
-    (void)s, (void)last_ib;
+    (void)s, (void)last_ib, (void)last_dyn;
 }
 #undef SKIP_HERE
 

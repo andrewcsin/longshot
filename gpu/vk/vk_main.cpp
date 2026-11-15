@@ -71,31 +71,35 @@ VKX_DEVICE3(VKX_DEFINE)
 static PFN_vkGetInstanceProcAddr get_instance_proc;
 
 bool load_global() {
-    // (longshot: NVIDIA DLSS Frame Generation through Streamline, vk_dlssg.cpp) NVIDIA Streamline's loader in place of
-    // vulkan-1.dll's when the rows as saved ask DLSS FG for frames and it started: it hooks the instance, the device, the
-    // swapchain and the present, and gives vulkan-1.dll's own for the rest. Null in a build without it
-    get_instance_proc = mkwvk::dlssg_load();
-#ifdef _WIN32
-    // Windows Vulkan shims can intercept the executable's imports but miss calls from this DLL.
-    if (get_instance_proc) {
-        // (Streamline loads vulkan-1.dll itself)
-    } else if (mkwvk::host && mkwvk::host->vulkan_loader_proc) {
-        get_instance_proc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(mkwvk::host->vulkan_loader_proc());
-    } else {
-        // Older hosts leave System32 loader resolution to the renderer. The loader chooses the drivers in use.
-        HMODULE m = LoadLibraryExA("vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!m) return false;
-        get_instance_proc = (PFN_vkGetInstanceProcAddr)(void*)GetProcAddress(m, "vkGetInstanceProcAddr");
+#if defined(__APPLE__)
+    if (!mkwvk::host->vulkan_library) {
+        mkwvk::logf("vk: missing macOS host Vulkan library callback");
+        return false;
     }
+    HMODULE m = mkwvk::host->vulkan_library();
+#else
+#ifdef _WIN32   // (longshot: the loader from System32 only, not from the current folder or PATH)
+    HMODULE m = LoadLibraryExA("vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
 #else
     HMODULE m = LoadLibraryA("vulkan-1.dll");   // (linux: libvulkan.so.1, host/posix/win32_posix.c)
+#endif
+#endif
     if (!m) return false;
     get_instance_proc = (PFN_vkGetInstanceProcAddr)(void*)GetProcAddress(m, "vkGetInstanceProcAddr");
+#if defined(__APPLE__)
+    if (!get_instance_proc) mkwvk::logf("vk: Vulkan library is missing vkGetInstanceProcAddr");
 #endif
     if (!get_instance_proc) return false;
 #define VKX_LOAD(f) f = (PFN_##f)get_instance_proc(nullptr, #f);
     VKX_GLOBAL(VKX_LOAD)
 #undef VKX_LOAD
+#if defined(__APPLE__)
+    if (!vkEnumerateInstanceExtensionProperties) {
+        mkwvk::logf("vk: Vulkan library is missing vkEnumerateInstanceExtensionProperties");
+        return false;
+    }
+    if (!vkCreateInstance) mkwvk::logf("vk: Vulkan library is missing vkCreateInstance");
+#endif
     return vkCreateInstance != nullptr;
 }
 PFN_vkGetInstanceProcAddr instance_proc_addr() { return get_instance_proc; }
@@ -233,6 +237,60 @@ bool has_extension(const std::vector<VkExtensionProperties>& all, const char* na
     return false;
 }
 
+#if defined(__APPLE__)
+// Pure admission decisions; tests compile these without loading Vulkan or SDL.
+static const char* darwin_result_name(VkResult result) {
+    switch (result) {
+    case VK_SUCCESS: return "VK_SUCCESS";
+    case VK_INCOMPLETE: return "VK_INCOMPLETE";
+    case VK_ERROR_OUT_OF_HOST_MEMORY: return "VK_ERROR_OUT_OF_HOST_MEMORY";
+    case VK_ERROR_OUT_OF_DEVICE_MEMORY: return "VK_ERROR_OUT_OF_DEVICE_MEMORY";
+    case VK_ERROR_INITIALIZATION_FAILED: return "VK_ERROR_INITIALIZATION_FAILED";
+    case VK_ERROR_DEVICE_LOST: return "VK_ERROR_DEVICE_LOST";
+    case VK_ERROR_LAYER_NOT_PRESENT: return "VK_ERROR_LAYER_NOT_PRESENT";
+    case VK_ERROR_EXTENSION_NOT_PRESENT: return "VK_ERROR_EXTENSION_NOT_PRESENT";
+    case VK_ERROR_FEATURE_NOT_PRESENT: return "VK_ERROR_FEATURE_NOT_PRESENT";
+    case VK_ERROR_INCOMPATIBLE_DRIVER: return "VK_ERROR_INCOMPATIBLE_DRIVER";
+    default: return "unrecognized VkResult";
+    }
+}
+static const char* darwin_instance_extensions(const std::vector<VkExtensionProperties>& all,
+                                            const char* const* sdl, uint32_t count,
+                                            std::vector<const char*>& want, VkInstanceCreateFlags& flags) {
+    // Swapchain remains a device requirement even headless, so its generic surface dependency stays enabled.
+    if (!has_extension(all, VK_KHR_SURFACE_EXTENSION_NAME)) return VK_KHR_SURFACE_EXTENSION_NAME;
+    want.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
+    for (uint32_t i = 0; i < count; i++) {
+        if (!sdl || !sdl[i]) return "SDL_Vulkan_GetInstanceExtensions";
+        if (!has_extension(all, sdl[i])) return sdl[i];
+        bool listed = false;
+        for (const char* name : want) listed |= !strcmp(name, sdl[i]);
+        if (!listed) want.push_back(sdl[i]);
+    }
+    // VK_KHR_portability_enumeration is a loader extension, not necessarily advertised by a directly loaded ICD.
+    flags = 0;
+    if (has_extension(all, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
+        bool listed = false;
+        for (const char* name : want) listed |= !strcmp(name, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+        if (!listed) want.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+        flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    }
+    return nullptr;
+}
+static const char* darwin_device_extensions(const std::vector<VkExtensionProperties>& all, std::vector<const char*>& want) {
+    if (!has_extension(all, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) return VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    // VUID-VkDeviceCreateInfo-pProperties-04451: advertised portability_subset MUST be enabled.
+    if (has_extension(all, VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME)) want.push_back(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
+    return nullptr;
+}
+static const char* darwin_required_feature(const VkPhysicalDeviceVulkan12Features& f12, const VkPhysicalDeviceVulkan13Features& f13) {
+    if (!f13.dynamicRendering) return "VkPhysicalDeviceVulkan13Features.dynamicRendering";
+    if (!f13.synchronization2) return "VkPhysicalDeviceVulkan13Features.synchronization2";
+    if (!f12.timelineSemaphore) return "VkPhysicalDeviceVulkan12Features.timelineSemaphore";
+    return nullptr;
+}
+#endif
+
 bool create_instance() {
     uint32_t version = VK_API_VERSION_1_0;
     if (vkEnumerateInstanceVersion) vkEnumerateInstanceVersion(&version);
@@ -240,6 +298,22 @@ bool create_instance() {
         logf("vk: the Vulkan loader is %u.%u: 1.3 is needed", VK_VERSION_MAJOR(version), VK_VERSION_MINOR(version));
         return false;
     }
+#if defined(__APPLE__)
+    logf("vk: loader Vulkan %u.%u.%u", VK_VERSION_MAJOR(version), VK_VERSION_MINOR(version), VK_VERSION_PATCH(version));
+    uint32_t count = 0;
+    VkResult enumerated = vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr);
+    if (enumerated != VK_SUCCESS) {
+        logf("vk: instance extension enumeration failed: %s (%d)", darwin_result_name(enumerated), (int)enumerated);
+        return false;
+    }
+    std::vector<VkExtensionProperties> available(count);
+    enumerated = vkEnumerateInstanceExtensionProperties(nullptr, &count, available.data());
+    if (enumerated != VK_SUCCESS) {
+        logf("vk: instance extension enumeration failed: %s (%d)", darwin_result_name(enumerated), (int)enumerated);
+        return false;
+    }
+    available.resize(count);
+#else
 #ifdef _WIN32
     const char* exts[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
     const uint32_t n_exts = 2;
@@ -256,31 +330,37 @@ bool create_instance() {
             if (has_extension(all, want)) exts[n_exts++] = want;
     }
 #endif
-#ifndef _WIN32
-    // (longshot) Mesa's Intel compiler (driconf shader_spilling_rate, read when the driver loads, ignored by the others): when a
-    // program does not fit its registers it spills some and allocates the whole program again, rounds of one at first and then
-    // of (spilled so far / rate). Held to 32 lanes an Iris Xe has 32 registers a lane, and MKW's large compute programs spill
-    // thousands: at Mesa's default one is not built after 20 minutes and 13 GB, at 2 in 32 s and 1.7 GB (3 and 4 are much
-    // slower). The programs that do not spill are built the same; the driver's estimate of those that do goes from 12% better
-    // to 53% worse. A value the player set is kept
-    setenv("shader_spilling_rate", "2", 0);
 #endif
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "mkw-recomp";
     app.apiVersion = VK_API_VERSION_1_3;
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ci.pApplicationInfo = &app;
+#if defined(__APPLE__)
+    uint32_t sdl_count = 0;
+    const char* const* sdl_names = nullptr;
+    if (!host->vulkan_extensions || !host->vulkan_extensions(&sdl_count, &sdl_names)) {
+        logf("vk: missing macOS host SDL Vulkan instance extensions");
+        return false;
+    }
+    std::vector<const char*> ext_list;
+    if (const char* missing = darwin_instance_extensions(available, sdl_names, sdl_count, ext_list, ci.flags)) {
+        logf("vk: required instance extension missing: %s", missing);
+        return false;
+    }
+    logf("vk: portability enumeration %s; SDL window extensions %u", ci.flags ? "enabled" : "not advertised", sdl_count);
+#else
     std::vector<const char*> ext_list(exts, exts + n_exts);
-    std::vector<const char*> layers;
-    // (longshot) Longshot's own layer under NVIDIA Streamline, while that makes DLSS FG's frames (vk_dlssg_layer.h): the
-    // instance is made without it, and without what it asks, when the loader refuses it
-    const char* const dlssg_layer = dlssg_instance_layer();
-    size_t without_layer = 0;
+#endif
     {   // (longshot) what NVIDIA DLSS needs (vk_dlss.cpp; nothing in a build without it)
+#if defined(__APPLE__)
+        const auto& all = available;
+#else
         uint32_t n = 0;
         vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
         std::vector<VkExtensionProperties> all(n);
         vkEnumerateInstanceExtensionProperties(nullptr, &n, all.data());
+#endif
         dlss_instance_extensions(ext_list, all);
         xess_instance_extensions(ext_list, all, app.apiVersion);   // (longshot: Intel XeSS's, when its library is there: vk_xess.cpp)
         // (longshot) the HDR10 colour space for the Insert menu's HDR (the menu's settings are read after the instance is made, so
@@ -292,22 +372,22 @@ bool create_instance() {
     }
     ci.ppEnabledExtensionNames = ext_list.data();
     // RX_VK_VALIDATION=1: the Khronos validation layer (when installed)
-    if (env_on("RX_VK_VALIDATION")) layers.push_back("VK_LAYER_KHRONOS_validation");
-    VkResult made = VK_ERROR_INITIALIZATION_FAILED;
-    for (int with_layer = dlssg_layer ? 1 : 0; with_layer >= 0 && made != VK_SUCCESS; with_layer--) {
-        if (with_layer) layers.push_back(dlssg_layer);
-        ci.enabledExtensionCount = (uint32_t)(with_layer ? ext_list.size() : without_layer);
-        ci.enabledLayerCount = (uint32_t)layers.size();
-        ci.ppEnabledLayerNames = layers.empty() ? nullptr : layers.data();
-        made = vkCreateInstance(&ci, nullptr, &dev.instance);
-        if (with_layer) layers.pop_back();
-        if (with_layer && made != VK_SUCCESS)
-            logf("vk: the instance was not made with Longshot's layer under Streamline (VkResult %d): made without it", (int)made);
+    const char* layer = "VK_LAYER_KHRONOS_validation";
+    if (env_on("RX_VK_VALIDATION")) ci.enabledLayerCount = 1, ci.ppEnabledLayerNames = &layer;
+#if defined(__APPLE__)
+    for (const char* name : ext_list) logf("vk: instance extension: %s", name);
+    const VkResult created = vkCreateInstance(&ci, nullptr, &dev.instance);
+    logf("vk: vkCreateInstance: %s (%d)", darwin_result_name(created), (int)created);
+    if (created != VK_SUCCESS) {
+        if (created == VK_ERROR_LAYER_NOT_PRESENT) logf("vk: required instance layer missing: %s", layer);
+        return false;
     }
-    if (made != VK_SUCCESS) {
+#else
+    if (vkCreateInstance(&ci, nullptr, &dev.instance) != VK_SUCCESS) {
         logf("vk: vkCreateInstance failed");
         return false;
     }
+#endif
     load_instance(dev.instance);
     return true;
 }
@@ -393,6 +473,9 @@ bool pick_device() {
     dev.physical = all[best];
     vkGetPhysicalDeviceProperties(dev.physical, &dev.props);
     vkGetPhysicalDeviceMemoryProperties(dev.physical, &dev.memory);
+#if defined(__APPLE__)
+    logf("vk: selected driver: %s", driver_text().c_str());
+#endif
     return true;
 }
 
@@ -415,10 +498,32 @@ static bool native_fadd_wanted(const char* env, VkDriverId driver, uint32_t devi
 bool create_device() {
     dlssg_device(dev.physical);   // (longshot: Streamline asked whether DLSS FG runs on the GPU chosen; no: it gives up, vk_dlssg.cpp)
     uint32_t n = 0;
+#if defined(__APPLE__)
+    VkResult enumerated = vkEnumerateDeviceExtensionProperties(dev.physical, nullptr, &n, nullptr);
+    if (enumerated != VK_SUCCESS) {
+        logf("vk: device extension enumeration failed: %s (%d)", darwin_result_name(enumerated), (int)enumerated);
+        return false;
+    }
+    std::vector<VkExtensionProperties> exts(n);
+    enumerated = vkEnumerateDeviceExtensionProperties(dev.physical, nullptr, &n, exts.data());
+    if (enumerated != VK_SUCCESS) {
+        logf("vk: device extension enumeration failed: %s (%d)", darwin_result_name(enumerated), (int)enumerated);
+        return false;
+    }
+    exts.resize(n);
+#else
     vkEnumerateDeviceExtensionProperties(dev.physical, nullptr, &n, nullptr);
     std::vector<VkExtensionProperties> exts(n);
     vkEnumerateDeviceExtensionProperties(dev.physical, nullptr, &n, exts.data());
+#endif
     std::vector<const char*> want = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+#if defined(__APPLE__)
+    if (const char* missing = darwin_device_extensions(exts, want)) {
+        logf("vk: required device extension missing: %s", missing);
+        return false;
+    }
+    const bool portability_subset = has_extension(exts, VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
+#endif
     auto optional = [&](const char* name, bool& flag) {
         flag = has_extension(exts, name);
         if (flag) want.push_back(name);
@@ -544,6 +649,9 @@ bool create_device() {
         if ((families[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) ==
             (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT))
             dev.queue_family = i;
+#if defined(__APPLE__)
+    if (dev.queue_family == UINT32_MAX) logf("vk: required queue missing: graphics and compute in one family");
+#endif
     if (dev.queue_family == UINT32_MAX) return false;
     const float priority = 1.0f;
     VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -698,6 +806,10 @@ bool create_device() {
     VkPhysicalDeviceProvokingVertexFeaturesEXT pv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT};
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gpl{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
     void** tail = &f13.pNext;
+#if defined(__APPLE__)
+    VkPhysicalDevicePortabilitySubsetFeaturesKHR portability{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR};
+    if (portability_subset) *tail = &portability, tail = &portability.pNext;
+#endif
     // (longshot: the load at a program's create call makes a pipeline from the caches by its module's identifier, without the
     // program's code: vk_programs.h. Nothing else uses it)
     VkPhysicalDeviceShaderModuleIdentifierFeaturesEXT module_idf{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_MODULE_IDENTIFIER_FEATURES_EXT};
@@ -859,10 +971,17 @@ bool create_device() {
         if (drv.driverID == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA && getenv("shader_spilling_rate"))
             logf("vk: Mesa's Intel compiler spills at rate %s (driconf shader_spilling_rate: 2 unless set)", getenv("shader_spilling_rate"));
     }
+#if defined(__APPLE__)
+    if (const char* missing = darwin_required_feature(f12, f13)) {
+        logf("vk: required device feature missing: %s", missing);
+        return false;
+    }
+#else
     if (!f13.dynamicRendering || !f13.synchronization2 || !f12.timelineSemaphore) {
         logf("vk: the GPU lacks dynamic rendering, synchronization2 or timeline semaphores");
         return false;
     }
+#endif
     mesh.multiviewMeshShader = mesh.primitiveFragmentShadingRateMeshShader = VK_FALSE;   // (not used)
     dev.mesh_shader = dev.mesh_shader && mesh.meshShader && mesh.taskShader;
     // (task and mesh shader counts in pipeline statistics, a feature of their own: RADV has it off on RDNA2, and a query
@@ -989,31 +1108,17 @@ bool create_device() {
     ci.pQueueCreateInfos = qs.data();
     ci.enabledExtensionCount = (uint32_t)want.size();
     ci.ppEnabledExtensionNames = want.data();
-    VkResult made = vkCreateDevice(dev.physical, &ci, nullptr, &dev.device);
-    if (priority_ext) {   // (the queues' global priority, RX_VK_QUEUE_PRIORITY / RX_VK_PRESENT_QUEUE_PRIORITY above)
-        if (made == VK_SUCCESS) {
-            const std::string presents = compute_family == UINT32_MAX ? std::string("the presents on the replay's queue (none of their own)")
-                                         : std::string("the presents' own ") +
-                                               (queue_priority[1].globalPriority ? getenv("RX_VK_PRESENT_QUEUE_PRIORITY") : "unasked");
-            logf("vk: the device was made with the queues' global priority asked (%s; the replay's %s, %s)", priority_ext,
-                 queue_priority[0].globalPriority ? getenv("RX_VK_QUEUE_PRIORITY") : "unasked", presents.c_str());
-        } else {
-            if (policy_rule::queue_priority_refused(made))   // (the spec's: no privilege, or no resources, for the level)
-                logf("vk: vkCreateDevice refused the queues' global priority (VkResult %d): made again without it", (int)made);
-            else
-                logf("vk: vkCreateDevice failed (VkResult %d) with the global priority asked: made again without it, the cause "
-                     "may be another", (int)made);
-            for (auto& x : qs) x.pNext = nullptr;
-            want.erase(std::remove_if(want.begin(), want.end(), [&](const char* w) { return !strcmp(w, priority_ext); }), want.end());
-            ci.enabledExtensionCount = (uint32_t)want.size();
-            ci.ppEnabledExtensionNames = want.data();
-            made = vkCreateDevice(dev.physical, &ci, nullptr, &dev.device);
-        }
-    }
-    if (made != VK_SUCCESS) {
+#if defined(__APPLE__)
+    for (const char* name : want) logf("vk: device extension: %s", name);
+    const VkResult created = vkCreateDevice(dev.physical, &ci, nullptr, &dev.device);
+    logf("vk: vkCreateDevice: %s (%d)", darwin_result_name(created), (int)created);
+    if (created != VK_SUCCESS) return false;
+#else
+    if (vkCreateDevice(dev.physical, &ci, nullptr, &dev.device) != VK_SUCCESS) {
         logf("vk: vkCreateDevice failed");
         return false;
     }
+#endif
 
 
     load_device(dev.device);

@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 48   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows) */
+#define MKWVK_API_VERSION 49   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: macOS Vulkan library and SDL instance extensions) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -397,6 +397,12 @@ typedef struct MkwVkHost {
     /* (version 48, longshot) the game's rows of the Insert menu (game/game.h game_menu_rows, game/menu/): plain data, *count
        of them, which the menu adds to its own at the start (gpu/vk/menu/game_rows.cpp) */
     const struct GameMenuRow *(*game_menu_rows)(int *count);
+#if defined(__APPLE__)
+    /* (version 49, macOS) the library SDL loaded before its window, retained for the process; and SDL's instance
+       extensions captured on the main thread before the renderer starts (1: success, 0: headless) */
+    void *(*vulkan_library)(void);
+    int (*vulkan_extensions)(uint32_t *count, const char *const **names);
+#endif
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

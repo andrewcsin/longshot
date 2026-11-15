@@ -15,6 +15,9 @@
 #include "../gpu/vk/vk_api.h"
 #include "../gpu/vk/dlss_math.h"
 #include "control.h"
+#if defined(__APPLE__)
+#include "posix/darwin_vulkan.h"
+#endif
 #include "../gpu/vk/compat/longshot_env.h"   /* (env_value_off: the switches' one rule) */
 #include "audio_output_devices.h"
 #include "../game/game.h"   /* (the game's hooks this file calls) */
@@ -523,6 +526,9 @@ static const MkwVkHost vk_host = {
 #endif
     host_romfs_read, host_romfs_free,   /* (version 46, longshot: the RomFS through host/romfs.h; 47: its only way) */
     game_menu_rows,   /* (version 48, longshot: the game's Insert menu rows, game/menu/) */
+#if defined(__APPLE__)
+    hos_darwin_vulkan_library, hos_darwin_vulkan_extensions,
+#endif
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

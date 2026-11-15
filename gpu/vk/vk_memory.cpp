@@ -2127,11 +2127,13 @@ uint64_t memory_in_place_writer_part(uint64_t guest, uint64_t size, uint64_t who
     // seen here: one written before its range's read waited (a range widened since, or a page tracked later) has no part known,
     // and the read waits for the whole submission, as before. The pages an older submission wrote are done with any part of
     // this one: the recordings' timeline is in order. A mirror's pages: the caller's part)
+    // (a write over 1 MiB is noted in early_pages but not in wb_pages (note_direct_write): its page's early entry counts even where
+    // wb_pages names an older submission, or a later part of the same submission is missed. zeldaootr's review of
+    // https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/303, finding 1)
     for (uint64_t pg = guest >> kPageShift; pg <= (guest + size - 1) >> kPageShift; pg++) {
-        if (wb_pages.get(pg) != whole || wb_parts.get(pg)) continue;
         const auto it = early_pages.find(pg);
-        if (it == early_pages.end() || it->second.value != whole) return 0;
-        part = std::max(part, it->second.part);
+        if (it != early_pages.end() && it->second.value == whole) { part = std::max(part, it->second.part); continue; }
+        if (wb_pages.get(pg) == whole && !wb_parts.get(pg)) return 0;
     }
     return part;
 }

@@ -3,7 +3,8 @@ textures' compaction has a pass open (after Project ReLink 31689010, 5224e821). 
 
 - texture_frame's dead images and the render-target pool's trimmed ones go to the reaper, with their views, buffer and memory;
 - the reaper frees only while no pass is open, under the lock a pass takes before vmaBeginDefragmentationPass and holds until
-  vmaEndDefragmentationPass, so a pass waits for the one free in flight and no free comes inside it;
+  vmaEndDefragmentationPass, so a pass waits for the one free in flight and no free comes inside it; each free outside
+  the lock, so the render thread never waits for the queue;
 - RX_VK_REAPER=0 destroys them at once, as before.
 
 python -I -B tests/test_image_reaper.py
@@ -43,8 +44,14 @@ class ImageReaperTests(unittest.TestCase):
         reaper = block(self.vma, "void reaper()")
         self.assertIn("reap_cv.wait(lk, [] { return !reap_queue.empty() && !compact_in_pass; });", reaper)
         self.assertLess(reaper.index("std::unique_lock lk(reap_mu);"), reaper.index("reap(r);"))
+        # (the free outside the lock, so the render thread hands more over meanwhile; marked in flight under it, and a pass
+        # that begins waits for it: held through the queue, destroy_image_later waited for every free before its own)
+        order = [reaper.index(x) for x in ("reaping = true;", "lk.unlock();", "reap(r);", "lk.lock();", "reaping = false;",
+                                           "reap_done_cv.notify_one();")]
+        self.assertEqual(order, sorted(order))
         begin = block(self.vma, "bool image_compact_pass(")
-        self.assertLess(begin.index("std::unique_lock rk(reap_mu);"), begin.index("vmaBeginDefragmentationPass"))
+        self.assertLess(begin.index("std::unique_lock rk(reap_mu);"), begin.index("reap_done_cv.wait(rk, [] { return !reaping; });"))
+        self.assertLess(begin.index("reap_done_cv.wait(rk, [] { return !reaping; });"), begin.index("vmaBeginDefragmentationPass"))
         self.assertLess(begin.index("vmaBeginDefragmentationPass"), begin.index("compact_in_pass = true;"))
         end = block(self.vma, "bool image_compact_pass_end(")
         locked = end[end.index("std::lock_guard rk(reap_mu);"):end.index("reap_cv.notify_one();")]

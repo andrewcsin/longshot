@@ -206,7 +206,9 @@ VmaDefragmentationPassMoveInfo compact_pass{};
 bool compact_in_pass = false;
 // (the reaper's, destroy_image_later: its frees and a pass take turns; a pass waits for the one free in flight)
 std::mutex reap_mu;
-std::condition_variable reap_cv;
+std::condition_variable reap_cv;        // (the reaper's: something handed over, or a pass ended)
+std::condition_variable reap_done_cv;   // (a pass's: the free in flight is done)
+bool reaping = false;                   // (under reap_mu: the reaper is freeing one, outside the lock)
 bool compact_over(uint64_t* freed_bytes, uint32_t* freed_blocks) {
     VmaDefragmentationStats st{};
     vmaEndDefragmentation(vma, compact_ctx, &st);
@@ -229,6 +231,7 @@ bool image_compact_pass(std::vector<ImageMove>& moves, uint64_t* freed_bytes, ui
     moves.clear();
     if (!compact_ctx || compact_in_pass) return false;
     std::unique_lock rk(reap_mu);   // (nothing freed by the reaper from here until the pass ends: image_compact_pass_end)
+    reap_done_cv.wait(rk, [] { return !reaping; });   // (the one free in flight, done first)
     const VkResult r = vmaBeginDefragmentationPass(vma, compact_ctx, &compact_pass);
     if (r != VK_INCOMPLETE) return compact_over(freed_bytes, freed_blocks);   // (VK_SUCCESS: nothing left to move; or an error)
     compact_in_pass = true;
@@ -336,8 +339,16 @@ void reaper() {
         reap_cv.wait(lk, [] { return !reap_queue.empty() && !compact_in_pass; });
         Reaped r = std::move(reap_queue.front());
         reap_queue.pop_front();
-        reap(r);   // (under the lock: a pass that begins waits for this one)
+        // (freed outside the lock, so that the render thread hands more over meanwhile: under it, the lock was held through
+        // the whole queue, and destroy_image_later waited for every free before its own, as on the render thread before. A
+        // pass that begins waits for this one: reaping, image_compact_pass)
+        reaping = true;
+        lk.unlock();
+        reap(r);
         st_reaped.fetch_add(1, std::memory_order_relaxed);
+        lk.lock();
+        reaping = false;
+        reap_done_cv.notify_one();
     }
 }
 bool reaper_on() {

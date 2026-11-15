@@ -1155,12 +1155,13 @@ u32 ScopeNesting(std::span<const u32> code) {
 }
 
 u32 BoundScopeNesting(std::vector<u32>& code, u32 levels) {
-    std::vector<u32> work{code}, next;
+    std::vector<u32> work, next;
+    const std::vector<u32>* current{&code};   // (the module as it stands: code until a construct moves, then work)
     std::vector<u32> left;   // (functions no construct of which could be moved)
     u32 moved{}, before{}, after{};
     for (u32 round = 0; round < 1024; ++round) {
         Module m;
-        if (!Parse(work, m)) break;
+        if (!Parse(*current, m)) break;
         std::vector<Shape> shapes(m.functions.size());
         std::vector<u8> known(m.functions.size(), 0);
         u32 deepest{};
@@ -1184,6 +1185,7 @@ u32 BoundScopeNesting(std::vector<u32>& code, u32 levels) {
         }
         if (!outlined) break;
         work.swap(next);
+        current = &work;
         ++moved;
     }
     scope_bound.deepest = std::max(scope_bound.deepest, before);

@@ -19,7 +19,9 @@
 // - the work list puts the noted graphics pipelines first, then the mesh fallback programs and then the compute programs
 //   by the size of their SPIR-V, and what an earlier run found slow (longshot_pipelines.bin.slow) last (order);
 // - a compile running for longer than the slow time is named while it runs, at the slow time and each doubling of it, and
-//   again when it ends, with its kind, key, variant, stage and SPIR-V words (Watch), and written to the slow list.
+//   again when it ends, with its kind, key, variant, stage and SPIR-V words (Watch), and written to the slow list;
+// - at most a few compiles of a giant's SPIR-V are in flight at once, before the game and behind it; one more is deferred,
+//   never dropped, while the workers take the smaller items, and taken as soon as one of them ends (Giants).
 // Every other driver keeps Rule::Classic, which is the rule as it was, and none of the rest.
 //
 // No Vulkan here: tests/test_precompile_handoff.py runs it with a create that blocks.
@@ -32,6 +34,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <string>
@@ -136,6 +139,133 @@ private:
 
 /// Behind the game: a quarter of the CPUs, two to four (vk_draw.cpp prepare_run's in play)
 inline unsigned behind_workers(unsigned hardware) { return std::clamp(std::max(1u, hardware) / 4, 2u, 4u); }
+
+/// worker_caches::claim without going past total: the first item of the next run and *n how many, or total when none is left
+/// (next then stays where it is). A worker that has nothing left to build says so itself, by adding one to next as it leaves:
+/// the wait's "every worker ran out" (next >= total + threads) then still counts only workers that have left, while another
+/// one waits to build a giant compile it deferred (Giants)
+inline size_t claim_below(std::atomic<size_t>& next, const std::vector<uint32_t>& end, size_t total, size_t* n) {
+    size_t at = next.load(std::memory_order_relaxed);
+    for (;;) {
+        if (at >= total) return total;
+        const size_t take = at < end.size() ? end[at] - at : 1;
+        if (next.compare_exchange_weak(at, at + take, std::memory_order_relaxed)) {
+            *n = take;
+            return at;
+        }
+    }
+}
+
+/// RX_VK_GIANT_COMPILES: how many giant compiles may be in flight at once, 4 unset (one worker of a phase always kept for the
+/// smaller items: Giants::limit_for); 0: no bound
+inline unsigned giant_compiles(const char* e) { return e && *e ? (unsigned)std::strtoul(e, nullptr, 10) : 4u; }
+/// RX_VK_GIANT_WORDS: a compile of more SPIR-V words than this is a giant one, 100,000 unset
+inline uint64_t giant_words(const char* e) { return e && *e ? (uint64_t)std::strtoull(e, nullptr, 10) : 100000ull; }
+
+/// The giant compiles: at most limit of them in flight at once among the precompile's workers, before the game and behind it. On
+/// the Mac's cold start 14 (reports/2026-11-14-mac-startup-14.md) 13 compute compiles of 122k-209k SPIR-V words were in flight
+/// together, each for 205-274 s, while the other programs went at 0.1-0.3 a second, and Metal's compiler service aborted twice
+/// (LLVM bad_alloc). A giant claimed while limit are in flight is deferred, never dropped: its worker takes the next item
+/// instead, and the deferred ones are taken first, in the order they were deferred, by whichever worker asks once a giant has
+/// ended. A worker with nothing else to take waits for that (Got::Wait) and leaves only when no giant is deferred (Got::None), so
+/// every deferred one is built by a worker still there: the one that deferred it at the latest. The limit is the phase's
+/// (phase): giants never hold every worker of it
+class Giants {
+public:
+    Giants(unsigned cap, uint64_t words, unsigned workers) : cap_(cap), words_(words), limit_(limit_for(cap, workers)) {}
+    /// The bound in a phase of this many workers: cap, but never every worker (workers - 1), and at least 1; 0 when cap is 0
+    /// (no bound). The precompile's 16 workers on an M4 Max: 4; the 4 behind the game: 3
+    static unsigned limit_for(unsigned cap, unsigned workers) {
+        return cap ? std::max(1u, std::min(cap, workers ? workers - 1 : 0u)) : 0u;
+    }
+    /// The workers of the phase now: the precompile's until the hand-off, then the share behind the game (Behind::start). Giants
+    /// already in flight over the new limit finish; no more starts until they are under it
+    void phase(unsigned workers) {
+        std::lock_guard lk(mu_);
+        limit_ = limit_for(cap_, workers);
+    }
+    unsigned limit() const {
+        std::lock_guard lk(mu_);
+        return limit_;
+    }
+    unsigned cap() const { return cap_; }
+    uint64_t words() const { return words_; }
+    bool giant(uint64_t w) const { return cap_ && w > words_; }
+    enum class Got { Run, Wait, None };
+    /// The next run for a worker. claim(&n): the first item of the next run in the order and n, or total when none is left
+    /// (claim_below); words_of(at): the SPIR-V words of the run at at; deferred(at, count): once for each run deferred, count
+    /// being how many have been so far. Run: the run in *at and *n, *held when it is a giant's (one of the limit's places, until
+    /// end()); Wait: nothing left to hand out, but a giant deferred and no place free (ask again shortly); None: nothing left
+    template <class Claim, class WordsOf, class Deferred>
+    Got next(Claim&& claim, size_t total, WordsOf&& words_of, Deferred&& deferred, size_t* at, size_t* n, bool* held) {
+        *held = false;
+        {
+            std::lock_guard lk(mu_);
+            if (!deferred_.empty() && running_ < limit_) {
+                *at = deferred_.front().first, *n = deferred_.front().second;
+                deferred_.pop_front();
+                running_++, peak_ = std::max(peak_, running_);
+                *held = true;
+                return Got::Run;
+            }
+        }
+        for (;;) {
+            size_t take = 1;
+            const size_t i = claim(&take);
+            if (i >= total) {
+                std::lock_guard lk(mu_);
+                return deferred_.empty() ? Got::None : Got::Wait;
+            }
+            if (!giant(words_of(i))) {
+                *at = i, *n = take;
+                return Got::Run;
+            }
+            size_t count = 0;
+            {
+                std::lock_guard lk(mu_);
+                if (running_ < limit_) {
+                    running_++, peak_ = std::max(peak_, running_);
+                    *at = i, *n = take, *held = true;
+                    return Got::Run;
+                }
+                deferred_.emplace_back(i, take);
+                count = ++ever_;
+            }
+            deferred(i, count);
+        }
+    }
+    /// A giant's run done (or left): its place free
+    void end() {
+        std::lock_guard lk(mu_);
+        if (running_) running_--;
+    }
+    unsigned running() const {
+        std::lock_guard lk(mu_);
+        return running_;
+    }
+    /// The most giants that were in flight at once
+    unsigned peak() const {
+        std::lock_guard lk(mu_);
+        return peak_;
+    }
+    /// Deferred and not taken yet; deferred in all
+    size_t waiting() const {
+        std::lock_guard lk(mu_);
+        return deferred_.size();
+    }
+    size_t deferred_in_all() const {
+        std::lock_guard lk(mu_);
+        return ever_;
+    }
+
+private:
+    mutable std::mutex mu_;
+    const unsigned cap_;
+    const uint64_t words_;
+    unsigned limit_, running_ = 0, peak_ = 0;
+    std::deque<std::pair<size_t, size_t>> deferred_;
+    size_t ever_ = 0;
+};
 
 /// The precompile's wait on the calling thread, while its workers build: tick() then sleep() (100 ms) each round; it ends when
 /// every item is done, when stopped(), when the workers ran out of items, or when due() says the rest go on behind the game:

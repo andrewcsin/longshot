@@ -32,6 +32,9 @@ static struct {
     uint32_t kit_offer, kit_epoch;
     uint64_t kit_session, kit_generation;
     unsigned applied[COOP_CAT_N], applied_total;
+    unsigned ring_waits, mend_lift, mend_magic;
+    uint64_t ring_said;
+    int mend_lift_rank, mend_magic_to;
 } G;
 static CoopOffer current;
 static CoopView room;
@@ -71,6 +74,10 @@ static const GFlag *flag_by_hash(uint32_t hash) { return hash == flag.hash ? &fl
 static int int_pending(Ctx *ctx, uint64_t mgr, uint32_t hash) { (void)ctx; (void)mgr; (void)hash; guest_calls++; return 0; }
 static int32_t raw_of(Ctx *ctx, const GFlag *f) { (void)ctx; (void)f; guest_calls++; return 0; }
 static int apply_value(const GFlag *f, const CoopApply *value, int32_t raw, int32_t *out) { (void)raw; *out = value->value; return f != NULL; }
+static int mends;
+static void mend_note(uint32_t hash, int32_t value) { (void)hash; (void)value; }
+static int mend_lift(Ctx *ctx, uint64_t mgr) { (void)ctx; (void)mgr; if (!G.mend_lift) return 0; assert(locked); mends++; return 1; }
+static int mend_magic(Ctx *ctx, uint64_t mgr) { (void)ctx; (void)mgr; if (!G.mend_magic) return 0; assert(locked); mends += 10; return 1; }
 static int set_flag(Ctx *ctx, uint64_t mgr, int integer, uint32_t hash, int32_t value) {
     (void)ctx; (void)mgr; (void)integer; assert(locked && hash == 123 && value == 1); writes++; guest_calls++; return 1;
 }
@@ -144,6 +151,12 @@ int main(void) {
     current.presence_accepted = 0;
     gameplay_context_locked(); assert(!G.gameplay.context.capabilities); // a kit stamp cannot revive revoked see/talk consent
     assert(!untaken);
+    // what the room's items still need (lift grade, meter) is asked through the same writer's ticket, once a frame, only while it is held
+    temporary = 0; current.accepted = 1; current.presence_accepted = 1; G.gate = 1; G.mend_lift = G.mend_magic = 0;
+    apply(&ctx, 1234); assert(mends == 0 && !locked);   // nothing waits for a mend: no request
+    G.mend_lift = 5; apply(&ctx, 1234); assert(mends == 1 && !locked);
+    G.mend_lift = 0; G.mend_magic = 5; apply(&ctx, 1234); assert(mends == 11 && !locked);
+    G.gate = 0; G.mend_lift = 5; apply(&ctx, 1234); assert(mends == 11 && !locked);   // no ticket (the game is not being played): none
     puts("PASS: actual progress apply uses one registered writer; off, revoked queued ticket, revoked acceptance and invalid game context make no native calls");
 }
 '''

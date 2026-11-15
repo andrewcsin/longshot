@@ -284,10 +284,10 @@ def main():
             else:                                                      # (the code under test sits beside the mutated header, so it takes that one)
                 shutil.copy(host / "coop_players.c", temp / "coop_players.c")
                 sources = [temp / "coop_players.c"]
-        exe = temp / "coop_players_link_test"
-        base = [a.cc, "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror"] + includes + [str(root / "tests" / "coop_players_link_test.c")] + [str(s) for s in sources] + [
+        exe = temp / "coop_players_link_test.exe"
+        base = [a.cc, "-std=gnu11", "-D_CRT_SECURE_NO_WARNINGS", "-O1", "-g", "-Wall", "-Wextra", "-Werror"] + includes + [str(root / "tests" / "coop_players_link_test.c")] + [str(s) for s in sources] + [
             str(host / "coop_proto.c"), str(root / "third_party" / "monocypher" / "monocypher.c"), "-lm", "-o", str(exe)]
-        tries = [["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"], []]
+        tries = [["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"], []] if os.name != "nt" else [[]]
         for i, extra in enumerate(tries):
             r = subprocess.run(base[:1] + extra + base[1:], capture_output=True, text=True, timeout=300)
             if r.returncode == 0:

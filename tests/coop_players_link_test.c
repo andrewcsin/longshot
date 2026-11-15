@@ -8,6 +8,9 @@
    flags map` and `F time`, in time order) through coop_players_receive and coop_players_show_info, one line out for each F: the
    status, the place, the kind of placement and the delay behind; tests/test_coop_players_link.py compares that with an independent
    model of the rule. */
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>

@@ -24,6 +24,7 @@
 #include "hos.h"
 #include "hos_paths.h"
 #include "options_path.h"
+#include "options_read.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -185,16 +186,10 @@ static int auto_face(const char *name, int sdl, int type) {
 
 /* HOS_PROMPT_* (faces[]) */
 static int choose_face(const char *dir) {
-    char path[MAX_PATH], line[80];
-    int choice = 0;
+    char path[MAX_PATH];
     snprintf(path, sizeof path, "%sprompts/keyboard", dir);
     keyboard_built = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
-    FILE *f = fopen(hos_options_file(), "r");   /* (host/options_path.c) */
-    if (f) {
-        while (fgets(line, sizeof line, f))
-            if (!strncmp(line, "button_prompts=", 15)) choice = atoi(line + 15);
-        fclose(f);
-    }
+    const int choice = hos_options_int("button_prompts", 0);
     if (choice >= 1 && choice <= HOS_PROMPT_N) return choice - 1;
     /* Auto: the first controller SDL opens (it scans every second: up to 1.5 s for one, at the game's start) */
     char name[128] = "";

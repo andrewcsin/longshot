@@ -77,7 +77,7 @@ extern std::atomic<bool> par_active;   // (vk_replay.cpp: a parallel replay's se
     V(vkCmdDispatch) V(vkCmdDispatchIndirect)                                                                                      \
     A(vkCmdCopyBuffer) A(vkCmdCopyBufferToImage) A(vkCmdCopyImageToBuffer) A(vkCmdCopyImage) A(vkCmdBlitImage) A(vkCmdResolveImage) \
     A(vkCmdClearColorImage) A(vkCmdClearDepthStencilImage) A(vkCmdClearAttachments) V(vkCmdFillBuffer) A(vkCmdUpdateBuffer)          \
-    V(vkCmdBeginQuery) V(vkCmdEndQuery)                                                                                            \
+    V(vkCmdBeginQuery) V(vkCmdEndQuery) A(vkCmdExecuteCommands)                                                                    \
     V(vkCmdBindPipeline) A(vkCmdBindDescriptorSets) V(vkCmdBindIndexBuffer) A(vkCmdBindVertexBuffers2) A(vkCmdPushConstants)        \
     A(vkCmdPushDescriptorSetKHR) V(vkCmdBindIndexBuffer2KHR)                                                                      \
     A(vkCmdSetViewport) A(vkCmdSetScissor) A(vkCmdSetViewportWithCount) A(vkCmdSetScissorWithCount) A(vkCmdSetBlendConstants)       \
@@ -1005,6 +1005,13 @@ RX_REC_PACKER void pk_vkCmdCopyBuffer(VkCommandBuffer cb, VkBuffer src, VkBuffer
     e.emit(OP_vkCmdCopyBuffer, [=] { ::vkx::vkCmdCopyBuffer(cb, src, dst, n, c); }, [&] { ::vkx::vkCmdCopyBuffer(cb, src, dst, n, r); });
 }
 inline constexpr auto& rx_vkCmdCopyBuffer = Route<::vkx::vkCmdCopyBuffer, pk_vkCmdCopyBuffer>::call;
+
+RX_REC_PACKER void pk_vkCmdExecuteCommands(VkCommandBuffer cb, uint32_t n, const VkCommandBuffer* cbs) {   // (MeshBatch's segments)
+    Enc e;
+    const VkCommandBuffer* c = e.dup(cbs, n);
+    e.emit(OP_vkCmdExecuteCommands, [=] { ::vkx::vkCmdExecuteCommands(cb, n, c); }, [&] { ::vkx::vkCmdExecuteCommands(cb, n, cbs); });
+}
+inline constexpr auto& rx_vkCmdExecuteCommands = Route<::vkx::vkCmdExecuteCommands, pk_vkCmdExecuteCommands>::call;
 
 RX_REC_PACKER void pk_vkCmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImageLayout layout, uint32_t n,
                                       const VkBufferImageCopy* r) {

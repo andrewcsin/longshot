@@ -46,6 +46,7 @@ inline void note_work() {
 #define vkCmdUpdateBuffer(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdUpdateBuffer(__VA_ARGS__))
 #define vkCmdBeginQuery(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdBeginQuery(__VA_ARGS__))
 #define vkCmdEndQuery(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdEndQuery(__VA_ARGS__))
+#define vkCmdExecuteCommands(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdExecuteCommands(__VA_ARGS__))
 
 // (RX_VK_RECORDER) the calls that set state, bind or mark: not work (no count), but in the command buffer in order with the work, so
 // through the recorder too

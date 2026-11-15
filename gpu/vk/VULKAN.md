@@ -158,6 +158,18 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   area within the renderer's allowance; where it is held back, the header's area word is what the list covers, so the
   corners past it are cut and the census counts them (`provoking_fallback`; the `vk: provoking vertex` line counts the cut
   draws).
+- **Mesh fallback batches** (MoltenVK only; `mesh_batch.h`, `RX_VK_MESH_BATCH`): each fallback draw ends the pass for its
+  argument conversion and dispatches, which on Apple's tile GPUs stores and loads every attachment. Instead, the first
+  fallback draw of a pass opens it in a secondary command buffer; a later fallback draw on the same targets joins it when
+  no draw of the pass may write memory, its program may not either, and it samples no attachment the pass wrote: its
+  conversion and dispatches go into the primary, before the pass (whose rendering is begun only when it ends), into a
+  records set of its own (sized as the set it would use, so the same area and rotation), and its draw into a new segment
+  (secondary command buffer). When the pass ends, the primary begins the rendering
+  (`VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT`), executes the segments and ends it. Each segment begins as the
+  pass would begin without batching (its written and sampled targets from nothing), so the hazard rule decides alike, and a
+  draw sampling an attachment written in an earlier segment makes its segment a pass of its own, after a full barrier: every
+  read sees what it sees without batching. What a draw keeps bound is carried into each new command buffer
+  (`desc_carry`). A `vk: mesh batch` line with the frame statistics counts the batches, the pass ends saved and the refusals.
 - **Quads** have no Vulkan topology: each becomes two triangles, `{v0, v1, v2, v0, v2, v3}` (`quad_draws.h`), drawn as a
   triangle list. A direct quad draw's indices are made in the recording's stream. Pipelines provoke the last vertex where
   the device has `VK_EXT_provoking_vertex` (NVN's convention); on Apple without it (MoltenVK 1.4.2 offers it only with

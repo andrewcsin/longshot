@@ -237,7 +237,11 @@ class PR(unittest.TestCase):
         self.assertEqual(self.run_forge("pr", "create", "fix", "--title", "WIP: fix: y", "--wip")[0], 0)
         self.assertEqual(self.forgejo.prs[1]["title"], "WIP: fix: x")
         self.assertEqual(self.forgejo.prs[1]["body"], "b")
-        self.assertEqual([m for m, _, _ in self.forgejo.writes()], ["POST", "POST", "PATCH"], "only the template is filled")
+        # (every create edits the PR once, to allow maintainer edits; only the template-filled one changes the body)
+        self.assertEqual([(m, sorted(b)) for m, _, b in self.forgejo.writes()],
+                         [("POST", ["base", "body", "head", "title"]), ("PATCH", ["allow_maintainer_edit"]),
+                          ("POST", ["base", "body", "head", "title"]), ("PATCH", ["allow_maintainer_edit", "body"])])
+        self.assertTrue(all(b["allow_maintainer_edit"] for m, _, b in self.forgejo.writes() if m == "PATCH"))
         self.assertEqual(self.forgejo.prs[2]["title"], "WIP: fix: y")
 
     def test_create_ready_needs_a_complete_description(self):

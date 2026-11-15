@@ -96,6 +96,17 @@ int hos_gpu_guest_ranges(uint64_t (*out)[2], int max);
 /* The soft write watch's marks (rt/a64.h A64_MARK, hos_mark_written) over the GPU-visible ranges, read and cleared:
    the Vulkan back end's own collection (gpu/render's rx_collect_written works only with the WebGPU renderer started).
    One consumer: with Vulkan the WebGPU renderer never runs. */
+#if defined(__APPLE__)
+/* (macOS) Writers publish individual atomic bytes. Bulk memcpy/word loads race those
+   stores in the C memory model, even on hosts with naturally atomic word loads.
+   Keep the wide zero-skip, but read at the writer's exact atomic granule. */
+static inline int marks_clear(const uint8_t *m, size_t n) {
+    for (size_t i = 0; i < n; i++)
+        if (__atomic_load_n(&m[i], __ATOMIC_RELAXED)) return 0;
+    return 1;
+}
+#define HOS_MARKS_VECTOR 0   /* (the byte walk above: the vector walk is not built into a Mac binary) */
+#else
 /* (256 marks, none set? Read as 32 words in one pass the compiler makes four AVX2 loads of: most of the ranges hold no
    mark at a submit, and at 32 marks a step the walk itself, not the memory, was what a scan cost) */
 static inline int marks_clear_256(const uint8_t *m) {
@@ -217,6 +228,7 @@ static inline uint64_t marks_from(uint64_t p, uint64_t p1) {
     return (marks_set64(&a64_dirty[w]) >> (p - w)) & ((1ull << (p1 - p)) - 1);
 }
 #endif
+#endif
 static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **pages) {
     /* (HOS_COLLECT_WIDE=0: 32 marks a step at most, as before; the pages found are the same either way, so HOS_AB may flip it
        between two walks: host/hos_ab.c) */
@@ -241,8 +253,14 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
 #endif
     size_t n = 0, cap = 4096;
     uint32_t *out = malloc(cap * sizeof *out);
+#if defined(__APPLE__)
+    if (!out) { hos_fatal(NULL, "mem: dirty-page collection allocation failed"); *pages = NULL; return -1; }
+#endif
     for (int r = 0; r < nranges; r++) {
         const uint64_t lo = ranges[r][0], hi = ranges[r][1] < hos_guest_size() ? ranges[r][1] : hos_guest_size();
+#if defined(__APPLE__)
+        if (lo >= hi) continue;   /* (an empty range consumes no mark) */
+#endif
         uint64_t p1 = (hi + 4095) >> 12;
         if (p1 > A64_DIRTY_PAGES) p1 = A64_DIRTY_PAGES;
 #if HOS_MARKS_VECTOR
@@ -268,6 +286,20 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
             } else
 #endif
             {
+#if defined(__APPLE__)
+                if (wide && !(p & 255) && p + 256 <= p1 && marks_clear(&a64_dirty[p], 256)) {   /* (256 pages at a time while none is marked) */
+                    p += 256;
+                    continue;
+                }
+                if (!(p & 31) && p + 32 <= p1 && marks_clear(&a64_dirty[p], 32)) {
+                    p += 32;
+                    continue;
+                }
+                if (!(p & 7) && p + 8 <= p1 && marks_clear(&a64_dirty[p], 8)) {
+                    p += 8;
+                    continue;
+                }
+#else
                 if (wide && !(p & 255) && p + 256 <= p1 && marks_clear_256(&a64_dirty[p])) {   /* (256 pages at a time while none is marked) */
                     p += 256;
                     continue;
@@ -288,9 +320,19 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
                         continue;
                     }
                 }
+#endif
             }
             if (__atomic_load_n(&a64_dirty[p], __ATOMIC_RELAXED) && __atomic_exchange_n(&a64_dirty[p], 0, __ATOMIC_ACQUIRE)) {
+#if defined(__APPLE__)
+                if (n == cap) {
+                    uint32_t *next = realloc(out, (cap * 2) * sizeof *out);
+                    if (!next) { hos_fatal(NULL, "mem: dirty-page collection growth failed"); free(out); *pages = NULL; return -1; }
+                    out = next;
+                    cap *= 2;
+                }
+#else
                 if (n == cap) out = realloc(out, (cap *= 2) * sizeof *out);
+#endif
                 out[n++] = (uint32_t)p;
             }
             p++;
@@ -308,11 +350,22 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
 static int64_t host_collect(uint32_t **pages) {
     static uint64_t (*ranges)[2];
     if (!ranges) ranges = malloc(sizeof *ranges * 4096);
+#if defined(__APPLE__)
+    if (!ranges) { hos_fatal(NULL, "mem: GPU range collection allocation failed"); *pages = NULL; return -1; }
+    hos_posix_guest_watch_mark();
+#endif
     return collect_in(ranges, hos_gpu_guest_ranges(ranges, 4096), pages);
 }
 /* (only within the given guest ranges: the submit-time capture of the mirrored pools, a small part of the 20 ms the
    whole collection takes) */
+#if defined(__APPLE__)
+static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) {
+    hos_posix_guest_watch_mark();
+    return collect_in(ranges, n, pages);
+}
+#else
 static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) { return collect_in(ranges, n, pages); }
+#endif
 #else
 static int64_t host_collect(uint32_t **pages) {
     int64_t n = -1;

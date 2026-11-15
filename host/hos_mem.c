@@ -229,6 +229,12 @@ static uint64_t region_alloc(uint64_t size, uint64_t align, int boot_output, int
 }
 
 uint64_t hos_region_alloc(uint64_t size, uint64_t align) {
+#if defined(__APPLE__)
+    if (!size || size > HOS_SPACE_END - 0xFFF || (align && (align & (align - 1)))) {
+        hos_fatal(NULL, "invalid address-region size/alignment");
+        return 0;
+    }
+#endif
     return region_alloc(size, align, 0, 0);
 }
 
@@ -246,6 +252,18 @@ static void pages_mark_used_locked(uint64_t addr, uint64_t size) {
     for (uint64_t p = addr >> 12; p < (addr + size + 0xFFF) >> 12 && p < (1ULL << 20); p++) pages_used[p >> 6] |= 1ULL << (p & 63);
 }
 
+#if defined(__APPLE__)
+/* (macOS) 0 once the whole 4 KB pages inside [addr, addr + size) read as zero: the canonical owner
+   (host/posix/darwin_guest_mem.c) discards them, or zeroes them in place under a GPU import's pin; nonzero if that failed */
+static int discard_pages(uint64_t addr, uint64_t size) {
+    if (!hos_guest_range(addr, size)) return -1;   /* (guest pages only) */
+    const uint64_t lo = (addr + 0xFFF) & ~0xFFFULL, hi = (addr + size) & ~0xFFFULL;
+    static int keep = -1;
+    if (keep < 0) keep = env_on("HOS_KEEP_FREED_PAGES");
+    if (hi <= lo || keep) return 0;
+    return hos_posix_guest_discard(GP(lo), (size_t)(hi - lo));
+}
+#else
 static void discard_pages(uint64_t addr, uint64_t size) {
     if (!hos_guest_range(addr, size)) return;   /* (longshot: guest pages only; Linux's discard zeroes what it is given) */
     const uint64_t lo = (addr + 0xFFF) & ~0xFFFULL, hi = (addr + size) & ~0xFFFULL;
@@ -280,20 +298,10 @@ static void discard_pages(uint64_t addr, uint64_t size) {
         VirtualAlloc(GP(lo), (SIZE_T)(hi - lo), MEM_RESET, PAGE_READWRITE);
 #elif !defined(__EMSCRIPTEN__)
     extern int hos_posix_guest_discard(void *p, size_t n);   /* (hos_main.c: MADV_REMOVE on the memfd window) */
-    extern int rx_guest_imported(uint64_t lo, uint64_t hi);
-    /* (pages a dma-buf import holds stay where they are, zeroed: a hole punched under one would leave the GPU on
-       the old pages and the game on new ones) */
-    if (rx_guest_imported(lo, hi)) memset(GP(lo), 0, (size_t)(hi - lo));
-#if defined(__APPLE__)
-    else if (hos_posix_guest_discard(GP(lo), (size_t)(hi - lo)))
-        hos_fatal(NULL, "mem: cannot discard guest pages at %#llx (%#llx bytes)",
-                  (unsigned long long)lo, (unsigned long long)(hi - lo));
-#else
-    else hos_posix_guest_discard(GP(lo), (size_t)(hi - lo));
-#endif
-#endif
+    hos_posix_guest_discard(GP(lo), (size_t)(hi - lo));
 #endif
 }
+#endif
 
 /* (longshot) the address regions (hos_region_alloc's), at most cap of them into out ({start, end}); how many there are. For
    host/prompts.c: where the game keeps its resources */
@@ -335,7 +343,16 @@ void hos_region_free(uint64_t addr) {
         return;
     }
     const int away = hos_vcore_away();
+#if defined(__APPLE__)
+    /* (macOS: one canonical owner discards the pages against the import-pin ledger; the address stays listed above,
+       so no allocation can publish a replacement while the old free still owns the bytes) */
+    if (discard_pages(addr, size)) {   /* (nothing for a region of no size) */
+        hos_fatal(NULL, "mem: cannot discard guest region at %#llx", (unsigned long long)addr);
+        return;
+    }
+#else
     discard_pages(addr, size);   /* (nothing for a region of no size) */
+#endif
     LOCK();
     for (int i = 0; i < nregions; i++) {
         if (regions[i].addr == addr && regions[i].freeing) {
@@ -369,6 +386,9 @@ int hos_mem_mapped(uint64_t addr, uint64_t n) {
 void hos_mark_written(const void *p, size_t n) {
     const uintptr_t a = (uintptr_t)p - (uintptr_t)A64_MEM;
     if (!n || (uintptr_t)p < (uintptr_t)A64_MEM || a >= HOS_GUEST_SPACE) return;
+#if defined(__APPLE__)
+    if (n > HOS_GUEST_SPACE - a) n = (size_t)(HOS_GUEST_SPACE - a);
+#endif
     for (uintptr_t q = a >> 12; q <= (a + n - 1) >> 12 && q < A64_DIRTY_PAGES; q++)
         __atomic_store_n(&a64_dirty[q], 1, __ATOMIC_RELEASE);
 }
@@ -550,6 +570,17 @@ HLE(_ZN2nn2os19AllocateMemoryPagesEmm) {
         UNLOCK();
     }
     static int zero_all = -1;
+#if defined(__APPLE__)
+    /* The native reservation is committed already. A repeated 4 KiB allocation
+       must not erase live bytes, even below the old 4 GiB used-page bitmap.
+       Free completed its exact zeroing before dropping this same ownership lock. */
+    (void)end;
+    LOCK();
+    if (zero_all < 0) zero_all = env_on("HOS_ZERO_ALL_PAGES");
+    hos_commit(a, n);
+    if (zero_all) memset(GP(a), 0, n);
+    UNLOCK();
+#else
     if (zero_all < 0) zero_all = env_on("HOS_ZERO_ALL_PAGES");
     if (end > (1ULL << 32) && !zero_all) {
         /* (mkw-recomp) above 4 GB the used-page bitmap does not reach, and zeroing the whole range wiped live data
@@ -582,6 +613,7 @@ HLE(_ZN2nn2os19AllocateMemoryPagesEmm) {
         else
             for (int i = 0; i < nruns; i++) memset(GP(runs[i][0]), 0, runs[i][1] - runs[i][0]);
     }
+#endif
     HOS_WRITTEN(GP(a), n);
     hos_output_page_change_end();
     RET(0);
@@ -607,6 +639,15 @@ HLE(_ZN2nn2os15FreeMemoryPagesEmm) {
     mapped_bytes -= (uint64_t)pages_count_locked(ARG(0), ARG(1), 0);
     pages_report_locked();
     UNLOCK();
+#if defined(__APPLE__)
+    /* (macOS: one canonical owner discards guest pages against the import-pin ledger, active and retired imports alike;
+       the renderer's overlap query is not a pin) */
+    const uint64_t lo = (ARG(0) + 0xFFF) & ~0xFFFULL, hi = (ARG(0) + ARG(1)) & ~0xFFFULL;
+    const int failed = ARG(0) + ARG(1) > (1ULL << 32)
+        ? (hi > lo && hos_posix_guest_discard(GP(lo), (size_t)(hi - lo))) : discard_pages(ARG(0), ARG(1));
+    hos_output_page_change_end();
+    RET(failed ? 0xCA01 : 0);
+#else
     if (ARG(0) + ARG(1) > (1ULL << 32)) {   /* (mkw-recomp: the pair of AllocateMemoryPages' commit above) */
         const uint64_t lo = (ARG(0) + 0xFFF) & ~0xFFFULL, hi = (ARG(0) + ARG(1)) & ~0xFFFULL;
         /* (pages the Vulkan back end imported, as part of a pool's 16 MB chunk, stay committed and are zeroed: the GPU
@@ -620,11 +661,7 @@ HLE(_ZN2nn2os15FreeMemoryPagesEmm) {
 #else
         else if (hi > lo) {   /* (linux: kept mapped, the pages read as zero; MADV_REMOVE on the memfd window) */
             extern int hos_posix_guest_discard(void *p, size_t n);
-#if defined(__APPLE__)
-            if (hos_posix_guest_discard(GP(lo), (size_t)(hi - lo))) { RET(0xCA01); return; }
-#else
             hos_posix_guest_discard(GP(lo), (size_t)(hi - lo));
-#endif
         }
 #endif
     } else {
@@ -632,6 +669,7 @@ HLE(_ZN2nn2os15FreeMemoryPagesEmm) {
     }
     hos_output_page_change_end();
     RET(0);
+#endif
 }
 
 /* nn::os::QueryMemoryInfo(nn::os::MemoryInfo*). TOTK reads +0 (total available) and +8 (total used):

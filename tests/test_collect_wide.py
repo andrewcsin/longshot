@@ -19,6 +19,8 @@ every page taken in turn: no mark is lost and none is taken twice.
 Each vector walk this CPU can have is built and run: on x86-64 SSE2's (built with -mno-avx2) and AVX2's (built with
 -mavx2; run where the CPU has AVX2), on arm64 NEON's. On another CPU only the word walk is built, and it is checked
 against the plain walk.
+On macOS the marks are read with byte atomics (marks_clear) and an empty range consumes no mark; a Mac binary builds that
+byte walk alone (there is no vector walk there), and the fixture compiles it twice, counting its 256-byte tests.
 
 python -I -B tests/test_collect_wide.py [--cc gcc] [--arch arm64|x86_64 ...] [--source host/rx_backend.c]
 On macOS --arch picks the slices (default: this Mac's own; x86_64 on Apple silicon runs under Rosetta).
@@ -53,6 +55,9 @@ static uint8_t a64_dirty[A64_DIRTY_PAGES];
 static uint64_t guest_size = A64_DIRTY_PAGES << 12;
 static uint64_t hos_guest_size(void) { return guest_size; }
 static int word_wide_calls, wide_calls, vector_calls, vector256_calls, logged;
+#if defined(__APPLE__)
+static int word_clear_calls, clear_calls;   /* (macOS: the byte walk's tests of 256 marks) */
+#endif
 static char log_line[256];
 void hos_log(const char *fmt, ...) {   /* (not static: unused where the vector walk is not built) */
     va_list ap;
@@ -74,22 +79,47 @@ static inline uint8_t seam_exchange(uint8_t *m, uint8_t v) {
     if (old && ++seam_taken == seam_after) a64_dirty[seam_page] = 1;
     return old;
 }
+#if defined(__APPLE__)
+static void hos_fatal(void *ctx, const char *message) {   /* (collect_in's allocation failures on macOS) */
+    (void)ctx;
+    fprintf(stderr, "%s\n", message);
+    abort();
+}
+#endif
 
 /* the word walk: the source with the vector walk left out */
 #define HOS_MARKS_VECTOR 0
+#if defined(__APPLE__)
+/* (macOS: the byte walk, at the writer's granule: 256 marks a test while none is set, else 32 and 8) */
+#define marks_clear word_marks_clear
+@MARKS_CLEAR@
+#undef marks_clear
+#define marks_clear(m, n) (word_clear_calls += (n) == 256, word_marks_clear(m, n))
+#else
 #define marks_clear_256 word_marks_clear_256
 @MARKS_CLEAR_256@
 #undef marks_clear_256
 #define marks_clear_256(m) (word_wide_calls++, word_marks_clear_256(m))
 @VECTOR@
+#endif
 #define collect_in word_collect_in
 #define __atomic_exchange_n(m, v, o) seam_exchange((m), (v))
 @COLLECT_IN@
 #undef collect_in
+#if defined(__APPLE__)
+#undef marks_clear
+#else
 #undef marks_clear_256
+#endif
 #undef HOS_MARKS_VECTOR
 
 /* the walk as built here */
+#if defined(__APPLE__)
+/* (macOS builds the byte walk alone: no vector walk, and no log line) */
+#define BUILT 0
+@MARKS_CLEAR@
+#define marks_clear(m, n) (clear_calls += (n) == 256, marks_clear(m, n))
+#else
 @MARKS_CLEAR_256@
 #define marks_clear_256(m) (wide_calls++, marks_clear_256(m))
 @VECTOR@
@@ -100,10 +130,15 @@ static inline uint8_t seam_exchange(uint8_t *m, uint8_t v) {
 #else
 #define BUILT 0
 #endif
+#endif
 @COLLECT_IN@
+#if defined(__APPLE__)
+#undef marks_clear
+#else
 #undef marks_clear_256
 #undef marks_from
 #undef marks_vclear_256
+#endif
 #undef __atomic_exchange_n
 
 static uint64_t rng = 0x9E3779B97F4A7C15ull;
@@ -118,6 +153,9 @@ static size_t plain(const uint64_t (*ranges)[2], int n, const uint8_t *marks, ui
     memcpy(left, marks, A64_DIRTY_PAGES);
     for (int r = 0; r < n; r++) {
         const uint64_t hi = ranges[r][1] < guest_size ? ranges[r][1] : guest_size;
+#if defined(__APPLE__)
+        if (ranges[r][0] >= hi) continue;   /* (an empty range consumes no mark) */
+#endif
         uint64_t p1 = (hi + 4095) >> 12;
         if (p1 > A64_DIRTY_PAGES) p1 = A64_DIRTY_PAGES;
         for (uint64_t p = ranges[r][0] >> 12; p < p1; p++)
@@ -278,6 +316,22 @@ int main(int argc, char **argv) {
         printf("a mark published after each page taken: %ld schedules, both walks take it in the pass if it lies after the page, else leave it\n",
                schedules);
     }
+#if defined(__APPLE__)
+    /* (the steps are taken: 4096 clear marks in 16 tests of 256 in each byte walk, none with the wide step off) */
+    memset(marks, 0, sizeof marks);
+    guest_size = A64_DIRTY_PAGES << 12;
+    ranges[0][0] = 0, ranges[0][1] = 4096ull << 12;
+    word_clear_calls = clear_calls = 0;
+    if (walk(word_collect_in, cranges, 1, got_word) != 0) return 1;
+    if (walk(collect_in, cranges, 1, got) != 0) return 1;
+    (void)want_vector;   /* (no vector walk in a Mac binary) */
+    if (word_clear_calls != (want_wide ? 16 : 0) || clear_calls != (want_wide ? 16 : 0) || word_wide_calls || wide_calls ||
+        vector_calls || vector256_calls) {
+        printf("4096 clear marks: %d and %d byte tests of 256, %d and %d word, %d and %d vector\n", word_clear_calls,
+               clear_calls, word_wide_calls, wide_calls, vector_calls, vector256_calls);
+        return 1;
+    }
+#else
     /* (the steps are taken: 4096 clear marks in 16 tests of 256 in the word walk and in the vector walk, none with a switch
        off; the vector walk's tests of 64 only where fewer than 256 are left) */
     memset(marks, 0, sizeof marks);
@@ -330,6 +384,7 @@ int main(int argc, char **argv) {
         printf("4096 set marks: %d vector tests of 64, %d of 256\n", vector_calls, vector256_calls);
         return 1;
     }
+#endif
     if (logged != BUILT) {
         printf("the walk was logged %d times\n", logged);
         return 1;
@@ -367,10 +422,18 @@ def block(text, marker):
 
 
 def fixture(src):
-    # (the vector walk: its comment up to collect_in, after marks_clear_256; none in a source without it)
+    # (the vector walk: its comment up to collect_in, after marks_clear_256; none in a source without it. The byte walk's
+    #  mark test, marks_clear, is in the source on every platform now, and the fixture compiles it on macOS alone)
     at = src.find("/* (the vector walk, on x86-64 and arm64:")
-    return (FIXTURE.replace("@MARKS_CLEAR_256@", block(src, "static inline int marks_clear_256("))
-            .replace("@VECTOR@", src[at:src.index("static int64_t collect_in(", at)] if at >= 0 else "")
+    vector = src[at:src.index("static int64_t collect_in(", at)] if at >= 0 else ""
+    # (that text ends with the source's own platform guard's #endif, which closes the #else the vector walk stands in: the
+    #  fixture writes its own platform branches and closes them, so the guard's line is dropped here)
+    stripped = vector.rstrip()
+    if stripped.endswith("#endif"):
+        vector = stripped[: -len("#endif")].rstrip() + "\n"
+    return (FIXTURE.replace("@MARKS_CLEAR@", block(src, "static inline int marks_clear(") if "static inline int marks_clear(" in src else "")
+            .replace("@MARKS_CLEAR_256@", block(src, "static inline int marks_clear_256("))
+            .replace("@VECTOR@", vector)
             .replace("@COLLECT_IN@", block(src, "static int64_t collect_in(")))
 
 
@@ -382,7 +445,9 @@ def builds(arches, darwin):
         flags, run = (["-arch", arch], ["arch", "-" + arch]) if darwin else ([], [])
         cpu = arch if darwin else platform.machine().lower()
         name = arch or cpu
-        if cpu in ("arm64", "aarch64"):
+        if darwin:   # (a Mac binary builds the byte walk alone: host/rx_backend.c's macOS path has no vector walk)
+            out.append((name, flags, run, None))
+        elif cpu in ("arm64", "aarch64"):
             out.append((name, flags, run, "NEON"))
         elif cpu in ("x86_64", "amd64"):
             out.append((name + " SSE2", flags + ["-mno-avx2"], run, "SSE2"))

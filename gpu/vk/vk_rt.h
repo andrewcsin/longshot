@@ -108,6 +108,10 @@ void scene_mesh_drop();
 /// calls scene_xfb_begin(cmd) (false: no room), records the same draw again and calls scene_xfb_end(cmd), which ends the
 /// pass and turns the captured clip positions into the draw's triangles. scene_xfb_drop(): the capture did not run
 bool scene_xfb_wanted(const Program& p);
+/// (vk_progcache.cpp program_cache_save) A program just translated, its stages' SPIR-V still in memory: the scene part keeps
+/// the vertex stage of the ones it may capture by transform feedback, so their capturing stage is made on their first draw
+/// and not only once the program cache's file has them
+void scene_program_translated(const Program& p, const std::vector<std::vector<uint32_t>>& spirv);
 VkShaderModule scene_xfb_module(const Program& p);
 bool scene_xfb_begin(VkCommandBuffer cmd);
 void scene_xfb_end(VkCommandBuffer cmd);

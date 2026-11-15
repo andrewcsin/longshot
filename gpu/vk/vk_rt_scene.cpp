@@ -69,6 +69,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <deque>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -490,6 +491,10 @@ struct State {
     std::mutex xfb_mu;
     bool xfb_scanning = false;
     std::unordered_set<uint64_t> xfb_told;   // (the programs taken this way, each said once)
+    // (the vertex stages of programs translated in this run that may be captured, by program key and variant, until asked
+    // for: scene_program_translated. At most kXfbFresh of them, the oldest let go)
+    std::unordered_map<uint64_t, std::vector<uint32_t>> xfb_fresh;
+    std::deque<uint64_t> xfb_fresh_order;
     uint64_t st_xfb = 0, st_xfb_dropped = 0;
     VkBuffer mesh_counts = VK_NULL_HANDLE;            // (each mesh draw's count, written by the GPU, read here)
     VmaAllocation mesh_counts_memory = nullptr;
@@ -3222,12 +3227,45 @@ bool scene_xfb_wanted(const Program& p) {
     return false;
 }
 
+void scene_program_translated(const Program& p, const std::vector<std::vector<uint32_t>>& spirv) {
+    if (!xfb_ok || p.mesh || p.fallback || p.compute || spirv.size() != p.stages.size()) return;
+    for (size_t k = 0; k < p.stages.size(); k++) {
+        const Stage& stage = p.stages[k];
+        // (the family xfb_note takes: a vertex stage with the particles' camera block)
+        if (stage.nvn_stage != 0 || !(stage.info.constant_buffer_mask & (1u << 13)) || stage.info.constant_buffer_used_sizes[13] < 192) continue;
+        constexpr size_t kXfbFresh = 512;
+        State& S = st();
+        std::lock_guard lk(S.xfb_mu);
+        const uint64_t id = mix(p.key, p.variant);
+        if (S.xfb_fresh.emplace(id, spirv[k]).second) S.xfb_fresh_order.push_back(id);
+        while (S.xfb_fresh_order.size() > kXfbFresh) S.xfb_fresh.erase(S.xfb_fresh_order.front()), S.xfb_fresh_order.pop_front();
+        return;
+    }
+}
+
 VkShaderModule scene_xfb_module(const Program& p) {
     State& S = st();
     const uint64_t id = mix(p.key, p.variant), frame = texture_frame_no();
     std::lock_guard lk(S.xfb_mu);
     State::XfbModule& m = S.xfb_modules[id];
     if (m.done) return m.module;
+    if (const auto fresh = S.xfb_fresh.find(id); fresh != S.xfb_fresh.end()) {   // (translated in this run: made here, at once)
+        std::vector<uint32_t> spv = std::move(fresh->second);
+        S.xfb_fresh.erase(fresh);
+        if (xfb_patch(spv)) {
+            VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+            mi.codeSize = spv.size() * 4, mi.pCode = spv.data();
+            if (vkCreateShaderModule(dev.device, &mi, nullptr, &m.module) == VK_SUCCESS) {
+                m.done = true;
+                static std::atomic<int> told{0};
+                if (told++ < 24)
+                    logf("vk: rt scene: a capturing vertex stage made from the SPIR-V in memory (program id %016llx, translated in this run)",
+                         (unsigned long long)id);
+                return m.module;
+            }
+            m.module = VK_NULL_HANDLE;
+        }
+    }
     if (m.retry && frame >= m.retry) m.retry = 0;
     if (!m.retry && !S.xfb_scanning) S.xfb_scanning = true, xfb_scan(S);
     return VK_NULL_HANDLE;

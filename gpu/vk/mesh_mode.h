@@ -77,4 +77,14 @@ inline bool task_mesh_fallback_default(uint32_t vendor, uint32_t device) {
     }
 }
 
+/// RX_VK_MESH_FB_LAYOUT: how the compute fallback's mesh stage lays out its records (Shader::Backend::SPIRV::MeshFallbackLayout):
+/// unset, empty or aos 0, record after record (as it always was); soa 1, line after line. Anything else: 0, and why says so.
+/// It changes the translation: a name under RX_VK_MESH, so the program cache's stamp takes it (vk_shader.cpp translator_stamp)
+inline Choice fb_layout(const char* env) {
+    if (!env || !*env) return {0, "the default"};
+    if (same_word(env, "aos")) return {0, "RX_VK_MESH_FB_LAYOUT"};
+    if (same_word(env, "soa")) return {1, "RX_VK_MESH_FB_LAYOUT"};
+    return {0, "the default (RX_VK_MESH_FB_LAYOUT is none of aos and soa)"};
+}
+
 }  // namespace mesh_rule

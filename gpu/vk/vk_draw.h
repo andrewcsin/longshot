@@ -94,6 +94,10 @@ void draw_count_report(const char* when, double frames);
 /// direct by why (tessellated, fans, a first instance without drawIndirectFirstInstance, not in the stream), with the totals. With
 /// the frame statistics ("at present N"). Log-only
 void draw_drawid_report(const char* when, double frames);
+/// (longshot, ProvokingFirst; provoking.h) Only on a device without provokingVertexLast (MoltenVK): the draws whose rasterized result
+/// depends on the provoking vertex (flat inputs, a layer or viewport written before rasterization) since the last report, a frame over
+/// `frames` frames, of all its draws, by kind and topology, with the totals. With the frame statistics ("at present N"). Log-only
+void draw_provoking_report(const char* when, double frames);
 /// (longshot, ModeCensus; Apple only, mode_census.h) The graphics pipelines built and draws recorded by polygon mode, and the indexed
 /// strip or fan draws with restart off and those whose indices hold the all-ones value, so far: with the frame statistics ("at present
 /// N") and at close ("at close")

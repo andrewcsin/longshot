@@ -124,6 +124,7 @@ const char* debug_view() {
 }
 
 namespace {
+thread_local bool native_wanted = false;   // (this thread's last native mesh draw: its capture asked for, scene_mesh_capture_wanted)
 
 // ---- the device ---------------------------------------------------------------------------------------------------------
 bool asked = false;                 // (the extensions are in the device's list)
@@ -411,6 +412,8 @@ struct State {
     VkSampler mips = VK_NULL_HANDLE;
     std::unordered_map<uint64_t, MeshEntry> meshes;   // (the mesh draws' own)
     std::unordered_map<uint64_t, uint32_t> mesh_nth;
+    uint64_t native_pk = 0;   // (a native mesh draw's key whose capture was asked for: its draw's number is counted when it ran or not)
+    bool native_pending = false;
     std::vector<MeshDraw> mesh_draws;                 // (this frame's, captured)
     bool mesh_pending = false;                        // (the draw being recorded is one to capture: scene_after_draw does)
     uint32_t mesh_uv = 0, mesh_tex = 0;               // (and, a card's: its texture coordinates' word in a record, its alpha texture's handle)
@@ -455,6 +458,7 @@ struct State {
     VkPipelineLayout mesh_layout = VK_NULL_HANDLE;
     bool mesh_tried = false;
     uint64_t st_mesh = 0, st_mesh_tris = 0, st_mesh_cap = 0, st_foliage = 0, st_mesh_kept = 0;
+    uint64_t st_native_asked = 0, st_native_dropped = 0;   // (native mesh draws whose fallback was asked to run, and those it did not)
     std::atomic<int> debug_now{-1};      // (the debug picture's view and mask as RX_VK_RT_DEBUG_FILE last said; -1: the environment's)
     std::atomic<uint32_t> debug_mask{0xff};
     std::atomic<bool> debug_shared_view{false};
@@ -1247,7 +1251,16 @@ uint32_t mesh_omm_level() {
 }
 
 /// Right after a fallback mesh draw of the pre-pass was recorded: its records, still the draw's, into world-space triangles
+/// A mesh draw's bottom level is kept from an earlier frame this frame: built again every RX_VK_RT_MESH_EVERY frames only, each
+/// draw in its own frame of them (built every frame Kokiri's 24 draws, 116k triangles, cost 2.2 ms of GPU a frame, the scene
+/// part's largest cost, and the grass a frame or three old is the same grass but for the wind's sway)
+bool mesh_kept(const State& S, const MeshEntry& e, uint64_t frame) {
+    static const uint32_t every = (uint32_t)std::clamp(env_int("RX_VK_RT_MESH_EVERY", 4), 1, 16);
+    return every > 1 && e.b.as && e.b.built && (frame + e.slot) % every != 0 && frame - e.b.built < 2 * every && !S.log_frame;
+}
+
 void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
+    S.native_pending = false;   // (its draw is counted here)
     const uint64_t records = fallback_records_now();
     if (!records || !p.fallback_record_words || p.fallback_topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || !S.cam.valid || !make_mesh(S)) return;
     // (a cascade's draw: by that pass's camera, the projection at 0x70 of its block times the view at its head, as the vertex
@@ -1286,9 +1299,8 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     // Kokiri's 24 draws (116k triangles) cost 2.2 ms of GPU a frame, the scene part's largest cost by far, and the grass a
     // frame or three old is the same grass but for the wind's sway. RX_VK_RT_MESH_EVERY=1: every frame)
     e.ccw = S.mesh_ccw, e.program = p.key;
-    static const uint32_t every = (uint32_t)std::clamp(env_int("RX_VK_RT_MESH_EVERY", 4), 1, 16);
     const uint64_t frame = texture_frame_no();
-    if (every > 1 && e.b.as && e.b.built && (frame + e.slot) % every != 0 && frame - e.b.built < 2 * every && !S.log_frame) {
+    if (mesh_kept(S, e, frame)) {
         MeshDraw kept{mix(pk, S.mesh_nth[pk] - 1), 0, e.cap, e.cards, 0, true};
         S.mesh_draws.push_back(kept);
         S.st_mesh_kept++;
@@ -1919,7 +1931,10 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         // (the camera block is the mesh stage's own: the vertex stage's binding is what the last draw with a vertex stage left,
         // in a cascade the cascade before's, and by it the cascades' foliage stood in the air before the camera)
         const uint64_t block = s.ubo[7][0].addr ? s.ubo[7][0].addr : s.ubo[0][0].addr;
-        bool take = meshes && p.fallback && solid && !late && !material_only;
+        // (natively drawn, RX_VK_RT_NATIVE_MESH=0: not taken): its triangles through its compute fallback, run for them alone
+        // after the draw (vk_draw.cpp) on the frames its bottom level is built again; kept from before on the others
+        static const bool native_meshes = env_int("RX_VK_RT_NATIVE_MESH", 1) != 0;
+        bool take = meshes && (p.fallback || native_meshes) && solid && !late && !material_only;
         if (take && cascade) {
             size_t which = 0;
             while (which < S.cascade_blocks.size() && S.cascade_blocks[which] != block) which++;
@@ -1930,6 +1945,20 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
                      (unsigned long long)block, (unsigned long long)s.ubo[0][0].addr);
         } else if (take) {
             take = block == S.cam_block;
+        }
+        if (take && !p.fallback) {
+            const uint64_t pk = cascade ? mix(p.key, 0xca5cadeull) : p.key;
+            const auto it = S.meshes.find(mix(pk, S.mesh_nth[pk]));
+            if (it != S.meshes.end() && it->second.slot && mesh_kept(S, it->second, frame)) {
+                const MeshEntry& e = it->second;
+                MeshDraw kept{mix(pk, S.mesh_nth[pk]++), 0, e.cap, e.cards, 0, true};
+                S.mesh_draws.push_back(kept);
+                S.st_mesh_kept++;
+                return;
+            }
+            native_wanted = true, S.native_pk = pk, S.native_pending = true;
+            S.st_native_asked++;
+            return;
         }
         if (take) {
             S.mesh_cascade = cascade, S.mesh_block = block;
@@ -2881,6 +2910,20 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
 }
 
 // ---- the debug picture --------------------------------------------------------------------------------------------------
+bool scene_mesh_capture_wanted() {
+    const bool w = native_wanted;
+    native_wanted = false;
+    return w;
+}
+
+void scene_mesh_drop() {
+    if (!scene_supported()) return;
+    State& M = st();
+    std::lock_guard mk(M.mu);
+    M.mesh_pending = false;
+    if (M.native_pending) M.mesh_nth[M.native_pk]++, M.native_pending = false, M.st_native_dropped++;   // (its draw's number taken all the same)
+}
+
 void scene_after_draw(VkCommandBuffer cmd, const NvnState&, const Program& p, const DrawArgs& d, const DrawTargets& at) {
     if (d.mesh && p.fallback && scene_supported()) {
         State& M = st();
@@ -3033,7 +3076,7 @@ void scene_present() {
              "taken, %.0f triangles built, %.1f skinned draws "
              "(%.0f triangles) skinned and built, %.1f terrain patches (%.0f triangles) placed and built, %.1f builds waiting, %.3f "
              "ms CPU in the top level and %.3f in the draws' notes; %u materials (a frame: %.1f lit draws asked, %.1f known, %.1f "
-             "without textures, %.1f held off, %.1f looked up; %llu means asked, %llu taken); mesh draws: %.1f captured a frame (%.1f of them a cascade's; %.1f kept from a frame before), %.0f "
+             "without textures, %.1f held off, %.1f looked up; %llu means asked, %llu taken); mesh draws: %.1f captured a frame (%.1f of them a cascade's; %.1f kept from a frame before; %.1f drawn natively run through their fallback, %.1f not run), %.0f "
              "triangles in room for %.0f, %.1f in the top level, %.1f cut by a micromap; cutouts: %.1f cut by a micromap a frame, %llu "
              "micromaps built, %llu terrain patches' holes; left out: %s",
              S.blas.size(), S.skins.size(), (unsigned long long)(S.blas_bytes >> 20), (unsigned long long)S.st_built,
@@ -3041,7 +3084,7 @@ void scene_present() {
              S.st_masks[0] / f, S.st_masks[1] / f, S.st_masks[2] / f, S.st_offview / f, S.st_carried / f, S.st_reasons[R_TAKEN] / f, S.st_tris / f, S.st_skins / f, S.st_skin_tris / f, S.st_terrain / f, S.st_terrain_tris / f,
              S.st_waiting / f, S.st_ns / 1e6 / f, S.st_note_frames ? S.st_note_ns / 1e6 / (double)S.st_note_frames : 0.0, S.materials_next - 1,
              S.st_mat[0] / f, S.st_mat[1] / f, S.st_mat[2] / f, S.st_mat[3] / f, S.st_mat[4] / f, (unsigned long long)S.st_mat[5],
-             (unsigned long long)S.st_mat[6], S.st_mesh / f, S.st_mesh_cascade / f, S.st_mesh_kept / f, S.st_mesh_tris / f, S.st_mesh_cap / f, S.st_foliage / f, S.st_cards / f,
+             (unsigned long long)S.st_mat[6], S.st_mesh / f, S.st_mesh_cascade / f, S.st_mesh_kept / f, S.st_native_asked / f, S.st_native_dropped / f, S.st_mesh_tris / f, S.st_mesh_cap / f, S.st_foliage / f, S.st_cards / f,
              S.st_cut / f, (unsigned long long)S.st_cut_built, (unsigned long long)S.st_holes, *left ? left : "nothing");
         S.st_frames = S.st_notes = S.st_instances = S.st_built = S.st_rebuilt = S.st_evicted = S.st_waiting = S.st_tris = 0;
         S.st_skins = S.st_skin_tris = S.st_terrain = S.st_terrain_tris = 0;
@@ -3049,6 +3092,7 @@ void scene_present() {
         S.st_offview = S.st_carried = 0;
         std::memset(S.st_mat, 0, sizeof S.st_mat);
         S.st_mesh = S.st_mesh_tris = S.st_mesh_cap = S.st_foliage = S.st_cards = S.st_cut = S.st_cut_built = S.st_mesh_kept = S.st_mesh_cascade = S.st_holes = 0;
+        S.st_native_asked = S.st_native_dropped = 0;
         S.st_ns = S.st_note_ns = 0, S.st_note_frames = 0;
         std::memset(S.st_reasons, 0, sizeof S.st_reasons);
     }

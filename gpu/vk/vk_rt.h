@@ -95,6 +95,12 @@ VkBuffer scene_materials(VkDeviceSize* bytes = nullptr);
 /// After a draw was recorded (its pass still open: end_pass(cmd) first), as mask_after_draw: the scene part's debug picture
 /// (RX_VK_RT_DEBUG=tlas, tlasn, tlasd, tlasi: shaders/rt_scene_debug.comp), over the scene's colour once its opaque draws are in
 void scene_after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at);
+/// After a native mesh draw (vk_draw.cpp): whether the scene part wants its triangles this frame (its bottom level is due to be
+/// built again). Then vk_draw.cpp runs the program's compute fallback for the capture alone, drawing nothing, between
+/// scene_note_draw and scene_after_draw of that variant. Asked once a draw: the answer is cleared
+bool scene_mesh_capture_wanted();
+/// The capture of a mesh draw did not run (its fallback was not ready, or left out): what scene_note_draw noted of it is dropped
+void scene_mesh_drop();
 /// vk_main.cpp create_device, only with RX_VK_RT set: the ray tracing extensions asked for when the device lists them all
 /// (VK_KHR_acceleration_structure, VK_KHR_ray_query, VK_KHR_deferred_host_operations), their feature structures chained for the
 /// query and the device, what is not used of them turned off after the query, and their functions loaded once the device is made

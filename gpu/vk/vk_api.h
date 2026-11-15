@@ -244,6 +244,9 @@ typedef struct MkwVkHost {
        duplicate ranges. Pin before import preparation; unpin only after the final Vulkan owner is destroyed. */
     int (*guest_import_pin)(uint64_t lo, uint64_t hi);
     void (*guest_import_unpin)(uint64_t lo, uint64_t hi);
+    /* (macOS version 24) A number for guest offsets [lo, hi) that changes whenever the host replaces pages there or
+       changes their protection (host/posix/darwin_guest_mem.c): a refused import is asked again only once it changed. */
+    uint64_t (*guest_backing_generation)(uint64_t lo, uint64_t hi);
 #endif
 } MkwVkHost;
 

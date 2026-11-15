@@ -396,6 +396,7 @@ template<class T> static void apple_abi() {
         static_assert(std::is_same_v<decltype(T::vulkan_extensions), int (*)(uint32_t*, const char* const**)>);
         static_assert(std::is_same_v<decltype(T::guest_import_pin), int (*)(uint64_t, uint64_t)>);
         static_assert(std::is_same_v<decltype(T::guest_import_unpin), void (*)(uint64_t, uint64_t)>);
+        static_assert(std::is_same_v<decltype(T::guest_backing_generation), uint64_t (*)(uint64_t, uint64_t)>);
     } else {
         check(false, "Apple host has no Vulkan library/extension and import lifetime callbacks");
     }

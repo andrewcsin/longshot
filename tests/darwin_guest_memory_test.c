@@ -289,6 +289,8 @@ static void expect_locked(pthread_mutex_t *mu) {
 
 static void query_ranges(uint64_t addr, size_t page, const MemoryImage *one, const MemoryImage *two) {
     DWORD old = 0;
+    const size_t guest_page = page;
+    page = (size_t)getpagesize();   /* (the Win32 shim's own allocation first: the process's page, 4 KiB under Rosetta) */
     MEMORY_BASIC_INFORMATION info;
     unsigned char *p = VirtualAlloc(NULL, 6 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     CHECK(p);
@@ -305,6 +307,7 @@ static void query_ranges(uint64_t addr, size_t page, const MemoryImage *one, con
     CHECK(info.State == MEM_FREE && info.BaseAddress == p + 2 * page && info.RegionSize == page && !info.AllocationBase);
     CHECK(darwin_mem_map(p + 2 * page, page, PROT_READ | PROT_WRITE) == p + 2 * page);
     CHECK(VirtualFree(p, 0, MEM_RELEASE));
+    page = guest_page;   /* (then guest memory: the guest layer's page, the hardware's) */
     p = GP(addr);
     CHECK(one->protect(p + page + 13, 1, PAGE_READONLY, &old) && old == PAGE_READWRITE);
     CHECK(two->query(p + page + 37, &info, sizeof info) == sizeof info);
@@ -762,10 +765,62 @@ static void watch_protection_regressions(uint64_t addr, size_t page, const Memor
     whole_protect_failure(addr + 0x40000, page, two);
 }
 
+/* (reports/2026-11-14-rosetta-import.md) A free never replaces part of a hardware page. Under Rosetta the process's pages
+   are 4 KiB inside 16 KiB hardware pages; a 4 KiB replacement left one hardware page in two memory objects, and IOGPU
+   refused every host-memory import over it (run #29). Every entry edge the kernel reports stays on a hardware page, the
+   freed bytes read zero and no other byte changes, and the backing generation moves for the freed range only. */
+static void hardware_page_discard(uint64_t addr) {
+    const size_t hw = darwin_mem_hardware_page();
+    CHECK(hw == 16384 && hw >= (size_t)getpagesize());   /* Apple Silicon, natively and under Rosetta */
+    unsigned char *p = GP(addr);
+    CHECK(((uintptr_t)p & (hw - 1)) == 0);
+    const size_t n = 8 * hw;
+    memset(p, 0x5a, n);
+    const uint64_t far_lo = addr + 0x400000, far_hi = far_lo + hw;   /* (another 2 MiB cell) */
+    const uint64_t far = hos_posix_guest_backing_generation(far_lo, far_hi);
+    const uint64_t before = hos_posix_guest_backing_generation(addr, addr + n);
+    CHECK(far != UINT64_MAX && before != UINT64_MAX);
+    const struct { size_t off, len; } frees[] = {
+        {4096, 4096},                     /* inside one hardware page: zeroed in place */
+        {hw + 4096, 12288},               /* a hardware page's last 12 KiB: zeroed in place */
+        {3 * hw - 4096, hw + 8192},       /* one whole hardware page replaced, both edges zeroed in place */
+        {5 * hw + 4096, 2 * hw + 4096},   /* one whole hardware page replaced */
+    };
+    unsigned char *expected = malloc(n);
+    CHECK(expected);
+    memset(expected, 0x5a, n);
+    for (size_t i = 0; i < sizeof frees / sizeof *frees; i++) {
+        CHECK(!hos_posix_guest_discard(p + frees[i].off, frees[i].len));
+        memset(expected + frees[i].off, 0, frees[i].len);
+    }
+    CHECK(!memcmp(p, expected, n));
+    free(expected);
+    unsigned entries = 0;
+    for (mach_vm_address_t at = (mach_vm_address_t)p; at < (mach_vm_address_t)p + n;) {
+        mach_vm_size_t size = 0;
+        natural_t depth = 0;
+        vm_region_submap_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+        mach_vm_address_t start = at;
+        CHECK(mach_vm_region_recurse(mach_task_self(), &start, &size, &depth, (vm_region_recurse_info_t)&info, &count) == KERN_SUCCESS);
+        CHECK(start <= at && size && start + size > at);
+        const mach_vm_address_t lo = start > (mach_vm_address_t)p ? start : (mach_vm_address_t)p;
+        const mach_vm_address_t hi = start + size < (mach_vm_address_t)p + n ? start + size : (mach_vm_address_t)p + n;
+        CHECK(lo % hw == 0 && hi % hw == 0);   /* (the old 4 KiB replacement put edges at +0x1000, +0x5000, ...) */
+        entries++;
+        at = hi;
+    }
+    CHECK(hos_posix_guest_backing_generation(addr, addr + n) > before);
+    CHECK(hos_posix_guest_backing_generation(far_lo, far_hi) == far);
+    printf("HARDWARE_PAGE process=%d hardware=%zu frees=4 entries=%u edges_on_hardware_pages=1 bytes_exact=1 backing_moved=1\n",
+           getpagesize(), hw, entries);
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
-    const size_t page = (size_t)getpagesize();
-    CHECK(page == 4096 || page == 16384);
+    /* The guest layer's native page: the hardware's (16 KiB natively and under Rosetta, whose process pages are 4 KiB) */
+    const size_t page = darwin_mem_hardware_page();
+    CHECK(page == 16384 && (size_t)getpagesize() <= page);
     CHECK(argc >= 3);
     const MemoryImage one = memory_image(argv[1]), two = memory_image(argv[2]);
     CHECK(one.alloc != two.alloc && one.release != two.release && one.protect != two.protect && one.query != two.query);
@@ -800,7 +855,7 @@ int main(int argc, char **argv) {
     adjacent_pages(addr, 128, 1);
     adjacent_pages(0x200000, 32, 1);
     byte_ranges(addr + 0x400000, page);
-    host_allocations(page);
+    host_allocations((size_t)getpagesize());   /* (the Win32 shim's own allocations: the process's page, 4 KiB under Rosetta) */
     region_lifecycle();
     query_ranges(addr + 0x1800000, page, &one, &two);
     pin_lifetime(addr + 0x2000000, page, &one, &two);
@@ -808,6 +863,7 @@ int main(int argc, char **argv) {
     concurrent_pin(addr + 0x2800000, page);
     watch_protection_regressions(addr + 0x3000000, page, &one, &two);
     concurrent_dirty(addr + 0x4000000);
+    hardware_page_discard(addr + 0x5000000);
     failure_paths(addr + 0x800000, page);
     if (argc < 4 || strcmp(argv[3], "--behavior-only")) reclaim_large(addr + 0x10000000, page);
     else puts("RECLAIM carried_previous_RSS_proof=1 experiment_not_repeated=1");

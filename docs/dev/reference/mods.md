@@ -28,6 +28,16 @@ from a mod.
   The patches' hash is in the lift key (`OOT_EXEFS_PATCHES_SHA1`). A write outside `main`'s image or into the dynamic
   linker's tables makes the whole file unsupported; bytes into a relocated word are left out and counted in the file's
   line. Where two files write the same byte, the later one in the list wins.
+- **Code modules** (`exefs/subsdk0` to `subsdk9`, a mod's own compiled code) are built in the same way, at the next
+  build: `nx2/exefs_modules.py` takes them by the same list, `nx2/image.py` loads them after the game's own modules (so
+  no address of the game moves), and they are translated with the game and started before it. This works for a module
+  that only adds code and reaches the game through a patch file's stubs, the game's functions and the system calls
+  Longshot has. A module that installs its hooks by writing into the game's code while it runs (exlaunch and similar
+  frameworks), one that needs a system call Longshot lacks, and a replaced `main`, `sdk` or `rtld` are left out;
+  `exefs_patches.txt` has a line for each patch file and each module, taken or left out with the reason. It is not a
+  native-module ABI: this loader does not load them. Two mods may ship a module under the same file name. Such a module
+  finds the game's `main` by `svcQueryMemory`'s regions, which answer module by module as the kernel does
+  (`HOS_QUERY_MEMORY_OLD=1`, for A/B, answers for the whole image as one region, and the module does not find the game).
 - **Cheats** (`cheats/<build id>.txt`, the first 8 bytes of the code's build id in hex, any case) are listed on the Mods
   tab under their mod and switched there. Data cheats run every presented frame in a VM after Atmosphere's (opcodes 0 to
   A and C0 to C3); `{Master}` cheats are always on. A cheat that writes the game's code is listed as not supported.
@@ -179,5 +189,5 @@ loads nothing. On Windows and macOS the file-system part is skipped.
 
 ## Not part of the contract
 
-No version field, dependencies, catalog, per-mod save profiles or code modules (`exefs/subsdk*`). Removing a mod does
+No version field, dependencies, catalog, per-mod save profiles, or code modules other than the kind above. Removing a mod does
 not undo what was saved with it, and an ExeFS patch stays in the game until it is built again.

@@ -193,13 +193,15 @@ the vibration's stream (`hos_pad_speaker_fill`); otherwise the speaker opens its
 
 ### Mods
 
-The [mods](mods.md) a run loads. From the environment only: `longshot_env.txt` takes none of them.
+The [mods](mods.md) a run loads. `HOS_MODS`, `HOS_MODS_LIST` and `HOS_NO_MODS` are read from the environment only:
+`longshot_env.txt` takes none of them.
 
 | Switch | What it does |
 |---|---|
 | `HOS_MODS=<folder>` | The folder the mods are loaded from, in place of the game folder's `mods` (`host/mods.c`) |
 | `HOS_MODS_LIST=<path>` | The `mods.json` the game reads and writes the mods' order and switches in, ahead of the settings file's folder: the launcher's list for an instance. Nothing is carried into it, no note is left for the build (give the build the same file: `make_game.py --mods <path>`) |
 | `HOS_NO_MODS=1` | A start without mods, the launcher's Safe start: no mod files and no cheats, the list neither read nor written, one log line saying so. ExeFS patches a build took stay in the game until it is built again |
+| `HOS_QUERY_MEMORY_OLD=1` | `svcQueryMemory` answers for the whole image as one executable region, as before. By default it answers module by module as the kernel does: each module's `.text`, `.rodata` and `.data` with its `.bss` (`image_region`, `host/hos_svc.c`, from the table `nx2/standalone.py` writes into `gen/hos_image.c`). A mod's code module finds the game's `main` by those regions (`nx2/exefs_modules.py`), so with this switch it does not. For A/B |
 
 ### GPU debugging
 

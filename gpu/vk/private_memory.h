@@ -54,6 +54,10 @@ inline uint64_t mul_sat(uint64_t a, uint64_t b) {
     return a && b > kSaturated / a ? kSaturated : std::min(kSaturated, a * b);
 }
 
+/// (GiantCompile2) A module's local memory weight, the precompile's measure of a heavy compile (precompile_handoff.h
+/// heavy_compile; vk_progcache.cpp note_local_weight, whatever the switch): its largest array's access chains times its 32-bit words
+inline uint64_t local_weight(uint32_t largest_chains, uint64_t largest_bytes) { return uint64_t{largest_chains} * (largest_bytes / 4); }
+
 inline Sizes scan(const uint32_t* w, size_t count) {
     Sizes s;
     if (!w || count < 5 || w[0] != 0x07230203u) return s;

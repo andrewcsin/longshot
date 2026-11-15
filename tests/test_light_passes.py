@@ -2,11 +2,10 @@
 and the lifter's header helpers that need no inliner to be inlined.
 
   1. build.py source_flags, as main() calls it for every source, on made-up lifted files in a temporary gen folder:
-     - switch unset: an ordinary chunk (small functions) gets LIGHT_FLAGS after the lifted chunks' flags; a chunk with a function
-       split_giants cuts (split_giants.MIN_KB or more), a giant (1024 KB or more), a hot piece (code_hot*) and a file outside gen
-       get the flags they get with the switch off;
-     - LONGSHOT_SPLIT_GIANTS=0: the chunk of a 300 KB function is light too (nothing cuts it), the giant still isn't;
-       LONGSHOT_LIGHT_PASSES_KB lowers the bar;
+     - switch unset: an ordinary chunk (small functions) and one with a function split_giants cuts (300 KB: its pieces too)
+       get LIGHT_FLAGS after the lifted chunks' flags; a giant (1024 KB or more), a hot piece (code_hot*) and a file outside
+       gen get the flags they get with the switch off;
+     - LONGSHOT_SPLIT_GIANTS=0: the same chunks light; LONGSHOT_LIGHT_PASSES_KB lowers the bar;
      - LONGSHOT_LIGHT_PASSES=0: every source gets the flags it got before the switch existed (hot_fl, split_fl, fl);
      - the light flags are in the object key (object_key), so an object store never hands a light object to a full build or
        the other way round; a kept lifted file (not on disk) takes the flags its list recorded;
@@ -15,6 +14,8 @@ and the lifter's header helpers that need no inliner to be inlined.
   2. a64_lift.fpx_header (what the lift writes to a64_fpx.h): every `static inline` helper is always_inline, the 7 a64_v_*
      helpers of the vector float code (VFPX_HEADER) by name: without the module inliner they were left as calls (bold/passes
      round 1: +4.6% game CPU).
+  3. nx2/fastfp.py's FASTFP_HEADER (appended to a64_fpx.h): every static helper it defines is always_inline, apart from the
+     ones marked noinline (cold), a64_ff_enabled_ by name (A64_FF_ON calls it at every fast float region).
 
 python -I -B tests/test_light_passes.py
 """
@@ -27,8 +28,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "third_party" / "a64-kit" / d) for d in ("lift", "tools")] + [str(ROOT / "nx2")]
 import build  # noqa: E402
-import split_giants  # noqa: E402
 import a64_lift  # noqa: E402
+import fastfp  # noqa: E402
 
 PREAMBLE = '#include "a64.h"\nvoid f_90000000(Ctx *A64_NOESC);\n'
 SWITCHES = ("LONGSHOT_LIGHT_PASSES", "LONGSHOT_LIGHT_PASSES_KB", "LONGSHOT_SPLIT_GIANTS")
@@ -53,7 +54,7 @@ def flags_of(env, srcs, gen):
     try:
         fl, hot_fl, deps = ["-O1", "-DLIFTED"], ["-O2", "-DHOT"], b"headers"
         split_fl = fl + build.split_giants_flags()
-        bar_kb = build.light_passes_kb(split_fl != fl)
+        bar_kb = build.light_passes_kb()
         names = {os.path.basename(s): build.source_flags(s, gen, fl, split_fl, hot_fl, deps, bar_kb) for s in srcs}
         return names, fl, split_fl, hot_fl, bar_kb
     finally:
@@ -70,7 +71,6 @@ def build_checks():
     disabled = next((f for f in light if f.startswith("-opt-disable=")), "")[len("-opt-disable="):].split(",")
     check({"inline", "function-attrs", "ipsccp", "globalopt"} <= set(disabled), "the light flags turn off the module passes")
     check(light[-1] == "-opt-bisect-verbose=false", "the light flags keep -opt-disable quiet")
-    check(split_giants.MIN_KB < 1024, "split_giants cuts below the light bar (the rule below assumes it)")
 
     with tempfile.TemporaryDirectory(prefix="longshot-light-") as d:
         gen, rt = os.path.join(d, "gen"), os.path.join(d, "rt")
@@ -95,9 +95,9 @@ def build_checks():
 
         got, fl, split_fl, hot_fl, bar = flags_of({}, srcs, gen)
         check(split_fl != fl, "the giants are split by default (LONGSHOT_SPLIT_GIANTS unset)")
-        check(bar == split_giants.MIN_KB, "switch unset: on, under split_giants.MIN_KB while the giants are split (%r)" % bar)
+        check(bar == 1024, "switch unset: on, under 1024 KB (%r)" % bar)
         check(got["code_000.c"] == split_fl + light, "switch unset: an ordinary lifted chunk compiles light (%r)" % got["code_000.c"])
-        check(got["code_001.c"] == split_fl, "a chunk with a function split_giants cuts keeps every pass")
+        check(got["code_001.c"] == split_fl + light, "a chunk with a function split_giants cuts compiles light, its pieces too")
         check(got["code_002.c"] == split_fl, "a giant keeps every pass")
         check(got["code_hot_0.c"] == hot_fl, "a hot piece keeps its flags")
         check(got["code_runtime.c"] == fl and got["hos_main.c"] == fl, "a file outside gen keeps its flags")
@@ -128,9 +128,9 @@ def build_checks():
         saved = dict(build.KEPT)
         try:
             build.KEPT[gone] = ("0" * 40, 1, build.kept_part(split_fl + light, b"headers"))
-            check(build.lifted_flags(gone, split_fl, b"headers", 256) == split_fl + light, "a kept light chunk stays light")
+            check(build.lifted_flags(gone, split_fl, b"headers", 1024) == split_fl + light, "a kept light chunk stays light")
             build.KEPT[gone] = ("0" * 40, 1, build.kept_part(split_fl, b"headers"))
-            check(build.lifted_flags(gone, split_fl, b"headers", 256) == split_fl, "a kept full chunk stays full")
+            check(build.lifted_flags(gone, split_fl, b"headers", 1024) == split_fl, "a kept full chunk stays full")
         finally:
             build.KEPT.clear()
             build.KEPT.update(saved)
@@ -167,9 +167,21 @@ def header_checks():
     check(not loose, "every static inline helper of a64_fpx.h is always_inline (not: %s)" % ", ".join(loose))
 
 
+def fastfp_checks():
+    text = fastfp.FASTFP_HEADER
+    defs = {}
+    for m in re.finditer(r"^static\b([^;{=\n]*?)\b(a64_\w+)\s*\([^;\n]*\{", text, re.M):
+        defs[m.group(2)] = m.group(1)
+    for name in ("a64_ff_enabled_", "a64_ff_begin", "a64_ff_end"):
+        check(name in defs, "FASTFP_HEADER defines %s" % name)
+    loose = sorted(n for n, attrs in defs.items() if "always_inline" not in attrs and "noinline" not in attrs)
+    check(not loose, "every static helper of FASTFP_HEADER is always_inline, or noinline on purpose (not: %s)" % ", ".join(loose))
+
+
 def main():
     build_checks()
     header_checks()
+    fastfp_checks()
     print("light passes: ok")
 
 

@@ -1013,10 +1013,10 @@ def flags(gen, rt64, opt, polls):
 # stays correct). Measured on single chunks (bold/clanglab): -21..-34% compile time, +3..5% code, the same peak memory, and
 # -O1's inliner barely inlines lifted code (the same call counts); the few helpers it did inline are always_inline in the
 # lifter's headers (a64_lift.py VFPX_HEADER). A chunk with a function of LONGSHOT_LIGHT_PASSES_KB (1024) KB of C or more keeps
-# every pass: without the module passes a giant function's later passes blow up (3.25-4.7 GB, 8x the time). While the giants
-# are split (LONGSHOT_SPLIT_GIANTS), so does a chunk with a function the splitter cuts (split_giants.MIN_KB or more): its
-# pieces were measured with every pass only. The hot pieces (code_hot*) keep theirs too (-O2 and the profile). The flags are
-# part of each object's key (object_key), so a light object and a full one are never taken for each other.
+# every pass: without the module passes a giant function's later passes blow up (3.25-4.7 GB, 8x the time). The size is
+# the lifted function's: a chunk whose functions LONGSHOT_SPLIT_GIANTS cuts (256 KB or more) compiles its pieces light too
+# (measured on the game's 50 such chunks: -22% compile, the same symbols, +3.2% code). The hot pieces (code_hot*) keep
+# theirs (-O2 and the profile). The flags are part of each object's key (object_key), so a light object and a full one are never taken for each other.
 # opt-bisect-verbose=false: without it the option prints a line for every pass on every function
 LIGHT_PASSES = ["ipsccp", "called-value-propagation", "globalopt", "openmp-opt", "deadargelim", "globaldce", "elim-avail-extern",
                 "rpo-function-attrs", "function-attrs", "constmerge", "cg-profile", "rel-lookup-table-converter", "inline",
@@ -1024,18 +1024,14 @@ LIGHT_PASSES = ["ipsccp", "called-value-propagation", "globalopt", "openmp-opt",
 LIGHT_FLAGS = ["-mllvm", "-opt-disable=" + ",".join(LIGHT_PASSES), "-mllvm", "-opt-bisect-verbose=false"]
 
 
-def light_passes_kb(split):
-    """The largest function (KB of C) a lifted chunk may hold and still compile without the module passes; None: off.
-    split: the giants are split (split_giants_flags)"""
+def light_passes_kb():
+    """The largest function (KB of C) a lifted chunk may hold and still compile without the module passes; None: off"""
     if os.environ.get("LONGSHOT_LIGHT_PASSES", "").strip().lower() in ("0", "false", "off", "no"):
         return None
     try:
         kb = max(1, int(os.environ.get("LONGSHOT_LIGHT_PASSES_KB") or 1024))
     except ValueError:
         kb = 1024
-    if split:
-        import split_giants
-        kb = min(kb, split_giants.MIN_KB)
     return kb
 
 
@@ -1562,7 +1558,7 @@ def main():
         with open(PGO, "rb") as f:
             hot_fl = hot_fl + ["-fprofile-instr-use=" + PGO, "-DLONGSHOT_PROFILE_SHA1=" + hashlib.sha1(f.read(), usedforsecurity=False).hexdigest()[:16]]
     split_fl = fl + split_giants_flags()   # (the lifted chunks; not the hot pieces, whose profile was counted on the whole functions)
-    bar_kb = light_passes_kb(split_fl != fl)
+    bar_kb = light_passes_kb()
     jobs = [(cc, s, os.path.join(obj_dir, os.path.basename(s)[:-2] + ".o"), source_flags(s, gen, fl, split_fl, hot_fl, deps, bar_kb),
              shim_deps if os.path.dirname(s) == NX2_RT else deps) for s in srcs]
     if bar_kb is not None:

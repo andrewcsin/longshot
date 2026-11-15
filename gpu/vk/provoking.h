@@ -99,45 +99,40 @@ inline uint32_t generics(const std::bitset<512>& m) {
     return out;
 }
 
-// ---- (the fix for direct draws) A direct draw whose pipeline depends on the provoking vertex, on a device without
-// provokingVertexLast, is drawn as the list Vulkan would assemble from it, each primitive's vertices rotated so that its LAST vertex
-// (NVN's, Vulkan's LAST mode) comes first: Vulkan's default FIRST mode then takes NVN's vertex. A rotation is cyclic, so each
-// triangle keeps its winding (front face, culling); a line is reversed. The primitives and their order are the draw's own.
+// ---- (the fix for direct draws) A direct triangle draw whose pipeline depends on the provoking vertex, on a device without
+// provokingVertexLast, is drawn as the triangle list Vulkan would assemble from it, each triangle's vertices rotated so that its
+// LAST vertex (NVN's, Vulkan's LAST mode) comes first: Vulkan's default FIRST mode then takes NVN's vertex. A rotation is cyclic, so
+// each triangle keeps its winding (front face, culling); the triangles and their order are the draw's own. PV-01 measured it on
+// MoltenVK 1.4.2 (Apple M4 Max): a rotated triangle covers the same pixels with the same primitive, smooth and depth bits, and passes
+// a depth-EQUAL test against the unrotated draw's depth. Lines are not converted: a line's only rotation is its reversal, and a
+// reversed line covers other pixels there (PV-01: lines, line strips, and without anything flat too), so lines, line strips, their
+// adjacency forms and the mesh fallback's lines are counted only and keep their first vertex's flat values.
 
-/// Whether draw() draws t as such a list: triangles, strips, fans, lines and line strips, and the four adjacency topologies, whose
-/// adjacency vertices are left out as Vulkan rasterizes them without a geometry stage (draw() converts none with one). Not points
-/// (one vertex), patches (the tessellator's output order is implementation-defined) or quads (draw()'s own triangles, which
-/// IndirectQuads orders)
+/// Whether draw() draws t as such a list: triangles, strips, fans, and the two triangle adjacency topologies, whose adjacency
+/// vertices are left out as Vulkan rasterizes them without a geometry stage (draw() converts none with one). Not points (one vertex),
+/// lines of any kind (their reversal rasterizes differently, above), patches (the tessellator's output order is
+/// implementation-defined) or quads (draw()'s own triangles, which IndirectQuads orders). The list is a TRIANGLE_LIST
 constexpr bool convertible(Topo t) {
-    return t == Topo::Tris || t == Topo::TriStrip || t == Topo::TriFan || t == Topo::Lines || t == Topo::LineStrip || adjacency(t);
-}
-/// The list t is drawn as: VkPrimitiveTopology's number (3 TRIANGLE_LIST, 1 LINE_LIST)
-constexpr uint32_t list_topology(Topo t) {
-    return t == Topo::Lines || t == Topo::LineStrip || t == Topo::LinesAdj || t == Topo::LineStripAdj ? 1u : 3u;
+    return t == Topo::Tris || t == Topo::TriStrip || t == Topo::TriFan || t == Topo::TrisAdj || t == Topo::TriStripAdj;
 }
 /// The most indices convert writes for n positions (a strip's or fan's n - 2 triangles take 3 each)
 constexpr uint64_t list_bound(uint64_t n) { return 3 * n; }
 /// The index that restarts a draw of 8-, 16- or 32-bit indices (itype 0, 1, 2): Vulkan's, all ones
 constexpr uint32_t restart_value(int itype) { return itype == 0 ? 0xFFu : itype == 1 ? 0xFFFFu : 0xFFFFFFFFu; }
 /// (the fix for the mesh fallback) Its vertex draw takes one record a corner, its primitives' corners in the mesh program's order;
-/// drawn indexed through this static list instead, position j reads record rotation(corners, j): each triangle's corners
-/// {2, 0, 1} (its last first, the winding kept), each line's {1, 0}. Points (1 corner) as they are
-constexpr uint32_t rotation(uint32_t corners, uint32_t j) {
-    return corners == 3 ? j - j % 3 + (j % 3 == 0 ? 2u : j % 3 - 1) : corners == 2 ? j ^ 1u : j;
-}
+/// a triangle program's is drawn indexed through this static list instead, position j reads record rotation(j): each triangle's
+/// corners {2, 0, 1} (its last first, the winding kept). Lines and points as they are
+constexpr uint32_t rotation(uint32_t j) { return j - j % 3 + (j % 3 == 0 ? 2u : j % 3 - 1); }
 
-/// Positions [0, n) of a draw of topology t as the list with each primitive's last vertex first. src(i): the index at position i
-/// (the game's index, or i itself for a draw without indices). restart: a position whose index is restart_value ends the run of
-/// primitives before it and starts a new one after it, as Vulkan's primitive restart (draw() enables it for indexed strips, fans and
-/// the adjacency topologies, dynamic_state). out(v): each index in order. Returns how many were written. Vulkan's primitives, k
-/// counted from a run's first position, and their LAST-mode provoking vertex (VK_EXT_provoking_vertex; OpenGL's table 13.2):
+/// Positions [0, n) of a draw of a convertible topology t as the triangle list with each triangle's last vertex first (any other
+/// topology: nothing). src(i): the index at position i (the game's index, or i itself for a draw without indices). restart: a
+/// position whose index is restart_value ends the run of primitives before it and starts a new one after it, as Vulkan's primitive
+/// restart (draw() enables it for indexed strips, fans and the adjacency topologies, dynamic_state). out(v): each index in order.
+/// Returns how many were written. Vulkan's triangles, k counted from a run's first position, and their LAST-mode provoking vertex
+/// (VK_EXT_provoking_vertex; OpenGL's table 13.2):
 ///   triangles  (3k, 3k+1, 3k+2) last 3k+2                            -> (3k+2, 3k, 3k+1)
 ///   strip      even (k, k+1, k+2), odd (k, k+2, k+1) last k+2      -> even (k+2, k, k+1), odd (k+2, k+1, k)
 ///   fan        (k+1, k+2, 0) last k+2                                -> (k+2, 0, k+1)
-///   lines      (2k, 2k+1) last 2k+1                                  -> (2k+1, 2k)
-///   line strip (k, k+1) last k+1                                     -> (k+1, k)
-///   lines adj  (4k+1, 4k+2) last 4k+2                                -> (4k+2, 4k+1)
-///   strip adj  (k+1, k+2) last k+2                                   -> (k+2, k+1)
 ///   tris adj   (6k, 6k+2, 6k+4) last 6k+4                            -> (6k+4, 6k, 6k+2)
 ///   tristrip adj even (2k, 2k+2, 2k+4), odd (2k+2, 2k, 2k+4) last 2k+4 -> even (2k+4, 2k, 2k+2), odd (2k+4, 2k+2, 2k)
 template <class Src, class Out>
@@ -157,18 +152,6 @@ uint64_t convert(Topo t, uint32_t n, Src&& src, bool restart, uint32_t restart_v
             break;
         case Topo::TriFan:
             for (uint32_t k = 0; k + 3 <= m; k++) emit(s(k + 2)), emit(s(0)), emit(s(k + 1));
-            break;
-        case Topo::Lines:
-            for (uint32_t k = 0; k + 2 <= m; k += 2) emit(s(k + 1)), emit(s(k));
-            break;
-        case Topo::LineStrip:
-            for (uint32_t k = 0; k + 2 <= m; k++) emit(s(k + 1)), emit(s(k));
-            break;
-        case Topo::LinesAdj:
-            for (uint32_t k = 0; k + 4 <= m; k += 4) emit(s(k + 2)), emit(s(k + 1));
-            break;
-        case Topo::LineStripAdj:
-            for (uint32_t k = 0; k + 4 <= m; k++) emit(s(k + 2)), emit(s(k + 1));
             break;
         case Topo::TrisAdj:
             for (uint32_t k = 0; k + 6 <= m; k += 6) emit(s(k + 4)), emit(s(k)), emit(s(k + 2));

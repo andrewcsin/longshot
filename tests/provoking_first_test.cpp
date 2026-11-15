@@ -73,13 +73,11 @@ static void needs() {
 // ---- the fix: convert against Vulkan's primitive assembly, written here from the specification's formulas
 struct Prim {
     uint32_t v[3];
-    uint32_t n;      // corners
     uint32_t last;   // its LAST-mode provoking vertex (NVN's)
 };
-/// Vulkan's primitives of topology t over positions [b, b + m) (one run), as positions, in Vulkan's vertex order
+/// Vulkan's triangles of topology t over positions [b, b + m) (one run), as positions, in Vulkan's vertex order
 static void assemble(Topo t, uint32_t b, uint32_t m, std::vector<Prim>& out) {
-    const auto tri = [&](uint32_t a, uint32_t c, uint32_t e, uint32_t last) { out.push_back({{b + a, b + c, b + e}, 3, b + last}); };
-    const auto line = [&](uint32_t a, uint32_t c, uint32_t last) { out.push_back({{b + a, b + c, 0}, 2, b + last}); };
+    const auto tri = [&](uint32_t a, uint32_t c, uint32_t e, uint32_t last) { out.push_back({{b + a, b + c, b + e}, b + last}); };
     switch (t) {
     case Topo::Tris:
         for (uint32_t i = 0; 3 * i + 3 <= m; i++) tri(3 * i, 3 * i + 1, 3 * i + 2, 3 * i + 2);
@@ -89,18 +87,6 @@ static void assemble(Topo t, uint32_t b, uint32_t m, std::vector<Prim>& out) {
         break;
     case Topo::TriFan:
         for (uint32_t i = 0; i + 3 <= m; i++) tri(i + 1, i + 2, 0, i + 2);
-        break;
-    case Topo::Lines:
-        for (uint32_t i = 0; 2 * i + 2 <= m; i++) line(2 * i, 2 * i + 1, 2 * i + 1);
-        break;
-    case Topo::LineStrip:
-        for (uint32_t i = 0; i + 2 <= m; i++) line(i, i + 1, i + 1);
-        break;
-    case Topo::LinesAdj:   // (the adjacency vertices are not rasterized without a geometry stage)
-        for (uint32_t i = 0; 4 * i + 4 <= m; i++) line(4 * i + 1, 4 * i + 2, 4 * i + 2);
-        break;
-    case Topo::LineStripAdj:
-        for (uint32_t i = 0; i + 4 <= m; i++) line(i + 1, i + 2, i + 2);
         break;
     case Topo::TrisAdj:
         for (uint32_t i = 0; 6 * i + 6 <= m; i++) tri(6 * i, 6 * i + 2, 6 * i + 4, 6 * i + 4);
@@ -118,18 +104,23 @@ static void assemble(Topo t, uint32_t b, uint32_t m, std::vector<Prim>& out) {
 static void lists() {
     const Topo all[] = {Topo::Points, Topo::Lines, Topo::LineStrip, Topo::Tris, Topo::TriStrip, Topo::TriFan, Topo::LinesAdj,
                         Topo::LineStripAdj, Topo::TrisAdj, Topo::TriStripAdj, Topo::Patches, Topo::Quads};
-    for (const Topo t : all) {
-        CHECK(convertible(t) == (t == Topo::Tris || t == Topo::TriStrip || t == Topo::TriFan || t == Topo::Lines ||
-                                 t == Topo::LineStrip || adjacency(t)));
-        const bool lines = t == Topo::Lines || t == Topo::LineStrip || t == Topo::LinesAdj || t == Topo::LineStripAdj;
-        if (convertible(t)) CHECK(list_topology(t) == (lines ? 1u : 3u));
-    }
+    for (const Topo t : all)
+        CHECK(convertible(t) == (t == Topo::Tris || t == Topo::TriStrip || t == Topo::TriFan || t == Topo::TrisAdj ||
+                                 t == Topo::TriStripAdj));
+    // lines of every kind are counted only (a reversed line rasterizes differently on MoltenVK, PV-01): convert writes nothing
+    for (const Topo t : {Topo::Points, Topo::Lines, Topo::LineStrip, Topo::LinesAdj, Topo::LineStripAdj, Topo::Patches, Topo::Quads})
+        for (uint32_t n = 0; n < 40; n++)
+            for (int restart = 0; restart < 2; restart++) {
+                uint64_t outs = 0;
+                CHECK(convert(t, n, [](uint32_t i) { return i % 5 == 4 ? 0xFFFFu : i; }, restart != 0, 0xFFFFu,
+                              [&](uint32_t) { outs++; }) == 0);
+                CHECK(outs == 0);
+            }
     CHECK(restart_value(0) == 0xFFu && restart_value(1) == 0xFFFFu && restart_value(2) == 0xFFFFFFFFu);
     uint32_t seed = 777;
     const auto rnd = [&] { return seed = seed * 1664525u + 1013904223u; };
     long gap = 0;
-    for (const Topo t : {Topo::Tris, Topo::TriStrip, Topo::TriFan, Topo::Lines, Topo::LineStrip, Topo::LinesAdj, Topo::LineStripAdj,
-                         Topo::TrisAdj, Topo::TriStripAdj})
+    for (const Topo t : {Topo::Tris, Topo::TriStrip, Topo::TriFan, Topo::TrisAdj, Topo::TriStripAdj})
         for (int itype = 0; itype < 3; itype++)
             for (int restart = 0; restart < 2; restart++)
                 for (int indexed = 0; indexed < 2; indexed++)
@@ -154,14 +145,14 @@ static void lists() {
                             for (uint32_t i = 0; restart && i < n; i++)
                                 if (idx[i] == rv) assemble(t, start, i - start, want), start = i + 1;
                             assemble(t, start, n - start, want);
-                            const uint32_t corners = list_topology(t) == 3 ? 3 : 2;
+                            constexpr uint32_t corners = 3;
                             CHECK(got.size() == want.size() * corners);
                             if (got.size() != want.size() * corners) continue;
                             for (size_t k = 0; k < want.size(); k++) {
                                 const Prim& p = want[k];
                                 const uint32_t* g = &got[k * corners];
                                 CHECK(g[0] == idx[p.last]);   // (the last vertex first: what Vulkan's FIRST mode then takes)
-                                // the same primitive: a rotation of Vulkan's order (the winding kept), a line reversed
+                                // the same triangle: a rotation of Vulkan's order (the winding kept)
                                 bool same = false;
                                 for (uint32_t r = 0; r < corners; r++) {
                                     bool eq = true;
@@ -175,23 +166,18 @@ static void lists() {
     CHECK(gap > 0);
 }
 
-// ---- the mesh fallback: the rotation list is convert's own list over positions, a permutation within each primitive
+// ---- the mesh fallback: the rotation list is convert's own list of triangles over positions, a permutation within each triangle
 static void fallback() {
-    for (const uint32_t corners : {1u, 2u, 3u})
-        for (uint32_t j = 0; j < 3000000; j++) {
-            const uint32_t r = rotation(corners, j), base = j - j % corners;
-            CHECK(r >= base && r < base + corners);   // (a record of the same primitive)
-            if (corners == 3) CHECK(r == base + (j % 3 == 0 ? 2 : j % 3 == 1 ? 0 : 1));
-            if (corners == 2) CHECK(r == base + (j % 2 == 0 ? 1 : 0));
-            if (corners == 1) CHECK(r == j);
-        }
-    for (const Topo t : {Topo::Tris, Topo::Lines}) {
-        const uint32_t corners = t == Topo::Tris ? 3 : 2, n = 3 * 2 * 1000;
-        std::vector<uint32_t> got;
-        convert(t, n, [](uint32_t i) { return i; }, false, 0, [&](uint32_t v) { got.push_back(v); });
-        CHECK(got.size() == n);
-        for (uint32_t j = 0; j < got.size(); j++) CHECK(got[j] == rotation(corners, j));
+    for (uint32_t j = 0; j < 3000000; j++) {
+        const uint32_t r = rotation(j), base = j - j % 3;
+        CHECK(r >= base && r < base + 3);   // (a record of the same triangle)
+        CHECK(r == base + (j % 3 == 0 ? 2 : j % 3 == 1 ? 0 : 1));
     }
+    const uint32_t n = 3 * 2 * 1000;
+    std::vector<uint32_t> got;
+    convert(Topo::Tris, n, [](uint32_t i) { return i; }, false, 0, [&](uint32_t v) { got.push_back(v); });
+    CHECK(got.size() == n);
+    for (uint32_t j = 0; j < got.size(); j++) CHECK(got[j] == rotation(j));
 }
 
 int main() {

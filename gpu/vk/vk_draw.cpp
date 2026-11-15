@@ -8384,7 +8384,7 @@ void provoking_note(const NvnState& s, const Program& p, const DrawArgs& d, VkPr
         }
     }
 }
-/// (the fix) A direct draw drawn as a list with each primitive's last vertex first: its indices in the recording's stream
+/// (the fix) A direct draw drawn as a triangle list with each triangle's last vertex first: its indices in the recording's stream
 struct ProvokingList {
     bool made = false;
     VkBuffer buffer = VK_NULL_HANDLE;   // (the stream holding them, as it was when they were written: a later allocation may move on)
@@ -8398,12 +8398,13 @@ ProvokingList provoking_kept(const DrawArgs& d, const char* why) {
                 "vertex: %s (count %d, %s; %lld so far)", why, d.count, d.indexed ? "indexed" : "not indexed", (long long)n);
     return {};
 }
-/// On a device without provokingVertexLast, a direct draw of topology topo (triangles, strips, fans, lines, line strips) whose
-/// pipeline p depends on the provoking vertex and has no geometry stage: its positions as the list with each primitive's last vertex
-/// first (provoking::convert), written into the recording's stream as 32-bit indices: the game's indices read on the CPU as they
-/// were submitted (as draw()'s quads are), or the positions themselves for a draw without indices, which then draws them from its
-/// first vertex as the vertex offset. Primitive restart as dynamic_state enables it: indexed strips and fans. Not made (made false):
-/// another device or draw, or logged at error level and counted, the draw then drawn as it was
+/// On a device without provokingVertexLast, a direct draw of a convertible topology topo (triangles, strips, fans and the triangle
+/// adjacency topologies; not lines, provoking.h) whose pipeline p depends on the provoking vertex and has no geometry stage: its
+/// positions as the triangle list with each triangle's last vertex first (provoking::convert), written into the recording's stream as
+/// 32-bit indices: the game's indices read on the CPU as they were submitted (as draw()'s quads are), or the positions themselves for
+/// a draw without indices, which then draws them from its first vertex as the vertex offset. Primitive restart as dynamic_state
+/// enables it: indexed strips, fans and adjacency. Not made (made false): another device or draw, or logged at error level and
+/// counted, the draw then drawn as it was
 ProvokingList provoking_list(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, VkPrimitiveTopology topo) {
     if (dev.provoking_vertex) return {};
     if (d.mesh || d.indirect || d.prim == NVN_DRAW_PRIMITIVE_QUADS || d.count <= 0) return {};
@@ -8429,27 +8430,26 @@ ProvokingList provoking_list(VkCommandBuffer cmd, const NvnState& s, const Progr
         std::memcpy(&v, idx + (size_t)i * unit, unit);
         return v;
     };
-    const bool restart = d.indexed && s.restart && topo != VK_PRIMITIVE_TOPOLOGY_LINE_LIST && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    const bool restart = d.indexed && s.restart && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;   // (dynamic_state's rule)
     ProvokingList l;
     l.n = (uint32_t)provoking::convert(t, n, src, restart, provoking::restart_value(d.itype), [&](uint32_t v) { *out++ = v; });
     l.made = true, l.buffer = cur->stream, l.at = at;
     provoking_tally.listed++;
     return l;
 }
-/// (the fix for the mesh fallback) The static index list provoking::rotation(corners, j) for j < n (corners 2: lines, 3: triangles), in
-/// a host-visible index buffer made at the first draw that needs it and made again, larger, when one needs more: the old ones are kept,
-/// as a recording may still read them. VK_NULL_HANDLE: not made
-VkBuffer provoking_rotation(uint32_t corners, uint32_t n) {
+/// (the fix for the mesh fallback) The static index list provoking::rotation(j) for j < n (triangles), in a host-visible index buffer
+/// made at the first draw that needs it and made again, larger, when one needs more: the old ones are kept, as a recording may still
+/// read them. VK_NULL_HANDLE: not made
+VkBuffer provoking_rotation(uint32_t n) {
     struct List {
         VkBuffer buffer = VK_NULL_HANDLE;
         VmaAllocation alloc = nullptr;
         uint32_t n = 0;
     };
     static std::mutex mu;
-    static List lists[2];
+    static List l;
     static std::vector<List> kept;
     std::lock_guard lk(mu);
-    List& l = lists[corners == 3];
     if (l.n >= n) return l.buffer;
     List made;
     void* mapped = nullptr;
@@ -8458,7 +8458,7 @@ VkBuffer provoking_rotation(uint32_t corners, uint32_t n) {
         return VK_NULL_HANDLE;
     }
     uint32_t* w = static_cast<uint32_t*>(mapped);
-    for (uint32_t j = 0; j < n; j++) w[j] = provoking::rotation(corners, j);
+    for (uint32_t j = 0; j < n; j++) w[j] = provoking::rotation(j);
     if (!flush_mapped_checked(made.alloc, (uint64_t)n * 4)) {
         destroy_buffer(made.buffer, made.alloc);
         return VK_NULL_HANDLE;
@@ -8466,28 +8466,25 @@ VkBuffer provoking_rotation(uint32_t corners, uint32_t n) {
     made.n = n;
     if (l.buffer) kept.push_back(l);
     l = made;
-    logf("vk: provoking vertex: the mesh fallback's %s drawn with their last corner first through a list of %u indices",
-         corners == 3 ? "triangles" : "lines", n);
+    logf("vk: provoking vertex: the mesh fallback's triangles drawn with their last corner first through a list of %u indices", n);
     return l.buffer;
 }
-/// On a device without provokingVertexLast, the mesh fallback program p's vertex draw when p depends on the provoking vertex: its
-/// rotation list, to draw the records' header as a VkDrawIndexedIndirectCommand through (the vertex count is its index count; the
-/// allocator's word after the header's four is its first instance, which nothing reads: the generated vertex stage reads only its
-/// vertex index and has no vertex input, so it needs drawIndirectFirstInstance). Its records hold at most
+/// On a device without provokingVertexLast, the mesh fallback program p's vertex draw when p draws triangles and depends on the
+/// provoking vertex: its rotation list, to draw the records' header as a VkDrawIndexedIndirectCommand through (the vertex count is its
+/// index count; the allocator's word after the header's four is its first instance, which nothing reads: the generated vertex stage
+/// reads only its vertex index and has no vertex input, so it needs drawIndirectFirstInstance). Its records hold at most
 /// MESH_FALLBACK_RECORD_WORDS / fallback_record_words corners (the epilogue's fit), so the list covers every one the draw reaches.
-/// VK_NULL_HANDLE: drawn as before (another device, points, a program that does not depend on it; or logged and counted)
+/// VK_NULL_HANDLE: drawn as before (another device, points or lines (counted only, provoking.h), a program that does not depend on
+/// it; or logged and counted)
 VkBuffer provoking_fallback(const Program& p, const DrawArgs& d) {
     if (dev.provoking_vertex) return VK_NULL_HANDLE;
-    const uint32_t corners = p.fallback_topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ? 3u
-                           : p.fallback_topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST   ? 2u
-                                                                                      : 0u;
-    if (!corners || !provoking_need(p)) return VK_NULL_HANDLE;
+    if (p.fallback_topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || !provoking_need(p)) return VK_NULL_HANDLE;
     if (dev.features.drawIndirectFirstInstance != VK_TRUE) {
         provoking_kept(d, "the mesh fallback's draw, and no drawIndirectFirstInstance");
         return VK_NULL_HANDLE;
     }
     const uint32_t fit = Shader::Backend::SPIRV::MESH_FALLBACK_RECORD_WORDS / std::max<uint32_t>(p.fallback_record_words, 1);
-    const VkBuffer b = provoking_rotation(corners, fit);
+    const VkBuffer b = provoking_rotation(fit);
     if (!b) provoking_kept(d, "the mesh fallback's draw, and its rotation list was not made");
     else provoking_tally.rotated++;
     return b;
@@ -8753,12 +8750,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
     }
     topo = pipeline_topology(plain, topo);   // (the mesh fallback's: its mesh program's points, lines or triangles)
-    // (longshot, ProvokingFirst: provoking.h) on a device without provokingVertexLast, a direct draw whose pipeline depends on the
-    // provoking vertex: its primitives as a list, each one's last vertex first, made here in the recording's stream and drawn below
+    // (longshot, ProvokingFirst: provoking.h) on a device without provokingVertexLast, a direct triangle draw whose pipeline depends on
+    // the provoking vertex: its triangles as a list, each one's last vertex first, made here in the recording's stream and drawn below
     // instead of the draw, with the list's pipeline and dynamic state (topo). game_topo: the topology the game drew, which is counted
     const VkPrimitiveTopology game_topo = topo;
     const ProvokingList pv = provoking_list(cmd, s, plain, d, topo);
-    if (pv.made) topo = (VkPrimitiveTopology)provoking::list_topology(provoking::topo_of((uint32_t)game_topo, false));
+    if (pv.made) topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     PipeEntry* pe;
     {
         PROF_HOT(PROF_PIPE);

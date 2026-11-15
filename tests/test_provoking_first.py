@@ -88,8 +88,7 @@ def check_source():
                  "if (!provoking::convertible(t)) return {};", "if (st.vk_stage == VK_SHADER_STAGE_GEOMETRY_BIT) return {};",
                  "if (!provoking_need(p)) return {};", "if (cmd != rec_cmd || !cur) return provoking_kept(",
                  "memory_read_as_submitted(d.ibuf, raw.data(), raw.size())", "stream_alloc(provoking::list_bound(n) * 4, 4)",
-                 "const bool restart = d.indexed && s.restart && topo != VK_PRIMITIVE_TOPOLOGY_LINE_LIST && "
-                 "topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;",
+                 "const bool restart = d.indexed && s.restart && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;",
                  "l.made = true, l.buffer = cur->stream, l.at = at;"):
         if want not in lst:
             raise SystemExit("provoking_list: missing %r" % want)
@@ -97,7 +96,7 @@ def check_source():
             "                topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && topo != VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;") not in draw_src:
         raise SystemExit("dynamic_state's primitive restart rule changed: provoking_list's restart must follow it")
     made = body.find("const ProvokingList pv = provoking_list(cmd, s, plain, d, topo);")
-    switched = body.find("if (pv.made) topo = (VkPrimitiveTopology)provoking::list_topology(provoking::topo_of((uint32_t)game_topo, false));")
+    switched = body.find("if (pv.made) topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;")
     pipe = body.find("pe = graphics_pipeline(plain, s, at, topo, types);")
     if not (0 <= made < switched < pipe) or body.count("provoking_list(") != 1:
         raise SystemExit("draw(): the list is not made once, its topology given to the pipeline")
@@ -114,9 +113,9 @@ def check_source():
     fb = function(draw_src, "VkBuffer provoking_fallback(const Program& p, const DrawArgs& d) {", "provoking_fallback (vk_draw.cpp)")
     if first_statement(fb) != "if (dev.provoking_vertex) return VK_NULL_HANDLE;":
         raise SystemExit("provoking_fallback: its first statement is not the provokingVertexLast gate")
-    for want in ("if (!corners || !provoking_need(p)) return VK_NULL_HANDLE;", "if (dev.features.drawIndirectFirstInstance != VK_TRUE) {",
-                 "Shader::Backend::SPIRV::MESH_FALLBACK_RECORD_WORDS / std::max<uint32_t>(p.fallback_record_words, 1);",
-                 "p.fallback_topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ? 3u", "p.fallback_topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST   ? 2u"):
+    for want in ("if (p.fallback_topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || !provoking_need(p)) return VK_NULL_HANDLE;",
+                 "if (dev.features.drawIndirectFirstInstance != VK_TRUE) {",
+                 "Shader::Backend::SPIRV::MESH_FALLBACK_RECORD_WORDS / std::max<uint32_t>(p.fallback_record_words, 1);"):
         if want not in fb:
             raise SystemExit("provoking_fallback: missing %r" % want)
     site = ("const VkBuffer rot = provoking_fallback(p, d);   // (ProvokingFirst: each primitive's last corner first)\n"

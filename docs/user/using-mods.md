@@ -67,7 +67,8 @@ waits forever.
 
 You don't have to combine tables yourself. At each start Longshot makes one table from the game's and every enabled
 mod's (the larger entry wins), and raises the entry of any mod file that is bigger than its entry says, so mods that
-each make files bigger load together. The button prompts' sizes are in it too, so your controller's icons keep
+each make files bigger load together. The files inside an actor pack (`Pack/Actor/*.pack.zs`) have entries of their own too:
+any of them that a mod's pack makes bigger, or adds, gets its entry raised the same way. The button prompts' sizes are in it too, so your controller's icons keep
 working. The first start after you add large mods can take a few seconds longer while their files are measured.
 
 ## Check that a mod loaded

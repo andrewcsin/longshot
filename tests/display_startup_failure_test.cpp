@@ -100,11 +100,26 @@ static void WaitForSingleObject(HANDLE h, unsigned timeout) {
     require(h == &game_token && timeout == INFINITE, "changed game-thread wait");
     ++waited;
 }
+#if defined(__APPLE__)
+static int env_loads;   // (Darwin's main chooses the Vulkan driver after it: hos_darwin_vulkan_choose_driver below)
+static void load_longshot_env() { ++env_loads; }
+#else
 static void load_longshot_env() {}
+#endif
 static void hos_game_layout() {}   // (host/game_layout.c: the game folder's cache/ and logs/)
 static void hos_options_choose(int, char**) {}   // (host/options_path.c: the settings file, in the user folder)
 static void driver_cache_room() {}   // (host/hos_main.c: the drivers' shader caches' size, #2033)
 static void driver_cache_folder() {}   // (host/hos_main.c: the folder __GL_SHADER_DISK_CACHE_PATH names, made)
+#if defined(__APPLE__)
+// Darwin's main points VK_DRIVER_FILES at the packaged Vulkan driver after longshot_env.txt (RX_VK_DRIVER may be set there)
+// and before any thread or display work (host/posix/darwin_vulkan.c: setenv).
+static int chose_driver;
+[[maybe_unused]] static void hos_darwin_vulkan_choose_driver() {   // (unused by a main that never chooses: the require below fails)
+    require(env_loads == 1 && !loads && !threads && !windows && !offscreen,
+            "Vulkan driver chosen before longshot_env.txt or after display or game work began");
+    ++chose_driver;
+}
+#endif
 
 #include "display_startup_actual.inc"
 
@@ -135,6 +150,9 @@ int main(int argc, char** argv) {
         try { status = app_main(app_argc, app_argv); }
         catch (const ProcessExit& exit) { status = exit.code; }
         require(game_argc == app_argc && game_argv == app_argv, "changed argument handoff");
+#if defined(__APPLE__)
+        require(chose_driver == 1, "packaged Vulkan driver not chosen once at startup");
+#endif
         if (mode == "load_failure" || mode == "init_failure" || mode == "window_failure") {
             require(status == 1, "unexpected display failure did not exit nonzero");
             require(flushes == 1 && logs.size() == 1, "startup error not logged and flushed once");

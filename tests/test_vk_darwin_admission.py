@@ -11,6 +11,7 @@ SDL2/SDL3's loader and extension bridge is exercised with ABI-correct stand-ins,
     # --source <main tree> is the negative control. Device-level evidence is a separate, explicitly gated local probe.
 """
 import argparse
+import importlib.util
 from pathlib import Path
 import re
 import subprocess
@@ -361,9 +362,81 @@ static void run() {
     check(same(darwin_result_name(VK_ERROR_LAYER_NOT_PRESENT), "VK_ERROR_LAYER_NOT_PRESENT"), "Darwin: layer VkResult named");
     check(same(darwin_result_name(VK_SUCCESS), "VK_SUCCESS"), "Darwin: success VkResult named");
     if (before == failures) std::puts("PASS: Darwin library candidates, UTF-8-safe name mapping and all 8 required-feature masks");
+    driver_run();
 }
 '''
-    return "namespace darwin_pure {\n" + code + "}\n"
+    return "namespace darwin_pure {\n" + driver_fixture(root, c, h) + code + "}\n"
+
+
+def driver_fixture(root, c, h):
+    """The packaged driver's choice (host/posix/darwin_vulkan.c hos_darwin_vulkan_driver) and its manifest path beside the
+    executable, with the manifest names nx2/darwin_package.py writes; a tree without them fails here (the negative control)."""
+    if "int hos_darwin_vulkan_driver(" not in c:
+        return 'static void driver_run() { check(false, "Darwin: no packaged Vulkan driver choice (KosmicKrisp or MoltenVK)"); }\n'
+    spec = importlib.util.spec_from_file_location("admission_darwin_package", root / "nx2/darwin_package.py")
+    assert spec is not None and spec.loader is not None
+    darwin_package = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(darwin_package)
+    names = dict(re.findall(r'#define (HOS_DARWIN_VK_\w+_ICD) "([^"]+)"', h))
+    if set(names.values()) != set(getattr(darwin_package, "ICD_MANIFESTS", ())) or len(names) != 2:
+        return ('static void driver_run() { check(false, "Darwin: the driver manifest names differ between darwin_vulkan.h and '
+                'nx2/darwin_package.py ICD_MANIFESTS"); }\n')
+    enum = re.search(r"enum \{ HOS_DARWIN_VK_LOADER[^}]*\};", h)
+    code = "".join('#define %s "%s"\n' % kv for kv in names.items()) + (enum.group() if enum else "") + "\n"
+    code += block(c, "int hos_darwin_vulkan_beside(") + "\n"
+    code += block(c, "int hos_darwin_vulkan_driver(") + "\n"
+    code += r'''
+static void driver_run() {
+    const int before = failures;
+    enum { L = HOS_DARWIN_VK_LOADER, K = HOS_DARWIN_VK_KOSMICKRISP, M = HOS_DARWIN_VK_MOLTENVK };
+    const char* const D = "default; RX_VK_DRIVER=kosmickrisp to measure KosmicKrisp";
+    const char* const OUT = "RX_VK_DRIVER=kosmickrisp, outside its Apple silicon and macOS 26";
+    struct Case { const char* requested; const char* files; int arm64, os, kk, mvk, want; const char* why; const char* what; };
+    for (const Case& t : {
+             Case{nullptr, nullptr, 1, 26, 1, 1, M, D, "arm64 on 26: MoltenVK by default"},
+             Case{"", "", 1, 27, 1, 1, M, D, "empty switches are unset"},
+             Case{nullptr, nullptr, 1, 15, 1, 1, M, D, "arm64 on 15: MoltenVK"},
+             Case{nullptr, nullptr, 1, 14, 1, 1, M, D, "arm64 on 14.4: MoltenVK"},
+             Case{nullptr, nullptr, 1, 0, 1, 1, M, D, "unknown macOS: MoltenVK"},
+             Case{nullptr, nullptr, 0, 26, 1, 1, M, D, "Rosetta on 26: MoltenVK"},
+             Case{nullptr, nullptr, 0, 15, 0, 1, M, D, "Rosetta on 15 (no KosmicKrisp in an x86_64 build): MoltenVK"},
+             Case{nullptr, nullptr, 1, 26, 0, 1, M, D, "no KosmicKrisp: MoltenVK"},
+             Case{nullptr, nullptr, 1, 26, 1, 0, K, "the only packaged driver", "KosmicKrisp alone on 26: never a system driver"},
+             Case{nullptr, nullptr, 1, 15, 1, 0, K, "the only packaged driver, outside its Apple silicon and macOS 26", "KosmicKrisp alone on 15: never a system driver"},
+             Case{nullptr, nullptr, 1, 26, 0, 0, L, "no driver manifest beside the executable", "no manifests (MoltenVK direct)"},
+             Case{"moltenvk", nullptr, 1, 26, 1, 1, M, "RX_VK_DRIVER=moltenvk", "MoltenVK forced on 26"},
+             Case{"moltenvk", nullptr, 0, 15, 0, 1, M, "RX_VK_DRIVER=moltenvk", "MoltenVK forced under Rosetta"},
+             Case{"kosmickrisp", nullptr, 1, 26, 1, 1, K, "RX_VK_DRIVER=kosmickrisp", "measurement: KosmicKrisp in its range"},
+             Case{"kosmickrisp", nullptr, 1, 15, 1, 1, K, OUT, "measurement: KosmicKrisp forced on 15"},
+             Case{"kosmickrisp", nullptr, 0, 26, 1, 1, K, OUT, "measurement: KosmicKrisp forced under Rosetta"},
+             Case{"kosmickrisp", nullptr, 1, 26, 0, 1, M, D, "KosmicKrisp forced, not packaged: MoltenVK"},
+             Case{"kosmickrisp", nullptr, 1, 15, 0, 1, M, D, "KosmicKrisp forced on 15, not packaged: MoltenVK"},
+             Case{"moltenvk", nullptr, 1, 26, 1, 0, K, "the only packaged driver", "MoltenVK forced, not packaged"},
+             Case{"KosmicKrisp", nullptr, 1, 26, 1, 1, M, D, "only the exact lower-case names (KosmicKrisp)"},
+             Case{"MoltenVK", nullptr, 1, 26, 1, 1, M, D, "only the exact lower-case names (MoltenVK)"},
+             Case{"swiftshader", nullptr, 1, 26, 1, 1, M, D, "unknown name: the default"},
+             Case{nullptr, "/x/icd.json", 1, 26, 1, 1, L, "VK_DRIVER_FILES or VK_ICD_FILENAMES is set", "the user's own driver files"},
+             Case{"swiftshader", "/x/icd.json", 1, 26, 1, 1, L, "VK_DRIVER_FILES or VK_ICD_FILENAMES is set", "unknown name: the user's files"},
+             Case{"kosmickrisp", "/x/icd.json", 1, 26, 1, 1, K, "RX_VK_DRIVER=kosmickrisp", "RX_VK_DRIVER=kosmickrisp over the user's files"},
+             Case{"moltenvk", "/x/icd.json", 1, 26, 1, 1, M, "RX_VK_DRIVER=moltenvk", "RX_VK_DRIVER=moltenvk over the user's files"},
+             Case{"kosmickrisp", "/x/icd.json", 1, 26, 0, 1, L, "VK_DRIVER_FILES or VK_ICD_FILENAMES is set", "KosmicKrisp forced, not packaged: the user's files"}}) {
+        const char* why = "unset";
+        const int got = hos_darwin_vulkan_driver(t.requested, t.files, t.arm64, t.os, t.kk, t.mvk, &why);
+        check(got == t.want && same(why, t.why), t.what);
+        if (got != t.want || !same(why, t.why)) std::printf("  got %d (%s), expected %d (%s)\n", got, why, t.want, t.why);
+    }
+    char path[64];
+    check(hos_darwin_vulkan_beside("/Game Folder/longshot", HOS_DARWIN_VK_KOSMICKRISP_ICD, path, sizeof path) == 1 &&
+          same(path, "/Game Folder/vulkan_kosmickrisp_icd.json"), "Darwin: KosmicKrisp's manifest beside the executable");
+    check(hos_darwin_vulkan_beside("/g/bin/longshot", HOS_DARWIN_VK_MOLTENVK_ICD, path, sizeof path) == 1 &&
+          same(path, "/g/bin/vulkan_moltenvk_icd.json"), "Darwin: MoltenVK's manifest beside the executable");
+    check(hos_darwin_vulkan_beside("longshot", HOS_DARWIN_VK_MOLTENVK_ICD, path, sizeof path) == 0, "Darwin: no manifest without an absolute executable");
+    check(hos_darwin_vulkan_beside(nullptr, HOS_DARWIN_VK_MOLTENVK_ICD, path, sizeof path) == 0, "Darwin: no manifest without an executable");
+    check(hos_darwin_vulkan_beside("/g/longshot", HOS_DARWIN_VK_KOSMICKRISP_ICD, path, 10) == -1, "Darwin: no truncated manifest path");
+    if (before == failures) std::puts("PASS: Darwin packaged Vulkan driver choice (27 cases) and manifest paths beside the executable");
+}
+'''
+    return code
 
 
 def abi_fixture(api):

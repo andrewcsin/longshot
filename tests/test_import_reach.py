@@ -11,6 +11,7 @@ keeps the 1 GiB stop.
 python -I -B tests/test_import_reach.py --headers <Vulkan headers> [--cxx clang++] [--source <tree>]
 """
 import argparse
+import importlib.util
 from pathlib import Path
 import re
 import subprocess
@@ -36,6 +37,17 @@ def block(text, marker):
     return text[start:end]
 
 
+def windows_and_linux(text):
+    """The source with its Apple guards resolved to the other side: the macOS Pool owns its import view
+    (DarwinImportView), and its import route is tests/test_darwin_renderer.py's. tests/test_vk_darwin_admission.py's select"""
+    spec = importlib.util.spec_from_file_location("darwin_admission_helpers", ROOT / "tests/test_vk_darwin_admission.py")
+    if spec is None or spec.loader is None:
+        raise ImportError("the source excerpt helpers are unavailable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.select(text, False)
+
+
 def excerpts(memory):
     """The types and bodies the fixture runs, and whether the source keeps the live imports' reach"""
     reach = ADD in memory
@@ -44,11 +56,13 @@ def excerpts(memory):
     if reach:
         start = memory.index("import_reach::Reach live_reach;")
         code += memory[start:memory.index(";", start) + 1] + "\n" + block(memory, ADD) + "\n" + block(memory, TAKE) + "\n"
+    if "template<class T> void destroy_import(" in memory:   # (#491's one release of an import, which bg_drain calls)
+        code += block(memory, "template<class T> void destroy_import(") + "\n"
     for marker in ("void retire_pool(std::map<uint64_t, Pool>::iterator it) {", "void bg_drain(", "void prefetch_chunks(",
                    "void span_game_pools(", "Pool* pool_lookup(uint64_t guest, uint64_t size) {", "Pool* pool_of(",
                    "bool import_in_background(", "void memory_note_gpu_write(", "int memory_guest_imported("):
         code += block(memory, marker) + "\n"
-    return types, code, reach
+    return windows_and_linux(types), windows_and_linux(code), reach
 
 
 def source_problems(memory):
@@ -57,6 +71,8 @@ def source_problems(memory):
     if ADD not in memory or TAKE not in memory:
         return ["vk_memory.cpp has no imported_add / imported_take: nothing counts the live imports' spans"]
     rest = memory.replace(block(memory, ADD), "").replace(block(memory, TAKE), "")
+    # (macOS's definition of the table, not a change to it: a process-owned map that exit does not destroy, #491)
+    rest = re.sub(r"^auto& imported = \*new std::map<uint64_t, Pool>;$", "", rest, flags=re.M)
     for use in re.findall(r"\bimported\s*(?:\.\s*(?:emplace|emplace_hint|try_emplace|insert|insert_or_assign|extract|erase|"
                           r"clear|merge|swap)\b|=[^=]|\[)", rest):
         problems.append("vk_memory.cpp changes the import table outside imported_add / imported_take: " + use.strip())

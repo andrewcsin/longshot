@@ -53,6 +53,12 @@ def import_excerpts(root, legacy=False):
             "bool darwin_allocate_backing(", "bool darwin_import_view(", "bool darwin_import_pool(",
         ):
             code += block(memory, marker) + "\n"
+    # (the live-import reach, import_reach.h: the table's only ways in and out; absent from the original legacy topology)
+    if "std::map<uint64_t, Pool>::iterator imported_add(" in memory:
+        start = memory.index("import_reach::Reach live_reach;")
+        code += memory[start:memory.index(";", start) + 1] + "\n"
+        code += block(memory, "std::map<uint64_t, Pool>::iterator imported_add(") + "\n"
+        code += block(memory, "std::map<uint64_t, Pool>::node_type imported_take(") + "\n"
     for marker in (
         "bool import_on_hold(", "void import_remember_failure(", "bool import_pool(",
         "void guest_pages_set(", "bool memory_init(",
@@ -74,7 +80,8 @@ def import_excerpts(root, legacy=False):
         for marker, target in (("void retire_pool(std::map<uint64_t, Pool>::iterator it) {", "retired_pools"),
                                ("void imports_give_back() {", "evicted_pools")):
             body = block(memory, marker)
-            if body.index(target + ".emplace_back();") > body.index("imported.extract("):
+            taken = "imported_take(" if "imported_take(" in body else "imported.extract("
+            if body.index(target + ".emplace_back();") > body.index(taken):
                 raise AssertionError("retirement moved an in-flight owner before allocating its queue slot")
         retired = block(memory, "void retired_imports_give_back() {")
         if retired.index("dead_imports.emplace_back()") > retired.index("std::move(p.import_view)"):

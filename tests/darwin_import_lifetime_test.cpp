@@ -23,6 +23,7 @@
 #include <vector>
 #include "gpu/vk/darwin_import.h"
 #include "gpu/vk/import_hold.h"
+#include "gpu/vk/import_reach.h"   // (the live-import reach the table's helpers keep; unused by the legacy topology)
 #include "gpu/vk/retired_give_back.h"
 
 namespace mkwvk {

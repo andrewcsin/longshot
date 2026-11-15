@@ -162,7 +162,7 @@ void run_gpu() {
 void setup() {
     Pool p;
     p.lo = LO, p.hi = LO + SZ, p.buffer = &G, p.mirror = &M, p.mstate = Pool::MIRROR_ON;
-    imported_add(p);
+    imported_add(std::move(p));
 }
 // (memory_begin_submission / memory_end_submission, modelled: the epoch, and the write-back of what was marked written)
 void begin_submission() {

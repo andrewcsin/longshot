@@ -138,7 +138,7 @@ static void put(uint64_t lo, uint64_t hi) {
     Pool p;
     check(import_pool(lo, hi, p), "fixture import");
 #if HAVE_REACH
-    imported_add(p);
+    imported_add(std::move(p));
 #else
     imported.emplace(p.lo, p);
 #endif

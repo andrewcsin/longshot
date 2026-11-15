@@ -77,7 +77,7 @@ int check_prefetch(int mode) {
     guest_pools.push_back({base,base+8*chunk});
     dev.external_memory_host=mode!=2;
     Pool seed;seed.lo=base+3*chunk;seed.hi=base+4*chunk;seed.prefetched=true;
-    auto &ready=imported_add(seed)->second;
+    auto &ready=imported_add(Pool(seed))->second;
     CHECK(pool_lookup(seed.lo+64,64)==&ready && !ready.prefetched && st_prefetch_used==1 && imports==0);
     if(mode==1) {
         CHECK(bg_queue.size()==2 && bg_starts==2 && st_prefetch_sent==2);
@@ -86,7 +86,7 @@ int check_prefetch(int mode) {
     } else CHECK(bg_queue.empty() && bg_starts==0 && st_prefetch_sent==0);
     CHECK(pool_lookup(seed.lo+128,64)==&ready && st_prefetch_used==1 && imports==0);
     Pool plain;plain.lo=base+6*chunk;plain.hi=base+7*chunk;
-    auto &unprefetched=imported_add(plain)->second;
+    auto &unprefetched=imported_add(Pool(plain))->second;
     CHECK(pool_lookup(plain.lo+64,64)==&unprefetched && !unprefetched.prefetched && st_prefetch_used==1 && imports==0);
     CHECK(bg_starts==(mode==1?2:0) && st_prefetch_sent==(mode==1?2:0));
     auto demand=pool_lookup(base+64,64);

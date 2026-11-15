@@ -210,10 +210,12 @@ Pool* pool_lookup(uint64_t guest, uint64_t size);
 // (longshot) The spans of the imports in `imported`, for the scans down the table by start (import_reach.h): how far below an
 // address one that reaches it may start. Kept by imported_add and imported_take, the only ways in and out (pools_mu held)
 import_reach::Reach live_reach;
-/// An import into the table, counted in live_reach (pools_mu held)
-std::map<uint64_t, Pool>::iterator imported_add(const Pool& p) {
-    const auto [it, added] = imported.emplace(p.lo, p);
-    if (added) live_reach.add(p.hi - p.lo);
+/// An import into the table, counted in live_reach (pools_mu held). It takes the Pool by move: on macOS a Pool owns its import
+/// view (DarwinImportView) and cannot be copied
+std::map<uint64_t, Pool>::iterator imported_add(Pool&& p) {
+    const uint64_t lo = p.lo, span = p.hi - p.lo;
+    const auto [it, added] = imported.emplace(lo, std::move(p));
+    if (added) live_reach.add(span);
     return it;
 }
 /// An import out of the table, its node (and the Pool in it) kept where it is, no longer counted (pools_mu held)

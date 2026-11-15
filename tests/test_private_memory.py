@@ -327,6 +327,13 @@ def source_checks():
                and 'getenv("RX_VK_LMEM_LOG' in p.read_text(encoding="utf-8", errors="replace")]
     if [p.name for p in readers] != ["private_memory.h"]:
         failures.append("RX_VK_LMEM_LOG is read in %s, not in private_memory.h alone" % [str(p.relative_to(ROOT)) for p in readers])
+    # (macOS only: off every other platform whatever the variable says, so the PR changes no Windows or Linux log)
+    header = (VK / "private_memory.h").read_text(encoding="utf-8")
+    body = header[header.index("inline bool on() {"):]
+    body = body[:body.index("\n}\n") + 3]
+    if "#if defined(__APPLE__)" not in body or "#else\n    return false;\n#endif" not in body or \
+            body.index("#if defined(__APPLE__)") > body.index('getenv("RX_VK_LMEM_LOG")'):
+        failures.append("private_memory.h: on() reads RX_VK_LMEM_LOG off macOS too (it must be off there)")
     for p in list((VK / "eden").rglob("*")) + [VK / "vk_shader.cpp"]:
         if p.is_file() and "private_memory" in p.read_text(encoding="utf-8", errors="replace"):
             failures.append("%s: the translator (the program cache's stamp) names private_memory" % p.relative_to(ROOT))

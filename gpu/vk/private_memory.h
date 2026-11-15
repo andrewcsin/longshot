@@ -3,7 +3,7 @@
 // 53 GB in steps of gigabytes as programs ran for the first time, with no pipeline made and the renderer's own memory flat. A
 // program's local memory (Maxwell LDL/STL) is a Private array of the size the program declares (the SPH's, or a compute program's
 // control section's: spirv_emit_context.cpp DefineLocalMemory), which SPIRV-Cross makes a thread array of the entry point; a GPU
-// backs such an array with memory for every thread it can keep resident. Log-only, and only with RX_VK_LMEM_LOG=1 (any driver):
+// backs such an array with memory for every thread it can keep resident. Log-only, and only with RX_VK_LMEM_LOG=1 (macOS only):
 // nothing here changes a module, a pipeline or a draw, and with the switch unset nothing is scanned or kept.
 //  - scan(): from a module's words, the bytes of its Private variables (per invocation), of its Function variables (each function's
 //    once), of its Workgroup variables (per workgroup), the largest Private or Function variable with how many of its access chains
@@ -142,12 +142,17 @@ inline const char* kind_name(bool compute, bool fallback, uint32_t bits) {
     return compute ? "compute" : fallback && bits == 0x20 ? "mesh fallback" : fallback ? "mesh fallback graphics" : "graphics";
 }
 
+/// RX_VK_LMEM_LOG: on macOS only (Metal's private memory is what it measures); elsewhere always off, whatever the variable says
 inline bool on() {
+#if defined(__APPLE__)
     static const bool on = [] {
         const char* v = std::getenv("RX_VK_LMEM_LOG");
         return v && v[0] && v[0] != '0';
     }();
     return on;
+#else
+    return false;
+#endif
 }
 /// RX_VK_LMEM_LOG_MIN: the bytes a thread from which a module or a first bind is named (1024)
 inline uint64_t min_bytes() {

@@ -72,8 +72,9 @@ void hos_oot_coop_players_start(void);
 void hos_oot_coop_players_update(Ctx *c, uint64_t actor);
 void hos_oot_coop_players_tick(int loaded, int open);
 int hos_oot_coop_players_last(int id, char area[COOP_POS_TEXT + 1], uint8_t *flags, uint64_t *age_ms);
-/* The remote body as shown (interpolated, 100 ms behind) for the PvP receiver; 1 only for an accepted, current, same-map member. */
-int hos_oot_coop_players_shown(int id, CoopPos *out, uint64_t *age_ms);
+/* The remote body as shown (interpolated, 100 ms behind) for the PvP receiver; 1 only for an accepted, current, same-map member.
+   0: why (when not NULL) is set to the text of the condition that failed (a static string). */
+int hos_oot_coop_players_shown(int id, CoopPos *out, uint64_t *age_ms, const char **why);
 /* Copied newest pose, only for the still-current accepted presentation ticket. Freshness is returned, not assumed. */
 int hos_oot_coop_players_snapshot(int id, CoopPos *out, uint64_t *age_ms);
 int hos_oot_coop_players_mismatch(int member, uint64_t session);

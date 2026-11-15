@@ -69,6 +69,9 @@ MUTATIONS = {
     "outfit-backoff": ("now - p->outfit_at[part] < AGAIN_MS", "0"),
     "outfit-bound": ("if (again && p->outfit_asks[part] >= OUTFIT_ASKS) {", "if (0) {"),
     "outfit-new-body": ("memset(p->outfit, 0, sizeof p->outfit), memset(p->outfit_set, 0, sizeof p->outfit_set), memset(p->outfit_asks, 0, sizeof p->outfit_asks);", ""),
+    "shown-why-grant": ('if (!same) return *why = "the body writer holds an older grant than the current one", 0;', 'if (!same) return 0;'),
+    "shown-why-lock": ('if (!TryAcquireSRWLockExclusive(&P.lock)) return *why = "the players lock was busy", 0;', 'if (!TryAcquireSRWLockExclusive(&P.lock)) return 0;'),
+    "shown-why-stale": ('        if (why) *why = coop_players_why(shown);', '        if (0) *why = coop_players_why(shown);'),
 }
 
 STEPS = """# seconds what

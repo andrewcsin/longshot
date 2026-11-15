@@ -1004,6 +1004,25 @@ static void game_side(const char *steps_path) {
     P.ticket[2].generation++;
     CHECK(!hos_oot_coop_players_snapshot(2, &snapshot, &age));   /* old acceptance/area generation cannot feed travel */
     P.ticket[2].generation--;
+    /* the PvP receiver's read of the other body (hos_oot_coop_players_shown) says why it could not read it: a duel that ends on a read
+       that failed for one update must name the condition (pvp2-d-01) */
+    const char *why = NULL;
+    CHECK(hos_oot_coop_players_shown(2, &snapshot, &age, &why) && !why && !strcmp(snapshot.area, "Field"));
+    CHECK(hos_oot_coop_players_shown(2, &snapshot, &age, NULL) && !hos_oot_coop_players_shown(9, &snapshot, &age, NULL));   /* a reason is optional */
+    CHECK(!hos_oot_coop_players_shown(9, &snapshot, &age, &why) && !strcmp(why, "no such member, or body presentation is off"));
+    P.ticket[2].generation++;
+    CHECK(!hos_oot_coop_players_shown(2, &snapshot, &age, &why) && !strcmp(why, "the body writer holds an older grant than the current one"));
+    P.ticket[2].generation--;
+    accepted = 0;
+    CHECK(!hos_oot_coop_players_shown(2, &snapshot, &age, &why) && !strcmp(why, "the member is not accepted for bodies"));
+    accepted = 1u << 2;
+    store_busy = 1;
+    CHECK(!hos_oot_coop_players_shown(2, &snapshot, &age, &why) && !strcmp(why, "the players lock was busy"));
+    store_busy = 0;
+    now_ms += COOP_PLAYERS_FRESH_MS;
+    CHECK(!hos_oot_coop_players_shown(2, &snapshot, &age, &why) && !strcmp(why, "waiting for a fresh pose"));
+    now_ms -= COOP_PLAYERS_FRESH_MS;
+    CHECK(hos_oot_coop_players_shown(2, &snapshot, &age, &why));
     log_clear();
     they_are_at("Field", 12, 5, 25, 1.0f, COOP_POS_IN_WORLD | COOP_POS_LOADED);
     they_are_at("Field", 0, 0, 0, 0, COOP_POS_LOADED | COOP_POS_SLOW);

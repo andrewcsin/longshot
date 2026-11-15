@@ -52,6 +52,7 @@ enum {
     PARTS_EQUIP_USER = 0x200, PARTS_EQUIPMENT = 472, PARTS_PLAYER = 856, PARTS_LIFE = 0x2b8,
     LIFE_INVULNERABLE_A = 7280, LIFE_INVULNERABLE_B = 7224, PLAYER_GUARD_BYTE = 50,
     SLOW_MS = 250, KIT_HOLD_MS = 600, SETTLE_MS = 300, PLACE_TIMEOUT_MS = 4000, RETRY_MS = 2000, HUD_MS = 250, TRACE_MS = 500,
+    CONTACT_HOLD_MS = 1500,   /* the contact capability outlives a failed read of the other body by this long */
     QUEUE_TRACE_MS = 1000, QUEUE_TRACE_SAMPLES = 90,   /* HOS_COOP_PVP_TRACE: the game-data manager's pending-set rings, once a second in a room */
     SPAWN_TOLERANCE_MM = 750,
 };
@@ -83,6 +84,9 @@ static struct {
     struct { uint8_t bytes[COOP_DUEL_CONTROL_BYTES]; int member; uint64_t at; } retry[COOP_PVP_OUT];
     unsigned retry_n;
     uint64_t hud_at, trace_at, power_logged, queue_at, owner_at, drop_at;
+    uint64_t contact_at, contact_lost_at, contact_say_at, interrupt_id;   /* the last good read of the other body, since when it fails, its log line, the match whose interruption was explained */
+    int contact_lost_logged;
+    char peer_text[96];          /* the text of a read that failed on the pose's age */
     unsigned queue_samples;
     char consent_stamp[64];      /* the kit consent already taken: offer, epoch, room session and save load */
     unsigned hud_key[8];
@@ -425,7 +429,32 @@ void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components) {
     const int peer_id = D.terms_ok ? D.terms.member[1 - D.self] : D.pvp.has ? D.pvp.duel.terms.member[1 - D.pvp.duel.context.self] : 0;
     CoopPos peer = {0};
     uint64_t age = 0;
-    const int peer_ok = read && peer_id > 0 && hos_oot_coop_players_shown(peer_id, &peer, &age) && age <= D.tune.fresh_ms;
+    const char *peer_why = "";
+    int peer_ok = 0;   /* this update's read of the other body: what a swing may be judged on */
+    if (!read) peer_why = "Link could not be read";
+    else if (peer_id <= 0) peer_why = "no opponent is named by the signed terms";
+    else if (!hos_oot_coop_players_shown(peer_id, &peer, &age, &peer_why)) { if (!peer_why) peer_why = "the body could not be read"; }
+    else if (age > D.tune.fresh_ms) {
+        snprintf(D.peer_text, sizeof D.peer_text, "the newest pose is %llu ms old (the limit is %u ms)", (unsigned long long)age, D.tune.fresh_ms);
+        peer_why = D.peer_text;
+    } else peer_ok = 1;
+    /* The contact capability is the means to see the other body, not a promise that this very update could: a read that failed for a
+       frame (a lock another thread held, a grant that changed as it was read) must not end a duel, so the capability lasts
+       CONTACT_HOLD_MS after the last good read. A swing is judged only on a good read (f.peer_valid), never on a held one. */
+    if (peer_ok) {
+        if (D.contact_lost_logged) hos_log("coop: duel: the other player's body is readable again after %llu ms", (unsigned long long)(now - D.contact_lost_at));
+        D.contact_at = now, D.contact_lost_at = 0, D.contact_lost_logged = 0;
+    } else {
+        if (!D.contact_lost_at) D.contact_lost_at = now;
+        if ((D.pvp.has && D.pvp.duel.state >= COOP_DUEL_PREVIEW && D.pvp.duel.state <= COOP_DUEL_SETTLING) || D.arm) {
+            if (!D.contact_lost_logged || now - D.contact_say_at >= 1000) {
+                D.contact_say_at = now, D.contact_lost_logged = 1;
+                hos_log("coop: duel: the other player's body is not readable: %s (%llu ms since the last good read; the contact proof is kept for %d ms)",
+                        peer_why, (unsigned long long)(D.contact_at ? now - D.contact_at : 0), CONTACT_HOLD_MS);
+            }
+        }
+    }
+    const int contact = peer_ok || (D.contact_at && now - D.contact_at < CONTACT_HOLD_MS);
     OotCoopWarpLocal local = {0};
     const int local_ok = read && hos_oot_coop_warp_local(c, actor, components, &local);
 
@@ -486,7 +515,7 @@ void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components) {
     if (D.kit) ctx.capabilities |= COOP_DUEL_CAP_KIT;
     if (D.placed && arena_known && read && coop_arena_contains(arena, n.pos)) ctx.capabilities |= COOP_DUEL_CAP_SPAWN;
     if (arena_known && arena->environment == COOP_ARENA_CLEAR) ctx.capabilities |= COOP_DUEL_CAP_ENVIRONMENT;
-    if (peer_ok) ctx.capabilities |= COOP_DUEL_CAP_CONTACT;
+    if (contact) ctx.capabilities |= COOP_DUEL_CAP_CONTACT;
     if (power && units) ctx.capabilities |= COOP_DUEL_CAP_DAMAGE;
     if (read && n.guard >= 0 && n.invulnerable >= 0) ctx.capabilities |= COOP_DUEL_CAP_SHIELD;
 
@@ -524,11 +553,19 @@ void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components) {
     }
     coop_pvp_frame(&D.pvp, &ctx, &f);
     if (D.pvp.has && (D.pvp.duel.state == COOP_DUEL_FINISHED || D.pvp.duel.state == COOP_DUEL_INTERRUPTED)) D.placed = 0;
+    const int interrupted = D.pvp.has && D.pvp.duel.state == COOP_DUEL_INTERRUPTED && D.pvp.duel.terms.id != D.interrupt_id;
+    if (interrupted) D.interrupt_id = D.pvp.duel.terms.id;
     if (D.pvp.has && D.pvp.duel.state > COOP_DUEL_PREVIEW) peer_member = D.pvp.duel.terms.member[1 - D.pvp.duel.context.self];
     nout = coop_pvp_take_out(&D.pvp, out, COOP_PVP_OUT);
     nnote = coop_pvp_take_notes(&D.pvp, notes, COOP_PVP_NOTES);
     ReleaseSRWLockExclusive(&D.lock);
     if (pending_ready) hos_log("coop: duel: Ready sent (Link stands at his spawn; swing power %u quarter hearts)", units);
+    if (interrupted) {   /* the engine's reason is one sentence for several facts: the facts it judged are the line */
+        char facts[240];
+        context_facts(&ctx, facts, sizeof facts);
+        hos_log("coop: duel: interrupted with: %s; the other player's body: %s; native power %u (owner actor %u, Link %u, sword %u)", facts,
+                peer_ok ? "readable" : peer_why, power ? units : 0, owner, n.link_id, n.sword_id);
+    }
     for (unsigned i = 0; i < nnote; i++) hos_log("%s", notes[i]);
     if (nout && peer_member > 0) send_out(out, nout, peer_member, now);
     if (D.retry_n) retry_sends(now);

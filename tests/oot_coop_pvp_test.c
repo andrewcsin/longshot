@@ -112,6 +112,7 @@ static unsigned self_now;
 static CoopPos peer_pose;
 static int peer_shown;
 static uint64_t peer_age;
+static const char *peer_why_text = "the players lock was busy";
 static uint32_t power_units = 1, power_owner = 100;
 static int power_known;
 static uint64_t power_at;
@@ -137,7 +138,7 @@ int hos_oot_coop_kit_token(char *out, size_t cap) { token_calls++; if (!token_ok
 int hos_oot_coop_kit_accept(const char *stamp, uint32_t token) { accept_calls++; CHECK(token == offer_now.token && !strcmp(stamp, token_text)); return accept_ok; }
 int hos_oot_coop_duel_generations(uint64_t *s, uint64_t *a, uint64_t *k) { *s = gens[0]; *a = gens[1]; *k = gens[2]; return gens[0] && gens[2]; }
 int hos_oot_coop_playing(void) { return playing; }
-int hos_oot_coop_players_shown(int id, CoopPos *out, uint64_t *age) { (void)id; if (!peer_shown) return 0; *out = peer_pose; *age = peer_age; return 1; }
+int hos_oot_coop_players_shown(int id, CoopPos *out, uint64_t *age, const char **why) { (void)id; if (!peer_shown) { if (why) *why = peer_why_text; return 0; } *out = peer_pose; *age = peer_age; return 1; }
 int hos_oot_coop_warp_local(Ctx *c, uint64_t actor, uint64_t components, OotCoopWarpLocal *out) {
     (void)c; (void)components;
     memset(out, 0, sizeof *out);
@@ -226,6 +227,11 @@ static void tick(unsigned ms) {
 }
 static void run(unsigned ms) { for (unsigned t = 0; t < ms; t += 30) tick(30); }
 static int saw(const char *text) { return log_has(text); }
+static unsigned log_count(const char *text) {
+    unsigned n = 0;
+    for (unsigned i = 0; i < log_n && i < 256; i++) if (strstr(logs[(log_n - 1 - i) % 256], text)) n++;
+    return n;
+}
 
 /* ---- the peer game, simulated with the game-free engine; its Link stands at its own spawn */
 static CoopPvp peer;
@@ -449,12 +455,47 @@ static void a_duel(void) {
     for (unsigned fr = 0; fr < 24; fr++) { peer_pose.slot[0].frame = (float)fr; both(30); }
     strcpy(peer_pose.slot[0].node, "Wait"); both(200);
     CHECK(D.pvp.duel.hp[0] == 4 && saw("result shielded"));          /* Link faces +z toward the remote body at z = -0.7? (yaw 0 faces +z): in front */
-    /* losing the remote pose interrupts both games, with no point */
-    peer_shown = 0; both(90);
+    /* losing the remote pose for good interrupts both games, with no point: not for a frame (body_unreadable), but once the contact proof ran out */
+    peer_shown = 0; both(2000);
     CHECK(D.pvp.duel.state == COOP_DUEL_INTERRUPTED && !D.pvp.duel.score[0] && !D.pvp.duel.score[1] && saw("state Interrupted"));
     peer_shown = 1; both(90);
     CHECK(peer.duel.state == COOP_DUEL_INTERRUPTED);
     puts("PASS: Ready places Link at his spawn and waits for him, the engine's Ready goes out once, countdown, a hit from the other game's swing, a native shield block, an interruption");
+}
+static void reach_active(void) {
+    reset_adapter(); tick(30); start_peer(); D.slow_at = 0; tick(30);
+    CHECK(hos_oot_coop_pvp_request()); run(500); wire_to_peer(); peer_frame();
+    CHECK(coop_pvp_ready(&peer, &peer_ctx, now_ms) == COOP_DUEL_OK);
+    { CoopPvpMsg o[COOP_PVP_OUT]; unsigned n = coop_pvp_take_out(&peer, o, COOP_PVP_OUT); for (unsigned i = 0; i < n; i++) handler(2, 202, 1, o[i].bytes, sizeof o[i].bytes, NULL); }
+    both(3300); CHECK(D.pvp.duel.state == COOP_DUEL_ACTIVE && peer.duel.state == COOP_DUEL_ACTIVE);
+}
+static void body_unreadable(void) {
+    /* pvp2-d-01: the second real run counted down on both games and then ended 2.4 s later on "contact ... not proven": one update in
+       which this game could not read the other body (a lock, a grant read twice) was a lost capability. It is held for a while, said, and
+       the reason is the log's. */
+    reach_active();
+    log_n = 0; peer_shown = 0; both(600);                            /* a read that fails for a while (a busy lock, a grant that changed) */
+    CHECK(D.pvp.duel.state == COOP_DUEL_ACTIVE && peer.duel.state == COOP_DUEL_ACTIVE && !saw("state Interrupted"));
+    CHECK(saw("the other player's body is not readable: the players lock was busy (") && saw("the contact proof is kept for 1500 ms"));
+    CHECK(log_count("the other player's body is not readable") == 1);   /* said once, not every update */
+    both(500); CHECK(log_count("the other player's body is not readable") == 2 && D.pvp.duel.state == COOP_DUEL_ACTIVE);   /* and again a second on, still inside the 1.5 s the proof is kept */
+    peer_shown = 1; log_n = 0; both(90);
+    CHECK(saw("the other player's body is readable again after") && D.pvp.duel.state == COOP_DUEL_ACTIVE);
+    log_n = 0; both(300); CHECK(!saw("is not readable") && !saw("readable again"));   /* then quiet */
+    /* a pose older than the limit is unreadable too, and the line says how old */
+    log_n = 0; peer_age = 2000; both(300);
+    CHECK(saw("the newest pose is 2000 ms old (the limit is 1500 ms)") && D.pvp.duel.state == COOP_DUEL_ACTIVE);
+    peer_age = 40; both(90);
+    /* gone for good: once the proof has run out both games end, and the line carries the facts and the reason */
+    log_n = 0; peer_shown = 0; peer_why_text = "no pose heard from the member"; both(2000);
+    CHECK(D.pvp.duel.state == COOP_DUEL_INTERRUPTED && saw("state Interrupted") && log_count("interrupted with:") == 1);
+    CHECK(saw("interrupted with: joined 1 accepted 1 offer 55 epoch 3 temporary 1 playing 1 menu_or_chat 0 self 0") && saw("the other player's body: no pose heard from the member"));
+    CHECK(saw("Native sword contact, range and cover are not proven"));
+    both(90); CHECK(peer.duel.state == COOP_DUEL_INTERRUPTED);
+    peer_why_text = "the players lock was busy";
+    /* the same loss with no duel running says nothing: no line before a Ready, none after the match is over */
+    log_n = 0; run(3000); CHECK(!saw("is not readable"));
+    puts("PASS: a failed read of the other body is held for 1.5 s and said (once a second, with its reason), a stale pose too; a body gone for good ends both games with the facts in the log");
 }
 static void arena_and_cancel(void) {
     reset_adapter(); tick(30); start_peer(); D.slow_at = 0; tick(30);
@@ -514,7 +555,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "off")) { off_and_unsupported(); }
     else {
         setenv("HOS_COOP_PVP_NATIVE", "1", 1);
-        switched_on(); native_reads(); refusals(); owners_before_ready(); arm_losses(); dropped_messages(); engine_refusal(); peer_readies_first(); a_duel(); arena_and_cancel(); queue_trace(); kit_consent();
+        switched_on(); native_reads(); refusals(); owners_before_ready(); arm_losses(); dropped_messages(); engine_refusal(); peer_readies_first(); a_duel(); body_unreadable(); arena_and_cancel(); queue_trace(); kit_consent();
     }
     printf("PASS: %u adapter fixture assertions (%s)\n", checks, argv[1]);
     return 0;

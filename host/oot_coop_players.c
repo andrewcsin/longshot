@@ -1275,28 +1275,47 @@ static int same_ticket(const CoopGameplayTicket *a, const CoopGameplayTicket *b)
     return a->owner == b->owner && a->generation == b->generation && a->member_generation == b->member_generation && a->session == b->session;
 }
 
-int hos_oot_coop_players_snapshot(int id, CoopPos *out, uint64_t *age_ms) {
-    if (!out || id < 1 || id > COOP_MAX_MEMBERS || !__atomic_load_n(&P.on, __ATOMIC_ACQUIRE) ||
-        !(hos_oot_coop_shown() & (1u << id))) return 0;
+/* Why the snapshot could not be read, as text (NULL why: not wanted). Every refusal path is one of these. */
+static int snapshot_read(int id, CoopPos *out, uint64_t *age_ms, const char **why) {
+    const char *none;
+    if (!why) why = &none;
+    if (!out || id < 1 || id > COOP_MAX_MEMBERS || !__atomic_load_n(&P.on, __ATOMIC_ACQUIRE)) return *why = "no such member, or body presentation is off", 0;
+    if (!(hos_oot_coop_shown() & (1u << id))) return *why = "the member is not accepted for bodies", 0;
     CoopGameplayTicket ticket, after;
-    if (!hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_BODIES, (unsigned)id, &ticket)) return 0;
-    if (!TryAcquireSRWLockExclusive(&P.lock)) return 0;
-    const int has = same_ticket(&P.ticket[id], &ticket) && coop_players_last(&P.store, id, coop_now_ms(), out, age_ms);
+    if (!hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_BODIES, (unsigned)id, &ticket)) return *why = "no gameplay ticket (the gameplay lock was busy, or no grant)", 0;
+    if (!TryAcquireSRWLockExclusive(&P.lock)) return *why = "the players lock was busy", 0;
+    const int same = same_ticket(&P.ticket[id], &ticket);
+    const int has = same && coop_players_last(&P.store, id, coop_now_ms(), out, age_ms);
     ReleaseSRWLockExclusive(&P.lock);
-    return has && hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_BODIES, (unsigned)id, &after) && same_ticket(&ticket, &after);
+    if (!same) return *why = "the body writer holds an older grant than the current one", 0;
+    if (!has) return *why = "no pose heard from the member", 0;
+    if (!hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_BODIES, (unsigned)id, &after)) return *why = "no gameplay ticket on the second read (the gameplay lock was busy)", 0;
+    if (!same_ticket(&ticket, &after)) return *why = "the grant changed while the pose was read", 0;
+    return 1;
+}
+
+int hos_oot_coop_players_snapshot(int id, CoopPos *out, uint64_t *age_ms) {
+    return snapshot_read(id, out, age_ms, NULL);
 }
 
 /* The remote body as this game shows it (100 ms behind the newest pose, interpolated), for the PvP receiver: only while the player
-   accepted the member, the member's pose is current and in this game's map. age_ms: how old its newest pose is. */
-int hos_oot_coop_players_shown(int id, CoopPos *out, uint64_t *age_ms) {
+   accepted the member, the member's pose is current and in this game's map. age_ms: how old its newest pose is. why (when not NULL):
+   0 returned means the text of the condition that failed. */
+int hos_oot_coop_players_shown(int id, CoopPos *out, uint64_t *age_ms, const char **why) {
     CoopPos newest;
     uint64_t age = 0;
-    if (!out || !hos_oot_coop_players_snapshot(id, &newest, &age)) return 0;
+    if (!snapshot_read(id, &newest, &age, why)) return 0;
     const uint64_t now = coop_now_ms();
-    if (!TryAcquireSRWLockExclusive(&P.lock)) return 0;
+    if (!TryAcquireSRWLockExclusive(&P.lock)) {
+        if (why) *why = "the players lock was busy";
+        return 0;
+    }
     const int shown = coop_players_show(&P.store, id, 1u << id, P.last_me.area, now, out);
     ReleaseSRWLockExclusive(&P.lock);
-    if (shown != COOP_PLAYER_SHOWN) return 0;
+    if (shown != COOP_PLAYER_SHOWN) {
+        if (why) *why = coop_players_why(shown);
+        return 0;
+    }
     if (age_ms) *age_ms = age;
     return 1;
 }

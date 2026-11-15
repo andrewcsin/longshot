@@ -1601,6 +1601,13 @@ Link and his held sword are named to the power reader from the first update in a
 before Ready counts. Placement asks the game whether Link is safe to move; the menu's flight option reads -1 with the debug tools
 off and that is not flight (the same defect once refused every Go to friend).
 
+**The other body must be readable, but not at every update.** The receiver judges a swing only on an update in which it could read the
+other player's body as shown (accepted, a pose newer than the limit, the same map, a grant that did not change while it was read).
+The contact capability the engine demands lasts 1.5 s after the last such read, so a lock another thread held or a grant that
+changed for one update does not end the duel. While the body cannot be read in a duel, `coop: duel: the other player's body is not
+readable: <reason> (<n> ms since the last good read; ...)` is one line a second, and `... is readable again after <n> ms` ends it;
+an interruption logs `coop: duel: interrupted with: <the facts the engine judged>; the other player's body: <reason>`.
+
 **Not done.** Solid cover and a native ray test; a hit reaction, flinch or knock-back on the victim (the display and the log are the
 only feedback); ranged items, spins and jump attacks (slash nodes only); a measured sword reach; Windows and cross-play runs of the
 duel; per-sword balance (the damage percent and hearts are the only tuning). Ready places both Links at their spawns.

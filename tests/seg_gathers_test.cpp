@@ -33,6 +33,7 @@
 #include "span_segments.h"
 #include "count_draws.h"   // (CountDraws: record_bytes, as the cut indirect binds name it)
 #include "drawid_direct.h"   // (DrawIdDirect: the direct draws' records, as the cut binds name them)
+#include "fan_indirect.h"   // (FanIndirect: the way, as the cut pre-pass and indirect binds name it)
 
 #define FINE_SCOPE(...) ((void)0)
 #define FINE_N(...) ((void)0)
@@ -311,6 +312,10 @@ bool count_rewrite(VkCommandBuffer, const DrawArgs& d, const BufferRef& args, co
 // (DrawIdDirect, vk_draw.cpp drawid_indirect: on MoltenVK a direct draw of a program that reads the draw index is drawn as one
 // indirect record from the stream. The fixture's device is not MoltenVK: the cut binds make the direct call from the record's words)
 bool drawid_indirect(VkCommandBuffer, const Program&, VkPrimitiveTopology, const drawid_direct::Record&) { return false; }
+// (FanIndirect, vk_draw.cpp fan_indirect_way, fan_indirect_split: on MoltenVK an indirect fan of more than one record is drawn a call a
+// record. The fixture's device is not MoltenVK and its draws are triangle lists: the way is the driver's, and nothing is split)
+fan_indirect::Way fan_indirect_way(const Program&, VkPrimitiveTopology, const DrawArgs&) { return fan_indirect::Way::Driver; }
+void fan_indirect_split(VkCommandBuffer, bool, const BufferRef&, uint32_t, int) { std::abort(); }
 bool fixture_draw(NvnState& s, const DrawArgs& d, Program& p, bool same_desc) {
     VkCommandBuffer cmd = CMD;
     Pass& ps = pass();

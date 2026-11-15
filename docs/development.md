@@ -508,6 +508,7 @@ case-sensitive, and an unknown one is ignored.
 | `HOS_FPS_LOG` (set), `HOS_PRESENT_TRACE=<csv>` | The game's frame limiter, VRR flags and nominal rate every 300 presents, and the game clock's speed (1.000: real time); a CSV line per game present with host-clock times before queue flushing, around the renderer call, after virtual-core reacquisition, and at the return counter. These are CPU wall times, not GPU completion or scanout; async rendering measures the enqueue call. Unset/empty trace adds no clock reads |
 | `HOS_FPS_MAX=30` or `HOS_FPS_MAX=<61-1000>` | A frame rate cap for one run, over the Game frame rate cap row (1000 is Uncapped's) |
 | `HOS_MOVIE_PACE=0` | Leave the pacing at the Game frame rate cap row while a movie plays, instead of raising a 60 FPS cap to 240 for the movie's pictures (issue #73); an explicit 30 FPS cap remains 30 |
+| `RX_VK_PERF_INTERVAL=<60-840>` | Seconds of play between two performance summaries, with Send performance statistics on (default 300; at most 840, a minute under the relay's 900 s a summary): [performance statistics](performance-statistics.md#switches) |
 | `RX_VK_FRAME_LOG=<csv>` | A CSV line per present: frame, seconds, frame time in ms. Also works with `HOS_HEADLESS`: CPU intervals after submitting the offscreen copy, without swapchain/display waits. Not `RX_VK_FRAMELOG` (no underscore: pictures, above) |
 | `RX_VK_PRESENTS_AHEAD=<1-8>` | How many presents the game may hand over ahead of the render thread (`RX_VK_ASYNC=1`; 1 by default). Not `RX_VK_PRESENT_AHEAD` |
 | `RX_VK_PRESENT_AHEAD=0` | Frame generation's copies into the window submitted each at its own time, as before #1702 (default on: a set's copies go to the GPU together). Not `RX_VK_PRESENTS_AHEAD` |
@@ -1311,9 +1312,12 @@ not accepted; choose `walk_mode` instead. Walk's Toggle selection survives Inser
 resets; a key held across Insert/focus return must be released before it can switch walking again.
 
 `longshot_perf.ini`, beside it, is the launcher's Send performance statistics tick: `send=1` is on, no file is off (the
-default). The game reads it at its first frame (`gpu/vk/perf_report.cpp`) and writes its summaries into `perf_pending/`;
-see [performance statistics](performance-statistics.md). `python -I nx2/perf_report.py <game folder>` prints what the
-launcher would send.
+default), and `keep_sent=0` when the launcher's Keep a copy of what was sent is off. The game reads it at its first frame
+(`gpu/vk/perf_report.cpp`) and writes its summaries into `perf_pending/`; see
+[performance statistics](performance-statistics.md). `python -I nx2/perf_report.py <game folder>` prints what the
+launcher would send. The sender's switches (`LONGSHOT_PERF_MAX_SENDS`, `LONGSHOT_PERF_TIMEOUT`, `LONGSHOT_PERF_BACKOFF`,
+`LONGSHOT_PERF_KEEP_SENT`, `LONGSHOT_PERF_URL`) are read from the launcher's environment, not `longshot_env.txt`:
+[performance statistics, Switches](performance-statistics.md#switches).
 
 `HOS_CONTROL=<socket path>` turns on the control bridge: a local socket a tool or coding agent drives the running game
 through (inputs timed in frames, screenshots, waits, the Insert menu's settings, quit), with `scripts/longshot_ctl.py`

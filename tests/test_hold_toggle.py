@@ -18,6 +18,7 @@ def main():
 #include "host/hold_toggle.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdint.h>
 typedef struct { int unused; } Ctx;
 static int clears;
 void hos_input_clear_toggles(void) { clears++; }

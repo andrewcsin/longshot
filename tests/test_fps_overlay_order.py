@@ -59,6 +59,9 @@ bool resized = false;
 bool prebake_needed(uint32_t, uint32_t) { return resized; }
 void draw_startup(ui::Ctx&) { calls += "s"; }
 void draw_menu(ui::Ctx&) { calls += "m"; }
+bool wheel = false;
+bool pc_wheel_active() { return wheel; }
+void pc_wheel_draw(ui::Ctx&) { if (wheel) calls += "w"; }
 bool hud = false;
 bool pc_dpad_active() { return hud; }
 void pc_dpad_draw(ui::Ctx&) { if (hud) calls += "h"; }
@@ -90,7 +93,9 @@ int main() {
     }
     opts.show_fps = false; open_now = false; startup_on = false; can_draw = true; hud = true; calls.clear();
     menu_record(1, 2, 640, 360);
-    CHECK(calls == "bphdr"); // HUD labels alone still have one ImGui frame/recording.
+    CHECK(calls == "bphdr");
+    hud = false; wheel = true; calls.clear();
+    menu_record(1, 2, 640, 360); CHECK(calls == "bpwdr"); // HUD labels alone still have one ImGui frame/recording.
     std::printf("PASS: one ImGui frame and recording for whatever shows, in order, nothing while nothing shows\n");
 }
 '''

@@ -29,6 +29,8 @@
 #include <system_error>
 #include <vector>
 
+#define IMGUI_DEFINE_MATH_OPERATORS
+#include "imgui_internal.h"
 #include "vk_paths.h"
 #include "vk_menu.h"
 #include "vk_menu_hit.h"
@@ -1411,6 +1413,8 @@ Row rows[] = {
     // Controls (16 rows; Motion opens the 6 TAB_MOTION rows, Controls its page with the 2 TAB_PAGE rows)
     {TAB_CONTROLS, "PC keyboard controls", &opts.pc_controls, 0, 1, 1, tx_onoff,
      "Separate keyboard sprint and roll from interaction and show keyboard D-pad labels. Controllers keep their original actions. Bind sprint and cancel to different keys on the Keyboard & Mouse page.", nullptr, false, true},
+    {TAB_CONTROLS, "Mouse item wheels", &opts.item_wheels, 0, 1, 1, tx_onoff,
+     "With PC keyboard controls enabled, hold Q/R (the keyboard L/R bindings) for a mouse item wheel. Release to equip; scroll for more pages. Controller selectors stay native.", nullptr, false, true},
     {TAB_CONTROLS, "Controller in background", &opts.pad_background, 0, 1, 1, tx_onoff,
      "Whether the controller plays the game while another window has the focus.", hn_background, false, true},
     {TAB_CONTROLS, "Mouse camera", &opts.mouse_native, 0, 2, 1, tx_mousecam, "How the captured mouse turns the camera.",
@@ -1920,6 +1924,7 @@ std::string ini_path() {
 }
 const char* ini_key(const Row& r) {
     if (r.value == &opts.pc_controls) return "pc_controls";
+    if (r.value == &opts.item_wheels) return "item_wheels";
     if (r.value == &opts.output_res) return "output_res";   // (host/nn_applet.c reads it at the start)
     if (r.value == &opts.vsync) return "vsync";
     // (rows renamed since their values were first saved keep their keys: an options file from before still loads)
@@ -1983,6 +1988,307 @@ int detect_pad_layout() {
 std::atomic<uint64_t> pc_hud_stamp{0};
 std::atomic<bool> pc_keyboard_device{true};
 const char* key_name(int vk);
+// The code-only wheel fragment has no includes or Vulkan API declarations.
+
+// v2.1.0 PC quick selector. All guest calls run on the game's input thread.
+struct PcWheelView {
+    bool active = false;
+    int selected = 0, page = 0, pages = 1, trigger_button = HOS_SW_R;
+    std::vector<std::string> labels, keys;
+};
+std::mutex pc_wheel_mutex;
+PcWheelView pc_wheel_view;
+std::atomic<uint64_t> pc_wheel_stamp{0};
+template <class T> T pc_read(uint64_t a) {
+    if (!host || !host->guest_base || !host->guest_size || a < 0x100000 || a >= host->guest_size() ||
+        sizeof(T) > host->guest_size() - a)
+        return T{};
+    T value;
+    std::memcpy(&value, host->guest_base() + a, sizeof value);
+    return value;
+}
+uint64_t pc_guest_call(void* ctx, uint64_t entry, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0, uint64_t d = 0,
+                       uint64_t e = 0) {
+    const uint64_t args[] = {a, b, c, d, e};
+    return host && host->pc_game_call ? host->pc_game_call(ctx, entry, args) : 0;
+}
+std::string pc_item_key(uint64_t key) {
+    std::string name;
+    if (key < 0x100000 || key >= 0x8000000000ull - 160)
+        return "Item";
+    const char* str = reinterpret_cast<const char*>(0x100000000000ull + key);
+    for (int i = 0; i < 128 && str[i]; ++i)
+        name += str[i];
+    return name;
+}
+std::string pc_item_label(uint64_t key) {
+    std::string name = pc_item_key(key);
+    struct Label {
+        const char* label;
+        const char* key;
+    };
+#define PC_WHEEL_SECTION(s)
+#define PC_WHEEL_LABEL(label, key, kind) {label, key},
+    static constexpr Label known[] = {OOT_CHEAT_ITEMS(PC_WHEEL_SECTION, PC_WHEEL_LABEL)};
+#undef PC_WHEEL_SECTION
+#undef PC_WHEEL_LABEL
+    for (const auto& item : known)
+        if (name == item.key)
+            return item.label;
+    for (char& c : name)
+        if (c == '_')
+            c = ' ';
+    return name.empty() ? "Item" : name;
+}
+void pc_wheel_tick_impl(void* ctx, uint64_t screen) {
+    const uint64_t screen_vt = pc_read<uint64_t>(screen);
+    if (!opts.pc_controls)
+        return;
+    if (screen_vt == 0x84c08300) {
+        pc_hud_stamp.store(GetTickCount64());
+        return;
+    }
+    if (screen_vt != 0x84c0d430 || !opts.item_wheels)
+        return;
+    static bool was_open = false;
+    static uint64_t old_screen = 0;
+    static int old_trigger = HOS_SW_R;
+    static int wheel_page = 0;
+    static std::vector<std::string> labels, keys;
+    PcWheelView next;
+    auto finish = [&] {
+        std::lock_guard lock(pc_wheel_mutex);
+        pc_wheel_view = next;
+        pc_wheel_stamp.store(GetTickCount64());
+    };
+    bool down = false;
+    int trigger = HOS_SW_R;
+    if (host && host->binding && !open_now.load() && GetForegroundWindow() == app_window()) {
+        for (int button : {HOS_SW_R, HOS_SW_L}) {
+            bool held = false;
+            for (int k = 0; k < 2; ++k) {
+                int key = host->binding(HOS_BIND_KEY, button, k);
+                if (key > 0 && (GetAsyncKeyState(key) & 0x8000))
+                    held = true;
+            }
+            int pad = host->binding(HOS_BIND_PAD, button, 0);
+            if (pad >= 0 && pad < HOS_PAD_N && host->pad_raw && (host->pad_raw() & (1u << pad)))
+                held = false;
+            if (held) {
+                down = true;
+                trigger = button;
+                break;
+            }
+        }
+    }
+    if (!down) {
+        was_open = false;
+        finish();
+        return;
+    }
+    if (host->pc_menu_focus)
+        host->pc_menu_focus(screen);
+    const uint64_t widget = pc_read<uint64_t>(screen + 0x2b0), generic = pc_read<uint64_t>(widget + 0x68);
+    const uint64_t db = pc_read<uint64_t>(pc_read<uint64_t>(0x84c9e0d0));
+    int count = pc_read<int>(db + 0x498);
+    if (!widget || !generic || count < 1 || count > 32) {
+        finish();
+        return;
+    }
+    if (!was_open || old_screen != screen || old_trigger != trigger || (int)labels.size() != count) {
+        labels.clear();
+        keys.clear();
+        wheel_page = 0;
+        const uint64_t list = pc_guest_call(ctx, 0x80a8f690, db, 0), entries = pc_read<uint64_t>(db + 0x4a0);
+        const uint64_t groups = pc_read<uint64_t>(list + 0x10);
+        const int groups_count = pc_read<int>(list + 8);
+        for (int i = 0; i < count; ++i) {
+            const uint64_t pair = pc_read<uint64_t>(entries + i * 8);
+            int group = pc_read<int>(pair), variation = pc_read<int>(pair + 4);
+            std::string label = "Item " + std::to_string(i + 1), icon_key;
+            if (group >= 0 && group < groups_count && variation >= 0 && variation < 128) {
+                auto entry = pc_read<uint64_t>(groups + group * 8);
+                auto keylist = pc_guest_call(ctx, 0x8002a520, entry);
+                auto keyentry = pc_guest_call(ctx, 0x80d666a0, keylist, variation);
+                auto key = pc_guest_call(ctx, 0x8002a4c0, keyentry);
+                icon_key = pc_item_key(pc_read<uint64_t>(key));
+                label = pc_item_label(pc_read<uint64_t>(key));
+            }
+            labels.push_back(label);
+            keys.push_back(icon_key);
+        }
+        POINT at;
+        RECT rect;
+        if (GetClientRect(app_window(), &rect)) {
+            at = {(rect.right - rect.left) / 2, (rect.bottom - rect.top) / 2};
+            ClientToScreen(app_window(), &at);
+            SetCursorPos(at.x, at.y);
+        }
+    }
+    was_open = true;
+    old_screen = screen;
+    old_trigger = trigger;
+    int x = 0, y = 0, w = 0, h = 0, scroll = 0;
+    uint32_t pressed = 0;
+    if (host->pc_mouse)
+        host->pc_mouse(&x, &y, &w, &h, &pressed, &scroll);
+    const int pages = (count + 7) / 8;
+    if (scroll)
+        wheel_page = (wheel_page + (scroll < 0 ? 1 : pages - 1)) % pages;
+    POINT cursor;
+    RECT rect;
+    if (GetCursorPos(&cursor) && ScreenToClient(app_window(), &cursor) && GetClientRect(app_window(), &rect)) {
+        w = rect.right;
+        h = rect.bottom;
+        x = cursor.x;
+        y = cursor.y;
+    }
+    int selected = pc_read<int>(generic + 0x4c);
+    int first = wheel_page * 8, n = std::min(8, count - first);
+    const float dx = x - w * .5f, dy = y - h * .5f, dead = h * .075f;
+    if (w > 0 && h > 0 && dx * dx + dy * dy > dead * dead) {
+        const float tau = 6.28318530718f;
+        float angle = std::atan2(dy, dx) + tau * .25f + tau / (2 * n);
+        while (angle < 0)
+            angle += tau;
+        const int wanted = first + (int)(angle / tau * n) % n;
+        if (wanted != selected) {
+            pc_guest_call(ctx, 0x83794350, generic, wanted, 1, 0, 1);
+            pc_guest_call(ctx, 0x833e8f50, widget, wanted);
+            selected = wanted;
+        }
+    }
+    next.trigger_button = trigger;
+    next.active = true;
+    next.selected = selected;
+    next.page = wheel_page;
+    next.pages = pages;
+    next.labels = labels;
+    next.keys = keys;
+    finish();
+}
+bool pc_wheel_active() {
+    std::lock_guard lock(pc_wheel_mutex);
+    return pc_wheel_view.active && GetTickCount64() - pc_wheel_stamp.load() < 150;
+}
+
+const char* key_name(int vk);
+ImTextureData* pc_icon_texture(const std::string& key, ImU32 tint) {
+    const std::string cache_key = key + std::to_string(tint);
+    static std::vector<std::pair<std::string, ImTextureData*>> cache;
+    for (const auto& t : cache)
+        if (t.first == cache_key)
+            return t.second;
+    ImTextureData* tex = nullptr;
+    // Only keys read from the item database or fixed menu artwork names are accepted.
+    bool safe = !key.empty() && key.size() < 128;
+    for (char c : key)
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'))
+            safe = false;
+    if (safe) {
+        char path[MAX_PATH];
+        game_module_path(path, MAX_PATH);
+        char* slash = strrchr(path, 92);
+        if (!slash)
+            slash = strrchr(path, '/');
+        std::string dir = slash ? std::string(path, slash - path + 1) : "";
+        FILE* file = fopen((dir + "pc-ui/icons/" + key + ".rgba").c_str(), "rb");
+        if (file) {
+            uint32_t wh[2];
+            if (fread(wh, 4, 2, file) == 2 && wh[0] > 0 && wh[0] <= 512 && wh[1] > 0 && wh[1] <= 512) {
+                std::vector<unsigned char> pixels((size_t)wh[0] * wh[1] * 4);
+                if (fread(pixels.data(), 1, pixels.size(), file) == pixels.size()) {
+                    for (size_t i = 0; i < pixels.size(); i += 4) {
+                        pixels[i] = (unsigned)pixels[i] * (tint >> IM_COL32_R_SHIFT & 255) / 255;
+                        pixels[i + 1] = (unsigned)pixels[i + 1] * (tint >> IM_COL32_G_SHIFT & 255) / 255;
+                        pixels[i + 2] = (unsigned)pixels[i + 2] * (tint >> IM_COL32_B_SHIFT & 255) / 255;
+                        pixels[i + 3] = (unsigned)pixels[i + 3] * (tint >> IM_COL32_A_SHIFT & 255) / 255;
+                    }
+                    tex = IM_NEW(ImTextureData)();
+                    tex->Create(ImTextureFormat_RGBA32, wh[0], wh[1]);
+                    memcpy(tex->GetPixels(), pixels.data(), pixels.size());
+                    tex->UseColors = true;
+                    ImGui::RegisterUserTexture(tex);
+                }
+            }
+            fclose(file);
+        }
+    }
+    cache.emplace_back(cache_key, tex);
+    return tex;
+}
+void pc_art(ui::Ctx& c, const std::string& key, ImVec2 center, float size, ImU32 tint = IM_COL32_WHITE) {
+    auto* tex = pc_icon_texture(key, tint);
+    if (!tex)
+        return;
+    float w = size, h = size;
+    if (tex->Width > tex->Height)
+        h = size * tex->Height / tex->Width;
+    else
+        w = size * tex->Width / tex->Height;
+    c.d->AddImage(tex->GetTexRef(), ImVec2(center.x - w * .5f, center.y - h * .5f),
+                  ImVec2(center.x + w * .5f, center.y + h * .5f), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE);
+}
+void pc_wheel_draw(ui::Ctx& c) {
+    PcWheelView v;
+    {
+        std::lock_guard lock(pc_wheel_mutex);
+        v = pc_wheel_view;
+    }
+    if (!v.active || v.labels.empty() || GetTickCount64() - pc_wheel_stamp.load() >= 150)
+        return;
+    const float tau = 6.28318530718f, scale = c.h / 1080.f, cx = c.w * .5f, cy = c.h * .51f;
+    const float inner = 106 * scale, outer = 330 * scale;
+    const auto ink = ui::kInkBright;
+    c.d->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(c.w, c.h), ui::rgba(41, 32, 22), ui::rgba(41, 32, 22),
+                                 ui::rgba(18, 15, 11), ui::rgba(18, 15, 11));
+    c.d->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(c.w, 78 * scale), ui::kBannerTop, ui::kBannerTop, ui::kBanner,
+                                 ui::kBanner);
+    c.d->AddLine(ImVec2(0, 80 * scale), ImVec2(c.w, 80 * scale), ui::kBannerEdge, 3 * scale);
+    ui::text_mid_centre(c, c.f.heading, 38 * scale, cx, 40 * scale, ui::kBannerInk, "Item selection");
+    c.d->AddCircle(ImVec2(cx, cy), outer + 12 * scale, ui::rgba(153, 125, 77, 180), 128, 1.5f * scale);
+    c.d->AddCircle(ImVec2(cx, cy), inner - 3 * scale, ui::rgba(153, 125, 77, 120), 96, 1.5f * scale);
+    const int first = v.page * 8, n = std::min(8, (int)v.labels.size() - first);
+    for (int i = 0; i < n; ++i) {
+        const bool selected = v.selected == first + i;
+        const float center = -tau * .25f + tau * i / n, a = center - tau / (2 * n) + .014f,
+                    b = center + tau / (2 * n) - .014f;
+        c.d->PathClear();
+        for (int j = 0; j <= 24; ++j) {
+            float t = a + (b - a) * j / 24;
+            c.d->PathLineTo(ImVec2(cx + outer * std::cos(t), cy + outer * std::sin(t)));
+        }
+        for (int j = 24; j >= 0; --j) {
+            float t = a + (b - a) * j / 24;
+            c.d->PathLineTo(ImVec2(cx + inner * std::cos(t), cy + inner * std::sin(t)));
+        }
+        c.d->PathFillConcave(selected ? ui::rgba(85, 65, 39, 235) : ui::rgba(37, 30, 22, 230));
+        float rr = 220 * scale, card = (n > 6 ? 143.f : 180.f) * scale;
+        ImVec2 at(cx + rr * std::cos(center), cy + rr * std::sin(center));
+        if (selected)
+            pc_art(c, "SelectItemBaseGlow_00", at, card + 25 * scale, ui::rgba(255, 240, 191));
+        pc_art(c, "SelectItemBase_00", at, card, selected ? ui::rgba(187, 134, 55) : ui::rgba(82, 63, 39));
+        pc_art(c, "SelectItemBase_01", at, card, selected ? ui::rgba(255, 244, 209) : ui::rgba(207, 178, 125));
+        if (selected)
+            c.d->AddRect(ImVec2(at.x - card * .5f, at.y - card * .5f), ImVec2(at.x + card * .5f, at.y + card * .5f),
+                         ui::rgba(251, 247, 229), 2 * scale, 3.5f * scale);
+        if (first + i < (int)v.keys.size())
+            pc_art(c, v.keys[first + i], at, card * .87f);
+        ui::text_mid_centre(c, c.f.heading, (n > 6 ? 17.f : 22.f) * scale, at.x, at.y + card * .5f + 23 * scale, ink,
+                            v.labels[first + i].c_str());
+    }
+    c.d->AddCircleFilled(ImVec2(cx, cy), inner - 6 * scale, ui::rgba(28, 23, 17), 96);
+    ui::text_mid_centre(c, c.f.heading, 24 * scale, cx, cy - 18 * scale, ink, "Select item");
+    int key = host && host->binding ? host->binding(HOS_BIND_KEY, v.trigger_button, 0) : 'R';
+    std::string hint = "Release " + std::string(key_name(key)) + " to equip";
+    ui::text_mid_centre(c, c.f.body, 15 * scale, cx, cy + 22 * scale, ui::kSoft, hint.c_str());
+    if (v.selected >= 0 && v.selected < (int)v.labels.size())
+        ui::text_mid_centre(c, c.f.heading, 35 * scale, cx, cy + outer + 62 * scale, ink, v.labels[v.selected].c_str());
+    if (v.pages > 1) {
+        std::string p = "Mouse wheel: page " + std::to_string(v.page + 1) + " / " + std::to_string(v.pages);
+        ui::text_mid_centre(c, c.f.body, 18 * scale, cx, cy + outer + 104 * scale, ui::kSoft, p.c_str());
+    }
+}
 extern int sprint_toggle_key;
 void pc_cancel_toggle();
 void pc_prompt_input_tick() {
@@ -2008,7 +2314,7 @@ void pc_prompt_input_tick() {
     if(keyboard)pc_keyboard_device=true;
 }
 bool pc_dpad_active() {
-    return opts.pc_controls && pc_keyboard_device && pc_hud_stamp.load()!=0 && GetTickCount64()-pc_hud_stamp.load()<150;
+    return opts.pc_controls && pc_keyboard_device && pc_hud_stamp.load()!=0 && GetTickCount64()-pc_hud_stamp.load()<150 && !pc_wheel_active();
 }
 std::string pc_keycap_name(int key) {
     switch(key){case VK_BACK:return "Bksp";case VK_SPACE:return "Spc";case VK_LBUTTON:return "M1";
@@ -5268,13 +5574,7 @@ void outputs_follow_screen() {
 }
 
 // (longshot) Observe the existing menu tick on its game thread; no guest calls are made here.
-void pc_menu_tick(void*, uint64_t screen) {
-    if (!opts.pc_controls || !host || !host->guest_base || !host->guest_size ||
-        screen < 0x100000 || screen >= host->guest_size() || sizeof(uint64_t) > host->guest_size() - screen) return;
-    uint64_t vt;
-    std::memcpy(&vt, host->guest_base() + screen, sizeof vt);
-    if (vt == 0x84c08300) pc_hud_stamp.store(GetTickCount64());
-}
+void pc_menu_tick(void* ctx, uint64_t screen) { pc_wheel_tick_impl(ctx, screen); }
 
 void menu_tick() {
     std::lock_guard lk(menu_mu);   // (the control bridge's settings: menu_setting_set)
@@ -5856,7 +6156,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     const bool start = startup_on.load(std::memory_order_acquire);
     const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
-    if (!start && !fps && !open && !pc_dpad_active()) {   // (nothing shows: no ImGui frame, no render pass)
+    if (!start && !fps && !open && !pc_dpad_active() && !pc_wheel_active()) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {
@@ -5880,6 +6180,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     prebake(c);   // (the menu's glyphs at this size, before it opens: no hitch then)
     if (start) draw_startup(c);   // (under the menu)
     if (!open && !start) pc_dpad_draw(c);
+    if (!open) pc_wheel_draw(c);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
@@ -5889,10 +6190,11 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
 void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h) {
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool fps = opts.show_fps && !startup_on.load(std::memory_order_acquire);
-    if (!open && !fps && !pc_dpad_active()) return;
+    if (!open && !fps && !pc_dpad_active() && !pc_wheel_active()) return;
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
     if (!open && !startup_on.load()) pc_dpad_draw(c);
+    if (!open) pc_wheel_draw(c);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)

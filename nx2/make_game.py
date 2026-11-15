@@ -2532,6 +2532,10 @@ def main(a=None):
         print("the shader list was not made: the game will compile its shaders as it plays", flush=True)
     else:
         note_shader_list(work, romfs, os.path.join(out, "longshot_shaders.bin"))
+    # (longshot) Item artwork stays local: decode only the player's own romfs.
+    if run(PY + [os.path.join(HERE, "pc_item_icons.py"), "--romfs", romfs, "--out", os.path.join(out, "pc-ui", "icons")],
+           check=False, output=sys.stderr):
+        print("PC item icons were not made; wheel text remains available", flush=True)
     # (longshot) the button prompts of other controllers (host/prompts.c): the game's icon font redrawn per controller, with fontTools.
     # Without it the game shows its own icons
     prompts = os.path.join(out, "prompts")

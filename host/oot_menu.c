@@ -765,6 +765,12 @@ static Seen *screen_seen(uint64_t screen, int64_t now) {
     return free_one;
 }
 
+void hos_pc_menu_focus(uint64_t screen) {
+    AcquireSRWLockExclusive(&seen_lock);
+    for(unsigned i=0;i<sizeof seen/sizeof seen[0];++i)
+        if(seen[i].screen==screen && seen[i].running) { seen[i].focus=1;break; }
+    ReleaseSRWLockExclusive(&seen_lock);
+}
 void hos_oot_menu_tick(Ctx *c, uint64_t screen) {
     if (!screen) return;
     rx_pc_menu_tick(c, screen);
@@ -829,5 +835,6 @@ void hos_oot_menu_focus(Ctx *c, uint64_t screen, uint64_t pane, uint64_t lr) {
     (void)c, (void)screen, (void)pane, (void)lr;
     hos_input_clear_toggles();
 }
+void hos_pc_menu_focus(uint64_t screen) { (void)screen; }
 void hos_oot_menu_tick(Ctx *c, uint64_t screen) { rx_pc_menu_tick(c, screen); }
 #endif

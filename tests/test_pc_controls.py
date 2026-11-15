@@ -20,7 +20,7 @@ def main():
     assert bad.after==before
     menu=(ROOT/"gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
     assert 'if (r.value == &opts.pc_controls) return "pc_controls";' in menu
-    source=(ROOT/"host/pc_controls.c").read_text();body=source[source.index("static MkwVkPcControls controls;"):len(source)]
+    source=(ROOT/"host/pc_controls.c").read_text();body=source[source.index("static MkwVkPcControls controls;"):source.index("uint64_t hos_pc_game_call(")]
     fixture=r"""
 #include <assert.h>
 #include <stdint.h>

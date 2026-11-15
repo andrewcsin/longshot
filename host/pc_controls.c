@@ -62,3 +62,25 @@ uint32_t hos_pc_roll(Ctx *c, uint64_t input, uint32_t original, int buffered) {
         return original;
     return (original & ~16u) | (!buffered && (recomp_load64(c, recomp_load64(c, input + 64)) >> 63) ? 16u : 0u);
 }
+
+void hos_mouse_game_menu(void);
+int hos_mouse_game_pointer(int *, int *, int *, int *, uint32_t *, int *);
+uint64_t hos_pc_game_call(void *context, uint64_t entry, const uint64_t args[5]) {
+    Ctx *c = (Ctx *)context;
+    A64Fn fn = a64_lookup(entry);
+    if (!c || !fn || !args)
+        return 0;
+    const Ctx saved = *c;
+    for (int i = 0; i < 5; ++i)
+        c->x[i] = args[i];
+    c->x[30] = 0;
+    memset(c->vreg[1], 0, 8);
+    fn(c);
+    const uint64_t result = c->x[0];
+    *c = saved;
+    return result;
+}
+int hos_pc_mouse(int *x, int *y, int *w, int *h, uint32_t *pressed, int *scroll) {
+    hos_mouse_game_menu();
+    return hos_mouse_game_pointer(x, y, w, h, pressed, scroll);
+}

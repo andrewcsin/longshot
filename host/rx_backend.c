@@ -268,6 +268,7 @@ static const MkwVkHost vk_host = {
     host_romfs_dir, host_wide_menus, host_slept_ns, host_fps_timing, hos_prompts_live_parts, host_screen_size,
     host_take_text,
     hos_pc_controls, hos_sdl_pads,
+    hos_pc_game_call, hos_pc_menu_focus, hos_pc_mouse,
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

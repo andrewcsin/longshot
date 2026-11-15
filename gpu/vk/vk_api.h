@@ -15,8 +15,9 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 23
+#define MKWVK_API_VERSION 24
 enum { HOS_OPT_PC_CONTROLS = 61 };
+enum { HOS_OPT_ITEM_WHEEL = 60 };
 enum { HOS_OPT_CHEAT_HEARTS = 32, HOS_OPT_CHEAT_FLIGHT, HOS_OPT_CHEAT_ACTION, HOS_OPT_CHEAT_CAMERA, HOS_OPT_CHEAT_SPEED };
 /* (longshot) the Gameplay tab's Text size (host/oot_text_size.c): 0 the game's, 1 110%, 2 125%, 3 150%, 4 175% */
 enum { HOS_OPT_TEXT_SIZE = 10 };
@@ -238,6 +239,11 @@ typedef struct MkwVkHost {
        game_call preserves the complete guest context; entry is a guest PC, not a native address. */
     MkwVkPcControls *(*pc_controls)(void);
     int (*pc_pad)(uint64_t *buttons, int32_t sticks[4]);
+    /* (longshot, version 24) Optional wheel callbacks, on the game's menu/input thread.
+       game_call preserves the complete guest context and takes a guest PC, never a native address. */
+    uint64_t (*pc_game_call)(void *ctx, uint64_t entry, const uint64_t args[5]);
+    void (*pc_menu_focus)(uint64_t screen);
+    int (*pc_mouse)(int *x, int *y, int *w, int *h, uint32_t *pressed, int *scroll);
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */

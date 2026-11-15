@@ -468,6 +468,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | Skip opening | Off, On (skips the new-game opening: the story movie and Navi waking Link; later cutscenes and the title screen stay) | Off |
 | | Bug report | Saves a report into a new folder in `bug-reports` (below) | |
 | Controls | PC keyboard controls | Off, On: separate keyboard actions and keyboard D-pad labels; controllers stay native | Off |
+| | Mouse item wheels | Off, On: keyboard Q/R mouse selectors with local item artwork; requires PC keyboard controls | Off |
 | | Controller in background | Off, On | Off |
 | | Mouse camera | As the stick, Native, Off | As the stick |
 | | Disable camera centering | Off, On | Off |
@@ -1267,3 +1268,5 @@ people:
   d3zessete, chrispository, vzeol, leonidasmark, Segmentree, ShyVortex, hiKareeem and i900gaming, among others.
 
 PC keyboard controls is opt-in. Interact follows Switch A (E by default); Sprint (hold) starts unbound, Sprint (toggle) defaults to T, and Roll to Mouse 4. Bindings take effect immediately. Controller A keeps its native interaction, roll and sprint behavior. Movement, Walk, camera and ocarina bindings remain available on the keyboard page; ocarina bindings also remain on the controller page.
+
+With PC keyboard controls and Mouse item wheels enabled, hold the L/R keyboard bindings (Q/R), point at an item, and release to equip. Scroll for more pages. Controller selectors retain their original layout. The build decodes the player’s own item and menu textures into `pc-ui/icons`; none is distributed. Missing artwork falls back to text.

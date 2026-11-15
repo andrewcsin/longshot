@@ -247,7 +247,12 @@ def cmd_login(args):
             state = auth.token_sign_in(getpass.getpass("") if sys.stdin.isatty() else sys.stdin.readline())
         except auth.LoginError as e:
             raise ForgeError(str(e))
-        print("Signed in as %s with your token (the team chat signs in apart: team_chat.py login)." % state["login"])
+        import team_chat   # (the chat's session from the token, as the browser sign-in does; a failure keeps git's)
+        try:
+            chat = auth.matrix_from_forge(chat=team_chat.this_module())
+        except (auth.LoginError, team_chat.ChatError) as e:
+            chat = "no (%s)" % e
+        print("Signed in as %s with your token (the team chat too: %s)." % (state["login"], chat))
     else:
         try:
             done = auth.sign_in(no_browser=args.no_browser)

@@ -247,6 +247,11 @@ static int handle(CoopPvp *p, const CoopDuelContext *c, int from, uint64_t sessi
     const CoopDuelTerms *bound = p->has ? &p->duel.terms : &p->base;
     if (!p->base_ok || c->self > 1 || from != bound->member[peer] || session != bound->session[peer] || m->session != session)
         return COOP_DUEL_PEER;
+    /* This game's own capabilities (his placement included) must be whole before another game's Ready can begin a match or ready one:
+       the engine demands every capability from the first ready flag on, so a Ready that arrived while this player was still being
+       placed (the first real run: pvp2-c-01) interrupted both games and cancelled the other. It waits (drain holds it) for this
+       player's own Ready, which places him. */
+    if (m->kind == COOP_DUEL_READY && c->capabilities != COOP_DUEL_CAP_REQUIRED) return COOP_DUEL_CAPABILITY;
     if (m->kind == COOP_DUEL_READY) {
         const int idle = !p->has || p->duel.state == COOP_DUEL_PREVIEW || p->duel.state == COOP_DUEL_ROUND_END || terminal(p);
         if (idle && (m->duel >> 32) > p->serial) {
@@ -291,7 +296,8 @@ static void drain(CoopPvp *p, const CoopDuelContext *c, uint64_t now) {
         }
         const int why = handle(p, c, p->in[i].from, p->in[i].session, &m, now);
         /* a Ready that met a closed menu or an unfinished acceptance waits a little: the other game will not send it again */
-        const int wait = m.kind == COOP_DUEL_READY && (why == COOP_DUEL_CONTEXT || why == COOP_DUEL_NOT_ACCEPTED || why == COOP_DUEL_DISABLED);
+        const int wait = m.kind == COOP_DUEL_READY && (why == COOP_DUEL_CONTEXT || why == COOP_DUEL_NOT_ACCEPTED || why == COOP_DUEL_DISABLED ||
+                                                       (why == COOP_DUEL_CAPABILITY && c->capabilities != COOP_DUEL_CAP_REQUIRED));
         if (wait && now - p->in[i].rx_ms < HELD_MS) {
             if (first) dropped(p, c, p->in[i].from, &m, why, "is held for up to 10 s", now);
             if (keep != i) p->in[keep] = p->in[i];

@@ -1581,7 +1581,9 @@ arena boundary, losing the room or a missing proof interrupts both games with no
 codec of the ledger) carries Ready, each side's own status and cancel through the reliable event helper; a received message
 waits for Link's next update so a game-thread hitch cannot age the engine's context. A new match takes the next serial in the
 match id (the other game adopts it only when the terms digest it carries is exactly the signed terms' digest under that id; a
-running duel is never replaced).
+running duel is never replaced). The other game's Ready waits (up to 10 s, with a log line) until this player's own Ready has placed
+Link: the engine demands every capability, the spawn one included, from the first ready flag on, so adopting a Ready while this
+player was still being placed would interrupt both games.
 
 **What a player sees.** The in-game feed shows a line labelled Duel (state, round, your hearts and theirs, the score) on every
 change; the Co-op tab's duel panel shows the same text; the game log has one `coop: duel: state ...` line per ledger change and

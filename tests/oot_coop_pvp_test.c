@@ -394,6 +394,26 @@ static void engine_refusal(void) {
     CHECK(hos_oot_coop_pvp_request()); log_n = 0; run(600); CHECK(D.pvp.has && sent_n == 1 && !saw("Ready refused"));   /* and a Ready that passes says nothing of the kind */
     puts("PASS: an engine refusal of Ready says which facts it judged");
 }
+static void peer_readies_first(void) {
+    /* pvp2-c-01: the other game's Ready arrived while this game was still placing Link (no spawn capability yet). The engine demands every
+       capability from the first ready flag on, so adopting it interrupted both games and cancelled the other. It waits for the placement. */
+    reset_adapter(); tick(30); start_peer(); D.slow_at = 0; tick(30);
+    peer_frame(); CHECK(coop_pvp_ready(&peer, &peer_ctx, now_ms) == COOP_DUEL_OK);
+    { CoopPvpMsg o[COOP_PVP_OUT]; unsigned n = coop_pvp_take_out(&peer, o, COOP_PVP_OUT); CHECK(n == 1); handler(2, 202, 1, o[0].bytes, sizeof o[0].bytes, NULL); }
+    log_n = 0; run(150);                                             /* this player has not pressed Ready: Link is not placed */
+    CHECK(!D.pvp.has && D.pvp.in_n == 1 && !place_calls && !sent_n && saw("is held for up to 10 s") && !saw("state Interrupted"));
+    CHECK(hos_oot_coop_pvp_request());
+    both(900);                                                       /* placed, settled, Ready; the held Ready is taken at once */
+    CHECK(place_calls == 1 && D.pvp.has && D.pvp.in_n == 0 && D.pvp.duel.ready[0] && D.pvp.duel.ready[1]);
+    CHECK(D.pvp.duel.state == COOP_DUEL_COUNTDOWN && peer.duel.state == COOP_DUEL_COUNTDOWN && saw("coop: duel: state Countdown"));
+    both(3100); CHECK(D.pvp.duel.state == COOP_DUEL_ACTIVE && peer.duel.state == COOP_DUEL_ACTIVE && !saw("state Interrupted"));
+    /* a Ready that is never answered by this player is dropped after 10 s, with a line, and nothing begins */
+    reset_adapter(); tick(30); start_peer(); D.slow_at = 0; tick(30);
+    peer_frame(); CHECK(coop_pvp_ready(&peer, &peer_ctx, now_ms) == COOP_DUEL_OK);
+    { CoopPvpMsg o[COOP_PVP_OUT]; unsigned n = coop_pvp_take_out(&peer, o, COOP_PVP_OUT); CHECK(n == 1); handler(2, 202, 1, o[0].bytes, sizeof o[0].bytes, NULL); }
+    log_n = 0; run(11000); CHECK(!D.pvp.has && !D.pvp.in_n && saw("was dropped after 10 s") && !place_calls);
+    puts("PASS: the other game's Ready waits for this player's own Ready and placement, then both count down; an unanswered one is dropped with a line");
+}
 static void a_duel(void) {
     reset_adapter(); tick(30); start_peer();
     D.slow_at = 0; tick(30);
@@ -494,7 +514,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "off")) { off_and_unsupported(); }
     else {
         setenv("HOS_COOP_PVP_NATIVE", "1", 1);
-        switched_on(); native_reads(); refusals(); owners_before_ready(); arm_losses(); dropped_messages(); engine_refusal(); a_duel(); arena_and_cancel(); queue_trace(); kit_consent();
+        switched_on(); native_reads(); refusals(); owners_before_ready(); arm_losses(); dropped_messages(); engine_refusal(); peer_readies_first(); a_duel(); arena_and_cancel(); queue_trace(); kit_consent();
     }
     printf("PASS: %u adapter fixture assertions (%s)\n", checks, argv[1]);
     return 0;

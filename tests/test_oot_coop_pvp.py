@@ -24,7 +24,7 @@ WARP_STRUCT = """typedef struct {
 } OotCoopWarpLocal;"""
 MUTATIONS = {
     "guard-bit": ("(recomp_load8(c, player + PLAYER_GUARD_BYTE) >> 4) & 1", "(recomp_load8(c, player + PLAYER_GUARD_BYTE) >> 3) & 1"),
-    "guard-unknown": ("if (!rd_ok(player, PLAYER_GUARD_BYTE + 1)) return -1;", "if (!rd_ok(player, PLAYER_GUARD_BYTE + 1)) return 0;"),
+    "guard-unknown": ("return guard_trace(8, equipment, can, item, parts, player), -1;", "return guard_trace(8, equipment, can, item, parts, player), 0;"),
     "invulnerable-b": ("|| (int32_t)rd32(c, life + LIFE_INVULNERABLE_B) > 0;", ";"),
     "invulnerable-sign": ("return (int32_t)rd32(c, life + LIFE_INVULNERABLE_A) > 0 ||", "return rd32(c, life + LIFE_INVULNERABLE_A) > 0 ||"),
     "life-is-player": ("if (!rd_ok(life, LIFE_INVULNERABLE_A + 4) || !hos_oot_is_player(c, life)) return -1;",

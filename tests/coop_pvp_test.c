@@ -442,6 +442,23 @@ static void wire_tests(void) {
     memcpy(st.digest, G[A].p.base.digest, 32);
     CHECK(coop_duel_control_pack(forged, sizeof forged, &st)); CHECK(coop_pvp_push(&G[A].p, 2, 202, forged, sizeof forged)); step(33);
     CHECK(has_note(A, "a status message from member 2") && has_note(A, "was ignored"));
+    /* pvp2-c-01: the other game's Ready arrived while this game was still being placed (no spawn capability). The engine demands every
+       capability from the first ready flag on, so adopting it interrupted both games and cancelled the other. It waits for the placement. */
+    fresh_pair(&r); G[A].ctx.capabilities &= ~(unsigned)COOP_DUEL_CAP_SPAWN;
+    ready(B); step(33); step(33);
+    CHECK(!G[A].p.has && G[A].p.in_n == 1 && has_note(A, "is held for up to 10 s") && has_note(A, "Both grounded arena spawns must be surveyed and checked"));
+    CHECK(G[B].p.duel.state == COOP_DUEL_PREVIEW && G[B].p.duel.ready[B] && !G[B].p.cancel_sent);   /* the readied game waits, it is not cancelled */
+    run_ms(3000); CHECK(!G[A].p.has && G[A].p.in_n == 1 && G[B].p.duel.state == COOP_DUEL_PREVIEW);
+    G[A].ctx.capabilities = COOP_DUEL_CAP_REQUIRED; step(33);        /* placed: the held Ready is taken */
+    CHECK(G[A].p.has && G[A].p.duel.ready[B] && !G[A].p.duel.ready[A] && G[A].p.duel.state == COOP_DUEL_PREVIEW && !G[A].p.in_n);
+    ready(A); step(33); step(33);
+    CHECK(G[A].p.duel.state == COOP_DUEL_COUNTDOWN && G[B].p.duel.state == COOP_DUEL_COUNTDOWN && G[A].p.duel.terms.id == G[B].p.duel.terms.id);
+    run_ms(3100); CHECK(G[A].p.duel.state == COOP_DUEL_ACTIVE && G[B].p.duel.state == COOP_DUEL_ACTIVE);
+    /* a stranger's Ready is still ignored at once, not held: only this game's own missing capability makes the opponent's Ready wait */
+    fresh_pair(&r); G[A].ctx.capabilities &= ~(unsigned)COOP_DUEL_CAP_SPAWN;
+    c.session = 303; c.duel = (2ull << 32) | 3; memcpy(c.digest, two.digest, 32);
+    CHECK(coop_duel_control_pack(forged, sizeof forged, &c)); CHECK(coop_pvp_push(&G[A].p, 3, 303, forged, sizeof forged)); step(33);
+    CHECK(G[A].p.in_n == 0 && has_note(A, "was ignored") && !has_note(A, "is held"));
     puts("PASS: wire size and member bounds, bounded queue, no match from a stranger or from a claimed id, a running duel is never replaced");
 }
 int main(void) {

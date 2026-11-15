@@ -1662,7 +1662,9 @@ its allowed attacks separately. Ordinary single-player use is unchanged.
 
 `coop: kit:` reports each entry as already owned, given, equipment requested, usable, or refused with a reason.
 Native writes happen on Link's game-update worker under the current accepted owner ticket, one give/equip request
-per update with queue headroom. Setup has at most 300 safe updates. Missing capacity, a wrong age, unavailable
+per update with queue headroom: each of the three pending-set rings it writes through (Bool, Int, String64 equipment selection)
+needs 16 free slots; it does not have to be empty (a real game's Int and String64 rings kept a constant residue of 2 and 3 pending,
+which an empty-ring gate never got past). Setup has at most 300 safe updates. Missing capacity, a wrong age, unavailable
 native support, a non-temporary mount or failed readback prevents readiness; an uncertain give is never retried.
 The actual mount must be under the active copy's `user/save`, not merely contain the word `coop-sessions`.
 

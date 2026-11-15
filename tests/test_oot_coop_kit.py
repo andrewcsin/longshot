@@ -36,7 +36,8 @@ def main():
         "repeat": ('if (r->gave[i]) return 0;', 'if (0 && r->gave[i]) return 0;'),
         "epoch": ('r->epoch != w->epoch', '0'),
         "off": ('|| !w->kit.version', '|| 0'),
-        "queue": ('|| n || !kit_range', '|| (n && 0) || !kit_range'),
+        "queue": ('cap - n < OOT_KIT_QUEUE_HEADROOM', 'cap - n < 1u'),
+        "queue-overfull": ('n > cap ||', ''),
     }
     with tempfile.TemporaryDirectory(prefix="coop-kit-") as temp:
         folder = Path(temp)

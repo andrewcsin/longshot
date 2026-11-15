@@ -167,8 +167,15 @@ int main(void) {
         finish(&c, &r, &w); assert(r.state == OOT_KIT_REFUSED && !gives && !equips);
     }
     Ctx c = reset(0); OotCoopKitRun r = {0}; OotCoopKitWork w = work(0);
-    st(mgr + 0x008 + 0x38, 1, 4); finish(&c, &r, &w); assert(!gives && !equips);
+    /* A ring with less room than the kit's own sets blocks (a full ring would drop the give); an empty ring is not required. */
+    st(mgr + 0x008 + 0x38, 128 - 8, 4); finish(&c, &r, &w); assert(!gives && !equips);   /* 8 free of 128: too few */
+    st(mgr + 0x008 + 0x38, 129, 4); finish(&c, &r, &w); assert(!gives && !equips);       /* more pending than the capacity: not a ring we know */
     st(mgr + 0x008 + 0x38, 0, 4); finish(&c, &r, &w); assert(r.state == OOT_KIT_READY);
+    /* The real game's Int and String64 rings carry a constant residue (2 of 512 and 3 of 96 pending for a whole 90 s trace): it must
+       not stop the kit, which waited 300 updates for empty rings and refused. */
+    c = reset(0); memset(&r, 0, sizeof r); st(mgr + 0x0c8 + 0x28, 512, 4); st(mgr + 0x0c8 + 0x38, 2, 4);
+    st(mgr + 0x608 + 0x28, 96, 4); st(mgr + 0x608 + 0x38, 3, 4); finish(&c, &r, &w);
+    assert(r.state == OOT_KIT_READY && gives == 2);
     c = reset(0); memset(&r, 0, sizeof r); grant_status = 3; finish(&c, &r, &w);
     assert(r.state == OOT_KIT_REFUSED && gives == 1); finish(&c, &r, &w); assert(gives == 1);
     c = reset(0); memset(&r, 0, sizeof r); delayed = 1;

@@ -1,5 +1,9 @@
 // host/coop_path.c, co-op's path layer, without the session, the relay or any socket: compiled by tests/test_coop_path.py with
 // host/coop_proto.c, host/coop_net.c (its lock) and Monocypher. The layer runs against a scripted ICE backend (what a real one
+//  10. The socket's port (coop_paths_local_port): the first host candidate of the first agent, taken before any filter, none while no
+//     agent is open and again none after the last one closes (the next may be bound to another port); a router's mapping offered
+//     (coop_paths_offer) is one more server-reflexive candidate for the pairs on that port only, once, in place of the last host
+//     candidate of a full list, taken back when withdrawn or replaced, never a loopback address; none with a relay on this PC.
 // reports, when the test says so) and a host that records every PATH message it is asked to send, on a clock the test moves.
 //
 //  1. Off, or no backend: no paths object.
@@ -899,7 +903,125 @@ static void check_on(void) {
     finish();
 }
 
+// ---- 10. the socket's port, and the router's mapping as one more candidate
+
+static const CoopPathMsg *last_cands(int member) {
+    const int n = count_out(member, COOP_PATH_CANDIDATES, 0);
+    const Out *o = n ? nth_out(member, COOP_PATH_CANDIDATES, n - 1) : NULL;
+    return o ? &o->m : NULL;
+}
+static int cands_have(const CoopPathMsg *m, int type, int a, int b, int c, int d, int port) {
+    int found = 0;
+    for (int i = 0; m && i < m->n; i++)
+        found += m->cand[i].type == type && m->cand[i].family == 4 && m->cand[i].port == port && m->cand[i].ip[0] == a && m->cand[i].ip[1] == b &&
+                 m->cand[i].ip[2] == c && m->cand[i].ip[3] == d;
+    return found;
+}
+
+static void check_port_and_offer(void) {
+    static const uint8_t ext[4] = {8, 8, 4, 4}, loop[4] = {127, 0, 0, 1};
+    setup();
+    CHECK(coop_paths_local_port(P) == 0, "no agent, no port");
+    Fake *f = handshake_up();
+    CHECK(f && coop_paths_local_port(P) == 0, "an agent that has told of no candidate has no port yet");
+    ice_cand(f, cand4(COOP_CAND_SRFLX, 203, 0, 113, 7, 51000));
+    run(10);
+    CHECK(coop_paths_local_port(P) == 0, "a server-reflexive candidate's port is the router's, never the socket's");
+    ice_cand(f, cand4(COOP_CAND_HOST, 127, 0, 0, 1, 24693));      // (never offered: and still where the socket is bound)
+    ice_cand(f, cand4(COOP_CAND_HOST, 192, 168, 1, 10, 24693));
+    ice_cand(f, cand4(COOP_CAND_HOST, 10, 0, 0, 10, 24697));      // (the agents of a game share one socket: another port is not taken)
+    run(10);
+    CHECK(coop_paths_local_port(P) == 24693, "the first host candidate's port is the socket's, offered or not (%u)", coop_paths_local_port(P));
+    run(250);
+    CHECK(!cands_have(last_cands(UP_MEMBER), COOP_CAND_SRFLX, 8, 8, 4, 4, 41000), "before an offer nothing of the router's is among the candidates");
+
+    coop_paths_offer(P, 24693, ext, 41000);
+    run(30);
+    const CoopPathMsg *m = last_cands(UP_MEMBER);
+    CHECK(m && m->n == 4 && cands_have(m, COOP_CAND_SRFLX, 8, 8, 4, 4, 41000) == 1,
+          "the router's address is one more server-reflexive candidate, with the port it returned, as soon as it is offered (n %d)", m ? m->n : -1);
+    ice_cand(f, cand4(COOP_CAND_SRFLX, 8, 8, 4, 4, 41000));   // the STUN server says the same
+    run(250);
+    m = last_cands(UP_MEMBER);
+    CHECK(m && m->n == 4 && cands_have(m, COOP_CAND_SRFLX, 8, 8, 4, 4, 41000) == 1, "the STUN server saying the same makes no second candidate (n %d)", m ? m->n : -1);
+
+    coop_paths_offer(P, 0, NULL, 0);   // the mapping is gone
+    run(30);
+    m = last_cands(UP_MEMBER);
+    CHECK(m && !cands_have(m, COOP_CAND_SRFLX, 8, 8, 4, 4, 41000), "withdrawn, it is no longer in what is sent (the STUN server's twin of it with it)");
+    coop_paths_offer(P, 24999, ext, 41001);   // a mapping of some other port than this socket's
+    coop_paths_offer(P, 24693, loop, 41001);  // and an address no player should be sent
+    run(250);
+    CHECK(!cands_have(last_cands(UP_MEMBER), COOP_CAND_SRFLX, 8, 8, 4, 4, 41001) && !cands_have(last_cands(UP_MEMBER), COOP_CAND_SRFLX, 127, 0, 0, 1, 41001),
+          "a mapping of another port, and a loopback address, are not offered");
+    coop_paths_offer(P, 24693, ext, 41002);
+    run(30);
+    CHECK(cands_have(last_cands(UP_MEMBER), COOP_CAND_SRFLX, 8, 8, 4, 4, 41002) == 1, "offered again for this port: it is in");
+
+    // the last agent closes: the socket is gone, and the next agent may be bound to another port of the range
+    g_consent[UP_MEMBER] = 0;
+    run(20);
+    CHECK(f->closed && coop_paths_local_port(P) == 0, "with the last agent closed there is no port (%u)", coop_paths_local_port(P));
+    g_consent[UP_MEMBER] = 1;
+    run(20);
+    hello_from(UP_MEMBER, 2, COOP_PATH_F_DIRECT);
+    run(20);
+    Fake *g = last_fake();
+    CHECK(g && g != f && !g->closed && coop_paths_local_port(P) == 0, "the agent that comes back has no port until it tells one (%u)", coop_paths_local_port(P));
+    ice_cand(g, cand4(COOP_CAND_HOST, 192, 168, 1, 10, 24695));
+    run(250);
+    CHECK(coop_paths_local_port(P) == 24695, "its first host candidate's port is the new socket's (%u)", coop_paths_local_port(P));
+    CHECK(!cands_have(last_cands(UP_MEMBER), COOP_CAND_SRFLX, 8, 8, 4, 4, 41002), "the mapping of the old port is not offered for the new one");
+    coop_paths_offer(P, 24695, ext, 41003);
+    run(30);
+    CHECK(cands_have(last_cands(UP_MEMBER), COOP_CAND_SRFLX, 8, 8, 4, 4, 41003) == 1, "the mapping of the new port is");
+    coop_paths_offer(P, 24695, ext, 41004);   // (another address, with the same port: it replaces the one before it)
+    run(30);
+    m = last_cands(UP_MEMBER);
+    CHECK(m && cands_have(m, COOP_CAND_SRFLX, 8, 8, 4, 4, 41004) == 1 && !cands_have(m, COOP_CAND_SRFLX, 8, 8, 4, 4, 41003), "and the first is taken back");
+    finish();
+
+    // a full list gives up its last host candidate for the router's address
+    setup();
+    f = handshake_up();
+    for (int k = 1; f && k <= 8; k++) ice_cand(f, cand4(COOP_CAND_HOST, 192, 168, 1, k, 24690));
+    run(30);
+    m = last_cands(UP_MEMBER);
+    CHECK(m && m->n == 8 && cands_have(m, COOP_CAND_HOST, 192, 168, 1, 8, 24690), "eight host candidates fill the list");
+    coop_paths_offer(P, 24690, ext, 41000);
+    run(30);
+    m = last_cands(UP_MEMBER);
+    CHECK(m && m->n == 8 && cands_have(m, COOP_CAND_SRFLX, 8, 8, 4, 4, 41000) == 1 && !cands_have(m, COOP_CAND_HOST, 192, 168, 1, 8, 24690) &&
+              cands_have(m, COOP_CAND_HOST, 192, 168, 1, 1, 24690) == 1,
+          "the router's address takes the last host candidate's place in a full list (n %d)", m ? m->n : -1);
+    finish();
+
+    // no LAN candidates offered: the socket is bound all the same
+    CoopPathParams p = params();
+    p.no_lan = 1;
+    setup_with(p, 0);
+    f = handshake_up();
+    ice_cand(f, cand4(COOP_CAND_HOST, 192, 168, 1, 10, 24691));
+    run(30);
+    m = last_cands(UP_MEMBER);
+    CHECK(coop_paths_local_port(P) == 24691 && m && m->n == 0, "coop_direct_lan=0: no host candidate is offered and the port is still known (%u)", coop_paths_local_port(P));
+    coop_paths_offer(P, 24691, ext, 41000);
+    run(30);
+    CHECK(cands_have(last_cands(UP_MEMBER), COOP_CAND_SRFLX, 8, 8, 4, 4, 41000) == 1, "and the router's address is the one candidate offered");
+    finish();
+
+    // a game that hosts the relay opens no agent: no port to map
+    setup_with(params(), 1);
+    g_consent[UP_MEMBER] = 1;
+    run(20);
+    hello_from(UP_MEMBER, 1, COOP_PATH_F_DIRECT);
+    run(100);
+    CHECK(nfk == 0 && coop_paths_local_port(P) == 0, "a game that hosts the relay has no agent, so no port");
+    finish();
+}
+
 int main(void) {
+    check_port_and_offer();
     check_off();
     check_hello();
     check_controlling();

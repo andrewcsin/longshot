@@ -75,6 +75,11 @@ struct CoopPaths {
     CoopPathHost h;
     CoopIceSink sink;
     int self, hosts_relay;
+    int agents;                       // agents open now: the game's ICE socket (one for all of them) exists while there is one
+    uint16_t port;                    // that socket's local port: the first host candidate of the first agent since there were none (0: none yet)
+    CoopCand mapped;                  // the router's mapping of mapped_for (coop_paths_offer): one more candidate for the pairs on that port
+    uint16_t mapped_for;
+    int mapped_ok;
     uint64_t self_session;
     uint32_t serial;
     uint64_t rng;
@@ -232,7 +237,10 @@ static void heard(CoopPaths *P, int m, Pair *pr, uint64_t now) {
 }
 
 static void teardown(CoopPaths *P, Pair *pr) {
-    if (pr->ice) P->p.ice->close(pr->ice);
+    if (pr->ice) {
+        P->p.ice->close(pr->ice);
+        if (P->agents && !--P->agents) P->port = 0;   // the last agent's close ends the socket: the next agent may be bound to another port
+    }
     pr->ice = NULL, pr->tag = 0, pr->controlling = pr->have_peer = pr->ice_state = 0;
     pr->n_local = pr->n_remote = pr->local_done = pr->dirty = 0;
     pr->cand_at = pr->probe_at = pr->last_rx = pr->last_echo = pr->direct_at = 0;
@@ -296,6 +304,7 @@ static int open_agent(CoopPaths *P, int m, Pair *pr, uint64_t now, int controlli
         fail(P, m, pr, now, "cannot start ICE", 1);
         return 0;
     }
+    P->agents++;
     pr->controlling = controlling, pr->dirty = 1, pr->cand_at = 0;
     pr->token = rnd32(P);
     P->p.ice->gather(pr->ice);
@@ -344,6 +353,22 @@ static void local_add(CoopPaths *P, Pair *pr, const CoopCand *c) {
     pr->dirty = 1;
 }
 
+// The router's mapping of this game's ICE port as one more server-reflexive candidate: the address a member can send a check to
+// without this PC having sent it anything first. A full list gives up its last host candidate for it.
+static void offer_mapped(CoopPaths *P, Pair *pr) {
+    for (int i = 0; i < pr->n_local; i++)
+        if (cand_eq(&pr->local[i], &P->mapped)) return;
+    if (pr->n_local >= COOP_PATH_MAX_CANDS) {
+        int k = pr->n_local - 1;
+        while (k >= 0 && pr->local[k].type != COOP_CAND_HOST) k--;
+        if (k < 0) return;
+        memmove(&pr->local[k], &pr->local[k + 1], sizeof(CoopCand) * (size_t)(pr->n_local - 1 - k));
+        pr->n_local--;
+    }
+    pr->local[pr->n_local++] = P->mapped;
+    pr->dirty = 1;
+}
+
 static void drain(CoopPaths *P, uint64_t now) {
     coop_lock(&P->ring_lock);
     for (int m = 1; m <= MEMBERS; m++) P->pair[m].limited += P->ring_lost[m], P->ring_lost[m] = 0;
@@ -360,6 +385,7 @@ static void drain(CoopPaths *P, uint64_t now) {
         Pair *pr = &P->pair[m];
         if (!pr->ice || pr->tag != e.tag) continue;   // an agent that is closed, or never was
         if (e.kind == EV_CAND) {
+            if (e.cand.type == COOP_CAND_HOST && !P->port && e.cand.port) P->port = e.cand.port;   // (before any filter: it is the socket's port, whoever is offered it)
             local_add(P, pr, &e.cand);
         } else if (e.kind == EV_DONE) {
             pr->local_done = 1, pr->dirty = 1;
@@ -443,6 +469,7 @@ static void step_pair(CoopPaths *P, int m, uint64_t now) {
             fail(P, m, pr, now, why, 1);
             return;
         }
+        if (pr->ice && P->mapped_ok && P->mapped_for == P->port) offer_mapped(P, pr);
         if (pr->ice && (pr->dirty || now >= pr->cand_at + ms_or(P->p.cand_ms, D_CAND))) send_candidates(P, m, pr, now);
         if (pr->ice && pr->ice_state == COOP_ICE_UP && now >= pr->probe_at) {
             send_probe(P, m, pr, ++pr->token, 0);
@@ -647,6 +674,29 @@ int coop_paths_duplicate(CoopPaths *P, int member) {
     return 1;
 }
 
+uint16_t coop_paths_local_port(CoopPaths *P) { return P->port; }
+
+void coop_paths_offer(CoopPaths *P, uint16_t local_port, const uint8_t ip[4], uint16_t port) {
+    if (P->mapped_ok) {   // what was offered is taken back from the pairs that have it (a message already sent is not)
+        for (int m = 1; m <= MEMBERS; m++) {
+            Pair *pr = &P->pair[m];
+            for (int i = 0; i < pr->n_local; i++)
+                if (cand_eq(&pr->local[i], &P->mapped)) {
+                    memmove(&pr->local[i], &pr->local[i + 1], sizeof(CoopCand) * (size_t)(pr->n_local - 1 - i));
+                    pr->n_local--;
+                    pr->dirty = 1;
+                    break;
+                }
+        }
+        P->mapped_ok = 0;
+    }
+    if (!ip || !port || !local_port) return;
+    CoopCand c = {.type = COOP_CAND_SRFLX, .family = 4, .port = port, .priority = (100u << 24) + (4095u << 8) + 255u};   // (libjuice's for a server-reflexive IPv4)
+    memcpy(c.ip, ip, 4);
+    if (!addr_ok(&c, P->p.loopback)) return;
+    P->mapped = c, P->mapped_for = local_port, P->mapped_ok = 1;
+}
+
 int coop_paths_info(CoopPaths *P, int member, CoopPathInfo *out) {
     if (member < 1 || member > MEMBERS) return 0;
     coop_lock(&P->info_lock);
@@ -656,4 +706,4 @@ int coop_paths_info(CoopPaths *P, int member, CoopPathInfo *out) {
 }
 
 const CoopPathOps coop_path_ops = {coop_paths_new, coop_paths_free, coop_paths_start, coop_paths_step, coop_paths_message,
-                                   coop_paths_send_direct, coop_paths_route, coop_paths_duplicate, coop_paths_info};
+                                   coop_paths_send_direct, coop_paths_route, coop_paths_duplicate, coop_paths_info, coop_paths_local_port, coop_paths_offer};

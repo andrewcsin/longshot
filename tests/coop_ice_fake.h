@@ -34,6 +34,7 @@ typedef struct {
     unsigned data_lost;             // of those, thrown away by the wire
     CoopIceCfg last_cfg;            // what the last agent was opened with
     unsigned last_controlling;
+    unsigned external_refused;      // datagrams an agent would have sent to an address that is not loopback: none is ever sent
 } FakeStats;
 FakeStats fake_stats(void);
 
@@ -45,3 +46,11 @@ int fake_inject(unsigned owner, unsigned peer, const uint8_t *bytes, size_t n);
 // The last datagram the agent of the player labelled from handed to its pair (what the session sent: a whole datagram of
 // coop_proto.h). Its size, 0 when none; copies at most cap bytes.
 size_t fake_last_frame(unsigned from, uint8_t *out, size_t cap);
+
+// What the router mapping tests ask of the agents, which stand in for libjuice's one socket and the candidates it reports.
+// The local port of the first agent of the player labelled owner that is still open: the port its host candidate says (0 none).
+uint16_t fake_port(unsigned owner);
+// 1 when an agent of the player labelled owner that is still open was given this remote candidate (type COOP_CAND_*, an IPv4 address,
+// its port): what the other player offered. The fake never sends a datagram to an address that is not loopback (the offered address of a
+// router mapping is a candidate to be checked, in a test, never a packet's destination): external_refused counts the attempts.
+int fake_has_remote(unsigned owner, int type, const uint8_t ip[4], uint16_t port);

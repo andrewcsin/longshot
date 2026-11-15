@@ -74,20 +74,30 @@ def main():
     if "count_draws::rewrite(" not in mac or other.split("#endif", 1)[0].strip().split(";", 1)[0] != "return false" or \
             "count_draws::rewrite(" in apple:
         raise SystemExit("count_rewrite_on: the rewrite is not macOS's alone (elsewhere the driver's count draw, as before)")
+    # (MeshCountDraws: the rewrite's commands are count_rewrite_records', shared with the mesh fallback's count draws; count_rewrite
+    # gives it the plain layout, every word of the game's record copied, so its records are as before)
+    core = function(draw_src, "bool count_rewrite_records(VkCommandBuffer cmd,")
     rewrite = function(draw_src, "bool count_rewrite(VkCommandBuffer cmd,")
     for part in ("seg_arena_take((uint64_t)max_draws * record, align)", "count_draws::window(cnt.offset, 4, align)",
                  "vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cp.layout, 0, 3, w);",
-                 "count_draws::push(c, stride, cw.word, record)", "vkCmdDispatch(cmd, count_draws::groups(c), 1, 1);",
+                 "count_draws::push(c, stride, cw.word, l)", "vkCmdDispatch(cmd, count_draws::groups(c), 1, 1);",
                  "descriptors_disturbed();", "dev.props.limits.maxStorageBufferRange",
                  "dev.props.limits.maxComputeWorkGroupCount[0]", "dev.props.limits.minStorageBufferOffsetAlignment",
-                 "std::max(d.stride, d.indexed ? 20 : 16)", "(uint32_t)std::max(d.max, 1)"):
+                 "const uint32_t read = l.read(), record = l.record();"):
+        if part not in core:
+            raise SystemExit("count_rewrite_records: %s is gone" % part)
+    for part in ("std::max(d.stride, d.indexed ? 20 : 16)", "(uint32_t)std::max(d.max, 1)",
+                 "count_rewrite_records(cmd, args, args.offset, stride, max_draws, cnt, count_draws::plain(d.indexed), t.dispatches, out,"):
         if part not in rewrite:
             raise SystemExit("count_rewrite: %s is gone" % part)
-    before(rewrite, "count_draws::words(args.offset, stride, cnt.offset)", "end_pass(cmd);", "count_rewrite: checked before the pass ends")
-    before(rewrite, "seg_arena_take(", "end_pass(cmd);", "count_rewrite: the arena taken before the pass ends")
-    before(rewrite, "end_pass(cmd);", "full_barrier(cmd, \"barrier (before a count draw's records)\");", "count_rewrite")
-    before(rewrite, "full_barrier(cmd, \"barrier (before a count draw's records)\");", "vkCmdDispatch(", "count_rewrite")
-    before(rewrite, "vkCmdDispatch(", "full_barrier(cmd, \"barrier (after a count draw's records)\");", "count_rewrite")
+    before(core, "count_draws::words(at, stride, cnt.offset)", "end_pass(cmd);", "count_rewrite_records: checked before the pass ends")
+    before(core, "seg_arena_take(", "end_pass(cmd);", "count_rewrite_records: the arena taken before the pass ends")
+    before(core, "end_pass(cmd);", "full_barrier(cmd, \"barrier (before a count draw's records)\");", "count_rewrite_records")
+    before(core, "full_barrier(cmd, \"barrier (before a count draw's records)\");", "vkCmdDispatch(", "count_rewrite_records")
+    before(core, "vkCmdDispatch(", "full_barrier(cmd, \"barrier (after a count draw's records)\");", "count_rewrite_records")
+    if "constexpr Layout plain(bool indexed) { return {record_bytes(indexed) / 4, 0}; }" not in header or \
+            "constexpr Layout mesh() { return {1, 2}; }" not in header:
+        raise SystemExit("count_draws.h: the plain layout no longer copies the whole record, or the mesh layout is not {count, 1, 1}")
     draw = function(draw_src, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
     call = "if (args && cnt && !count_rewrite(cmd, d, args, cnt, topo, count_records)) SKIP_HERE();"
     if call not in draw:

@@ -181,7 +181,10 @@ static ULONGLONG wts_after;
 '''
     guest += take("host/nvn_native.c", "static LONG CALLBACK wts_handler(")
     guest += take("host/posix/win32_posix.c", "/* ---- exceptions ---- */", "/* ---- the window's state")
-    guest += take("host/rx_backend.c", "static inline int marks_clear(", "static int64_t host_collect(")   # (and the vector walk)
+    # (macOS's mark test, the vector walk, then collect_in: taken apart, since main's word-load test sits between in an #else)
+    guest += take("host/rx_backend.c", "static inline int marks_clear(")
+    guest += take("host/rx_backend.c", "/* (macOS, arm64 and the x86_64 build under Rosetta: the walk reads", "static int64_t collect_in(")
+    guest += take("host/rx_backend.c", "static int64_t collect_in(")
     guest += take("host/rx_backend.c", "static int64_t host_collect_in(")
     guest += r'''
 static int observed_discard(void *addr, size_t size);

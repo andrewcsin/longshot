@@ -40,6 +40,8 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   f_8007e200) sleep 20 us and look again while the masks they poll are not full; the sleep is hos_oot_barrier_wait, which
   ends when a polled word moves, and each OR into such a word wakes the waiters (hos_oot_barrier_wake). On by default;
   HOS_OOT_BARRIER_WAIT=0, the sleeps as lifted.
+- The game's zstd sequence loop (f_801102e0) natively (host/zstd_native.c, ported from ProjectReLink bec02c50): its call at the
+  head of the lifted function (patch_zstd_seq). HOS_ZSTD_NATIVE=0 runs the lifted body as before; 2 compares both on every call.
 """
 import collections
 import glob
@@ -381,6 +383,26 @@ def patch_zstd_frames(source):
     at = start + len(ZSTD_FRAMES_HEAD)
     return (source[:at] + ZSTD_FRAMES_CALL + source[at:]).replace('#include "a64.h"\n',
                                                                   '#include "a64.h"\nextern int hos_zstd_frames(Ctx *c);\n', 1)
+
+
+# (relink bec02c50, ported to this lift) The game's zstd sequence loop, f_801102e0 (ZSTD_decompressSequences_body of its zstd
+# 1.4: the decoding and the execution of a block's sequences), natively: host/zstd_native.c runs it on locals and returns what
+# the lifted body would. Its call goes at the head of the lifted function, so it travels with the function (split_hot cuts the
+# file at function heads). HOS_ZSTD_NATIVE=0 leaves the lifted body to run; 2 runs both and compares (zstd_compare).
+ZSTD_SEQ_HEAD = "void f_801102e0(Ctx *__restrict A64_NOESC c) {\n"
+ZSTD_SEQ_CALL = "    if (hos_zstd_seq(c, f_801102e0)) return;   /* (nx2/oot_patches.py: HOS_ZSTD_NATIVE, host/zstd_native.c) */\n"
+
+
+def patch_zstd_seq(source):
+    """The native zstd sequence loop's call at the head of f_801102e0, and its declaration after a64.h. None when this file
+    has no f_801102e0; a file patched before is left as it is"""
+    start = source.find(ZSTD_SEQ_HEAD)
+    if start < 0:
+        return None
+    if ZSTD_SEQ_CALL in source:   # (made before: a lift patched again)
+        return source
+    at = start + len(ZSTD_SEQ_HEAD)
+    return (source[:at] + ZSTD_SEQ_CALL + source[at:]).replace('#include "a64.h"\n', '#include "a64.h"\nint hos_zstd_seq(Ctx *c, void (*self)(Ctx *));\n', 1)
 
 
 TEXT_HEAD = "void f_80b1e140(Ctx *__restrict A64_NOESC c) {"
@@ -1565,6 +1587,12 @@ def patch_file(s, name, protect_hearts=False):
             lines.append("oot_patches: the zstd whole-buffer decode's host hook in " + name)
         out = zf
         counts["zstd frames hook"] += 1
+    seq = patch_zstd_seq(out) if protect_hearts else None
+    if seq is not None:
+        if seq != out:
+            lines.append("oot_patches: the native zstd sequence loop's call in " + name)
+        out = seq
+        counts["zstd sequence loop hook"] += 1
     layout = patch_text_layout(out) if protect_hearts else None
     if layout is not None:
         out = layout
@@ -1768,6 +1796,7 @@ def report(paths, counts, protect_hearts=False):
         done["zstd stream hook"] = 0
         done["zstd frames hook"] = 0
         done["voice option check"] = 0
+        done["zstd sequence loop hook"] = 0
     total = collections.Counter()
     for c in counts:
         total.update(c)

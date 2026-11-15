@@ -438,6 +438,10 @@ bool create_device() {
     optional(VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME, dev.conditional_rendering);
     optional(VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME, dev.provoking_vertex);
     optional(VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME, dev.vertex_divisor);
+    // (longshot) RX_VK_DYNAMIC_VERTEX_INPUT=1: each draw sets its vertex layout, so that a program drawn with several layouts has
+    // one pipeline (vk_draw.cpp pipeline_key). Off unless set, the extension not even enabled: not measured in the game yet
+    const bool vertex_input_wanted = env_on("RX_VK_DYNAMIC_VERTEX_INPUT");
+    if (vertex_input_wanted) optional(VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME, dev.vertex_input_dynamic);
     optional(VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME, dev.stencil_export);
     optional(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME, dev.memory_budget);
     // (longshot, RX_VK_MEMORY_PRIORITY, off by default: memory_priority.h. The extension is asked for only with the switch on)
@@ -597,6 +601,8 @@ bool create_device() {
     if (dev.provoking_vertex) *tail = &pv, tail = &pv.pNext;
     VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT vdiv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT};
     if (dev.vertex_divisor) *tail = &vdiv, tail = &vdiv.pNext;
+    VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT vidyn{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
+    if (dev.vertex_input_dynamic) *tail = &vidyn, tail = &vidyn.pNext;
     if (dev.graphics_pipeline_library) *tail = &gpl, tail = &gpl.pNext;
     VkPhysicalDeviceFaultFeaturesEXT fault{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
     if (dev.device_fault) *tail = &fault, tail = &fault.pNext;
@@ -669,6 +675,16 @@ bool create_device() {
     pv.transformFeedbackPreservesProvokingVertex = VK_FALSE;
     dev.provoking_vertex = dev.provoking_vertex && pv.provokingVertexLast;
     dev.conditional_rendering = dev.conditional_rendering && cond.conditionalRendering;
+    {   // (the feature too: vkCmdSetVertexInputEXT and the dynamic state need it, VUID-vkCmdSetVertexInputEXT-None-08546)
+        const bool had = dev.vertex_input_dynamic;
+        dev.vertex_input_dynamic = had && vidyn.vertexInputDynamicState;
+        if (vertex_input_wanted)
+            logf("vk: vertex input: %s (RX_VK_DYNAMIC_VERTEX_INPUT)",
+                 dev.vertex_input_dynamic ? "set by each draw, not in the pipelines"
+                 : had                    ? "in the pipelines, as without the switch: the GPU has VK_EXT_vertex_input_dynamic_state "
+                                            "without its feature"
+                                          : "in the pipelines, as without the switch: the GPU has no VK_EXT_vertex_input_dynamic_state");
+    }
     // (longshot) the occlusion queries' real counts (vk_replay.cpp, RX_VK_OCC_QUERIES): a sample count, not only "any", and
     // their reset from the CPU once read (both on when the device has them: the queried chain is what it is created with)
     dev.occlusion_precise = f.features.occlusionQueryPrecise == VK_TRUE;

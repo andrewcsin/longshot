@@ -37,6 +37,9 @@ VkPipeline pipeline_from_caches(const Program& p, const PipeNote& n, bool* cold)
 VkPipeline compute_pipeline_from_caches(const Program& p);
 /// The same for a program read without its code (no module): by its module's identifier. Null: no cache has it
 VkPipeline compute_pipeline_by_module_id(const Program& p, const uint8_t* id, uint32_t size);
+/// The key a note's pipeline is kept ready by, as the draw's lookup asks for it: the note's own, or without its vertex layout where
+/// the draw sets that (RX_VK_DYNAMIC_VERTEX_INPUT: a program's notes of several layouts are then one pipeline)
+uint64_t note_ready_key(const Program& p, const PipeNote& n);
 /// A pipeline made ahead of its first draw: the draw's lookup takes it (graphics_pipeline). False: that key has one already,
 /// and pl is destroyed
 bool pipeline_keep_ready(uint64_t key, VkPipeline pl);

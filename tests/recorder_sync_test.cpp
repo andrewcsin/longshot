@@ -201,6 +201,12 @@ static void L(const VkImageBlit& b) {
 }
 static void L(const VkClearAttachment& a) { put(a.aspectMask), put(a.colorAttachment), L(a.clearValue); }
 static void L(const VkClearRect& r) { L(r.rect), put(r.baseArrayLayer), put(r.layerCount); }
+static void L(const VkVertexInputBindingDescription2EXT& d) {
+    put(d.sType), put((uint8_t)!!d.pNext), put(d.binding), put(d.stride), put(d.inputRate), put(d.divisor);
+}
+static void L(const VkVertexInputAttributeDescription2EXT& d) {
+    put(d.sType), put((uint8_t)!!d.pNext), put(d.location), put(d.binding), put(d.format), put(d.offset);
+}
 static void L(const VkColorBlendEquationEXT& e) {
     put(e.srcColorBlendFactor), put(e.dstColorBlendFactor), put(e.colorBlendOp), put(e.srcAlphaBlendFactor), put(e.dstAlphaBlendFactor),
         put(e.alphaBlendOp);
@@ -357,6 +363,8 @@ F(vkCmdBindIndexBuffer, (VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, VkIndex
 F(vkCmdBindVertexBuffers2, (VkCommandBuffer cb, uint32_t first, uint32_t n, const VkBuffer* b, const VkDeviceSize* o, const VkDeviceSize* s,
   const VkDeviceSize* st), handle(cb), put(first); each(b, n, [](VkBuffer v) { handle(v); }); each(o, n, [](VkDeviceSize v) { put(v); });
   put((uint8_t)!!s); if (s) each(s, n, [](VkDeviceSize v) { put(v); }); put((uint8_t)!!st); if (st) each(st, n, [](VkDeviceSize v) { put(v); });)
+F(vkCmdSetVertexInputEXT, (VkCommandBuffer cb, uint32_t nb, const VkVertexInputBindingDescription2EXT* b, uint32_t na,
+  const VkVertexInputAttributeDescription2EXT* a), handle(cb); A(b, nb); A(a, na);)
 F(vkCmdPushConstants, (VkCommandBuffer cb, VkPipelineLayout l, VkShaderStageFlags f, uint32_t o, uint32_t s, const void* v),
   handle(cb), handle(l), put(f), put(o), put(s); if (readable(v, s / 16)) raw(v, s);)
 F(vkCmdPushDescriptorSetKHR, (VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout l, uint32_t set, uint32_t n, const VkWriteDescriptorSet* w),
@@ -654,6 +662,17 @@ static void vertex_streams(VkCommandBuffer cmd, int d) {
     VkDeviceSize off = 32;
     vkCmdBindVertexBuffers2(cmd, 3, 1, &one, &off, nullptr, nullptr);   // (sizes and strides left out: null stays null)
     if (g_mutate) poison(&one), poison(&off);
+    // (vk_draw.cpp vertex_input_bind, RX_VK_DYNAMIC_VERTEX_INPUT: the layout on the stack)
+    VkVertexInputBindingDescription2EXT vb[3]{};
+    VkVertexInputAttributeDescription2EXT va[4]{};
+    for (uint32_t i = 0; i < 3; i++)
+        vb[i] = {VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT, nullptr, i == 2 ? 15u : i, i == 2 ? 0u : 16 + 4 * i + (uint32_t)d,
+                 i == 1 ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX, 1};
+    for (uint32_t i = 0; i < 4; i++)
+        va[i] = {VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT, nullptr, i, i == 3 ? 15u : i % 2,
+                 i == 3 ? VK_FORMAT_R32_UINT : VK_FORMAT_R32G32B32_SFLOAT, 4 * i + (uint32_t)d};
+    vkCmdSetVertexInputEXT(cmd, 3, vb, 4, va);
+    if (g_mutate) poison(vb, 3), poison(va, 4);
 }
 
 static void begin_pass(VkCommandBuffer cmd, int pass) {   // (vk_draw.cpp's begin_pass: ca[8] and da on the stack)

@@ -243,10 +243,13 @@ void load_work(LoadJob& job) {
                     census.load_computes_cold++;   // (its first dispatch asks again, and compiles on a worker: as before)
                 }
             } else if (notes != index_notes.end()) {
+                std::unordered_set<uint64_t> asked;   // (RX_VK_DYNAMIC_VERTEX_INPUT: notes of several layouts, one pipeline)
                 for (const NoteAt& n : notes->second) {
                     if (n.variant != p->variant || !pipe_note_at(notes_in, n.at, note.get())) continue;
                     bytes += (int64_t)sizeof(PipeNote);
-                    if (const VkPipeline pl = source.graphics(*p, *note)) census.load_pipes += pipeline_keep_ready(n.key, pl);
+                    const uint64_t ready_key = note_ready_key(*p, *note);   // (n.key without the switch)
+                    if (dev.vertex_input_dynamic && !asked.insert(ready_key).second) continue;
+                    if (const VkPipeline pl = source.graphics(*p, *note)) census.load_pipes += pipeline_keep_ready(ready_key, pl);
                     else census.load_pipes_cold++;   // (its first draw makes it, as before)
                 }
             }

@@ -151,7 +151,7 @@ const char* const kFineT[] = {"banks", "c1", "user uniform buffers", "storage bu
 enum FineC { FC_DRAWS, FC_BUILDS, FC_DESCS, FC_WRITES, FC_BANK_CALLS, FC_BANK_GEN, FC_BANK_FILLS, FC_BANK_FILL_BYTES, FC_BANK_SAME,
              FC_BANK_NEW, FC_BANK_NEW_BYTES, FC_C1_CALLS, FC_UBO_CALLS, FC_UBO_OVERLAY, FC_UBO_STREAM, FC_PUSH_FULL, FC_PUSH_DELTA,
              FC_PUSH_NONE, FC_PUSH_WRITES, FC_PUSH_DESCS, FC_BIND_PIPE, FC_DYN_FAST, FC_DYN_FULL, FC_DYN_CALLS, FC_VBIND, FC_IBIND,
-             FC_PUSHC, FC_PIPE_FAST, FC_PIPE_MAP, FC_POOL_SETS, FC_POOL_DESCS, FC_SSBO_DESCS, FC_COUNT };
+             FC_VINPUT, FC_PUSHC, FC_PIPE_FAST, FC_PIPE_MAP, FC_POOL_SETS, FC_POOL_DESCS, FC_SSBO_DESCS, FC_COUNT };
 const char* const kFineC[] = {"draws", "descriptor builds", "descriptors", "descriptor writes", "bank calls",
                                       "bank kept by its stage's generation", "bank fills", "bank bytes filled", "bank refills equal",
                                       "bank copies into the stream", "bank bytes copied", "c1 calls", "user uniform buffer calls",
@@ -159,6 +159,7 @@ const char* const kFineC[] = {"draws", "descriptor builds", "descriptors", "desc
                                       "full pushes", "pushes of changed writes only", "pushes of nothing (all as pushed)",
                                       "writes pushed", "descriptors pushed", "pipeline binds", "dynamic state from the draw before",
                                       "dynamic state worked out", "dynamic state commands", "vertex stream binds", "index buffer binds",
+                                      "vertex layouts set",
                                       "push constants", "pipeline keys from the fast pair", "pipeline keys from the thread's map",
                                       "sets allocated (over the push limit)", "descriptors in them", "storage buffer descriptors built"};
 static_assert(std::size(kFineT) == FT_COUNT && std::size(kFineC) == FC_COUNT, "every section and count is named");
@@ -1744,13 +1745,20 @@ std::string pipe_notes_path() { return cache_path("longshot_pipelines.bin"); }
 /// (its stamp, and how many). RX_VK_LOAD=create loads pipelines from the caches alone, and only once this says they are there.
 /// What adds notes without building them (state_list_prepare) removes it; a note play adds was built by play, into its cache
 std::string precompile_built_path() { return pipe_notes_path() + ".built"; }
+/// (longshot) What the marker is good for: this translator's programs (program_cache_stamp), their pipelines as this run builds
+/// them. With RX_VK_DYNAMIC_VERTEX_INPUT those are other pipelines (no vertex layout in them), so a marker written by a run the
+/// other way does not say that they are in the pipeline cache; the notes themselves are the same either way (pipeline_note_key)
+uint64_t precompile_built_stamp() {
+    const uint64_t stamp = program_cache_stamp();
+    return dev.vertex_input_dynamic ? mix(stamp, 0x64796e5f76747830ull) : stamp;   // ("dyn_vtx0")
+}
 void precompile_built_write(size_t notes) {
     // (not by a --prepare-shaders run: on NVIDIA the pipeline cache that process writes does not answer the play process
     // ("kept 0 of 32"), so the first play after a preparation found none of the noted pipelines in a cache and compiled them
     // in play with draws left out. Left unwritten, the first play start builds them itself, and its cache does answer)
     if (env_on("LONGSHOT_PREPARE_ONLY")) return;
     if (FILE* f = fopen(precompile_built_path().c_str(), "wb")) {
-        const uint64_t rec[2] = {program_cache_stamp(), (uint64_t)notes};
+        const uint64_t rec[2] = {precompile_built_stamp(), (uint64_t)notes};
         fwrite(rec, 8, 2, f);
         fclose(f);
     }
@@ -1820,6 +1828,7 @@ Targets note_targets(const PipeNote& n) {
 }
 void state_record(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, const uint8_t color_types[8]);
 uint64_t pipeline_key(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo);
+uint64_t pipeline_note_key(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo);
 /// A list a crash or a full disk left ending in part of a record: cut back to its last whole record, which are all kept. The
 /// records added after a part one were never read back (their pipelines built again in play at each start)
 static void cut_part_record(const std::string& path, uint64_t head, uint64_t rec) {
@@ -2426,7 +2435,7 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
         for (int k = 0; k < 8; k++) at.color_format[k] = (VkFormat)r.color_format[k];
         if (!p->layout) ensure_layout(const_cast<Program&>(*p));
         const VkPrimitiveTopology topo = pipeline_topology(*p, (VkPrimitiveTopology)r.topo);   // (the draw's: the fallback's own)
-        added += pipeline_note(pipeline_key(*p, *s, at, topo), *p, *s, at, topo);
+        added += pipeline_note(pipeline_note_key(*p, *s, at, topo), *p, *s, at, topo);
         noted_n++;
         noted_mesh += p->mesh, noted_fallback += p->fallback;
     }
@@ -2504,7 +2513,7 @@ VkPipeline gpl_link(const Program& p, const NvnState& s, const Targets& at, VkPr
     if (at.n < 0 || at.n > 8) return VK_NULL_HANDLE;   // (longshot: at most 8 colour targets)
     const uint64_t program = mix(p.key, p.variant);
     uint64_t input = (uint64_t)topology_class(topo) + 1;
-    if (!p.mesh && !p.fallback) {
+    if (!p.mesh && !p.fallback && !dev.vertex_input_dynamic) {   // (RX_VK_DYNAMIC_VERTEX_INPUT: the draw's, one library for all)
         const Shader::Info& vs = p.stages[0].info;
         for (int i = 0; i < 16; i++)
             input = mix(input, vs.loads.Generic(i) ? (uint64_t)s.vattr[i] << 8 | (i < s.nvattr) : 0);
@@ -2554,12 +2563,15 @@ const Shader::Info* vertex_info(const Program& p) {
 }
 
 /// What a draw's pipeline key is made from (draw_key.h KeyInputs), read out of the program, the state, the targets and the
-/// device. Each word is the one the key always mixed in, cast as it was there: the keys are in players' pipeline lists and caches
-KeyInputs key_inputs(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo) {
+/// device. Each word is the one the key always mixed in, cast as it was there: the keys are in players' pipeline lists and caches.
+/// layout false: without the vertex layout (the attributes' formats, offsets and streams, the streams' divisors), which
+/// RX_VK_DYNAMIC_VERTEX_INPUT leaves to the draw
+KeyInputs key_inputs(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo,
+                     bool layout = true) {
     KeyInputs k;
     k.prog = p.key, k.variant = p.variant;
     k.topo_class = (uint64_t)topology_class(topo), k.samples = (uint64_t)at.samples;
-    k.vertex_input = !p.mesh && !p.fallback;
+    k.vertex_input = layout && !p.mesh && !p.fallback;
     if (k.vertex_input) {
         const Shader::Info& vs = *vertex_info(p);
         for (int i = 0; i < 16; i++) {
@@ -2581,10 +2593,28 @@ KeyInputs key_inputs(const Program& p, const NvnState& s, const Targets& at, VkP
     k.poly_mode = (uint64_t)s.poly.mode, k.depth_clamp = (uint64_t)s.depth_clamp, k.a2c = (uint64_t)s.ms.a2c;
     return k;
 }
-/// A graphics pipeline's key: what is baked into it (the rest is dynamic state). The arithmetic is draw_key.h's
+/// A graphics pipeline's key: what is baked into it (the rest is dynamic state). The arithmetic is draw_key.h's. layout: and
+/// the vertex layout (key_inputs)
+uint64_t pipeline_key_of(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool layout) {
+    if (at.n < 0 || at.n > 8) return 0;   // (longshot: at most 8 colour targets)
+    return pipeline_key(key_inputs(p, s, at, topo, layout));
+}
+/// The key play looks a pipeline up by: without the vertex layout where the draw sets it (dev.vertex_input_dynamic), so that the
+/// layouts a program is drawn with share one pipeline
 uint64_t pipeline_key(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo) {
     if (at.n < 0 || at.n > 8) return 0;   // (longshot: at most 8 colour targets)
+    if (dev.vertex_input_dynamic) return pipeline_key(key_inputs(p, s, at, topo, false));
     return pipeline_key(key_inputs(p, s, at, topo));
+}
+/// (longshot) The key the notes (longshot_pipelines.bin) and the state list keep a pipeline by: with its vertex layout whatever the
+/// switch, so that they hold each layout once, as without it, and a run either way builds from them (note_pipeline_key)
+uint64_t pipeline_note_key(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo) {
+    return pipeline_key_of(p, s, at, topo, true);
+}
+/// (longshot) The key play looks a note's pipeline up by: the note's own without RX_VK_DYNAMIC_VERTEX_INPUT (the notes are kept by
+/// it), made again from its state with it (several notes, one per layout, are then one pipeline)
+uint64_t note_pipeline_key(const Program& p, const PipeNote& n) {
+    return dev.vertex_input_dynamic ? pipeline_key(p, n.s, note_targets(n), (VkPrimitiveTopology)n.topo) : n.key;
 }
 
 bool predicted_key(uint64_t key);   // (the predicted pipelines' keys, below)
@@ -2625,6 +2655,16 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
         return e;
     };
     const uint64_t key = pipeline_key(p, s, at, topo);
+    const auto note = [&](uint64_t note_key) { return pipeline_note(note_key, p, s, at, topo, color_types); };
+    // (longshot, RX_VK_DYNAMIC_VERTEX_INPUT) key has no vertex layout: one entry is drawn with every layout its program meets. The
+    // notes and the state list still take each layout once (pipeline_note_key), as without the switch, so that a run either way
+    // builds from them: the first draw of a layout on this thread notes it, whichever entry it finds
+    bool fresh = false;
+    if (dev.vertex_input_dynamic) {
+        static thread_local std::unordered_set<uint64_t> layouts;
+        const uint64_t note_key = pipeline_note_key(p, s, at, topo);
+        if (layouts.insert(note_key).second) fresh = note(note_key);
+    }
     static thread_local FlatMap<uint64_t, PipeEntry*> mine;   // (entries live as long as the cache)
     if (auto m = mine.find(key); m != mine.end()) return FINE_X(FC_PIPE_MAP, 1), remember(m->second);
     PROF_EXACT();   // (new to this thread, or new: rare, and a pipeline made can take milliseconds)
@@ -2652,7 +2692,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     }
     use_counters.pipes_new++, census.play_pipes_new++;
     // (new to the notes and one the preparation predicted: only the prediction put it in a cache. Counted once made, by how)
-    const bool fresh = pipeline_note(key, p, s, at, topo, color_types);
+    if (!dev.vertex_input_dynamic) fresh = note(key);
     const bool predicted = fresh && predicted_key(key);
     static const bool sync = env_on("RX_VK_SYNC_PIPELINES");
     if (sync) {
@@ -2750,11 +2790,14 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
         stages.push_back(si);
     }
     // vertex input: the attributes the vertex stage reads; those without a stream read zeros (binding 15)
+    // (longshot, RX_VK_DYNAMIC_VERTEX_INPUT) none: the draw sets them (vertex_input_bind), and pVertexInputState is ignored. Left
+    // empty, the pipeline is the same whichever layout the draw that made it had, for the driver's cache too
+    const bool layout_dynamic = dev.vertex_input_dynamic && !p.mesh && !p.fallback;
     std::vector<VkVertexInputBindingDescription> vb;
     std::vector<VkVertexInputAttributeDescription> va;
     bool stream_used[16]{};
     bool zero_used = false;
-    if (!p.mesh && !p.fallback)
+    if (!p.mesh && !p.fallback && !layout_dynamic)
         for (uint32_t i = 0; i < 16; i++) {
             if (!vs.loads.Generic(i)) continue;
             const nvn_va_st a = *reinterpret_cast<const nvn_va_st*>(&s.vattr[i]);
@@ -2843,7 +2886,12 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
         dyn.push_back(VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY);
         dyn.push_back(VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE);
         // The fallback vertex stage reads records by vertex index, with no vertex buffers bound.
-        if (!p.fallback) dyn.push_back(VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE);
+        // (longshot, RX_VK_DYNAMIC_VERTEX_INPUT) the whole layout with its strides, set by the draw in place of the strides alone
+        // (VUID-vkCmdDraw-pStrides-04913 does not ask for vkCmdBindVertexBuffers2's then; VUID-vkCmdDraw-None-04914 asks for
+        // vkCmdSetVertexInputEXT). The pre-rasterization, fragment and output libraries keep the stride state: theirs is ignored
+        // there, and they stay the same libraries with the switch and without, for the driver's cache
+        if (layout_dynamic && part <= 0) dyn.push_back(VK_DYNAMIC_STATE_VERTEX_INPUT_EXT);
+        else if (!p.fallback) dyn.push_back(VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE);
     }
     if (dev.eds3_blend) {
         dyn.push_back(VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT);
@@ -5025,6 +5073,15 @@ struct VertexSet {
     uint32_t stride[16]{};
     bool on = false;
 };
+// (longshot, RX_VK_DYNAMIC_VERTEX_INPUT) the vertex layout set on this command buffer (vkCmdSetVertexInputEXT, CmdBound's
+// vertex_input). A new recording drops it, and so does a pipeline bound whose vertex input is not dynamic (the mesh fallback's, a mesh pipeline, a clear's, the temporal
+// upscaler's actor motion): its own replaces the layout set, and the next draw sets it again
+struct VertexInputSet {
+    uint32_t nb = 0, na = 0;
+    VkVertexInputBindingDescription2EXT b[16]{};
+    VkVertexInputAttributeDescription2EXT a[16]{};
+    bool on = false;
+};
 struct IndexBind {
     uint64_t buffer = 0, offset = 0;
     uint32_t type = 0;
@@ -5222,11 +5279,13 @@ struct CmdBound {
     bool dyn_valid = false;
     DynFast dyn_fast;       // (the inputs dyn was made from; read only while dyn_valid)
     DescBound desc;
+    VertexInputSet vertex_input;   // (longshot, RX_VK_DYNAMIC_VERTEX_INPUT: the layout set; see VertexInputSet)
     /// Commands recorded by something else bound a pipeline and set state of their own, but no index buffer (a masked
     /// clear): the next draw binds its pipeline, vertex streams and descriptors and sets its dynamic state again
     void reset_keeping_index() {
         dyn_valid = false, desc.valid = false, vb_valid = false, pipeline = VK_NULL_HANDLE;
         vertex_set.on = false;   // (the next draw binds its vertex streams again, as vb_valid above asks)
+        vertex_input.on = false;   // (and sets its vertex layout again: what was bound has its own, or none)
     }
     /// A new command buffer, or commands recorded by something else that may have bound anything (an upscaler's stand-in):
     /// nothing is known to be bound
@@ -7452,6 +7511,81 @@ void bind_index(VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, VkInd
     vkCmdBindIndexBuffer(cmd, buffer, offset, type);
     cb.ib = {b, (uint64_t)offset, (uint32_t)type, true};
 }
+/// (longshot, RX_VK_DYNAMIC_VERTEX_INPUT) A draw's vertex layout as build_graphics makes it without the switch: the attributes the
+/// vertex stage reads, from their streams, and those without one from binding 15's zeros. strides: those the streams are bound
+/// with (vkCmdBindVertexBuffers2's: 0 for a stream with no buffer, which reads zero_buffer), so that both calls set one stride.
+/// The zeros are read as the type the program was translated for (attribute_type_of, in its key): with the layout dynamic, a
+/// format of another numeric type is invalid (VUID-vkCmdDraw-Input-08734), where a pipeline's read undefined values. Every
+/// description is zeroed whole first, its padding too: vertex_input_bind compares them as bytes. The bindings' count; *na: the
+/// attributes'
+uint32_t vertex_input_of(const Shader::Info& vs, const NvnState& s, const VkDeviceSize strides[16],
+                         VkVertexInputBindingDescription2EXT b[16], VkVertexInputAttributeDescription2EXT a[16], uint32_t* na) {
+    // (supported_vertex_format of each NVN format, plus one; 0: not asked yet. Its lock and map are not taken for each draw)
+    static thread_local int32_t known[256];
+    bool stream_used[16]{};
+    bool zero_used = false;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < 16; i++) {
+        if (!vs.loads.Generic(i)) continue;
+        const nvn_va_st v = *reinterpret_cast<const nvn_va_st*>(&s.vattr[i]);
+        VkFormat f = VK_FORMAT_UNDEFINED;
+        if ((int)i < s.nvattr) {
+            if (!known[v.fmt]) {
+                const VkFormat vk = vertex_format(v.fmt);
+                known[v.fmt] = (int32_t)(vk == VK_FORMAT_UNDEFINED ? vk : supported_vertex_format(vk)) + 1;
+            }
+            f = (VkFormat)(known[v.fmt] - 1);
+        }
+        VkVertexInputAttributeDescription2EXT& d = a[n++];
+        std::memset(&d, 0, sizeof d);
+        d.sType = VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT;
+        d.location = i;
+        if (f == VK_FORMAT_UNDEFINED || v.stream >= 15) {   // (an unset attribute reads (0, 0, 0, 1))
+            using T = Shader::AttributeType;
+            const T t = attribute_type_of(s.vattr[i]);
+            d.binding = 15;
+            d.format = t == T::UnsignedInt || t == T::UnsignedScaled ? VK_FORMAT_R32_UINT
+                       : t == T::SignedInt || t == T::SignedScaled   ? VK_FORMAT_R32_SINT
+                                                                     : VK_FORMAT_R32_SFLOAT;
+            zero_used = true;
+            continue;
+        }
+        d.binding = v.stream, d.format = f, d.offset = v.offset & 0x3FFF;
+        stream_used[v.stream] = true;
+    }
+    *na = n;
+    uint32_t nb = 0;
+    for (uint32_t k = 0; k < 16; k++) {
+        if (k < 15 ? !stream_used[k] : !zero_used) continue;
+        VkVertexInputBindingDescription2EXT& d = b[nb++];
+        std::memset(&d, 0, sizeof d);
+        d.sType = VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT;
+        d.binding = k;
+        const uint32_t div = k < 15 ? s.vstream[k].divisor : 0;
+        d.stride = k < 15 ? (uint32_t)strides[k] : 0;
+        d.inputRate = div ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX;
+        // (one element per that many instances, VK_EXT_vertex_attribute_divisor; 1 without it, as build_graphics. Not 1 only
+        // for an instance rate: VUID-VkVertexInputBindingDescription2EXT-divisor-06227)
+        d.divisor = div > 1 && dev.vertex_divisor ? div : 1;
+    }
+    return nb;
+}
+/// (longshot, RX_VK_DYNAMIC_VERTEX_INPUT) The draw's vertex layout set on the command buffer, unless it is the one set already
+/// (set: CmdBound's vertex_input). An ordinary program's draw, after its streams are bound: strides are those they were bound
+/// with (CmdBound's vb)
+void vertex_input_bind(VkCommandBuffer cmd, VertexInputSet& set, const Shader::Info& vs, const NvnState& s,
+                       const VkDeviceSize strides[16]) {
+    VkVertexInputBindingDescription2EXT b[16];
+    VkVertexInputAttributeDescription2EXT a[16];
+    uint32_t na = 0;
+    const uint32_t nb = vertex_input_of(vs, s, strides, b, a, &na);
+    if (set.on && set.nb == nb && set.na == na && !std::memcmp(set.b, b, nb * sizeof *b) && !std::memcmp(set.a, a, na * sizeof *a))
+        return;
+    FINE_N(FC_VINPUT, 1);
+    vkCmdSetVertexInputEXT(cmd, nb, b, na, a);
+    std::memcpy(set.b, b, nb * sizeof *b), std::memcpy(set.a, a, na * sizeof *a);
+    set.nb = nb, set.na = na, set.on = true;
+}
 
 /// (longshot, a diagnostic for the temporal upscaler's motion: vk_temporal.cpp) RX_VK_DLSS_TRACE=<frames>: every that many frames, one frame's
 /// draws into targets of a size the upscaler can take as the scene (temporal_scene_size), logged: the program, its targets' formats, the geometry and the uniform buffers
@@ -8299,6 +8433,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             cb.vb_valid = false;
             cb.vertex_set.on = false;
         }
+        // (RX_VK_DYNAMIC_VERTEX_INPUT) the fallback's vertex input is the pipeline's own, and a mesh pipeline has none: the next
+        // ordinary draw sets its layout again, as its strides above
+        if (p.fallback || p.mesh) cb.vertex_input.on = false;
     }
     if (!same_desc) {
         FINE_SCOPE(FT_BINDDESC);
@@ -8557,6 +8694,10 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         } else
             cb.vertex_set.on = false;
     }
+    // (longshot, RX_VK_DYNAMIC_VERTEX_INPUT) and the layout, which the pipeline does not hold: with the strides just bound (cb.vb
+    // holds them, whether this draw bound them or the set above was the one bound). A mesh fallback program's has none, and its
+    // draws do not come here
+    if (dev.vertex_input_dynamic && !p.mesh && !p.fallback) vertex_input_bind(cmd, cb.vertex_input, *vertex_info(p), s, cb.vb.s);
     if (g_fine) fine_ns[FT_VERTEX] += prof_now() - fine_vertex_t0;
     if (!vertex_complete) occ.drop(kOccVertexInput);
     const VkIndexType itype = d.itype == 0 ? VK_INDEX_TYPE_UINT8_EXT : d.itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
@@ -9396,6 +9537,9 @@ uint64_t warmed_stamp(bool libraries) {
     const uint32_t v[] = {dev.props.vendorID, dev.props.deviceID, dev.props.driverVersion,
                           libraries ? (gpl_libs_cached() ? 1u : 3u) : 0u, kWarmRecipe};
     add(v, sizeof v);
+    // (longshot, RX_VK_DYNAMIC_VERTEX_INPUT) and the predicted pipelines, which are others with the vertex layout the draw's: a
+    // change of the switch makes them again (prepare_run), for the driver's cache. Without it, the stamp it always was
+    if (dev.vertex_input_dynamic) add("dynamic vertex input", 20);
     return h;
 }
 /// (longshot) An update: every shader was prepared once here, for another translator. Each release changes the translator, and every
@@ -9879,7 +10023,7 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
                            computes.end());
     }
     const size_t all_n = total + computes.size();
-    std::atomic<size_t> done{0}, built{0}, failed{0}, no_program{0};
+    std::atomic<size_t> done{0}, built{0}, failed{0}, no_program{0}, same{0};
     const std::string notes_path = pipe_notes_path();
     auto log_at = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     const unsigned threads = std::min(usable_cpus(), 16u);
@@ -9892,9 +10036,14 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
         size_t found = 0;
         program_cache_borrow(progs[i], [&](Program& p) {
             ensure_layout(p);
+            std::unordered_set<uint64_t> warmed;   // (RX_VK_DYNAMIC_VERTEX_INPUT: a program's notes of one pipeline, built once)
             for (const NoteRef* r : list) {
                 if (r->variant != p.variant || prepare_stopped() || !pipe_note_at(in, r->at, note.get())) continue;
                 found++;
+                if (dev.vertex_input_dynamic && !warmed.insert(note_pipeline_key(p, *note)).second) {
+                    same++;
+                    continue;
+                }
                 const VkPipeline made = build_graphics(p, note->s, note_targets(*note), (VkPrimitiveTopology)note->topo);
                 if (made) vkDestroyPipeline(dev.device, made, nullptr);   // (it is in the cache now: that is all it was built for)
                 (made ? built : failed)++;
@@ -9956,6 +10105,9 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
          !all || prepare_stopped() ? "; stopped before the end: the next start goes on"
          : prepare_only ? "; the preparation's own process: the first start of the game builds them again, from the driver's "
                           "cache, into the cache it then loads from" : "");
+    if (dev.vertex_input_dynamic)
+        logf("vk: precompile: %zu noted pipelines another note's, with another vertex layout (RX_VK_DYNAMIC_VERTEX_INPUT): not built "
+             "again", same.load());
 }
 
 /// (longshot, RX_VK_LOAD=create) The start with nothing kept ready by a list: each note is only found, by its place in the file,
@@ -10264,6 +10416,10 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         std::mutex mu, first_graphics;
         std::atomic<bool> graphics_begun{false};
         bool abandoned = false;
+        // (RX_VK_DYNAMIC_VERTEX_INPUT: the pipelines a worker took on, by the key play looks them up by (mu held), and the notes
+        // that were one of those: a note is one layout, and a program's layouts are one pipeline)
+        std::unordered_set<uint64_t> claimed;
+        std::atomic<size_t> same{0};
     };
     const size_t graphics_n = notes.size(), computes_n = computes.size(), fallbacks_n = fallbacks.size();
     Pre* pre = new Pre;
@@ -10309,7 +10465,12 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
             } else {
                 PipeNote& n = *notes[i - computes.size() - fallbacks.size()];
                 const Program* p = program_find(n.prog, n.variant);
+                if (p && dev.vertex_input_dynamic) {   // (another note's pipeline, with another vertex layout: built once)
+                    std::lock_guard lk(pre->mu);
+                    if (!pre->claimed.insert(note_pipeline_key(*p, n)).second) p = nullptr, pre->same++;
+                }
                 if (p) {
+                    const uint64_t key = note_pipeline_key(*p, n);   // (the note's own; with RX_VK_DYNAMIC_VERTEX_INPUT, without its layout)
                     // (the first graphics pipeline alone, the rest in parallel: after the library warm, NVIDIA's driver (621.14,
                     // RTX 4070 Ti Super) faulted (nvoglv64+0xde2515) when all the workers began theirs at once, in 14 of 100
                     // starts, and the start hung on the lock it held then)
@@ -10322,12 +10483,12 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                     pre->graphics_begun = true;
                     if (first.owns_lock()) first.unlock();
                     std::lock_guard lk(note_mu);
-                    auto it = pipelines.find(n.key);
+                    auto it = pipelines.find(key);
                     if (it == pipelines.end()) {
                         auto e = std::make_unique<PipeEntry>();
                         e->pipeline = made;
                         e->ready.store(true, std::memory_order_release);
-                        pipelines.emplace(n.key, std::move(e));
+                        pipelines.emplace(key, std::move(e));
                     } else if (made) vkDestroyPipeline(dev.device, made, nullptr);   // (unpublished: play or another note already owns the entry)
                 }
             }
@@ -10369,9 +10530,10 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
             }
         }
     }
-    size_t cs_cached = 0, cs_compiled = 0, cs_failed = 0;
+    size_t cs_cached = 0, cs_compiled = 0, cs_failed = 0, same = 0;
     const auto compute_counts = [&] {
         cs_cached = pre->computes_cached.load(), cs_compiled = pre->computes_compiled.load(), cs_failed = pre->computes_failed.load();
+        same = pre->same.load();
     };
     if (gone_on) {
         compute_counts();   // (as far as they got: the stragglers go on)
@@ -10386,6 +10548,9 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), read_ms);
     logf("vk: precompile: compute pipelines: %zu kept ready (%zu from the pipeline caches, %zu compiled now), %zu not made",
          cs_cached + cs_compiled, cs_cached, cs_compiled, cs_failed);
+    if (dev.vertex_input_dynamic)
+        logf("vk: precompile: %zu of the %zu notes another note's pipeline, with another vertex layout (RX_VK_DYNAMIC_VERTEX_INPUT): "
+             "%zu graphics pipelines", same, graphics_n, graphics_n - std::min(same, graphics_n));
     // (every note built, by a run that got to its end: RX_VK_LOAD=create may load them from the caches from the next start on)
     if (!gone_on && !prepare_stopped()) precompile_built_write(graphics_n);
     // (pipelines that took this long were compiled, not found: written before the title, the start-up screen saying so, as
@@ -11460,7 +11625,7 @@ bool precompile_covers_notes() {
     uint64_t rec[2] = {0, 0};
     FILE* f = fopen(precompile_built_path().c_str(), "rb");
     if (!f) return false;
-    const bool ok = fread(rec, 8, 2, f) == 2 && rec[0] == program_cache_stamp();
+    const bool ok = fread(rec, 8, 2, f) == 2 && rec[0] == precompile_built_stamp();
     fclose(f);
     return ok;
 }
@@ -11498,6 +11663,7 @@ std::vector<NoteRef> pipe_notes_refs() {
 bool pipe_note_at(FILE* f, int64_t at, PipeNote* out) {
     return f && _fseeki64(f, at, SEEK_SET) == 0 && fread((void*)out, sizeof(PipeNote), 1, f) == 1 && note_sane(*out);
 }
+uint64_t note_ready_key(const Program& p, const PipeNote& n) { return note_pipeline_key(p, n); }
 VkPipeline pipeline_from_caches(const Program& p, const PipeNote& n, bool* cold) {
     ask_start_first = true;
     *cold = false;

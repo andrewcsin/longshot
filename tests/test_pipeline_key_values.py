@@ -300,7 +300,10 @@ struct Stage { VkShaderStageFlagBits vk_stage = VK_SHADER_STAGE_VERTEX_BIT; Shad
 struct Program { uint64_t key = 0, variant = 0; bool mesh = false, fallback = false; std::vector<Stage> stages; };
 struct Texture;
 @TARGETS@;
-struct { bool eds3_blend = false, eds3_polygon = false, eds3_clamp = false, eds3_a2c = false; } dev;
+struct {
+    bool eds3_blend = false, eds3_polygon = false, eds3_clamp = false, eds3_a2c = false;
+    bool vertex_input_dynamic = false;   // (RX_VK_DYNAMIC_VERTEX_INPUT off: the key with the vertex layout, as on players' disks)
+} dev;
 @TARGET_WRITE_MASK@
 @VERTEX_INFO@
 @KEY_INPUTS@

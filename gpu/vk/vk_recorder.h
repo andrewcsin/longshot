@@ -80,7 +80,7 @@ extern std::atomic<bool> par_active;   // (vk_replay.cpp: a parallel replay's se
     A(vkCmdClearColorImage) A(vkCmdClearDepthStencilImage) A(vkCmdClearAttachments) V(vkCmdFillBuffer) A(vkCmdUpdateBuffer)          \
     V(vkCmdBeginQuery) V(vkCmdEndQuery)                                                                                            \
     V(vkCmdBindPipeline) A(vkCmdBindDescriptorSets) V(vkCmdBindIndexBuffer) A(vkCmdBindVertexBuffers2) A(vkCmdPushConstants)        \
-    A(vkCmdPushDescriptorSetKHR)                                                                                                   \
+    A(vkCmdPushDescriptorSetKHR) A(vkCmdSetVertexInputEXT)                                                                         \
     A(vkCmdSetViewport) A(vkCmdSetScissor) A(vkCmdSetViewportWithCount) A(vkCmdSetScissorWithCount) A(vkCmdSetBlendConstants)       \
     V(vkCmdSetStencilReference) V(vkCmdSetStencilCompareMask) V(vkCmdSetStencilWriteMask) V(vkCmdSetStencilOp) V(vkCmdSetDepthBias) \
     V(vkCmdSetDepthBiasEnable) V(vkCmdSetLineWidth) V(vkCmdSetDepthBoundsTestEnable) V(vkCmdSetCullMode) V(vkCmdSetFrontFace)       \
@@ -1117,6 +1117,21 @@ RX_REC_PACKER void pk_vkCmdBindVertexBuffers2(VkCommandBuffer cb, uint32_t first
            [&] { ::vkx::vkCmdBindVertexBuffers2(cb, first, n, buffers, offsets, sizes, strides); });
 }
 inline constexpr auto& rx_vkCmdBindVertexBuffers2 = Route<::vkx::vkCmdBindVertexBuffers2, pk_vkCmdBindVertexBuffers2>::call;
+
+/// (RX_VK_DYNAMIC_VERTEX_INPUT: vk_draw.cpp vertex_input_bind. A description with a pNext chain is not copied: made directly)
+RX_REC_PACKER void pk_vkCmdSetVertexInputEXT(VkCommandBuffer cb, uint32_t nb, const VkVertexInputBindingDescription2EXT* bindings,
+                                             uint32_t na, const VkVertexInputAttributeDescription2EXT* attributes) {
+    for (uint32_t i = 0; i < nb; i++)
+        if (bindings[i].pNext) return fallback([&] { ::vkx::vkCmdSetVertexInputEXT(cb, nb, bindings, na, attributes); });
+    for (uint32_t i = 0; i < na; i++)
+        if (attributes[i].pNext) return fallback([&] { ::vkx::vkCmdSetVertexInputEXT(cb, nb, bindings, na, attributes); });
+    Enc e;
+    const VkVertexInputBindingDescription2EXT* b = e.dup(bindings, nb);
+    const VkVertexInputAttributeDescription2EXT* a = e.dup(attributes, na);
+    e.emit(OP_vkCmdSetVertexInputEXT, [=] { ::vkx::vkCmdSetVertexInputEXT(cb, nb, b, na, a); },
+           [&] { ::vkx::vkCmdSetVertexInputEXT(cb, nb, bindings, na, attributes); });
+}
+inline constexpr auto& rx_vkCmdSetVertexInputEXT = Route<::vkx::vkCmdSetVertexInputEXT, pk_vkCmdSetVertexInputEXT>::call;
 
 RX_REC_PACKER void pk_vkCmdPushConstants(VkCommandBuffer cb, VkPipelineLayout layout, VkShaderStageFlags stages, uint32_t offset, uint32_t size,
                                   const void* values) {

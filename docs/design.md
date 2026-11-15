@@ -96,6 +96,19 @@ vertex-bind skip caches at that bind, so the next ordinary draw sets its strides
 buffers are unchanged. Resolved buffer references remain cached; buffer handles, offsets and sizes
 are not invalidated by pipeline binding. Runtime fallback programs do not use pipeline libraries.
 
+With `RX_VK_DYNAMIC_VERTEX_INPUT` (opt-in, where the device has `vertexInputDynamicState`) ordinary
+vertex-input pipelines take `VK_DYNAMIC_STATE_VERTEX_INPUT_EXT` in place of the dynamic stride and
+hold no vertex layout; `pipeline_key` leaves the layout out, so a program's layouts share one
+pipeline, and `pipeline_note_key` keeps it for the notes and the state list, which are the same
+either way. The draw sets the layout after binding its streams, with the strides it bound them
+with (one stride state, whichever call is last), and skips the call while the layout set stays the
+same. Binding a pipeline whose vertex input is not dynamic (the fallback's, a native mesh pipeline, a
+clear, the temporal upscaler's actor motion) drops that cache, as the fallback's bind drops the
+stride caches. The attribute formats' numeric types are the program's (its key holds them), so one
+pipeline is never drawn with a type its vertex stage was not translated for; an attribute without
+a stream reads the zeros in that type. Pipeline libraries without vertex input keep the stride
+state, so they are the same libraries either way.
+
 ## 4. The lessons from MKW, as rules here
 
 Each of these cost days in mkw-recomp; the fork has the fixes, and these are the checks that keep them true for a

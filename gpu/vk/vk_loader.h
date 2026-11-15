@@ -152,7 +152,7 @@
     X(vkCmdSetLineWidth) X(vkCmdSetDepthClampEnableEXT) X(vkCmdSetPolygonModeEXT) X(vkCmdSetColorWriteMaskEXT) \
     X(vkCmdSetColorBlendEnableEXT) X(vkCmdSetColorBlendEquationEXT) X(vkCmdSetLogicOpEnableEXT) \
     X(vkCmdSetAlphaToCoverageEnableEXT) X(vkCmdSetViewportWithCount) X(vkCmdSetScissorWithCount) \
-    X(vkCmdBindVertexBuffers2) X(vkCmdWriteTimestamp2) X(vkCreateQueryPool) X(vkDestroyQueryPool) \
+    X(vkCmdBindVertexBuffers2) X(vkCmdSetVertexInputEXT) X(vkCmdWriteTimestamp2) X(vkCreateQueryPool) X(vkDestroyQueryPool) \
     X(vkCmdResetQueryPool) X(vkCmdBeginQuery) X(vkCmdEndQuery) X(vkCmdCopyQueryPoolResults) X(vkGetQueryPoolResults) \
     X(vkResetQueryPool) \
     X(vkCmdSetDepthClipEnableEXT) X(vkCmdSetLogicOpEXT) X(vkCmdClearAttachments) X(vkCmdSetDepthBoundsTestEnable) \

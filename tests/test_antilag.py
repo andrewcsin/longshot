@@ -8,11 +8,14 @@ python -I -B tests/test_antilag.py --headers <Vulkan-Headers/include> [--cxx g++
 import argparse
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block  # noqa: E402
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument("--headers", type=Path, required=True)
 p.add_argument("--cxx", default="g++")
@@ -22,17 +25,6 @@ source = (ROOT / "gpu" / "vk" / "vk_antilag.cpp").read_text(encoding="utf-8")
 
 def present_image_block(text):
     return block(text, "void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view, bool source_srgb, bool allow_scale, OutputTrialSource trial) {")
-
-
-def block(text, marker):
-    """From marker to the brace closing its first one"""
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 # the wiring: the device asks for the extension and its feature, the present gives the present stage before

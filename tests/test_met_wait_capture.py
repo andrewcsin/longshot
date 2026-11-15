@@ -19,20 +19,12 @@ stops there once, and schedule() lets it on through resume_queue. The statements
 
 python -I -B tests/test_met_wait_capture.py
 """
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def block(text, marker):
-    """From marker to the brace closing its first one"""
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block  # noqa: E402
 
 
 def need(cond, why):

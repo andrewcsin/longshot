@@ -6,9 +6,12 @@ counters are fed where the time is spent.
 python -I -B tests/test_frame_trace_waits.py
 """
 import re
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block  # noqa: E402
 
 BEFORE = ("frame,ms,pipe_waits,pipe_wait_ms,left_out,translate_ms,uploads,upload_mb,textures,memsync_ms,pipelines_ms,"
           "uploads_ms,programs_ms,slot_wait_ms,gpu_behind_ms,draw_ms,desc_ms,cmds_ms,tex_lookup_ms,textures_gone")
@@ -23,16 +26,6 @@ NEW = ["late_wait_ms", "readback_wait_ms", "tex_frame_ms",
        "ab_side", "create_ms", "reuse_ms", "astc_stage_ms", "astc_record_ms", "astc_view_ms", "astc_flush_ms",
        "astc_flushes", "create_n", "pool_reused", "pool_new", "pool_put", "pool_idle", "pool_destroyed", "pool_holds",
        "dead_waiting", "compact_pass", "pool_resized"]
-
-
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 def main():

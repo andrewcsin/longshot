@@ -12,14 +12,15 @@ half (the row's range and texts, RX_VK_NO_INTEL_SERIAL's two values, what the ga
 import argparse
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-import sys  # noqa: E402
 sys.path.insert(0, str(ROOT / "tests"))
 from menu_model_fixture import menu_text  # noqa: E402
+from srccut import block  # noqa: E402
 VK = ROOT / "gpu" / "vk"
 
 MEASURED = 101 << 14 | 9154   # (Intel's Windows driverVersion: 32.0.101.9154)
@@ -48,16 +49,6 @@ int main(int argc, char** argv) {
     return 0;
 }
 """
-
-
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 def need(cond, why):

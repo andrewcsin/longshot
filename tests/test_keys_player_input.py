@@ -4,21 +4,14 @@ Switch buttons do: the game menus' cursor hides again once they are used (host/d
 python -I -B tests/test_keys_player_input.py
 """
 import re
+import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block as function  # noqa: E402
 HID = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
-
-
-def function(source, signature):
-    start = source.index(signature)
-    end = source.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (source[end] == "{") - (source[end] == "}")
-        end += 1
-    return source[start:end]
 
 
 class KeysPlayerInputTests(unittest.TestCase):

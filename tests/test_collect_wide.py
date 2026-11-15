@@ -32,6 +32,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block  # noqa: E402
 # (HOS_COLLECT_VECTOR follows the switches' one rule, env_value_off in gpu/vk/compat/longshot_env.h: unset is on, the words
 #  below, any case and with spaces around them, are off, anything else is on. HOS_COLLECT_WIDE, main's own switch, reads only
 #  a leading 0)
@@ -354,16 +356,6 @@ int main(void) {
     return __builtin_cpu_supports("avx2") ? 0 : 1;
 }
 """
-
-
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 def fixture(src):

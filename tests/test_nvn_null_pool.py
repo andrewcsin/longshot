@@ -16,22 +16,14 @@ import argparse
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 RUN_ALL_ARGS = ["--cc", "clang"]
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def block(text, marker):
-    """The source text of the function or macro block starting at marker, braces balanced."""
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block  # noqa: E402
 
 
 def main():
@@ -42,10 +34,8 @@ def main():
     a = p.parse_args()
 
     source = a.source.resolve().read_text(encoding="utf-8")
-    try:
-        guard = block(source, "static int no_pool(Ctx *c, const char *what)")
-    except ValueError:
-        guard = ""   # the pre-fix source has no guard
+    where = "static int no_pool(Ctx *c, const char *what)"   # the pre-fix source has no guard
+    guard = block(source, where) if where in source else ""
     flags = block(source, "NV(nvnMemoryPoolGetFlags)")
     size = block(source, "NV(nvnMemoryPoolGetSize)")
     map_ = block(source, "NV(nvnMemoryPoolMap)")

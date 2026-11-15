@@ -10,6 +10,7 @@ import argparse
 from pathlib import Path
 import os
 import subprocess
+import sys
 import tempfile
 
 # (env_on, the switches' rule, before the code cut out of the sources: gpu/vk/compat/longshot_env.h)
@@ -18,16 +19,8 @@ ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "
 RUN_ALL_ARGS = ["--cxx", "clang++", "--headers", "{vulkan_headers}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index('{', start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == '{') - (text[end] == '}')
-        end += 1
-    return text[start:end]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block  # noqa: E402
 
 
 FIXTURE = r'''

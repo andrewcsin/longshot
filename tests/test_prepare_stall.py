@@ -37,18 +37,9 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block  # noqa: E402
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
-
-
-def block(text, marker):
-    """The function or block that starts at marker, through its closing brace"""
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 PREDICT_HEAD = r'''

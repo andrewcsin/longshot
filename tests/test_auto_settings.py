@@ -7,31 +7,22 @@ python -I -B tests/test_auto_settings.py [--cxx g++]
 import argparse
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 RUN_ALL_ARGS = ["--cxx", "g++"]
 
 ROOT = Path(__file__).resolve().parents[1]
-import sys  # noqa: E402
 sys.path.insert(0, str(ROOT / "tests"))
 from menu_model_fixture import menu_text  # noqa: E402
+from srccut import block as body  # noqa: E402
 
 
 def need(where, text, needles):
     for needle in needles:
         if needle not in text:
             raise SystemExit(where + " no longer has: " + needle)
-
-
-def body(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 def check_source():

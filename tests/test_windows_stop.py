@@ -6,20 +6,13 @@ The production unit is compiled against Win32 stand-ins, not a reimplemented pol
 import argparse
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def function(source, signature):
-    start = source.index(signature)
-    end = source.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (source[end] == "{") - (source[end] == "}")
-        end += 1
-    return source[start:end]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block as function  # noqa: E402
 
 
 def main():

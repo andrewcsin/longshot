@@ -9,6 +9,7 @@ python -I -B tests/test_prompt_cache_errors.py [--cc gcc]
 import argparse
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -16,6 +17,8 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 RUN_ALL_SKIP = {"windows": "a file size limit (RLIMIT_FSIZE) is POSIX's"}
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block  # noqa: E402
 GAME = 300000   # (the game's file: three of write_patched's 128 KB chunks)
 RUN_AT, RUN_LEN = 140000, 64   # (one run, in the second chunk)
 
@@ -23,16 +26,6 @@ RUN_AT, RUN_LEN = 140000, 64   # (one run, in the second chunk)
 def check(cond, what):
     if not cond:
         raise SystemExit("FAIL: " + what)
-
-
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 def unpack(data):

@@ -7,21 +7,14 @@ the pending capture must still receive frame2 bytes and metadata. No GPU/game.
 import argparse
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def block(text, marker):
-    start = text.index(marker)
-    at = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[at] == "{") - (text[at] == "}")
-        at += 1
-    return text[start:at]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block  # noqa: E402
 
 
 def main():

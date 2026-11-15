@@ -13,9 +13,12 @@ generics a point mesh program leaves unwritten are therefore gl_PointCoord (s, t
 python -I -B tests/test_mesh_point_topology.py
 """
 import re
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block  # noqa: E402
 EDEN = ROOT / "gpu" / "vk" / "eden" / "shader_recompiler"
 SHADER = ROOT / "gpu" / "vk" / "vk_shader.cpp"
 INFO = EDEN / "shader_info.h"
@@ -25,16 +28,6 @@ TRANSLATE = EDEN / "frontend" / "maxwell" / "translate_program.cpp"
 CONTEXT = EDEN / "backend" / "spirv" / "spirv_emit_context.cpp"
 EMIT = EDEN / "backend" / "spirv" / "emit_spirv.cpp"
 MESH = EDEN / "backend" / "spirv" / "emit_spirv_mesh.cpp"
-
-
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 def ternary(expr, names):

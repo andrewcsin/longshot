@@ -11,23 +11,16 @@ python -I -B tests/test_seed_kept_loaded.py [--cxx g++]
 """
 import argparse
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 RUN_ALL_ARGS = ["--cxx", "g++"]
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block  # noqa: E402
 SHADER = ROOT / "gpu" / "vk" / "vk_shader.cpp"
-
-
-def block(text, marker):
-    start = text.index(marker)
-    at = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[at] == "{") - (text[at] == "}")
-        at += 1
-    return text[start:at]
 
 
 def main():

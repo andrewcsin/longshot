@@ -15,11 +15,14 @@ fetch_bounds, nan_bits and the gather offset (and the program cache's stamp tell
 import argparse
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block as cut  # noqa: E402
 VK = ROOT / "gpu" / "vk"
 
 # name, vendor, driver id, device type, driverInfo -> fetch_bounds, nan_bits, gather_offset
@@ -88,16 +91,6 @@ int main() {
     return 0;
 }
 """
-
-
-def cut(text, marker):
-    at = text.index(marker)
-    end = text.index("{", at) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[at:end]
 
 
 def check_source():

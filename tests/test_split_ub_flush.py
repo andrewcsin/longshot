@@ -13,24 +13,16 @@ python -I -B tests/test_split_ub_flush.py [--cxx g++]
 """
 import argparse
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block  # noqa: E402
 VK = ROOT / "gpu" / "vk"
-
-
-def block(text, marker):
-    """From marker to the brace closing its first one"""
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 # RX_VK_SPLIT_UBFLUSH's value (None: unset), the GPU's vendor, whether its buffer pools have VRAM mirrors, and whether a

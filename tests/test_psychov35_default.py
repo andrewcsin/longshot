@@ -3,20 +3,13 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 RUN_ALL_ARGS = ['--cxx', '{cxx}']
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def function(text, signature):
-    start = text.index(signature)
-    end = text.index('{', start)+1
-    depth = 1
-    while depth:
-        depth += (text[end] == '{')-(text[end] == '}')
-        end += 1
-    return text[start:end]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block as function  # noqa: E402
 
 
 def main():

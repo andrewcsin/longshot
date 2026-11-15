@@ -2,22 +2,15 @@
 (VUID-VkWriteDescriptorSet-descriptorType-02997). Runs the real make_dummies against stubbed Vulkan calls."""
 import argparse
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def block(source, marker):
-    start = source.index(marker)
-    at = source.index('{', start) + 1
-    depth = 1
-    while depth:
-        depth += (source[at] == '{') - (source[at] == '}')
-        at += 1
-    return source[start:at]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block  # noqa: E402
 
 
 FIXTURE = r'''

@@ -17,12 +17,15 @@ import importlib.util
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import zipfile
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block as function  # noqa: E402
 WINDOWS = os.name == "nt"
 
 
@@ -31,16 +34,6 @@ def module(name, path):
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
-
-
-def function(source, marker):
-    start = source.index(marker)
-    end = source.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (source[end] == "{") - (source[end] == "}")
-        end += 1
-    return source[start:end]
 
 
 # (the Win32 file calls place_tool, move_retry, reuse_part and the helpers they use make, over POSIX: '\\' becomes '/'. MoveFileW and

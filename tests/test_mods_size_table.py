@@ -33,6 +33,8 @@ from pathlib import Path, PurePosixPath
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block  # noqa: E402
 TABLE = "System/Resource/ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs"
 OTHER = "System/Resource/ResourceSizeTable.Product.110.Nin_Ounce_NVN2.rsizetable.zs"
 FONT = "Font2/Scalable/External.Nin_Ounce_NVN2.bfotf.zs"
@@ -46,16 +48,6 @@ ZSTD_SOURCES = ["common/debug.c", "common/entropy_common.c", "common/error_priva
 def check(cond, what):
     if not cond:
         raise SystemExit("FAIL: " + what)
-
-
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 def restbl(hashed, named=(), name_size=160, magic=b"RESTBL"):

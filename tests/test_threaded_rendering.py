@@ -34,15 +34,16 @@ import argparse
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-import sys  # noqa: E402
 sys.path.insert(0, str(ROOT / "tests"))
 from menu_model_fixture import menu_text  # noqa: E402
+from srccut import block  # noqa: E402
 VK = ROOT / "gpu" / "vk"
 
 # The rule and the count: threaded_rendering.h alone, and usable_cores cut from vk_progcache.cpp on stand-ins
@@ -311,17 +312,6 @@ READER_CASES = [
     (ON, 16, 0, {"RX_VK_ASYNC": "0", "RX_VK_RECORDER": "sync"}, 0, SYNC, 0),
 ]
 SWITCHES = ("RX_VK_ASYNC", "RX_VK_RECORDER")
-
-
-def block(text, marker):
-    """From marker to the brace closing its first one"""
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 def read_sources():

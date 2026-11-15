@@ -6,27 +6,18 @@ import argparse
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
-import sys  # noqa: E402
 sys.path.insert(0, str(ROOT / "tests"))
 from menu_model_fixture import built_menu, menu_model_prelude, menu_text, unhook  # noqa: E402
 from menu_model_fixture import module_rows as described_rows  # noqa: E402
+from srccut import block  # noqa: E402
 
 # (the shown() hooks of the Debug tab's module rows, as this fixture answers them: both false, as the stubs below say)
 SHOWN_HOOKS = {"intel_compiler_row", "laptop_row"}
-
-
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 def main():

@@ -11,10 +11,13 @@ python -I -B tests/test_prompt_auto_face.py [--cc gcc]
 """
 import argparse
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block  # noqa: E402
 
 # (the controller's name as SDL gives it, the SDL loaded (3, 2), its type in that SDL's numbers (0 unknown), the face Auto picks)
 NAMES = [
@@ -59,16 +62,6 @@ NAMES = [
 def check(cond, what):
     if not cond:
         raise SystemExit("FAIL: " + what)
-
-
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 def main():

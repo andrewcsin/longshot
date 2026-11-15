@@ -10,19 +10,12 @@ them (program_find_plain: every slot answering what its instruction declares, as
 loaded from the program cache, it is neither translated nor saved again at each prepare. This checks the source.
 python -I -B tests/test_state_list_plain.py
 """
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def body(text, marker):
-    start = text.index(marker)
-    at = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[at] == "{") - (text[at] == "}")
-        at += 1
-    return text[start:at]
+sys.path.insert(0, str(ROOT / "tests"))
+from srccut import block as body  # noqa: E402
 
 
 def main():

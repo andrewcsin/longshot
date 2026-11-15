@@ -14,6 +14,9 @@
 
 namespace vram_compact {
 
+/// Global minimum graphics memory requirement for the game (~8 GB, matching Switch 2 UMA footprint).
+inline constexpr uint64_t GLOBAL_MIN_GRAPHICS_REQ = 8192ull << 20;
+
 /// Whether the textures are compacted, by RX_VK_COMPACT as the environment has it: on when it is not set, off for 0 (or empty).
 /// It was opt-in (RX_VK_COMPACT=1) while its hold could let go of textures in use; that is what hold_keeps and hold_met are for
 inline bool enabled(const char* env) { return !env || atoi(env) != 0; }
@@ -40,7 +43,9 @@ inline uint64_t run_from(uint64_t min_free, bool is_pressed) { return is_pressed
 /// down to them (kept_only) kept the 97% rule waiting, and at 6.6 GB of the 6.5 the driver allowed a 1119 x 1119 depth image
 /// was not made and the device was lost (the Deku Tree's last cutscene)
 inline uint64_t blocks_at_start(uint64_t heap, uint64_t block, bool holds_textures, bool integrated) {
-    return holds_textures && block && !integrated ? std::clamp<uint64_t>(heap / 100 * 15 / block, 2, 24) : 0;
+    if (!holds_textures || !block || integrated) return 0;
+    if (heap < GLOBAL_MIN_GRAPHICS_REQ) return std::clamp<uint64_t>(heap / 100 * 8 / block, 2, 12);
+    return std::clamp<uint64_t>(heap / 100 * 15 / block, 2, 24);
 }
 
 /// The free space of the textures' pool a run can give back: not what the blocks made at the start hold (kept), which VMA
@@ -88,8 +93,6 @@ inline uint64_t reclaimable(uint64_t block_free, uint64_t pool_free) { return st
 
 /// The texture budget that holds the count, as it will be once a run has given `reclaim` back, at pct% of the allowance:
 /// what the textures hold (total) less the excess, and never more than the budget was
-/// Global minimum graphics memory requirement for the game (~8 GB, matching Switch 2 UMA footprint).
-inline constexpr uint64_t GLOBAL_MIN_GRAPHICS_REQ = 8192ull << 20;
 /// Sane texture working set floor to prevent thrashing and downward budget ratcheting.
 /// Preserves a 1800 MB baseline on < 8 GB cards for complex open-world scenes (e.g. Kokiri Forest, Hyrule Field).
 inline uint64_t texture_min_floor(uint64_t allowed) {

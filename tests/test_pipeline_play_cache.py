@@ -11,7 +11,8 @@ drops another driver's, ignores other names and numbers on from the highest; at 
 when that write fails; RX_VK_PLAY_CACHE=0 and a device without pipelineCreationCacheControl keep the one cache; with the fetch lock on (Intel), a
 save while a build sits between two of create_cached's builds finishes holding no lock, and a save with a bound (the window's
 close) keeps a generation a stuck build is in rather than hang.
-Cache loading off skips persistent imports/compaction and new play saves while required pipelines still build in memory.
+Cache loading off skips persistent imports/compaction and new play saves while required pipelines still build in memory, and
+pcache_saved_now (the warm pass's save, before prepare_run's record) says not saved.
 
 No Vulkan loader, GPU or game. python -I -B tests/test_pipeline_play_cache.py [--cxx clang++] [--source gpu/vk/vk_draw.cpp]
 """
@@ -54,6 +55,14 @@ def init_block(source):
     return source[source.index(start_marker):source.index(end_marker)]
 
 
+def saved_now_block(source):
+    start_marker = "bool pcache_saved_now() {"
+    end_marker = "\nbool warm_libraries("
+    if source.count(start_marker) != 1 or source.count(end_marker) != 1:
+        raise SystemExit("FAIL: pcache_saved_now in gpu/vk/vk_draw.cpp was not found")
+    return source[source.index(start_marker):source.index(end_marker)]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default=os.environ.get("CXX") or shutil.which("clang++") or shutil.which("g++") or "g++")
@@ -66,6 +75,7 @@ def main():
         (temp / "pipeline_play_cache.inc").write_text(play_block(source), encoding="utf-8")
         (temp / "pcache_fetch_lock.inc").write_text(lock_block(source), encoding="utf-8")
         (temp / "pcache_init.inc").write_text(init_block(source), encoding="utf-8")
+        (temp / "pcache_saved_now.inc").write_text(saved_now_block(source), encoding="utf-8")
         exe = temp / "check.exe"
         cmd = [a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-pthread", "-I" + str(temp), "-I" + str(ROOT / "gpu/vk"),
                str(ROOT / "tests/pipeline_play_cache_test.cpp"), "-o", str(exe)]

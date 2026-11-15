@@ -299,6 +299,13 @@ CacheFiles cache_files() {
     }
     return files;
 }
+// (vk_draw.cpp's forced save as far as pcache_saved_now sees it: nothing under RX_VK_PCACHE_LOAD=0, else the whole cache in
+// the file. The real one is not extracted)
+void pipeline_cache_save(bool) {
+    if (!pcache || pcache_no_save) return;
+    write_file(pcache_path, "FAKE", keys_of(pcache));
+}
+#include "pcache_saved_now.inc"
 
 int run(const std::string& name) {
     if (name.compare(0, 5, "load-") == 0) {
@@ -321,6 +328,9 @@ int run(const std::string& name) {
             CHECK(cache_reads == 0 && merges == 0 && cache_data_writes == 0 && cache_publications == 0);
             CHECK(!play_cache.load() && cache_files() == before);
             CHECK(keys_of(pcache) == std::set<uint64_t>{999} && pipeline_calls == 1);
+            // (the warm pass's save: the base file left from before is no save of the cache that started empty, so the
+            // prepare record is not written as done)
+            CHECK(!pcache_saved_now() && cache_files() == before);
         } else {
             CHECK(cache_reads == 17 && merges == 16);
             CHECK(cache_data_writes == (play_off ? 1 : 2) && cache_publications == (play_off ? 1 : 2));
@@ -330,6 +340,7 @@ int run(const std::string& name) {
             if (play_off) imported.insert(999);
             CHECK(keys_of(pcache) == imported);
             CHECK(cache_files().size() == (play_off ? 1u : 2u));
+            CHECK(pcache_saved_now() && file_keys(pcache_path) == keys_of(pcache));
         }
     } else if (name == "route") {
         pcache = cache_of({1});   // (1: the start's cache alone has it)

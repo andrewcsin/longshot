@@ -77,6 +77,9 @@ What each reviewer does:
     remote (`jj git remote add br-N https://git.magicbean.dev/<owner>/<repo>.git`, from the PR's `head`), and
     `jj git push --remote br-N --bookmark <head-branch>`. If the push is refused (no maintainer edit access), don't work
     around it: put the fix in the review as a suggestion and carry on;
+  - **keep the author's commits.** Rebase them one by one and resolve each; don't squash, reorder or reword them, and
+    don't push a rewrite of their history to fix a nit. If a rebase can't be done commit by commit without a decision,
+    it isn't a basic conflict: say so in the review;
   - **never fix what changes behaviour, a design, or what the PR measured.** That is a request for changes.
   - Fix first, then review, so the review is on the new head.
 - **Post one Forgejo review** (`python -I scripts/forge.py pr review N (--approve|--comment|--request-changes)

@@ -27,7 +27,9 @@ Contribute, clouds, and a row of beans in the grass with the team credit and a D
 it with the design's links in the middle (Get started, Help, Updates, About) and keeps site search and the light/dark
 control; it scrolls away with the hero. The hero's art is SVG in `../assets/branding/hero/`, set in the design's
 1000-unit space (`LongshotHero.astro`): the clouds and beans keep to the window's edges as it widens, and on narrow
-windows the two groups of beans share the width. Other pages keep the normal header.
+windows the two groups of beans share the width. The number of beans follows the window's width, leaving the middle
+to the team credit. In the dark theme the sky, clouds and grass take night colours (the clouds and grass are drawn as
+masks, so their drawings' own colour doesn't matter). Other pages keep the normal header.
 
 At narrower widths splash pages use a Menu disclosure, including a no-JavaScript
 fallback. Documentation pages use one Starlight navigation drawer, with Home and

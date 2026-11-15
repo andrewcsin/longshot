@@ -574,8 +574,9 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   than Monitor's shape. Start full screen or set `HOS_WINDOW_SIZE` to choose another startup shape.
   Startup and live shapes are clamped to 5:4 through 48:9 (2448x1848 is within this range).
   Narrow windows render more pixels at startup and may run slower.
-  The UI keeps its 16:9 proportions in the centre, including after resizing. HUD docking and size controls are not added.
-  The existing monitor modes, including their narrow-screen HUD behavior (https://github.com/NotRexed/Hookshot/pull/2015), stay unchanged.
+  The HUD uses the same edge-anchored layout as Monitor's shape, following the live window on resize.
+  Its existing size and reach limits still apply (see the HUD layout below); menus keep their 16:9 proportions.
+  Loading fades use that layout's single pane-size hook. Monitor and explicit aspect modes stay unchanged.
 - **Aspect ratio** and **Output resolution:** the menu lists the resolutions your screen offers (its display modes, as
   Windows lists them, DSR's included), with the common sizes of each of those shapes your screen does not list (1440p, 4K
   and 5K at 16:9, 1920x1200 and 2560x1600 at 16:10, 3440x1440 at 21:9, ...), grouped by shape. **Aspect ratio** lists

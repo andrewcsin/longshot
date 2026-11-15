@@ -145,6 +145,16 @@ int main(int argc, char **argv) {
     } else if (!strcmp(cmd, "recname")) {
         char when[17] = "";
         printf("%d %s\n", hos_crash_record_name(argv[2], when), when);
+    } else if (!strcmp(cmd, "sender")) {   /* a stamp file */
+        char *stamp = slurp(argv[2]), out[64] = "";
+        printf("%d|%s\n", stamp ? hos_crash_sender(stamp, out, sizeof out) : -1, out);
+        free(stamp);
+    } else if (!strcmp(cmd, "offered")) {   /* record ("-": none) have_sender sent_already */
+        printf("%d\n", hos_crash_send_offered(strcmp(argv[2], "-") ? argv[2] : NULL, atoi(argv[3]), atoi(argv[4])));
+    } else if (!strcmp(cmd, "senttext")) {   /* an answer file ("-": none) */
+        char *answer = strcmp(argv[2], "-") ? slurp(argv[2]) : NULL, out[1000], link[200];
+        printf("%d|%s|%s\n", hos_crash_sent_text(out, sizeof out, answer, link, sizeof link), link, out);
+        free(answer);
     } else {
         return 2;
     }
@@ -342,9 +352,9 @@ def source_checks():
     close = close[:close.index("\n}\n")]
     assert close.index("hos_crash_quit_asked();") < close.index("if (!vk_module) return;"), \
         "a quit is noted first, before the renderer's close that can take seconds"
-    spawn = dialog[dialog.index("static int spawn("):]
+    spawn = dialog[dialog.index("static int spawn_exe(const char *exe_path, const char *const *args, int n, int wait_ms, int *code) {"):]
     spawn = spawn[:spawn.index("\n}\n")]
-    assert "CREATE_NO_WINDOW" in spawn and re.search(r"CreateProcessW\(exe, cmd, NULL, NULL, FALSE,", spawn), \
+    assert "CREATE_NO_WINDOW" in spawn and re.search(r"CreateProcessW\(program, cmd, NULL, NULL, FALSE,", spawn), \
         "Windows: no console, no handle of the game's inherited"
     assert spawn.count('"/dev/null"') == 3 and '"/proc/self/exe"' in spawn, "Linux: the helper's output to nowhere"
     entry = dialog[dialog.index("int hos_crash_helper_main(int argc, char **argv) {"):]
@@ -491,6 +501,31 @@ def logic_checks(exe, menu, tmp, form):
     assert run(exe, "atstart", "crash-20261112T101112Z.txt", "", now).strip() == "0", "older than a day"
     assert run(exe, "atstart", "crash-20271114T101112Z.txt", "", now).strip() == "0", "from the future"
     print("PASS: a start shows a crash record of the last day nobody showed, never an unclean end")
+    # Send to the team: the launcher's sender= in the stamp, offered for a crash record not sent yet, and the answer's box
+    stamp = tmp / "stamp.txt"
+    for text, want in (("version=v3.1.0\nsender=/opt/longshot/launcher\nbuilder=/b\n", "1|/opt/longshot/launcher"),
+                       ("version=v3.1.0\r\nsender=C:\\Games\\Launcher.exe\r\n", "1|C:\\Games\\Launcher.exe"),
+                       ("sender=\\\\host\\share\\l.exe\n", "1|\\\\host\\share\\l.exe"),
+                       ("version=v3.1.0\nbuilder=/b\n", "0|"), ("sender=\n", "0|"), ("sender=launcher\n", "0|"),
+                       ("sender=C:launcher\n", "0|"), ("sender=/" + "x" * 80 + "\n", "0|"), ("notsender=/x\n", "0|")):
+        stamp.write_text(text, encoding="utf-8", newline="")
+        assert run(exe, "sender", stamp).strip() == want, (text, run(exe, "sender", stamp))
+    offered = {("crash-20261114T101112Z.txt", 1, 0): 1, ("crash-20261114T101112Z-77-1.txt", 1, 0): 1,
+               ("unclean-20261114T101112Z.txt", 1, 0): 0, ("crash-20261114T101112Z.txt", 0, 0): 0,
+               ("crash-20261114T101112Z.txt", 1, 1): 0, ("-", 1, 0): 0, ("../crash-20261114T101112Z.txt", 1, 0): 0}
+    for (name, sender, sent), want in offered.items():
+        assert int(run(exe, "offered", name, sender, sent)) == want, (name, sender, sent)
+    answer = tmp / "answer.txt"
+    answer.write_text("sent: yes\nsaid: https://x/issues/81#issuecomment-5\nlink: https://x/issues/81#issuecomment-5\n", encoding="utf-8")
+    ok, link, text = run(exe, "senttext", answer).rstrip("\n").split("|", 2)
+    assert (ok, link) == ("1", "https://x/issues/81#issuecomment-5") and text.startswith("Sent.") and "Open it" in text, text
+    answer.write_text("sent: no\nsaid: The crash server is busy. Nothing was sent: try again in a minute.\nlink: \n", encoding="utf-8")
+    assert run(exe, "senttext", answer).strip() == "0||Not sent: The crash server is busy. Nothing was sent: try again in a minute."
+    answer.write_text("sent: no\nsaid: x\nlink: https://elsewhere\n", encoding="utf-8")
+    assert run(exe, "senttext", answer).split("|")[1] == "", "no link to open when it wasn't sent"
+    ok, link, text = run(exe, "senttext", "-").rstrip("\n").split("|", 2)
+    assert (ok, link) == ("0", "") and "no answer" in text, text
+    print("PASS: Send to the team: the launcher's sender=, offered for a crash record not sent yet, the answer's box")
 
     # the log: what it says, the stage
     def facts(*lines):
@@ -736,6 +771,47 @@ def behaviour(cc, tmp):
     _, got = game("clean", folder=folder)
     assert boxes(got) == [], "shown once"
     print("PASS: a crash no helper showed is shown once at the next start; the first start lists what was pending")
+
+    # Send to the team, through a stand-in for the launcher (sender= in the stamp): the report shown, Show all of it, Send,
+    # the answer's box and its link; then the window again, without Send (sent already). And a send that didn't go through
+    sender = tmp / "sender.sh"
+    sender.write_text("""#!/bin/sh
+echo "$*" >> "$2/sender-calls.txt"
+case "$1" in
+--crash-preview) printf '{"version": "vtest-1"}\\n' > "$4"; printf 'Version: vtest-1\\nCrash: 0xc0000005 (read) at driver+0x39a0\\n' > "$5" ;;
+--crash-send)
+    if [ "$SENDER_ANSWER" = no ]; then printf 'sent: no\\nsaid: The crash server is busy.\\nlink: \\n' > "$5"; exit 1; fi
+    printf 'sent: yes\\nsaid: https://x/issues/81#issuecomment-5\\nlink: https://x/issues/81#issuecomment-5\\n' > "$5"
+    mkdir -p "$2/bug-reports/sent" && cp "$5" "$2/bug-reports/sent/$3" ;;
+esac
+""", encoding="utf-8")
+    sender.chmod(0o755)
+    for answer in ("yes", "no"):
+        folder = home / ("send-" + answer)
+        folder.mkdir()
+        (folder / "longshot_version.txt").write_text("version=vtest-1\nsender=%s\n" % sender, encoding="utf-8")
+        _, got = game("crash", folder=folder, buttons="0,1,0,0" if answer == "yes" else "0,0,1",
+                      extra={"SENDER_ANSWER": answer})
+        kinds = [e[0] for e in got]
+        calls = (folder / "sender-calls.txt").read_text(encoding="utf-8").splitlines()
+        assert [c.split()[0] for c in calls] == ["--crash-preview", "--crash-send"], calls
+        record = calls[0].split()[2]
+        assert calls[0].split()[1] == str(folder) and re.fullmatch(r"crash-\d{8}T\d{6}Z(-\d+-\d+)?\.txt", record), calls
+        assert got[0][1].split("\n")[-1].startswith("Send to the team|Report|Open the log folder|Close"), got[0]
+        assert got[1][1].startswith("Longshot: send to the team\n") and "Version: vtest-1" in got[1][1], got[1]
+        assert got[1][1].split("\n")[-1] == "Send|Show all of it|Cancel|", got[1]
+        if answer == "yes":
+            assert kinds == ["BOX", "BOX", "OPEN", "BOX", "BOX", "OPEN", "BOX", "END"], kinds
+            assert got[2][1].endswith("sending-%s.json" % record), "Show all of it opens the report as it is sent"
+            assert got[4][1].startswith("Longshot: sent\nSent.") and got[5][1] == "https://x/issues/81#issuecomment-5", got[4:6]
+            assert not got[6][1].split("\n")[-1].startswith("Send"), "sent: not offered again"
+        else:
+            assert kinds == ["BOX", "BOX", "BOX", "BOX", "END"], kinds
+            assert got[2][1].startswith("Longshot: not sent\nNot sent: The crash server is busy.") and \
+                got[2][1].split("\n")[-1] == "Try again|Close|", got[2]
+            assert got[3][1].split("\n")[-1].startswith("Send to the team|"), "not sent: offered still"
+        assert not list((folder / "bug-reports/pending").glob("sending-*")), "the report's files go once the window is done"
+    print("PASS: Send to the team: the launcher's preview shown, Show all of it, Send, the answer and its link, offered once")
 
     # Report: what it holds, and what it never does
     folder = home / "Longshot report"

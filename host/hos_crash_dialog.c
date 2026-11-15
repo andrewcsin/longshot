@@ -860,6 +860,7 @@ typedef struct Shown {
     const char *dir, *record, *record_name, *options;
     RunLog *log;
     Who who;
+    char sender[PATH_MAX_UTF8];   /* (the program Send to the team runs: hos_crash_sender; "" for none) */
 } Shown;
 static void log_folder(const Shown *s, char *out, size_t cap) {
     snprintf(out, cap, "%s", s->log->path[0] ? s->log->path : "");
@@ -950,12 +951,99 @@ static void report(const Shown *s) {
     }
     free(m), free(text);
 }
+/* ---- Send to the team: crash_report.py's report, made and sent by the launcher (sender=, hos_crash_sender) ---- */
+static int spawn_exe(const char *exe_path, const char *const *args, int n, int wait_ms, int *code);
+/* (bug-reports/pending/sending-<record><ext>: the report shown, its text and the answer, removed once the window is done) */
+static int sending_path(const Shown *s, const char *ext, char *out, size_t cap) {
+    char pending[PATH_MAX_UTF8], leaf[192];
+    snprintf(leaf, sizeof leaf, "sending-%s%s", s->record_name, ext);
+    return pending_of(s->dir, pending, sizeof pending) && join(out, cap, pending, leaf);
+}
+static int sent_already(const Shown *s) {
+    char root[PATH_MAX_UTF8], sent[PATH_MAX_UTF8], path[PATH_MAX_UTF8];
+    if (!join(root, sizeof root, s->dir, "bug-reports") || !join(sent, sizeof sent, root, "sent") ||
+        !join(path, sizeof path, sent, s->record_name))
+        return 0;
+    char *t = read_text(path, 4096, NULL);
+    free(t);
+    return t != NULL;
+}
+static void find_sender(Shown *s) {
+    char path[PATH_MAX_UTF8];
+    char *stamp = join(path, sizeof path, s->dir, "longshot_version.txt") ? read_text(path, 16 << 10, NULL) : NULL;
+    if (!stamp || !hos_crash_sender(stamp, s->sender, sizeof s->sender)) s->sender[0] = 0;
+    free(stamp);
+}
+/* 1 when it was sent (Send is not offered again), 0 otherwise */
+static int send_report(const Shown *s) {
+    char payload[PATH_MAX_UTF8], shown[PATH_MAX_UTF8], answer[PATH_MAX_UTF8];
+    if (!sending_path(s, ".json", payload, sizeof payload) || !sending_path(s, ".txt", shown, sizeof shown) ||
+        !sending_path(s, ".answer.txt", answer, sizeof answer))
+        return 0;
+    const char *const close[] = {"Close"};
+    remove_utf8(shown);
+    /* (the report as it would go, made by the launcher with the build's own crash_report.py; at most 30 s) */
+    const char *const make[] = {HOS_CRASH_PREVIEW_ARG, s->dir, s->record_name, payload, shown};
+    int code = 1;
+    const int made = spawn_exe(s->sender, make, 5, 30000, &code);
+    char *text = read_text(shown, 64 << 10, NULL);
+    if (made != 1 || code != 0 || !text || !text[0]) {
+        char m[1200];
+        snprintf(m, sizeof m, "The report could not be made, so nothing was sent.\n\n%s",
+                 text && text[0] ? text : made == 0 ? "The Longshot Launcher could not be started."
+                                        : made == 2 ? "The Longshot Launcher took too long." : "The Longshot Launcher gave no reason.");
+        box_serving("Longshot: send to the team", m, close, 1);
+        free(text), remove_utf8(payload), remove_utf8(shown);
+        return 0;
+    }
+    Buf m = {0};
+    put(&m, "This is what goes to the Longshot team, and nothing else (Show all of it: every line of it):\n\n");
+    put(&m, text);
+    free(text);
+    const char *const ask[] = {"Send", "Show all of it", "Cancel"};
+    int sent = 0;
+    for (;;) {
+        const int hit = box_serving("Longshot: send to the team", m.s ? m.s : "", ask, 3);
+        if (hit == 1) {
+            open_thing(payload);
+            continue;
+        }
+        if (hit != 0) break;
+        /* (sent by the launcher, the file shown as it is; crash_report.py's own timeouts end it first, at most 60 s here) */
+        const char *const go[] = {HOS_CRASH_SEND_ARG, s->dir, s->record_name, payload, answer};
+        remove_utf8(answer);
+        const int ran = spawn_exe(s->sender, go, 5, 60000, NULL);
+        char *said = ran == 1 ? read_text(answer, 16 << 10, NULL) : NULL;
+        char result[900], link[HOS_CRASH_LINK_MAX + 1];
+        sent = hos_crash_sent_text(result, sizeof result, ran == 2 ? "said: the Longshot Launcher took too long." : said, link,
+                                   sizeof link);
+        free(said);
+        if (sent) {
+            const char *const done[] = {"Open it", "Done"};
+            if (box_serving("Longshot: sent", result, link[0] ? done : done + 1, link[0] ? 2 : 1) == 0 && link[0])
+                open_thing(link);
+            break;
+        }
+        const char *const again[] = {"Try again", "Close"};
+        if (box_serving("Longshot: not sent", result, again, 2) != 0) break;
+    }
+    free(m.s), remove_utf8(payload), remove_utf8(shown), remove_utf8(answer);
+    return sent;
+}
 static void show(Shown *s) {
     char message[1400];
     hos_crash_message(message, sizeof message, s->verdict, s->stage, s->cause);
-    const char *const buttons[] = {"Report", "Open the log folder", "Close"};
+    find_sender(s);
     for (;;) {
-        const int hit = ui_box(hos_crash_title(s->verdict), message, buttons, 3);
+        /* (Send to the team first when it can be: a crash record, the launcher's sender=, not sent already) */
+        const int offered = hos_crash_send_offered(s->record_name, s->sender[0] != 0, s->record_name && sent_already(s));
+        const char *const with_send[] = {"Send to the team", "Report", "Open the log folder", "Close"};
+        const char *const *buttons = offered ? with_send : with_send + 1;
+        const int hit = ui_box(hos_crash_title(s->verdict), message, buttons, offered ? 4 : 3) - offered;
+        if (hit == -1) {
+            send_report(s);
+            continue;   /* (the window again: Report and the log folder are still to be had) */
+        }
         if (hit == 1) {
             char folder[PATH_MAX_UTF8];
             log_folder(s, folder, sizeof folder);
@@ -1122,24 +1210,29 @@ int hos_crash_helper_main(int argc, char **argv) {
 }
 
 /* ---- the game's side ---- */
-/* Starts this executable with args; waits for it to end when asked. 0 when it could not be started */
-static int spawn(const char *const *args, int n, int wait) {
+/* Starts a program (exe NULL: this executable) with args, and waits for it to end when wait_ms is not 0 (-1: as long as it
+   takes). 0 when it could not be started, 1 when it ended (*code its exit code, when code is given), 2 when it still ran
+   after wait_ms (it is left to finish) */
+static int spawn_exe(const char *exe_path, const char *const *args, int n, int wait_ms, int *code) {
 #ifdef _WIN32
-    wchar_t exe[MAX_PATH * 4];
-    const DWORD len = GetModuleFileNameW(NULL, exe, MAX_PATH * 4);
-    if (!len || len >= MAX_PATH * 4) return 0;
-    char *exe8 = utf8_of(exe);
+    wchar_t self[MAX_PATH * 4];
+    wchar_t *exe = exe_path ? wide_of(exe_path) : NULL;
+    if (!exe_path) {
+        const DWORD len = GetModuleFileNameW(NULL, self, MAX_PATH * 4);
+        if (!len || len >= MAX_PATH * 4) return 0;
+    }
+    char *exe8 = exe_path ? (exe ? utf8_of(exe) : NULL) : utf8_of(self);
     Buf line = {0};
     char quoted[PATH_MAX_UTF8 * 2 + 8];
-    if (!exe8 || !hos_crash_quote_arg(quoted, sizeof quoted, exe8)) return free(exe8), 0;
+    if (!exe8 || !hos_crash_quote_arg(quoted, sizeof quoted, exe8)) return free(exe8), free(exe), 0;
     put(&line, quoted);
     for (int i = 0; i < n; i++) {
-        if (!hos_crash_quote_arg(quoted, sizeof quoted, args[i])) return free(exe8), free(line.s), 0;
+        if (!hos_crash_quote_arg(quoted, sizeof quoted, args[i])) return free(exe8), free(exe), free(line.s), 0;
         put(&line, " "), put(&line, quoted);
     }
     wchar_t *cmd = line.s ? wide_of(line.s) : NULL;
     free(exe8), free(line.s);
-    if (!cmd) return 0;
+    if (!cmd) return free(exe), 0;
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     memset(&si, 0, sizeof si);
@@ -1147,16 +1240,22 @@ static int spawn(const char *const *args, int n, int wait) {
     /* (no console (a console build's), no handle of the game's (its log stays the game's to move), and out of the launcher's
        job where it allows that, so the window outlives a job closed with the game) */
     const DWORD flags = CREATE_NO_WINDOW;
-    int ok = CreateProcessW(exe, cmd, NULL, NULL, FALSE, flags | CREATE_BREAKAWAY_FROM_JOB, NULL, NULL, &si, &pi) ||
-             CreateProcessW(exe, cmd, NULL, NULL, FALSE, flags, NULL, NULL, &si, &pi);
-    free(cmd);
+    const wchar_t *program = exe ? exe : self;
+    int ok = CreateProcessW(program, cmd, NULL, NULL, FALSE, flags | CREATE_BREAKAWAY_FROM_JOB, NULL, NULL, &si, &pi) ||
+             CreateProcessW(program, cmd, NULL, NULL, FALSE, flags, NULL, NULL, &si, &pi);
+    free(cmd), free(exe);
     if (!ok) return 0;
     AllowSetForegroundWindow(pi.dwProcessId);   /* (its window may come to the front once the game is gone) */
-    if (wait) WaitForSingleObject(pi.hProcess, INFINITE);
+    int r = 1;
+    if (wait_ms) {
+        if (WaitForSingleObject(pi.hProcess, wait_ms < 0 ? INFINITE : (DWORD)wait_ms) == WAIT_TIMEOUT) r = 2;
+        DWORD c = 0;
+        if (r == 1 && code && GetExitCodeProcess(pi.hProcess, &c)) *code = (int)c;
+    }
     CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
-    return 1;
+    return r;
 #else
-    char *argv[8] = {(char *)"longshot"};
+    char *argv[8] = {(char *)(exe_path ? exe_path : "longshot")};
     for (int i = 0; i < n && i < 6; i++) argv[i + 1] = (char *)args[i];
     argv[n + 1 < 8 ? n + 1 : 7] = NULL;
     /* (its output to nowhere: not the game's log, and not a launcher's pipe, which it would keep open after the game) */
@@ -1166,15 +1265,25 @@ static int spawn(const char *const *args, int n, int wait) {
     posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
     posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
     pid_t pid;
-    const int ok = posix_spawn(&pid, "/proc/self/exe", &fa, NULL, argv, environ) == 0;
+    const int ok = posix_spawn(&pid, exe_path ? exe_path : "/proc/self/exe", &fa, NULL, argv, environ) == 0;
     posix_spawn_file_actions_destroy(&fa);
-    if (ok && wait) {
+    if (!ok) return 0;
+    for (int waited = 0; wait_ms; waited += 50) {
         int status;
-        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        const pid_t got = waitpid(pid, &status, wait_ms < 0 ? 0 : WNOHANG);
+        if (got < 0 && errno == EINTR) continue;
+        if (got == pid) {
+            if (code) *code = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+            return 1;
+        }
+        if (got < 0) return 1;
+        if (waited >= wait_ms) return 2;
+        sleep_ms(50);
     }
-    return ok;
+    return 1;
 #endif
 }
+static int spawn(const char *const *args, int n, int wait) { return spawn_exe(NULL, args, n, wait ? -1 : 0, NULL) != 0; }
 /* At the start, once the crash record is set up, before anything heavy: a crash record of an earlier run nobody showed is
    shown first (the game waits for that window), then the helper for this run starts */
 void hos_crash_watch_start(int argc, char **argv) {

@@ -401,7 +401,9 @@ even the dedicated worker can fail or stall after heap/loader corruption.
 Right after the game crashes, at start or in play, a window says so: **Longshot closed unexpectedly** (or **Longshot
 couldn't start**), when (during the start, while it prepared the shaders, while playing; nothing when the run's log
 isn't found), what went wrong where that is known, and **Report**, **Open the log folder**, **Close** (`host/hos_crash_dialog.c`; what decides is
-`host/hos_crash_dialog.h`).
+`host/hos_crash_dialog.h`). For a crash in a build the Longshot Launcher made (`sender=` in `longshot_version.txt`), **Send
+to the team** comes first: it shows the crash report it would send, and sends it only on **Send**
+([crash-report-window.md](crash-report-window.md)).
 
 It is shown by a helper the game starts early in `game_main`, once the crash record and its run id are set up and before
 the guest, the renderer, the sound and the input: the same executable, `longshot --crash-watch <pid> <run id> <game

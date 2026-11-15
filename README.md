@@ -464,6 +464,10 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | HDR tone mapper | Vanilla (the game's curve), PsychoV35 (RenoDX's; with HDR set to Native). Compatible DLSS/DLAA, FSR 4/native AA and shared-chain FSR 3.1 upscaling run automatically; `RX_VK_PSYCHOV35_DLSS=0` disables that compatibility route. Off and the spatial/FXAA TAAU replacement support PsychoV35 directly. FSR 3.1 FG remains separately opt-in and 2x only; legacy own-input FSR upscaling remains unsupported | Vanilla |
 | | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x |
 | | Shadow resolution | Auto (for the card's memory), Game's (1600), High (2200), Highest (3072): the sun's shadow maps, applies at once | Auto |
+| | Ray-traced ambient occlusion | Off, On (after a restart; a GPU with ray tracing) | Off |
+| | Ray-traced sun shadows | Off, On (after a restart; a GPU with ray tracing) | Off |
+| | Ray-traced global illumination | Off, On (after a restart; a GPU with ray tracing) | Off |
+| | Ray-traced reflections | Off, On (after a restart; a GPU with ray tracing) | Off |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
 | | Mute in background | Off, On | Off |
@@ -651,6 +655,11 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   default, picks by the card's memory, the Quality preset's tier or else the one Auto (this PC) chose: the game's size on
   Minimum and Low (4 and 6 GB), High on Balanced (8 GB), Highest from High (12 GB) up. Choosing a preset puts the row back
   on Auto. It applies at once and is saved as `shadow_resolution`.
+- **Ray tracing** (Graphics tab): ambient occlusion and sun shadows traced in place of the game's own, light bounced into
+  the shade on top of its baked light, and reflections of the scene where the game shows its environment map. Each needs
+  a GPU with Vulkan ray queries and costs GPU time (about 2 to 5 ms a frame for all four at 4K on an RTX 5090); leaf and
+  grass shadows need the mesh shaders' compute path (`RX_VK_MESH_SHADERS=compute`). `RX_VK_RT=<bits>` sets them for one
+  run (1 AO, 2 sun shadows, 4 GI, 8 reflections).
 - **Upscaler Off** (`dlss=6` in `longshot_options.ini`) is for slow GPUs and for measuring: no DLSS, no FSR, and not the
   game's own network either, which otherwise runs on every frame (at the game's usual 3/4 share it scales the 3D up and
   smooths its edges; at 100% a pass of the same kind still smooths them). In its place the 3D is stretched to the output

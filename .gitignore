@@ -18,6 +18,8 @@ gamefile/
 # (saves: only the scrubbed ones in assets/saves, CONTRIBUTING.md)
 *.sav
 !/assets/saves/**/*.sav
+# (the co-op fuzz harnesses' inputs, tests/fuzz/corpus: made-up protocol messages from tests/fuzz/make_seeds.py and the inputs that once crashed a harness; tests/test_coop_fuzz.py needs them)
+!/tests/fuzz/corpus/**/*.bin
 
 # ---- build output and caches ----
 build/

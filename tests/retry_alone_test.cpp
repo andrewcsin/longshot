@@ -221,13 +221,13 @@ static void want_holds_the_precompiles() {
     bool held = false;
     o.take(g, &at, &held);
     const size_t t = g.solo_ask();
-    board.want();   // (a dispatch's compute pipeline not made: its build queued, then failed beside a giant)
+    board.want(0x224, 0);   // (a dispatch's compute pipeline not made: its build queued, then failed beside a giant)
     CHECK(!g.solo(t), "want: the precompile's try alone went while play waits for a compile");
     PlayTry play(board);   // (that build's try alone: compute_alone_one lets the want go after it)
     play.runs("want: play's try alone waited for its own want");
     play.finish("want");
     CHECK(!g.solo(t), "want: the precompile's try alone went while the want stands");
-    board.unwant();
+    board.unwant(0x224, 0);
     CHECK(g.solo(t), "want: the precompile's try alone did not go once play's compile was made");
     g.solo_end();
     CHECK(!board.holds() && board.wanted() == 0, "want: the board not clear");

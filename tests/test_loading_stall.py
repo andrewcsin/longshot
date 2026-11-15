@@ -57,10 +57,10 @@ def check_source(fails):
     build = part("auto build = [job, on_worker, made_how, board_on] {", d)   # (main's build: Intel's worker path, #252)
     retry_block = "if (retry) {   // (compute_state stays 1; the want goes when the retry ends)\n" \
                   "                    compute_retry_alone(q, r);\n                    want.on = false;\n                    return;\n"
-    if "Program& q = const_cast<Program&>(*job);\n                BuildWant want{board_on};" not in build:
+    if "Program& q = const_cast<Program&>(*job);\n                BuildWant want{board_on, q.key, q.variant};" not in build:
         fails.append("dispatch's build: BuildWant not first, so a return before it keeps play's want")
-    for needle in ("BuildWant want{board_on};",
-                   "if (board_on) span = compile_board().play_begin(compile_tag.words);",
+    for needle in ("BuildWant want{board_on, q.key, q.variant};",
+                   "if (board_on) span = compile_board().play_begin(compile_tag.words, heavy_program(q, compile_tag.words));",
                    "const bool beside = board_on && compile_board().overlapped(span);",
                    "if (board_on) compile_board().play_end(span);",
                    "&& beside && r == VK_ERROR_INITIALIZATION_FAILED && alone_left(compile_tag) > 0;",
@@ -70,12 +70,14 @@ def check_source(fails):
     # (the build's own ending, its last store: main's Intel worker path, on_worker, has its stores above, for its own returns)
     if retry_block in build and "q.compute_state.store(2" in build and build.index(retry_block) > build.rindex("q.compute_state.store(2"):
         fails.append("dispatch's build marks the pipeline done before a retry alone takes it")
-    # (the want goes when the build ends, by return or throw, before its failed() runs: test_jobs_failure runs failed() as it is)
-    if "~BuildWant() {\n        if (on) compile_board().unwant();" not in part("struct BuildWant {"):
+    # (the want goes when the build ends, by return or throw, before its failed() runs: test_jobs_failure runs failed() as it is;
+    # by its program, as it was asked for)
+    if "~BuildWant() {\n        if (on) compile_board().unwant(key, variant);" not in part("struct BuildWant {"):
         fails.append("BuildWant: a build that ends or throws keeps play's want")
     if "auto failed = [job]() noexcept {" not in d:
         fails.append("dispatch: the build's failed() is not the one test_jobs_failure runs")
-    push = "if (board_on) compile_board().want();\n                if (serial) jobs_push_serial(std::move(build), failed, true);\n" \
+    push = "if (board_on) compile_board().want(plain.key, plain.variant);\n" \
+           "                if (serial) jobs_push_serial(std::move(build), failed, true);\n" \
            "                else jobs_push(std::move(build), true, nullptr, failed);"
     if push not in d or "const bool board_on = compiler_service_on();" not in d:
         fails.append("dispatch: the build not wanted from its push, or the board not behind compiler_service")
@@ -85,7 +87,7 @@ def check_source(fails):
     one = part("void compute_alone_one(Program& q) {")
     for needle in ("precompile_handoff::retry_alone(\n            compile_board(), alone_left(t),",
                    "q.compute_pipeline = pl;", "if (!made) {", "q.failed = true;",
-                   "q.compute_state.store(2, std::memory_order_release);\n    compile_board().unwant();"):
+                   "q.compute_state.store(2, std::memory_order_release);\n    compile_board().unwant(q.key, q.variant);"):
         if needle not in one:
             fails.append("compute_alone_one lacks: " + needle)
     retry = part("void compute_retry_alone(Program& q, VkResult first) {")

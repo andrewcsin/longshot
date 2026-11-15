@@ -343,7 +343,7 @@ static void play_waits_while_critical() {
           "of play's waited");
     board.play_end(s);
     // (play's giant, wanted from its push as a dispatch's build is: waits while critical)
-    board.want();
+    board.want(0x500, 0);
     std::atomic<bool> began{false};
     Board::Span gs;
     std::thread t([&] { gs = board.play_begin(500), began = true; });
@@ -370,7 +370,7 @@ static void play_waits_while_critical() {
         CHECK(said.size() == 2 && !said[1].first && said[1].second >= 0.1, "play's going on not said once (%zu)", said.size());
     }
     board.play_end(gs);
-    board.unwant();
+    board.unwant(0x500, 0);
     CHECK(o.take(g, &at, &held) == Giants::Got::Run && held, "play's compile ended: the precompile's deferred giant not taken");
     g.end();
     // (warning: play's giant does not wait)

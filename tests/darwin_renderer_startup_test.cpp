@@ -110,7 +110,7 @@ static void no_resources() {
     for (const Frame& f : frames) check(!f.pool && !f.cmd && !f.done && !f.acquired, "failed startup retained frame handles");
 }
 static void run_startup() {
-    check(vk_host.version == 26 && sizeof(MkwVkHost) == 408, "Apple host table not at exact API26 layout");
+    check(vk_host.version == 27 && sizeof(MkwVkHost) == 416, "Apple host table not at exact API27 layout");
     check(vk_host.guest_import_pin(0x7f12340000ull, 0x7f12348000ull) == 1, "host table did not call its real pin provider slot");
     vk_host.guest_import_unpin(0x7f12340000ull, 0x7f12348000ull);
     check(wired_pins == 1 && wired_unpins == 1, "pin/unpin wiring duplicated or skipped a call");
@@ -135,7 +135,7 @@ static void run_startup() {
     fail_at = 0; call_count = 0; parallel = 0;
     check(replay_start() && command_buffers.size() == 99, "serial startup changed or made parallel-only pools");
     replay_start_rollback(); no_resources();
-    std::printf("PASS: %u exact startup allocation failures, Apple26 typed host callback wiring, serial/parallel resources and rollback; no Vulkan driver\n", injected);
+    std::printf("PASS: %u exact startup allocation failures, Apple27 typed host callback wiring, serial/parallel resources and rollback; no Vulkan driver\n", injected);
 }
 } // namespace mkwvk
 

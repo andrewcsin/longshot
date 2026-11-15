@@ -9,7 +9,7 @@ CoreFoundation calls, on any OS; the header and those functions are also compile
   folder Metal had already chosen are each logged as NOT applied;
 - the source: main() asks after longshot_env.txt and the driver's choice and before SDL's display or any thread (Metal fixes
   its folder on first use, and with a window that came before the renderer: start #35), on macOS only; the renderer no
-  longer asks, and has the host check after create_device through MkwVkHost.metal_cache_check (macOS API 25), which
+  longer asks, and has the host check after create_device through MkwVkHost.metal_cache_check (macOS API 27), which
   host/rx_backend.c wires; docs/development.md has the switch's row.
 
     python -I -B tests/test_metal_cache_dir.py --cxx clang++ [--source <tree>]
@@ -119,8 +119,8 @@ def check_source(root):
     version = re.search(r"#define MKWVK_API_VERSION (\d+)", select(api, True))
     if SLOT not in select(api, True) or "metal_cache" in select(api, False):
         failures.append("vk_api.h has no macOS-only MkwVkHost slot: " + SLOT)
-    elif not version or int(version.group(1)) < 25:
-        failures.append("vk_api.h's macOS MKWVK_API_VERSION was not raised to 25 for the slot")
+    elif not version or int(version.group(1)) < 27:
+        failures.append("vk_api.h's macOS MKWVK_API_VERSION was not raised to 27 for the slot")
     backend = (root / "host/rx_backend.c").read_text(encoding="utf-8")
     table = block(backend, "static const MkwVkHost vk_host =")
     if "hos_darwin_metal_cache_check" not in select(table, True) or "metal_cache" in select(table, False):

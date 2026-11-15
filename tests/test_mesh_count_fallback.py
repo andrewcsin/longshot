@@ -49,13 +49,15 @@ def main():
     args = ap.parse_args()
     draw_src = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
     record = block(draw_src, "bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {")
-    if "issue 640" in record or "if (d.count_addr) return fallback_record_count(cmd, p, d, *f);" not in record:
+    if "issue 640" in record or "if (d.count_addr) return fallback_record_count(cmd, p, d, *f, rot);" not in record:
         raise SystemExit("fallback_record: a count draw is still left out, or not given to fallback_record_count")
-    before(record, "fallback_pipelines_ready(p)", "fallback_record_count(cmd, p, d, *f)", "fallback_record: pipelines ready first")
-    counted = block(draw_src, "bool fallback_record_count(VkCommandBuffer cmd, Program& p, const DrawArgs& d, FallbackBuffers& f) {")
+    before(record, "fallback_pipelines_ready(p)", "fallback_record_count(cmd, p, d, *f, rot)", "fallback_record: pipelines ready first")
+    # (MeshProvoking: with ProvokingFirst's decision, rot: a rotated draw's commands are 20 bytes, tests/test_mesh_provoking.py)
+    counted = block(draw_src, "bool fallback_record_count(VkCommandBuffer cmd, Program& p, const DrawArgs& d, FallbackBuffers& f, "
+                              "const FallbackRotation& rot) {")
     for part in ("const uint64_t bytes = fallback_count_bytes(d);", "gpu_buffer_bind(d.indirect, bytes, false)",
                  "gpu_buffer_bind(d.count_addr, 4, false)", "seg_gather(cmd, *pieces, gathered, 0);",
-                 "seg_arena_take((uint64_t)m * sizeof(VkDrawIndirectCommand), 16)",
+                 "seg_arena_take((uint64_t)m * command_bytes, 16)",
                  "cmd_update_buffer(cmd, f.records, 0, sizeof header, header);",
                  "count_rewrite_records(cmd, records, records.offset + 4 * word, stride, m, cnt, count_draws::mesh(), t.count_dispatches,",
                  "vkCmdFillBuffer(cmd, f.records, MESH_FALLBACK_DRAW_WORD * 4, 4, 0);",

@@ -9370,6 +9370,23 @@ TLS_OBJECT(fallback_buffers, std::vector<FallbackBuffers>)
 thread_local VkBuffer fallback_draw_records = VK_NULL_HANDLE;
 thread_local uint64_t fallback_draw_offset = 0;
 thread_local uint32_t fallback_draw_count = 1;
+// (ProvokingFirst with MeshCountDraws: provoking_fallback's decision for that draw, which draw() draws and counts: the rotation list
+// its commands are drawn through, indexed, each triangle's last corner first (VK_NULL_HANDLE: drawn as they are) and the corners it
+// covers; why a dependent triangle program's are drawn as they are (logged and counted at the draw); the area words its header
+// carried and its records area's, fewer when the list covers fewer corners than the area holds)
+struct FallbackRotation {
+    VkBuffer list = VK_NULL_HANDLE;
+    uint64_t corners = 0;
+    const char* kept = nullptr;
+    uint64_t area = 0, records = 0;
+    FallbackRotation() = default;
+    explicit FallbackRotation(uint64_t area_words) : area(area_words), records(area_words) {}
+};
+thread_local FallbackRotation fallback_rotation;
+static_assert(sizeof(VkDrawIndirectCommand) == provoking::fallback_command_bytes(false) &&
+              sizeof(VkDrawIndexedIndirectCommand) == provoking::fallback_command_bytes(true));
+// (below, ProvokingFirst's: the decision for the program's draw on the records)
+FallbackRotation provoking_fallback(const Program&, const DrawArgs&, const FallbackBuffers&);
 // (below, CountDraws': the rewrite of a count draw's records: cmd, args, at, stride, max_draws, cnt, layout, dispatches, out, why)
 bool count_rewrite_records(VkCommandBuffer, const BufferRef&, uint64_t, uint32_t, uint32_t, const BufferRef&, count_draws::Layout,
                            std::atomic<int64_t>&, BufferRef&, const char**);
@@ -9722,11 +9739,15 @@ void fallback_warp_counters(VkCommandBuffer cmd, const FallbackBuffers& f) {
 ///   the task's indirect input (its first), after its draw command was emptied and pointed at the allocator. The allocator is not
 ///   reset between records: it only grows, and a workgroup's records fit only if all those taken before them fit, so record i's
 ///   drawn records are [the allocator before it, + its vertex count): its draw command, copied into the arena, covers exactly them;
-/// - draw() then draws maxDrawCount commands with one vkCmdDrawIndirect, in record order (fallback_draw_*), in one pass.
+/// - draw() then draws maxDrawCount commands with one vkCmdDrawIndirect, in record order (fallback_draw_*), in one pass. (ProvokingFirst:
+///   a dependent triangle program's, rot.list, as VkDrawIndexedIndirectCommands through its rotation list, 20 bytes apart: the
+///   header's four words copied as {indexCount, instanceCount, firstIndex, vertexOffset 0} over a first instance of 0, filled first.
+///   Its first index is the record's first corner, a multiple of 3, so it reads the list's own rotation of its triangles)
 /// The count is read on the GPU at the draw's place, after a full barrier. maxDrawCount's records share the records area, as one
-/// draw's workgroups do (the census counts what does not fit). Records and count bound as the native path binds them; records across
-/// a segment's cut are gathered whole into the arena, a count across one is left out (as the native path's)
-bool fallback_record_count(VkCommandBuffer cmd, Program& p, const DrawArgs& d, FallbackBuffers& f) {
+/// draw's workgroups do (the census counts what does not fit); the header carries rot.area, what the rotation list covers where it
+/// covers fewer corners than the area holds. Records and count bound as the native path binds them; records across a segment's cut
+/// are gathered whole into the arena, a count across one is left out (as the native path's)
+bool fallback_record_count(VkCommandBuffer cmd, Program& p, const DrawArgs& d, FallbackBuffers& f, const FallbackRotation& rot) {
     using namespace Shader::Backend::SPIRV;
     MeshTally& t = mesh_tally;
     const auto refused = [&](MeshLost why, const char* what) {
@@ -9758,7 +9779,8 @@ bool fallback_record_count(VkCommandBuffer cmd, Program& p, const DrawArgs& d, F
     if (!records || (p.fallback_task && !records_at)) return refused(kLostRecords, "its records are not bound");
     const BufferRef cnt = gpu_buffer_bind(d.count_addr, 4, false);
     if (!cnt) return refused(kLostRecords, "its count is not bound (or lies across a segment's cut)");
-    const SegArenaRef commands = seg_arena_take((uint64_t)m * sizeof(VkDrawIndirectCommand), 16);
+    const uint64_t command_bytes = provoking::fallback_command_bytes(rot.list != VK_NULL_HANDLE);   // (ProvokingFirst: 20 rotated)
+    const SegArenaRef commands = seg_arena_take((uint64_t)m * command_bytes, 16);
     if (!commands) return refused(kLostArena, "no arena room for its draw commands");
     size_t stages[2] = {p.stages.size(), p.stages.size()};
     for (size_t i = 0; i < p.stages.size(); i++) {
@@ -9772,8 +9794,10 @@ bool fallback_record_count(VkCommandBuffer cmd, Program& p, const DrawArgs& d, F
     full_barrier(cmd);   // (the shared pair: the last fallback draw on it, of any program of this thread, has read it)
     if (gathered) seg_gather(cmd, *pieces, gathered, 0);
     const uint64_t census = mesh_census_row(p);
-    const uint32_t header[16] = {0, 1, 0, 0, 0, 0, 1, 1, (uint32_t)census, (uint32_t)(census >> 32), (uint32_t)f.area_words, 0, 0, 0, 0, 0};
+    const uint32_t header[16] = {0, 1, 0, 0, 0, 0, 1, 1, (uint32_t)census, (uint32_t)(census >> 32), (uint32_t)rot.area, 0, 0, 0, 0, 0};
     cmd_update_buffer(cmd, f.records, 0, sizeof header, header);
+    // (ProvokingFirst: each rotated command's first instance, its fifth word, 0; the first barrier below orders this before the copies)
+    if (rot.list) vkCmdFillBuffer(cmd, commands.buffer, commands.offset, (VkDeviceSize)m * command_bytes, 0);
     // (the dispatch records, between two full barriers: the first orders the gather and the header's update too)
     BufferRef dispatches;
     const char* why = nullptr;
@@ -9811,8 +9835,8 @@ bool fallback_record_count(VkCommandBuffer cmd, Program& p, const DrawArgs& d, F
             vkCmdDispatchIndirect(cmd, f.records, (VkDeviceSize)MESH_FALLBACK_DISPATCH_WORD * 4);
         }
         full_barrier(cmd);
-        const VkBufferCopy command{MESH_FALLBACK_DRAW_WORD * 4, commands.offset + (VkDeviceSize)i * sizeof(VkDrawIndirectCommand),
-                                   sizeof(VkDrawIndirectCommand)};
+        const VkBufferCopy command{MESH_FALLBACK_DRAW_WORD * 4, commands.offset + (VkDeviceSize)i * command_bytes,
+                                   sizeof(VkDrawIndirectCommand)};   // (rotated, ProvokingFirst: its first four words, over the fill)
         vkCmdCopyBuffer(cmd, f.records, commands.buffer, 1, &command);
         full_barrier(cmd);   // (the next record's fills after the copy's read; after the last, the draw's read of the commands)
     }
@@ -9834,7 +9858,11 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     if (!fallback_buffers_of(p, f)) return mesh_lost(kLostBuffers), false;
     if (!fallback_pipelines_ready(p))
         return mesh_lost(p.compute_state.load(std::memory_order_acquire) == 2 ? kLostRefused : kLostCompiling), false;
-    if (d.count_addr) return fallback_record_count(cmd, p, d, *f);   // (MeshCountDraws)
+    // (ProvokingFirst: on a device without provokingVertexLast, a dependent triangle program's commands drawn through a rotation list
+    // that covers what the area holds, or the area cut to it; the area words the header carries. draw() draws and counts it)
+    fallback_rotation = provoking_fallback(p, d, *f);
+    const FallbackRotation& rot = fallback_rotation;
+    if (d.count_addr) return fallback_record_count(cmd, p, d, *f, rot);   // (MeshCountDraws)
     fallback_draw_id = 0, fallback_draw_offset = 0, fallback_draw_count = 1;
     const BufferRef input = p.fallback_task && d.indirect ? gpu_buffer_bind(d.indirect, 8, false) : BufferRef{};
     // (longshot, SegXfer) the 8 bytes across a segment's cut: bound piece by piece, gathered into the recording's arena once the
@@ -9874,7 +9902,7 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     static_assert(Shader::Backend::SPIRV::MESH_FALLBACK_DISPATCH_WORD == 5 && Shader::Backend::SPIRV::MESH_FALLBACK_CENSUS_WORD == 8 &&
                   Shader::Backend::SPIRV::MESH_FALLBACK_AREA_WORD == 10 && Shader::Backend::SPIRV::MESH_FALLBACK_HEADER_WORDS == 16);
     const uint64_t census = mesh_census_row(p);
-    const uint32_t header[16] = {0, 1, 0, 0, 0, 0, 1, 1, (uint32_t)census, (uint32_t)(census >> 32), (uint32_t)f->area_words, 0, 0, 0, 0, 0};
+    const uint32_t header[16] = {0, 1, 0, 0, 0, 0, 1, 1, (uint32_t)census, (uint32_t)(census >> 32), (uint32_t)rot.area, 0, 0, 0, 0, 0};
     cmd_update_buffer(cmd, f->records, 0, sizeof header, header);
     // (the attribute regions' pool, mma_layout.h mesh_fallback_global_attributes: its ticket counter at 0 and every slot free for
     // the first generation. The draw before handed every slot back, but a wait that gave up may not have: each draw starts clean.
@@ -11319,9 +11347,10 @@ struct ProvokingTally {
     // (of them, the indirect and count draws: indexed, their records (maxDrawCount), and an indexed one's bound index range: the bytes
     // to its pool's end, index_extent, which a rewrite of its indices on the GPU could read)
     std::atomic<int64_t> ind{0}, ind_indexed{0}, ind_records{0}, ind_bound{0}, ind_bound_most{0};
-    // (the fix: direct draws drawn as lists with each primitive's last vertex first, those drawn as they were, and those left out
-    // because their list found no room in the stream where they were drawn)
-    std::atomic<int64_t> listed{0}, kept{0}, rotated{0}, lost{0};
+    // (the fix: direct draws drawn as lists with each primitive's last vertex first, those drawn as they were, the mesh fallback's draws
+    // drawn through its rotation list, those left out because their list found no room in the stream where they were drawn, and the
+    // mesh fallback's rotated draws whose records area was cut to what their list covers: the corners past it are cut, the census's)
+    std::atomic<int64_t> listed{0}, kept{0}, rotated{0}, lost{0}, cut{0};
     // (every adjacency draw, of any program: MoltenVK has no geometry stage and draws them as plain lists, mvk_datatypes.mm:497-512)
     std::atomic<int64_t> adj[provoking::kKinds]{}, adj_geometry{0};
 };
@@ -11482,55 +11511,106 @@ ProvokingWrite provoking_write(VkCommandBuffer cmd, const NvnState& s, const Dra
 }
 /// (the fix for the mesh fallback) The static index list provoking::rotation(j) for j < n (triangles), in a host-visible index buffer
 /// made at the first draw that needs it and made again, larger, when one needs more: the old ones are kept, as a recording may still
-/// read them. VK_NULL_HANDLE: not made
-VkBuffer provoking_rotation(uint32_t n) {
+/// read them. want: the corners the draw's records area holds for its program; first: those the first area holds for it, always
+/// made. Past those (MeshCountDraws: the area grows) only while the renderer's allowance holds the list, as the area's own rule
+/// (mesh_area::affordable against vram_usage: on unified memory, unified_budget.h's); else the first's. The list it has: n fewer than
+/// want when held back (provoking_fallback cuts the draw's area to it); buffer VK_NULL_HANDLE: none made
+struct ProvokingRotation {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    uint64_t n = 0;
+};
+ProvokingRotation provoking_rotation(uint64_t want, uint64_t first) {
     struct List {
         VkBuffer buffer = VK_NULL_HANDLE;
         VmaAllocation alloc = nullptr;
-        uint32_t n = 0;
+        uint64_t n = 0;
     };
     static std::mutex mu;
     static List l;
     static std::vector<List> kept;
     std::lock_guard lk(mu);
-    if (l.n >= n) return l.buffer;
+    if (l.n >= want) return {l.buffer, l.n};
+    uint64_t n = want;
+    if (n > first) {
+        uint64_t used = 0, allowed = 0;
+        const bool known = vram_usage(&used, &allowed);
+        if (!known || !mesh_area::affordable(n * 4, used, allowed)) {
+            static std::atomic<int> told{0};
+            if (told++ < 8)
+                logf("vk: provoking vertex: the mesh fallback's rotation list stays at %llu indices, not %llu: %llu MB of the GPU's memory "
+                     "in use, %llu MB allowed%s; a draw's corners past it are cut, and counted (vk: mesh fallback cuts)",
+                     (unsigned long long)std::max(first, l.n), (unsigned long long)want, (unsigned long long)(used >> 20),
+                     (unsigned long long)(allowed >> 20), known ? "" : " (unknown)");
+            n = first;
+        }
+    }
+    if (n <= l.n) return {l.buffer, l.n};
     List made;
     void* mapped = nullptr;
-    if (!create_buffer((uint64_t)n * 4, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, true, made.buffer, made.alloc, &mapped, true) || !mapped) {
+    if (!create_buffer(n * 4, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, true, made.buffer, made.alloc, &mapped, true) || !mapped) {
         if (made.buffer || made.alloc) destroy_buffer(made.buffer, made.alloc);
-        return VK_NULL_HANDLE;
+        return {l.buffer, l.n};
     }
     uint32_t* w = static_cast<uint32_t*>(mapped);
-    for (uint32_t j = 0; j < n; j++) w[j] = provoking::rotation(j);
-    if (!flush_mapped_checked(made.alloc, (uint64_t)n * 4)) {
+    for (uint64_t j = 0; j < n; j++) w[j] = provoking::rotation((uint32_t)j);   // (n < 2^32: the area's words are a u32)
+    if (!flush_mapped_checked(made.alloc, n * 4)) {
         destroy_buffer(made.buffer, made.alloc);
-        return VK_NULL_HANDLE;
+        return {l.buffer, l.n};
     }
     made.n = n;
     if (l.buffer) kept.push_back(l);
     l = made;
-    logf("vk: provoking vertex: the mesh fallback's triangles drawn with their last corner first through a list of %u indices", n);
-    return l.buffer;
+    logf("vk: provoking vertex: the mesh fallback's triangles drawn with their last corner first through a list of %llu indices",
+         (unsigned long long)n);
+    return {l.buffer, l.n};
 }
-/// On a device without provokingVertexLast, the mesh fallback program p's vertex draw when p draws triangles and depends on the
-/// provoking vertex: its rotation list, to draw the records' header as a VkDrawIndexedIndirectCommand through (the vertex count is its
-/// index count; the allocator's word after the header's four is its first instance, which nothing reads: the generated vertex stage
-/// reads only its vertex index and has no vertex input, so it needs drawIndirectFirstInstance). Its records hold at most
-/// MESH_FALLBACK_RECORD_WORDS / fallback_record_words corners (the epilogue's fit), so the list covers every one the draw reaches.
-/// VK_NULL_HANDLE: drawn as before (another device, points or lines (counted only, provoking.h), a program that does not depend on
-/// it; or logged and counted)
-VkBuffer provoking_fallback(const Program& p, const DrawArgs& d) {
-    if (!provoking_first()) return VK_NULL_HANDLE;
-    if (p.fallback_topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || !provoking_need(p)) return VK_NULL_HANDLE;
-    if (dev.features.drawIndirectFirstInstance != VK_TRUE) {
-        provoking_kept(d, "the mesh fallback's draw, and no drawIndirectFirstInstance");
-        return VK_NULL_HANDLE;
+/// On a device without provokingVertexLast, fallback_record's decision for the mesh fallback program p's draw d on the records f, when
+/// p draws triangles and depends on the provoking vertex: its commands drawn indexed through the rotation list. A single draw's is
+/// the records' header as a VkDrawIndexedIndirectCommand (the vertex count is its index count; the allocator's word after the
+/// header's four is its first instance, which nothing reads: the generated vertex stage reads only its vertex index and has no vertex
+/// input, so it needs drawIndirectFirstInstance); a count draw's (MeshCountDraws) are its maxDrawCount commands in the arena, written
+/// as such by fallback_record_count (first instance 0). The list covers the corners f's area holds for p (provoking::fallback_corners,
+/// the epilogue's fit; the area grows); where it covers fewer (the allowance held it back), the header carries what it covers
+/// (provoking::fallback_area), so the epilogue cuts the corners past it as past the area and the census counts them: no index past
+/// the list is read. area: the words the draw's header carries. No list: drawn as before (another device, points or lines (counted
+/// only, provoking.h), a program that does not depend on it; or, with kept's reason, logged and counted at the draw). On macOS only
+/// (provoking_first): Windows and Linux draw the fallback as before, whatever their device
+FallbackRotation provoking_fallback(const Program& p, const DrawArgs& d, const FallbackBuffers& f) {
+    if (!provoking_first()) return FallbackRotation(f.area_words);
+    FallbackRotation r(f.area_words);
+    if (p.fallback_topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || !provoking_need(p)) return r;
+    if (!d.count_addr && dev.features.drawIndirectFirstInstance != VK_TRUE) {
+        r.kept = "the mesh fallback's draw, and no drawIndirectFirstInstance";
+        return r;
     }
-    const uint32_t fit = Shader::Backend::SPIRV::MESH_FALLBACK_RECORD_WORDS / std::max<uint32_t>(p.fallback_record_words, 1);
-    const VkBuffer b = provoking_rotation(fit);
-    if (!b) provoking_kept(d, "the mesh fallback's draw, and its rotation list was not made");
-    else provoking_tally.rotated++;
-    return b;
+    const uint32_t words = std::max<uint32_t>(p.fallback_record_words, 1);
+    const ProvokingRotation l = provoking_rotation(provoking::fallback_corners(f.area_words, words),
+                                                   provoking::fallback_corners(Shader::Backend::SPIRV::MESH_FALLBACK_RECORD_WORDS, words));
+    if (!l.buffer) {
+        r.kept = "the mesh fallback's draw, and its rotation list was not made";
+        return r;
+    }
+    r.list = l.buffer, r.corners = l.n;
+    r.area = provoking::fallback_area(f.area_words, l.n, words);
+    return r;
+}
+/// (the fix for the mesh fallback, at its draw) provoking_fallback's decision counted: drawn through the list (and, where the list
+/// covered fewer corners than the area holds, the area cut to it: logged at error level, counted. Only then: an area whose last
+/// words hold less than a record is not cut, provoking::fallback_area), or drawn as it was (logged at error level, counted), or
+/// neither (another device or program; Windows and Linux)
+void provoking_fallback_drawn(const Program& p, const DrawArgs& d, const FallbackRotation& r) {
+    if (!provoking_first()) return;
+    if (r.kept) provoking_kept(d, r.kept);
+    if (!r.list) return;
+    provoking_tally.rotated++;
+    if (r.area >= r.records) return;
+    const int64_t n = ++provoking_tally.cut;
+    if (n <= 16 || n % 1000 == 0)
+        logf_at(log_error, "vk: the mesh fallback's %sdraw of %016llx drawn with each primitive's last corner first, its records area "
+                "cut from %llu to %llu words: its rotation list covers %llu corners of the %llu the area holds, and the corners it takes "
+                "past them are not drawn, and counted (vk: mesh fallback cuts) (%lld so far)", d.count_addr ? "count " : "",
+                (unsigned long long)p.key, (unsigned long long)r.records, (unsigned long long)r.area, (unsigned long long)r.corners,
+                (unsigned long long)provoking::fallback_corners(r.records, p.fallback_record_words), (long long)n);
 }
 } // namespace
 /// (ProvokingFirst) Only on a device without provokingVertexLast: the draws depending on the provoking vertex since the last report, a
@@ -11573,15 +11653,16 @@ void draw_provoking_report(const char* when, double frames) {
          "geometry stage, %.1f not filled, %.1f indexed strips, fans or line strips with restart on; indirect or count %.1f a frame "
          "(%.1f indexed, %.1f records, %.1f MB of bound index range, %lld bytes at most); %lld so far. Adjacency draws, any program: "
          "%.1f a frame%s%s%s, %.1f with a geometry stage; %lld so far. Drawn as lists with each primitive's last vertex first: %.1f a "
-         "frame, %lld so far; the mesh fallback's draws with each primitive's last corner first: %.1f a frame, %lld so far; drawn as "
-         "they were: %lld so far; left out, no room for the list in the stream at the draw: %lld so far",
+         "frame, %lld so far; the mesh fallback's draws with each primitive's last corner first: %.1f a frame, %lld so far (of them "
+         "with their records area cut to what the list covers: %lld so far); drawn as they were: %lld so far; left out, no room for "
+         "the list in the stream at the draw: %lld so far",
          when, sum / frames, (draws - l_draws) / frames, (flat - l_flat) / frames, (layer - l_layer) / frames, cells.empty() ? "" : ": ",
          cells.c_str(), (geometry - l_geometry) / frames, (unfilled - l_unfilled) / frames, (restart - l_restart) / frames,
          (ind - l_ind) / frames, (ind_indexed - l_ind_indexed) / frames, (ind_records - l_ind_records) / frames,
          (double)(ind_bound - l_ind_bound) / frames / 1048576.0, (long long)t.ind_bound_most.load(), (long long)total, adj_sum / frames,
          adj.empty() ? "" : " (", adj.c_str(), adj.empty() ? "" : ")", (adj_geometry - l_adj_geometry) / frames, (long long)adj_total,
-         (listed - l_listed) / frames, (long long)listed, (rotated - l_rotated) / frames, (long long)rotated, (long long)t.kept.load(),
-         (long long)t.lost.load());
+         (listed - l_listed) / frames, (long long)listed, (rotated - l_rotated) / frames, (long long)rotated, (long long)t.cut.load(),
+         (long long)t.kept.load(), (long long)t.lost.load());
     l_draws = draws, l_flat = flat, l_layer = layer, l_geometry = geometry, l_unfilled = unfilled, l_restart = restart;
     l_ind = ind, l_ind_indexed = ind_indexed, l_ind_records = ind_records, l_ind_bound = ind_bound, l_adj_geometry = adj_geometry;
     l_listed = listed, l_rotated = rotated;
@@ -12373,14 +12454,18 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (d.mesh) {
         if (p.fallback) {   // (longshot: the generated vertex stage reads the records; one vertex a corner)
             occ.issue();
-            const VkBuffer rot = provoking_fallback(p, d);   // (ProvokingFirst: each primitive's last corner first)
-            if (rot) {
-                bind_index(cmd, rot, 0, VK_INDEX_TYPE_UINT32);
-                vkCmdDrawIndexedIndirect(cmd, fallback_draw_records, 0, 1, sizeof(VkDrawIndexedIndirectCommand));
+            // (each command's count: the records taken. A single draw's is the header's; a count draw's (MeshCountDraws) are the
+            // arena's maxDrawCount commands, in record order, as many to a call as the device draws at once)
+            const uint32_t most = dev.features.multiDrawIndirect ? std::max(1u, dev.props.limits.maxDrawIndirectCount) : 1u;
+            const FallbackRotation& rot = fallback_rotation;   // (ProvokingFirst: fallback_record's decision, counted here)
+            provoking_fallback_drawn(p, d, rot);
+            if (rot.list) {   // (ProvokingFirst: indexed through the rotation list, each primitive's last corner first)
+                bind_index(cmd, rot.list, 0, VK_INDEX_TYPE_UINT32);
+                for (uint32_t i = 0; i < fallback_draw_count; i += most)
+                    vkCmdDrawIndexedIndirect(cmd, fallback_draw_records,
+                                             fallback_draw_offset + (VkDeviceSize)i * sizeof(VkDrawIndexedIndirectCommand),
+                                             std::min(most, fallback_draw_count - i), sizeof(VkDrawIndexedIndirectCommand));
             } else {
-                // (each command's count: the records taken. A single draw's is the header's; a count draw's (MeshCountDraws) are the
-                // arena's maxDrawCount commands, in record order, as many to a call as the device draws at once)
-                const uint32_t most = dev.features.multiDrawIndirect ? std::max(1u, dev.props.limits.maxDrawIndirectCount) : 1u;
                 for (uint32_t i = 0; i < fallback_draw_count; i += most)
                     vkCmdDrawIndirect(cmd, fallback_draw_records, fallback_draw_offset + (VkDeviceSize)i * sizeof(VkDrawIndirectCommand),
                                       std::min(most, fallback_draw_count - i), sizeof(VkDrawIndirectCommand));

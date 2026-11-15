@@ -324,7 +324,9 @@ isn't found), what went wrong where that is known, and **Report manually**, **Op
 (`host/hos_crash_dialog.c`; what decides is `host/hos_crash_dialog.h`). In a build the Longshot Launcher made (`sender=`
 in `longshot_version.txt`), the window is the launcher's, in the player's language, and for a crash **Report
 automatically** comes first: it shows the crash report it would send, and sends it only when pressed
-([crash-report-window.md](crash-report-window.md)).
+([crash-report-window.md](crash-report-window.md)). `make_game.py` writes `sender=` from `LONGSHOT_CRASH_SENDER`, an
+absolute path that only the launcher sets (to itself); a build made without it, from the command-line builders, keeps
+the game's own window, with Report manually alone.
 
 It is shown by a helper the game starts early in `game_main`, once the crash record and its run id are set up and before
 the guest, the renderer, the sound and the input: the same executable, `longshot --crash-watch <pid> <run id> <game

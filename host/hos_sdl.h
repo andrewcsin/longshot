@@ -59,6 +59,10 @@ int hos_sdl_poll_event(HosSdlEvent *e);
 
 /* ---- sound: the default output, pull() asked for len more bytes as it runs low (s16: 16-bit samples, else float) ---- */
 int hos_sdl_audio_open(int freq, int channels, int s16, void (*pull)(void *user, uint8_t *out, int len), void *user);
+#if defined(__APPLE__)
+/* The executable's explicit service, resolved by the shared shim with RTLD_MAIN_ONLY. */
+int hos_posix_audio_open(int freq, int channels, int s16, void (*pull)(void *user, uint8_t *out, int len), void *user);
+#endif
 int hos_sdl_audio_channels(void);   /* the default output's channels (6 for 5.1); 2 when SDL cannot say */
 
 /* ---- (longshot) microphones: SDL3's recording devices or SDL2's capture devices, for the game's input streams

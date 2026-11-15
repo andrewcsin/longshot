@@ -114,9 +114,9 @@ def main():
             raise SystemExit("draw(): the split does not come first, before the rewritten records' and the driver's calls")
     n_line = "    fan_indirect_note(fan_way, p, d, (bool)count_records);   // (FanIndirect's census, MoltenVK: indirect fans and their records)\n"
     n_at = once(body, n_line, "the census")
-    tail = "    census_fan_draw(*pe, pl, topo, d.prim);   // (FanKey's census, MoltenVK)\n" + n_line + "}\n"
-    if not body.endswith(tail):
-        raise SystemExit("draw(): the census is not the last statement, after FanKey's at the common end")
+    tail = "    census_fan_draw(*pe, pl, topo, d.prim);   // (FanKey's census, MoltenVK)\n" + n_line
+    if tail not in body or "return" in body[body.index(tail) + len(tail):]:
+        raise SystemExit("draw(): the census is not right after FanKey's at the common end (with no return after it)")
     if not w_at < g_at < i_at < n_at:
         raise SystemExit("draw(): the way, the rewrite, the indirect draw and the census are out of order")
     if len(re.findall(r"\bvkCmdDraw(?:Indexed)?Indirect\(", indirect)) != 4:

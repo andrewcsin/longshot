@@ -100,8 +100,9 @@ void draw_drawid_report(const char* when, double frames);
 /// ("at present N") and at close ("at close"). Log-only
 void draw_fan_census_report(const char* when);
 /// (longshot, FanIndirect; fan_indirect.h) Only on MoltenVK: the indirect fan draws since the last report, a frame over `frames`
-/// frames (indexed, with a count; those of more than one record, their records and the most, and of those the ones whose program
-/// reads the draw index), and in all. With the frame statistics ("at present N"). Log-only
+/// frames (indexed, with a count; those of more than one record with their records and the most; those drawn a call a record, with
+/// their calls and the count draws rewritten for it; those kept as one call because their program reads the draw index), and in
+/// all. With the frame statistics ("at present N"). Log-only
 void draw_fan_indirect_report(const char* when, double frames);
 /// (longshot, ModeCensus; Apple only, mode_census.h) The graphics pipelines built and draws recorded by polygon mode, and the indexed
 /// strip or fan draws with restart off and those whose indices hold the all-ones value, so far: with the frame statistics ("at present

@@ -637,6 +637,7 @@ A build reads and writes tens of gigabytes. When the game folder or the build fi
 | `LONGSHOT_LIFT_JOBS=<n>` | Processes that write the lifted C and make its edits (default the cores, at most 16, one per 2 GB free; on Windows, where they start as new processes, one per 0.75 GB free) |
 | `A64_FASTFP=0`, `hot` or `check`; `A64_FASTFP_MIN=<n>` | The lift's fast float regions (`nx2/fastfp.py`): a straight run of at least `A64_FASTFP_MIN` (8) single-precision float ops is lifted twice, a plain-SSE copy checked once by MXCSR and the exact copy as its fallback. On by default; `0` lifts without them, `hot` makes them in the `A64_HOT_FUNCS` list only, `check` runs both copies every time and compares them (`fastfp check:` lines in the log, a mismatch with its guest address). A lift-time switch: the lift key holds it |
 | `LONGSHOT_KEEP_BUILD_FILES=1` | Keeps the lifted C and the objects after a build, so that the next one compiles only what changed |
+| `LONGSHOT_PROFILE=dev` | A development build (`nx2/profiles.py`): no `RX_RELEASE`, so the exe keeps its console and prepares the shaders as the game meets them; the lift and the lifted code's objects are the release's. Unset or `release`: the builders' build. Anything else stops the build (*Why the next build translates again*, below) |
 | `LONGSHOT_PROMPT_JOBS=<n>` | Processes that draw the button prompts' faces (default one a face, at most the CPU threads and one per GB free) |
 | `LONGSHOT_OBJ_STORE=<dir>` | One store of compiled objects for every work folder (`nx2/object_store.py`): a build in a new `--work` folder compiles only what no other folder built with the same compiler and headers. Hard links (a copy across drives), so keep it on the work folders' drive. Off when unset, empty or `0`; `scripts/dev_packs.py` turns it on (below) |
 | `LONGSHOT_LIFT_STORE=<dir>` | Translations kept for every work folder (`nx2/lift_store.py`): after a lift, its C, image, chunk boundaries and hot pieces are saved under the lift key without the work and game folders' paths (`make_game.py lift_share_key`), and a new `--work` folder whose key matches copies them (copy-on-write clones on btrfs and XFS) instead of translating the game. Never hard links. `LONGSHOT_LIFT_STORE_KEEP=<n>` keeps the newest n (3). Off when unset, empty or `0`; `scripts/dev_packs.py` turns it on |
@@ -759,6 +760,26 @@ the `.linkkey` file. Outside the checkout's own `work/`, the build's clean-up ca
 Each build also writes `sa/build/compile_commands.json`, every compile with its flags, for clangd and clang-tidy (point
 clangd at that folder, or link the file to the checkout's top, which `.gitignore` leaves out). The lifted C is left out (about
 1.4 GB, which clangd's background index would read); the host's commands still name the lifted headers' folders.
+
+#### Why the next build translates again: nx2/dev.py
+
+`make_game.py` takes its environment from `nx2/profiles.py` (`build_env`), records how each build was started in
+`<work>/last_build.json` (its arguments, its Python, the profile, the toolchain's variables), and writes what the stored
+lift key was made of beside it (`<work>/sa/lift_key_parts.json`). `nx2/dev.py` reads them; nothing it prints comes from
+the game's files:
+
+```
+python -I nx2/dev.py status [--work <dir>]    whether the next build skips the lift, and if not, which file, HLE
+                                              function, variable or Python changed since the last lift
+python -I nx2/dev.py times [-n N]             the last builds' phases side by side (build_times.json)
+python -I nx2/dev.py build [--dev]            the last build again: its arguments, Python and tools, without its --log
+python -I nx2/dev.py compdb                   the last build's compile_commands.json at the checkout's top, for clangd
+```
+
+`LONGSHOT_PROFILE=dev` (what `dev.py build --dev` sets) builds without `RX_RELEASE`: the exe keeps its console and the
+shaders are prepared as the game meets them. The lift is the same (`RX_RELEASE` is not in the lift key) and so are the
+lifted code's objects; the renderer's own are their own (`-DLONGSHOT_RELEASE` is one of their flags). `compdb` copies the
+`sa/build/compile_commands.json` every build writes (*Links skipped, and the compile commands*, above).
 
 #### The renderer's play profile
 

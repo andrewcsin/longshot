@@ -84,9 +84,11 @@
 //                                  7 one under the sun gate.
 //                                  Default: channels_default
 //   RX_VK_RT_SUN_FADE=<m>          the traced sun shadow hands over to the game's own value from this view depth to twice
-//                                  it (60: the game's sun shadow thins out from 100 m and ends near 120; past it the game
-//                                  shows the far cliffs lit. Lake Hylia, share of the picture's sunlight the rays took: 8.9 %
-//                                  without, 2.8 % at 80, 0.8 % at 60; 0: none)
+//                                  it (0, the default: none, the traced sun takes the game's place at every distance. The
+//                                  game's own sun shadow thins out from 100 m and ends near 120, and past it the rays shadow
+//                                  far cliffs the game shows lit: under the fog it does not show in the picture. Of the texels
+//                                  past 60 m, the share the rays shadow and the game lights: Lake Hylia 43 %, Kokiri 13 %,
+//                                  Kakariko 6 %, the castle gate's field 5 %, Gerudo Valley 1 %, no wrong caster found)
 //   RX_VK_RT_SUN_TILT=<deg>, RX_VK_RT_SUN_TURN=<deg>   a test: the sun's direction raised, and turned about the vertical
 //   RX_VK_RT_SUN_KEEP=1            debug: the traced shadow added to the game's (the darker of the two) instead of taking
 //                                  its place (0, the default: the static map, and the cascades with RX_VK_MESH_SHADERS=
@@ -173,7 +175,7 @@ struct Tune {
           // kCaster and kCascade each take light the game shows (41-43 % with either, 72 % with neither), and no mask serves
           // both places: the tunnel is left to the sun gate, which keeps the game's own shadow there)
           shadow_mask = kOpaque | kCutout | kSkinned | kCascade | kFoliage | kBlocker | kCaster;
-    float sun_gate[4] = {0.25f, 0.4f, 1.15f, 1.25f}, sun_log = 0, sun_gate_far = 80, sun_keep = 0, sun_fade = 60, sun_tilt = 0, sun_turn = 0;   // (sun_log, RX_VK_RT_SUN_LOG=1: the share logged every 120 frames)
+    float sun_gate[4] = {0.25f, 0.4f, 1.15f, 1.25f}, sun_log = 0, sun_gate_far = 80, sun_keep = 0, sun_fade = 0, sun_tilt = 0, sun_turn = 0;   // (sun_log, RX_VK_RT_SUN_LOG=1: the share logged every 120 frames)
     float force[4] = {-1, -1, -1, -1};
     int chan[4] = {-1, -1, -1, -1};   // (< 0: channels_default)
     int debug = 0;

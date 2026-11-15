@@ -623,7 +623,9 @@ int normal_main() {
         vendor_fixes_env(x, [&](const char* name) -> const char* { return setting && !std::strcmp(name, "RX_VK_LOAD_CLEAR") ? setting : nullptr; });
         return x.load_clear;
     };
-    CHECK(fix_for(VK_DRIVER_ID_MOLTENVK, 0x106B, nullptr));
+    // (Integration 40: off by default on every driver, MoltenVK's too: the E-series measured it under the noise; =1 turns it on)
+    CHECK(!fix_for(VK_DRIVER_ID_MOLTENVK, 0x106B, nullptr));
+    CHECK(fix_for(VK_DRIVER_ID_MOLTENVK, 0x106B, "1"));
     CHECK(!fix_for(VK_DRIVER_ID_MESA_KOSMICKRISP, 0x106B, nullptr));
     CHECK(!fix_for(VK_DRIVER_ID_NVIDIA_PROPRIETARY, 0x10DE, nullptr));
     CHECK(!fix_for(VK_DRIVER_ID_AMD_PROPRIETARY, 0x1002, nullptr));
@@ -631,7 +633,7 @@ int normal_main() {
     CHECK(!fix_for(VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS, 0x8086, nullptr));
     CHECK(!fix_for(VK_DRIVER_ID_MOLTENVK, 0x106B, "0"));
     CHECK(fix_for(VK_DRIVER_ID_NVIDIA_PROPRIETARY, 0x10DE, "1"));
-    CHECK(fix_for(VK_DRIVER_ID_MOLTENVK, 0x106B, ""));
+    CHECK(!fix_for(VK_DRIVER_ID_MOLTENVK, 0x106B, ""));
     dev.fixes.load_clear = true;
     CHECK(load_clear_now());   // (no bench named: the device's)
     dev.fixes.load_clear = false;
@@ -844,7 +846,7 @@ def check_source():
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
     replay_cpp = (VK / "vk_replay.cpp").read_text(encoding="utf-8")
     vendor = (VK / "vk_vendor.h").read_text(encoding="utf-8")
-    for text in ("bool load_clear = false;", "x.load_clear = f.driver_id == VK_DRIVER_ID_MOLTENVK;", 'over("RX_VK_LOAD_CLEAR", x.load_clear);'):
+    for text in ("bool load_clear = false;", "x.load_clear = false;", 'over("RX_VK_LOAD_CLEAR", x.load_clear);'):
         if text not in vendor:
             bad.append("vk_vendor.h: no %s" % text)
     # (the replay: its hook right after the op hook and before the switch; held again after each clear)

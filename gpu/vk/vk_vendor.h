@@ -70,8 +70,10 @@ struct VendorFixes {
     // only fills the tiles. Run #31 (field-dawn hold): 37.8 passes a frame begin with whole clears, 76 MB of the 650 MB loaded
     // (reports/2026-11-14-mac-startup-31.md, L2). Only where it is exact: every attachment the render area's size and single-sampled,
     // the clear of the whole render area and of every channel, a value both of MoltenVK's ways write alike (load_clear.h; measured by
-    // LC-01, reports/2026-11-14-load-clear.md), nothing recorded between the pass's begin and the clears. MoltenVK's driver only (with
-    // these values, which convert with no rounding, Vulkan's rules make it exact on every driver: an owner item). RX_VK_LOAD_CLEAR
+    // LC-01, reports/2026-11-14-load-clear.md), nothing recorded between the pass's begin and the clears. Off by default: the E-series
+    // measured it under the run-to-run noise on MoltenVK (reports/2026-11-15-mac-perf-before-after.md; noise 0.17 ms), and only what is
+    // measured faster is adopted. RX_VK_LOAD_CLEAR=1 turns it on (with these values, which convert with no rounding, Vulkan's rules make
+    // it exact on every driver: an owner item)
     bool load_clear = false;
 };
 
@@ -95,7 +97,7 @@ inline VendorFixes vendor_fixes(const VendorFacts& f) {
     }
     x.set_for_tables = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     x.set_for_lengths = f.driver_id == VK_DRIVER_ID_MOLTENVK;
-    x.load_clear = f.driver_id == VK_DRIVER_ID_MOLTENVK;
+    x.load_clear = false;   // (off by default: under the noise, reports/2026-11-15-mac-perf-before-after.md; RX_VK_LOAD_CLEAR=1)
     return x;
 }
 

@@ -89,6 +89,13 @@ void disk_init() {}
 void logf(const char*, ...) {}
 bool whole_variants = false;   // (RX_VK_LOAD_ALL_VARIANTS=1: the way before)
 bool env_on(const char* name) { return !std::strcmp(name, "RX_VK_LOAD_ALL_VARIANTS") && whole_variants; }
+// (longshot-rt's hooks in program_cache_save and _read, vk_rt.h: ray tracing off here, so neither patches a module)
+namespace rt {
+enum : int { kAO = 1, kShadow = 2, kGI = 4, kRefl = 8 };
+inline int mode() { return 0; }
+inline bool gi_patch_fragment(std::vector<uint32_t>&) { return false; }
+inline uint32_t refl_patch_fragment(std::vector<uint32_t>&, bool) { return 0; }
+}
 bool disk_on = true, disk_listing = true;
 FILE* disk_in = nullptr;
 FILE* disk_out = nullptr;

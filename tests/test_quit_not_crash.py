@@ -78,6 +78,7 @@ void precompile_built_write(size_t n) {
 }
 void pcache_init() {}
 void pipeline_cache_save(bool) {}
+std::atomic<bool> prepare_saving_now{false};   // (vk_draw.cpp, main's #721: precompile_warm says its pipeline cache save is under way)
 struct NoteRef {};
 std::vector<NoteRef> pipe_notes_refs() { return std::vector<NoteRef>(3); }
 

@@ -95,6 +95,20 @@ void draw_skip_report(double frames);   // (longshot) skips by the line that mad
 /// whose records were rewritten since the last report, a frame over `frames` frames (indexed, 8-bit, tessellated, the passes they
 /// broke, their maxDrawCount) and in all, with those left out. With the frame statistics ("at present N"). Log-only
 void draw_count_report(const char* when, double frames);
+/// (longshot, DrawIdDirect; drawid_direct.h) Only on MoltenVK: the direct draws of programs that read the draw index since the last
+/// report, a frame over `frames` frames: drawn as one-record indirect draws from the stream (indexed among them), and those kept
+/// direct by why (tessellated, fans, a first instance without drawIndirectFirstInstance, not in the stream), with the totals. With
+/// the frame statistics ("at present N"). Log-only
+void draw_drawid_report(const char* when, double frames);
+/// (longshot, ProvokingFirst; provoking.h) Only on a device without provokingVertexLast (MoltenVK): the draws whose rasterized result
+/// depends on the provoking vertex (flat inputs, a layer or viewport written before rasterization) since the last report, a frame over
+/// `frames` frames, of all its draws, by kind and topology, with the totals. With the frame statistics ("at present N"). Log-only
+void draw_provoking_report(const char* when, double frames);
+/// (longshot, FanKey; fan_key.h) Only on MoltenVK: the fan draws (NVN polygons among them), the triangle-class draws whose pipeline was
+/// built with a static topology MoltenVK draws otherwise (a fan on a pipeline a list or strip made, and the other way), the pipelines
+/// drawn both ways, and the graphics pipelines built as fans and with another triangle topology, so far: with the frame statistics
+/// ("at present N") and at close ("at close"). Log-only
+void draw_fan_census_report(const char* when);
 /// (longshot, PerfInstr; perf_lines.h, RX_VK_PERF_LINES only) Each op the replay records, before it is: what a pass end it causes
 /// means (L1), NVN's discards (NOP_DISCARD) and the copies that read a texture (L4). Log-only
 void draw_perf_op(NvnState& s, uint32_t op, const uint8_t* a, uint32_t avail);

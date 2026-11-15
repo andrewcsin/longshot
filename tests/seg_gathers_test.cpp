@@ -32,6 +32,7 @@
 
 #include "span_segments.h"
 #include "count_draws.h"   // (CountDraws: record_bytes, as the cut indirect binds name it)
+#include "drawid_direct.h"   // (DrawIdDirect: the direct draws' records, as the cut binds name them)
 #include "perf_lines.h"    // (PerfInstr: the cut pass ends say their reason, perf_lines::why; a no-op with RX_VK_PERF_LINES off)
 
 #define FINE_SCOPE(...) ((void)0)
@@ -307,6 +308,16 @@ bool count_rewrite(VkCommandBuffer, const DrawArgs& d, const BufferRef& args, co
     out = BufferRef{a.buffer, a.offset, a.size, a.address};
     return true;
 }
+// (DrawIdDirect, vk_draw.cpp drawid_indirect: on MoltenVK a direct draw of a program that reads the draw index is drawn as one
+// indirect record from the stream. The fixture's device is not MoltenVK: the cut binds make the direct call from the record's words)
+bool drawid_indirect(VkCommandBuffer, const Program&, VkPrimitiveTopology, const drawid_direct::Record&) { return false; }
+// (ProvokingFirst, vk_draw.cpp provoking_list/provoking_write: on a device without provokingVertexLast a direct triangle draw depending
+// on the provoking vertex is drawn as a triangle list written into the stream. The fixture's device has it: no draw is one)
+struct ProvokingList { bool made = false; };
+struct ProvokingWrite { VkBuffer buffer = VK_NULL_HANDLE; uint64_t at = 0; uint32_t n = 0; };
+ProvokingWrite provoking_write(VkCommandBuffer, const NvnState&, const DrawArgs&, VkPrimitiveTopology, const ProvokingList&) {
+    std::abort();
+}
 bool fixture_draw(NvnState& s, const DrawArgs& d, Program& p, bool same_desc) {
     VkCommandBuffer cmd = CMD;
     Pass& ps = pass();
@@ -319,6 +330,8 @@ bool fixture_draw(NvnState& s, const DrawArgs& d, Program& p, bool same_desc) {
     uint32_t mesh_args_at = 0;
     const bool mesh_rewrite = mesh_rewrite_on;
     const VkPrimitiveTopology topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;   // (CountDraws: what count_rewrite is told)
+    const ProvokingList pv{};   // (ProvokingFirst: no list here, above)
+    const VkPrimitiveTopology game_topo = topo;
     @MESH_REWRITE@
     @PREPASS@
     begin_pass(cmd);

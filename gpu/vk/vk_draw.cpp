@@ -61,6 +61,9 @@
 #include "quick_pipe.h"
 #include "mode_census.h"   // (ModeCensus: polygon modes and restart-off strips counted for the Apple drivers; log-only)
 #include "count_draws.h"   // (CountDraws: a count draw's records rewritten where the device has no drawIndirectCount)
+#include "drawid_direct.h"   // (DrawIdDirect: on MoltenVK a direct draw of a program reading the draw index drawn as one indirect record)
+#include "provoking.h"   // (ProvokingFirst: draws depending on the provoking vertex, on a device without provokingVertexLast)
+#include "fan_key.h"   // (FanKey: on MoltenVK, fans and other triangle draws against the static topology of the pipeline they bind)
 #include "load_clear.h"   // (MacPerf #7: a pass's leading whole clears as its attachments' LOAD_OP_CLEAR, on MoltenVK: dev.fixes.load_clear)
 
 #include "shaders/clear_f_frag_spv.h"
@@ -464,13 +467,18 @@ VkDescriptorPool make_pool() {
 constexpr VkBufferUsageFlags kStreamUse = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
                                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;   // (vertex too: a binding served from a copy, gpu_buffer_bind)
+/// (longshot, DrawIdDirect: drawid_direct.h) on MoltenVK the stream also holds the one-record indirect draws draw() makes of direct
+/// draws that read the draw index; every other driver's streams are made as before
+VkBufferUsageFlags stream_usage() {
+    return kStreamUse | (dev.driver_id == VK_DRIVER_ID_MOLTENVK ? VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT : 0);
+}
 // Commit ownership only after the complete mapping and its container entry exist.
 bool stream_insert(RecordingRes& r, size_t index, uint64_t bytes) {
     if (!bytes || index > r.streams.size()) return false;
     RecordingRes::Stream s{};
     s.size = bytes;
     void* mapped = nullptr;
-    if (!create_buffer(bytes, kStreamUse, true, s.buffer, s.alloc, &mapped, true) || !s.buffer || !s.alloc || !mapped) {
+    if (!create_buffer(bytes, stream_usage(), true, s.buffer, s.alloc, &mapped, true) || !s.buffer || !s.alloc || !mapped) {
         if (s.buffer || s.alloc) destroy_buffer(s.buffer, s.alloc);
         return false;
     }
@@ -754,6 +762,13 @@ int topology_class(VkPrimitiveTopology t) {
     case VK_PRIMITIVE_TOPOLOGY_PATCH_LIST: return 3;
     default: return 2;
     }
+}
+/// (longshot, FanKey: fan_key.h) The class a graphics pipeline is keyed by (pipeline_key, graphics_pipeline's last two, gpl_link's
+/// vertex input library): topology_class, and on MoltenVK fans apart. MoltenVK 1.4.2 converts a fan by its pipeline's static
+/// topology, not the one set per draw (MVKCmdDraw.mm:183, :456, :731, :1052), so a key shared by fans and the class's other
+/// topologies drew one of them wrong. Every other driver: topology_class
+int pipeline_class(VkPrimitiveTopology t) {
+    return fan_key::key_class(topology_class(t), dev.driver_id == VK_DRIVER_ID_MOLTENVK, t == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN);
 }
 /// NVN vertex attribute format -> Vulkan (gpu/render/rx_draw.cpp nvn_attribute's table)
 VkFormat vertex_format(int f) {
@@ -1391,6 +1406,7 @@ struct PipeEntry {
     std::atomic<VkPipeline> pipeline{VK_NULL_HANDLE};   // (a fast-linked one first, the worker's full build over it)
     std::atomic<uint8_t> how{0};   // (the census: how play made it, UseCounters::made_how; 0: before play, or not made)
     std::atomic<uint8_t> quick{0};   // (longshot: quick_pipeline's, before the full build: quick_pipe.h's kNone, kMaking, kTried)
+    std::atomic<uint8_t> fan_drawn{0};   // (longshot, FanKey's census on MoltenVK: drawn by a fan 1, by another triangle draw 2)
 };
 std::unordered_map<uint64_t, std::unique_ptr<PipeEntry>> pipelines;   // (the replay thread's)
 // (longshot) Pipelines made ahead of their first draw by the load at a program's create call (vk_programs.cpp), by their keys.
@@ -1581,6 +1597,7 @@ VkResult guarded_compute(VkPipelineCache cache, const VkComputePipelineCreateInf
 #endif
 VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, int part = -1,
                           bool* cold = nullptr);
+void census_fan_made(VkPipeline pl, VkPrimitiveTopology topo);   // (FanKey's census: a whole graphics pipeline built, below)
 bool gpl_libs_cached() {
     static const bool on = !env_on("RX_VK_GPL_NO_CACHE");
     return on;
@@ -2488,7 +2505,7 @@ void gpl_build_cold(const Program& p, const NvnState& s, const Targets& at, VkPr
 VkPipeline gpl_link(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, uint64_t cold[2]) {
     if (at.n < 0 || at.n > 8) return VK_NULL_HANDLE;   // (longshot: at most 8 colour targets)
     const uint64_t program = mix(p.key, p.variant);
-    uint64_t input = (uint64_t)topology_class(topo) + 1;
+    uint64_t input = (uint64_t)pipeline_class(topo) + 1;   // (FanKey: its input assembly's topology is the library's)
     if (!p.mesh && !p.fallback) {
         const Shader::Info& vs = p.stages[0].info;
         for (int i = 0; i < 16; i++)
@@ -2515,6 +2532,7 @@ VkPipeline gpl_link(const Program& p, const NvnState& s, const Targets& at, VkPr
     VkPipeline pl = VK_NULL_HANDLE;
     IntelDriverGate gate;
     if (guarded_graphics(VK_NULL_HANDLE, &ci, &pl) != VK_SUCCESS) return VK_NULL_HANDLE;
+    census_fan_made(pl, topo);   // (FanKey: its vertex input library's topology)
     return pl;
 }
 
@@ -2556,7 +2574,8 @@ const Shader::Info* vertex_info(const Program& p) {
 /// A graphics pipeline's key: what is baked into it (the rest is dynamic state)
 uint64_t pipeline_key(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo) {
     if (at.n < 0 || at.n > 8) return 0;   // (longshot: at most 8 colour targets)
-    uint64_t key = mix(mix(p.key, p.variant), (uint64_t)topology_class(topo) << 8 | (uint64_t)at.samples);
+    // (FanKey: the class, fans apart on MoltenVK: pipeline_class)
+    uint64_t key = mix(mix(p.key, p.variant), (uint64_t)pipeline_class(topo) << 8 | (uint64_t)at.samples);
     const Shader::Info& vs = *vertex_info(p);
     if (!p.mesh && !p.fallback) {
         for (int i = 0; i < 16; i++)
@@ -2617,6 +2636,33 @@ void census_restart(const NvnState& s, const DrawArgs& d, VkPrimitiveTopology to
                        memory_read_as_submitted);
 }
 
+// ---- (longshot, FanKey: fan_key.h, reports/2026-11-14-fan-key.md) On MoltenVK, the draws in the triangle class against the static
+// topology of the pipeline each binds: MoltenVK 1.4.2 converts a fan by that, not by the topology set per draw. Log-only: what is
+// built and drawn is not changed. Reported with the frame statistics and at close (draw_fan_census_report). Every other driver
+// counts nothing and prints nothing ----
+fan_key::Census fan_tally;
+/// A whole graphics pipeline built (build_graphics, gpl_link), by its handle and static topology
+void census_fan_made(VkPipeline pl, VkPrimitiveTopology topo) {
+    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return;
+    fan_tally.made((uint64_t)pl, (int)topo);
+}
+/// A draw recorded (where st_draws counts it) with pl, the pipeline of entry e, in topology topo; prim: NVN's
+void census_fan_draw(PipeEntry& e, VkPipeline pl, VkPrimitiveTopology topo, int prim) {
+    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return;
+    fan_tally.draw((uint64_t)pl, e.fan_drawn, (int)topo, prim == NVN_DRAW_PRIMITIVE_POLYGON);
+}
+static_assert(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN == fan_key::kTriangleFan && fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) &&
+                  fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP) &&
+                  fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN) &&
+                  fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY) &&
+                  fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY) &&
+                  !fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_POINT_LIST) && !fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_LINE_LIST) &&
+                  !fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_LINE_STRIP) &&
+                  !fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY) &&
+                  !fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY) &&
+                  !fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_PATCH_LIST),
+              "fan_key.h's topologies are VkPrimitiveTopology's");
+
 bool predicted_key(uint64_t key);   // (the predicted pipelines' keys, below)
 void predicted_use(int how);
 PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, const uint8_t color_types[8]) {
@@ -2629,7 +2675,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     for (int i = 0; i < 8 && i < at.n; i++) formats[i] = (uint32_t)at.color_format[i];
     for (int i = 0; i < 16; i++) vattr[i] = s.vattr[i], divs[i] = s.vstream[i].divisor;
     for (int i = 0; i < 8; i++) std::memcpy(&blend[i], &s.blend[i], 8);
-    const int topo_c = topology_class(topo);
+    const int topo_c = pipeline_class(topo);   // (FanKey: as pipeline_key)
     const uint32_t blend_en = (uint32_t)s.color.blend_en, chmask = s.chmask.mask, poly = (uint32_t)s.poly.mode;
     const uint32_t clamp = s.depth_clamp ? 1u : 0u, a2c = s.ms.a2c ? 1u : 0u;
     for (const PipeFast& f : pipe_fast)
@@ -3028,6 +3074,7 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
         census_pipeline(p, s, at, topo);   // (ModeCensus)
         st_pipeline_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
     }
+    census_fan_made(pl, topo);   // (FanKey: whole pipelines, quick ones too; a null one is not counted)
     return pl;
 }
 
@@ -4700,6 +4747,11 @@ void draw_index8_report(const char* when) {
          when, (long long)direct, dev.index8_size ? "with their own size" : "to their pool's end", t.direct_bytes.load() / 1024.0,
          (long long)indirect, known ? (double)t.rest_bytes.load() / known / 1048576.0 : 0.0, t.rest_max.load() / 1048576.0,
          (long long)known);
+}
+/// (FanKey) Only on MoltenVK: the census's line, totals so far. Log-only
+void draw_fan_census_report(const char* when) {
+    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return;
+    logf("%s", fan_tally.report(when).c_str());
 }
 void descriptors_disturbed() {
     pushed()[0].cmd = pushed()[1].cmd = VK_NULL_HANDLE;
@@ -8448,6 +8500,81 @@ void draw_count_report(const char* when, double frames) {
     l_draws = draws, l_indexed = indexed, l_index8 = index8, l_tess = tess, l_breaks = breaks, l_sum = sum;
 }
 
+// ---- (longshot, DrawIdDirect: drawid_direct.h, reports/2026-11-14-drawid-direct.md) On MoltenVK a direct draw of a program that reads
+// the draw index is recorded as a one-record vkCmdDraw(Indexed)Indirect from the recording's stream: MoltenVK 1.4.2 writes a direct
+// draw's draw index into the first word of its temporary's MTLBuffer, not its own word (MVKCmdDraw.mm:212, :495), and writes
+// an indirect draw's. Counted for the frame statistics (draw_drawid_report): those drawn so, and those kept direct by why. Every other
+// driver records the direct draw as before and prints nothing of this ----
+namespace {
+struct DrawIdTally {
+    std::atomic<int64_t> indirect{0}, indexed{0}, tess{0}, fan{0}, first_instance{0}, unstaged{0};
+};
+DrawIdTally drawid_tally;
+/// Whether p's stages read the draw index: the SPIR-V back end declares BuiltIn DrawIndex for a stage exactly when its Info loads
+/// IR::Attribute::DrawID (spirv_emit_context.cpp; its other declaration is the task stage's mesh-first path, native mesh shaders only,
+/// which MoltenVK lacks). Info is kept whole in the program cache (vk_progcache.cpp put_info)
+bool program_reads_draw_index(const Program& p) {
+    for (const Stage& st : p.stages)
+        if (st.info.loads[Shader::IR::Attribute::DrawID]) return true;
+    return false;
+}
+void drawid_kept(std::atomic<int64_t>& n, const Program& p, const char* why) {
+    const int64_t k = ++n;
+    if (k <= 16 || k % 1000 == 0)
+        logf_at(log_error, "vk: a direct draw of program %016llx, which reads the draw index, recorded direct on MoltenVK (%s): MoltenVK "
+                "1.4.2 writes a direct draw's draw index to the wrong word (%lld so far)", (unsigned long long)p.key, why, (long long)k);
+}
+/// draw()'s direct draw r (its parameters as the record that draws the same, drawid_direct.h) of program p, topology topo: on
+/// MoltenVK, when p reads the draw index, recorded as vkCmdDraw(Indexed)Indirect of that one record from the recording's stream (cmd
+/// must be the recording's: rec_cmd), and true. False: the caller records the direct draw from r's words, as every other driver does
+bool drawid_indirect(VkCommandBuffer cmd, const Program& p, VkPrimitiveTopology topo, const drawid_direct::Record& r) {
+    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return false;
+    using drawid_direct::Way;
+    DrawIdTally& t = drawid_tally;
+    switch (drawid_direct::choose(true, program_reads_draw_index(p), topo == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST,
+                                  topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, r.w[0], r.w[1], r.w[r.indexed() ? 4 : 3],
+                                  dev.features.drawIndirectFirstInstance == VK_TRUE)) {
+    case Way::Indirect: break;
+    case Way::Tessellated: t.tess++; return false;   // (DI-01: their direct draw index read 0; the indirect form costs ~135 MB a draw)
+    case Way::Fan: t.fan++; return false;   // (MoltenVK writes a fan pipeline's direct draw index itself)
+    case Way::FirstInstance:
+        drawid_kept(t.first_instance, p, "a first instance, and no drawIndirectFirstInstance");
+        return false;
+    default: return false;   // (Driver, NoDrawIndex, Empty)
+    }
+    const uint64_t at = cur && cur->stream && cur->mapped && cmd == rec_cmd ? stream_alloc(r.bytes, drawid_direct::kAlign) : UINT64_MAX;
+    if (at == UINT64_MAX) {
+        drawid_kept(t.unstaged, p, !cur || !cur->stream || !cur->mapped ? "no recording"
+                                   : cmd != rec_cmd                      ? "not the recording's command buffer"
+                                                                         : "no room in the recording's stream");
+        return false;
+    }
+    std::memcpy(cur->mapped + at, r.w, r.bytes);   // (cur->stream is the stream at's in after stream_alloc; flushed at the submit)
+    if (r.indexed()) vkCmdDrawIndexedIndirect(cmd, cur->stream, at, 1, r.bytes);
+    else vkCmdDrawIndirect(cmd, cur->stream, at, 1, r.bytes);
+    t.indirect++, t.indexed += r.indexed();
+    return true;
+}
+static_assert(sizeof(VkDrawIndirectCommand) == 16 && sizeof(VkDrawIndexedIndirectCommand) == 20 &&
+                  offsetof(VkDrawIndexedIndirectCommand, vertexOffset) == 12 && offsetof(VkDrawIndirectCommand, firstInstance) == 12,
+              "drawid_direct::Record is VkDrawIndirectCommand or VkDrawIndexedIndirectCommand word for word");
+} // namespace
+/// (DrawIdDirect) Only on MoltenVK: the direct draws of programs that read the draw index since the last report, a frame over `frames`
+/// frames: drawn as one-record indirect draws (indexed among them), and kept direct by why; with the totals. Log-only
+void draw_drawid_report(const char* when, double frames) {
+    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return;
+    const DrawIdTally& t = drawid_tally;
+    static int64_t l_ind, l_idx, l_tess, l_fan, l_fi, l_un;
+    const int64_t ind = t.indirect.load(), idx = t.indexed.load(), tess = t.tess.load(), fan = t.fan.load(), fi = t.first_instance.load(),
+                  un = t.unstaged.load();
+    logf("vk: direct draws reading the draw index (%s; MoltenVK 1.4.2 writes a direct draw's draw index to the wrong word: each drawn as a "
+         "one-record indirect draw from the stream): %.1f a frame (%.1f indexed); kept direct, a frame: %.1f tessellated, %.1f fans, "
+         "%.1f with a first instance and no drawIndirectFirstInstance, %.1f not in the stream; %lld so far, %lld kept direct",
+         when, (ind - l_ind) / frames, (idx - l_idx) / frames, (tess - l_tess) / frames, (fan - l_fan) / frames, (fi - l_fi) / frames,
+         (un - l_un) / frames, (long long)ind, (long long)(tess + fan + fi + un));
+    l_ind = ind, l_idx = idx, l_tess = tess, l_fan = fan, l_fi = fi, l_un = un;
+}
+
 /// (PerfInstr: RX_VK_PERF_LINES L3, L4, L6; RX_VK_GPU_TIMELINE's pass labels) a draw recorded into the open pass
 static void perf_drawn(VkCommandBuffer cmd, const Program& p, const DrawArgs& d, VkPrimitiveTopology topo, int pass_draws) {
     if (perf_lines::lines()) {
@@ -8461,6 +8588,284 @@ static void perf_drawn(VkCommandBuffer cmd, const Program& p, const DrawArgs& d,
         for (const Texture* t : gfx_sampled()) perf_lines::discard_read(t->gpu, perf_lines::Read::Sampled);
     }
     if (perf_timeline_on() && pass_draws == 1) perf_span_prog(cmd, p.key);
+}
+
+// ---- (longshot, ProvokingFirst: provoking.h, reports/2026-11-14-provoking-first.md) On a device without provokingVertexLast (MoltenVK:
+// Metal's [[flat]] takes a primitive's first vertex) the draws whose rasterized result depends on the provoking vertex, counted by
+// topology and kind for the frame statistics (draw_provoking_report). A device with it draws NVN's last vertex as asked: nothing is
+// counted or printed there. On macOS only (provoking_first): Windows and Linux record and print as before, whatever their device ----
+namespace {
+struct ProvokingTally {
+    std::atomic<int64_t> draws{0}, by[provoking::kKinds][provoking::kTopos]{}, flat{0}, layer{0}, geometry{0}, unfilled{0}, restart{0};
+    // (of them, the indirect and count draws: indexed, their records (maxDrawCount), and an indexed one's bound index range: the bytes
+    // to its pool's end, index_extent, which a rewrite of its indices on the GPU could read)
+    std::atomic<int64_t> ind{0}, ind_indexed{0}, ind_records{0}, ind_bound{0}, ind_bound_most{0};
+    // (the fix: direct draws drawn as lists with each primitive's last vertex first, those drawn as they were, and those left out
+    // because their list found no room in the stream where they were drawn)
+    std::atomic<int64_t> listed{0}, kept{0}, rotated{0}, lost{0};
+    // (every adjacency draw, of any program: MoltenVK has no geometry stage and draws them as plain lists, mvk_datatypes.mm:497-512)
+    std::atomic<int64_t> adj[provoking::kKinds]{}, adj_geometry{0};
+};
+ProvokingTally provoking_tally;
+/// Whether the draws that depend on the provoking vertex are counted and converted here: a device without provokingVertexLast, on
+/// macOS only (MoltenVK 1.4.2 offers it only with Metal's private API). Windows and Linux record and print as before, whatever their
+/// device says: taking the count and the lists to every device without provokingVertexLast is a change for every platform
+bool provoking_first() {
+#if defined(__APPLE__)
+    return !dev.provoking_vertex;
+#else
+    return false;   // (Windows and Linux: NVN's last vertex asked of the device, as before)
+#endif
+}
+static_assert((int)Shader::IR::Attribute::Generic0X == 32, "provoking::generics reads generic i at mask bits 32 + 4i");
+/// Why p's rasterized result depends on the provoking vertex (provoking::Need): its fragment stage reads a generic that is flat
+/// (Shader::Info::interpolation, the fragment program's own, PixelImap::Constant: the SPIR-V back end decorates exactly those Flat,
+/// spirv_emit_context.cpp, as the fragment stage's input types are all float) and that its last stage before rasterization writes
+/// (that stage's Info::stores: the back end declares no input the previous stage does not store), or that stage writes the layer,
+/// viewport index or viewport mask. The mesh fallback's last stage is its generated vertex stage, which writes what the mesh program
+/// stores (its Info is the mesh stage's): its per-primitive generics are Flat in the fragment program too (vk_shader.cpp), the same
+/// value at every corner. Info is kept whole in the program cache (vk_progcache.cpp put_info)
+uint8_t provoking_need(const Program& p) {
+    const Stage* frag = nullptr;
+    const Stage* last = nullptr;
+    int rank = -1;
+    for (const Stage& st : p.stages) {
+        if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) frag = &st;
+        if (p.fallback ? st.info.is_mesh : provoking::raster_rank((uint32_t)st.vk_stage) > rank)
+            rank = provoking::raster_rank((uint32_t)st.vk_stage), last = &st;
+    }
+    if (!last) return 0;
+    uint32_t flat = 0;
+    for (uint32_t i = 0; frag && i < 32; i++) flat |= (uint32_t)(frag->info.interpolation[i] == Shader::Interpolation::Flat) << i;
+    if (frag) flat &= provoking::generics(frag->info.loads.mask);
+    const auto& o = last->info.stores;
+    return provoking::need(flat, provoking::generics(o.mask), o[Shader::IR::Attribute::Layer] || o[Shader::IR::Attribute::ViewportIndex] ||
+                                                                  o.AnyComponent(Shader::IR::Attribute::ViewportMask));
+}
+/// A draw recorded: counted when the device has no provokingVertexLast and p depends on it; an adjacency draw, counted of any program
+void provoking_note(const NvnState& s, const Program& p, const DrawArgs& d, VkPrimitiveTopology topo) {
+    if (!provoking_first()) return;
+    ProvokingTally& t = provoking_tally;
+    t.draws++;
+    const provoking::Topo pt = provoking::topo_of((uint32_t)topo, !d.mesh && d.prim == NVN_DRAW_PRIMITIVE_QUADS);
+    const provoking::Kind k = provoking::kind_of(d.mesh, p.fallback, d.indirect != 0, d.count_addr != 0);
+    bool geometry = false;
+    for (const Stage& st : p.stages) geometry |= st.vk_stage == VK_SHADER_STAGE_GEOMETRY_BIT;
+    if (provoking::adjacency(pt)) t.adj[(int)k]++, t.adj_geometry += geometry;
+    const uint8_t need = provoking_need(p);
+    if (!provoking::counted(dev.provoking_vertex, need)) return;
+    t.by[(int)k][(int)pt]++;
+    t.flat += (need & provoking::kFlat) != 0, t.layer += (need & provoking::kLayer) != 0;
+    t.geometry += geometry;
+    t.unfilled += !d.mesh && s.poly.mode <= 1;   // (vk_draw.cpp's pipelines: 0 points, 1 lines, the rest filled)
+    t.restart += !d.mesh && d.indexed && s.restart &&
+                 (pt == provoking::Topo::TriStrip || pt == provoking::Topo::TriFan || pt == provoking::Topo::LineStrip);
+    if (k == provoking::Kind::Indirect || k == provoking::Kind::Count) {
+        t.ind++, t.ind_indexed += d.indexed, t.ind_records += std::max(d.max, 1);
+        if (d.indexed) {
+            const int64_t bound = (int64_t)index_extent(d);
+            t.ind_bound += bound;
+            for (int64_t m = t.ind_bound_most.load(std::memory_order_relaxed);
+                 bound > m && !t.ind_bound_most.compare_exchange_weak(m, bound);) {
+            }
+        }
+    }
+}
+/// (the fix) A direct draw drawn as a triangle list with each triangle's last vertex first. provoking_list decides it before the
+/// pipeline is chosen (the list's) and reads the game's indices; provoking_write puts the list into the recording's stream where the
+/// draw is recorded: after the memory admission, which may have handed the draw to a new recording (vk_replay.cpp
+/// admission_handoff), whose stream it must read (the old one's is rewritten once its slot is reused). The index bytes are the
+/// thread's buffer, lent to the list and given back when it goes
+std::vector<uint8_t>& provoking_spare() {
+    thread_local std::vector<uint8_t> spare;
+    return spare;
+}
+struct ProvokingList {
+    bool made = false;
+    std::vector<uint8_t> raw;   // (an indexed draw's indices as submitted, d.count of them)
+    ProvokingList() = default;
+    ProvokingList(const ProvokingList&) = delete;
+    ProvokingList& operator=(const ProvokingList&) = delete;
+    ProvokingList(ProvokingList&& o) noexcept : made(o.made), raw(std::move(o.raw)) {}
+    ~ProvokingList() {
+        std::vector<uint8_t>& spare = provoking_spare();
+        if (raw.capacity() > spare.capacity()) raw.clear(), spare.swap(raw);
+    }
+};
+ProvokingList provoking_kept(const DrawArgs& d, const char* why) {
+    const int64_t n = ++provoking_tally.kept;
+    if (n <= 16 || n % 1000 == 0)
+        logf_at(log_error, "vk: a draw depending on the provoking vertex drawn as it was, its flat values from each primitive's first "
+                "vertex: %s (count %d, %s; %lld so far)", why, d.count, d.indexed ? "indexed" : "not indexed", (long long)n);
+    return {};
+}
+/// On a device without provokingVertexLast, a direct draw of a convertible topology topo (triangles, strips, fans and the triangle
+/// adjacency topologies; not lines, provoking.h) whose pipeline p depends on the provoking vertex and has no geometry stage: made
+/// (drawn as provoking_write's list) when the recording's stream has room for the list now and an indexed draw's indices read on the
+/// CPU as they were submitted (as draw()'s quads are). Not made (made false): another device or draw, or logged at error level and
+/// counted, the draw then drawn as it was
+ProvokingList provoking_list(VkCommandBuffer cmd, const Program& p, const DrawArgs& d, VkPrimitiveTopology topo) {
+    if (!provoking_first()) return {};
+    if (d.mesh || d.indirect || d.prim == NVN_DRAW_PRIMITIVE_QUADS || d.count <= 0) return {};
+    const provoking::Topo t = provoking::topo_of((uint32_t)topo, false);
+    if (!provoking::convertible(t)) return {};
+    for (const Stage& st : p.stages)
+        if (st.vk_stage == VK_SHADER_STAGE_GEOMETRY_BIT) return {};   // (its primitives are the geometry stage's own)
+    if (!provoking_need(p)) return {};
+    if (cmd != rec_cmd || !cur) return provoking_kept(d, "outside the recording's command buffer");
+    if (!stream_reserve(provoking::list_bound((uint32_t)d.count) * 4, 4)) return provoking_kept(d, "no room in the recording's stream");
+    ProvokingList l;
+    if (d.indexed) {
+        l.raw.swap(provoking_spare());
+        l.raw.resize((size_t)d.count * (d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4));
+        if (!memory_read_as_submitted(d.ibuf, l.raw.data(), l.raw.size()))
+            return provoking_kept(d, "its indices are not readable on the CPU");
+    }
+    l.made = true;
+    return l;
+}
+/// (the fix) Where a made list was written: in buffer at at, n 32-bit indices (buffer VK_NULL_HANDLE: not written)
+struct ProvokingWrite {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    uint64_t at = 0;
+    uint32_t n = 0;
+};
+/// The list provoking_list made for the draw d of topology topo (the game's), written into the recording's stream as the draw is
+/// recorded: its positions as the triangle list with each triangle's last vertex first (provoking::convert), from the game's indices
+/// or, for a draw without indices, the positions themselves (drawn from its first vertex as the vertex offset). Primitive restart as
+/// dynamic_state enables it: indexed strips, fans and adjacency. Not written (the stream could not grow: its pipeline is the list's,
+/// so the draw is left out, logged at error level and counted)
+ProvokingWrite provoking_write(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, VkPrimitiveTopology topo, const ProvokingList& l) {
+    const uint32_t n = (uint32_t)d.count, unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
+    const uint64_t at = cur && cur->stream && cur->mapped && cmd == rec_cmd ? stream_alloc(provoking::list_bound(n) * 4, 4) : UINT64_MAX;
+    if (at == UINT64_MAX) {
+        const int64_t k = ++provoking_tally.lost;
+        if (k <= 16 || k % 1000 == 0)
+            logf_at(log_error, "vk: a draw depending on the provoking vertex left out: no room for its list in the stream of the recording "
+                    "it was drawn in (count %d, %s; %lld so far)", d.count, d.indexed ? "indexed" : "not indexed", (long long)k);
+        return {};
+    }
+    uint32_t* out = reinterpret_cast<uint32_t*>(cur->mapped + at);
+    const uint8_t* idx = l.raw.data();
+    const auto src = [&](uint32_t i) {
+        if (!d.indexed) return i;
+        uint32_t v = 0;
+        std::memcpy(&v, idx + (size_t)i * unit, unit);
+        return v;
+    };
+    const bool restart = d.indexed && s.restart && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;   // (dynamic_state's rule)
+    ProvokingWrite w;
+    w.n = (uint32_t)provoking::convert(provoking::topo_of((uint32_t)topo, false), n, src, restart, provoking::restart_value(d.itype),
+                                       [&](uint32_t v) { *out++ = v; });
+    w.buffer = cur->stream, w.at = at;
+    provoking_tally.listed++;
+    return w;
+}
+/// (the fix for the mesh fallback) The static index list provoking::rotation(j) for j < n (triangles), in a host-visible index buffer
+/// made at the first draw that needs it and made again, larger, when one needs more: the old ones are kept, as a recording may still
+/// read them. VK_NULL_HANDLE: not made
+VkBuffer provoking_rotation(uint32_t n) {
+    struct List {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VmaAllocation alloc = nullptr;
+        uint32_t n = 0;
+    };
+    static std::mutex mu;
+    static List l;
+    static std::vector<List> kept;
+    std::lock_guard lk(mu);
+    if (l.n >= n) return l.buffer;
+    List made;
+    void* mapped = nullptr;
+    if (!create_buffer((uint64_t)n * 4, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, true, made.buffer, made.alloc, &mapped, true) || !mapped) {
+        if (made.buffer || made.alloc) destroy_buffer(made.buffer, made.alloc);
+        return VK_NULL_HANDLE;
+    }
+    uint32_t* w = static_cast<uint32_t*>(mapped);
+    for (uint32_t j = 0; j < n; j++) w[j] = provoking::rotation(j);
+    if (!flush_mapped_checked(made.alloc, (uint64_t)n * 4)) {
+        destroy_buffer(made.buffer, made.alloc);
+        return VK_NULL_HANDLE;
+    }
+    made.n = n;
+    if (l.buffer) kept.push_back(l);
+    l = made;
+    logf("vk: provoking vertex: the mesh fallback's triangles drawn with their last corner first through a list of %u indices", n);
+    return l.buffer;
+}
+/// On a device without provokingVertexLast, the mesh fallback program p's vertex draw when p draws triangles and depends on the
+/// provoking vertex: its rotation list, to draw the records' header as a VkDrawIndexedIndirectCommand through (the vertex count is its
+/// index count; the allocator's word after the header's four is its first instance, which nothing reads: the generated vertex stage
+/// reads only its vertex index and has no vertex input, so it needs drawIndirectFirstInstance). Its records hold at most
+/// MESH_FALLBACK_RECORD_WORDS / fallback_record_words corners (the epilogue's fit), so the list covers every one the draw reaches.
+/// VK_NULL_HANDLE: drawn as before (another device, points or lines (counted only, provoking.h), a program that does not depend on
+/// it; or logged and counted)
+VkBuffer provoking_fallback(const Program& p, const DrawArgs& d) {
+    if (!provoking_first()) return VK_NULL_HANDLE;
+    if (p.fallback_topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || !provoking_need(p)) return VK_NULL_HANDLE;
+    if (dev.features.drawIndirectFirstInstance != VK_TRUE) {
+        provoking_kept(d, "the mesh fallback's draw, and no drawIndirectFirstInstance");
+        return VK_NULL_HANDLE;
+    }
+    const uint32_t fit = Shader::Backend::SPIRV::MESH_FALLBACK_RECORD_WORDS / std::max<uint32_t>(p.fallback_record_words, 1);
+    const VkBuffer b = provoking_rotation(fit);
+    if (!b) provoking_kept(d, "the mesh fallback's draw, and its rotation list was not made");
+    else provoking_tally.rotated++;
+    return b;
+}
+} // namespace
+/// (ProvokingFirst) Only on a device without provokingVertexLast: the draws depending on the provoking vertex since the last report, a
+/// frame over `frames` frames, of all the draws, by kind and topology (the cells that are not 0), the indirect and count ones among
+/// them, and the adjacency draws of any program; with the totals. Log-only
+void draw_provoking_report(const char* when, double frames) {
+    if (!provoking_first()) return;
+    const ProvokingTally& t = provoking_tally;
+    static int64_t l_draws, l_by[provoking::kKinds][provoking::kTopos], l_flat, l_layer, l_geometry, l_unfilled, l_restart, l_ind,
+        l_ind_indexed, l_ind_records, l_ind_bound, l_adj[provoking::kKinds], l_adj_geometry, l_listed, l_rotated;
+    std::string cells, adj;
+    int64_t sum = 0, total = 0, adj_sum = 0, adj_total = 0;
+    for (int k = 0; k < provoking::kKinds; k++) {
+        for (int o = 0; o < provoking::kTopos; o++) {
+            const int64_t n = t.by[k][o].load();
+            total += n, sum += n - l_by[k][o];
+            if (n != l_by[k][o]) {
+                char c[96];
+                snprintf(c, sizeof c, "%s%s %s %.1f", cells.empty() ? "" : ", ", provoking::kind_name((provoking::Kind)k),
+                         provoking::topo_name((provoking::Topo)o), (n - l_by[k][o]) / frames);
+                cells += c;
+            }
+            l_by[k][o] = n;
+        }
+        const int64_t a = t.adj[k].load();
+        adj_total += a, adj_sum += a - l_adj[k];
+        if (a != l_adj[k]) {
+            char c[64];
+            snprintf(c, sizeof c, "%s%s %.1f", adj.empty() ? "" : ", ", provoking::kind_name((provoking::Kind)k), (a - l_adj[k]) / frames);
+            adj += c;
+        }
+        l_adj[k] = a;
+    }
+    const int64_t draws = t.draws.load(), flat = t.flat.load(), layer = t.layer.load(), geometry = t.geometry.load(),
+                  unfilled = t.unfilled.load(), restart = t.restart.load(), ind = t.ind.load(), ind_indexed = t.ind_indexed.load(),
+                  ind_records = t.ind_records.load(), ind_bound = t.ind_bound.load(), adj_geometry = t.adj_geometry.load(),
+                  listed = t.listed.load(), rotated = t.rotated.load();
+    logf("vk: provoking vertex (%s; no provokingVertexLast: flat values from each primitive's first vertex, NVN's from its last): "
+         "%.1f draws a frame depend on it, of %.1f (%.1f with flat inputs, %.1f writing the layer or viewport)%s%s; of them %.1f with a "
+         "geometry stage, %.1f not filled, %.1f indexed strips, fans or line strips with restart on; indirect or count %.1f a frame "
+         "(%.1f indexed, %.1f records, %.1f MB of bound index range, %lld bytes at most); %lld so far. Adjacency draws, any program: "
+         "%.1f a frame%s%s%s, %.1f with a geometry stage; %lld so far. Drawn as lists with each primitive's last vertex first: %.1f a "
+         "frame, %lld so far; the mesh fallback's draws with each primitive's last corner first: %.1f a frame, %lld so far; drawn as "
+         "they were: %lld so far; left out, no room for the list in the stream at the draw: %lld so far",
+         when, sum / frames, (draws - l_draws) / frames, (flat - l_flat) / frames, (layer - l_layer) / frames, cells.empty() ? "" : ": ",
+         cells.c_str(), (geometry - l_geometry) / frames, (unfilled - l_unfilled) / frames, (restart - l_restart) / frames,
+         (ind - l_ind) / frames, (ind_indexed - l_ind_indexed) / frames, (ind_records - l_ind_records) / frames,
+         (double)(ind_bound - l_ind_bound) / frames / 1048576.0, (long long)t.ind_bound_most.load(), (long long)total, adj_sum / frames,
+         adj.empty() ? "" : " (", adj.c_str(), adj.empty() ? "" : ")", (adj_geometry - l_adj_geometry) / frames, (long long)adj_total,
+         (listed - l_listed) / frames, (long long)listed, (rotated - l_rotated) / frames, (long long)rotated, (long long)t.kept.load(),
+         (long long)t.lost.load());
+    l_draws = draws, l_flat = flat, l_layer = layer, l_geometry = geometry, l_unfilled = unfilled, l_restart = restart;
+    l_ind = ind, l_ind_indexed = ind_indexed, l_ind_records = ind_records, l_ind_bound = ind_bound, l_adj_geometry = adj_geometry;
+    l_listed = listed, l_rotated = rotated;
 }
 
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
@@ -8670,6 +9075,13 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
     }
     topo = pipeline_topology(plain, topo);   // (the mesh fallback's: its mesh program's points, lines or triangles)
+    // (longshot, ProvokingFirst: provoking.h) on a device without provokingVertexLast, a direct triangle draw whose pipeline depends on
+    // the provoking vertex: decided here and drawn below as a list of its triangles, each one's last vertex first (written into the
+    // stream where it is drawn, after the admission), with the list's pipeline and dynamic state (topo). game_topo: the topology the
+    // game drew, which is counted
+    const VkPrimitiveTopology game_topo = topo;
+    const ProvokingList pv = provoking_list(cmd, plain, d, topo);
+    if (pv.made) topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     PipeEntry* pe;
     {
         PROF_HOT(PROF_PIPE);
@@ -9142,9 +9554,14 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (d.mesh) {
         if (p.fallback) {   // (longshot: the generated vertex stage reads the records; one vertex a corner)
             occ.issue();
-            vkCmdDrawIndirect(cmd, fallback_draw_records, 0, 1, sizeof(VkDrawIndirectCommand));   // (its count: the records taken)
+            const VkBuffer rot = provoking_fallback(p, d);   // (ProvokingFirst: each primitive's last corner first)
+            if (rot) {
+                bind_index(cmd, rot, 0, VK_INDEX_TYPE_UINT32);
+                vkCmdDrawIndexedIndirect(cmd, fallback_draw_records, 0, 1, sizeof(VkDrawIndexedIndirectCommand));
+            } else
+                vkCmdDrawIndirect(cmd, fallback_draw_records, 0, 1, sizeof(VkDrawIndirectCommand));   // (its count: the records taken)
             st_mesh++;
-            st_draws++, ps.draws++, census_draw(s, p.key);
+            st_draws++, ps.draws++, census_draw(s, p.key), provoking_note(s, p, d, game_topo);
             if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_drawn(cmd, p, d, topo, ps.draws);
             return;
         }
@@ -9211,7 +9628,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                     vkCmdDrawMeshTasksIndirectEXT(cmd, mesh_conv_buf, mesh_conv_off, conv_n, 12);
                 mesh_conv_buf = VK_NULL_HANDLE;
                 st_mesh++;
-                st_draws++, ps.draws++, census_draw(s, p.key);
+                st_draws++, ps.draws++, census_draw(s, p.key), provoking_note(s, p, d, game_topo);
                 if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_drawn(cmd, p, d, topo, ps.draws);
                 return;
             }
@@ -9245,7 +9662,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                                   (uint32_t)std::max(d.groups[2], 1));
         }
         st_mesh++;
-        st_draws++, ps.draws++, census_draw(s, p.key);
+        st_draws++, ps.draws++, census_draw(s, p.key), provoking_note(s, p, d, game_topo);
         if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_drawn(cmd, p, d, topo, ps.draws);
         return;
     }
@@ -9343,9 +9760,11 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
         bind_index(cmd, cur->stream, at6, VK_INDEX_TYPE_UINT32);
         occ.issue();
-        vkCmdDrawIndexed(cmd, quads * 6, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : 0,
-                         (uint32_t)d.base_instance);
-        st_draws++, ps.draws++, census_draw(s, p.key);
+        const drawid_direct::Record rq = drawid_direct::indexed(quads * 6, (uint32_t)std::max(1, d.instances), 0,
+                                                                d.indexed ? d.base_vertex : 0, (uint32_t)d.base_instance);
+        if (!drawid_indirect(cmd, p, topo, rq)) vkCmdDrawIndexed(cmd, rq.w[0], rq.w[1], rq.w[2], (int32_t)rq.w[3], rq.w[4]);
+        st_draws++, ps.draws++, census_draw(s, p.key), provoking_note(s, p, d, game_topo);
+        census_fan_draw(*pe, pl, topo, d.prim);   // (FanKey's census, MoltenVK: quads are a triangle list)
         if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_drawn(cmd, p, d, topo, ps.draws);
         return;
     }
@@ -9377,6 +9796,17 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             else if (cnt) vkCmdDrawIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride);
             else vkCmdDrawIndirect(cmd, args.buffer, args.offset, std::max(d.max, 1), ind_stride);
         }
+    } else if (pv.made) {   // (ProvokingFirst: the list decided above, written now as 32-bit indices into the stream of the recording the
+                            // draw is in (after the admission); the vertex offset is the draw's. No room: left out, its pipeline is the list's)
+        const ProvokingWrite pw = provoking_write(cmd, s, d, game_topo, pv);
+        if (!pw.buffer) SKIP_HERE();
+        census_restart(s, d, game_topo, p.key);   // (ModeCensus: as the indexed draw below)
+        FINE_SCOPE(FT_DRAWCALL);
+        bind_index(cmd, pw.buffer, pw.at, VK_INDEX_TYPE_UINT32);
+        occ.issue();
+        const drawid_direct::Record rv = drawid_direct::indexed(pw.n, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : d.first,
+                                                                (uint32_t)d.base_instance);   // (DrawIdDirect: the one record on MoltenVK)
+        if (!drawid_indirect(cmd, p, topo, rv)) vkCmdDrawIndexed(cmd, rv.w[0], rv.w[1], rv.w[2], (int32_t)rv.w[3], rv.w[4]);
     } else if (d.indexed) {
         const uint32_t unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
         BufferRef ib;
@@ -9392,13 +9822,18 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         census_restart(s, d, topo, p.key);   // (ModeCensus: a restart-off strip or fan's indices read for the all-ones index)
         FINE_SCOPE(FT_DRAWCALL);
         occ.issue();
-        vkCmdDrawIndexed(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), 0, d.base_vertex, (uint32_t)d.base_instance);
+        const drawid_direct::Record ri = drawid_direct::indexed((uint32_t)d.count, (uint32_t)std::max(1, d.instances), 0, d.base_vertex,
+                                                                (uint32_t)d.base_instance);   // (DrawIdDirect: the one record on MoltenVK)
+        if (!drawid_indirect(cmd, p, topo, ri)) vkCmdDrawIndexed(cmd, ri.w[0], ri.w[1], ri.w[2], (int32_t)ri.w[3], ri.w[4]);
     } else {
         FINE_SCOPE(FT_DRAWCALL);
         occ.issue();
-        vkCmdDraw(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), (uint32_t)d.first, (uint32_t)d.base_instance);
+        const drawid_direct::Record rp = drawid_direct::plain((uint32_t)d.count, (uint32_t)std::max(1, d.instances), (uint32_t)d.first,
+                                                              (uint32_t)d.base_instance);   // (DrawIdDirect: the one record on MoltenVK)
+        if (!drawid_indirect(cmd, p, topo, rp)) vkCmdDraw(cmd, rp.w[0], rp.w[1], rp.w[2], rp.w[3]);
     }
-    st_draws++, ps.draws++, census_draw(s, p.key);
+    st_draws++, ps.draws++, census_draw(s, p.key), provoking_note(s, p, d, game_topo);
+    census_fan_draw(*pe, pl, topo, d.prim);   // (FanKey's census, MoltenVK)
     if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_drawn(cmd, p, d, topo, ps.draws);
 }
 

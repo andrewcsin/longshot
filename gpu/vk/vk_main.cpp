@@ -35,6 +35,7 @@ static_assert(mkwvk::kQueueGraphics == VK_QUEUE_GRAPHICS_BIT && mkwvk::kQueueCom
 #include "vk_reflex.h"
 #include "vk_antilag.h"
 #include "vk_gpu_clock.h"
+#include "vk_rt.h"   // (longshot-rt: the scene part's device extensions)
 #include "vk_progress.h"
 #include "vk_programs.h"
 #include "mesh_mode.h"
@@ -460,6 +461,7 @@ bool create_device() {
     xess_device_extensions(want, exts);   // (longshot: Intel XeSS's, when its library is there and the instance took its own)
     reflex_device_extensions(want, exts);   // (longshot: NVIDIA Reflex's, vk_reflex.cpp)
     antilag_device_extensions(want, exts);   // (longshot: AMD Anti-Lag 2's, vk_antilag.cpp)
+    rt::scene_device_extensions(want, exts);   // (longshot-rt: acceleration structures and ray queries, with RX_VK_RT only; vk_rt_scene.cpp)
 
     // the queue: one family for graphics, compute and transfer
     vkGetPhysicalDeviceQueueFamilyProperties(dev.physical, &n, nullptr);
@@ -589,7 +591,9 @@ bool create_device() {
         *tail = &present_wait, tail = &present_wait.pNext;
     }
     antilag_device_features(tail);   // (AMD Anti-Lag 2's, when its extension is there)
+    rt::scene_device_features(tail);   // (longshot-rt)
     vkGetPhysicalDeviceFeatures2(dev.physical, &f);
+    rt::scene_device_features_checked();   // (longshot-rt)
     if (module_id && module_idf.shaderModuleIdentifier) module_ids_on();
     descriptor_buffer.descriptorBufferCaptureReplay = VK_FALSE;
     dev.view_2d_of_3d = dev.view_2d_of_3d && v2d3d.sampler2DViewOf3D;
@@ -747,6 +751,7 @@ bool create_device() {
 
 
     load_device(dev.device);
+    rt::scene_device_made();   // (longshot-rt: its functions, and whether the device traces)
     // (longshot: when programs are loaded, vk_programs.h. Without mesh shaders, or with the task + mesh draws through the
     // fallback, a start keeps the fallback's programs ready, and loads at create have not been shown to be as good there)
     programs_load_decide(dev.mesh_shader && !dev.mesh_fallback && !dev.task_mesh_fallback);

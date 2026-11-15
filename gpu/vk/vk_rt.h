@@ -1,0 +1,179 @@
+// (longshot-rt) Ray tracing over the game's own frame: ambient occlusion and sun shadows written into the screen-space light
+// mask the game's forward lighting samples, and global illumination. Three parts, one file each, behind this interface:
+//   vk_rt_scene.cpp  the scene's geometry as acceleration structures (bottom levels from the game's vertex and index
+//                    buffers, a top level a frame)
+//   vk_rt_mask.cpp   the frame's view (camera, depth, sun), and the AO / sun shadow pass over the mask
+//   vk_rt_gi.cpp     global illumination
+// OoT's frame (Kokiri Forest, v3.0.0-rc.3; work/longshot-rt/frame-map.md): a depth pre-pass into the scene's D32F; the game's
+// SSAO as compute dispatches (171c34b219c9c1a5, then de8569e5db7cab73 / bf75a6300919b337 blurs) into R8 at half the scene's
+// size; the sun's cascades (D16 1600 x 1600); an RGBA8 mask at the scene's size (R: AO, G: sun and character shadow, B: ~1)
+// that 1e26755d8cb22dc8 / 99e9ef57bd48daa9 project the characters' shadows into, 3427a1dbefd5e02c the trees', and
+// d8180bd8c6ecc77b combines; then the forward lighting draws, which sample that mask.
+// Off unless RX_VK_RT is set: nothing here may cost a draw anything then (mode() is one load).
+#pragma once
+
+#include "vk_draw.h"
+#include "vk_internal.h"
+#include "vk_state.h"
+
+namespace mkwvk {
+
+struct Texture;
+struct Program;
+
+namespace rt {
+
+/// RX_VK_RT=<bits>: 1 ambient occlusion, 2 sun shadows, 4 global illumination (7: all; unset or 0: off). Read once
+enum : int { kAO = 1, kShadow = 2, kGI = 4 };
+int mode();
+inline bool on() { return mode() != 0; }
+/// RX_VK_RT_DEBUG=<name>: a part's own debug picture instead of its result (each part names its own: "ao", "shadow", "gi",
+/// "normal", "tlas", ...); "" when unset
+const char* debug_view();
+
+/// A draw's targets, as vk_draw.cpp's Targets has them (that struct is private to it)
+struct DrawTargets {
+    Texture* color[8]{};
+    VkFormat color_format[8]{};
+    uint32_t color_level[8]{}, color_layer[8]{};
+    Texture* depth = nullptr;
+    VkImageView depth_view = VK_NULL_HANDLE;
+    VkFormat depth_format = VK_FORMAT_UNDEFINED;
+    uint32_t depth_level = 0, depth_layer = 0;
+    int n = 0;
+    uint32_t width = 0, height = 0;
+};
+
+// ---- vk_rt_scene.cpp --------------------------------------------------------------------------------------------------
+/// Every draw, before it is recorded (its pass may be open: record nothing here). The scene part takes the ones that are
+/// the world's geometry (the depth pre-pass's, the skinned ones) and keeps what a bottom level needs
+void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at);
+/// This frame's top level, built (or updated) on the first call of the frame. Call outside a render pass (end_pass first):
+/// it records the builds into cmd. VK_NULL_HANDLE: none (no ray tracing on this device, nothing noted yet, a build failed)
+VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd);
+/// Whether the device can trace at all (the extensions and features were there and enabled: vk_main.cpp)
+bool scene_supported();
+/// The bottom levels keep their triangles for a hit (VK_KHR_ray_tracing_position_fetch is on, they are built with
+/// ALLOW_DATA_ACCESS): a shader with `#extension GL_EXT_ray_tracing_position_fetch : require` may call
+/// rayQueryGetIntersectionTriangleVertexPositionsEXT(q, true, p) for the hit's three corners in object space; its geometric
+/// normal in the world is normalize(cross(mat3(o2w) * (p[1] - p[0]), mat3(o2w) * (p[2] - p[0]))) with
+/// o2w = rayQueryGetIntersectionObjectToWorldEXT(q, true), turned to face the ray. False: the shader must not declare it
+/// The cut triangles are there (VK_EXT_opacity_micromap is on): a shader may, and for kCutout / kFoliage should, declare
+/// `#extension GL_EXT_opacity_micromap : require` and pass gl_RayFlagsForceOpacityMicromap2StateEXT. False: it must not
+/// Once a frame, at the game's present (vk_replay.cpp): the frame's notes end, what is unused is let go
+void scene_present();
+// (added by the scene part)
+/// An instance's mask in the top level, for a ray's cull mask: the solid world (static models, the terrain); what the game
+/// draws with an alpha test (leaves, grass cards, fences: in the structure as whole triangles); the skinned characters
+/// (those with an alpha test are kCutout). 0xff takes everything; kOpaque | kSkinned the solid world in view
+/// kFoliage: the task/mesh draws that are cards (grass, flowers, ferns, the trees' leaves); only there when the game runs its
+/// mesh shaders through the compute fallback (RX_VK_MESH_SHADERS=compute). They are cut by the alpha of the game's textures in
+/// the structure itself (opacity micromaps), as kCutout's models are, FOR A SHADER THAT DECLARES THE CAPABILITY:
+/// `#extension GL_EXT_opacity_micromap : require` and `gl_RayFlagsForceOpacityMicromap2StateEXT` among the ray's flags
+/// (measured: without them this driver takes a card whole)
+/// What only the sun's cascades drew this frame, three kinds, each with a bit a ray can take alone (since the tip of 11-15 03:00;
+/// before, all of it was kCascade and the first kind kCascade | kCaster):
+/// kCaster (0x80): the world out of the camera's view, solid: a model the scene's pre-pass has drawn before, and the cascades'
+///   solid mesh draws (trunks). For the sun's rays, for reflections and what else looks behind the camera
+/// kCascade (0x08), always with kCaster (0x88): the cascades' foliage cards, cut like kFoliage and two-sided: leaves as the
+///   sun sees them, whatever the camera shows. Another level of detail than kFoliage's of the same plants
+/// kBlocker (0x40): a model only the cascades draw and the camera's pre-pass never has: the game's shadow-only blockers (a
+///   sheet over Hyrule Field's forest tunnel), and a caster the camera has not seen yet. For the sun's rays alone
+/// The task/mesh draws of the scene that are not cards but solid geometry (Kokiri: the tree house's trunk, a rock arch, vines)
+/// are kOpaque
+/// kLate: static geometry that writes the scene's depth only after the lighting began (sheets over the paths), a frame late
+enum : uint32_t { kOpaque = 0x01, kCutout = 0x02, kSkinned = 0x04, kCascade = 0x08, kFoliage = 0x10, kLate = 0x20, kBlocker = 0x40, kCaster = 0x80 };
+bool scene_position_fetch();
+bool scene_cuts();
+/// The materials of the top level's instances: a storage buffer of 4096 vec4 records, an instance's custom index
+/// (rayQueryGetIntersectionInstanceCustomIndexEXT) the index of its own. rgb: the mean of the material's albedo texture, linear
+/// (0.5 grey while it is not known: record 0, and any geometry whose lit draw has not been seen yet); a: that texture's mean alpha,
+/// a cutout's coverage (1 when not known). VK_NULL_HANDLE until the first top level was built; bytes: its size
+VkBuffer scene_materials(VkDeviceSize* bytes = nullptr);
+/// After a draw was recorded (its pass still open: end_pass(cmd) first), as mask_after_draw: the scene part's debug picture
+/// (RX_VK_RT_DEBUG=tlas, tlasn, tlasd, tlasi: shaders/rt_scene_debug.comp), over the scene's colour once its opaque draws are in
+void scene_after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at);
+/// vk_main.cpp create_device, only with RX_VK_RT set: the ray tracing extensions asked for when the device lists them all
+/// (VK_KHR_acceleration_structure, VK_KHR_ray_query, VK_KHR_deferred_host_operations), their feature structures chained for the
+/// query and the device, what is not used of them turned off after the query, and their functions loaded once the device is made
+void scene_device_extensions(std::vector<const char*>& want, const std::vector<VkExtensionProperties>& all);
+void scene_device_features(void**& tail);
+void scene_device_features_checked();
+void scene_device_made();
+/// vk_memory.cpp: the usage added to the buffers guest memory is seen through (the imported pools and their VRAM mirrors), so
+/// that bottom levels are built from the game's vertex and index buffers in place; 0 when the device does not trace
+VkBufferUsageFlags scene_buffer_usage();
+
+// ---- vk_rt_mask.cpp ---------------------------------------------------------------------------------------------------
+/// The frame's view, for every part: taken from the scene's draws (vk_temporal.cpp's rule: the vertex stage's uniform
+/// buffer 3 holds the view-projection at 0x30, row major, clip = M * position)
+struct View {
+    bool valid = false;
+    uint64_t frame = 0;                 // (texture_frame_no() when taken)
+    float view_proj[16]{};              // (world to clip, this frame, as drawn)
+    float inv_view_proj[16]{};          // (clip to world)
+    float prev_view_proj[16]{};         // (the frame before's; this frame's when there was none)
+    float eye[3]{};                     // (the camera's place in the world)
+    float sun[3]{};                     // (towards the sun, world space, unit length)
+    bool sun_known = false;
+    Texture* depth = nullptr;           // (the scene's depth target)
+    uint32_t width = 0, height = 0;     // (the scene's size)
+    // (added by the mask part) the pieces the view-projection is made of, row major: world to view (the camera looks down -z,
+    // y up), view to clip (OpenGL's: clip z from -w to w, the depth buffer holds z / w * 0.5 + 0.5), and the upscaler's
+    // sub-pixel jitter in it (clip space: what the picture's centre is moved by, as vk_temporal.cpp's Camera::jitter; 0
+    // without DLSS / FSR). view_proj and prev_view_proj are as drawn, jitter included: a depth texel of the frame goes back
+    // to the world through inv_view_proj exactly, and a world point lands in the frame before's texels through prev_view_proj
+    float view_mat[16]{};
+    float proj[16]{};
+    float jitter[2]{}, prev_jitter[2]{};
+    float near_z = 0;                   // (the projection's near plane, 0 when it does not read as a plain perspective one)
+    // (the game shadows the sun in this scene: its mask's combine wrote the cascades' shadow, as of the last frame's combine.
+    // False inside (the Deku Tree): no sun there, and `sun` is still the last area's)
+    bool sun_shadows = false;
+    // A screen texel (x right, y down, at its centre) and its depth: uv = (texel + 0.5) / size,
+    // clip = (uv.x * 2 - 1, 1 - uv.y * 2, depth * 2 - 1, 1), world = inv_view_proj * clip, then / w (shaders: row_major)
+};
+const View& view();
+void mask_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at);
+/// After a draw was recorded (its pass still open: end_pass(cmd) before recording anything else). The mask part acts after
+/// the draw that completes the light mask
+void mask_after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at);
+/// After a dispatch was recorded (the game's SSAO is compute)
+void mask_after_dispatch(VkCommandBuffer cmd, const NvnState& s, const Program& p);
+void mask_present();
+
+// ---- vk_rt_gi.cpp -----------------------------------------------------------------------------------------------------
+void gi_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at);
+void gi_after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at);
+void gi_after_dispatch(VkCommandBuffer cmd, const NvnState& s, const Program& p);
+void gi_present();
+// (added by the gi part) The bounce light's way into the game's lighting programs (rt_gi_spirv.h, notes/gi.md):
+/// A fragment stage's SPIR-V as read from the program cache, before its module is made (vk_progcache.cpp). With the GI bit
+/// the term is added where the program has the hemisphere ambient; true: added, and the program takes set 1 (Program::rt_gi)
+bool gi_patch_fragment(std::vector<uint32_t>& spirv);
+/// Set 1 of a program whose fragment stage has the term (vk_draw.cpp ensure_layout): one combined image sampler
+VkDescriptorSetLayout gi_set_layout();
+/// Before a draw is recorded, with the recording (its pass may be open: the gi part ends it when it records something)
+void gi_before_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at);
+/// After a draw's own descriptors are bound, for a program with Program::rt_gi: its set 1
+void gi_bind_set(VkCommandBuffer cmd, const Program& p, const DrawTargets& at);
+
+// ---- vk_rt_refl.cpp ---------------------------------------------------------------------------------------------------
+// (added by the refl part) RX_VK_RT bit 8: ray-traced specular reflections. A ray is traced inside the game's lit programs,
+// at their specular environment lookup (rt_refl_spirv.h, notes/refl.md), along the lookup's own reflection vector
+enum : int { kRefl = 8 };
+/// A fragment stage's SPIR-V as read from the program cache, after gi_patch_fragment and before its module is made
+/// (vk_progcache.cpp). With the bit, the traced lookup is linked in where the program has the specular environment lookup;
+/// returns the descriptor set the program then takes for it (Program::rt_refl: 2 after gi's term, else 1), 0: left alone
+uint32_t refl_patch_fragment(std::vector<uint32_t>& spirv, bool after_gi);
+/// That set of a program with the traced lookup (vk_draw.cpp ensure_layout)
+VkDescriptorSetLayout refl_set_layout();
+/// Before a draw is recorded, with the recording (its pass may be open: ended here when something is recorded)
+void refl_before_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at);
+/// After a draw's own descriptors are bound, for a program with Program::rt_refl: its set
+void refl_bind_set(VkCommandBuffer cmd, const Program& p, const DrawTargets& at);
+/// After a dispatch was recorded: RX_VK_RT_DEBUG's reflection pictures go over the scene's colour
+void refl_after_dispatch(VkCommandBuffer cmd, const NvnState& s, const Program& p);
+
+} // namespace rt
+} // namespace mkwvk

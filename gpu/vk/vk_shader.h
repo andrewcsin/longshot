@@ -75,6 +75,9 @@ struct Program {
     bool uses_push = true;   // (a stage reads the push constants: render area or rescaling)
     bool mesh = false;              // task / mesh stages (VK_EXT_mesh_shader)
     bool scene_tonemap = false;     // (longshot) its scene tone map is PsychoV35 (vk_shader.cpp scene_tonemap_for; in its key)
+    // (longshot-rt) its fragment module has global illumination's term (vk_rt.h gi_patch_fragment): its layout has a set 1
+    bool rt_gi = false;
+    uint8_t rt_refl = 0;   // (longshot-rt: the descriptor set of the traced reflection lookup, 0 none; not written to the program cache)
     // (longshot) the GPU has no mesh shaders: the task and mesh stages are compute pipelines, and a generated vertex
     // stage reads the records they write. Its stages are (task,) mesh, vertex, fragment.
     bool fallback = false;

@@ -42,6 +42,7 @@
 #include "vk_progcache.h"
 #include "prepare_workers.h"
 #include "vk_programs.h"
+#include "vk_rt.h"   // (longshot-rt: gi_patch_fragment)
 
 namespace mkwvk {
 
@@ -366,6 +367,26 @@ void get_info(Reader& r, Shader::Info& i) {
 }
 
 void program_cache_save(const Program& p, const std::vector<std::vector<uint32_t>>& spirv) {
+    // (longshot-rt) a program translated just now, not read from the cache: global illumination's lookups in its fragment
+    // stage too (vk_rt.h; with RX_VK_RT's bit 4 only). Its module was made in vk_shader.cpp, which this must not touch (the
+    // translator's stamp), so it is made again here, before the program is published; the cache keeps the SPIR-V as translated.
+    // Without this a run with no fitting cache (RX_VK_MESH_SHADERS=compute: another stamp) had no bounce light at all
+    // (and the traced reflection lookup after it, with bit 8: the same order as at the cache's load)
+    if (rt::mode() & (rt::kGI | rt::kRefl) && spirv.size() == p.stages.size())
+        for (size_t k = 0; k < p.stages.size(); k++) {
+            Stage& st = const_cast<Program&>(p).stages[k];
+            if (st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT) continue;
+            std::vector<uint32_t> patched = spirv[k];
+            const bool gi = rt::gi_patch_fragment(patched);
+            const uint32_t refl = rt::refl_patch_fragment(patched, gi);
+            if (!gi && !refl) continue;
+            if (const VkShaderModule m = make_module(patched, p.key)) {
+                if (st.module) vkDestroyShaderModule(dev.device, st.module, nullptr);
+                st.module = m;
+                if (gi) const_cast<Program&>(p).rt_gi = true;
+                if (refl) const_cast<Program&>(p).rt_refl = (uint8_t)refl;
+            }
+        }
     // (each stage's phis, for fallback_compute_pipelines: the SPIR-V is not kept after this. Before the program is published)
     if (spirv.size() == p.stages.size())
         for (size_t k = 0; k < p.stages.size(); k++) p.stages[k].phis = fallback_size::spirv_phis(spirv[k].data(), spirv[k].size());
@@ -506,6 +527,10 @@ void program_cache_read(FILE* in, std::mutex* mu, uint64_t key, const std::vecto
                 ok = false;
                 break;
             }
+            // (longshot-rt) global illumination's term in a lit program's fragment stage (vk_rt.h; with RX_VK_RT's bit 4 only)
+            if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && rt::gi_patch_fragment(spirv)) p->rt_gi = true;
+            // (and the traced reflection lookup, with its bit 8)
+            if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) p->rt_refl = (uint8_t)rt::refl_patch_fragment(spirv, p->rt_gi);
             st.module = make_module(spirv, key, nullptr);
             st.phis = fallback_size::spirv_phis(spirv.data(), spirv.size());
             ok = ok && st.module;

@@ -1,0 +1,897 @@
+// (longshot-rt) The frame's view, and ray-traced ambient occlusion and sun shadows over the game's light mask (vk_rt.h).
+//
+// The view (rt::view()): the scene's camera, depth target and sun, taken from the first draw of a frame into the scene's
+// colour and depth targets (the depth pre-pass), so every part has this frame's before the mask is made (mask_note_draw).
+//
+// The pass (mask_after_draw): OoT's forward lighting reads its shadows and ambient occlusion from one RGBA8 mask at the
+// scene's size, which the full-screen draw d8180bd8c6ecc77b completes (blend MIN, write mask r g a):
+//   r  the game's SSAO (compute, half size)                    the ambient light
+//   g  the three cascades' shadow, the characters' maps in it  the sun
+//   b  the characters' contact shadow (1e26755d, 3427a1db)     the sun, and part of the ambient
+//   a  the static world's shadow map (12288 square), 0..25 m   the sun, and the ambient (the baked SH term)
+// (measured by forcing each channel, RX_VK_RT_FORCE: longshot-rt/notes/mask.md. The sun is multiplied by g, b and a.)
+// Right after that draw, three compute shaders rewrite the mask, as mask_stabilize (vk_draw.cpp) does:
+//   shaders/rt_ao_trace.comp     a frame's rays: AO as cosine-weighted rays around a normal taken from the depth, the sun's
+//                                shadow as rays inside the sun's disc. Against the scene's top level (rt::scene_tlas, ray
+//                                queries) when there is one; else marched against the depth buffer (what is in view only:
+//                                screen-space AO and contact shadows), which is also what a GPU without ray tracing gets
+//   shaders/rt_ao_temporal.comp  joined with the frames before through the frame before's view-projection, the history
+//                                dropped where the depth then is another surface's
+//   shaders/rt_ao_apply.comp     smoothed along the surface (a-trous), written into the mask's channels
+//
+// Switches, all read once at the first frame (RX_VK_RT itself: vk_rt.h; bit 1 AO, bit 2 sun shadows):
+//   RX_VK_RT_AO_RAYS=<1-16>        AO rays a texel a frame (2)
+//   RX_VK_RT_AO_QUARTER=0          the AO's rays for every texel every frame. Default: one texel of each 2 x 2 block a frame, each
+//                                  in turn (the history has them all in four frames): the rays 1.5 -> 0.8-1.0 ms at 4K, the pass 2.0 -> 1.3-1.45 ms
+//   RX_VK_RT_AO_RADIUS=<m>         how far an AO ray looks (0.8)
+//   RX_VK_RT_AO_STRENGTH=<x>       the occlusion scaled (1), RX_VK_RT_AO_POWER=<x> the result bent (1)
+//   RX_VK_RT_AO_FAR=<m>            past this view depth no AO (120; it fades out from half of it): a ray's 0.8 m is under a texel
+//                                  there, and what it finds is the seams between distant models, as thin lines
+//   RX_VK_RT_AO_FALLOFF=<x>        a hit counts (1 - distance / radius)^x: 0 every hit whole, 1 linear (1)
+//   RX_VK_RT_AO_STEPS=<n>, RX_VK_RT_AO_THICKNESS=<m>   the depth march's steps a ray (8) and how thick it takes what is in
+//                                  front to be (0.5)
+//   RX_VK_RT_SUN_SOFT=<degrees>    the sun's angular radius: the penumbra's width (0.5; the real sun: 0.27)
+//   RX_VK_RT_SHADOW_RAYS=<1-8>     sun rays a texel a frame (1)
+//   RX_VK_RT_SHADOW_DIST=<m>       how far a sun ray looks (300)
+//   RX_VK_RT_SHADOW_BIAS=<x>       the sun ray's start off the surface, times the AO's (2); RX_VK_RT_SHADOW_SLOPE=<x> more
+//                                  of it at a grazing sun (3)
+//   RX_VK_RT_CONTACT=<m>, RX_VK_RT_CONTACT_STEPS=<n>, RX_VK_RT_CONTACT_THICKNESS=<m>   the depth march's sun ray: its
+//                                  length (0.6), steps (24) and thickness (0.2)
+//   RX_VK_RT_BIAS=<x>              a ray's start off the surface, metres per metre of view depth (0.0015)
+//   RX_VK_RT_LIFT=<m>              and a traced ray's start lifted by this as well (0.01): over a layer that lies on the
+//                                  surface (with RX_VK_RT_AO_MASK=15 the alpha-tested ground cards need 0.03 or more)
+//   RX_VK_RT_BACK=<m>              a back face met nearer a traced ray's start than this is not a hit (0.25): the surface the
+//                                  ray started under (the top level's ground is not the screen's to the centimetre)
+//   RX_VK_RT_LEAF_MIN=<m>          the sun's query of the cards and the foliage starts this far along the ray (0.02), plus
+//                                  RX_VK_RT_LEAF_MIN_FAR per metre of view depth (0): a leaf's own card at the ray's start
+//   RX_VK_RT_HISTORY=<frames>      frames joined at most (12; 1: none), RX_VK_RT_HISTORY_TOL=<x> the depth's tolerance (0.03)
+//   RX_VK_RT_CLAMP=0               the history not bounded by this frame's neighbourhood
+//   RX_VK_RT_FILTER=<0-4>          a-trous steps (2)
+//   RX_VK_RT_MARCH=1               the depth march even with a top level
+//   RX_VK_RT_HYBRID=<bits>         a ray the top level lets through is marched against the depth buffer as well, for what the
+//                                  top level does not hold but the screen shows (grass, characters, the ground's patches):
+//                                  1 the AO's rays (the default), 2 the sun's (its contact march), 0 neither
+//   RX_VK_RT_AO_MARCH_RADIUS=<m>   and how far that march of an AO ray goes (0.4), RX_VK_RT_AO_MARCH_WEIGHT=<x> what its hit
+//                                  weighs (0.6: the grass came out twice as dark as the game's SSAO has it at 1)
+//   RX_VK_RT_SUN_GATE=<lo>,<hi>    the traced shadow is written only where it keeps the game's sunlight: under <lo> (0.6) of the
+//                                  frame's sunlight kept the game's own shadow comes back, and the traced one returns only over <hi>
+//                                  (0.85); the same on the other side, off over 1.25 and on again under 1.15 (RX_VK_RT_SUN_GATE's third
+//                                  and fourth numbers): the rays lack casters. The change is blended over ten frames. 0: no gate. The share and the place are logged
+//   RX_VK_RT_SUN_GATE_FAR=<m>      the gate's reading takes texels nearer than this (80: where the game's cascades begin to
+//                                  fade). Past it the rays' shadows are theirs to add: at Lake Hylia the far shore's cliffs,
+//                                  which the game leaves lit, read as 21 % of the sunlight lost
+//   RX_VK_RT_CUTOUT=1              (off: a card's own rays meet the card, characters and plants went black) the sun's rays also meet the alpha-tested cards (rt::kCutout: leaves, plants, fences), each
+//                                  hit a caster with the chance of its material's mean alpha (rt::scene_materials) times
+//                                  RX_VK_RT_CUTOUT_COVER (1): a canopy shadows by its coverage, not as a sheet
+//   RX_VK_RT_AO_MASK=<n>, RX_VK_RT_SHADOW_MASK=<n>   the instance mask of the AO's and the sun's rays (23 and 223: vk_rt.h's
+//                                  kOpaque | kCutout | kSkinned | kFoliage, and kCascade | kBlocker | kCaster for the sun)
+//   RX_VK_RT_CHANNELS=<rgba>       what goes into each channel, a digit each: 0 the game's, 1 the AO, 2 min(game, AO), 3 the
+//                                  sun's shadow, 4 min(game, shadow), 5 one. Default: channels_default
+//   RX_VK_RT_FORCE=<r>,<g>,<b>,<a> a channel forced to a value (-1: not): what each channel does to the picture
+//   RX_VK_RT_DEBUG=<name>          a picture in the mask's r g b instead (a frame dump writes it: "rt-mask after"):
+//                                  worldpos, normal, ao, shadow, depth, mask_r, mask_g, mask_b, mask_a, count, ao_raw,
+//                                  shadow_raw
+//   RX_VK_RT_TUNE=<file>           development: "NAME=value" lines (the names above without RX_VK_RT_, and BITS=<n> for the
+//                                  pass's own AO / shadow bits), read again every 20 frames: tuning without a restart
+//   RX_VK_RT_PROBE=<frames>        every that many frames, what the mask's programs are drawn with, logged
+// Free when RX_VK_RT is unset: the hooks are not called (rt::on()).
+#include "vk_rt.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "vk_dump.h"
+#include "vk_gprof.h"
+#include "vk_shader.h"
+#include "vk_texture.h"
+
+#include "shaders/rt_ao_apply_comp_spv.h"
+#include "shaders/rt_ao_temporal_comp_spv.h"
+#include "shaders/rt_ao_trace_comp_spv.h"
+#include "shaders/rt_ao_trace_rq_comp_spv.h"
+#include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
+
+namespace mkwvk::rt {
+namespace {
+
+constexpr uint64_t kCombine = 0xd8180bd8c6ecc77bull;   // (Kokiri Forest's draw that completes the light mask: mask_after_draw)
+constexpr uint32_t kBlendMin = 4;                       // (NVN's blend equation MIN, as the mask's draws have it)
+
+int env_int(const char* name, int otherwise) {
+    const char* e = getenv(name);
+    return e && *e ? atoi(e) : otherwise;
+}
+
+struct Image {
+    VkImage image = VK_NULL_HANDLE;
+    VmaAllocation memory = nullptr;
+    VkImageView view = VK_NULL_HANDLE;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    uint32_t width = 0, height = 0;
+};
+
+struct Pipe {
+    VkDescriptorSetLayout set = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    bool tried = false;
+};
+
+/// The pass's numbers (the switches in this file's head)
+struct Tune {
+    float bits = -1;   // (the pass's own AO / shadow bits; < 0: RX_VK_RT's)
+    float ao_rays = 2, ao_radius = 0.8f, ao_strength = 1, ao_power = 1, ao_falloff = 1, ao_steps = 8, ao_thickness = 0.5f, ao_march_radius = 0.4f, ao_march_weight = 0.6f, ao_far = 120, ao_quarter = 1;
+    float sun_soft = 0.5f, shadow_rays = 1, shadow_dist = 300, shadow_bias = 2, shadow_slope = 3;
+    float contact = 0.6f, contact_steps = 24, contact_thickness = 0.2f;
+    float bias = 0.0015f, lift = 0.01f, back = 0.25f, leaf_min = 0.02f, leaf_min_far = 0;
+    float history = 12, history_tol = 0.03f, clamp = 1, filter = 2;
+    float march = 0, hybrid = 1, cutout = 0, cutout_cover = 1;
+    // (vk_rt.h's instance masks, for rays that honour opacity micromaps. The AO: the solid world, the characters, the
+    // alpha-tested cards and the mesh-shader foliage (both cut by their alpha in the structure), 0x17. The sun: those and
+    // what only the cascades drew, the casters outside the view, 0x1f. (The dark foreground once blamed on kCascade's
+    // shadow blockers was the environment probe's mesh draws in the top level, scene's 10230f9: with it the Kokiri spawn
+    // reads the same with and without kCascade.) kLate (sheets over the paths, a frame late) is in neither)
+    // (kCaster, scene's a736075: the world's geometry outside the camera's view, what stands behind or over the camera
+    // between a point and the sun: the sun's alone, 0x9f)
+    float ao_mask = kOpaque | kCutout | kSkinned | kFoliage,
+          // (0xdf, all of them. Measured in Hyrule Field by leaving classes out: the gorge's exit needs kCaster, the walls
+          // outside the view (98 % of the game's sunlight kept with it, 142-149 % without); inside the tunnel next to it
+          // kCaster and kCascade each take light the game shows (41-43 % with either, 72 % with neither), and no mask serves
+          // both places: the tunnel is left to the sun gate, which keeps the game's own shadow there)
+          shadow_mask = kOpaque | kCutout | kSkinned | kCascade | kFoliage | kBlocker | kCaster;
+    float sun_gate[4] = {0.6f, 0.85f, 1.15f, 1.25f}, sun_log = 0, sun_gate_far = 80;   // (sun_log, RX_VK_RT_SUN_LOG=1: the share logged every 120 frames)
+    float force[4] = {-1, -1, -1, -1};
+    int chan[4] = {-1, -1, -1, -1};   // (< 0: channels_default)
+    int debug = 0;
+};
+
+struct State {
+    std::mutex mu;
+    View view;
+    bool have_last = false;
+    float last_vp[16]{};      // (the frame before's view-projection, as drawn)
+    float last_jitter[2]{};
+    uint64_t last_frame = 0;
+    uint64_t depth_gen = 0;   // (texture_destroy_generation when the depth was taken)
+    bool told = false;
+    // (the pass)
+    Tune tune;
+    bool tune_read = false;
+    uint64_t tune_frame = 0;
+    Pipe trace, trace_rq, temporal, apply;
+    VkSampler point = VK_NULL_HANDLE;
+    Image cur, nrm, hist[2], tmp[2];
+    int hist_at = 0;              // (the history the last pass wrote)
+    uint64_t pass_frame = 0;      // (the frame it ran in; 0: never)
+    uint64_t passes = 0;
+    int traced = -1;              // (how the last pass traced: 0 the depth march, 1 ray queries)
+    uint64_t combine = 0;         // (the program that completed the mask last: logged when it changes)
+    int bits = -1;                // (what the last pass wrote: kAO | kShadow)
+    struct Upload {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VmaAllocation memory = nullptr;
+        void* map = nullptr;
+    } uploads[8];                 // (the parameters: a ring, one in use stays so for the frames in flight)
+    int upload_at = 0;
+    // (the sun gate: the frame's sunlight with the game's own shadow and with the traced one, summed by rt_ao_apply.comp into
+    // a buffer the CPU reads a frame later; what share the traced one keeps, smoothed; how much of it is let in)
+    Upload sums;
+    float sun_kept = 1.0f, sun_gate = 1.0f;
+    bool sun_on = true;
+    int sun_past = 0;             // (frames in a row the reading asked for the other side)
+    float sun_eye[3]{}, sun_dir[3]{};   // (the frame before's eye and view axis: a cut is not read)
+    int sun_told = -1;
+    uint64_t sun_told_frame = 0;
+    Upload no_materials;          // (4096 records of 1: bound while the scene part has no materials yet)
+    VkImageView depth_view = VK_NULL_HANDLE, mask_view = VK_NULL_HANDLE;
+    VkImage depth_image = VK_NULL_HANDLE, mask_image = VK_NULL_HANDLE;
+    uint32_t mask_level = 0, mask_layer = 0;
+    uint64_t views_gen = 0;
+    struct Dead { uint64_t frame; std::function<void()> free; };
+    std::vector<Dead> dead;       // (what work in flight may still use: freed a few frames on)
+    const char* reason = nullptr;
+};
+State& st() {
+    static State& s = *new State;
+    return s;
+}
+
+/// A 4 x 4 inverse in doubles (row major either way), as vk_dlss.cpp's fg_inverse: the view-projection's far plane is 1e5 away
+/// and its near 0.1, which floats do not invert to a pixel
+bool inverse(const float* m, double* inv) {
+    double a[16];
+    for (int i = 0; i < 16; i++) a[i] = m[i];
+    inv[0] = a[5] * a[10] * a[15] - a[5] * a[11] * a[14] - a[9] * a[6] * a[15] + a[9] * a[7] * a[14] + a[13] * a[6] * a[11] - a[13] * a[7] * a[10];
+    inv[4] = -a[4] * a[10] * a[15] + a[4] * a[11] * a[14] + a[8] * a[6] * a[15] - a[8] * a[7] * a[14] - a[12] * a[6] * a[11] + a[12] * a[7] * a[10];
+    inv[8] = a[4] * a[9] * a[15] - a[4] * a[11] * a[13] - a[8] * a[5] * a[15] + a[8] * a[7] * a[13] + a[12] * a[5] * a[11] - a[12] * a[7] * a[9];
+    inv[12] = -a[4] * a[9] * a[14] + a[4] * a[10] * a[13] + a[8] * a[5] * a[14] - a[8] * a[6] * a[13] - a[12] * a[5] * a[10] + a[12] * a[6] * a[9];
+    inv[1] = -a[1] * a[10] * a[15] + a[1] * a[11] * a[14] + a[9] * a[2] * a[15] - a[9] * a[3] * a[14] - a[13] * a[2] * a[11] + a[13] * a[3] * a[10];
+    inv[5] = a[0] * a[10] * a[15] - a[0] * a[11] * a[14] - a[8] * a[2] * a[15] + a[8] * a[3] * a[14] + a[12] * a[2] * a[11] - a[12] * a[3] * a[10];
+    inv[9] = -a[0] * a[9] * a[15] + a[0] * a[11] * a[13] + a[8] * a[1] * a[15] - a[8] * a[3] * a[13] - a[12] * a[1] * a[11] + a[12] * a[3] * a[9];
+    inv[13] = a[0] * a[9] * a[14] - a[0] * a[10] * a[13] - a[8] * a[1] * a[14] + a[8] * a[2] * a[13] + a[12] * a[1] * a[10] - a[12] * a[2] * a[9];
+    inv[2] = a[1] * a[6] * a[15] - a[1] * a[7] * a[14] - a[5] * a[2] * a[15] + a[5] * a[3] * a[14] + a[13] * a[2] * a[7] - a[13] * a[3] * a[6];
+    inv[6] = -a[0] * a[6] * a[15] + a[0] * a[7] * a[14] + a[4] * a[2] * a[15] - a[4] * a[3] * a[14] - a[12] * a[2] * a[7] + a[12] * a[3] * a[6];
+    inv[10] = a[0] * a[5] * a[15] - a[0] * a[7] * a[13] - a[4] * a[1] * a[15] + a[4] * a[3] * a[13] + a[12] * a[1] * a[7] - a[12] * a[3] * a[5];
+    inv[14] = -a[0] * a[5] * a[14] + a[0] * a[6] * a[13] + a[4] * a[1] * a[14] - a[4] * a[2] * a[13] - a[12] * a[1] * a[6] + a[12] * a[2] * a[5];
+    inv[3] = -a[1] * a[6] * a[11] + a[1] * a[7] * a[10] + a[5] * a[2] * a[11] - a[5] * a[3] * a[10] - a[9] * a[2] * a[7] + a[9] * a[3] * a[6];
+    inv[7] = a[0] * a[6] * a[11] - a[0] * a[7] * a[10] - a[4] * a[2] * a[11] + a[4] * a[3] * a[10] + a[8] * a[2] * a[7] - a[8] * a[3] * a[6];
+    inv[11] = -a[0] * a[5] * a[11] + a[0] * a[7] * a[9] + a[4] * a[1] * a[11] - a[4] * a[3] * a[9] - a[8] * a[1] * a[7] + a[8] * a[3] * a[5];
+    inv[15] = a[0] * a[5] * a[10] - a[0] * a[6] * a[9] - a[4] * a[1] * a[10] + a[4] * a[2] * a[9] + a[8] * a[1] * a[6] - a[8] * a[2] * a[5];
+    const double det = a[0] * inv[0] + a[1] * inv[4] + a[2] * inv[8] + a[3] * inv[12];
+    if (!(det > 1e-30 || det < -1e-30) || !std::isfinite(det)) return false;
+    for (int i = 0; i < 16; i++) inv[i] /= det;
+    return true;
+}
+
+// ---- RX_VK_RT_PROBE=<frames>: every that many frames, what the programs of the mask are drawn with, logged ----------------
+int probe_every() {
+    static const int n = env_int("RX_VK_RT_PROBE", 0);
+    return n;
+}
+bool probe_frame() {
+    const int n = probe_every();
+    return n > 0 && texture_frame_no() % (uint64_t)n == (uint64_t)n / 2;
+}
+void probe_floats(const char* what, uint64_t addr, uint64_t size, uint32_t first, uint32_t count) {
+    if (!addr || (uint64_t)(first + count) * 4 > size) return;
+    std::vector<float> f(count);
+    if (!memory_read_as_submitted(addr + (uint64_t)first * 4, f.data(), (uint64_t)count * 4)) return;
+    std::string line;
+    char b[48];
+    for (uint32_t i = 0; i < count; i++) {
+        if (i % 4 == 0) snprintf(b, sizeof b, " [%u]", first + i), line += b;
+        snprintf(b, sizeof b, " %.6g", f[i]), line += b;
+    }
+    logf("vk: rt-probe %s +%#x:%s", what, first * 4, line.c_str());
+}
+void probe_draw(const NvnState& s, const Program& p, const DrawTargets& at) {
+    static uint64_t frame = 0;
+    static int cascades = 0, scenes = 0, lights = 0;
+    static uint64_t seen[64];
+    static int nseen = 0;
+    const uint64_t now = texture_frame_no();
+    if (now != frame) frame = now, cascades = scenes = lights = nseen = 0;
+    const auto once = [&] {
+        for (int i = 0; i < nseen; i++)
+            if (seen[i] == p.key) return false;
+        if (nseen < 64) seen[nseen++] = p.key;
+        return true;
+    };
+    const nvn_p_bind_buf& v0 = s.ubo[0][0];
+    char head[200];
+    snprintf(head, sizeof head, "f%llu prog %016llx %ux%u n%d c0 fmt %d depth fmt %d layer %u", (unsigned long long)now,
+             (unsigned long long)p.key, at.width, at.height, at.n, (int)at.color_format[0], (int)at.depth_format, at.depth_layer);
+    if (!at.n && at.depth && at.depth_format == VK_FORMAT_D16_UNORM && cascades < 4 && once()) {   // (a cascade's pass)
+        cascades++;
+        logf("vk: rt-probe cascade %s vs ubo0 %#llx+%#llx", head, (unsigned long long)v0.addr, (unsigned long long)v0.size);
+        probe_floats("cascade vs0", v0.addr, v0.size, 0, 0x130 / 4);
+    }
+    if (at.n && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && at.depth && at.width >= 1280 && scenes < 1) {
+        scenes++;
+        logf("vk: rt-probe scene %s vs ubo0 %#llx+%#llx", head, (unsigned long long)v0.addr, (unsigned long long)v0.size);
+        probe_floats("scene vs0", v0.addr, v0.size, 0, 0x130 / 4);
+    }
+    const bool mask_prog = at.n && at.color_format[0] == VK_FORMAT_R8G8B8A8_UNORM && st().view.valid &&
+                           at.width == st().view.width && at.height == st().view.height;
+    const bool light_prog = p.key == 0x1a8719e2daaab273ull || p.key == 0xb41334d638259d9eull;
+    if ((mask_prog || (light_prog && lights < 2)) && once()) {
+        if (light_prog) lights++;
+        uint64_t blend0 = 0;
+        std::memcpy(&blend0, &s.blend[0], sizeof blend0);
+        uint32_t color = 0;
+        std::memcpy(&color, &s.color, sizeof color);
+        logf("vk: rt-probe %s %s blend0 %#llx (src_rgb %u dst_rgb %u eq_rgb %u src_a %u dst_a %u eq_a %u) color %#x chmask %#x; "
+             "textures:%s", mask_prog ? "mask" : "light", head, (unsigned long long)blend0, (unsigned)s.blend[0].src_rgb,
+             (unsigned)s.blend[0].dst_rgb, (unsigned)s.blend[0].eq_rgb, (unsigned)s.blend[0].src_a, (unsigned)s.blend[0].dst_a,
+             (unsigned)s.blend[0].eq_a, color, s.chmask.mask, program_textures(s, p).c_str());
+        for (int i = 0; i < 6; i++)
+            if (s.ubo[1][i].addr)
+                logf("vk: rt-probe   fs ubo%d %#llx+%#llx", i, (unsigned long long)s.ubo[1][i].addr, (unsigned long long)s.ubo[1][i].size);
+        if (p.key == kCombine) {
+            const nvn_p_bind_buf &c3 = s.ubo[1][0], &c4 = s.ubo[1][1], &c5 = s.ubo[1][2];
+            probe_floats("combine c3", c3.addr, c3.size, 0, 80);
+            probe_floats("combine c3", c3.addr, c3.size, 480, 4);
+            probe_floats("combine c3", c3.addr, c3.size, 3084, 100);
+            probe_floats("combine c4", c4.addr, c4.size, 88, 8);
+            probe_floats("combine c4", c4.addr, c4.size, 252, 16);
+            probe_floats("combine c4", c4.addr, c4.size, 444, 8);
+            probe_floats("combine c5", c5.addr, c5.size, 0, 12);
+        }
+    }
+}
+
+// ---- the pass's switches ------------------------------------------------------------------------------------------------
+struct Named { const char* name; float Tune::* field; };
+const Named kNamed[] = {
+    {"BITS", &Tune::bits}, {"AO_RAYS", &Tune::ao_rays}, {"AO_RADIUS", &Tune::ao_radius}, {"AO_STRENGTH", &Tune::ao_strength},
+    {"AO_POWER", &Tune::ao_power}, {"AO_FALLOFF", &Tune::ao_falloff}, {"AO_STEPS", &Tune::ao_steps},
+    {"AO_THICKNESS", &Tune::ao_thickness}, {"AO_MARCH_RADIUS", &Tune::ao_march_radius}, {"AO_MARCH_WEIGHT", &Tune::ao_march_weight}, {"LIFT", &Tune::lift}, {"SUN_LOG", &Tune::sun_log}, {"SUN_GATE_FAR", &Tune::sun_gate_far}, {"BACK", &Tune::back}, {"LEAF_MIN", &Tune::leaf_min}, {"LEAF_MIN_FAR", &Tune::leaf_min_far}, {"AO_FAR", &Tune::ao_far}, {"AO_QUARTER", &Tune::ao_quarter}, {"SUN_SOFT", &Tune::sun_soft}, {"SHADOW_RAYS", &Tune::shadow_rays},
+    {"SHADOW_DIST", &Tune::shadow_dist}, {"SHADOW_BIAS", &Tune::shadow_bias}, {"SHADOW_SLOPE", &Tune::shadow_slope},
+    {"CONTACT", &Tune::contact}, {"CONTACT_STEPS", &Tune::contact_steps}, {"CONTACT_THICKNESS", &Tune::contact_thickness},
+    {"BIAS", &Tune::bias}, {"HISTORY", &Tune::history}, {"HISTORY_TOL", &Tune::history_tol}, {"CLAMP", &Tune::clamp},
+    {"FILTER", &Tune::filter}, {"MARCH", &Tune::march}, {"HYBRID", &Tune::hybrid}, {"CUTOUT", &Tune::cutout}, {"CUTOUT_COVER", &Tune::cutout_cover}, {"AO_MASK", &Tune::ao_mask}, {"SHADOW_MASK", &Tune::shadow_mask},
+};
+int debug_of(const char* name) {   // (shaders/rt_ao_common.glsl kDebug*)
+    static const char* const names[] = {"", "worldpos", "normal", "ao", "shadow", "depth", "mask_r", "mask_g", "mask_b", "mask_a",
+                                        "count", "ao_raw", "shadow_raw"};
+    for (int i = 1; i < (int)(sizeof names / sizeof names[0]); i++)
+        if (!strcmp(name, names[i])) return i;
+    return 0;
+}
+void tune_set(Tune& t, const char* name, const char* value) {
+    for (const Named& n : kNamed)
+        if (!strcmp(n.name, name)) {
+            const float v = (float)atof(value);
+            if (std::isfinite(v)) t.*n.field = v;
+            return;
+        }
+    if (!strcmp(name, "CHANNELS")) {
+        for (int i = 0; i < 4 && value[i]; i++) t.chan[i] = value[i] >= '0' && value[i] <= '5' ? value[i] - '0' : -1;
+    } else if (!strcmp(name, "FORCE")) {
+        const char* q = value;
+        for (int i = 0; i < 4 && *q; i++) {
+            char* end;
+            const float v = strtof(q, &end);
+            if (end == q) break;
+            t.force[i] = std::isfinite(v) ? v : -1.0f;
+            q = *end ? end + 1 : end;
+        }
+    } else if (!strcmp(name, "SUN_GATE")) {
+        const int n = sscanf(value, "%f,%f,%f,%f", &t.sun_gate[0], &t.sun_gate[1], &t.sun_gate[2], &t.sun_gate[3]);
+        if (n < 2) t.sun_gate[1] = t.sun_gate[0] + 0.25f;
+        if (n < 4) t.sun_gate[2] = 1.15f, t.sun_gate[3] = 1.25f;
+    } else if (!strcmp(name, "DEBUG")) {
+        t.debug = debug_of(value);
+    }
+}
+/// The switches of this file's head, from the environment
+void tune_env(Tune& t) {
+    char name[64];
+    for (const Named& n : kNamed) {
+        snprintf(name, sizeof name, "RX_VK_RT_%s", n.name);
+        if (!strcmp(n.name, "BITS")) continue;   // (RX_VK_RT itself)
+        if (const char* e = getenv(name); e && *e) tune_set(t, n.name, e);
+    }
+    if (const char* e = getenv("RX_VK_RT_CHANNELS")) tune_set(t, "CHANNELS", e);
+    if (const char* e = getenv("RX_VK_RT_FORCE")) tune_set(t, "FORCE", e);
+    if (const char* e = getenv("RX_VK_RT_SUN_GATE")) tune_set(t, "SUN_GATE", e);
+    t.debug = debug_of(debug_view());
+}
+/// RX_VK_RT_TUNE's file over them: "NAME=value" lines ('#': a comment)
+void tune_file(Tune& t, const char* path) {
+    FILE* f = fopen(path, "r");
+    if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof line, f)) {
+        char* q = line;
+        while (*q == ' ' || *q == '\t') q++;
+        if (*q == '#' || *q == '\r' || *q == '\n' || !*q) continue;
+        char* eq = strchr(q, '=');
+        if (!eq) continue;
+        *eq = 0;
+        char* v = eq + 1;
+        for (char* e = v + strlen(v); e > v && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' '); e--) e[-1] = 0;
+        tune_set(t, q, v);
+    }
+    fclose(f);
+}
+
+/// What goes into the mask's channels (kChan* of shaders/rt_ao_common.glsl) when RX_VK_RT_CHANNELS does not say.
+/// r: the AO takes the SSAO's place outright.
+/// a: the sun's shadow traced against the top level takes the place of the static world's shadow map: the same shadows
+/// (the two pictures agree to the texel on walls and roofs), without the map's blur or its 25 m range. Marched against the
+/// depth buffer it only knows what is in view, so the darker of it and the map's stays.
+/// g and b, the cascades and the characters' own maps, stay the game's: they hold what the top level does not yet (the
+/// characters, casters outside the view, leaves with their alpha), and the sun is multiplied by all three, so their shadows
+/// are in the picture either way. With a top level that holds everything, RX_VK_RT_CHANNELS=1353 is ray tracing alone
+/// With the foliage in the top level (the game run with RX_VK_MESH_SHADERS=compute: the grass, the leaves and the
+/// alpha-tested cards, cut by their alpha) the rays have the cascades' casters: the traced shadow takes g's place too, and
+/// every sun shadow in the picture is the rays'. Measured live at the Kokiri spawn after scene's 10230f9 (the environment
+/// probe's mesh draws had been in the top level, misplaced over the foreground: 43-65 % kept before it): the rays alone keep
+/// 109-111 % of the game's sunlight, a alone 97 %; walking, 110-149 % (over 100: shadows of the game's that the rays do not
+/// have). Native mesh shaders: no foliage in the top level, g stays the cascades'
+bool foliage_traced() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_MESH_SHADERS");
+        return e && !strcmp(e, "compute");
+    }();
+    return on;
+}
+void channels_default(int bits, bool traced, int chan[4]) {
+    chan[0] = bits & kAO ? 1 : 0;
+    chan[1] = bits & kShadow && traced && foliage_traced() ? 3 : 0;
+    chan[2] = 0;
+    chan[3] = bits & kShadow ? (traced ? 3 : 4) : 0;
+}
+
+// ---- the pass's images, views and pipelines -------------------------------------------------------------------------------
+void later(std::function<void()> f) { st().dead.push_back({texture_frame_no(), std::move(f)}); }
+void free_dead() {
+    State& s = st();
+    const uint64_t now = texture_frame_no();
+    for (size_t i = 0; i < s.dead.size();) {
+        if (now - s.dead[i].frame > 4) {
+            s.dead[i].free();
+            s.dead[i] = std::move(s.dead.back());
+            s.dead.pop_back();
+        } else {
+            i++;
+        }
+    }
+}
+
+/// An image of ours at the scene's size, made again when that changes and cleared when made (a history's count of 0)
+bool make_image(VkCommandBuffer cmd, Image& im, VkFormat format, uint32_t w, uint32_t h, bool* fresh) {
+    if (im.image && im.format == format && im.width == w && im.height == h) return true;
+    if (im.image) {
+        const Image old = im;
+        later([old] {
+            vkDestroyImageView(dev.device, old.view, nullptr);
+            destroy_image(old.image, old.memory);
+        });
+        im = {};
+    }
+    VkImageCreateInfo ic{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ic.imageType = VK_IMAGE_TYPE_2D, ic.format = format, ic.extent = {w, h, 1}, ic.mipLevels = 1, ic.arrayLayers = 1;
+    ic.samples = VK_SAMPLE_COUNT_1_BIT, ic.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ic.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (!create_image(ic, im.image, im.memory)) return im = {}, false;
+    VkImageViewCreateInfo vc{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vc.image = im.image, vc.viewType = VK_IMAGE_VIEW_TYPE_2D, vc.format = format;
+    vc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (vkCreateImageView(dev.device, &vc, nullptr, &im.view) != VK_SUCCESS) {
+        destroy_image(im.image, im.memory);
+        return im = {}, false;
+    }
+    im.format = format, im.width = w, im.height = h;
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};   // (UNDEFINED -> GENERAL, once)
+    b.srcStageMask = VK_PIPELINE_STAGE_2_NONE, b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = im.image, b.subresourceRange = vc.subresourceRange;
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.imageMemoryBarrierCount = 1, di.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &di);
+    const VkClearColorValue zero{};
+    vkCmdClearColorImage(cmd, im.image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &vc.subresourceRange);
+    *fresh = true;
+    return true;
+}
+
+/// One compute pipeline with push descriptors, tried once
+bool make_pipe(Pipe& p, const uint32_t* code, size_t size, const VkDescriptorType* types, uint32_t n, uint32_t push, const char* what) {
+    if (p.pipe) return true;
+    if (p.tried) return false;
+    p.tried = true;
+    VkDescriptorSetLayoutBinding b[8]{};
+    for (uint32_t i = 0; i < n; i++) b[i] = {i, types[i], 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+    li.bindingCount = n, li.pBindings = b;
+    if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &p.set) != VK_SUCCESS) return false;
+    const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, push};
+    VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pi.setLayoutCount = 1, pi.pSetLayouts = &p.set;
+    if (push) pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
+    if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &p.layout) != VK_SUCCESS) return false;
+    VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    mi.codeSize = size, mi.pCode = code;
+    VkShaderModule m = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) return false;
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
+    ci.layout = p.layout;
+    const VkResult r = vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &p.pipe);
+    vkDestroyShaderModule(dev.device, m, nullptr);
+    if (r != VK_SUCCESS) {
+        logf("vk: rt mask: the %s pipeline was not made (%d)", what, (int)r);
+        return p.pipe = VK_NULL_HANDLE, false;
+    }
+    return true;
+}
+
+constexpr VkDescriptorType kU = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kS = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                           kI = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kA = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+
+bool make_pipes() {
+    State& k = st();
+    const VkDescriptorType trace[4] = {kU, kS, kI, kI}, temporal[5] = {kU, kS, kS, kS, kI}, apply[7] = {kU, kS, kS, kI, kI, kS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+    if (!make_pipe(k.trace, RT_AO_TRACE_COMP_SPV, sizeof RT_AO_TRACE_COMP_SPV, trace, 4, 0, "depth march") ||
+        !make_pipe(k.temporal, RT_AO_TEMPORAL_COMP_SPV, sizeof RT_AO_TEMPORAL_COMP_SPV, temporal, 5, 0, "history") ||
+        !make_pipe(k.apply, RT_AO_APPLY_COMP_SPV, sizeof RT_AO_APPLY_COMP_SPV, apply, 7, 8, "filter"))
+        return false;
+    if (!k.point) {
+        VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        si.magFilter = si.minFilter = VK_FILTER_NEAREST;
+        si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        if (vkCreateSampler(dev.device, &si, nullptr, &k.point) != VK_SUCCESS) return k.point = VK_NULL_HANDLE, false;
+    }
+    return true;
+}
+/// The ray query build of the trace: only where the scene part enabled ray queries on the device (scene_supported)
+bool make_rq_pipe() {
+    const VkDescriptorType types[6] = {kU, kS, kI, kI, kA, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+    return make_pipe(st().trace_rq, RT_AO_TRACE_RQ_COMP_SPV, sizeof RT_AO_TRACE_RQ_COMP_SPV, types, 6, 0, "ray query");
+}
+
+/// The scene depth's view for sampling and the mask's for storing, kept while they are the same images and no texture went
+bool make_views(Texture* depth, Texture* mask, uint32_t level, uint32_t layer) {
+    State& k = st();
+    const uint64_t gen = texture_destroy_generation();
+    if (k.views_gen != gen || k.depth_image != depth->image || k.mask_image != mask->image || k.mask_level != level ||
+        k.mask_layer != layer) {
+        const VkImageView d = k.depth_view, m = k.mask_view;
+        if (d || m)
+            later([d, m] {
+                if (d) vkDestroyImageView(dev.device, d, nullptr);
+                if (m) vkDestroyImageView(dev.device, m, nullptr);
+            });
+        k.depth_view = k.mask_view = VK_NULL_HANDLE;
+        k.depth_image = k.mask_image = VK_NULL_HANDLE;
+        VkImageViewCreateInfo vc{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vc.image = depth->image, vc.viewType = VK_IMAGE_VIEW_TYPE_2D, vc.format = depth->format;
+        vc.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+        if (vkCreateImageView(dev.device, &vc, nullptr, &k.depth_view) != VK_SUCCESS) return k.depth_view = VK_NULL_HANDLE, false;
+        vc.image = mask->image, vc.format = VK_FORMAT_R8G8B8A8_UNORM;
+        vc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level, 1, layer, 1};
+        if (vkCreateImageView(dev.device, &vc, nullptr, &k.mask_view) != VK_SUCCESS) {
+            vkDestroyImageView(dev.device, k.depth_view, nullptr);
+            return k.depth_view = k.mask_view = VK_NULL_HANDLE, false;
+        }
+        k.depth_image = depth->image, k.mask_image = mask->image, k.mask_level = level, k.mask_layer = layer, k.views_gen = gen;
+    }
+    return true;
+}
+
+/// shaders/rt_ao_common.glsl's RtMaskParams (std140: every member a multiple of 16 bytes)
+struct Params {
+    float inv_view_proj[16], view_proj[16], prev_view_proj[16];
+    float eye[4], sun[4], depth_ab[4];
+    int32_t size_frame[4];
+    float ao[4], ao2[4], shadow[4], shadow2[4], temporal[4], force[4];
+    int32_t mode[4], chan[4];
+    float extra[4], extra2[4];
+};
+static_assert(sizeof(Params) == 416, "RtMaskParams");
+
+void not_now(const char* why) {   // (why, when it changes)
+    State& k = st();
+    if (why != k.reason) logf("vk: rt mask: the game's own mask stays (%s)", why), k.reason = why;
+}
+
+struct Bind {
+    VkWriteDescriptorSet w[8]{};
+    VkDescriptorImageInfo image[8]{};
+    VkDescriptorBufferInfo buffer{};
+    VkWriteDescriptorSetAccelerationStructureKHR as{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
+    VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;
+    uint32_t n = 0;
+    VkWriteDescriptorSet& next(VkDescriptorType type) {
+        VkWriteDescriptorSet& x = w[n];
+        x.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, x.dstBinding = n, x.descriptorCount = 1, x.descriptorType = type;
+        return n++, x;
+    }
+    void params(VkBuffer b) { buffer = {b, 0, sizeof(Params)}, next(kU).pBufferInfo = &buffer; }
+    void sampled(VkImageView v) { image[n] = {st().point, v, VK_IMAGE_LAYOUT_GENERAL}, w[n].pImageInfo = &image[n], next(kS); }
+    void stored(VkImageView v) { image[n] = {VK_NULL_HANDLE, v, VK_IMAGE_LAYOUT_GENERAL}, w[n].pImageInfo = &image[n], next(kI); }
+    VkDescriptorBufferInfo records{};
+    void stored_buffer(VkBuffer b, VkDeviceSize bytes) {
+        records = {b, 0, bytes}, next(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).pBufferInfo = &records;
+    }
+    void scene(VkAccelerationStructureKHR a) {
+        tlas = a, as.accelerationStructureCount = 1, as.pAccelerationStructures = &tlas;
+        next(kA).pNext = &as;
+    }
+};
+
+/// The pass, after the combine's draw (its render pass still open): the mask's AO and sun shadow from this frame's rays
+void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun) {
+    State& k = st();
+    const uint64_t now = texture_frame_no();
+    if (k.pass_frame == now) return;   // (once a frame: the first combine is the scene's)
+    static Tune base;
+    static const char* const tune_path = getenv("RX_VK_RT_TUNE");
+    if (!k.tune_read) tune_env(base), k.tune = base, k.tune_read = true;
+    if (tune_path && *tune_path && now - k.tune_frame >= 20) k.tune = base, tune_file(k.tune, tune_path), k.tune_frame = now;
+    const Tune& t = k.tune;
+    const int bits = (t.bits >= 0 ? (int)t.bits : mode()) & (sun && k.view.sun_known ? kAO | kShadow : kAO);
+    const bool forced = t.force[0] >= 0 || t.force[1] >= 0 || t.force[2] >= 0 || t.force[3] >= 0;
+    if (!bits && !t.debug && !forced) return;
+    Texture* mask = at.color[0];
+    if (!at.n || !mask || !mask->image || mask->format != VK_FORMAT_R8G8B8A8_UNORM || !(mask->usage & VK_IMAGE_USAGE_STORAGE_BIT))
+        return not_now("the mask is not an RGBA8 image a compute pass can store into");
+    const View& v = k.view;
+    if (!v.valid || v.frame != now || !v.depth || !v.depth->image || k.depth_gen != texture_destroy_generation())
+        return not_now("no view of this frame");
+    const uint32_t level = at.color_level[0], layer = at.color_layer[0];
+    const uint32_t w = std::max(1u, mask->width >> level), h = std::max(1u, mask->height >> level);
+    if (w != v.width || h != v.height) return not_now("the mask is not the scene's size");
+    if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR) return not_now("no push descriptors");
+    if (!make_pipes()) return not_now("its pipelines were not made");
+    end_pass(cmd);   // (everything below is outside a render pass)
+    if (!make_views(v.depth, mask, level, layer)) return not_now("no view of the depth or the mask");
+    bool fresh = false;
+    if (!make_image(cmd, k.cur, VK_FORMAT_R16G16B16A16_SFLOAT, w, h, &fresh) ||
+        !make_image(cmd, k.nrm, VK_FORMAT_R16G16_SFLOAT, w, h, &fresh) ||
+        !make_image(cmd, k.hist[0], VK_FORMAT_R16G16B16A16_SFLOAT, w, h, &fresh) ||
+        !make_image(cmd, k.hist[1], VK_FORMAT_R16G16B16A16_SFLOAT, w, h, &fresh) ||
+        !make_image(cmd, k.tmp[0], VK_FORMAT_R16G16B16A16_SFLOAT, w, h, &fresh) ||
+        !make_image(cmd, k.tmp[1], VK_FORMAT_R16G16B16A16_SFLOAT, w, h, &fresh))
+        return not_now("no memory for its images");
+    // (the top level, when the scene part has one this frame: its builds are recorded here, before the rays)
+    VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;
+    if (t.march < 0.5f && scene_supported()) {
+        tlas = scene_tlas(cmd);
+        if (tlas && !make_rq_pipe()) tlas = VK_NULL_HANDLE;
+    }
+    // (the instances' materials, for a cutout's coverage: scene's records; before there are any, records of our own that
+    // say it covers whole)
+    VkDeviceSize materials_bytes = 0;
+    VkBuffer materials = tlas ? scene_materials(&materials_bytes) : VK_NULL_HANDLE;
+    if (tlas && (!materials || materials_bytes < 16)) {
+        if (!k.no_materials.buffer && create_buffer_cached(4096 * 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, k.no_materials.buffer,
+                                                           k.no_materials.memory, &k.no_materials.map)) {
+            for (int i = 0; i < 4096 * 4; i++) ((float*)k.no_materials.map)[i] = 1.0f;
+            flush_mapped(k.no_materials.memory, 4096 * 16);
+        }
+        materials = k.no_materials.buffer, materials_bytes = 4096 * 16;
+        if (!materials) tlas = VK_NULL_HANDLE;
+    }
+    const bool cutouts = tlas && t.cutout >= 0.5f && materials != k.no_materials.buffer;
+    const int traced = tlas ? 1 : 0;
+    const bool same = traced == k.traced;
+    if (!same || bits != k.bits) {
+        logf("vk: rt mask: %ux%u, %s%s%s", w, h, bits & kAO ? "ambient occlusion " : "", bits & kShadow ? "sun shadows " : "",
+             traced ? "traced against the scene's top level" : "marched against the depth buffer (no top level)");
+        k.traced = traced, k.bits = bits;
+    }
+    const bool history = !fresh && same && k.pass_frame && now - k.pass_frame <= 2 && t.history >= 1.5f;
+    k.pass_frame = now, k.passes++, k.reason = nullptr;
+
+    State::Upload& up = k.uploads[k.upload_at];
+    k.upload_at = (k.upload_at + 1) % (int)(sizeof k.uploads / sizeof k.uploads[0]);
+    if (!up.buffer && !create_buffer_cached(sizeof(Params), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, up.buffer, up.memory, &up.map))
+        return up = {}, not_now("no memory for its parameters");
+    Params& q = *(Params*)up.map;
+    std::memcpy(q.inv_view_proj, v.inv_view_proj, 64), std::memcpy(q.view_proj, v.view_proj, 64);
+    std::memcpy(q.prev_view_proj, v.prev_view_proj, 64);
+    for (int i = 0; i < 3; i++) q.eye[i] = v.eye[i], q.sun[i] = v.sun[i];
+    q.eye[3] = std::max(t.ao_march_radius, 0.01f), q.sun[3] = v.sun_known ? 1.0f : 0.0f;
+    q.depth_ab[0] = v.proj[10], q.depth_ab[1] = v.proj[11], q.depth_ab[2] = 1.0f / (float)w, q.depth_ab[3] = 1.0f / (float)h;
+    // (a debug picture shows both, whatever the bits)
+    const int flags = (t.debug ? kAO | kShadow : bits) | (history ? 4 : 0) | (traced ? 8 : 0) | (((int)t.hybrid & 1) ? 16 : 0) |
+                      (((int)t.hybrid & 2) ? 32 : 0) | (cutouts ? 64 : 0) | (t.ao_quarter >= 0.5f ? 128 : 0);
+    q.size_frame[0] = (int32_t)w, q.size_frame[1] = (int32_t)h, q.size_frame[2] = (int32_t)(k.passes & 0xffff), q.size_frame[3] = flags;
+    q.ao[0] = std::max(t.ao_radius, 0.01f), q.ao[1] = t.ao_strength, q.ao[2] = std::max(t.ao_power, 0.01f), q.ao[3] = t.ao_rays;
+    q.ao2[0] = std::max(t.ao_falloff, 0.0f), q.ao2[1] = t.bias, q.ao2[2] = t.ao_steps, q.ao2[3] = t.ao_thickness;
+    q.shadow[0] = t.sun_soft * 0.01745329f, q.shadow[1] = t.shadow_dist, q.shadow[2] = t.shadow_rays, q.shadow[3] = t.shadow_bias;
+    q.shadow2[0] = t.contact, q.shadow2[1] = t.contact_steps, q.shadow2[2] = t.contact_thickness, q.shadow2[3] = t.shadow_slope;
+    q.temporal[0] = t.history, q.temporal[1] = t.history_tol, q.temporal[2] = t.clamp, q.temporal[3] = t.filter;
+    std::memcpy(q.force, t.force, sizeof q.force);
+    q.mode[0] = t.debug, q.mode[1] = (int)(std::clamp(t.cutout_cover, 0.0f, 8.0f) * 256.0f), q.mode[2] = ((int)t.ao_mask & 0xff) | (((int)t.shadow_mask & 0xff) << 8), q.mode[3] = 0;
+    int chan[4];
+    channels_default(bits, traced != 0, chan);
+    for (int i = 0; i < 4; i++) q.chan[i] = t.chan[i] >= 0 ? t.chan[i] : chan[i];
+    q.extra2[0] = std::max(t.leaf_min, 0.0f), q.extra2[1] = std::max(t.leaf_min_far, 0.0f), q.extra2[2] = std::max(t.sun_gate_far, 1.0f), q.extra2[3] = 0;
+    q.extra[0] = std::max(t.lift, 0.0f), q.extra[1] = t.ao_march_weight, q.extra[2] = std::max(t.ao_far, 1.0f), q.extra[3] = t.back;
+    flush_mapped(up.memory, sizeof(Params));
+
+    // (the sun gate. The traced shadow takes the place of the game's static shadow only where it keeps the game's sunlight:
+    // at Lake Hylia the top level has something solid a few metres over the lake's floor, the traced sun kept 4 % of the
+    // sunlight the game's mask shows (Kokiri Forest: 100 %, Kakariko: 95 %), and the lake went dark. Below
+    // RX_VK_RT_SUN_GATE's first number (0.6) of the game's sunlight kept, the game's own value stays; over its second (0.85)
+    // the traced one is written whole)
+    if (!k.sums.buffer && !create_buffer_cached(16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                                k.sums.buffer, k.sums.memory, &k.sums.map))
+        return k.sums = {}, not_now("no memory for its sums");
+    if (bits & kShadow) {
+        invalidate_mapped(k.sums.memory, 16);
+        uint32_t sum[4];
+        std::memcpy(sum, k.sums.map, sizeof sum);   // (the last frame's that finished: the GPU may be a frame behind)
+        // (not on a frame where the camera cut, a teleport or a scene change: the sums are another view's)
+        const float moved = std::abs(v.eye[0] - k.sun_eye[0]) + std::abs(v.eye[1] - k.sun_eye[1]) + std::abs(v.eye[2] - k.sun_eye[2]);
+        const float turned = v.view_mat[8] * k.sun_dir[0] + v.view_mat[9] * k.sun_dir[1] + v.view_mat[10] * k.sun_dir[2];
+        const bool cut = moved > 2.0f || turned < 0.9f;
+        for (int i = 0; i < 3; i++) k.sun_eye[i] = v.eye[i], k.sun_dir[i] = v.view_mat[8 + i];
+        if (cut) k.sun_past = 0;
+        // (enough texels, and enough sunlight in the game's own picture for a share of it to mean something: over 5 % of
+        // the picture lit. Inside Hyrule Field's tunnel the game lights 1.5 % of it, a rock face far outside the mouth, the
+        // rays 0.6 %: "41 % kept" there was one hundredth of the picture, and no reason to take the traced shadow out)
+        if (!cut && sum[2] > 1000 && (float)sum[0] > 0.05f * 255.0f * (float)sum[2]) {
+            const float kept = std::min((float)sum[1] / (float)sum[0], 1.5f);
+            k.sun_kept += (kept - k.sun_kept) * 0.1f;
+        }
+        // (two thresholds and a state between them, so the shadow cannot flip back and forth at one: off under the first, on
+        // again only over the second; and the change itself is blended over ten frames, not a pop)
+        const float lo = t.sun_gate[0], hi = std::max(t.sun_gate[1], lo + 0.01f);
+        const bool was = k.sun_on;
+        // (and the other side: well over the game's sunlight kept, the rays leave lit what the game shadows, casters they do
+        // not have. Off over the gate's fourth number (1.25), on again under its third (1.15))
+        const float top_on = t.sun_gate[2], top_off = std::max(t.sun_gate[3], top_on + 0.01f);
+        // (and only after eight frames in a row past a threshold: a frame's spike at a tune change does not flip it)
+        const bool want = lo <= 0 ? true : k.sun_kept < lo || k.sun_kept > top_off ? false
+                                         : k.sun_kept > hi && k.sun_kept < top_on ? true : k.sun_on;
+        k.sun_past = want != k.sun_on ? k.sun_past + 1 : 0;
+        if (k.sun_past >= 8 || lo <= 0) k.sun_on = want, k.sun_past = 0;
+        k.sun_gate = std::clamp(k.sun_gate + (k.sun_on ? 0.1f : -0.1f), 0.0f, 1.0f);
+        // (logged with the place: when it changes side, and every 120 frames while the rays keep under 90 %)
+        const bool low = (k.sun_kept < 0.9f || t.sun_log >= 0.5f) && now - k.sun_told_frame >= 120;
+        if (was != k.sun_on || k.sun_told < 0 || low) {
+            logf("vk: rt mask: the traced sun keeps %.0f %% of the game's sunlight here (eye %.1f %.1f %.1f, looking %.2f %.2f %.2f): %s",
+                 k.sun_kept * 100.0f, v.eye[0], v.eye[1], v.eye[2], -v.view_mat[8], -v.view_mat[9], -v.view_mat[10],
+                 k.sun_on ? "written" : "not written, the game's own shadow stays");
+            k.sun_told = k.sun_on ? 2 : 0, k.sun_told_frame = now;
+        }
+        vkCmdFillBuffer(cmd, k.sums.buffer, 0, 16, 0);
+    }
+    q.mode[3] = (int)(k.sun_gate * 256.0f + 0.5f);
+    flush_mapped(up.memory, sizeof(Params));
+    const uint32_t gx = (w + 7) / 8, gy = (h + 7) / 8;
+    const int nxt = k.hist_at ^ 1;
+    full_barrier(cmd, "rt mask");   // (after the combine's write of the mask, the pre-pass's of the depth, the top level's builds)
+    if (dump_on()) dump_image(cmd, mask, level, layer, "rt-mask before");
+    {   // (this frame's rays)
+        GprofSpan span(cmd, "rt mask: rays");   // (RX_VK_PASS_TIMING: each of the three stages its own span)
+        const Pipe& p = traced ? k.trace_rq : k.trace;
+        Bind b;
+        b.params(up.buffer), b.sampled(k.depth_view), b.stored(k.cur.view), b.stored(k.nrm.view);
+        if (traced) b.scene(tlas), b.stored_buffer(materials, materials_bytes);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipe);
+        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, b.n, b.w);
+        vkCmdDispatch(cmd, gx, gy, 1);
+    }
+    full_barrier(cmd, "rt mask");
+    {   // (joined with the frames before)
+        GprofSpan span(cmd, "rt mask: history");
+        Bind b;
+        b.params(up.buffer), b.sampled(k.depth_view), b.sampled(k.cur.view), b.sampled(k.hist[k.hist_at].view);
+        b.stored(k.hist[nxt].view);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.temporal.pipe);
+        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.temporal.layout, 0, b.n, b.w);
+        vkCmdDispatch(cmd, gx, gy, 1);
+    }
+    k.hist_at = nxt;
+    {   // (smoothed, step by step; the last step writes the mask)
+        GprofSpan span(cmd, "rt mask: filter and write");
+        const int steps = std::clamp((int)t.filter, 0, 4);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.apply.pipe);
+        for (int i = 0; i < std::max(steps, 1); i++) {
+            full_barrier(cmd, "rt mask");
+            Bind b;
+            b.params(up.buffer), b.sampled(i == 0 ? k.hist[nxt].view : k.tmp[(i - 1) & 1].view), b.sampled(k.nrm.view);
+            b.stored(k.tmp[i & 1].view), b.stored(k.mask_view), b.sampled(k.cur.view);
+            b.stored_buffer(k.sums.buffer, 16);
+            const int32_t pc[2] = {steps ? 1 << i : 0, i == std::max(steps, 1) - 1 ? 1 : 0};
+            vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.apply.layout, 0, b.n, b.w);
+            vkCmdPushConstants(cmd, k.apply.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+            vkCmdDispatch(cmd, gx, gy, 1);
+        }
+    }
+    // (what bind_descriptors remembers pushing is not what is bound now: the next dispatch pushes all again; mask_stabilize)
+    descriptors_disturbed();
+    full_barrier(cmd, "rt mask");   // (before the lighting draws sample the mask)
+    if (dump_on()) dump_image(cmd, mask, level, layer, "rt-mask after");
+}
+
+} // namespace
+
+const View& view() { return st().view; }
+
+/// The scene's camera, from a draw into the scene's colour and depth targets (vk_temporal.cpp's temporal_note_scene_draw, its
+/// checks): the vertex stage's uniform buffer 3 (NVN's binding 0) holds the view at 0 (3 x 4), the view-projection at 0x30,
+/// the projection at 0x70 (its w row 0 0 -1 0), the target's size at 0x120. The largest such target of a frame is the scene;
+/// the depth pre-pass draws into it first (colour bound, not written), so the view is this frame's before the mask is made
+void mask_note_draw(const NvnState& s, const Program& p, const DrawArgs&, const DrawTargets& at) {
+    if (probe_every() && probe_frame()) probe_draw(s, p, at);
+    if (!at.n || !at.color[0] || !at.depth || at.color_format[0] != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || at.width < 64) return;
+    State& k = st();
+    const uint64_t now = texture_frame_no();
+    if (k.view.valid && k.view.frame == now && (uint64_t)at.width * at.height <= (uint64_t)k.view.width * k.view.height) return;
+    const nvn_p_bind_buf& cam = s.ubo[0][0];
+    if (!cam.addr || cam.size < 0x230) return;
+    float c[0x130 / 4];
+    // (ub_read, not memory_read_as_submitted: guest memory with the stream's uniform updates over it, what the draw itself
+    // reads. Without them the block was the frame before's while the camera moved: scene's debug picture had 13 % of its
+    // primary rays stop short of the raster surface with this view, 0.9 % with a camera read so (notes/scene.md))
+    if (!ub_read(cam.addr, c, sizeof c)) return;
+    if (c[0x120 / 4] != (float)at.width || c[0x124 / 4] != (float)at.height || c[0xa0 / 4] != 0.0f || c[0xa4 / 4] != 0.0f ||
+        c[0xa8 / 4] != -1.0f || c[0xac / 4] != 0.0f)
+        return;
+    const float* vp = c + 0x30 / 4;
+    const float* proj = c + 0x70 / 4;
+    double ivp[16], ip[16], cam_to_world[16];
+    if (!inverse(vp, ivp) || !inverse(proj, ip)) return;
+    // (the view: inverse(projection) * view-projection, which the block's first 3 x 4 also holds; its inverse's last column
+    // is the eye)
+    float view_m[16];
+    for (int r = 0; r < 4; r++)
+        for (int col = 0; col < 4; col++) {
+            double sum = 0;
+            for (int i = 0; i < 4; i++) sum += ip[r * 4 + i] * (double)vp[i * 4 + col];
+            view_m[r * 4 + col] = (float)sum;
+        }
+    if (!inverse(view_m, cam_to_world)) return;
+    // (the sun: the block holds the cascades' matrices from 0x3040, view space to a cascade's texture, orthographic (w row
+    // 0 0 0 1). Their depth row grows away from the light, so towards the sun is minus that row, turned back to the world by
+    // the view's rotation. Kokiri Forest: (-0.2836, 0.7745, 0.5654), the same as minus the light's direction the mask's
+    // combine reads from its fragment buffer 4 at 0x170 (mask_note_draw below takes that one when the combine is drawn))
+    float sun[3]{};
+    bool sun_known = false;
+    if (cam.size >= 0x3080) {
+        float m[16];
+        if (ub_read(cam.addr + 0x3040, m, sizeof m) && m[12] == 0.0f && m[13] == 0.0f && m[14] == 0.0f &&
+            m[15] == 1.0f) {
+            const double len = std::sqrt((double)m[8] * m[8] + (double)m[9] * m[9] + (double)m[10] * m[10]);
+            if (len > 1e-9 && std::isfinite(len)) {
+                for (int i = 0; i < 3; i++)   // (view to world: the rotation's transpose)
+                    sun[i] = (float)(-(view_m[0 * 4 + i] * m[8] + view_m[1 * 4 + i] * m[9] + view_m[2 * 4 + i] * m[10]) / len);
+                const double l2 = std::sqrt((double)sun[0] * sun[0] + (double)sun[1] * sun[1] + (double)sun[2] * sun[2]);
+                if (l2 > 0.5 && l2 < 2.0) {
+                    for (float& x : sun) x = (float)(x / l2);
+                    sun_known = true;
+                }
+            }
+        }
+    }
+    std::lock_guard lk(k.mu);
+    View& v = k.view;
+    // (a new frame: the one before's view-projection is the last one kept, when it was the frame before's or near it)
+    if (v.valid && v.frame != now) {
+        std::memcpy(k.last_vp, v.view_proj, sizeof k.last_vp);
+        k.last_jitter[0] = v.jitter[0], k.last_jitter[1] = v.jitter[1];
+        k.last_frame = v.frame, k.have_last = true;
+    }
+    std::memcpy(v.view_proj, vp, sizeof v.view_proj);
+    std::memcpy(v.proj, proj, sizeof v.proj);
+    std::memcpy(v.view_mat, view_m, sizeof v.view_mat);
+    for (int i = 0; i < 16; i++) v.inv_view_proj[i] = (float)ivp[i];
+    // (the offset sead's projection gave the frustum, in its third column: vk_temporal.cpp's Camera::jitter)
+    v.jitter[0] = -proj[2], v.jitter[1] = -proj[6];
+    const bool near_frame = k.have_last && now - k.last_frame <= 2;
+    std::memcpy(v.prev_view_proj, near_frame ? k.last_vp : v.view_proj, sizeof v.prev_view_proj);
+    v.prev_jitter[0] = near_frame ? k.last_jitter[0] : v.jitter[0], v.prev_jitter[1] = near_frame ? k.last_jitter[1] : v.jitter[1];
+    for (int i = 0; i < 3; i++) v.eye[i] = (float)cam_to_world[i * 4 + 3];
+    {   // (OpenGL's projection: P[2][2] = -(f + n) / (f - n), P[2][3] = -2fn / (f - n))
+        const float n = proj[11] / (proj[10] - 1.0f);
+        v.near_z = std::isfinite(n) && n > 0.0f ? n : 0.0f;
+    }
+    if (sun_known) std::memcpy(v.sun, sun, sizeof v.sun), v.sun_known = true;   // (else the last one known stays)
+    v.depth = at.depth, v.width = at.width, v.height = at.height, v.frame = now, v.valid = true;
+    k.depth_gen = texture_destroy_generation();
+    if (!k.told || (probe_every() && probe_frame())) {
+        k.told = true;
+        logf("vk: rt: the scene's view %ux%u, eye %.2f %.2f %.2f, near %.3f, jitter %+.5f %+.5f, sun %.4f %.4f %.4f%s (program "
+             "%016llx)", v.width, v.height, v.eye[0], v.eye[1], v.eye[2], v.near_z, v.jitter[0], v.jitter[1], v.sun[0], v.sun[1],
+             v.sun[2], v.sun_known ? "" : " (not known)", (unsigned long long)p.key);
+    }
+}
+
+/// The draw that completes the light mask. Kokiri Forest's is d8180bd8c6ecc77b; Hyrule Field's and the interiors' are other
+/// programs (another set of shadow maps, the same output), so it is known by what it does, not by its key: a draw into an
+/// RGBA8 target of the scene's size that writes r (the SSAO: nothing else writes it) with the mask's MIN blend
+void mask_after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs&, const DrawTargets& at) {
+    if (at.n < 1 || at.color_format[0] != VK_FORMAT_R8G8B8A8_UNORM || !(s.chmask.mask & 1) || s.blend[0].eq_rgb != kBlendMin) return;
+    State& k = st();
+    if (!k.view.valid || at.width != k.view.width || at.height != k.view.height) return;
+    if (p.key != k.combine) {
+        logf("vk: rt mask: the mask's combine is program %016llx (write mask %#x, %ux%u)", (unsigned long long)p.key,
+             s.chmask.mask & 0xf, at.width, at.height);
+        k.combine = p.key;
+    }
+    // (the sun's shadow only where the game's mask has one: the combine writes g, the cascades. Inside the Deku Tree it
+    // writes r alone: no sun there, and the scene block's cascade matrices are the last area's)
+    k.view.sun_shadows = (s.chmask.mask & 2) != 0;
+    run_pass(cmd, at, k.view.sun_shadows);
+}
+void mask_after_dispatch(VkCommandBuffer, const NvnState&, const Program&) {}
+void mask_present() { free_dead(); }
+
+} // namespace mkwvk::rt

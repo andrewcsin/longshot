@@ -49,7 +49,17 @@ static int kind(const char *p) {
     DWORD a = GetFileAttributesW(W(p));
     if (a == INVALID_FILE_ATTRIBUTES) return GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND ? 0 : -1;
     if (a & FILE_ATTRIBUTE_REPARSE_POINT) return -1;
-    return a & FILE_ATTRIBUTE_DIRECTORY ? 2 : 1;
+    if (a & FILE_ATTRIBUTE_DIRECTORY) return 2;
+    /* Linux's lstat sees the link count; here it is the opened file's. Attribute access only: an open of it without sharing (io) does not
+       conflict. A file that has more than one name is refused, empty or not. */
+    HANDLE h = CreateFileW(W(p), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    BY_HANDLE_FILE_INFORMATION info;
+    const int one = GetFileInformationByHandle(h, &info) && !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
+                    info.nNumberOfLinks == 1;
+    CloseHandle(h);
+    return one ? 1 : -1;
 }
 static int mkdir_one(const char *p) { return CreateDirectoryW(W(p), NULL) != 0; }
 static int move_new(const char *a, const char *b) { return MoveFileExW(W(a), W(b), MOVEFILE_WRITE_THROUGH) != 0; }

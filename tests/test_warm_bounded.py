@@ -42,14 +42,15 @@ def check_source():
     if "if (!precompile_covers_notes()) precompile_warm(progress);" not in run:
         raise SystemExit("precompile_run does not warm the notes before a load at create")
     # (the marker is the play process's alone: the preparation's own process warms, leaves none, and does not go on to load
-    # at create calls or to the keep-everything precompile; and a start that dropped the pipeline cache's files drops the marker)
+    # at create calls or to the keep-everything precompile; and a start that dropped the pipeline cache's files drops the marker,
+    # as does one that does not use them at all, MoltenVK's: pcache_files_unused, tests/test_pcache_stamp.py)
     if warm.count("precompile_built_write(") != 2 or warm.index("pipeline_cache_save(true);") > warm.index("warm_bounded::leaves_marker("):
         raise SystemExit("precompile_warm writes the marker by another way than warm_bounded::leaves_marker, or before the cache is saved")
     if 'if (prepare_stopped() || env_on("LONGSHOT_PREPARE_ONLY")) return;' not in run:
         raise SystemExit("a --prepare-shaders run goes on after its warm")
-    if "if (pcache_drop_stale()) remove(precompile_built_path().c_str());" not in run or \
+    if "if (pcache_drop_stale() || pcache_files_unused()) remove(precompile_built_path().c_str());" not in run or \
             run.index("pcache_drop_stale()") > run.index("precompile_covers_notes()"):
-        raise SystemExit("the marker outlives the pipeline cache files a start dropped")
+        raise SystemExit("the marker outlives the pipeline cache files a start dropped, or did not use")
 
 
 def main():

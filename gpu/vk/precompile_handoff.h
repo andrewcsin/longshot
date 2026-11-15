@@ -1,0 +1,750 @@
+// (longshot) The precompile where Metal's compiler service does the compiles (vk_vendor.h compiler_service: MoltenVK): what lets
+// the title start while that service is still on a few huge compiles, and what names those compiles for the next run.
+//
+// The start's precompile (vk_draw.cpp precompile_run) builds every noted pipeline, every listed compute program's pipeline and
+// every mesh fallback program's compute pipelines before vk_main.cpp's start returns, and the title waits for all of it. Its
+// stall rule (RX_VK_PRECOMPILE_STALL_S, 30 s) lets the game start only once every item has been handed out to a worker and
+// nothing has finished for that long: the last stragglers, never the bulk (a driver that never finishes two of 4,926). On an
+// M4 Max with MoltenVK 1.4.2 (reports/2026-11-14-mac-startup-12.md) the first 4,600 of 42,234 items were done in 10 s, then
+// about 13 compiles of minutes each held every worker for 160 s, and later 80 s more, with the game at 0.3% CPU and the
+// compiler service at about 1,300%; one of them crashed the service (an LLVM bad_alloc). 4,616 items had been handed out of
+// 42,234, so the rule could not apply, and the title never came in the 430 s the run had.
+//
+// Here, on such a driver (Rule::Behind):
+// - the rest goes on behind the game once nothing has finished for the stall time, whatever is still to hand out, or once
+//   everything has been handed out and each compile still running has run for the slow time or more (due);
+// - behind the game, at most a quarter of the CPUs' workers (two to four, as an update's preparation in play) take new items;
+//   the others finish the one they hold and stop (Behind). Every item is still built: none is left out, the last worker's
+//   line says when they are all done, and each straggler (an item in flight at the hand-off) is named when it finishes;
+// - the work list puts the noted graphics pipelines first, then the mesh fallback programs and then the compute programs
+//   by the size of their SPIR-V, and what an earlier run found slow (longshot_pipelines.bin.slow) last (order);
+// - a compile running for longer than the slow time is named while it runs, at the slow time and each doubling of it, and
+//   again when it ends, with its kind, key, variant, stage and SPIR-V words (Watch), and written to the slow list;
+// - at most a few compiles of a giant's SPIR-V are in flight at once, before the game and behind it; one more is deferred,
+//   never dropped, while the workers take the smaller items, and taken as soon as one of them ends (Giants);
+// - behind the game no giant starts until the game has shown its first frame (Giants::hold): run 17's game thread waited about
+//   four minutes in its first submit, for a driver blit program whose compile request was queued behind giants on Metal's
+//   compiler connections; and the workers build behind the game, and every giant, at a QoS class below the game's (Qos);
+// - behind the game, a compile play waits for goes ahead of every giant not started yet (Board);
+// - a failed compile is tried again alone in one place for both, a giant of the precompile's (Giants::solo) and one of play's that
+//   failed beside a giant compile (retry_alone), play's first, with RX_VK_ALONE_TRIES tries alone a program in all (Board).
+// Every other driver keeps Rule::Classic, which is the rule as it was, and none of the rest.
+//
+// No Vulkan here: tests/test_precompile_handoff.py runs it with a create that blocks.
+#pragma once
+
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <condition_variable>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace precompile_handoff {
+
+enum class Rule { Classic, Behind };
+
+/// Whether the wait hands what is left to the game. quiet_s: since the last item finished; youngest_s: the shortest time any
+/// item still in a worker has been running (negative: none is). Classic: the rule as it was (everything handed out and
+/// nothing finished for more than stall_s). Behind: nothing finished for more than stall_s, or everything handed out and
+/// every item still running older than slow_s
+inline bool due(Rule rule, int stall_s, double slow_s, size_t next, size_t total, double quiet_s, double youngest_s) {
+    if (stall_s <= 0) return false;
+    if (rule == Rule::Classic) return next >= total && quiet_s > (double)stall_s;
+    if (quiet_s > (double)stall_s) return true;
+    return next >= total && slow_s > 0 && youngest_s >= slow_s;
+}
+
+/// What each worker of the precompile has in hand: the item and when it began (0: nothing), for the rule above and for naming the
+/// stragglers. One slot a worker; written by that worker, read by the waiting thread
+class Slots {
+public:
+    explicit Slots(size_t workers) : began_(workers ? workers : 1), item_(workers ? workers : 1), straggler_(workers ? workers : 1) {
+        for (size_t i = 0; i < began_.size(); i++) began_[i] = 0, item_[i] = 0, straggler_[i] = kNone;
+    }
+    static constexpr size_t kNone = ~size_t(0);
+    size_t size() const { return began_.size(); }
+    /// The next free slot for a starting worker (each worker takes one, once)
+    size_t take() { return taken_.fetch_add(1, std::memory_order_relaxed) % began_.size(); }
+    void begin(size_t slot, size_t item, int64_t now_ns) {
+        item_[slot].store(item, std::memory_order_relaxed);
+        began_[slot].store(now_ns ? now_ns : 1, std::memory_order_release);
+    }
+    /// The item done: how long it ran (ns), and whether it was in hand at the hand-off (a straggler, named when it ends)
+    int64_t end(size_t slot, int64_t now_ns, bool* straggler) {
+        const int64_t b = began_[slot].exchange(0, std::memory_order_acq_rel);
+        const size_t was = straggler_[slot].exchange(kNone, std::memory_order_acq_rel);
+        if (straggler) *straggler = b && was == item_[slot].load(std::memory_order_relaxed);
+        return b ? now_ns - b : 0;
+    }
+    /// The shortest time an item now in a worker has run, in seconds; negative when none is
+    double youngest_s(int64_t now_ns) const {
+        double best = -1;
+        for (const auto& b : began_) {
+            const int64_t t = b.load(std::memory_order_acquire);
+            if (!t) continue;
+            const double s = (double)(now_ns - t) / 1e9;
+            if (best < 0 || s < best) best = s;
+        }
+        return best;
+    }
+    /// At the hand-off: each item in a worker now is marked a straggler; fn(item, seconds so far) for each
+    template <class Fn> size_t mark_stragglers(int64_t now_ns, Fn&& fn) {
+        size_t n = 0;
+        for (size_t s = 0; s < began_.size(); s++) {
+            const int64_t t = began_[s].load(std::memory_order_acquire);
+            if (!t) continue;
+            const size_t item = item_[s].load(std::memory_order_relaxed);
+            straggler_[s].store(item, std::memory_order_release);
+            fn(item, (double)(now_ns - t) / 1e9);
+            n++;
+        }
+        return n;
+    }
+
+private:
+    std::vector<std::atomic<int64_t>> began_;
+    std::vector<std::atomic<size_t>> item_, straggler_;
+    std::atomic<size_t> taken_{0};
+};
+
+/// The workers behind the game: once on, at most cap of them take new items; the others stop after the one they hold
+class Behind {
+public:
+    explicit Behind(unsigned workers) : alive_(workers) {}
+    void start(unsigned cap) {
+        cap_.store(cap ? cap : 1, std::memory_order_relaxed);
+        on_.store(true, std::memory_order_release);
+    }
+    bool on() const { return on_.load(std::memory_order_acquire); }
+    /// Before a worker takes new items: false when it is to stop (it is then counted out)
+    bool go_on() {
+        if (!on()) return true;
+        unsigned a = alive_.load(std::memory_order_relaxed);
+        const unsigned cap = cap_.load(std::memory_order_relaxed);
+        while (a > cap)
+            if (alive_.compare_exchange_weak(a, a - 1, std::memory_order_acq_rel)) return false;
+        return true;
+    }
+    /// A worker that ran out of items (or was stopped) leaves: true for the last one out
+    bool leave() { return alive_.fetch_sub(1, std::memory_order_acq_rel) == 1; }
+    unsigned alive() const { return alive_.load(std::memory_order_relaxed); }
+
+private:
+    std::atomic<bool> on_{false};
+    std::atomic<unsigned> cap_{1};
+    std::atomic<unsigned> alive_;
+};
+
+/// Behind the game: a quarter of the CPUs, two to four (vk_draw.cpp prepare_run's in play)
+inline unsigned behind_workers(unsigned hardware) { return std::clamp(std::max(1u, hardware) / 4, 2u, 4u); }
+
+/// worker_caches::claim without going past total: the first item of the next run and *n how many, or total when none is left
+/// (next then stays where it is). A worker that has nothing left to build says so itself, by adding one to next as it leaves:
+/// the wait's "every worker ran out" (next >= total + threads) then still counts only workers that have left, while another
+/// one waits to build a giant compile it deferred (Giants)
+inline size_t claim_below(std::atomic<size_t>& next, const std::vector<uint32_t>& end, size_t total, size_t* n) {
+    size_t at = next.load(std::memory_order_relaxed);
+    for (;;) {
+        if (at >= total) return total;
+        const size_t take = at < end.size() ? end[at] - at : 1;
+        if (next.compare_exchange_weak(at, at + take, std::memory_order_relaxed)) {
+            *n = take;
+            return at;
+        }
+    }
+}
+
+/// RX_VK_GIANT_COMPILES: how many giant compiles may be in flight at once, 4 unset (one worker of a phase always kept for the
+/// smaller items: Giants::limit_for); 0: no bound
+inline unsigned giant_compiles(const char* e) { return e && *e ? (unsigned)std::strtoul(e, nullptr, 10) : 4u; }
+/// RX_VK_GIANT_WORDS: a compile of more SPIR-V words than this is a giant one, 100,000 unset
+inline uint64_t giant_words(const char* e) { return e && *e ? (uint64_t)std::strtoull(e, nullptr, 10) : 100000ull; }
+
+/// Play's compiles against the precompile's giant compiles (compiler_service: MoltenVK). In starts 17 and 18
+/// (reports/2026-11-14-mac-startup-17.md, -18.md) the precompile went on behind the game with three or four giants in flight for
+/// minutes, and Metal's compiler service ended under 13 and 8 compiles; MoltenVK reports such an end as it reports any failed
+/// compile (VK_ERROR_INITIALIZATION_FAILED, compile_again in vk_draw.cpp), and a compute pipeline that failed where a dispatch
+/// made it was failed for good: its program was never picked again (vk_shader.cpp program_pick). Here:
+/// - a compile play waits for (a dispatch's compute pipeline not made yet) is wanted (want) from when it is asked for until it
+///   ends: while one is, the precompile starts no giant (Giants::share) and tries none of its own alone; play's own compiles never
+///   wait on the giant bound;
+/// - the one place where a failed compile is tried again alone (alone_ask, alone_go; alone_begin): a compile of play's that failed
+///   while another giant compile was in flight (overlapped; retry_alone), and a giant of the precompile's that failed
+///   (Giants::solo). One try alone at a time, once no giant compile is in flight, with none beginning beside it; play's tries go
+///   ahead of the precompile's, each in the order asked; each program has alone_tries tries alone in all, the precompile's and
+///   play's together (alone_left, alone_spend; RX_VK_ALONE_TRIES): a failure that persists alone that often is the program's own,
+///   and more tries would only hold the giants back again. Used up, it is said once (alone_used_up);
+/// - a giant compile of play's waits only while a try alone runs (play_begin), never for the precompile's giants.
+/// One board a process (vk_draw.cpp compile_board); no Vulkan here: tests/loading_stall_test.cpp and tests/retry_alone_test.cpp
+/// drive it with threads
+class Board {
+public:
+    explicit Board(uint64_t words = 100000) : words_(words) {}
+    uint64_t words() const { return words_; }
+    bool giant(uint64_t w) const { return w > words_; }
+    /// A compile play waits for, from when it is asked for (queued) until it ends or is given up
+    void want() {
+        std::lock_guard lk(mu_);
+        wanted_++;
+    }
+    void unwant() {
+        std::lock_guard lk(mu_);
+        if (wanted_) wanted_--;
+        cv_.notify_all();
+    }
+    unsigned wanted() const {
+        std::lock_guard lk(mu_);
+        return wanted_;
+    }
+    /// Whether the precompile is to start no giant compile now: play wants one, or a try alone is queued or runs
+    bool holds() const {
+        std::lock_guard lk(mu_);
+        return wanted_ || !queue_.empty() || alone_running_;
+    }
+    /// A giant compile in flight: the precompile's (Giants, while it shares this board) or play's (play_begin)
+    void giant_begin() {
+        std::lock_guard lk(mu_);
+        giants_++, begun_++;
+    }
+    void giant_end() {
+        std::lock_guard lk(mu_);
+        if (giants_) giants_--;
+        cv_.notify_all();
+    }
+    unsigned giants() const {
+        std::lock_guard lk(mu_);
+        return giants_;
+    }
+    /// What was in flight as one of play's compiles began, for overlapped()
+    struct Span {
+        uint64_t begun = 0;     // (giant compiles begun before it)
+        unsigned in_flight = 0; // (giant compiles in flight as it began)
+        bool giant = false;     // (it is one: counted in flight until play_end)
+    };
+    /// One of play's compiles of this many SPIR-V words begins: a giant one waits while a try alone runs, then counts in flight
+    Span play_begin(uint64_t w) {
+        std::unique_lock lk(mu_);
+        Span s;
+        s.giant = giant(w);
+        if (s.giant) cv_.wait(lk, [this] { return !alone_running_; });
+        s.begun = begun_, s.in_flight = giants_;
+        if (s.giant) giants_++, begun_++;
+        return s;
+    }
+    void play_end(const Span& s) {
+        if (s.giant) giant_end();
+    }
+    /// Whether another giant compile was in flight at any time during the one the span began (before its play_end): one in flight
+    /// as it began, or one begun since
+    bool overlapped(const Span& s) const {
+        std::lock_guard lk(mu_);
+        return s.in_flight > 0 || begun_ - s.begun > (s.giant ? 1u : 0u);
+    }
+    /// A try alone asked for (play: a dispatch's build; else one of the precompile's giants): queued ahead of every one of the
+    /// precompile's if play's, behind the ones of its kind asked before. The ticket goes when alone_go says so; alone_end after its
+    /// try, alone_cancel if it never goes, alone_again to queue the same ticket for its next try (behind the ones asked meanwhile)
+    size_t alone_ask(bool play) {
+        std::lock_guard lk(mu_);
+        const size_t ticket = ++tickets_;
+        queue_locked(ticket, play);
+        return ticket;
+    }
+    void alone_again(size_t ticket, bool play) {
+        std::lock_guard lk(mu_);
+        queue_locked(ticket, play);
+    }
+    /// Whether the ticket's try goes now, and if so it runs (until alone_end): first in the queue, no giant compile in flight, no
+    /// other try running, and for one of the precompile's no compile that play waits for
+    bool alone_go(size_t ticket) {
+        std::lock_guard lk(mu_);
+        if (!may_go(ticket)) return false;
+        go_locked();
+        return true;
+    }
+    void alone_cancel(size_t ticket) {
+        std::lock_guard lk(mu_);
+        for (auto it = queue_.begin(); it != queue_.end(); ++it)
+            if (it->ticket == ticket) {
+                queue_.erase(it);
+                break;
+            }
+        cv_.notify_all();
+    }
+    /// Play's try alone (retry_alone): asked for, then waits until it goes, and runs with none beginning beside it until alone_end
+    void alone_begin() {
+        std::unique_lock lk(mu_);
+        const size_t ticket = ++tickets_;
+        queue_locked(ticket, true);
+        cv_.wait(lk, [&] { return may_go(ticket); });
+        go_locked();
+    }
+    void alone_end() {
+        std::lock_guard lk(mu_);
+        alone_running_ = false;
+        cv_.notify_all();
+    }
+    /// The tries alone queued and not gone yet
+    unsigned alone_waiting() const {
+        std::lock_guard lk(mu_);
+        return (unsigned)queue_.size();
+    }
+    bool alone_running() const {
+        std::lock_guard lk(mu_);
+        return alone_running_;
+    }
+    /// The tries alone that went, play's and the precompile's
+    size_t alones() const {
+        std::lock_guard lk(mu_);
+        return alones_;
+    }
+    /// A program's tries alone (by its key and variant), the precompile's and play's together, against one total of tries
+    /// (RX_VK_ALONE_TRIES): alone_left says how many it may still have; alone_spend counts one as it goes and gives its number;
+    /// alone_used_up is true once a program, when asked after it has had them all (with tries 0, never: none were given)
+    unsigned alone_left(uint64_t key, uint64_t variant, unsigned tries) const {
+        std::lock_guard lk(mu_);
+        const auto it = spent_.find({key, variant});
+        const unsigned had = it == spent_.end() ? 0u : it->second.had;
+        return had < tries ? tries - had : 0u;
+    }
+    unsigned alone_spend(uint64_t key, uint64_t variant) {
+        std::lock_guard lk(mu_);
+        return ++spent_[{key, variant}].had;
+    }
+    bool alone_used_up(uint64_t key, uint64_t variant, unsigned tries) {
+        std::lock_guard lk(mu_);
+        Spent& s = spent_[{key, variant}];
+        if (!tries || s.had < tries || s.told) return false;
+        return s.told = true;
+    }
+
+private:
+    struct Queued {
+        size_t ticket;
+        bool play;
+    };
+    struct Spent {
+        unsigned had = 0;   // (tries alone it has had)
+        bool told = false;  // (alone_used_up said so)
+    };
+    void queue_locked(size_t ticket, bool play) {   // (under mu_)
+        auto at = queue_.end();
+        if (play) at = std::find_if(queue_.begin(), queue_.end(), [](const Queued& q) { return !q.play; });
+        queue_.insert(at, Queued{ticket, play});
+    }
+    bool may_go(size_t ticket) const {   // (under mu_)
+        return !giants_ && !alone_running_ && !queue_.empty() && queue_.front().ticket == ticket &&
+               (queue_.front().play || !wanted_);
+    }
+    void go_locked() {   // (under mu_, may_go)
+        queue_.pop_front();
+        alone_running_ = true, alones_++;
+    }
+    mutable std::mutex mu_;
+    std::condition_variable cv_;
+    const uint64_t words_;
+    unsigned wanted_ = 0, giants_ = 0;
+    bool alone_running_ = false;
+    uint64_t begun_ = 0;
+    std::deque<Queued> queue_;
+    size_t tickets_ = 0, alones_ = 0;
+    std::map<std::pair<uint64_t, uint64_t>, Spent> spent_;   // (the programs that had a try alone)
+};
+
+/// RX_VK_ALONE_TRIES: how many tries alone a program has in all (Board::alone_left), the precompile's for one of its giants that
+/// failed and play's for a dispatch's build that failed beside another giant compile together, 2 unset; 0: none (play's is failed at
+/// once, as before; the precompile's is left to its first dispatch)
+inline unsigned alone_tries(const char* e) { return e && *e ? (unsigned)std::strtoul(e, nullptr, 10) : 2u; }
+
+/// Play's compile tried again alone (Board): at most tries times, each once no giant compile is in flight and with none beginning
+/// beside it. attempt(k) says whether try k (from 1) made it; said(k, made) after each try. True once one did
+template <class Attempt, class Said> bool retry_alone(Board& board, unsigned tries, Attempt&& attempt, Said&& said) {
+    for (unsigned k = 1; k <= tries; k++) {
+        board.alone_begin();
+        bool made = false;
+        try {
+            made = attempt(k);
+        } catch (...) {
+            board.alone_end();
+            throw;
+        }
+        board.alone_end();
+        said(k, made);
+        if (made) return true;
+    }
+    return false;
+}
+
+/// The giant compiles: at most limit of them in flight at once among the precompile's workers, before the game and behind it. On
+/// the Mac's cold start 14 (reports/2026-11-14-mac-startup-14.md) 13 compute compiles of 122k-209k SPIR-V words were in flight
+/// together, each for 205-274 s, while the other programs went at 0.1-0.3 a second, and Metal's compiler service aborted twice
+/// (LLVM bad_alloc). A giant claimed while limit are in flight is deferred, never dropped: its worker takes the next item
+/// instead, and the deferred ones are taken first, in the order they were deferred, by whichever worker asks once a giant has
+/// ended. A worker with nothing else to take waits for that (Got::Wait) and leaves only when no giant is deferred (Got::None), so
+/// every deferred one is built by a worker still there: the one that deferred it at the latest. The limit is the phase's
+/// (phase): giants never hold every worker of it
+class Giants {
+public:
+    Giants(unsigned cap, uint64_t words, unsigned workers) : cap_(cap), words_(words), limit_(limit_for(cap, workers)) {}
+    /// The bound in a phase of this many workers: cap, but never every worker (workers - 1), and at least 1; 0 when cap is 0
+    /// (no bound). The precompile's 16 workers on an M4 Max: 4; the 4 behind the game: 3
+    static unsigned limit_for(unsigned cap, unsigned workers) {
+        return cap ? std::max(1u, std::min(cap, workers ? workers - 1 : 0u)) : 0u;
+    }
+    /// The workers of the phase now: the precompile's until the hand-off, then the share behind the game (Behind::start). Giants
+    /// already in flight over the new limit finish; no more starts until they are under it
+    void phase(unsigned workers) {
+        std::lock_guard lk(mu_);
+        limit_ = limit_for(cap_, workers);
+    }
+    unsigned limit() const {
+        std::lock_guard lk(mu_);
+        return limit_;
+    }
+    /// Behind the game until it has shown its first frames: no giant starts, the deferred ones included; the ones in flight
+    /// finish. A giant claimed meanwhile is deferred as at the bound. Metal's compiler service serves a compile on one of a fixed
+    /// number of connections (16 on an M4 Max), and a request the game's thread makes itself (the driver's blit programs, at its
+    /// first submit) waits for the compile running on the connection it was given: a giant's minutes (run 17)
+    void hold() {
+        std::lock_guard lk(mu_);
+        held_ = true;
+    }
+    /// The hold over: the deferred giants go on first, as at the bound. True only for the call that ended it
+    bool release() {
+        std::lock_guard lk(mu_);
+        const bool was = held_;
+        held_ = false;
+        return was;
+    }
+    bool held() const {
+        std::lock_guard lk(mu_);
+        return held_;
+    }
+    unsigned cap() const { return cap_; }
+    uint64_t words() const { return words_; }
+    bool giant(uint64_t w) const { return cap_ && w > words_; }
+    /// The board play's compiles share (Board): while it holds (play wants a compile, or a try alone is queued or runs), no giant
+    /// starts here, deferred ones included; each giant run here is counted in flight on it until end(); and this precompile's
+    /// failed giants are tried again alone in its one place for that (solo), behind play's. With none shared, a board of its own
+    /// holds those tries alone
+    void share(Board* board) {
+        std::lock_guard lk(mu_);
+        board_ = board;
+    }
+    enum class Got { Run, Wait, None };
+    /// The next run for a worker. claim(&n): the first item of the next run in the order and n, or total when none is left
+    /// (claim_below); words_of(at): the SPIR-V words of the run at at; deferred(at, count): once for each run deferred, count
+    /// being how many have been so far. Run: the run in *at and *n, *held when it is a giant's (one of the limit's places, until
+    /// end()); Wait: nothing left to hand out, but a giant deferred and no place free (ask again shortly); None: nothing left
+    template <class Claim, class WordsOf, class Deferred>
+    Got next(Claim&& claim, size_t total, WordsOf&& words_of, Deferred&& deferred, size_t* at, size_t* n, bool* held) {
+        *held = false;
+        {
+            std::lock_guard lk(mu_);
+            if (!deferred_.empty() && may_start() && !held_back()) {
+                *at = deferred_.front().first, *n = deferred_.front().second;
+                deferred_.pop_front();
+                begin_locked();
+                *held = true;
+                return Got::Run;
+            }
+        }
+        for (;;) {
+            size_t take = 1;
+            const size_t i = claim(&take);
+            if (i >= total) {
+                std::lock_guard lk(mu_);
+                return deferred_.empty() ? Got::None : Got::Wait;
+            }
+            if (!giant(words_of(i))) {
+                *at = i, *n = take;
+                return Got::Run;
+            }
+            size_t count = 0;
+            {
+                std::lock_guard lk(mu_);
+                if (may_start() && !held_back()) {
+                    begin_locked();
+                    *at = i, *n = take, *held = true;
+                    return Got::Run;
+                }
+                deferred_.emplace_back(i, take);
+                count = ++ever_;
+            }
+            deferred(i, count);
+        }
+    }
+    /// A giant's run done (or left): its place free
+    void end() {
+        std::lock_guard lk(mu_);
+        if (!running_) return;
+        running_--;
+        if (board_) board_->giant_end();
+    }
+    unsigned running() const {
+        std::lock_guard lk(mu_);
+        return running_;
+    }
+    /// The most giants that were in flight at once
+    unsigned peak() const {
+        std::lock_guard lk(mu_);
+        return peak_;
+    }
+    /// Deferred and not taken yet; deferred in all
+    size_t waiting() const {
+        std::lock_guard lk(mu_);
+        return deferred_.size();
+    }
+    size_t deferred_in_all() const {
+        std::lock_guard lk(mu_);
+        return ever_;
+    }
+    /// A giant whose compile failed, as when Metal's compiler service ended under it (runs 12 to 18: an LLVM allocation failure
+    /// in a service instance holding up to 8 compiles, XPC_ERROR_CONNECTION_INTERRUPTED after Metal's retries): tried again
+    /// alone, in the board's one place for tries alone (Board::alone_ask), behind play's. solo_ask() gives its place back and
+    /// queues it; solo(ticket) says when it may go: the hold over, no giant compile in flight (this precompile's or play's), no
+    /// other try alone running, no compile that play waits for, and the tries asked before it gone. No giant starts while one is
+    /// queued or runs alone. solo_end() after each try; solo_again(ticket) queues it for its next (RX_VK_ALONE_TRIES), behind those
+    /// asked meanwhile; solo_cancel() if its worker is stopped before it went
+    size_t solo_ask() {
+        std::lock_guard lk(mu_);
+        if (running_) {
+            running_--;
+            if (board_) board_->giant_end();
+        }
+        return slot().alone_ask(false);
+    }
+    void solo_again(size_t ticket) {
+        std::lock_guard lk(mu_);
+        slot().alone_again(ticket, false);
+    }
+    bool solo(size_t ticket) {
+        std::lock_guard lk(mu_);
+        if (held_ || running_ || !slot().alone_go(ticket)) return false;
+        running_ = 1, solos_++;
+        peak_ = std::max(peak_, running_);
+        return true;
+    }
+    void solo_end() {
+        std::lock_guard lk(mu_);
+        if (running_) running_--;
+        slot().alone_end();
+    }
+    void solo_cancel(size_t ticket) {
+        std::lock_guard lk(mu_);
+        slot().alone_cancel(ticket);
+    }
+    /// The tries alone of this precompile's failed giants
+    size_t solos() const {
+        std::lock_guard lk(mu_);
+        return solos_;
+    }
+
+private:
+    /// (under mu_) A giant may start: no hold and a place free; a try alone queued or running holds it back too (held_back)
+    bool may_start() const { return !held_ && running_ < limit_; }
+    /// (under mu_; the board never calls in here) Play wants a compile, or a try alone is queued or runs: on the board shared, or
+    /// on this precompile's own
+    bool held_back() const { return board_ ? board_->holds() : own_.holds(); }
+    void begin_locked() {
+        running_++, peak_ = std::max(peak_, running_);
+        if (board_) board_->giant_begin();
+    }
+    /// (under mu_) Where this precompile's tries alone queue: the board shared, else its own (which counts no giant: solo asks
+    /// running_ for those)
+    Board& slot() { return board_ ? *board_ : own_; }
+    mutable std::mutex mu_;
+    const unsigned cap_;
+    const uint64_t words_;
+    unsigned limit_, running_ = 0, peak_ = 0;
+    bool held_ = false;
+    std::deque<std::pair<size_t, size_t>> deferred_;
+    size_t ever_ = 0, solos_ = 0;
+    Board own_;
+    Board* board_ = nullptr;
+};
+
+/// How vk_draw.cpp create_watched treats a compile that fails (VK_ERROR_INITIALIZATION_FAILED, which a compiler service that ended
+/// under it gives too): Now, once more at once with a new pipeline cache (compile_again); Later, not now, only said
+/// (compile_failed_later): a giant's in the precompile, tried again alone (Giants::solo); Fresh, a try alone (the precompile's or
+/// play's), with a new pipeline cache from the start (its first one left the failed library in the cache it was compiled with)
+enum class Retry { Now, Later, Fresh };
+
+/// RX_VK_GIANT_HOLD_PRESENTS: behind the game, no giant compile starts until the game has shown this many frames since the
+/// hand-off (Giants::hold); 1 unset, 0: no hold
+inline unsigned giant_hold_presents(const char* e) { return e && *e ? (unsigned)std::strtoul(e, nullptr, 10) : 1u; }
+/// RX_VK_GIANT_HOLD_S: the hold lasts this long at most, so that a start that shows no frame still builds every giant; 120 unset
+inline double giant_hold_s(const char* e) { return e && *e ? std::max(0.0, std::strtod(e, nullptr)) : 120.0; }
+/// Whether the hold is over: 0 not yet, 1 the frames shown since the hand-off, 2 its time up
+inline int hold_over(int64_t presents_since, unsigned want, double held_s, double max_s) {
+    if (presents_since >= (int64_t)want) return 1;
+    return held_s >= max_s ? 2 : 0;
+}
+
+/// The QoS class a precompile worker builds a run at. Keep: the thread's own, QOS_CLASS_DEFAULT (pthread_create's, the game's
+/// threads' too). Utility or Background: below the game's threads, whose requests Metal's compiler then serves first and whose
+/// compiles get the service's CPU first (Metal takes a request's QoS from the thread that makes it; WWDC25 205, 254)
+enum class Qos { Keep, Utility, Background };
+/// RX_VK_COMPILE_QOS: utility (unset), background, or anything else (default, 0) for the thread's own
+inline Qos compile_qos(const char* e) {
+    if (!e || !*e || !std::strcmp(e, "utility")) return Qos::Utility;
+    return !std::strcmp(e, "background") ? Qos::Background : Qos::Keep;
+}
+/// Which: behind the game every run; before it a giant's run alone (lowered: compile_qos), so that a giant still in flight at
+/// the hand-off already asks below the game. The title waits for the rest, which keep the thread's own
+inline Qos qos_for(Qos lowered, bool behind, bool giant) { return behind || giant ? lowered : Qos::Keep; }
+/// A worker thread's QoS class, changed only when the next run needs another: apply(q) sets it on the calling thread
+class ThreadQos {
+public:
+    template <class Apply> void want(Qos q, Apply&& apply) {
+        if (q == now_) return;
+        apply(q);
+        now_ = q;
+    }
+    Qos now() const { return now_; }
+
+private:
+    Qos now_ = Qos::Keep;
+};
+
+/// The precompile's wait on the calling thread, while its workers build: tick() then sleep() (100 ms) each round; it ends when
+/// every item is done, when stopped(), when the workers ran out of items, or when due() says the rest go on behind the game:
+/// hand_off() is called then, once, and true returned. now_s(): a clock in seconds. youngest_s(): Slots::youngest_s, or a
+/// negative number (the classic rule never asks it)
+template <class Tick, class Stopped, class Sleep, class Now, class Youngest, class HandOff>
+bool wait(const std::atomic<size_t>& done, const std::atomic<size_t>& next, size_t total, size_t threads, int stall_s, double slow_s,
+          Rule rule, Tick&& tick, Stopped&& stopped, Sleep&& sleep, Now&& now_s, Youngest&& youngest_s, HandOff&& hand_off) {
+    size_t last_done = 0;
+    double last_change = now_s();
+    while (done.load() < total && !stopped()) {
+        tick();
+        sleep();
+        if (next.load() >= total + threads) break;
+        const double now = now_s();
+        if (done.load() != last_done) last_done = done.load(), last_change = now;
+        else if (due(rule, stall_s, slow_s, next.load(), total, now - last_change, rule == Rule::Classic ? -1.0 : youngest_s())) {
+            hand_off(now - last_change);
+            return true;
+        }
+    }
+    return false;
+}
+
+/// The order the work is handed out in, as indices of the classic list [computes | fallbacks | notes]: the notes first as they are
+/// (a program variant's notes stay together), then the fallback programs and then the compute programs by their SPIR-V words,
+/// the fewest first, and last whatever slow_s(item) says an earlier run found slow (by those seconds, the least first)
+template <class SlowS, class Words>
+std::vector<uint32_t> order(size_t computes, size_t fallbacks, size_t notes, SlowS&& slow_s, Words&& words) {
+    std::vector<uint32_t> head, mid, tail, slow;
+    const size_t total = computes + fallbacks + notes;
+    for (size_t i = 0; i < total; i++) {
+        if (slow_s(i) > 0) slow.push_back((uint32_t)i);
+        else if (i >= computes + fallbacks) head.push_back((uint32_t)i);
+        else if (i >= computes) mid.push_back((uint32_t)i);
+        else tail.push_back((uint32_t)i);
+    }
+    const auto by_words = [&](uint32_t a, uint32_t b) { return words(a) < words(b); };
+    std::stable_sort(mid.begin(), mid.end(), by_words);
+    std::stable_sort(tail.begin(), tail.end(), by_words);
+    std::stable_sort(slow.begin(), slow.end(), [&](uint32_t a, uint32_t b) { return slow_s(a) < slow_s(b); });
+    head.insert(head.end(), mid.begin(), mid.end());
+    head.insert(head.end(), tail.begin(), tail.end());
+    head.insert(head.end(), slow.begin(), slow.end());
+    return head;
+}
+
+/// What a compile is of, for its lines: the program's key and variant, its kind, the stage compiled and its SPIR-V words
+struct Tag {
+    uint64_t key = 0, variant = 0;
+    const char* kind = "pipeline";   // (compute, graphics, mesh fallback, mesh fallback graphics)
+    const char* stage = "?";
+    uint64_t words = 0;
+};
+
+/// The compiles under way, for a watcher that names those that run long while they still run (a compile that never ends before
+/// the quit is named too), at slow_s and each doubling of it
+class Watch {
+public:
+    uint64_t begin(const Tag& tag, int64_t now_ns) {
+        std::lock_guard lk(mu_);
+        const uint64_t id = ++last_;
+        running_[id] = Entry{tag, now_ns, 0};
+        return id;
+    }
+    /// The compile done: how long it ran, in ns, and its tag
+    int64_t end(uint64_t id, int64_t now_ns, Tag* tag = nullptr) {
+        std::lock_guard lk(mu_);
+        const auto it = running_.find(id);
+        if (it == running_.end()) return 0;
+        const int64_t ns = now_ns - it->second.began;
+        if (tag) *tag = it->second.tag;
+        running_.erase(it);
+        return ns;
+    }
+    /// fn(tag, seconds so far) for each compile that has crossed slow_s, then 2, 4, 8... times it since it was last named
+    template <class Fn> size_t due(int64_t now_ns, double slow_s, Fn&& fn) {
+        if (slow_s <= 0) return 0;
+        std::vector<std::pair<Tag, double>> out;
+        {
+            std::lock_guard lk(mu_);
+            for (auto& [id, e] : running_) {
+                const double s = (double)(now_ns - e.began) / 1e9;
+                const double at = slow_s * (double)(1ull << std::min(e.told, 40u));
+                if (s < at) continue;
+                while (s >= slow_s * (double)(1ull << std::min(e.told, 40u))) e.told++;
+                out.emplace_back(e.tag, s);
+            }
+        }
+        for (const auto& [tag, s] : out) fn(tag, s);
+        return out.size();
+    }
+    size_t running() const {
+        std::lock_guard lk(mu_);
+        return running_.size();
+    }
+
+private:
+    struct Entry {
+        Tag tag;
+        int64_t began = 0;
+        unsigned told = 0;
+    };
+    mutable std::mutex mu_;
+    uint64_t last_ = 0;
+    std::map<uint64_t, Entry> running_;
+};
+
+/// The slow list (longshot_pipelines.bin.slow): a line a slow compile, "<key> <variant> <seconds> <words> <kind>", the key and
+/// variant in hex. Appended to; read whole at the precompile's start, the longest time per program variant kept
+inline std::string slow_line(const Tag& t, double seconds, bool finished) {
+    char line[160];
+    std::snprintf(line, sizeof line, "%016llx %016llx %.1f %llu %s%s\n", (unsigned long long)t.key, (unsigned long long)t.variant,
+                  seconds, (unsigned long long)t.words, t.kind, finished ? "" : " (running)");
+    return line;
+}
+inline std::map<std::pair<uint64_t, uint64_t>, double> slow_parse(const std::string& text) {
+    std::map<std::pair<uint64_t, uint64_t>, double> out;
+    size_t at = 0;
+    while (at < text.size()) {
+        size_t end = text.find('\n', at);
+        if (end == std::string::npos) end = text.size();
+        const std::string line = text.substr(at, end - at);
+        at = end + 1;
+        unsigned long long key = 0, variant = 0;
+        double s = 0;
+        if (std::sscanf(line.c_str(), "%16llx %16llx %lf", &key, &variant, &s) != 3 || !(s > 0)) continue;
+        double& kept = out[{key, variant}];
+        kept = std::max(kept, s);
+    }
+    return out;
+}
+
+} // namespace precompile_handoff

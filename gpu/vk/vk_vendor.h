@@ -21,6 +21,25 @@ struct VendorFacts {
 };
 
 struct VendorFixes {
+    // Each preparation worker compiles with a pipeline cache of its own, merged into the start's cache after the workers join
+    // (worker_caches.h; vk_draw.cpp create_cached), and a compile in play goes into a cache of its own merged into the play
+    // generation's at once. MoltenVK holds one lock per pipeline cache across the SPIR-V to MSL conversion and Metal's compile
+    // (MVKPipeline.mm getShaderLibrary), so the workers sharing one cache compiled one pipeline at a time: 5 compute variants a
+    // second in the Mac's first start. Not a change to what is built, nor to the cache's file: the same pipelines end up in the
+    // same cache. MoltenVK's driver only (on with pipelineCreationCacheControl, which keeps the start's cache asked first, and never
+    // with vk_draw.cpp's fetch lock, Intel's: worker_caches_on).
+    // RX_VK_WORKER_CACHES
+    bool worker_caches = false;
+    // The pipeline cache's files (cache/longshot_vk_pipelines.bin and its play files) are neither read at the start nor written (vk_draw.cpp
+    // pcache_load_off, pcache_files_unused): the cache starts empty each run and lives in memory, and play's generations are not
+    // written. MoltenVK 1.4.2 keeps MSL, not GPU code, in a pipeline cache, and reading one compiles every stored library one after
+    // another on the reading thread (MVKPipeline.mm readData): a later start that read 80 saved libraries took 6.6 s to have its 64
+    // pipelines, one that compiled them from SPIR-V on 16 threads 1.4 s (a GPU check on an M4 Max, Metal's own cache blocked); at
+    // the game's scale the read is tens of minutes at every start. Its driver keeps nothing of its own across runs that a cache-only
+    // ask finds, so the files were the only carrier, and nothing else reads them. MoltenVK's driver only. Its switch is the cache file's own,
+    // RX_VK_PCACHE_LOAD (1: read and written as on every other driver; 0: not read, which elsewhere keeps its old meaning), applied
+    // where the files are read, not in vendor_fixes_env
+    bool pcache_no_load = false;
     // Out-of-bounds texel fetches answered with zero in the shader (emit_spirv_image.cpp EmitImageFetch). Vulkan leaves such a
     // fetch undefined without robustImageAccess, which Longshot does not turn on; NVIDIA's GPUs (the Switch 2's among them)
     // return zero (measured on an RTX 3090: every texture type, past each edge, the last level and the last sample). The ground fog's shader reads depth at points projected off screen near the edges, and on AMD (RX 9070) those
@@ -37,12 +56,23 @@ struct VendorFixes {
     // for these drivers (the AMD and Intel ones, and the mobile ones Eden runs on): shadow edges drawn as dashed lines without it.
     // RX_VK_GATHER_OFFSET
     bool gather_offset = false;
+    // The compiles run in Metal's compiler service, a process of its own whose compiles of the biggest programs take minutes and
+    // which can end in one (an LLVM bad_alloc on an M4 Max, reports/2026-11-14-mac-startup-12.md), so (precompile_handoff.h):
+    // the start's precompile lets the title start once nothing has finished for RX_VK_PRECOMPILE_STALL_S seconds, or once
+    // everything is handed out and only long compiles still run, and builds the rest behind the game (every item still built);
+    // it takes the noted pipelines first and what an earlier run found slow last; a compile over RX_VK_SLOW_COMPILE_S seconds
+    // is named with its program, kind, stage and SPIR-V words while it runs and when it ends; and a pipeline whose compile failed
+    // is compiled once more with a new pipeline cache, as MoltenVK keeps a failed library in the cache it was compiled with
+    // (MVKShaderModule.mm addShaderLibrary). MoltenVK's driver only. RX_VK_COMPILER_SERVICE
+    bool compiler_service = false;
 };
 
 /// Which of the fixes the device needs (before the RX_VK_ switches: vendor_fixes_env)
 inline VendorFixes vendor_fixes(const VendorFacts& f) {
     VendorFixes x;
     x.fetch_bounds = f.vendor_id != 0x10DE;
+    x.worker_caches = f.driver_id == VK_DRIVER_ID_MOLTENVK;
+    x.pcache_no_load = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     x.nan_bits = f.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY && f.driver_info && std::strstr(f.driver_info, "proprietary shader compiler");
     switch (f.driver_id) {
     case VK_DRIVER_ID_AMD_PROPRIETARY:
@@ -57,6 +87,7 @@ inline VendorFixes vendor_fixes(const VendorFacts& f) {
     default:
         break;
     }
+    x.compiler_service = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     return x;
 }
 
@@ -65,9 +96,11 @@ template <class Get> void vendor_fixes_env(VendorFixes& x, Get get) {
     const auto over = [&](const char* name, bool& v) {
         if (const char* e = get(name); e && *e) v = std::atoi(e) != 0;
     };
+    over("RX_VK_WORKER_CACHES", x.worker_caches);
     over("RX_VK_FETCH_BOUNDS", x.fetch_bounds);
     over("RX_VK_NAN_BITS", x.nan_bits);
     over("RX_VK_GATHER_OFFSET", x.gather_offset);
+    over("RX_VK_COMPILER_SERVICE", x.compiler_service);
 }
 
 } // namespace mkwvk

@@ -42,6 +42,7 @@
 #include "vk_progcache.h"
 #include "prepare_workers.h"
 #include "vk_programs.h"
+#include "thread_stack.h"
 
 namespace mkwvk {
 
@@ -368,7 +369,10 @@ void get_info(Reader& r, Shader::Info& i) {
 void program_cache_save(const Program& p, const std::vector<std::vector<uint32_t>>& spirv) {
     // (each stage's phis, for fallback_compute_pipelines: the SPIR-V is not kept after this. Before the program is published)
     if (spirv.size() == p.stages.size())
-        for (size_t k = 0; k < p.stages.size(); k++) p.stages[k].phis = fallback_size::spirv_phis(spirv[k].data(), spirv[k].size());
+        for (size_t k = 0; k < p.stages.size(); k++) {
+            p.stages[k].phis = fallback_size::spirv_phis(spirv[k].data(), spirv[k].size());
+            p.stages[k].words = (uint32_t)std::min<size_t>(spirv[k].size(), UINT32_MAX);
+        }
     disk_init();
     if (!disk_on || spirv.size() != p.stages.size()) return;
     std::vector<uint8_t> o;
@@ -502,6 +506,7 @@ void program_cache_read(FILE* in, std::mutex* mu, uint64_t key, const std::vecto
             }
             st.module = make_module(spirv, key, nullptr);
             st.phis = fallback_size::spirv_phis(spirv.data(), spirv.size());
+            st.words = (uint32_t)std::min<size_t>(spirv.size(), UINT32_MAX);
             ok = ok && st.module;
         }
         ok = ok && answers_fit(*p, p->answers);   // (longshot: an answer past the stages or their slots: not this record)
@@ -625,6 +630,7 @@ bool complete_from(Program& p, FILE* in, std::mutex* mu, bool* busy = nullptr) {
         return false;
     }
     st.phis = fallback_size::spirv_phis(spirv.data(), spirv.size());
+    st.words = (uint32_t)std::min<size_t>(spirv.size(), UINT32_MAX);
     module_id_learned(p.key, p.variant, st.module);   // (the next run's load makes its pipeline without this read: vk_programs.h)
     return true;
 }
@@ -810,10 +816,10 @@ size_t program_cache_load_some(const std::unordered_set<uint64_t>& wanted, const
     };
     {
         const unsigned cpus = usable_cpus();
-        std::vector<std::thread> threads;
+        std::vector<thread_stack::thread> threads;
         for (unsigned i = 1; i < std::min({cpus, 16u, (unsigned)work.size()}); i++) threads.emplace_back(worker);
         worker();
-        for (std::thread& t : threads) t.join();
+        for (thread_stack::thread& t : threads) t.join();
     }
     std::lock_guard lk(shader_mu);
     size_t n = 0;
@@ -932,10 +938,10 @@ void program_cache_each(const std::function<void(const KeptProgram&)>& fn) {
         if (in) fclose(in);
     };
     const unsigned cpus = usable_cpus();
-    std::vector<std::thread> threads;
+    std::vector<thread_stack::thread> threads;
     for (unsigned i = 1; i < std::min<size_t>({cpus, 16u, (all.size() + kRun - 1) / kRun}); i++) threads.emplace_back(worker);
     worker();
-    for (std::thread& t : threads) t.join();
+    for (thread_stack::thread& t : threads) t.join();
 }
 
 unsigned usable_cpus() {
@@ -963,7 +969,8 @@ unsigned prepare_cpus() {
     MEMORYSTATUSEX m{sizeof m};
     if (GlobalMemoryStatusEx(&m)) avail_mb = m.ullAvailPhys >> 20;
 #endif
-    return prepare_workers::count(half_cpus(), usable_cpus(), avail_mb, segment_heap());
+    // (macOS: every usable CPU, prepare_workers.h kEveryCpu)
+    return prepare_workers::count(half_cpus(), usable_cpus(), avail_mb, segment_heap(), prepare_workers::kEveryCpu);
 }
 
 } // namespace mkwvk

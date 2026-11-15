@@ -37,6 +37,7 @@
 #include "mirror_inherit.h"
 #include "retired_give_back.h"
 #include "sparse_mirror.h"
+#include "thread_stack.h"
 #include <atomic>
 #include <unordered_set>
 #ifdef __linux__
@@ -1074,7 +1075,7 @@ void cap_prewarm_class(uint64_t size) {
     cap_prewarm_busy++;
     cap_prewarm_class_busy[index]++;
     try {
-        std::thread(cap_spare_make, bytes, index).detach();
+        thread_stack::thread(cap_spare_make, bytes, index).detach();
     } catch (...) {   // (no thread: no spare, the capture goes on)
         cap_prewarm_class_busy[index]--;
         cap_prewarm_busy--;
@@ -1710,7 +1711,7 @@ void copy_split(CopyPart whole, int64_t n) {
         std::lock_guard lk(copy_helpers.mu);
         if (!copy_helpers.started) {
             copy_helpers.started = true;
-            for (int i = 0; i < helpers; i++) std::thread(copy_helper_main).detach();
+            for (int i = 0; i < helpers; i++) thread_stack::thread(copy_helper_main).detach();
         }
         for (int i = 1; i < k; i++) copy_helpers.parts.push_back(part(i));
     }
@@ -2733,7 +2734,7 @@ void bg_start() {   // (bg_mu held)
     static bool started;
     if (!started) {
         started = true;
-        std::thread(bg_main).detach();
+        thread_stack::thread(bg_main).detach();
     }
 }
 

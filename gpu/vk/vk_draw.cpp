@@ -30,6 +30,9 @@
 #include <thread>
 #include <setjmp.h>
 #include <signal.h>
+#if defined(__APPLE__)
+#include <pthread/qos.h>   // (the precompile's workers below the game's QoS class: compile_qos_apply)
+#endif
 
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 
@@ -45,6 +48,12 @@
 #include "reactive_policy.h"
 #include "upscaler_rows.h"
 #include "pcache_stamp.h"
+#include "prepare_workers.h"   // (kEveryCpu: the preparation's log line)
+#include "worker_caches.h"     // (a pipeline cache per preparation worker: dev.fixes.worker_caches)
+#include "precompile_handoff.h"   // (the precompile behind the game, slow compiles named: dev.fixes.compiler_service)
+#include "skip_log.h"   // (RX_VK_SKIP_LOG: each dispatch left out named once, dispatch's skip_named)
+#include "thread_stack.h"      // (the preparation's workers: MoltenVK's shader conversion recurses deep on macOS)
+#include <shared_mutex>
 #include "vk_reactive.h"   // (the upscalers' reactive mask: the scene copied before its transparent draws)
 #include "vk_dump.h"
 #include "vk_gprof.h"
@@ -729,7 +738,51 @@ std::atomic<int64_t> pcache_built_since_save{0};
 // size: data the cache took in since. The pipeline creation feedback cannot tell the new ones apart: NVIDIA's driver reports
 // most precompiled pipelines as not found in the app's cache (~460 of ~12,900 here), which it then serves from its own.
 std::atomic<size_t> pcache_saved_size{0};
-bool pcache_no_save = false;   // (RX_VK_PCACHE_LOAD=0: pcache_init)
+bool pcache_no_save = false;   // (the files not read: pcache_init)
+// (longshot) Held alone by a merge into pcache (a preparation phase's worker caches, worker_caches.h: vkMergePipelineCaches needs
+// its destination to itself, vk.xml: dstCache externsync), and shared by what uses pcache once other threads may (create_cached;
+// a fetch of its data): the asks of pcache by a phase's stragglers go on beside the merge of a phase left running. Only where the
+// worker caches are on (pcache_use_held): elsewhere no merge into pcache runs beside its users, and nothing is taken
+std::shared_mutex pcache_mu;
+bool pcache_fetch_lock_on();   // (below: #190's fetch lock, PcacheFetch)
+/// (longshot) The preparation's workers compile with pipeline caches of their own, merged into pcache after the join, and play's
+/// compiles with caches of their own merged into the generation's at once (worker_caches.h): dev.fixes.worker_caches (MoltenVK,
+/// RX_VK_WORKER_CACHES), with pipelineCreationCacheControl, which lets pcache be asked first without compiling. Never with the
+/// fetch lock (pcache_fetch_lock_on: Intel's Windows driver, RX_VK_PCACHE_FETCH_LOCK=1): a merge reads its caches' data as a
+/// fetch does, which that lock keeps apart from the builds there, and Intel's compiler is entered by one thread at a time there
+/// anyway (IntelDriverGate), which is what a cache per worker would undo
+bool worker_caches_on() { return dev.fixes.worker_caches && dev.vk13.pipelineCreationCacheControl && !pcache_fetch_lock_on(); }
+/// (longshot) pcache_mu, held shared for one use of pcache, where the worker caches are on; an empty lock elsewhere. The order
+/// of the locks: Intel's gate (IntelDriverGate), then this, then the fetch lock (PcacheFetch, PcacheUse); a merge takes this
+/// alone and no other
+std::shared_lock<std::shared_mutex> pcache_use_held() {
+    return worker_caches_on() ? std::shared_lock<std::shared_mutex>(pcache_mu) : std::shared_lock<std::shared_mutex>();
+}
+/// (longshot) The Vulkan calls of worker_caches.h's sets, made here, after vk_work.h: a cache's destruction is a recorder boundary
+const worker_caches::Calls worker_cache_calls{
+    [](VkPipelineCache* out) {
+        const VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+        return vkCreatePipelineCache(dev.device, &ci, nullptr, out);
+    },
+    [](VkPipelineCache cache) { vkDestroyPipelineCache(dev.device, cache, nullptr); },
+    [](VkPipelineCache dst, uint32_t count, const VkPipelineCache* src) { return vkMergePipelineCaches(dev.device, dst, count, src); },
+};
+/// (longshot) A phase's worker caches merged into pcache in their slot order, alone with it; what: the phase, for the log. Only
+/// where the worker caches are on, so no fetch lock is ever held with it (worker_caches_on)
+void worker_caches_merge(const worker_caches::Set& set, const char* what) {
+    const auto t0 = std::chrono::steady_clock::now();
+    VkResult r;
+    {
+        std::unique_lock lk(pcache_mu);
+        r = set.merge_into(pcache);
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (r == VK_SUCCESS)
+        logf("vk: pipeline cache: %s: the caches of its %zu workers merged into it in %.1f ms", what, set.claimed(), ms);
+    else
+        logf("vk: pipeline cache: %s: the caches of its %zu workers could not be merged into it (%d): what they built is not "
+             "saved, and is compiled again at the next start", what, set.claimed(), (int)r);
+}
 /// A pipeline cache file's data, or nothing when it cannot be read or was made by another device or driver
 PipelineCacheFile pcache_file_read(const std::string& path) {
     return PipelineCacheFile::read(path, [](const uint8_t* head, uint64_t size) {
@@ -829,6 +882,11 @@ struct PlayCache {
     std::atomic<int64_t> built{0};   // (pipelines put into it)
     // (of play's pipelines while it was the generation: from the driver's own cache, compiled, from pcache)
     std::atomic<int64_t> from_driver{0}, compiled{0}, from_start{0};
+    // (longshot, worker_caches_on) each compile into a cache of its own, merged into this one at once under mu, which the asks of
+    // this one hold shared (worker_caches.h made_alone): with one cache for every play thread, MoltenVK held its lock across each
+    // thread's compile, and the asks waited behind it too
+    bool alone = false;
+    std::shared_mutex mu;
 };
 std::atomic<PlayCache*> play_cache{nullptr};   // (null before play, and without pipelineCreationCacheControl)
 uint32_t play_seq = 0;                         // (the highest play file number read or written)
@@ -899,12 +957,18 @@ PlayCache* play_cache_make() {
         delete g;   // (never published)
         return nullptr;
     }
+    g->alone = worker_caches_on();
     return g;
 }
+bool pcache_files_unused();  // (below, with pcache_load_off)
 /// (the start-up done, vk_main's start) play begins: what is made from now on goes into the play generations
 void play_cache_begin() {
     static const bool off = getenv("RX_VK_PLAY_CACHE") && atoi(getenv("RX_VK_PLAY_CACHE")) == 0;
-    if (pcache_no_save || off || !pcache || !dev.vk13.pipelineCreationCacheControl || play_cache.load()) return;
+    // (the files not read, RX_VK_PCACHE_LOAD=0: no play generation, what play makes goes into the one cache and nothing is saved;
+    // but where the files are not used at all, MoltenVK's pcache_files_unused, play still makes its pipelines into a generation,
+    // in memory, for its compiles in caches of their own (alone), and play_cache_save writes none of it)
+    if ((pcache_no_save && !pcache_files_unused()) || off || !pcache || !dev.vk13.pipelineCreationCacheControl || play_cache.load())
+        return;
     if (PlayCache* g = play_cache_make()) {
         play_cache.store(g);
         logf("vk: pipeline cache: what play makes goes into play files (RX_VK_PLAY_CACHE=0: into the one cache)");
@@ -916,8 +980,12 @@ void predicted_use_log();   // (below, with the predicted pipelines)
 /// (PcacheFetch), which is never held across the wait for a generation's users. With the fetch lock on, a bounded save (the
 /// window's close, the background save's poll) waits for the users that long too: a build stuck in the driver leaves its
 /// generation for a next save, and neither the save nor a close behind it (mu) hangs. With the lock off the users are waited
-/// for as before. The close's worst case: wait_ms for the users, then wait_ms for each of play_file_write's two fetches
+/// for as before. The close's worst case: wait_ms for the users, then wait_ms for each of play_file_write's two fetches.
+/// Where the cache's files are not used (pcache_files_unused: MoltenVK), nothing: the generation stays as it is, in memory, and
+/// no play file is written, as no start reads one (written, they would pile up: they are taken into the main file only where
+/// they are read, play_files_merge)
 void play_cache_save(int wait_ms = -1, bool queue = true) {
+    if (pcache_files_unused()) return;
     static std::mutex mu;   // (a save's thread and the window's close, pipeline_cache_close)
     std::lock_guard lk(mu);
     static std::vector<PlayCache*> unsaved;
@@ -976,8 +1044,21 @@ void play_cache_save(int wait_ms = -1, bool queue = true) {
 thread_local bool ask_start_first = false;
 template <class CI>
 VkResult create_cached(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline*), const CI* ci, VkPipeline* pl) {
+    // (pcache under pcache_mu, held shared where the worker caches are on: a merge into it waits for the pipeline,
+    // worker_caches_merge; pcache_use_held, taken before create's fetch lock, PcacheUse)
+    const auto start = [&](const CI* c) {
+        const auto merges = pcache_use_held();
+        return create(pcache, c, pl);
+    };
     PlayCache* g = play_cache.load();
-    if (!g) return create(pcache, ci, pl);
+    if (!g) {
+        // (longshot) a preparation worker with a cache of its own (worker_caches.h): pcache asked first, without compiling, so
+        // that what it holds is found there; one it lacks made with the worker's own, merged into pcache after the workers join
+        if (worker_caches::Set* w = worker_caches::current())
+            if (const VkPipelineCache own = w->mine())
+                return worker_caches::create(ci, pl, start, [&](const CI* c) { return create(own, c, pl); });
+        return start(ci);
+    }
     const bool ask_only = (ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) != 0;
     // (counted in before it is used: a save takes the generation away only once its count is back to 0)
     for (;;) {
@@ -986,34 +1067,51 @@ VkResult create_cached(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline
         if (play_cache.load() == g) break;
         g->users.fetch_sub(1);
     }
+    // (the generation's cache under its lock, held shared where a compile goes into a cache of its own and is merged into it at
+    // once, alone; elsewhere nothing is merged into it while it is in use, and no lock is taken)
+    const auto generation = [&](const CI* c) {
+        std::shared_lock lk(g->mu, std::defer_lock);
+        if (g->alone) lk.lock();
+        return create(g->cache, c, pl);
+    };
+    const auto compile = [&](const CI* c) -> VkResult {
+        if (!g->alone) return generation(c);
+        return worker_caches::made_alone(
+            worker_cache_calls, [&](VkPipelineCache own) { return create(own, c, pl); },
+            [&](VkPipelineCache own) {
+                std::unique_lock lk(g->mu);
+                vkMergePipelineCaches(dev.device, g->cache, 1, &own);
+            },
+            [&] { return generation(c); });
+    };
     CI ask = *ci;
     ask.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
     static const bool start_first = !getenv("RX_VK_PLAY_ASK_START_FIRST") || atoi(getenv("RX_VK_PLAY_ASK_START_FIRST")) != 0;
     if (ask_only && (((ci->flags & VK_PIPELINE_CREATE_LIBRARY_BIT_KHR) && start_first) || ask_start_first)) {
-        VkResult r = create(pcache, &ask, pl);
+        VkResult r = start(&ask);
         // (the census counts what a draw or dispatch asked for; what the load at create asks for is counted there)
         if (r == VK_SUCCESS) {
             g->from_start.fetch_add(1), census.play_from_start += !ask_start_first, use_counters.made_how = 2;
         } else if (r == VK_PIPELINE_COMPILE_REQUIRED) {
             *pl = VK_NULL_HANDLE;
-            r = create(g->cache, &ask, pl);   // (one play compiled into this generation)
+            r = generation(&ask);   // (one play compiled into this generation)
             if (r == VK_SUCCESS)
                 g->built.fetch_add(1), g->from_driver.fetch_add(1), census.play_from_driver += !ask_start_first, use_counters.made_how = 1;
         }
         g->users.fetch_sub(1);
         return r;
     }
-    VkResult r = create(g->cache, &ask, pl);
+    VkResult r = generation(&ask);
     if (r == VK_SUCCESS) {
         g->built.fetch_add(1), g->from_driver.fetch_add(1), census.play_from_driver++, use_counters.made_how = 1;
     } else if (r == VK_PIPELINE_COMPILE_REQUIRED) {
         *pl = VK_NULL_HANDLE;
-        r = create(pcache, &ask, pl);
+        r = start(&ask);
         if (r == VK_SUCCESS) {
             g->from_start.fetch_add(1), census.play_from_start++, use_counters.made_how = 2;
         } else if (r == VK_PIPELINE_COMPILE_REQUIRED && !ask_only) {
             *pl = VK_NULL_HANDLE;
-            r = create(g->cache, ci, pl);
+            r = compile(ci);
             if (r == VK_SUCCESS) g->built.fetch_add(1), g->compiled.fetch_add(1), census.play_compiled++, use_counters.made_how = 3;
         }
     }
@@ -1024,12 +1122,207 @@ VkResult create_cached(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline
 bool play_cache_in_use() { return play_cache.load() != nullptr; }
 // ---- (end of the play caches) ----
 
+// ---- (longshot, dev.fixes.compiler_service: MoltenVK) Metal's compiler service: slow compiles named, a failed one tried once more
+// (precompile_handoff.h) ----
+bool compiler_service_on() { return dev.fixes.compiler_service; }
+/// The compiles play waits for against the precompile's giants behind the game (precompile_handoff.h Board): one board, its giant
+/// size the precompile's (RX_VK_GIANT_WORDS). Used under compiler_service alone
+precompile_handoff::Board& compile_board() {
+    static precompile_handoff::Board board(precompile_handoff::giant_words(getenv("RX_VK_GIANT_WORDS")));
+    return board;
+}
+/// RX_VK_ALONE_TRIES (precompile_handoff.h alone_tries): how many tries alone a program has in all, in compile_board()'s one place
+/// for them, a giant of the precompile's (behind_worker's compute_alone) and a dispatch's build (compute_retry_alone) together; 2
+/// unset, 0 none
+unsigned compute_alone_tries() {
+    static const unsigned n = precompile_handoff::alone_tries(getenv("RX_VK_ALONE_TRIES"));
+    return n;
+}
+/// The tries alone the program t names may still have (Board::alone_left), and one of them as it goes, with its number
+unsigned alone_left(const precompile_handoff::Tag& t) {
+    return compile_board().alone_left(t.key, t.variant, compute_alone_tries());
+}
+unsigned alone_spend(const precompile_handoff::Tag& t) { return compile_board().alone_spend(t.key, t.variant); }
+/// A try alone's lines, in one wording for the precompile's (who "precompile: ") and play's (who ""): when it is asked for (where it
+/// failed, and what goes on meanwhile), after each try (k: the program's try, whichever path had the ones before), and once a
+/// program when it has had them all and is not made (what then; Board::alone_used_up)
+void alone_asked(const char* who, const precompile_handoff::Tag& t, int r, const char* where, const char* meanwhile) {
+    logf("vk: %s%s %016llx variant %016llx (%s, %llu SPIR-V words) not made (%d) %s (Metal's compiler service may have ended under "
+         "it): tried again alone, at most %u more times (RX_VK_ALONE_TRIES); %s", who, t.kind, (unsigned long long)t.key,
+         (unsigned long long)t.variant, t.stage, (unsigned long long)t.words, r, where, alone_left(t), meanwhile);
+}
+void alone_tried(const char* who, const precompile_handoff::Tag& t, unsigned k, double waited_s, bool made, int r) {
+    logf("vk: %s%s %016llx variant %016llx (%s, %llu SPIR-V words) tried again alone (%u of %u, no other giant compile in flight, "
+         "after %.1f s waiting; RX_VK_ALONE_TRIES): %s (%d)", who, t.kind, (unsigned long long)t.key, (unsigned long long)t.variant,
+         t.stage, (unsigned long long)t.words, k, compute_alone_tries(), waited_s, made ? "made" : "not made", r);
+}
+void alone_used_up(const char* who, const precompile_handoff::Tag& t, const char* then) {
+    if (!compile_board().alone_used_up(t.key, t.variant, compute_alone_tries())) return;
+    logf("vk: %s%s %016llx variant %016llx (%s, %llu SPIR-V words) not made alone either: its %u tries alone are used up "
+         "(RX_VK_ALONE_TRIES, the precompile's and play's together), none more for it: %s", who, t.kind, (unsigned long long)t.key,
+         (unsigned long long)t.variant, t.stage, (unsigned long long)t.words, compute_alone_tries(), then);
+}
+/// RX_VK_SLOW_COMPILE_S=<s>: a pipeline compile running longer is named while it runs and when it ends, and written to the slow
+/// list. 10 where compiler_service is on, none elsewhere unless set; 0: none. Read at the first compile, after the device is made
+double slow_compile_s() {
+    static const double s = [] {
+        if (const char* e = getenv("RX_VK_SLOW_COMPILE_S")) return std::max(0.0, atof(e));
+        return compiler_service_on() ? 10.0 : 0.0;
+    }();
+    return s;
+}
+/// Whether a compile goes through create_watched: compiler_service, or a slow time set (RX_VK_SLOW_COMPILE_S). Elsewhere the
+/// callers make it through create_cached, as before
+bool compiles_watched() { return compiler_service_on() || slow_compile_s() > 0; }
+/// (longshot, compiler_service: macOS) The calling precompile worker's QoS class, as precompile_handoff::ThreadQos asks for it.
+/// Metal's compiler serves the requests of higher classes first and its service compiles each at its requester's class (WWDC25
+/// 205 and 254). MoltenVK makes the request in a block it dispatches from this thread to the default global queue, whose QoS is
+/// only a fallback, so the block runs at this thread's class (MVKSync.mm MVKMetalCompiler::compile; libdispatch). Keep: back to
+/// QOS_CLASS_DEFAULT, pthread_create's, which the game's threads have too. Nothing elsewhere
+void compile_qos_apply(precompile_handoff::Qos q) {
+#if defined(__APPLE__)
+    pthread_set_qos_class_self_np(q == precompile_handoff::Qos::Utility      ? QOS_CLASS_UTILITY
+                                  : q == precompile_handoff::Qos::Background ? QOS_CLASS_BACKGROUND
+                                                                             : QOS_CLASS_DEFAULT,
+                                  0);
+#else
+    (void)q;
+#endif
+}
+std::string pipe_notes_path();
+/// longshot_pipelines.bin.slow, beside the notes: what precompile_handoff.h slow_line writes, read by the next precompile's order
+std::string slow_list_path() { return pipe_notes_path() + ".slow"; }
+void slow_list_add(const precompile_handoff::Tag& t, double seconds, bool finished) {
+    static std::mutex mu;
+    const std::string line = precompile_handoff::slow_line(t, seconds, finished);
+    std::lock_guard lk(mu);
+    if (FILE* f = fopen(slow_list_path().c_str(), "ab")) fwrite(line.data(), 1, line.size(), f), fclose(f);
+}
+/// What the calling thread compiles now, for those lines (Tagged); untagged: "pipeline", key 0
+thread_local precompile_handoff::Tag compile_tag;
+/// How create_watched treats the calling thread's failed compile (precompile_handoff::Retry): at once with a new cache, as every
+/// compile but a giant's in the precompile; or only said here (compile_failed_later), for behind_worker to try it alone
+thread_local precompile_handoff::Retry compile_retry = precompile_handoff::Retry::Now;
+thread_local bool compile_failed_later = false;
+struct Tagged {
+    explicit Tagged(const precompile_handoff::Tag& t) : before(compile_tag) { compile_tag = t; }
+    ~Tagged() { compile_tag = before; }
+    Tagged(const Tagged&) = delete;
+    Tagged& operator=(const Tagged&) = delete;
+    precompile_handoff::Tag before;
+};
+precompile_handoff::Tag compute_tag(const Program& p) {
+    precompile_handoff::Tag t;
+    t.key = p.key, t.variant = p.variant, t.kind = "compute", t.stage = "compute";
+    t.words = p.code_words ? p.code_words : p.stages.empty() ? 0 : p.stages[0].words;
+    return t;
+}
+precompile_handoff::Tag graphics_tag(const Program& p) {
+    precompile_handoff::Tag t;
+    t.key = p.key, t.variant = p.variant, t.kind = p.fallback ? "mesh fallback graphics" : "graphics";
+    t.stage = p.mesh && !p.fallback ? "task, mesh and fragment" : "vertex and fragment";
+    for (const Stage& st : p.stages)
+        if (!(p.fallback && (st.vk_stage & (VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT))))
+            t.words += st.words;
+    return t;
+}
+int64_t steady_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+precompile_handoff::Watch compile_watch;
+/// A compile begun: the watcher thread (once) names it while it runs past the slow time, at each doubling
+uint64_t compile_watch_begin() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        thread_stack::thread([] {
+            ub_thread_off();   // (a background thread: see ub_thread_off)
+            for (;;) {
+                Sleep(1000);
+                compile_watch.due(steady_ns(), slow_compile_s(), [](const precompile_handoff::Tag& t, double s) {
+                    logf("vk: compile running for %.0f s: %s %016llx variant %016llx, %s, %llu SPIR-V words (still running; "
+                         "RX_VK_SLOW_COMPILE_S)", s, t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage,
+                         (unsigned long long)t.words);
+                    slow_list_add(t, s, false);
+                });
+            }
+        }).detach();
+    });
+    return compile_watch.begin(compile_tag, steady_ns());
+}
+void compile_watch_end(uint64_t id, VkResult r) {
+    precompile_handoff::Tag t;
+    const double s = (double)compile_watch.end(id, steady_ns(), &t) / 1e9;
+    if (s < slow_compile_s()) return;
+    logf("vk: slow compile: %s %016llx variant %016llx, %s, %llu SPIR-V words, %.1f s: %s (%d)", t.kind, (unsigned long long)t.key,
+         (unsigned long long)t.variant, t.stage, (unsigned long long)t.words, s, r == VK_SUCCESS ? "made" : "not made", (int)r);
+    slow_list_add(t, s, true);
+}
+/// A compile that failed once more, with a new pipeline cache of its own: MoltenVK keeps a library whose Metal compile failed in the
+/// cache it was compiled with (MVKShaderModule.mm MVKShaderLibraryCache::addShaderLibrary adds it whatever compileLibrary made, and
+/// its nil MTLLibrary gives a nil function: MVKPipeline.mm "could not be compiled into pipeline", VK_ERROR_INITIALIZATION_FAILED),
+/// so the same cache would fail it again without compiling. A compile whose compiler service ended under it, when Metal's own
+/// reconnection does not save it (run 12's OS log: XPC_ERROR_CONNECTION_INTERRUPTED "on 1 try", then "Re-initialization
+/// successful"), reaches MoltenVK as such a failure too (MVKSync.mm MVKMetalCompiler::handleError: VK_ERROR_INITIALIZATION_FAILED).
+/// Said either way: never left out unsaid
+template <class CI>
+VkResult compile_again(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline*), const CI* ci, VkPipeline* pl) {
+    const precompile_handoff::Tag t = compile_tag;
+    VkPipelineCache fresh = VK_NULL_HANDLE;
+    *pl = VK_NULL_HANDLE;
+    VkResult r = VK_ERROR_INITIALIZATION_FAILED;
+    if (worker_cache_calls.make(&fresh) == VK_SUCCESS && fresh) {
+        r = create(fresh, ci, pl);
+        worker_cache_calls.destroy(fresh);   // (the pipeline keeps what it needs of it)
+    }
+    if (r != VK_SUCCESS) *pl = VK_NULL_HANDLE;
+    static std::atomic<int> told{0};
+    if (told++ < 256)
+        logf("vk: %s %016llx variant %016llx (%s, %llu SPIR-V words): its compile failed (VK_ERROR_INITIALIZATION_FAILED); compiled "
+             "once more%s with a new pipeline cache: %s (%d)%s", t.kind, (unsigned long long)t.key, (unsigned long long)t.variant,
+             t.stage, (unsigned long long)t.words, compile_retry == precompile_handoff::Retry::Fresh ? ", alone (no other giant "
+             "compile in flight)," : "", r == VK_SUCCESS ? "made" : "not made", (int)r,
+             r == VK_SUCCESS ? "" : "; it is asked for again where it is next needed");
+    return r;
+}
+/// A pipeline through the caches (create_cached), and with compiler_service the slow ones named (Watch) and a failed compile tried
+/// once more (compile_again): at once, or (compile_retry Later) left for behind_worker to try alone, Fresh being that try. An ask
+/// alone (VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) compiles nothing: none of it applies to it. Elsewhere, and
+/// with neither on, create_cached as it is
+template <class CI>
+VkResult create_watched(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline*), const CI* ci, VkPipeline* pl) {
+    const bool service = compiler_service_on(), slow = slow_compile_s() > 0;
+    if ((!service && !slow) || (ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT))
+        return create_cached(create, ci, pl);
+    const uint64_t id = slow ? compile_watch_begin() : 0;
+    using precompile_handoff::Retry;
+    VkResult r = service && compile_retry == Retry::Fresh ? compile_again(create, ci, pl) : create_cached(create, ci, pl);
+    if (r == VK_ERROR_INITIALIZATION_FAILED && service && compile_retry == Retry::Now) r = compile_again(create, ci, pl);
+    else if (r == VK_ERROR_INITIALIZATION_FAILED && service && compile_retry == Retry::Later) compile_failed_later = true;
+    if (id) compile_watch_end(id, r);
+    return r;
+}
+
 // (RX_VK_PCACHE_LOAD=0, an A/B of what the file costs in memory: its 2.5 GB read whole and held by the driver. The cache
 // starts empty and is not saved; the driver's own shader cache is all there is)
+// (longshot) Unset, the device's default: not read on MoltenVK (vk_vendor.h pcache_no_load), read everywhere else as before.
+// RX_VK_PCACHE_LOAD=1 reads them on MoltenVK too. Read once, after the device is made (pcache_drop_stale and pcache_init ask)
 bool pcache_load_off() {
-    static const bool off = [] { const char* e = getenv("RX_VK_PCACHE_LOAD"); return e && env_value_off(e); }();   // (longshot_env.h: 0/off/false/no)
+    static const bool off = [] {
+        if (const char* e = getenv("RX_VK_PCACHE_LOAD")) return env_value_off(e);   // (longshot_env.h: 0/off/false/no, or empty)
+        return dev.fixes.pcache_no_load;
+    }();
     return off;
 }
+/// (longshot) The files not read, on a driver whose own cache carries nothing across runs that a cache-only ask finds (MoltenVK,
+/// vk_vendor.h pcache_no_load): then nothing at all goes from one start to the next through the pipeline cache. Neither the main
+/// file nor the play files are read, neither is written (pcache_no_save; play_cache_save), the stamp is left alone
+/// (pcache_drop_stale), and RX_VK_LOAD=create's marker that the notes are in the cache does not hold at a later start
+/// (precompile_run). Saving was kept nowhere it is still read: the prepare's record (prepared_for, its own file and stamp),
+/// --prepare-shaders (whose saved cache only a play start that reads it would use) and the warm pass's libraries
+/// (pcache_saved_now, graphics pipeline libraries, which MoltenVK does not have) read nothing of it; a start with
+/// RX_VK_PCACHE_LOAD=1 makes and saves its own, and its stamp, as on every other driver. Elsewhere RX_VK_PCACHE_LOAD=0 keeps its
+/// meaning: the driver's own cache answers there, nothing is read or saved and play makes no generation (play_cache_begin)
+bool pcache_files_unused() { return pcache_load_off() && dev.fixes.pcache_no_load; }
 /// (longshot) The pipeline cache's files go when they were made for another translator than this one (program_cache_stamp,
 /// which the program cache and the prepare record start over by): their pipelines can no longer be hit, and the file only grew,
 /// read whole at every start and held by the driver (pcache_stamp.h). Once a run, before the first of pcache_init and
@@ -1067,6 +1360,9 @@ void pcache_init() {
     }
     logf("vk: pipeline cache %s (%zu KB)", pcache_path.c_str(), data.size() >> 10);
     data = {};
+    if (pcache_files_unused())
+        logf("vk: pipeline cache: its files are neither read nor written on MoltenVK, play files neither: a cache read in is compiled "
+             "again one library after another, slower than its pipelines compiled anew (RX_VK_PCACHE_LOAD=1: read and written)");
     if (pcache && !off) play_files_merge();
     // (what it holds as read, the play files too: a save of data that size has nothing to add to the files)
     size_t held = 0;
@@ -1366,7 +1662,7 @@ int test_slow_ms() {
 }
 // (with driver_cache_only: the cache handed to the driver instead of none, predicted_check's empty one, as play hands its generation's)
 thread_local VkPipelineCache driver_ask_cache = VK_NULL_HANDLE;
-/// (with the pipeline cache: from it, or in play into the play generation's, create_cached)
+/// (with the pipeline cache: from it, or in play into the play generation's, create_cached; create_watched: compiler_service)
 /// (the guards with the cache held from a fetch, PcacheFetch)
 VkResult note_out_of_memory(VkResult r) {
     if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY)
@@ -1396,11 +1692,13 @@ VkResult intel_gate_busy() {
 VkResult cached_graphics(const VkGraphicsPipelineCreateInfo* ci, VkPipeline* pl) {
     IntelDriverGate gate(compiles_nothing(ci->flags));
     if (gate.busy) return intel_gate_busy();
+    if (compiles_watched()) return create_watched(guarded_graphics_held, ci, pl);   // (longshot: compiler_service, RX_VK_SLOW_COMPILE_S)
     return create_cached(guarded_graphics_held, ci, pl);
 }
 VkResult cached_compute(const VkComputePipelineCreateInfo* ci, VkPipeline* pl) {
     IntelDriverGate gate(compiles_nothing(ci->flags));
     if (gate.busy) return intel_gate_busy();
+    if (compiles_watched()) return create_watched(guarded_compute_held, ci, pl);   // (longshot: compiler_service, RX_VK_SLOW_COMPILE_S)
     return create_cached(guarded_compute_held, ci, pl);
 }
 /// (longshot) What a compute program's pipeline is made from: its one stage, pinned to 32 lanes where the GPU can, and its
@@ -2062,9 +2360,9 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
             report_done();
         }
     };
-    std::vector<std::thread> threads;
+    std::vector<thread_stack::thread> threads;
     for (unsigned i = 0; i < std::clamp(half_cpus(), 1u, 32u); i++) threads.emplace_back(worker);
-    for (std::thread& t : threads) t.join();
+    for (thread_stack::thread& t : threads) t.join();
     // then each pipeline, noted as a draw would note it
     std::unordered_set<uint64_t> keys;
     for (const Want& w : want)
@@ -2118,7 +2416,7 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
     };
     threads.clear();
     for (unsigned i = 0; i < std::clamp(half_cpus(), 1u, 32u); i++) threads.emplace_back(variant_worker);
-    for (std::thread& t : threads) t.join();
+    for (thread_stack::thread& t : threads) t.join();
     std::unordered_map<uint64_t, const Program*> plain_of;   // (by program key: the variant nothing bound makes)
     for (size_t i = 0; i < variant_of.size(); i++)
         if (made_plain[i]) plain_of.emplace(want[rec_program[variant_of[i]]].key, made_plain[i]);
@@ -6673,6 +6971,10 @@ bool fallback_compute_pipelines(Program& p) {
         ci.layout = p.layout;
         if (dev.task_mesh_fallback || env_on("RX_VK_NOOPT"))
             ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+        precompile_handoff::Tag tag = compute_tag(p);   // (what a slow compile's line names)
+        tag.kind = "mesh fallback", tag.stage = p.fallback_task && i == 0 ? "task, as a compute stage" : "mesh, as a compute stage";
+        tag.words = st.words;
+        const Tagged tagged(tag);
         if (const VkResult r = cached_compute(&ci, &made[i]); r != VK_SUCCESS) {
             {
                 std::lock_guard lk(mu);
@@ -8642,6 +8944,7 @@ bool pcache_saved_now() {
     // would pass for it: the record is not written as done)
     if (!pcache || pcache_no_save) return false;
     {
+        const auto merges = pcache_use_held();   // (longshot: not beside a merge into pcache, worker_caches_merge)
         PcacheFetch fetch(-1);
         if (vkGetPipelineCacheData(dev.device, pcache, &before, nullptr) != VK_SUCCESS) return false;
     }
@@ -8696,14 +8999,14 @@ bool warm_libraries(void (*progress)(size_t done, size_t total)) {
             done++;
         }
     };
-    std::vector<std::thread> threads;
+    std::vector<thread_stack::thread> threads;
     for (unsigned i = 0; i < std::clamp(half_cpus(), 1u, 32u); i++) threads.emplace_back(worker);
     while (done.load() < total && !prepare_stopped()) {
         if (progress) progress(done.load(), total);
         Sleep(100);
         if (next.load() >= total + threads.size()) break;
     }
-    for (std::thread& t : threads) t.join();
+    for (thread_stack::thread& t : threads) t.join();
     if (prepare_stopped()) {   // (what was built is in the driver's cache: the next start goes through those quickly)
         logf("vk: the stage libraries stopped at %zu of %zu programs (the window was closed): the next start makes them again",
              done.load(), total);
@@ -8787,6 +9090,18 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     // did not end, and the next start goes without it. Those libraries are then built when a draw first needs them
     bool warm = libraries && !background;
     bool warm_cs = !env_on("RX_VK_NO_WARM") && !background;
+    // (longshot, compiler_service: MoltenVK) the compute programs' Metal compiles are not made here, where nothing can hand them
+    // to the game: on the Mac's cold start 14 (reports/2026-11-14-mac-startup-14.md) 13 of the 16 workers were each held by one
+    // compile of 122k-209k SPIR-V words for 205-274 s, and the preparation reached 278 of its 38,809 programs in 430 s. Each
+    // variant is still translated and kept here (seed_compute, program_cache_save), and the state list and the record follow as
+    // before; its pipeline is compiled by precompile_run, which takes every kept compute program on a first start (computes_plan),
+    // smallest first, a few giants at a time, and behind the game once it has started (precompile_handoff.h). One it does not take
+    // is compiled at its first dispatch, as any program is that this start did not prepare
+    if (warm_cs && compiler_service_on()) {
+        warm_cs = false;
+        logf("vk: preparation: the compute programs are translated and kept; their pipelines are compiled by the precompile, which "
+             "hands what is still compiling to the game (RX_VK_COMPILER_SERVICE: Metal's compiler service)");
+    }
     if (background) {
     } else if (FILE* f = fopen(warming.c_str(), "rb")) {
         fclose(f);
@@ -8797,6 +9112,8 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     }
     pcache_init();   // (once, here: the workers below build compute pipelines into it)
     std::atomic<size_t> next{0}, done{0}, made{0}, libs{0}, variants{0}, asking{0}, capped{0};
+    // (longshot, worker_caches_on: MoltenVK) a pipeline cache for each worker's compute warm, merged into pcache after the join
+    std::unique_ptr<worker_caches::Set> caches;
     // (longshot) The compute programs first: each is its texture variants, up to 64 translations and as many driver compiles, seconds
     // to tens of seconds on one worker, where a graphics program is a few milliseconds. In the seed's order they were spread over its
     // second half, the last of them the seed's very last program: the other workers ran out of work and waited on the last few
@@ -8827,7 +9144,13 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
         // (into the app's pipeline cache, saved to longshot_vk_pipelines.bin: without it the next start compiled them again in play
         // where the driver's own cache missed them, AMD's 15 s culling compiles each time)
         IntelDriverGate gate;
-        if (guarded_compute_held(pcache, &ci, &pl) == VK_SUCCESS && pl) {
+        // (with a cache per worker: pcache asked first, without compiling, then compiled with the worker's own, create_cached,
+        // a slow compile named where compiles are watched, create_watched: cached_compute's path, under the gate above, which
+        // cached_compute would take a second time)
+        const Tagged tagged(compute_tag(p));   // (what a slow compile's line names)
+        const VkResult r = caches && compiles_watched() ? create_watched(guarded_compute_held, &ci, &pl)
+                           : caches ? create_cached(guarded_compute_held, &ci, &pl) : guarded_compute_held(pcache, &ci, &pl);
+        if (r == VK_SUCCESS && pl) {
             vkDestroyPipeline(dev.device, pl, nullptr);
             libs++;
             pcache_built_since_save++;
@@ -8837,7 +9160,8 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     };
     const auto worker = [&] {
         ub_thread_off();   // (a background thread: see ub_thread_off)
-        // (below normal, and half the CPUs, below: on all of them at High the driver's compiles froze the whole PC)
+        const worker_caches::Scope own_cache(caches.get());
+        // (below normal, and half the CPUs but on macOS, prepare_cpus: on all of them at High the driver's compiles froze the whole PC)
         SetThreadPriority(GetCurrentThread(), background ? THREAD_PRIORITY_IDLE : THREAD_PRIORITY_BELOW_NORMAL);
         for (;;) {
             if (prepare_stopped()) return;
@@ -8873,21 +9197,26 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
             done++;
         }
     };
-    std::vector<std::thread> threads;
+    std::vector<thread_stack::thread> threads;
     const unsigned cpus = usable_cpus();
     // (in play: a quarter of the CPUs, two to four, the game's own threads before them)
     const unsigned quarter = std::clamp(std::max(1u, std::thread::hardware_concurrency()) / 4, 2u, 4u);
     const unsigned workers = background ? std::min(quarter, cpus) : prepare_cpus();
+    if (!background && warm_cs && worker_caches_on()) caches = std::make_unique<worker_caches::Set>(worker_cache_calls, workers);
     if (!background)
-        logf("vk: preparation: %u workers for the shader programs (%u CPUs usable; %s)", workers, cpus,
-             segment_heap() ? "the segment heap: as many as the free memory allows" : "half the CPUs");
+        logf("vk: preparation: %u workers for the shader programs (%u CPUs usable; %s)%s", workers, cpus,
+             prepare_workers::kEveryCpu ? "every one: macOS, whose compiles run in Metal's compiler service"
+             : segment_heap()           ? "the segment heap: as many as the free memory allows"
+                                        : "half the CPUs",
+             caches ? ", each compiling with a pipeline cache of its own (RX_VK_WORKER_CACHES=0: one for all)" : "");
     for (unsigned i = 0; i < workers; i++) threads.emplace_back(worker);
     while (done.load() < total && !prepare_stopped()) {
         if (progress) progress(done.load() / 3, programs);   // (in programs, as the log counts them, not programs times variants)
         Sleep(100);
         if (next.load() >= total + threads.size()) break;
     }
-    for (std::thread& t : threads) t.join();
+    for (thread_stack::thread& t : threads) t.join();
+    if (caches) worker_caches_merge(*caches, "the compute warm"), caches.reset();
     if (!background) state_list_prepare(nullptr);   // (in play it is too late for the precompile: an update's is state_list_run, before)
     if (!env_on("RX_VK_SEED_CHECK")) seed_close();
     if (prepare_stopped()) {   // (closed: what was made is in the program cache already, the rest is made at the next start)
@@ -8922,7 +9251,7 @@ void state_list_run() {
     state_list_prepare(nullptr, true);
 }
 void prepare_background() {
-    std::thread([] {
+    thread_stack::thread([] {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
         Sleep(20000);   // (past the title screen's own loading)
         logf("vk: an update: the shaders not met yet are translated in play, behind the game");
@@ -8986,7 +9315,14 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
     const std::string notes_path = pipe_notes_path();
     auto log_at = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     const unsigned threads = std::min(usable_cpus(), 16u);
+    // (longshot, worker_caches_on: MoltenVK) each pass's workers with a pipeline cache of their own, merged into pcache after it
+    const auto worker_set = [&](size_t n) {
+        return worker_caches_on() && n ? std::make_unique<worker_caches::Set>(worker_cache_calls, (unsigned)std::min<size_t>(threads, n))
+                                       : std::unique_ptr<worker_caches::Set>();
+    };
+    std::unique_ptr<worker_caches::Set> caches = worker_set(progs.size());
     warm_bounded::run(progs.size(), threads, [&](size_t i) {
+        const worker_caches::Scope own_cache(caches.get());
         static thread_local bool off = (ub_thread_off(), true);   // (a background thread: see ub_thread_off)
         static thread_local FILE* in = fopen(notes_path.c_str(), "rb");
         static thread_local std::unique_ptr<PipeNote> note = std::make_unique<PipeNote>();
@@ -8998,6 +9334,7 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
             for (const NoteRef* r : list) {
                 if (r->variant != p.variant || prepare_stopped() || !pipe_note_at(in, r->at, note.get())) continue;
                 found++;
+                const Tagged tagged(graphics_tag(p));   // (what a slow compile's line names: compiler_service, RX_VK_SLOW_COMPILE_S)
                 const VkPipeline made = build_graphics(p, note->s, note_targets(*note), (VkPrimitiveTopology)note->topo);
                 if (made) vkDestroyPipeline(dev.device, made, nullptr);   // (it is in the cache now: that is all it was built for)
                 (made ? built : failed)++;
@@ -9009,12 +9346,16 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
         if (progress) progress(done.load(), all_n);
         prepare_progress_log("noted pipelines", done.load(), total, t0, log_at);
     });
+    if (caches) worker_caches_merge(*caches, "the noted pipelines' warm");
     // (the compute pipelines too, every kept compute program's: a first start in start mode makes them all, and a load at a
     // create call only asks the caches, so on a new install a first dispatch found none (666 in one first session). Built
     // into the cache and let go, as the noted ones; only once those are all done)
     std::atomic<size_t> computes_done{0}, computes_built{0}, computes_failed{0};
     const auto c0 = std::chrono::steady_clock::now();
-    warm_bounded::run(done == total && !prepare_stopped() ? computes.size() : 0, threads, [&](size_t i) {
+    const size_t computes_n = done == total && !prepare_stopped() ? computes.size() : 0;
+    caches = worker_set(computes_n);
+    warm_bounded::run(computes_n, threads, [&](size_t i) {
+        const worker_caches::Scope own_cache(caches.get());
         static thread_local bool off = (ub_thread_off(), true);
         (void)off;
         program_cache_borrow(computes[i], [&](Program& p) {
@@ -9023,6 +9364,7 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
             VkComputePipelineCreateInfo ci = compute_pipeline_info(p, true);   // (as a dispatch and a load ask for it)
             precompile_compute_quick(ci);
             VkPipeline made = VK_NULL_HANDLE;
+            const Tagged tagged(compute_tag(p));   // (what a slow compile's line names)
             if (cached_compute(&ci, &made) == VK_SUCCESS && made) {
                 vkDestroyPipeline(dev.device, made, nullptr);
                 computes_built++;
@@ -9035,6 +9377,7 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
         if (progress) progress(total + computes_done.load(), all_n);
         prepare_progress_log("compute pipelines", computes_done.load(), computes.size(), c0, log_at);
     });
+    if (caches) worker_caches_merge(*caches, "the compute pipelines' warm"), caches.reset();
     const bool all = done == total && computes_done == computes.size();
     static const bool prepare_only = env_on("LONGSHOT_PREPARE_ONLY");   // (a --prepare-shaders run: vk_main.cpp)
     if (all && !prepare_stopped()) {
@@ -9095,8 +9438,13 @@ void precompile_at_create() {
         for (const NoteRef& r : refs) notes_of[r.prog].push_back(&r);
     const std::string notes_path = pipe_notes_path();
     std::atomic<size_t> next{0}, next_kept{0}, kept_pipes{0}, kept_cold{0};
+    const unsigned workers = (unsigned)std::min<size_t>(usable_cpus(), kept.size());
+    // (longshot, worker_caches_on: MoltenVK) each worker compiles the fallback's compute pipelines with a cache of its own
+    std::unique_ptr<worker_caches::Set> caches;
+    if (workers && worker_caches_on()) caches = std::make_unique<worker_caches::Set>(worker_cache_calls, workers);
     const auto worker = [&] {
         ub_thread_off();
+        const worker_caches::Scope own_cache(caches.get());
         for (size_t i; (i = next++) < fallbacks.size() && !prepare_stopped();) {
             int none = 0;
             if (fallbacks[i]->compute_state.compare_exchange_strong(none, 1)) {
@@ -9121,9 +9469,10 @@ void precompile_at_create() {
         }
         if (in) fclose(in);
     };
-    std::vector<std::thread> threads;
-    for (unsigned i = 0; i < std::min<size_t>(usable_cpus(), kept.size()); i++) threads.emplace_back(worker);
-    for (std::thread& t : threads) t.join();
+    std::vector<thread_stack::thread> threads;
+    for (unsigned i = 0; i < workers; i++) threads.emplace_back(worker);
+    for (thread_stack::thread& t : threads) t.join();
+    if (caches) worker_caches_merge(*caches, "the mesh fallback's compute pipelines at create"), caches.reset();
     const size_t notes_n = refs.size();
     programs_index(std::move(refs), plan.none ? std::unordered_set<uint64_t>{} : plan.keys);
     logf("vk: precompile: load at create (RX_VK_LOAD=create): %zu noted pipelines found, none built; %zu compute programs "
@@ -9140,8 +9489,9 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     // caches alone never meets a pipeline the prepare should have compiled. The first start after a preparation builds them
     // there and lets each go, precompile_warm: before the game, and never more of them alive than workers)
     if (programs_load_at_create()) {
-        // (the pipeline cache's files dropped at this start, pcache_drop_stale: what the marker says is in them is gone)
-        if (pcache_drop_stale()) remove(precompile_built_path().c_str());
+        // (the pipeline cache's files dropped at this start, pcache_drop_stale: what the marker says is in them is gone; nor where
+        // they are not used, pcache_files_unused: a later start's cache holds nothing of what the warm built)
+        if (pcache_drop_stale() || pcache_files_unused()) remove(precompile_built_path().c_str());
         if (!precompile_covers_notes()) precompile_warm(progress);
         if (precompile_covers_notes()) return precompile_at_create();
         // (the window was closed in it; or this is the preparation's own process, which leaves no marker: its warm filled
@@ -9214,21 +9564,85 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         std::mutex mu, first_graphics;
         std::atomic<bool> graphics_begun{false};
         bool abandoned = false;
+        // (longshot, worker_caches_on: MoltenVK) a pipeline cache for each worker, merged into pcache after them, and the runs of
+        // items one worker takes whole (worker_caches::runs: a program variant's notes)
+        std::unique_ptr<worker_caches::Set> caches;
+        std::vector<uint32_t> runs;
+        // (longshot, compiler_service: MoltenVK, precompile_handoff.h) the work in its order (indices of the list above), what each
+        // worker has in hand, the workers behind the game once it has started, and what they did there
+        bool hand = false;
+        std::vector<uint32_t> order;
+        std::unique_ptr<precompile_handoff::Slots> slots;
+        std::unique_ptr<precompile_handoff::Behind> behind;
+        // (the SPIR-V words of each item, and the bound on the giant compiles in flight at once: precompile_handoff.h Giants)
+        std::vector<uint64_t> words;
+        std::unique_ptr<precompile_handoff::Giants> giants;
+        // (behind the game no giant starts until the game has shown hold_presents frames since the hand-off (presents_at), or
+        // for hold_s at most: Giants::hold; and the QoS class the workers build at, below the game's: precompile_handoff::qos_for)
+        unsigned hold_presents = 0;
+        double hold_s = 0;
+        std::atomic<int64_t> presents_at{0};
+        precompile_handoff::Qos qos = precompile_handoff::Qos::Keep;
+        std::atomic<int64_t> handed_ns{0};
+        std::atomic<size_t> notes_failed{0}, computes_to_play{0};
+        std::atomic<bool> merged{false};
     };
     const size_t graphics_n = notes.size(), computes_n = computes.size(), fallbacks_n = fallbacks.size();
+    // (longshot) with a cache per worker, a program variant's notes one after the other, each run of them taken by one worker: its
+    // shader libraries compiled once, with that worker's cache, and not by every worker that met one of its notes at the same time
+    const bool own_caches = worker_caches_on();
+    if (own_caches)
+        std::stable_sort(notes.begin(), notes.end(), [](const std::unique_ptr<PipeNote>& a, const std::unique_ptr<PipeNote>& b) {
+            return a->prog != b->prog ? a->prog < b->prog : a->variant < b->variant;
+        });
     Pre* pre = new Pre;
     pre->notes = std::move(notes), pre->computes = std::move(computes), pre->fallbacks = std::move(fallbacks);
+    pre->hand = compiler_service_on();
     auto& next = pre->next;
     auto& done = pre->done;
+    // (longshot, compiler_service) what an item is, for the lines that name it: its program, kind, stage and SPIR-V words
+    const auto tag_of = [pre, computes_n, fallbacks_n](size_t item) {
+        if (item < computes_n) return compute_tag(*pre->computes[item]);
+        if (item < computes_n + fallbacks_n) {
+            const Program& p = *pre->fallbacks[item - computes_n];
+            precompile_handoff::Tag t = compute_tag(p);
+            t.kind = "mesh fallback", t.stage = "its compute stages", t.words = 0;
+            for (const Stage& st : p.stages)
+                if (st.vk_stage == VK_SHADER_STAGE_COMPUTE_BIT) t.words += st.words;
+            return t;
+        }
+        const PipeNote& n = *pre->notes[item - computes_n - fallbacks_n];
+        if (const Program* p = program_find(n.prog, n.variant)) return graphics_tag(*p);
+        precompile_handoff::Tag t;
+        t.key = n.prog, t.variant = n.variant, t.kind = "graphics", t.stage = "vertex and fragment";
+        return t;
+    };
+    // (the last worker behind the game out: its line, and the workers' caches merged into pcache now that none compiles with them)
+    const auto behind_done = [pre, total] {
+        if (pre->merged.exchange(true)) return;
+        if (pre->caches) worker_caches_merge(*pre->caches, "the precompile, behind the game");
+        logf("vk: precompile: behind the game: done, %zu of %zu items, %.1f s after the game started (compute pipelines: %zu from the "
+             "caches, %zu compiled, %zu not made, %zu that play had begun; %zu noted pipelines not made, each made at its first draw; "
+             "%zu giant compiles deferred while others ran, RX_VK_GIANT_COMPILES; %zu tries alone of failed ones, RX_VK_ALONE_TRIES)",
+             pre->done.load(), total, (double)(steady_ns() - pre->handed_ns.load()) / 1e9, pre->computes_cached.load(),
+             pre->computes_compiled.load(), pre->computes_failed.load(), pre->computes_to_play.load(), pre->notes_failed.load(),
+             pre->giants->deferred_in_all(), pre->giants->solos());
+    };
     const auto worker = [pre, total] {
         ub_thread_off();   // (a background thread: see ub_thread_off)
+        const worker_caches::Scope own_cache(pre->caches.get());
         auto& notes = pre->notes;
         auto& computes = pre->computes;
         auto& fallbacks = pre->fallbacks;
+        size_t i = 0, run_end = 0;   // (the item, and the end of the run this worker took: one item, or a run of notes)
         for (;;) {
             if (prepare_stopped()) return;
-            const size_t i = pre->next++;
-            if (i >= total) return;
+            if (++i >= run_end) {
+                size_t n = 1;
+                i = worker_caches::claim(pre->next, pre->runs, &n);
+                if (i >= total) return;
+                run_end = i + n;
+            }
             if (i < computes.size()) {
                 Program& p = *computes[i];
                 VkComputePipelineCreateInfo ci = compute_pipeline_info(p, false);
@@ -9284,42 +9698,345 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
             pre->done++;
         }
     };
-    std::vector<std::thread> threads;
+    // (longshot, compiler_service: MoltenVK) the same work as worker above, for the precompile that goes on behind the game
+    // (precompile_handoff.h): in its order; the item in a slot while it is built, so that the wait can see what runs long and
+    // name what was in hand when the game started; behind the game, only a quarter of the workers taking more; a compute
+    // program taken as a dispatch takes it (compute_state), so that one made behind the game is kept and one play has begun is
+    // left to play; a noted pipeline not made left for its first draw, and one made behind the game put where a draw's lookup
+    // takes it (kept_ready: `pipelines` is the replay's own once the game runs)
+    const auto behind_worker = [pre, total, tag_of, behind_done] {
+        ub_thread_off();   // (a background thread: see ub_thread_off)
+        const worker_caches::Scope own_cache(pre->caches.get());
+        auto& notes = pre->notes;
+        auto& computes = pre->computes;
+        auto& fallbacks = pre->fallbacks;
+        const size_t slot = pre->slots->take();
+        const auto leave = [&] {   // (behind the game, the last one out says so)
+            if (pre->behind->leave() && pre->behind->on()) behind_done();
+        };
+        size_t i = 0, run_end = 0;   // (the place in the order, and the end of the run this worker took)
+        bool giant = false;          // (that run is a giant compile's: one of the places Giants bounds, until the run ends)
+        precompile_handoff::ThreadQos thread_qos;   // (this thread's QoS class: below the game's behind it and for a giant)
+        // (a giant compute compile that failed, its compiler service having ended under it as in runs 12 to 18: its place given
+        // back, then tried again alone, with a new pipeline cache, in compile_board()'s one place for that, behind play's, each try
+        // once no giant compile is in flight, none is held and play waits for none (Giants::solo), while the program has tries alone
+        // left (RX_VK_ALONE_TRIES in all, play's included: alone_left). Its compute_state stays claimed meanwhile, so a dispatch
+        // leaves it to this worker; not made, its first dispatch makes it, with no try alone if none is left)
+        const auto compute_alone = [&](const VkComputePipelineCreateInfo& ci) -> VkPipeline {
+            const precompile_handoff::Tag t = compile_tag;
+            if (!alone_left(t)) {   // (RX_VK_ALONE_TRIES=0, or its tries used up)
+                alone_used_up("precompile: ", t, "made at its first dispatch");
+                return VK_NULL_HANDLE;
+            }
+            alone_asked("precompile: ", t, VK_ERROR_INITIALIZATION_FAILED, "among the giant compiles",
+                        "its place among them given back meanwhile");
+            const size_t ticket = pre->giants->solo_ask();
+            giant = false;   // (its place is given back: not ended again at the run's end)
+            for (;;) {
+                const int64_t asked = steady_ns();
+                while (!pre->giants->solo(ticket)) {
+                    if (prepare_stopped()) {
+                        pre->giants->solo_cancel(ticket);
+                        return VK_NULL_HANDLE;
+                    }
+                    Sleep(100);
+                }
+                const double waited_s = (double)(steady_ns() - asked) / 1e9;
+                const unsigned k = alone_spend(t);   // (one of the program's tries alone, whichever path has the others)
+                compile_retry = precompile_handoff::Retry::Fresh;
+                VkPipeline made = VK_NULL_HANDLE;
+                const VkResult r = cached_compute(&ci, &made);
+                if (r != VK_SUCCESS) made = VK_NULL_HANDLE;
+                pre->giants->solo_end();
+                alone_tried("precompile: ", t, k, waited_s, made != VK_NULL_HANDLE, (int)r);
+                if (made) return made;
+                if (!alone_left(t)) break;
+                pre->giants->solo_again(ticket);   // (its next try, behind the ones asked meanwhile)
+            }
+            alone_used_up("precompile: ", t, "made at its first dispatch, with no try alone");
+            return VK_NULL_HANDLE;
+        };
+        // (a giant deferred while the bound is reached, while the game has shown no frame, while play waits for a compile or while
+        // a failed one is tried again alone (Board): named once, with how many have been so far)
+        const auto deferred = [&](size_t at, size_t count) {
+            const precompile_handoff::Tag t = tag_of(pre->order[at]);
+            if (compile_board().wanted())
+                logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words) deferred: play waits for a compile, which goes "
+                     "ahead of every giant not started yet (%u giant compiles in flight); built once it ends (%zu deferred so far)",
+                     t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage, (unsigned long long)t.words,
+                     compile_board().giants(), count);
+            else if (compile_board().alone_waiting() || compile_board().alone_running())
+                logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words) deferred: a failed compile is tried again alone, "
+                     "with no giant compile beside it (RX_VK_ALONE_TRIES); built once it ends (%zu deferred so far)", t.kind,
+                     (unsigned long long)t.key, (unsigned long long)t.variant, t.stage, (unsigned long long)t.words, count);
+            else if (pre->giants->held())
+                logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words) deferred: behind the game no compile of more "
+                     "than %llu SPIR-V words starts until the game has shown a frame (RX_VK_GIANT_HOLD_PRESENTS); built after that "
+                     "(%zu deferred so far)", t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage,
+                     (unsigned long long)t.words, (unsigned long long)pre->giants->words(), count);
+            else
+                logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words) deferred: %u compiles of more than %llu SPIR-V "
+                     "words are in flight (RX_VK_GIANT_COMPILES, RX_VK_GIANT_WORDS); built when one of them ends (%zu deferred so far)",
+                     t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage, (unsigned long long)t.words,
+                     pre->giants->limit(), (unsigned long long)pre->giants->words(), count);
+        };
+        for (;;) {
+            if (prepare_stopped()) {
+                if (giant) pre->giants->end();
+                return leave();
+            }
+            if (++i >= run_end) {
+                if (giant) pre->giants->end(), giant = false;
+                if (!pre->behind->go_on()) return;   // (behind the game, more workers than its share: this one stops here)
+                size_t n = 1;
+                // (behind the game: the giants' hold ends once the game has shown its first frames since the hand-off, or after
+                // hold_s whatever it has shown; the line once, by the worker whose release ended it)
+                if (pre->giants->held()) {
+                    const int64_t shown = __atomic_load_n(&presents_now, __ATOMIC_RELAXED) - pre->presents_at.load();
+                    const double held_s = (double)(steady_ns() - pre->handed_ns.load()) / 1e9;
+                    const int why = precompile_handoff::hold_over(shown, pre->hold_presents, held_s, pre->hold_s);
+                    if (why && pre->giants->release())
+                        logf("vk: precompile: behind the game: giant compiles go on, %.1f s after the game started, which has shown "
+                             "%lld frames since (they waited for %u%s; %zu deferred until then; RX_VK_GIANT_HOLD_PRESENTS, "
+                             "RX_VK_GIANT_HOLD_S)", held_s, (long long)shown, pre->hold_presents, why == 1 ? "" : ", or the hold's "
+                             "time", pre->giants->waiting());
+                }
+                // (a deferred giant first once a place is free; else the next in the order, a giant there deferred while the bound
+                // is reached and the next taken instead; nothing left to hand out but a giant deferred: waited for, never left)
+                const precompile_handoff::Giants::Got got = pre->giants->next(
+                    [pre, total](size_t* take) { return precompile_handoff::claim_below(pre->next, pre->runs, total, take); }, total,
+                    [pre](size_t at) { return pre->words[pre->order[at]]; }, deferred, &i, &n, &giant);
+                if (got == precompile_handoff::Giants::Got::Wait) {
+                    Sleep(100);
+                    i = run_end = 0;
+                    continue;
+                }
+                if (got == precompile_handoff::Giants::Got::None) {
+                    pre->next++;   // (this worker ran out: the wait counts those, next >= total + threads, claim_below)
+                    return leave();
+                }
+                run_end = i + n;
+                // (behind the game every run, and a giant's before it, below the game's QoS class: Metal serves the game's own
+                // compile requests first. The title waits for the rest, which keep the thread's class)
+                thread_qos.want(precompile_handoff::qos_for(pre->qos, pre->behind->on(), giant), compile_qos_apply);
+            }
+            const size_t item = pre->order[i];
+            pre->slots->begin(slot, item, steady_ns());
+            bool made_it = true;
+            if (item < computes.size()) {
+                Program& p = *computes[item];
+                int none = 0;
+                if (!p.compute_state.compare_exchange_strong(none, 1)) {
+                    pre->computes_to_play++;
+                } else {
+                    VkComputePipelineCreateInfo ci = compute_pipeline_info(p, false);
+                    const Tagged tagged(compute_tag(p));   // (what a slow compile's line names)
+                    VkPipeline made = compute_pipeline_cached(p, false);
+                    bool quick = false;   // (as worker's: on Intel's one-at-a-time builds, without the optimizer first, #252)
+                    // (a giant's failed compile is not tried again at once among the other giants: alone, compute_alone)
+                    compile_retry = giant ? precompile_handoff::Retry::Later : precompile_handoff::Retry::Now;
+                    compile_failed_later = false;
+                    if (made) {
+                        pre->computes_cached++;
+                    } else {
+                        quick = precompile_compute_quick(ci);
+                        if (cached_compute(&ci, &made) == VK_SUCCESS && made) pre->computes_compiled++;
+                        else if (compile_failed_later && (made = compute_alone(ci))) pre->computes_compiled++;
+                        else made = VK_NULL_HANDLE, pre->computes_failed++;
+                    }
+                    compile_retry = precompile_handoff::Retry::Now;
+                    made_it = made != VK_NULL_HANDLE;
+                    if (made) {
+                        p.compute_pipeline = made;
+                        if (quick) p.optimize_owed.store(true, std::memory_order_release);
+                    }
+                    p.compute_state.store(made ? 2 : 0, std::memory_order_release);   // (0: the dispatch makes it, as one never listed)
+                }
+            } else if (item < computes.size() + fallbacks.size()) {
+                Program& p = *fallbacks[item - computes.size()];
+                int none = 0;
+                if (p.compute_state.compare_exchange_strong(none, 1)) {
+                    made_it = fallback_compute_pipelines(p);
+                    p.compute_state.store(2, std::memory_order_release);
+                }
+            } else {
+                PipeNote& n = *notes[item - computes.size() - fallbacks.size()];
+                if (const Program* p = program_find(n.prog, n.variant)) {
+                    std::unique_lock first(pre->first_graphics, std::defer_lock);   // (as worker's: the first one alone)
+                    if (!pre->graphics_begun.load()) {
+                        first.lock();
+                        if (pre->graphics_begun.load()) first.unlock();
+                    }
+                    const Tagged tagged(graphics_tag(*p));   // (what a slow compile's line names)
+                    const VkPipeline made = build_graphics(*p, n.s, note_targets(n), (VkPrimitiveTopology)n.topo);
+                    pre->graphics_begun = true;
+                    if (first.owns_lock()) first.unlock();
+                    made_it = made != VK_NULL_HANDLE;
+                    bool behind = false;
+                    {
+                        std::lock_guard pl(pre->mu);
+                        behind = pre->abandoned;
+                        if (!behind && made) {
+                            std::lock_guard lk(note_mu);
+                            auto it = pipelines.find(n.key);
+                            if (it == pipelines.end()) {
+                                auto e = std::make_unique<PipeEntry>();
+                                e->pipeline = made;
+                                e->ready.store(true, std::memory_order_release);
+                                pipelines.emplace(n.key, std::move(e));
+                            } else vkDestroyPipeline(dev.device, made, nullptr);   // (unpublished: another note already owns the entry)
+                        }
+                    }
+                    if (behind && made) pipeline_keep_ready(n.key, made);   // (false: play made its own, and this one is let go)
+                    if (!made) {
+                        pre->notes_failed++;
+                        static std::atomic<int> told{0};
+                        if (told++ < 64)
+                            logf("vk: precompile: noted pipeline %016llx (program %016llx variant %016llx) not made: made at its first draw",
+                                 (unsigned long long)n.key, (unsigned long long)n.prog, (unsigned long long)n.variant);
+                    }
+                }
+            }
+            bool straggler = false;
+            const double s = (double)pre->slots->end(slot, steady_ns(), &straggler) / 1e9;
+            if (straggler) {
+                const precompile_handoff::Tag t = tag_of(item);
+                logf("vk: precompile: behind the game: %s %016llx variant %016llx (%s, %llu SPIR-V words), in hand when the game "
+                     "started, finished after %.1f s: %s", t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage,
+                     (unsigned long long)t.words, s, made_it ? "made" : "not made (made where it is first needed)");
+            }
+            pre->done++;
+        }
+    };
+    std::vector<thread_stack::thread> threads;
     const unsigned cpus = usable_cpus();
-    for (unsigned i = 0; i < std::min(cpus, 64u); i++) threads.emplace_back(worker);
+    const unsigned workers = std::min(cpus, 64u);
+    if (pre->hand) {
+        // (compiler_service, precompile_handoff.h order: the noted pipelines first, then the mesh fallback programs and the compute
+        // programs by their SPIR-V words, the fewest first, and last what an earlier run found slow, longshot_pipelines.bin.slow)
+        std::map<std::pair<uint64_t, uint64_t>, double> slow_list;
+        if (FILE* f = fopen(slow_list_path().c_str(), "rb")) {
+            std::string text;
+            char buf[65536];
+            for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
+            fclose(f);
+            slow_list = precompile_handoff::slow_parse(text);
+        }
+        std::vector<double> slow_of(total, 0.0);
+        std::vector<uint64_t> words_of(total, 0);
+        size_t slow_n = 0, giants_n = 0;
+        const precompile_handoff::Giants gate(precompile_handoff::giant_compiles(getenv("RX_VK_GIANT_COMPILES")),
+                                              precompile_handoff::giant_words(getenv("RX_VK_GIANT_WORDS")), workers);
+        for (size_t item = 0; item < total; item++) {
+            const precompile_handoff::Tag t = tag_of(item);   // (a note's words too, for Giants; the order sorts no note by them)
+            const PipeNote* n = item < computes_n + fallbacks_n ? nullptr : pre->notes[item - computes_n - fallbacks_n].get();
+            const auto it = slow_list.find(n ? std::make_pair(n->prog, n->variant) : std::make_pair(t.key, t.variant));
+            if (it != slow_list.end()) slow_of[item] = it->second, slow_n++;
+            words_of[item] = t.words;
+            giants_n += gate.giant(t.words);
+        }
+        pre->order = precompile_handoff::order(computes_n, fallbacks_n, graphics_n, [&](size_t i) { return slow_of[i]; },
+                                               [&](size_t i) { return words_of[i]; });
+        pre->words = std::move(words_of);
+        pre->giants = std::make_unique<precompile_handoff::Giants>(gate.cap(), gate.words(), workers);
+        pre->giants->share(&compile_board());   // (behind the game, a compile play waits for goes first: precompile_handoff.h Board)
+        pre->slots = std::make_unique<precompile_handoff::Slots>(workers);
+        pre->behind = std::make_unique<precompile_handoff::Behind>(workers);
+        pre->hold_presents = precompile_handoff::giant_hold_presents(getenv("RX_VK_GIANT_HOLD_PRESENTS"));
+        pre->hold_s = precompile_handoff::giant_hold_s(getenv("RX_VK_GIANT_HOLD_S"));
+        pre->qos = precompile_handoff::compile_qos(getenv("RX_VK_COMPILE_QOS"));
+        logf("vk: precompile: in this order for Metal's compiler service (RX_VK_COMPILER_SERVICE): %zu noted pipelines, then %zu mesh "
+             "fallback programs and %zu compute programs by their SPIR-V size, and last %zu an earlier run found slow (%zu in %s); at "
+             "most %u compiles of more than %llu SPIR-V words in flight at once (RX_VK_GIANT_COMPILES=%u, never all %u workers), %zu "
+             "such items here (RX_VK_GIANT_WORDS)", graphics_n, fallbacks_n, computes_n, slow_n, slow_list.size(),
+             slow_list_path().c_str(), pre->giants->limit(), (unsigned long long)pre->giants->words(), pre->giants->cap(), workers,
+             giants_n);
+        logf("vk: precompile: behind the game, no giant compile starts until the game has shown %u frames (0: none waits), %g s at "
+             "most (RX_VK_GIANT_HOLD_PRESENTS, RX_VK_GIANT_HOLD_S); the workers build %s (RX_VK_COMPILE_QOS)", pre->hold_presents,
+             pre->hold_s, pre->qos == precompile_handoff::Qos::Keep ? "at their own QoS class" :
+             pre->qos == precompile_handoff::Qos::Utility ? "the giants, and everything behind the game, at QoS class utility" :
+             "the giants, and everything behind the game, at QoS class background");
+    }
+    if (own_caches) {
+        pre->caches = std::make_unique<worker_caches::Set>(worker_cache_calls, workers);
+        const size_t singles = computes_n + fallbacks_n;
+        if (pre->hand)   // (in the order: a run of one program variant's notes, as they lie in it)
+            pre->runs = worker_caches::runs(total, 0, [pre, singles](size_t a, size_t b) {
+                const size_t x = pre->order[a], y = pre->order[b];
+                if (x < singles || y < singles) return false;
+                const PipeNote& nx = *pre->notes[x - singles];
+                const PipeNote& ny = *pre->notes[y - singles];
+                return nx.prog == ny.prog && nx.variant == ny.variant;
+            });
+        else
+            pre->runs = worker_caches::runs(total, singles, [pre, singles](size_t a, size_t b) {
+                const PipeNote& x = *pre->notes[a - singles];
+                const PipeNote& y = *pre->notes[b - singles];
+                return x.prog == y.prog && x.variant == y.variant;
+            });
+    }
+    for (unsigned i = 0; i < workers; i++) {
+        if (pre->hand) threads.emplace_back(behind_worker);
+        else threads.emplace_back(worker);
+    }
     static const int stall_s = getenv("RX_VK_PRECOMPILE_STALL_S") ? atoi(getenv("RX_VK_PRECOMPILE_STALL_S")) : 30;
-    size_t last_done = 0;
-    auto last_change = std::chrono::steady_clock::now();
-    bool gone_on = false;
     auto log_at = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     const auto built0 = std::chrono::steady_clock::now();
-    while (done.load() < total && !prepare_stopped()) {
-        if (progress) progress(done.load(), total);
-        prepare_progress_log("noted pipelines", done.load(), total, built0, log_at);
-        Sleep(100);
-        if (next.load() >= total + threads.size()) break;
-        const auto now = std::chrono::steady_clock::now();
-        if (done.load() != last_done) last_done = done.load(), last_change = now;
-        else if (stall_s > 0 && next.load() >= total && now - last_change > std::chrono::seconds(stall_s)) {
+    // (the wait: precompile_handoff.h. Every driver but the compiler service's, the rule as it was: the game goes on only once every
+    // item is handed out; with compiler_service, also when nothing has finished for stall_s whatever is left, or once all that
+    // still runs has run for the slow time: the rest is built behind the game, by a quarter of the workers)
+    const precompile_handoff::Rule rule = pre->hand ? precompile_handoff::Rule::Behind : precompile_handoff::Rule::Classic;
+    const bool gone_on = precompile_handoff::wait(
+        done, next, total, threads.size(), stall_s, slow_compile_s(), rule,
+        [&] {
+            if (progress) progress(done.load(), total);
+            prepare_progress_log("noted pipelines", done.load(), total, built0, log_at);
+        },
+        [] { return prepare_stopped(); }, [] { Sleep(100); },
+        [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); },
+        [&] { return pre->slots ? pre->slots->youngest_s(steady_ns()) : -1.0; },
+        [&](double quiet_s) {
             std::lock_guard lk(pre->mu);
             pre->abandoned = true;
-            gone_on = true;
             prepare_left_workers_note();
-            logf("vk: precompile: %zu of %zu done, nothing finished for %d s: the game starts, the rest go on behind it", done.load(),
-                 total, stall_s);
-            break;
-        }
-    }
+            if (!pre->hand) {
+                logf("vk: precompile: %zu of %zu done, nothing finished for %d s: the game starts, the rest go on behind it", done.load(),
+                     total, stall_s);
+                return;
+            }
+            const unsigned share = precompile_handoff::behind_workers(std::thread::hardware_concurrency());
+            pre->handed_ns = steady_ns();
+            if (pre->hold_presents) {   // (behind the game no giant starts until the game has shown its first frames: Giants::hold)
+                pre->presents_at = __atomic_load_n(&presents_now, __ATOMIC_RELAXED);
+                pre->giants->hold();
+            }
+            pre->behind->start(share);
+            pre->giants->phase(share);   // (behind the game: never every one of the share on a giant compile)
+            logf("vk: precompile: %zu of %zu done (%zu handed out), %s: the game starts, the rest go on behind it on %u workers, every "
+                 "one of them still built (RX_VK_PRECOMPILE_STALL_S, RX_VK_SLOW_COMPILE_S); at most %u giant compiles at once there",
+                 done.load(), total, std::min(next.load(), total), quiet_s > stall_s ? "nothing finished for longer than the stall time" :
+                 "every item still running has run for longer than the slow time", share, pre->giants->limit());
+            pre->slots->mark_stragglers(steady_ns(), [&](size_t item, double s) {
+                const precompile_handoff::Tag t = tag_of(item);
+                logf("vk: precompile: in hand when the game started: %s %016llx variant %016llx (%s, %llu SPIR-V words), for %.1f s so far",
+                     t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage, (unsigned long long)t.words, s);
+            });
+            if (pre->behind->alive() == 0) behind_done();   // (the last worker left as the game started)
+        });
     size_t cs_cached = 0, cs_compiled = 0, cs_failed = 0;
     const auto compute_counts = [&] {
         cs_cached = pre->computes_cached.load(), cs_compiled = pre->computes_compiled.load(), cs_failed = pre->computes_failed.load();
     };
     if (gone_on) {
         compute_counts();   // (as far as they got: the stragglers go on)
-        for (std::thread& t : threads) t.detach();
+        // (what the workers built so far into pcache; a straggler's last pipeline stays in its cache, which is let go with pre.
+        // compiler_service: merged by the last worker behind the game, when none compiles with them, behind_done)
+        if (pre->caches && !pre->hand) worker_caches_merge(*pre->caches, "the precompile, its stragglers left running");
+        for (thread_stack::thread& t : threads) t.detach();
     } else {
-        for (std::thread& t : threads) t.join();
+        for (thread_stack::thread& t : threads) t.join();
         compute_counts();
+        if (pre->caches) worker_caches_merge(*pre->caches, "the precompile");
         delete pre;
     }
     logf("vk: precompile: %zu programs, %zu graphics and %zu compute pipelines, %zu mesh fallback programs in %.0f ms (%.0f ms "
@@ -9538,7 +10255,7 @@ void predict_run(void (*progress)(size_t done, size_t total)) {
     };
     // (the driver's faults before this run's workers start: one in their first milliseconds counts as this run's, below)
     const int faults_before = driver_faults();
-    std::vector<std::thread> threads;
+    std::vector<thread_stack::thread> threads;
     const unsigned cpus = usable_cpus();
     for (unsigned i = 0; i < std::min(cpus, 64u); i++) threads.emplace_back(worker);
     // (longshot) Nothing finished for this long, on any worker (each pipeline counts as it finishes): the run goes on, the stuck
@@ -9571,9 +10288,9 @@ void predict_run(void (*progress)(size_t done, size_t total)) {
         }
     }
     if (gone_on) {
-        for (std::thread& t : threads) t.detach();
+        for (thread_stack::thread& t : threads) t.detach();
     } else {
-        for (std::thread& t : threads) t.join();
+        for (thread_stack::thread& t : threads) t.join();
     }
     if (progress) progress(gone_on ? predicted_n : done.load(), predicted_n);
     const double all_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -9723,7 +10440,7 @@ void predicted_check() {
         fclose(f);
     }
     if (sample.empty()) return;
-    std::thread([sample] {
+    thread_stack::thread([sample] {
         ub_thread_off();   // (a background thread: see ub_thread_off)
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
         const auto t0 = std::chrono::steady_clock::now();
@@ -9773,6 +10490,124 @@ void compute_optimize(Program& q) {
     static std::atomic<int> told{0};
     if (ms >= 200 || told++ < 20)
         logf("vk: compute pipeline of %016llx: optimized in %lld ms, bound from now on", (unsigned long long)q.key, (long long)ms);
+}
+
+/// (longshot) RX_VK_SKIP_LOG=1: a dispatch left out, named with its program key and why, once per key and reason (skip_log.h).
+/// Off, nothing of it is worked out: SKIP_DISPATCH asks skip_log_on() before its arguments
+bool skip_log_on() {
+    static const bool on = env_on("RX_VK_SKIP_LOG");
+    return on;
+}
+void skip_named(uint64_t key, const char* why) {
+    static skip_log::Seen seen;
+    if (seen.first(key, why)) logf("vk: dispatch of %016llx left out: %s (RX_VK_SKIP_LOG)", (unsigned long long)key, why);
+    else if (seen.capped()) logf("vk: dispatches left out: %zu programs and reasons named, no more are (RX_VK_SKIP_LOG)", seen.size());
+}
+#define SKIP_DISPATCH(key, why) do { if (skip_log_on()) skip_named((key), (why)); SKIP_HERE(); } while (0)
+/// Why a dispatch has no program to run (dispatch: no program, or not translated, or failed)
+const char* why_no_program(const Program* cp, const NvnState& s) {
+    if (!cp) return compute_code_key(s) ? "its program did not translate" : "no compute program bound";
+    if (!cp->ready.load(std::memory_order_acquire)) return "its program is not translated yet";
+    return "its program or its compute pipeline failed";
+}
+
+// ---- (longshot, compiler_service: MoltenVK) a dispatch's compute pipeline that failed beside a giant compile, tried again alone
+// (in compile_board()'s one place for tries alone, ahead of the precompile's, with the tries the program has left: alone_left) ----
+std::mutex alone_mu;
+std::condition_variable alone_cv;
+std::deque<Program*> alone_queue;
+std::unordered_set<const Program*> alone_pending;   // (queued or being tried: its dispatches' skip names that)
+bool compute_retry_pending(const Program& p) {
+    std::lock_guard lk(alone_mu);
+    return alone_pending.count(&p) != 0;
+}
+/// One retry alone: as many times as the program has tries alone left (alone_left: RX_VK_ALONE_TRIES in all, the precompile's
+/// counted), each once no giant compile is in flight and with none beginning beside it (precompile_handoff.h retry_alone), with a new
+/// pipeline cache as the precompile's tries alone (Retry::Fresh). Made: its pipeline kept; not made alone either: failed, as a
+/// compile that fails is, its tries used up said once. Then its compute_state is 2 and the want its dispatch's build took is let go
+void compute_alone_one(Program& q) {
+    const precompile_handoff::Tag t = compute_tag(q);
+    bool made = false;
+    VkResult last = VK_ERROR_INITIALIZATION_FAILED;
+    const auto t0 = std::chrono::steady_clock::now();
+    auto asked = t0;
+    double waited_s = 0;
+    unsigned k_had = 0;   // (the program's try alone, the precompile's counted too)
+    try {
+        made = precompile_handoff::retry_alone(
+            compile_board(), alone_left(t),
+            [&](unsigned) {
+                waited_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - asked).count();
+                k_had = alone_spend(t);
+                VkComputePipelineCreateInfo ci = compute_pipeline_info(q, true);
+                VkPipeline pl = VK_NULL_HANDLE;
+                const Tagged named(t);   // (what a slow compile's line names)
+                compile_retry = precompile_handoff::Retry::Fresh;
+                last = cached_compute(&ci, &pl);
+                compile_retry = precompile_handoff::Retry::Now;
+                if (last != VK_SUCCESS || !pl) return false;
+                q.compute_pipeline = pl;
+                return true;
+            },
+            [&](unsigned, bool ok) {
+                alone_tried("", t, k_had, waited_s, ok, (int)last);
+                asked = std::chrono::steady_clock::now();
+            });
+    } catch (const std::exception& e) {
+        compile_retry = precompile_handoff::Retry::Now;
+        logf("vk: compute pipeline of %016llx: its retry alone failed: %s", (unsigned long long)t.key, e.what());
+    } catch (...) {
+        compile_retry = precompile_handoff::Retry::Now;
+        logf("vk: compute pipeline of %016llx: its retry alone failed", (unsigned long long)t.key);
+    }
+    if (!made) {
+        q.compute_pipeline = VK_NULL_HANDLE;
+        q.failed = true;
+        alone_used_up("", t, "its dispatches are left out");
+    }
+    st_pipeline_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+    st_pipelines++;
+    pcache_built_since_save++;
+    {
+        std::lock_guard lk(alone_mu);
+        alone_pending.erase(&q);
+    }
+    q.compute_state.store(2, std::memory_order_release);
+    compile_board().unwant();
+}
+/// The want a dispatch's build holds on the board from its push (compiler_service): let go when the build ends, by return or by a
+/// throw (before the job's failed() runs), unless a retry alone has taken it over (compute_alone_one lets it go then)
+struct BuildWant {
+    bool on;
+    ~BuildWant() {
+        if (on) compile_board().unwant();
+    }
+};
+/// A dispatch's build that could not make q's pipeline beside a giant compile hands it here (first: what that compile gave): the
+/// retries run on a thread of their own, one at a time in the order they came, so no worker waits for the giants to end. q's
+/// compute_state stays 1 meanwhile: its dispatches are left out and counted as still compiling, never as failed
+void compute_retry_alone(Program& q, VkResult first) {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        thread_stack::thread([] {
+            ub_thread_off();   // (a background thread: see ub_thread_off)
+            for (;;) {
+                Program* q = nullptr;
+                {
+                    std::unique_lock lk(alone_mu);
+                    alone_cv.wait(lk, [] { return !alone_queue.empty(); });
+                    q = alone_queue.front();
+                    alone_queue.pop_front();
+                }
+                compute_alone_one(*q);
+            }
+        }).detach();
+    });
+    alone_asked("", compute_tag(q), (int)first, "beside another giant compile", "its dispatches are left out until then");
+    std::lock_guard lk(alone_mu);
+    alone_pending.insert(&q);
+    alone_queue.push_back(&q);
+    alone_cv.notify_one();
 }
 
 void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
@@ -9847,8 +10682,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                                (force_stub && cp->stages[0].info.uses_cooperative_matrix &&
                                 (force_stub >= 2 || !gameplay_network(cp->key))));
     if ((!cp || cp->failed || slow_network) && upscale_stub(cmd, s, compute_code_key(s))) return void(st_dispatches++);
-    if (slow_network) SKIP_HERE();   // (an earlier pass of the network: the stub is its last pass)
-    if (!cp || !cp->ready.load(std::memory_order_acquire) || cp->failed) SKIP_HERE();
+    if (slow_network) SKIP_DISPATCH(cp->key, "an earlier pass of a network left out here (its stand-in is the last pass)");
+    if (!cp || !cp->ready.load(std::memory_order_acquire) || cp->failed) SKIP_DISPATCH(cp ? cp->key : compute_code_key(s), why_no_program(cp, s));
     {   // (longshot, RX_VK_SKIP_PROG=<key prefix,...>: those programs' dispatches left out, for diagnosis)
         static const char* skip = getenv("RX_VK_SKIP_PROG");
         if (skip) {
@@ -9857,7 +10692,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             for (const char* q = skip; *q;) {
                 const char* e = q;
                 while (*e && *e != ',') e++;
-                if (e > q && !strncmp(hex, q, (size_t)(e - q))) return;
+                if (e > q && !strncmp(hex, q, (size_t)(e - q))) return skip_log_on() ? skip_named(cp->key, "RX_VK_SKIP_PROG") : void();
                 q = *e ? e + 1 : e;
             }
         }
@@ -9912,8 +10747,13 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             // behind their graphics builds, and its dispatch was left out)
             const VkPipeline cached = on_worker ? VK_NULL_HANDLE : compute_pipeline_cached(p, true);
             if (on_worker) made_how = std::make_shared<std::atomic<uint8_t>>(0);
-            auto build = [job, on_worker, made_how] {
+            // (longshot, compiler_service: MoltenVK) wanted from here until it is made or given up: the precompile behind the game
+            // starts no giant meanwhile (precompile_handoff.h Board), and one this build could not make beside another giant compile
+            // is tried again alone (compute_retry_alone), its dispatches left out and counted as still compiling until then
+            const bool board_on = compiler_service_on();
+            auto build = [job, on_worker, made_how, board_on] {
                 Program& q = const_cast<Program&>(*job);
+                BuildWant want{board_on};   // (first: every ending lets play's want go, the on_worker returns below too)
                 use_counters.made_how = 0;
                 if (on_worker) {
                     if (!program_cache_complete(q)) {
@@ -9936,9 +10776,21 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                 if (quick) ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
                 const auto t0 = std::chrono::steady_clock::now();
                 VkPipeline made = VK_NULL_HANDLE;
-                if (const VkResult r = cached_compute(&ci, &made); r != VK_SUCCESS || !made) {
+                const Tagged tagged(compute_tag(q));   // (what a slow compile's line names)
+                precompile_handoff::Board::Span span;
+                if (board_on) span = compile_board().play_begin(compile_tag.words);
+                const VkResult r = cached_compute(&ci, &made);
+                const bool beside = board_on && compile_board().overlapped(span);
+                if (board_on) compile_board().play_end(span);
+                // (a failure beside a giant compile, while the program has tries alone left: tried again alone; with none left (the
+                // precompile's or play's had them all), failed, as a failure alone twice is the program's own, and said once)
+                const bool retry = (r != VK_SUCCESS || !made) && beside && r == VK_ERROR_INITIALIZATION_FAILED && alone_left(compile_tag) > 0;
+                if (retry) {
+                    if (made) vkDestroyPipeline(dev.device, made, nullptr);
+                } else if (r != VK_SUCCESS || !made) {
                     static std::atomic<int> told{0};
                     if (told++ < 20) logf("vk: compute pipeline of %016llx not made (%d)", (unsigned long long)q.key, (int)r);
+                    if (beside && r == VK_ERROR_INITIALIZATION_FAILED) alone_used_up("", compile_tag, "its dispatches are left out");
                     q.failed = true;
                 } else {
                     q.compute_pipeline = made;
@@ -9952,6 +10804,11 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                 st_pipelines++;
                 pcache_built_since_save++;
                 if (made_how) made_how->store(use_counters.made_how ? use_counters.made_how : 3, std::memory_order_relaxed);
+                if (retry) {   // (compute_state stays 1; the want goes when the retry ends)
+                    compute_retry_alone(q, r);
+                    want.on = false;
+                    return;
+                }
                 q.compute_state.store(2, std::memory_order_release);
             };
             // (from a cache, or compiled on a worker; on_worker: as the worker made it, once it has, below)
@@ -9970,6 +10827,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                 };
                 // (first: a dispatch is a pass over the scene (its light, its exposure), left out while it builds; the
                 // mesh fallback's are a model each. Kokiri Forest's first dispatch on a UHD Graphics waited minutes behind them)
+                if (board_on) compile_board().want();
                 if (serial) jobs_push_serial(std::move(build), failed, true);
                 else jobs_push(std::move(build), true, nullptr, failed);
             }
@@ -9985,15 +10843,18 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         if (p.compute_state.load(std::memory_order_acquire) != 2) {
             static std::atomic<int> told{0};
             if (told++ < 40) logf_at(log_debug, "vk: dispatch of %016llx left out: its compute pipeline is still compiling", (unsigned long long)p.key);
+            if (skip_log_on())
+                skip_named(p.key, compute_retry_pending(p) ? "its compute pipeline waits to be tried again alone (RX_VK_ALONE_TRIES)"
+                                                           : "its compute pipeline is still compiling");
             st_pending_skips++;
             use.skipped();
             return;
         }
-        if (p.failed || !p.compute_pipeline) SKIP_HERE();
+        if (p.failed || !p.compute_pipeline) SKIP_DISPATCH(p.key, "its compute pipeline was not made");
     }
     ParLock plk(!p.compute_pipeline);
     if (!p.compute_pipeline && !taau_key(p.key)) {   // (a stood-in network is never compiled)
-        if (!program_cache_complete(p)) SKIP_HERE();   // (read without its code: see above)
+        if (!program_cache_complete(p)) SKIP_DISPATCH(p.key, "its code did not read from the program cache");   // (read without its code: see above)
         pcache_init();
         VkComputePipelineCreateInfo ci = compute_pipeline_info(p, true);   // (RX_VK_NOOPT=1, as for graphics pipelines above)
         const auto t0 = std::chrono::steady_clock::now();
@@ -10001,12 +10862,13 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             static std::atomic<int> told{0};
             if (told++ < 400) logf_at(log_trace, "vk: compute pipeline of %016llx: compiling", (unsigned long long)p.key);
         }
+        const Tagged tagged(compute_tag(p));   // (what a slow compile's line names)
         if (const VkResult made = cached_compute(&ci, &p.compute_pipeline); made != VK_SUCCESS) {
             static std::atomic<int> told{0};
             if (told++ < 20) logf("vk: compute pipeline of %016llx not made (%d)", (unsigned long long)p.key, (int)made);
             p.compute_pipeline = VK_NULL_HANDLE;
             p.failed = true;
-            SKIP_HERE();
+            SKIP_DISPATCH(p.key, "its compute pipeline was not made");
         }
         {
             const int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
@@ -10072,7 +10934,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     if (fsr3_stand_in(cmd, s, p)) return void(st_dispatches++);
     if (temporal_stand_in(cmd, s, p)) return void(st_dispatches++);
     if (taau_stand_in(cmd, s, p)) return void(st_dispatches++);
-    if (!p.compute_pipeline) SKIP_HERE();
+    if (!p.compute_pipeline) SKIP_DISPATCH(p.key, "no compute pipeline (a network whose stand-in did not take it)");
     dump_ssbos(cmd, p, "before");
     if (!p.dispatched.load(std::memory_order_relaxed)) compute_variant_note(p.key, p.variant);   // (which variant: this install's own)
     if (!p.dispatched.exchange(true, std::memory_order_relaxed)) compute_note(p.key), state_record_compute(p.key);
@@ -10082,7 +10944,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     }
     const VkPipeline optimized = p.compute_optimized.load(std::memory_order_acquire);   // (compute_optimize)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, optimized ? optimized : p.compute_pipeline);
-    if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) SKIP_HERE();
+    if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) SKIP_DISPATCH(p.key, "its descriptors were not bound");
     push_constants(cmd, p, nullptr);
     gprof_begin(cmd);
     if (stats_frame_now()) {   // (EvilOOT, RX_VK_DRAW_STATS) the pointers this dispatch's small buffers hold
@@ -10131,7 +10993,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         }
         if (indirect) {
             BufferRef args = gpu_buffer_bind(indirect, 12, false);
-            if (!args) SKIP_HERE();
+            if (!args) SKIP_DISPATCH(p.key, "its indirect grid's buffer was not bound");
             if (grid_patch_at != UINT64_MAX) {   // (PR 252) the grid as the GPU has it, into the program's c0 (the full barrier
                 // above: the pass that wrote the arguments is done)
                 const VkBufferCopy gc{args.offset, grid_patch_at, 12};
@@ -10485,6 +11347,7 @@ void pipeline_cache_save(bool force) {
         const int wait_ms = force ? -1 : queue ? kFetchQueueMs : kFetchPollMs;
         bool had = true;
         auto fetch = [&](size_t* n, void* data) {
+            const auto merges = pcache_use_held();   // (longshot: not beside a merge into pcache, worker_caches_merge)
             PcacheFetch lock(wait_ms, queue);
             had = lock.held();
             return had && vkGetPipelineCacheData(dev.device, pcache, n, data) == VK_SUCCESS;
@@ -10537,7 +11400,7 @@ void pipeline_cache_save(bool force) {
     if (force || between) save();
     else {
         try {
-            std::thread(save).detach();
+            thread_stack::thread(save).detach();
         } catch (const std::exception& e) {
             busy = false;
             logf("vk: could not start pipeline cache save: %s", e.what());

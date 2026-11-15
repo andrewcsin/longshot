@@ -32,7 +32,7 @@ layout(binding = 4) uniform accelerationStructureEXT scene;
 layout(binding = 5, std430) readonly buffer Materials { vec4 m[]; } materials;   // (rt::scene_materials: a = mean alpha)
 #endif
 
-float depth_at(ivec2 p) { return texelFetch(scene_depth, clamp(p, ivec2(0), u.size_frame.xy - 1), 0).r; }
+float depth_at(ivec2 p) { return texelFetch(scene_depth, depth_texel(clamp(p, ivec2(0), u.size_frame.xy - 1), textureSize(scene_depth, 0)), 0).r; }
 
 /// Interleaved gradient noise (Jimenez 2014): even over a 3 x 3 neighbourhood, which the filters after this pass lean on
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
@@ -62,7 +62,7 @@ bool march(vec3 from, vec3 dir, float len, int steps, float thick, float jitter,
         const float t = f * f;
         const vec3 s = screen_of(u.view_proj, from + dir * (len * t));
         if (s.z <= 0.0 || any(lessThan(s.xy, vec2(0.0))) || any(greaterThanEqual(s.xy, vec2(u.size_frame.xy)))) return false;
-        const float d = texelFetch(scene_depth, ivec2(s.xy), 0).r;
+        const float d = texelFetch(scene_depth, depth_texel(ivec2(s.xy), textureSize(scene_depth, 0)), 0).r;
         if (d >= 1.0) continue;
         const float behind = s.z - view_depth(d);
         if (behind > 0.02 * thick && behind < thick) {

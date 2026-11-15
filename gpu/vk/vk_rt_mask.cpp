@@ -107,9 +107,14 @@
 //                                  the combine's upsample and blend take it as theirs. Its own history and images; the sun
 //                                  part stays after the combine. The first frame of a place runs the game's SSAO: it is left
 //                                  out from the frame after the AO first filled its image. Also AO_INTO_SSAO= in the tune file.
-//                                  Measured (results/ao, 1280x720 shots, AO_INTO_SSAO 0 / 1 in one run): Kokiri and Link's
+//                                  Measured (1280x720 shots, AO_INTO_SSAO 0 / 1 in one run): Kokiri and Link's
 //                                  house differ old / new no more than two old shots do; the mask's r averages 208.8-209.5 /
 //                                  208.5-209.1 (Kokiri), 194.6 / 194.8 (Link's house); the frame keeps none of the 5 dispatches
+//   RX_VK_RT_AO_QUALITY=<0-4>      the AO's quality step, over the Ray-traced ambient occlusion row's (opts.rt_ao):
+//                                  4 Ultra the rays as tuned (AO_RAYS) at the scene's size, today's look; 3 High half the
+//                                  rays; 2 Medium the rays at half the scene's size each way (with AO_INTO_SSAO, whose image
+//                                  is half size itself; else High's); 1 Low half the rays at half size; 0 Off: the game's own
+//                                  SSAO, not left out. Also AO_QUALITY= in the tune file, live
 //   RX_VK_RT_TUNE=<file>           development: "NAME=value" lines (the names above without RX_VK_RT_, and BITS=<n> for the
 //                                  pass's own AO / shadow bits), read again every 20 frames: tuning without a restart
 //   RX_VK_RT_PROBE=<frames>        every that many frames, what the mask's programs are drawn with, logged
@@ -127,6 +132,7 @@
 #include <vector>
 
 #include "vk_dump.h"
+#include "vk_menu.h"   // (opts.rt_ao: the AO's quality step)
 #include "vk_gprof.h"
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -175,6 +181,7 @@ struct Tune {
     float history = 12, history_tol = 0.03f, clamp = 1, filter = 2;
     float march = 0, hybrid = 1, cutout = 0, cutout_cover = 1;
     float ao_into_ssao = 1;   // (RX_VK_RT_AO_INTO_SSAO: the AO into the game's SSAO image, its programs left out)
+    float ao_quality = -1;    // (RX_VK_RT_AO_QUALITY: 0 Off to 4 Ultra; -1: the menu row's step, opts.rt_ao)
     // (vk_rt.h's instance masks, for rays that honour opacity micromaps. The AO: the solid world, the characters, the
     // alpha-tested cards and the mesh-shader foliage (both cut by their alpha in the structure), 0x17. The sun: those and
     // what only the cascades drew, the casters outside the view, 0x1f. (The dark foreground once blamed on kCascade's
@@ -216,6 +223,8 @@ struct State {
         uint64_t pass_frame = 0;      // (the frame it ran in; 0: never)
         int traced = -1;              // (how the last pass traced: 0 the depth march, 1 ray queries)
         int bits = -1;                // (what the last pass wrote: kAO | kShadow)
+        int quality = -1;             // (the AO's quality step it ran at, and its size: ao_quality_of)
+        uint32_t width = 0;
     } parts[2];
     uint64_t passes = 0;
     uint64_t combine = 0;         // (the program that completed the mask last: logged when it changes)
@@ -373,7 +382,7 @@ const Named kNamed[] = {
     {"CONTACT", &Tune::contact}, {"CONTACT_STEPS", &Tune::contact_steps}, {"CONTACT_THICKNESS", &Tune::contact_thickness},
     {"BIAS", &Tune::bias}, {"HISTORY", &Tune::history}, {"HISTORY_TOL", &Tune::history_tol}, {"CLAMP", &Tune::clamp},
     {"FILTER", &Tune::filter}, {"MARCH", &Tune::march}, {"HYBRID", &Tune::hybrid}, {"SUN_CUTOUT", &Tune::cutout}, {"CUTOUT_COVER", &Tune::cutout_cover}, {"AO_MASK", &Tune::ao_mask}, {"SHADOW_MASK", &Tune::shadow_mask},
-    {"AO_INTO_SSAO", &Tune::ao_into_ssao},
+    {"AO_INTO_SSAO", &Tune::ao_into_ssao}, {"AO_QUALITY", &Tune::ao_quality},
 };
 int debug_of(const char* name) {   // (shaders/rt_ao_common.glsl kDebug*)
     static const char* const names[] = {"", "worldpos", "normal", "ao", "shadow", "depth", "mask_r", "mask_g", "mask_b", "mask_a",
@@ -692,6 +701,16 @@ struct Bind {
 };
 
 /// The pass, after the combine's draw (its render pass still open): the mask's AO and sun shadow from this frame's rays.
+/// The AO's quality step (RX_VK_RT_AO_QUALITY over the Ray-traced ambient occlusion row's, vk_menu.h opts.rt_ao, read every
+/// frame): 0 Off (the game's own SSAO), 1 Low, 2 Medium, 3 High, 4 Ultra. With RX_VK_RT turning the AO on and the row at Off:
+/// Ultra
+int ao_quality_of(const Tune& t) {
+    if (t.ao_quality >= 0) return std::clamp((int)(t.ao_quality + 0.5f), 0, 4);
+    static const bool env_bits = getenv("RX_VK_RT") != nullptr;
+    return opts.rt_ao > 0 ? std::clamp(opts.rt_ao, 1, 4) : env_bits ? 4 : 0;
+}
+const char* const kQualityName[5] = {"Off", "Low", "Medium", "High", "Ultra"};
+
 /// early: the AO alone, before the combine's draw, into the game's SSAO image (RX_VK_RT_AO_INTO_SSAO), with its own images
 /// and history; the pass after the combine then leaves the mask's r to the game, which has the AO from that image
 void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) {
@@ -705,6 +724,8 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
     if (tune_path && *tune_path && now - k.tune_frame >= 20) k.tune = base, tune_file(k.tune, tune_path), k.tune_frame = now;
     const Tune& t = k.tune;
     int bits = (t.bits >= 0 ? (int)t.bits : mode()) & (sun && k.view.sun_known ? kAO | kShadow : kAO);
+    const int quality = ao_quality_of(t);
+    if (quality <= 0) bits &= ~kAO;   // (Off: the game's own SSAO, which then is not left out: mask_ssao_stand_in)
     // (the AO into the game's SSAO image: before the combine, where this frame's SSAO dispatches were seen; after it, the
     // AO is left out once it went there this frame. Not with a debug picture, which shows the pass's own values)
     const bool into = t.ao_into_ssao >= 0.5f && !t.debug;
@@ -725,17 +746,24 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
     const uint32_t level = at.color_level[0], layer = at.color_layer[0];
     const uint32_t w = std::max(1u, mask->width >> level), h = std::max(1u, mask->height >> level);
     if (w != v.width || h != v.height) return not_now("the mask is not the scene's size");
+    // (the AO's quality steps: Ultra the rays as tuned at the scene's size; High half of them; Medium and Low as those at half
+    // the scene's size each way, a quarter of the texels: the early pass alone, whose result goes into the game's SSAO image,
+    // itself half the scene's size. After the combine, which writes the mask at its size, Medium has High's half rays too)
+    const uint32_t scale = early && (bits & kAO) && quality <= 2 ? 2 : 1;
+    const uint32_t pw = (w + scale - 1) / scale, ph = (h + scale - 1) / scale;
+    const bool half_rays = (bits & kAO) && (quality == 1 || quality == 3 || (quality == 2 && scale == 1));
+    const float ao_rays = half_rays ? std::max(1.0f, std::floor(t.ao_rays * 0.5f)) : t.ao_rays;
     if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR) return not_now("no push descriptors");
     if (!make_pipes()) return not_now("its pipelines were not made");
     end_pass(cmd);   // (everything below is outside a render pass)
     if (!make_views(v.depth, mask, level, layer)) return not_now("no view of the depth or the mask");
     bool fresh = false;
-    if (!make_image(cmd, P.cur, VK_FORMAT_R16G16B16A16_SFLOAT, w, h, &fresh) ||
-        !make_image(cmd, P.nrm, VK_FORMAT_R16G16_SFLOAT, w, h, &fresh) ||
-        !make_image(cmd, P.hist[0], VK_FORMAT_R16G16B16A16_SFLOAT, w, h, &fresh) ||
-        !make_image(cmd, P.hist[1], VK_FORMAT_R16G16B16A16_SFLOAT, w, h, &fresh) ||
-        !make_image(cmd, P.tmp[0], VK_FORMAT_R16G16B16A16_SFLOAT, w, h, &fresh) ||
-        !make_image(cmd, P.tmp[1], VK_FORMAT_R16G16B16A16_SFLOAT, w, h, &fresh))
+    if (!make_image(cmd, P.cur, VK_FORMAT_R16G16B16A16_SFLOAT, pw, ph, &fresh) ||
+        !make_image(cmd, P.nrm, VK_FORMAT_R16G16_SFLOAT, pw, ph, &fresh) ||
+        !make_image(cmd, P.hist[0], VK_FORMAT_R16G16B16A16_SFLOAT, pw, ph, &fresh) ||
+        !make_image(cmd, P.hist[1], VK_FORMAT_R16G16B16A16_SFLOAT, pw, ph, &fresh) ||
+        !make_image(cmd, P.tmp[0], VK_FORMAT_R16G16B16A16_SFLOAT, pw, ph, &fresh) ||
+        !make_image(cmd, P.tmp[1], VK_FORMAT_R16G16B16A16_SFLOAT, pw, ph, &fresh))
         return not_now("no memory for its images");
     // (the top level, when the scene part has one this frame: its builds are recorded here, before the rays)
     VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;
@@ -758,13 +786,16 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
     }
     const bool cutouts = tlas && t.cutout >= 0.5f && materials != k.no_materials.buffer;
     const int traced = tlas ? 1 : 0;
-    const bool same = traced == P.traced;
-    if (!same || bits != P.bits) {
-        logf("vk: rt mask: %ux%u, %s%s%s%s", w, h, bits & kAO ? "ambient occlusion " : "", bits & kShadow ? "sun shadows " : "",
+    const bool same = traced == P.traced && pw == P.width;
+    if (!same || bits != P.bits || ((bits & kAO) && quality != P.quality)) {
+        char q_text[64] = "";
+        if (bits & kAO) snprintf(q_text, sizeof q_text, " (AO %s: %g rays)", kQualityName[quality], ao_rays);
+        logf("vk: rt mask: %ux%u, %s%s%s%s%s", pw, ph, bits & kAO ? "ambient occlusion " : "", bits & kShadow ? "sun shadows " : "",
              traced ? "traced against the scene's top level" : "marched against the depth buffer (no top level)",
-             early ? ", before the combine into the game's SSAO image" : "");
+             early ? ", before the combine into the game's SSAO image" : "", q_text);
         P.traced = traced, P.bits = bits;
     }
+    P.quality = quality, P.width = pw;
     const bool history = !fresh && same && P.pass_frame && now - P.pass_frame <= 2 && t.history >= 1.5f;
     P.pass_frame = now, k.passes++, k.reason = nullptr;
 
@@ -782,12 +813,12 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
         const float el = std::atan2(v.sun[1], len) + t.sun_tilt * 0.01745329f, az = std::atan2(v.sun[2], v.sun[0]) + t.sun_turn * 0.01745329f;
         q.sun[0] = std::cos(el) * std::cos(az), q.sun[1] = std::sin(el), q.sun[2] = std::cos(el) * std::sin(az);
     }
-    q.depth_ab[0] = v.proj[10], q.depth_ab[1] = v.proj[11], q.depth_ab[2] = 1.0f / (float)w, q.depth_ab[3] = 1.0f / (float)h;
+    q.depth_ab[0] = v.proj[10], q.depth_ab[1] = v.proj[11], q.depth_ab[2] = 1.0f / (float)pw, q.depth_ab[3] = 1.0f / (float)ph;
     // (a debug picture shows both, whatever the bits)
     const int flags = (t.debug ? kAO | kShadow : bits) | (history ? 4 : 0) | (traced ? 8 : 0) | (((int)t.hybrid & 1) ? 16 : 0) |
                       (((int)t.hybrid & 2) ? 32 : 0) | (cutouts ? 64 : 0) | (t.ao_quarter >= 0.5f ? 128 : 0);
-    q.size_frame[0] = (int32_t)w, q.size_frame[1] = (int32_t)h, q.size_frame[2] = (int32_t)(k.passes & 0xffff), q.size_frame[3] = flags;
-    q.ao[0] = std::max(t.ao_radius, 0.01f), q.ao[1] = t.ao_strength, q.ao[2] = std::max(t.ao_power, 0.01f), q.ao[3] = t.ao_rays;
+    q.size_frame[0] = (int32_t)pw, q.size_frame[1] = (int32_t)ph, q.size_frame[2] = (int32_t)(k.passes & 0xffff), q.size_frame[3] = flags;
+    q.ao[0] = std::max(t.ao_radius, 0.01f), q.ao[1] = t.ao_strength, q.ao[2] = std::max(t.ao_power, 0.01f), q.ao[3] = ao_rays;
     q.ao2[0] = std::max(t.ao_falloff, 0.0f), q.ao2[1] = t.bias, q.ao2[2] = t.ao_steps, q.ao2[3] = t.ao_thickness;
     q.shadow[0] = t.sun_soft * 0.01745329f, q.shadow[1] = t.shadow_dist, q.shadow[2] = t.shadow_rays, q.shadow[3] = t.shadow_bias;
     q.shadow2[0] = t.contact, q.shadow2[1] = t.contact_steps, q.shadow2[2] = t.contact_thickness, q.shadow2[3] = t.shadow_slope;
@@ -798,7 +829,7 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
     channels_default(bits, traced != 0, t.sun_keep != 0, chan);
     for (int i = 0; i < 4; i++) q.chan[i] = t.chan[i] >= 0 ? t.chan[i] : chan[i];
     q.extra2[0] = std::max(t.leaf_min, 0.0f), q.extra2[1] = std::max(t.leaf_min_far, 0.0f), q.extra2[2] = std::max(t.sun_gate_far, 1.0f), q.extra2[3] = std::max(t.sun_fade, 0.0f);
-    q.extra3[0] = q.extra3[1] = q.extra3[3] = 0, q.extra3[2] = std::max(t.ao_contact, 0.0f);
+    q.extra3[0] = q.extra3[1] = 0, q.extra3[2] = std::max(t.ao_contact, 0.0f), q.extra3[3] = (float)scale;
     q.extra[0] = t.lift, q.extra[1] = t.ao_march_weight, q.extra[2] = std::max(t.ao_far, 1.0f), q.extra[3] = t.back;
     flush_mapped(up.memory, sizeof(Params));
 
@@ -862,7 +893,7 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
     }
     q.mode[3] = (int)(k.sun_gate * 256.0f + 0.5f);
     flush_mapped(up.memory, sizeof(Params));
-    const uint32_t gx = (w + 7) / 8, gy = (h + 7) / 8;
+    const uint32_t gx = (pw + 7) / 8, gy = (ph + 7) / 8;
     const int nxt = P.hist_at ^ 1;
     full_barrier(cmd, "rt mask");   // (after the combine's write of the mask, the pre-pass's of the depth, the top level's builds)
     if (dump_on() && !early) dump_image(cmd, mask, level, layer, "rt-mask before");

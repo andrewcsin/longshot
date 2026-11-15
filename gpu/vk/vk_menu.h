@@ -55,7 +55,9 @@ struct Options {
                              // map past it. Applied at once (RX_VK_RT_REFL_ROUGH and the control file's rough= over it)
     // the Ray tracing rows, each 0 off or 1 on, read once at the start (vk_rt_scene.cpp rt::mode; RX_VK_RT over
     // them all): ambient occlusion and sun shadows written into the game's light mask, global illumination and reflections
-    // linked into the lit programs. Off by default: about 2 to 5 ms a frame at 4K on an RTX 5090, and a GPU with ray queries
+    // linked into the lit programs. Off by default: about 2 to 5 ms a frame at 4K on an RTX 5090, and a GPU with ray queries.
+    // rt_ao has steps: 0 Off, 1 Low, 2 Medium, 3 High, 4 Ultra (vk_rt_mask.cpp ao_quality_of, read every frame: a step
+    // between 1 and 4 at once, Off and on after a restart)
     int rt_ao = 0, rt_shadows = 0, rt_gi = 0, rt_refl = 0;
     int realtime = 1;     // game time follows the clock (host/nn_vi.c); 0: per frame (slower frames, slower game)
     int handheld = 0;     // the game's handheld profile: ~4 fps, softer; read once, at the start (host/nn_applet.c)

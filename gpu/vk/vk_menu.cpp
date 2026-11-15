@@ -805,6 +805,11 @@ const char* tx_anisotropy(int v) {
     static const char* t[] = {"Game's", "2x", "4x", "8x", "16x"};
     return (unsigned)v < 5 ? t[v] : t[4];
 }
+/// Ray-traced ambient occlusion's quality steps (vk_rt_mask.cpp ao_quality_of)
+const char* tx_ao_quality(int v) {
+    static const char* t[] = {"Off", "Low", "Medium", "High", "Ultra"};
+    return (unsigned)v < 5 ? t[v] : t[4];
+}
 /// Reflections' max roughness (vk_rt_refl.cpp apply_menu)
 const char* tx_refl_rough(int v) {
     static const char* t[] = {"Low", "Medium", "High", "Max"};
@@ -1583,9 +1588,11 @@ Row rows[] = {
      hn_shadow_res},
     // (vk_rt.h: each part read once, at the start, as RX_VK_RT's bits; the game's own effect where it is off)
     {TAB_GRAPHICS, "Ray tracing", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
-    {TAB_GRAPHICS, "Ray-traced ambient occlusion", &opts.rt_ao, 0, 1, 1, tx_onoff,
+    {TAB_GRAPHICS, "Ray-traced ambient occlusion", &opts.rt_ao, 0, 4, 1, tx_ao_quality,
      "Contact shadows in corners, under characters and plants, traced against the scene in place of the game's screen-space "
-     "occlusion. Needs a GPU with ray tracing. Applies after a restart.", nullptr, true, true},
+     "occlusion. Ultra traces every pixel with all its rays; High halves the rays, Medium traces at half the resolution and "
+     "Low does both, for less GPU time. Needs a GPU with ray tracing. Between Off and the others after a restart; between "
+     "the others at once.", nullptr, true, true},
     {TAB_GRAPHICS, "Ray-traced sun shadows", &opts.rt_shadows, 0, 1, 1, tx_onoff,
      "The sun's shadows traced in place of the game's, for the world, the characters, the leaves and the grass: sharp at "
      "their caster and softer further away. Needs a GPU with ray tracing. Applies after a restart.", nullptr, true, true},

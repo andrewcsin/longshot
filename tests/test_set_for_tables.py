@@ -8,6 +8,13 @@ array's or a constant buffer's (the SPIR-V back end declares neither as an alias
 did, and a set over the push limit or a device without push descriptors is never pushed. RX_VK_SET_FOR_TABLES forces the
 choice either way on any driver. The layout's bindings are the same pushed or not: only its push flag differs.
 
+The same fix's second shape: a stage with more than 8 storage images and storage texel buffers, counted by descriptor (an
+array's count each), gets a set on MoltenVK, whose push sets meet Metal's limit of 8 read_write textures in a function (the back
+end leaves every storage image and texel buffer read_write). 8 are pushed, 9 are not; images and texel buffers count together;
+sampled images and uniform texel buffers do not count; the count is per stage, a graphics program's vertex and fragment stages
+apart, and the mesh fallback's task and mesh stages (both compute) apart too. Every other driver pushes them, the switch forces
+it both ways, and the programs given a set for it are counted for the log at close.
+
     python -I -B tests/test_set_for_tables.py --headers <Vulkan-Headers/include> [--cxx g++]
 """
 import argparse
@@ -167,6 +174,55 @@ static Program over_limit() {
     p.stages.push_back(st);
     return p;
 }
+// (read_write textures in one compute stage: images storage images and texels storage texel buffers of count 1, and an image array
+// of count array (0: none), beside a constant buffer and a storage buffer)
+static Program rw_compute(int images, int texels, uint32_t array = 0) {
+    Program p;
+    Stage st = stage(VK_SHADER_STAGE_COMPUTE_BIT);
+    st.info.constant_buffer_descriptors = counts({1});
+    st.info.storage_buffers_descriptors = counts({1});
+    for (int i = 0; i < texels; i++) st.info.image_buffer_descriptors.push_back({1});
+    for (int i = 0; i < images; i++) st.info.image_descriptors.push_back({1});
+    if (array) st.info.image_descriptors.push_back({array});
+    p.stages.push_back(st);
+    return p;
+}
+// (a graphics program's vertex and fragment stages, each its own Metal function, with that many storage images)
+static Program rw_graphics(int vertex, int fragment) {
+    Program p;
+    Stage v = stage(VK_SHADER_STAGE_VERTEX_BIT), f = stage(VK_SHADER_STAGE_FRAGMENT_BIT);
+    v.info.constant_buffer_descriptors = counts({1});
+    for (int i = 0; i < vertex; i++) v.info.image_descriptors.push_back({1});
+    f.info.texture_descriptors = counts({1});
+    for (int i = 0; i < fragment; i++) f.info.image_descriptors.push_back({1});
+    p.stages = {v, f};
+    return p;
+}
+// (the mesh fallback's task and mesh stages: both compute (vk_shader.cpp), each a function of its own, then its vertex and
+// fragment stages)
+static Program rw_fallback(int task, int mesh) {
+    Program p;
+    Stage t = stage(VK_SHADER_STAGE_COMPUTE_BIT), m = stage(VK_SHADER_STAGE_COMPUTE_BIT);
+    Stage v = stage(VK_SHADER_STAGE_VERTEX_BIT), f = stage(VK_SHADER_STAGE_FRAGMENT_BIT);
+    for (int i = 0; i < task; i++) t.info.image_buffer_descriptors.push_back({1});
+    for (int i = 0; i < mesh; i++) m.info.image_descriptors.push_back({1});
+    v.info.storage_buffers_descriptors = counts({1});
+    f.info.texture_descriptors = counts({1});
+    p.fallback = true;
+    p.stages = {t, m, v, f};
+    return p;
+}
+// (read-only textures do not count: 20 uniform texel buffers, 20 sampled images and a sampled array of 16, with 8 storage images)
+static Program rw_sampled() {
+    Program p;
+    Stage st = stage(VK_SHADER_STAGE_COMPUTE_BIT);
+    for (int i = 0; i < 20; i++) st.info.texture_buffer_descriptors.push_back({1});
+    for (int i = 0; i < 20; i++) st.info.texture_descriptors.push_back({1});
+    st.info.texture_descriptors.push_back({16});
+    for (int i = 0; i < 8; i++) st.info.image_descriptors.push_back({1});
+    p.stages.push_back(st);
+    return p;
+}
 
 static int failures = 0, cases = 0;
 static Made run(const char* what, VkDriverId driver, uint32_t vendor, Program p, bool want_push, bool push_descriptor = true) {
@@ -249,12 +305,41 @@ int main() {
                       mvk_table.bindings[2].descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && mvk_table.bindings[2].descriptorCount == 16;
     std::printf("BINDINGS same_pushed_or_not=%d %s\n", (int)same, same ? "ok" : "FAIL");
     failures += !same;
+    // Read_write textures (the same fix): more than 8 storage images and storage texel buffers in one stage on MoltenVK
+    run("moltenvk.rw.images8", mvk, 0x106B, rw_compute(8, 0), true);
+    run("moltenvk.rw.images9", mvk, 0x106B, rw_compute(9, 0), false);
+    run("moltenvk.rw.images5_texels3", mvk, 0x106B, rw_compute(5, 3), true);
+    run("moltenvk.rw.images5_texels4", mvk, 0x106B, rw_compute(5, 4), false);
+    run("moltenvk.rw.texels9", mvk, 0x106B, rw_compute(0, 9), false);
+    run("moltenvk.rw.array8", mvk, 0x106B, rw_compute(0, 0, 8), true);
+    run("moltenvk.rw.array9", mvk, 0x106B, rw_compute(0, 0, 9), false);
+    run("moltenvk.rw.graphics8_8", mvk, 0x106B, rw_graphics(8, 8), true);
+    run("moltenvk.rw.graphics0_9", mvk, 0x106B, rw_graphics(0, 9), false);
+    run("moltenvk.rw.fallback5_5", mvk, 0x106B, rw_fallback(5, 5), true);
+    run("moltenvk.rw.fallback4_9", mvk, 0x106B, rw_fallback(4, 9), false);
+    run("moltenvk.rw.sampled", mvk, 0x106B, rw_sampled(), true);
+    for (const auto& o : others) {
+        const std::string n = o.name;
+        run((n + ".rw.images9").c_str(), o.id, o.vendor, rw_compute(9, 0), true);
+        run((n + ".rw.images5_texels4").c_str(), o.id, o.vendor, rw_compute(5, 4), true);
+        run((n + ".rw.array9").c_str(), o.id, o.vendor, rw_compute(0, 0, 9), true);
+        run((n + ".rw.graphics0_9").c_str(), o.id, o.vendor, rw_graphics(0, 9), true);
+    }
+    env["RX_VK_SET_FOR_TABLES"] = "0";
+    run("moltenvk.switch0.rw.images9", mvk, 0x106B, rw_compute(9, 0), true);
+    env["RX_VK_SET_FOR_TABLES"] = "1";
+    run("nvidia.switch1.rw.images9", VK_DRIVER_ID_NVIDIA_PROPRIETARY, 0x10DE, rw_compute(9, 0), false);
+    run("nvidia.switch1.rw.images8", VK_DRIVER_ID_NVIDIA_PROPRIETARY, 0x10DE, rw_compute(8, 0), true);
+    env.clear();
+@@COUNTED@@
     std::printf("SUMMARY cases=%d failures=%d\n", cases, failures);
     return failures ? 1 : 0;
 }
 """
 
-CASES = 7 + 10 * 6 + 4 + 6 + 2
+CASES = 7 + 10 * 6 + 4 + 6 + 2 + 12 + 10 * 4 + 3
+RW_MOVED = 6 + 1   # (MoltenVK's six over 8 in a stage, and NVIDIA's with the switch on)
+COUNTED = '    std::printf("COUNTED rw=%lld\\n", (long long)st_sets_for_rw_textures.load());\n'
 
 
 def block_end(text, start):
@@ -279,10 +364,12 @@ def main():
     parser.add_argument("--headers", type=Path, required=True)
     parser.add_argument("--cxx", default="g++")
     args = parser.parse_args()
+    code = excerpt()
+    counted = "st_sets_for_rw_textures" in code   # (an older tree keeps no count: the cases still run, and the check fails)
     with tempfile.TemporaryDirectory(prefix="set-for-tables-") as tmp:
         tmp = Path(tmp)
         cpp, exe = tmp / "fixture.cpp", tmp / "fixture"
-        cpp.write_text(FIXTURE.replace("@@EXCERPT@@", excerpt()), encoding="utf-8")
+        cpp.write_text(FIXTURE.replace("@@EXCERPT@@", code).replace("@@COUNTED@@", COUNTED if counted else ""), encoding="utf-8")
         r = subprocess.run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Werror", "-I" + str(VK), "-I" + str(args.headers),
                             str(cpp), "-o", str(exe)], capture_output=True, text=True, timeout=300)
         if r.returncode:
@@ -292,10 +379,15 @@ def main():
     lines = run.stdout.splitlines()
     bad = [line for line in lines if line.endswith("FAIL")]
     summary = [line for line in lines if line.startswith("SUMMARY ")]
+    if not counted:
+        bad.append("vk_draw.cpp: the layout code keeps no count of the programs given a set for their read_write textures")
+    elif [line for line in lines if line.startswith("COUNTED ")] != ["COUNTED rw=%d" % RW_MOVED]:
+        bad.append("counted %s, expected rw=%d" % ([line for line in lines if line.startswith("COUNTED ")], RW_MOVED))
     if run.returncode or bad or summary != ["SUMMARY cases=%d failures=0" % CASES]:
         raise SystemExit("FAIL (exit %d):\n  %s\n  %s" % (run.returncode, "\n  ".join(bad), "\n  ".join(summary) or "no summary"))
-    print("ok: %d layouts; on MoltenVK a set with a storage buffer table is not pushed, and only such a set; every other driver "
-          "as before; RX_VK_SET_FOR_TABLES forces it both ways; the bindings are the same pushed or not" % CASES)
+    print("ok: %d layouts; on MoltenVK a set with a storage buffer table, or a stage with more than 8 storage images and storage "
+          "texel buffers, is not pushed, and only such a set; every other driver as before; RX_VK_SET_FOR_TABLES forces it both "
+          "ways; the bindings are the same pushed or not; the read_write moves are counted" % CASES)
 
 
 if __name__ == "__main__":

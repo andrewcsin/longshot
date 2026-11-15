@@ -143,7 +143,9 @@ static int kit_equipped(Ctx *c, uint64_t unit, const KitItem *item) {
     if (!kit_range(holder, 0x50) || recomp_load32(c, link + 16) == UINT32_MAX ||
         recomp_load32(c, link + 16) != recomp_load32(c, holder + 0x48)) return 0;
     const uint64_t piece = kit_ptr(c, holder + 0x40);
-    return kit_range(piece, 0x270) && recomp_load32(c, piece + 0x2c) == 4 &&
+    /* The body adapter (host/oot_coop_players.c equipment_actor) has read these actors in real games and takes the states 3 (made) to
+       6; the player himself is checked at 4 (in the map) above. */
+    return kit_range(piece, 0x270) && recomp_load32(c, piece + 0x2c) >= 3 && recomp_load32(c, piece + 0x2c) <= 6 &&
            kit_text(c, kit_ptr(c, piece + 0x260), item->name);
 }
 /* Log what the equipment link of one item reads (the real game's kit has never run: nothing yet says whether these offsets hold). */

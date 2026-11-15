@@ -47,6 +47,8 @@ def main():
                              '(!a64_lookup(0x828d4a70ULL) || !a64_lookup(0x80a9acd0ULL))'),
         "readback-capacity": ('(!readback && kit_capacity(c, item->name) < 1)', 'kit_capacity(c, item->name) < 1'),
         "readback-switch": ('const int readback = hos_oot_coop_pvp_enabled();', 'const int readback = 0; (void)hos_oot_coop_pvp_enabled;'),
+        "equipment-state": ('recomp_load32(c, piece + 0x2c) >= 3 && recomp_load32(c, piece + 0x2c) <= 6', 'recomp_load32(c, piece + 0x2c) == 4'),
+        "equipment-state-wide": ('recomp_load32(c, piece + 0x2c) >= 3 && recomp_load32(c, piece + 0x2c) <= 6', 'recomp_load32(c, piece + 0x2c) >= 1'),
         "trace-due": ('return waited == 1 || waited == 10 || waited == 60 || waited == 150 || waited == 299;', 'return waited > 0;'),
     }
     with tempfile.TemporaryDirectory(prefix="coop-kit-") as temp:

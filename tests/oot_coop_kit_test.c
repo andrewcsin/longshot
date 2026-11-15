@@ -236,6 +236,13 @@ int main(void) {
         capacities[2 * age] = capacities[2 * age + 1] = 0; missing_write = 1;   /* only reading is needed: no capacity, no giver, no selector */
         finish(&c, &r, &w); assert(r.state == OOT_KIT_READY && !gives && !equips);
         assert(log_has("trace item") && log_has("capacity 0"));
+        for (unsigned state = 2; state <= 7; state++) {   /* an equipment actor is live in states 3 to 6 (the body adapter's reading), not 2 or 7 */
+            c = reset(age); memset(&r, 0, sizeof r); stock[2 * age] = stock[2 * age + 1] = 1; wear(2 * age); wear(2 * age + 1);
+            st(base + 0x10000 + (2 * age + 1) * 0x1000 + 0x100 + 0x2c, state, 4);   /* the shield actor's state */
+            finish(&c, &r, &w);
+            assert(state >= 3 && state <= 6 ? r.state == OOT_KIT_READY : (r.state == OOT_KIT_APPLYING && !log_has("sword practice ready")));
+            assert(!gives && !equips);
+        }
     }
     native_switch = 0;
     /* The trace names what the queue looks like, so a never-quiet queue can be read from the log. */

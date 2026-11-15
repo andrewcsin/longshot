@@ -504,13 +504,6 @@ Row rows[] = {
     {TAB_COOP, "Temporary save", nullptr, 0, 0, 0, nullptr,
      "Outside a room: copy your saved checkpoints and restart into that copy. In a temporary copy: leave and restart with "
      "your normal saves. Nothing is copied back. Save first; press twice. Temporary copies are kept separately."},
-    // (the connection of this PC to the other players': host/coop.c's coop_direct, applied to a running session at once; only once
-    // co-op is on (coop_row_shown). The members' path tags are in draw_coop_rows)
-    {TAB_COOP, "Direct connections", &opts.coop_direct, 0, 2, 1, tx_coop_direct,
-     "Off: every message goes through the relay. Try direct: looks for a direct path to each accepted friend and shows below how each "
-     "is reached; messages still use the relay. Direct: sends them over a direct path once one is proven. Changes at once; "
-     "HOS_COOP_DIRECT in the environment holds it for this run.",
-     hn_coop_direct, false, true},
     {TAB_COOP, "Friend labels", &opts.coop_labels, 0, 2, 1, tx_coop_labels,
      "Names above friends, with optional arrows to friends outside the picture. Only accepted friends in your map; room privacy rules still apply.",
      nullptr, false, true},
@@ -522,6 +515,15 @@ Row rows[] = {
      "Read the signed Room rules, then press twice. Diagnostics only: this build cannot start a fight."},
     {TAB_COOP, "Sword-practice kit", nullptr, 0, 0, 0, nullptr,
      "Press twice to change only this copy's sword and shield inventory, never your normal save."},
+    // (the connection of this PC to the other players': host/coop.c's coop_direct, applied to a running session at once; only once
+    // co-op is on (coop_row_shown). The relay is how every message goes unless the player chooses otherwise, and it shows nobody this
+    // PC's addresses: this row is the tab's last, under a heading of its own. The members' path tags are in draw_coop_rows)
+    {TAB_COOP, "Advanced", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
+    {TAB_COOP, "Direct connections", &opts.coop_direct, 0, 2, 1, tx_coop_direct,
+     "Off: every message goes through the relay. Try direct: looks for a direct path to each accepted friend and shows below how each "
+     "is reached; messages still use the relay. Direct: sends them over a direct path once one is proven. Changes at once; "
+     "HOS_COOP_DIRECT in the environment holds it for this run.",
+     hn_coop_direct, false, true},
 };
 } // namespace core
 constexpr int kCoreRows = sizeof core::rows / sizeof core::rows[0];
@@ -1107,11 +1109,12 @@ bool coop_in_room(const MkwVkCoopView& v) {
 /// maker's key (Remove a player while another has a key); Room rules outside a room and to that game. While the room waits
 /// to be accepted, the remedies and Room rules stand back: the members and their keys, which are what is being accepted,
 /// get the room under the rows (draw_coop_rows)
-/// Direct connections follows a running session: shown once co-op is on (in a room or not), not while it is off
+/// Direct connections follows a running session: shown once co-op is on (in a room or not), not while it is off; so does the Advanced
+/// heading above it
 bool coop_row_shown(const Row& r, const MkwVkCoopView& v) {
     const MkwVkCoopMember* chosen;
     const bool makers = v.state == HOS_COOP_STATE_JOINED && v.remedies && !(v.offer && !v.accepted);
-    if (r.value == &opts.coop_direct) return v.state != HOS_COOP_STATE_OFF;
+    if (r.value == &opts.coop_direct || r.heading) return v.state != HOS_COOP_STATE_OFF;
     switch (coop_kind(r)) {
     case kCoopMake:
     case kCoopJoin: return !coop_in_room(v);
@@ -1136,6 +1139,9 @@ const char* coop_path_tag(const MkwVkCoopMember& m) {
     static const char* const words[] = {nullptr, "relay", "direct", "checking"};
     return opts.coop_direct && !m.self && m.accepted && m.path >= HOS_COOP_PATH_RELAY && m.path <= HOS_COOP_PATH_CHECKING ? words[m.path] : nullptr;
 }
+/// The Room rules page's title. The page has no tab of its own (the strip keeps Co-op lit), and it is two things: the signed rules of
+/// the room the player is in, read only, or the rules of the rooms this game makes
+const char* coop_rules_title() { return coop_rules_readonly ? "Room rules, signed by the maker" : "Room rules for rooms you make"; }
 void coop_preview_refresh() {
     coop_rules_readonly = coop_in_room(coop_now) && (!coop_now.remedies || !coop_now.accepted);
     coop_terms_count = 0;
@@ -1735,12 +1741,13 @@ const char* coop_relay_apply() {
     save();
     return nullptr;
 }
-/// Enter on Join a room: the room of the secret typed joined (co-op switched on for it) and the field emptied, or why not
+/// Enter on Join a room: the room of the secret typed joined (co-op switched on for it), or why not. The secret stays in the field
+/// until the room is joined (coop_refresh empties it): a refusal ("no such room", "the room is full") leaves it to be read, corrected
+/// and sent again
 const char* coop_join_apply() {
     if (!coop_join_field.len) return "Type the room's secret first: XXXXXX-XXXXXX-XXXXXX.";
     if (!host || !host->coop_command || !host->coop_command(HOS_COOP_CMD_JOIN, coop_join_field.text, 0))
         return "Not a room's secret: 18 letters and digits, as XXXXXX-XXXXXX-XXXXXX.";
-    text_set(coop_join_field, "");   // (the room's secret shows on its own row once in the room)
     return nullptr;
 }
 /// The Direct connections row has a new choice (set_row, after save): the session follows it now, without a restart. The host says no
@@ -1998,7 +2005,12 @@ void coop_press(const Row& r) {
     }
 }
 /// (longshot) The room as it is now, at every frame of the open menu: a change shows (*changed). The Co-op tab's selection stays
-/// on its row while rows come and go; when its own row went (Make a room, once in the room), on the first after the two fields
+/// on its row while rows come and go; when its own row went (Make a room, once in the room), on the first after the two fields.
+/// Make a room and Join a room go while a room is tried for: when that ends without one (the relay refused) and the selection was
+/// not moved since, it is back on the row the player pressed, to try again. The secret typed in Join a room stays there until the
+/// room is joined
+int coop_back_to = -1;     // (the row (its index in rows) the selection left when it went into a room: Make a room or Join a room; -1 none)
+int coop_back_from = -1;   // (and the row it fell to: the selection is still there if the player has not moved it)
 void coop_refresh(bool* changed) {
     if (!host || !host->coop_view) return;
     const int was = tab_row_to_global(TAB_COOP, tab_selected[TAB_COOP]);
@@ -2019,13 +2031,29 @@ void coop_refresh(bool* changed) {
     coop_now = now;
     coop_preview_refresh();
     *changed = true;
-    int shown = 0, at = -1;
+    if (now.state == HOS_COOP_STATE_JOINED) {   // (a room is joined: nothing to go back to, and its secret is on its own row)
+        coop_back_to = -1;
+        if (coop_join_field.len && editing != &coop_join_field) text_set(coop_join_field, "");
+    }
+    if (coop_back_to >= 0 && was != coop_back_from) coop_back_to = -1;   // (the player moved the selection since)
+    int shown = 0, at = -1, back = -1;
     for (int i : row_order(TAB_COOP)) {
         if (rows[i].tab != TAB_COOP || !row_shown(i)) continue;
         if (i == was) at = shown;
+        if (i == coop_back_to) back = shown;
         shown++;
     }
-    tab_selected[TAB_COOP] = at >= 0 ? at : std::min(2, shown - 1);
+    if (back >= 0) {   // (the attempt ended without a room: the row that made it is back, and the selection with it)
+        tab_selected[TAB_COOP] = back;
+        coop_back_to = -1;
+    } else if (at >= 0) {
+        tab_selected[TAB_COOP] = at;
+    } else {
+        const int kind = was >= 0 && was < (int)rows.size() ? coop_kind(rows[was]) : -1;
+        tab_selected[TAB_COOP] = std::min(2, shown - 1);
+        coop_back_from = tab_row_to_global(TAB_COOP, tab_selected[TAB_COOP]);
+        coop_back_to = kind == kCoopMake || kind == kCoopJoin ? was : -1;
+    }
     if (pending && coop_kind(*pending) >= 0 && !row_shown((int)(pending - rows.begin()))) pending = nullptr;   // (Accept: taken, or gone)
 }
 
@@ -2300,8 +2328,11 @@ std::string fit(ui::Ctx& c, ImFont* f, float px, float room, const std::string& 
     return t + "...";
 }
 /// A list of rows from top to bottom (pixels), n of them pitch apart, the selection sel kept in view: the first one shown,
-/// eased toward its place (scroll_at[slot]); *shown how many fit
-float scroll_rows(int slot, int n, int sel, float top, float bottom, float pitch, int* shown) {
+/// eased toward its place (scroll_at[slot]); *shown how many fit. reach (a row after sel, -1 none): a new selection by the keys
+/// brings that row into view too, as far as sel stays in view with its row of context above it: the Co-op tab's last row reaches
+/// the foot of its list, where the players are, which no key moves the view to otherwise. The mouse's choice (marked scrolled to)
+/// moves nothing, reach or not
+float scroll_rows(int slot, int n, int sel, float top, float bottom, float pitch, int* shown, int reach = -1) {
     const int fit = std::max(1, (int)((bottom - top) / pitch));
     *shown = fit;
     float& at = scroll_at[slot];
@@ -2316,6 +2347,7 @@ float scroll_rows(int slot, int n, int sel, float top, float bottom, float pitch
             const int margin = fit > 4 ? 1 : 0;   // (a row of context above and below the selection)
             if (sel - margin < want) want = (float)(sel - margin);
             if (sel + margin + 1 > want + fit) want = (float)(sel + margin + 1 - fit);
+            if (reach > sel) want = std::max(want, std::min((float)(reach + 1 - fit), (float)(sel - margin)));
         }
         want = std::round(std::clamp(want, 0.0f, (float)(n - fit)));
     }
@@ -2983,6 +3015,14 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
     ui::prompt_bar(c, prompt_list, prompts_n);
 }
 
+/// A section's title in a list that has its own layout (the Co-op tab's Advanced and In the room, the Room rules page's): gold, a rule
+/// after it to x1, in the row (y, rh tall) the list gives it, as the options' tabs draw their heading rows
+void section_title(ui::Ctx& c, float x0, float x1, float y, float rh, const char* title) {
+    const float s = c.s, ty = y + rh * 0.62f, tw = ui::size_of(c.f.heading, 19 * s, title).x;
+    ui::text_mid(c, c.f.heading, 19 * s, x0 + 2 * s, ty, ui::kGoldHi, title);
+    c.d->AddLine(ImVec2(x0 + tw + 16 * s, ty), ImVec2(x1, ty), ui::alpha(ui::kEdge, 0.9f), std::max(1.0f, s));
+}
+
 /// (longshot) The Co-op tab from the top down: the room's state, its players and the relay's round trip, with the session's
 /// own words under them (or, when it has none, what the state means), with a separate save-domain note; the
 /// rows (sel selected): the name's and the relay's fields, then what can be done now; then "In the room", a line a member:
@@ -3020,14 +3060,21 @@ void draw_coop_rows(ui::Ctx& c, float cx0, float cx1, float top, float bottom, i
                          fit(c, c.f.body, 16 * s, right - left - 40 * s, lines[i], false).c_str());
     }
     const int count = tab_row_count(TAB_COOP);
-    const int list_rows = count + (v.n ? std::min(v.n, (int)HOS_COOP_MEMBERS) + 2 : 0);
+    // (the list: the rows, each a pitch tall, the Advanced heading one of them; then, with players, "In the room" and a row a player)
+    const int players = std::min(v.n, (int)HOS_COOP_MEMBERS);
+    const int list_rows = count + (players > 0 ? players + 1 : 0);
     int shown = 0;
-    const float first = scroll_rows(TAB_COOP, list_rows, sel, top + box_h + 16 * s, bottom, pitch, &shown);
+    // (the last row selected, the keys scroll to the foot, where the players are, as far as the selection stays in view)
+    const float first = scroll_rows(TAB_COOP, list_rows, sel, top + box_h + 16 * s, bottom, pitch, &shown, sel == count - 1 ? list_rows - 1 : -1);
     scroll_bar(c, cx0 + 20 * s, top + box_h + 16 * s, bottom, list_rows, shown, first);
     float y = top + box_h + 16 * s - first * pitch;
     c.d->PushClipRect(ImVec2(cx0, top + box_h + 8 * s), ImVec2(cx1, bottom + 8 * s), true);
     for (int i = 0; i < count; i++, y += pitch) {
         const Row& r = menu_row(tab_row_to_global(TAB_COOP, i));
+        if (r.heading) {   // (Advanced: a title as the other tabs have them; nothing to select or click)
+            section_title(c, left, right, y, rh, r.name);
+            continue;
+        }
         const bool selected = i == sel;
         const int k = coop_kind(r);
         name_cell(c, ImVec2(left, y), ImVec2(split, y + rh), coop_row_label(r), selected);
@@ -3071,15 +3118,11 @@ void draw_coop_rows(ui::Ctx& c, float cx0, float cx1, float top, float bottom, i
         if (y + rh >= top + box_h + 8 * s && y <= bottom + 8 * s)
             hits.add(left, std::max(y, top + box_h + 8 * s), right, std::min(y + rh, bottom + 8 * s), menu_hit::kRow, i, va.x, vb.x);
     }
-    if (v.n > 0) {
-        const float ty = y + 20 * s, tw = ui::size_of(c.f.heading, 19 * s, "In the room").x;
-        ui::text_mid(c, c.f.heading, 19 * s, left + 2 * s, ty, ui::kGoldHi, "In the room");
-        c.d->AddLine(ImVec2(left + tw + 16 * s, ty), ImVec2(right, ty), ui::alpha(ui::kEdge, 0.9f), std::max(1.0f, s));
-        y = ty + 34 * s;
+    if (players > 0) {   // ("In the room" is a row of the list and a player a row after it: the name, the key, and for a friend the place and health)
+        section_title(c, left, right, y, rh, "In the room");
+        y += pitch + 14 * s;   // (the first player's name: the middle of its row)
         // Two lines keep the place and health readable without displacing the consent fingerprint.
-        const int lines = std::min(v.n, (int)HOS_COOP_MEMBERS);
-        const float step = pitch;
-        for (int m = 0; m < lines; m++, y += step) {
+        for (int m = 0; m < players; m++, y += pitch) {
             const MkwVkCoopMember& p = v.member[m];
             std::string tags = p.self ? "you" : "";
             if (p.maker) tags += (tags.empty() ? "" : ", ") + std::string("maker");
@@ -3267,14 +3310,17 @@ void draw_options(ui::Ctx& c) {
         ui::prompt_bar(c, prompt_list, prompts_n);
         return;
     }
+    // (the Room rules page's title above its list: the tab strip keeps Co-op lit, so nothing else says which page this is)
+    if (cur_tab == TAB_RULES) section_title(c, rx0, rx1, top, rh, coop_rules_title());
+    const float list_top = cur_tab == TAB_RULES ? top + pitch : top;
     int shown = 0;
-    const float first = scroll_rows(cur_tab, count, sel, top, bottom, pitch, &shown);
-    scroll_bar(c, cx0 + 20 * s, top, top + shown * pitch - (pitch - rh), count, shown, first);
+    const float first = scroll_rows(cur_tab, count, sel, list_top, bottom, pitch, &shown);
+    scroll_bar(c, cx0 + 20 * s, list_top, list_top + shown * pitch - (pitch - rh), count, shown, first);
     marquee_max = 0;   // (set again below while the selected row's value is too long)
-    c.d->PushClipRect(ImVec2(cx0, top - 8 * s), ImVec2(cx1, bottom + 8 * s));
+    c.d->PushClipRect(ImVec2(cx0, list_top - 8 * s), ImVec2(cx1, bottom + 8 * s));
     for (int i = 0; i < count; i++) {
-        const float y = top + (i - first) * pitch;
-        if (y + rh < top - 8 * s || y > bottom + 8 * s) continue;
+        const float y = list_top + (i - first) * pitch;
+        if (y + rh < list_top - 8 * s || y > bottom + 8 * s) continue;
         const Row& r = menu_row(tab_row_to_global(cur_tab, i));
         if (r.heading) {   // (a section's title: gold, a rule after it to the column's end; no cell, nothing to click)
             const float ty = y + rh * 0.62f, tw = ui::size_of(c.f.heading, 19 * s, r.name).x;
@@ -3287,7 +3333,7 @@ void draw_options(ui::Ctx& c) {
         const ImVec2 va(split, y), vb(rx1, y + rh);
         float t0 = 0, t1 = 0;
         row_value_cell(c, r, va, vb, selected, &t0, &t1);
-        hits.add(rx0, std::max(y, top - 8 * s), rx1, std::min(y + rh, bottom + 8 * s), menu_hit::kRow, i, va.x, vb.x, t0, t1);
+        hits.add(rx0, std::max(y, list_top - 8 * s), rx1, std::min(y + rh, bottom + 8 * s), menu_hit::kRow, i, va.x, vb.x, t0, t1);
     }
     c.d->PopClipRect();
     ui::prompt_bar(c, prompt_list, prompts_n);   // (the prompts, on top of the help and the rows)

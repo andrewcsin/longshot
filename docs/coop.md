@@ -416,7 +416,8 @@ makes (`coop_progress` .. `coop_ammo`, see "What is shared") and **Co-op at star
 Leave take a second press. `HOS_COOP_DEMO=1` runs the tab on a made-up room, for screenshots: no session starts and
 nothing is sent.
 
-**Direct connections** is the `coop_direct` setting of [Direct connections](#direct-connections) as a choice of three: **Off** (the
+**Direct connections** is the tab's last row, under an **Advanced** heading (the relay is how every message goes unless you choose
+otherwise, and it shows nobody this PC's addresses). It is the `coop_direct` setting of [Direct connections](#direct-connections) as a choice of three: **Off** (the
 default), **Try direct (probe)** and **Direct (on)**. It is shown once co-op is on, in a room or not, and not while the tab says "Co-op is
 off" (there is no session to follow it then). Left and Right, or Enter, step through the three, and the choice takes effect at once: the
 session in its room ends or starts its path layer (a change between probe and on starts the pairs again), nothing else restarts and the room
@@ -440,6 +441,19 @@ get no word; none shows while the row is Off. (Renderer API 30: `MkwVkCoopMember
 newer game's: `...; update your game.`). The first of such players, by member number, is the one named; a removal's own refusal
 (`the relay has no maker for this room ...`) shows in its place for its 15 seconds, and a temporary copy's note keeps the second line.
 The player stays in the list of the room and in its count, with no key and no accept: the room is for the others.
+A refused make or join says what to do next, in the status line, within its first 44 characters (the line holds about 45 at the Large
+menu size): `no such room: check its secret`, `the room is full: ask its maker`, `removed by the room's maker: ask them`,
+`relay and game versions differ: update one`, `the relay is full: use another relay`, `room already open on the relay: join it`,
+`too many joins from here: try in a minute`, `too many rooms here: join one or wait 10 min`, `relay saw this session before: join again`,
+`the relay refused: try again later`, `the room is closed: make or join one`; and `cannot open a UDP socket: check the firewall` and
+`cannot find the relay's address: check Relay` for the two failures before any answer. The [log](#log-lines) keeps the longer reason
+alone (`no room: no such room`). The selection comes back to the row that was pressed, **Make a room** or **Join a room**, and the
+secret typed in **Join a room** stays in its field until the room is joined, so a typing mistake is corrected and sent again.
+
+The tab's list runs on from its last row to the players of the room (**In the room**). The keys and a controller bring them into view
+when the last row is selected (Up from the first row wraps to it): the list scrolls to its foot as far as the selected row stays in
+view, so at the Large size the first players show and the mouse wheel scrolls on. A row chosen with the mouse never moves the list.
+The **Room rules** page has a title above its rows: `Room rules for rooms you make`, or, in a room, `Room rules, signed by the maker`.
 
 The text fields take keyboard input or a paste. With a controller, Left and Right move the caret, the left shoulder
 removes a character, and Paste, Done and Cancel work as in Custom output size. Unlike that numeric field, the name,
@@ -1844,7 +1858,8 @@ Accepted friends have a second list line with their map and health in hearts, in
 names reuse the existing game destination vocabulary; a map without a matching label is **Other area**.
 Missing, stale (three seconds), away, private or unreadable values say **Place unknown** or **Hearts: unknown**,
 never zero. A freshly reported zero really is zero; a zero maximum means unknown. The list scrolls with the menu's
-wheel when it does not fit. The original membership names and key fingerprints remain available for deciding whom
+wheel when it does not fit, and with the keys and a controller when the last row is selected (see the Co-op tab, above). The
+original membership names and key fingerprints remain available for deciding whom
 to accept; unaccepted members get none of this new gameplay information.
 
 POS payload version3 has one definition in `host/coop_proto.h`: after animation slots come three gear bytes,

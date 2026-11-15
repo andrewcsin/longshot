@@ -22,7 +22,7 @@ is Off; host/coop_menu.c maps every state of the path layer to those words and t
 No GPU, game, window or network.
 
     python -I -B tests/test_menu_coop_tab.py [--cxx g++] [--cc gcc] [--source-root OLD_CHECKOUT]
-    Add --menu-case members|identity|rules|combined|other|rejected|help|footer|presence|direct|texts for one isolated menu regression.
+    Add --menu-case members|identity|rules|combined|other|rejected|help|footer|presence|direct|texts|advanced|refused for one isolated menu regression.
     admission|removal|pools|charter-rules|admission-rules|admission-pools use the real signed engine and host view.
 """
 import argparse
@@ -406,7 +406,7 @@ static void check_direct() {
     CHECK(r.tab == TAB_COOP && !std::strcmp(r.name, "Direct connections") && r.lo == 0 && r.hi == 2 && r.step == 1);
     CHECK(!r.restart && r.preset_exempt && coop_kind(r) == -1 && r.help && std::strlen(r.help) > 20);   // (a choice that applies at once, as Friend labels)
     const int at = (int)(&r - rows);
-    CHECK(at > 0 && coop_kind(rows[at - 1]) == kCoopTemp && rows[at + 1].value == &opts.coop_labels);   // (the other rows keep their places)
+    CHECK(at == kRows - 1 && rows[at - 1].heading && !std::strcmp(rows[at - 1].name, "Advanced"));   // (the tab's last row, under its heading: check_advanced)
     // The row mirrors the setting: Off by default, and its words are the ones the options file and host/coop.c use
     CHECK(opts.coop_direct == 0);
     CHECK(!std::strcmp(r.text(0), "Off") && !std::strcmp(r.text(1), "Try direct (probe)") && !std::strcmp(r.text(2), "Direct (on)"));
@@ -489,6 +489,79 @@ static void check_direct() {
     opts.coop_direct = 2;
     tags(nullptr, "checking", "direct", nullptr);
 }
+// ---- Direct connections is the tab's last row, under an Advanced heading ----
+static void check_advanced() {
+    int head = -1, direct = -1, last = -1;
+    for (int i = 0; i < kRows; i++) {
+        if (rows[i].tab != TAB_COOP) continue;
+        last = i;
+        if (rows[i].heading) { CHECK(head < 0); head = i; }
+        if (rows[i].value == &opts.coop_direct) direct = i;
+    }
+    CHECK(head > 0 && !std::strcmp(rows[head].name, "Advanced") && !rows[head].value && coop_kind(rows[head]) == -1);
+    CHECK(direct == head + 1 && direct == last);   // (the heading right above the row, which is the tab's last: all that is under it is advanced)
+    for (int state : {HOS_COOP_STATE_OFF, HOS_COOP_STATE_LEFT, HOS_COOP_STATE_CONNECTING, HOS_COOP_STATE_JOINED, HOS_COOP_STATE_RECONNECTING}) {
+        in_state(state, state >= HOS_COOP_STATE_CONNECTING ? "K7XG2M-RTB9DH-W4PZ5N" : "");
+        CHECK(row_shown(head) == (state != HOS_COOP_STATE_OFF) && row_shown(direct) == row_shown(head));   // (together: no title over nothing)
+    }
+    int shown_rows[32], n = 0;   // (the rows the tab lists, in its order: the heading and the row come last, so the keys step over the heading to the row)
+    for (int i = 0; i < kRows; i++)
+        if (rows[i].tab == TAB_COOP && row_shown(i)) shown_rows[n++] = i;
+    CHECK(n >= 2 && shown_rows[n - 2] == head && shown_rows[n - 1] == direct);
+}
+// ---- a refused attempt: the selection is back on the row that made it, and the secret typed is still there ----
+static void select_kind(int kind) {
+    int at = 0;
+    for (int i = 0; i < kRows; i++) {
+        if (rows[i].tab != TAB_COOP || !row_shown(i)) continue;
+        if (coop_kind(rows[i]) == kind) { tab_selected[TAB_COOP] = at; return; }
+        at++;
+    }
+    std::fprintf(stderr, "FAIL: the row of kind %d is not shown\n", kind);
+    std::exit(1);
+}
+static void check_refused() {
+    static uint32_t epoch = 5000;
+    const auto view = [&](int state, const char* code, const char* status) {
+        room = MkwVkCoopView{};
+        room.state = state, room.version = ++epoch;
+        std::snprintf(room.code, sizeof room.code, "%s", code);
+        std::snprintf(room.status, sizeof room.status, "%s", status);
+        bool changed = false;
+        coop_refresh(&changed);
+        CHECK(changed);
+    };
+    const char* secret = "k7xg2m-rtb9dh w4pz5n";
+    cur_tab = TAB_COOP, answer = 1, pending = nullptr;
+    for (int attempt = 0; attempt < 4; attempt++) {   // Join; Make; Join with the selection moved while it is tried; Join that succeeds
+        const int kind = attempt == 1 ? kCoopMake : kCoopJoin;
+        view(HOS_COOP_STATE_LEFT, "", "");
+        select_kind(kind);
+        text_set(coop_join_field, secret);
+        n_asked = 0;
+        if (kind == kCoopJoin) {
+            CHECK(coop_join_apply() == nullptr && n_asked == 1 && asked[0].cmd == HOS_COOP_CMD_JOIN);
+        } else {
+            coop_press(row(kCoopMake));
+            CHECK(n_asked == 1 && asked[0].cmd == HOS_COOP_CMD_MAKE);
+        }
+        CHECK(!std::strcmp(coop_join_field.text, secret));   // (asked, not in the room yet: kept)
+        view(HOS_COOP_STATE_CONNECTING, "K7XG2M-RTB9DH-W4PZ5N", "joining the room");
+        CHECK(selected_kind() != kCoopJoin && selected_kind() != kCoopMake);   // (both rows are gone while the room is tried for)
+        CHECK(!std::strcmp(coop_join_field.text, secret));
+        if (attempt == 2) select_kind(kCoopName);   // (the player moves on: that is where the selection stays)
+        if (attempt == 3) {
+            view(HOS_COOP_STATE_JOINED, "K7XG2M-RTB9DH-W4PZ5N", "");
+            CHECK(coop_join_field.len == 0);   // (in the room: its secret is on its own row)
+            view(HOS_COOP_STATE_LEFT, "", "the room's maker removed this player: ask the maker");
+            CHECK(selected_kind() != kCoopJoin);   // (a room that was joined and ended is no refusal: no jump back to Join)
+            continue;
+        }
+        view(HOS_COOP_STATE_LEFT, "", "no such room: check the secret with its maker");
+        CHECK(selected_kind() == (attempt == 2 ? kCoopName : kind));   // (refused: back on the row that made the attempt)
+        CHECK(!std::strcmp(coop_join_field.text, secret));             // (and the secret kept, to read, correct and send again)
+    }
+}
 #ifdef COOP_MENU_REAL_ENGINE
 static void check_charter_notice(const char* name) {
     MkwVkCoopView before{}, after{};
@@ -533,6 +606,8 @@ static void check_menu_case(const char* name) {
     else if (!std::strcmp(name, "footer")) check_rules_footer();
     else if (!std::strcmp(name, "direct")) check_direct();
     else if (!std::strcmp(name, "texts")) check_texts();
+    else if (!std::strcmp(name, "advanced")) check_advanced();
+    else if (!std::strcmp(name, "refused")) check_refused();
 #ifdef COOP_MENU_REAL_ENGINE
     else if (!std::strcmp(name, "admission") || !std::strcmp(name, "removal") || !std::strcmp(name, "pools") ||
              !std::strcmp(name, "charter-rules") || !std::strcmp(name, "admission-rules") || !std::strcmp(name, "admission-pools"))
@@ -552,9 +627,10 @@ int main(int argc, char** argv) {
     digits.pad_chars = [](const TextField&) { return "0123456789"; };
     CHECK(edit_prompts(digits, true) == (text_prompts | (1u << ui::kRemoveChar) | (1u << ui::kUpDown) | (1u << ui::kAddChar)));
     // ---- the rows by the room's state ----
-    CHECK(kRows == 4 + kCoopRows);   // Restart, actions, labels, Direct connections and notices
+    CHECK(kRows == 5 + kCoopRows);   // Restart, actions, labels, the Advanced heading, Direct connections and notices
     for (const Row& r : rows) {
         if (r.tab != TAB_COOP) continue;
+        if (r.heading) { CHECK(!r.value && !r.help && coop_kind(r) == -1 && !coop_row_shown(r, coop_now)); continue; }   // (Advanced: check_advanced; not while co-op is off)
         CHECK(r.help && std::strlen(r.help) > 20);
         if (r.value == &opts.coop_direct) {   // (its own checks: check_direct; not shown while co-op is off)
             CHECK(r.lo == 0 && r.hi == 2 && !r.restart && !coop_row_shown(r, coop_now));
@@ -739,8 +815,9 @@ int main(int argc, char** argv) {
     CHECK(coop_join_apply() && std::strstr(coop_join_apply(), "Not a room's secret") && n_asked == 2);
     CHECK(asked[0].cmd == HOS_COOP_CMD_JOIN && !std::strcmp(asked[0].text, "k7xg2m-rtb9dh w4pz5n") && coop_join_field.len == 20);
     answer = 1;
-    CHECK(coop_join_apply() == nullptr && n_asked == 3 && coop_join_field.len == 0);   // (taken: emptied)
+    CHECK(coop_join_apply() == nullptr && n_asked == 3 && coop_join_field.len == 20);   // (taken: the secret stays until the room is joined: check_refused)
     n_asked = 0;
+    text_set(coop_join_field, "");
     CHECK(coop_join_apply() && std::strstr(coop_join_apply(), "Type the room's secret") && n_asked == 0);   // (empty: nothing asked)
     answer = 0;
     CHECK(coop_relay_apply() && std::strstr(coop_relay_apply(), "host or host:port") && saves == 0);   // (refused: not saved)
@@ -830,7 +907,7 @@ int main(int argc, char** argv) {
     coop_press(row(kCoopKit)); room.kit_token[50] = '3'; coop_refresh(&changed); CHECK(!pending);
     room.temporary_save = 0; CHECK(!coop_row_shown(row(kCoopKit), room));
     std::puts("PASS: the Co-op tab's rows by the room's state, its presses, its fields and its selection; the rules' words");
-    for (const char* name : {"members", "identity", "rules", "combined", "other", "rejected", "help", "footer", "presence", "direct", "texts"}) check_menu_case(name);
+    for (const char* name : {"members", "identity", "rules", "combined", "other", "rejected", "help", "footer", "presence", "direct", "texts", "advanced", "refused"}) check_menu_case(name);
 #ifdef COOP_MENU_REAL_ENGINE
     for (const char* name : {"admission", "removal", "pools", "charter-rules", "admission-rules", "admission-pools"}) check_menu_case(name);
 #endif
@@ -1298,7 +1375,7 @@ def main():
     p.add_argument("--source-root", type=Path, default=ROOT,
                    help="production checkout; the fixture always comes from this test driver")
     charter_cases = ("admission", "removal", "pools", "charter-rules", "admission-rules", "admission-pools")
-    p.add_argument("--menu-case", choices=("all", "members", "identity", "rules", "combined", "other", "rejected", "help", "footer", "presence", "direct", "texts") + charter_cases,
+    p.add_argument("--menu-case", choices=("all", "members", "identity", "rules", "combined", "other", "rejected", "help", "footer", "presence", "direct", "texts", "advanced", "refused") + charter_cases,
                    default="all", help="run one menu regression; charter cases include the actual signed engine and host view")
     a = p.parse_args()
     root = a.source_root.resolve()
@@ -1498,6 +1575,17 @@ def main():
     need(api, r"HOS_COOP_FEED_LOST, HOS_COOP_FEED_BACK, HOS_COOP_FEED_ITEM, HOS_COOP_FEED_VERSION \};", "vk_api.h: no HOS_COOP_FEED_VERSION after the others' kinds")
     need(block(menu, "void draw_chat(ui::Ctx& c) {"), r'line\.kind == HOS_COOP_FEED_VERSION\) snprintf\(text, sizeof text, "%s", line\.text\)',
          "draw_chat: the version gate's notice is not drawn as its own words")
+    need(coop_draw, r"if \(r\.heading\) \{[^}]*section_title\(c, left, right, y, rh, r\.name\);[^}]*continue;",
+         "draw_coop_rows: the Advanced heading is not drawn as a title (the selection steps over it)")
+    need(coop_draw, r'section_title\(c, left, right, y, rh, "In the room"\);', "draw_coop_rows: the players have no title")
+    need(coop_draw, r"scroll_rows\(TAB_COOP, list_rows, sel, [^;]*&shown, sel == count - 1 \? list_rows - 1 : -1\);",
+         "draw_coop_rows: with the last row selected the keys do not scroll to the foot of the list, where the players are")
+    need(block(menu, "void draw_options(ui::Ctx& c) {"),
+         r"if \(cur_tab == TAB_RULES\) section_title\(c, rx0, rx1, top, rh, coop_rules_title\(\)\);\s*"
+         r"const float list_top = cur_tab == TAB_RULES \? top \+ pitch : top;",
+         "draw_options: the Room rules page has no title above its rows")
+    need(menu, r'const char\* coop_rules_title\(\) \{ return coop_rules_readonly \? "Room rules, signed by the maker" : "Room rules for rooms you make"; \}',
+         "vk_menu.cpp: the Room rules page's title does not say whose rules these are (the room's signed ones, or those of the rooms this game makes)")
     print("PASS: the Co-op tab's wiring: the interface's coop_view and coop_command, the host's table, the strip, the Room "
           "rules page, the options file")
 

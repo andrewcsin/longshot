@@ -173,6 +173,40 @@ commands:
               install -m0755 /tmp/circleci /usr/local/bin/circleci
             fi
             circleci version
+  linux-builder-packages:
+    steps:
+      - run:
+          name: Package installs without fsync
+          command: echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/force-unsafe-io
+      - run:
+          name: System packages (build-linux.yml)
+          environment:
+            DEBIAN_FRONTEND: noninteractive
+          command: |
+            set -euo pipefail
+            retry_packages() {
+              for try in 1 2 3; do
+                if "$@"; then return 0; else package_status=$?; fi
+                if [ "$try" = 3 ]; then return "$package_status"; fi
+                sleep 20
+              done
+            }
+            base_packages() {
+              apt-get update &&
+                apt-get install -y --no-install-recommends software-properties-common gpg-agent
+            }
+            toolchain_packages() {
+              timeout --kill-after=5s 180s add-apt-repository -y --no-update ppa:ubuntu-toolchain-r/test &&
+                apt-get update &&
+                apt-get install -y --no-install-recommends g++-13 libstdc++-13-dev &&
+                apt-get install -y --no-install-recommends git ca-certificates curl xz-utils zstd file unzip python3 \
+                build-essential gcc-12 g++-12 libstdc++-12-dev nasm meson ninja-build cmake pkg-config \
+                libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxfixes-dev libxinerama-dev \
+                libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgles-dev libdrm-dev libgbm-dev \
+                libpulse-dev libasound2-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev zlib1g-dev
+            }
+            retry_packages base_packages
+            retry_packages toolchain_packages
   llvm-mingw:
     parameters:
       cache: # release builds pass false: no caches restored
@@ -442,36 +476,7 @@ jobs:
     retention:
       caches: 5d
     steps:
-      - run:
-          name: Package installs without fsync
-          command: echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/force-unsafe-io
-      - run:
-          name: System packages (build-linux.yml)
-          command: |
-            set -euo pipefail
-            retry_packages() {
-              for try in 1 2 3; do
-                if "$@"; then return 0; else package_status=$?; fi
-                if [ "$try" = 3 ]; then return "$package_status"; fi
-                sleep 20
-              done
-            }
-            base_packages() {
-              apt-get update &&
-                apt-get install -y --no-install-recommends software-properties-common gpg-agent
-            }
-            toolchain_packages() {
-              timeout --kill-after=5s 180s add-apt-repository -y --no-update ppa:ubuntu-toolchain-r/test &&
-                apt-get update &&
-                apt-get install -y --no-install-recommends g++-13 libstdc++-13-dev &&
-                apt-get install -y --no-install-recommends git ca-certificates curl xz-utils zstd file unzip python3 \
-                build-essential gcc-12 g++-12 libstdc++-12-dev nasm meson ninja-build cmake pkg-config \
-                libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxfixes-dev libxinerama-dev \
-                libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgles-dev libdrm-dev libgbm-dev \
-                libpulse-dev libasound2-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev zlib1g-dev
-            }
-            retry_packages base_packages
-            retry_packages toolchain_packages
+      - linux-builder-packages
       - mb/get-source:
           fork-pr: << pipeline.parameters.fork_pr >>
           fork-sha: "<< pipeline.parameters.fork_sha >>"
@@ -915,6 +920,10 @@ jobs:
             . release.env
             if [ -z "${TAG:-}" ]; then circleci-agent step halt; fi
       - release-checked-skip
+      - linux-builder-packages
+      - run:
+          name: Trust checkout
+          command: git config --global --add safe.directory "$PWD"
       - run:
           name: Fresh Linux builder (no caches)
           no_output_timeout: 90m
@@ -922,14 +931,14 @@ jobs:
             set -euo pipefail
             . release.env
             if [ -z "${TAG:-}" ]; then circleci-agent step halt; fi
-            export DEBIAN_FRONTEND=noninteractive
-            apt-get update -qq && apt-get install -y --no-install-recommends git python3 curl ca-certificates xz-utils zstd \
-              build-essential g++-12 clang cmake ninja-build pkg-config
             export LONGSHOT_VERSION="$TAG"
             scripts/linux/deps.sh
             python3 -I scripts/tools.py install build-linux/tools --system linux-x64
             scripts/linux/appimage.sh
             ls -l build-linux/*.AppImage
+      - run:
+          name: A player's build from the AppImage (check_player_build.sh)
+          command: scripts/linux/check_player_build.sh
       - persist_to_workspace:
           root: .
           paths:

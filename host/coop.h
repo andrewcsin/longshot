@@ -72,6 +72,15 @@ void coop_init(void);
 // reads at the next start; this layer never writes the file. 1 when applied, 0 when the system's random source failed
 // or the thread could not start.
 int coop_configure(int on, const char *name, const char *server);
+// The Co-op tab's Direct connections row (host/coop_menu.c, gpu/vk/vk_api.h's HOS_COOP_CMD_DIRECT): coop_direct for this run, mode
+// COOP_DIRECT_OFF, _PROBE or _ON (coop_path.h), applied to the session in its room at once: its path layer ends or starts as the mode
+// says; nothing else restarts and the room is not left. The tab keeps longshot_options.ini's coop_direct= itself: the first start of
+// co-op reads the file, so before then there is nothing to change. HOS_COOP_DIRECT in the environment holds the setting for the run,
+// as at the start. 1 when taken (the same mode again too), 0 for a number that is no mode or when the environment holds it.
+int coop_set_direct_mode(int mode);
+// What the process's session shows of its pair with member (coop_sess_path_info); 0 when there is no path layer (coop_direct is off,
+// no backend is linked, or the session is in no room).
+int coop_path_info(int member, CoopPathInfo *out);
 // The game is closing (host/hos_relaunch.c, the window's close): leaves the room with BYE to the others and LEAVE to
 // the relay, closes the socket and ends the coop thread, waiting at most 0.4 s for it; then returns whatever happened
 // (the process ends next). A game that ends any other way (killed, crashed) says nothing: the relay drops a member it

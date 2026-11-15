@@ -2186,11 +2186,14 @@ static const char *setting(const char *env, const char *key, char *out, size_t c
 }
 
 // coop_direct, coop_stun and the direct paths' ports into g_set, and the line that says what they are (never an address).
-static void read_direct_settings(void) {
+// menu: the Co-op tab's choice ("off", "probe", "on": coop_set_direct_mode) over the environment's and the options file's; NULL: those.
+static void read_direct_settings(const char *menu) {
     char text[32];
     memset(&g_set.path, 0, sizeof g_set.path);
     setting("HOS_COOP_STUN", "coop_stun", g_set.stun, sizeof g_set.stun);
-    const char *from = setting("HOS_COOP_DIRECT", "coop_direct", text, sizeof text);
+    const char *from = "the Co-op tab";
+    if (menu) copy_str(text, sizeof text, menu);
+    else from = setting("HOS_COOP_DIRECT", "coop_direct", text, sizeof text);
     if (!text[0] || !strcmp(text, "off") || !strcmp(text, "0")) return;   // (the default: nothing to say)
     const int on = !strcmp(text, "on");
     if (!on && strcmp(text, "probe")) {
@@ -2237,7 +2240,7 @@ static void read_settings(const char *const menu[2]) {
     hos_log("coop: on, as %s; %s%s", g_set.name, from ? "the relay from " : "no relay given (coop_server= in longshot_options.ini or HOS_COOP_SERVER)",
             from ? from : "");
     if (g_set.drop) hos_log("coop: HOS_COOP_DROP: %u%% of the received datagrams are thrown away (a test)", g_set.drop > 100 ? 100 : g_set.drop);
-    read_direct_settings();
+    read_direct_settings(NULL);
     const char *mode = getenv("HOS_COOP_AUTO"), *room = getenv("HOS_COOP_ROOM");
     if (!mode || !*mode || !strcmp(mode, "off")) return;
     if (strcmp(mode, "create") && strcmp(mode, "join")) {
@@ -2377,6 +2380,27 @@ int coop_configure(int on, const char *name, const char *server) {
     return ok;
 }
 
+// The Co-op tab's Direct connections row (mode COOP_DIRECT_OFF, _PROBE or _ON): the session in its room follows at once, with no
+// restart: its path layer ends or starts, as coop_direct says, and the room is not left. HOS_COOP_DIRECT in the environment holds the
+// setting for the run, as it does at the start; and the tab keeps longshot_options.ini's coop_direct= itself (the first start reads
+// it: until then there is nothing to change). 1 when taken (the same mode again too), 0 for a number that is no mode or the environment's.
+int coop_set_direct_mode(int mode) {
+    if (mode < COOP_DIRECT_OFF || mode > COOP_DIRECT_ON || getenv("HOS_COOP_DIRECT")) return 0;
+    CoopSess *s = process_session();
+    if (!s) return 0;
+    coop_once(&g_set_once, make_locks, NULL);
+    coop_lock(&g_life);
+    coop_lock(&g_set_lock);
+    if (g_ready && g_set.path.mode != mode) {
+        read_direct_settings(mode == COOP_DIRECT_ON ? "on" : mode == COOP_DIRECT_PROBE ? "probe" : "off");
+        if (mode == COOP_DIRECT_OFF) hos_log("coop: coop_direct=off (from the Co-op tab): direct paths are closed; every message of the game goes through the relay");
+        if (g_set.on) configure_locked(s);   // (the next run_locked takes the setting otherwise)
+    }
+    coop_unlock(&g_set_lock);
+    coop_unlock(&g_life);
+    return 1;
+}
+
 void coop_shutdown(void) {
     if (!__atomic_load_n(&g_live, __ATOMIC_ACQUIRE)) return;   // (no thread: co-op is off, or never was on)
     CoopSess *s = process_session();
@@ -2419,6 +2443,11 @@ void coop_view_get(CoopView *out) {
     CoopSess *s = process_session();
     if (s) coop_sess_view(s, out);
     else memset(out, 0, sizeof *out);
+}
+
+int coop_path_info(int member, CoopPathInfo *out) {
+    CoopSess *s = process_session();
+    return s && coop_sess_path_info(s, member, out);
 }
 
 int coop_send(uint8_t kind, const void *bytes, size_t n) {

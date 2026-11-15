@@ -46,6 +46,8 @@ layout(set = 7, binding = 0, std140, row_major) uniform ReflFrame {
     ivec4 count;           // (x: rays a pixel: 1 is the vector itself, more are spread over the roughness's cone; y: rays of a rough
                            //  pixel of a program with a material F0; z: 1 = every ray marches, 0 = only one the top level misses;
                            //  w: neighbours share, 0 no, 1 pairs side by side, 2 the 2 x 2 quad: see rt_refl_main)
+    vec4 near;             // (x: metres, y: metres a metre of the pixel's distance: a top level's hit nearer than x + y * distance
+                           //  fades to the game's lookup; z: the scale of a hit's emission; w unused)
 } rf;
 layout(set = 7, binding = 1) uniform accelerationStructureEXT rt_refl_tlas;
 layout(set = 7, binding = 2) uniform sampler2D rt_refl_color;   // (the frame before's lit picture, its levels blurrier)
@@ -212,6 +214,10 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
             }
             // (the ambient: more from above than from below, as the game's hemisphere term)
             flat_light = albedo * rt_refl_level() * (rf.ambient.rgb * (0.75 + 0.25 * face.y) + rf.sun_light.rgb * sun);
+            // (its own light: the materials' second block, by the same record, where the scene has one (the buffer's length
+            // says: 4096 records more); rgb in the albedo's scale, so lit by the same level; zero for a material not emissive)
+            const uint glow = 4096u + min(record, 4095u);
+            if (uint(rt_refl_materials.m.length()) > glow) flat_light += rt_refl_materials.m[glow].rgb * rt_refl_level() * rf.near.z;
         } else {
             flat_light = rt_refl_level() * 0.3;
         }
@@ -219,8 +225,14 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
     } else {
         kind = 3;
     }
-    // (the ray's last fifth fades to the game's lookup: no edge where the reach ends)
-    return vec4(light, 1.0 - smoothstep(0.8 * reach, reach, t));
+    // (the ray's last fifth fades to the game's lookup: no edge where the reach ends; and a top level's hit right by the ray's
+    // start too: the surface's own rims and seams, see rf.near)
+    float share = 1.0 - smoothstep(0.8 * reach, reach, t);
+    if (kind == 1) {
+        const float near = rf.near.x + rf.near.y * distance(o, rf.eye.xyz);
+        share *= smoothstep(0.5 * near, near, t);
+    }
+    return vec4(light, share);
 }
 
 void rt_refl_main() {

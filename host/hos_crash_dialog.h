@@ -546,3 +546,47 @@ static inline int hos_crash_show_at_start(const char *name, const char *shown, i
     const int64_t t = hos_crash_epoch(when);
     return t <= now + 300 && now - t <= 86400;
 }
+
+/* ---- Send to the team (nx2/crash_report.py, through the Longshot Launcher: docs/crash-report-window.md) ---- */
+/* The launcher's two commands. The game folder has no Python: the launcher runs crash_report.py with the build's own */
+#define HOS_CRASH_PREVIEW_ARG "--crash-preview"   /* <game folder> <record> <payload.json> <shown.txt> */
+#define HOS_CRASH_SEND_ARG "--crash-send"         /* <game folder> <record> <payload.json> <answer.txt> */
+/* The program that sends: sender=<path> in the folder's longshot_version.txt ("key=value" lines), which make_game.py writes
+   from LONGSHOT_CRASH_SENDER, set by the Longshot Launcher alone (a build from a command-line builder has no Send). 0 when
+   there is none, or it is not a whole path */
+static inline int hos_crash_sender(const char *stamp, char *out, size_t cap) {
+    if (cap) out[0] = 0;
+    for (const char *p = stamp; p && *p; p = strchr(p, '\n'), p = p ? p + 1 : NULL) {
+        if (strncmp(p, "sender=", 7)) continue;
+        const char *v = p + 7;
+        size_t n = 0;
+        while (v[n] && v[n] != '\n' && v[n] != '\r') n++;
+        const int whole = n && (v[0] == '/' || (n > 2 && v[1] == ':' && (v[2] == '\\' || v[2] == '/')) ||
+                                (n > 2 && v[0] == '\\' && v[1] == '\\'));
+        if (!whole || n + 1 > cap) return 0;
+        memcpy(out, v, n), out[n] = 0;
+        return 1;
+    }
+    return 0;
+}
+/* Whether the window offers Send to the team: a crash record (an unclean end has no crash to report), a program to send it
+   with, and its report not sent already (its answer in bug-reports/sent/) */
+static inline int hos_crash_send_offered(const char *record_name, int have_sender, int sent_already) {
+    return record_name && hos_crash_record_name(record_name, NULL) == 1 && have_sender && !sent_already;
+}
+/* The box after Send, from the answer ("key: value" lines: sent, said, link): 1 sent (and *link, where Open it goes), 0 not,
+   with what the relay or the send said */
+static inline int hos_crash_sent_text(char *out, size_t cap, const char *answer, char *link, size_t link_cap) {
+    char sent[8], said[600];
+    hos_crash_record_value(answer ? answer : "", "sent", sent, sizeof sent);
+    hos_crash_record_value(answer ? answer : "", "said", said, sizeof said);
+    hos_crash_record_value(answer ? answer : "", "link", link, link_cap);
+    if (!strcmp(sent, "yes")) {
+        snprintf(out, cap, "Sent. Thank you: the team sees it%s.%s", link[0] ? " on the crash reports' issue" : "",
+                 link[0] ? " Open it to follow the crash there." : "");
+        return 1;
+    }
+    if (link_cap) link[0] = 0;
+    snprintf(out, cap, "Not sent: %s", said[0] ? said : "the launcher gave no answer (it may have been closed meanwhile).");
+    return 0;
+}

@@ -79,35 +79,53 @@ def check_source():
     if sites != 5 or noted != sites:
         raise SystemExit("draw(): %d census_draw sites, %d of them counted for the provoking vertex (expected 5 and 5)" % (sites, noted))
 
-    # the fix: made only without provokingVertexLast, before the pipeline is chosen (the list's), drawn from the stream in its place
-    lst = function(draw_src, "ProvokingList provoking_list(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, "
-                             "VkPrimitiveTopology topo) {", "provoking_list (vk_draw.cpp)")
+    # the fix: decided only without provokingVertexLast, before the pipeline is chosen (the list's); written into the stream where the
+    # draw is recorded, after the memory admission (which may hand the draw to a new recording and stream), and drawn in its place
+    lst = function(draw_src, "ProvokingList provoking_list(VkCommandBuffer cmd, const Program& p, const DrawArgs& d, VkPrimitiveTopology topo) {",
+                   "provoking_list (vk_draw.cpp)")
     if first_statement(lst) != "if (dev.provoking_vertex) return {};":
         raise SystemExit("provoking_list: its first statement is not the provokingVertexLast gate")
     for want in ("if (d.mesh || d.indirect || d.prim == NVN_DRAW_PRIMITIVE_QUADS || d.count <= 0) return {};",
                  "if (!provoking::convertible(t)) return {};", "if (st.vk_stage == VK_SHADER_STAGE_GEOMETRY_BIT) return {};",
                  "if (!provoking_need(p)) return {};", "if (cmd != rec_cmd || !cur) return provoking_kept(",
-                 "memory_read_as_submitted(d.ibuf, raw.data(), raw.size())", "stream_alloc(provoking::list_bound(n) * 4, 4)",
-                 "const bool restart = d.indexed && s.restart && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;",
-                 "l.made = true, l.buffer = cur->stream, l.at = at;"):
+                 "if (!stream_reserve(provoking::list_bound((uint32_t)d.count) * 4, 4)) return provoking_kept(",
+                 "memory_read_as_submitted(d.ibuf, l.raw.data(), l.raw.size())", "l.made = true;"):
         if want not in lst:
             raise SystemExit("provoking_list: missing %r" % want)
+    if "stream_alloc(" in lst or "cur->mapped" in lst:
+        raise SystemExit("provoking_list writes into the stream: before the admission, which may hand the draw to another recording")
+    wr = function(draw_src, "ProvokingWrite provoking_write(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, VkPrimitiveTopology "
+                            "topo, const ProvokingList& l) {", "provoking_write (vk_draw.cpp)")
+    for want in ("cur && cur->stream && cur->mapped && cmd == rec_cmd ? stream_alloc(provoking::list_bound(n) * 4, 4) : UINT64_MAX;",
+                 "++provoking_tally.lost;", "const uint8_t* idx = l.raw.data();",
+                 "const bool restart = d.indexed && s.restart && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;",
+                 "w.n = (uint32_t)provoking::convert(provoking::topo_of((uint32_t)topo, false), n, src, restart, "
+                 "provoking::restart_value(d.itype),", "w.buffer = cur->stream, w.at = at;", "provoking_tally.listed++;"):
+        if want not in wr:
+            raise SystemExit("provoking_write: missing %r" % want)
     if ("d.restart = !mesh && s.restart && topo != VK_PRIMITIVE_TOPOLOGY_POINT_LIST && topo != VK_PRIMITIVE_TOPOLOGY_LINE_LIST &&\n"
             "                topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && topo != VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;") not in draw_src:
-        raise SystemExit("dynamic_state's primitive restart rule changed: provoking_list's restart must follow it")
-    made = body.find("const ProvokingList pv = provoking_list(cmd, s, plain, d, topo);")
+        raise SystemExit("dynamic_state's primitive restart rule changed: provoking_write's restart must follow it")
+    made = body.find("const ProvokingList pv = provoking_list(cmd, plain, d, topo);")
     switched = body.find("if (pv.made) topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;")
     pipe = body.find("pe = graphics_pipeline(plain, s, at, topo, types);")
     if not (0 <= made < switched < pipe) or body.count("provoking_list(") != 1:
-        raise SystemExit("draw(): the list is not made once, its topology given to the pipeline")
+        raise SystemExit("draw(): the list is not decided once, its topology given to the pipeline")
     branch = body[body.find("} else if (pv.made) {"):body.find("} else if (d.indexed) {", body.find("} else if (pv.made) {"))]
-    for want in ("bind_index(cmd, pv.buffer, pv.at, VK_INDEX_TYPE_UINT32);",
-                 "drawid_direct::indexed(pv.n, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : d.first,",
+    for want in ("const ProvokingWrite pw = provoking_write(cmd, s, d, game_topo, pv);\n        if (!pw.buffer) SKIP_HERE();",
+                 "bind_index(cmd, pw.buffer, pw.at, VK_INDEX_TYPE_UINT32);",
+                 "drawid_direct::indexed(pw.n, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : d.first,",
                  "if (!drawid_indirect(cmd, p, topo, rv)) vkCmdDrawIndexed(cmd, rv.w[0], rv.w[1], rv.w[2], (int32_t)rv.w[3], rv.w[4]);"):
         if not branch or want not in branch:
             raise SystemExit("draw(): the list's draw is missing %r" % want)
     if body.find("} else if (pv.made) {") < body.find("if (d.indirect) {"):
         raise SystemExit("draw(): the list's draw is not among the direct draws")
+    # (the draw's own admission, after its pipeline: the last place its recording can change; the one at draw()'s start admits the
+    # mesh conversion's records)
+    admit = body.find("cmd = replay_admit(cmd, dl.data(), dl.size());")
+    if (not (0 <= admit < body.find("provoking_write(")) or body.count("provoking_write(") != 1 or
+            body.rfind("replay_admit(") != admit + len("cmd = ") or body.find("replay_handoff_cmd(", admit) >= 0):
+        raise SystemExit("draw(): the list is not written once, after the memory admission")
 
     # the mesh fallback: its header drawn as an indexed record through the rotation list, only without provokingVertexLast
     fb = function(draw_src, "VkBuffer provoking_fallback(const Program& p, const DrawArgs& d) {", "provoking_fallback (vk_draw.cpp)")

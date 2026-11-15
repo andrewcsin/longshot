@@ -8324,8 +8324,9 @@ struct ProvokingTally {
     // (of them, the indirect and count draws: indexed, their records (maxDrawCount), and an indexed one's bound index range: the bytes
     // to its pool's end, index_extent, which a rewrite of its indices on the GPU could read)
     std::atomic<int64_t> ind{0}, ind_indexed{0}, ind_records{0}, ind_bound{0}, ind_bound_most{0};
-    // (the fix: direct draws drawn as lists with each primitive's last vertex first, and those drawn as they were, by why)
-    std::atomic<int64_t> listed{0}, kept{0}, rotated{0};
+    // (the fix: direct draws drawn as lists with each primitive's last vertex first, those drawn as they were, and those left out
+    // because their list found no room in the stream where they were drawn)
+    std::atomic<int64_t> listed{0}, kept{0}, rotated{0}, lost{0};
     // (every adjacency draw, of any program: MoltenVK has no geometry stage and draws them as plain lists, mvk_datatypes.mm:497-512)
     std::atomic<int64_t> adj[provoking::kKinds]{}, adj_geometry{0};
 };
@@ -8384,12 +8385,26 @@ void provoking_note(const NvnState& s, const Program& p, const DrawArgs& d, VkPr
         }
     }
 }
-/// (the fix) A direct draw drawn as a triangle list with each triangle's last vertex first: its indices in the recording's stream
+/// (the fix) A direct draw drawn as a triangle list with each triangle's last vertex first. provoking_list decides it before the
+/// pipeline is chosen (the list's) and reads the game's indices; provoking_write puts the list into the recording's stream where the
+/// draw is recorded: after the memory admission, which may have handed the draw to a new recording (vk_replay.cpp
+/// admission_handoff), whose stream it must read (the old one's is rewritten once its slot is reused). The index bytes are the
+/// thread's buffer, lent to the list and given back when it goes
+std::vector<uint8_t>& provoking_spare() {
+    thread_local std::vector<uint8_t> spare;
+    return spare;
+}
 struct ProvokingList {
     bool made = false;
-    VkBuffer buffer = VK_NULL_HANDLE;   // (the stream holding them, as it was when they were written: a later allocation may move on)
-    uint64_t at = 0;
-    uint32_t n = 0;   // (32-bit indices)
+    std::vector<uint8_t> raw;   // (an indexed draw's indices as submitted, d.count of them)
+    ProvokingList() = default;
+    ProvokingList(const ProvokingList&) = delete;
+    ProvokingList& operator=(const ProvokingList&) = delete;
+    ProvokingList(ProvokingList&& o) noexcept : made(o.made), raw(std::move(o.raw)) {}
+    ~ProvokingList() {
+        std::vector<uint8_t>& spare = provoking_spare();
+        if (raw.capacity() > spare.capacity()) raw.clear(), spare.swap(raw);
+    }
 };
 ProvokingList provoking_kept(const DrawArgs& d, const char* why) {
     const int64_t n = ++provoking_tally.kept;
@@ -8399,13 +8414,11 @@ ProvokingList provoking_kept(const DrawArgs& d, const char* why) {
     return {};
 }
 /// On a device without provokingVertexLast, a direct draw of a convertible topology topo (triangles, strips, fans and the triangle
-/// adjacency topologies; not lines, provoking.h) whose pipeline p depends on the provoking vertex and has no geometry stage: its
-/// positions as the triangle list with each triangle's last vertex first (provoking::convert), written into the recording's stream as
-/// 32-bit indices: the game's indices read on the CPU as they were submitted (as draw()'s quads are), or the positions themselves for
-/// a draw without indices, which then draws them from its first vertex as the vertex offset. Primitive restart as dynamic_state
-/// enables it: indexed strips, fans and adjacency. Not made (made false): another device or draw, or logged at error level and
+/// adjacency topologies; not lines, provoking.h) whose pipeline p depends on the provoking vertex and has no geometry stage: made
+/// (drawn as provoking_write's list) when the recording's stream has room for the list now and an indexed draw's indices read on the
+/// CPU as they were submitted (as draw()'s quads are). Not made (made false): another device or draw, or logged at error level and
 /// counted, the draw then drawn as it was
-ProvokingList provoking_list(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, VkPrimitiveTopology topo) {
+ProvokingList provoking_list(VkCommandBuffer cmd, const Program& p, const DrawArgs& d, VkPrimitiveTopology topo) {
     if (dev.provoking_vertex) return {};
     if (d.mesh || d.indirect || d.prim == NVN_DRAW_PRIMITIVE_QUADS || d.count <= 0) return {};
     const provoking::Topo t = provoking::topo_of((uint32_t)topo, false);
@@ -8414,16 +8427,40 @@ ProvokingList provoking_list(VkCommandBuffer cmd, const NvnState& s, const Progr
         if (st.vk_stage == VK_SHADER_STAGE_GEOMETRY_BIT) return {};   // (its primitives are the geometry stage's own)
     if (!provoking_need(p)) return {};
     if (cmd != rec_cmd || !cur) return provoking_kept(d, "outside the recording's command buffer");
-    const uint32_t n = (uint32_t)d.count, unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
-    thread_local std::vector<uint8_t> raw;
+    if (!stream_reserve(provoking::list_bound((uint32_t)d.count) * 4, 4)) return provoking_kept(d, "no room in the recording's stream");
+    ProvokingList l;
     if (d.indexed) {
-        raw.resize((size_t)n * unit);
-        if (!memory_read_as_submitted(d.ibuf, raw.data(), raw.size())) return provoking_kept(d, "its indices are not readable on the CPU");
+        l.raw.swap(provoking_spare());
+        l.raw.resize((size_t)d.count * (d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4));
+        if (!memory_read_as_submitted(d.ibuf, l.raw.data(), l.raw.size()))
+            return provoking_kept(d, "its indices are not readable on the CPU");
     }
-    const uint64_t at = stream_alloc(provoking::list_bound(n) * 4, 4);
-    if (at == UINT64_MAX) return provoking_kept(d, "no room in the recording's stream");
+    l.made = true;
+    return l;
+}
+/// (the fix) Where a made list was written: in buffer at at, n 32-bit indices (buffer VK_NULL_HANDLE: not written)
+struct ProvokingWrite {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    uint64_t at = 0;
+    uint32_t n = 0;
+};
+/// The list provoking_list made for the draw d of topology topo (the game's), written into the recording's stream as the draw is
+/// recorded: its positions as the triangle list with each triangle's last vertex first (provoking::convert), from the game's indices
+/// or, for a draw without indices, the positions themselves (drawn from its first vertex as the vertex offset). Primitive restart as
+/// dynamic_state enables it: indexed strips, fans and adjacency. Not written (the stream could not grow: its pipeline is the list's,
+/// so the draw is left out, logged at error level and counted)
+ProvokingWrite provoking_write(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, VkPrimitiveTopology topo, const ProvokingList& l) {
+    const uint32_t n = (uint32_t)d.count, unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
+    const uint64_t at = cur && cur->stream && cur->mapped && cmd == rec_cmd ? stream_alloc(provoking::list_bound(n) * 4, 4) : UINT64_MAX;
+    if (at == UINT64_MAX) {
+        const int64_t k = ++provoking_tally.lost;
+        if (k <= 16 || k % 1000 == 0)
+            logf_at(log_error, "vk: a draw depending on the provoking vertex left out: no room for its list in the stream of the recording "
+                    "it was drawn in (count %d, %s; %lld so far)", d.count, d.indexed ? "indexed" : "not indexed", (long long)k);
+        return {};
+    }
     uint32_t* out = reinterpret_cast<uint32_t*>(cur->mapped + at);
-    const uint8_t* idx = raw.data();
+    const uint8_t* idx = l.raw.data();
     const auto src = [&](uint32_t i) {
         if (!d.indexed) return i;
         uint32_t v = 0;
@@ -8431,11 +8468,12 @@ ProvokingList provoking_list(VkCommandBuffer cmd, const NvnState& s, const Progr
         return v;
     };
     const bool restart = d.indexed && s.restart && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;   // (dynamic_state's rule)
-    ProvokingList l;
-    l.n = (uint32_t)provoking::convert(t, n, src, restart, provoking::restart_value(d.itype), [&](uint32_t v) { *out++ = v; });
-    l.made = true, l.buffer = cur->stream, l.at = at;
+    ProvokingWrite w;
+    w.n = (uint32_t)provoking::convert(provoking::topo_of((uint32_t)topo, false), n, src, restart, provoking::restart_value(d.itype),
+                                       [&](uint32_t v) { *out++ = v; });
+    w.buffer = cur->stream, w.at = at;
     provoking_tally.listed++;
-    return l;
+    return w;
 }
 /// (the fix for the mesh fallback) The static index list provoking::rotation(j) for j < n (triangles), in a host-visible index buffer
 /// made at the first draw that needs it and made again, larger, when one needs more: the old ones are kept, as a recording may still
@@ -8531,13 +8569,14 @@ void draw_provoking_report(const char* when, double frames) {
          "(%.1f indexed, %.1f records, %.1f MB of bound index range, %lld bytes at most); %lld so far. Adjacency draws, any program: "
          "%.1f a frame%s%s%s, %.1f with a geometry stage; %lld so far. Drawn as lists with each primitive's last vertex first: %.1f a "
          "frame, %lld so far; the mesh fallback's draws with each primitive's last corner first: %.1f a frame, %lld so far; drawn as "
-         "they were: %lld so far",
+         "they were: %lld so far; left out, no room for the list in the stream at the draw: %lld so far",
          when, sum / frames, (draws - l_draws) / frames, (flat - l_flat) / frames, (layer - l_layer) / frames, cells.empty() ? "" : ": ",
          cells.c_str(), (geometry - l_geometry) / frames, (unfilled - l_unfilled) / frames, (restart - l_restart) / frames,
          (ind - l_ind) / frames, (ind_indexed - l_ind_indexed) / frames, (ind_records - l_ind_records) / frames,
          (double)(ind_bound - l_ind_bound) / frames / 1048576.0, (long long)t.ind_bound_most.load(), (long long)total, adj_sum / frames,
          adj.empty() ? "" : " (", adj.c_str(), adj.empty() ? "" : ")", (adj_geometry - l_adj_geometry) / frames, (long long)adj_total,
-         (listed - l_listed) / frames, (long long)listed, (rotated - l_rotated) / frames, (long long)rotated, (long long)t.kept.load());
+         (listed - l_listed) / frames, (long long)listed, (rotated - l_rotated) / frames, (long long)rotated, (long long)t.kept.load(),
+         (long long)t.lost.load());
     l_draws = draws, l_flat = flat, l_layer = layer, l_geometry = geometry, l_unfilled = unfilled, l_restart = restart;
     l_ind = ind, l_ind_indexed = ind_indexed, l_ind_records = ind_records, l_ind_bound = ind_bound, l_adj_geometry = adj_geometry;
     l_listed = listed, l_rotated = rotated;
@@ -8751,10 +8790,11 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     topo = pipeline_topology(plain, topo);   // (the mesh fallback's: its mesh program's points, lines or triangles)
     // (longshot, ProvokingFirst: provoking.h) on a device without provokingVertexLast, a direct triangle draw whose pipeline depends on
-    // the provoking vertex: its triangles as a list, each one's last vertex first, made here in the recording's stream and drawn below
-    // instead of the draw, with the list's pipeline and dynamic state (topo). game_topo: the topology the game drew, which is counted
+    // the provoking vertex: decided here and drawn below as a list of its triangles, each one's last vertex first (written into the
+    // stream where it is drawn, after the admission), with the list's pipeline and dynamic state (topo). game_topo: the topology the
+    // game drew, which is counted
     const VkPrimitiveTopology game_topo = topo;
-    const ProvokingList pv = provoking_list(cmd, s, plain, d, topo);
+    const ProvokingList pv = provoking_list(cmd, plain, d, topo);
     if (pv.made) topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     PipeEntry* pe;
     {
@@ -9462,12 +9502,15 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             else if (cnt) vkCmdDrawIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride);
             else vkCmdDrawIndirect(cmd, args.buffer, args.offset, std::max(d.max, 1), ind_stride);
         }
-    } else if (pv.made) {   // (ProvokingFirst: the list made above, 32-bit indices from the stream; the vertex offset is the draw's)
+    } else if (pv.made) {   // (ProvokingFirst: the list decided above, written now as 32-bit indices into the stream of the recording the
+                            // draw is in (after the admission); the vertex offset is the draw's. No room: left out, its pipeline is the list's)
+        const ProvokingWrite pw = provoking_write(cmd, s, d, game_topo, pv);
+        if (!pw.buffer) SKIP_HERE();
         census_restart(s, d, game_topo, p.key);   // (ModeCensus: as the indexed draw below)
         FINE_SCOPE(FT_DRAWCALL);
-        bind_index(cmd, pv.buffer, pv.at, VK_INDEX_TYPE_UINT32);
+        bind_index(cmd, pw.buffer, pw.at, VK_INDEX_TYPE_UINT32);
         occ.issue();
-        const drawid_direct::Record rv = drawid_direct::indexed(pv.n, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : d.first,
+        const drawid_direct::Record rv = drawid_direct::indexed(pw.n, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : d.first,
                                                                 (uint32_t)d.base_instance);   // (DrawIdDirect: the one record on MoltenVK)
         if (!drawid_indirect(cmd, p, topo, rv)) vkCmdDrawIndexed(cmd, rv.w[0], rv.w[1], rv.w[2], (int32_t)rv.w[3], rv.w[4]);
     } else if (d.indexed) {

@@ -12,6 +12,7 @@
    "song_zelda 2026-11-14T18:03:22Z". Read once; written whole to achievements.txt.tmp, then moved over it, so a crash leaves
    the old file or the new one. Lines with ids this build does not know (a newer build's) are kept as they are. */
 #include "hos_paths.h"   /* (first: windows.h, host/posix's on Linux: MoveFileExA) */
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -118,10 +119,26 @@ static void ach_stamp(char *out, size_t cap, long long t) {
     snprintf(out, cap, "%04lld-%02lld-%02lldT%02lld:%02lld:%02lldZ", y, m, d, secs / 3600, secs / 60 % 60, secs % 60);
 }
 
-static int ach_count_of(const char *name, const char *const *names, const int *counts, int n) {
+int hos_oot_flag_number(const char *name, int64_t *v);   /* (host/oot_state_tap.c) */
+
+/* Whether Link holds an item a row asks for: "Item_Token_Gold" one or more, "Item_Token_Gold>=10" at least ten; a
+   "gd:" name is a game flag read by its name ("gd:DefeatedEnemyNum.Enemy_DungeonBoss_Ganon"), a Bool's true counting 1 */
+static int ach_holds(const char *item, const char *const *names, const int *counts, int n) {
+    const char *at = strstr(item, ">=");
+    const size_t len = at ? (size_t)(at - item) : strlen(item);
+    int need = 1;
+    if (at)
+        for (need = 0, at += 2; *at >= '0' && *at <= '9'; at++) need = need * 10 + (*at - '0');
+    if (!strncmp(item, "gd:", 3)) {
+        char flag[128];
+        int64_t v = 0;
+        if (len - 3 >= sizeof flag) return 0;
+        memcpy(flag, item + 3, len - 3), flag[len - 3] = 0;
+        return hos_oot_flag_number(flag, &v) && v >= need;
+    }
     for (int i = 0; i < n; i++)
-        if (!strcmp(names[i], name)) return counts[i];
-    return -1;
+        if (strlen(names[i]) == len && !strncmp(names[i], item, len)) return counts[i] >= need;
+    return 0;
 }
 
 /* Whether Link holds what achievement a asks for */
@@ -130,7 +147,7 @@ static int ach_met(const OotAchievement *a, const char *const *names, const int 
     for (int k = 0; k < 3; k++) {
         if (!a->item[k][0]) continue;
         asked++;
-        const int held = ach_count_of(a->item[k], names, counts, n) > 0;
+        const int held = ach_holds(a->item[k], names, counts, n);
         any |= held, all &= held;
     }
     return asked && (a->mode == OOT_ACH_ANY ? any : all);

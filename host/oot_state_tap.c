@@ -381,6 +381,18 @@ uint64_t hos_oot_sample_ask(void) {
     return ticket;
 }
 
+/* A number flag by its name, for the achievements (host/oot_achievements.c's "gd:" conditions): its Int, Bool, UInt or
+   Enum value into *v, 0 when GameDataMgr has none by that name. Called from host/hos_main.c oot_inventory_refresh, which
+   runs in hos_oot_lift_player under cheats_lock like this file's samples; every read is range-checked. */
+int hos_oot_flag_number(const char *name, int64_t *v) {
+    static const int kinds[] = {KIND_INT, KIND_BOOL, KIND_UINT, KIND_ENUM};
+    const uint64_t mgr = state_u64(state_u64(STATE_GAMEDATA_SLOT));
+    const uint32_t hash = state_murmur(name, strlen(name));
+    for (unsigned i = 0; mgr && i < sizeof kinds / sizeof kinds[0]; i++)
+        if (state_number(mgr, kinds[i], hash, v)) return 1;
+    return 0;
+}
+
 void hos_oot_sample_cancel(uint64_t ticket) {
     if (!ticket || __atomic_load_n(&state_published, __ATOMIC_ACQUIRE) >= ticket) return;
     AcquireSRWLockExclusive(&state_lock);

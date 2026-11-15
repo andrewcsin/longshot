@@ -1,8 +1,8 @@
 # Achievements
 
 Status: **built**: the tracking, the unlock file, the pop-up and its row, the Insert menu's Achievements page and the
-icons. Run in the game on an RTX 3060 Ti (Windows 11): see Testing. Still to come: **Hero of Time**, work in progress (WIP)
-until its signal is found.
+icons. Run in the game on an RTX 3060 Ti (Windows 11), the 38 item rows included. The game-flag conditions (bosses, Hero
+of Time, hearts, Big Poes, Epona) and the bottle total read their flags in a run, but none has yet been seen turning on.
 
 ## Why
 
@@ -35,7 +35,8 @@ menu, and they let the Longshot Launcher show the same list later.
 ## The list
 
 Every signal below is one the game side already reads twice a second for the Inventory page
-(`gpu/vk/oot_cheat_items.h`, `host/hos_main.c` `oot_inventory_refresh`), so tracking adds no new guest reads.
+(`gpu/vk/oot_cheat_items.h`, `host/hos_main.c` `oot_inventory_refresh`), except the rows that read a game flag (`gd:`) and
+the bottle total: a few more reads in the same half-second refresh, no game hook.
 
 | Achievement | Unlocks when Link holds | Notes |
 |---|---|---|
@@ -54,10 +55,41 @@ Every signal below is one the game side already reads twice a second for the Inv
 | **Big Bomb Bag** / **Biggest Bomb Bag** | `Item_BombBag_Medium` / `_Large` | a tier counts if that tier *or a larger one* is held, since the game may drop the smaller bag |
 | **Big Quiver** / **Biggest Quiver** | `Item_Quiver_Medium` / `_Large` | as above |
 | **Big Bullet Bag** / **Biggest Bullet Bag** | `Item_BulletBag_Medium` / `_Large` | as above |
-| **Hero of Time** *(WIP)* | *not known yet* | defeating Ganon: not in the list until its signal is found (open questions) |
+| **Blade of Evil's Bane** | `Weapon_Sword_Master` | |
+| **A Blade That Won't Break** | `Weapon_Sword_Biggoron` | |
+| **Polished to a Shine** | `Weapon_Shield_Mirror` | |
+| **Fireproof** / **Gills Included** | `Armor_Adult_Goron` / `Armor_Adult_Zora` | the tunics |
+| **Heavy Footsteps** / **Walking on Air** | `Armor_Adult_HeavyBoot` / `Armor_Adult_HoverBoot` | the boots |
+| **Grappling Hook** / **Twice the Reach** | `Item_Hookshot` (or `Item_Longshot`) / `Item_Longshot` | an upgrade counts for the tier below it, as the bags do |
+| **Hammer Time** | `Item_Hammer` | |
+| **Eye for the Hidden** | `Item_GlassTruth` | the Lens of Truth |
+| **Strong Grip** / **Silver Strength** / **Golden Strength** | `Item_Gauntlet_Goron` / `Armor_Adult_Gauntlet_Silver` / `_Gold` | as the bags |
+| **Deep Diver** / **Deeper Diver** | `Item_Scale_Silver` / `Item_Scale_Gold` | as the bags |
+| **Honorary Gerudo** | `Item_Token_Gerudo` | the Gerudo's Card |
+| **Rumble in the Hand** | `Item_AgonyStone` | the Stone of Agony |
+| **Seeing Through Lies** | `Armor_Child_Mask_Truth` | the Mask of Truth |
+| **Fuse on Wheels** | `Item_Bombchu` | any Bombchus |
+| **Plant It and See** | `Item_MagicBean` | |
+| **A Spark of Magic** / **Twice the Magic** | `Item_FairyBless_MP` / `_MPDouble` | as the bags |
+| **Tough as Stone** | `Item_FairyBless_DefenseDouble` | Double Defense |
+| **Din's Fire** / **Farore's Wind** / **Nayru's Love** | `Item_DinFire` / `Item_FaroreWind` / `Item_NayruLove` | |
+| **Flaming Arrows** / **Frozen Arrows** / **Arrows of Light** | `Item_Arrow_Fire` / `_Ice` / `_Light` | |
+| **Deeper Pockets** / **Bottomless Pockets** | `Item_Wallet_Medium` / `_Large` | as the bags |
+| **Spider Hunter** ... **Curse Lifted** (6) | `Item_Token_Gold>=10`, 20, 30, 40, 50, 100 | Gold Skulltula Tokens: `name>=N` asks for a count |
+| **Bottled Up** | `Bottles>=5` | every bottle held, empty or filled: the refresh adds up `OOT_ACHIEVEMENT_BOTTLES`, one pouch item per kind of bottle (unproven: see Open questions) |
+| one per boss (9) | `gd:DefeatedEnemyNum.Enemy_DungeonBoss_<boss>` | Gohma, Dodongo, Barinade, PhantomGanon, Volvagia, Morpha, BongoBongo, Twinrova, Ganondorf: the game's own defeat counters |
+| **Hero of Time** | `gd:DefeatedEnemyNum.Enemy_DungeonBoss_Ganon` | defeating Ganon |
+| **Big-Hearted** / **Heart of a Hero** | `gd:PlayerStatus.MaxLife>=40` / `>=80` | ten and twenty hearts (the flag counts quarter hearts; a new save has 12) |
+| **Ghost Buster** | `gd:DefeatedEnemyNum.Enemy_Poe_Big>=10` | ten Big Poes defeated |
+| **Saddle Up** | `gd:GetEpona_IsRideEpona` or `gd:Get_Epona_RidingEpona` | riding Epona |
 
-29 achievements now, 30 with **Hero of Time**. The Light Medallion is left out on purpose: it is given at the Temple of
+82 achievements. The Light Medallion is left out on purpose: it is given at the Temple of
 Time, not for finishing a temple. It could be its own achievement if wanted.
+
+Where the ideas came from: the milestones that only need an item were picked by reading the RetroAchievements set for
+the N64 game, as a list of moments worth marking; every title, description and icon here is our own. Theirs that need an
+event the game keeps no flag for (a boss fought a certain way, a timer, a minigame score, fish sizes) are left out. Left
+out for now as well: all songs at once (a row names at most three items).
 
 ## How it works
 
@@ -87,9 +119,17 @@ Time, not for finishing a temple. It could be its own achievement if wanted.
   the renderer (stb_image, as a new `third_party/` part), so it is left out of the first change; the build-time folder
   (`assets/achievements/README.md`) covers the repository's own icons.
 
-- **Defeating Ganon.** No flag for it is known in the repository. Someone with the game can find it with the control
-  bridge (`docs/control.md`): subscribe with `changes: true`, beat Ganon, and see which flag flips; or log the event
-  name of the ending timeline the way `hos_oot_opening` logs the opening's. Until then **Hero of Time** stays out.
+- **The game flags.** The `gd:` names were found by matching the names in the game's own scripts against the hashes in
+  its flag list (on the author's PC; nothing from the game is in the repository), and each is kept in the save. Still to
+  see in a real run: whether a boss rematch (`DreamBossStage_Rematch_*`) counts again or resets the counters (it unlocks
+  nothing new either way), whether Twinrova's counter is the one that moves (Koume and Kotake have their own), and
+  which of the two Epona flags is set while riding.
+- **Bottles: unproven.** `Bottles` adds up the pouch counts of the bottle items (`Item_Bottle`, `Item_Bottle_Fairy`,
+  ...: the game's names, from its `IsGet.` flags). That a held bottle shows there is not seen yet: the inventory editor
+  can't give one (the game turns down every `Item_Bottle` add), and the test save has none. The flag list also has five
+  bottle slots, `BottleA` to `BottleE`, each a struct of `IsValid` and `BottleItem`, but they don't say what Link owns:
+  all five `IsValid` read true, and every `BottleItem` `Empty`, on a save with no bottle. Bottled Up can't unlock early
+  from the pouch sum, only fail to unlock; it needs a save with a bottle to settle.
 - **Item names.** `oot_cheat_items.h` says some pouch names are guesses; the log's `inventory probe` line confirms
   them. Every name used here must show a count there in a real run before this merges.
 - **Per install vs per save.** Per install is simplest and matches consoles. Per profile (the `save/<id>` folder)

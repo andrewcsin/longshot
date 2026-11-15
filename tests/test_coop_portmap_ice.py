@@ -18,7 +18,8 @@ tests/coop_direct_test.c --portmap (host/coop.c, host/coop_path.c, host/coop_por
   game         the game's own session, on the coop thread of host/coop.c: switched off in a room it asks its mapping removed and its thread
                does not end before the gateway's answer has been read
   real         three players on libjuice: all of a player's agents share one socket, so one MAP for each player, for the port the process
-               really has bound, and its removal when the player leaves
+               really has bound, and its removal when the player leaves (the fixture counts the sockets of its own process in the ten
+               ports of each player: other processes bind there by chance, and quiet_ports keeps the process's own sockets out of them)
 
     python -I -B tests/test_coop_portmap_ice.py [--cc gcc] [--only fake|pmp|refused|off|hosted|game|real]
 """
@@ -27,6 +28,7 @@ import concurrent.futures
 import importlib.util
 import os
 from pathlib import Path
+import random
 import shutil
 import socket
 import struct
@@ -52,6 +54,38 @@ portmap = load("portmap_ice_gateway", ROOT / "tests" / "test_coop_portmap.py")  
 direct = load("portmap_ice_direct", ROOT / "tests" / "test_coop_direct.py")      # compile_fixture, free_ports, the relay's process
 session = direct.session
 LIFETIME = 8   # (seconds granted: the renewals come in 4 to 5)
+
+
+def quiet_ports(count, apart_from=None):
+    """The first of count UDP ports in a row, free at this moment and below the range the kernel picks from for a socket that names no
+    port (net.ipv4.ip_local_port_range, 32768 to 60999 unless set). The fixture counts the sockets its process has bound in the ten ports
+    of each player and expects one: a session's socket to its relay and the gateway client's, which name no port, are in that process
+    too, and any one of them can take a port of a window that libjuice has not bound. direct.free_ports takes its ports from 20000 to
+    60000, two thirds of them inside that range. Not above it: the gateway of run_real answers a mapping with its port + 1000.
+    apart_from: the first port of another run's ports, which these must not meet."""
+    try:
+        low = int(Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        low = 32768
+    if low - count < 20000:   # (a range that starts so low that no ports are quiet: as many as before)
+        return direct.free_ports(count)
+    for _ in range(200):
+        first = random.randrange(20000, low - count + 1)
+        if apart_from is not None and abs(first - apart_from) < count:
+            continue
+        held = []
+        try:
+            for port in range(first, first + count):
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                held.append(s)
+                s.bind(("127.0.0.1", port))
+            return first
+        except OSError:
+            continue
+        finally:
+            for s in held:
+                s.close()
+    raise SystemExit("FAIL: no run of %d free UDP ports below the kernel's own range" % count)
 
 
 def make_gateway(**kwargs):
@@ -392,9 +426,9 @@ def main():
                 runs.append(lambda: run_game(plain, "the game's own session, switched off in a room"))
         if wants("real") and sys.platform.startswith("linux"):   # (the ports a process has bound are read from /proc)
             real = direct.compile_fixture(a.cc, temp, "juice", ["-fsanitize=address"], True) or direct.compile_fixture(a.cc, temp, "juice_plain", [], True)
-            first = direct.free_ports(64)
+            first = quiet_ports(64)
             runs.append(lambda: run_real(real, "real, libjuice, coop_direct=probe", False, first))
-            second = direct.free_ports(64)
+            second = quiet_ports(64, apart_from=first)
             runs.append(lambda: run_real(real, "real, libjuice, coop_direct=on", True, second))
         if not runs:
             raise SystemExit("nothing to run here")

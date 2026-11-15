@@ -1544,17 +1544,44 @@ static void check_real(const char *server, int mode) {
 // ---- --portmap --real
 
 #ifdef __linux__
-// The distinct local ports of the UDP sockets bound in [first, first + 9], from /proc/net/udp and udp6: the socket of libjuice's one
-// registry for a player (the ranges are this run's own, nothing else binds in them).
+// The inodes of the sockets this process has open (a link of /proc/self/fd reads "socket:[inode]"), at most cap of them.
+static unsigned own_sockets(unsigned long *out, unsigned cap) {
+    DIR *d = opendir("/proc/self/fd");
+    unsigned n = 0;
+    struct dirent *e;
+    while (d && n < cap && (e = readdir(d))) {
+        char path[300], link[64];
+        unsigned long inode;
+        snprintf(path, sizeof path, "/proc/self/fd/%s", e->d_name);
+        const ssize_t len = readlink(path, link, sizeof link - 1);
+        if (len <= 0) continue;
+        link[len] = 0;
+        if (sscanf(link, "socket:[%lu]", &inode) == 1) out[n++] = inode;
+    }
+    if (d) closedir(d);
+    return n;
+}
+
+// The distinct local ports of this process's UDP sockets bound in [first, first + 9], from /proc/net/udp and udp6: the socket of libjuice's
+// one registry for a player. Those files list every process's sockets, and the ranges of other runs and tests are not reserved: another
+// run's libjuice or relay, or the 64 ports in a row that another test's free-port search binds for a moment, can be in a range of this one,
+// so only the sockets this process holds are counted. The driver gives ranges below the one the kernel picks from for a socket that names
+// no port (quiet_ports in tests/test_coop_portmap_ice.py): this process's own sockets to the relay and the router take their ports there.
 static unsigned bound_ports(unsigned first, uint16_t out[10]) {
     static const char *const files[] = {"/proc/net/udp", "/proc/net/udp6"};
+    unsigned long mine[1024];
+    const unsigned owned = own_sockets(mine, 1024);
     unsigned n = 0;
     for (int f = 0; f < 2; f++) {
         FILE *fp = fopen(files[f], "r");
         char line[512];
         while (fp && fgets(line, sizeof line, fp)) {
             unsigned port;
-            if (sscanf(line, "%*s %*[0-9A-Fa-f]:%x", &port) != 1 || port < first || port >= first + 10) continue;
+            unsigned long inode;
+            if (sscanf(line, "%*s %*[0-9A-Fa-f]:%x %*s %*s %*s %*s %*s %*s %*s %lu", &port, &inode) != 2 || port < first || port >= first + 10) continue;
+            unsigned j = 0;
+            while (j < owned && mine[j] != inode) j++;
+            if (j == owned) continue;
             unsigned k = 0;
             while (k < n && out[k] != port) k++;
             if (k == n && n < 10) out[n++] = (uint16_t)port;

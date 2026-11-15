@@ -28,10 +28,15 @@ of 1 and 32:
 - with every block still read, a table bigger than a block (the next block free or not), or a block that can't be made
   (no memory, not mapped, no address; nothing kept of it), the sync goes as its copies; a block is taken again, from
   its start, once the submission that read it last is done (a later submission's table in it too).
-Then, from the text: every capture buffer is made with cap_usage(), which gives them storage and an address when the pass
-is on (it reads them by address); the runs the pass takes still go into the write-back shadow (shadow_sync_copy, as the
-copies' do: else the diff writes a capture's older words over the CPU's newer ones); the pass's push constants are the
-write-back diff's (one shader, one layout) and the shader's Chunk has WbdChunk's fields in its order.
+Then, from the text: every capture buffer is made with cap_usage(), which gives them storage and an address when the
+pass is on (it reads them by address); the runs the pass takes still go into the write-back shadow (shadow_sync_copy, as
+the copies' do: else the diff writes a capture's older words over the CPU's newer ones); a sparse mirror's fill
+(sparse_grow_all) ends with a full barrier when the pass is on, comments (// and /* */) left out: every vkCmdCopyBuffer
+(or vkCmdCopyBuffer2) it records is in the loop over the pools and inside the if (!fill.empty()) whose first statement
+sets a flag declared false and assigned nowhere else, and the barrier on that flag is the first statement after the
+loop, which has no return (the fill copies into the mirror, the copies' barrier orders copies only, and a sync's
+dispatch after it in the same uploads reads and writes those bytes); the pass's push constants are the write-back diff's
+(one shader, one layout) and the shader's Chunk has WbdChunk's fields in its order.
 
 python -I -B tests/test_msync_pass.py [--cxx g++] [--source path/to/vk_memory.cpp]
 """
@@ -64,6 +69,11 @@ def block(text, marker):
         depth += (text[end] == '{') - (text[end] == '}')
         end += 1
     return text[start:end]
+
+
+def code(text):
+    """text with its comments left out (// to the end of the line, /* to */): a check reads the code, not a comment"""
+    return re.sub(r'/\*.*?\*/|//[^\n]*', '', text, flags=re.S)
 
 
 def region(text, first, last):
@@ -519,6 +529,36 @@ def text_checks(text, shader):
     if not taken or 'shadow_sync_copy(' not in taken.group(1):
         errors.append("mirror_sync: the runs the pass takes are not copied into the write-back shadow (shadow_sync_copy), "
                       "as the copies' are")
+    grow = code(block(text, 'void sparse_grow_all(const std::vector<Pool*>& pools) {'))   # (a barrier in a comment records nothing)
+    copies = [m.start() for m in re.finditer(r'\bvkCmdCopyBuffer(?:2(?:KHR)?)?\s*\(', grow)]   # (every copy it records)
+    loop, branch = 'for (Got& g : gots) {', 'if (!fill.empty()) {'
+    loops = [(m.start(), m.start() + len(block(grow[m.start():], loop))) for m in re.finditer(re.escape(loop), grow)]
+    around = [(a, e) for a, e in loops if copies and a < copies[0] and copies[-1] < e]
+    a, e = around[0] if around else (0, 0)
+    gate = re.match(r'\s*if \((\w+) && msync_pass_on\(\)\)\s*full_barrier\(up\b', grow[e:]) if around else None
+    flag = gate.group(1) if gate else ''
+    sets = re.search(re.escape(branch) + r'\s*' + re.escape(flag) + r' = true;', grow[a:e]) if gate else None
+    b0 = a + sets.start() if sets else 0
+    b1 = b0 + len(block(grow[b0:], branch)) if sets else 0
+    why = None
+    if not around:
+        why = f'no loop over the pools ({loop}) holds every copy'
+    elif not gate:
+        why = 'the first statement after that loop is not if (<flag> && msync_pass_on()) full_barrier(up, ...)'
+    elif not re.search(r'\bbool ' + re.escape(flag) + r' = false;', grow[:a]):
+        why = f'bool {flag} = false; is not before the loop'
+    elif not sets:
+        why = f'{flag} = true; is not the first statement of {branch}'
+    elif not all(b0 < c < b1 for c in copies):
+        why = f'a copy is outside the {branch} that sets {flag}'
+    elif len(re.findall(r'\b' + re.escape(flag) + r'\s*[&|^]?=(?!=)', grow)) != 2:
+        why = f'{flag} is assigned outside its declaration and that {branch}'
+    elif re.search(r'\breturn\b', grow[a:e]):
+        why = 'a return in the loop, before the barrier'
+    if why:
+        errors.append("sparse_grow_all: a sparse mirror's fill does not end with a full barrier when the pass is on: "
+                      f"{why} (the fill copies into the mirror, the copies' barrier orders copies only, and a sync's "
+                      "dispatch after it in the same uploads reads and writes those bytes)")
     pc = re.compile(r'const struct \{[^}]*\}\s*pc\{')
     flush = block(text, 'void msync_pass_flush(')
     end = block(text, 'void memory_end_submission(')
@@ -576,7 +616,7 @@ def main():
             print('FAIL:', e)
         raise SystemExit(1)
     print('PASS: the mirror syncs\' pass takes each capture run as the copies did, whole chunks, the switch by the one rule, '
-          'capture buffers made for it, each table on cache atoms of its own')
+          'capture buffers made for it, each table on cache atoms of its own, a full barrier after a sparse mirror\'s fill')
 
 
 if __name__ == '__main__':

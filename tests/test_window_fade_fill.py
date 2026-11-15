@@ -46,12 +46,12 @@ static void projection(float block[36], uint64_t vt) {
 }
 '''.replace("HUD_HOOK", oot_wide.HUD)
     verify = r'''
-    float w, h, q[2], block[36], clip[2];
+    float w, h, q[2], block[36];
     hos_wide_ui_scale(q);
     projection(block, LOADING);
     if (hos_wide_window) {
-        if (hos_wide_keep_mask & 8u) CHECK(!ui_squeeze((unsigned char*)block, sizeof block, clip));
-        else CHECK(ui_squeeze((unsigned char*)block, sizeof block, clip));
+        if (hos_wide_keep_mask & 8u) CHECK(!ui_squeeze((unsigned char*)block, sizeof block));
+        else CHECK(ui_squeeze((unsigned char*)block, sizeof block));
     }
     drawn_size(fpane, &w, &h);
     CHECK(w * block[0] >= 1.999f && h * block[5] >= 1.999f);
@@ -59,7 +59,7 @@ static void projection(float block[36], uint64_t vt) {
     if (hos_wide_window) {
         static float cached[36];
         if (!cached[32]) projection(cached, 0x1234);
-        CHECK(ui_squeeze((unsigned char*)cached, sizeof cached, clip));
+        CHECK(ui_squeeze((unsigned char*)cached, sizeof cached));
         CHECK(fabsf(cached[0] - (2.0f / 3840) * q[0] * OOT_UI_MARK) < 1e-8f);
         CHECK(fabsf(cached[5] - (2.0f / 2160) * q[1]) < 1e-8f);
         CHECK(hos_wide_ratio == 32.0f / 9.0f);

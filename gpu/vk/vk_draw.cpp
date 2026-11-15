@@ -3220,12 +3220,11 @@ thread_local VkBuffer grid_patch_buf = VK_NULL_HANDLE;   // (the stream c0 went 
 
 int desc_reuse_level();   // (below: RX_VK_DESC_REUSE and the Descriptor reuse row)
 // Refit submitted canvas copies, never live guest memory: layouts can outlive a window resize.
-thread_local float ui_clip_scale[2] = {1, 1};
-bool ui_squeeze(uint8_t* bytes, uint64_t n, float clip_scale[2]) {
+bool ui_squeeze(uint8_t* bytes, uint64_t n) {
     if (!window_fit_active() || !host || !host->wide_ui_scale) return false;
     float q[2];
     host->wide_ui_scale(q);
-    return oot_ui_squeeze(bytes, n, q[0], q[1], clip_scale);
+    return oot_ui_squeeze(bytes, n, q[0], q[1]);
 }
 
 VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index) {
@@ -3318,14 +3317,13 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         // or address, since either can later bind a canvas. Only candidates pay for the full signature in oot_ui_squeeze.
         if (window_fit_active() && st.nvn_stage == 0 && u.size == OOT_UI_BLOCK_BYTES && n <= OOT_UI_BLOCK_BYTES) {
             uint8_t block[OOT_UI_BLOCK_BYTES];
-            float tail[4], clip_scale[2];
+            float tail[4];
             if (ub_read(u.addr + OOT_UI_BLOCK_BYTES - sizeof tail, tail, sizeof tail) &&
                 tail[0] == 3840.0f && tail[1] == 2160.0f && tail[2] == 3840.0f && tail[3] == 2160.0f &&
-                ub_read(u.addr, block, sizeof block) && ui_squeeze(block, sizeof block, clip_scale)) {
+                ub_read(u.addr, block, sizeof block) && ui_squeeze(block, sizeof block)) {
                 if (stream_reserve(n, align))
                     if (const uint64_t at = stream_alloc(n, align); at != UINT64_MAX) {
                         std::memcpy(cur->mapped + at, block, n);
-                        ui_clip_scale[0] = clip_scale[0], ui_clip_scale[1] = clip_scale[1];
                         return {cur->stream, at, n};
                     }
             }
@@ -4754,7 +4752,7 @@ bool dyn_same(const float* fp, int nf, const uint32_t* up, int nu, const uint8_t
         if (raw[i] != craw[i]) return false;
     return true;
 }
-constexpr int kDynF = 15, kDynU = 35;
+constexpr int kDynF = 13, kDynU = 35;
 struct DynFast {
     bool on = false;
     float fp[kDynF]{};
@@ -4770,7 +4768,6 @@ int dyn_pack(const NvnState& s, const Targets& at, VkPrimitiveTopology topo, boo
     fp[4] = s.depth_near, fp[5] = s.depth_far;
     std::memcpy(fp + 6, s.blend_color, sizeof s.blend_color);
     fp[10] = s.poly_offset[0], fp[11] = s.poly_offset[1], fp[12] = s.poly_offset[2];
-    fp[13] = ui_clip_scale[0], fp[14] = ui_clip_scale[1];
     up[0] = (uint32_t)s.scissor[0], up[1] = (uint32_t)s.scissor[1], up[2] = (uint32_t)s.scissor[2], up[3] = (uint32_t)s.scissor[3];
     up[4] = s.stencil_ref[0], up[5] = s.stencil_ref[1];
     up[6] = s.stencil_value_mask[0], up[7] = s.stencil_value_mask[1];
@@ -4832,13 +4829,9 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     d.vp = {vx, vy + vh, vw, -vh, std::clamp(s.depth_near, 0.0f, 1.0f), std::clamp(s.depth_far, 0.0f, 1.0f)};
     d.sc = {{0, 0}, {at.width, at.height}};
     if (s.scissor[2] > 0 && s.scissor[3] > 0) {
-        int32_t x = s.scissor[0], y = s.scissor[1];
-        uint32_t w = (uint32_t)s.scissor[2], h = (uint32_t)s.scissor[3];
-        oot_ui_clip_axis(&x, &w, vx, vw, at.width, ui_clip_scale[0]);
-        oot_ui_clip_axis(&y, &h, vy, vh, at.height, ui_clip_scale[1]);
-        const int32_t x0 = std::max(0, x), y0 = std::max(0, y);
-        const int32_t x1 = std::min<int32_t>(x + (int32_t)w, (int32_t)at.width);
-        const int32_t y1 = std::min<int32_t>(y + (int32_t)h, (int32_t)at.height);
+        const int32_t x0 = std::max(0, s.scissor[0]), y0 = std::max(0, s.scissor[1]);
+        const int32_t x1 = std::min<int32_t>(s.scissor[0] + s.scissor[2], (int32_t)at.width);
+        const int32_t y1 = std::min<int32_t>(s.scissor[1] + s.scissor[3], (int32_t)at.height);
         d.sc = {{x0, y0}, {(uint32_t)std::max(0, x1 - x0), (uint32_t)std::max(0, y1 - y0)}};
     }
     std::memcpy(d.blend, s.blend_color, sizeof d.blend);
@@ -7461,7 +7454,6 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         PROF_HOT(PROF_DESC);
         FINE_N(FC_BUILDS, 1);
         trace_tex_hit = nullptr, trace_tex_mask = 0;
-        ui_clip_scale[0] = ui_clip_scale[1] = 1;
         build_descriptors(s, p);   // (textures first used here are uploaded by the recording's upload command buffer)
         FINE_N(FC_WRITES, (int64_t)dw().writes.size());
         static std::string last_logged;

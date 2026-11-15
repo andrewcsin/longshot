@@ -1,6 +1,7 @@
-// (longshot, IndirectQuads) gpu/vk/quad_draws.h on the CPU: the two triangles a quad becomes ({c0, c1, c2}, {c0, c2, c3}: the split
-// along c0-c2, each triangle with the quad's winding, provoking c2 and c3 where the last vertex provokes). Then an indirect quad draw:
-// the GPU path's own shader code (shaders/quad_draws_record.glsl, the C it shares with
+// (longshot, IndirectQuads) gpu/vk/quad_draws.h on the CPU: the two triangles a quad becomes, on a device that provokes the last
+// vertex and, rotated, on one that provokes the first (Apple without VK_EXT_provoking_vertex). Both forms must be the same triangles
+// (the same corners, the same edges, the same split along c0-c2), each with the same winding, and each provoking the same corner on
+// its device. Then an indirect quad draw: the GPU path's own shader code (shaders/quad_draws_record.glsl, the C it shares with
 // quad_draws.comp) run thread by thread through the windows quad_draws.h plans, as vk_draw.cpp quad_rewrite binds them, for indexed
 // (8-, 16-, 32-bit) and non-indexed records, every phase of firstIndex, counts from 0 to past maxDrawCount and none, strides, offsets,
 // alignments, ranges and group limits that split the dispatches: what each record draws (its vertices in order, its instances) must be
@@ -31,32 +32,45 @@ long long winding(uint32_t a, uint32_t b, uint32_t c) {
 }
 
 void pattern_checks() {
-    const uint32_t* last = quad_draws::kLastVertex;
+    const uint32_t* last = quad_draws::corners(false);
+    const uint32_t* first = quad_draws::corners(true);
+    expect(last == quad_draws::kLastVertex && first == quad_draws::kFirstVertex, "corners: the two forms");
     // the triangles LS has always drawn: {c0, c1, c2}, {c0, c2, c3}
     const uint32_t drawn[6] = {0, 1, 2, 0, 2, 3};
     expect(std::equal(last, last + 6, drawn), "the last-vertex form is {0,1,2, 0,2,3}");
     for (uint32_t t = 0; t < 2; t++) {
         const std::string tri = "triangle " + std::to_string(t);
-        std::array<uint32_t, 3> a{last[3 * t], last[3 * t + 1], last[3 * t + 2]};
-        expect(winding(a[0], a[1], a[2]) > 0, tri + ": keeps the quad's winding");
-        for (uint32_t k = 0; k < 3; k++) expect(a[k] < 4, tri + ": corners of the quad");
+        std::array<uint32_t, 3> a{last[3 * t], last[3 * t + 1], last[3 * t + 2]}, b{first[3 * t], first[3 * t + 1], first[3 * t + 2]};
+        // the same corners, and a rotation of the same order (so the same edges and winding)
+        bool rotation = false;
+        for (uint32_t r = 0; r < 3; r++) rotation |= a[0] == b[r] && a[1] == b[(r + 1) % 3] && a[2] == b[(r + 2) % 3];
+        expect(rotation, tri + ": the rotated triangle is a rotation of the drawn one");
+        expect(winding(a[0], a[1], a[2]) > 0 && winding(b[0], b[1], b[2]) > 0, tri + ": both keep the quad's winding");
+        expect(quad_draws::provoking(first, t, true) == quad_draws::provoking(last, t, false),
+               tri + ": the rotated form, first vertex provoking, provokes the corner the drawn form does with the last");
+        for (uint32_t k = 0; k < 3; k++) expect(a[k] < 4 && b[k] < 4, tri + ": corners of the quad");
     }
-    expect(last[2] == 2 && last[5] == 3, "the drawn triangles provoke c2 and c3 under the last-vertex convention");
+    expect(quad_draws::provoking(last, 0, false) == 2 && quad_draws::provoking(last, 1, false) == 3,
+           "the drawn triangles provoke c2 and c3 under the last-vertex convention");
+    // the gate: Apple only, and only where the device provokes the first vertex
+    expect(quad_draws::rotated(true, false) && !quad_draws::rotated(true, true) && !quad_draws::rotated(false, false) &&
+           !quad_draws::rotated(false, true), "rotated: Apple without the extension only");
 }
 
 void triangle_checks() {
     // a direct draw's indices: first + 4q + corner, every corner of every quad; 3 vertices past the last whole quad are never read
-    for (uint32_t quads : {0u, 1u, 2u, 7u, 1000u}) {
-        const uint32_t* c = quad_draws::kLastVertex;
-        const uint32_t first = 0xFFFFFF00u;   // (wraps: the 32-bit sum, as the vertex index is)
-        std::vector<uint32_t> out(6 * (size_t)quads + 1, 0xA5A5A5A5u);
-        uint32_t most = 0;
-        quad_draws::triangles(quads, c, [&](uint32_t i) { most = std::max(most, i + 1); return first + i; }, out.data());
-        bool ok = out[6 * (size_t)quads] == 0xA5A5A5A5u && most <= 4 * quads;
-        for (uint32_t q = 0; q < quads; q++)
-            for (uint32_t k = 0; k < 6; k++) ok &= out[6 * (size_t)q + k] == first + 4 * q + c[k];
-        expect(ok, "triangles: " + std::to_string(quads) + " quads");
-    }
+    for (bool rotate : {false, true})
+        for (uint32_t quads : {0u, 1u, 2u, 7u, 1000u}) {
+            const uint32_t* c = quad_draws::corners(rotate);
+            const uint32_t first = 0xFFFFFF00u;   // (wraps: the 32-bit sum, as the vertex index is)
+            std::vector<uint32_t> out(6 * (size_t)quads + 1, 0xA5A5A5A5u);
+            uint32_t most = 0;
+            quad_draws::triangles(quads, c, [&](uint32_t i) { most = std::max(most, i + 1); return first + i; }, out.data());
+            bool ok = out[6 * (size_t)quads] == 0xA5A5A5A5u && most <= 4 * quads;
+            for (uint32_t q = 0; q < quads; q++)
+                for (uint32_t k = 0; k < 6; k++) ok &= out[6 * (size_t)q + k] == first + 4 * q + c[k];
+            expect(ok, "triangles: " + std::to_string(quads) + " quads" + (rotate ? " rotated" : ""));
+        }
 }
 }   // namespace
 
@@ -127,7 +141,7 @@ uint32_t get(const std::vector<uint8_t>& b, uint64_t at) {
 
 /// One indirect quad draw as the GPU sees it: the game's records (and count, and indices), the device's limits
 struct Draw {
-    bool indexed = false, has_count = false;
+    bool indexed = false, has_count = false, rotate = false;
     uint32_t unit = 2, stride = 20, max_draws = 1, count = 0, pattern_quads = 16;
     uint64_t src_at = 0, count_at = 0, index_at = 0, index_bytes = 0, align = 16, max_range = 1ull << 32;
     uint32_t max_groups_x = 1u << 30, max_groups_y = 1u << 30;   // (MoltenVK's maxComputeWorkGroupCount)
@@ -143,7 +157,7 @@ struct Result {
 /// quad_rewrite's dispatches, each run thread by thread through the windows vk_draw.cpp binds
 Result rewrite(const Draw& dr) {
     Result res;
-    const uint32_t read = quad_draws::record_in(dr.indexed), corners_packed = quad_draws::packed(quad_draws::kLastVertex);
+    const uint32_t read = quad_draws::record_in(dr.indexed), corners_packed = quad_draws::packed(quad_draws::corners(dr.rotate));
     const uint64_t dst_at = dr.align * 2;
     quad_draws::Expansion e{};
     if (dr.indexed && !quad_draws::expansion(dr.index_bytes, dr.unit, dr.max_draws, dr.align, dr.max_range, dr.max_groups_x,
@@ -281,7 +295,7 @@ std::vector<uint32_t> direct_vertices(const Draw& dr, uint32_t i, uint32_t* inst
     const uint32_t drawn = dr.has_count ? get(dr.count_buf, dr.count_at) : 0xFFFFFFFFu;
     if (i >= drawn) return v;
     const uint64_t at = dr.src_at + (uint64_t)i * dr.stride;
-    const uint32_t* c = quad_draws::kLastVertex;
+    const uint32_t* c = quad_draws::corners(dr.rotate);
     if (!dr.indexed) {
         const uint32_t vc = get(dr.game, at), inst = get(dr.game, at + 4), fv = get(dr.game, at + 8), fi = get(dr.game, at + 12);
         if (vc / 4 > dr.pattern_quads) {
@@ -315,10 +329,10 @@ std::vector<uint32_t> direct_vertices(const Draw& dr, uint32_t i, uint32_t* inst
 std::string name(const Draw& dr) {
     char b[320];
     std::snprintf(b, sizeof b, "%s unit %u stride %u max %u count %s%u src_at %llu index_at %llu index_bytes %llu align %llu range %llu "
-                  "groups %u/%u pattern %u", dr.indexed ? "indexed" : "plain", dr.unit, dr.stride, dr.max_draws,
+                  "groups %u/%u pattern %u%s", dr.indexed ? "indexed" : "plain", dr.unit, dr.stride, dr.max_draws,
                   dr.has_count ? "" : "none/", dr.count, (unsigned long long)dr.src_at, (unsigned long long)dr.index_at,
                   (unsigned long long)dr.index_bytes, (unsigned long long)dr.align, (unsigned long long)dr.max_range, dr.max_groups_x,
-                  dr.max_groups_y, dr.pattern_quads);
+                  dr.max_groups_y, dr.pattern_quads, dr.rotate ? " rotated" : "");
     return b;
 }
 
@@ -332,7 +346,7 @@ void run(const Draw& dr) {
     expect(!res.bad, what + ": every access inside its window, every window aligned and in range, nothing else written");
     expect(!res.read_past_count, what + ": no record at or past the count read");
     std::vector<uint32_t> pattern(6 * (size_t)dr.pattern_quads);
-    if (!dr.indexed) quad_draws::pattern(dr.pattern_quads, quad_draws::kLastVertex, pattern.data());
+    if (!dr.indexed) quad_draws::pattern(dr.pattern_quads, quad_draws::corners(dr.rotate), pattern.data());
     uint32_t census[4] = {};
     const uint32_t drawn = dr.has_count ? dr.count : 0xFFFFFFFFu;
     for (uint32_t i = 0; i < dr.max_draws; i++) {
@@ -375,58 +389,60 @@ void fill_records(Draw& dr, uint32_t max_n) {
 }
 
 void plain_cases() {
-    for (uint32_t stride : {16u, 20u, 32u})
-        for (uint32_t max_draws : {1u, 2u, 3u, 5u, 16u, 65u})
-            for (int counted = 0; counted < 2; counted++) {
-                const uint32_t counts = counted ? max_draws + 3 : 1;
-                for (uint32_t ci = 0; ci < counts; ci++) {
-                    Draw dr;
-                    dr.stride = stride, dr.max_draws = max_draws, dr.pattern_quads = 16;
-                    dr.src_at = 4 * (rnd() % 64), dr.align = 16u << (rnd() % 3);
-                    if (rnd() % 4 == 0) dr.max_range = dr.align + 2 * stride + 20, dr.max_groups_x = 1;   // (several chunks)
-                    dr.has_count = counted, dr.count = ci == max_draws + 2 ? 0xFFFFFFFFu : ci;
-                    dr.count_at = 4 * (rnd() % 16);
-                    dr.count_buf.assign(dr.count_at + 16, 0xEE);
-                    put(dr.count_buf, dr.count_at, dr.count);
-                    fill_records(dr, 4 * dr.pattern_quads + 8);   // (some past the pattern)
-                    run(dr);
+    for (bool rotate : {false, true})
+        for (uint32_t stride : {16u, 20u, 32u})
+            for (uint32_t max_draws : {1u, 2u, 3u, 5u, 16u, 65u})
+                for (int counted = 0; counted < 2; counted++) {
+                    const uint32_t counts = counted ? max_draws + 3 : 1;
+                    for (uint32_t ci = 0; ci < counts; ci++) {
+                        Draw dr;
+                        dr.rotate = rotate, dr.stride = stride, dr.max_draws = max_draws, dr.pattern_quads = 16;
+                        dr.src_at = 4 * (rnd() % 64), dr.align = 16u << (rnd() % 3);
+                        if (rnd() % 4 == 0) dr.max_range = dr.align + 2 * stride + 20, dr.max_groups_x = 1;   // (several chunks)
+                        dr.has_count = counted, dr.count = ci == max_draws + 2 ? 0xFFFFFFFFu : ci;
+                        dr.count_at = 4 * (rnd() % 16);
+                        dr.count_buf.assign(dr.count_at + 16, 0xEE);
+                        put(dr.count_buf, dr.count_at, dr.count);
+                        fill_records(dr, 4 * dr.pattern_quads + 8);   // (some past the pattern)
+                        run(dr);
+                    }
                 }
-            }
 }
 
 void indexed_cases() {
-    for (uint32_t unit : {1u, 2u, 4u})
-        for (uint32_t max_draws : {1u, 2u, 3u, 4u, 7u, 33u})
-            for (uint64_t positions : {4ull, 5ull, 7ull, 37ull, 64ull, 403ull})
-                for (int counted = 0; counted < 2; counted++)
-                    for (int split = 0; split < 3; split++) {
-                        Draw dr;
-                        dr.indexed = true, dr.unit = unit, dr.max_draws = max_draws;
-                        dr.stride = 20 + 4 * (rnd() % 3);
-                        dr.src_at = 4 * (rnd() % 64), dr.align = 16u << (rnd() % 3);
-                        dr.index_at = unit * (rnd() % 50);   // (the extent's first index: on its unit, off the alignment)
-                        dr.index_bytes = positions * unit + rnd() % unit;
-                        dr.indices.assign(dr.index_at + dr.index_bytes + 64, 0);
-                        for (auto& x : dr.indices) x = (uint8_t)rnd();
-                        if (split == 1) {   // (pieces and chunks: ranges a few quads wide, one workgroup a dispatch's x)
-                            dr.max_range = dr.align + 3ull * unit + 3 + 4ull * unit * (1 + rnd() % 5);
-                            dr.max_range = std::max<uint64_t>(dr.max_range, dr.align + 6ull * (unit == 1 ? 2 : 4));
-                            dr.max_range = std::max<uint64_t>(dr.max_range, dr.align + dr.stride + 20);
-                            dr.max_groups_x = 1;
-                        } else if (split == 2) {
-                            dr.max_groups_x = 1;   // (an expansion's workgroups in y)
+    for (bool rotate : {false, true})
+        for (uint32_t unit : {1u, 2u, 4u})
+            for (uint32_t max_draws : {1u, 2u, 3u, 4u, 7u, 33u})
+                for (uint64_t positions : {4ull, 5ull, 7ull, 37ull, 64ull, 403ull})
+                    for (int counted = 0; counted < 2; counted++)
+                        for (int split = 0; split < 3; split++) {
+                            Draw dr;
+                            dr.indexed = true, dr.rotate = rotate, dr.unit = unit, dr.max_draws = max_draws;
+                            dr.stride = 20 + 4 * (rnd() % 3);
+                            dr.src_at = 4 * (rnd() % 64), dr.align = 16u << (rnd() % 3);
+                            dr.index_at = unit * (rnd() % 50);   // (the extent's first index: on its unit, off the alignment)
+                            dr.index_bytes = positions * unit + rnd() % unit;
+                            dr.indices.assign(dr.index_at + dr.index_bytes + 64, 0);
+                            for (auto& x : dr.indices) x = (uint8_t)rnd();
+                            if (split == 1) {   // (pieces and chunks: ranges a few quads wide, one workgroup a dispatch's x)
+                                dr.max_range = dr.align + 3ull * unit + 3 + 4ull * unit * (1 + rnd() % 5);
+                                dr.max_range = std::max<uint64_t>(dr.max_range, dr.align + 6ull * (unit == 1 ? 2 : 4));
+                                dr.max_range = std::max<uint64_t>(dr.max_range, dr.align + dr.stride + 20);
+                                dr.max_groups_x = 1;
+                            } else if (split == 2) {
+                                dr.max_groups_x = 1;   // (an expansion's workgroups in y)
+                            }
+                            const uint32_t counts = counted ? std::min(max_draws + 3, 12u) : 1;
+                            for (uint32_t ci = 0; ci < counts; ci++) {
+                                Draw c = dr;
+                                c.has_count = counted, c.count = counted && ci == counts - 1 ? 0xFFFFFFFFu : ci;
+                                c.count_at = 4 * (rnd() % 16);
+                                c.count_buf.assign(c.count_at + 16, 0xEE);
+                                put(c.count_buf, c.count_at, c.count);
+                                fill_records(c, (uint32_t)positions + 9);
+                                run(c);
+                            }
                         }
-                        const uint32_t counts = counted ? std::min(max_draws + 3, 12u) : 1;
-                        for (uint32_t ci = 0; ci < counts; ci++) {
-                            Draw c = dr;
-                            c.has_count = counted, c.count = counted && ci == counts - 1 ? 0xFFFFFFFFu : ci;
-                            c.count_at = 4 * (rnd() % 16);
-                            c.count_buf.assign(c.count_at + 16, 0xEE);
-                            put(c.count_buf, c.count_at, c.count);
-                            fill_records(c, (uint32_t)positions + 9);
-                            run(c);
-                        }
-                    }
     // large draws: one record over the whole extent, one over thousands of quads at phase 3, workgroups split in y
     for (uint32_t unit : {1u, 2u, 4u}) {
         Draw dr;
@@ -461,11 +477,11 @@ void plan_checks() {
            quad_draws::pattern_quads(0, 70000) == 2 * quad_draws::kPatternStep &&
            quad_draws::pattern_quads(1ull << 40, 0) == quad_draws::kMostPatternQuads,
            "pattern_quads: the streams' quads or the most asked, in steps, at most a 32-bit index count's");
-    expect(quad_draws::packed(quad_draws::kLastVertex) == (0u | 1u << 2 | 2u << 4 | 0u << 6 | 2u << 8 | 3u << 10),
+    expect(quad_draws::packed(quad_draws::corners(false)) == (0u | 1u << 2 | 2u << 4 | 0u << 6 | 2u << 8 | 3u << 10),
            "packed: 2 bits a corner");
     std::vector<uint32_t> p(6 * 3);
-    quad_draws::pattern(3, quad_draws::kLastVertex, p.data());
-    expect(p[6] == 4 && p[7] == 4 + 1 && p[8] == 4 + 2 && p[9] == 4 && p[17] == 8 + 3, "pattern: quad q's corner k is 4q + c[k]");
+    quad_draws::pattern(3, quad_draws::corners(true), p.data());
+    expect(p[6] == 4 + 2 && p[7] == 4 && p[8] == 5 && p[9] == 4 + 3 && p[17] == 8 + 2, "pattern: quad q's corner k is 4q + c[k]");
 }
 }   // namespace
 

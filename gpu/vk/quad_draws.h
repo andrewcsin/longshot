@@ -6,7 +6,10 @@
 // The two triangles of quad q (corners c0..c3, the vertices 4q..4q+3 of the draw or the indices at those positions) are
 // {c0, c1, c2} and {c0, c2, c3}: the split along c0-c2 LS has always drawn. Flat-interpolated inputs take the provoking vertex's
 // values. LS's pipelines provoke the last vertex of a triangle where the device has VK_EXT_provoking_vertex (NVN's and OpenGL's
-// convention, vk_draw.cpp build_graphics), so the two triangles provoke c2 and c3.
+// convention, vk_draw.cpp build_graphics), so the two triangles provoke c2 and c3. A device without the extension provokes the
+// first vertex: MoltenVK 1.4.2 offers it only with Metal's private API (MVKDevice.mm:3579), so the Mac's triangles provoked c0 and
+// c0. There (Apple only) each triangle is rotated, which keeps its winding and its edges, so that its first vertex is the corner
+// the other devices' last one is: {c2, c0, c1} and {c3, c0, c2}. The same triangles, the same corners provoking, on every platform.
 // (OpenGL's own rule for a quad, the fourth vertex for both halves under the last-vertex convention, is not what any LS path
 // draws: EXT_provoking_vertex Table 2.12. That would move the split to c1-c3 everywhere: not done here.)
 #pragma once
@@ -19,6 +22,19 @@ namespace quad_draws {
 
 /// A quad's six corners, two triangles, where the pipeline provokes the last vertex of each
 constexpr uint32_t kLastVertex[6] = {0, 1, 2, 0, 2, 3};
+/// The same two triangles, each rotated so that its first vertex is the corner kLastVertex's triangle provokes with its last
+constexpr uint32_t kFirstVertex[6] = {2, 0, 1, 3, 0, 2};
+
+/// Whether the triangles are rotated: on Apple (the Mac's drivers), where the device provokes the first vertex. Elsewhere a device
+/// without the extension keeps the triangles LS has always drawn there
+constexpr bool rotated(bool apple, bool provokes_last) { return apple && !provokes_last; }
+
+/// The six corners for this device
+constexpr const uint32_t* corners(bool rotate) { return rotate ? kFirstVertex : kLastVertex; }
+
+/// The provoking corner of triangle t (0 or 1) of a quad drawn with these corners, where the pipeline provokes the first vertex
+/// (first) or the last
+constexpr uint32_t provoking(const uint32_t* c, uint32_t t, bool first) { return c[3 * t + (first ? 0 : 2)]; }
 
 /// The triangles of `quads` quads into out, 6 a quad: corner k of quad q is v(4q + k), the vertex (first + 4q + k) or the index at
 /// that position. What a direct draw's stream gets
@@ -49,7 +65,7 @@ void triangles(uint32_t quads, const uint32_t* c, V&& v, uint32_t* out) {
 //    all-ones (Metal restarts there whatever Vulkan says).
 //  - Primitive restart is not applied to quads, on either path: a triangle list never restarts (vk_draw.cpp dynamic_state), and
 //    the direct path makes its triangles from the indices as they are. NVN's restart for quads is LS's list-restart gap, not here.
-// The pattern's and the triangles' corners are kLastVertex: the direct path's triangles, index for index.
+// The pattern's and the triangles' corners are corners(): the direct path's triangles, index for index.
 
 /// quad_draws.comp's push constants, word for word
 struct Push {
@@ -62,7 +78,7 @@ struct Push {
     uint32_t has_count;      // 0: every record is drawn (no count)
     uint32_t dst_word;       // the chunk's first record's first word in the destination (modes 0, 2); the piece's first triangle's
                              // first word in its slot's window (mode 3)
-    uint32_t corners;        // the corners (kLastVertex), 2 bits a corner
+    uint32_t corners;        // corners(), 2 bits a corner
     uint32_t pattern_quads;  // the quads the pattern holds (mode 0)
     uint32_t positions;      // K: the index extent's positions (modes 1-3)
     uint32_t unit;           // an index's bytes, 1, 2 or 4 (mode 3)
@@ -83,7 +99,7 @@ constexpr uint32_t kGroup = 64;   // (quad_draws.comp's local_size_x)
 /// The bytes a record is read as (VkDrawIndirectCommand, VkDrawIndexedIndirectCommand) and written as (always the indexed one)
 constexpr uint32_t record_in(bool indexed) { return indexed ? 20u : 16u; }
 constexpr uint32_t kRecordOut = 20;
-/// A quad's corners, 2 bits a corner, as the shader reads them
+/// corners(), 2 bits a corner, as the shader reads them
 constexpr uint32_t packed(const uint32_t* c) {
     uint32_t p = 0;
     for (uint32_t k = 0; k < 6; k++) p |= c[k] << (2 * k);

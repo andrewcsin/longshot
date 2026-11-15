@@ -10883,6 +10883,15 @@ struct QuadTally {
     std::atomic<uint64_t> max_sum{0}, max_most{0};
 };
 QuadTally quad_tally;
+/// (quad_draws.h) Whether a quad's triangles are rotated so that the first vertex provokes what the last does elsewhere: on Apple,
+/// where the device has no VK_EXT_provoking_vertex (build_graphics then chains no provoking-vertex state: the first vertex provokes)
+bool quad_rotated() {
+#if defined(__APPLE__)
+    return quad_draws::rotated(true, dev.provoking_vertex);
+#else
+    return quad_draws::rotated(false, dev.provoking_vertex);
+#endif
+}
 /// What p's fragment stage reads that a quad's two triangles decide: bit 0 a flat-interpolated generic it loads, bit 1 the
 /// primitive id
 uint32_t quad_split_reads(const Program& p) {
@@ -11104,7 +11113,7 @@ bool quad_rewrite(VkCommandBuffer cmd, const NvnState& s, const Program& p, cons
     quad_draws::Expansion e;
     if (d.indexed && !quad_draws::expansion(ib.size, unit, max_draws, align, range, gx, gy, e))
         return quad_lost(d, "its index extent holds no quad, or no piece of it fits a binding");
-    const uint32_t* corners = quad_draws::kLastVertex;
+    const uint32_t* corners = quad_draws::corners(quad_rotated());
     QuadDevice& q = quad_device();
     VkBuffer pattern = VK_NULL_HANDLE, triangles = VK_NULL_HANDLE, census = VK_NULL_HANDLE;
     uint32_t pattern_quads = 0;
@@ -11214,12 +11223,13 @@ void draw_quad_report(const char* when, double frames) {
     logf("vk: quad draws (%s): %.1f a frame direct, %.1f indirect (%.1f with a count, %.1f indexed; maxDrawCount %.1f on average, %llu "
          "at most), %.1f with flat-interpolated inputs, %.1f reading the primitive id, %.1f pass breaks a frame; %lld direct and %lld "
          "indirect so far, %lld left out, %lld dispatches; records past the pattern %u (the most quads asked %u), records with quads "
-         "past their index extent %u (%u quads)",
+         "past their index extent %u (%u quads); triangles %s",
          when, (direct - l_direct) / frames, n / frames, (counted - l_counted) / frames, (indexed - l_indexed) / frames,
          n ? (double)(sum - l_sum) / (double)n : 0.0, (unsigned long long)t.max_most.load(), (flat - l_flat) / frames,
          (prim_id - l_prim_id) / frames, (breaks - l_breaks) / frames, (long long)direct, (long long)indirect, (long long)lost,
          (long long)t.dispatches.load(), census[quad_draws::kPastPattern], census[quad_draws::kMostAsked],
-         census[quad_draws::kPastExtent], census[quad_draws::kQuadsPastExtent]);
+         census[quad_draws::kPastExtent], census[quad_draws::kQuadsPastExtent],
+         quad_rotated() ? "{2,0,1, 3,0,2} (the device provokes the first vertex)" : "{0,1,2, 0,2,3}");
     l_direct = direct, l_indirect = indirect, l_flat = flat, l_prim_id = prim_id, l_counted = counted, l_indexed = indexed;
     l_breaks = breaks, l_sum = sum;
 }
@@ -12581,9 +12591,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         const uint64_t at6 = stream_alloc((uint64_t)quads * 6 * 4, 16);
         if (at6 == UINT64_MAX) SKIP_HERE();
         uint32_t* out = reinterpret_cast<uint32_t*>(cur->mapped + at6);
-        // (IndirectQuads, quad_draws.h: {v0, v1, v2, v0, v2, v3} a quad)
+        // (IndirectQuads, quad_draws.h: {v0, v1, v2, v0, v2, v3} a quad, each triangle rotated on Apple where the first vertex provokes)
         const uint32_t first = (uint32_t)d.first;
-        quad_draws::triangles(quads, quad_draws::kLastVertex, [&](uint32_t i) { return d.indexed ? src[i] : first + i; },
+        quad_draws::triangles(quads, quad_draws::corners(quad_rotated()), [&](uint32_t i) { return d.indexed ? src[i] : first + i; },
                               out);
         bind_index(cmd, cur->stream, at6, VK_INDEX_TYPE_UINT32);
         occ.issue();

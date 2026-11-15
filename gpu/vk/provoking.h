@@ -104,10 +104,12 @@ inline uint32_t generics(const std::bitset<512>& m) {
 // (NVN's, Vulkan's LAST mode) comes first: Vulkan's default FIRST mode then takes NVN's vertex. A rotation is cyclic, so each
 // triangle keeps its winding (front face, culling); a line is reversed. The primitives and their order are the draw's own.
 
-/// Whether draw() draws t as such a list: triangles, strips, fans, lines and line strips. Not points (one vertex), patches (the
-/// tessellator's output order is implementation-defined) or quads (draw()'s own triangles, which IndirectQuads orders)
+/// Whether draw() draws t as such a list: triangles, strips, fans, lines and line strips, and the four adjacency topologies, whose
+/// adjacency vertices are left out as Vulkan rasterizes them without a geometry stage (draw() converts none with one). Not points
+/// (one vertex), patches (the tessellator's output order is implementation-defined) or quads (draw()'s own triangles, which
+/// IndirectQuads orders)
 constexpr bool convertible(Topo t) {
-    return t == Topo::Tris || t == Topo::TriStrip || t == Topo::TriFan || t == Topo::Lines || t == Topo::LineStrip;
+    return t == Topo::Tris || t == Topo::TriStrip || t == Topo::TriFan || t == Topo::Lines || t == Topo::LineStrip || adjacency(t);
 }
 /// The list t is drawn as: VkPrimitiveTopology's number (3 TRIANGLE_LIST, 1 LINE_LIST)
 constexpr uint32_t list_topology(Topo t) {
@@ -128,6 +130,10 @@ constexpr uint32_t restart_value(int itype) { return itype == 0 ? 0xFFu : itype 
 ///   fan        (k+1, k+2, 0) last k+2                                -> (k+2, 0, k+1)
 ///   lines      (2k, 2k+1) last 2k+1                                  -> (2k+1, 2k)
 ///   line strip (k, k+1) last k+1                                     -> (k+1, k)
+///   lines adj  (4k+1, 4k+2) last 4k+2                                -> (4k+2, 4k+1)
+///   strip adj  (k+1, k+2) last k+2                                   -> (k+2, k+1)
+///   tris adj   (6k, 6k+2, 6k+4) last 6k+4                            -> (6k+4, 6k, 6k+2)
+///   tristrip adj even (2k, 2k+2, 2k+4), odd (2k+2, 2k, 2k+4) last 2k+4 -> even (2k+4, 2k, 2k+2), odd (2k+4, 2k+2, 2k)
 template <class Src, class Out>
 uint64_t convert(Topo t, uint32_t n, Src&& src, bool restart, uint32_t restart_value, Out&& out) {
     uint64_t written = 0;
@@ -151,6 +157,20 @@ uint64_t convert(Topo t, uint32_t n, Src&& src, bool restart, uint32_t restart_v
             break;
         case Topo::LineStrip:
             for (uint32_t k = 0; k + 2 <= m; k++) emit(s(k + 1)), emit(s(k));
+            break;
+        case Topo::LinesAdj:
+            for (uint32_t k = 0; k + 4 <= m; k += 4) emit(s(k + 2)), emit(s(k + 1));
+            break;
+        case Topo::LineStripAdj:
+            for (uint32_t k = 0; k + 4 <= m; k++) emit(s(k + 2)), emit(s(k + 1));
+            break;
+        case Topo::TrisAdj:
+            for (uint32_t k = 0; k + 6 <= m; k += 6) emit(s(k + 4)), emit(s(k)), emit(s(k + 2));
+            break;
+        case Topo::TriStripAdj:
+            for (uint32_t k = 0; 2 * (uint64_t)k + 6 <= m; k++)
+                if (k % 2 == 0) emit(s(2 * k + 4)), emit(s(2 * k)), emit(s(2 * k + 2));
+                else emit(s(2 * k + 4)), emit(s(2 * k + 2)), emit(s(2 * k));
             break;
         default:
             break;

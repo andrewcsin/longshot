@@ -96,6 +96,20 @@ static void assemble(Topo t, uint32_t b, uint32_t m, std::vector<Prim>& out) {
     case Topo::LineStrip:
         for (uint32_t i = 0; i + 2 <= m; i++) line(i, i + 1, i + 1);
         break;
+    case Topo::LinesAdj:   // (the adjacency vertices are not rasterized without a geometry stage)
+        for (uint32_t i = 0; 4 * i + 4 <= m; i++) line(4 * i + 1, 4 * i + 2, 4 * i + 2);
+        break;
+    case Topo::LineStripAdj:
+        for (uint32_t i = 0; i + 4 <= m; i++) line(i + 1, i + 2, i + 2);
+        break;
+    case Topo::TrisAdj:
+        for (uint32_t i = 0; 6 * i + 6 <= m; i++) tri(6 * i, 6 * i + 2, 6 * i + 4, 6 * i + 4);
+        break;
+    case Topo::TriStripAdj:   // (OpenGL's table 10.1; Vulkan's odd order (2i, 2i+4, 2i+2) is the same cycle)
+        for (uint32_t i = 0; 2 * i + 6 <= m; i++)
+            if (i % 2 == 0) tri(2 * i, 2 * i + 2, 2 * i + 4, 2 * i + 4);
+            else tri(2 * i + 2, 2 * i, 2 * i + 4, 2 * i + 4);
+        break;
     default:
         break;
     }
@@ -105,15 +119,17 @@ static void lists() {
     const Topo all[] = {Topo::Points, Topo::Lines, Topo::LineStrip, Topo::Tris, Topo::TriStrip, Topo::TriFan, Topo::LinesAdj,
                         Topo::LineStripAdj, Topo::TrisAdj, Topo::TriStripAdj, Topo::Patches, Topo::Quads};
     for (const Topo t : all) {
-        const bool conv = t == Topo::Tris || t == Topo::TriStrip || t == Topo::TriFan || t == Topo::Lines || t == Topo::LineStrip;
-        CHECK(convertible(t) == conv);
-        if (conv) CHECK(list_topology(t) == (t == Topo::Lines || t == Topo::LineStrip ? 1u : 3u));
+        CHECK(convertible(t) == (t == Topo::Tris || t == Topo::TriStrip || t == Topo::TriFan || t == Topo::Lines ||
+                                 t == Topo::LineStrip || adjacency(t)));
+        const bool lines = t == Topo::Lines || t == Topo::LineStrip || t == Topo::LinesAdj || t == Topo::LineStripAdj;
+        if (convertible(t)) CHECK(list_topology(t) == (lines ? 1u : 3u));
     }
     CHECK(restart_value(0) == 0xFFu && restart_value(1) == 0xFFFFu && restart_value(2) == 0xFFFFFFFFu);
     uint32_t seed = 777;
     const auto rnd = [&] { return seed = seed * 1664525u + 1013904223u; };
     long gap = 0;
-    for (const Topo t : {Topo::Tris, Topo::TriStrip, Topo::TriFan, Topo::Lines, Topo::LineStrip})
+    for (const Topo t : {Topo::Tris, Topo::TriStrip, Topo::TriFan, Topo::Lines, Topo::LineStrip, Topo::LinesAdj, Topo::LineStripAdj,
+                         Topo::TrisAdj, Topo::TriStripAdj})
         for (int itype = 0; itype < 3; itype++)
             for (int restart = 0; restart < 2; restart++)
                 for (int indexed = 0; indexed < 2; indexed++)

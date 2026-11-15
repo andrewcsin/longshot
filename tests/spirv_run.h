@@ -98,6 +98,14 @@ public:
     size_t storage_reads_at_zero{}; // (those at byte 0: past a range of fewer bytes than the read, the guards' clamped reads)
     size_t storage_writes_past{};   // (storage stores and atomics past a bound range)
     size_t atomics{};               // (storage and texel atomics run)
+    // (SubgroupVertex, reports/2026-11-14-subgroup-vertex.md) a vertex stage's other built-in inputs by BuiltIn (VertexIndex,
+    // InstanceIndex, BaseVertex, BaseInstance); Output variables are per invocation, as Private ones. And a subgroup of one active
+    // invocation: lane subgroup_lane of 32, the others not active. A shuffle or broadcast from another lane reads an invocation
+    // that is not active, undefined in SPIR-V: it gives the reader's own value and is counted
+    std::map<u32, u32> builtin_values;
+    u32 subgroup_lane{};
+    size_t subgroup_ops{};
+    size_t subgroup_undefined_reads{};
 
 private:
     struct Type {
@@ -341,8 +349,9 @@ private:
                     case spv::StorageClassInput: p.w = {BuiltinInput, w[1], 0, 0}; break;
                     case spv::StorageClassPushConstant: p.w = {PushSpace, w[1], 0, 0}; break;
                     case spv::StorageClassUniform: p.w = {UniformSpace, w[1], 0, 0}; break;
-                    case spv::StorageClassPrivate: privates.push_back({w[1], n > 3 ? w[3] : 0U}); break;   // (per invocation: RunEntry)
-                    default: break;   // (Workgroup, Output, PhysicalStorageBuffer: a load or store of one throws)
+                    case spv::StorageClassPrivate:
+                    case spv::StorageClassOutput: privates.push_back({w[1], n > 3 ? w[3] : 0U}); break;   // (per invocation: RunEntry)
+                    default: break;   // (Workgroup, PhysicalStorageBuffer: a load or store of one throws)
                     }
                     break;
                 }
@@ -384,6 +393,7 @@ private:
         case spv::Op::OpLine:
         case spv::Op::OpNoLine:
         case spv::Op::OpMemoryBarrier:
+        case spv::Op::OpControlBarrier:
             return false;
         default:
             return true;
@@ -456,9 +466,25 @@ private:
             return v;
         case BuiltinInput: {
             const auto builtin{static_cast<spv::BuiltIn>(builtins.at(p.w[1]))};
-            const std::array<u32, 3>& source{builtin == spv::BuiltInWorkgroupId ? workgroup : local};
-            if (builtin != spv::BuiltInWorkgroupId && builtin != spv::BuiltInLocalInvocationId) Fail("an input not run here");
-            for (u32 i = 0; i < words; ++i) v.w[i] = source.at(p.w[2] + i);
+            if (builtin == spv::BuiltInWorkgroupId || builtin == spv::BuiltInLocalInvocationId) {
+                const std::array<u32, 3>& source{builtin == spv::BuiltInWorkgroupId ? workgroup : local};
+                for (u32 i = 0; i < words; ++i) v.w[i] = source.at(p.w[2] + i);
+                return v;
+            }
+            const u32 lane{subgroup_lane};
+            switch (builtin) {   // (one active invocation, lane `lane` of 32: the masks count every lane, active or not)
+            case spv::BuiltInSubgroupLocalInvocationId: v.w[0] = lane; return v;
+            case spv::BuiltInSubgroupSize: v.w[0] = 32; return v;
+            case spv::BuiltInSubgroupEqMask: v.w[0] = 1u << lane; return v;
+            case spv::BuiltInSubgroupLtMask: v.w[0] = (1u << lane) - 1; return v;
+            case spv::BuiltInSubgroupLeMask: v.w[0] = lane == 31 ? ~0u : (2u << lane) - 1; return v;
+            case spv::BuiltInSubgroupGtMask: v.w[0] = lane == 31 ? 0u : ~((2u << lane) - 1); return v;
+            case spv::BuiltInSubgroupGeMask: v.w[0] = ~((1u << lane) - 1); return v;
+            default: break;
+            }
+            const auto it{builtin_values.find(static_cast<u32>(builtin))};
+            if (it == builtin_values.end() || words != 1) Fail("an input not run here");
+            v.w[0] = it->second;
             return v;
         }
         default:
@@ -576,6 +602,46 @@ private:
             case spv::Op::OpLine:
             case spv::Op::OpNoLine:
             case spv::Op::OpMemoryBarrier: break;   // (TexOrder: one invocation at a time, nothing to order)
+            case spv::Op::OpControlBarrier:   // (SubgroupVertex: a subgroup of one meets itself; other scopes are not run here)
+                if (base[in.w[0]].w[0] != static_cast<u32>(spv::ScopeSubgroup)) Fail("a control barrier wider than a subgroup");
+                ++subgroup_ops;
+                break;
+            case spv::Op::OpGroupNonUniformElect:
+            case spv::Op::OpGroupNonUniformAll:
+            case spv::Op::OpGroupNonUniformAny:
+            case spv::Op::OpGroupNonUniformAllEqual:
+            case spv::Op::OpGroupNonUniformBallot:
+            case spv::Op::OpGroupNonUniformBroadcastFirst:
+            case spv::Op::OpGroupNonUniformBroadcast:
+            case spv::Op::OpGroupNonUniformShuffle:
+            case spv::Op::OpGroupNonUniformShuffleXor:
+            case spv::Op::OpGroupNonUniformShuffleUp:
+            case spv::Op::OpGroupNonUniformShuffleDown: {   // (SubgroupVertex: lane subgroup_lane alone)
+                if (base[in.w[2]].w[0] != static_cast<u32>(spv::ScopeSubgroup)) Fail("a group operation not of a subgroup");
+                ++subgroup_ops;
+                using s64 = std::int64_t;
+                const s64 lane{subgroup_lane};
+                Val v{};
+                s64 source{lane};
+                switch (in.op) {
+                case spv::Op::OpGroupNonUniformElect: v.w[0] = 1; break;   // (the lowest active lane: this one)
+                case spv::Op::OpGroupNonUniformAll:
+                case spv::Op::OpGroupNonUniformAny: v.w[0] = get(in.w[3]).w[0] != 0; break;
+                case spv::Op::OpGroupNonUniformAllEqual: v.w[0] = 1; break;
+                case spv::Op::OpGroupNonUniformBallot: v.w[0] = get(in.w[3]).w[0] ? 1u << lane : 0u; break;
+                default:
+                    v = get(in.w[3]);
+                    if (in.op == spv::Op::OpGroupNonUniformBroadcast || in.op == spv::Op::OpGroupNonUniformShuffle)
+                        source = get(in.w[4]).w[0];
+                    else if (in.op == spv::Op::OpGroupNonUniformShuffleXor) source = lane ^ get(in.w[4]).w[0];
+                    else if (in.op == spv::Op::OpGroupNonUniformShuffleUp) source = lane - s64{get(in.w[4]).w[0]};
+                    else if (in.op == spv::Op::OpGroupNonUniformShuffleDown) source = lane + s64{get(in.w[4]).w[0]};
+                    if (source != lane) ++subgroup_undefined_reads;   // (not active, or past the subgroup: its own value)
+                    break;
+                }
+                r[in.w[1]] = v;
+                break;
+            }
             case spv::Op::OpBranch: pc = f.labels.at(in.w[0]); break;
             case spv::Op::OpBranchConditional: pc = f.labels.at(get(in.w[0]).w[0] ? in.w[1] : in.w[2]); break;
             case spv::Op::OpSwitch: {   // (a 32-bit selector: literal, label pairs after the default)
@@ -884,6 +950,16 @@ private:
                     const u32 x{get(in.w[4]).w[0]};
                     v.w[0] = FloatOfHalf(x & 0xffffu);
                     v.w[1] = FloatOfHalf(x >> 16);
+                    break;
+                }
+                case 75: {   // (FindUMsb, SubgroupVertex: the R2UR lowering's lowest ballot lane, through b & -b; -1 for 0)
+                    const Val& x{get(in.w[4])};
+                    for (u32 l = 0; l < lanes(in); ++l) {
+                        u32 msb{~0u};
+                        for (u32 b = 0; b < 32; ++b)
+                            if (x.w[l] >> b & 1) msb = b;
+                        v.w[l] = msb;
+                    }
                     break;
                 }
                 case 79:     // (NMin, NMax: a NaN operand gives the other)

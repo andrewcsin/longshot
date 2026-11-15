@@ -12,10 +12,12 @@ The code is in `gpu/vk`: `vk_rt.h` (the interface), `vk_rt_scene.cpp` (the accel
 
 ## Turning it on
 
-The Graphics tab has a **Ray tracing** section with four rows, each Off or On: Ray-traced ambient occlusion, Ray-traced
-sun shadows, Ray-traced global illumination and Ray-traced reflections. They are read once, at the start, so a change
-applies after a restart. A fifth row, **Reflections: max roughness** (Low, Medium, High, Max), sets how rough a surface
-may be and still reflect the scene; it applies at once ([Reflections](#reflections)).
+The Graphics tab has a **Ray tracing** section with four rows: Ray-traced ambient occlusion, Ray-traced sun shadows,
+Ray-traced global illumination and Ray-traced reflections. Whether each is on is read once, at the start, so turning one on
+or off applies after a restart. The AO's row has quality steps in place of On: Low, Medium, High and Ultra, which apply at
+once ([The AO in the game's SSAO image](#the-ao-in-the-games-ssao-image)); the others are Off or On. A fifth row,
+**Reflections: max roughness** (Low, Medium, High, Max), sets how rough a surface may be and still reflect the scene; it
+applies at once ([Reflections](#reflections)).
 
 `RX_VK_RT=<bits>` sets all four for one run and replaces the rows: 1 AO, 2 sun shadows, 4 GI, 8 reflections (15: all
 four; `0`: all off, whatever the rows say).
@@ -275,7 +277,7 @@ The sun's rays ask the solid classes with a back-face rule (a back face within 0
 ray may start under the structure's ground) and the cards and foliage in a second query without it: a leaf over a leaf
 shows the ray its back.
 
-What is written by default: R the traced AO in place of the SSAO; A the traced sun shadow in place of the static map
+What is written by default: R the traced AO in place of the SSAO (through the game's own SSAO image: below); A the traced sun shadow in place of the static map
 (the two agree to the texel on walls and roofs; the traced one has no blur and no 25 m range); G the game's cascades with
 native mesh shaders, the traced shadow too in compute mode (where the structure has the leaves); B the game's.
 `RX_VK_RT_CHANNELS` overrides it, a digit a channel.
@@ -320,6 +322,31 @@ Open: the night (the moon's direction) and held items not checked; AO from the d
 dynamic resolution and DLSS upscaling below the output size were not run. Without `VK_EXT_opacity_micromap` (or with
 `RX_VK_RT_OMM=0`) the plain ray-query build of `rt_ao_trace.comp` runs: checked with `RX_VK_RT_OMM=0`, the cards then
 whole triangles (Kokiri Forest's sun 92 % of the game's); a GPU without the extension was not tried.
+
+### The AO in the game's SSAO image
+
+The approach is from PR 815 by JayDeGoodz. The traced AO does not run beside the game's SSAO but in its place: the
+game's SSAO (a generate and four blurs, compute: `171c34b219c9c1a5`, `de8569e5db7cab73`, `bf75a6300919b337` in Kokiri
+Forest) is found by what it does, a compute dispatch writing one R8 storage image half the scene's size each way before
+the frame's combine, and from the frame after the traced AO first went into its image its dispatches are left out
+(`mask_ssao_stand_in`). Before the combine's draw (`mask_before_draw`) the AO alone runs its own trace, temporal and
+a-trous chain, and `rt_ao_ssao.comp` averages it down into that image (each texel the mean of the 2 x 2 scene texels
+that are not sky, deepened by `o + 1.5 o^2` as the mask's write does), so the combine's own upsample and blend take it as
+the game's. The sun's part stays after the combine. `RX_VK_RT_AO_INTO_SSAO=0` brings back the write over the mask's R,
+with the game's SSAO running too.
+
+The AO row's steps, with `AO_RAYS` as tuned (2):
+
+| Step | Rays a texel | The AO's pass |
+|---|---|---|
+| Ultra | 2 | the scene's size |
+| High | 1 | the scene's size |
+| Medium | 2 | half the scene's size each way, the size of the game's SSAO image itself (with `AO_INTO_SSAO=0`, which writes the mask at its size: High's) |
+| Low | 1 | half the scene's size each way |
+| Off | none | the game's own SSAO runs |
+
+The step is read every frame; `RX_VK_RT_AO_QUALITY=<0-4>` holds one for a run, and Ultra is the step when `RX_VK_RT`
+turns the AO on with the row at Off.
 
 ## Global illumination
 
@@ -456,6 +483,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_TUNE=<file>` | AO and sun shadows: `NAME=value` lines (the switches without `RX_VK_RT_`, and `BITS`), read every 20 frames |
 | `RX_VK_RT_GI_CTL=<file>`, `RX_VK_RT_REFL_CTL=<file>` | GI's and the reflections' switches while the game runs: words such as `off`, `on`, `view=gi`, `add=2`, `rough=0.35`, `clock=22` (the world clock set to that hour, as the Cheats page does; an area takes it when it loads again), read once a frame (the heads of `vk_rt_gi.cpp` and `vk_rt_refl.cpp` list them) |
 | `RX_VK_RT_AO_STRENGTH`, `RX_VK_RT_AO_RADIUS`, `RX_VK_RT_AO_FALLOFF` | the AO's darkness (1), reach (0.8 m) and falloff (0.5) |
+| `RX_VK_RT_AO_QUALITY=<0-4>`, `RX_VK_RT_AO_INTO_SSAO=0` | the AO's step over the row's (0 Off to 4 Ultra); the AO written over the mask's R after the combine, the game's SSAO running too, instead of into the game's SSAO image (1) |
 | `RX_VK_RT_SUN_SOFT`, `RX_VK_RT_SUN_GATE=<lo>,<hi>[,<on>,<off>]` | the sun's angular radius (0.5 degrees); the gate (0.25, 0.4, 1.15, 1.25; `0`: no gate) |
 | `RX_VK_RT_SUN_KEEP=1` | debug: the traced sun shadow added to the game's (the darker of the two) instead of in its place (0, the default) |
 | `RX_VK_RT_CHANNELS=<rgba>`, `RX_VK_RT_FORCE=r,g,b,a` | what goes into each mask channel; a channel forced to a value |

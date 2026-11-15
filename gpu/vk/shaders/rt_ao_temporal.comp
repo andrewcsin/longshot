@@ -36,7 +36,7 @@ void main() {
     }
     float count = 1.0;
     if ((u.size_frame.w & kFlagHistory) != 0) {
-        const vec3 P = world_of(vec2(g), texelFetch(scene_depth, g, 0).r);
+        const vec3 P = world_of(vec2(g), texelFetch(scene_depth, depth_texel(g, textureSize(scene_depth, 0)), 0).r);
         const vec3 s = screen_of(u.prev_view_proj, P);   // (xy: the texel then; z: its view depth then)
         if (s.z > 0.0) {
             const vec2 at = s.xy - 0.5;

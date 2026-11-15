@@ -23,7 +23,8 @@ layout(binding = 0, std140, row_major) uniform RtMaskParams {
                            // this is not a hit, m)
     vec4 extra2;           // (x: the cards' and the foliage's query starts this far along the sun's ray, m; y: and this per m of view depth;
                            // z: the sun gate's sums take texels nearer than this, m; w: the traced sun hands over to the game's from this depth to twice it)
-    vec4 extra3;           // (z: the AO's deep occlusion deepened, o + z o^2; x, y, w: unused)
+    vec4 extra3;           // (z: the AO's deep occlusion deepened, o + z o^2; w: scene texels each way to one of the pass's, 0 or 1
+                           // the scene's size: depth_texel; x, y: unused)
 } u;
 
 // (a channel of the mask: left as the game made it, the AO or the sun's visibility in its place, or the darker of the two)
@@ -39,6 +40,13 @@ const int kDebugNone = 0, kDebugWorld = 1, kDebugNormal = 2, kDebugAO = 3, kDebu
 ivec2 quarter_texel() {
     const int phase = u.size_frame.z & 3;
     return ivec2(phase == 1 || phase == 2 ? 1 : 0, phase == 1 || phase == 3 ? 1 : 0);
+}
+
+/// The depth buffer's texel under one of the pass's: the pass may run at a fraction of the scene's size (extra3.w scene texels
+/// each way to one of its: 2 for the AO's Medium and Low steps, vk_rt_mask.cpp ao_quality; 0 or 1 the scene's size)
+ivec2 depth_texel(ivec2 p, ivec2 depth_size) {
+    const int s = max(int(u.extra3.w), 1);
+    return min(p * s + (s >> 1), depth_size - 1);
 }
 
 vec2 texel_uv(vec2 texel) { return (texel + 0.5) * u.depth_ab.zw; }

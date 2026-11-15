@@ -448,7 +448,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | HDR contrast | 50% to 200% around mid grey, in steps of 5 (while HDR is on) | 100% |
 | | HDR tone mapper | Vanilla (the game's curve), PsychoV35 (RenoDX's; with HDR set to Native). Compatible DLSS/DLAA, FSR 4/native AA and shared-chain FSR 3.1 upscaling run automatically; `RX_VK_PSYCHOV35_DLSS=0` disables that compatibility route. Off and the spatial/FXAA TAAU replacement support PsychoV35 directly. FSR 3.1 FG remains separately opt-in and 2x only; legacy own-input FSR upscaling remains unsupported | Vanilla |
 | | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x |
-| | Ray-traced ambient occlusion | Off, On (after a restart; a GPU with ray tracing) | Off |
+| | Ray-traced ambient occlusion | Off, Low, Medium, High, Ultra (Off and on after a restart, the others at once; a GPU with ray tracing) | Off |
 | | Ray-traced sun shadows | Off, On (after a restart; a GPU with ray tracing) | Off |
 | | Ray-traced global illumination | Off, On (after a restart; a GPU with ray tracing) | Off |
 | | Ray-traced reflections | Off, On (after a restart; a GPU with ray tracing) | Off |

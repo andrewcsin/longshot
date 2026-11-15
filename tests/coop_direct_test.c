@@ -373,9 +373,14 @@ static CoopView view_of(Player *p) {
     coop_sess_view(p->sess, &v);
     return v;
 }
+// In the room, and the other members' co-op version numbers are here and match (host/coop.c's gate: until then a game sends nothing to a member and takes
+// nothing of it, which takes the round trip of the first BUILD, and a few of them at 30 % loss): the moment from which messages are sent and counted.
 static int in_room(Player *p, int members) {
     CoopView v = view_of(p);
-    return v.state == COOP_JOINED && v.n == members;
+    if (v.state != COOP_JOINED || v.n != members) return 0;
+    for (int i = 0; i < v.n; i++)
+        if (v.member[i].id != v.self && v.member[i].compat != COOP_COMPAT_SAME) return 0;
+    return 1;
 }
 static int member_id(Player *of, Player *who) { return view_of(who).self; (void)of; }
 static void give_consent(Player *p, unsigned mask) {

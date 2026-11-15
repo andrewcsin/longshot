@@ -102,7 +102,7 @@ def main():
     if "fan_indirect::rewrite_count(count_rewrite_on(), fan_way)) {" not in gate:
         raise SystemExit("draw(): the count rewrite's gate is not rewrite_count(count_rewrite_on(), fan_way)")
     i_at = once(body, "\n    if (d.indirect) {\n", "the indirect draw") + 1
-    i_end = body.index("\n    } else if (d.indexed) {", i_at) + 1
+    i_end = body.index("\n    } else if (", i_at) + 1   # (to draw()'s next branch: ProvokingFirst's list, then the indexed draw)
     indirect = body[i_at:i_end] + "    }\n"
     for indexed, rec in (("true", "count_draws::record_bytes(true)"), ("false", "count_draws::record_bytes(false)")):
         site = ("if (fan_way == fan_indirect::Way::Split)", "fan_indirect_split(cmd, %s, count_records ? count_records : args," % indexed,

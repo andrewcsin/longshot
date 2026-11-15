@@ -48,6 +48,10 @@ def import_excerpts(root, legacy=False):
             start = apple.index("auto& " + name + " = *new ")
             types += apple[start:apple.index(";", start) + 1] + "\n"
         types += "int darwin_guest_imported(uint64_t lo, uint64_t hi);\n"
+    # (main's #223) imports_give_back's head takes what it frees off evicted_import_bytes: its real declaration
+    if "uint64_t evicted_import_bytes" in memory:
+        start = memory.index("uint64_t evicted_import_bytes")
+        types += memory[start:memory.index(";", start) + 1] + "\n"
     start = memory.index("constexpr VkBufferUsageFlags kUsage =")
     code = memory[start:memory.index(";", start) + 1] + "\n"
     code += block(memory, "void destroy_import_buffer(") + "\n"

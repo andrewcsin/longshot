@@ -308,7 +308,7 @@ enum class Sw : unsigned {
     astc_on_cpu, batch_submits, compute_builds_serial, pcache_fetch_lock, split_before_draw, ub_snapshot, split_ub_flush,
     occ_copy, mirrors, fsr4_tune, position_invariant, equal_depth_bias, cap_spare_max, staging_keep, workers, acquire_ahead,
     mesh_fallback_strict_fmul, bc_copy_per_layer,
-    fetch_bounds, nan_bits, gather_offset, set_for_tables,   // (device_policy_fixes_env's four)
+    fetch_bounds, nan_bits, gather_offset, set_for_tables, set_for_lengths,   // (device_policy_fixes_env's five)
     count
 };
 
@@ -372,6 +372,18 @@ struct DevicePolicy {
     // the translation: the SPIR-V and the program cache's stamp are the same either way. MoltenVK's driver only.
     // RX_VK_SET_FOR_TABLES. Read (vk_draw.cpp layout_pushes)
     bool set_for_tables = false;
+    // A program whose SPIR-V reads a storage buffer's length (OpArrayLength) in any stage gets an ordinary descriptor set instead
+    // of a pushed one (vk_draw.cpp layout_pushes; each stage's note: Stage::array_length, made with spirv_lengths.h). MoltenVK
+    // 1.4.2 writes the buffer sizes SPIRV-Cross reads for OpArrayLength in a discretely bound set only when a set is bound
+    // (MVKCommandEncoderState.mm bindDescriptorSets), never when one is pushed (pushDescriptorSet), and binds every push set
+    // discretely: each pushed storage buffer's length read 0 whatever its range, where an ordinary set's (a Metal 3 argument
+    // buffer with its own sizes) was exact (a GPU check on an M4 Max, reports/2026-11-14-null-range-probe.md). The back end
+    // measures storage buffers in its global memory search (spirv_emit_context.cpp DefineGlobalMemoryFunctions:
+    // native_global_bounds' candidates and every single storage buffer), so in a pushed program no buffer ever held a global
+    // address: its global stores and atomics were dropped, the atomics returned 0, and loads the page table does not serve read
+    // 0. Not a change to the translation: the SPIR-V and the program cache's stamp are the same either way. MoltenVK's driver
+    // only. RX_VK_SET_FOR_LENGTHS. Read (vk_draw.cpp layout_pushes)
+    bool set_for_lengths = false;
     // AMD's Windows driver: its compiler gets fragment-stage subgroup shuffles wrong, a basket in Link's house drew as a
     // white blob; broadcasts and selects there instead. RX_VK_FRAG_SHUFFLE_FALLBACK, read at the site. Read
     // (vk_shader.cpp make_profile; in the program cache's stamp)
@@ -653,6 +665,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.fetch_bounds = !f.nvidia();
     p.nan_bits = f.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY && f.driver_info && std::strstr(f.driver_info, "proprietary shader compiler");
     p.set_for_tables = f.driver_id == VK_DRIVER_ID_MOLTENVK;
+    p.set_for_lengths = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     p.mesh_fallback_strict_fmul = p.nan_bits;
     p.bc_copy_per_layer = f.amd_win();
     switch (f.driver_id) {
@@ -859,6 +872,7 @@ template <class Get> void device_policy_fixes_env(DevicePolicy& p, Get get) {
     over(Sw::nan_bits, "RX_VK_NAN_BITS", p.nan_bits);
     over(Sw::gather_offset, "RX_VK_GATHER_OFFSET", p.gather_offset);
     over(Sw::set_for_tables, "RX_VK_SET_FOR_TABLES", p.set_for_tables);
+    over(Sw::set_for_lengths, "RX_VK_SET_FOR_LENGTHS", p.set_for_lengths);
 }
 
 /// One line of the block, built in a buffer under 900 characters whatever it is given (a long driverInfo is cut short)
@@ -913,6 +927,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("bc_copy_per_layer", p.bc_copy_per_layer, p.set(Sw::bc_copy_per_layer), "0x800161");
         l.flag("gather_offset", p.gather_offset, p.set(Sw::gather_offset));
         l.flag("set_for_tables", p.set_for_tables, p.set(Sw::set_for_tables));
+        l.flag("set_for_lengths", p.set_for_lengths, p.set(Sw::set_for_lengths));
         l.flag("frag_shuffle_fallback", p.frag_shuffle_fallback);
         l.flag("position_invariant", p.position_invariant, p.set(Sw::position_invariant));
         l.add(" equal_depth_bias=%g%s", (double)p.equal_depth_bias, p.set(Sw::equal_depth_bias) ? "*" : "");

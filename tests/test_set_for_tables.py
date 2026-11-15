@@ -48,6 +48,8 @@ namespace mkwvk {
 struct Stage {
     VkShaderStageFlagBits vk_stage = VK_SHADER_STAGE_COMPUTE_BIT;
     Shader::Info info;
+    // (its SPIR-V seen, no OpArrayLength: set_for_lengths, tests/test_set_for_lengths.py, leaves these layouts to set_for_tables)
+    mutable int8_t array_length = 0;
 };
 struct Program {
     std::vector<Stage> stages;

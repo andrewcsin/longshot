@@ -1101,9 +1101,10 @@ bool create_device() {
         device_policy_fixes_env(dev.policy, [](const char* name) -> const char* { return getenv(name); });
         native_zstd_default.store(dev.policy.native_zstd_keep_core ? 2 : 1, std::memory_order_release);
         logf("vk: vendor fixes for %s (%s): out-of-bounds texel fetches 0 %d, NaN tests by bits %d, gather offset %d, "
-             "storage buffer tables in descriptor sets, not pushed %d",
+             "storage buffer tables in descriptor sets, not pushed %d, programs reading storage buffer lengths in descriptor sets, "
+             "not pushed %d",
              dev.driver.driverName, dev.driver.driverInfo, (int)dev.policy.fetch_bounds, (int)dev.policy.nan_bits,
-             (int)dev.policy.gather_offset, (int)dev.policy.set_for_tables);
+             (int)dev.policy.gather_offset, (int)dev.policy.set_for_tables, (int)dev.policy.set_for_lengths);
 #if defined(__APPLE__)
         // (MoltenVK's sets are argument buffers unless this turns them off: then it binds every set's resources one by one, and
         // SPIRV-Cross cannot translate a storage buffer table there either, set_for_tables or not)
@@ -2333,6 +2334,7 @@ void mkwvk_close_asked(void) {
     programs_census_log("close");
     perf_report_final(-1);    // (the performance summary's last: ExitProcess is _exit on Linux, so no atexit runs there)
     descriptor_arrays_log("close");   // (the indexed descriptor arrays of the programs translated or read: vk_programs.cpp)
+    draw_layouts_report();    // (MoltenVK: the programs given a set for their storage buffer lengths)
     module_ids_flush();
     page_table_census_log("close");   // (the guest pools the page table cannot reach: how many came, vk_memory.cpp)
     page_table_check_close();         // (RX_VK_GP_TABLE: its bindings covered, and with =2 the loads checked, vk_draw.cpp)

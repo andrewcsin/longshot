@@ -19,6 +19,7 @@
 
 #include "../gpu/vk/fallback_size_policy.h"   // (program_cache_save and _read note each stage's phis)
 #include "../gpu/vk/fallback_lanes.h"         // (and whether it has no subgroup instruction)
+#include "../gpu/vk/spirv_lengths.h"          // (and whether it reads a storage buffer's length)
 #ifdef _WIN32
 #include <io.h>
 #else

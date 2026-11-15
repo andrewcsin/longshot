@@ -932,16 +932,37 @@ VkFormat supported_vertex_format(VkFormat f) {
 // (+ the guest page table's address, a task draw's first, and the fallback's two buffer addresses)
 constexpr uint32_t kPushSize = Shader::Backend::SPIRV::MESH_FALLBACK_PUSH_END;
 
+/// (longshot) The programs given a set for their storage buffer lengths (set_for_lengths): all of them, and those of them decided
+/// before their code was read (draw_layouts_report logs both at close)
+std::atomic<int64_t> st_sets_for_lengths{0}, st_sets_for_lengths_unread{0};
+
 /// Whether a program's set is pushed (VK_KHR_push_descriptor) or allocated from the recording's pool (bind_descriptors): pushed
 /// where the device pushes and the set fits its limit, but not, with dev.policy.set_for_tables (MoltenVK: device_policy.h), a set that
 /// has an array of storage buffers. The SPIR-V back end declares each storage buffer array once per typed view at its one binding
 /// (spirv_emit_context.cpp DefineSsbos), the only arrays it aliases: a texture array is one variable at its binding, and a
-/// constant buffer one variable whatever its count. bindings: the set's, as ensure_layout makes them; total: their descriptors
-bool layout_pushes(const std::vector<VkDescriptorSetLayoutBinding>& bindings, uint64_t total) {
+/// constant buffer one variable whatever its count. Nor, with dev.policy.set_for_lengths (MoltenVK), a program whose SPIR-V reads a
+/// storage buffer's length in any stage (Stage::array_length). A stage whose SPIR-V has not been seen yet, a compute program read
+/// from the cache without its code, is taken to read one where it uses global memory: the back end measures storage buffers only
+/// in its global memory search (spirv_emit_context.cpp DefineGlobalMemoryFunctions) and in segmented variants, which the cache
+/// never keeps (vk_progcache.cpp program_cache_save). p: the program; bindings: its set's, as ensure_layout makes them; total: their
+/// descriptors
+bool layout_pushes(const Program& p, const std::vector<VkDescriptorSetLayoutBinding>& bindings, uint64_t total) {
     if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR || total > dev.max_push_descriptors) return false;
     if (dev.policy.set_for_tables)
         for (const VkDescriptorSetLayoutBinding& b : bindings)
             if (b.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && b.descriptorCount > 1) return false;
+    if (dev.policy.set_for_lengths) {
+        bool seen = false, unread = false;
+        for (const Stage& st : p.stages) {
+            seen |= st.array_length > 0;
+            unread |= st.array_length < 0 && st.info.uses_global_memory;
+        }
+        if (seen || unread) {
+            st_sets_for_lengths++;
+            if (!seen) st_sets_for_lengths_unread++;
+            return false;
+        }
+    }
     return true;
 }
 
@@ -964,7 +985,7 @@ void ensure_layout(Program& p) {
         add(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, st.vk_stage, st.info.texture_descriptors);
         add(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, st.vk_stage, st.info.image_descriptors);
     }
-    p.push = layout_pushes(bindings, total);
+    p.push = layout_pushes(p, bindings, total);
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     if (p.push) li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
     li.bindingCount = (uint32_t)bindings.size();
@@ -13265,6 +13286,13 @@ std::string load_fallback_path() {
     return notes.substr(0, notes.find_last_of("\\/") + 1) + "longshot_load_start.txt";
 }
 void program_layout(Program& p) { ensure_layout(p); }
+void draw_layouts_report() {
+    if (!dev.policy.set_for_lengths) return;
+    logf("vk: storage buffer lengths (RX_VK_SET_FOR_LENGTHS): %lld programs given a descriptor set, not pushed, because a stage "
+         "reads a storage buffer's length, which MoltenVK leaves 0 in a pushed set (%lld of them laid out before their code was "
+         "read, by their global memory use)",
+         (long long)st_sets_for_lengths.load(), (long long)st_sets_for_lengths_unread.load());
+}
 std::vector<std::pair<uint64_t, uint64_t>> compute_variants_learned() { return compute_variants_read(); }
 void pipeline_cache_close() {
     try {   // (with the fetch lock on, bounded: a build stuck in the driver costs the play file, not the close)

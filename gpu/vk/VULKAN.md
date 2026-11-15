@@ -138,6 +138,12 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   to maxDrawCount, which a plain `vkCmdDraw(Indexed)Indirect` then draws, each record with its own draw index. A pass break
   a count draw; a `vk: count draws` line with the frame statistics counts them (`RX_VK_COUNT_REWRITE=1`: the rewrite on a
   device with the feature too, to compare). Windows and Linux call the driver's count draw on every device, as before.
+  The mesh fallback's count draws (no dispatch takes a count) use the same shader
+  (`count_draws::mesh()`: a record's count word copied, then `{count, 1, 1}`, `{0, 0, 0}` past the count) on every device
+  the fallback draws on: then, in one pass break, each record runs its task and mesh dispatches as a single draw does, with
+  draw index `i` pushed (`MESH_DRAW_ID_PUSH_OFFSET`: a GLCompute stage has no `DrawIndex`) and its own record as the task's
+  first, the allocator kept so its draw command covers only its records, and one `vkCmdDrawIndirect` of maxDrawCount
+  commands draws them in record order (`fallback_record_count`).
 - **Descriptors**: one set in Eden's order, pushed (`VK_KHR_push_descriptor`) when it fits (on MoltenVK not a set with a
   storage buffer table or a stage with more than 8 storage images and storage texel buffers, `vk_vendor.h`
   `set_for_tables`: Metal takes 8 read_write textures a function outside an argument buffer; nor a program whose SPIR-V

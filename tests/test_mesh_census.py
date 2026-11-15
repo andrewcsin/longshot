@@ -89,9 +89,12 @@ def main():
     record = block(draw, "bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {")
     require("const uint64_t census = mesh_census_row(p);" in record and "(uint32_t)census, (uint32_t)(census >> 32)" in record,
             "fallback_record: the census row is not in the header")
-    for reason in ("kLostCount", "kLostDescriptors", "kLostBuffers", "kLostCompiling", "kLostRefused", "kLostArena", "kLostConverted",
-                   "kLostBind"):
+    for reason in ("kLostDescriptors", "kLostBuffers", "kLostCompiling", "kLostRefused", "kLostArena", "kLostConverted", "kLostBind"):
         require("mesh_lost(" in record and reason in record, "fallback_record: %s not counted" % reason)
+    # (MeshCountDraws: a count draw is drawn, fallback_record_count; what it cannot bind or rewrite is counted, loudly)
+    counted = block(draw, "bool fallback_record_count(VkCommandBuffer cmd, Program& p, const DrawArgs& d, FallbackBuffers& f) {")
+    for reason in ("kLostRecords", "kLostRewrite", "kLostArena", "kLostRefused", "kLostBind"):
+        require(reason in counted, "fallback_record_count: %s not counted" % reason)
     require("mesh_tally.groups_past++" in record, "fallback_record: a direct mesh-only draw past the slots not counted")
     body = block(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
     require("mesh_count(d);" in body[:body.index("mesh_indirect_convert(cmd, d);")], "draw: the game's mesh draws not counted at its entry")

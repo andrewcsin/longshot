@@ -38,6 +38,10 @@ constexpr u32 GUEST_PAGES_PUSH_OFFSET = sizeof(RescalingLayout) + sizeof(RenderA
 // (longshot) a task program's first workgroup: NVN draws tasks [first, first + count), Vulkan from 0. The address of the draw's first
 // (a u32, 16 bytes per draw of an indirect draw, read at + DrawIndex * 16) is pushed here
 constexpr u32 MESH_FIRST_PUSH_OFFSET = GUEST_PAGES_PUSH_OFFSET + 8;
+// (longshot, MeshCountDraws) a fallback task or mesh stage's draw index (a GLCompute stage has no DrawIndex): a u32 in the 4 bytes
+// after the fallback's first, in the same 8-byte slot (a fallback task program's first is a u32), so no offset after it moves.
+// vk_draw.cpp pushes 0 for a single draw and i for record i of a count draw; only stages that load DrawID declare it
+constexpr u32 MESH_DRAW_ID_PUSH_OFFSET = MESH_FIRST_PUSH_OFFSET + 4;
 // (longshot) the mesh shader fallback's buffers, after it: the task payloads and the vertex records (u64 device addresses).
 // Paths without the fallback never push them.
 constexpr u32 MESH_FALLBACK_PUSH_OFFSET = MESH_FIRST_PUSH_OFFSET + 8;

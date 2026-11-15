@@ -150,7 +150,9 @@ def main():
         raise SystemExit("a task draw loses its direct or GPU-provided starting workgroup")
     if "if (p.fallback && d.mesh && !fallback_record(cmd, p, d)) {" not in draw:
         raise SystemExit("the fallback dispatches do not run before the pass")
-    if "vkCmdDrawIndirect(cmd, fallback_draw_records, 0, 1, sizeof(VkDrawIndirectCommand));" not in draw:
+    # (MeshCountDraws: a single draw's command is the records' header, a count draw's are its maxDrawCount commands in the arena)
+    if "vkCmdDrawIndirect(cmd, fallback_draw_records, fallback_draw_offset + (VkDeviceSize)i * sizeof(VkDrawIndirectCommand)," not in draw \
+            or "fallback_draw_id = 0, fallback_draw_offset = 0, fallback_draw_count = 1;" not in draw:
         raise SystemExit("the fallback is not drawn from the records' header as an indirect draw")
     if "fallback_payload_address" not in draw or "MESH_FALLBACK_PAYLOAD_PUSH_OFFSET" not in draw:
         raise SystemExit("the fallback's buffer addresses are not pushed")

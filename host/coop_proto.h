@@ -23,7 +23,7 @@ enum {
     COOP_MAGIC = 0x434E,         // bytes 4E 43
     COOP_PROTO = 2,              // protocol major: a relay and a client talk only when it is equal
     COOP_HDR_LEN = 24,
-    COOP_MAX_DGRAM = 1200,       // a datagram's size at most: it crosses any path without fragmenting
+    COOP_MAX_DGRAM = 1200,       // the largest datagram a game or a relay takes in (a build that sends up to this still arrives)
     COOP_MAX_PAYLOAD = COOP_MAX_DGRAM - COOP_HDR_LEN,
     COOP_TAG_LEN = 8,
     COOP_KEY_LEN = 16,           // the locator, which keys the tags
@@ -39,7 +39,14 @@ enum {
     COOP_ENV_HDR = 13,           // u8 envelope version, u64 session, u32 counter
     COOP_ENV_MAC = 16,
     COOP_ENV_OVERHEAD = COOP_ENV_HDR + COOP_ENV_MAC,
-    COOP_MAX_MESSAGE = COOP_MAX_PAYLOAD - COOP_ENV_OVERHEAD - 1,   // a player message's bytes after its kind, at most
+    COOP_MAX_MESSAGE = COOP_MAX_PAYLOAD - COOP_ENV_OVERHEAD - 1,   // a player message's bytes after its kind, at most taken in
+    // What this game sends: no datagram above COOP_SEND_DGRAM bytes, 1128 bytes as an IPv4 packet and 1148 as an IPv6 one. A
+    // 1200-byte datagram (1228 bytes as a packet) is lost on the paths that carry no more than 1200: a tunnel under a home line
+    // (DS-Lite, PPPoE), a VPN inside a VPN. Small messages cross such a path and the full flag sections of a join do not, so
+    // the room never completes there. The largest datagram any layer makes is a reliable event's part (COOP_EVENT_HEAD +
+    // COOP_EVENT_PART bytes of message, 1099 of datagram); a flag section is cut to the same size.
+    COOP_SEND_DGRAM = 1100,
+    COOP_SEND_MESSAGE = COOP_SEND_DGRAM - COOP_HDR_LEN - COOP_ENV_OVERHEAD - 1,   // 1046 bytes after the kind
 };
 
 // Datagram types. CONNECT .. LEAVE and KICK are between a client and the relay, DATA carries the players' messages.

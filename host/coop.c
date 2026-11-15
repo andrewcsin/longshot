@@ -1864,7 +1864,7 @@ static void flush_outbox(CoopSess *s) {
 
 int coop_sess_send(CoopSess *s, int member, uint8_t kind, const void *bytes, size_t n) {
     if (kind == COOP_K_EVENT || kind == COOP_K_EVENT_ACK || kind == COOP_K_PATH || kind == COOP_K_BUILD ||
-        !__atomic_load_n(&s->pub_joined, __ATOMIC_ACQUIRE) || n > COOP_MAX_MESSAGE || member < 0 ||
+        !__atomic_load_n(&s->pub_joined, __ATOMIC_ACQUIRE) || n > COOP_SEND_MESSAGE || member < 0 ||
         (member > COOP_MAX_MEMBERS && member != COOP_DST_ALL))
         return 0;
     coop_lock(&s->lock);

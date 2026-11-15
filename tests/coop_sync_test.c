@@ -60,7 +60,7 @@ static uint32_t rnd(void) {
 
 // ---- a fake game: its flags, in the categories of the real one
 
-enum { MAX_FLAGS = 600, MAX_PLAYERS = 6, RUPEE = 0x52555045, ARROWS = 0x4152524F, KEYS_FOREST = 0x4B455901, KEYS_WATER = 0x4B455902 };
+enum { MAX_FLAGS = 8000, MAX_PLAYERS = 6, RUPEE = 0x52555045, ARROWS = 0x4152524F, KEYS_FOREST = 0x4B455901, KEYS_WATER = 0x4B455902 };
 
 typedef struct {
     uint32_t hash;
@@ -214,14 +214,19 @@ typedef struct {
     int only[9];                   // by sender id: deliver its messages to this member only (0: as addressed)
     int mute[9];                   // by sender id: deliver none of its messages
     unsigned sent, lost;
+    unsigned mtu, biggest, too_big;   // mtu: the path drops a datagram above this size (0: none); biggest: the largest datagram sent
     Packet *log;                   // when set: the last log_cap messages of the members up to log_ids, for replays
     unsigned log_cap, log_n;
     int log_ids;
 } Net;
 
+// A message's datagram on the wire: the header, the envelope (version, session, counter, tag), the kind byte and the message.
+#define DGRAM_OVER ((unsigned)(COOP_HDR_LEN + COOP_ENV_OVERHEAD + 1))
+
 static int net_send(int member, uint8_t kind, const uint8_t *bytes, size_t n, void *user) {
     Net *net = user;
     if (n > sizeof net->q[0].b) return 0;
+    if (n + DGRAM_OVER > net->biggest) net->biggest = (unsigned)(n + DGRAM_OVER);
     if (net->n == net->cap) {
         int nc = net->cap ? net->cap * 2 : 256;
         Packet *nq = realloc(net->q, (size_t)nc * sizeof *nq);
@@ -243,6 +248,10 @@ static void deliver_one(Net *net, const Packet *p, uint64_t now) {
         Game *g = net->games[i];
         if (!g || !net->present[i] || g->id == p->from || (p->to && p->to != g->id)) continue;
         if (p->from >= 1 && p->from <= 8 && (net->mute[p->from] || (net->only[p->from] && net->only[p->from] != g->id))) continue;
+        if (net->mtu && (unsigned)p->n + DGRAM_OVER > net->mtu) {   // a path that cannot carry it: nothing arrives, however often it is sent
+            net->too_big++;
+            continue;
+        }
         if (rnd() % 100 < net->loss) {
             net->lost++;
             continue;
@@ -496,6 +505,46 @@ static void check_rooms(unsigned loss, int players, int late) {
            late ? " (one joins late)" : "", loss, applied, net.lost, net.sent);
     for (int i = 0; i < players; i++) game_free(&g[i]);
     free(net.q);
+}
+
+// ---- 3b. a path that carries only small datagrams
+
+// A player on a 1200-byte tunnel (DS-Lite, PPPoE, a VPN inside a VPN) loses every datagram above 1100 bytes of UDP (a
+// 1128-byte IP packet leaves room): small messages arrive and the big ones never do, so the digests keep asking and the same
+// full sections keep being lost. A section is one of 64 buckets of the flag table (about twelve thousand flags); it fills a
+// datagram once a save has about 110 of its flags set, which is a late-game save. This game sends no datagram above what
+// such a path carries, and the member behind it still ends with the whole union.
+static void check_small_path(void) {
+    enum { PATH_DGRAM = 1100 };
+    const uint64_t rng_before = rng;   // (the network draws from the stream: the tests after this one keep their sequences)
+    Net net = {.mtu = PATH_DGRAM};
+    Game g[2];
+    for (int i = 0; i < 2; i++) {
+        game_init(&g[i], i + 1, 0xB100 + (uint64_t)i);
+        defaults(&g[i], i == 0);
+        net.games[i] = &g[i];
+        net.present[i] = 1;
+    }
+    for (int i = 0; i < 2; i++)                                             // 7,400 more progress flags in both tables
+        for (uint32_t h = 0x5000; h < 0x5000 + 7400; h++) flag_add(&g[i], COOP_CAT_PROGRESS, h, 0, -1);
+    for (int k = 0; k < 300; k++) g[0].f[k].value = 1;
+    for (int k = 300; k < 364; k++) g[0].f[k].value = 1 + (k % 4);          // 64 items
+    for (int k = 391; k < g[0].n; k++) g[0].f[k].value = 1;                 // and the 7,400: a late-game save, about 120 set flags in each of the 64 sections
+    uint64_t now = 1000;
+    net_roster(&net, "SMALL1", now);
+    now = run(&net, now, 30000);
+    int32_t want[MAX_FLAGS] = {0};
+    for (int k = 0; k < g[0].n; k++)
+        if (!coop_cat_is_pool(g[0].f[k].cat)) want[k] = g[0].f[k].value;
+    Game *gs[2] = {&g[0], &g[1]};
+    CHECK(net.biggest <= PATH_DGRAM, "a datagram of %u bytes was sent: a path that carries %d drops it", net.biggest, PATH_DGRAM);
+    CHECK(!net.too_big, "%u datagrams were lost to the path's size", net.too_big);
+    CHECK(union_holds(gs, 2, want, 0xF), "the member behind the small path lacks part of the maker's flags");
+    printf("coop-sync-test: small path (%d-byte datagrams): the largest sent is %u bytes, %u dropped for size, the joiner holds the union\n",
+           PATH_DGRAM, net.biggest, net.too_big);
+    for (int i = 0; i < 2; i++) game_free(&g[i]);
+    free(net.q);
+    rng = rng_before;
 }
 
 // ---- 4. rules and modes
@@ -3731,6 +3780,7 @@ int main(int argc, char **argv) {
     check_rooms(0, 2, 1);
     check_rooms(30, 4, 1);
     check_rooms(30, 4, 0);
+    check_small_path();
     check_rules();
     check_keys();
     check_carry_over();

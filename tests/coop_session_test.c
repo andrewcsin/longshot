@@ -1136,8 +1136,9 @@ static void check_process(const char *server, unsigned drop, Player *alice, uint
     CHECK(alice->got - alice_before >= min, "Alice got messages from the process: %u", alice->got - alice_before);
     *first += 200;
     static uint8_t too_long[COOP_MAX_MESSAGE + 1];
-    CHECK(coop_send_to(1, COOP_K_TEST, "abc", 3) && !coop_send_to(0, COOP_K_TEST, "abc", 3) && !coop_send(COOP_K_TEST, too_long, sizeof too_long),
-          "coop_send_to takes a member, a message that is too long is refused");
+    CHECK(coop_send_to(1, COOP_K_TEST, "abc", 3) && !coop_send_to(0, COOP_K_TEST, "abc", 3) && !coop_send(COOP_K_TEST, too_long, COOP_SEND_MESSAGE + 1) &&
+              !coop_send(COOP_K_TEST, too_long, COOP_MAX_MESSAGE),
+          "coop_send_to takes a member, a message above what this game sends (a datagram a 1200-byte path carries) is refused");
     CHECK(!coop_remove_member(1), "a member that did not make the room removes nobody: the removal is refused here, not reported as taken");
     CHECK(WAIT_FOR((coop_view_get(&v), strstr(v.status, "maker") != NULL), 3000), "and says why: only the room's maker removes (\"%s\")", v.status);
     CHECK(WAIT_FOR(in_room(alice, 3), 3000), "and nobody left the room");

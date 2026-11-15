@@ -57,7 +57,8 @@ enum {
                                  // without the one held (and the two are disputed while both are heard within it)
     CATCHUP_MS = 20000,          // after this long in the room, the state of one member is enough to join the pools
     ORIGINATE_MS = 1000,         // the maker signs a new charter at most this often (a removal at once)
-    MSG_CAP = COOP_MAX_MESSAGE,
+    MSG_CAP = COOP_MAX_MESSAGE,   // the most a message may be and still be taken in (a build that sends more than this game does)
+    SEND_CAP = COOP_SEND_MESSAGE, // the most this game sends: a section or digest stays within a datagram a small path carries
     SYNC_HDR = 6,
     SEC_TAIL = 8 + COOP_SIG_LEN, // a section's counter and signature
     SEC_WINDOW = 64,             // a section's counter is taken once, and at most this far below the highest taken
@@ -75,7 +76,7 @@ static const char SIG_MEMBER[] = "longshot-coop/4 member", SIG_SECTION[] = "long
                   SIG_POOL[] = "longshot-coop/3 pool";
 _Static_assert(sizeof SIG_SECTION - 1 + 16 + 1 + 8 == SEC_PRE, "SEC_PRE is the section role's length and its fields");
 _Static_assert(5 + COOP_PK_LEN + 8 + 1 + COOP_NAME_MAX + COOP_SIG_LEN + 1 + CHARTER_FIELDS_MAX + COOP_SIG_LEN +
-               1 + 4 * COOP_SYNC_SECTIONS <= COOP_MAX_MESSAGE, "a full charter fits one digest");
+               1 + 4 * COOP_SYNC_SECTIONS <= COOP_SEND_MESSAGE, "a full charter fits one digest, within what is sent");
 
 typedef struct {
     uint32_t hash, s, l, applied;   // s merged, l local, applied: the value last handed to the game
@@ -1821,7 +1822,7 @@ void coop_sync_room(CoopSync *s, const char *code, int self, const int *ids, con
 // ---- messages
 
 typedef struct {
-    uint8_t buf[MSG_CAP];
+    uint8_t buf[SEND_CAP];
     uint8_t *at;
     int n;
 } Msg;
@@ -1914,7 +1915,7 @@ static void send_digest(CoopSync *s, int to, CoopSyncSendFn send, void *user) {
         coop_sign(s->id_sig, s->sk, m, identity_message(s, s->self, s->self_session, s->prev_session, s->pk, s->name, m));
         s->id_valid = 1;
     }
-    uint8_t buf[COOP_MAX_MESSAGE], *p = buf;
+    uint8_t buf[SEND_CAP], *p = buf;
     size_t nl = strlen(s->name);
     put8(&p, COOP_K_DIGEST_VER);
     put32(&p, s->schema);

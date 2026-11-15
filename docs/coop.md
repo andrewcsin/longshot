@@ -204,9 +204,9 @@ of removed players is full (each at most every 10 s); and with `--log-joins`, wh
 - `--host ::` listens for IPv6 as well as IPv4.
 
 A full room can sustain 30 broadcasts per second from each of eight players: 210 forwarded copies per sender,
-1,680 for the room. Even at the 1,200-byte datagram ceiling that is 252,000 bytes/s per sender and 2,016,000 for the
+1,680 for the room. Even at the 1,100-byte ceiling of what a game sends that is 231,000 bytes/s per sender and 1,848,000 for the
 room. Design for one body update at 15 Hz and one batch of all enemies a game leads at 10–15 Hz, not one packet per
-enemy. Smaller state messages leave room for events and progress; 30 maximum-sized broadcasts leave only 10,144
+enemy. Smaller state messages leave room for events and progress; 30 maximum-sized broadcasts leave only 31,144
 bytes/s of each sender's byte budget, not room for another full-rate stream. Progress sections and pushes still pace
 themselves at 32 KiB/s before relay fan-out (8 KiB burst); the periodic and on-join digests are separate. This is a
 ceiling, not bandwidth reserved in addition to gameplay. The relay's unchanged
@@ -930,8 +930,12 @@ associated data = destination member id, envelope version
 A session is drawn for every join and the counter starts at 1. Before the counter wraps, the sender leaves the room
 with an error and requires a new join; it never reuses a counter in that session. Random sessions can collide with
 probability about n²/2^65. The kind byte and the message are inside the ciphertext: a new kind of message needs only
-a number, and a later envelope version can change the outer fields without touching the messages. A message is at
-most `COOP_MAX_MESSAGE` = 1146 bytes after its kind.
+a number, and a later envelope version can change the outer fields without touching the messages. A game takes in a message of at
+most `COOP_MAX_MESSAGE` = 1146 bytes after its kind (a datagram of 1200 bytes) and sends at most `COOP_SEND_MESSAGE` = 1046
+(a datagram of 1100 bytes, 1128 as an IPv4 packet): a datagram of 1200 bytes is lost on the paths that carry no more than
+1200 bytes (a tunnel under a DS-Lite or PPPoE line, a VPN inside a VPN), where small messages arrive and the full flag
+sections of a late-game join never do. The reliable events' parts are the same size (1024 bytes and a 21-byte head), and
+a flag section or digest is cut to it.
 
 **What a receiver checks, in order:** the sender is in the roster and is not itself, the destination is it or
 everyone, the envelope's session is the one the roster lists for that sender, the counter is new within a window of
@@ -1328,7 +1332,7 @@ The wire uses inner kinds 18 (352-byte offer), 19 (160-byte control) and 20
 The package is at most 1 MiB and 128 chunks, with exactly two nonempty files.
 There is no archive, decompression, remote path, account file or settings file.
 An 8256-byte chunk event uses nine of the existing 1024-byte fragments, each
-below the 1146-byte payload cap and the 16 KiB assembly cap.
+below the 1046-byte send cap (a 1099-byte datagram) and the 16 KiB assembly cap.
 
 One incoming and one outgoing transfer are allowed. At most two of the eight
 event slots belong to saves and at most one data chunk waits for each recipient.

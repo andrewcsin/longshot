@@ -115,8 +115,9 @@ void coop_view_get(CoopView *out);
 uint64_t coop_client_id(void);
 
 // Peer messages. kind is COOP_K_*; bytes follow it in the datagram. coop_send goes to every other member, coop_send_to to
-// one (a member id). 1 when queued, 0 when not in a room, the message is too long (COOP_MAX_MESSAGE bytes) or the
-// outbox is full: a message is a datagram and may be lost anyway. Every message is sealed with the room's message key.
+// one (a member id). 1 when queued, 0 when not in a room, the message is too long (COOP_SEND_MESSAGE bytes: no datagram of
+// this game is above what a 1200-byte path carries) or the outbox is full: a message is a datagram and may be lost anyway.
+// Every message is sealed with the room's message key.
 int coop_send(uint8_t kind, const void *bytes, size_t n);
 int coop_send_to(int member, uint8_t kind, const void *bytes, size_t n);
 // fn(from member id, the message bytes after the kind, their count, user) for every message of that kind that opened

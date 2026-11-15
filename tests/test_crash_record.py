@@ -94,6 +94,7 @@ def source_contract():
         "hos_relaunch.c": ["ExitProcess(0);"],
         "hos_svc.c": ["ExitProcess(0);"],
         "hos_thread.c": ["ExitProcess(3);"],  # fatal: record, not a clean end
+        "posix/darwin_fault.c": ["_exit(128 + sig);"],  # fatal: a fault inside the fault bridge
         "posix/display_sdl.c": ["ExitProcess(1);", "ExitProcess(1);"],  # the renderer did not start (#2102); no window
         "windows_stop.c": ["TerminateProcess(GetCurrentProcess(), 0);",
                            "TerminateProcess(GetCurrentProcess(), STOP_TIMEOUT_EXIT);"],
@@ -110,7 +111,7 @@ def source_contract():
             if re.search(r"\bvoid\s*$", prefix):
                 continue
             calls.append(match.group())
-            exempt = rel == "hos_thread.c" or rel == "posix/win32_posix.c" or (
+            exempt = rel in ("hos_thread.c", "posix/win32_posix.c", "posix/darwin_fault.c") or (
                 rel == "windows_stop.c" and match.group() == "TerminateProcess(GetCurrentProcess(), STOP_TIMEOUT_EXIT);")
             if not exempt:
                 clean = "hos_close_finish();" if rel in ("control.c", "hos_relaunch.c", "windows_stop.c") else "hos_crash_clean_end();"

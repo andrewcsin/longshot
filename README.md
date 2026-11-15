@@ -468,6 +468,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | Ray-traced sun shadows | Off, On (after a restart; a GPU with ray tracing) | Off |
 | | Ray-traced global illumination | Off, On (after a restart; a GPU with ray tracing) | Off |
 | | Ray-traced reflections | Off, On (after a restart; a GPU with ray tracing) | Off |
+| | Reflections: max roughness | Low, Medium, High, Max: how rough a surface may be and still reflect the scene (applies at once) | Medium |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
 | | Mute in background | Off, On | Off |

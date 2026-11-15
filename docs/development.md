@@ -603,9 +603,23 @@ its place, and `RX_VK_PGO` set by hand (`gen`, or another file) in place of both
 2. **Record a run**: start the game with `RX_VK_PGO_FILE=<file>` in the environment. Create `<file>.reset` once the
    place has loaded (the counters start again), play the places the profile should know, then create `<file>.dump`:
    the counters are written to `<file>` within half a second and the `.dump` file goes. Several places can each be
-   dumped to a file of their own.
+   dumped to a file of their own. [The pipeline tour](#the-pipeline-tour) does this on its whole route (on Linux), with
+   a runtime of the counting pack as its game folder:
+   ```
+   RX_VK_PGO=gen python -I scripts/dev_packs.py pack <dir> vk-count     (step 1, if not done)
+   python -I scripts/dev_packs.py rt <dir> <runtime> vk-count
+   python -I scripts/pipeline_tour.py tour --game <runtime> --out <tour dir> --name play --vk-profile <tour dir>/vk
+   ```
+   Each of its games runs with `RX_VK_PGO_FILE` set, clears the counters once it has control of Link (the loading, the
+   prepare and the title left out) and writes them at its end, failed or not, as `<tour dir>/vk/<game>.profraw`, with a
+   `.json` beside it saying where it was recorded. A renderer that doesn't count is refused before the game starts, and
+   one that takes neither request fails the run, so a recording never ends with nothing in it.
 3. **Merge** with the `llvm-profdata` of the compiler that built it:
-   `llvm-profdata merge -o work/longshot_vk.profdata <file> [<file> ...]`.
+   `llvm-profdata merge -o work/longshot_vk.profdata <file> [<file> ...]`, or for the tour's
+   `python -I scripts/pipeline_tour.py merge-profile <tour dir>/vk` (the toolchain's `llvm-profdata`, or
+   `--llvm-profdata <path>`; `--out <file>` for another place than `work/longshot_vk.profdata`). With `--publish` it also
+   writes `assets/profiles/longshot_vk.profdata.xz` (xz -9e) and the lines for `assets/profiles/README.md` (when, the
+   GPU and driver, the build, the route's parts, the compiler) to `<tour dir>/vk/README-note.md`.
 4. **Build with it**: `make_game.py` copies `work/longshot_vk.profdata` to its work folder and passes it
    (`RX_VK_PGO=<file>`), unless `RX_VK_PGO` is set already; without one it unpacks the committed profile there
    (`longshot_vk.shipped.profdata`) and passes that. Either only when this compiler reads it, on every system (a
@@ -832,6 +846,80 @@ compiles in play. When the record's format changes (its magic and record size, `
 `nx2/pipeline_states.py`), the old lists no longer read and the release checks stop. Convert each source in place, or
 record it again, and make a new tour list. The folder's layout stays the same.
 
+### The pipeline tour
+
+`scripts/pipeline_tour.py` plays the game for the tour's list, unattended, on Linux, and writes `tour.bin.xz` with its note
+(ported from Hookshot's draft [pull request 2048](https://github.com/NotRexed/Hookshot/pull/2048), now driven through the
+[control bridge](control.md)):
+
+```sh
+python -I scripts/pipeline_tour.py tour --game <game folder> --out <tour dir> --name play --publish
+python -I scripts/pipeline_tour.py run --game <game folder copy> --out <dir> --part child-overworld --first "Market" --stops 3 --skip-opening
+python -I scripts/pipeline_tour.py run --game x --out x --dry-run          # the route, without the game
+python -I scripts/pipeline_tour.py compare <new tour dir>/play.bin <old tour dir>/play.bin   # what the new list lost, and gained
+```
+
+`tour` runs its parts (the opening; the child overworld; the dungeons at both ages; the adult overworld) one after another,
+one game at a time, in a reflinked copy of the game folder (`<game folder>-tour`: on btrfs or XFS, and refused when one is
+there from an earlier tour), at nice 19 (on `--cpus` if given), in games of `--chunk` stops
+(8; a fresh game each, as one game's memory only grows), and merges their lists; `--publish` then runs
+`nx2/pipeline_states.py tour` with the GPU and build the bridge reported and the settings and route the runs used
+(`merge` merges any lists). Each game runs under a memory guard (the script's `MEM`, `--mem key=value`): it starts only with
+8 GB available and at most 16 GB of swap in use (else it waits, 30 minutes at most); a game holding more than 9 GB after a
+stop ends there and a fresh one goes on from the next stop; past 12 GB, under 3 GB available or past 20 GB of swap it is
+stopped at once and a fresh game goes on from the stop it was at (a stop that does it twice is left out). With systemd the
+game also runs in a scope of its own with `MemoryMax` (16 GB).
+
+Each game starts with no save, in a data and `--user` folder of its own and with none of the shell's or `longshot_env.txt`'s
+switches (`HOS_*`, `RX_*`, `A64_*`, `OOT_*`; an empty `HOS_ENV_FILE`), only the run's: the title, New Game and the opening (watched whole by the
+opening part, skipped by the game itself, `HOS_SKIP_OPENING`, in the others), until the bridge's `status` says Link is in a
+map with no event playing and nothing loading; then every item from the Debug tab's inventory but the story's (medallions,
+stones and songs start scenes that wait for the player), and each Teleport destination: the camera all around, at Lake
+Hylia a dive (and, as the adult, the iron boots and the Zora tunic on the lake's bottom), and on to the next once no new
+pipeline came for 60 frames, a second of game time (`--settle-quiet`; 600 frames at most, `--settle-max`; it was 150, 2.5 s).
+The sword, the shield and an item from the pause menu's Items page are used once an age (the script's `ITEMS_ONCE`: Kokiri
+Forest as the child, Hyrule Field as the adult) and at the stops with passes of their own an item's draws could combine with
+(`ITEMS_PASSES`: Zora's Domain and the Water Temple for water, the Shadow Temple for the Lens of Truth, Death Mountain Crater
+and the Fire Temple for the heat haze), a different pause menu pick at each: a pipeline is a program and its fixed draw state, and a
+scene's light and fog are inputs to the same pipelines, so the sword drawn in one more field is no new pipeline. A few stops
+are left out: one starts a scene the tour cannot finish, others added almost nothing (the script's `LEFT_OUT`). `value <run
+dirs>` measures that: each step's pipelines that neither the players' lists (`contrib/`) nor any other step has, its
+seconds, and the steps under `--floor` (10) cut (`--sub`: a stop's arrival, look around, item use and settling apart).
+
+It is driven through the bridge (`HOS_CONTROL`, a socket in the run's folder): `teleport` by the destination's index and
+`age`, asked again while the game answers `refused` (an event playing, a map loading; another teleport in the last 8 s of wall
+time, which is waited out and never pressed at),
+`timeout` or `cancelled`, with A or B now and then when a conversation holds the game; given up on when the refusal is one
+asking again cannot change (no map for Link's age) or a request is sent five times without Link moving (the Haunted
+Wasteland, visited last). Arrival is `wait map` (`loading_end` after the age switch and the teleport to the lake's bottom, the map Link is in), then
+`status` until the arrival's event is over in a fresh snapshot (`game.frame` within 10 presents of the reply's); the presses are `sequence` in game frames, the waits `wait present`. Only the Debug tab's inventory, which
+the bridge does not do, goes through `HOS_INPUT_LIVE`'s `!cheat` lines (`HOS_OOT_CHEATS=1`). No controller is opened
+(`HOS_NO_SDL`) and nothing reaches the desktop. It runs as fast as the game goes, with settings that change no pipeline's
+key (formats and draw state, not sizes or rates): headless, 640x360 with the game's own upscaler at 50%, the cap Uncapped
+(`HOS_FPS_MAX=1000`) with every frame a 60th of a second of game time (`HOS_FPS_STEP=0`, Game speed Per frame), pacing and
+V-Sync off, text at once, no frame generation, sharpening or HDR, in the run's own copy of the options file (restored
+after, or removed when the folder had none). Every wait on the game counts its frames, so a faster game waits less wall time; the inventory's `!cheat` lines alone
+are also 32 ms apart (the game reads the live file every 30 ms), then three frames. `run` is one part (`--part`, `--first <stop>`
+to start again at a stop, `--stops N`, `--dry-run`); `--env` and
+`--ini` change the settings (a list for the mesh fallback: `--env RX_VK_FORCE_MESH_FALLBACK=1`), and `--window WxH` shows
+it. Each run writes `states.bin`, `report.txt` and `report.json` (each step's pipelines, the new ones it added, its frames,
+seconds and the game's memory: a flattening curve says the list is nearly whole; and the settle's frames), `log.txt`,
+`steps.txt` (each request, at
+its frame) and a small picture every 600 frames (`shots/`). The game folder's pipeline notes and lists, and
+`longshot_computes.bin` (the compute programs earlier play dispatched, which the game writes into a new list), are put
+aside for a run and back after it, failed, stopped (Ctrl+C or SIGTERM: a tour gives its run two minutes to end its game
+and put them back) or not; a file that could not go back is named in the run's output. `tests/test_pipeline_tour.py` checks it without the game,
+against a fake bridge.
+
+A changed route or wait is checked by the lists, not the clock alone: a tour each way on the same PC and game folder, then
+`compare <new tour dir>/<name>.bin <old tour dir>/<name>.bin` (or `tour --compare-to <old list>`, after its merge), which
+prints how many pipelines the old list has that the new lacks (lost; none, for a change that only saves time) and the other
+way round. The wait as it was is `--settle-quiet 150`; `report.txt` says which a run used.
+
+`--vk-profile <dir>` (`run` and `tour`) records [the renderer's play profile](#the-renderers-play-profile) on the same
+route, with a counting renderer (`RX_VK_PGO=gen`): each game's counters, from control of Link to its end, go to
+`<dir>/<game>.profraw`, and `merge-profile <dir> [--publish]` merges them. The lists are made as without it.
+
 ## The options file
 
 A new row on the Graphics, Audio, Gameplay or Controls tab needs a line in the README's option table too, in the
@@ -903,6 +991,11 @@ as its client. `status.game` holds Link's position/facing, the camera's yaw, eve
 rupees, A-button prompt and music. `subscribe` with `events:["oot"]`, `every`, `flags` and `changes` streams those
 samples and optional watched/changed flags. There is no separate state file; off unless `HOS_CONTROL` is set.
 See [control.md](control.md) for the fields, sampling, bounds and examples.
+
+`HOS_CONTROL_PEER_SID=<SID>` (Windows) also lets one other local user account open the bridge's pipe: the Test Farm
+agent sets it when it runs the game as its low-rights user. Only a local user account's SID is taken (`S-1-5-21-...`, a
+RID of 1000 or more); a group such as Everyone or Users is refused and logged. Unset, the pipe is the game's user's
+alone. See [control.md](control.md#security).
 
 ## Layout
 

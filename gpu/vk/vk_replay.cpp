@@ -8671,6 +8671,28 @@ bool replay_flush_upload(VkCommandBuffer cur) {
     return true;
 }
 
+// Only for a failed replay_start, before any recording/image/stream can use these resources.
+bool replay_start_rollback() {
+    for (Recording& r : recordings) {
+        if (r.upload_pool) vkDestroyCommandPool(dev.device, r.upload_pool, nullptr);
+        if (r.pool) vkDestroyCommandPool(dev.device, r.pool, nullptr);
+        if (r.fence) vkDestroyFence(dev.device, r.fence, nullptr);
+        r = {};
+    }
+    for (Frame& f : frames) {
+        if (f.pool) vkDestroyCommandPool(dev.device, f.pool, nullptr);
+        if (f.done) vkDestroyFence(dev.device, f.done, nullptr);
+        if (f.acquired) vkDestroySemaphore(dev.device, f.acquired, nullptr);
+        f = {};
+    }
+    if (timeline) vkDestroySemaphore(dev.device, timeline, nullptr);
+    if (batch_tl) vkDestroySemaphore(dev.device, batch_tl, nullptr);
+    if (rec_timeline) vkDestroySemaphore(dev.device, rec_timeline, nullptr);
+    timeline = batch_tl = rec_timeline = VK_NULL_HANDLE;
+    vma_startup_rollback();
+    return false;
+}
+
 bool replay_start() {
     menu_init();
     if (opts.reshade) reshade::select(opts.reshade);
@@ -8688,7 +8710,10 @@ bool replay_start() {
     ti.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
     VkSemaphoreCreateInfo tsi{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     tsi.pNext = &ti;
-    if (vkCreateSemaphore(dev.device, &tsi, nullptr, &timeline) != VK_SUCCESS) return false;
+    if (vkCreateSemaphore(dev.device, &tsi, nullptr, &timeline) != VK_SUCCESS) {
+        timeline = VK_NULL_HANDLE;
+        return replay_start_rollback();
+    }
     if (vkCreateSemaphore(dev.device, &tsi, nullptr, &batch_tl) != VK_SUCCESS) batch_tl = VK_NULL_HANDLE;
     if (vkCreateSemaphore(dev.device, &tsi, nullptr, &rec_timeline) != VK_SUCCESS) rec_timeline = VK_NULL_HANDLE;
     VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -8700,27 +8725,45 @@ bool replay_start() {
     for (Recording& r : recordings) {
         r.slot = slot++;
         VkFenceCreateInfo rfi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        if (vkCreateFence(dev.device, &rfi, nullptr, &r.fence) != VK_SUCCESS) return false;
-        if (vkCreateCommandPool(dev.device, &pi, nullptr, &r.pool) != VK_SUCCESS) return false;
-        if (vkCreateCommandPool(dev.device, &pi, nullptr, &r.upload_pool) != VK_SUCCESS) return false;
+        if (vkCreateFence(dev.device, &rfi, nullptr, &r.fence) != VK_SUCCESS) {
+            r.fence = VK_NULL_HANDLE;
+            return replay_start_rollback();
+        }
+        if (vkCreateCommandPool(dev.device, &pi, nullptr, &r.pool) != VK_SUCCESS) {
+            r.pool = VK_NULL_HANDLE;
+            return replay_start_rollback();
+        }
+        if (vkCreateCommandPool(dev.device, &pi, nullptr, &r.upload_pool) != VK_SUCCESS) {
+            r.upload_pool = VK_NULL_HANDLE;
+            return replay_start_rollback();
+        }
         ai.commandPool = r.pool;
         ai.commandBufferCount = 1;
-        vkAllocateCommandBuffers(dev.device, &ai, &r.cmd);
+        if (vkAllocateCommandBuffers(dev.device, &ai, &r.cmd) != VK_SUCCESS) return replay_start_rollback();
         ai.commandPool = r.upload_pool;
-        vkAllocateCommandBuffers(dev.device, &ai, &r.upload);
+        if (vkAllocateCommandBuffers(dev.device, &ai, &r.upload) != VK_SUCCESS) return replay_start_rollback();
     }
     ai.commandBufferCount = 1;
     for (Frame& f : frames) {
-        if (vkCreateCommandPool(dev.device, &pi, nullptr, &f.pool) != VK_SUCCESS) return false;
+        if (vkCreateCommandPool(dev.device, &pi, nullptr, &f.pool) != VK_SUCCESS) {
+            f.pool = VK_NULL_HANDLE;
+            return replay_start_rollback();
+        }
         ai.commandPool = f.pool;
-        vkAllocateCommandBuffers(dev.device, &ai, &f.cmd);
+        if (vkAllocateCommandBuffers(dev.device, &ai, &f.cmd) != VK_SUCCESS) return replay_start_rollback();
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-        vkCreateFence(dev.device, &fi, nullptr, &f.done);
+        if (vkCreateFence(dev.device, &fi, nullptr, &f.done) != VK_SUCCESS) {
+            f.done = VK_NULL_HANDLE;
+            return replay_start_rollback();
+        }
     }
     {   // (the swapchain image's own fence: present_image waits for it on the CPU, image_free)
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        if (vkCreateFence(dev.device, &fi, nullptr, &acquire_fence) != VK_SUCCESS) return false;
+        if (vkCreateFence(dev.device, &fi, nullptr, &acquire_fence) != VK_SUCCESS) {
+            acquire_fence = VK_NULL_HANDLE;
+            return replay_start_rollback();
+        }
     }
     logf("vk: replay ready (%s; push descriptors %s (%u), extended dynamic state 3 %s, custom border colours %s)",
          dev.offscreen ? "offscreen" : "window", dev.push_descriptor ? "yes" : "no", dev.max_push_descriptors,

@@ -165,3 +165,4 @@ inline void call_count(int k) {
 #define vmaDestroyImage(...) (::mkwvk::rec::boundary(::mkwvk::rec::B_vmaDestroyImage), ::vmaDestroyImage(__VA_ARGS__))
 #define vmaInvalidateAllocation(...) (::mkwvk::rec::boundary(::mkwvk::rec::B_vmaInvalidateAllocation), ::vmaInvalidateAllocation(__VA_ARGS__))
 #define vmaFreeMemory(...) (::mkwvk::rec::boundary(::mkwvk::rec::B_vmaFreeMemory), ::vmaFreeMemory(__VA_ARGS__))   // (longshot: a sparse mirror's blocks, vk_vma.cpp)
+#define vmaDestroyAllocator(...) (::mkwvk::rec::boundary(::mkwvk::rec::B_vmaDestroyAllocator), ::vmaDestroyAllocator(__VA_ARGS__))

@@ -402,6 +402,11 @@ typedef struct MkwVkHost {
        extensions captured on the main thread before the renderer starts (1: success, 0: headless) */
     void *(*vulkan_library)(void);
     int (*vulkan_extensions)(uint32_t *count, const char *const **names);
+    /* (macOS version 25) Pin the FULL outward-rounded import backing, as half-open guest offsets.
+       A successful pin (1) prevents replacement/discard remapping until its matching unpin, including
+       duplicate ranges. Pin before import preparation; unpin only after the final Vulkan owner is destroyed. */
+    int (*guest_import_pin)(uint64_t lo, uint64_t hi);
+    void (*guest_import_unpin)(uint64_t lo, uint64_t hi);
 #endif
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */

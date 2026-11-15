@@ -883,6 +883,23 @@ int hos_sdl_audio_alive(void *audio) {
         ((int (*)(uint32_t))playback.Status)(p->device) == 0) p->alive = 0;   /* SDL_AUDIO_STOPPED */
     return p->alive;
 }
+#if defined(__APPLE__)
+/* Executable-owned service for the shared Win32 shim. The renderer never links or initializes a second SDL. */
+__attribute__((visibility("default")))
+void *hos_posix_audio_open(unsigned device, int freq, int channels, int s16, int frames,
+                           void (*pull)(void *user, uint8_t *out, int len), void *user) {
+    return hos_sdl_audio_open(device, freq, channels, s16, frames, pull, user);
+}
+__attribute__((visibility("default")))
+void hos_posix_audio_close(void *audio) {
+    hos_sdl_audio_close(audio);
+}
+__attribute__((visibility("default")))
+int hos_posix_audio_alive(void *audio) {
+    return hos_sdl_audio_alive(audio);
+}
+#endif
+
 /* SDL3's format of the default device; SDL2's default audio info (2.24 on: the bundled 2.32 has it). Looked up here,
    not at load: an SDL without it still plays, in stereo. */
 int hos_sdl_audio_channels(void) {

@@ -68,7 +68,15 @@ bool vma_init(PFN_vkGetInstanceProcAddr gipa) {
     ci.pVulkanFunctions = &f;
     // (64 MB blocks on > 8 GB cards; 32 MB on <= 8 GB cards to halve fragmentation in default heap 0 blocks)
     ci.preferredLargeHeapBlockSize = device_local_heap_bytes() <= vram_compact::GLOBAL_MIN_GRAPHICS_REQ ? (32ull << 20) : (64ull << 20);
-    return vmaCreateAllocator(&ci, &vma) == VK_SUCCESS;
+    VmaAllocator made = nullptr;
+    if (vmaCreateAllocator(&ci, &made) != VK_SUCCESS) return false;
+    vma = made;
+    return true;
+}
+
+void vma_startup_rollback() {
+    if (vma) vmaDestroyAllocator(vma);
+    vma = nullptr;
 }
 
 // Images come from a pool of 128 MB blocks: on their own, VMA gave most of them dedicated memory (the driver prefers it

@@ -509,6 +509,7 @@ bool has_stencil(VkFormat f);
 
 // device memory (vk_vma.cpp, Vulkan Memory Allocator)
 bool vma_init(PFN_vkGetInstanceProcAddr gipa);
+void vma_startup_rollback();   // Only after failed replay_start, before images or buffers have been allocated.
 /// What an image of this create info needs (size, alignment, memory types), without making one; false where the driver
 /// cannot say (vkGetDeviceImageMemoryRequirements, Vulkan 1.3) or the image must have memory of its own
 bool image_requirements(const VkImageCreateInfo& ci, VkMemoryRequirements* mr);

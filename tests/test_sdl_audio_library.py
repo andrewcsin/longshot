@@ -22,9 +22,18 @@ class SdlAudioLibraryTests(unittest.TestCase):
 
     def test_audio_takes_the_same_sdl(self):
         text = POSIX.read_text(encoding="utf-8")
-        start = text.index("MMRESULT waveOutOpen")
+        start = text.index("typedef void *(*WaveAudioOpenFn)")
         fn = text[start:text.index("MMRESULT waveOutPrepareHeader", start)]
-        self.assertIn("hos_sdl_audio_open(", fn)
+        self.assertIn("w->audio = wave_audio_open(device, (int)f->nSamplesPerSec, (int)f->nChannels, "
+                      "f->wBitsPerSample == 16, 0, wave_pull, w);", fn)
+        self.assertIn("static void wave_audio_resolve(void)", fn)
+        self.assertIn('dlsym(RTLD_MAIN_ONLY, "hos_posix_audio_open")', text)
+        self.assertIn('dlsym(RTLD_MAIN_ONLY, "hos_posix_audio_close")', text)
+        self.assertIn('dlsym(RTLD_MAIN_ONLY, "hos_posix_audio_alive")', text)
+        sdl = SDL.read_text(encoding="utf-8")
+        start = sdl.index("void *hos_posix_audio_open(")
+        provider = sdl[start:sdl.index("\n}", start)]
+        self.assertIn("return hos_sdl_audio_open(device, freq, channels, s16, frames, pull, user);", provider)
         self.assertNotIn("LoadLibraryA", fn)
 
     def test_audio_device_buffer_matches_audio_frame_quantum(self):

@@ -2011,19 +2011,67 @@ int MessageBoxA(HWND w, LPCSTR text, LPCSTR caption, UINT type) {
     (void)w, (void)type;
     fprintf(stderr, "%s: %s\n", caption ? caption : "Longshot", text ? text : "");
     typedef int (*ShowFn)(uint32_t, const char *, const char *, void *);   /* (SDL3's and SDL2's alike; its result unread) */
+#if defined(__APPLE__)
+    void *sdl = dlopen("libSDL3.0.dylib", RTLD_NOW | RTLD_NOLOAD);
+    if (!sdl) sdl = dlopen("libSDL2-2.0.0.dylib", RTLD_NOW | RTLD_NOLOAD);
+#else
     void *sdl = dlopen("libSDL3.so.0", RTLD_NOW | RTLD_NOLOAD);
     if (!sdl) sdl = dlopen("libSDL2-2.0.so.0", RTLD_NOW | RTLD_NOLOAD);
+    #endif
     ShowFn show = sdl ? (ShowFn)dlsym(sdl, "SDL_ShowSimpleMessageBox") : NULL;
     if (show) show(0x10, caption ? caption : "Longshot", text ? text : "", NULL);
+    if (sdl) dlclose(sdl);   /* RTLD_NOLOAD still takes a reference; the already loaded SDL keeps its own. */
     return 1;
 }
 
 /* ---- waveOut on SDL's audio (host/hos_sdl.c): a callback takes the written blocks in order and marks them done ---- */
 /* (the executable's: this file is in the Vulkan back end too, which plays no sound and has no hos_sdl.c) */
+typedef void *(*WaveAudioOpenFn)(unsigned device, int freq, int channels, int s16, int frames,
+                                 void (*pull)(void *user, uint8_t *out, int len), void *user);
+typedef void (*WaveAudioCloseFn)(void *audio);
+typedef int (*WaveAudioAliveFn)(void *audio);
+#if defined(__APPLE__)
+/* Strict two-level dylib links have no unresolved weak SDL import: the executable alone owns SDL and its audio. */
+static WaveAudioOpenFn darwin_audio_open;
+static WaveAudioCloseFn darwin_audio_close;
+static WaveAudioAliveFn darwin_audio_alive;
+static pthread_once_t darwin_audio_once = PTHREAD_ONCE_INIT;
+static void darwin_audio_resolve(void) {
+    darwin_audio_open = (WaveAudioOpenFn)dlsym(RTLD_MAIN_ONLY, "hos_posix_audio_open");
+    darwin_audio_close = (WaveAudioCloseFn)dlsym(RTLD_MAIN_ONLY, "hos_posix_audio_close");
+    darwin_audio_alive = (WaveAudioAliveFn)dlsym(RTLD_MAIN_ONLY, "hos_posix_audio_alive");
+}
+static void wave_audio_resolve(void) { pthread_once(&darwin_audio_once, darwin_audio_resolve); }
+static int wave_audio_ready(void) {
+    wave_audio_resolve();
+    return darwin_audio_open && darwin_audio_close && darwin_audio_alive;
+}
+static void *wave_audio_open(unsigned device, int freq, int channels, int s16, int frames,
+                             void (*pull)(void *user, uint8_t *out, int len), void *user) {
+    wave_audio_resolve();
+    return darwin_audio_open ? darwin_audio_open(device, freq, channels, s16, frames, pull, user) : NULL;
+}
+static void wave_audio_close(void *audio) {
+    wave_audio_resolve();
+    if (darwin_audio_close) darwin_audio_close(audio);
+}
+static int wave_audio_alive(void *audio) {
+    wave_audio_resolve();
+    return darwin_audio_alive ? darwin_audio_alive(audio) : 0;
+}
+#else
 void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16, int frames, void (*pull)(void *user, uint8_t *out, int len), void *user)
     __attribute__((weak));
 void hos_sdl_audio_close(void *audio) __attribute__((weak));
 int hos_sdl_audio_alive(void *audio) __attribute__((weak));
+static int wave_audio_ready(void) { return hos_sdl_audio_open && hos_sdl_audio_close && hos_sdl_audio_alive; }
+static void *wave_audio_open(unsigned device, int freq, int channels, int s16, int frames,
+                             void (*pull)(void *user, uint8_t *out, int len), void *user) {
+    return hos_sdl_audio_open ? hos_sdl_audio_open(device, freq, channels, s16, frames, pull, user) : NULL;
+}
+static void wave_audio_close(void *audio) { if (hos_sdl_audio_close) hos_sdl_audio_close(audio); }
+static int wave_audio_alive(void *audio) { return hos_sdl_audio_alive ? hos_sdl_audio_alive(audio) : 0; }
+#endif
 typedef struct {
     pthread_mutex_t mu;
     WAVEHDR *q[64];
@@ -2051,11 +2099,11 @@ static void wave_pull(void *user, uint8_t *out, int len) {
 MMRESULT waveOutOpen(HWAVEOUT *out, UINT device, const WAVEFORMATEX *f, DWORD_PTR cb, DWORD_PTR inst, DWORD flags) {
     (void)cb, (void)inst, (void)flags;
     /* (the same SDL as the window's and the controllers', beside the executable first: hos_sdl.c) */
-    if (!hos_sdl_audio_open || !hos_sdl_audio_close || !hos_sdl_audio_alive || !out || !f) return MMSYSERR_ERROR;
+    if (!wave_audio_ready() || !out || !f) return MMSYSERR_ERROR;
     WaveOut *w = (WaveOut *)calloc(1, sizeof *w);
     if (!w) return MMSYSERR_ERROR;
     if (pthread_mutex_init(&w->mu, NULL)) { free(w); return MMSYSERR_ERROR; }
-    w->audio = hos_sdl_audio_open(device, (int)f->nSamplesPerSec, (int)f->nChannels, f->wBitsPerSample == 16, 0, wave_pull, w);
+    w->audio = wave_audio_open(device, (int)f->nSamplesPerSec, (int)f->nChannels, f->wBitsPerSample == 16, 0, wave_pull, w);
     if (!w->audio) {
         pthread_mutex_destroy(&w->mu);
         free(w);
@@ -2069,7 +2117,7 @@ MMRESULT waveOutUnprepareHeader(HWAVEOUT w, WAVEHDR *h, UINT size) { (void)w, (v
 MMRESULT waveOutWrite(HWAVEOUT hw, WAVEHDR *h, UINT size) {
     (void)size;
     WaveOut *w = (WaveOut *)hw;
-    if (!hos_sdl_audio_alive(w->audio)) return MMSYSERR_NODRIVER;
+    if (!wave_audio_alive(w->audio)) return MMSYSERR_NODRIVER;
     pthread_mutex_lock(&w->mu);
     if (w->count >= 60) {
         WAVEHDR *old = w->q[w->head];
@@ -2099,7 +2147,7 @@ MMRESULT waveOutClose(HWAVEOUT hw) {
     WaveOut *w = (WaveOut *)hw;
     if (!w) return MMSYSERR_ERROR;
     /* Closing synchronizes callbacks before their queue/userdata are destroyed. Holding mu would deadlock. */
-    hos_sdl_audio_close(w->audio);
+    wave_audio_close(w->audio);
     waveOutReset(hw);
     pthread_mutex_destroy(&w->mu);
     free(w);

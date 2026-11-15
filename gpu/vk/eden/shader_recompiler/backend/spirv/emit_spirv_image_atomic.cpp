@@ -56,6 +56,16 @@ std::pair<Id, Id> AtomicArgs(EmitContext& ctx) {
 Id ImageAtomicU32(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords, Id value,
                   Id (Sirit::Module::*atomic_func)(Id, Id, Id, Id, Id)) {
     const auto info{inst->Flags<IR::TextureInstInfo>()};
+    if (info.type == TextureType::Buffer && ctx.IsSegmentedImageBuffer(info.descriptor_index)) {
+        // (longshot) bound as pieces (RuntimeInfo::segmented): the atomic on the texel in the piece holding it
+        return ctx.SegmentedImageBufferCall(
+            info.descriptor_index, ctx.AtomicOpName(atomic_func), ctx.U32[1], coords, {{ctx.U32[1], value}},
+            [atomic_func](EmitContext& c, const EmitContext::SegPiece& piece, std::span<const Id> params) {
+                const Id pointer{c.OpImageTexelPointer(c.image_u32, piece.pointer, piece.index, c.Const(0U))};
+                const auto [scope, semantics]{AtomicArgs(c)};
+                return (c.*atomic_func)(c.U32[1], pointer, scope, semantics, params[0]);
+            });
+    }
     bool non_uniform{};
     const Id image{Image(ctx, info, index, non_uniform)};
     const Id pointer{ctx.OpImageTexelPointer(ctx.image_u32, image, coords, ctx.Const(0U))};

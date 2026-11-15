@@ -32,7 +32,10 @@ class SeedVariantCleanupTests(unittest.TestCase):
         cls.addClassCleanup(cls.temporary.cleanup)
         directory = Path(cls.temporary.name).resolve()
         header = (ROOT / 'gpu/vk/vk_shader.h').read_text(encoding='utf-8')
-        structs = '\n'.join(block(header, marker) + ';' for marker in ('struct Stage {', 'struct Program {'))
+        # (runtime_info.h's SegEntry, which vk_shader.h's SegSig holds: Program::seg)
+        structs = ('#include <compare>\nnamespace Shader { struct SegEntry { uint8_t kind; uint16_t desc; uint8_t pieces; '
+                   'auto operator<=>(const SegEntry&) const = default; }; }\n')
+        structs += '\n'.join(block(header, marker) + ';' for marker in ('struct SegSig {', 'struct Stage {', 'struct Program {'))
         (directory / 'seed_types.inc').write_text(structs, encoding='utf-8')
         source = SOURCE.read_text(encoding='utf-8')
         # (seed_variant_of hands its questions and answers to seed_variant_made, which seed_plain_of shares: both)

@@ -1,8 +1,8 @@
 """The pipeline state list's version 2 records are the same on every GPU: the real code that maps them (vk_draw.cpp state_targets,
 state_v2_resolve, state_v1_portable, color_types_of, pipeline_topology; vk_texture.cpp attachment_format and the format rules texture_get
-and texture_view follow; vk_shader.cpp answers_portable / answers_here / portable_variant; vk_formats.cpp vk_format), cut out of the
-sources and compiled with stubs for the device, checked on two made-up GPUs: one that samples ASTC and has mesh shaders, one that
-decodes ASTC and runs mesh programs through the compute fallback.
+and texture_view follow; vk_shader.cpp answers_portable / answers_here / portable_variant / seg_variant; vk_formats.cpp vk_format),
+cut out of the sources and compiled with stubs for the device, checked on two made-up GPUs: one that samples ASTC and has mesh
+shaders, one that decodes ASTC and runs mesh programs through the compute fallback.
 
 - a target's format as a draw makes it (texture_get + texture_view) and as the prepare makes it from the record's NVN formats agree,
   for every NVN format, on both GPUs;
@@ -52,7 +52,7 @@ def main():
         'bool is_bc(VkFormat f)', 'bool is_astc(VkFormat f)', 'VkFormat linear_twin(VkFormat f)', 'VkFormat widened(VkFormat f, int* from_bpb)',
         'VkFormat storage_view_format(VkFormat f)', 'VkFormat image_format_of(', 'VkFormat view_format_of(', 'VkFormat attachment_format('))
     shaders = '\n'.join(block(shader, m) for m in (
-        'uint64_t answers_hash(const Program& p)', 'uint64_t answers_hash_of('))
+        'uint64_t answers_hash(const Program& p)', 'uint64_t answers_hash_of(', 'uint64_t seg_variant('))
     shaders += '\nnamespace {\n' + block(shader, 'size_t generated_stage(const Program& p)') + '\n}\n'
     shaders += '\n'.join(block(shader, m) for m in (
         'std::vector<Program::Answer> answers_portable(const Program& p)', 'std::vector<Program::Answer> answers_here(',
@@ -103,6 +103,7 @@ struct Program {
     struct Answer { uint16_t stage, desc; uint8_t type; bool image = false; };
     std::vector<Answer> answers;
     uint64_t variant = 0;
+    struct { uint64_t hash = 0; } seg;   // (vk_shader.h SegSig: a plain variant's, none in pieces)
 };
 namespace Shader { enum class AttributeType : uint8_t { Float, SignedInt, UnsignedInt, Disabled }; }
 ''' + formats + '\n' + texture + '\n' + shaders + '\n' + states + r'''

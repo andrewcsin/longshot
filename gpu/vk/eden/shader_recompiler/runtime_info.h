@@ -8,6 +8,7 @@
 
 #include <array>
 #include <bitset>
+#include <compare>
 #include <map>
 #include <optional>
 #include <vector>
@@ -83,6 +84,29 @@ struct TransformFeedbackVarying {
     u32 components{};
 };
 
+/// (longshot) A descriptor the draw binds as pieces: its guest span lies in more than one device allocation (vk_memory.cpp's
+/// segment domains; reports/2026-11-14-full-range-design.md sections 3 and 4). The binding keeps its number, and its
+/// descriptor count becomes pieces (a storage buffer table: count * pieces, entry k's piece j at element k * pieces + j).
+/// Piece j holds what follows pieces 0 .. j-1 in ascending guest address: piece 0 starts at the descriptor's own start (a
+/// storage buffer's: its address rounded down to the storage alignment), each piece but the last is a whole number of the
+/// views' elements (a storage buffer's a multiple of 16 bytes), and an element is never split between two pieces. The
+/// shader finds an access's piece by the pieces' lengths (OpArrayLength, OpImageQuerySize) summed in order; a piece bound
+/// empty (length 0) is passed over, and what lies past the last piece's end is an access past the last piece, as one past
+/// the end of a buffer bound whole.
+struct SegEntry {
+    enum class Kind : u8 {
+        Storage,   ///< a single storage buffer: desc indexes Info::storage_buffers_descriptors (count 1)
+        Table,     ///< a storage buffer table: desc indexes Info::storage_buffers_descriptors (count > 1)
+        TexBuf,    ///< a uniform texel buffer: desc indexes Info::texture_buffer_descriptors
+        ImgBuf,    ///< a storage texel buffer: desc indexes Info::image_buffer_descriptors
+    };
+    Kind kind{};
+    u16 desc{};
+    u8 pieces{};   ///< the descriptors in its array (a table's: each entry's), at least 1
+
+    auto operator<=>(const SegEntry&) const = default;
+};
+
 struct RuntimeInfo {
     std::array<AttributeType, 32> generic_input_types{};
     VaryingState previous_stage_stores;
@@ -145,6 +169,10 @@ struct RuntimeInfo {
 
     /// Dual source blending
     bool dual_source_blend{};
+
+    /// (longshot) The stage's descriptors bound as pieces (SegEntry), each descriptor at most once, in any order. Empty: none,
+    /// and the SPIR-V is the same, byte for byte, as without this field
+    std::vector<SegEntry> segmented;
 };
 
 } // namespace Shader

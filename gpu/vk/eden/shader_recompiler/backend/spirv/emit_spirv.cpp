@@ -718,6 +718,7 @@ std::vector<u32> EmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_in
     } else {
         main = DefineMain(ctx, program);
     }
+    ctx.DefineSegmentedHelpers();   // (longshot: RuntimeInfo::segmented's helpers, which main's calls name; none without it)
     DefineEntryPoint(program, ctx, main);
     if (profile.support_float_controls) {
         ctx.AddExtension("SPV_KHR_float_controls");
@@ -728,6 +729,7 @@ std::vector<u32> EmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_in
     SetupTransformFeedbackCapabilities(ctx, main);
     PatchPhiNodes(program, ctx);
     std::vector<u32> code{ctx.Assemble()};
+    ctx.PatchSegmentedCalls(code);
     RewriteOpcodes(code, ctx.opcode_rewrites);
     PatchMeshInstructions(code, ctx);
     return code;

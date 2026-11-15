@@ -46,7 +46,10 @@ def main():
     cache_h = (ROOT / "gpu/vk/vk_progcache.h").read_text(encoding="utf-8")
     header = (ROOT / "gpu/vk/vk_shader.h").read_text(encoding="utf-8")
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
-    structs = "\n".join(block(header, m) + ";" for m in ("struct Stage {", "struct Program {"))
+    # (runtime_info.h's SegEntry, which vk_shader.h's SegSig holds: Program::seg)
+    structs = ("#include <compare>\nnamespace Shader { struct SegEntry { uint8_t kind; uint16_t desc; uint8_t pieces; "
+               "auto operator<=>(const SegEntry&) const = default; }; }\n")
+    structs += "\n".join(block(header, m) + ";" for m in ("struct SegSig {", "struct Stage {", "struct Program {"))
     structs += "\n" + block(cache_h, "struct DiskRecord {") + ";"
     functions = "\n".join(block(shader, m) for m in ("VkShaderModule make_module(", "uint64_t answers_hash(", "bool answers_fit("))
     functions += "\n" + block(cache, "void idx_put(")

@@ -1095,6 +1095,29 @@ uint64_t answers_hash_of(const std::vector<Program::Answer>& answers) {   // (lo
     q.answers = answers;
     return answers_hash(q);
 }
+SegSig seg_sig(std::vector<SegSig::Entry> entries) {
+    const auto same = [](const SegSig::Entry& a, const SegSig::Entry& b) {
+        return a.stage == b.stage && a.e.kind == b.e.kind && a.e.desc == b.e.desc;
+    };
+    std::sort(entries.begin(), entries.end(), [](const SegSig::Entry& a, const SegSig::Entry& b) {
+        if (a.stage != b.stage) return a.stage < b.stage;
+        if (a.e.kind != b.e.kind) return a.e.kind < b.e.kind;
+        return a.e.desc < b.e.desc;
+    });
+    SegSig sig;
+    for (const SegSig::Entry& e : entries) {
+        if (!sig.entries.empty() && same(sig.entries.back(), e)) sig.entries.back().e.pieces = std::max(sig.entries.back().e.pieces, e.e.pieces);
+        else sig.entries.push_back(e);
+    }
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (const SegSig::Entry& e : sig.entries)
+        h = (h ^ ((uint64_t)e.stage << 32 | (uint64_t)e.e.kind << 24 | (uint64_t)e.e.desc << 8 | e.e.pieces)) * 1099511628211ull;
+    sig.hash = sig.entries.empty() ? 0 : h ? h : 1;
+    return sig;
+}
+uint64_t seg_variant(uint64_t plain_variant, uint64_t seg_hash) {
+    return seg_hash ? ((plain_variant ^ seg_hash) * 1099511628211ull) | (1ull << 63) : plain_variant;
+}
 // (longshot) An answer's stage as every GPU numbers it: the mesh fallback's program has a generated vertex stage after its mesh stage
 // ((task,) mesh, vertex, fragment), which asks nothing; a native mesh program has none ((task,) mesh, fragment). Counted without it,
 // the fragment stage's answers are the same on both, and so is the variant's hash (the pipeline state list, vk_draw.cpp)
@@ -1119,8 +1142,8 @@ std::vector<Program::Answer> answers_here(const Program& p, std::vector<Program:
         if (a.stage >= g) a.stage++;
     return portable;
 }
-uint64_t portable_variant(const Program& p) {
-    return generated_stage(p) == SIZE_MAX ? p.variant : answers_hash_of(answers_portable(p));
+uint64_t portable_variant(const Program& p) {   // (a segmented variant's: its signature mixed in, as its own variant has it)
+    return generated_stage(p) == SIZE_MAX ? p.variant : seg_variant(answers_hash_of(answers_portable(p)), p.seg.hash);
 }
 namespace {
 /// What an unbound slot answers: the type its instruction declares (record_answers; program_find_plain looks for a variant whose
@@ -1587,6 +1610,14 @@ uint64_t translator_stamp() {
     return h;
 }
 namespace {
+/// (longshot) Stage stage's descriptors bound as pieces (Program::seg, by Program::stages index): its translation's
+/// RuntimeInfo::segmented. None in the plain variant
+std::vector<Shader::SegEntry> seg_entries(const Program& p, size_t stage) {
+    std::vector<Shader::SegEntry> out;
+    for (const SegSig::Entry& e : p.seg.entries)
+        if (e.stage == stage) out.push_back(e.e);
+    return out;
+}
 
 void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* fsc, const Code* csc,
                     const uint8_t color_types[8]) {
@@ -1672,6 +1703,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
             }
             // (pinned to 32 lanes only where 32-lane subgroups cover its workgroup, as its pipeline is: pin_subgroup, pins_32)
             const auto& wg = t->program.workgroup_size;
+            rt.segmented = seg_entries(p, p.stages.size());   // (longshot: the stage this one will be)
             const std::vector<uint32_t> spirv = Shader::Backend::SPIRV::EmitSPIRV(profile_pinned(uint64_t(wg[0]) * wg[1] * wg[2]), rt, t->program, bindings);
             // (EvilOOT) RX_VK_DUMP_SPV=<folder>: the SPIR-V of the programs RX_VK_MISS_LOG_PROG names (all: unset), for spirv-val
             if (const char* dir = getenv("RX_VK_DUMP_SPV"); dir && Shader::Optimization::g_nvn2_miss_log_this) {
@@ -1744,6 +1776,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
             }
             Stage v;
             v.nvn_stage = 0;
+            vrt.segmented = seg_entries(p, p.stages.size());
             const std::vector<uint32_t> vspirv = Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_VERTEX_BIT), vrt, vs->program, bindings);
             dump_ir(p, "vertex", vs->program);
             {   // (the programs that read the draw's parameters from the driver bank, each once)
@@ -1777,6 +1810,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                         if (frt.color_output_types[i] == Shader::AttributeType::Float) float_targets |= 1u << i;
                     Shader::Optimization::GuardFragmentOutputs(fs->program, float_targets);
                 }
+                frt.segmented = seg_entries(p, p.stages.size());
                 const std::vector<uint32_t> fspirv = Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT), frt, fs->program, bindings);
                 dump_ir(p, "fragment", fs->program);
                 Stage f;
@@ -1881,6 +1915,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
             rt.previous_stage_stores.mask.set();
             rt.mesh_fallback = fallback;
             rt.mesh_fallback_capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
+            rt.segmented = seg_entries(p, p.stages.size());   // (longshot: the stage this one will be)
             const std::vector<uint32_t> spirv = Shader::Backend::SPIRV::EmitSPIRV(fallback ? profile_pinned() : profile_graphics(VK_SHADER_STAGE_TASK_BIT_EXT), rt, task_t->program, bindings);
             kept.push_back(spirv);
             Stage st;
@@ -1919,6 +1954,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
         mrt.mesh_fallback_task = task_t != nullptr;
         mrt.mesh_fallback_task_threads = task_t ? task_t->program.workgroup_size[0] : 0;
         mrt.mesh_fallback_layout = fallback ? mesh_fallback_layout() : 0;
+        mrt.segmented = seg_entries(p, p.stages.size());
         const std::vector<uint32_t> mspirv = Shader::Backend::SPIRV::EmitSPIRV(fallback ? profile_pinned() : profile_graphics(VK_SHADER_STAGE_MESH_BIT_EXT), mrt, mesh_t->program, bindings);
         kept.push_back(mspirv);
         Stage ms;
@@ -1948,6 +1984,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
                 if (Shader::IR::IsGeneric(attribute))
                     vrt.per_primitive_generics.set(Shader::IR::GenericAttributeIndex(attribute));
             }
+            vrt.segmented = seg_entries(p, p.stages.size());   // (the generated stage has no descriptors: none name it)
             const std::vector<uint32_t> vspirv =
                 Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_VERTEX_BIT), vrt, mesh_t->program, bindings);
             mesh_t->program.info = std::move(saved_info);
@@ -1995,6 +2032,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
                     if (fs->program.info.loads.Generic(i) && !mesh_t->program.info.stores.Generic(i))
                         frt.point_coord_generics.set(i);
             for (int i = 0; i < 8; i++) frt.color_output_types[i] = static_cast<Shader::AttributeType>(color_types[i]);
+            frt.segmented = seg_entries(p, p.stages.size());
             const std::vector<uint32_t> fspirv = Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT), frt, fs->program, bindings);
             kept.push_back(fspirv);
             Stage f;
@@ -2070,6 +2108,7 @@ const Program* mesh_program_locked(const NvnState& s, const uint8_t color_types[
     for (auto& p : variants)
         if (!p->codes[0]) std::memcpy(p->codes, codes, sizeof codes);
     for (auto& p : variants) {
+        if (p->seg.hash != 0) continue;   // (longshot: a segmented variant, program_segmented's)
         if (p->fallback != fallback || p->mesh == fallback) continue;
         if (!p->ready.load(std::memory_order_acquire)) return p.get();
         if (p->failed) return nullptr;
@@ -2336,6 +2375,7 @@ const Program* program_pick(const NvnState& s, ProgramKind kind, const uint8_t c
     for (auto& p : variants)
         if (!p->codes[0]) std::memcpy(p->codes, codes, sizeof codes);
     for (auto& p : variants) {
+        if (p->seg.hash != 0) continue;   // (longshot: a segmented variant, program_segmented's)
         if (!p->ready.load(std::memory_order_acquire)) return p.get();   // (being translated)
         if (p->failed) return nullptr;
         if (still_valid(s, *p)) return p.get();
@@ -2377,6 +2417,93 @@ const Program* program_pick(const NvnState& s, ProgramKind kind, const uint8_t c
 
 void program_wait(const Program* p) {
     if (p && !p->ready.load(std::memory_order_acquire)) jobs_wait(p->ready);
+}
+
+namespace {
+/// (longshot) Whether two variants of one program lay out the same descriptors, stage by stage
+bool same_descriptors(const Program& a, const Program& b) {
+    if (a.stages.size() != b.stages.size()) return false;
+    for (size_t k = 0; k < a.stages.size(); k++) {
+        const Shader::Info& x = a.stages[k].info;
+        const Shader::Info& y = b.stages[k].info;
+        if (x.constant_buffer_descriptors != y.constant_buffer_descriptors ||
+            x.storage_buffers_descriptors != y.storage_buffers_descriptors ||
+            x.texture_buffer_descriptors != y.texture_buffer_descriptors ||
+            x.image_buffer_descriptors != y.image_buffer_descriptors || x.texture_descriptors != y.texture_descriptors ||
+            x.image_descriptors != y.image_descriptors)
+            return false;
+    }
+    return true;
+}
+}  // namespace
+
+const Program* program_segmented(const NvnState& s, const Program& plain, const SegSig& seg, const uint8_t color_types[8]) {
+    if (seg.hash == 0) return &plain;
+    if (!plain.ready.load(std::memory_order_acquire) || plain.failed || plain.seg.hash != 0) return nullptr;
+    PROF_EXACT();
+    std::lock_guard lk(shader_mu);
+    auto& variants = programs[plain.key];
+    const uint64_t variant = seg_variant(plain.variant, seg.hash);
+    for (auto& p : variants)   // (made here under the lock, so ready; one that did not translate stays failed)
+        if (p->seg.hash == seg.hash && p->variant == variant && p->seg.entries == seg.entries) return p->failed ? nullptr : p.get();
+    // (the stages' codes as program_pick and mesh_program_locked find them for this state, which must be plain's)
+    const std::vector<Code>& cs = codes_of(s);
+    const bool mesh = plain.mesh || plain.fallback;
+    const Code* stage_code[8]{};
+    const Code *prim = nullptr, *task = nullptr, *mesh_code = nullptr, *fsc = nullptr;
+    for (const Code& c : cs) {
+        if (!mesh) {
+            if (!c.header_only) stage_code[c.stage] = &c;
+        } else if (c.header_only) prim = &c;
+        else if (c.stage == 6) task = &c;
+        else if (c.stage == 7) mesh_code = &c;
+        else if (c.stage == 1) fsc = &c;
+    }
+    uint64_t key = 0;
+    if (mesh) key = mesh_code ? mesh_key(task, *mesh_code, fsc, prim, color_types) : 0;
+    else if (plain.compute) key = stage_code[5] ? stage_code[5]->key : 0;
+    else key = stage_code[0] ? graphics_key(*stage_code[0], stage_code[1], s.vattr, color_types, plain.scene_tonemap) : 0;
+    if (key != plain.key) {
+        static std::atomic<int> told{0};
+        if (told++ < 30)
+            logf("vk: program %016llx: segmented variant asked for another state's program (%016llx)", (unsigned long long)plain.key,
+                 (unsigned long long)key);
+        return nullptr;
+    }
+    auto made = std::make_unique<Program>();
+    Program* p = made.get();
+    p->key = plain.key;
+    p->compute = plain.compute;
+    p->mesh = plain.mesh;
+    p->fallback = plain.fallback;
+    p->scene_tonemap = plain.scene_tonemap;
+    std::memcpy(p->codes, plain.codes, sizeof p->codes);
+    p->seg = seg;
+    variants.push_back(std::move(made));
+    {   // (plain's questions answered as plain had them, and its answers taken: the same texture types, so the same IR)
+        const std::vector<Program::Answer> answers = answers_portable(plain);
+        questions_in = &plain.questions, questions_at = 0, answers_in = &answers;
+        struct Reset {
+            ~Reset() { questions_in = nullptr, answers_in = nullptr; }
+        } reset;
+        if (mesh) translate_mesh_into(*p, s, task, *mesh_code, prim, fsc, color_types);
+        else translate_into(*p, s, stage_code[0], stage_code[1], plain.compute ? stage_code[5] : nullptr, color_types);
+    }
+    p->variant = variant;
+    if (!p->failed && !same_descriptors(plain, *p)) {   // (the draw's pieces were counted on plain's descriptors)
+        p->failed = true;
+        for (Stage& st : p->stages)
+            if (st.module) vkDestroyShaderModule(dev.device, st.module, nullptr), st.module = VK_NULL_HANDLE;
+        static std::atomic<int> told{0};
+        if (told++ < 30)
+            logf("vk: program %016llx: segmented variant's descriptors are not its plain variant's; not drawn with pieces",
+                 (unsigned long long)p->key);
+    }
+    static std::atomic<int> logged{0};
+    if (logged++ < 64)
+        logf("vk: program %016llx: segmented variant %016llx, %zu descriptors in pieces%s", (unsigned long long)p->key,
+             (unsigned long long)variant, seg.entries.size(), p->failed ? ", not translated" : "");
+    return p->failed ? nullptr : p;
 }
 
 /// (longshot) Whether the environment variable var lists hex (key prefixes, comma-separated)
@@ -2500,7 +2627,7 @@ size_t loaded_variants(uint64_t key, std::unordered_set<uint64_t>* variants) {
     if (it == programs.end()) return 0;
     size_t n = 0;
     for (const auto& p : it->second)
-        if (p->ready.load(std::memory_order_acquire) && !p->failed) {
+        if (p->ready.load(std::memory_order_acquire) && !p->failed && p->seg.hash == 0) {   // (longshot: not a segmented one)
             n++;
             if (variants) variants->insert(p->variant);
         }
@@ -2808,7 +2935,7 @@ const Program* program_find_plain(uint64_t key) {
     auto it = programs.find(key);
     if (it == programs.end()) return nullptr;
     for (auto& p : it->second) {
-        if (!p->ready.load(std::memory_order_acquire) || p->failed) continue;
+        if (!p->ready.load(std::memory_order_acquire) || p->failed || p->seg.hash != 0) continue;
         // (an answer for each slot record_answers counts, each the type its instruction declares, as record_answers makes it with
         // nothing bound: not a variant that asked nothing, which stands for any textures)
         size_t slots = 0;

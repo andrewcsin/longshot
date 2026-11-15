@@ -56,6 +56,24 @@ uint32_t stage_handle(const NvnState& s, const Stage& st, uint32_t program, uint
 /// (key: the program's, for the log line that names which programs a table's count cuts)
 void stage_handles(const NvnState& s, const Stage& st, uint32_t program, uint32_t count, uint32_t* out, uint64_t key = 0);
 
+/// (longshot) The descriptors a program variant binds as pieces (Shader::RuntimeInfo::segmented, by stage): the draw's demand
+/// resolver finds a binding whose guest span lies in more than one device allocation (vk_memory.cpp segment domains). Made by
+/// seg_sig: entries sorted by (stage, kind, desc), one per descriptor; hash 0 exactly when there are none (the plain variant)
+struct SegSig {
+    struct Entry {
+        uint16_t stage = 0;   // (index in Program::stages)
+        Shader::SegEntry e;
+        auto operator<=>(const Entry&) const = default;
+    };
+    std::vector<Entry> entries;
+    uint64_t hash = 0;
+};
+/// The signature of these entries: sorted, a descriptor named twice kept once with the most pieces asked, hashed
+SegSig seg_sig(std::vector<SegSig::Entry> entries);
+/// A segmented variant's Program::variant: its plain variant's (the answers' hash, 0 with none) mixed with the signature's, and the
+/// top bit set; the plain variant's own for seg_hash 0. Pipelines are kept by key and variant, so the two never share one
+uint64_t seg_variant(uint64_t plain_variant, uint64_t seg_hash);
+
 /// A translated program variant: its stages, in descriptor order. The pipeline layout and pipelines made for it live
 /// in vk_pipeline.cpp (keyed by key).
 struct Program {
@@ -115,6 +133,10 @@ struct Program {
     // SPIR-V is in longshot_programs.bin, and how many words; 0 words: it has its module (program_cache_complete makes it)
     int64_t code_at = 0;
     uint64_t code_words = 0;
+    // (longshot) its descriptors bound as pieces (seg_sig; program_segmented makes such a variant): empty in the plain variant,
+    // which program_for and program_pick alone give. A segmented variant is never kept on disk (vk_progcache.cpp), in the pipe
+    // notes or the compute notes; its variant is seg_variant's
+    SegSig seg;
 };
 
 enum class ProgramKind { Graphics, Compute, Mesh };
@@ -128,6 +150,11 @@ std::string program_textures(const NvnState& s, const Program& p);   // (longsho
 std::string program_code_keys(const NvnState& s);   // (longshot) " stage:key" for each of the bound program's codes
 const Program* program_pick(const NvnState& s, ProgramKind kind, const uint8_t color_types[8]);   // (program_for without its cache)
 void program_wait(const Program* p);
+/// (longshot) The variant of plain (a ready program program_for gave for this state) whose descriptors seg names are bound as
+/// pieces: found, or translated now on this thread, with plain's texture questions and answers, so that its stages' descriptors
+/// are plain's (checked: a translation whose descriptors differ is failed and logged). The draw waits for it and never leaves it
+/// out. &plain when seg is empty; null when it does not translate (a failed one stays failed: it is not translated again)
+const Program* program_segmented(const NvnState& s, const Program& plain, const SegSig& seg, const uint8_t color_types[8]);
 uint64_t program_cache_stamp();   // (what the kept programs and pipelines are good for)
 bool pipelines_stamp_ok(uint64_t stamp);   // (a pipeline-side file of this translator, any program cache format up to this one)
 /// (longshot) RX_VK_MESH_FB_LAYOUT, read once (mesh_mode.h mesh_rule::fb_layout): the compute fallback's record layout

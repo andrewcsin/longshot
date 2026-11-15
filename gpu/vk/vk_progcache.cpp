@@ -589,7 +589,9 @@ void program_cache_save(const Program& p, const std::vector<std::vector<uint32_t
         }
     descriptor_arrays_note(p);   // (its indexed descriptor arrays counted: every translated program passes here, vk_programs.cpp)
     disk_init();
-    if (!disk_on || spirv.size() != p.stages.size()) return;
+    // (longshot) a segmented variant (Program::seg) is made for one draw's memory layout, with the plain variant's descriptors in
+    // pieces: never kept, so the file holds plain variants only. Its phis above are still noted: the fallback's pipelines read them
+    if (!disk_on || spirv.size() != p.stages.size() || p.seg.hash != 0) return;
     std::vector<uint8_t> o;
     o.reserve(256 << 10);
     put_head(o, p);
@@ -1367,8 +1369,8 @@ std::vector<uint64_t> program_cache_keys(std::vector<Program*>* loaded) {
     for (const auto& a : at) keys.push_back(a.second);
     std::lock_guard lk(shader_mu);
     for (const auto& kv : programs)
-        for (const auto& p : kv.second)
-            if (p->ready.load(std::memory_order_acquire) && !p->failed && !p->compute) loaded->push_back(p.get());
+        for (const auto& p : kv.second)   // (longshot: not a segmented variant, which is no kept program's)
+            if (p->ready.load(std::memory_order_acquire) && !p->failed && !p->compute && p->seg.hash == 0) loaded->push_back(p.get());
     return keys;
 }
 

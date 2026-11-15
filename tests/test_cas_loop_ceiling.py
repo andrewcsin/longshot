@@ -3,8 +3,8 @@
 Under robust buffer access an atomic on a word out of bounds need not return what it was given, so a loop that only
 leaves on success can spin for ever. On an Intel Arc B390 that hung the frame after the intro movie (issue 17), with no
 device loss. Every failed attempt on a real word means another invocation's succeeded, so the ceiling is far above what
-contention needs. Every loop (CasLoop, the shared-memory, storage-buffer and global byte and halfword stores) counts its
-attempts. python -I -B tests/test_cas_loop_ceiling.py
+contention needs. Every loop (CasLoop, the shared-memory, storage-buffer and global byte and halfword stores, and the loops
+written out in a segmented helper's piece) counts its attempts. python -I -B tests/test_cas_loop_ceiling.py
 """
 import re
 from pathlib import Path
@@ -35,6 +35,10 @@ def main():
          "CasTriesVariable(*this)", "CasLoopDone(*this, tries_var, success)"),
         ("the storage-buffer stores", block(source, "void EmitContext::DefineWriteStorageCasLoopFunction("),
          "CasTriesVariable(*this)", "CasLoopDone(*this, tries_var, store_successful)"),
+        # (MslArrayPtr: CasLoop's loop written out in a piece of a descriptor bound as pieces; its variables are the helper's,
+        # so each loop sets its count first)
+        ("the loops written out in a piece", block(source, "Id EmitContext::CasWordHere("),
+         "OpStore(tries_var, zero);", "CasLoopDone(*this, tries_var, success)"),
     )
     for name, body, start, leave in loops:
         if start not in body:

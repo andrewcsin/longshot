@@ -326,9 +326,12 @@ void DefineSsbos(EmitContext& ctx, StorageTypeDefinition& type_def,
 
     u32 index{};
     size_t table{};
-    for (const StorageBufferDescriptor& desc : info.storage_buffers_descriptors) {
+    for (size_t desc_index = 0; desc_index < info.storage_buffers_descriptors.size(); ++desc_index) {
+        const StorageBufferDescriptor& desc{info.storage_buffers_descriptors[desc_index]};
         if (desc.count > 1) {   // (longshot: a storage buffer table, Info::global_tables)
-            const Id array{ctx.TypeArray(struct_type, ctx.Const(desc.count))};
+            // (longshot: bound as pieces, RuntimeInfo::segmented: entry k's piece j is element k * pieces + j)
+            const u32 pieces{desc_index < ctx.seg_table_pieces.size() ? ctx.seg_table_pieces[desc_index] : 0U};
+            const Id array{ctx.TypeArray(struct_type, ctx.Const(desc.count * std::max(pieces, 1U)))};
             const Id id{ctx.AddGlobalVariable(ctx.TypePointer(spv::StorageClass::StorageBuffer, array),
                                               spv::StorageClass::StorageBuffer)};
             ctx.Decorate(id, spv::Decoration::Binding, binding);
@@ -338,13 +341,17 @@ void DefineSsbos(EmitContext& ctx, StorageTypeDefinition& type_def,
                 ctx.interfaces.push_back(id);
             }
             if (ctx.ssbo_tables.size() <= table) {
-                ctx.ssbo_tables.push_back({desc.cbuf_index, desc.cbuf_offset, desc.count, {}});
+                ctx.ssbo_tables.push_back({desc.cbuf_index, desc.cbuf_offset, desc.count, {}, pieces});
             }
             ctx.ssbo_tables[table++].vars.*member_type = id;
             binding += 1;
             continue;
         }
-        const Id id{ctx.AddGlobalVariable(struct_pointer, spv::StorageClass::StorageBuffer)};
+        // (longshot) bound as pieces (RuntimeInfo::segmented): an array of them at the same binding
+        const u32 pieces{ctx.SegmentedStoragePieces(desc_index)};
+        const Id pointer{pieces ? ctx.TypePointer(spv::StorageClass::StorageBuffer, ctx.TypeArray(struct_type, ctx.Const(pieces)))
+                                : struct_pointer};
+        const Id id{ctx.AddGlobalVariable(pointer, spv::StorageClass::StorageBuffer)};
         ctx.Decorate(id, spv::Decoration::Binding, binding);
         ctx.Decorate(id, spv::Decoration::DescriptorSet, 0U);
         ctx.Name(id, fmt::format("ssbo{}", index));
@@ -478,6 +485,7 @@ Id CasLoop(EmitContext& ctx, Operation operation, Id array_pointer, Id element_p
     ctx.AddLabel(merge_block);
     ctx.OpReturnValue(from_word(atomic_res));
     ctx.OpFunctionEnd();
+    ctx.cas_operations.emplace(func.value, cas_func);   // (MslArrayPtr: for CasLoopHere, which writes this loop out)
     return func;
 }
 
@@ -569,6 +577,7 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
     u32& texture_binding{is_unified ? bindings.unified : bindings.texture};
     u32& image_binding{is_unified ? bindings.unified : bindings.image};
     AddCapability(spv::Capability::Shader);
+    DefineSegmentedDescriptors(program.info);   // (longshot: RuntimeInfo::segmented; checked, and nothing made)
     if (runtime_info.mesh_fallback || runtime_info.mesh_fallback_vertex) {
         wants_mesh_fallback = true;   // (before any DefineRescalingInputPushConstant, which is made once)
     }
@@ -1262,6 +1271,9 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
             miss_index = i;
         }
     }
+    if (miss_index != SIZE_MAX && SegmentedStoragePieces(miss_index) != 0) {   // (longshot: the renderer's own small buffer)
+        throw LogicError("The miss log's storage buffer is bound as pieces");
+    }
     if (miss_index != SIZE_MAX && Sirit::ValidId(ssbos[miss_index].U32)) {
         probe_log = ssbos[miss_index].U32;   // (RX_VK_BLOCK_PROBE, emit_spirv.cpp Traverse)
     }
@@ -1287,6 +1299,53 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
         OpBranch(end_label);
         AddLabel(end_label);
     }};
+    // (longshot) A storage buffer bound as pieces (RuntimeInfo::segmented, the bodies below are functions already): what it binds
+    // is its pieces' bytes summed, and an address in it goes to the piece that holds it, the pieces tested in order. element_of(j):
+    // piece j's array element (a table's entry k: k * pieces + j)
+    struct SegPieces {
+        std::vector<Id> elements;
+        std::vector<Id> lengths;   // (each piece's OpArrayLength, in elements of the view)
+    };
+    const auto seg_pieces{[&](Id struct_pointer, Id var, u32 pieces, const auto& element_of) {
+        if (!Sirit::ValidId(struct_pointer) || !Sirit::ValidId(var)) {
+            throw LogicError("Segmented storage buffer without the view its global accesses read");
+        }
+        SegPieces out;
+        for (u32 j = 0; j < pieces; ++j) {
+            out.elements.push_back(element_of(j));
+            out.lengths.push_back(OpArrayLength(U32[1], OpAccessChain(struct_pointer, var, out.elements.back()), 0U));
+        }
+        return out;
+    }};
+    const auto seg_bytes{[&](const SegPieces& pieces, u32 shift) {   // (in 64 bits: no piece's length wraps)
+        Id bytes{};
+        for (const Id length : pieces.lengths) {
+            const Id piece_bytes{OpShiftLeftLogical(U64, OpUConvert(U64, length), Const(shift))};
+            bytes = Sirit::ValidId(bytes) ? OpIAdd(U64, bytes, piece_bytes) : piece_bytes;
+        }
+        return bytes;
+    }};
+    // (callback(pointer) ends its block, as everywhere in define_body; the last piece takes what is past the others, as one
+    // buffer bound whole takes what is past its end)
+    const auto seg_hit{[&](const SegPieces& pieces, Id var, Id element_pointer, Id index, auto&& callback) {
+        Id at{index};
+        for (size_t j = 0; j < pieces.lengths.size(); ++j) {
+            if (j + 1 == pieces.lengths.size()) {
+                callback(OpAccessChain(element_pointer, var, pieces.elements[j], zero, at));
+                break;
+            }
+            const Id inside{OpULessThan(U1, at, pieces.lengths[j])};   // (before the merge: right before its branch)
+            const Id then_label{OpLabel()};
+            const Id next_label{OpLabel()};
+            OpSelectionMerge(next_label, spv::SelectionControlMask::MaskNone);
+            OpBranchConditional(inside, then_label, next_label);
+            AddLabel(then_label);
+            callback(OpAccessChain(element_pointer, var, pieces.elements[j], zero, at));
+            AddLabel(next_label);
+            at = OpISub(U32[1], at, pieces.lengths[j]);
+        }
+    }};
+    const auto constant_element{[&](u32 j) { return Const(j); }};
     const auto define_body{[&](DefPtr ssbo_member, Id addr, Id element_pointer, u32 shift,
                                auto&& callback, bool add_label = true) {
         if (add_label) AddLabel();
@@ -1305,6 +1364,7 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
         if (info.native_global_bounds && Sirit::ValidId(struct_pointer_of(ssbo_member))) {
             const u64 align_mask{~(profile.min_ssbo_alignment - 1U)};
             std::vector<Id> bases(num_buffers);
+            std::vector<SegPieces> segmented(seg_storage_pieces.empty() ? 0 : num_buffers);   // (longshot: by candidate)
             Id best_index{Const(~0U)};
             Id best_distance{Constant(U64, ~u64{0})};
             for (size_t index = 0; index < num_buffers; ++index) {
@@ -1317,9 +1377,14 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
                 const Id words_pointer{OpAccessChain(uniform_types.U32x2, cbufs[ssbo.cbuf_index].U32x2, zero,
                                                      Const(ssbo.cbuf_offset / 8))};
                 bases[index] = OpBitwiseAnd(U64, OpBitcast(U64, OpLoad(U32[2], words_pointer)), Constant(U64, align_mask));
-                const Id elements{OpArrayLength(U32[1], ssbos[index].*ssbo_member, 0U)};
-                const Id bound_end{
-                    OpIAdd(U64, bases[index], OpUConvert(U64, OpShiftLeftLogical(U32[1], elements, Const(shift))))};
+                Id bound_end;
+                if (const u32 pieces{SegmentedStoragePieces(index)}) {   // (longshot: bound as pieces)
+                    segmented[index] = seg_pieces(struct_pointer_of(ssbo_member), ssbos[index].*ssbo_member, pieces, constant_element);
+                    bound_end = OpIAdd(U64, bases[index], seg_bytes(segmented[index], shift));
+                } else {
+                    const Id elements{OpArrayLength(U32[1], ssbos[index].*ssbo_member, 0U)};
+                    bound_end = OpIAdd(U64, bases[index], OpUConvert(U64, OpShiftLeftLogical(U32[1], elements, Const(shift))));
+                }
                 const Id distance{OpISub(U64, addr, bases[index])};
                 const Id inside{OpLogicalAnd(U1, OpUGreaterThanEqual(U1, addr, bases[index]), OpULessThan(U1, addr, bound_end))};
                 const Id better{OpLogicalAnd(U1, inside, OpULessThan(U1, distance, best_distance))};
@@ -1338,7 +1403,11 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
                 AddLabel(then_label);
                 const Id ssbo_offset{OpUConvert(U32[1], OpISub(U64, addr, bases[index]))};
                 const Id ssbo_index{OpShiftRightLogical(U32[1], ssbo_offset, Const(shift))};
-                callback(OpAccessChain(element_pointer, ssbos[index].*ssbo_member, zero, ssbo_index));
+                if (SegmentedStoragePieces(index)) {
+                    seg_hit(segmented[index], ssbos[index].*ssbo_member, element_pointer, ssbo_index, callback);
+                } else {
+                    callback(OpAccessChain(element_pointer, ssbos[index].*ssbo_member, zero, ssbo_index));
+                }
                 AddLabel(else_label);
             }
         }
@@ -1371,7 +1440,12 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
             // (EvilOOT) no further than what is bound: a buffer the back end could not bind is a null descriptor (length 0), and an
             // address in its range read 0 through it instead of going on to the page table (OoT's ambient light probes: 0, the
             // foliage and signs black)
-            if (Sirit::ValidId(struct_pointer_of(ssbo_member)) && Sirit::ValidId(ssbos[index].*ssbo_member)) {
+            SegPieces segmented;
+            if (const u32 pieces{SegmentedStoragePieces(index)}) {   // (longshot: bound as pieces, what they bind)
+                segmented = seg_pieces(struct_pointer_of(ssbo_member), ssbos[index].*ssbo_member, pieces, constant_element);
+                const Id bound_end{OpIAdd(U64, ssbo_addr, seg_bytes(segmented, shift))};
+                ssbo_end = OpSelect(U64, OpULessThan(U1, bound_end, ssbo_end), bound_end, ssbo_end);
+            } else if (Sirit::ValidId(struct_pointer_of(ssbo_member)) && Sirit::ValidId(ssbos[index].*ssbo_member)) {
                 const Id elements{OpArrayLength(U32[1], ssbos[index].*ssbo_member, 0U)};
                 const Id bound_end{OpIAdd(U64, ssbo_addr, OpUConvert(U64, OpShiftLeftLogical(U32[1], elements, Const(shift))))};
                 ssbo_end = OpSelect(U64, OpULessThan(U1, bound_end, ssbo_end), bound_end, ssbo_end);
@@ -1386,8 +1460,12 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
             const Id ssbo_id{ssbos[index].*ssbo_member};
             const Id ssbo_offset{OpUConvert(U32[1], OpISub(U64, addr, ssbo_addr))};
             const Id ssbo_index{OpShiftRightLogical(U32[1], ssbo_offset, Const(shift))};
-            const Id ssbo_pointer{OpAccessChain(element_pointer, ssbo_id, zero, ssbo_index)};
-            callback(ssbo_pointer);
+            if (!segmented.lengths.empty()) {
+                seg_hit(segmented, ssbo_id, element_pointer, ssbo_index, callback);
+            } else {
+                const Id ssbo_pointer{OpAccessChain(element_pointer, ssbo_id, zero, ssbo_index)};
+                callback(ssbo_pointer);
+            }
             AddLabel(else_label);
         }
         for (const GlobalTableVars& table : ssbo_tables) {   // (longshot: Info::global_tables)
@@ -1423,7 +1501,15 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
                 const Id ssbo_addr{OpBitwiseAnd(U64, unaligned_addr, Constant(U64, ssbo_align_mask))};
                 const Id size_word{OpCompositeExtract(U32[1], OpLoad(U32[2], size_pointer), 0U)};
                 Id ssbo_end{OpIAdd(U64, unaligned_addr, OpUConvert(U64, size_word))};
-                if (const Id struct_pointer{struct_pointer_of(ssbo_member)}; Sirit::ValidId(struct_pointer)) {
+                SegPieces segmented;
+                if (const Id struct_pointer{struct_pointer_of(ssbo_member)}; table.pieces) {   // (longshot: entry k's pieces)
+                    const Id first{OpIMul(U32[1], k, Const(table.pieces))};
+                    segmented = seg_pieces(struct_pointer, table_id, table.pieces,
+                                           [&](u32 j) { return OpIAdd(U32[1], first, Const(j)); });
+                    const Id bound_end{OpIAdd(U64, ssbo_addr, seg_bytes(segmented, shift))};
+                    const Id capped{OpSelect(U64, OpULessThan(U1, bound_end, ssbo_end), bound_end, ssbo_end)};
+                    ssbo_end = OpSelect(U64, OpIEqual(U1, size_word, zero), bound_end, capped);
+                } else if (Sirit::ValidId(struct_pointer)) {
                     const Id elements{OpArrayLength(U32[1], OpAccessChain(struct_pointer, table_id, k), 0U)};
                     const Id bound_end{
                         OpIAdd(U64, ssbo_addr, OpUConvert(U64, OpShiftLeftLogical(U32[1], elements, Const(shift))))};
@@ -1438,7 +1524,11 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
                 AddLabel(then_label);
                 const Id ssbo_offset{OpUConvert(U32[1], OpISub(U64, addr, ssbo_addr))};
                 const Id ssbo_index{OpShiftRightLogical(U32[1], ssbo_offset, Const(shift))};
-                callback(OpAccessChain(element_pointer, table_id, k, zero, ssbo_index));   // (ends in a return)
+                if (table.pieces) {
+                    seg_hit(segmented, table_id, element_pointer, ssbo_index, callback);
+                } else {
+                    callback(OpAccessChain(element_pointer, table_id, k, zero, ssbo_index));   // (ends in a return)
+                }
                 AddLabel(else_label);
                 OpBranch(next);
                 AddLabel(next);
@@ -1460,7 +1550,14 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
                 Id ssbo_end{OpIAdd(U64, unaligned_addr, OpUConvert(U64, size_word))};
                 // (EvilOOT) an entry without a size (OoT's culling setup keeps bare pointers, the size word 0: the back end
                 // binds those up to 1 MB of their pool, vk_draw.cpp): the binding's own length is the end
-                if (const Id struct_pointer{struct_pointer_of(ssbo_member)}; Sirit::ValidId(struct_pointer)) {
+                SegPieces segmented;
+                if (const Id struct_pointer{struct_pointer_of(ssbo_member)}; table.pieces) {   // (longshot: entry k's pieces)
+                    segmented = seg_pieces(struct_pointer, table_id, table.pieces,
+                                           [&](u32 j) { return Const(k * table.pieces + j); });
+                    const Id bound_end{OpIAdd(U64, ssbo_addr, seg_bytes(segmented, shift))};
+                    const Id capped{OpSelect(U64, OpULessThan(U1, bound_end, ssbo_end), bound_end, ssbo_end)};
+                    ssbo_end = OpSelect(U64, OpIEqual(U1, size_word, zero), bound_end, capped);
+                } else if (Sirit::ValidId(struct_pointer)) {
                     const Id elements{OpArrayLength(U32[1], OpAccessChain(struct_pointer, table_id, Const(k)), 0U)};
                     const Id bound_end{
                         OpIAdd(U64, ssbo_addr, OpUConvert(U64, OpShiftLeftLogical(U32[1], elements, Const(shift))))};
@@ -1477,7 +1574,11 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
                 AddLabel(then_label);
                 const Id ssbo_offset{OpUConvert(U32[1], OpISub(U64, addr, ssbo_addr))};
                 const Id ssbo_index{OpShiftRightLogical(U32[1], ssbo_offset, Const(shift))};
-                callback(OpAccessChain(element_pointer, table_id, Const(k), zero, ssbo_index));
+                if (table.pieces) {
+                    seg_hit(segmented, table_id, element_pointer, ssbo_index, callback);
+                } else {
+                    callback(OpAccessChain(element_pointer, table_id, Const(k), zero, ssbo_index));
+                }
                 AddLabel(else_label);
             }
         }
@@ -2132,7 +2233,13 @@ void EmitContext::DefineTextureBuffers(const Info& info, u32& binding) {
     const Id type{TypePointer(spv::StorageClass::UniformConstant, image_buffer_type)};
     texture_buffers.reserve(info.texture_buffer_descriptors.size());
     for (const TextureBufferDescriptor& desc : info.texture_buffer_descriptors) {
-        const Id desc_type{DescType(*this, image_buffer_type, type, desc.count)};
+        // (longshot) bound as pieces (RuntimeInfo::segmented): an array of them at the same binding
+        const u32 pieces{IsSegmentedTextureBuffer(static_cast<u32>(texture_buffers.size()))
+                             ? seg_texture_buffer_pieces[texture_buffers.size()]
+                             : 0U};
+        const Id desc_type{pieces ? TypePointer(spv::StorageClass::UniformConstant,
+                                                TypeArray(image_buffer_type, Const(pieces)))
+                                  : DescType(*this, image_buffer_type, type, desc.count)};
         const Id id{AddGlobalVariable(desc_type, spv::StorageClass::UniformConstant)};
         Decorate(id, spv::Decoration::Binding, binding);
         Decorate(id, spv::Decoration::DescriptorSet, 0U);
@@ -2157,7 +2264,11 @@ void EmitContext::DefineImageBuffers(const Info& info, u32& binding) {
         const Id image_type{
             TypeImage(sampled_type, spv::Dim::Buffer, false, false, false, 2, format)};
         const Id pointer_type{TypePointer(spv::StorageClass::UniformConstant, image_type)};
-        const Id desc_type{DescType(*this, image_type, pointer_type, desc.count)};
+        // (longshot) bound as pieces (RuntimeInfo::segmented): an array of them at the same binding
+        const u32 pieces{IsSegmentedImageBuffer(static_cast<u32>(image_buffers.size())) ? seg_image_buffer_pieces[image_buffers.size()]
+                                                                                         : 0U};
+        const Id desc_type{pieces ? TypePointer(spv::StorageClass::UniformConstant, TypeArray(image_type, Const(pieces)))
+                                  : DescType(*this, image_type, pointer_type, desc.count)};
         const Id id{AddGlobalVariable(desc_type, spv::StorageClass::UniformConstant)};
         Decorate(id, spv::Decoration::Binding, binding);
         Decorate(id, spv::Decoration::DescriptorSet, 0U);
@@ -2174,6 +2285,284 @@ void EmitContext::DefineImageBuffers(const Info& info, u32& binding) {
         }
         ++binding;
     }
+}
+
+// (longshot) RuntimeInfo::segmented, checked against the program's descriptors before anything is made: each names a
+// descriptor of its kind once. Nothing is made here, so a program with none comes out as it was, byte for byte
+void EmitContext::DefineSegmentedDescriptors(const Info& info) {
+    for (const SegEntry& entry : runtime_info.segmented) {
+        std::vector<u32>* list{};
+        size_t size{};
+        bool fits{};
+        switch (entry.kind) {
+        case SegEntry::Kind::Storage:
+        case SegEntry::Kind::Table: {
+            const bool table{entry.kind == SegEntry::Kind::Table};
+            list = table ? &seg_table_pieces : &seg_storage_pieces;
+            size = info.storage_buffers_descriptors.size();
+            fits = entry.desc < size && (info.storage_buffers_descriptors[entry.desc].count > 1) == table;
+            break;
+        }
+        case SegEntry::Kind::TexBuf:
+            list = &seg_texture_buffer_pieces;
+            size = info.texture_buffer_descriptors.size();
+            fits = entry.desc < size && info.texture_buffer_descriptors[entry.desc].count == 1;
+            break;
+        case SegEntry::Kind::ImgBuf:
+            list = &seg_image_buffer_pieces;
+            size = info.image_buffer_descriptors.size();
+            fits = entry.desc < size && info.image_buffer_descriptors[entry.desc].count == 1;
+            break;
+        }
+        if (!list || !fits || entry.pieces == 0) {
+            throw LogicError("Segmented descriptor {} (kind {}, {} pieces) is not one of the program's",
+                             entry.desc, static_cast<u32>(entry.kind), entry.pieces);
+        }
+        list->resize(size);
+        if ((*list)[entry.desc] != 0) {
+            throw LogicError("Segmented descriptor {} (kind {}) named twice", entry.desc, static_cast<u32>(entry.kind));
+        }
+        (*list)[entry.desc] = entry.pieces;
+    }
+}
+
+bool EmitContext::IsSegmentedStorage(const IR::Value& binding) const {
+    return !seg_storage_pieces.empty() && binding.IsImmediate() && binding.U32() < seg_storage_pieces.size() &&
+           seg_storage_pieces[binding.U32()] != 0;
+}
+
+bool EmitContext::IsSegmentedTextureBuffer(u32 index) const {
+    return index < seg_texture_buffer_pieces.size() && seg_texture_buffer_pieces[index] != 0;
+}
+
+bool EmitContext::IsSegmentedImageBuffer(u32 index) const {
+    return index < seg_image_buffer_pieces.size() && seg_image_buffer_pieces[index] != 0;
+}
+
+Id EmitContext::SegmentedCall(std::string key, SegHelper helper, Id index, std::initializer_list<SegArg> args) {
+    const auto [it, made]{seg_helper_keys.try_emplace(std::move(key), seg_helpers.size())};
+    if (made) {
+        for (const SegArg& arg : args) {
+            helper.param_types.push_back(arg.type);
+        }
+        helper.placeholder = OpLabel();   // (an id no instruction defines: PatchSegmentedCalls puts the helper's in its place)
+        seg_helpers.push_back(std::move(helper));
+    }
+    std::vector<Id> call_args{index};
+    for (const SegArg& arg : args) {
+        call_args.push_back(arg.value);
+    }
+    const SegHelper& made_helper{seg_helpers[it->second]};
+    return OpFunctionCall(made_helper.result_type, made_helper.placeholder, std::span<const Id>(call_args));
+}
+
+Id EmitContext::SegmentedStorageCall(u32 binding, const StorageTypeDefinition& type_def, Id StorageDefinitions::*member,
+                                     std::string_view op, Id result_type, Id index, std::initializer_list<SegArg> args,
+                                     SegAccess access, bool cas_loop) {
+    const Id var{ssbos[binding].*member};
+    if (!Sirit::ValidId(var) || !Sirit::ValidId(type_def.array)) {
+        throw LogicError("Segmented storage buffer {} has no view for {}", binding, op);
+    }
+    return SegmentedCall(fmt::format("ssbo.{}.{}.{}", var.value, op, result_type.value),
+                         SegHelper{.var = var,
+                                   .piece_pointer = type_def.array,
+                                   .pieces = seg_storage_pieces[binding],
+                                   .result_type = result_type,
+                                   .access = std::move(access),
+                                   .name = fmt::format("seg_ssbo{}_{}", binding, op),
+                                   .cas_loop = cas_loop},
+                         index, args);
+}
+
+// (longshot, MslArrayPtr) CasLoop's loop, and write_storage_cas_loop_func's, written out in a segmented helper's piece: each attempt
+// expects the word the previous compare-exchange returned, and the loop ends on success or at the ceiling, as theirs do
+Id EmitContext::CasWordHere(Id block_pointer, Id index, const std::function<Id(Id expected)>& desired) {
+    if (!Sirit::ValidId(cas_vars[0]) || !Sirit::ValidId(cas_vars[1])) {
+        throw LogicError("A compare-exchange loop written out where no segmented helper made its variables");
+    }
+    const Id expected_var{cas_vars[0]};
+    const Id tries_var{cas_vars[1]};
+    const Id zero{u32_zero_value};
+    const Id scope{Const(static_cast<u32>(spv::Scope::Device))};
+    const Id word_pointer{OpAccessChain(storage_types.U32.element, block_pointer, zero, index)};
+    OpStore(tries_var, zero);   // (this loop's attempts from zero: the variables are the helper's)
+    OpStore(expected_var, OpLoad(U32[1], word_pointer));
+    const Id loop_header{OpLabel()};
+    const Id continue_block{OpLabel()};
+    const Id merge_block{OpLabel()};
+    OpBranch(loop_header);
+    AddLabel(loop_header);
+    OpLoopMerge(merge_block, continue_block, spv::LoopControlMask::MaskNone);
+    OpBranch(continue_block);
+    AddLabel(continue_block);
+    const Id expected{OpLoad(U32[1], expected_var)};
+    const Id new_word{desired(expected)};
+    const Id actual{OpAtomicCompareExchange(U32[1], word_pointer, scope, zero, zero, new_word, expected)};
+    OpStore(expected_var, actual);
+    const Id success{OpIEqual(U1, actual, expected)};
+    OpBranchConditional(CasLoopDone(*this, tries_var, success), merge_block, loop_header);
+    AddLabel(merge_block);
+    return actual;
+}
+
+Id EmitContext::CasLoopHere(Id function, Id value_type, Id op_b, Id block_pointer, Id index) {
+    const auto operation{cas_operations.find(function.value)};
+    if (operation == cas_operations.end()) {
+        throw LogicError("A compare-exchange loop written out for a function that is no CasLoop");
+    }
+    // (the word holds a u32, an f32, an f16x2, or an f32x2 packed as two halves, as in CasLoop)
+    const bool packed_half{value_type.value == F32[2].value};
+    const bool is_u32{value_type.value == U32[1].value};
+    const auto from_word{[&](Id word) {
+        if (packed_half) {
+            return OpUnpackHalf2x16(F32[2], word);
+        }
+        return is_u32 ? word : OpBitcast(value_type, word);
+    }};
+    const Id word{CasWordHere(block_pointer, index, [&](Id expected) {
+        const Id new_value{OpFunctionCall(value_type, operation->second, from_word(expected), op_b)};
+        return packed_half ? OpPackHalf2x16(U32[1], new_value) : is_u32 ? new_value : OpBitcast(U32[1], new_value);
+    })};
+    return from_word(word);
+}
+
+void EmitContext::CasStoreHere(Id block_pointer, Id index, Id value, Id bit_offset, Id bit_count) {
+    CasWordHere(block_pointer, index, [&](Id expected) { return OpBitFieldInsert(U32[1], expected, value, bit_offset, bit_count); });
+}
+
+Id EmitContext::SegmentedTextureBufferCall(u32 index, std::string_view op, Id result_type, Id coord,
+                                           std::initializer_list<SegArg> args, SegAccess access) {
+    const Id var{texture_buffers.at(index).id};
+    return SegmentedCall(fmt::format("texbuf.{}.{}.{}", var.value, op, result_type.value),
+                         SegHelper{.var = var,
+                                   .piece_pointer = TypePointer(spv::StorageClass::UniformConstant, image_buffer_type),
+                                   .image_type = image_buffer_type,
+                                   .pieces = seg_texture_buffer_pieces.at(index),
+                                   .result_type = result_type,
+                                   .access = std::move(access),
+                                   .name = fmt::format("seg_texbuf{}_{}", index, op)},
+                         coord, args);
+}
+
+Id EmitContext::SegmentedImageBufferCall(u32 index, std::string_view op, Id result_type, Id coord,
+                                         std::initializer_list<SegArg> args, SegAccess access) {
+    const ImageBufferDefinition& def{image_buffers.at(index)};
+    return SegmentedCall(fmt::format("imgbuf.{}.{}.{}", def.id.value, op, result_type.value),
+                         SegHelper{.var = def.id,
+                                   .piece_pointer = def.pointer_type,
+                                   .image_type = def.image_type,
+                                   .pieces = seg_image_buffer_pieces.at(index),
+                                   .result_type = result_type,
+                                   .access = std::move(access),
+                                   .name = fmt::format("seg_imgbuf{}_{}", index, op)},
+                         coord, args);
+}
+
+Id EmitContext::SegmentedTextureBufferSize(u32 index, Id* first) {
+    const Id var{texture_buffers.at(index).id};
+    const Id pointer_type{TypePointer(spv::StorageClass::UniformConstant, image_buffer_type)};
+    Id size{};
+    for (u32 j = 0; j < seg_texture_buffer_pieces.at(index); ++j) {
+        const Id image{OpLoad(image_buffer_type, OpAccessChain(pointer_type, var, Const(j)))};
+        if (j == 0 && first) {
+            *first = image;
+        }
+        const Id piece_size{OpImageQuerySize(U32[1], image)};
+        size = j == 0 ? piece_size : OpIAdd(U32[1], size, piece_size);
+    }
+    return size;
+}
+
+// (longshot) Each helper: (index, its parameters) -> the access's result, in the piece holding element or texel index. The
+// pieces are tested in order, each with a constant index: index below its length (OpArrayLength, OpImageQuerySize) runs the
+// access there, otherwise index less that length goes on to the next. The last takes what is left, as a descriptor bound
+// whole takes an index past its end
+void EmitContext::DefineSegmentedHelpers() {
+    for (size_t h = 0; h < seg_helpers.size(); ++h) {
+        std::vector<Id> types{U32[1]};
+        types.insert(types.end(), seg_helpers[h].param_types.begin(), seg_helpers[h].param_types.end());
+        const Id function_type{TypeFunction(seg_helpers[h].result_type, std::span<const Id>(types))};
+        const Id function{OpFunction(seg_helpers[h].result_type, spv::FunctionControlMask::DontInline, function_type)};
+        seg_helpers[h].function = function;
+        const SegHelper& helper{seg_helpers[h]};
+        Name(function, helper.name);
+        Id index{OpFunctionParameter(U32[1])};
+        std::vector<Id> params;
+        for (const Id type : helper.param_types) {
+            params.push_back(OpFunctionParameter(type));
+        }
+        AddLabel();
+        // (MslArrayPtr: a compare-exchange loop written out in a piece, CasLoopHere: its variables, which must lead the function)
+        cas_vars = {};
+        if (helper.cas_loop) {
+            const Id variable{TypePointer(spv::StorageClass::Function, U32[1])};
+            cas_vars = {AddLocalVariable(variable, spv::StorageClass::Function), AddLocalVariable(variable, spv::StorageClass::Function)};
+        }
+        const bool storage{!Sirit::ValidId(helper.image_type)};
+        const auto access{[&](const SegPiece& piece) {
+            const Id result{helper.access(*this, piece, params)};
+            if (helper.result_type.value == void_id.value) {
+                OpReturn();
+            } else {
+                OpReturnValue(result);
+            }
+        }};
+        for (u32 j = 0; j < helper.pieces; ++j) {
+            const Id pointer{OpAccessChain(helper.piece_pointer, helper.var, Const(j))};
+            const Id image{storage ? Id{} : OpLoad(helper.image_type, pointer)};
+            if (j + 1 == helper.pieces) {
+                access({pointer, image, index});
+                break;
+            }
+            const Id length{storage ? OpArrayLength(U32[1], pointer, 0U) : OpImageQuerySize(U32[1], image)};
+            const Id inside{OpULessThan(U1, index, length)};   // (before the merge: it must stand right before its branch)
+            const Id then_label{OpLabel()};
+            const Id next_label{OpLabel()};
+            OpSelectionMerge(next_label, spv::SelectionControlMask::MaskNone);
+            OpBranchConditional(inside, then_label, next_label);
+            AddLabel(then_label);
+            access({pointer, image, index});
+            AddLabel(next_label);
+            index = OpISub(U32[1], index, length);
+        }
+        cas_vars = {};
+        OpFunctionEnd();
+    }
+}
+
+void EmitContext::PatchSegmentedCalls(std::vector<u32>& code) const {
+    if (seg_helpers.empty()) {
+        return;
+    }
+    std::unordered_map<u32, u32> function_of;
+    for (const SegHelper& helper : seg_helpers) {
+        function_of.emplace(helper.placeholder.value, helper.function.value);
+    }
+    for (size_t at = 5; at < code.size();) {
+        const u32 words{code[at] >> 16};
+        if (words == 0 || at + words > code.size()) {
+            throw LogicError("Malformed SPIR-V at word {}", at);
+        }
+        if ((code[at] & 0xffffu) == static_cast<u32>(spv::Op::OpFunctionCall) && words >= 4) {
+            if (const auto it{function_of.find(code[at + 3])}; it != function_of.end()) {
+                code[at + 3] = it->second;
+            }
+        }
+        at += words;
+    }
+}
+
+std::string_view EmitContext::AtomicOpName(Id (Sirit::Module::*atomic_func)(Id, Id, Id, Id, Id)) {
+    if (atomic_func == &Sirit::Module::OpAtomicIAdd) return "iadd";
+    if (atomic_func == &Sirit::Module::OpAtomicSMin) return "smin";
+    if (atomic_func == &Sirit::Module::OpAtomicUMin) return "umin";
+    if (atomic_func == &Sirit::Module::OpAtomicSMax) return "smax";
+    if (atomic_func == &Sirit::Module::OpAtomicUMax) return "umax";
+    if (atomic_func == &Sirit::Module::OpAtomicAnd) return "and";
+    if (atomic_func == &Sirit::Module::OpAtomicOr) return "or";
+    if (atomic_func == &Sirit::Module::OpAtomicXor) return "xor";
+    if (atomic_func == &Sirit::Module::OpAtomicExchange) return "exchange";
+    throw LogicError("An atomic with no name for a segmented helper");
 }
 
 void EmitContext::DefineTextures(const Info& info, u32& binding, u32& scaling_index) {

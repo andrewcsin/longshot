@@ -1,10 +1,10 @@
 // (longshot, RX_VK_SPV_PROFILE) What a big SPIR-V module is made of, for Metal's slow compiles (reports/2026-11-14-spv-size.md).
 //
 // MoltenVK's Metal compiles of the biggest compute modules take 17-20 s each, some minutes, and crashed its compiler service. The
-// slow compile's line (vk_draw.cpp compile_watch_end) gives a module's SPIR-V words only. With RX_VK_SPV_PROFILE=1 each module of a
-// program translated in the run whose SPIR-V is over RX_VK_SPV_PROFILE_MIN words (100000 by default) gets one line more, at most
-// kLines lines a run (each line says its number and the cap; the first one past it says the cap was reached), with the key,
-// variant and stage the slow compile's line names:
+// precompile hand-off's slow compile line (vk_draw.cpp compile_watch_end, where the tree has it) gives a module's SPIR-V words only.
+// With RX_VK_SPV_PROFILE=1 each module of a program translated in the run whose SPIR-V is over RX_VK_SPV_PROFILE_MIN words (100000
+// by default) gets one line more, at most kLines lines a run (each line says its number and the cap; the first one past it says the
+// cap was reached), with the key, variant and stage the slow compile's line names:
 //   - its instructions by kind (count: functions, calls, loads, stores, access chains, image ops, atomics and compare-exchanges,
 //     branches (switches among them), blocks, loops, selections, phis, barriers, OpArrayLength, Function and Private variables),
 //     its largest function and its entry point, in words;
@@ -407,11 +407,12 @@ inline void appendf(std::string& s, const char* fmt, ...) {
     s += b;
 }
 
-/// Line n of the cap: kind, key, variant and stage as the slow compile's line has them (vk_draw.cpp compute_tag, graphics_tag); the
-/// entry point written out ("inlined"), by origin (each with the calls naming its functions); what each feature adds, SPIR-V words /
-/// written-out words ("off": not on for this module; "again": the second emission's words they are measured from); the heaviest
-/// callee (its copies and words); the largest function and the entry point; the counts ("var" Function+Private). Under 1000
-/// characters with every count at its widest and every word count saturated (vk_main.cpp vlogf's line is 1024 bytes)
+/// Line n of the cap: kind, key, variant and stage as the precompile hand-off's slow compile line has them (its vk_draw.cpp
+/// compute_tag, graphics_tag); the entry point written out ("inlined"), by origin (each with the calls naming its functions); what
+/// each feature adds, SPIR-V words / written-out words ("off": not on for this module; "again": the second emission's words they are
+/// measured from); the heaviest callee (its copies and words); the largest function and the entry point; the counts ("var"
+/// Function+Private). Under 1000 characters with every count at its widest and every word count saturated (vk_main.cpp vlogf's
+/// line is 1024 bytes)
 inline std::string line(int n, const char* kind, uint64_t key, uint64_t variant, const char* stage, const Counts& c, const FeatureWords& f) {
     std::string s;
     appendf(s, "vk: spv profile %d/%d: %s %016" PRIx64 " variant %016" PRIx64 ", %s, %" PRIu64 " SPIR-V words", n, kLines, kind, key,

@@ -1607,7 +1607,8 @@ std::vector<uint32_t> EmitSPIRV(const Shader::Profile& profile, const Shader::Ru
 }
 } // namespace spv_profiled
 /// (RX_VK_SPV_PROFILE) A line for each module of p over the size (spirv_profile.h line), where a translated program is kept: kind,
-/// key, variant and stage as the slow compile's line names them (vk_draw.cpp compute_tag, graphics_tag, the mesh fallback's)
+/// key, variant and stage as the precompile hand-off's slow compile line names them (its vk_draw.cpp compute_tag, graphics_tag, the
+/// mesh fallback's)
 void spv_profile_lines(const Program& p, const std::vector<std::vector<uint32_t>>& spirv) {
     if (!spv_profile_on() || spirv.size() != p.stages.size()) return;
     for (size_t k = 0; k < spirv.size(); k++) {

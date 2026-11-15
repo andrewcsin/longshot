@@ -285,7 +285,28 @@ static void runtime(void) {
     assert(!hos_coop_chat_command(HOS_COOP_CHAT_SEND, "off", 0));
     puts("PASS chat-runtime: real callbacks, queue failure/no echo, presentation-only EVENT receive, scene cancellation, off");
 }
+/* What the renderer polls (hos_coop_feed), not coop_chat_snapshot: the two lines a refused co-op version is told need no accepted room, so
+   the feed must be live without one (a real game found it dark: the lines were in the tab and the log, and never on the screen). */
+static void version_runtime(void) {
+    MkwVkCoopFeed feed;
+    memset(&view, 0, sizeof view); memset(&offer, 0, sizeof offer);
+    view.state = COOP_JOINED; view.self = 1; view.session = 801; view.n = 2;
+    strcpy(view.name, "Alice");
+    view.member[0].id = 1; view.member[0].session = 801;
+    view.member[1].id = 2; view.member[1].session = 802; strcpy(view.member[1].name, "Bob");
+    view.member[1].compat = COOP_COMPAT_NONE;
+    hos_coop_chat_scene(1);
+    hos_coop_chat_room(&view, &offer, 0);
+    assert(hos_coop_feed(&feed) && feed.count == 2 && feed.visible && !feed.can_chat && !feed.members);
+    assert(feed.line[1].kind == HOS_COOP_FEED_VERSION && !strcmp(feed.line[1].text, "Bob uses an older co-op version (r17 or earlier)."));
+    assert(feed.line[0].kind == HOS_COOP_FEED_VERSION && !strcmp(feed.line[0].text, "Both players need the same Longshot test build; ask them to update."));
+    hos_coop_chat_scene(0); assert(hos_coop_feed(&feed) && !feed.visible && !feed.count);
+    hos_coop_chat_scene(1);
+    clock_ms += COOP_CHAT_LIFE_MS; assert(!hos_coop_feed(&feed) && !feed.count);
+    hos_coop_chat_room(NULL, NULL, 0); assert(!hos_coop_feed(&feed));
+    puts("PASS chat-runtime-version: the refused version's two lines reach the renderer's feed with no accepted room, hidden by a scene, gone after their life and with the room");
+}
 int main(void) {
-    text_cases(); wire_cases(); receive_cases(); keep_cases(); history_notices(); version_notices(); runtime();
+    text_cases(); wire_cases(); receive_cases(); keep_cases(); history_notices(); version_notices(); runtime(); version_runtime();
     return 0;
 }

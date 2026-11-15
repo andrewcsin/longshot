@@ -343,7 +343,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_REFL_STRENGTH`, `RX_VK_RT_REFL_ROUGH`, `RX_VK_RT_REFL_METAL_ROUGH`, `RX_VK_RT_REFL_MASK` | the traced share (1), the roughness cutoffs (0.35, and 0.65 for material `F0`), the rays' mask (151) |
 | `RX_VK_RT_MESH_EVERY=<n>` | a mesh draw captured every n-th frame (4) |
 | `RX_VK_RT_OMM=0`, `RX_VK_RT_FETCH=0`, `RX_VK_RT_CUT=0`, `RX_VK_RT_HOLES=0` | no micromaps, no position fetch, alpha-tested models whole, the ground whole |
-| `RX_VK_RT_CUTOUT` | read by two parts: the scene's rule for what is a cutout (1 default; 0 alpha to coverage only, 2 any discard), and the mask's coverage-weighted cards in the sun's rays (on at 1 or more; off by default) |
+| `RX_VK_RT_CUTOUT`, `RX_VK_RT_SUN_CUTOUT=1` | the scene's rule for what is a cutout (1 default; 0 alpha to coverage only, 2 any discard); the sun's rays meet the alpha-tested cards by their coverage (off by default) |
 
 The other `RX_VK_RT_*` switches (memory budgets, history and filter lengths, march steps, biases, logs and probes) are
 for testing only: see the code near their `getenv`, and the head of each part's `.cpp` file.

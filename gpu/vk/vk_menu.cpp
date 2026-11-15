@@ -5986,6 +5986,7 @@ void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uin
     const bool feed = !startup_on.load(std::memory_order_acquire) && !open && chat_drawn();
     if (!open && !fps && !coop && !feed) return;
     if (!ui::begin(w, h)) return;
+    ease_step = 1.0f;   // (a picture is not an animation: the lists stand where the selection puts them, as they do after a moment in the menu)
     ui::Ctx c = ui_ctx(w, h);
     if (coop) coop_overlay_draw(c, co);
     if (open) draw_menu(c);

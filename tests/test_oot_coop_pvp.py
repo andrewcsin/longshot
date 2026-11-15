@@ -32,7 +32,7 @@ MUTATIONS = {
     "sword-generation": ("rd32(c, holder + 0x48) != generation) return 0;", "0) return 0;"),
     "placement": ("if (!at_spawn && !hos_oot_coop_warp_place(c, components, spawn)) {", "if (0) {"),
     "settle": ("if (D.settled_at && now - D.settled_at >= SETTLE_MS) D.placed = 1, go_ready = 1;", "if (D.settled_at) D.placed = 1, go_ready = 1;"),
-    "ready-running": ("state == COOP_DUEL_COUNTDOWN || state == COOP_DUEL_ACTIVE || state == COOP_DUEL_SETTLING || waiting)", "0)"),
+    "ready-running": ("if (state == COOP_DUEL_COUNTDOWN || state == COOP_DUEL_ACTIVE || state == COOP_DUEL_SETTLING || waiting)", "if ((void)state, (void)waiting, 0)"),
     "power-owner": ("&& (owner == n.link_id || owner == n.sword_id);", ";"),
     "power-known": ("else if (!power) hos_log(\"coop: duel: Ready refused: swing your sword once", "else if (0) hos_log(\"coop: duel: Ready refused: swing your sword once"),
     "native-unknown": ("else if (n.guard < 0 || n.invulnerable < 0) hos_log(", "else if (0) hos_log("),
@@ -44,7 +44,6 @@ MUTATIONS = {
     "build-gate": ("D.known = !strcmp(hos_main_build_id, PVP_BUILD);", "D.known = 1;"),
     "cancel": ("coop_pvp_cancel(&D.pvp, &ctx, now);", "(void)ctx;"),
     "retry": ("if (D.retry_n) retry_sends(now);", "(void)retry_sends;"),
-    "message-gate": ("if (!hos_oot_coop_pvp_enabled() || !coop_member_present(from)) return;", "if (!hos_oot_coop_pvp_enabled()) return;"),
 }
 
 

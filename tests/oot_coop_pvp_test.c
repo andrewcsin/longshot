@@ -377,7 +377,7 @@ static void arena_and_cancel(void) {
     { CoopPvpMsg o[COOP_PVP_OUT]; unsigned n = coop_pvp_take_out(&peer, o, COOP_PVP_OUT); for (unsigned i = 0; i < n; i++) handler(2, 202, 1, o[i].bytes, sizeof o[i].bytes, NULL); }
     both(3300); CHECK(D.pvp.duel.state == COOP_DUEL_ACTIVE);
     unsigned before = sent_n; hos_oot_coop_pvp_cancel(); both(90);
-    CHECK(D.pvp.duel.state == COOP_DUEL_INTERRUPTED && sent_n > before && peer.duel.state == COOP_DUEL_INTERRUPTED);
+    CHECK(D.pvp.duel.state == COOP_DUEL_INTERRUPTED && D.pvp.duel.reason == COOP_DUEL_PEER && sent_n > before && peer.duel.state == COOP_DUEL_INTERRUPTED);
     reset_adapter(); tick(30); start_peer(); D.slow_at = 0; tick(30);
     hos_oot_coop_pvp_request(); run(500); wire_to_peer(); peer_frame();
     CHECK(coop_pvp_ready(&peer, &peer_ctx, now_ms) == COOP_DUEL_OK);

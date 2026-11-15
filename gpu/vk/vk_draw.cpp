@@ -2967,7 +2967,13 @@ VkSampler sampler_make(int id, bool compare) {
     }
     // (a linear filter with mip levels, linear or nearest between them: OoT asks for both, 2x with linear levels and 1x with
     // nearest ones, its world's materials with a LOD bias of -0.5 either way)
-    if (aniso_override() && ci.minFilter == VK_FILTER_LINEAR && p.minf != NVN_MIN_FILTER_LINEAR)
+    // (longshot, issue 834: white lines along the triangle edges of what moves with the player at Lon Lon Ranch, gone with the row at
+    // Game's. A widened footprint at a triangle's edge reaches past the texture, and a clamp-to-border sampler answers with its border:
+    // white for the projected textures. Those keep what the game asks for. RX_VK_ANISO_BORDER=1: raised as before)
+    static const bool raise_border = env_on("RX_VK_ANISO_BORDER");
+    const auto border = [](uint8_t w) { return w == NVN_WRAP_MODE_CLAMP_TO_BORDER || w == NVN_WRAP_MODE_MIRROR_CLAMP_TO_BORDER; };
+    const bool bordered = border(p.ws) || border(p.wt) || border(p.wr);
+    if (aniso_override() && ci.minFilter == VK_FILTER_LINEAR && p.minf != NVN_MIN_FILTER_LINEAR && (raise_border || !bordered))
         aniso = std::max(aniso, (float)aniso_override());
     ci.anisotropyEnable = aniso > 1.0f && dev.features.samplerAnisotropy;
     ci.maxAnisotropy = std::clamp(aniso, 1.0f, dev.props.limits.maxSamplerAnisotropy);

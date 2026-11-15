@@ -60,6 +60,10 @@ static void text_cases(void) {
     char big[HOS_COOP_CHAT_BYTES + 2]; memset(big, 'x', sizeof big);
     assert(coop_text_clean(out, sizeof out, (uint8_t *)big, HOS_COOP_CHAT_BYTES) == HOS_COOP_CHAT_BYTES);
     assert(!coop_text_clean(out, sizeof out, (uint8_t *)big, HOS_COOP_CHAT_BYTES + 1));
+    assert(!out[0]);   /* a refusal for size leaves an empty string, not the text the buffer held before */
+    char small[4]; memset(small, 'x', sizeof small);
+    assert(!coop_text_clean(small, sizeof small, (const uint8_t *)"abcd", 4) && !small[0]);
+    assert(!coop_text_clean(small, sizeof small, NULL, 0) && !small[0]);
     assert(!coop_text_clean(out, sizeof out, (const uint8_t *)" \n ", 3));
     puts("PASS chat-text: UTF-8, malformed encodings, controls/bidi, exact byte cap, empty refusal");
 }

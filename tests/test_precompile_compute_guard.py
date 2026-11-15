@@ -14,7 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: p
 from srccut import block   # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "clang++"]
-RUN_ALL_SKIP = {"linux": "Windows structured exceptions"}
+RUN_ALL_SKIP = {
+    "linux": "Windows structured exceptions",
+    "macos": "Windows structured exceptions",
+}
 
 
 HEAD = r'''

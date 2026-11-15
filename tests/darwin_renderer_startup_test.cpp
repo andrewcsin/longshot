@@ -99,6 +99,8 @@ static void hos_posix_guest_import_unpin(uint64_t lo, uint64_t hi) {
 }
 static uint64_t wired_generation_lo, wired_generation_hi;
 static uint64_t hos_posix_guest_backing_generation(uint64_t lo, uint64_t hi) { wired_generation_lo = lo, wired_generation_hi = hi; return 7; }
+static unsigned wired_metal_checks;
+static void hos_darwin_metal_cache_check() { ++wired_metal_checks; }
 #include "host_wiring.inc"
 
 static void no_resources() {
@@ -114,6 +116,8 @@ static void run_startup() {
     check(wired_pins == 1 && wired_unpins == 1, "pin/unpin wiring duplicated or skipped a call");
     check(vk_host.guest_backing_generation(0x7f12340000ull, 0x7f13340000ull) == 7 && wired_generation_lo == 0x7f12340000ull &&
               wired_generation_hi == 0x7f13340000ull, "host table did not call its real backing generation slot");
+    vk_host.metal_cache_check();
+    check(wired_metal_checks == 1, "host table did not call its real Metal cache check slot");
     memory_allowed = false; check(!replay_start(), "startup ignored memory admission failure"); no_resources(); memory_allowed = true;
     fail_at = 0; call_count = 0; check(replay_start(), "valid startup failed");
     const unsigned sites = call_count;

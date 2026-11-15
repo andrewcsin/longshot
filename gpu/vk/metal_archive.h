@@ -2,7 +2,7 @@
 // so that a warm start compiles no pipeline an earlier start compiled. Apart from Vulkan, so that tests/test_metal_archive.py
 // can run it with made-up Metal calls.
 //
-// Why: Metal's own shader cache (RX_VK_METAL_CACHE_DIR, metal_cache.h) is two files of at most 1 GiB each, functions.data and
+// Why: Metal's own shader cache (RX_VK_METAL_CACHE_DIR, darwin_metal_cache.h) is two files of at most 1 GiB each, functions.data and
 // libraries.data. MTL_SHADER_CACHE_SIZE and FS_CACHE_SIZE can only lower that, and libCoreFSCache evicts only entries that the
 // running process has neither looked up nor added: once a start has touched 1 GiB, every pipeline compiled after that is
 // dropped (its insert fails with 0xd3, which Metal ignores). The game needs more than that, so on an M4 Max (macOS 26.7.1

@@ -27,6 +27,11 @@ float hos_aspect_ratio = 16.0f / 9;
 static std::string mode;
 static unsigned loads, inits, windows, threads, offscreen, signals, sleeps, flushes, waited, prepares;
 static std::vector<std::string> logs;
+#if defined(__APPLE__)
+static const unsigned end_flushes = 1;   // (macOS: main's end after the game's thread flushes the log and marks the clean end)
+#else
+static const unsigned end_flushes = 0;
+#endif
 void hos_discord_start() {} // Inert optional IPC startup; the fixture exercises display startup only.
 int hos_crash_helper_main(int, char**) { return -1; } // (host/hos_crash_dialog.c: not a crash window's helper, the game itself)
 
@@ -163,11 +168,11 @@ int main(int argc, char** argv) {
         } else if (mode == "headless") {
             require(status == 0 && threads == 1 && offscreen == 1 && waited == 1,
                     "changed explicit headless/offscreen behavior");
-            require(!loads && !inits && !windows && !visible_window_started && !flushes,
+            require(!loads && !inits && !windows && !visible_window_started && flushes == end_flushes,
                     "explicit headless used the display");
         } else if (mode == "visible_success" || mode == "headless_zero" || path_value) {   // (HOS_HEADLESS=0: off, a window)
             require(status == 0 && threads == 1 && waited == 1 && loads && inits == 1 && windows == 1 &&
-                    visible_window_started == 1 && !offscreen && !flushes && !sleeps,
+                    visible_window_started == 1 && !offscreen && flushes == end_flushes && !sleeps,
                     "changed successful visible startup handshake");
         } else if (mode == "thread_failure") {
             require(status == 1 && !threads && !windows && !offscreen && !waited,
@@ -175,7 +180,8 @@ int main(int argc, char** argv) {
         } else if (preparing) {
             require(status == (mode == "prepare_no_vulkan" ? 3 : 0) && threads == 1 && prepares == 1,
                     "display startup intercepted the preparation worker's exit");
-            require(!loads && !inits && !windows && !visible_window_started && !offscreen && !flushes,
+            require(!loads && !inits && !windows && !visible_window_started && !offscreen &&
+                    flushes == (status == 0 ? end_flushes : 0u),
                     "shader preparation tried to use the display");
         } else throw std::runtime_error("unknown fixture case");
         std::printf("PASS %s\n", mode.c_str());

@@ -2203,6 +2203,9 @@ int main(int argc, char **argv) {
 #if defined(__APPLE__)
     /* game_main may end only its pthread. Do not run C++ static destructors under the remaining
        threads/GPU work; use the same process teardown as the ordinary game/window exit paths. */
+    hos_log_flush();
+    void hos_crash_clean_end(void);
+    hos_crash_clean_end();
     ExitProcess(0);
 #else
     return 0;

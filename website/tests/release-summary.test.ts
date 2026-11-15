@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { selectReleasePair, summarizeCommits, collectReleaseSummary, validateReleaseSummary } from '../src/lib/release-summary.ts';
+import { selectReleasePair, summarizeCommits, collectReleaseSummary, validateReleaseSummary, releaseHighlights, MAX_CHANGES, unavailableReleaseSummary } from '../src/lib/release-summary.ts';
 import { ROOT, REPOSITORY } from '../src/lib/progress.ts';
 
 const date = '2026-11-15T00:00:00Z';
@@ -29,10 +29,19 @@ function fixture(options = {}) {
       const id = name.includes('-rc.') ? Number(name.split('-rc.')[1]) : Number(name.split('-')[1]);
       return response({ name, id: sha(999), commit: { sha: options.badTag ? 'main' : sha(id) } });
     }
-    if (u.pathname.includes('/compare/')) {
-      const [base, head] = u.pathname.split('/').at(-1).split('...');
+    if (u.pathname.includes('/git/commits/')) return response(options.unknownHighlight ? {} : { sha: u.pathname.split('/').at(-1) }, options.unknownHighlight ? 404 : 200);
+    if (u.pathname.endsWith('/commits')) {
+      assert.equal(u.searchParams.get('stat'), 'false');
+      assert.equal(u.searchParams.get('files'), 'false');
+      assert.equal(u.searchParams.get('verification'), 'false');
+      const base = u.searchParams.get('not'), head = u.searchParams.get('sha');
+      const limit = Number(u.searchParams.get('limit'));
+      assert(limit <= MAX_CHANGES);
       const forward = Number.parseInt(base, 16) < Number.parseInt(head, 16);
-      return response(forward ? (options.comparison || { total_commits: 1, commits: [commit(2)] }) : { total_commits: options.diverged ? 1 : 0, commits: options.diverged ? [commit(99)] : [] });
+      if (options.failHead === head) return response({}, 403);
+      const comparison = forward ? (options.comparison || { total_commits: 1, commits: [commit(2)] })
+        : { total_commits: options.diverged ? 1 : 0, commits: options.diverged ? [commit(99)] : [] };
+      return response(comparison.commits.slice(0, limit), 200, { 'x-total-count': String(comparison.total_commits) });
     }
     throw new Error(`Unexpected request ${u.pathname}`);
   };
@@ -131,10 +140,14 @@ test('collector rejects private or incorrect repositories before release collect
   }
 });
 
-test('unresolved tags, incomplete diffs and divergent release ancestry are rejected', async () => {
-  await assert.rejects(fixture({ badTag: true }).run(), /tag/);
-  await assert.rejects(fixture({ comparison: { total_commits: 2, commits: [commit(2)] } }).run(), /Incomplete/);
-  await assert.rejects(fixture({ diverged: true }).run(), /ancestor/);
+test('unresolved tags, incomplete ranges and divergent ancestry degrade only their channel', async () => {
+  for (const options of [{ badTag: true }, { comparison: { total_commits: 2, commits: [commit(2)] } }, { diverged: true }]) {
+    const data = await fixture(options).run();
+    assert.equal(data.channels.nightly.status, 'unavailable');
+    assert.deepEqual(data.channels.nightly.changes, []);
+    assert.equal(data.channels.rc.status, 'empty');
+    validateReleaseSummary(data);
+  }
 });
 
 test('empty repository is an explicit valid state without tag or compare requests', async () => {
@@ -143,7 +156,7 @@ test('empty repository is an explicit valid state without tag or compare request
   assert.equal(data.status, 'empty');
   assert.equal(data.compareUrl, null);
   assert.deepEqual(data.changes, []);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
 });
 
 test('snapshot validation rejects missing fields and forged output links', async () => {
@@ -217,4 +230,49 @@ test('publication rejects missing channels, channel mixing and invalid default s
     const bad = structuredClone(data); mutate(bad);
     assert.throws(() => validateReleaseSummary(bad));
   }
+});
+
+
+test('large release ranges request only the first 50 commits and retain the full count', async () => {
+  const { run, calls } = fixture({ comparison: { total_commits: 100000, commits: Array.from({ length: 50 }, (_, i) => commit(i + 2)) } });
+  const data = (await run()).channels.nightly;
+  assert.equal(data.totalChanges, 100000);
+  assert.equal(data.changes.length, 50);
+  assert.equal(data.truncated, true);
+  assert.equal(calls.filter(u => u.pathname.endsWith('/commits')).length, 2);
+  assert(!calls.some(u => u.pathname.includes('/compare/')));
+});
+
+test('a failed nightly request preserves working RC and stable panels', async () => {
+  const stable = release(2, { prerelease: false });
+  const data = await fixture({ stable, failHead: sha(6), pages: page => page === 1 ? [release(6), release(5, { tag_name: 'v3.0.0-rc.5' }), stable, release(1, { prerelease: false })] : [] }).run();
+  assert.equal(data.channels.nightly.status, 'unavailable');
+  assert.equal(data.channels.rc.status, 'available');
+  assert.equal(data.channels.stable.status, 'available');
+  assert.equal(data.defaultChannel, 'rc');
+});
+
+test('RC baseline ignores nightlies and their pruning', () => {
+  const rc = release(5, { tag_name: 'v3.0.0-rc.5' });
+  const previous = release(2, { tag_name: 'v3.0.0-rc.2' });
+  for (const list of [[rc, previous], [rc, release(4), previous]]) assert.equal(selectReleasePair(list, null, 'Release candidate').baseline.id, 2);
+});
+
+test('unknown highlight commits are excluded and feature/fix/perf subjects precede chores', async () => {
+  const panel = (await fixture({ unknownHighlight: true }).run()).channels.nightly;
+  assert.equal(panel.changes[0].highlight, null);
+  const changes = summarizeCommits({ total_commits: 4, commits: [commit(2, 'chore: policy'), commit(3, 'fix: controls'), commit(4, 'perf: speed'), commit(5, 'feat: settings')] });
+  assert.deepEqual(releaseHighlights(changes).map(c => c.group), ['Fixes', 'Performance', 'Features']);
+});
+
+test('immutable branded subjects use neutral display text without breaking publication', () => {
+  const changes = summarizeCommits({ total_commits: 3, commits: [commit(2, 'fix: Epona'), commit(3, 'feat: Triforce'), commit(4, 'fix: Navi')] });
+  assert(!/Epona|Triforce|Navi/.test(JSON.stringify(changes)));
+  assert(changes.every(c => c.url.startsWith(ROOT + '/commit/')));
+});
+
+test('complete collection outage has an explicit valid unavailable snapshot', () => {
+  const data = unavailableReleaseSummary(Date.parse(date));
+  validateReleaseSummary(data);
+  assert(Object.values(data.channels).every(c => c.status === 'unavailable'));
 });

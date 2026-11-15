@@ -43,11 +43,11 @@ class WebsiteRefresh(unittest.TestCase):
         self.assertIn('HEAD_SHA=$(git rev-parse HEAD)', self.website)
 
     def test_queue_fallback_alerts_and_validation_remain(self):
-        self.assertIn("group: website-${{ github.event.pull_request.number || 'production' }}", self.website)
+        self.assertIn("github.event.label.name != 'preview' && format('ignored-{0}', github.run_id) || github.event.pull_request.number || 'production'", self.website)
         self.assertIn("cancel-in-progress: false", self.website)
         self.assertIn("cron: '7 * * * *'", self.website)
-        for workflow in (self.release, self.website):
-            self.assertIn("\nenable-email-notifications: true\n", workflow)
+        self.assertIn("\nenable-email-notifications: true\n", self.release)
+        self.assertIn("\nenable-email-notifications: false\n", self.website)
         build = self.website.split("      - name: Build and check\n")[1].split("      - name: Deploy\n")[0]
         self.assertLess(build.index("npm run build"), build.index("npm run check"))
         self.assertNotIn("continue-on-error", build)
@@ -60,6 +60,24 @@ class WebsiteRefresh(unittest.TestCase):
         self.assertIn("always() && env.IS_PR != 'true' && (failure() || steps.deploy.outcome == 'success')", report)
         self.assertIn("REFRESH_TOKEN: ${{ forgejo.token }}", report)
         self.assertIn("'success' || 'failure'", report)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node for workflow expression fixtures")
+    def test_actual_queue_expression_keeps_unrelated_labels_out_of_preview_queue(self):
+        expression = self.website.split("group: website-${{ ", 1)[1].split(" }}", 1)[0]
+        script = "const github=JSON.parse(process.argv[1]); const format=(s,id)=>s.replace('{0}',id); console.log(" + expression + ");"
+        cases = [
+            ("push", None, None, "production"),
+            ("schedule", None, None, "production"),
+            ("pull_request", 638, None, "638"),
+            ("pull_request_target", 638, "preview", "638"),
+            ("pull_request_target", 638, "bug", "ignored-42"),
+        ]
+        for event, number, label, expected in cases:
+            with self.subTest(event=event, label=label):
+                context = {"event_name": event, "run_id": 42, "event": {"pull_request": {"number": number}, "label": {"name": label}}}
+                result = subprocess.run(["node", "-e", script, json.dumps(context)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), expected)
 
     @unittest.skipUnless(shutil.which("bash") and os.name != "nt", "needs a POSIX shell")
     def test_dispatch_command_targets_main_and_propagates_http_failure(self):

@@ -3,6 +3,10 @@ import { REPOSITORY, ROOT } from './progress.ts';
 import { publicGameText } from './public-copy.ts';
 import { progressRequest } from './progress-request.ts';
 
+export const MAX_CHANGES = 50;
+const gameBranding = /\b(?:Nintendo|Zelda|Ocarina|OoT|Hyrule|Kokiri|Kakariko|Deku|Goron|Zora|Ganon|Ganondorf|Epona|Triforce|Navi)\b|\bSwitch 2\b|\bJoy-Cons?\b/i;
+const publicTitle = (text, fallback) => { const result = publicGameText(text); return gameBranding.test(result) ? fallback : result; };
+
 const API = `https://git.magicbean.dev/api/v1/repos/${REPOSITORY}`;
 const shaPattern = /^[a-f0-9]{40}$/;
 const dateOK = (value) => typeof value === 'string' && Number.isFinite(Date.parse(value));
@@ -36,7 +40,7 @@ export function selectReleasePair(rawReleases, rawStable, channel = null) {
   // release published later: select the latest stable at this release's date.
   const older = latest ? ordered.filter(r => r.id !== latest.id && Date.parse(r.publishedAt) <= Date.parse(latest.publishedAt)) : [];
   const stable = latest?.channel === 'Stable' ? latest : older.find(r => r.channel === 'Stable') || null;
-  const baseline = latest?.channel === 'Stable' ? older.find(r => r.channel === 'Stable') || null : stable || older[0] || null;
+  const baseline = latest?.channel === 'Stable' ? older.find(r => r.channel === 'Stable') || null : stable || older.find(r => r.channel === latest?.channel) || null;
   return { latest, stable, baseline };
 }
 
@@ -51,7 +55,7 @@ export function validateHighlights(curated) {
 export function summarizeCommits(comparison, curated = {}) {
   validateHighlights(curated);
   if (!Number.isSafeInteger(comparison?.total_commits) || comparison.total_commits < 0 ||
-      !Array.isArray(comparison.commits) || comparison.commits.length !== comparison.total_commits) {
+      !Array.isArray(comparison.commits) || comparison.commits.length > comparison.total_commits || comparison.commits.length !== Math.min(MAX_CHANGES, comparison.total_commits)) {
     throw new Error('Incomplete release comparison.');
   }
   const seen = new Set();
@@ -66,13 +70,13 @@ export function summarizeCommits(comparison, curated = {}) {
     const group = ({ feat: 'Features', fix: 'Fixes', perf: 'Performance' })[conventional?.[1].toLowerCase()] || 'Other';
     const reviewed = curated[raw.sha];
     // Only the first line is ever public. Bodies, author accounts and API-supplied URLs are discarded.
-    return { sha: raw.sha, group, title: publicGameText(title), url: `${ROOT}/commit/${raw.sha}`,
-      highlight: reviewed ? { title: publicGameText(reviewed.title), summary: publicGameText(reviewed.summary), reviewedAt: reviewed.reviewedAt } : null };
+    return { sha: raw.sha, group, title: publicTitle(title, `${group} update`), url: `${ROOT}/commit/${raw.sha}`,
+      highlight: reviewed ? { title: publicTitle(reviewed.title, `${group} update`), summary: publicTitle(reviewed.summary, 'Read the source change for details.'), reviewedAt: reviewed.reviewedAt } : null };
   });
 }
 
 function validateReleasePanel(data) {
-  if (!data || !['available', 'empty'].includes(data.status) || !Array.isArray(data.changes)) throw new Error('Release summary is unavailable or invalid.');
+  if (!data || !['available', 'empty', 'unavailable'].includes(data.status) || !Array.isArray(data.changes)) throw new Error('Release summary is unavailable or invalid.');
   for (const field of ['latest', 'stable', 'baseline']) {
     if (data[field] !== null && (!data[field] || typeof data[field] !== 'object')) throw new Error('Missing release metadata.');
   }
@@ -83,6 +87,8 @@ function validateReleasePanel(data) {
       throw new Error('Invalid release summary metadata.');
     }
   }
+  if (!Number.isSafeInteger(data.totalChanges) || data.totalChanges < data.changes.length || data.changes.length > MAX_CHANGES || data.truncated !== (data.totalChanges > data.changes.length)) throw new Error('Invalid release change count.');
+  if (data.status === 'unavailable' && (data.latest || data.baseline || data.stable || data.changes.length || data.totalChanges)) throw new Error('Unavailable channel contains unverified data.');
   if (data.stable && data.stable.channel !== 'Stable') throw new Error('Invalid stable channel.');
   if ((data.status === 'available') !== Boolean(data.latest)) throw new Error('Invalid release summary state.');
   if (!data.latest && (data.baseline || data.stable)) throw new Error('Unexpected release baseline.');
@@ -90,7 +96,7 @@ function validateReleasePanel(data) {
     throw new Error('Invalid release baseline.');
   }
   const expected = data.baseline ? `${ROOT}/compare/${data.baseline.sha}...${data.latest.sha}` : null;
-  if (data.compareUrl !== expected || (!data.baseline && data.changes.length)) throw new Error('Invalid release comparison link.');
+  if (data.compareUrl !== expected || (!data.baseline && (data.changes.length || data.totalChanges))) throw new Error('Invalid release comparison link.');
   const seen = new Set();
   for (const change of data.changes) {
     if (!shaPattern.test(change.sha) || seen.has(change.sha) || !changeGroups.includes(change.group) || !textOK(change.title, 1200) ||
@@ -112,6 +118,16 @@ export function validateReleaseSummary(data) {
   return data;
 }
 
+export function releaseHighlights(changes) {
+  return [...changes.filter(c => c.highlight), ...changes.filter(c => !c.highlight && c.group !== 'Other')].slice(0, 3);
+}
+
+export function unavailableReleaseSummary(now = Date.now()) {
+  return { version: 2, repository: REPOSITORY, generatedAt: new Date(now).toISOString(), defaultChannel: 'nightly',
+    channels: Object.fromEntries(releaseChannels.map(c => [c.id, unavailablePanel()])) };
+}
+function unavailablePanel() { return { status: 'unavailable', latest: null, stable: null, baseline: null, compareUrl: null, changes: [], totalChanges: 0, truncated: false }; }
+
 export function defaultReleaseChannel(channels) {
   return releaseChannels.filter(c => channels[c.id].latest).sort((a, b) =>
     Date.parse(channels[b.id].latest.publishedAt) - Date.parse(channels[a.id].latest.publishedAt) ||
@@ -123,8 +139,8 @@ export async function collectReleaseSummary({ fetcher = fetch, token = '', curat
   const headers = { Accept: 'application/json', 'User-Agent': 'Longshot-docs-releases' };
   if (token) headers.Authorization = `Bearer ${token}`;
   // Every URL is constructed here; no response-provided link receives the build credential.
-  const request = async (suffix, allowNotFound = false) =>
-    (await progressRequest(API + suffix, { fetcher, headers, allowNotFound, wait })).data;
+  const requestFull = (suffix, allowNotFound = false) => progressRequest(API + suffix, { fetcher, headers, allowNotFound, wait });
+  const request = async (suffix, allowNotFound = false) => (await requestFull(suffix, allowNotFound)).data;
   const repo = await request('');
   if (repo?.private !== false || repo.full_name?.toLowerCase() !== REPOSITORY.toLowerCase()) throw new Error('Release source must be the public Longshot repository.');
   async function publishedReleases() {
@@ -145,6 +161,15 @@ export async function collectReleaseSummary({ fetcher = fetch, token = '', curat
     throw new Error('Release pagination limit reached; refusing a partial summary.');
   }
   const [releases, stable] = await Promise.all([publishedReleases(), request('/releases/latest', true)]);
+  // Validate curation against immutable repository commits: typos must be visible to maintainers.
+  // Old entries may legitimately be outside the displayed window; never invent their membership.
+  const verified = {};
+  if (Object.keys(curated).length > 12) throw new Error('Keep at most 12 active release highlights; archive older entries.');
+  for (const [sha, entry] of Object.entries(curated)) {
+    const commit = await request(`/git/commits/${sha}`, true);
+    if (commit?.sha === sha) verified[sha] = entry;
+    else console.warn(`Ignoring release highlight with unknown commit: ${sha}`);
+  }
   const resolved = new Map();
   async function resolve(release) {
     if (!release) return null;
@@ -157,27 +182,41 @@ export async function collectReleaseSummary({ fetcher = fetch, token = '', curat
   }
   const channels = {};
   const comparisons = new Map();
-  for (const channel of releaseChannels) {
-    const selected = selectReleasePair(releases, stable, channel.label);
-    const latest = await resolve(selected.latest);
-    const baseline = await resolve(selected.baseline);
-    const stableRelease = await resolve(selected.stable);
-    let changes = [];
-    const compareUrl = baseline ? `${ROOT}/compare/${baseline.sha}...${latest.sha}` : null;
-    if (baseline) {
-      if (!comparisons.has(compareUrl)) {
-        const suffix = '?files=false&verification=false';
-        const comparison = await request(`/compare/${baseline.sha}...${latest.sha}${suffix}`);
-        const reverse = await request(`/compare/${latest.sha}...${baseline.sha}${suffix}`);
-        if (reverse?.total_commits !== 0 || !Array.isArray(reverse.commits) || reverse.commits.length) {
-          throw new Error('Release baseline is not an ancestor of the latest release.');
-        }
-        comparisons.set(compareUrl, summarizeCommits(comparison, curated));
-      }
-      changes = comparisons.get(compareUrl);
-    }
-    channels[channel.id] = { status: latest ? 'available' : 'empty', latest, stable: stableRelease, baseline, compareUrl, changes };
+  // The compare endpoint has no pagination. Forgejo's commits endpoint accepts `not`
+  // to exclude the baseline's ancestry, returns X-Total-Count, and limits hydrated commits.
+  async function range(head, base, limit) {
+    const { data, headers } = await requestFull(`/commits?sha=${head}&not=${base}&limit=${limit}&page=1&stat=false&verification=false&files=false`);
+    const count = headers.get('x-total-count');
+    if (!Array.isArray(data) || !/^\d+$/.test(count || '') || !Number.isSafeInteger(Number(count))) throw new Error('Invalid release range count.');
+    const total = Number(count);
+    if (data.length !== Math.min(limit, total)) throw new Error('Incomplete release range.');
+    return { total_commits: total, commits: data };
   }
+  for (const channel of releaseChannels) {
+    try {
+      const selected = selectReleasePair(releases, stable, channel.label);
+      const latest = await resolve(selected.latest);
+      const baseline = await resolve(selected.baseline);
+      const stableRelease = await resolve(selected.stable);
+      let changes = [], totalChanges = 0;
+      const compareUrl = baseline ? `${ROOT}/compare/${baseline.sha}...${latest.sha}` : null;
+      if (baseline) {
+        if (!comparisons.has(compareUrl)) {
+          const reverse = await range(baseline.sha, latest.sha, 1);
+          if (reverse.total_commits !== 0) throw new Error('Release baseline is not an ancestor of the latest release.');
+          const comparison = await range(latest.sha, baseline.sha, MAX_CHANGES);
+          comparisons.set(compareUrl, { changes: summarizeCommits(comparison, verified), totalChanges: comparison.total_commits });
+        }
+        ({ changes, totalChanges } = comparisons.get(compareUrl));
+      }
+      channels[channel.id] = { status: latest ? 'available' : 'empty', latest, stable: stableRelease, baseline, compareUrl, changes, totalChanges, truncated: totalChanges > changes.length };
+    } catch (error) {
+      console.warn(`Release channel ${channel.id} unavailable: ${error.message}`);
+      channels[channel.id] = unavailablePanel();
+    }
+  }
+  const visible = new Set(Object.values(channels).flatMap(panel => panel.changes.map(c => c.sha)));
+  for (const sha of Object.keys(verified)) if (!visible.has(sha)) console.warn(`Release highlight outside displayed ranges: ${sha}`);
   return validateReleaseSummary({ version: 2, repository: REPOSITORY, generatedAt: new Date(now).toISOString(),
     defaultChannel: defaultReleaseChannel(channels), channels });
 }
@@ -189,7 +228,7 @@ export function buildReleaseSummary() {
     return collectReleaseSummary({ curated, token: process.env.FORGEJO_TOKEN || '' });
   })().catch(error => {
     console.warn(`Release summary unavailable: ${error.message}`);
-    return null;
+    return unavailableReleaseSummary();
   });
   return built;
 }

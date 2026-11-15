@@ -22,12 +22,14 @@
 # PREVIEW_COMMENT_TOKEN, a Forgejo token with write:issue: a fork's run gets a read-only job token, so without it the
 # link is only in the run's log and the label stays on.
 name: Website
-enable-email-notifications: true
+enable-email-notifications: false
 
 # All production refreshes share a queue; previews have a separate queue per PR.
+# Unrelated labels get their own unused queue, so they cannot evict a pending preview.
+# Outages use a single authenticated incident instead of hourly failure emails.
 # Never interrupt a deployment. Each production run checks out current main after acquiring its slot.
 concurrency:
-  group: website-${{ github.event.pull_request.number || 'production' }}
+  group: website-${{ github.event_name == 'pull_request_target' && github.event.label.name != 'preview' && format('ignored-{0}', github.run_id) || github.event.pull_request.number || 'production' }}
   cancel-in-progress: false
 
 on:

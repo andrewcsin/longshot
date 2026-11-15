@@ -88,25 +88,31 @@ state. Arrow keys, Home/End, Enter/Space and normal Tab navigation are supported
 Without JavaScript, the same links jump to three fully visible channel sections.
 
 Each prerelease compares with the most recent stable published at or before its date,
-or the previous published build if no earlier stable exists. This prevents an older RC
-being compared against a stable that came out later. A stable compares with the previous
-stable; a first release has no invented comparison. Native disclosures expose each
-channel's full change list. The existing light/dark theme applies throughout.
+or the previous release in its own channel when no earlier stable exists. RC baselines
+therefore do not change when nightlies are pruned. A stable compares with the previous
+stable; a first release has no invented comparison. Selecting a tab updates the URL hash.
 
-`src/lib/release-summary.ts` resolves release tags to commit hashes and verifies the
-baseline's ancestry. Only the complete source-commit range is summarized; merged PRs
-outside that range and cumulative release-note bodies are not release changes. Reviewed
-short highlights live in `release-highlights.json`, keyed by the exact source commit SHA;
-unreviewed commits fall back to their public subject line. These are descriptions of
-source changes, not measured performance claims. The full range and each highlight link
-back to their source. The build timestamp makes the snapshot's age visible.
+`src/lib/release-summary.ts` resolves immutable tag commits and verifies the baseline's
+ancestry. It uses Forgejo's paginated commits endpoint with `sha` and `not` (excluding
+the baseline's ancestors), rather than the unbounded compare endpoint. At most 50 recent
+commits are shown per channel, with the full `X-Total-Count` and a Compare source link.
+Category counts describe the displayed window; a truncated range is explicitly labelled.
+Each channel can fail independently and show an unavailable panel. A complete collection
+outage produces three unavailable panels; malformed output still fails publication checks.
+This keeps release-service outages from blocking unrelated website deployments.
 
-Collection reads only the public Longshot repository, with bounded pagination (20 pages
-of up to 100 releases), and rejects incomplete comparisons, repeated pages and divergent
-history. Failed collection shows an unavailable state locally and fails `npm run check`
-through validation of the version-2, three-channel `release-summary.json`; it cannot silently publish a partial list.
-No browser polling or additional dependency is introduced. Run
-`node --test tests/release-summary.test.ts` for the release-selection and collector cases.
+Reviewed highlights in `release-highlights.json` are keyed by exact commit SHA and must
+refer to a real repository commit. Unknown keys and entries outside the displayed windows
+produce explicit build warnings. Keep at most 12 active entries; retire old entries when
+refreshing the editorial selection. A highlight only appears when its commit is in the
+shown range. Automatic highlights prefer feat/fix/perf changes over chores and tests.
+Public titles use neutral text; any remaining branded subject is replaced with a generic
+category title, retaining its exact source link. The original commit is never rewritten.
+These descriptions are not measured performance claims. The snapshot timestamp remains visible.
+
+Release listing is bounded to 20 pages, and malformed counts, repeated pages or divergent
+ancestry are rejected. No browser polling or dependency is added. Run
+`node --test tests/release-summary.test.ts` for collector and outage regressions.
 
 The reference manual, contributor guide and saves guide are generated directly from
 `README.md`, `CONTRIBUTING.md` and `docs/saves.md`. They have one maintained source;
@@ -163,33 +169,30 @@ manual releases, pruning failures and other source changes. Maintainers can also
 Website manually on `main`. All production refreshes share one concurrency group,
 finish without cancellation, and check out current `main` when their slot starts.
 Production runs are restricted to `MagicBeanDev/Longshot` on `main`; PR preview
-approval and per-PR queues remain separate. Successful collection and publication
-checks are required before deployment, so a collection/check failure retains the
-last deployed snapshot. The timestamp reveals its age. This is not a guaranteed
+approval and per-PR queues remain separate. Publication checks remain required before deployment. Release summary outages degrade
+their panels; other publication-check failures retain the last deployed snapshot. The timestamp reveals its age. This is not a guaranteed
 one-hour freshness SLA: runners, source availability and successful checks matter.
 Reviewed highlight prose remains editorial; new source subjects update automatically.
 
 Failed production refreshes also open one Forgejo issue, with the failing run and
 source commit. Further failures leave that issue alone; a successful deployment
 closes it with a recovery link. This uses the existing job token, without a webhook
-or recipient configuration. PR previews never create or close these incidents.
+or recipient configuration. Incidents must match both the marker and the authenticated
+job-token user ID obtained from `/user`; a copied marker from another author is ignored.
+If that identity cannot be verified, the reporter makes no writes. PR previews never create or close these incidents.
 If checkout itself or Forgejo's issue API fails, the reporter cannot create the issue;
 the workflow stays failed and the hourly refresh tries again. It does not detect a
 disabled workflow, offline runner, or total Forgejo outage; those need external monitoring.
 
-Release and Website additionally enable [Forgejo failure emails](https://forgejo.org/docs/v17.0/user/actions/reference/#enable-email-notifications).
-Forgejo sends user-triggered failures to the triggering user's enabled email and
-scheduled failures to the owning organization's contact email. Configure the forge's
-mailer and MagicBeanDev's contact email before relying on email alerts; job-token dispatches
-may have no deliverable user address, so the hourly run is also the email fallback.
-No email address, webhook or credential is embedded in this repository. Check the
-Actions run for the failing step; fix the source or service and rerun Website on `main`.
-Emails can repeat for successive failures; they are not a deduplicated incident service.
+Website failure emails are disabled to avoid hourly repeat emails during an outage;
+the single incident and Actions log carry the failure and recovery. Release's existing
+failure-email setting is unchanged. Unrelated label events use a separate concurrency
+group and cannot replace a pending preview. No address, webhook or credential is embedded.
 
-After the ordered prerequisite merges and authorized rollout, maintainers must verify
-one post-release dispatch, incident creation/recovery and optional failure-email
-delivery in their environment. Local tests exercise the dispatch command and incident
-lifecycle without a network request; they do not establish runner execution, mail delivery or Cloudflare deployment.
+After merge and authorized rollout, maintainers must verify a release dispatch and
+incident creation/recovery with the real Actions identity. Local tests execute the
+actual dispatch command and incident logic with fake endpoints; they do not establish
+runner execution or Cloudflare deployment.
 
 ## Validation and limits
 

@@ -4,11 +4,12 @@ import { marker, reportRefresh } from '../scripts/report-refresh.mjs';
 
 const config = { api: 'https://forge.invalid/api/v1/repos/team/site', token: 'test-token',
   runUrl: 'https://forge.invalid/team/site/actions/runs/42', sha: 'a'.repeat(40), result: 'failure' };
-const incident = { number: 17, body: `${marker}\nOriginal failure` };
+const incident = { user: { id: 42 }, number: 17, body: `${marker}\nOriginal failure` };
 function fake(pages: unknown[]) {
   const calls: { url: string; options: RequestInit }[] = [];
   return { calls, request: async (url: string, options: RequestInit) => {
     calls.push({ url, options });
+    if (url.endsWith('/user')) return Response.json({ id: 42 });
     return new Response(JSON.stringify(options.method === 'GET' ? pages.shift() : {}));
   } };
 }
@@ -16,28 +17,28 @@ function fake(pages: unknown[]) {
 test('first failure creates one linked incident after searching every issue page', async () => {
   const api = fake([[{ number: 1, body: 'Unrelated' }], []]);
   assert.equal(await reportRefresh(config, api.request), 'opened');
-  assert.equal(api.calls.length, 3);
-  assert.match(api.calls[1].url, /page=2$/);
-  const body = JSON.parse(api.calls[2].options.body as string).body;
+  assert.equal(api.calls.length, 4);
+  assert.match(api.calls[2].url, /page=2$/);
+  const body = JSON.parse(api.calls[3].options.body as string).body;
   assert.ok(body.startsWith(marker));
   assert.ok(body.includes(config.runUrl));
   assert.ok(body.includes(config.sha));
   assert.ok(!body.includes(config.token));
-  assert.equal(api.calls[2].options.redirect, 'error');
+  assert.equal(api.calls[3].options.redirect, 'error');
 });
 
 test('repeated failures leave the incident alone without hourly comments', async () => {
   const api = fake([[incident]]);
   assert.equal(await reportRefresh(config, api.request), 'unchanged');
-  assert.equal(api.calls.length, 1);
+  assert.equal(api.calls.length, 2);
 });
 
 test('successful deployment closes incident and preserves failure evidence', async () => {
   const api = fake([[incident]]);
   assert.equal(await reportRefresh({ ...config, result: 'success' }, api.request), 'closed');
-  assert.equal(api.calls[1].url, `${config.api}/issues/17`);
-  assert.equal(api.calls[1].options.method, 'PATCH');
-  const body = JSON.parse(api.calls[1].options.body as string);
+  assert.equal(api.calls[2].url, `${config.api}/issues/17`);
+  assert.equal(api.calls[2].options.method, 'PATCH');
+  const body = JSON.parse(api.calls[2].options.body as string);
   assert.equal(body.state, 'closed');
   assert.ok(body.body.startsWith(incident.body));
   assert.match(body.body, /Recovered/);
@@ -46,7 +47,7 @@ test('successful deployment closes incident and preserves failure evidence', asy
 test('healthy runs with no incident make no writes', async () => {
   const api = fake([[]]);
   assert.equal(await reportRefresh({ ...config, result: 'success' }, api.request), 'unchanged');
-  assert.equal(api.calls.length, 1);
+  assert.equal(api.calls.length, 2);
 });
 
 test('API failures do not expose response bodies or create duplicate incidents', async () => {
@@ -62,10 +63,26 @@ test('invalid and endless lists fail closed instead of opening a duplicate', asy
   await assert.rejects(reportRefresh(config, fake([{}]).request), /invalid issue list/);
   const api = fake(Array.from({ length: 20 }, () => [{ number: 1, body: 'Unrelated' }]));
   await assert.rejects(reportRefresh(config, api.request), /pagination limit/);
-  assert.equal(api.calls.length, 20);
+  assert.equal(api.calls.length, 21);
 });
 
 test('PRs cannot masquerade as refresh incidents', async () => {
   const api = fake([[{ ...incident, pull_request: {} }], []]);
   assert.equal(await reportRefresh(config, api.request), 'opened');
+});
+
+
+test('a stranger copying the marker neither suppresses a failure nor receives recovery edits', async () => {
+  const forged = { ...incident, user: { id: 99 } };
+  for (const result of ['success', 'failure']) {
+    const api = fake([[forged], []]);
+    assert.equal(await reportRefresh({ ...config, result }, api.request), result === 'failure' ? 'opened' : 'unchanged');
+    assert(!api.calls.some(c => c.options.method === 'PATCH'));
+  }
+});
+
+test('an unverifiable action identity makes no writes', async () => {
+  const calls = [];
+  await assert.rejects(reportRefresh(config, async (url, options) => { calls.push(options.method); return Response.json({}); }), /identity/);
+  assert.deepEqual(calls, ['GET']);
 });

@@ -12,20 +12,21 @@ export function installReleaseTabs(root: HTMLElement) {
     panels[index].setAttribute('aria-labelledby', tab.id);
     panels[index].tabIndex = 0;
   });
-  function activate(index: number, focus = false) {
+  function activate(index: number, focus = false, share = false) {
     tabs.forEach((tab, i) => {
       tab.setAttribute('aria-selected', String(i === index));
       tab.tabIndex = i === index ? 0 : -1;
       panels[i].hidden = i !== index;
     });
     if (focus) tabs[index].focus();
+    if (share) window.history.replaceState(null, '', `#${panels[index].id}`);
   }
   tabs.forEach((tab, index) => {
     tab.addEventListener('click', event => {
       // Preserve ordinary modified-click navigation to a channel's anchor.
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
-      activate(index);
+      activate(index, false, true);
     });
     tab.addEventListener('keydown', event => {
       let next = index;
@@ -35,7 +36,7 @@ export function installReleaseTabs(root: HTMLElement) {
       else if (event.key === 'End') next = tabs.length - 1;
       else if (event.key !== ' ') return;
       event.preventDefault();
-      activate(next, true);
+      activate(next, true, true);
     });
   });
   const linked = panels.findIndex(panel => `#${panel.id}` === window.location.hash);

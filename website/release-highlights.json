@@ -13,20 +13,5 @@
     "title": "More resilient release uploads",
     "summary": "Release uploads retry when the forge returns a server error.",
     "reviewedAt": "2026-11-15T01:40:00Z"
-  },
-  "a1f0c53977d09fc5733449c8396ae947ae43d4d0": {
-    "title": "Keep your screen resolution",
-    "summary": "Auto (this PC) reads the primary monitor before a window exists, avoiding a lower resolution after an update.",
-    "reviewedAt": "2026-11-15T02:06:12Z"
-  },
-  "4b9fad06ed1aab03efce68780e61432be2d26326": {
-    "title": "Play without mouse camera controls",
-    "summary": "The Mouse camera setting can now be turned off.",
-    "reviewedAt": "2026-11-15T02:06:12Z"
-  },
-  "fabcd2c0e4a5638b73ea23f947c6e6049407afb8": {
-    "title": "FSR 4 build support on Linux",
-    "summary": "Linux builds with AMD FSR 4 compile their Vulkan backend using the API headers shipped in the AppImage.",
-    "reviewedAt": "2026-11-15T02:06:12Z"
   }
 }

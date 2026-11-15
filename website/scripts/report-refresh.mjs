@@ -5,8 +5,8 @@ export const marker = '<!-- longshot-website-refresh-failure -->';
 
 export async function reportRefresh({ api, token, result, runUrl, sha }, request = fetch) {
   if (!['success', 'failure'].includes(result)) throw new Error('Unknown refresh result');
-  const call = async (method, path, data) => {
-    const response = await request(api + path, {
+  const call = async (method, path, data, base = api) => {
+    const response = await request(base + path, {
       method, redirect: 'error', signal: AbortSignal.timeout(15_000),
       headers: { Authorization: `token ${token}`, 'Content-Type': 'application/json' },
       body: data === undefined ? undefined : JSON.stringify(data),
@@ -15,11 +15,13 @@ export async function reportRefresh({ api, token, result, runUrl, sha }, request
     if (!response.ok) throw new Error(`Refresh report: ${method} ${path}: HTTP ${response.status}`);
     return response.status === 204 ? null : response.json();
   };
+  const identity = await call('GET', '', undefined, api.replace(/\/repos\/[^/]+\/[^/]+$/, '/user'));
+  if (!Number.isSafeInteger(identity?.id) || identity.id < 1) throw new Error('Refresh report: cannot verify authenticated identity');
   let incident;
   for (let page = 1; page <= 20; page++) {
     const issues = await call('GET', `/issues?state=open&type=issues&limit=50&page=${page}`);
     if (!Array.isArray(issues)) throw new Error('Refresh report: invalid issue list');
-    incident = issues.find(issue => !issue.pull_request && issue.body?.startsWith(marker));
+    incident = issues.find(issue => !issue.pull_request && issue.user?.id === identity.id && issue.body?.startsWith(marker));
     if (incident || issues.length === 0) break;
     if (page === 20) throw new Error('Refresh report: issue pagination limit reached');
   }

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { unavailableReleaseSummary } from '../src/lib/release-summary.ts';
 import { REPOSITORY } from '../src/lib/progress.ts';
 
 test('publication check rejects the deployed error-only feed and malformed feeds, but accepts a valid empty snapshot', async () => {
@@ -13,7 +14,7 @@ test('publication check rejects the deployed error-only feed and malformed feeds
   const date = '2026-11-13T00:00:00Z';
   const valid = { version: 1, repository: REPOSITORY, collectionStartedAt: date, generatedAt: date,
     closedSince: date, warning: '', stableRelease: null, items: [] };
-  const emptyChannel = { status: 'empty', latest: null, stable: null, baseline: null, compareUrl: null, changes: [] };
+  const emptyChannel = { status: 'empty', latest: null, stable: null, baseline: null, compareUrl: null, changes: [], totalChanges: 0, truncated: false };
   const validRelease = { version: 2, repository: REPOSITORY, generatedAt: date, defaultChannel: 'nightly',
     channels: { nightly: emptyChannel, rc: emptyChannel, stable: emptyChannel } };
   try {
@@ -34,6 +35,9 @@ test('publication check rejects the deployed error-only feed and malformed feeds
       assert.equal(result.status, data === validRelease ? 0 : 1, result.stderr);
       if (data !== validRelease) assert.match(result.stderr, /Release summary is not publishable/);
     }
+    await writeFile(path.join(root, 'dist/release-summary.json'), JSON.stringify(unavailableReleaseSummary()));
+    const degraded = spawnSync(process.execPath, [script], { cwd: root, encoding: 'utf8' });
+    assert.equal(degraded.status, 0, degraded.stderr);
     await rm(path.join(root, 'dist/release-summary.json'));
     const missing = spawnSync(process.execPath, [script], { cwd: root, encoding: 'utf8' });
     assert.equal(missing.status, 1);

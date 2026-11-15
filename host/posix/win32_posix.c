@@ -341,6 +341,7 @@ static HThread *thread_new(void) {
    first GetCurrentThread call in SetThreadDescription / SetThreadPriority), so a thread made inside a pinned replay
    (ReplayPin in gpu/vk/vk_replay.cpp) starts with the process's affinity as on Windows rather than inheriting the pin.
    (A thread that never registers here, a std::thread that calls none of these or a library's, keeps what it inherited) */
+#if !defined(__APPLE__)
 static DWORD_PTR process_affinity;
 __attribute__((constructor)) static void init_process_affinity(void) {
     cpu_set_t s;
@@ -356,6 +357,7 @@ static void apply_process_affinity(pthread_t th) {
     for (int i = 0; i < 64; i++) if (process_affinity >> i & 1) CPU_SET(i, &want);
     pthread_setaffinity_np(th, sizeof want, &want);
 }
+#endif
 static HThread *thread_self(void) {
     if (!self_thread) {   /* (a thread this file did not start: the main thread, a library's) */
         HThread *t = thread_new();
@@ -370,7 +372,9 @@ static HThread *thread_self(void) {
         t->tid = (pid_t)syscall(SYS_gettid);
 #endif
         self_thread = t;
-        apply_process_affinity(t->th);
+#if !defined(__APPLE__)
+        apply_process_affinity(t->th);   /* (macOS: SetThreadAffinityMask pins nothing there, so there is nothing to undo) */
+#endif
     }
     return self_thread;
 }

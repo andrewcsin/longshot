@@ -117,7 +117,7 @@ An instance's mask says what it is (`vk_rt.h`), so each ray takes what it should
 | `0x20` kLate | static draws carried from the frame before (flat sheets over Kokiri's paths). No part's rays take it |
 
 The masks in use: AO `0x17`, sun `0xdf`, GI `0x97` (its hit's own sun ray `0xdf`; `0x05` on a device without
-micromaps or position fetch), reflections `0x97` (their hit's sun ray `0x9f`). Keep `0x40` out of everything but the
+micromaps or position fetch), reflections `0x97` (`0x85` without micromaps; their hit's sun ray `0x9f`). Keep `0x40` out of everything but the
 sun: a shadow blocker is an invisible wall.
 
 Nothing is culled, and `rayQueryGetIntersectionFrontFaceEXT` is the rasterizer's front face (draws whose NVN front face is
@@ -322,14 +322,19 @@ kept depth, for what the structure lacks.
 
 Programs are told apart by how they weigh the lookup: a fixed `F0` of 0.04 traces under roughness 0.35 (fading from
 0.21), one ray; an `F0` from the material (water, armour, but also cloth) traces under 0.65, with 2 rays over the cone
-from roughness 0.2. The dither is fixed to the pixel, so nothing changes frame to frame by itself; there is no filter.
+from roughness 0.2. The dither is fixed to the pixel, so nothing changes frame to frame by itself. Neighbours share their
+rays through quad subgroup swaps (`RX_VK_RT_REFL_SHARE`, 2 by default): for the material-`F0` class each pixel traces 2
+rays and the 2 x 2 quad averages them, which smooths rough armour without a temporal filter (as steady frame to frame as
+the game's own on Kakariko's guard), and a single-ray pixel takes the quad leader's answer when they are on the same
+surface. A device without quad operations in fragment shaders gets no reflections (the log says so). Without opacity
+micromaps the rays leave the cut classes out (mask `0x85` in place of `0x97`), as GI does.
 
-Shown: eight water surfaces (Lake Hylia, Zora's River, Zora's Fountain, Zora's Domain's pool, the Market's fountain,
-Kokiri Forest's pond and stream, Gerudo Valley's stream) and Kakariko's guard's plate armour. On rough ground nothing
+Shown: nine water surfaces (Lake Hylia, Zora's River, Zora's Fountain, Zora's Domain's pool, the Market's fountain,
+Kokiri Forest's pond and stream, Gerudo Valley's stream, the Castle moat) and Kakariko's guard's plate armour. On rough ground nothing
 changes measurably.
 
 Open: textured hits off the picture (one tone an instance); a single leaf's or fence's outline in rippled water; glass
-(traced, not seen); the material-`F0` class also takes cloth; the cone's rays rely on a temporal upscaler. A debug
+(traced, not seen); the material-`F0` class also takes cloth; Kakariko's pond and Hyrule Field's moat and river not reached yet. A debug
 picture (`RX_VK_RT_DEBUG=refl...`) links a build that stores from every lit pixel and is much slower: never time a run
 started with one.
 

@@ -2672,6 +2672,7 @@ struct LateDefer {
 };
 std::unordered_map<uint32_t, LateDefer> late_defer;   // (by page; pools_mu)
 int64_t st_ld_takes, st_ld_pages, st_ld_kept, st_ld_reads, st_ld_read_waits;   // (pools_mu; logged with a capture's take, every 600)
+int64_t st_ld_tex;   // (late pages in a texture's storage, which wait: the replay's thread, logged with the rest)
 double st_ld_read_wait_ms;
 } // namespace
 bool late_defer_on() {
@@ -2705,16 +2706,20 @@ void late_defer_cpu_read(uint32_t page, uint32_t gen, uint32_t slot, VmaAllocati
     flush_mapped_range(alloc, (uint64_t)slot * 4096, 4096);
 }
 /// The late pages of c that are left to their reads (indices into c.pages, into `out`), and the write-back the rest wait for (0:
-/// none). A page in the texture storage waits: the shadow copies it at the take. One whose write-back that wait covers anyway
-/// is copied again with the rest
+/// none). A page in a texture's own storage waits: the shadow copies it at the take, for that texture's uploads. The shadow's
+/// spans are the whole pools (up to 256 MB) textures were uploaded from, and OoT's GPU results (the camera block, the
+/// meters) share pools with textures: a page in a span but in no texture's storage is left to its reads, and the shadow lets
+/// its stale copy go (take_capture's late_index). One whose write-back that wait covers anyway is copied again with the rest
 uint64_t late_defer_split(const Capture& c, std::vector<uint32_t>& out, std::vector<uint64_t>& out_pv) {
     out.clear(), out_pv.clear();
     uint64_t wait = 0;
     {
         std::lock_guard sk(shadow_mu);
         RangeWalk in_tex{tex_merged};   // (c.late in address order: an ordered subset of c.pages)
-        for (size_t k = 0; k < c.late.size(); k++)
-            if (in_tex.in((uint64_t)c.pages[c.late[k]] << kPageShift)) wait = std::max(wait, c.late_pv[k]);
+        for (size_t k = 0; k < c.late.size(); k++) {
+            const uint64_t a = (uint64_t)c.pages[c.late[k]] << kPageShift;
+            if (in_tex.in(a) && texture_storage_any(a, 4096)) wait = std::max(wait, c.late_pv[k]), st_ld_tex++;
+        }
     }
     for (size_t k = 0; k < c.late.size(); k++)
         if (c.late_pv[k] > wait) out.push_back(c.late[k]), out_pv.push_back(c.late_pv[k]);
@@ -2899,10 +2904,10 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
             if (late_defer_on()) {   // (and the late pages left to their reads; a copy no read came for, gone with its capture)
                 std::erase_if(late_defer, [](const auto& kv) { return !cap_bufs.count(kv.second.gen); });
                 logf("vk: late pages left to their reads (600 takes): %lld pages in %lld takes (%lld kept with their capture), %lld "
-                     "read on the CPU, %lld of them waited (%.2f ms in all); %zu still late",
-                     (long long)st_ld_pages, (long long)st_ld_takes, (long long)st_ld_kept, (long long)st_ld_reads,
-                     (long long)st_ld_read_waits, st_ld_read_wait_ms, late_defer.size());
-                st_ld_pages = st_ld_takes = st_ld_kept = st_ld_reads = st_ld_read_waits = 0, st_ld_read_wait_ms = 0;
+                     "read on the CPU, %lld of them waited (%.2f ms in all); %zu still late; %lld late pages in a texture's storage "
+                     "waited at the take", (long long)st_ld_pages, (long long)st_ld_takes, (long long)st_ld_kept, (long long)st_ld_reads,
+                     (long long)st_ld_read_waits, st_ld_read_wait_ms, late_defer.size(), (long long)st_ld_tex);
+                st_ld_pages = st_ld_takes = st_ld_kept = st_ld_reads = st_ld_read_waits = st_ld_tex = 0, st_ld_read_wait_ms = 0;
             }
         }
     }

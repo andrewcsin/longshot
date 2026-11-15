@@ -7,8 +7,9 @@ stand-ins for the GPU's progress, guest memory and the texture ranges:
   - late_defer_on: on with no mirrors; off with RX_VK_LATE_DEFER=0, with mirrors (their syncs copy out of the captures), and with
     the parallel replay (RX_VK_PARALLEL above 1);
   - late_defer_split: no late page in the texture storage: nothing waited for, every late page left to its reads; a late page in
-    the texture storage: its write-back waited for, and the other late pages that write-back covers copied again with it; a
-    page whose write-back is later than that one still left to its reads;
+    the shadow's spans (whole pools) but in no texture's own storage left to its reads too; a late page in a span and in a
+    texture's storage: its write-back waited for, and the other late pages that write-back covers copied again with it; a page
+    whose write-back is later than that one still left to its reads;
   - late_defer_cpu_read: the read of a late copy waits for the write-back it missed only while that one is not done, copies the
     page again from guest memory into the copy's slot and flushes that slot, once; a read of the page in another capture (other
     generation or slot) copies nothing and the stale note goes.
@@ -92,6 +93,12 @@ bool guarded_copy(void* dst, const void* src, size_t n) { std::memcpy(dst, src, 
 std::vector<std::pair<uint64_t, uint64_t>> flushed;   // (offset, size)
 void flush_mapped_range(VmaAllocation, uint64_t offset, uint64_t size) { flushed.push_back({offset, size}); }
 bool mirrors = false;
+std::vector<uint64_t> texture_pages;   // (pages a texture's own storage covers: vk_replay.cpp's tex_pages)
+bool texture_storage_any(uint64_t gpu, uint64_t size) {
+    for (uint64_t p : texture_pages)
+        if (p << kPageShift < gpu + size && (p + 1) << kPageShift > gpu) return true;
+    return false;
+}
 @SECTION@
 namespace {
 bool mirror_on() { return mirrors; }
@@ -110,12 +117,19 @@ int main() {
     std::vector<uint64_t> out_pv;
     CHECK(late_defer_split(c, out, out_pv) == 0);   // (no texture storage: none waited for)
     CHECK((out == std::vector<uint32_t>{1, 3, 4}) && (out_pv == std::vector<uint64_t>{9, 7, 11}));
-    tex_merged = {{4ull << kPageShift, 5ull << kPageShift}};   // (page 4 in it)
+    tex_merged = {{4ull << kPageShift, 5ull << kPageShift}};   // (page 4 in the shadow's spans, in no texture's storage)
+    CHECK(late_defer_split(c, out, out_pv) == 0);   // (a pool shared with textures: left to its reads all the same)
+    CHECK((out == std::vector<uint32_t>{1, 3, 4}) && st_ld_tex == 0);
+    texture_pages = {4};   // (and in a texture's storage: it waits)
     CHECK(late_defer_split(c, out, out_pv) == 7);   // (page 4's write-back waited for: page 2's, 7 too, with it)
-    CHECK((out == std::vector<uint32_t>{1, 4}) && (out_pv == std::vector<uint64_t>{9, 11}));
-    tex_merged = {{5ull << kPageShift, 6ull << kPageShift}};   // (page 5, the newest write-back, in it)
-    CHECK(late_defer_split(c, out, out_pv) == 11 && out.empty() && out_pv.empty());
-    tex_merged.clear();
+    CHECK((out == std::vector<uint32_t>{1, 4}) && (out_pv == std::vector<uint64_t>{9, 11}) && st_ld_tex == 1);
+    tex_merged = {{2ull << kPageShift, 6ull << kPageShift}};   // (pages 2 to 5 in the spans, page 5 in a texture's storage:
+    texture_pages = {5};                                       // the newest write-back waited for, none left)
+    CHECK(late_defer_split(c, out, out_pv) == 11 && out.empty() && out_pv.empty() && st_ld_tex == 2);
+    texture_pages = {5};
+    tex_merged.clear();   // (in a texture's storage but no span: no shadow copy to make, left to its reads)
+    CHECK(late_defer_split(c, out, out_pv) == 0 && out.size() == 3 && st_ld_tex == 2);
+    texture_pages.clear();
     // late_defer_cpu_read: page 2's copy in capture 5's buffer, slot 1, late for write-back 9
     std::vector<uint8_t> buf(4 * 4096, 0xee);
     VmaAllocationT a;

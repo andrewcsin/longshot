@@ -337,15 +337,16 @@ static void menu_tests(const char *path) {
        passes all of them is handed to the adapter instead of the diagnostic refusal. */
     menu_view.self=1; menu_view.session=101; presented_members=1u<<2; setting("HOS_COOP_HITS_TRACE",NULL);
     native_switch=0; CHECK(!hos_coop_duel_live("ready") && !pvp_requests && !pvp_cancels);
-    CoopDuelTerms nt; unsigned who=9; CHECK(!hos_coop_duel_native_terms(&nt,&who));
+    CoopDuelTerms nt; unsigned who=9; const char *why=NULL; CHECK(!hos_coop_duel_native_terms(&nt,&who,&why) && why && strstr(why,"switch is off"));
+    CHECK(!hos_coop_duel_native_terms(&nt,&who,NULL));   /* a reason is optional */
     native_switch=1;
     memset(&out,0,sizeof out); hos_coop_duel_menu_view(&out,&menu_view,&menu_offer);
     CHECK(out.duel_diagnostic && strlen(out.duel_digest)==64 && strstr(out.duel_note,"Native duel test") && strstr(out.duel_score,"adapter hud line"));
-    setting("HOS_COOP_ARENA_FILE",NULL); CHECK(!hos_coop_duel_native_terms(&nt,&who));
+    setting("HOS_COOP_ARENA_FILE",NULL); CHECK(!hos_coop_duel_native_terms(&nt,&who,&why) && why && strstr(why,"arena descriptor"));
     setting("HOS_COOP_ARENA_FILE",path);
-    CHECK(hos_coop_duel_native_terms(&nt,&who) && who==0 && nt.member[0]==1 && nt.session[1]==202 && nt.id==3);
+    CHECK(hos_coop_duel_native_terms(&nt,&who,&why) && !why && who==0 && nt.member[0]==1 && nt.session[1]==202 && nt.id==3);
     menu_view.self=2; menu_view.session=202; presented_members=1u<<1;
-    CHECK(hos_coop_duel_native_terms(&nt,&who) && who==1);
+    CHECK(hos_coop_duel_native_terms(&nt,&who,NULL) && who==1);
     menu_view.self=1; menu_view.session=101; presented_members=1u<<2;
     const unsigned asked=pvp_requests;
     CHECK(hos_coop_duel_menu_ready(out.duel_digest,3)==1 && pvp_requests==asked+1 && !strstr(menu_log,"not proven"));
@@ -357,7 +358,8 @@ static void menu_tests(const char *path) {
     CHECK(hos_coop_duel_live("ready")==1 && pvp_requests==asked+2);
     CHECK(hos_coop_duel_live("cancel")==1 && pvp_cancels==1); CHECK(!hos_coop_duel_live("bogus") && !hos_coop_duel_live(NULL));
     presentation_ready=0; CHECK(!hos_coop_duel_live("ready") && pvp_requests==asked+2); presentation_ready=1;
-    temporary=0; CHECK(!hos_coop_duel_native_terms(&nt,&who) && !hos_coop_duel_live("ready") && pvp_requests==asked+2); temporary=1;
+    temporary=0; CHECK(!hos_coop_duel_native_terms(&nt,&who,&why) && why && strstr(why,"Use a temporary save copy") && !hos_coop_duel_live("ready") && pvp_requests==asked+2); temporary=1;
+    presentation_ready=0; CHECK(!hos_coop_duel_native_terms(&nt,&who,&why) && why && strstr(why,"Accept these signed terms first")); presentation_ready=1;
     native_switch=0; setting("HOS_COOP_ARENA_FILE",NULL); setting("HOS_COOP_HITS_TRACE","1");
     menu_offer.accepted=1; menu_view.state=COOP_OFF; memset(&out,0,sizeof out); hos_coop_duel_menu_view(&out,&menu_view,&menu_offer);
     CHECK(!out.duel_diagnostic); setting("HOS_COOP_HITS_TRACE",NULL);

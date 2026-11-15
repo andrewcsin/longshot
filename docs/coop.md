@@ -1606,7 +1606,16 @@ other player's body as shown (accepted, a pose newer than the limit, the same ma
 The contact capability the engine demands lasts 1.5 s after the last such read, so a lock another thread held or a grant that
 changed for one update does not end the duel. While the body cannot be read in a duel, `coop: duel: the other player's body is not
 readable: <reason> (<n> ms since the last good read; ...)` is one line a second, and `... is readable again after <n> ms` ends it;
-an interruption logs `coop: duel: interrupted with: <the facts the engine judged>; the other player's body: <reason>`.
+an interruption logs `coop: duel: interrupted with: <the facts the engine judged>; the other player's body: <reason>; ...` and
+`coop: duel: interrupted, the parts of playing: <the game's flag, whether Link and the map were read, the event and loading flags>`.
+
+**The room's own reads are held too.** The accepted players and the signed terms are read every quarter second through locks the
+session thread also takes, from a copy of the room that can be a tick behind the session's, so one read can give nothing without the
+room having changed (the fifth real run lost the terms for one refresh and refused a Ready that was placing Link). The last good value
+outlives a failed read by 1.5 s; a read that stays failed that long is a loss (the Ready or the duel ends as before), and a changed
+rules epoch drops what was held at once. While a duel runs or a Ready is pending, `coop: duel: the room's accepted players|duel terms
+could not be read: <reason> (<n> ms since the last good read; ...)` is one line a second and `... can be read again after <n> ms`
+ends it; with no duel, no Ready and no placement nothing is said.
 
 **Not done.** Solid cover and a native ray test; a hit reaction, flinch or knock-back on the victim (the display and the log are the
 only feedback); ranged items, spins and jump attacks (slash nodes only); a measured sword reach; Windows and cross-play runs of the

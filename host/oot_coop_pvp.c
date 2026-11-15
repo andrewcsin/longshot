@@ -53,6 +53,7 @@ enum {
     LIFE_INVULNERABLE_A = 7280, LIFE_INVULNERABLE_B = 7224, PLAYER_GUARD_BYTE = 50,
     SLOW_MS = 250, KIT_HOLD_MS = 600, SETTLE_MS = 300, PLACE_TIMEOUT_MS = 4000, RETRY_MS = 2000, HUD_MS = 250, TRACE_MS = 500,
     CONTACT_HOLD_MS = 1500,   /* the contact capability outlives a failed read of the other body by this long */
+    SLOW_HOLD_MS = 1500,      /* the accepted players and the room's terms outlive a failed read by this long (a busy lock, a view a tick behind) */
     QUEUE_TRACE_MS = 1000, QUEUE_TRACE_SAMPLES = 90,   /* HOS_COOP_PVP_TRACE: the game-data manager's pending-set rings, once a second in a room */
     SPAWN_TOLERANCE_MM = 750,
 };
@@ -87,6 +88,10 @@ static struct {
     uint64_t contact_at, contact_lost_at, contact_say_at, interrupt_id;   /* the last good read of the other body, since when it fails, its log line, the match whose interruption was explained */
     int contact_lost_logged;
     char peer_text[96];          /* the text of a read that failed on the pose's age */
+    uint64_t members_at, terms_at, held_since[2], held_say_at[2];   /* the last good read of the accepted players and of the room's terms; since when each failed, and its last line */
+    uint32_t members_epoch;      /* the rules epoch the accepted players were read for */
+    int held_logged[2];
+    char terms_text[160];        /* why the room's terms could not be read (copied: the producer's text may be a shared buffer) */
     unsigned queue_samples;
     char consent_stamp[64];      /* the kit consent already taken: offer, epoch, room session and save load */
     unsigned hud_key[8];
@@ -318,6 +323,24 @@ static void take_kit_consent(void) {
     hos_log("coop: kit: native duel switch: the kit is verified by readback only; its consent was taken for the copy (nothing is given or selected)");
 }
 
+/* A slow read that fails may only mean that a lock was busy or that the engine's copy of the room was a tick behind the session's (they
+   are refreshed on different threads): the last good value outlives the failure by SLOW_HOLD_MS, and a read that stays failed that long
+   is a real loss. While a duel runs or a Ready is pending the failure is one line a second, and its end one line (pvp2-e-01: the terms
+   vanished for one refresh, 250 ms, and a Ready that was placing Link was refused). */
+static void held_note(unsigned which, const char *what, int failed, const char *why, uint64_t good_at, uint64_t now) {
+    if (!failed) {
+        if (D.held_logged[which]) hos_log("coop: duel: the room's %s can be read again after %llu ms", what, (unsigned long long)(now - D.held_since[which]));
+        D.held_since[which] = 0, D.held_logged[which] = 0;
+        return;
+    }
+    if (!D.held_since[which]) D.held_since[which] = now;
+    if (!((D.pvp.has && D.pvp.duel.state >= COOP_DUEL_PREVIEW && D.pvp.duel.state <= COOP_DUEL_SETTLING) || D.arm || __atomic_load_n(&D.want_ready, __ATOMIC_ACQUIRE))) return;
+    if (D.held_logged[which] && now - D.held_say_at[which] < 1000) return;
+    D.held_say_at[which] = now, D.held_logged[which] = 1;
+    hos_log("coop: duel: the room's %s could not be read: %s (%llu ms since the last good read; the last good value is kept for %d ms)", what, why,
+            (unsigned long long)(good_at ? now - good_at : 0), SLOW_HOLD_MS);
+}
+
 /* ---- the slow reads: the room, the kit, the generations and the signed terms (every SLOW_MS, not every frame) */
 static void refresh(uint64_t now) {
     D.slow_at = now;
@@ -327,24 +350,32 @@ static void refresh(uint64_t now) {
     take_kit_consent();
     CoopRules rules;
     uint32_t members = 0;
-    D.members = hos_oot_coop_presentation(&rules, &members) && rules.epoch == D.offer.rules.epoch ? members : 0;
+    const int presented = hos_oot_coop_presentation(&rules, &members) && rules.epoch == D.offer.rules.epoch;
+    if (presented) D.members = members, D.members_at = now, D.members_epoch = rules.epoch;
+    else if (D.members && (D.members_epoch != D.offer.rules.epoch || now - D.members_at >= SLOW_HOLD_MS)) D.members = 0;
+    held_note(0, "accepted players", !presented, "the accepted-players read gave nothing (a lock was busy, the engine's copy of the room was a tick behind, or the room is not accepted)",
+              D.members_at, now);
     if (hos_oot_coop_kit_ready(D.offer.token, D.offer.rules.epoch)) D.kit = 1, D.kit_at = now;
     else if (now - D.kit_at >= KIT_HOLD_MS) D.kit = 0;
     if (!hos_oot_coop_duel_generations(&D.gen[0], &D.gen[1], &D.gen[2])) D.gen[2] = 0;
     CoopDuelTerms terms;
     unsigned self = 0;
-    const int ok = hos_coop_duel_native_terms(&terms, &self);
-    if (ok && (!D.terms_ok || memcmp(terms.digest, D.terms.digest, 32))) {
-        AcquireSRWLockExclusive(&D.lock);
-        D.terms = terms, D.self = self, D.terms_ok = 1;
-        coop_pvp_prepare(&D.pvp, &terms);
-        ReleaseSRWLockExclusive(&D.lock);
-        hos_log("coop: duel: the room's duel terms are ready (each match's id derives from the signed rules epoch)");
-    } else if (!ok) {
-        D.terms_ok = 0;
+    const char *terms_why = NULL;
+    const int ok = hos_coop_duel_native_terms(&terms, &self, &terms_why);
+    if (ok) {
+        D.terms_at = now;
+        if (!D.terms_ok || memcmp(terms.digest, D.terms.digest, 32)) {
+            AcquireSRWLockExclusive(&D.lock);
+            D.terms = terms, D.self = self, D.terms_ok = 1;
+            coop_pvp_prepare(&D.pvp, &terms);
+            ReleaseSRWLockExclusive(&D.lock);
+            hos_log("coop: duel: the room's duel terms are ready (each match's id derives from the signed rules epoch)");
+        } else D.self = self;
     } else {
-        D.self = self;
+        snprintf(D.terms_text, sizeof D.terms_text, "%s", terms_why ? terms_why : "no reason given");
+        if (D.terms_ok && now - D.terms_at >= SLOW_HOLD_MS) D.terms_ok = 0;
     }
+    held_note(1, "duel terms", !ok, D.terms_text, D.terms_at, now);
 }
 
 static void send_out(CoopPvpMsg *m, unsigned n, int member, uint64_t now) {
@@ -565,6 +596,8 @@ void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components) {
         context_facts(&ctx, facts, sizeof facts);
         hos_log("coop: duel: interrupted with: %s; the other player's body: %s; native power %u (owner actor %u, Link %u, sword %u)", facts,
                 peer_ok ? "readable" : peer_why, power ? units : 0, owner, n.link_id, n.sword_id);
+        hos_log("coop: duel: interrupted, the parts of playing: the game's flag %d, Link read %d, map and event read %d (event %d, loading %d)",
+                hos_oot_coop_playing(), read, local_ok, local.event, local.loading);
     }
     for (unsigned i = 0; i < nnote; i++) hos_log("%s", notes[i]);
     if (nout && peer_member > 0) send_out(out, nout, peer_member, now);

@@ -73,13 +73,15 @@ static int make_terms(const CoopView *v, const CoopOffer *o, CoopDuelTerms *term
            coop_duel_terms(terms, &o->rules, &arena, o->rules.epoch, maker, members, sessions);
 }
 
-int hos_coop_duel_native_terms(CoopDuelTerms *out, unsigned *self) {
+int hos_coop_duel_native_terms(CoopDuelTerms *out, unsigned *self, const char **why) {
     CoopView view;
     CoopOffer offer = {0};
-    const char *why = NULL;
-    if (!out || !hos_oot_coop_pvp_enabled()) return 0;
+    const char *reason = NULL;
+    if (why) *why = NULL;
+    if (!out || !hos_oot_coop_pvp_enabled()) { if (why) *why = "the native duel switch is off"; return 0; }
     coop_view_get(&view); hos_oot_coop_offer(&offer);
-    if (!room_checks(&view, &offer, &why) || !make_terms(&view, &offer, out, NULL)) return 0;
+    if (!room_checks(&view, &offer, &reason)) { if (why) *why = reason; return 0; }
+    if (!make_terms(&view, &offer, out, NULL)) { if (why) *why = "the arena descriptor or the signed rules did not make duel terms"; return 0; }
     if (self) *self = view.self == out->member[0] ? 0 : 1;
     return 1;
 }

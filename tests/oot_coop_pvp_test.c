@@ -113,6 +113,8 @@ static CoopPos peer_pose;
 static int peer_shown;
 static uint64_t peer_age;
 static const char *peer_why_text = "the players lock was busy";
+static int presentation_ok = 1, place_moves = 1;   /* the room's accepted players read well; the game moves Link when asked to place him */
+static const char *terms_why_text = "Exactly two present accepted players are required. Native duel test switch is on.";
 static uint32_t power_units = 1, power_owner = 100;
 static int power_known;
 static uint64_t power_at;
@@ -127,7 +129,7 @@ static uint32_t owner_link, owner_sword;
 
 void coop_view_get(CoopView *v) { *v = view_now; }
 int hos_oot_coop_offer(CoopOffer *o) { *o = offer_now; return 1; }
-int hos_oot_coop_presentation(CoopRules *r, uint32_t *m) { *r = offer_now.rules; *m = members_now; return 1; }
+int hos_oot_coop_presentation(CoopRules *r, uint32_t *m) { memset(r, 0, sizeof *r); *m = 0; if (!presentation_ok) return 0; *r = offer_now.rules; *m = members_now; return 1; }
 int hos_oot_coop_kit_ready(uint32_t offer, uint32_t epoch) { (void)offer; (void)epoch; return kit_ok; }
 static unsigned queue_traces;
 void oot_coop_kit_queue_trace(Ctx *c) { (void)c; queue_traces++; }
@@ -151,10 +153,14 @@ int hos_oot_coop_warp_place(Ctx *c, uint64_t components, const float pos[3]) {
     (void)c; (void)components;
     place_calls++;
     memcpy(placed_at, pos, sizeof placed_at);
-    wf(ACTOR + 0x31c, pos[0]); wf(ACTOR + 0x31c + 4, pos[1]); wf(ACTOR + 0x31c + 8, pos[2]);   /* the game moves Link */
+    if (place_moves) { wf(ACTOR + 0x31c, pos[0]); wf(ACTOR + 0x31c + 4, pos[1]); wf(ACTOR + 0x31c + 8, pos[2]); }   /* the game moves Link */
     return 1;
 }
-int hos_coop_duel_native_terms(CoopDuelTerms *out, unsigned *self) { if (!terms_available) return 0; *out = terms_now; if (self) *self = self_now; return 1; }
+int hos_coop_duel_native_terms(CoopDuelTerms *out, unsigned *self, const char **why) {
+    if (why) *why = NULL;
+    if (!terms_available) { if (why) *why = terms_why_text; return 0; }
+    *out = terms_now; if (self) *self = self_now; return 1;
+}
 void hos_oot_hits_pvp(int on) { hits_pvp_on = (unsigned)on; }
 void hos_oot_hits_pvp_owner(uint32_t link, uint32_t sword) { owner_link = link, owner_sword = sword; }
 int hos_oot_hits_pvp_power(uint32_t *units, uint32_t *owner, uint64_t *at) {
@@ -209,7 +215,7 @@ static void reset_adapter(void) {
     view_now.member[0].id = 1; view_now.member[0].session = 101; view_now.member[1].id = 2; view_now.member[1].session = 202;
     memset(&offer_now, 0, sizeof offer_now);
     offer_now.token = 55; offer_now.accepted = 0; offer_now.presence_accepted = 1; offer_now.rules = rules_now();
-    members_now = 1u << 2; self_now = 0; terms_available = 1;
+    members_now = 1u << 2; self_now = 0; terms_available = 1; presentation_ok = 1; place_moves = 1;
     const uint8_t members[2] = {1, 2}; const uint64_t sessions[2] = {101, 202}; CoopArena a = arena();
     CHECK(coop_duel_terms(&terms_now, &offer_now.rules, &a, offer_now.rules.epoch, 33, members, sessions));
     memset(&peer_pose, 0, sizeof peer_pose);
@@ -365,10 +371,12 @@ static void owners_before_ready(void) {
 }
 static void arm_losses(void) {
     /* a Ready that was placing Link and lost what it needed says so */
-    reset_adapter(); tick(30); start_peer(); D.slow_at = 0; tick(30);
+    reset_adapter(); place_moves = 0; tick(30); start_peer(); D.slow_at = 0; tick(30);   /* (a placement that never settles, so the Ready waits for the terms) */
     CHECK(hos_oot_coop_pvp_request()); tick(30); CHECK(D.arm == 2);
-    log_n = 0; terms_available = 0; D.slow_at = 0; tick(30);
-    CHECK(D.arm == 0 && saw("Ready refused: the room's duel terms went away while Link was being placed"));
+    log_n = 0; terms_available = 0; run(900);
+    CHECK(D.arm == 2 && D.terms_ok && !saw("went away"));             /* a read that failed is held: Link is still being placed */
+    run(1200);
+    CHECK(D.arm == 0 && !D.terms_ok && saw("Ready refused: the room's duel terms went away while Link was being placed"));   /* a loss that lasts is a loss */
     reset_adapter(); tick(30); start_peer(); D.slow_at = 0; tick(30);
     CHECK(hos_oot_coop_pvp_request()); tick(30); CHECK(D.arm == 2);
     log_n = 0; warp_local_ok = 0; tick(30);
@@ -497,6 +505,41 @@ static void body_unreadable(void) {
     log_n = 0; run(3000); CHECK(!saw("is not readable"));
     puts("PASS: a failed read of the other body is held for 1.5 s and said (once a second, with its reason), a stale pose too; a body gone for good ends both games with the facts in the log");
 }
+static void slow_reads_held(void) {
+    /* pvp2-e-01: the room's terms were unreadable for ONE refresh (250 ms: a lock the session thread held, or the engine's copy of the room
+       a tick behind) and a Ready that was placing Link was refused; the other game's Ready was left waiting. A read that failed is no
+       revocation: the last good value is kept for 1.5 s and said; a loss that lasts is a real one. */
+    reset_adapter(); tick(30); start_peer(); D.slow_at = 0; tick(30);
+    CHECK(hos_oot_coop_pvp_request()); tick(30); CHECK(D.arm == 2);
+    log_n = 0; terms_available = 0; run(600);                         /* the terms vanish while Link is being placed */
+    CHECK(D.pvp.has && sent_n == 1 && !saw("Ready refused") && D.terms_ok);   /* the Ready goes out on the held terms */
+    CHECK(saw("the room's duel terms could not be read: Exactly two present accepted players are required. Native duel test switch is on. (") &&
+          saw("the last good value is kept for 1500 ms"));
+    CHECK(log_count("the room's duel terms could not be read") == 1);   /* said once, not at every refresh */
+    terms_available = 1; log_n = 0; run(300);
+    CHECK(saw("the room's duel terms can be read again after") && D.terms_ok && !saw("Ready refused"));
+    log_n = 0; run(600); CHECK(!saw("the room's duel terms could not be read") && !saw("can be read again"));   /* then quiet */
+    /* the same for the accepted players while the duel runs: a refresh that gave nothing does not end it */
+    reach_active();
+    log_n = 0; presentation_ok = 0; both(600);
+    CHECK(D.pvp.duel.state == COOP_DUEL_ACTIVE && peer.duel.state == COOP_DUEL_ACTIVE && !saw("state Interrupted") && D.members);
+    CHECK(saw("the room's accepted players could not be read: the accepted-players read gave nothing (") && saw("the last good value is kept for 1500 ms"));
+    CHECK(log_count("the room's accepted players could not be read") == 1);
+    presentation_ok = 1; log_n = 0; both(300);
+    CHECK(saw("the room's accepted players can be read again after") && D.pvp.duel.state == COOP_DUEL_ACTIVE);
+    /* gone for good: both games end, and the line carries every fact */
+    log_n = 0; presentation_ok = 0; both(2200);
+    CHECK(D.pvp.duel.state == COOP_DUEL_INTERRUPTED && !D.members && saw("interrupted with: joined 1 accepted 0 offer 55 epoch 3 temporary 1 playing 1 menu_or_chat 0 self 0"));
+    CHECK(saw("interrupted, the parts of playing: the game's flag 1, Link read 1, map and event read 1 (event 0, loading 0)"));
+    both(90); CHECK(peer.duel.state == COOP_DUEL_INTERRUPTED);
+    log_n = 0; terms_available = 0; run(2500);                        /* nothing runs any more: no line, whatever the reads do */
+    CHECK(!saw("the room's duel terms could not be read") && !saw("the room's accepted players could not be read") && !D.terms_ok);
+    /* a changed rules epoch drops the held accepted players at once (they were read for the old epoch); idle, nothing is said */
+    reset_adapter(); tick(30); CHECK(D.members && D.terms_ok);
+    presentation_ok = 0; offer_now.rules.epoch++; log_n = 0; run(300);
+    CHECK(!D.members && !saw("could not be read"));
+    puts("PASS: a room read that failed is held for 1.5 s and said (once a second, with its reason); a Ready and a running duel carry on; a loss that lasts ends them with every fact in the log");
+}
 static void arena_and_cancel(void) {
     reset_adapter(); tick(30); start_peer(); D.slow_at = 0; tick(30);
     hos_oot_coop_pvp_request(); run(500); wire_to_peer(); peer_frame();
@@ -555,7 +598,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "off")) { off_and_unsupported(); }
     else {
         setenv("HOS_COOP_PVP_NATIVE", "1", 1);
-        switched_on(); native_reads(); refusals(); owners_before_ready(); arm_losses(); dropped_messages(); engine_refusal(); peer_readies_first(); a_duel(); body_unreadable(); arena_and_cancel(); queue_trace(); kit_consent();
+        switched_on(); native_reads(); refusals(); owners_before_ready(); arm_losses(); dropped_messages(); engine_refusal(); peer_readies_first(); a_duel(); body_unreadable(); slow_reads_held(); arena_and_cancel(); queue_trace(); kit_consent();
     }
     printf("PASS: %u adapter fixture assertions (%s)\n", checks, argv[1]);
     return 0;

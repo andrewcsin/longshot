@@ -217,6 +217,31 @@ class CrashReportTest(unittest.TestCase):
         options = self.make(options=None).report()["options"].splitlines()
         self.assertEqual(sorted(options), sorted(DEFAULTS.split()))
 
+    def test_the_settings_file_the_log_names_in_the_user_folder(self):
+        # (host/options_path.c, #729: with --user the run's file is in the user folder, and the game folder's is an old copy)
+        with tempfile.TemporaryDirectory() as user:
+            mine = os.path.join(user, cr.OPTIONS)
+            Path(mine).write_text(OPTIONS.replace("output_res=2560x1440", "output_res=3840x2160")
+                                  .replace("Alice's Blue Yeti", "Studio Mic X"), encoding="utf-8")
+            log = (LOG % SOURCE).replace("[hos host] report: renderer Vulkan\n", "[hos host] report: renderer Vulkan\n"
+                                         "[hos host] options: the settings file is %s\n"
+                                         "[hos audio] mic: Studio Mic X opened\n" % mine)
+            f = self.make(log=log)
+            lines = cr.crash_lines(f.path, RECORD)
+            self.assertEqual(cr.options_file(f.path, lines), mine)
+            self.assertEqual(cr.settings(f.path, lines)[0][:2], ("output_res", "3840x2160"))
+            r = f.report()
+            self.assertIn("output_res=3840x2160", r["options"].splitlines())
+            self.assertNotIn("Studio Mic X", "\n".join(r["log_tail"] + r["crash"]))
+        # (none chosen: every setting at its default, not the game folder's old file)
+        log = (LOG % SOURCE).replace("[hos host] report: renderer Vulkan\n", "[hos host] report: renderer Vulkan\n"
+                                     "[hos host] options: the settings file is none (every setting at its default, nothing "
+                                     "saved)\n")
+        options = self.make(log=log).report()["options"].splitlines()
+        self.assertEqual(sorted(options), sorted(DEFAULTS.split()))
+        # (a log from before #729 names none: the game folder's, as before)
+        self.assertEqual(cr.options_file("/g", ["[hos host] report: renderer Vulkan"]), os.path.join("/g", cr.OPTIONS))
+
     def test_the_settings_fit_with_every_row_at_its_longest(self):
         many = "\n".join("a_setting_with_a_long_name_%03d=%s" % (k, "65535x65535" if k % 2 else "-2147483648")
                          for k in range(140))

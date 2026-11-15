@@ -550,7 +550,9 @@ static void count_settings(Report *in) {
         line = strchr(line, '\n');
         if (line) line++;
     }
-    char *current = join(path, sizeof path, in->dir, "longshot_options.ini") ? read_text(path, 256 << 10, NULL) : NULL;
+    /* (the run's file, as put_options reads it: in the user folder since host/options_path.c; not given, the game folder's) */
+    char *current = in->options ? read_text(in->options, 256 << 10, NULL)
+                    : join(path, sizeof path, in->dir, "longshot_options.ini") ? read_text(path, 256 << 10, NULL) : NULL;
     if (!current) in->settings = nd;
     size_t used = 0;
     for (char *line = current; line && *line;) {

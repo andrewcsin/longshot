@@ -1389,10 +1389,18 @@ POS version4 (the version now sent) ends with three more bytes, the worn **tunic
 6 Zora, 7 Gerudo, 8 Truth), read from the player's own game data (`PlayerStatus.EquipArmor`, `EquipBoot`,
 `EquipHeadArmor`). They are disclosed under the same equipment bit as swords and shields (the room rule's "gear", 16), fitted to
 the age (the adult's tunics and boots, the child's masks; anything else is sent as 0), and are only numbers: a number this
-build does not know draws nothing, and no name or file ever comes from the wire. Versions3 and4 refuse each other. **A receiver
-does not draw them yet:** which native equipment kind carries a tunic, boots or a mask is not known from the game's code
-(`reports/TravelFidelity-files/equipment-research.md`); `HOS_COOP_EQUIP_PROBE=1` with `HOS_COOP_TRACE=1` logs what a game's
-equipment user holds, per kind and hand slot, to settle it.
+build does not know draws nothing, and no name or file ever comes from the wire. Versions3 and4 refuse each other.
+
+The receiver draws them on the body, within the same equipment permission: for each part it asks the body's equipment user for the
+game's own piece of that number, by the equipment kind the game names for it (the kind-name table of the game's image: the tunic is
+`ArmorUpper`, kind 8; the boots `ArmorLower`, 9; the mask `ArmorHead`, 7), as it asks for a sword or shield. The Goron and Zora
+tunics, iron and hover boots and the eight masks are pieces; the Kokiri tunic is the body's own, as the game's own "no tunic" is
+that very name, so it is drawn by removing any piece. A part that changes or goes is removed first, through the game's removal
+of the piece in its armour link (the game's own routine for it), and the new piece is asked for on a later frame; a request not seen to
+be worn is repeated no sooner than every 2 s. Only pieces this adapter asks for are ever removed: another piece the game gave the
+body (a default head) stays. Nothing is drawn for an age that does not wear it (a child's Goron tunic, an adult's mask), for a number
+this build does not know, or without the equipment permission. `HOS_COOP_PLAYERS_OUTFIT=0` draws none (a diagnostic);
+`HOS_COOP_EQUIP_PROBE=1` with `HOS_COOP_TRACE=1` logs what a game's equipment user holds, per kind, hand slot and armour link.
 
 Receive-time admission captures a ticket from the central gameplay owner. Before any creation, placement or
 animation call, the body writer checks that ticket again under the owner's lock. Leaving, identity/rules/save/area
@@ -1474,7 +1482,8 @@ starts no game. These checks cover the asset boundary, not animation quality in 
 | `coop_players` / `HOS_COOP_PLAYERS` |1 (on)|Local body display, animation when assets exist, and precise pose sending; `0` turns it off. Environment overrides the saved setting.|
 | `HOS_COOP_PLAYERS_ANIM` |automatic|Diagnostic override: 0/off/false disables animation; 1 requests it but still requires generated assets. Only four bounded slots are replayed.|
 | `HOS_COOP_PLAYERS_ACTOR` |unset|Local diagnostic `child[,adult]` actor names, never a packet value. Custom actors animate only with explicit `HOS_COOP_PLAYERS_ANIM=1`.|
-| `HOS_COOP_EQUIP_PROBE` |unset|Diagnostic, with `HOS_COOP_TRACE=1`: logs what this game's Link and each body's equipment user hold, per kind and hand slot, whenever it changes.|
+| `HOS_COOP_EQUIP_PROBE` |unset|Diagnostic, with `HOS_COOP_TRACE=1`: logs what this game's Link and each body's equipment user hold, per kind, hand slot and armour link, whenever it changes.|
+| `HOS_COOP_PLAYERS_OUTFIT` |on|Diagnostic: 0/off/false draws no tunic, boots or mask on the bodies (swords and shields as usual).|
 | `HOS_COOP_PLAYERS_TEST` |unset|Diagnostic position feed for member8; it still needs that member's accepted presentation ticket, never synthetic consent.|
 | `HOS_COOP_TRACE` |0|Existing bounded position, creation, deletion and animation diagnostics.|
 

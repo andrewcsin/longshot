@@ -118,6 +118,11 @@ void draw_perf_op(NvnState& s, uint32_t op, const uint8_t* a, uint32_t avail);
 /// stages cut on the GPU so far (the census: mesh workgroups past task_cap, slots past the capacity, records past the area). With
 /// the frame statistics ("at present N"). Log-only
 void draw_mesh_report(const char* when, double frames);
+/// (longshot, MeshBatch; mesh_batch.h) Only on MoltenVK where the fallback draws mesh programs and RX_VK_MESH_BATCH is not 0 (or the
+/// bench's B arm batched): the batches since the last report, a frame over `frames` frames: their fallback draws, those that joined one
+/// (dispatches before its pass), the segments made passes of their own, the pass ends saved, the refusals by reason, the records sets
+/// made. With the frame statistics ("at present N"). Log-only
+void draw_mesh_batch_report(const char* when, double frames);
 /// (longshot, ModeCensus; Apple only, mode_census.h) The graphics pipelines built and draws recorded by polygon mode, and the indexed
 /// strip or fan draws with restart off and those whose indices hold the all-ones value, so far: with the frame statistics ("at present
 /// N") and at close ("at close")

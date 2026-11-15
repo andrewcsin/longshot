@@ -152,6 +152,18 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   area within the renderer's allowance; where it is held back, the header's area word is what the list covers, so the
   corners past it are cut and the census counts them (`provoking_fallback`; the `vk: provoking vertex` line counts the cut
   draws).
+- **Mesh fallback batches** (MoltenVK only; `mesh_batch.h`, `RX_VK_MESH_BATCH`): each fallback draw ends the pass for its
+  argument conversion and dispatches, which on Apple's tile GPUs stores and loads every attachment. Instead, the first
+  fallback draw of a pass opens it in a secondary command buffer; a later fallback draw on the same targets joins it when
+  no draw of the pass may write memory, its program may not either, and it samples no attachment the pass wrote: its
+  conversion and dispatches go into the primary, before the pass (whose rendering is begun only when it ends), into a
+  records set of its own (sized as the set it would use, so the same area and rotation), and its draw into a new segment
+  (secondary command buffer). When the pass ends, the primary begins the rendering
+  (`VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT`), executes the segments and ends it. Each segment begins as the
+  pass would begin without batching (its written and sampled targets from nothing), so the hazard rule decides alike, and a
+  draw sampling an attachment written in an earlier segment makes its segment a pass of its own, after a full barrier: every
+  read sees what it sees without batching. What a draw keeps bound is carried into each new command buffer
+  (`desc_carry`). A `vk: mesh batch` line with the frame statistics counts the batches, the pass ends saved and the refusals.
 - **Descriptors**: one set in Eden's order, pushed (`VK_KHR_push_descriptor`) when it fits (on MoltenVK not a set with a
   storage buffer table or a stage with more than 8 storage images and storage texel buffers, `vk_vendor.h`
   `set_for_tables`: Metal takes 8 read_write textures a function outside an argument buffer; nor a program whose SPIR-V

@@ -136,6 +136,9 @@ enum {
     RING = 128,
 };
 #define F_CURRENT_MAP 0x1d6189dau   /* Sequence_CurrentBanc (String64) */
+#define F_EQUIP_ARMOR 0x008d7f0cu   /* PlayerStatus.EquipArmor (String64): the worn tunic, as the pouch names it */
+#define F_EQUIP_BOOT 0xd107a85du    /* PlayerStatus.EquipBoot: the worn iron or hover boots, "" the ordinary ones */
+#define F_EQUIP_HEAD 0x59d9c7b3u    /* PlayerStatus.EquipHeadArmor: the worn mask, "" none */
 
 enum { PP_NONE, PP_ASKED, PP_SHOWN };
 typedef struct {
@@ -160,6 +163,7 @@ static struct {
     int on;                 /* registered with the session: Link's update and the present's tick run (atomic) */
     int show;               /* the switch: the other players are shown, and this game's place is sent at the full rate */
     int trace;
+    int probe;              /* HOS_COOP_EQUIP_PROBE with the trace: log what an EquipmentUser holds, per kind and hand slot (a diagnostic) */
     int anim;               /* generated animation by default; environment is a diagnostic override */
     int gear;               /* native equipment routines available; still requires signed equipment permission */
     char actor_name[2][NAME_MAX_LEN + 1];   /* child and adult; never substitute one age for the other */
@@ -232,17 +236,18 @@ static void put_floats(Ctx *c, uint64_t a, const float *v, int n) {
     }
 }
 
-/* The map Link is in (Sequence_CurrentBanc), "" when it cannot be read. */
-static const char *map_now(Ctx *c, char *out, size_t cap) {
+/* The text of a String64 flag of GameDataMgr by the hash of its name (Sequence_CurrentBanc, PlayerStatus.EquipArmor, ...),
+   "" when it cannot be read or is not plain printable text. */
+static const char *string64_at(Ctx *c, uint32_t hash, char *out, size_t cap) {
     out[0] = 0;
     const uint64_t mgr = rd64(c, rd64(c, GAMEDATA_HOLDER)), cn = mgr + S64_BASE;
     if (!rd_ok(cn, 0x28)) return out;
     const uint64_t table = recomp_load64(c, cn + CN_TABLE), entries = recomp_load64(c, cn + CN_ENTRIES);
     const uint32_t cap_n = (uint32_t)recomp_load32(c, cn + CN_CAP), count = (uint32_t)recomp_load32(c, cn + CN_COUNT);
     if (!cap_n || !count || !rd_ok(table, 8ull * cap_n) || !rd_ok(entries, (uint64_t)count * S64_SIZE)) return out;
-    for (uint32_t i = F_CURRENT_MAP % cap_n, k = 0; k < cap_n; k++, i = i + 1 == cap_n ? 0 : i + 1) {
+    for (uint32_t i = hash % cap_n, k = 0; k < cap_n; k++, i = i + 1 == cap_n ? 0 : i + 1) {
         const uint32_t h = (uint32_t)recomp_load32(c, table + 8ull * i);
-        if (h == F_CURRENT_MAP) {
+        if (h == hash) {
             const uint32_t idx = (uint32_t)recomp_load32(c, table + 8ull * i + 4);
             return idx < count ? text_at(recomp_load64(c, entries + (uint64_t)idx * S64_SIZE + S64_TEXT), out, cap) : out;
         }
@@ -250,6 +255,9 @@ static const char *map_now(Ctx *c, char *out, size_t cap) {
     }
     return out;
 }
+
+/* The map Link is in (Sequence_CurrentBanc), "" when it cannot be read. */
+static const char *map_now(Ctx *c, char *out, size_t cap) { return string64_at(c, F_CURRENT_MAP, out, cap); }
 
 /* Read-only Int flags used by the native heart HUD. Unknown never becomes an empty meter. */
 static int health_number(Ctx *c, uint32_t hash, uint16_t *out) {
@@ -487,6 +495,47 @@ static const char *gear_name(unsigned piece, unsigned id) {
     return piece ? (id < COOP_SHIELD_COUNT ? shields[id] : "") : (id < COOP_SWORD_COUNT ? swords[id] : "");
 }
 
+/* ---- cosmetic outfit: the worn tunic, boots and mask. The game's own pouch names, read from the player's game data,
+   and the wire's numbers (coop_proto.h): a name this table does not have is 0, and a number goes back through the receiver's
+   own table, never as a name. */
+typedef struct { const char *name; uint8_t id; } OutfitName;
+static const OutfitName outfit_tunics[] = {
+    {"Armor_Adult_Normal", COOP_TUNIC_KOKIRI}, {"Obj_Armor_Child_Normal", COOP_TUNIC_KOKIRI},
+    {"Armor_Adult_Goron", COOP_TUNIC_GORON}, {"Armor_Adult_Zora", COOP_TUNIC_ZORA}};
+static const OutfitName outfit_boots[] = {{"Armor_Adult_HeavyBoot", COOP_BOOTS_IRON}, {"Armor_Adult_HoverBoot", COOP_BOOTS_HOVER}};
+static const OutfitName outfit_masks[] = {
+    {"Armor_Child_Mask_Keaton", COOP_MASK_KEATON}, {"Armor_Child_Mask_Skull", COOP_MASK_SKULL}, {"Armor_Child_Mask_Spooky", COOP_MASK_SPOOKY},
+    {"Armor_Child_Mask_Bunny", COOP_MASK_BUNNY}, {"Armor_Child_Mask_Goron", COOP_MASK_GORON}, {"Armor_Child_Mask_Zora", COOP_MASK_ZORA},
+    {"Armor_Child_Mask_Gerudo", COOP_MASK_GERUDO}, {"Armor_Child_Mask_Truth", COOP_MASK_TRUTH}};
+enum { OUTFIT_TUNIC, OUTFIT_BOOTS, OUTFIT_MASK };
+
+/* The wire number of a pouch name in table t (0: not in it). */
+static uint8_t outfit_number(const OutfitName *t, size_t n, const char *name) {
+    for (size_t i = 0; i < n; i++)
+        if (!strcmp(name, t[i].name)) return t[i].id;
+    return 0;
+}
+
+/* Whether a number is something this age wears: the Goron and Zora tunics and both boots are the adult's, the masks the child's.
+   Anything else (another age's, or a number this build does not know) is nothing. */
+static int outfit_fits(unsigned part, unsigned id, int adult) {
+    if (part == OUTFIT_TUNIC) return id == COOP_TUNIC_KOKIRI || (adult && (id == COOP_TUNIC_GORON || id == COOP_TUNIC_ZORA));
+    if (part == OUTFIT_BOOTS) return adult && (id == COOP_BOOTS_IRON || id == COOP_BOOTS_HOVER);
+    return !adult && id > COOP_MASK_NONE && id < COOP_MASK_COUNT;
+}
+
+/* What Link wears now, from his game data (the pouch's chosen names): into me->tunic, boots and mask. */
+static void outfit_read(Ctx *c, CoopPos *me) {
+    char name[NAME_MAX_LEN + 1];
+    const int adult = (me->flags & COOP_POS_ADULT) != 0;
+    uint8_t id = outfit_number(outfit_tunics, sizeof outfit_tunics / sizeof outfit_tunics[0], string64_at(c, F_EQUIP_ARMOR, name, sizeof name));
+    me->tunic = outfit_fits(OUTFIT_TUNIC, id, adult) ? id : 0;
+    id = outfit_number(outfit_boots, sizeof outfit_boots / sizeof outfit_boots[0], string64_at(c, F_EQUIP_BOOT, name, sizeof name));
+    me->boots = outfit_fits(OUTFIT_BOOTS, id, adult) ? id : 0;
+    id = outfit_number(outfit_masks, sizeof outfit_masks / sizeof outfit_masks[0], string64_at(c, F_EQUIP_HEAD, name, sizeof name));
+    me->mask = outfit_fits(OUTFIT_MASK, id, adult) ? id : 0;
+}
+
 static uint64_t equipment_user(Ctx *c, uint64_t actor) {
     const uint64_t eu = rd64(c, rd64(c, actor + A_PARTS) + 0x200);
     return rd_ok(eu, 0x13c4) && rd64(c, eu + 0x18) == actor ? eu : 0;
@@ -525,10 +574,70 @@ static void equipment_read(Ctx *c, uint64_t actor, CoopPos *me) {
     }
 }
 
+/* ---- diagnostic (HOS_COOP_EQUIP_PROBE=1 with HOS_COOP_TRACE=1): what an EquipmentUser holds, per kind (the table at +0x10b0,
+   one record pointer for each of the 18 kinds) and per hand slot (the live links at +0x20), as the names of the pieces found in
+   or just behind each record, so that a run says which kind carries the tunic, the boots, the mask and a held item. Reads only,
+   guarded; logs when what it finds changes. */
+static int piece_name(const char *s) {
+    return !strncmp(s, "Armor_", 6) || !strncmp(s, "Weapon_", 7) || !strncmp(s, "Item_", 5) || !strncmp(s, "Obj_Armor", 9);
+}
+
+/* The piece name a qword w stands for: the text itself, a cell that holds the text, or an actor (state 3..6) of that file. */
+static const char *probe_word(Ctx *c, uint64_t w, char *out, size_t cap) {
+    if (!rd_ok(w, 8)) return NULL;
+    if (piece_name(text_at(w, out, cap))) return out;
+    if (piece_name(text_at(rd64(c, w), out, cap))) return out;
+    if (rd_ok(w, A_SIZE)) {
+        const uint32_t st = rd32(c, w + A_STATE);
+        if (st >= 3 && st <= 6 && piece_name(text_at(rd64(c, w + A_FILE), out, cap))) return out;
+    }
+    return NULL;
+}
+
+static void equipment_probe(Ctx *c, uint64_t eu, const char *who) {
+    static uint64_t last[2];
+    char line[1800], name[NAME_MAX_LEN + 1];
+    size_t used = 0;
+    uint64_t sum = 1469598103934665603ull;
+    for (unsigned kind = 0; kind < 18; kind++) {
+        const uint64_t record = rd64(c, eu + 0x10b0 + 8ull * kind);
+        if (!record) continue;
+        used += (size_t)snprintf(line + used, sizeof line - used, " kind %u record %#llx:", kind, (unsigned long long)record);
+        unsigned hits = 0;
+        for (unsigned off = 0; off < 0xe0 && hits < 4 && rd_ok(record, 0xe8); off += 8) {
+            const uint64_t w = rd64(c, record + off);
+            const char *n = probe_word(c, w, name, sizeof name);
+            if (n) {
+                used += (size_t)snprintf(line + used, sizeof line - used, " +%#x %s;", off, n), hits++;
+                continue;
+            }
+            if (!rd_ok(w, 0x68)) continue;   /* one more step: a holder or a request behind the record's pointer */
+            for (unsigned off2 = 0; off2 < 0x60 && hits < 4; off2 += 8)
+                if ((n = probe_word(c, rd64(c, w + off2), name, sizeof name)))
+                    used += (size_t)snprintf(line + used, sizeof line - used, " +%#x->+%#x %s;", off, off2, n), hits++;
+        }
+        if (used + 200 > sizeof line) break;
+    }
+    for (unsigned slot = 0; slot < 8 && used + 100 < sizeof line; slot++) {   /* the live links: a holder whose generation still matches */
+        const uint64_t link = eu + 0x20 + 0x18ull * slot, holder = rd64(c, link + 8);
+        const uint32_t generation = rd32(c, link + 16);
+        if (!holder || generation == UINT32_MAX || !rd_ok(holder, 0x50) || rd32(c, holder + 0x48) != generation) continue;
+        const uint64_t actor = rd64(c, holder + 0x40);
+        if (!rd_ok(actor, A_SIZE) || !text_at(rd64(c, actor + A_FILE), name, sizeof name)[0]) continue;
+        used += (size_t)snprintf(line + used, sizeof line - used, " slot %u %s (actor state %u);", slot, name, (unsigned)rd32(c, actor + A_STATE));
+    }
+    for (size_t i = 0; i < used; i++) sum = (sum ^ (uint8_t)line[i]) * 1099511628211ull;
+    uint64_t *seen = &last[!strcmp(who, "own")];
+    if (sum == *seen) return;
+    *seen = sum;
+    hos_log("coop: equip probe (%s): eu %#llx:%s", who, (unsigned long long)eu, used ? line : " no kind holds a record");
+}
+
 static void equipment_play(Ctx *c, Puppet *p, const CoopPos *at, uint64_t now) {
     if (!P.gear) return;
     const uint64_t eu = equipment_user(c, p->actor);
     if (!eu) return;
+    if (P.probe) equipment_probe(c, eu, "puppet");
     const int permitted = (hos_oot_coop_presence() & COOP_PRESENCE_EQUIPMENT) != 0;
     for (unsigned piece = 0; piece < 2; piece++) {
         const uint8_t id = permitted ? gear_id(piece, piece ? at->shield : at->sword, (at->flags & COOP_POS_ADULT) != 0) : 0;
@@ -849,7 +958,7 @@ static void place_hidden(CoopPos *me) {
     const int body = P.show && age_permitted(me->flags);
     if (!(permissions & COOP_PRESENCE_HEALTH)) me->health_q = me->max_health_q = 0;
     if (!(permissions & (COOP_PRESENCE_BODIES | COOP_PRESENCE_ARROWS | COOP_PRESENCE_PLACE))) me->area[0] = 0;
-    if (!body || !(permissions & COOP_PRESENCE_EQUIPMENT)) me->sword = me->shield = me->hands = 0;
+    if (!body || !(permissions & COOP_PRESENCE_EQUIPMENT)) me->sword = me->shield = me->hands = me->tunic = me->boots = me->mask = 0;
     if (!body) me->nslots = 0, memset(me->slot, 0, sizeof me->slot);
     if (!body && !(permissions & COOP_PRESENCE_ARROWS)) {
         me->flags |= COOP_POS_SLOW;
@@ -876,6 +985,11 @@ static int sample_pose(Ctx *c, uint64_t actor, uint64_t now, CoopPos *me) {
     const int disclose = age_permitted(me->flags);
     if (P.show && disclose && P.anim) anim_read(c, actor, me);
     if (P.show && disclose && P.gear && (hos_oot_coop_presence() & COOP_PRESENCE_EQUIPMENT)) equipment_read(c, actor, me);
+    if (P.show && disclose && (hos_oot_coop_presence() & COOP_PRESENCE_EQUIPMENT)) outfit_read(c, me);
+    if (P.probe && P.show) {
+        const uint64_t own_eu = equipment_user(c, actor);
+        if (own_eu) equipment_probe(c, own_eu, "own");
+    }
     health_read(c, me);
     if (P.test) test_feed(me, now);
     place_hidden(me);
@@ -1036,6 +1150,7 @@ void hos_oot_coop_players_start(void) {
         return;
     }
     P.trace = env_on("HOS_COOP_TRACE");
+    P.probe = P.trace && env_on("HOS_COOP_EQUIP_PROBE");
     const CoopGameplayWriter writer = {COOP_GAMEPLAY_VERSION, sizeof writer, COOP_GAMEPLAY_BODIES,
                                       COOP_GAMEPLAY_PRESENTATION, sizeof(BodyWrite), body_write};
     if (!hos_oot_coop_gameplay_register(&writer)) {

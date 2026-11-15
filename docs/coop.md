@@ -1384,6 +1384,16 @@ The receiver requests only its own supported local assets, waits for the matchin
 Swords and shields are cosmetic: they grant no inventory, collision, shield protection or damage.
 Both games must use this POS version; version2 poses are refused rather than guessed.
 
+POS version4 (the version now sent) ends with three more bytes, the worn **tunic** (0 none, 1 Kokiri, 2 Goron, 3 Zora),
+**boots** (0 ordinary, 1 iron, 2 hover) and child **mask** (0 none, 1 Keaton, 2 Skull, 3 Spooky, 4 Bunny Hood, 5 Goron,
+6 Zora, 7 Gerudo, 8 Truth), read from the player's own game data (`PlayerStatus.EquipArmor`, `EquipBoot`,
+`EquipHeadArmor`). They are disclosed under the same equipment bit as swords and shields (the room rule's "gear", 16), fitted to
+the age (the adult's tunics and boots, the child's masks; anything else is sent as 0), and are only numbers: a number this
+build does not know draws nothing, and no name or file ever comes from the wire. Versions3 and4 refuse each other. **A receiver
+does not draw them yet:** which native equipment kind carries a tunic, boots or a mask is not known from the game's code
+(`reports/TravelFidelity-files/equipment-research.md`); `HOS_COOP_EQUIP_PROBE=1` with `HOS_COOP_TRACE=1` logs what a game's
+equipment user holds, per kind and hand slot, to settle it.
+
 Receive-time admission captures a ticket from the central gameplay owner. Before any creation, placement or
 animation call, the body writer checks that ticket again under the owner's lock. Leaving, identity/rules/save/area
 changes and revocation invalidate old work, even if the same terms are later accepted again. Cleanup only retires
@@ -1464,6 +1474,7 @@ starts no game. These checks cover the asset boundary, not animation quality in 
 | `coop_players` / `HOS_COOP_PLAYERS` |1 (on)|Local body display, animation when assets exist, and precise pose sending; `0` turns it off. Environment overrides the saved setting.|
 | `HOS_COOP_PLAYERS_ANIM` |automatic|Diagnostic override: 0/off/false disables animation; 1 requests it but still requires generated assets. Only four bounded slots are replayed.|
 | `HOS_COOP_PLAYERS_ACTOR` |unset|Local diagnostic `child[,adult]` actor names, never a packet value. Custom actors animate only with explicit `HOS_COOP_PLAYERS_ANIM=1`.|
+| `HOS_COOP_EQUIP_PROBE` |unset|Diagnostic, with `HOS_COOP_TRACE=1`: logs what this game's Link and each body's equipment user hold, per kind and hand slot, whenever it changes.|
 | `HOS_COOP_PLAYERS_TEST` |unset|Diagnostic position feed for member8; it still needs that member's accepted presentation ticket, never synthetic consent.|
 | `HOS_COOP_TRACE` |0|Existing bounded position, creation, deletion and animation diagnostics.|
 

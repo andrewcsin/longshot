@@ -68,6 +68,9 @@ enum { HOS_OPT_DAMAGE_TAKEN = 55 };
    choice). host/nvn_native.c answers the game's present poll at once with it. The existing option callback: no new member.) */
 enum { HOS_OPT_RENDER_THREAD = 58 };
 enum { HOS_OPT_TRANSITION_AUTOSAVE = 59 };
+/* (HOS_OPT_SHADOW_RES, 56: Graphics' Shadow resolution, host/oot_shadow.c: the sun's cascades, 0 the game's 1600, 1 2200,
+   2 3072, read each frame. The existing option callback: no new member.) */
+enum { HOS_OPT_SHADOW_RES = 56 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:

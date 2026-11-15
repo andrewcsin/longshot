@@ -185,8 +185,9 @@ class RendererDepsTests(unittest.TestCase):
         loop = src[src.index("        for src in vk_sources():"):]
         loop = loop[:loop.index("        if NGX_SDK and not LINUX")]
         # (eden and sirit get neither -MD nor the renderer's play profile: both are in the one "if lib else" of the flags)
-        self.assertRegex(loop, r'vflags \+ \(\[\] if lib else [^)]*\["-MD"\]\)')
-        self.assertIn("vk_lib_deps if lib else renderer_deps(vdeps, vdeps_roots, obj) + extras", loop)
+        # (since #629 eden and sirit take tp_vflags and tp_deps, the third-party objects' own)
+        self.assertIn('(tp_vflags if lib else vflags + vk_pgo_flags) + ([] if lib else ["-MD"]) +', loop)
+        self.assertIn("vk_lib_deps + tp_deps if lib else renderer_deps(vdeps, vdeps_roots, obj) + extras", loop)
         self.assertIn("DEPFILE_JOBS[obj] = (vdeps, vdeps_roots, extras)", loop)
         main = src[src.index("\ndef main("):]
         self.assertLess(main.index("    if still:\n        return 1"), main.index("rekey_depfiles(vk_jobs)"))

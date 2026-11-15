@@ -1453,7 +1453,7 @@ def main():
             if not lib:   # (the back end's own files: the headers their depfile names, renderer_deps; DEPFILE_JOBS re-keys them)
                 DEPFILE_JOBS[obj] = (vdeps, vdeps_roots, extras)
             vk_jobs.append((cxx, src, obj,
-                            (tp_vflags if lib else vflags + vk_pgo_flags + ["-MD"]) +
+                            (tp_vflags if lib else vflags + vk_pgo_flags) + ([] if lib else ["-MD"]) +
                             ([shader_stamp] if os.path.basename(src) == "vk_shader.cpp" else []) +
                             ([stamp_def] if os.path.basename(src) == "vk_menu.cpp" else []) +
                             (ngx_flags if os.path.basename(src) == "vk_dlss.cpp" else []) +

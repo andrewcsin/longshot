@@ -1,8 +1,9 @@
 """The control bridge (host/control.c) against a fake game, over its real transport: tests/control_test.c is built with
 host/control.c (HOS_CONTROL_NO_GAME: no game behind it) and drives it as a client. Valid commands, malformed JSON, unknown
 commands, oversized lines, clients that disconnect mid-command or never read, too many clients, the socket's mode, a file
-in the way (Linux) or the pipe's name and DACL (Windows), quit, relaunch (refused by a game that cannot, and the
-socket let go of before the game's relaunch runs), and guest memory at each HOS_CONTROL_MEM level. Linux
+in the way (Linux) or the pipe's name and DACL (Windows), quit (on Linux and macOS also with the bridge slow to listen,
+and with a check failing while the forked bridge serves), relaunch (refused by a game that cannot, and the socket let go
+of before the game's relaunch runs), and guest memory at each HOS_CONTROL_MEM level. Linux
 drives the Unix socket, Windows the named pipe. macOS runs those same cases and control_darwin_test.c: path bounds,
 kernel peer credentials, descriptor flags, exec inheritance and EPIPE without SIGPIPE, with real Unix sockets.
 
@@ -52,16 +53,20 @@ def main():
                 print("compile argv:", command, flush=True)
                 subprocess.run(command, check=True)
             subprocess.run(run_prefix + [darwin_exe, tempfile.mkdtemp(dir=tmp)], check=True, timeout=30)
-        warnings = ["-Wno-format-truncation"] if "clang" not in Path(a.cc).name else []
-        subprocess.run([a.cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
-                        "-D_GNU_SOURCE", "-D_CRT_SECURE_NO_WARNINGS", "-DHOS_CONTROL_NO_GAME", "-I", str(a.source_root / "host"),
-                        str(ROOT / "tests" / "control_test.c"), str(a.source_root / "host" / "control.c"), "-o", exe]
-                       + warnings + libs, check=True)
-        # (the general cases, quit, relaunch, the level unit, and the memory cases at each HOS_CONTROL_MEM level)
+        else:
+            warnings = ["-Wno-format-truncation"] if "clang" not in Path(a.cc).name else []
+            subprocess.run([a.cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
+                            "-D_GNU_SOURCE", "-D_CRT_SECURE_NO_WARNINGS", "-DHOS_CONTROL_NO_GAME", "-I", str(a.source_root / "host"),
+                            str(ROOT / "tests" / "control_test.c"), str(a.source_root / "host" / "control.c"), "-o", exe]
+                           + warnings + libs, check=True)
+        # (the general cases, quit, relaunch, the level unit, and the memory cases at each HOS_CONTROL_MEM level. POSIX,
+        # quit's races too: its bridge slow to listen once the socket's file is there, and a check failing once the child serves)
         runs = [([], None), (["quit"], None), (["relaunch"], None), (["level"], None),
                 (["mem"], None), (["mem"], "ro"), (["mem"], "rw"), (["mem"], "bogus")]
         if windows:
             runs.append((["peersid"], None))   # (HOS_CONTROL_PEER_SID's check)
+        else:
+            runs[2:2] = [(["quit", "slow"], None), (["quit", "fail"], None)]
         for case, mem in runs:
             folder = tempfile.mkdtemp(dir=tmp)
             env = dict(os.environ)
@@ -73,6 +78,14 @@ def main():
                 r = subprocess.run(run_prefix + [exe, folder] + case, capture_output=True, text=True, timeout=180, env=env)
             else:
                 r = subprocess.run([exe, folder] + case, capture_output=True, text=True, timeout=180, env=env)
+            if case == ["quit", "fail"]:   # (its 1, and its output's end: the child, which holds that output too, ended)
+                if r.returncode != 1 or "a failure injected" not in r.stderr:
+                    print(r.stderr, end="", file=sys.stderr)
+                    print("FAIL: control_test quit fail exited %d, not 1 with the injected failure" % r.returncode,
+                          file=sys.stderr)
+                    return 1
+                print("PASS: quit: a check failing once the child serves ends the child with it")
+                continue
             print(r.stdout, end="")
             print(r.stderr, end="", file=sys.stderr)
             if r.returncode:

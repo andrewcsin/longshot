@@ -16,6 +16,7 @@
 #define VK_USE_64_BIT_PTR_DEFINES 0
 #include <vulkan/vulkan.h>
 #include "vk_present_rect.h"
+#include "thread_stack.h"   // (framegen_record starts the display thread with it)
 using namespace mkwvk;
 using VmaAllocation = void*;
 constexpr int kMaxMult = 8;

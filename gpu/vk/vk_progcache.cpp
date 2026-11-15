@@ -42,6 +42,7 @@
 #include "vk_progcache.h"
 #include "prepare_workers.h"
 #include "vk_programs.h"
+#include "thread_stack.h"
 
 namespace mkwvk {
 
@@ -810,10 +811,10 @@ size_t program_cache_load_some(const std::unordered_set<uint64_t>& wanted, const
     };
     {
         const unsigned cpus = usable_cpus();
-        std::vector<std::thread> threads;
+        std::vector<thread_stack::thread> threads;
         for (unsigned i = 1; i < std::min({cpus, 16u, (unsigned)work.size()}); i++) threads.emplace_back(worker);
         worker();
-        for (std::thread& t : threads) t.join();
+        for (thread_stack::thread& t : threads) t.join();
     }
     std::lock_guard lk(shader_mu);
     size_t n = 0;
@@ -932,10 +933,10 @@ void program_cache_each(const std::function<void(const KeptProgram&)>& fn) {
         if (in) fclose(in);
     };
     const unsigned cpus = usable_cpus();
-    std::vector<std::thread> threads;
+    std::vector<thread_stack::thread> threads;
     for (unsigned i = 1; i < std::min<size_t>({cpus, 16u, (all.size() + kRun - 1) / kRun}); i++) threads.emplace_back(worker);
     worker();
-    for (std::thread& t : threads) t.join();
+    for (thread_stack::thread& t : threads) t.join();
 }
 
 unsigned usable_cpus() {

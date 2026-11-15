@@ -13,6 +13,7 @@
 #include "longshot_env.h"
 #include "vk_internal.h"
 #include "vk_draw.h"   // (ub_thread_off)
+#include "thread_stack.h"
 
 namespace mkwvk {
 namespace {
@@ -78,7 +79,7 @@ void start() {
     const unsigned hw = std::thread::hardware_concurrency();
     unsigned n = hw >= 16 ? 6u : std::clamp(hw / 3, 2u, 4u);
     if (const char* e = getenv("RX_VK_WORKERS")) n = (unsigned)std::clamp(atoi(e), 1, 16);
-    for (unsigned i = 0; i < n; i++) std::thread(worker).detach();
+    for (unsigned i = 0; i < n; i++) thread_stack::thread(worker).detach();
     started = true;
     logf("vk: %u background workers (shader translation, pipelines)", n);
 }
@@ -107,7 +108,7 @@ void jobs_push_serial(std::function<void()> fn, std::function<void()> on_failure
     std::lock_guard lk(smu);
     if (!sstarted) {
         sstarted = true;
-        std::thread([] {
+        thread_stack::thread([] {
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
             SetThreadDescription(GetCurrentThread(), L"mkw_vk serial builds");
             ub_thread_off();

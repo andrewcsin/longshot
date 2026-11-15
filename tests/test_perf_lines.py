@@ -94,13 +94,16 @@ def check_source():
     d = function(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
     said_before_end(d, "Gathers", "draw's segment gathers")
     said_before_end(d, "MeshArgs", "draw's mesh arguments")
-    # (each place draw() counts a recorded draw counts it here too: the mesh fallback's, the native mesh draws', the quads', the rest;
-    # the count line carries ProvokingFirst's provoking_note; at the quads' and the rest's, FanKey's census line comes between, which
-    # test_fan_key requires right after the count)
+    # (each place draw() counts a recorded draw counts it here too: the mesh fallback's, the native mesh draws', the indirect quads'
+    # (IndirectQuads), the direct quads', the rest; the count line carries ProvokingFirst's provoking_note; at the three non-mesh ones
+    # FanKey's census line comes between, which test_fan_key requires right after the count, and at the common end (the rest)
+    # FanIndirect's census line after it, which test_fan_indirect requires right after FanKey's: exactly one place)
     sites = re.findall(r"st_draws\+\+, ps\.draws\+\+, census_draw\(s, p\.key\), provoking_note\(s, p, d, game_topo\);\n"
-                       r"(?:[ \t]*census_fan_draw\(\*pe, pl, topo, d\.prim\);[^\n]*\n)?(\s*)(.*)\n", d + "\n")
-    if len(sites) != 5 or any(rest != "if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_drawn(cmd, p, d, topo, ps.draws);"
-                              for _, rest in sites):
+                       r"(?:[ \t]*census_fan_draw\(\*pe, pl, topo, d\.prim\);[^\n]*\n"
+                       r"([ \t]*fan_indirect_note\(fan_way, p, d, \(bool\)count_records\);[^\n]*\n)?)?(\s*)(.*)\n", d + "\n")
+    if len(sites) != 6 or sum(1 for note, _, _ in sites if note) != 1 or any(
+            rest != "if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_drawn(cmd, p, d, topo, ps.draws);"
+            for _, _, rest in sites):
         raise SystemExit("draw: not every recorded draw is counted right after it is (%d places)" % len(sites))
     for start, reason in (("void maybe_split(VkCommandBuffer& cmd) {", "PartSplit"), ("VkCommandBuffer admission_handoff(", "Handoff"),
                           ("void record_segment(VkCommandBuffer& cmd, const Segment& g) {", "RecordingEnd"),

@@ -1550,9 +1550,14 @@ title screen, event, missing controller, loading, another journey or disabled/mi
 reason in the tab. The help panel wraps the complete reason even when the status preview is short.
 
 In the same map, only placement is requested. Across maps, Link's verified game-thread movement hook requests the
-game's own map-change event once, waits for the loaded entrance and a new position, then places Link beside the
-friend once through the character controller. Event acceptance is not arrival: a later local position read checks
-whether Link stayed near the requested point. It never follows a friend automatically into another map.
+game's own map-change event once and waits for the loaded entrance. The new map then plays its own arrival event
+(it starts a few hundred milliseconds after the map is current, puts Link back at the entrance and plays about 0.6 s,
+and a placement made before it ends is undone by it): Go to friend waits for that event to start and end, then for
+0.75 s of quiet, then for a new position from the friend, and only then places Link beside the friend through the
+character controller. A map that starts no arrival event within 4 s is not waited for longer. Event acceptance is
+not arrival: a local position read 0.2 s after each placement checks whether Link stayed near the requested point.
+If the game moved him away the placement is repeated from a fresh position, at most three in all, and then the tab
+says the position was not kept. It never follows a friend automatically into another map.
 
 Cancellation before the native map change says **“Travel cancelled, you stayed.”** After acceptance it says
 **“Travel cancelled after the map had started loading: you are at its entrance.”** This includes a friend leaving

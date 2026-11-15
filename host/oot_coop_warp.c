@@ -13,13 +13,17 @@
 
 enum { WARP_IDLE, WARP_QUEUED, WARP_LOAD, WARP_POSE, WARP_CHECK };
 enum { WARP_ASK_MS = 10000, WARP_LOAD_MS = 90000, WARP_FRESH_MS = 3000, WARP_POSE_MS = 6000 };
+/* The game's own arrival: a new map is current, then (0.14 to 0.6 s later in every proven change) it plays its arrival
+   event, which puts Link back at the entrance and runs about 0.6 s. A placement made before that event ends is undone by it.
+   WARP_ARRIVE_MS bounds the wait for an event that never starts; WARP_SETTLE_MS is the quiet time after one ends. */
+enum { WARP_ARRIVE_MS = 4000, WARP_SETTLE_MS = 750, WARP_KEEP_MS = 200, WARP_TRIES = 3 };
 enum { WARP_VALIDATE, WARP_TRAVEL, WARP_PLACE };
 typedef struct { int operation, destination; float pos[3]; } WarpWrite;
 typedef struct { Ctx *c; uint64_t actor, components; } WarpGame;
 static struct {
     SRWLOCK lock;
-    int active, phase, member, registered, started, child;
-    uint64_t began, arrived;
+    int active, phase, member, registered, started, child, seen, tries;
+    uint64_t began, arrived, landed, settled;
     CoopGameplayTicket ticket;
     char key[24], map[80], note[160];
     float target[3];
@@ -128,6 +132,7 @@ int hos_oot_coop_warp_ask(int member, const char *key) {
     snprintf(W.key, sizeof W.key, "%s", key);
     snprintf(W.map, sizeof W.map, "%s", pose.area);
     W.began = coop_now_ms(), W.started = 0, W.phase = WARP_QUEUED;
+    W.landed = W.settled = 0, W.seen = W.tries = 0;
     __atomic_store_n(&W.active, 1, __ATOMIC_RELEASE);
     note("Waiting for the game to travel...");
     ReleaseSRWLockExclusive(&W.lock);
@@ -188,7 +193,16 @@ static void update(Ctx *c, uint64_t actor, uint64_t components) {
     if (W.phase == WARP_LOAD) {
         /* While our area reloads the presentation generation may have no pose yet. Never follow a second map. */
         if (!why && strcmp(pose.area, W.map)) { cancel("friend changed map during loading"); return; }
-        if (strcmp(local.map, W.map) || local.event || local.loading || !hos_oot_coop_playing()) return;
+        if (strcmp(local.map, W.map) || local.loading || !hos_oot_coop_playing()) { W.landed = W.settled = 0, W.seen = 0; return; }
+        if (!W.landed) {
+            W.landed = now;
+            note("The map is here; waiting for the game's own arrival to end...");
+        }
+        if (local.event) { W.seen = 1, W.settled = 0; return; }   /* its arrival event: it puts Link at the entrance when it starts */
+        if (W.seen) {
+            if (!W.settled) W.settled = now;
+            if (now - W.settled < WARP_SETTLE_MS) return;
+        } else if (now - W.landed < WARP_ARRIVE_MS) return;   /* it starts a few hundred ms after the map is current */
         W.phase = WARP_POSE, W.arrived = now;
         note("At the entrance; waiting for a fresh position...");
         return;
@@ -215,13 +229,20 @@ static void update(Ctx *c, uint64_t actor, uint64_t components) {
         const int result = hos_oot_coop_gameplay_dispatch(&W.ticket, &place, sizeof place, &game);
         if (result < 0) return;
         if (!result) { cancel("native placement refused"); return; }
-        W.phase = WARP_CHECK, W.arrived = now;
-        hos_log("coop: travel: placement submitted once for member %d", W.member);
-    } else if (W.phase == WARP_CHECK && now - W.arrived >= 200) {
+        W.phase = WARP_CHECK, W.arrived = now, W.tries++;
+        if (W.tries == 1) hos_log("coop: travel: placement submitted once for member %d", W.member);
+        else hos_log("coop: travel: placement submitted again for member %d (try %d of %d)", W.member, W.tries, WARP_TRIES);
+    } else if (W.phase == WARP_CHECK && now - W.arrived >= WARP_KEEP_MS) {
         float distance = 0;
         for (int i = 0; i < 3; i++) distance += (local.pos[i] - W.target[i]) * (local.pos[i] - W.target[i]);
-        finish(isfinite(distance) && distance <= 4 ? "Arrived near your friend." :
-               "The game did not keep the arrival position. Use its exits or try again.");
+        if (isfinite(distance) && distance <= 4) {
+            finish("Arrived near your friend.");
+        } else if (W.tries < WARP_TRIES) {
+            W.phase = WARP_POSE, W.arrived = now;
+            note("The game moved you away; placing you again...");
+        } else {
+            finish("The game did not keep the arrival position. Use its exits or try again.");
+        }
     }
 }
 void hos_oot_coop_warp_update(Ctx *c, uint64_t actor, uint64_t components) {

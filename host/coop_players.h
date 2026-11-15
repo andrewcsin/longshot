@@ -21,7 +21,28 @@
 #define COOP_PLAYERS_HIST 8          // positions kept per member
 #define COOP_PLAYERS_FRESH_MS 3000   // older poses retain an existing body only
 #define COOP_PLAYERS_GRACE_MS 10000 // total liveness gap permitted for an already-authorized body
-#define COOP_PLAYERS_BEHIND_MS 100   // a member is shown where it was this long ago, between two positions received
+// A member is shown where it was this long ago by its own clock, between the two positions received around that time: the least
+// delay, and the one a clean link keeps. A link that delivers late (jitter) or not at all (loss) leaves the newest position older
+// than the time shown now and then; the delay is then raised, as far as COOP_PLAYERS_BEHIND_MAX_MS, to what the arrivals ask for.
+#define COOP_PLAYERS_BEHIND_MS 100
+#define COOP_PLAYERS_BEHIND_MAX_MS 250
+// What the arrivals ask for: after each position the receiver notes how old the newest one was just before this one came in, in the
+// sender's time (the gap between their stamps, plus how much later this one arrived than the earliest of the last, as tracked by
+// `offset`): the oldest the newest position got, which the delay must exceed to never run dry. The need is the third largest of the
+// last 32 (a position lost or late now and then does not raise it), less COOP_PLAYERS_NEED_LEAD_MS (the carrying on below covers that
+// much), and the delay moves toward it at most COOP_PLAYERS_GROW_MS_S ms a second up and COOP_PLAYERS_SHRINK_MS_S down, so the body is
+// never seen to jump or change its speed visibly. It starts again from the least delay with the poses (a new session, a silence of
+// COOP_POS_QUIET_MS, a change of age or of showing the others).
+#define COOP_PLAYERS_NEED_N 32
+#define COOP_PLAYERS_NEED_RANK 3
+#define COOP_PLAYERS_NEED_LEAD_MS 30
+#define COOP_PLAYERS_GROW_MS_S 300
+#define COOP_PLAYERS_SHRINK_MS_S 20
+// When the time shown is past the newest position anyway, the body carries on at the speed of the last two, for at most this many
+// ms of the sender's time, and holds there: only in one map and age, and only from two positions at most COOP_PLAYERS_EXTRAP_GAP_MS
+// apart (a sender that stalls tells nothing about its speed).
+#define COOP_PLAYERS_EXTRAP_MS 100
+#define COOP_PLAYERS_EXTRAP_GAP_MS 200
 #define COOP_PLAYERS_SEND_MS 66      // at most one position sent in this time (15 a second)
 // The low rate: below COOP_POS_QUIET_MS (3 s), so a receiver keeps its counter between two of them and a recorded one is
 // not taken again (coop_pos_fresh), and below COOP_PLAYERS_FRESH_MS, so a member at the low rate never reads as stale;
@@ -37,6 +58,10 @@ typedef struct {
     uint64_t recv_ms[COOP_PLAYERS_HIST];
     int n, head;
     int32_t offset;                         // this clock minus the sender's, the smallest seen (1 ms more a message, so it follows)
+    uint16_t need[COOP_PLAYERS_NEED_N];     // the last needs (ms), a ring: need_n of them, the next at need_head
+    int need_n, need_head;
+    double behind_from, behind_to;          // the delay at behind_at and the one it moves toward (ms)
+    uint64_t behind_at;
     CoopPosSeen seen;                       // the sender's counter
 } CoopPlayerTrack;
 
@@ -83,12 +108,13 @@ int coop_players_show(const CoopPlayers *p, int id, uint32_t accepted, const cha
 // The same, and for a SHOWN member which poses the place was worked out from (the trace's record of each frame, host/
 // coop_pose_trace.h): info NULL asks for nothing. at is 0 when no place was worked out (not SHOWN), COOP_PLACE_NEWEST when the
 // time shown was at or after the newest pose (held at it), COOP_PLACE_BETWEEN between poses a and b at weight f, COOP_PLACE_OLDEST
-// when it was older than every pose kept (held at the oldest). target_t_ms is the sender-clock time shown, offset_ms the clock
-// offset the receiver tracked (this clock minus the sender's).
-enum { COOP_PLACE_NEWEST = 1, COOP_PLACE_BETWEEN, COOP_PLACE_OLDEST };
+// when it was older than every pose kept (held at the oldest), COOP_PLACE_EXTRAPOLATED when it was past the newest and the place is
+// that pose carried on at the speed of the last two (f: how far, as a share of COOP_PLAYERS_EXTRAP_MS). target_t_ms is the
+// sender-clock time shown, offset_ms the clock offset the receiver tracked (this clock minus the sender's), behind_ms the delay.
+enum { COOP_PLACE_NEWEST = 1, COOP_PLACE_BETWEEN, COOP_PLACE_OLDEST, COOP_PLACE_EXTRAPOLATED };
 typedef struct {
     uint32_t newest_pseq, newest_t_ms, a_pseq, b_pseq, target_t_ms;
-    int32_t offset_ms;
+    int32_t offset_ms, behind_ms;     // the clock offset tracked, and the delay (ms) the time shown is behind it
     float f;
     uint8_t n, at;
 } CoopPlaceInfo;

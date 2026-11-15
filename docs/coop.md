@@ -1373,12 +1373,25 @@ absent is off, and unsupported bits refuse the charter. Equipment alone does not
 
 With the appropriate age permitted, POS sends map, position, facing and up to four animation slots about15 times
 a second. Child and adult bodies use their own locally generated actors; an age change drops old interpolation and
-retires the previous body rather than applying its pose to the other age. Same-map accepted players are shown100ms
-behind the latest sample. Local display off removes animation and gear; the independent signed arrow permission
+retires the previous body rather than applying its pose to the other age. Same-map accepted players are shown at least 100ms
+behind the latest sample (below). Local display off removes animation and gear; the independent signed arrow permission
 can still disclose precise positions. Place and health require their own signed bits. Co-op off does no guest work.
 Animation phase comes from each native slot's current frame, not its clip duration; the receiver interpolates
 that phase and applies it through the native animation setter. A successful node request alone does not prove
 visible skeletal motion or full-pose parity.
+
+**A link with jitter and loss.** A body is drawn where its player was a moment ago by that player's own clock, between the two
+positions received around that time, so a position that arrives late, or never, is not seen as long as the next one comes
+in before the time shown. On a clean link the delay is 100ms and stays there. The receiver notes after each position how old
+the newest one got just before it came in (the gap between their stamps, plus how much later it arrived than the earliest of the
+last ones did) and keeps the third largest of the last 32: a position lost or late now and then does not raise it, jitter does.
+The delay moves toward that figure less 30ms, no lower than 100ms and no higher than 250ms, at most 300ms a second up and 20ms
+a second down, so the body does not visibly jump or change its speed, and starts again from 100ms with the poses (a new session,
+a silence of three seconds, a change of age). Past the newest position anyway, the body carries on at the speed of its last two for
+at most 100ms and then holds, only in one map and age and only from two positions at most 200ms apart. A Wi-Fi of 80ms
+(plus or minus 40ms) with 2 percent loss no longer leaves bodies standing still (a sixth of the frames did with a fixed delay),
+and a bad link of 150ms (plus or minus 80ms) with 5 percent loss keeps the body moving at the price of a delay of about
+170ms instead of 100ms. `tests/test_coop_players_link.py` runs both through the real code and an independent model of the rule.
 
 The version3 POS payload adds seven bytes after the animation slots: sword, shield and drawn-state bytes,
 then little-endian u16 health and maximum health in quarter hearts (both0 means unknown).
@@ -1447,8 +1460,8 @@ The receiver's clock offset saturates at the signed-integer limit rather than ov
 `HOS_COOP_POSE_TRACE=<file>` (environment only, no menu row or option) writes a bounded binary trace of how smoothly the other
 players' bodies move, for the coop-play runner's jank detector. At every update of Link in play it records where this game's Link
 is (LOCAL), every position message this game sends (SENT) and receives (RX, the refused ones too, with their counter), and for
-each body it shows the place it was drawn at (DRAWN) with the two received poses that place was interpolated between, the time
-shown and the clock offset the receiver tracked, and where the actor stood before this placement. `1`, `on`, `true` or `yes`
+each body it shows the place it was drawn at (DRAWN) with the two received poses that place was interpolated between (or the newest one,
+held or carried on), the time shown (the delay behind the newest message follows from it) and the clock offset the receiver tracked, and where the actor stood before this placement. `1`, `on`, `true` or `yes`
 write `coop_pose_trace.bin` in the current folder; `0`, `off`, `false` or `no` (or nothing) switch it off, which is the default
 and costs a game one test of a flag, nothing else. The file is made at the first update in play with co-op on, not before, so a game
 with co-op off, or at the title screen, makes none; a path that cannot be written is said once in the log and the game
@@ -1548,7 +1561,7 @@ sessions as unicasts and rechecks each before sending; revoke/reaccept cancels a
 The receiver independently checks its own current acceptance and presentation generation as before.
 This is not recipient-private encryption: everyone who holds the room secret can decrypt traffic they obtain.
 
-`tests/test_coop_hud.py`, `test_coop_hud_renderer.py`, `test_coop_overlay_camera.py`, `test_coop_players.py` and
+`tests/test_coop_hud.py`, `test_coop_hud_renderer.py`, `test_coop_overlay_camera.py`, `test_coop_players.py`, `test_coop_players_link.py` and
 `test_coop_pos_privacy.py` exercise the bounded codecs, privacy masks, stale/unknown health, accepted snapshots,
 front/behind-camera projection, all four edges at16:9 and21:9, text bounds and the off path without a game.
 Current-build two-game pictures, physical controls, Windows and multi-player readability still need playtest evidence.

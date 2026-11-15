@@ -22,6 +22,14 @@ void coop_players_roster(CoopPlayers *p, int self, const int *ids, const uint64_
     p->self = n ? self : 0, p->others = others;
 }
 
+// The delay a member is shown behind at now: where it was at the last position, moving toward where the arrivals ask for it to be
+// (receive), at the allowed speed up or down.
+static double behind_now(const CoopPlayerTrack *r, uint64_t now_ms) {
+    const double dt = now_ms > r->behind_at ? (double)(now_ms - r->behind_at) / 1000.0 : 0.0;
+    if (r->behind_to > r->behind_from) return fmin(r->behind_to, r->behind_from + COOP_PLAYERS_GROW_MS_S * dt);
+    return fmax(r->behind_to, r->behind_from - COOP_PLAYERS_SHRINK_MS_S * dt);
+}
+
 int coop_players_receive(CoopPlayers *p, int from, const uint8_t *bytes, size_t n, uint64_t now_ms) {
     CoopPos pos;
     int ok = member_ok(from) && from != p->self && p->listed[from] && coop_pos_parse(bytes, n, &pos);
@@ -41,8 +49,34 @@ int coop_players_receive(CoopPlayers *p, int from, const uint8_t *bytes, size_t 
     // another session's, or from before a silence; or the sender starts or stops showing the others (its slow places are
     // seconds apart): not places to move between now
     if (fresh == 2 || (r->n && ((r->pose[r->head].flags ^ pos.flags) & (COOP_POS_SLOW | COOP_POS_ADULT)))) r->n = 0;
+    const int first = !r->n;
     const int32_t off = (int32_t)((uint32_t)now_ms - pos.t_ms);
-    r->offset = !r->n || off < r->offset ? off : r->offset == INT32_MAX ? INT32_MAX : r->offset + 1;
+    r->offset = first || off < r->offset ? off : r->offset == INT32_MAX ? INT32_MAX : r->offset + 1;
+    if (first) {
+        r->need_n = r->need_head = 0;
+        r->behind_from = r->behind_to = COOP_PLAYERS_BEHIND_MS, r->behind_at = now_ms;
+    } else {
+        // how old the newest pose got, in the sender's time, before this one came in: the gap between their stamps and how much
+        // later this one arrived than the earliest did. The delay has to exceed it for the body never to run dry.
+        int64_t late = (int64_t)off - r->offset, gap = (int32_t)(pos.t_ms - r->pose[r->head].t_ms);
+        late = late < 0 ? 0 : late > UINT16_MAX ? UINT16_MAX : late, gap = gap < 0 ? 0 : gap > UINT16_MAX ? UINT16_MAX : gap;
+        r->need[r->need_head] = (uint16_t)(late + gap > UINT16_MAX ? UINT16_MAX : late + gap);
+        r->need_head = (r->need_head + 1) % COOP_PLAYERS_NEED_N;
+        if (r->need_n < COOP_PLAYERS_NEED_N) r->need_n++;
+        uint16_t top[COOP_PLAYERS_NEED_RANK] = {0};   // the largest few, descending
+        const int keep = r->need_n < COOP_PLAYERS_NEED_RANK ? r->need_n : COOP_PLAYERS_NEED_RANK;
+        for (int i = 0; i < r->need_n; i++) {
+            uint16_t v = r->need[i];
+            for (int k = 0; k < COOP_PLAYERS_NEED_RANK; k++)
+                if (v > top[k]) {
+                    const uint16_t t = top[k];
+                    top[k] = v, v = t;
+                }
+        }
+        const int rank = top[keep - 1] - COOP_PLAYERS_NEED_LEAD_MS;
+        r->behind_from = behind_now(r, now_ms), r->behind_at = now_ms;
+        r->behind_to = rank < COOP_PLAYERS_BEHIND_MS ? COOP_PLAYERS_BEHIND_MS : rank > COOP_PLAYERS_BEHIND_MAX_MS ? COOP_PLAYERS_BEHIND_MAX_MS : rank;
+    }
     r->head = (r->head + 1) % COOP_PLAYERS_HIST;
     r->pose[r->head] = pos, r->recv_ms[r->head] = now_ms;
     if (r->n < COOP_PLAYERS_HIST) r->n++;
@@ -73,17 +107,35 @@ static float turn_between(float a, float b, float t) {   // from angle a toward 
     return a + (d - 3.14159265f) * t;
 }
 
-// The place of r shown at now: between the two positions around COOP_PLAYERS_BEHIND_MS ago by the sender's clock, the
-// newest one when that is older, the oldest kept when all are newer. info (NULL: not wanted) says which poses it used.
-static void place_at(const CoopPlayerTrack *r, uint32_t now, CoopPos *out, CoopPlaceInfo *info) {
-    const uint32_t t = now - (uint32_t)r->offset - COOP_PLAYERS_BEHIND_MS;
+// The time shown is at or past the newest position: carry on from it at the speed of the last two, for at most
+// COOP_PLAYERS_EXTRAP_MS, in one map and age and from two near enough in time. past (ms, 0 or more) is how far.
+static void carry_on(const CoopPlayerTrack *r, int32_t past, CoopPos *out, CoopPlaceInfo *info) {
+    if (r->n < 2 || past < 0) return;
+    const CoopPos *newest = &r->pose[r->head], *before = &r->pose[(r->head - 1 + COOP_PLAYERS_HIST) % COOP_PLAYERS_HIST];
+    const int32_t span = (int32_t)(newest->t_ms - before->t_ms);
+    if (span <= 0 || span > COOP_PLAYERS_EXTRAP_GAP_MS || strcmp(before->area, newest->area) || ((before->flags ^ newest->flags) & COOP_POS_ADULT) ||
+        !(before->flags & newest->flags & COOP_POS_IN_WORLD))
+        return;
+    const double ahead = past < COOP_PLAYERS_EXTRAP_MS ? past : COOP_PLAYERS_EXTRAP_MS;
+    for (int i = 0; i < 3; i++) out->pos[i] = (float)(newest->pos[i] + ((double)newest->pos[i] - before->pos[i]) / span * ahead);
+    if (info) info->at = COOP_PLACE_EXTRAPOLATED, info->f = (float)(ahead / COOP_PLAYERS_EXTRAP_MS);
+}
+
+// The place of r shown at now: between the two positions around its delay ago by the sender's clock, carried on from the newest
+// one when that is older, the oldest kept when all are newer. info (NULL: not wanted) says which poses it used.
+static void place_at(const CoopPlayerTrack *r, uint64_t now_ms, CoopPos *out, CoopPlaceInfo *info) {
+    const int behind = (int)behind_now(r, now_ms);
+    const uint32_t t = (uint32_t)now_ms - (uint32_t)r->offset - (uint32_t)behind;
     const CoopPos *newest = &r->pose[r->head];
     *out = *newest;
     if (info) {
         *info = (CoopPlaceInfo){.newest_pseq = newest->pseq, .newest_t_ms = newest->t_ms, .a_pseq = newest->pseq, .b_pseq = newest->pseq,
-                                .target_t_ms = t, .offset_ms = r->offset, .f = 1.0f, .n = (uint8_t)r->n, .at = COOP_PLACE_NEWEST};
+                                .target_t_ms = t, .offset_ms = r->offset, .behind_ms = behind, .f = 1.0f, .n = (uint8_t)r->n, .at = COOP_PLACE_NEWEST};
     }
-    if ((int32_t)(t - newest->t_ms) >= 0) return;
+    if ((int32_t)(t - newest->t_ms) >= 0) {
+        carry_on(r, (int32_t)(t - newest->t_ms), out, info);
+        return;
+    }
     for (int k = 0; k + 1 < r->n; k++) {
         const CoopPos *b = &r->pose[(r->head - k + COOP_PLAYERS_HIST) % COOP_PLAYERS_HIST];
         const CoopPos *a = &r->pose[(r->head - k - 1 + COOP_PLAYERS_HIST) % COOP_PLAYERS_HIST];
@@ -122,7 +174,7 @@ int coop_players_show_info(const CoopPlayers *p, int id, uint32_t accepted, cons
     if (age >= COOP_PLAYERS_GRACE_MS) return COOP_PLAYER_TIMED_OUT;
     if (age >= COOP_PLAYERS_FRESH_MS) return COOP_PLAYER_HELD;
     CoopPos at;
-    place_at(r, (uint32_t)now_ms, &at, info);
+    place_at(r, now_ms, &at, info);
     if (out) *out = at;
     if (!(at.flags & COOP_POS_IN_WORLD) || !at.area[0]) return COOP_PLAYER_NOT_IN_MAP;
     if (!map || strcmp(at.area, map)) return COOP_PLAYER_OTHER_MAP;

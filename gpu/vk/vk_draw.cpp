@@ -8229,6 +8229,7 @@ bool fallback_record_count(VkCommandBuffer cmd, Program& p, const DrawArgs& d, F
     }
     for (int k = 0; k < (p.fallback_task ? 2 : 1); k++)
         if (stages[k] >= p.fallback_compute.size() || !p.fallback_compute[stages[k]]) return refused(kLostRefused, "a compute stage missing");
+    perf_lines::why(perf_lines::PassEnd::MeshFallback);
     end_pass(cmd);
     full_barrier(cmd);   // (the shared pair: the last fallback draw on it, of any program of this thread, has read it)
     if (gathered) seg_gather(cmd, *pieces, gathered, 0);
@@ -9119,7 +9120,8 @@ struct DrawIdTally {
 DrawIdTally drawid_tally;
 /// Whether p's stages read the draw index: the SPIR-V back end declares BuiltIn DrawIndex for a stage exactly when its Info loads
 /// IR::Attribute::DrawID (spirv_emit_context.cpp; its other declaration is the task stage's mesh-first path, native mesh shaders only,
-/// which MoltenVK lacks). Info is kept whole in the program cache (vk_progcache.cpp put_info)
+/// which MoltenVK lacks; a mesh fallback's task and mesh stages read theirs pushed, MeshCountDraws, and draw() records no direct draw of
+/// them). Info is kept whole in the program cache (vk_progcache.cpp put_info)
 bool program_reads_draw_index(const Program& p) {
     for (const Stage& st : p.stages)
         if (st.info.loads[Shader::IR::Attribute::DrawID]) return true;

@@ -51,6 +51,9 @@
 #include "span_xfer.h"   // (SegXfer: the stream's writes, copies and fills of a range across a segment's cut, per piece)
 #include "vk_present_rect.h"
 #include "vk_present_trace.h"
+#if defined(__APPLE__)
+#include "system_memory.h"   // (the Mac: system memory in the slow submit and frame lines and at a lost device)
+#endif
 
 #include "vk_internal.h"
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
@@ -319,6 +322,21 @@ void wait_value(uint64_t v) {
     vkWaitSemaphores(dev.device, &wi, UINT64_MAX);
 }
 bool wait_recorded(uint64_t f, uint64_t timeout_ns, int* ok);
+#if defined(__APPLE__)
+/// (longshot, the Mac) A wait's result r: one that came back VK_ERROR_DEVICE_LOST is said as such (8 times at most) and ends the
+/// process there (device_lost), as a submit that sees it does; any other comes back as it was. Run 21 logged one as a capture's
+/// wait that "timed out (done 0)": MoltenVK 1.4.2 marks the device lost, signals every timeline waited on, returns
+/// VK_ERROR_DEVICE_LOST from the wait and leaves the counter's value unwritten (MVKSync.mm; vulkan.mm
+/// vkGetSemaphoreCounterValue), so completed() read 0
+VkResult wait_lost(VkResult r, const char* what, uint64_t v) {
+    const bool lost = r == VK_ERROR_DEVICE_LOST;
+    if (!lost) return r;
+    static std::atomic<int> logged{0};
+    if (logged++ < 8)
+        logf("vk: %s %llu came back VK_ERROR_DEVICE_LOST: the GPU device is lost", what, (unsigned long long)v);
+    device_lost();
+}
+#endif
 } // namespace
 uint64_t vk_timeline_completed() { return timeline ? completed() : 0; }
 void vk_timeline_wait(uint64_t v) {   // (at most 250 ms: a submission held back behind the caller's thread goes on without it)
@@ -340,10 +358,17 @@ void vk_timeline_wait(uint64_t v) {   // (at most 250 ms: a submission held back
     wi.semaphoreCount = 1;
     wi.pSemaphores = &timeline;
     wi.pValues = &v;
+#if defined(__APPLE__)
+    if (wait_lost(vkWaitSemaphores(dev.device, &wi, 250000000ull), "a capture's wait for write-back", v) == VK_TIMEOUT) {
+        static std::atomic<int> logged{0};
+        if (logged++ < 8) logf("vk: a capture's wait for write-back %llu timed out (done %llu)", (unsigned long long)v, (unsigned long long)completed());
+    }
+#else
     if (vkWaitSemaphores(dev.device, &wi, 250000000ull) == VK_TIMEOUT) {
         static std::atomic<int> logged{0};
         if (logged++ < 8) logf("vk: a capture's wait for write-back %llu timed out (done %llu)", (unsigned long long)v, (unsigned long long)completed());
     }
+#endif
 }
 namespace {
 
@@ -2551,6 +2576,10 @@ struct SlowWatch {
             if (a + b + c >= 1.0 || w >= 1.0)
                 k += snprintf(line + k, sizeof line - k, " [memory sync: maps %.1f (lock waits %.1f), capture %.1f, collect %.1f]", a, w, b, c);
         }
+#if defined(__APPLE__)
+        // (the Mac: the system's memory then, as run 21's loads went to critical pressure; other platforms' line as it was)
+        if (k >= 0 && k < (int)sizeof line) system_memory_suffix(line + k, sizeof line - k);
+#endif
         logf("%s", line);
     }
 };
@@ -3107,7 +3136,13 @@ static void wait_rec_seq(uint64_t seq, uint64_t timeout_ns, int* ok) {
     wi.pValues = &seq;
     {
         FpsWait fw(fps_stats::kGpuWait);   // (the FPS counter's Breakdown)
+#if defined(__APPLE__)
+        // (a lost device said as such, not as a wait that timed out, and the process ended here, as a submit that sees it does:
+        // run 21's capture waited on a device MoltenVK had already marked lost)
+        *ok = wait_lost(vkWaitSemaphores(dev.device, &wi, timeout_ns), "a wait for recording", seq) == VK_SUCCESS;
+#else
         *ok = vkWaitSemaphores(dev.device, &wi, timeout_ns) == VK_SUCCESS;
+#endif
     }
 }
 uint64_t fence();
@@ -3801,10 +3836,22 @@ uint64_t vk_retirement_value() {
 /// A submission or a wait came back VK_ERROR_DEVICE_LOST. Nothing sent from here on runs, and the replay kept going: no
 /// submission completed again, so no capture or staging arena was let go, and system memory filled until the window was
 /// closed (issue 1275: captures kept 25 -> 6527, staging 256 -> 1408 MB). Now the report once (a thread that sees the loss
-/// too waits for it, instead of ending the process before it is written), then the process ends as replay_fatal does
+/// too waits for it, instead of ending the process before it is written), then the process ends as replay_fatal does.
+/// (longshot) On the Mac the report also says what system memory was, and waits 200 ms before the end: MoltenVK's completed
+/// handler marks the device lost before it logs "[mvk-error] ... execution failed (code N)" with the command buffer's label
+/// (MVKQueue.mm), and in run 21 the submit that saw the loss ended the process before that line was written
 [[noreturn]] void device_lost(const char* why) {
     static std::once_flag once;
+#if defined(__APPLE__)
+    std::call_once(once, [] {
+        checkpoints_report();
+        char mem[200];
+        if (system_memory_text(system_memory_read(), mem, sizeof mem)) logf("vk: device lost: system memory: %s", mem);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    });
+#else
     std::call_once(once, checkpoints_report);
+#endif
     replay_fatal(why ? why
                      : "the GPU device was lost (VK_ERROR_DEVICE_LOST): the driver stopped or reset the GPU, and nothing sent "
                        "to it runs any more (on Linux, dmesg or journalctl -k around this time names the reset)");
@@ -3979,11 +4026,21 @@ void log_slow_frame() {
     if (ms >= limit && d - last_d >= 500 && logged < 800) {
         logged++;
         const auto dp = [](int i) { return (prof_ns[i] - last[i]) / 1e6; };
+#if defined(__APPLE__)
+        char mem[200] = "";
+        system_memory_suffix(mem, sizeof mem);   // (the Mac: the system's memory then; other platforms' line as it was)
+        logf("vk: slow frame at present %lld: %.1f ms; submit %.1f, draw %.1f, descriptors %.1f, pipelines %.1f, programs %.1f, "
+             "commands %.1f, memory sync %.1f, queue submit %.1f, slot wait %.1f; %lld draws, %lld new pipelines, %lld new programs, "
+             "%lld uploads%s", (long long)presents, ms, dp(PROF_SUBMIT), dp(PROF_DRAW), dp(PROF_DESC), dp(PROF_PIPE), dp(PROF_PROGRAM),
+             dp(PROF_CMDS), dp(PROF_MEMSYNC), dp(PROF_QSUBMIT), dp(PROF_SLOTWAIT), (long long)(d - last_d), (long long)(pl - last_pl),
+             (long long)(tr - last_tr), (long long)(up - last_up), mem);
+#else
         logf("vk: slow frame at present %lld: %.1f ms; submit %.1f, draw %.1f, descriptors %.1f, pipelines %.1f, programs %.1f, "
              "commands %.1f, memory sync %.1f, queue submit %.1f, slot wait %.1f; %lld draws, %lld new pipelines, %lld new programs, "
              "%lld uploads", (long long)presents, ms, dp(PROF_SUBMIT), dp(PROF_DRAW), dp(PROF_DESC), dp(PROF_PIPE), dp(PROF_PROGRAM),
              dp(PROF_CMDS), dp(PROF_MEMSYNC), dp(PROF_QSUBMIT), dp(PROF_SLOTWAIT), (long long)(d - last_d), (long long)(pl - last_pl),
              (long long)(tr - last_tr), (long long)(up - last_up));
+#endif
     }
     for (int i = 0; i < PROF_COUNT; i++) last[i] = prof_ns[i];
     last_pl = pl, last_tr = tr, last_d = d, last_up = up;

@@ -60,8 +60,8 @@ def fingerprint(root=ROOT):
 
 def describe(root=ROOT):
     """'movie-sync (source 1a2b3c4d)': safe to pass as a C string literal on any command line."""
-    text = "%s (source %s)" % (release(root), fingerprint(root))
-    return re.sub(r"[^A-Za-z0-9 ._+()/-]", "_", text)[:80]
+    suffix = " (source %s)" % fingerprint(root)
+    return re.sub(r"[^A-Za-z0-9 ._+()/-]", "_", release(root))[:80 - len(suffix)] + suffix
 
 
 def define(root=ROOT):

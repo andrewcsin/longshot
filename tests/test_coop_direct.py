@@ -8,7 +8,7 @@ sessions through scripts/coop_relay.py over loopback UDP, one process for each o
                wire is blocked and found again when it opens, consent withdrawn, a member that joins again, hostile datagrams over
                a pair; also with 30 % of what comes from the relay thrown away
   settings     the process's own session reads coop_direct from the environment: on, probe, a value nobody knows, off, unset: the line
-               that says what it is, and what the session says in a room
+               that says what it is, and what the session says in a room; tab: unset, then changed in the room as the Co-op tab's row does
   cpu          the session thread's CPU with no pair, an idle pair and a pair with traffic (printed; none a busy loop)
   hosted       the room's relay runs on the maker's PC (the process's session) and a second session joins: no pair is made, either way
   on           four sessions and the same stand-in with coop_direct=on: a message goes over a pair once a PROBE came back and the relay
@@ -203,7 +203,7 @@ def main():
                      ("on, 30 % lost", plain, ["--on", "--drop", "30"])]
             runs.append(("hosted, coop_direct=on", plain, ["--hosted"]))
             runs.append(("cpu, a direct pair", plain, ["--cpu"]))
-            for value in ("on", "probe", "maybe", "off", "unset"):   # (one process each: the process's session reads its settings once)
+            for value in ("on", "probe", "maybe", "off", "unset", "tab"):   # (one process each: the process's session reads its settings once)
                 runs.append(("settings, coop_direct=" + value, plain, ["--settings", value]))
             tsan = compile_fixture(a.cc, temp, "tsan", ["-fsanitize=thread"], False) if os.name != "nt" else None
             if tsan:

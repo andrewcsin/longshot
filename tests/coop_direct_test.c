@@ -31,9 +31,11 @@
 //       The room's relay runs on the maker's PC (the process's own session, HOS_COOP_HOST) and a second session joins it, both on
 //       with coop_direct=on and both accepting: the joiner is told so by the maker's HELLO and makes no pair, the maker makes none,
 //       and their messages go through that relay. (--relay is not used: the maker's game hosts its own.)
-//   coop_direct_test --settings on|probe|maybe|off|unset --relay HOST:PORT
+//   coop_direct_test --settings on|probe|maybe|off|unset|tab --relay HOST:PORT
 //       The process's own session with HOS_COOP_DIRECT set to that: the line that says what the setting is (on, probe, or that
-//       nobody knows it and direct paths stay off; none for off and unset) and what the session in a room says of it.
+//       nobody knows it and direct paths stay off; none for off and unset) and what the session in a room says of it. tab: not set,
+//       then changed in the room as the Co-op tab's Direct connections row does (coop_set_direct_mode): probe, on, the same again, off;
+//       the room is never left, and the call is refused while the environment sets HOS_COOP_DIRECT.
 //   coop_direct_test --real --ports N [--on] --relay HOST:PORT     (built with libjuice)
 //       Three sessions with libjuice over loopback and a STUN server of this file: a pair comes up, the STUN server was
 //       asked once for each agent, game messages stay on the relay (with --on: go over the pairs, ALL messages included), and
@@ -993,6 +995,36 @@ static void check_cpu(const char *server) {
 
 // ---- --settings
 
+// The Co-op tab's Direct connections row (coop_set_direct_mode): the process's session, in the room it is in, follows at once and
+// never leaves it; the path layer exists exactly while the mode is not off. The environment's HOS_COOP_DIRECT holds the setting for
+// the run, so the call is refused then.
+static void check_tab_mode(void) {
+    const char *probe_line = "coop: coop_direct=probe (from the Co-op tab): a direct path is looked for to each member you accept, from local UDP ports 24690 to 24699, with the relay's own address as the STUN server; every message of the game still goes through the relay";
+    const char *on_line = "coop: coop_direct=on (from the Co-op tab): a direct path is looked for to each member you accept, from local UDP ports 24690 to 24699, with the relay's own address as the STUN server; a message goes over a direct path to a member once one is proven, and through the relay otherwise";
+    const char *off_line = "coop: coop_direct=off (from the Co-op tab): direct paths are closed; every message of the game goes through the relay";
+    CoopPathInfo info;
+    CHECK(!coop_set_direct_mode(-1) && !coop_set_direct_mode(3), "a number that is no mode is refused");
+    CHECK(!coop_path_info(1, &info), "no path layer while coop_direct is off");
+    CHECK(coop_set_direct_mode(COOP_DIRECT_PROBE), "probe is taken");
+    CHECK(WAIT_FOR(coop_path_info(1, &info) == 1, 10000), "the session in the room makes its path layer, with no restart");
+    CHECK(log_count(probe_line) == 1 && log_count("direct paths: probing; every message of the game still goes through the relay") == 1, "and says what it does");
+    CHECK(coop_set_direct_mode(COOP_DIRECT_PROBE), "the same mode again is taken");
+    coop_sleep_ms(300);
+    CHECK(log_count(probe_line) == 1 && log_count("direct paths: probing") == 1, "and changes nothing");
+    CHECK(coop_set_direct_mode(COOP_DIRECT_ON), "on is taken");
+    CHECK(WAIT_FOR(log_count("direct paths: on; a message goes over a direct path to a member once one is proven, and through the relay otherwise") == 1, 10000),
+          "the paths are made again for on");
+    CHECK(log_count(on_line) == 1 && coop_path_info(1, &info) == 1, "the line for on, and the layer is there");
+    CHECK(coop_set_direct_mode(COOP_DIRECT_OFF), "off is taken");
+    CHECK(WAIT_FOR(coop_path_info(1, &info) == 0, 10000), "no path layer once it is off");
+    CHECK(log_count(off_line) == 1, "the line for off");
+    setenv("HOS_COOP_DIRECT", "probe", 1);
+    CHECK(!coop_set_direct_mode(COOP_DIRECT_ON), "the environment's setting holds for the run: the tab cannot change it");
+    coop_sleep_ms(500);
+    CHECK(!coop_path_info(1, &info) && log_count("(from the Co-op tab)") == 3, "and nothing changed");
+    CHECK(log_count("created (member 1)") == 1 && log_count("left room") == 0, "the room was never left");
+}
+
 // The process's own session reads coop_direct from the environment (the options file is the same lines through hos_ini_text, which
 // this fixture has none of): value is on, probe, something else, or off/unset. The line that says what it is, and what the
 // session says when it is in a room.
@@ -1002,8 +1034,10 @@ static void check_settings(const char *relay, const char *value) {
     setenv("HOS_COOP", "1", 1);
     setenv("HOS_COOP_SERVER", relay, 1);
     setenv("HOS_COOP_NAME", "Settings", 1);
-    if (strcmp(value, "unset")) setenv("HOS_COOP_DIRECT", value, 1);
+    if (strcmp(value, "unset") && strcmp(value, "tab")) setenv("HOS_COOP_DIRECT", value, 1);
     coop_set_direct(&coop_path_ops, &coop_ice_fake);
+    if (!strcmp(value, "tab"))   // (before co-op was ever switched on there is no session to change: the first start reads the file, which the tab saves first)
+        CHECK(coop_set_direct_mode(COOP_DIRECT_PROBE) && log_count("(from the Co-op tab)") == 0, "the tab's choice before co-op started changes nothing");
     coop_init();
     coop_command(COOP_CMD_CREATE, ROOM_SECRET);
     CHECK(WAIT_FOR(log_count("created (member 1)") == 1, 30000), "the process's session made a room");
@@ -1019,6 +1053,7 @@ static void check_settings(const char *relay, const char *value) {
               log_count("direct paths: probing; every message of the game still goes through the relay") == probe,
           "the session in the room says on or probing, as the setting says");
     if (!on && !probe && !bogus) CHECK(log_count("coop_direct") == 0, "off, and not set: no line about it");
+    if (!strcmp(value, "tab")) check_tab_mode();
     coop_shutdown();
 }
 
@@ -1295,7 +1330,7 @@ int main(int argc, char **argv) {
     const char *relay = NULL, *lab = NULL, *dir = NULL, *settings = NULL;
     unsigned drop = 0;
     int off = 0, fake = 0, real = 0, on = 0, hosted = 0, cpu = 0;
-    const char *usage = "usage: %s --off | --fake [--drop N] | --on [--drop N] | --hosted | --cpu | --settings on|probe|maybe|off|unset | --real [--on] --ports N | --lab alice|bob|carol --dir DIR --ports N  --relay HOST:PORT\n";
+    const char *usage = "usage: %s --off | --fake [--drop N] | --on [--drop N] | --hosted | --cpu | --settings on|probe|maybe|off|unset|tab | --real [--on] --ports N | --lab alice|bob|carol --dir DIR --ports N  --relay HOST:PORT\n";
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--off")) off = 1;
         else if (!strcmp(argv[i], "--fake")) fake = 1;

@@ -46,7 +46,6 @@ struct Choice {
 <<<<<<< HEAD
     bool deck_profile = false;  // (the Deck's menu defaults are eligible when the profile is chosen)
 =======
-    bool vram_auto = false;     // (the VRAM budget row at Auto, the renderer's own rule, over the tier's: the Steam Deck profile)
     int foliage_distance = -1, object_detail = -1, grass_density = -1, shadow_distance = -1;
     int contact_shadows = -1, base_quality = -1;
 >>>>>>> 36b74ab2 (feat(graphics): draw distances and low Steam Deck defaults)

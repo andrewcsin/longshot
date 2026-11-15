@@ -1195,6 +1195,7 @@ retry state. Device discovery refreshes when the menu opens, rather than polling
 | `layout_preset` | 0 Nintendo, 1 Xbox / PC, 2 Swap Face, 3 Custom |
 | `steam_deck` | No row writes it; the menu keeps a line you add. 1 the Steam Deck profile on, 0 off; without the line, on where a Steam Deck is found. `RX_VK_STEAM_DECK` wins over it (above) |
 | `auto_deck_profile` | The last profile state Auto applied (0 off, 1 on), independent of the hardware fingerprint, so a monitor change does not hide whether the profile changed. Used only for initializing profile menu defaults; never a VRAM budget override. |
+
 Auto initializes only new detail rows to foliage/shadows 25%, grass/contact shadows Off, object detail 100% and base
 quality Normal. Saved choices and run overrides are preserved; this changes no VRAM budget.
 

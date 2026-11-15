@@ -89,6 +89,9 @@ enum { HOS_OPT_MOUSE_INVERT_X = 61 };
    screen fitted to its width, as the menus). HOS_WIDE_UI, when set, stands over it. The existing option callback: no new
    member. 62 to 70, 80, 88 and 90 are taken by open pull requests.) */
 enum { HOS_OPT_HUD_LAYOUT = 71 };
+/* (HOS_OPT_TELEPORT_PICTURES, 63: whether the Teleport page's screenshots are taken, gpu/vk/vk_menu.cpp; only while the Debug
+   tools are on. host/hos_main.c oot_capture_tick watches for Link settling in a map only then. 59, 61 and 71 are main's, 60 and 62 the item wheel's.) */
+enum { HOS_OPT_TELEPORT_PICTURES = 63 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:

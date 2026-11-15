@@ -17,12 +17,16 @@
 // closes the window as the player would, and the game starts again (WM_APP + 9: host/hos_relaunch.c).
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <cmath>
 #include <utility>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <filesystem>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -38,6 +42,8 @@
 #include "vk_draw.h"   // (pipeline_cache_save: Restart now keeps what was built)
 #include "vk_texture.h"   // (the FPS counter's Dev level: texture_count, texture_bytes, texture_stats)
 #include "oot_cheat_items.h"
+#include "oot_tp_places_data.h"
+#include "oot_teleport_capture.h"   // (the Teleport page's own screenshots: OOT_TP_CAPTURE_ID, OOT_TP_MAP_ID)
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
 #include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
 #include "vk_ui.h"
@@ -82,6 +88,7 @@ extern char** environ;
 #define LONGSHOT_VERSION "unknown"
 #endif
 
+namespace ImGui { IMGUI_API void RegisterUserTexture(ImTextureData* tex); }
 namespace mkwvk {
 int64_t slot_wait_ns();   // (vk_replay.cpp: the replay's waits for a recording slot so far, the FPS counter's Dev line)
 int display_refresh_mhz();   // (vk_main.cpp: the window's display, asked once a second at most: the FPS counter's V-Sync target)
@@ -151,6 +158,8 @@ const char* tx_fps_size(int v) {   // (the FPS counter size row: Auto, then the 
     static const char* t[] = {"Auto", "Small", "Medium", "Large"};
     return v >= 0 && v <= 3 ? t[v] : t[0];
 }
+const char* retake_name(int code);   // (the Retake picture button's name: further down, by the Controls page's names)
+char retake_help[240] = "";        // (Retake picture's help: what to do, or why a button was not taken)
 const char* tx_profile(int v) { return v ? "Handheld" : "Docked"; }   // (opts.handheld: the Profile row)
 const char* tx_menu_shortcut(int v) {
     // (F1 is never turned off: the menu is always one key away. Esc as well, as a PC game's pause menu)
@@ -1840,7 +1849,8 @@ Row rows[] = {
     {TAB_DEBUG, "Free camera", nullptr, 0, 0, 0, nullptr,
      "Move and look with your usual controls. Page Up / Page Down or R / L changes height.", nullptr, false, true, 7},
     {TAB_DEBUG, "Teleport", nullptr, 0, 0, 0, nullptr,
-     "Opens the map list. Link travels through the game's own map change, in his current age.", nullptr, false, true, 8},
+     "Opens the list of places.\nPick one to go straight to its entrance; Link keeps his age.", nullptr, false, true, 8},
+    {TAB_DEBUG, "Retake picture", nullptr, 0, 0, 0, nullptr, retake_help, nullptr, false, true, 13},
     {TAB_DEBUG, "Switch age", nullptr, 0, 0, 0, nullptr,
      "Swaps Link between child and adult and reloads this map in the other age (the Market when this map has no match).", nullptr, false, true, 9},
     {TAB_DEBUG, "Inventory", nullptr, 0, 0, 0, nullptr,
@@ -1969,7 +1979,57 @@ int teleport_choice = 0;
 int teleport_columns = 1, teleport_page_rows = 1;   // (as last drawn: the cards in a row, the rows that fit: Page Up / Down)
 float teleport_scroll_px = 0, teleport_want_px = 0;   // (the cards' scroll, eased toward teleport_want_px)
 bool teleport_follow = true;   // (the scroll follows the choice; the wheel lets go of it until the choice moves)
-int teleport_wheel = 0;        // (the wheel's notches since the last drawing: it scrolls by them)
+int teleport_wheel = 0;
+// (the Teleport places: the age shown (0 Kid, 1 Adult), the column with the focus (0 the areas, with the age switch above them;
+// 1 the area's places), the chosen area (of that age's, in oot_tp_areas' order) and place; the Travel question)
+int tp_age = 0, tp_focus = 0, tp_area[2] = {0, 0}, tp_place = 0;
+bool tp_on_age = false, tp_asking = false;
+int tp_ask_sel = 0;   // (the question's button: 0 Travel, 1 Cancel)
+int tp_pad_x = 2;     // (the pad button the game's X is bound to, its position: Kid / Adult on the Teleport page)
+float tp_scroll[2] = {0, 0};   // (the two columns' scroll, eased)
+float tp_free[2] = {-1, -1};  // (a column the wheel scrolled: where to, the choice not followed until it moves; -1 follows)
+/// The areas of an age, as indices into oot_tp_areas
+const std::vector<int>& tp_areas_of(int age) {
+    static std::vector<int> of[2];
+    if (of[age].empty())
+        for (int i = 0; i < OOT_TP_AREAS; ++i)
+            if (oot_tp_areas[i].adult == age) of[age].push_back(i);
+    return of[age];
+}
+int teleport_map_now_value();
+const OotTpArea& tp_area_now() { return oot_tp_areas[tp_areas_of(tp_age)[tp_area[tp_age]]]; }
+/// Kid or Adult: the same area and place in that age's list when it has them (by name), else that age's own choice
+void tp_set_age(int age) {
+    if (age == tp_age) return;
+    const OotTpArea& was = tp_area_now();
+    const char* label = oot_tp_places[was.first + std::clamp(tp_place, 0, was.count - 1)].label;
+    const auto& areas = tp_areas_of(age);
+    tp_age = age;
+    for (int k = 0; k < (int)areas.size(); ++k) {
+        const OotTpArea& a = oot_tp_areas[areas[k]];
+        if (strcmp(a.title, was.title)) continue;
+        tp_area[age] = k, tp_place = 0;
+        for (int i = 0; i < a.count; ++i)
+            if (!strcmp(oot_tp_places[a.first + i].label, label)) tp_place = i;
+        return;
+    }
+    tp_place = 0;
+}
+int tp_place_now() { return tp_area_now().first + std::clamp(tp_place, 0, tp_area_now().count - 1); }
+/// The page opens on Link's age and the area and place he is at (the game side's nearest place), or as it was left
+void tp_open() {
+    const int age = link_age.load(std::memory_order_relaxed);
+    if (age >= 0) tp_age = age;
+    const int here = teleport_map_now_value();
+    if (here >= 0) {
+        const auto& areas = tp_areas_of(tp_age);
+        for (int k = 0; k < (int)areas.size(); ++k) {
+            const OotTpArea& a = oot_tp_areas[areas[k]];
+            if (here >= a.first && here < a.first + a.count) tp_area[tp_age] = k, tp_place = here - a.first, tp_focus = 1;
+        }
+    }
+    tp_on_age = false, tp_asking = false;
+}        // (the wheel's notches since the last drawing: it scrolls by them)
 int teleport_section_of(int i) {
     int section = 0;
     while (section + 1 < kTeleportSections && i >= teleport_sections[section + 1].first) ++section;
@@ -2065,6 +2125,7 @@ bool age_shown(int i) { return i == 9 && link_age.load(std::memory_order_relaxed
 const char* cheat_confirm(int i) {
     static const char* const says[kCheatRows] = {"Toggle", "Toggle", "Apply", "Apply", "Set", nullptr, "Apply", "Toggle", "Open list",
                                                  "Switch", "Open", nullptr};
+    if (i == 13) return "Set";   // (Retake picture: waits for the button)
     return i >= 0 && i < kCheatRows ? says[i] : nullptr;
 }
 /// The button label on an action tool's row ("": not a button action)
@@ -2506,7 +2567,7 @@ void save() {
             const std::string key(line, (size_t)(eq - line));
             // (memory_budget and auto_for too: save() writes them, and the file's old line, kept after it, won at the next start;
             // auto_output, the Output resolution Auto once set, is no longer written: its old line is dropped)
-            bool mine = key == "audio_output_device_id" || key == "audio_output_device_name" || key == "output_device" ||
+            bool mine = key == "audio_output_device_id" || key == "audio_output_device_name" || key == "output_device" || key == "retake_key" ||   // (and Retake picture's button)
                         key == "microphone_device" || key == "options_version" || key == "memory_budget" || key == "auto_for" ||
                         key == "auto_tuned" || key == "auto_output" || key == "auto_steps";
             mine |= key == "fullscreen_monitor_id";
@@ -2537,6 +2598,7 @@ void save() {
                 fprintf(f, "%s=%d\n", ini_key(r), saved_value(r.value));
             }
         }
+        fprintf(f, "retake_key=%d\n", opts.retake_key);   // (longshot: the Retake picture button, not a row's value)
         if (!mic_want.empty()) fprintf(f, "microphone_device=%s\n", mic_want.c_str());   // (longshot: also while it is unplugged)
         if (!output_want.empty()) {
             fprintf(f, "audio_output_device_id=%s\n", output_want.c_str());
@@ -3280,6 +3342,35 @@ void edit_end(bool done) {
 }
 
 // ---- (longshot) the Controls page: what presses each of the Switch's buttons, a gamepad input and up to two keys ----
+/// A symbol key as the player's keyboard layout prints it, with its name: "' (Apostrophe)"; null when the layout has none
+const char* symbol_key_name(int vk) {
+    static char b[48];
+#ifdef _WIN32
+    const UINT m = MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR);
+    const wchar_t ch = (wchar_t)(m & 0xffff);   // (a dead key's flag is the top bit: the accent itself)
+#else   // (Linux: the US layout's, as the key codes are)
+    static const char us[] = ";=,-./`";   // (VK_OEM_1 0xBA to VK_OEM_3 0xC0)
+    static const char us2[] = "[\\]'";    // (VK_OEM_4 0xDB to VK_OEM_7 0xDE)
+    const wchar_t ch = vk >= 0xBA && vk <= 0xC0 ? (wchar_t)us[vk - 0xBA] : vk >= 0xDB && vk <= 0xDE ? (wchar_t)us2[vk - 0xDB] : 0;
+#endif
+    if (!ch || ch < 0x21) return nullptr;
+    static const struct { wchar_t c; const char* name; } names[] = {
+        {L'`', "Backtick"}, {L'\'', "Apostrophe"}, {L'"', "Quote"}, {L';', "Semicolon"}, {L':', "Colon"},
+        {L'=', "Equals"}, {L'+', "Plus"}, {L',', "Comma"}, {L'-', "Minus"}, {L'.', "Period"}, {L'/', "Slash"},
+        {L'\\', "Backslash"}, {L'[', "Left bracket"}, {L']', "Right bracket"}, {L'~', "Tilde"}, {L'^', "Caret"},
+        {L'<', "Less than"}, {L'>', "Greater than"}, {L'#', "Hash"}, {0x00b4, "Acute"}, {0x00a8, "Diaeresis"},
+        {0x00e7, "C cedilla"}, {0x00b0, "Degree"}, {0x00a7, "Section"}, {0x00f1, "N tilde"},
+    };
+    char c8[8] = {};
+#ifdef _WIN32
+    WideCharToMultiByte(CP_UTF8, 0, &ch, 1, c8, sizeof c8 - 1, nullptr, nullptr);
+#else
+    c8[0] = (char)ch;   // (ASCII, the table above)
+#endif
+    for (const auto& n : names)
+        if (n.c == ch) return snprintf(b, sizeof b, "%s (%s)", c8, n.name), b;
+    return snprintf(b, sizeof b, "%s", c8), b;
+}
 struct Control {
     int button;   // HOS_SW_*, or HOS_KEY_* (keys only)
     const char* name;
@@ -3325,6 +3416,8 @@ const char* pad_name(int p) {
 }
 const char* key_name(int vk) {
     static char b[16];
+    if ((vk >= 0xBA && vk <= 0xC1) || (vk >= 0xDB && vk <= 0xDF) || vk == 0xE2)   // (VK_OEM_1 to VK_ABNT_C1, _4 to _8, _102)
+        if (const char* n = symbol_key_name(vk)) return n;   // (the layout's own symbol: ABNT2's ' is US's `)
     if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) return b[0] = (char)vk, b[1] = 0, b;
     if (vk >= VK_F1 && vk <= VK_F12) return snprintf(b, sizeof b, "F%d", vk - VK_F1 + 1), b;
     if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD0 + 9) return snprintf(b, sizeof b, "Num %d", vk - VK_NUMPAD0), b;
@@ -3385,6 +3478,58 @@ const std::vector<int>& bindable_keys() {
             k.push_back(c);
     }
     return k;
+}
+// ---- (longshot) the Retake picture button: one key, mouse button or gamepad button, chosen on the Debug tab. opts.retake_key:
+// 0 none, a Windows key code (keys and mouse buttons), or -(1 + a HOS_PAD_* position) for a gamepad's. One that the game or
+// Longshot already uses is not taken: it would do both
+const char* retake_name(int code) {
+    if (!code) return "None";
+    return code < 0 ? pad_name(-code - 1) : key_name(code);
+}
+/// What a button is used for already, or nullptr when it is free
+const char* retake_conflict(int code) {
+    static char why[96];
+    auto control = [](int button) -> const char* {
+        for (const Control& c : controls)
+            if (c.button == button) return c.name;
+        return "a game control";
+    };
+    if (code < 0) {
+        const int p = -code - 1;
+        if (p == HOS_PAD_GUIDE || p == HOS_PAD_TOUCHPAD) return "opening this menu";
+        if (host && host->binding)
+            for (int b = 0; b < HOS_SW_N; b++)
+                if (host->binding(HOS_BIND_PAD, b, 0) == p) return snprintf(why, sizeof why, "the game's %s", control(b)), why;
+        if (p == HOS_PAD_BACK || p == HOS_PAD_START) return "opening this menu (Select and Start together)";
+        return nullptr;
+    }
+    switch (code) {
+    case VK_INSERT: case VK_F1: case VK_ESCAPE: return "opening this menu";
+    case VK_F11: return "Fullscreen";
+    case VK_OEM_MINUS: case VK_OEM_PLUS: case VK_SUBTRACT: case VK_ADD: return "the mouse's sensitivity";
+    case VK_PRIOR: case VK_NEXT: case VK_CONTROL: return "the free camera";
+    case VK_DELETE: return "clearing this button";
+    }
+    if (host && host->binding)
+        for (int b = 0; b < HOS_KEY_N; b++)
+            for (int slot = 0; slot < 2; slot++)
+                if (host->binding(HOS_BIND_KEY, b, slot) == code) return snprintf(why, sizeof why, "the game's %s", control(b)), why;
+    return nullptr;
+}
+int retake_listening = 0;      // (1: Retake picture waits for its button)
+bool retake_armed = false;     // (once what started it was let go)
+constexpr const char* kTeleportPicturesLine =   // (the Teleport row's line under its help: where the pictures come from)
+    "Each place shows a picture from your own game, taken the first time Link stays at the location for a few seconds with this menu closed.";
+constexpr const char* kRetakeHelp = "Not happy with a place's picture?\nTake a new one where Link is standing.";
+constexpr const char* kRetakeTip = "Free camera reaches views Link can't.";   // (the Retake picture help's gold line)
+char retake_line[160] = "";   // (the line under Retake picture's help: how to use its button; none while it waits for one)
+void retake_help_now() {
+    if (retake_listening) snprintf(retake_help, sizeof retake_help, "Press the key, mouse button or controller button to use. "
+                                   "Esc cancels, Delete clears.");
+    else snprintf(retake_help, sizeof retake_help, "%s", kRetakeHelp);
+    if (retake_listening) retake_line[0] = 0;
+    else if (!opts.retake_key) snprintf(retake_line, sizeof retake_line, "Choose a button here, then press it in play.");
+    else snprintf(retake_line, sizeof retake_line, "Press %s in play to take it.", retake_name(opts.retake_key));
 }
 int page = 0;          // 0 the options, 1 the controls, 3 the teleport list, 4 the inventory, 5 the restart question (2: was the
                        // debug tools' own page, now on the Debug tab)
@@ -3585,10 +3730,11 @@ float mic_help_font_size(ui::Ctx& c, const char* help, float width, float height
         if (!help || ui::para(c, c.f.body, px * c.s, ImVec2(), 0, help, width, false) <= height) return px * c.s;
     return 14 * c.s;
 }
-/// The help box from (x0, y0) to x1: a title, the help, a line set off by a bar, a gold line at its foot. min_h: its height at
-/// least (the tallest help the page can have, so it does not jump)
+/// The help box from (x0, y0) to x1: a title, the help, a line set off by a bar, a tip (a gold line under the text), a gold
+/// line at its foot. min_h: its height at least (the tallest help the page can have, so it does not jump)
 void help_box(ui::Ctx& c, float x0, float x1, float y0, const char* title, const char* help, const char* hint, const char* gold_line,
-              float min_h = 0, bool after_restart = false, float y_min = 0, float y_max = FLT_MAX, bool microphone = false) {
+              float min_h = 0, bool after_restart = false, float y_min = 0, float y_max = FLT_MAX, bool microphone = false,
+              const char* tip = nullptr) {
     // (y_max: the box ends above it, the prompt strip's top: moved up as far as y_min (under the banner) when it is taller than
     // the room below y0, its reserved height (min_h) given up first, its text cut at its foot only if it still does not fit)
     const float s = c.s, w = x1 - x0 - 48 * s;
@@ -3598,9 +3744,11 @@ void help_box(ui::Ctx& c, float x0, float x1, float y0, const char* title, const
     const float hh = hint ? ui::para(c, c.f.body, 16 * s, ImVec2(), 0, hint, w - 18 * s, false) : 0;
     const float note = after_restart ? 30 * s : 0;
     const float fixed = 22 * s + (title ? 32 * s : 0) + note + (gold_line ? 52 * s : 0) + 22 * s;
-    const float help_px = microphone ? mic_help_font_size(c, help, w, y_max - y_min - fixed - meter_h - (hint ? 14 * s + hh : 0)) : 18 * s;
+    const float help_px = microphone ? mic_help_font_size(c, help, w, y_max - y_min - fixed - meter_h - (hint ? 14 * s + hh : 0)
+                                                                   - (tip ? 52 * s : 0)) : 18 * s;
     const float th = help ? ui::para(c, c.f.body, help_px, ImVec2(), 0, help, w, false) : 0;
-    const float text_h = th + (hint ? 14 * s + hh : 0) + meter_h;
+    const float words_h = th + (hint ? (help ? 14 * s : 0) + hh : 0);   // (no help: the hint in its place)
+    const float text_h = words_h + meter_h + (tip ? 52 * s : 0);   // (the tip in the text's room: the box keeps its height)
     float body = std::max(min_h, text_h);
     if (y0 + fixed + body > y_max) y0 = std::max(y_min, y_max - fixed - body);
     if (y0 + fixed + body > y_max) body = std::max(text_h, y_max - y0 - fixed);
@@ -3620,9 +3768,15 @@ void help_box(ui::Ctx& c, float x0, float x1, float y0, const char* title, const
     }
     if (help) ui::para(c, c.f.body, help_px, ImVec2(x0 + 24 * s, y), ui::kInk, help, w);
     if (hint) {
-        const float hy = y + th + 14 * s;
+        const float hy = y + (help ? th + 14 * s : 0);
         c.d->AddRectFilled(ImVec2(x0 + 24 * s, hy + 2 * s), ImVec2(x0 + 26.5f * s, hy + hh - 2 * s), ui::kAccent, s);
         ui::para(c, c.f.body, 16 * s, ImVec2(x0 + 40 * s, hy), ui::kSoft, hint, w - 18 * s);
+    }
+    if (tip) {
+        const float ty = y + words_h + 20 * s;
+        c.d->AddLine(ImVec2(x0 + 24 * s, ty), ImVec2(x1 - 24 * s, ty), ui::alpha(ui::kEdge, 0.8f), std::max(1.0f, s));
+        ui::diamond(c, ImVec2(x0 + 29 * s, ty + 20 * s), 4 * s, ui::kGoldHi);
+        ui::text_mid(c, c.f.strong, 16 * s, x0 + 42 * s, ty + 20 * s, ui::kGoldHi, tip);
     }
     if (gold_line) {
         y = y0 + 22 * s + (title ? 32 * s : 0) + note + body + 20 * s;
@@ -3770,8 +3924,8 @@ std::string restart_line(ui::Ctx& c, float px, float width) {
 /// and Change quantity are not shown (the Inventory page edits every amount)
 struct DebugGroup { const char* title; int from, to; };   // (debug_tools_order[from, to))
 // (-1 is the saved Damage taken option, not a cheat action: beside Heart protection in Player)
-constexpr int debug_tools_order[] = {0, -1, 1, 11, 9, 10, 8, 2, 3, 7, 4};
-constexpr DebugGroup debug_groups[] = {{"Player", 0, 6}, {"Travel", 6, 9}, {"Camera & world", 9, 11}};
+constexpr int debug_tools_order[] = {0, -1, 1, 11, 9, 10, 8, 13, 2, 3, 7, 4};
+constexpr DebugGroup debug_groups[] = {{"Player", 0, 6}, {"Travel", 6, 10}, {"Camera & world", 10, 12}};
 constexpr int kDebugGroups = sizeof debug_groups / sizeof debug_groups[0];
 constexpr int kDebugGeneralRows = 2;
 constexpr int kDebugTools = sizeof debug_tools_order / sizeof debug_tools_order[0];
@@ -3829,6 +3983,8 @@ void draw_debug_rows(ui::Ctx& c, float cx0, float cx1, float top, float bottom, 
             for (int v = r.lo; v <= r.hi; v += r.step) w = std::max(w, ui::size_of(c.f.strong, px, r.text(v)).x);
             return w + (tight ? 56 : 68) * s;
         }
+        if (r.cheat == 13)   // (Retake picture: a long button name, or the prompt while it listens)
+            return ui::size_of(c.f.strong, px, "Right stick press").x + 60 * s;
         if (r.cheat == 0 || r.cheat == 1 || r.cheat == 7 || r.value) return halves_w + pad;
         if (is_share_row(r)) return ui::size_of(c.f.strong, px, "Not saved").x + (tight ? 56 : 60) * s;   // (Save, Saved, Not saved)
         if (is_laptop_row(r)) return ui::size_of(c.f.strong, px, "Applied").x + (tight ? 56 : 60) * s;   // (Apply, Applied)
@@ -3909,6 +4065,8 @@ void draw_debug_rows(ui::Ctx& c, float cx0, float cx1, float top, float bottom, 
             choice_cell(c, va, vb, laptop_applied ? "Applied" : "Apply", selected, false, false);
         } else if (r.cheat == 0 || r.cheat == 1 || r.cheat == 7) {
             halves_cell(c, va, vb, "Off", "On", cheat_value(r.cheat) == "On", selected, false);
+        } else if (r.cheat == 13) {   // (Retake picture: its button, or the prompt while it waits)
+            choice_cell(c, va, vb, retake_listening ? "Press a button..." : retake_name(opts.retake_key), selected, false, false);
         } else if (age_shown(r.cheat)) {   // (Link's age now: the other half switches)
             halves_cell(c, va, vb, "Kid", "Adult", link_age.load(std::memory_order_relaxed) == 1, selected, false);
         } else {
@@ -4125,7 +4283,10 @@ void draw_options(ui::Ctx& c) {
     if (is_nfc_scan(selr)) hint = nfc_scan_says(-1);
     if (is_share_row(selr) && !share_said.empty()) hint = share_said.c_str();   // (what the last save did)
     if (&selr == &rows[kBugReportRow]) hint = bug_report_hint();   // (the Bug report: where it was saved, or why not)
+    if (cur_tab == TAB_DEBUG && selr.cheat == 8) hint = kTeleportPicturesLine;
+    if (cur_tab == TAB_DEBUG && selr.cheat == 13 && retake_line[0]) hint = retake_line;
     const std::string pending_line = (cur_tab == TAB_GRAPHICS || cur_tab == TAB_DEBUG) && restart_pending() ? restart_line(c, 16 * s, hx1 - hx0 - 66 * s) : "";
+    const char* tip = cur_tab == TAB_DEBUG && selr.cheat == 13 && !retake_listening ? kRetakeTip : nullptr;
     static float help_tall = 0, help_tall_w = 0;
     static std::string help_said;   // (Save my pipeline list's line as measured: measured again when it changes)
     if (help_tall_w != hx1 - hx0 || help_said != share_said)
@@ -4161,6 +4322,7 @@ void draw_options(ui::Ctx& c) {
         if (cur_tab == TAB_MOTION || cur_tab == TAB_FPS_DEV) prompt_list[prompts_n++] = {ui::kBack, "Back"};   // (Esc: to Controls, or Gameplay)
         else {
             prompt_list[prompts_n++] = {ui::kTabs, "Tabs"}, prompt_list[prompts_n++] = {ui::kBack, "Close"};
+            if (retake_listening) prompt_list[0] = {ui::kBack, "Cancel"}, prompts_n = 1;   // (waiting for a button: Esc only, as on Controls)
         }
     }
     const float bar_top = ui::prompt_bar_top(c);   // (the strip itself drawn last, over all: below)
@@ -4171,10 +4333,10 @@ void draw_options(ui::Ctx& c) {
                                       (bottom - hh) * (mic_help ? 0.65f : 0.5f));
         bottom = std::min(bar_top, c.h - c.safe) - help_h - 16 * s;
         help_box(c, hx0, hx1, bottom + 8 * s, selr.name, selr.help, hint, pending_line.empty() ? nullptr : pending_line.c_str(), help_tall,
-                 after, bottom + 8 * s, bar_top - 10 * s, mic_help);
+                 after, bottom + 8 * s, bar_top - 10 * s, mic_help, tip);
     } else {
         help_box(c, hx0, hx1, std::max(hh + 26 * s, c.h * 0.30f), selr.name, selr.help, hint,
-                 pending_line.empty() ? nullptr : pending_line.c_str(), help_tall, after, hh + 18 * s, bar_top - 12 * s, mic_help);
+                 pending_line.empty() ? nullptr : pending_line.c_str(), help_tall, after, hh + 18 * s, bar_top - 12 * s, mic_help, tip);
     }
     const float rh = 40 * s, pitch = 48 * s, top = hh + 24 * s, rx0 = cx0 + 44 * s, rx1 = cx1 - 44 * s, split = rx0 + (rx1 - rx0) * 0.55f;
     if (cur_tab == TAB_DEBUG) {   // (the Debug tab: its own layout of the same rows)
@@ -4539,116 +4701,477 @@ void draw_inventory(ui::Ctx& c) {
     ui::prompt_bar(c, prompts, prompts_n);   // (the prompts, on top of the help and the cards)
 }
 
+// (the Teleport page's pictures: the screenshots taken in play (vk_replay.cpp), one file a place in the game folder's
+// teleport_pictures folder; nothing is shipped. The files are read and written by a worker thread of their own (picture_worker),
+// never by the replay's, the game's or the menu's: a picture is 389 KB, and a present must not wait on a disk. One texture
+// shows the chosen one, its pixels swapped when the choice changes: the UI's descriptor pool holds 16 textures, not one a place)
+struct TeleportPicture {
+    uint32_t w = 0, h = 0;
+    std::vector<unsigned char> rgba;
+};
+std::map<std::string, TeleportPicture> teleport_captures;   // (by name: a place's key, or a map's from before places; read or taken. std::map: its nodes stay put)
+std::map<std::string, int> teleport_files;   // (by name: 1 its file being read, 2 read: in teleport_captures, or none on disk)
+std::mutex teleport_captures_mu;   // (both maps and teleport_tex_shows: the worker's thread and the menu's)
+std::atomic<int> teleport_capture_want{-1};
+std::atomic<int> teleport_map_now{-1};   // (the Teleport place nearest Link, as the game side says: what a retake takes)
+int teleport_map_now_value() { return teleport_map_now.load(std::memory_order_relaxed); }
+std::atomic<int64_t> notice_until{0};   // (a line over the game while the menu is closed: a screenshot taken)
+char notice_text[96];
+ImTextureData* teleport_tex = nullptr;
+const TeleportPicture* teleport_tex_shows = nullptr;
+/// Screenshots are taken only for the people who use the page: while the Debug tools, the Teleport page's tab, are on
+bool teleport_captures_on() { return cheats_on(); }
+/// A file in the game folder, beside the executable (\\ on Windows, / on Linux: as ini_path), or "" (logged) when unknown
+std::string game_folder_file(const char* name) {
+    char exe[MAX_PATH];
+    const DWORD n = game_module_path(exe, MAX_PATH);
+    const std::string path(exe, n && n < MAX_PATH ? n : 0);
+    const size_t slash = path.find_last_of("\\/");
+    if (slash == std::string::npos) {
+        logf("menu: no game folder for %s", name);
+        return "";
+    }
+    return path.substr(0, slash + 1) + name;
+}
+/// A picture's file, teleport_pictures/<name>.bin in the game folder (a place's key, or a map's for the pictures taken before
+/// places), or "" when the folder is unknown
+std::string teleport_picture_path(const std::string& map) {
+    const std::string dir = game_folder_file("teleport_pictures");
+    return dir.empty() ? "" : dir + "/" + map + ".bin";
+}
+// A picture file: 'FTP2', width, height, then its RGB (no alpha: a picture is opaque). 480x270: 389 KB
+constexpr char kPictureMagic[4] = {'F', 'T', 'P', '2'};
+bool read_picture_file(const std::string& path, TeleportPicture& p) {
+    FILE* f = path.empty() ? nullptr : fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char magic[4];
+    uint32_t wh[2];
+    bool ok = fread(magic, 1, 4, f) == 4 && !memcmp(magic, kPictureMagic, 4) && fread(wh, 4, 2, f) == 2 && wh[0] &&
+              wh[0] <= 2048 && wh[1] && wh[1] <= 2048;
+    std::vector<unsigned char> rgb;
+    if (ok) {
+        rgb.resize((size_t)wh[0] * wh[1] * 3);
+        ok = fread(rgb.data(), 1, rgb.size(), f) == rgb.size();
+    }
+    fclose(f);
+    if (!ok) {
+        logf("menu: %s is no Teleport picture, left out", path.c_str());
+        return false;
+    }
+    p.w = wh[0], p.h = wh[1];
+    p.rgba.resize((size_t)p.w * p.h * 4);
+    for (size_t i = 0, n = (size_t)p.w * p.h; i < n; ++i)
+        p.rgba[i * 4] = rgb[i * 3], p.rgba[i * 4 + 1] = rgb[i * 3 + 1], p.rgba[i * 4 + 2] = rgb[i * 3 + 2], p.rgba[i * 4 + 3] = 255;
+    return true;
+}
+bool write_picture_file(const std::string& path, const TeleportPicture& p) {
+    if (path.empty()) return false;
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+    std::vector<unsigned char> rgb((size_t)p.w * p.h * 3);
+    for (size_t i = 0, n = (size_t)p.w * p.h; i < n; ++i)
+        rgb[i * 3] = p.rgba[i * 4], rgb[i * 3 + 1] = p.rgba[i * 4 + 1], rgb[i * 3 + 2] = p.rgba[i * 4 + 2];
+    FILE* f = fopen((path + ".tmp").c_str(), "wb");
+    if (!f) return false;
+    const uint32_t wh[2] = {p.w, p.h};
+    fwrite(kPictureMagic, 1, 4, f), fwrite(wh, 4, 2, f), fwrite(rgb.data(), 1, rgb.size(), f);
+    bool ok = !ferror(f);
+    ok = fclose(f) == 0 && ok;
+    if (ok) std::filesystem::rename(path + ".tmp", path, ec);   // (over the old one, on either platform)
+    return ok && !ec;
+}
+// The worker's jobs: read a picture's file; Link has stayed near a place (its picture wanted when it has none, here or on
+// disk); keep and write a picture taken; read the places' data (teleport_places.bin)
+struct PictureJob {
+    enum Kind { Read, Arrived, Store, Places } kind = Read;
+    int place = -1;     // (Arrived, Store: a Teleport place of oot_tp_places)
+    std::string name;   // (Read: a picture's name: a place's key, or a legacy place's map)
+    TeleportPicture pic;
+};
+std::mutex picture_jobs_mu;
+std::condition_variable picture_jobs_cv;
+std::deque<PictureJob> picture_jobs;
+OotTpPlaceData teleport_places_file[OOT_TP_PLACES];   // (teleport_places.bin, read by the worker once)
+std::atomic<bool> teleport_places_ready{false};
+/// The picture of this name read into teleport_captures when its file is there; whether it has one now. On the worker
+bool picture_read_now(const std::string& name) {
+    {
+        std::lock_guard lk(teleport_captures_mu);
+        if (teleport_captures.count(name)) return true;
+        if (teleport_files[name] == 2) return false;
+    }
+    TeleportPicture p;
+    const bool have = read_picture_file(teleport_picture_path(name), p);
+    std::lock_guard lk(teleport_captures_mu);
+    if (have && !teleport_captures.count(name)) teleport_captures[name] = std::move(p);
+    teleport_files[name] = 2;
+    return teleport_captures.count(name) != 0;
+}
+/// Whether place i has a picture: its own, or for the old Teleport's arrival place (legacy) its map's, taken before pictures
+/// were a place's. On the worker
+bool place_picture_read_now(int i) {
+    const OotTpPlace& place = oot_tp_places[i];
+    return picture_read_now(place.key) || (place.legacy && picture_read_now(place.banc));
+}
+void picture_worker() {
+    for (;;) {
+        PictureJob j;
+        {
+            std::unique_lock lk(picture_jobs_mu);
+            picture_jobs_cv.wait(lk, [] { return !picture_jobs.empty(); });
+            j = std::move(picture_jobs.front());
+            picture_jobs.pop_front();
+        }
+        if (j.kind == PictureJob::Read) {
+            picture_read_now(j.name);
+        } else if (j.kind == PictureJob::Places) {
+            const int found = oot_tp_places_read(game_folder_file("teleport_places.bin").c_str(), teleport_places_file);
+            teleport_places_ready.store(true, std::memory_order_release);
+            logf("menu: Teleport places: %d of %d from teleport_places.bin", found, OOT_TP_PLACES);
+        } else if (j.kind == PictureJob::Arrived) {
+            if (!place_picture_read_now(j.place)) teleport_capture_want.store(j.place, std::memory_order_relaxed);
+        } else {
+            const OotTpPlace& place = oot_tp_places[j.place];
+            for (size_t i = 3; i < j.pic.rgba.size(); i += 4) j.pic.rgba[i] = 255;   // (opaque, whatever the picture's alpha held)
+            const bool saved = write_picture_file(teleport_picture_path(place.key), j.pic);
+            int count;
+            {
+                std::lock_guard lk(teleport_captures_mu);
+                TeleportPicture& p = teleport_captures[place.key];
+                p = std::move(j.pic);
+                teleport_files[place.key] = 2;
+                if (teleport_tex_shows == &p) teleport_tex_shows = nullptr;   // (sent again if it is the one shown)
+                count = (int)teleport_captures.size();
+            }
+            logf("menu: Teleport screenshot of %s (%s) taken (%d in memory)%s", place.label, place.key, count,
+                 saved ? "" : "; not saved");
+            if (saved) {
+                snprintf(notice_text, sizeof notice_text, "Teleport picture saved");
+                notice_until.store(prof_now() + 2500000000LL, std::memory_order_relaxed);
+            }
+        }
+    }
+}
+void picture_job(PictureJob&& j) {
+    static std::once_flag started;
+    std::call_once(started, [] { std::thread(picture_worker).detach(); });   // (it lives as long as the game)
+    {
+        std::lock_guard lk(picture_jobs_mu);
+        picture_jobs.push_back(std::move(j));
+    }
+    picture_jobs_cv.notify_one();
+}
+/// Whether the picture file of this name has been read; if it was never asked for, the worker is asked to. Under
+/// teleport_captures_mu
+bool teleport_file_read(const std::string& name) {
+    int& state = teleport_files[name];
+    if (state == 2) return true;
+    if (state == 0) {
+        state = 1;
+        PictureJob j;
+        j.kind = PictureJob::Read, j.name = name;
+        picture_job(std::move(j));
+    }
+    return false;
+}
+/// The picture place i shows: its own screenshot; for the old Teleport's arrival place (legacy), else its map's from before
+/// pictures were a place's; else none (the page says one comes). *reading: none yet because a file is still being read.
+/// Under teleport_captures_mu
+const TeleportPicture* teleport_choose(int i, bool* reading) {
+    *reading = false;
+    if (i < 0 || i >= OOT_TP_PLACES) return nullptr;
+    const OotTpPlace& place = oot_tp_places[i];
+    const char* const names[2] = {place.key, place.legacy ? place.banc : nullptr};
+    for (const char* name : names)
+        if (name) {
+            const auto it = teleport_captures.find(name);
+            if (it != teleport_captures.end()) return &it->second;
+            if (!teleport_file_read(name)) return *reading = true, nullptr;   // (not the map's while the place's own comes)
+        }
+    return nullptr;
+}
+/// The places' data from the player's dump (teleport_places.bin): the story tag. Read by the worker the first time it is
+/// asked for; until then, no place has one
+const OotTpPlaceData* teleport_places_data() {
+    static const OotTpPlaceData none[OOT_TP_PLACES] = {};
+    static std::once_flag asked;
+    std::call_once(asked, [] {
+        PictureJob j;
+        j.kind = PictureJob::Places;
+        picture_job(std::move(j));
+    });
+    return teleport_places_ready.load(std::memory_order_acquire) ? teleport_places_file : none;
+}
+/// Whether place i has a screenshot (the gold dot in its card); one not read yet is asked for, and has its dot once read
+bool teleport_has_capture(int i) {
+    std::lock_guard lk(teleport_captures_mu);
+    bool reading;
+    return teleport_choose(i, &reading) != nullptr;
+}
+/// The picture of place i, in the page's one texture, or null (*reading: its file not read yet)
+ImTextureData* teleport_picture(int i, bool* reading) {
+    std::lock_guard lk(teleport_captures_mu);
+    const TeleportPicture* pic = teleport_choose(i, reading);
+    if (!pic) return nullptr;
+    if (teleport_tex && (teleport_tex->Width != (int)pic->w || teleport_tex->Height != (int)pic->h)) {
+        static const TeleportPicture* said = nullptr;   // (once a picture: the page is drawn every frame)
+        if (said != pic) said = pic, logf("menu: a Teleport picture is %ux%u, not the texture's %dx%d: not shown", pic->w, pic->h,
+                                          teleport_tex->Width, teleport_tex->Height);
+        return nullptr;
+    }
+    if (!teleport_tex) {
+        teleport_tex = IM_NEW(ImTextureData)();
+        teleport_tex->Create(ImTextureFormat_RGBA32, (int)pic->w, (int)pic->h);
+        teleport_tex->UseColors = true;
+        ImGui::RegisterUserTexture(teleport_tex);
+    }
+    if (teleport_tex_shows != pic) {
+        memcpy(teleport_tex->GetPixels(), pic->rgba.data(), pic->rgba.size());
+        teleport_tex_shows = pic;
+        if (teleport_tex->Status == ImTextureStatus_OK) {   // (made already: its pixels sent again)
+            const ImTextureRect all = {0, 0, (unsigned short)pic->w, (unsigned short)pic->h};
+            teleport_tex->Updates.clear();
+            teleport_tex->Updates.push_back(all);
+            teleport_tex->UpdateRect = all;
+            teleport_tex->SetStatus(ImTextureStatus_WantUpdates);
+        }
+    }
+    return teleport_tex;
+}
+
+/// A line centred on cx, its first line's middle at y; when wider than room, in two lines of about the same width, cut at the
+/// space nearest its middle (dropped), or in a text without spaces (Japanese, Chinese) at the character nearest it. The text
+/// is the menu's English: the language's own is measured and cut (the pieces are drawn as they are)
+void balanced_centre(ui::Ctx& c, ImFont* f, float px, float cx, float y, float room, ImU32 col, const char* english) {
+    const std::string t = i18n::tr(english);
+    if (ui::size_of(f, px, t.c_str()).x <= room) {
+        ui::text_mid_centre(c, f, px, cx, y, col, t.c_str());
+        return;
+    }
+    const bool spaced = t.find(' ') != std::string::npos;
+    const std::vector<size_t> at = char_starts(t);
+    size_t best = 0, skip = 0;
+    float diff = FLT_MAX;
+    for (size_t k = 1; k + 1 < at.size(); ++k) {
+        const size_t cut = at[k];
+        if (spaced && t[cut] != ' ') continue;
+        const size_t next = spaced ? cut + 1 : cut;
+        float d = std::fabs(ui::size_of(f, px, t.substr(0, cut).c_str()).x - ui::size_of(f, px, t.substr(next).c_str()).x);
+        if (spaced) {   // (a word of one or two letters, "at", "a", "de", goes down with the word it leads, not left at the end)
+            const size_t word = t.rfind(' ', cut - 1);
+            if (cut - (word == std::string::npos ? 0 : word + 1) <= 2) d += 4 * px;
+        } else {   // (Japanese, Chinese: a cut after a particle or a comma, not inside a word, unless none is near the middle)
+            static const char* const after[] = {"に", "を", "が", "は", "で", "と", "の", "も", "へ", "、", "，", "。"};
+            bool good = false;
+            for (const char* a : after) good |= cut >= strlen(a) && !t.compare(cut - strlen(a), strlen(a), a);
+            if (!good) d += 4 * px;
+        }
+        if (d < diff) diff = d, best = cut, skip = next - cut;
+    }
+    if (!best) {
+        ui::text_mid_centre(c, f, px, cx, y, col, t.c_str());
+        return;
+    }
+    ui::text_mid_centre(c, f, px, cx, y, col, t.substr(0, best).c_str());
+    ui::text_mid_centre(c, f, px, cx, y + px * 1.3f, col, t.substr(best + skip).c_str());
+}
+
+/// The Teleport page: on the left, Kid | Adult above that age's areas under their regions, then the chosen area's places;
+/// on the right, the place's picture and help. Travel asks first, in a box over the page.
 void draw_teleport(ui::Ctx& c) {
     const float s = c.s;
-    char count[32];
-    snprintf(count, sizeof count, "%d of %d", teleport_choice + 1, kTeleports);
+    const auto& areas = tp_areas_of(tp_age);
+    tp_area[tp_age] = std::clamp(tp_area[tp_age], 0, (int)areas.size() - 1);
+    const OotTpArea& area = tp_area_now();
+    tp_place = std::clamp(tp_place, 0, area.count - 1);
+    const int place = area.first + tp_place;
+    char count[96];
+    snprintf(count, sizeof count, "%s · %d of %d", area.title, tp_place + 1, area.count);
     const float hh = title_banner(c, "Teleport", count);
     float cx0, cx1, hx0, hx1;
     bool narrow;
     columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
     column(c, cx0, cx1, hh);
-    const ui::Prompt prompts[] = {{ui::kUpDown, "Move"}, {ui::kLeftRight, "Move"}, {ui::kTabs, "Section"},
-        {ui::kConfirm, "Travel"}, {ui::kBack, "Back"}};
-    const float bar = ui::prompt_bar_top(c);   // (the strip itself drawn last, over all: below)
-    const float left = cx0 + 24 * s, right = cx1 - 24 * s, top = hh + 16 * s;
-    const float strip = 58 * s, detail = bar - 14 * s - strip;
-    const float bottom = std::max(top, detail - 6 * s), gap = 10 * s, pitch = 48 * s, head = 40 * s;
-    const char* const note = teleport_notes[teleport_choice];
+    const float bar = ui::prompt_bar_top(c);
+    const float left = cx0 + 24 * s, right = cx1 - 24 * s, top = hh + 16 * s, bottom = bar - 12 * s;
+    const float gap = 18 * s, split = left + (right - left) * 0.47f;
+    const float ax0 = left, ax1 = split - gap * 0.5f, px0 = split + gap * 0.5f, px1 = right;
+
+    // (the place's picture, or the frame a screenshot fills; its help under it)
+    float help_top = std::max(hh + 26 * s, c.h * .30f);
+    bool reading = false;   // (the picture's file still being read: the empty frame, without its words, for those few frames)
+    if (ImTextureData* pic = narrow ? nullptr : teleport_picture(place, &reading)) {
+        // (the place's picture in a box of its own above the help, a thin gold edge round it)
+        const float pad = 12 * s, iw = hx1 - hx0 - 2 * pad, ih = iw * pic->Height / (float)pic->Width;
+        const ImVec2 a(hx0, hh + 26 * s), b(hx1, hh + 26 * s + ih + 2 * pad);
+        ui::box(c, a, b);
+        const ImVec2 ia(a.x + pad, a.y + pad), ib(b.x - pad, b.y - pad);
+        c.d->AddImageRounded(pic->GetTexRef(), ia, ib, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 3 * s);
+        c.d->AddRect(ia, ib, ui::alpha(ui::kAccent, 0.8f), 3 * s, 0, std::max(1.0f, 1.5f * s));
+        help_top = b.y + 14 * s;
+    } else if (!narrow) {
+        const float pad = 12 * s, ih = (hx1 - hx0 - 2 * pad) * 9 / 16;
+        const ImVec2 a(hx0, hh + 26 * s), b(hx1, hh + 26 * s + ih + 2 * pad);
+        ui::box(c, a, b);
+        const ImVec2 ia(a.x + pad, a.y + pad), ib(b.x - pad, b.y - pad);
+        c.d->AddRectFilled(ia, ib, ui::kCellDark, 3 * s);
+        c.d->AddRect(ia, ib, ui::alpha(ui::kEdge, 0.8f), 3 * s, 0, std::max(1.0f, 1.5f * s));
+        const float cx = (ia.x + ib.x) * 0.5f, cy = (ia.y + ib.y) * 0.5f;
+        if (!reading) {
+            ui::text_mid_centre(c, c.f.heading, 20 * s, cx, cy - 30 * s, ui::kInk, "No picture yet");
+            const float rule = 34 * s;   // (the sections' gold rule, a diamond in its middle)
+            c.d->AddLine(ImVec2(cx - rule - 9 * s, cy), ImVec2(cx - 9 * s, cy), ui::alpha(ui::kAccent, 0.8f), std::max(1.0f, s));
+            c.d->AddLine(ImVec2(cx + 9 * s, cy), ImVec2(cx + rule + 9 * s, cy), ui::alpha(ui::kAccent, 0.8f), std::max(1.0f, s));
+            ui::diamond(c, ImVec2(cx, cy), 4 * s, ui::kGoldHi);
+            balanced_centre(c, c.f.body, 15 * s, cx, cy + 26 * s, (ib.x - ia.x) * 0.7f, ui::kDim,
+                            "Taken the first time Link stays at this location for a few seconds.");
+        }
+        help_top = b.y + 14 * s;
+    }
+    char where[128];
+    snprintf(where, sizeof where, "%s · %s", area.title, i18n::tr(tp_age ? "Adult Link" : "Kid Link"));
     if (!narrow)
-        help_box(c, hx0, hx1, std::max(hh + 26 * s, c.h * .30f), teleport_names[teleport_choice],
-                 "Select a destination, then Travel (or Enter) to go to its map entrance. Link keeps his current age.", note, nullptr, 0,
-                 false, hh + 18 * s, bar - 12 * s);
-    // (as many columns as fit the longest name and its tag, at most 4; each section under its heading, the cards scrolled to
-    // keep the selected one in view)
-    static float card_w = 0, card_s = 0;
-    if (card_s != s) {
-        card_s = s, card_w = 0;
-        for (int i = 0; i < kTeleports; ++i)
-            card_w = std::max(card_w, ui::size_of(c.f.body, 17 * s, teleport_names[i]).x +
-                                          (teleport_notes[i] ? card_tag(c, 0, 0, teleport_notes[i], false) + 12 * s : 0));
-    }
-    teleport_columns = std::clamp((int)((right - left + gap) / (card_w + 36 * s + gap)), 1, 4);
-    const int cols = teleport_columns;
-    const float width = (right - left + gap) / cols;
-    // (the y of each section's heading and first row, from the top of the list)
-    float section_y[kTeleportSections + 1];
-    float total = 0;
-    for (int k = 0; k < kTeleportSections; ++k) {
-        section_y[k] = total;
-        const int n = teleport_section_end(k) - teleport_sections[k].first;
-        total += head + (n + cols - 1) / cols * pitch + (k + 1 < kTeleportSections ? 10 * s : 0);
-    }
-    section_y[kTeleportSections] = total;
-    auto card_y = [&](int i) {
-        const int k = teleport_section_of(i);
-        return section_y[k] + head + (i - teleport_sections[k].first) / cols * pitch;
+        help_box(c, hx0, hx1, help_top, oot_tp_places[place].label,
+                 "Choose Kid or Adult at the top of the list, then an area and a place. Travel asks before going.",
+                 teleport_places_data()[place].story ? "Reached in the game by a warp or a scene: arriving here may depend on how far the story is."
+                                            : nullptr, where,
+                 0, false, hh + 18 * s, bar - 12 * s);
+
+    // (a column of cards under a heading, scrolled to keep the chosen one in view; y0: the first card's top)
+    const float pitch = 44 * s, card_h = 36 * s, head_h = 36 * s;
+    auto scroll_to = [&](int col, float total, float view, float y0, float y1) {
+        float& at = tp_scroll[col];
+        float want = at;
+        if (teleport_wheel && col == tp_focus)   // (the wheel: this column moves, the choice stays)
+            tp_free[col] = (tp_free[col] < 0 ? at : tp_free[col]) - teleport_wheel * pitch, teleport_wheel = 0;
+        if (total <= view) want = 0;
+        else if (tp_free[col] >= 0) want = tp_free[col] = std::clamp(tp_free[col], 0.0f, total - view);
+        else {
+            if (y0 < want) want = y0;
+            if (y1 > want + view) want = y1 - view;
+            want = std::clamp(want, 0.0f, total - view);
+        }
+        at += (want - at) * ease_step;
+        if (std::fabs(want - at) < 0.5f) at = want;
+        return at;
     };
-    const float view = bottom - top;
-    teleport_page_rows = std::max(1, (int)(view / pitch) - 1);
-    float& at = teleport_scroll_px;
-    float& want = teleport_want_px;
-    if (teleport_wheel) want -= teleport_wheel * pitch, teleport_wheel = 0;   // (the wheel: the cards move, the choice stays)
-    if (total <= view) want = 0;
-    else if (!teleport_follow) want = std::clamp(want, 0.0f, total - view);
-    else {
-        const int k = teleport_section_of(teleport_choice);
-        const bool first_row = teleport_choice - teleport_sections[k].first < cols;
-        const float y0 = first_row ? section_y[k] : card_y(teleport_choice) - pitch * 0.5f, y1 = card_y(teleport_choice) + pitch * 1.5f;
-        if (y0 < want) want = y0;
-        if (y1 > want + view) want = y1 - view;
-        want = std::clamp(want, 0.0f, total - view);
-    }
-    at += (want - at) * ease_step;
-    if (std::fabs(want - at) < 0.5f) at = want;
-    if (total > view) scroll_bar(c, cx0 + 12 * s, top, bottom, (int)total, (int)view, at);
-    c.d->PushClipRect(ImVec2(left - 12 * s, top), ImVec2(right + 12 * s, bottom), true);
-    for (int k = 0; k < kTeleportSections; ++k) {
-        const float hy = top + section_y[k] - at + head * 0.5f;
-        if (hy > bottom + head || hy < top - head) continue;
-        ui::text_mid(c, c.f.heading, 20 * s, left, hy, ui::kInkBright, teleport_sections[k].name);
-        const float tw = ui::size_of(c.f.heading, 20 * s, teleport_sections[k].name).x;
-        char n_text[16];
-        snprintf(n_text, sizeof n_text, "%d", teleport_section_end(k) - teleport_sections[k].first);
-        const float nw = ui::size_of(c.f.body, 15 * s, n_text).x;
-        ui::text_mid(c, c.f.body, 15 * s, right - nw, hy, ui::kSoft, n_text);
-        c.d->AddLine(ImVec2(left + tw + 14 * s, hy + s), ImVec2(right - nw - 12 * s, hy + s), ui::alpha(ui::kAccent, 0.45f),
-                     std::max(1.0f, s));
-    }
-    for (int i = 0; i < kTeleports; ++i) {
-        const int k = teleport_section_of(i), cell = i - teleport_sections[k].first;
-        const ImVec2 a(left + cell % cols * width, top + card_y(i) - at);
-        const ImVec2 b(a.x + width - gap, a.y + pitch - 8 * s);
-        if (b.y < top || a.y > bottom) continue;
-        const bool selected = i == teleport_choice;
-        c.d->AddRectFilled(a, b, selected ? ui::kCellNameSel : ui::kCellName, 3 * s);
-        c.d->AddRect(a, b, ui::kEdge, 3 * s, std::max(1.0f, s));
-        if (selected) c.d->AddRectFilled(a, ImVec2(a.x + 4 * s, b.y), ui::kGoldHi);
-        float name_end = b.x - 10 * s;
-        if (teleport_notes[i]) name_end -= card_tag(c, b.x - 8 * s, (a.y + b.y) * 0.5f, teleport_notes[i]) + 8 * s;
-        c.d->PushClipRect(a, ImVec2(name_end, b.y), true);
-        ui::text_mid(c, selected ? c.f.strong : c.f.body, 17 * s, a.x + 16 * s, (a.y + b.y) * 0.5f, selected ? ui::kInkBright : ui::kInk,
-                     teleport_names[i]);
+    auto card = [&](ImVec2 a, ImVec2 b, const char* text, bool chosen, bool focus, const char* right_text, int dot, int hit,
+                    const char* tag = nullptr) {
+        // (chosen in the column with the focus: lit, the gold bar; chosen elsewhere: a gold edge, so the column shows its choice)
+        const bool lit = chosen && focus;
+        c.d->AddRectFilled(a, b, lit ? ui::kCellNameSel : ui::kCellName, 3 * s);
+        c.d->AddRect(a, b, chosen && !focus ? ui::alpha(ui::kAccent, 0.9f) : ui::kEdge, 3 * s, 0, std::max(1.0f, s));
+        if (lit) c.d->AddRectFilled(a, ImVec2(a.x + 4 * s, b.y), ui::kGoldHi);
+        float end = b.x - 12 * s;
+        const float my = (a.y + b.y) * 0.5f;
+        if (right_text) {
+            const float w = ui::size_of(c.f.body, 14 * s, right_text).x;
+            ui::text_mid(c, c.f.body, 14 * s, end - w, my, ui::kSoft, right_text);
+            end -= w + 10 * s;
+        }
+        if (dot >= 0) {   // (a picture of the place: a gold dot; none yet: a ring)
+            const ImVec2 d(end - 4 * s, my);
+            if (dot) c.d->AddCircleFilled(d, 3.5f * s, ui::kGoldHi);
+            else c.d->AddCircle(d, 3.5f * s, ui::kDim, 0, std::max(1.0f, s));
+            end -= 16 * s;
+        }
+        if (tag) end -= card_tag(c, end, my, tag) + 8 * s;   // (story: a place the game reaches by a warp or a scene)
+        c.d->PushClipRect(a, ImVec2(end, b.y), true);
+        ui::text_mid(c, lit ? c.f.strong : c.f.body, 16 * s, a.x + 14 * s, my, lit ? ui::kInkBright : ui::kInk, text);
         c.d->PopClipRect();
-        if (selected) ui::glow(c, a, b);
-        hits.add(a.x, std::max(a.y, top), b.x, std::min(b.y, bottom), menu_hit::kListLine, i);
+        if (lit) ui::glow(c, a, b);
+        hits.add(a.x, a.y, b.x, b.y, menu_hit::kListLine, hit);
+    };
+
+    // (Kid | Adult, above the areas)
+    const ImVec2 sa(ax0, top), sb(ax1, top + 40 * s);
+    halves_cell(c, sa, sb, "Kid", "Adult", tp_age == 1, tp_focus == 0 && tp_on_age, false);
+    const float mid = (sa.x + sb.x) * 0.5f;
+    hits.add(sa.x, sa.y, mid, sb.y, menu_hit::kListLine, 3000);
+    hits.add(mid, sa.y, sb.x, sb.y, menu_hit::kListLine, 3001);
+
+    // (the areas, under their regions)
+    const float list_top = top + 40 * s + 16 * s, view = bottom - list_top;
+    std::vector<float> area_y(areas.size());
+    float total = 0;
+    for (int k = 0; k < (int)areas.size(); ++k) {
+        if (k == 0 || oot_tp_areas[areas[k]].region != oot_tp_areas[areas[k - 1]].region) total += (k ? 8 * s : 0) + head_h;
+        area_y[k] = total, total += pitch;
+    }
+    const int ka = tp_area[tp_age];
+    float at = scroll_to(0, total, view, area_y[ka] - (ka == 0 || oot_tp_areas[areas[ka]].region != oot_tp_areas[areas[ka - 1]].region ? head_h : 0),
+                         area_y[ka] + pitch);
+    if (total > view) scroll_bar(c, cx0 + 12 * s, list_top, bottom, (int)total, (int)view, at);
+    c.d->PushClipRect(ImVec2(ax0 - 4 * s, list_top), ImVec2(ax1 + 4 * s, bottom), true);
+    for (int k = 0; k < (int)areas.size(); ++k) {
+        const OotTpArea& a = oot_tp_areas[areas[k]];
+        const float y = list_top + area_y[k] - at;
+        if (k == 0 || a.region != oot_tp_areas[areas[k - 1]].region) {   // (the region's heading, a gold rule after it)
+            const float hy = y - head_h * 0.5f;
+            const char* name = oot_tp_regions[a.region];
+            ui::text_mid(c, c.f.heading, 17 * s, ax0, hy, ui::kInkBright, name);
+            const float tw = ui::size_of(c.f.heading, 17 * s, name).x;
+            if (ax0 + tw + 12 * s < ax1)
+                c.d->AddLine(ImVec2(ax0 + tw + 12 * s, hy + s), ImVec2(ax1, hy + s), ui::alpha(ui::kAccent, 0.45f), std::max(1.0f, s));
+        }
+        if (y + card_h < list_top || y > bottom) continue;
+        char n[8];
+        snprintf(n, sizeof n, "%d", a.count);
+        card(ImVec2(ax0, y), ImVec2(ax1, y + card_h), a.title, k == ka, tp_focus == 0 && !tp_on_age, n, -1, 1000 + k);
     }
     c.d->PopClipRect();
-    if (detail >= top) {   // (the selection, its section and note, and Travel: what Enter does)
-        c.d->AddLine(ImVec2(left, detail), ImVec2(right, detail), ui::alpha(ui::kEdge, 0.8f));
-        const float my = detail + strip * 0.5f + 2 * s;
-        const float bw = ui::size_of(c.f.strong, 20 * s, "Travel").x + 56 * s;
-        const ImVec2 a(right - bw, my - 18 * s), b(right, my + 18 * s);
-        c.d->PushClipRect(ImVec2(left, detail), ImVec2(a.x - 12 * s, detail + strip), true);
-        ui::text_mid(c, c.f.strong, 18 * s, left, my - 10 * s, ui::kInkBright, teleport_names[teleport_choice]);
-        char where[64];
-        snprintf(where, sizeof where, note ? "%s · %s" : "%s", teleport_sections[teleport_section_of(teleport_choice)].name, note);
-        ui::text_mid(c, c.f.body, 15 * s, left, my + 12 * s, ui::kAccent, where);
-        c.d->PopClipRect();
-        ui::button(c, a, b, "Travel", false);
-        hits.add(a.x, a.y, b.x, b.y, menu_hit::kButton, 0);
+
+    // (the area's places, under its name)
+    {
+        const float hy = top + 20 * s;
+        ui::text_mid(c, c.f.heading, 17 * s, px0, hy, ui::kInkBright, area.title);
+        const float tw = ui::size_of(c.f.heading, 17 * s, area.title).x;
+        if (px0 + tw + 12 * s < px1)
+            c.d->AddLine(ImVec2(px0 + tw + 12 * s, hy + s), ImVec2(px1, hy + s), ui::alpha(ui::kAccent, 0.45f), std::max(1.0f, s));
     }
-    ui::prompt_bar(c, prompts, 5);   // (the prompts, on top of the help and the cards)
+    const float ptotal = area.count * pitch;
+    const float pat = scroll_to(1, ptotal, view, tp_place * pitch, tp_place * pitch + pitch);
+    c.d->PushClipRect(ImVec2(px0 - 4 * s, list_top), ImVec2(px1 + 4 * s, bottom), true);
+    for (int k = 0; k < area.count; ++k) {
+        const float y = list_top + k * pitch - pat;
+        if (y + card_h < list_top || y > bottom) continue;
+        const int dot = teleport_has_capture(area.first + k) ? 1 : 0;
+        card(ImVec2(px0, y), ImVec2(px1, y + card_h), oot_tp_places[area.first + k].label, k == tp_place, tp_focus == 1, nullptr, dot,
+             2000 + k, teleport_places_data()[area.first + k].story ? "story" : nullptr);
+    }
+    c.d->PopClipRect();
+
+    if (!tp_asking) {
+        const ui::Prompt prompts[] = {{ui::kUpDown, "Move"}, {ui::kLeftRight, tp_focus ? "Areas" : "Places"}, {ui::kTabs, "Region"},
+            {ui::kFace, tp_age ? "Kid" : "Adult", "X", menu_keys::dot(tp_pad_x)}, {ui::kConfirm, tp_focus ? "Travel" : "Open"},
+            {ui::kBack, "Back"}};
+        ui::prompt_bar(c, prompts, 6);
+        return;
+    }
+    // (the Travel question, over the page: the place, its area and Link's age; Travel or Cancel)
+    c.d->AddRectFilled(ImVec2(0, 0), ImVec2(c.w, c.h), ui::rgba(10, 8, 6, 150));
+    const float W = 560 * s, H = 224 * s;
+    const ImVec2 p((c.w - W) * 0.5f, (c.h - H) * 0.5f), q = p + ImVec2(W, H);
+    ui::shadow(c, p, q, 30 * s, 1.0f, 8 * s);
+    c.d->AddRectFilled(p, q, ui::rgba(36, 28, 19, 250));
+    c.d->AddRect(p, q, ui::rgba(122, 98, 64, 230), 0, 2 * s);
+    const float hb = 50 * s;
+    c.d->AddRectFilledMultiColor(p, ImVec2(q.x, p.y + hb), ui::kBannerTop, ui::kBannerTop, ui::kBanner, ui::kBanner);
+    c.d->AddRectFilled(ImVec2(p.x, p.y + hb - 3 * s), ImVec2(q.x, p.y + hb), ui::kBannerEdge);
+    ui::text_mid_centre(c, c.f.heading, 23 * s, (p.x + q.x) * 0.5f, p.y + hb * 0.5f, ui::kBannerInk, "Travel");
+    char ask[160];
+    snprintf(ask, sizeof ask, "Go to %s?", oot_tp_places[place].label);
+    ui::text_mid_centre(c, c.f.strong, 20 * s, (p.x + q.x) * 0.5f, p.y + 84 * s, ui::kInkBright, ask);
+    ui::text_mid_centre(c, c.f.body, 16 * s, (p.x + q.x) * 0.5f, p.y + 116 * s, ui::kAccent, where);
+    const float bw = 200 * s, bh = 46 * s, bgap = 24 * s, by = p.y + 154 * s, bx = (p.x + q.x) * 0.5f - bw - bgap * 0.5f;
+    const char* labels[2] = {"Travel", "Cancel"};
+    for (int i = 0; i < 2; i++) {
+        const ImVec2 a(bx + i * (bw + bgap), by), b = a + ImVec2(bw, bh);
+        ui::button(c, a, b, labels[i], i == tp_ask_sel);
+        hits.add(a.x, a.y, b.x, b.y, menu_hit::kButton, 10 + i);
+    }
+    const ui::Prompt prompts[] = {{ui::kLeftRight, "Choose"}, {ui::kConfirm, "Confirm"}, {ui::kBack, "Cancel"}};
+    ui::prompt_bar(c, prompts, 3);
 }
 
 void draw_quick_debug(ui::Ctx& c) {
@@ -5359,6 +5882,7 @@ void startup_screen(const StartupView* view) {
 
 static bool first_start = false;   // (menu_init: no options file yet. menu_first_start_for_gpu picks the preset for the card)
 void menu_init() {
+    retake_help_now();   // (Retake picture's help, before the first drawing)
     static bool done;
     if (done) return;
     done = true;
@@ -5417,6 +5941,7 @@ void menu_init() {
                     auto_tuning.steps = std::max(steps, 0), auto_tuning.went_down = down != 0;
             }
             if (!strcmp(line, "memory_budget")) opts.budget = std::min(std::max(atoi(eq + 1), 0), 5), has_memory_budget = true;
+            if (!strcmp(line, "retake_key")) opts.retake_key = std::clamp(atoi(eq + 1), -32, 255);
             if (!strcmp(line, "microphone_device")) {   // (longshot: the microphone, by its name)
                 mic_want = mic_key(eq + 1);
             }
@@ -5634,6 +6159,21 @@ void menu_set_gpu_count(int count) {
         if (rows[i].value == &opts.gpu_device) restart_state.restart_value(restart_slot[i], opts.gpu_device);
 }
 
+int menu_take_capture_request() {
+    const int want = teleport_capture_want.exchange(-1, std::memory_order_relaxed);
+    return open_now.load(std::memory_order_relaxed) ? -1 : want;
+}
+/// The replay's thread, at a present: the screenshot's pixels copied and handed to the picture worker, which keeps and writes
+/// them. No file is touched here
+void menu_store_capture(int map, const uint8_t* rgba, uint32_t w, uint32_t h) {   // (map: a Teleport place)
+    if (map < 0 || map >= OOT_TP_PLACES) return;
+    PictureJob j;
+    j.kind = PictureJob::Store, j.place = map;
+    j.pic.w = w, j.pic.h = h;
+    j.pic.rgba.assign(rgba, rgba + (size_t)w * h * 4);
+    picture_job(std::move(j));
+}
+bool menu_teleport_captures_on() { return teleport_captures_on(); }
 bool menu_is_open() { return open_now.load(std::memory_order_relaxed); }
 double menu_target_ms() { return fps_target_ms(); }   // (the performance summary's: perf_report.cpp)
 int menu_fps_cap() { return fps_cap_now(); }          // (likewise: its fps_cap label)
@@ -5776,6 +6316,17 @@ bool fps_take(int64_t now, int64_t shown, int64_t game, int64_t* next, int64_t* 
 // inside menu_tick's frame on the same thread does not lock itself out
 std::recursive_mutex menu_mu;
 void menu_option_set(int id, int value) {
+    if (id == OOT_TP_MAP_ID) {
+        teleport_map_now.store(value, std::memory_order_relaxed);
+        return;
+    }
+    if (id == OOT_TP_CAPTURE_ID) {   // (Link has stayed near a place: its screenshot, when it has none yet and the menu is closed)
+        if (value < 0 || value >= OOT_TP_PLACES || open_now.load(std::memory_order_relaxed) || !teleport_captures_on()) return;
+        PictureJob j;   // (whether it has one, here or on disk, the worker asks: the game's thread reads no file)
+        j.kind = PictureJob::Arrived, j.place = value;
+        picture_job(std::move(j));
+        return;
+    }
     if (id == OOT_CHEAT_AGE_ID) {   // (Link's age: the Switch age row shows it)
         if (link_age.exchange(value, std::memory_order_relaxed) != value && page == 0 && cur_tab == TAB_DEBUG) menu_refresh = true;
         return;
@@ -5988,17 +6539,29 @@ void inventory_mouse(const MkwVkPointer& ptr, int mx, int my, bool* press, bool&
         changed |= inventory_page != was;
     }
 }
-/// (longshot) the mouse on the teleport list: a click on a card selects it (Travel, or confirm, goes), the Travel button
-/// goes; the wheel scrolls the cards and leaves the choice where it is; a right click goes back
+/// (longshot) the mouse on the Teleport page: a click on Kid or Adult, an area or a place chooses it (a place already chosen:
+/// the Travel question); on the question, its buttons; the wheel moves the choice in the column under the focus; a right
+/// click goes back
 void teleport_mouse(const MkwVkPointer& ptr, int mx, int my, bool* press, bool& changed) {
     const menu_hit::Hit hit = hits.at((float)mx, (float)my);
     if (ptr.pressed & HOS_MOUSE_LEFT) {
-        if (hit.part == menu_hit::kListLine && hit.index >= 0 && hit.index < kTeleports)
-            teleport_choice = hit.index, teleport_follow = true, changed = true;
-        else if (hit.part == menu_hit::kButton) press[7] = true;
+        if (tp_asking) {
+            if (hit.part == menu_hit::kButton && hit.index >= 10 && hit.index <= 11) tp_ask_sel = hit.index - 10, press[7] = true;
+        } else if (hit.part == menu_hit::kListLine && hit.index >= 3000) {
+            tp_set_age(hit.index - 3000), tp_on_age = true, tp_focus = 0, changed = true;
+        } else if (hit.part == menu_hit::kListLine && hit.index >= 2000) {
+            const int k = hit.index - 2000;
+            if (tp_focus == 1 && tp_place == k) press[7] = true;
+            else tp_place = k, tp_focus = 1, tp_on_age = false, changed = true;
+        } else if (hit.part == menu_hit::kListLine && hit.index >= 1000) {
+            if (tp_area[tp_age] != hit.index - 1000) tp_place = 0;
+            tp_area[tp_age] = hit.index - 1000, tp_focus = 0, tp_on_age = false, changed = true;
+        } else if (hit.part == menu_hit::kButton) {
+            press[7] = true, tp_focus = 1;
+        }
     }
     if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;
-    if (ptr.wheel) teleport_wheel += ptr.wheel, teleport_follow = false, changed = true;
+    if (ptr.wheel) teleport_wheel += ptr.wheel, changed = true;
 }
 /// A debug tool's row on the Debug tab (Row::cheat i): Left and Right, and confirm (press[7]: A, Enter, a click). Teleport and
 /// Inventory open their pages; back from them comes to the Debug tab, the row still selected
@@ -6034,7 +6597,8 @@ void cheat_press(int i, const bool* press, bool& changed) {
         free_camera.store(press[7] ? !free_camera.load() : press[4] ? 1 : 0);
         changed = true;
     }
-    if (press[7] && i == 8) page = 3, teleport_follow = true, changed = true;
+    if (press[7] && i == 8) page = 3, tp_open(), changed = true;
+    if (press[7] && i == 13) retake_listening = 1, retake_armed = false, retake_help_now(), changed = true;   // (Retake picture)
     if (press[7] && i == 10) page = 4, choose_inventory_filter(0), changed = true;
     if (i == 9 && (press[3] || press[4])) {   // (Kid | Adult: Left Kid, Right Adult, a switch when Link is the other age)
         const int age = link_age.load(std::memory_order_relaxed);
@@ -6167,6 +6731,21 @@ void menu_tick() {
     const uint32_t raw = mine && host && host->pad_raw ? host->pad_raw() : 0, pad_press = raw & ~pad_held;
     const uint32_t chord = 1u << HOS_PAD_BACK | 1u << HOS_PAD_START;
     const bool chord_now = (raw & chord) == chord && (pad_held & chord) != chord;
+    {   // (the Retake picture button, in play: this map's screenshot again, at the next frame)
+        static bool key_held = false;
+        const int code = opts.retake_key;
+        bool now = false;
+        if (code < 0) now = (pad_press >> (-code - 1) & 1) != 0;
+        else if (code > 0) {
+            const bool down = mine && (GetAsyncKeyState(code) & 0x8000) != 0;
+            now = down && !key_held;
+            key_held = down;
+        }
+        if (now && !open_now.load()) {
+            const int map = teleport_map_now.load(std::memory_order_relaxed);
+            if (map >= 0 && teleport_captures_on()) teleport_capture_want.store(map, std::memory_order_relaxed), logf("menu: Teleport screenshot retaken");
+        }
+    }
     pad_held = raw;
     if (pad_press) pad_last = true;   // (a controller: its buttons in the prompts)
 #ifndef VK_RSHIFT
@@ -6338,7 +6917,8 @@ void menu_tick() {
         open_now = !open_now.load(), changed = true;
         if (open_now.load()) tune_mode = tune_down;
         else tune_mode = false;
-        page = 0, listening = 0;
+        page = 0, listening = 0, retake_listening = 0;
+        retake_help_now();
         // (the layout row shows the controls as they are: host/nn_hid.c keeps them, the ini's pad_ lines, and a saved
         // layout is not applied over them at start)
         if (open_now.load()) opts.pad_layout = detect_pad_layout();
@@ -6412,6 +6992,41 @@ void menu_tick() {
             pipeline_cache_save(true);
             open_now = false, page = 0, tune_mode = false, changed = true;
             PostMessageA(app_window(), WM_APP + 9, 0, 0);
+        }
+    } else if (open_now.load() && retake_listening) {   // (Retake picture waits for its button: a key, a mouse button, a pad's)
+        int down = 0;
+        for (int k : bindable_keys())
+            if (mine && (GetAsyncKeyState(k) & 0x8000)) {
+                down = k;
+                break;
+            }
+        const bool del = mine && (GetAsyncKeyState(VK_DELETE) & 0x8000);
+        const uint32_t pads = raw & ~(1u << HOS_PAD_GUIDE);
+        if (!retake_armed) retake_armed = !down && !pads && !del && !press[5];
+        else if (press[5]) {   // (Esc, or the gamepad's back: cancelled)
+            retake_listening = 0, retake_help_now(), changed = true;
+        } else if (del) {   // (no button)
+            opts.retake_key = 0, retake_listening = 0, retake_help_now(), save(), changed = true;
+        } else {
+            int code = 0;
+            if (const uint32_t p = pad_press & ~(1u << HOS_PAD_GUIDE)) {
+                int bit = 0;
+                while (!(p >> bit & 1)) bit++;
+                code = -(bit + 1);
+            } else if (down) {
+                code = down;
+            }
+            if (code) {
+                if (const char* why = retake_conflict(code)) {   // (taken already: said, and still waiting)
+                    snprintf(retake_help, sizeof retake_help, "%s is already used for %s. Press another one, or Esc to cancel.",
+                             retake_name(code), i18n::tr(why));   // (the reason in the menu's language: the message is made of it)
+                    retake_armed = false;
+                } else {
+                    opts.retake_key = code, retake_listening = 0, retake_help_now(), save();
+                    logf("menu: Retake picture button: %s", retake_name(code));
+                }
+                changed = true;
+            }
         }
     } else if (open_now.load() && page == 1) {   // (longshot) the Controls page
         using enum menu_hit::CtlColumn;
@@ -6536,27 +7151,70 @@ void menu_tick() {
             }
             if (item_choice != chosen) inventory_reveal();   // (a click on a card: its page)
         }
-    } else if (open_now.load() && page == 3) {   // the teleport list
+    } else if (open_now.load() && page == 3) {   // the Teleport page
+        const int chose[3] = {tp_age, tp_area[tp_age], tp_place};
         if (mouse) teleport_mouse(ptr, mx, my, press, changed);
-        if (press[5]) page = 0, changed = true;   // (to the Debug tab, Teleport still selected)
-        else if (press[7]) {
-            cheat_action.store(1000 + teleport_choice);
-            open_now = false, page = 0;   // (back to the game: the map change starts with an event)
-            changed = true;
-        } else if (tab_left || tab_right) {   // (the first map of the previous or next section)
-            const int section = (teleport_section_of(teleport_choice) + kTeleportSections + (tab_left ? -1 : 1)) % kTeleportSections;
-            teleport_choice = teleport_sections[section].first, teleport_follow = true;
-            changed = true;
-        } else {
-            // (the cards as drawn, each section's in rows under its heading: Up and Down a row, the column kept; Left and Right the
-            // previous and next card; Page Up and Down the rows that fit; Home and End the ends)
-            const int rows = (press[2] - press[1]) + (press[14] - press[13]) * teleport_page_rows;
-            const int was = teleport_choice;
-            if (press[15]) teleport_choice = 0;
-            else if (press[16]) teleport_choice = kTeleports - 1;
-            else teleport_choice = std::clamp(teleport_step_rows(teleport_choice, rows) + (press[4] - press[3]), 0, kTeleports - 1);
-            if (teleport_choice != was) teleport_follow = true, changed = true;
+        bool tp_age_button = false;   // (Kid / Adult: the controller's X as the game has it bound, or the X key)
+        {
+            static bool x_held = false;
+            const bool x_down = mine && (GetAsyncKeyState('X') & 0x8000) != 0;
+            if (host && host->binding) {
+                const int b = host->binding(HOS_BIND_PAD, HOS_SW_X, 0);
+                if (b >= menu_keys::kSouth && b <= menu_keys::kNorth) tp_pad_x = b;
+            }
+            tp_age_button = (x_down && !x_held) || pad(tp_pad_x);
+            x_held = x_down;
         }
+        const auto& areas = tp_areas_of(tp_age);
+        const int n_areas = (int)areas.size();
+        if (tp_asking) {   // (the Travel question: Left and Right choose, confirm does it, back closes it)
+            if (press[3] || press[4]) tp_ask_sel = press[3] ? 0 : 1, changed = true;
+            if (press[5] || (press[7] && tp_ask_sel == 1)) tp_asking = false, changed = true;
+            else if (press[7]) {
+                cheat_action.store(OOT_PLACE_ACTION + tp_place_now() * 2 + tp_age);
+                logf("menu: Teleport to %s (%s), %s", oot_tp_places[tp_place_now()].label, tp_area_now().title, tp_age ? "adult" : "child");
+                tp_asking = false, open_now = false, page = 0;   // (back to the game: the map change starts with an event)
+                changed = true;
+            }
+        } else if (tp_age_button) {   // (X: the other age's areas, the area and place kept where the other list has them)
+            tp_set_age(tp_age ^ 1), tp_on_age = false, changed = true;
+        } else if (press[5]) {
+            page = 0, changed = true;   // (to the Debug tab, Teleport still selected)
+        } else if (tab_left || tab_right) {   // (the first area of the previous or next region)
+            const int region = oot_tp_areas[areas[tp_area[tp_age]]].region;
+            int k = tp_area[tp_age];
+            if (tab_right) {
+                while (k < n_areas && oot_tp_areas[areas[k]].region == region) ++k;
+                if (k >= n_areas) k = 0;
+            } else {
+                while (k > 0 && oot_tp_areas[areas[k - 1]].region == region) --k;   // (this region's first)
+                k = k > 0 ? k - 1 : n_areas - 1;
+                while (k > 0 && oot_tp_areas[areas[k - 1]].region == oot_tp_areas[areas[k]].region) --k;   // (the previous one's)
+            }
+            tp_area[tp_age] = k, tp_place = 0, tp_focus = 0, tp_on_age = false, changed = true;
+        } else if (tp_focus == 0 && tp_on_age) {   // (Kid | Adult: Left Kid, Right Adult, Down to the areas)
+            if ((press[3] && tp_age) || (press[4] && !tp_age)) tp_set_age(press[4] ? 1 : 0), changed = true;
+            if (press[2] || press[7]) tp_on_age = false, changed = true;
+        } else if (tp_focus == 0) {   // (the areas: Up and Down; Up past the first, Kid | Adult; Right or confirm, its places)
+            const int was = tp_area[tp_age];
+            int k = was + (press[2] - press[1]) + (press[14] - press[13]) * 8;
+            if (press[15]) k = 0;
+            if (press[16]) k = n_areas - 1;
+            if (k < 0) tp_on_age = true, k = 0;
+            tp_area[tp_age] = std::clamp(k, 0, n_areas - 1);
+            if (tp_area[tp_age] != was) tp_place = 0;
+            if (press[4] || press[7]) tp_focus = 1;
+            changed |= tp_area[tp_age] != was || tp_on_age || press[4] || press[7];
+        } else {   // (the places: Up and Down; Left back to the areas; confirm asks)
+            const int n = tp_area_now().count, was = tp_place;
+            tp_place = std::clamp(tp_place + (press[2] - press[1]), 0, n - 1);
+            if (press[15]) tp_place = 0;
+            if (press[16]) tp_place = n - 1;
+            if (press[3]) tp_focus = 0;
+            if (press[7]) tp_asking = true, tp_ask_sel = 0;
+            changed |= tp_place != was || press[3] || press[7];
+        }
+        if (chose[0] != tp_age || chose[1] != tp_area[tp_age] || chose[2] != tp_place) tp_free[0] = tp_free[1] = -1;
     } else if (open_now.load()) {
         if (mouse) {   // (the mouse: see the top of this file)
             const menu_hit::Hit hit = hits.at((float)mx, (float)my);
@@ -6749,11 +7407,21 @@ void menu_rumble_tick() {
     if (was >= 0 && opts.rumble != was && menu_is_open() && host && host->version >= 32 && host->rumble_test) host->rumble_test();
     was = opts.rumble;
 }
+
+/// A screenshot for the Teleport list saved: a line at the top of the game, for a moment, while the menu is closed
+void draw_notice(ui::Ctx& c) {
+    const float s = c.s, tw = ui::size_of(c.f.strong, 17 * s, notice_text).x;
+    const ImVec2 a(c.w * 0.5f - tw * 0.5f - 22 * s, c.safe + 14 * s), b(c.w * 0.5f + tw * 0.5f + 22 * s, c.safe + 54 * s);
+    ui::box(c, a, b);
+    ui::text_mid_centre(c, c.f.strong, 17 * s, c.w * 0.5f, (a.y + b.y) * 0.5f, ui::kGoldHi, notice_text);
+}
+
 void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     const bool start = startup_on.load(std::memory_order_acquire);
     const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
-    if (!start && !fps && !open) {   // (nothing shows: no ImGui frame, no render pass)
+    const bool notice = !open && notice_until.load(std::memory_order_relaxed) > prof_now();
+    if (!start && !fps && !open && !notice) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {
@@ -6778,6 +7446,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     if (start) draw_startup(c);   // (under the menu)
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
+    if (notice) draw_notice(c);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
     ui::record(cmd, index, w, h);
 }

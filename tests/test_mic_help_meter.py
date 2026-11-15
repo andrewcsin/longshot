@@ -25,7 +25,7 @@ def main():
     assert '{TAB_AUDIO, "Microphone level"' not in menu
     options = block(menu, 'void draw_options(')
     assert 'const bool mic_help = mic_help_row(selr);' in options
-    assert 'bar_top - 10 * s, mic_help)' in options and 'bar_top - 12 * s, mic_help)' in options
+    assert 'bar_top - 10 * s, mic_help, tip)' in options and 'bar_top - 12 * s, mic_help, tip)' in options   # (longshot: the Teleport page's tip after it)
     measurement = block(menu, 'float measure_help(')
     assert 'mic_help_text(r.help)' in measurement and 'mic_meter_height(c, width)' in measurement
     # Navigating from Test to Gain must not release the test (capture lifetime remains Audio/page/focus based).

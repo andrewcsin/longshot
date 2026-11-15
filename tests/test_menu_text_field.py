@@ -69,7 +69,10 @@ enum { HOS_PAD_SOUTH, HOS_PAD_EAST, HOS_PAD_WEST, HOS_PAD_NORTH, HOS_PAD_BACK, H
        HOS_PAD_RIGHT };
 enum { HOS_MOUSE_LEFT = 1, HOS_MOUSE_RIGHT = 2 };
 @@TEXT_ENUMS@@
-struct { int output_res, preset, ultrawide, handheld, audio_output; } opts;
+struct { int output_res, preset, ultrawide, handheld, audio_output, retake_key; } opts;
+// (the Retake picture button, in the pad poll: no button set here, and no Teleport screenshots)
+std::atomic<int> teleport_map_now{-1}, teleport_capture_want{-1};
+bool teleport_captures_on() { return false; }
 struct Row { int* value; int hi; bool restart; };
 Row rows[] = {{&opts.ultrawide, 0, true}, {&opts.output_res, 0, true}, {&opts.audio_output, 3, true}};
 constexpr int kRows = 3;

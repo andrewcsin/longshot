@@ -69,8 +69,8 @@ static void setup(float x,float scale) {
     put64(0x6000,0x5100); strcpy(ptr(0x5100,6),"Other");
     put64(0x6008,0x5200); strcpy(ptr(0x5200,13),"N_MapIcon_00");
     putf(0x7000+0xb0+0x4c,x); putf(0x7000+0xb0+0x50,-644);
-    putf(canvas,2.0f/3840*scale); putf(canvas+20,2.0f/2160);
-    putf(canvas+64,2.0f/3840*scale); putf(canvas+84,-2.0f/2160);
+    putf(canvas,2.0f/3840*scale); putf(canvas+20,(2.0f/2160)*scale);
+    putf(canvas+64,2.0f/3840*scale); putf(canvas+84,(-2.0f/2160)*scale);
 }
 static void run(int hidden) {
     for (int path=0;path<3;path++) {

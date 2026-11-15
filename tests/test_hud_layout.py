@@ -226,6 +226,7 @@ int main(void) {
 '''
 
 SITE_MAIN = r'''
+int hos_oot_hud_hidden(void) { return 0; }   /* Normal preserves upstream layout; test_hud_mode exercises Hidden. */
 volatile float hos_ui_qx, hos_ui_qy;
 volatile uint32_t hos_wide_keep_mask;
 static void run(uint64_t vt, float *row0, float *row1) {

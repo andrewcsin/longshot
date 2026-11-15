@@ -84,7 +84,7 @@ static uint64_t vtable;
 static uint64_t recomp_load64(Ctx *c, uint64_t p) {
     assert(p == c->x[0] - 0x1b8); reads++; return vtable;
 }
-volatile float hos_wide_squeeze;
+volatile float hos_wide_squeeze, hos_ui_qx, hos_ui_qy;
 volatile uint32_t hos_wide_keep_mask = 0xf;
 HIDDEN
 static void hud(Ctx *c) { HOOK }
@@ -102,6 +102,7 @@ int main(void) {
     const float shapes[] = {0, 1, 0.75f, (2448.0f / 1848) / (16.0f / 9), 16.0f / 21};
     for (unsigned shape = 0; shape < sizeof shapes / sizeof *shapes; shape++) {
         hos_wide_squeeze = shapes[shape];
+        hos_ui_qx = shape == 3 ? 1.2f : 0; hos_ui_qy = shape == 3 ? 0.8f : 0;
         for (unsigned i = 0; i < sizeof gameplay / sizeof *gameplay; i++) {
             vtable = gameplay[i];
             Ctx normal, hidden, restored;

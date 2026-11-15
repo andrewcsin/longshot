@@ -52,7 +52,7 @@ void hos_oot_hud_screen(Ctx *c, A64Fn update) {
     float f[4];
     for (unsigned i = 0; i < 4; i++) saved[i] = recomp_load32(c, canvas + 4 * indices[i]);
     memcpy(f, saved, sizeof f);
-    if (!(f[0] > 0 && isfinite(f[0]) && f[0] == f[2] && f[1] == 2.0f / 2160.0f && f[3] == -f[1])) {
+    if (!(f[0] > 0 && isfinite(f[0]) && f[0] == f[2] && f[1] > 0 && isfinite(f[1]) && f[3] == -f[1])) {
         update(c);   /* an unknown projection is not a gameplay HUD */
         return;
     }

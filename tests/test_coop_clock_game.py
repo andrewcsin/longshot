@@ -21,6 +21,14 @@ import subprocess
 import sys
 import tempfile
 
+if os.name != "nt":
+    import resource
+
+    def no_cores():
+        resource.setrlimit(resource.RLIMIT_CORE, (0, resource.getrlimit(resource.RLIMIT_CORE)[1]))
+else:
+    no_cores = None
+
 RUN_ALL_ARGS = ["--cc", "gcc", "--mutations"]
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -590,7 +598,8 @@ def main():
             command = [args.cc, "-std=gnu11", "-D_CRT_SECURE_NO_WARNINGS", "-O1", "-g", "-Wall", "-Wextra"] + ([] if broken else ["-Werror"]) + [
                 "-Wno-unused-function", "-I" + str(folder), "-I" + str(root / "host"), str(file), *objects, "-o", str(exe)]
             subprocess.run(command, check=True)
-            result = subprocess.run([str(exe)], capture_output=True, text=True)
+            # a broken copy ends in assert()'s abort: no core dump (one desktop notification each), the soft limit only
+            result = subprocess.run([str(exe)], capture_output=True, text=True, preexec_fn=no_cores)
             if broken:
                 assert result.returncode != 0, "mutation survived: " + name
                 print("CAUGHT:", name, "exit", result.returncode, flush=True)

@@ -103,6 +103,81 @@ static int fails;
 
 static const char ROOM_SECRET[] = "H7K3WMBCDFGH234567";
 
+// ---- how many of n messages a run that throws datagrams away on purpose may be expected to see
+//
+// Of n messages that each arrive with probability p, independently of the rest (host/coop.c handle_datagram throws each datagram the
+// relay hands a session away on a draw of its own: xorshift64*, seeded from the system's random source; the fake wire of
+// tests/coop_ice_fake.c does the same for a pair's datagrams, on xorshift32), the number that arrive is X ~ Binomial(n, p):
+//     P(X = k) = C(n, k) p^k (1 - p)^(n - k)          P(X < m) = P(X = 0) + ... + P(X = m - 1)
+// A check "at least m arrived" fails by chance, with the product right, with probability P(X < m). binom_at_least() is the largest m for
+// which that is at most FALSE_FAIL / parts: parts is how many such conditions the one CHECK joins with && (each gets its share, so the
+// CHECK as a whole fails by chance less than once in a million runs). The bounds are not tuned to what a run happened to give.
+// The terms are taken relative to the largest one, at k = floor((n + 1) p), and walked outwards with P(X = k + 1) / P(X = k) =
+// (n - k) / (k + 1) * p / (1 - p): none overflows or underflows however large n is, and P(X < m) is their sum below m over their sum.
+#define FALSE_FAIL 1e-6
+#define BINOM_MAX_N 1000
+static unsigned binom_at_least(unsigned n, unsigned p_pct, unsigned parts) {
+    if (!n) return 0;   // (nothing was sent: nothing is expected)
+    if (n > BINOM_MAX_N || !p_pct || p_pct >= 100 || !parts) {
+        fails++;
+        fprintf(stderr, "FAIL coop_direct: binom_at_least(%u, %u %%, %u) is outside what it computes (n <= %d, 0 < p < 100)\n", n, p_pct, parts, BINOM_MAX_N);
+        return 0;
+    }
+    const double p = (double)p_pct / 100.0, odds = p / (1.0 - p), limit = FALSE_FAIL / (double)parts;
+    unsigned mode = (unsigned)((double)(n + 1) * p);
+    if (mode > n) mode = n;
+    double term[BINOM_MAX_N + 1], total = 0.0;
+    term[mode] = 1.0;
+    for (unsigned k = mode; k < n; k++) term[k + 1] = term[k] * (double)(n - k) / (double)(k + 1) * odds;
+    for (unsigned k = mode; k > 0; k--) term[k - 1] = term[k] * (double)k / (double)(n - k + 1) / odds;
+    for (unsigned k = 0; k <= n; k++) total += term[k];
+    double below = 0.0;   // P(X < m + 1) times total, for the m of the loop
+    for (unsigned m = 0; m < n; m++) {
+        below += term[m];
+        if (below > limit * total) return m;   // P(X < m + 1) is over the limit: m is the largest m with P(X < m) not
+    }
+    return n;
+}
+// Messages that went through the relay to a session that throws drop_pct of them away: at least this many of n arrive
+static unsigned arrive_at_least(unsigned n, unsigned drop_pct, unsigned parts) { return binom_at_least(n, 100 - drop_pct, parts); }
+// What a CHECK of `parts` conditions may insist on of n messages through the relay: all but one when the relay loses none (loopback UDP; one for a
+// datagram that is late), and with drop_pct the number arrive_at_least() gives.
+static unsigned relay_arrive(unsigned n, unsigned drop_pct, unsigned parts) { return drop_pct ? arrive_at_least(n, drop_pct, parts) : n - 1; }
+
+// ---- the relay-lost rule, and the runs that throw datagrams away
+//
+// A session that has taken nothing from the relay for silence_ms leaves its room and joins again ("relay lost; rejoining"): a new session,
+// accepted by nobody, so every later check of the run would wait for a pair that cannot come. That is the product's rule, and right; but a
+// PONG comes every ping_ms, and a run with drop_pct throws PONGs away on purpose: n = (silence_ms - 1) / ping_ms of them in a row, each
+// taken datagram starting such a chain, happen with probability (drop_pct / 100)^n. The fixture's silence_ms of 1.5 s is n = 7 for the
+// ping_ms of 200: 0.3^7 = 2.2e-4 a datagram, some 700 of them in a run, so about one run in seven rejoined by chance (the "on, 30 % lost" run
+// of Integrate17's 8th run: 398 s of waiting for a pair that was gone). relay_silence_ms() makes it at most RELAY_LOST_RATE over the
+// RUN_DATAGRAMS taken in the longest run the driver allows (4 sessions, 5 PONGs a second each, 600 s); the runs with no loss keep 1.5 s.
+#define RELAY_LOST_RATE (FALSE_FAIL / 1000)
+#define RUN_DATAGRAMS (4 * 5 * 600)
+static unsigned relay_silence_ms(unsigned drop_pct, unsigned ping_ms) {
+    if (!drop_pct) return 1500;
+    const double p = (double)(drop_pct > 100 ? 100 : drop_pct) / 100.0;
+    unsigned n = 1;
+    for (double chance = p; chance * RUN_DATAGRAMS > RELAY_LOST_RATE && n < 1000; chance *= p) n++;
+    return ping_ms * (n + 1);   // (PONGs at ping_ms, 2 ping_ms ... n ping_ms all thrown away; the (n + 1)th is not needed: the rule fires at silence_ms)
+}
+
+// The arithmetic above against exact values (sums of C(n, k) p^k (1 - p)^(n - k) over k < m in rational numbers, taken to the limit
+// FALSE_FAIL / parts): the bounds are only ever compared with counts, so a change of the code that made them wrong would not otherwise be seen.
+static void check_bounds(void) {
+    static const struct { unsigned n, p, parts, m; } known[] = {{13, 70, 1, 1}, {20, 70, 1, 4}, {20, 70, 3, 3}, {40, 70, 1, 13}, {40, 70, 2, 13}, {50, 70, 1, 19},
+                                                               {52, 70, 1, 20}, {290, 70, 2, 164}, {400, 70, 1, 235}, {40, 30, 1, 1}, {600, 30, 1, 128}, {650, 30, 1, 141},
+                                                               {10, 70, 1, 0}, {1, 70, 1, 0}};
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof known / sizeof *known; i++) {
+        const unsigned m = binom_at_least(known[i].n, known[i].p, known[i].parts);
+        if (m != known[i].m) wrong++, fprintf(stderr, "binom_at_least(%u, %u %%, %u) = %u, exactly %u\n", known[i].n, known[i].p, known[i].parts, m, known[i].m);
+    }
+    CHECK(!wrong && relay_silence_ms(0, 200) == 1500 && relay_silence_ms(30, 200) == 5400, "the binomial bounds and the relay silence time are what exact arithmetic says (%d of %d wrong; silence %u ms at 30 %%)",
+          wrong, (int)(sizeof known / sizeof *known), relay_silence_ms(30, 200));
+}
+
 // ---- what host/coop.c calls of the game: the log and longshot_options.ini (none here)
 
 static CoopLock log_lock;
@@ -247,7 +322,7 @@ static unsigned g_give_up = 4000, g_wait = 400;   // the path layer's give_up_ms
 // pair is suspect after 1.5 s and down after 4 s, a PROBE every 0.5 s.
 static void player_start(Player *p, const char *name, uint64_t cid, const char *server, unsigned drop, unsigned label, int mode) {
     CoopParams cp = {.tag = name, .server = server, .name = name, .client_id = cid, .on = 1, .drop_pct = drop, .retry = 1, .ping_ms = 200,
-                     .silence_ms = 1500, .burst_gap_ms = 100, .backoff_first_ms = 150, .backoff_max_ms = 500, .stats_ms = 3000,
+                     .silence_ms = relay_silence_ms(drop, 200), .burst_gap_ms = 100, .backoff_first_ms = 150, .backoff_max_ms = 500, .stats_ms = 3000,
                      .path_ops = &coop_path_ops, .stun = g_stun};
     if (mode) {
         cp.path = (CoopPathParams){.mode = mode, .ice = g_ice, .loopback = g_loopback, .hello_ms = 100, .cand_ms = 200, .give_up_ms = g_give_up,
@@ -323,7 +398,7 @@ static void exchange(Player *a, Player *b, unsigned drop, const char *what, uint
     const int ida = view_of(a).self, idb = view_of(b).self;
     PUT(a->expect_from, idb), PUT(b->expect_from, ida);
     const unsigned rx_a = info(a, idb).rx_direct, rx_b = info(b, ida).rx_direct;
-    const unsigned min = drop ? 20 : 37;
+    const unsigned min = drop ? arrive_at_least(40, drop, 2) : 37;   // (two directions in the one CHECK; 40 messages through the relay each)
     const unsigned ab = send_messages(a, b, 0, 40, *first);
     *first += 40;
     const unsigned ba = send_messages(b, a, ida, 40, *first);
@@ -409,7 +484,8 @@ static size_t make_frame(uint8_t *out, const Frame *base, int type, int room_off
 }
 
 static void check_fake(const char *server, unsigned drop) {
-    printf("coop-direct-test: three sessions, the fake backend, %u%% of the datagrams from the relay dropped\n", drop);
+    printf("coop-direct-test: three sessions, the fake backend, %u%% of the datagrams from the relay dropped (relay silence time %u ms)\n", drop, relay_silence_ms(drop, 200));
+    check_bounds();
     fake_reset();
     g_ice = &coop_ice_fake;
     Player alice, bob, carol;
@@ -436,6 +512,8 @@ static void check_fake(const char *server, unsigned drop) {
     // Alice accepts Bob; Bob has not accepted Alice: Alice says HELLO, Bob refuses it, nothing is opened
     give_consent(&alice, 1u << b);
     CHECK(WAIT_FOR(info(&alice, b).tx_path >= 1, 5000), "Alice, who accepted Bob, says HELLO to him");
+    // (Alice's HELLOs go through the relay: by hello_due()'s schedule (at 0, 0.1, 0.2, 0.3, 0.5, 0.7, 1.1, 1.9 s, then every 3 s) at least 13 of them are
+    // sent in 20 s, each thrown away on its own, so none reaches Bob with probability 0.3^13 = 1.6e-7 when 30 % are)
     CHECK(WAIT_FOR(info(&bob, a).dropped >= 1, drop ? 20000 : 5000), "Bob refuses the HELLO of a player he did not accept (%u refused)", info(&bob, a).dropped);
     coop_sleep_ms(500);
     CHECK(fake_stats().opened == 0 && info(&alice, c).tx_path == 0 && info(&carol, a).rx_path == 0, "nothing opened; Carol, accepted by nobody, was told nothing");
@@ -488,7 +566,7 @@ static void check_fake(const char *server, unsigned drop) {
     CHECK(fake_stats().live == 4, "four agents live (%u)", fake_stats().live);
 
     // Bob leaves and joins again: a new session, not accepted until he is again
-    const unsigned hellos = info(&alice, b).tx_path;
+    const unsigned hellos = info(&alice, b).tx_path, made = fake_stats().opened, failed = info(&alice, c).failures;
     coop_sess_command(bob.sess, COOP_CMD_LEAVE, "");
     CHECK(WAIT_FOR(view_of(&bob).state == COOP_LEFT, 5000), "Bob left");
     CHECK(WAIT_FOR(fake_stats().live == 2 || info(&alice, b).state != COOP_PATH_DIRECT, 20000), "Bob's agents are closed");
@@ -497,7 +575,11 @@ static void check_fake(const char *server, unsigned drop) {
     coop_sleep_ms(2500);
     CHECK(info(&alice, view_of(&bob).self).state == COOP_PATH_RELAY && info(&alice, view_of(&bob).self).tx_path == hellos, "his new session is not accepted: no HELLO, the relay (%u sent, was %u)", info(&alice, view_of(&bob).self).tx_path, hellos);
     CHECK(fake_stats().live == 2, "only the pair with Carol is left (%u)", fake_stats().live);
-    CHECK(is_direct(&alice, c, &carol, a), "and it still works");
+    // The pair with Carol is not Bob's: his leaving and joining again must neither close nor remake it, and it was never down. A pair that
+    // hears nothing from its member for 1.5 s is suspect, which is the product's rule and can happen to a pair that nothing is wrong with
+    // (a session thread that was not run for that long), so it is waited for, not looked at in the one moment 2.5 s after Bob came back.
+    CHECK(fake_stats().opened == made && info(&alice, c).failures == failed, "and neither made again nor lost by it (%u agents made since, %u more failures)", fake_stats().opened - made, info(&alice, c).failures - failed);
+    CHECK(WAIT_FOR(is_direct(&alice, c, &carol, a), 10000), "and it still works (Alice %d, Carol %d)", info(&alice, c).state, info(&carol, a).state);
     give_consent(&alice, (1u << view_of(&bob).self) | (1u << c));
     give_consent(&bob, 1u << a);
     CHECK(WAIT_FOR(is_direct(&alice, view_of(&bob).self, &bob, a), DIRECT_WAIT_MS), "accepted again by both, a pair with the new session comes up");
@@ -533,12 +615,22 @@ static void check_fake(const char *server, unsigned drop) {
     coop_sleep_ms(500);
     CHECK(GET(alice.got) == got && view_of(&alice).lost >= av.lost + 4, "a message in another member's name, a changed one, another room's, a relay message and garbage over the pair are all refused (%u more thrown away)", view_of(&alice).lost - av.lost);
     CHECK(in_room(&alice, 3), "Alice is still in the room");
-    const unsigned limited = info(&alice, view_of(&bob).self).limited;
+    const int bob_now = view_of(&bob).self;
+    const unsigned limited = info(&alice, bob_now).limited, failed_before = info(&alice, bob_now).failures, made_before = fake_stats().opened;
     memset(d, 0x5A, 100);
-    for (int k = 0; k < 20000; k++) fake_inject(101, 102, d, 100);
+    // A flood of up to 20000 frames, and for at most FLOOD_MS. The member's budget (480 a second, a burst of 960) is gone after the first
+    // thousand, and while it is, the member's own frames are refused with the rest: the pair hears nothing from Bob for as long as the flood
+    // lasts, and a flood that the PC is too slow for (ThreadSanitizer on a busy PC took long enough) makes the pair suspect, by the product's
+    // rule of 1.5 s without a datagram, or down at 2 s (probe mode). So the flood lasts a fixed time, short of both, however many frames
+    // that is, and the pair is waited for rather than looked at in one moment.
+    enum { FLOOD_FRAMES = 20000, FLOOD_MS = 300, FLOOD_MIN = 1500 };
+    unsigned injected = 0;
+    for (const uint64_t flood_start = coop_now_ms(); injected < FLOOD_FRAMES && coop_now_ms() - flood_start < FLOOD_MS; injected++) fake_inject(101, 102, d, 100);
     coop_sleep_ms(300);
-    CHECK(info(&alice, view_of(&bob).self).limited > limited, "a flood over the pair is cut by the member's budget (%u thrown away)", info(&alice, view_of(&bob).self).limited - limited);
-    CHECK(in_room(&alice, 3) && info(&alice, view_of(&bob).self).state == COOP_PATH_DIRECT, "and changes nothing else");
+    CHECK(injected >= FLOOD_MIN && info(&alice, bob_now).limited > limited, "a flood over the pair is cut by the member's budget (%u frames in %d ms at most, %u thrown away; more than %d were needed)", injected, FLOOD_MS,
+          info(&alice, bob_now).limited - limited, FLOOD_MIN);
+    CHECK(in_room(&alice, 3) && info(&alice, bob_now).failures == failed_before && fake_stats().opened == made_before && WAIT_FOR(info(&alice, bob_now).state == COOP_PATH_DIRECT, 10000),
+          "and changes nothing else: the pair is not lost or made again, and is direct (state %d, %u more failures)", info(&alice, bob_now).state, info(&alice, bob_now).failures - failed_before);
     CHECK(!log_count("(127.0.0.1)"), "no address was logged");
     (void)member_id;
 
@@ -566,11 +658,13 @@ static void send_burst(Player *a, int to, unsigned n, uint32_t first) {
 }
 
 // Messages both ways between a and b while the wire does what tick says (tick returns 1 to stop; NULL: no tick), one each way every
-// gap ms for ms. How many each way.
-static unsigned traffic(Player *a, Player *b, uint32_t *first, unsigned ms, unsigned gap, int (*tick)(unsigned elapsed, void *arg), void *arg) {
+// gap ms for ms. How many each way; and (late: not NULL) how many of those were sent late_ms or more after the start.
+static unsigned traffic(Player *a, Player *b, uint32_t *first, unsigned ms, unsigned gap, int (*tick)(unsigned elapsed, void *arg), void *arg,
+                        unsigned late_ms, unsigned *late) {
     const int ida = view_of(a).self, idb = view_of(b).self;
     const uint64_t start = coop_now_ms();
     unsigned n = 0, elapsed;
+    if (late) *late = 0;
     while ((elapsed = (unsigned)(coop_now_ms() - start)) < ms) {
         uint8_t m[9];
         memcpy(m, "probe", 5);
@@ -580,6 +674,7 @@ static unsigned traffic(Player *a, Player *b, uint32_t *first, unsigned ms, unsi
         coop_u32_pack(m + 5, 4, (*first)++);
         coop_sess_send(b->sess, ida, COOP_K_TEST, m, sizeof m);
         n++;
+        if (late && elapsed >= late_ms) ++*late;
         if (tick && tick(elapsed, arg)) break;
         coop_sleep_ms(gap);
     }
@@ -670,7 +765,9 @@ static void player_pause(Player *p) {   // the session stepped by the test, in i
 static void player_resume(Player *p) { coop_thread_start(&p->thread, player_loop, p); }
 
 static void one_way(Player *tx, Player *rx, unsigned label_tx, unsigned label_rx, unsigned event, uint32_t *first, unsigned drop, const char *what) {
-    enum { COUNT = 90, BLOCKED_MS = 2700, LATE_MS = 2300 };   // 90 messages 30 ms apart; later than LATE_MS after the block, nothing may be lost
+    // 90 rounds 30 ms apart, each BURST messages both ways; the rounds from LATE_MS after the block on are the late ones, and must not be lost
+    // (BURST of them, 13 rounds or so: about 50 late probes; a round of one made 13, which a bound of one in a million per check cannot use)
+    enum { COUNT = 90, BURST = 4, BLOCKED_MS = 2700, LATE_MS = 2300, LATE_MIN = 24 };
     const int itx = view_of(tx).self, irx = view_of(rx).self;
     PUT(rx->expect_from, itx), PUT(tx->expect_from, irx);
     const FakeStats before = fake_stats();
@@ -678,7 +775,7 @@ static void one_way(Player *tx, Player *rx, unsigned label_tx, unsigned label_rx
     static uint8_t buf[COOP_EVENT_MAX];
     event_fill(buf, event);
     Watch w = {.a = tx, .b = rx, .ia = irx, .ib = itx};
-    uint64_t at[COUNT];
+    uint64_t at[COUNT];   // (when each round was sent, ms after the block)
     const uint32_t seq0 = *first;
     fake_wire(label_tx, label_rx, FAKE_WIRE_BLOCK, 0);
     const uint64_t t0 = coop_now_ms();
@@ -686,13 +783,15 @@ static void one_way(Player *tx, Player *rx, unsigned label_tx, unsigned label_rx
     int tx_suspect = 0, rx_suspect = 0;
     unsigned nsent = 0;
     for (unsigned k = 0; k < COUNT && coop_now_ms() - t0 < BLOCKED_MS; k++) {
-        uint8_t m[9];
-        memcpy(m, "probe", 5);
-        m[4] = 0;
-        coop_u32_pack(m + 5, 4, seq0 + k);
-        coop_sess_send(tx->sess, irx, COOP_K_TEST, m, sizeof m);
-        coop_u32_pack(m + 5, 4, seq0 + COUNT + k);   // and the other way: the receiver, suspect too, sends on both routes
-        coop_sess_send(rx->sess, itx, COOP_K_TEST, m, sizeof m);
+        for (unsigned j = 0; j < BURST; j++) {
+            uint8_t m[9];
+            memcpy(m, "probe", 5);
+            m[4] = 0;
+            coop_u32_pack(m + 5, 4, seq0 + k * BURST + j);
+            coop_sess_send(tx->sess, irx, COOP_K_TEST, m, sizeof m);
+            coop_u32_pack(m + 5, 4, seq0 + COUNT * BURST + k * BURST + j);   // and the other way: the receiver, suspect too, sends on both routes
+            coop_sess_send(rx->sess, itx, COOP_K_TEST, m, sizeof m);
+        }
         at[k] = coop_now_ms() - t0;
         tx_suspect |= info(tx, irx).state == COOP_PATH_SUSPECT, rx_suspect |= info(rx, itx).state == COOP_PATH_SUSPECT;
         watch_states(&w, (unsigned)at[k]);
@@ -700,19 +799,23 @@ static void one_way(Player *tx, Player *rx, unsigned label_tx, unsigned label_rx
         coop_sleep_ms(30);
     }
     fake_wire(label_tx, label_rx, FAKE_WIRE_OPEN, 0);
-    *first += 2 * COUNT;
+    *first += 2 * COUNT * BURST;
     coop_sleep_ms(400);
     CHECK(tx_suspect && rx_suspect, "%s: the sender is suspect (%d) as well as the receiver (%d), both sent on both routes", what, tx_suspect, rx_suspect);
     unsigned lost_early = 0, lost_late = 0, late = 0;
-    for (unsigned k = 0; k < nsent; k++) {
-        const int got = __atomic_load_n(&rx->arrived[seq0 + k], __ATOMIC_RELAXED);
-        if (at[k] >= LATE_MS) late++, lost_late += !got;
-        else lost_early += !got;
-    }
-    // With datagrams dropped, a late probe is lost when its relay copy is (30 %; the direct copy always is), so lost_late of the 13 or so is
-    // Binomial(13, 0.3): more than half of them, the bound this had, is 6 % of the time in each of the two one-way checks of a run (about 12 %
-    // of the runs failed with no fault); more than three quarters is 0.07 %. A sender that did not use the relay at all loses every one.
-    CHECK(late >= 5 && (drop ? lost_late <= late * 3 / 4 : lost_late == 0), "%s: from %u ms after the block none was lost (%u of %u lost); %u were lost before the sender went suspect", what, LATE_MS, lost_late, late, lost_early);
+    for (unsigned k = 0; k < nsent; k++)
+        for (unsigned j = 0; j < BURST; j++) {
+            const int got = __atomic_load_n(&rx->arrived[seq0 + k * BURST + j], __ATOMIC_RELAXED);
+            if (at[k] >= LATE_MS) late++, lost_late += !got;
+            else lost_early += !got;
+        }
+    // The wire is blocked one way, so a late probe (the sender is suspect by now: both routes) gets through by the relay or not at all, and the
+    // relay's copy is thrown away on a draw of its own: of the `late` probes at least arrive_at_least(late) arrive, a bound that this check
+    // fails by chance less than once in a million runs. (The bound this check had, "not more than three quarters lost", was Binomial(13, 0.3)
+    // >= 10: 0.07 % a check, the one before it 6 %.) A sender that did not use the relay at all gets none through. Without loss, none is lost.
+    const unsigned need = drop ? arrive_at_least(late, drop, 1) : late;
+    CHECK(late >= LATE_MIN && late - lost_late >= need, "%s: from %u ms after the block none was lost (%u of %u late probes lost, at least %u must arrive, and %u or more probes were needed); %u were lost before the sender went suspect",
+          what, LATE_MS, lost_late, late, need, LATE_MIN, lost_early);
     CHECK(lost_early >= 8, "%s: and the block did lose some before that (%u), so the wire was blocked", what, lost_early);
     CHECK(GET(rx->dups) + GET(tx->dups) == dup_msgs && !GET(rx->wrong) && !GET(tx->wrong), "%s: none twice, none from the wrong member", what);
     CHECK(!w.saw_wait, "%s: the pair was never down", what);
@@ -722,12 +825,14 @@ static void one_way(Player *tx, Player *rx, unsigned label_tx, unsigned label_rx
     CHECK(WAIT_FOR(GET(rx->ev_got) == ev0 + 1, 15000), "%s: the reliable event arrived", what);
     coop_sleep_ms(300);
     CHECK(GET(rx->ev_got) == ev0 + 1 && !GET(rx->ev_dups) && !GET(rx->ev_bad), "%s: once, whole", what);
-    CHECK(info(tx, irx).path_dups - dups_tx >= (drop ? 3u : 10u), "%s: the receiver's copies that came by both routes are path duplicates for the sender (%u)", what, info(tx, irx).path_dups - dups_tx);
+    // (the receiver's late messages came by both routes too: each one whose relay copy was not thrown away is a duplicate for the sender, and arrive_at_least() of them)
+    CHECK(info(tx, irx).path_dups - dups_tx >= (drop ? arrive_at_least(late, drop, 1) : 10u), "%s: the receiver's copies that came by both routes are path duplicates for the sender (%u)", what, info(tx, irx).path_dups - dups_tx);
     CHECK(view_of(rx).lost == lost_rx && view_of(tx).lost == lost_tx, "%s: and not lost datagrams (%u and %u more)", what, view_of(rx).lost - lost_rx, view_of(tx).lost - lost_tx);
 }
 
 static void check_on(const char *server, unsigned drop) {
-    printf("coop-direct-test: four sessions, the fake backend, coop_direct=on, %u%% of the datagrams from the relay dropped\n", drop);
+    printf("coop-direct-test: four sessions, the fake backend, coop_direct=on, %u%% of the datagrams from the relay dropped (relay silence time %u ms)\n", drop, relay_silence_ms(drop, 200));
+    check_bounds();
     fake_reset();
     g_ice = &coop_ice_fake;
     Player alice, bob, carol, dave;
@@ -747,7 +852,6 @@ static void check_on(const char *server, unsigned drop) {
     const int a = view_of(&alice).self, b = view_of(&bob).self, c = view_of(&carol).self, d = view_of(&dave).self;
     CHECK(a == 1 && b == 2 && c == 3 && d == 4, "as members 1 to 4");
     uint32_t first = 0;
-    const unsigned min = drop ? 14 : 39, min_all = drop ? 7 : 19;   // (of 40, and of 20: what is left of what the relay's 30 % loss takes, with room)
 
     // nobody accepted anyone: no pair, every message goes through the relay, an ALL message is one datagram
     PUT(bob.expect_from, a), PUT(carol.expect_from, a), PUT(dave.expect_from, a);
@@ -756,7 +860,7 @@ static void check_on(const char *server, unsigned drop) {
         send_burst(&alice, 0, 20, first);
         first += 20;
         const unsigned tx_used = tx_of(&alice) - tx;
-        CHECK(GET(bob.got) - gb >= min_all && GET(carol.got) - gc >= min_all && GET(dave.got) - gd >= min_all,
+        CHECK(GET(bob.got) - gb >= relay_arrive(20, drop, 3) && GET(carol.got) - gc >= relay_arrive(20, drop, 3) && GET(dave.got) - gd >= relay_arrive(20, drop, 3),
               "before any pair an ALL message reaches all three (%u, %u, %u of 20)", GET(bob.got) - gb, GET(carol.got) - gc, GET(dave.got) - gd);
         CHECK(tx_used >= 19 && tx_used <= 32, "and costs one datagram to the relay (%u for 20 messages and the PINGs)", tx_used);
     }
@@ -772,7 +876,7 @@ static void check_on(const char *server, unsigned drop) {
     // the third and fourth players still use the relay
     {
         const unsigned tx = tx_of(&alice), tx_direct = info(&alice, c).tx_direct;
-        CHECK(send_messages(&alice, &carol, c, 40, first) >= min, "messages to Carol arrive");
+        CHECK(send_messages(&alice, &carol, c, 40, first) >= relay_arrive(40, drop, 1), "messages to Carol arrive");
         first += 40;
         CHECK(tx_of(&alice) - tx >= 40 && info(&alice, c).tx_direct == tx_direct, "through the relay, nothing over a pair (%u datagrams to the relay)", tx_of(&alice) - tx);
     }
@@ -785,7 +889,7 @@ static void check_on(const char *server, unsigned drop) {
         send_burst(&alice, 0, 20, first);
         first += 20;
         const unsigned tx_used = tx_of(&alice) - tx;
-        CHECK(GET(bob.got) - gb >= 19 && GET(carol.got) - gc >= min_all && GET(dave.got) - gd >= min_all,
+        CHECK(GET(bob.got) - gb >= 19 && GET(carol.got) - gc >= relay_arrive(20, drop, 2) && GET(dave.got) - gd >= relay_arrive(20, drop, 2),
               "an ALL message with one pair direct reaches everyone (%u, %u, %u of 20)", GET(bob.got) - gb, GET(carol.got) - gc, GET(dave.got) - gd);
         CHECK(GET(bob.dups) + GET(carol.dups) + GET(dave.dups) == dups, "and arrives once everywhere");
         CHECK(info(&bob, a).rx_direct - rx >= 19, "Bob's came over the pair (%u of 20)", info(&bob, a).rx_direct - rx);
@@ -800,7 +904,7 @@ static void check_on(const char *server, unsigned drop) {
         send_burst(&alice, b, 20, first);
         first += 20;
         fake_refuse_sends(101, 0);
-        CHECK(GET(bob.got) - gb >= (drop ? 7u : 19u) && GET(bob.dups) == dups, "when the pair refuses a datagram it goes through the relay instead: Bob got %u of 20, none twice", GET(bob.got) - gb);
+        CHECK(GET(bob.got) - gb >= relay_arrive(20, drop, 1) && GET(bob.dups) == dups, "when the pair refuses a datagram it goes through the relay instead: Bob got %u of 20, none twice", GET(bob.got) - gb);
         CHECK(tx_of(&alice) - tx >= 19 && info(&alice, b).tx_direct == txd, "the relay carried them (%u datagrams), the pair none (%u)", tx_of(&alice) - tx, info(&alice, b).tx_direct - txd);
         CHECK(info(&alice, b).state != COOP_PATH_WAIT, "and the pair is still there");
     }
@@ -831,7 +935,8 @@ static void check_on(const char *server, unsigned drop) {
         }
         PUT(alice.expect_from, b), PUT(bob.expect_from, a);
         const unsigned got_a = GET(alice.got), got_b = GET(bob.got);
-        const unsigned sent = traffic(&alice, &bob, &first, 9000, 40, tick_until_wait, &w);
+        unsigned late;   // (the messages sent from 2 s after the block on: both sides are suspect by then, 1.5 s after the last datagram they heard)
+        const unsigned sent = traffic(&alice, &bob, &first, 9000, 40, tick_until_wait, &w, 2000, &late);
         const unsigned took = (unsigned)(coop_now_ms() - t0);
         CHECK(w.saw_suspect, "both routes were used on the way (suspect was seen)");
         CHECK(is_wait(&alice, b, &bob, a) && took <= 5500, "both sides are on the relay alone after %u ms (within the 4 s of silence and a probe interval)", took);
@@ -839,14 +944,16 @@ static void check_on(const char *server, unsigned drop) {
         CHECK(fake_stats().data_lost >= lost_at_wire + 10, "datagrams were sent over the pair and lost on the way (%u)", fake_stats().data_lost - lost_at_wire);
         coop_sleep_ms(300);
         const unsigned rx_a = GET(alice.got) - got_a, rx_b = GET(bob.got) - got_b;
-        CHECK(rx_a >= sent / 3 && rx_b >= sent / 3 && rx_a <= sent && rx_b <= sent, "messages sent on the way mostly arrived, none twice (%u and %u of %u)", rx_a, rx_b, sent);
+        // (from 2 s on the copy through the relay is the only one that can arrive, and the relay throws its share of them away on a draw of its own)
+        const unsigned need = drop ? arrive_at_least(late, drop, 2) : sent / 3;
+        CHECK(rx_a >= need && rx_b >= need && rx_a <= sent && rx_b <= sent, "messages sent on the way mostly arrived, none twice (%u and %u of %u, at least %u: %u were sent from 2 s on)", rx_a, rx_b, sent, need, late);
         CHECK(!GET(alice.dups) && !GET(bob.dups), "none twice");
         CHECK(WAIT_FOR(GET(alice.ev_got) - ga >= 4 && GET(bob.ev_got) - gb >= 4, 20000), "no reliable event was lost (%u and %u of 4)", GET(alice.ev_got) - ga, GET(bob.ev_got) - gb);
         coop_sleep_ms(500);
         CHECK(GET(alice.ev_got) - ga == 4 && GET(bob.ev_got) - gb == 4 && !GET(alice.ev_dups) && !GET(bob.ev_dups) && !GET(alice.ev_bad) && !GET(bob.ev_bad), "each once, whole");
         // down: nothing more over the pair
         const unsigned sent_on_pair = fake_stats().data_sent, tx_direct = info(&alice, b).tx_direct;
-        CHECK(send_messages(&alice, &bob, b, 40, first) >= min && send_messages(&bob, &alice, a, 40, first + 40) >= min, "on the relay alone messages arrive");
+        CHECK(send_messages(&alice, &bob, b, 40, first) >= relay_arrive(40, drop, 2) && send_messages(&bob, &alice, a, 40, first + 40) >= relay_arrive(40, drop, 2), "on the relay alone messages arrive");
         first += 80;
         CHECK(fake_stats().data_sent == sent_on_pair && info(&alice, b).tx_direct == tx_direct, "and none goes over the pair (%u datagrams)", fake_stats().data_sent - sent_on_pair);
         // the wire opens: found again
@@ -868,7 +975,7 @@ static void check_on(const char *server, unsigned drop) {
             coop_sess_send_event(alice.sess, b, COOP_K_TEST, buf, event_size(20 + k));
             coop_sess_send_event(bob.sess, a, COOP_K_TEST, buf, event_size(20 + k));
         }
-        const unsigned sent = traffic(&alice, &bob, &first, 12000, 60, tick_flap, &w);
+        const unsigned sent = traffic(&alice, &bob, &first, 12000, 60, tick_flap, &w, 0, NULL);
         fake_wire_both(101, 102, FAKE_WIRE_OPEN, 0);
         CHECK(w.saw_suspect && !w.saw_wait, "the pair was suspect and was not down (suspect %d, down %d)", w.saw_suspect, w.saw_wait);
         CHECK(WAIT_FOR(is_direct(&alice, b, &bob, a), 15000), "and is direct again when the wire stays open (Alice %d, Bob %d)", info(&alice, b).state, info(&bob, a).state);
@@ -889,14 +996,18 @@ static void check_on(const char *server, unsigned drop) {
         fake_wire_both(101, 102, FAKE_WIRE_LOSS, 30);
         PUT(alice.expect_from, b), PUT(bob.expect_from, a);
         const unsigned ma = GET(alice.got), mb = GET(bob.got);
-        const unsigned sent = traffic(&alice, &bob, &first, 9000, 30, tick_watch, &w);
+        const unsigned sent = traffic(&alice, &bob, &first, 9000, 30, tick_watch, &w, 0, NULL);
         coop_sleep_ms(300);
         CHECK(!w.saw_wait, "with 30 %% lost the pair was never down");
         const unsigned ra = GET(alice.got) - ma, rb = GET(bob.got) - mb;
-        CHECK(ra >= sent / 2 && rb >= sent / 2 && ra <= sent && rb <= sent, "about 70 %% of the messages arrived, none twice (%u and %u of %u)", ra, rb, sent);
+        // (the fake wire throws 30 % of the pair's datagrams away, each on its own draw: of `sent` messages each way at least binom_at_least(sent, 70) arrive,
+        // more when the pair is suspect for a while and the relay's copy comes too)
+        const unsigned need = binom_at_least(sent, 70, 2);
+        CHECK(ra >= need && rb >= need && ra <= sent && rb <= sent, "about 70 %% of the messages arrived, none twice (%u and %u of %u, at least %u)", ra, rb, sent, need);
         CHECK(!GET(alice.dups) && !GET(bob.dups) && !GET(alice.wrong) && !GET(bob.wrong), "none twice, none from the wrong member");
         CHECK(fake_stats().opened == before.opened && fake_stats().closed == before.closed, "no agent was made or closed");
-        CHECK(fake_stats().data_lost > before.data_lost + 20, "and the wire lost some (%u)", fake_stats().data_lost - before.data_lost);
+        const unsigned wire_sent = fake_stats().data_sent - before.data_sent, wire_lost = fake_stats().data_lost - before.data_lost;
+        CHECK(wire_lost >= binom_at_least(wire_sent, 30, 1), "and the wire lost 30 %% of its datagrams (%u of %u lost, at least %u)", wire_lost, wire_sent, binom_at_least(wire_sent, 30, 1));
         events_both(&alice, &bob, 30, 3, 30000, "with 30 % lost");
         fake_wire_both(101, 102, FAKE_WIRE_OPEN, 0);
         CHECK(WAIT_FOR(is_direct(&alice, b, &bob, a), 15000), "the pair is direct");
@@ -907,7 +1018,8 @@ static void check_on(const char *server, unsigned drop) {
         PUT(bob.expect_from, a);
         player_pause(&alice);
         give_consent(&alice, 0);
-        for (unsigned k = 0; k < 10; k++) {
+        enum { QUEUED = 20 };   // (at drop: 20 messages through the relay, so that the bound below is more than none: of 10 the chance that none arrives is 6e-6)
+        for (unsigned k = 0; k < QUEUED; k++) {
             uint8_t m[9];
             memcpy(m, "probe", 5);
             coop_u32_pack(m + 5, 4, first + k);
@@ -916,12 +1028,12 @@ static void check_on(const char *server, unsigned drop) {
         }
         const unsigned txd = info(&alice, b).tx_direct, tx = tx_of(&alice), closed = fake_stats().closed, got = GET(bob.got);
         coop_sess_step(alice.sess);
-        CHECK(info(&alice, b).tx_direct == txd, "the 10 messages queued after the acceptance was withdrawn did not go over the pair (%u more)", info(&alice, b).tx_direct - txd);
-        CHECK(tx_of(&alice) - tx >= 10, "they went through the relay (%u datagrams)", tx_of(&alice) - tx);
+        CHECK(info(&alice, b).tx_direct == txd, "the %d messages queued after the acceptance was withdrawn did not go over the pair (%u more)", QUEUED, info(&alice, b).tx_direct - txd);
+        CHECK(tx_of(&alice) - tx >= QUEUED, "they went through the relay (%u datagrams)", tx_of(&alice) - tx);
         CHECK(fake_stats().closed > closed && info(&alice, b).state == COOP_PATH_RELAY, "and her agent was closed in that step: the pair is the relay");
         player_resume(&alice);
-        CHECK(WAIT_FOR(GET(bob.got) >= got + (drop ? 3u : 9u), 5000), "Bob got them (%u of 10)", GET(bob.got) - got);
-        first += 10;
+        CHECK(WAIT_FOR(GET(bob.got) >= got + relay_arrive(QUEUED, drop, 1), 5000), "Bob got them (%u of %d)", GET(bob.got) - got, QUEUED);
+        first += QUEUED;
         give_consent(&alice, 1u << b);
         CHECK(WAIT_FOR(is_direct(&alice, b, &bob, a), DIRECT_WAIT_MS), "accepted again, the pair comes back (Alice %d, Bob %d)", info(&alice, b).state, info(&bob, a).state);
     }
@@ -1033,7 +1145,7 @@ static void check_cpu(const char *server) {
     const unsigned steps_pair = (GET(alice.ticks) - t0) / 4;
     uint32_t first = 0;
     c0 = thread_cpu_ms(tid);
-    traffic(&alice, &bob, &first, 4000, 16, NULL, NULL);
+    traffic(&alice, &bob, &first, 4000, 16, NULL, NULL, 0, NULL);
     const double busy = thread_cpu_ms(tid) - c0;
     printf("coop-direct-test: steps: Alice's session thread takes %u steps a second with no pair (the 8 ms wait) and %u with a direct pair\n", steps_relay, steps_pair);
     CHECK(steps_relay <= 140 && steps_pair >= 300 && steps_pair <= 700, "the step is 8 ms with no pair and 2 ms with a direct pair (%u and %u steps a second)", steps_relay, steps_pair);

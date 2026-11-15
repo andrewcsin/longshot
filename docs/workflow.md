@@ -76,8 +76,8 @@ problem with a log outranks an NVIDIA one of the same severity.
 1. **Triage.** Reproduce if you can. Find the tracking issue it belongs to, or open the issue (with the log). Score it
    (section 2).
 2. **Claim.** Before starting, say so in Discord #dev-work and on the issue: what, why (the score), and on what
-   hardware you can test. Search open PRs first: two people fixing the same thing is the most common waste here. Drop
-   a claim out loud when you stop.
+   hardware you can test. Search open PRs first (agents: the [prior-work skill](../.claude/skills/prior-work/SKILL.md)):
+   two people fixing the same thing is the most common waste here. Drop a claim out loud when you stop.
 3. **Fix.** A branch from current `main`, one topic. Find the cause before the fix: a log, a trace, a measurement.
 4. **Test.**
    - A game-free test that fails without the change (see AGENTS.md: tests read the source).

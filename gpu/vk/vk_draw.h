@@ -112,6 +112,12 @@ void draw_fan_census_report(const char* when);
 /// (longshot, PerfInstr; perf_lines.h, RX_VK_PERF_LINES only) Each op the replay records, before it is: what a pass end it causes
 /// means (L1), NVN's discards (NOP_DISCARD) and the copies that read a texture (L4). Log-only
 void draw_perf_op(NvnState& s, uint32_t op, const uint8_t* a, uint32_t avail);
+/// (longshot, MeshCountDraws) Where the device draws mesh programs through the compute fallback, or a mesh draw was made: the mesh
+/// draws since the last report, a frame over `frames` frames, by kind (direct, indirect, with a count) and path (native, fallback),
+/// the direct task draws split into batches, count draws' maxDrawCount, the draws left out by reason, and what the fallback's
+/// stages cut on the GPU so far (the census: mesh workgroups past task_cap, slots past the capacity, records past the area). With
+/// the frame statistics ("at present N"). Log-only
+void draw_mesh_report(const char* when, double frames);
 /// (longshot, ModeCensus; Apple only, mode_census.h) The graphics pipelines built and draws recorded by polygon mode, and the indexed
 /// strip or fan draws with restart off and those whose indices hold the all-ones value, so far: with the frame statistics ("at present
 /// N") and at close ("at close")

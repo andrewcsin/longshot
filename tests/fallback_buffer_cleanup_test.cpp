@@ -18,12 +18,22 @@ constexpr VkBufferUsageFlags VK_BUFFER_USAGE_STORAGE_BUFFER_BIT = 1;
 constexpr VkBufferUsageFlags VK_BUFFER_USAGE_TRANSFER_DST_BIT = 2;
 constexpr VkBufferUsageFlags VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT = 4;
 constexpr VkBufferUsageFlags VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT = 8;
+constexpr VkBufferUsageFlags VK_BUFFER_USAGE_TRANSFER_SRC_BIT = 16;   // (MeshCountDraws: the records are copied from)
 constexpr int VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO = 1;
 struct VkBufferDeviceAddressInfo { int sType; VkBuffer buffer = 0; };
 struct { int device = 1; } dev;
 namespace Shader::Backend::SPIRV {
 constexpr uint64_t MESH_FALLBACK_CAPACITY = 5, MESH_FALLBACK_HEADER_WORDS = 8, MESH_FALLBACK_RECORD_WORDS = 16;
 }
+// (MeshCountDraws: the records area grows on demand, mesh_area.h; here it stays the first area, MESH_FALLBACK_RECORD_WORDS, the
+// census has no need and no allowance is known, so no growth is tried)
+namespace mesh_area {
+uint64_t words_for(uint64_t) { return Shader::Backend::SPIRV::MESH_FALLBACK_RECORD_WORDS; }
+bool affordable(uint64_t, uint64_t, uint64_t) { return false; }
+}
+uint64_t mesh_area_need() { return 0; }
+bool vram_usage(uint64_t* used, uint64_t* allowed, uint64_t* = nullptr) { return *used = 0, *allowed = 0, false; }
+void logf(const char*, ...) {}
 struct Program {
     uint32_t fallback_vertices_per_workgroup = 3;
     uint32_t fallback_record_words = 4;

@@ -1971,6 +1971,9 @@ def write_lift_key(work, key):
     if key in KEY_PARTS:   # (for nx2/dev.py status; a key worked out elsewhere has none)
         with open(os.path.join(work, "sa", LIFT_PARTS), "w", encoding="utf-8", newline="\n") as f:
             json.dump({"key": key, "parts": KEY_PARTS[key]}, f, indent=0, sort_keys=True)
+    else:   # (an earlier lift's parts no longer describe the stored key: gone, so dev.py status names no wrong changes)
+        with contextlib.suppress(OSError):
+            os.remove(os.path.join(work, "sa", LIFT_PARTS))
 
 
 def lifted_cut_short(gen):

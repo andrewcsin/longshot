@@ -78,6 +78,9 @@ def lift_status(work, record, mg):
     exefs = (record or {}).get("env", {}).get("OOT_EXEFS") or os.path.join(work, "exefs")
     if not os.path.isdir(exefs):
         return ["lift: cannot tell, the game's code is not in %s (a player's build lets it go)" % exefs]
+    # (no profile_readable and no vk_profile_for: the play profiles, RX_PGO and RX_VK_PGO, are the compile's alone and never in the
+    # lift key (make_game.py COMPILE_ONLY_ENV), and status only reads: the one runs the compiler, the other writes the renderer's
+    # profile into the work folder)
     env = profiles.build_env(work, exefs, (record or {}).get("env", {}).get("OOT_ROMFS", ""), (record or {}).get("out", ""),
                              name=profiles.profile())
     key = mg.lift_key(exefs, work, env)
@@ -87,6 +90,19 @@ def lift_status(work, record, mg):
     if not stored or "parts" not in stored:
         return ["lift: the next build translates the game again; what the last lift was made from is not on record (a lift "
                 "from before nx2/dev.py, or none yet)"]
+    # (HumanBean on #28: the parts name the changes only when they are the stored key's. A lift key written without its parts (a key
+    # worked out elsewhere) or by hand would leave another lift's)
+    gen = os.path.join(work, "sa", "gen")
+    try:
+        with open(os.path.join(gen, mg.LIFT_KEY)) as f:
+            last = (f.read().split() or [None])[0]
+    except OSError:
+        last = None
+    if last is None:
+        return ["lift: the next build translates the game again; no finished lift is on record (%s)" % os.path.join(gen, mg.LIFT_KEY)]
+    if stored.get("key") != last:
+        return ["lift: the next build translates the game again; what changed can't be named: %s is stale, it describes another "
+                "lift than the last one (%s)" % (os.path.join(work, "sa", mg.LIFT_PARTS), os.path.join(gen, mg.LIFT_KEY))]
     why = differences(stored["parts"], mg.KEY_PARTS[key])
     if not why:
         why = ["the lifted files changed since the lift, or the lift did not finish"]

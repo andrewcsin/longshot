@@ -117,6 +117,29 @@ class StatusTests(unittest.TestCase):
     def test_no_record_says_so(self):
         self.assertIn("not on record", self.status()[0])
 
+    def test_parts_of_another_lift_are_not_named_as_the_changes(self):
+        # (HumanBean on #28: a lift key written with no parts of its own, here by hand, left the parts of the lift before it,
+        # and status named that lift's differences as the next build's)
+        self.lifted()
+        (self.work / "hot_funcs.txt").write_text("f_80000004\n")
+        parts = self.work / "sa" / make_game.LIFT_PARTS
+        kept = parts.read_text(encoding="utf-8")
+        gen = self.work / "sa" / "gen"
+        (gen / make_game.LIFT_KEY).write_text("0" * 40 + "\n" + make_game.gen_print(str(gen)) + "\n")
+        parts.write_text(kept, encoding="utf-8")   # (the earlier lift's parts, still there)
+        lines = self.status()
+        self.assertIn("is stale", lines[0])
+        self.assertEqual(len(lines), 1, "no differences named")
+        (gen / make_game.LIFT_KEY).unlink()
+        self.assertIn("no finished lift is on record", self.status()[0])
+
+    def test_a_key_written_without_its_parts_takes_the_old_parts_away(self):
+        self.lifted()
+        parts = self.work / "sa" / make_game.LIFT_PARTS
+        self.assertTrue(parts.is_file())
+        make_game.write_lift_key(str(self.work), "1" * 40)   # (a key this process did not work out: no KEY_PARTS of it)
+        self.assertFalse(parts.exists())
+
     def test_no_game_code_says_so(self):
         (self.work / "exefs" / "main").unlink()
         (self.work / "exefs").rmdir()

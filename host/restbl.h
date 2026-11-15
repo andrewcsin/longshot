@@ -43,7 +43,7 @@ size_t restbl_count(const Restbl *t);
    table never lists (streamed sound) */
 uint32_t restbl_estimate(const char *key, uint64_t size);
 /* The entry of a file the game lists with `entry` for its own copy of `old` bytes (decompressed), now `new_size`: raised
-   in proportion, never lowered */
+   in proportion, never lowered; a BYML file (.bgyml, .byml) at least 8 bytes for each byte it grew, plus 4 KiB (restbl.c) */
 uint32_t restbl_grow(const char *key, uint32_t entry, uint64_t old, uint64_t new_size);
 
 /* The members of the SARC archive p[0..n): each(name, data, size, ctx) for every named member, in the archive's order. 0 when

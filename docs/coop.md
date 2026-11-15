@@ -543,6 +543,22 @@ name the host's sources hold, and one made up), and that the environment and `HO
 `tests/test_coop_options_text.py` checks that a `coop_server=` line of 159 bytes (the longest relay text the game
 keeps) is read whole from `longshot_options.ini`, and that text inside such a line is not taken for a setting.
 
+`tests/test_coop_fuzz.py` fuzzes everything a datagram can reach, under AddressSanitizer and UBSan: eight harnesses in
+`tests/fuzz/` (the codec of `host/coop_proto.c`; the session's receive checks with a fixed room key, two real sessions, a fake
+relay and direct pairs; the reliable events against a model of what they promise; `host/coop_state.c`'s DIGEST and SECTION
+decoding and signature checks; the path layer's PATH messages and what the ICE library reports; the in-game relay with its
+STUN answers; the checkpoint transfer's offer, control and chunk decoders; chat). Each harness drives the real source with
+a fake clock, sockets and ICE library (`tests/fuzz/fuzz_net.c`, `fuzz_ice.h`) so that a run depends on its input alone; EdDSA
+cannot be passed by mutating bytes, so `coop_state.c` and `coop_save.c` are compiled with their signature check redirected
+to `fz_sign_check`, which a harness sets to the real check, to accept everything, or to accept by a byte of the signature.
+The test builds them with clang's libFuzzer, replays `tests/fuzz/corpus/<name>/` (the seeds `tests/fuzz/make_seeds.py` makes
+from `tests/coop_vectors.txt` and by hand, and every input that once crashed a harness: a regression test that does not depend
+on mutation luck) and mutates each for a few seconds; it is skipped where there is no clang with libFuzzer or on Windows.
+`--driver` runs the same harnesses under `tests/fuzz/fuzz_driver.c`, a deterministic mutation loop guided by coverage
+counters, for a compiler without libFuzzer. A long run: `python -I -B tests/test_coop_fuzz.py --campaign 1200 --jobs 6 --out
+DIR` (the grown corpus, crashes and logs stay in `DIR/<name>/`); `--replay NAME FILE` runs one input, and `FZ_LOG=1` makes a
+harness say what it did.
+
 Wire byte counts in diagnostics are bounded by `COOP_MAX_DGRAM` and printed as `unsigned`, so the same source and
 fixtures pass Microsoft's printf-format checking without changing the format attribute or requiring GNU stdio.
 

@@ -182,6 +182,12 @@ def host():
     barriers = [m.start() for m in re.finditer(r"full_barrier\(cmd\);", record)]
     if not any(b > fill.start() for b in barriers) or not any(b < fill.start() for b in barriers):
         raise SystemExit("the pool's clear is not between the barriers that order it after the draw before and before this one")
+    # (before the draw's stages, with a barrier between: a clear after them, unordered, could land while the mesh stage takes and
+    # hands back slots)
+    stages = record.index("vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE")
+    first_send = record.index("send(stages[0]")
+    if fill.start() > stages or fill.start() > first_send or not any(fill.start() < b < first_send for b in barriers):
+        raise SystemExit("the pool's clear is not ordered before the draw's task and mesh stages by a barrier")
 
 
 def main():

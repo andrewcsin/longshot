@@ -104,7 +104,7 @@ static int log_has(const char *text) {
 static CoopView view_now;
 static CoopOffer offer_now;
 static uint32_t members_now;
-static int playing = 1, kit_ok = 1, temporary_now = 1, menu_open, chat_open, warp_event, warp_loading, warp_safe = 1;
+static int playing = 1, kit_ok = 1, temporary_now = 1, menu_open, chat_open, warp_event, warp_loading, warp_safe = 1, warp_local_ok = 1;
 static uint64_t gens[3] = {9, 10, 11};
 static CoopDuelTerms terms_now;
 static int terms_available;
@@ -144,7 +144,7 @@ int hos_oot_coop_warp_local(Ctx *c, uint64_t actor, uint64_t components, OotCoop
     snprintf(out->map, sizeof out->map, "%s", map_now);
     for (unsigned i = 0; i < 3; i++) out->pos[i] = rf(actor + 0x31c + 4 * i);
     out->event = warp_event, out->loading = warp_loading, out->safe = warp_safe;
-    return 1;
+    return warp_local_ok;
 }
 int hos_oot_coop_warp_place(Ctx *c, uint64_t components, const float pos[3]) {
     (void)c; (void)components;
@@ -201,7 +201,7 @@ static void reset_adapter(void) {
     build_world(0); set_link(0.5f, 0, 7, 0.3f);
     strcpy(hos_main_build_id, "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348");
     fns_present = usable = shield_held = is_player = 1; kit_ok = temporary_now = playing = 1; menu_open = chat_open = warp_event = warp_loading = 0;
-    warp_safe = 1; power_known = 1; power_units = 1; power_owner = 100; power_at = 5; peer_shown = 1; peer_age = 40; send_result = COOP_EVENT_QUEUED;
+    warp_safe = warp_local_ok = 1; power_known = 1; power_units = 1; power_owner = 100; power_at = 5; peer_shown = 1; peer_age = 40; send_result = COOP_EVENT_QUEUED;
     gens[0] = 9, gens[1] = 10, gens[2] = 11; now_ms = 1000000; strcpy(map_now, "synthetic-fixture"); reads = 0;
     memset(&view_now, 0, sizeof view_now);
     view_now.state = COOP_JOINED; view_now.n = 2; view_now.self = 1; view_now.session = 101;
@@ -273,6 +273,7 @@ static void switched_on(void) {
     strcpy(hos_main_build_id, "not-the-supported-build"); tick(30);
     CHECK(D.started && !D.known && !handler && !hits_pvp_on && saw("not the supported one"));
     unsigned r = reads; tick(30); CHECK(reads == r);              /* an unsupported game does no guest work at all */
+    hos_oot_coop_pvp_request(); log_n = 0; tick(30); CHECK(saw("Ready refused: this game build cannot run the native duel"));   /* a Ready there is answered, not ignored */
     puts("PASS: an unsupported build registers nothing and reads nothing");
     reset_adapter(); tick(30);
     CHECK(D.started && D.known && D.fns && handler && hits_pvp_on == 1 && saw("native duel switch on; reach 1.50/1.90 m"));
@@ -328,10 +329,70 @@ static void refusals(void) {
     CHECK(saw("swing your sword once") && !place_calls && saw("read from actor 777, which is neither this Link ("));   /* another actor's swing is not this Link's */
     power_owner = 100; shield_held = 1; w64(SHIELD + 0x270, 0x7000000000ull); hos_oot_coop_pvp_request(); tick(30);   /* an unreadable pointer: unknown */
     CHECK(saw("shield or invulnerability reading is not available") && !place_calls); w64(SHIELD + 0x270, SHIELD_COMPS);
-    warp_event = 1; hos_oot_coop_pvp_request(); tick(30); CHECK(saw("Link cannot be placed now") && !place_calls); warp_event = 0;
-    warp_safe = 0; hos_oot_coop_pvp_request(); tick(30); CHECK(!place_calls); warp_safe = 1;
+    log_n = 0; warp_event = 1; hos_oot_coop_pvp_request(); tick(30); CHECK(saw("Link cannot be placed now: an event is playing") && !place_calls); warp_event = 0;
+    log_n = 0; warp_loading = 1; hos_oot_coop_pvp_request(); tick(30); CHECK(saw("Link cannot be placed now: a map is loading") && !place_calls); warp_loading = 0;
+    log_n = 0; warp_safe = 0; hos_oot_coop_pvp_request(); tick(30); CHECK(saw("Link cannot be placed now: Link's controller is not reachable, or flight is on") && !place_calls); warp_safe = 1;
+    log_n = 0; warp_local_ok = 0; hos_oot_coop_pvp_request(); tick(30); CHECK(saw("Link cannot be placed now: the game's map, loading or age flag could not be read") && !place_calls); warp_local_ok = 1;
+    OotCoopWarpLocal l = {0}; l.safe = 1;                          /* the reasons themselves, in the order they are told */
+    CHECK(!unplaceable(1, 1, &l) && !strcmp(unplaceable(0, 1, &l), "Link's place or equipment could not be read"));
+    CHECK(!strcmp(unplaceable(1, 0, &l), "the game's map, loading or age flag could not be read"));
+    l.event = 1; l.loading = 1; l.safe = 0; CHECK(!strcmp(unplaceable(1, 1, &l), "an event is playing"));
+    l.event = 0; CHECK(!strcmp(unplaceable(1, 1, &l), "a map is loading"));
+    l.loading = 0; CHECK(!strcmp(unplaceable(1, 1, &l), "Link's controller is not reachable, or flight is on"));
     CHECK(!D.pvp.has && !sent_n);
     puts("PASS: a Ready without terms, a read sword power, the native shield/invulnerability readings or a safe Link refuses before anything moves");
+}
+static void owners_before_ready(void) {
+    /* the swing before Ready only counts for actors named to the hits reader: named from the first update in a room with terms */
+    reset_adapter(); owner_link = owner_sword = 0; tick(30);
+    CHECK(D.terms_ok && !D.pvp.has && !D.want_ready && owner_link == 100 && owner_sword == 200);
+    reset_adapter(); owner_link = owner_sword = 0; terms_available = 0; run(600);
+    CHECK(!D.terms_ok && !owner_link && !owner_sword);              /* no room terms: nothing is read for the reader */
+    reset_adapter(); owner_link = owner_sword = 0; w64(HOLDER + 0x40, 0); run(600);
+    CHECK(owner_link == 100 && owner_sword == 0);                    /* no held sword yet */
+    w64(HOLDER + 0x40, SWORD); run(300); CHECK(owner_sword == 200);  /* named again within a quarter second of drawing it */
+    reset_adapter(); owner_link = owner_sword = 0; memcpy(mem + (NAMES - BASE), "Player_Other", 13); run(600);
+    CHECK(!owner_link && !owner_sword);                              /* not Link: nothing is named */
+    reset_adapter(); tick(30); const unsigned r = reads; tick(30); tick(30); CHECK(reads == r);   /* a quarter-second job, not every update */
+    reset_adapter(); owner_link = owner_sword = 0; tick(30); owner_link = owner_sword = 0; run(300); CHECK(owner_link == 100 && owner_sword == 200);
+    puts("PASS: Link and his sword are named to the power reader before any Ready, every quarter second, only in a room with terms");
+}
+static void arm_losses(void) {
+    /* a Ready that was placing Link and lost what it needed says so */
+    reset_adapter(); tick(30); start_peer(); D.slow_at = 0; tick(30);
+    CHECK(hos_oot_coop_pvp_request()); tick(30); CHECK(D.arm == 2);
+    log_n = 0; terms_available = 0; D.slow_at = 0; tick(30);
+    CHECK(D.arm == 0 && saw("Ready refused: the room's duel terms went away while Link was being placed"));
+    reset_adapter(); tick(30); start_peer(); D.slow_at = 0; tick(30);
+    CHECK(hos_oot_coop_pvp_request()); tick(30); CHECK(D.arm == 2);
+    log_n = 0; warp_local_ok = 0; tick(30);
+    CHECK(D.arm == 0 && saw("Ready refused: the game's map, loading or age flag could not be read while Link was being placed"));
+    reset_adapter(); tick(30); start_peer(); D.slow_at = 0; tick(30);
+    CHECK(hos_oot_coop_pvp_request()); tick(30); CHECK(D.arm == 2);
+    log_n = 0; strcpy(map_now, "another-map"); tick(30);
+    CHECK(D.arm == 0 && saw("Ready refused: the map changed while Link was being placed"));
+    puts("PASS: a Ready that lost its terms, its game state or its map while Link was being placed says so");
+}
+static void dropped_messages(void) {
+    reset_adapter(); tick(30); start_peer(); D.slow_at = 0; tick(30);
+    uint8_t junk[COOP_DUEL_CONTROL_BYTES] = {0};
+    CHECK(handler); log_n = 0; handler(2, 202, 1, junk, sizeof junk - 1, NULL);    /* the wrong size is never queued */
+    CHECK(saw("a control message from member 2 was dropped before it was read (103 bytes"));
+    log_n = 0; handler(2, 202, 1, junk, sizeof junk - 1, NULL); CHECK(!log_n);   /* at most a line a second on the session thread */
+    now_ms += 1100; handler(2, 202, 1, junk, sizeof junk - 1, NULL); CHECK(saw("was dropped before it was read"));
+    log_n = 0; handler(2, 202, 1, junk, sizeof junk, NULL); tick(30);               /* full size, not a control message: read, then said */
+    CHECK(saw("a message from member 2 is not a duel control message"));
+    puts("PASS: a control message that cannot be queued or read is said to be dropped, at most a line a second");
+}
+static void engine_refusal(void) {
+    /* the engine's own refusal is one sentence for several facts; the line carries the facts it judged (here: this save has no generation) */
+    reset_adapter(); tick(30); start_peer(); gens[0] = 0; D.slow_at = 0; tick(30);
+    CHECK(hos_oot_coop_pvp_request()); log_n = 0; run(600);
+    CHECK(saw("Ready refused: Play safely in the agreed temporary arena; close menus and chat (joined 1 accepted 1 offer 55 epoch 3 temporary 1 playing 1 menu_or_chat 0 self 0 generations 0/10/0 capabilities 0x"));
+    CHECK(!D.pvp.has && !sent_n && D.arm == 0);
+    reset_adapter(); tick(30); start_peer(); D.slow_at = 0; tick(30);
+    CHECK(hos_oot_coop_pvp_request()); log_n = 0; run(600); CHECK(D.pvp.has && sent_n == 1 && !saw("Ready refused"));   /* and a Ready that passes says nothing of the kind */
+    puts("PASS: an engine refusal of Ready says which facts it judged");
 }
 static void a_duel(void) {
     reset_adapter(); tick(30); start_peer();
@@ -433,7 +494,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "off")) { off_and_unsupported(); }
     else {
         setenv("HOS_COOP_PVP_NATIVE", "1", 1);
-        switched_on(); native_reads(); refusals(); a_duel(); arena_and_cancel(); queue_trace(); kit_consent();
+        switched_on(); native_reads(); refusals(); owners_before_ready(); arm_losses(); dropped_messages(); engine_refusal(); a_duel(); arena_and_cancel(); queue_trace(); kit_consent();
     }
     printf("PASS: %u adapter fixture assertions (%s)\n", checks, argv[1]);
     return 0;

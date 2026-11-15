@@ -1588,6 +1588,17 @@ change; the Co-op tab's duel panel shows the same text; the game log has one `co
 one `coop: duel: swing ...` line per swing with the distance, angle, height, result and amount. `HOS_COOP_PVP_TRACE=1` adds the
 native readings and both bodies twice a second.
 
+**A duel never does nothing silently.** Every refusal is one log line with its reason: `coop: duel: Ready refused: ...` (no signed
+terms; no native sword power yet, which a practice swing fixes; an unreadable shield or invulnerability reading; `Link cannot be
+placed now: an event is playing | a map is loading | Link's controller is not reachable, or flight is on | the game's map, loading or
+age flag could not be read`; the placement would not take or did not settle; the terms, the game's state or the map went away while
+Link was being placed; a duel already running; an unsupported build), and every control message from the other game that changes
+nothing is one line (`a Ready|status|cancel message from member N ... was ignored|is held for up to 10 s|was dropped after 10 s:
+<reason>`, at most one a second, with a `(+N more)` count; a message that is not a control message or never reached the queue).
+Link and his held sword are named to the power reader from the first update in a room with signed terms, so the practice swing
+before Ready counts. Placement asks the game whether Link is safe to move; the menu's flight option reads -1 with the debug tools
+off and that is not flight (the same defect once refused every Go to friend).
+
 **Not done.** Solid cover and a native ray test; a hit reaction, flinch or knock-back on the victim (the display and the log are the
 only feedback); ranged items, spins and jump attacks (slash nodes only); a measured sword reach; Windows and cross-play runs of the
 duel; per-sword balance (the damage percent and hearts are the only tuning). Ready places both Links at their spawns.

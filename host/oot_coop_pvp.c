@@ -82,7 +82,7 @@ static struct {
     /* sends that were not queued yet */
     struct { uint8_t bytes[COOP_DUEL_CONTROL_BYTES]; int member; uint64_t at; } retry[COOP_PVP_OUT];
     unsigned retry_n;
-    uint64_t hud_at, trace_at, power_logged, queue_at;
+    uint64_t hud_at, trace_at, power_logged, queue_at, owner_at, drop_at;
     unsigned queue_samples;
     char consent_stamp[64];      /* the kit consent already taken: offer, epoch, room session and save load */
     unsigned hud_key[8];
@@ -208,13 +208,52 @@ static int native_read(Ctx *c, uint64_t actor, Native *n) {
     return n->link_id != 0;
 }
 
+/* The practice swing comes BEFORE the first Ready, and the native attack setups only count for the actors named to the hits reader:
+   without this the swing before Ready was never recorded (the first real run: "swing your sword once" after the driver's swing).
+   Link and his held sword are named from the first update in a room whose terms are available, not only from a Ready on. */
+static void owners_read(Ctx *c, uint64_t actor) {
+    if (!rd_ok(actor, A_SIZE)) return;
+    char file[48];
+    text_at(c, rd64(c, actor + A_FILE), file, sizeof file);
+    if (strcmp(file, "Player_Adult") && strcmp(file, "Player_Child")) return;
+    hos_oot_hits_pvp_owner(rd32(c, actor + A_ID), sword_read(c, actor));
+}
+
+/* Why this Link cannot be placed at his spawn now, or NULL when he can (the reasons the game's own state gives). */
+static const char *unplaceable(int read, int local_ok, const OotCoopWarpLocal *l) {
+    if (!read) return "Link's place or equipment could not be read";
+    if (!local_ok) return "the game's map, loading or age flag could not be read";
+    if (l->event) return "an event is playing";
+    if (l->loading) return "a map is loading";
+    if (!l->safe) return "Link's controller is not reachable, or flight is on";
+    return NULL;
+}
+
+/* A Ready that was placing Link and lost what it needed says so. */
+static void arm_lost(int read) {
+    hos_log("coop: duel: Ready refused: %s while Link was being placed",
+            !D.terms_ok ? "the room's duel terms went away" : !read ? "Link could not be read" : "the game's map, loading or age flag could not be read");
+}
+
+/* What the engine judged when it refused a Ready: its own reason is one sentence for several facts ("close menus and chat" also
+   covers a save, scene or kit generation of 0 and a game that is not playing), so the facts go in the line. */
+static void context_facts(const CoopDuelContext *c, char *out, size_t cap) {
+    snprintf(out, cap, "joined %d accepted %d offer %llu epoch %llu temporary %d playing %d menu_or_chat %d self %u generations %llu/%llu/%llu capabilities %#x",
+             c->joined, c->accepted, (unsigned long long)c->offer, (unsigned long long)c->epoch, c->temporary, c->playing, c->menu_or_chat, c->self,
+             (unsigned long long)c->save_generation, (unsigned long long)c->area_generation, (unsigned long long)c->kit_generation, c->capabilities);
+}
+
 /* ---- the other game's control messages */
 static void on_control(int from, uint64_t session, uint64_t event, const uint8_t *bytes, size_t n, void *user) {
     (void)event, (void)user;
     if (!hos_oot_coop_pvp_enabled() || !coop_member_present(from)) return;
     AcquireSRWLockExclusive(&D.lock);
-    coop_pvp_push(&D.pvp, from, session, bytes, n);
+    const int queued = coop_pvp_push(&D.pvp, from, session, bytes, n);
+    const uint64_t now = coop_now_ms();
+    const int say = !queued && (!D.drop_at || now - D.drop_at >= 1000);   /* the session thread: at most a line a second */
+    if (say) D.drop_at = now;
     ReleaseSRWLockExclusive(&D.lock);
+    if (say) hos_log("coop: duel: a control message from member %d was dropped before it was read (%u bytes: wrong size, a full queue or an unknown member)", from, (unsigned)n);
 }
 
 static void start(Ctx *c) {
@@ -341,7 +380,11 @@ void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components) {
     if (!hos_oot_coop_pvp_enabled()) return;
     if (!TryAcquireSRWLockExclusive(&D.update)) return;
     if (!D.started) start(c);
-    if (!D.known) { ReleaseSRWLockExclusive(&D.update); return; }
+    if (!D.known) {   /* an unsupported game or a handler that did not register: no duel, and a Ready says so */
+        if (__atomic_exchange_n(&D.want_ready, 0, __ATOMIC_ACQ_REL)) hos_log("coop: duel: Ready refused: this game build cannot run the native duel");
+        ReleaseSRWLockExclusive(&D.update);
+        return;
+    }
     const uint64_t now = coop_now_ms();
     if (!D.slow_at || now - D.slow_at >= SLOW_MS) refresh(now);
     if (D.trace && D.view.state == COOP_JOINED && D.queue_samples < QUEUE_TRACE_SAMPLES && now - D.queue_at >= QUEUE_TRACE_MS) {
@@ -351,7 +394,11 @@ void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components) {
     AcquireSRWLockExclusive(&D.lock);
     const int busy = D.pvp.has || D.pvp.in_n || __atomic_load_n(&D.want_ready, __ATOMIC_ACQUIRE) || D.arm;
     ReleaseSRWLockExclusive(&D.lock);
-    if (!busy) { ReleaseSRWLockExclusive(&D.update); return; }
+    if (!busy) {   /* idle: only the sword's owners are kept named for the power reader (a quarter-second job, in a room with terms) */
+        if (D.terms_ok && (!D.owner_at || now - D.owner_at >= SLOW_MS)) D.owner_at = now, owners_read(c, actor);
+        ReleaseSRWLockExclusive(&D.update);
+        return;
+    }
 
     Native n;
     const int read = native_read(c, actor, &n);
@@ -360,6 +407,7 @@ void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components) {
     hos_oot_current_map(map, sizeof map);
     if (strcmp(map, D.map)) {   /* a map change: nothing is placed any more */
         snprintf(D.map, sizeof D.map, "%s", map);
+        if (D.arm) hos_log("coop: duel: Ready refused: the map changed while Link was being placed");
         D.placed = 0, D.arm = 0;
     }
     uint32_t units = 0, owner = 0;
@@ -393,7 +441,7 @@ void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components) {
         else if (!D.terms_ok) hos_log("coop: duel: Ready refused: the room's duel terms are not available now");
         else if (!power) hos_log("coop: duel: Ready refused: swing your sword once so the game can read its native damage");
         else if (n.guard < 0 || n.invulnerable < 0) hos_log("coop: duel: Ready refused: the native shield or invulnerability reading is not available");
-        else if (!local_ok || local.event || local.loading || !local.safe) hos_log("coop: duel: Ready refused: Link cannot be placed now (an event, a load or flight)");
+        else if (unplaceable(read, local_ok, &local)) hos_log("coop: duel: Ready refused: Link cannot be placed now: %s", unplaceable(read, local_ok, &local));
         else D.arm = 1, D.arm_at = now;
     }
     if (D.arm && D.terms_ok && local_ok && read) {
@@ -414,7 +462,10 @@ void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components) {
                 D.arm = 0;
             }
         }
-    } else if (D.arm) D.arm = 0;
+    } else if (D.arm) {
+        arm_lost(read);
+        D.arm = 0;
+    }
 
     /* the engine's context: receiver-owned facts only */
     CoopDuelContext ctx = {0};
@@ -463,7 +514,11 @@ void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components) {
     }
     if (go_ready) {   /* Link stands at his spawn: the Ready itself, with the spawn capability proven */
         const int why = coop_pvp_ready(&D.pvp, &ctx, now);
-        if (why) hos_log("coop: duel: Ready refused: %s", coop_duel_reason(why, ctx.capabilities));
+        if (why) {
+            char facts[240];
+            context_facts(&ctx, facts, sizeof facts);
+            hos_log("coop: duel: Ready refused: %s (%s)", coop_duel_reason(why, ctx.capabilities), facts);
+        }
         else pending_ready = 1;
         D.arm = 0;
     }

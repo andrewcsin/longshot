@@ -91,6 +91,9 @@ typedef struct {
     uint64_t note_ms;
     unsigned note_key[10];
     int note_any;
+    uint64_t drop_ms;                      /* the last line about a control message that changed nothing */
+    unsigned drop_more;                    /* messages of that kind kept back since */
+    int drop_any;
     unsigned in_n;
     struct { int from; uint64_t session, rx_ms; uint8_t bytes[COOP_DUEL_CONTROL_BYTES]; } in[COOP_PVP_IN];
     unsigned out_n;

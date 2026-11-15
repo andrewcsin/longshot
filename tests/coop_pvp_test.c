@@ -394,6 +394,9 @@ static void wire_tests(void) {
     for (unsigned i = 0; i < COOP_PVP_IN + 4; i++) coop_pvp_push(&G[A].p, 2, 202, junk, sizeof junk);
     CHECK(G[A].p.in_n <= COOP_PVP_IN);
     step(33); CHECK(G[A].p.in_n == 0 && !G[A].p.has && !wire_out);
+    CHECK(has_note(A, "a message from member 2 is not a duel control message") && G[A].p.drop_more == 15);   /* the first is said, the rest of that frame counted */
+    run_ms(1100); CHECK(coop_pvp_push(&G[A].p, 2, 202, junk, sizeof junk)); note_n[A] = 0; step(33);
+    CHECK(has_note(A, "(+15 more)") && !G[A].p.drop_more);             /* the count goes into the next line, a second later */
     /* a Ready from a participant that is not the opponent never starts a match */
     fresh_pair(&r); ready(A);
     uint8_t forged[COOP_DUEL_CONTROL_BYTES];
@@ -405,9 +408,11 @@ static void wire_tests(void) {
     CHECK(coop_duel_control_pack(forged, sizeof forged, &c));
     CHECK(coop_pvp_push(&G[A].p, 3, 303, forged, sizeof forged)); step(33);
     CHECK(G[A].p.duel.terms.id == ((uint64_t)1 << 32 | 3));            /* a stranger's id is no adoption */
+    CHECK(has_note(A, "a Ready message from member 3") && has_note(A, "was ignored") && has_note(A, "did not match"));   /* and it is said why */
     c.session = 999; CHECK(coop_duel_control_pack(forged, sizeof forged, &c));
     CHECK(coop_pvp_push(&G[A].p, 2, 999, forged, sizeof forged)); step(33);
     CHECK(G[A].p.duel.terms.id == ((uint64_t)1 << 32 | 3));            /* nor is the opponent's member id under a session the roster does not list */
+    CHECK(G[A].p.drop_more == 1);                                       /* within the second: counted, not said again */
     /* adoption needs the digest to match the terms under that id: a Ready that only claims a newer id changes nothing */
     fresh_pair(&r); to_active();
     const uint64_t id = G[A].p.duel.terms.id;
@@ -425,6 +430,18 @@ static void wire_tests(void) {
     memcpy(c.digest, t5.digest, 32); CHECK(coop_duel_control_pack(forged, sizeof forged, &c)); CHECK(coop_pvp_push(&G[A].p, 2, 202, forged, sizeof forged)); step(33);
     CHECK(G[A].p.has && G[A].p.duel.terms.id == five && G[A].p.duel.ready[B] && G[A].p.duel.state == COOP_DUEL_PREVIEW);
     ready(A); CHECK(G[A].p.duel.terms.id == five);                     /* the next match from here continues after the adopted serial */
+    /* a Ready that meets a closed menu is held and said once, then dropped after 10 s and said again */
+    fresh_pair(&r); G[A].ctx.menu_or_chat = 1;
+    ready(B); step(33);
+    CHECK(has_note(A, "a Ready message from member 2") && has_note(A, "is held for up to 10 s") && G[A].p.in_n == 1 && !G[A].p.has);
+    note_n[A] = 0; run_ms(5000); CHECK(!has_note(A, "was dropped after 10 s") && G[A].p.in_n == 1);   /* held, quietly */
+    run_ms(5500); CHECK(has_note(A, "was dropped after 10 s") && G[A].p.in_n == 0 && !G[A].p.has);
+    /* a status for a match this game never began is ignored, and says so */
+    fresh_pair(&r);
+    CoopDuelControl st = {.kind = COOP_DUEL_STATUS, .epoch = 3, .round = 1, .duel = (1ull << 32) | 3, .session = 202, .sequence = 2, .hp = 4};
+    memcpy(st.digest, G[A].p.base.digest, 32);
+    CHECK(coop_duel_control_pack(forged, sizeof forged, &st)); CHECK(coop_pvp_push(&G[A].p, 2, 202, forged, sizeof forged)); step(33);
+    CHECK(has_note(A, "a status message from member 2") && has_note(A, "was ignored"));
     puts("PASS: wire size and member bounds, bounded queue, no match from a stranger or from a claimed id, a running duel is never replaced");
 }
 int main(void) {

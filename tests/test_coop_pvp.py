@@ -36,6 +36,11 @@ MUTATIONS = {
     "stranger": ("coop_pvp.c", "from != bound->member[peer] || session != bound->session[peer] || m->session != session)",
                  "((void)bound, (void)peer, 0))"),
     "tune-range": ("coop_pvp.c", "v < lo || v > hi", "((void)hi, v < lo)"),
+    "drop-unparsed": ("coop_pvp.c", "dropped(p, c, p->in[i].from, NULL, 0, \"is not a duel control message\", now);", "(void)dropped;"),
+    "drop-ignored": ("coop_pvp.c", "dropped(p, c, p->in[i].from, &m, why, wait ? \"was dropped after 10 s\" : \"was ignored\", now);", "(void)why;"),
+    "drop-held": ("coop_pvp.c", "if (first) dropped(p, c, p->in[i].from, &m, why, \"is held for up to 10 s\", now);", "(void)first;"),
+    "drop-limit": ("coop_pvp.c", "if (p->drop_any && now - p->drop_ms < DROP_LOG_MS) { p->drop_more++; return; }", "if (0) { p->drop_more++; return; }"),
+    "drop-count": ("coop_pvp.c", "if (p->drop_more) snprintf(more, sizeof more, \" (+%u more)\", p->drop_more);", "(void)more;"),
     "finished-stays": ("coop_pvp.c", "if (p->duel.state != COOP_DUEL_FINISHED) coop_duel_update(&p->duel, c, f->now_ms);   /* a result is not re-proven */",
                        "coop_duel_update(&p->duel, c, f->now_ms);"),
 }

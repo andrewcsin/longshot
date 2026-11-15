@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { HELD_MS = 10000 };   /* a Ready that could not be taken yet (a menu is open) waits this long */
+enum { HELD_MS = 10000, DROP_LOG_MS = 1000 };   /* HELD_MS: a Ready that could not be taken yet (a menu is open) waits this long */
 static const float PI_F = 3.14159265358979f;
 
 /* ---- the authored numbers */
@@ -263,18 +263,41 @@ static int handle(CoopPvp *p, const CoopDuelContext *c, int from, uint64_t sessi
     return coop_duel_receive(&p->duel, c, (unsigned)from, session, m, now);
 }
 
+static const char *kind_name(unsigned kind) {
+    return kind == COOP_DUEL_READY ? "Ready" : kind == COOP_DUEL_STATUS ? "status" : kind == COOP_DUEL_CANCEL ? "cancel" : "unknown";
+}
+
+/* A control message that changed nothing says why: a duel that ignores the other game without a word is a defect of its own. At most
+   one line a second; what it kept back is counted into the next line. */
+static void dropped(CoopPvp *p, const CoopDuelContext *c, int from, const CoopDuelControl *m, int why, const char *how, uint64_t now) {
+    if (p->drop_any && now - p->drop_ms < DROP_LOG_MS) { p->drop_more++; return; }
+    char more[24] = "";
+    if (p->drop_more) snprintf(more, sizeof more, " (+%u more)", p->drop_more);
+    p->drop_any = 1, p->drop_ms = now, p->drop_more = 0;
+    if (!m) note(p, "coop: duel: a message from member %d %s%s", from, how, more);
+    else note(p, "coop: duel: a %s message from member %d (match %llu round %u) %s: %s%s", kind_name(m->kind), from,
+              (unsigned long long)m->duel, m->round, how, coop_duel_reason(why, c->capabilities), more);
+}
+
 static void drain(CoopPvp *p, const CoopDuelContext *c, uint64_t now) {
     unsigned keep = 0;
     for (unsigned i = 0; i < p->in_n; i++) {
         CoopDuelControl m;
-        if (!p->in[i].rx_ms) p->in[i].rx_ms = now;
-        if (!coop_duel_control_parse(p->in[i].bytes, COOP_DUEL_CONTROL_BYTES, &m)) continue;
+        const int first = !p->in[i].rx_ms;
+        if (first) p->in[i].rx_ms = now;
+        if (!coop_duel_control_parse(p->in[i].bytes, COOP_DUEL_CONTROL_BYTES, &m)) {
+            dropped(p, c, p->in[i].from, NULL, 0, "is not a duel control message", now);
+            continue;
+        }
         const int why = handle(p, c, p->in[i].from, p->in[i].session, &m, now);
         /* a Ready that met a closed menu or an unfinished acceptance waits a little: the other game will not send it again */
-        if (m.kind == COOP_DUEL_READY && (why == COOP_DUEL_CONTEXT || why == COOP_DUEL_NOT_ACCEPTED || why == COOP_DUEL_DISABLED) &&
-            now - p->in[i].rx_ms < HELD_MS) {
+        const int wait = m.kind == COOP_DUEL_READY && (why == COOP_DUEL_CONTEXT || why == COOP_DUEL_NOT_ACCEPTED || why == COOP_DUEL_DISABLED);
+        if (wait && now - p->in[i].rx_ms < HELD_MS) {
+            if (first) dropped(p, c, p->in[i].from, &m, why, "is held for up to 10 s", now);
             if (keep != i) p->in[keep] = p->in[i];
             keep++;
+        } else if (why != COOP_DUEL_OK) {
+            dropped(p, c, p->in[i].from, &m, why, wait ? "was dropped after 10 s" : "was ignored", now);
         }
     }
     p->in_n = keep;

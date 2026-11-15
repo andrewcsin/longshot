@@ -1432,8 +1432,9 @@ static uint64_t outfit_body(CoopPos *pose, int missing_routine, const char *env)
     room(1), accepted = 1u << 2;
     st(link_actor + A_FILE, gtext(pose->flags & COOP_POS_ADULT ? "Player_Adult" : "Player_Child"), 8);
     st(link_actor + A_PARTS, 0, 8);
+    setenv("HOS_COOP_TRACE", "1", 1);   /* (the trace says when the asking is given up) */
     hos_oot_coop_players_start();
-    unsetenv("HOS_COOP_PLAYERS_OUTFIT");
+    unsetenv("HOS_COOP_PLAYERS_OUTFIT"), unsetenv("HOS_COOP_TRACE");
     outfit_send(pose), frame(16);
     CHECK(P.puppet[2].state == PP_ASKED);
     game_makes();
@@ -1488,7 +1489,24 @@ static void outfit_receiver(void) {
     CHECK(calls[FN_EQUIP] == 8);   /* the boots were asked a moment ago: the backoff holds */
     frame(AGAIN_MS), outfit_send(&pose), frame(200);
     CHECK(calls[FN_EQUIP] == 9 && equipped[8].kind == 9 && !strcmp(equipped[8].name, "Armor_Adult_HeavyBoot"));
+    /* refused again and again the asking is bounded: the 4th request for the piece is the last, and that is said once; a different
+       piece wanted starts afresh */
+    for (int i = 0; i < 6; i++) frame(AGAIN_MS), outfit_send(&pose), frame(200);
+    CHECK(calls[FN_EQUIP] == 12 && logged("was asked for 4 times and not seen"));
     equip_refuse = 0;
+    /* a new body (the game removed the old one) wears nothing: its outfit is asked again at once, the bound afresh, even for the piece given up */
+    st(last_actor + A_ID, 123456, 4);
+    frame(16);
+    CHECK(P.puppet[2].state == PP_NONE);
+    frame(AGAIN_MS), outfit_send(&pose), frame(16);
+    CHECK(P.puppet[2].state == PP_ASKED);
+    game_makes();
+    const uint64_t eu2 = give_equipment(last_actor);
+    frame(16);
+    CHECK(calls[FN_EQUIP] == 14 && !strcmp(worn_at(eu2, 9), "Armor_Adult_Goron") && !strcmp(worn_at(eu2, 10), "Armor_Adult_HeavyBoot"));
+    /* a different piece wanted starts afresh too */
+    pose.boots = COOP_BOOTS_HOVER, outfit_send(&pose), frame(200), frame(16), frame(16);
+    CHECK(calls[FN_EQUIP] == 15 && !strcmp(worn_at(eu2, 10), "Armor_Adult_HoverBoot"));
     /* the child: masks, the Kokiri tunic and nothing of the adult's; permission is per age, as for the sword */
     CoopPos child = {.flags = COOP_POS_IN_WORLD, .area = "Forest", .pos = {7, 5, 9}, .tunic = COOP_TUNIC_GORON, .boots = COOP_BOOTS_IRON, .mask = COOP_MASK_BUNNY};
     eu = outfit_body(&child, -1, NULL);

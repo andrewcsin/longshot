@@ -2,12 +2,14 @@
 
 Quads have no Vulkan topology: draw() makes a direct quad draw's triangles in the stream, {v0, v1, v2, v0, v2, v3} a quad, and
 rewrites an indirect one's records on the GPU into indexed triangle-list records over a pattern (not indexed) or over triangles made
-from its indices (indexed), drawn with one vkCmdDrawIndexedIndirect, with or without a count, on every driver.
-tests/quad_draws_test.cpp runs quad_draws.h and the shader's own code (quad_draws_record.glsl) on the CPU: the triangles and their
-winding; each indirect record drawing what the direct path draws. Then the shader: its push block is quad_draws::Push, its SPIR-V
-header made from it as it is now (when glslangValidator is here). Then the renderer's source: the triangles from quad_draws.h, the
-rewrite at draw()'s pre-pass point (after the segment gathers, before the pass) between full barriers, its records drawn, the census
-and its report with the frame statistics, silent until a quad is drawn.
+from its indices (indexed), drawn with one vkCmdDrawIndexedIndirect, with or without a count, on every driver. Where the device has
+no VK_EXT_provoking_vertex the first vertex of a triangle provokes, not the last; on Apple each triangle is then rotated
+({v2, v0, v1, v3, v0, v2}) so the same corners provoke as on the other devices. tests/quad_draws_test.cpp runs quad_draws.h and the
+shader's own code (quad_draws_record.glsl) on the CPU: the same triangles, winding and provoking corners; each indirect record
+drawing what the direct path draws. Then the shader: its push block is quad_draws::Push, its SPIR-V header made from it as it is now
+(when glslangValidator is here). Then the renderer's source: the triangles from quad_draws.h, the rotation's gate, the rewrite at
+draw()'s pre-pass point (after the segment gathers, before the pass) between full barriers, its records drawn, the census and its
+report with the frame statistics, silent until a quad is drawn.
 
 python -I -B tests/test_quad_draws.py [--cxx c++]
 """
@@ -104,7 +106,7 @@ def rewrite_checks(draw_src):
            "end_pass(cmd);", "quad_rewrite: planned before anything is recorded")
     for part in ("quad_draws::expansion(ib.size, unit, max_draws, align, range, gx, gy, e)", "quad_triangles(q, e.out_bytes)",
                  "quad_draws::pattern_quads(quad_stream_vertices(s, p), quad_census_word(q, quad_draws::kMostAsked))",
-                 "quad_draws::kLastVertex", "dev.props.limits.maxStorageBufferRange",
+                 "quad_draws::corners(quad_rotated())", "dev.props.limits.maxStorageBufferRange",
                  "dev.props.limits.minStorageBufferOffsetAlignment",
                  "vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, qp.layout, 0, 5, w);"):
         if part not in rw:
@@ -139,11 +141,22 @@ def spirv_words(text):
 
 
 def pattern_checks(draw_src):
-    """The direct path's triangles come from quad_draws.h"""
+    """The direct path's triangles come from quad_draws.h, rotated on Apple only, where the first vertex provokes"""
+    build = function(draw_src, "VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology "
+                               "topo, int part, bool* cold) {")
+    if "pvs.provokingVertexMode = VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;" not in build or \
+            "if (dev.provoking_vertex) rs.pNext = &pvs;" not in build:
+        raise SystemExit("build_graphics: the pipelines no longer provoke the last vertex where the device has the extension "
+                         "(the rotation's premise)")
+    gate = function(draw_src, "bool quad_rotated() {")
+    apple = gate[gate.index("#if defined(__APPLE__)"):gate.index("#else")]
+    other = gate[gate.index("#else"):gate.index("#endif")]
+    if "quad_draws::rotated(true, dev.provoking_vertex)" not in apple or "quad_draws::rotated(false, dev.provoking_vertex)" not in other:
+        raise SystemExit("quad_rotated: not Apple's alone, or not asked of the device's provoking vertex")
     draw = function(draw_src, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
     branch = draw[draw.index("if (d.prim == NVN_DRAW_PRIMITIVE_QUADS) {   // (quads as two triangles each"):]
     branch = branch[:branch.index("\n    }\n")]
-    if "quad_draws::triangles(quads, quad_draws::kLastVertex," not in branch:
+    if "quad_draws::triangles(quads, quad_draws::corners(quad_rotated())," not in branch:
         raise SystemExit("draw: a direct quad draw's triangles are not quad_draws.h's")
     if "v[0], v[1], v[2], v[0], v[2], v[3]" in draw_src:
         raise SystemExit("vk_draw.cpp: a quad's triangles made outside quad_draws.h")

@@ -278,12 +278,12 @@ class SprintTests(unittest.TestCase):
             tmp = Path(tmp)
             prelude = test_bound_keys.PRELUDE
             start = prelude.index("static const char *hos_options_file(void)")
-            end = prelude.index("static int held[256];", start)
+            end = prelude.index("\n}\n", start) + 3  # (the function alone: options_read.h after it stays)
             prelude = prelude[:start] + 'static const char *hos_options_file(void) { return "longshot_options.ini"; }\n' + prelude[end:]
             (tmp / "t.c").write_text(prelude + code + MAIN, encoding="utf-8")
             (tmp / "layout.cpp").write_text(LAYOUT % layout, encoding="utf-8")
             binary = tmp / ("t.exe" if sys.platform == "win32" else "t")
-            for command in ([*cc, "-std=gnu11", "-Wall", "-Wno-unused-function", *include, "-c", str(tmp / "t.c"),
+            for command in ([*cc, "-std=gnu11", "-Wall", "-Wno-unused-function", *include, "-I", str(ROOT / "host"), "-c", str(tmp / "t.c"),
                              "-o", str(tmp / "t.o")],
                             [*cxx, "-std=c++17", "-Wall", "-Wextra", *include, "-c", str(tmp / "layout.cpp"),
                              "-o", str(tmp / "layout.o")],

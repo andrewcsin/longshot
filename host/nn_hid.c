@@ -29,6 +29,7 @@
 #include "hos.h"
 #include "hos_paths.h"
 #include "options_path.h"
+#include "options_read.h"
 #include "control.h"
 #include <math.h>
 #include <stdio.h>
@@ -598,6 +599,37 @@ static int pad_code(const char *text) {
     return end != text && code >= 0 && code < HOS_PAD_N ? (int)code : -1;
 }
 
+typedef struct {
+    int version, had_keys, walk_named, changed;   /* (options_version: 3 since the mouse's buttons are bindings) */
+} BindsRead;
+
+static void binds_read_line(const char *name, const char *value, void *context) {
+    BindsRead *read = (BindsRead *)context;
+    if (!strcmp(name, "options_version")) read->version = atoi(value);
+    if (!strcmp(name, "sprint")) InterlockedExchange(&sprint_on, atoi(value) > 0);
+    if (!strcmp(name, "sprint_auto_bind")) {
+        const long flags = strtol(value, NULL, 10);
+        if (flags >= 0 && flags < ((HOS_PAD_N + 1) << HOS_SPRINT_AUTO_LS_SHIFT))
+            InterlockedExchange(&sprint_auto, (LONG)flags);
+    }
+    const int pad = !strncmp(name, "pad_", 4), keys = !strncmp(name, "key_", 4);
+    read->had_keys |= keys;
+    for (int i = 0; (pad || keys) && i < HOS_KEY_N; i++) {
+        if (strcmp(name + 4, bind_names[i]) || (pad && !has_pad(i))) continue;
+        read->changed++;
+        const char *comma = strchr(value, ',');
+        read->walk_named |= keys && i == HOS_KEY_WALK;
+        if (pad) {
+            pad_bind[i][0] = pad_code(value);
+            pad_bind[i][1] = comma ? pad_code(comma + 1) : -1;
+        } else {
+            const int a = atoi(value), b = comma ? atoi(comma + 1) : 0;
+            key_bind[i][0] = a > 0 && a < 256 ? a : 0;
+            key_bind[i][1] = b > 0 && b < 256 ? b : 0;
+        }
+    }
+}
+
 static void binds_load(void) {
     static volatile LONG state;   /* 0 not read, 1 being read, 2 read */
     if (state == 2) return;
@@ -606,43 +638,12 @@ static void binds_load(void) {
         return;
     }
     binds_default();
-    FILE *f = fopen(hos_options_file(), "r");   /* (host/options_path.c) */
-    int changed = 0;
-    if (f) {
-        char line[80];
-        int version = 0, had_keys = 0, walk_named = 0;   /* (options_version: 3 since the mouse's buttons are bindings) */
-        while (fgets(line, sizeof line, f)) {
-            char *eq = strchr(line, '=');
-            if (!eq) continue;
-            *eq = 0;
-            if (!strcmp(line, "options_version")) version = atoi(eq + 1);
-            if (!strcmp(line, "sprint")) InterlockedExchange(&sprint_on, atoi(eq + 1) > 0);
-            if (!strcmp(line, "sprint_auto_bind")) {
-                const long flags = strtol(eq + 1, NULL, 10);
-                if (flags >= 0 && flags < ((HOS_PAD_N + 1) << HOS_SPRINT_AUTO_LS_SHIFT))
-                    InterlockedExchange(&sprint_auto, (LONG)flags);
-            }
-            const int pad = !strncmp(line, "pad_", 4), keys = !strncmp(line, "key_", 4);
-            had_keys |= keys;
-            for (int i = 0; (pad || keys) && i < HOS_KEY_N; i++) {
-                if (strcmp(line + 4, bind_names[i]) || (pad && !has_pad(i))) continue;
-                changed++;
-                const char *comma = strchr(eq + 1, ',');
-                walk_named |= keys && i == HOS_KEY_WALK;
-                if (pad) {
-                    pad_bind[i][0] = pad_code(eq + 1);
-                    pad_bind[i][1] = comma ? pad_code(comma + 1) : -1;
-                } else {
-                    const int a = atoi(eq + 1), b = comma ? atoi(comma + 1) : 0;
-                    key_bind[i][0] = a > 0 && a < 256 ? a : 0;
-                    key_bind[i][1] = b > 0 && b < 256 ? b : 0;
-                }
-            }
-        }
-        fclose(f);
+    BindsRead got = {0, 0, 0, 0};
+    char line[HOS_OPTIONS_LINE];
+    if (hos_options_each(line, sizeof line, binds_read_line, &got)) {
         /* An options file from before version 3 wrote key_y and key_zl without the mouse's buttons, which pressed Y and ZL
            by themselves then: they go into the second slot when it is empty and no other control has them */
-        if (version < 3 && had_keys) {
+        if (got.version < 3 && got.had_keys) {
             static const int mouse_to[2][2] = {{HOS_SW_Y, VK_LBUTTON}, {HOS_SW_ZL, VK_RBUTTON}};
             for (int m = 0; m < 2; m++) {
                 int taken = 0;
@@ -653,7 +654,7 @@ static void binds_load(void) {
         }
         /* A file from before the Walk control: its default key (Caps Lock) stays off when the file gives it to another
            control, which kept it alone before */
-        if (!walk_named) {
+        if (!got.walk_named) {
             int taken = 0;
             for (int i = 0; i < HOS_KEY_N; i++)
                 for (int k = 0; k < 2; k++) taken |= i != HOS_KEY_WALK && key_bind[i][k] == key_default[HOS_KEY_WALK][0];
@@ -664,7 +665,7 @@ static void binds_load(void) {
             }
         }
     }
-    if (changed) hos_log("hid: %d controls from longshot_options.ini", changed);
+    if (got.changed) hos_log("hid: %d controls from longshot_options.ini", got.changed);
     InterlockedExchange(&state, 2);
 }
 /* Validate saved provenance against the actual slots, including changes made by binding swaps. */

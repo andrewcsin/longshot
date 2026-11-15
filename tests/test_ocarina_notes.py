@@ -95,6 +95,7 @@ static const char *hos_options_file(void) {   /* (host/options_path.c: here, bes
     snprintf(p + n, sizeof p - n, "longshot_options.ini");
     return p;
 }
+#include "options_read.h"
 static int held[256];
 static int key(int vk) { return held[vk & 255]; }
 static int oc_menu, oc_front = 1;   /* (oc_pad_word shares read_input's gates: the Insert menu, the pads held after it, the window) */

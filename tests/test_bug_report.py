@@ -13,7 +13,7 @@ Checked:
   counted, not listed;
 - where the player is comes from the last map line (host/hos_main.c logs them), the run before's crash line is named;
 - the switches set are listed by name, and a value only when it is a number, a size or on/off and its name holds none of
-  TOKEN, KEY, ROOM, SECRET, PASS, SERVER, USER: paths, addresses, scripts and secrets are left out; other variables are not
+  TOKEN, KEY, ROOM, SECRET, PASS, SERVER, INVITE, USER: paths, addresses, scripts and secrets are left out; other variables are not
   listed; the link carries the switches' names and never a value;
 - a log over 10 MB keeps its start and its end, and what is in its middle still counts; a log with NUL bytes (in a line,
   or a run of them at its end, as a power cut leaves) is copied byte for byte, and what follows a NUL still counts;
@@ -77,7 +77,7 @@ int main(int argc, char** argv) {
     in.env = {"HOS_HEADLESS=1", std::string("RX_VK_SHOTS=") + argv[4] + "/shots", "RX_VK_MENU_SCRIPT=1:INS,2:ENTER",
               "PATH=/usr/bin", "MANGOHUD=1", "HOS_ENV_FILE=C:\\x\\env.txt", "SECRET_TOKEN=abc", "=C:=C:\\x",
               "RX_VK_SHOT_EVERY=60", "RX_VK_X_MODE=off", "HOS_OUTPUT_RES=3840x2160", "RX_VK_NEG=-1", "RX_VK_SCALE=1.5",
-              "HOS_COOP_ROOM=93127", "RX_API_KEY=58213", "HOS_COOP_SERVER=47731", "HOS_COOP_USER=1", "HOS_COOP_PASSWORD=hunter2",
+              "HOS_COOP_ROOM=93127", "RX_API_KEY=58213", "HOS_COOP_SERVER=47731", "HOS_COOP_USER=1", "HOS_COOP_PASSWORD=hunter2", "HOS_COOP_INVITE=1",
               "HOS_RELAY=192.168.1.5", "HOS_RELAY_HOST=relay.example.org:47732", "RX_VK_LONG=1234567890123"};
     if (mode == "many")   // (a long longshot_env.txt: more switches than a link takes)
         for (int i = 0; i < 80; i++) in.env.push_back("RX_TEST_SWITCH_" + std::to_string(i) + "=" + std::string(20, 'v'));
@@ -314,7 +314,7 @@ def main():
                      "RX_VK_X_MODE=off", "HOS_OUTPUT_RES=3840x2160", "RX_VK_NEG=-1", "RX_VK_SCALE=1.5"):
             check(want in lines, "the settings do not read " + want)
         for left_out in ("RX_VK_SHOTS", "HOS_ENV_FILE", "RX_VK_MENU_SCRIPT", "HOS_COOP_ROOM", "RX_API_KEY", "HOS_COOP_SERVER",
-                         "HOS_COOP_USER", "HOS_COOP_PASSWORD", "HOS_RELAY", "HOS_RELAY_HOST", "RX_VK_LONG"):
+                         "HOS_COOP_USER", "HOS_COOP_PASSWORD", "HOS_COOP_INVITE", "HOS_RELAY", "HOS_RELAY_HOST", "RX_VK_LONG"):
             check(left_out + "=(value left out)" in lines, "the settings do not leave out the value of " + left_out)
         for unwanted in ("PATH=", "SECRET_TOKEN", "=C:", "93127", "58213", "47731", "hunter2", "192.168", "relay.example", "47732",
                          "1234567890123", "1:INS"):

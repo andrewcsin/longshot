@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <ctime>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,7 @@ struct Inputs {
     std::string game_dir;  // the game folder, its separator at the end: the logs are in its logs/, and the report's folder goes there
     std::string current_log;   // the file this run logs to (stderr), "" when that is no file (a terminal, a pipe)
     std::string home, user;    // taken out of the logs: the home folder and the user's name
+    std::string pc;            // and this PC's name (Masks)
     bool windows = false;      // paths as Windows writes them: either slash, and case does not matter
     std::time_t now = 0;
     int picture_wait_ms = 3000;   // how long the report waits for its picture before it goes without one
@@ -48,6 +50,28 @@ std::string cpu_text();
 std::string os_text();
 /// A log's line with the home folder written ~ (%USERPROFILE% on Windows) and the user's name as a folder <user>
 std::string redact(const std::string& line, const std::string& home, const std::string& user, bool windows);
+
+/// What a report puts where a line says who or where this player is, the same word for the same thing in every file of the report (a
+/// Masks lives for one report), so that a reader can still tell which lines mean the same address:
+///  - an IP address by its kind and its number in this report: <lan-1>, <tailscale-1>, <hamachi-1>, <radmin-1>, <loopback-1>,
+///    <public-1> (IPv4 and IPv6; the same address the same word; a port after it stays; 0.0.0.0, 255.255.255.255 and "::" stay);
+///  - a hardware address, <mac>;
+///  - the user's name and this PC's name as whole words, <user> and <pc> (a name that is a common word would mangle every line, so the
+///    user's takes five letters or more and the PC's four, and neither a word of the lists in vk_bug_report.cpp);
+///  - a password, secret or token that a line sets, "name = (removed)"; an invite code or a room's secret (host/coop_invite.h), whole:
+///    the co-op log never holds either (docs/coop.md, "The log"), and what a line holds all the same does not leave this PC in a report.
+/// Paths are redact's: the report applies redact and then this to every line of both logs, and so to what it reads from them (where the
+/// player is, the first sign of trouble).
+class Masks {
+public:
+    Masks(std::string user, std::string pc);
+    std::string apply(const std::string& line);
+private:
+    std::string tag(const char* kind, const std::string& key);
+    std::string user_, pc_;
+    std::map<std::string, std::string> tags_;   // the address (as a canonical text) -> its word
+    std::map<std::string, int> counts_;         // kind -> how many words of it were given
+};
 
 /// Writes a report: its folder, relative to the game folder ("bug-reports/2026-11-10_22-41-05"), or "" when the folder could
 /// not be made. Asks for the picture (ask_picture) and waits for it (picture_wait_ms)

@@ -18,7 +18,7 @@ test('guide tables retain headers and are keyboard reachable without JavaScript'
     const tables = [...code.matchAll(/<table\b[^>]*>[\s\S]*?<\/table>/g)];
     assert.ok(tables.length > 0, page);
     for (const [table] of tables) {
-      assert.match(table, /^<table tabindex="0">/);
+      assert.match(table, /^<table tabindex="0" aria-label="Data table">/);
       assert.doesNotMatch(table, /<th>\s*<\/th>/);
       assert.match(table, /<thead>[\s\S]*<th>[^<]+<\/th>/);
     }

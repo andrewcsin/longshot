@@ -45,8 +45,8 @@ automatic choice until the user chooses a memory type themselves; Reset restores
 The team logo, Longshot icon and supplied bean illustrations are copied unchanged
 from `../assets/branding/`; their provenance is recorded there. The upstream README's
 own `../assets/longshot.png` is preserved separately. Astro generates responsive WebP
-variants for the hero, fairy and Longshot icons without changing their original files.
-The hero offers a direct download link, compatibility guidance and live launcher status;
+variants for the Longshot icons without changing their original files.
+A panel below the hero offers a direct download link, compatibility guidance, the own-copy reminder and live launcher status;
 four feature cards keep the next steps close. The progress board collapses secondary
 filters on mobile and keeps the active filter summary visible when closed.
 
@@ -162,7 +162,7 @@ The install page reads `versions.json` when opened and shows the selected channe
 download buttons. Once loaded, the buttons link to that exact release's files, so a later publication cannot change
 the version being offered by an already-open page. Switching channels updates both the version and the links;
 missing files are marked unavailable. Refresh the page to check for newer releases. If the lookup fails, the original
-download routes remain usable and the page suggests refreshing; without JavaScript it keeps the
+download routes and channel choices remain usable and the page suggests refreshing; without JavaScript it keeps the
 original links and explains how to enable the version display. For this live behavior locally, build then run `npx wrangler dev`;
 Astro's static preview alone does not serve the Worker endpoint.
 
@@ -172,3 +172,5 @@ the standalone response remains available. Version metadata also supplies file f
 and sizes on the install page; desktop platform detection highlights a suggested button
 without changing keyboard order. Unsupported/mobile user agents retain both platforms.
 Launcher release notes and game/build release notes have separate labels.
+
+Scrollable tables and code examples have named keyboard stops. With JavaScript, a ResizeObserver removes those stops when the content fits; table semantics and headers are preserved.

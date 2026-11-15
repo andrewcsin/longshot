@@ -45,6 +45,8 @@ test('shows the selected launcher version and pins links to its files, including
   assert.equal(f.links[0].getAttribute('href'), versions.channels.rc.downloads.windows);
   assert.equal(f.links[2].getAttribute('href'), null);
   assert.equal(f.links[2].getAttribute('aria-disabled'), 'true');
+  assert.equal(f.links[2].getAttribute('role'), 'link');
+  assert.equal(f.links[2].getAttribute('tabindex'), '-1');
   f.picked.value = 'nightly'; f.change();
   assert.match(f.version.textContent, /nightly-42-abcdef12/);
   assert.equal(f.links[0].getAttribute('href'), versions.channels.nightly.downloads.windows);
@@ -65,8 +67,8 @@ test('no published releases is different from a lookup failure', async () => {
   const failed = fixture();
   await installLauncherChannel(failed.document, async () => new Response('offline', { status: 502 }));
   assert.match(failed.version.textContent, /Version information is unavailable/);
-  assert.equal(failed.root.hidden, true);
-  assert.equal(failed.links[0].getAttribute('href'), '/download/launcher/windows');
+  assert.equal(failed.root.hidden, false);
+  assert.equal(failed.links[0].getAttribute('href'), '/download/launcher/rc/windows');
   failed.picked.value = 'nightly'; failed.change();
   assert.equal(failed.links[0].getAttribute('href'), '/download/launcher/nightly/windows');
 });
@@ -90,7 +92,7 @@ test('invalid download metadata cannot replace the existing links', async () => 
     const f = fixture();
     await installLauncherChannel(f.document, async () => Response.json(bad));
     assert.match(f.version.textContent, /Version information is unavailable/);
-    assert.equal(f.links[0].getAttribute('href'), '/download/launcher/windows');
+    assert.equal(f.links[0].getAttribute('href'), '/download/launcher/rc/windows');
   }
 });
 
@@ -128,5 +130,23 @@ test('untrusted sizes and release-note URLs are rejected', () => {
     const catalog = structuredClone(versions);
     Object.assign(catalog.channels.rc, extra);
     assert.throws(() => validateLauncherVersions(catalog));
+  }
+});
+
+
+test('timeout and invalid release metadata keep every channel reachable', async () => {
+  for (const fetcher of [async () => { throw new DOMException('Timeout', 'TimeoutError'); }, async () => {
+    const bad = structuredClone(versions); bad.channels.rc.url = 'https://example.com/release'; return Response.json(bad);
+  }]) {
+    const f = fixture();
+    const radios = ['stable', 'rc', 'nightly'].map(value => ({ value, disabled: true }));
+    f.root.querySelectorAll = () => radios;
+    await installLauncherChannel(f.document, fetcher);
+    assert.equal(f.root.hidden, false);
+    assert(radios.every(r => !r.disabled));
+    f.picked.value = 'stable'; f.change();
+    assert.equal(f.links[0].getAttribute('href'), '/download/launcher/stable/windows');
+    f.picked.value = 'nightly'; f.change();
+    assert.equal(f.links[0].getAttribute('href'), '/download/launcher/nightly/windows');
   }
 });

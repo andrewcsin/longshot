@@ -26,6 +26,11 @@ import DefaultFooter from '@astrojs/starlight/components/Footer.astro';
   </p>
 </footer>
 
+<script>
+  import { installKeyboardScroll } from '../repo-docs/keyboard-scroll.ts';
+  installKeyboardScroll(document);
+</script>
+
 <style>
   .brand-icon { width: 24px; display: block; flex-shrink: 0; }
   .brand-icon :global(img) { display: block; width: 100%; height: auto; }

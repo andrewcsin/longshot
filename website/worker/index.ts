@@ -371,6 +371,12 @@ export async function withSiteShell(response, request, env) {
       () => `<launcher-download-content>${content.replace(/<h1>[\s\S]*?<\/h1>/, '')}</launcher-download-content>`)
       .replace(/(<h1\b[^>]*>)[\s\S]*?(<\/h1>)/, (_, start, end) => start + title + end)
       .replace(/<title>[\s\S]*?<\/title>/, () => `<title>${title} | Longshot</title>`);
+    // Error responses must not advertise the successful download page in search/link previews.
+    if (response.status >= 400) {
+      html = html.replace(/<link\b[^>]*\brel=["']canonical["'][^>]*>/gi, '')
+        .replace(/<meta\b[^>]*(?:property|name)=["'](?:og:|twitter:|description|robots)[^"']*["'][^>]*>/gi, '')
+        .replace('</head>', () => `<meta name="robots" content="noindex"><meta property="og:title" content="${title.replaceAll('"', '&quot;')}"></head>`);
+    }
     return new Response(html, { status: response.status, headers: response.headers });
   } catch { return fallback; }
 }

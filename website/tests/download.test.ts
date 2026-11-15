@@ -85,7 +85,7 @@ test("version endpoint uses the cached list, returns CDN files and reports upstr
 
 test('download responses use the shared built shell, including error status and escaped titles', async () => {
   const { withSiteShell } = await import('../worker/index.ts');
-  const shell = '<html><head><title>Download | Longshot</title></head><body><header>Shared navigation</header><h1 id="_top">Download</h1><launcher-download-content>Fallback</launcher-download-content><footer>Shared footer</footer></body></html>';
+  const shell = '<html><head><title>Download | Longshot</title><link rel="canonical" href="https://longshot.magicbean.dev/download/"><meta property="og:title" content="Download the Longshot Launcher"><meta property="og:url" content="https://longshot.magicbean.dev/download/"><meta name="description" content="Download the launcher"></head><body><header>Shared navigation</header><h1 id="_top">Download</h1><launcher-download-content>Fallback</launcher-download-content><footer>Shared footer</footer></body></html>';
   const request = new Request('https://preview.example/download/launcher/missing');
   const response = new Response('<html><main><h1>No &lt;release&gt;</h1><p>Try another channel.</p></main></html>', { status: 404, headers: { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' } });
   const result = await withSiteShell(response, request, { ASSETS: { fetch: async r => {
@@ -102,6 +102,10 @@ test('download responses use the shared built shell, including error status and 
   assert.equal((html.match(/<h1/g) || []).length, 1);
   assert.match(html, /Try another channel/);
   assert(!html.includes('Fallback'));
+  assert(!html.includes('rel="canonical"'));
+  assert(!html.includes('property="og:url"'));
+  assert.match(html, /name="robots" content="noindex"/);
+  assert.match(html, /property="og:title" content="No &lt;release&gt;"/);
 });
 
 test('a missing or malformed shell retains a working standalone download page', async () => {

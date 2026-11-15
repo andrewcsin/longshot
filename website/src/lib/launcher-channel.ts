@@ -56,12 +56,16 @@ export function installLauncherChannel(document: Document, fetcher = fetch) {
       const download = release && release.downloads[kind];
       if (versions && !download) {
         link.removeAttribute('href');
+        link.setAttribute('role', 'link');
+        link.setAttribute('tabindex', '-1');
         link.setAttribute('aria-disabled', 'true');
         link.textContent = `${label} — unavailable`;
       } else {
         // Pin each link to the displayed release: a new publication cannot change it after reading the version.
         link.setAttribute('href', download || launcherHref(href, picked?.value || ''));
         link.removeAttribute('aria-disabled');
+        link.removeAttribute('role');
+        link.removeAttribute('tabindex');
         const size = release && release.sizes?.[kind];
         const format = kind === 'linux' ? 'AppImage' : kind === 'windows-portable' ? 'ZIP' : 'EXE';
         link.textContent = label;
@@ -79,7 +83,10 @@ export function installLauncherChannel(document: Document, fetcher = fetch) {
       : 'No launcher release is available for this channel yet.';
   };
   root.addEventListener('change', () => { changedByUser = true; update(); });
-  // Until metadata arrives, keep the server's best-channel links and hide unavailable choices.
+  // Channel routes work even when metadata fails or this is a static preview.
+  root.hidden = false;
+  for (const radio of radios) radio.disabled = false;
+  update();
   if (!version) return;
   version.textContent = 'Checking the current launcher version…';
   return fetcher('/download/launcher/versions.json', { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(10000) })
@@ -119,7 +126,7 @@ export async function installLauncherStatus(document: Document, fetcher = fetch)
     const channel = versions.bestChannel;
     const release = channel && versions.channels[channel];
     status.textContent = release
-      ? `${channel === 'stable' ? 'Stable launcher' : channel === 'rc' ? 'Preview launcher' : 'Nightly launcher'}: ${release.tag}`
+      ? `${channel === 'stable' ? 'Stable launcher' : channel === 'rc' ? 'Release candidate launcher' : 'Nightly launcher'}: ${release.tag}`
       : 'No launcher release is available yet.';
   } catch { /* Keep the working download-page link when metadata cannot be reached. */ }
 }

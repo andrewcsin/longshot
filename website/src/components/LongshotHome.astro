@@ -24,6 +24,12 @@ const steps = [
 ];
 ---
 <div class="home not-content">
+  <aside class="launcher-start" aria-label="Download and requirements">
+    <div><p><strong>Bring your own copy of the game.</strong> Longshot never includes the game, its keys or an executable.</p>
+      <p>Windows and Linux · <a href="/requirements/">Check your PC’s compatibility</a></p>
+      <p data-launcher-status><a href="https://git.magicbean.dev/MagicBeanDev/LongshotLauncher/releases">Latest launcher releases</a></p></div>
+    <a class="button primary" href="/download">Download launcher <span aria-hidden="true">↓</span></a>
+  </aside>
   <section class="section" id="features" aria-labelledby="features-title">
     <p class="eyebrow">WHAT YOU GET</p>
     <h2 id="features-title">The whole adventure, on your PC.</h2>
@@ -90,6 +96,8 @@ const steps = [
 </div>
 
 <script>
+  import { installLauncherStatus } from '../lib/launcher-channel.ts';
+  void installLauncherStatus(document);
   import { problemSearchHash } from '../lib/problem-search.ts';
   const form = document.querySelector<HTMLFormElement>('[data-frontpage-search]');
   form?.addEventListener('submit', event => {
@@ -101,6 +109,10 @@ const steps = [
 </script>
 
 <style>
+  .launcher-start { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem 2rem; padding: 1.5rem; margin-top: 2rem; border: 1px solid var(--border); border-radius: .75rem; background: var(--panel); }
+  .launcher-start p { margin: .25rem 0; }
+  .launcher-start a:not(.button) { color: var(--sl-color-text-accent); }
+
   .brand-icon { display: block; flex-shrink: 0; }
   .brand-icon :global(img) { display: block; width: 100%; height: auto; }
   .home { font-size: var(--text-base); line-height: 1.65; }

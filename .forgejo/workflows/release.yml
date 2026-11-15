@@ -24,6 +24,7 @@
 # here, and nowhere else. No `permissions:` key: Forgejo 17 ignores it (with a warning). Variable: RELEASE_UPLOAD_API (passed to release.py as FORGEJO_UPLOAD_API; Forgejo reserves the FORGEJO_ prefix for variables), the
 # API's address without Cloudflare in front, when a file is larger than its 100 MB upload limit.
 name: Release
+enable-email-notifications: true
 on:
   push:
     branches: [main]
@@ -181,3 +182,23 @@ jobs:
       - name: Prune the nightlies
         if: startsWith(needs.version.outputs.tag, 'nightly-')
         run: python3 -I scripts/release.py prune --keep 5
+
+  website-refresh:
+    name: Refresh the release tabs
+    needs: [publish]
+    if: github.repository == 'MagicBeanDev/Longshot'
+    runs-on: quick
+    timeout-minutes: 5
+    steps:
+      # Forgejo ignores ordinary events emitted by its Actions user. An explicit dispatch
+      # works with the job token and selects main's website workflow, including for RC/stable tags.
+      # This separate job cannot undo publication; the hourly website run retries missed refreshes.
+      - name: Request a website rebuild
+        env:
+          API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+          REFRESH_TOKEN: ${{ forgejo.token }}
+        run: |
+          curl --fail --silent --show-error --output /dev/null \
+            --connect-timeout 10 --max-time 60 --retry 2 --retry-all-errors \
+            -H "Authorization: token $REFRESH_TOKEN" -H 'Content-Type: application/json' \
+            --data '{"ref":"main"}' "$API/actions/workflows/website.yml/dispatches"

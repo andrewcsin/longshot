@@ -1,6 +1,7 @@
 # The player website (website/, Astro) on Cloudflare: longshot.magicbean.dev, the Worker longshot-website.
 # - A push to main that changes website/ or the tested-run sources (or Run workflow) builds it, runs its checks and
-#   deploys it. It is also rebuilt every hour, since the build collects progress data from Forgejo (website/PROGRESS.md).
+#   deploys it. Release's final job also dispatches it after publication. The hourly rebuild is the fallback for
+#   missed dispatches, manual releases and changes to progress data (website/PROGRESS.md).
 # - A pull request that changes those sources gets a preview: the build is uploaded as a new version of the Worker
 #   (`wrangler versions upload`, which leaves the site as it is) with the alias pr-<number>, served at
 #   https://pr-<number>-longshot-website.<subdomain>.workers.dev, and the link is posted on the PR.
@@ -21,6 +22,13 @@
 # PREVIEW_COMMENT_TOKEN, a Forgejo token with write:issue: a fork's run gets a read-only job token, so without it the
 # link is only in the run's log and the label stays on.
 name: Website
+enable-email-notifications: true
+
+# All production refreshes share a queue; previews have a separate queue per PR.
+# Never interrupt a deployment. Each production run checks out current main after acquiring its slot.
+concurrency:
+  group: website-${{ github.event.pull_request.number || 'production' }}
+  cancel-in-progress: false
 
 on:
   push:
@@ -39,7 +47,8 @@ jobs:
   website:
     name: Website on Cloudflare
     if: >-
-      github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+      (github.repository == 'MagicBeanDev/Longshot' && github.ref == 'refs/heads/main'
+        && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'))
       || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
       || (github.event_name == 'pull_request_target' && github.event.label.name == 'preview')
     runs-on: ubuntu-latest
@@ -52,8 +61,12 @@ jobs:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.number && format('refs/pull/{0}/head', github.event.pull_request.number) || github.ref }}
+          ref: ${{ github.event.pull_request.number && format('refs/pull/{0}/head', github.event.pull_request.number) || 'refs/heads/main' }}
           allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Record the production source
+        if: env.IS_PR != 'true'
+        run: echo "HEAD_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
       - name: Check it is the approved commit
         if: github.event_name == 'pull_request_target'
@@ -80,12 +93,22 @@ jobs:
           npm run check
 
       - name: Deploy
+        id: deploy
         if: steps.site.outputs.present == 'true' && env.IS_PR != 'true'
         working-directory: website
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler deploy --message "main @ ${HEAD_SHA:0:12}"
+
+      - name: Report production refresh health
+        if: always() && env.IS_PR != 'true' && (failure() || steps.deploy.outcome == 'success')
+        env:
+          REFRESH_RESULT: ${{ steps.deploy.outcome == 'success' && 'success' || 'failure' }}
+          REFRESH_TOKEN: ${{ forgejo.token }}
+          API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_number }}
+        run: node website/scripts/report-refresh.mjs
 
       - name: Upload the preview
         id: upload

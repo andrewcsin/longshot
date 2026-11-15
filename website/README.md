@@ -148,6 +148,49 @@ in `docs/common-issues.md`; `format-common-issues.mjs` supplies presentation lab
 Existing topic anchors open their cards through the shared manual navigation. Native
 disclosures work without JavaScript, and the shared print handling expands every card.
 
+## Keeping the release tabs current
+
+After a successful Nightly, RC or Stable publication (and nightly pruning), Release's
+`website-refresh` job dispatches the Website workflow on `main`. It uses the existing
+job token; no additional secret is required. An ordinary `release` event is insufficient:
+[Forgejo 17 suppresses events emitted by its Actions user](https://codeberg.org/forgejo/forgejo/src/tag/v17.0.1/services/actions/notifier_helper.go).
+The dispatch job is separate from publication: a failed request does not unpublish a release.
+It makes up to three bounded attempts; an ambiguous network failure may queue a duplicate
+refresh, which is safe. Skipped or failed publication does not dispatch a refresh.
+
+The existing hourly run at minute 7 UTC remains the fallback for missed dispatches,
+manual releases, pruning failures and other source changes. Maintainers can also run
+Website manually on `main`. All production refreshes share one concurrency group,
+finish without cancellation, and check out current `main` when their slot starts.
+Production runs are restricted to `MagicBeanDev/Longshot` on `main`; PR preview
+approval and per-PR queues remain separate. Successful collection and publication
+checks are required before deployment, so a collection/check failure retains the
+last deployed snapshot. The timestamp reveals its age. This is not a guaranteed
+one-hour freshness SLA: runners, source availability and successful checks matter.
+Reviewed highlight prose remains editorial; new source subjects update automatically.
+
+Failed production refreshes also open one Forgejo issue, with the failing run and
+source commit. Further failures leave that issue alone; a successful deployment
+closes it with a recovery link. This uses the existing job token, without a webhook
+or recipient configuration. PR previews never create or close these incidents.
+If checkout itself or Forgejo's issue API fails, the reporter cannot create the issue;
+the workflow stays failed and the hourly refresh tries again. It does not detect a
+disabled workflow, offline runner, or total Forgejo outage; those need external monitoring.
+
+Release and Website additionally enable [Forgejo failure emails](https://forgejo.org/docs/v17.0/user/actions/reference/#enable-email-notifications).
+Forgejo sends user-triggered failures to the triggering user's enabled email and
+scheduled failures to the owning organization's contact email. Configure the forge's
+mailer and MagicBeanDev's contact email before relying on email alerts; job-token dispatches
+may have no deliverable user address, so the hourly run is also the email fallback.
+No email address, webhook or credential is embedded in this repository. Check the
+Actions run for the failing step; fix the source or service and rerun Website on `main`.
+Emails can repeat for successive failures; they are not a deduplicated incident service.
+
+After the ordered prerequisite merges and authorized rollout, maintainers must verify
+one post-release dispatch, incident creation/recovery and optional failure-email
+delivery in their environment. Local tests exercise the dispatch command and incident
+lifecycle without a network request; they do not establish runner execution, mail delivery or Cloudflare deployment.
+
 ## Validation and limits
 
 Public pages use neutral game and console wording. Imported menu descriptions and activity text pass through

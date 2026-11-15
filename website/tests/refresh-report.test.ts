@@ -1,0 +1,71 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { marker, reportRefresh } from '../scripts/report-refresh.mjs';
+
+const config = { api: 'https://forge.invalid/api/v1/repos/team/site', token: 'test-token',
+  runUrl: 'https://forge.invalid/team/site/actions/runs/42', sha: 'a'.repeat(40), result: 'failure' };
+const incident = { number: 17, body: `${marker}\nOriginal failure` };
+function fake(pages: unknown[]) {
+  const calls: { url: string; options: RequestInit }[] = [];
+  return { calls, request: async (url: string, options: RequestInit) => {
+    calls.push({ url, options });
+    return new Response(JSON.stringify(options.method === 'GET' ? pages.shift() : {}));
+  } };
+}
+
+test('first failure creates one linked incident after searching every issue page', async () => {
+  const api = fake([[{ number: 1, body: 'Unrelated' }], []]);
+  assert.equal(await reportRefresh(config, api.request), 'opened');
+  assert.equal(api.calls.length, 3);
+  assert.match(api.calls[1].url, /page=2$/);
+  const body = JSON.parse(api.calls[2].options.body as string).body;
+  assert.ok(body.startsWith(marker));
+  assert.ok(body.includes(config.runUrl));
+  assert.ok(body.includes(config.sha));
+  assert.ok(!body.includes(config.token));
+  assert.equal(api.calls[2].options.redirect, 'error');
+});
+
+test('repeated failures leave the incident alone without hourly comments', async () => {
+  const api = fake([[incident]]);
+  assert.equal(await reportRefresh(config, api.request), 'unchanged');
+  assert.equal(api.calls.length, 1);
+});
+
+test('successful deployment closes incident and preserves failure evidence', async () => {
+  const api = fake([[incident]]);
+  assert.equal(await reportRefresh({ ...config, result: 'success' }, api.request), 'closed');
+  assert.equal(api.calls[1].url, `${config.api}/issues/17`);
+  assert.equal(api.calls[1].options.method, 'PATCH');
+  const body = JSON.parse(api.calls[1].options.body as string);
+  assert.equal(body.state, 'closed');
+  assert.ok(body.body.startsWith(incident.body));
+  assert.match(body.body, /Recovered/);
+});
+
+test('healthy runs with no incident make no writes', async () => {
+  const api = fake([[]]);
+  assert.equal(await reportRefresh({ ...config, result: 'success' }, api.request), 'unchanged');
+  assert.equal(api.calls.length, 1);
+});
+
+test('API failures do not expose response bodies or create duplicate incidents', async () => {
+  let calls = 0;
+  await assert.rejects(reportRefresh(config, async () => {
+    calls++;
+    return new Response('private diagnostic', { status: 503 });
+  }), /^Error: Refresh report: GET .*HTTP 503$/);
+  assert.equal(calls, 1);
+});
+
+test('invalid and endless lists fail closed instead of opening a duplicate', async () => {
+  await assert.rejects(reportRefresh(config, fake([{}]).request), /invalid issue list/);
+  const api = fake(Array.from({ length: 20 }, () => [{ number: 1, body: 'Unrelated' }]));
+  await assert.rejects(reportRefresh(config, api.request), /pagination limit/);
+  assert.equal(api.calls.length, 20);
+});
+
+test('PRs cannot masquerade as refresh incidents', async () => {
+  const api = fake([[{ ...incident, pull_request: {} }], []]);
+  assert.equal(await reportRefresh(config, api.request), 'opened');
+});

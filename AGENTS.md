@@ -24,6 +24,8 @@ Read the guide for each task you perform:
   [team-updates skill](.claude/skills/team-updates/SKILL.md).
 - **Measuring a change or a switch in the game against `main`:** follow the
   [measure skill](.claude/skills/measure/SKILL.md).
+- **Reviewing a batch of open pull requests (a review pass, "top 20"):** follow the
+  [batch-review skill](.claude/skills/batch-review/SKILL.md): one subagent per PR, code only, nothing run.
 - **Requesting or performing a hardware test:** read [docs/test-requests.md](docs/test-requests.md) and follow the
   [request-testing](.claude/skills/request-testing/SKILL.md) or [testing](.claude/skills/testing/SKILL.md) skill.
 

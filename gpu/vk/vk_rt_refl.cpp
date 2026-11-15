@@ -138,6 +138,11 @@ struct Tune {
     int mask = env_int("RX_VK_RT_REFL_MASK", (int)(kOpaque | kCutout | kSkinned | kFoliage | kCaster), 1, 255);
     int debug = 0;      // (rt_refl_lookup.frag's rf.flags.x: 0 none)
     bool off = false;   // (RX_VK_RT_REFL_CTL's off: every lookup is the game's)
+    // (screen-space hits: a ray's colour taken from the frame before's picture where its hit was on screen, and the depth
+    // march for what the structure lacks. Off: every hit is lit from the structure alone, so nothing that is only on the
+    // screen (a fairy's glow, a particle, a lamp's halo) shows in a reflection, nor does a hit change as it leaves the screen;
+    // the picture still gives the light level of a hit lit flat)
+    int screen = env_int("RX_VK_RT_REFL_SCREEN", 0, 0, 1);
     static int view_of(const char* name) {
         static const char* const names[] = {"refl", "reflr", "reflh", "reflw", "reflt", "refln", "reflv"};
         for (int i = 0; i < 7; i++)
@@ -158,6 +163,20 @@ uint32_t ray_mask(int mask) {
     if (scene_cuts()) return (uint32_t)mask;
     const uint32_t m = (uint32_t)mask & ~(uint32_t)(kCutout | kFoliage | kCascade);
     return m ? m : (uint32_t)(kOpaque | kSkinned);
+}
+
+/// The Graphics tab's Reflections: max roughness row (vk_menu.h opts.rt_refl_rough), once a frame: a change sets the
+/// roughness limits of ordinary surfaces and of the material-F0 class (metal, glass); RX_VK_RT_REFL_ROUGH holds them instead
+void apply_menu() {
+    static const bool env = getenv("RX_VK_RT_REFL_ROUGH") || getenv("RX_VK_RT_REFL_METAL_ROUGH");
+    static int applied = -1;
+    const int step = std::clamp(opts.rt_refl_rough, 0, 3);
+    if (env || step == applied) return;
+    static const float rough[4] = {0.2f, 0.35f, 0.5f, 1.0f}, metal[4] = {0.45f, 0.65f, 0.8f, 1.0f};
+    Tune& t = tune_now();
+    t.rough = rough[step], t.metal_rough = metal[step];
+    if (applied >= 0) logf("vk: rt refl: max roughness %d (%.2f, metal and glass %.2f)", step, t.rough, t.metal_rough);
+    applied = step;
 }
 
 /// RX_VK_RT_REFL_CTL=<file>: the file's words over the switches, once a frame (a test's: nothing is read without it)
@@ -197,6 +216,7 @@ void read_ctl() {
         else if ((v = value("steps"))) t.steps = std::clamp(atoi(v), 0, 256);
         else if ((v = value("marchall"))) t.march_all = std::clamp(atoi(v), 0, 1);
         else if ((v = value("share"))) t.share = std::clamp(atoi(v), 0, 2);
+        else if ((v = value("screen"))) t.screen = atoi(v) != 0;
         else if ((v = value("clock"))) {   // (a test's: the world clock set to that hour once, as the Cheats page does)
             static int asked = -1;
             const int hour = std::clamp(atoi(v), 0, 23);
@@ -630,11 +650,11 @@ int prepare(VkCommandBuffer cmd, State& k, const NvnState& s, const Program& p) 
     fb.eye[3] = 1.0f;
     fb.size[0] = (float)v.width, fb.size[1] = (float)v.height, fb.size[2] = 1.0f / (float)v.width, fb.size[3] = 1.0f / (float)v.height;
     fb.sun[3] = v.sun_known && v.sun_shadows ? 1.0f : 0.0f;
-    fb.sun_light[3] = kept ? 1.0f : 0.0f;
+    fb.sun_light[3] = !kept ? 0.0f : t.screen ? 2.0f : 1.0f;   // (the kept picture: 1 its light level only, 2 its colours too)
     fb.decode[0] = light.decode[0], fb.decode[1] = light.decode[1], fb.decode[2] = t.metal_rough, fb.decode[3] = 0.2f;
     fb.tune[0] = t.strength, fb.tune[1] = t.rough, fb.tune[2] = t.length, fb.tune[3] = t.cone;
     // (a world unit across the view at depth 1, in texels of the kept picture: the projection's [1][1] is 1 / tan(half fov))
-    fb.march[0] = (float)t.steps, fb.march[1] = t.thickness, fb.march[2] = t.stride, fb.march[3] = std::fabs(v.proj[5]) * 0.5f * (float)k.color.height;
+    fb.march[0] = t.screen ? (float)t.steps : 0.0f, fb.march[1] = t.thickness, fb.march[2] = t.stride, fb.march[3] = std::fabs(v.proj[5]) * 0.5f * (float)k.color.height;
     fb.flags[0] = t.debug, fb.flags[1] = ray_mask(t.mask), fb.flags[2] = (int32_t)(now & 0xffff), fb.flags[3] = t.dither;
     fb.count[0] = t.rays, fb.count[1] = t.metal_rays, fb.count[2] = t.march_all, fb.count[3] = t.share;
     k.block_slot = k.block_slot % (kBlockSlots - 1) + 1;   // (1 .. kBlockSlots - 1: slot 0 is "off")
@@ -743,6 +763,7 @@ void new_frame(State& k, uint64_t now) {
     k.asked = k.prepared = k.captured = k.lit_started = k.fog_seen = k.shown = false;
     k.lit = k.lit_depth = nullptr;
     free_dead(k);
+    apply_menu();
     read_ctl();
 }
 

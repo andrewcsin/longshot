@@ -109,6 +109,7 @@ int test_slow_ms() { return 0; }
 VkPipelineCache pcache = VK_NULL_HANDLE, driver_ask_cache = VK_NULL_HANDLE;
 uint64_t pcache_built_since_save = 0, st_pipelines = 0, st_pipeline_us = 0;
 void census_pipeline(const Program&, const NvnState&, const Targets&, VkPrimitiveTopology) {}   // (ModeCensus's count: log-only)
+void census_fan_made(VkPipeline, VkPrimitiveTopology) {}   // (FanKey's census on MoltenVK: log-only)
 
 // The Windows-only optimizer workaround is not the behavior under test.
 VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties2(VkPhysicalDevice, VkPhysicalDeviceProperties2*) {}

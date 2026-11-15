@@ -3,8 +3,9 @@
 //
 // Not part of the translator stamp (builder/crates/build-compile/src/generated/shader_stamp.rs: vk_shader.cpp, vk_bank.cpp, vk_state.h and the recompiler's
 // folders): a change here keeps every player's translated programs. What the cache is good for is program_cache_stamp: the
-// translator's stamp (translator_stamp, vk_shader.cpp) and kProgramCacheFormat below. A change to what a record holds or how it is
-// laid out (put_head/get_head, put_info/get_info, program_cache_save/program_cache_read, the file and index heads) must raise
+// translator's stamp (translator_stamp, vk_shader.cpp), kProgramCacheFormat below and, on MoltenVK, the pipeline key's fan word
+// (fan_key.h kStampWord). A change to what a record holds or how it is laid out (put_head/get_head, put_info/get_info,
+// program_cache_save/program_cache_read, the file and index heads) must raise
 // kProgramCacheFormat: a cache of the old format is then not read, and the next start prepares again. That includes the types
 // written as they lie in memory: Program::Answer, the questions, Stage::c1 and the head's words (vk_shader.h, which the translator
 // stamp does not cover); the static_asserts beside kProgramCacheFormat stop a build whose layout of those changed, so that it is
@@ -54,6 +55,7 @@
 #include "prepare_workers.h"
 #include "threaded_rendering.h"   // (longshot: usable_cores counts by threaded::cores_of)
 #include "vk_programs.h"
+#include "fan_key.h"   // (FanKey: the stamp's word on MoltenVK)
 
 namespace mkwvk {
 
@@ -84,6 +86,13 @@ static_assert(std::is_same_v<decltype(Program::workgroup), std::array<uint32_t, 
 uint64_t program_cache_stamp_of(uint32_t format) {
     uint64_t h = translator_stamp();
     for (size_t i = 0; i < sizeof format; i++) h = (h ^ ((const uint8_t*)&format)[i]) * 1099511628211ull;
+    // (longshot, FanKey: fan_key.h) and on MoltenVK the pipeline key that keeps fans apart ("fank"): the pipeline notes, the
+    // predicted keys and the prepare record of before it keyed fans with their class, and a note made by a fan handed its fan
+    // pipeline to the class's lists and strips. Only there, as the Apple words: every other GPU keeps its caches
+    if (dev.driver_id == VK_DRIVER_ID_MOLTENVK) {
+        const uint32_t fans = fan_key::kStampWord;
+        for (size_t i = 0; i < sizeof fans; i++) h = (h ^ ((const uint8_t*)&fans)[i]) * 1099511628211ull;
+    }
     return h;
 }
 

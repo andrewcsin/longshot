@@ -105,6 +105,11 @@ void draw_count_report(const char* when, double frames);
 /// direct by why (tessellated, fans, a first instance without drawIndirectFirstInstance, not in the stream), with the totals. With
 /// the frame statistics ("at present N"). Log-only
 void draw_drawid_report(const char* when, double frames);
+/// (longshot, FanKey; fan_key.h) Only on MoltenVK: the fan draws (NVN polygons among them), the triangle-class draws whose pipeline was
+/// built with a static topology MoltenVK draws otherwise (a fan on a pipeline a list or strip made, and the other way), the pipelines
+/// drawn both ways, and the graphics pipelines built as fans and with another triangle topology, so far: with the frame statistics
+/// ("at present N") and at close ("at close"). Log-only
+void draw_fan_census_report(const char* when);
 /// (longshot, ModeCensus; Apple only, mode_census.h) The graphics pipelines built and draws recorded by polygon mode, and the indexed
 /// strip or fan draws with restart off and those whose indices hold the all-ones value, so far: with the frame statistics ("at present
 /// N") and at close ("at close")

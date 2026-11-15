@@ -2392,6 +2392,7 @@ void mkwvk_close_asked(void) {
     descriptor_arrays_log("close");   // (the indexed descriptor arrays of the programs translated or read: vk_programs.cpp)
     draw_layouts_report();    // (MoltenVK: the programs given a set for their storage buffer lengths)
     draw_mode_census_report("at close");   // (ModeCensus, Apple only: polygon modes and restart-off strips)
+    draw_fan_census_report("at close");    // (FanKey, MoltenVK only: fans against their pipelines' static topologies)
     module_ids_flush();
     page_table_census_log("close");   // (the guest pools the page table cannot reach: how many came, vk_memory.cpp)
     page_table_check_close();         // (RX_VK_GP_TABLE: its bindings covered, and with =2 the loads checked, vk_draw.cpp)

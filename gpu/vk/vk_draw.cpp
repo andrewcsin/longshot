@@ -8283,16 +8283,18 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         const uint64_t at6 = stream_alloc((uint64_t)quads * 6 * 4, 16);
         if (at6 == UINT64_MAX) SKIP_HERE();
         uint32_t* out = reinterpret_cast<uint32_t*>(cur->mapped + at6);
+        // (longshot) a non-indexed draw's indices count from 0 and its first vertex is the vertex offset: the same vertices as
+        // first + i, and BaseVertex (the driver bank's 0x640) reads the first vertex, as a non-indexed vkCmdDraw gives it
         for (uint32_t q = 0; q < quads; q++) {
             const uint32_t b = q * 4;
-            const uint32_t v[4] = {d.indexed ? src[b] : (uint32_t)d.first + b, d.indexed ? src[b + 1] : (uint32_t)d.first + b + 1,
-                                   d.indexed ? src[b + 2] : (uint32_t)d.first + b + 2, d.indexed ? src[b + 3] : (uint32_t)d.first + b + 3};
+            const uint32_t v[4] = {d.indexed ? src[b] : b, d.indexed ? src[b + 1] : b + 1, d.indexed ? src[b + 2] : b + 2,
+                                   d.indexed ? src[b + 3] : b + 3};
             const uint32_t tri[6] = {v[0], v[1], v[2], v[0], v[2], v[3]};
             std::memcpy(out + q * 6, tri, sizeof tri);
         }
         bind_index(cmd, cur->stream, at6, VK_INDEX_TYPE_UINT32);
         occ.issue();
-        vkCmdDrawIndexed(cmd, quads * 6, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : 0,
+        vkCmdDrawIndexed(cmd, quads * 6, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : d.first,
                          (uint32_t)d.base_instance);
         st_draws++, ps.draws++;
         return;

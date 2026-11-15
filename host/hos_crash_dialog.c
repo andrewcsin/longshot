@@ -537,7 +537,7 @@ static char *report_text(const Report *in, size_t *len) {
              "this into the issue form, and attach the game folder's logs/longshot_log.txt if you can.\n\n", now);
     put(&b, "### What happened\n\n");
     char message[1024];
-    hos_crash_message(message, sizeof message, in->verdict, in->stage, in->cause);
+    hos_crash_message(message, sizeof message, in->verdict, in->stage, in->cause, 0);
     message[strcspn(message, "\n")] = 0;
     putf(&b, "%s\nWhat went wrong: %s\n", message, hos_crash_cause_text(in->cause));
     HosCrashRecord r;
@@ -1032,11 +1032,11 @@ static int send_report(const Shown *s) {
 }
 static void show(Shown *s) {
     char message[1400];
-    hos_crash_message(message, sizeof message, s->verdict, s->stage, s->cause);
     find_sender(s);
     for (;;) {
         /* (Send to the team first when it can be: a crash record, the launcher's sender=, not sent already) */
         const int offered = hos_crash_send_offered(s->record_name, s->sender[0] != 0, s->record_name && sent_already(s));
+        hos_crash_message(message, sizeof message, s->verdict, s->stage, s->cause, offered);
         const char *const with_send[] = {"Send to the team", "Report", "Open the log folder", "Close"};
         const char *const *buttons = offered ? with_send : with_send + 1;
         const int hit = ui_box(hos_crash_title(s->verdict), message, buttons, offered ? 4 : 3) - offered;

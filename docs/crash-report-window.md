@@ -43,8 +43,9 @@ The report is made from what is on disk, never from the crashed process:
   started again (`longshot_log.1.txt` to `.4.txt`);
 - `longshot_options.ini` and `longshot_defaults.ini`, and `longshot_version.txt`'s `source=`.
 
-The renderer logs what the report needs at startup, worded as the Insert menu's Bug report words it
-(`gpu/vk/vk_main.cpp`): `report: gpu`, `report: cpu` (with the RAM) and `report: os`.
+The game logs what the report needs at startup, worded as the Insert menu's Bug report words it: `report: renderer`
+(the back end that started, `host/rx_backend.c`), and from the renderer (`gpu/vk/vk_main.cpp`) `report: gpu`,
+`report: cpu` (with the RAM) and `report: os`.
 
 ## What a report holds, and what it never holds
 

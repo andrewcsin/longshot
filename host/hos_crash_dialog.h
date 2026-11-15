@@ -339,17 +339,20 @@ static inline const char *hos_crash_cause_text(int cause) {
     default: return "An unexpected error.";
     }
 }
-/* The window's text: what happened and when, why, and what Report does */
-static inline size_t hos_crash_message(char *out, size_t cap, int verdict, int stage, int cause) {
+/* The window's text: what happened and when, why, and what Report (and Send to the team, when send) does */
+static inline size_t hos_crash_message(char *out, size_t cap, int verdict, int stage, int cause, int send) {
     char headline[160];
     hos_crash_headline(headline, sizeof headline, verdict == HOS_CRASH_SHOW_START ? "Longshot stopped" : "Longshot closed unexpectedly",
                        stage);
     const int n = snprintf(out, cap,
-                           "%s.\n\nWhat went wrong: %s\n\n"
+                           "%s.\n\nWhat went wrong: %s\n\n%s"
                            "Report copies a report to your clipboard (the error, your PC's hardware and the end of the log, "
                            "with your home folder and user name taken out) and opens Longshot's issue form in your browser, "
-                           "for you to paste it into. Longshot itself sends nothing.",
-                           headline, hos_crash_cause_text(cause));
+                           "for you to paste it into. %s",
+                           headline, hos_crash_cause_text(cause),
+                           send ? "Send to the team shows you what would go to the Longshot team, and sends it only when you "
+                                  "press Send.\n\n" : "",
+                           send ? "Report itself sends nothing." : "Longshot itself sends nothing.");
     return n < 0 ? 0 : (size_t)n < cap ? (size_t)n : cap ? cap - 1 : 0;
 }
 

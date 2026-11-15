@@ -1,5 +1,5 @@
 #version 460
-// (longshot-rt) Global illumination, pass 3 of 4 (vk_rt_gi.cpp): the gathered light evened out over each surface, an a-trous
+// Global illumination, pass 3 of 4 (vk_rt_gi.cpp): the gathered light evened out over each surface, an a-trous
 // filter (a 5 x 5 B3 spline kernel whose taps are pc.step texels apart; run with steps 1, 2, 4, ...) at half the scene's
 // size. A tap counts by how near it lies to the centre's tangent plane (not by its depth alone: a floor seen at a grazing
 // angle is one surface, and a depth test alone would cut it into bands) and by its normal, so the light does not leak

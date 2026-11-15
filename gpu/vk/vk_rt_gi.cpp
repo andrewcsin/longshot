@@ -1,7 +1,7 @@
-// (longshot-rt) Ray-traced global illumination (vk_rt.h, RX_VK_RT bit 4): one bounce of diffuse light, gathered each frame
+// Ray-traced global illumination (vk_rt.h, RX_VK_RT bit 4): one bounce of diffuse light, gathered each frame
 // from the scene's depth and the frame before's lit colour, and added inside the game's own lighting programs.
 //
-// THE WAY IN (notes/gi.md has the research). OoT is a forward renderer with no G-buffer; its diffuse ambient is, per pixel,
+// THE WAY IN (docs/ray-tracing.md has the research). OoT is a forward renderer with no G-buffer; its diffuse ambient is, per pixel,
 //     ambient = baked SH probe of the object * the light mask's occlusion + a sky/ground hemisphere term
 // times the albedo, in every lit program. The bounce light goes in at that sum: the fragment module's SPIR-V is given two
 // texture lookups there (rt_gi_spirv.h) when the module is made from the program cache (gi_patch_fragment, called from
@@ -23,7 +23,7 @@
 //   rt_gi_capture.comp   the lit colour kept for the next frame's rays, with blurred levels for hits off the screen
 //   rt_gi_apply.comp     only for RX_VK_RT_DEBUG's pictures and RX_VK_RT_GI_WAY=composite
 //
-// ENERGY (notes/gi.md has the measurements). The game's ambient is baked: one SH probe an object, holding the light that
+// ENERGY (docs/ray-tracing.md has the measurements). The game's ambient is baked: one SH probe an object, holding the light that
 // reaches the object from its surroundings, the bounce the bake saw and the lights it was baked with. Three ways of putting
 // the rays' light (B: only from hits within RX_VK_RT_GI_LENGTH, nothing for the sky, which is the probe's) into it were
 // built and measured:
@@ -50,7 +50,7 @@
 //   RX_VK_RT_GI_REGION=<3-9>      the region the light is compared with: a level of the half-size picture (7: a texel about
 //                                 1/15 of its width, blended)
 //   RX_VK_RT_GI_ADD=<x>           the light itself added on top, times this (2; measured in Kokiri, linear, before the fog: at 1 the house front in shade +15 %, a trunk
-//                                 +6 %, the sunlit path +3 %; at 3: +35 %, +18 %, +4 %, the whole picture +11 %. The user asked on 11-14 for bounce light that
+//                                 +6 %, the sunlit path +3 %; at 3: +35 %, +18 %, +4 %, the whole picture +11 %. Chosen for bounce light that
 //                                 is plain to see; it counts twice what the baked probe holds of it, +3 to 4 % of a picture's
 //                                 light outdoors. 0: the scale alone, which keeps the game's level)
 //   RX_VK_RT_GI_REPLACE=<0-1>     how much of its regional mean is taken off what is added (0)
@@ -191,11 +191,11 @@ void area_set(Tune& t, const char* map) {
         }
 }
 
-/// The area told from inside the renderer (the lead's decision, 11-15: no call added to vk_api.h): the program that draws
+/// The area told from inside the renderer (no call added to vk_api.h for it): the program that draws
 /// last into the light mask before the lighting, the mask's combine, is another one in each kind of place (Kokiri Forest
-/// d8180bd8c6ecc77b, Hyrule Field 590952439f58fc96, Inside the Deku Tree 02ae25f1d5797f30: notes/mask.md). Its key picks
+/// d8180bd8c6ecc77b, Hyrule Field 590952439f58fc96, Inside the Deku Tree 02ae25f1d5797f30: docs/ray-tracing.md). Its key picks
 /// the row; one not listed is logged once, for the table, and keeps the switches' values. RX_VK_RT_GI_AREA goes over it.
-/// Learnt by teleporting (11-15, RX_VK_MESH_SHADERS=compute): it tells the KIND of place, not the map. Kakariko Village
+/// Learnt by teleporting (RX_VK_MESH_SHADERS=compute): it tells the KIND of place, not the map. Kakariko Village
 /// keeps Kokiri's d818.. (so the village takes the forest's row: both sunlit ground under cover), Lake Hylia has the
 /// field's 5909.., and the Deku Tree's entrance gave 4e7f9b152519b671 where mask's run saw 02ae..: both are its row
 void area_by_mask(Tune& t, uint64_t key) {
@@ -802,7 +802,7 @@ void new_frame(State& k, uint64_t now) {
 }
 
 /// RX_VK_RT_GI_PROBE=<frames>: every that many frames, the fragment stage's light block of the first lit draw (the 0x4240
-/// byte one: notes/gi.md), logged: the sun's direction and what stands beside it, the ambient's blend, the hemisphere's
+/// byte one: docs/ray-tracing.md), logged: the sun's direction and what stands beside it, the ambient's blend, the hemisphere's
 /// two colours. For reading what the game lights a map with
 void probe_light_block(const NvnState& s, const Program& p) {
     static const int every = env_int("RX_VK_RT_GI_PROBE", 0, 0, 100000);

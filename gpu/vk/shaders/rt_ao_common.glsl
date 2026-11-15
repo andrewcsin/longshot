@@ -1,4 +1,4 @@
-// (longshot-rt) What the mask part's passes share (vk_rt_mask.cpp): the frame's parameters and the screen's geometry.
+// What the mask part's passes share (vk_rt_mask.cpp): the frame's parameters and the screen's geometry.
 // Included by rt_ao_trace.comp, rt_ao_temporal.comp and rt_ao_apply.comp (glslang: GL_GOOGLE_include_directive).
 // The game's clip space: depth from -1 to 1 (NVN's default), y up, the picture's rows top down (shaders/dlss_prep.comp).
 layout(binding = 0, std140, row_major) uniform RtMaskParams {

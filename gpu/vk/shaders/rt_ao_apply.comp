@@ -1,5 +1,5 @@
 #version 460
-// (longshot-rt) The accumulated AO and sun shadow (rt_ao_temporal.comp) smoothed along the surface and written into the
+// The accumulated AO and sun shadow (rt_ao_temporal.comp) smoothed along the surface and written into the
 // game's light mask (vk_rt_mask.cpp), which the forward lighting draws sample next.
 // Each dispatch is one step of an a-trous filter (3 x 3 taps, `step` texels apart: 1, 2, 4), a tap counted by how near it lies
 // to this texel's tangent plane and how alike their normals are, so the blur follows a surface and stops at its edges.

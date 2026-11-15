@@ -1,7 +1,7 @@
 #version 460
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
-// (longshot-rt) A mesh-shader draw's triangles in world space, for its bottom level (vk_rt_scene.cpp). A task/mesh program
+// A mesh-shader draw's triangles in world space, for its bottom level (vk_rt_scene.cpp). A task/mesh program
 // has no vertex buffer; run through the renderer's compute fallback (RX_VK_MESH_SHADERS=compute) its mesh stage writes a
 // record a primitive corner into the fallback's records buffer: a validity word, then the stage's output lines, the clip
 // position first (emit_spirv_mesh.cpp), and the records taken in the buffer's first word. Right after such a draw this

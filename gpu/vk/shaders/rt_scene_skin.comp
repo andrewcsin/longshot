@@ -1,7 +1,7 @@
 #version 460
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
-// (longshot-rt) A skinned draw's vertices in world space, for its bottom level (vk_rt_scene.cpp): what the game's vertex stage
+// A skinned draw's vertices in world space, for its bottom level (vk_rt_scene.cpp): what the game's vertex stage
 // does before the camera, as shaders/dlss_actor.vert has it. The game skins in model space with a palette of 3 x 4 row-major
 // bones and adds the object's origin: world = sum(w * B[j] * p) + origin. The vertices and the palette are read where the game
 // keeps them, by device address; one invocation a vertex of the draw (from its base vertex on), three floats out a vertex.

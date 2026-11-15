@@ -1,5 +1,5 @@
 #version 460
-// (longshot-rt) A material's record for the top level's instances (vk_rt_scene.cpp, rt::scene_materials): the mean of its
+// A material's record for the top level's instances (vk_rt_scene.cpp, rt::scene_materials): the mean of its
 // albedo texture, so a ray that hits something the screen does not show still has a colour to light. The texture's last level
 // is that mean when its chain is whole; else up to 8 x 8 samples of the smallest level it has. The view is the game's own
 // (an sRGB one: what comes out is linear). rgb: the mean albedo; a: the mean alpha, a cutout's coverage.

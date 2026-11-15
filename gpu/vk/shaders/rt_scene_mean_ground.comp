@@ -1,5 +1,5 @@
 #version 460
-// (longshot-rt) rt_scene_mean.comp for a terrain patch: the material record of the height-field ground. The ground's lit
+// rt_scene_mean.comp for a terrain patch: the material record of the height-field ground. The ground's lit
 // fragment stages (c47fca91e9571382, de97d1daff5eb7a7, read from their SPIR-V) take a material id a texel from the patch's map
 // (an array texture, its first layer, red: an 8-bit id; 128 and over are holes), the albedo layer of that id from their uniform
 // buffer 8 (a float at byte 168 + 16 id) and sample that layer of one sRGB array of all the ground's albedos. Here: the map read

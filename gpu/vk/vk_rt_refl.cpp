@@ -1,7 +1,7 @@
-// (longshot-rt) Ray-traced specular reflections (vk_rt.h, RX_VK_RT bit 8): water and smooth surfaces reflect the world and
+// Ray-traced specular reflections (vk_rt.h, RX_VK_RT bit 8): water and smooth surfaces reflect the world and
 // the characters, where the game's own reflection is one environment cube of the sky and the far terrain.
 //
-// THE WAY IN (notes/refl.md has the research). OoT is a forward renderer with no G-buffer: the shading normal (normal map and
+// THE WAY IN (docs/ray-tracing.md has the research). OoT is a forward renderer with no G-buffer: the shading normal (normal map and
 // all) and the roughness exist only inside the lit programs' fragment stage, and the water is not even in the depth buffer
 // until it is drawn, after the fog. But every lit program, the water's too, ends with the same lookup,
 //     specular = textureLod(cube, reflection vector, roughness * L[388])
@@ -27,7 +27,7 @@
 //   RX_VK_RT_REFL_ROUGH=<0-1>      the roughness past which a pixel keeps the game's cube and traces nothing (0.35); the traced
 //                                  share fades out over the last 40 % below it. Measured at Lake Hylia, 4K: off 9.3 ms a frame,
 //                                  0.6: 13.3, 0.35: 11.0, 0.2: 10.5, the water the same in all (it is far smoother); at 0.6 most
-//                                  of the rough ground traced a ray for a change nobody can see (notes/refl.md)
+//                                  of the rough ground traced a ray for a change nobody can see (docs/ray-tracing.md)
 //   RX_VK_RT_REFL_METAL_ROUGH=<0-1>  the same limit for a program whose environment BRDF takes its F0 from the material (armour,
 //                                  water, but cloth too: where a rough reflection still weighs; the linker tells them from the fixed 0.04) (0.65: the
 //                                  guard's plates still take the ground at 0.65, hardly at 0.5, not at 0.35; results/refl/mc_guard.png)
@@ -92,8 +92,8 @@ namespace mkwvk::rt {
 namespace {
 
 constexpr uint64_t kFog = 0x1a7482c0ec9991eaull;   // (the fog's composite: the opaque scene is lit and hazed after its draws)
-constexpr uint32_t kLightBlock = 0x4240;           // (the fragment stage's light block, by its size: notes/gi.md)
-constexpr uint32_t kSceneBlock = 0x3500;           // (the scene's block, fragment uniform buffer 0: notes/mask.md)
+constexpr uint32_t kLightBlock = 0x4240;           // (the fragment stage's light block, by its size: docs/ray-tracing.md)
+constexpr uint32_t kSceneBlock = 0x3500;           // (the scene's block, fragment uniform buffer 0: docs/ray-tracing.md)
 
 float env_float(const char* name, float otherwise, float lo, float hi) {
     const char* e = getenv(name);

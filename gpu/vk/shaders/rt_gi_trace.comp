@@ -1,5 +1,5 @@
 #version 460
-// (longshot-rt) Global illumination, pass 1 of 4, at half the scene's size (vk_rt_gi.cpp): each pixel's place and normal from
+// Global illumination, pass 1 of 4, at half the scene's size (vk_rt_gi.cpp): each pixel's place and normal from
 // the scene's depth, then count.x cosine-weighted rays over its hemisphere. What a ray brings back is the radiance of what it
 // hits: the frame before's lit scene colour (copied before the fog went over it, rt_gi_capture.comp) where the hit point is on
 // that frame's screen and at the depth it had there; else a blurred level of that picture at the nearest place on screen
@@ -8,7 +8,7 @@
 // Rays are marched against the depth buffer here. Compiled with -DTLAS (rt_gi_trace_rq_comp_spv.h) each ray is also a ray
 // query against the scene's top level, which sees what the screen does not (behind the camera, behind other things), and
 // the nearer of the two hits counts: the top level does not hold everything the screen shows (the characters, the grass,
-// parts of the ground: notes/scene.md), so neither alone is the scene.
+// parts of the ground: docs/ray-tracing.md), so neither alone is the scene.
 // Out: gbuf (the normal, and the raw depth: 1 is the sky) and raw (the mean radiance of the rays: irradiance over pi; a: the
 // share of the hemisphere the rays found covered, each hit counted by the same fade as its light, and not at all when
 // it is nearer than depth_k.z: the share of the game's baked ambient that the rays' light stands in for
@@ -171,7 +171,7 @@ void main() {
         float reach = length_;
 #ifdef TLAS
         // (the solid world, the characters and the foliage: rt::kOpaque | rt::kSkinned | rt::kFoliage and the alpha-tested models, rt::kCutout (0x17), whose cards are cut
-        // by opacity micromaps from the game's alpha since rt-scene 4915b68 (the flag: without it the driver takes the cards
+        // by opacity micromaps from the game's alpha (the flag: without it the driver takes the cards
         // whole). Not the other alpha-tested cards (rt::kCutout), which are whole
         // triangles in the structure (a leaf's quad would be a wall), nor what only the sun's cascades draw, the game's
         // shadow blockers among it, which the camera never sees)

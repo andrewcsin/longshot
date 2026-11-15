@@ -1,5 +1,5 @@
 #version 460
-// (longshot-rt) Global illumination (vk_rt_gi.cpp), after the lit colour is kept: what each place on the screen shines with,
+// Global illumination (vk_rt_gi.cpp), after the lit colour is kept: what each place on the screen shines with,
 // remembered by its place in the world. A ray that ends on something the screen does not show (behind the camera, behind a
 // wall, round a corner) had only a guess to bring back, the screen's blurred colour; with this it brings back what that
 // place did shine with when the camera last saw it, the bounce light it had then in it. So light goes on bouncing off

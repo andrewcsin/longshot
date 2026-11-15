@@ -1,4 +1,4 @@
-// (longshot-rt) The frame's view, and ray-traced ambient occlusion and sun shadows over the game's light mask (vk_rt.h).
+// The frame's view, and ray-traced ambient occlusion and sun shadows over the game's light mask (vk_rt.h).
 //
 // The view (rt::view()): the scene's camera, depth target and sun, taken from the first draw of a frame into the scene's
 // colour and depth targets (the depth pre-pass), so every part has this frame's before the mask is made (mask_note_draw).
@@ -9,7 +9,7 @@
 //   g  the three cascades' shadow, the characters' maps in it  the sun
 //   b  the characters' contact shadow (1e26755d, 3427a1db)     the sun, and part of the ambient
 //   a  the static world's shadow map (12288 square), 0..25 m   the sun, and the ambient (the baked SH term)
-// (measured by forcing each channel, RX_VK_RT_FORCE: longshot-rt/notes/mask.md. The sun is multiplied by g, b and a.)
+// (measured by forcing each channel, RX_VK_RT_FORCE: docs/ray-tracing.md. The sun is multiplied by g, b and a.)
 // Right after that draw, three compute shaders rewrite the mask, as mask_stabilize (vk_draw.cpp) does:
 //   shaders/rt_ao_trace.comp     a frame's rays: AO as cosine-weighted rays around a normal taken from the depth, the sun's
 //                                shadow as rays inside the sun's disc. Against the scene's top level (rt::scene_tlas, ray
@@ -97,6 +97,7 @@
 #include "shaders/rt_ao_temporal_comp_spv.h"
 #include "shaders/rt_ao_trace_comp_spv.h"
 #include "shaders/rt_ao_trace_rq_comp_spv.h"
+#include "shaders/rt_ao_trace_rq_plain_comp_spv.h"
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk::rt {
@@ -517,10 +518,15 @@ bool make_pipes() {
     }
     return true;
 }
-/// The ray query build of the trace: only where the scene part enabled ray queries on the device (scene_supported)
+/// The ray query build of the trace: only where the scene part enabled ray queries on the device (scene_supported). The one
+/// that declares opacity micromaps where the scene cuts cards with them (scene_cuts: the device has VK_EXT_opacity_micromap),
+/// the plain one otherwise: a module with that capability is invalid on a device without the extension
 bool make_rq_pipe() {
     const VkDescriptorType types[6] = {kU, kS, kI, kI, kA, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
-    return make_pipe(st().trace_rq, RT_AO_TRACE_RQ_COMP_SPV, sizeof RT_AO_TRACE_RQ_COMP_SPV, types, 6, 0, "ray query");
+    if (scene_cuts())
+        return make_pipe(st().trace_rq, RT_AO_TRACE_RQ_COMP_SPV, sizeof RT_AO_TRACE_RQ_COMP_SPV, types, 6, 0, "ray query");
+    return make_pipe(st().trace_rq, RT_AO_TRACE_RQ_PLAIN_COMP_SPV, sizeof RT_AO_TRACE_RQ_PLAIN_COMP_SPV, types, 6, 0,
+                     "ray query, no micromaps");
 }
 
 /// The scene depth's view for sampling and the mask's for storing, kept while they are the same images and no texture went
@@ -801,7 +807,7 @@ void mask_note_draw(const NvnState& s, const Program& p, const DrawArgs&, const 
     float c[0x130 / 4];
     // (ub_read, not memory_read_as_submitted: guest memory with the stream's uniform updates over it, what the draw itself
     // reads. Without them the block was the frame before's while the camera moved: scene's debug picture had 13 % of its
-    // primary rays stop short of the raster surface with this view, 0.9 % with a camera read so (notes/scene.md))
+    // primary rays stop short of the raster surface with this view, 0.9 % with a camera read so (docs/ray-tracing.md))
     if (!ub_read(cam.addr, c, sizeof c)) return;
     if (c[0x120 / 4] != (float)at.width || c[0x124 / 4] != (float)at.height || c[0xa0 / 4] != 0.0f || c[0xa4 / 4] != 0.0f ||
         c[0xa8 / 4] != -1.0f || c[0xac / 4] != 0.0f)

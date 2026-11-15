@@ -1,4 +1,4 @@
-// (longshot-rt) The scene's geometry as acceleration structures (vk_rt.h): what the other parts trace against.
+// The scene's geometry as acceleration structures (vk_rt.h): what the other parts trace against.
 //
 // OoT's opaque world reaches the GPU as indexed triangle draws of the game's own vertex and index buffers, first into the
 // scene's depth alone (the depth pre-pass), then again with the lighting. Each such draw is noted here before it is recorded
@@ -51,7 +51,7 @@
 // What writes the scene's depth after the frame's top level was built (the mask part asks for it at the light mask's
 // combine, before the forward lighting) and was not in the pre-pass is carried into the next frame's (a skinned draw with
 // its palette as it was, copied on the CPU: a frame late, but there).
-// What is NOT in the structure is listed in longshot-rt/notes/scene.md, and counted by reason in the status line.
+// What is NOT in the structure is listed in docs/ray-tracing.md, and counted by reason in the status line.
 //
 // RX_VK_RT_DEBUG=tlas | tlasn | tlasd | tlasi | tlasf: shaders/rt_scene_debug.comp over the scene's colour (after the world's
 // fog composite, 1a7482c0ec9991ea), primary rays against the top level compared with the scene's depth; the shares of pixels

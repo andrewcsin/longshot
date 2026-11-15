@@ -1,7 +1,7 @@
 #version 460
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
-// (longshot-rt) A terrain patch's vertices in world space, for its bottom level (vk_rt_scene.cpp). OoT's ground where it is a
+// A terrain patch's vertices in world space, for its bottom level (vk_rt_scene.cpp). OoT's ground where it is a
 // height field is drawn as triangle strips over one shared grid of 2D vertices (RG32F, 0..1 over the patch), the base instance
 // naming the patch's level of detail; its vertex stage (4e0e6f527e808105 and its relatives, read from their SPIR-V) does, with
 // T the terrain's block and Q the patch's block (the two uniform buffers after the material's):

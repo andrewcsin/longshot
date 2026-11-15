@@ -1,5 +1,5 @@
 #version 460
-// (longshot-rt) Global illumination (vk_rt_gi.cpp), over the scene's colour itself, once the opaque world is lit and before
+// Global illumination (vk_rt_gi.cpp), over the scene's colour itself, once the opaque world is lit and before
 // the fog's composite. Not the way the light normally goes in (that is in the game's own lighting programs: rt_gi_spirv.h):
 //  pc.mode 1: the debug pictures (RX_VK_RT_DEBUG): the scene's colour replaced by
 //     pc.view 0 "gi"         the irradiance alone: the light the rays brought back, filtered (half size)

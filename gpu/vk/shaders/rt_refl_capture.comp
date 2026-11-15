@@ -1,5 +1,5 @@
 #version 460
-// (longshot-rt) Ray-traced reflections (vk_rt_refl.cpp): the lit scene kept for the next frame's reflection rays, its colour
+// Ray-traced reflections (vk_rt_refl.cpp): the lit scene kept for the next frame's reflection rays, its colour
 // and its depth, at the scene's size over pc.scale. Taken right after the fog's composite (1a7482c0ec9991ea) and before the
 // translucents: what a mirror shows of a far cliff is the cliff through the haze, and the water itself is not in it (a
 // reflection ray starts on the water: it must not find the water it left). The depth is kept as the distance along the

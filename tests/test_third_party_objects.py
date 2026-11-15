@@ -147,7 +147,7 @@ class CompileOne(unittest.TestCase):
         self.root = t.name
         self.ns = {"os": os, "hashlib": hashlib, "subprocess": subprocess, "time": time, "PLANNED": {}, "GATE": None,
                    "OBJ_CACHE": os.path.join(self.root, "objcache"), "kit": mock.MagicMock(ROOT=self.root),
-                   "no_throttle": lambda handle=None: None}
+                   "no_throttle": lambda handle=None: None, "DARWIN": False}
         exec(build_functions("compile_one", "cache_put", "object_key", "flag_text"), self.ns)
         self.src = os.path.join(self.root, "third_party", "zstd", "x.c")
         os.makedirs(os.path.dirname(self.src))
@@ -282,7 +282,7 @@ class BuildScript(unittest.TestCase):
         self.assertIn("gdeps + tp_deps if third_party_objects.is_third_party(src) else gdeps", main)
         # (the release's run: those jobs alone, written as the set, nothing linked)
         made = main.index("third_party_objects.write(a.third_party_objects")
-        self.assertLess(made, main.index("if a.standalone and not vk_only and LINUX:"))
+        self.assertLess(made, main.index("if a.standalone and not vk_only and (LINUX or DARWIN):"))
         self.assertIn("jobs = tp_jobs", main)
         # (a player's dry run says how many the set holds: the AppImage's check)
         self.assertIn('"dry run: the third-party objects: %d of %d in %s"', main)

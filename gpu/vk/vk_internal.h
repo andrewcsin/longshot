@@ -503,6 +503,10 @@ struct UniformUpload {
     VmaAllocation memory = nullptr;
 };
 UniformUpload uniform_upload(uint64_t size);   // empty: no recording or no room; no history consumed
+/// vkCmdUpdateBuffer as the renderer records it (vk_draw.cpp): on MoltenVK a copy of the bytes from the recording's stream (MoltenVK's
+/// own staging of an update can lose its first word to a direct draw encoded after it: reports/2026-11-14-copy-race.md); elsewhere
+/// vkCmdUpdateBuffer
+void cmd_update_buffer(VkCommandBuffer cmd, VkBuffer dst, uint64_t offset, uint64_t n, const void* data);
 /// Changes when a read binding remembered earlier must be looked up again (a pool left, a mirror was made, a new submission)
 uint64_t gpu_bind_stamp();
 /// Around each submission's recording: mirrors wanted since the last one are made (begin), what the GPU wrote into

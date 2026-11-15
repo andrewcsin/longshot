@@ -981,6 +981,15 @@ bool create_device() {
              dev.index8_size ? "yes" : !dev.index_uint8 ? "no, no 8-bit indices on this device" : "no, VK_KHR_maintenance5 missing");
     dev.eds3_a2c = dev.dynamic_state3 && eds3.extendedDynamicState3AlphaToCoverageEnable;
     dev.vk12 = f12;
+    // (longshot, CountDraws: count_draws.h) MoltenVK 1.4.2 reports no drawIndirectCount, and its vkCmdDraw*IndirectCount are empty
+    // functions: there vk_draw.cpp rewrites a count draw's records and draws them as a plain indirect draw. Said only there: on
+    // macOS (count_rewrite_on), where a device without the feature gets the rewrite
+#if defined(__APPLE__)
+    if (!f12.drawIndirectCount)
+        logf("vk: no drawIndirectCount: a count draw's records are rewritten on the GPU, then drawn as a plain indirect draw of "
+             "maxDrawCount records (multiDrawIndirect %d, maxDrawIndirectCount %u, shaderDrawParameters %d)",
+             (int)f.features.multiDrawIndirect, dev.props.limits.maxDrawIndirectCount, (int)f11.shaderDrawParameters);
+#endif
     dev.vk13 = f13;
     {   // (longshot, after TotK Recomp's vk_caps.c) NVN's programs are written for 32 lanes: the translator is told 32, and the lane
         // shuffles of OoT's networks and the lane masks of its mesh programs depend on it. NVIDIA's GPUs have no other size; AMD's

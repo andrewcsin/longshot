@@ -223,6 +223,9 @@ void vkCmdUpdateBuffer(VkCommandBuffer, VkBuffer b, VkDeviceSize off, VkDeviceSi
     if ((off & 3) || (n & 3) || n > 65536) rec("  INVALID update");
     std::memcpy(bytes_of(b, off, n), d, n);
 }
+// (vk_draw.cpp's cmd_update_buffer on this model's device, which is not MoltenVK: vkCmdUpdateBuffer itself. tests/test_update_staging.py
+// runs the function, MoltenVK's path included)
+void cmd_update_buffer(VkCommandBuffer c, VkBuffer b, uint64_t off, uint64_t n, const void* d) { vkCmdUpdateBuffer(c, b, off, n, d); }
 void vkCmdFillBuffer(VkCommandBuffer, VkBuffer b, VkDeviceSize off, VkDeviceSize n, uint32_t v) {
     rec("fill %#llx+%#llx %#llx = %#x", H(b), (unsigned long long)off, (unsigned long long)n, v);
     if ((off & 3) || (n & 3)) rec("  INVALID fill");

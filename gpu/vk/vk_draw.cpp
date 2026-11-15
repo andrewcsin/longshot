@@ -91,6 +91,7 @@
 #include "start_steps.h"    // (a first start's warm and load at create on the bar as one count)
 #include "quick_pipe.h"
 #include "mode_census.h"   // (ModeCensus: polygon modes and restart-off strips counted for the Apple drivers; log-only)
+#include "count_draws.h"   // (CountDraws: a count draw's records rewritten where the device has no drawIndirectCount)
 
 #include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
 #include "shaders/clear_f_frag_spv.h"
@@ -101,6 +102,7 @@
 #include "shaders/taau_upscale_rgba_comp_spv.h"
 #include "shaders/shadow_stab_comp_spv.h"
 #include "shaders/movie_upscale_comp_spv.h"
+#include "shaders/count_draws_comp_spv.h"
 #include "shader_recompiler/backend/spirv/mma_layout.h"
 namespace Shader::Optimization {   // (collect_shader_info_pass.cpp: RX_VK_GP_TABLE=2's programs left unchecked)
 extern std::atomic<uint32_t> g_table_check_unchecked;
@@ -10233,6 +10235,144 @@ void upscale_stub_demands(const NvnState& s, DemandList& out) {
     if (temporal_wanted() || temporal_off()) temporal_actor_demands(out);
 }
 
+// ---- (longshot, CountDraws: count_draws.h) A count draw on a device without drawIndirectCount: its records rewritten on the GPU into
+// the recording's arena (count_rewrite, at draw()'s pre-pass point), then drawn as a plain indirect draw of maxDrawCount records.
+// Counted for the frame statistics (draw_count_report): how many, how large their maxDrawCount, how many were indexed, had 8-bit
+// indices (which MoltenVK widens to the index pool's end) or were tessellated (MoltenVK's indirect tessellation temporaries), and
+// how many passes they broke. Devices with the feature record what they did before; they print nothing of this. On macOS only
+// (MoltenVK's empty count draws): every other system gives a count draw to the driver's vkCmdDraw*IndirectCount, as before ----
+namespace {
+bool count_rewrite_on() {
+#if defined(__APPLE__)
+    static const bool forced = env_on("RX_VK_COUNT_REWRITE");   // (on a device with the feature too: to compare the two there)
+    return count_draws::rewrite(dev.vk12.drawIndirectCount == VK_TRUE, forced);
+#else
+    return false;   // (Windows and Linux: the driver's count draw, as before)
+#endif
+}
+struct CountTally {
+    std::atomic<int64_t> draws{0}, indexed{0}, index8{0}, tess{0}, breaks{0}, lost{0}, dispatches{0};
+    std::atomic<uint64_t> max_sum{0}, max_most{0};
+};
+CountTally count_tally;
+bool count_lost(const DrawArgs& d, const char* why) {
+    const int64_t n = ++count_tally.lost;
+    if (n <= 16 || n % 1000 == 0)
+        logf_at(log_error, "vk: a count draw left out: %s (records at %#llx, count at %#llx, maxDrawCount %d, stride %d; %lld so far)", why,
+                (unsigned long long)d.indirect, (unsigned long long)d.count_addr, d.max, d.stride, (long long)n);
+    return false;
+}
+struct CountPipe {
+    VkPipeline pipe = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+};
+/// shaders/count_draws.comp: three storage buffers pushed (the game's records, its count, the arena's records) and count_draws::Push.
+/// Made at the first count draw; none without push descriptors (as every compute pass of the back end's own)
+const CountPipe& count_pipe() {
+    static const CountPipe made = [] {
+        CountPipe c;
+        if (dev.push_descriptor && vkCmdPushDescriptorSetKHR) {
+            VkDescriptorSetLayoutBinding b[3];
+            for (uint32_t i = 0; i < 3; i++) b[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+            VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+            li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+            li.bindingCount = 3, li.pBindings = b;
+            VkDescriptorSetLayout set = VK_NULL_HANDLE;
+            const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(count_draws::Push)};
+            VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+            pi.setLayoutCount = 1, pi.pSetLayouts = &set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
+            VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+            mi.codeSize = sizeof COUNT_DRAWS_COMP_SPV, mi.pCode = COUNT_DRAWS_COMP_SPV;
+            VkShaderModule m = VK_NULL_HANDLE;
+            if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &set) == VK_SUCCESS &&
+                vkCreatePipelineLayout(dev.device, &pi, nullptr, &c.layout) == VK_SUCCESS &&
+                vkCreateShaderModule(dev.device, &mi, nullptr, &m) == VK_SUCCESS) {
+                VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+                ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
+                ci.layout = c.layout;
+                if (vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &c.pipe) != VK_SUCCESS) c.pipe = VK_NULL_HANDLE;
+            }
+            if (m) vkDestroyShaderModule(dev.device, m, nullptr);
+        }
+        logf("vk: count draws: their records are rewritten on the GPU (%s), then drawn as plain indirect draws of maxDrawCount records: "
+             "%s", dev.vk12.drawIndirectCount ? "RX_VK_COUNT_REWRITE=1" : "the device has no drawIndirectCount",
+             c.pipe ? "ready" : !dev.push_descriptor ? "no push descriptors, every count draw is left out" : "the pipeline was not made, "
+             "every count draw is left out");
+        return c;
+    }();
+    return made;
+}
+/// The count draw's records rewritten into the recording's arena, outside the pass, between two full barriers: the first orders every
+/// earlier write of the records and the count (a culling dispatch's, a copy's, a draw's) before the dispatches read them; the second
+/// orders the dispatches' writes before the draw reads them as its indirect commands. out: the arena's records, record_bytes(d.indexed)
+/// apart. args and cnt: the game's records (or SegBind's gather of them) and its count, as draw() binds them. False: not done, and
+/// said why (logged at error level and counted): the draw is left out, never given to the driver's count draw
+bool count_rewrite(VkCommandBuffer cmd, const DrawArgs& d, const BufferRef& args, const BufferRef& cnt, VkPrimitiveTopology topo,
+                   BufferRef& out) {
+    CountTally& t = count_tally;
+    const uint32_t max_draws = (uint32_t)std::max(d.max, 1), stride = (uint32_t)std::max(d.stride, d.indexed ? 20 : 16);
+    const uint32_t record = count_draws::record_bytes(d.indexed);
+    t.draws++, t.indexed += d.indexed, t.index8 += d.indexed && d.itype == 0, t.tess += topo == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
+    t.max_sum += max_draws;
+    for (uint64_t m = t.max_most.load(std::memory_order_relaxed); max_draws > m && !t.max_most.compare_exchange_weak(m, max_draws);) {
+    }
+    if (!count_draws::words(args.offset, stride, cnt.offset))
+        return count_lost(d, "its records, their stride or its count are not on 4-byte boundaries (invalid on every driver)");
+    const CountPipe& cp = count_pipe();
+    if (!cp.pipe) return count_lost(d, "no pipeline for the rewrite");
+    const uint64_t align = std::max<uint64_t>(dev.props.limits.minStorageBufferOffsetAlignment, 4);
+    const uint64_t range = dev.props.limits.maxStorageBufferRange;
+    const uint32_t most = dev.props.limits.maxComputeWorkGroupCount[0];
+    // (the dispatches' plan, tried before anything is recorded: a range too small for one record has none)
+    if (!count_draws::each_chunk(args.offset, stride, max_draws, record, 0, align, range, most, [](const count_draws::Chunk&) {}))
+        return count_lost(d, "maxStorageBufferRange holds no record");
+    const SegArenaRef dst = seg_arena_take((uint64_t)max_draws * record, align);
+    if (!dst) return count_lost(d, "no room in the recording's arena for its records");
+    const count_draws::Window cw = count_draws::window(cnt.offset, 4, align);
+    if (pass().open) t.breaks++;
+    end_pass(cmd);
+    full_barrier(cmd, "barrier (before a count draw's records)");
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cp.pipe);
+    count_draws::each_chunk(args.offset, stride, max_draws, record, dst.offset, align, range, most, [&](const count_draws::Chunk& c) {
+        const VkDescriptorBufferInfo bi[3] = {{args.buffer, c.src.offset, c.src.range}, {cnt.buffer, cw.offset, cw.range},
+                                              {dst.buffer, c.dst.offset, c.dst.range}};
+        VkWriteDescriptorSet w[3]{};
+        for (uint32_t i = 0; i < 3; i++) {
+            w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, w[i].dstBinding = i, w[i].descriptorCount = 1;
+            w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[i].pBufferInfo = &bi[i];
+        }
+        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cp.layout, 0, 3, w);
+        const count_draws::Push pc = count_draws::push(c, stride, cw.word, record);
+        vkCmdPushConstants(cmd, cp.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+        vkCmdDispatch(cmd, count_draws::groups(c), 1, 1);
+        t.dispatches++;
+    });
+    descriptors_disturbed();   // (what bind_descriptors remembers pushing at the compute bind point is not what is bound now)
+    full_barrier(cmd, "barrier (after a count draw's records)");
+    out = BufferRef{dst.buffer, dst.offset, dst.size, dst.address};
+    return true;
+}
+} // namespace
+/// (CountDraws) The count draws since the last report, a frame over `frames` frames, and in all; nothing where the device draws them
+/// itself. Log-only
+void draw_count_report(const char* when, double frames) {
+    if (!count_rewrite_on()) return;
+    const CountTally& t = count_tally;
+    static int64_t l_draws, l_indexed, l_index8, l_tess, l_breaks;
+    static uint64_t l_sum;
+    const int64_t draws = t.draws.load(), indexed = t.indexed.load(), index8 = t.index8.load(), tess = t.tess.load(),
+                  breaks = t.breaks.load();
+    const uint64_t sum = t.max_sum.load();
+    const int64_t n = draws - l_draws;
+    logf("vk: count draws (%s; no drawIndirectCount: each one's records rewritten on the GPU, then a plain indirect draw of "
+         "maxDrawCount records): %.1f a frame (%.1f indexed, %.1f of them with 8-bit indices; %.1f tessellated), %.1f pass breaks a "
+         "frame; maxDrawCount %.1f on average, %llu at most; %lld so far, %lld left out, %lld dispatches",
+         when, n / frames, (indexed - l_indexed) / frames, (index8 - l_index8) / frames, (tess - l_tess) / frames,
+         (breaks - l_breaks) / frames, n ? (double)(sum - l_sum) / (double)n : 0.0, (unsigned long long)t.max_most.load(),
+         (long long)draws, (long long)t.lost.load(), (long long)t.dispatches.load());
+    l_draws = draws, l_indexed = indexed, l_index8 = index8, l_tess = tess, l_breaks = breaks, l_sum = sum;
+}
+
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("draw");
@@ -10836,6 +10976,18 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         seg_build().pending.clear();
         st_seg_gather_breaks++;
     }
+    // (longshot, CountDraws: count_draws.h) a count draw on a device without drawIndirectCount, where vkCmdDraw*IndirectCount must not
+    // be called (MoltenVK 1.4.2's are empty functions: the draw was dropped): its records rewritten here, outside the pass and after
+    // the segment gathers (whose copy of the records it reads), and drawn below as a plain indirect draw of maxDrawCount records. Not
+    // done, it is left out, loudly. A count no pool holds is drawn below as on every driver: its maximum, the count not read
+    BufferRef count_records{};
+    if (!d.mesh && d.indirect && d.count_addr && d.max >= 0 && d.stride >= 0 && d.prim != NVN_DRAW_PRIMITIVE_QUADS &&
+        !(d.indexed && d.itype == 0 && !dev.index_uint8) && count_rewrite_on()) {
+        const BufferRef args = seg_args ? BufferRef{seg_args.buffer, seg_args.offset, seg_args.size, seg_args.address}   // (SegBind)
+                                        : gpu_buffer_bind(d.indirect, indirect_bytes(d), false);
+        const BufferRef cnt = gpu_buffer_bind(d.count_addr, 4, false);
+        if (args && cnt && !count_rewrite(cmd, d, args, cnt, topo, count_records)) SKIP_HERE();
+    }
     const FallbackRole fallback_role = p.fallback && d.mesh ? fallback_role_of(p, s, at, d) : FallbackRole::None;
     if (fallback_role == FallbackRole::DepthOnly && fallback_list_held(d.indirect)) SKIP_HERE();
     if (p.fallback && d.mesh && !fallback_record(cmd, p, d)) {
@@ -11190,11 +11342,15 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             if (seg_ib) last_ib.on = false;   // (SegBind: a gathered extent is never kept as the bound index buffer)
             census_restart(s, d, topo, p.key);   // (ModeCensus: a restart-off strip or fan counted, not scanned: its range is the GPU's)
             occ.issue();
-            if (cnt) vkCmdDrawIndexedIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride);
+            if (count_records)   // (CountDraws: the records rewritten above, maxDrawCount of them)
+                vkCmdDrawIndexedIndirect(cmd, count_records.buffer, count_records.offset, std::max(d.max, 1), count_draws::record_bytes(true));
+            else if (cnt) vkCmdDrawIndexedIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride);
             else vkCmdDrawIndexedIndirect(cmd, args.buffer, args.offset, std::max(d.max, 1), ind_stride);
         } else {
             occ.issue();
-            if (cnt) vkCmdDrawIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride);
+            if (count_records)   // (CountDraws)
+                vkCmdDrawIndirect(cmd, count_records.buffer, count_records.offset, std::max(d.max, 1), count_draws::record_bytes(false));
+            else if (cnt) vkCmdDrawIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride);
             else vkCmdDrawIndirect(cmd, args.buffer, args.offset, std::max(d.max, 1), ind_stride);
         }
     } else if (d.indexed) {
@@ -14762,4 +14918,35 @@ UniformUpload uniform_upload(uint64_t size) {
 }
 
 bool note_key_holds(const Program& p, const PipeNote& n) { return note_key_check(p, n); }   // (vk_pipelines.h)
+std::atomic<int64_t> st_update_unstaged{0};
+/// (longshot, CopyRace: reports/2026-11-14-copy-race.md) vkCmdUpdateBuffer as the renderer records it. MoltenVK (1.4.2, the newest
+/// release) stages an update's bytes in its command pool's temporary MTLBuffers when it encodes the command buffer, and every direct
+/// draw (vkCmdDraw, vkCmdDrawIndexed) whose pipeline reads the draw index zeroes the first word of the temporary MTLBuffer its own
+/// draw-index word lies in, not that word (MVKCmdDraw.mm:212, :495; fixed upstream after the release, bc0d5bf733). An update staged
+/// at that buffer's start lost its first word before the GPU copied it, whenever such a draw was encoded after it in the pool (CR-01:
+/// every count trial so placed, as 0; never a copy from memory of the renderer's own). So on MoltenVK the bytes go into the
+/// recording's stream (cmd must be the recording's: rec_cmd) and a copy from there takes the update's place in the command order,
+/// with the same transfer write. Every other driver records vkCmdUpdateBuffer as before; so does MoltenVK when the stream has no
+/// room or cmd is another command buffer, logged and counted
+void cmd_update_buffer(VkCommandBuffer cmd, VkBuffer dst, uint64_t offset, uint64_t n, const void* data) {
+    if (dev.driver_id == VK_DRIVER_ID_MOLTENVK && n) {
+        const uint64_t at = cur && cur->stream && cur->mapped && cmd == rec_cmd ? stream_alloc(n, 16) : UINT64_MAX;
+        if (at != UINT64_MAX) {
+            std::memcpy(cur->mapped + at, data, n);
+            const VkBufferCopy c{at, offset, n};
+            vkCmdCopyBuffer(cmd, cur->stream, dst, 1, &c);
+            return;
+        }
+        const int64_t k = ++st_update_unstaged;
+        if (k <= 16 || k % 1000 == 0)
+            logf_at(log_error, "vk: a buffer update of %llu bytes recorded as vkCmdUpdateBuffer on MoltenVK (%s): a direct draw encoded "
+                    "after it may zero its first word (%lld so far)", (unsigned long long)n,
+                    !cur || !cur->stream || !cur->mapped ? "no recording"
+                    : cmd != rec_cmd                      ? "not the recording's command buffer"
+                                                          : "no room in the recording's stream",
+                    (long long)k);
+    }
+    vkCmdUpdateBuffer(cmd, dst, offset, n, data);
+}
+
 } // namespace mkwvk

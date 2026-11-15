@@ -103,6 +103,15 @@ void rx_vkCmdCopyBuffer(VkCommandBuffer cmd, VkBuffer src, VkBuffer target, uint
 namespace mkwvk {
 '''
 
+# (CountDraws: gpu_write records its chunks through vk_draw.cpp's cmd_update_buffer, which on every driver but MoltenVK is
+# vkCmdUpdateBuffer itself, through the same work wrapper; this fixture's device is not MoltenVK. tests/test_update_staging.py
+# runs the MoltenVK side)
+UPDATE = r'''
+void cmd_update_buffer(VkCommandBuffer cmd, VkBuffer dst, uint64_t offset, uint64_t n, const void* data) {
+    vkCmdUpdateBuffer(cmd, dst, offset, n, data);
+}
+'''
+
 SUFFIX = r'''
 void reset() {
     pending.clear(); hazards = updates = copies = barriers = fallbacks = 0; stream_used = 0; stream_full = false;
@@ -179,7 +188,7 @@ def main():
         if len(lines) != 1:
             raise SystemExit("vk_work.h: wrapper not found once: " + name)
         wrappers.append(lines[0])
-    source = PREFIX + note + "\n}\n" + "\n".join(wrappers) + "\nnamespace mkwvk {\n" + declarations[0] + "\n" + barrier + write + SUFFIX
+    source = PREFIX + note + "\n}\n" + "\n".join(wrappers) + "\nnamespace mkwvk {\n" + declarations[0] + "\n" + barrier + UPDATE + write + SUFFIX
     variants = [("current", source, 0),
                 ("missing_barrier", source.replace("full_barrier(cmd);", ""), 1),
                 ("missing_work_count", source.replace('(::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdUpdateBuffer"', '(MKWVK_GLUE("vkCmdUpdateBuffer"'), 1)]

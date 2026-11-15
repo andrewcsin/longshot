@@ -2,6 +2,7 @@
 // keyboard reachable without JavaScript; the client removes tab stops when they fit.
 interface HtmlNode {
   type: string;
+  value?: string;
   tagName?: string;
   properties?: Record<string, unknown>;
   children?: HtmlNode[];
@@ -9,9 +10,18 @@ interface HtmlNode {
 
 export function rehypeKeyboardScroll() {
   return (tree: HtmlNode) => {
+    let heading = '';
+    const text = (node: HtmlNode): string => node.value || node.children?.map(text).join('') || '';
     function visit(node: HtmlNode) {
+      if (node.type === 'element' && /^h[1-6]$/.test(node.tagName || '')) heading = text(node).trim();
       if (node.type === 'element' && (node.tagName === 'table' || node.tagName === 'pre')) {
-        node.properties = { ...node.properties, tabIndex: 0, ariaLabel: node.properties?.ariaLabel || (node.tagName === 'table' ? 'Data table' : 'Code example') };
+        node.properties = { ...node.properties, tabIndex: 0 };
+        if (!node.properties.ariaLabel && !node.properties.ariaLabelledBy) {
+          const kind = node.tagName === 'table' ? 'data table' : 'code example';
+          const label = heading ? `${heading} — ${kind}` : `Scrollable ${kind}`;
+          node.properties.ariaLabel = label;
+          node.properties['data-scroll-label'] = label;
+        }
       }
       node.children?.forEach(visit);
     }
@@ -25,9 +35,15 @@ export function updateScrollSurface(node: HTMLElement) {
   if (overflows) {
     node.setAttribute('tabindex', '0');
     if (!node.hasAttribute('aria-label') && !node.hasAttribute('aria-labelledby')) {
-      node.setAttribute('aria-label', node.tagName === 'TABLE' ? 'Scrollable data table' : 'Scrollable code example');
+      const label = node.getAttribute('data-scroll-label') || (node.tagName === 'TABLE' ? 'Scrollable data table' : 'Scrollable code example');
+      node.setAttribute('aria-label', label);
+      node.setAttribute('data-scroll-label', label);
     }
-  } else node.removeAttribute('tabindex');
+  } else {
+    node.removeAttribute('tabindex');
+    const generated = node.getAttribute('data-scroll-label');
+    if (generated && node.getAttribute('aria-label') === generated) node.removeAttribute('aria-label');
+  }
 }
 
 export function installKeyboardScroll(document: Document) {

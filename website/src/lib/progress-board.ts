@@ -32,7 +32,7 @@ export class ProgressBoard extends HTMLElement {
     // Collapse only on first connection at mobile sizes; never close controls the user is editing.
     const filters = this.querySelector<HTMLDetailsElement>('[data-filters]');
     if (filters && !filters.dataset.initialized) {
-      filters.open = !window.matchMedia('(max-width: 49.99rem)').matches;
+      if (window.matchMedia('(max-width: 49.99rem)').matches) filters.open = false;
       filters.dataset.initialized = 'true';
     }
     const options = { signal: this.events.signal };

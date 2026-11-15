@@ -35,19 +35,18 @@ function downloadButtons(body) {
 
 // The launcher's channels (website/worker/index.ts): the buttons' links name one once a script picks it
 // (lib/launcher-channel.ts). Hidden until then, so without scripts the buttons keep the best channel there is.
-// These are initial placeholders only: live metadata enables available channels and selects the best one.
+// No channel starts selected: the best-channel download route stays current even if metadata fails.
 export const launcherChannels = [
-  { value: 'stable', name: 'Stable', note: 'For playing.', soon: true },
-  { value: 'rc', name: 'Release candidate', note: 'The next version, to try before it is stable.', picked: true },
+  { value: 'stable', name: 'Stable', note: 'For playing.' },
+  { value: 'rc', name: 'Release candidate', note: 'The next version, to try before it is stable.' },
   { value: 'nightly', name: 'Nightly', note: 'Every change, untested: it may break your saves or settings, so copy them first.' },
 ];
 
 function channelPicker() {
-  const picked = launcherChannels.find(c => c.picked) || launcherChannels.find(c => !c.soon);
   // (a radiogroup, not a fieldset: a legend can't line up in the row of pills)
   return `<div class="launcher-channel" role="radiogroup" aria-labelledby="launcher-channel-label" data-launcher-channel hidden>\n` +
     `<span id="launcher-channel-label">Channel</span>\n${launcherChannels.map(c =>
     `<label><input type="radio" name="launcher-channel" value="${c.value}" data-note="${c.note}"` +
-    `${c === picked ? ' checked' : ''}> ${c.name} <small></small></label>`).join('\n')}\n` +
-    `<p data-launcher-channel-note>${picked.note}</p>\n</div>\n`;
+    `> ${c.name} <small></small></label>`).join('\n')}\n` +
+    `<p data-launcher-channel-note>The recommended channel is chosen when you download.</p>\n</div>\n`;
 }

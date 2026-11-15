@@ -62,7 +62,7 @@ export function installLauncherChannel(document: Document, fetcher = fetch) {
         link.textContent = `${label} — unavailable`;
       } else {
         // Pin each link to the displayed release: a new publication cannot change it after reading the version.
-        link.setAttribute('href', download || launcherHref(href, picked?.value || ''));
+        link.setAttribute('href', download || launcherHref(href, changedByUser ? picked?.value || '' : ''));
         link.removeAttribute('aria-disabled');
         link.removeAttribute('role');
         link.removeAttribute('tabindex');
@@ -77,7 +77,7 @@ export function installLauncherChannel(document: Document, fetcher = fetch) {
         link.classList.toggle('primary', os ? kind === os : kind !== 'windows-portable');
       }
     }
-    if (note) note.textContent = picked?.dataset.note || '';
+    if (note) note.textContent = picked?.dataset.note || 'The recommended channel is chosen when you download.';
     if (version && versions) version.textContent = release
       ? `Available now: Longshot Launcher ${release.tag}`
       : 'No launcher release is available for this channel yet.';

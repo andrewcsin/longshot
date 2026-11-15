@@ -106,15 +106,15 @@ def block(text, marker):
     return text[start:end]
 
 
-def between(text, start, end):
-    a = text.index(start) + len(start)
-    return text[a:text.index(end, a)]
-
-
 def outcome(tree, out, a):
     draw = (tree / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     note = block(draw, "bool pipeline_note(uint64_t key, const Program& p")
-    notes = between(draw, '    dump_ssbos(cmd, p, "before");\n', "    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.compute_pipeline);")
+    # (the compute notes end at the bind, or where main's #252 queues the owed optimized build before it)
+    start = '    dump_ssbos(cmd, p, "before");\n'
+    at = draw.index(start) + len(start)
+    ends = [draw.find(e, at) for e in ("    if (p.optimize_owed.load(std::memory_order_relaxed)",
+                                       "    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.compute_pipeline);")]
+    notes = draw[at:min(e for e in ends if e >= 0)]
     cpp = out.with_suffix(".cpp")
     cpp.write_text(FIXTURE.replace("@NOTE@", note).replace("@DISPATCH_NOTES@", notes), encoding="utf-8")
     cmd = [a.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", str(cpp), "-o", str(out)]

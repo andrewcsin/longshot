@@ -10988,19 +10988,19 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         // waited for here. Its code is looked at once the CAS is won, under the cache's lock: before that, a worker started by
         // another dispatch may be clearing it, complete_from)
         bool on_worker = false;
-        const bool fresh = p.compute_state.compare_exchange_strong(none, 1) &&
-                           (program_cache_complete_ask(p, &on_worker) || on_worker ||
-                            (p.compute_state.store(2, std::memory_order_release), false));
+        const bool fresh = plain.compute_state.compare_exchange_strong(none, 1) &&
+                           (program_cache_complete_ask(plain, &on_worker) || on_worker ||
+                            (plain.compute_state.store(2, std::memory_order_release), false));
         if (on_worker) intel_gate_busy();
         std::shared_ptr<std::atomic<uint8_t>> made_how;   // (on_worker: how the worker made it, for the census)
         if (fresh) {
             { ParLock lk; pcache_init(); }
-            const Program* job = &p;
+            const Program* job = &plain;
             // (issue 496: one at a time on Intel: serial_builds_on)
             static const bool serial = serial_builds_on();
             // (one the prepare left in our cache is only asked for here: it comes back at once. Queued, it waited for a worker
             // behind their graphics builds, and its dispatch was left out)
-            const VkPipeline cached = on_worker ? VK_NULL_HANDLE : compute_pipeline_cached(p, true);
+            const VkPipeline cached = on_worker ? VK_NULL_HANDLE : compute_pipeline_cached(plain, true);
             if (on_worker) made_how = std::make_shared<std::atomic<uint8_t>>(0);
             auto build = [job, on_worker, made_how] {
                 Program& q = const_cast<Program&>(*job);
@@ -11070,9 +11070,9 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         while (fresh && plain.compute_state.load(std::memory_order_acquire) != 2 &&
                std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(50))
             std::this_thread::sleep_for(std::chrono::microseconds(200));
-        if (use.on && made_how && p.compute_state.load(std::memory_order_acquire) == 2)
+        if (use.on && made_how && plain.compute_state.load(std::memory_order_acquire) == 2)
             use.pipeline_made(made_how->load(std::memory_order_relaxed));
-        if (p.compute_state.load(std::memory_order_acquire) != 2) {
+        if (plain.compute_state.load(std::memory_order_acquire) != 2) {
             static std::atomic<int> told{0};
             if (told++ < 40) logf_at(log_debug, "vk: dispatch of %016llx left out: its compute pipeline is still compiling", (unsigned long long)plain.key);
             st_pending_skips++;

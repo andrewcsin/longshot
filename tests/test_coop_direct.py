@@ -26,7 +26,13 @@ and every game message still goes through the relay, which each run checks; in o
 proved. The build wiring is checked as text: the game registers libjuice, nx2/build.py compiles it for Linux and for Windows, the
 AppImage source tree carries it. tests/test_coop_ice_nat.py runs the same fixture in a NAT lab.
 
-    python -I -B tests/test_coop_direct.py [--cc gcc] [--only off|fake|on|settings|hosted|cpu|real]
+The runs are independent processes (one fixture and one relay each, three or four sessions in the fixture, each with threads of its own),
+and some of them are slow (AddressSanitizer, ThreadSanitizer) and wait on timers of the product: a pair is suspect after 1.5 s without a
+datagram. Starting all of them at once on a PC with fewer cores than threads made the timers fire by chance, so at most --jobs of them run
+at a time: by default the number of cores divided by the most sessions a run has (four), and at least one; COOP_DIRECT_JOBS sets it
+without the option. The runs with the most sessions are the longest and start first.
+
+    python -I -B tests/test_coop_direct.py [--cc gcc] [--only off|fake|on|settings|hosted|cpu|real] [--jobs N]
 """
 import argparse
 import concurrent.futures
@@ -61,6 +67,21 @@ session = load("direct_session", ROOT / "tests" / "test_coop_session.py")   # Re
 DEFINES = ["-DUSE_NETTLE=0", "-DJUICE_STATIC", "-DRELEASE=1", "-DNO_SERVER", "-DJUICE_ENABLE_LOCALHOST_ADDRESS=1"]
 SOURCES = ["tests/coop_direct_test.c", "tests/coop_ice_fake.c", "host/coop.c", "host/coop_net.c", "host/coop_relay.c",
            "host/coop_portmap.c", "host/coop_proto.c", "host/coop_path.c"]
+MOST_SESSIONS = 4   # (the most sessions one run has: the "on" runs; each session has a thread of its own, and so has each pair's agent)
+PORTS = object()    # (in a run's arguments: the first of 64 UDP ports in a row that are free when the run starts, not when it was planned)
+
+
+def cores():
+    """The cores this process may run on."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:   # (Windows, macOS)
+        return os.cpu_count() or 1
+
+
+def default_jobs():
+    """How many runs at a time: the cores divided by the sessions of the biggest run, and one at least."""
+    return max(1, cores() // MOST_SESSIONS)
 
 
 def run(cmd, **kw):
@@ -185,35 +206,44 @@ def run_mode(exe, name, args, env=None):
     return name, ok, head + "\n" + text
 
 
+def start_run(run):
+    """One planned run, started: the ports it needs are looked for now, not when the run was planned."""
+    name, exe, args, env, _ = run
+    return run_mode(exe, name, [str(free_ports(64)) if x is PORTS else x for x in args], env)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default=os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang") or "gcc")
     p.add_argument("--only", choices=("off", "fake", "on", "settings", "hosted", "cpu", "real"))
+    p.add_argument("--jobs", type=int, default=int(os.environ.get("COOP_DIRECT_JOBS") or 0),
+                   help="runs at a time (default: the cores divided by %d, and one at least; COOP_DIRECT_JOBS sets it too)" % MOST_SESSIONS)
     a = p.parse_args()
+    jobs = a.jobs if a.jobs > 0 else default_jobs()
     check_wiring()
     asan = ["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"]
     wants = lambda *names: not a.only or a.only in names
-    runs = []
+    runs = []   # (name, fixture, arguments, environment, sessions the run has)
     with tempfile.TemporaryDirectory(prefix="longshot-coop-direct-") as temp:
         temp = Path(temp)
         if wants("off", "fake", "on", "settings", "hosted", "cpu"):
             plain = compile_fixture(a.cc, temp, "asan", asan, False) or compile_fixture(a.cc, temp, "plain", [], False)
-            runs += [("off", plain, ["--off"]), ("fake, 0 % lost", plain, ["--fake", "--drop", "0"]),
-                     ("fake, 30 % lost", plain, ["--fake", "--drop", "30"]), ("on, 0 % lost", plain, ["--on", "--drop", "0"]),
-                     ("on, 30 % lost", plain, ["--on", "--drop", "30"])]
-            runs.append(("hosted, coop_direct=on", plain, ["--hosted"]))
-            runs.append(("cpu, a direct pair", plain, ["--cpu"]))
+            runs += [("off", plain, ["--off"], None, 2), ("fake, 0 % lost", plain, ["--fake", "--drop", "0"], None, 3),
+                     ("fake, 30 % lost", plain, ["--fake", "--drop", "30"], None, 3), ("on, 0 % lost", plain, ["--on", "--drop", "0"], None, 4),
+                     ("on, 30 % lost", plain, ["--on", "--drop", "30"], None, 4)]
+            runs.append(("hosted, coop_direct=on", plain, ["--hosted"], None, 2))
+            runs.append(("cpu, a direct pair", plain, ["--cpu"], None, 2))
             for value in ("on", "probe", "maybe", "off", "unset", "tab"):   # (one process each: the process's session reads its settings once)
-                runs.append(("settings, coop_direct=" + value, plain, ["--settings", value]))
+                runs.append(("settings, coop_direct=" + value, plain, ["--settings", value], None, 1))
             tsan = compile_fixture(a.cc, temp, "tsan", ["-fsanitize=thread"], False) if os.name != "nt" else None
             if tsan:
-                runs.append(("fake, ThreadSanitizer", tsan, ["--fake", "--drop", "0"]))
-                runs.append(("on, ThreadSanitizer", tsan, ["--on", "--drop", "0"]))
+                runs.append(("fake, ThreadSanitizer", tsan, ["--fake", "--drop", "0"], None, 3))
+                runs.append(("on, ThreadSanitizer", tsan, ["--on", "--drop", "0"], None, 4))
         if wants("real"):
             real = compile_fixture(a.cc, temp, "juice", ["-fsanitize=address"] if os.name != "nt" else [], True) or \
                 compile_fixture(a.cc, temp, "juice_plain", [], True)
-            runs.append(("real, libjuice", real, ["--real", "--ports", str(free_ports(64))]))
-            runs.append(("real on, libjuice", real, ["--real", "--on", "--ports", str(free_ports(64))]))
+            runs.append(("real, libjuice", real, ["--real", "--ports", PORTS], None, 3))
+            runs.append(("real on, libjuice", real, ["--real", "--on", "--ports", PORTS], None, 3))
             real_tsan = compile_fixture(a.cc, temp, "juice_tsan", ["-fsanitize=thread"], True) if os.name != "nt" else None
             if real_tsan:
                 # libjuice (upstream, unmodified) fills a static CRC table at its first use without a lock, and every port range has a
@@ -221,18 +251,21 @@ def main():
                 supp = temp / "tsan-libjuice.supp"
                 supp.write_text("race:crc32_table\nrace:juice_crc32\n", encoding="utf-8")
                 for name, extra in (("real, libjuice, ThreadSanitizer", []), ("real on, libjuice, ThreadSanitizer", ["--on"])):
-                    runs.append((name, real_tsan, ["--real", *extra, "--ports", str(free_ports(64))],
-                                 {"TSAN_OPTIONS": "suppressions=%s exitcode=66" % supp}))
+                    runs.append((name, real_tsan, ["--real", *extra, "--ports", PORTS], {"TSAN_OPTIONS": "suppressions=%s exitcode=66" % supp}, 3))
         runs = [r for r in runs if not a.only or r[0].startswith(a.only)]
-        with concurrent.futures.ThreadPoolExecutor(len(runs)) as pool:
-            results = list(pool.map(lambda r: run_mode(r[1], r[0], r[2], r[3] if len(r) > 3 else None), runs))
+        # (the runs with the most sessions are the longest: they start first, so that no long one begins last and runs on alone; the
+        # results are printed in the order of the plan)
+        started = sorted(range(len(runs)), key=lambda i: -runs[i][4])
+        with concurrent.futures.ThreadPoolExecutor(max(1, min(jobs, len(runs)))) as pool:
+            futures = {i: pool.submit(start_run, runs[i]) for i in started}
+            results = [futures[i].result() for i in range(len(runs))]
     failed = [name for name, ok, _ in results if not ok]
     for _, _, text in results:
         print(text)
     if failed:
         print("FAIL: " + ", ".join(failed))
         return 1
-    print("PASS: co-op's direct paths, %d runs" % len(results))
+    print("PASS: co-op's direct paths, %d runs, %d at a time" % (len(results), min(jobs, len(runs))))
     return 0
 
 

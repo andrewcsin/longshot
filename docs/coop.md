@@ -211,7 +211,7 @@ game, or in the launcher's user folder when it starts the game with `--user`), a
 | `coop_port=` | `HOS_COOP_PORT` | the game's own UDP port (one forwarded on the router, say) | 0: any free one |
 | `coop_host=1` | `HOS_COOP_HOST=1` | Make a room hosts the relay on this PC; `coop_server` selects its local address/port, as above | off |
 | `coop_portmap=1` | `HOS_COOP_PORTMAP=1` | ask the local IPv4 gateway for a short PCP/NAT-PMP UDP lease, only while hosting on this PC | off |
-| | `HOS_COOP_AUTO=create\|join` with `HOS_COOP_ROOM=<secret>` | make or join that room at start, and stay: a room the relay lost (a restart) is made again by its maker and waited for by the others. `create` without a room makes a new one. For tests; with `HOS_COOP_ROOM` alone, the tab's Make a room makes the room of that secret | off |
+| | `HOS_COOP_AUTO=create\|join` with `HOS_COOP_ROOM=<secret>` | make or join that room at start, and stay: a room the relay lost (a restart) is made again by its maker and waited for by the others, for as long as the game runs (a room made on the Co-op tab comes back the same way but is waited for two minutes: [A relay that restarts](#a-relay-that-restarts)). `create` without a room makes a new one. For tests; with `HOS_COOP_ROOM` alone, the tab's Make a room makes the room of that secret | off |
 | | `HOS_COOP_DROP=<percent>` | a test's loss: that share of the received datagrams is thrown away | 0 |
 | | `HOS_COOP_TRACE=1` | a log line for every datagram sent and received, and the relay's address | off |
 | | `HOS_COOP_RELAY_STUN=0` | the relay this PC hosts does not answer STUN requests: by default a game can learn its public address from the relay it uses. Unset is on; set, the switches' rule (empty, 0, false, off and no are off). Read when the room is made | on |
@@ -235,6 +235,29 @@ window, the game says BYE to the others and LEAVE to the relay (twice each, in u
 the player go at once. One host thread does all of it, as the Discord status's does; it never touches the game's
 memory. The thread exists only while co-op is switched on: switching co-op off, or closing the game, asks it to end
 and waits for it (at most 0.4 s), with the socket closed; switching co-op on starts it again.
+
+### A relay that restarts
+
+A relay that was stopped and started again has no rooms. The players' games notice it after 8 s without a datagram
+(`relay lost; rejoining`) and the relay answers their rejoin `no such room`. Every game then gets its room back by itself,
+whether the room was made and joined on the Co-op tab or came from `HOS_COOP_AUTO`, with nothing to press:
+
+- The game whose own Make a room made the room makes it again, under the same secret (`room XXX… is gone from the relay`,
+  `creating room XXX… again`), and the relay marks it the room's maker again.
+- The others ask for it. Until the maker's game has made it again (it noticed the loss when they did, give or take a
+  keep-alive) they are told `no such room`; right after the loss they ask again after 1, 2 and 4 s, then every 10 s, so
+  that a joiner that was a moment early is in the room again a second or so after the maker. A room that is really gone
+  is asked for once in 10 s, not in a storm: the same attempt asked again costs the relay none of the network's joins.
+- A game started with `HOS_COOP_AUTO` waits for the room for as long as it runs. A game whose room came from the Co-op
+  tab waits two minutes from the relay's first `no such room`, then leaves (`room XXX… did not come back in 120 s`): the
+  tab says `the room is closed` and the players Make and Join again.
+- If another game made the room first, the maker's game joins it as an ordinary member (`room XXX… is open already;
+  joining it`), as for `HOS_COOP_AUTO`.
+- What each player accepted is as ever ([What joining a room means for your save](#what-joining-a-room-means-for-your-save)):
+  a room that comes back under the same secret is not a new offer when the same players with the same keys and the same
+  rules from the same maker key are in it; a different maker key, other rules, a new player and a game that started again
+  are each a new offer. Every join is a new session, so what the session layer bound to the old sessions does not carry
+  over by itself: the layer above binds an accepted key to its member's new session once that member says who it is.
 
 ### A game that ends without a goodbye
 
@@ -269,7 +292,11 @@ this run and make or join the room. In a room the tab shows its state and the re
 (masked until Enter shows it), and a line per player with the fingerprint of the key their game signed; **Accept the
 room** shows while the room waits for your acceptance (see "What joining a room means for your save"), **Leave the
 room** always. The game that holds the maker's key also gets **Remove a player** and **Reset the pools**, once it has
-accepted the room. **Room rules**, outside a room and for that game, opens a page with the rules of a room this game
+accepted the room. **Remove a player** drops the player's key in every game and asks the relay to drop the member, which the
+relay does only for the member it names the maker: a game that made the room again after its maker's game ended joined as an
+ordinary member, the relay has no maker for the room, and the tab says `the relay has no maker for this room, so it cannot
+remove players; make a new room` for a few seconds (the relay keeps the player in the room; the games no longer take what the
+player sends). **Room rules**, outside a room and for that game, opens a page with the rules of a room this game
 makes (`coop_progress` .. `coop_ammo`, see "What is shared") and **Co-op at start** (`coop`). Accept, the remedies and
 Leave take a second press. `HOS_COOP_DEMO=1` runs the tab on a made-up room, for screenshots: no session starts and
 nothing is sent.
@@ -430,14 +457,14 @@ It never logs the room secret.
 | `<name> (member <n>) joined the room`, `... left the room`, `... is away`, `... is back`, `member <n> is now <name>` | the others, from the relay's roster |
 | `stats: sent <n>, accepted <n>, thrown away <n> (tag, sender, not co-op, replay), dropped by the test <n>, outbox full <n>, reliable retries <n>, events given up <n>, round trip <n> ms[; paths: member <n> <state> (sent, taken, duplicates, thrown away), ...]` | every minute in a room when counters change (keep-alives count); `sent` counts datagrams to the relay, a message sent over a direct pair is in `paths` |
 | `coop_direct=probe`, `coop_direct=on`: the lines of [Direct connections](#direct-connections) | when the setting is on |
-| `relay lost; rejoining`, `room XXX… is gone from the relay`, `creating room XXX… again`, `room XXX… is open already; joining it` | the relay went silent or restarted |
+| `relay lost; rejoining`, `room XXX… is gone from the relay`, `creating room XXX… again`, `room XXX… is open already; joining it`, `room XXX… did not come back in <n> s` | the relay went silent or restarted ([A relay that restarts](#a-relay-that-restarts)) |
 | `left room (<why>)` | leaving: `leave requested`, `the game is closing`, `co-op turned off`, `the server changed`, `the room's maker removed this player`, ... |
 | `hosting: players on the internet can try <address>:<port>` | a short automatic mapping was granted; a candidate, not a reachability test; also the Co-op tab's status |
 | `hosting: <address>:<port> is private/shared/non-public; internet forwarding will not work` | the gateway's answer cannot be used as a public internet address |
 | `hosting: <PCP\|NAT-PMP> UDP mapping, lease <n> seconds; renewed while hosting` | a grant or renewal |
 | `hosting: UDP mapping removal confirmed by the gateway`, or `... requested; no confirmation, ...` | leaving, co-op off or graceful exit; an unanswered request can leave the lease until expiry |
-| `no room: <why>` | an attempt refused: `no such room`, `the room is full`, `a room with this secret is already open on the relay: join it`, `update required: ...`, ... |
-| `removing <name> (member <n>) from the room` | the room's maker removed a member |
+| `no room: <why>` | an attempt refused: `no such room`, `the room is full`, `a room with this secret is already open on the relay: join it`, `update required: ...`, `the room is closed` (a room the relay lost did not come back), ... |
+| `removing <name> (member <n>) from the room`, `removal refused: <why>` | the room's maker removed a member; the relay would ignore a removal from a game it does not name the maker (the same words are the tab's status) |
 | `a datagram that is not a co-op datagram was thrown away`, `... from an address that is not the relay ...`, `a message that does not open with the room's key ...`, `a message of member <n> that is not of its present session, or seen before, ...` | at most every 30 s each; the stats line has the counts |
 | `cannot open a UDP socket`, `cannot resolve the relay's name`, `the system's random source failed; co-op stays off`, `cannot start the co-op thread`, `HOS_COOP_AUTO must be off, create or join`, `HOS_COOP_ROOM is not a room secret ...` | what went wrong |
 | with `HOS_COOP_TRACE`: `the relay is <address>`, `tx <TYPE> to <member>, <n> bytes`, `rx <TYPE>, <n> bytes`, `rx message kind <k> from member <n>, <n> bytes` | every datagram |
@@ -498,8 +525,11 @@ fixtures pass Microsoft's printf-format checking without changing the format att
 
 `tests/test_coop_soak.py` soaks the session layer for a short while through both relays (`tests/soak_coop.py` drives
 `tests/coop_soak_test.c`: real sessions in one process, the script or the hosted relay's code as another): 40 joins and
-leaves with acceptance, messages and reliable events, the relay killed and started again with and without sessions that keep
-their room, the relay's limit on rooms, and (libjuice over loopback) a direct pair at each join. Threads, files, sockets and
+leaves with acceptance, messages and reliable events, the relay killed and started again (a room made on the Co-op tab and one from
+`HOS_COOP_AUTO` come back by themselves within a few seconds, whether the joiner asks for the room before the maker has made it again or
+after, and nothing accepted before carries over), a room that is really gone (the other player's asking is a few datagrams, not a storm, and
+a tab session gives up and says so), a removal where the relay has no maker (refused where it is asked, with the reason), the relay's
+limit on rooms, and (libjuice over loopback) a direct pair at each join. Threads, files, sockets and
 heap of the sessions, and the relay's tables, must end where they began. The long runs (500 cycles, 50 restarts, members that
 vanish without a goodbye, a full room of eight restarting, names, ThreadSanitizer) are `tests/soak_coop.py` by hand; its
 docstring has the options.

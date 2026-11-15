@@ -6,11 +6,15 @@ counted as they go. Not part of tests/run_all.py (it takes minutes): run it by h
     python -I -B tests/soak_coop.py --relay c --scenario restart --cycles 50 --build plain --out /tmp/soak2
 
     --relay script|c       scripts/coop_relay.py (through tests/soak_relay.py) or host/coop_relay.c (the fixture's --serve-soak)
-    --scenario             cycle | newroom | restart | restartn (the relay restarts with a full room: --members M joiners) | vanish (tests/coop_soak_test.c)
+    --scenario             cycle | newroom | restart | restartn (the relay restarts with a full room: --members M joiners) | vanish | gone (the room is
+                           really gone after a restart: no storm of asking) | nomaker (a removal where the relay has no maker) (tests/coop_soak_test.c)
     --build                plain | asan (AddressSanitizer, UBSan, LeakSanitizer) | tsan (ThreadSanitizer); the client's and the C relay's
     --raise-joins          the network's join budget 1000 a second instead of 1 in 3 s (SOAK_JOIN_RATE); the default budget is the relay's own
     --relay-args           more options for the script ("--rooms-per-network 100000 --max-rooms 100000")
     --down                 restart: how long the relay stays down each time, in seconds, cycled ("0.05,0.5,2")
+    --skew MS              restart: the maker's session takes the relay as lost this much later than the joiner's (+: the joiner asks for the room first), or earlier (-)
+    --max-back MS          restart: both must be back in the room within this long of the relay's return
+    --window S             gone with --retry 1: how long the session that keeps its room is watched (25)
     --linger S             after the client ends, keep sampling the relay for up to S s, to see its rooms close by themselves
 
 It writes OUT/result.json (every sample, the rates and the verdict), OUT/client.log (the sessions' own log) and OUT/relay.log.
@@ -205,7 +209,7 @@ def analyse(samples, series):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--relay", choices=("script", "c"), required=True)
-    ap.add_argument("--scenario", choices=("cycle", "newroom", "roomlimit", "names", "restart", "restartn", "vanish"), required=True)
+    ap.add_argument("--scenario", choices=("cycle", "newroom", "roomlimit", "names", "restart", "restartn", "vanish", "gone", "nomaker"), required=True)
     ap.add_argument("--cycles", type=int, default=100)
     ap.add_argument("--every", type=int, default=0, help="sample every K cycles (default: cycles/25)")
     ap.add_argument("--build", choices=tuple(FLAGS), default="plain")
@@ -214,6 +218,9 @@ def main():
     ap.add_argument("--raise-joins", action="store_true")
     ap.add_argument("--relay-args", default="")
     ap.add_argument("--down", default="0.05,0.5,2")
+    ap.add_argument("--skew", type=int, default=0)
+    ap.add_argument("--max-back", type=int, default=0)
+    ap.add_argument("--window", type=int, default=25)
     ap.add_argument("--retry", type=int, default=None, help="the sessions keep their room (HOS_COOP_AUTO): default 1 for restart and vanish, 0 (the Co-op tab's) for the others")
     ap.add_argument("--members", type=int, default=7)
     ap.add_argument("--linger", type=int, default=0)
@@ -233,7 +240,8 @@ def main():
     relay = Relay(a.relay, port, exe, a.build, a.relay_args.split(), env)
     relay.start()
     cmd = [str(exe), "--soak", a.scenario, "--server", "127.0.0.1:%d" % port, "--cycles", str(a.cycles), "--every", str(every), "--log",
-           str(out / "client.log"), "--retry", str(a.retry if a.retry is not None else int(a.scenario in ("restart", "restartn", "vanish"))), "--members", str(a.members)] + (
+           str(out / "client.log"), "--retry", str(a.retry if a.retry is not None else int(a.scenario in ("restart", "restartn", "vanish"))), "--members", str(a.members),
+           "--skew", str(a.skew), "--max-back", str(a.max_back), "--window", str(a.window)] + (
         ["--real-timing"] if a.real_timing else []) + (["--direct", a.direct, "--ports", str(free_ports(64))] if a.direct else [])
     t_start = time.time()
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=dict(os.environ, **env))
@@ -259,6 +267,10 @@ def main():
                 cycle_rows.append(line)
             elif line.startswith("soak-direct "):
                 direct_rows.append(line)
+            elif "relay stats now" in line:   # (scenario gone: what the relay counted since it was started again)
+                counted = relay.sample().get("stats", {}) if relay.p else {}
+                p.stdin.write("stats rx=%d join_charges=%d repeats=%d\n" % (counted.get("rx", -1), counted.get("join_charges", -1), counted.get("repeats", -1)))
+                p.stdin.flush()
             elif "restart the relay now" in line:
                 wait = down[len(restarts) % len(down)]
                 relay.kill()
@@ -267,7 +279,7 @@ def main():
                 restarts.append(wait)
                 p.stdin.write("restarted\n")
                 p.stdin.flush()
-            elif line.startswith(("soak-end", "soak-maker-case", "soak-name", "soak-roomlimit", "FAIL", "coop-session-test:")) or "Sanitizer" in line or line.startswith("==") or "runtime error" in line:
+            elif line.startswith(("soak-end", "soak-maker-case", "soak-name", "soak-roomlimit", "soak-gone", "soak-nomaker", "FAIL", "coop-session-test:")) or "Sanitizer" in line or line.startswith("==") or "runtime error" in line:
                 print(line, flush=True)
         code = p.wait()
     finally:

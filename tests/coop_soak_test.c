@@ -3,8 +3,9 @@
    relay is another process: scripts/coop_relay.py (tests/soak_relay.py) or host/coop_relay.c (--serve-soak, below).
    Linux only: it counts threads, files, sockets and memory in /proc.
 
-     coop_soak_test --soak cycle|newroom|restart|vanish --server HOST:PORT --cycles N [--every K] [--log FILE]
-                    [--real-timing] [--retry 0|1] [--members M] [--direct probe|on --ports N]   (--direct: built with libjuice, COOP_SOAK_DIRECT)
+     coop_soak_test --soak cycle|newroom|restart|vanish|gone --server HOST:PORT --cycles N [--every K] [--log FILE]
+                    [--real-timing] [--retry 0|1] [--members M] [--skew MS] [--max-back MS] [--window S]
+                    [--direct probe|on --ports N]   (--direct: built with libjuice, COOP_SOAK_DIRECT)
      coop_soak_test --serve-soak PORT        host/coop_relay.c as a standalone process, SIGUSR1 prints "relay-stat {...}"
 
    Each scenario prints "soak-cycle ..." per cycle and "soak-stat ..." every K cycles (threads, files, sockets, RSS and
@@ -33,6 +34,8 @@ typedef struct {
 typedef struct { int threads, fds, sockets; long rss_kb; size_t heap; } Metrics;
 
 static int g_real_timing, g_retry;
+static int g_skew_ms;        // --skew: the maker's session notices a lost relay this much later than the joiner's (+), or earlier (-): the order they ask for the room in
+static unsigned g_max_back_ms, g_window_s = 25;   // --max-back: a restart must end with both in the room within this (0: not checked); --window: how long scenario gone watches
 static int g_direct;       // COOP_DIRECT_PROBE or COOP_DIRECT_ON: Alice and Bob look for a direct path (libjuice over loopback); 0: off
 static unsigned g_ports;   // --direct: the first of the agents' UDP ports, 16 a player
 static FILE *g_log_file;
@@ -128,7 +131,12 @@ static void soak_start(Soak *s, const char *name, uint64_t cid, const char *serv
         cp.path.cfg.port_first = (uint16_t)(g_ports + label * 16), cp.path.cfg.port_count = 10;
     }
 #endif
-    if (!g_real_timing) cp.ping_ms = 200, cp.silence_ms = 1500, cp.burst_gap_ms = 100, cp.backoff_first_ms = 150, cp.backoff_max_ms = 500;
+    if (!g_real_timing) cp.ping_ms = 200, cp.silence_ms = 1500, cp.burst_gap_ms = 100, cp.backoff_first_ms = 150, cp.backoff_max_ms = 500, cp.recover_ms = 6000;
+    if (g_skew_ms) {   // the silence after which a session takes the relay as lost: the maker's own longer (+) or the joiners' (-)
+        const uint32_t base = cp.silence_ms ? cp.silence_ms : 8000;
+        const int maker = !strcmp(name, "Alice");
+        if ((g_skew_ms > 0) == maker) cp.silence_ms = base + (uint32_t)(g_skew_ms > 0 ? g_skew_ms : -g_skew_ms);
+    }
     memset(s, 0, sizeof *s);
     s->p.name = name;
     s->p.sess = coop_sess_new(&cp);
@@ -307,9 +315,12 @@ static void scenario_newroom(const char *server, int cycles, int every) {
 }
 
 // The relay is killed and started again (the driver does, on "restart the relay now") with Alice and Bob in the room, each time
-// after a different wait. With retry (HOS_COOP_AUTO) both sessions keep their room: the maker makes it again, the other waits for
-// it. Without (the Co-op tab's Make and Join) the room is closed and both are in no room: the players make and join again.
-// Either way the next round has them accepting each other and exchanging messages and events.
+// after a different wait. Every session gets its room back by itself, the Co-op tab's (retry 0: Make and Join) as well as
+// HOS_COOP_AUTO's (retry 1): the maker makes the room again under its secret, the other asks for it, before the maker made it or
+// after (--skew says which: the sessions take the relay as lost after silences that differ by that much) and joins it; nobody
+// presses Make or Join again. --max-back limits the time from the relay's return until both are in the room. What each player
+// accepted before is not carried over (a rejoin is a new session at this layer; progress sync binds an accepted key to it again),
+// and the next round has them accepting each other and exchanging messages and events.
 static void scenario_restart(const char *server, int cycles, int every) {
     Soak alice, bob;
     soak_start(&alice, "Alice", 0xA11CE, server, g_retry);
@@ -325,6 +336,7 @@ static void scenario_restart(const char *server, int cycles, int every) {
     for (int i = 1; i <= cycles && !too_many_failed(failed); i++) {
         const int before = fails;
         const unsigned ra = LD(alice.p.saw_reconnect), rb = LD(bob.p.saw_reconnect);
+        log_drain();   // (the order below is read from this restart's own lines)
         printf("coop-session-test: restart the relay now\n");
         fflush(stdout);
         char line[64] = "";
@@ -335,29 +347,27 @@ static void scenario_restart(const char *server, int cycles, int every) {
         uint64_t t0 = coop_now_ms();
         const int noticed = WAIT_FOR(LD(alice.p.saw_reconnect) > ra && LD(bob.p.saw_reconnect) > rb, 90000);
         unsigned noticed_ms = ms_since(t0);
-        char closed[2][96] = {"", ""};
-        if (!g_retry) {   // the room is closed: both say so, and the players do it again
-            int ended = WAIT_FOR(view_of(&alice.p).state == COOP_LEFT && view_of(&bob.p).state == COOP_LEFT, 120000);
-            snprintf(closed[0], sizeof closed[0], "%s", view_of(&alice.p).status), snprintf(closed[1], sizeof closed[1], "%s", view_of(&bob.p).status);
-            CHECK(ended, "restart %d: without retry both ended in no room (Alice %d %s, Bob %d %s)", i, view_of(&alice.p).state, closed[0], view_of(&bob.p).state, closed[1]);
-            if (ended) {
-                coop_sess_command(alice.p.sess, COOP_CMD_CREATE, ROOM_SECRET);
-                CHECK(WAIT_FOR(view_of(&alice.p).state == COOP_JOINED, 30000), "restart %d: Alice made the room again (%s)", i, view_of(&alice.p).status);
-                coop_sess_command(bob.p.sess, COOP_CMD_JOIN, ROOM_SECRET);
-            }
-        }
         int back = WAIT_FOR(in_room(&alice.p, 2) && in_room(&bob.p, 2), 120000);
         unsigned back_ms = ms_since(t0);
-        CHECK(noticed && back, "restart %d: both sessions noticed (%d) and are in the room again (%d): Alice %d %s, Bob %d %s", i, noticed, back,
+        CHECK(noticed && back, "restart %d: both sessions noticed (%d) and are in the room again by themselves (%d): Alice %d %s, Bob %d %s", i, noticed, back,
               view_of(&alice.p).state, view_of(&alice.p).status, view_of(&bob.p).state, view_of(&bob.p).status);
         if (back) {
             CoopView va = view_of(&alice.p), vb = view_of(&bob.p);
             CHECK(!strcmp(va.code, "H7K3WM-BCDFGH-234567") && va.made && va.self == 1 && vb.maker == 1, "restart %d: the maker made the room again (Alice self %d made %d, Bob sees maker %d)",
                   i, va.self, va.made, vb.maker);
+            CHECK(!g_max_back_ms || back_ms <= g_max_back_ms, "restart %d: both are back in the room within %u ms of the relay's return (%u ms)", i, g_max_back_ms, back_ms);
+            CHECK(!coop_sess_member_accepted(alice.p.sess, vb.self) && !coop_sess_member_accepted(bob.p.sess, va.self),
+                  "restart %d: what each accepted before the restart is not carried over to the new sessions (Alice accepts Bob %d, Bob accepts Alice %d)", i,
+                  coop_sess_member_accepted(alice.p.sess, vb.self), coop_sess_member_accepted(bob.p.sess, va.self));
             soak_round(&alice, &bob, "after restart");
         }
-        if (!g_retry) printf("soak-note restart %d: Alice said \"%s\", Bob said \"%s\"\n", i, closed[0], closed[1]);
-        printf("soak-cycle %d kind=restart noticed_ms=%u back_ms=%u ok=%d\n", i, noticed_ms, back_ms, fails == before);
+        // who asked first: a joiner told "no such room" says the room is gone; one that came after the maker joined at once
+        const int bob_first = log_count("coop[Bob]: room H7K\xe2\x80\xa6 is gone from the relay") > 0;
+        const int alice_remade = log_count("coop[Alice]: creating room H7K\xe2\x80\xa6 again") > 0;
+        CHECK(alice_remade, "restart %d: the maker's log says it made the room again", i);
+        CHECK(!g_skew_ms || (g_skew_ms > 0) == bob_first, "restart %d: the order was the one asked for (%s first; Bob was told the room was gone: %d)", i,
+              g_skew_ms > 0 ? "the joiner" : "the maker", bob_first);
+        printf("soak-cycle %d kind=restart order=%s noticed_ms=%u back_ms=%u ok=%d\n", i, bob_first ? "joiner-first" : "maker-first", noticed_ms, back_ms, fails == before);
         failed += fails != before;
         log_drain();
         if (i % every == 0) print_metrics("cycle", i);
@@ -367,6 +377,123 @@ static void scenario_restart(const char *server, int cycles, int every) {
     log_drain();
     print_metrics("end", cycles);
     printf("soak-end restart failed_cycles=%d\n", failed);
+}
+
+// What the driver counted at the relay since it was started again: the datagrams it received and the joins it charged (the same
+// attempt asked again is free; each new attempt is one of the network's joins).
+static int relay_counters(unsigned long *rx, unsigned long *charges) {
+    printf("coop-session-test: relay stats now\n");
+    fflush(stdout);
+    char line[128] = "";
+    unsigned long a = 0, b = 0, c = 0;
+    if (!fgets(line, sizeof line, stdin) || sscanf(line, "stats rx=%lu join_charges=%lu repeats=%lu", &a, &b, &c) != 3) return 0;
+    *rx = a, *charges = b;
+    return 1;
+}
+
+// The room is really gone: the maker's game ends without a goodbye and the relay is started again, so the other player is told "no
+// such room" and nobody makes it again. Its asking must not be a storm: the first asks come soon (the maker may be a moment behind),
+// then one every 10 s at most, and what the relay got from it and charged to the network's joins stays a handful. A session of the
+// Co-op tab (retry 0) gives up after its recover time and says the room is closed; one that keeps its room (retry 1) goes on for
+// the whole --window.
+static void scenario_gone(const char *server) {
+    Soak alice, bob;
+    soak_start(&alice, "Alice", 0xA11CE, server, g_retry);
+    soak_start(&bob, "Bob", 0xB0B, server, g_retry);
+    if (!alice.p.sess || !bob.p.sess) FAIL_RET("a session did not start");
+    coop_sess_command(alice.p.sess, COOP_CMD_CREATE, ROOM_SECRET);
+    CHECK(WAIT_FOR(view_of(&alice.p).state == COOP_JOINED, 30000), "Alice made the room (%s)", view_of(&alice.p).status);
+    coop_sess_command(bob.p.sess, COOP_CMD_JOIN, ROOM_SECRET);
+    CHECK(WAIT_FOR(in_room(&alice.p, 2) && in_room(&bob.p, 2), 30000), "Bob joined");
+    soak_round(&alice, &bob, "first round");
+    player_vanish(&alice.p);   // (the maker's game ends: no LEAVE, no BYE, and nothing makes the room again)
+    const unsigned rb = LD(bob.p.saw_reconnect);
+    printf("coop-session-test: restart the relay now\n");
+    fflush(stdout);
+    char line[64] = "";
+    if (!fgets(line, sizeof line, stdin) || strncmp(line, "restarted", 9)) CHECK(0, "the driver did not restart the relay (got \"%s\")", line);
+    const uint64_t t0 = coop_now_ms();
+    CHECK(WAIT_FOR(LD(bob.p.saw_reconnect) > rb, 30000), "Bob noticed that the relay was gone");
+    unsigned gave_up_ms = 0;
+    unsigned long rx = 0, charges = 0, rx_later = 0, charges_later = 0;
+    if (!g_retry) {
+        const int ended = WAIT_FOR(view_of(&bob.p).state == COOP_LEFT, 40000);
+        gave_up_ms = ms_since(t0);
+        const CoopView v = view_of(&bob.p);
+        CHECK(ended && strstr(v.status, "closed"), "Bob, whose room is really gone, ends in no room and says it is closed (state %d: \"%s\")", v.state, v.status);
+        CHECK(gave_up_ms >= 5000, "but not at the first answer: he asked for the room again for a while (gave up after %u ms)", gave_up_ms);
+        CHECK(relay_counters(&rx, &charges), "the driver told the relay's counters");
+        coop_sleep_ms(3000);
+        CHECK(relay_counters(&rx_later, &charges_later) && rx_later - rx <= 2, "and then he asks no more (%lu datagrams, then %lu)", rx, rx_later);
+    } else {
+        coop_sleep_ms(g_window_s * 1000);
+        const CoopView v = view_of(&bob.p);
+        CHECK(v.state == COOP_CONNECTING && strstr(v.status, "waiting"), "Bob, whose session keeps its room, is still waiting for it after %u s (state %d: \"%s\")", g_window_s, v.state, v.status);
+        CHECK(relay_counters(&rx, &charges), "the driver told the relay's counters");
+    }
+    CHECK(charges <= 3, "the network's joins charged for Bob's asking: %lu (a new attempt is charged, asking again is free)", charges);
+    CHECK(rx <= (g_retry ? 50u : 40u), "the datagrams the relay got from Bob: %lu (no storm)", rx);
+    printf("soak-gone retry=%d gave_up_ms=%u relay_rx=%lu join_charges=%lu\n", g_retry, gave_up_ms, rx, charges);
+    player_end(&bob.p);
+    log_drain();
+    printf("soak-end gone\n");
+}
+
+// A room whose maker's mark is gone: the maker's game ends while another player stays, and a new game of the maker makes the room again
+// under its secret. The relay lists it as an ordinary member and no member as the maker, and ignores a KICK from anyone else. A removal
+// asked for there must say it was refused (and why) where it is asked, not report that it was taken, and nobody is removed. While the
+// maker is the maker (the control first) a removal is taken and the member ends removed. With retry the new game joins the room by
+// itself ("open already; joining it"); without (the Co-op tab) it is told so and the player joins.
+static void scenario_nomaker(const char *server) {
+    Soak alice, alice2, bob, carol;
+    soak_start(&alice, "Alice", 0xA11CE, server, g_retry);
+    soak_start(&bob, "Bob", 0xB0B, server, 0);
+    soak_start(&carol, "Carol", 0xCA201, server, 0);
+    if (!alice.p.sess || !bob.p.sess || !carol.p.sess) FAIL_RET("a session did not start");
+    coop_sess_command(alice.p.sess, COOP_CMD_CREATE, ROOM_SECRET);
+    CHECK(WAIT_FOR(view_of(&alice.p).state == COOP_JOINED, 30000), "Alice made the room (%s)", view_of(&alice.p).status);
+    coop_sess_command(bob.p.sess, COOP_CMD_JOIN, ROOM_SECRET);
+    coop_sess_command(carol.p.sess, COOP_CMD_JOIN, ROOM_SECRET);
+    CHECK(WAIT_FOR(in_room(&alice.p, 3) && in_room(&bob.p, 3) && in_room(&carol.p, 3), 30000), "Bob and Carol joined (Alice sees %d)", view_of(&alice.p).n);
+    CoopView va = view_of(&alice.p);
+    CHECK(va.made && va.maker == va.self, "Alice is the room's maker at the relay (made %d, maker %d, self %d)", va.made, va.maker, va.self);
+    const int carol_id = view_of(&carol.p).self;
+    CHECK(coop_sess_remove(alice.p.sess, carol_id) == 1, "the maker's removal of Carol is taken");
+    CHECK(WAIT_FOR(view_of(&carol.p).state == COOP_LEFT && strstr(view_of(&carol.p).status, "removed"), 20000), "and Carol is removed (state %d: \"%s\")",
+          view_of(&carol.p).state, view_of(&carol.p).status);
+    player_end(&alice.p);   // (LEAVE and BYE: the room stays, Bob is in it, and the relay has no maker for it)
+    CHECK(WAIT_FOR(in_room(&bob.p, 1), 20000), "Bob sees the room with only him in it (%d members, maker %d)", view_of(&bob.p).n, view_of(&bob.p).maker);
+    soak_start(&alice2, "Alice", 0xA11CF, server, g_retry);
+    coop_sess_command(alice2.p.sess, COOP_CMD_CREATE, ROOM_SECRET);
+    if (!g_retry) {
+        CHECK(WAIT_FOR(view_of(&alice2.p).state == COOP_LEFT && strstr(view_of(&alice2.p).status, "already open"), 20000),
+              "the new game's Make is told the room is open (state %d: \"%s\")", view_of(&alice2.p).state, view_of(&alice2.p).status);
+        coop_sess_command(alice2.p.sess, COOP_CMD_JOIN, ROOM_SECRET);
+    }
+    CHECK(WAIT_FOR(in_room(&alice2.p, 2) && in_room(&bob.p, 2), 30000), "the maker's new game is in Bob's room (state %d: \"%s\")", view_of(&alice2.p).state,
+          view_of(&alice2.p).status);
+    const CoopView v2 = view_of(&alice2.p), vb = view_of(&bob.p);
+    CHECK(!v2.made && !v2.maker && !vb.maker, "it joined as an ordinary member and the relay marks no maker (made %d, maker seen %d and %d)", v2.made, v2.maker, vb.maker);
+    const int removal = coop_sess_remove(alice2.p.sess, vb.self);
+    printf("soak-nomaker retry=%d removal_taken=%d status=\"%s\"\n", g_retry, removal, view_of(&alice2.p).status);
+    CHECK(!removal, "the new game's removal of Bob is refused here, not reported as taken (%d)", removal);
+    CHECK(WAIT_FOR(strstr(view_of(&alice2.p).status, "maker") && strstr(view_of(&alice2.p).status, "new room"), 3000),
+          "and the player is told the relay has no maker and a new room is needed (\"%s\")", view_of(&alice2.p).status);
+    CHECK(!coop_sess_remove(bob.p.sess, v2.self), "an ordinary member's removal of the maker's new game is refused too");
+    CHECK(WAIT_FOR(strstr(view_of(&bob.p).status, "maker") != NULL, 3000), "and says why (\"%s\")", view_of(&bob.p).status);
+    CHECK(!coop_sess_remove(alice2.p.sess, v2.self) && !coop_sess_remove(alice2.p.sess, 7), "a removal of oneself or of a member that is not there is refused");
+    coop_sleep_ms(600);
+    CHECK(in_room(&bob.p, 2) && in_room(&alice2.p, 2), "nobody was removed (Alice %d members, Bob %d)", view_of(&alice2.p).n, view_of(&bob.p).n);
+    if (g_window_s >= 18) {   // (--window: the refusal's words show for 15 s, then the status is what it was before)
+        coop_sleep_ms(g_window_s * 1000);
+        CHECK(!strstr(view_of(&alice2.p).status, "maker") && !strstr(view_of(&bob.p).status, "maker"), "the refusal's words are gone from the status after %u s (\"%s\", \"%s\")", g_window_s,
+              view_of(&alice2.p).status, view_of(&bob.p).status);
+    }
+    player_end(&carol.p);
+    player_end(&bob.p);
+    player_end(&alice2.p);
+    log_drain();
+    printf("soak-end nomaker\n");
 }
 
 // Names: the player's own cleaned name (CoopView.name), what the other player's roster shows for it (the relay cleans too: the script
@@ -555,8 +682,17 @@ static void scenario_vanish(const char *server, int batches, int every, int memb
     int again = WAIT_FOR(in_room(&alice2.p, 2) && in_room(&bob2.p, 2), 60000);
     CHECK(again, "the maker case: the maker's new game is in Bob's room again (state %d %s)", view_of(&alice2.p).state, view_of(&alice2.p).status);
     CoopView v2 = view_of(&alice2.p), vb = view_of(&bob2.p);
+    const int removal_taken = again ? coop_sess_remove(alice2.p.sess, vb.self) : -1;
     printf("soak-maker-case new_game_in_room=%d made=%d relay_maker_seen_by_bob=%d relay_maker_seen_by_new_alice=%d removal_taken=%d\n", again, v2.made,
-           vb.maker, v2.maker, again ? coop_sess_remove(alice2.p.sess, vb.self) : -1);
+           vb.maker, v2.maker, removal_taken);
+    // The relay marks no maker now (the old one's mark went with its member) and ignores a KICK from anyone else: the removal says so
+    // instead of reporting that it was taken, and shows the player why
+    CHECK(again && !v2.made && !v2.maker && !vb.maker, "the maker case: the room has no maker at the relay now (new game made %d, maker seen %d and %d)", v2.made, v2.maker, vb.maker);
+    CHECK(!removal_taken, "the maker case: the new game's removal of Bob is refused here, not reported as taken (%d)", removal_taken);
+    CHECK(WAIT_FOR(strstr(view_of(&alice2.p).status, "maker") && strstr(view_of(&alice2.p).status, "new room"), 3000),
+          "the maker case: the status says the relay has no maker and a new room is needed (\"%s\")", view_of(&alice2.p).status);
+    coop_sleep_ms(500);
+    CHECK(in_room(&bob2.p, 2) && in_room(&alice2.p, 2), "the maker case: and Bob is still in the room (%d members)", view_of(&alice2.p).n);
     player_end(&bob2.p);
     player_end(&alice2.p);
     free(m);
@@ -641,6 +777,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--every") && i + 1 < argc) every = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--members") && i + 1 < argc) members = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--retry") && i + 1 < argc) g_retry = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--skew") && i + 1 < argc) g_skew_ms = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--max-back") && i + 1 < argc) g_max_back_ms = (unsigned)atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--window") && i + 1 < argc) g_window_s = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--direct") && i + 1 < argc) g_direct = !strcmp(argv[i + 1], "on") ? 2 : 1, i++;
         else if (!strcmp(argv[i], "--ports") && i + 1 < argc) g_ports = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--real-timing")) g_real_timing = 1;
@@ -648,8 +787,8 @@ int main(int argc, char **argv) {
         else return session_fixture_main(argc, argv);
     }
     if (!scenario || !server || cycles < 1 || every < 1 || members < 1 || members > COOP_MAX_MEMBERS - 1) {
-        fprintf(stderr, "usage: %s --soak cycle|newroom|restart|vanish --server HOST:PORT --cycles N [--every K] [--log FILE] [--real-timing] [--retry 0|1] "
-                "[--members M] | --serve-soak PORT\n", argv[0]);
+        fprintf(stderr, "usage: %s --soak cycle|newroom|restart|vanish|gone --server HOST:PORT --cycles N [--every K] [--log FILE] [--real-timing] [--retry 0|1] "
+                "[--members M] [--skew MS] [--max-back MS] [--window S] | --serve-soak PORT\n", argv[0]);
         return 2;
     }
     coop_lock_init(&log_lock);
@@ -664,6 +803,8 @@ int main(int argc, char **argv) {
     else if (!strcmp(scenario, "restart")) scenario_restart(server, cycles, every);
     else if (!strcmp(scenario, "restartn")) scenario_restartn(server, cycles, every, members);
     else if (!strcmp(scenario, "vanish")) scenario_vanish(server, cycles, every, members);
+    else if (!strcmp(scenario, "gone")) scenario_gone(server);
+    else if (!strcmp(scenario, "nomaker")) scenario_nomaker(server);
     else {
         fprintf(stderr, "unknown scenario %s\n", scenario);
         return 2;

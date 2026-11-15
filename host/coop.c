@@ -11,8 +11,11 @@
 // CONNECT that carries the cookie is answered by JOINED or an ERROR. Every answer carries the nonce of the attempt and
 // the locator's tag, so a datagram someone else sends from the relay's address does not end or redirect the attempt.
 // A burst of four CONNECTs 250 ms apart carries the exchange over a lossy path; a burst without an answer is followed by
-// a wait of 1, 2, 4, 8, then 15 s. A session that keeps its room (retry) asks for a room that is not there at most every
-// 10 s, and waits a minute when the relay refuses it for its network's joins, instead of ending. In a room a PING every
+// a wait of 1, 2, 4, 8, then 15 s. A room the relay lost (it was restarted, and answers the rejoin "no such room") is made again by
+// the player whose own CREATE made it, with the same secret, and asked for again by the others, whether it came from the Co-op tab
+// or from HOS_COOP_AUTO (retry): the others ask after 1, 2 and 4 times the first wait, then every 10 s. A session without retry
+// gives up after recover_ms ("the room is closed"); one with it goes on, as it does for a room that is not there yet at the
+// start (asked for at most every 10 s) and when the relay refuses it for its network's joins (a minute), instead of ending. In a room a PING every
 // 2 s keeps the NAT mapping open and measures the round trip, and 8 s without any datagram from the relay is
 // RECONNECTING. JOINED hands out a rejoin token, which a later CONNECT of the same member carries: the relay gives a
 // member's id back only to it.
@@ -58,6 +61,9 @@ enum {
     BURST_TRIES = 4,                 // CONNECTs per burst
     NO_ROOM_WAIT_MS = 10000,         // a room that is not there is asked for this often at most (each asks the relay for a join)
     RATE_WAIT_MS = 60000,            // the wait after the relay refused a join for the network's budget
+    NO_ROOM_QUICK = 3,               // a room the relay lost is asked for again after 1, 2 and 4 times backoff_first_ms, then every NO_ROOM_WAIT_MS
+    RECOVER_MS = 120000,             // a session that does not keep its room (no HOS_COOP_AUTO) waits this long for a room the relay lost
+    NOTE_MS = 15000,                 // a refusal of the player's own request (a removal) shows in the status this long
     ROSTER_AHEAD = 1 << 20,          // a roster's number is taken at most this far ahead of the last one's
     ROSTER_STALE_MS = 4000,          // after the silence time and this long without a roster taken, any roster is taken
     STATS_MS = 60000,                // the periodic counters line, while in a room
@@ -115,7 +121,7 @@ enum { WINDOW_AGAIN = 4 };
 struct CoopSess {
     // ---- settings, set by coop_sess_new and coop_sess_configure
     char tag[16];
-    uint32_t ping_ms, silence_ms, burst_gap_ms, backoff_first_ms, backoff_max_ms, stats_ms;
+    uint32_t ping_ms, silence_ms, burst_gap_ms, backoff_first_ms, backoff_max_ms, stats_ms, recover_ms;
     // what the stepping thread works with now
     char server[160], name[COOP_NAME_MAX + 1], host[128];
     uint16_t port, local_port;
@@ -134,6 +140,7 @@ struct CoopSess {
     char cmd_secret[COOP_SECRET_LEN + 1];
     int cmd_remove;                             // a member the maker removes, 0 none, and its session in the view then
     uint64_t cmd_remove_session;
+    char cmd_note[96];                          // a refusal of a player's request that the next step shows in the status, "" none
     int cfg_pending;                            // pending holds settings the thread has not applied
     struct {
         char server[160], name[COOP_NAME_MAX + 1], why[48], stun[96];
@@ -181,6 +188,9 @@ struct CoopSess {
     int relay_known;
     char relay_text[64];                        // the relay's resolved address, for the trace
     int intent, made_room;                      // CONNECT's intent; this session's own CREATE made the room
+    int recovering;                             // the relay lost the room (a restart): this session makes it again or waits for it, until recover_ms if it has no retry
+    uint64_t recover_at;                        // when the relay first said so
+    unsigned no_room_asks;                      // "no such room" answers since
     uint64_t room_session;                      // the session the room lists for this player since its last JOINED
     char want[COOP_SECRET_LEN + 1];             // the secret of the room being joined or made
     uint8_t locator[COOP_KEY_LEN];              // of want: the relay's name of the room and the tags' key
@@ -201,6 +211,8 @@ struct CoopSess {
     uint32_t roster_seq;
     Window rw[COOP_MAX_MEMBERS + 1];
     char status[96];
+    char note[96];                              // a refusal of the player's own request, shown as the status until note_until (the stepping thread's)
+    uint64_t note_until;
     int dirty;
     int off_applied;                            // a stop was applied: off_done is set once the view saying so is published
     uint64_t rng;
@@ -480,6 +492,7 @@ static void go_left(CoopSess *s, const char *why, int log_it) {
     paths_stop(s);
     stop_host_relay(s);
     s->room = 0, s->self = 0, s->made_room = 0;
+    s->recovering = 0, s->note[0] = 0;
     s->roster.n = 0;
     s->have_token = 0;
     memset(s->rw, 0, sizeof s->rw);
@@ -1129,6 +1142,7 @@ static int on_joined(CoopSess *s, const uint8_t *d, size_t n, const CoopHdr *h, 
     if (!answer_ok(s, d, n, j.nonce)) return 0;   // the room asked for (our locator), this attempt (our nonce)
     int rejoined = s->state == COOP_RECONNECTING;
     s->room = h->room;
+    s->recovering = 0;
     s->self = j.member;
     memcpy(s->secret, s->want, sizeof s->secret);
     memcpy(s->token, j.token, COOP_COOKIE_LEN);
@@ -1152,30 +1166,45 @@ static int on_joined(CoopSess *s, const uint8_t *d, size_t n, const CoopHdr *h, 
     return 1;
 }
 
+// A session keeps asking for its room when the game was started with HOS_COOP_AUTO, and when the relay lost the room it was in.
+static int keeps_room(const CoopSess *s) { return s->retry || s->recovering; }
+
+// How long to wait before asking for a room that is not there again. A room the relay lost: its maker noticed the loss when this
+// player did, give or take a keep-alive, so the first asks come soon (1, 2 and 4 times backoff_first_ms); every other wait is
+// NO_ROOM_WAIT_MS.
+static uint32_t no_room_wait(const CoopSess *s) {
+    if (!s->recovering || s->no_room_asks >= NO_ROOM_QUICK) return NO_ROOM_WAIT_MS;
+    const uint32_t wait = s->backoff_first_ms << s->no_room_asks;
+    return wait < NO_ROOM_WAIT_MS ? wait : NO_ROOM_WAIT_MS;
+}
+
 static void refused(CoopSess *s, uint8_t reason, const char *text, uint64_t now) {   // text: the relay's words for the log, "" when it sent none
     char label[8];
     label_of(s->want, label);
     switch (reason) {
     case COOP_E_NO_ROOM:
-        if (s->state == COOP_RECONNECTING) {   // the relay lost the room: a restart
+        if (s->state == COOP_RECONNECTING) {   // the relay lost the room: a restart. Every session gets it back, the Co-op tab's as well as HOS_COOP_AUTO's
             say(s, "room %s is gone from the relay", label);
-            if (!s->retry) go_left(s, "the room is closed", 0);
-            else if (s->made_room) {
+            s->recovering = 1, s->recover_at = now, s->no_room_asks = 0;
+            if (s->made_room) {   // its own CREATE made the room: it makes it again under the same secret
                 say(s, "creating room %s again", label);
                 if (begin_episode(s, COOP_INTENT_CREATE, s->want, 0, now)) set_status(s, "the room was lost; creating it again");
             } else if (begin_episode(s, COOP_INTENT_JOIN, s->want, 0, now)) {
                 set_status(s, "the room was lost; waiting for it");
             }
-        } else if (s->retry) {   // not made yet, perhaps: wait and ask again
+        } else if (keeps_room(s)) {   // not made yet, perhaps (or its maker is a moment behind, after a restart): wait and ask again
             s->heard_relay = 1;
-            set_status(s, "room %s not found; waiting for it", label);
+            if (s->recovering) set_status(s, "the room was lost; waiting for it");
+            else set_status(s, "room %s not found; waiting for it", label);
             if (s->burst_left || now >= s->next_tx) {   // the first answer of a burst ends it; a CONNECT sent twice is answered twice
                 s->burst_left = 0;
                 schedule_backoff(s, now);
-                // each question asks the relay for one of the network's joins: at most one every NO_ROOM_WAIT_MS, so
-                // that players behind one address who wait for a room leave joins for the others (the same attempt
-                // asked again costs nothing at the relay)
-                if (s->next_tx < now + NO_ROOM_WAIT_MS) s->next_tx = now + NO_ROOM_WAIT_MS;
+                // the same attempt asked again costs the relay no join while the room is not there, but each ask is a burst of datagrams
+                // from every player behind one address that waits: at most one every NO_ROOM_WAIT_MS, but for the first asks after a
+                // restart, which come at 1, 2 and 4 times the first backoff
+                const uint64_t at = now + no_room_wait(s);
+                if ((s->recovering && s->no_room_asks < NO_ROOM_QUICK) || s->next_tx < at) s->next_tx = at;
+                s->no_room_asks++;
             }
         } else {
             go_left(s, "no such room", 1);
@@ -1187,7 +1216,7 @@ static void refused(CoopSess *s, uint8_t reason, const char *text, uint64_t now)
         // the relay's reason is one of two limits: the network's joins (one every 3 s once its 20 are spent) or its open rooms (each
         // stays 10 minutes after its last player left, so a minute does not help); the player is told which
         const int rooms = text && !strncmp(text, "too many rooms", 14);
-        if (s->retry) {   // a session that keeps its room waits until the network's joins are back (or a room closed), and stays
+        if (keeps_room(s)) {   // a session that keeps its room waits until the network's joins are back (or a room closed), and stays
             if (s->next_tx < now + RATE_WAIT_MS) {
                 say(s, rooms ? "the relay refused: too many rooms are open from this network; trying again in a minute"
                              : "the relay refused: too many joins from this network; trying again in a minute");
@@ -1203,10 +1232,10 @@ static void refused(CoopSess *s, uint8_t reason, const char *text, uint64_t now)
         break;
     }
     case COOP_E_ROOM_EXISTS:
-        if (s->retry && s->intent == COOP_INTENT_CREATE) {
-            // a session that keeps its room (coop_auto): someone made the room again first after the relay lost it, or
-            // it is open already. Joining it keeps the player in the room they meant; the rules stay the ones the
-            // players accepted, since a game takes them only signed by the maker it pinned (coop_state.h)
+        if (keeps_room(s) && s->intent == COOP_INTENT_CREATE) {
+            // a session that keeps its room: someone made the room again first after the relay lost it, or it is open already.
+            // Joining it keeps the player in the room they meant; the rules stay the ones the players accepted, since a game
+            // takes them only signed by the maker it pinned (coop_state.h)
             say(s, "room %s is open already; joining it", label);
             if (begin_episode(s, COOP_INTENT_JOIN, s->want, 0, now)) set_status(s, "the room is open already; joining it");
         } else {
@@ -1215,7 +1244,7 @@ static void refused(CoopSess *s, uint8_t reason, const char *text, uint64_t now)
         break;
     case COOP_E_REMOVED: go_left(s, "the room's maker removed this player", 1); break;
     case COOP_E_SESSION_USED:
-        if (s->retry) {   // someone sent this attempt's CONNECT first (seen on the way): a new attempt, a new session
+        if (keeps_room(s)) {   // someone sent this attempt's CONNECT first (seen on the way): a new attempt, a new session
             say(s, "the relay saw this session in the room before (a replay on the way?); trying again with a new one");
             int rejoin = s->state == COOP_RECONNECTING;
             if (begin_episode(s, s->intent, s->want, rejoin, now)) s->next_tx = now + NO_ROOM_WAIT_MS;
@@ -1759,9 +1788,36 @@ static void do_command(CoopSess *s, int cmd, const char *secret, uint64_t now) {
             go_left(s, "no server configured", 0);
             break;
         }
+        s->recovering = 0;
         begin_episode(s, cmd == COOP_CMD_CREATE ? COOP_INTENT_CREATE : COOP_INTENT_JOIN, secret, 0, now);
         break;
     }
+}
+
+// Why this player cannot ask the relay to remove member, 0 when it can (the text is for the status). The relay takes a KICK only from
+// the member its roster marks as the room's maker (not from a game whose own CREATE made the room: the old maker's game ended, its
+// mark went with it, and a new game of the same player is an ordinary member), and ignores any other without a word.
+static int removal_refusal(const CoopView *v, int member, char *out, size_t cap) {
+    const CoopPeer *self = NULL, *target = NULL, *maker = NULL;
+    for (int i = 0; i < v->n; i++) {
+        if (v->member[i].id == v->self) self = &v->member[i];
+        if (v->member[i].id == member) target = &v->member[i];
+        if (v->member[i].maker) maker = &v->member[i];
+    }
+    if (v->state != COOP_JOINED || !self) snprintf(out, cap, "%s", "not in a room");
+    else if (!self->maker && maker) snprintf(out, cap, "only the room's maker (%s) can remove a player at the relay", maker->name);
+    else if (!self->maker) snprintf(out, cap, "%s", "the relay has no maker for this room, so it cannot remove players; make a new room");
+    else if (!target) snprintf(out, cap, "%s", "that player is not in the room");
+    else if (target == self) snprintf(out, cap, "%s", "to leave the room, use Leave the room");
+    else return 0;
+    return 1;
+}
+
+// The status shows text for NOTE_MS (the stepping thread).
+static void show_note(CoopSess *s, const char *text, uint64_t now) {
+    copy_str(s->note, sizeof s->note, text);
+    s->note_until = now + NOTE_MS;
+    s->dirty = 1;
 }
 
 // The maker's KICK of a member, with the member's session so that a KICK sent again later cannot remove whoever has the
@@ -1769,11 +1825,16 @@ static void do_command(CoopSess *s, int cmd, const char *secret, uint64_t now) {
 // that moment), so that a member that rejoined since, or another player given the id, is not the one kicked.
 static void do_remove(CoopSess *s, int member, uint64_t session) {
     const CoopMemberInfo *m = member_of(s, member);
-    uint8_t payload[16];
-    if (s->state != COOP_JOINED || !s->made_room || !m || member == s->self) {
-        say(s, "only the room's maker can remove a member, and only one that is in the room");
+    char why[sizeof s->note];
+    coop_lock(&s->lock);
+    const int refuse = removal_refusal(&s->view, member, why, sizeof why);
+    coop_unlock(&s->lock);
+    if (refuse || !m) {
+        say(s, "removal refused: %s", refuse ? why : "that player is not in the room");
+        show_note(s, refuse ? why : "that player is not in the room", coop_now_ms());
         return;
     }
+    uint8_t payload[16];
     size_t k = coop_kick_pack(payload, sizeof payload, (uint8_t)member, session ? session : m->session);
     for (int i = 0; i < 2; i++) send_room(s, COOP_T_KICK, 0, payload, k);
     say(s, "removing %s (member %d) from the room", m->name, member);
@@ -1801,9 +1862,16 @@ static void timers(CoopSess *s, uint64_t now) {
     switch (s->state) {
     case COOP_CONNECTING:
     case COOP_RECONNECTING:
+        if (s->recovering && !s->retry && now - s->recover_at >= s->recover_ms) {   // the room did not come back: a tab session says so and ends
+            char label[8];
+            say(s, "room %s did not come back in %u s", label_of(s->want, label), s->recover_ms / 1000);
+            go_left(s, "the room is closed", 1);
+            break;
+        }
         connect_timers(s, now);
         break;
     case COOP_JOINED:
+        if (s->note[0] && now >= s->note_until) s->note[0] = 0, s->dirty = 1;   // the status shows what it did before
         if (now - s->last_rx >= s->silence_ms) {
             lost_relay(s, now);
             break;
@@ -1872,6 +1940,7 @@ static void view_rebuild(CoopSess *s) {
         copy_str(v->member[i].name, sizeof v->member[i].name, s->roster.m[i].name);
     }
     copy_str(v->status, sizeof v->status, s->status);
+    if (s->state == COOP_JOINED && s->note[0] && coop_now_ms() < s->note_until) copy_str(v->status, sizeof v->status, s->note);
     if (s->state != COOP_JOINED) v->ping_ms = 0;
     v->version++;
     coop_unlock(&s->lock);
@@ -1905,12 +1974,19 @@ void coop_sess_step(CoopSess *s) {
     uint64_t remove_session = s->cmd_remove_session;
     char secret[sizeof s->cmd_secret];
     memcpy(secret, s->cmd_secret, sizeof secret);
+    char note[sizeof s->cmd_note];
+    memcpy(note, s->cmd_note, sizeof note);
+    s->cmd_note[0] = 0;
     s->cmd = 0, s->cmd_remove = 0;
     coop_unlock(&s->lock);
     apply_settings(s, now);
     const int stopped = s->off_applied;   // (a stop carried out in this step: no wait after it, its thread may end now)
     if (cmd) do_command(s, cmd, secret, now);
     if (remove) do_remove(s, remove, remove_session);
+    if (note[0]) {
+        say(s, "removal refused: %s", note);
+        show_note(s, note, now);
+    }
     flush_outbox(s);
     publish(s);   // what a command or a setting changed shows before this thread waits for a datagram
     uint32_t wait = stopped ? 0 : s->state == COOP_JOINED ? (paths_carrying(s) ? COOP_DIRECT_WAIT_MS : 8) : s->state == COOP_CONNECTING || s->state == COOP_RECONNECTING ? 50 : 250;
@@ -1964,6 +2040,7 @@ CoopSess *coop_sess_new(const CoopParams *p) {
     s->backoff_first_ms = p->backoff_first_ms ? p->backoff_first_ms : BACKOFF_FIRST_MS;
     s->backoff_max_ms = p->backoff_max_ms ? p->backoff_max_ms : BACKOFF_MAX_MS;
     s->stats_ms = p->stats_ms ? p->stats_ms : STATS_MS;
+    s->recover_ms = p->recover_ms ? p->recover_ms : RECOVER_MS;
     coop_lock_init(&s->lock);
     coop_event_init(&s->off_done, 1, 0);
     coop_event_init(&s->wake, 0, 0);
@@ -2040,13 +2117,19 @@ int coop_sess_command(CoopSess *s, CoopCmd cmd, const char *secret) {
 
 int coop_sess_remove(CoopSess *s, int member) {
     if (member < 1 || member > COOP_MAX_MEMBERS || !__atomic_load_n(&s->pub_joined, __ATOMIC_ACQUIRE)) return 0;
+    char why[sizeof s->cmd_note];
     coop_lock(&s->lock);
-    s->cmd_remove = member, s->cmd_remove_session = 0;
-    for (int i = 0; i < s->view.n; i++)
-        if (s->view.member[i].id == member) s->cmd_remove_session = s->view.member[i].session;
+    const int refuse = removal_refusal(&s->view, member, why, sizeof why);
+    if (refuse) {   // the relay would ignore it: not asked, and the next step shows why
+        copy_str(s->cmd_note, sizeof s->cmd_note, why);
+    } else {
+        s->cmd_remove = member, s->cmd_remove_session = 0;
+        for (int i = 0; i < s->view.n; i++)
+            if (s->view.member[i].id == member) s->cmd_remove_session = s->view.member[i].session;
+    }
     coop_unlock(&s->lock);
     coop_event_set(&s->wake);
-    return 1;
+    return !refuse;
 }
 
 int coop_sess_wait_off(CoopSess *s, uint32_t ms) { return coop_event_wait_ns(&s->off_done, (uint64_t)ms * 1000000u); }
@@ -2440,9 +2523,7 @@ int coop_remove_member(int member) {
     if (!s) return 0;
     CoopRemoveFn fn = __atomic_load_n(&g_remove_fn, __ATOMIC_ACQUIRE);
     int signed_out = fn && fn(member, g_remove_user);
-    CoopView v;
-    coop_sess_view(s, &v);
-    int kicked = v.made && coop_sess_remove(s, member);   // the relay takes a removal only from the member it marks
+    int kicked = coop_sess_remove(s, member);   // the relay takes a removal only from the member it marks as the maker: refused here, with the reason in the status, from any other
     return signed_out || kicked;
 }
 

@@ -45,7 +45,7 @@ int main(void) {
     memset(pos.area,'A',COOP_POS_TEXT);
     for (int i=0;i<COOP_POS_SLOTS;i++) memset(pos.slot[i].node,'B',COOP_POS_TEXT);
     uint8_t packed[COOP_MAX_MESSAGE]; size_t len=coop_pos_pack(packed,sizeof packed,&pos), bytes;
-    assert(len == 290);   // one integrated version: three gear bytes followed by four health bytes
+    assert(len == 293);   // one integrated version: three gear bytes, four health bytes, then three outfit bytes
     assert(!coop_sess_send(s,0,COOP_K_POS,packed,len));
     coop_sess_accept_members(s,&v,1u<<2);
     assert(coop_sess_send(s,0,COOP_K_POS,packed,len)); flush_outbox(s); drain(relay,s,1u<<2,&bytes);

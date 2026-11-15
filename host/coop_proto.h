@@ -197,7 +197,10 @@ void coop_blake2b(uint8_t *out, size_t outlen, const void *key, size_t klen, con
 // A parser takes exactly its version (v1 had a u16 pseq; v2 had no equipment). Names must be printable ASCII;
 // numbers must be finite. Unknown equipment IDs remain bounded bytes and resolve to nothing locally, never a path.
 // Then u16 health_q, u16 max_health_q in quarter hearts; max0 is unknown and requires health0.
-#define COOP_POS_VERSION 3
+// Version 4 ends with the outfit, u8 tunic, boots and mask (the COOP_TUNIC_*, COOP_BOOTS_* and COOP_MASK_* numbers; 0 is none or
+// the ordinary one). Like the gear bytes they are only numbers: one this build does not know draws nothing, and no name, pointer
+// or file ever comes from the wire. A parser takes exactly its version: v3 and v4 refuse each other.
+#define COOP_POS_VERSION 4
 #define COOP_POS_TEXT 47
 #define COOP_POS_SLOTS 4
 #define COOP_POS_HEALTH_MAX 160 // quarter hearts; protocol bound, not a native capacity claim
@@ -210,11 +213,18 @@ enum { COOP_POS_ADULT = 1, COOP_POS_IN_WORLD = 2, COOP_POS_LOADED = 4, COOP_POS_
 enum { COOP_SWORD_NONE, COOP_SWORD_KOKIRI, COOP_SWORD_MASTER, COOP_SWORD_BIGGORON, COOP_SWORD_KNIFE, COOP_SWORD_COUNT };
 enum { COOP_SHIELD_NONE, COOP_SHIELD_DEKU, COOP_SHIELD_HYLIAN, COOP_SHIELD_MIRROR, COOP_SHIELD_COUNT };
 enum { COOP_HAND_SWORD = 1, COOP_HAND_SHIELD = 2, COOP_HAND_MASK = 3 };
+// The outfit (v4): the worn tunic, boots and child mask. The ordinary tunic (the Kokiri tunic, also the child's) is 1 and what a
+// game with nothing named worn sends is 0; the ordinary boots are 0.
+enum { COOP_TUNIC_NONE, COOP_TUNIC_KOKIRI, COOP_TUNIC_GORON, COOP_TUNIC_ZORA, COOP_TUNIC_COUNT };
+enum { COOP_BOOTS_NONE, COOP_BOOTS_IRON, COOP_BOOTS_HOVER, COOP_BOOTS_COUNT };
+enum { COOP_MASK_NONE, COOP_MASK_KEATON, COOP_MASK_SKULL, COOP_MASK_SPOOKY, COOP_MASK_BUNNY, COOP_MASK_GORON, COOP_MASK_ZORA,
+       COOP_MASK_GERUDO, COOP_MASK_TRUTH, COOP_MASK_COUNT };
 typedef struct {
     uint32_t pseq;
     uint32_t t_ms;
     uint8_t flags, nslots;
     uint8_t sword, shield, hands;
+    uint8_t tunic, boots, mask;
     char area[COOP_POS_TEXT + 1];
     float pos[3], yaw;
     struct { char node[COOP_POS_TEXT + 1]; float frame; } slot[COOP_POS_SLOTS];

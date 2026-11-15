@@ -103,6 +103,7 @@ def check_source():
         raise SystemExit("vk_main.cpp: dev.provoking_vertex is no longer provokingVertexLast")
 
     # every draw draw() records is counted by the topology the game drew: each census_draw is followed by provoking_note, five sites
+    # (IndirectQuads' indirect quads are a sixth: whichever of the two lands second adds provoking_note there and makes this six)
     body = function(draw_src, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {", "draw (vk_draw.cpp)")
     sites = body.count("census_draw(s, p.key)")
     noted = body.count("census_draw(s, p.key), provoking_note(s, p, d, game_topo);")
@@ -165,32 +166,43 @@ def check_source():
             body.rfind("replay_admit(") != admit + len("cmd = ") or body.find("replay_handoff_cmd(", admit) >= 0):
         raise SystemExit("draw(): the list is not written once, after the memory admission")
 
-    # the mesh fallback: its header drawn as an indexed record through the rotation list, only without provokingVertexLast
+    # the mesh fallback: its header drawn as an indexed record through the rotation list, only without provokingVertexLast; (Integration
+    # 37) only a single draw whose records area is still the first, which the list covers: a count draw (MeshCountDraws' commands in the
+    # arena) and a grown area are drawn as before, logged and counted
     fb = function(draw_src, "VkBuffer provoking_fallback(const Program& p, const DrawArgs& d) {", "provoking_fallback (vk_draw.cpp)")
     if first_statement(fb) != "if (!provoking_first()) return VK_NULL_HANDLE;":
         raise SystemExit("provoking_fallback: its first statement is not the provokingVertexLast gate")
     for want in ("if (p.fallback_topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || !provoking_need(p)) return VK_NULL_HANDLE;",
                  "if (dev.features.drawIndirectFirstInstance != VK_TRUE) {",
-                 "Shader::Backend::SPIRV::MESH_FALLBACK_RECORD_WORDS / std::max<uint32_t>(p.fallback_record_words, 1);"):
+                 "if (d.count_addr) {\n        provoking_kept(d, ",
+                 "Shader::Backend::SPIRV::MESH_FALLBACK_RECORD_WORDS / std::max<uint32_t>(p.fallback_record_words, 1);",
+                 "if (fallback_draw_area / std::max<uint32_t>(p.fallback_record_words, 1) > fit) {\n        provoking_kept(d, "):
         if want not in fb:
             raise SystemExit("provoking_fallback: missing %r" % want)
+    if fb.index("if (d.count_addr) {") > fb.index("provoking_rotation(") or fb.index("> fit) {") > fb.index("provoking_rotation("):
+        raise SystemExit("provoking_fallback: the list made before a count draw or a grown area is turned away")
+    record = function(draw_src, "bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {", "fallback_record (vk_draw.cpp)")
+    if "if (!fallback_buffers_of(p, f)) return mesh_lost(kLostBuffers), false;\n    fallback_draw_area = f->area_words;\n" not in record:
+        raise SystemExit("fallback_record: the draw's records area is not noted for provoking_fallback")
     site = ("const VkBuffer rot = provoking_fallback(p, d);   // (ProvokingFirst: each primitive's last corner first)\n"
             "            if (rot) {\n                bind_index(cmd, rot, 0, VK_INDEX_TYPE_UINT32);\n"
             "                vkCmdDrawIndexedIndirect(cmd, fallback_draw_records, 0, 1, sizeof(VkDrawIndexedIndirectCommand));\n"
-            "            } else\n                vkCmdDrawIndirect(cmd, fallback_draw_records, 0, 1, sizeof(VkDrawIndirectCommand));")
+            "            } else {\n")
     if body.count(site) != 1 or body.count("provoking_fallback(") != 1:
         raise SystemExit("draw(): the mesh fallback's draw is not the rotation list's, made once")
-    # (the header as an indexed record: {count, 1, 0, 0} then the allocator, words 0-4; the list covers the epilogue's fit; the
-    # generated vertex stage reads its vertex index only and the fallback's pipeline has no vertex input, so the first instance
-    # (the allocator's word) is read by nothing)
+    # (the header as an indexed record: {count, 1, 0, 0} then the allocator, words 0-4; the list covers the epilogue's fit in the first
+    # area (its area word over a record's words; the first area MESH_FALLBACK_RECORD_WORDS); the generated vertex stage reads its vertex
+    # index only and the fallback's pipeline has no vertex input, so the first instance (the allocator's word) is read by nothing)
     mesh = (VK / "eden" / "shader_recompiler" / "backend" / "spirv" / "emit_spirv_mesh.cpp").read_text(encoding="utf-8")
     for want, where, text in (
-            ("vkCmdFillBuffer(cmd, f->records, 0, 4, 0);    // (vertexCount)", "vk_draw.cpp", draw_src),
-            ("vkCmdFillBuffer(cmd, f->records, 4, 4, 1);    // (instanceCount)", "vk_draw.cpp", draw_src),
-            ("vkCmdFillBuffer(cmd, f->records, 8, 16, 0);   // (firstVertex, firstInstance, the allocator, the dispatch's x)", "vk_draw.cpp", draw_src),
+            ("const uint32_t header[16] = {0, 1, 0, 0, 0, 0, 1, 1, (uint32_t)census, (uint32_t)(census >> 32), (uint32_t)f->area_words, 0, 0, 0, 0, 0};",
+             "vk_draw.cpp", draw_src),
             ("p.fallback_record_words = 1 + static_cast<u32>(mi.vertex_lines.size()) +", "vk_shader.cpp", shader),
             ("return 1 + static_cast<u32>(mesh.vertex_lines.size()) +\n           static_cast<u32>(mesh.primitive_lines.size());", "emit_spirv_mesh.cpp", mesh),
-            ("const u32 fit{MESH_FALLBACK_RECORD_WORDS / words};", "emit_spirv_mesh.cpp", mesh),
+            ("ctx.Const(MESH_FALLBACK_AREA_WORD))),\n                                    ctx.Const(words))};", "emit_spirv_mesh.cpp", mesh),
+            ("constexpr uint64_t kFirstWords = 16ull << 20;", "mesh_area.h", (VK / "mesh_area.h").read_text(encoding="utf-8")),
+            ("constexpr u32 MESH_FALLBACK_RECORD_WORDS = 16u << 20;", "emit_spirv.h",
+             (VK / "eden" / "shader_recompiler" / "backend" / "spirv" / "emit_spirv.h").read_text(encoding="utf-8")),
             ("if (runtime_info.mesh_fallback_vertex) {\n        vertex_index = DefineInput(*this, U32[1], true, spv::BuiltIn::VertexIndex);", "spirv_emit_context.cpp", emit),
             ("    if (!p.mesh && !p.fallback)\n", "vk_draw.cpp", draw_src)):
         if want not in text:

@@ -7524,6 +7524,8 @@ TLS_OBJECT(fallback_buffers, std::vector<FallbackBuffers>)
 thread_local VkBuffer fallback_draw_records = VK_NULL_HANDLE;
 thread_local uint64_t fallback_draw_offset = 0;
 thread_local uint32_t fallback_draw_count = 1;
+// (and its records area's words (MeshCountDraws: it grows), which provoking_fallback compares with its rotation list)
+thread_local uint64_t fallback_draw_area = 0;
 // (below, CountDraws': the rewrite of a count draw's records: cmd, args, at, stride, max_draws, cnt, layout, dispatches, out, why)
 bool count_rewrite_records(VkCommandBuffer, const BufferRef&, uint64_t, uint32_t, uint32_t, const BufferRef&, count_draws::Layout,
                            std::atomic<int64_t>&, BufferRef&, const char**);
@@ -7863,6 +7865,7 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     }
     FallbackBuffers* f = nullptr;
     if (!fallback_buffers_of(p, f)) return mesh_lost(kLostBuffers), false;
+    fallback_draw_area = f->area_words;
     if (!fallback_pipelines_ready(p))
         return mesh_lost(p.compute_state.load(std::memory_order_acquire) == 2 ? kLostRefused : kLostCompiling), false;
     if (d.count_addr) return fallback_record_count(cmd, p, d, *f);   // (MeshCountDraws)
@@ -8940,8 +8943,10 @@ VkBuffer provoking_rotation(uint32_t n) {
 /// On a device without provokingVertexLast, the mesh fallback program p's vertex draw when p draws triangles and depends on the
 /// provoking vertex: its rotation list, to draw the records' header as a VkDrawIndexedIndirectCommand through (the vertex count is its
 /// index count; the allocator's word after the header's four is its first instance, which nothing reads: the generated vertex stage
-/// reads only its vertex index and has no vertex input, so it needs drawIndirectFirstInstance). Its records hold at most
-/// MESH_FALLBACK_RECORD_WORDS / fallback_record_words corners (the epilogue's fit), so the list covers every one the draw reaches.
+/// reads only its vertex index and has no vertex input, so it needs drawIndirectFirstInstance). The list holds
+/// MESH_FALLBACK_RECORD_WORDS / fallback_record_words corners, the epilogue's fit in the first records area. (Integration 37, until
+/// the rotation follows MeshCountDraws: a count draw, whose commands lie in the arena, and a draw whose area has grown past the first,
+/// whose corners would lie past the list, are drawn as before, logged and counted.)
 /// VK_NULL_HANDLE: drawn as before (another device, points or lines (counted only, provoking.h), a program that does not depend on
 /// it; or logged and counted)
 VkBuffer provoking_fallback(const Program& p, const DrawArgs& d) {
@@ -8951,7 +8956,15 @@ VkBuffer provoking_fallback(const Program& p, const DrawArgs& d) {
         provoking_kept(d, "the mesh fallback's draw, and no drawIndirectFirstInstance");
         return VK_NULL_HANDLE;
     }
+    if (d.count_addr) {
+        provoking_kept(d, "the mesh fallback's count draw (its commands are not drawn through the rotation list)");
+        return VK_NULL_HANDLE;
+    }
     const uint32_t fit = Shader::Backend::SPIRV::MESH_FALLBACK_RECORD_WORDS / std::max<uint32_t>(p.fallback_record_words, 1);
+    if (fallback_draw_area / std::max<uint32_t>(p.fallback_record_words, 1) > fit) {
+        provoking_kept(d, "the mesh fallback's draw, its records area grown past its rotation list");
+        return VK_NULL_HANDLE;
+    }
     const VkBuffer b = provoking_rotation(fit);
     if (!b) provoking_kept(d, "the mesh fallback's draw, and its rotation list was not made");
     else provoking_tally.rotated++;

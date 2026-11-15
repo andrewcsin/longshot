@@ -273,7 +273,7 @@ static void slow(void) {
    receiver says OTHER_MAP), so the full rate would be sent for nothing; the full rate is back as soon as one member could show it
    (the same map, or no place known, or one older than COOP_PLAYERS_FRESH_MS) */
 #ifndef COOP_PLAYERS_APART_MS
-#define COOP_PLAYERS_APART_MS 500   /* (the fixture runs against the head without the constant too, and fails there) */
+#define COOP_PLAYERS_APART_MS 250   /* (the fixture runs against the head without the constant too, and fails there) */
 #endif
 static int sends_for(CoopPlayers *s, CoopPos *me, uint64_t from, uint64_t ms, uint64_t step) {   /* the sends in [from, from + ms), Link moving */
     uint8_t out[COOP_MAX_MESSAGE];
@@ -318,7 +318,7 @@ static void apart(void) {
         sent += sends_for(&s, &me, now, 500, 6);
         now += 500;
     }
-    CHECK(sent >= 5 && sent <= 7);                                                                /* 6 in 3 s, not 45 */
+    CHECK(sent >= 3000 / COOP_PLAYERS_APART_MS - 1 && sent <= 3000 / COOP_PLAYERS_APART_MS + 1);   /* 12 in 3 s, not 45 */
 
     /* the gap is under COOP_PLAYERS_FRESH_MS, and the next one goes when its time is up, not before */
     CHECK(COOP_PLAYERS_APART_MS * 3 < COOP_PLAYERS_FRESH_MS);
@@ -343,7 +343,7 @@ static void apart(void) {
     k = pos_bytes(b, seq++, sender_ms, "Field", 1, 0, 1, 0, both);
     CHECK(coop_players_receive(&s, 2, b, k, now));
     n = sends_for(&s, &me, now, 2000, 6);
-    CHECK(n >= 3 && n <= 5);
+    CHECK(n >= 2000 / COOP_PLAYERS_APART_MS - 1 && n <= 2000 / COOP_PLAYERS_APART_MS + 1);
     now += 2000;
 
     /* a member last heard more than COOP_PLAYERS_FRESH_MS ago is not known to be elsewhere: the full rate */

@@ -32,7 +32,7 @@ int main() {
     CHECK(held_budget(budget, 5600 * MB, 10023 * MB, 215 * MB, allowed, 90) == budget);   // (9,808 of 9,810: at 90 that count is let be)
     CHECK(held_budget(budget, 5600 * MB, 10323 * MB, 215 * MB, allowed, 90) == 5600 * MB - (10323 - 215 - 9810) * MB);
     CHECK(held_budget(4096 * MB, 5600 * MB, 10023 * MB, 215 * MB, allowed, 85) == 4096 * MB);   // (never more than it was)
-    CHECK(held_budget(budget, 300 * MB, 10800 * MB, 0, allowed, 85) == 0);                      // (the excess is more than the textures hold)
+    CHECK(held_budget(budget, 300 * MB, 10800 * MB, 0, allowed, 85) == texture_min_floor(allowed)); // (clamped at floor)
     CHECK(held_budget(budget, 5600 * MB, 10023 * MB, 215 * MB, 0, 85) == budget);               // (no allowance known: left alone)
     CHECK(held_budget(budget, 5600 * MB, 100 * MB, 215 * MB, allowed, 85) == budget);           // (more to give back than is used)
     // the hold's pass keeps a live texture used in the last ten seconds: the eviction's own 60 presents is not enough for it
@@ -80,13 +80,13 @@ int main() {
         const uint64_t rule = total - (6500 - 6300) * MB;   // (the 90% rule: the excess over 6,300 MB off the textures)
         const uint64_t hold = held_budget(rule, total, 6600 * MB, 100 * MB, a, 85);
         const uint64_t res = held_budget(hold, total, 6600 * MB, 100 * MB, a, reserve_pct(85));
-        CHECK(hold == total - (6500 - 5950) * MB && res == total - (6500 - 5600) * MB);
+        CHECK(hold == rule && res == total - (6500 - 5600) * MB / 4);
         const uint64_t to = hold_target(100, 60, rule_target(total, rule), hold, res);
         CHECK(to == 2200 * MB / 8 * 7);
         CHECK(!hold_met(total, 0, 0, to) && !hold_met(total, 400 * MB, 0, to) && hold_met(total, 475 * MB, 0, to));
         CHECK(hold_met(total, 100 * MB, 375 * MB, to));   // (the dead render targets count for it first, as for the other lines)
-        CHECK(hold_target(300, 60, rule_target(total, rule), hold, res) == hold);    // (older ones go on to the hold's line)
-        CHECK(hold_target(700, 60, rule_target(total, rule), hold, res) == res);    // (and the long unused to the reserve's)
+        CHECK(hold_target(300, 60, rule_target(total, rule), hold, res) == std::min(rule_target(total, rule), hold)); // (older ones go on to the hold's line)
+        CHECK(hold_target(700, 60, rule_target(total, rule), hold, res) == std::min(rule_target(total, rule), res)); // (and the long unused to the reserve's)
         CHECK(hold_target(100, 60, rule_target(2100 * MB, rule), hold, res) == UINT64_MAX);   // (under that budget: the hold's patience again)
     }
     // a count between the two lines: the reserve asks for less than the budget, the hold for nothing

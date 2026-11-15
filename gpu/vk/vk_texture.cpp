@@ -4425,7 +4425,7 @@ void texture_frame(uint64_t completed) {
     // But only while the count is within the allowance: past it the driver pages VRAM out to system memory, whatever room the
     // blocks hold (#2156: an RTX 5050 8 GB at 7602 MB used of 6982 allowed, 1649 MB free in the blocks, paged 4.5 GB and ran at
     // 14-25 fps; v2.0.14, without this wait, squeezed there. Ported from Revens2's a4c7cb3). RX_VK_SQUEEZE_ALWAYS=1: as before
-    static const bool squeeze_always = !getenv("RX_VK_SQUEEZE_ALWAYS") || atoi(getenv("RX_VK_SQUEEZE_ALWAYS")) != 0;
+    static const bool squeeze_always = env_on("RX_VK_SQUEEZE_ALWAYS");
     // (longshot) an integrated GPU's line is lower: vram_compact::count_line_pct
     static const bool integrated = dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
     static const uint64_t line_pct = vram_compact::count_line_pct(integrated);

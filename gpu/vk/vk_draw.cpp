@@ -90,6 +90,7 @@
 #include "bounded_wait.h"   // (the load-at-create start's wait for its builds, bounded by their progress)
 #include "start_steps.h"    // (a first start's warm and load at create on the bar as one count)
 #include "quick_pipe.h"
+#include "mode_census.h"   // (ModeCensus: polygon modes and restart-off strips counted for the Apple drivers; log-only)
 
 #include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
 #include "shaders/clear_f_frag_spv.h"
@@ -3513,6 +3514,40 @@ uint64_t pipeline_key(const Program& p, const NvnState& s, const Targets& at, Vk
     return pipeline_key(key_inputs(p, s, at, topo));
 }
 
+// ---- (longshot, ModeCensus) polygon modes and restart-off strip draws, counted for the Apple drivers' gaps (mode_census.h). Log-only:
+// what is built and drawn is not changed. Reported with the frame statistics and at close (draw_mode_census_report) ----
+static_assert(mode_census::strip_or_fan(VK_PRIMITIVE_TOPOLOGY_LINE_STRIP) && mode_census::strip_or_fan(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP) &&
+              mode_census::strip_or_fan(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN) &&
+              mode_census::strip_or_fan(VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY) &&
+              mode_census::strip_or_fan(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY) &&
+              !mode_census::strip_or_fan(VK_PRIMITIVE_TOPOLOGY_POINT_LIST) && !mode_census::strip_or_fan(VK_PRIMITIVE_TOPOLOGY_LINE_LIST) &&
+              !mode_census::strip_or_fan(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) &&
+              !mode_census::strip_or_fan(VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY) &&
+              !mode_census::strip_or_fan(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY) &&
+              !mode_census::strip_or_fan(VK_PRIMITIVE_TOPOLOGY_PATCH_LIST));
+mode_census::Census mode_tally;
+thread_local mode_census::DrawCounts* mode_mine = nullptr;   // (this thread's, joined at its first draw)
+mode_census::DrawCounts& mode_counts() {
+    return mode_mine ? *mode_mine : *(mode_mine = mode_tally.join());
+}
+/// A whole graphics pipeline built (where st_pipelines counts it), by NVN's mode; the first LINE and POINT ones by key
+void census_pipeline(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo) {
+    if (!mode_census::kOn) return;
+    mode_tally.pipeline(mode_census::mode_of(s.poly.mode), p.key, (int)topo, [&] { return pipeline_key(p, s, at, topo); });
+}
+/// A draw recorded (where st_draws counts it), by NVN's mode (RX_VK_FOOTPRINT_LINES's diagnostic wireframes are counted as asked)
+void census_draw(const NvnState& s, uint64_t prog) {
+    if (!mode_census::kOn) return;
+    mode_tally.draw(mode_counts(), mode_census::mode_of(s.poly.mode), prog);
+}
+/// An indexed draw about to be recorded: a strip or fan with restart off has its indices read on the CPU for the all-ones index
+/// (indirect: counted as not scanned). Any other draw: restart_off_strip's compares, nothing read
+void census_restart(const NvnState& s, const DrawArgs& d, VkPrimitiveTopology topo, uint64_t prog) {
+    if (!mode_census::kOn || !mode_census::restart_off_strip(d.indexed, d.mesh, (int)topo, s.restart)) return;
+    mode_tally.restart(mode_counts(), {d.indexed, d.mesh, s.restart, d.indirect != 0, (int)topo, d.itype, d.ibuf, (uint32_t)d.count, prog},
+                       memory_read_as_submitted);
+}
+
 bool predicted_key(uint64_t key);   // (the predicted pipelines' keys, below)
 void predicted_use(int how);
 PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, const uint8_t color_types[8]) {
@@ -3942,6 +3977,7 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
     pcache_built_since_save += !driver_cache_only && !quick_build;
     if (!quick_build) {   // (longshot: quick builds are counted apart, in quick_pipeline's log line)
         st_pipelines++;
+        census_pipeline(p, s, at, topo);   // (ModeCensus)
         st_pipeline_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
     }
     return pl;
@@ -6023,6 +6059,10 @@ std::atomic<bool> st_left_workers{false};
 void prepare_left_workers_note() { st_left_workers.store(true); }
 bool prepare_left_workers() { return st_left_workers.load(); }
 void draw_skip_report(double frames) { skip_report_impl(frames), fine_report(frames); }
+void draw_mode_census_report(const char* when) {
+    if (!mode_census::kOn) return;
+    for (const std::string& line : mode_tally.report(when, !dev.eds3_polygon)) logf("%s", line.c_str());
+}
 void descriptors_disturbed() {
     pushed()[0].cmd = pushed()[1].cmd = VK_NULL_HANDLE;
 }
@@ -10882,7 +10922,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             occ.issue();
             vkCmdDrawIndirect(cmd, fallback_draw_records, 0, 1, sizeof(VkDrawIndirectCommand));   // (its count: the records taken)
             st_mesh++;
-            st_draws++, ps.draws++;
+            st_draws++, ps.draws++, census_draw(s, p.key);
             return;
         }
         {   // (amd-fix, diagnosis) RX_VK_LOG_MESH_PROGS=1: each mesh program's first draw and every 600th, with what its
@@ -10948,7 +10988,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                     vkCmdDrawMeshTasksIndirectEXT(cmd, mesh_conv_buf, mesh_conv_off, conv_n, 12);
                 mesh_conv_buf = VK_NULL_HANDLE;
                 st_mesh++;
-                st_draws++, ps.draws++;
+                st_draws++, ps.draws++, census_draw(s, p.key);
                 return;
             }
             if (d.max < 0 || d.stride < 0) SKIP_HERE();   // (longshot: the game's ints; a negative count was ~4e9 draws)
@@ -10981,7 +11021,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                                   (uint32_t)std::max(d.groups[2], 1));
         }
         st_mesh++;
-        st_draws++, ps.draws++;
+        st_draws++, ps.draws++, census_draw(s, p.key);
         return;
     }
     // vertex streams (from their pools, strides dynamic) and the zero stream
@@ -11082,7 +11122,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         occ.issue();
         vkCmdDrawIndexed(cmd, quads * 6, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : 0,
                          (uint32_t)d.base_instance);
-        st_draws++, ps.draws++;
+        st_draws++, ps.draws++, census_draw(s, p.key);
         return;
     }
     if (d.indirect) {
@@ -11100,6 +11140,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             if (!ib) SKIP_HERE();
             bind_index(cmd, ib.buffer, ib.offset, itype);
             if (seg_ib) last_ib.on = false;   // (SegBind: a gathered extent is never kept as the bound index buffer)
+            census_restart(s, d, topo, p.key);   // (ModeCensus: a restart-off strip or fan counted, not scanned: its range is the GPU's)
             occ.issue();
             if (cnt) vkCmdDrawIndexedIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride);
             else vkCmdDrawIndexedIndirect(cmd, args.buffer, args.offset, std::max(d.max, 1), ind_stride);
@@ -11132,6 +11173,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             }
             if (seg_ib) last_ib.on = false;   // (SegBind: gathered indices are never kept as the bound index buffer)
         }
+        census_restart(s, d, topo, p.key);   // (ModeCensus: a restart-off strip or fan's indices read for the all-ones index)
         FINE_SCOPE(FT_DRAWCALL);
         occ.issue();
         vkCmdDrawIndexed(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), first_index, d.base_vertex,
@@ -11141,7 +11183,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         occ.issue();
         vkCmdDraw(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), (uint32_t)d.first, (uint32_t)d.base_instance);
     }
-    st_draws++, ps.draws++;
+    st_draws++, ps.draws++, census_draw(s, p.key);
 }
 
 /// A dispatch over 2 ms is logged, 60 times, and only while RX_VK_SLOW_DISPATCH is set. Off, the clock is not read.

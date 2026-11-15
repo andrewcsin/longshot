@@ -4998,6 +4998,11 @@ void log_frame_stats() {
                  waits[gpu_wait_stats::kIdle] * scale, waits[gpu_wait_stats::kQuery] * scale);
         }
         draw_skip_report(120.0);
+        {   // (ModeCensus, Apple only: polygon modes and restart-off strips so far, vk_draw.h)
+            char when[48];
+            snprintf(when, sizeof when, "at present %lld", (long long)presents);
+            draw_mode_census_report(when);
+        }
         memory_import_refusal_report(120.0);   // (macOS: the refused host imports, once each a frame; nothing elsewhere)
         {   // (longshot: the full barriers recorded and the ones left out as the second of two in a row, RX_VK_BARRIER_DEDUPE_OFF=1)
             static int64_t l_made, l_left;

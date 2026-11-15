@@ -96,6 +96,10 @@ void draw_stats3(int64_t* pending_skips, int64_t* waits, double* wait_ms);
 /// of the cold, those a worker has built since, and the workers' time in them. False: no stage libraries (RX_VK_GPL)
 bool draw_stats4(int64_t* links, double* link_ms, int64_t* lib_hits, int64_t* lib_cold, int64_t* lib_built, double* lib_build_ms);
 void draw_skip_report(double frames);   // (longshot) skips by the line that made them
+/// (longshot, ModeCensus; Apple only, mode_census.h) The graphics pipelines built and draws recorded by polygon mode, and the indexed
+/// strip or fan draws with restart off and those whose indices hold the all-ones value, so far: with the frame statistics ("at present
+/// N") and at close ("at close")
+void draw_mode_census_report(const char* when);
 /// (longshot) Once, at close: how many programs set_for_tables gave a descriptor set for their read_write textures and for a stage's
 /// buffers, textures or samplers past a Metal function's tables, and set_for_lengths for their storage buffer lengths (vk_vendor.h;
 /// vk_draw.cpp layout_pushes)

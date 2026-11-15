@@ -273,6 +273,7 @@ thread_local VkBuffer mesh_conv_buf = VK_NULL_HANDLE;
 int skipped = 0;
 int64_t st_draws = 0;
 struct OccGuard { void issue() {} };
+#define census_restart(...) ((void)0)   // (ModeCensus's restart count, log-only: not what the gathers bind)
 bool mesh_rewrite_on = false;
 struct BuildPlan { bool lost = false; uint64_t uniform_gpu = 0, uniform_n = 0; } build_plan;
 uint64_t ubo_align() { return std::max<uint64_t>(dev.props.limits.minUniformBufferOffsetAlignment, 16); }

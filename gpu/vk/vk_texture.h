@@ -19,6 +19,7 @@
 #include "vk_internal.h"
 
 namespace mkwvk {
+namespace texel_codec { struct Plan; }   // (texel_codec.h: which view a texel descriptor binds and how its shader reads it)
 
 struct Texture {
     VkImage image = VK_NULL_HANDLE;
@@ -223,6 +224,27 @@ VkBufferView texel_buffer_view(const nvn_tex* t, const nvn_view* v, bool storage
 /// (longshot) The guest bytes such a view covers, as texel_buffer_view binds them (from t->gpu, size bytes), its format and bytes per
 /// texel; false: no view. texel_buffer_view's, and the operation resolver's (vk_draw.cpp draw_demands)
 bool texel_buffer_extent(const nvn_tex* t, const nvn_view* v, VkFormat* f, uint32_t* bpb, uint64_t* size);
+/// (C0; TexelDesc, L3, fills the body) How many piece views texel_piece_views would write for this texel descriptor element now,
+/// binding nothing. SegBind's SegSig builder asks it for each count-1 texel descriptor (vk_shader.h SegSig, TexBuf / ImgBuf entries).
+/// 1 unless the element's bytes, as texel_buffer_view binds them under plan (from t->gpu, texel_buffer_extent's size, in elements of
+/// plan's carrier or alias where it has one), either cross a segment's cut (gpu_span_layout; span_segments::texel_pieces cuts
+/// them in those elements, at 16-byte-aligned offsets), or, on Apple only, hold more elements than maxTexelBufferElements (one view
+/// per run of at most that many, native and codec views alike, by the parent's gate decision; elsewhere such a view stays clamped
+/// as today). Never 0. Off Apple, and with no domain (gpu_span_any() false) and no over-long view, it is 1: the common path. Any
+/// recording thread; it takes the span-layout lock only when gpu_span_any(). C0's stub returns 1
+uint32_t texel_view_pieces(const nvn_tex* t, const nvn_view* v, bool storage, const texel_codec::Plan& plan);
+/// (C0; TexelDesc fills the body) The piece views of such an element, out[0 .. pieces) in ascending guest order: each a VkBufferView
+/// of format plan.view over one piece (gpu_span's import buffer for a cut, a run of maxTexelBufferElements elements for an
+/// over-long view), offsets on minTexelBufferOffsetAlignment, ranges in whole elements, cached with their backing as
+/// texel_buffer_view's views are (released by release_texel_buffer_views). pieces: the count the variant was translated for (its
+/// SegSig entry); another count now, or any piece that cannot be viewed, is a failure. true: all pieces written. false: nothing to
+/// bind (out unspecified). The caller then makes the whole element absent: every slot gets the null-dummies zero view of the
+/// variant's answer and its presence bit is cleared (null design 3.5; numbering in shader_recompiler/backend/bindings.h), logged and
+/// counted; never VK_NULL_HANDLE where dev.null_descriptor is false, never a partial array. A storage element marks what it covers
+/// written (texture_gpu_wrote), as texel_buffer_view does. Recording threads, after the operation's admission. C0's stub returns
+/// false and logs it: it is asked only once texel_view_pieces says more than 1, which the stub never does
+bool texel_piece_views(const nvn_tex* t, const nvn_view* v, bool storage, const texel_codec::Plan& plan, uint32_t pieces,
+                       VkBufferView* out);
 /// (longshot) The guest bytes an upload of t's image binds when it takes the GPU unswizzle (vk_texture.cpp upload_unswizzle_gpu's
 /// source: from t->gpu, size bytes), from the same shape test, with no image made and nothing bound; false: it never takes it.
 /// The operation resolver's (vk_draw.cpp descriptor_demands, upscale_stub_demands; vk_replay.cpp texture_admit): a texture an

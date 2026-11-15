@@ -894,6 +894,28 @@ uint64_t stream_alloc(uint64_t n, uint64_t align) {
     cur->used = at + n;
     return at;
 }
+// ---- (longshot) SegArena (vk_internal.h: the contract): C0's stubs, which SegBind (L1) fills with the arena in RecordingRes
+// (made lazily, device-local, grown on demand with a log line and counters, reset at the slot's reuse in draw_begin_recording).
+// Until then there is no arena: every take is empty (no room), which its caller reports loudly, so no gather or scatter can be
+// asked for with a real ref; one that is asked for anyway records nothing and says so ----
+std::atomic<int64_t> st_seg_arena_unrecorded{0};
+void seg_arena_unrecorded(const char* what, const SpanRef& span, uint64_t at) {
+    const int64_t n = ++st_seg_arena_unrecorded;
+    if (n <= 16 || n % 1000 == 0)
+        logf_at(log_error, "vk: %s of %#llx+%#llx at %llu not recorded: there is no arena yet (SegBind's) (%lld so far)", what,
+                (unsigned long long)span.guest, (unsigned long long)span.size, (unsigned long long)at, (long long)n);
+}
+} // namespace
+SegArenaRef seg_arena_take(uint64_t, uint64_t) {
+    return {};   // (no room: there is no arena before SegBind)
+}
+void seg_gather(VkCommandBuffer, const SpanRef& src, const SegArenaRef&, uint64_t at) {
+    seg_arena_unrecorded("seg_gather", src, at);
+}
+void seg_scatter(VkCommandBuffer, const SegArenaRef&, uint64_t at, const SpanRef& dst) {
+    seg_arena_unrecorded("seg_scatter", dst, at);
+}
+namespace {
 
 VkBuffer zero_buffer = VK_NULL_HANDLE;   // (attributes the program reads that no stream supplies; 64 KB of zeros)
 VmaAllocation zero_alloc = nullptr;

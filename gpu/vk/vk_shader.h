@@ -102,6 +102,14 @@ struct Program {
     VkShaderStageFlags push_stages = 0;
     bool uses_render_area = false;
     bool uses_push = true;   // (a stage reads the push constants: render area or rescaling)
+    // (C0; NullShader, L4, sets it from the EmitSPIRV Bindings; SegBind's ensure_layout and TexelDesc's push_constants read it) the
+    // 32-bit words of presence bits its stages read from the push constants at PRESENCE_PUSH_OFFSET (88, emit_spirv.h):
+    // ceil(Bindings::presence / 32) when a stage reads a bit (Bindings::presence_read), else 0. Nonzero only with
+    // Profile::emulate_null_descriptors, which is Apple-only by the parent's gate: elsewhere it stays 0, and push ranges, uses_push
+    // and SPIR-V are unchanged. SegBind: push range kPushSize + 4 * presence_words, uses_push |= presence_words != 0; TexelDesc:
+    // DescWriter's presence words copied to offset 88. The program cache keeps it once NullShader bumps kProgramCacheFormat. (It
+    // takes the 2 bytes of padding that were before fallback_topology: sizeof(Program), and the translator stamp's ABI word, unchanged)
+    uint16_t presence_words = 0;
     bool mesh = false;              // task / mesh stages (VK_EXT_mesh_shader)
     bool scene_tonemap = false;     // (longshot) its scene tone map is PsychoV35 (vk_shader.cpp scene_tonemap_for; in its key)
     // (longshot) the GPU has no mesh shaders: the task and mesh stages are compute pipelines, and a generated vertex

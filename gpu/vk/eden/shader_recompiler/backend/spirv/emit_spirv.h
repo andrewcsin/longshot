@@ -46,6 +46,14 @@ constexpr u32 MESH_FALLBACK_PAYLOAD_PUSH_OFFSET = MESH_FALLBACK_PUSH_OFFSET;
 constexpr u32 MESH_FALLBACK_RECORDS_PUSH_OFFSET = MESH_FALLBACK_PUSH_OFFSET + 8;
 constexpr u32 MESH_FALLBACK_INDIRECT_INPUT_PUSH_OFFSET = MESH_FALLBACK_PUSH_OFFSET + 16;
 constexpr u32 MESH_FALLBACK_PUSH_END = MESH_FALLBACK_PUSH_OFFSET + 24;
+// (longshot, C0) the presence words (reports/2026-11-14-null-descriptors-design.md 3.8): u32 presence[Program::presence_words] after
+// the blocks above, stride 4, one bit per descriptor element of the uniform-texel, storage-texel, sampled-image and storage-image
+// descriptors, numbered as backend/bindings.h (Bindings::presence) says; a set bit: the element is bound to a real resource, a clear
+// one: to a null dummy (size and LOD queries read 0, texel and storage-image accesses read 0 and drop writes). Emitted, pushed and
+// read only with Profile::emulate_null_descriptors (Apple): a stage declares the member only if it reads a bit, sized to cover its
+// own highest bit. Without it nothing here exists: no member, no push range growth, the same SPIR-V
+constexpr u32 PRESENCE_PUSH_OFFSET = MESH_FALLBACK_PUSH_END;
+static_assert(PRESENCE_PUSH_OFFSET == 88, "the presence words' offset is the consumers' contract (vk_draw.cpp kPushSize, push_constants)");
 // (longshot) the fallback's mesh workgroups a draw can run: each a slot, a word of the payload buffer saying whether its task
 // started it; then each task workgroup's payload. It was 1024, a record block each, and Ocarina's floor grass (433 tasks of
 // 32 slots) lost 13 of 14 meshlets. At 16384, Hyrule Field's far trees (3cb76827/4f0c0b40: 721 tasks of 32) lost the tasks

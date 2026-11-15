@@ -4301,6 +4301,8 @@ struct SegDomain {
     uint32_t extra = 0, cut = 0, moved = 0;   // (its plan's segments beyond the fewest, views across a cut, cuts moved: the log)
 };
 std::vector<SegDomain> seg_domains;   // (pools_mu) disjoint, by lo
+// (C0: seg_domains.size(), stored by seg_commit, the one place the domain set changes: gpu_span_any reads it without the lock)
+std::atomic<uint32_t> seg_live_domains{0};
 int64_t st_seg_straddles = 0;         // (bindings across a cut refused as one memory)
 /// The domain holding [lo, hi) whole, or null (pools_mu held)
 const SegDomain* seg_domain_of(uint64_t lo, uint64_t hi) {
@@ -6666,6 +6668,7 @@ void seg_commit() {
                            std::move(d));
     }
     admit_domains.clear();
+    seg_live_domains.store((uint32_t)seg_domains.size(), std::memory_order_relaxed);   // (gpu_span_any: the consumers' first test)
 #ifndef NDEBUG   // (design 2.3, debug builds and the fixtures: segments change only at an admission)
     if (const char* broken = seg_invariants()) {
         logf("vk: SegMem invariant broken: %s", broken);
@@ -7056,7 +7059,9 @@ void memory_admission_stats(AdmissionStats* out) {
 }
 
 // ---- (longshot) SegMem's consumer interface (vk_internal.h SpanRef): a view across a segment's cut, bound piece by piece ----
-SpanUnusedPieceFn span_unused_piece = nullptr;   // (the NullDesc design's, once it lands: vk_internal.h)
+SpanUnusedPieceFn span_unused_piece = nullptr;   // (SegBind's {null_storage, 0, 1}, once it lands: vk_internal.h)
+
+bool gpu_span_any() { return seg_live_domains.load(std::memory_order_relaxed) != 0; }
 
 bool gpu_span_layout(uint64_t gpu, uint64_t size, SpanLayout* out) {
     if (!size || gpu >= (1ull << 40) || size > UINT64_MAX - gpu) return false;   // (a guest address: gpu_span_bind translates)
@@ -7064,6 +7069,7 @@ bool gpu_span_layout(uint64_t gpu, uint64_t size, SpanLayout* out) {
     const SegDomain* d = seg_domain_of(gpu, gpu + size);
     if (!d) return false;
     out->lo = d->lo, out->hi = d->hi, out->cut_gen = d->cut_gen, out->cuts = d->cuts;
+    out->bind_stamp = gpu_bind_stamp();   // (with the cuts, under the lock: the pair a remembered piece buffer is keyed on)
     return true;
 }
 
@@ -7074,6 +7080,31 @@ uint32_t gpu_span_pieces(uint64_t gpu, uint64_t size) {
     const auto last = std::lower_bound(first, l.cuts.end(), gpu + size);   // (cuts strictly inside (gpu, gpu + size))
     return 1 + (uint32_t)(last - first);
 }
+
+namespace {
+/// [lo, hi) of a domain with layout l spans one of its cuts (gpu_span_pieces > 1, from the layout already read)
+bool span_across(const SpanLayout& l, uint64_t lo, uint64_t hi) {
+    const auto c = std::upper_bound(l.cuts.begin(), l.cuts.end(), lo);
+    return c != l.cuts.end() && *c < hi;
+}
+/// The device address a binding gpu_buffer_bind gave starts at (pools_mu held). b holds guest bytes from `guest` at b.offset in
+/// the buffer of the pool starting at guest - b.offset: its import, or its mirror, which is laid out as the pool. So the address is
+/// that import's (Pool::address) or that mirror's, plus the offset. 0 off bufferDeviceAddress, and for a buffer that is neither: a
+/// copy in the recording's stream (RX_VK_ASYNC_IMPORT=1), which a piece of an admitted span never is (import_in_background
+/// refuses a range a live import covers)
+VkDeviceAddress binding_address(uint64_t guest, const BufferRef& b) {
+    if (!dev.vk12.bufferDeviceAddress || !b || b.offset > guest) return 0;
+    const auto it = imported.find(guest - b.offset);
+    if (it == imported.end()) return 0;
+    const Pool& p = it->second;
+    if (b.buffer == p.buffer) return p.address ? p.address + b.offset : 0;
+    if (b.buffer != p.mirror) return 0;
+    VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+    da.buffer = p.mirror;   // (made with kUsage: SHADER_DEVICE_ADDRESS, as the page table points at it, mirror_make)
+    const VkDeviceAddress a = vkGetBufferDeviceAddress(dev.device, &da);
+    return a ? a + b.offset : 0;
+}
+} // namespace
 
 SpanRef gpu_span_bind(uint64_t gpu, uint64_t size, bool written) {
     SpanRef r;
@@ -7086,19 +7117,56 @@ SpanRef gpu_span_bind(uint64_t gpu, uint64_t size, bool written) {
         guest = host->gpu_guest(gpu);
     }
     SpanLayout l;
-    const bool across = gpu_span_layout(guest, size, &l) && gpu_span_pieces(guest, size) > 1;
-    if (!across) {   // (one memory: the ordinary binding, one piece)
+    if (!gpu_span_layout(guest, size, &l) || !span_across(l, guest, guest + size)) {   // (one memory: the ordinary binding, one piece)
         const BufferRef b = gpu_buffer_bind(gpu, size, written);
-        if (b) r.push({b.buffer, b.offset, size, b.address, gpu});
+        if (b) r.push({b.buffer, b.offset, size, 0, guest});
+    } else {
+        // (a piece a segment: each bound as any binding of that segment's Pool is, its mirror sync, write-back and written marks
+        // included; all of them or none: a consumer never gets part of a view)
+        bool all = true;
+        span_segments::pieces(l.lo, l.hi, l.cuts, guest, guest + size, [&](const span_segments::Piece& p) {
+            const BufferRef b = all ? gpu_buffer_bind(p.lo, p.hi - p.lo, written) : BufferRef{};
+            if (!b) all = false;
+            else r.push({b.buffer, b.offset, p.hi - p.lo, 0, p.lo});
+        });
+        if (!all) r.clear();
+    }
+    // (each piece's device address, from the pool its binding is of: gpu_buffer_bind returns none, its consumers bind by buffer)
+    if (r && dev.vk12.bufferDeviceAddress) {
+        ParLock plk;   // (before pools_mu, always)
+        std::lock_guard lk(pools_mu);
+        for (uint32_t i = 0; i < r.count; i++) {
+            SpanPiece& q = i < SpanRef::kInline ? r.inline_piece[i] : r.more[i - SpanRef::kInline];
+            q.address = binding_address(q.guest, {q.buffer, q.offset, q.size, 0});
+        }
+    }
+    return r;
+}
+
+SpanRef gpu_span(uint64_t gpu, uint64_t size) {
+    SpanRef r;
+    r.guest = gpu, r.size = size;
+    if (!size || size > UINT64_MAX - gpu) return r;
+    uint64_t guest = gpu;
+    if (gpu >= (1ull << 40)) {   // (as gpu_buffer: a virtual pool's address, the whole range in one pool of the host's)
+        uint64_t avail = 0;
+        if (!host->gpu_ptr(gpu, &avail) || avail < size) return r;
+        guest = host->gpu_guest(gpu);
+    }
+    const bool bda = dev.vk12.bufferDeviceAddress;   // (an address only where device addresses are in use: SpanPiece's contract)
+    SpanLayout l;
+    if (!gpu_span_layout(guest, size, &l) || !span_across(l, guest, guest + size)) {   // (one memory: gpu_buffer's own result)
+        const BufferRef b = gpu_buffer(gpu, size);
+        if (b) r.push({b.buffer, b.offset, size, bda ? b.address : 0, guest});
         return r;
     }
-    // (a piece a segment: each bound as any binding of that segment's Pool is, its mirror sync, write-back and written marks
-    // included; all of them or none: a consumer never gets part of a view)
+    // (a piece a segment, as gpu_buffer gives it: the segment's import at its offset with its device address, nothing marked,
+    // synced or written back; all of them or none)
     bool all = true;
     span_segments::pieces(l.lo, l.hi, l.cuts, guest, guest + size, [&](const span_segments::Piece& p) {
-        const BufferRef b = all ? gpu_buffer_bind(p.lo, p.hi - p.lo, written) : BufferRef{};
+        const BufferRef b = all ? gpu_buffer(p.lo, p.hi - p.lo) : BufferRef{};
         if (!b) all = false;
-        else r.push({b.buffer, b.offset, p.hi - p.lo, b.address, p.lo});
+        else r.push({b.buffer, b.offset, p.hi - p.lo, bda ? b.address : 0, p.lo});
     });
     if (!all) r.clear();
     return r;

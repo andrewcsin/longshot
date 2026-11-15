@@ -10,9 +10,11 @@ python -I -B tests/test_seg_shader.py --headers <SPIRV-Headers/include> --spirv-
 
 --base-tree builds the same fixture against that tree's back end and asserts every module it emits is byte for byte what this tree
 emits: a tree without RuntimeInfo::segmented (SEG_SHADER_BASE) emits the plain programs, one with it but without texel codecs
-(TEXEL_CODEC_BASE) the plain and segmented ones: with no descriptor in pieces and no codec nothing changed. --arch x86_64 compiles
-for Intel and runs under Rosetta (macOS). --arm-e writes the GPU probe's arm E module and its bindings (JSON) to a folder; --probe
-the texel codec probe's module, its bindings (JSON) and its input and expected output vectors.
+(TEXEL_CODEC_BASE) the plain and segmented ones: with no descriptor in pieces and no codec nothing changed. A tree with both (this
+back end's generation: the tree before a change that must leave every module as it was, such as a contract that adds fields and
+constants only) emits the whole set, plain, segmented, codec, codec-in-pieces, arm E and the probe, and the same module names as
+this tree. --arch x86_64 compiles for Intel and runs under Rosetta (macOS). --arm-e writes the GPU probe's arm E module and its
+bindings (JSON) to a folder; --probe the texel codec probe's module, its bindings (JSON) and its input and expected output vectors.
 Every module this tree emits must pass no pointer into a storage (or uniform) buffer descriptor array to a function
 (array_pointer_calls): SPIRV-Cross's MSL passes such an element as the address of the pointer the array holds, which Metal refuses
 (reports/2026-11-14-msl-arrayptr.md).
@@ -186,14 +188,18 @@ def main():
         if args.base_tree:
             (folder / 'base').mkdir()
             kind = base_kind(args.base_tree.resolve())
-            if not kind:
-                failures.append('the base tree has texel codecs: not an older tree')
             base_emitted, base_modules = build_and_run(args, args.base_tree.resolve(), folder / 'base', kind)
             if base_emitted.returncode:
                 failures.append('base fixture exit %d' % base_emitted.returncode)
             theirs = sorted(base_modules.glob('*.spv'))
             if not any(p.name.startswith('plain-') for p in theirs):
                 failures.append('the base tree emitted no plain module')
+            if not kind:   # (this back end's generation: every kind of module compared, and the same set as this tree's)
+                for prefix in ('seg-', 'codec-', 'codecseg-'):
+                    if not any(p.name.startswith(prefix) for p in theirs):
+                        failures.append('the base tree emitted no %s module' % prefix.rstrip('-'))
+                if sorted(p.name for p in theirs) != sorted(p.name for p in spvs):
+                    failures.append('the base tree emitted another set of modules than this tree')
             same = 0
             for spv in theirs:
                 ours = modules / spv.name
@@ -201,8 +207,10 @@ def main():
                     failures.append(spv.name + ': not byte for byte the base tree\'s')
                 else:
                     same += 1
-            print('base tree %s (%s): %d of %d modules byte-identical (%d plain)' % (
-                args.base_tree, kind, same, len(theirs), sum(p.name.startswith('plain-') for p in theirs)), flush=True)
+            print('base tree %s (%s): %d of %d modules byte-identical (%d plain, %d segmented, %d codec, %d codec in pieces)' % (
+                args.base_tree, kind or 'this back end', same, len(theirs), sum(p.name.startswith('plain-') for p in theirs),
+                sum(p.name.startswith('seg-') for p in theirs), sum(p.name.startswith('codec-') for p in theirs),
+                sum(p.name.startswith('codecseg-') for p in theirs)), flush=True)
             if args.keep:
                 shutil.copytree(base_modules, args.keep / 'base-modules', dirs_exist_ok=True)
         if args.keep:

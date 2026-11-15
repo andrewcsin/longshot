@@ -5472,6 +5472,20 @@ VkBufferView texel_buffer_view(const nvn_tex* t, const nvn_view* v, bool storage
     return view;
 }
 
+// ---- (longshot) Texel piece views (vk_texture.h: the contract): C0's stubs, which TexelDesc (L3) fills ----
+uint32_t texel_view_pieces(const nvn_tex*, const nvn_view*, bool, const texel_codec::Plan&) {
+    return 1;   // (one view, as texel_buffer_view binds it: no texel descriptor is cut before TexelDesc)
+}
+
+bool texel_piece_views(const nvn_tex* t, const nvn_view*, bool, const texel_codec::Plan&, uint32_t pieces, VkBufferView*) {
+    static std::atomic<int64_t> asked{0};
+    const int64_t n = ++asked;
+    if (n <= 16 || n % 1000 == 0)
+        logf_at(log_error, "vk: texel buffer %#llx: %u piece views asked for, none made: there are no piece views yet (TexelDesc's) (%lld so far)",
+                (unsigned long long)(t ? t->gpu : 0), pieces, (long long)n);
+    return false;
+}
+
 // ---- (longshot) VRAM compacted (on by default since the hold lets go of the dead render targets first and of long-unused
 // textures only; RX_VK_COMPACT=0: off, as before) ----
 // An evicted texture's memory stays inside its 128 MB block, and the driver counts the block whole: after some play 0.6 to

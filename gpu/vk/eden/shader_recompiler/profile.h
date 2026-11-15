@@ -53,6 +53,12 @@ struct Profile {
     /// (longshot) texel buffers may be read and written through codecs (RuntimeInfo::texel_codecs, texel_codec.h): the GPU cannot
     /// view some texel buffer format the renderer binds (its format query). Without it a codec is refused. Alone it changes no SPIR-V
     bool support_texel_codecs{};
+    /// (longshot, C0) the device has no nullDescriptor and the renderer binds real dummies in its place (MoltenVK:
+    /// reports/2026-11-14-null-descriptors-design.md): the back end guards direct storage accesses against OpArrayLength, and reads a
+    /// presence bit (backend/bindings.h Bindings::presence, at emit_spirv.h PRESENCE_PUSH_OFFSET) before size and LOD queries and
+    /// texel and storage-image accesses. Set by vk_shader.cpp make_profile on Apple only (the parent's gate; NullShader, L4); the
+    /// translator stamp gets a word for it only when it is on. Off, nothing reads it: no new IDs, the same SPIR-V byte for byte
+    bool emulate_null_descriptors{};
     bool support_shared_int64_atomics{};
     bool support_derivative_control{};
     bool support_geometry_shader_passthrough{};

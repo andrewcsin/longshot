@@ -36,13 +36,29 @@ static void check(bool ok, const char* what) {
 using VmaAllocation = void*;
 constexpr uint64_t GiB = 1ull << 30, MiB = 1ull << 20, base = 0x1000000000ull;
 static uint64_t chunk_bytes = 16 * MiB;
-struct { VkDevice device{}; bool external_memory_host = true; } dev;
+struct { VkDevice device{}; bool external_memory_host = true; VkPhysicalDeviceVulkan12Features vk12{}; } dev;
+// (the device address of a buffer the fixture made: its handle << 44, as import_pool below gives an import's; counted)
+static unsigned bda_queries;
+static VkDeviceAddress vkGetBufferDeviceAddress(VkDevice, const VkBufferDeviceAddressInfo* info) {
+    ++bda_queries;
+    return reinterpret_cast<uint64_t>(info->buffer) << 44;
+}
 struct Host {
     uint8_t* (*gpu_ptr)(uint64_t, uint64_t*);
     uint64_t (*gpu_guest)(uint64_t);
 };
-static uint8_t* gpu_ptr(uint64_t, uint64_t*) { return nullptr; }
-static uint64_t gpu_guest(uint64_t gpu) { return gpu; }
+// (the host's map of a virtual pool's GPU addresses, 1 TB and up: one window [virtual_lo, virtual_lo + virtual_n) at guest
+// virtual_guest when a case sets it, nothing otherwise; below 1 TB a GPU address is the guest address and is not asked)
+static uint64_t virtual_lo, virtual_n, virtual_guest;
+static uint8_t virtual_byte;
+static uint8_t* gpu_ptr(uint64_t gpu, uint64_t* avail) {
+    if (gpu < virtual_lo || gpu - virtual_lo >= virtual_n) return nullptr;
+    *avail = virtual_n - (gpu - virtual_lo);
+    return &virtual_byte;
+}
+static uint64_t gpu_guest(uint64_t gpu) {
+    return gpu >= virtual_lo && gpu - virtual_lo < virtual_n ? virtual_guest + (gpu - virtual_lo) : gpu;
+}
 static Host host_value{gpu_ptr, gpu_guest}, *host = &host_value;
 static std::vector<std::string> logged_lines;
 static void logf(const char* f, ...) {
@@ -131,13 +147,38 @@ static bool alias_isolation;   // (the base has none: the fixture's model alone)
 
 /* ACTUAL */
 
-// (a model of the real gpu_buffer_bind, tested on its own elsewhere: the imported pool holding the range, at its offset)
-static unsigned binds;
-static BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool) {
+// (a model of the real gpu_buffer_bind, tested on its own elsewhere: a virtual pool's address translated by the host, then the
+// imported pool holding the range, at its offset; its mirror when it has one on, as the real one binds it; a written binding
+// marked (the real one's texture_gpu_wrote, note_direct_write and write-back). No device address: the real one returns none, so a
+// piece's address is gpu_span_bind's own work)
+static unsigned binds, written_marks;
+static bool fixture_guest(uint64_t gpu, uint64_t size, uint64_t* guest) {   // (the real binders' translation above 1 TB)
+    *guest = gpu;
+    if (gpu < (1ull << 40)) return true;
+    uint64_t avail = 0;
+    if (!host->gpu_ptr(gpu, &avail) || avail < size) return false;
+    *guest = host->gpu_guest(gpu);
+    return true;
+}
+static BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
+    uint64_t guest = 0;
+    if (!fixture_guest(gpu, size, &guest)) return {};
     std::lock_guard lk(pools_mu);
     ++binds;
-    Pool* p = pool_of(gpu, size);
-    return p ? BufferRef{p->buffer, gpu - p->lo, size, p->address + (gpu - p->lo)} : BufferRef{};
+    Pool* p = pool_of(guest, size);
+    if (!p) return {};
+    if (written) ++written_marks;
+    return {p->mstate == Pool::MIRROR_ON && p->mirror ? p->mirror : p->buffer, guest - p->lo, size, 0};
+}
+// (and of the real gpu_buffer: the import itself at its offset, with its device address; nothing synced, marked or remembered)
+static unsigned buffers;
+static BufferRef gpu_buffer(uint64_t gpu, uint64_t size) {
+    uint64_t guest = 0;
+    if (!fixture_guest(gpu, size, &guest)) return {};
+    std::lock_guard lk(pools_mu);
+    ++buffers;
+    Pool* p = pool_of(guest, size);
+    return p ? BufferRef{p->buffer, guest - p->lo, size, p->address + (guest - p->lo)} : BufferRef{};
 }
 
 #if HAVE_SEGMENTS
@@ -161,8 +202,12 @@ static void reset(bool isolation, uint64_t cap) {
     admit_debt.clear(), admit_ranges.clear();
     admit_st = {};
 #endif
+    binds = written_marks = buffers = bda_queries = 0;
+    virtual_lo = virtual_n = virtual_guest = 0;
+    dev.vk12.bufferDeviceAddress = VK_TRUE;
 #if HAVE_SEGMENTS
-    seg_domains.clear();
+    seg_domains.clear(), admit_domains.clear();
+    seg_commit();   // (an empty table committed: what it publishes is the source's own, gpu_span_any's count 0 where it has one)
     st_seg_straddles = 0;
 #endif
 }
@@ -271,6 +316,9 @@ static void run(const char* only) {
         reset(true, cap);     // connected, past the cap. Segments as span_segments cuts them, each one memory, none over the cap
         handoffs = 0;
         const Want a{base, 32 * GiB, 3, true}, b{base + 16 * GiB, 32 * GiB, 0, false};
+#if HAVE_CONTRACT
+        check(!gpu_span_any() && seg_live_domains == 0, "gpu_span_any is not 0 before any domain");
+#endif
         op({a, b});   // (admitted where the source has admission; then each bound as the binding paths bind it)
         // (whatever the source: B, the gather, one memory; never two live memories over the same bytes; nothing over the cap)
         check(pool_of(b.lo, b.n) != nullptr, "the 32 GiB gather is not bound as one memory");
@@ -282,6 +330,9 @@ static void run(const char* only) {
               seg_domains[0].cuts == p.cuts, "the domain's cuts are not span_segments::plan's");
         check_segments(base, base + 48 * GiB, p.cuts, "the 48 GiB domain is not its planned segments");
         check(handoffs == 0, "the first segments needed a handoff");
+#if HAVE_CONTRACT
+        check(gpu_span_any() && seg_live_domains == 1, "gpu_span_any is not 1 after the segments");
+#endif
         // (a view inside one segment binds as any other; one across a cut is never one memory: refused, not owed, counted. A, the
         // storage view, is across the cut: the planner kept the gather whole)
         check(pool_of(base + GiB, 64 * MiB) != nullptr, "a view inside a segment did not bind");
@@ -289,7 +340,8 @@ static void run(const char* only) {
         const int64_t straddles = st_seg_straddles;
         check(straddles >= 1 && pool_of(c - MiB, 2 * MiB) == nullptr && admit_debt.empty() && st_seg_straddles == straddles + 1 &&
               oversize == 0, "a view across a cut was bound as one memory, owed to an admission, or not counted");
-        // (gpu_span_bind: its pieces, one per segment, ascending and adjacent, each its segment's buffer at its offset)
+        // (gpu_span_bind: its pieces, one per segment, ascending and adjacent, each its segment's buffer at its offset, with that
+        // buffer's device address though the binding returned none)
         const SpanRef s = gpu_span_bind(c - MiB, 2 * MiB, false);
         check(s && s.count == 2 && s.guest == c - MiB && s.size == 2 * MiB, "gpu_span_bind did not give a view's two pieces");
         const Pool& left = std::prev(imported.upper_bound(c - 1))->second;
@@ -299,8 +351,9 @@ static void run(const char* only) {
         check(s.at(1).guest == c && s.at(1).size == MiB && s.at(1).buffer == right.buffer && s.at(1).offset == 0 &&
               s.at(1).address == right.address, "the second piece is not its segment's");
         const SpanRef one = gpu_span_bind(base + GiB, 4096, false);
-        check(one && one.count == 1 && one.at(0).buffer == imported.at(base).buffer && one.at(0).offset == GiB,
-              "a view inside one segment is not one piece, the ordinary binding");
+        check(one && one.count == 1 && one.at(0).buffer == imported.at(base).buffer && one.at(0).offset == GiB &&
+              one.at(0).guest == base + GiB && one.at(0).address == imported.at(base).address + GiB,
+              "a view inside one segment is not one piece, the ordinary binding with its address");
         check(gpu_span_pieces(c - MiB, 2 * MiB) == 2 && gpu_span_pieces(base + GiB, 4096) == 1, "gpu_span_pieces disagrees");
         SpanLayout layout;
         check(gpu_span_layout(c - MiB, 2 * MiB, &layout) && layout.lo == base && layout.hi == base + 48 * GiB && layout.cuts == p.cuts,
@@ -398,6 +451,127 @@ static void run(const char* only) {
         bool said = false;
         for (const std::string& l : logged_lines) said |= l.find("could not be planned") != std::string::npos;
         check(said && seg_domains.empty() && oversize == 0, "a refused domain was imported over the cap or not reported");
+#if HAVE_CONTRACT
+        check(!gpu_span_any(), "a refused domain counted as live");
+#endif
+    }
+    // ---- (C0) the consumer contract (vk_internal.h; docs/segmented-binding.md): what SegBind, SegXfer and TexelDesc code against ----
+    if (want("any")) {   // gpu_span_any: the live domains' count, published where the domain set changes (seg_commit)
+#if HAVE_CONTRACT
+        reset(true, 96 * MiB);
+        check(!gpu_span_any() && seg_live_domains == 0, "gpu_span_any is not 0 before any domain");
+        op({{base, 160 * MiB, 3, false}}, false);
+        check(gpu_span_any() && seg_live_domains == 1 && seg_domains.size() == 1, "gpu_span_any is not 1 after one domain's segments");
+        op({{base + GiB, 160 * MiB, 3, false}}, false);   // (a second domain, disjoint from the first: not taken in)
+        check(gpu_span_any() && seg_live_domains == 2 && seg_domains.size() == 2, "two disjoint domains are not counted as two");
+        op({{base, GiB + 160 * MiB, 3, false}}, false);   // (one operation over both: one domain takes both in, and they retire)
+        check(gpu_span_any() && seg_live_domains == 1 && seg_domains.size() == 1 && seg_domains[0].lo == base &&
+              seg_domains[0].hi == base + GiB + 160 * MiB, "the merged domain did not retire the two it took in, or is not counted once");
+        check(violations == 0 && oversize == 0, "the merged domain's segments overlapped reached memory, or passed the cap");
+        seg_domains.clear();   // (the fixture's retirement: production keeps a domain for the run, as gpu_span_any's contract says)
+        seg_commit();
+        check(!gpu_span_any() && seg_live_domains == 0, "gpu_span_any is not 0 after the domain retired");
+#else
+        check(false, "the source has no gpu_span_any (the C0 contract)");
+#endif
+    }
+    if (want("span")) {   // gpu_span: gpu_buffer's flavour of gpu_span_bind, the same pieces, nothing bound or marked, all or none
+#if HAVE_CONTRACT
+        reset(true, 96 * MiB);
+        op({{base, 160 * MiB, 3, false}}, false);
+        const uint64_t c = seg_domains.at(0).cuts.at(0);
+        const unsigned b0 = binds, m0 = written_marks, f0 = buffers;
+        const SpanRef s = gpu_span(c - MiB, 2 * MiB);
+        check(s && s.count == 2 && s.guest == c - MiB && s.size == 2 * MiB, "gpu_span did not give a view's two pieces");
+        check(binds == b0 && written_marks == m0 && buffers == f0 + 2,
+              "gpu_span went through gpu_buffer_bind (a binding's mirror sync and written marks), or not through gpu_buffer once a piece");
+        const SpanRef w = gpu_span_bind(c - MiB, 2 * MiB, true);
+        check(written_marks == m0 + 2, "gpu_span_bind with written made no written mark a piece (the fixture's model)");
+        bool same = w.count == s.count;
+        for (uint32_t i = 0; same && i < s.count; i++)
+            same = s.at(i).guest == w.at(i).guest && s.at(i).size == w.at(i).size && s.at(i).buffer == w.at(i).buffer &&
+                   s.at(i).offset == w.at(i).offset && s.at(i).address == w.at(i).address && s.at(i).address != 0;
+        check(same, "gpu_span's pieces are not gpu_span_bind's (guest, size, buffer, offset, address)");
+        const SpanRef one = gpu_span(base + MiB, 4096);
+        const BufferRef g = gpu_buffer(base + MiB, 4096);
+        check(one.count == 1 && one.at(0).buffer == g.buffer && one.at(0).offset == g.offset && one.at(0).address == g.address &&
+              one.at(0).guest == base + MiB && one.at(0).size == 4096, "a view inside one segment is not gpu_buffer's own result");
+        retire_pool(imported.find(c));   // (the second segment gone and not admitted again: a view across the cut is all or none)
+        check(!gpu_span(c - MiB, 2 * MiB) && !gpu_span_bind(c - MiB, 2 * MiB, false), "a view across the cut gave part of its pieces");
+#else
+        check(false, "the source has no gpu_span (the C0 contract)");
+#endif
+    }
+    if (want("address")) {   // Every piece's device address is its own buffer's, though gpu_buffer_bind returns none (review P2-3)
+#if HAVE_CONTRACT
+        reset(true, 96 * MiB);
+        op({{base, 160 * MiB, 3, false}}, false);
+        const uint64_t c = seg_domains.at(0).cuts.at(0);
+        Pool& left = std::prev(imported.upper_bound(c - 1))->second;
+        Pool& right = imported.at(c);
+        check(left.address && right.address && gpu_buffer_bind(c - MiB, MiB, false).address == 0, "the fixture's model");
+        right.mirror = reinterpret_cast<VkBuffer>(next_handle++);   // (its mirror on: that segment's binding is the mirror)
+        right.mstate = Pool::MIRROR_ON;
+        const uint64_t mirror_address = reinterpret_cast<uint64_t>(right.mirror) << 44;
+        const SpanRef s = gpu_span_bind(c - MiB, 2 * MiB, false);
+        check(s.count == 2 && s.at(0).buffer == left.buffer && s.at(0).address == left.address + (c - MiB - left.lo) &&
+              s.at(1).buffer == right.mirror && s.at(1).offset == 0 && s.at(1).address == mirror_address,
+              "a piece's address is not its own buffer's (the import's, or the mirror's it binds)");
+        const SpanRef in_mirror = gpu_span_bind(c + 4096, 4096, false);
+        check(in_mirror.count == 1 && in_mirror.at(0).buffer == right.mirror && in_mirror.at(0).address == mirror_address + 4096,
+              "the one-piece path's address is not its binding's");
+        const SpanRef g = gpu_span(c - MiB, 2 * MiB);
+        check(g.count == 2 && g.at(1).buffer == right.buffer && g.at(1).address == right.address, "gpu_span took the mirror");
+        dev.vk12.bufferDeviceAddress = VK_FALSE;   // (no device addresses in use: every piece's address 0, as documented)
+        const SpanRef off = gpu_span_bind(c - MiB, 2 * MiB, false), goff = gpu_span(c - MiB, 2 * MiB);
+        check(off.count == 2 && goff.count == 2 && !off.at(0).address && !off.at(1).address && !goff.at(0).address &&
+              !goff.at(1).address, "a piece has a device address with bufferDeviceAddress off");
+        right.mirror = VK_NULL_HANDLE, right.mstate = Pool::MIRROR_NONE;
+#else
+        check(false, "the source's pieces carry no device address of their own (the C0 contract)");
+#endif
+    }
+    if (want("restamp")) {   // A segment imported again with its cut kept: cut_gen stays, SpanLayout::bind_stamp changes (P2-3)
+#if HAVE_CONTRACT
+        reset(true, 96 * MiB);
+        const Want a{base, 160 * MiB, 3, false};
+        op({a}, false);
+        const uint64_t c = seg_domains.at(0).cuts.at(0);
+        SpanLayout before, after;
+        check(gpu_span_layout(c - MiB, 2 * MiB, &before) && before.bind_stamp == gpu_bind_stamp(), "the layout's stamp");
+        const SpanRef first = gpu_span_bind(c - MiB, 2 * MiB, false);
+        retire_pool(imported.find(c));   // (given back while idle, as imports_give_back does, or remade by a growth)
+        op({a}, false);                  // (admitted again: the cut kept, the segment imported anew)
+        const SpanRef again = gpu_span_bind(c - MiB, 2 * MiB, false);
+        check(gpu_span_layout(c - MiB, 2 * MiB, &after) && after.cuts == before.cuts && after.cut_gen == before.cut_gen,
+              "the cut moved, or its generation changed, when only a segment was imported again");
+        check(first.count == 2 && again.count == 2 && again.at(1).buffer != first.at(1).buffer &&
+              again.at(1).address != first.at(1).address, "the segment was not imported again");
+        check(after.bind_stamp != before.bind_stamp && after.bind_stamp == gpu_bind_stamp(),
+              "a piece's buffer changed with the cuts kept and SpanLayout::bind_stamp did not: keyed on cut_gen alone it stays stale");
+        check(violations == 0 && oversize == 0, "the segment's new import overlapped reached memory, or passed the cap");
+#else
+        check(false, "the source's layout has no bind stamp (the C0 contract)");
+#endif
+    }
+    if (want("virtual")) {   // A virtual pool's address (1 TB and up): every piece's guest is the translated one (review P3.2)
+        reset(true, 96 * MiB);
+        op({{base, 160 * MiB, 3, false}}, false);
+        const uint64_t c = seg_domains.at(0).cuts.at(0);
+        virtual_lo = 1ull << 41, virtual_n = 160 * MiB, virtual_guest = base;   // (the domain's bytes, seen through a virtual pool)
+        const uint64_t v = virtual_lo + MiB, vc = virtual_lo + (c - base);
+        const SpanRef one = gpu_span_bind(v, 4096, false);
+        check(one.count == 1 && one.guest == v, "a one-piece view through a virtual address did not bind, or its range is not as asked");
+        check(one.at(0).guest == base + MiB, "the one-piece path's guest is the caller's virtual address, not the guest address");
+        check(one.at(0).buffer == imported.at(base).buffer && one.at(0).offset == MiB, "the one-piece path's binding");
+        const SpanRef two = gpu_span_bind(vc - MiB, 2 * MiB, false);
+        check(two.count == 2 && two.guest == vc - MiB && two.at(0).guest == c - MiB && two.at(1).guest == c,
+              "the pieces of a virtual address's view are not at their guest addresses");
+#if HAVE_CONTRACT
+        const SpanRef g1 = gpu_span(v, 4096), g2 = gpu_span(vc - MiB, 2 * MiB);
+        check(g1.count == 1 && g1.guest == v && g1.at(0).guest == base + MiB && g2.count == 2 && g2.at(0).guest == c - MiB &&
+              g2.at(1).guest == c, "gpu_span's pieces of a virtual address's view are not at their guest addresses");
+#endif
     }
 #endif
 #if HAVE_ADMISSION
@@ -407,6 +581,9 @@ static void run(const char* only) {
         check(admit_st.ops == 0 && imports == 0, "off alias isolation an admission planned something");
 #if HAVE_SEGMENTS
         check(seg_domains.empty(), "off alias isolation a domain was made");
+#endif
+#if HAVE_CONTRACT
+        check(!gpu_span_any(), "off alias isolation gpu_span_any is true");
 #endif
     }
 #endif

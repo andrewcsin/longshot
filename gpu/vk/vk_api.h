@@ -15,7 +15,11 @@
 extern "C" {
 #endif
 
+#if defined(__APPLE__)
+#define MKWVK_API_VERSION 25
+#else
 #define MKWVK_API_VERSION 23
+#endif
 enum { HOS_OPT_CHEAT_HEARTS = 32, HOS_OPT_CHEAT_FLIGHT, HOS_OPT_CHEAT_ACTION, HOS_OPT_CHEAT_CAMERA, HOS_OPT_CHEAT_SPEED };
 /* (longshot) the Gameplay tab's Text size (host/oot_text_size.c): 0 the game's, 1 110%, 2 125%, 3 150%, 4 175% */
 enum { HOS_OPT_TEXT_SIZE = 10 };
@@ -230,6 +234,17 @@ typedef struct MkwVkHost {
        Insert menu's (gpu/vk/vk_menu.cpp ini_path) and the switches its rows read before it loads. "" when none could be chosen:
        every row at its default, and nothing saved */
     const char *(*options_path)(void);
+#if defined(__APPLE__)
+    /* (macOS version 24) the same library SDL loaded before making its window; retained for the process lifetime. */
+    void *(*vulkan_library)(void);
+    /* SDL's instance extensions, captured on the main thread before this one starts. 1: success; 0 names headless. */
+    int (*vulkan_extensions)(uint32_t *count, const char *const **names);
+    /* (macOS version 25) Pin the FULL outward-rounded import backing, as half-open guest offsets.
+       A successful pin (1) prevents replacement/discard remapping until its matching unpin, including
+       duplicate ranges. Pin before import preparation; unpin only after the final Vulkan owner is destroyed. */
+    int (*guest_import_pin)(uint64_t lo, uint64_t hi);
+    void (*guest_import_unpin)(uint64_t lo, uint64_t hi);
+#endif
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */

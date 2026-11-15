@@ -91,6 +91,12 @@ uint64_t hos_sys_alloc(uint64_t size, uint64_t align) {
 }
 
 uint64_t hos_region_alloc(uint64_t size, uint64_t align) {
+#if defined(__APPLE__)
+    if (!size || size > HOS_SPACE_END - 0xFFF || (align && (align & (align - 1)))) {
+        hos_fatal(NULL, "invalid address-region size/alignment");
+        return 0;
+    }
+#endif
     if (align < 0x1000) align = 0x1000;
     size = (size + 0xFFF) & ~0xFFFULL;
     LOCK();
@@ -123,8 +129,20 @@ uint64_t hos_region_alloc(uint64_t size, uint64_t align) {
         }
     if (found) {
         if (nregions == capregions) {
+#if defined(__APPLE__)
+            const int capacity = capregions ? capregions * 2 : 64;
+            Range *next = (Range *)realloc(regions, (size_t)capacity * sizeof(Range));
+            if (!next) {
+                UNLOCK();
+                hos_fatal(NULL, "address-region bookkeeping exhausted");
+                return 0;
+            }
+            capregions = capacity;
+            regions = next;
+#else
             capregions = capregions ? capregions * 2 : 64;
             regions = (Range *)realloc(regions, capregions * sizeof(Range));
+#endif
         }
         memmove(&regions[at + 1], &regions[at], (nregions - at) * sizeof(Range));
         regions[at].addr = found;
@@ -139,12 +157,26 @@ uint64_t hos_region_alloc(uint64_t size, uint64_t align) {
     return found;
 }
 
+#if !defined(__APPLE__)
 static uint64_t pages_used[(1ULL << 32) / 0x1000 / 64];
 
 static void pages_mark_used_locked(uint64_t addr, uint64_t size) {
     for (uint64_t p = addr >> 12; p < (addr + size + 0xFFF) >> 12 && p < (1ULL << 20); p++) pages_used[p >> 6] |= 1ULL << (p & 63);
 }
+#endif
 
+#if defined(__APPLE__)
+/* (macOS) 0 once the whole 4 KB pages inside [addr, addr + size) read as zero: the canonical owner
+   (host/posix/darwin_guest_mem.c) discards them, or zeroes them in place under a GPU import's pin; nonzero if that failed */
+static int discard_pages(uint64_t addr, uint64_t size) {
+    if (!hos_guest_range(addr, size)) return -1;   /* (guest pages only) */
+    const uint64_t lo = (addr + 0xFFF) & ~0xFFFULL, hi = (addr + size) & ~0xFFFULL;
+    static int keep = -1;
+    if (keep < 0) keep = env_on("HOS_KEEP_FREED_PAGES");
+    if (hi <= lo || keep) return 0;
+    return hos_posix_guest_discard(GP(lo), (size_t)(hi - lo));
+}
+#else
 static void discard_pages(uint64_t addr, uint64_t size) {
     if (!hos_guest_range(addr, size)) return;   /* (longshot: guest pages only; Linux's discard zeroes what it is given) */
     const uint64_t lo = (addr + 0xFFF) & ~0xFFFULL, hi = (addr + size) & ~0xFFFULL;
@@ -172,6 +204,7 @@ static void discard_pages(uint64_t addr, uint64_t size) {
     else hos_posix_guest_discard(GP(lo), (size_t)(hi - lo));
 #endif
 }
+#endif
 
 /* (longshot) the address regions (hos_region_alloc's), at most cap of them into out ({start, end}); how many there are. For
    host/prompts.c: where the game keeps its resources */
@@ -188,7 +221,17 @@ void hos_region_free(uint64_t addr) {
     LOCK();
     for (int i = 0; i < nregions; i++) {
         if (regions[i].addr == addr) {
+#if defined(__APPLE__)
+            /* Keep the address owned until zero/discard is complete. Allocation
+               cannot publish a replacement while the old free still owns bytes. */
+            if (discard_pages(regions[i].addr, regions[i].size)) {
+                UNLOCK();
+                hos_fatal(NULL, "mem: cannot discard guest region at %#llx", (unsigned long long)addr);
+                return;
+            }
+#else
             pages_mark_used_locked(regions[i].addr, regions[i].size);
+#endif
             freed = regions[i].addr;
             freed_size = regions[i].size;
             memmove(&regions[i], &regions[i + 1], (nregions - i - 1) * sizeof(Range));
@@ -197,7 +240,11 @@ void hos_region_free(uint64_t addr) {
         }
     }
     UNLOCK();
+#if !defined(__APPLE__)
     if (freed_size) discard_pages(freed, freed_size);
+#else
+    (void)freed, (void)freed_size;
+#endif
 }
 
 /* ---- nn::os memory -------------------------------------------------------------------------------------- */
@@ -207,6 +254,9 @@ void hos_region_free(uint64_t addr) {
 void hos_mark_written(const void *p, size_t n) {
     const uintptr_t a = (uintptr_t)p - (uintptr_t)A64_MEM;
     if (!n || (uintptr_t)p < (uintptr_t)A64_MEM || a >= HOS_GUEST_SPACE) return;
+#if defined(__APPLE__)
+    if (n > HOS_GUEST_SPACE - a) n = (size_t)(HOS_GUEST_SPACE - a);
+#endif
     for (uintptr_t q = a >> 12; q <= (a + n - 1) >> 12 && q < A64_DIRTY_PAGES; q++)
         __atomic_store_n(&a64_dirty[q], 1, __ATOMIC_RELEASE);
 }
@@ -374,6 +424,17 @@ HLE(_ZN2nn2os19AllocateMemoryPagesEmm) {
         UNLOCK();
     }
     static int zero_all = -1;
+#if defined(__APPLE__)
+    /* The native reservation is committed already. A repeated 4 KiB allocation
+       must not erase live bytes, even below the old 4 GiB used-page bitmap.
+       Free completed its exact zeroing before dropping this same ownership lock. */
+    (void)end;
+    LOCK();
+    if (zero_all < 0) zero_all = env_on("HOS_ZERO_ALL_PAGES");
+    hos_commit(a, n);
+    if (zero_all) memset(GP(a), 0, n);
+    UNLOCK();
+#else
     if (zero_all < 0) zero_all = env_on("HOS_ZERO_ALL_PAGES");
     if (end > (1ULL << 32) && !zero_all) {
         /* (mkw-recomp) above 4 GB the used-page bitmap does not reach, and zeroing the whole range wiped live data
@@ -406,6 +467,7 @@ HLE(_ZN2nn2os19AllocateMemoryPagesEmm) {
         else
             for (int i = 0; i < nruns; i++) memset(GP(runs[i][0]), 0, runs[i][1] - runs[i][0]);
     }
+#endif
     HOS_WRITTEN(GP(a), n);
     RET(0);
 }
@@ -418,6 +480,19 @@ HLE(_ZN2nn2os15FreeMemoryPagesEmm) {
         RET(0xCA01);
         return;
     }
+#if defined(__APPLE__)
+    const uint64_t a = ARG(0), n = ARG(1);
+    const uint64_t lo = (a + 0xFFF) & ~0xFFFULL, hi = (a + n) & ~0xFFFULL;
+    LOCK();
+    const int failed = a + n > (1ULL << 32)
+        ? (hi > lo && hos_posix_guest_discard(GP(lo), (size_t)(hi - lo))) : discard_pages(a, n);
+    if (!failed) {   /* (no longer counted against the console's total once the pages are gone, under the same lock) */
+        mapped_bytes -= (uint64_t)pages_count_locked(a, n, 0);
+        pages_report_locked();
+    }
+    UNLOCK();
+    RET(failed ? 0xCA01 : 0);
+#else
     LOCK();   /* (longshot: no longer counted against the console's total, AllocateMemoryPages above) */
     mapped_bytes -= (uint64_t)pages_count_locked(ARG(0), ARG(1), 0);
     pages_report_locked();
@@ -441,6 +516,7 @@ HLE(_ZN2nn2os15FreeMemoryPagesEmm) {
     }
     discard_pages(ARG(0), ARG(1));
     RET(0);
+#endif
 }
 
 /* nn::os::QueryMemoryInfo(nn::os::MemoryInfo*). TOTK reads +0 (total available) and +8 (total used):

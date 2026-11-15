@@ -99,6 +99,47 @@ Launcher's build log shows info and above unless its level picker asks for more;
 shows the line with it. Per-item lines a player can't act on (one per program or pipeline, a decoder's details) are debug or
 trace; `HOS_TRACE`'s calls are trace. `tests/test_log_levels.py` checks the tags.
 
+### macOS guest-memory groundwork
+
+`host/posix/darwin_mem.c` supplies the memory primitives for macOS, targeting 14.4 or later. It keeps no state, and
+the macOS source lists link it wherever they link `host/posix/win32_posix.c`, including the renderer. The executable
+alone links `host/posix/darwin_guest_mem.c`, the one owner of the guest window: it reserves the 512 GiB window at its
+fixed address without replacing an occupant, and holds the import pins and the watch states. The window is
+readable/writable and demand-paged; a 64 KiB guest commit preserves existing bytes, and a commit that fails is fatal.
+Each copy of `win32_posix.c` finds the owner's commit, discard and protect once through `dlsym(RTLD_MAIN_ONLY, ...)`
+and refuses guest changes without them; it cannot reserve or release a range inside the window itself.
+
+The low-level discard zeroes exactly the requested bytes. Complete interior host pages get fresh anonymous backing;
+partial host-page edges are zeroed in place, so adjacent live 4 KiB guest pages survive a free on native 16 KiB hosts.
+The Win32 layer retains its existing guest-page contracts: MEM_DECOMMIT rounds outward to 4 KiB, and MEM_RESET
+discards only complete 4 KiB pages inside the request. The Darwin helper adapts that range to the host granule.
+`MADV_DONTNEED` is not used for zero-on-free on Darwin. Host allocation and protection use the process's real page
+size (16 KiB on native Apple Silicon, 4 KiB under Rosetta), not the guest's granule.
+
+Frees keep their range until its bytes are gone: the address-region and page frees zero or discard under the
+allocator's lock, so an allocation cannot get the range back while the free still writes it, and a page allocation
+over pages already in use keeps their bytes (`HOS_ZERO_ALL_PAGES=1` still clears them). A free that fails returns its
+error (`0xCA01`), or is fatal for an address region, and the pages it did not free stay counted as mapped. A GPU
+import pins its whole host-page backing with `hos_posix_guest_import_pin(lo, hi)` until its last owner is gone
+(`hos_posix_guest_import_unpin`); duplicate and overlapping pins each count, and a free under a pin zeroes in place
+instead of replacing the backing. Asking the renderer whether a range is imported is no pin, so the frees no longer
+ask: the renderer's pins are its own change. Heap shrink still zeroes without reclaiming.
+
+`VirtualQuery` reads the real Mach regions, holes and protections included, and `VirtualProtect` returns the real
+previous protection. Protection is per host page, not per 4 KiB guest page. The `RX_NVN_WATCH_TEXELS_SRC` write watch
+covers whole host pages: a fault marks every 4 KiB dirty page of its host page, the handler takes no lock and
+allocates nothing, and the log line comes later from the rearm thread, with the fault's PC. The dirty-page scan reads
+the write marks with byte atomics, as they are written. All of this is macOS only: Windows and Linux keep their code
+as it was (issue #432 is the version for every platform).
+
+`python -I -B tests/test_darwin_guest_memory.py --cc clang` compiles the real helpers and text-extracted callers for
+the current native architecture. On Apple Silicon, add `--arch arm64 --arch x86_64` for explicit two-route acceptance
+(the latter requires Rosetta; the test never installs it). It uses no game or graphics device, checks collision
+refusal, neighboring subpages, byte-exact helper discard, guest-rounded wrappers, errors, import pins, a free racing
+an allocation or a pin, real write faults through the vectored handler, protection failures, and resident memory
+before readback. `--behavior-only` leaves out the resident-memory experiment, `--watch-protection-only` runs only the
+watch and protection checks, and `--source <tree>` runs the same check against another source tree.
+
 ## Switches for testing and debugging
 
 The running game reads its switches from the environment or from `longshot_env.txt` beside `image.bin` (one
@@ -455,6 +496,7 @@ Pipeline-cache file ownership, temporary storage and failure behavior are descri
 | Switch | What it does |
 |---|---|
 | `RX_VK_VALIDATION` (set) | The Khronos validation layer |
+| `RX_VK_LIBRARY=<path>` | macOS only: first Vulkan loader or MoltenVK dylib to try. Unset or empty: no override. Next, beside the actual game executable (including `bin/` in a packaged layout), `libvulkan.1.dylib` then `libMoltenVK.dylib`; last, `libvulkan.1.dylib` through dyld's normal library search. A failed candidate is logged before the next is tried. No Vulkan library is installed or assumed to exist on macOS. The dylib needs an arm64 slice for a native build or x86_64 for Rosetta. SDL and the renderer use the same selected library; the log names it and the selected driver. This admits an instance and device, not a qualified macOS rendering path |
 | `RX_VK_CHECKPOINTS=0` | No NVIDIA checkpoints (on by default; after a lost device they name the draw it stopped at) |
 | `RX_VK_HANG_DUMP=<file>` | Every thread's stack to the file once no frame was shown for `RX_VK_HANG_SEC` seconds (20) (Windows) |
 | `RX_VK_GPU_HANG_SEC=<s>` | Work sent to the GPU that finishes nothing for this long (30) is a hang: the lost-device report, then the game ends. `0`: the stall is logged and the game waits |
@@ -527,6 +569,15 @@ Pipeline-cache file ownership, temporary storage and failure behavior are descri
 | `RX_VK_NAN_GUARD=0` | No NaN guard on float colour outputs (on by default on every card: one NaN texel spreads through bloom into glowing blocks) |
 | `RX_VK_FIFO=1`, `RX_VK_IMMEDIATE=1` | V-Sync On (FIFO) or Off (immediate) for one run, over the menu's V-Sync row |
 | `HOS_VCORES=0`, `HOS_CORES=<1..8>`, `HOS_RESERVE_CORE=0` | No virtual cores; the cores the game sees (6); no core kept for the replay (one is, with 8 or more logical processors) |
+
+On macOS the window's main thread captures SDL2/SDL3's Vulkan instance extensions, rather than requesting X11 or
+Wayland extensions. Headless Vulkan startup needs no SDL and requests no Metal-surface extensions; the generic surface and
+swapchain extensions remain requirements, as on the other platforms. `VK_KHR_portability_enumeration` and its instance
+flag are enabled only when advertised. An advertised `VK_KHR_portability_subset` is enabled with its supported feature
+bits, as [VUID-VkDeviceCreateInfo-pProperties-04451](https://docs.vulkan.org/refpages/latest/refpages/source/VkDeviceCreateInfo.html)
+requires. The feature chain otherwise stays the renderer's own; a creation failure logs its `VkResult`, and a missing
+required extension, queue, or core feature is named. This does not resolve shaders, descriptor limits, formats, or
+host-memory-import correctness on Metal. Window and surface operation need separate testing.
 
 ### Building
 
@@ -1041,6 +1092,42 @@ See [control.md](control.md) for the fields, sampling, bounds and examples.
 agent sets it when it runs the game as its low-rights user. Only a local user account's SID is taken (`S-1-5-21-...`, a
 RID of 1000 or more); a group such as Everyone or Users is refused and logged. Unset, the pipe is the game's user's
 alone. See [control.md](control.md#security).
+
+## macOS fault-context bridge
+
+`host/posix/darwin_fault.c` supplies the signal-context part of the POSIX layer for macOS 14.4 and later; this
+alone is not a working macOS host build. It must be included alongside `win32_posix.c` in a Darwin build's source
+list. The Linux signal code and Windows implementation are unchanged.
+
+The layer's existing x64-shaped `CONTEXT` keeps its layout. On Darwin x86-64 it carries the integer registers,
+instruction and stack pointers and flags. On arm64, `Rip` means the native program counter and `Rsp` the native
+stack pointer, with `CONTEXT_CONTROL`; x64-only integer, flags and debug fields are zero, not aliases for ARM
+registers. The native ARM registers, flags and SIMD state remain in the signal frame, untouched on return.
+`ExceptionAddress` is the faulting PC; `ExceptionInformation[1]` is `si_addr`. The access kind is 0 for a read,
+1 for a write and 8 for an instruction fetch when the architecture's fault syndrome identifies it. Other
+syndromes are not classified as writes. `EXCEPTION_CONTINUE_EXECUTION` copies supported context edits back:
+fixing a page retries the original instruction; changing `Rip` resumes at the replacement PC.
+
+Both SIGBUS and SIGSEGV enter the bridge. A declined fault reaches the previous signal handler with the original
+signal context. Darwin keeps synchronous faults deliverable: blocking one can retry it indefinitely. A per-thread
+guard terminates a nested fault instead of dispatching callbacks again. An existing per-thread alternate signal
+stack is used, but the bridge does not create one or promise recovery from stack exhaustion. The crash reporter's
+logging/unwinding and the platform's lazy TLS access are not made async-signal-safe here. Callbacks, including prior
+signal handlers, must return normally (not jump out past the bridge). Thread suspension, sampling and hardware watchpoints are
+not implemented by this bridge. The optional NVN write watch still assumes 4 KiB host pages and needs separate
+host-page accounting before use on native 16 KiB hosts.
+
+`python -I -B tests/test_darwin_fault_context.py` compiles the real helper and source-extracted bridge for the
+running Python process's architecture by default: an ordinary native arm64 suite does not need Rosetta. To
+qualify both routes on Apple Silicon with Rosetta installed, use:
+
+```
+python -I -B tests/test_darwin_fault_context.py --arch arm64 --arch x86_64
+```
+
+Apple clang builds both targets natively; the x86-64 test executes with `arch -x86_64`. No game or graphics
+device is needed. Each target's protected-handler-stack child intentionally terminates; core dumps are
+disabled, but macOS can write crash reports.
 
 ## Layout
 

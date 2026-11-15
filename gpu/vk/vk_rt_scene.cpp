@@ -270,6 +270,13 @@ struct Note {
     uint32_t restart = 0;
 };
 
+/// A static model the camera's pass drew, kept for the frames it does not: a caster out of view (scene_tlas)
+struct Remembered {
+    Note n;
+    uint64_t seen = 0;     // (the frame the camera's pass last drew it at this place)
+    uint32_t frames = 0;   // (how many it has: what moves is at a place for one)
+};
+
 /// A strip's triangles as a list, in a buffer of ours
 struct Strip {
     VkBuffer buffer = VK_NULL_HANDLE;
@@ -358,9 +365,10 @@ struct Camera {
     uint32_t width = 0, height = 0;
 };
 
-enum Reason { R_TAKEN, R_MESH, R_INDIRECT, R_ARRAYS, R_PRIM, R_INSTANCED, R_INDEX8, R_FORMAT, R_LAYOUT, R_SKINNED, R_BLOCK, R_COUNT };
+enum Reason { R_TAKEN, R_MESH, R_INDIRECT, R_ARRAYS, R_PRIM, R_INSTANCED, R_INDEX8, R_FORMAT, R_LAYOUT, R_SKINNED, R_BLOCK, R_CAPTURE, R_COUNT };
 const char* const reason_names[R_COUNT] = {"taken", "mesh shader", "indirect", "not indexed", "not triangles", "instanced",
-                                           "8-bit indices", "position format", "vertex layout", "skinned", "no object block"};
+                                           "8-bit indices", "position format", "vertex layout", "skinned", "no object block",
+                                           "not captured"};
 
 struct Dead {
     uint64_t frame;
@@ -389,6 +397,9 @@ struct State {
     uint32_t reasons[R_COUNT]{};
     // the structures
     std::unordered_map<Geo, Blas, GeoHash> blas;
+    std::unordered_map<uint64_t, Remembered> remembered;   // (by geometry and place, as `placed`)
+    float remembered_eye[3]{};                             // (the camera's place the frame before: a jump is another place)
+    uint64_t st_remembered = 0;
     std::unordered_map<uint64_t, Blas> skins;   // (the skinned draws' own, by geometry and which draw of it in the frame)
     uint64_t blas_bytes = 0;
     VkBuffer arena = VK_NULL_HANDLE;            // (the frame's skinned vertices, three floats each)
@@ -478,6 +489,7 @@ struct State {
     std::unordered_map<uint64_t, XfbModule> xfb_modules;   // (by program key and variant: its vertex stage with the position captured)
     std::mutex xfb_mu;
     bool xfb_scanning = false;
+    std::unordered_set<uint64_t> xfb_told;   // (the programs taken this way, each said once)
     uint64_t st_xfb = 0, st_xfb_dropped = 0;
     VkBuffer mesh_counts = VK_NULL_HANDLE;            // (each mesh draw's count, written by the GPU, read here)
     VmaAllocation mesh_counts_memory = nullptr;
@@ -1493,7 +1505,7 @@ bool xfb_patch(std::vector<uint32_t>& w) {
 }
 
 /// The asked programs' vertex stages read from the program cache, patched and made modules: on a thread of its own (the cache
-/// is read whole). A program not kept yet is asked again 600 frames on
+/// is read whole). A program not kept yet is asked again 180 frames on
 void xfb_scan(State& S) {
     std::thread([&S] {
         std::unordered_set<uint64_t> want;
@@ -1503,24 +1515,38 @@ void xfb_scan(State& S) {
                 if (!m.done) want.insert(k);
         }
         std::unordered_map<uint64_t, VkShaderModule> made;
+        std::unordered_map<uint64_t, const char*> why;   // (a wanted stage found and not made: what stopped it)
         std::mutex mu;
         program_cache_each([&](const KeptProgram& k) {
             const uint64_t id = mix(k.key, k.variant);
             if (!want.count(id)) return;
+            const auto stopped = [&](const char* what) {
+                std::lock_guard lk(mu);
+                why[id] = what;
+            };
+            bool vertex = false;
             for (const auto& st : k.stages) {
                 if (st.first != VK_SHADER_STAGE_VERTEX_BIT) continue;
+                vertex = true;
                 std::vector<uint32_t> spv = st.second;
-                if (!xfb_patch(spv)) break;
+                if (!xfb_patch(spv)) {
+                    stopped("its vertex stage's position was not found in the SPIR-V");
+                    break;
+                }
                 VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
                 mi.codeSize = spv.size() * 4, mi.pCode = spv.data();
                 VkShaderModule m{};
-                if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) break;
+                if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) {
+                    stopped("the patched module was refused");
+                    break;
+                }
                 std::lock_guard lk(mu);
                 VkShaderModule& slot = made[id];
                 if (slot) vkDestroyShaderModule(dev.device, slot, nullptr);   // (two records of one variant: the later one)
                 slot = m;
                 break;
             }
+            if (!vertex) stopped("the kept program has no vertex stage");
         });
         const uint64_t frame = texture_frame_no();
         size_t got = 0;
@@ -1528,8 +1554,16 @@ void xfb_scan(State& S) {
         for (const uint64_t id : want) {
             State::XfbModule& m = S.xfb_modules[id];
             const auto it = made.find(id);
-            if (it != made.end()) m.module = it->second, m.done = true, got++;
-            else m.retry = frame + 600;
+            if (it != made.end()) {
+                m.module = it->second, m.done = true, got++;
+                continue;
+            }
+            m.retry = frame + 180;
+            const auto w = why.find(id);
+            static std::atomic<int> told{0};
+            if (told++ < 24)
+                logf("vk: rt scene: no capturing vertex stage for program id %016llx: %s", (unsigned long long)id,
+                     w != why.end() ? w->second : "not in the program cache (this key and variant), asked again later");
         }
         S.xfb_scanning = false;
         logf("vk: rt scene: %zu of %zu vertex stages made to capture their positions (transform feedback)", got, want.size());
@@ -1554,6 +1588,7 @@ bool make_xfb(State& S) {
 /// of the particles' family: its uniform buffer 13 holds the pass's view (floats 16 to 31) and projection (32 to 47), both
 /// column major, read from the stages of the Lost Woods' falling leaves (e5d0b50dac040b67, 962f21bb3f31cb13). On the frames
 /// its bottom level is kept nothing is asked. True: taken (kept, or its capture asked for)
+void log_candidate(const NvnState& s, const Program& p, const DrawArgs& d, Reason why);
 bool xfb_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, uint64_t frame) {
     static const bool on = env_int("RX_VK_RT_XFB", 1) != 0;
     if (!on || !xfb_ok || d.mesh || !d.indexed || d.indirect || d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES || d.count < 3 ||
@@ -1588,6 +1623,10 @@ bool xfb_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, 
     x.on = true, x.pk = pk, x.corners = (uint32_t)d.count / 3 * 3 * (uint32_t)d.instances, x.ccw = s.poly.front == NVN_FRONT_FACE_CCW;
     S.xfb_pending = x;
     xfb_wanted = true;
+    if (S.xfb_told.size() < 24 && S.xfb_told.insert(p.key).second)
+        logf("vk: rt scene: a draw of a sun cascade taken by transform feedback (program id %016llx), next line:",
+             (unsigned long long)mix(p.key, p.variant)),
+            log_candidate(s, p, d, R_CAPTURE);
     return true;
 }
 
@@ -1705,6 +1744,8 @@ void begin_frame(State& S, uint64_t frame) {
     // (what the frame before drew too late for its own top level is this frame's to place)
     if (frame == S.frame + 1) S.carried = std::move(S.late);
     else S.carried.clear();
+    // (frames with no scene between: a loading screen, another area, whose models stand at the same coordinates)
+    if (frame != S.frame + 1) S.remembered.clear();
     S.late.clear(), S.geos.clear(), S.cam_block = 0, S.cascade_blocks.clear();
     S.mesh_draws.clear(), S.mesh_nth.clear(), S.mesh_arena_used = 0, S.mesh_pending = false, S.omm_arena_used = 0;
     S.xfb_used = 0;
@@ -2340,6 +2381,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     S.placed_now.clear();
     instances.reserve(S.notes.size());
     std::unordered_set<uint64_t> placed;   // (a geometry at a place once: the pre-pass and a later pass may both draw it)
+    static const bool remember = env_int("RX_VK_RT_REMEMBER", 1) != 0;
     const uint32_t gen = memory_generation();
     uint64_t scratch_used = 0, tris = 0, waiting = 0, arena_used = 0, skin_tris = 0, terrain_tris = 0, omm_scratch_used = 0;
     std::vector<VkMicromapBuildInfoEXT> micromaps;
@@ -2797,6 +2839,54 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         for (int i = 0; i < 12; i++) h = mix(h, (uint64_t)(int64_t)std::llround((double)n.m[i] * 1024.0));
         if (!placed.insert(h).second) continue;
         place(n, n.m, b.address, b.mm != VK_NULL_HANDLE && b.cut, b.shown);
+        if (remember && at < own && !n.cascade && !n.late && !n.skinned && !n.terrain) {
+            Remembered& r = S.remembered[h];
+            if (r.seen != frame) r.frames++, r.seen = frame;
+            if (r.frames == 1) r.n = n;
+        }
+    }
+    // (the static models the camera's pass has drawn and does not now: out of its view, they still stand and cast. The game
+    // culls each pass to its own view, and indoors no cascade draws what is over the camera: inside the Temple of Time the
+    // vault was in the top level only while looked at, and the sun's rays reached the floor. Kept at their place as casters
+    // (kCaster; a cutout stays one) until their memory is written again, their bottom level is gone, frames pass with no
+    // scene (a loading screen: the next area's models stand at the same coordinates) or the camera jumps. What
+    // moves is at a place for a frame and is not kept: eight frames at one place make it a thing of the world.
+    // RX_VK_RT_REMEMBER=0: only what is drawn this frame)
+    if (remember) {
+        // (the camera 30 m away from a frame to the next: a cut or a warp within the area. What was seen from the other
+        // place is let go rather than trusted)
+        float jump = 0;
+        for (int i = 0; i < 3; i++) jump += (S.cam.eye[i] - S.remembered_eye[i]) * (S.cam.eye[i] - S.remembered_eye[i]);
+        std::memcpy(S.remembered_eye, S.cam.eye, sizeof S.remembered_eye);
+        if (!(jump <= 30.0f * 30.0f)) S.remembered.clear();
+        const bool check = frame % 16 == 0;
+        for (auto it = S.remembered.begin(); it != S.remembered.end();) {
+            Remembered& r = it->second;
+            if (r.seen == frame) {
+                ++it;
+                continue;
+            }
+            const Geo& g = r.n.g;
+            const auto b = S.blas.find(g);
+            bool gone = b == S.blas.end() || !b->second.as || !b->second.built || (r.frames < 8 && frame - r.seen > 2);
+            if (!gone && check)
+                gone = memory_written_since(guest_of(g.vbuf), g.vsize, b->second.gen) ||
+                       memory_written_since(guest_of(g.ibuf), (uint64_t)g.count << g.itype, b->second.gen);
+            if (gone) {
+                it = S.remembered.erase(it);
+                continue;
+            }
+            if (r.frames >= 8 && instances.size() < 60000) {
+                b->second.used = frame;   // (its bottom level is in use: not let go)
+                if (placed.insert(it->first).second) {
+                    Note c = r.n;
+                    c.cascade = true;   // (placed as what only a cascade drew, and the camera has shown: a caster)
+                    place(c, c.m, b->second.address, b->second.mm != VK_NULL_HANDLE && b->second.cut, true);
+                    S.st_remembered++;
+                }
+            }
+            ++it;
+        }
     }
     make_materials(S, cmd);
     if (!S.mean_jobs.empty() && S.materials && make_mean(S)) {
@@ -3146,7 +3236,8 @@ VkShaderModule scene_xfb_module(const Program& p) {
 void scene_xfb_drop() {
     State& M = st();
     std::lock_guard mk(M.mu);
-    if (M.xfb_pending.on) M.mesh_nth[M.xfb_pending.pk]++, M.st_xfb_dropped++;   // (its draw's number taken all the same)
+    // (its draw's number taken all the same; a caster of a cascade the top level lacks this time: counted with those left out)
+    if (M.xfb_pending.on) M.mesh_nth[M.xfb_pending.pk]++, M.st_xfb_dropped++, M.st_cascade_left[R_CAPTURE]++;
     M.xfb_pending = {};
 }
 
@@ -3408,7 +3499,9 @@ void scene_present() {
             int cn = 0;
             for (int i = 1; i < R_COUNT; i++)
                 if (S.st_cascade_left[i]) cn += snprintf(casc + cn, sizeof casc - cn, "%s%s %.1f", cn ? ", " : "", reason_names[i], S.st_cascade_left[i] / f);
-            logf("vk: rt scene: a frame, draws of the sun's cascades left out: %s", *casc ? casc : "none");
+            logf("vk: rt scene: a frame, draws of the sun's cascades left out: %s; %.1f instances kept from when the camera drew them",
+                 *casc ? casc : "none", S.st_remembered / f);
+            S.st_remembered = 0;
         }
         std::memset(S.st_cascade_left, 0, sizeof S.st_cascade_left);
         std::memset(S.st_reasons, 0, sizeof S.st_reasons);

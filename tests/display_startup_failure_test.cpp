@@ -28,6 +28,11 @@ float hos_aspect_ratio = 16.0f / 9;
 static std::string mode;
 static unsigned loads, inits, windows, threads, offscreen, signals, sleeps, flushes, waited, prepares;
 static std::vector<std::string> logs;
+#if defined(__APPLE__)
+static const unsigned end_flushes = 1;   // (macOS: main's end after the game's thread flushes the log and marks the clean end)
+#else
+static const unsigned end_flushes = 0;
+#endif
 void hos_discord_start() {} // Inert optional IPC startup; the fixture exercises display startup only.
 int hos_crash_helper_main(int, char**) { return -1; } // (host/hos_crash_dialog.c: not a crash window's helper, the game itself)
 
@@ -106,6 +111,18 @@ static void hos_game_layout() {}   // (host/game_layout.c: the game folder's cac
 static void hos_options_choose(int, char**) {}   // (host/options_path.c: the settings file, in the user folder)
 static void driver_cache_room() {}   // (host/hos_main.c: the drivers' shader caches' size, #2033)
 static void driver_cache_folder() {}   // (host/hos_main.c: the folder __GL_SHADER_DISK_CACHE_PATH names, made)
+#if defined(__APPLE__)
+// Darwin's main keeps its startup command and environment before anything else (host/hos_relaunch.c).
+extern "C" char** environ;
+static int kept_startup, kept_argc;
+static char* const* kept_argv;
+static char* const* kept_envp;
+static int hos_relaunch_keep_startup(int argc, char* const argv[], char* const envp[]) {
+    require(!loads && !threads && !windows && !offscreen, "startup command kept after display or game work began");
+    ++kept_startup, kept_argc = argc, kept_argv = argv, kept_envp = envp;
+    return 0;
+}
+#endif
 
 #include "display_startup_actual.inc"
 
@@ -136,6 +153,10 @@ int main(int argc, char** argv) {
         try { status = app_main(app_argc, app_argv); }
         catch (const ProcessExit& exit) { status = exit.code; }
         require(game_argc == app_argc && game_argv == app_argv, "changed argument handoff");
+#if defined(__APPLE__)
+        require(kept_startup == 1 && kept_argc == app_argc && kept_argv == app_argv && kept_envp == environ,
+                "startup command and environment not kept once, before startup");
+#endif
         if (mode == "load_failure" || mode == "init_failure" || mode == "window_failure") {
             require(status == 1, "unexpected display failure did not exit nonzero");
             require(flushes == 1 && logs.size() == 1, "startup error not logged and flushed once");
@@ -148,11 +169,11 @@ int main(int argc, char** argv) {
         } else if (mode == "headless") {
             require(status == 0 && threads == 1 && offscreen == 1 && waited == 1,
                     "changed explicit headless/offscreen behavior");
-            require(!loads && !inits && !windows && !visible_window_started && !flushes,
+            require(!loads && !inits && !windows && !visible_window_started && flushes == end_flushes,
                     "explicit headless used the display");
         } else if (mode == "visible_success" || mode == "headless_zero" || path_value) {   // (HOS_HEADLESS=0: off, a window)
             require(status == 0 && threads == 1 && waited == 1 && loads && inits == 1 && windows == 1 &&
-                    visible_window_started == 1 && !offscreen && !flushes && !sleeps,
+                    visible_window_started == 1 && !offscreen && flushes == end_flushes && !sleeps,
                     "changed successful visible startup handshake");
         } else if (mode == "thread_failure") {
             require(status == 1 && !threads && !windows && !offscreen && !waited,
@@ -160,7 +181,8 @@ int main(int argc, char** argv) {
         } else if (preparing) {
             require(status == (mode == "prepare_no_vulkan" ? 3 : 0) && threads == 1 && prepares == 1,
                     "display startup intercepted the preparation worker's exit");
-            require(!loads && !inits && !windows && !visible_window_started && !offscreen && !flushes,
+            require(!loads && !inits && !windows && !visible_window_started && !offscreen &&
+                    flushes == (status == 0 ? end_flushes : 0u),
                     "shader preparation tried to use the display");
         } else throw std::runtime_error("unknown fixture case");
         std::printf("PASS %s\n", mode.c_str());

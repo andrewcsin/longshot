@@ -76,7 +76,7 @@ def source_contract():
     expected = {
         "control.c": ["ExitProcess(0);"],
         "display.c": ["ExitProcess(1);"],
-        "hos_main.c": ["ExitProcess(result);"],
+        "hos_main.c": ["ExitProcess(result);", "ExitProcess(0);"],  # the second: macOS, after the game's thread
         "hos_relaunch.c": ["ExitProcess(0);"],
         "hos_svc.c": ["ExitProcess(0);"],
         "hos_thread.c": ["ExitProcess(3);"],  # fatal: record, not a clean end

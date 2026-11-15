@@ -52,6 +52,7 @@ bool host_screen_size(uint32_t*, uint32_t*) { return false; }
 
 using DWORD = unsigned long;
 static const char *hos_options_file() { return "./longshot_options.ini"; }   // (host/options_path.c: the user folder's)
+#include "host/options_read.h"
 static char logged[256];
 static void hos_log(const char *format, ...) {
     va_list args;

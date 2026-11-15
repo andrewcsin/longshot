@@ -696,7 +696,10 @@ static void one_way(Player *tx, Player *rx, unsigned label_tx, unsigned label_rx
         if (at[k] >= LATE_MS) late++, lost_late += !got;
         else lost_early += !got;
     }
-    CHECK(late >= 5 && (drop ? lost_late <= late / 2 : lost_late == 0), "%s: from %u ms after the block none was lost (%u of %u lost); %u were lost before the sender went suspect", what, LATE_MS, lost_late, late, lost_early);
+    // With datagrams dropped, a late probe is lost when its relay copy is (30 %; the direct copy always is), so lost_late of the 13 or so is
+    // Binomial(13, 0.3): more than half of them, the bound this had, is 6 % of the time in each of the two one-way checks of a run (about 12 %
+    // of the runs failed with no fault); more than three quarters is 0.07 %. A sender that did not use the relay at all loses every one.
+    CHECK(late >= 5 && (drop ? lost_late <= late * 3 / 4 : lost_late == 0), "%s: from %u ms after the block none was lost (%u of %u lost); %u were lost before the sender went suspect", what, LATE_MS, lost_late, late, lost_early);
     CHECK(lost_early >= 8, "%s: and the block did lose some before that (%u), so the wire was blocked", what, lost_early);
     CHECK(GET(rx->dups) + GET(tx->dups) == dup_msgs && !GET(rx->wrong) && !GET(tx->wrong), "%s: none twice, none from the wrong member", what);
     CHECK(!w.saw_wait, "%s: the pair was never down", what);

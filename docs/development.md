@@ -218,7 +218,10 @@ and the recommendation) and documents it here. There are several hundred more, m
 experiments: `grep -rnE '(getenv|env_on)\("' host gpu/vk` lists them, and the comment where each is read says what it
 does. An on/off switch ("(set)" below) is on for `1` or any other value, and off when it is unset, empty, `0`, `false`,
 `off` or `no` (`env_on` in `gpu/vk/compat/longshot_env.h`, `kit.env_on` in Python); it used to be that any value turned
-one on, `0` included. A switch that takes a number or a list reads its value as it says.
+one on, `0` included. A switch that is on until it is turned off (`HOS_AUDIO=0`, `HOS_VCORES=0`) reads the same words:
+unset it keeps its default, and `0`, `false`, `off`, `no` or an empty value turn it off (`env_on_or`); that is every such
+switch of `host/`, while some of `gpu/vk`'s are still read as numbers, where only `0` is off. A switch that takes a number or a
+list reads its value as it says.
 
 `RX_VK_MESH_NOCULL=<prefix,...>` turns off the culling in the task shaders whose native code key starts with one of
 the prefixes. On a Steam Deck, `RX_VK_MESH_NOCULL=2c56dc1006942f74` avoids the same hang without leaving anything out:

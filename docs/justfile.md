@@ -24,8 +24,9 @@ repository into something a new contributor can read in one screen.
 - a recipe whose command line is not portable says so in one line instead of guessing at the shell: `build-fast` is
   POSIX only, and the guide's own PowerShell form stays in the guide.
 
-`just` is not on every machine (a Windows tester, a Test Farm agent, a CI image) and picks its shell per platform
-(`sh` where it finds one, `cmd` on Windows), which is why nothing here may hold logic. `build` uses `just` 1.59.0's
+`just` is not on every machine (a Windows tester, a Test Farm agent, a CI image) and uses `sh` on POSIX systems and
+`cmd.exe /c` on Windows, which needs no separate `sh` installation. The shell boundary is why recipe logic stays in
+scripts. `build` uses `just` 1.59.0's
 opt-in list support to double-quote each argument, preserving whitespace and brackets. Its other generic passthroughs do
 not preserve the caller's original argument quoting, and values containing double quotes or shell substitutions belong
 in the plain documented command rather than any shell recipe.
@@ -46,6 +47,8 @@ in the plain documented command rather than any shell recipe.
 
 set unstable
 set lists
+# just otherwise asks for sh on Windows; cmd.exe is always available there
+set windows-shell := ["cmd.exe", "/c"]
 
 py := env_var_or_default("PYTHON", "python")
 

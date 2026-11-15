@@ -11,6 +11,8 @@
 
 set unstable
 set lists
+# just otherwise asks for sh on Windows; cmd.exe is always available there
+set windows-shell := ["cmd.exe", "/c"]
 
 py := env_var_or_default("PYTHON", "python")
 

@@ -304,8 +304,10 @@ class Manifest(unittest.TestCase):
                                       "behaviour)")
         self.assertFalse(py["export"], "py is for the recipes, not for the commands they run")
         settings = self.manifest.get("settings") or {}
-        for key in ("shell", "windows_shell", "working_directory"):
-            self.assertIsNone(settings.get(key), "the justfile pins %s: just must pick the shell per platform" % key)
+        for key in ("shell", "working_directory"):
+            self.assertIsNone(settings.get(key), "the justfile pins %s: just must pick the POSIX shell" % key)
+        self.assertEqual(settings.get("windows_shell"), {"command": "cmd.exe", "arguments": ["/c"]},
+                         "Windows must not need sh for bare just; the tester confirmed cmd.exe /c")
         for key in ("fallback", "default_script", "dotenv_load", "dotenv_required", "ignore_comments", "lazy",
                     "positional_arguments", "guards"):
             self.assertFalse(settings.get(key), "the justfile sets [%s], which changes how a recipe runs" % key)

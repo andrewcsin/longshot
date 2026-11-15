@@ -75,13 +75,13 @@ def source_checks():
     # draw(): the order of the decisions the model makes
     d = block(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
     in_order(d, ["MeshBatchOwed mesh_owed;", "mesh_indirect_convert(cmd, d);", "writes = draw_hazards(cmd, p, s, at);",
-                 "const bool joined = p.fallback && d.mesh && mesh_bp.st.open && mesh_batch_join(cmd, p, at, writes_memory(p));",
+                 "const bool joined = p.fallback && d.mesh && mesh_bp().st.open && mesh_batch_join(cmd, p, at, writes_memory(p));",
                  "const bool recorded = !(p.fallback && d.mesh) || fallback_record(cmd, p, d);", "mesh_batch_slot = nullptr;",
                  "if (joined) mesh_batch_member(cmd);",
                  "mesh_batch_opens = p.fallback && d.mesh && !joined && mesh_batch_on() && !writes_memory(p);", "begin_pass(cmd, at);",
                  "mesh_batch_opens = false;", "cmd = mesh_batch_cmd(cmd);",
                  "const uint16_t stencil = at.depth && s.ds.st && has_stencil(at.depth_format) ? 1u << 8 : 0u;",
-                 "mesh_bp.st.draw(attachments_sampled(at), (uint16_t)(writes | stencil), writes_memory(p));", "ps.written |= writes;"],
+                 "b.st.draw(attachments_sampled(at), (uint16_t)(writes | stencil), writes_memory(p));", "ps.written |= writes;"],
              "draw()")
     tail = d[d.index("cmd = mesh_batch_cmd(cmd);"):]
     for w in ("end_pass(", "full_barrier(", "vkCmdPipelineBarrier", "vkCmdCopy", "vkCmdFill", "vkCmdDispatch", "cmd_update_buffer(",
@@ -103,13 +103,13 @@ def source_checks():
                     "desc_carry(VK_NULL_HANDLE, false)", "fallback_buffers_of(p, f)", "batch_records_of(b.st.members, f->records_bytes, r)",
                     "mesh_batch_set = *f;", "mesh_batch_set.records = r.buffer", "mesh_batch_slot = &mesh_batch_set;"], "mesh_batch_join")
     member = block(draw, "void mesh_batch_member(VkCommandBuffer cmd) {")
-    in_order(member, ["if (!mesh_batch_segment_begin()) {", "end_pass(cmd);", "mesh_bp.st.split();", "mesh_batch_owed = false;",
+    in_order(member, ["if (!mesh_batch_segment_begin()) {", "end_pass(cmd);", "mesh_bp().st.split();", "mesh_batch_owed = false;",
                       "ps.draws = 0;", "ps.sampled.clear(), ps.sampled_targets = 0, ps.written = 0;"], "mesh_batch_member")
     records = block(draw, "bool batch_records_of(int j, uint64_t bytes, BatchRecords& out) {")
     require("mesh_area::affordable(bytes, used, allowed)" in records and "VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT" in records,
             "batch_records_of: not within the allowance, or not an indirect buffer as the records are")
     bp = block(draw, "void begin_pass(VkCommandBuffer cmd, const Targets& at) {")
-    in_order(bp, ["pass_start_barrier(cmd);", "const VkCommandBuffer rec = mesh_batch_open(cmd, at, ri) ? mesh_bp.segs.back() : cmd;",
+    in_order(bp, ["pass_start_barrier(cmd);", "const VkCommandBuffer rec = mesh_batch_open(cmd, at, ri) ? mesh_bp().segs.back() : cmd;",
                   "perf_pass_begins(rec, at);", "gprof_begin(rec);", "ps.sampled.clear(), ps.sampled_targets = 0, ps.written = 0;",
                   "if (rec == cmd) vkCmdBeginRendering(cmd, &ri);", "ps.open = true;"], "begin_pass")
     op = block(draw, "bool mesh_batch_open(VkCommandBuffer cmd, const Targets& at, const VkRenderingInfo& ri) {")
@@ -117,9 +117,9 @@ def source_checks():
                   "b.ri.flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT;", "b.inh.rasterizationSamples = at.samples;",
                   "b.primary = cmd;", "if (!mesh_batch_segment_begin()) return false;", "b.st.begin();"], "mesh_batch_open")
     seg = block(draw, "bool mesh_batch_segment_begin() {")
-    in_order(seg, ["VK_COMMAND_BUFFER_LEVEL_SECONDARY", "ii.pNext = &mesh_bp.inh;",
+    in_order(seg, ["VK_COMMAND_BUFFER_LEVEL_SECONDARY", "ii.pNext = &mesh_bp().inh;",
                    "VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT | VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT",
-                   "if (!mesh_bp.segs.empty()) vkEndCommandBuffer(mesh_bp.segs.back());", "mesh_bp.segs.push_back(cb);", "draw_binds_carry(cb);"],
+                   "if (!segs.empty()) vkEndCommandBuffer(segs.back());", "segs.push_back(cb);", "draw_binds_carry(cb);"],
              "mesh_batch_segment_begin")
     emit = block(draw, "VkCommandBuffer mesh_batch_emit() {")
     in_order(emit, ["vkEndCommandBuffer(b.segs.back());", "gprof_begin(cmd);", "b.st.runs(", "vkCmdEndRendering(cmd);", "note_pass_end(cmd);",
@@ -127,15 +127,15 @@ def source_checks():
                     "vkCmdExecuteCommands(cmd, (uint32_t)(to - from), b.segs.data() + from);", "b.st.close(), b.segs.clear();"],
              "mesh_batch_emit")
     ep = block(draw, "void end_pass(VkCommandBuffer cmd) {")
-    in_order(ep, ["if (!ps.open) return;", "mesh_batch_owed = false;", "const bool batch = mesh_bp.st.open;", "if (batch) cmd = mesh_batch_emit();",
+    in_order(ep, ["if (!ps.open) return;", "mesh_batch_owed = false;", "const bool batch = mesh_bp().st.open;", "if (batch) cmd = mesh_batch_emit();",
                   "vkCmdEndRendering(cmd);", "if (batch) draw_binds_carry(cmd);", "ps.open = false;"], "end_pass")
     for head in ("void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float rgba[4], uint32_t mask) {",
                  "void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool depth_mask, uint32_t stencil,"):
         c = block(draw, head)
-        in_order(c, ["clear_after_draws(cmd);", "begin_pass(cmd, at);\n    cmd = mesh_batch_cmd(cmd);", "mesh_bp.st.draw(0, ",
+        in_order(c, ["clear_after_draws(cmd);", "begin_pass(cmd, at);\n    cmd = mesh_batch_cmd(cmd);", "mesh_bp().st.draw(0, ",
                      "vkCmdClearAttachments(cmd"], head.split("(")[0])
     owed = block(draw, "struct MeshBatchOwed {")
-    in_order(owed, ["if (!mesh_batch_owed) return;", "mesh_batch_owed = false;", "if (!mesh_bp.st.open) return;", "end_pass(mesh_bp.primary);"],
+    in_order(owed, ["if (!mesh_batch_owed) return;", "mesh_batch_owed = false;", "if (!mesh_bp().st.open) return;", "end_pass(mesh_bp().primary);"],
              "MeshBatchOwed")
     carry = block(draw, "void draw_binds_carry(VkCommandBuffer to) {")
     in_order(carry, ["last_dyn_valid = false, last_vb_valid = false, last_pipeline = VK_NULL_HANDLE;", "vertex_set.on = false, last_ib.on = false;",

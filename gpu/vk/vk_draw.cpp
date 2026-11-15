@@ -5474,7 +5474,7 @@ struct MeshBatchPass {
     VkCommandBufferInheritanceRenderingInfo inh{};   // (what each segment continues: those attachments' formats and samples)
     perf_lines::Shape shape{};                  // (RX_VK_GPU_TIMELINE=2: the pass's span, begun at the emission)
 };
-thread_local MeshBatchPass mesh_bp;
+TLS_OBJECT(mesh_bp, MeshBatchPass)   // (the thread's batch: vectors inside, so made on first use, as test_tls_objects asks)
 thread_local bool mesh_batch_opens = false;   // (draw(): its fallback draw's dispatches are recorded, and its begin_pass may open a batch)
 // (a pass end the replay without batching makes at this draw, for its argument conversion or its dispatches, not made because they went
 // before the open batch's pass: made at the draw's end unless the draw joined (its segment's virtual split is that end) or the pass ended)
@@ -5483,9 +5483,9 @@ struct MeshBatchOwed {   // (the draw's, on every way out of it)
     ~MeshBatchOwed() {
         if (!mesh_batch_owed) return;
         mesh_batch_owed = false;
-        if (!mesh_bp.st.open) return;
+        if (!mesh_bp().st.open) return;
         perf_lines::why(perf_lines::PassEnd::MeshFallback);
-        end_pass(mesh_bp.primary);
+        end_pass(mesh_bp().primary);
     }
 };
 struct MeshBatchTally {   // (draw_mesh_batch_report)
@@ -5523,12 +5523,14 @@ int mesh_batch_most() {
 }
 /// The command buffer a draw or a clear in the open pass records into: the batch's segment where cmd is its primary
 VkCommandBuffer mesh_batch_cmd(VkCommandBuffer cmd) {
-    return mesh_bp.st.open && cmd == mesh_bp.primary ? mesh_bp.segs.back() : cmd;
+    const MeshBatchPass& b = mesh_bp();
+    return b.st.open && cmd == b.primary ? b.segs.back() : cmd;
 }
 /// Whether a fallback draw's argument conversion may be recorded into cmd before the open batch's pass, which then stays open: cmd is its
 /// primary and no draw of the pass may write memory (the game's records the conversion reads)
 bool mesh_batch_holds(VkCommandBuffer cmd) {
-    return mesh_bp.st.holds() && cmd == mesh_bp.primary;
+    const MeshBatchPass& b = mesh_bp();
+    return b.st.holds() && cmd == b.primary;
 }
 /// A segment begun and made the one recorded: a secondary command buffer of the recording slot's pool, continuing the pass's rendering
 /// (false: none could be had)
@@ -5552,14 +5554,15 @@ bool mesh_batch_segment_begin() {
     }
     const VkCommandBuffer cb = r.batch_cbs[r.batch_used];
     VkCommandBufferInheritanceInfo ii{VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO};
-    ii.pNext = &mesh_bp.inh;
+    ii.pNext = &mesh_bp().inh;
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT | VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;
     bi.pInheritanceInfo = &ii;
     if (vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) return false;
     r.batch_used++;
-    if (!mesh_bp.segs.empty()) vkEndCommandBuffer(mesh_bp.segs.back());   // (the segment before it is complete)
-    mesh_bp.segs.push_back(cb);
+    std::vector<VkCommandBuffer>& segs = mesh_bp().segs;
+    if (!segs.empty()) vkEndCommandBuffer(segs.back());   // (the segment before it is complete)
+    segs.push_back(cb);
     draw_binds_carry(cb);   // (a secondary command buffer begins with nothing bound)
     return true;
 }
@@ -5569,7 +5572,7 @@ bool mesh_batch_open(VkCommandBuffer cmd, const Targets& at, const VkRenderingIn
     if (!mesh_batch_opens || cmd != rec_cmd || !cur || at.has_block_images || (!at.n && !at.depth) || !mesh_batch_on() ||
         !desc_carry(VK_NULL_HANDLE, false))
         return false;
-    MeshBatchPass& b = mesh_bp;
+    MeshBatchPass& b = mesh_bp();
     for (int i = 0; i < 8; i++) {
         b.ca[i] = i < (int)ri.colorAttachmentCount ? ri.pColorAttachments[i] : VkRenderingAttachmentInfo{};
         b.cf[i] = i < at.n && at.color_view[i] ? at.color_format[i] : VK_FORMAT_UNDEFINED;
@@ -5601,7 +5604,7 @@ bool mesh_batch_open(VkCommandBuffer cmd, const Targets& at, const VkRenderingIn
 /// work begins (pass_start_barrier). The last run's rendering is left for end_pass to end (and what draws find bound, carried into the
 /// primary after it: draw_binds_carry). Returns the primary, whatever command buffer end_pass was given (the primary or a segment)
 VkCommandBuffer mesh_batch_emit() {
-    MeshBatchPass& b = mesh_bp;
+    MeshBatchPass& b = mesh_bp();
     const VkCommandBuffer cmd = b.primary;
     vkEndCommandBuffer(b.segs.back());   // (the earlier segments were ended as the next began)
     if (perf_timeline_on()) [[unlikely]] {   // (PerfInstr T1: the span of the batch's emitted passes, labelled with its first program)
@@ -5630,9 +5633,10 @@ VkCommandBuffer mesh_batch_emit() {
 void mesh_batch_recording_begun(RecordingRes& r) {
     if (r.batch_pool) vkResetCommandPool(dev.device, r.batch_pool, 0);
     r.batch_used = 0;
-    if (mesh_bp.st.open) {
-        logf_at(log_error, "vk: mesh batch: a batch left open at a recording's begin (%zu segments): not drawn", mesh_bp.segs.size());
-        mesh_bp.st.close(), mesh_bp.segs.clear();
+    MeshBatchPass& b = mesh_bp();
+    if (b.st.open) {
+        logf_at(log_error, "vk: mesh batch: a batch left open at a recording's begin (%zu segments): not drawn", b.segs.size());
+        b.st.close(), b.segs.clear();
     }
     mesh_batch_owed = false;
 }
@@ -5824,7 +5828,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, bool lead = false) {
     const VkRenderingInfo ri = ps.lead.info();
     // (MeshBatch: the fallback draw's pass opened in a segment, its rendering begun in cmd at the emission. The span and the gprof pass
     // asked of the segment are none (neither knows it): mesh_batch_emit begins them in cmd)
-    const VkCommandBuffer rec = mesh_batch_open(cmd, at, ri) ? mesh_bp.segs.back() : cmd;
+    const VkCommandBuffer rec = mesh_batch_open(cmd, at, ri) ? mesh_bp().segs.back() : cmd;
     if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_pass_begins(rec, at);
     gprof_begin(rec);
     ps.draws = 0, ps.format0 = at.n ? at.color_format[0] : at.depth_format;
@@ -6492,7 +6496,7 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
     begin_pass(cmd, at, why == load_clear::Why::Folded);
     cmd = mesh_batch_cmd(cmd);   // (MeshBatch: in the open batch's segment)
     if (!rect.extent.width || !rect.extent.height) return;
-    mesh_bp.st.draw(0, (uint16_t)(1u << index), false);   // (MeshBatch: a write of an attachment the segments before sampled: mesh_batch.h)
+    mesh_bp().st.draw(0, (uint16_t)(1u << index), false);   // (MeshBatch: a write of an attachment the segments before sampled: mesh_batch.h)
     st_clears++, pass().clears++;
     if (perf_lines::lines()) [[unlikely]]
         perf_cleared(index, rect, lw, lh, mask == 0xF, at.color_format[index], at.samples, at.color[index], why);
@@ -6551,7 +6555,7 @@ void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool dep
     begin_pass(cmd, at, why == load_clear::Why::Folded);
     cmd = mesh_batch_cmd(cmd);   // (MeshBatch: in the open batch's segment)
     if (!rect.extent.width || !rect.extent.height) return;
-    mesh_bp.st.draw(0, 1u << 8, false);   // (MeshBatch: a write of an attachment the segments before sampled: mesh_batch.h)
+    mesh_bp().st.draw(0, 1u << 8, false);   // (MeshBatch: a write of an attachment the segments before sampled: mesh_batch.h)
     if (why == load_clear::Why::Folded) {   // (their LOAD_OP_CLEAR: the pass's vkCmdBeginRendering is held, pass_settle)
         pass().lead.fold_depth_stencil((aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0, (aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0, d,
                                        stencil & 0xFF);
@@ -6947,7 +6951,7 @@ void end_pass(VkCommandBuffer cmd) {
     pass_settle(ps);   // (MacPerf #7: a pass of leading whole clears only begins, with them as its load ops, and ends)
     mesh_batch_owed = false;   // (MeshBatch: the pass end this draw owed is this one)
     // (MeshBatch: a batch's pass emitted into its primary first; then the rendering ended there, and what the segments had bound carried)
-    const bool batch = mesh_bp.st.open;
+    const bool batch = mesh_bp().st.open;
     if (batch) cmd = mesh_batch_emit();
     vkCmdEndRendering(cmd);
     if (batch) draw_binds_carry(cmd);
@@ -8409,7 +8413,7 @@ uint16_t attachments_sampled(const Targets& at) {
 /// (draw_mesh_batch_report)
 bool mesh_batch_join(VkCommandBuffer cmd, const Program& p, const Targets& at, bool writes) {
     using mesh_batch::Refuse;
-    MeshBatchPass& b = mesh_bp;
+    MeshBatchPass& b = mesh_bp();
     const Pass& ps = pass();
     bool same = ps.open && ps.depth == at.depth_view && ps.n == at.n && ps.width == at.width && ps.height == at.height;
     for (int i = 0; i < at.n && same; i++) same = ps.color[i] == at.color_view[i];
@@ -8437,7 +8441,7 @@ void mesh_batch_member(VkCommandBuffer cmd) {
         end_pass(cmd);
         return;
     }
-    mesh_bp.st.split();
+    mesh_bp().st.split();
     mesh_batch_owed = false;   // (the virtual split is the pass end its conversion and dispatches made without batching)
     ps.draws = 0;
     ps.sampled.clear(), ps.sampled_targets = 0, ps.written = 0;
@@ -10592,7 +10596,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     // (MeshBatch: a fallback draw while a batch is open joins it, its conversion and dispatches before the pass, into a records set of its
     // own (mesh_batch_join); one that does not ends the pass where it would without batching: in fallback_record)
-    const bool joined = p.fallback && d.mesh && mesh_bp.st.open && mesh_batch_join(cmd, p, at, writes_memory(p));
+    const bool joined = p.fallback && d.mesh && mesh_bp().st.open && mesh_batch_join(cmd, p, at, writes_memory(p));
     const bool recorded = !(p.fallback && d.mesh) || fallback_record(cmd, p, d);
     mesh_batch_slot = nullptr;
     if (!recorded) {
@@ -10614,9 +10618,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         mesh_batch_opens = false;
     }
     cmd = mesh_batch_cmd(cmd);   // (MeshBatch: the open batch's draws go into its segment)
-    if (mesh_bp.st.open) {   // (MeshBatch: what it samples, writes (stencil too) and may write against the segments before: mesh_batch.h)
+    if (MeshBatchPass& b = mesh_bp(); b.st.open) {   // (MeshBatch: what it samples, writes (stencil too) and may write against the segments before: mesh_batch.h)
         const uint16_t stencil = at.depth && s.ds.st && has_stencil(at.depth_format) ? 1u << 8 : 0u;
-        mesh_bp.st.draw(attachments_sampled(at), (uint16_t)(writes | stencil), writes_memory(p));
+        b.st.draw(attachments_sampled(at), (uint16_t)(writes | stencil), writes_memory(p));
     }
     widen8_drawn(cmd, p);   // (Widen8: whether this draw may write memory, once a range was widened for the pass)
     probe_draw(s, p, ps.draws);   // (longshot: RX_VK_PROBE)

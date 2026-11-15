@@ -41,19 +41,14 @@ def main():
         tmp = Path(tmp)
         (tmp / "longshot_options.ini").write_bytes(("resolution=3\ncoop=1\ncoop_name=first\ncoop_server=%s\ncoop_name=Link\r\n"
                                                     "coop_port=4000" % relay).encode())
-        exe = str(tmp / "longshot").replace("\\", "\\\\")
+        options = str(tmp / "longshot_options.ini").replace("\\", "\\\\")
         fixture = r'''#define _CRT_SECURE_NO_WARNINGS
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#define MAX_PATH 260
-typedef unsigned long DWORD;
 static int fails;
 #define CHECK(x, ...) do { if (!(x)) { fails++; fprintf(stderr, "FAIL: "); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
-static DWORD hos_game_path_a(char *out, DWORD size) {   /* (host/hos_paths.h: the game's path; the options file is beside it) */
-    snprintf(out, size, "%s", "''' + exe + r'''");
-    return (DWORD)strlen(out);
-}
+static const char *hos_options_file(void) { return "''' + options + r'''"; }   /* (host/options_path.c: the options file) */
 ''' + fn + r'''
 int main(void) {
     static const char relay[] = "''' + relay + r'''";

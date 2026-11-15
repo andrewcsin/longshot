@@ -101,18 +101,19 @@ class Gateway:
 
 
 class Fixture:
-    def __init__(self, exe, gateway, host=False, setting="1", ini="0", override=None, join=False):
+    def __init__(self, exe, gateway, host=False, setting="1", ini="0", override=None, join=False, ice=False):
         env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_COOP")}
         env["HOS_COOP_PORTMAP_TEST_GATEWAY"] = gateway.endpoint if override is None else override
         if setting is not None:
             env["HOS_COOP_PORTMAP"] = setting
-        self.proc = subprocess.Popen([str(exe), "join" if join else "host" if host else "direct", ini], env=env,
+        self.proc = subprocess.Popen([str(exe), "join" if join else "host" if host else "ice" if ice else "direct", ini], env=env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      text=True, bufsize=1)
         self.lines = queue.Queue()
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
         self.status, self.state = "", None
+        self.external, self.released, self.elapsed = None, None, None   # (the direct paths' flavour: its answer, release, and what a release cost)
         self.logs = ""
         self.closed = False
 
@@ -132,6 +133,12 @@ class Fixture:
                 self.status = line[7:]
             elif line.startswith("STATE "):
                 self.state = int(line[6:])
+            elif line.startswith("EXTERNAL "):
+                self.external = None if line == "EXTERNAL none" else line[9:]
+            elif line.startswith("RELEASED "):
+                self.released = int(line[9:])
+            elif line.startswith("ELAPSED "):
+                self.elapsed = int(line[8:])
             elif line == "DONE":
                 return self.status
 
@@ -348,6 +355,136 @@ class PortmapTests(unittest.TestCase):
         logs = f.close()
         self.assertNotIn("hosting on this PC", logs)
         self.assertNotIn("UDP mapping", logs)
+        self.assertFalse(g.packets)
+
+    # ---- the same mapper for the direct paths' ICE socket (coop_portmap_new_direct): its own words, the returned port and
+    # ---- never an address in a status or a log line, and a removal that does not hold the session's thread
+
+    def test_ice_pcp_offers_the_returned_address_and_writes_none_down(self):
+        g, f = self.pair(ice=True)
+        status = f.until("is mapped to this game")
+        self.assertEqual(status, "direct paths: router UDP port 45678 is mapped to this game; offered to accepted members")
+        self.assertEqual(f.external, "8.8.4.4:45678")
+        (request, _), = g.maps()
+        self.assertEqual(struct.unpack_from("!H", request, 40)[0], 24690)   # the socket's own port, as it was given
+        self.assertEqual(struct.unpack_from("!I", request, 4)[0], 300)
+        logs = f.close()
+        self.assertIn("direct paths: PCP UDP mapping, lease 300 seconds; renewed while the direct paths are open", logs)
+        self.assertIn("direct paths: UDP mapping removal confirmed by the gateway", logs)
+        self.assertNotIn("hosting", logs)
+        self.assertNotIn("8.8.4.4", logs + status)
+
+    def test_ice_nat_pmp(self):
+        g, f = self.pair(ice=True, mode="pmp")
+        f.until("is mapped to this game")
+        self.assertEqual(f.external, "8.8.4.4:45678")
+        self.assertEqual([len(b) for b, _ in g.packets], [60, 2, 12])
+        logs = f.close()
+        self.assertIn("direct paths: NAT-PMP UDP mapping, lease 300 seconds", logs)
+        self.assertNotIn("8.8.4.4", logs)
+        self.assertEqual(len(g.maps(True)), 1)
+
+    def test_ice_private_answers_are_not_offered(self):
+        for ip in ("10.4.5.6", "192.168.1.1", "100.64.0.1", "127.0.0.1", "203.0.113.1"):
+            with self.subTest(ip=ip):
+                g, f = self.pair(ice=True, address=ip)
+                self.assertEqual(f.until("not offered"), "direct paths: the router's answer is private/shared/non-public; not offered")
+                self.assertIsNone(f.external)
+                self.assertNotIn(ip, f.close())
+
+    def test_ice_failures_say_the_relay_carries_the_game(self):
+        for mode in ("refuse", "pmp-refuse", "pmp-address-refuse"):
+            with self.subTest(mode=mode):
+                g, f = self.pair(ice=True, mode=mode)
+                f.until("refused")
+                self.assertEqual(f.status, "direct paths: gateway refused automatic mapping; the relay carries the game")
+                self.assertIsNone(f.external)
+                logs = f.close()
+                self.assertNotIn("manual forwarding", logs + f.status)
+                self.assertNotIn("hosting", logs)
+        g, f = self.pair(ice=True, mode="silent")
+        for now in (0, 4000, 12000, 30000, 31000, 33000, 36000):
+            f.command("step %d" % now)
+            time.sleep(.02)
+        self.assertEqual(f.status, "direct paths: gateway mapping timed out; the relay carries the game")
+        self.assertIsNone(f.external)
+        logs = f.close()
+        self.assertIn("direct paths: UDP mapping removal requested; no confirmation", logs)
+        self.assertNotIn("manual forwarding", logs)
+
+    def test_ice_release_asks_removal_and_does_not_wait_for_it(self):
+        g, f = self.pair(ice=True)
+        f.until("is mapped to this game")
+        g.mode = "silent"   # (a gateway that never answers the removal)
+        f.command("release 1000")
+        self.assertLess(f.elapsed, 60)   # (a thread that waited for the reply would be held up to 100 ms)
+        self.assertEqual(f.released, 0)
+        self.assertIsNone(f.external, "a mapping being removed is not offered")
+        end = time.monotonic() + 3
+        while not g.maps(True) and time.monotonic() < end:
+            time.sleep(.01)
+        self.assertEqual(len(g.maps(True)), 1)
+        f.command("step 1050")
+        self.assertEqual(f.released, 0)
+        f.command("step 1101")
+        self.assertEqual(f.released, 1)
+        self.assertIn("direct paths: UDP mapping removal requested; no confirmation", f.close())
+        first, delete = g.maps()[0][0], g.maps(True)[0][0]
+        self.assertEqual(delete[24:36], first[24:36], "the removal carries the creation's nonce")
+        self.assertEqual(struct.unpack_from("!H", delete, 40)[0], 24690)
+        self.assertEqual(len(g.maps()), 1, "nothing was asked for again")
+
+    def test_ice_release_confirmed_by_the_gateway(self):
+        g, f = self.pair(ice=True)
+        f.until("is mapped to this game")
+        f.command("release 1000")
+        end = time.monotonic() + 3
+        while not f.released and time.monotonic() < end:
+            f.command("step 1001")
+            time.sleep(.01)
+        self.assertEqual(f.released, 1)
+        self.assertIn("direct paths: UDP mapping removal confirmed by the gateway", f.close())
+        self.assertEqual((len(g.maps()), len(g.maps(True))), (1, 1))
+
+    def test_ice_release_with_nothing_asked_is_over_at_once(self):
+        g, f = self.pair(ice=True)
+        f.command("release 0")   # (never stepped: no socket, nothing was asked of the gateway)
+        self.assertEqual(f.released, 1)
+        f.close()
+        self.assertFalse(g.packets)
+
+    def test_ice_release_of_an_unanswered_creation_still_asks_removal(self):
+        g, f = self.pair(ice=True, mode="silent")
+        f.command("step 0")
+        end = time.monotonic() + 3
+        while not g.maps() and time.monotonic() < end:
+            time.sleep(.01)
+        f.command("release 10")
+        end = time.monotonic() + 3
+        while not g.maps(True) and time.monotonic() < end:
+            time.sleep(.01)
+        self.assertEqual(len(g.maps(True)), 1)
+        f.command("step 111")
+        self.assertEqual(f.released, 1)
+
+    def test_ice_expired_lease_is_not_offered(self):
+        g, f = self.pair(ice=True, lifetime=8)
+        f.until("is mapped to this game")
+        self.assertEqual(f.external, "8.8.4.4:45678")
+        g.mode = "silent"
+        f.command("step 5000")   # (the renewal is asked and not answered: the lease still holds)
+        self.assertEqual(f.external, "8.8.4.4:45678")
+        f.command("step 9000")
+        self.assertIsNone(f.external)
+        self.assertEqual(f.status, "direct paths: the router's mapping expired; no mapped address is offered")
+
+    def test_ice_off_makes_no_mapper(self):
+        g, f = self.pair(ice=True, setting="0")
+        self.assertEqual(f.command(), "")
+        self.assertIsNone(f.external)
+        self.assertEqual(f.released, 1)
+        f.command("release 5")
+        f.close()
         self.assertFalse(g.packets)
 
 

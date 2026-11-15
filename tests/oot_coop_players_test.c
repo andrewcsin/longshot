@@ -586,10 +586,10 @@ static uint64_t give_piece(uint64_t eu, unsigned slot, const char *name, unsigne
     return actor;
 }
 static int equip_refuse;
-/* every piece requested: its kind and name; armour pieces land in the armour link of their kind (the game's table: kind 8 in link slot 1, 9 in 2, 7 in 5) */
+/* every piece requested: its kind and name; armour pieces land in the armour link of their kind (seen in a game: kind 8 in link 1, 9 in 2, 7 in 0) */
 static struct { unsigned kind; char name[64]; } equipped[16];
 static int equipped_n;
-static unsigned armour_link(unsigned kind) { return 8 + (kind == 8 ? 1 : kind == 9 ? 2 : 5); }
+static unsigned armour_link(unsigned kind) { return 8 + (kind == 8 ? 1 : kind == 9 ? 2 : 0); }
 static void fake_equip(Ctx *c) {
     calls[FN_EQUIP]++;
     const unsigned kind = (unsigned)c->x[1];
@@ -1512,9 +1512,9 @@ static void outfit_receiver(void) {
     eu = outfit_body(&child, -1, NULL);
     CHECK(calls[FN_EQUIP] == 1 && equipped[0].kind == 7 && !strcmp(equipped[0].name, "Armor_Child_Mask_Bunny") && !strcmp(worn_at(eu, armour_link(7)), "Armor_Child_Mask_Bunny"));
     child.mask = COOP_MASK_GERUDO, outfit_send(&child), frame(200), frame(16), frame(16);
-    CHECK(calls[FN_OUTFIT_REMOVE] == 1 && removed_slot[0] == 5 && calls[FN_EQUIP] == 2 && !strcmp(equipped[1].name, "Armor_Child_Mask_Gerudo"));
+    CHECK(calls[FN_OUTFIT_REMOVE] == 1 && removed_slot[0] == 0 && calls[FN_EQUIP] == 2 && !strcmp(equipped[1].name, "Armor_Child_Mask_Gerudo"));
     child.mask = COOP_MASK_NONE, outfit_send(&child), frame(200), frame(16), frame(16);
-    CHECK(calls[FN_OUTFIT_REMOVE] == 2 && removed_slot[1] == 5 && calls[FN_EQUIP] == 2 && !*worn_at(eu, armour_link(7)));
+    CHECK(calls[FN_OUTFIT_REMOVE] == 2 && removed_slot[1] == 0 && calls[FN_EQUIP] == 2 && !*worn_at(eu, armour_link(7)));
     /* without the routine that removes a piece nothing of the outfit is asked, and the sword and shield go on as before */
     CoopPos plain = {.flags = COOP_POS_IN_WORLD | COOP_POS_ADULT, .area = "Forest", .pos = {7, 5, 9}, .tunic = COOP_TUNIC_ZORA, .sword = COOP_SWORD_MASTER};
     eu = outfit_body(&plain, FN_OUTFIT_REMOVE, NULL);

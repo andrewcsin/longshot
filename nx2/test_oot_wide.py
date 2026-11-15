@@ -32,6 +32,7 @@ def main():
 typedef struct { uint64_t x[32]; uint8_t vreg[32][16]; } Ctx;
 static uint8_t memory[4096];
 float hos_aspect_ratio;
+volatile float hos_ui_qx, hos_ui_qy;
 uint32_t hos_output_size(int height) { return height ? 1440 : 2560; }
 void hos_log(const char *fmt, ...) { va_list args; va_start(args, fmt); vprintf(fmt, args); puts(""); va_end(args); }
 static uint32_t recomp_load32(Ctx *c, uint64_t p) { (void)c; uint32_t v; memcpy(&v, memory + p, 4); return v; }
@@ -120,6 +121,8 @@ int main(void) {
         const float x[4]={2.0f/3840,0,0,0}, y[4]={3,2.0f/2160,5,7}, sentinel[4]={11,13,17,19};
         memcpy(c.vreg[1],x,16);memcpy(c.vreg[4],y,16);memcpy(c.vreg[5],sentinel,16);
         memset(memory,0,sizeof memory);
+        // Projection lane preservation; planner policy is exercised by test_hud_layout.
+        hos_ui_qx=shape>1?1/shape:1;hos_ui_qy=shape<1?shape:1;
         hud(&c);
         float result[4];memcpy(result,c.vreg[4],16);
         for (int k=0;k<4;++k) eq(result[k],y[k]*(shape<1?shape:1));
@@ -132,22 +135,22 @@ int main(void) {
         block[32]=block[34]=3840;block[33]=block[35]=2160;
         for (unsigned j=0;j<sizeof windows/sizeof windows[0];++j) {
             const float next=(float)windows[j][0]/windows[j][1], ratio=next/(16.0f/9.0f);
-            assert(oot_ui_squeeze((unsigned char*)block,sizeof block,next));
+            assert(oot_ui_squeeze((unsigned char*)block,sizeof block,ratio>1?1/ratio:1,ratio<1?ratio:1));
             eq(block[0],x[0]*(ratio>1?1/ratio:1)*OOT_UI_MARK);
             eq(block[5],y[1]*(ratio<1?ratio:1));
             eq(block[21],-block[5]);
             float kept[36];memcpy(kept,block,sizeof block);
-            assert(oot_ui_squeeze((unsigned char*)block,sizeof block,next));
+            assert(oot_ui_squeeze((unsigned char*)block,sizeof block,ratio>1?1/ratio:1,ratio<1?ratio:1));
             assert(!memcmp(kept,block,sizeof block));
         }
         // Full-screen canvases and unrelated buffers stay unchanged.
         block[0]=block[16]=2.0f/3840;
         float kept[36];memcpy(kept,block,sizeof block);
-        assert(!oot_ui_squeeze((unsigned char*)block,sizeof block,aspect));
+        assert(!oot_ui_squeeze((unsigned char*)block,sizeof block,1,1));
         assert(!memcmp(kept,block,sizeof block));
-        assert(!oot_ui_squeeze((unsigned char*)block,sizeof block,0));
-        assert(!oot_ui_squeeze((unsigned char*)block,sizeof block,NAN));
-        assert(!oot_ui_squeeze((unsigned char*)block,128,aspect));
+        assert(!oot_ui_squeeze((unsigned char*)block,sizeof block,0,1));
+        assert(!oot_ui_squeeze((unsigned char*)block,sizeof block,NAN,1));
+        assert(!oot_ui_squeeze((unsigned char*)block,128,1,1));
     }
     const HosWideSize four_k = hos_wide_window_size(3840,2160,2160);
     assert(four_k.picture == ((uint64_t)2160 << 32 | 3840));

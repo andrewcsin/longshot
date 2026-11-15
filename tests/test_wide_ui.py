@@ -33,6 +33,9 @@ typedef struct { uint64_t x[32]; uint64_t vreg[32][2]; } Ctx;
 #define BASE 0x10000000ull
 static unsigned char mem[0x40000];
 volatile float hos_wide_squeeze, hos_wide_ratio;
+int hos_wide_window;
+static float live_aspect;
+float hos_wide_aspect(void) { return live_aspect; }
 static uint64_t recomp_load8(Ctx *c, uint64_t a) { (void)c; if (a < BASE || a >= BASE + sizeof mem) return 0; return mem[a - BASE]; }
 static uint64_t recomp_load32(Ctx *c, uint64_t a) { uint32_t v; (void)c; if (a < BASE || a + 4 > BASE + sizeof mem) return 0; memcpy(&v, mem + (a - BASE), 4); return v; }
 static uint64_t recomp_load64(Ctx *c, uint64_t a) { uint64_t v; (void)c; if (a < BASE || a + 8 > BASE + sizeof mem) return 0; memcpy(&v, mem + (a - BASE), 8); return v; }

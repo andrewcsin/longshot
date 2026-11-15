@@ -32,6 +32,8 @@
 #include <string.h>
 
 extern volatile float hos_wide_ratio;
+extern int hos_wide_window;
+float hos_wide_aspect(void);
 
 enum {
     LAYOUT_RES = 0xf8, RES_NAME = 0x18, RES_PANE_NAMES = 0x20,   /* (the layout file's UIL header: its name, its panes') */
@@ -521,7 +523,7 @@ static void plan(void) {
     if (changed && hos_wide_ui_force < 2) hos_wide_ui_force = 2;
 }
 
-/* The HUD's layout for the picture's shape (hos_wide_ratio: 0 at 16:9, the game's own). G is 16:9, r the picture's ratio.
+/* The HUD's layout for the picture's shape (live in Window; hos_wide_ratio otherwise: 0 at 16:9). G is 16:9, r the picture's ratio.
 
    - The HUD keeps its 16:9 size, the size the game made it for: scaled with the picture's height as at 16:9, never
      stretched. What sits at a side or corner of its 16:9 canvas moves out to the screen's side (a wider screen) or in to it
@@ -563,7 +565,7 @@ void hos_wide_ui_tick(void) {
         hud_max = env_ratio("HOS_HUD_MAX_RATIO", HUD_MAX), hud_full = env_ratio("HOS_HUD_FULL_RATIO", HUD_FULL);
         for (int i = 0; i < 8; i++) last[i] = NAN;
     }
-    const float r = hos_wide_ratio;
+    const float r = hos_wide_window ? hos_wide_aspect() : hos_wide_ratio;
     const int hud = !(env && *env && atoi(env) == 0);
     float qx = 0.0f, qy = 0.0f, fit = 1.0f, ex = 0.0f, ey = 0.0f;
     if (r > GAME * 1.001f) {   /* (wider: the middle 16:9 at the height's scale, as before) */
@@ -692,4 +694,11 @@ void hos_wide_ui_size(Ctx *c, uint64_t pane) {
     float v;
     if (n->wide != 1.0f && n->wide > 0.0f) memcpy(&v, c->vreg[0], 4), v *= n->wide, memcpy(c->vreg[0], &v, 4);
     if (n->tall != 1.0f && n->tall > 0.0f) memcpy(&v, c->vreg[1], 4), v *= n->tall, memcpy(c->vreg[1], &v, 4);
+}
+
+/* Cached Window canvases must use the very same scales as the pane plan, not a
+   second fit-to-width policy in the renderer. Asked on the presenting thread. */
+void hos_wide_ui_scale(float out[2]) {
+    out[0] = hos_ui_qx > 0.0f ? hos_ui_qx : 1.0f;
+    out[1] = hos_ui_qy > 0.0f ? hos_ui_qy : 1.0f;
 }

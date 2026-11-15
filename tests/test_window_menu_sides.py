@@ -2,10 +2,14 @@
 import argparse
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN_ALL_ARGS = ["--cc", "clang", "--cxx", "{cxx}"]
+sys.path.insert(0, str(ROOT / "tests"))
+from test_wide_ui import FIXTURE_HEAD
+
 RUN_ALL_SKIP = {"windows": "compiles the Linux POSIX host shim"}
 
 
@@ -56,6 +60,8 @@ int main() {
         hos_wide_resize(2448,1848);
         const WideSides narrow = wide_sides();
         assert(narrow.x0 == 0 && narrow.side == 0);
+        extern volatile uint32_t hos_wide_keep_mask;
+        assert(!(hos_wide_keep_mask & 2u));
         assert(hos_wide_ratio == jitter);
     }
 }
@@ -64,10 +70,19 @@ int main() {
         work = Path(temp)
         fixture, obj, exe = work / "test.cpp", work / "wide.o", work / "test"
         fixture.write_text(source)
+        planner = "".join(line for line in (ROOT / "host/hos_wide_ui.c").read_text().splitlines(keepends=True)
+                          if not line.startswith("#include"))
+        head = FIXTURE_HEAD.replace("volatile float hos_wide_squeeze, hos_wide_ratio;", "extern volatile float hos_wide_squeeze, hos_wide_ratio;")
+        head = head.replace("int hos_wide_window;", "extern int hos_wide_window;").replace(
+            "static float live_aspect;\nfloat hos_wide_aspect(void) { return live_aspect; }", "float hos_wide_aspect(void);")
+        ui, ui_obj = work / "ui.c", work / "ui.o"
+        ui.write_text(head + planner + "\nextern volatile uint32_t hos_wide_keep_mask;\nA64Fn a64_lookup(uint64_t addr) { (void)addr; return NULL; }\n")
+        subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                        "-c", str(ui), "-o", str(ui_obj)], check=True)
         subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-D_GNU_SOURCE",
                         "-I", str(ROOT / "host/posix"), "-c", str(ROOT / "host/hos_wide.c"), "-o", str(obj)], check=True)
         subprocess.run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT),
-                        str(fixture), str(obj), "-pthread", "-lm", "-o", str(exe)], check=True)
+                        str(fixture), str(obj), str(ui_obj), "-pthread", "-lm", "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
     print("PASS: live host margin reaches blurred/black menu sides; 16:9 restores without bars; DLSS ratio fixed")
 

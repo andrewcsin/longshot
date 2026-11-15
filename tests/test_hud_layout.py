@@ -97,11 +97,16 @@ static void frame(void) {
     place(lroot, 0, 0, 0); place(lguide, lroot, 1600, -900); lgx = px, lgy = py;   /* (the text box's button guide) */
 }
 static void at(float ratio) {
-    hos_wide_ratio = ratio;
+    live_aspect = ratio;
+    if (!hos_wide_window) hos_wide_ratio = ratio;
     hos_wide_squeeze = ratio > 0.0f ? (ratio > 16.0f / 9.0f ? (16.0f / 9.0f) / ratio : 1.0f) : 0.0f;
     for (int i = 0; i < 6; i++) { hos_wide_ui_tick(); frame(); }
 }
-int main(void) {
+int main(int argc, char **argv) {
+    (void)argv;
+    hos_wide_window = argc > 1;
+    /* Window's startup render targets stay wide throughout every live shape below. */
+    if (hos_wide_window) hos_wide_ratio = 32.0f / 9.0f;
     layout_named(STATUS, "PlayerStatus_00"), layout_named(PLUS, "Test_Menu_00"), layout_named(FADE, "LoadingFade_00");
     sroot = pane_at(STATUS, 0, "RootPane", 0, 0, 0);
     hearts = pane_at(STATUS, 1, "P_Hearts_00", 500, 120, 1);
@@ -200,7 +205,7 @@ int main(void) {
     CHECK(near(ix, 1650 + ex) && near(iy, -880 - ey) && (ix + 80.0f) * hos_ui_qx <= 1920.0f && (-iy + 80.0f) * hos_ui_qy <= 1080.0f);
 
     {   /* the loading icon whole on the screen at every shape the game offers, 5:4 to 48:9, and an odd window */
-        const float shapes[] = {1280.0f / 1024.0f, 4.0f / 3.0f, 1.5f, 1.6f, 1366.0f / 1000.0f, 2560.0f / 1080.0f,
+        const float shapes[] = {2448.0f / 1848.0f, 1280.0f / 1024.0f, 4.0f / 3.0f, 1.5f, 1.6f, 1366.0f / 1000.0f, 2560.0f / 1080.0f,
                                 3440.0f / 1440.0f, 2.4f, 32.0f / 9.0f, 48.0f / 9.0f};
         for (int s = 0; s < (int)(sizeof shapes / sizeof shapes[0]); s++) {
             at(shapes[s]);
@@ -269,7 +274,7 @@ def check(cond, what):
         raise SystemExit("FAIL: " + what)
 
 
-def build_run(cc, src, tag):
+def build_run(cc, src, tag, args=()):
     with tempfile.TemporaryDirectory(prefix="hud-layout-") as tmp:
         c = Path(tmp) / (tag + ".c")
         exe = Path(tmp) / tag
@@ -277,7 +282,7 @@ def build_run(cc, src, tag):
         built = subprocess.run([cc, "-std=c11", "-O1", "-Wall", "-Wno-unused-function", "-o", str(exe), str(c), "-lm"],
                                capture_output=True, text=True)
         check(built.returncode == 0, tag + " did not compile:\n" + built.stdout + built.stderr)
-        run = subprocess.run([str(exe)], capture_output=True, text=True)
+        run = subprocess.run([str(exe), *args], capture_output=True, text=True)
         check(run.returncode == 0, tag + " failed:\n" + run.stdout + run.stderr)
         print(run.stdout.strip())
 
@@ -298,6 +303,7 @@ def main():
     check(decl in body, "the host file no longer declares " + decl.strip())
     body = body.replace(decl, "", 1)
     build_run(a.cc, FIXTURE_HEAD + body + FIXTURE_MAIN, "plan")
+    build_run(a.cc, FIXTURE_HEAD + body + FIXTURE_MAIN, "live-plan", ("window",))
 
     head = FIXTURE_HEAD.replace("volatile float hos_wide_squeeze, hos_wide_ratio;", "volatile float hos_wide_squeeze;")
     site = (SITE_MAIN.replace("SITE", oot_wide.HUD).replace("FADES", "0x%xULL" % oot_wide.KEEP_VTABLES[2])

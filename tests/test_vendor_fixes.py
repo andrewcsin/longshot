@@ -297,10 +297,6 @@ def check_cache_fixes(cxx, headers):
           "RX_VK_PCACHE_LOAD is applied where the files are read" % len(devices))
 
 
-if __name__ == "__main__":
-    main()
-
-
 # (the Apple drivers' decisions together: make_profile cut from vk_shader.cpp and seg_variants_on from vk_draw.cpp, run with the
 # real vk_vendor.h on made-up devices. MoltenVK keeps every fix made for it. KosmicKrisp (Mesa's driver on Metal 4: nullDescriptor,
 # its own NIR to MSL, no SPIRV-Cross) gets only TexOrder's stored reads and image barriers of them: TO-01 with the flag off read a

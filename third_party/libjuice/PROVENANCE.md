@@ -1,6 +1,8 @@
 libjuice 1.7.4, a UDP Interactive Connectivity Establishment (ICE) library by Paul-Louis Ageneau, kept for co-op's optional
 direct connections between players: it finds a UDP path between two games, with the STUN-answering relay and the sealed
-PATH messages that carry its candidates as described in the co-op design. Nothing in the runtime links it yet.
+PATH messages that carry its candidates as described in the co-op design. The game links it: nx2/build.py builds it into the game and
+host/coop_ice_juice.c, the ICE backend of the path layer (host/coop_path.c; hos_main.c hands both to coop_set_direct), is the one
+host file that includes its header. It runs only when coop_direct is probe or on; off, the default, creates no agent.
 
 Upstream: https://github.com/paullouisageneau/libjuice, release tag v1.7.4 (commit b89c792e3612faf2f12cf35bcc56857313a06be3,
 2026-09-27), https://github.com/paullouisageneau/libjuice/releases/tag/v1.7.4

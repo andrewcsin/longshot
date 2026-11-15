@@ -784,6 +784,9 @@ Shader::Profile make_profile() {
     // (longshot) gathers nudged by 1/512 of a texel on AMD's and Intel's drivers, as Eden and Lichii have it (device_policy.h
     // gather_offset, RX_VK_GATHER_OFFSET read there; in the cache's stamp)
     p.need_gather_subpixel_offset = dev.policy.gather_offset;
+    // (longshot) MoltenVK: no expression SPIRV-Cross forwards nests deeper than Metal's compiler takes (msl_depth.h; in the
+    // cache's stamp)
+    p.bound_forwarded_depth = dev.driver_id == VK_DRIVER_ID_MOLTENVK;
     p.min_ssbo_alignment = storage_binding_align();   // (at least 16: vk_internal.h)
     return p;
 }
@@ -1797,6 +1800,12 @@ uint64_t translator_stamp() {
     if (profile().materialize_image_reads) {
         const uint32_t image_reads = 0x726f7264u;   // ("rord")
         add(&image_reads, sizeof image_reads);
+    }
+    // (longshot) and the nesting bound for MoltenVK (make_profile, msl_depth.h): only then, as the f16 word, so that other GPUs
+    // keep their caches
+    if (profile().bound_forwarded_depth) {
+        const uint32_t msl_depth = 0x6d736c64u;   // ("msld")
+        add(&msl_depth, sizeof msl_depth);
     }
     // (RX_VK_GP_, not RX_VK_GP: that took RX_VK_GPL with it, which changes no translation, and switching the stage libraries on
     // threw the whole program cache away. What the libraries are good for is the prepare's second stamp, vk_draw.cpp warmed_stamp)

@@ -126,6 +126,11 @@ struct Profile {
     bool has_broken_spirv_subgroup_shuffle{};
     bool has_broken_spirv_fragment_shuffle{};   // (Lichii #273: AMD's proprietary driver, fragment stages only)
     bool need_mesh_num_workgroups{};   // (RADV before Mesa 26.2.5: reserve mesh grid-size registers)
+    /// (longshot) MoltenVK: Metal's compiler refuses source nesting more than 256 brackets, and SPIRV-Cross prints a value used
+    /// once inside its user's expression, so a long chain of them failed a pipeline: EmitSPIRV bounds the nesting of the finished
+    /// module (backend/spirv/msl_depth.h BoundForwardedDepth). Set by vk_shader.cpp make_profile on MoltenVK only; the translator
+    /// stamp gets a word for it only when it is on. Off, nothing reads it: the same SPIR-V byte for byte
+    bool bound_forwarded_depth{};
     u32 max_subgroup_size{};
 
     u32 gl_max_compute_smem_size{};

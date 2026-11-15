@@ -119,6 +119,10 @@ IR::Value append(IR::Block& b, IR::Opcode op, std::initializer_list<IR::Value> a
     return IR::Value{&*b.PrependNewInst(b.end(), op, args, flags)};
 }
 
+/// (tests/test_msl_depth.py: seg_shader_ir <folder> --msl-depth emits every module with Profile::bound_forwarded_depth, on a tree
+/// that has it)
+bool msl_depth_mode = false;
+
 /// What vk_shader.cpp make_profile tells the translator (the device's own answers set to this Mac's: MoltenVK on an M4 Max)
 Profile renderer_profile() {
     Profile p{};
@@ -148,6 +152,9 @@ Profile renderer_profile() {
     p.warp_size_potentially_larger_than_guest = false;
     p.max_subgroup_size = 32;
     p.min_ssbo_alignment = 16;
+#if __has_include("shader_recompiler/backend/spirv/msl_depth.h")
+    p.bound_forwarded_depth = msl_depth_mode;
+#endif
     return p;
 }
 
@@ -2527,11 +2534,13 @@ void tex_read_order(const Profile& renderer) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // (argv[2]: --msl-depth (MslDepth), or else the presence programs (NullShader))
     if (argc != 2 && argc != 3) {
-        std::fprintf(stderr, "usage: seg_shader_ir <output folder> [presence programs (NullShader)]\n");
+        std::fprintf(stderr, "usage: seg_shader_ir <output folder> [presence programs (NullShader) | --msl-depth]\n");
         return 2;
     }
     out_dir = argv[1];
+    msl_depth_mode = argc == 3 && std::strcmp(argv[2], "--msl-depth") == 0;
     std::filesystem::create_directories(out_dir);
     using Kind = SegEntry::Kind;
     try {
@@ -2695,7 +2704,7 @@ int main(int argc, char** argv) {
         }
 #endif
 #ifdef NULL_SHADER
-        null_shader(renderer, native_fadd, narrow, argc == 3 ? argv[2] : nullptr);
+        null_shader(renderer, native_fadd, narrow, argc == 3 && !msl_depth_mode ? argv[2] : nullptr);
         msl_arrayptr(renderer, narrow);
         tex_read_order(renderer);
 #endif

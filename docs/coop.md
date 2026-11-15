@@ -495,6 +495,14 @@ keeps) is read whole from `longshot_options.ini`, and that text inside such a li
 Wire byte counts in diagnostics are bounded by `COOP_MAX_DGRAM` and printed as `unsigned`, so the same source and
 fixtures pass Microsoft's printf-format checking without changing the format attribute or requiring GNU stdio.
 
+`tests/test_coop_soak.py` soaks the session layer for a short while through both relays (`tests/soak_coop.py` drives
+`tests/coop_soak_test.c`: real sessions in one process, the script or the hosted relay's code as another): 40 joins and
+leaves with acceptance, messages and reliable events, the relay killed and started again with and without sessions that keep
+their room, the relay's limit on rooms, and (libjuice over loopback) a direct pair at each join. Threads, files, sockets and
+heap of the sessions, and the relay's tables, must end where they began. The long runs (500 cycles, 50 restarts, members that
+vanish without a goodbye, a full room of eight restarting, names, ThreadSanitizer) are `tests/soak_coop.py` by hand; its
+docstring has the options.
+
 Besides what they compile and run, the protocol, session, progress and menu tests check in the source where the pieces
 are wired in (the build, the game's start and its ways out, the present, the save mount, the menu's interface and the
 host's table). The menu tests use scripted input and a simulated session; they do not cover a real window's events,

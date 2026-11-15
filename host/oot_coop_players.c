@@ -44,8 +44,8 @@
    before it is followed. On another build of the game than e0f3ccfa, or when one of the routines is not in the
    image, the other players are not shown and one line says so.
 
-   Switches: HOS_COOP_PLAYERS=1, or coop_players=1 in longshot_options.ini (the environment wins; 0, off, no or false
-   is off, gpu/vk/compat/longshot_env.h): the other players are shown. Off, a game on the known build still says its
+   Switches: the other players are shown unless HOS_COOP_PLAYERS=0 or coop_players=0 in longshot_options.ini says not (the
+   environment wins; 0, off, no or false is off, gpu/vk/compat/longshot_env.h). Off, a game on the known build still says its
    map and state only with signed permission and accepted context. Without that permission or with co-op off, a
    never-active update returns before guest reads; an active adapter only retires its own existing actors.
    HOS_COOP_PLAYERS_ACTOR=<child>[,<adult>] is a local diagnostic override, never a network-selected actor.
@@ -1024,7 +1024,7 @@ int hos_coop_overlay_snapshot(MkwVkCoopOverlay *out, int labels) {
 void hos_oot_coop_players_start(void) {
     if (__atomic_load_n(&P.on, __ATOMIC_ACQUIRE)) return;
     const char *e = getenv("HOS_COOP_PLAYERS"), *names = getenv("HOS_COOP_PLAYERS_ACTOR"), *test = getenv("HOS_COOP_PLAYERS_TEST");
-    const int show = e ? !env_value_off(e) : hos_ini_option("coop_players", 0) != 0;   /* (as host/oot_coop.c reads HOS_COOP) */
+    const int show = e ? !env_value_off(e) : hos_ini_option("coop_players", 1) != 0;   /* (on unless one says no; as host/oot_coop.c reads HOS_COOP) */
     int known = !strcmp(hos_main_build_id, PLAYERS_BUILD);
     for (size_t i = 0; known && i < sizeof game_fns / sizeof game_fns[0]; i++) known = a64_lookup(game_fns[i]) != NULL;
     if (!known) {

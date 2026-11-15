@@ -175,6 +175,16 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   handle and static topology and compares each triangle draw with the pipeline it binds: a `vk: fans on MoltenVK` line
   with the frame statistics and at close counts the fans (polygons among them), those drawn wrong either way (0 with the
   key), the pipelines drawn both ways and the pipelines built as fans. Other drivers print nothing.
+- **Indirect fans of more than one record on MoltenVK** (`fan_indirect.h`): MoltenVK 1.4.2 converts all of an indirect
+  fan draw's records into one temporary index buffer, each record's 3(n−2) triangle indices from its own first index
+  (first vertex for a plain draw), a thread a record (`MVKCmdDraw.mm:731`, `:1052`, `:1122-1211`), so records closer
+  than that write over each other's indices and are drawn from them. So on MoltenVK such a draw is recorded as one
+  `vkCmdDraw(Indexed)Indirect` a record, record i read from its own address (a count draw's records rewritten first,
+  `count_draws.h`, also where the device has `drawIndirectCount`); each MoltenVK command has its own temporary, so each
+  record is drawn as MoltenVK draws it alone. A program that reads the draw index keeps its one call (a call a record
+  would give every record draw index 0), logged at error level. Each record then costs what one MoltenVK fan call costs
+  (a compute dispatch that restarts the Metal render pass, two for a plain draw, and a 128 Ki-index temporary). A
+  `vk: indirect fans on MoltenVK` line with the frame statistics counts them. Other drivers record and print as before.
 - **The VRAM mirror** (`vk_memory.cpp`, TOTK's): pools bound as buffers get a device-local copy at the next
   submission; CPU-written pages are copied in at each submission's first use, GPU writes go back to guest memory at
   its end. `RX_VK_MIRROR=0` turns it off, `RX_VK_MIRROR_MB` (3072) is its budget.

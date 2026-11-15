@@ -26,6 +26,7 @@ flowchart LR
   L --> SP[spirv-fixtures] --> WV[windows-vulkan]
   T & SP --> AI[linux-appimage]
   TP[third-party]
+  GS[guide-screenshots]
   subgraph rel ["main and v* tags only"]
     RV[release-version] --> RL[release-linux] & RW[release-windows] --> RS[release-stage]
     RS --> SG["release-sign (release-signing)"] --> PB["release-publish (forgejo-bot, one at a time)"]
@@ -33,6 +34,8 @@ flowchart LR
   T & B & SP & AI & WB & WV & TP --> RV
   PB --> G[gate]
 ```
+
+`guide-screenshots` mirrors Forgejo's `guide-screenshots.yml` (the guide images and local UI source review, its two regression tests) and, like `lint` and `third-party`, runs on every PR and main push.
 
 On a PR the release box is absent and `gate` waits for the checks. A red check on main stops the nightly before anything is signed.
 

@@ -4,6 +4,7 @@ workflows:
     jobs:
       - lint
       - third-party
+      - guide-screenshots
       - test-linux:
           requires: [lint]
       - spirv-fixtures:
@@ -58,6 +59,7 @@ workflows:
           requires:
             - lint
             - third-party
+            - guide-screenshots
             - test-linux
             - spirv-fixtures
             - linux-appimage

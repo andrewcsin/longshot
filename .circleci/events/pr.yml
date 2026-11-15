@@ -4,6 +4,7 @@ workflows:
     jobs:
       - lint
       - third-party
+      - guide-screenshots
       - test-linux:
           requires: [lint]
           filters: >-
@@ -42,6 +43,7 @@ workflows:
           requires:
             - lint
             - third-party
+            - guide-screenshots
             - test-linux
             - builder-cli
             - spirv-fixtures

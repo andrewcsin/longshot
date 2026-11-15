@@ -8,6 +8,9 @@ workflows:
       - third-party:
           name: fork-third-party
           requires: [fork-lint]
+      - guide-screenshots:
+          name: fork-guide-screenshots
+          requires: [fork-lint]
       - fork-test-linux:
           requires: [fork-lint]
           filters: pipeline.parameters.tests or pipeline.parameters.full
@@ -38,6 +41,7 @@ workflows:
           requires:
             - fork-lint
             - fork-third-party
+            - fork-guide-screenshots
             - fork-test-linux
             - fork-builder-cli
             - fork-spirv-fixtures

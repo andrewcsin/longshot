@@ -1096,8 +1096,10 @@ An ordinary start, including after a crash, always selects the normal saves and
 keeps interrupted copies for recovery. A bad ticket stops before any save mounts;
 start again normally. Failed copying or restarting cannot replace normal saves.
 The original and working copy remain on disk; no automatic pruning or import.
-New copies refuse at 16 retained sessions, 64 MiB, 4096 entries or an unsupported
-path. Close the game before removing an unwanted temporary folder.
+New copies refuse at 16 retained sessions, 64 MiB (counting the copies already kept), 4096 entries or an unsupported
+path. A refusal says why on the Co-op tab's own line under the room status ("Copy refused: a link, junction or file
+with two names is in the save."), and no copy is started. Close the game before removing an unwanted
+temporary folder.
 
 Links, junctions, reparse points and multiply-linked files are refused. Windows
 uses UTF-8 to wide paths, exclusive file access and non-replacing renames; Linux

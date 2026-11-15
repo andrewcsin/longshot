@@ -132,12 +132,12 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   a full-screen triangle for channel masks); a target the fragment shader does not write keeps its texels (write
   mask 0); duplicate attachments are left unattached; draws without targets get the viewport's area.
 - **Count draws** (an indirect draw with a count buffer) go to `vkCmdDraw(Indexed)IndirectCount` where the device has
-  `drawIndirectCount`. Where it has not (MoltenVK 1.4.2, whose two functions are empty: the draws were dropped), their
-  records are rewritten first (`count_draws.h`, `shaders/count_draws.comp`): outside the pass, between two full barriers,
-  a dispatch copies the records under the count the GPU reads into the recording's arena and zeroes the rest up to
-  maxDrawCount, which a plain `vkCmdDraw(Indexed)Indirect` then draws, each record with its own draw index. A pass break
+  `drawIndirectCount`. On macOS where it has not (MoltenVK 1.4.2, whose two functions are empty: the draws were dropped),
+  their records are rewritten first (`count_draws.h`, `shaders/count_draws.comp`): outside the pass, between two full
+  barriers, a dispatch copies the records under the count the GPU reads into the recording's arena and zeroes the rest up
+  to maxDrawCount, which a plain `vkCmdDraw(Indexed)Indirect` then draws, each record with its own draw index. A pass break
   a count draw; a `vk: count draws` line with the frame statistics counts them (`RX_VK_COUNT_REWRITE=1`: the rewrite on a
-  device with the feature too, to compare).
+  device with the feature too, to compare). Windows and Linux call the driver's count draw on every device, as before.
 - **Descriptors**: one set in Eden's order, pushed (`VK_KHR_push_descriptor`) when it fits (on MoltenVK not a set with a
   storage buffer table or a stage with more than 8 storage images and storage texel buffers, `vk_vendor.h`
   `set_for_tables`: Metal takes 8 read_write textures a function outside an argument buffer; nor a program whose SPIR-V

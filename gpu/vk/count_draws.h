@@ -6,7 +6,8 @@
 // maxDrawCount). Then a plain vkCmdDraw(Indexed)Indirect draws maxDrawCount records from the arena. A zero record has
 // instanceCount 0: it draws nothing. Record i is drawn with draw index i in both forms, and its words (counts, firsts, vertex
 // offset, first instance) are the game's own, so the draws are the ones the count draw makes. The records past n are never read,
-// as the specification says. Devices with the feature are not touched: the rewrite is asked of drawIndirectCount alone.
+// as the specification says. Devices with the feature are not touched: the rewrite is asked of drawIndirectCount alone, and on
+// macOS only (vk_draw.cpp count_rewrite_on; Windows and Linux give count draws to the driver as before).
 // This header holds what the CPU decides (the dispatches, their bindings and push constants); the shader's own work is
 // shaders/count_draws_record.glsl, compiled into the shader and into tests/count_draws_test.cpp.
 #pragma once

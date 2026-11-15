@@ -8098,11 +8098,16 @@ void upscale_stub_demands(const NvnState& s, DemandList& out) {
 // the recording's arena (count_rewrite, at draw()'s pre-pass point), then drawn as a plain indirect draw of maxDrawCount records.
 // Counted for the frame statistics (draw_count_report): how many, how large their maxDrawCount, how many were indexed, had 8-bit
 // indices (which MoltenVK widens to the index pool's end) or were tessellated (MoltenVK's indirect tessellation temporaries), and
-// how many passes they broke. Devices with the feature record what they did before; they print nothing of this ----
+// how many passes they broke. Devices with the feature record what they did before; they print nothing of this. On macOS only
+// (MoltenVK's empty count draws): every other system gives a count draw to the driver's vkCmdDraw*IndirectCount, as before ----
 namespace {
 bool count_rewrite_on() {
+#if defined(__APPLE__)
     static const bool forced = env_on("RX_VK_COUNT_REWRITE");   // (on a device with the feature too: to compare the two there)
     return count_draws::rewrite(dev.vk12.drawIndirectCount == VK_TRUE, forced);
+#else
+    return false;   // (Windows and Linux: the driver's count draw, as before)
+#endif
 }
 struct CountTally {
     std::atomic<int64_t> draws{0}, indexed{0}, index8{0}, tess{0}, breaks{0}, lost{0}, dispatches{0};

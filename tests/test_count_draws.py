@@ -4,9 +4,9 @@ functions, so every such draw was dropped). No game or GPU required.
 Runs tests/count_draws_test.cpp: the rewrite shader's own code (shaders/count_draws_record.glsl) and count_draws.h's plan, on the CPU,
 over every count from 0 to past maxDrawCount, strides, offsets, alignments, indexed and not, and dispatches split by range and group
 limits. Then checks that the SPIR-V header is made from count_draws.comp as it is now (when glslangValidator is here), that the
-shader's push constants are count_draws::Push's, and the renderer's source: the rewrite asked of drawIndirectCount alone, made at
-draw()'s pre-pass point (after the segment gathers, before the pass begins) between two full barriers, the driver's count draws
-reached only without it, the report with the frame statistics and the device line.
+shader's push constants are count_draws::Push's, and the renderer's source: the rewrite asked of drawIndirectCount alone and on macOS
+only, made at draw()'s pre-pass point (after the segment gathers, before the pass begins) between two full barriers, the driver's
+count draws reached only without it, the report with the frame statistics and the device line (macOS only too).
 
 python -I -B tests/test_count_draws.py [--cxx c++]
 """
@@ -69,6 +69,11 @@ def main():
     on = function(draw_src, "bool count_rewrite_on() {")
     if "count_draws::rewrite(dev.vk12.drawIndirectCount == VK_TRUE, forced)" not in on or 'env_on("RX_VK_COUNT_REWRITE")' not in on:
         raise SystemExit("count_rewrite_on: not asked of drawIndirectCount alone (or RX_VK_COUNT_REWRITE)")
+    apple, _, rest = on.partition("#if defined(__APPLE__)\n")
+    mac, _, other = rest.partition("#else\n")
+    if "count_draws::rewrite(" not in mac or other.split("#endif", 1)[0].strip().split(";", 1)[0] != "return false" or \
+            "count_draws::rewrite(" in apple:
+        raise SystemExit("count_rewrite_on: the rewrite is not macOS's alone (elsewhere the driver's count draw, as before)")
     rewrite = function(draw_src, "bool count_rewrite(VkCommandBuffer cmd,")
     for part in ("seg_arena_take((uint64_t)max_draws * record, align)", "count_draws::window(cnt.offset, 4, align)",
                  "vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cp.layout, 0, 3, w);",
@@ -112,8 +117,12 @@ def main():
     if not report.lstrip().split("\n", 2)[1].strip() == "if (!count_rewrite_on()) return;":
         raise SystemExit("draw_count_report: it prints where the device draws count draws itself")
     main_src = (VK / "vk_main.cpp").read_text(encoding="utf-8")
-    if "if (!f12.drawIndirectCount)\n        logf(\"vk: no drawIndirectCount:" not in main_src:
+    said = main_src.find("if (!f12.drawIndirectCount)\n        logf(\"vk: no drawIndirectCount:")
+    if said < 0:
         raise SystemExit("vk_main.cpp: a device without drawIndirectCount is not said")
+    if main_src.rfind("#if defined(__APPLE__)", 0, said) < main_src.rfind("#endif", 0, said) or \
+            main_src.find("#endif", said) > main_src.find("dev.vk13 = f13;", said):
+        raise SystemExit("vk_main.cpp: a device without drawIndirectCount is said off macOS too (no rewrite there)")
 
     with tempfile.TemporaryDirectory(prefix="count-draws-") as tmp:
         glslang = shutil.which("glslangValidator")

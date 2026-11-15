@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 static long checks = 0, failures = 0;
 #define CHECK(c)                                                                \
@@ -69,9 +70,99 @@ static void needs() {
     }
 }
 
+// ---- the fix: convert against Vulkan's primitive assembly, written here from the specification's formulas
+struct Prim {
+    uint32_t v[3];
+    uint32_t n;      // corners
+    uint32_t last;   // its LAST-mode provoking vertex (NVN's)
+};
+/// Vulkan's primitives of topology t over positions [b, b + m) (one run), as positions, in Vulkan's vertex order
+static void assemble(Topo t, uint32_t b, uint32_t m, std::vector<Prim>& out) {
+    const auto tri = [&](uint32_t a, uint32_t c, uint32_t e, uint32_t last) { out.push_back({{b + a, b + c, b + e}, 3, b + last}); };
+    const auto line = [&](uint32_t a, uint32_t c, uint32_t last) { out.push_back({{b + a, b + c, 0}, 2, b + last}); };
+    switch (t) {
+    case Topo::Tris:
+        for (uint32_t i = 0; 3 * i + 3 <= m; i++) tri(3 * i, 3 * i + 1, 3 * i + 2, 3 * i + 2);
+        break;
+    case Topo::TriStrip:
+        for (uint32_t i = 0; i + 3 <= m; i++) tri(i, i + (1 + i % 2), i + (2 - i % 2), i + 2);
+        break;
+    case Topo::TriFan:
+        for (uint32_t i = 0; i + 3 <= m; i++) tri(i + 1, i + 2, 0, i + 2);
+        break;
+    case Topo::Lines:
+        for (uint32_t i = 0; 2 * i + 2 <= m; i++) line(2 * i, 2 * i + 1, 2 * i + 1);
+        break;
+    case Topo::LineStrip:
+        for (uint32_t i = 0; i + 2 <= m; i++) line(i, i + 1, i + 1);
+        break;
+    default:
+        break;
+    }
+}
+
+static void lists() {
+    const Topo all[] = {Topo::Points, Topo::Lines, Topo::LineStrip, Topo::Tris, Topo::TriStrip, Topo::TriFan, Topo::LinesAdj,
+                        Topo::LineStripAdj, Topo::TrisAdj, Topo::TriStripAdj, Topo::Patches, Topo::Quads};
+    for (const Topo t : all) {
+        const bool conv = t == Topo::Tris || t == Topo::TriStrip || t == Topo::TriFan || t == Topo::Lines || t == Topo::LineStrip;
+        CHECK(convertible(t) == conv);
+        if (conv) CHECK(list_topology(t) == (t == Topo::Lines || t == Topo::LineStrip ? 1u : 3u));
+    }
+    CHECK(restart_value(0) == 0xFFu && restart_value(1) == 0xFFFFu && restart_value(2) == 0xFFFFFFFFu);
+    uint32_t seed = 777;
+    const auto rnd = [&] { return seed = seed * 1664525u + 1013904223u; };
+    long gap = 0;
+    for (const Topo t : {Topo::Tris, Topo::TriStrip, Topo::TriFan, Topo::Lines, Topo::LineStrip})
+        for (int itype = 0; itype < 3; itype++)
+            for (int restart = 0; restart < 2; restart++)
+                for (int indexed = 0; indexed < 2; indexed++)
+                    for (uint32_t n = 0; n < 60; n++)
+                        for (int trial = 0; trial < (n < 12 ? 40 : 6); trial++) {
+                            if (!indexed && (restart || itype)) continue;
+                            const uint32_t rv = restart_value(itype);
+                            std::vector<uint32_t> idx(n);
+                            for (uint32_t i = 0; i < n; i++) {
+                                idx[i] = indexed ? rnd() % rv : i;   // (never the restart value by chance)
+                                if (indexed && restart && rnd() % 7 == 0) idx[i] = rv;    // (runs of every length, restarts in a row)
+                                if (indexed && !restart && rnd() % 31 == 0) idx[i] = rv;  // (restart off: all ones is an index)
+                            }
+                            const auto src = [&](uint32_t i) { return idx[i]; };
+                            std::vector<uint32_t> got;
+                            const uint64_t w = convert(t, n, src, restart != 0, rv, [&](uint32_t v) { got.push_back(v); });
+                            CHECK(w == got.size());
+                            CHECK(got.size() <= list_bound(n));
+                            // Vulkan's primitives: the runs between restart positions (restart on), or the whole
+                            std::vector<Prim> want;
+                            uint32_t start = 0;
+                            for (uint32_t i = 0; restart && i < n; i++)
+                                if (idx[i] == rv) assemble(t, start, i - start, want), start = i + 1;
+                            assemble(t, start, n - start, want);
+                            const uint32_t corners = list_topology(t) == 3 ? 3 : 2;
+                            CHECK(got.size() == want.size() * corners);
+                            if (got.size() != want.size() * corners) continue;
+                            for (size_t k = 0; k < want.size(); k++) {
+                                const Prim& p = want[k];
+                                const uint32_t* g = &got[k * corners];
+                                CHECK(g[0] == idx[p.last]);   // (the last vertex first: what Vulkan's FIRST mode then takes)
+                                // the same primitive: a rotation of Vulkan's order (the winding kept), a line reversed
+                                bool same = false;
+                                for (uint32_t r = 0; r < corners; r++) {
+                                    bool eq = true;
+                                    for (uint32_t c = 0; c < corners; c++) eq &= g[c] == idx[p.v[(c + r) % corners]];
+                                    same |= eq;
+                                }
+                                CHECK(same);
+                                gap += idx[p.v[0]] != idx[p.last];   // (drawn as it is, FIRST mode takes another vertex)
+                            }
+                        }
+    CHECK(gap > 0);
+}
+
 int main() {
     classes();
     needs();
+    lists();
     std::printf("%ld checks, %ld failures\n", checks, failures);
     std::printf(failures ? "FAILED\n" : "ALL PASS\n");
     return failures ? 1 : 0;

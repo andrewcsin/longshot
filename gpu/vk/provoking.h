@@ -98,4 +98,71 @@ inline uint32_t generics(const std::bitset<512>& m) {
     }
     return out;
 }
+
+// ---- (the fix for direct draws) A direct draw whose pipeline depends on the provoking vertex, on a device without
+// provokingVertexLast, is drawn as the list Vulkan would assemble from it, each primitive's vertices rotated so that its LAST vertex
+// (NVN's, Vulkan's LAST mode) comes first: Vulkan's default FIRST mode then takes NVN's vertex. A rotation is cyclic, so each
+// triangle keeps its winding (front face, culling); a line is reversed. The primitives and their order are the draw's own.
+
+/// Whether draw() draws t as such a list: triangles, strips, fans, lines and line strips. Not points (one vertex), patches (the
+/// tessellator's output order is implementation-defined) or quads (draw()'s own triangles, which IndirectQuads orders)
+constexpr bool convertible(Topo t) {
+    return t == Topo::Tris || t == Topo::TriStrip || t == Topo::TriFan || t == Topo::Lines || t == Topo::LineStrip;
+}
+/// The list t is drawn as: VkPrimitiveTopology's number (3 TRIANGLE_LIST, 1 LINE_LIST)
+constexpr uint32_t list_topology(Topo t) {
+    return t == Topo::Lines || t == Topo::LineStrip || t == Topo::LinesAdj || t == Topo::LineStripAdj ? 1u : 3u;
+}
+/// The most indices convert writes for n positions (a strip's or fan's n - 2 triangles take 3 each)
+constexpr uint64_t list_bound(uint64_t n) { return 3 * n; }
+/// The index that restarts a draw of 8-, 16- or 32-bit indices (itype 0, 1, 2): Vulkan's, all ones
+constexpr uint32_t restart_value(int itype) { return itype == 0 ? 0xFFu : itype == 1 ? 0xFFFFu : 0xFFFFFFFFu; }
+
+/// Positions [0, n) of a draw of topology t as the list with each primitive's last vertex first. src(i): the index at position i
+/// (the game's index, or i itself for a draw without indices). restart: a position whose index is restart_value ends the run of
+/// primitives before it and starts a new one after it, as Vulkan's primitive restart (draw() enables it for indexed strips, fans and
+/// the adjacency topologies, dynamic_state). out(v): each index in order. Returns how many were written. Vulkan's primitives, k
+/// counted from a run's first position, and their LAST-mode provoking vertex (VK_EXT_provoking_vertex; OpenGL's table 13.2):
+///   triangles  (3k, 3k+1, 3k+2) last 3k+2                            -> (3k+2, 3k, 3k+1)
+///   strip      even (k, k+1, k+2), odd (k, k+2, k+1) last k+2      -> even (k+2, k, k+1), odd (k+2, k+1, k)
+///   fan        (k+1, k+2, 0) last k+2                                -> (k+2, 0, k+1)
+///   lines      (2k, 2k+1) last 2k+1                                  -> (2k+1, 2k)
+///   line strip (k, k+1) last k+1                                     -> (k+1, k)
+template <class Src, class Out>
+uint64_t convert(Topo t, uint32_t n, Src&& src, bool restart, uint32_t restart_value, Out&& out) {
+    uint64_t written = 0;
+    const auto emit = [&](uint32_t v) { out(v), written++; };
+    const auto run = [&](uint32_t b, uint32_t m) {   // (positions [b, b + m): one run of primitives)
+        const auto s = [&](uint32_t k) { return src(b + k); };
+        switch (t) {
+        case Topo::Tris:
+            for (uint32_t k = 0; k + 3 <= m; k += 3) emit(s(k + 2)), emit(s(k)), emit(s(k + 1));
+            break;
+        case Topo::TriStrip:
+            for (uint32_t k = 0; k + 3 <= m; k++)
+                if (k % 2 == 0) emit(s(k + 2)), emit(s(k)), emit(s(k + 1));
+                else emit(s(k + 2)), emit(s(k + 1)), emit(s(k));
+            break;
+        case Topo::TriFan:
+            for (uint32_t k = 0; k + 3 <= m; k++) emit(s(k + 2)), emit(s(0)), emit(s(k + 1));
+            break;
+        case Topo::Lines:
+            for (uint32_t k = 0; k + 2 <= m; k += 2) emit(s(k + 1)), emit(s(k));
+            break;
+        case Topo::LineStrip:
+            for (uint32_t k = 0; k + 2 <= m; k++) emit(s(k + 1)), emit(s(k));
+            break;
+        default:
+            break;
+        }
+    };
+    uint32_t start = 0;
+    for (uint32_t i = 0; restart && i < n; i++)
+        if (src(i) == restart_value) {
+            run(start, i - start);
+            start = i + 1;
+        }
+    run(start, n - start);
+    return written;
+}
 } // namespace provoking

@@ -72,12 +72,43 @@ def check_source():
     if "dev.provoking_vertex = dev.provoking_vertex && pv.provokingVertexLast;" not in (VK / "vk_main.cpp").read_text(encoding="utf-8"):
         raise SystemExit("vk_main.cpp: dev.provoking_vertex is no longer provokingVertexLast")
 
-    # every draw draw() records is counted: each census_draw is followed by provoking_note, and there are the five sites
+    # every draw draw() records is counted by the topology the game drew: each census_draw is followed by provoking_note, five sites
     body = function(draw_src, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {", "draw (vk_draw.cpp)")
     sites = body.count("census_draw(s, p.key)")
-    noted = body.count("census_draw(s, p.key), provoking_note(s, p, d, topo);")
+    noted = body.count("census_draw(s, p.key), provoking_note(s, p, d, game_topo);")
     if sites != 5 or noted != sites:
         raise SystemExit("draw(): %d census_draw sites, %d of them counted for the provoking vertex (expected 5 and 5)" % (sites, noted))
+
+    # the fix: made only without provokingVertexLast, before the pipeline is chosen (the list's), drawn from the stream in its place
+    lst = function(draw_src, "ProvokingList provoking_list(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, "
+                             "VkPrimitiveTopology topo) {", "provoking_list (vk_draw.cpp)")
+    if first_statement(lst) != "if (dev.provoking_vertex) return {};":
+        raise SystemExit("provoking_list: its first statement is not the provokingVertexLast gate")
+    for want in ("if (d.mesh || d.indirect || d.prim == NVN_DRAW_PRIMITIVE_QUADS || d.count <= 0) return {};",
+                 "if (!provoking::convertible(t)) return {};", "if (st.vk_stage == VK_SHADER_STAGE_GEOMETRY_BIT) return {};",
+                 "if (!provoking_need(p)) return {};", "if (cmd != rec_cmd || !cur) return provoking_kept(",
+                 "memory_read_as_submitted(d.ibuf, raw.data(), raw.size())", "stream_alloc(provoking::list_bound(n) * 4, 4)",
+                 "const bool restart = d.indexed && s.restart && topo != VK_PRIMITIVE_TOPOLOGY_LINE_LIST && "
+                 "topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;",
+                 "l.made = true, l.buffer = cur->stream, l.at = at;"):
+        if want not in lst:
+            raise SystemExit("provoking_list: missing %r" % want)
+    if ("d.restart = !mesh && s.restart && topo != VK_PRIMITIVE_TOPOLOGY_POINT_LIST && topo != VK_PRIMITIVE_TOPOLOGY_LINE_LIST &&\n"
+            "                topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && topo != VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;") not in draw_src:
+        raise SystemExit("dynamic_state's primitive restart rule changed: provoking_list's restart must follow it")
+    made = body.find("const ProvokingList pv = provoking_list(cmd, s, plain, d, topo);")
+    switched = body.find("if (pv.made) topo = (VkPrimitiveTopology)provoking::list_topology(provoking::topo_of((uint32_t)game_topo, false));")
+    pipe = body.find("pe = graphics_pipeline(plain, s, at, topo, types);")
+    if not (0 <= made < switched < pipe) or body.count("provoking_list(") != 1:
+        raise SystemExit("draw(): the list is not made once, its topology given to the pipeline")
+    branch = body[body.find("} else if (pv.made) {"):body.find("} else if (d.indexed) {", body.find("} else if (pv.made) {"))]
+    for want in ("bind_index(cmd, pv.buffer, pv.at, VK_INDEX_TYPE_UINT32);",
+                 "drawid_direct::indexed(pv.n, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : d.first,",
+                 "if (!drawid_indirect(cmd, p, topo, rv)) vkCmdDrawIndexed(cmd, rv.w[0], rv.w[1], rv.w[2], (int32_t)rv.w[3], rv.w[4]);"):
+        if not branch or want not in branch:
+            raise SystemExit("draw(): the list's draw is missing %r" % want)
+    if body.find("} else if (pv.made) {") < body.find("if (d.indirect) {"):
+        raise SystemExit("draw(): the list's draw is not among the direct draws")
 
     if "void draw_provoking_report(const char* when, double frames);" not in header:
         raise SystemExit("vk_draw.h does not declare draw_provoking_report")

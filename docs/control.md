@@ -7,12 +7,13 @@ through one connection, with replies. Presses are timed in frames, and every rep
 
 - The game side is `host/control.c`. Hooks: `host/nn_hid.c` (the controller's read), `gpu/vk/vk_replay.cpp` (shots at a
   present), `gpu/vk/vk_menu.cpp` (the Insert menu's settings, through its own setter), `host/hos_thread.c` (log lines),
-  `host/hos_main.c` (the start, and for OoT the current map and debug teleport), `host/oot_state_tap.c` (OoT snapshots
+  `host/hos_main.c` (the start, the current map and the debug teleport), `host/oot_state_tap.c` (the game's snapshots
   from Link's update, copied to the bridge thread), `host/hos_mem.c` (guest memory's
   bounds), `host/nn_fs.c` (the save folder), `host/rx_backend.c` (the renderer's side, `MkwVkRenderer`).
 - The client is `scripts/longshot_ctl.py` (standard library only).
-- Tests: `tests/test_control.py` (the bridge against a fake game) and `tests/test_longshot_ctl.py` (the client against a
-  fake bridge).
+- Tests: `tests/test_control.py` (the bridge against a fake game), `tests/test_longshot_ctl.py` (the client against a
+  fake bridge) and `tests/test_control_pipe_security.py` (the Windows pipe's DACL in the source, and a Windows compile
+  of the bridge when there is a compiler for it).
 
 ## Turning it on
 
@@ -24,9 +25,9 @@ It is off unless `HOS_CONTROL` is set. When it is on, the log says so once:
 `control: listening on <path> (HOS_CONTROL: ...)`. On Windows the value is a named pipe, `\\.\pipe\<name>`; a bare name
 gets that prefix.
 
-`longshot_ctl.py launch <game folder>` starts a game folder this way. It makes a run folder of its own (mode 0700) and
-puts the socket (`control.sock`), the log (`log.txt`) and the screenshots (`shots/`) there. It waits until the bridge
-answers, then prints the socket's path.
+`longshot_ctl.py launch <game folder>` starts a game folder this way. It makes a persistent run folder (mode 0700 on
+Linux) with a manifest, `log.txt` and `shots/`. The socket stays in a separate short private folder; the manifest records
+it. The default waits until the bridge answers, then prints the socket's path. See [Sessions](#sessions).
 
 ## Security
 
@@ -34,8 +35,24 @@ answers, then prints the socket's path.
 - **Local only.** There is a Unix domain socket on Linux and a named pipe on Windows, and never TCP. The pipe refuses
   remote clients.
 - **This user only.** The socket is created with mode 0600 (the umask is set around `bind` too), and a client whose
-  `SO_PEERCRED` user differs from the game's is turned away. The pipe's DACL grants the current user alone.
-  `FILE_FLAG_FIRST_PIPE_INSTANCE` keeps another process from owning the name first.
+  `SO_PEERCRED` user differs from the game's is turned away. The pipe's DACL is protected and grants the current user
+  (full access), with two additions that a sandboxed game needs:
+  - **The game's AppContainer.** When the game's token is an AppContainer's (`TokenIsAppContainer`), its
+    `TokenAppContainerSid` gets full access too. The game still runs as your user, so a client of yours connects. But
+    each new pipe instance, made for the next client, is checked against the pipe's DACL with the game's token, and
+    an AppContainer's check also needs its own SID. Without that ACE, only the first client could connect.
+  - **`HOS_CONTROL_PEER_SID`, one more account.** It is for a game run as another account than its driver, like the
+    Beanstalk agent's `beanstalk-runner` user, whose agent runs as the volunteer's own account. That account gets read
+    and write (`GRGW`), enough to connect as a client. Write access also includes `FILE_CREATE_PIPE_INSTANCE`, so that
+    account could make instances of the pipe too: set this only to an account at least as trusted as the game's. The
+    value must be a user's SID, written as Windows writes it and nothing else: `S-1-5-21-<three numbers>-<RID>` with a
+    RID of 1000 or more, an account this PC can look up, and a user, not a group. Everyone, Authenticated Users,
+    Users, Administrators and other well-known SIDs (an SDDL alias like `WD` too) are refused. A refused value is
+    logged (`control: HOS_CONTROL_PEER_SID refused: ...`), and the pipe stays the current user's alone. Unset, nothing
+    changes.
+
+  Linux has neither addition: a sandbox there (the farm's bwrap) runs the game as the same user, which
+  `SO_PEERCRED` already lets in. `FILE_FLAG_FIRST_PIPE_INSTANCE` keeps another process from owning the name first.
 - **A folder of this user's.** The socket's folder has to be owned by the game's user and writable by no one else
   (not a shared `/tmp`): otherwise the bridge stays off and the log says why. Another user could otherwise put a link
   or a socket of theirs where the bridge binds, removes a stale socket, or writes a shot by a relative path.
@@ -85,7 +102,7 @@ Requests on one connection may be answered out of order: a `status` sent while a
 Match replies by `id`. Lines with an `"event"` key and no `"ok"` key are subscription events (see `subscribe`).
 
 `protocol:1` allows additive fields, commands and explicitly requested event kinds. Clients ignore unknown fields.
-The OoT snapshot fields and `oot` subscription below are compatible additions: existing fields keep their types and
+The game's snapshot fields and the `oot` subscription below are compatible additions: existing fields keep their types and
 the default subscription is unchanged.
 
 A client may shut its sending side once its requests are sent (`printf '...\n' | socat - UNIX-CONNECT:<path>`): the
@@ -123,6 +140,12 @@ axes it sets, its sticks replace a script's (`HOS_INPUT_SCRIPT`); the player's o
 it, the larger deflection winning, unless the input is exclusive. `"exclusive": true` keeps the player's own pad, keyboard and mouse out from
 the request until the input ends (compare `HOS_INPUT_EXCLUSIVE`).
 
+The client's `press` and `stick` take frame counts unchanged. For `sequence --hos`, it converts seconds (`at`) and
+milliseconds (hold) at **60 game presents per second, rounding to the nearest frame with halves up**, and clamps a
+positive hold to at least one frame, just as the bridge's HOS-script parser does. The fake receives those integer
+`steps`, not a seconds/ms string: `0.025:A/25,1:B/1` becomes `(at=2, frames=2), (at=60, frames=1)`.
+These are game-clock times, not a promise of elapsed wall time; the bridge still accepts HOS scripts from other clients.
+
 Buttons use the names `HOS_INPUT_SCRIPT` uses: `A B X Y L R ZL ZR PLUS MINUS LS RS LEFT UP RIGHT DOWN`. The stick
 directions are `LUP LDOWN LLEFT LRIGHT RUP RDOWN RLEFT RRIGHT`, and `LX= LY= RX= RY=` set an axis from -32767 to 32767
 (positive y is up). Names are given as `"A+B"` or `["A", "B"]`.
@@ -146,7 +169,7 @@ version.
 
 `map` is the game's own name for the map (`Sequence_CurrentBanc`), read on the game's thread with the player's update
 every 250 ms: the last one known, so it stays through loads and menus, and it is `null` until Link was first seen.
-`game` is OoT's read-only snapshot from Link's update. A `status` request asks for one fresh snapshot; requests
+`game` is the game's read-only snapshot from Link's update. A `status` request asks for one fresh snapshot; requests
 waiting together share that capture. The socket thread never reads the guest or blocks waiting for the game.
 If no Link update arrives within 250 ms (title, pause or loading), the reply keeps the last snapshot and its
 original `frame`/`t`. Before a snapshot is available it returns only the original typed fields if known, or `null`.
@@ -279,7 +302,7 @@ Auto deliberately selects that new value. This does not remember the last native
 it. Arguments:
 
 - `events`: any of `present`, `state`, `log`, `map` and `oot`. The default remains `["present", "state"]`.
-- `every`: frames between present/OoT samples (default 60, 1 to 216000).
+- `every`: frames between present and game samples (default 60, 1 to 216000).
 - `log`: only log lines that contain this text (it also turns `log` on).
 - `flags`: with `oot`, up to 64 flag names (1 to 47 letters, digits, `_` or `.`) or `0x` and eight hex digits, as an
   array of strings. Values are looked up in Bool, Int, Float, Enum, String64 and UInt order; absent/unreadable values
@@ -331,7 +354,7 @@ A pending sample is retained until the bridge takes it; if the bridge is delayed
 than overwriting its changes. Frame gaps can therefore exceed `every`. A client that stops reading is still dropped
 at the bridge's output limit. Flag scanning is off unless that connection asks for it and stops when it leaves.
 
-**teleport** (OoT): the Debug tab's teleport, by destination: `to`, the destination's index or one of its maps' names
+**teleport**: the Debug tab's teleport, by destination: `to`, the destination's index or one of its maps' names
 (any case). Without `to`, the destinations: `{"destinations":[{"index":0,"child":"KokiriForest_Child","adult":
 "KokiriForest_Adult"},...]}` (a destination with no map for an age has `null` there). It is what the Cheats page's
 Teleport list asks for: the game takes it at the player's next update, in play, and goes to the map of Link's age.
@@ -358,7 +381,7 @@ It changes the game as the menu's teleport does, and a save made after it keeps 
 < {"id":13,"ok":true,"frame":6190,"state":"loading","waited":187,"map":"HyruleField_Child"}
 ```
 
-**age** (OoT): the Debug tab's Switch age, so a script can reach the adult's maps (or the child's) without a save of
+**age**: the Debug tab's Switch age, so a script can reach the adult's maps (or the child's) without a save of
 that age: `to`, `"child"` or `"adult"`, none the other age. The game takes it as it takes a teleport, at the player's
 next update in play, and does it as the menu does: Link's age flipped and the current map reloaded in the other age
 (the Market's, when this map has no destination). It uses the teleport's tickets, so a later teleport or age switch
@@ -409,7 +432,16 @@ The client:
 - `launch --save FOLDER [--slot NN]` copies a save folder (`account.sav`, `option.sav`, `slot_NN/`) into the run's
   data folder before the game starts: `--data`, or `data/` in the run folder. With `--slot` (`03` or `slot_03`) only
   that slot is copied, so Continue loads it. The source is only read. A destination that already holds saves is
-  refused. Linux only (on Windows the game keeps its saves in its own folder).
+  refused. On Windows, use `--profile test` or an explicit `--user DIR`: the game supports `--user` on both platforms.
+  With either, the copy goes into `DIR/save/<user id>` instead of the Linux data folder.
+- `launch --repo-save NAME` does the same with a save in the repository
+  ([assets/saves](../assets/saves/README.md)): only `assets/saves/NAME/slot_00/` is copied in, to
+  `<data>/longshot/save/5a3c9e1f0b7d24680000000000000001/slot_00`, so it is the one slot the title's Load screen
+  shows. There is no `account.sav` or `option.sav` to copy: the game makes both when it loads the slot (checked with a
+  real game on 2026-11-14). NAME is looked for in this script's checkout, or `--repo DIR`'s. Only that layout is taken
+  (`README.md` and `slot_00/` with `progress.sav` and `caption.sav`; nothing else, no links), a leftover
+  `assets/saves/_profile/` is refused, and the same destination checks apply. It goes with neither `--save` nor
+  `--slot`. `saves --repo [DIR]` lists the repo saves with their README's first line, without a game.
 
 ## Guest memory
 
@@ -504,18 +536,153 @@ Each command prints plain lines; `--json` prints the replies. `--sock` overrides
 when done, 1 for an error reply, 2 when there is no game or the usage is bad, and 3 for a timeout. `launch --data`
 sets `XDG_DATA_HOME` for the run, so it plays from saves of its own. `--env NAME=VALUE` adds switches.
 
+`launch` finds `bin/longshot.exe` on Windows or `bin/longshot` on Linux before the folder's top level. When `bin/`
+exists but its game is missing it refuses: the root executable is the Builder launcher, not a fallback game.
+`--exe FILE` selects a development executable. `--image FILE`, `--romfs DIR` and `--user DIR` pass the game's own
+arguments (the image is positional), on both platforms; see [the runtime parser](../host/hos_main.c) and
+[the game's command line](../README.md#running-the-game-from-the-command-line).
+
+### Sessions
+
+The default profile keeps the existing window, audio, inherited environment and save-location choices. A launch now
+also leaves a run folder under `work/control-runs` in the caller's folder. `--root DIR` chooses that parent; `--run DIR`
+chooses one new or empty folder. A non-empty folder is never reused. The short socket folder is independent of the run
+path's length. `--json launch` still returns `socket`, `pid`, `run` and `log`, now with the rest of the manifest.
+
+```sh
+python -I scripts/longshot_ctl.py --json launch GAME_DIR --profile test --run work/my-run --ready present
+python -I scripts/longshot_ctl.py runs work/control-runs
+python -I scripts/longshot_ctl.py --run work/my-run show
+python -I scripts/longshot_ctl.py --run work/my-run press A --frames 8
+python -I scripts/longshot_ctl.py --run work/my-run shot
+python -I scripts/longshot_ctl.py --run work/my-run stop --timeout 10
+```
+
+`--run DIR` re-attaches from any later invocation, without depending on the first client's memory or environment.
+It is an alternative to `--sock`. The client checks the game's pid **and birth identity** before connecting. A small
+background instance of the same script remains the parent of the game, waits for it, and records its actual exit code,
+even after the launching shell or a server goes away. `finish` marks an orphaned run whose game and owner are both gone;
+it does not invent an exit code. `show` and `log` work after exit without connecting to the game.
+
+`--profile test` sets `HOS_HEADLESS=1`, `HOS_AUDIO=0` and `HOS_ENV_FILE` to the run's owned empty file, and passes
+`--user <run>/user`. These profile choices win over conflicting `--env` entries. The runtime reads that file
+**instead of** the ambient `longshot_env.txt` (`load_longshot_env` in `host/hos_main.c`), not as another layer.
+The profile starts fresh, or `--save FOLDER [--slot NN]` (or `--repo-save NAME`) makes a plain-file copy using the
+existing source checks.
+An ordinary symlinked parent (such as `/home` on Linux) is allowed; source/destination overlap is checked by resolved
+paths. Existing `save/` and user-id entries inside the chosen user root must be real folders, not links.
+It refuses `--data` and `--user`: neither can redirect a test run onto the source save. The same explicit runtime
+`--user` argument makes isolation possible on Windows; the old Windows `--save` without it still refuses.
+Inherited environment, the game's own options and driver caches are not isolated by this profile.
+
+Inputs sent **by run folder** default to `exclusive:true` for test runs; `--no-exclusive` opts out. This covers each
+queued input's delay and hold, not the gaps between requests or an unrelated `--sock` client. Raw JSON is sent as given.
+It is not a run-long physical-device lock. No new game command or native input policy is added.
+
+`--ready bridge|present|play` selects what launch waits for:
+
+| Level | Required status |
+|---|---|
+| `bridge` (default) | A successful `status` reply |
+| `present` | A successful reply with at least one game-present frame |
+| `play` | A presented frame, `state=play`, `stalled=false`, and known-false `game.event` and `game.loading` |
+
+`play` does not press through the title or load a save for you. Another `--run` invocation can send inputs while
+launch waits, or the game can have an explicit input script. The state is still the bridge's draw-count heuristic;
+main's `game` snapshot has no sample timestamp, so this is **not a freshness guarantee**. `--timeout` bounds readiness
+after admission. A failed start or readiness timeout terminates and reaps the game it started, leaves a failed
+manifest and log, and explains the last condition. It never silently abandons a timed-out game.
+Readiness checks the child's exit status before and after each bridge poll and again at the deadline: an observed exit
+is reported with its code, not hidden behind a readiness timeout.
+
+`stop` asks the original owner to send the bridge's `quit`, then waits for the game, supervisor and optional wrapper
+to exit and close their log handles. `finish` also refuses while any of those identities is still live. A quit timeout
+returns status 3 with `process_exited:false`; the game stays owned and running. Only `--terminate` allows the original
+owner to terminate its child after that timeout (and kill it after five more seconds). The manifest reports the method
+and actual exit code. An attaching client never sends an OS signal to a pid from disk; if the owner is gone it refuses
+forced stopping. There is no command to adopt an arbitrary `--sock` game as an owned process.
+Stop also rechecks the child at a wait deadline before reporting a timeout or escalating. A child found already exited
+is not reported as forcibly terminated.
+The bridge's `game_quit` flushes the log and exits, **but has no save-in-progress barrier**. `save_drain` is
+`unsupported`, or `unknown` for an observed orphan exit, never `clean`. A copied save is not a validated checkpoint.
+
+For a development build, `--cwd DIR --image FILE --romfs DIR --user DIR` separates working/cache files from the image
+and user files. `--cwd` needs `--image`: without an image argument the runtime changes back to the game folder.
+`--wrapper '["admission-program","argument"]'` puts an optional command before the **lifetime supervisor**, not before
+the short-lived launch client. It must run the remaining argv unchanged and wait for it, so its admission remains held
+until the game exits. Queue time is separate from the readiness timeout. The wrapper supplies machine policy and any
+wall-time bound; the client contains no GPU locks or machine-specific paths. No shell parses the JSON argv.
+
+### Run log
+
+```sh
+python -I scripts/longshot_ctl.py --json --run work/my-run log --lines 40
+python -I scripts/longshot_ctl.py --json --run work/my-run log --since 1234
+python -I scripts/longshot_ctl.py --json --run work/my-run log --since 1234 --expect 'some new line' --timeout 10
+python -I scripts/longshot_ctl.py --run work/my-run log --since 1234 --expect 'input.*completed' --regex
+```
+
+The cursor is a **byte offset**, returned with `text`, `start`, `more` and `truncated`; keep it before sending the input
+whose log you want to observe. `--expect` requires `--since` and cannot match text before it. Matching is case-sensitive;
+`--regex` uses Python regular expressions, supplied by the trusted caller. Read/output defaults to 65,536 bytes
+(`--bytes`, at most 1 MiB); the tail is at most 10,000 lines. `more` means continue at `cursor`; `truncated` means the
+tail's byte bound omitted older text. Very long matches beyond the bounded search window are not promised. A cursor
+past EOF refuses, rather than treating an old cursor as a new file. No bridge log subscription is needed.
+A read ending inside a UTF-8 character leaves its at-most-three trailing bytes for the next read; `cursor` points
+before those bytes. This applies at a live log's current EOF too. Only a finished run's true EOF replaces an incomplete
+character. A byte limit smaller than one encoded character cannot advance over it; use at least four bytes for UTF-8.
+
+### Manifest version 1
+
+`manifest.json` is UTF-8 JSON, atomically replaced under `manifest.lock`; readers hold the same lock so they cannot
+prevent replacement on Windows. Consumers reject unknown schema versions. Paths use the platform's absolute spelling
+(a Windows short name is not a link). Times are UTC ISO-8601; unavailable values are JSON `null`. Only explicitly set environment names
+and values are recorded, not the inherited environment (explicit `--env` values can themselves be private).
+
+| Field | Meaning |
+|---|---|
+| `schema_version`, `client_version` | Schema integer `1`; client session-format release string `1` |
+| `run`, `game`, `executable`, `command`, `cwd` | Run folder, game folder, resolved executable, exact game argv, working folder |
+| `environment`, `profile` | Effective environment additions/overrides made by the client; `default` or `test` |
+| `user`, `save_source`, `slot` | Effective user folder, copied source or null, selected slot or null |
+| `socket`, `socket_dir`, `log` | Unix socket or Windows pipe name, allocated socket folder or null, run log |
+| `pid`, `process_start` | Game pid and birth identity: Linux boot ID/start ticks, Windows process-creation FILETIME |
+| `owner`, `launcher` | Supervisor and optional wrapper process `pid`/`birth` identities; never authority to signal an arbitrary process |
+| `created_at`, `started_at`, `ended_at` | Run creation, game start and final receipt times |
+| `state` | `queued`, `starting`, `running`, `stopping`, `finished` or `failed` |
+| `ready`, `ready_timeout`, `ready_reply` | Requested level, seconds after admission, observed successful status when available |
+| `wrapper` | Optional lifetime admission argv prefix |
+| `exit_code`, `process_exited`, `stop_method`, `save_drain` | Child receipt and honest shutdown result; a signal is a negative exit code on Linux |
+| `artifacts` | Acknowledged shots: `kind`, `path`, game `frame`, renderer `present`, `width`, `height` |
+| `error`, `error_code` | Failure explanation and client exit category, when available |
+| `stop_request`, `stop_result` | Owner mailbox and last reply, matched by `id`; reply has `method`, `process_exited`, `forced`, `save_drain`, and any error |
+
+**Trust:** the client starts programs and writes files with the user's authority. A run folder is not a sandbox.
+Do not load manifests, wrapper commands or executable paths from an untrusted caller. Use an owned game copy if options
+or cache writes must not affect ordinary play.
+
+The standard-library API for a future thin server is `start_session(...)`, `list_runs(root)`, `Session.attach(folder)`,
+`Session.info()`, `Session.request(cmd, timeout=None, **args)`, `Session.log(...)`, `Session.expect_log(...)`,
+`Session.stop(timeout=10, terminate=False)` and `Session.finish()`. `Session.connect()` returns a separate `Bridge`
+for streaming; serialize requests on a connection, and keep subscriptions on their own connection.
+`start_session` and `Session.attach` return a session handle; its methods return ordinary dictionaries, and `list_runs`
+returns a list of manifest dictionaries. Filesystem, JSON and argument failures at these API boundaries raise `Failed`
+with `code=2`; a game refusal has code 1 and a timeout code 3. A timed-out graceful stop instead returns the manifest
+with its explicit `process_exited:false` result, so callers can decide whether to request force.
+
+
 ## Known limits
 
 - **Windows**: CI has no Windows runner, so the named pipe is tested only when a Windows tester runs the suite
   (RELEASING.md, *Needs a Windows tester*). The bridge inside a Windows game build, `launch` on Windows, and refusing
   remote pipe clients (`PIPE_REJECT_REMOTE_CLIENTS`, which needs a second machine) are not tested.
-- **The state is a guess** from the draws a frame (above). A scene with unusual counts can be misread; for OoT, `game`'s
+- **The state is a guess** from the draws a frame (above). A scene with unusual counts can be misread; `game`'s
   `event` and `loading` and `map` are the game's own.
 - **A teleport the game sent but that did not move Link**: `accepted` (the event manager's answer) is reported, not turned into an error: `false` was seen once, when the map did not change, but that it always means no move is not established. Otherwise `wait map` times out.
 - **The first `option_get` or `option_set`** after start can wait, on the bridge's thread, for the start-up check of
   the upscalers (NVIDIA's NGX start: about 3 s). The game does not wait for it; other replies to every client wait
   that long.
-- **OoT samples** stop when Link is not updated. They contain no actor list and do not turn `symbols` into a supported command.
+- **The game's samples** stop when Link is not updated. They contain no actor list and do not turn `symbols` into a supported command.
 - `HOS_CONTROL_MEM=rw` writes were checked against the game's memory (written, read back, put back), not against the
   picture the GPU draws from a written value.
 
@@ -525,7 +692,9 @@ sets `XDG_DATA_HOME` for the run, so it plays from saves of its own. `--env NAME
 Linux, the named pipe on Windows (a Windows tester's run: CI is Linux only). On Windows it also checks the pipe's access control:
 another first instance of the name and a second bridge on it are refused, and the DACL, read back through a client's
 handle, is protected with a single ACE for the current user. `tests/test_longshot_ctl.py` drives the client against a
-fake bridge on the same transports.
+fake bridge on the same transports. It covers durable-session reattachment with sampled status, watched flags and
+changes, escaped text and null snapshots as well as readiness and shutdown. `--source-root OTHER_CHECKOUT` selects
+another checkout's client for negative checks; `LONGSHOT_CTL_SOURCE` selects a client file when that argument is absent.
 `tests/test_oot_state_tap.py` uses bounded fake guest memory and the real bridge transport for sampled values,
 per-connection watches/changes, cadence, nulls, table limits, hashes, subscription lifecycle and wiring.
 

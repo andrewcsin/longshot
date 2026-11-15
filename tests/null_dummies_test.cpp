@@ -76,6 +76,10 @@ struct Buf { uint64_t size; VkBufferUsageFlags usage; bool host; };
 std::vector<Buf> buffers;
 std::vector<uint8_t> zero_bytes;
 int submits = 0, barriers = 0, waits = 0, pools = 0, pools_destroyed = 0;
+bool slow_clear = false;   // (make-slow-clear: the clear's fence is not seen signalled within a finite wait)
+std::vector<uint64_t> wait_timeouts;
+int unbounded_before_pool = 0, unbounded_before_fence = 0;   // (an unbounded wait made before the pool, the fence, is destroyed)
+int unbounded_waits() { return (int)std::count(wait_timeouts.begin(), wait_timeouts.end(), UINT64_MAX); }
 bool refuse_1d_depth = false;
 VkResult vkGetPhysicalDeviceImageFormatProperties(VkPhysicalDevice, VkFormat f, VkImageType type, VkImageTiling, VkImageUsageFlags,
                                                   VkImageCreateFlags, VkImageFormatProperties* out) {
@@ -118,7 +122,10 @@ VkResult vkCreateCommandPool(VkDevice, const VkCommandPoolCreateInfo*, const VkA
     *p = handle<VkCommandPool>(0x7001);
     return VK_SUCCESS;
 }
-void vkDestroyCommandPool(VkDevice, VkCommandPool, const VkAllocationCallbacks*) { pools_destroyed++; }
+void vkDestroyCommandPool(VkDevice, VkCommandPool, const VkAllocationCallbacks*) {
+    pools_destroyed++;
+    unbounded_before_pool += unbounded_waits() > 0;
+}
 VkResult vkAllocateCommandBuffers(VkDevice, const VkCommandBufferAllocateInfo* ai, VkCommandBuffer* c) {
     assert(ai->commandPool);
     *c = handle<VkCommandBuffer>(0x7002);
@@ -128,7 +135,7 @@ VkResult vkCreateFence(VkDevice, const VkFenceCreateInfo*, const VkAllocationCal
     *f = handle<VkFence>(0x7003);
     return VK_SUCCESS;
 }
-void vkDestroyFence(VkDevice, VkFence, const VkAllocationCallbacks*) {}
+void vkDestroyFence(VkDevice, VkFence, const VkAllocationCallbacks*) { unbounded_before_fence += unbounded_waits() > 0; }
 VkResult vkBeginCommandBuffer(VkCommandBuffer, const VkCommandBufferBeginInfo*) { return VK_SUCCESS; }
 VkResult vkEndCommandBuffer(VkCommandBuffer) { return VK_SUCCESS; }
 std::vector<int> barrier_images;   // (each image transitioned to GENERAL, before the clears)
@@ -159,9 +166,10 @@ VkResult vkQueueSubmit2(VkQueue, uint32_t n, const VkSubmitInfo2*, VkFence f) {
     submits++;
     return VK_SUCCESS;
 }
-VkResult vkWaitForFences(VkDevice, uint32_t, const VkFence*, VkBool32, uint64_t) {
+VkResult vkWaitForFences(VkDevice, uint32_t, const VkFence*, VkBool32, uint64_t timeout) {
     waits++;
-    return VK_SUCCESS;
+    wait_timeouts.push_back(timeout);
+    return slow_clear && timeout != UINT64_MAX ? VK_TIMEOUT : VK_SUCCESS;
 }
 VkResult vkCreateSampler(VkDevice, const VkSamplerCreateInfo* ci, const VkAllocationCallbacks*, VkSampler* s) {
     samplers.push_back(*ci);
@@ -232,6 +240,7 @@ void make(const std::string& how) {
     refuse_1d_depth = how == "make-missing";
     if (how == "make-off-apple") kApple = false;
     if (how == "make-off-null") dev.null_descriptor = true;
+    slow_clear = how == "make-slow-clear";
     NullDummies d;
     const bool made = null_dummies_make(&d);
     const bool again = null_dummies_make(&d);   // (once: nothing more made)
@@ -239,6 +248,9 @@ void make(const std::string& how) {
                 "\"submits\":%d,\"waits\":%d,\"pools\":%d,\"pools_destroyed\":%d,\"errors\":%zu,\"zero_clear\":%d}\n",
                 (int)made, (int)again, (int)d.made, images.size(), views.size(), buffer_views.size(), samplers.size(), submits, waits, pools,
                 pools_destroyed, errors.size(), (int)(zero_bytes.empty() || std::all_of(zero_bytes.begin(), zero_bytes.end(), [](uint8_t b) { return b == 0; })));
+    std::printf("SLOW {\"waits\":%d,\"timeouts\":[", waits);
+    for (size_t i = 0; i < wait_timeouts.size(); i++) std::printf("%s%llu", i ? "," : "", (unsigned long long)wait_timeouts[i]);
+    std::printf("],\"unbounded_before_pool\":%d,\"unbounded_before_fence\":%d}\n", unbounded_before_pool, unbounded_before_fence);
     for (size_t i = 0; i < images.size(); i++) {
         const Img& m = images[i];
         std::printf("IMAGE {\"i\":%zu,\"type\":%d,\"format\":%d,\"extent\":[%u,%u,%u],\"layers\":%u,\"levels\":%u,\"samples\":%d,\"flags\":%u,"

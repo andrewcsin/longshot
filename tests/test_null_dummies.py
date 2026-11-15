@@ -10,7 +10,8 @@ report's consumer item 2) and MoltenVK 1.4.2's format rows (tests/moltenvk_142_f
     has a view of the right image, type, format and layers, every image is 1x1 and cleared once in GENERAL after its
     transition, one submit waited for, the texel zero buffer zeroed with both texel usages and a 16-byte view of each format at
     offsets 0 and 256, the four samplers' parameters; a combination the device refuses is logged naming it and its slot left
-    empty; nothing is made off Apple or with nullDescriptor.
+    empty; nothing is made off Apple or with nullDescriptor; and a clear not seen done in its 5 s wait (make-slow-clear) is
+    waited for, without a limit, before its fence and pool are destroyed (the GPU may still be clearing).
 --json-out DIR writes null-dummies.json there (the stand-ins as null_dummies_make made them: the GPU probe's input).
 
     python -I -B tests/test_null_dummies.py --cxx clang++ --headers <Vulkan-Headers include> [--source <tree>] [--arch x86_64]
@@ -169,7 +170,7 @@ def main():
     vk.update({"R16_UNORM": 70})
     name_of = {v: k for k, v in vk.items()}
     failures = []
-    out = run_fixture(a, ["tables", "make", "make-missing", "make-off-apple", "make-off-null"])
+    out = run_fixture(a, ["tables", "make", "make-missing", "make-off-apple", "make-off-null", "make-slow-clear"])
     t = out["tables"]
 
     # ---- tables against the model ----
@@ -362,6 +363,14 @@ def main():
         made = records(out[case], "MADE")[0]
         if (made["made"], made["flag"], made["images"], made["views"], made["buffer_views"], made["samplers"], made["submits"]) != (0,) * 7:
             failures.append("%s: something was made: %s" % (case, made))
+    # ---- the stand-in images' clear not seen done in 5 s: its fence and pool stay until it is (the GPU may still run it) ----
+    slow = records(out["make-slow-clear"], "SLOW")[0]
+    if (slow["waits"], slow["timeouts"], slow["unbounded_before_fence"], slow["unbounded_before_pool"]) != (
+            2, [5000000000, 2 ** 64 - 1], 1, 1):
+        failures.append("make-slow-clear: the clear not done in 5 s is not waited for, without a limit, before its fence and "
+                        "pool are destroyed: %s" % slow)
+    else:
+        print("make-slow-clear: waited for without a limit after its 5 s wait, before its fence and pool were destroyed")
     if failures:
         print("\n".join("FAIL: " + f for f in failures))
         sys.exit(1)

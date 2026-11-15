@@ -33,7 +33,7 @@ def main():
     assert len(entries) >= 18
     assert '{TAB_GAMEPLAY, "Damage taken"' not in table
     assert sum('"Damage taken"' in entry for entry in entries) == 1
-    source = '#include <cassert>\n#include <cstring>\n#include <iterator>\n'
+    source = '#include <atomic>\n#include <cassert>\n#include <cstring>\n#include <iterator>\n'
     source += block(header, "struct Options {") + ';\nOptions opts;\n'
     source += block(menu, "enum MenuTab {") + ';\n'
     source += block(menu, "struct Row {") + ';\n'
@@ -47,6 +47,7 @@ def main():
     source += 'constexpr int kRows = sizeof rows / sizeof rows[0];\n'
     source += '''
 bool cheats_env = false;
+bool quick_debug = false;
 bool reflex_available() { return false; }
 bool antilag_available() { return false; }
 bool intel_compiler_row() { return false; }   // (not Intel graphics on Windows: the Developer section's rows as before)
@@ -62,27 +63,35 @@ bool model_shown(bool available) { return available; }
     for name in ("bool cheats_on(", "bool is_laptop_row(", "bool row_shown(", "int tab_row_count(", "int tab_row_to_global(",
                  "int menu_damage_taken("):
         source += block(menu, name) + '\n'
+    source += re.search(r"std::atomic<bool> transition_autosave_enabled\{[^}]+\};", menu).group() + '\n'
+    for name in ("void sync_transition_autosave(", "int menu_transition_autosave("):
+        source += block(menu, name) + '\n'
     source += menu[menu.index("struct DebugGroup {"):menu.index("/// (longshot) The Debug tab's rows from top down")]
     source += r'''
 int main() {
     int order[64], dev, heading;
-    const char* expected[] = {"Debug tools", "Heart protection", "Damage taken", "No-clip flight",
+    const char* expected[] = {"Debug tools", "Transition autosave", "Heart protection", "Damage taken", "No-clip flight",
         "Movement speed", "Switch age", "Inventory", "Teleport", "Mark position", "Return to mark",
         "Free camera", "Set time"};
     for (int env = 0; env < 2; ++env) for (int enabled = 0; enabled < 2; ++enabled) {
         cheats_env = env;
         opts.debug_tools = enabled;
         opts.damage_taken = 3;
+        for (int autosave = 0; autosave < 2; ++autosave) {
+            opts.transition_autosave = autosave;
+            sync_transition_autosave();
+            assert(menu_transition_autosave() == autosave);
+        }
         const int n = debug_rows(order, &dev, &heading);
         assert(heading >= 0);
-        assert(dev == (env || enabled ? (int)std::size(expected) : 1));
+        assert(dev == (env || enabled ? (int)std::size(expected) : kDebugGeneralRows));
         assert(n == dev + 5); // Only the existing Developer rows follow.
         for (int i = 0; i < dev; ++i) {
             const Row& row = rows[tab_row_to_global(TAB_DEBUG, order[i])];
             assert(!std::strcmp(row.name, expected[i]));
             assert(debug_step(order[i], 1) == order[i + 1]);
             assert(debug_step(order[i + 1], -1) == order[i]);
-            if (i == 2) {
+            if (i == 3) {
                 assert(row.value == &opts.damage_taken && row.cheat == -1);
                 assert(row.lo == 0 && row.hi == 3 && row.step == 1);
                 assert(!row.restart && row.preset_exempt);

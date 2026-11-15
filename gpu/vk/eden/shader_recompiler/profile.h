@@ -145,6 +145,12 @@ struct Profile {
     /// make_profile for MoltenVK and KosmicKrisp only; the translator stamp gets a word for it only when it is on. Off, nothing reads
     /// it: the same SPIR-V byte for byte
     bool search_tables_in_loops{};
+    /// (longshot, LocalMemBuffer) local memory indexed at a computed word is zeroed by a loop at the start of main, not by an
+    /// OpConstantNull initializer: SPIRV-Cross (MoltenVK) writes such an initializer out element by element, 362 KB of Metal source
+    /// at 64 KiB a thread (reports/2026-11-14-local-mem-buffer.md). Local memory indexed only at constant words keeps its
+    /// initializer (Metal can keep that array in registers). Set by vk_shader.cpp make_profile on MoltenVK only; the translator
+    /// stamp gets a word for it only when it is on. Off, nothing reads it: the same SPIR-V byte for byte
+    bool zero_local_memory_by_loop{};
     u32 max_subgroup_size{};
 
     u32 gl_max_compute_smem_size{};

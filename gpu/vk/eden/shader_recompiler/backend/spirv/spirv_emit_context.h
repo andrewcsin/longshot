@@ -331,6 +331,10 @@ public:
     u32 render_are_member_index{};
 
     Id local_memory{};
+    /// (longshot, LocalMemBuffer: Profile::zero_local_memory_by_loop) local_memory has no initializer, and main zeroes its
+    /// local_memory_words words in a loop before the program's first block (emit_spirv.cpp DefineMain)
+    bool local_memory_zero_loop{};
+    u32 local_memory_words{};
 
     bool uses_explicit_workgroup_layout{};
     Id shared_memory_u8{};

@@ -270,11 +270,47 @@ void Traverse(EmitContext& ctx, IR::Program& program) {
     }
 }
 
+/// (longshot, LocalMemBuffer: EmitContext::local_memory_zero_loop) A block of its own opens main and zeroes local memory's words
+/// in a loop, then branches to the program's first block: every word is 0 there, as the OpConstantNull initializer leaves it,
+/// and nothing the program does comes before. The counter is a Function variable (a function's variables open its first block)
+void ZeroLocalMemory(EmitContext& ctx, const IR::Program& program) {
+    if (program.syntax_list.empty() || program.syntax_list.front().type != IR::AbstractSyntaxNode::Type::Block) {
+        throw LogicError("A program that does not start with a block");
+    }
+    const Id first{program.syntax_list.front().data.block->Definition<Id>()};
+    ctx.AddLabel();
+    const Id counter{ctx.AddLocalVariable(ctx.TypePointer(spv::StorageClass::Function, ctx.U32[1]),
+                                          spv::StorageClass::Function, ctx.u32_zero_value)};
+    const Id header{ctx.OpLabel()};
+    const Id check{ctx.OpLabel()};
+    const Id body{ctx.OpLabel()};
+    const Id next{ctx.OpLabel()};
+    const Id merge{ctx.OpLabel()};
+    ctx.OpBranch(header);
+    ctx.AddLabel(header);
+    ctx.OpLoopMerge(merge, next, spv::LoopControlMask::MaskNone);
+    ctx.OpBranch(check);
+    ctx.AddLabel(check);
+    const Id word{ctx.OpLoad(ctx.U32[1], counter)};
+    ctx.OpBranchConditional(ctx.OpULessThan(ctx.U1, word, ctx.Const(ctx.local_memory_words)), body, merge);
+    ctx.AddLabel(body);
+    ctx.OpStore(ctx.OpAccessChain(ctx.private_u32, ctx.local_memory, word, ctx.u32_zero_value), ctx.u32_zero_value);
+    ctx.OpBranch(next);
+    ctx.AddLabel(next);
+    ctx.OpStore(counter, ctx.OpIAdd(ctx.U32[1], word, ctx.Const(1U)));
+    ctx.OpBranch(header);
+    ctx.AddLabel(merge);
+    ctx.OpBranch(first);
+}
+
 Id DefineMain(EmitContext& ctx, IR::Program& program) {
     const Id void_function{ctx.TypeFunction(ctx.void_id)};
     const Id main{ctx.OpFunction(ctx.void_id, spv::FunctionControlMask::MaskNone, void_function)};
     for (IR::Block* const block : program.blocks) {
         block->SetDefinition(ctx.OpLabel());
+    }
+    if (ctx.local_memory_zero_loop) {
+        ZeroLocalMemory(ctx, program);
     }
     Traverse(ctx, program);
     ctx.OpFunctionEnd();

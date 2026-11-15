@@ -788,8 +788,27 @@ void EmitContext::DefineLocalMemory(const IR::Program& program) {
         const char* const value = std::getenv("EDEN_NX2_LOCAL_ZERO");
         return value == nullptr || value[0] != '0';
     }();
-    local_memory = zero_local ? AddGlobalVariable(pointer, spv::StorageClass::Private, ConstantNull(type))
-                              : AddGlobalVariable(pointer, spv::StorageClass::Private);
+    // (longshot, LocalMemBuffer: Profile::zero_local_memory_by_loop, MoltenVK) SPIRV-Cross writes the initializer out element
+    // by element (362 KB of Metal source at 64 KiB a thread), so local memory indexed at a computed word, which Metal keeps in
+    // memory anyway, is zeroed by a loop at the start of main instead (emit_spirv.cpp DefineMain): no read of it can come
+    // before, so every word is 0 where the program starts, as with the initializer. Indexed only at constant words, it keeps the
+    // initializer, which Metal can scalarize with the array
+    const auto computed_index{[&program] {
+        for (const IR::Block* const block : program.blocks) {
+            for (const IR::Inst& inst : block->Instructions()) {
+                const IR::Opcode op{inst.GetOpcode()};
+                if ((op == IR::Opcode::LoadLocal || op == IR::Opcode::WriteLocal) && !inst.Arg(0).Resolve().IsImmediate()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }};
+    local_memory_zero_loop = zero_local && profile.zero_local_memory_by_loop && computed_index();
+    local_memory_words = num_elements;
+    local_memory = zero_local && !local_memory_zero_loop
+                       ? AddGlobalVariable(pointer, spv::StorageClass::Private, ConstantNull(type))
+                       : AddGlobalVariable(pointer, spv::StorageClass::Private);
     if (profile.supported_spirv >= 0x00010400) {
         interfaces.push_back(local_memory);
     }

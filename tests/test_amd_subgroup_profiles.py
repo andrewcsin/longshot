@@ -66,6 +66,8 @@ struct {
 } dev;
 bool texel_codecs_on() { return false; }   // (make_profile asks: a GPU that views every texel buffer format)
 bool table_loops_on() { return false; }   // (make_profile asks on Apple: GmLoop's table loops, MoltenVK and KosmicKrisp)
+// (make_profile asks on Apple: LocalMemBuffer's loop-zeroed local memory, MoltenVK; local_zero_loop_wanted's rule without its switch)
+bool local_zero_loop_on() { return dev.driver_id == VK_DRIVER_ID_MOLTENVK; }
 
 using Shader::Stage;
 using Id = uint32_t;
@@ -121,6 +123,17 @@ int main(int argc, char** argv) {
     assert(profile_pinned().supported_subgroup_stages == profile().supported_subgroup_stages);
     assert(profile_graphics(VK_SHADER_STAGE_VERTEX_BIT).supported_subgroup_stages == profile().supported_subgroup_stages);
     assert(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT).bound_forwarded_depth == profile().bound_forwarded_depth);
+    // (LocalMemBuffer: local memory zeroed by a loop on Apple, for MoltenVK only, and in every stage's profile: the compute and
+    // mesh-fallback programs' pinned one and the graphics stages')
+#if defined(__APPLE__)
+    assert(profile().zero_local_memory_by_loop == (dev.driver_id == VK_DRIVER_ID_MOLTENVK));
+#else
+    assert(!profile().zero_local_memory_by_loop);
+#endif
+    assert(profile_pinned().zero_local_memory_by_loop == profile().zero_local_memory_by_loop);
+    for (const auto stage : {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_TASK_BIT_EXT,
+                             VK_SHADER_STAGE_MESH_BIT_EXT})
+        assert(profile_graphics(stage).zero_local_memory_by_loop == profile().zero_local_memory_by_loop);
     check(profile_graphics(VK_SHADER_STAGE_VERTEX_BIT), number(6));
     check(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT), number(7));
     check(profile_pinned(), number(8));

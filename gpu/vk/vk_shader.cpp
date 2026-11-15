@@ -720,6 +720,24 @@ bool table_loops_on() {
     }();
     return on;
 }
+
+/// (longshot, LocalMemBuffer) Profile::zero_local_memory_by_loop: MoltenVK only. SPIRV-Cross writes a local memory array's
+/// OpConstantNull initializer out element by element (24 KB of Metal source at 4 KiB a thread, 362 KB at 64 KiB); local memory
+/// indexed at a computed word is zeroed by a loop at main's start instead, exactly as the initializer leaves it
+/// (reports/2026-11-14-local-mem-buffer.md). KosmicKrisp has no SPIRV-Cross: NIR keeps an initializer whole. RX_VK_LOCAL_ZERO_LOOP=0:
+/// the initializer, as before (in the cache's stamp). Apple only, by the parent's gate
+bool local_zero_loop_wanted(VkDriverId driver, const char* env) {
+    return driver == VK_DRIVER_ID_MOLTENVK && !(env && env_value_off(env));
+}
+
+bool local_zero_loop_on() {
+    static const bool on = [] {
+        const bool want = local_zero_loop_wanted(dev.driver_id, getenv("RX_VK_LOCAL_ZERO_LOOP"));
+        if (want) logf("vk: local memory at computed offsets zeroed by a loop, not an initializer (RX_VK_LOCAL_ZERO_LOOP=0: the initializer)");
+        return want;
+    }();
+    return on;
+}
 #endif
 
 Shader::Profile make_profile() {
@@ -774,6 +792,9 @@ Shader::Profile make_profile() {
     p.materialize_image_reads = dev.driver_id == VK_DRIVER_ID_MOLTENVK;
     // (longshot, GmLoop) the global memory fallbacks' table searches in loops (table_loops_on: MoltenVK and KosmicKrisp)
     p.search_tables_in_loops = table_loops_on();
+    // (longshot, LocalMemBuffer) local memory at computed offsets zeroed by a loop, not SPIRV-Cross's written-out initializer
+    // (local_zero_loop_on: MoltenVK)
+    p.zero_local_memory_by_loop = local_zero_loop_on();
 #endif
     p.support_derivative_control = true;
     p.support_native_ndc = false;   // (the vertex stage converts NVN's -1..1 depth: RuntimeInfo::convert_depth_mode)
@@ -1869,6 +1890,12 @@ uint64_t translator_stamp() {
     if (profile().search_tables_in_loops) {
         const uint32_t table_loops = 0x676d6c70u;   // ("gmlp")
         add(&table_loops, sizeof table_loops);
+    }
+    // (longshot, LocalMemBuffer) and local memory at computed offsets zeroed by a loop (make_profile: MoltenVK): only then, as the
+    // f16 word, so that other GPUs keep their caches
+    if (profile().zero_local_memory_by_loop) {
+        const uint32_t local_zero = 0x6c7a6c70u;   // ("lzlp")
+        add(&local_zero, sizeof local_zero);
     }
     // (RX_VK_GP_, not RX_VK_GP: that took RX_VK_GPL with it, which changes no translation, and switching the stage libraries on
     // threw the whole program cache away. What the libraries are good for is the prepare's second stamp, vk_draw.cpp warmed_stamp)

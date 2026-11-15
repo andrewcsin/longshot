@@ -154,8 +154,14 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   dependencies does not hold through a call; a value that would nest deeper than 32 instructions is stored to a Function
   variable and loaded back (`tests/test_msl_depth.py`). Only reads SPIRV-Cross certainly makes count toward a temporary:
   a vector's scalar extracts merged into one swizzle or never used read it once, and the first model, which counted every
-  user, missed such chains. A Mac start still failed with the first model (`program_source:2591:1025`); `tools/msl-shape.py`
-  prints a failing program's nesting without its code.
+  user, missed such chains. `tools/msl-shape.py` prints a failing program's nesting without its code. A Mac start still failed
+  with both (`program_source:2591:1025`): column 1025 is 1024 spaces in, a brace 256 scopes deep, and Metal counts braces apart
+  from brackets. SPIRV-Cross prints every selection, switch and loop construct, and the rest of a block after a conditional break
+  or continue (`else`), as a scope 4 spaces deeper, so on MoltenVK the translation also bounds how deep a function's control
+  flow nests (`Profile::bound_scope_nesting`, `eden/.../backend/spirv/msl_scope.h`): a construct past half of 128 levels in a
+  function deeper than that is moved into a function of its own, its values passed in, the values it makes for the rest stored
+  through Function variables, and a code saying which way it left (`tests/test_msl_scope.py`;
+  `reports/2026-11-14-compile-gaps.md`).
 - **Uniform updates** (`UPDATE_UB`) go to guest memory at the end of their recording; draws after one bind a copy
   of the range with it applied (`ub_overlay`).
 - **The VRAM mirror** (`vk_memory.cpp`, TOTK's): pools bound as buffers get a device-local copy at the next

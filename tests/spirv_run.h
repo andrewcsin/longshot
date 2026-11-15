@@ -13,6 +13,7 @@
 // is), 64-bit integer scalars (a value's low word in w[0], its high in w[1], as a U32x2 bitcast lays it), and GLSL.std.450's
 // PackHalf2x16, UnpackHalf2x16, NMin and NMax run too: the global memory fallbacks' searches of a storage buffer table, and every
 // compare-exchange loop the back end writes
+// (CompileGaps, reports/2026-11-14-compile-gaps.md) OpSwitch on a 32-bit selector too: tests/msl_scope_ir.cpp's nested switches
 #pragma once
 
 #include <array>
@@ -372,6 +373,7 @@ private:
         case spv::Op::OpLabel:
         case spv::Op::OpBranch:
         case spv::Op::OpBranchConditional:
+        case spv::Op::OpSwitch:
         case spv::Op::OpSelectionMerge:
         case spv::Op::OpLoopMerge:
         case spv::Op::OpReturn:
@@ -576,6 +578,17 @@ private:
             case spv::Op::OpMemoryBarrier: break;   // (TexOrder: one invocation at a time, nothing to order)
             case spv::Op::OpBranch: pc = f.labels.at(in.w[0]); break;
             case spv::Op::OpBranchConditional: pc = f.labels.at(get(in.w[0]).w[0] ? in.w[1] : in.w[2]); break;
+            case spv::Op::OpSwitch: {   // (a 32-bit selector: literal, label pairs after the default)
+                const u32 selector{get(in.w[0]).w[0]};
+                u32 target{in.w[1]};
+                for (u32 i = 2; i + 1 < in.count; i += 2)
+                    if (in.w[i] == selector) {
+                        target = in.w[i + 1];
+                        break;
+                    }
+                pc = f.labels.at(target);
+                break;
+            }
             case spv::Op::OpReturn: memory.resize(memory_mark); return {};
             case spv::Op::OpReturnValue: {
                 const Val v{get(in.w[0])};

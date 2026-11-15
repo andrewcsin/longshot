@@ -540,6 +540,7 @@ uint64_t fallback_indirect_input = 0, fallback_payload_address = 0, fallback_rec
 VkBuffer fallback_draw_records = VK_NULL_HANDLE;
 uint64_t fallback_draw_offset = 0;   // (MeshCountDraws: the draw commands' place and number, and the pushed draw index)
 uint32_t fallback_draw_count = 1, fallback_draw_id = 0;
+uint64_t fallback_draw_area = 0;   // (Integration 37: the draw's records area, which provoking_fallback reads)
 uint32_t mesh_ind_count_word() { return 0; }
 namespace Shader::Backend::SPIRV {
 constexpr uint32_t MESH_FALLBACK_CAPACITY = 1024, MESH_FALLBACK_DISPATCH_WORD = 5, MESH_FALLBACK_CENSUS_WORD = 8,

@@ -150,11 +150,12 @@ def main():
     if "    ia.topology = topo;\n" not in build:
         raise SystemExit("build_graphics: its pipeline's topology is not the one asked for")
 
-    # draws counted: the two non-mesh sites, each right after its count; the mesh sites not (no fans there)
+    # draws counted: the two non-mesh sites, each right after its count; the mesh sites not (no fans there). (ProvokingFirst's
+    # provoking_note shares the count line, test_provoking_first.py)
     body = function(draw_src, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {", "draw (vk_draw.cpp)")
-    sites = re.findall(r"\n( *)st_draws\+\+, ps\.draws\+\+, census_draw\(s, p\.key\);\n\1census_fan_draw\(\*pe, pl, topo, d\.prim\);",
-                       body)
-    if len(sites) != 2 or body.count("census_fan_draw(") != 2 or body.count("st_draws++, ps.draws++, census_draw(s, p.key);") != 5:
+    count = "st_draws++, ps.draws++, census_draw(s, p.key), provoking_note(s, p, d, game_topo);"
+    sites = re.findall(r"\n( *)" + re.escape(count) + r"\n\1census_fan_draw\(\*pe, pl, topo, d\.prim\);", body)
+    if len(sites) != 2 or body.count("census_fan_draw(") != 2 or body.count(count) != 5:
         raise SystemExit("draw(): census_fan_draw is not right after the two non-mesh draws' counts")
     mesh_end = body.index("    if (d.mesh) {")
     mesh_end = body.index("\n    }\n", mesh_end)

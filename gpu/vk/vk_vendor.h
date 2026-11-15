@@ -63,7 +63,11 @@ struct VendorFixes {
     // it takes the noted pipelines first and what an earlier run found slow last; a compile over RX_VK_SLOW_COMPILE_S seconds
     // is named with its program, kind, stage and SPIR-V words while it runs and when it ends; and a pipeline whose compile failed
     // is compiled once more with a new pipeline cache, as MoltenVK keeps a failed library in the cache it was compiled with
-    // (MVKShaderModule.mm addShaderLibrary). MoltenVK's driver only. RX_VK_COMPILER_SERVICE
+    // (MVKShaderModule.mm addShaderLibrary). MoltenVK's and KosmicKrisp's drivers: KosmicKrisp too compiles Metal source in that
+    // service, at pipeline creation (Mesa 269a955c kk_shader.c, MTL4Compiler), and its compiles grow faster with size than
+    // MoltenVK's (reports/2026-11-14-kk-slow.md section 5, KK-03: 1.0x MoltenVK's at 3,003 SPIR-V words, 2.5x at 29,310, 5.8x
+    // at 110,406; 16 at once 4.7x), so start 20, which compiled every compute variant in its preparation, never left it.
+    // RX_VK_COMPILER_SERVICE
     bool compiler_service = false;
 };
 
@@ -87,7 +91,7 @@ inline VendorFixes vendor_fixes(const VendorFacts& f) {
     default:
         break;
     }
-    x.compiler_service = f.driver_id == VK_DRIVER_ID_MOLTENVK;
+    x.compiler_service = f.driver_id == VK_DRIVER_ID_MOLTENVK || f.driver_id == VK_DRIVER_ID_MESA_KOSMICKRISP;
     return x;
 }
 

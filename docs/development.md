@@ -500,7 +500,6 @@ Pipeline-cache file ownership, temporary storage and failure behavior are descri
 | `RX_VK_AUTO_PRESET=0`, `RX_VK_AUTO_PRESET_VRAM_MB=<MB>` | A first start keeps the defaults instead of starting on the Quality preset Auto (this PC) (`gpu/vk/auto_settings.h`); the card's video memory taken as that many MB, to see what Auto chooses for a smaller or larger card |
 | `RX_VK_AUTO_TUNE=0` | Auto (this PC) keeps its Render resolution instead of measuring the GPU in play and stepping it: down while frames are missed with the GPU over 90% busy, up while the cap holds with it under half busy (`auto_settings.h` `tune`) |
 | `RX_VK_COMPACT=0`, `RX_VK_COMPACT_PCT=<50..90>`, `RX_VK_COMPACT_MB=<MB>` | VRAM compaction (on by default; `=0` turns it off): the textures that are not render targets in a pool of their own, moved out of sparsely used blocks a few a present so that the blocks go back to the driver, and the texture budget holding the driver's count at that share of what it allows (85) by letting go of the render targets drawn over since and of textures unused for ten seconds, with a reserve five points under it (80) where those unused for thirty seconds go (what the budget's size, the 90% rule and the driver's limit ask for on their own still goes from textures unused for a second, as with it off); the free space that starts a run (512; 192 while the count is over 90%) |
-| `RX_VK_EVICT_BY_PRESENTS=1` | The eviction's waits in seconds counted in presents whatever the frame rate, as before: the compaction's ten and thirty seconds (600 and 1800 presents) and the GPU-drawn textures' keep (a minute, 3600; 600 near the driver's limit). By default, below 60 fps, they go by the presents a second over the last ten seconds (`vram_compact::age_at_60`, `keep_rendered::at_rate`), so they are still those seconds (at 3.5 fps they were three, nine and seventeen minutes); the keep never under 120 presents, as the game samples some GPU-drawn textures every so many of its frames. Nothing changes at 60 fps or more |
 | `RX_VK_EVICT_EXCESS=0` | The 90% rule and the driver's limit cut the texture cache to 7/8 of their budget again, as before; by default they let go of their excess and 64 MB more (`vram_compact::rule_target`), so a cache a few MB over the line does not lose an eighth of its textures |
 | `RX_VK_COMMIT_RESERVE_MB=<MB>` | The commit or memory-plus-swap headroom the texture cache leaves free (default 2560, `0` turns the rule off). On Windows (`GlobalMemoryStatusEx`'s `ullAvailPageFile`, and what the page files can still grow by: `RX_VK_COMMIT_GROWTH`), every VRAM block counts against the process's commit, so below that much headroom the shortfall comes off the textures' budget and eviction and compaction give blocks back (`vk: commit limit near:` at most every 600 frames); at the limit itself, `hos_commit` and the first-touch handler wait up to 5 s for commit (error 1455) before giving up. On Linux (`MemAvailable + SwapFree` in `/proc/meminfo` when swap is enabled, `gpu/vk/linux_pressure.h`), combines with `RX_VK_AVAIL_RESERVE_MB` below |
 | `RX_VK_COMMIT_GROWTH=0` | Windows only: the commit rule's headroom is what is left under the commit limit as it is now, as before. Unset, what the page files can still grow by counts as room too (each file up to its maximum, from `NtQuerySystemInformation`'s `SystemPageFileInformationEx`, and no further than its drive has free): a page file Windows manages grows as the commit nears the limit, so the limit of the moment is not where a commit fails. The log says `vk: commit: ... the page files can grow by ... MB more` at most every 3600 frames while that growth is what keeps the rule off or eases it |
@@ -815,7 +814,11 @@ cd squashfs-root/usr/share/longshot
 `AppRun --cli` installs the build tools first, then runs `make_game.py`. To read the log:
 
 - **Build tools:** from the start to the `@@stage read` line.
-- **Read, lift, compile and finish:** the `where the time went:` table that ends the build.
+- **Read, lift, compile and finish:** the `where the time went:` table that ends the build. The finish has its parts
+  under it (copying the new files in, the shader list, the button prompts, the clean-up); `build_times.json` in the work
+  folder keeps them with each build. A file the last build copied into the game folder, still as it left it and with the
+  same bytes as the new one (the same exe linked again by an update with nothing changed), is not copied again: the
+  folder's `.longshot_installed.json` has each file's hash and stat.
 - **Shader preparation:** from `@@stage shaders` to `@@done`. Its `prepared <n> shader programs ... in <s> s` line
   gives the programs' share.
 
@@ -981,7 +984,12 @@ Only `compile_shaders=`, the build's choice, stays in the game folder's file, wh
 case with `_` for spaces (`frame_generation=2`, `invert_camera_x=1`), except Output resolution, which is `output_res`.
 `gpu/vk/vk_menu.cpp` writes the whole file at every change (`save`), with `options_version=5`,
 `microphone_device=<name>` when a microphone is chosen by name, and the controls (`pad_<button>`, `key_<button>` and `toggle_<button>`:
-the README's [Controls](../README.md#controls)). A value outside a row's range is clamped when it is read. A text field
+the README's [Controls](../README.md#controls)). The microphone list retains up to 64 recording endpoints, shared by physical
+and virtual devices: `MAX_DEVICES` in `host/nn_audio_in.c` and `kMaxMics` in `gpu/vk/vk_menu.cpp` must agree. Off and Default
+are additional selector choices, not recording endpoints. Devices after the first 64 returned by the audio backend are
+omitted. `microphone_device` remains name-based; no options-format or renderer-ABI change is needed for the larger list.
+`tests/test_audio_in.py` covers high-index selection, the 64-endpoint boundary, reconnect under a new device ID and Default
+using fake SDL state; it does not establish real-device capture. A value outside a row's range is clamped when it is read. A text field
 (Custom output size: printable ASCII, with full-width digits and `ｘ` folded to ASCII) is saved as its setting is:
 Custom output size as `output_res`. A pad can edit it without a keyboard: D-pad Left/Right moves the caret, Up/Down
 cycles the character, the right shoulder inserts a digit and the left shoulder removes a character. The end caret
@@ -1013,6 +1021,8 @@ them does not renew a size change's declined restart prompt. Choosing a differen
 | `hud_mode` | 0 Hidden (gameplay health, prompts and minimap), 1 Normal (default). Applies on the next start; the menu shows Restart needed when changed. Dialogue, item messages, loading and menus remain visible. No docking or scaling. |
 | `upscaling` | 0 Off, 1 Catmull-Rom, 2 Lanczos |
 | `compile_shaders` | No menu row: the Builder's, `make_game.py --compile-shaders`'s and the launcher's Compile shaders, read by a preparation (`vk_draw.cpp` `compile_all`). 0 Most (the default), 1 All (the predicted pipelines too). A file with only this line still makes the game's first start a first start |
+| `crt_filter` | 0 Off (default), 1 Lottes aperture grille, 2 Lottes consumer TV, 3 Hyllian Fast, 4 zfast CRT |
+| `crt_lines` | 0 240 virtual lines (default), 1 480, 2 720; capped at half the destination height, at least one line |
 | `sharpness`, `rumble_strength`, `motion_sensitivity_x`, `motion_sensitivity_y`, `walk_speed` | percent |
 | `mouse_sensitivity` | hundredths: 100 is 1.00 |
 | `field_of_view` | 50 to 150 percent of the current vertical gameplay FOV; 100 is the original. Applies immediately, before projection and culling. The resulting vertical angle stays within 5 to 140 degrees |
@@ -1049,6 +1059,34 @@ See [control.md](control.md) for the fields, sampling, bounds and examples.
 agent sets it when it runs the game as its low-rights user. Only a local user account's SID is taken (`S-1-5-21-...`, a
 RID of 1000 or more); a group such as Everyone or Users is refused and logged. Unset, the pipe is the game's user's
 alone. See [control.md](control.md#security).
+
+### CRT output stage
+
+The Graphics tab's **CRT filter** and **CRT lines** rows follow Window scaling filter. Both are live, preset-exempt
+options in `gpu/vk/vk_menu.h`; the usual row-name key generation, read-time clamp and save path handle `crt_filter`
+and `crt_lines`. Neither needs an environment switch, host/renderer API field or restart. Missing keys keep Off/240.
+
+The CRT stage takes the finished SDR picture after window scaling, sharpness and ultrawide-side treatment, on each
+displayed frame after frame generation. It downsamples to a virtual raster, then applies the selected CRT shader at
+the destination size. The game's HUD is already in that picture; Longshot's menu, FPS counter and other overlays
+are drawn afterwards. Keep the mask out of temporal upscalers and frame-generation history.
+
+When the checked source rectangle is larger than the destination in either dimension, the window downscale runs
+even with Window scaling filter Off and Sharpness 0. CRT reads that destination-size result, not the original
+larger image. Returning CRT to Off keeps this downscale. Native HDR still uses the 10-bit scaling pass and skips CRT.
+
+The requested virtual height is 240, 480 or 720, capped at `max(1, destination_height / 2)` using integer division;
+the virtual width follows the destination aspect. This does not change Render resolution, force 4:3, or introduce
+integer scaling. Destination-pixel masks and non-integer raster scaling can show moire; the cap limits scanline
+undersampling but does not make every output size regular. Lottes' flat aperture-grille setting is a PVM-style look,
+not calibration to a particular Sony model; its consumer-TV setting uses curvature and the TV shadow mask.
+Hyllian Fast and zfast CRT are the small upstream algorithms, not their larger multipass relatives.
+
+These filters expect SDR. Expanded HDR runs after CRT through the existing HDR expansion. An actual Native HDR PQ
+picture bypasses CRT without changing the saved selection; it must never be processed as sRGB. Native-HDR CRT
+presets, composite/NTSC simulation, phosphor persistence, bezels and arbitrary downloaded presets are not supported.
+Off allocates no CRT GPU resources and records no CRT dispatches. New menu text uses the existing English fallback
+where no translation is available.
 
 ## Layout
 

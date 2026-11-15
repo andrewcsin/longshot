@@ -441,6 +441,53 @@ Shader::TextureType handle_texture_type(uint32_t handle) {
     return texture_type(has_view && v.set_target ? v.target : t.d.target);
 }
 
+VkFormatFeatureFlags texel_buffer_features(VkFormat f) {
+    static std::mutex mu;   // (variant checks and view creation ask from the recording threads)
+    std::lock_guard lk(mu);
+    static std::unordered_map<int, VkFormatFeatureFlags> known;
+    if (const auto it = known.find((int)f); it != known.end()) return it->second;
+    VkFormatProperties p{};
+    if (f != VK_FORMAT_UNDEFINED) vkGetPhysicalDeviceFormatProperties(dev.physical, f, &p);
+    known.emplace((int)f, p.bufferFeatures);
+    return p.bufferFeatures;
+}
+
+bool texel_codecs_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_TEXEL_CODECS");
+        std::string missing;   // (the formats a codec reads that this GPU gives no texel buffer view)
+        for (const VkFormat f : texel_codec::kCodecFormats)
+            if ((texel_buffer_features(f) & texel_codec::kViewFeatures) != texel_codec::kViewFeatures)
+                missing += std::string(missing.empty() ? "" : ", ") + Shader::TexelCodecName(texel_codec::carrier_codec(f));
+#if defined(__APPLE__)
+        const bool want = e ? e[0] == '1' : !missing.empty();
+#else
+        const bool want = e && e[0] == '1';   // (other systems: as before the codecs, unless asked)
+#endif
+        logf("vk: texel codecs: %s (formats with no texel buffer view on this GPU: %s)%s", want ? "on" : "off",
+             missing.empty() ? "none" : missing.c_str(), e ? " (RX_VK_TEXEL_CODECS)" : "");
+        return want;
+    }();
+    return on;
+}
+
+texel_codec::Plan texel_plan(VkFormat native, Shader::ImageFormat declared, bool storage) {
+    const bool without_format = dev.features.shaderStorageImageReadWithoutFormat && dev.features.shaderStorageImageWriteWithoutFormat;
+    return texel_codec::plan(native, declared, storage, texel_codecs_on(), without_format, texel_buffer_features);
+}
+
+texel_codec::Plan texel_plan_native(VkFormat native, Shader::ImageFormat declared, bool storage) {
+    texel_codec::Plan p = texel_plan(native, declared, storage);
+    if (p.element_bytes == 0) {   // (the format's own view, its alias's, or zeros: the view stands; the shader's texels are its plain ones)
+        p.codec = Shader::TexelCodec::Native;
+        return p;
+    }
+    p = texel_codec::Plan{};
+    p.view = VK_FORMAT_R32_SFLOAT;
+    p.zero = true;
+    return p;
+}
+
 namespace {
 
 bool handle_is_integer(uint32_t handle) {
@@ -693,6 +740,7 @@ Shader::Profile make_profile() {
     p.support_demote_to_helper_invocation = true;
     p.support_int64_atomics = dev.vk12.shaderBufferInt64Atomics != VK_FALSE;   // (VUID-RuntimeSpirv-None-06278)
     p.support_float32_atomic_add = dev.float_atomic_add;   // (one OpAtomicFAddEXT for a float add, not a compare-exchange loop: vk_main.cpp)
+    p.support_texel_codecs = texel_codecs_on();   // (longshot: texel buffer formats the GPU cannot view, through codecs: texel_codec.h)
     p.support_derivative_control = true;
     p.support_native_ndc = false;   // (the vertex stage converts NVN's -1..1 depth: RuntimeInfo::convert_depth_mode)
     p.support_scaled_attributes = false;   // (*_UI2F / *_I2F read as integers, converted in the shader: R32 has no scaled format)
@@ -1006,21 +1054,71 @@ uint32_t descriptor_handle(const NvnState& s, const Stage& st, const Shader::Ima
     if (d.handle_program != ~0U) return stage_handle(s, st, d.handle_program);
     return stage_cbuf_word(s, st, d.cbuf_index, d.cbuf_offset);
 }
-uint8_t texture_answer(uint32_t handle) {
-    if (!handle) return 0xFF;
+/// (longshot) a texture buffer descriptor's handle word, as a texture descriptor's (vk_draw.cpp handle_of reads the same)
+uint32_t descriptor_handle(const NvnState& s, const Stage& st, const Shader::TextureBufferDescriptor& d) {
+    if (d.handle_program != ~0U) return stage_handle(s, st, d.handle_program);
+    uint32_t h = stage_cbuf_word(s, st, d.cbuf_index, d.cbuf_offset);
+    if (d.has_secondary)
+        h = h << d.shift_left | stage_cbuf_word(s, st, d.secondary_cbuf_index, d.secondary_cbuf_offset)
+                                    << d.secondary_shift_left;
+    return h;
+}
+/// (longshot) an image buffer descriptor's handle word, as a storage image descriptor's
+uint32_t descriptor_handle(const NvnState& s, const Stage& st, const Shader::ImageBufferDescriptor& d) {
+    if (d.handle_program != ~0U) return stage_handle(s, st, d.handle_program);
+    return stage_cbuf_word(s, st, d.cbuf_index, d.cbuf_offset);
+}
+/// (longshot) the VkFormat of the texture at handle (its view's), UNDEFINED when none is registered there
+VkFormat handle_format(uint32_t handle) {
+    nvn_tex t;
+    nvn_view v;
+    bool has_view = false;
+    if (!handle || !texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view)) return VK_FORMAT_UNDEFINED;
+    return vk_format(has_view && v.set_format ? v.format : t.d.format).format;
+}
+/// (longshot) What a texture slot answers, all at once: its type and whether its format is integer (a texture descriptor's
+/// answer), and with texel codecs on its codec at a texture buffer and at an untyped image buffer (texel_plan's)
+struct SlotAnswer {
+    uint8_t texture, texbuf, imgbuf;
+};
+SlotAnswer slot_answer(uint32_t handle) {
     // (by the texture slot, until a slot is registered anew: variant checks ask on every draw)
     // (longshot, fps: a flat table by slot, not a hash map: every draw's variant check asks this for each texture it samples,
     // and the map's lookups were ~16% of the back end's time on the replay thread. Slots are the texture pool's indices, ~33k in OoT)
-    struct Known { uint32_t version; uint8_t answer, set; };
+    struct Known { uint32_t version; SlotAnswer answer; uint8_t set; };
     static thread_local std::vector<Known> known;
     const uint32_t id = handle & 0xFFFFF;
     const uint32_t version = texture_slot_version((int)id);
     if (id >= known.size()) known.resize(std::min<size_t>(std::max<size_t>(id + 1, known.size() * 2), 1u << 20));
     Known& k = known[id];
     if (k.set && k.version == version) return k.answer;
-    const uint8_t a = (uint8_t)((uint8_t)handle_texture_type(handle) | (handle_is_integer(handle) ? 0x80 : 0));
+    SlotAnswer a{(uint8_t)((uint8_t)handle_texture_type(handle) | (handle_is_integer(handle) ? 0x80 : 0)), 0, 0};
+    if (texel_codecs_on()) {
+        const VkFormat f = handle_format(handle);
+        a.texbuf = (uint8_t)texel_plan(f, Shader::ImageFormat::Typeless, false).codec;
+        a.imgbuf = (uint8_t)texel_plan(f, Shader::ImageFormat::Typeless, true).codec;
+    }
     k = {version, a, 1};
     return a;
+}
+uint8_t texture_answer(uint32_t handle) {
+    return handle ? slot_answer(handle).texture : 0xFF;
+}
+/// (longshot) A texel buffer descriptor's codec as the texture at handle answers it (0xFF: none bound). A typed storage access's
+/// is Native whatever is bound: it reads and writes a view of the format it declares (texel_codec::plan, rule 2)
+uint8_t texel_answer(uint32_t handle, bool image, bool typed) {
+    if (!handle) return 0xFF;
+    if (image && typed) return (uint8_t)Shader::TexelCodec::Native;
+    const SlotAnswer a = slot_answer(handle);
+    return image ? a.imgbuf : a.texbuf;
+}
+/// (longshot) Program::Answer's two kinds: a texture or storage image descriptor's (desc its index), a texel buffer descriptor's
+/// codec (desc | Program::kTexelAnswer)
+bool is_texel(const Program::Answer& a) {
+    return (a.desc & Program::kTexelAnswer) != 0;
+}
+uint16_t slot_of(const Program::Answer& a) {
+    return (uint16_t)(a.desc & ~Program::kTexelAnswer);
 }
 /// What the bound textures answer now, for a program whose translation asked about them
 // (longshot) storage images too: whether the bound image's format is integer is baked into the translation (Eden's
@@ -1034,6 +1132,11 @@ bool answers_fit(const Program& p, const std::vector<Program::Answer>& answers) 
     for (const Program::Answer& a : answers) {
         if (a.stage >= p.stages.size()) return false;
         const auto& info = p.stages[a.stage].info;
+        if (a.desc & Program::kTexelAnswer) {   // (longshot: a texel buffer descriptor's codec, with texel codecs on)
+            const size_t slots = a.image ? info.image_buffer_descriptors.size() : info.texture_buffer_descriptors.size();
+            if ((size_t)(a.desc & ~Program::kTexelAnswer) >= slots) return false;
+            continue;
+        }
         if (a.desc >= (a.image ? info.image_descriptors.size() : info.texture_descriptors.size())) return false;
     }
     return true;
@@ -1041,11 +1144,18 @@ bool answers_fit(const Program& p, const std::vector<Program::Answer>& answers) 
 namespace {
 uint32_t answer_handle(const NvnState& s, const Program& p, const Program::Answer& a) {
     const Stage& st = p.stages[a.stage];
+    if (is_texel(a))
+        return a.image ? descriptor_handle(s, st, st.info.image_buffer_descriptors[slot_of(a)])
+                       : descriptor_handle(s, st, st.info.texture_buffer_descriptors[slot_of(a)]);
     return a.image ? descriptor_handle(s, st, st.info.image_descriptors[a.desc])
                    : descriptor_handle(s, st, st.info.texture_descriptors[a.desc]);
 }
-uint8_t answer_of(uint32_t handle, bool image) {
-    return image ? (uint8_t)(handle ? texture_answer(handle) & 0x80 : 0xFF) : texture_answer(handle);
+bool typed_image_buffer(const Program& p, const Program::Answer& a) {
+    return a.image && p.stages[a.stage].info.image_buffer_descriptors[slot_of(a)].format != Shader::ImageFormat::Typeless;
+}
+uint8_t answer_of(const Program& p, const Program::Answer& a, uint32_t handle) {
+    if (is_texel(a)) return texel_answer(handle, a.image, typed_image_buffer(p, a));
+    return a.image ? (uint8_t)(handle ? texture_answer(handle) & 0x80 : 0xFF) : texture_answer(handle);
 }
 // Only ignore an answer bit when the translated module already has the corresponding type.
 // Keep the entries themselves: handle/version tracking and binding-stage masks still use them.
@@ -1056,6 +1166,14 @@ uint8_t canonical_answer(const Program& p, const Program::Answer& a, uint8_t typ
     }();
     if (strict) return type;
     const auto& info = p.stages[a.stage].info;
+    if (is_texel(a)) {   // (longshot) a texel buffer descriptor's codec
+        if (!a.image) return type;
+        const auto& d = info.image_buffer_descriptors[slot_of(a)];
+        // (a typed access reads and writes a view of the format it declares, no codec; an untyped one of an integer format's
+        // own view has the module the descriptor's is_integer made, U32 for either sign)
+        if (d.format != Shader::ImageFormat::Typeless) return (uint8_t)Shader::TexelCodec::Native;
+        return type == (uint8_t)Shader::TexelCodec::NativeSint ? (uint8_t)Shader::TexelCodec::NativeUint : type;
+    }
     if (a.image) {
         const auto& d = info.image_descriptors[a.desc];
         if (d.is_integer) {
@@ -1154,19 +1272,39 @@ uint8_t declared_answer(const Program& p, size_t stage, size_t desc, bool image)
     const auto& d = info.texture_descriptors[desc];
     return (uint8_t)((uint8_t)d.type | (d.is_integer ? 0x80 : 0));
 }
+/// (longshot) An unbound image buffer descriptor's codec: the one of its plain declaration (an untyped one's U32 texels,
+/// NativeUint, when its instruction made it integer; Native otherwise). An unbound texture buffer's is Native (F32 texels)
+uint8_t declared_image_buffer(const Shader::ImageBufferDescriptor& d) {
+    return (uint8_t)(d.format == Shader::ImageFormat::Typeless && d.is_integer ? Shader::TexelCodec::NativeUint
+                                                                               : Shader::TexelCodec::Native);
+}
+uint8_t declared_of(const Program& p, const Program::Answer& a) {
+    if (!is_texel(a)) return declared_answer(p, a.stage, a.desc, a.image);
+    return a.image ? declared_image_buffer(p.stages[a.stage].info.image_buffer_descriptors[slot_of(a)])
+                   : (uint8_t)Shader::TexelCodec::Native;
+}
 // (an unbound slot answers what the instruction itself says: nothing to tell the variants apart by, and a program prepared before
 // the game, with nothing bound at all, comes out as the plain variant of each of its slots)
-void record_answers(Program& p, const NvnState& s) {
+// (longshot) textures: the texture and storage image answers too (the translation asked about them, or was given answers); texel:
+// the translation's texel buffer codecs (texel_entries), after them, as every recording has them. A variant given answers keeps
+// their texture and image answers as given, and takes the texel codecs it was translated with: the given ones where it had them
+// (texel_entries took those), so a variant made from its own answers is the same variant; none on a GPU with texel codecs off
+void record_answers(Program& p, const NvnState& s, bool textures, const std::vector<Program::Answer>& texel) {
     p.answers.clear();
     // (the pipeline state list's variant: the answers it was made with, numbered as every GPU numbers its stages: answers_portable)
     std::vector<Program::Answer> here;
     if (answers_in) here = answers_here(p, *answers_in);
     if (answers_in && answers_fit(p, here)) {
-        p.answers = std::move(here);
+        for (const Program::Answer& a : here)
+            if (!is_texel(a)) p.answers.push_back(a);
+        for (Program::Answer a : texel) {
+            a.type = canonical_answer(p, a, a.type);
+            p.answers.push_back(a);
+        }
         p.variant = answers_hash(p);
         return;
     }
-    for (size_t k = 0; k < p.stages.size(); k++) {
+    for (size_t k = 0; textures && k < p.stages.size(); k++) {
         const auto& list = p.stages[k].info.texture_descriptors;
         for (size_t i = 0; i < list.size(); i++)
             if (list[i].count == 1) {
@@ -1177,9 +1315,11 @@ void record_answers(Program& p, const NvnState& s) {
         for (size_t i = 0; i < images.size(); i++)
             if (images[i].count == 1) {
                 const uint32_t h = descriptor_handle(s, p.stages[k], images[i]);
-                p.answers.push_back({(uint16_t)k, (uint16_t)i, h ? answer_of(h, true) : declared_answer(p, k, i, true), true});
+                const Program::Answer a{(uint16_t)k, (uint16_t)i, 0, true};
+                p.answers.push_back({(uint16_t)k, (uint16_t)i, h ? answer_of(p, a, h) : declared_answer(p, k, i, true), true});
             }
     }
+    p.answers.insert(p.answers.end(), texel.begin(), texel.end());
     for (Program::Answer& a : p.answers) a.type = canonical_answer(p, a, a.type);
     p.variant = answers_hash(p);
 }
@@ -1188,9 +1328,48 @@ void record_answers(Program& p, const NvnState& s) {
 bool still_valid(const NvnState& s, const Program& p) {
     for (const Program::Answer& a : p.answers) {
         const uint32_t h = answer_handle(s, p, a);
-        if (h && canonical_answer(p, a, answer_of(h, a.image)) != canonical_answer(p, a, a.type)) return false;
+        if (h && canonical_answer(p, a, answer_of(p, a, h)) != canonical_answer(p, a, a.type)) return false;
     }
     return true;
+}
+
+/// (longshot) Stage `stage`'s texel buffer codecs (RuntimeInfo::texel_codecs; st: the stage as translated, its info and banks),
+/// with their answers added to *answers: each count-1 texel buffer descriptor's codec, the one the variant was given when it was
+/// given answers (answers_in: the pipeline state list, a segmented variant's plain), otherwise the one the texture bound now answers,
+/// an unbound one's its declaration's (Native). An entry for each that changes the SPIR-V: a texture buffer's every codec but
+/// Native, an image buffer's carrier codecs. Nothing with texel codecs off: the SPIR-V and the answers are as before them
+std::vector<Shader::TexelEntry> texel_entries(const NvnState& s, const Program& p, const Stage& st, size_t stage,
+                                              std::vector<Program::Answer>* answers) {
+    std::vector<Shader::TexelEntry> entries;
+    if (!texel_codecs_on()) return entries;
+    std::vector<Program::Answer> given;
+    if (answers_in) given = answers_here(p, *answers_in);
+    const auto add = [&](bool image, size_t i, uint32_t handle, bool typed) {
+        Program::Answer a{(uint16_t)stage, (uint16_t)(i | Program::kTexelAnswer), 0, image};
+        bool from_given = false;
+        for (const Program::Answer& g : given)
+            if (g.stage == a.stage && g.desc == a.desc && g.image == image && g.type < (uint8_t)Shader::TexelCodec::Count &&
+                (!image || !typed || g.type == (uint8_t)Shader::TexelCodec::Native))
+                a.type = g.type, from_given = true;
+        if (!from_given) {
+            const uint8_t live = texel_answer(handle, image, typed);
+            a.type = live != 0xFF ? live
+                     : image      ? declared_image_buffer(st.info.image_buffer_descriptors[i])
+                                  : (uint8_t)Shader::TexelCodec::Native;
+        }
+        answers->push_back(a);   // (record_answers makes it canonical)
+        const auto codec = (Shader::TexelCodec)a.type;
+        if (image ? Shader::IsTexelCarrierCodec(codec) : codec != Shader::TexelCodec::Native)
+            entries.push_back({image ? Shader::SegEntry::Kind::ImgBuf : Shader::SegEntry::Kind::TexBuf, (u16)i, codec});
+    };
+    const auto& texbufs = st.info.texture_buffer_descriptors;
+    for (size_t i = 0; i < texbufs.size(); i++)
+        if (texbufs[i].count == 1) add(false, i, descriptor_handle(s, st, texbufs[i]), false);
+    const auto& imgbufs = st.info.image_buffer_descriptors;
+    for (size_t i = 0; i < imgbufs.size(); i++)
+        if (imgbufs[i].count == 1)
+            add(true, i, descriptor_handle(s, st, imgbufs[i]), imgbufs[i].format != Shader::ImageFormat::Typeless);
+    return entries;
 }
 
 } // namespace
@@ -1590,6 +1769,13 @@ uint64_t translator_stamp() {
             add(no_caps, sizeof no_caps);
         }
     }
+    // (longshot) and texel codecs on (texel_codecs_on, make_profile): texel buffers' codecs are in their variants' answers and an
+    // integer format's own view gives U32 or S32 texels, so a cache made with them is no use without them, nor one made without
+    // to a GPU with them. Only then, as the f16 word: GPUs that view every texel buffer format keep their caches
+    if (profile().support_texel_codecs) {
+        const uint32_t texel_codecs = 0x74786364u;   // ("txcd")
+        add(&texel_codecs, sizeof texel_codecs);
+    }
     // (RX_VK_GP_, not RX_VK_GP: that took RX_VK_GPL with it, which changes no translation, and switching the stage libraries on
     // threw the whole program cache away. What the libraries are good for is the prepare's second stamp, vk_draw.cpp warmed_stamp)
     // (and every other switch the translation reads: the storage buffer pass's (RX_VK_ALL_GLOBAL_PROGS) and the miss log's
@@ -1604,7 +1790,7 @@ uint64_t translator_stamp() {
         // prepared every shader again)
         if (!strncmp(*e, "RX_VK_GP_TABLE=", 15)) continue;
         for (const char* pre : {"RX_VK_MMA", "RX_VK_NATIVE", "RX_VK_NAN", "RX_VK_TASK_CAP", "RX_VK_NETWORK", "RX_VK_GP_", "RX_VK_FOLLOW", "RX_VK_NO_F16", "RX_VK_MESH", "RX_VK_NO_INVARIANT", "RX_VK_MARKERS",
-                                "RX_VK_ALL_GLOBAL_PROGS", "RX_VK_MISS_LOG", "RX_VK_BLOCK_PROBE", "EDEN_"})
+                                "RX_VK_ALL_GLOBAL_PROGS", "RX_VK_MISS_LOG", "RX_VK_BLOCK_PROBE", "RX_VK_TEXEL_CODECS", "EDEN_"})
             if (!strncmp(*e, pre, strlen(pre))) add(*e, strlen(*e));
     }
     return h;
@@ -1617,6 +1803,17 @@ std::vector<Shader::SegEntry> seg_entries(const Program& p, size_t stage) {
     for (const SegSig::Entry& e : p.seg.entries)
         if (e.stage == stage) out.push_back(e.e);
     return out;
+}
+/// (longshot) texel_entries for the stage this translation is making (index p.stages.size()), before its Stage exists: its NVN
+/// stage (whose banks its handles are read from), its c1 and its info as translated. None with texel codecs off or no texel buffer
+std::vector<Shader::TexelEntry> stage_texel_entries(const NvnState& s, const Program& p, int nvn_stage, const std::vector<uint8_t>& c1,
+                                                    const Shader::Info& info, std::vector<Program::Answer>* answers) {
+    if (!texel_codecs_on() || (info.texture_buffer_descriptors.empty() && info.image_buffer_descriptors.empty())) return {};
+    Stage st;
+    st.nvn_stage = nvn_stage;
+    st.c1 = c1;
+    st.info = info;
+    return texel_entries(s, p, st, p.stages.size(), answers);
 }
 
 void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* fsc, const Code* csc,
@@ -1636,6 +1833,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
         Shader::Backend::Bindings bindings{};
         int questions = 0;
         std::vector<std::vector<uint32_t>> kept;   // (each stage's SPIR-V, for the program cache)
+        std::vector<Program::Answer> texel;        // (longshot: the stages' texel buffer codecs, texel_entries)
         if (csc) {
             Env env{s, *csc, Shader::Stage::Compute};
             {   // (EvilOOT) where this program's storage buffer table is in c0 (NVN2's layout, not Maxwell's 0x310)
@@ -1704,6 +1902,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
             // (pinned to 32 lanes only where 32-lane subgroups cover its workgroup, as its pipeline is: pin_subgroup, pins_32)
             const auto& wg = t->program.workgroup_size;
             rt.segmented = seg_entries(p, p.stages.size());   // (longshot: the stage this one will be)
+            rt.texel_codecs = stage_texel_entries(s, p, 5, csc->c1, t->program.info, &texel);   // (longshot: texel codecs)
             const std::vector<uint32_t> spirv = Shader::Backend::SPIRV::EmitSPIRV(profile_pinned(uint64_t(wg[0]) * wg[1] * wg[2]), rt, t->program, bindings);
             // (EvilOOT) RX_VK_DUMP_SPV=<folder>: the SPIR-V of the programs RX_VK_MISS_LOG_PROG names (all: unset), for spirv-val
             if (const char* dir = getenv("RX_VK_DUMP_SPV"); dir && Shader::Optimization::g_nvn2_miss_log_this) {
@@ -1777,6 +1976,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
             Stage v;
             v.nvn_stage = 0;
             vrt.segmented = seg_entries(p, p.stages.size());
+            vrt.texel_codecs = stage_texel_entries(s, p, 0, vsc->c1, vs->program.info, &texel);
             const std::vector<uint32_t> vspirv = Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_VERTEX_BIT), vrt, vs->program, bindings);
             dump_ir(p, "vertex", vs->program);
             {   // (the programs that read the draw's parameters from the driver bank, each once)
@@ -1811,6 +2011,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                     Shader::Optimization::GuardFragmentOutputs(fs->program, float_targets);
                 }
                 frt.segmented = seg_entries(p, p.stages.size());
+                frt.texel_codecs = stage_texel_entries(s, p, 1, fsc->c1, fs->program.info, &texel);
                 const std::vector<uint32_t> fspirv = Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT), frt, fs->program, bindings);
                 dump_ir(p, "fragment", fs->program);
                 Stage f;
@@ -1825,7 +2026,8 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
         }
         for (const Stage& st : p.stages)
             if (!st.module) throw Shader::LogicError("vkCreateShaderModule failed");
-        if (questions || answers_in) record_answers(p, s);
+        // (longshot: and with texel codecs on, a program with texel buffers records their codecs whether it asked or not)
+        if (questions || answers_in || !texel.empty()) record_answers(p, s, questions || answers_in, texel);
         st_translated++;
         ptr_diag_log(p.key, csc ? "compute" : fsc ? "graphics" : "vertex");
         if (seed_capture) *seed_capture = std::move(kept);
@@ -1902,6 +2104,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
         Shader::Backend::Bindings bindings{};
         std::vector<std::vector<uint32_t>> kept;   // (each stage's SPIR-V, for the program cache: mesh programs were never kept,
                                                    // so each was translated and its pipeline built in the middle of play, every run)
+        std::vector<Program::Answer> texel;        // (longshot: the stages' texel buffer codecs, texel_entries)
         const bool fallback = p.fallback;
         std::unique_ptr<Translation> task_t;
         const std::array<u32, 3> mesh_regs = mesh_registers_of(task, mesh);
@@ -1916,6 +2119,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
             rt.mesh_fallback = fallback;
             rt.mesh_fallback_capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
             rt.segmented = seg_entries(p, p.stages.size());   // (longshot: the stage this one will be)
+            rt.texel_codecs = stage_texel_entries(s, p, bank_stage(*task), task->c1, task_t->program.info, &texel);
             const std::vector<uint32_t> spirv = Shader::Backend::SPIRV::EmitSPIRV(fallback ? profile_pinned() : profile_graphics(VK_SHADER_STAGE_TASK_BIT_EXT), rt, task_t->program, bindings);
             kept.push_back(spirv);
             Stage st;
@@ -1955,6 +2159,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
         mrt.mesh_fallback_task_threads = task_t ? task_t->program.workgroup_size[0] : 0;
         mrt.mesh_fallback_layout = fallback ? mesh_fallback_layout() : 0;
         mrt.segmented = seg_entries(p, p.stages.size());
+        mrt.texel_codecs = stage_texel_entries(s, p, bank_stage(mesh), mesh.c1, mesh_t->program.info, &texel);
         const std::vector<uint32_t> mspirv = Shader::Backend::SPIRV::EmitSPIRV(fallback ? profile_pinned() : profile_graphics(VK_SHADER_STAGE_MESH_BIT_EXT), mrt, mesh_t->program, bindings);
         kept.push_back(mspirv);
         Stage ms;
@@ -2033,6 +2238,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
                         frt.point_coord_generics.set(i);
             for (int i = 0; i < 8; i++) frt.color_output_types[i] = static_cast<Shader::AttributeType>(color_types[i]);
             frt.segmented = seg_entries(p, p.stages.size());
+            frt.texel_codecs = stage_texel_entries(s, p, 1, fsc->c1, fs->program.info, &texel);
             const std::vector<uint32_t> fspirv = Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT), frt, fs->program, bindings);
             kept.push_back(fspirv);
             Stage f;
@@ -2063,7 +2269,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
         }
         for (const Stage& st : p.stages)
             if (!st.module) throw Shader::LogicError("vkCreateShaderModule failed");
-        record_answers(p, s);   // (task questions not counted: kept conservative)
+        record_answers(p, s, true, texel);   // (task questions not counted: kept conservative)
         (void)questions;
         ptr_diag_log(p.key, task ? "task+mesh" : "mesh");
         program_cache_save(p, kept);
@@ -2249,7 +2455,13 @@ uint32_t answer_stage_mask(const Program& p) {
         const Stage& st = p.stages[a.stage];
         if (st.nvn_stage < 0 || st.nvn_stage > 4) return ~0u;
         bool c2;
-        if (a.image) {
+        if (is_texel(a) && a.image) {   // (longshot: a texel buffer descriptor's codec, read from its handle as the others)
+            const auto& d = st.info.image_buffer_descriptors[slot_of(a)];
+            c2 = d.handle_program == ~0U && d.cbuf_index == 2;
+        } else if (is_texel(a)) {
+            const auto& d = st.info.texture_buffer_descriptors[slot_of(a)];
+            c2 = d.handle_program == ~0U && d.cbuf_index == 2 && (!d.has_secondary || d.secondary_cbuf_index == 2);
+        } else if (a.image) {
             const auto& d = st.info.image_descriptors[a.desc];
             c2 = d.handle_program == ~0U && d.cbuf_index == 2;
         } else {
@@ -2938,15 +3150,23 @@ const Program* program_find_plain(uint64_t key) {
         if (!p->ready.load(std::memory_order_acquire) || p->failed || p->seg.hash != 0) continue;
         // (an answer for each slot record_answers counts, each the type its instruction declares, as record_answers makes it with
         // nothing bound: not a variant that asked nothing, which stands for any textures)
-        size_t slots = 0;
+        // (longshot) with texel codecs on, a codec for each texel buffer too, each its declaration's; the texture answers then
+        // may be none, a variant that asked nothing about its textures
+        size_t slots = 0, texels = 0;
         for (const Stage& st : p->stages) {
             for (const auto& d : st.info.texture_descriptors) slots += d.count == 1;
             for (const auto& d : st.info.image_descriptors) slots += d.count == 1;
+            if (texel_codecs_on()) {
+                for (const auto& d : st.info.texture_buffer_descriptors) texels += d.count == 1;
+                for (const auto& d : st.info.image_buffer_descriptors) texels += d.count == 1;
+            }
         }
-        bool plain = p->answers.size() == slots;
+        size_t texture_answers = 0, texel_answers = 0;
+        for (const Program::Answer& a : p->answers) (is_texel(a) ? texel_answers : texture_answers)++;
+        bool plain = texel_answers == texels && (texture_answers == slots || (texture_answers == 0 && texels > 0));
         for (size_t i = 0; plain && i < p->answers.size(); i++) {
             const Program::Answer& a = p->answers[i];
-            plain = answers_fit(*p, {a}) && a.type == canonical_answer(*p, a, declared_answer(*p, a.stage, a.desc, a.image));
+            plain = answers_fit(*p, {a}) && a.type == canonical_answer(*p, a, declared_of(*p, a));
         }
         if (plain) return p.get();
     }

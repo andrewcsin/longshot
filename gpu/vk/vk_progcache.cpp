@@ -60,7 +60,8 @@ namespace mkwvk {
 /// (longshot) The cache's own format: raise it with any change to what a record holds or how the file or its index is laid out.
 /// 2: a stage's SPIR-V may be a reference into the shader store (spirv_pack.h), and the file's head names the store
 /// 3: the reference keeps the words' hash too, which a read of them checks
-constexpr uint32_t kProgramCacheFormat = 3;
+/// 4: a record's answers may hold texel buffer codecs (Program::Answer with desc | Program::kTexelAnswer, vk_shader.cpp texel_entries)
+constexpr uint32_t kProgramCacheFormat = 4;
 // (what a record holds as it lies in memory, as format 1 has it: a build that changes one stops here. Raise kProgramCacheFormat, then
 // change these to the new layout)
 static_assert(sizeof(Program::Answer) == 6 && offsetof(Program::Answer, stage) == 0 && offsetof(Program::Answer, desc) == 2 &&

@@ -19,8 +19,8 @@ LOG_ONLY = {
     "RX_VK_LOG_BRX": "logs the indirect branch tables it finds",
     "RX_VK_PTR_DIAG": "counts the pointer pass's outcomes for the log",
 }
-# The switches vk_shader.cpp reads that change what the translator is given
-SHADER_SWITCHES = ("RX_VK_ALL_GLOBAL_PROGS", "RX_VK_MESH_NOCULL")
+# The switches vk_shader.cpp reads that change what the translator is given (RX_VK_TEXEL_CODECS: the texel codecs, texel_codecs_on)
+SHADER_SWITCHES = ("RX_VK_ALL_GLOBAL_PROGS", "RX_VK_MESH_NOCULL", "RX_VK_TEXEL_CODECS")
 
 
 def block(text, marker):

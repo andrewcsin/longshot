@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "common/common_types.h"
+#include "shader_recompiler/texel_codec.h"
 #include "shader_recompiler/varying_state.h"
 
 namespace Shader {
@@ -107,6 +108,23 @@ struct SegEntry {
     auto operator<=>(const SegEntry&) const = default;
 };
 
+/// (longshot) A texel buffer descriptor whose texels go through a codec (texel_codec.h; reports/2026-11-14-texel-formats-design.md
+/// section 4), with Profile::support_texel_codecs only. A uniform texel buffer (TexBuf, desc indexing
+/// Info::texture_buffer_descriptors) takes NativeUint or NativeSint (its texels U32 or S32, not F32: the bound format is an integer
+/// one) or a carrier codec; a storage texel buffer (ImgBuf, Info::image_buffer_descriptors) a carrier codec, on a descriptor whose
+/// accesses are untyped (ImageFormat::Typeless): a typed access and an atomic are read and written through a view of the format
+/// they declare, with no codec. A carrier codec's descriptor is declared R32, R16 or R8 UINT (a storage one with that format), the
+/// renderer binds that view of the same bytes (TexelCarrierBytes, TexelCarrierElements elements a texel), and the shader reads
+/// texel i at elements k * i .. k * i + k - 1, decoded: past the last whole texel a read is (0, 0, 0, 0) and a write is dropped,
+/// and the size is the elements over k. It composes with SegEntry: the pieces then hold the carrier's elements
+struct TexelEntry {
+    SegEntry::Kind kind{};   ///< TexBuf or ImgBuf
+    u16 desc{};
+    TexelCodec codec{};
+
+    auto operator<=>(const TexelEntry&) const = default;
+};
+
 struct RuntimeInfo {
     std::array<AttributeType, 32> generic_input_types{};
     VaryingState previous_stage_stores;
@@ -173,6 +191,10 @@ struct RuntimeInfo {
     /// (longshot) The stage's descriptors bound as pieces (SegEntry), each descriptor at most once, in any order. Empty: none,
     /// and the SPIR-V is the same, byte for byte, as without this field
     std::vector<SegEntry> segmented;
+
+    /// (longshot) The stage's texel buffer descriptors with a codec (TexelEntry), each at most once, in any order; each one's codec
+    /// changes the SPIR-V (no Native entry). Empty: none, and the SPIR-V is the same, byte for byte, as without this field
+    std::vector<TexelEntry> texel_codecs;
 };
 
 } // namespace Shader

@@ -46,7 +46,16 @@ uint32_t stage_cbuf_word(const NvnState&, const Stage&, uint32_t, uint32_t offse
 uint32_t stage_handle(const NvnState&, const Stage&, uint32_t, uint32_t) { std::abort(); }
 uint8_t texture_answer(uint32_t h) { return h ? answers[h] : 0xff; }
 uint32_t texture_slot_version(int id) { return 10+id; }
+#ifdef TEXEL_ANSWERS
+// (texel buffer codecs, desc | Program::kTexelAnswer: what the texture at a handle answers at a texel buffer, a typed storage
+// access's Native whatever is bound, as vk_shader.cpp's texel_answer has it)
+static uint8_t texel_answers[4]{0,0,0,0};
+uint8_t texel_answer(uint32_t h, bool image, bool typed) { return !h ? 0xff : image && typed ? 0 : texel_answers[h]; }
+#endif
 #include MATCHER_FUNCTIONS
+#ifdef TEXEL_ANSWERS
+void record_answers(Program& p, const NvnState& s) { record_answers(p, s, true, {}); }   // (a translation that asked)
+#endif
 static unsigned failed=0,checked=0;
 static void check(bool b,const char* what){checked++;if(!b){failed++;fprintf(stderr,"FAIL: %s\n",what);}}
 static void unbind(){handles[0]=handles[1]=handles[2]=0;answers[1]=answers[2]=answers[3]=2;}
@@ -109,6 +118,33 @@ int main(int argc, char** argv){using namespace mkwvk;auto s=std::make_unique<Nv
  unbind();auto counted=image(Shader::ImageFormat::R32_UINT);for(auto& d:counted->stages[0].info.texture_descriptors)d.count=2;counted->stages[0].info.image_descriptors[0].count=2;record_answers(*counted,*s);check(counted->answers.empty()&&counted->variant==0,"count!=1 descriptors still omitted");
  // Hash-only callers (seed/census cache readers) have no stage metadata; do not change their contract.
  Program hash_only;hash_only.answers={{0,0,2,false},{0,1,2,false},{0,0,128,true}};check(answers_hash(hash_only)!=0,"answers_hash remains usable without module Info");
+#ifdef TEXEL_ANSWERS
+ { // texel buffer codecs: recorded after the texture answers (here alone: nothing asked), checked against what is bound, canonical
+  auto p=std::make_unique<Program>();p->stages.emplace_back();auto& info=p->stages[0].info;
+  Shader::TextureBufferDescriptor tb{};tb.count=1;tb.cbuf_index=2;tb.cbuf_offset=0;info.texture_buffer_descriptors.push_back(tb);
+  Shader::ImageBufferDescriptor ib{};ib.format=Shader::ImageFormat::Typeless;ib.count=1;ib.cbuf_index=2;ib.cbuf_offset=8;info.image_buffer_descriptors.push_back(ib);
+  Shader::ImageBufferDescriptor typed{};typed.format=Shader::ImageFormat::R32_UINT;typed.is_integer=true;typed.count=1;typed.cbuf_index=2;typed.cbuf_offset=16;info.image_buffer_descriptors.push_back(typed);
+  const uint16_t T=Program::kTexelAnswer;
+  const std::vector<Program::Answer> texel{{0,(uint16_t)(0|T),4,false},{0,(uint16_t)(0|T),2,true},{0,(uint16_t)(1|T),0,true}};
+  unbind();record_answers(*p,*s,false,texel);
+  check(p->answers.size()==3&&p->answers[0].type==4&&p->answers[2].type==0,"texel answers recorded alone when nothing was asked");
+  check(p->answers[1].type==1,"an untyped image buffer's signed integer view recorded as the unsigned one (the same module)");
+  const auto texel_hash=p->variant;check(texel_hash!=0,"a variant with texel answers has its hash");
+  bind();texel_answers[1]=4;texel_answers[2]=2;texel_answers[3]=9;
+  check(still_valid(*s,*p),"the same codecs stand; a typed image buffer's whatever is bound");
+  texel_answers[1]=5;check(!still_valid(*s,*p),"another codec at the texture buffer is another variant");
+  texel_answers[1]=0;check(!still_valid(*s,*p),"a native view at the texture buffer is another variant");
+  texel_answers[1]=4;texel_answers[2]=1;check(still_valid(*s,*p),"NativeUint and NativeSint at an untyped image buffer: the same module");
+  texel_answers[2]=8;check(!still_valid(*s,*p),"a carrier codec at the image buffer is another variant");
+  handles[0]=0;texel_answers[2]=2;check(still_valid(*s,*p),"an unbound texel buffer takes any");
+  check(answers_fit(*p,p->answers),"texel answers fit their slots");
+  check(!answers_fit(*p,{{0,(uint16_t)(1|T),4,false}}),"a texel answer past the texture buffers refused");
+  check(!answers_fit(*p,{{0,(uint16_t)(2|T),4,true}}),"a texel answer past the image buffers refused");
+  check(answer_stage_mask(*p)==1,"texel answers' handles in c2: the stage's mask");
+  Program a,b;a.answers={{0,0,4,false}};b.answers={{0,T,4,false}};check(answers_hash(a)!=answers_hash(b),"a texel answer is not a texture answer");
+  std::vector<uint32_t> hs;bind();answer_handles(*s,*p,hs);check(hs==std::vector<uint32_t>({1,11,2,12,3,13}),"texel answers' handles and versions kept");
+ }
+#endif
  printf("checks=%u failures=%u\n",checked,failed);return failed?1:0;
 }
 '''
@@ -128,8 +164,14 @@ def main():
     markers = [
         'uint32_t descriptor_handle(const NvnState& s, const Stage& st, const Shader::TextureDescriptor& d)',
         'uint32_t descriptor_handle(const NvnState& s, const Stage& st, const Shader::ImageDescriptor& d)',
-        'uint32_t answer_handle(', 'uint8_t answer_of(',
     ]
+    # (texel buffer codecs' answers, desc | Program::kTexelAnswer: the helpers answer_handle and answer_of use, before them)
+    for marker in ('uint32_t descriptor_handle(const NvnState& s, const Stage& st, const Shader::TextureBufferDescriptor& d)',
+                   'uint32_t descriptor_handle(const NvnState& s, const Stage& st, const Shader::ImageBufferDescriptor& d)',
+                   'bool is_texel(', 'uint16_t slot_of(', 'bool typed_image_buffer('):
+        if marker in source:
+            markers.append(marker)
+    markers += ['uint32_t answer_handle(', 'uint8_t answer_of(']
     # The baseline has no canonical helper: execute its real functions and fail behavioral checks.
     if 'uint8_t canonical_answer(' in source:
         markers.append('uint8_t canonical_answer(')
@@ -150,6 +192,8 @@ def main():
         functions = source[start:source.index(';', start) + 1] + '\n\n' + functions
     fixture = FIXTURE.replace('#include MATCHER_FUNCTIONS', functions)
     flags = ['-std=c++20', '-include', ENV_ON_H, '-O1', '-w', '-DNDEBUG', '-DVK_NO_PROTOTYPES', '-DMKWVK_INCLUDES=2']
+    if 'uint8_t texel_answer(' in source:
+        flags.append('-DTEXEL_ANSWERS=1')
     for header in ('algorithm', 'cstdio', 'cstdlib', 'cstring', 'functional', 'string', 'vector'):
         flags += ['-include', header]
     includes = [vk, vk / 'compat', args.source / 'gpu/compat', vk / 'eden',

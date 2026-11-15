@@ -54,8 +54,10 @@ struct TextureDefinition {
 
 struct TextureBufferDefinition {
     Id id;
-    Id pointer_type;
     u32 count;
+    Id image_type{};     // (longshot) its image: image_buffer_type, but U32 or S32 texels with a codec (RuntimeInfo::texel_codecs)
+    Id pointer_type{};   // (a pointer to one)
+    TexelCodec codec{};
 };
 
 struct ImageBufferDefinition {
@@ -64,6 +66,7 @@ struct ImageBufferDefinition {
     Id pointer_type;
     u32 count;
     bool is_integer;
+    TexelCodec codec{};   // (longshot) RuntimeInfo::texel_codecs: a carrier codec's image is its carrier, R8, R16 or R32 UINT
 };
 
 struct ImageDefinition {
@@ -566,8 +569,11 @@ public:
     /// The same for texel coord of image buffer index
     Id SegmentedImageBufferCall(u32 index, std::string_view op, Id result_type, Id coord,
                                 std::initializer_list<SegArg> args, SegAccess access);
-    /// A segmented texture buffer's size in texels: its pieces' OpImageQuerySize summed. *first: piece 0's image
+    /// A segmented texture buffer's size in texels (a carrier codec's: in its elements): its pieces' OpImageQuerySize summed.
+    /// *first: piece 0's image
     Id SegmentedTextureBufferSize(u32 index, Id* first = nullptr);
+    /// The same for a segmented image buffer
+    Id SegmentedImageBufferSize(u32 index);
     /// EmitSPIRV, after main: the helpers the calls above asked for. Nothing when none was
     void DefineSegmentedHelpers();
     /// EmitSPIRV, in the assembled module: each call to a helper made to name it (the calls were emitted before the helper
@@ -575,6 +581,18 @@ public:
     void PatchSegmentedCalls(std::vector<u32>& code) const;
     /// An atomic's name in a helper's key: OpAtomicIAdd .. OpAtomicExchange
     static std::string_view AtomicOpName(Id (Sirit::Module::*atomic_func)(Id, Id, Id, Id, Id));
+
+    // (longshot) RuntimeInfo::texel_codecs (texel_codec.h): by texture buffer and image buffer descriptor index, the codec; Native
+    // for one without. Empty when no descriptor of the kind has one (the common path). The functions, made in the constructor with
+    // the descriptors (DefineTexelCodecFunctions), each only when a codec needs it: decode (the carrier's elements, k of them, ->
+    // the texel's components as U32x4 bits), encode (U32x4 bits -> the k elements, U32 or U32x3) and, by image buffer, the write
+    // (texel, U32x4 bits): its bounds, then the encoded elements written. The fetches and reads are made where they are used
+    std::vector<TexelCodec> texel_texbuf_codecs;
+    std::vector<TexelCodec> texel_imgbuf_codecs;
+    std::array<Id, static_cast<size_t>(TexelCodec::Count)> texel_decode{};
+    std::array<Id, static_cast<size_t>(TexelCodec::Count)> texel_encode{};
+    std::vector<Id> texel_write;   // (by image buffer descriptor: Id{} without a carrier codec or never written)
+    Id texel_quantize{};           // ((float bits, max) -> the nearest of 0 .. max to the float clamped to [0, 1], max < 256)
 
 private:
     void DefineCommonTypes(const Info& info);
@@ -604,6 +622,12 @@ private:
     void PlanSharedWarp(const IR::Program& program);
     void DefineSharedWarp();
     void DefineSegmentedDescriptors(const Info& info);
+    void DefineTexelCodecs(const Info& info);
+    void DefineTexelCodecFunctions(const Info& info);
+    Id DefineTexelDecode(TexelCodec codec);
+    Id DefineTexelEncode(TexelCodec codec);
+    Id DefineTexelQuantize();
+    Id DefineTexelWrite(u32 index);
 
     struct SegHelper {
         Id var;             // (the descriptor's array variable)

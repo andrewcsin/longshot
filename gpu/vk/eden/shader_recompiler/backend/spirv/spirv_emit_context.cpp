@@ -578,6 +578,7 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
     u32& image_binding{is_unified ? bindings.unified : bindings.image};
     AddCapability(spv::Capability::Shader);
     DefineSegmentedDescriptors(program.info);   // (longshot: RuntimeInfo::segmented; checked, and nothing made)
+    DefineTexelCodecs(program.info);            // (longshot: RuntimeInfo::texel_codecs; checked, and nothing made)
     if (runtime_info.mesh_fallback || runtime_info.mesh_fallback_vertex) {
         wants_mesh_fallback = true;   // (before any DefineRescalingInputPushConstant, which is made once)
     }
@@ -648,6 +649,7 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
     DefineStorageBuffers(program.info, storage_binding);
     DefineTextureBuffers(program.info, texture_binding);
     DefineImageBuffers(program.info, image_binding);
+    DefineTexelCodecFunctions(program.info);   // (longshot: RuntimeInfo::texel_codecs' decodes, encodes and writes; none without)
     DefineTextures(program.info, texture_binding, bindings.texture_scaling_index);
     DefineImages(program.info, image_binding, bindings.image_scaling_index);
     DefineAttributeMemAccess(program.info);
@@ -2233,21 +2235,31 @@ void EmitContext::DefineTextureBuffers(const Info& info, u32& binding) {
     const Id type{TypePointer(spv::StorageClass::UniformConstant, image_buffer_type)};
     texture_buffers.reserve(info.texture_buffer_descriptors.size());
     for (const TextureBufferDescriptor& desc : info.texture_buffer_descriptors) {
+        // (longshot) a codec (RuntimeInfo::texel_codecs): an image of U32 texels (an unsigned integer format's, or a carrier's
+        // elements) or of S32 texels (a signed integer format's), not F32
+        const size_t index{texture_buffers.size()};
+        const TexelCodec codec{index < texel_texbuf_codecs.size() ? texel_texbuf_codecs[index] : TexelCodec::Native};
+        Id image_type{image_buffer_type};
+        Id pointer_type{type};
+        if (codec != TexelCodec::Native) {
+            image_type = TypeImage(codec == TexelCodec::NativeSint ? S32[1] : U32[1], spv::Dim::Buffer, 0U, false, false, 1,
+                                   format);
+            pointer_type = TypePointer(spv::StorageClass::UniformConstant, image_type);
+        }
         // (longshot) bound as pieces (RuntimeInfo::segmented): an array of them at the same binding
-        const u32 pieces{IsSegmentedTextureBuffer(static_cast<u32>(texture_buffers.size()))
-                             ? seg_texture_buffer_pieces[texture_buffers.size()]
-                             : 0U};
-        const Id desc_type{pieces ? TypePointer(spv::StorageClass::UniformConstant,
-                                                TypeArray(image_buffer_type, Const(pieces)))
-                                  : DescType(*this, image_buffer_type, type, desc.count)};
+        const u32 pieces{IsSegmentedTextureBuffer(static_cast<u32>(index)) ? seg_texture_buffer_pieces[index] : 0U};
+        const Id desc_type{pieces ? TypePointer(spv::StorageClass::UniformConstant, TypeArray(image_type, Const(pieces)))
+                                  : DescType(*this, image_type, pointer_type, desc.count)};
         const Id id{AddGlobalVariable(desc_type, spv::StorageClass::UniformConstant)};
         Decorate(id, spv::Decoration::Binding, binding);
         Decorate(id, spv::Decoration::DescriptorSet, 0U);
         Name(id, NameOf(stage, desc, "texbuf"));
         texture_buffers.push_back({
             .id = id,
-            .pointer_type = type,
             .count = desc.count,
+            .image_type = image_type,
+            .pointer_type = pointer_type,
+            .codec = codec,
         });
         if (profile.supported_spirv >= 0x00010400) {
             interfaces.push_back(id);
@@ -2259,14 +2271,24 @@ void EmitContext::DefineTextureBuffers(const Info& info, u32& binding) {
 void EmitContext::DefineImageBuffers(const Info& info, u32& binding) {
     image_buffers.reserve(info.image_buffer_descriptors.size());
     for (const ImageBufferDescriptor& desc : info.image_buffer_descriptors) {
-        const spv::ImageFormat format{GetImageFormat(desc.format)};
-        const Id sampled_type{desc.is_integer ? U32[1] : F32[1]};
+        // (longshot) a carrier codec (RuntimeInfo::texel_codecs): the carrier, R8, R16 or R32 UINT, whatever the accesses declare
+        const size_t index{image_buffers.size()};
+        const TexelCodec codec{index < texel_imgbuf_codecs.size() ? texel_imgbuf_codecs[index] : TexelCodec::Native};
+        spv::ImageFormat format{GetImageFormat(desc.format)};
+        Id sampled_type{desc.is_integer ? U32[1] : F32[1]};
+        if (IsTexelCarrierCodec(codec)) {
+            const u32 bytes{TexelCarrierBytes(codec)};
+            format = bytes == 1 ? spv::ImageFormat::R8ui : bytes == 2 ? spv::ImageFormat::R16ui : spv::ImageFormat::R32ui;
+            sampled_type = U32[1];
+            if (bytes != 4) {
+                AddCapability(spv::Capability::StorageImageExtendedFormats);
+            }
+        }
         const Id image_type{
             TypeImage(sampled_type, spv::Dim::Buffer, false, false, false, 2, format)};
         const Id pointer_type{TypePointer(spv::StorageClass::UniformConstant, image_type)};
         // (longshot) bound as pieces (RuntimeInfo::segmented): an array of them at the same binding
-        const u32 pieces{IsSegmentedImageBuffer(static_cast<u32>(image_buffers.size())) ? seg_image_buffer_pieces[image_buffers.size()]
-                                                                                         : 0U};
+        const u32 pieces{IsSegmentedImageBuffer(static_cast<u32>(index)) ? seg_image_buffer_pieces[index] : 0U};
         const Id desc_type{pieces ? TypePointer(spv::StorageClass::UniformConstant, TypeArray(image_type, Const(pieces)))
                                   : DescType(*this, image_type, pointer_type, desc.count)};
         const Id id{AddGlobalVariable(desc_type, spv::StorageClass::UniformConstant)};
@@ -2279,6 +2301,7 @@ void EmitContext::DefineImageBuffers(const Info& info, u32& binding) {
             .pointer_type = pointer_type,
             .count = desc.count,
             .is_integer = desc.is_integer,
+            .codec = codec,
         });
         if (profile.supported_spirv >= 0x00010400) {
             interfaces.push_back(id);
@@ -2324,6 +2347,381 @@ void EmitContext::DefineSegmentedDescriptors(const Info& info) {
         }
         (*list)[entry.desc] = entry.pieces;
     }
+}
+
+// (longshot) RuntimeInfo::texel_codecs, checked against the program's descriptors before anything is made: each names a texel
+// buffer descriptor of its kind once, with a codec its kind takes (TexelEntry), on a GPU whose profile has support_texel_codecs.
+// Nothing is made here, so a program with none comes out as it was, byte for byte
+void EmitContext::DefineTexelCodecs(const Info& info) {
+    for (const TexelEntry& entry : runtime_info.texel_codecs) {
+        if (!profile.support_texel_codecs) {
+            throw LogicError("Texel codec {} for descriptor {} on a profile without support_texel_codecs",
+                             static_cast<u32>(entry.codec), entry.desc);
+        }
+        std::vector<TexelCodec>* list{};
+        size_t size{};
+        bool fits{};
+        switch (entry.kind) {
+        case SegEntry::Kind::TexBuf:
+            list = &texel_texbuf_codecs;
+            size = info.texture_buffer_descriptors.size();
+            fits = entry.desc < size && info.texture_buffer_descriptors[entry.desc].count == 1 &&
+                   (entry.codec == TexelCodec::NativeUint || entry.codec == TexelCodec::NativeSint ||
+                    IsTexelCarrierCodec(entry.codec));
+            break;
+        case SegEntry::Kind::ImgBuf:
+            // (a typed access, every atomic among them, reads and writes a view of the format it declares: no codec)
+            list = &texel_imgbuf_codecs;
+            size = info.image_buffer_descriptors.size();
+            fits = entry.desc < size && info.image_buffer_descriptors[entry.desc].count == 1 &&
+                   info.image_buffer_descriptors[entry.desc].format == ImageFormat::Typeless && IsTexelCarrierCodec(entry.codec);
+            break;
+        default:
+            break;
+        }
+        if (!list || !fits) {
+            throw LogicError("Texel codec {} for descriptor {} (kind {}) does not fit the program", static_cast<u32>(entry.codec),
+                             entry.desc, static_cast<u32>(entry.kind));
+        }
+        list->resize(size, TexelCodec::Native);
+        if ((*list)[entry.desc] != TexelCodec::Native) {
+            throw LogicError("Texel codec descriptor {} (kind {}) named twice", entry.desc, static_cast<u32>(entry.kind));
+        }
+        (*list)[entry.desc] = entry.codec;
+    }
+}
+
+// (longshot) The functions RuntimeInfo::texel_codecs' descriptors need: a decode for each carrier codec a texture buffer or a read
+// image buffer has, an encode and a write for each written image buffer. None without codecs
+void EmitContext::DefineTexelCodecFunctions(const Info& info) {
+    for (const TextureBufferDefinition& def : texture_buffers) {
+        if (IsTexelCarrierCodec(def.codec) && !Sirit::ValidId(texel_decode[static_cast<size_t>(def.codec)])) {
+            texel_decode[static_cast<size_t>(def.codec)] = DefineTexelDecode(def.codec);
+        }
+    }
+    for (u32 index = 0; index < image_buffers.size(); ++index) {
+        const TexelCodec codec{image_buffers[index].codec};
+        if (!IsTexelCarrierCodec(codec)) {
+            continue;
+        }
+        const ImageBufferDescriptor& desc{info.image_buffer_descriptors[index]};
+        Id& decode{texel_decode[static_cast<size_t>(codec)]};
+        if (desc.is_read && !Sirit::ValidId(decode)) {
+            decode = DefineTexelDecode(codec);
+        }
+        if (desc.is_written) {
+            Id& encode{texel_encode[static_cast<size_t>(codec)]};
+            if (!Sirit::ValidId(encode)) {
+                encode = DefineTexelEncode(codec);
+            }
+            texel_write.resize(image_buffers.size());
+            texel_write[index] = DefineTexelWrite(index);
+        }
+    }
+}
+
+// (longshot) texel_decode_<codec>(the carrier's k elements) -> the texel as a view of its format gives it, its components' bits
+// (a float format's float bits, an integer format's integers): Vulkan's conversion to RGBA, a missing alpha 1 (1.0 or 1). The
+// normalized components are read from tables of the exact floats (UnormFloatBits, SnormFloatBits): integer operations alone
+Id EmitContext::DefineTexelDecode(TexelCodec codec) {
+    const u32 k{TexelCarrierElements(codec)};
+    const std::vector<Id> param_types(k, U32[1]);
+    const Id function{OpFunction(U32[4], spv::FunctionControlMask::MaskNone,
+                                 TypeFunction(U32[4], std::span<const Id>(param_types)))};
+    Name(function, fmt::format("texel_decode_{}", TexelCodecName(codec)));
+    std::array<Id, 3> e{};
+    for (u32 j = 0; j < k; ++j) {
+        e[j] = OpFunctionParameter(U32[1]);
+    }
+    AddLabel();
+    // (the tables first: a function's variables open its first block)
+    const auto table{[&](u32 max, bool snorm) {
+        const u32 entries{snorm ? 256U : max + 1};
+        std::vector<Id> values(entries);
+        for (u32 c = 0; c < entries; ++c) {
+            values[c] = Const(snorm ? SnormFloatBits(c) : UnormFloatBits(c, max));
+        }
+        const Id array_type{TypeArray(U32[1], Const(entries))};
+        const Id initializer{ConstantComposite(array_type, std::span<const Id>(values))};
+        const Id pointer_type{TypePointer(spv::StorageClass::Function, array_type)};
+        return AddLocalVariable(pointer_type, spv::StorageClass::Function, initializer);
+    }};
+    const Id function_u32{TypePointer(spv::StorageClass::Function, U32[1])};
+    const auto look{[&](Id lut, Id code) { return OpLoad(U32[1], OpAccessChain(function_u32, lut, code)); }};
+    const auto field{[&](Id word, u32 offset, u32 count) {
+        const Id at{Const(offset)};
+        const Id width{Const(count)};
+        return OpBitFieldUExtract(U32[1], word, at, width);
+    }};
+    const Id float_one{Const(0x3f800000U)};
+    Id r{}, g{}, b{}, a{float_one};
+    switch (codec) {
+    case TexelCodec::Rgb32Float:
+        r = e[0], g = e[1], b = e[2];
+        break;
+    case TexelCodec::Rgb8Unorm:
+    case TexelCodec::Rgb8Snorm: {
+        const Id lut{table(codec == TexelCodec::Rgb8Unorm ? 255U : 127U, codec == TexelCodec::Rgb8Snorm)};
+        r = look(lut, field(e[0], 0, 8)), g = look(lut, field(e[1], 0, 8)), b = look(lut, field(e[2], 0, 8));
+        break;
+    }
+    case TexelCodec::Rgb8Uint:
+        r = field(e[0], 0, 8), g = field(e[1], 0, 8), b = field(e[2], 0, 8), a = Const(1U);
+        break;
+    case TexelCodec::Rgb8Sint: {
+        const Id at{u32_zero_value};
+        const Id width{Const(8U)};
+        const auto sext{[&](Id element) { return OpBitFieldSExtract(U32[1], element, at, width); }};
+        r = sext(e[0]), g = sext(e[1]), b = sext(e[2]), a = Const(1U);
+        break;
+    }
+    case TexelCodec::R5G6B5:
+    case TexelCodec::B5G6R5: {
+        const Id lut5{table(31, false)};
+        const Id lut6{table(63, false)};
+        const Id high{look(lut5, field(e[0], 11, 5))};
+        const Id low{look(lut5, field(e[0], 0, 5))};
+        g = look(lut6, field(e[0], 5, 6));
+        r = codec == TexelCodec::R5G6B5 ? high : low;
+        b = codec == TexelCodec::R5G6B5 ? low : high;
+        break;
+    }
+    case TexelCodec::A1R5G5B5: {
+        const Id lut1{table(1, false)};
+        const Id lut5{table(31, false)};
+        a = look(lut1, field(e[0], 15, 1));
+        r = look(lut5, field(e[0], 10, 5)), g = look(lut5, field(e[0], 5, 5)), b = look(lut5, field(e[0], 0, 5));
+        break;
+    }
+    case TexelCodec::B5G5R5A1: {
+        const Id lut1{table(1, false)};
+        const Id lut5{table(31, false)};
+        b = look(lut5, field(e[0], 11, 5)), g = look(lut5, field(e[0], 6, 5)), r = look(lut5, field(e[0], 1, 5));
+        a = look(lut1, field(e[0], 0, 1));
+        break;
+    }
+    case TexelCodec::A4B4G4R4: {
+        const Id lut4{table(15, false)};
+        a = look(lut4, field(e[0], 12, 4)), b = look(lut4, field(e[0], 8, 4)), g = look(lut4, field(e[0], 4, 4));
+        r = look(lut4, field(e[0], 0, 4));
+        break;
+    }
+    default:
+        throw LogicError("Texel codec {} has no decode", static_cast<u32>(codec));
+    }
+    OpReturnValue(OpCompositeConstruct(U32[4], r, g, b, a));
+    OpFunctionEnd();
+    return function;
+}
+
+// (longshot) texel_quantize(float bits, max) -> the nearest of 0 .. max to max times the float clamped to [0, 1], halfway to the
+// even one (Vulkan's float to unsigned normalized conversion, which should round to nearest; 0.0 and 1.0 exactly 0 and max), NaN
+// 0; max below 256. In integers alone, from the float's bits: x = max * its 24-bit significand, shifted right by s = 150 - its
+// exponent (s >= 24 below 1.0; past 32 the product is below one half, 0) with the bits shifted out rounding it
+Id EmitContext::DefineTexelQuantize() {
+    const Id function{OpFunction(U32[1], spv::FunctionControlMask::MaskNone, TypeFunction(U32[1], U32[1], U32[1]))};
+    Name(function, "texel_quantize");
+    const Id bits{OpFunctionParameter(U32[1])};
+    const Id max{OpFunctionParameter(U32[1])};
+    AddLabel();
+    // (the constants first, then one instruction a statement: the ids come out in one order whatever the compiler)
+    const Id zero{u32_zero_value};
+    const Id one{Const(1U)};
+    const Id magnitude_mask{Const(0x7fffffffU)};
+    const Id infinity{Const(0x7f800000U)};
+    const Id sign_bit{Const(0x80000000U)};
+    const Id float_one{Const(0x3f800000U)};
+    const Id exponent_at{Const(23U)};
+    const Id exponent_width{Const(8U)};
+    const Id fraction_mask{Const(0x7fffffU)};
+    const Id implicit_bit{Const(0x800000U)};
+    const Id bias_shift{Const(150U)};
+    const Id least_shift{Const(24U)};
+    const Id word_bits{Const(32U)};
+    const Id magnitude{OpBitwiseAnd(U32[1], bits, magnitude_mask)};
+    const Id nan{OpUGreaterThan(U1, magnitude, infinity)};
+    const Id negative{OpUGreaterThanEqual(U1, bits, sign_bit)};       // (-0.0 too: 0 either way)
+    const Id at_least_one{OpUGreaterThanEqual(U1, bits, float_one)};  // (1.0, +inf, NaN and every negative)
+    const Id exponent{OpBitFieldUExtract(U32[1], bits, exponent_at, exponent_width)};
+    const Id denormal{OpIEqual(U1, exponent, zero)};
+    const Id fraction{OpBitwiseAnd(U32[1], bits, fraction_mask)};
+    const Id implicit{OpSelect(U32[1], denormal, zero, implicit_bit)};
+    const Id significand{OpBitwiseOr(U32[1], fraction, implicit)};
+    const Id scale{OpSelect(U32[1], denormal, one, exponent)};
+    const Id shift{OpISub(U32[1], bias_shift, scale)};
+    // (shifts kept in 23 .. 31 whatever the bits: a result past them is not used)
+    const Id below_one_shift{OpSelect(U32[1], at_least_one, least_shift, shift)};
+    const Id below_half{OpUGreaterThan(U1, below_one_shift, word_bits)};
+    const Id kept_shift{OpSelect(U32[1], below_half, word_bits, below_one_shift)};
+    const Id s_minus_1{OpISub(U32[1], kept_shift, one)};
+    const Id x{OpIMul(U32[1], significand, max)};
+    const Id high{OpShiftRightLogical(U32[1], x, s_minus_1)};
+    const Id q{OpShiftRightLogical(U32[1], high, one)};
+    const Id half_bit{OpBitwiseAnd(U32[1], high, one)};
+    const Id half{OpINotEqual(U1, half_bit, zero)};
+    const Id low_bit{OpShiftLeftLogical(U32[1], one, s_minus_1)};
+    const Id low_mask{OpISub(U32[1], low_bit, one)};
+    const Id rest{OpBitwiseAnd(U32[1], x, low_mask)};
+    const Id sticky{OpINotEqual(U1, rest, zero)};
+    const Id q_bit{OpBitwiseAnd(U32[1], q, one)};
+    const Id odd{OpINotEqual(U1, q_bit, zero)};
+    const Id sticky_or_odd{OpLogicalOr(U1, sticky, odd)};
+    const Id up{OpLogicalAnd(U1, half, sticky_or_odd)};
+    const Id carry{OpSelect(U32[1], up, one, zero)};
+    const Id rounded{OpIAdd(U32[1], q, carry)};
+    const Id below{OpSelect(U32[1], below_half, zero, rounded)};
+    const Id clamped{OpSelect(U32[1], at_least_one, max, below)};
+    const Id zeroed{OpLogicalOr(U1, nan, negative)};
+    OpReturnValue(OpSelect(U32[1], zeroed, zero, clamped));
+    OpFunctionEnd();
+    return function;
+}
+
+// (longshot) texel_encode_<codec>(the texel's components' bits, as an untyped storage write gives them) -> the carrier's k elements
+// (U32, U32x3), as a view of the format would store them: a normalized component clamped and rounded to nearest (texel_quantize),
+// an integer component's low bits, a float component's bits as they are
+Id EmitContext::DefineTexelEncode(TexelCodec codec) {
+    const bool normalized{codec != TexelCodec::Rgb32Float && codec != TexelCodec::Rgb8Uint && codec != TexelCodec::Rgb8Sint};
+    if (normalized && !Sirit::ValidId(texel_quantize)) {
+        texel_quantize = DefineTexelQuantize();
+    }
+    const u32 k{TexelCarrierElements(codec)};
+    const Id result_type{k == 1 ? U32[1] : U32[3]};
+    const Id function{OpFunction(result_type, spv::FunctionControlMask::MaskNone, TypeFunction(result_type, U32[4]))};
+    Name(function, fmt::format("texel_encode_{}", TexelCodecName(codec)));
+    const Id color{OpFunctionParameter(U32[4])};
+    AddLabel();
+    std::array<Id, 4> c{};
+    for (u32 i = 0; i < 4; ++i) {
+        c[i] = OpCompositeExtract(U32[1], color, i);
+    }
+    // (each step its own statement, components in order r g b a: the ids come out in one order whatever the compiler)
+    const auto quantize{[&](Id component, u32 max) {
+        const Id top{Const(max)};
+        return OpFunctionCall(U32[1], texel_quantize, component, top);
+    }};
+    const auto pack{[&](std::initializer_list<std::pair<Id, u32>> fields) {
+        Id word{};
+        for (const auto& [value, offset] : fields) {
+            const Id shifted{offset ? OpShiftLeftLogical(U32[1], value, Const(offset)) : value};
+            word = Sirit::ValidId(word) ? OpBitwiseOr(U32[1], word, shifted) : shifted;
+        }
+        return word;
+    }};
+    const Id low8{Const(0xffU)};
+    const auto low_byte{[&](Id component) { return OpBitwiseAnd(U32[1], component, low8); }};
+    Id result{};
+    switch (codec) {
+    case TexelCodec::Rgb32Float:
+        result = OpCompositeConstruct(U32[3], c[0], c[1], c[2]);
+        break;
+    case TexelCodec::Rgb8Unorm: {
+        const Id r{quantize(c[0], 255)};
+        const Id g{quantize(c[1], 255)};
+        const Id b{quantize(c[2], 255)};
+        result = OpCompositeConstruct(U32[3], r, g, b);
+        break;
+    }
+    case TexelCodec::Rgb8Snorm: {
+        // (the magnitude clamped to 1 and rounded to 127ths, negated as the sign has it: -1.0 is -127, -0.0 is 0)
+        const Id magnitude_mask{Const(0x7fffffffU)};
+        const Id sign_bit{Const(0x80000000U)};
+        const auto snorm{[&](Id component) {
+            const Id magnitude{quantize(OpBitwiseAnd(U32[1], component, magnitude_mask), 127)};
+            const Id negative{OpUGreaterThanEqual(U1, component, sign_bit)};
+            const Id negated{OpISub(U32[1], u32_zero_value, magnitude)};
+            return low_byte(OpSelect(U32[1], negative, negated, magnitude));
+        }};
+        const Id r{snorm(c[0])};
+        const Id g{snorm(c[1])};
+        const Id b{snorm(c[2])};
+        result = OpCompositeConstruct(U32[3], r, g, b);
+        break;
+    }
+    case TexelCodec::Rgb8Uint:
+    case TexelCodec::Rgb8Sint: {
+        const Id r{low_byte(c[0])};
+        const Id g{low_byte(c[1])};
+        const Id b{low_byte(c[2])};
+        result = OpCompositeConstruct(U32[3], r, g, b);
+        break;
+    }
+    case TexelCodec::R5G6B5:
+    case TexelCodec::B5G6R5: {
+        const Id r{quantize(c[0], 31)};
+        const Id g{quantize(c[1], 63)};
+        const Id b{quantize(c[2], 31)};
+        result = codec == TexelCodec::R5G6B5 ? pack({{r, 11}, {g, 5}, {b, 0}}) : pack({{b, 11}, {g, 5}, {r, 0}});
+        break;
+    }
+    case TexelCodec::A1R5G5B5:
+    case TexelCodec::B5G5R5A1: {
+        const Id r{quantize(c[0], 31)};
+        const Id g{quantize(c[1], 31)};
+        const Id b{quantize(c[2], 31)};
+        const Id a{quantize(c[3], 1)};
+        result = codec == TexelCodec::A1R5G5B5 ? pack({{a, 15}, {r, 10}, {g, 5}, {b, 0}})
+                                               : pack({{b, 11}, {g, 6}, {r, 1}, {a, 0}});
+        break;
+    }
+    case TexelCodec::A4B4G4R4: {
+        const Id r{quantize(c[0], 15)};
+        const Id g{quantize(c[1], 15)};
+        const Id b{quantize(c[2], 15)};
+        const Id a{quantize(c[3], 15)};
+        result = pack({{a, 12}, {b, 8}, {g, 4}, {r, 0}});
+        break;
+    }
+    default:
+        throw LogicError("Texel codec {} has no encode", static_cast<u32>(codec));
+    }
+    OpReturnValue(result);
+    OpFunctionEnd();
+    return function;
+}
+
+// (longshot) texel_write_imgbuf<index>(texel, the texel's components' bits): an untyped write to image buffer index through its
+// carrier codec. Past the last whole texel nothing is written; otherwise the encoded elements, one store each (another writer of
+// the same texel may interleave with them). Bound as pieces, each element in the piece holding it
+Id EmitContext::DefineTexelWrite(u32 index) {
+    const ImageBufferDefinition def{image_buffers.at(index)};
+    const u32 k{TexelCarrierElements(def.codec)};
+    const Id function{OpFunction(void_id, spv::FunctionControlMask::MaskNone, TypeFunction(void_id, U32[1], U32[4]))};
+    Name(function, fmt::format("texel_write_imgbuf{}", index));
+    const Id texel{OpFunctionParameter(U32[1])};
+    const Id color{OpFunctionParameter(U32[4])};
+    AddLabel();
+    const bool segmented{IsSegmentedImageBuffer(index)};
+    const Id image{segmented ? Id{} : OpLoad(def.image_type, def.id)};
+    const Id size{segmented ? SegmentedImageBufferSize(index) : OpImageQuerySize(U32[1], image)};
+    const Id texels{k == 1 ? size : OpUDiv(U32[1], size, Const(k))};
+    const Id inside{OpULessThan(U1, texel, texels)};
+    const Id write_label{OpLabel()};
+    const Id end_label{OpLabel()};
+    OpSelectionMerge(end_label, spv::SelectionControlMask::MaskNone);
+    OpBranchConditional(inside, write_label, end_label);
+    AddLabel(write_label);
+    const Id elements{OpFunctionCall(k == 1 ? U32[1] : U32[3], texel_encode[static_cast<size_t>(def.codec)], color)};
+    const Id first{k == 1 ? texel : OpIMul(U32[1], texel, Const(k))};
+    for (u32 j = 0; j < k; ++j) {
+        const Id at{j == 0 ? first : OpIAdd(U32[1], first, Const(j))};
+        const Id element{k == 1 ? elements : OpCompositeExtract(U32[1], elements, j)};
+        const Id value{OpCompositeConstruct(U32[4], element, u32_zero_value, u32_zero_value, u32_zero_value)};
+        if (segmented) {
+            SegmentedImageBufferCall(index, "write", void_id, at, {{U32[4], value}},
+                                     [](EmitContext& c, const SegPiece& piece, std::span<const Id> params) {
+                                         c.OpImageWrite(piece.image, piece.index, params[0]);
+                                         return Id{};
+                                     });
+        } else {
+            OpImageWrite(image, at, value);
+        }
+    }
+    OpBranch(end_label);
+    AddLabel(end_label);
+    OpReturn();
+    OpFunctionEnd();
+    return function;
 }
 
 bool EmitContext::IsSegmentedStorage(const IR::Value& binding) const {
@@ -2432,11 +2830,12 @@ void EmitContext::CasStoreHere(Id block_pointer, Id index, Id value, Id bit_offs
 
 Id EmitContext::SegmentedTextureBufferCall(u32 index, std::string_view op, Id result_type, Id coord,
                                            std::initializer_list<SegArg> args, SegAccess access) {
-    const Id var{texture_buffers.at(index).id};
+    const TextureBufferDefinition& def{texture_buffers.at(index)};
+    const Id var{def.id};
     return SegmentedCall(fmt::format("texbuf.{}.{}.{}", var.value, op, result_type.value),
                          SegHelper{.var = var,
-                                   .piece_pointer = TypePointer(spv::StorageClass::UniformConstant, image_buffer_type),
-                                   .image_type = image_buffer_type,
+                                   .piece_pointer = def.pointer_type,
+                                   .image_type = def.image_type,
                                    .pieces = seg_texture_buffer_pieces.at(index),
                                    .result_type = result_type,
                                    .access = std::move(access),
@@ -2459,14 +2858,24 @@ Id EmitContext::SegmentedImageBufferCall(u32 index, std::string_view op, Id resu
 }
 
 Id EmitContext::SegmentedTextureBufferSize(u32 index, Id* first) {
-    const Id var{texture_buffers.at(index).id};
-    const Id pointer_type{TypePointer(spv::StorageClass::UniformConstant, image_buffer_type)};
+    const TextureBufferDefinition& def{texture_buffers.at(index)};
     Id size{};
     for (u32 j = 0; j < seg_texture_buffer_pieces.at(index); ++j) {
-        const Id image{OpLoad(image_buffer_type, OpAccessChain(pointer_type, var, Const(j)))};
+        const Id image{OpLoad(def.image_type, OpAccessChain(def.pointer_type, def.id, Const(j)))};
         if (j == 0 && first) {
             *first = image;
         }
+        const Id piece_size{OpImageQuerySize(U32[1], image)};
+        size = j == 0 ? piece_size : OpIAdd(U32[1], size, piece_size);
+    }
+    return size;
+}
+
+Id EmitContext::SegmentedImageBufferSize(u32 index) {
+    const ImageBufferDefinition& def{image_buffers.at(index)};
+    Id size{};
+    for (u32 j = 0; j < seg_image_buffer_pieces.at(index); ++j) {
+        const Id image{OpLoad(def.image_type, OpAccessChain(def.pointer_type, def.id, Const(j)))};
         const Id piece_size{OpImageQuerySize(U32[1], image)};
         size = j == 0 ? piece_size : OpIAdd(U32[1], size, piece_size);
     }

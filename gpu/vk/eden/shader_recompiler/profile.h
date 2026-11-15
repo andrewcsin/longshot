@@ -50,6 +50,9 @@ struct Profile {
     /// (longshot) float adds to storage buffers as one OpAtomicFAddEXT (VK_EXT_shader_atomic_float's
     /// shaderBufferFloat32AtomicAdd), not a compare-exchange loop; with support_descriptor_aliasing only (an f32 view)
     bool support_float32_atomic_add{};
+    /// (longshot) texel buffers may be read and written through codecs (RuntimeInfo::texel_codecs, texel_codec.h): the GPU cannot
+    /// view some texel buffer format the renderer binds (its format query). Without it a codec is refused. Alone it changes no SPIR-V
+    bool support_texel_codecs{};
     bool support_shared_int64_atomics{};
     bool support_derivative_control{};
     bool support_geometry_shader_passthrough{};

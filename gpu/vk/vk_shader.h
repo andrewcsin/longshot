@@ -14,6 +14,7 @@
 
 #include "vk_internal.h"
 #include "vk_state.h"
+#include "texel_codec.h"
 
 namespace mkwvk {
 
@@ -115,11 +116,16 @@ struct Program {
     std::vector<VkPipeline> fallback_compute;       // (per stage: the mesh program's dispatches)
     // What the translator was told about the bound textures (when it asked: most texture instructions carry their
     // type themselves), by stage and texture descriptor: the variant stands while the textures still answer the same
+    // (longshot) and, with texel codecs on (texel_codecs_on), each texel buffer descriptor's codec: desc | kTexelAnswer
+    // indexes Info::texture_buffer_descriptors (image false) or Info::image_buffer_descriptors (image true), and type is its
+    // Shader::TexelCodec (texel_plan's). The kinds share the record's layout, the program cache's and the pipeline state
+    // list's, so both carry them as they are
     struct Answer {
         uint16_t stage, desc;
         uint8_t type;   // Shader::TextureType | 0x80 when the format is integer
         bool image = false;   // (longshot) a storage image descriptor's: only whether its format is integer
     };
+    static constexpr uint16_t kTexelAnswer = 0x8000;   // (in desc: a texel buffer descriptor's codec)
     std::vector<Answer> answers;
     uint64_t variant = 0;   // (a hash of the answers: key alone names all the variants of these stages)
     mutable std::atomic<int64_t> wm_sig{-1};   // (longshot: what its write masks are made from, vk_draw.cpp program_wm_sig; -1: not asked yet)
@@ -265,5 +271,20 @@ CreatedProgram program_created_read(const nvn_prog& prog);   // (the game's thre
 uint64_t program_created_key(uint64_t serial, const uint32_t vattr[16], const uint8_t color_types[8]);
 void program_created_forget(uint64_t serial);
 int64_t shader_translated();   // (programs translated so far, by any thread)
+
+/// (longshot) Texel codecs (texel_codec.h, reports/2026-11-14-texel-formats-design.md section 4) on this GPU: Profile::support_texel_codecs.
+/// On macOS when the GPU's format query gives one of the formats a carrier codec reads no texel buffer view (MoltenVK 1.4.2:
+/// R32G32B32_SFLOAT, R8G8B8_*, the 16-bit packed ones); off on every other system, whose SPIR-V and caches stay as they were.
+/// RX_VK_TEXEL_CODECS=1 or 0 (a test, in the cache's stamp): on or off whatever the GPU
+bool texel_codecs_on();
+/// A format's bufferFeatures on this GPU, queried once a format (as vk_draw.cpp supported_vertex_format queries its vertex formats)
+VkFormatFeatureFlags texel_buffer_features(VkFormat f);
+/// The view and codec of a texel buffer descriptor whose bound texture has VkFormat native: texel_codec::plan with this GPU's
+/// features and gate. storage: a storage texel buffer, its accesses declaring `declared` (Typeless: untyped). A variant's texel
+/// answer is this plan's codec, so a descriptor bound by a variant still_valid keeps has its shader's codec. A descriptor array
+/// (count > 1) has no codec: its views are native ones or zero views (texel_plan_native)
+texel_codec::Plan texel_plan(VkFormat native, Shader::ImageFormat declared, bool storage);
+/// The same for a descriptor whose shader has no codec (an array): the format's own view when it can be made, else a zero view
+texel_codec::Plan texel_plan_native(VkFormat native, Shader::ImageFormat declared, bool storage);
 
 } // namespace mkwvk

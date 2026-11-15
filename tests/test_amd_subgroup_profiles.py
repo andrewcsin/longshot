@@ -62,6 +62,7 @@ struct {
     // which tests/test_device_policy.py holds device_policy() to)
     struct { bool warp64 = false, frag_shuffle_fallback = false, gather_offset = false; } policy;
 } dev;
+bool texel_codecs_on() { return false; }   // (make_profile asks: a GPU that views every texel buffer format)
 
 using Shader::Stage;
 using Id = uint32_t;

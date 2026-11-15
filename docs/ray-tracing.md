@@ -401,9 +401,11 @@ colour from that picture where it was on screen, and a 16-step march against the
 misses.
 
 Programs are told apart by how they weigh the lookup: a fixed `F0` of 0.04 traces under roughness 0.35 (fading from
-0.21), one ray; an `F0` from the material (water, armour, but also cloth) traces under 0.65 (these are the Medium step of
-the Graphics tab's **Reflections: max roughness** row: Low 0.2 and 0.45, High 0.5 and 0.8, Max 1 and 1; it applies at
-once), with 2 rays over the cone
+0.21), one ray; an `F0` from the material (water, armour, but also cloth) traces under the same 0.35 (these are the
+Medium step of the Graphics tab's **Reflections: max roughness** row: Low 0.2 and 0.2, High 0.5 and 0.65, Max 1 and 1;
+it applies at once). The class widens only at High and Max: at 0.65 by default it traced banners, bunting and tunics
+with 2 rays for nothing visible, 1.5 ms of the reflections' 3.3 at the Market's gate (6.28 ms a frame for the pass
+against 4.78). It traces with 2 rays over the cone
 from roughness 0.2. The dither is fixed to the pixel, so nothing changes frame to frame by itself. Neighbours share their
 rays through quad subgroup swaps (`RX_VK_RT_REFL_SHARE`, 2 by default): for the material-`F0` class each pixel traces 2
 rays and the 2 x 2 quad averages them, which smooths rough armour without a temporal filter (as steady frame to frame as
@@ -450,7 +452,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_SUN_KEEP=1` | debug: the traced sun shadow added to the game's (the darker of the two) instead of in its place (0, the default) |
 | `RX_VK_RT_CHANNELS=<rgba>`, `RX_VK_RT_FORCE=r,g,b,a` | what goes into each mask channel; a channel forced to a value |
 | `RX_VK_RT_GI_ADD`, `RX_VK_RT_GI_STRENGTH`, `RX_VK_RT_GI_LENGTH`, `RX_VK_RT_GI_AREA=<map>` | the light added (2), the scale's strength (1), the rays' reach (8 m), an area's row |
-| `RX_VK_RT_REFL_STRENGTH`, `RX_VK_RT_REFL_ROUGH`, `RX_VK_RT_REFL_METAL_ROUGH`, `RX_VK_RT_REFL_MASK` | the traced share (1), the roughness cutoffs (0.35, and 0.65 for material `F0`; set, they hold over the max roughness row), the rays' mask (151) |
+| `RX_VK_RT_REFL_STRENGTH`, `RX_VK_RT_REFL_ROUGH`, `RX_VK_RT_REFL_METAL_ROUGH`, `RX_VK_RT_REFL_MASK` | the traced share (1), the roughness cutoffs (0.35, and 0.35 for material `F0`; set, they hold over the max roughness row), the rays' mask (151) |
 | `RX_VK_RT_REFL_SCREEN=1` | screen-space hits back in the reflections (off: every hit from the structure) |
 | `RX_VK_RT_REFL_GLOW`, `RX_VK_RT_REFL_NEAR`, `RX_VK_RT_REFL_NEAR_FAR` | a hit's emission scale (1); the near-hit fade, metres and metres a metre of distance (0.1, 0.004) |
 | `RX_VK_RT_MESH_EVERY=<n>` | a mesh draw, or a draw captured by transform feedback, captured every n-th frame (4) |

@@ -1597,8 +1597,8 @@ Row rows[] = {
      "tracing. Applies after a restart.", nullptr, true, true},
     {TAB_GRAPHICS, "Reflections: max roughness", &opts.rt_refl_rough, 0, 3, 1, tx_refl_rough,
      "With Ray-traced reflections on: the roughest surface that still reflects the scene itself; rougher ones keep the game's "
-     "environment map. Higher reflects on more surfaces (duller metal, stone, wet ground) for a little GPU time; Low keeps "
-     "them to water, glass and polished metal.", nullptr, false, true},
+     "environment map. Higher reflects on more surfaces (duller metal, stone, wet ground) for more GPU time: High and Max "
+     "also trace rough metal with several rays. Low keeps them to water, glass and polished metal.", nullptr, false, true},
     // (the rows to change when something is wrong, or on a card short of memory: last)
     {TAB_GRAPHICS, "GPU and memory", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     {TAB_GRAPHICS, "GPU device", &opts.gpu_device, 0, 8, 1, tx_gpu,

@@ -469,7 +469,7 @@ Row rows[] = {
     // (longshot) Co-op (host/coop_menu.c): the name and the relay, which are text fields (field_rows), then what can be done in
     // the room's state (coop_row_shown); its own layout (draw_coop_rows) puts the room's status above them and its members below
     {TAB_COOP, "Your name", nullptr, 0, 0, 0, nullptr,
-     "The name the others in the room see, up to 24 characters. Empty: Player- and four random digits. Changed while in a room, "
+     "The name the others in the room see, up to 24 characters. Empty: Player- and four random letters or digits. Changed while in a room, "
      "you join it again under the new name."},
     {TAB_COOP, "Relay", nullptr, 0, 0, 0, nullptr,
      "The relay the room goes through, as host or host:port. One of you runs scripts/coop_relay.py and gives the others its "

@@ -22,7 +22,7 @@ is Off; host/coop_menu.c maps every state of the path layer to those words and t
 No GPU, game, window or network.
 
     python -I -B tests/test_menu_coop_tab.py [--cxx g++] [--cc gcc] [--source-root OLD_CHECKOUT]
-    Add --menu-case members|identity|rules|combined|other|rejected|help|footer|presence|direct for one isolated menu regression.
+    Add --menu-case members|identity|rules|combined|other|rejected|help|footer|presence|direct|texts for one isolated menu regression.
     admission|removal|pools|charter-rules|admission-rules|admission-pools use the real signed engine and host view.
 """
 import argparse
@@ -360,6 +360,11 @@ static void check_rules_footer() {
     coop_rules_readonly = true, cur_tab = TAB_GAMEPLAY;
     CHECK(has_prompt(coop_feature_rows[0].row, ui::kLeftRight, "Change"));   // no unrelated footer changes
 }
+// ---- the rows' words say what is true (the first-visit review of the tab) ----
+static void check_texts() {
+    // Your name: the four characters of "Player-%04x" are hexadecimal, letters and digits
+    CHECK(std::strstr(row(kCoopName).help, "Player- and four random letters or digits") && !std::strstr(row(kCoopName).help, "four random digits"));
+}
 // ---- Direct connections: the row (the host's coop_direct: off, probe, on), its warning and the members' path tags ----
 static Row& direct_row() {
     Row* found = nullptr;
@@ -519,6 +524,7 @@ static void check_menu_case(const char* name) {
     else if (!std::strcmp(name, "presence")) check_presence_accept();
     else if (!std::strcmp(name, "footer")) check_rules_footer();
     else if (!std::strcmp(name, "direct")) check_direct();
+    else if (!std::strcmp(name, "texts")) check_texts();
 #ifdef COOP_MENU_REAL_ENGINE
     else if (!std::strcmp(name, "admission") || !std::strcmp(name, "removal") || !std::strcmp(name, "pools") ||
              !std::strcmp(name, "charter-rules") || !std::strcmp(name, "admission-rules") || !std::strcmp(name, "admission-pools"))
@@ -816,7 +822,7 @@ int main(int argc, char** argv) {
     coop_press(row(kCoopKit)); room.kit_token[50] = '3'; coop_refresh(&changed); CHECK(!pending);
     room.temporary_save = 0; CHECK(!coop_row_shown(row(kCoopKit), room));
     std::puts("PASS: the Co-op tab's rows by the room's state, its presses, its fields and its selection; the rules' words");
-    for (const char* name : {"members", "identity", "rules", "combined", "other", "rejected", "help", "footer", "presence", "direct"}) check_menu_case(name);
+    for (const char* name : {"members", "identity", "rules", "combined", "other", "rejected", "help", "footer", "presence", "direct", "texts"}) check_menu_case(name);
 #ifdef COOP_MENU_REAL_ENGINE
     for (const char* name : {"admission", "removal", "pools", "charter-rules", "admission-rules", "admission-pools"}) check_menu_case(name);
 #endif
@@ -1284,7 +1290,7 @@ def main():
     p.add_argument("--source-root", type=Path, default=ROOT,
                    help="production checkout; the fixture always comes from this test driver")
     charter_cases = ("admission", "removal", "pools", "charter-rules", "admission-rules", "admission-pools")
-    p.add_argument("--menu-case", choices=("all", "members", "identity", "rules", "combined", "other", "rejected", "help", "footer", "presence", "direct") + charter_cases,
+    p.add_argument("--menu-case", choices=("all", "members", "identity", "rules", "combined", "other", "rejected", "help", "footer", "presence", "direct", "texts") + charter_cases,
                    default="all", help="run one menu regression; charter cases include the actual signed engine and host view")
     a = p.parse_args()
     root = a.source_root.resolve()

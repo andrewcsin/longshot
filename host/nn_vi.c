@@ -2,6 +2,8 @@
    layer, and the display's vsync event, signaled at 60 Hz by a host thread. HDR and VRR are reported unsupported,
    so the game takes its SDR path. Frames are paced at the native NVN layer's window acquire (the end of this file). */
 #include "hos.h"
+#include "options_path.h"
+#include "options_read.h"
 #include "../gpu/vk/vk_api.h"   /* (HOS_OPT_HDR_*, HOS_OPT_CAMERA_SPEED: the Insert menu's HDR and Camera speed, answered by the renderer) */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -145,7 +147,6 @@ static volatile int present_interval = 1;
    The row applies in play: fps_refresh reads it (HOS_OPT_FPS_CAP) at each present, and realtime_step gives the game back its
    own limiter and step when the cap comes down. HOS_FPS_MAX=30 or <61-1000> goes over the row for a run, with any number (a 75 or
    100 Hz screen) where the row has steps. Unset or 60: 60, as on the console */
-int hos_ini_option(const char *key, int otherwise);   /* (nn_applet.c) */
 int rx_option(int id, int otherwise);
 enum { FPS_UNCAPPED = 1000, FPS_MOVIE = 240 };   /* (FPS_MOVIE: the pacing while a movie plays, issue #73, below) */
 /* (longshot, issue #73: the wall time of the movie player's last update, ns, 0 before the first: stamped at the top of
@@ -169,7 +170,7 @@ static void fps_refresh(void) {
         read = 1;
         const char *e = getenv("HOS_FPS_MAX");
         env = e ? fps_of(atoi(e)) : 0;
-        start = hos_ini_option("frame_rate_cap", 0);
+        start = hos_options_int("frame_rate_cap", 0);
         movie_pace = env_on_or("HOS_MOVIE_PACE", 1);   /* (0: the movie pacing off) */
     }
     const int i = env ? 0 : rx_option(HOS_OPT_FPS_CAP, start);

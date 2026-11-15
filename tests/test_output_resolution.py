@@ -43,6 +43,7 @@ constexpr int MAX_PATH = 260;
 DWORD hos_game_path_a(char *path, int size) { return snprintf(path, size, "./longshot.exe"); }
 const char *hos_options_file() { return "./longshot_options.ini"; }   // (host/options_path.c: the user folder's)
 void hos_log(const char *, ...) {}
+#include "host/options_read.h"
 // (the main screen at boot, for an options file with no output_res=: none known here, so the game's 2560x1440)
 constexpr int SM_CXSCREEN = 0, SM_CYSCREEN = 1;
 int GetSystemMetrics(int) { return 0; }
@@ -67,7 +68,7 @@ using namespace mkwvk;
 namespace ur = upscaler_rows;
 // (the screen's display modes: none, so the sizes offered before them)
 std::vector<display_modes::Size> screen_modes() { return {}; }
-''' + host[host.index("int hos_ini_option(const char *key, int otherwise);"):host.index("HLE(_ZN2nn2oe16GetOperationModeEv)")] + \
+''' + host[host.index("/* HOS_HANDHELD=1: handheld"):host.index("HLE(_ZN2nn2oe16GetOperationModeEv)")] + \
         output_engine(ROOT, "/// The Output resolution: the game's own reduced size") + \
         upscaler[upscaler.index("const char* tx_resolution(int v) {"):upscaler.index("\n}\n", upscaler.index("const char* tx_resolution(int v) {")) + 3] + r'''
 int main(int argc, char **argv) {
@@ -80,7 +81,7 @@ int main(int argc, char **argv) {
     // (the menu reads the same text: the ini's, or HOS_OUTPUT_RES over it)
     const char* e = getenv("HOS_OUTPUT_RES");
     char text[80] = "";
-    if (!e && !ini_text("output_res", text, sizeof text)) {   // (none chosen: the default, as vk_menu.cpp menu_init takes it)
+    if (!e && !hos_options_text("output_res", text, sizeof text)) {   // (none chosen: the default, as vk_menu.cpp menu_init takes it)
         uint32_t dw = 0, dh = 0;
         hos_output_default(0, 0, &dw, &dh);
         snprintf(text, sizeof text, "%ux%u", dw, dh);

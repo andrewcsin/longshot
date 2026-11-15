@@ -76,7 +76,7 @@ static void hos_log(const char *fmt, ...) {
         clock_logs++;
     }
 }
-int hos_ini_option(const char *key, int otherwise) {   /* (frame_rate_cap=: the test's T_CAP_INDEX) */
+int hos_options_int(const char *key, int otherwise) {   /* (frame_rate_cap=: the test's T_CAP_INDEX) */
     const char *e = getenv("T_CAP_INDEX");
     return !strcmp(key, "frame_rate_cap") && e ? atoi(e) : otherwise;
 }

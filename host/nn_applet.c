@@ -5,6 +5,7 @@
 #include "hos_paths.h"
 #include "hos_wide_size.h"
 #include "options_path.h"
+#include "options_read.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -93,35 +94,11 @@ HLE(_ZN2nn2oe18GetDesiredLanguageEv) {
 }
 /* HOS_HANDHELD=1: handheld (the 1080p screen: 1080p output and the game's handheld resolutions) instead of docked
    (MKW docked composes 3840 x 2160) */
-int hos_ini_option(const char *key, int otherwise);
-#define ini_option hos_ini_option
-/* (longshot) An option's text in longshot_options.ini (the Insert menu's choices, gpu/vk/vk_menu.cpp; where it is:
-   host/options_path.c), the last line that sets it, its line end cut: whether there was one */
-static int ini_text(const char *key, char *out, size_t size) {
-    if (!size) return 0;
-    FILE *f = fopen(hos_options_file(), "r");
-    if (!f) return 0;
-    char line[80];
-    const size_t len = strlen(key);
-    int found = 0;
-    while (fgets(line, sizeof line, f))
-        if (!strncmp(line, key, len) && line[len] == '=') {
-            snprintf(out, size, "%s", line + len + 1);
-            out[strcspn(out, "\r\n")] = 0;
-            found = 1;
-        }
-    fclose(f);
-    return found;
-}
-int hos_ini_option(const char *key, int otherwise) {   /* (longshot: the Insert menu's choice, gpu/vk/vk_menu.cpp; nn_vi.c reads it too) */
-    char text[80];
-    return ini_text(key, text, sizeof text) ? atoi(text) : otherwise;
-}
 static int handheld(void) {
     static int v = -1;
     if (v < 0) {
         const char *e = getenv("HOS_HANDHELD");
-        v = e ? !env_value_off(e) : ini_option("handheld_profile", 0) != 0;
+        v = e ? !env_value_off(e) : hos_options_int("handheld_profile", 0) != 0;
     }
     return v;
 }
@@ -166,7 +143,7 @@ static int output_mode(void) {   /* (an explicit size: 1; the game's own: 0) */
         read = 1;
         char text[80] = "";
         const char *e = getenv("HOS_OUTPUT_RES");
-        const int chosen = e || ini_text("output_res", text, sizeof text);
+        const int chosen = e || hos_options_text("output_res", text, sizeof text);
         if (!handheld() && chosen) hos_output_parse(e ? e : text, &output_w, &output_h);
         /* (none chosen, a new install: the game's 2560 x 1440, or the screen's size where that has fewer pixels,
            hos_output_default; the menu's first start saves the same. A 2048 x 1152 screen: the game's own reduced size, as

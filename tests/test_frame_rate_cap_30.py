@@ -45,7 +45,7 @@ static char *fake_getenv(const char *name) {
 #define getenv fake_getenv
 #include "ENV_ON_H"   /* (env_on_or, the switches' rule, reading through the fake) */
 #define hos_log(...) ((void)0)
-int hos_ini_option(const char *key, int other) { ++ini_reads; return !strcmp(key,"frame_rate_cap") ? chosen : other; }
+int hos_options_int(const char *key, int other) { ++ini_reads; return !strcmp(key,"frame_rate_cap") ? chosen : other; }
 int rx_option(int id, int other) { return id == HOS_OPT_FPS_CAP ? chosen : id == 0 ? !per_frame : other; }
 SELECTION
 static int present_interval;

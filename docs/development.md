@@ -1149,7 +1149,7 @@ them does not renew a size change's declined restart prompt. Choosing a differen
 | `sharpness`, `rumble_strength`, `motion_sensitivity_x`, `motion_sensitivity_y`, `walk_speed` | percent |
 | `mouse_sensitivity` | hundredths: 100 is 1.00 |
 | `field_of_view` | 50 to 150 percent of the current vertical gameplay FOV; 100 is the original. Applies immediately, before projection and culling. The resulting vertical angle stays within 5 to 140 degrees |
-| `shadow_resolution` | the sun's shadow maps: 0 Game's (1600 pixels a side), 1 High (2200), 2 Highest (3072). Read each frame (`host/oot_shadow.c`), so a change applies at once |
+| `shadow_resolution` | the sun's shadow maps: 0 Game's (1600 pixels a side), 1 High (2200), 2 Highest (3072). Read each frame (`host/oot_shadow.c`), so a change applies at once. The Quality presets set it (0 on Minimum and Low, 2 above); none saved: the preset's (`memory_budget`), else 2 |
 | `robust_buffers` | 0 Auto (on), 1 Off, 2 On |
 | `transition_autosave` | 1 On (default), 0 Off. The Autosave row works independently of Debug tools. Off suppresses the verified map-transition save requests. |
 | `damage_taken` | 0 Half, 1 Normal (default), 2 Double, 3 Quadruple; Debug tools Off uses Normal without changing the saved choice. Half rounds the full hit up to a quarter heart, even on lethal hits; Heart protection wins |

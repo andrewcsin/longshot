@@ -136,8 +136,9 @@ void restart() {
     auto_for = auto_tuned = 0;
     auto_tuning = {};
     // The hardware stand-ins (auto_choice and auto_fp) describe the same PC after a restart.
-    bool has_options = false, has_output = false, has_memory_budget = false;
+    bool has_options = false, has_output = false, has_memory_budget = false, has_shadow_res = false;
     /* LOAD */
+    (void)has_shadow_res;   // (read after the load, past what this fixture cuts: shadow_res_unsaved)
     CHECK(has_options && !has_output && has_memory_budget);
 }
 void apply_pad_layout(int) {}

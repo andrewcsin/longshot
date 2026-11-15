@@ -455,7 +455,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | HDR contrast | 50% to 200% around mid grey, in steps of 5 (while HDR is on) | 100% |
 | | HDR tone mapper | Vanilla (the game's curve), PsychoV35 (RenoDX's; with HDR set to Native). Compatible DLSS/DLAA, FSR 4/native AA and shared-chain FSR 3.1 upscaling run automatically; `RX_VK_PSYCHOV35_DLSS=0` disables that compatibility route. Off and the spatial/FXAA TAAU replacement support PsychoV35 directly. FSR 3.1 FG remains separately opt-in and 2x only; legacy own-input FSR upscaling remains unsupported | Vanilla |
 | | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x |
-| | Shadow resolution | Game's (1600), High (2200), Highest (3072): the sun's shadow maps, applies at once | Game's |
+| | Shadow resolution | Game's (1600), High (2200), Highest (3072): the sun's shadow maps, applies at once | Highest; Game's with the Minimum and Low presets |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | | Threaded rendering | Auto, On, Off (after a restart). Auto is On with 12 or more processor threads for the game | Auto |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
@@ -503,8 +503,9 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | Developer: ASTC as RGBA8 | Off, On (after a restart) | Off |
 | | Developer: Intel shader compiles | Auto, Side by side, One at a time (after a restart; Intel graphics on Windows only) | Auto |
 
-- **Quality preset** sets Render resolution, Window scaling filter, Sharpness, Frame pacing, Game speed and Profile
-  for a card with that much memory; how much video memory the textures use comes from the card itself. It leaves the
+- **Quality preset** sets Render resolution, Window scaling filter, Sharpness, Frame pacing, Game speed, Profile and
+  Shadow resolution for a card with that much memory; how much video memory the textures use comes from the card itself.
+  It leaves the
   Upscaler and Frame generation as you chose them: with DLSS, FSR 3.1 or FSR 4, the preset's resolution becomes their
   nearest mode. Changing most other rows yourself sets it back to Custom.
 - **Auto (this PC)**, which a first start begins on, chooses for the PC it runs on: the memory tier from the card's
@@ -626,7 +627,9 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 - **Shadow resolution** sets the size of the sun's shadow maps. The game draws them 1600 pixels a side, which at a PC's
   resolutions turns the shadows of thin things near Link (the drawbridge's chains, fences, ivy) into stair steps. High
   (2200) and Highest (3072) are the game's own larger sizes, from its own table: Highest takes about 113 MB of video
-  memory against the game's 31 MB. It applies at once and is saved as `shadow_resolution`.
+  memory against the game's 31 MB, and on an RTX 4090 about 0.07 ms more GPU time a frame. The Minimum and Low presets
+  keep the game's size and the others choose Highest; an options file from before the row follows the preset it came
+  from. It applies at once and is saved as `shadow_resolution`.
 - **Upscaler Off** (`dlss=6` in `longshot_options.ini`) is for slow GPUs and for measuring: no DLSS, no FSR, and not the
   game's own network either, which otherwise runs on every frame (at the game's usual 3/4 share it scales the 3D up and
   smooths its edges; at 100% a pass of the same kind still smooths them). In its place the 3D is stretched to the output

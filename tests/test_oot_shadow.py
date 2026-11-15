@@ -59,9 +59,25 @@ class InstallTests(unittest.TestCase):
         options = (ROOT / "gpu/vk/vk_menu.h").read_text(encoding="utf-8")
         replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
         self.assertIn("HOS_OPT_SHADOW_RES = 56", api)
-        self.assertRegex(options, r"int shadow_res = [0-2];")
+        self.assertIn("int shadow_res = 2;", options)
         self.assertIn('"Shadow resolution", &opts.shadow_res, 0, 2, 1, tx_shadow_res', menu)
         self.assertIn("if (id == HOS_OPT_SHADOW_RES) return opts.shadow_res;", replay)
+
+    def test_quality_presets_set_it(self):
+        # Minimum and Low keep the game's 1600 (4 and 6 GB cards), Balanced and above take Highest; a file from before the
+        # row follows the preset its settings came from (memory_budget), Auto's tier once it is known
+        menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
+        start = menu.index("void apply_preset(int p) {")
+        preset = menu[start:menu.index("\n}\n", start)]
+        for case, value in ((1, 0), (2, 0), (3, 2), (4, 2), (5, 2)):
+            body = preset[preset.index("case %d:" % case):]
+            body = body[:body.index("break;")]
+            self.assertIn("opts.shadow_res = %d;" % value, body, "preset %d" % case)
+        self.assertIn('has_shadow_res |= !strcmp(line, "shadow_resolution");', menu)
+        self.assertIn("shadow_res_unsaved = has_options && !has_shadow_res;", menu)
+        auto = menu[menu.index("void menu_auto_for_gpu("):]
+        auto = auto[:auto.index("if (fp == auto_for)")]
+        self.assertIn("if (shadow_res_unsaved && (opts.budget == 1 || opts.budget == 2)) opts.shadow_res = 0;", auto)
 
 
 HEAD = r'''

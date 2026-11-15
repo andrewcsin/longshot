@@ -3449,6 +3449,35 @@ static void check_h7_moved_key(void) {
         game_free(&a), game_free(&b), game_free(&c);
         free(net.q);
     }
+    {
+        // The Co-op tab's room after a relay restart: the session shows no room while it reaches the relay again (its secret is kept),
+        // then the same room is made again and joined in new sessions. The same players with the same keys and the same rules are no new
+        // offer, as when the session never showed no room (the block above), and B's flag still arrives.
+        const char *code = "H7F3C";
+        Net net = {0};
+        Game a, b, c;
+        game_init(&a, 1, 0x7121), game_init(&b, 2, 0x7122), game_init(&c, 3, 0x7123);
+        defaults(&a, 1), defaults(&b, 0), defaults(&c, 0);
+        a.ask = 1;
+        net.games[0] = &a, net.games[1] = &b, net.games[2] = &c;
+        net.present[0] = net.present[1] = net.present[2] = 1;
+        uint64_t now = run(&net, (net_roster(&net, code, 1000), 1000), 6000);
+        CoopOffer o;
+        coop_sync_offer(a.eng, &o, now);
+        int took = coop_sync_accept(a.eng, o.token);
+        now = run(&net, now, 2000);
+        for (int i = 0; i < 3; i++) coop_sync_room(net.games[i]->eng, "", 0, NULL, NULL, 0, 0, now + 50);   // no room: reaching the relay again
+        a.session ^= 0x77, b.session ^= 0x77, c.session ^= 0x77;
+        now = run(&net, (net_roster(&net, code, now + 3000), now + 3000), 6000);
+        b.f[110].value = 1;
+        now = run(&net, now, 3000);
+        coop_sync_offer(a.eng, &o, now);
+        CHECK(took && o.accepted && coop_sync_open(a.eng) && value_of(&a, 111) == 1,
+              "H7 F3: a room that went through no room (a relay restart on the Co-op tab) and came back under its secret with the same players is no new offer "
+              "(accepted %d, open %d), and B's flag arrives (%d)", o.accepted, coop_sync_open(a.eng), value_of(&a, 111));
+        game_free(&a), game_free(&b), game_free(&c);
+        free(net.q);
+    }
     printf("coop-sync-test: sync moved key: a key the player accepted under another member's name is a new offer, and a key that changes is said\n");
 }
 

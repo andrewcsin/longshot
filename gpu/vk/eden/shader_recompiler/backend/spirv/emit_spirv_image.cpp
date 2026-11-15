@@ -272,7 +272,7 @@ Id TextureImage(EmitContext& ctx, IR::TextureInstInfo info, const IR::Value& ind
             }
             return object;
         }
-        return ctx.OpLoad(ctx.image_buffer_type, def.id);
+        return ctx.OpLoad(def.image_type, def.id);   // (longshot: image_buffer_type, or a codec's image: RuntimeInfo::texel_codecs)
     } else {
         const TextureDefinition& def{ctx.textures.at(info.descriptor_index)};
         if (def.count > 1) {
@@ -593,6 +593,57 @@ Id SegmentedBufferFetch(EmitContext& ctx, IR::Inst* inst, const IR::TextureInstI
             });
     });
 }
+
+// (longshot) A texel of texture buffer index (texbuf) or image buffer index with a carrier codec (RuntimeInfo::texel_codecs): its k
+// elements fetched or read from the carrier and decoded (EmitContext::texel_decode), as U32x4 bits; past the last whole texel
+// (0, 0, 0, 0), the elements read at texel 0 instead. Bound as pieces, each element through the helper of the piece holding it.
+// Straight on: no block of the caller's is split. A residency result reads resident
+Id CodecRead(EmitContext& ctx, IR::Inst* inst, bool texbuf, u32 index, Id coords) {
+    const TexelCodec codec{texbuf ? ctx.texture_buffers.at(index).codec : ctx.image_buffers.at(index).codec};
+    const u32 k{TexelCarrierElements(codec)};
+    const bool segmented{texbuf ? ctx.IsSegmentedTextureBuffer(index) : ctx.IsSegmentedImageBuffer(index)};
+    Id image{};
+    Id size{};
+    if (segmented) {
+        size = texbuf ? ctx.SegmentedTextureBufferSize(index) : ctx.SegmentedImageBufferSize(index);
+    } else {
+        image = texbuf ? ctx.OpLoad(ctx.texture_buffers[index].image_type, ctx.texture_buffers[index].id)
+                       : ctx.OpLoad(ctx.image_buffers[index].image_type, ctx.image_buffers[index].id);
+        size = ctx.OpImageQuerySize(ctx.U32[1], image);
+    }
+    const Id texels{k == 1 ? size : ctx.OpUDiv(ctx.U32[1], size, ctx.Const(k))};
+    const Id inside{ctx.OpULessThan(ctx.U1, coords, texels)};
+    const Id texel{ctx.OpSelect(ctx.U32[1], inside, coords, ctx.u32_zero_value)};
+    const Id first{k == 1 ? texel : ctx.OpIMul(ctx.U32[1], texel, ctx.Const(k))};
+    std::array<Id, 3> elements{};
+    for (u32 j = 0; j < k; ++j) {
+        const Id at{j == 0 ? first : ctx.OpIAdd(ctx.U32[1], first, ctx.Const(j))};
+        Id element{};
+        if (segmented && texbuf) {
+            element = ctx.SegmentedTextureBufferCall(
+                index, "element", ctx.U32[4], at, {},
+                [](EmitContext& c, const EmitContext::SegPiece& piece, std::span<const Id>) {
+                    return c.OpImageFetch(c.U32[4], piece.image, piece.index);
+                });
+        } else if (segmented) {
+            element = ctx.SegmentedImageBufferCall(
+                index, "read", ctx.U32[4], at, {},
+                [](EmitContext& c, const EmitContext::SegPiece& piece, std::span<const Id>) {
+                    return c.OpImageRead(c.U32[4], piece.image, piece.index);
+                });
+        } else {
+            element = texbuf ? ctx.OpImageFetch(ctx.U32[4], image, at) : ctx.OpImageRead(ctx.U32[4], image, at);
+        }
+        elements[j] = ctx.OpCompositeExtract(ctx.U32[1], element, 0U);
+    }
+    const Id bits{ctx.OpFunctionCall(ctx.U32[4], ctx.texel_decode[static_cast<size_t>(codec)],
+                                     std::span<const Id>(elements.data(), k))};
+    if (IR::Inst* const sparse{inst->GetAssociatedPseudoOperation(IR::Opcode::GetSparseFromOp)}) {
+        sparse->SetDefinition(ctx.true_value);
+        sparse->Invalidate();
+    }
+    return Decorate(ctx, inst, ctx.OpSelect(ctx.U32[4], inside, bits, ctx.ConstantNull(ctx.U32[4])));
+}
 } // Anonymous namespace
 
 Id EmitBindlessImageSampleImplicitLod(EmitContext&) {
@@ -819,11 +870,17 @@ Id EmitImageGatherDref(EmitContext& ctx, IR::Inst* inst, const IR::Value& index,
 Id EmitImageFetch(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords, Id offset,
                   Id lod, Id ms) {
     const auto info{inst->Flags<IR::TextureInstInfo>()};
-    const bool is_integer{IsTextureInteger(ctx, info)};
-    const Id result_type{is_integer ? ctx.U32[4] : ctx.F32[4]};
+    // (longshot) a texel buffer with a codec (RuntimeInfo::texel_codecs): an integer format's texels U32 or S32, not F32
+    const TexelCodec codec{info.type == TextureType::Buffer ? ctx.texture_buffers.at(info.descriptor_index).codec
+                                                            : TexelCodec::Native};
+    const bool is_integer{IsTextureInteger(ctx, info) || codec != TexelCodec::Native};
+    const Id result_type{codec == TexelCodec::NativeSint ? ctx.S32[4] : is_integer ? ctx.U32[4] : ctx.F32[4]};
     AddOffsetToCoordinates(ctx, info, coords, offset);
     if (info.type == TextureType::Buffer) {
         lod = Id{};
+        if (IsTexelCarrierCodec(codec)) {   // (longshot: its carrier's elements, decoded)
+            return ctx.OpBitcast(ctx.F32[4], CodecRead(ctx, inst, true, info.descriptor_index, coords));
+        }
         if (ctx.IsSegmentedTextureBuffer(info.descriptor_index)) {   // (longshot: bound as pieces, RuntimeInfo::segmented)
             const Id color{SegmentedBufferFetch(ctx, inst, info, result_type, coords)};
             return is_integer ? ctx.OpBitcast(ctx.F32[4], color) : color;
@@ -854,11 +911,16 @@ Id EmitImageFetch(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id c
 Id EmitImageQueryDimensions(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id lod,
                             const IR::Value& skip_mips_val) {
     const auto info{inst->Flags<IR::TextureInstInfo>()};
+    // (longshot) a carrier codec (RuntimeInfo::texel_codecs): the whole texels in its elements
+    const u32 elements{info.type == TextureType::Buffer
+                           ? TexelCarrierElements(ctx.texture_buffers.at(info.descriptor_index).codec)
+                           : 0U};
+    const auto texels{[&](Id size) { return elements > 1 ? ctx.OpUDiv(ctx.U32[1], size, ctx.Const(elements)) : size; }};
     if (info.type == TextureType::Buffer && ctx.IsSegmentedTextureBuffer(info.descriptor_index)) {
         // (longshot: bound as pieces, RuntimeInfo::segmented: its size is the pieces' summed)
         const Id zero{ctx.u32_zero_value};
         Id first{};
-        const Id size{ctx.SegmentedTextureBufferSize(info.descriptor_index, &first)};
+        const Id size{texels(ctx.SegmentedTextureBufferSize(info.descriptor_index, &first))};
         const Id mips{skip_mips_val.U1() ? zero : ctx.OpImageQueryLevels(ctx.U32[1], first)};
         return ctx.OpCompositeConstruct(ctx.U32[4], size, zero, zero, mips);
     }
@@ -885,7 +947,7 @@ Id EmitImageQueryDimensions(EmitContext& ctx, IR::Inst* inst, const IR::Value& i
     case TextureType::ColorArrayCube:
         return ctx.OpCompositeConstruct(ctx.U32[4], query(ctx.U32[3]), mips());
     case TextureType::Buffer:
-        return ctx.OpCompositeConstruct(ctx.U32[4], query(ctx.U32[1]), zero, zero, mips());
+        return ctx.OpCompositeConstruct(ctx.U32[4], texels(query(ctx.U32[1])), zero, zero, mips());
     }
     throw LogicError("Unspecified image type {}", info.type.Value());
 }
@@ -916,6 +978,10 @@ Id EmitImageGradient(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, I
 
 Id EmitImageRead(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords) {
     const auto info{inst->Flags<IR::TextureInstInfo>()};
+    if (info.type == TextureType::Buffer && IsTexelCarrierCodec(ctx.image_buffers.at(info.descriptor_index).codec)) {
+        // (longshot: a carrier codec, RuntimeInfo::texel_codecs: its elements read, a typed read, and decoded)
+        return CodecRead(ctx, inst, false, info.descriptor_index, coords);
+    }
     if (info.image_format == ImageFormat::Typeless && !ctx.profile.support_typeless_image_loads) {
         LOG_WARNING(Shader_SPIRV, "Typeless image read not supported by host");
         return ctx.ConstantNull(ctx.U32[4]);
@@ -946,6 +1012,12 @@ Id EmitImageRead(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id co
 
 void EmitImageWrite(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords, Id color) {
     const auto info{inst->Flags<IR::TextureInstInfo>()};
+    if (info.type == TextureType::Buffer && IsTexelCarrierCodec(ctx.image_buffers.at(info.descriptor_index).codec)) {
+        // (longshot: a carrier codec, RuntimeInfo::texel_codecs: encoded and written by its write function, which drops a texel
+        // past the last)
+        ctx.OpFunctionCall(ctx.void_id, ctx.texel_write.at(info.descriptor_index), coords, color);
+        return;
+    }
     if (info.type == TextureType::Buffer && ctx.IsSegmentedImageBuffer(info.descriptor_index)) {
         // (longshot: bound as pieces, RuntimeInfo::segmented: the write in the piece holding the texel)
         const bool is_integer{ctx.image_buffers.at(info.descriptor_index).is_integer};

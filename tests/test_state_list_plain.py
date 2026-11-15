@@ -46,11 +46,14 @@ def main():
     found = prep.index("const Program* p = program_find_portable(key, r.variant);", prep.index("plain_of.emplace"))
     if prep.index("if (!p && plain(r))", found) - found > 120:
         raise SystemExit("state_list_prepare takes the variant nothing bound makes before the record's own variant")
-    # (the plain variant loaded already is found by its answers, not queued and translated again: hckrman101 on #2134)
+    # (the plain variant loaded already is found by its answers, not queued and translated again: hckrman101 on #2134; with texel
+    # codecs on, a codec per texel buffer as well, each its declaration's)
     find = body(shader, "const Program* program_find_plain(")
-    if "p->answers.size() == slots" not in find or "canonical_answer(*p, a, declared_answer(*p, a.stage, a.desc, a.image))" not in find:
+    declared = body(shader, "uint8_t declared_of(")
+    if ("texture_answers == slots" not in find or "texel_answers == texels" not in find or
+            "canonical_answer(*p, a, declared_of(*p, a))" not in find or "declared_answer(p, a.stage, a.desc, a.image)" not in declared):
         raise SystemExit("program_find_plain does not ask for an answer per slot, each its declared type as record_answers makes it")
-    answers = body(shader, "void record_answers(Program& p, const NvnState& s) {")
+    answers = body(shader, "void record_answers(Program& p, const NvnState& s, bool textures, const std::vector<Program::Answer>& texel) {")
     if answers.count("declared_answer(p, k, i,") != 2:
         raise SystemExit("record_answers does not answer an unbound slot with declared_answer: program_find_plain could miss its variant")
     queue = prep[prep.index("std::vector<size_t> variant_of;"):prep.index("total = want.size() + variant_of.size();")]

@@ -30,6 +30,10 @@ Id ImageAtomicU32(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id c
         throw NotImplementedException("Image indexing");
     }
     const auto info{inst->Flags<IR::TextureInstInfo>()};
+    if (info.type == TextureType::Buffer && ctx.image_buffers.at(info.descriptor_index).codec != TexelCodec::Native) {
+        // (longshot: an atomic is a typed access, which RuntimeInfo::texel_codecs never names: a view of its format, R32 UINT)
+        throw LogicError("Image atomic on image buffer {} with a texel codec", info.descriptor_index);
+    }
     if (info.type == TextureType::Buffer && ctx.IsSegmentedImageBuffer(info.descriptor_index)) {
         // (longshot) bound as pieces (RuntimeInfo::segmented): the atomic on the texel in the piece holding it
         return ctx.SegmentedImageBufferCall(

@@ -231,12 +231,32 @@ uint32_t restbl_estimate(const char *key, uint64_t size) {
     return clamp32((e + 4095) & ~(uint64_t)4095);
 }
 
+/* A BYML parameter file (.bgyml, .byml) is parsed into objects in the heap its entry sizes, and what a mod adds to one is
+   mostly list elements, which cost far more there than their bytes: over the game's 5,602 ControllerSetParam files the entry
+   is 6,619 + 1.04 a byte + 60 to 180 an element of each list (least squares, at most 319 off), over its 170 ClothParam files
+   4,653 + 1.90 a byte + 289 a mesh + 31 a collision shape (at most 784 off). A player's ControllerSetParam grown from 15,256
+   to 56,116 bytes by 555 cloth reactions and options needs about 178,600 by that fit (3.5 a byte grown); in proportion it got
+   125,664 and the game's loading thread failed on a null object. So a grown BYML file gets at least RESTBL_BYML_GROWTH entry
+   bytes for each byte it grew, plus RESTBL_BYML_SLACK: twice what the fits ask of such growth, and what a character mod's own
+   table gives these files, which load in the game (365,136 for that file). A file whose elements are far smaller than these
+   (many short references to one string) could still need more: only parsing it would tell. */
+#define RESTBL_BYML_GROWTH 8
+#define RESTBL_BYML_SLACK 4096
+static int is_byml(const char *key) {
+    const size_t n = strlen(key);
+    return (n >= 6 && !strcmp(key + n - 6, ".bgyml")) || (n >= 5 && !strcmp(key + n - 5, ".byml"));
+}
+
 uint32_t restbl_grow(const char *key, uint32_t entry, uint64_t old, uint64_t new_size) {
     if (new_size <= old) return entry;
     if (!old) return restbl_estimate(key, new_size) > entry ? restbl_estimate(key, new_size) : entry;
-    /* (in proportion, and never less than the growth itself on top of the entry) */
+    /* (in proportion, and never less than the growth itself on top of the entry; a BYML file more: above) */
     uint64_t scaled = ((uint64_t)entry * new_size + old - 1) / old, plus = entry + (new_size - old);
     uint64_t e = scaled > plus ? scaled : plus;
+    if (is_byml(key)) {
+        const uint64_t byml = entry + (new_size - old) * RESTBL_BYML_GROWTH + RESTBL_BYML_SLACK;
+        e = byml > e ? byml : e;
+    }
     return clamp32((e + 31) & ~(uint64_t)31);
 }
 

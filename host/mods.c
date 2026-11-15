@@ -762,6 +762,7 @@ static int fit_sizes(const char *game_dir) {
         return 0;
     }
     int tables = 0, merged = 0, raised = 0, estimated = 0, members = 0, packs = 0, bad_packs = 0, lines = 0;
+    int64_t pack_ns = 0;   /* (the packs' part of the time) */
     for (int s = 0; s < nshipped; s++) {
         raw = hos_zs_read(shipped[s].host, &n, 64u << 20);
         Restbl *t = raw ? restbl_parse(raw, n) : NULL;
@@ -784,6 +785,7 @@ static int fit_sizes(const char *game_dir) {
         }
         restbl_free(t);
     }
+    const int64_t t_tables = hos_now_ns();   /* (the parts of the time, for the log: the tables read and merged; the files; the packs) */
     for (size_t i = 0; i < table_cap; i++) {   /* (each file a mod serves: the entry its size needs) */
         const Entry *e = &table[i];
         if (!e->key || e->is_dir) continue;
@@ -793,7 +795,9 @@ static int fit_sizes(const char *game_dir) {
         for (char *p = host; *p; p++) if (*p == '\\') *p = '/';
         const int zs = ends_ci(e->rel, ".zs");
         if (ends_ci(e->rel, ".pack.zs")) {   /* (a pack: its members' entries, then its own below) */
+            const int64_t p0 = hos_now_ns();
             const int r = pack_members(e, host, base, out, &lines);
+            pack_ns += hos_now_ns() - p0;
             if (r < 0 && bad_packs++ < 4)
                 hos_log("mods: %s (%s) cannot be read as a pack: its members keep the game's entries", e->rel,
                         e->mod >= 0 ? mods[e->mod].name : "");
@@ -825,6 +829,7 @@ static int fit_sizes(const char *game_dir) {
         raised += want && restbl_raise(out, key, want);
     }
     restbl_free(base);
+    const int64_t t_files = hos_now_ns();
     int served = 0;
     if (merged || raised || members) {
         size_t rn = 0;
@@ -840,8 +845,9 @@ static int fit_sizes(const char *game_dir) {
     }
     restbl_free(out);
     hos_log("mods: resource size table: %d tables of mods merged (%d entries), %d entries raised for mod files (%d added files "
-            "estimated), %d for the members of %d packs%s, %.0f ms", tables, merged, raised, estimated, members, packs,
-            served ? ", served from modcache" : ": the game's fits", (hos_now_ns() - t0) / 1e6);
+            "estimated), %d for the members of %d packs%s, %.0f ms (tables %.0f, files %.0f of which packs %.0f, writing %.0f)", tables,
+            merged, raised, estimated, members, packs, served ? ", served from modcache" : ": the game's fits", (hos_now_ns() - t0) / 1e6,
+            (t_tables - t0) / 1e6, (t_files - t_tables) / 1e6, pack_ns / 1e6, (hos_now_ns() - t_files) / 1e6);
     return served;
 }
 

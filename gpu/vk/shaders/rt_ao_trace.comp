@@ -1,5 +1,5 @@
 #version 460
-// (longshot-rt) Ambient occlusion and the sun's shadow for each texel of the scene, one frame's noisy estimate
+// Ambient occlusion and the sun's shadow for each texel of the scene, one frame's noisy estimate
 // (vk_rt_mask.cpp; rt_ao_temporal.comp and rt_ao_apply.comp even it out and write it into the game's light mask).
 // Two builds of this file: with RAY_QUERY (rt_ao_trace_rq_comp_spv.h) the rays are traced against the scene's top level
 // (vk_rt_scene.cpp, GL_EXT_ray_query); without it (rt_ao_trace_comp_spv.h) they are marched against the depth buffer, which is
@@ -10,9 +10,15 @@
 //      `nrm` the normal, octahedral.
 #ifdef RAY_QUERY
 #extension GL_EXT_ray_query : require
-// (the capability scene's cut cards need: the mesh-shader foliage's alpha is in the structure as opacity micromaps, which this
-// driver honours only for a shader that declares it and a ray with gl_RayFlagsForceOpacityMicromap2StateEXT: notes/scene.md)
+// (OMM: the capability scene's cut cards need: the mesh-shader foliage's alpha is in the structure as opacity micromaps, which
+// the driver honours only for a shader that declares it and a ray with gl_RayFlagsForceOpacityMicromap2StateEXT:
+// docs/ray-tracing.md. Without OMM, for a device without VK_EXT_opacity_micromap, the module must not declare it)
+#ifdef OMM
 #extension GL_EXT_opacity_micromap : require
+#define RQ_OPAQUE (gl_RayFlagsOpaqueEXT | gl_RayFlagsForceOpacityMicromap2StateEXT)
+#else
+#define RQ_OPAQUE gl_RayFlagsOpaqueEXT
+#endif
 #endif
 #extension GL_GOOGLE_include_directive : require
 #include "rt_ao_common.glsl"
@@ -77,7 +83,7 @@ bool occluded(vec3 from, vec3 dir, float len, uint mask) {
     float t0 = 0.0;
     for (int i = 0; i < 3; i++) {
         rayQueryEXT q;
-        rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT | gl_RayFlagsForceOpacityMicromap2StateEXT, mask, from, t0, dir, len);
+        rayQueryInitializeEXT(q, scene, RQ_OPAQUE, mask, from, t0, dir, len);
         while (rayQueryProceedEXT(q)) {}
         if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return false;
         const float t = rayQueryGetIntersectionTEXT(q, true);
@@ -99,7 +105,7 @@ bool cutout_occluded(vec3 from, vec3 dir, float len, uint seed) {
     float t0 = 0.02;
     for (int i = 0; i < 8; i++) {
         rayQueryEXT q;
-        rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT | gl_RayFlagsForceOpacityMicromap2StateEXT, 0x02u, from, t0, dir, len);
+        rayQueryInitializeEXT(q, scene, RQ_OPAQUE, 0x02u, from, t0, dir, len);
         while (rayQueryProceedEXT(q)) {}
         if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return false;
         const uint record = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)) & 4095u;
@@ -163,7 +169,7 @@ void main() {
 #ifdef RAY_QUERY
             rayQueryEXT q;
             // (the nearest hit, not any: the occlusion falls off with its distance)
-            rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT | gl_RayFlagsForceOpacityMicromap2StateEXT, uint(u.mode.z) & 0xffu, Ot, 0.0, dir, radius);
+            rayQueryInitializeEXT(q, scene, RQ_OPAQUE, uint(u.mode.z) & 0xffu, Ot, 0.0, dir, radius);
             while (rayQueryProceedEXT(q)) {}
             hit = rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT;
             if (hit) {
@@ -211,7 +217,7 @@ void main() {
             bool dark = occluded(Os + N * u.extra.x, dir, u.shadow.y, sun_mask & ~0x1au);
             if (!dark && (sun_mask & 0x1au) != 0u) {
                 rayQueryEXT q;
-                rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT | gl_RayFlagsForceOpacityMicromap2StateEXT |
+                rayQueryInitializeEXT(q, scene, RQ_OPAQUE |
                                       gl_RayFlagsTerminateOnFirstHitEXT, sun_mask & 0x1au, Os + N * u.extra.x,
                                       u.extra2.x + u.extra2.y * z, dir, u.shadow.y);
                 while (rayQueryProceedEXT(q)) {}

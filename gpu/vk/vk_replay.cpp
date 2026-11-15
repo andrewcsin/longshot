@@ -1982,7 +1982,7 @@ void split_part(VkCommandBuffer& cmd) {
 // that, Castle Town's market and eight other places showed no black frame on 3 to 8 threads; the Kakariko walk was not run
 // again, so it stays off. On a 9950X3D the replay's wall time in the market goes from 10.9 ms a frame to 7.75 on 3 threads.
 int par_threads() {
-    // (longshot-rt) Not with ray tracing on (vk_rt.h): its parts record in the stream's order (the frame's captures, the scene's
+    // Not with ray tracing on (vk_rt.h): its parts record in the stream's order (the frame's captures, the scene's
     // top level, the lit draws' sets), which segments recorded out of order would break
     static const int n = [] {
         const int want = std::clamp(getenv("RX_VK_PARALLEL") ? atoi(getenv("RX_VK_PARALLEL")) : 0, 0, 8);
@@ -4271,7 +4271,7 @@ void do_present(const nvn_tex* t, const int crop[4]) {
     // present) the driver's sleep until the next frame should begin. AMD Anti-Lag 2 (vk_antilag.cpp) waits there as well: the
     // next frame's input stage
     temporal_idle();   // (DLSS, FSR: their video memory let go once not used for a while)
-    if (rt::on()) rt::scene_present(), rt::mask_present(), rt::gi_present();   // (longshot-rt, vk_rt.h)
+    if (rt::on()) rt::scene_present(), rt::mask_present(), rt::gi_present();   // (vk_rt.h)
     status_tick();   // (the status line, and the video-memory warning)
     reflex_present_begins();
     struct ReflexSleep { ~ReflexSleep() { FpsWait fw(fps_stats::kPace); reflex_sleep(); antilag_input(); } } reflex_sleep_after;

@@ -1315,7 +1315,7 @@ Row rows[] = {
     {TAB_GRAPHICS, "Anisotropic filtering", &opts.anisotropy, 0, 4, 1, tx_anisotropy,
      "Keeps textures sharp on surfaces seen at a slant, such as the ground ahead: higher is sharper in the distance, for a "
      "little GPU time. Game's is the console's own (1x or 2x).", nullptr, false, true},
-    // (longshot-rt, vk_rt.h: each part read once, at the start, as RX_VK_RT's bits; the game's own effect where it is off)
+    // (vk_rt.h: each part read once, at the start, as RX_VK_RT's bits; the game's own effect where it is off)
     {TAB_GRAPHICS, "Ray tracing", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     {TAB_GRAPHICS, "Ray-traced ambient occlusion", &opts.rt_ao, 0, 1, 1, tx_onoff,
      "Contact shadows in corners, under characters and plants, traced against the scene in place of the game's screen-space "

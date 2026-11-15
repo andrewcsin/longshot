@@ -1,5 +1,5 @@
 #!/bin/sh
-# (longshot-rt) The reflections' shaders into their committed headers (run in this folder after changing one):
+# The reflections' shaders into their committed headers (run in this folder after changing one):
 #   sh rt_refl_build.sh [path to glslangValidator]
 # rt_refl_lookup.frag is not a program of its own: rt_refl_spirv.h links it into the game's lit fragment modules, so it is
 # compiled for the same SPIR-V they are (1.6), with its names kept (the linker finds its entry and globals by name).

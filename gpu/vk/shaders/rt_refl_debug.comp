@@ -1,5 +1,5 @@
 #version 460
-// (longshot-rt) Ray-traced reflections (vk_rt_refl.cpp): RX_VK_RT_DEBUG's pictures, over the scene's colour once everything
+// Ray-traced reflections (vk_rt_refl.cpp): RX_VK_RT_DEBUG's pictures, over the scene's colour once everything
 // is drawn into it. The traced lookup runs inside the game's lit programs (shaders/rt_refl_lookup.frag), which have no
 // target to show anything in: with a debug picture asked for, each lit pixel also stores what it found into an image of the
 // scene's size, and this puts that image over the scene (where no lit program drew, the scene, dimmed):

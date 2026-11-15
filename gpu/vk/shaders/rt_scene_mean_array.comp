@@ -1,5 +1,5 @@
 #version 460
-// (longshot-rt) rt_scene_mean.comp for an array texture: the material record of the mesh draws' cards (grass, ferns, leaves),
+// rt_scene_mean.comp for an array texture: the material record of the mesh draws' cards (grass, ferns, leaves),
 // whose programs sample one array of all their plants. The mean over every layer's last level, weighted by alpha: what a
 // card shows of its texture is where it is opaque, and the texels a card cuts away are often black. rgb: that mean (0.5 grey
 // when nothing is opaque); a: the mean alpha.

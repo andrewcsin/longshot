@@ -705,7 +705,7 @@ void ensure_layout(Program& p) {
     VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pi.setLayoutCount = 1;
     pi.pSetLayouts = &p.set_layout;
-    // (longshot-rt) a lit program with global illumination's term samples one more texture, in a set 1 of its own (vk_rt.h)
+    // a lit program with global illumination's term samples one more texture, in a set 1 of its own (vk_rt.h)
     // (and one with the traced reflection lookup the set after: 2 with both, else 1; vk_rt.h)
     VkDescriptorSetLayout rt_sets[3] = {p.set_layout, p.rt_gi ? rt::gi_set_layout() : VK_NULL_HANDLE, VK_NULL_HANDLE};
     uint32_t rt_set_count = p.rt_gi ? 2 : 1;
@@ -4338,7 +4338,7 @@ void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, ui
 }
 
 } // namespace
-/// (longshot-rt, vk_rt_scene.cpp) The mesh fallback's records buffer as the last fallback draw on this thread left it: its
+/// (vk_rt_scene.cpp) The mesh fallback's records buffer as the last fallback draw on this thread left it: its
 /// device address (the header, then a record a primitive corner), 0 before any
 uint64_t fallback_records_now() { return fallback_records_address; }
 
@@ -7442,7 +7442,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     cur_program = &p;
     dlss_trace_draw(s, p, d, at);
     skin_check(s, p, d, at);
-    // (longshot-rt) Ray tracing (vk_rt.h, RX_VK_RT): each part is told of the draw before it is recorded and after it
+    // Ray tracing (vk_rt.h, RX_VK_RT): each part is told of the draw before it is recorded and after it
     struct RtGuard {
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         const NvnState* s = nullptr;
@@ -7566,7 +7566,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     static const bool barrier_every = env_on("RX_VK_BARRIER_EVERY_DRAW");   // (an experiment: a pass each)
     if (barrier_every) end_pass(cmd);
     reactive_scene_draw(cmd, p, s, at);
-    if (rt::on()) rt::gi_before_draw(cmd, s, p, d, rt_guard.at), rt::refl_before_draw(cmd, s, p, d, rt_guard.at);   // (longshot-rt, vk_rt.h: they may end the pass)
+    if (rt::on()) rt::gi_before_draw(cmd, s, p, d, rt_guard.at), rt::refl_before_draw(cmd, s, p, d, rt_guard.at);   // (vk_rt.h: they may end the pass)
     uint16_t writes;
     {
         FINE_SCOPE(FT_HAZARD);
@@ -7685,7 +7685,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     } else {
         st_desc_reused++;
     }
-    if (p.rt_gi) rt::gi_bind_set(cmd, p, rt_guard.at);   // (longshot-rt, vk_rt.h: its set 1, once its own set is bound)
+    if (p.rt_gi) rt::gi_bind_set(cmd, p, rt_guard.at);   // (vk_rt.h: its set 1, once its own set is bound)
     if (p.rt_refl) rt::refl_bind_set(cmd, p, rt_guard.at);   // (and the traced reflection lookup's set)
     {
         FINE_SCOPE(FT_PUSHC);
@@ -10295,7 +10295,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         }
     }
     if (dump_on() && dump_ssbo_wanted(p.key)) dump_ssbos(cmd, p, "after");
-    if (rt::on()) rt::mask_after_dispatch(cmd, s, p), rt::gi_after_dispatch(cmd, s, p), rt::refl_after_dispatch(cmd, s, p);   // (longshot-rt, vk_rt.h)
+    if (rt::on()) rt::mask_after_dispatch(cmd, s, p), rt::gi_after_dispatch(cmd, s, p), rt::refl_after_dispatch(cmd, s, p);   // (vk_rt.h)
     if (gprof_on()) {
         char label[96];
         snprintf(label, sizeof label, "dispatch %s prog %016llx", indirect ? "indirect" : "", (unsigned long long)p.key);

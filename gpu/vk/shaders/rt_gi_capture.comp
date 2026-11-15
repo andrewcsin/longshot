@@ -1,5 +1,5 @@
 #version 460
-// (longshot-rt) Global illumination (vk_rt_gi.cpp): the lit scene's colour kept for the next frame's rays, at half its size.
+// Global illumination (vk_rt_gi.cpp): the lit scene's colour kept for the next frame's rays, at half its size.
 // Taken once the opaque world is lit and before the fog's composite (1a7482c0ec9991ea) goes over it: a ray that hits a wall
 // must bring back the wall's light, not the haze between it and the camera. Each texel is the mean of the scene's four; a NaN
 // counts as black (one would spread through every level and every frame after), and a texel is held under pc.ceiling: a lamp's

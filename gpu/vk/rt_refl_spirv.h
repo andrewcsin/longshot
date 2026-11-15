@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// (longshot-rt) Ray-traced reflections' way into the game's lighting (vk_rt_refl.cpp): a fragment module's SPIR-V with a traced
+// Ray-traced reflections' way into the game's lighting (vk_rt_refl.cpp): a fragment module's SPIR-V with a traced
 // function called at its specular environment lookup. Nothing of Vulkan here, so that tests/rt_refl_spirv_test.cpp can run
 // it alone on modules pulled out of the program cache (results/gi/research/progspv.py), and spirv-val can check what it makes.
 //
 // What every lit program of OoT takes its specular reflection from (read from the translated SPIR-V of the world's, the
-// characters', the mesh-shader and the water's programs: notes/refl.md): two lookups of one environment cube,
+// characters', the mesh-shader and the water's programs: docs/ray-tracing.md): two lookups of one environment cube,
 //     diffuse  = textureLod(cube, (n.x, n.y, -n.z) / max|n|, L[388])
 //     specular = textureLod(cube, (r.x, r.y, -r.z) / max|r|, roughness * L[388])
 // L being the fragment stage's light block and its word 388 the cube's blurriest level. The second is the reflection, and

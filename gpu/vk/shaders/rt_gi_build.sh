@@ -1,5 +1,5 @@
 #!/bin/sh
-# (longshot-rt) The global illumination's shaders into their committed headers (run in this folder after changing a .comp):
+# The global illumination's shaders into their committed headers (run in this folder after changing a .comp):
 #   sh rt_gi_build.sh [path to glslangValidator]
 G="${1:-G:/VulkanSDK/Bin/glslangValidator.exe}"
 for n in trace temporal atrous upsample capture apply cache; do

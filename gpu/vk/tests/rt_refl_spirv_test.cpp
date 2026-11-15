@@ -1,4 +1,4 @@
-// (longshot-rt) rt_refl_spirv.h alone: each module named is patched and written beside it as <name>.refl.spv, for spirv-val.
+// rt_refl_spirv.h alone: each module named is patched and written beside it as <name>.refl.spv, for spirv-val.
 //   clang++ -std=c++20 -I.. rt_refl_spirv_test.cpp -o rt_refl_spirv_test
 //   rt_refl_spirv_test [--set N] [--gi] <module.spv> ...        (--gi: rt_gi_spirv.h's patch first, as vk_progcache.cpp does)
 //   rt_refl_spirv_test --cache <run folder> [--val <spirv-val> <every Nth>]

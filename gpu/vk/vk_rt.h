@@ -1,15 +1,17 @@
-// (longshot-rt) Ray tracing over the game's own frame: ambient occlusion and sun shadows written into the screen-space light
-// mask the game's forward lighting samples, and global illumination. Three parts, one file each, behind this interface:
+// Ray tracing over the game's own frame: ambient occlusion and sun shadows written into the screen-space light
+// mask the game's forward lighting samples, global illumination and reflections. Four parts, one file each, behind this
+// interface (docs/ray-tracing.md):
 //   vk_rt_scene.cpp  the scene's geometry as acceleration structures (bottom levels from the game's vertex and index
 //                    buffers, a top level a frame)
 //   vk_rt_mask.cpp   the frame's view (camera, depth, sun), and the AO / sun shadow pass over the mask
 //   vk_rt_gi.cpp     global illumination
-// OoT's frame (Kokiri Forest, v3.0.0-rc.3; work/longshot-rt/frame-map.md): a depth pre-pass into the scene's D32F; the game's
+//   vk_rt_refl.cpp   reflections
+// OoT's frame (Kokiri Forest, v3.0.0-rc.3; docs/ray-tracing.md): a depth pre-pass into the scene's D32F; the game's
 // SSAO as compute dispatches (171c34b219c9c1a5, then de8569e5db7cab73 / bf75a6300919b337 blurs) into R8 at half the scene's
 // size; the sun's cascades (D16 1600 x 1600); an RGBA8 mask at the scene's size (R: AO, G: sun and character shadow, B: ~1)
 // that 1e26755d8cb22dc8 / 99e9ef57bd48daa9 project the characters' shadows into, 3427a1dbefd5e02c the trees', and
 // d8180bd8c6ecc77b combines; then the forward lighting draws, which sample that mask.
-// Off unless RX_VK_RT is set: nothing here may cost a draw anything then (mode() is one load).
+// Off unless the Graphics tab's Ray tracing rows or RX_VK_RT turn a part on: nothing here may cost a draw anything then (mode() is one load).
 #pragma once
 
 #include "vk_draw.h"
@@ -23,7 +25,8 @@ struct Program;
 
 namespace rt {
 
-/// RX_VK_RT=<bits>: 1 ambient occlusion, 2 sun shadows, 4 global illumination (7: all; unset or 0: off). Read once
+/// The parts on, read once: RX_VK_RT=<bits> when set (1 ambient occlusion, 2 sun shadows, 4 global illumination, 8 reflections;
+/// 15: all; 0: off), else the Graphics tab's Ray tracing rows (all off by default)
 enum : int { kAO = 1, kShadow = 2, kGI = 4 };
 int mode();
 inline bool on() { return mode() != 0; }
@@ -62,7 +65,7 @@ bool scene_supported();
 /// `#extension GL_EXT_opacity_micromap : require` and pass gl_RayFlagsForceOpacityMicromap2StateEXT. False: it must not
 /// Once a frame, at the game's present (vk_replay.cpp): the frame's notes end, what is unused is let go
 void scene_present();
-// (added by the scene part)
+// The scene part's
 /// An instance's mask in the top level, for a ray's cull mask: the solid world (static models, the terrain); what the game
 /// draws with an alpha test (leaves, grass cards, fences: in the structure as whole triangles); the skinned characters
 /// (those with an alpha test are kCutout). 0xff takes everything; kOpaque | kSkinned the solid world in view
@@ -71,8 +74,7 @@ void scene_present();
 /// the structure itself (opacity micromaps), as kCutout's models are, FOR A SHADER THAT DECLARES THE CAPABILITY:
 /// `#extension GL_EXT_opacity_micromap : require` and `gl_RayFlagsForceOpacityMicromap2StateEXT` among the ray's flags
 /// (measured: without them this driver takes a card whole)
-/// What only the sun's cascades drew this frame, three kinds, each with a bit a ray can take alone (since the tip of 11-15 03:00;
-/// before, all of it was kCascade and the first kind kCascade | kCaster):
+/// What only the sun's cascades drew this frame, three kinds, each with a bit a ray can take alone:
 /// kCaster (0x80): the world out of the camera's view, solid: a model the scene's pre-pass has drawn before, and the cascades'
 ///   solid mesh draws (trunks). For the sun's rays, for reflections and what else looks behind the camera
 /// kCascade (0x08), always with kCaster (0x88): the cascades' foliage cards, cut like kFoliage and two-sided: leaves as the
@@ -118,7 +120,7 @@ struct View {
     bool sun_known = false;
     Texture* depth = nullptr;           // (the scene's depth target)
     uint32_t width = 0, height = 0;     // (the scene's size)
-    // (added by the mask part) the pieces the view-projection is made of, row major: world to view (the camera looks down -z,
+    // the pieces the view-projection is made of, row major: world to view (the camera looks down -z,
     // y up), view to clip (OpenGL's: clip z from -w to w, the depth buffer holds z / w * 0.5 + 0.5), and the upscaler's
     // sub-pixel jitter in it (clip space: what the picture's centre is moved by, as vk_temporal.cpp's Camera::jitter; 0
     // without DLSS / FSR). view_proj and prev_view_proj are as drawn, jitter included: a depth texel of the frame goes back
@@ -147,7 +149,7 @@ void gi_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, const 
 void gi_after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at);
 void gi_after_dispatch(VkCommandBuffer cmd, const NvnState& s, const Program& p);
 void gi_present();
-// (added by the gi part) The bounce light's way into the game's lighting programs (rt_gi_spirv.h, notes/gi.md):
+// The bounce light's way into the game's lighting programs (rt_gi_spirv.h, docs/ray-tracing.md):
 /// A fragment stage's SPIR-V as read from the program cache, before its module is made (vk_progcache.cpp). With the GI bit
 /// the term is added where the program has the hemisphere ambient; true: added, and the program takes set 1 (Program::rt_gi)
 bool gi_patch_fragment(std::vector<uint32_t>& spirv);
@@ -159,8 +161,8 @@ void gi_before_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, co
 void gi_bind_set(VkCommandBuffer cmd, const Program& p, const DrawTargets& at);
 
 // ---- vk_rt_refl.cpp ---------------------------------------------------------------------------------------------------
-// (added by the refl part) RX_VK_RT bit 8: ray-traced specular reflections. A ray is traced inside the game's lit programs,
-// at their specular environment lookup (rt_refl_spirv.h, notes/refl.md), along the lookup's own reflection vector
+// RX_VK_RT bit 8: ray-traced specular reflections. A ray is traced inside the game's lit programs,
+// at their specular environment lookup (rt_refl_spirv.h, docs/ray-tracing.md), along the lookup's own reflection vector
 enum : int { kRefl = 8 };
 /// A fragment stage's SPIR-V as read from the program cache, after gi_patch_fragment and before its module is made
 /// (vk_progcache.cpp). With the bit, the traced lookup is linked in where the program has the specular environment lookup;

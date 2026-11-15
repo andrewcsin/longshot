@@ -1,5 +1,5 @@
 #version 460
-// (longshot-rt) The frame's noisy AO and sun shadow (rt_ao_trace.comp) joined with the frames before (vk_rt_mask.cpp).
+// The frame's noisy AO and sun shadow (rt_ao_trace.comp) joined with the frames before (vk_rt_mask.cpp).
 // Each texel's point in the world is taken through the frame before's camera to where it was on screen then, and that
 // history is kept where it shows the same surface: its view depth then within a tolerance of what the point's would have
 // been (a wall that came into view, or a character that walked off, starts again). The game has no motion vectors, so what

@@ -8,7 +8,7 @@
 #else
 #define RAYS gl_RayFlagsOpaqueEXT
 #endif
-// (longshot-rt) Ray-traced reflections (vk_rt_refl.cpp, RX_VK_RT bit 8): the function that stands in for the game's specular
+// Ray-traced reflections (vk_rt_refl.cpp, RX_VK_RT bit 8): the function that stands in for the game's specular
 // environment lookup. It is not a program of its own: rt_refl_spirv.h links everything here but main() into the fragment
 // modules of the game's lit programs, and calls rt_refl_main() right after their lookup
 //     specular = textureLod(cube, (r.x, r.y, -r.z) / max|r|, roughness * L[388])

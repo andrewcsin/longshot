@@ -1,0 +1,349 @@
+# Ray tracing
+
+Longshot can ray trace four effects over the game's own frame: ambient occlusion, sun shadows, global illumination (one
+diffuse bounce) and reflections. The game's renderer is left as it is. The scene's geometry is kept as Vulkan
+acceleration structures, and each effect enters the frame where the game computes the same thing: AO and sun shadows in
+the game's screen-space light mask, the bounce light and the reflections inside the game's own lighting programs.
+Everything is off by default.
+
+The code is in `gpu/vk`: `vk_rt.h` (the interface), `vk_rt_scene.cpp` (the acceleration structures), `vk_rt_mask.cpp`
+(AO and sun shadows), `vk_rt_gi.cpp` with `rt_gi_spirv.h`, `vk_rt_refl.cpp` with `rt_refl_spirv.h`, and the shaders
+`gpu/vk/shaders/rt_*`. The head of each `.cpp` file describes its pass and its switches.
+
+## Turning it on
+
+The Graphics tab has a **Ray tracing** section with four rows, each Off or On: Ray-traced ambient occlusion, Ray-traced
+sun shadows, Ray-traced global illumination and Ray-traced reflections. They are read once, at the start, so a change
+applies after a restart.
+
+`RX_VK_RT=<bits>` sets all four for one run and replaces the rows: 1 AO, 2 sun shadows, 4 GI, 8 reflections (15: all
+four; `0`: all off, whatever the rows say).
+
+Leaf, grass and foliage shadows, and foliage in GI and reflections, also need `RX_VK_MESH_SHADERS=compute`: the game
+draws its plants with mesh shaders, and only the compute fallback's output can be read back into an acceleration
+structure (see [Mesh-shader foliage](#mesh-shader-foliage)). That mode costs about 1.3 ms of GPU a frame at 4K on its
+own, and changes the program cache's stamp, so its first run translates the programs again.
+
+The first start with GI or reflections on also compiles the lit programs' pipelines again, since their fragment modules
+are changed. With every pipeline prepared before the title (`RX_VK_LOAD=start`) that is a long "Preparing shaders"
+window (about 3 minutes for GI alone was measured); with `RX_VK_LOAD=create` pipelines are compiled when first drawn,
+which shows as missing objects for the first seconds in each new place. The results stay in the pipeline cache.
+
+## Requirements
+
+| Needed | What for |
+|---|---|
+| `VK_KHR_acceleration_structure`, `VK_KHR_ray_query`, `VK_KHR_deferred_host_operations`, buffer device addresses | every ray-traced part |
+| a driver that takes acceleration structure build inputs in imported host memory | the bottom levels are built from the game's vertex and index buffers where they are |
+| push descriptors | AO and sun shadows, GI, reflections |
+| null descriptors | reflections |
+| `VK_EXT_opacity_micromap` (optional; `RX_VK_RT_OMM=0` turns it off) | alpha-tested models, foliage cards and the ground's holes cut by their alpha in the structure; without it they are whole triangles |
+| `VK_KHR_ray_tracing_position_fetch` (optional; `RX_VK_RT_FETCH=0`) | the geometric normal of a hit, for GI's and the reflections' off-screen hits |
+
+The extensions are asked for only when a bit is set. The log says what was found: `vk: rt: RX_VK_RT=<n>, but this
+device has no <extension>: no ray tracing`, or `vk: rt: RX_VK_RT=<n> ...: the scene is kept as acceleration structures`
+(or `no ray tracing on this device`), then whether opacity micromaps are on. `RX_VK_RT=<n>` in these lines is the mode
+in use, also when it came from the menu.
+
+Without ray tracing on the device the rows are not all inert. Reflections do nothing (no module is changed). AO and sun
+shadows run against the depth buffer instead (`vk: rt mask: ... marched against the depth buffer (no top level)`): a
+screen-space AO in place of the game's SSAO, and a 0.6 m contact shadow towards the sun kept as the darker of it and the
+game's static shadow. GI still changes the lighting programs and traces against the depth buffer alone.
+
+## How it fits into the frame
+
+OoT is a forward renderer with no G-buffer. A frame (Kokiri Forest) is a depth pre-pass into the scene's D32F target,
+the game's SSAO as compute dispatches at half size, the sun's three cascades (D16, 1600 x 1600), an RGBA8 light mask at
+the scene's size that the characters' shadow maps and then a full-screen combine write, and the forward lighting draws,
+which sample that mask. The translucents (the water too) come after the fog's composite (`1a7482c0ec9991ea`).
+
+Every draw is shown to the parts before it is recorded (`scene_note_draw`, `mask_note_draw`, `gi_note_draw`), and
+after (`*_after_draw`). `rt::view()` is the frame's camera (view, projection, jitter, the frame before's
+view-projection), depth target and sun, taken from the first draw into the scene's colour and depth targets, the
+pre-pass. The sun is minus the depth row of cascade 0's matrix in the scene block, turned to the world.
+`rt::scene_tlas(cmd)` builds the frame's top level on its first call and returns the same one after; AO and sun shadows
+call it at the light mask's combine, GI and reflections before the first lit draw into the scene's colour.
+
+With `RX_VK_RT` unset (or 0) the hooks are not called, no module is changed and no extension is asked for.
+
+### Parallel replay is off with ray tracing
+
+With any bit on, `RX_VK_PARALLEL` is ignored (`par_threads()` in `vk_replay.cpp`) and the log says `vk: parallel replay
+off (RX_VK_PARALLEL=<n>): ray tracing records in the stream's order`. The parts depend on the order of the command
+stream: mesh draws are captured right after the pre-pass draw that made them, the top level is built at one point of the
+frame and read by later draws' descriptor sets, and the lit colour is kept at the fog's composite for the next frame's
+rays. Segments recorded out of order would break that. Parallel replay is off by default anyway.
+
+## The scene
+
+`vk_rt_scene.cpp` keeps what the other parts trace against.
+
+- **Static models**: indexed triangle draws of the depth pre-pass (draws that write depth into the frame's largest
+  B10G11R11 + D32F target whose vertex uniform buffer 3 is a camera of that size). A bottom level a geometry, built once
+  from the game's buffers in place and again only when the game wrote those pages. Its instance carries the draw's
+  object-to-world matrix (the first 48 bytes of vertex uniform buffer 4, plus an origin at 0x40).
+- **Skinned characters**: skinned into a buffer of ours each frame by `rt_scene_skin.comp` from the game's vertex stream
+  and a copy of the bone palette, over the number of influences the draw's block says. Rebuilt each frame.
+- **The height-field ground**: evaluated by `rt_scene_terrain.comp` (grid, height texture, level-of-detail morph) and
+  cut by the game's hole map, so a cave's mouth or the floor over an interior is open.
+- **The sun's cascades** (depth-only D16): what casts into the picture from outside the camera's view is only drawn
+  there. The same geometry at the same place is in the top level once.
+- **Late draws**: what writes the scene's depth after the top level was built and was not in the pre-pass, carried into
+  the next frame's.
+
+Not taken: blended draws (the water's surface), instanced quads (particles), terrain patches with another placement
+rule, characters in the cascades (they would be in twice). A small environment probe the game renders some frames with
+cameras of its own is not a scene: nothing under 320 x 180 is, and mesh draws must have the scene's camera block.
+
+Builds are limited a frame (`RX_VK_RT_BUILD_TRIS`, 400000 triangles), so a new area fills over a few frames. Bottom
+levels unused for 900 frames, or past 768 MB, are let go. Every 600 presents the log has a status line
+(`vk: rt scene: ... bottom levels ...`).
+
+### Instance masks
+
+An instance's mask says what it is (`vk_rt.h`), so each ray takes what it should:
+
+| Mask | What |
+|---|---|
+| `0x01` kOpaque | the solid world in view: static models, the ground, and in compute mode the solid mesh draws (trunks, a rock arch, vines) |
+| `0x02` kCutout | drawn with an alpha test (the fragment stage discards and samples a 2D texture, or alpha to coverage): fences, plant cards, mushroom rims. Cut by their alpha |
+| `0x04` kSkinned | skinned characters |
+| `0x10` kFoliage | compute mode: the scene's mesh-shader cards (grass, flowers, ferns, leaves) the camera's culling left. Cut, two-sided |
+| `0x88` kCascade + kCaster | compute mode: the cascades' foliage cards, leaves as the sun sees them whatever the camera shows. Another level of detail than `0x10`'s |
+| `0x80` kCaster | the world out of the camera's view: a model only a cascade drew this frame that the pre-pass has drawn before, and the cascades' solid mesh draws |
+| `0x40` kBlocker | a model only the cascades ever drew: the game's shadow-only blockers (a sheet over Hyrule Field's forest tunnel), and a caster not yet seen by the camera. For the sun alone |
+| `0x20` kLate | static draws carried from the frame before (flat sheets over Kokiri's paths). No part's rays take it |
+
+The masks in use: AO `0x17`, sun `0xdf`, GI `0x97` (its hit's own sun ray `0xdf`; `0x05` on a device without
+micromaps or position fetch), reflections `0x97` (their hit's sun ray `0x9f`). Keep `0x40` out of everything but the
+sun: a shadow blocker is an invisible wall.
+
+Nothing is culled, and `rayQueryGetIntersectionFrontFaceEXT` is the rasterizer's front face (draws whose NVN front face is
+clockwise are flagged counter-clockwise, since the game's clip space is OpenGL's).
+
+### Opacity micromaps
+
+Alpha-tested models (`rt_scene_cut.comp`, 256 micro-triangles a triangle by default, `RX_VK_RT_CUT_LEVEL`), mesh-shader
+cards (`rt_scene_omm.comp`, 64, `RX_VK_RT_OMM_LEVEL`) and the ground's holes are cut by two-state opacity micromaps made
+from the game's own alpha textures, so a ray passes where the game discards with no texture lookup. Everything is
+`FORCE_OPAQUE`: a ray query is one `rayQueryProceedEXT` with nothing to confirm. **A shader only gets the cuts when it
+declares them**: `#extension GL_EXT_opacity_micromap : require` and `gl_RayFlagsForceOpacityMicromap2StateEXT` among the
+ray's flags. Without that the driver took every cut triangle whole (measured). A module declaring that extension, or
+`GL_EXT_ray_tracing_position_fetch`, must not be made on a device where `rt::scene_cuts()` or
+`rt::scene_position_fetch()` is false: GI and the reflections build their shaders both ways.
+
+### Mesh-shader foliage
+
+A native task/mesh draw has no vertex buffer, and Vulkan cannot capture a mesh stage's output, so with native mesh
+shaders the grass, flowers, ferns, the trees' leaves and some trunks and rocks are not in the structure (a third of
+Kokiri Forest's pixels). With `RX_VK_MESH_SHADERS=compute` the renderer's fallback writes each primitive corner to a
+records buffer; right after such a pre-pass draw `rt_scene_mesh.comp` turns the records into world-space triangles and a
+bottom level is built from them. Each mesh draw is captured every 4th frame, in turn (`RX_VK_RT_MESH_EVERY`), so a blade
+of grass in the structure is up to 3 frames behind the wind. The cascades' own mesh draws are captured the same way.
+
+Measured against the game's depth (share of the pixels the game drew where a camera ray stops on the same surface,
+`RX_VK_RT_DEBUG=tlas`): Kokiri Forest 65 % with native mesh shaders, 90 % in compute mode; in compute mode 87 % (the
+Graveyard, foliage) to 99.7 % (Goron City, Dodongo's Cavern) over 15 areas. What is left is leaf edges and wind.
+
+### Materials and hit normals
+
+`rt::scene_materials()` is 4096 `vec4` records, an instance's custom index its record: the mean of its albedo texture
+(the first 2D texture a lit draw of the geometry samples through an sRGB view, linear; 0.5 grey until known) and its mean
+alpha. The ground's colour is read from the ground's own lit shader rule, one colour a patch. With position fetch a hit's
+triangle normal is `normalize(cross(...))` of its fetched corners (see the comment on `scene_position_fetch` in
+`vk_rt.h`): flat, no vertex normals.
+
+Open: textured hits (a UV a hit and an array of the albedo textures; only the cutout family's UV stream is known),
+alpha-tested parts of skinned characters (whole triangles), the wind's sway, and the casters of the game's static
+12288 x 12288 shadow map, which are not drawn the way the cascades are.
+
+## AO and sun shadows
+
+`vk_rt_mask.cpp` rewrites the game's light mask right after the draw that completes it.
+
+### The light mask
+
+Read from the lighting programs and then measured by forcing each channel (`RX_VK_RT_FORCE`). Blend MIN everywhere, a
+write mask per draw:
+
+| Channel | Written by | What it is |
+|---|---|---|
+| R | the combine | the game's SSAO (compute, half size), upsampled: the ambient occlusion |
+| G | the characters' maps (`1e26755d8cb22dc8`, `99e9ef57bd48daa9`, `3427a1dbefd5e02c`), then the combine | the three cascades (2 x 2 PCF), faded out between 80 and 160 m of view depth |
+| B | the characters' maps only | the characters' contact shadow |
+| A | the combine | a 12288 x 12288 static shadow map for the near 20-25 m, a far map past that: the static world, no characters |
+
+The sun's light is multiplied by G, A and B; R is the ambient occlusion alone; the baked ambient is multiplied by A and B
+too. Kokiri Forest's moving dappled light is not in the mask: it is a projected canopy texture inside the lighting
+programs.
+
+### The combine, found by what it does
+
+The combine is another program in each kind of place: `d8180bd8c6ecc77b` (Kokiri Forest, Kakariko: R, G and A),
+`590952439f58fc96` (Hyrule Field, Lake Hylia: R and G, no static map), `02ae25f1d5797f30` (inside the Deku Tree: R alone,
+no sun shadow at all). So `mask_after_draw` takes the draw into an RGBA8 target of the scene's size that writes R with
+blend MIN, and logs the program when it changes (`vk: rt mask: the mask's combine is program ...`). Whether it writes G
+says whether the game shadows the sun here (`View::sun_shadows`): inside, the scene block's sun is still the last area's,
+so no sun shadow is traced there.
+
+### The pass
+
+Three compute shaders at the scene's size: `rt_ao_trace.comp` (position and normal from the depth; 2 cosine-weighted AO
+rays of 0.8 m for one texel of each 2 x 2 block a frame, a hit weighed `(1 - d/r)^0.5`; one sun ray inside a 0.5 degree
+disc, up to 300 m; an AO ray the top level lets through is also marched against the depth buffer, for what only the
+screen shows), `rt_ao_temporal.comp` (reprojected history of up to 12 frames, rejected by depth, bounded by the frame's
+neighbourhood) and `rt_ao_apply.comp` (two edge-aware a-trous steps, then the write).
+
+The sun's rays ask the solid classes with a back-face rule (a back face within 0.25 m of the start is passed, since the
+ray may start under the structure's ground) and the cards and foliage in a second query without it: a leaf over a leaf
+shows the ray its back.
+
+What is written by default: R the traced AO in place of the SSAO; A the traced sun shadow in place of the static map
+(the two agree to the texel on walls and roofs; the traced one has no blur and no 25 m range); G the game's cascades with
+native mesh shaders, the traced shadow too in compute mode (where the structure has the leaves); B the game's.
+`RX_VK_RT_CHANNELS` overrides it, a digit a channel.
+
+### The sun gate
+
+Every frame the sunlight of the picture's texels nearer than 80 m (`RX_VK_RT_SUN_GATE_FAR`, where the cascades start to
+fade) is summed with the game's shadow and with the traced one. If the traced shadow keeps under 60 % of the game's
+sunlight, or over 125 %, the game's own shadow comes back; the traced one returns over 85 %, or under 115 %. A switch
+needs eight frames in a row, is blended over ten, is not read across a camera cut, and is not read when under 5 % of the
+picture is sunlit. The log says `vk: rt mask: the traced sun keeps N % of the game's sunlight here (eye ...): written`
+or `not written`. Measured: 98-102 % in Kokiri Forest and Kakariko, 98-99 % at Lake Hylia (native mesh shaders),
+87 % (native) and 92-96 % (compute mode) at Hyrule Field's gorge exit. The tunnel by the Lost Woods bridge is left to the gate (no mask serves it and the gorge beside it).
+
+Open: shadows past 80 m are the rays' (the game's cascades end there; Lake Hylia's far shore is darker than the game
+has it); leaf-over-leaf shadow the cascades do not show; AO from the depth-derived normal is noisy on thin blades;
+dynamic resolution and DLSS upscaling below the output size were not run. The ray-query build of `rt_ao_trace.comp`
+always declares the opacity micromap capability: a GPU with ray queries but without `VK_EXT_opacity_micromap` was not
+tried.
+
+## Global illumination
+
+### Where the game's ambient comes from
+
+Every lit program (`1a8719e2daaab273` world, `b41334d638259d9e` characters, `a5f1042f8fc75223`, `43ec86f35fd937b9`, and
+the mesh-shader programs `68642bb810ee3e7c`, `3b8c07f2eb4bb7d9`, `89ca750f9852b7ca`, `d8e59341cf4f629c`) ends its
+diffuse ambient as `ambient = SH * occlusion + hemisphere(normal.y)`, then times the albedo. `SH` is baked: one
+spherical-harmonics probe an object, filled by the game's CPU and read by object index. In play the hemisphere colours
+(light block words 292..298) are about 1e-10: the ambient is the baked probe.
+
+### The way in
+
+`rt_gi_spirv.h` patches the fragment module's SPIR-V when its module is made, from the program cache or after a
+translation in play (`vk_progcache.cpp`), at the sum it finds by its shape: `ambient = max(ambient * scale + added, 0)`,
+two textures in descriptor set 1. Draws into the scene get the frame's results, any other target a white and a black
+texel. The translator and its stamp are not touched, and the material's own albedo multiplies the result. Rejected:
+adding over the lit colour (no albedo exists; kept as `RX_VK_RT_GI_WAY=composite`), an IR pass in the translator (every
+cache prepared again), and overwriting the per-object probes (no per-pixel light).
+
+### The pass
+
+At half the scene's size, before the first lit draw: `rt_gi_trace.comp` (2 cosine-weighted rays a pixel, each a ray query
+and a 16-step depth march, the nearer hit counting; a hit's light is the frame before's lit colour where it was on
+screen, else a world-space cache of what that place shone with when last seen, a hashed grid of half-metre cells by
+facing, 16 MB, forgotten over 30 s; back faces and misses bring nothing; rays reach 8 m), `rt_gi_temporal.comp` (32
+frames), `rt_gi_atrous.comp` (4 steps), region means by blits, and `rt_gi_upsample.comp` to the scene's size. The lit
+colour is kept before the fog's composite by `rt_gi_capture.comp`, so light bounces again over the frames.
+
+### Energy
+
+The probe already holds the bounce the bake saw, so adding the rays' light counts it twice. Measured first: the light
+added whole (+3 to +4 % outdoors), the covered share taken off the ambient (inside the Deku Tree -32 %: its probes are
+baked with lights the rays cannot see), the light added less its regional mean (right in energy, and not visible). The
+default chosen is a visible bounce that never darkens:
+
+```
+scale = clamp(1 + RX_VK_RT_GI_STRENGTH * (B / L - a), 1, 2.5)     B: the rays' light, a: the covered share,
+added = RX_VK_RT_GI_ADD * (B - RX_VK_RT_GI_REPLACE * mean_region(B))   L: the same over the region round the pixel
+```
+
+with `STRENGTH` 1, `ADD` 2 and `REPLACE` 0. It counts part of the bounce twice by choice. `RX_VK_RT_GI_ADD=0` keeps the
+game's level (the scale alone).
+
+`ADD` and the ray length also follow the kind of place, told by the light mask's combine (`area_by_mask`): Kokiri Forest
+and Kakariko 2 / 8 m, Hyrule Field and Lake Hylia 2 / 12 m (not tuned), interiors 1.5 / 8 m. `RX_VK_RT_GI_AREA=<map>`
+forces a row.
+
+Measured (linear scene colour before the fog, red, off to on): Kokiri Forest +10.6 %, Kakariko's gate +5.1 %, Hyrule
+Field's forest exit +7.9 %, Lake Hylia +0.2 % (open water), inside the Deku Tree +17 to +30 %, Dodongo's Cavern +27 %.
+Nothing is darker; no leak under walls was seen. Screenshots cannot measure it: the auto exposure pulls a brighter
+picture down.
+
+Open: Link's house and the open Hyrule Field were not checked; a lamp raises its region's mean; dynamic resolution
+remakes the images and loses the history; GI and AO were not tuned together (`RX_VK_RT_GI_STRENGTH` below 1 if
+both darken a crease too much).
+
+## Reflections
+
+### The specular environment lookup
+
+Every lit program, the water's too, ends with two lookups of one environment cube the game renders each frame (sky and
+far terrain only): a diffuse one at a fixed blurry level, and the specular one
+`textureLod(cube, r, roughness * L[388])`, where `r` is the world reflection vector of the pixel's own shading normal
+(normal map included) and `L[388]` the cube's blurriest level. The result is weighed after by the game's analytic
+environment BRDF, `F0` (the constant 0.04 in the world, character and mesh-shader programs; a material value in the
+water's and the armour's), the mask's occlusion and the area's scale. There is no screen-space or planar reflection.
+
+### The way in
+
+The water is drawn after the fog and is not in the depth pre-pass, so nothing before the lighting knows its surface.
+The ray is therefore traced inside the lit programs: `rt_refl_spirv.h` links `rt_refl_lookup.frag` into each fragment
+module with that lookup and calls it with the lookup's result, direction and roughness; what it returns stands in the
+cube's place, and the game weighs it as before. Of 44,709 fragment modules in a program cache, 21,319 get it (about 24
+KB larger each); 71 checked with `spirv-val`, none invalid. The descriptor set is 1, or 2 after GI's.
+
+A hit's colour is the frame before's picture (kept after the fog's composite by `rt_refl_capture.comp`, read at a level
+by the cone's width); a hit the picture does not show is its instance's mean albedo lit by the sun (one shadow ray) and
+the ambient, by its own face's normal where the device has position fetch; a miss keeps the game's cube. A ray the top level misses is marched 16 steps against the
+kept depth, for what the structure lacks.
+
+Programs are told apart by how they weigh the lookup: a fixed `F0` of 0.04 traces under roughness 0.35 (fading from
+0.21), one ray; an `F0` from the material (water, armour, but also cloth) traces under 0.65, with 2 rays over the cone
+from roughness 0.2. The dither is fixed to the pixel, so nothing changes frame to frame by itself; there is no filter.
+
+Shown: eight water surfaces (Lake Hylia, Zora's River, Zora's Fountain, Zora's Domain's pool, the Market's fountain,
+Kokiri Forest's pond and stream, Gerudo Valley's stream) and Kakariko's guard's plate armour. On rough ground nothing
+changes measurably.
+
+Open: textured hits off the picture (one tone an instance); a single leaf's or fence's outline in rippled water; glass
+(traced, not seen); the material-`F0` class also takes cloth; the cone's rays rely on a temporal upscaler. A debug
+picture (`RX_VK_RT_DEBUG=refl...`) links a build that stores from every lit pixel and is much slower: never time a run
+started with one.
+
+## Cost
+
+GPU time a frame, 4K scene with DLAA, RTX 5090, `RX_VK_PASS_TIMING=1` and the log's GPU time line:
+
+| Part | Cost | Where |
+|---|---|---|
+| The structure | 0.4-0.6 ms (CPU: 0.5-0.6 ms in `scene_tlas`) | Kokiri Forest |
+| `RX_VK_MESH_SHADERS=compute` itself, ray tracing or not | +1.3 ms (8.8 to 10.1 ms) | Kokiri Forest |
+| AO and sun shadows | 1.2-1.4 ms native mesh shaders, about 2 ms in compute mode; 365 MB of images | Kokiri Forest |
+| GI | about 1.4 ms of passes; +1.9 ms on the frame with the structure (8.6 to 10.4-10.7 ms) | Kokiri Forest |
+| Reflections | +1.6-1.8 ms; +0.8-1.0 ms | Lake Hylia; Kakariko and the Market |
+
+The reflections run inside the game's lit passes, so the pass report cannot name them apart.
+
+## Switches
+
+| Switch | What it does |
+|---|---|
+| `RX_VK_RT=<bits>` | 1 AO, 2 sun shadows, 4 GI, 8 reflections; over the Graphics tab's rows. Read once |
+| `RX_VK_MESH_SHADERS=compute` | the mesh-shader foliage in the structure ([development guide](development.md#the-gpu)) |
+| `RX_VK_RT_DEBUG=<view>` | a debug picture instead of a part's result. Scene: `tlas` (agreement with the game's depth), `tlasn`, `tlasd`, `tlasi`, `tlasf` (front faces), `tlasm` (materials), `tlasg` (hit normals), `tlass` / `tlasu` (what covers a point towards the sun / straight up). Mask: `worldpos`, `normal`, `depth`, `ao`, `shadow`, `ao_raw`, `shadow_raw`, `count`, `mask_r` to `mask_a`. GI: `gi`, `gi_raw`, `gi_normal`, `gi_frames`, `gi_hits`, `gi_scale`, `gi_added`. Reflections: `refl`, `reflr` (roughness), `reflh` (hit kinds), `reflw` (share), `reflt`, `refln`, `reflv` |
+| `RX_VK_RT_DEBUG_MASK=<mask>`, `RX_VK_RT_DEBUG_POINT=x,y`, `RX_VK_RT_DEBUG_FILE=<file>` | the scene views' instance mask; the point whose covering instance is logged; a file naming the view and mask, read every 30 presents |
+| `RX_VK_RT_TUNE=<file>` | AO and sun shadows: `NAME=value` lines (the switches without `RX_VK_RT_`, and `BITS`), read every 20 frames |
+| `RX_VK_RT_GI_CTL=<file>`, `RX_VK_RT_REFL_CTL=<file>` | GI's and the reflections' switches while the game runs: words such as `off`, `on`, `view=gi`, `add=2`, `rough=0.35`, read once a frame (the heads of `vk_rt_gi.cpp` and `vk_rt_refl.cpp` list them) |
+| `RX_VK_RT_AO_STRENGTH`, `RX_VK_RT_AO_RADIUS`, `RX_VK_RT_AO_FALLOFF` | the AO's darkness (1), reach (0.8 m) and falloff (0.5) |
+| `RX_VK_RT_SUN_SOFT`, `RX_VK_RT_SUN_GATE=<lo>,<hi>[,<on>,<off>]` | the sun's angular radius (0.5 degrees); the gate (0.6, 0.85, 1.15, 1.25; `0`: no gate) |
+| `RX_VK_RT_CHANNELS=<rgba>`, `RX_VK_RT_FORCE=r,g,b,a` | what goes into each mask channel; a channel forced to a value |
+| `RX_VK_RT_GI_ADD`, `RX_VK_RT_GI_STRENGTH`, `RX_VK_RT_GI_LENGTH`, `RX_VK_RT_GI_AREA=<map>` | the light added (2), the scale's strength (1), the rays' reach (8 m), an area's row |
+| `RX_VK_RT_REFL_STRENGTH`, `RX_VK_RT_REFL_ROUGH`, `RX_VK_RT_REFL_METAL_ROUGH`, `RX_VK_RT_REFL_MASK` | the traced share (1), the roughness cutoffs (0.35, and 0.65 for material `F0`), the rays' mask (151) |
+| `RX_VK_RT_MESH_EVERY=<n>` | a mesh draw captured every n-th frame (4) |
+| `RX_VK_RT_OMM=0`, `RX_VK_RT_FETCH=0`, `RX_VK_RT_CUT=0`, `RX_VK_RT_HOLES=0` | no micromaps, no position fetch, alpha-tested models whole, the ground whole |
+| `RX_VK_RT_CUTOUT` | read by two parts: the scene's rule for what is a cutout (1 default; 0 alpha to coverage only, 2 any discard), and the mask's coverage-weighted cards in the sun's rays (on at 1 or more; off by default) |
+
+The other `RX_VK_RT_*` switches (memory budgets, history and filter lengths, march steps, biases, logs and probes) are
+for testing only: see the code near their `getenv`, and the head of each part's `.cpp` file.

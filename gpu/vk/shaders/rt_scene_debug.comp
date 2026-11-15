@@ -9,7 +9,7 @@
 #else
 #define RAY_FLAGS gl_RayFlagsOpaqueEXT
 #endif
-// (longshot-rt) RX_VK_RT_DEBUG=tlas (vk_rt_scene.cpp): the scene part's top level seen from the scene's camera, to check it
+// RX_VK_RT_DEBUG=tlas (vk_rt_scene.cpp): the scene part's top level seen from the scene's camera, to check it
 // against what the game rasterized. A primary ray a pixel, from the camera's place through the pixel's centre as the
 // camera's inverse view-projection gives it (the game's clip space: y up, depth -1 to 1, the picture's rows top down), and
 // the distance the scene's depth has there. Written over the scene's colour after its opaque draws, so the game's own

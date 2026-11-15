@@ -1,4 +1,4 @@
-// (longshot-rt) VK_EXT_opacity_micromap as vk_rt_scene.cpp uses it. The Vulkan headers this renderer builds with are older
+// VK_EXT_opacity_micromap as vk_rt_scene.cpp uses it. The Vulkan headers this renderer builds with are older
 // than the extension, so what is used of it is declared here, with the registry's names, values and layouts (vulkan_core.h
 // of a current SDK). When the headers have it, theirs are used.
 #pragma once

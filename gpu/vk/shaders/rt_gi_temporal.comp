@@ -1,5 +1,5 @@
 #version 460
-// (longshot-rt) Global illumination, pass 2 of 4 (vk_rt_gi.cpp): this frame's rays (raw) added to what the frames before
+// Global illumination, pass 2 of 4 (vk_rt_gi.cpp): this frame's rays (raw) added to what the frames before
 // gathered for the same place in the world (history), at half the scene's size.
 // The place is found through the two cameras (the pixel's world point into the frame before's clip space): the camera's
 // motion alone, as the game has no motion vectors. What moves by itself is caught by the tests instead: each of the four

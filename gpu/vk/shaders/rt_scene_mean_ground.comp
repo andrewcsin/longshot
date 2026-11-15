@@ -4,7 +4,10 @@
 // (an array texture, its first layer, red: an 8-bit id; 128 and over are holes), the albedo layer of that id from their uniform
 // buffer 8 (a float at byte 168 + 16 id) and sample that layer of one sRGB array of all the ground's albedos. Here: the map read
 // at 16 x 16 texels, each id's layer (packed by vk_rt_scene.cpp, a byte an id), the mean of that layer's last level (its
-// texels' mean), averaged over the texels. rgb: that mean, linear (0.5 grey when the map has no id); a: 1.
+// texels' mean), averaged over the texels. That array is not a colour: its red is a grey detail, its green and blue offsets
+// of the normal. The colour is an overlay of the red onto a ramp of two constant colours by the view's angle to the ground
+// (s = clamp(1.639 |n.v| + 0.18): (0.698, 0.784, 0.380) at s = 0 to (0.267, 0.275, 0.065) at s = 1). Here: the ramp at
+// s = 0.6, a hit's angle not being known. rgb: overlay(mean red, ramp), linear (0.5 grey when the map has no id); a: 1.
 layout(local_size_x = 1) in;
 layout(binding = 0) uniform sampler2DArray albedo;
 layout(binding = 1, std430) buffer Materials { vec4 m[]; } materials;
@@ -25,8 +28,15 @@ void main() {
             const uint id = uint(texelFetch(map, ivec3(at, 0), 0).r * 255.0 + 0.5);
             if (id >= 124u) continue;
             const uint layer = (pc.table[id >> 2] >> ((id & 3u) * 8u)) & 0xffu;
-            sum += textureLod(albedo, vec3(0.5, 0.5, float(layer)), lod).rgb;
+            sum += vec3(textureLod(albedo, vec3(0.5, 0.5, float(layer)), lod).r);
             n += 1.0;
         }
-    materials.m[pc.slot] = vec4(n > 0.0 ? sum / n : vec3(0.5), 1.0);
+    if (n == 0.0) {
+        materials.m[pc.slot] = vec4(0.5, 0.5, 0.5, 1.0);
+        return;
+    }
+    const float d = sum.r / n;
+    const vec3 ramp = vec3(0.698039, 0.784314, 0.380392) - 0.6 * vec3(0.431684, 0.509636, 0.315589);
+    const vec3 c = d < 0.5 ? 2.0 * d * ramp : 1.0 - 2.0 * (1.0 - d) * (1.0 - ramp);
+    materials.m[pc.slot] = vec4(c, 1.0);
 }

@@ -666,7 +666,6 @@ void capture(VkCommandBuffer cmd, State& k) {
             b.srcOffsets[1] = {(int32_t)std::max(1u, cw >> (l - 1)), (int32_t)std::max(1u, ch >> (l - 1)), 1};
             b.dstOffsets[1] = {(int32_t)std::max(1u, cw >> l), (int32_t)std::max(1u, ch >> l), 1};
             vkCmdBlitImage(cmd, k.color.image, VK_IMAGE_LAYOUT_GENERAL, k.color.image, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
-            note_work();
         }
     }
     full_barrier(cmd, "barrier (rt refl: the picture kept)");
@@ -695,7 +694,7 @@ void show(VkCommandBuffer cmd, State& k) {
     // (the roughness and the shares are 0..1: shown at a middle exposure's white; the radiance as it is)
     const struct { int32_t size[2]; float gain, dim; } pc{{(int32_t)k.width, (int32_t)k.height}, view == 1 ? 1.0f : 0.5f, view == 1 ? 0.0f : 0.15f};
     w.run(cmd, k.debug, k.width, k.height, &pc, sizeof pc);
-    texture_written(color, "rt refl"), k.show_why = "shown";
+    texture_written(color), k.show_why = "shown";
     full_barrier(cmd, "barrier (rt refl: the debug picture)");
 }
 

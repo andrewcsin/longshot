@@ -27,7 +27,8 @@
 //   RX_VK_RT_AO_STRENGTH=<x>       the occlusion scaled (1), RX_VK_RT_AO_POWER=<x> the result bent (1)
 //   RX_VK_RT_AO_FAR=<m>            past this view depth no AO (120; it fades out from half of it): a ray's 0.8 m is under a texel
 //                                  there, and what it finds is the seams between distant models, as thin lines
-//   RX_VK_RT_AO_FALLOFF=<x>        a hit counts (1 - distance / radius)^x: 0 every hit whole, 1 linear (1)
+//   RX_VK_RT_AO_FALLOFF=<x>        a hit counts (1 - distance / radius)^x: 0 every hit whole, 1 linear (0.5: the tree house's
+//                                  door recess at the Kokiri spawn then reads as the game's SSAO, 0.80; 0.90 at 1)
 //   RX_VK_RT_AO_STEPS=<n>, RX_VK_RT_AO_THICKNESS=<m>   the depth march's steps a ray (8) and how thick it takes what is in
 //                                  front to be (0.5)
 //   RX_VK_RT_SUN_SOFT=<degrees>    the sun's angular radius: the penumbra's width (0.5; the real sun: 0.27)
@@ -127,7 +128,7 @@ struct Pipe {
 /// The pass's numbers (the switches in this file's head)
 struct Tune {
     float bits = -1;   // (the pass's own AO / shadow bits; < 0: RX_VK_RT's)
-    float ao_rays = 2, ao_radius = 0.8f, ao_strength = 1, ao_power = 1, ao_falloff = 1, ao_steps = 8, ao_thickness = 0.5f, ao_march_radius = 0.4f, ao_march_weight = 0.6f, ao_far = 120, ao_quarter = 1;
+    float ao_rays = 2, ao_radius = 0.8f, ao_strength = 1, ao_power = 1, ao_falloff = 0.5f, ao_steps = 8, ao_thickness = 0.5f, ao_march_radius = 0.4f, ao_march_weight = 0.6f, ao_far = 120, ao_quarter = 1;
     float sun_soft = 0.5f, shadow_rays = 1, shadow_dist = 300, shadow_bias = 2, shadow_slope = 3;
     float contact = 0.6f, contact_steps = 24, contact_thickness = 0.2f;
     float bias = 0.0015f, lift = 0.01f, back = 0.25f, leaf_min = 0.02f, leaf_min_far = 0;

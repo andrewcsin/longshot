@@ -45,7 +45,10 @@ SWITCH = "RX_VK_NO_DRAWN_PAGE_MAP"
 # these reasons is one more to check: it fails the check until it has a reason of its own here. The writers that give no
 # reason ("?") note none: the upscaler's stand-ins (vk_draw.cpp upscale_stub, temporal_rejected_network), which run without
 # that lock, and the texture clear (vk_xfer.cpp clear_tex), which needs none: resolve() samples its texture first
-# (texture_get(t, true)).
+# (texture_get(t, true)). So do the ray tracing passes over the scene's colour (vk_rt_gi.cpp capture, vk_rt_refl.cpp show):
+# draw() and dispatch() run them on a parallel replay's workers holding their part's own k.mu alone, not this lock (ParLock
+# inside k.mu would invert ensure_layout's ParLock -> gi_set_layout / refl_set_layout -> k.mu), and their texture is a lit
+# draw's colour target this frame, whose map begin_pass or the dry pass noted.
 NOTED_BY = {
     "a storage image of a draw": ("gpu/vk/vk_draw.cpp", "build_descriptors: a ParLock on the same line"),
     "a pass's colour target": ("gpu/vk/vk_draw.cpp", "begin_pass: ParLock(marks), left out only when every target is "

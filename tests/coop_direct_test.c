@@ -25,6 +25,8 @@
 //       delivered twice; 30 % of the pair's datagrams lost: the pair never goes down; consent withdrawn between two steps: the
 //       next message goes through the relay and the agent is closed in that step; a flood of good frames over the pair is cut by
 //       the member's budget; the path state of every member is in the periodic stats line.
+//   coop_direct_test --cpu --relay HOST:PORT
+//       Two sessions with a direct pair: the session thread's CPU time with no pair, with an idle pair and with traffic (printed), none a busy loop.
 //   coop_direct_test --hosted --relay HOST:PORT
 //       The room's relay runs on the maker's PC (the process's own session, HOS_COOP_HOST) and a second session joins it, both on
 //       with coop_direct=on and both accepting: the joiner is told so by the maker's HELLO and makes no pair, the maker makes none,
@@ -135,6 +137,10 @@ typedef struct {
     uint32_t seen[SEQ_MAX / 32];
     unsigned got_from[COOP_MAX_MEMBERS + 1];   // messages by sender
     unsigned pos_got;                          // pose messages (COOP_K_POS)
+    unsigned ticks;                            // steps of the session thread (a tick hook counts them)
+    uint8_t arrived[SEQ_MAX];                  // by sequence number: 1 once taken (written by the session's thread, read by the test)
+    uint64_t rx_ns;                            // when the last message of the test was taken
+    unsigned long tid;                         // the session thread's id (Linux), for its CPU time
     unsigned ev_got, ev_dups, ev_bad;          // reliable events: taken, taken again, wrong in size, content or sender
     uint64_t ev_seen;                          // by number
     int expect_from;
@@ -142,8 +148,15 @@ typedef struct {
     CoopParams cp;   // as the session was made, for setting changes
 } Player;
 
+#ifdef __linux__
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 static void player_loop(void *arg) {
     Player *p = arg;
+#ifdef __linux__
+    __atomic_store_n(&p->tid, (unsigned long)syscall(SYS_gettid), __ATOMIC_RELAXED);
+#endif
     while (!GET(p->stop)) coop_sess_step(p->sess);
 }
 
@@ -156,6 +169,8 @@ static void on_test_message(int from, const uint8_t *bytes, size_t n, void *user
     const uint32_t bit = 1u << (seq % 32);
     if (p->seen[seq / 32] & bit) __atomic_add_fetch(&p->dups, 1, __ATOMIC_RELAXED);
     p->seen[seq / 32] |= bit;
+    __atomic_store_n(&p->arrived[seq], 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&p->rx_ns, coop_now_ns(), __ATOMIC_RELAXED);
     __atomic_add_fetch(&p->got, 1, __ATOMIC_RELAXED);
     if (from >= 1 && from <= COOP_MAX_MEMBERS) __atomic_add_fetch(&p->got_from[from], 1, __ATOMIC_RELAXED);
 }
@@ -621,6 +636,60 @@ static void player_pause(Player *p) {   // the session stepped by the test, in i
 }
 static void player_resume(Player *p) { coop_thread_start(&p->thread, player_loop, p); }
 
+static void one_way(Player *tx, Player *rx, unsigned label_tx, unsigned label_rx, unsigned event, uint32_t *first, unsigned drop, const char *what) {
+    enum { COUNT = 90, BLOCKED_MS = 2700, LATE_MS = 2300 };   // 90 messages 30 ms apart; later than LATE_MS after the block, nothing may be lost
+    const int itx = view_of(tx).self, irx = view_of(rx).self;
+    PUT(rx->expect_from, itx), PUT(tx->expect_from, irx);
+    const FakeStats before = fake_stats();
+    const unsigned lost_rx = view_of(rx).lost, lost_tx = view_of(tx).lost, dups_tx = info(tx, irx).path_dups, ev0 = GET(rx->ev_got), dup_msgs = GET(rx->dups) + GET(tx->dups);
+    static uint8_t buf[COOP_EVENT_MAX];
+    event_fill(buf, event);
+    Watch w = {.a = tx, .b = rx, .ia = irx, .ib = itx};
+    uint64_t at[COUNT];
+    const uint32_t seq0 = *first;
+    fake_wire(label_tx, label_rx, FAKE_WIRE_BLOCK, 0);
+    const uint64_t t0 = coop_now_ms();
+    CHECK(coop_sess_send_event(tx->sess, irx, COOP_K_TEST, buf, event_size(event)) == COOP_EVENT_QUEUED, "%s: a reliable event is queued", what);
+    int tx_suspect = 0, rx_suspect = 0;
+    unsigned nsent = 0;
+    for (unsigned k = 0; k < COUNT && coop_now_ms() - t0 < BLOCKED_MS; k++) {
+        uint8_t m[9];
+        memcpy(m, "probe", 5);
+        m[4] = 0;
+        coop_u32_pack(m + 5, 4, seq0 + k);
+        coop_sess_send(tx->sess, irx, COOP_K_TEST, m, sizeof m);
+        coop_u32_pack(m + 5, 4, seq0 + COUNT + k);   // and the other way: the receiver, suspect too, sends on both routes
+        coop_sess_send(rx->sess, itx, COOP_K_TEST, m, sizeof m);
+        at[k] = coop_now_ms() - t0;
+        tx_suspect |= info(tx, irx).state == COOP_PATH_SUSPECT, rx_suspect |= info(rx, itx).state == COOP_PATH_SUSPECT;
+        watch_states(&w, (unsigned)at[k]);
+        nsent++;
+        coop_sleep_ms(30);
+    }
+    fake_wire(label_tx, label_rx, FAKE_WIRE_OPEN, 0);
+    *first += 2 * COUNT;
+    coop_sleep_ms(400);
+    CHECK(tx_suspect && rx_suspect, "%s: the sender is suspect (%d) as well as the receiver (%d), both sent on both routes", what, tx_suspect, rx_suspect);
+    unsigned lost_early = 0, lost_late = 0, late = 0;
+    for (unsigned k = 0; k < nsent; k++) {
+        const int got = __atomic_load_n(&rx->arrived[seq0 + k], __ATOMIC_RELAXED);
+        if (at[k] >= LATE_MS) late++, lost_late += !got;
+        else lost_early += !got;
+    }
+    CHECK(late >= 5 && (drop ? lost_late <= late / 2 : lost_late == 0), "%s: from %u ms after the block none was lost (%u of %u lost); %u were lost before the sender went suspect", what, LATE_MS, lost_late, late, lost_early);
+    CHECK(lost_early >= 8, "%s: and the block did lose some before that (%u), so the wire was blocked", what, lost_early);
+    CHECK(GET(rx->dups) + GET(tx->dups) == dup_msgs && !GET(rx->wrong) && !GET(tx->wrong), "%s: none twice, none from the wrong member", what);
+    CHECK(!w.saw_wait, "%s: the pair was never down", what);
+    CHECK(WAIT_FOR(is_direct(tx, irx, rx, itx), 8000), "%s: direct again when the wire opens (%d, %d)", what, info(tx, irx).state, info(rx, itx).state);
+    const FakeStats after = fake_stats();
+    CHECK(after.opened == before.opened && after.closed == before.closed, "%s: no agent was made or closed (%u made, %u closed)", what, after.opened - before.opened, after.closed - before.closed);
+    CHECK(WAIT_FOR(GET(rx->ev_got) == ev0 + 1, 15000), "%s: the reliable event arrived", what);
+    coop_sleep_ms(300);
+    CHECK(GET(rx->ev_got) == ev0 + 1 && !GET(rx->ev_dups) && !GET(rx->ev_bad), "%s: once, whole", what);
+    CHECK(info(tx, irx).path_dups - dups_tx >= (drop ? 3u : 10u), "%s: the receiver's copies that came by both routes are path duplicates for the sender (%u)", what, info(tx, irx).path_dups - dups_tx);
+    CHECK(view_of(rx).lost == lost_rx && view_of(tx).lost == lost_tx, "%s: and not lost datagrams (%u and %u more)", what, view_of(rx).lost - lost_rx, view_of(tx).lost - lost_tx);
+}
+
 static void check_on(const char *server, unsigned drop) {
     printf("coop-direct-test: four sessions, the fake backend, coop_direct=on, %u%% of the datagrams from the relay dropped\n", drop);
     fake_reset();
@@ -704,33 +773,12 @@ static void check_on(const char *server, unsigned drop) {
     CHECK(WAIT_FOR(log_count("coop[Alice]: stats: ") >= 1 && log_count("member 2 direct (sent ") >= 1, 15000), "the periodic stats line has Alice's pair with Bob (direct, what it sent and took)");
     CHECK(log_count("member 3 relay") >= 1 && log_count("member 4 relay") >= 1, "and the members without a pair");
 
-    // the wire from Alice to Bob blocked, the other way open: Bob hears nothing and is suspect, Alice hears Bob
-    {
-        unsigned events_at = GET(bob.ev_got);
-        fake_wire(101, 102, FAKE_WIRE_BLOCK, 0);
-        static uint8_t buf[COOP_EVENT_MAX];
-        event_fill(buf, 5);
-        CHECK(coop_sess_send_event(alice.sess, b, COOP_K_TEST, buf, event_size(5)) == COOP_EVENT_QUEUED, "a reliable event from Alice to Bob is queued");
-        PUT(bob.expect_from, a);
-        CHECK(WAIT_FOR(info(&bob, a).state == COOP_PATH_SUSPECT, 6000), "Bob hears nothing from Alice: suspect (%d)", info(&bob, a).state);
-        CHECK(info(&alice, b).state == COOP_PATH_DIRECT, "Alice still hears Bob: direct");
-        const unsigned lost = view_of(&alice).lost, dups = info(&alice, b).path_dups;
-        PUT(alice.expect_from, b);
-        const unsigned got = send_messages(&bob, &alice, a, 40, first);
-        first += 40;
-        CHECK(got >= min, "Bob's messages to Alice arrive: %u of 40", got);
-        CHECK(!GET(alice.dups), "once each");
-        CHECK(info(&alice, b).path_dups - dups >= (drop ? 5u : 20u), "the copies that came by both routes are counted as path duplicates (%u)", info(&alice, b).path_dups - dups);
-        CHECK(view_of(&alice).lost == lost, "and not as lost datagrams (%u more)", view_of(&alice).lost - lost);
-        CHECK(WAIT_FOR(is_wait(&alice, b, &bob, a), 20000), "Bob gives up the pair after 4 s of silence and tells Alice: both wait (Alice %d, Bob %d)", info(&alice, b).state, info(&bob, a).state);
-        CHECK(WAIT_FOR(GET(bob.ev_got) > events_at, 20000), "the reliable event reached Bob by the relay");
-        coop_sleep_ms(500);
-        CHECK(GET(bob.ev_got) == events_at + 1 && !GET(bob.ev_dups) && !GET(bob.ev_bad), "once, whole");
-        CHECK(send_messages(&alice, &bob, b, 40, first) >= min, "Alice's messages to Bob arrive through the relay");
-        first += 40;
-        fake_wire(101, 102, FAKE_WIRE_OPEN, 0);
-        CHECK(WAIT_FOR(is_direct(&alice, b, &bob, a), DIRECT_WAIT_MS), "the wire open again, the pair comes back (Alice %d, Bob %d)", info(&alice, b).state, info(&bob, a).state);
-    }
+    // the wire blocked one way, the other way open, each way in turn: what the blocked way's sender sends stops being lost within about
+    // the suspect time (the receiver hears nothing and the sender hears no answer: both go suspect), nothing is delivered twice, a
+    // reliable event arrives once, the copies that came by both routes are path duplicates and not lost, nothing goes down, no agent
+    // is made or closed, and the pair is direct again when the wire opens
+    one_way(&alice, &bob, 101, 102, 5, &first, drop, "Alice to Bob blocked");
+    one_way(&bob, &alice, 102, 101, 6, &first, drop, "Bob to Alice blocked");
 
     // the wire blocked both ways: both sides use both routes, then the relay alone within the silence time; nothing is lost
     {
@@ -871,6 +919,77 @@ static void check_on(const char *server, unsigned drop) {
     CHECK(!log_count("(127.0.0.1)") && !log_count("127.0.0.1:"), "no address was logged");
 }
 
+
+// ---- --cpu
+
+#ifdef __linux__
+static void count_tick(uint64_t now_ms, void *user) {
+    (void)now_ms;
+    __atomic_add_fetch(&((Player *)user)->ticks, 1, __ATOMIC_RELAXED);
+}
+#endif
+
+#ifdef __linux__
+static double thread_cpu_ms(unsigned long tid) {
+    char path[64], line[1024];
+    unsigned long ut = 0, st = 0;
+    snprintf(path, sizeof path, "/proc/self/task/%lu/stat", tid);
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    const char *got = fgets(line, sizeof line, f);
+    fclose(f);
+    const char *p = got ? strrchr(line, ')') : NULL;
+    if (!p || sscanf(p + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu", &ut, &st) != 2) return -1;
+    return (double)(ut + st) * 1000.0 / (double)sysconf(_SC_CLK_TCK);
+}
+#endif
+
+// What the session thread costs: Alice's thread CPU in 4 s with no pair (the 8 ms step), with a direct pair idle, and with a direct pair
+// and 60 messages a second each way (the 2 ms step): printed, and none may be a busy loop (under 20 % of a core)
+static void check_cpu(const char *server) {
+    printf("coop-direct-test: the session thread's CPU with and without a direct pair\n");
+#ifdef __linux__
+    fake_reset();
+    g_ice = &coop_ice_fake;
+    Player alice, bob;
+    player_start(&alice, "Alice", 0xA11CE, server, 0, 101, COOP_DIRECT_ON);
+    player_start(&bob, "Bob", 0xB0B, server, 0, 102, COOP_DIRECT_ON);
+    if (!alice.sess || !bob.sess) FAIL_RET("a session did not start");
+    coop_sess_on_tick(alice.sess, count_tick, &alice);
+    coop_sess_command(alice.sess, COOP_CMD_CREATE, ROOM_SECRET);
+    CHECK(WAIT_FOR(view_of(&alice).state == COOP_JOINED, 30000), "Alice made the room");
+    coop_sess_command(bob.sess, COOP_CMD_JOIN, ROOM_SECRET);
+    CHECK(WAIT_FOR(in_room(&alice, 2) && in_room(&bob, 2), ROSTER_WAIT_MS), "Bob is in the room");
+    coop_sleep_ms(500);
+    unsigned long tid = GET(alice.tid);
+    double c0 = thread_cpu_ms(tid);
+    unsigned t0 = GET(alice.ticks);
+    coop_sleep_ms(4000);
+    const double relay_only = thread_cpu_ms(tid) - c0;
+    const unsigned steps_relay = (GET(alice.ticks) - t0) / 4;
+    give_consent(&alice, 1u << 2);
+    give_consent(&bob, 1u << 1);
+    CHECK(WAIT_FOR(is_direct(&alice, 2, &bob, 1), DIRECT_WAIT_MS), "the pair came up");
+    coop_sleep_ms(500);
+    c0 = thread_cpu_ms(tid);
+    t0 = GET(alice.ticks);
+    coop_sleep_ms(4000);
+    const double idle = thread_cpu_ms(tid) - c0;
+    const unsigned steps_pair = (GET(alice.ticks) - t0) / 4;
+    uint32_t first = 0;
+    c0 = thread_cpu_ms(tid);
+    traffic(&alice, &bob, &first, 4000, 16, NULL, NULL);
+    const double busy = thread_cpu_ms(tid) - c0;
+    printf("coop-direct-test: steps: Alice's session thread takes %u steps a second with no pair (the 8 ms wait) and %u with a direct pair\n", steps_relay, steps_pair);
+    CHECK(steps_relay <= 140 && steps_pair >= 300 && steps_pair <= 700, "the step is 8 ms with no pair and 2 ms with a direct pair (%u and %u steps a second)", steps_relay, steps_pair);
+    printf("coop-direct-test: cpu: Alice's session thread, 4 s each: no pair %.0f ms, a direct pair idle %.0f ms, a direct pair and about 60 messages a second each way %.0f ms\n", relay_only, idle, busy);
+    CHECK(relay_only >= 0 && idle >= 0 && busy >= 0 && relay_only < 800 && idle < 800 && busy < 800, "no busy loop: each under 800 ms in 4 s");
+    player_end(&bob);
+    player_end(&alice);
+#else
+    (void)server;
+#endif
+}
 
 // ---- --settings
 
@@ -1175,14 +1294,15 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     const char *relay = NULL, *lab = NULL, *dir = NULL, *settings = NULL;
     unsigned drop = 0;
-    int off = 0, fake = 0, real = 0, on = 0, hosted = 0;
-    const char *usage = "usage: %s --off | --fake [--drop N] | --on [--drop N] | --hosted | --settings on|probe|maybe|off|unset | --real [--on] --ports N | --lab alice|bob|carol --dir DIR --ports N  --relay HOST:PORT\n";
+    int off = 0, fake = 0, real = 0, on = 0, hosted = 0, cpu = 0;
+    const char *usage = "usage: %s --off | --fake [--drop N] | --on [--drop N] | --hosted | --cpu | --settings on|probe|maybe|off|unset | --real [--on] --ports N | --lab alice|bob|carol --dir DIR --ports N  --relay HOST:PORT\n";
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--off")) off = 1;
         else if (!strcmp(argv[i], "--fake")) fake = 1;
         else if (!strcmp(argv[i], "--real")) real = 1;
         else if (!strcmp(argv[i], "--on")) on = 1;
         else if (!strcmp(argv[i], "--hosted")) hosted = 1;
+        else if (!strcmp(argv[i], "--cpu")) cpu = 1;
         else if (!strcmp(argv[i], "--relay") && i + 1 < argc) relay = argv[++i];
         else if (!strcmp(argv[i], "--drop") && i + 1 < argc) drop = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ports") && i + 1 < argc) g_ports = (unsigned)atoi(argv[++i]);
@@ -1194,7 +1314,7 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
-    if (!relay || (!off && !fake && !real && !on && !lab && !settings && !hosted) || (lab && (!dir || (strcmp(lab, "alice") && strcmp(lab, "bob") && strcmp(lab, "carol"))))) {
+    if (!relay || (!off && !fake && !real && !on && !lab && !settings && !hosted && !cpu) || (lab && (!dir || (strcmp(lab, "alice") && strcmp(lab, "bob") && strcmp(lab, "carol"))))) {
         fprintf(stderr, usage, argv[0]);
         return 2;
     }
@@ -1203,6 +1323,7 @@ int main(int argc, char **argv) {
     if (on && !real) check_on(relay, drop);
     if (settings) check_settings(relay, settings);
     if (hosted) check_hosted();
+    if (cpu) check_cpu(relay);
 #ifdef COOP_TEST_JUICE
     if (real) check_real(relay, on ? COOP_DIRECT_ON : COOP_DIRECT_PROBE);
     if (lab) check_lab(relay, lab, dir);

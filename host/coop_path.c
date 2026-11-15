@@ -62,7 +62,7 @@ typedef struct {
     uint64_t cand_at;
     // the probe
     uint32_t token;
-    uint64_t probe_at, last_rx, direct_at, flap_from;
+    uint64_t probe_at, last_rx, last_echo, direct_at, flap_from;   // last_rx: anything from the member; last_echo: its ECHO of a PROBE of ours (our way to it works)
     unsigned flap_n, path_dups;
     uint32_t direct_ms;
     char sel[16];
@@ -220,10 +220,13 @@ static void send_probe(CoopPaths *P, int m, Pair *pr, uint32_t token, int echo) 
 
 // ---- a pair's life
 
-// A datagram of the member came over the pair: the silence starts again, and a pair that was suspect is direct again
+// A datagram of the member came over the pair: the silence starts again. A pair that was suspect is direct again when it works both
+// ways: the member was heard and has answered a PROBE of ours, each within suspect_ms.
 static void heard(CoopPaths *P, int m, Pair *pr, uint64_t now) {
     pr->last_rx = now;
     if (pr->state != COOP_PATH_SUSPECT) return;
+    const uint64_t limit = ms_or(P->p.suspect_ms, D_SUSPECT);
+    if (now - pr->last_rx > limit || now - pr->last_echo > limit) return;
     pr->state = COOP_PATH_DIRECT;
     flap_say(P, m, pr, now, "direct again");
 }
@@ -232,7 +235,7 @@ static void teardown(CoopPaths *P, Pair *pr) {
     if (pr->ice) P->p.ice->close(pr->ice);
     pr->ice = NULL, pr->tag = 0, pr->controlling = pr->have_peer = pr->ice_state = 0;
     pr->n_local = pr->n_remote = pr->local_done = pr->dirty = 0;
-    pr->cand_at = pr->probe_at = pr->last_rx = pr->direct_at = 0;
+    pr->cand_at = pr->probe_at = pr->last_rx = pr->last_echo = pr->direct_at = 0;
     pr->direct_ms = 0;
     pr->sel[0] = 0;
 }
@@ -446,16 +449,19 @@ static void step_pair(CoopPaths *P, int m, uint64_t now) {
             pr->probe_at = now + ms_or(P->p.probe_ms, D_PROBE) / 8 + 1;
         }
     } else if (pr->state == COOP_PATH_DIRECT || pr->state == COOP_PATH_SUSPECT) {
-        const uint64_t silent = now - pr->last_rx;
-        if (silent > ms_or(P->p.silence_ms, D_SILENCE)) {
+        const uint64_t silent = now - pr->last_rx, unanswered = now - pr->last_echo, suspect = ms_or(P->p.suspect_ms, D_SUSPECT);
+        if (silent > ms_or(P->p.silence_ms, D_SILENCE)) {   // (what is heard from the member says the pair lives: not down for being unanswered; the member, hearing nothing, closes it)
             fail(P, m, pr, now, "the direct path went silent", 1);
             return;
         }
-        if (pr->state == COOP_PATH_DIRECT && silent > ms_or(P->p.suspect_ms, D_SUSPECT)) {
-            char text[120];
+        if (pr->state == COOP_PATH_DIRECT && (silent > suspect || unanswered > suspect)) {
+            // nothing heard, or heard but never answering a PROBE: the way from this player may be the one that is broken (the member
+            // sees nothing of it and says nothing of that), so either way both routes are used
+            char text[140];
+            snprintf(text, sizeof text, silent > suspect ? (P->p.mode == COOP_DIRECT_ON ? "nothing over the direct path for %.1f s; messages go both ways" : "nothing over the direct path for %.1f s")
+                                                         : (P->p.mode == COOP_DIRECT_ON ? "the member has not answered over the direct path for %.1f s; messages go both ways" : "the member has not answered over the direct path for %.1f s"),
+                     (double)suspect / 1000.0);
             pr->state = COOP_PATH_SUSPECT;
-            snprintf(text, sizeof text, P->p.mode == COOP_DIRECT_ON ? "nothing over the direct path for %.1f s; messages go both ways" : "nothing over the direct path for %.1f s",
-                     (double)ms_or(P->p.suspect_ms, D_SUSPECT) / 1000.0);
             flap_say(P, m, pr, now, text);
         }
         if (now >= pr->probe_at) {
@@ -547,6 +553,7 @@ int coop_paths_message(CoopPaths *P, int from, int via_direct, const uint8_t *ms
         }
     } else if (m.op == COOP_PATH_ECHO && via_direct) {
         if (pr->ice && (pr->state == COOP_PATH_CHECK || pr->state == COOP_PATH_DIRECT || pr->state == COOP_PATH_SUSPECT) && (uint32_t)(pr->token - m.token) < RECENT_TOKENS) {
+            pr->last_echo = now;
             heard(P, from, pr, now);
             if (pr->state == COOP_PATH_CHECK) {
                 pr->state = COOP_PATH_DIRECT;

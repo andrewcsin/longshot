@@ -582,8 +582,11 @@ static void check_ends(void) {
     remote_known(UP_MEMBER);
     make_direct(UP_MEMBER);
     const int probes = count_out(UP_MEMBER, COOP_PATH_PROBE, 1);
-    for (int i = 0; i < 20; i++) {   // a datagram every 100 ms for 2 s: well within the 600 ms
+    for (int i = 0; i < 20; i++) {   // a datagram every 100 ms for 2 s: well within the 600 ms, and an ECHO of the last PROBE: the member answers
         f->sink.data(f->sink.user, f->tag, (const uint8_t *)"abc", 3);
+        CoopPathMsg e2 = msg_from(UP_MEMBER, COOP_PATH_ECHO, 1);
+        e2.token = nth_out(UP_MEMBER, COOP_PATH_PROBE, count_out(UP_MEMBER, COOP_PATH_PROBE, 1) - 1)->m.token;
+        inject_via(UP_MEMBER, e2, 1);
         run(100);
     }
     CHECK(info(UP_MEMBER).state == COOP_PATH_DIRECT && !f->closed, "datagrams of the member keep a direct pair alive");
@@ -751,27 +754,26 @@ static void check_on(void) {
     CHECK(f->closed == 0 && info(UP_MEMBER).failures == 0, "the agent stays and nothing failed");
     f->sink.data(f->sink.user, f->tag, (const uint8_t *)"abc", 3);
     run(10);
-    CHECK(info(UP_MEMBER).state == COOP_PATH_DIRECT && route(UP_MEMBER) == COOP_ROUTE_DIRECT, "a datagram of the member takes the pair back to direct");
-    CHECK(log_has("path to member 3: direct again"), "and the log says so: %s", nlogs ? logs[nlogs - 1] : "");
-    run(450);
-    CHECK(info(UP_MEMBER).state == COOP_PATH_SUSPECT, "silent again: suspect again");
+    CHECK(info(UP_MEMBER).state == COOP_PATH_SUSPECT && route(UP_MEMBER) == COOP_ROUTE_BOTH, "a datagram of the member alone does not take it back: the member must answer ours too");
+    CHECK(!log_has("path to member 3: direct again"), "and it was not direct again for a moment (the log would say so)");
     CoopPathMsg probe_in = msg_from(UP_MEMBER, COOP_PATH_PROBE, 1);
     probe_in.token = 0x1234;
     const int echoes = count_out(UP_MEMBER, COOP_PATH_ECHO, 1);
     CHECK(inject_via(UP_MEMBER, probe_in, 1) && count_out(UP_MEMBER, COOP_PATH_ECHO, 1) == echoes + 1, "a PROBE of the member is answered in SUSPECT");
     run(10);
-    CHECK(info(UP_MEMBER).state == COOP_PATH_DIRECT, "and takes it back to direct");
-    run(450);
-    CHECK(info(UP_MEMBER).state == COOP_PATH_SUSPECT, "suspect once more");
+    CHECK(info(UP_MEMBER).state == COOP_PATH_SUSPECT, "but it does not take it back either: nothing says the member hears this player");
     const Out *last = nth_out(UP_MEMBER, COOP_PATH_PROBE, count_out(UP_MEMBER, COOP_PATH_PROBE, 1) - 1);
     echo.token = last->m.token;
     CHECK(inject_via(UP_MEMBER, echo, 1), "an ECHO of a recent PROBE is taken in SUSPECT");
     run(10);
-    CHECK(info(UP_MEMBER).state == COOP_PATH_DIRECT, "and takes it back to direct");
+    CHECK(info(UP_MEMBER).state == COOP_PATH_DIRECT && route(UP_MEMBER) == COOP_ROUTE_DIRECT, "and takes it back to direct: the member hears this player and this player hears it");
+    CHECK(log_has("path to member 3: direct again"), "and the log says so: %s", nlogs ? logs[nlogs - 1] : "");
+    run(450);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_SUSPECT, "silent again: suspect again");
 
     // DOWN after silence_ms: the relay alone, the agent closed, the member told, a new agent after the wait
-    run(1100);
-    CHECK(f->closed && info(UP_MEMBER).state == COOP_PATH_WAIT && route(UP_MEMBER) == COOP_ROUTE_RELAY, "1.1 s of silence (1 s allowed): down, the relay alone (state %d)", info(UP_MEMBER).state);
+    run(600);
+    CHECK(f->closed && info(UP_MEMBER).state == COOP_PATH_WAIT && route(UP_MEMBER) == COOP_ROUTE_RELAY, "1.06 s of silence (1 s allowed): down, the relay alone (state %d)", info(UP_MEMBER).state);
     CHECK(log_has("(the direct path went silent)") && count_out(UP_MEMBER, COOP_PATH_CLOSE, 0) == 1, "with the reason in the log and the member told");
     const int hellos = count_out(UP_MEMBER, COOP_PATH_HELLO, 0);
     run(700);
@@ -794,6 +796,30 @@ static void check_on(void) {
     CHECK(f->closed && info(UP_MEMBER).state == COOP_PATH_WAIT && route(UP_MEMBER) == COOP_ROUTE_RELAY, "and the pair is down at once, the relay alone");
     finish();
 
+    // the member is heard all the time and never answers this player's PROBEs (this player's way to it is broken, the other way works):
+    // suspect at once, not down (what is heard says the pair lives), and an ECHO takes it back
+    setup_with(on_params(), 0);
+    f = handshake_up();
+    remote_known(UP_MEMBER);
+    make_direct(UP_MEMBER);
+    for (int k = 0; k < 5; k++) {
+        f->sink.data(f->sink.user, f->tag, (const uint8_t *)"abc", 3);
+        run(100);
+    }
+    CHECK(info(UP_MEMBER).state == COOP_PATH_SUSPECT && route(UP_MEMBER) == COOP_ROUTE_BOTH, "heard but never answering for 0.5 s (0.4 allowed): suspect, both routes (state %d)", info(UP_MEMBER).state);
+    CHECK(log_has("path to member 3: the member has not answered over the direct path for 0.4 s; messages go both ways"), "and the log says why: %s", nlogs ? logs[nlogs - 1] : "");
+    for (int k = 0; k < 15; k++) {
+        f->sink.data(f->sink.user, f->tag, (const uint8_t *)"abc", 3);
+        run(100);
+    }
+    CHECK(info(UP_MEMBER).state == COOP_PATH_SUSPECT && !f->closed && info(UP_MEMBER).failures == 0, "1.5 s more of hearing it (1 s allowed to hear nothing): still suspect, not down (state %d)", info(UP_MEMBER).state);
+    last = nth_out(UP_MEMBER, COOP_PATH_PROBE, count_out(UP_MEMBER, COOP_PATH_PROBE, 1) - 1);
+    echo.token = last->m.token;
+    CHECK(inject_via(UP_MEMBER, echo, 1), "an ECHO comes");
+    run(10);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_DIRECT, "and takes it back to direct");
+    finish();
+
     // consent withdrawn closes the pair, whichever state it is in
     setup_with(on_params(), 0);
     f = handshake_up();
@@ -812,7 +838,9 @@ static void check_on(void) {
     make_direct(UP_MEMBER);
     for (int k = 0; k < 12; k++) {
         run(450);
-        f->sink.data(f->sink.user, f->tag, (const uint8_t *)"abc", 3);
+        CoopPathMsg e3 = msg_from(UP_MEMBER, COOP_PATH_ECHO, 1);
+        e3.token = nth_out(UP_MEMBER, COOP_PATH_PROBE, count_out(UP_MEMBER, COOP_PATH_PROBE, 1) - 1)->m.token;
+        inject_via(UP_MEMBER, e3, 1);
         run(10);
     }
     int quiet = 0, again = 0, said = 0;

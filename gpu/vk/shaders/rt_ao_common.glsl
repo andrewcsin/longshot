@@ -26,7 +26,7 @@ layout(binding = 0, std140, row_major) uniform RtMaskParams {
 } u;
 
 // (a channel of the mask: left as the game made it, the AO or the sun's visibility in its place, or the darker of the two)
-const int kChanKeep = 0, kChanAO = 1, kChanMinAO = 2, kChanShadow = 3, kChanMinShadow = 4, kChanOne = 5;
+const int kChanKeep = 0, kChanAO = 1, kChanMinAO = 2, kChanShadow = 3, kChanMinShadow = 4, kChanOne = 5, kChanKeepShadow = 6;
 
 const int kFlagAO = 1, kFlagShadow = 2, kFlagHistory = 4, kFlagTlas = 8, kFlagHybrid = 16, kFlagHybridShadow = 32, kFlagCutout = 64, kFlagQuarter = 128;
 const int kDebugNone = 0, kDebugWorld = 1, kDebugNormal = 2, kDebugAO = 3, kDebugShadow = 4, kDebugDepth = 5, kDebugR = 6,

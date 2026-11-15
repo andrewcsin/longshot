@@ -31,7 +31,7 @@ extern volatile uint64_t hos_wide_out, hos_wide_scene;
 extern volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
 float hos_aspect_ratio;
 uint32_t hos_output_size(int height) { return height ? 1440 : 2560; }
-DWORD hos_game_path_a(char *p, int n) { return snprintf(p, n, "./longshot"); }
+const char *hos_options_file(void) { return "./longshot_options.ini"; }
 void hos_log(const char *fmt, ...) { (void)fmt; }
 int GetSystemMetrics(int metric) { return metric == SM_CXSCREEN ? 1600 : 1200; }
 static void start(void) {

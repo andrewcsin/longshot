@@ -91,8 +91,9 @@ enum { HOS_OPT_MOUSE_INVERT_X = 61 };
 enum { HOS_OPT_HUD_LAYOUT = 71 };
 /* (longshot) the Gameplay tab's Item wheel row (host/oot_wheel.c): 1 the wheel, 0 the game's own item row */
 enum { HOS_OPT_ITEM_WHEEL = 60 };
-/* (longshot) the Gameplay tab's Cycle items row (host/oot_wheel.c): 0 off, 1 the arrows, bottles and spells, 2 and the bombs,
-   3 and the hookshot and hammer: a tap of R or L changes the ZR item within its group */
+/* (longshot) the Gameplay tab's Cycle items row (host/oot_wheel.c): 0 off, 1 Last item (a tap of R or L puts back the item
+   ZR had before), 2 the arrows, bottles and spells, 3 and the bombs, 4 and the hookshot and hammer (a tap of R or L changes
+   the ZR item within its group) */
 enum { HOS_OPT_CYCLE_ITEMS = 62 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):

@@ -672,11 +672,12 @@ static void wheel_tick(Ctx *c, uint64_t screen, int opened) {
 }
 
 /* ---- Cycle Items --------------------------------------------------------------------------------------------------
-   The Gameplay tab's Cycle items row (HOS_OPT_CYCLE_ITEMS; HOS_CYCLE_ITEMS=0..3 over it): in play, a tap of R puts the
-   next item of the ZR item's group on ZR, a tap of L the one before, without the wheel; held past HOS_WHEEL_HOLD_MS (250
+   The Gameplay tab's Cycle items row (HOS_OPT_CYCLE_ITEMS; HOS_CYCLE_ITEMS=0..4 over it): in play, a tap of R puts the
+   next item of the ZR item's group on ZR, a tap of L the one before, without the wheel; with Last item (1) a tap of
+   either puts back the item ZR had before (any item: the HUD's update keeps each age's last two), a second tap the other; held past HOS_WHEEL_HOLD_MS (250
    by default) R or L opens the wheel as before. The groups: the bow and its three arrows, the bottles (the pouch's five
-   bottle slots, in their order), Din's Fire, Farore's Wind and Nayru's Love; with 2 also the Bomb and the Bombchu, with 3
-   also the Hookshot (or the Longshot) and the Megaton Hammer, and the child's Slingshot and Boomerang. Only items the game would list in its own row now count
+   bottle slots, in their order), Din's Fire, Farore's Wind and Nayru's Love (2, Basic); with 3 also the Bomb and the
+   Bombchu, with 4 also the Hookshot (or the Longshot) and the Megaton Hammer, and the child's Slingshot and Boomerang. Only items the game would list in its own row now count
    (owned, usable at Link's age).
    The game's calls (the lifted addresses, and the item numbers, PouchMgr's AssignableItem: 0 DekuStick .. 53 NormalLure)
    are those PR #2151 (item assignable buttons) found: PouchMgr::getAssignableItem and setAssignableItem, and the walk of
@@ -699,15 +700,17 @@ static void wheel_tick(Ctx *c, uint64_t screen, int opened) {
 static volatile int64_t hud_tick_ns, pause_tick_ns;   /* (the HUD's and the pause menu's last updates: play or not) */
 static volatile int cycle_seq, cycle_dir;             /* (the input side's taps: +1 R, -1 L) */
 
-static int cycle_level(void) {   /* 0 off, 1 the arrows, bottles and spells, 2 and bombs, 3 and the hookshot and hammer */
+enum { CYCLE_LAST = 1 };   /* (the row's Last item: the item ZR had before) */
+static int cycle_level(void) {   /* 0 off, 1 Last item, 2 the arrows, bottles and spells, 3 and bombs, 4 and the hookshot
+                                    and hammer */
     int rx_option(int id, int otherwise);
     static int forced = -2;
     if (forced == -2) {
         const char *e = getenv("HOS_CYCLE_ITEMS");
         forced = e ? atoi(e) : -1;
     }
-    const int v = forced >= 0 ? forced : rx_option(HOS_OPT_CYCLE_ITEMS, 1);
-    return v < 0 ? 0 : v > 3 ? 3 : v;
+    const int v = forced >= 0 ? forced : rx_option(HOS_OPT_CYCLE_ITEMS, 2);
+    return v < 0 ? 0 : v > 4 ? 4 : v;
 }
 /* play now: the HUD updated within 100 ms, the pause menu not within 150 */
 static int in_play(int64_t now) {
@@ -900,6 +903,48 @@ static void cycle_now(Ctx *c, int dir, int level) {
     }
     if (wheel_trace()) hos_log("wheel: cycle: item %d is in no group", cur);
 }
+/* Last item: each age's item on ZR now and the one before it, kept at the HUD's update (the wheel's choice, the game's row,
+   a tap: whatever changed it) */
+static int last_now[2] = {-1, -1}, last_before[2] = {-1, -1};
+static void cycle_last_watch(Ctx *c) {
+    const uint64_t mgr = cy_peek(CY_POUCH_SLOT, 8), ui = cy_peek(CY_UI_SLOT, 8);
+    if (!mgr || !ui || !a64_lookup(CY_GETTER)) return;
+    const int age = (int)(cy_peek(ui + 0x5c0, 1) & 1);
+    const uint64_t g[3] = {mgr, (uint64_t)age, 1};
+    const int cur = (int32_t)cy_guest(c, CY_GETTER, 3, g);
+    if (cur < 0 || cur >= CY_ITEMS || cur == last_now[age]) return;
+    if (last_now[age] >= 0) last_before[age] = last_now[age];
+    last_now[age] = cur;
+    if (wheel_trace()) hos_log("wheel: last item: age %d, ZR %d, before it %d", age, cur, last_before[age]);
+}
+/* a tap with Last item: the item ZR had before put back on ZR, when the game would still list it */
+static void cycle_last(Ctx *c) {
+    const uint64_t mgr = cy_peek(CY_POUCH_SLOT, 8), ui = cy_peek(CY_UI_SLOT, 8);
+    if (!mgr || !ui || !a64_lookup(CY_GETTER) || !a64_lookup(CY_SETTER)) return;
+    const int age = (int)(cy_peek(ui + 0x5c0, 1) & 1);
+    const uint64_t g[3] = {mgr, (uint64_t)age, 1};
+    const int cur = (int32_t)cy_guest(c, CY_GETTER, 3, g), item = last_before[age];
+    if (item < 0 || item == cur) {
+        if (wheel_trace()) hos_log("wheel: last item: no item before %d yet", cur);
+        return;
+    }
+    uint64_t ok = 0;
+    if (!cy_listable(c, mgr, age, &ok) || !(ok >> item & 1)) {
+        if (wheel_trace()) hos_log("wheel: last item: item %d cannot be put on ZR now", item);
+        return;
+    }
+    const uint64_t s[4] = {mgr, (uint64_t)age, (uint64_t)item, 1};
+    cy_guest(c, CY_SETTER, 4, s);
+    char name[48];
+    const int at = !cy_bottle(item) && cy_zr_name(c, name, sizeof name) ? row_find(name) : -1;
+    if (at > 0) row_to_front(at);
+    else if (at < 0) cycle_to_front(item);
+    if (cur >= 0 && cur < CY_ITEMS) last_before[age] = cur;
+    last_now[age] = item;
+    void hos_audio_cue(const char *name);
+    hos_audio_cue("SE_Sys_ShortCut_CursolMove_00");
+    if (wheel_trace()) hos_log("wheel: last item: item %d -> %d", cur, item);
+}
 
 /* the slot in direction (x, y) (y up): slot 0 at the top, the rest clockwise, each a 360/count wedge round its own
    direction */
@@ -999,7 +1044,7 @@ uint64_t hos_wheel_input(uint64_t buttons, int32_t stick[4]) {
     const int mouse_ok = hos_wheel_pointer(&mx, &my, &mw, &mh, &clicked, &cx, &cy);
     if (!open) {
         /* Cycle Items: in play, R or L kept from the game while it may still be a tap; let go before HOS_WHEEL_HOLD_MS a
-           tap (R the next item of the ZR item's group, L the one before), held longer it reaches the game (the row and
+           tap (R the next item of the ZR item's group, L the one before; with Last item either the item ZR had before), held longer it reaches the game (the row and
            the wheel open). A press that began out of play, or with the row off, goes to the game as it is */
         {
             static int64_t hold_ns, held_since;
@@ -1270,10 +1315,12 @@ int hos_wheel_menu_tick(Ctx *c, uint64_t screen_arg) {
             equip_now(c, __atomic_load_n(&equip_item, __ATOMIC_ACQUIRE));
             __atomic_store_n(&state_lock, 0, __ATOMIC_RELEASE);
         }
+        const int level = cycle_level();
+        if (level == CYCLE_LAST) cycle_last_watch(c);
         if (seq != cycle_seen && !__atomic_exchange_n(&state_lock, 1, __ATOMIC_ACQUIRE)) {
             cycle_seen = seq;
-            const int level = cycle_level();
-            if (level > 0) cycle_now(c, __atomic_load_n(&cycle_dir, __ATOMIC_ACQUIRE), level);
+            if (level == CYCLE_LAST) cycle_last(c);
+            else if (level > CYCLE_LAST) cycle_now(c, __atomic_load_n(&cycle_dir, __ATOMIC_ACQUIRE), level - 1);
             __atomic_store_n(&state_lock, 0, __ATOMIC_RELEASE);
         }
     } else if (vt == CY_PLUS_VTABLE || vt == CY_OVERLAY_VTABLE) {

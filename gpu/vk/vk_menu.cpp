@@ -147,7 +147,7 @@ const char* tx_framegen(int v) {
 }
 const char* tx_onoff(int v) { return v ? "On" : "Off"; }
 const char* tx_cycle_items(int v) {   // (longshot: the Cycle items row, host/oot_wheel.c)
-    static const char* t[] = {"Off", "Basic", "+ Bombs", "+ Tools"};
+    static const char* t[] = {"Off", "Last item", "Basic", "+ Bombs", "+ Tools"};
     return t[v];
 }
 const char* tx_fps_level(int v) { return fps_stats::level_name(v); }
@@ -1410,6 +1410,7 @@ MENU_HINTS(hn_text_size, 0, "The game's original size.", "A little larger.", "La
 MENU_HINTS(hn_item_wheel, 0, "The game's own row of items.",
            "A ring of all your items over the blurred game: point the left stick or the mouse at one and let go.")
 MENU_HINTS(hn_cycle_items, 0, "R and L only open the wheel, at once.",
+           "A tap of R or L puts back the item ZR had before, any item; another tap swaps them again.",
            "Arrows, bottles, and Din's Fire, Farore's Wind and Nayru's Love.",
            "As Basic, and the Bomb with the Bombchu.",
            "As + Bombs, and the Hookshot with the Megaton Hammer; for the child, the Slingshot with the Boomerang.")
@@ -1725,7 +1726,7 @@ Row rows[] = {
      "until the game has a save. Applies after a restart.", nullptr, true, true},
     {TAB_GAMEPLAY, "Item wheel", &opts.item_wheel, 0, 1, 1, tx_onoff,
      "What holding R or L shows: your items in a wheel, or the game's own row.", hn_item_wheel, false, true},
-    {TAB_GAMEPLAY, "Cycle items", &opts.cycle_items, 0, 3, 1, tx_cycle_items,
+    {TAB_GAMEPLAY, "Cycle items", &opts.cycle_items, 0, 4, 1, tx_cycle_items,
      "A tap of R puts the next item of its kind on ZR, a tap of L the one before.", hn_cycle_items, false, true},
     {TAB_GAMEPLAY, "Game language", &opts.game_lang, 0, i18n::game_lang_count() - 1, 1, tx_game_lang,
      "The game's own language, its text. Applies after a restart.", nullptr, true, true},

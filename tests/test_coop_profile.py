@@ -199,13 +199,25 @@ def main():
         run("mount", token, expect=1)
         run("normal")
         run("mount", "../outside", expect=1)
+        outside = tmp / "outside"
+        outside.mkdir()
         if os.name != "nt":
-            outside = tmp / "outside"
-            outside.mkdir()
             (slot / "escape").symlink_to(outside, target_is_directory=True)
             run("prepare", expect=1)
             run("safe", "", expect=1, extra=[str(slot / "escape/new")])
             (slot / "escape").unlink()
+        else:
+            # Windows: a junction (made without any privilege) is the link that leaves the profile, and a second name of a save file is
+            # the multiply-linked file; both are refused (docs/coop.md, "Links, junctions, reparse points and multiply-linked files")
+            junction = slot / "escape"
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(outside)], check=True, capture_output=True)
+            run("prepare", expect=1)
+            run("safe", "", expect=1, extra=[str(junction / "new")])
+            os.rmdir(junction)
+            os.link(slot / "progress.sav", slot / "second-name.sav")
+            run("prepare", expect=1)
+            (slot / "second-name.sav").unlink()
+            run("prepare")   # and with both gone the profile copies again
         assert hashes(user / "save") == before
         assert not (user / "cache").exists() and not (user / "temp").exists()
         print("PASS: copy/restart/return, original byte hashes, private keys excluded, tampered/one-use/crash tickets, all user mounts, links and traversal")

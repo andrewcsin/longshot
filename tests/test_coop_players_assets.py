@@ -130,14 +130,18 @@ def required_output_names(romfs, contract=ROOT / 'host/coop_players_assets.h'):
     return names
 
 
-def run_loader(exe, game, romfs, names=(), *, players='1', animation=None, ini=0, mods=None):
-    """ini: the options file's coop_players (0 or 1), or None for a file with no such line (the default decides)."""
+def run_loader(exe, game, romfs, names=(), *, players='1', animation=None, ini=0, mods=None, coop=None, coop_ini=None):
+    """ini: the options file's coop_players (0 or 1), or None for a file with no such line (the default decides). coop and
+    coop_ini: HOS_COOP in the environment and the file's coop line, None for neither (co-op off)."""
     env = os.environ.copy()
     env.update(TEST_GAME_EXE=str(game / 'longshot.exe'), TEST_ROMFS=str(romfs), HOS_MODS=str(mods if mods is not None else game / 'mods'))
     env.pop('TEST_PLAYERS_OPTION', None)
+    env.pop('TEST_COOP_OPTION', None)
     if ini is not None:
         env['TEST_PLAYERS_OPTION'] = str(ini)
-    for key, value in (('HOS_COOP_PLAYERS', players), ('HOS_COOP_PLAYERS_ANIM', animation)):
+    if coop_ini is not None:
+        env['TEST_COOP_OPTION'] = str(coop_ini)
+    for key, value in (('HOS_COOP_PLAYERS', players), ('HOS_COOP_PLAYERS_ANIM', animation), ('HOS_COOP', coop)):
         if value is None:
             env.pop(key, None)
         else:
@@ -627,8 +631,22 @@ class Loader(unittest.TestCase):
                 files, _ = self.assert_ready(0, **settings)
                 self.assertTrue(all(path is None for path in files.values()))
         self.assert_ready(1, players=None, ini=1)
-        self.assert_ready(1, players=None, ini=None)   # no environment and no line in the options file: shown, so indexed (the default)
-        self.assert_ready(0, players='0', ini=None)    # the environment still turns it off
+        # Nothing says anything about the display (no environment, no line): it is on, but the generated assets are only
+        # indexed at start when co-op is on then, so a player who never turns co-op on has no index, no line, no change.
+        files, log = self.assert_ready(0, players=None, ini=None)
+        self.assertTrue(all(path is None for path in files.values()))
+        self.assertNotIn('locally built animation assets', log)
+        for settings in ({'coop': '1'}, {'coop_ini': 1}, {'coop': '2'}):
+            with self.subTest(co_op_on=settings):
+                self.assert_ready(1, players=None, ini=None, **settings)
+        for settings in ({'coop': '0', 'coop_ini': 1}, {'coop': ''}, {'coop': 'off'}, {'coop_ini': 0}):
+            with self.subTest(co_op_off=settings):
+                files, log = self.assert_ready(0, players=None, ini=None, **settings)   # the environment goes over the file
+                self.assertNotIn('locally built animation assets', log)
+        self.assert_ready(1, players=None, ini=1)          # asked for explicitly (coop_players=1): indexed with co-op off, as before
+        self.assert_ready(1, players='1', coop='0')        # and HOS_COOP_PLAYERS=1
+        self.assert_ready(0, players='0', ini=None, coop='1')   # the environment still turns the display off
+        self.assert_ready(0, players=None, ini=0, coop='1')     # and so does coop_players=0 in the file
         self.assert_ready(1, animation=None)
         self.assert_ready(1, animation='1')
 

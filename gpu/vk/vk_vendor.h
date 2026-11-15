@@ -48,6 +48,18 @@ struct VendorFixes {
     // the translation: the SPIR-V and the program cache's stamp are the same either way. MoltenVK's driver only.
     // RX_VK_SET_FOR_TABLES
     bool set_for_tables = false;
+    // A program whose SPIR-V reads a storage buffer's length (OpArrayLength) in any stage gets an ordinary descriptor set instead
+    // of a pushed one (vk_draw.cpp layout_pushes; each stage's note: Stage::array_length, made with spirv_lengths.h). MoltenVK
+    // 1.4.2 writes the buffer sizes SPIRV-Cross reads for OpArrayLength in a discretely bound set only when a set is bound
+    // (MVKCommandEncoderState.mm bindDescriptorSets), never when one is pushed (pushDescriptorSet), and binds every push set
+    // discretely: each pushed storage buffer's length read 0 whatever its range, where an ordinary set's (a Metal 3 argument
+    // buffer with its own sizes) was exact (a GPU check on an M4 Max, reports/2026-11-14-null-range-probe.md). The back end
+    // measures storage buffers in its global memory search (spirv_emit_context.cpp DefineGlobalMemoryFunctions:
+    // native_global_bounds' candidates and every single storage buffer), so in a pushed program no buffer ever held a global
+    // address: its global stores and atomics were dropped, the atomics returned 0, and loads the page table does not serve read
+    // 0. Not a change to the translation: the SPIR-V and the program cache's stamp are the same either way. MoltenVK's driver
+    // only. RX_VK_SET_FOR_LENGTHS
+    bool set_for_lengths = false;
 };
 
 /// Which of the fixes the device needs (before the RX_VK_ switches: vendor_fixes_env)
@@ -69,6 +81,7 @@ inline VendorFixes vendor_fixes(const VendorFacts& f) {
         break;
     }
     x.set_for_tables = f.driver_id == VK_DRIVER_ID_MOLTENVK;
+    x.set_for_lengths = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     return x;
 }
 
@@ -81,6 +94,7 @@ template <class Get> void vendor_fixes_env(VendorFixes& x, Get get) {
     over("RX_VK_NAN_BITS", x.nan_bits);
     over("RX_VK_GATHER_OFFSET", x.gather_offset);
     over("RX_VK_SET_FOR_TABLES", x.set_for_tables);
+    over("RX_VK_SET_FOR_LENGTHS", x.set_for_lengths);
 }
 
 } // namespace mkwvk

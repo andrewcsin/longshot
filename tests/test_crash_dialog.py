@@ -107,6 +107,15 @@ int main(int argc, char **argv) {
                f.map, f.preparing, f.prepared, f.files, f.vulkan, f.window, f.reserve, f.memory, f.low_memory, f.device_lost,
                hos_crash_stage(&f), hos_crash_start_failed(&f));
         printf("version=%s\ngpu=%s\ndriver=%s\ndevices=%s\ndlss=%s\nfsr4=%s\n", f.version, f.gpu, f.driver, f.devices, f.dlss, f.fsr4);
+        printf("os=%s\ncpu=%s\nrenderer=%s\nplace=%s\ncrash=%s\n", f.os, f.cpu, f.renderer, f.place, f.crash);
+    } else if (!strcmp(cmd, "setting")) {   /* a line */
+        char key[64], value[32];
+        if (hos_crash_setting(argv[2], key, sizeof key, value, sizeof value)) printf("%s|%s\n", key, value);
+        else printf("-\n");
+    } else if (!strcmp(cmd, "release")) {   /* first-line version, the stamp's source= */
+        char version[128], source[64];
+        hos_crash_version_split(argv[2], version, sizeof version, source, sizeof source);
+        printf("%s|%s|%d|%d\n", version, source, hos_crash_release_version(version), hos_crash_release(version, source, argv[3]));
     } else if (!strcmp(cmd, "verdict")) {   /* record log have_exit exit_code replaced [send] */
         HosCrashRecord r;
         HosCrashLog f;
@@ -136,7 +145,8 @@ int main(int argc, char **argv) {
         printf("%d\n", hos_crash_value_shown(strcmp(argv[2], "-") ? argv[2] : NULL, argv[3]));
     } else if (!strcmp(cmd, "url")) {
         char out[4096];
-        hos_crash_issue_url(out, sizeof out, argv[2], argv[3], argv[4], argv[5], argv[6]);
+        hos_crash_issue_url(out, sizeof out, argv[2], argv[3], argv[4], argv[5], argv[6], argc > 7 ? argv[7] : "",
+                            argc > 8 ? argv[8] : "", argc > 9 ? argv[9] : "");
         printf("%s\n", out);
     } else if (!strcmp(cmd, "epoch")) {
         printf("%lld\n", (long long)hos_crash_epoch(argv[2]));
@@ -388,8 +398,8 @@ def source_checks():
     assert "prune_reports(pending);" in report_fn[:report_fn.index("\n}\n")], "the saved reports are pruned"
     window_fn = dialog[dialog.index("static int window_in_launcher(const Shown *s) {"):]
     window_fn = window_fn[:window_fn.index("\n}\n")]
-    assert "spawn_exe(s->sender, args, 3, -1, &code) == 1 && code == 0" in window_fn, \
-        "the launcher's window has no time limit, and only its 0 means it was shown"
+    assert "spawn_exe(s->sender, args, 3, -1, &code) == 1 && code != HOS_CRASH_WINDOW_UNSHOWN" in window_fn, \
+        "the launcher's window has no time limit, and only its 3 (it can't show it) brings the boxes"
     assert "remove_utf8(path);" in window_fn, "window.txt is removed once the launcher is done"
     show_fn = dialog[dialog.index("static void show(Shown *s) {"):]
     assert show_fn.index("if (window_in_launcher(s)) return;") < show_fn.index("ui_box("), \
@@ -434,7 +444,7 @@ def source_checks():
     for word in ("HOS_CRASH_WATCH", "HOS_CRASH_TEST", "--crash-watch"):
         assert word in (ROOT / "docs/development.md").read_text(encoding="utf-8"), word + " is documented"
     template = (ROOT / ".forgejo/ISSUE_TEMPLATE/1-game-problem.yml").read_text(encoding="utf-8")
-    for field in ("version", "gpu", "system", "what", "log"):
+    for field in ("version", "track", "kind", "gpu", "system", "where", "what", "settings", "log"):
         assert re.search(r"^\s+id: " + field + r"$", template, re.M), "the form has the field " + field
     menu = (ROOT / "gpu/vk/vk_bug_report.cpp").read_text(encoding="utf-8")
     form = re.search(r'#define HOS_CRASH_ISSUE_FORM "([^"]+)"', (ROOT / "host/hos_crash_dialog.h").read_text(encoding="utf-8")).group(1)
@@ -527,7 +537,7 @@ def logic_checks(exe, menu, tmp, form):
     assert run(exe, "atstart", "crash-20261112T101112Z.txt", "", now).strip() == "0", "older than a day"
     assert run(exe, "atstart", "crash-20271114T101112Z.txt", "", now).strip() == "0", "from the future"
     print("PASS: a start shows a crash record of the last day nobody showed, never an unclean end")
-    # Send to the team: the launcher's sender= in the stamp, offered for a crash record not sent yet, and the answer's box
+    # Report automatically: the launcher's sender= in the stamp, offered for a crash record not sent yet, and the answer's box
     stamp = tmp / "stamp.txt"
     for text, want in (("version=v3.1.0\nsender=/opt/longshot/launcher\nbuilder=/b\n", "1|/opt/longshot/launcher"),
                        ("version=v3.1.0\r\nsender=C:\\Games\\Launcher.exe\r\n", "1|C:\\Games\\Launcher.exe"),
@@ -551,7 +561,7 @@ def logic_checks(exe, menu, tmp, form):
     assert run(exe, "senttext", answer).split("|")[1] == "", "no link to open when it wasn't sent"
     ok, link, text = run(exe, "senttext", "-").rstrip("\n").split("|", 2)
     assert (ok, link) == ("0", "") and "no answer" in text, text
-    print("PASS: Send to the team: the launcher's sender=, offered for a crash record not sent yet, the answer's box")
+    print("PASS: Report automatically: the launcher's sender=, offered for a crash record not sent yet, the answer's box")
 
     # the window in the launcher: window.txt, the words it says what happened with
     def window(*a):
@@ -599,6 +609,20 @@ def logic_checks(exe, menu, tmp, form):
     assert '"StartTransientUnit"' in scope_fn and '"PIDs", "au", "1", pid' in scope_fn and "waited >= 2000" in scope_fn[:scope_fn.index("\n}\n")]
     print("PASS: out of memory: the game's oom_kill count, the record marked, shown at a start, the helper out of the scope")
 
+    # what Report automatically's card says, in the manual report too (nx2/crash_report.py's rules)
+    for line, want in {"ultrawide=1": "ultrawide|1", "output_res=1920x1080\r": "output_res|1920x1080", "aspect=16,9": "aspect|16,9",
+                       "fov=-5": "fov|-5", "key_a=30": "-", "pad_b=1": "-", "auto_for=12": "-", "microphone_device=Mic": "-",
+                       "name=abc": "-", "Bad=1": "-", "x=1x": "-", "x=-1x2": "-"}.items():
+        assert run(exe, "setting", line).strip() == want, (line, want)
+    for line, stamp, want in (("v3.1.0 (source 1234abcd)", "1234abcd", "v3.1.0|1234abcd|1|1"),
+                              ("v3.1.0 (source 1234abcd)", "99999999", "v3.1.0|1234abcd|1|0"),
+                              ("v3.1.0-rc.2 (source ab)", "ab", "v3.1.0-rc.2|ab|1|1"),
+                              ("nightly-170-6c9edffe (source ab)", "ab", "nightly-170-6c9edffe|ab|1|1"),
+                              ("v3.0.0-rc.3-105-g6b698e81-dirty (source ab)", "ab", "v3.0.0-rc.3-105-g6b698e81-dirty|ab|0|0"),
+                              ("v3.1.0", "", "v3.1.0||1|0")):
+        assert run(exe, "release", line, stamp).strip() == want, (line, want)
+    print("PASS: the card's fields for the manual report: the settings it counts, the release build")
+
     # the log: what it says, the stage
     def facts(*lines):
         path = tmp / "facts.txt"
@@ -616,6 +640,16 @@ def logic_checks(exe, menu, tmp, form):
     assert f["stage"] == "0" and f["prepared"] == "1", "prepared: the start again"
     f = facts(*head, "[hos host] vk: start-up: shaders 1 of 2", "[hos Main] map: Kokiri Forest (spot 0)")
     assert f["stage"] == "2", "a map line: play"
+    assert f["place"] == "Kokiri Forest (spot 0)", f
+    f = facts(*head, "[hos host] report: os CachyOS (Linux 7.3.4), KDE (wayland)", "[hos host] report: cpu Ryzen 7 (16 threads), 15 GB",
+              "[hos host] report: renderer Vulkan", "[hos host] vk: start-up: shaders 1 of 2",
+              "[hos host] CRASH: exception 0xc0000005 (write 0x10, guest 0xfff) at ~/Games/Longshot/longshot+0x1a5b9928",
+              "[hos host] CRASH: exception 0xc0000005 (read 0x0) at other+0x1")
+    assert (f["os"], f["cpu"], f["renderer"], f["place"], f["crash"]) == (
+        "CachyOS (Linux 7.3.4), KDE (wayland)", "Ryzen 7 (16 threads), 15 GB", "Vulkan", "Preparing shaders",
+        "0xc0000005 (write) at longshot+0x1a5b9928"), f
+    f = facts(*head, "[hos host] vk: start-up: shaders 1 of 2", "[hos host] vk: start-up: the shaders took 4.7 s")
+    assert f["place"] == "Title and intro" and f["crash"] == "", f
     f = facts(*head, "[hos host] vk: device 0: NVIDIA GeForce RTX 3090, Vulkan 1.4, driver 0x9b118180, type 2",
               "[hos host] vk: device 1: llvmpipe (LLVM 23.1.4, 256 bits), Vulkan 1.4, driver 0x6802006, type 4",
               "[hos host] vk: NVIDIA GeForce RTX 3090, Vulkan 1.4, driver 0x9b118180; mesh shaders yes, host memory import yes",
@@ -676,10 +710,10 @@ def logic_checks(exe, menu, tmp, form):
     v = verdict(crash, plain)
     assert v[:3] == (CRASH, UNKNOWN, 0) and v[3] == "Longshot closed unexpectedly", v
     assert v[4].startswith("Longshot closed unexpectedly during the start.") and "An unexpected error." in v[4]
-    assert "Report copies" in v[4] and "Longshot itself sends nothing" in v[4]
+    assert "Report manually copies" in v[4] and "Longshot itself sends nothing" in v[4]
     v = verdict(crash, plain, send=1)[4]
-    assert "Send to the team shows you what would go" in v and "sends it only when you press Send" in v, v
-    assert "Report itself sends nothing" in v and "Longshot itself sends nothing" not in v, \
+    assert "Report automatically shows you what would go" in v and "sends it only when you press Send" in v, v
+    assert "Report manually itself sends nothing" in v and "Longshot itself sends nothing" not in v, \
         "with Send offered the window never says Longshot sends nothing"
     assert verdict(crash, log("[hos Main] map: Hyrule Field"))[:3] == (CRASH, UNKNOWN, 2)
     assert "while you were playing" in verdict(crash, log("[hos Main] map: Hyrule Field"))[4]
@@ -758,6 +792,13 @@ def logic_checks(exe, menu, tmp, form):
     assert (ROOT / q["template"][0]).is_file()
     assert q["field:version"] == ["v3.1.0 (source 1234abcd)"] and q["field:gpu"] == ["NVIDIA GeForce RTX 3090, NVIDIA 580.95.05"]
     assert q["title"] == ["Game: Longshot closed unexpectedly during the start"] and "field:what" in q and "field:system" in q
+    assert q["field:kind"] == ["Crash, freeze or black screen"] and "field:track" not in q and "field:where" not in q
+    url = run(exe, "url", "T", "v1", "G", "S", "W", "Release", "Kokiri Forest", "ultrawide=1\n").strip()
+    q = parse_qs(urlsplit(url).query)
+    assert (q["field:track"], q["field:where"], q["field:settings"]) == (["Release"], ["Kokiri Forest"], ["ultrawide=1\n"]), q
+    template = (ROOT / ".forgejo/ISSUE_TEMPLATE/1-game-problem.yml").read_text(encoding="utf-8")
+    for option in ("Release", "Release candidate", "Nightly", "Built from source", "Crash, freeze or black screen"):
+        assert re.search(r"^\s+- " + re.escape(option) + r"$", template, re.M), "the form's dropdowns have " + option
     long_url = run(exe, "url", "T", "v1", "G", "S", "w" * 3000).strip()
     assert len(long_url) <= 2000 and "field:what" not in parse_qs(urlsplit(long_url).query) and "field:version=v1" in long_url, \
         "what does not fit is left out, the rest kept"
@@ -851,7 +892,7 @@ def behaviour(cc, tmp):
     assert boxes(got) == [], "shown once"
     print("PASS: a crash no helper showed is shown once at the next start; the first start lists what was pending")
 
-    # Send to the team, through a stand-in for the launcher (sender= in the stamp): the report shown, Show all of it, Send,
+    # Report automatically, through a stand-in for the launcher (sender= in the stamp): the report shown, Show all of it, Send,
     # the answer's box and its link; then the window again, without Send (sent already). And a send that didn't go through
     sender = tmp / "sender.sh"
     sender.write_text("""#!/bin/sh
@@ -880,7 +921,7 @@ esac
         calls = calls[1:]
         record = calls[0].split()[2]
         assert calls[0].split()[1] == str(folder) and re.fullmatch(r"crash-\d{8}T\d{6}Z(-\d+-\d+)?\.txt", record), calls
-        assert got[0][1].split("\n")[-1].startswith("Send to the team|Report|Open the log folder|Close"), got[0]
+        assert got[0][1].split("\n")[-1].startswith("Report automatically|Report manually|Open the log folder|Close"), got[0]
         assert got[1][1].startswith("Longshot: send to the team\n") and "Version: vtest-1" in got[1][1], got[1]
         assert got[1][1].split("\n")[-1] == "Send|Show all of it|Cancel|", got[1]
         if answer == "yes":
@@ -892,9 +933,9 @@ esac
             assert kinds == ["BOX", "BOX", "BOX", "BOX", "END"], kinds
             assert got[2][1].startswith("Longshot: not sent\nNot sent: The crash server is busy.") and \
                 got[2][1].split("\n")[-1] == "Try again|Close|", got[2]
-            assert got[3][1].split("\n")[-1].startswith("Send to the team|"), "not sent: offered still"
+            assert got[3][1].split("\n")[-1].startswith("Report automatically|"), "not sent: offered still"
         assert not list((folder / "bug-reports/pending").glob("sending-*")), "the report's files go once the window is done"
-    print("PASS: Send to the team: the launcher's preview shown, Show all of it, Send, the answer and its link, offered once")
+    print("PASS: Report automatically: the launcher's preview shown, Show all of it, Send, the answer and its link, offered once")
 
     # The window in the launcher: shown there (its 0), no box here; window.txt says what happened and is removed after
     folder = home / "window-shown"
@@ -909,13 +950,19 @@ esac
     assert Path(seen["report"]).name.startswith("report-") and Path(seen["report"]).is_file(), "Report's text, saved for the launcher"
     assert seen["issue"].startswith("https://git.magicbean.dev/") and seen["logs"], seen
     assert not list((folder / "bug-reports/pending").glob("window-*")), "window.txt is removed once the launcher is done"
-    # (it answered something else: the boxes show)
+    # (it ended some other way, killed or failing after it showed: its window was the window, no boxes after it)
+    folder = home / "window-ended"
+    folder.mkdir()
+    (folder / "longshot_version.txt").write_text("version=vtest-1\nsender=%s\n" % sender, encoding="utf-8")
+    _, got = game("crash", folder=folder, extra={"SENDER_WINDOW": "1"})
+    assert boxes(got) == [], "once the launcher ran, the crash is never shown twice: %s" % got
+    # (it said it can't show it, 3: the boxes show)
     folder = home / "window-failed"
     folder.mkdir()
     (folder / "longshot_version.txt").write_text("version=vtest-1\nsender=%s\n" % sender, encoding="utf-8")
-    _, got = game("crash", folder=folder, buttons="3", extra={"SENDER_WINDOW": "1"})
+    _, got = game("crash", folder=folder, buttons="3", extra={"SENDER_WINDOW": "3"})
     assert boxes(got) == ["Longshot closed unexpectedly"], got
-    print("PASS: the launcher's window: shown there with window.txt, the boxes only when it can't")
+    print("PASS: the launcher's window: shown there with window.txt, the boxes only when it can't show it, never both")
 
     # Report: what it holds, and what it never does
     folder = home / "Longshot report"
@@ -936,7 +983,8 @@ esac
     assert kinds == ["BOX", "OPEN", "BOX", "CLIP", "OPEN", "BOX", "END"], kinds
     assert got[1][1] == str(folder / "logs"), "Open the log folder opens the run's logs folder"
     clip, link = got[3][1], got[4][1]
-    for section in ("### What happened", "### Longshot version", "### Graphics card and driver version",
+    for section in ("### What happened", "### Summary (what Report automatically sends, too)", "Release build: No",
+                    "Renderer: ", "Map: ", "CPU and RAM: ", "Settings: ", "Crash: ", "### Longshot version", "### Graphics card and driver version",
                     "### CPU, RAM and operating system", "### Changes from the defaults", "### Crash record",
                     "### The end of longshot_log.txt", "### Not in this report", "vtest-1", "NVIDIA GeForce RTX 3090, NVIDIA 580.95.05",
                     "Longshot crash record 1", "run_id: ", "ultrawide=1", "output_res=1920x1080",

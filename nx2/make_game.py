@@ -3104,7 +3104,7 @@ def main(a=None):
             f.write("source=%s\n" % _version.fingerprint(ROOT))
             if os.environ.get("LONGSHOT_BUILDER_EXE"):
                 f.write("builder=%s\n" % os.environ["LONGSHOT_BUILDER_EXE"])
-            # (the program the crash window's Send to the team runs, --crash-preview and --crash-send: the Longshot Launcher
+            # (the program the crash window's Report automatically runs, --crash-preview and --crash-send: the Longshot Launcher
             # sets it to itself; a build from a command-line builder has none, and its window has no Send)
             if os.path.isabs(os.environ.get("LONGSHOT_CRASH_SENDER", "")):
                 f.write("sender=%s\n" % os.environ["LONGSHOT_CRASH_SENDER"])

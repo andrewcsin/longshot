@@ -400,9 +400,10 @@ even the dedicated worker can fail or stall after heap/loader corruption.
 
 Right after the game crashes, at start or in play, a window says so: **Longshot closed unexpectedly** (or **Longshot
 couldn't start**), when (during the start, while it prepared the shaders, while playing; nothing when the run's log
-isn't found), what went wrong where that is known, and **Report**, **Open the log folder**, **Close** (`host/hos_crash_dialog.c`; what decides is
-`host/hos_crash_dialog.h`). For a crash in a build the Longshot Launcher made (`sender=` in `longshot_version.txt`), **Send
-to the team** comes first: it shows the crash report it would send, and sends it only on **Send**
+isn't found), what went wrong where that is known, and **Report manually**, **Open the log folder**, **Close**
+(`host/hos_crash_dialog.c`; what decides is `host/hos_crash_dialog.h`). In a build the Longshot Launcher made (`sender=`
+in `longshot_version.txt`), the window is the launcher's, in the player's language, and for a crash **Report
+automatically** comes first: it shows the crash report it would send, and sends it only when pressed
 ([crash-report-window.md](crash-report-window.md)).
 
 It is shown by a helper the game starts early in `game_main`, once the crash record and its run id are set up and before
@@ -428,7 +429,7 @@ The cause is the first that holds: the game's files, Vulkan, the window (before 
 Windows out of memory, `0xC0000017`, or an unclean end after the start's low-memory warning), the graphics driver
 (`device lost`, a Vulkan fatal, a crash in the driver's own module), ended from outside; else "an unexpected error".
 
-**Report** builds a plain-text report: what happened, the version and its channel, the GPU and driver (from the log's
+**Report manually** builds a plain-text report: what happened, the version and its channel, the GPU and driver (from the log's
 `vk:` lines), CPU, RAM and system, what the game was built for, the log's first DLSS and FSR 4 lines,
 `longshot_options.ini`'s settings and the switches set (a value only when it is a number, a size or on/off, never for a
 name with TOKEN, KEY, ROOM, SECRET, PASS, SERVER or USER; not the controls' bindings), the crash and unclean records of

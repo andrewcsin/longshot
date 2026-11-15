@@ -8,9 +8,10 @@
    unclean-end record (the game ended without its crash handler: killed, out of memory), the quit the player asked for, and
    the run's log. From those it decides whether to say anything (hos_crash_verdict), when it happened (hos_crash_stage) and
    why, where that is known (hos_crash_cause). A start that finds a crash record nobody showed (no helper could run) asks a
-   helper to show it: `longshot --crash-show <record> <game folder> <log> <options>`. Nothing is sent anywhere: Report copies a
+   helper to show it: `longshot --crash-show <record> <game folder> <log> <options>`. Nothing is sent anywhere: Report manually copies a
    redacted text and opens the issue form, and only when the player clicks it. */
 #pragma once
+#include <ctype.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -159,12 +160,116 @@ typedef struct HosCrashLog {
     int map, preparing, prepared;   /* the stage: a map line (host/hos_main.c, a save loaded), the shaders' preparation */
     int files, vulkan, window, reserve, memory, low_memory, device_lost;
     char version[128], gpu[160], driver[160], devices[240], dlss[240], fsr4[240];
+    /* (what Report automatically's card says too, from the same lines as nx2/crash_report.py's build: the report: lines, the
+       place (the last map, else the shaders' preparation or the title and intro) and the crash in one line) */
+    char os[200], cpu[200], renderer[120], place[120], crash[200];
 } HosCrashLog;
 static inline void hos_crash_take(char *dst, size_t cap, const char *from) {
     size_t n = 0;
     while (from[n] && from[n] != '\n' && from[n] != '\r' && n + 1 < cap) n++;
     memcpy(dst, from, n);
     dst[n] = 0;
+}
+/* (the names of the time before the first map: nx2/crash_report.py's and the performance summary's) */
+#define HOS_CRASH_TITLE_AND_INTRO "Title and intro"
+#define HOS_CRASH_PREPARING_SHADERS "Preparing shaders"
+/* The crash in one line, as nx2/crash_report.py's summary says it: "0xc0000005 (write) at longshot+0x1a5b9928" from
+   "CRASH: exception 0xc0000005 (write 0x10, guest 0x...) at /path/to/longshot+0x1a5b9928" (the module without its folder);
+   "" when the line is not one */
+static inline void hos_crash_summary(char *out, size_t cap, const char *line) {
+    out[0] = 0;
+    const char *code = strstr(line, "CRASH: exception 0x");
+    if (!code || !cap) return;
+    code += 17;
+    size_t nc = 2;
+    while (isxdigit((unsigned char)code[nc])) nc++;
+    const char *how = code + nc;
+    if (strncmp(how, " (read ", 7) && strncmp(how, " (write ", 8)) return;
+    const char *kind = how[2] == 'r' ? "read" : "write";
+    const char *close = strchr(how, ')');
+    if (!close || strncmp(close, ") at ", 5)) return;
+    const char *place = close + 5;
+    size_t np = 0;
+    while (place[np] && !isspace((unsigned char)place[np])) np++;
+    const char *plus = NULL;
+    for (size_t i = 0; i + 2 < np; i++)
+        if (place[i] == '+' && place[i + 1] == '0' && place[i + 2] == 'x') plus = place + i;
+    const char *name = place;
+    for (const char *p = place; plus && p < plus; p++)
+        if (*p == '/' || *p == '\\') name = p + 1;
+    snprintf(out, cap, "%.*s (%s) at %.*s", (int)nc, code, kind, (int)(place + np - name), name);
+}
+/* The log's first line's version, "v3.0.0 (source 47395392)": the version alone into version, its source fingerprint into source
+   ("" for none) */
+static inline void hos_crash_version_split(const char *line, char *version, size_t vcap, char *source, size_t scap) {
+    const char *at = strstr(line, " (source ");
+    const size_t n = at ? (size_t)(at - line) : strlen(line);
+    snprintf(version, vcap, "%.*s", (int)n, line);
+    source[0] = 0;
+    if (at) {
+        const char *s = at + 9;
+        size_t k = 0;
+        while (isxdigit((unsigned char)s[k])) k++;
+        if (s[k] == ')') snprintf(source, scap, "%.*s", (int)k, s);
+    }
+}
+static inline int hos_crash_digits(const char **p) {
+    const char *s = *p;
+    while (**p >= '0' && **p <= '9') (*p)++;
+    return *p > s;
+}
+/* A release's version (nx2/crash_report.py's RELEASE_VERSION): v1.2.3, v1.2.3-rc.4, nightly-<count>-<8 hex> */
+static inline int hos_crash_release_version(const char *v) {
+    const char *p = v;
+    if (!strncmp(p, "nightly-", 8)) {
+        p += 8;
+        if (!hos_crash_digits(&p) || *p++ != '-') return 0;
+        for (int i = 0; i < 8; i++, p++)
+            if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))) return 0;
+        return !*p;
+    }
+    if (*p == 'v') p++;
+    for (int part = 0; part < 3; part++) {
+        if (!hos_crash_digits(&p)) return 0;
+        if (part < 2 && *p++ != '.') return 0;
+    }
+    if (!strncmp(p, "-rc.", 4)) {
+        p += 4;
+        if (!hos_crash_digits(&p)) return 0;
+    }
+    return !*p;
+}
+/* Release build, as Report automatically's card says it: a release's version, built from the release's own sources (the log's
+   source fingerprint is the one longshot_version.txt's source= names) */
+static inline int hos_crash_release(const char *version, const char *source, const char *stamp_source) {
+    return hos_crash_release_version(version) && source[0] && !strcmp(source, stamp_source);
+}
+/* A setting the reports hold (nx2/crash_report.py's SETTING and NOT_SENT): key=value, the value a number, a size (1920x1080)
+   or a pair (16,9), never the bindings, the microphone's name or the hardware hashes. 1 with its key and value */
+static inline int hos_crash_setting(const char *line, char *key, size_t kcap, char *value, size_t vcap) {
+    while (*line == ' ' || *line == '\t') line++;
+    const char *eq = strchr(line, '=');
+    if (!eq || eq == line) return 0;
+    for (const char *p = line; p < eq; p++)
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_')) return 0;
+    const size_t kn = (size_t)(eq - line);
+    size_t vn = strcspn(eq + 1, "\r\n");
+    while (vn && (eq[vn] == ' ' || eq[vn] == '\t')) vn--;
+    const char *v = eq + 1, *p = v;
+    if (*p == '-') p++;
+    int ok = hos_crash_digits(&p);
+    if (ok && p == v + vn) ok = 1;
+    else if (ok && *v != '-' && (*p == 'x' || *p == ',')) p++, ok = hos_crash_digits(&p) && p == v + vn;
+    else ok = 0;
+    if (!ok) return 0;
+    static const char *const left_out[] = {"microphone_device", "auto_for", "auto_tuned"};
+    if (!strncmp(line, "key_", 4) || !strncmp(line, "pad_", 4)) return 0;
+    for (size_t i = 0; i < sizeof left_out / sizeof left_out[0]; i++)
+        if (kn == strlen(left_out[i]) && !strncmp(line, left_out[i], kn)) return 0;
+    if (kn + 1 > kcap || vn + 1 > vcap) return 0;
+    memcpy(key, line, kn), key[kn] = 0;
+    memcpy(value, v, vn), value[vn] = 0;
+    return 1;
 }
 /* A line of the log (without its home folder: hos_crash_redact_line first, for what is kept of it) */
 static inline void hos_crash_log_line(HosCrashLog *f, const char *line) {
@@ -210,6 +315,18 @@ static inline void hos_crash_log_line(HosCrashLog *f, const char *line) {
             strncat(f->devices, name + 2, (size_t)(end - name - 2));
         }
     }
+    if ((at = strstr(line, "] report: os "))) hos_crash_take(f->os, sizeof f->os, at + 13);
+    if ((at = strstr(line, "] report: cpu "))) hos_crash_take(f->cpu, sizeof f->cpu, at + 14);
+    if ((at = strstr(line, "] report: renderer "))) hos_crash_take(f->renderer, sizeof f->renderer, at + 19);
+    if (!f->crash[0] && (at = strstr(line, "CRASH: exception 0x"))) hos_crash_summary(f->crash, sizeof f->crash, at);
+    if ((at = strstr(line, "] map: "))) hos_crash_take(f->place, sizeof f->place, at + 7);
+    else if (strstr(line, "] vk: start-up: the shaders took ") || strstr(line, "] vk: preparation: done") ||
+             strstr(line, "] vk: shader preparation stopped "))
+        snprintf(f->place, sizeof f->place, "%s", HOS_CRASH_TITLE_AND_INTRO);
+    else if ((strstr(line, "] vk: start-up: ") || strstr(line, "] vk: preparation: ") || strstr(line, "] vk: preparing program ") ||
+              strstr(line, "] vk: shader preparation ")) &&
+             (!f->place[0] || !strcmp(f->place, HOS_CRASH_TITLE_AND_INTRO)))
+        snprintf(f->place, sizeof f->place, "%s", HOS_CRASH_PREPARING_SHADERS);
     if (!f->dlss[0] && (at = strstr(line, "] vk: NVIDIA DLSS: "))) hos_crash_take(f->dlss, sizeof f->dlss, at + 6);
     if (!f->fsr4[0] && (at = strstr(line, "] vk: AMD FSR 4: "))) hos_crash_take(f->fsr4, sizeof f->fsr4, at + 6);
 }
@@ -362,20 +479,20 @@ static inline const char *hos_crash_cause_text(int cause) {
     default: return "An unexpected error.";
     }
 }
-/* The window's text: what happened and when, why, and what Report (and Send to the team, when send) does */
+/* The window's text: what happened and when, why, and what Report manually (and Report automatically, when send) does */
 static inline size_t hos_crash_message(char *out, size_t cap, int verdict, int stage, int cause, int send) {
     char headline[160];
     hos_crash_headline(headline, sizeof headline, verdict == HOS_CRASH_SHOW_START ? "Longshot stopped" : "Longshot closed unexpectedly",
                        stage);
     const int n = snprintf(out, cap,
                            "%s.\n\nWhat went wrong: %s\n\n%s"
-                           "Report copies a report to your clipboard (the error, your PC's hardware and the end of the log, "
+                           "Report manually copies a report to your clipboard (the error, your PC's hardware and the end of the log, "
                            "with your home folder and user name taken out) and opens Longshot's issue form in your browser, "
                            "for you to paste it into. %s",
                            headline, hos_crash_cause_text(cause),
-                           send ? "Send to the team shows you what would go to the Longshot team, and sends it only when you "
+                           send ? "Report automatically shows you what would go to the Longshot team, and sends it only when you "
                                   "press Send.\n\n" : "",
-                           send ? "Report itself sends nothing." : "Longshot itself sends nothing.");
+                           send ? "Report manually itself sends nothing." : "Longshot itself sends nothing.");
     return n < 0 ? 0 : (size_t)n < cap ? (size_t)n : cap ? cap - 1 : 0;
 }
 
@@ -483,9 +600,13 @@ static inline size_t hos_crash_url_part(char *out, size_t cap, const char *s) {
    HOS_CRASH_LINK_MAX (the menu's kLinkMax: what the sign-in page's redirect keeps): the version first, then the GPU, the
    system, the title and what happened. Never the report itself: the player pastes that */
 static inline size_t hos_crash_issue_url(char *out, size_t cap, const char *title, const char *version, const char *gpu,
-                                         const char *system, const char *what) {
-    const char *keys[] = {"&field:version=", "&field:gpu=", "&field:system=", "&title=", "&field:what="};
-    const char *values[] = {version, gpu, system, title, what};
+                                         const char *system, const char *what, const char *track, const char *where,
+                                         const char *settings) {
+    /* (in the order the form asks; Changes from the defaults last, as the longest and the first left out. What kind of problem
+       is always a crash here) */
+    const char *keys[] = {"&field:version=", "&field:track=", "&field:kind=", "&field:gpu=", "&field:system=", "&title=",
+                          "&field:where=", "&field:what=", "&field:settings="};
+    const char *values[] = {version, track, "Crash, freeze or black screen", gpu, system, title, where, what, settings};
     const size_t max = cap < HOS_CRASH_LINK_MAX + 1 ? cap : HOS_CRASH_LINK_MAX + 1;
     size_t n = strlen(HOS_CRASH_ISSUE_FORM);
     if (n + 1 > max) return 0;
@@ -575,7 +696,7 @@ static inline int hos_crash_show_at_start(const char *name, const char *shown, i
     return t <= now + 300 && now - t <= 86400;
 }
 
-/* ---- Send to the team (nx2/crash_report.py, through the Longshot Launcher: docs/crash-report-window.md) ---- */
+/* ---- Report automatically (nx2/crash_report.py, through the Longshot Launcher: docs/crash-report-window.md) ---- */
 /* The launcher's two commands. The game folder has no Python: the launcher runs crash_report.py with the build's own */
 #define HOS_CRASH_PREVIEW_ARG "--crash-preview"   /* <game folder> <record> <payload.json> <shown.txt> */
 #define HOS_CRASH_SEND_ARG "--crash-send"         /* <game folder> <record> <payload.json> <answer.txt> */
@@ -597,7 +718,7 @@ static inline int hos_crash_sender(const char *stamp, char *out, size_t cap) {
     }
     return 0;
 }
-/* Whether the window offers Send to the team: a crash record (an unclean end has no crash to report), a program to send it
+/* Whether the window offers Report automatically: a crash record (an unclean end has no crash to report), a program to send it
    with, and its report not sent already (its answer in bug-reports/sent/) */
 static inline int hos_crash_send_offered(const char *record_name, int have_sender, int sent_already) {
     return record_name && hos_crash_record_name(record_name, NULL) == 1 && have_sender && !sent_already;
@@ -624,6 +745,8 @@ static inline int hos_crash_sent_text(char *out, size_t cap, const char *answer,
    to the team included, and answers 0 once the player closed it. Anything else (it could not start, or open a window) and
    the boxes here show instead */
 #define HOS_CRASH_WINDOW_ARG "--crash-window"
+/* (the launcher's exit code when it could not show the window: the game's boxes show instead) */
+#define HOS_CRASH_WINDOW_UNSHOWN 3
 /* What happened, why and when, as words: the launcher says them in the player's language */
 static inline const char *hos_crash_verdict_word(int verdict) {
     return verdict == HOS_CRASH_SHOW_START ? "start" : verdict == HOS_CRASH_SHOW_UNCLEAN ? "unclean" : "crash";
@@ -644,7 +767,7 @@ static inline const char *hos_crash_cause_word(int cause) {
     }
 }
 /* window.txt, "key: value" lines as the records are: verdict, stage, cause (the words above), record (the crash record's
-   name, or empty for none), send (yes when Send to the team is offered: hos_crash_send_offered), report (Report's text,
+   name, or empty for none), send (yes when Report automatically is offered: hos_crash_send_offered), report (Report manually's text,
    saved: its path, or empty), issue (the issue form, filled in: hos_crash_issue_url) and logs (the log folder). Its length,
    or 0 when a value would not keep to its line, or it does not fit */
 static inline size_t hos_crash_window_text(char *out, size_t cap, int verdict, int stage, int cause, const char *record, int send,

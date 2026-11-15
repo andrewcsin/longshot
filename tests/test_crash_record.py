@@ -80,6 +80,7 @@ def source_contract():
         "hos_relaunch.c": ["ExitProcess(0);"],
         "hos_svc.c": ["ExitProcess(0);"],
         "hos_thread.c": ["ExitProcess(3);"],  # fatal: record, not a clean end
+        "posix/darwin_fault.c": ["_exit(128 + sig);"],  # fatal: a fault inside the fault bridge
         "posix/display_sdl.c": ["ExitProcess(1);"],
         "posix/win32_posix.c": ["_exit((int)code);", "ExitProcess(code);"],  # platform implementations
     }
@@ -94,7 +95,7 @@ def source_contract():
                 continue
             calls.append(match.group())
             rel = path.relative_to(ROOT / "host").as_posix()
-            exempt = rel == "hos_thread.c" or rel == "posix/win32_posix.c"
+            exempt = rel in ("hos_thread.c", "posix/win32_posix.c", "posix/darwin_fault.c")
             if not exempt:
                 assert "hos_crash_clean_end();" in text[max(0, match.start() - 180):match.start()], rel
         if calls:

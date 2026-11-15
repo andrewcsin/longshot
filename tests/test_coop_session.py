@@ -142,6 +142,7 @@ typedef struct {
     int self, left;
     uint64_t session;
     uint32_t out_counter;
+    uint64_t pair_tx;                  // the bytes sent over pairs (counted by seal_to)
     CoopPaths *paths;                  // none: the relay's route for every message
     const CoopPathOps *path_ops;
     struct { int n; struct { int id; } m[COOP_MAX_MEMBERS]; } roster;
@@ -171,6 +172,7 @@ void go_left(CoopSess *s, const char *why, int log_it) {
     (void)why; (void)log_it;
     s->left = 1;
 }
+#define TRACE(s, ...) ((void)(s))      // (the trace line of a datagram over a pair)
 @@SEND@@
 int main(void) {
     CoopSess s = {.self = 1, .session = 1234, .out_counter = UINT32_MAX - 1};

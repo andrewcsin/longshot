@@ -9,7 +9,8 @@ repos:
       - id: end-of-file-fixer
         exclude: ^(third_party/|gpu/third_party/|gpu/vk/sirit/|website/public/fonts/)
       - id: trailing-whitespace
-        exclude: ^(third_party/|gpu/third_party/|gpu/vk/sirit/|website/public/fonts/)
+        # (tests/coop_vectors.txt: lines 21 and 29 end in spaces on purpose, a room secret typed with spaces around it and an empty input)
+        exclude: ^(third_party/|gpu/third_party/|gpu/vk/sirit/|website/public/fonts/|tests/coop_vectors\.txt$)
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.22.1
     hooks:

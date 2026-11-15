@@ -1,4 +1,5 @@
 #include "fx_runtime.h"
+#include "thread_stack.h"
 
 #include "fx_builtin.h"
 #include "fx_files.h"
@@ -880,7 +881,7 @@ bool record(VkCommandBuffer cmd, Texture* picture, uint32_t level, bool native_h
     if (!s.work.valid() && (!s.attempted || *s.attempted != key)) {
         s.attempted = key;
         try {
-            s.work = std::async(std::launch::async, prepare, s.request, scene);
+            s.work = thread_stack::async(prepare, s.request, scene);
             s.message = "Preparing ReShade preset";
             needs_tick.store(true, std::memory_order_release);
         } catch (const std::exception& e) {

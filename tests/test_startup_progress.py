@@ -189,8 +189,8 @@ def main():
     if started.index("prepare_with_screen();") > started.index("if (console) CloseHandle(console)"):
         raise SystemExit("the start-up screen is chosen after the headless preparation")
     screen = main_cpp[main_cpp.index("void prepare_with_screen() {"):main_cpp.index("bool started_up() {")]
-    for need, why in (("std::thread worker(", "the preparation runs on the window's own thread"),
-                      ("std::thread painter(", "a present that waits for a hidden window holds the window's messages or the game"),
+    for need, why in (("thread_stack::thread worker(", "the preparation runs on the window's own thread"),
+                      ("thread_stack::thread painter(", "a present that waits for a hidden window holds the window's messages or the game"),
                       ("present_image(nullptr", "nothing is shown while it runs"),
                       ("PeekMessageA", "the Windows window's messages wait meanwhile (not responding)"),
                       ("dev.swap_resize.store", "a resize while it runs is not taken")):

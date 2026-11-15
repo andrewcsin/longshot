@@ -4,6 +4,7 @@
 // folder; then the report on the clipboard, the folder shown and the issue opened in the browser, on a worker so the present
 // is not held (vk_menu.cpp's menu_tick finishes it: menu/pipeline_list.h). Fenced from a layout-only build (MENU_LAYOUT_ONLY).
 #include "menu_module.h"
+#include "thread_stack.h"
 
 #include "menu/pipeline_list.h"
 
@@ -255,7 +256,7 @@ bool share_spawn(std::vector<std::string> argv, const std::string* input = nullp
         return false;
     }
     if (!input) {   // (xdg-open: reaped whenever it ends)
-        std::thread([pid] {
+        thread_stack::thread([pid] {
             int status = 0;
             waitpid(pid, &status, 0);
         }).detach();
@@ -450,7 +451,7 @@ void share_pipeline_list() {
     share_busy.store(true);
     share_said = share_saved + i18n::tr("Opening the issue...");
     try {
-        std::thread([lines, path, dir] {
+        thread_stack::thread([lines, path, dir] {
 #ifdef _WIN32
             using CoInitFn = HRESULT(WINAPI*)(void*, DWORD);
             using CoUninitFn = void(WINAPI*)();

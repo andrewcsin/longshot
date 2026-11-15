@@ -324,8 +324,8 @@ def compile_run(cxx, name, code, tmp):
     src.write_text(code, encoding="utf-8")
     # (-D_CRT_SECURE_NO_WARNINGS: a clang that targets MSVC's C library, CI's, calls getenv and fopen deprecated, as the game's
     # own build says too)
-    cmd = [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-D_CRT_SECURE_NO_WARNINGS", str(src),
-           "-o", str(exe)]
+    cmd = [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-D_CRT_SECURE_NO_WARNINGS",
+           "-include", str(ROOT / "gpu/vk/thread_stack.h"), str(src), "-o", str(exe)]   # (the workers' threads)
     if os.name != "nt":
         cmd.insert(1, "-pthread")
     subprocess.run(cmd, check=True, timeout=180)

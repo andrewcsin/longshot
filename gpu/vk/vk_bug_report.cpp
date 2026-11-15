@@ -1,6 +1,7 @@
 // The Insert menu's Bug report: what is read and how it is written (vk_bug_report.h). No Vulkan and no menu here:
 // tests/test_bug_report.py compiles this file alone.
 #include "vk_bug_report.h"
+#include "thread_stack.h"
 #include "compat/longshot_redact.h"
 
 #include <algorithm>
@@ -574,7 +575,7 @@ std::string write(const Inputs& in) {
 bool start(Inputs in) {
     int was = report_state.load();
     if (was == kSaving || !report_state.compare_exchange_strong(was, kSaving)) return false;
-    std::thread([in = std::move(in)] {
+    thread_stack::thread([in = std::move(in)] {
         const std::string rel = write(in);
         {
             std::lock_guard lk(report_mu);

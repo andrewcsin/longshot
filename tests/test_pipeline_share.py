@@ -231,8 +231,8 @@ def check_sources():
     # the clipboard and the opens on a worker (the present thread must not wait on ShellExecuteW or xdg-open), COM on it for
     # ShellExecuteW, and a press while it works is ignored
     assert body.split("\n", 1)[1].lstrip().startswith("if (share_busy.load()) return;"), "a second press runs again"
-    worker = body[body.find("std::thread(["):]
-    assert body.find("std::thread([") > body.find('env_on("HOS_HEADLESS")'), "the opens are not on the worker"
+    worker = body[body.find("thread_stack::thread(["):]
+    assert body.find("thread_stack::thread([") > body.find('env_on("HOS_HEADLESS")'), "the opens are not on the worker"
     for call in ("share_clipboard(", "share_open(ps::kIssueUrl)", '"CoInitializeEx"', "co_uninit()", "share_result.store("):
         assert call in worker, "the worker lacks " + call
     assert "catch (const std::system_error&)" in body and "share_finish();" in body.split("catch (const std::system_error&)")[1], \

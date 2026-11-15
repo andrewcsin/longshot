@@ -5,6 +5,7 @@
 #define VMA_STATIC_VULKAN_FUNCTIONS 0
 #define VMA_DYNAMIC_VULKAN_FUNCTIONS 1
 #include "vk_internal.h"
+#include "thread_stack.h"
 #include <vk_mem_alloc.h>
 #include <algorithm>
 #include <atomic>
@@ -452,7 +453,7 @@ void destroy_image_later(VkImage image, VmaAllocation allocation, std::vector<Vk
         std::unique_lock lk(reap_mu);
         if (!reaper_started) {
             try {
-                std::thread(reaper).detach();   // (the device lives as long as the process: nothing to join)
+                thread_stack::thread(reaper).detach();   // (the device lives as long as the process: nothing to join)
             } catch (...) {   // (no thread: destroyed here, as before; the next one tries again)
                 lk.unlock();
                 reap(r);

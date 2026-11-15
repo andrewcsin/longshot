@@ -71,6 +71,7 @@
 #if __has_include("longshot_env.h")
 #include "longshot_env.h"   // (env_on: the switches' one rule; the checks paste it ahead of this file themselves)
 #endif
+#include "thread_stack.h"
 
 namespace mkwvk {
 void logf(const char* fmt, ...);        // (vk_main.cpp)
@@ -440,7 +441,7 @@ struct Recorder {
     std::atomic<bool> logged_escape{false};
     std::mutex life_mu, sleep_mu;
     std::condition_variable sleep_cv;
-    std::thread th;
+    thread_stack::thread th;
 
     bool start();
     void stop();
@@ -678,7 +679,7 @@ inline bool Recorder::start() {   // (the producer, its first packet)
     idle_on_w = g_idle_wait || (parts && g_wait_on_address && g_wake_by_address);
     parts_done.store(parts_sent.load(std::memory_order_acquire), std::memory_order_seq_cst);   // (none left behind: stop() ran them)
     try {
-        th = std::thread([this] { main(); });
+        th = thread_stack::thread([this] { main(); });
     } catch (...) {
         broken.store(true);
         ::mkwvk::logf("vk: RX_VK_RECORDER=thread: the recorder thread could not be started: every call made directly");

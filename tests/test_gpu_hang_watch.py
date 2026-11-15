@@ -113,7 +113,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="gpu-hang-watch-") as tmp:
         src, exe = Path(tmp) / "fixture.cpp", Path(tmp) / "fixture.exe"
         src.write_text(FIXTURE.replace("@@WATCH@@", block(replay, "void gpu_hang_watch_start() {")), encoding="utf-8")
-        command = [args.cxx, "-std=c++17", "-O1", str(src), "-o", str(exe)] + ([] if os.name == "nt" else ["-pthread"])
+        command = [args.cxx, "-std=c++17", "-O1", "-include", str(ROOT / "gpu" / "vk" / "thread_stack.h"),   # (the watch's thread)
+                   str(src), "-o", str(exe)] + ([] if os.name == "nt" else ["-pthread"])
         r = subprocess.run(command, capture_output=True, text=True, timeout=120)
         if r.returncode:
             print(r.stdout + r.stderr)

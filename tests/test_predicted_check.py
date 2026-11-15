@@ -44,7 +44,7 @@ def main():
                       ('if (env_on("LONGSHOT_PREPARE_ONLY")) return;',
                        "a --prepare-shaders run starts the check on a thread that would race its exit"),
                       ("pipelines_stamp_ok(head[0])", "a sample of another translator is asked"),
-                      ("std::thread(", "the check holds up the start"),
+                      ("thread_stack::thread(", "the check holds up the start"),
                       ("THREAD_PRIORITY_IDLE", "the check competes with the game"),
                       ("vkCreatePipelineCache", "the check does not ask as play does (with a cache of its own)"),
                       ("driver_cache_only = true", "the check asks our pipeline cache, not the driver's"),

@@ -53,8 +53,8 @@ def main():
     source = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     code = (ROOT / "tests/png_publication_test.cpp").read_text(encoding="utf-8")
     actual = block(source, "uint32_t crc32(") + "\n" + block(source, "bool write_png(")
-    start = source.index("std::thread([px, path, at_present] {")
-    body = block(source[start:], "std::thread(")
+    start = source.index("thread_stack::thread([px, path, at_present] {")
+    body = block(source[start:], "thread_stack::thread(")
     body = body[body.index("{")+1:-1]
     announce = "void announce(std::shared_ptr<std::vector<uint8_t>> px,std::string path,long long at_present){" + body + "}"
     code = code.replace("/* PNG */", actual).replace("/* ANNOUNCE */", announce)

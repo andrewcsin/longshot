@@ -7,6 +7,7 @@
 // on the render thread, in the first frame). The table of pools is cheap to keep current (host->gpu_pools: two
 // numbers each) and is refreshed when its generation changes, at a submit.
 #include <cstring>
+#include "thread_stack.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -1600,7 +1601,7 @@ void destroy_buffer_later(VkBuffer buffer, VmaAllocation alloc) {
         if (!cap_gone_started) {
             cap_gone_started = true;
             try {
-                std::thread([] {
+                thread_stack::thread([] {
                     std::vector<std::pair<VkBuffer, VmaAllocation>> batch;
                     for (;;) {
                         {
@@ -1784,7 +1785,7 @@ void cap_prewarm_class(uint64_t size) {
     ++cap_prewarm_busy;
     cap_prewarm_class_busy[index] = true;
     try {
-        std::thread(cap_spare_make, bytes, index).detach();
+        thread_stack::thread(cap_spare_make, bytes, index).detach();
     } catch (...) {   // (no thread: no spare, the capture goes on)
         cap_prewarm_class_busy[index] = false;
         --cap_prewarm_busy;
@@ -2626,7 +2627,7 @@ void copy_split(CopyPart whole, int64_t n) {
         std::lock_guard lk(copy_helpers.mu);
         if (!copy_helpers.started) {
             copy_helpers.started = true;
-            for (int i = 0; i < helpers; i++) std::thread(copy_helper_main).detach();
+            for (int i = 0; i < helpers; i++) thread_stack::thread(copy_helper_main).detach();
         }
         for (int i = 1; i < k; i++) copy_helpers.parts.push_back(part(i));
     }
@@ -4167,7 +4168,7 @@ void bg_start() {   // (bg_mu held)
     static bool started;
     if (!started) {
         started = true;
-        std::thread(bg_main).detach();
+        thread_stack::thread(bg_main).detach();
     }
 }
 

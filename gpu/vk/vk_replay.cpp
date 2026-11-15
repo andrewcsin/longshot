@@ -11,6 +11,7 @@
 // Without a window (HOS_HEADLESS) presents render into an image of their own; RX_VK_SHOTS=<dir> writes every
 // RX_VK_SHOT_EVERY-th one (default 300) there as a PNG.
 #include <algorithm>
+#include "thread_stack.h"
 #include <sys/stat.h>
 #include <atomic>
 #include <chrono>
@@ -4205,7 +4206,7 @@ void early_check_read(uint64_t gpu, uint64_t size, uint64_t v, uint64_t whole, u
         return;
     }
     static std::once_flag started;
-    std::call_once(started, [] { std::thread(early_check_thread).detach(); });
+    std::call_once(started, [] { thread_stack::thread(early_check_thread).detach(); });
     EarlyCheck* e = nullptr;
     bool ok1 = false;
     {
@@ -4828,7 +4829,7 @@ void gpu_hang_watch_start() {
     // (atoi reads a typo as 0, which turns the exit off: the value it settled on is logged)
     if (limit) logf("vk: GPU hang watch: work that finishes nothing for %d s ends the game (RX_VK_GPU_HANG_SEC)", limit);
     else logf("vk: GPU hang watch: a stall is only logged (RX_VK_GPU_HANG_SEC=%s)", e);
-    std::thread([limit] {
+    thread_stack::thread([limit] {
         SetThreadDescription(GetCurrentThread(), L"mkw_vk gpu hang watch");
         uint64_t last = 0;
         int still = 0;
@@ -5457,7 +5458,7 @@ void shot_ask_take() {
     ShotAsk a = std::move(shot_asked.ask);
     const int64_t at = shot_asked.present;
     shot_asked.on = false;
-    std::thread([px, a, at] {
+    thread_stack::thread([px, a, at] {
         // (through a file of its own and a rename: whoever is told the path never reads half a picture)
         const std::string part = a.path + ".part";
         bool ok = write_png(part.c_str(), px->data(), kShotW, kShotH);
@@ -5571,7 +5572,7 @@ static int request_output_probe_backing(const nvn_tex* targets, char mode, bool 
     request.generation = ++output_trial_sequence;
     output_trial_generation.store(request.generation, std::memory_order_release);
     try {
-        std::thread([generation = request.generation] {
+        thread_stack::thread([generation = request.generation] {
             do {
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             } while (output_trial_watchdog(generation));
@@ -6049,7 +6050,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
                          (unsigned long long)(ch[0] / n), (unsigned long long)(ch[1] / n), (unsigned long long)(ch[2] / n));
                     auto w0 = px;
                     const std::string name = std::string(shots) + "/white_" + std::to_string(at_present) + ".png";
-                    std::thread([w0, name] { write_png(name.c_str(), w0->data(), kShotW, kShotH); }).detach();
+                    thread_stack::thread([w0, name] { write_png(name.c_str(), w0->data(), kShotW, kShotH); }).detach();
                 }
                 const bool green = ch[1] * 10 > ch[0] * 12 && ch[1] * 10 > ch[2] * 14 && ch[1] / n > 120;
                 if (at_present > 600 && ((black * 8 > n && black * 100 < n * 97 && sum / (n * 3) > 4) || green)) {
@@ -6143,7 +6144,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
                              peak, minx, miny, maxx, maxy, (long long)presents, (unsigned long long)texture_frame_no());
                         const std::string base = std::string(shots) + "/flash_" + std::to_string(present_b);
                         auto a0 = pa, b0 = pb, c0 = px;
-                        std::thread([a0, b0, c0, base] {
+                        thread_stack::thread([a0, b0, c0, base] {
                             write_png((base + "_a.png").c_str(), a0->data(), kShotW, kShotH);
                             write_png((base + "_b.png").c_str(), b0->data(), kShotW, kShotH);
                             write_png((base + "_c.png").c_str(), c0->data(), kShotW, kShotH);
@@ -6159,7 +6160,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
                 if (at_present % 300) return;
             }
             std::string path = std::string(shots) + "/vk_" + std::to_string(1000000 + at_present).substr(1) + ".png";
-            std::thread([px, path, at_present] {
+            thread_stack::thread([px, path, at_present] {
                 if (write_png(path.c_str(), px->data(), kShotW, kShotH))
                     logf("vk: present %lld written to %s", (long long)at_present, path.c_str());
             }).detach();
@@ -6369,7 +6370,7 @@ bool framelog_ready() {
     // Other presenters are serialized by present_image_mu. Publish before the worker can report a failure.
     log_state.store(1, std::memory_order_release);
     try {
-        std::thread([f] { framelog_write(f); }).detach();
+        thread_stack::thread([f] { framelog_write(f); }).detach();
     } catch (const std::exception& e) {
         log_state.store(-1, std::memory_order_release);
         fclose(f);
@@ -6528,7 +6529,7 @@ struct PresentProbe {
     std::atomic<bool> off{false};   // (closed, or a submit of its refused: no present probed nor copy stamped from then on)
     bool stopping = false;          // (mu: closed; the reader writes the lines queued and ends)
     std::atomic<int64_t> drain_until{0};   // (closed: the steady clock's ns past which the reader waits for nothing)
-    std::thread* reader = nullptr;  // (mu: deleted only once joined, at the close: a reader still running as the process ends
+    thread_stack::thread* reader = nullptr;  // (mu: deleted only once joined, at the close: a reader still running as the process ends
                                     // is never destroyed joinable)
     uint64_t written = 0, unwritten = 0;   // (the reader's: lines written, and given up, their fences not seen)
     VkFence copy_fence = VK_NULL_HANDLE;   // (present_image_mu: the presented image's copy, while present_out runs)
@@ -6712,7 +6713,7 @@ bool probe_ready(uint32_t family) {
             probe.file = nullptr;
             return false;
         }
-        probe.reader = new std::thread(probe_main);
+        probe.reader = new thread_stack::thread(probe_main);
     }
     return probe.file && family == probe.family;
 }
@@ -6825,7 +6826,7 @@ void probe_note(bool probed) {
 /// counts in the log. Nothing when the probe was not made, or once closed
 void probe_close() {
     probe.off = true;   // (first: none made nor probed from now on, whether it was made or not)
-    std::thread* reader;
+    thread_stack::thread* reader;
     {
         std::lock_guard lk(probe.mu);
         const bool closed = probe.stopping;

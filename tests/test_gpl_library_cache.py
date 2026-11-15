@@ -35,7 +35,7 @@ def main():
     if "thread_local VkPipelineCache driver_ask_cache = VK_NULL_HANDLE;" not in draw:
         raise SystemExit("a part built outside the pipeline cache is handed a cache other than none by default")
     warm = between(draw, "bool warm_libraries(", "\n}\n")
-    if "pcache_init();" not in warm or warm.index("pcache_init();") > warm.index("std::thread"):
+    if "pcache_init();" not in warm or warm.index("pcache_init();") > warm.index("thread_stack::thread"):
         raise SystemExit("the warm pass's workers start before the pipeline cache is there")
     saved = warm.index("const bool saved = pcache_saved_now();")
     if "if (!saved) return false;" not in warm[saved:] or warm.index("return true;", saved) < warm.index("if (!saved) return false;"):

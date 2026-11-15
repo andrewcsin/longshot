@@ -144,7 +144,9 @@ int main() {
         cpp.write_text(fixture, encoding="utf-8")
         # (_CRT_SECURE_NO_WARNINGS: the MSVC CRT's getenv deprecation, as the game's own Windows build passes)
         subprocess.run([a.cxx, "-std=c++20", "-O2", "-pthread", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS",
-                        "-include", str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h"), str(cpp), "-o", str(exe)], check=True)   # (env_on: RX_VK_LOW_SPEC)
+                        "-include", str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h"),   # (env_on: RX_VK_LOW_SPEC)
+                        "-include", str(ROOT / "gpu" / "vk" / "thread_stack.h"),   # (the helpers' threads)
+                        str(cpp), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True, timeout=120, env={**os.environ, "RX_VK_CAPTURE_THREADS": "2"})
 
 

@@ -16,6 +16,7 @@
 // Later keeps the saved settings for the next start and is not asked again until they change; Restart now saves and
 // closes the window as the player would, and the game starts again (WM_APP + 9: host/hos_relaunch.c).
 #include <atomic>
+#include "thread_stack.h"
 #include <chrono>
 #include <cmath>
 #include <cerrno>
@@ -4206,7 +4207,7 @@ static void probe_upscalers_soon() {
     static std::once_flag once;
     std::call_once(once, [] {
         if (!dev.device) return;
-        std::thread([] {
+        thread_stack::thread([] {
             const auto t0 = std::chrono::steady_clock::now();
             dlss_probe();
             dlss_fg_probe();   // (after DLSS's own answer: whether the Frame generation by row offers DLSS FG)

@@ -6,6 +6,7 @@
 // whether the work a first draw does today (a program read from longshot_programs.bin, a pipeline made from the caches) could be
 // done at the create call instead.
 #include <algorithm>
+#include "thread_stack.h"
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -462,7 +463,7 @@ void programs_index(std::vector<NoteRef> notes, const std::unordered_set<uint64_
         if (!workers_started) {
             workers_started = true;
             const int n = workers_cap(true);
-            for (int i = 0; i < n; i++) std::thread(load_worker, i).detach();
+            for (int i = 0; i < n; i++) thread_stack::thread(load_worker, i).detach();
         }
     }
     logf("vk: programs: load at create: %zu notes of %zu programs indexed, %zu type signatures, %zu compute programs listed, in "

@@ -5,6 +5,7 @@
 // frame: the map is asked of the host about once a second, the memory once a summary, and a summary's JSON is made and
 // written on a thread of its own every `period` seconds (RX_VK_PERF_INTERVAL) and at exit. Off, the only cost is fps_presented's look at perf_measure.
 #include "perf_report.h"
+#include "thread_stack.h"
 
 #include <algorithm>
 #include <atomic>
@@ -369,7 +370,7 @@ void summarize(bool now) {
     current->fresh = !seen_maps.count(current_map);   // (a map entered just before this summary, with nothing yet: still new)
     first = false;
     if (now) return write_summary(folder, name, json);
-    std::thread([dir = folder, n = std::string(name), j = std::move(json)] { write_summary(dir, n, j); }).detach();
+    thread_stack::thread([dir = folder, n = std::string(name), j = std::move(json)] { write_summary(dir, n, j); }).detach();
 }
 
 // (an exit that runs atexit: Windows' ExitProcess, exit(). The window's close writes it first, mkwvk_close_asked; then
@@ -408,7 +409,7 @@ bool perf_report_init() {
     }
     // (send what a previous session left first, then clear the files a crash or an unstoppable close left behind; on one
     // thread so a curl that's still running never has its header/answer files removed under it, and never on a frame's)
-    std::thread([] { send_pending(); clean_pending(); }).detach();
+    thread_stack::thread([] { send_pending(); clean_pending(); }).detach();
     period = pr::summary_period(getenv("RX_VK_PERF_INTERVAL"));
     if (host->perf_tracking) host->perf_tracking(1);
     started_ns = fps_clock();

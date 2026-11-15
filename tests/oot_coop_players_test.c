@@ -1712,6 +1712,47 @@ static void they_move(float x, float z, float frame_no, uint8_t flags) {   /* a 
     pos_fn(2, b, coop_pos_pack(b, sizeof b, &p), NULL);
 }
 
+/* The same play with the trace unset and with it set: everything the game sees is the same, to the bit (the trace changes no decision).
+   The hash covers the game's calls, the matrices placed each update, what was sent (counts and Link's place in it) and the actor requests. */
+static uint64_t scenario_hash(const char *trace_path, unsigned *placed_out) {
+    fresh();
+    setenv("HOS_COOP_PLAYERS", "1", 1);
+    if (trace_path) setenv("HOS_COOP_POSE_TRACE", trace_path, 1);
+    room(1), accepted = 1u << 2;
+    hos_oot_coop_players_start();
+    link_at("Forest", 10, 5, 20, 0.5f);
+    uint64_t h = 1469598103934665603ull;
+#define MIX(v) do { uint64_t x_ = (uint64_t)(v); h = (h ^ x_) * 1099511628211ull; } while (0)
+    they_move(12, 24, 1, COOP_POS_IN_WORLD), frame(16), game_makes();
+    for (int i = 0; i < 90; i++) {
+        link_at("Forest", 10 + 0.1f * (float)i, 5, 20 + 0.05f * (float)i, 0.5f + 0.01f * (float)i);
+        if (i % 4 == 0) they_move(13 + 0.5f * (float)(i / 4), 25, (float)i, COOP_POS_IN_WORLD);
+        if (i == 40) they_move(1, 1, 0, COOP_POS_IN_WORLD), their_pseq -= 1;   /* (a refused one) */
+        store_busy = i == 60;
+        frame(16);
+        store_busy = 0;
+        for (int k = 0; k < 12; k++) {
+            uint32_t bits;
+            memcpy(&bits, &mtx[k], 4);
+            MIX(bits);
+        }
+        for (int k = 0; k < FNS; k++) MIX(calls[k]);
+        MIX(sends);
+        MIX(sent_n);
+        MIX(P.puppet[2].state);
+        CoopPos mine;
+        if (sent_n && coop_pos_parse(sent, sent_n, &mine)) {
+            MIX(mine.pseq);
+            MIX((uint64_t)(mine.pos[0] * 1000));
+            MIX((uint64_t)(mine.pos[2] * 1000));
+        }
+    }
+#undef MIX
+    if (placed_out) *placed_out = (unsigned)calls[FN_MTX];
+    coop_pose_trace_close(&P.pose);
+    return h;
+}
+
 static void pose_trace(const char *dir) {
     char path[600], bad[700];
     snprintf(path, sizeof path, "%s/pose-trace.bin", dir), snprintf(bad, sizeof bad, "%s/no-such-folder/x.bin", dir);
@@ -1823,6 +1864,13 @@ static void pose_trace(const char *dir) {
     CHECK(trace_load(path) && trace_count(6) == placements + 6 && trace_count(5) == taken + refused + 1);
     free(trace_bytes), trace_bytes = NULL;
     coop_pose_trace_close(&P.pose);
+    /* the trace changes no decision of the game: the same play with it unset and with it set is the same to the bit */
+    char other[620];
+    snprintf(other, sizeof other, "%s/same.bin", dir);
+    unsigned placed_off = 0, placed_on = 0;
+    const uint64_t off = scenario_hash(NULL, &placed_off), on = scenario_hash(other, &placed_on);
+    CHECK(off == on && placed_off == placed_on && placed_off > 60);
+    CHECK(trace_load(other) && trace_count(6) == placed_on && trace_count(3) == 91);
     puts("coop players: the pose trace: nothing unset, nothing with co-op off, a record per update, refused and held updates traced");
 }
 

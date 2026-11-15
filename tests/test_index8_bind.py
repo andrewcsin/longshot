@@ -242,10 +242,12 @@ def check_source():
         bad.append("vk_work.h: no macro for vkCmdBindIndexBuffer2KHR")
     draw_cpp = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
     draw = block(draw_cpp, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
-    direct = draw[draw.index("    } else if (d.indexed) {"):]
+    # (anchored at a line's start: IndirectQuads' rewrite gate and the mesh paths hold deeper "if (d.indirect) {" and
+    # "} else if (d.indexed) {" lines before draw()'s own branches)
+    direct = draw[draw.index("\n    } else if (d.indexed) {"):]
     if "bind_index(cmd, ib.buffer, ib.offset, itype, index8_bind_size(dev.index8_size, d));" not in direct:
         bad.append("draw(): the direct indexed bind is not sized by index8_bind_size")
-    indirect = draw[draw.index("    if (d.indirect) {\n"):draw.index("    } else if (d.indexed) {")]
+    indirect = draw[draw.index("\n    if (d.indirect) {\n"):draw.index("\n    } else if (d.indexed) {")]
     if "bind_index(cmd, ib.buffer, ib.offset, itype);" not in indirect:
         bad.append("draw(): the indirect indexed bind is not bound to its pool's end")
     if draw.count("index8_bind_size(") != 1:

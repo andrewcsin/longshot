@@ -11259,7 +11259,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     }
     const VkPipeline optimized = p.compute_optimized.load(std::memory_order_acquire);   // (compute_optimize)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, optimized ? optimized : p.compute_pipeline);
-    private_memory_bound(p.compute_pipeline, p, true);   // (RX_VK_LMEM_LOG)
+    private_memory_bound(optimized ? optimized : p.compute_pipeline, p, true);   // (RX_VK_LMEM_LOG: the pipeline bound)
     if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) SKIP_HERE();
     push_constants(cmd, p, nullptr);
     gprof_begin(cmd);

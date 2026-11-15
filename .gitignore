@@ -15,9 +15,13 @@ gamefile/
 *.nup
 *.nsz
 *.xcz
+# (saves: only the scrubbed ones in assets/saves, CONTRIBUTING.md)
+*.sav
+!/assets/saves/**/*.sav
 
 # ---- build output and caches ----
 build/
+/third_party_objects/
 __pycache__/
 *.pyc
 *.o
@@ -37,3 +41,5 @@ build-linux/
 
 # ---- NVIDIA's DLSS SDK (scripts/ngx_sdk.py): NVIDIA's files, never committed ----
 ngx-sdk/
+test-results/
+_deps/

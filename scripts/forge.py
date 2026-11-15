@@ -2,7 +2,7 @@
 Standard library only (Windows and Linux), so any agent can use it; people may prefer fj, the Forgejo CLI
 (docs/forge.md has both).
 
-    python -I scripts/forge.py login [--no-browser] [--again]      sign in, set up git
+    python -I scripts/forge.py login [--no-browser] [--again] [--token]   sign in, set up git
     python -I scripts/forge.py fork                                 set up pushing: your fork and its remote
     python -I scripts/forge.py whoami
     python -I scripts/forge.py logout
@@ -29,6 +29,10 @@ login is the team's one sign-in (magicbean_login.py: Sign in with Discord once, 
 it is skipped when a git sign-in is saved already (--again redoes it). Then it:
   - makes this script git's credential helper for https://git.magicbean.dev (global git config, that host only), so
     git push, git fetch and jj git push sign in by themselves, the token renewed when it runs out;
+  - with --token, it takes an access token of your own instead of the browser (made on git.magicbean.dev: Settings,
+    Applications, with write:repository, write:issue and read:user; typed at the prompt or piped in, never an
+    argument). Use it on more than one device: Forgejo keeps one browser sign-in per account, so renewing it on one
+    device signs the others out; a token per device never runs out and is never renewed;
   - adds the remote "forge" for MagicBeanDev/Longshot to the repository you run it in, unless one already points there
     (fetch from it; its main takes reviewed pull requests only, nobody pushes to it).
 That is all reading, testing and test requests need. To send changes, fork sets up pushing: it makes your fork,
@@ -39,11 +43,13 @@ this script as "forge.py credential get|store|erase".
 
 A pull request is work in progress until it is measured and ready for review (CONTRIBUTING.md, Commits and pull
 requests): a title starting with "WIP: ", Forgejo's draft mark. pr create opens it so, with the description started
-from .forgejo/pull_request_template.md when no --body or --body-file is given; --ready opens it ready, when the
-description is complete already; it fills in the commits the Measurements name (main's: the merge base; this PR's:
-the branch's head). pr ready takes WIP: off after the same check as the PR description workflow
-(check_pr_description.py: every section filled in, the measurements named by commit, every For everyone box
-ticked; the Flags note only warns), and refuses when it fails
+from .forgejo/pull_request_template.md when no --body or --body-file is given (the status line's type from the title,
+How to reproduce only for a fix, the commits the Measurements' columns name: main's the merge base, this PR's the
+branch's head); --ready opens it ready, when the description is complete already. pr ready takes WIP: off after the
+same check as the PR description workflow (check_pr_description.py: the status line, every section filled in, the
+measurements named by commit, Must be tested saying where, how and who runs it, every Everyone box ticked), and
+refuses when it
+fails
 (--force goes on with a warning); pr wip puts it back. The description is the PR as it is now, the comments its
 history: pr update edits the description and posts a comment saying what changed in one step.
 
@@ -63,6 +69,7 @@ missing file and an attach: with no file of its name are refused before anything
 there, with no retry: the error names the comment, what went up and what didn't, and the comment shows those that did.
 """
 import argparse
+import getpass
 import json
 import os
 import re
@@ -96,8 +103,16 @@ class ForgeError(Exception):
 def token():
     state = auth.forge_session()
     if not state:
-        raise ForgeError("not signed in to %s (run: python -I scripts/forge.py login)" % HOST)
+        raise ForgeError(not_signed_in())
     return state
+
+
+def not_signed_in():
+    """What to do without a sign-in: one saved but not renewed says why above it (often only that it can't be saved
+    here), so that isn't sent to sign in again"""
+    if auth.forge_load():
+        return "the saved sign-in to %s could not be used (why is above)" % HOST
+    return "not signed in to %s (run: python -I scripts/forge.py login)" % HOST
 
 
 def me():
@@ -219,9 +234,25 @@ def ensure_fork(login):
 # --- commands ------------------------------------------------------------------------------------------------------
 
 def cmd_login(args):
-    state = None if args.again else auth.forge_session()
+    why = auth.cannot_save()
+    if why:
+        raise ForgeError("cannot sign in here: %s (run it outside the sandbox)" % why)
+    state = None if args.again or args.token else auth.forge_session()
     if state:
         print("Signed in to %s as %s (--again to sign in anew)." % (HOST, state["login"]))
+    elif args.token:
+        print("Access token (git.magicbean.dev: Settings, Applications; write:repository, write:issue, read:user):",
+              file=sys.stderr)
+        try:
+            state = auth.token_sign_in(getpass.getpass("") if sys.stdin.isatty() else sys.stdin.readline())
+        except auth.LoginError as e:
+            raise ForgeError(str(e))
+        import team_chat   # (the chat's session from the token, as the browser sign-in does; a failure keeps git's)
+        try:
+            chat = auth.matrix_from_forge(chat=team_chat.this_module())
+        except (auth.LoginError, team_chat.ChatError) as e:
+            chat = "no (%s)" % e
+        print("Signed in as %s with your token (the team chat too: %s)." % (state["login"], chat))
     else:
         try:
             done = auth.sign_in(no_browser=args.no_browser)
@@ -278,7 +309,7 @@ def cmd_credential(args):
         if state:
             print("username=%s\npassword=%s" % (state.get("login") or "oauth2", state["access_token"]))
         else:
-            print("forge.py: not signed in to %s; run: python -I scripts/forge.py login" % HOST, file=sys.stderr)
+            print("forge.py: " + not_signed_in(), file=sys.stderr)
     elif args.action == "erase":
         state = auth.forge_load()
         if state and fields.get("password") == state.get("access_token"):
@@ -323,17 +354,12 @@ def pr_diff(number):
         return None
 
 
-def complete_or_refuse(body, force, number=None, diff=None, merge_base=None):
+def complete_or_refuse(body, force, number=None, diff=None, merge_base=None, title=None):
     """Refuses (a ForgeError listing what is missing) unless body passes the PR description check; --force warns and
     goes on. The check's warnings are printed either way."""
-    found, warnings = desc.review(body, diff=diff, merge_base=merge_base)
-    to_open = desc.requests_to_open(body)
-    for w in warnings if not to_open else [w for w in warnings if "still to open" not in w]:
+    found, warnings = desc.review(body, diff=diff, merge_base=merge_base, title=title)
+    for w in warnings:
         print("forge.py: warning: " + w, file=sys.stderr)
-    # (ready only once the test requests Needs other testers names are open: CONTRIBUTING.md, Commits and pull requests)
-    found = found + ["## Testing's 'Needs other testers:' still has a request to open: %s (open it: python -I "
-                     "scripts/test_requests.py request --pr <n> ..., then put its id there)" % item
-                     for item in to_open]
     if not found:
         return
     listed = "\n".join("  - " + f for f in found)
@@ -348,30 +374,31 @@ def complete_or_refuse(body, force, number=None, diff=None, merge_base=None):
 
 def warn_if_incomplete(pr, body):
     """After a description edit on a PR marked ready: say so when it no longer passes the check"""
-    found = desc.problems(body)
+    found = desc.problems(body, title=pr.get("title"))
     if found and not desc.is_draft(pr.get("title"), pr.get("draft")):
         print("forge.py: warning: #%d is marked ready, but its description no longer passes the check:\n%s\n"
               "(if it needs more work: python -I scripts/forge.py pr wip %d)"
               % (pr["number"], "\n".join("  - " + f for f in found), pr["number"]), file=sys.stderr)
 
 
-def fill_commits(body, branch, pr):
-    """body with the template's stand-ins for the commits filled in: main's is the merge base, this PR's the head"""
+TYPE_STAND_IN = re.compile(r"(\*\*Type:\*\* )<[^<>\n]+>")
+
+
+def fill_template(body, title):
+    """The template as pr create starts a description from: the status line's type the title's, and How to reproduce
+    only for a fix"""
+    kind = re.match(r"[a-z]+", title).group(0)
+    body = TYPE_STAND_IN.sub(lambda m: m.group(1) + kind, body, count=1)
+    return body if kind == "fix" else desc.without_reproduce(body)
+
+
+def fill_commits(body, pr):
+    """body with the template's stand-ins for the Measurements' commits filled in: main's is the merge base, this PR's
+    the head"""
     head, base = (pr.get("head") or {}).get("sha"), pr.get("merge_base")
-    if not head or not base:
-        return body
-    date = None
-    try:
-        date = api("GET", "/repos/%s/git/commits/%s" % (REPO, base))["commit"]["committer"]["date"][:10]
-    except (ForgeError, KeyError, TypeError):
-        pass
-    for old, new in (("main: <commit> (<date>)", "main: %s (%s)" % (base[:8], date) if date else None),
-                     ("main: <commit>", "main: %s" % base[:8]),
-                     ("this PR: <branch> @ <commit>", "this PR: %s @ %s" % (branch, head[:8])),
-                     ("main @ <commit>", "main @ %s" % base[:8]),
-                     ("this PR @ <commit>", "this PR @ %s" % head[:8])):
-        if new:
-            body = body.replace(old, new)
+    if head and base:
+        body = body.replace("Before: main @ <commit>", "Before: main @ %s" % base[:8])
+        body = body.replace("this PR @ <commit>", "this PR @ %s" % head[:8])
     return body
 
 
@@ -657,7 +684,8 @@ def cmd_pr_ready(args):
     if not desc.is_draft(pr["title"], pr.get("draft")):
         print("#%d is ready for review already: %s" % (pr["number"], pr["html_url"]))
         return
-    complete_or_refuse(pr.get("body"), args.force, pr["number"], pr_diff(pr["number"]), pr.get("merge_base"))
+    complete_or_refuse(pr.get("body"), args.force, pr["number"], pr_diff(pr["number"]), pr.get("merge_base"),
+                       pr["title"])
     done = edit_pr(pr["number"], title=desc.strip_wip(pr["title"]))
     if done.get("draft"):   # (the server reads another prefix as work in progress too)
         raise ForgeError("Forgejo still takes #%d for work in progress: %r (its WORK_IN_PROGRESS_PREFIXES); take the "
@@ -748,31 +776,32 @@ def cmd_pr_status(args):
     state = ("merged" if pr.get("merged") else pr["state"] if pr["state"] != "open"
              else "work in progress" if wip else "ready for review")
     print("#%d %s\n%s, by %s: %s" % (pr["number"], pr["title"], state, pr["user"]["login"], pr["html_url"]))
-    found, warnings = desc.review(body, diff=pr_diff(pr["number"]), merge_base=pr.get("merge_base"))
-    to_open = len(desc.requests_to_open(body))
-    print("Description: %s" % (("complete" if not to_open else "complete but for %d test request%s to open" % (
-        to_open, "" if to_open == 1 else "s")) if not found else "%d to fix%s" % (
+    found, warnings = desc.review(body, diff=pr_diff(pr["number"]), merge_base=pr.get("merge_base"), title=pr["title"])
+    print("Description: %s" % ("complete" if not found else "%d to fix%s" % (
         len(found), "" if pr["state"] != "open" else " before pr ready" if wip
         else " (it is marked ready: pr wip %d if it needs more work)" % pr["number"])))
     for f in found:
         print("  - " + f)
-    for w in warnings:   # (the Flags and settings note is never a gate: what it leaves out is a note)
+    for w in warnings:   # (what the diff suggests is a hint; the rest are warnings)
         print("  %s: %s" % ("note" if "Flags and settings" in w else "hint" if "the diff suggests" in w else "warning", w))
-    parts = desc.testing_parts(desc.sections(desc.without_comments(body)).get("Testing", ""))
-    needs = parts.get("Needs other testers", "").strip()
+    stripped = desc.without_comments(body)
+    line = desc.status(stripped)
+    print("Status line: %s" % ("missing" if line is None else " · ".join(
+        "%s: %s" % (k, line.get(k, "?")) for k in desc.STATUS)))
+    parts = desc.testing_parts(desc.sections(stripped).get("Testing", ""))
     if not parts:
-        print("Testing: no Tested / Not tested / Needs other testers parts")
+        print("Testing: no Tested / Not tested / Must be tested parts")
     else:
-        items = [] if re.match(r"^none\b", needs, re.I) else desc.tester_lines(needs)
-        print("Testing: %s; needs other testers: %s" % (
+        items = desc.farm_items(body)
+        print("Testing: %s; must be tested: %s" % (
             ", ".join("%s %s" % (p, "filled in" if desc.STAND_IN.sub("", parts.get(p, "")).strip() else "missing") for p in desc.TESTING_PARTS[:2]),
-            "none" if not items else "%d (%d with a test request, %d to open)" % (
-                len(items), sum(bool(desc.TEST_REQUEST.search(i)) for i in items), len(desc.requests_to_open(body)))))
-    lists = desc.sections(desc.sections(desc.without_comments(body)).get("Checklist", ""), "###")
-    items = desc.boxes(lists.get("For everyone", ""))
-    print("Checklist, For everyone: %d of %d ticked" % (sum(t for t, _ in items), len(items)))
-    items = desc.boxes(lists.get("If applicable", ""))
-    print("Checklist, If applicable: %d kept, %d ticked" % (len(items), sum(t for t, _ in items)))
+            "none" if not items else "%d (%d for the Test Farm, %d by hand)" % (
+                len(items), sum(farm for _, farm in items), sum(not farm for _, farm in items))))
+    lists = desc.checklist(stripped)
+    items = desc.boxes(lists.get(desc.EVERYONE, ""))
+    print("Checklist, Everyone: %d of %d ticked" % (sum(t for t, _ in items), len(items)))
+    items = desc.boxes(lists.get(desc.APPLIES, ""))
+    print("Checklist, When it applies: %d kept, %d ticked" % (len(items), sum(t for t, _ in items)))
     if pr["state"] == "open":
         print("Mergeable: %s" % mergeable_note(pr, wip))
     labels = [l["name"] for l in pr.get("labels") or []]
@@ -803,7 +832,7 @@ def cmd_pr(args):
         title = check_title(args.title)
         body = text_arg(args) if body_given(args) else template_body()   # (nobody starts from nothing)
         if args.ready:
-            complete_or_refuse(body, args.force)
+            complete_or_refuse(body, args.force, title=title)
         login = me()
         fork, made = ensure_fork(login)
         if made:   # (first pull request: set up pushing, then the branch has to go there)
@@ -816,10 +845,10 @@ def cmd_pr(args):
         pr = api("POST", "/repos/%s/pulls" % REPO, {
             "base": "main", "head": "%s:%s" % (login, args.branch),
             "title": title if args.ready else WIP + title, "body": body})
-        filled = fill_commits(body, args.branch, pr)
-        if not body_given(args):   # (the template's If applicable list, down to the boxes the diff suggests)
+        filled = fill_commits(body, pr)
+        if not body_given(args):   # (the template filled in, and When it applies down to the boxes the diff suggests)
             keep = [item for item, _ in desc.suggested_boxes(pr_diff(pr["number"]))]
-            filled = desc.keep_applicable(filled, keep)
+            filled = desc.keep_applicable(fill_template(filled, title), keep)
         if filled != body:
             edit_pr(pr["number"], body=filled)
         print(pr["html_url"])
@@ -829,13 +858,16 @@ def cmd_pr(args):
                   % (WIP.strip(), pr["number"], pr["number"]))
     elif args.action == "list":
         mine = me() if args.mine else None
+        # (from the issues list, which has what this prints: the pulls list loads each PR's branches and repositories,
+        # 8.9 s a page against 0.6 s on 2026-11-15; --mine asks Forgejo for yours only, not every page to filter here)
+        by = "&created_by=" + urllib.parse.quote(mine) if mine else ""
         page, shown = 1, 0
         while True:
-            prs = api("GET", "/repos/%s/pulls?state=%s&limit=50&page=%d" % (REPO, args.state, page)) or []
+            prs = api("GET", "/repos/%s/issues?type=pulls&state=%s&limit=50&page=%d%s" % (REPO, args.state, page, by)) or []
             for p in prs:
                 if mine and p["user"]["login"] != mine:
                     continue
-                state = "merged" if p.get("merged") else p["state"]
+                state = "merged" if (p.get("pull_request") or {}).get("merged") else p["state"]
                 print("#%-5d %-7s %-16s %s" % (p["number"], state, p["user"]["login"], p["title"]))
                 shown += 1
             if len(prs) < 50:
@@ -921,6 +953,8 @@ def main(argv=None):
     s.add_argument("--upstream", default="forge", help="remote name for MagicBeanDev/Longshot (default forge)")
     s.add_argument("--no-browser", action="store_true", help="print the link only")
     s.add_argument("--again", action="store_true", help="sign in anew even when signed in")
+    s.add_argument("--token", action="store_true",
+                   help="sign in with an access token of your own (prompted, or piped in) instead of the browser")
     s = sub.add_parser("fork", help="set up pushing: your fork of Longshot and its remote")
     s.add_argument("--remote", default="forge-fork", help="remote name for your fork (default forge-fork)")
     sub.add_parser("whoami")
@@ -950,8 +984,9 @@ def main(argv=None):
     s.add_argument("--force", action="store_true", help="with --ready: open it ready even if the check fails")
     body_args(s)
     s = pr.add_parser("ready", help="mark it ready for review: take WIP: off, once the description passes the check",
-                      description="Takes the WIP prefix off the title, after the PR description check: Why and "
-                      "Measurements filled in, every For everyone box ticked. Refuses when it fails.")
+                      description="Takes the WIP prefix off the title, after the PR description check: the status "
+                      "line, every section filled in, the measurements named by commit, Must be tested with its test "
+                      "requests, every Everyone box ticked. Refuses when it fails.")
     s.add_argument("number", type=int)
     s.add_argument("--force", action="store_true", help="mark it ready even if the check fails (with a warning)")
     s = pr.add_parser("wip", help="put it back to work in progress (WIP: title): it needs more work")

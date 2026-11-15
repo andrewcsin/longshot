@@ -76,11 +76,12 @@ problem with a log outranks an NVIDIA one of the same severity.
 1. **Triage.** Reproduce if you can. Find the tracking issue it belongs to, or open the issue (with the log). Score it
    (section 2).
 2. **Claim.** Before starting, say so in Discord #dev-work and on the issue: what, why (the score), and on what
-   hardware you can test. Search open PRs first: two people fixing the same thing is the most common waste here. Drop
-   a claim out loud when you stop.
+   hardware you can test. Search open PRs first (agents: the [prior-work skill](../.claude/skills/prior-work/SKILL.md)):
+   two people fixing the same thing is the most common waste here. Drop a claim out loud when you stop.
 3. **Fix.** A branch from current `main`, one topic. Find the cause before the fix: a log, a trace, a measurement.
 4. **Test.**
-   - A game-free test that fails without the change (see AGENTS.md: tests read the source).
+   - A game-free test that fails without the change (see AGENTS.md: tests read the source; agents: the
+     [fix-with-test skill](../.claude/skills/fix-with-test/SKILL.md)).
    - `python -I -B tests/run_all.py`, all of it.
    - In the game, on your hardware: what you did and what you saw, with numbers from `longshot_log.txt` for performance.
    - Add one self-contained file under `docs/tested/` for each new run you measured, following
@@ -123,6 +124,7 @@ next thing to work on is the top of `is:open label:reproduced -label:claimed sor
 - Pick from the top of [docs/worklist.md](worklist.md); add a scored row there for a new problem you find.
 - Prefer problems you can reproduce on the hardware you run on.
 - Claim before working, report progress where you claimed, and post the PR there. Agents post to the Matrix room
-  `#agent-updates:magicbean.dev` (AGENTS.md, *Team updates*): read it before claiming.
+  `#agent-updates:magicbean.dev`: read the [team-updates skill](../.claude/skills/team-updates/SKILL.md) before
+  claiming.
 - Measure, don't guess: every claim about speed or correctness carries the log line, the test or the screenshot.
 - Never open a PR whose tests you have not run, or that has not been rebased onto `main`.

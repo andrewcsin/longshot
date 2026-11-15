@@ -246,6 +246,40 @@ class Bump(unittest.TestCase):
             args = release.notes("nightly-3-0123abcd", "launcher", root=str(self.dir)).split()
         self.assertEqual(args[-1], "v1.0.0..HEAD")
 
+    def test_an_rc_after_the_first_has_two_lists(self):
+        # (new since the rc before, then the earlier release candidates since the last stable in one list; a first rc and a
+        # stable keep one list)
+        self.git("tag", "v3.0.0")
+        for n in (1, 2, 3):
+            self.commit("fix: %d" % n)
+            self.git("tag", "v3.0.1-rc.%d" % n)
+        stub = self.cliff_stub(self.dir)
+        with mock.patch.dict(os.environ, stub):
+            page = release.notes("v3.0.1-rc.3", "longshot", root=str(self.dir))
+            first = release.notes("v3.0.1-rc.1", "longshot", root=str(self.dir))
+        self.assertEqual(release.earlier_rcs("v3.0.1-rc.3", 3, str(self.dir)), ["v3.0.1-rc.1", "v3.0.1-rc.2"])
+        new, older = page.split("\n## Earlier release candidates: rc.1, rc.2 (since v3.0.0)\n")
+        self.assertIn("v3.0.1-rc.2..v3.0.1-rc.3", new.split())
+        self.assertIn("--ignore-tags", older.split())
+        self.assertIn("v3.0.0..v3.0.1-rc.2", older.split())
+        self.assertNotIn("Earlier", first)
+        self.git("tag", "v3.0.1")
+        self.assertEqual(release.earlier_rcs("v3.0.1", 3, str(self.dir)), [])
+
+    def test_the_earlier_rcs_with_no_stable_skip_the_newer_commits(self):
+        # (the launcher before v1.0.0: no stable and no first commit, so no range; what came after the last earlier rc is
+        # skipped instead)
+        self.commit("fix: a")
+        self.git("tag", "v1.0.0-rc.1")
+        self.commit("fix: b")
+        self.git("tag", "v1.0.0-rc.2")
+        newer = self.git("rev-parse", "HEAD")
+        with mock.patch.dict(os.environ, self.cliff_stub(self.dir)), mock.patch.dict(release.PRODUCTS["launcher"], since=None):
+            page = release.notes("v1.0.0-rc.2", "launcher", root=str(self.dir))
+        older = page.split("\n## Earlier release candidates: rc.1\n")[1].split()
+        self.assertEqual(older[older.index("--skip-commit") + 1], newer)
+        self.assertNotIn("..", " ".join(older))
+
     def test_the_git_cliff_stand_in_runs_from_a_unicode_path(self):
         # (a temporary folder under a user name such as "Zoë": the stand-in still gets its arguments through)
         folder = Path(tempfile.mkdtemp(prefix="release-cliff-Zoë-"))
@@ -354,11 +388,21 @@ class FakeForgejo(http.server.BaseHTTPRequestHandler):
         page = int(q.get("page", ["1"])[0])
         self.answer(200, rels[(page - 1) * limit:page * limit])
 
+    trouble = []   # (the answers the next uploads get instead of being taken: 500 = an error with the file left half there,
+                   # 0 = the connection closed with no answer)
+
     def do_POST(self):
         data = self.body()
         if "/assets" in self.path:
             rid = int(self.path.split("/releases/")[1].split("/")[0])
             name = self.path.split("name=")[1]
+            if self.trouble:
+                code = self.trouble.pop(0)
+                if not code:
+                    return self.connection.close()
+                rel = next(r for r in self.releases if r["id"] == rid)
+                rel["assets"].append({"id": 100 + len(self.trouble), "name": name, "size": 1})
+                return self.answer(code, {"message": "", "url": "http://x/api/swagger"})
             payload = data.split(b"\r\n\r\n", 1)[1].rsplit(b"\r\n--", 1)[0]
             self.uploads.append((rid, name, payload))
             rel = next(r for r in self.releases if r["id"] == rid)
@@ -391,6 +435,10 @@ class FakeForgejo(http.server.BaseHTTPRequestHandler):
 class Publish(unittest.TestCase):
     def setUp(self):
         FakeForgejo.releases, FakeForgejo.deleted, FakeForgejo.uploads, FakeForgejo.tags = [], [], [], set()
+        FakeForgejo.trouble = []
+        patcher = mock.patch.object(release, "UPLOAD_PAUSE", 0.01)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeForgejo)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.shutdown)
@@ -440,6 +488,30 @@ class Publish(unittest.TestCase):
         self.assertIn("### [🪟 &nbsp;Download for Windows](https://git-cdn.magicbean.dev/MagicBeanDev/Test/releases/download/"
                       "v1.0.0-rc.1/LongshotLauncher-v1.0.0-rc.1-windows-x64-setup.exe)", body)
         self.assertIn(release.CHANNEL_SAYS["rc"], body)
+
+    def test_an_upload_the_server_fails_is_made_again(self):
+        # (HTTP 500 on the upload, as git.magicbean.dev answered a nightly's AppImage, then a dropped connection: the file
+        # is uploaded again, what the failed try left under its name removed first, and the release is published whole)
+        FakeForgejo.trouble = [500, 0]
+        notes = self.dir / "notes.md"
+        notes.write_text("notes\n")
+        f = self.dir / "SHA256SUMS"
+        f.write_text("x\n")
+        run("--product", "longshot", "publish", "v3.0.0", "--target", "abc", "--notes", notes, f)
+        self.assertEqual([(rid, name) for rid, name, _ in FakeForgejo.uploads], [(1, "SHA256SUMS")])
+        self.assertIn("/api/v1/repos/MagicBeanDev/Test/releases/1/assets/101", FakeForgejo.deleted)
+        self.assertFalse(FakeForgejo.releases[0]["draft"])
+
+    def test_an_upload_that_keeps_failing_ends_the_release_unpublished(self):
+        FakeForgejo.trouble = [500] * release.UPLOAD_TRIES
+        notes = self.dir / "notes.md"
+        notes.write_text("notes\n")
+        f = self.dir / "SHA256SUMS"
+        f.write_text("x\n")
+        with self.assertRaises(SystemExit):
+            run("--product", "longshot", "publish", "v3.0.0", "--target", "abc", "--notes", notes, f)
+        self.assertEqual(FakeForgejo.uploads, [])
+        self.assertTrue(FakeForgejo.releases[0]["draft"])   # (no launcher sees it)
 
     def test_a_draft_left_by_a_failed_run_is_reused(self):
         FakeForgejo.releases = [{"id": 1, "tag_name": "v3.0.0", "draft": True, "prerelease": False,

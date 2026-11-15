@@ -53,8 +53,12 @@ static int kit_refuse(OotCoopKitRun *r, const char *why) {
     return 0;
 }
 
-/* Native flag requests are queued. Reserve headroom and wait for the prior give
-   to drain instead of issuing a kit-sized burst or treating queued flags as live. */
+/* Native flag requests are queued, and the kit's own sets need room in each ring it writes through (Bool, Int and String64
+   equipment selection). The ring must have free slots for them; it does NOT have to be empty. A real game's Int and String64 rings
+   carried a constant residue (2 of 512 and 3 of 96 pending for a whole 90 s trace, the Bool ring 0), so a gate that waited for
+   empty rings never opened and the kit refused every item after 300 updates. A later give is still waited for by the ownership
+   readback, and an uncertain give is never repeated. */
+enum { OOT_KIT_QUEUE_HEADROOM = 16 };
 static int kit_queue_quiet(Ctx *c) {
     const uint64_t mgr = kit_ptr(c, kit_ptr(c, 0x84c9e180ULL));
     if (!kit_range(mgr, 0xd80)) return 0;
@@ -63,7 +67,8 @@ static int kit_queue_quiet(Ctx *c) {
         const uint64_t k = mgr + container[i];
         const uint32_t cap = (uint32_t)recomp_load32(c, k + 0x28);
         const uint32_t n = (uint32_t)recomp_load32(c, k + 0x38) & 0xfffff;
-        if (cap < 64 || cap > 1048576 || n || !kit_range(kit_ptr(c, k + 0x30), (size_t)cap * 12)) return 0;
+        if (cap < 64 || cap > 1048576 || n > cap || cap - n < OOT_KIT_QUEUE_HEADROOM ||
+            !kit_range(kit_ptr(c, k + 0x30), (size_t)cap * 12)) return 0;
     }
     return 1;
 }

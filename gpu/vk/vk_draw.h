@@ -103,6 +103,12 @@ void draw_provoking_report(const char* when, double frames);
 /// drawn both ways, and the graphics pipelines built as fans and with another triangle topology, so far: with the frame statistics
 /// ("at present N") and at close ("at close"). Log-only
 void draw_fan_census_report(const char* when);
+/// (longshot, MeshCountDraws) Where the device draws mesh programs through the compute fallback, or a mesh draw was made: the mesh
+/// draws since the last report, a frame over `frames` frames, by kind (direct, indirect, with a count) and path (native, fallback),
+/// the direct task draws split into batches, count draws' maxDrawCount, the draws left out by reason, and what the fallback's
+/// stages cut on the GPU so far (the census: mesh workgroups past task_cap, slots past the capacity, records past the area). With
+/// the frame statistics ("at present N"). Log-only
+void draw_mesh_report(const char* when, double frames);
 /// (longshot, ModeCensus; Apple only, mode_census.h) The graphics pipelines built and draws recorded by polygon mode, and the indexed
 /// strip or fan draws with restart off and those whose indices hold the all-ones value, so far: with the frame statistics ("at present
 /// N") and at close ("at close")

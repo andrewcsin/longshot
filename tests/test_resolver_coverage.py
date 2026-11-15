@@ -215,11 +215,25 @@ SITES_TEXEL = {
 CALLERS_TEXEL = {"texel_piece_views": {"build_descriptors"}}
 
 
+# ---- MeshCountDraws' sites (that lane alone adds to this block): a mesh count draw on the fallback, its records and count ----
+SITES_MESH = {
+    ("vk_draw.cpp", "fallback_record_count", "gpu_buffer_bind(d.indirect, bytes, false)"):
+        ("draw_demands", ["{d.indirect, fallback_count_bytes(d),"], ["const uint64_t bytes = fallback_count_bytes(d);"]),
+    ("vk_draw.cpp", "fallback_record_count", "gpu_span_bind(d.indirect, bytes, false)"):
+        ("draw_demands", ["{d.indirect, fallback_count_bytes(d),"],
+         ["const uint64_t bytes = fallback_count_bytes(d);", "if (!args && gpu_span_any())"]),
+    ("vk_draw.cpp", "fallback_record_count", "gpu_buffer_bind(d.count_addr, 4, false)"):
+        ("draw_demands", ["out.push_back({d.count_addr, 4,"], []),
+}
+# (its binder: called only from fallback_record, which draw() calls after its seam)
+CALLERS_MESH = {"fallback_record_count": {"fallback_record"}}
+
+
 def merged_sites():
     """SITES_BASE and the lanes' blocks as one list, with every key named in more than one block (two owners of one site)"""
     sites, twice = {}, []
     for name, part in (("SITES_BASE", SITES_BASE), ("SITES_BIND", SITES_BIND), ("SITES_XFER", SITES_XFER),
-                       ("SITES_TEXEL", SITES_TEXEL)):
+                       ("SITES_TEXEL", SITES_TEXEL), ("SITES_MESH", SITES_MESH)):
         for key, value in part.items():
             if key in sites:
                 twice.append("%s %s in %s: listed in %s and in an earlier block" % (key[0], key[2], key[1], name))

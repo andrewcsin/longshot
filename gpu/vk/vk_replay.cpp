@@ -4098,6 +4098,11 @@ void log_frame_stats() {
             snprintf(when, sizeof when, "at present %lld", (long long)presents);
             draw_fan_census_report(when);
         }
+        {   // (MeshCountDraws: where the fallback draws mesh programs, or a mesh draw was made: the mesh draws by kind and path, vk_draw.h)
+            char when[48];
+            snprintf(when, sizeof when, "at present %lld", (long long)presents);
+            draw_mesh_report(when, 120.0);
+        }
         {   // (longshot: the full barriers recorded and the ones left out as the second of two in a row, RX_VK_BARRIER_DEDUPE_OFF=1)
             static int64_t l_made, l_left;
             int64_t made = 0, left = 0;

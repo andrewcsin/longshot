@@ -150,6 +150,18 @@ struct Row {
 const char* tx_rule_shared(int v) { return v == 1 ? "Shared" : "Per player"; }
 const char* tx_rule_pool(int v) { return v == 2 ? "One pool" : "Per player"; }
 const char* tx_coop_labels(int v) { return v == 2 ? "Names and arrows" : v == 1 ? "Names" : "Off"; }
+// (longshot) the Co-op tab's Direct connections (host/coop.c's coop_direct): Off, Try direct (probe), Direct (on). The options file
+// holds the words host/coop.c reads, coop_direct=off|probe|on, not the row's numbers: anything but probe and on is Off there too
+const char* tx_coop_direct(int v) { return v == 2 ? "Direct (on)" : v == 1 ? "Try direct (probe)" : "Off"; }
+const char* coop_direct_word(int v) { return v == 2 ? "on" : v == 1 ? "probe" : "off"; }
+int coop_direct_value(const char* text) {   // (a line's text after the =, its line end included)
+    const size_t n = strcspn(text, "\r\n");
+    return n == 2 && !strncmp(text, "on", 2) ? 2 : n == 5 && !strncmp(text, "probe", 5) ? 1 : 0;
+}
+// (one line under the row while it is not Off: the addresses a direct path needs are told to those this player accepted)
+const char* hn_coop_direct(int v, int variant) {
+    return v && variant <= 0 ? "Accepted friends see this PC's addresses (LAN, VPN and the public one) while direct connections are on." : nullptr;
+}
 const char* hn_rule_follows(int v, int variant) {
     return variant == 0 || (variant < 0 && v == 0 && opts.coop_progress == 1)
                ? "With Progress shared, a room you make shares this too: in a shared world a chest one player opened is "
@@ -238,6 +250,7 @@ bool row_fixed(const int* value) {
     return module_locked(value) || (value == &opts.upscale && !filter_needed()) ||
            (value == &opts.framegen_by && framegen_by_fixed()) ||   // (its line says why)
            (value == &opts.hud_layout && getenv("HOS_WIDE_UI") && *getenv("HOS_WIDE_UI")) ||   // (host/hos_wide_ui.c's, first)
+           (value == &opts.coop_direct && getenv("HOS_COOP_DIRECT")) ||   // (host/coop.c reads it over the file's: the row shows it, fixed)
            coop_term_fixed(value);
 }
 // (longshot) Walk mode: how the Walk key (the Controls page) makes Link walk with the movement keys (host/nn_hid.c walk_held)
@@ -488,6 +501,13 @@ Row rows[] = {
     {TAB_COOP, "Temporary save", nullptr, 0, 0, 0, nullptr,
      "Outside a room: copy your saved checkpoints and restart into that copy. In a temporary copy: leave and restart with "
      "your normal saves. Nothing is copied back. Save first; press twice. Temporary copies are kept separately."},
+    // (the connection of this PC to the other players': host/coop.c's coop_direct, applied to a running session at once; only once
+    // co-op is on (coop_row_shown). The members' path tags are in draw_coop_rows)
+    {TAB_COOP, "Direct connections", &opts.coop_direct, 0, 2, 1, tx_coop_direct,
+     "Off: every message goes through the relay. Try direct: looks for a direct path to each accepted friend and shows below how each "
+     "is reached; messages still use the relay. Direct: sends them over a direct path once one is proven. Changes at once; "
+     "HOS_COOP_DIRECT in the environment holds it for this run.",
+     hn_coop_direct, false, true},
     {TAB_COOP, "Friend labels", &opts.coop_labels, 0, 2, 1, tx_coop_labels,
      "Names above friends, with optional arrows to friends outside the picture. Only accepted friends in your map; room privacy rules still apply.",
      nullptr, false, true},
@@ -1084,9 +1104,11 @@ bool coop_in_room(const MkwVkCoopView& v) {
 /// maker's key (Remove a player while another has a key); Room rules outside a room and to that game. While the room waits
 /// to be accepted, the remedies and Room rules stand back: the members and their keys, which are what is being accepted,
 /// get the room under the rows (draw_coop_rows)
+/// Direct connections follows a running session: shown once co-op is on (in a room or not), not while it is off
 bool coop_row_shown(const Row& r, const MkwVkCoopView& v) {
     const MkwVkCoopMember* chosen;
     const bool makers = v.state == HOS_COOP_STATE_JOINED && v.remedies && !(v.offer && !v.accepted);
+    if (r.value == &opts.coop_direct) return v.state != HOS_COOP_STATE_OFF;
     switch (coop_kind(r)) {
     case kCoopMake:
     case kCoopJoin: return !coop_in_room(v);
@@ -1104,6 +1126,12 @@ bool coop_row_shown(const Row& r, const MkwVkCoopView& v) {
     case kCoopKit: return v.temporary_save && v.accepted && v.kit_token[0];
     default: return true;
     }
+}
+/// The word beside an accepted member in the list while Direct connections is not Off: relay, direct or checking (host/coop_menu.c
+/// maps the path layer's states to HOS_COOP_PATH_*); nullptr: none (the row is Off, yourself, not accepted, or the host has no word)
+const char* coop_path_tag(const MkwVkCoopMember& m) {
+    static const char* const words[] = {nullptr, "relay", "direct", "checking"};
+    return opts.coop_direct && !m.self && m.accepted && m.path >= HOS_COOP_PATH_RELAY && m.path <= HOS_COOP_PATH_CHECKING ? words[m.path] : nullptr;
 }
 void coop_preview_refresh() {
     coop_rules_readonly = coop_in_room(coop_now) && (!coop_now.remedies || !coop_now.accepted);
@@ -1375,7 +1403,8 @@ const char* const bind_names[HOS_KEY_N] = {"a", "b", "x", "y", "ls", "rs", "l", 
 const struct { int* value; const char* key; } coop_options[] = {
     {&opts.coop, "coop"},           {&opts.coop_progress, "coop_progress"}, {&opts.coop_items, "coop_items"},
     {&opts.coop_songs, "coop_songs"}, {&opts.coop_quest, "coop_quest"},       {&opts.coop_keys, "coop_keys"},
-    {&opts.coop_rupees, "coop_rupees"}, {&opts.coop_ammo, "coop_ammo"}, {&opts.coop_labels, "coop_labels"}, {&opts.coop_notices, "coop_notices"}};
+    {&opts.coop_rupees, "coop_rupees"}, {&opts.coop_ammo, "coop_ammo"}, {&opts.coop_labels, "coop_labels"}, {&opts.coop_notices, "coop_notices"},
+    {&opts.coop_direct, "coop_direct"}};
 /// A row's key in longshot_options.ini: a Room rules row's from coop_options, any other row's the one ini_key named
 const char* row_key(const Row& r, const char* named) {
     for (const auto& o : coop_options)
@@ -1387,6 +1416,7 @@ const char* row_key(const Row& r, const char* named) {
 /// row's range. Also a line keyed as such a row's name would be (progress=, small_keys=), which is no key: nothing taken
 bool coop_option_line(const char* key, const char* text) {
     if (coop_feature_option_line(key, text)) return true;
+    if (!strcmp(key, "coop_direct")) return opts.coop_direct = coop_direct_value(text), true;   // (its words, as host/coop.c reads them)
     for (Row& r : rows) {
         if ((r.tab != TAB_RULES && r.value != &opts.coop_labels && r.value != &opts.coop_notices) || !r.value) continue;
         if (!strcmp(key, row_key(r, ""))) *r.value = std::min(std::max(atoi(text), r.lo), r.hi);
@@ -1420,7 +1450,7 @@ void save() {
             bool mine = key == "audio_output_device_id" || key == "audio_output_device_name" || key == "output_device" ||
                         key == "microphone_device" || key == "options_version" || key == "memory_budget" || key == "auto_for" ||
                         key == "auto_tuned" || key == "auto_output" || key == "auto_steps" ||
-                        key == "coop_name" || (key == "coop_server" && coop_relay_whole);
+                        key == "coop_name" || (key == "coop_server" && coop_relay_whole) || key == "coop_direct";   // (the Direct connections row's line: a word)
             mine |= key == "fullscreen_monitor_id";
             mine |= key == "fullscreen_monitor_name";
             // (and the Mesh shaders row's line, no longer read (gpu/vk/mesh_mode.h): dropped, not kept for nothing)
@@ -1446,6 +1476,8 @@ void save() {
                 // ultrawide= is kept, unless the row was changed in the menu)
                 const int v = saved_value(r.value);
                 fprintf(f, "%s=%d\n", ini_key(r), env_holds(&opts.output_res) && v == aspect_started ? ultrawide_read : aspect_follows_host(v) ? 1 : 0);
+            } else if (r.value == &opts.coop_direct) {   // (the words host/coop.c reads: off, probe, on; the player's, not the environment's)
+                fprintf(f, "coop_direct=%s\n", coop_direct_word(saved_value(r.value)));
             } else if (r.value && r.value != &opts.game_lang && r.value != &output_pick && r.value != &monitor_pick) { // Device choices are saved by ID below (game_lang: language.txt's).
                 fprintf(f, "%s=%d\n", row_key(r, ini_key(r)), saved_value(r.value));
             }
@@ -1622,6 +1654,8 @@ namespace {   // (#1633: the anonymous namespace again, after what the modules a
 bool debug_warning = false;
 int debug_warning_choice = 0;
 
+void coop_direct_apply();   // (below, with the Co-op tab's other applies)
+
 void set_row(Row& r, int v, int dir, bool keep = true) {
     if (r.value == &opts.debug_tools && !opts.debug_tools && v > 0) {
         debug_warning = true;
@@ -1680,6 +1714,7 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
         restart_state.note(now);
     }
     if (keep) save();
+    if (r.value == &opts.coop_direct) coop_direct_apply();   // (the file has it: the running session follows at once)
 }
 
 // ---- (longshot) the rows that are text fields (text_edit): their fields, what Enter on each sets, the one being edited ----
@@ -1704,6 +1739,11 @@ const char* coop_join_apply() {
         return "Not a room's secret: 18 letters and digits, as XXXXXX-XXXXXX-XXXXXX.";
     text_set(coop_join_field, "");   // (the room's secret shows on its own row once in the room)
     return nullptr;
+}
+/// The Direct connections row has a new choice (set_row, after save): the session follows it now, without a restart. The host says no
+/// while HOS_COOP_DIRECT holds the setting, which the row shows fixed, so it does not get here
+void coop_direct_apply() {
+    if (host && host->coop_command) host->coop_command(HOS_COOP_CMD_DIRECT, nullptr, (uint32_t)opts.coop_direct);
 }
 /// Custom output size: the Output resolution's size of the player's own (custom_output), typed, as output_res= in
 /// longshot_options.ini sets it (parse_output: the same rules)
@@ -3004,7 +3044,8 @@ void draw_coop_rows(ui::Ctx& c, float cx0, float cx1, float top, float bottom, i
                 i18n::tr(chat_feed.muted & (1u << member->id) ? "Muted" : "On") : i18n::tr("None");
             choice_cell(c, va, vb, text, selected, true, true);
         } else if (r.value) {
-            choice_cell(c, va, vb, r.text(*r.value), selected, *r.value > r.lo, *r.value < r.hi);
+            const bool fixed = row_fixed(r.value);   // (Direct connections while HOS_COOP_DIRECT holds it: shown, with no arrows)
+            choice_cell(c, va, vb, r.text(*r.value), selected, !fixed && *r.value > r.lo, !fixed && *r.value < r.hi, fixed);
         } else if (k == kCoopRules) {   // (opens its page, as the tabs' page rows)
             choice_cell(c, va, vb, "", selected, false, false);
             ui::triangle(c, ImVec2(vb.x - 15 * s, y + rh * 0.5f), 10 * s, 1, selected ? ui::kGoldInk : ui::kInk);
@@ -3034,6 +3075,7 @@ void draw_coop_rows(ui::Ctx& c, float cx0, float cx1, float top, float bottom, i
             std::string tags = p.self ? "you" : "";
             if (p.maker) tags += (tags.empty() ? "" : ", ") + std::string("maker");
             if (p.away) tags += (tags.empty() ? "" : ", ") + std::string("away");
+            if (const char* path = coop_path_tag(p)) tags += (tags.empty() ? "" : ", ") + std::string(path);
             const std::string who = std::to_string(p.id) + "   " + p.name + (tags.empty() ? "" : "  (" + tags + ")");
             if (p.accepted && !p.self) {
                 const char* place = p.place > 0 && p.place <= kTeleports ? teleport_names[p.place - 1] :
@@ -4605,6 +4647,8 @@ void menu_init() {
     if (const char* e = getenv("RX_VK_PRESENT_QUEUE"); e && *e) env_override(&opts.present_queue, !env_value_off(e));
     if (const char* e = getenv("RX_VK_NO_INTEL_SERIAL")) env_override(&opts.intel_compiles, env_value_off(e) ? 2 : 1);
     if (const char* e = getenv("RX_VK_COMPUTE_QUICK_FIRST")) env_override(&opts.intel_quick, !env_value_off(e));
+    // (host/coop.c reads HOS_COOP_DIRECT over the file's coop_direct=: the row shows it for this run, fixed (row_fixed), and the ini keeps the player's)
+    if (const char* e = getenv("HOS_COOP_DIRECT")) env_override(&opts.coop_direct, coop_direct_value(e));
     if (const char* e = getenv("HOS_OUTPUT_RES")) {
         player_custom_output = custom_output;   // (parse_output replaces the player's own size with the environment's)
         env_override(&opts.output_res, parse_output(e));

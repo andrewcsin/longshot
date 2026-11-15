@@ -215,7 +215,7 @@ game, or in the launcher's user folder when it starts the game with `--user`), a
 | | `HOS_COOP_DROP=<percent>` | a test's loss: that share of the received datagrams is thrown away | 0 |
 | | `HOS_COOP_TRACE=1` | a log line for every datagram sent and received, and the relay's address | off |
 | | `HOS_COOP_RELAY_STUN=0` | the relay this PC hosts does not answer STUN requests: by default a game can learn its public address from the relay it uses. Unset is on; set, the switches' rule (empty, 0, false, off and no are off). Read when the room is made | on |
-| `coop_direct=` | `HOS_COOP_DIRECT` | `off`, `probe` or `on`. `probe` looks for a direct UDP path to each member this player accepted and reports it; every game message still goes through the relay. `on` does that and sends the game's messages to a member over the path once one is proven, through the relay otherwise ([Direct connections](#direct-connections)). Anything else is off, and says so | off |
+| `coop_direct=` | `HOS_COOP_DIRECT` | `off`, `probe` or `on`. `probe` looks for a direct UDP path to each member this player accepted and reports it; every game message still goes through the relay. `on` does that and sends the game's messages to a member over the path once one is proven, through the relay otherwise ([Direct connections](#direct-connections)). Anything else is off, and says so. The Co-op tab's **Direct connections** row sets it too, in a running game ([The Co-op tab](#the-co-op-tab)): it writes this line, and a `HOS_COOP_DIRECT` that is set (even empty) holds the setting for the run | off |
 | `coop_stun=` | `HOS_COOP_STUN` | the STUN server the direct paths ask for this game's public address: `host`, `host:port` (port 3478 when none) or `[IPv6]:port`; empty: the relay's own address and port | empty |
 | `coop_direct_port=` | `HOS_COOP_DIRECT_PORT` | the first of ten local UDP ports the direct paths use (one is taken, shared by every pair of this game) | 24690 |
 | `coop_direct_lan=0` | `HOS_COOP_DIRECT_LAN=0` | keep this PC's own (LAN, VPN) addresses out of what the members are told; the public address the STUN server reports still is | 1 |
@@ -273,6 +273,25 @@ accepted the room. **Room rules**, outside a room and for that game, opens a pag
 makes (`coop_progress` .. `coop_ammo`, see "What is shared") and **Co-op at start** (`coop`). Accept, the remedies and
 Leave take a second press. `HOS_COOP_DEMO=1` runs the tab on a made-up room, for screenshots: no session starts and
 nothing is sent.
+
+**Direct connections** is the `coop_direct` setting of [Direct connections](#direct-connections) as a choice of three: **Off** (the
+default), **Try direct (probe)** and **Direct (on)**. It is shown once co-op is on, in a room or not, and not while the tab says "Co-op is
+off" (there is no session to follow it then). Left and Right, or Enter, step through the three, and the choice takes effect at once: the
+session in its room ends or starts its path layer (a change between probe and on starts the pairs again), nothing else restarts and the room
+is not left. The choice is saved as `coop_direct=off`, `probe`
+or `on` in `longshot_options.ini`, which the next start reads. The environment wins, as for every other setting: with `HOS_COOP_DIRECT` set,
+even empty, the row shows the variable's value for this run, without arrows, the file keeps the player's own line, and nothing in the game
+changes it. While the row is not Off, a line under it says that accepted friends see this PC's addresses (LAN, VPN and the public one;
+`coop_direct_lan=0` keeps the first two out) while direct connections are on.
+
+While the row is not Off, the list of players says in brackets, after "you", "maker" and "away", how each friend this PC accepted is
+reached: **relay** (through the relay: no pair yet, none needed because the member's relay runs on its PC, or the last attempt failed and
+the game waits to try again), **direct** (a direct path was found and proven; with **Try direct (probe)** the game's messages still go through
+the relay, with **Direct (on)** they go over the path) or **checking** (a path is being looked for, its addresses are being tried, or a
+direct path that heard nothing for 1.5 s is being looked at again). They are the states of the pair in the [log](#log-lines): relay and
+waiting show **relay**, gathering, checking and suspect show **checking**, direct shows **direct**. A player this PC has not accepted, and you,
+get no word; none shows while the row is Off. (Renderer API 30: `MkwVkCoopMember.path` and the host command `HOS_COOP_CMD_DIRECT`,
+`gpu/vk/vk_api.h`.)
 
 The text fields take keyboard input or a paste. With a controller, Left and Right move the caret, the left shoulder
 removes a character, and Paste, Done and Cancel work as in Custom output size. Unlike that numeric field, the name,
@@ -352,16 +371,17 @@ needs no particular pair to work. While a pair carries messages the game thread 
 datagram that arrives over a pair (and a message queued to be sent) waits 2 ms at most; with no such pair the step is 8 ms as before, and the thread
 sleeps between steps (its CPU time with and without a pair is measured in `tests/coop_direct_test.c --cpu`).
 
-- **Not on by default, and not in the menu.** `coop_direct=on` is read from the options file or the environment only; the Co-op tab has no
-  row for it yet.
+- **On is a choice, not the default.** `coop_direct=on` is set in the options file, in the environment (`HOS_COOP_DIRECT=on`) or with the Co-op tab's
+  **Direct connections** row, **Direct (on)** ([The Co-op tab](#the-co-op-tab)), which also changes the running game, room and all, at once.
 
 ### Log lines
 
 | Log line | When |
 |---|---|
-| `coop_direct=probe (from <where>): a direct path is looked for to each member you accept, from local UDP ports <a> to <b>, with <the STUN server of coop_stun \| the relay's own address as the STUN server>[, without this PC's LAN addresses]; every message of the game still goes through the relay` | at start, with the setting `probe` |
-| `coop_direct=on (from <where>): a direct path is looked for to each member you accept, ...; a message goes over a direct path to a member once one is proven, and through the relay otherwise` | at start, with the setting `on` |
+| `coop_direct=probe (from <where>): a direct path is looked for to each member you accept, from local UDP ports <a> to <b>, with <the STUN server of coop_stun \| the relay's own address as the STUN server>[, without this PC's LAN addresses]; every message of the game still goes through the relay` | at start, with the setting `probe`; and when the Co-op tab's row is set to Try direct (`<where>` is then `the Co-op tab`) |
+| `coop_direct=on (from <where>): a direct path is looked for to each member you accept, ...; a message goes over a direct path to a member once one is proven, and through the relay otherwise` | at start, with the setting `on`; and when the Co-op tab's row is set to Direct |
 | `coop_direct=<text> is not off, probe or on: direct paths stay off` | the setting is something else |
+| `coop_direct=off (from the Co-op tab): direct paths are closed; every message of the game goes through the relay` | the Co-op tab's row was set to Off while the setting was probe or on |
 | `direct paths: probing; every message of the game still goes through the relay`, `direct paths: on; a message goes over a direct path to a member once one is proven, and through the relay otherwise` | each time the game is in a room with the setting on |
 | `path to member <n>: looking for a direct path`, `path to member <n>: checking addresses` | both HELLOs are through; the other's credentials arrived and the agent is checking |
 | `path to member <n>: direct (<pair>) in <s> s` | a pair works; `<pair>` is the kinds of the two addresses, `host/host`, `srflx/host`, `host/prflx`, `srflx/srflx` ... |
@@ -385,7 +405,8 @@ came by both routes, `thrown away` what the member's budget refused, and a pair 
 state and where a message goes in each; `tests/test_coop_events.py` has the case that feeds the session a message that came by the relay
 and over a pair; `tests/test_coop_direct.py` runs sessions through `scripts/coop_relay.py` with a stand-in ICE backend whose wire the test
 can block (one way or both), lose or reopen (`tests/coop_ice_fake.c`) and, with libjuice, over loopback, in `probe` and `on` mode, under
-AddressSanitizer, UBSan and ThreadSanitizer, with a room whose relay runs on the maker's PC and with the setting read from the environment;
+AddressSanitizer, UBSan and ThreadSanitizer, with a room whose relay runs on the maker's PC, with the setting read from the environment and with it changed in a room as the Co-op tab's row does (`coop_set_direct_mode`);
+`tests/test_menu_coop_tab.py` checks the row, its warning, the players' words and the host's side of both (the options file's words, `coop_direct=off|probe|on`, are in `tests/test_menu_feature_rules.py` and `tests/test_menu_env_overrides.py`);
 `tests/test_libjuice_ice.py` runs the library alone. `tests/test_coop_ice_nat.py` (Linux, no root: it makes its own user and network
 namespaces with `unshare -Urn`, and skips itself where that is refused) runs three real sessions and the relay behind simulated routers:
 two port-restricted NATs find a direct path through the relay's STUN answers (`srflx/srflx`), the third, which picks a new outside port for

@@ -14,10 +14,15 @@ keys, ranges, steps and defaults as the source has them. Then the wiring is chec
 two new members last and its version bumped, the host's table, the tab in the strip, the page, the options file's
 coop_name= and coop_server=. The actual status/help expressions and footer construction are also exercised: membership-only,
 rules-only, combined and opaque offer changes cancel safely; PvP help is setup-only; only editable rules advertise Change.
+The Direct connections row (the host's coop_direct: Off, Try direct (probe), Direct (on)) is checked as the source has it: where it
+stands, that it is not shown while co-op is off, its words and the options file's (off, probe, on), the one-line warning only when it
+is not Off, the arrows' own wrap and call to the host (cut from set_row) giving each mode to HOS_COOP_CMD_DIRECT, and the word beside
+each member (relay, direct, checking) following the view, not for yourself, not for a member that is not accepted, not while the row
+is Off; host/coop_menu.c maps every state of the path layer to those words and turns the command into coop_set_direct_mode.
 No GPU, game, window or network.
 
     python -I -B tests/test_menu_coop_tab.py [--cxx g++] [--cc gcc] [--source-root OLD_CHECKOUT]
-    Add --menu-case members|identity|rules|combined|other|rejected|help|footer for one isolated menu regression.
+    Add --menu-case members|identity|rules|combined|other|rejected|help|footer|presence|direct for one isolated menu regression.
     admission|removal|pools|charter-rules|admission-rules|admission-pools use the real signed engine and host view.
 """
 import argparse
@@ -75,7 +80,7 @@ static_assert(HOS_OPT_CHAT_FOCUS == 61 && HOS_KEY_WALK == 29 && HOS_KEY_CHAT == 
 @@TABS@@
 @@ROW@@
 @@TEXT@@
-static struct { int coop_progress = 1, compact_menu_key = 0, coop_labels = 1, coop_notices = 2; } opts;
+static struct { int coop_progress = 1, compact_menu_key = 0, coop_labels = 1, coop_notices = 2, coop_direct = 0; } opts;
 @@RULES@@
 Row rows[] = {
     {TAB_GAMEPLAY, "Restart", nullptr, 0, 0, 0, nullptr, nullptr},
@@ -355,6 +360,122 @@ static void check_rules_footer() {
     coop_rules_readonly = true, cur_tab = TAB_GAMEPLAY;
     CHECK(has_prompt(coop_feature_rows[0].row, ui::kLeftRight, "Change"));   // no unrelated footer changes
 }
+// ---- Direct connections: the row (the host's coop_direct: off, probe, on), its warning and the members' path tags ----
+static Row& direct_row() {
+    Row* found = nullptr;
+    for (Row& r : rows)
+        if (r.value == &opts.coop_direct) { CHECK(!found); found = &r; }
+    CHECK(found);
+    return *found;
+}
+static void in_state(int state, const char* code) {   // (a room view in that state: the tab's rows follow it)
+    room = MkwVkCoopView{};
+    static uint32_t epoch = 700;
+    room.state = state, room.version = ++epoch;   // (a new version each time: the same state again is still a view that changed)
+    std::snprintf(room.code, sizeof room.code, "%s", code);
+    bool changed = false;
+    coop_refresh(&changed);
+    CHECK(changed);
+}
+static void step_direct(int dir) {   // (an arrow on the row: set_row's own wrap and its own call to the host, cut from the source)
+    Row& r = direct_row();
+    int v = *r.value + dir * r.step;
+@@WRAP@@
+@@HOOK@@
+}
+static MkwVkCoopMember friend_path(int path, int accepted, int self) {
+    MkwVkCoopMember m{};
+    m.id = 2, m.accepted = (uint8_t)accepted, m.self = (uint8_t)self, m.path = (uint8_t)path;
+    return m;
+}
+static void check_direct() {
+    Row& r = direct_row();
+    CHECK(r.tab == TAB_COOP && !std::strcmp(r.name, "Direct connections") && r.lo == 0 && r.hi == 2 && r.step == 1);
+    CHECK(!r.restart && r.preset_exempt && coop_kind(r) == -1 && r.help && std::strlen(r.help) > 20);   // (a choice that applies at once, as Friend labels)
+    const int at = (int)(&r - rows);
+    CHECK(at > 0 && coop_kind(rows[at - 1]) == kCoopTemp && rows[at + 1].value == &opts.coop_labels);   // (the other rows keep their places)
+    // The row mirrors the setting: Off by default, and its words are the ones the options file and host/coop.c use
+    CHECK(opts.coop_direct == 0);
+    CHECK(!std::strcmp(r.text(0), "Off") && !std::strcmp(r.text(1), "Try direct (probe)") && !std::strcmp(r.text(2), "Direct (on)"));
+    CHECK(!std::strcmp(coop_direct_word(0), "off") && !std::strcmp(coop_direct_word(1), "probe") && !std::strcmp(coop_direct_word(2), "on"));
+    for (int v = 0; v <= 2; v++) CHECK(coop_direct_value(coop_direct_word(v)) == v);
+    CHECK(coop_direct_value("on\n") == 2 && coop_direct_value("probe\r\n") == 1 && coop_direct_value("") == 0 && coop_direct_value("0") == 0);
+    for (const char* other : {"maybe", "1", "2", "ON", "On", "probe ", " on", "onn", "pro", "true"}) CHECK(coop_direct_value(other) == 0);   // (host/coop.c: not off, probe or on: off)
+    // Not shown without co-op: while it is off the tab has no session to follow the row; on, in no room or in one, it is
+    for (int state : {HOS_COOP_STATE_OFF, HOS_COOP_STATE_LEFT, HOS_COOP_STATE_CONNECTING, HOS_COOP_STATE_JOINED, HOS_COOP_STATE_RECONNECTING}) {
+        in_state(state, state >= HOS_COOP_STATE_CONNECTING ? "K7XG2M-RTB9DH-W4PZ5N" : "");
+        const bool want = state != HOS_COOP_STATE_OFF;
+        CHECK(coop_row_shown(r, coop_now) == want && row_shown(at) == want);
+    }
+    // The warning: one line about the value, shown when the choice is not Off
+    const char* warning = "Accepted friends see this PC's addresses (LAN, VPN and the public one) while direct connections are on.";
+    CHECK(!r.hint(0, -1) && r.hint(1, -1) && r.hint(2, -1) && !std::strcmp(r.hint(1, -1), warning) && !std::strcmp(r.hint(2, -1), warning));
+    for (int v = 0; v <= 2; v++) {   // (the menu measures every hint a value can have, variant by variant until none: one for On and Probe, none for Off)
+        int k = 0;
+        while (r.hint(v, k)) CHECK(++k < 3);
+        CHECK(k == (v ? 1 : 0));
+    }
+    // Cycling: each press of an arrow is a step of the row, and the host is told the mode it came to, with nothing else
+    in_state(HOS_COOP_STATE_JOINED, "K7XG2M-RTB9DH-W4PZ5N");
+    n_asked = 0, answer = 1, opts.coop_direct = 0;
+    const int dirs[] = {1, 1, 1, -1, -1, -1}, modes[] = {1, 2, 0, 2, 1, 0};
+    for (int i = 0; i < 6; i++) {
+        step_direct(dirs[i]);
+        CHECK(opts.coop_direct == modes[i] && n_asked == i + 1);
+        CHECK(asked[i].cmd == HOS_COOP_CMD_DIRECT && asked[i].number == (uint32_t)modes[i] && !std::strcmp(asked[i].text, "(null)"));
+    }
+    n_asked = 0;
+    opts.coop_direct = 2;
+    coop_direct_apply();   // (the same call, for any way a value is set)
+    CHECK(n_asked == 1 && asked[0].cmd == HOS_COOP_CMD_DIRECT && asked[0].number == 2);
+    // The tag of a member in the list: relay, direct or checking, from the host's view of the path; only while the row is not Off
+    // and only for a friend this player accepted
+    static const char* const words[] = {nullptr, "relay", "direct", "checking"};
+    for (int setting = 0; setting <= 2; setting++)
+        for (int path = 0; path < 4; path++) {
+            opts.coop_direct = setting;
+            const char* want = setting ? words[path] : nullptr;
+            const char* got = coop_path_tag(friend_path(path, 1, 0));
+            CHECK(want ? got && !std::strcmp(got, want) : !got);
+            CHECK(!coop_path_tag(friend_path(path, 0, 0)));   // (not accepted)
+            CHECK(!coop_path_tag(friend_path(path, 1, 1)));   // (yourself)
+        }
+    opts.coop_direct = 1;
+    CHECK(!coop_path_tag(friend_path(4, 1, 0)) && !coop_path_tag(friend_path(255, 1, 0)));   // (a value this menu does not know)
+    // ... as the view has it: four players, then each path changing, a friend no longer accepted, the row Off
+    in_state(HOS_COOP_STATE_JOINED, "K7XG2M-RTB9DH-W4PZ5N");
+    room.n = 4, room.accepted = 1, room.offer = 5;
+    const int first[] = {0, HOS_COOP_PATH_RELAY, HOS_COOP_PATH_DIRECT, HOS_COOP_PATH_CHECKING};
+    for (int i = 0; i < 4; i++) {
+        room.member[i].id = i + 1, room.member[i].self = i == 0, room.member[i].accepted = i > 0, room.member[i].path = (uint8_t)first[i];
+        std::snprintf(room.member[i].name, sizeof room.member[i].name, "Player %d", i + 1);
+    }
+    room.version++;
+    bool changed = false;
+    coop_refresh(&changed);
+    CHECK(changed);
+    const auto tags = [&](const char* a, const char* b, const char* c, const char* d) {
+        const char* want[] = {a, b, c, d};
+        for (int i = 0; i < 4; i++) {
+            const char* got = coop_path_tag(coop_now.member[i]);
+            CHECK(want[i] ? got && !std::strcmp(got, want[i]) : !got);
+        }
+    };
+    tags(nullptr, "relay", "direct", "checking");
+    room.member[1].path = HOS_COOP_PATH_CHECKING, room.member[2].path = HOS_COOP_PATH_RELAY, room.member[3].path = HOS_COOP_PATH_DIRECT, room.version++;
+    coop_refresh(&changed);
+    tags(nullptr, "checking", "relay", "direct");
+    room.member[2].path = HOS_COOP_PATH_NONE, room.version++;   // (the host has nothing to say of this one: no tag)
+    coop_refresh(&changed);
+    tags(nullptr, "checking", nullptr, "direct");
+    room.member[2].path = HOS_COOP_PATH_DIRECT, room.member[3].accepted = 0, room.version++;   // (not accepted: no tag, whatever the path says)
+    coop_refresh(&changed);
+    tags(nullptr, "checking", "direct", nullptr);
+    opts.coop_direct = 0;   // (the row Off: the list is as it was before the row)
+    tags(nullptr, nullptr, nullptr, nullptr);
+    opts.coop_direct = 2;
+    tags(nullptr, "checking", "direct", nullptr);
+}
 #ifdef COOP_MENU_REAL_ENGINE
 static void check_charter_notice(const char* name) {
     MkwVkCoopView before{}, after{};
@@ -397,6 +518,7 @@ static void check_menu_case(const char* name) {
     if (!std::strcmp(name, "help")) check_accept_help();
     else if (!std::strcmp(name, "presence")) check_presence_accept();
     else if (!std::strcmp(name, "footer")) check_rules_footer();
+    else if (!std::strcmp(name, "direct")) check_direct();
 #ifdef COOP_MENU_REAL_ENGINE
     else if (!std::strcmp(name, "admission") || !std::strcmp(name, "removal") || !std::strcmp(name, "pools") ||
              !std::strcmp(name, "charter-rules") || !std::strcmp(name, "admission-rules") || !std::strcmp(name, "admission-pools"))
@@ -416,11 +538,13 @@ int main(int argc, char** argv) {
     digits.pad_chars = [](const TextField&) { return "0123456789"; };
     CHECK(edit_prompts(digits, true) == (text_prompts | (1u << ui::kRemoveChar) | (1u << ui::kUpDown) | (1u << ui::kAddChar)));
     // ---- the rows by the room's state ----
-    CHECK(kRows == 3 + kCoopRows);   // Restart, actions, labels and notices
+    CHECK(kRows == 4 + kCoopRows);   // Restart, actions, labels, Direct connections and notices
     for (const Row& r : rows) {
         if (r.tab != TAB_COOP) continue;
         CHECK(r.help && std::strlen(r.help) > 20);
-        if (r.value) {
+        if (r.value == &opts.coop_direct) {   // (its own checks: check_direct; not shown while co-op is off)
+            CHECK(r.lo == 0 && r.hi == 2 && !r.restart && !coop_row_shown(r, coop_now));
+        } else if (r.value) {
             CHECK((r.value == &opts.coop_labels || r.value == &opts.coop_notices) && r.lo == 0 && r.hi == 2 && !r.restart);
             CHECK(*r.value == (r.value == &opts.coop_labels ? 1 : 2) && coop_row_shown(r, coop_now));
         } else CHECK(coop_kind(r) >= 0);
@@ -692,7 +816,7 @@ int main(int argc, char** argv) {
     coop_press(row(kCoopKit)); room.kit_token[50] = '3'; coop_refresh(&changed); CHECK(!pending);
     room.temporary_save = 0; CHECK(!coop_row_shown(row(kCoopKit), room));
     std::puts("PASS: the Co-op tab's rows by the room's state, its presses, its fields and its selection; the rules' words");
-    for (const char* name : {"members", "identity", "rules", "combined", "other", "rejected", "help", "footer", "presence"}) check_menu_case(name);
+    for (const char* name : {"members", "identity", "rules", "combined", "other", "rejected", "help", "footer", "presence", "direct"}) check_menu_case(name);
 #ifdef COOP_MENU_REAL_ENGINE
     for (const char* name : {"admission", "removal", "pools", "charter-rules", "admission-rules", "admission-pools"}) check_menu_case(name);
 #endif
@@ -761,6 +885,18 @@ int coop_server_parse(const char *text, char *host, size_t cap, uint16_t *port) 
     if (!*text || strpbrk(text, " /@")) return 0;
     host[0] = 0, *port = 24680;
     return 1;
+}
+/* (the path layer's view of each pair, and the Direct connections row's setter, stubbed: what the tab gets and asks) */
+static CoopPathInfo path_state[COOP_MAX_MEMBERS + 1];
+static int path_valid, direct_sets, direct_last = -1, direct_ok = 1;
+int coop_path_info(int member, CoopPathInfo *out) {
+    if (!path_valid || member < 1 || member > COOP_MAX_MEMBERS) return 0;
+    *out = path_state[member];
+    return 1;
+}
+int coop_set_direct_mode(int mode) {
+    direct_sets++, direct_last = mode;
+    return direct_ok && mode >= COOP_DIRECT_OFF && mode <= COOP_DIRECT_ON;
 }
 /* (progress sync, stubbed: its offer, acceptance, remedies and the pools' list, as host/oot_coop.c gives them) */
 static CoopOffer sync_offer;
@@ -941,10 +1077,33 @@ static void real(void) {
     snprintf(sync_offer.member[0].key, sizeof sync_offer.member[0].key, "a9e0-31c7-6d58-f2b4");
     hos_coop_menu_view(&v);
     CHECK(v.offer == 77 && !v.accepted && !strcmp(v.member[0].key, "a9e0-31c7-6d58-f2b4") && !v.member[0].accepted);
+    /* (the path layer's word for a member: not for one this player has not accepted, even when the layer has a state for it) */
+    path_valid = 1, path_state[1].state = COOP_PATH_DIRECT, path_state[2].state = COOP_PATH_DIRECT;
+    hos_coop_menu_view(&v);
+    CHECK(!v.member[0].accepted && v.member[0].path == HOS_COOP_PATH_NONE && v.member[1].path == HOS_COOP_PATH_NONE);
     CHECK(!hos_coop_menu_command(HOS_COOP_CMD_ACCEPT, NULL, 78) && hos_coop_menu_command(HOS_COOP_CMD_ACCEPT, NULL, 77) && accepted_token == 77);
     sync_offer.accepted = 1, sync_maker = 1;
     hos_coop_menu_view(&v);
     CHECK(v.accepted && v.member[0].accepted && !v.member[1].accepted && v.remedies);
+    {   /* (accepted: the state of the pair, by words: found or not found, being looked for or tried, waiting is the relay's) */
+        static const struct { int state, tag; } map[] = {
+            {COOP_PATH_RELAY, HOS_COOP_PATH_RELAY},     {COOP_PATH_GATHER, HOS_COOP_PATH_CHECKING}, {COOP_PATH_CHECK, HOS_COOP_PATH_CHECKING},
+            {COOP_PATH_DIRECT, HOS_COOP_PATH_DIRECT},   {COOP_PATH_WAIT, HOS_COOP_PATH_RELAY},      {COOP_PATH_SUSPECT, HOS_COOP_PATH_CHECKING},
+            {COOP_PATH_SUSPECT + 1, HOS_COOP_PATH_NONE}, {-1, HOS_COOP_PATH_NONE}};
+        for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++) {
+            path_state[1].state = map[i].state, path_state[2].state = COOP_PATH_DIRECT;
+            hos_coop_menu_view(&v);
+            CHECK(v.member[0].accepted && v.member[0].path == map[i].tag);
+            CHECK(v.member[1].self && v.member[1].path == HOS_COOP_PATH_NONE);   /* (yourself: no pair) */
+        }
+        path_state[1].state = COOP_PATH_DIRECT, path_valid = 0;   /* (no path layer, or none in this room: coop_direct is off, no backend is linked) */
+        hos_coop_menu_view(&v);
+        CHECK(v.member[0].accepted && v.member[0].path == HOS_COOP_PATH_NONE);
+        path_valid = 1;
+        hos_coop_menu_view(&v);
+        CHECK(v.member[0].path == HOS_COOP_PATH_DIRECT);
+        path_valid = 0;
+    }
     incompatible_member = 1; hos_coop_menu_view(&v); CHECK(v.member[0].pos_incompatible && !v.member[1].pos_incompatible);
     incompatible_member = 0;
     temporary = 1;
@@ -979,6 +1138,14 @@ static void real(void) {
     CHECK(travel_asks == 1 && travel_member == 2 && !strcmp(travel_key, "1111-2222-3333-4444"));
     CHECK(!hos_coop_menu_command(HOS_COOP_CMD_GO_FRIEND, "x", 0) &&
           !hos_coop_menu_command(HOS_COOP_CMD_GO_FRIEND, "x", 9) && travel_asks == 1);
+    /* (the Direct connections row: the session follows at once, with the mode the row came to; a number that is no mode never reaches it) */
+    CHECK(hos_coop_menu_command(HOS_COOP_CMD_DIRECT, NULL, COOP_DIRECT_PROBE) && direct_sets == 1 && direct_last == COOP_DIRECT_PROBE);
+    CHECK(hos_coop_menu_command(HOS_COOP_CMD_DIRECT, NULL, COOP_DIRECT_ON) && direct_sets == 2 && direct_last == COOP_DIRECT_ON);
+    CHECK(hos_coop_menu_command(HOS_COOP_CMD_DIRECT, NULL, COOP_DIRECT_OFF) && direct_sets == 3 && direct_last == COOP_DIRECT_OFF);
+    CHECK(!hos_coop_menu_command(HOS_COOP_CMD_DIRECT, NULL, 3) && !hos_coop_menu_command(HOS_COOP_CMD_DIRECT, NULL, 0xffffffffu) && direct_sets == 3);
+    direct_ok = 0;   /* (HOS_COOP_DIRECT in the environment holds the setting for the run: the session says no) */
+    CHECK(!hos_coop_menu_command(HOS_COOP_CMD_DIRECT, NULL, COOP_DIRECT_ON) && direct_sets == 4);
+    direct_ok = 1;
     hos_coop_menu_view(&v); CHECK(!strcmp(v.travel_note, "Travel refused"));
     puts("PASS: the tab's commands reach the session and progress sync; its view of the room");
 }
@@ -1022,6 +1189,7 @@ static void demo(void) {
     CHECK(v.state == HOS_COOP_STATE_JOINED && v.n == 3 && v.member[0].maker && !v.member[0].self && v.member[2].self && v.offer);
     CHECK(!strcmp(v.code, "K7XG2M-RTB9DH-W4PZ5N"));
     CHECK(configures == 0 && commands == 0);   /* (the session never asked) */
+    CHECK(hos_coop_menu_command(HOS_COOP_CMD_DIRECT, NULL, COOP_DIRECT_PROBE) && direct_sets == 0);   /* (taken, and the session is no part of it) */
     puts("PASS: HOS_COOP_DEMO=1's made-up room through its states, the session never started");
 }
 int main(int argc, char **argv) {
@@ -1071,7 +1239,7 @@ def main():
     p.add_argument("--source-root", type=Path, default=ROOT,
                    help="production checkout; the fixture always comes from this test driver")
     charter_cases = ("admission", "removal", "pools", "charter-rules", "admission-rules", "admission-pools")
-    p.add_argument("--menu-case", choices=("all", "members", "identity", "rules", "combined", "other", "rejected", "help", "footer", "presence") + charter_cases,
+    p.add_argument("--menu-case", choices=("all", "members", "identity", "rules", "combined", "other", "rejected", "help", "footer", "presence", "direct") + charter_cases,
                    default="all", help="run one menu regression; charter cases include the actual signed engine and host view")
     a = p.parse_args()
     root = a.source_root.resolve()
@@ -1093,6 +1261,15 @@ def main():
     help_text = re.findall(r"help_box\(c,.*?selr\.name, (.*?), hint,", draw, re.S)
     if len(help_text) != 2:
         raise SystemExit("FAIL: expected the narrow and wide help boxes in draw_options")
+    # (Direct connections: the arrows' own wrap and the call that tells the host, as set_row has them: the fixture runs those lines)
+    set_row = block(menu, "void set_row(")
+    wraps = re.findall(r"^[ \t]*\*r\.value = v > r\.hi \? r\.lo : v < r\.lo \? r\.hi : v;.*$", set_row, re.M)
+    hooks = re.findall(r"^[ \t]*if \(r\.value == &opts\.coop_direct\) coop_direct_apply\(\);.*$", set_row, re.M)
+    if not wraps or len(hooks) != 1:
+        raise SystemExit("FAIL: set_row: the arrows' wrap, and one call that tells the host the Direct connections row's new mode (coop_direct_apply)")
+    if set_row.index("if (keep) save();") > set_row.index(hooks[0]):
+        raise SystemExit("FAIL: set_row: the host is told before the file has the choice (a first start reads the file)")
+    wrap, hook = wraps[-1], hooks[0]
     cut = {
         "@@API@@": api_cut,
         "@@PIPELINE_CACHE_API@@": cache_api.group(0),
@@ -1118,6 +1295,8 @@ def main():
         "@@HELP_NARROW@@": help_text[0],
         "@@HELP_WIDE@@": help_text[1],
         "@@PROMPTS@@": between(draw, "    const bool confirms =", "    const float bar_top ="),
+        "@@WRAP@@": wrap,
+        "@@HOOK@@": hook,
     }
     source = MENU_FIXTURE
     for k, v in cut.items():
@@ -1160,7 +1339,7 @@ def main():
         # ---- the Room rules page against the engine: the rows as the source has them ----
         header = (root / "gpu/vk/vk_menu.h").read_text(encoding="utf-8")
         order = re.findall(r'\{&opts\.(\w+), "(\w+)"\}', between(menu, "} coop_options[] = {", "};"))
-        for name in ("coop_labels", "coop_notices"):
+        for name in ("coop_labels", "coop_notices", "coop_direct"):
             assert (name, name) in order
             order.remove((name, name))  # local display choices are not signed progress categories
         if len(order) != 8 or order[0] != ("coop", "coop"):
@@ -1190,7 +1369,7 @@ def main():
                         "int (*coop_chat)(int command, const char *text, uint32_t number);"]:
         raise SystemExit("FAIL: vk_api.h: combined co-op callbacks must follow options_path in host initializer order")
     if version != 34:
-        raise SystemExit("FAIL: vk_api.h: combined co-op interface uses API 30 (main's number in this carry: the line's own 29 is absorbed into main's 30)")
+        raise SystemExit("FAIL: vk_api.h: the members' path tag and HOS_COOP_CMD_DIRECT are API 30")
     need(backend, r"host_take_text, hos_options_file, hos_coop_menu_view, hos_coop_menu_command, hos_coop_menu_feature,\s*hos_coop_overlay_snapshot,\s*hos_coop_feed, hos_coop_chat_command,\s*\};",
          "rx_backend.c: vk_host does not end with the combined co-op callbacks")
     need(menu, r"TAB_DEBUG = 4,[^\n]*\n\s*TAB_COOP = 5,[^\n]*\n\s*TAB_COUNT = 6,", "vk_menu.cpp: the Co-op tab is not the strip's last")
@@ -1240,6 +1419,22 @@ def main():
     need(block(menu, "void menu_init() {"), r'!strcmp\(line, "coop_name"\) \|\| !strcmp\(line, "coop_server"\).*'
          r'host->coop_command\(HOS_COOP_CMD_NAME, coop_name_field\.text, 0\)', "menu_init: the saved name and relay are not read")
     need(block(menu, "void draw_options(ui::Ctx& c) {"), r"if \(cur_tab == TAB_COOP\) \{.*?draw_coop_rows\(", "draw_options: no Co-op layout")
+    # ---- the Direct connections row and the members' path tags (API 30) ----
+    member_type = between(api, "typedef struct MkwVkCoopMember {", "} MkwVkCoopMember;")
+    need(member_type, r"uint8_t pos_incompatible;[^\n]*\n\s*uint8_t path;", "vk_api.h: MkwVkCoopMember's path tag does not come last, after pos_incompatible")
+    need(api, r"enum \{ HOS_COOP_PATH_NONE, HOS_COOP_PATH_RELAY, HOS_COOP_PATH_DIRECT, HOS_COOP_PATH_CHECKING \};", "vk_api.h: no HOS_COOP_PATH_* words for the tag")
+    need(api, r"HOS_COOP_CMD_KIT_ACCEPT = 14,\s*(?:/\*(?:(?!\*/).)*\*/\s*)?HOS_COOP_CMD_DIRECT = 15 \};", "vk_api.h: HOS_COOP_CMD_DIRECT is not the command after the kit's")
+    need(block(menu, "bool row_fixed("), r'value == &opts\.coop_direct && getenv\("HOS_COOP_DIRECT"\)',
+         "row_fixed: HOS_COOP_DIRECT in the environment does not hold the Direct connections row (host/coop.c reads it over the file's)")
+    need(block(menu, "void menu_init() {"), r'if \(const char\* e = getenv\("HOS_COOP_DIRECT"\)\) env_override\(&opts\.coop_direct, coop_direct_value\(e\)\);',
+         "menu_init: the environment's HOS_COOP_DIRECT is not the row for this run (env_override: the file keeps the player's)")
+    need(block(menu, "void save() {"), r'else if \(r\.value == &opts\.coop_direct\) \{[^}]*fprintf\(f, "coop_direct=%s\\n", coop_direct_word\(saved_value\(r\.value\)\)\);',
+         "save: the Direct connections row is not written as coop_direct=off|probe|on, the player's value")
+    need(block(menu, "bool coop_option_line("), r'!strcmp\(key, "coop_direct"\)\) return opts\.coop_direct = coop_direct_value\(text\), true;',
+         "coop_option_line: coop_direct= is not read as off, probe or on")
+    need(menu, r'\{&opts\.coop_direct, "coop_direct"\}', "vk_menu.cpp: coop_options does not name the row's key")
+    need(coop_draw, r"row_fixed\(r\.value\)", "draw_coop_rows: a row held by the environment is shown with arrows")
+    need(coop_draw, r"if \(const char\* path = coop_path_tag\(p\)\)", "draw_coop_rows: the member list does not show the path tag")
     print("PASS: the Co-op tab's wiring: the interface's coop_view and coop_command, the host's table, the strip, the Room "
           "rules page, the options file")
 

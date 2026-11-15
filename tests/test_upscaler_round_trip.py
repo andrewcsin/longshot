@@ -199,6 +199,7 @@ void mic_chosen() {}
 void samplers_changed() {}
 void temporal_reset_failure() {}
 void prompts_at_once(const Row&) {}
+void coop_direct_apply() {}   // (the Co-op tab's Direct connections row tells the host: not what this checks)
 /* STOPS */
 void apply_auto();
 /* PRESET */
@@ -436,7 +437,8 @@ def fixture(source):
         "OVERRIDES": unbroken(menu[menu.index("struct EnvOverride {"):menu.index("std::string ini_path() {")]),
         "LOAD": init[load_at:init.index("    first_start = !has_options;", load_at)],
         "SCALE": definition(menu, "int twelfths") + "\n" + definition(menu, "void game_size"),
-        "TEXT": definition(menu, "const char* tx_resolution") + "\n" + definition(menu, "const char* hn_resolution"),
+        "TEXT": definition(menu, "const char* tx_resolution") + "\n" + definition(menu, "const char* hn_resolution") + "\n" +
+                definition(menu, "const char* coop_direct_word"),   # (save() writes the Co-op tab's Direct connections row as a word)
         "WALK": block(menu, walk_at),
     }
     for marker, name in (("INI_KEY", "const char* ini_key"), ("SAVE", "void save"),

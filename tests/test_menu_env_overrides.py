@@ -92,6 +92,7 @@ Row rows[] = {
     {TAB_GRAPHICS, "Window scaling filter", &opts.upscale, 0, 2, 1, tx, ""},
     {TAB_GRAPHICS, "Sharpness", &opts.sharpness, 0, 100, 10, tx, ""},
     {TAB_GAMEPLAY, "Game speed", &opts.realtime, 0, 1, 1, tx, ""},
+    {TAB_COOP, "Direct connections", &opts.coop_direct, 0, 2, 1, tx, ""},
 };
 std::string ini_file;
 std::string ini_path() { return ini_file; }
@@ -148,6 +149,7 @@ int main(int argc, char** argv) {
     std::fclose(initial);
     // The player's own: pace off, Per frame, 75%, Bilinear, 3x, a size of their own
     opts.pace = 0, opts.realtime = 0, opts.resolution = 2, opts.upscale = 0, opts.framegen = 3;
+    opts.coop_direct = 1;   // (the Co-op tab's Direct connections: the player's Try direct, which HOS_COOP_DIRECT=on holds for this run)
     opts.output_res = parse_output("3000x1688");
     CHECK(opts.output_res == custom_index() && custom_index() == 7);   // (2048x1152, 1280x720 to 5120x2880, then the player's)
     setenv("RX_VK_PACE", "1", 1);
@@ -157,11 +159,13 @@ int main(int argc, char** argv) {
     setenv("RX_VK_FRAMEGEN_MULT", "4", 1);
     setenv("HOS_OUTPUT_RES", "2400x1350", 1);
     setenv("RX_VK_ASTC_RGBA8", "1", 1);
+    setenv("HOS_COOP_DIRECT", "on", 1);
     env_part();
     CHECK(opts.astc_rgba8 == 1);
     // This run follows the environment
     CHECK(opts.pace == 1 && opts.realtime == 1 && opts.resolution == 0 && opts.upscale == 2 && opts.framegen == 4);
     CHECK(output_at(opts.output_res).w == 2400 && output_at(opts.output_res).h == 1344);
+    CHECK(opts.coop_direct == 2);   // (the environment's, as host/coop.c reads it over the file's)
     // An unrelated row changed and saved: the file keeps the player's values
     coop_name_field = {5, "Alice"}, coop_relay_field = {9, "localhost"};
     opts.sharpness = 40;
@@ -175,6 +179,7 @@ int main(int argc, char** argv) {
     CHECK(has("upscaling=0\n"));
     CHECK(has("frame_generation=3\n"));
     CHECK(has("output_res=3000x1688\n"));
+    CHECK(has("coop_direct=probe\n") && !has("coop_direct=on\n"));   // (the words host/coop.c reads, the player's)
     CHECK(opts.pace == 1 && opts.framegen == 4);   // (and the run still has the environment's)
     // The player changes an overridden row: theirs from then on, also when it comes back to the environment's value
     opts.pace = 0;
@@ -229,7 +234,7 @@ def fixture(source):
     env_to = init.index("restart_init();", env_from)
     env = init[env_from:env_to]
     for name in ("RX_VK_FRAMEGEN_MULT", "RX_VK_PACE", "RX_VK_UPSCALE", "HOS_REALTIME_STEP", "HOS_DYNRES", "HOS_OUTPUT_RES",
-                 "RX_VK_ASTC_RGBA8"):
+                 "RX_VK_ASTC_RGBA8", "HOS_COOP_DIRECT"):
         if '"%s"' % name not in env:
             raise SystemExit("menu_init no longer reads %s with the other overrides" % name)
     if re.search(r"opts\.\w+\s*=", env):
@@ -239,7 +244,8 @@ def fixture(source):
         "/* TABS */": tabs.group(0),
         "/* ROW */": row.group(0),
         "/* OUTPUTS */": output_engine(source, "dm::Size size_of(Out o)"),   # (the output module's, #1633)
-        "/* INI_KEY */": definition(menu, "const char* ini_key"),
+        "/* INI_KEY */": definition(menu, "const char* ini_key") + "\n" + definition(menu, "int coop_direct_value") + "\n" +
+                         definition(menu, "const char* coop_direct_word"),
         "/* SAVE */": unbroken(menu[helpers_from:menu.index("std::string ini_path() {")]) + save,
         "/* ENV */": env,
     }

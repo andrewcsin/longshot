@@ -215,6 +215,22 @@ static void friend_information(MkwVkCoopMember *m, const CoopRules *rules) {
     if (permissions & COOP_PRESENCE_HEALTH) m->health_q = pose.health_q, m->max_health_q = pose.max_health_q;
 }
 
+/* The word the tab shows beside an accepted member (gpu/vk/vk_api.h's HOS_COOP_PATH_*; docs/coop.md, "The Co-op tab"): direct when a
+   direct path was found and proven; checking while one is looked for (addresses gathered, then tried) or one that went quiet is
+   looked at again (suspect: the messages then go both ways); relay in every other state: none yet, none made (the member's relay is
+   on its PC), or one that failed and waits to try again (the relay carries the messages meanwhile, for 10 to 120 s: not checking) */
+static uint8_t path_tag(int state) {
+    switch (state) {
+    case COOP_PATH_RELAY:
+    case COOP_PATH_WAIT: return HOS_COOP_PATH_RELAY;
+    case COOP_PATH_GATHER:
+    case COOP_PATH_CHECK:
+    case COOP_PATH_SUSPECT: return HOS_COOP_PATH_CHECKING;
+    case COOP_PATH_DIRECT: return HOS_COOP_PATH_DIRECT;
+    default: return HOS_COOP_PATH_NONE;
+    }
+}
+
 void hos_coop_menu_view(MkwVkCoopView *out) {
     memset(out, 0, sizeof *out);
     if (demo_on()) {
@@ -280,6 +296,12 @@ void hos_coop_menu_view(MkwVkCoopView *out) {
                                                        !offer.member[j].removed && !offer.member[j].accepted_as[0]);
                 }
     }
+    /* (the path layer's word for each friend this player accepted: none while coop_direct is off, there is no layer then) */
+    for (int k = 0; k < out->n; k++) {
+        CoopPathInfo path;
+        if (out->member[k].accepted && coop_path_info(out->member[k].id, &path))
+            out->member[k].path = path_tag(path.state);
+    }
     CoopRules presented_rules;
     uint32_t presented_members = 0;
     if (hos_oot_coop_presentation(&presented_rules, &presented_members))
@@ -303,6 +325,8 @@ void hos_coop_menu_status(char *out, size_t cap) {
 }
 
 int hos_coop_menu_command(int cmd, const char *text, uint32_t number) {
+    if (cmd == HOS_COOP_CMD_DIRECT)   /* (a number that is no mode never reaches the session; the made-up room has none) */
+        return number <= COOP_DIRECT_ON && (demo_on() || coop_set_direct_mode((int)number));
     if (cmd == HOS_COOP_CMD_NAME || cmd == HOS_COOP_CMD_SERVER) {
         char host[160];
         uint16_t port = 0;

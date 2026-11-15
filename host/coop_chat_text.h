@@ -42,8 +42,9 @@ static inline unsigned coop_text_next(const uint8_t *in, size_t n, uint32_t *poi
    No truncation can split a code point. Empty/space-only messages refuse. */
 static inline size_t coop_text_clean(char *out, size_t cap, const uint8_t *in, size_t n) {
     size_t used = 0;
-    if (!out || !cap || !in || n >= cap) return 0;
-    out[0] = 0;
+    if (!out || !cap) return 0;
+    out[0] = 0;   /* a refusal of any kind leaves an empty string, never what the caller's buffer held */
+    if (!in || n >= cap) return 0;
     for (size_t i = 0; i < n;) {
         uint32_t c;
         const unsigned consumed = coop_text_next(in + i, n - i, &c);

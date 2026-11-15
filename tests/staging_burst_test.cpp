@@ -47,6 +47,8 @@ void destroy_buffer(VkBuffer b, VmaAllocation a) {
 void logf(const char*, ...) {}
 enum LogLevel : int { log_error, log_warn, log_info, log_debug, log_trace };
 void logf_at(LogLevel, const char*, ...) {}
+// (texture_frame's: Linux memory pressure is on, and it has just begun; the cases set them)
+bool linux_pressed = false, linux_entered_pressure = false;
 
 /* ACTUAL */
 
@@ -102,6 +104,21 @@ int run(int argc, char** argv) {
         frame({60 * MB, 60 * MB, 60 * MB, 60 * MB, 60 * MB, 60 * MB});
         frame({});
         require(held() == 256 * MB, "256 MB kept between loads: no more than that after a load");
+    } else if (test == "pressure") {
+        // Linux memory pressure: an idle arena goes after 5 s, not 30, and when the pressure begins the idle ones go at
+        // once, the ones a load used a moment ago too
+        for (int i = 0; i < 20; i++) frame({1 * MB});
+        for (int i = 0; i < 70; i++) frame({});
+        require(arenas.size() == 1, "the load over: one arena kept");
+        linux_pressed = true;
+        for (int i = 0; i < 6; i++) frame({}, 1000);
+        require(arenas.empty(), "under memory pressure, nothing staged for 5 s: none kept");
+        linux_pressed = false;
+        for (int i = 0; i < 20; i++) frame({1 * MB});
+        require(arenas.size() == 2, "two arenas taking turns again");
+        linux_entered_pressure = true;
+        frame({});
+        require(arenas.empty(), "the pressure begins: the idle arenas go at once");
     } else {
         require(false, "a known case");
     }

@@ -60,7 +60,7 @@ def main():
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
                         "-I" + str(a.headers), str(cpp), "-o", str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith("RX_VK_STAGING_")}
-        for case in ("consecutive", "settles", "cap", "big", "keep256"):
+        for case in ("consecutive", "settles", "cap", "big", "keep256", "pressure"):
             subprocess.run([str(exe), case], check=True, timeout=15, env=env)
         for case in ("consecutive", "cap", "big"):   # (the switch back)
             subprocess.run([str(exe), case], check=True, timeout=15, env={**env, "RX_VK_STAGING_BURST_S": "0"})

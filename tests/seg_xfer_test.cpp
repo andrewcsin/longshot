@@ -302,6 +302,7 @@ struct DeviceStub {
     VkDevice device = handle<VkDevice>(0xD0);
     VkPhysicalDeviceProperties props{};
     bool mesh_shader = true;
+    bool mesh_fallback = false;   // (MeshCountDraws: mesh_convert_bytes asks it of a count draw; this model's cases have none)
 } dev;
 
 // ---- vk_replay.cpp's cases ----
@@ -566,12 +567,14 @@ struct Program {
     bool fallback_task = false;
     uint32_t fallback_task_threads = 1;
     std::vector<VkPipeline> fallback_compute;
+    std::atomic<int> compute_state{2};   // (fallback_pipelines_ready's: built)
 };
 struct DescWriterStub { const Program* prog = nullptr; } desc_writer;
 DescWriterStub& dw() { return desc_writer; }
 struct FallbackBuffers {
     VkBuffer records = VK_NULL_HANDLE, payload = VK_NULL_HANDLE;
     uint64_t records_address = 0, payload_address = 0;
+    uint64_t area_words = 0;   // (MeshCountDraws: the records area's words, in the header's word 10)
 } fb_buffers;
 bool fallback_buffers_of(const Program&, FallbackBuffers*& f) { f = &fb_buffers; return true; }
 bool fallback_pipelines_ready(Program&) { return true; }
@@ -582,8 +585,21 @@ uint64_t fallback_buffer_address(VkBuffer b) {
 }
 uint64_t fallback_indirect_input = 0, fallback_payload_address = 0, fallback_records_address = 0;
 VkBuffer fallback_draw_records = VK_NULL_HANDLE;
+uint64_t fallback_draw_offset = 0;   // (MeshCountDraws: the draw commands' place and number, and the pushed draw index)
+uint32_t fallback_draw_count = 1, fallback_draw_id = 0;
 namespace Shader::Backend::SPIRV {
-constexpr uint32_t MESH_FALLBACK_CAPACITY = 1024, MESH_FALLBACK_DISPATCH_WORD = 5, MESH_FALLBACK_HEADER_WORDS = 8;
+constexpr uint32_t MESH_FALLBACK_CAPACITY = 1024, MESH_FALLBACK_DISPATCH_WORD = 5, MESH_FALLBACK_CENSUS_WORD = 8,
+                   MESH_FALLBACK_AREA_WORD = 10, MESH_FALLBACK_HEADER_WORDS = 16;
+}
+// (MeshCountDraws' log-only counters: vk_draw.cpp's MeshTally and the census row, none here)
+enum MeshLost : int { kLostRecords, kLostRewrite, kLostDescriptors, kLostBuffers, kLostCompiling, kLostRefused, kLostArena,
+                      kLostConverted, kLostBind };
+void mesh_lost(MeshLost) {}
+struct { std::atomic<int64_t> groups_past{0}; } mesh_tally;
+uint64_t mesh_census_row(const Program&) { return 0; }
+bool fallback_record_count(VkCommandBuffer, Program&, const DrawArgs&, FallbackBuffers&) {   // (tests/test_mesh_count_fallback.py's)
+    rec("fallback count draw");
+    return true;
 }
 bool bind_descriptors(VkCommandBuffer, VkPipelineBindPoint, const Program&) { rec("bind descriptors"); return true; }
 void push_constants(VkCommandBuffer, const Program&, const void*, uint32_t) {

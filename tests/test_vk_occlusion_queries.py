@@ -222,6 +222,8 @@ void gpu_copies() {
 struct Program { bool fallback_task = false; } prog;
 uint32_t task_batch = 0;
 uint32_t fallback_task_groups(const Program&) { return task_batch; }
+struct { std::atomic<long long> batched{0}, batches{0}; } mesh_tally;   // (MeshCountDraws: log-only)
+thread_local bool mesh_in_batch = false;
 #define SKIP_HERE() return
 // (longshot, vk_internal.h: after a task batch's draw, whose admission may have begun a new recording, the command buffer to go on
 // with; counted: one ask per batch draw)

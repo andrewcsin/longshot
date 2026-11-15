@@ -74,6 +74,8 @@ struct DrawArgs { bool indirect = true; int groups[3]{1, 1, 1}; int first_task =
 enum OccNotBegun { kOccTaskBatches };   // (vk_draw.cpp's occlusion query guard: the task batches leave it unbegun)
 struct OccGuard { OccGuard(int, const DrawArgs&) {} void drop(OccNotBegun) {} };
 int fallback_task_groups(const Program&) { std::abort(); }
+struct { std::atomic<long long> batched{0}, batches{0}; } mesh_tally;   // (MeshCountDraws: log-only)
+thread_local bool mesh_in_batch = false;
 void draw(int, NvnState&, const DrawArgs&) { std::abort(); }
 Program* current;
 PipeEntry pipe_entry;

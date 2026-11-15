@@ -95,6 +95,7 @@
 #include "drawid_direct.h"   // (DrawIdDirect: on MoltenVK a direct draw of a program reading the draw index drawn as one indirect record)
 #include "provoking.h"   // (ProvokingFirst: draws depending on the provoking vertex, on a device without provokingVertexLast)
 #include "fan_key.h"   // (FanKey: on MoltenVK, fans and other triangle draws against the static topology of the pipeline they bind)
+#include "mesh_area.h"     // (MeshCountDraws: the mesh fallback's records area, grown on demand within the allowance)
 #include "fan_indirect.h"   // (FanIndirect: on MoltenVK, the indirect fan draws of more than one record)
 #include "quad_draws.h"   // (IndirectQuads: the triangles a quad becomes)
 
@@ -6306,6 +6307,8 @@ const char* checkpoint_kind(char c) {
 
 thread_local uint64_t fallback_payload_address = 0, fallback_records_address = 0;   // (the draw's fallback buffers)
 thread_local uint64_t fallback_indirect_input = 0;
+// (MeshCountDraws) the draw index a fallback stage reads (emit_spirv.h MESH_DRAW_ID_PUSH_OFFSET): 0, or record i of a count draw
+thread_local uint32_t fallback_draw_id = 0;
 
 /// (TexelDesc) A program's presence words (Program::presence_words of them) pushed at PRESENCE_PUSH_OFFSET, after the 88 bytes: a
 /// dispatch's from the build it just made (dw()), a draw's from its graphics build (gfx_presence_built, which a dispatch in between
@@ -6358,10 +6361,11 @@ void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, ui
         const uint64_t firsts = mesh_args_address + 12;
         std::memcpy(data + Shader::Backend::SPIRV::MESH_FIRST_PUSH_OFFSET, &firsts, 8);
     }
-    if (p.fallback) {   // (the fallback's records and payloads, pushed as addresses)
+    if (p.fallback) {   // (the fallback's records and payloads, pushed as addresses, and its draw index: MeshCountDraws)
         std::memcpy(data + Shader::Backend::SPIRV::MESH_FALLBACK_PAYLOAD_PUSH_OFFSET, &fallback_payload_address, 8);
         std::memcpy(data + Shader::Backend::SPIRV::MESH_FALLBACK_RECORDS_PUSH_OFFSET, &fallback_records_address, 8);
         std::memcpy(data + Shader::Backend::SPIRV::MESH_FALLBACK_INDIRECT_INPUT_PUSH_OFFSET, &fallback_indirect_input, 8);
+        std::memcpy(data + Shader::Backend::SPIRV::MESH_DRAW_ID_PUSH_OFFSET, &fallback_draw_id, 4);
     }
     if (p.uses_render_area && at) {
         // (at the block's own offset, 0, as Eden pushes it: the SPIR-V back end declares RenderAreaInfo at offset 0,
@@ -8860,10 +8864,21 @@ bool mesh_args_rewrite_on() {
     static const bool v = getenv("RX_VK_MESH_ARGS") && atoi(getenv("RX_VK_MESH_ARGS")) != 0;
     return v;
 }
+/// (MeshCountDraws) The bytes a mesh count draw on the fallback reads of its records (fallback_record_count; draw_demands too): its
+/// maxDrawCount records, each with its count word and the first its task reads (word 1): {count, first}, 8 bytes, at its stride
+/// (8 when the game gives none, as mesh_convert_bytes)
+uint64_t fallback_count_bytes(const DrawArgs& d) {
+    const uint64_t m = (uint64_t)std::max(d.max, 1), stride = d.stride > 0 ? (uint64_t)d.stride : 8;
+    return (m - 1) * stride + std::max<uint64_t>(8, 4 * (mesh_count_word() + 1));
+}
 uint64_t mesh_convert_bytes(const DrawArgs& d) {   // (mesh_indirect_convert's read of the records, the resolver's too; 0: it does not run)
     static const bool raw = getenv("RX_VK_MESH_IND_RAW") && atoi(getenv("RX_VK_MESH_IND_RAW")) != 0;
-    static const uint32_t word = getenv("RX_VK_MESH_IND_COUNT_WORD") ? (uint32_t)atoi(getenv("RX_VK_MESH_IND_COUNT_WORD")) & 3 : 0;
+    const uint32_t word = mesh_count_word();
     if (raw || mesh_args_rewrite_on() || !d.mesh || !d.indirect) return 0;
+    // (MeshCountDraws) a count draw where every mesh program takes the fallback (no mesh shaders): fallback_record_count rewrites
+    // its records itself, every one of them. Where only task programs do (Navi 21/22 on Windows) the program decides, after this:
+    // the ring's records are made, and a fallback program's count draw leaves them unused
+    if (d.count_addr && dev.mesh_fallback) return 0;
     const uint32_t n = (uint32_t)std::clamp(d.max, 1, 4096), stride = d.stride > 0 ? (uint32_t)d.stride : 8;
     return (uint64_t)(n - 1) * stride + 4 * (word + 1);
 }
@@ -9138,6 +9153,193 @@ uint32_t mesh_args_take(uint32_t n) {   // (n entries of the ring, never entry 0
     return at + 1;
 }
 
+// ---- (longshot, MeshCountDraws: reports/2026-11-14-mesh-gap.md section 2) The mesh draws, counted for the frame statistics
+// (draw_mesh_report): the game's by kind (direct, indirect, with a count), those drawn by path (native, the compute fallback), the
+// direct task draws split into batches, count draws' maxDrawCount, the draws left out by reason, and on the fallback what its stages
+// cut on the GPU: the census (emit_spirv.h MESH_FALLBACK_CENSUS_WORD), a row a program in host memory that a fallback stage's atomics
+// reach by address, only where it cut something. Log-only: what is drawn does not change ----
+namespace {
+enum MeshLost : int {
+    kLostRecords, kLostRewrite, kLostDescriptors, kLostBuffers, kLostCompiling, kLostRefused, kLostArena, kLostConverted, kLostBind,
+    kLostHeld, kMeshLostReasons
+};
+const char* const kMeshLostNames[kMeshLostReasons] = {
+    "count draws whose records or count were not bound", "count draws whose records were not rewritten",
+    "descriptors built for another program", "no records or payload buffer", "compute pipelines compiling", "compute pipelines refused",
+    "no arena room", "no converted arguments", "descriptors not bound", "a depth-only draw held behind its colour draw"};
+struct MeshTally {
+    std::atomic<int64_t> kind[3]{};               // (the game's mesh draws: direct, indirect, with a count)
+    std::atomic<int64_t> drawn[2]{};              // (drawn: native, through the fallback)
+    std::atomic<int64_t> batched{0}, batches{0};  // (direct task draws on the fallback split into batches, and the batches)
+    std::atomic<int64_t> past_ring{0};            // (native count draws whose maxDrawCount passes the 4096 records converted)
+    std::atomic<int64_t> groups_past{0};          // (direct mesh-only fallback draws with more workgroups than the capacity)
+    std::atomic<int64_t> count_dispatches{0};     // (the rewrite's dispatches for the fallback's count draws: fallback_record_count)
+    std::atomic<uint64_t> max_sum{0}, max_most{0};   // (count draws' maxDrawCount)
+    std::atomic<int64_t> lost[kMeshLostReasons]{};
+};
+MeshTally mesh_tally;
+thread_local bool mesh_in_batch = false;   // (in draw()'s batches of a direct task draw: the game's draw is counted once)
+void mesh_lost(MeshLost why) { mesh_tally.lost[why]++; }
+void mesh_count(const DrawArgs& d) {
+    if (!d.mesh || mesh_in_batch) return;
+    MeshTally& t = mesh_tally;
+    t.kind[d.count_addr ? 2 : d.indirect ? 1 : 0]++;
+    if (!d.count_addr) return;
+    const uint64_t m = (uint64_t)std::max(d.max, 1);
+    t.max_sum += m;
+    for (uint64_t was = t.max_most.load(std::memory_order_relaxed); m > was && !t.max_most.compare_exchange_weak(was, m);) {
+    }
+}
+// (the census: kCensusRows rows of MESH_CENSUS_ROW_WORDS words, a program each from row 1 in the order they first draw; row 0 takes
+// the programs past the table's end. Host memory, cached: read by draw_mesh_report. Made at the first fallback draw)
+constexpr uint32_t kCensusRows = 4096;
+struct MeshCensus {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VmaAllocation alloc = nullptr;
+    const uint32_t* words = nullptr;
+    uint64_t address = 0;
+    std::mutex mu;
+    std::map<std::pair<uint64_t, uint64_t>, uint32_t> rows;   // (mu: a program's key and variant, its row)
+    std::vector<uint64_t> keys = std::vector<uint64_t>(kCensusRows, 0);   // (mu: each row's program key)
+    std::vector<uint8_t> told = std::vector<uint8_t>(kCensusRows, 0);    // (draw_mesh_report's: rows whose cuts were named)
+    std::atomic<uint32_t> used{1};
+};
+MeshCensus& mesh_census() {
+    static MeshCensus c;
+    return c;
+}
+bool mesh_census_ready() {
+    static const bool ok = [] {
+        MeshCensus& c = mesh_census();
+        const uint64_t bytes = (uint64_t)kCensusRows * Shader::Backend::SPIRV::MESH_CENSUS_ROW_WORDS * 4;
+        void* mapped = nullptr;
+        if (!create_buffer_cached(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, c.buffer,
+                                  c.alloc, &mapped, false) ||
+            !mapped) {
+            if (c.buffer) destroy_buffer(c.buffer, c.alloc);
+            c.buffer = VK_NULL_HANDLE, c.alloc = nullptr;
+            logf("vk: mesh fallback census: its buffer was not made; the fallback's cuts are not counted");
+            return false;
+        }
+        std::memset(mapped, 0, bytes);
+        flush_mapped(c.alloc, bytes);
+        VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+        da.buffer = c.buffer;
+        c.address = vkGetBufferDeviceAddress(dev.device, &da);
+        c.words = (const uint32_t*)mapped;
+        return c.address != 0;
+    }();
+    return ok;
+}
+/// The device address of p's census row (0: no census)
+uint64_t mesh_census_row(const Program& p) {
+    if (!mesh_census_ready()) return 0;
+    thread_local const Program* last = nullptr;
+    thread_local uint64_t last_key = 0, last_address = 0;
+    if (&p == last && p.key == last_key) return last_address;
+    MeshCensus& c = mesh_census();
+    uint32_t row;
+    {
+        std::lock_guard lk(c.mu);
+        const auto [it, fresh] = c.rows.try_emplace({p.key, p.variant}, 0u);
+        if (fresh) {
+            const uint32_t next = c.used.load(std::memory_order_relaxed);
+            if (next < kCensusRows) it->second = next, c.keys[next] = p.key, c.used.store(next + 1, std::memory_order_release);
+        }
+        row = it->second;
+    }
+    last = &p, last_key = p.key;
+    last_address = c.address + (uint64_t)row * Shader::Backend::SPIRV::MESH_CENSUS_ROW_WORDS * 4;
+    return last_address;
+}
+/// (MeshCountDraws, mesh_area.h) The most words of records area a draw has needed so far (the census rows' MESH_CENSUS_RECORDS_NEED,
+/// whose GPU writes a fenced recording has made visible), read at most once a frame; 0 before any draw outgrew its area
+uint64_t mesh_area_need() {
+    static std::atomic<uint64_t> need{0}, frame{~0ull};
+    MeshCensus& c = mesh_census();
+    const uint64_t now = texture_frame_no();
+    if (!c.words || frame.exchange(now, std::memory_order_relaxed) == now) return need.load(std::memory_order_relaxed);
+    const uint32_t rows = std::min(c.used.load(std::memory_order_acquire), kCensusRows);
+    invalidate_mapped(c.alloc, (uint64_t)rows * Shader::Backend::SPIRV::MESH_CENSUS_ROW_WORDS * 4);
+    uint64_t most = need.load(std::memory_order_relaxed);
+    for (uint32_t r = 0; r < rows; r++)
+        most = std::max<uint64_t>(most, c.words[(size_t)r * Shader::Backend::SPIRV::MESH_CENSUS_ROW_WORDS +
+                                                Shader::Backend::SPIRV::MESH_CENSUS_RECORDS_NEED]);
+    need.store(most, std::memory_order_relaxed);
+    return most;
+}
+} // namespace
+
+void draw_mesh_report(const char* when, double frames) {
+    using namespace Shader::Backend::SPIRV;
+    const MeshTally& t = mesh_tally;
+    const int64_t k[3] = {t.kind[0].load(), t.kind[1].load(), t.kind[2].load()}, drawn[2] = {t.drawn[0].load(), t.drawn[1].load()};
+    if (!dev.mesh_fallback && !dev.task_mesh_fallback && !k[0] && !k[1] && !k[2]) return;
+    static int64_t l_k[3], l_drawn[2], l_batched, l_batches;
+    static uint64_t l_sum;
+    const int64_t batched = t.batched.load(), batches = t.batches.load();
+    const uint64_t sum = t.max_sum.load();
+    std::string lost;
+    for (int r = 0; r < kMeshLostReasons; r++)
+        if (const int64_t n = t.lost[r].load()) {
+            char b[128];
+            snprintf(b, sizeof b, "%s%lld %s", lost.empty() ? "" : ", ", (long long)n, kMeshLostNames[r]);
+            lost += b;
+        }
+    logf("vk: mesh draws (%s): %.1f a frame (%.1f direct, %.1f indirect, %.1f with a count), %.1f drawn native and %.1f through the "
+         "compute fallback; %.1f direct task draws a frame split into %.1f batches; count draws' maxDrawCount %.1f on average, %llu at "
+         "most; so far %lld direct, %lld indirect and %lld with a count, %lld native count draws past the 4096 records converted, %lld "
+         "direct mesh-only fallback draws past the slots, %lld rewrite dispatches for the fallback's count draws; left out so far: %s",
+         when, (k[0] + k[1] + k[2] - l_k[0] - l_k[1] - l_k[2]) / frames, (k[0] - l_k[0]) / frames, (k[1] - l_k[1]) / frames,
+         (k[2] - l_k[2]) / frames, (drawn[0] - l_drawn[0]) / frames, (drawn[1] - l_drawn[1]) / frames, (batched - l_batched) / frames,
+         (batches - l_batches) / frames, k[2] - l_k[2] ? (double)(sum - l_sum) / (double)(k[2] - l_k[2]) : 0.0,
+         (unsigned long long)t.max_most.load(), (long long)k[0], (long long)k[1], (long long)k[2], (long long)t.past_ring.load(),
+         (long long)t.groups_past.load(), (long long)t.count_dispatches.load(), lost.empty() ? "none" : lost.c_str());
+    for (int i = 0; i < 3; i++) l_k[i] = k[i];
+    l_drawn[0] = drawn[0], l_drawn[1] = drawn[1], l_batched = batched, l_batches = batches, l_sum = sum;
+    MeshCensus& c = mesh_census();
+    if (!c.words) return;   // (no fallback draw yet, or no census)
+    const uint32_t rows = std::min(c.used.load(std::memory_order_acquire), kCensusRows);
+    invalidate_mapped(c.alloc, (uint64_t)rows * MESH_CENSUS_ROW_WORDS * 4);   // (what the GPU's atomics wrote)
+    uint64_t total[MESH_CENSUS_ROW_WORDS]{};
+    int named = 0;
+    for (uint32_t r = 0; r < rows; r++) {
+        const uint32_t* w = c.words + (size_t)r * MESH_CENSUS_ROW_WORDS;
+        for (uint32_t i = 0; i < MESH_CENSUS_ROW_WORDS; i++)
+            total[i] = i == MESH_CENSUS_MOST_MESHLETS || i == MESH_CENSUS_RECORDS_NEED ? std::max<uint64_t>(total[i], w[i]) : total[i] + w[i];
+        bool any = false;
+        for (uint32_t i = 0; i < MESH_CENSUS_ROW_WORDS; i++) any |= w[i] != 0;
+        if (!any || c.told[r] || named >= 4) continue;
+        static std::atomic<int> told_programs{0};
+        if (told_programs++ >= 32) continue;
+        c.told[r] = 1, named++;
+        uint64_t key;
+        {
+            std::lock_guard lk(c.mu);
+            key = c.keys[r];
+        }
+        logf("vk: mesh fallback cuts in %s%016llx (so far, %s): %u mesh workgroups past task_cap in %u task workgroups (the most "
+             "one asked: %u), %u meshlets refused past the slots (%u task workgroups wholly past), %u mesh-only workgroups past the "
+             "slots, %u records past the area in %u workgroups (the most a draw needed: %u words of area)",
+             r ? "program " : "the programs past the census's rows, last ", (unsigned long long)key, when, w[MESH_CENSUS_CAPPED_MESHLETS],
+             w[MESH_CENSUS_CAPPED_TASKS], w[MESH_CENSUS_MOST_MESHLETS], w[MESH_CENSUS_SLOTS_PAST], w[MESH_CENSUS_TASKS_PAST],
+             w[MESH_CENSUS_MESH_PAST], w[MESH_CENSUS_RECORDS_PAST], w[MESH_CENSUS_GROUPS_UNFIT], w[MESH_CENSUS_RECORDS_NEED]);
+    }
+    logf("vk: mesh fallback cuts so far (the census, %u programs): %llu mesh workgroups past task_cap in %llu task workgroups (the "
+         "most one asked: %llu), %llu meshlets refused past the slots (%llu task workgroups wholly past), %llu mesh-only workgroups "
+         "past the slots, %llu records past the area in %llu workgroups (the most a draw needed: %llu words of area; it grows to it)",
+         rows - 1, (unsigned long long)total[MESH_CENSUS_CAPPED_MESHLETS], (unsigned long long)total[MESH_CENSUS_CAPPED_TASKS],
+         (unsigned long long)total[MESH_CENSUS_MOST_MESHLETS], (unsigned long long)total[MESH_CENSUS_SLOTS_PAST],
+         (unsigned long long)total[MESH_CENSUS_TASKS_PAST], (unsigned long long)total[MESH_CENSUS_MESH_PAST],
+         (unsigned long long)total[MESH_CENSUS_RECORDS_PAST], (unsigned long long)total[MESH_CENSUS_GROUPS_UNFIT],
+         (unsigned long long)total[MESH_CENSUS_RECORDS_NEED]);
+}
+
+/// A vertex stream bound earlier this submission, still the same buffer (a mirror made since, or a new submission, is not)
+bool vertex_bind_reuse(uint64_t addr, uint64_t size, uint64_t stamp, uint64_t cached_addr, uint64_t cached_size,
+                       uint64_t cached_stamp, int cached) {
+    return cached && addr && size && addr == cached_addr && size == cached_size && stamp == cached_stamp;
+}
 struct KeptVertex {
     uint64_t addr = 0, size = 0, stamp = 0;
     BufferRef ref{};
@@ -9158,11 +9360,19 @@ struct FallbackBuffers {
     VmaAllocation records_mem = nullptr, payload_mem = nullptr;
     uint64_t records_address = 0, payload_address = 0;
     uint64_t records_bytes = 0, payload_bytes = 0;
+    uint64_t area_words = 0;   // (MeshCountDraws: the records area's words past the header, the header's MESH_FALLBACK_AREA_WORD)
     bool warp_counters_cleared = false;   // (mma_layout.h mesh_fallback_shared_warp: its counters past the records, at zero once)
 };
 // (grown pairs stay: a command buffer recorded before the growth may still read them)
 TLS_OBJECT(fallback_buffers, std::vector<FallbackBuffers>)
-thread_local VkBuffer fallback_draw_records = VK_NULL_HANDLE;   // (the last fallback_record's: its header is the draw's command)
+// (the last fallback_record's draw commands, which draw() draws: its header's for a single draw; for a count draw (MeshCountDraws)
+// the arena's maxDrawCount commands, record i's covering the records its mesh workgroups took)
+thread_local VkBuffer fallback_draw_records = VK_NULL_HANDLE;
+thread_local uint64_t fallback_draw_offset = 0;
+thread_local uint32_t fallback_draw_count = 1;
+// (below, CountDraws': the rewrite of a count draw's records: cmd, args, at, stride, max_draws, cnt, layout, dispatches, out, why)
+bool count_rewrite_records(VkCommandBuffer, const BufferRef&, uint64_t, uint32_t, uint32_t, const BufferRef&, count_draws::Layout,
+                           std::atomic<int64_t>&, BufferRef&, const char**);
 
 uint32_t fallback_task_groups(const Program& p) {
     return Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY / std::max(1u, p.fallback_task_threads);
@@ -9177,38 +9387,78 @@ uint64_t fallback_buffer_address(VkBuffer buffer) {
 bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
     if (!p.fallback_vertices_per_workgroup || !p.fallback_record_words) return false;
     const uint64_t capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
-    // (the header, the draw's command, the allocator and the mesh dispatch, and then a fixed area every program takes records
-    // from, a primitive's corners at a time: only the primitives the mesh workgroups output, not a slot's worst case each.
-    // Slots a primitive could fill were ~650 MB for the floor grass's ~13900 slots; it outputs ~17 MB)
+    // (the header, the draw's command, the allocator and the mesh dispatch, and then an area every program takes records from, a
+    // primitive's corners at a time: only the primitives the mesh workgroups output, not a slot's worst case each. Slots a
+    // primitive could fill were ~650 MB for the floor grass's ~13900 slots; it outputs ~17 MB)
     // (and with mma_layout.h mesh_fallback_global_attributes, the attribute regions' pool past them: ~32 MB)
     // (and with mma_layout.h mesh_fallback_shared_warp or mesh_fallback_global_attributes, their counters past those:
     // emit_spirv.h WARP_COUNTER_BYTES, where the stages find them at MeshFallbackRecordsBytes())
+    // (MeshCountDraws: the area was a fixed 64 MB and what did not fit was not drawn; now it grows to the most a draw needed (the
+    // census, mesh_area.h), while the renderer's allowance holds it (vram_usage: on unified memory, unified_budget.h's). The pool,
+    // the counters and the line-after-line layout are addressed from the fixed area, so it stays MESH_FALLBACK_RECORD_WORDS there)
+    const uint64_t header = Shader::Backend::SPIRV::MESH_FALLBACK_HEADER_WORDS;
     const uint64_t warp_counters = Shader::Backend::SPIRV::MeshFallbackCounters() ? Shader::Backend::SPIRV::WARP_COUNTER_BYTES : 0;
-    const uint64_t records = (Shader::Backend::SPIRV::mesh_fallback_global_attributes
-                                  ? Shader::Backend::SPIRV::MESH_FALLBACK_POOL_OFFSET + Shader::Backend::SPIRV::MESH_FALLBACK_POOL_BYTES
-                                  : (uint64_t)(Shader::Backend::SPIRV::MESH_FALLBACK_HEADER_WORDS +
-                                               Shader::Backend::SPIRV::MESH_FALLBACK_RECORD_WORDS) * 4) + warp_counters;
-    // (the most a recording thread's records buffer takes: its size follows the switches only, and emit_spirv.h's static_assert
-    // keeps every layout under it)
-    if (records > Shader::Backend::SPIRV::MESH_FALLBACK_RECORDS_LIMIT) return false;
+    const bool fixed_area = Shader::Backend::SPIRV::MeshFallbackCounters() ||
+                            mesh_fallback_layout() == static_cast<uint32_t>(Shader::Backend::SPIRV::MeshFallbackLayout::Soa);
+    const uint64_t wanted = fixed_area ? Shader::Backend::SPIRV::MESH_FALLBACK_RECORD_WORDS : mesh_area::words_for(mesh_area_need());
+    uint64_t records = (header + wanted) * 4;   // (the header and the records area)
+    // (the buffer's bytes: those, and the pool or the counters past them where the switches add them)
+    const auto buffer_bytes = [&](uint64_t area) {
+        return (Shader::Backend::SPIRV::mesh_fallback_global_attributes
+                    ? Shader::Backend::SPIRV::MESH_FALLBACK_POOL_OFFSET + Shader::Backend::SPIRV::MESH_FALLBACK_POOL_BYTES
+                    : area) + warp_counters;
+    };
+    // (the most a recording thread's records buffer takes: the fixed layout's, which emit_spirv.h's static_assert keeps under the
+    // limit; the growing area is held by the renderer's allowance instead)
+    if (fixed_area && buffer_bytes(records) > Shader::Backend::SPIRV::MESH_FALLBACK_RECORDS_LIMIT) return false;
     // (the map, a slot a started mesh workgroup, and a payload a task workgroup, its threads' meshlets sharing it)
     const uint64_t threads = std::max(1u, p.fallback_task_threads);
     const uint64_t payload = p.fallback_task ? capacity * 4 + (capacity + threads - 1) / threads * (uint64_t)p.fallback_payload_words * 4 : 0;
     auto& sets = fallback_buffers();
     for (auto it = sets.rbegin(); it != sets.rend(); ++it) {
-        if (it->records && it->records_bytes >= records && (!payload || (it->payload && it->payload_bytes >= payload))) {
+        if (it->records && it->records_bytes >= buffer_bytes(records) && (!payload || (it->payload && it->payload_bytes >= payload))) {
             out = &*it;
             return true;
         }
     }
+    // (a bigger area than the thread's largest only within the renderer's allowance; else the largest it has, its cuts counted)
+    uint64_t largest = 0;
+    for (const FallbackBuffers& s : sets) largest = std::max(largest, s.records_bytes);
+    if (buffer_bytes(records) > largest && largest) {
+        uint64_t used = 0, allowed = 0;
+        const bool known = vram_usage(&used, &allowed);
+        if (!known || !mesh_area::affordable(records + payload, used, allowed)) {
+            static std::atomic<int> told{0};
+            if (told++ < 8)
+                logf("vk: fallback: the mesh records area stays %llu MB, not %llu MB: %llu MB of the GPU's memory in use, %llu MB "
+                     "allowed%s; what does not fit is cut, and counted (vk: mesh fallback cuts)",
+                     (unsigned long long)(largest >> 20), (unsigned long long)(records >> 20), (unsigned long long)(used >> 20),
+                     (unsigned long long)(allowed >> 20), known ? "" : " (unknown)");
+            records = largest;
+            for (auto it = sets.rbegin(); it != sets.rend(); ++it)
+                if (it->records_bytes >= buffer_bytes(records) && (!payload || (it->payload && it->payload_bytes >= payload))) {
+                    out = &*it;
+                    return true;
+                }
+        } else {
+            static std::atomic<int> told{0};
+            if (told++ < 16)
+                logf("vk: fallback: the mesh records area grows from %llu MB to %llu MB for a recording thread (the most a draw needed: "
+                     "%llu MB; %llu MB of the GPU's memory in use, %llu MB allowed)", (unsigned long long)(largest >> 20),
+                     (unsigned long long)(records >> 20), (unsigned long long)((mesh_area_need() * 4) >> 20),
+                     (unsigned long long)(used >> 20), (unsigned long long)(allowed >> 20));
+        }
+    }
     FallbackBuffers f;
     void* mapped = nullptr;
-    // (TRANSFER_SRC: the shared warp's and the pool's counters are copied out of the records, fallback_warp_counters)
+    // (TRANSFER_SRC: the shared warp's and the pool's counters are copied out of the records (fallback_warp_counters), and a count
+    // draw's records copy its allocator word into its draw command and its draw command out (MeshCountDraws))
     const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                                     VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | (warp_counters ? VK_BUFFER_USAGE_TRANSFER_SRC_BIT : 0);
+                                     VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     // (only the payload outgrown: the newest pair's records, which every program takes from, go with the bigger payload. Made
     // again, each growth left another records area on the thread for the session, that no draw used again)
-    const bool shared = !sets.empty() && sets.back().records && sets.back().records_bytes >= records;
+    const uint64_t bytes = buffer_bytes(records);
+    const bool shared = !sets.empty() && sets.back().records && sets.back().records_bytes >= bytes;
     const auto drop_records = [&] {
         if (!shared) destroy_buffer(f.records, f.records_mem);
     };
@@ -9216,12 +9466,14 @@ bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
         const FallbackBuffers& last = sets.back();
         f.records = last.records, f.records_mem = last.records_mem;
         f.records_address = last.records_address, f.records_bytes = last.records_bytes;
+        f.area_words = last.area_words;   // (the header's area word is that buffer's, which the draw writes)
         f.warp_counters_cleared = last.warp_counters_cleared;   // (the shared warp's counters are in those records: not zeroed again)
     } else {
         // (the records' header is the vertex stage's indirect draw and the mesh stage's indirect dispatch)
-        if (!create_buffer(records, usage | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, false, f.records, f.records_mem, &mapped)) return false;
+        if (!create_buffer(bytes, usage | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, false, f.records, f.records_mem, &mapped)) return false;
         f.records_address = fallback_buffer_address(f.records);
-        f.records_bytes = records;
+        f.records_bytes = bytes;
+        f.area_words = records / 4 - header;
         if (!f.records_address) {
             drop_records();
             return false;
@@ -9461,20 +9713,129 @@ void fallback_warp_counters(VkCommandBuffer cmd, const FallbackBuffers& f) {
     copied = frame, pending = true;
 }
 
-/// The dispatches of a mesh draw, outside any render pass, and the vertex count its graphics draw then covers.
-bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
-    if (d.count_addr) {   // (more than one draw in the records: each its own dispatch, not one)
+/// (MeshCountDraws: reports/2026-11-14-mesh-gap.md 3.1) A mesh count draw (MultiDrawMeshTasksIndirectCount) on the fallback. It was
+/// left out ("issue 640"): no dispatch takes a count, and each record needs its own draw index. Now, outside the pass:
+/// - its maxDrawCount records' counts are rewritten into dispatch records by the count draws' own shader (count_draws.h mesh()):
+///   {count, 1, 1} under the count the GPU reads now, {0, 0, 0} (a dispatch of nothing) at or past it; records past it are never
+///   read, nor records past maxDrawCount;
+/// - each record i runs its dispatches as a single draw does, from its own dispatch record, with draw index i and its own record as
+///   the task's indirect input (its first), after its draw command was emptied and pointed at the allocator. The allocator is not
+///   reset between records: it only grows, and a workgroup's records fit only if all those taken before them fit, so record i's
+///   drawn records are [the allocator before it, + its vertex count): its draw command, copied into the arena, covers exactly them;
+/// - draw() then draws maxDrawCount commands with one vkCmdDrawIndirect, in record order (fallback_draw_*), in one pass.
+/// The count is read on the GPU at the draw's place, after a full barrier. maxDrawCount's records share the records area, as one
+/// draw's workgroups do (the census counts what does not fit). Records and count bound as the native path binds them; records across
+/// a segment's cut are gathered whole into the arena, a count across one is left out (as the native path's)
+bool fallback_record_count(VkCommandBuffer cmd, Program& p, const DrawArgs& d, FallbackBuffers& f) {
+    using namespace Shader::Backend::SPIRV;
+    MeshTally& t = mesh_tally;
+    const auto refused = [&](MeshLost why, const char* what) {
         static std::atomic<int> told{0};
-        if (told++ < 2) logf("vk: fallback: a mesh draw with a count buffer is left out (issue 640)");
+        if (told++ < 16)
+            logf_at(log_error, "vk: fallback: a mesh count draw of %016llx left out: %s (records at %#llx, count at %#llx, maxDrawCount %d, "
+                    "stride %d)", (unsigned long long)p.key, what, (unsigned long long)d.indirect, (unsigned long long)d.count_addr,
+                    d.max, d.stride);
+        mesh_lost(why);
         return false;
+    };
+    if (d.max < 0 || d.stride < 0) return refused(kLostRecords, "a negative maxDrawCount or stride (~4e9 draws)");
+    const uint32_t m = (uint32_t)std::max(d.max, 1), stride = d.stride > 0 ? (uint32_t)d.stride : 8u, word = mesh_count_word();
+    const uint64_t bytes = fallback_count_bytes(d);
+    const BufferRef args = gpu_buffer_bind(d.indirect, bytes, false);
+    std::optional<SpanRef> pieces;   // (SegXfer: records across a segment's cut, gathered once the pass has ended)
+    SegArenaRef gathered;
+    if (!args && gpu_span_any()) {
+        pieces.emplace(gpu_span_bind(d.indirect, bytes, false));
+        if (!pieces->count) {
+            pieces.reset();
+        } else if (!(gathered = seg_arena_take(bytes, 16)) || !gathered.address) {
+            seg_xfer_refused("a mesh count draw's records", d.indirect, bytes, gathered ? "the arena has no device address" : "no room in the arena");
+            return refused(kLostArena, "no arena room for its records across a segment's cut");
+        }
     }
+    const BufferRef records = args ? args : BufferRef{gathered.buffer, gathered.offset, gathered.size, gathered.address};
+    const uint64_t records_at = args ? fallback_buffer_address(args.buffer) + args.offset : gathered.address;
+    if (!records || (p.fallback_task && !records_at)) return refused(kLostRecords, "its records are not bound");
+    const BufferRef cnt = gpu_buffer_bind(d.count_addr, 4, false);
+    if (!cnt) return refused(kLostRecords, "its count is not bound (or lies across a segment's cut)");
+    const SegArenaRef commands = seg_arena_take((uint64_t)m * sizeof(VkDrawIndirectCommand), 16);
+    if (!commands) return refused(kLostArena, "no arena room for its draw commands");
+    size_t stages[2] = {p.stages.size(), p.stages.size()};
+    for (size_t i = 0; i < p.stages.size(); i++) {
+        if (p.stages[i].vk_stage != VK_SHADER_STAGE_COMPUTE_BIT) continue;
+        if (stages[0] == p.stages.size()) stages[0] = i;
+        else stages[1] = i;
+    }
+    for (int k = 0; k < (p.fallback_task ? 2 : 1); k++)
+        if (stages[k] >= p.fallback_compute.size() || !p.fallback_compute[stages[k]]) return refused(kLostRefused, "a compute stage missing");
+    end_pass(cmd);
+    full_barrier(cmd);   // (the shared pair: the last fallback draw on it, of any program of this thread, has read it)
+    if (gathered) seg_gather(cmd, *pieces, gathered, 0);
+    const uint64_t census = mesh_census_row(p);
+    const uint32_t header[16] = {0, 1, 0, 0, 0, 0, 1, 1, (uint32_t)census, (uint32_t)(census >> 32), (uint32_t)f.area_words, 0, 0, 0, 0, 0};
+    cmd_update_buffer(cmd, f.records, 0, sizeof header, header);
+    // (the dispatch records, between two full barriers: the first orders the gather and the header's update too)
+    BufferRef dispatches;
+    const char* why = nullptr;
+    if (!count_rewrite_records(cmd, records, records.offset + 4 * word, stride, m, cnt, count_draws::mesh(), t.count_dispatches,
+                               dispatches, &why))
+        return refused(kLostRewrite, why);
+    if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) return mesh_lost(kLostBind), false;
+    fallback_payload_address = f.payload_address, fallback_records_address = f.records_address;
+    fallback_indirect_input = p.fallback_task ? records_at : 0;
+    fallback_draw_id = 0;
+    push_constants(cmd, p, nullptr, 0);   // (record 0's: draw index 0, its own record; the task's first read from the record)
+    const auto bind = [&](size_t stage) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.fallback_compute[stage]);
+    };
+    for (uint32_t i = 0; i < m; i++) {
+        if (i) {
+            // (record i's draw command emptied and its first vertex the allocator; the mesh dispatch emptied; the allocator kept)
+            vkCmdFillBuffer(cmd, f.records, MESH_FALLBACK_DRAW_WORD * 4, 4, 0);
+            vkCmdFillBuffer(cmd, f.records, MESH_FALLBACK_DISPATCH_WORD * 4, 4, 0);
+            const VkBufferCopy first{MESH_FALLBACK_ALLOC_WORD * 4, (MESH_FALLBACK_DRAW_WORD + 2) * 4, 4};
+            vkCmdCopyBuffer(cmd, f.records, f.records, 1, &first);
+            full_barrier(cmd);
+            vkCmdPushConstants(cmd, p.layout, p.push_stages, MESH_DRAW_ID_PUSH_OFFSET, 4, &i);
+            if (p.fallback_task) {
+                const uint64_t input = records_at + (uint64_t)i * stride;
+                vkCmdPushConstants(cmd, p.layout, p.push_stages, MESH_FALLBACK_INDIRECT_INPUT_PUSH_OFFSET, 8, &input);
+            }
+        }
+        const VkDeviceSize at = dispatches.offset + (VkDeviceSize)i * count_draws::mesh().record();
+        bind(stages[0]);
+        vkCmdDispatchIndirect(cmd, dispatches.buffer, at);
+        if (p.fallback_task) {   // (the mesh workgroups record i's tasks started, as a single draw's)
+            full_barrier(cmd);
+            bind(stages[1]);
+            vkCmdDispatchIndirect(cmd, f.records, (VkDeviceSize)MESH_FALLBACK_DISPATCH_WORD * 4);
+        }
+        full_barrier(cmd);
+        const VkBufferCopy command{MESH_FALLBACK_DRAW_WORD * 4, commands.offset + (VkDeviceSize)i * sizeof(VkDrawIndirectCommand),
+                                   sizeof(VkDrawIndirectCommand)};
+        vkCmdCopyBuffer(cmd, f.records, commands.buffer, 1, &command);
+        full_barrier(cmd);   // (the next record's fills after the copy's read; after the last, the draw's read of the commands)
+    }
+    fallback_draw_id = 0;
+    fallback_draw_records = commands.buffer, fallback_draw_offset = commands.offset, fallback_draw_count = m;
+    return true;
+}
+
+/// The dispatches of a mesh draw, outside any render pass, and the vertex count its graphics draw then covers (a count draw's:
+/// fallback_record_count).
+bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     if (dw().prog != &p) {   // (the descriptors built are another program's: draw() rebuilds them for a fallback draw)
         static std::atomic<int> told{0};
         if (told++ < 2) logf("vk: fallback: the descriptors built are not %016llx's: its draw is left out", (unsigned long long)p.key);
+        mesh_lost(kLostDescriptors);
         return false;
     }
     FallbackBuffers* f = nullptr;
-    if (!fallback_buffers_of(p, f) || !fallback_pipelines_ready(p)) return false;
+    if (!fallback_buffers_of(p, f)) return mesh_lost(kLostBuffers), false;
+    if (!fallback_pipelines_ready(p))
+        return mesh_lost(p.compute_state.load(std::memory_order_acquire) == 2 ? kLostRefused : kLostCompiling), false;
+    if (d.count_addr) return fallback_record_count(cmd, p, d, *f);   // (MeshCountDraws)
+    fallback_draw_id = 0, fallback_draw_offset = 0, fallback_draw_count = 1;
     const BufferRef input = p.fallback_task && d.indirect ? gpu_buffer_bind(d.indirect, 8, false) : BufferRef{};
     // (longshot, SegXfer) the 8 bytes across a segment's cut: bound piece by piece, gathered into the recording's arena once the
     // pass has ended (below), and read there by address. No room: the draw is left out, loudly
@@ -9487,6 +9848,7 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
         } else if (!(input_arena = seg_arena_take(8, 16)) || !input_arena.address) {
             seg_xfer_refused("a fallback draw's indirect input", d.indirect, 8,
                              input_arena ? "the arena has no device address" : "no room in the arena");
+            mesh_lost(kLostArena);
             return false;
         }
     }
@@ -9505,15 +9867,15 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     full_barrier(cmd);
     if (input_arena) seg_gather(cmd, *input_pieces, input_arena, 0);   // (longshot, SegXfer: before the barrier after the fills)
     const uint32_t groups{(uint32_t)std::clamp(d.groups[0], 0, (int)capacity)};
-    // (the records' header: the draw's command with no vertices and one instance, the allocator at 0, and the mesh dispatch
-    // with no workgroups, its y and z 1. The records past it need nothing: the draw reaches only those taken this time; nor
-    // the payload buffer: the mesh dispatch reads only the map entries and payloads its task wrote. Fills that do not overlap:
-    // two over the same bytes have no order between them without a barrier)
-    static_assert(Shader::Backend::SPIRV::MESH_FALLBACK_DISPATCH_WORD == 5 && Shader::Backend::SPIRV::MESH_FALLBACK_HEADER_WORDS == 8);
-    vkCmdFillBuffer(cmd, f->records, 0, 4, 0);    // (vertexCount)
-    vkCmdFillBuffer(cmd, f->records, 4, 4, 1);    // (instanceCount)
-    vkCmdFillBuffer(cmd, f->records, 8, 16, 0);   // (firstVertex, firstInstance, the allocator, the dispatch's x)
-    vkCmdFillBuffer(cmd, f->records, 24, 8, 1);   // (the dispatch's y and z)
+    if (!p.fallback_task && !d.indirect && d.groups[0] > (int)capacity) mesh_tally.groups_past++;   // (MeshCountDraws: counted)
+    // (the records' header: the draw's command with no vertices and one instance, the allocator at 0, the mesh dispatch with no
+    // workgroups, its y and z 1, and the program's census row (MeshCountDraws). One update of the whole header (cmd_update_buffer:
+    // on MoltenVK a copy from the recording's stream), in place of fills)
+    static_assert(Shader::Backend::SPIRV::MESH_FALLBACK_DISPATCH_WORD == 5 && Shader::Backend::SPIRV::MESH_FALLBACK_CENSUS_WORD == 8 &&
+                  Shader::Backend::SPIRV::MESH_FALLBACK_AREA_WORD == 10 && Shader::Backend::SPIRV::MESH_FALLBACK_HEADER_WORDS == 16);
+    const uint64_t census = mesh_census_row(p);
+    const uint32_t header[16] = {0, 1, 0, 0, 0, 0, 1, 1, (uint32_t)census, (uint32_t)(census >> 32), (uint32_t)f->area_words, 0, 0, 0, 0, 0};
+    cmd_update_buffer(cmd, f->records, 0, sizeof header, header);
     // (the attribute regions' pool, mma_layout.h mesh_fallback_global_attributes: its ticket counter at 0 and every slot free for
     // the first generation. The draw before handed every slot back, but a wait that gave up may not have: each draw starts clean.
     // Here, between the barrier after the draw before and the one before this draw's stages: after the stages, with no barrier
@@ -9530,7 +9892,7 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     }
     fallback_draw_records = f->records;
     full_barrier(cmd);
-    if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) return false;
+    if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) return mesh_lost(kLostBind), false;
     push_constants(cmd, p, nullptr, d.first_task);
     size_t stages[2] = {p.stages.size(), p.stages.size()};
     for (size_t i = 0; i < p.stages.size(); i++) {
@@ -9540,7 +9902,7 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     }
     const bool indirect{d.indirect && mesh_conv_buf != VK_NULL_HANDLE};
     auto send = [&](size_t stage, bool mesh_stage) {
-        if (stage >= p.fallback_compute.size() || !p.fallback_compute[stage]) return false;
+        if (stage >= p.fallback_compute.size() || !p.fallback_compute[stage]) return mesh_lost(kLostRefused), false;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.fallback_compute[stage]);
         if (mesh_stage && p.fallback_task) {
             // (the mesh workgroups the task's started threads counted into the records' header, each its slot in the map:
@@ -9550,6 +9912,7 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
             if (!indirect) {
                 static std::atomic<int> told{0};
                 if (told++ < 2) logf("vk: fallback: an indirect mesh draw with no converted arguments is left out");
+                mesh_lost(kLostConverted);
                 return false;
             }
             vkCmdDispatchIndirect(cmd, mesh_conv_buf, mesh_conv_off);
@@ -10146,7 +10509,10 @@ void draw_demands(const NvnState& s, const DrawArgs& d, const Program& p, Demand
         out.push_back({d.indirect, mesh_rewrite_bytes(d), DemandClass::Gather, false});
     if (d.mesh) {
         if (p.fallback) {   // (fallback_record: its task program's indirect input; the draw reads its own records)
-            if (p.fallback_task && d.indirect) out.push_back({d.indirect, 8, DemandClass::Gather, false});
+            if (d.count_addr && d.indirect && d.max >= 0 && d.stride >= 0) {   // (MeshCountDraws: fallback_record_count's records and count)
+                out.push_back({d.indirect, fallback_count_bytes(d), DemandClass::Gather, false});
+                out.push_back({d.count_addr, 4, DemandClass::Gather, false});
+            } else if (p.fallback_task && d.indirect) out.push_back({d.indirect, 8, DemandClass::Gather, false});
             return;
         }
         if (d.indirect) {
@@ -10335,46 +10701,45 @@ const CountPipe& count_pipe() {
             }
             if (m) vkDestroyShaderModule(dev.device, m, nullptr);
         }
-        logf("vk: count draws: their records are rewritten on the GPU (%s), then drawn as plain indirect draws of maxDrawCount records: "
-             "%s", dev.vk12.drawIndirectCount ? "RX_VK_COUNT_REWRITE=1" : "the device has no drawIndirectCount",
+        // (MeshCountDraws: the mesh fallback's count draws use it too, on every device the fallback draws on)
+        logf("vk: count draws: their records are rewritten on the GPU (%s), then drawn as plain indirect draws of maxDrawCount records "
+             "(and the mesh fallback's count draws dispatched record by record): %s",
+             !dev.vk12.drawIndirectCount ? "the device has no drawIndirectCount"
+             : count_rewrite_on()        ? "RX_VK_COUNT_REWRITE=1"
+                                         : "for the mesh fallback's count draws only",
              c.pipe ? "ready" : !dev.push_descriptor ? "no push descriptors, every count draw is left out" : "the pipeline was not made, "
              "every count draw is left out");
         return c;
     }();
     return made;
 }
-/// The count draw's records rewritten into the recording's arena, outside the pass, between two full barriers: the first orders every
-/// earlier write of the records and the count (a culling dispatch's, a copy's, a draw's) before the dispatches read them; the second
-/// orders the dispatches' writes before the draw reads them as its indirect commands. out: the arena's records, record_bytes(d.indexed)
-/// apart. args and cnt: the game's records (or SegBind's gather of them) and its count, as draw() binds them. False: not done, and
-/// said why (logged at error level and counted): the draw is left out, never given to the driver's count draw
-bool count_rewrite(VkCommandBuffer cmd, const DrawArgs& d, const BufferRef& args, const BufferRef& cnt, VkPrimitiveTopology topo,
-                   BufferRef& out) {
-    CountTally& t = count_tally;
-    const uint32_t max_draws = (uint32_t)std::max(d.max, 1), stride = (uint32_t)std::max(d.stride, d.indexed ? 20 : 16);
-    const uint32_t record = count_draws::record_bytes(d.indexed);
-    t.draws++, t.indexed += d.indexed, t.index8 += d.indexed && d.itype == 0, t.tess += topo == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
-    t.max_sum += max_draws;
-    for (uint64_t m = t.max_most.load(std::memory_order_relaxed); max_draws > m && !t.max_most.compare_exchange_weak(m, max_draws);) {
-    }
-    if (!count_draws::words(args.offset, stride, cnt.offset))
-        return count_lost(d, "its records, their stride or its count are not on 4-byte boundaries (invalid on every driver)");
+/// Records rewritten into the recording's arena, outside the pass, between two full barriers: the first orders every earlier write of
+/// the records and the count (a culling dispatch's, a copy's, a draw's) before the dispatches read them; the second orders the
+/// dispatches' writes before they are read as indirect commands (a draw's, or the mesh fallback's dispatches'). max_draws records,
+/// `stride` bytes apart from `at` in args.buffer (the first word read of record 0), their count at cnt, read and written as `l` says
+/// (count_draws.h). out: the arena's records, l.record() bytes apart; each dispatch counted in `dispatches`. False, nothing recorded:
+/// *why says why
+bool count_rewrite_records(VkCommandBuffer cmd, const BufferRef& args, uint64_t at, uint32_t stride, uint32_t max_draws,
+                           const BufferRef& cnt, count_draws::Layout l, std::atomic<int64_t>& dispatches, BufferRef& out,
+                           const char** why) {
+    if (!count_draws::words(at, stride, cnt.offset))
+        return *why = "its records, their stride or its count are not on 4-byte boundaries (invalid on every driver)", false;
     const CountPipe& cp = count_pipe();
-    if (!cp.pipe) return count_lost(d, "no pipeline for the rewrite");
+    if (!cp.pipe) return *why = "no pipeline for the rewrite", false;
+    const uint32_t read = l.read(), record = l.record();
     const uint64_t align = std::max<uint64_t>(dev.props.limits.minStorageBufferOffsetAlignment, 4);
     const uint64_t range = dev.props.limits.maxStorageBufferRange;
     const uint32_t most = dev.props.limits.maxComputeWorkGroupCount[0];
     // (the dispatches' plan, tried before anything is recorded: a range too small for one record has none)
-    if (!count_draws::each_chunk(args.offset, stride, max_draws, record, 0, align, range, most, [](const count_draws::Chunk&) {}))
-        return count_lost(d, "maxStorageBufferRange holds no record");
+    if (!count_draws::each_chunk(at, stride, max_draws, read, record, 0, align, range, most, [](const count_draws::Chunk&) {}))
+        return *why = "maxStorageBufferRange holds no record", false;
     const SegArenaRef dst = seg_arena_take((uint64_t)max_draws * record, align);
-    if (!dst) return count_lost(d, "no room in the recording's arena for its records");
+    if (!dst) return *why = "no room in the recording's arena for its records", false;
     const count_draws::Window cw = count_draws::window(cnt.offset, 4, align);
-    if (pass().open) t.breaks++;
     end_pass(cmd);
     full_barrier(cmd, "barrier (before a count draw's records)");
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cp.pipe);
-    count_draws::each_chunk(args.offset, stride, max_draws, record, dst.offset, align, range, most, [&](const count_draws::Chunk& c) {
+    count_draws::each_chunk(at, stride, max_draws, read, record, dst.offset, align, range, most, [&](const count_draws::Chunk& c) {
         const VkDescriptorBufferInfo bi[3] = {{args.buffer, c.src.offset, c.src.range}, {cnt.buffer, cw.offset, cw.range},
                                               {dst.buffer, c.dst.offset, c.dst.range}};
         VkWriteDescriptorSet w[3]{};
@@ -10383,14 +10748,32 @@ bool count_rewrite(VkCommandBuffer cmd, const DrawArgs& d, const BufferRef& args
             w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[i].pBufferInfo = &bi[i];
         }
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cp.layout, 0, 3, w);
-        const count_draws::Push pc = count_draws::push(c, stride, cw.word, record);
+        const count_draws::Push pc = count_draws::push(c, stride, cw.word, l);
         vkCmdPushConstants(cmd, cp.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
         vkCmdDispatch(cmd, count_draws::groups(c), 1, 1);
-        t.dispatches++;
+        dispatches++;
     });
     descriptors_disturbed();   // (what bind_descriptors remembers pushing at the compute bind point is not what is bound now)
     full_barrier(cmd, "barrier (after a count draw's records)");
     out = BufferRef{dst.buffer, dst.offset, dst.size, dst.address};
+    return true;
+}
+/// The count draw's records rewritten (count_rewrite_records, count_draws::plain): out, the arena's records, record_bytes(d.indexed)
+/// apart. args and cnt: the game's records (or SegBind's gather of them) and its count, as draw() binds them. False: not done, and
+/// said why (logged at error level and counted): the draw is left out, never given to the driver's count draw
+bool count_rewrite(VkCommandBuffer cmd, const DrawArgs& d, const BufferRef& args, const BufferRef& cnt, VkPrimitiveTopology topo,
+                   BufferRef& out) {
+    CountTally& t = count_tally;
+    const uint32_t max_draws = (uint32_t)std::max(d.max, 1), stride = (uint32_t)std::max(d.stride, d.indexed ? 20 : 16);
+    t.draws++, t.indexed += d.indexed, t.index8 += d.indexed && d.itype == 0, t.tess += topo == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
+    t.max_sum += max_draws;
+    for (uint64_t m = t.max_most.load(std::memory_order_relaxed); max_draws > m && !t.max_most.compare_exchange_weak(m, max_draws);) {
+    }
+    const bool broke = pass().open;
+    const char* why = nullptr;
+    if (!count_rewrite_records(cmd, args, args.offset, stride, max_draws, cnt, count_draws::plain(d.indexed), t.dispatches, out, &why))
+        return count_lost(d, why);
+    t.breaks += broke;
     return true;
 }
 } // namespace
@@ -11203,6 +11586,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     PROF_HOT(PROF_DRAW);
     FINE_N(FC_DRAWS, 1);
     stats_tick();
+    mesh_count(d);   // (MeshCountDraws: the game's mesh draws by kind, for draw_mesh_report)
     if (memory_admission_on())   // (longshot: the records it copies, admitted before they are bound: vk_internal.h memory_admit)
         if (const uint64_t n = mesh_convert_bytes(d)) {
             const BufferDemand dm{d.indirect, n, DemandClass::Gather, false};
@@ -11408,12 +11792,16 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             // (longshot) one draw of the game's in several: one query cannot be begun in each (and a count of the last batch
             // alone could be 0 while an earlier one drew). Not counted: its report stays "visible"
             if (batch.occ_pool) OccGuard(cmd, batch).drop(kOccTaskBatches), batch.occ_pool = VK_NULL_HANDLE;
+            mesh_tally.batched++, mesh_tally.batches += (d.groups[0] + batch_size - 1) / batch_size;   // (MeshCountDraws)
+            const bool was_in_batch = mesh_in_batch;
+            mesh_in_batch = true;
             for (int remaining = d.groups[0]; remaining > 0; remaining -= batch.groups[0]) {
                 batch.groups[0] = std::min(remaining, batch_size);
                 draw(cmd, s, batch);
                 cmd = replay_handoff_cmd(cmd);   // (a batch's admission may have begun a new recording)
                 batch.first_task += (uint32_t)batch.groups[0];
             }
+            mesh_in_batch = was_in_batch;
             return;
         }
     }
@@ -11842,7 +12230,10 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (!quad_rewrite(cmd, s, p, d, args, cnt, ib, quad_records)) SKIP_HERE();
     }
     const FallbackRole fallback_role = p.fallback && d.mesh ? fallback_role_of(p, s, at, d) : FallbackRole::None;
-    if (fallback_role == FallbackRole::DepthOnly && fallback_list_held(d.indirect)) SKIP_HERE();
+    if (fallback_role == FallbackRole::DepthOnly && fallback_list_held(d.indirect)) {
+        mesh_lost(kLostHeld);   // (MeshCountDraws)
+        SKIP_HERE();
+    }
     if (p.fallback && d.mesh && !fallback_record(cmd, p, d)) {
         if (fallback_role == FallbackRole::Colour && p.compute_state.load(std::memory_order_acquire) == 1)
             fallback_list_hold(d.indirect, true);
@@ -11976,9 +12367,15 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             if (rot) {
                 bind_index(cmd, rot, 0, VK_INDEX_TYPE_UINT32);
                 vkCmdDrawIndexedIndirect(cmd, fallback_draw_records, 0, 1, sizeof(VkDrawIndexedIndirectCommand));
-            } else
-                vkCmdDrawIndirect(cmd, fallback_draw_records, 0, 1, sizeof(VkDrawIndirectCommand));   // (its count: the records taken)
-            st_mesh++;
+            } else {
+                // (each command's count: the records taken. A single draw's is the header's; a count draw's (MeshCountDraws) are the
+                // arena's maxDrawCount commands, in record order, as many to a call as the device draws at once)
+                const uint32_t most = dev.features.multiDrawIndirect ? std::max(1u, dev.props.limits.maxDrawIndirectCount) : 1u;
+                for (uint32_t i = 0; i < fallback_draw_count; i += most)
+                    vkCmdDrawIndirect(cmd, fallback_draw_records, fallback_draw_offset + (VkDeviceSize)i * sizeof(VkDrawIndirectCommand),
+                                      std::min(most, fallback_draw_count - i), sizeof(VkDrawIndirectCommand));
+            }
+            st_mesh++, mesh_tally.drawn[1]++;
             st_draws++, ps.draws++, census_draw(s, p.key), provoking_note(s, p, d, game_topo);
             return;
         }
@@ -12044,7 +12441,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 else
                     vkCmdDrawMeshTasksIndirectEXT(cmd, mesh_conv_buf, mesh_conv_off, conv_n, 12);
                 mesh_conv_buf = VK_NULL_HANDLE;
-                st_mesh++;
+                st_mesh++, mesh_tally.drawn[0]++;
+                if (cnt && d.max > 4096) mesh_tally.past_ring++;   // (MeshCountDraws: records past the ring's 4096 not drawn)
                 st_draws++, ps.draws++, census_draw(s, p.key), provoking_note(s, p, d, game_topo);
                 return;
             }
@@ -12077,7 +12475,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             vkCmdDrawMeshTasksEXT(cmd, (uint32_t)std::max(d.groups[0], 0), (uint32_t)std::max(d.groups[1], 1),
                                   (uint32_t)std::max(d.groups[2], 1));
         }
-        st_mesh++;
+        st_mesh++, mesh_tally.drawn[0]++;
         st_draws++, ps.draws++, census_draw(s, p.key), provoking_note(s, p, d, game_topo);
         return;
     }

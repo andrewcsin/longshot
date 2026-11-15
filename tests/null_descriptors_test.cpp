@@ -316,6 +316,7 @@ bool mesh_args_ready() { return false; }
 uint64_t mesh_args_address = 0;
 thread_local uint64_t fallback_payload_address = 0x1111, fallback_records_address = 0x2222;
 thread_local uint64_t fallback_indirect_input = 0x3333;
+thread_local uint32_t fallback_draw_id = 0;   // (MeshCountDraws: pushed at MESH_DRAW_ID_PUSH_OFFSET, 0 for single draws)
 std::vector<std::string> pushes;
 void vkCmdPushConstants(VkCommandBuffer, VkPipelineLayout layout, VkShaderStageFlags stages, uint32_t offset, uint32_t size, const void* data) {
     std::string s = "{\"layout\":" + std::to_string(reinterpret_cast<uintptr_t>(layout)) + ",\"stages\":" + std::to_string(stages) +

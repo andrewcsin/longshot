@@ -324,6 +324,10 @@ public:
     bool wants_mesh_first{};
     Id mesh_first_block_pointer{};    // (a PhysicalStorageBuffer pointer to a block of one u32, and to its member)
     Id mesh_first_member_pointer{};
+    // (longshot, MeshCountDraws) a fallback task or mesh stage that loads DrawID: a compute stage has no BuiltIn DrawIndex, so the
+    // draw index is pushed, a u32 at MESH_DRAW_ID_PUSH_OFFSET (vk_draw.cpp: 0 for a single draw, i for a count draw's record i)
+    u32 mesh_draw_id_member_index{};
+    bool wants_mesh_draw_id{};
     u32 texture_rescaling_index{};
     u32 image_rescaling_index{};
 

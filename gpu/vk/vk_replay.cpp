@@ -5025,6 +5025,11 @@ void log_frame_stats() {
             snprintf(when, sizeof when, "at present %lld", (long long)presents);
             draw_fan_census_report(when);
         }
+        {   // (MeshCountDraws: where the fallback draws mesh programs, or a mesh draw was made: the mesh draws by kind and path, vk_draw.h)
+            char when[48];
+            snprintf(when, sizeof when, "at present %lld", (long long)presents);
+            draw_mesh_report(when, 120.0);
+        }
         {   // (FanIndirect: only on MoltenVK: the indirect fan draws, those of more than one record and their records, vk_draw.h)
             char when[48];
             snprintf(when, sizeof when, "at present %lld", (long long)presents);

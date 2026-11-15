@@ -631,6 +631,9 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
         mesh_fallback = true;
         wants_mesh_fallback = true;
         wants_mesh_first = stage == Stage::Task;
+        // (longshot, MeshCountDraws) its draw index pushed, not BuiltIn DrawIndex (a GLCompute stage has none): only a stage that
+        // loads DrawID declares it, so the others' SPIR-V is as it was
+        wants_mesh_draw_id = program.info.loads[IR::Attribute::DrawID];
         // (the push block is made below, before DefineGlobalMemoryFunctions can ask for the page table: a fallback stage
         // that follows pointers needs its member now, or the block would be made without it)
         wants_guest_pages = program.info.uses_global_memory && profile.support_int64;
@@ -1963,6 +1966,10 @@ void EmitContext::DefineRescalingInputPushConstant() {
         members.push_back(mesh_fallback ? U32[1] : U64);
         mesh_first_member_index = member_index++;
     }
+    if (wants_mesh_draw_id) {   // (longshot, MeshCountDraws: after mesh_first's u32, in the 4 bytes of its 8-byte slot)
+        members.push_back(U32[1]);
+        mesh_draw_id_member_index = member_index++;
+    }
     if (wants_mesh_fallback) {
         members.push_back(U64);
         mesh_fallback_payload_member_index = member_index++;
@@ -2003,6 +2010,10 @@ void EmitContext::DefineRescalingInputPushConstant() {
     if (wants_mesh_first) {
         MemberDecorate(push_constant_struct, mesh_first_member_index, spv::Decoration::Offset, MESH_FIRST_PUSH_OFFSET);
         MemberName(push_constant_struct, mesh_first_member_index, "mesh_first");
+    }
+    if (wants_mesh_draw_id) {
+        MemberDecorate(push_constant_struct, mesh_draw_id_member_index, spv::Decoration::Offset, MESH_DRAW_ID_PUSH_OFFSET);
+        MemberName(push_constant_struct, mesh_draw_id_member_index, "mesh_draw_id");
     }
     if (wants_mesh_fallback) {
         MemberDecorate(push_constant_struct, mesh_fallback_payload_member_index, spv::Decoration::Offset,
@@ -3512,7 +3523,9 @@ void EmitContext::DefineInputs(const IR::Program& program) {
     } else if (loads[IR::Attribute::BaseVertex]) {
         base_vertex = DefineInput(*this, U32[1], true, spv::BuiltIn::BaseVertex);
     }
-    if (loads[IR::Attribute::DrawID]) {
+    // (longshot, MeshCountDraws) not in a fallback task or mesh stage, a GLCompute stage, where Vulkan has no DrawIndex: its draw
+    // index is pushed (wants_mesh_draw_id)
+    if (loads[IR::Attribute::DrawID] && !(runtime_info.mesh_fallback && (stage == Stage::Task || stage == Stage::Mesh))) {
         draw_index = DefineInput(*this, U32[1], true, spv::BuiltIn::DrawIndex);
     }
     if (loads[IR::Attribute::FrontFace]) {

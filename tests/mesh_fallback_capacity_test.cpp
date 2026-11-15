@@ -15,6 +15,7 @@
 // buffers_*: the records buffer that area needs is made, with mma_layout.h's attribute pool and the shared warp's counters
 // off and on: fallback_buffers_of refuses a records buffer past its limit, every program's fallback then.
 //   mesh_fallback_capacity_test <case>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <stdexcept>
@@ -58,6 +59,16 @@ static bool create_buffer(uint64_t size, VkBufferUsageFlags, bool, VkBuffer& buf
 }
 [[maybe_unused]] static void destroy_buffer(VkBuffer, VmaAllocation) {}
 static uint64_t vkGetBufferDeviceAddress(int, const VkBufferDeviceAddressInfo* info) { return info->buffer << 32; }
+// (MeshCountDraws: the records area's growth, mesh_area.h: here it stays the fixed area, MESH_FALLBACK_RECORD_WORDS, the census has
+// no need and no allowance is known, so no growth is tried)
+template <class... T> void logf(const char*, T...) {}
+namespace mesh_area {
+uint64_t words_for(uint64_t) { return SPV::MESH_FALLBACK_RECORD_WORDS; }
+bool affordable(uint64_t, uint64_t, uint64_t) { return false; }
+}
+uint64_t mesh_area_need() { return 0; }
+bool vram_usage(uint64_t* used, uint64_t* allowed, uint64_t* = nullptr) { return *used = 0, *allowed = 0, false; }
+uint32_t mesh_fallback_layout() { return static_cast<uint32_t>(SPV::MeshFallbackLayout::Aos); }
 
 #include "fallback_actual.inc"
 

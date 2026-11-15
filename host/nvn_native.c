@@ -3342,10 +3342,13 @@ static void draw_mesh(Ctx *c, int kind) {
     if (kind == 0) r->x = I(1), r->y = I(2), r->z = I(3);
     else if (kind == 1) r->indirect = U64(1), r->max = 1;
     else r->indirect = U64(1), r->count_addr = U64(2), r->max = I(3), r->stride = I(4);
-    static volatile LONG64 n;
-    const LONG64 k = InterlockedIncrement64(&n);
+    /* (one counter a kind: direct, indirect, multi with a count, each printed at its own first three calls and every 20,000th.
+       One counter shared by the three named the call that reached the K-th of them all, so a kind could be called thousands of
+       times and never be named: now the first MultiDrawMeshTasksIndirectCount the game records is named at once) */
+    static volatile LONG64 n[3];
+    const LONG64 k = InterlockedIncrement64(&n[kind == 0 ? 0 : kind == 1 ? 1 : 2]);
     if (k <= 3 || k % 20000 == 0)
-        hos_log("nvn: DrawMeshTasks%s: %lld so far (x1 %#llx x2 %#llx x3 %#llx x4 %#llx)",
+        hos_log("nvn: DrawMeshTasks%s: %lld so far of this kind (x1 %#llx x2 %#llx x3 %#llx x4 %#llx)",
                 kind == 0 ? "" : kind == 1 ? "Indirect" : " (multi, indirect count)", (long long)k,
                 (unsigned long long)c->x[1], (unsigned long long)c->x[2], (unsigned long long)c->x[3],
                 (unsigned long long)c->x[4]);

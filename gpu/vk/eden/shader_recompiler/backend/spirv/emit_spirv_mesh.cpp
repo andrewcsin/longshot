@@ -211,6 +211,29 @@ Id FallbackSlot(EmitContext& ctx) {
     return Sirit::ValidId(ctx.mesh_fallback_slot) ? ctx.mesh_fallback_slot : WorkgroupId(ctx);
 }
 
+/// (longshot, MeshCountDraws) What a fallback stage cut, counted in the drawn program's census row: the device address in the
+/// records' header (MESH_FALLBACK_CENSUS_WORD, 0: none), read only here, where something was cut. body(add) runs when there is a
+/// row; add(word, value) adds value to the row's word, add(word, value, true) keeps the larger of the two
+template <typename Func>
+void WithCensus(EmitContext& ctx, Func&& body) {
+    const auto header_word = [&](u32 word) {
+        return ctx.OpUConvert(ctx.U64, LoadWord(ctx, BufferWord(ctx, ctx.mesh_fallback_records_member_index, ctx.Const(word))));
+    };
+    const Id row{ctx.OpBitwiseOr(ctx.U64, header_word(MESH_FALLBACK_CENSUS_WORD),
+                                 ctx.OpShiftLeftLogical(ctx.U64, header_word(MESH_FALLBACK_CENSUS_WORD + 1), ctx.Const(32U)))};
+    If(ctx, ctx.OpINotEqual(ctx.U1, row, ctx.Constant(ctx.U64, u64{0})), [&] {
+        body([&](u32 word, Id value, bool most = false) {
+            const Id pointer{BufferWordAt(ctx, row, ctx.Const(word))};
+            const Id scope{ctx.Const(static_cast<u32>(spv::Scope::Device))};
+            if (most) {
+                ctx.OpAtomicUMax(ctx.U32[1], pointer, scope, ctx.u32_zero_value, value);
+            } else {
+                ctx.OpAtomicIAdd(ctx.U32[1], pointer, scope, ctx.u32_zero_value, value);
+            }
+        });
+    });
+}
+
 /// Runs body once for each index invocation, invocation + threads, ... below count. (Unrolled: count and threads are
 /// known here. A loop's index variable declared at the call, mid-function, was invalid SPIR-V: a function's OpVariables
 /// must open its first block)
@@ -305,15 +328,15 @@ void MeshFallbackEpilogue(EmitContext& ctx) {
     const MeshInfo& mesh{ctx.mesh_info};
     const u32 corners{mesh.Corners()};
     const u32 words{FallbackRecordWords(mesh)};
-    const u32 fit{MeshFallbackFit(words)};   // (this program's records the buffer holds)
+    // (this program's records the area holds: its words, the host's header word (it grows), over a record's words)
     const Id none{ctx.Const(0xFFFFFFFFU)};
     Barrier(ctx);
     // (with a task program every workgroup dispatched was started by it: the dispatch is the map's, TaskEpilogue)
     const Id slot{FallbackSlot(ctx)};
     const Id in_range{ctx.OpULessThan(ctx.U1, slot, ctx.Const(MESH_FALLBACK_CAPACITY))};
-    Id count{ctx.OpUMin(ctx.U32[1], ctx.OpLoad(ctx.U32[1], ctx.mesh_primitive_count),
-                        ctx.Const(mesh.max_primitives))};
-    count = ctx.OpSelect(ctx.U32[1], in_range, count, ctx.u32_zero_value);
+    const Id produced{ctx.OpUMin(ctx.U32[1], ctx.OpLoad(ctx.U32[1], ctx.mesh_primitive_count),
+                                 ctx.Const(mesh.max_primitives))};
+    const Id count{ctx.OpSelect(ctx.U32[1], in_range, produced, ctx.u32_zero_value)};
     const Id taken{ctx.OpIMul(ctx.U32[1], count, ctx.Const(corners))};
     const auto atomic_add = [&](u32 word, Id value) {
         return ctx.OpAtomicIAdd(ctx.U32[1], BufferWord(ctx, ctx.mesh_fallback_records_member_index, ctx.Const(word)),
@@ -326,14 +349,34 @@ void MeshFallbackEpilogue(EmitContext& ctx) {
         ctx.OpStore(ctx.mesh_primitive_count, none);
         If(ctx, ctx.OpINotEqual(ctx.U1, taken, ctx.u32_zero_value), [&] {
             const Id base{atomic_add(MESH_FALLBACK_ALLOC_WORD, taken)};
-            const Id fits{ctx.OpLogicalAnd(ctx.U1, ctx.OpULessThanEqual(ctx.U1, base, ctx.Const(fit)),
-                                           ctx.OpULessThanEqual(ctx.U1, taken,
-                                                                ctx.OpISub(ctx.U32[1], ctx.Const(fit), base)))};
+            const Id fit{ctx.OpUDiv(ctx.U32[1],
+                                    LoadWord(ctx, BufferWord(ctx, ctx.mesh_fallback_records_member_index,
+                                                             ctx.Const(MESH_FALLBACK_AREA_WORD))),
+                                    ctx.Const(words))};
+            const Id fits{ctx.OpLogicalAnd(ctx.U1, ctx.OpULessThanEqual(ctx.U1, base, fit),
+                                           ctx.OpULessThanEqual(ctx.U1, taken, ctx.OpISub(ctx.U32[1], fit, base)))};
             If(ctx, fits, [&] {
                 atomic_add(MESH_FALLBACK_DRAW_WORD, taken);
                 ctx.OpStore(ctx.mesh_primitive_count, base);
             });
+            // (longshot, MeshCountDraws: the census) records past the area: not drawn
+            If(ctx, ctx.OpLogicalNot(ctx.U1, fits), [&] {
+                WithCensus(ctx, [&](auto add) {
+                    add(MESH_CENSUS_RECORDS_PAST, taken);
+                    add(MESH_CENSUS_GROUPS_UNFIT, ctx.Const(1U));
+                    // (the words of area this draw has needed so far, saturated: the host grows the area to it)
+                    const Id end{ctx.OpIAdd(ctx.U32[1], base, taken)};
+                    const Id need{ctx.OpSelect(ctx.U32[1], ctx.OpUGreaterThan(ctx.U1, end, ctx.Const(0xFFFFFFFFU / words)),
+                                               ctx.Const(0xFFFFFFFFU), ctx.OpIMul(ctx.U32[1], end, ctx.Const(words)))};
+                    add(MESH_CENSUS_RECORDS_NEED, need, true);
+                });
+            });
         });
+        if (!ctx.runtime_info.mesh_fallback_task) {   // (a task program's slots are its map's, all below the capacity)
+            // (longshot, MeshCountDraws: the census) a mesh-only workgroup past the capacity whose primitives are not drawn
+            If(ctx, ctx.OpLogicalAnd(ctx.U1, ctx.OpLogicalNot(ctx.U1, in_range), ctx.OpINotEqual(ctx.U1, produced, ctx.u32_zero_value)),
+               [&] { WithCensus(ctx, [&](auto add) { add(MESH_CENSUS_MESH_PAST, ctx.Const(1U)); }); });
+        }
     });
     Barrier(ctx);
     const Id base{ctx.OpLoad(ctx.U32[1], ctx.mesh_primitive_count)};
@@ -458,6 +501,22 @@ void TaskEpilogue(EmitContext& ctx) {
             // (fewer than MESH_FALLBACK_CAPACITY: a started slot is below it)
             StoreWord(ctx, BufferWordAt(ctx, PushU64(ctx, ctx.mesh_fallback_payload_member_index), index), slot);
         });
+        // (longshot, MeshCountDraws: the census) what this task workgroup asked for and did not get: mesh workgroups past
+        // task_cap (counted by its thread 0), and meshlets refused for a slot past the capacity (by each thread that would have
+        // started one)
+        const u32 cap{task_cap(ctx.mesh_threads)};
+        const Id asked{LoadWord(ctx, PayloadWord(ctx, ctx.Const(1U)))};
+        const Id lead{ctx.OpIEqual(ctx.U1, LocalInvocation(ctx), ctx.u32_zero_value)};
+        If(ctx, ctx.OpLogicalAnd(ctx.U1, lead, ctx.OpUGreaterThan(ctx.U1, asked, ctx.Const(cap))), [&] {
+            WithCensus(ctx, [&](auto add) {
+                add(MESH_CENSUS_CAPPED_MESHLETS, ctx.OpISub(ctx.U32[1], asked, ctx.Const(cap)));
+                add(MESH_CENSUS_CAPPED_TASKS, ctx.Const(1U));
+                add(MESH_CENSUS_MOST_MESHLETS, asked, true);
+            });
+        });
+        If(ctx, ctx.OpLogicalAnd(ctx.U1, ctx.OpULessThan(ctx.U1, LocalInvocation(ctx), count),
+                                 ctx.OpUGreaterThanEqual(ctx.U1, slot, ctx.Const(MESH_FALLBACK_CAPACITY))),
+           [&] { WithCensus(ctx, [&](auto add) { add(MESH_CENSUS_SLOTS_PAST, ctx.Const(1U)); }); });
         // (the payload once a task workgroup, its threads sharing the words, where its mesh workgroups read it (PayloadWord).
         // A copy a slot was 32 times the writes and the memory: 52 MB a draw at 16384 slots)
         const Id task{WorkgroupId(ctx)};
@@ -472,6 +531,10 @@ void TaskEpilogue(EmitContext& ctx) {
                             LoadWord(ctx, PayloadWord(ctx, index)));
             });
         });
+        // (longshot, MeshCountDraws: the census) a task workgroup with meshlets whose first slot lies past the capacity: none run
+        If(ctx, ctx.OpLogicalAnd(ctx.U1, ctx.OpLogicalAnd(ctx.U1, lead, ctx.OpINotEqual(ctx.U1, count, ctx.u32_zero_value)),
+                                 ctx.OpUGreaterThanEqual(ctx.U1, first_slot, ctx.Const(MESH_FALLBACK_CAPACITY))),
+           [&] { WithCensus(ctx, [&](auto add) { add(MESH_CENSUS_TASKS_PAST, ctx.Const(1U)); }); });
         return;
     }
     const Id one{ctx.Const(1U)};

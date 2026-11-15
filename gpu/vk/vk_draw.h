@@ -114,6 +114,12 @@ void draw_provoking_report(const char* when, double frames);
 /// drawn both ways, and the graphics pipelines built as fans and with another triangle topology, so far: with the frame statistics
 /// ("at present N") and at close ("at close"). Log-only
 void draw_fan_census_report(const char* when);
+/// (longshot, MeshCountDraws) Where the device draws mesh programs through the compute fallback, or a mesh draw was made: the mesh
+/// draws since the last report, a frame over `frames` frames, by kind (direct, indirect, with a count) and path (native, fallback),
+/// the direct task draws split into batches, count draws' maxDrawCount, the draws left out by reason, and what the fallback's
+/// stages cut on the GPU so far (the census: mesh workgroups past task_cap, slots past the capacity, records past the area). With
+/// the frame statistics ("at present N"). Log-only
+void draw_mesh_report(const char* when, double frames);
 /// (longshot, FanIndirect; fan_indirect.h) Only on MoltenVK: the indirect fan draws since the last report, a frame over `frames`
 /// frames (indexed, with a count; those of more than one record with their records and the most; those drawn a call a record, with
 /// their calls and the count draws rewritten for it; those kept as one call because their program reads the draw index), and in

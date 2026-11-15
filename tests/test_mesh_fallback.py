@@ -175,7 +175,9 @@ def main():
         raise SystemExit("a task draw loses its direct or GPU-provided starting workgroup")
     if "if (p.fallback && d.mesh && !fallback_record(cmd, p, d)) {" not in draw:
         raise SystemExit("the fallback dispatches do not run before the pass")
-    if "vkCmdDrawIndirect(cmd, fallback_draw_records, 0, 1, sizeof(VkDrawIndirectCommand));" not in draw:
+    # (MeshCountDraws: a single draw's command is the records' header, a count draw's are its maxDrawCount commands in the arena)
+    if "vkCmdDrawIndirect(cmd, fallback_draw_records, fallback_draw_offset + (VkDeviceSize)i * sizeof(VkDrawIndirectCommand)," not in draw \
+            or "fallback_draw_id = 0, fallback_draw_offset = 0, fallback_draw_count = 1;" not in draw:
         raise SystemExit("the fallback is not drawn from the records' header as an indirect draw")
     if "fallback_payload_address" not in draw or "MESH_FALLBACK_PAYLOAD_PUSH_OFFSET" not in draw:
         raise SystemExit("the fallback's buffer addresses are not pushed")
@@ -194,12 +196,13 @@ def main():
     get_set = (EMIT.parent / "emit_spirv_context_get_set.cpp").read_text(encoding="utf-8")
     if "mesh_fallback_task_threads" not in block(get_set, "Id EmitWorkgroupId(EmitContext& ctx)"):
         raise SystemExit("a fallback mesh workgroup's id is its slot, not its index in its task")
-    # (the records' header is reset after a barrier: the shared pair's last draw, of any program, has read it)
-    reset = record[record.index("end_pass(cmd);"):record.index("vkCmdFillBuffer(cmd, f->records")]
+    # (the records' header is reset after a barrier: the shared pair's last draw, of any program, has read it. One update of the
+    # whole header (MeshCountDraws: the census row's address with it), cmd_update_buffer: a copy from the stream on MoltenVK)
+    reset = record[record.index("end_pass(cmd);"):record.index("cmd_update_buffer(cmd, f->records, 0, sizeof header, header);")]
     if "full_barrier(cmd);" not in reset:
         raise SystemExit("a fallback draw resets the shared records before the last draw has read them")
-    if "vkCmdFillBuffer(cmd, f->records, 4, 4, 1);" not in record:
-        raise SystemExit("the draw's instance count is not set to one")
+    if "{0, 1, 0, 0, 0, 0, 1, 1, (uint32_t)census, (uint32_t)(census >> 32)," not in record:
+        raise SystemExit("the draw's instance count, or the mesh dispatch's y and z, are not set to one")
     if "VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT" not in block(draw, "bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {"):
         raise SystemExit("the records buffer cannot be read as indirect arguments")
     # (every fallback program a recording thread draws shares one pair of buffers: per-program pairs were ~2.2 GB of VRAM

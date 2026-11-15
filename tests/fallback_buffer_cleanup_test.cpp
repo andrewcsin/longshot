@@ -2,6 +2,7 @@
 // initialization/BDA functions are included verbatim from current vk_draw.cpp.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <stdexcept>
@@ -18,7 +19,7 @@ constexpr VkBufferUsageFlags VK_BUFFER_USAGE_STORAGE_BUFFER_BIT = 1;
 constexpr VkBufferUsageFlags VK_BUFFER_USAGE_TRANSFER_DST_BIT = 2;
 constexpr VkBufferUsageFlags VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT = 4;
 constexpr VkBufferUsageFlags VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT = 8;
-constexpr VkBufferUsageFlags VK_BUFFER_USAGE_TRANSFER_SRC_BIT = 16;
+constexpr VkBufferUsageFlags VK_BUFFER_USAGE_TRANSFER_SRC_BIT = 16;   // (MeshCountDraws: the records are copied from)
 constexpr int VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO = 1;
 struct VkBufferDeviceAddressInfo { int sType; VkBuffer buffer = 0; };
 struct { int device = 1; } dev;
@@ -32,7 +33,19 @@ inline bool mesh_fallback_global_attributes = false;
 constexpr uint64_t WARP_COUNTER_BYTES = 16;
 inline bool mesh_fallback_shared_warp = false;
 inline bool MeshFallbackCounters() { return mesh_fallback_shared_warp || mesh_fallback_global_attributes; }
+// (emit_spirv.h MeshFallbackLayout: the host keeps the fixed area for the line-after-line layout, which is addressed from it)
+enum class MeshFallbackLayout : uint32_t { Aos = 0, Soa = 1 };
 }
+inline uint32_t mesh_fallback_layout() { return static_cast<uint32_t>(Shader::Backend::SPIRV::MeshFallbackLayout::Aos); }
+// (MeshCountDraws: the records area grows on demand, mesh_area.h; here it stays the first area, MESH_FALLBACK_RECORD_WORDS, the
+// census has no need and no allowance is known, so no growth is tried)
+namespace mesh_area {
+uint64_t words_for(uint64_t) { return Shader::Backend::SPIRV::MESH_FALLBACK_RECORD_WORDS; }
+bool affordable(uint64_t, uint64_t, uint64_t) { return false; }
+}
+uint64_t mesh_area_need() { return 0; }
+bool vram_usage(uint64_t* used, uint64_t* allowed, uint64_t* = nullptr) { return *used = 0, *allowed = 0, false; }
+void logf(const char*, ...) {}
 struct Program {
     uint32_t fallback_vertices_per_workgroup = 3;
     uint32_t fallback_record_words = 4;

@@ -28,6 +28,7 @@
 #include "vk_menu.h"
 #include "vk_present_rect.h"
 #include "vk_texture.h"
+#include "thread_stack.h"
 
 #include "shaders/fg_copy_comp_spv.h"
 #include "shaders/fg_flow_comp_spv.h"
@@ -813,7 +814,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     if (!src || w <= 0 || h <= 0 || !init() || !ensure_size(cmd, (uint32_t)w, (uint32_t)h)) return false;
     if (!fg.thread_started) {
         fg.thread_started = true;
-        std::thread(display_main).detach();
+        thread_stack::thread(display_main).detach();
     }
     const int64_t now = now_ns(), before = fg.last_at;
     const bool gap = fg.last_at && now - fg.last_at > 100000000;   // (a loading hitch: nothing to blend)

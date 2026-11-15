@@ -43,6 +43,7 @@
 #include "vk_dump.h"
 #include "vk_jobs.h"
 #include "texture_budget.h"
+#include "thread_stack.h"
 
 #include <span>
 
@@ -1020,7 +1021,7 @@ const uint8_t* guest_bytes(uint64_t gpu, uint64_t n, std::vector<uint8_t>& scrat
         scratch.resize(n);
         const uint32_t nt = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 6u);
         const uint64_t per = ((n + nt - 1) / nt + 0xFFFF) & ~0xFFFFull;
-        std::vector<std::thread> pool;
+        std::vector<thread_stack::thread> pool;
         auto part = [&](uint32_t t) {
             const uint64_t a = (uint64_t)t * per, b = std::min(n, a + per);
             for (uint64_t at = a; at < b; at += 0x10000)
@@ -1029,7 +1030,7 @@ const uint8_t* guest_bytes(uint64_t gpu, uint64_t n, std::vector<uint8_t>& scrat
         };
         for (uint32_t t = 1; t < nt; t++) pool.emplace_back(part, t);
         part(0);
-        for (std::thread& t : pool) t.join();
+        for (thread_stack::thread& t : pool) t.join();
         return scratch.data();
     }
     scratch.assign(n, 0);
@@ -1618,7 +1619,7 @@ bool upload_all_zero(Texture& tex, uint64_t total, const Ranges* dirty, bool wid
         }
     };
     if (nthreads > 1) {
-        std::vector<std::thread> th;
+        std::vector<thread_stack::thread> th;
         for (uint32_t t = 1; t < nthreads; t++) th.emplace_back(part, t);
         part(0);
         for (auto& x : th) x.join();
@@ -1796,10 +1797,10 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
                                     std::span<const uint8_t>(rows, rows_n), (u32)src_bpb, g.tw, h, 1, g.tile_h, 0, 1);
                             }
                         };
-                        std::vector<std::thread> pool;
+                        std::vector<thread_stack::thread> pool;
                         for (uint32_t t = 1; t < nthreads; t++) pool.emplace_back(part, t);
                         part(0);
-                        for (std::thread& t : pool) t.join();
+                        for (thread_stack::thread& t : pool) t.join();
                         static const bool check = env_on("RX_VK_UNSWIZZLE_CHECK");   // (against one thread)
                         if (check && src) {
                             std::vector<uint8_t> ref(block_bytes);

@@ -159,6 +159,49 @@ def run_plain(cc, root, temp):
     return 0
 
 
+WIRING = r'''
+#include <stdio.h>
+#include <string.h>
+#include "coop_clock.h"
+_Static_assert((int)COOP_K_CLOCK == (int)COOP_CLOCK_KIND && (int)COOP_K_CLOCK == 13, "kind 13 is the clock's");
+_Static_assert((int)COOP_RULE_CLOCK == (int)COOP_CLOCK_RULE && (int)COOP_RULE_CLOCK == 57, "rule 57 is the clock's");
+int main(void) {
+    const CoopFeatureRule *d = coop_feature_definition(57);
+    if (!d || strcmp(d->key, "coop_clock") || d->lo != 0 || d->hi != 1 || d->def != 0) { puts("FAIL: rule 57 is not coop_clock 0..1, default 0"); return 1; }
+    if (!d->name || !d->help || strlen(d->name) > 63 || strlen(d->help) > 255 || !strstr(d->help, "same map") || !strstr(d->help, "cutscene")) {
+        puts("FAIL: rule 57 has no name and help, or they do not fit the menu's bounds, or the help does not say same map and cutscene hours"); return 1; }
+    CoopRules r;
+    coop_rules_default(&r);
+    int on = -1;
+    if (!coop_feature_present(&r, 57, &on) || on != 0 || coop_clock_rule_on(&r)) { puts("FAIL: the default charter does not carry rule 57 as 0"); return 1; }
+    if (coop_feature_set(&r, 57, 2) || coop_feature_set(&r, 57, -1)) { puts("FAIL: the registry takes a value of rule 57 that is not 0 or 1"); return 1; }
+    if (!coop_feature_set(&r, 57, 1) || !coop_clock_rule_on(&r)) { puts("FAIL: rule 57 cannot be signed 1"); return 1; }
+    puts("PASS: kind 13 and rule 57 are the registry's, rule 57 is coop_clock 0..1 default 0 with a name and a help that says same map and cutscene hours");
+    return 0;
+}
+'''
+
+
+def run_wiring(cc, root, temp):
+    folder = temp / "wiring"
+    folder.mkdir()
+    (folder / "wiring.c").write_text(WIRING, encoding="utf-8")
+    host = root / "host"
+    command = [cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-I" + str(host), str(folder / "wiring.c"), str(host / "coop_clock.c"),
+               str(host / "coop_proto.c"), str(host / "coop_state.c"), str(root / "third_party" / "monocypher" / "monocypher.c"), "-lm", "-o", str(folder / "wiring.exe")]
+    r = subprocess.run(command, capture_output=True, text=True, timeout=300)
+    if r.returncode:
+        print(r.stdout + r.stderr)
+        print("FAIL: the wire-up check does not compile (kind 13 or rule 57 is not in the registry)")
+        return 1
+    r = subprocess.run([str(folder / "wiring.exe")], capture_output=True, text=True, timeout=60)
+    sys.stdout.write(r.stdout + r.stderr)
+    docs = (root / "docs" / "coop.md").read_text(encoding="utf-8")
+    if "| 13 | CLOCK |" not in docs or "\n## Shared day and night\n" not in docs or "Credits and ports" not in docs:
+        print("FAIL: docs/coop.md has no kind 13 CLOCK row, no 'Shared day and night' section or no credits ledger")
+        return 1
+    return r.returncode
+
 def run_mutation(cc, root, temp, name):
     exe, why = build(cc, root, temp, MUTATIONS[name], [], "m-" + name)
     if not exe:
@@ -181,7 +224,7 @@ def main():
             name, caught, line = run_mutation(a.cc, root, temp, a.mutation)
             print("%s: %s (%s)" % ("CAUGHT" if caught else "SURVIVED", name, line))
             return 0 if caught else 1
-        if run_plain(a.cc, root, temp):
+        if run_plain(a.cc, root, temp) or run_wiring(a.cc, root, temp):
             return 1
         if a.mutations:
             with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, os.cpu_count() or 2)) as pool:

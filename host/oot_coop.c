@@ -2181,6 +2181,9 @@ static int start(void) {
        registered like the ones above, whether co-op is on or not; it does nothing in the game until "being played" is
        published, which needs co-op on (gate) */
     hos_oot_coop_players_start();
+    /* host/oot_coop_clock.c: the shared day and night; it registers its writer and handler here and does nothing until the
+       maker's signed rule 57 says 1 and the room is accepted in full */
+    hos_oot_coop_clock_start();
     if (want) sync_on();
     return __atomic_load_n(&G.state, __ATOMIC_ACQUIRE);
 }

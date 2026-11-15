@@ -47,6 +47,7 @@ HARNESSES = {
     "relay":   dict(main="fuzz_relay.c", fuzz=["fuzz_net.c"], host=["coop_portmap.c", "coop_proto.c"], redirect=[], max_len=3000),
     "save":    dict(main="fuzz_save.c", fuzz=["fuzz_net.c"], host=["coop_proto.c"], redirect=["coop_save.c"], max_len=3000),
     "chat":    dict(main="fuzz_chat.c", fuzz=["fuzz_net.c"], host=["coop_proto.c", "coop_state.c"], redirect=[], max_len=3000),
+    "clock":   dict(main="fuzz_clock.c", fuzz=[], host=["coop_proto.c", "coop_state.c"], redirect=[], max_len=3000),
 }
 
 CFLAGS = ["-std=gnu11", "-D_GNU_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fno-omit-frame-pointer",

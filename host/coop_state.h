@@ -99,6 +99,7 @@ enum {
 };
 enum { COOP_RULE_WARP = 64 };
 enum { COOP_RULE_SOCIAL = 101, COOP_SOCIAL_CHAT = 1 };
+enum { COOP_RULE_CLOCK = 57 };   // 0 off, 1 players in the same map follow the furthest-ahead clock (host/coop_clock.h)
 typedef struct {
     uint8_t count;
     uint8_t bytes[3 * COOP_FEATURE_MAX];   // ascending unique u8 ID, little-endian i16 value; ID 0 is reserved

@@ -66,6 +66,8 @@ enum { COOP_K_HELLO = 1, COOP_K_POS = 2, COOP_K_DIGEST = 3, COOP_K_SECTION = 4, 
 // 21: PATH, the candidate exchange of the optional direct connections (docs/coop.md, "Direct connections"), below.
 // 22: BUILD, the co-op version a game speaks (docs/coop.md, "Co-op version"), below.
 enum { COOP_K_PATH = 21, COOP_K_BUILD = 22 };
+// 13: CLOCK, the shared day and night (docs/coop.md, "Shared day and night"): host/coop_clock.h has the message.
+enum { COOP_K_CLOCK = 13 };
 
 typedef struct {
     uint8_t ver, type;

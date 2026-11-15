@@ -887,7 +887,7 @@ co-op registry before using it. This is the allocation table; a reservation is n
 | 10 | ATTACK | Reserved by `coop-hits` |
 | 11 | WORLD | Reserved by `coop-world` (batched enemy state) |
 | 12 | WORLD_EVENT | Reserved by `coop-world` (authority/lifecycle events) |
-| 13 | AREA | Reserved by `coop-area` (optional room clock) |
+| 13 | CLOCK | Shared day and night (rule 57): `host/coop_clock.[ch]` (the message and the engine), `host/oot_coop_clock.c`; formerly reserved as AREA by `coop-area` |
 | 14 | WARP | Reserved by `coop-warp`; that branch currently uses POS |
 | 15 | CHAT | Accepted-member text, carried only by EVENT16/ACK17 |
 | 16 | EVENT | Session helper, not an application payload |
@@ -1159,7 +1159,7 @@ game's flags is in the source.
   valid set, and the log says which.
 
 Never merged into your save by progress sync: where Link is, his health, the magic in the meter (a meter the room gave arrives full, below; after
-that each player's magic is his own), the time of day, his age (a
+that each player's magic is his own), the time of day (unless the maker signs [shared day and night](#shared-day-and-night), which has its own writer), his age (a
 child player stays a child when an adult joins),
 bottle contents and the equipment worn; heart containers and pieces and gold skulltula tokens (their pickups are flags of single objects this layer does
 not write, so a shared count would pay twice); items the game takes away again (the trade sequence, rented masks, the
@@ -1322,8 +1322,10 @@ slot keeps the generation that moves with any change of the context, and the tra
 temporary capabilities. Presentation, temporary effects and durable progression are separate
 capabilities, not permission to use one another's writers. This is trusted native code, not a sandbox or a plugin SDK.
 
-The existing progress adapter is the sole durable writer. It checks the current accepted room and completed backup,
-then dispatches a bounded batch through that writer under the existing engine lock. No receive-only check can race
+The progress adapter is a durable writer: it checks the current accepted room and completed backup, then dispatches a bounded
+batch through that writer under the existing engine lock. The clock adapter (`host/oot_coop_clock.c`) is the other durable
+writer, active only while the signed rule 57 says 1; it asks the owner for one ticket at the moment of each set. No receive-only
+check can race
 revocation against a setter. A failed setter is not recorded as an applied value. Co-op off, including switching it
 off after use, returns before guest reads/calls (the separately requested read-only debug probe remains separate).
 PvP setup on a normal save grants no gameplay capability. A temporary copy can separately grant presentation,
@@ -2013,6 +2015,55 @@ safe ground; collision, environmental hazards and the current-head first arrival
 It includes all refusal gates, each cancellation phase, stale/moved targets, same-map placement, first cross-map
 arrival and deliberately broken copies. The menu fixture exercises the two presses and changed-identity/terms
 fences. These are game-free checks, not evidence of a running two-player journey.
+
+## Shared day and night
+
+Each game keeps its own clock, and a game's clock stands in the pause menu and for a second or two at every load, so two players
+drift apart by hours within minutes. With rule 57 on, players who are in the **same map** follow the **furthest-ahead** clock.
+
+The maker enables **Shared day and night** in Room rules (`coop_clock=1`, signed rule57, kind13; default0; an absent rule is off) and
+everybody accepts the changed terms. Each player may opt out locally: `coop_clock_follow=0` in the options file, or
+`HOS_COOP_CLOCK_FOLLOW=0` (the environment wins), read again every five seconds; then this game neither follows nor leads, sends
+nothing and applies nothing. There is no menu row for the opt-out. The time of day goes into the save, so the clock writer is a
+durable writer: only on a normal save accepted in full (never on a temporary copy), through the gameplay owner's CLOCK slot.
+
+How it works (`host/coop_clock.h` has the numbers):
+
+- Each game keeps an unwrapped total `T` of the game seconds its clock has moved forward (the day word is kept mod 8, so day 0 after
+  day 7 is a day on; a set to an earlier hour that the game counts a day for adds what running across midnight would have added). A
+  load, a change of map or a pause is a break in the readings, not a step. A step of more than 36 game hours in one reading is no
+  clock: it is counted and never added.
+- About once a second, and at once after a step of more than ten game minutes or a change of flags or map, a game sends kind13 to the
+  members its player accepted: `T`, the time of day, the day, whether its clock is running and whether an event plays, and the
+  map's name (the text POS carries; at most 47 printable bytes). Nothing is sent for five seconds after a load or a map change.
+- A game follows only accepted members in the same map heard within three seconds, whose clock runs (their total grew between their
+  last two messages) and who are in no event, and only when its own clock has been seen to run for two seconds, no event plays
+  here, nothing was loaded or changed in the last five seconds and no set was made in the last five. When the highest total among
+  them, carried on at 120 game seconds a second by the age of its message, is more than 600 game seconds (five real seconds) above
+  its own, the game sets its clock to that member's time of day (carried on the same way) once, through the game's own setter
+  (the Debug tab's hour row calls it), and **adopts** the member's total: it never adds the distance moved, which would make two
+  games whose totals started apart pass a day between them. A game that is ahead is never touched; nobody is set backward; at the
+  first meeting the player whose run has lived longer wins, which costs the other at most one counted day. When the two times of
+  day already agree to ten minutes, the total is adopted without a set.
+- A set must be seen to take (the clock moved by what was asked within three seconds); one that did not take is counted, logged
+  and not tried again until the next load. A moment in which the gameplay owner is busy is tried again, not counted as a refusal.
+- A total that grew faster than any clock can between two messages of one member and is above everything else this game knows is
+  refused and counted (`refused`); a message older than the last taken from that member in that session is dropped; a
+  forged total can still move the clocks of the players who accepted its sender, at most once in five seconds, to a time of day:
+  invite trusted friends.
+
+**Cutscene-fixed hours spread like a song in this version.** A Sun's Song, a night's sleep and a cutscene that sets a fixed hour
+(the opening's, a field's, the Door of Time's) all come from the same game routine and nothing separates them yet, so each is a
+big step forward that every same-map player behind follows. The rule's help text says so. Telling a song from a cutscene needs the
+game's own time-set event (a later version).
+
+Log lines (`coop: clock: ...`): on/off, `is set to HH:MM`, `the set took`, `a set did not take`, `refused a set`, a total refused,
+`a clock jump that no time set of the game named`, and with `HOS_COOP_TRACE=1` a status line every ten seconds (total, time,
+running, who leads by how much). Tests: `tests/test_coop_clock.py` (the engine, two and three games over a delayed link, random
+worlds, 72 broken copies), `tests/test_coop_clock_game.py` (the game side against a synthetic guest memory, 27 broken copies, and
+the hooks), `tests/fuzz/fuzz_clock.c` (the message and the engine). Not yet shown by a game-free test: that a set does not make
+the area's objects again (open question), what a cutscene does to the clock, and any run on Windows.
+
 ## Chat and notices
 
 The maker enables **Room chat** in Room rules (`coop_social_permissions=1`, signed rule101 bit0).

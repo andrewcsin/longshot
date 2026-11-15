@@ -245,8 +245,26 @@ def chat_seeds():
     return out
 
 
+def clock_seeds():
+    """The shared clock (fuzz_clock.c): a settings byte (1: on), then operations of the fields its comment lists."""
+    def look(dt, sec, day=1, bits=3, area=b"Field"):   # op 2: ms, bits (1 readable, 2 played, 4 event), map, time of day, day
+        return u8(2) + u16(dt) + u8(bits) + blob(area) + u32(sec) + u8(day)
+    def message(member, session, flags, seq, total, sec, day=1, area=b"Field"):   # op 1: made from fields
+        return u8(1) + u8(member - 1) + u8(session - 1) + u8(flags) + u32(seq) + u64(total) + u8(0) + u32(sec) + u8(day) + blob(area)
+    out = {}
+    out["on-looks"] = u8(1) + b"".join(look(390, 28800 + 47 * i) for i in range(20)) + u8(4) + u8(40)
+    follow = u8(1) + b"".join(look(390, 28800 + 47 * i) for i in range(18))
+    follow += message(2, 1, 1, 1, 5000000, 50000) + look(390, 29700) + message(2, 1, 1, 2, 5000120, 50120) + look(390, 29750)
+    follow += u8(3) + u16(0x04) + u8(0) + look(300, 29800) + u8(4) + u8(60)
+    out["lead-and-set"] = follow
+    out["message-only"] = u8(1) + message(3, 2, 3, 7, 123456789, 86399, 7, b"HyruleField_Adult") + u8(0) + u8(2) + u8(0) + bytes(20)
+    out["off-on"] = u8(0) + u8(5) + u8(1) + look(390, 100) + u8(5) + u8(0) + u8(5) + u8(1)
+    out["raw-version-1"] = u8(1) + u8(0) + u8(2) + u8(1) + blob(bytes([1, 1]) + u32(1) + u64(10) + u32(100) + bytes([0, 5]) + b"Field")
+    return out
+
+
 BUILDERS = {"proto": proto_seeds, "relay": relay_seeds, "path": path_seeds, "session": session_seeds, "events": events_seeds,
-            "state": state_seeds, "save": save_seeds, "chat": chat_seeds}
+            "state": state_seeds, "save": save_seeds, "chat": chat_seeds, "clock": clock_seeds}
 
 
 def main():

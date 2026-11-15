@@ -83,6 +83,13 @@ int hos_oot_coop_players_shown(int id, CoopPos *out, uint64_t *age_ms, const cha
 int hos_oot_coop_players_snapshot(int id, CoopPos *out, uint64_t *age_ms);
 int hos_oot_coop_players_mismatch(int member, uint64_t session);
 
+/* Co-op's shared day and night (host/oot_coop_clock.c; docs/coop.md, "Shared day and night"). _start: once, from co-op's start,
+   whether co-op is on or not: registers the CLOCK writer (durable) and the handler of kind 13 on the supported build.
+   _update: each update of Link (host/hos_main.c hos_oot_lift_player, under the debug tools' lock); co-op off, or no save being
+   played, returns before any guest read. The clock is set only through the gameplay owner's ticket for the leading member. */
+void hos_oot_coop_clock_start(void);
+void hos_oot_coop_clock_update(Ctx *c, uint64_t actor);
+
 /* host/nn_fs.c: the save folder copied, under the lock the save mount's writes take, to <user>/<folder>/<prefix><UTC
    time>/ (the newest keep copies without a prefix are kept; prefixed ones stay until the player deletes them). 1 and
    the copy's path in out ("" when nothing was saved yet), 0 when it failed, -1 when a save file is being written: try

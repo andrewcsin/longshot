@@ -399,6 +399,9 @@ static const CoopFeatureRule feature_rules[] = {
     {38, "coop_arena_hazards", 0, 1, 0, "Arena hazards", "Only Off is supported. Clear ground and safe interactions must be verified locally."},
     {39, "coop_arena_time", 0, 2, 0, "Arena time policy", "Only 0 (the surveyed authored policy) is supported; no repeated clock setters."},
     {97, "coop_damage_model", 1, 1, 1, "Duel damage model", "Native receiver calculation only. No guessed weapon damage table."},
+    // Shared day and night (host/coop_clock.c). Off unless the maker signs 1; a player may opt out locally (coop_clock_follow).
+    {COOP_RULE_CLOCK, "coop_clock", 0, 1, 0, "Shared day and night",
+     "Players in the same map follow the furthest-ahead clock. A song, a bed or a cutscene's fixed hour moves everyone there. The time is saved with the game. Each player can opt out with coop_clock_follow=0."},
 };
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic pop

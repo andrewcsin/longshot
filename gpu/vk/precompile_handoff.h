@@ -197,7 +197,10 @@ inline bool memory_lets_first_giant(const SystemMemory& m, unsigned running) { r
 /// RX_VK_HEAVY_WEIGHT: a compile whose largest Private or Function array's access chains times its 32-bit words reach this is a
 /// heavy one, compiled alone (Giants: no other compile of the precompile in flight while it runs); 10,000,000 unset, 0: none by
 /// weight. Run 31's three giants that ended Metal's compiler service: 8,013 x 2,276 and 7,982 x 2,316 (18.2M, 18.5M), made alone
-/// or two to an instance in runs 18, 21, 26 and 31; every other module noted there 5.4M at most (ecbbff63, 17-19 s)
+/// or two to an instance in runs 18, 21, 26 and 31 (run 35 lost the two 464k-word ones together); every other module noted there
+/// 5.4M at most (ecbbff63, 17-19 s). Probe GC-02 (synthetic, LS's lowering): the 464k giants' twin made alone, after 48 other
+/// compiles too; one of four times their size ended every instance alone. The weight is a marker, not the cost: AGX pays for
+/// control flow (the same program straight-line, 1/6 of the memory)
 inline uint64_t heavy_weight(const char* e) { return e && *e ? std::strtoull(e, nullptr, 10) : 10000000ull; }
 /// RX_VK_HEAVY_WORDS: a compile of at least this many SPIR-V words is a heavy one too; 1,000,000 unset, 0: none by size (runs 17-21:
 /// the 1.09M-word mesh fallbacks ea4dd64d and 93e3e999 lost their compiler service each time they were compiled among others)

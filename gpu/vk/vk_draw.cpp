@@ -6928,6 +6928,7 @@ static void skin_check(const NvnState& s, const Program& p, const DrawArgs& d, c
     const uint32_t stride = s.vstream[0].stride;
     if (!stride || stride % 4 || pos.offset % 4 || !s.vbuf[0].address) return;
     if (!k.sets) {   // (longshot) no joints: an object placed by its object block's own matrix, when its program reads that far
+        if (!temporal_rigid_on()) return;
         uint32_t used = 0;
         for (const Stage& st : p.stages)
             if (st.nvn_stage == 0) used = st.info.constant_buffer_used_sizes[4];   // (the shader's c4: NVN binding 1)

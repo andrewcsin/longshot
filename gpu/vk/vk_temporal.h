@@ -60,6 +60,7 @@ void temporal_note_skinned_draw(const SkinnedDraw& k);
 /// A rigid draw into the scene: no joints, placed by its object block's own 3 x 4 matrix (bones = object + 0, 48 bytes) and origin
 /// (object + 0x40), for the temporal upscalers' motion where that matrix or origin changed since the frame before (RX_VK_DLSS_RIGID=1)
 void temporal_note_rigid_draw(const SkinnedDraw& k);
+bool temporal_rigid_on();   // (RX_VK_DLSS_RIGID=1, and actor motion not turned off)
 
 /// A gameplay upscale's dispatch (program `key`; vk_draw.cpp's temporal_stand_in finds them: the 4/3 network fd029a317a9a4b94
 /// at the game's usual 3/4, the same-size pass 9dc98871eb7fc101 at full size, and one network of its own for each other

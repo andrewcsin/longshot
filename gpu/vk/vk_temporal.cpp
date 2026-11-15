@@ -1006,16 +1006,19 @@ void temporal_idle() {
     s.holding = !s.dead.empty();
 }
 
-/// (local) RX_VK_DLSS_RIGID=1: motion for rigid objects. A scene draw with no joints whose program reads its object block (NVN
+bool temporal_rigid_on() {
+    static const bool on = env_switch("RX_VK_DLSS_RIGID") == 1 && env_switch("RX_VK_DLSS_ACTORS") != 0;
+    return on;
+}
+
+/// (longshot) RX_VK_DLSS_RIGID=1: motion for rigid objects. A scene draw with no joints whose program reads its object block (NVN
 /// binding 1) as far as the origin is placed by that block's 3 x 4 matrix and the origin at 0x40, as the windmill's sails and
 /// frame are (the Windmill actor turns a bone; the draws get it as this matrix). Where the pose differs from the frame before's
 /// nearest copy of the same model, the draw is drawn again into the motion image with both poses, as a skinned draw with one
 /// bone; a pose that stayed put adds nothing (the camera's motion is right there). The matrix is taken only when its rows look
 /// like a rotation times one scale, so a block that holds something else is left alone
 void temporal_note_rigid_draw(const SkinnedDraw& k) {
-    static const bool on = env_switch("RX_VK_DLSS_RIGID") == 1;
-    static const bool off = env_switch("RX_VK_DLSS_ACTORS") == 0;
-    if (!on || off || !temporal_wanted() || !k.depth || !k.object || k.object_size < 0x4c) return;
+    if (!temporal_rigid_on() || !temporal_wanted() || !k.depth || !k.object || k.object_size < 0x4c) return;
     float m[12], o[3];
     if (!ub_read(k.object, m, sizeof m) || !ub_read(k.object + 0x40, o, sizeof o)) return;
     float n[3];

@@ -66,7 +66,7 @@ def check_source():
           "stale || linux_entered_pressure",
           "const bool log_malloc = frame_no % 1800 == 0;",
           "const bool check_malloc = log_malloc || (linux_pressed && frame_no % 600 == 0);",
-          '(not cut: discrete GPU)',
+          "textures' budget is not cut on a discrete GPU",
           "vk: memory pressure on Linux:"])
     if frame.index("linux_pressure::read_meminfo") > frame.index("vram_compact::rule_target(total_bytes, size_budget, rule_budget)"):
         raise SystemExit("vk_texture.cpp: the Linux memory-pressure rule comes after rule_target reads rule_budget")

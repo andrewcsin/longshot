@@ -89,6 +89,7 @@ void logf(const char*, ...) {}
 static size_t next_module_id = 0;
 static size_t active_modules = 0;
 static size_t make_module_calls = 0;
+static uint64_t last_make_module_program = 0;
 static bool fail_make_module = false;
 static std::unordered_map<VkShaderModule, std::vector<uint32_t>> module_words;
 
@@ -143,8 +144,9 @@ size_t ZSTD_decompress(void* dst, size_t dst_cap, const void* src, size_t src_si
 }
 bool ZSTD_isError(size_t code) { return code == ~size_t{0}; }
 
-VkShaderModule make_module(const std::vector<uint32_t>& spirv, uint64_t /*program*/ = 0, bool* /*busy*/ = nullptr) {
+VkShaderModule make_module(const std::vector<uint32_t>& spirv, uint64_t program = 0, bool* /*busy*/ = nullptr) {
     ++make_module_calls;
+    last_make_module_program = program;
     if (fail_make_module || spirv.empty()) return VK_NULL_HANDLE;
     const VkShaderModule h = ++next_module_id;
     module_words[h] = spirv;
@@ -377,13 +379,17 @@ void test_module_drop_and_reload(const std::string& dir) {
 
     // When play needs to build a new graphics pipeline state for gfx or fb, program_cache_complete_graphics
     // reloads only the graphics stages (2 for gfx, 2 for fb — not fb's compute stage!):
+    last_make_module_program = 0;
     CHECK(program_cache_complete_graphics(*programs[0x1001][0]));
+    CHECK(last_make_module_program == 0x1001);
     CHECK(active_modules == 2);
     CHECK(module_words[programs[0x1001][0]->stages[0].module] == vs_spv);
     CHECK(module_words[programs[0x1001][0]->stages[1].module] == fs_spv);
     CHECK(!program_modules_dropped(*programs[0x1001][0]));
 
+    last_make_module_program = 0;
     CHECK(program_cache_complete_graphics(*programs[0x1002][0]));
+    CHECK(last_make_module_program == 0x1002);
     CHECK(active_modules == 4);
     CHECK(programs[0x1002][0]->stages[0].module == VK_NULL_HANDLE);
     CHECK(module_words[programs[0x1002][0]->stages[1].module] == vs_spv);

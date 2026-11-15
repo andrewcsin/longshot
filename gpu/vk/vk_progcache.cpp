@@ -929,7 +929,7 @@ bool program_cache_complete_graphics(const Program& prog) {
         }
         std::vector<uint32_t> spirv((size_t)st.code_words);
         ok = ok && read_at(st.code_at, spirv.data(), spirv.size() * 4);
-        if (ok) made[i] = make_module(spirv);
+        if (ok) made[i] = make_module(spirv, prog.key, nullptr);
         if (!made[i]) {
             ok = false;
             static std::atomic<int> logged{0};

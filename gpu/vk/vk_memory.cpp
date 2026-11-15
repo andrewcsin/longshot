@@ -4515,15 +4515,17 @@ void imports_give_back() {   // (pools_mu held)
     std::fill(std::begin(pool_cache), std::end(pool_cache), nullptr);
     if (mirror_on()) publish_cap_ranges();
     st_imports_evicted += n, st_import_bytes_evicted += freed;
-    static int logged;
-    if (logged++ < 40 || logged % 64 == 0) {
-        if (for_linux)
-            logf("vk: memory pressure on Linux: %d idle imports given back (%llu MB of %llu MB asked; %llu MB in this episode, at "
-                 "most %llu MB); %lld (%llu MB) in all (RX_VK_AVAIL_RESERVE_MB, RX_VK_COMMIT_RESERVE_MB)",
+    if (for_linux) {
+        static int logged_linux;
+        if (logged_linux++ < 8 || logged_linux % 16 == 0)
+            logf("vk: memory pressure on Linux: %d idle imports given back (%llu MB of %llu MB asked; %llu MB in this episode, "
+                 "deepest shortfall %llu MB); %lld (%llu MB) in all (RX_VK_AVAIL_RESERVE_MB, RX_VK_COMMIT_RESERVE_MB)",
                  n, (unsigned long long)(freed >> 20), (unsigned long long)(linux_want >> 20),
                  (unsigned long long)(episode_given >> 20), (unsigned long long)(episode_deepest >> 20),
                  (long long)st_imports_evicted, (unsigned long long)(st_import_bytes_evicted >> 20));
-        else
+    } else {
+        static int logged;
+        if (logged++ < 40 || logged % 64 == 0)
             logf("vk: system heap %llu of %llu MB: %d idle imports given back (%llu MB); %lld (%llu MB) in all",
                  (unsigned long long)(used >> 20), (unsigned long long)(budget >> 20), n, (unsigned long long)(freed >> 20),
                  (long long)st_imports_evicted, (unsigned long long)(st_import_bytes_evicted >> 20));

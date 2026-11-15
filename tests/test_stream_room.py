@@ -74,6 +74,8 @@ def fixture(tree):
         "@STREAM@": "\n".join(block(draw, m) for m in ["bool stream_insert(", "bool stream_next(", "bool stream_reserve(", "uint64_t stream_alloc("]),
         "@MESH_BATCH_CMD@": block(draw, "VkCommandBuffer mesh_batch_cmd(VkCommandBuffer cmd) {"),
         "@RECORDS@": block(draw, "bool records_into_recording(VkCommandBuffer cmd) {") if "bool records_into_recording(" in draw else "",
+        # (provoking_list's gate where the tree has it, the topic's #703: a device without provokingVertexLast, on macOS)
+        "@PROVOKING_FIRST@": block(draw, "bool provoking_first() {") if "bool provoking_first() {" in draw else "",
         "@TALLY@": block(draw, "struct ProvokingTally {"),
         "@PROVOKING@": between(draw, "std::vector<uint8_t>& provoking_spare() {", "/// (the fix for the mesh fallback) The static index list"),
         "@DRAWID@": between(draw, "struct DrawIdTally {", "static_assert(sizeof(VkDrawIndirectCommand) == 16"),

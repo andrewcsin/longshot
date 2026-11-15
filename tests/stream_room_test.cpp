@@ -193,6 +193,7 @@ MeshBatchPass& mesh_bp() { return batch; }
 
 // ---- ProvokingFirst and DrawIdDirect, as vk_draw.cpp has them ----
 uint8_t provoking_need(const Program& p) { return p.provoking ? provoking::kFlat : 0; }
+@PROVOKING_FIRST@
 @TALLY@;
 ProvokingTally provoking_tally;
 namespace {

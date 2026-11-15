@@ -66,6 +66,9 @@ const char *hos_version(void);   /* (host/version.c: the one file builder/crates
 #include "log_gate.h"   /* (the game always writes its own longshot_log.txt, and copies its lines to the stderr it was given) */
 #if defined(__APPLE__)
 #include "posix/darwin_mem.h"
+#include "hos_relaunch.h"
+#include <sys/sysctl.h>
+extern char **environ;
 #endif
 /* (linux) the separator of the paths the executable's folder is joined with */
 #ifdef _WIN32
@@ -797,6 +800,19 @@ volatile uint32_t hos_wide_keep_mask = 0x1f;   /* (game/oot_wide_sites.c WIDE_KE
    The game starts anyway, and headless runs only log the warning. Windows keeps its commit-limit check. */
 #define HOS_MEMORY_NEEDED_MB 10240ull
 static int memory_notice_text(unsigned long long ram_mb, unsigned long long swap_mb, char *out, size_t cap) {
+#if defined(__APPLE__)
+    /* (swap_mb UINT64_MAX: memory_notice could not read vm.swapusage. Physical RAM alone decides, and the text then
+       claims no swap figure.) */
+    if (ram_mb >= HOS_MEMORY_NEEDED_MB) return 0;
+    char swap_text[64] = "; its allocated swap could not be read";
+    if (swap_mb != UINT64_MAX) snprintf(swap_text, sizeof swap_text, " and currently %.1f GiB of allocated swap", swap_mb / 1024.0);
+    snprintf(out, cap,
+             "This Mac has %.1f GiB of RAM%s. Longshot recommends 16 GB of RAM or more; "
+             "the game alone can use more than 13 GiB.\n\nmacOS manages swap dynamically; this is not a fixed memory limit. "
+             "Heavy swapping can make the game and desktop unresponsive. Close other programs before playing. The game starts anyway.",
+             ram_mb / 1024.0, swap_text);
+    return 1;
+#else
 #if defined(__linux__) && !defined(_WIN32)
     if (ram_mb < HOS_MEMORY_NEEDED_MB) {
         snprintf(out, cap,
@@ -815,6 +831,7 @@ static int memory_notice_text(unsigned long long ram_mb, unsigned long long swap
              "let it manage the page file's size), then start the game again. It starts now anyway.",
              ram_mb / 1024.0, swap_mb / 1024.0, HOS_MEMORY_NEEDED_MB / 1024);
     return 1;
+#endif
 }
 #ifndef A64_MEM_ZERO
 static void memory_notice(void) {
@@ -828,17 +845,46 @@ static void memory_notice(void) {
     struct sysinfo si;
     if (sysinfo(&si)) return;
     ram = ((unsigned long long)si.totalram * si.mem_unit) >> 20, swap = ((unsigned long long)si.totalswap * si.mem_unit) >> 20;
+#elif defined(__APPLE__)
+    char swap_text[48] = "allocated swap unavailable";   /* (the boot lines' swap figure, or that there is none) */
+    uint64_t physical = 0;
+    struct xsw_usage usage;
+    size_t size = sizeof physical;
+    if (sysctlbyname("hw.memsize", &physical, &size, NULL, 0)) {
+        hos_log("boot: cannot query physical RAM on macOS (%s)", strerror(errno));
+        return;
+    }
+    ram = physical >> 20;
+    size = sizeof usage;
+    if (sysctlbyname("vm.swapusage", &usage, &size, NULL, 0)) {
+        /* (the warning depends on physical RAM alone: still decide and show it, without a swap figure) */
+        hos_log("boot: %llu MB of RAM; allocated swap is unavailable (%s)", ram, strerror(errno));
+        swap = UINT64_MAX;
+    } else {
+        swap = usage.xsu_total >> 20;
+        snprintf(swap_text, sizeof swap_text, "%llu MB of swap", swap);
+        hos_log("boot: macOS manages swap dynamically; the swap figure is currently allocated, not a fixed commit limit");
+    }
 #else
     return;
 #endif
     char text[512];
     if (!memory_notice_text(ram, swap, text, sizeof text)) {
+#if defined(__APPLE__)
+        hos_log("boot: %llu MB of memory, %s", ram, swap_text);
+#else
         hos_log("boot: %llu MB of memory, %llu MB of swap", ram, swap);
+#endif
         return;
     }
-#if defined(__linux__) && !defined(_WIN32)
+#if (defined(__linux__) || defined(__APPLE__)) && !defined(_WIN32)
+#if defined(__APPLE__)
+    hos_log("boot: LOW MEMORY: %llu MB of memory, %s; below %llu MB of physical RAM: heavy swapping can make "
+            "the game and desktop unresponsive (16 GB RAM or more recommended)", ram, swap_text, HOS_MEMORY_NEEDED_MB);
+#else
     hos_log("boot: LOW MEMORY: %llu MB of memory, %llu MB of swap; below %llu MB of physical RAM: heavy swapping can make "
             "the game and desktop unresponsive (16 GB RAM or more recommended)", ram, swap, HOS_MEMORY_NEEDED_MB);
+#endif
 #else
     hos_log("boot: LOW MEMORY: %llu MB of memory, %llu MB of swap, below the ~%llu MB the game needs", ram, swap, HOS_MEMORY_NEEDED_MB);
 #endif
@@ -1477,6 +1523,10 @@ int main(int argc, char **argv) {
         void hos_relaunch_keep_env(void);   /* (host/hos_relaunch.c: whether the game was given a stderr, for a restart) */
         hos_relaunch_keep_env();
     }
+#if defined(__APPLE__)
+    const int saved = hos_relaunch_keep_startup(argc, argv, environ);
+    if (saved) fprintf(stderr, "restart: cannot retain the initial command/environment (%s); restart will be unavailable\n", strerror(saved));
+#endif
     load_longshot_env();
     profile_start_slot();   /* (the profile's start_slot as HOS_START_SLOT, after the file, which may set it) */
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
@@ -1507,6 +1557,15 @@ int main(int argc, char **argv) {
     SetThreadDescription(t, L"Game");
     if (window) hos_display_loop();   /* (does not return: the window's events until the process ends) */
     WaitForSingleObject(t, INFINITE);
+#if defined(__APPLE__)
+    /* game_main may end only its pthread. Do not run C++ static destructors under the remaining
+       threads/GPU work; use the same process teardown as the ordinary game/window exit paths. */
+    hos_log_flush();
+    void hos_crash_clean_end(void);
+    hos_crash_clean_end();
+    ExitProcess(0);
+#else
     return 0;
+#endif
 }
 #endif

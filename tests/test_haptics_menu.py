@@ -80,7 +80,6 @@ void apply_preset(int) { presets++; }
 void sync_preset_budgets(int) {}
 void env_release(const int*) {}
 void vram_budget_sync() {}
-constexpr int kVramMinimumOnly = 1;
 bool row_fixed(const int*) { return false; }
 int upscaler() { return 0; }
 namespace ur {
@@ -193,14 +192,19 @@ def fixture(menu, header):
 
 
 def option_ids():
-    """58, 59, 61 and 62 are the four haptics options, read once each, and by host/pad_sdl.c alone"""
+    """63 to 66 are the four haptics options, read once each, and by host/pad_sdl.c alone
+
+    58 was the first choice until main's render thread took it (HOS_OPT_RENDER_THREAD): the haptics
+    moved past the ids main and the item wheel keep, which is why they are not the four in a row a
+    fresh branch would pick.
+    """
     replay, api = read("gpu", "vk", "vk_replay.cpp"), read("gpu", "vk", "vk_api.h")
     value = {}
     for first, start, rest in re.findall(r"enum \{ (HOS_OPT_\w+) = (\d+)([^}]*)\}", api):
         names = [first] + [n.strip() for n in rest.split(",") if n.strip()]
         value.update({n: int(start) + i for i, n in enumerate(names)})
-    for name, want in (("HOS_OPT_HAPTIC_MODE", 58), ("HOS_OPT_HAPTIC_STATUS", 59),
-                       ("HOS_OPT_HAPTIC_STRENGTH", 61), ("HOS_OPT_HAPTIC_TEST", 62)):
+    for name, want in (("HOS_OPT_HAPTIC_MODE", 63), ("HOS_OPT_HAPTIC_STATUS", 64),
+                       ("HOS_OPT_HAPTIC_STRENGTH", 65), ("HOS_OPT_HAPTIC_TEST", 66)):
         check(value.get(name) == want, "gpu/vk/vk_api.h: %s is %r, not %d" % (name, value.get(name), want))
     table = block(replay, replay.index("t.option = [](int id) -> int {"))
     ids = [int(n) if n.isdigit() else value[n] for n in re.findall(r"\bid == (\w+)", table)]

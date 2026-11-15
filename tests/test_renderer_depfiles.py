@@ -184,11 +184,14 @@ class RendererDepsTests(unittest.TestCase):
         src = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")
         loop = src[src.index("        for src in vk_sources():"):]
         loop = loop[:loop.index("        if NGX_SDK and not LINUX")]
-        self.assertIn('vflags + ([] if lib else ["-MD"])', loop)
+        # (eden and sirit get neither -MD nor the renderer's play profile: both are in the one "if lib else" of the flags)
+        self.assertRegex(loop, r'vflags \+ \(\[\] if lib else [^)]*\["-MD"\]\)')
         self.assertIn("vk_lib_deps if lib else renderer_deps(vdeps, vdeps_roots, obj) + extras", loop)
         self.assertIn("DEPFILE_JOBS[obj] = (vdeps, vdeps_roots, extras)", loop)
         main = src[src.index("\ndef main("):]
         self.assertLess(main.index("    if still:\n        return 1"), main.index("rekey_depfiles(vk_jobs)"))
+        # (the objects rekey_depfiles caches by their depfile's key go to the object store with the rest)
+        self.assertLess(main.index("rekey_depfiles(vk_jobs)"), main.index('"object store: %d new objects to it" % object_store.share('))
 
 
 if __name__ == "__main__":

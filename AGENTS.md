@@ -11,6 +11,8 @@ Read the guide for each task you perform:
   otherwise, and read the [team-updates skill](.claude/skills/team-updates/SKILL.md) before claiming.
 - **Before starting or claiming a change:** follow the [prior-work skill](.claude/skills/prior-work/SKILL.md) to find
   the pull requests, issues, claims and Hookshot changes that already do it.
+  `python -I scripts/forge.py search RX_VK_MY_SWITCH` lists the pull requests and issues, WIP ones included, that
+  already name a switch, a function or plain words ([docs/forge.md](docs/forge.md#search-before-building)).
 - **Building, running or changing code:** [docs/development.md](docs/development.md) has the layout, commands and
   switches.
 - **Fixing a bug:** follow the [fix-with-test skill](.claude/skills/fix-with-test/SKILL.md): a game-free test that

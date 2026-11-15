@@ -207,10 +207,13 @@ bool run_shader(const std::vector<uint32_t>& code, std::vector<uint32_t>& data) 
         csi.commandBuffer = cmd;
         VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
         si.commandBufferInfoCount = 1, si.pCommandBufferInfos = &csi;
-        ok = vkQueueSubmit2(dev.queue, 1, &si, fence) == VK_SUCCESS &&
-             vkWaitForFences(dev.device, 1, &fence, VK_TRUE, 5000000000ull) == VK_SUCCESS;
+        const bool submitted = vkQueueSubmit2(dev.queue, 1, &si, fence) == VK_SUCCESS;
+        ok = submitted && vkWaitForFences(dev.device, 1, &fence, VK_TRUE, 5000000000ull) == VK_SUCCESS;
         if (ok) std::memcpy(data.data(), words, size);
         else logf("vk: cooperative matrix test: the dispatch did not complete");
+        // (longshot) A dispatch not seen done in 5 s may still be running, and the fence, the pools, the pipeline and the buffer
+        // it uses must not be destroyed under it: it is waited for, without a limit, first. They were destroyed under it
+        if (submitted && !ok) vkWaitForFences(dev.device, 1, &fence, VK_TRUE, UINT64_MAX);
         vkDestroyFence(dev.device, fence, nullptr);
         vkDestroyCommandPool(dev.device, cmd_pool, nullptr);
         vkDestroyDescriptorPool(dev.device, pool, nullptr);

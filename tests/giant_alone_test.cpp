@@ -10,6 +10,7 @@
 //   runs, at most limit giants at once otherwise, no worker left waiting;
 // - next() without heavy_of is the gate as before. tests/test_giant_alone.py.
 #include "precompile_handoff.h"
+#include "private_memory.h"
 #include "system_memory.h"
 
 #include <atomic>
@@ -20,6 +21,7 @@
 #include <vector>
 
 using namespace precompile_handoff;
+using private_memory::local_weight;
 
 static int fails = 0;
 #define CHECK(c, ...)                                                                                                                \

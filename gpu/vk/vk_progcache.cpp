@@ -39,7 +39,6 @@
 #include "fallback_size_policy.h"
 #include "spirv_lengths.h"
 #include "private_memory.h"
-#include "precompile_handoff.h"   // (local_weight)
 #include "vk_paths.h"
 #include "vk_internal.h"
 #include "vk_progcache.h"
@@ -376,7 +375,7 @@ void get_info(Reader& r, Shader::Info& i) {
 static void note_local_weight(const Program& p, size_t k, const std::vector<uint32_t>& spirv) {
     if (k >= p.stages.size() || spirv.size() <= 100000) return;
     const private_memory::Sizes w = private_memory::scan(spirv.data(), spirv.size());
-    p.stages[k].local_weight = precompile_handoff::local_weight(w.largest_chains, w.largest);
+    p.stages[k].local_weight = private_memory::local_weight(w.largest_chains, w.largest);
 }
 
 // (longshot, MetalScratch: private_memory.h) RX_VK_LMEM_LOG=1: what stage k of p asks of memory a thread, noted on the stage for its

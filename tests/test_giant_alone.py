@@ -52,7 +52,7 @@ def check_source(fails):
         fails.append("Giants::memory_lets: the first giant is not let start whatever is available")
     # (weighed whatever RX_VK_LMEM_LOG, giant modules only)
     if "if (k >= p.stages.size() || spirv.size() <= 100000) return;" not in note or \
-            "p.stages[k].local_weight = precompile_handoff::local_weight(w.largest_chains, w.largest);" not in note or \
+            "p.stages[k].local_weight = private_memory::local_weight(w.largest_chains, w.largest);" not in note or \
             "private_memory::on()" in note:
         fails.append("note_local_weight: a giant module's local_weight is not noted whatever RX_VK_LMEM_LOG")
     # (beside each of the three places that note a stage's private memory, the stage's weight)

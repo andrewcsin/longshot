@@ -202,8 +202,7 @@ inline uint64_t heavy_weight(const char* e) { return e && *e ? std::strtoull(e, 
 /// RX_VK_HEAVY_WORDS: a compile of at least this many SPIR-V words is a heavy one too; 1,000,000 unset, 0: none by size (runs 17-21:
 /// the 1.09M-word mesh fallbacks ea4dd64d and 93e3e999 lost their compiler service each time they were compiled among others)
 inline uint64_t heavy_words(const char* e) { return e && *e ? std::strtoull(e, nullptr, 10) : 1000000ull; }
-/// The weight of a module's local memory as private_memory::scan reads it: its largest array's access chains times its words
-inline uint64_t local_weight(uint32_t largest_chains, uint64_t largest_bytes) { return uint64_t{largest_chains} * (largest_bytes / 4); }
+/// Whether a compile is heavy: its local memory weight (private_memory.h local_weight) or its SPIR-V words at a threshold, 0 none
 inline bool heavy_compile(uint64_t weight, uint64_t words, uint64_t weight_min, uint64_t words_min) {
     return (weight_min && weight >= weight_min) || (words_min && words >= words_min);
 }

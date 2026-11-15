@@ -1478,6 +1478,13 @@ def main():
     # (longshot) code_hot.c, the lift's hot functions together (A64_HOT_FUNCS + A64_HOT_CHUNK=1): at RX_HOT_OPT
     # (default O2), so the hot callees inline into their hot callers
     hot_fl = [("-" + os.environ.get("RX_HOT_OPT", "O2")) if f == "-" + OPT else f for f in fl]
+    # (longshot) no machine-code hoisting of loop invariants into a block the static estimate calls hotter, for the hot functions
+    # no profile covers too: a profile already keeps them out for the functions it knows (the default, "pgo"), so with a
+    # matching profile the objects are the same, byte for byte. Without one (RX_PGO=gen, a player's longshot_pieces.prof
+    # missing, or a function the profile no longer matches), the hot code's vector float functions of about 2 MB of C had
+    # every invariant of their function-wide loop hoisted, each live through the whole function, and the passes after it took
+    # one compiler past 15 GB; 1.9 GB with this. Found by Project ReLink (eeab6b58)
+    hot_fl = hot_fl + ["-mllvm", "-disable-hoisting-to-hotter-blocks=all"]
     # (longshot) RX_PGO=gen: code_hot.c counts its branches (host/pgo_rt.c writes them; -O1 builds much sooner, and the counters are
     # placed before the optimiser, so a profile from it fits the -O2 build). RX_PGO=<merged .prof>: built with that profile
     if PGO == "gen":

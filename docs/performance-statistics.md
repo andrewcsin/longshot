@@ -64,7 +64,7 @@ summary carries no ID, so two summaries can't be tied to one player.
   couldn't reach, or one it answered busy (429 or 5xx), stays for next time. A busy relay isn't asked again before its
   `Retry-After` (at most a day), or else an hour, doubled each time it is busy again, up to a day: the time is kept in
   `perf_pending/.next`.
-- **The relay** (Longshot-api's telemetry service, `POST https://api.magicbean.gmatte.xyz/telemetry/perf`, run by
+- **The relay** (Longshot-api's telemetry service, `POST https://data-services.magicbean.dev/telemetry/perf`, run by
   Bean-Ops): checks each summary, caps every label's values (the rest become
   `other`), and exposes them as Prometheus metrics. Grafana's **Longshot performance** dashboard reads them, with a
   toggle between official builds, unofficial ones and both.

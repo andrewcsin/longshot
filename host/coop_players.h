@@ -80,6 +80,19 @@ enum {
 // existing body, otherwise the reason for retirement. Identity, explicit state and map changes have no grace.
 // accepted: bit id set for a member the player accepted. out may be NULL.
 int coop_players_show(const CoopPlayers *p, int id, uint32_t accepted, const char *map, uint64_t now_ms, CoopPos *out);
+// The same, and for a SHOWN member which poses the place was worked out from (the trace's record of each frame, host/
+// coop_pose_trace.h): info NULL asks for nothing. at is 0 when no place was worked out (not SHOWN), COOP_PLACE_NEWEST when the
+// time shown was at or after the newest pose (held at it), COOP_PLACE_BETWEEN between poses a and b at weight f, COOP_PLACE_OLDEST
+// when it was older than every pose kept (held at the oldest). target_t_ms is the sender-clock time shown, offset_ms the clock
+// offset the receiver tracked (this clock minus the sender's).
+enum { COOP_PLACE_NEWEST = 1, COOP_PLACE_BETWEEN, COOP_PLACE_OLDEST };
+typedef struct {
+    uint32_t newest_pseq, newest_t_ms, a_pseq, b_pseq, target_t_ms;
+    int32_t offset_ms;
+    float f;
+    uint8_t n, at;
+} CoopPlaceInfo;
+int coop_players_show_info(const CoopPlayers *p, int id, uint32_t accepted, const char *map, uint64_t now_ms, CoopPos *out, CoopPlaceInfo *info);
 const char *coop_players_why(int reason);
 // For the Co-op tab: 1 when a position was taken from member id in its current session (since it joined or this game
 // did), with the newest one in out (its area, flags: ADULT, IN_WORLD, LOADED, SLOW) and how long ago it arrived in

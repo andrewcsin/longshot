@@ -74,6 +74,7 @@
 #include "hos.h"
 #include "coop.h"
 #include "coop_players.h"
+#include "coop_pose_trace.h"
 #include "oot_coop.h"
 #include "../gpu/vk/vk_api.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
@@ -137,6 +138,7 @@ enum {
     TEST_MEMBER = COOP_MAX_MEMBERS,
     TEST_STEPS = 64,
     RING = 128,
+    RX_QUEUE = 64,          /* received poses held for Link's update to trace (HOS_COOP_POSE_TRACE only) */
 };
 #define F_CURRENT_MAP 0x1d6189dau   /* Sequence_CurrentBanc (String64) */
 #define F_EQUIP_ARMOR 0x008d7f0cu   /* PlayerStatus.EquipArmor (String64): the worn tunic, as the pouch names it */
@@ -164,6 +166,7 @@ typedef struct {
 
 enum { T_ACTOR, T_AT, T_ABS, T_SHADOW, T_GONE };
 typedef struct { float t; int kind; char text[NAME_MAX_LEN + 1]; float v[4]; } TestStep;
+typedef struct { uint64_t ms; int from, taken; CoopPos pose; } RxNote;   /* a received pose, for the pose trace */
 
 static struct {
     int on;                 /* registered with the session: Link's update and the present's tick run (atomic) */
@@ -206,6 +209,14 @@ static struct {
     float base_pos[3], base_yaw;
     struct { uint64_t ms; float pos[3], yaw; } ring[RING];
     unsigned ring_at;
+
+    /* HOS_COOP_POSE_TRACE (coop_pose_trace.h): armed at the start, the file made at the first active update; every write
+       is from Link's update (game_lock); the co-op thread's received poses wait in rx (under lock) */
+    CoopPoseTrace pose;
+    CoopPlaceInfo place[COOP_MAX_MEMBERS + 1];   /* the poses this update's place for each member was worked out from */
+    int pose_self, pose_members, pose_said;      /* what the trace last said of this player's id and the room's size; that it stopped */
+    RxNote rx[RX_QUEUE];
+    unsigned rx_n, rx_lost;
 } P = {.lock = SRWLOCK_INIT, .game_lock = SRWLOCK_INIT};
 
 /* ---- reading the game (a pointer the game holds is followed only inside the guest window, above its first MB) */
@@ -808,6 +819,14 @@ static void remove_all(Ctx *c, const char *why, uint64_t now, uint64_t retry_ms)
     if (any) say_counts(why);
 }
 
+/* HOS_COOP_POSE_TRACE: member id's body this update, as it is drawn (held: nothing was placed, the body stays where was says) */
+static void pose_trace_drawn(int id, const Puppet *p, const CoopPos *at, const float was[3], int held, uint64_t now) {
+    CoopPoseDrawn d = {.member = id, .held = (uint8_t)held, .at = *at, .was_valid = 1, .info = P.place[id]};
+    for (int i = 0; i < COOP_POS_SLOTS; i++) d.plays |= (uint8_t)(p->plays[i] ? 1u << i : 0u);
+    memcpy(d.was, was, sizeof d.was);
+    coop_pose_trace_drawn(&P.pose, now, &d);
+}
+
 /* Member id this frame: reason (coop_players_show) and, when it is heard, its place. */
 static void puppet_step(Ctx *c, int id, int reason, const CoopPos *at, uint64_t now) {
     Puppet *p = &P.puppet[id];
@@ -822,7 +841,14 @@ static void puppet_step(Ctx *c, int id, int reason, const CoopPos *at, uint64_t 
     if (p->state != PP_NONE && ((reason != COOP_PLAYER_SHOWN && reason != COOP_PLAYER_HELD) || strcmp(p->name, name)))
         puppet_remove(c, id, reason != COOP_PLAYER_SHOWN && reason != COOP_PLAYER_HELD ? coop_players_why(reason) : "another actor is shown for it",
                       now, reason == COOP_PLAYER_TIMED_OUT ? 0 : AGAIN_MS);
-    if (reason != COOP_PLAYER_SHOWN) return;
+    if (reason != COOP_PLAYER_SHOWN) {
+        if (reason == COOP_PLAYER_HELD && P.pose.armed && p->state == PP_SHOWN && actor_alive(c, p)) {
+            float was[3];
+            floats_at(p->actor + A_POS, was, 3);
+            pose_trace_drawn(id, p, at, was, 1, now);
+        }
+        return;
+    }
     if (p->state == PP_NONE) {
         if (now < p->again_ms) return;
         if (!actor_ask(c, p, name, at->pos, at->yaw)) {
@@ -857,6 +883,7 @@ static void puppet_step(Ctx *c, int id, int reason, const CoopPos *at, uint64_t 
     actor_place(c, p, at->pos, at->yaw);
     if (P.anim) anim_play(c, p, at);
     equipment_play(c, p, at, now);
+    if (P.pose.armed) pose_trace_drawn(id, p, at, was, 0, now);
     if (P.trace && now - p->said_ms >= 2000) {
         p->said_ms = now;
         hos_log("coop: puppet: member %d's %s at %.2f %.2f %.2f, facing %.0f degrees (the actor: state %u, was at %.2f %.2f %.2f, %d animation slots)",
@@ -918,6 +945,18 @@ static void test_read(const char *path) {
     hos_log("coop: players: HOS_COOP_PLAYERS_TEST: %d steps from %s; member %d is made up", P.nsteps, path, TEST_MEMBER);
 }
 
+/* HOS_COOP_POSE_TRACE, P.lock held: a pose that parses waits for Link's update to write it (the co-op thread never touches the file). */
+static void rx_note(int from, int taken, const uint8_t *bytes, size_t n, uint64_t now) {
+    if (P.rx_n >= RX_QUEUE) {
+        P.rx_lost++;
+        return;
+    }
+    RxNote *note = &P.rx[P.rx_n];
+    if (!coop_pos_parse(bytes, n, &note->pose)) return;   /* (a message that does not parse is no pose) */
+    note->ms = now, note->from = from, note->taken = taken != 0;
+    P.rx_n++;
+}
+
 /* P.lock held. A fresh grant starts fresh interpolation, but never resets the session's replay floor. */
 static int receive_pose(int from, const uint8_t *bytes, size_t n, uint64_t now, const CoopGameplayTicket *ticket) {
     if (from < 1 || from > COOP_MAX_MEMBERS) return 0;
@@ -925,6 +964,7 @@ static int receive_pose(int from, const uint8_t *bytes, size_t n, uint64_t now, 
     if (old->owner != ticket->owner || old->generation != ticket->generation || old->session != ticket->session)
         P.store.r[from].n = 0;
     const int taken = coop_players_receive(&P.store, from, bytes, n, now);
+    if (__atomic_load_n(&P.pose.armed, __ATOMIC_RELAXED)) rx_note(from, taken, bytes, n, now);
     if (taken) P.ticket[from] = *ticket;
     return taken;
 }
@@ -1094,9 +1134,36 @@ static int sample_pose(Ctx *c, uint64_t actor, uint64_t now, CoopPos *me) {
         if (own_eu) equipment_probe(c, own_eu, "own");
     }
     health_read(c, me);
+    if (P.pose.armed) coop_pose_trace_local(&P.pose, now, me);   /* (Link as the game has him, before anything is held back for privacy) */
     if (P.test) test_feed(me, now);
     place_hidden(me);
     return 1;
+}
+
+/* HOS_COOP_POSE_TRACE: the file is made at the first update in play and never before, so a game with co-op off, or at the title
+   screen, makes none. */
+static void pose_trace_begin(uint64_t now) {
+    if (coop_pose_trace_begin(&P.pose, now)) {
+        hos_log("coop: players: pose trace is writing %s (at most %u MiB)", P.pose.path, (unsigned)(P.pose.max_bytes >> 20));
+        return;
+    }
+    hos_log("coop: players: pose trace could not be made at %s: the game goes on without it", P.pose.path);
+    P.pose_said = 1;
+    AcquireSRWLockExclusive(&P.lock);   /* (nothing is written any more: what the co-op thread queued is dropped) */
+    P.rx_n = P.rx_lost = 0;
+    ReleaseSRWLockExclusive(&P.lock);
+}
+
+/* What the co-op thread received since the last update, and who this player is in how large a room. */
+static void pose_trace_inbox(uint64_t now, int self, int members, const RxNote *rx, unsigned n) {
+    if (self && (self != P.pose_self || members != P.pose_members)) {
+        coop_pose_trace_self(&P.pose, now, self, members);
+        P.pose_self = self, P.pose_members = members;
+    }
+    for (unsigned i = 0; i < n; i++) coop_pose_trace_rx(&P.pose, rx[i].ms, rx[i].from, rx[i].taken, &rx[i].pose);
+    if (P.pose.state == 2 && !P.pose_said)
+        P.pose_said = 1, hos_log("coop: players: pose trace stopped: %s (%llu records written)",
+                                 P.pose.stop == COOP_POSE_TRACE_FULL ? "it reached its size bound" : "its file could not be written", (unsigned long long)P.pose.records);
 }
 
 static void update(Ctx *c, uint64_t actor) {
@@ -1116,22 +1183,36 @@ static void update(Ctx *c, uint64_t actor) {
         return;
     }
     __atomic_store_n(&P.was_playing, 1, __ATOMIC_RELAXED);
+    if (P.pose.armed && !P.pose.state) pose_trace_begin(now);
     CoopPos me;
     const int sampled = play == COOP_PRESENCE_ACTIVE && sample_pose(c, actor, now, &me);
     uint8_t buf[COOP_MAX_MESSAGE];
     int reason[COOP_MAX_MEMBERS + 1], in_room;
     static CoopPos at[COOP_MAX_MEMBERS + 1];   /* Link's update holds game_lock */
     CoopGameplayTicket tickets[COOP_MAX_MEMBERS + 1];
+    static RxNote rx_out[RX_QUEUE];   /* (Link's update holds game_lock) */
+    unsigned rx_got = 0;
+    int self_id = 0, members = 0;
     const uint32_t accepted = P.show ? hos_oot_coop_shown() | P.forced : 0;
     if (!TryAcquireSRWLockExclusive(&P.lock)) return;
     if (sampled) P.last_me = me, P.me_ms = now;
     const size_t n = sampled && age_permitted(me.flags) ? coop_players_send(&P.store, buf, sizeof buf, &me, now) : 0;
     for (int id = 1; P.show && id <= COOP_MAX_MEMBERS; id++)
-        reason[id] = coop_players_show(&P.store, id, accepted, P.last_me.area, now, &at[id]);
+        reason[id] = coop_players_show_info(&P.store, id, accepted, P.last_me.area, now, &at[id], P.pose.armed ? &P.place[id] : NULL);
     in_room = P.store.others > 0;
+    if (P.pose.armed) {   /* (the trace: what was received since the last update, and who this player is) */
+        rx_got = P.rx_n, P.rx_n = 0;
+        memcpy(rx_out, P.rx, rx_got * sizeof rx_out[0]);
+        P.pose.dropped += P.rx_lost, P.rx_lost = 0;
+        self_id = P.store.self, members = P.store.others + (P.store.self ? 1 : 0);
+    }
     memcpy(tickets, P.ticket, sizeof tickets);
     ReleaseSRWLockExclusive(&P.lock);
-    if (n) coop_send(COOP_K_POS, buf, n);
+    if (n) {
+        coop_send(COOP_K_POS, buf, n);
+        if (P.pose.armed) coop_pose_trace_sent(&P.pose, now, &me);
+    }
+    if (P.pose.armed || (P.pose.state == 2 && !P.pose_said)) pose_trace_inbox(now, self_id, members, rx_out, rx_got);
     if (!P.show) return;
     int shown = 0;
     for (int id = 1; id <= COOP_MAX_MEMBERS; id++) {
@@ -1262,6 +1343,10 @@ void hos_oot_coop_players_start(void) {
         hos_log("coop: players: another body writer already owns presentation; this adapter stays off");
         return;
     }
+    coop_pose_trace_arm(&P.pose, getenv("HOS_COOP_POSE_TRACE"), 0);   /* (a test switch: off, nothing below runs; see coop_pose_trace.h) */
+    if (P.pose.armed)
+        hos_log("coop: players: pose trace is on (HOS_COOP_POSE_TRACE): %s is written once co-op is in play, at most %u MiB", P.pose.path,
+                (unsigned)(P.pose.max_bytes >> 20));
     if (show) {
         P.show = 1;
         const char *animation = getenv("HOS_COOP_PLAYERS_ANIM");

@@ -1198,9 +1198,10 @@ std::string skipped_path() { return cache_path("longshot_prepare_skipped"); }
 //   the same program: #1823's dump of issue 996): builds stuck on players' cards of all kinds, AMD and NVIDIA (#2107). Whatever
 //   the cause, a part that needs the stuck driver cannot go on. So when nothing has moved for RX_VK_PREPARE_STALL_S seconds
 //   (300; 0: never stopped. Long: some steps read the caches or decide the predictions for a while with no count, on a slow
-//   disk or CPU too. While a driver compile is under way, three times that; and twelve times while the process also keeps
-//   half a CPU or more busy, the compiler at work: on an Iris Xe one variant of abccf81b45c5eb50, a program MKW dispatches in
-//   play, was not done after 15 minutes held to 32 lanes, where a stuck compile uses no CPU and still stops at three times),
+//   disk or CPU too. While a driver compile is under way and the process keeps half a CPU or more busy, the compiler at work,
+//   three times that, and twelve times on Mesa's Intel driver (prepare_long_compiles): on an Iris Xe one variant of
+//   abccf81b45c5eb50, a program MKW dispatches in play, was not done after 15 minutes held to 32 lanes. A compile that uses no
+//   CPU is stuck on a lock, and stops at the ordinary limit on every driver, as before),
 //   the run says where it stopped and why, leaves
 //   longshot_prepare_skipped so the game's own starts do not stop in the same place (what was not prepared is built when first
 //   drawn), and ends at once with exit status 4 (make_game.py: "the GPU driver stopped responding"). Not through exit(): that
@@ -1262,6 +1263,9 @@ int64_t process_cpu_ms() {
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 #endif
 }
+/// (longshot) The watchdog's last look at the CPU: half a CPU or more busy over its window (prepare_compiler_busy, for
+/// precompile_run's own limit)
+std::atomic<bool> prepare_cpu_busy{false};
 void prepare_watchdog() {
     static const int stall_s = getenv("RX_VK_PREPARE_STALL_S") ? atoi(getenv("RX_VK_PREPARE_STALL_S")) : 300;
     // (a status line after this long with no other line; RX_VK_PREPARE_STATUS_S=<s>, for the tests)
@@ -1272,8 +1276,8 @@ void prepare_watchdog() {
                                             "the pipeline cache's save"};
         const int64_t limit_s = stall_s > 0 ? stall_s : 300;   // (the save's lines stop after this, whatever RX_VK_PREPARE_STALL_S)
         const int save_stall_s = stall_s * 2;   // (a risky save's stop: twice the parts', above)
-        const int64_t compile_stall_s = stall_s * 3;   // (a slow compute compile: three times, 900 s by default; a stuck one still stops)
-        const int64_t busy_compile_stall_s = stall_s * 12;   // (one with a CPU at work: an hour by default)
+        const int64_t compile_stall_s = stall_s * 3;   // (a compile with a CPU at work: three times, 900 s by default)
+        const int64_t long_compile_stall_s = stall_s * 12;   // (the same on Mesa's Intel driver: an hour by default)
         // (the CPU the process used over the last window, 30 s by default: half a CPU or more is a compiler at work)
         const int64_t busy_window_ms = std::clamp<int64_t>((int64_t)stall_s * 100, 1000, 30000);
         int64_t cpu_then = process_cpu_ms(), cpu_then_ms = steady_ms();
@@ -1285,6 +1289,7 @@ void prepare_watchdog() {
                 const int64_t cpu = process_cpu_ms();
                 cpu_busy = cpu >= 0 && cpu_then >= 0 && (cpu - cpu_then) * 2 >= now - cpu_then_ms;
                 cpu_then = cpu, cpu_then_ms = now;
+                prepare_cpu_busy.store(cpu_busy, std::memory_order_relaxed);
             }
             PrepareSeen at;
             {
@@ -1296,13 +1301,13 @@ void prepare_watchdog() {
             const int faults = driver_faults();
             const bool left = prepare_left_workers();
             const bool risky = faults > 0 || left;   // (the driver may be stuck: the save too can wait for ever)
-            const bool compiling = at.part < 3 && prepare_compiling();
-            const int64_t part_stall_s = compiling ? (cpu_busy ? busy_compile_stall_s : compile_stall_s) : stall_s;
+            const bool compiling = at.part < 3 && cpu_busy && prepare_compiling();   // (a compile at work; one with no CPU is stuck)
+            const int64_t part_stall_s = !compiling ? stall_s : prepare_long_compiles() ? long_compile_stall_s : compile_stall_s;
             // (what it waits on: after a fault in the driver, most likely the driver; else the driver or the disk, a slow one
             // reading the caches)
             const char* waiting_on = faults ? "waiting on the GPU driver, which faulted (above)"
                                      : left ? "waiting on the GPU driver, which still has pipelines it did not finish"
-                                     : compiling && cpu_busy ? "waiting on the GPU driver, which is compiling (a CPU busy)"
+                                     : compiling ? "waiting on the GPU driver, which is compiling (a CPU busy)"
                                                              : "waiting on the GPU driver or the disk";
             if (faults != driver_faults_seen.exchange(faults))
                 logf("vk: preparation: the GPU driver faulted %d time%s so far (above): a driver can stop responding after one, so a "
@@ -1790,6 +1795,8 @@ MkwVkRenderer table;
 bool shaders_preparing() { return prep_running.load(std::memory_order_relaxed); }
 /// (vk_internal.h: the driver compile that ended, for the watchdog above)
 void prepare_compiled() { prepare_compiled_seen(); }
+/// (vk_internal.h: the CPU at work, as the watchdog above last saw it; false where no watchdog runs, a game start)
+bool prepare_compiler_busy() { return prepare_cpu_busy.load(std::memory_order_relaxed); }
 } // namespace mkwvk
 
 // (longshot) The window is being closed (host/display.c, host/posix/display_sdl.c, before they end the process), or the game quit

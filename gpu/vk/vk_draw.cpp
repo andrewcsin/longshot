@@ -10238,9 +10238,9 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     const size_t total = notes.size() + computes.size() + fallbacks.size();
     // (the workers' state on the heap: a start whose last pipelines never finish (two of 4926 on an RX 5700 XT, "stuck at
     // 99%", Discord 11-08) goes on to the game after PRE_STALL_S seconds with no progress, the stragglers left running; it is
-    // let go then, never freed. RX_VK_PRECOMPILE_STALL_S=<s>, 0: wait for all, as before. An active compute compile gets the
-    // preparation watchdog's 900 s: a healthy 32-lane Intel compile was measured at 531 s, and abandoning it here ended a
-    // --prepare-shaders run with the driver still working)
+    // let go then, never freed. RX_VK_PRECOMPILE_STALL_S=<s>, 0: wait for all, as before. In a --prepare-shaders run a compute
+    // compile still at work is left to the watchdog: a 32-lane compile on an Iris Xe was measured at 531 s, and one left behind
+    // here died with the run's end, its work lost)
     struct Pre {
         std::vector<std::unique_ptr<PipeNote>> notes;
         std::vector<Program*> computes, fallbacks;
@@ -10336,12 +10336,13 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         const auto now = std::chrono::steady_clock::now();
         if (done.load() != last_done) last_done = done.load(), last_change = now;
         else {
-            // (the preparation's own process waits for a compile under way: its watchdog stops one that is stuck (vk_main.cpp), and
-            // one left behind here died with the run's end. A game start goes on to play after 900 s, the compile behind it)
+            // (the preparation's own process waits for a compute compile under way while the CPU is at work: its watchdog waits
+            // longer for it and stops it if it stalls (vk_main.cpp), and one left behind here died with the run's end. A compile
+            // that uses no CPU is stuck, and is left behind after stall_s as before. A game start goes on to play after stall_s
+            // whatever the driver does, the compile behind it: its dispatches are left out until play has built the pipeline)
             static const bool prepare_only_run = env_on("LONGSHOT_PREPARE_ONLY");
-            const int limit_s = stall_s > 0 && next.load() >= total && prepare_compiling()
-                                    ? (prepare_only_run ? 0 : std::max(stall_s, 900))
-                                    : stall_s;
+            const int limit_s =
+                prepare_only_run && next.load() >= total && prepare_compiling() && prepare_compiler_busy() ? 0 : stall_s;
             if (limit_s > 0 && next.load() >= total && now - last_change > std::chrono::seconds(limit_s)) {
                 std::lock_guard lk(pre->mu);
                 pre->abandoned = true;
@@ -11666,6 +11667,8 @@ void pipeline_cache_save(bool force) {
 
 /// (vk_internal.h: a compile under way, for the preparation's watchdog)
 bool prepare_compiling() { return prepare_compiling_seen(); }
+/// (vk_internal.h: Mesa's Intel driver, whose compiler takes minutes over the game's largest programs while it works)
+bool prepare_long_compiles() { return dev.driver_id == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA; }
 
 } // namespace mkwvk
 

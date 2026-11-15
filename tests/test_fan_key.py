@@ -123,6 +123,10 @@ def main():
     if not re.search(r"\btopology_class\(", pclass):
         raise SystemExit("pipeline_class does not call topology_class")
     # the files that hold pipeline keys or the notes (the class key's before the fix) are stamped with program_cache_stamp
+    # (main's #713 moved the predicted keys' read, stamp check included, into predicted_keys_read: checked there where it is)
+    keys_reader = (("predicted_keys_read", "bool predicted_keys_read(std::vector<uint64_t>& keys) {",
+                    "head[0] == program_cache_stamp()") if "bool predicted_keys_read(std::vector<uint64_t>& keys) {" in draw_src
+                   else ("predicted_keys", "const std::vector<uint64_t>& predicted_keys() {", "head[0] == program_cache_stamp()"))
     for name, start, text in (
             ("pipe_notes_read", "std::vector<std::unique_ptr<PipeNote>> pipe_notes_read() {", "head[0] == program_cache_stamp()"),
             ("notes_open_locked", "void notes_open_locked(const std::vector<std::unique_ptr<PipeNote>>* known) {",
@@ -132,7 +136,7 @@ def main():
             ("predicted_sample_write", "void predicted_sample_write(const std::vector<std::unique_ptr<PipeNote>>& predicted) {",
              "{program_cache_stamp(), sizeof(PipeNote), pick.size()}"),
             ("predicted_keys_write", "void predicted_keys_write(std::vector<uint64_t> keys) {", "{program_cache_stamp(), keys.size()}"),
-            ("predicted_keys", "const std::vector<uint64_t>& predicted_keys() {", "head[0] == program_cache_stamp()")):
+            keys_reader):
         if text not in function(draw_src, start, name + " (vk_draw.cpp)"):
             raise SystemExit("%s: not stamped with program_cache_stamp" % name)
     if "        if (dev.driver_id == VK_DRIVER_ID_MOLTENVK) {\n            const uint32_t fans = fan_key::kStampWord;\n" not in stamp:

@@ -399,6 +399,12 @@ struct State {
     // the structures
     std::unordered_map<Geo, Blas, GeoHash> blas;
     std::unordered_map<uint64_t, Remembered> remembered;   // (by geometry and place, as `placed`)
+    // (the casters of the game's static sun shadow map: what it draws into its 12288 x 12288 depth target when an area loads,
+    // kept for the area: scene_note_draw)
+    std::vector<Note> statics;
+    std::unordered_set<uint64_t> static_keys;
+    uint64_t static_frame = 0;   // (the frame of the last such draw: a new batch after a pause is another area's)
+    uint64_t static_left[R_COUNT]{}, static_draws = 0, static_mesh = 0;   // (the batch's draws: all, mesh draws, left out by reason)
     float remembered_eye[3]{};                             // (the camera's place the frame before: a jump is another place)
     uint64_t st_remembered = 0;
     std::unordered_map<uint64_t, Blas> skins;   // (the skinned draws' own, by geometry and which draw of it in the frame)
@@ -2075,18 +2081,22 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     const bool cascade = !scene && cascades && at.n == 0 && at.depth_format == VK_FORMAT_D16_UNORM;   // (one of the sun's)
     // (the depth-only draws into targets of 4096 and more, counted for the log: the game's static sun shadow map is 12288 x
     // 12288. Whether its draws are among the cascades' (D16) or apart, and how often they come)
-    if (at.n == 0 && at.width >= 4096 && s.ds.dw) {
-        static std::atomic<uint64_t> big[4];
-        static std::atomic<uint32_t> last_w, last_f;
+    if (at.n == 0 && (at.width >= 4096 || at.depth->width >= 4096) && s.ds.dw) {
+        static std::atomic<uint64_t> big[4], frames{0}, last_frame{0}, first_frame{0};
         const int k = at.depth_format == VK_FORMAT_D16_UNORM ? 0 : at.depth_format == VK_FORMAT_D32_SFLOAT ? 1 : 2;
-        big[k]++, last_w = at.width, last_f = (uint32_t)at.depth_format;
-        static std::atomic<uint64_t> next{0};
         const uint64_t f = texture_frame_no();
+        big[k]++;
+        if (last_frame.exchange(f) != f) frames++;
+        if (!first_frame.load()) first_frame = f;
+        static std::atomic<uint64_t> next{0};
         if (f >= next.load()) {
             next = f + 120;
-            logf("vk: rt scene: depth-only draws into targets of 4096 and more so far: %llu D16, %llu D32F, %llu other (last %u wide, "
-                 "format %u, frame %llu)", (unsigned long long)big[0].load(), (unsigned long long)big[1].load(),
-                 (unsigned long long)big[2].load(), last_w.load(), last_f.load(), (unsigned long long)f);
+            logf("vk: rt scene: depth-only draws into large targets so far: %llu D16, %llu D32F, %llu other, in %llu frames (the first %llu, "
+                 "now %llu); this one: texture #%u %ux%u, the pass %ux%u, format %u, viewport %.0f %.0f %.0f %.0f, program %016llx%s, %d indices x %d",
+                 (unsigned long long)big[0].load(), (unsigned long long)big[1].load(), (unsigned long long)big[2].load(),
+                 (unsigned long long)frames.load(), (unsigned long long)first_frame.load(), (unsigned long long)f, at.depth->id,
+                 at.depth->width, at.depth->height, at.width, at.height, (unsigned)at.depth_format, s.viewport[0][0], s.viewport[0][1],
+                 s.viewport[0][2], s.viewport[0][3], (unsigned long long)p.key, d.mesh ? " (mesh)" : "", d.count, d.instances);
         }
     }
     if (!scene && !cascade) return;
@@ -2106,7 +2116,23 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     // (another target of the scene's size is not the scene, even drawn with its camera: the depth-only layer the game draws
     // after the light mask holds flat sheets over the paths that the scene's own depth never gets; taken, rays stopped on them)
     const bool layer = false;
-    const bool built = S.tlas_frame == frame;   // (this frame's top level is made: what writes depth now is carried to the next)
+    // (RX_VK_RT_STATIC_MAP=0: the static shadow map's draws are not taken)
+    static const bool static_maps = env_int("RX_VK_RT_STATIC_MAP", 1) != 0;
+    const bool static_map = cascade && at.depth->width >= 8192;
+    if (static_map && !static_maps) return;
+    const bool built = !static_map && S.tlas_frame == frame;   // (this frame's top level is made: what writes depth now is carried to the next)
+    // (a static caster once: by its geometry, its place and, a terrain patch, what places its vertices)
+    const auto keep_static = [&](const Note& x) {
+        uint64_t h = GeoHash{}(x.g);
+        for (int i = 0; i < 12; i++) h = mix(h, (uint64_t)(int64_t)std::llround((double)x.m[i] * 1024.0));
+        if (x.terrain) {
+            uint32_t w[sizeof(TerrainPush) / 4];
+            std::memcpy(w, &x.t, sizeof w);
+            for (uint32_t v : w) h = mix(h, v);
+            h = mix(h, x.tex);
+        }
+        if (S.statics.size() < 30000 && S.static_keys.insert(h).second) S.statics.push_back(x);
+    };
     // (what is blended over the scene is not the solid world, though it writes depth: the water's surface (6aec94b96e0e8953),
     // drawn after the lighting, would be carried as a lid over what lies under it)
     const bool blended = scene && (s.color.blend_en & 1) != 0;
@@ -2118,6 +2144,17 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     if (!solid) {
         if (!lit || area != S.area) return;
         material_only = true;
+    } else if (static_map) {
+        // (the static shadow map's draws come while the area loads, thousands in a frame or two and no scene yet: the area's
+        // whole static world as the sun sees it, what the camera never shows and no cascade reaches (a mound's shade by
+        // Link's house, a cliff's across Kakariko's terraces). Kept until the next batch: another area's)
+        if (frame > S.static_frame + 30 && !S.statics.empty()) {
+            logf("vk: rt scene: the static shadow map is drawn again: %zu casters of the area before let go", S.statics.size());
+            S.statics.clear(), S.static_keys.clear();
+            std::memset(S.static_left, 0, sizeof S.static_left), S.static_draws = S.static_mesh = 0;
+        }
+        S.static_frame = frame;
+        S.static_draws++;
     } else if (cascade) {
         if (!S.area || built) return;   // (no scene yet this frame: a cascade of nothing we trace)
     } else if (built) {
@@ -2143,6 +2180,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     }
     const auto leave = [&](Reason why) {
         // (a caster of a cascade with a vertex rule not known here: by transform feedback, when its stage is of the family)
+        if (static_map) return void(S.static_left[why]++);   // (not counted with the cascades': a batch of thousands, once an area)
         if (cascade && solid && !material_only && !late && (why == R_INSTANCED || why == R_FORMAT || why == R_LAYOUT) &&
             xfb_note(S, s, p, d, frame))
             return;
@@ -2160,6 +2198,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         S.reasons[why]++;
         if (S.log_frame) log_candidate(s, p, d, why), S.spv_keys.insert(p.key);
     };
+    if (d.mesh && static_map) return void(S.static_mesh++);   // (its mesh draws are not captured: thousands in one frame)
     if (d.mesh) {
         // (RX_VK_RT_MESH_TEST: what that program's draws are, said forty times)
         static const uint64_t test_key = getenv("RX_VK_RT_MESH_TEST") ? strtoull(getenv("RX_VK_RT_MESH_TEST"), nullptr, 16) : 0;
@@ -2276,7 +2315,8 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
                 t.ground = ground_map(s, st);
                 if (!lit) ground_material(S, s, st);   // (its record, once the array is known: by the map alone)
             }
-        S.notes.push_back(t);
+        if (static_map) keep_static(t);
+        else S.notes.push_back(t);
         return leave(R_TAKEN);
     }
     if (d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES || d.count < 3) return leave(R_PRIM);
@@ -2340,7 +2380,8 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         S.late.push_back(std::move(n));
         return leave(R_TAKEN);
     }
-    S.notes.push_back(std::move(n));
+    if (static_map) keep_static(n);
+    else S.notes.push_back(std::move(n));
     leave(R_TAKEN);
 }
 
@@ -2432,11 +2473,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     std::unordered_map<uint64_t, std::pair<uint64_t, uint64_t>> palette_at;   // (by the palette's address: where it is in ours, its bytes)
     std::vector<uint8_t> palette_now;
     const size_t own = S.notes.size();
-    for (size_t at = 0; at < own + S.carried.size(); at++) {
-        const Note& n = at < own ? S.notes[at] : S.carried[at - own];
+    const size_t carried = S.carried.size();
+    for (size_t at = 0; at < own + carried + S.statics.size(); at++) {
+        const Note& n = at < own ? S.notes[at] : at < own + carried ? S.carried[at - own] : S.statics[at - own - carried];
         const Geo& g = n.g;
         const uint64_t unit = (uint64_t)1 << g.itype, ibytes = (uint64_t)g.count * unit;
-        if (at >= own) {
+        if (at >= own && at < own + carried) {
             if (S.geos.count(GeoHash{}(g))) continue;   // (drawn in time this frame)
             S.st_carried++;
         }
@@ -2554,7 +2596,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 logf("vk: rt scene log:   -> %s, its bottom level %#llx (%llu KB, scratch %llu KB), arena at %llu KB, instance %zu%s",
                      fresh ? "skinned and built" : b.built ? "kept as last built" : "not built", (unsigned long long)b.address,
                      (unsigned long long)(b.bytes >> 10), (unsigned long long)(b.scratch >> 10), (unsigned long long)(arena_used >> 10),
-                     instances.size(), at >= own ? " (carried)" : "");
+                     instances.size(), at >= own + carried ? " (static map)" : at >= own ? " (carried)" : "");
             if (!fresh && !b.built) continue;   // (one not skinned this frame keeps the pose it was last built with)
             static const float identity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
             place(n, identity, b.address);
@@ -3537,8 +3579,20 @@ void scene_present() {
             int cn = 0;
             for (int i = 1; i < R_COUNT; i++)
                 if (S.st_cascade_left[i]) cn += snprintf(casc + cn, sizeof casc - cn, "%s%s %.1f", cn ? ", " : "", reason_names[i], S.st_cascade_left[i] / f);
-            logf("vk: rt scene: a frame, draws of the sun's cascades left out: %s; %.1f instances kept from when the camera drew them",
-                 *casc ? casc : "none", S.st_remembered / f);
+            logf("vk: rt scene: a frame, draws of the sun's cascades left out: %s; %.1f instances kept from when the camera drew them; "
+                 "%zu casters of the static shadow map kept",
+                 *casc ? casc : "none", S.st_remembered / f, S.statics.size());
+            if (S.static_draws) {
+                char left[400] = "";
+                int ln = 0;
+                size_t terrain = 0;
+                for (const Note& x : S.statics) terrain += x.terrain;
+                for (int i = 0; i < R_COUNT; i++)
+                    if (S.static_left[i]) ln += snprintf(left + ln, sizeof left - ln, "%s%s %llu", ln ? ", " : "", reason_names[i], (unsigned long long)S.static_left[i]);
+                logf("vk: rt scene: the static shadow map's last batch: %llu draws, %llu of them mesh draws (not captured), %zu casters "
+                     "kept (%zu terrain patches); by reason: %s", (unsigned long long)S.static_draws, (unsigned long long)S.static_mesh,
+                     S.statics.size(), terrain, left);
+            }
             S.st_remembered = 0;
         }
         std::memset(S.st_cascade_left, 0, sizeof S.st_cascade_left);

@@ -105,7 +105,8 @@ static void check_sent(Node *from, const uint8_t *d, size_t n, int direct) {
     uint64_t session;
     uint32_t counter;
     FZ_REQUIRE(coop_envelope_peek(p, h.len, &session, &counter) && session == from->session, "and names the sender's session");
-    // a counter is used for one message: the same counter twice is the same datagram (one message, sent on both routes)
+    // a counter is used for one message of a session, and rises within it: the same counter twice is the same datagram (one message,
+    // sent on both routes)
     if (counter == from->sent_counter && from->sent_last_n)
         FZ_REQUIRE(from->sent_last_n == n && !memcmp(from->sent_last, d, n), "a counter (%u) used for two different messages", counter);
     FZ_REQUIRE(counter >= from->sent_counter, "counters rise (%u after %u)", counter, from->sent_counter);
@@ -155,6 +156,7 @@ static void udp_hook(void *user, const CoopUdp *from_sock, const uint8_t to_ip[1
         // it does when the relay lists another session for it, is another one from its CONNECT on, and what it seals names that one.
         CoopConnect c;
         FZ_REQUIRE(coop_connect_parse(p, h.len, &c) && c.session, "a CONNECT of a session parses and names a session");
+        if (c.session != from->session) from->sent_counter = 0, from->sent_last_n = 0;   // (its counter starts again with it)
         from->session = c.session;
     } else if (h.type == COOP_T_PING && h.len >= 4) {   // the relay answers a PING with the token
         uint8_t out[COOP_MAX_DGRAM];

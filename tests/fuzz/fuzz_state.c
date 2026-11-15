@@ -290,7 +290,14 @@ static void op_local(FzIn *f) {
     int cat = (a >> 1) % CATS;
     uint32_t hash = hash_of(cat, fz_u8(f) % HASHES);
     if (coop_cat_is_pool(cat)) coop_sync_pool_local(s, cat, hash, (int32_t)(fz_u8(f) % 20), (int32_t)(fz_u8(f) % 40) - 1, now_ms);
-    else coop_sync_local(s, cat, hash, fz_u8(f) % 6, now_ms);
+    else {
+        uint32_t value = fz_u8(f) % 6, max = limit_fn(cat, hash, NULL);
+        // The game under test reports what its own table allows (coop_state.h: coop_sync_limits is the highest value of a flag or counter,
+        // coop_sync_local a 1 for a flag and a count for an item); a value over it is another member's to send (R's game still does), and
+        // the engine's checks of what it receives are for that.
+        if (s == L && value > max) value %= max + 1;
+        coop_sync_local(s, cat, hash, value, now_ms);
+    }
 }
 
 static void op_room(FzIn *f) {

@@ -206,6 +206,15 @@ def state_seeds():
     section = u8(3) + u8(0) + u8(0) + u8(1) + u8(0x28) + u8(1) + u8(1) + u8(1) + u8(0x77)   # member 2: one flag of category 0, hash 1, value 1
     out["digest-fields"] = u8(1) + digest + tick(100)
     out["accepted-section"] = u8(1) + digest + room + wait + accept + section + u8(9) + u8(0) + tick(100)
+    # real signatures the whole way, with a room of two: R's identity and charter cross, L accepts, R's game reports item 1 (category 1, hash 1)
+    # with a value, it crosses in a section and L's game is handed it (op 9). Value 1 is within the table's limit of 4 for an item; value 5
+    # is over it and must be refused by L's engine (stats.rejected) and never handed: an engine that did not check would be caught by the
+    # harness's "the game was handed" requirement, and only a seed like this reaches it by a few bytes.
+    def exchange(value):
+        return u8(0) + tick(200) + tick(200) + pass_r(0) + pass_r(1) + pass_r(2) + room + wait + accept + tick(200) + u8(7) + u8(1 | 2) + u8(1) + u8(value) + \
+            tick(200) + tick(200) + tick(200) + pass_r(0) + pass_r(1) + pass_r(2) + pass_r(3) + pass_r(4) + pass_r(5) + u8(9) + u8(0)
+    out["exchange-flag"] = exchange(1)
+    out["exchange-over-limit"] = exchange(5)
     return out
 
 

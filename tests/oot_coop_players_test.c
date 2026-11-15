@@ -273,7 +273,7 @@ static void slow(void) {
    receiver says OTHER_MAP), so the full rate would be sent for nothing; the full rate is back as soon as one member could show it
    (the same map, or no place known, or one older than COOP_PLAYERS_FRESH_MS) */
 #ifndef COOP_PLAYERS_APART_MS
-#define COOP_PLAYERS_APART_MS 250   /* (the fixture runs against the head without the constant too, and fails there) */
+#define COOP_PLAYERS_APART_MS 116   /* (the fixture runs against the head without the constant too, and fails there) */
 #endif
 static int sends_for(CoopPlayers *s, CoopPos *me, uint64_t from, uint64_t ms, uint64_t step) {   /* the sends in [from, from + ms), Link moving */
     uint8_t out[COOP_MAX_MESSAGE];
@@ -318,7 +318,7 @@ static void apart(void) {
         sent += sends_for(&s, &me, now, 500, 6);
         now += 500;
     }
-    CHECK(sent >= 3000 / COOP_PLAYERS_APART_MS - 1 && sent <= 3000 / COOP_PLAYERS_APART_MS + 1);   /* 12 in 3 s, not 45 */
+    CHECK(sent >= 3000 / COOP_PLAYERS_APART_MS - 1 && sent <= 3000 / COOP_PLAYERS_APART_MS + 1);   /* 25 in 3 s (6 ms steps: 120 ms apart), not 45 */
 
     /* the gap is under COOP_PLAYERS_FRESH_MS, and the next one goes when its time is up, not before */
     CHECK(COOP_PLAYERS_APART_MS * 3 < COOP_PLAYERS_FRESH_MS);
@@ -387,8 +387,55 @@ static void apart(void) {
     printf("coop players: every member in another map: one position in %d ms; the full rate at once when one could show it\n", COOP_PLAYERS_APART_MS);
 }
 
+/* the delay a member is shown behind (the follower of coop_players.h) counts the gap between two stamps into what the arrivals ask for, and
+   remembers 32 positions: while every member was elsewhere, positions 250 ms apart raised a member's delay to 220 ms and held it there for about
+   8 s after the member came into the map, on a clean link, though the stream was back at the full rate at once. The reduced rate asks for
+   no more than the least delay. The sender is called once a frame (60 a second); the viewer is the member that is elsewhere for 10 s and then
+   comes into the sender's map; the link is clean (20 to 30 ms, in order). The delay is read at every frame as if the viewer stood in that map. */
+static void arrival(void) {
+    static CoopPlayers sender, viewer;
+    uint8_t out[COOP_MAX_MESSAGE], b[COOP_MAX_MESSAGE];
+    CoopPos me = {.flags = COOP_POS_IN_WORLD | COOP_POS_LOADED, .area = "Forest", .pos = {1, 2, 3}, .yaw = 0.5f}, at;
+    CoopPlaceInfo info;
+    const int ids[2] = {1, 2};
+    const uint64_t sessions[2] = {11, 22};
+    const uint32_t both = 1u << 1 | 1u << 2;
+    const uint64_t base = 9000000, arrive = 10000;   /* ms: the viewer comes into the sender's map after 10 s */
+    uint32_t seq = 1, lcg = 12345;
+    int sent_apart = 0, sent_after = 0, max_behind = 0, max_apart = 0, max_after = 0, shown = 0;
+    coop_players_roster(&sender, 1, ids, sessions, 2);
+    coop_players_roster(&viewer, 2, ids, sessions, 2);
+    for (int k = 0; k < 60 * 30; k++) {   /* 30 s, a frame at a time */
+        const uint64_t t = (uint64_t)k * 1000 / 60, now = base + t;
+        if (k % 6 == 0) {                 /* the viewer's own place as the sender hears it, every 100 ms: elsewhere, then in the sender's map */
+            const size_t n = pos_bytes(b, seq++, (uint32_t)now, t < arrive ? "Field" : "Forest", 5, 0, 5, 0, COOP_POS_IN_WORLD | COOP_POS_LOADED);
+            CHECK(coop_players_receive(&sender, 2, b, n, now));
+        }
+        me.pos[0] += 0.1f;
+        const size_t n = coop_players_send(&sender, out, sizeof out, &me, now);
+        if (n) {
+            lcg = lcg * 1103515245u + 12345u;
+            CHECK(coop_players_receive(&viewer, 1, out, n, now + 20 + (lcg >> 16) % 11));   /* in order: a frame is 16.7 ms apart */
+            sent_apart += t >= 2000 && t < arrive - 500;
+            sent_after += t >= arrive + 500 && t < arrive + 5500;
+        }
+        if (coop_players_show_info(&viewer, 1, both, "Forest", now + 30, &at, &info) == COOP_PLAYER_SHOWN) {
+            shown++;
+            max_behind = info.behind_ms > max_behind ? info.behind_ms : max_behind;
+            if (t < arrive) max_apart = info.behind_ms > max_apart ? info.behind_ms : max_apart;
+            else max_after = info.behind_ms > max_after ? info.behind_ms : max_after;
+        }
+    }
+    CHECK(shown > 60 * 29);
+    CHECK(sent_apart >= 60 && sent_apart <= 68);   /* 7.5 s at 8.6 a second (116 ms, seven frames): 64, not 112 */
+    CHECK(sent_after >= 70 && sent_after <= 76);   /* 5 s at the full rate: 75 */
+    CHECK(max_apart <= COOP_PLAYERS_BEHIND_MS + 10 && max_after <= COOP_PLAYERS_BEHIND_MS + 10);   /* 100, not 220 */
+    printf("coop players: %d positions in 7.5 s while apart, %d in 5 s after; the delay never above %d ms (apart %d, after the arrival %d)\n",
+           sent_apart, sent_after, max_behind, max_apart, max_after);
+}
+
 /* the animation slots Link does not use (no node) are not sent past the last one that has a node: a receiver skips a slot with no node, so
-   only the count changes (five bytes for each: 15 of a 77-byte message with three of them). Empty slots between named ones stay. */
+   only the count changes (five bytes for each: 15 bytes of a message with three of them). Empty slots between named ones stay. */
 static void trimmed(void) {
     static CoopPlayers s;
     uint8_t out[COOP_MAX_MESSAGE], full[COOP_MAX_MESSAGE];
@@ -2064,6 +2111,7 @@ int main(int argc, char **argv) {
     messages();
     slow();
     apart();
+    arrival();
     trimmed();
     clock_bounds();
     interpolation_bounds();

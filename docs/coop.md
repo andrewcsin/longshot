@@ -803,8 +803,8 @@ repeat matters checks a counter of its own, and signs what only one player may m
 **POS** (kind 2), where a player is: the map's name, flags (child or adult; Link stands in the map; a save is played;
 the sender shows nobody), position, facing, and room for the node and frame of Link's first four animation slots (the ones
 past the last that has a node are not sent: a receiver skips a slot with no node, and with three of them left out a message is
-62 bytes instead of 77), with a counter one higher for each POS sent (`coop_proto.h`). An accepted child game with signed presentation
-permission sends it about15 times a second while displaying bodies and standing in a map (four a second, one in 250 ms, while
+15 bytes shorter), with a counter one higher for each POS sent (`coop_proto.h`). An accepted child game with signed presentation
+permission sends it about15 times a second while displaying bodies and standing in a map (about 8.6 a second, one in 116 ms, while
 every other member's newest position, heard within 3 s, is in another map), otherwise every2s and when
 its map or flags change, then with no position. A POS with a name that is not printable ASCII or a number that is not
 finite is refused. A receiver takes a position only above the last one it took from the same member in the same
@@ -1374,9 +1374,9 @@ maker's signed permissions still decide what may be shown). Add the supported pe
 absent is off, and unsupported bits refuse the charter. Equipment alone does not permit a body or position.
 
 With the appropriate age permitted, POS sends map, position, facing and up to four animation slots about15 times
-a second (one in 250 ms while every other member of the room has said, within the last 3 s, that it stands in another map: those
+a second (one in 116 ms, seven frames, while every other member of the room has said, within the last 3 s, that it stands in another map: those
 games show nobody of this map, and the full rate is back as soon as one member's newest place is this map's, has no map, or is
-unknown or older than 3 s). Child and adult bodies use their own locally generated actors; an age change drops old interpolation and
+unknown or older than 3 s; no sparser, because the delay below counts the gap between two positions and would stay raised for seconds after a member came into the map). Child and adult bodies use their own locally generated actors; an age change drops old interpolation and
 retires the previous body rather than applying its pose to the other age. Same-map accepted players are shown at least 100ms
 behind the latest sample (below). Local display off removes animation and gear; the independent signed arrow permission
 can still disclose precise positions. Place and health require their own signed bits. Co-op off does no guest work.

@@ -50,7 +50,13 @@
 // its newest place is this map's, has no map, is unknown, or was heard longer ago than COOP_PLAYERS_FRESH_MS (a game that enters
 // a map sends its new area at once, so the next position goes within COOP_PLAYERS_SEND_MS of it). A change of this player's own map or
 // flags still goes at once. Below COOP_PLAYERS_FRESH_MS, so the place in a member's list and Go to friend's fresh position (3 s) stay fresh.
-#define COOP_PLAYERS_APART_MS 250
+// Not sparser than the delay follower above allows: a receiver counts the gap between two stamps into what the arrivals ask for, so
+// positions 250 ms apart held a member's delay at 220 ms for about 8 s after it came into this player's map (the stream is back at the
+// full rate at once, but the follower remembers 32 positions and comes down 20 ms a second). What a position asks for is its gap plus
+// how late it came, less COOP_PLAYERS_NEED_LEAD_MS: no more than the least delay while that sum is at most COOP_PLAYERS_BEHIND_MS +
+// COOP_PLAYERS_NEED_LEAD_MS (130 ms). The sender runs once a frame, so 116 ms is seven frames at 60 a second (116.7 ms, 8.6 a second),
+// which leaves 13 ms for lateness.
+#define COOP_PLAYERS_APART_MS 116
 // The low rate: below COOP_POS_QUIET_MS (3 s), so a receiver keeps its counter between two of them and a recorded one is
 // not taken again (coop_pos_fresh), and below COOP_PLAYERS_FRESH_MS, so a member at the low rate never reads as stale;
 // one message in 2 s is a thirtieth of the full rate's

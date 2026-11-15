@@ -5886,8 +5886,10 @@ bool null_dummies_make(NullDummies* out) {
                     submitted = vkQueueSubmit2(dev.queue, 1, &si, fence);
                 }
                 cleared = submitted == VK_SUCCESS && vkWaitForFences(dev.device, 1, &fence, VK_TRUE, 5000000000ull) == VK_SUCCESS;
+#if defined(__APPLE__)
                 // (a clear not done in 5 s is waited for, without a limit, before its fence and pool are destroyed)
                 if (submitted == VK_SUCCESS && !cleared) vkWaitForFences(dev.device, 1, &fence, VK_TRUE, UINT64_MAX);
+#endif
             }
         }
         if (fence) vkDestroyFence(dev.device, fence, nullptr);

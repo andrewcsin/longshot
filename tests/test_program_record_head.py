@@ -42,8 +42,9 @@ def block(text, marker, end="}"):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cxx", default="g++")
+    ap.add_argument("--source", type=Path, default=ROOT)   # (the tree whose sources are read: a negative run's base)
     a = ap.parse_args()
-    src = _with_cache(SHADER)
+    src = _with_cache(a.source / "gpu" / "vk" / "vk_shader.cpp")
     parts = [
         block(src, "void put_bytes("),
         src[src.index("template <class T> void put("):src.index("\n", src.index("template <class T> void put("))],
@@ -65,6 +66,7 @@ struct Program {   // (the fields of vk_shader.h's Program that a record's head 
     uint32_t shared_memory = 0;
     VkPrimitiveTopology fallback_topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     uint32_t fallback_vertices_per_workgroup = 1, fallback_record_words = 1, fallback_payload_words = 0, fallback_task_threads = 1;
+    uint16_t presence_words = 0;   // (NullShader: the presence bits' words, format 3)
     struct Answer {
         uint16_t stage, desc;
         uint8_t type;
@@ -90,6 +92,7 @@ void check(const char* name, const Program& p, uint64_t stages) {
     WANT(q.fallback_topology == p.fallback_topology && q.fallback_vertices_per_workgroup == p.fallback_vertices_per_workgroup);
     WANT(q.fallback_record_words == p.fallback_record_words && q.fallback_payload_words == p.fallback_payload_words);
     WANT(q.fallback_task_threads == p.fallback_task_threads);
+    WANT(q.presence_words == p.presence_words);
     WANT(q.answers.size() == p.answers.size() && q.questions == p.questions);
     for (size_t i = 0; i < q.answers.size() && i < p.answers.size(); i++)
         WANT(q.answers[i].stage == p.answers[i].stage && q.answers[i].desc == p.answers[i].desc && q.answers[i].type == p.answers[i].type);
@@ -99,12 +102,14 @@ int main() {
     plain.answers = {{1, 3, 0x81, false}};
     plain.questions = {1, 0, 2};
     plain.shared_memory = 256;
+    plain.presence_words = 3;
     check("graphics", plain, 2);
     Program fb;
     fb.mesh = false, fb.fallback = true, fb.fallback_task = true;
     fb.workgroup = {32, 1, 1};
     fb.fallback_topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
     fb.fallback_vertices_per_workgroup = 384, fb.fallback_record_words = 9, fb.fallback_payload_words = 4, fb.fallback_task_threads = 8;
+    fb.presence_words = 0x1234;
     check("mesh fallback", fb, 4);
     if (fails) return 1;
     std::puts("ok");

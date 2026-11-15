@@ -13,6 +13,7 @@ program_cache_stamp, which takes translator_stamp and kProgramCacheFormat, and t
 
 No compiler, Vulkan, GPU or game. python -I -B tests/test_program_cache_format.py
 """
+import argparse
 import importlib.util
 from pathlib import Path
 import re
@@ -47,6 +48,10 @@ def translator_files():
 
 
 def main():
+    global VK
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--source", type=Path, default=ROOT)   # (the tree whose sources are read: a negative run's base)
+    VK = parser.parse_args().source / "gpu" / "vk"
     files = translator_files()
     with tempfile.TemporaryDirectory(prefix="program-cache-format-") as tmp:
         vk = Path(tmp) / "gpu/vk"
@@ -111,6 +116,12 @@ def main():
             raise SystemExit("FAIL: program_cache_save writes Stage::%s as it lies, and no static_assert holds its layout" % member)
     if "sizeof(Program::Answer) ==" not in asserts or "offsetof(Program::Answer" not in asserts:
         raise SystemExit("FAIL: Program::Answer (the answers, written whole) has no size and offset asserts")
+    # (NullShader) format 3: the record's head keeps Program::presence_words (the presence bits its stages read), read back whole
+    if not re.search(r"constexpr uint32_t kProgramCacheFormat = 3;", cache):
+        raise SystemExit("FAIL: kProgramCacheFormat is not 3 (Program::presence_words in the record head)")
+    if "put(o, p.presence_words);" not in body(cache, "void put_head(") or \
+            "p.presence_words = r.get<uint16_t>();" not in body(cache, "void get_head("):
+        raise SystemExit("FAIL: the record head does not keep Program::presence_words")
     print("PASS: the program cache survives edits to its own reads, and goes with the translator or its format")
     return 0
 

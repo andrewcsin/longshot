@@ -75,6 +75,7 @@ struct {
     struct { bool gather_offset = false; } fixes;
 } dev;
 bool texel_codecs_on() { return false; }
+bool table_loops_on() { return false; }
 '''
 
 STUB_MAIN = r'''

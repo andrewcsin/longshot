@@ -39,7 +39,8 @@ inline bool nan_bits = false;
 // not one test an entry written out sixteen times. Mesa inlines every function, DontInline or not: OoT's foliage culling
 // (53caac5f) has 46 global accesses, each with its ~70 table entries written out, over 100k instructions that Intel's
 // compiler did not finish in minutes, and every compute pipeline queued behind it on Intel's one build thread waited:
-// mesh-drawn rocks and doors white, the forest grey. In a loop: 12 s. On for Intel's Mesa driver (vk_coopmat.cpp); RX_VK_GM_LOOP=0 or 1
+// mesh-drawn rocks and doors white, the forest grey. In a loop: 12 s. On for Intel's Mesa driver (vk_coopmat.cpp); RX_VK_GM_LOOP=0 or 1.
+// MoltenVK and KosmicKrisp take Profile::search_tables_in_loops instead, which loops the 8/16-bit stores' and float adds' tables too
 inline bool global_table_loop = false;
 
 } // namespace Shader::Backend::SPIRV

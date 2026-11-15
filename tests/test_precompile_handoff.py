@@ -13,7 +13,11 @@ came. It runs:
   fails is tried twice and said not made; an ask alone and a driver without compiler_service are as before;
 - vk_vendor.h: compiler_service on MoltenVK's driver alone, RX_VK_COMPILER_SERVICE over it;
 - the source's wiring: the classic worker and log line as they were, the other worker and the wait under compiler_service, the
-  compiles named where they are made, the SPIR-V words noted where the program cache writes and reads them.
+  compiles named where they are made, the SPIR-V words noted where the program cache writes and reads them; on main's code
+  (#190's guarded_*_held, #252's Intel gate and quick compute builds, the worker caches' create_cached under the gate in
+  prepare_run's warm): cached_* and that warm go through create_watched inside the gate where compiles are watched
+  (compiles_watched) and through main's create_cached elsewhere, and the other worker builds a compute pipeline as the
+  classic one does.
 No GPU or game. python -I -B tests/test_precompile_handoff.py --headers <Vulkan-Headers/include> [--cxx clang++] [--arch x86_64]
 """
 import argparse
@@ -213,15 +217,28 @@ def check_source(fails):
                    "p.compute_state.store(made ? 2 : 0, std::memory_order_release);",
                    "behind = pre->abandoned;", "if (behind && made) pipeline_keep_ready(n.key, made);",
                    "pre->slots->begin(slot, item, steady_ns());", "pre->slots->end(slot, steady_ns(), &straggler)",
-                   "fallback_compute_pipelines(p)", "const Tagged tagged(graphics_tag(*p));"):
+                   "fallback_compute_pipelines(p)", "const Tagged tagged(graphics_tag(*p));",
+                   "quick = precompile_compute_quick(ci);", "if (quick) p.optimize_owed.store(true, std::memory_order_release);"):
         if needle not in behind:
             fails.append("precompile_run's behind_worker lacks: " + needle)
     if "vkDestroyPipeline(dev.device, made, nullptr);   // (the game went on" in behind:
         fails.append("behind_worker lets go of a compute pipeline made behind the game")
-    for fn, call in (("VkResult cached_graphics(", "return create_watched(guarded_graphics, ci, pl);"),
-                     ("VkResult cached_compute(", "return create_watched(guarded_compute, ci, pl);")):
-        if call not in part(draw, fn):
-            fails.append(fn + " does not go through create_watched")
+    # (inside Intel's gate, #252; where compiles are watched through create_watched, elsewhere main's create_cached line as it is)
+    for fn, kind in (("VkResult cached_graphics(", "graphics"), ("VkResult cached_compute(", "compute")):
+        body = part(draw, fn)
+        watch = "if (compiles_watched()) return create_watched(guarded_%s_held, ci, pl);" % kind
+        plain = "return create_cached(guarded_%s_held, ci, pl);" % kind
+        if watch not in body or plain not in body or body.index(watch) > body.index(plain):
+            fails.append(fn + " does not go through create_watched where compiles are watched, create_cached elsewhere")
+        elif "IntelDriverGate gate(compiles_nothing(ci->flags));" not in body[:body.index(watch)]:
+            fails.append(fn + " goes through create_watched outside Intel's gate")
+    if "bool compiles_watched() { return compiler_service_on() || slow_compile_s() > 0; }" not in draw:
+        fails.append("compiles_watched: not compiler_service or a slow time set")
+    warm = part(draw, "bool prepare_run(")
+    if "caches && compiles_watched() ? create_watched(guarded_compute_held, &ci, &pl)\n" \
+       "                           : caches ? create_cached(guarded_compute_held, &ci, &pl) : guarded_compute_held(pcache, &ci, &pl);" \
+            not in warm:
+        fails.append("prepare_run's compute warm does not go through create_watched with the worker caches where compiles are watched")
     watched = part(draw, "VkResult create_watched(")
     if "(ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT)" not in watched or \
             "if (r == VK_ERROR_INITIALIZATION_FAILED && service) r = compile_again(create, ci, pl);" not in watched:
@@ -237,7 +254,9 @@ def check_source(fails):
     for fn, tag in tags.items():
         if tag not in part(draw, fn):
             fails.append(fn.split("(")[0] + " does not name what it compiles: " + tag)
-    if draw.count("const Tagged tagged(compute_tag(q));") != 1 or draw.count("const Tagged tagged(compute_tag(plain));") != 1:
+    if draw.count("const Tagged tagged(compute_tag(q));") != 1 or \
+            "const Tagged tagged(compute_tag(p));   // (what a slow compile's line names)\n        if (const VkResult made = " \
+            "cached_compute(&ci, &p.compute_pipeline);" not in draw:
         fails.append("the dispatch's compiles are not named")
     prog = (VK / "vk_progcache.cpp").read_text(encoding="utf-8")
     if prog.count(".words = (uint32_t)std::min<size_t>(") != 3:

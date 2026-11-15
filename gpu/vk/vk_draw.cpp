@@ -1130,6 +1130,9 @@ double slow_compile_s() {
     }();
     return s;
 }
+/// Whether a compile goes through create_watched: compiler_service, or a slow time set (RX_VK_SLOW_COMPILE_S). Elsewhere the
+/// callers make it through create_cached, as before
+bool compiles_watched() { return compiler_service_on() || slow_compile_s() > 0; }
 std::string pipe_notes_path();
 /// longshot_pipelines.bin.slow, beside the notes: what precompile_handoff.h slow_line writes, read by the next precompile's order
 std::string slow_list_path() { return pipe_notes_path() + ".slow"; }
@@ -1625,12 +1628,14 @@ VkResult intel_gate_busy() {
 VkResult cached_graphics(const VkGraphicsPipelineCreateInfo* ci, VkPipeline* pl) {
     IntelDriverGate gate(compiles_nothing(ci->flags));
     if (gate.busy) return intel_gate_busy();
-    return create_watched(guarded_graphics_held, ci, pl);
+    if (compiles_watched()) return create_watched(guarded_graphics_held, ci, pl);   // (longshot: compiler_service, RX_VK_SLOW_COMPILE_S)
+    return create_cached(guarded_graphics_held, ci, pl);
 }
 VkResult cached_compute(const VkComputePipelineCreateInfo* ci, VkPipeline* pl) {
     IntelDriverGate gate(compiles_nothing(ci->flags));
     if (gate.busy) return intel_gate_busy();
-    return create_watched(guarded_compute_held, ci, pl);
+    if (compiles_watched()) return create_watched(guarded_compute_held, ci, pl);   // (longshot: compiler_service, RX_VK_SLOW_COMPILE_S)
+    return create_cached(guarded_compute_held, ci, pl);
 }
 /// (longshot) What a compute program's pipeline is made from: its one stage, pinned to 32 lanes where the GPU can, and its
 /// layout (ensure_layout first). noopt: RX_VK_NOOPT is followed, as play's builds follow it (the precompile's do not)
@@ -9064,10 +9069,11 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
         // where the driver's own cache missed them, AMD's 15 s culling compiles each time)
         IntelDriverGate gate;
         // (with a cache per worker: pcache asked first, without compiling, then compiled with the worker's own, create_cached,
-        // and a slow compile named, create_watched: cached_compute's path, under the gate above, which cached_compute would take a
-        // second time)
+        // a slow compile named where compiles are watched, create_watched: cached_compute's path, under the gate above, which
+        // cached_compute would take a second time)
         const Tagged tagged(compute_tag(p));   // (what a slow compile's line names)
-        const VkResult r = caches ? create_watched(guarded_compute_held, &ci, &pl) : guarded_compute_held(pcache, &ci, &pl);
+        const VkResult r = caches && compiles_watched() ? create_watched(guarded_compute_held, &ci, &pl)
+                           : caches ? create_cached(guarded_compute_held, &ci, &pl) : guarded_compute_held(pcache, &ci, &pl);
         if (r == VK_SUCCESS && pl) {
             vkDestroyPipeline(dev.device, pl, nullptr);
             libs++;
@@ -9640,14 +9646,22 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                 if (!p.compute_state.compare_exchange_strong(none, 1)) {
                     pre->computes_to_play++;
                 } else {
-                    const VkComputePipelineCreateInfo ci = compute_pipeline_info(p, false);
+                    VkComputePipelineCreateInfo ci = compute_pipeline_info(p, false);
                     const Tagged tagged(compute_tag(p));   // (what a slow compile's line names)
                     VkPipeline made = compute_pipeline_cached(p, false);
-                    if (made) pre->computes_cached++;
-                    else if (cached_compute(&ci, &made) == VK_SUCCESS && made) pre->computes_compiled++;
-                    else made = VK_NULL_HANDLE, pre->computes_failed++;
+                    bool quick = false;   // (as worker's: on Intel's one-at-a-time builds, without the optimizer first, #252)
+                    if (made) {
+                        pre->computes_cached++;
+                    } else {
+                        quick = precompile_compute_quick(ci);
+                        if (cached_compute(&ci, &made) == VK_SUCCESS && made) pre->computes_compiled++;
+                        else made = VK_NULL_HANDLE, pre->computes_failed++;
+                    }
                     made_it = made != VK_NULL_HANDLE;
-                    if (made) p.compute_pipeline = made;
+                    if (made) {
+                        p.compute_pipeline = made;
+                        if (quick) p.optimize_owed.store(true, std::memory_order_release);
+                    }
                     p.compute_state.store(made ? 2 : 0, std::memory_order_release);   // (0: the dispatch makes it, as one never listed)
                 }
             } else if (item < computes.size() + fallbacks.size()) {

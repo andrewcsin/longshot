@@ -37,6 +37,33 @@ struct VendorFixes {
     // for these drivers (the AMD and Intel ones, and the mobile ones Eden runs on): shadow edges drawn as dashed lines without it.
     // RX_VK_GATHER_OFFSET
     bool gather_offset = false;
+    // A program whose set has an array of storage buffers (a storage buffer table: Info::global_tables, the c0+0x880 pointer
+    // table of the task and mesh programs) gets an ordinary descriptor set from the recording's pool instead of a pushed one
+    // (vk_draw.cpp layout_pushes). The SPIR-V back end declares such an array once per typed view at one binding
+    // (spirv_emit_context.cpp DefineSsbos; any global memory access uses the U32, U32x2 and U32x4 views), and SPIRV-Cross
+    // (6c09849f, the revision MoltenVK 1.4.2 pins) aliases a fixed-size descriptor array only inside a Metal argument buffer.
+    // MoltenVK binds a push set's resources one by one, never through an argument buffer (MVKDescriptorSet.mm
+    // pickArgumentBufferMode), so each such pipeline failed to translate ("Attempting to alias same binding with a descriptor
+    // array which is not implemented through argument buffers"); its ordinary sets are Metal 3 argument buffers. The same for a
+    // stage with more than 8 storage images and storage texel buffers: SPIRV-Cross declares each access::read_write (the back end
+    // marks none NonWritable or NonReadable), and Metal's compiler takes at most 8 read_write textures in a function outside an
+    // argument buffer ("number of textures with read_write access exceeds maximum supported (8)"), whatever the device's
+    // maxPerStageDescriptorStorageImages (256) says. Both are shapes a pushed set cannot take there, where the pipeline fails; an
+    // ordinary set takes them. Not a change to the translation: the SPIR-V and the program cache's stamp are the same either way.
+    // MoltenVK's driver only. RX_VK_SET_FOR_TABLES
+    bool set_for_tables = false;
+    // A program whose SPIR-V reads a storage buffer's length (OpArrayLength) in any stage gets an ordinary descriptor set instead
+    // of a pushed one (vk_draw.cpp layout_pushes; each stage's note: Stage::array_length, made with spirv_lengths.h). MoltenVK
+    // 1.4.2 writes the buffer sizes SPIRV-Cross reads for OpArrayLength in a discretely bound set only when a set is bound
+    // (MVKCommandEncoderState.mm bindDescriptorSets), never when one is pushed (pushDescriptorSet), and binds every push set
+    // discretely: each pushed storage buffer's length read 0 whatever its range, where an ordinary set's (a Metal 3 argument
+    // buffer with its own sizes) was exact (a GPU check on an M4 Max, reports/2026-11-14-null-range-probe.md). The back end
+    // measures storage buffers in its global memory search (spirv_emit_context.cpp DefineGlobalMemoryFunctions:
+    // native_global_bounds' candidates and every single storage buffer), so in a pushed program no buffer ever held a global
+    // address: its global stores and atomics were dropped, the atomics returned 0, and loads the page table does not serve read
+    // 0. Not a change to the translation: the SPIR-V and the program cache's stamp are the same either way. MoltenVK's driver
+    // only. RX_VK_SET_FOR_LENGTHS
+    bool set_for_lengths = false;
 };
 
 /// Which of the fixes the device needs (before the RX_VK_ switches: vendor_fixes_env)
@@ -57,6 +84,8 @@ inline VendorFixes vendor_fixes(const VendorFacts& f) {
     default:
         break;
     }
+    x.set_for_tables = f.driver_id == VK_DRIVER_ID_MOLTENVK;
+    x.set_for_lengths = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     return x;
 }
 
@@ -68,6 +97,8 @@ template <class Get> void vendor_fixes_env(VendorFixes& x, Get get) {
     over("RX_VK_FETCH_BOUNDS", x.fetch_bounds);
     over("RX_VK_NAN_BITS", x.nan_bits);
     over("RX_VK_GATHER_OFFSET", x.gather_offset);
+    over("RX_VK_SET_FOR_TABLES", x.set_for_tables);
+    over("RX_VK_SET_FOR_LENGTHS", x.set_for_lengths);
 }
 
 } // namespace mkwvk

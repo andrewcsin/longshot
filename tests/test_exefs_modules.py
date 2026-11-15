@@ -1,0 +1,242 @@
+"""The mods' code modules built in with the game (nx2/exefs_modules.py), without the game: made-up modules only.
+
+- a mod's module files are exefs/subsdk0..9 (any case); main, sdk and rtld there are a replaced game module, unsupported;
+- the system calls a module holds against those host/hos_svc.c answers: one that writes code while the game runs
+  (MapProcessMemory and the like) or one the host lacks makes it unsupported, with a note that says which;
+- an import no game module defines and host/ does not have makes it unsupported; a weak one or a defined one does not;
+- collect(): host/mods.c's order and switches, a mod that is off, two mods with the same file name both taken, a file
+  that is no module, the copies in <work>/exefs_modules and the lines exefs_patches.txt gets;
+- load(): the modules by the JSON, each with a name of its own; a copy that is not the listed file stops the lift;
+- a real EdenImage over a made-up main and sdk: the modules come after sdk, no address of the game moves, the image
+  grows by them, their start routines are entries, and main + a constant a module builds is an entry when it is a code
+  address of main that was none (in the middle of a function); a real a64_lift.Lifter then has a function at each;
+- the regions the host answers svcQueryMemory from (nx2/standalone.py): a module's .text, .rodata and .data with .bss,
+  back to back; and a chunk boundary at each mod module's start when boundaries are kept (nx2/chunks.py).
+
+python -I -B tests/test_exefs_modules.py
+"""
+import json
+import os
+import struct
+import sys
+import tempfile
+
+RUN_ALL_MODULES = ["lz4"]
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "nx2"))
+import kit  # noqa: E402,F401  (a64-kit on the path)
+import exefs_modules as em  # noqa: E402
+import exefs_patches as ep  # noqa: E402
+
+RET, NOP = 0xD65F03C0, 0xD503201F
+
+
+def need(ok, what):
+    if not ok:
+        raise SystemExit("test_exefs_modules: " + what)
+
+
+def svc(n):
+    return 0xD4000001 | (n << 5)
+
+
+def bl(pc, target):
+    return 0x94000000 | (((target - pc) >> 2) & 0x3FFFFFF)
+
+
+def const(reg, value):
+    """movz w<reg>, #lo ; movk w<reg>, #hi, lsl 16"""
+    return [0x52800000 | ((value & 0xFFFF) << 5) | reg, 0x72A00000 | ((value >> 16) << 5) | reg]
+
+
+def nso(code, symbols=(), init=0x20):
+    """A made-up NSO file, nothing compressed: .text at 0 (a ret, MOD0's offset, then `code` from +0x20), .rodata at
+    0x1000 (MOD0, the symbol table and its strings), .data at 0x2000 (the dynamic section), 0x100 bytes of .bss.
+    symbols: (name, defined, weak)"""
+    text = bytearray(0x1000)
+    struct.pack_into("<II", text, 0, RET, 0x1000)
+    struct.pack_into("<%dI" % len(code), text, 0x20, *code)
+    ro = bytearray(0x1000)
+    ro[0:4] = b"MOD0"
+    struct.pack_into("<6i", ro, 4, 0x1000, 0x1100, 0x1200, 0, 0, 0x1100)   # (.dynamic, .bss, no unwind table, module object)
+    symtab, strs = 0x40, b"\0"
+    table = bytearray(24)   # (the null symbol)
+    for name, defined, weak in symbols:
+        table += struct.pack("<IBBHQQ", len(strs), (2 if weak else 1) << 4 | 2, 0, 1 if defined else 0, 0x40 if defined else 0, 0)
+        strs += name.encode() + b"\0"
+    strtab = symtab + len(table)
+    ro[symtab:strtab] = table
+    ro[strtab:strtab + len(strs)] = strs
+    data = bytearray(0x200)
+    dyn = [(12, init), (6, 0x1000 + symtab), (5, 0x1000 + strtab), (10, len(strs)), (11, 24), (0, 0)]
+    struct.pack_into("<%dq" % (2 * len(dyn)), data, 0, *[v for pair in dyn for v in pair])
+    head = bytearray(0x100)
+    head[0:4] = b"NSO0"
+    off = 0x100
+    for i, (mem, blob) in enumerate(((0, text), (0x1000, ro), (0x2000, data))):
+        struct.pack_into("<III", head, 0x10 + 0x10 * i, off, mem, len(blob))
+        struct.pack_into("<I", head, 0x60 + 4 * i, len(blob))
+        off += len(blob)
+    struct.pack_into("<I", head, 0x3C, 0x100)
+    return bytes(head + text + ro + data)
+
+
+# the made-up game: main's start routine calls its function at +0x100 (four instructions: +0x108 is in its middle)
+MAIN = nso([bl(0x20, 0x100), RET] + [NOP] * 54 + [NOP, NOP, NOP, RET], symbols=[("game_export", True, False)])
+SDK = nso([RET], symbols=[("sdk_export", True, False)])
+# a mod's module: finds main as the kernel reports it, logs, and builds four constants: main's function (an entry already),
+# the middle of it (a new entry), an address that is no instruction's and one outside main's code
+BRIDGE = nso(const(10, 0x100) + const(11, 0x108) + const(12, 0x10A) + const(13, 0x5000) + [svc(6), svc(0x27), RET])
+HOOKER = nso([svc(6), svc(0x74), RET])            # (maps the game's code a second time: installs hooks at run time)
+ODD_CALL = nso([svc(0x7F), RET])                  # (a system call the host does not have)
+IMPORTER = nso([RET], symbols=[("game_export", False, False), ("sdk_export", False, False), ("imp_only", False, False),
+                               ("weak_missing", False, True), ("own", True, False)])
+LOST = nso([RET], symbols=[("nowhere_to_be_found", False, False)])
+
+
+def write(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def main():
+    import nso as kit_nso
+    import nso2  # noqa: F401
+
+    have = em.host_svcs()
+    need({6, 0x27, 0x29} <= have and not have & set(em.CODE_WRITERS) and 0x7F not in have,
+         "host/hos_svc.c's system calls are not read from its case labels: %s" % sorted(have))
+
+    with tempfile.TemporaryDirectory(prefix="exefs-modules-") as tmp:
+        def loaded(data, name="subsdk7"):
+            path = os.path.join(tmp, "one", name)
+            write(path, data)
+            return kit_nso.Nso(path)
+
+        b = loaded(BRIDGE)
+        need(em.svcs_of(b) == {6, 0x27}, "a module's system calls: %s" % sorted(em.svcs_of(b)))
+        need(em.code_constants(b) == {0x100, 0x108, 0x10A, 0x5000}, "a module's constants: %s" % sorted(em.code_constants(b)))
+        known = {"game_export", "sdk_export", "imp_only"}.__contains__
+        need(em.classify(b, have, known) == ("module", ""), "a module of code and known system calls is not taken")
+        kind, note = em.classify(loaded(HOOKER), have, known)
+        need(kind == "unsupported" and "MapProcessMemory" in note and "while the game runs" in note,
+             "a module that writes code at run time is taken, or its note does not say why: %s %s" % (kind, note))
+        kind, note = em.classify(loaded(ODD_CALL), have, known)
+        need(kind == "unsupported" and "0x7f" in note, "a system call the host lacks is not named: %s %s" % (kind, note))
+        need(em.classify(loaded(IMPORTER), have, known) == ("module", ""),
+             "imports the game or host/ has, a weak one and the module's own symbol make a module unsupported")
+        kind, note = em.classify(loaded(LOST), have, known)
+        need(kind == "unsupported" and "nowhere_to_be_found" in note, "a missing import is not named: %s %s" % (kind, note))
+
+        # ---- the mods, as host/mods.c orders and switches them
+        game, exefs, work = os.path.join(tmp, "game"), os.path.join(tmp, "exefs"), os.path.join(tmp, "work")
+        mods = os.path.join(game, "mods")
+        write(os.path.join(exefs, "main"), MAIN)
+        write(os.path.join(exefs, "sdk"), SDK)
+        write(os.path.join(mods, "a-bridge/exefs/SubSdk7"), BRIDGE)
+        write(os.path.join(mods, "a-bridge/exefs/notes.ips"), b"x")
+        write(os.path.join(mods, "b-bridge/exefs/subsdk7"), BRIDGE + b"\0")   # (the same file name, another mod)
+        write(os.path.join(mods, "c-hooker/exefs/subsdk9"), HOOKER)
+        write(os.path.join(mods, "d-off/exefs/subsdk1"), BRIDGE)
+        write(os.path.join(mods, "e-main/exefs/main"), MAIN)
+        write(os.path.join(mods, "f-junk/exefs/subsdk2"), b"not a module at all")
+        write(os.path.join(mods, "g-lost/exefs/subsdk3"), LOST)
+        write(os.path.join(mods, "_skipped/exefs/subsdk4"), BRIDGE)
+        need(em.module_files(os.path.join(mods, "a-bridge")) == (["SubSdk7"], []) and
+             em.module_files(os.path.join(mods, "e-main")) == ([], ["main"]) and em.module_files(os.path.join(mods, "nope")) == ([], []),
+             "a mod's module files are not subsdk0..9, with the replaced game modules apart")
+        with open(os.path.join(game, "longshot_mods.txt"), "w") as f:
+            f.write("on b-bridge\noff d-off\n")
+        logged = []
+        files = em.collect(exefs, game, work, log=logged.append)
+        got = [(f["mod"], f["file"], f["kind"], f["copy"]) for f in files]
+        need(got == [("b-bridge", "subsdk7", "module", "1.subsdk7"), ("d-off", "subsdk1", "off", ""),
+                     ("a-bridge", "SubSdk7", "module", "2.subsdk7"), ("c-hooker", "subsdk9", "unsupported", ""),
+                     ("e-main", "main", "unsupported", ""), ("f-junk", "subsdk2", "unsupported", ""),
+                     ("g-lost", "subsdk3", "unsupported", "")], "collect: %r" % got)
+        need("replaces the game's main" in files[4]["note"] and "not a code module" in files[5]["note"] and
+             "\t" not in files[5]["note"] and "nowhere_to_be_found" in files[6]["note"], "the notes: %r" % [f["note"] for f in files])
+        need(sorted(os.listdir(os.path.join(work, "exefs_modules"))) == ["1.subsdk7", "2.subsdk7"] and
+             open(os.path.join(work, "exefs_modules", "2.subsdk7"), "rb").read() == BRIDGE, "the copies the lift reads")
+        need(files[0]["hash"] == "%08x" % ep.fnv32(BRIDGE + b"\0") and len(logged) == 7, "the hash is not host/mods.c's FNV-1a")
+        listing = os.path.join(tmp, "exefs_patches.txt")
+        ep.write_list(files, listing)
+        text = open(listing, encoding="utf-8").read()
+        need(("a-bridge\tSubSdk7\t%08x\tmodule\t\n" % ep.fnv32(BRIDGE)) in text and "d-off" not in text and
+             "c-hooker\tsubsdk9\t%08x\tunsupported\tit changes the game's code" % ep.fnv32(HOOKER) in text,
+             "the modules' lines in exefs_patches.txt:\n" + text)
+        # (no supported module left: the folder of copies goes)
+        os.remove(os.path.join(mods, "a-bridge/exefs/SubSdk7"))
+        os.remove(os.path.join(mods, "b-bridge/exefs/subsdk7"))
+        need(not any(f["copy"] for f in em.collect(exefs, game, work, log=lambda *_: None)) and
+             not os.path.exists(os.path.join(work, "exefs_modules")), "copies of modules no longer there are kept")
+        write(os.path.join(mods, "a-bridge/exefs/SubSdk7"), BRIDGE)
+        write(os.path.join(mods, "b-bridge/exefs/subsdk7"), BRIDGE + b"\0")
+        files = em.collect(exefs, game, work, log=lambda *_: None)
+
+        # ---- the lift's side
+        path = os.path.join(work, "exefs_modules.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump([m for m in files if m["kind"] == "module"], f)
+        need(em.load(None) == [] or os.environ.get(em.ENV), "modules are loaded without the lift being told of any")
+        ms = em.load(path, log=lambda *_: None)
+        need([(m.name, m.mod) for m in ms] == [("mod1.subsdk7", "b-bridge"), ("mod2.subsdk7", "a-bridge")], "load: %r" % [(m.name, m.mod) for m in ms])
+        with open(os.path.join(work, "exefs_modules", "1.subsdk7"), "ab") as f:
+            f.write(b"!")
+        try:
+            em.load(path, log=lambda *_: None)
+            need(False, "a copy that is not the listed file is loaded")
+        except SystemExit:
+            pass
+        em.collect(exefs, game, work, log=lambda *_: None)
+
+        import image
+        import a64_lift
+        import standalone
+        import chunks
+        old = os.environ.pop(em.ENV, None)
+        try:
+            plain = image.EdenImage(exefs)
+            os.environ[em.ENV] = path
+            img = image.EdenImage(exefs)
+        finally:
+            os.environ.pop(em.ENV, None)
+            if old is not None:
+                os.environ[em.ENV] = old
+        names = [m.name for m in img.modules]
+        need(names == ["main", "sdk", "mod1.subsdk7", "mod2.subsdk7"], "the modules' order: %r" % names)
+        need([m.base for m in img.modules[:2]] == [m.base for m in plain.modules] and img.modules[2].base == plain.end and
+             img.modules[3].base == plain.end + 0x3000 and img.end == plain.end + 0x6000,
+             "a module moves the game's addresses, or is not laid out after its last module")
+        main_base, m1, m2 = img.modules[0].base, img.modules[2].base, img.modules[3].base
+        need(img.entries - plain.entries == {m1, m1 + 0x20, m2, m2 + 0x20, main_base + 0x108},
+             "the new entries are not the modules' starts, their start routines and main's address in the middle of a function: %r"
+             % sorted(hex(e) for e in img.entries - plain.entries))
+        need(main_base + 0x100 in plain.entries and plain.entries <= img.entries, "the game's own entries changed")
+        need(img.read(m1 + 0x20, 4) == struct.pack("<I", const(10, 0x100)[0]), "the module's bytes are not in the image")
+        lifter = a64_lift.Lifter(img)
+        lifter.discover()
+        need({m1 + 0x20, m2 + 0x20, main_base + 0x108} <= set(lifter.funcs), "the lifter has no function at a module's start routine or at main's new entry")
+        need(sorted(lifter.funcs[main_base + 0x108][0]) == [main_base + 0x108, main_base + 0x10C], "main's new entry is not the rest of its function")
+
+        meta = img.write(os.path.join(tmp, "image"))
+        regions = standalone.regions(meta)
+        need(len(regions) == 12 and regions[0] == (main_base, 0x1000, 5) and regions[1] == (main_base + 0x1000, 0x1000, 1) and
+             regions[2] == (main_base + 0x2000, 0x1000, 3) and regions[6] == (m1, 0x1000, 5) and regions[-1] == (m2 + 0x2000, 0x1000, 3),
+             "the regions: %r" % [(hex(a), hex(s), p) for a, s, p in regions])
+        need(all(a + s == b for (a, s, _), (b, _, _) in zip(regions, regions[1:])) and regions[-1][0] + regions[-1][1] == img.end,
+             "the regions are not back to back over the whole image")
+        lines = "\n".join(standalone.region_lines(meta))
+        need("const int hos_region_count = 12;" in lines and "const unsigned char hos_region_perm[] = {5, 1, 3, 5, 1, 3, 5, 1, 3, 5, 1, 3};" in lines
+             and ("%#xULL" % m2) in lines, "hos_image.c's region table:\n" + lines)
+
+        need(chunks.with_mod_modules([], img) == [] and chunks.with_mod_modules([main_base + 0x100], plain) == [main_base + 0x100] and
+             chunks.with_mod_modules([main_base + 0x100], img) == [main_base + 0x100, m1, m2],
+             "kept chunk boundaries do not get one at each mod module's start (and only kept ones do)")
+    print("PASS: mods' code modules: which are taken and why not, the mods' order, after the game's modules, entries, regions, chunks")
+
+
+if __name__ == "__main__":
+    main()

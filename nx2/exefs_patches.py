@@ -11,7 +11,8 @@ the Insert menu's Mods tab (host/mods.c reads exefs_patches.txt, which this writ
 The mods are those host/mods.c finds: <mods>/<name>/exefs/*.ips and *.pchtxt, <mods> the game folder's "mods" folder (or
 HOS_MODS), a mod any folder up to four deep holding romfs, exefs or cheats, folders starting with '-' or '_' left out, the
 order and switches of mods.json (the Mods tab's: list_file), the rest after the named ones by name and on. Where two files
-write the same byte the later one in the list wins. A file is for the game when its build id is main's: an IPS file's name,
+write the same byte the later one in the list wins, also where it writes the game's own byte, and both files' notes and the
+build's log say where (overlaps). A file is for the game when its build id is main's: an IPS file's name,
 a pchtxt file's @nsobid line (trailing zeros may be left out). Offsets are as emulators read them: IPS offsets count the
 NSO header (0x100 bytes) before main's image; a pchtxt offset adds its `@flag offset_shift` first. A pchtxt patch line
 applies between @enabled and @disabled; @stop ends the file.
@@ -418,17 +419,24 @@ class Main:
         return ("code" if any(o < self.code_end for o in keep) else "data"), note, keep
 
 
+def parse_file(main, path, raw):
+    """{offset: byte} of one patch file as written, or None when it is for another version; ValueError when it cannot be read"""
+    if path.lower().endswith(".ips"):
+        if not same_build(os.path.splitext(os.path.basename(path))[0], main.build_id):
+            return None
+        return parse_ips(raw)
+    bid, writes = parse_pchtxt(raw.decode("utf-8-sig", errors="replace"))
+    if bid is None or not same_build(bid, main.build_id):
+        return None
+    return writes
+
+
 def classify_file(main, path, raw):
     """(kind, note, writes) of one patch file: other (another version), empty, unsupported, code or data"""
     try:
-        if path.lower().endswith(".ips"):
-            if not same_build(os.path.splitext(os.path.basename(path))[0], main.build_id):
-                return "other", "", {}
-            writes = parse_ips(raw)
-        else:
-            bid, writes = parse_pchtxt(raw.decode("utf-8-sig", errors="replace"))
-            if bid is None or not same_build(bid, main.build_id):
-                return "other", "", {}
+        writes = parse_file(main, path, raw)
+        if writes is None:
+            return "other", "", {}
         return main.classify(writes)
     except ValueError as e:
         return "unsupported", str(e), {}
@@ -602,6 +610,76 @@ def make_returns(main, files, log=print):
     return made
 
 
+# ---- two files that write one place differently
+#
+# The file lower in the list wins a byte (as two mods' RomFS files: the lower one's is used), and it wins it also where
+# it writes the game's own byte back over a higher file's: Main.classify leaves out the bytes a file writes that equal the
+# game's, so such a byte is put back into the lower file's writes here. Each place two files write differently is named
+# in the build's log and in both files' notes (exefs_patches.txt), where the Mods tab can show it.
+
+def ranges(offsets):
+    """[(first, last)] of the runs of consecutive offsets"""
+    out = []
+    for o in sorted(offsets):
+        if out and o == out[-1][1] + 1:
+            out[-1][1] = o
+        else:
+            out.append([o, o])
+    return [tuple(r) for r in out]
+
+
+def where(offsets, most=3):
+    """main+X-Y, ... for the runs of offsets, the first few"""
+    rs = ranges(offsets)
+    text = ", ".join("main+%X" % a if a == b else "main+%X-%X" % (a, b) for a, b in rs[:most])
+    return text + (" and %d more places" % (len(rs) - most) if len(rs) > most else "")
+
+
+def overlaps(main, files, written, log=print):
+    """Where files that apply write one place differently: the lower file wins, the game's own bytes it writes included
+    (put into its writes), and both files' notes say so. written: each file's {offset: byte} as the file has them (None
+    for a file that does not apply). [(higher file, lower file, offsets taken)]"""
+    value, last = {}, {}
+    taken = {}
+    back = {}
+    for j, f in enumerate(files):
+        full = written[j]
+        if f["kind"] not in ("code", "data", "empty") or not full:
+            continue
+        keep = {o for o, _ in f["writes"]}
+        for off in sorted(full):
+            byte = full[off]
+            if off not in keep and (not 0 <= off < len(main.image) or main.image[off] != byte):
+                continue   # (a relocated word's byte, left out as the file's note says)
+            i = last.get(off)
+            if i is not None and value[off] != byte:
+                taken.setdefault((i, j), set()).add(off)
+                if off not in keep:
+                    back.setdefault(j, {})[off] = byte
+            value[off], last[off] = byte, j
+    for j, bytes_back in back.items():
+        f = files[j]
+        w = dict(map(tuple, f["writes"]))
+        w.update(bytes_back)
+        f["writes"] = [[o, w[o]] for o in sorted(w)]
+        if f["kind"] == "empty":
+            f["kind"] = "code" if any(o < main.code_end for o in w) else "data"
+    out = []
+    for (i, j), offs in sorted(taken.items()):
+        hi, lo = files[i], files[j]
+        name = lambda f, other: f["mod"] if f["mod"] != other["mod"] else f["file"]
+        at = where(offs)
+        add = lambda f, text: f.__setitem__("note", "; ".join(([f["note"]] if f["note"] else []) + [text]))
+        n, are = len(offs), "is" if len(offs) == 1 else "are"
+        add(hi, "%d of its bytes %s taken by %s lower in the list (%s)" % (n, are, name(lo, hi), at))
+        add(lo, "%d of its bytes %s written differently by %s higher in the list; this one's are used (%s)"
+            % (n, are, name(hi, lo), at))
+        log("exefs: %s/exefs/%s and %s/exefs/%s write %d byte%s differently (%s): the lower one's are used, %s"
+            % (hi["mod"], hi["file"], lo["mod"], lo["file"], n, "" if n == 1 else "s", at, lo["mod"]))
+        out.append((i, j, offs))
+    return out
+
+
 def collect(exefs, game, log=print, user=None):
     """The patch files of the mods, each classified: [{mod, file, hash, kind, note, on, writes}] in the list's order (user: the
     user folder the game is started with, when the build is told: list_file)"""
@@ -623,14 +701,18 @@ def collect(exefs, game, log=print, user=None):
     if not files:
         return []
     main = Main(nso.Nso(os.path.join(exefs, "main")))
-    out = []
+    out, written = [], []
     for name, path, on, f in files:
         raw = open(os.path.join(path, "exefs", f), "rb").read()
         kind, note, writes = classify_file(main, f, raw) if on else ("off", "", {})
         out.append({"mod": name, "file": f, "hash": "%08x" % fnv32(raw), "kind": kind, "note": note, "on": on,
                     "writes": [[o, writes[o]] for o in sorted(writes)]})
+        written.append(parse_file(main, f, raw) if kind in ("code", "data", "empty") else None)
         log("exefs: %-11s %s/exefs/%s%s" % (kind, name, f, (" (%s)" % note) if note else
                                             (" (%d bytes)" % len(writes)) if writes else ""))
+    # (overlaps first: it puts back the lower file's bytes, and may make an empty file code, which
+    # make_returns must see; and it compares each file's own parse, not the RETs make_returns writes)
+    overlaps(main, out, written, log)
     make_returns(main, out, log)
     return out
 

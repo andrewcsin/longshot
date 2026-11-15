@@ -17,7 +17,9 @@
 //   the others finish the one they hold and stop (Behind). Every item is still built: none is left out, the last worker's
 //   line says when they are all done, and each straggler (an item in flight at the hand-off) is named when it finishes;
 // - the work list puts the noted graphics pipelines first, then the mesh fallback programs and then the compute programs
-//   by the size of their SPIR-V, and what an earlier run found slow (longshot_pipelines.bin.slow) last (order);
+//   by the size of their SPIR-V, and what an earlier run found slow (longshot_pipelines.bin.slow) last (order); but ahead of
+//   them all the few compute and mesh fallback programs an earlier run found slow for minutes (slow_first, RX_VK_SLOW_FIRST_S),
+//   so that each compiles beside the rest instead of beginning in play, and is play's from the hand-off (Giants::hand_over);
 // - a compile running for longer than the slow time is named while it runs, at the slow time and each doubling of it, and
 //   again when it ends, with its kind, key, variant, stage and SPIR-V words (Watch), and written to the slow list;
 // - at most a few compiles of a giant's SPIR-V are in flight at once, before the game and behind it; one more is deferred,
@@ -231,6 +233,13 @@ inline int64_t clock_ns() {
 /// compiles but the heavy ones of 10 s or more that ended in runs 32 and 34-36 and I39's eight, half took at most 20.8 s, all
 /// but three at most 182.7 s (3e6fe279 216.1 and 228.3 s), and one 429.8 s
 inline double stale_compile_s(const char* e) { return e && *e ? std::max(0.0, std::strtod(e, nullptr)) : 240.0; }
+/// RX_VK_SLOW_FIRST_S (SlowFirst, reports/2026-11-15-slow-first.md): a compute or mesh fallback program an earlier run found slow
+/// for this long or more goes first in the order, not last (slow_first); 240 unset, 0: none. Compute 44511d69 (126,010 SPIR-V words,
+/// a giant but not heavy) takes about 15 minutes (889 s in run 25, 965.6 s in run 34): in the twelve runs read (runs 32 and 34-36,
+/// I39's eight) it was claimed in the precompile's last minutes, among the largest computes or last of the slow list, with four
+/// giants in flight, deferred at the bound, still deferred at the hand-off, and play's dispatch began it at the load into play. Of
+/// the 234 other compiles but the heavy ones of 10 s or more those runs ended, one took longer than 228.3 s (cecd5e31, 429.8 s)
+inline double slow_first_s(const char* e) { return e && *e ? std::max(0.0, std::strtod(e, nullptr)) : 240.0; }
 
 /// Play's compiles against the precompile's giant compiles (compiler_service: MoltenVK). In starts 17 and 18
 /// (reports/2026-11-14-mac-startup-17.md, -18.md) the precompile went on behind the game with three or four giants in flight for
@@ -581,7 +590,13 @@ struct MemoryTurn {
 /// keeps it back, nor play's want of it the other giants: a run of the precompile's (timed from when next() gave it), play's giant
 /// compile or a compile play waits for (Board). Never a heavy one: one heavy compile never begins beside another, play's
 /// included, whatever its age (Board::play_keeps_heavy; the precompile's own run alone, alone_running_), nor while memory or the
-/// hold keep it back; one that began beside stale compiles says so (alone_beside)
+/// hold keep it back; one that began beside stale compiles says so (alone_beside).
+/// At the hand-off, a giant run in flight that the order put first because an earlier run found it slow for minutes (slow_first;
+/// reports/2026-11-15-slow-first.md) is handed to play (hand_over): before the game it held one of the limit's places like any
+/// giant, behind it it is counted as play's compile of the same program would be, which is how it ran in every run before (play's
+/// dispatch began 44511d69 at the load into play): it keeps no place of the limit and is not counted by the memory gate (counted),
+/// still counts on the board, so a try alone waits for it (solo, Board::may_go), and while young keeps a heavy one back
+/// (fresh_run). Never a heavy one's run
 class Giants {
 public:
     Giants(unsigned cap, uint64_t words, unsigned workers) : cap_(cap), words_(words), limit_(limit_for(cap, workers)) {}
@@ -740,12 +755,29 @@ public:
         bool alone = false;
         return next(claim, total, words_of, [](size_t) { return false; }, deferred, at, n, held, &alone);
     }
-    /// The run next() gave at at is done (or left), after end() for a giant's: no longer in flight; a heavy one's (alone) lets the
-    /// others go
+    /// The run next() gave at at is done (or left): no longer in flight; a heavy one's (alone) lets the others go. A giant's place is
+    /// given back by end() after this (vk_draw.cpp behind_worker): a run handed to play leaves the gate's count (counted) only as its
+    /// place does, never before it
     void run_left(size_t at, bool alone) {
         std::lock_guard lk(mu_);
-        runs_.erase(at);
+        if (const auto it = runs_.find(at); it != runs_.end()) {
+            if (it->second.handed) handed_--;
+            runs_.erase(it);
+        }
         if (alone) alone_running_ = false;
+    }
+    /// At the hand-off (vk_draw.cpp precompile_run): each giant run in flight among the order's first places (first: what slow_first
+    /// put there) is play's from now on (the class comment). How many were handed; handed(): those still in flight
+    size_t hand_over(size_t first) {
+        std::lock_guard lk(mu_);
+        size_t n = 0;
+        for (auto& [at, r] : runs_)
+            if (at < first && r.giant && !r.alone && !r.handed) r.handed = true, handed_++, n++;
+        return n;
+    }
+    unsigned handed() const {
+        std::lock_guard lk(mu_);
+        return handed_;
     }
     /// A heavy compile runs alone now; one waits for the runs in flight to drain; runs in flight; heavy compiles run alone so far
     bool alone_running() const {
@@ -801,13 +833,18 @@ public:
     }
     /// A giant whose compile failed, as when Metal's compiler service ended under it (runs 12 to 18: an LLVM allocation failure
     /// in a service instance holding up to 8 compiles, XPC_ERROR_CONNECTION_INTERRUPTED after Metal's retries): tried again
-    /// alone, in the board's one place for tries alone (Board::alone_ask), behind play's. solo_ask() gives its place back and
-    /// queues it; solo(ticket) says when it may go: the hold over, no giant compile in flight (this precompile's or play's), no
+    /// alone, in the board's one place for tries alone (Board::alone_ask), behind play's. solo_ask(at) gives the place of the run at
+    /// at back (one handed to play no longer counts as handed: hand_over) and queues it; solo(ticket) says when it may go: the hold
+    /// over, no giant compile in flight (this precompile's, play's or one handed to play), no
     /// other try alone running, no compile that play waits for, and the tries asked before it gone. No giant starts while one is
     /// queued or runs alone. solo_end() after each try; solo_again(ticket) queues it for its next (RX_VK_ALONE_TRIES), behind those
     /// asked meanwhile; solo_cancel() if its worker is stopped before it went
-    size_t solo_ask() {
+    size_t solo_ask(size_t at) {
         std::lock_guard lk(mu_);
+        if (const auto it = runs_.find(at); it != runs_.end()) {
+            if (it->second.handed) it->second.handed = false, handed_--;
+            it->second.giant = false;   // (no place of the limit any more: hand_over passes it)
+        }
         if (running_) {
             running_--;
             if (board_) board_->giant_end();
@@ -842,8 +879,12 @@ public:
 
 private:
     /// (under mu_) A giant may start: no hold, a place free and memory letting it (memory_lets); a try alone queued or running
-    /// holds it back too (held_back)
-    bool may_start() { return !held_ && running_ < limit_ && memory_lets(true); }
+    /// holds it back too (held_back). The places are the giants in flight but those handed to play (counted)
+    bool may_start() { return !held_ && counted() < limit_ && memory_lets(true); }
+    /// (under mu_) The giants in flight that the limit and the memory gate count: all of them but those handed to play (hand_over;
+    /// none before the hand-off). A handed run gives its place back as it leaves (run_left before end), never counted below the
+    /// giants in flight that hold one
+    unsigned counted() const { return running_ > handed_ ? running_ - handed_ : 0u; }
     /// (under mu_) A heavy compile may start alone: no run of the precompile in flight but stale ones (fresh_run), and ready
     /// (heavy_ready)
     bool heavy_may_start() { return !fresh_run(false) && heavy_ready(); }
@@ -859,12 +900,12 @@ private:
         const bool shared = board_ != nullptr;
         beside_ = Beside{runs_.size(), shared ? board_->play_wants() : 0u, shared ? board_->play_giants() : 0u};
         begin_locked();
-        run_begin(at, true);
+        run_begin(at, true, true);
         alone_runs_++;
         alone_running_ = true;
     }
-    /// (under mu_) A run in flight from now, until run_left(at); whether a giant's
-    void run_begin(size_t at, bool giant) { runs_[at] = Run{slot().now(), giant}; }
+    /// (under mu_) A run in flight from now, until run_left(at); whether a giant's, and a heavy one's run alone
+    void run_begin(size_t at, bool giant, bool alone = false) { runs_[at] = Run{slot().now(), giant, alone}; }
     /// (under mu_) Whether a run of the precompile's in flight (a giant's, with giants) was given less than the stale time ago
     bool fresh_run(bool giants) {
         if (runs_.empty()) return false;
@@ -876,12 +917,12 @@ private:
     }
     /// (under mu_) Behind the game with memory (memory): whether it lets a giant start (the first one whatever is available, unless
     /// the pressure is critical: memory_lets_first_giant), its pause and its resume said once each; with limit, also no more in
-    /// flight than fit beside the game, a change of that said
+    /// flight than fit beside the game, a change of that said. The giants it counts: counted, as play's own are not
     bool memory_lets(bool limit) {
         if (!read_ || !room_mb_) return true;
         const SystemMemory m = read_();
         if (!m.known) return true;
-        if (!memory_lets_giant_start(m, room_mb_) && !memory_lets_first_giant(m, running_)) {
+        if (!memory_lets_giant_start(m, room_mb_) && !memory_lets_first_giant(m, counted())) {
             if (!paused_) {
                 paused_ = true, pauses_++, paused_at_ = std::chrono::steady_clock::now();
                 turn(MemoryTurn::Paused, m, 0);
@@ -898,7 +939,7 @@ private:
             mem_limit_ = fit;
             turn(MemoryTurn::Limit, m, 0);
         }
-        return running_ < fit;
+        return counted() < fit;
     }
     void turn(MemoryTurn::Kind kind, const SystemMemory& m, double paused_s) {   // (under mu_)
         if (!said_) return;
@@ -926,10 +967,13 @@ private:
     std::deque<std::pair<size_t, size_t>> heavy_;   // (heavy runs waiting to run alone, in the order claimed)
     size_t ever_ = 0, solos_ = 0, alone_runs_ = 0;
     struct Run {
-        int64_t since = 0;   // (when next() gave it, by the board's clock)
-        bool giant = false;
+        int64_t since = 0;    // (when next() gave it, by the board's clock)
+        bool giant = false;   // (it holds one of the limit's places: given back by end(), or by solo_ask for its try alone)
+        bool alone = false;   // (a heavy one's, run alone)
+        bool handed = false;  // (handed to play at the hand-off: hand_over)
     };
     std::map<size_t, Run> runs_;   // (runs next() gave, not yet left (run_left), by their first item)
+    unsigned handed_ = 0;          // (runs in runs_ handed to play, each still holding its place in running_ until end())
     Beside beside_;                // (alone_beside)
     bool alone_running_ = false;   // (a heavy run alone in flight)
     Board own_;
@@ -971,7 +1015,10 @@ inline Qos compile_qos(const char* e) {
     return !std::strcmp(e, "background") ? Qos::Background : Qos::Keep;
 }
 /// Which: behind the game every run; before it a giant's run alone (lowered: compile_qos), so that a giant still in flight at
-/// the hand-off already asks below the game. The title waits for the rest, which keep the thread's own
+/// the hand-off already asks below the game. The title waits for the rest, which keep the thread's own; and vk_draw.cpp passes a
+/// run the order put first (slow_first) as no giant's: play's dispatch, which began it in every run before, asks at its own class,
+/// and a compile asks at the class of its request for all its minutes (utility could leave it to the efficiency cores while the
+/// precompile's default class fills the others)
 inline Qos qos_for(Qos lowered, bool behind, bool giant) { return behind || giant ? lowered : Qos::Keep; }
 /// A worker thread's QoS class, changed only when the next run needs another: apply(q) sets it on the calling thread
 class ThreadQos {
@@ -1010,16 +1057,37 @@ bool wait(const std::atomic<size_t>& done, const std::atomic<size_t>& next, size
     return false;
 }
 
-/// The order the work is handed out in, as indices of the classic list [computes | fallbacks | notes]: the notes first as they are
-/// (a program variant's notes stay together), then the fallback programs and then the compute programs by their SPIR-V words,
-/// the fewest first, and last whatever slow_s(item) says an earlier run found slow (by those seconds, the least first)
+/// Which of the first `singles` items of the classic list (the compute programs and the mesh fallback programs, one compile each) go
+/// first in the order: those slow_s(item) says an earlier run found slow for first_s or more (slow_first_s) and ok(item) lets go
+/// first (vk_draw.cpp: not a heavy one, which runs alone), the longest first, at most most of them (vk_draw.cpp: the giant limit
+/// less one, so that they never hold every place of it). A program variant's noted graphics pipelines are never among them: they
+/// are one run, built by one worker with its cache (worker_caches::runs)
+template <class SlowS, class Ok>
+std::vector<uint32_t> slow_first(size_t singles, SlowS&& slow_s, double first_s, size_t most, Ok&& ok) {
+    std::vector<uint32_t> first;
+    if (!(first_s > 0) || !most) return first;
+    for (size_t i = 0; i < singles; i++)
+        if (slow_s(i) >= first_s && ok(i)) first.push_back((uint32_t)i);
+    std::stable_sort(first.begin(), first.end(), [&](uint32_t a, uint32_t b) { return slow_s(a) > slow_s(b); });
+    if (first.size() > most) first.resize(most);
+    return first;
+}
+
+/// The order the work is handed out in, as indices of the classic list [computes | fallbacks | notes]: first the items slow_first
+/// gave (first, as they are), then the notes as they are (a program variant's notes stay together), then the fallback programs
+/// and then the compute programs by their SPIR-V words, the fewest first, and last whatever else slow_s(item) says an earlier run
+/// found slow (by those seconds, the least first)
 template <class SlowS, class Words>
-std::vector<uint32_t> order(size_t computes, size_t fallbacks, size_t notes, SlowS&& slow_s, Words&& words) {
-    std::vector<uint32_t> head, mid, tail, slow;
+std::vector<uint32_t> order(size_t computes, size_t fallbacks, size_t notes, SlowS&& slow_s, Words&& words,
+                            const std::vector<uint32_t>& first) {
     const size_t total = computes + fallbacks + notes;
+    std::vector<char> is_first(total, 0);
+    for (uint32_t i : first) is_first[i] = 1;
+    std::vector<uint32_t> head(first), noted, mid, tail, slow;
     for (size_t i = 0; i < total; i++) {
+        if (is_first[i]) continue;
         if (slow_s(i) > 0) slow.push_back((uint32_t)i);
-        else if (i >= computes + fallbacks) head.push_back((uint32_t)i);
+        else if (i >= computes + fallbacks) noted.push_back((uint32_t)i);
         else if (i >= computes) mid.push_back((uint32_t)i);
         else tail.push_back((uint32_t)i);
     }
@@ -1027,6 +1095,7 @@ std::vector<uint32_t> order(size_t computes, size_t fallbacks, size_t notes, Slo
     std::stable_sort(mid.begin(), mid.end(), by_words);
     std::stable_sort(tail.begin(), tail.end(), by_words);
     std::stable_sort(slow.begin(), slow.end(), [&](uint32_t a, uint32_t b) { return slow_s(a) < slow_s(b); });
+    head.insert(head.end(), noted.begin(), noted.end());
     head.insert(head.end(), mid.begin(), mid.end());
     head.insert(head.end(), tail.begin(), tail.end());
     head.insert(head.end(), slow.begin(), slow.end());

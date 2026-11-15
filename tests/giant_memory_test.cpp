@@ -309,7 +309,7 @@ static void solo_waits_for_memory() {
     Turns turns;
     fake.set(4, 900);
     g.memory(16384, fake.reader(), turns.sink());
-    const size_t ticket = g.solo_ask();
+    const size_t ticket = g.solo_ask(0);   // (a giant that failed, at 0: no run of this gate's, so no place to give back)
     CHECK(!g.solo(ticket), "critical: a try alone went");
     CHECK(turns.count(MemoryTurn::Paused) == 1, "a try alone's pause not said");
     fake.set(2, 9000);

@@ -54,7 +54,7 @@ def check_source(fails):
     except ValueError as e:
         fails.append("a function not found (%s)" % e)
         return
-    if "!memory_lets_giant_start(m, room_mb_) && !memory_lets_first_giant(m, running_)" not in lets:
+    if "!memory_lets_giant_start(m, room_mb_) && !memory_lets_first_giant(m, counted())" not in lets:
         fails.append("Giants::memory_lets: the first giant is not let start whatever is available")
     # (weighed whatever RX_VK_LMEM_LOG, giant modules only)
     if "if (k >= p.stages.size() || spirv.size() <= 100000) return;" not in note or \
@@ -105,7 +105,8 @@ def check_source(fails):
             fails.append("precompile_handoff.h Giants lacks: " + needle)
     for needle in ("[pre](size_t at) { return pre->heavy[pre->order[at]] != 0; }, deferred, &i, &n, &giant, &alone);",
                    "if (in_run) pre->giants->run_left(run_at, alone), in_run = alone = false;",
-                   "if (in_run) pre->giants->run_left(run_at, alone);\n                return leave();",
+                   "if (in_run) pre->giants->run_left(run_at, alone);\n                if (giant) pre->giants->end();\n"
+                   "                return leave();",
                    "run_end = i + n, run_at = i, in_run = true;", '"compile begins alone, nothing else of the precompile in flight',
                    '"compile begins, nothing else of the precompile starting beside it; still in flight, each for %g s or "',
                    '"compile runs alone, once no other compile of the precompile is in flight'):

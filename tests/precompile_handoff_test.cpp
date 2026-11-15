@@ -232,7 +232,7 @@ struct GiantRun {
                 if (after) behind_in_flight--;
                 in_flight--;
                 if (fail_once.count(i)) {   // (its compile failed: its place given back, then once more alone)
-                    const size_t ticket = gate.solo_ask();
+                    const size_t ticket = gate.solo_ask(i);
                     held = false;
                     while (!gate.solo(ticket)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
                     if (in_flight.load() != 0) solo_overlap++;
@@ -538,11 +538,12 @@ int main() {
               slow_line(t, 412.0, true).c_str());
     }
     // (5) The order: notes first as they were, then the fallbacks and the computes by their words, the slow last by their seconds
+    // (none first: tests/slow_first_test.cpp has those)
     {
         // (computes 0-3, fallbacks 4-5, notes 6-9; item 1 found slow at 300 s, note 8 at 20 s)
         const std::vector<uint64_t> words = {900, 50, 10, 300, 70, 20, 0, 0, 0, 0};
         const std::vector<double> slow = {0, 300, 0, 0, 0, 0, 0, 0, 20, 0};
-        const std::vector<uint32_t> o = order(4, 2, 4, [&](size_t i) { return slow[i]; }, [&](size_t i) { return words[i]; });
+        const std::vector<uint32_t> o = order(4, 2, 4, [&](size_t i) { return slow[i]; }, [&](size_t i) { return words[i]; }, {});
         const std::vector<uint32_t> want = {6, 7, 9, 5, 4, 2, 3, 0, 8, 1};
         CHECK(o == want, "order: got %u %u %u %u %u %u %u %u %u %u", o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7], o[8], o[9]);
     }
@@ -565,7 +566,7 @@ int main() {
         const auto defer = [&](size_t, size_t) { deferred++; };
         CHECK(g.next(claim, 3, words, defer, &at, &n, &held) == Giants::Got::Run && at == 0 && held, "solo: giant 0 not given");
         CHECK(g.next(claim, 3, words, defer, &at, &n, &held) == Giants::Got::Run && at == 1 && held, "solo: giant 1 not given");
-        const size_t t = g.solo_ask();   // (giant 1 failed: its place back)
+        const size_t t = g.solo_ask(1);   // (giant 1 failed: its place back)
         CHECK(g.running() == 1 && !g.solo(t), "solo: went with giant 0 still in flight (%u running)", g.running());
         CHECK(g.next(claim, 3, words, defer, &at, &n, &held) == Giants::Got::Wait && deferred == 1,
               "solo: giant 2 started while a try alone was asked for (%zu deferred)", deferred);
@@ -578,7 +579,7 @@ int main() {
         g.solo_end();
         CHECK(g.next(claim, 3, words, defer, &at, &n, &held) == Giants::Got::Run && at == 2 && held && g.solos() == 1,
               "solo: the deferred giant was not given after it (at %zu, %zu alone)", at, g.solos());
-        const size_t u = g.solo_ask(), v = g.solo_ask();
+        const size_t u = g.solo_ask(2), v = g.solo_ask(3);
         g.solo_cancel(u);
         CHECK(g.solo(v), "solo: a cancelled ticket held up the next one");
         g.solo_end();

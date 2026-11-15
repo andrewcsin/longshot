@@ -36,6 +36,10 @@ struct Stage {
     // again (program_cache_complete_graphics). Here and not in Program, whose size is part of the translator's stamp
     int64_t record_at = 0;
     uint64_t record_size = 0;
+    // (longshot) whether its SPIR-V reads a storage buffer's length (OpArrayLength: spirv_lengths.h), noted with phis
+    // above: 1, 0, or -1 while its SPIR-V has not been seen, a compute program read from the cache without its code until its first
+    // dispatch reads it (program_cache_read_light). vk_draw.cpp layout_pushes, MoltenVK's set_for_lengths
+    mutable int8_t array_length = -1;
 };
 
 /// A texture handle the stage reads from a storage buffer: its handle program (Shader::Info::handle_programs, Eden's

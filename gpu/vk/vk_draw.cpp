@@ -439,6 +439,9 @@ VkDescriptorPool make_pool() {
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 32768 / div}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4096 / div},
         {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 2048 / div}, {VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, 2048 / div}};
     VkDescriptorPoolCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    // (longshot, set_for_tables: MoltenVK's program sets are update-after-bind layouts, ensure_layout, which only such a pool may
+    // hold; it takes the others too)
+    if (dev.fixes.set_for_tables) ci.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
     ci.maxSets = 8192 / div;
     ci.poolSizeCount = (uint32_t)std::size(sizes);
     ci.pPoolSizes = sizes;
@@ -673,9 +676,131 @@ VkFormat supported_vertex_format(VkFormat f) {
 // (+ the guest page table's address, a task draw's first, and the fallback's two buffer addresses)
 constexpr uint32_t kPushSize = Shader::Backend::SPIRV::MESH_FALLBACK_PUSH_END;
 
+/// (longshot) The programs given a set for their storage buffer lengths (set_for_lengths): all of them, and those of them decided
+/// before their code was read; and those given one for their read_write textures, and for a stage's buffers, textures or samplers
+/// past a Metal function's argument tables (set_for_tables). draw_layouts_report logs them at close
+std::atomic<int64_t> st_sets_for_lengths{0}, st_sets_for_lengths_unread{0}, st_sets_for_rw_textures{0}, st_sets_for_buffers{0},
+    st_sets_for_textures{0}, st_sets_for_samplers{0};
+
+/// (longshot) The read_write textures a Metal function takes outside an argument buffer: its compiler refuses a ninth ("number of
+/// textures with read_write access exceeds maximum supported (8)": a GPU check on an M4 Max with MoltenVK 1.4.2, 40 storage images
+/// and 9 storage texel buffers in one compute stage, reports/2026-11-14-texel-desc.md TD5), where maxPerStageDescriptorStorageImages
+/// says 256 (MoltenVK reports its argument buffers' texture count for it: MVKDevice.mm maxPerStageStorageTextureCount)
+constexpr uint64_t kPushReadWriteTextures = 8;
+
+/// (longshot) The textures and samplers a pushed set may give one of MoltenVK's stages. MoltenVK 1.4.2 binds a pushed set's
+/// descriptors into the Metal function's own argument tables (MVKPipeline.mm MVKPipelineLayout::Create and
+/// populateShaderConversionConfig): per MoltenVK stage, which is per Vulkan stage bit, it numbers every binding of the stage in
+/// binding order, used or not, a combined image sampler a texture and a sampler, a texel buffer or a storage image a texture, a
+/// uniform or storage buffer a buffer (by its descriptor count each). The mesh fallback's task and mesh stages, both compute, are
+/// numbered in one sequence, the mesh stage's after the task stage's. Metal's compiler refuses a texture index past 127 and a
+/// sampler index past 15 ("'sampler' attribute parameter is out of bounds: must be between 0 and 15", MoltenVK issue 2094), and
+/// MoltenVK binds nothing past them (boundsCheckBindOp), where its limits say 256 sampled images and 287 push descriptors: its
+/// argument buffers' counts
+constexpr uint64_t kPushTextures = 128, kPushSamplers = 16;
+/// (longshot) The buffers a pushed set may give a MoltenVK stage, the push constants' first (index 0 in every stage:
+/// ensure_layout's range covers them all): Metal's 31 less the indexes MoltenVK gives, from the top down and whether the shader
+/// needs them or not (MVKPipeline.mm:2070-2103, 2523-2529), the stage's implicit buffers and, in a vertex stage, before them its
+/// vertex buffers (one a binding up to the highest, MVKPipeline.mm:2190; pipeline()'s bindings 0 to 15): a compute stage's four
+/// (dynamic offsets, buffer sizes, swizzles, dispatch base), a fragment stage's eight, a vertex stage's sixteen and eight. A
+/// descriptor past them takes the index of an implicit buffer, and the pipeline fails if the shader needs that one ("no free slot
+/// to pass it"), or of a vertex buffer, which MoltenVK does not check at all, or an index past 30, which does not compile
+uint64_t push_buffers(VkShaderStageFlags stage) {
+    return stage == VK_SHADER_STAGE_VERTEX_BIT ? 31 - 16 - 8 : stage == VK_SHADER_STAGE_FRAGMENT_BIT ? 31 - 8 : 31 - 4;
+}
+
+/// Whether a program's set is pushed (VK_KHR_push_descriptor) or allocated from the recording's pool (bind_descriptors): pushed
+/// where the device pushes and the set fits its limit, but not, with dev.fixes.set_for_tables (MoltenVK: vk_vendor.h), a set whose
+/// shape a pushed set cannot take there, where it is bound outside an argument buffer and the pipeline fails:
+///  - a set that has an array of storage buffers. The SPIR-V back end declares each storage buffer array once per typed view at its
+///    one binding (spirv_emit_context.cpp DefineSsbos), the only arrays it aliases: a texture array is one variable at its binding,
+///    and a constant buffer one variable whatever its count;
+///  - a stage with more than kPushReadWriteTextures storage images and storage texel buffers, counted by their descriptors (a
+///    descriptor array or pieces, each). The back end decorates none NonWritable or NonReadable, so SPIRV-Cross declares every one
+///    access::read_write (spirv_msl.cpp image_type_glsl); sampled images and uniform texel buffers are read-only. Per stage: each
+///    is a Metal function of its own (the mesh fallback's task and mesh stages too, both compute);
+///  - a MoltenVK stage with more buffers than push_buffers, more textures than kPushTextures or more samplers than kPushSamplers.
+///    Per Vulkan stage bit: the indexes are numbered by it (the mesh fallback's task and mesh stages together).
+/// Nor, with dev.fixes.set_for_lengths (MoltenVK), a program whose SPIR-V reads a storage buffer's length in any stage
+/// (Stage::array_length). A stage whose SPIR-V has not been seen yet, a compute program read from the cache without its code, is
+/// taken to read one where it uses global memory: the back end measures storage buffers only in its global memory search
+/// (spirv_emit_context.cpp DefineGlobalMemoryFunctions) and in segmented variants, which the cache never keeps (vk_progcache.cpp
+/// program_cache_save). p: the program; bindings: its set's, as ensure_layout makes them, stage_first: where each stage's begin;
+/// total: their descriptors
+bool layout_pushes(const Program& p, const std::vector<VkDescriptorSetLayoutBinding>& bindings, const std::vector<size_t>& stage_first,
+                   uint64_t total) {
+    if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR || total > dev.max_push_descriptors) return false;
+    if (dev.fixes.set_for_tables) {
+        for (const VkDescriptorSetLayoutBinding& b : bindings)
+            if (b.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && b.descriptorCount > 1) return false;
+        for (size_t s = 0; s < stage_first.size(); s++) {
+            const size_t end = s + 1 < stage_first.size() ? stage_first[s + 1] : bindings.size();
+            uint64_t read_write = 0;
+            for (size_t i = stage_first[s]; i < end && i < bindings.size(); i++)
+                if (bindings[i].descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
+                    bindings[i].descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)
+                    read_write += bindings[i].descriptorCount;
+            if (read_write > kPushReadWriteTextures) {
+                st_sets_for_rw_textures++;
+                return false;
+            }
+        }
+        struct ArgTables {   // (a MoltenVK stage's: the push constants' buffer first)
+            VkShaderStageFlags stage;
+            uint64_t buffers, textures, samplers;
+        };
+        std::vector<ArgTables> tables;
+        for (const VkDescriptorSetLayoutBinding& b : bindings) {
+            size_t t = 0;
+            while (t < tables.size() && tables[t].stage != b.stageFlags) t++;
+            if (t == tables.size()) tables.push_back({b.stageFlags, 1, 0, 0});
+            switch (b.descriptorType) {
+            case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+            case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: tables[t].buffers += b.descriptorCount; break;
+            case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+                tables[t].samplers += b.descriptorCount;
+                tables[t].textures += b.descriptorCount;
+                break;
+            case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+            case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
+            case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: tables[t].textures += b.descriptorCount; break;
+            default: break;
+            }
+        }
+        for (const ArgTables& t : tables) {
+            if (t.buffers > push_buffers(t.stage)) {
+                st_sets_for_buffers++;
+                return false;
+            }
+            if (t.textures > kPushTextures) {
+                st_sets_for_textures++;
+                return false;
+            }
+            if (t.samplers > kPushSamplers) {
+                st_sets_for_samplers++;
+                return false;
+            }
+        }
+    }
+    if (dev.fixes.set_for_lengths) {
+        bool seen = false, unread = false;
+        for (const Stage& st : p.stages) {
+            seen |= st.array_length > 0;
+            unread |= st.array_length < 0 && st.info.uses_global_memory;
+        }
+        if (seen || unread) {
+            st_sets_for_lengths++;
+            if (!seen) st_sets_for_lengths_unread++;
+            return false;
+        }
+    }
+    return true;
+}
+
 void ensure_layout(Program& p) {
     if (p.layout) return;
     std::vector<VkDescriptorSetLayoutBinding> bindings;
+    std::vector<size_t> stage_first;   // (where each stage's bindings begin: layout_pushes counts by stage)
     uint64_t total = 0;   // (64-bit: a sum of 32-bit counts)
     auto add = [&](VkDescriptorType type, VkShaderStageFlags stage, const auto& descriptors) {
         for (const auto& d : descriptors) {
@@ -685,6 +810,7 @@ void ensure_layout(Program& p) {
         }
     };
     for (const Stage& st : p.stages) {   // (Eden's order, as the SPIR-V back end numbered them)
+        stage_first.push_back(bindings.size());
         add(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, st.vk_stage, st.info.constant_buffer_descriptors);
         add(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, st.vk_stage, st.info.storage_buffers_descriptors);
         add(VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, st.vk_stage, st.info.texture_buffer_descriptors);
@@ -692,9 +818,17 @@ void ensure_layout(Program& p) {
         add(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, st.vk_stage, st.info.texture_descriptors);
         add(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, st.vk_stage, st.info.image_descriptors);
     }
-    p.push = dev.push_descriptor && vkCmdPushDescriptorSetKHR && total <= dev.max_push_descriptors;
+    p.push = layout_pushes(p, bindings, stage_first, total);
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    // (longshot) With dev.fixes.set_for_tables (MoltenVK), a set is an update-after-bind layout, so that Vulkan's per-stage
+    // limits for it are the update-after-bind ones (VUID-VkPipelineLayoutCreateInfo-descriptorType-03016 and the like count only
+    // the others), which MoltenVK sets to what its argument buffers hold (MVKDevice.mm:860-873: 500000 samplers a stage on an M4
+    // Max, 1e6 of the rest, with Tier 2), where the others are a Metal function's (16 samplers, 31 buffers). A stage given a set
+    // for more samplers than 16 (layout_pushes), or one with more storage buffers than 31, keeps within them. MoltenVK 1.4.2
+    // reads neither this flag nor the pool's (MVKDescriptorSet.mm: only push, host-only and free-descriptor-set): what is bound
+    // is the same
     if (p.push) li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+    else if (dev.fixes.set_for_tables) li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
     li.bindingCount = (uint32_t)bindings.size();
     li.pBindings = bindings.data();
     vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &p.set_layout);
@@ -10554,6 +10688,27 @@ std::string load_fallback_path() {
     return notes.substr(0, notes.find_last_of("\\/") + 1) + "longshot_load_start.txt";
 }
 void program_layout(Program& p) { ensure_layout(p); }
+void draw_layouts_report() {
+    if (dev.fixes.set_for_tables) {
+        logf("vk: read_write textures (RX_VK_SET_FOR_TABLES): %lld programs given a descriptor set, not pushed, because a stage has "
+             "more storage images and storage texel buffers than the %llu read_write textures a Metal function takes outside an "
+             "argument buffer",
+             (long long)st_sets_for_rw_textures.load(), (unsigned long long)kPushReadWriteTextures);
+        logf("vk: Metal argument tables (RX_VK_SET_FOR_TABLES): programs given a descriptor set, not pushed, because a stage's "
+             "descriptors would not fit the Metal function's own tables: %lld for buffers (over %llu in a vertex stage, %llu in a "
+             "fragment stage, %llu in a compute stage, the push constants' counted), %lld for textures (over %llu), %lld for "
+             "samplers (over %llu)",
+             (long long)st_sets_for_buffers.load(), (unsigned long long)push_buffers(VK_SHADER_STAGE_VERTEX_BIT),
+             (unsigned long long)push_buffers(VK_SHADER_STAGE_FRAGMENT_BIT),
+             (unsigned long long)push_buffers(VK_SHADER_STAGE_COMPUTE_BIT), (long long)st_sets_for_textures.load(),
+             (unsigned long long)kPushTextures, (long long)st_sets_for_samplers.load(), (unsigned long long)kPushSamplers);
+    }
+    if (!dev.fixes.set_for_lengths) return;
+    logf("vk: storage buffer lengths (RX_VK_SET_FOR_LENGTHS): %lld programs given a descriptor set, not pushed, because a stage "
+         "reads a storage buffer's length, which MoltenVK leaves 0 in a pushed set (%lld of them laid out before their code was "
+         "read, by their global memory use)",
+         (long long)st_sets_for_lengths.load(), (long long)st_sets_for_lengths_unread.load());
+}
 std::vector<std::pair<uint64_t, uint64_t>> compute_variants_learned() { return compute_variants_read(); }
 void pipeline_cache_close() {
     try {   // (with the fetch lock on, bounded: a build stuck in the driver costs the play file, not the close)

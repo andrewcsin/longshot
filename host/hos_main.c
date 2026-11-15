@@ -1290,7 +1290,7 @@ int hos_oot_coop_warp_local(Ctx *c, uint64_t actor, uint64_t components, OotCoop
         !oot_gamedata_bool(c, 0xef2b60c2u, &out->loading) || !oot_gamedata_bool(c, 0xcea220d3u, &out->child)) return 0;
     out->event = hos_oot_coop_warp_event(c);
     int rx_option(int id, int otherwise);
-    out->safe = oot_warp_controller(c, components) && !rx_option(HOS_OPT_CHEAT_FLIGHT, 0);
+    out->safe = oot_warp_controller(c, components) && rx_option(HOS_OPT_CHEAT_FLIGHT, 0) <= 0;   /* (-1: the tools are off, not flight) */
     const int64_t now = hos_now_ns();
     out->travelling = (teleport.requested_at && now - teleport.requested_at < 8000000000LL) ||
                      __atomic_load_n(&oot_bridge_tp.asked, __ATOMIC_RELAXED);

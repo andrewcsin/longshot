@@ -252,6 +252,9 @@ int main(void) {
     OotCoopWarpLocal local;
     assert(hos_oot_coop_warp_local(&c, 1, 99, &local) && local.safe && !local.event && !local.travelling);
     flight = 1; assert(hos_oot_coop_warp_local(&c, 1, 99, &local) && !local.safe); flight = 0;
+    /* the menu's flight option reads -1 while the debug tools are off (vk_menu.cpp menu_player_flight): that is not flight, and every
+       ordinary game is in that state; only a positive value is flying */
+    flight = -1; assert(hos_oot_coop_warp_local(&c, 1, 99, &local) && local.safe); flight = 0;
     event = 1; assert(hos_oot_coop_warp_local(&c, 1, 99, &local) && local.event); event = 0;
     bool_ok = 0; assert(!hos_oot_coop_warp_local(&c, 1, 99, &local)); bool_ok = 1;
     oot_bridge_tp.asked = 1; assert(hos_oot_coop_warp_local(&c, 1, 99, &local) && local.travelling); oot_bridge_tp.asked = 0;

@@ -375,6 +375,7 @@ static void arm_losses(void) {
     CHECK(hos_oot_coop_pvp_request()); tick(30); CHECK(D.arm == 2);
     log_n = 0; terms_available = 0; run(900);
     CHECK(D.arm == 2 && D.terms_ok && !saw("went away"));             /* a read that failed is held: Link is still being placed */
+    CHECK(log_count("the room's duel terms could not be read") == 1);   /* and said once while only the placement waits (no duel, no pending Ready yet) */
     run(1200);
     CHECK(D.arm == 0 && !D.terms_ok && saw("Ready refused: the room's duel terms went away while Link was being placed"));   /* a loss that lasts is a loss */
     reset_adapter(); tick(30); start_peer(); D.slow_at = 0; tick(30);

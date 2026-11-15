@@ -455,6 +455,12 @@ public:
         std::lock_guard lk(mu_);
         return ++spent_[{key, variant}].had;
     }
+    /// (MtlCrash) A try alone given back: its compile was not asked of Metal's compiler service, or failed while the service could not
+    /// be reached (ServiceReach), so it says nothing of the program
+    void alone_refund(uint64_t key, uint64_t variant) {
+        std::lock_guard lk(mu_);
+        if (const auto it = spent_.find({key, variant}); it != spent_.end() && it->second.had) it->second.had--;
+    }
     bool alone_used_up(uint64_t key, uint64_t variant, unsigned tries) {
         std::lock_guard lk(mu_);
         Spent& s = spent_[{key, variant}];
@@ -1187,5 +1193,90 @@ inline std::map<std::pair<uint64_t, uint64_t>, double> slow_parse(const std::str
     }
     return out;
 }
+
+/// (MtlCrash, reports/2026-11-15-mtlcompiler-crash.md §6-7) Whether Metal's compiler service can be reached, as the compiles' own
+/// results tell it: MoltenVK reports nothing else. Run N3 (2026-11-15 12:26-12:28) never reached it: 17,946 "Unable to reach
+/// MTLCompilerService … Connection init failed at lookup" lines, every compile failing within milliseconds, every try alone spent in
+/// a second and 7,932 compute pipelines given up before the game started. Here:
+/// - a compile that fails in less than fast_ns is a fast failure; `burst` of them in a row, with nothing made and no slower failure
+///   between, say the service cannot be reached (note: Change::Lost);
+/// - while it cannot, no compile goes to it (ask: Ask::Wait): the precompile's workers and the tries alone wait (the game starts once
+///   nothing has finished for the stall time all the same, and they go on behind it), the preparation's compiles and play's builds
+///   are left out for now and asked for again later, and no failure is counted against a program (its tries alone stay);
+/// - one compile at a time asks again (Ask::Probe): the first first_ns after the loss, then after twice as long each time, cap_ns
+///   at most; a probe whose result never comes is given up after cap_ns;
+/// - a compile made, or one that failed after fast_ns or more (the service answered: a compile that failed in it), says it is back
+///   (Change::Back), and everything goes on as before. A fast failure noted while lost backs off only when it is the probe's.
+/// A run of conversion failures (MoltenVK's SPIR-V to MSL, as fast) can look the same: then the next compile, the probe, is made
+/// and the pause has cost first_ns. RX_VK_SERVICE_FAST_MS (250) and RX_VK_SERVICE_BURST (8; 0: never judged unreachable).
+/// Thread-safe; times from the caller (clock_ns in vk_draw.cpp, a test's own)
+class ServiceReach {
+public:
+    enum class Change { None, Lost, Back };
+    enum class Ask { Go, Probe, Wait };
+    ServiceReach(int64_t fast_ns, unsigned burst, int64_t first_ns, int64_t cap_ns)
+        : fast_ns_(fast_ns), burst_(burst), first_ns_(first_ns), cap_ns_(std::max(cap_ns, first_ns)), backoff_ns_(first_ns) {}
+
+    /// Whether a compile may go to the service now: Go while it can be reached; while not, Probe for the one compile that asks
+    /// again once its time has come (its result must be noted with probe true), Wait for every other
+    Ask ask(int64_t now_ns) {
+        std::lock_guard lk(mu_);
+        if (!lost_) return Ask::Go;
+        if (probe_out_ && now_ns - probe_at_ < cap_ns_) return skipped_++, Ask::Wait;
+        if (now_ns < next_ns_) return skipped_++, Ask::Wait;
+        probe_out_ = true, probe_at_ = now_ns;
+        return Ask::Probe;
+    }
+    /// A compile's result: made, or failed after took_ns; probe: it was the one ask() let go while lost
+    Change note(bool made, int64_t took_ns, int64_t now_ns, bool probe) {
+        std::lock_guard lk(mu_);
+        if (probe) probe_out_ = false;
+        if (made || took_ns >= fast_ns_) {
+            fast_run_ = 0;
+            if (!lost_) return Change::None;
+            lost_ = false, backoff_ns_ = first_ns_;
+            return Change::Back;
+        }
+        if (lost_) {
+            if (probe) backoff_ns_ = std::min(backoff_ns_ * 2, cap_ns_), next_ns_ = now_ns + backoff_ns_;
+            return Change::None;
+        }
+        if (!burst_ || ++fast_run_ < burst_) return Change::None;
+        lost_ = true, fast_run_ = 0, losses_++, backoff_ns_ = first_ns_, next_ns_ = now_ns + first_ns_;
+        return Change::Lost;
+    }
+    bool lost() const {
+        std::lock_guard lk(mu_);
+        return lost_;
+    }
+    /// How long until a probe may go (0: the service can be reached, or a probe may go now)
+    int64_t wait_ns(int64_t now_ns) const {
+        std::lock_guard lk(mu_);
+        return lost_ && now_ns < next_ns_ ? next_ns_ - now_ns : 0;
+    }
+    uint64_t skipped() const {
+        std::lock_guard lk(mu_);
+        return skipped_;
+    }
+    uint64_t losses() const {
+        std::lock_guard lk(mu_);
+        return losses_;
+    }
+
+private:
+    mutable std::mutex mu_;
+    const int64_t fast_ns_;
+    const unsigned burst_;
+    const int64_t first_ns_, cap_ns_;
+    bool lost_ = false, probe_out_ = false;
+    unsigned fast_run_ = 0;
+    int64_t backoff_ns_, next_ns_ = 0, probe_at_ = 0;
+    uint64_t skipped_ = 0, losses_ = 0;
+};
+/// RX_VK_SERVICE_FAST_MS: a failed compile faster than this many milliseconds counts toward the compiler service being out of reach
+/// (ServiceReach); 250 unset
+inline int64_t service_fast_ns(const char* e) { return (e && *e ? std::strtoll(e, nullptr, 10) : 250) * 1000000ll; }
+/// RX_VK_SERVICE_BURST: how many such failures in a row, nothing made between, say it cannot be reached; 8 unset, 0: never
+inline unsigned service_burst(const char* e) { return e && *e ? (unsigned)std::strtoul(e, nullptr, 10) : 8u; }
 
 } // namespace precompile_handoff

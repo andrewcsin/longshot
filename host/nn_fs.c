@@ -373,7 +373,8 @@ static int copy_tree(const char *src, const char *dst) {
 
 static int cmp_name(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
 /* <parent>: the copies without a prefix (named by their time, so in order by name) beyond the newest keep removed, and
-   what an interrupted copy left */
+   what an interrupted copy or removal left. A copy to remove is renamed ".partial-removing-<name>" first, so a kill in the
+   middle of its removal leaves a folder marked as interrupted, never a half-empty one under a name a player picks from */
 static void prune_copies(const char *parent, int keep) {
     static char names[256][64];
     int n = 0;
@@ -394,8 +395,10 @@ static void prune_copies(const char *parent, int keep) {
     FindClose(f);
     qsort(names, (size_t)n, sizeof names[0], cmp_name);
     for (int i = 0; i + keep < n; i++) {
+        char gone[HOS_FS_PATH];
         snprintf(sub, sizeof sub, "%s\\%s", parent, names[i]);
-        delete_tree(sub);
+        snprintf(gone, sizeof gone, "%s\\.partial-removing-%s", parent, names[i]);
+        delete_tree(MoveFileExA(sub, gone, 0) ? gone : sub);
     }
 }
 

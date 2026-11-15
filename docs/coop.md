@@ -481,7 +481,7 @@ It never logs the room secret.
 | `connecting to the relay`, `the relay answered in <n> ms` | each attempt; the first answer of one |
 | `room XXX… created (member 1)`, `joined room XXX… as member <n>`, `rejoined room XXX… as member <n>` | in the room |
 | `<name> (member <n>) joined the room`, `... left the room`, `... is away`, `... is back`, `member <n> is now <name>` | the others, from the relay's roster |
-| `stats: sent <n>, accepted <n>, thrown away <n> (tag, sender, not co-op, replay), dropped by the test <n>, outbox full <n>, reliable retries <n>, events given up <n>, round trip <n> ms[; paths: member <n> <state> (sent, taken, duplicates, thrown away), ...]` | every minute in a room when counters change (keep-alives count); `sent` counts datagrams to the relay, a message sent over a direct pair is in `paths` |
+| `stats: sent <n>, accepted <n>, thrown away <n> (tag, sender, not co-op, replay), dropped by the test <n>, outbox full <n>, reliable retries <n>, events given up <n>, round trip <n> ms, bytes sent <n>, bytes accepted <n>, direct bytes sent <n>, direct bytes taken <n>[; paths: member <n> <state> (sent, taken, duplicates, thrown away), ...]` | every minute in a room when counters change (keep-alives count); `sent` counts datagrams to the relay, a message sent over a direct pair is in `paths`; the byte counts are of the whole UDP datagrams (header, sealing and all) the relay's route and the direct paths carried since the game started (the datagrams' sizes, not the game's messages; the direct paths' own ICE traffic is not in them) |
 | `coop_direct=probe`, `coop_direct=on`: the lines of [Direct connections](#direct-connections) | when the setting is on |
 | `relay lost; rejoining`, `room XXX… is gone from the relay`, `creating room XXX… again`, `room XXX… is open already; joining it`, `room XXX… did not come back in <n> s` | the relay went silent or restarted ([A relay that restarts](#a-relay-that-restarts)) |
 | `left room (<why>)` | leaving: `leave requested`, `the game is closing`, `co-op turned off`, `the server changed`, `the room's maker removed this player`, ... |
@@ -493,7 +493,7 @@ It never logs the room secret.
 | `removing <name> (member <n>) from the room`, `removal refused: <why>` | the room's maker removed a member; the relay would ignore a removal from a game it does not name the maker (the same words are the tab's status) |
 | `a datagram that is not a co-op datagram was thrown away`, `... from an address that is not the relay ...`, `a message that does not open with the room's key ...`, `a message of member <n> that is not of its present session, or seen before, ...` | at most every 30 s each; the stats line has the counts |
 | `cannot open a UDP socket`, `cannot resolve the relay's name`, `the system's random source failed; co-op stays off`, `cannot start the co-op thread`, `HOS_COOP_AUTO must be off, create or join`, `HOS_COOP_ROOM is not a room secret ...` | what went wrong |
-| with `HOS_COOP_TRACE`: `the relay is <address>`, `tx <TYPE> to <member>, <n> bytes`, `rx <TYPE>, <n> bytes`, `rx message kind <k> from member <n>, <n> bytes` | every datagram |
+| with `HOS_COOP_TRACE`: `the relay is <address>`, `tx <TYPE> to <member>, <n> bytes`, `rx <TYPE>, <n> bytes`, `rx message kind <k> from member <n>, <n> bytes`, and for a datagram over a direct path `tx DATA to <member>, <n> bytes (direct path)`, `tx PATH to <member>, <n> bytes (direct path)`, `rx DATA, <n> bytes (direct path)` | every datagram; a message of `<n>` bytes is a datagram of `<n>` + 54 bytes |
 
 The relay's own log has the other side: `room <id> created`, `room <id>: <name> joined as member <n> (<k>/8)`,
 `... rejoined as member <n>`, `<name> (member <n>) left (<k>/8)`, `... dropped, silent 15 s`, `room <id> closed, ...`.
@@ -803,7 +803,8 @@ repeat matters checks a counter of its own, and signs what only one player may m
 **POS** (kind 2), where a player is: the map's name, flags (child or adult; Link stands in the map; a save is played;
 the sender shows nobody), position, facing, and room for the node and frame of Link's first four animation slots,
 with a counter one higher for each POS sent (`coop_proto.h`). An accepted child game with signed presentation
-permission sends it about15 times a second while displaying bodies and standing in a map, otherwise every2s and when
+permission sends it about15 times a second while displaying bodies and standing in a map (twice a second, one in 500 ms, while
+every other member's newest position, heard within 3 s, is in another map), otherwise every2s and when
 its map or flags change, then with no position. A POS with a name that is not printable ASCII or a number that is not
 finite is refused. A receiver takes a position only above the last one it took from the same member in the same
 session, and, once none was taken for3s, the next whatever its counter (`coop_pos_fresh`). The child-body section
@@ -1372,7 +1373,9 @@ maker's signed permissions still decide what may be shown). Add the supported pe
 absent is off, and unsupported bits refuse the charter. Equipment alone does not permit a body or position.
 
 With the appropriate age permitted, POS sends map, position, facing and up to four animation slots about15 times
-a second. Child and adult bodies use their own locally generated actors; an age change drops old interpolation and
+a second (one in 500 ms while every other member of the room has said, within the last 3 s, that it stands in another map: those
+games show nobody of this map, and the full rate is back as soon as one member's newest place is this map's, has no map, or is
+unknown or older than 3 s). Child and adult bodies use their own locally generated actors; an age change drops old interpolation and
 retires the previous body rather than applying its pose to the other age. Same-map accepted players are shown at least 100ms
 behind the latest sample (below). Local display off removes animation and gear; the independent signed arrow permission
 can still disclose precise positions. Place and health require their own signed bits. Co-op off does no guest work.

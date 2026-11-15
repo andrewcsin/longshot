@@ -252,7 +252,7 @@ static int trace_on(void) {
 static void say(const CoopSess *s, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 static void say(const CoopSess *s, const char *fmt, ...) {
-    char msg[896];   /* includes worst-case decimal stats counters, and the path state of seven members, without dropping the final fields */
+    char msg[1152];   /* includes worst-case decimal stats counters and byte counts, and the path state of seven members, without dropping the final fields */
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(msg, sizeof msg, fmt, ap);

@@ -7543,6 +7543,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         rt::scene_note_draw(s, p, d, ra);
         rt::mask_note_draw(s, p, d, ra);
         rt::gi_note_draw(s, p, d, ra);
+        rt::mask_before_draw(cmd, s, p, d, ra);   // (the traced AO into the game's SSAO image, before the combine samples it)
         rt_guard.cmd = cmd, rt_guard.s = &s, rt_guard.p = &p, rt_guard.d = &d;
     }
     // (after OoT's tree-shadow pass has drawn its mask: the mask evened out over frames, at this draw's end: mask_stabilize)
@@ -8546,6 +8547,20 @@ bool fsr3_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
 }
 /// (longshot) A temporal upscaler (NVIDIA DLSS, AMD FSR 4: vk_temporal.cpp) in place of the gameplay upscale network, when
 /// one is on and its inputs are as expected: the network's input as it samples it, its output's storage view
+/// (longshot-rt) A compute program writing one storage image and no more: the game's SSAO is such a one, left out when the traced
+/// AO stands in for it (rt::mask_ssao_stand_in says which, by the image it writes)
+static bool rt_ssao_stand_in(const NvnState& s, const Program& p) {
+    if (!rt::on() || p.stages.empty()) return false;
+    const Stage& st = p.stages[0];
+    if (st.info.image_descriptors.size() != 1 || st.info.image_descriptors[0].count != 1) return false;
+    const auto& od = st.info.image_descriptors[0];
+    const uint32_t handle = handle_of(s, st, od, 0);
+    if (!handle) return false;
+    Texture* out = nullptr;
+    uint32_t level = 0;
+    texture_view_of(handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, image_format(od.format), &out, &level);
+    return out && rt::mask_ssao_stand_in(p.key, out, level, 0);
+}
 bool temporal_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
     // (the 4/3 network and the full-size pass by their keys; the game's other gameplay upscales, one network for each fixed
     // share of the Render resolution row (67%: 6676619641320ba7, 58% f10782f9e58b6a7c, 50% 72ba090c70fe2614, 33%
@@ -10285,6 +10300,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             logf("%s", line);
         }
     }
+    if (rt_ssao_stand_in(s, p)) return void(st_dispatches++);
     if (fsr3_stand_in(cmd, s, p)) return void(st_dispatches++);
     if (temporal_stand_in(cmd, s, p)) return void(st_dispatches++);
     if (taau_stand_in(cmd, s, p)) return void(st_dispatches++);

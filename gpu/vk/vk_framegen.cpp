@@ -431,7 +431,7 @@ bool init_crt(int filter) {
         si.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
         si.maxLod = 0.0f;
         if (dev.push_descriptor && vkCmdPushDescriptorSetKHR &&
-            make_pipe(crt.downsample, CRT_DOWNSAMPLE_COMP_SPV, sizeof CRT_DOWNSAMPLE_COMP_SPV, {S, I}, 0)) {
+            make_pipe(crt.downsample, BUILTIN_SPV_ARGS(CRT_DOWNSAMPLE_COMP_SPV), {S, I}, 0)) {
             if (vkCreateSampler(dev.device, &si, nullptr, &crt.nearest) != VK_SUCCESS) {
                 crt.nearest = VK_NULL_HANDLE;
             } else {
@@ -451,9 +451,11 @@ bool init_crt(int filter) {
     if (crt.failed) return false;
     if (!crt.tried[filter]) {
         crt.tried[filter] = true;
-        const uint32_t* code[] = {CRT_LOTTES_COMP_SPV, CRT_HYLLIAN_COMP_SPV, CRT_ZFAST_COMP_SPV};
-        const size_t bytes[] = {sizeof CRT_LOTTES_COMP_SPV, sizeof CRT_HYLLIAN_COMP_SPV, sizeof CRT_ZFAST_COMP_SPV};
-        if (!make_pipe(crt.filter[filter], code[filter], bytes[filter], {S, I}, 36))
+        // (each filter's shader through builtin_spv, RX_VK_SHADER_DIR: only the one asked for is looked up)
+        const bool made = filter == 0   ? make_pipe(crt.filter[filter], BUILTIN_SPV_ARGS(CRT_LOTTES_COMP_SPV), {S, I}, 36)
+                          : filter == 1 ? make_pipe(crt.filter[filter], BUILTIN_SPV_ARGS(CRT_HYLLIAN_COMP_SPV), {S, I}, 36)
+                                        : make_pipe(crt.filter[filter], BUILTIN_SPV_ARGS(CRT_ZFAST_COMP_SPV), {S, I}, 36);
+        if (!made)
             logf("vk: CRT filter unavailable: shader %d could not be made; the unfiltered picture is kept", filter);
     }
     return crt.filter[filter].pipe != VK_NULL_HANDLE;

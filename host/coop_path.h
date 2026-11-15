@@ -10,7 +10,8 @@
 // coop_paths_route where a message to a member goes: over the pair while it is DIRECT, over the pair and through the relay
 // while it is SUSPECT (nothing from the member for suspect_ms: either route may be the one that works, and the receiver takes
 // the first copy), through the relay otherwise. A DIRECT pair that hears nothing for silence_ms, a pair that finds nothing in
-// give_up_ms, or that ICE fails, is closed and tried again after 10, 30, 60, 120 and 120 s, then not until the roster changes.
+// give_up_ms, or that ICE fails, is closed and tried again after 10, 30, 60, 120 and 120 s, then not until the roster changes; a pair that
+// then stays DIRECT (not suspect) for healthy_ms forgets the attempts that failed before, so the count is of failures in a row.
 // Consent withdrawn, a member gone, a new session of it or of this player closes the agent at once. Candidates are offered to
 // and taken from accepted members only, loopback, link-local, unspecified and multicast addresses are never taken (nor sent),
 // and nothing here logs an address. With coop_portmap on the session (coop.c) asks the router to map the one port the agents' socket
@@ -43,6 +44,7 @@ typedef struct {
     uint32_t silence_ms;       // a direct pair with no datagram from the member this long is lost (4000)
     uint32_t probe_ms;         // a PROBE this often on a direct pair (500); this often / 8 while waiting for the first ECHO
     uint32_t wait_ms;          // the first wait after a failed attempt; the next ones 3, 6, 12 and 12 times it (10000)
+    uint32_t healthy_ms;       // a pair direct and not suspect this long forgets its failed attempts (60000)
 } CoopPathParams;
 
 typedef struct {

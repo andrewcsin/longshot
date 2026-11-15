@@ -69,6 +69,7 @@ typedef struct {
     unsigned tx_path, rx_path, tx_direct, rx_direct, dropped, limited;
     Bucket pk, by, path;
 } Pair;
+enum { D_HEALTHY = 60000 };   // a pair that stays direct (not suspect) this long has its failed attempts forgotten (healthy_ms): see fail() and step_pair()
 
 struct CoopPaths {
     CoopPathParams p;
@@ -239,7 +240,7 @@ static void heard(CoopPaths *P, int m, Pair *pr, uint64_t now) {
     if (pr->state != COOP_PATH_SUSPECT) return;
     const uint64_t limit = ms_or(P->p.suspect_ms, D_SUSPECT);
     if (since(now, pr->last_rx) > limit || since(now, pr->last_echo) > limit) return;
-    pr->state = COOP_PATH_DIRECT;
+    pr->state = COOP_PATH_DIRECT, pr->direct_at = now;   // (direct_at: since when it has been direct and not suspect)
     flap_say(P, m, pr, now, "direct again");
 }
 
@@ -497,6 +498,13 @@ static void step_pair(CoopPaths *P, int m, uint64_t now) {
                      (double)suspect / 1000.0);
             pr->state = COOP_PATH_SUSPECT;
             flap_say(P, m, pr, now, text);
+        }
+        // The limit of MAX_FAILURES failed attempts is for a pair that does not work, not for a session that lasts: a pair that has been direct and
+        // not suspect for healthy_ms (a minute) forgets its failures, so that five separate blips of the network over a long session do not end the
+        // direct path for good, and five failures in a row (each attempt failing before it has been healthy) still do until the roster changes.
+        if (pr->failures && pr->state == COOP_PATH_DIRECT && since(now, pr->direct_at) >= ms_or(P->p.healthy_ms, D_HEALTHY)) {
+            say(P, "path to member %d: direct for %u s: the failed attempts before are forgotten", m, (unsigned)(ms_or(P->p.healthy_ms, D_HEALTHY) / 1000));
+            pr->failures = 0;
         }
         if (now >= pr->probe_at) {
             send_probe(P, m, pr, ++pr->token, 0);

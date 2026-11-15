@@ -730,6 +730,41 @@ static CoopPathParams on_params(void) {
 
 static int route(int member) { return coop_paths_route(P, member); }
 
+// ---- failed attempts, and forgetting them (healthy_ms)
+
+// This attempt's pair, direct: the member's HELLO and candidates of the layer's attempt number, ICE up, the PROBE answered
+static Fake *attempt_direct(void) {
+    const int attempt = info(UP_MEMBER).attempt;
+    hello_from(UP_MEMBER, attempt, COOP_PATH_F_DIRECT);
+    run(20);
+    Fake *f = last_fake();
+    CoopCand c[2] = {cand4(COOP_CAND_HOST, 10, 0, 0, UP_MEMBER, 5000), cand4(COOP_CAND_SRFLX, 203, 0, 113, 50, 6000)};
+    inject(UP_MEMBER, cands_from(UP_MEMBER, attempt, PU, PP, c, 2));
+    ice_state(f, COOP_ICE_UP);
+    run(20);
+    CoopPathMsg echo = msg_from(UP_MEMBER, COOP_PATH_ECHO, attempt);
+    echo.token = nth_out(UP_MEMBER, COOP_PATH_PROBE, count_out(UP_MEMBER, COOP_PATH_PROBE, -1) - 1)->m.token;
+    inject_via(UP_MEMBER, echo, 1);
+    run(10);
+    return f;
+}
+// The pair heard and answered for ms: a datagram of the member and the ECHO of the latest PROBE every 100 ms
+static void healthy_for(Fake *f, unsigned ms) {
+    const int attempt = info(UP_MEMBER).attempt;
+    for (unsigned t = 0; t < ms; t += 100) {
+        CoopPathMsg echo = msg_from(UP_MEMBER, COOP_PATH_ECHO, attempt);
+        echo.token = nth_out(UP_MEMBER, COOP_PATH_PROBE, count_out(UP_MEMBER, COOP_PATH_PROBE, -1) - 1)->m.token;
+        inject_via(UP_MEMBER, echo, 1);
+        f->sink.data(f->sink.user, f->tag, (const uint8_t *)"abc", 3);
+        run(100);
+    }
+}
+// Runs until the layer tries again (the state leaves WAIT); 0 when it has not in 30 s
+static int wait_restart(void) {
+    for (int i = 0; i < 3000 && info(UP_MEMBER).state == COOP_PATH_WAIT; i++) run(10);
+    return info(UP_MEMBER).state != COOP_PATH_WAIT;
+}
+
 static void check_on(void) {
     CoopPathParams bad = params();
     bad.mode = COOP_DIRECT_ON;
@@ -853,6 +888,50 @@ static void check_on(void) {
         spurious += info(UP_MEMBER).state != COOP_PATH_DIRECT || route(UP_MEMBER) != COOP_ROUTE_DIRECT;
     }
     CHECK(!spurious && !log_has("has not answered"), "an ECHO taken 1 ms after its step's now: the pair stays direct, in all 30 steps (%d were not; the log: %s)", spurious, nlogs ? logs[nlogs - 1] : "");
+    finish();
+
+    // The limit of five failed attempts is of failures in a row: a pair that stays direct for healthy_ms (2 s here, a minute by default) forgets
+    // them. Eight attempts over a session, each healthy for 2.3 s before the next failure, all retry, and never count more than one failure.
+    CoopPathParams hp = on_params();
+    hp.healthy_ms = 2000;
+    setup_with(hp, 0);
+    g_consent[UP_MEMBER] = 1;
+    run(20);
+    int retried = 0;
+    unsigned most_failures = 0;
+    for (int k = 0; k < 8; k++) {
+        Fake *g = attempt_direct();
+        healthy_for(g, 2300);
+        run(1100);   // (nothing from the member: down after 1 s)
+        if (info(UP_MEMBER).state != COOP_PATH_WAIT) break;
+        if (info(UP_MEMBER).failures > most_failures) most_failures = info(UP_MEMBER).failures;
+        if (!wait_restart()) break;
+        retried++;
+    }
+    CHECK(retried == 8 && most_failures == 1 && log_has("the failed attempts before are forgotten"),
+          "eight failures, each after 2.3 s of a healthy pair: all eight retry, and the count never passes %u (retried %d)", most_failures, retried);
+    finish();
+
+    // five failures in a row (each before the pair has been healthy for healthy_ms) stop the attempts until the roster changes, as before
+    setup_with(hp, 0);
+    g_consent[UP_MEMBER] = 1;
+    run(20);
+    int tried_again = 0;
+    for (int k = 0; k < 5; k++) {
+        attempt_direct();
+        run(1100);
+        if (k < 4) tried_again += wait_restart();
+    }
+    const int agents_then = nfk;
+    run(30000);
+    CHECK(tried_again == 4 && info(UP_MEMBER).state == COOP_PATH_WAIT && info(UP_MEMBER).failures == 5 && nfk == agents_then,
+          "five failures in a row: no sixth attempt in 30 s (state %d, %u failures, %d retries)", info(UP_MEMBER).state, info(UP_MEMBER).failures, tried_again);
+    g_consent[UP_MEMBER] = 0;   // the member leaves and joins again: a new session, a new count
+    run(10);
+    g_session[UP_MEMBER] += 1000;
+    g_consent[UP_MEMBER] = 1;
+    run(20);
+    CHECK(info(UP_MEMBER).failures == 0 && info(UP_MEMBER).state == COOP_PATH_RELAY && info(UP_MEMBER).attempt >= 1, "and a new session of the member starts again (state %d, %u failures)", info(UP_MEMBER).state, info(UP_MEMBER).failures);
     finish();
 
     // consent withdrawn closes the pair, whichever state it is in

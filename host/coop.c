@@ -1441,7 +1441,7 @@ static int path_params_same(const CoopPathParams *a, const CoopPathParams *b) {
     return a->mode == b->mode && a->ice == b->ice && a->cfg.port_first == b->cfg.port_first && a->cfg.port_count == b->cfg.port_count &&
            a->no_lan == b->no_lan && a->loopback == b->loopback && a->drop_pct == b->drop_pct && a->hello_ms == b->hello_ms &&
            a->cand_ms == b->cand_ms && a->give_up_ms == b->give_up_ms && a->suspect_ms == b->suspect_ms && a->silence_ms == b->silence_ms &&
-           a->probe_ms == b->probe_ms && a->wait_ms == b->wait_ms;
+           a->probe_ms == b->probe_ms && a->wait_ms == b->wait_ms && a->healthy_ms == b->healthy_ms;
 }
 
 // 1 and the member's session when this player accepted that member (the gameplay acceptance, never the presentation-only

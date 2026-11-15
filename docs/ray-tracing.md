@@ -236,7 +236,11 @@ The sun gate is a safety net for a broken structure, not a match for the game: e
 picture's texels nearer than 80 m (`RX_VK_RT_SUN_GATE_FAR`) is summed with the game's shadow and with the traced one,
 and the game's own shadow comes back only if the traced one keeps under 25 % of the game's sunlight (it returns over
 40 %), or over 125 % (back under 115 %). A switch needs eight frames in a row, is blended over ten, is not read across a
-camera cut, and is not read when under 5 % of the picture is sunlit. The log names its sums: `vk: rt mask: the traced
+camera cut. When under 5 % of the game's picture is sunlit it is read only one way: the traced shadow lighting over a
+twentieth of the picture more than the game's counts as 150 %, so the game's shadow stays. Inside the Temple of Time
+the game keeps the sun out wholly and the structure has no roof over the hall: without this the rays lit 40 % of the
+picture and the floor burnt white. A Kakariko house, Link's house and the Bombchu Bowling Alley look as with the rays
+off either way. The log names its sums: `vk: rt mask: the traced
 sun keeps N % of the game's sunlight here (eye ...): written` or `not written`.
 
 Measured with the native mesh mode, one frame per view at 4K, share of the picture against the game's shadow (lost
@@ -384,7 +388,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_TUNE=<file>` | AO and sun shadows: `NAME=value` lines (the switches without `RX_VK_RT_`, and `BITS`), read every 20 frames |
 | `RX_VK_RT_GI_CTL=<file>`, `RX_VK_RT_REFL_CTL=<file>` | GI's and the reflections' switches while the game runs: words such as `off`, `on`, `view=gi`, `add=2`, `rough=0.35`, `clock=22` (the world clock set to that hour, as the Cheats page does; an area takes it when it loads again), read once a frame (the heads of `vk_rt_gi.cpp` and `vk_rt_refl.cpp` list them) |
 | `RX_VK_RT_AO_STRENGTH`, `RX_VK_RT_AO_RADIUS`, `RX_VK_RT_AO_FALLOFF` | the AO's darkness (1), reach (0.8 m) and falloff (0.5) |
-| `RX_VK_RT_SUN_SOFT`, `RX_VK_RT_SUN_GATE=<lo>,<hi>[,<on>,<off>]` | the sun's angular radius (0.5 degrees); the gate (0.6, 0.85, 1.15, 1.25; `0`: no gate) |
+| `RX_VK_RT_SUN_SOFT`, `RX_VK_RT_SUN_GATE=<lo>,<hi>[,<on>,<off>]` | the sun's angular radius (0.5 degrees); the gate (0.25, 0.4, 1.15, 1.25; `0`: no gate) |
 | `RX_VK_RT_SUN_KEEP=1` | debug: the traced sun shadow added to the game's (the darker of the two) instead of in its place (0, the default) |
 | `RX_VK_RT_CHANNELS=<rgba>`, `RX_VK_RT_FORCE=r,g,b,a` | what goes into each mask channel; a channel forced to a value |
 | `RX_VK_RT_GI_ADD`, `RX_VK_RT_GI_STRENGTH`, `RX_VK_RT_GI_LENGTH`, `RX_VK_RT_GI_AREA=<map>` | the light added (2), the scale's strength (1), the rays' reach (8 m), an area's row |

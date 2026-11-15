@@ -17,6 +17,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include "shader_store.h"
 
 namespace mkwvk {
 inline DWORD game_module_path(char* buf, DWORD size) {
@@ -77,5 +78,36 @@ inline std::filesystem::path game_dir_path() {
     const DWORD n = game_module_path(exe, MAX_PATH);
     return std::filesystem::path(std::string(exe, n)).parent_path();
 #endif
+}
+uint64_t program_cache_stamp();   // (vk_shader.h)
+void logf(const char* fmt, ...);   // (vk_internal.h)
+/// What the shader store's opening said, logged once each
+inline void shader_store_said() {
+    static size_t told = 0;
+    std::lock_guard<std::mutex> lk(shader_store::mutex());
+    const auto& said = shader_store::state().said;
+    for (; told < said.size(); told++) logf("vk: shader store: %s", said[told].c_str());
+}
+/// A shader cache file made for this stamp (the programs, the notes, the prepare's record, the pipeline cache): in the shader store's
+/// folder for the stamp when LONGSHOT_SHADER_CACHE names one and this run holds it, else cache_path (shader_store.h). The store's
+/// part for the stamp opens at the first of these, right where the game takes the stamp for that file itself
+inline std::string shader_cache_path(const char* name) {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        // (the stamp only with a store: off, nothing here takes it, as before)
+        const char* env = getenv("LONGSHOT_SHADER_CACHE");
+        shader_store::open_stamped(env, cache_path(""), shader_store::root_from_env(env).empty() ? 0 : program_cache_stamp());
+        shader_store_said();
+    });
+    return shader_store::stamped_path(name);
+}
+/// One of the lists good for any build (the compute lists, the pipeline-state lists): the store's shared folder, else cache_path
+inline std::string shared_cache_path(const char* name) {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        shader_store::open_shared(getenv("LONGSHOT_SHADER_CACHE"), cache_path(""));
+        shader_store_said();
+    });
+    return shader_store::shared_path(name);
 }
 }  // namespace mkwvk

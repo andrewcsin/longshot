@@ -321,6 +321,17 @@ def lift_store():
     return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "longshot-lifts")
 
 
+def shader_store():
+    """(gpu/vk/shader_store.h) The shader caches every base, pack and runtime on this PC share, unless LONGSHOT_SHADER_CACHE names
+    another (or is empty or 0: each game folder's own cache/): a runtime whose shader translation is one the store holds starts
+    with its programs and pipelines, with no preparation and no copy of them in its folder. For an A/B of two translators at
+    once, give each run its own (LONGSHOT_SHADER_CACHE=<folder>) or none (=0): two runs of one stamp keep the second's in its
+    cache/, and the store takes them in at a later start. Nothing here deletes from it: scripts/shader_store.py prune"""
+    if os.name == "nt":
+        return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Longshot", "shaders")
+    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "longshot-shaders")
+
+
 def run(cmd, cwd, env=None):
     print("+ " + " ".join(cmd), flush=True)
     e = dict(os.environ, **(env or {}))
@@ -820,6 +831,8 @@ def main(argv=None):
     s = sub.add_parser("ls")
     s.add_argument("dir")
     a = ap.parse_args(argv)
+    # (every game this starts, the preparations and the warm runs, and make_game.py's, which keeps it for the game: game_env)
+    os.environ.setdefault("LONGSHOT_SHADER_CACHE", shader_store())
     job = {"base": cmd_base, "adopt": cmd_adopt, "pack": cmd_pack, "rt": cmd_rt, "warm": cmd_warm, "ls": cmd_ls}[a.cmd]
     if a.cmd in ("base", "pack", "rt", "warm"):
         with Busy(os.path.abspath(a.dir), a.cmd):

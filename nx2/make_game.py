@@ -1585,6 +1585,9 @@ NOT_PREPARED = "the shaders were not prepared now"
 # step near the end can sit at 99% for minutes)
 PREPARE_SILENCE = 15 * 60
 GAME_ENV_DROP = ("LONGSHOT_", "PYTHON", "APPDIR", "APPIMAGE", "ARGV0", "OWD")
+# (of those, what the game itself reads: the shader cache store (gpu/vk/shader_store.h), so that the build's preparation fills the
+# store the game will use, and a build whose shaders are in it already prepares nothing)
+GAME_ENV_KEEP = ("LONGSHOT_SHADER_CACHE",)
 
 
 def span(seconds):
@@ -1595,7 +1598,8 @@ def game_env(environ=None):
     """The environment the game runs in when the tools start it: without what the AppImage runtime and the tools put there (their
     libraries first on the search path, Python's settings, the LONGSHOT_ build switches), so it loads its own SDL and the system's
     Vulkan, as when the player starts it. The Linux builder's Play button uses it too; builder/linux/longshot-launch drops the same"""
-    env = {k: v for k, v in (os.environ if environ is None else environ).items() if not k.startswith(GAME_ENV_DROP)}
+    env = {k: v for k, v in (os.environ if environ is None else environ).items()
+           if not k.startswith(GAME_ENV_DROP) or k in GAME_ENV_KEEP}
     env.pop("LD_LIBRARY_PATH", None)
     return env
 

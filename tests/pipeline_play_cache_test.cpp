@@ -249,6 +249,7 @@ thread_local struct { uint8_t made_how = 0; } use_counters;
 #include "pipeline_cache_save.inc"
 
 std::string cache_path(const char*) { return pcache_dir; }
+std::string shader_cache_path(const char*) { return pcache_dir; }   // (vk_paths.h: the store's folder for the stamp, or cache/)
 uint64_t program_cache_stamp() { return 17; }
 namespace pcache_stamp {
 struct Dropped { size_t files; uint64_t bytes; };

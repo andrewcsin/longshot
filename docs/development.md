@@ -701,6 +701,7 @@ Pipeline-cache file ownership, temporary storage and failure behavior are descri
 | `RX_VK_NO_PROGRAM_CACHE` (set) | Neither reads nor writes `longshot_programs.bin` and the pipeline notes |
 | `RX_VK_PCACHE_LOAD=0` or `1` | The pipeline cache's file (`cache/longshot_vk_pipelines.bin`, 1.2 GB after a preparation) not read nor saved, its play files neither merged nor written (`0`), or read as before (`1`), whatever the rule below says, in a `--prepare-shaders` run too. It is read whole at every start and the driver keeps its copy in the game's private memory for the session; NVIDIA's own shader cache holds the same pipelines. Not read nor saved, play's pipelines are still let go at each save, with nothing written. The file and its play files are kept for a start that reads them, unless another translator made them: those still go at the start, as when it is read. Without the switch it is not read on Linux with NVIDIA's own driver (not NVK), 20 GB of RAM or less and programs loaded at their create calls, where NVIDIA's own shader cache is on and its folder holds 512 MB or more: `__GL_SHADER_DISK_CACHE_PATH`'s `GLCache`, else `~/.cache/nvidia/GLCache` (`$XDG_CACHE_HOME/nvidia/GLCache`; the earlier drivers' `.nv/GLCache` where it is there); Mesa's and other drivers' caches don't count (`gpu/vk/pcache_load.h`, issue 388: about 0.7-0.8 GB less of the game in RAM and swap on a 16 GB PC). Read everywhere else: NVIDIA's cache off (`__GL_SHADER_DISK_CACHE=0`), under 512 MB or not readable, more RAM, programs loaded before the title, Windows, AMD, Intel, and a `--prepare-shaders` run. The log's `vk: pipeline cache file read` or `not read` line says which and why |
 | `RX_VK_HALF_RATE_SHADING=1` | Linux: keeps `RADV_FORCE_VRS_CONFIG_FILE`, which the game otherwise drops before Vulkan loads when it names a file that exists (`host/hos_main.c` `driver_env_choose`; the game's log says which). The Steam Deck's Game Mode sets it for Steam's Half Rate Shading. With the file there, RADV gives every graphics pipeline another key, so a start in Game Mode finds none of what the preparation built, in the driver's cache or in ours. Measured on a Steam Deck OLED (RADV, Mesa 26.2.0-devel): its 32,438 noted pipelines compiled at about 20 a second (25-30 minutes) instead of loading in 22 s. The file's content doesn't matter (empty or `1x1` alike); a name with no file there changes nothing, and neither does Mesa's cache folder. With `1`, Half Rate Shading works for Longshot, and the starts in Game Mode compile their own pipelines; the effect is small anyway, since RADV leaves a fragment program that reads its position at full rate, and nearly all of ours do. Unset or `0`: dropped. `RADV_FORCE_VRS`, a rate set by hand, is never touched |
+| `LONGSHOT_SHADER_CACHE=<folder>` or `0`, `--shader-cache <folder>` or `0` | The [shader cache store](#the-shader-cache-store): the shader caches in `<folder>/<stamp>/` and `<folder>/shared/`, shared by every game folder whose translation is the same, so a build whose shaders are in it prepares nothing. Unset, empty or `0`: the game folder's `cache/`, as before. The Longshot Launcher sets it beside its builds, and `scripts/dev_packs.py` to its own; the argument is over the variable, for one run |
 | `RX_VK_PRECOMPILE_SAVE_S=<s>` | A start whose noted pipelines took this long to build (default 30; `0`: never) writes `longshot_vk_pipelines.bin` before the title, with the start-up screen saying so, when the cache grew. Pipelines that slow were compiled, not found: a new driver, or an environment that gives the driver's keys other values. In play the file is written only once it has grown 64 MB (`RX_VK_PLAY_SAVE_START_MB`), and on RADV a start that compiled all 32,438 noted pipelines again grew it by 4.3 MB, because their code was already in it. The log's `vk: precompile: its pipelines took N s` line says what the save did (written and its size, nothing new, or why not) and how long it took. This applies on every platform: after a driver update on Windows too, the write happens before the title |
 | `RX_VK_PCACHE_FETCH_LOCK=0` or `1` | A pipeline cache's data fetched (`vkGetPipelineCacheData`, the saves) only while no pipeline is being built with a cache, and a build waiting for a fetch: Intel's Windows driver crashes in `igvk64.dll` when the two overlap. The lock is held around `vkGetPipelineCacheData` alone, never across a file's write nor a wait for the builds. The background save waits up to 2 s for a moment with no build, else is put off to the next one (after 3 in a row the next one queues, up to 10 s); the forced saves wait; the window's close waits up to 10 s for the builds under way, then leaves the play file unwritten rather than hang (and up to 10 s more for each of its two fetches). With it off every wait is as before: the close waits for the builds. Default 1 with Intel's Windows driver, 0 elsewhere |
 | `RX_VK_FETCH_BOUNDS=0` or `1`, `RX_VK_NAN_BITS=0` or `1`, `RX_VK_GATHER_OFFSET=0` or `1` | The translation's vendor and driver workarounds (`gpu/vk/device_policy.h`: `fetch_bounds`, `nan_bits`, `gather_offset`) off or on for one run, whatever the GPU; the log's `vk: vendor fixes` line says which are on. By default: out-of-bounds texel fetches answered with 0 on every GPU but NVIDIA's; NaN tests on a value's bits on AMD's older Windows shader compiler (RX 5000 and RX 6000); gathers nudged by 1/512 of a texel on AMD's and Intel's drivers. They change the shaders' translation (one preparation of the shaders) |
@@ -1070,6 +1071,10 @@ python -I scripts/dev_packs.py rt   ../base-main ../rt-my-fix my-fix
   `~/.cache/longshot-lifts`, `%LOCALAPPDATA%\Longshot\lifts`): a new base, or a base's first game pack, copies the
   translation an earlier base or pack made from the same game, translator, HLE functions, hot list and settings
   instead of translating the game again. `0` for none.
+- **Shader caches shared by every base and runtime:** the games `dev_packs.py` starts, and the preparations of its builds, use
+  one [shader cache store](#the-shader-cache-store) (`LONGSHOT_SHADER_CACHE`, by default `~/.cache/longshot-shaders`,
+  `%LOCALAPPDATA%\Longshot\shaders`), so a runtime whose translation the store has starts with its programs and pipelines
+  and needs no copy of them. `0` for each folder's own `cache/`.
 
 For numbers, compare the runtime with one made by `rt` from no pack: same base, same caches, one difference.
 
@@ -1125,6 +1130,40 @@ The rules worth knowing (the script's notes have all of them):
   (an undefined symbol already fails the link there). The game's files are found in `~\Games` and `~\Games\Longshot` (the
   launcher's builds), else name them (`LONGSHOT_DEV_ROMFS`, `LONGSHOT_DEV_EXEFS`). A drive with little room: point
   `LONGSHOT_DEV_HOME` and the two stores at one folder on a bigger drive, so the objects stay hard links.
+
+#### The shader cache store
+
+With `LONGSHOT_SHADER_CACHE=<folder>` (or `--shader-cache <folder>`), the game keeps its shader caches in a store every game
+folder shares, by what they are good for (`gpu/vk/shader_store.h`):
+
+- **`<folder>/<stamp>/`**: what one shader translation made: the translated programs and their index, the module ids, the
+  pipeline notes and their predictions, the preparation's record (`longshot_prepared.bin`), and the driver's pipeline cache with
+  its play files. The folder is named by the program cache's stamp (`program_cache_stamp`: the translator, the cache's format,
+  and what of this GPU and these switches the translation reads) and by the compiler and C++ library the renderer was built
+  with (`folder_key`), so another GPU, a switch that changes the translation, or another toolchain gets a folder of its own:
+  the program cache keeps some records as they lie in memory, and a cache never meets another toolchain's. A game folder whose
+  stamp is there starts with those caches: no preparation, no copy.
+- **`<folder>/shared/`**: the lists good for any build, the compute lists and the pipeline-state lists play adds to, so a new
+  translator still prepares from everything played before.
+- **The game folder's `cache/`** keeps its own: the button prompts, the markers of a preparation or a load that stopped, the
+  driver's faults, and the record of the stamp it last used (`longshot_shader_store.txt`, for the launcher).
+
+What the game does with it:
+
+- **One game at a time on each part.** A game holds `<stamp>/.lock` and `shared/.lock` while it runs; a second run of the same
+  stamp (two folders at once, an A/B) keeps that part's files in its own `cache/`, and the store takes them in at a later start.
+- **It takes in a game folder's `cache/`** of the same stamp: the files the store has none of are moved in (a rename on the same
+  drive, else a copy); the pipeline notes and the lists the store has get the records it lacks; a pipeline cache goes in as a
+  play file, merged at the next start. So the first start with the store moves an existing `cache/` in rather than preparing
+  again. (The program cache of a second run is left in its `cache/`: merging two program caches record by record is not done.)
+- **It never deletes from the store.** The Longshot Launcher lets go of the stamps none of its builds uses (keeping older ones
+  only when asked). For a development store, `scripts/shader_store.py ls` lists the stamps and `prune --keep <n>` lets go of
+  those no running game holds and no `--game <folder>` names, the newest `n` of the rest kept. Each stamp is a whole set of
+  caches, several GB.
+
+For an A/B of two translators at once, the stamps differ, so each keeps its own folder; the lists are shared, and the second
+run keeps its own in its `cache/` until a later start. To keep them apart from the store altogether, start one with
+`--shader-cache 0`, or give each a store of its own.
 
 ### Build times
 

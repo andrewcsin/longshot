@@ -1030,7 +1030,7 @@ bool pcache_load_off() {
 /// of disk after every update that changed the translator
 bool pcache_drop_stale() {
     static const bool dropped = [] {
-        const std::string dir = cache_path("");   // (where pcache_init keeps them: the game folder's cache/, vk_paths.h)
+        const std::string dir = shader_cache_path("");   // (where pcache_init keeps them: the shader store's or cache/, vk_paths.h)
         const pcache_stamp::Dropped gone = pcache_stamp::check(dir, program_cache_stamp());
         if (gone.files)
             logf("vk: pipeline cache: %zu files made for another translator dropped (%llu MB); it starts empty", gone.files,
@@ -1041,7 +1041,7 @@ bool pcache_drop_stale() {
 }
 void pcache_init() {
     if (pcache) return;
-    const std::string dir = pcache_dir = cache_path("");   // (the game folder's cache/, with its separator: vk_paths.h)
+    const std::string dir = pcache_dir = shader_cache_path("");   // (the shader store's folder for the stamp, or the game folder's cache/: vk_paths.h)
     if (const size_t removed = PipelineCacheFile::cleanup_temporaries(dir))
         logf("vk: pipeline cache: %zu old temporary files removed", removed);
     pcache_path = dir + "longshot_vk_pipelines.bin";
@@ -1739,7 +1739,7 @@ uint64_t program_wm_sig(const Program& p) {
 std::mutex note_mu;
 FILE* note_file = nullptr;
 std::unordered_set<uint64_t> noted;   // (a pipeline once in the file, however many runs meet it)
-std::string pipe_notes_path() { return cache_path("longshot_pipelines.bin"); }
+std::string pipe_notes_path() { return shader_cache_path("longshot_pipelines.bin"); }
 /// (longshot) longshot_pipelines.bin.built: a precompile that got to its end built every note there was into the pipeline cache
 /// (its stamp, and how many). RX_VK_LOAD=create loads pipelines from the caches alone, and only once this says they are there.
 /// What adds notes without building them (state_list_prepare) removes it; a note play adds was built by play, into its cache
@@ -1893,7 +1893,7 @@ constexpr char kComputesMagic[8] = {'H', 'K', 'C', 'O', 'M', 'P', '1', 0};
 std::mutex compute_note_mu;
 FILE* compute_note_file = nullptr;
 std::unordered_set<uint64_t> computes_noted;
-std::string computes_path() { return cache_path("longshot_computes.bin"); }
+std::string computes_path() { return shared_cache_path("longshot_computes.bin"); }   // (good for any build: the store's shared folder)
 std::unordered_set<uint64_t> computes_read() {
     std::unordered_set<uint64_t> keys;
     if (FILE* f = fopen(computes_path().c_str(), "rb")) {
@@ -2018,7 +2018,7 @@ struct StateRec2 {
 static_assert(sizeof(StateRec2) == 552 && std::is_trivially_copyable_v<StateRec2>, "the state list's record is a file format");
 std::string state_list_path(const char* name) {
     // (the shipped list is the build's, beside the game; the ones play adds to are this PC's, in the game folder's cache/)
-    return strstr(name, "_shipped") ? game_folder_path() + name : cache_path(name);
+    return strstr(name, "_shipped") ? game_folder_path() + name : shared_cache_path(name);   // (good for any build: vk_paths.h)
 }
 template <class R>
 uint64_t state_hash(const R& r) {
@@ -9251,7 +9251,7 @@ std::atomic<bool> prepare_saving_now{false};   // (precompile_warm: the pipeline
 void prepare_stop() { prepare_halt.store(true); }
 bool prepare_stopped() { return prepare_halt.load(std::memory_order_relaxed); }
 bool prepare_saving() { return prepare_saving_now.load(std::memory_order_relaxed); }
-std::string prepared_path() { return cache_path("longshot_prepared.bin"); }
+std::string prepared_path() { return shader_cache_path("longshot_prepared.bin"); }
 // (longshot) What the last prepare here was made for, in longshot_prepared.bin: the translator (program_cache_stamp), and since the
 // seed grows apart from it (4221050d: networks, the movie upscaler, the particle sets, 19 compute programs more) the seed it went
 // through (longshot_shaders.bin), by a hash of its contents. By the translator alone, a folder prepared before such an update never

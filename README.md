@@ -1052,6 +1052,7 @@ use them.
 | `--trace` | Log every Horizon OS call (the same as `HOS_TRACE=1`) |
 | `--prepare-shaders` | Prepare the shaders as the first start does, then exit without starting the game (no build step runs it) |
 | `--compile-shaders all` or `most` | What a preparation of this run builds, over `compile_shaders` in `longshot_options.ini` (the same as `RX_VK_COMPILE_SHADERS`): `all` the predicted pipelines too, `most` without them. See [Compile shaders](#compile-shaders) |
+| `--shader-cache <folder>` or `0` | The shader caches in a store every game folder shares, so a version whose shaders are in it prepares nothing (the same as `LONGSHOT_SHADER_CACHE`; the Longshot Launcher sets it for its builds). `0`: the game folder's own `cache/`. See [the shader cache store](docs/development.md#the-shader-cache-store) |
 
 For example, keep saves somewhere else:
 

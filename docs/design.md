@@ -259,7 +259,9 @@ dump, the runtime made game-neutral, the stage-1 tools checked on MKW's dump as 
 - Tools: RX_VK_FRAMELOG + scripts/framelog.py (every frame shown), RX_VK_PROBE=2 (the passes at speed), RX_VK_SLOW_LOG, HOS_WATCH.
 - A release build (`RX_RELEASE=1` at build time) precompiles before the game starts; test builds do not unless RX_VK_PRECOMPILE=1.
   longshot_programs.bin (with longshot_programs.idx, the list of its records), longshot_pipelines.bin and longshot_vk_pipelines.bin go
-  in the game folder's cache/ (gpu/vk/vk_paths.h cache_path; host/game_layout.c makes it), the logs in its logs/.
+  in the game folder's cache/ (gpu/vk/vk_paths.h cache_path; host/game_layout.c makes it), the logs in its logs/. With a shader
+  cache store (LONGSHOT_SHADER_CACHE, gpu/vk/shader_store.h), the stamped ones go in its folder for the stamp instead
+  (shader_cache_path) and the lists for any build in its shared/ (shared_cache_path), shared by every game folder.
 - A program the driver's compiler faulted on (guarded_graphics) is never asked of the driver again (gpu/vk/driver_faults.h). On AMD's Windows
   driver the caught fault left the program's compile unfinished inside it, and every later build of that program waited there
   forever: the pause-menu freeze of issue 996, seen in a full dump. On AMD one program's builds also go to the driver one at a

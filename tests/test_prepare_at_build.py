@@ -100,12 +100,14 @@ class PrepareShadersTests(unittest.TestCase):
 
     def test_game_env_is_the_play_buttons(self):
         env = make_game.game_env({"LONGSHOT_X": "1", "PYTHONPATH": "p", "APPIMAGE": "a", "APPDIR": "d", "ARGV0": "0", "OWD": "o",
-                                  "LD_LIBRARY_PATH": "l", "PATH": "/usr/bin", "HOME": "/home/p"})
-        self.assertEqual(env, {"PATH": "/usr/bin", "HOME": "/home/p"})
+                                  "LD_LIBRARY_PATH": "l", "PATH": "/usr/bin", "HOME": "/home/p", "LONGSHOT_SHADER_CACHE": "/s"})
+        # (the shader cache store is the game's own switch: kept, so the preparation fills the store the game uses)
+        self.assertEqual(env, {"PATH": "/usr/bin", "HOME": "/home/p", "LONGSHOT_SHADER_CACHE": "/s"})
         # (the shell launcher can't import it: the same names there)
         launch = (ROOT / "builder" / "linux" / "longshot-launch").read_text(encoding="utf-8")
-        names = re.search(r"\$1 ~ /\^\(([A-Z_|0-9]+)\)/ \|\| \$1 == \"LD_LIBRARY_PATH\"", launch).group(1).split("|")
-        self.assertEqual(tuple(names), make_game.GAME_ENV_DROP)
+        m = re.search(r"\(\$1 ~ /\^\(([A-Z_|0-9]+)\)/((?: && \$1 != \"[A-Z_0-9]+\")*)\) \|\| \$1 == \"LD_LIBRARY_PATH\"", launch)
+        self.assertEqual(tuple(m.group(1).split("|")), make_game.GAME_ENV_DROP)
+        self.assertEqual(tuple(re.findall(r'!= "([A-Z_0-9]+)"', m.group(2))), make_game.GAME_ENV_KEEP)
 
 
 class RunSilenceTests(unittest.TestCase):

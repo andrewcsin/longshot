@@ -2024,9 +2024,22 @@ static int game_main(int argc, char **argv) {
             setenv("RX_VK_COMPILE_SHADERS", argv[i + 1], 1);
 #endif
         }
+    /* (longshot) --shader-cache <folder> or 0: the shader cache store this run uses (gpu/vk/shader_store.h), over
+       LONGSHOT_SHADER_CACHE: another store, or none (0: the game folder's cache/), for an A/B of two translators at once */
+    for (int i = 1; i + 1 < argc; i++)
+        if (!strcmp(argv[i], "--shader-cache")) {
+#ifdef _WIN32
+            static char set[MAX_PATH + 32];
+            snprintf(set, sizeof set, "LONGSHOT_SHADER_CACHE=%s", argv[i + 1]);
+            _putenv(set);
+#else
+            setenv("LONGSHOT_SHADER_CACHE", argv[i + 1], 1);
+#endif
+        }
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--romfs") && i + 1 < argc) hos_romfs_dir = argv[++i];
         else if (!strcmp(argv[i], "--compile-shaders") && i + 1 < argc) i++;   /* (taken above) */
+        else if (!strcmp(argv[i], "--shader-cache") && i + 1 < argc) i++;      /* (taken above) */
         else if (!strcmp(argv[i], "--user") && i + 1 < argc) hos_user_dir = argv[++i];
         else if (!strcmp(argv[i], "--trace")) hos_trace = 1;
         else if (!strcmp(argv[i], "--prepare-shaders")) {   /* (longshot) a build's last step: no game */
@@ -2339,7 +2352,8 @@ int main(int argc, char **argv) {
     int prepare_shaders = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--prepare-shaders")) prepare_shaders = 1;
-        else if (!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--user") || !strcmp(argv[i], "--compile-shaders")) i++;
+        else if (!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--user") || !strcmp(argv[i], "--compile-shaders") ||
+                 !strcmp(argv[i], "--shader-cache")) i++;
     }
     /* The builder's preparation worker needs Vulkan, but no SDL display. */
     const int window = prepare_shaders ? 0 : hos_display_init();

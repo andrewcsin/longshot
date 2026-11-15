@@ -30,6 +30,7 @@
 #include "module_ids.h"
 #include "load_default.h"
 #include "vk_programs.h"
+#include "vk_paths.h"
 
 namespace mkwvk {
 
@@ -152,8 +153,9 @@ bool ids_ready() {
         VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
         p2.pNext = &ip;
         vkGetPhysicalDeviceProperties2(dev.physical, &p2);
-        const std::string cache = program_cache_path();
-        ids.open(cache.substr(0, cache.find_last_of("\\/") + 1) + "longshot_module_ids.bin", program_cache_stamp(),
+        // (beside the programs, in the shader store's folder or cache/: vk_paths.h. Not program_cache_path's folder: that is "" when
+        // the program cache is off or another Longshot holds it, and the file went to the working folder)
+        ids.open(shader_cache_path("longshot_module_ids.bin"), program_cache_stamp(),
                  ip.shaderModuleIdentifierAlgorithmUUID);
         logf("vk: module identifiers: %zu known (longshot_module_ids.bin): a learned compute variant's pipeline is made at its "
              "program's create call without its code", ids.size());

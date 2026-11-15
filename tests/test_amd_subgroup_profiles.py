@@ -36,6 +36,7 @@ using VkBool32 = uint32_t;
 constexpr VkBool32 VK_FALSE = 0;
 enum VkShaderFloatControlsIndependence { VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL = 1, VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE = 2 };
 constexpr uint32_t VK_DRIVER_ID_AMD_PROPRIETARY = 1, VK_DRIVER_ID_MESA_RADV = 3;
+constexpr uint32_t VK_DRIVER_ID_MOLTENVK = 14;   // (make_profile reads it on Apple, Profile::materialize_image_reads)
 #define VK_MAKE_VERSION(major, minor, patch) ((((uint32_t)(major)) << 22U) | (((uint32_t)(minor)) << 12U) | ((uint32_t)(patch)))
 struct {
     uint32_t sg32_stages = 0, subgroup_size = 32, subgroup_max = 32, driver_id = 0;

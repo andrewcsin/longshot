@@ -307,3 +307,38 @@ How it is done (`backend/spirv`):
   spirv-val ("OpAccessChain reached non-composite type"). The `null_img*` /
   `null_imgbuf*` helpers take the element the same way, so they share the gap;
   declaring those arrays changes every platform's SPIR-V and is the owner's call.
+
+## TexOrder
+
+SPIRV-Cross (MoltenVK 1.4.2's pin, `6c09849f`) prints an `OpImageRead`'s result, and a
+pure read helper's call such as `seg_imgbuf*_read`, where the value is first used. It
+does not order that read against the same invocation's later writes and atomics on the
+same image. So in MSL the read can run after them and return the later value.
+TexOrder's TO-01 probe proved this on the GPU for LS's plain output, with and without
+the NullShader bit (`reports/2026-11-14-tex-order.md`).
+
+- `Profile::materialize_image_reads`: `make_profile` sets it on Apple for MoltenVK only,
+  and it gets the translator stamp word "rord".
+- With the flag, `emit_spirv_image.cpp`'s `InPlace` stores every storage image and
+  image buffer read's result to a Private variable at the read and loads it back. That
+  covers the plain read, the segmented read helper's call and a carrier codec's element
+  reads. SPIRV-Cross prints a store where it stands.
+- The variable is Private because a Function variable must lead its function's first
+  block, and the read is mid-body. On SPIR-V 1.4 and later it is in the entry point's
+  interface.
+- With the flag, `OrderImageWrite` also puts an image memory barrier (`ImageMemory |
+  AcquireRelease`, Device scope) right before each storage image and image buffer write
+  and atomic, or before the call of the helper doing it. TO-02 showed that a
+  `texture_buffer` read stored before a native atomic on the same texel can still return
+  the atomic's result: Metal orders a thread's own texture accesses only through a fence,
+  and SPIRV-Cross prints `fence()` only before reads. SPIRV-Cross prints this barrier as
+  `atomic_thread_fence(mem_flags::mem_texture, memory_order_seq_cst,
+  thread_scope_device)`. TO-03 measures whether Workgroup scope is enough.
+- With the flag off, every module stays byte for byte as it is
+  (`tests/test_seg_shader.py --base-tree`).
+- The fixture's `order-*` modules check that every read and read helper call is stored at
+  once, and that every image write, image atomic and write helper call has the barrier
+  before it in its block. They also check that their CPU runs equal the modules without
+  the flag.
+- `tests/spirv_run.h` runs Private variables, fresh for each invocation, and treats
+  `OpMemoryBarrier` as a no-op.

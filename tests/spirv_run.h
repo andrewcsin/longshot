@@ -71,6 +71,16 @@ public:
     void RunEntry(std::array<u32, 3> workgroup_id, std::array<u32, 3> local_id) {
         workgroup = workgroup_id;
         local = local_id;
+        memory.clear();   // (TexOrder: each invocation's Private variables fresh, zero or their initializers, below its frames)
+        for (const auto& [variable, initializer] : privates) {
+            std::vector<u32> words(Words(types.at(type_of[variable]).b), 0);
+            if (initializer) {
+                if (const auto it{array_constants.find(initializer)}; it != array_constants.end()) words = it->second;
+                else for (u32 i = 0; i < words.size(); ++i) words[i] = base[initializer].w[i];
+            }
+            memory.push_back(std::move(words));
+            base[variable].w = {FunctionMemory, static_cast<u32>(memory.size() - 1), 0, 0};
+        }
         Run(functions.at(entry), nullptr, 0, 0);
     }
 
@@ -127,6 +137,7 @@ private:
     std::vector<u32> type_of;       // (each result's type)
     std::vector<std::vector<Val>> frames;
     std::vector<std::vector<u32>> memory;   // (Function variables, a stack)
+    std::vector<std::pair<u32, u32>> privates;   // (Private variables and their initializers (0: none), in memory per invocation)
     std::array<u32, 3> workgroup{}, local{};
 
     [[noreturn]] static void Fail(const std::string& what) {
@@ -329,7 +340,8 @@ private:
                     case spv::StorageClassInput: p.w = {BuiltinInput, w[1], 0, 0}; break;
                     case spv::StorageClassPushConstant: p.w = {PushSpace, w[1], 0, 0}; break;
                     case spv::StorageClassUniform: p.w = {UniformSpace, w[1], 0, 0}; break;
-                    default: break;   // (Private, Workgroup, Output, PhysicalStorageBuffer: a load or store of one throws)
+                    case spv::StorageClassPrivate: privates.push_back({w[1], n > 3 ? w[3] : 0U}); break;   // (per invocation: RunEntry)
+                    default: break;   // (Workgroup, Output, PhysicalStorageBuffer: a load or store of one throws)
                     }
                     break;
                 }
@@ -369,6 +381,7 @@ private:
         case spv::Op::OpUnreachable:
         case spv::Op::OpLine:
         case spv::Op::OpNoLine:
+        case spv::Op::OpMemoryBarrier:
             return false;
         default:
             return true;
@@ -559,7 +572,8 @@ private:
             case spv::Op::OpSelectionMerge:
             case spv::Op::OpLoopMerge:
             case spv::Op::OpLine:
-            case spv::Op::OpNoLine: break;
+            case spv::Op::OpNoLine:
+            case spv::Op::OpMemoryBarrier: break;   // (TexOrder: one invocation at a time, nothing to order)
             case spv::Op::OpBranch: pc = f.labels.at(in.w[0]); break;
             case spv::Op::OpBranchConditional: pc = f.labels.at(get(in.w[0]).w[0] ? in.w[1] : in.w[2]); break;
             case spv::Op::OpReturn: memory.resize(memory_mark); return {};

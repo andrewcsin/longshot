@@ -74,6 +74,7 @@ Id ImageAtomicU32(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id c
                          : Id{}};
     if (buffer && ctx.IsSegmentedImageBuffer(info.descriptor_index)) {
         // (longshot) bound as pieces (RuntimeInfo::segmented): the atomic on the texel in the piece holding it
+        OrderImageWrite(ctx);   // (TexOrder, Profile::materialize_image_reads: an image memory barrier before the call)
         return ctx.SegmentedImageBufferCall(info.descriptor_index, ctx.AtomicOpName(atomic_func), ctx.U32[1], coords,
                                             {{ctx.U32[1], value}}, atomic, present);
     }
@@ -81,10 +82,12 @@ Id ImageAtomicU32(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id c
         const bool one{buffer || info.type == TextureType::Color1D};
         const bool two{info.type == TextureType::ColorArray1D || info.type == TextureType::Color2D ||
                        info.type == TextureType::Color2DRect};
+        OrderImageWrite(ctx);
         return ctx.GuardedImageCall(buffer, info.descriptor_index, ctx.AtomicOpName(atomic_func), ctx.U32[1], coords,
                                     one ? ctx.U32[1] : two ? ctx.U32[2] : ctx.U32[3], Id{}, false, present,
                                     {{ctx.U32[1], value}}, atomic);
     }
+    OrderImageWrite(ctx);
     bool non_uniform{};
     const Id image{Image(ctx, info, index, non_uniform)};
     const Id pointer{ctx.OpImageTexelPointer(ctx.image_u32, image, coords, ctx.Const(0U))};

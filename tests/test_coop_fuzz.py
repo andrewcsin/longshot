@@ -40,8 +40,8 @@ MONOCYPHER = ROOT / "third_party" / "monocypher"
 # -Dcoop_sign_check=fz_sign_check (EdDSA cannot be passed by mutating bytes: tests/fuzz/fuzz_common.h), the longest input
 HARNESSES = {
     "proto":   dict(main="fuzz_proto.c", fuzz=[], host=["coop_proto.c"], redirect=[], max_len=1400),
-    "session": dict(main="fuzz_session.c", fuzz=["fuzz_net.c", "fuzz_relay_stub.c"], host=["coop_path.c", "coop_proto.c"], redirect=[], max_len=2500),
-    "events":  dict(main="fuzz_events.c", fuzz=["fuzz_net.c", "fuzz_relay_stub.c"], host=["coop_path.c", "coop_proto.c"], redirect=[], max_len=2500),
+    "session": dict(main="fuzz_session.c", fuzz=["fuzz_net.c", "fuzz_relay_stub.c"], host=["coop_path.c", "coop_portmap.c", "coop_proto.c"], redirect=[], max_len=2500),
+    "events":  dict(main="fuzz_events.c", fuzz=["fuzz_net.c", "fuzz_relay_stub.c"], host=["coop_path.c", "coop_portmap.c", "coop_proto.c"], redirect=[], max_len=2500),
     "state":   dict(main="fuzz_state.c", fuzz=[], host=["coop_proto.c"], redirect=["coop_state.c"], max_len=4000),
     "path":    dict(main="fuzz_path.c", fuzz=["fuzz_net.c"], host=["coop_path.c", "coop_proto.c"], redirect=[], max_len=2500),
     "relay":   dict(main="fuzz_relay.c", fuzz=["fuzz_net.c"], host=["coop_portmap.c", "coop_proto.c"], redirect=[], max_len=3000),

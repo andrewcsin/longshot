@@ -3,6 +3,7 @@
 // gpu/vk/vk_progcache.cpp (compiled and run by tests/test_linux_pressure.py).
 #include "../gpu/vk/linux_pressure.h"
 #include "../gpu/vk/spirv_lengths.h"   // (the cut program-cache functions note each stage's OpArrayLength with it)
+#include "../gpu/vk/private_memory.h"   // (MetalScratch: the cut program-cache functions note each module's private memory)
 
 #include <atomic>
 #include <chrono>

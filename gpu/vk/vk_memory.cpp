@@ -2070,23 +2070,13 @@ bool rb_writers_on() {
 /// recordings' timeline (vk_replay.cpp begin_segment_recording), so a read of a page a segment wrote would wait for a part that
 /// never comes (250 ms); and the part a command buffer's segments follow had its write-back late there (ballotstomper, the team
 /// room). The reads then wait for their whole submission, as without the switch
-/// On by default on the Steam Deck's APU, without the render thread (readback_early.h: the rule and its numbers)
 bool readback_early_on() {
     static const bool on = [] {
         readback_early::Facts f;
         f.env = getenv("RX_VK_READBACK_EARLY"), f.parallel = getenv("RX_VK_PARALLEL");
-        f.deck = readback_early::steam_deck(dev.props.deviceName, getenv("SteamDeck"),
-                                            dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
-        f.render_thread = replay_render_thread_on();
         const readback_early::Why w = readback_early::choose(f);
         if (w == readback_early::OFF_PARALLEL)
             logf("vk: RX_VK_READBACK_EARLY left off: RX_VK_PARALLEL=%s records segments whose parts a read cannot wait for", f.parallel);
-        else if (w == readback_early::ON_DECK)
-            logf("vk: reads of GPU results written in place wait for their writer's part: on by default on the Steam Deck's APU "
-                 "(RX_VK_READBACK_EARLY=0: off)");
-        else if (w == readback_early::OFF_RENDER_THREAD)
-            logf("vk: reads of GPU results written in place wait for their whole submission: the render thread is on, which "
-                 "RX_VK_READBACK_EARLY's default for the Steam Deck was not measured with (RX_VK_READBACK_EARLY=1: on)");
         else if (w == readback_early::ON_SWITCH)
             logf("vk: reads of GPU results written in place wait for their writer's part (RX_VK_READBACK_EARLY)");
         return readback_early::on(w);

@@ -66,7 +66,7 @@ static void place(uint64_t p, uint64_t parent, float x, float y) {
     px = getf(p + 0x4c), py = getf(p + 0x50);
 }
 static uint64_t sroot, hearts, rupees, buttons, minimap, banner, mroot, mleft, froot, fpane, ficon;
-static uint64_t maproot, mapicons, mapframe, droot, dchoice, lroot, lguide, clip, capture;
+static uint64_t maproot, mapicons, mapframe, droot, dchoice, lroot, lguide;
 static float hx, hy, rx_, ry, bx, mx, my, nx, menux, mrx, mry, mrs, ix, iy;
 static float map_ix, maps, mapfx, ds, dcx, dcy, lgx, lgy;   /* (map_ix: the map's icons' group, at the origin on the map page) */
 /* the pane's size as drawn (f_8154ac30: its width in v0, its height in v1) */
@@ -78,10 +78,6 @@ static void drawn_size(uint64_t p, float *w, float *h) {
 }
 static void frame(void) {
     place(sroot, 0, 0, 0);
-    put32(clip, 0x80), put32(capture, 0x80);   /* cached rectangles, otherwise clean */
-    place(clip, sroot, 0, 0), place(capture, sroot, 0, 0);
-    const unsigned dirty = 0x80u | (hos_wide_window && hos_wide_ui_force ? 4u : 0u);
-    CHECK(recomp_load32(&c, clip) == dirty && recomp_load32(&c, capture) == dirty);
     place(hearts, sroot, -1500, 880); hx = px, hy = py;     /* (top left) */
     place(rupees, sroot, -1600, -900); rx_ = px, ry = py;   /* (bottom left) */
     place(buttons, sroot, 1600, 820); bx = px;              /* (top right) */
@@ -131,8 +127,6 @@ int main(int argc, char **argv) {
     dchoice = pane_at(DIALOG, 15, "N_BtnIn_00", 300, 100, 1);
     lroot = pane_at(GUIDE, 16, "RootPane", 0, 0, 0);
     lguide = pane_at(GUIDE, 17, "A_GuideAll_00", 300, 80, 1);
-    clip = pane_at(STATUS, 18, "S_Clip_00", 100, 100, 4);
-    capture = pane_at(STATUS, 19, "C_Capture_00", 100, 100, 5);
     const float G = 16.0f / 9.0f;
     float fw, fh, iw, ih;
 

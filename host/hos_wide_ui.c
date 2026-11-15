@@ -631,13 +631,6 @@ static void store_f(Ctx *c, uint64_t a, float f) {
 void hos_wide_ui_placed(Ctx *c, uint64_t pane) {
     const uint64_t parent = ui_parent;
     ui_parent = 0;
-    /* A live resize remakes transforms, but scissors and captures also cache their
-       projected rectangle. Invalidate that cache before leaving even at 16:9. */
-    if (hos_wide_window && hos_wide_ui_force) {
-        const unsigned type = ((uint32_t)recomp_load32(c, pane + PANE_FLAGS) >> 22) & 0xf;
-        if (type == PANE_TYPE_SCISSOR || type == PANE_TYPE_CAPTURE)
-            recomp_store32(c, pane, (uint32_t)recomp_load32(c, pane) | PANE_DIRTY_RECT);
-    }
     if (!ui_on) return;   /* (off: the transforms are the game's) */
     const Node *pn = parent ? node_find(parent) : NULL;
     if (parent && !(pn && pn->layout && !pn->dead && pn->tree)) {   /* (a menu's pane, or a HUD part in one: not noted. A pane

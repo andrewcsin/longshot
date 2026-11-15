@@ -8232,6 +8232,61 @@ void draw_count_report(const char* when, double frames) {
     l_draws = draws, l_indexed = indexed, l_index8 = index8, l_tess = tess, l_breaks = breaks, l_sum = sum;
 }
 
+// ---- (longshot, IndirectQuads) Quad draws, counted for the frame statistics (draw_quad_report). Log-only. Quads have no Vulkan
+// topology: draw() makes a direct quad draw's triangles in the stream, {v0, v1, v2, v0, v2, v3} a quad, and leaves every indirect
+// quad draw out, with or without a count, on every driver. Counted: the direct ones, and of those the draws whose fragment program
+// reads what the split into two triangles decides (a flat-interpolated input, NVN's constant IMAP: which vertex provokes; the
+// primitive id: one a triangle, not one a quad), and the indirect ones left out, with a count and indexed ----
+namespace {
+struct QuadTally {
+    std::atomic<int64_t> direct{0}, flat{0}, prim_id{0}, indirect{0}, counted{0}, indexed{0};
+};
+QuadTally quad_tally;
+/// What p's fragment stage reads that a quad's two triangles decide: bit 0 a flat-interpolated generic it loads, bit 1 the
+/// primitive id
+uint32_t quad_split_reads(const Program& p) {
+    uint32_t bits = 0;
+    for (const Stage& st : p.stages) {
+        if (st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT) continue;
+        for (size_t i = 0; i < st.info.interpolation.size(); i++)
+            if (st.info.interpolation[i] == Shader::Interpolation::Flat && st.info.loads.Generic(i)) bits |= 1u;
+        if (st.info.loads[Shader::IR::Attribute::PrimitiveId]) bits |= 2u;
+    }
+    return bits;
+}
+/// A direct quad draw recorded (its triangles made in the stream)
+void quad_direct(const Program& p) {
+    QuadTally& t = quad_tally;
+    const uint32_t reads = quad_split_reads(p);
+    t.direct++, t.flat += (reads & 1u) != 0, t.prim_id += (reads & 2u) != 0;
+}
+/// An indirect quad draw, left out: counted and said (error level, the first 16 and every 1000th)
+void quad_left_out(const DrawArgs& d) {
+    QuadTally& t = quad_tally;
+    const int64_t n = ++t.indirect;
+    t.counted += d.count_addr != 0, t.indexed += d.indexed;
+    if (n <= 16 || n % 1000 == 0)
+        logf_at(log_error, "vk: an indirect quad draw left out (quads have no Vulkan topology, and draw() makes their triangles on "
+                "the CPU from a direct draw's count): %s, records at %#llx, count at %#llx, maxDrawCount %d, stride %d (%lld so far)",
+                d.indexed ? "indexed" : "not indexed", (unsigned long long)d.indirect, (unsigned long long)d.count_addr, d.max,
+                d.stride, (long long)n);
+}
+} // namespace
+/// (IndirectQuads) The quad draws since the last report, a frame over `frames` frames, and in all; nothing until the first quad draw.
+/// Log-only
+void draw_quad_report(const char* when, double frames) {
+    const QuadTally& t = quad_tally;
+    static int64_t l_direct, l_flat, l_prim_id, l_indirect, l_counted, l_indexed;
+    const int64_t direct = t.direct.load(), flat = t.flat.load(), prim_id = t.prim_id.load(), indirect = t.indirect.load(),
+                  counted = t.counted.load(), indexed = t.indexed.load();
+    if (!direct && !indirect) return;
+    logf("vk: quad draws (%s): %.1f a frame direct (%.1f with flat-interpolated inputs, %.1f reading the primitive id), %.1f "
+         "indirect left out (%.1f with a count, %.1f indexed); %lld direct and %lld indirect so far",
+         when, (direct - l_direct) / frames, (flat - l_flat) / frames, (prim_id - l_prim_id) / frames, (indirect - l_indirect) / frames,
+         (counted - l_counted) / frames, (indexed - l_indexed) / frames, (long long)direct, (long long)indirect);
+    l_direct = direct, l_flat = flat, l_prim_id = prim_id, l_indirect = indirect, l_counted = counted, l_indexed = indexed;
+}
+
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
     PROF_HOT(PROF_DRAW);
@@ -9081,7 +9136,11 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     const VkIndexType itype = d.itype == 0 ? VK_INDEX_TYPE_UINT8_EXT : d.itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
     if (d.indexed && d.itype == 0 && !dev.index_uint8) SKIP_HERE();
     if (d.prim == NVN_DRAW_PRIMITIVE_QUADS) {   // (quads as two triangles each: indices made in the stream)
-        if (d.indirect || d.count < 4) SKIP_HERE();
+        if (d.indirect) {   // (IndirectQuads: counted, then left out as before)
+            quad_left_out(d);
+            SKIP_HERE();
+        }
+        if (d.count < 4) SKIP_HERE();
         if (d.count > (1 << 24)) SKIP_HERE();   // (longshot: 4M quads at most; the game's count sized host vectors of up to 16 GB)
         const uint32_t quads = (uint32_t)d.count / 4, unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
         std::vector<uint32_t> src(d.indexed ? (size_t)quads * 4 : 0);
@@ -9109,6 +9168,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         vkCmdDrawIndexed(cmd, quads * 6, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : 0,
                          (uint32_t)d.base_instance);
         st_draws++, ps.draws++, census_draw(s, p.key);
+        quad_direct(p);
         return;
     }
     if (d.indirect) {

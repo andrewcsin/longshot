@@ -6885,6 +6885,15 @@ VkCommandBuffer mesh_batch_cmd(VkCommandBuffer cmd) {
     const MeshBatchPass& b = mesh_bp();
     return b.st.open && cmd == b.primary ? b.segs.back() : cmd;
 }
+/// Whether what cmd records reaches the GPU in the thread's recording, so that it may read the recording's stream: the recording's own
+/// command buffer, or the open batch's segment while its primary is that command buffer (mesh_batch_emit executes the segments there,
+/// in the same submission, after the stream is flushed: draw_flush_recording)
+bool records_into_recording(VkCommandBuffer cmd) {
+    if (!cur || !cmd) return false;
+    if (cmd == rec_cmd) return true;
+    const MeshBatchPass& b = mesh_bp();
+    return b.st.open && b.primary == rec_cmd && !b.segs.empty() && cmd == b.segs.back();
+}
 /// Whether a fallback draw's argument conversion may be recorded into cmd before the open batch's pass, which then stays open: cmd is its
 /// primary and no draw of the pass may write memory (the game's records the conversion reads)
 bool mesh_batch_holds(VkCommandBuffer cmd) {
@@ -11644,7 +11653,8 @@ void drawid_kept(std::atomic<int64_t>& n, const Program& p, const char* why) {
 }
 /// draw()'s direct draw r (its parameters as the record that draws the same, drawid_direct.h) of program p, topology topo: on
 /// MoltenVK, when p reads the draw index, recorded as vkCmdDraw(Indexed)Indirect of that one record from the recording's stream (cmd
-/// must be the recording's: rec_cmd), and true. False: the caller records the direct draw from r's words, as every other driver does
+/// must record into the recording: rec_cmd, or the open mesh batch's segment, records_into_recording), and true. False: the caller
+/// records the direct draw from r's words, as every other driver does
 bool drawid_indirect(VkCommandBuffer cmd, const Program& p, VkPrimitiveTopology topo, const drawid_direct::Record& r) {
     if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return false;
     using drawid_direct::Way;
@@ -11660,10 +11670,11 @@ bool drawid_indirect(VkCommandBuffer cmd, const Program& p, VkPrimitiveTopology 
         return false;
     default: return false;   // (Driver, NoDrawIndex, Empty)
     }
-    const uint64_t at = cur && cur->stream && cur->mapped && cmd == rec_cmd ? stream_alloc(r.bytes, drawid_direct::kAlign) : UINT64_MAX;
+    const bool ours = records_into_recording(cmd);
+    const uint64_t at = ours && cur->stream && cur->mapped ? stream_alloc(r.bytes, drawid_direct::kAlign) : UINT64_MAX;
     if (at == UINT64_MAX) {
         drawid_kept(t.unstaged, p, !cur || !cur->stream || !cur->mapped ? "no recording"
-                                   : cmd != rec_cmd                      ? "not the recording's command buffer"
+                                   : !ours                               ? "not the recording's command buffer"
                                                                          : "no room in the recording's stream");
         return false;
     }
@@ -12156,9 +12167,9 @@ struct ProvokingTally {
     // to its pool's end, index_extent, which a rewrite of its indices on the GPU could read)
     std::atomic<int64_t> ind{0}, ind_indexed{0}, ind_records{0}, ind_bound{0}, ind_bound_most{0};
     // (the fix: direct draws drawn as lists with each primitive's last vertex first, those drawn as they were, the mesh fallback's draws
-    // drawn through its rotation list, those left out because their list found no room in the stream where they were drawn, and the
-    // mesh fallback's rotated draws whose records area was cut to what their list covers: the corners past it are cut, the census's)
-    std::atomic<int64_t> listed{0}, kept{0}, rotated{0}, lost{0}, cut{0};
+    // drawn through its rotation list, and the mesh fallback's rotated draws whose records area was cut to what their list covers: the
+    // corners past it are cut, the census's)
+    std::atomic<int64_t> listed{0}, kept{0}, rotated{0}, cut{0};
     // (every adjacency draw, of any program: MoltenVK has no geometry stage and draws them as plain lists, mvk_datatypes.mm:497-512)
     std::atomic<int64_t> adj[provoking::kKinds]{}, adj_geometry{0};
 };
@@ -12228,10 +12239,12 @@ void provoking_note(const NvnState& s, const Program& p, const DrawArgs& d, VkPr
     }
 }
 /// (the fix) A direct draw drawn as a triangle list with each triangle's last vertex first. provoking_list decides it before the
-/// pipeline is chosen (the list's) and reads the game's indices; provoking_write puts the list into the recording's stream where the
-/// draw is recorded: after the memory admission, which may have handed the draw to a new recording (vk_replay.cpp
-/// admission_handoff), whose stream it must read (the old one's is rewritten once its slot is reused). The index bytes are the
-/// thread's buffer, lent to the list and given back when it goes
+/// pipeline is chosen (the list's) and reads the game's indices; provoking_room takes the list's room in the stream of the recording
+/// the draw is recorded in: after the memory admission, which may have handed the draw to a new recording (vk_replay.cpp
+/// admission_handoff), whose stream it must read (the old one's is rewritten once its slot is reused), and before anything else of the
+/// draw takes room there; provoking_write writes the list into that room as the draw is recorded, in the recording's command buffer or
+/// the open mesh batch's segment (records_into_recording). The index bytes are the thread's buffer, lent to the list and given back
+/// when it goes
 std::vector<uint8_t>& provoking_spare() {
     thread_local std::vector<uint8_t> spare;
     return spare;
@@ -12257,9 +12270,9 @@ ProvokingList provoking_kept(const DrawArgs& d, const char* why) {
 }
 /// On a device without provokingVertexLast, a direct draw of a convertible topology topo (triangles, strips, fans and the triangle
 /// adjacency topologies; not lines, provoking.h) whose pipeline p depends on the provoking vertex and has no geometry stage: made
-/// (drawn as provoking_write's list) when the recording's stream has room for the list now and an indexed draw's indices read on the
-/// CPU as they were submitted (as draw()'s quads are). Not made (made false): another device or draw, or logged at error level and
-/// counted, the draw then drawn as it was
+/// (drawn as provoking_write's list) when the recording's stream has room for the list now (taken after the admission: provoking_room)
+/// and an indexed draw's indices read on the CPU as they were submitted (as draw()'s quads are). Not made (made false): another device
+/// or draw, or logged at error level and counted, the draw then drawn as it was
 ProvokingList provoking_list(VkCommandBuffer cmd, const Program& p, const DrawArgs& d, VkPrimitiveTopology topo) {
     if (!provoking_first()) return {};
     if (d.mesh || d.indirect || d.prim == NVN_DRAW_PRIMITIVE_QUADS || d.count <= 0) return {};
@@ -12268,7 +12281,7 @@ ProvokingList provoking_list(VkCommandBuffer cmd, const Program& p, const DrawAr
     for (const Stage& st : p.stages)
         if (st.vk_stage == VK_SHADER_STAGE_GEOMETRY_BIT) return {};   // (its primitives are the geometry stage's own)
     if (!provoking_need(p)) return {};
-    if (cmd != rec_cmd || !cur) return provoking_kept(d, "outside the recording's command buffer");
+    if (!records_into_recording(cmd)) return provoking_kept(d, "outside the recording's command buffer");
     if (!stream_reserve(provoking::list_bound((uint32_t)d.count) * 4, 4)) return provoking_kept(d, "no room in the recording's stream");
     ProvokingList l;
     if (d.indexed) {
@@ -12280,28 +12293,35 @@ ProvokingList provoking_list(VkCommandBuffer cmd, const Program& p, const DrawAr
     l.made = true;
     return l;
 }
-/// (the fix) Where a made list was written: in buffer at at, n 32-bit indices (buffer VK_NULL_HANDLE: not written)
-struct ProvokingWrite {
+/// (the fix) The room a made list takes in the stream of the recording its draw is recorded in: its buffer, offset and mapping
+/// (buffer VK_NULL_HANDLE: none)
+struct ProvokingRoom {
     VkBuffer buffer = VK_NULL_HANDLE;
     uint64_t at = 0;
-    uint32_t n = 0;
+    uint8_t* mapped = nullptr;
+    explicit operator bool() const { return buffer != VK_NULL_HANDLE; }
 };
-/// The list provoking_list made for the draw d of topology topo (the game's), written into the recording's stream as the draw is
-/// recorded: its positions as the triangle list with each triangle's last vertex first (provoking::convert), from the game's indices
-/// or, for a draw without indices, the positions themselves (drawn from its first vertex as the vertex offset). Primitive restart as
-/// dynamic_state enables it: indexed strips, fans and adjacency. Not written (the stream could not grow: its pipeline is the list's,
-/// so the draw is left out, logged at error level and counted)
-ProvokingWrite provoking_write(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, VkPrimitiveTopology topo, const ProvokingList& l) {
-    const uint32_t n = (uint32_t)d.count, unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
-    const uint64_t at = cur && cur->stream && cur->mapped && cmd == rec_cmd ? stream_alloc(provoking::list_bound(n) * 4, 4) : UINT64_MAX;
+/// draw(), after its admission (the last place its recording can change) and before anything else of the draw takes room in the stream:
+/// the room for the list provoking_list made for d, taken in the stream of the recording cmd records into, so that the list is always
+/// written. None (the stream could not grow: RX_VK_STREAM_GROW_OFF, or no buffer made): logged at error level and counted as drawn as
+/// it was, which draw() then does with its own topology's pipeline; never left out
+ProvokingRoom provoking_room(VkCommandBuffer cmd, const DrawArgs& d) {
+    const bool ours = records_into_recording(cmd) && cur->stream && cur->mapped;
+    const uint64_t at = ours ? stream_alloc(provoking::list_bound((uint32_t)d.count) * 4, 4) : UINT64_MAX;
     if (at == UINT64_MAX) {
-        const int64_t k = ++provoking_tally.lost;
-        if (k <= 16 || k % 1000 == 0)
-            logf_at(log_error, "vk: a draw depending on the provoking vertex left out: no room for its list in the stream of the recording "
-                    "it was drawn in (count %d, %s; %lld so far)", d.count, d.indexed ? "indexed" : "not indexed", (long long)k);
+        provoking_kept(d, ours ? "no room in the recording's stream after the admission"
+                               : "outside the recording's command buffer after the admission");
         return {};
     }
-    uint32_t* out = reinterpret_cast<uint32_t*>(cur->mapped + at);
+    return {cur->stream, at, cur->mapped + at};   // (cur->stream is the stream at's in after stream_alloc; flushed at the submit)
+}
+/// The list provoking_list made for the draw d of topology topo (the game's), written into the room provoking_room took for it as the
+/// draw is recorded: its positions as the triangle list with each triangle's last vertex first (provoking::convert), from the game's
+/// indices or, for a draw without indices, the positions themselves (drawn from its first vertex as the vertex offset). Primitive
+/// restart as dynamic_state enables it: indexed strips, fans and adjacency. Returns the indices written (list_bound at most: the room's)
+uint32_t provoking_write(const NvnState& s, const DrawArgs& d, VkPrimitiveTopology topo, const ProvokingList& l, const ProvokingRoom& room) {
+    const uint32_t n = (uint32_t)d.count, unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
+    uint32_t* out = reinterpret_cast<uint32_t*>(room.mapped);
     const uint8_t* idx = l.raw.data();
     const auto src = [&](uint32_t i) {
         if (!d.indexed) return i;
@@ -12310,12 +12330,10 @@ ProvokingWrite provoking_write(VkCommandBuffer cmd, const NvnState& s, const Dra
         return v;
     };
     const bool restart = d.indexed && s.restart && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;   // (dynamic_state's rule)
-    ProvokingWrite w;
-    w.n = (uint32_t)provoking::convert(provoking::topo_of((uint32_t)topo, false), n, src, restart, provoking::restart_value(d.itype),
-                                       [&](uint32_t v) { *out++ = v; });
-    w.buffer = cur->stream, w.at = at;
+    const uint32_t written = (uint32_t)provoking::convert(provoking::topo_of((uint32_t)topo, false), n, src, restart,
+                                                          provoking::restart_value(d.itype), [&](uint32_t v) { *out++ = v; });
     provoking_tally.listed++;
-    return w;
+    return written;
 }
 /// (the fix for the mesh fallback) The static index list provoking::rotation(j) for j < n (triangles), in a host-visible index buffer
 /// made at the first draw that needs it and made again, larger, when one needs more: the old ones are kept, as a recording may still
@@ -12462,15 +12480,14 @@ void draw_provoking_report(const char* when, double frames) {
          "(%.1f indexed, %.1f records, %.1f MB of bound index range, %lld bytes at most); %lld so far. Adjacency draws, any program: "
          "%.1f a frame%s%s%s, %.1f with a geometry stage; %lld so far. Drawn as lists with each primitive's last vertex first: %.1f a "
          "frame, %lld so far; the mesh fallback's draws with each primitive's last corner first: %.1f a frame, %lld so far (of them "
-         "with their records area cut to what the list covers: %lld so far); drawn as they were: %lld so far; left out, no room for "
-         "the list in the stream at the draw: %lld so far",
+         "with their records area cut to what the list covers: %lld so far); drawn as they were: %lld so far",
          when, sum / frames, (draws - l_draws) / frames, (flat - l_flat) / frames, (layer - l_layer) / frames, cells.empty() ? "" : ": ",
          cells.c_str(), (geometry - l_geometry) / frames, (unfilled - l_unfilled) / frames, (restart - l_restart) / frames,
          (ind - l_ind) / frames, (ind_indexed - l_ind_indexed) / frames, (ind_records - l_ind_records) / frames,
          (double)(ind_bound - l_ind_bound) / frames / 1048576.0, (long long)t.ind_bound_most.load(), (long long)total, adj_sum / frames,
          adj.empty() ? "" : " (", adj.c_str(), adj.empty() ? "" : ")", (adj_geometry - l_adj_geometry) / frames, (long long)adj_total,
          (listed - l_listed) / frames, (long long)listed, (rotated - l_rotated) / frames, (long long)rotated, (long long)t.cut.load(),
-         (long long)t.kept.load(), (long long)t.lost.load());
+         (long long)t.kept.load());
     l_draws = draws, l_flat = flat, l_layer = layer, l_geometry = geometry, l_unfilled = unfilled, l_restart = restart;
     l_ind = ind, l_ind_indexed = ind_indexed, l_ind_records = ind_records, l_ind_bound = ind_bound, l_adj_geometry = adj_geometry;
     l_listed = listed, l_rotated = rotated;
@@ -12795,9 +12812,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     topo = pipeline_topology(plain, topo);   // (the mesh fallback's: its mesh program's points, lines or triangles)
     // (longshot, ProvokingFirst: provoking.h) on a device without provokingVertexLast, a direct triangle draw whose pipeline depends on
-    // the provoking vertex: decided here and drawn below as a list of its triangles, each one's last vertex first (written into the
-    // stream where it is drawn, after the admission), with the list's pipeline and dynamic state (topo). game_topo: the topology the
-    // game drew, which is counted
+    // the provoking vertex: decided here and drawn below as a list of its triangles, each one's last vertex first (its room taken in the
+    // stream of the recording it is drawn in after the admission, written there at the draw), with the list's pipeline and dynamic state
+    // (topo). game_topo: the topology the game drew, which is counted
     const VkPrimitiveTopology game_topo = topo;
     const ProvokingList pv = provoking_list(cmd, plain, d, topo);
     if (pv.made) topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -12852,6 +12869,18 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         dl.clear();
         draw_demands(s, d, plain, dl);
         cmd = replay_admit(cmd, dl.data(), dl.size());
+    }
+    // (ProvokingFirst: the list's room, taken now in the stream of the recording the draw is recorded in: its admission is the last place
+    // that recording can change, and nothing of the draw has taken room yet. The list is then always written, in this command buffer or
+    // the open mesh batch's segment it records into below. No room (the stream could not grow): drawn as it was, logged and counted, with
+    // its own topology's pipeline, waited for as a segmented variant is)
+    const ProvokingRoom room = pv.made ? provoking_room(cmd, d) : ProvokingRoom{};
+    if (pv.made && !room) {
+        topo = game_topo;
+        pe = graphics_pipeline(plain, s, at, topo, types);
+        if (!pe->ready.load(std::memory_order_acquire)) wait_for(pe->ready);
+        pl = pe->pipeline;
+        if (!pl) SKIP_HERE();
     }
     // (longshot, SegBind: after the seam, with the operation's segments as admitted) a draw whose descriptors' bytes lie across a
     // segmented domain's cut draws with its segmented variant (program_segmented: those descriptors as arrays of their pieces; Info
@@ -13238,7 +13267,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (fallback_role == FallbackRole::Colour) fallback_list_hold(d.indirect, false);
     // (Widen8, vk_vendor.h index8_raw) a restart-off 8-bit indexed draw no range of the open pass serves: its indices widened
     // zero-extended at the draw, recorded as its pass begins again (outside the pass, after the segment gathers it may read)
-    if (d.indexed && d.itype == 0 && !d.mesh && !pv.made && d.prim != NVN_DRAW_PRIMITIVE_QUADS)
+    if (d.indexed && d.itype == 0 && !d.mesh && !room && d.prim != NVN_DRAW_PRIMITIVE_QUADS)
         widen8_before_draw(cmd, s, d, topo, seg_ib, at);
     {
         FINE_SCOPE(FT_HAZARD);
@@ -13650,15 +13679,15 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             else if (cnt) vkCmdDrawIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride);
             else vkCmdDrawIndirect(cmd, args.buffer, args.offset, std::max(d.max, 1), ind_stride);
         }
-    } else if (pv.made) {   // (ProvokingFirst: the list decided above, written now as 32-bit indices into the stream of the recording the
-                            // draw is in (after the admission); the vertex offset is the draw's. No room: left out, its pipeline is the list's)
-        const ProvokingWrite pw = provoking_write(cmd, s, d, game_topo, pv);
-        if (!pw.buffer) SKIP_HERE();
+    } else if (room) {   // (ProvokingFirst: the list decided above, written now as 32-bit indices into the room taken for it after the
+                         // admission, in the stream of the recording cmd records into (its own or the open batch's segment); the vertex
+                         // offset is the draw's)
+        const uint32_t n = provoking_write(s, d, game_topo, pv, room);
         census_restart(s, d, game_topo, p.key);   // (ModeCensus: as the indexed draw below)
         FINE_SCOPE(FT_DRAWCALL);
-        bind_index(cmd, pw.buffer, pw.at, VK_INDEX_TYPE_UINT32);
+        bind_index(cmd, room.buffer, room.at, VK_INDEX_TYPE_UINT32);
         occ.issue();
-        const drawid_direct::Record rv = drawid_direct::indexed(pw.n, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : d.first,
+        const drawid_direct::Record rv = drawid_direct::indexed(n, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : d.first,
                                                                 (uint32_t)d.base_instance);   // (DrawIdDirect: the one record on MoltenVK)
         if (!drawid_indirect(cmd, p, topo, rv)) vkCmdDrawIndexed(cmd, rv.w[0], rv.w[1], rv.w[2], (int32_t)rv.w[3], rv.w[4]);
     } else if (d.indexed) {

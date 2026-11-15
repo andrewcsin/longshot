@@ -147,12 +147,15 @@ void exposure_note(NvnState&, const Program&) {}
 void ensure_layout(Program&) {}
 // These cases use non-fallback programs, whose topology stays unchanged.
 int pipeline_topology(const Program&, int drawn) { return drawn; }
-// (ProvokingFirst, vk_draw.cpp provoking_list: on a device without provokingVertexLast a direct triangle draw depending on the provoking
-// vertex is decided here and drawn as a triangle list. The fixture's device has it: no list, the topology unchanged. Reads nothing)
+// (ProvokingFirst, vk_draw.cpp provoking_list, provoking_room: on a device without provokingVertexLast a direct triangle draw depending
+// on the provoking vertex is decided here, its list's room taken after the admission, and drawn as a triangle list. The fixture's device
+// has it: no list, no room, the topology unchanged. Reads nothing)
 using VkPrimitiveTopology = int;
 constexpr int VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST = 3;
 struct ProvokingList { bool made = false; };
 ProvokingList provoking_list(int, const Program&, const DrawArgs&, int) { return {}; }
+struct ProvokingRoom { explicit operator bool() const { return false; } };
+ProvokingRoom provoking_room(int, const DrawArgs&) { std::abort(); }
 PipeEntry* graphics_pipeline(const Program& p, NvnState&, const Targets&, int, const unsigned char*) {
     return &p == &seg_program ? &seg_pipe : &pipe_entry;
 }

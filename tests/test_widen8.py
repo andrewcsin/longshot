@@ -186,7 +186,7 @@ def at_draw_checks(draw):
     for site in ("gpu_buffer_bind(d.ibuf, 4, false);", "gpu_buffer_bind(d.ibuf, index_bytes(d), false);"):
         if site not in d:
             raise SystemExit("draw: its 8-bit bind is not the binding widen8_before_draw widens (%s)" % site)
-    call = ("    if (d.indexed && d.itype == 0 && !d.mesh && !pv.made && d.prim != NVN_DRAW_PRIMITIVE_QUADS)\n"
+    call = ("    if (d.indexed && d.itype == 0 && !d.mesh && !room && d.prim != NVN_DRAW_PRIMITIVE_QUADS)\n"
             "        widen8_before_draw(cmd, s, d, topo, seg_ib, at);")
     if d.count("widen8_before_draw(") != 1 or call not in d:
         raise SystemExit("draw: the widening at the draw is not asked for once, for the 8-bit indexed draws that bind 8-bit indices")
@@ -222,7 +222,7 @@ def bind_checks(draw):
     if "else bind_index(cmd, ib.buffer, ib.offset, itype);" not in d or \
             "bind_index(cmd, ib.buffer, ib.offset, itype, index8_bind_size(dev.index8_size, d));" not in d:
         raise SystemExit("draw: a draw without a range no longer binds its 8-bit indices as before")
-    ind = d[d.index("if (d.indirect) {\n        // (longshot) the records the draw reads"):d.index("} else if (pv.made) {")]
+    ind = d[d.index("if (d.indirect) {\n        // (longshot) the records the draw reads"):d.index("} else if (room) {")]
     before(ind, "gpu_buffer_bind(d.ibuf, 4, false);", use, "draw: the indirect range asked for with the draw's own binding")
     direct = d[d.index("} else if (d.indexed) {\n        const uint32_t unit"):]
     before(direct, "gpu_buffer_bind(d.ibuf, index_bytes(d), false);", use, "draw: the direct range asked for with the draw's own binding")

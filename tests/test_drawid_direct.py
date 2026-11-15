@@ -8,13 +8,15 @@ So on MoltenVK draw() records such a draw as a one-record vkCmdDraw(Indexed)Indi
 holding the direct draw's own parameters; tessellated draws, fans and a first instance without drawIndirectFirstInstance stay
 direct, counted. Every other driver records the direct draw as before.
 
-Runs tests/drawid_direct_test.cpp, which cuts drawid_indirect and draw_drawid_report (CUT_DRAWID) and draw()'s three direct-draw
-sites (CUT_SITE_QUADS, CUT_SITE_INDEXED, CUT_SITE_PLAIN) out of vk_draw.cpp: the choice and the records over every input; every
-site on five drivers, five programs, six topologies and 640 draws against the call draw() made before, on a model of the stream
-and of MoltenVK's draw index; 400 draws in one recording moving through four streams, run after the recording; the record not
-made (no room, another command buffer, no recording); the report's counts. Then checks the source: the gates, the sites, the
-stream's usage, the report's wiring, that the SPIR-V back end declares DrawIndex only for a stage whose Info loads DrawID (or the
-native mesh-first task stage), and that the renderer's other direct draws use its own shaders, none of which reads gl_DrawID.
+Runs tests/drawid_direct_test.cpp, which cuts drawid_indirect and draw_drawid_report (CUT_DRAWID), records_into_recording
+(CUT_RECORDS) and draw()'s three direct-draw sites (CUT_SITE_QUADS, CUT_SITE_INDEXED, CUT_SITE_PLAIN) out of vk_draw.cpp: the choice
+and the records over every input; every site on five drivers, five programs, six topologies and 640 draws against the call draw()
+made before, on a model of the stream and of MoltenVK's draw index; 400 draws in one recording moving through four streams, run after
+the recording; draws in an open mesh batch's segments drawn from the recording's stream as in its command buffer; the record not made
+(no room, another command buffer, a segment of no batch of the recording, no recording); the report's counts. Then checks the source:
+the gates, the sites, the stream's usage, the report's wiring, that the SPIR-V back end declares DrawIndex only for a stage whose Info
+loads DrawID (or the native mesh-first task stage), and that the renderer's other direct draws use its own shaders, none of which
+reads gl_DrawID.
 
 python -I -B tests/test_drawid_direct.py --headers <Vulkan-Headers/include> [--cxx c++]
 """
@@ -77,8 +79,10 @@ def main():
     if "if (st.info.loads[Shader::IR::Attribute::DrawID]) return true;" not in function(
             cut, "bool program_reads_draw_index(const Program& p) {", "program_reads_draw_index"):
         raise SystemExit("program_reads_draw_index does not ask its stages' Info for DrawID")
-    if "cmd == rec_cmd ? stream_alloc(r.bytes, drawid_direct::kAlign) : UINT64_MAX" not in indirect:
-        raise SystemExit("drawid_indirect: the record is not taken from the recording's own stream")
+    if "ours && cur->stream && cur->mapped ? stream_alloc(r.bytes, drawid_direct::kAlign) : UINT64_MAX" not in indirect or \
+            "const bool ours = records_into_recording(cmd);" not in indirect:
+        raise SystemExit("drawid_indirect: the record is not taken from the stream of the recording cmd records into")
+    records = function(draw_src, "bool records_into_recording(VkCommandBuffer cmd) {", "records_into_recording (vk_draw.cpp)")
 
     # draw()'s direct draws: exactly the three sites, each its record, then the direct call made from the record's words
     body = function(draw_src, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {", "draw (vk_draw.cpp)")
@@ -140,10 +144,10 @@ def main():
     print("PASS: the source records draw()'s three direct draws through drawid_indirect, MoltenVK-gated")
 
     fixture = (ROOT / "tests" / "drawid_direct_test.cpp").read_text(encoding="utf-8")
-    for mark in ["/* CUT_DRAWID */"] + ["/* CUT_SITE_%s */" % k for k in sites]:
+    for mark in ["/* CUT_DRAWID */", "/* CUT_RECORDS */"] + ["/* CUT_SITE_%s */" % k for k in sites]:
         if mark not in fixture:
             raise SystemExit("drawid_direct_test.cpp: no %s" % mark)
-    fixture = fixture.replace("/* CUT_DRAWID */", cut)
+    fixture = fixture.replace("/* CUT_DRAWID */", cut).replace("/* CUT_RECORDS */", records)
     for k, text in sites.items():
         fixture = fixture.replace("/* CUT_SITE_%s */" % k, text)
     with tempfile.TemporaryDirectory(prefix="drawid-direct-") as temp:

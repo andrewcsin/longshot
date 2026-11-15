@@ -10,9 +10,10 @@ Runs tests/provoking_first_test.cpp (provoking.h's classes, needs, generic masks
 key cut from vk_draw.cpp (topology_class, pipeline_class) and draw()'s topology for a decided list, that on MoltenVK a converted draw
 is drawn with a pipeline built as a list or strip, never as a fan, and a fan drawn as it was with one built as a fan), then checks the
 source: the gates (a device with provokingVertexLast, and every device off macOS, counts and prints nothing), the counter at every
-draw site of draw(), the list decided before the pipeline and written after the admission, the report's wiring, and that the SPIR-V
-back end decorates a fragment input Flat exactly as provoking_need reads it (Info::interpolation Flat, integer input types never given
-to the fragment stage).
+draw site of draw(), the list decided before the pipeline, its room taken in the stream after the admission (none: drawn as it was,
+never left out) and written at the draw, in the recording's command buffer or the open mesh batch's segment, the report's wiring, and
+that the SPIR-V back end decorates a fragment input Flat exactly as provoking_need reads it (Info::interpolation Flat, integer input
+types never given to the fragment stage). tests/test_stream_room.py runs that path.
 
 python -I -B tests/test_provoking_first.py --headers <Vulkan-Headers/include> [--cxx c++]
 """
@@ -110,30 +111,43 @@ def check_source():
     if sites != 6 or noted != sites:
         raise SystemExit("draw(): %d census_draw sites, %d of them counted for the provoking vertex (expected 6 and 6)" % (sites, noted))
 
-    # the fix: decided only without provokingVertexLast, before the pipeline is chosen (the list's); written into the stream where the
-    # draw is recorded, after the memory admission (which may hand the draw to a new recording and stream), and drawn in its place
+    # the fix: decided only without provokingVertexLast, before the pipeline is chosen (the list's); its room taken in the stream of the
+    # recording the draw is recorded in after the memory admission (which may hand the draw to a new recording and stream), written at
+    # the draw (in the recording's command buffer or the open mesh batch's segment) and drawn in its place; never left out
     lst = function(draw_src, "ProvokingList provoking_list(VkCommandBuffer cmd, const Program& p, const DrawArgs& d, VkPrimitiveTopology topo) {",
                    "provoking_list (vk_draw.cpp)")
     if first_statement(lst) != "if (!provoking_first()) return {};":
         raise SystemExit("provoking_list: its first statement is not the provokingVertexLast gate")
     for want in ("if (d.mesh || d.indirect || d.prim == NVN_DRAW_PRIMITIVE_QUADS || d.count <= 0) return {};",
                  "if (!provoking::convertible(t)) return {};", "if (st.vk_stage == VK_SHADER_STAGE_GEOMETRY_BIT) return {};",
-                 "if (!provoking_need(p)) return {};", "if (cmd != rec_cmd || !cur) return provoking_kept(",
+                 "if (!provoking_need(p)) return {};", "if (!records_into_recording(cmd)) return provoking_kept(",
                  "if (!stream_reserve(provoking::list_bound((uint32_t)d.count) * 4, 4)) return provoking_kept(",
                  "memory_read_as_submitted(d.ibuf, l.raw.data(), l.raw.size())", "l.made = true;"):
         if want not in lst:
             raise SystemExit("provoking_list: missing %r" % want)
     if "stream_alloc(" in lst or "cur->mapped" in lst:
         raise SystemExit("provoking_list writes into the stream: before the admission, which may hand the draw to another recording")
-    wr = function(draw_src, "ProvokingWrite provoking_write(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, VkPrimitiveTopology "
-                            "topo, const ProvokingList& l) {", "provoking_write (vk_draw.cpp)")
-    for want in ("cur && cur->stream && cur->mapped && cmd == rec_cmd ? stream_alloc(provoking::list_bound(n) * 4, 4) : UINT64_MAX;",
-                 "++provoking_tally.lost;", "const uint8_t* idx = l.raw.data();",
+    records = function(draw_src, "bool records_into_recording(VkCommandBuffer cmd) {", "records_into_recording (vk_draw.cpp)")
+    for want in ("if (!cur || !cmd) return false;", "if (cmd == rec_cmd) return true;",
+                 "return b.st.open && b.primary == rec_cmd && !b.segs.empty() && cmd == b.segs.back();"):
+        if want not in records:
+            raise SystemExit("records_into_recording: missing %r (the open mesh batch's segment is the recording's)" % want)
+    room = function(draw_src, "ProvokingRoom provoking_room(VkCommandBuffer cmd, const DrawArgs& d) {", "provoking_room (vk_draw.cpp)")
+    for want in ("const bool ours = records_into_recording(cmd) && cur->stream && cur->mapped;",
+                 "ours ? stream_alloc(provoking::list_bound((uint32_t)d.count) * 4, 4) : UINT64_MAX;", "provoking_kept(d, ours ?",
+                 "return {cur->stream, at, cur->mapped + at};"):
+        if want not in room:
+            raise SystemExit("provoking_room: missing %r" % want)
+    wr = function(draw_src, "uint32_t provoking_write(const NvnState& s, const DrawArgs& d, VkPrimitiveTopology topo, const ProvokingList& l, "
+                            "const ProvokingRoom& room) {", "provoking_write (vk_draw.cpp)")
+    for want in ("uint32_t* out = reinterpret_cast<uint32_t*>(room.mapped);", "const uint8_t* idx = l.raw.data();",
                  "const bool restart = d.indexed && s.restart && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;",
-                 "w.n = (uint32_t)provoking::convert(provoking::topo_of((uint32_t)topo, false), n, src, restart, "
-                 "provoking::restart_value(d.itype),", "w.buffer = cur->stream, w.at = at;", "provoking_tally.listed++;"):
+                 "provoking::convert(provoking::topo_of((uint32_t)topo, false), n, src, restart,",
+                 "provoking::restart_value(d.itype), [&](uint32_t v) { *out++ = v; });", "provoking_tally.listed++;"):
         if want not in wr:
             raise SystemExit("provoking_write: missing %r" % want)
+    if "stream_alloc(" in wr or "cur->" in wr or "lost" in wr:
+        raise SystemExit("provoking_write takes room or can fail: the list is written into the room taken after the admission")
     if ("d.restart = !mesh && s.restart && topo != VK_PRIMITIVE_TOPOLOGY_POINT_LIST && topo != VK_PRIMITIVE_TOPOLOGY_LINE_LIST &&\n"
             "                topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && topo != VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;") not in draw_src:
         raise SystemExit("dynamic_state's primitive restart rule changed: provoking_write's restart must follow it")
@@ -150,21 +164,33 @@ def check_source():
                                   "topo, const uint8_t color_types[8]) {", "graphics_pipeline (vk_draw.cpp)")
     if "(uint64_t)pipeline_class(topo) << 8" not in key or "const int topo_c = pipeline_class(topo);" not in graphics:
         raise SystemExit("the pipeline a converted draw binds is not keyed by pipeline_class (FanKey)")
-    branch = body[body.find("} else if (pv.made) {"):body.find("} else if (d.indexed) {", body.find("} else if (pv.made) {"))]
-    for want in ("const ProvokingWrite pw = provoking_write(cmd, s, d, game_topo, pv);\n        if (!pw.buffer) SKIP_HERE();",
-                 "bind_index(cmd, pw.buffer, pw.at, VK_INDEX_TYPE_UINT32);",
-                 "drawid_direct::indexed(pw.n, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : d.first,",
+    branch = body[body.find("} else if (room) {"):body.find("} else if (d.indexed) {", body.find("} else if (room) {"))]
+    for want in ("const uint32_t n = provoking_write(s, d, game_topo, pv, room);",
+                 "bind_index(cmd, room.buffer, room.at, VK_INDEX_TYPE_UINT32);",
+                 "drawid_direct::indexed(n, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : d.first,",
                  "if (!drawid_indirect(cmd, p, topo, rv)) vkCmdDrawIndexed(cmd, rv.w[0], rv.w[1], rv.w[2], (int32_t)rv.w[3], rv.w[4]);"):
         if not branch or want not in branch:
             raise SystemExit("draw(): the list's draw is missing %r" % want)
-    if body.find("} else if (pv.made) {") < body.find("if (d.indirect) {"):
+    if "SKIP_HERE()" in branch:
+        raise SystemExit("draw(): the list's draw can be left out")
+    if body.find("} else if (room) {") < body.find("if (d.indirect) {"):
         raise SystemExit("draw(): the list's draw is not among the direct draws")
     # (the draw's own admission, after its pipeline: the last place its recording can change; the one at draw()'s start admits the
-    # mesh conversion's records)
+    # mesh conversion's records). The list's room is taken right after it, before the segmented variant, the descriptors' uploads and
+    # the open mesh batch's segment; none: the game's topology and its pipeline, drawn as it was
     admit = body.find("cmd = replay_admit(cmd, dl.data(), dl.size());")
-    if (not (0 <= admit < body.find("provoking_write(")) or body.count("provoking_write(") != 1 or
-            body.rfind("replay_admit(") != admit + len("cmd = ") or body.find("replay_handoff_cmd(", admit) >= 0):
-        raise SystemExit("draw(): the list is not written once, after the memory admission")
+    taken = body.find("const ProvokingRoom room = pv.made ? provoking_room(cmd, d) : ProvokingRoom{};")
+    kept = body.find("    if (pv.made && !room) {\n        topo = game_topo;\n        pe = graphics_pipeline(plain, s, at, topo, types);\n"
+                     "        if (!pe->ready.load(std::memory_order_acquire)) wait_for(pe->ready);\n        pl = pe->pipeline;\n")
+    if (not (0 <= admit < taken < kept < body.find("if (seg_variants_on()) {") < body.find("build_descriptors(s, p);") <
+             body.find("cmd = mesh_batch_cmd(cmd);") < body.find("provoking_write(")) or body.count("provoking_room(") != 1 or
+            body.count("provoking_write(") != 1 or body.rfind("replay_admit(") != admit + len("cmd = ") or
+            body.find("replay_handoff_cmd(", admit) >= 0):
+        raise SystemExit("draw(): the list's room is not taken once, right after the memory admission, and written at the draw")
+    if "if (d.indexed && d.itype == 0 && !d.mesh && !room && d.prim != NVN_DRAW_PRIMITIVE_QUADS)" not in body:
+        raise SystemExit("draw(): a draw drawn as it was (no list) is not widened at the draw as other 8-bit draws are")
+    if "left out, no room" in draw_src or "provoking_tally.lost" in draw_src:
+        raise SystemExit("vk_draw.cpp: a provoking-vertex draw can still be left out for want of stream room")
 
     # the mesh fallback, with MeshCountDraws (MeshProvoking): decided in fallback_record after its buffers, only without
     # provokingVertexLast on macOS (provoking_first); its commands (a single draw's header, a count draw's maxDrawCount in the

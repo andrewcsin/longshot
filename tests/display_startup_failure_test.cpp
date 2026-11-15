@@ -149,6 +149,15 @@ static int chose_driver;
             "Vulkan driver chosen before longshot_env.txt or after display or game work began");
     ++chose_driver;
 }
+// Darwin's main hands RX_VK_METAL_CACHE_DIR to Metal after longshot_env.txt (which may set it) and the driver's choice, and
+// before SDL is loaded, a window is made or any thread starts: Metal fixes its shader cache's folder on its first use, and with
+// a window that came before the renderer (host/posix/darwin_metal_cache.h, start #35)
+static int asked_metal_cache;
+[[maybe_unused]] static void hos_darwin_metal_cache_ask() {   // (unused by a main that never asks: the require below fails)
+    require(env_loads == 1 && chose_driver == 1 && !loads && !inits && !threads && !windows && !offscreen,
+            "Metal's shader cache folder asked before longshot_env.txt or the driver's choice, or after SDL, display or game work began");
+    ++asked_metal_cache;
+}
 #endif
 
 #include "display_startup_actual.inc"
@@ -192,6 +201,7 @@ int main(int argc, char** argv) {
         require(kept_startup == 1 && kept_argc == app_argc && kept_argv == app_argv && kept_envp == environ,
                 "startup command and environment not kept once, before startup");
         require(chose_driver == 1, "packaged Vulkan driver not chosen once at startup");
+        require(asked_metal_cache == 1, "Metal's shader cache folder not asked once at startup");
 #endif
         if (mode == "load_failure" || mode == "init_failure" || mode == "window_failure") {
             require(status == 1, "unexpected display failure did not exit nonzero");

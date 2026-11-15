@@ -1,18 +1,20 @@
-"""macOS: Metal's shader cache in the folder RX_VK_METAL_CACHE_DIR names (gpu/vk/metal_cache.h), without a GPU, Metal or game.
+"""macOS: Metal's shader cache in the folder RX_VK_METAL_CACHE_DIR names (host/posix/darwin_metal_cache.h), without a GPU,
+Metal or game.
 
-The renderer's own load_global() (gpu/vk/vk_main.cpp, its macOS branch) and the real metal_cache.h are compiled against
-made-up Metal and CoreFoundation calls and a made-up host library loader, on any OS. Checked:
-- the folder is handed to MTLSetShaderCachePath before the Vulkan library is loaded (Metal fixes its folder on first use),
-  with a CFString that is released, and the check after the device says whether Metal took it;
-- unset or empty: nothing is looked at, loaded, called or logged, and the library is loaded as before;
+The host's own ask and check (host/posix/darwin_vulkan.c) and the real header are compiled against made-up Metal and
+CoreFoundation calls, on any OS; the header and those functions are also compiled as C, as the host builds them. Checked:
+- the folder is handed to MTLSetShaderCachePath with a CFString that is released, and the check says whether Metal took it;
+- unset or empty: nothing is looked at, loaded, called or logged;
 - a relative or too long path, a folder that does not exist, Metal or CoreFoundation not loading, each missing symbol, and a
-  folder Metal had already chosen are each logged as NOT applied, and the library is loaded as before;
-- the source: the header is included and both calls are made on macOS only (the other platforms' text has none of it),
-  the check comes after create_device, and docs/development.md has the switch's row.
+  folder Metal had already chosen are each logged as NOT applied;
+- the source: main() asks after longshot_env.txt and the driver's choice and before SDL's display or any thread (Metal fixes
+  its folder on first use, and with a window that came before the renderer: start #35), on macOS only; the renderer no
+  longer asks, and has the host check after create_device through MkwVkHost.metal_cache_check (macOS API 27), which
+  host/rx_backend.c wires; docs/development.md has the switch's row.
 
-    python -I -B tests/test_metal_cache_dir.py --cxx clang++ --headers <Vulkan-Headers/include> [--source <tree>]
+    python -I -B tests/test_metal_cache_dir.py --cxx clang++ [--source <tree>]
 
---source <tree> runs it on another checkout: on one from before the switch it fails.
+--source <tree> runs it on another checkout: on one from before the host asked (79e2e006) it fails.
 """
 import argparse
 from pathlib import Path
@@ -21,14 +23,16 @@ import subprocess
 import sys
 import tempfile
 
-RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
+RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
-CALL = "metal_cache_asked = metal_cache::ask(metal_cache::system(), mkwvk::logf);"
-CHECK = "metal_cache::check(vkx::metal_cache_asked, mkwvk::logf);"
+ASK = "hos_darwin_metal_cache_ask();"
+CHECK = "host->metal_cache_check();"
+SLOT = "void (*metal_cache_check)(void);"
+HOST_START = "static DarwinMetalCacheAsked metal_cache_asked;"
 
 
-def block(text, marker):
-    start = text.index(marker)
+def block(text, marker, last=False):
+    start = text.rindex(marker) if last else text.index(marker)
     at = text.index("{", start) + 1
     depth = 1
     while depth:
@@ -69,38 +73,68 @@ def select(text, apple, windows=False):
     return "".join(out)
 
 
+def host_code(root):
+    """The host's ask and check, as host/posix/darwin_vulkan.c has them"""
+    text = (root / "host/posix/darwin_vulkan.c").read_text(encoding="utf-8")
+    start = text.index(HOST_START)
+    end = text.index("void hos_darwin_metal_cache_check(void) {")
+    return text[start:end] + block(text[end:], "void hos_darwin_metal_cache_check(void) {") + "\n"
+
+
 def check_source(root):
-    main = (root / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8")
     failures = []
-    if not (root / "gpu/vk/metal_cache.h").is_file():
-        failures.append("gpu/vk/metal_cache.h is missing")
+    if not (root / "host/posix/darwin_metal_cache.h").is_file():
+        return ["host/posix/darwin_metal_cache.h is missing"]
+    vulkan = (root / "host/posix/darwin_vulkan.c").read_text(encoding="utf-8")
+    if '#include "darwin_metal_cache.h"' not in vulkan or HOST_START not in vulkan:
+        failures.append("host/posix/darwin_vulkan.c does not keep what it asked (darwin_metal_cache.h)")
+    host = (root / "host/hos_main.c").read_text(encoding="utf-8")
+    main = block(host, "int main(int argc, char **argv)", last=True)   # (the POSIX one: Windows' comes first)
     apple = select(main, True)
-    if '#include "metal_cache.h"' not in apple:
-        failures.append("vk_main.cpp does not include metal_cache.h on macOS")
+    if ASK not in apple:
+        failures.append("main() does not call on macOS: " + ASK)
+    else:
+        at = apple.index(ASK)
+        if not apple.index("load_longshot_env();") < apple.index("hos_darwin_vulkan_choose_driver();") < at:
+            failures.append("main() asks Metal before longshot_env.txt (which may set the switch) or before the driver's choice")
+        for later in ("hos_display_init()", "CreateThread(", "hos_display_loop()"):
+            if later in apple and apple.index(later) < at:
+                failures.append("main() asks Metal after " + later + ": SDL's window or another thread may have used Metal")
     if any("metal_cache" in select(main, False, windows) for windows in (False, True)):
-        failures.append("the Windows or Linux text of vk_main.cpp mentions metal_cache: it must be macOS only")
-    load = select(block(main, "bool load_global()"), True)
-    if CALL not in load:
-        failures.append("load_global's macOS branch does not call: " + CALL)
-    elif load.index(CALL) > load.index("mkwvk::host->vulkan_library()"):
-        failures.append("load_global asks Metal after the Vulkan library is loaded")
-    init = block(main, "const MkwVkRenderer* mkwvk_init(")
+        failures.append("main()'s Windows or Linux text mentions metal_cache: it must be macOS only")
+    vk = (root / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8")
+    if "metal_cache.h" in vk or "metal_cache::" in vk or "metal_cache_asked" in vk:
+        failures.append("vk_main.cpp still asks Metal itself: the host asks, before SDL's window")
+    if (root / "gpu/vk/metal_cache.h").exists():
+        failures.append("gpu/vk/metal_cache.h is still there: the host's header is host/posix/darwin_metal_cache.h")
+    init = block(vk, "static const MkwVkRenderer* init_body(const MkwVkHost* h) {")   # (main moved mkwvk_init's work here)
     init_apple = select(init, True)
     if CHECK not in init_apple:
-        failures.append("mkwvk_init does not call on macOS: " + CHECK)
+        failures.append("init_body does not call on macOS: " + CHECK)
     elif not init_apple.index("if (!create_device())") < init_apple.index(CHECK):
-        failures.append("mkwvk_init checks Metal's folder before the device is made")
+        failures.append("init_body checks Metal's folder before the device is made")
     if "metal_cache" in select(init, False):
-        failures.append("mkwvk_init's non-macOS text mentions metal_cache")
+        failures.append("init_body's non-macOS text mentions metal_cache")
+    api = (root / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
+    version = re.search(r"#define MKWVK_API_VERSION (\d+)", select(api, True))
+    if SLOT not in select(api, True) or "metal_cache" in select(api, False):
+        failures.append("vk_api.h has no macOS-only MkwVkHost slot: " + SLOT)
+    elif not version or int(version.group(1)) < 27:
+        failures.append("vk_api.h's macOS MKWVK_API_VERSION was not raised to 27 for the slot")
+    backend = (root / "host/rx_backend.c").read_text(encoding="utf-8")
+    table = block(backend, "static const MkwVkHost vk_host =")
+    if "hos_darwin_metal_cache_check" not in select(table, True) or "metal_cache" in select(table, False):
+        failures.append("host/rx_backend.c does not give the renderer hos_darwin_metal_cache_check on macOS only")
     docs = (root / "docs/development.md").read_text(encoding="utf-8")
-    if not re.search(r"^\| `RX_VK_METAL_CACHE_DIR=<folder>` \| macOS only", docs, re.M):
+    row = re.search(r"^\| `RX_VK_METAL_CACHE_DIR=<folder>` \| macOS only.*$", docs, re.M)
+    if not row:
         failures.append("docs/development.md has no RX_VK_METAL_CACHE_DIR row")
-    return failures, main
+    elif "before SDL is loaded and makes the window" not in row.group(0):
+        failures.append("the docs row does not say the folder is asked for before SDL makes the window")
+    return failures
 
 
 FIXTURE = r'''
-#define VK_NO_PROTOTYPES
-#include <vulkan/vulkan.h>
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
@@ -109,7 +143,7 @@ FIXTURE = r'''
 #include <set>
 #include <string>
 #include <vector>
-#include "metal_cache.h"
+#include "darwin_metal_cache.h"
 
 static int failures;
 static void expect(bool ok, const char* why) { if (!ok) { std::printf("FAIL: %s\n", why); failures++; } }
@@ -157,11 +191,11 @@ static const char* fake_env(const char* name) {
     auto it = env.find(name);
     return it == env.end() ? nullptr : it->second.c_str();
 }
-static bool fake_is_dir(const char* path) { events.push_back(std::string("is_dir:") + path); return dirs.count(path) != 0; }
+static int fake_is_dir(const char* path) { events.push_back(std::string("is_dir:") + path); return dirs.count(path) != 0; }
 static void* fake_open(const char* path) {
     events.push_back(std::string("open:") + path);
-    if (!std::strcmp(path, metal_cache::kMetal)) return metal_loads ? &metal_token : nullptr;
-    if (!std::strcmp(path, metal_cache::kCoreFoundation)) return cf_loads ? &cf_token : nullptr;
+    if (!std::strcmp(path, DARWIN_METAL_CACHE_METAL)) return metal_loads ? &metal_token : nullptr;
+    if (!std::strcmp(path, DARWIN_METAL_CACHE_CF)) return cf_loads ? &cf_token : nullptr;
     return nullptr;
 }
 static void* fake_symbol(void* library, const char* name) {
@@ -175,49 +209,21 @@ static void* fake_symbol(void* library, const char* name) {
         if (!std::strcmp(s.name, name)) return s.library == library ? s.fn : nullptr;
     return nullptr;
 }
-static metal_cache::Calls fake_calls() { return metal_cache::Calls{fake_env, fake_is_dir, fake_open, fake_symbol}; }
+static DarwinMetalCacheCalls fake_calls() { return DarwinMetalCacheCalls{fake_env, fake_is_dir, fake_open, fake_symbol}; }
+static void hos_log(const char* fmt, ...) {
+    char b[4096]; va_list a; va_start(a, fmt); std::vsnprintf(b, sizeof b, fmt, a); va_end(a); logs.emplace_back(b);
+}
 
-// ---- what load_global uses besides ----
-using HMODULE = void*;
-namespace mkwvk {
-static void logf(const char* fmt, ...) {
-    char b[2048]; va_list a; va_start(a, fmt); std::vsnprintf(b, sizeof b, fmt, a); va_end(a); logs.emplace_back(b);
-}
-static bool library_loads = true;
-static int library_token;
-static void* vulkan_library() { events.emplace_back("load"); return library_loads ? &library_token : nullptr; }
-static struct { void* (*vulkan_library)(); } host_data{vulkan_library}, *host = &host_data;
-}  // namespace mkwvk
-static VkResult VKAPI_PTR fake_create(const VkInstanceCreateInfo*, const VkAllocationCallbacks*, VkInstance*) { return VK_SUCCESS; }
-static VkResult VKAPI_PTR fake_enumerate(const char*, uint32_t* n, VkExtensionProperties*) { *n = 0; return VK_SUCCESS; }
-static VkResult VKAPI_PTR fake_version(uint32_t* v) { *v = VK_API_VERSION_1_3; return VK_SUCCESS; }
-static PFN_vkVoidFunction VKAPI_PTR fake_gipa(VkInstance, const char* name) {
-    if (!std::strcmp(name, "vkCreateInstance")) return (PFN_vkVoidFunction)fake_create;
-    if (!std::strcmp(name, "vkEnumerateInstanceExtensionProperties")) return (PFN_vkVoidFunction)fake_enumerate;
-    if (!std::strcmp(name, "vkEnumerateInstanceVersion")) return (PFN_vkVoidFunction)fake_version;
-    return nullptr;
-}
-static void* GetProcAddress(HMODULE, const char* name) {
-    events.push_back(std::string("proc:") + name);
-    return !std::strcmp(name, "vkGetInstanceProcAddr") ? (void*)fake_gipa : nullptr;
-}
-#define VKX_GLOBAL(X) X(vkCreateInstance) X(vkEnumerateInstanceExtensionProperties) X(vkEnumerateInstanceVersion)
-namespace vkx {
-#define VKX_DEFINE(f) static PFN_##f f;
-VKX_GLOBAL(VKX_DEFINE)
-#undef VKX_DEFINE
-static PFN_vkGetInstanceProcAddr get_instance_proc;
-static metal_cache::Asked metal_cache_asked;
-@@LOAD_GLOBAL@@
-}  // namespace vkx
+// ---- the host's own code (host/posix/darwin_vulkan.c) ----
+@@HOST@@
 
 // ---- the cases ----
 static const std::string kDir = "/runs/r1/cache/metal";
 static void reset() {
     events.clear(), logs.clear(), env.clear(), dirs.clear(), missing.clear();
-    metal_loads = cf_loads = mkwvk::library_loads = true, metal_locked = false, metal_folder.clear();
+    metal_loads = cf_loads = true, metal_locked = false, metal_folder.clear();
     strings_made = strings_released = 0;
-    vkx::metal_cache_asked = metal_cache::Asked{};
+    std::memset(&metal_cache_asked, 0, sizeof metal_cache_asked);
 }
 static long at(const std::string& event) {
     auto it = std::find(events.begin(), events.end(), event);
@@ -227,33 +233,27 @@ static bool any(const char* prefix) {
     return std::any_of(events.begin(), events.end(), [&](const std::string& e) { return e.rfind(prefix, 0) == 0; });
 }
 static bool logged(const std::string& text) { return std::find(logs.begin(), logs.end(), text) != logs.end(); }
-static bool logged_prefix(const std::string& text) {
-    return std::any_of(logs.begin(), logs.end(), [&](const std::string& l) { return l.rfind(text, 0) == 0; });
-}
 static const std::string kNot = "vk: RX_VK_METAL_CACHE_DIR NOT applied: ";
 static const std::string kStays = "; Metal's shader cache stays where Metal puts it";
 
-static void untouched(const char* what) {   // (as without the switch: the library loaded, nothing of Metal's touched)
+static void untouched(const char* what) {   // (as without the switch: nothing of Metal's touched)
     char why[256];
-    std::snprintf(why, sizeof why, "%s: the Vulkan library is loaded as before", what);
-    expect(vkx::vkCreateInstance != nullptr && at("load") >= 0, why);
     std::snprintf(why, sizeof why, "%s: MTLSetShaderCachePath is not called", what);
     expect(!any("set:"), why);
     std::snprintf(why, sizeof why, "%s: every string made is released", what);
     expect(strings_made == strings_released, why);
     std::snprintf(why, sizeof why, "%s: the check after the device does nothing", what);
     const size_t before = logs.size();
-    expect(!metal_cache::check(vkx::metal_cache_asked, mkwvk::logf) && logs.size() == before && !any("get"), why);
+    hos_darwin_metal_cache_check();
+    expect(logs.size() == before && !any("get"), why);
 }
 
-static void refused(const char* what, const std::string& reason, bool loaded) {
+static void refused(const char* what, const std::string& reason) {
     char why[256];
     std::snprintf(why, sizeof why, "%s: logged as NOT applied, once", what);
     const bool ok = logs.size() == 1 && logs[0] == kNot + reason + kStays;
     if (!ok) for (const std::string& l : logs) std::printf("  log: %s\n", l.c_str());
     expect(ok, why);
-    std::snprintf(why, sizeof why, "%s: load_global's result is as without the switch", what);
-    expect(loaded, why);
 }
 
 int main() {
@@ -261,12 +261,9 @@ int main() {
     for (const char* value : {static_cast<const char*>(nullptr), ""}) {
         reset();
         if (value) env["RX_VK_METAL_CACHE_DIR"] = value;
-        const bool loaded = vkx::load_global();
-        expect(loaded, value ? "empty: load_global succeeds" : "unset: load_global succeeds");
-        expect(!any("is_dir:") && !any("open:") && !any("symbol:") && !any("make") && logs.empty(),
+        hos_darwin_metal_cache_ask();
+        expect(events.empty() && logs.empty(),
                value ? "empty: nothing is looked at, loaded or logged" : "unset: nothing is looked at, loaded or logged");
-        expect(events.size() >= 2 && events[0] == "load" && events[1] == "proc:vkGetInstanceProcAddr",
-               "unset/empty: the events are the library's alone, as before");
         untouched(value ? "empty" : "unset");
     }
 
@@ -274,19 +271,19 @@ int main() {
     reset();
     env["RX_VK_METAL_CACHE_DIR"] = kDir;
     dirs.insert(kDir);
-    expect(vkx::load_global(), "set: load_global succeeds");
+    hos_darwin_metal_cache_ask();
     expect(at("set:" + kDir) >= 0, "set: MTLSetShaderCachePath gets the folder");
-    expect(at("set:" + kDir) < at("load"), "set: MTLSetShaderCachePath is called before the Vulkan library is loaded");
-    expect(at("open:" + std::string(metal_cache::kMetal)) >= 0 && at("open:" + std::string(metal_cache::kMetal)) < at("load"),
-           "set: Metal is opened before the library");
-    expect(at("make") < at("set:" + kDir) && at("set:" + kDir) < at("release") && at("release") < at("load"),
-           "set: the CFString is made, handed over, released, then the library is loaded");
+    expect(at("open:" + std::string(DARWIN_METAL_CACHE_METAL)) >= 0 && at("open:" + std::string(DARWIN_METAL_CACHE_METAL)) < at("set:" + kDir),
+           "set: Metal is opened before the call");
+    expect(at("make") < at("set:" + kDir) && at("set:" + kDir) < at("release"), "set: the CFString is made, handed over, released");
     expect(strings_made == 1 && strings_released == 1, "set: one string, released");
+    expect(!any("get"), "set: the ask does not read Metal's folder (MTLGetShaderCachePath keeps its first answer)");
     expect(logs.size() == 1 && logs[0] == "vk: Metal shader cache: asked for " + kDir +
                                               " (RX_VK_METAL_CACHE_DIR, before the Vulkan library is loaded)",
            "set: the ask is logged");
-    expect(metal_cache::check(vkx::metal_cache_asked, mkwvk::logf), "set: the check after the device finds Metal took it");
-    expect(logged("vk: Metal shader cache: " + kDir + " (MTLGetShaderCachePath, as RX_VK_METAL_CACHE_DIR asked)"),
+    logs.clear();
+    hos_darwin_metal_cache_check();
+    expect(logs.size() == 1 && logged("vk: Metal shader cache: " + kDir + " (MTLGetShaderCachePath, as RX_VK_METAL_CACHE_DIR asked)"),
            "set: the check logs the folder in use");
     expect(strings_released == 1, "set: Metal's own string is not released");
 
@@ -302,17 +299,21 @@ int main() {
         reset();
         env["RX_VK_METAL_CACHE_DIR"] = b.value;
         if (b.exists) dirs.insert(b.value);
-        const bool loaded = vkx::load_global();
-        refused(b.what, b.reason, loaded);
+        hos_darwin_metal_cache_ask();
+        refused(b.what, b.reason);
         expect(!any("open:") && !any("symbol:"), "refused before Metal: nothing is loaded");
         untouched(b.what);
     }
-    reset();   // (1023 bytes is Metal's limit, and allowed)
+    reset();   // (1023 bytes is Metal's limit, and allowed; the check compares all of it)
     const std::string longest = "/" + std::string(1022, 'd');
     env["RX_VK_METAL_CACHE_DIR"] = longest;
     dirs.insert(longest);
-    vkx::load_global();
-    expect(at("set:" + longest) >= 0 && at("set:" + longest) < at("load"), "1023 bytes: asked before the library");
+    hos_darwin_metal_cache_ask();
+    expect(at("set:" + longest) >= 0, "1023 bytes: asked");
+    logs.clear();
+    hos_darwin_metal_cache_check();
+    expect(logs.size() == 1 && logged("vk: Metal shader cache: " + longest + " (MTLGetShaderCachePath, as RX_VK_METAL_CACHE_DIR asked)"),
+           "1023 bytes: the check finds Metal took it");
 
     // Metal or CoreFoundation not loading, a symbol missing
     struct Lib { const char* what; bool metal, cf; const char* gone; std::string reason; };
@@ -331,21 +332,21 @@ int main() {
         dirs.insert(kDir);
         metal_loads = l.metal, cf_loads = l.cf;
         if (l.gone) missing.insert(l.gone);
-        const bool loaded = vkx::load_global();
-        refused(l.what, l.reason, loaded);
+        hos_darwin_metal_cache_ask();
+        refused(l.what, l.reason);
         untouched(l.what);
     }
 
-    // Metal had chosen its folder already: the call is ignored, and the check after the device says so
-    for (const char* chosen : {"/var/folders/xx/yy/C/com.apple.metal", ""}) {
+    // Metal had chosen its folder already (start #35: SDL's window first): the call is ignored, and the check says so
+    for (const char* chosen : {"/var/folders/xx/yy/C//com.apple.metal", ""}) {
         reset();
         env["RX_VK_METAL_CACHE_DIR"] = kDir;
         dirs.insert(kDir);
         metal_locked = true, metal_folder = chosen;
-        expect(vkx::load_global(), "already chosen: load_global succeeds");
-        expect(at("set:" + kDir) >= 0 && at("set:" + kDir) < at("load"), "already chosen: still asked before the library");
+        hos_darwin_metal_cache_ask();
+        expect(at("set:" + kDir) >= 0, "already chosen: still asked");
         logs.clear();
-        expect(!metal_cache::check(vkx::metal_cache_asked, mkwvk::logf), "already chosen: the check reports the mismatch");
+        hos_darwin_metal_cache_check();
         const std::string used = *chosen ? chosen : "(none)";
         const std::string want = kNot + "Metal's shader cache is " + used + ", not " + kDir +
                                  " (Metal chose its folder before the switch was applied): this start compiles without it";
@@ -354,17 +355,28 @@ int main() {
         expect(strings_made == strings_released, "already chosen: every string made is released");
     }
 
-    // the library itself failing is as before: asked first, then load_global fails
-    reset();
-    env["RX_VK_METAL_CACHE_DIR"] = kDir;
-    dirs.insert(kDir);
-    mkwvk::library_loads = false;
-    expect(!vkx::load_global(), "no Vulkan library: load_global fails as before");
-    expect(at("set:" + kDir) >= 0 && at("set:" + kDir) < at("load"), "no Vulkan library: Metal was asked before the attempt");
-
-    if (!failures) std::puts("PASS: RX_VK_METAL_CACHE_DIR: asked before the Vulkan library, checked after the device; unset, "
-                             "refused, missing and mismatched cases each leave the start as without it");
+    if (!failures) std::puts("PASS: RX_VK_METAL_CACHE_DIR: asked by the host, checked after the device; unset, refused, missing and "
+                             "mismatched cases each leave the start as without it");
     return failures != 0;
+}
+'''
+
+C_FIXTURE = r'''
+#include <stdarg.h>
+#include <string.h>
+void hos_log(const char *format, ...);
+#include "darwin_metal_cache.h"
+@@SYSTEM@@
+@@HOST@@
+'''
+
+C_SYSTEM = r'''
+static const char *no_env(const char *name) { (void)name; return NULL; }
+static DarwinMetalCacheCalls fake_calls(void) {
+    DarwinMetalCacheCalls c;
+    memset(&c, 0, sizeof c);
+    c.env = no_env;
+    return c;
 }
 '''
 
@@ -373,21 +385,31 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--source", type=Path, default=ROOT)
     ap.add_argument("--cxx", default="clang++")
-    ap.add_argument("--headers", type=Path, required=True)
     args = ap.parse_args()
     root = args.source.resolve()
-    failures, main_text = check_source(root)
+    failures = check_source(root)
     if failures:
         raise SystemExit("FAIL:\n  " + "\n  ".join(failures))
-    load = select(block(main_text, "bool load_global()"), True).replace("metal_cache::system()", "fake_calls()")
+    host = host_code(root)
+    fake_host = host.replace("darwin_metal_cache_system()", "fake_calls()")
     with tempfile.TemporaryDirectory(prefix="metal-cache-dir-") as folder:
         tmp = Path(folder)
+        target = ["-mmacosx-version-min=14.4"] if sys.platform == "darwin" else []
+        # (as C, the way the host builds it; on macOS with the real Metal and CoreFoundation lookups)
+        c_src = tmp / "host.c"
+        apple = sys.platform == "darwin"
+        c_src.write_text(C_FIXTURE.replace("@@SYSTEM@@", "" if apple else C_SYSTEM)
+                         .replace("@@HOST@@", host if apple else fake_host), encoding="utf-8")
+        command = [args.cxx, "-x", "c", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsyntax-only",
+                   "-I" + str(root / "host/posix"), str(c_src)] + target
+        r = subprocess.run(command, capture_output=True, text=True, timeout=120)
+        if r.returncode:
+            print(r.stdout + r.stderr)
+            raise SystemExit("FAIL: the header and the host's ask and check do not compile as C")
         src, exe = tmp / "fixture.cpp", tmp / "fixture"
-        src.write_text(FIXTURE.replace("@@LOAD_GLOBAL@@", load), encoding="utf-8")
+        src.write_text(FIXTURE.replace("@@HOST@@", fake_host), encoding="utf-8")
         command = [args.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                   "-Wno-missing-field-initializers", "-I" + str(args.headers), "-I" + str(root / "gpu/vk"), str(src), "-o", str(exe)]
-        if sys.platform == "darwin":
-            command.append("-mmacosx-version-min=14.4")
+                   "-Wno-missing-field-initializers", "-I" + str(root / "host/posix"), str(src), "-o", str(exe)] + target
         r = subprocess.run(command, capture_output=True, text=True, timeout=300)
         if r.returncode:
             print(r.stdout + r.stderr)
@@ -396,7 +418,8 @@ def main():
         print(r.stdout, end="")
         if r.returncode:
             raise SystemExit("FAIL: the fixture reported failures")
-    print("ok: source: macOS only, the check after create_device, the docs row")
+    print("ok: source: asked in main() after longshot_env.txt and the driver's choice, before SDL's display and any thread, "
+          "macOS only; checked through MkwVkHost.metal_cache_check after create_device; the docs row")
 
 
 if __name__ == "__main__":

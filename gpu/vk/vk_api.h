@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 50   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: macOS Vulkan library and SDL instance extensions; 50: macOS guest import pins and backing generation) */
+#define MKWVK_API_VERSION 51   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: macOS Vulkan library and SDL instance extensions; 50: macOS guest import pins and backing generation; 51: macOS Metal cache folder asked at the host's start) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -410,6 +410,9 @@ typedef struct MkwVkHost {
     /* (macOS version 50) A number for guest offsets [lo, hi) that changes whenever the host replaces pages there or
        changes their protection (host/posix/darwin_guest_mem.c): a refused import is asked again only once it changed. */
     uint64_t (*guest_backing_generation)(uint64_t lo, uint64_t hi);
+    /* (macOS version 51) RX_VK_METAL_CACHE_DIR: the host asked Metal for that folder at its start, before anything used Metal
+       (host/posix/darwin_metal_cache.h); called once the device is made, it logs whether Metal took it */
+    void (*metal_cache_check)(void);
 #endif
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */

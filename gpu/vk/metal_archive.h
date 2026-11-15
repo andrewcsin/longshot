@@ -2,12 +2,12 @@
 // so that a warm start compiles no pipeline an earlier start compiled. Apart from Vulkan, so that tests/test_metal_archive.py
 // can run it with made-up Metal calls.
 //
-// Why: Metal's own shader cache (RX_VK_METAL_CACHE_DIR, metal_cache.h) is two files, functions.data and libraries.data, and in
-// every run measured here each stopped growing at about 1 GiB: once a start has filled them, the pipelines it compiles after
-// that are not kept, and the next start compiles them again (observed only: Apple documents neither the size nor which entries
-// are kept). The game needs more than that, so on an M4 Max (macOS 26.7.1 25G241, MoltenVK 1.4.2) both files stopped growing
-// in the first minute of runs #17 and #18, and the large compute programs, compiled last, were compiled again on every start
-// (reports/2026-11-14-metal-cache2.md).
+// Why: Metal's own shader cache (RX_VK_METAL_CACHE_DIR, darwin_metal_cache.h) is two files, functions.data and
+// libraries.data, and in every run measured here each stopped growing at about 1 GiB: once a start has filled them, the
+// pipelines it compiles after that are not kept, and the next start compiles them again (observed only: Apple documents neither
+// the size nor which entries are kept). The game needs more than that, so on an M4 Max (macOS 26.7.1 25G241, MoltenVK 1.4.2)
+// both files stopped growing in the first minute of runs #17 and #18, and the large compute programs, compiled last, were
+// compiled again on every start (reports/2026-11-14-metal-cache2.md).
 //
 // A binary archive (MTLBinaryArchive, public since macOS 11) is a file of compiled pipelines that the app owns, with no size
 // limit (WWDC20 10615), looked up through a descriptor's binaryArchives and written with serializeToURL:. MoltenVK 1.4.2 makes

@@ -51,7 +51,7 @@ BEGIN = "metal_archive::begin(vkx::metal_archives, mkwvk::logf, vkx::metal_archi
 GATE = ("static const metal_archive::Gate metal_archive_gate{\n    [] { return mkwvk::compile_board().giants(); },\n"
         "    [] { return __atomic_load_n(&mkwvk::presents_now, __ATOMIC_RELAXED) > 0; }};")
 CLOSE = "vkx::metal_archives.close();"
-CACHE_CHECK = "metal_cache::check(vkx::metal_cache_asked, mkwvk::logf);"
+CACHE_CHECK = "host->metal_cache_check();"
 
 
 def block(text, marker):

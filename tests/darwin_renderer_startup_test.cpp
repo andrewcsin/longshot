@@ -99,6 +99,8 @@ static void hos_posix_guest_import_unpin(uint64_t lo, uint64_t hi) {
 }
 static uint64_t wired_generation_lo, wired_generation_hi;
 static uint64_t hos_posix_guest_backing_generation(uint64_t lo, uint64_t hi) { wired_generation_lo = lo, wired_generation_hi = hi; return 7; }
+static unsigned wired_metal_checks;
+static void hos_darwin_metal_cache_check() { ++wired_metal_checks; }
 #include "host_wiring.inc"
 
 static void no_resources() {
@@ -108,12 +110,14 @@ static void no_resources() {
     for (const Frame& f : frames) check(!f.pool && !f.cmd && !f.done && !f.acquired, "failed startup retained frame handles");
 }
 static void run_startup() {
-    check(vk_host.version == 26 && sizeof(MkwVkHost) == 408, "Apple host table not at exact API26 layout");
+    check(vk_host.version == 27 && sizeof(MkwVkHost) == 416, "Apple host table not at exact API27 layout");
     check(vk_host.guest_import_pin(0x7f12340000ull, 0x7f12348000ull) == 1, "host table did not call its real pin provider slot");
     vk_host.guest_import_unpin(0x7f12340000ull, 0x7f12348000ull);
     check(wired_pins == 1 && wired_unpins == 1, "pin/unpin wiring duplicated or skipped a call");
     check(vk_host.guest_backing_generation(0x7f12340000ull, 0x7f13340000ull) == 7 && wired_generation_lo == 0x7f12340000ull &&
               wired_generation_hi == 0x7f13340000ull, "host table did not call its real backing generation slot");
+    vk_host.metal_cache_check();
+    check(wired_metal_checks == 1, "host table did not call its real Metal cache check slot");
     memory_allowed = false; check(!replay_start(), "startup ignored memory admission failure"); no_resources(); memory_allowed = true;
     fail_at = 0; call_count = 0; check(replay_start(), "valid startup failed");
     const unsigned sites = call_count;
@@ -131,7 +135,7 @@ static void run_startup() {
     fail_at = 0; call_count = 0; parallel = 0;
     check(replay_start() && command_buffers.size() == 99, "serial startup changed or made parallel-only pools");
     replay_start_rollback(); no_resources();
-    std::printf("PASS: %u exact startup allocation failures, Apple26 typed host callback wiring, serial/parallel resources and rollback; no Vulkan driver\n", injected);
+    std::printf("PASS: %u exact startup allocation failures, Apple27 typed host callback wiring, serial/parallel resources and rollback; no Vulkan driver\n", injected);
 }
 } // namespace mkwvk
 

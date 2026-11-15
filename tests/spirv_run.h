@@ -74,7 +74,7 @@ public:
         local = local_id;
         memory.clear();   // (TexOrder: each invocation's Private variables fresh, zero or their initializers, below its frames)
         for (const auto& [variable, initializer] : privates) {
-            std::vector<u32> words(Words(types.at(type_of[variable]).b), 0);
+            std::vector<u32> words(Words(types.at(type_of[variable]).b), initializer ? 0 : undefined_word);
             if (initializer) {
                 if (const auto it{array_constants.find(initializer)}; it != array_constants.end()) words = it->second;
                 else for (u32 i = 0; i < words.size(); ++i) words[i] = base[initializer].w[i];
@@ -106,6 +106,9 @@ public:
     u32 subgroup_lane{};
     size_t subgroup_ops{};
     size_t subgroup_undefined_reads{};
+    // (LocalMemBuffer, reports/2026-11-14-local-mem-buffer.md) the word every Private and Output variable without an initializer
+    // starts each invocation with: undefined in SPIR-V, 0 by default; a test sets a pattern to see a read nothing defined
+    u32 undefined_word{};
 
 private:
     struct Type {

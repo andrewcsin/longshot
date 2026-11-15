@@ -85,9 +85,11 @@ void hos_options_choose(int argc, char **argv) {
        the image) */
     const char *user = NULL, *image = NULL;
     for (int i = 1; i < argc; i++) {
-        if ((!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--compile-shaders")) && i + 1 < argc) i++;
+        if ((!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--compile-shaders") || !strcmp(argv[i], "--shader-cache")) &&
+            i + 1 < argc) i++;
         else if (!strcmp(argv[i], "--user") && i + 1 < argc) user = argv[++i];
-        else if (!strcmp(argv[i], "--trace") || !strcmp(argv[i], "--prepare-shaders")) continue;
+        else if (!strcmp(argv[i], "--trace") || !strcmp(argv[i], "--prepare-shaders") || !strcmp(argv[i], "--shader-cache-keep"))
+            continue;
         else if (!image) image = argv[i];
     }
     char game[MAX_PATH], probe[MAX_PATH];

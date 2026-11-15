@@ -23,7 +23,7 @@ fi
 # The AppImage runtime and the builder put their own libraries on the search path. The game loads
 # SDL from beside itself, so those names go before it starts, but for what the game reads itself (the shader cache store). The
 # same sets as make_game.GAME_ENV_DROP and GAME_ENV_KEEP.
-names=$(env | awk -F= '($1 ~ /^(LONGSHOT_|PYTHON|APPDIR|APPIMAGE|ARGV0|OWD)/ && $1 != "LONGSHOT_SHADER_CACHE") || $1 == "LD_LIBRARY_PATH" { print $1 }')
+names=$(env | awk -F= '($1 ~ /^(LONGSHOT_|PYTHON|APPDIR|APPIMAGE|ARGV0|OWD)/ && $1 != "LONGSHOT_SHADER_CACHE" && $1 != "LONGSHOT_SHADER_CACHE_KEEP") || $1 == "LD_LIBRARY_PATH" { print $1 }')
 for name in $names; do
     unset "$name"
 done

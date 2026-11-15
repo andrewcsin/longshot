@@ -96,7 +96,8 @@ inline std::string shader_cache_path(const char* name) {
     std::call_once(once, [] {
         // (the stamp only with a store: off, nothing here takes it, as before)
         const char* env = getenv("LONGSHOT_SHADER_CACHE");
-        shader_store::open_stamped(env, cache_path(""), shader_store::root_from_env(env).empty() ? 0 : program_cache_stamp());
+        shader_store::open_stamped(env, cache_path(""), shader_store::root_from_env(env).empty() ? 0 : program_cache_stamp(),
+                                   getenv("LONGSHOT_SHADER_CACHE_KEEP"));
         shader_store_said();
     });
     return shader_store::stamped_path(name);

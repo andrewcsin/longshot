@@ -1587,7 +1587,7 @@ PREPARE_SILENCE = 15 * 60
 GAME_ENV_DROP = ("LONGSHOT_", "PYTHON", "APPDIR", "APPIMAGE", "ARGV0", "OWD")
 # (of those, what the game itself reads: the shader cache store (gpu/vk/shader_store.h), so that the build's preparation fills the
 # store the game will use, and a build whose shaders are in it already prepares nothing)
-GAME_ENV_KEEP = ("LONGSHOT_SHADER_CACHE",)
+GAME_ENV_KEEP = ("LONGSHOT_SHADER_CACHE", "LONGSHOT_SHADER_CACHE_KEEP")
 
 
 def span(seconds):

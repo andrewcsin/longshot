@@ -100,9 +100,10 @@ class PrepareShadersTests(unittest.TestCase):
 
     def test_game_env_is_the_play_buttons(self):
         env = make_game.game_env({"LONGSHOT_X": "1", "PYTHONPATH": "p", "APPIMAGE": "a", "APPDIR": "d", "ARGV0": "0", "OWD": "o",
-                                  "LD_LIBRARY_PATH": "l", "PATH": "/usr/bin", "HOME": "/home/p", "LONGSHOT_SHADER_CACHE": "/s"})
-        # (the shader cache store is the game's own switch: kept, so the preparation fills the store the game uses)
-        self.assertEqual(env, {"PATH": "/usr/bin", "HOME": "/home/p", "LONGSHOT_SHADER_CACHE": "/s"})
+                                  "LD_LIBRARY_PATH": "l", "PATH": "/usr/bin", "HOME": "/home/p", "LONGSHOT_SHADER_CACHE": "/s",
+                                  "LONGSHOT_SHADER_CACHE_KEEP": "1"})
+        # (the shader cache store's switches are the game's own: kept, so the preparation fills the store the game uses)
+        self.assertEqual(env, {"PATH": "/usr/bin", "HOME": "/home/p", "LONGSHOT_SHADER_CACHE": "/s", "LONGSHOT_SHADER_CACHE_KEEP": "1"})
         # (the shell launcher can't import it: the same names there)
         launch = (ROOT / "builder" / "linux" / "longshot-launch").read_text(encoding="utf-8")
         m = re.search(r"\(\$1 ~ /\^\(([A-Z_|0-9]+)\)/((?: && \$1 != \"[A-Z_0-9]+\")*)\) \|\| \$1 == \"LD_LIBRARY_PATH\"", launch)

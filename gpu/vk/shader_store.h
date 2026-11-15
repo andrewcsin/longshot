@@ -8,9 +8,11 @@
 //   <store>/shared/    what is good for any build: the compute lists and the pipeline-state lists play adds to
 //
 // One game at a time on each: a second run of the same stamp (two folders, an A/B) keeps its files in its own cache/, and the
-// store takes them in at a later start (consume). The game never deletes a stamp's folder: it writes which stamp it used
-// (<game folder>/cache/longshot_shader_store.txt, and <stamp>/longshot_last_used's time), and the launcher lets go of the
-// stamps no build uses (and keeps the newest LONGSHOT_SHADER_CACHE_KEEP of the rest).
+// store takes them in at a later start (consume). Each game folder registers in the stamp it uses (<stamp>/users/) and records it
+// (<game folder>/cache/longshot_shader_store.txt). When a folder moves to another stamp (a new translator), the one it used before
+// is let go if no other game folder uses it and keeping was not asked for (hand_over; LONGSHOT_SHADER_CACHE_KEEP or
+// --shader-cache-keep keeps both, for an A/B): one set of caches per folder, as an update in place without the store. The
+// launcher lets go of the stamps no build uses at all (a deleted build's, or kept ones past what the player asked to keep).
 //
 // Standard library and the platform's lock only, no Vulkan: tests/test_shader_store.py builds it alone.
 #pragma once
@@ -24,6 +26,7 @@
 #include <mutex>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <vector>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -306,6 +309,144 @@ inline void write_record(const State& s) {
     std::filesystem::remove(tmp, ec);
 }
 
+inline const char* kUsers = "users";   // (in a stamp's folder: a file per game folder that uses it, naming the folder)
+
+/// The stamp a game folder's record names (its folder's name in the store), or ""
+inline std::string recorded_stamp(const std::string& cache_dir) {
+    std::string out;
+    if (FILE* f = fopen((cache_dir + kRecord).c_str(), "rb")) {
+        char line[1024];
+        while (fgets(line, sizeof line, f))
+            if (!strncmp(line, "stamp=", 6)) out = line + 6;
+        fclose(f);
+    }
+    while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+    return out;
+}
+
+/// A stamp's folder's name: 16 hex digits
+inline bool is_stamp_name(const std::string& n) {
+    return n.size() == 16 && n.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+
+/// The game folder a cache_dir is the cache/ of, with its separator
+inline std::string game_of(const std::string& cache_dir) {
+    std::string g = cache_dir;
+    while (!g.empty() && (g.back() == '/' || g.back() == '\\')) g.pop_back();
+    const size_t cut = g.find_last_of("/\\");
+    return cut == std::string::npos ? std::string() : g.substr(0, cut + 1);
+}
+
+/// Where a game folder's marker goes in a stamp's users/: named by the folder's path, holding it
+inline std::string user_marker(const std::string& stamp_dir, const std::string& game) {
+    uint64_t h = 0xCBF29CE484222325ull;
+    for (const char ch : game) h = (h ^ (uint8_t)(ch == '\\' ? '/' : tolower((unsigned char)ch))) * 1099511628211ull;
+    return stamp_dir + kUsers + "/" + hex(h);
+}
+
+/// Whether a game folder other than own still uses the stamp's folder: a marker in its users/ whose folder is there and whose
+/// record still names this stamp (a folder that moved to another stamp, or was deleted, leaves a marker that no longer counts)
+inline bool used_by_others(const std::string& stamp_dir, const std::string& name, const std::string& own) {
+    std::error_code ec;
+    for (std::filesystem::directory_iterator i(stamp_dir + kUsers, ec), end; !ec && i != end; i.increment(ec)) {
+        const std::string marker = i->path().string();
+        if (std::filesystem::path(marker) == std::filesystem::path(own)) continue;
+        std::string game;
+        if (FILE* f = fopen(marker.c_str(), "rb")) {
+            char b[1024];
+            const size_t n = fread(b, 1, sizeof b, f);
+            game.assign(b, n);
+            fclose(f);
+        }
+        if (!game.empty() && exists(game) && recorded_stamp(with_sep(game) + "cache/") == name) return true;
+    }
+    return false;
+}
+
+/// Whether another process holds dir (its .lock, as hold takes it): tried, and let go at once
+inline bool held_elsewhere(const std::string& dir) {
+    const std::string lock = dir + ".lock";
+    if (!exists(lock)) return false;
+#ifdef _WIN32
+    const HANDLE h = CreateFileA(lock.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_SHARING_VIOLATION;
+    CloseHandle(h);
+    return false;
+#else
+    const int fd = open(lock.c_str(), O_RDWR | O_CLOEXEC);
+    if (fd < 0) return false;
+    const bool held = flock(fd, LOCK_EX | LOCK_NB) != 0;
+    close(fd);   // (the lock, if this took it, goes with the descriptor)
+    return held;
+#endif
+}
+
+/// A stamp's folder out of the store: renamed aside at once (refused while a file in it is open, then kept), then deleted on a
+/// thread of its own, so the start does not wait for several GB to go. A folder left aside by a run that ended first goes at a
+/// later start (sweep_aside)
+inline bool let_go(const std::string& root, const std::string& name) {
+#ifdef _WIN32
+    const unsigned long pid = GetCurrentProcessId();
+#else
+    const unsigned long pid = (unsigned long)getpid();
+#endif
+    const std::string aside = root + "." + name + ".going-" + std::to_string(pid);
+    std::error_code ec;
+    std::filesystem::rename(root + name, aside, ec);
+    if (ec) return false;
+    std::thread([aside] {
+        std::error_code e;
+        std::filesystem::remove_all(aside, e);
+    }).detach();
+    return true;
+}
+
+/// The folders an earlier run set aside and did not finish deleting, deleted on a thread of their own
+inline void sweep_aside(const std::string& root) {
+    std::vector<std::string> left;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator i(root, ec), end; !ec && i != end; i.increment(ec)) {
+        const std::string n = i->path().filename().string();
+        if (n.size() > 1 && n[0] == '.' && n.find(".going-") != std::string::npos) left.push_back(root + n);
+    }
+    if (!left.empty())
+        std::thread([left] {
+            for (const auto& d : left) {
+                std::error_code e;
+                std::filesystem::remove_all(d, e);
+            }
+        }).detach();
+}
+
+/// (an update in place, in the store) This game folder now uses s's stamp; the one it used before (its record) is let go when no
+/// other game folder uses it, no running game holds it, and keep is not asked for (LONGSHOT_SHADER_CACHE_KEEP, --shader-cache-keep:
+/// both kept, for an A/B of two translations). One set of caches at a time for a folder, as without the store: its files are
+/// not reused under the new stamp (a toolchain's change keeps the stamp, and its records would be read with another layout)
+inline void hand_over(State& s, const std::string& previous, bool keep) {
+    const std::string game = game_of(s.cache_dir);
+    const std::string name = hex(folder_key(s.stamp));
+    const std::string own = user_marker(s.stamp_dir, game);
+    std::error_code ec;
+    std::filesystem::create_directories(s.stamp_dir + kUsers, ec);
+    if (FILE* f = fopen(own.c_str(), "wb")) {
+        fwrite(game.data(), 1, game.size(), f);
+        fclose(f);
+    }
+    if (previous.empty() || previous == name || !is_stamp_name(previous) || !exists(s.root + previous)) return;
+    const std::string prev_dir = s.root + previous + "/";
+    std::filesystem::remove(user_marker(prev_dir, game), ec);
+    if (keep)
+        s.said.push_back("stamp " + previous + ", this folder's before, kept (LONGSHOT_SHADER_CACHE_KEEP)");
+    else if (used_by_others(prev_dir, previous, std::string()))
+        s.said.push_back("stamp " + previous + ", this folder's before, stays: another game folder uses it");
+    else if (held_elsewhere(prev_dir))
+        s.said.push_back("stamp " + previous + ", this folder's before, stays: a running Longshot holds it");
+    else if (let_go(s.root, previous))
+        s.said.push_back("stamp " + previous + ", this folder's before and no other's, let go: its caches are made again for the new one");
+    else
+        s.said.push_back("stamp " + previous + ", this folder's before, stays: a file in it is open");
+}
+
 /// The shared part, opened once (by the first list asked for; it needs no stamp): root from LONGSHOT_SHADER_CACHE, cache_dir the
 /// game folder's cache/. The store's when this process holds it, else this run's lists stay in cache_dir (Fallback); off, they do
 inline State& open_shared(const char* env_value, const std::string& cache_dir) {
@@ -330,11 +471,14 @@ inline State& open_shared(const char* env_value, const std::string& cache_dir) {
 /// The stamp's part, opened once, by the first stamped file asked for: what the game asks for right before it takes the stamp
 /// itself (the program cache's path, the notes', the prepare's record), so the stamp is taken no sooner than before. The store's
 /// folder for it when this process holds it, else this run's stamped files stay in cache_dir (Fallback); off, they do
-inline State& open_stamped(const char* env_value, const std::string& cache_dir, uint64_t stamp) {
+inline State& open_stamped(const char* env_value, const std::string& cache_dir, uint64_t stamp, const char* keep_value = nullptr) {
     std::lock_guard<std::mutex> lk(mutex());
     State& s = state();
     if (s.cache_dir.empty()) s.cache_dir = with_sep(cache_dir), s.root = root_from_env(env_value);
     if (s.root.empty() || s.stamped != Where::Off) return s;
+    const std::string previous = recorded_stamp(s.cache_dir);   // (before this run's record replaces it)
+    const bool keep = keep_value && *keep_value && strcmp(keep_value, "0") != 0;
+    sweep_aside(s.root);
     s.stamp = stamp;
     s.stamp_dir = s.root + hex(folder_key(stamp)) + "/";   // (the stamp and the toolchain: folder_key)
     std::error_code ec;
@@ -346,6 +490,7 @@ inline State& open_stamped(const char* env_value, const std::string& cache_dir, 
                                                 " (cannot make " + s.stamp_dir + ")"));
     } else {
         s.stamped = Where::Store;
+        hand_over(s, previous, keep);
         consume(s);
         if (FILE* f = fopen((s.stamp_dir + kLastUsed).c_str(), "wb")) fclose(f);   // (its time: the launcher keeps the newest)
         s.said.push_back("stamp " + hex(folder_key(stamp)) + ": the shader caches are in " + s.stamp_dir);

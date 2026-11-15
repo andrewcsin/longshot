@@ -2036,10 +2036,21 @@ static int game_main(int argc, char **argv) {
             setenv("LONGSHOT_SHADER_CACHE", argv[i + 1], 1);
 #endif
         }
+    /* (longshot) --shader-cache-keep: the store's folder for the stamp this game folder used before is kept when it moves to
+       another (LONGSHOT_SHADER_CACHE_KEEP=1), instead of let go as an update in place would: both, for an A/B of two translations */
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], "--shader-cache-keep")) {
+#ifdef _WIN32
+            _putenv("LONGSHOT_SHADER_CACHE_KEEP=1");
+#else
+            setenv("LONGSHOT_SHADER_CACHE_KEEP", "1", 1);
+#endif
+        }
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--romfs") && i + 1 < argc) hos_romfs_dir = argv[++i];
         else if (!strcmp(argv[i], "--compile-shaders") && i + 1 < argc) i++;   /* (taken above) */
         else if (!strcmp(argv[i], "--shader-cache") && i + 1 < argc) i++;      /* (taken above) */
+        else if (!strcmp(argv[i], "--shader-cache-keep")) {}                    /* (taken above; not the image) */
         else if (!strcmp(argv[i], "--user") && i + 1 < argc) hos_user_dir = argv[++i];
         else if (!strcmp(argv[i], "--trace")) hos_trace = 1;
         else if (!strcmp(argv[i], "--prepare-shaders")) {   /* (longshot) a build's last step: no game */

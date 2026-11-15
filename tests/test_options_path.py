@@ -151,6 +151,11 @@ def main():
         want(run(g, "--romfs", "--user", "--user", str(tmp / "u"))[0], tmp / "u" / "longshot_options.ini",
              "--romfs takes its value, even one named --user")
         want(run(g, "--compile-shaders", "all", "--user", str(tmp / "u"))[0], tmp / "u" / "longshot_options.ini", "--user")
+        # (the shader cache store's: --shader-cache takes its value, --shader-cache-keep none; neither is the image)
+        # (a relative --user is the game folder's with no image, the working folder's with one: so an argument taken for the image
+        # shows)
+        want(run(g, "--shader-cache", str(tmp / "store"), "--shader-cache-keep", "--user", "rel")[0], g / "rel" / "longshot_options.ini",
+             "--shader-cache and --shader-cache-keep taken as the store's, not as the image")
         want(run(g, "--user", "rel")[0], g / "rel" / "longshot_options.ini", "--user relative, started with nothing")
         want(run(g, "image.bin", "--user", "rel")[0], cwd / "rel" / "longshot_options.ini", "--user relative with an image")
         want(run(g, "--user", str(tmp / "u"), HOS_OPTIONS_FILE=str(tmp / "own.ini"))[0], tmp / "own.ini", "HOS_OPTIONS_FILE")

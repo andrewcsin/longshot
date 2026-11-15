@@ -1,14 +1,17 @@
 """The shader cache store (gpu/vk/shader_store.h, LONGSHOT_SHADER_CACHE): what it holds, and letting go of the stamps nothing uses.
-The game never deletes from the store; the Longshot Launcher does for its builds, and this does it for a development store
-(scripts/dev_packs.py's, by default).
+The game lets go only of the stamp its own folder moved away from; the Longshot Launcher lets go of the rest for its builds, and
+this does it for a development store (scripts/dev_packs.py's, by default).
 
     python -I scripts/shader_store.py ls [--store DIR] [--game FOLDER ...]
     python -I scripts/shader_store.py prune [--store DIR] [--keep N] [--game FOLDER ...] [--dry-run]
 
-A stamp's folder holds one shader translation's caches (programs, notes, the driver's pipeline cache: several GB). prune lets go
-of every stamp but those in use: held by a running game (its .lock), or named by one of the --game folders' records
-(<folder>/cache/longshot_shader_store.txt, the stamp it last used); and it keeps the newest --keep of the rest (0 by default)
-by their last use. The store's shared folder (the lists good for any build) always stays. Standard library only.
+A stamp's folder holds one shader translation's caches (programs, notes, the driver's pipeline cache: several GB). The game lets go
+of the one a game folder used before when it moves to another (an update in place), so what is left to prune is what no game
+folder will start again: a deleted folder's, or one kept with LONGSHOT_SHADER_CACHE_KEEP. prune lets go of every stamp but those
+in use: held by a running game (its .lock), used by a game folder that is still there (the stamp's users/, and that folder's
+record, <folder>/cache/longshot_shader_store.txt, naming it), or named by a --game folder's record; and it keeps the newest
+--keep of the rest (0 by default) by their last use. The store's shared folder (the lists good for any build) always stays.
+Standard library only.
 """
 import argparse
 import os
@@ -19,6 +22,7 @@ import time
 RECORD = "longshot_shader_store.txt"
 LAST_USED = "longshot_last_used"
 SHARED = "shared"
+USERS = "users"
 
 
 def default_store():
@@ -79,6 +83,26 @@ def recorded(game):
     return None
 
 
+def used_by_folders(store, stamp):
+    """The game folders a stamp's users/ names (gpu/vk/shader_store.h hand_over) that are still there and still on it (their record
+    names it): a folder that moved to another stamp or was deleted leaves a marker that no longer counts"""
+    users = os.path.join(store, stamp, USERS)
+    out = []
+    try:
+        names = os.listdir(users)
+    except OSError:
+        return out
+    for n in names:
+        try:
+            with open(os.path.join(users, n), "rb") as f:
+                game = f.read().decode("utf-8", "replace")
+        except OSError:
+            continue
+        if game and os.path.isdir(game) and recorded(game) == stamp:
+            out.append(game)
+    return out
+
+
 def last_used(folder):
     try:
         return os.path.getmtime(os.path.join(folder, LAST_USED))
@@ -108,7 +132,7 @@ def plan(store, keep, games):
         folder = os.path.join(store, s)
         if in_use(folder):
             out.append((s, "in use by a running game"))
-        elif s in named:
+        elif s in named or used_by_folders(store, s):
             out.append((s, "a game folder's"))
         elif spare > 0:
             spare -= 1

@@ -100,6 +100,23 @@ class ShaderStoreToolTests(unittest.TestCase):
         self.assertEqual(rows["aaaaaaaaaaaaaaaa"], "a game folder's")
         self.assertIsNone(rows["cccccccccccccccc"])
 
+    def test_a_game_folders_marker_keeps_its_stamp(self):
+        """(the stamp's users/, as the game writes it: a folder still there whose record names the stamp)"""
+        live = Path(self.tmp.name) / "live"
+        (live / "cache").mkdir(parents=True)
+        (live / "cache" / tool.RECORD).write_text("stamp=cccccccccccccccc\n", encoding="utf-8")
+        moved = Path(self.tmp.name) / "moved"   # (on another stamp now: its marker in b no longer counts)
+        (moved / "cache").mkdir(parents=True)
+        (moved / "cache" / tool.RECORD).write_text("stamp=dddddddddddddddd\n", encoding="utf-8")
+        for stamp, game in (("cccccccccccccccc", live), ("bbbbbbbbbbbbbbbb", moved), ("dddddddddddddddd", moved),
+                            ("aaaaaaaaaaaaaaaa", Path(self.tmp.name) / "gone")):
+            (self.stamps[stamp] / tool.USERS).mkdir()
+            (self.stamps[stamp] / tool.USERS / "0123456789abcdef").write_text(str(game) + os.sep, encoding="utf-8")
+        self.assertEqual(tool.used_by_folders(str(self.store), "cccccccccccccccc"), [str(live) + os.sep])
+        self.assertEqual(tool.used_by_folders(str(self.store), "bbbbbbbbbbbbbbbb"), [])
+        tool.main(["prune", "--store", str(self.store)])   # (no --game: the markers say who uses what)
+        self.assertEqual(self.left(), ["cccccccccccccccc", "dddddddddddddddd"])
+
     def test_the_default_store_is_dev_packs(self):
         packs = load("dev_packs_store", "scripts/dev_packs.py")
         self.assertEqual(tool.default_store(), packs.shader_store())

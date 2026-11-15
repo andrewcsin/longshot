@@ -3,8 +3,11 @@
 // of a part falling back to cache/. No Vulkan, no game.
 #include "../gpu/vk/shader_store.h"
 
+#include <chrono>
 #include <cstdio>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -178,6 +181,87 @@ int main(int argc, char** argv) {
         CHECK(shader_store::shared_path("longshot_computes.bin") == cache + "longshot_computes.bin");
         const std::vector<char> rec = read(cache + shader_store::kRecord);
         CHECK(std::string(rec.begin(), rec.end()).find("stamp=" + shader_store::hex(shader_store::folder_key(stamp))) != std::string::npos);
+    }
+
+    // (the hand-over: a game folder moving to another stamp lets go of the one it used before, unless another folder uses it, keep
+    // is asked for, or another holds it. A store each, since this process keeps every part it took)
+    const uint64_t moved_to = 0x0102030405060708ull;
+    const std::string prev_name = shader_store::hex(shader_store::folder_key(stamp));   // (the folder's stamp before)
+    const auto setup = [&](const std::string& name) {
+        const std::string root = top + name + "/", cache = top + name + "-g1/cache/";
+        write(root + prev_name + "/longshot_programs.bin", programs(stamp));
+        write(cache + shader_store::kRecord, std::vector<char>{});
+        const std::string rec = "store=" + root + "\nstamp=" + prev_name + "\n";
+        write(cache + shader_store::kRecord, std::vector<char>(rec.begin(), rec.end()));
+        const std::string game = shader_store::game_of(cache);
+        write(shader_store::user_marker(root + prev_name + "/", game), std::vector<char>(game.begin(), game.end()));
+        return std::make_pair(root, cache);
+    };
+    const auto other_user = [&](const std::string& root, const std::string& name, bool alive) {
+        const std::string cache = top + name + "/cache/";
+        const std::string rec = "stamp=" + prev_name + "\n";
+        write(cache + shader_store::kRecord, std::vector<char>(rec.begin(), rec.end()));
+        const std::string game = shader_store::game_of(cache);
+        write(shader_store::user_marker(root + prev_name + "/", game), std::vector<char>(game.begin(), game.end()));
+        if (!alive) fs::remove_all(top + name);
+    };
+    const auto gone_soon = [](const std::string& root) {   // (no folder set aside left: the deletion runs on a thread)
+        for (int i = 0; i < 100; i++) {
+            bool left = false;
+            for (const auto& e : fs::directory_iterator(root)) left |= e.path().filename().string().find(".going-") != std::string::npos;
+            if (!left) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        return false;
+    };
+    {   // (no other user: the old stamp goes, the new one has this folder's marker, and the record names the new one)
+        shader_store::state() = {};
+        auto [root, cache] = setup("h1");
+        auto& s = shader_store::open_stamped(root.c_str(), cache, moved_to);
+        const std::string now = shader_store::hex(shader_store::folder_key(moved_to));
+        CHECK(s.stamped == Where::Store);
+        CHECK(!fs::exists(root + prev_name));
+        CHECK(gone_soon(root));
+        CHECK(fs::exists(shader_store::user_marker(root + now + "/", shader_store::game_of(cache))));
+        CHECK(shader_store::recorded_stamp(cache) == now);
+    }
+    {   // (another game folder still on it: it stays, without this folder's marker)
+        shader_store::state() = {};
+        auto [root, cache] = setup("h2");
+        other_user(root, "h2-g2", true);
+        shader_store::open_stamped(root.c_str(), cache, moved_to);
+        CHECK(fs::exists(root + prev_name + "/longshot_programs.bin"));
+        CHECK(!fs::exists(shader_store::user_marker(root + prev_name + "/", shader_store::game_of(cache))));
+    }
+    {   // (a marker whose folder is gone does not count: let go)
+        shader_store::state() = {};
+        auto [root, cache] = setup("h3");
+        other_user(root, "h3-g3", false);
+        shader_store::open_stamped(root.c_str(), cache, moved_to);
+        CHECK(!fs::exists(root + prev_name));
+    }
+    {   // (keep asked for: both stay)
+        shader_store::state() = {};
+        auto [root, cache] = setup("h4");
+        shader_store::open_stamped(root.c_str(), cache, moved_to, "1");
+        CHECK(fs::exists(root + prev_name + "/longshot_programs.bin"));
+        CHECK(fs::exists(root + shader_store::hex(shader_store::folder_key(moved_to))));
+    }
+    {   // (another holds it: it stays)
+        shader_store::state() = {};
+        auto [root, cache] = setup("h5");
+        CHECK(shader_store::hold(root + prev_name + "/"));   // (as a running game would)
+        CHECK(shader_store::held_elsewhere(root + prev_name + "/"));
+        shader_store::open_stamped(root.c_str(), cache, moved_to);
+        CHECK(fs::exists(root + prev_name + "/longshot_programs.bin"));
+    }
+    {   // (the same stamp again: nothing let go; a folder an earlier run set aside is swept)
+        shader_store::state() = {};
+        auto [root, cache] = setup("h6");
+        fs::create_directories(root + ".dead.going-1/sub");
+        shader_store::open_stamped(root.c_str(), cache, stamp);
+        CHECK(fs::exists(root + prev_name + "/longshot_programs.bin"));
+        CHECK(gone_soon(root));
     }
 
     {   // (merge_records: different heads, nothing; a record cut short is not taken)

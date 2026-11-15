@@ -19,10 +19,12 @@ applies after a restart.
 `RX_VK_RT=<bits>` sets all four for one run and replaces the rows: 1 AO, 2 sun shadows, 4 GI, 8 reflections (15: all
 four; `0`: all off, whatever the rows say).
 
-Leaf, grass and foliage shadows, and foliage in GI and reflections, also need `RX_VK_MESH_SHADERS=compute`: the game
-draws its plants with mesh shaders, and only the compute fallback's output can be read back into an acceleration
-structure (see [Mesh-shader foliage](#mesh-shader-foliage)). That mode costs about 1.3 ms of GPU a frame at 4K on its
-own, and changes the program cache's stamp, so its first run translates the programs again.
+The game draws its plants with mesh shaders, whose output can only be read back through the compute fallback: the
+plants are put in the structure by running that fallback for capture alone, in both mesh modes (see
+[Mesh-shader foliage](#mesh-shader-foliage)). In the native mode the sun shadow's cascades channel does not take them yet,
+so leaf and grass sun shadows still come from the game's cascades there; with `RX_VK_MESH_SHADERS=compute` they are
+traced. That mode costs about 1.3 ms of GPU a frame at 4K on its own, and changes the program cache's stamp, so its first
+run translates the programs again.
 
 The first start with GI or reflections on also compiles the lit programs' pipelines again, since their fragment modules
 are changed. With every pipeline prepared before the title (`RX_VK_LOAD=start`) that is a long "Preparing shaders"
@@ -140,6 +142,13 @@ Kokiri Forest's pixels). With `RX_VK_MESH_SHADERS=compute` the renderer's fallba
 records buffer; right after such a pre-pass draw `rt_scene_mesh.comp` turns the records into world-space triangles and a
 bottom level is built from them. Each mesh draw is captured every 4th frame, in turn (`RX_VK_RT_MESH_EVERY`), so a blade
 of grass in the structure is up to 3 frames behind the wind. The cascades' own mesh draws are captured the same way.
+
+With native mesh shaders (the default) the same capture runs for the ray tracing alone: after a native task/mesh draw of
+the pre-pass or of a sun cascade whose bottom level is due, `draw()` runs once more with the program's compute fallback
+variant (`mesh_fallback_forced`), its task and mesh stages writing the records and nothing drawn, and the cards are cut by
+micromaps as in compute mode. In Kokiri Forest that is 23 mesh draws a frame, about a quarter of them run through the
+fallback each frame. `RX_VK_RT_NATIVE_MESH=0` turns it off. The first native run in an area translates and compiles the
+fallback variants (a slow first minute).
 
 Measured against the game's depth (share of the pixels the game drew where a camera ray stops on the same surface,
 `RX_VK_RT_DEBUG=tlas`): Kokiri Forest 65 % with native mesh shaders, 90 % in compute mode; in compute mode 87 % (the

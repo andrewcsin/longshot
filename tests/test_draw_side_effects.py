@@ -75,6 +75,11 @@ enum OccNotBegun { kOccTaskBatches };   // (vk_draw.cpp's occlusion query guard:
 struct OccGuard { OccGuard(int, const DrawArgs&) {} void drop(OccNotBegun) {} };
 int fallback_task_groups(const Program&) { std::abort(); }
 void draw(int, NvnState&, const DrawArgs&) { std::abort(); }
+// (the ray tracing scene's capture pass of a native mesh draw, vk_draw.cpp rt_capture_*: never taken here)
+bool rt_capture_only = false;
+bool rt_capture_unready(const Program&) { return false; }
+void rt_capture_drop() { std::abort(); }
+void rt_capture_draw(int, NvnState&, const Program&, const DrawArgs&, const Targets&) { std::abort(); }
 Program* current;
 PipeEntry pipe_entry;
 int effect;

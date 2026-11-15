@@ -43,6 +43,9 @@ void queue_flush();          // (the same, taking dev.present_mu)
 // every queue is synchronized by the host around it
 void device_wait_idle_locked();
 
+/// (vk_draw.cpp) this thread is running a native mesh draw's compute fallback for the ray tracing scene's capture alone
+/// (vk_rt.h scene_mesh_capture_wanted): the program pick takes the fallback variant whatever the run's mode
+extern thread_local bool mesh_fallback_forced;
 struct Device {
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physical = VK_NULL_HANDLE;
@@ -74,7 +77,7 @@ struct Device {
     bool mesh_capable = false;    // (longshot) the card has task and mesh shaders, whatever the Mesh shaders mode this run uses
                                   // (mesh_shader): the Quality preset Auto (this PC)'s tier, vk_main.cpp auto_profile
     bool uses_mesh_fallback(bool has_task) const {
-        return mesh_fallback || (task_mesh_fallback && has_task);
+        return mesh_fallback || (task_mesh_fallback && has_task) || mesh_fallback_forced;
     }
     VkPhysicalDeviceVulkan12Features vk12{};
     VkPhysicalDeviceVulkan13Features vk13{};

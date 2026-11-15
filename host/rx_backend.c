@@ -230,6 +230,67 @@ static inline uint64_t marks_from(uint64_t p, uint64_t p1) {
 }
 #endif
 #endif
+/* (macOS, arm64 and the x86_64 build under Rosetta: the walk reads the marks 64 to a test, in 16-byte vector loads from
+   any page, then takes each mark read set in turn. The byte loads above cost the walk 0.31 ns a mark there, 4-6 times
+   the word loads' cost on Linux before them: about 0.7 ms of each submit (reports 2026-11-15 replay-cpu, #2).
+   HOS_COLLECT_VECTOR=0: the byte walk, for a same-build A/B.)
+   The vector loads are the asm's own, not C accesses, so they race nothing in the C model (the byte loads' reason):
+   arm64's ld1 of .16b elements is sixteen single-copy atomic byte reads, and x86's movdqu (the same under Rosetta)
+   reads each byte whole; the writers' granule, and the byte loads' own. Like those relaxed loads they order nothing:
+   they only choose the pages the walk reads again and clears with the same relaxed load and acquire exchange, so the
+   pages found, their order, the marks cleared and what a found page's exchange makes visible are the byte walk's. */
+#if !defined(HOS_MARKS_VECTOR) && defined(__APPLE__) && (defined(__aarch64__) || defined(__x86_64__))
+#define HOS_MARKS_VECTOR 1
+#endif
+#if defined(__APPLE__) && HOS_MARKS_VECTOR
+#if defined(__aarch64__)
+#include <arm_neon.h>
+typedef uint8x16_t marks16;
+static inline marks16 marks_load16(const uint8_t *m) {
+    marks16 v;
+    __asm__ __volatile__("ld1 {%0.16b}, [%1]" : "=w"(v) : "r"(m), "m"(*(const uint8_t (*)[16])m));
+    return v;
+}
+#else
+#include <emmintrin.h>
+typedef __m128i marks16;
+static inline marks16 marks_load16(const uint8_t *m) {
+    marks16 v;
+    __asm__ __volatile__("movdqu %1, %0" : "=x"(v) : "m"(*(const uint8_t (*)[16])m));
+    return v;
+}
+#endif
+/* (bit i: m[i] read set, i < 64) */
+static inline uint64_t marks_set64(const uint8_t *m) {
+    const marks16 a = marks_load16(m), b = marks_load16(m + 16), c = marks_load16(m + 32), d = marks_load16(m + 48);
+#if defined(__aarch64__)
+    if (!vmaxvq_u8(vorrq_u8(vorrq_u8(a, b), vorrq_u8(c, d)))) return 0;   /* (none set: nearly every test) */
+    /* (each set mark's bit of its byte, summed in pairs three times: byte j then holds marks 8j to 8j + 7, each its own
+       bit, so no sum carries) */
+    static const uint8_t bits[16] = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+    const uint8x16_t k = vld1q_u8(bits);
+    const uint8x16_t ab = vpaddq_u8(vandq_u8(vtstq_u8(a, a), k), vandq_u8(vtstq_u8(b, b), k));
+    const uint8x16_t cd = vpaddq_u8(vandq_u8(vtstq_u8(c, c), k), vandq_u8(vtstq_u8(d, d), k));
+    const uint8x16_t abcd = vpaddq_u8(ab, cd);
+    return vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(abcd, abcd)), 0);
+#else
+    const __m128i z = _mm_setzero_si128();
+    if (_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_or_si128(_mm_or_si128(a, b), _mm_or_si128(c, d)), z)) == 0xFFFF) return 0;
+    const uint64_t za = (uint16_t)_mm_movemask_epi8(_mm_cmpeq_epi8(a, z)), zb = (uint16_t)_mm_movemask_epi8(_mm_cmpeq_epi8(b, z)),
+                   zc = (uint16_t)_mm_movemask_epi8(_mm_cmpeq_epi8(c, z)), zd = (uint16_t)_mm_movemask_epi8(_mm_cmpeq_epi8(d, z));
+    return ~(za | zb << 16 | zc << 32 | zd << 48);   /* (the marks not 0) */
+#endif
+}
+_Static_assert(A64_DIRTY_PAGES >= 64, "the vector walk reads 64 marks inside the array");
+/* (the marks of pages p, p + 1, ... below p1 read set: bit i for page p + i. With fewer than 64 left, the 64 marks that
+   end at p1, or that begin at page 0, are read and those outside [p, p1) dropped: all inside the array, as
+   p1 <= A64_DIRTY_PAGES) */
+static inline uint64_t marks_from(uint64_t p, uint64_t p1) {
+    if (p + 64 <= p1) return marks_set64(&a64_dirty[p]);
+    const uint64_t w = p1 >= 64 ? p1 - 64 : 0;
+    return (marks_set64(&a64_dirty[w]) >> (p - w)) & ((1ull << (p1 - p)) - 1);
+}
+#endif
 static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **pages) {
     /* (HOS_COLLECT_WIDE=0: 32 marks a step at most, as before; the pages found are the same either way, so HOS_AB may flip it
        between two walks: host/hos_ab.c) */

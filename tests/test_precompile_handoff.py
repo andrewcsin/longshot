@@ -8,7 +8,12 @@ came. It runs:
   rule as it was does not hand off in that shape, the compiler service's does, every item is still built once, at most the share
   of workers take items behind the game, each straggler is named; the slow-compile watch, the slow list and the order; the giant
   compiles (start 14: 13 of them at once), at most RX_VK_GIANT_COMPILES in flight before the game and behind it, the others
-  deferred while the small items go on, each named once with its count, and every one built;
+  deferred while the small items go on, each named once with its count, and every one built; behind the game no giant
+  starting until the game has shown its first frame (run 17: the game thread's first submit waited about four minutes for a
+  driver blit program queued behind giants on Metal's compiler connections), or until the hold's time when it shows none; every
+  giant and everything behind the game built below the game's QoS class (ThreadQos), the rest at the thread's own;
+- (macOS) vk_draw.cpp's own compile_qos_apply on a pthread_create thread: the class it sets, and the class MoltenVK's compile
+  block dispatched from that thread to the default global queue runs at (MVKSync.mm MVKMetalCompiler::compile);
 - vk_draw.cpp's own create_watched and compile_again against a made-up driver that, as MoltenVK 1.4.2 does
   (MVKShaderModule.mm MVKShaderLibraryCache::addShaderLibrary), keeps a failed library in the pipeline cache it was compiled with:
   a compile that failed once (the compiler service ended under it) is made by the second try with a new cache; one that always
@@ -24,6 +29,7 @@ No GPU or game. python -I -B tests/test_precompile_handoff.py --headers <Vulkan-
 """
 import argparse
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -64,6 +70,8 @@ static double slow = 0;
 bool compiler_service_on() { return service; }
 double slow_compile_s() { return slow; }
 thread_local precompile_handoff::Tag compile_tag;
+thread_local precompile_handoff::Retry compile_retry = precompile_handoff::Retry::Now;
+thread_local bool compile_failed_later = false;
 static int begun = 0, ended = 0;
 uint64_t compile_watch_begin() { return (uint64_t)++begun; }
 void compile_watch_end(uint64_t, VkResult) { ended++; }
@@ -165,6 +173,23 @@ int main() {
     make(3, 0, &pl);
     make(3, VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, &pl);
     CHECK(begun == 1 && ended == 1, "watch: %d begun, %d ended, expected 1 and 1", begun, ended);
+    // (a giant's compile in the precompile: its failure only said (Later), not tried at once among the other giants; then its try
+    // alone (Fresh): a new pipeline cache from the start, made, and the line says alone)
+    logged.clear(), crashed = 0, shared_cache = Cache{};
+    const int compiles_before = compiles, caches_before = made_caches;
+    compile_retry = precompile_handoff::Retry::Later, compile_failed_later = false;
+    r = make(1, 0, &pl);
+    CHECK(r == VK_ERROR_INITIALIZATION_FAILED && compile_failed_later && compiles == compiles_before + 1 &&
+              made_caches == caches_before && logged.empty(),
+          "later: %d, said %d, %d compiles, %d caches made, line: %s", (int)r, (int)compile_failed_later, compiles - compiles_before,
+          made_caches - caches_before, logged.c_str());
+    compile_retry = precompile_handoff::Retry::Fresh;
+    r = make(1, 0, &pl);
+    CHECK(r == VK_SUCCESS && pl && compiles == compiles_before + 2 && made_caches == caches_before + 1 &&
+              logged.find("once more, alone (no other giant compile in flight), with a new pipeline cache: made (0)") != std::string::npos,
+          "alone: %d, %d compiles, %d caches made, line: %s", (int)r, compiles - compiles_before, made_caches - caches_before,
+          logged.c_str());
+    compile_retry = precompile_handoff::Retry::Now;
     // (device_policy.h: MoltenVK's driver alone, the switch over it)
     using namespace mkwvk;
     DeviceFacts f;
@@ -189,6 +214,70 @@ int main() {
 }
 """
 
+# (macOS only) vk_draw.cpp's own compile_qos_apply on a thread pthread_create made, as the precompile's workers are: the class it
+# sets, and the class a block dispatched from that thread to the default global queue runs at, which is what MoltenVK 1.4.2's
+# MVKMetalCompiler::compile does to make each Metal compile request (MVKSync.mm:441)
+QOS = r"""
+#include <dispatch/dispatch.h>
+#include <pthread.h>
+#include <pthread/qos.h>
+#include <cstdio>
+#include <thread>
+#include "precompile_handoff.h"
+
+static int fails = 0;
+#define CHECK(c, ...) do { if (!(c)) { std::printf("FAIL: " __VA_ARGS__); std::printf("\n"); fails++; } } while (0)
+
+@@SOURCE@@
+
+struct Seen {
+    dispatch_semaphore_t done;
+    qos_class_t qos;
+};
+static void in_block(void* p) {
+    Seen* s = (Seen*)p;
+    s->qos = qos_class_self();
+    dispatch_semaphore_signal(s->done);
+}
+static qos_class_t dispatched() {   // (MVKMetalCompiler::compile: dispatch_async to the default global queue, then wait)
+    Seen s{dispatch_semaphore_create(0), QOS_CLASS_UNSPECIFIED};
+    dispatch_async_f(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), &s, in_block);
+    dispatch_semaphore_wait(s.done, DISPATCH_TIME_FOREVER);
+    dispatch_release(s.done);
+    return s.qos;
+}
+
+int main() {
+    using precompile_handoff::Qos;
+    std::thread([] {
+        CHECK(qos_class_self() == QOS_CLASS_DEFAULT, "a worker thread begins at class %#x, not QOS_CLASS_DEFAULT", qos_class_self());
+        CHECK(dispatched() == QOS_CLASS_DEFAULT, "its dispatched block ran at %#x, not default", dispatched());
+        const struct { Qos q; qos_class_t want; const char* name; } cases[] = {
+            {Qos::Utility, QOS_CLASS_UTILITY, "utility"}, {Qos::Background, QOS_CLASS_BACKGROUND, "background"},
+            {Qos::Keep, QOS_CLASS_DEFAULT, "keep (default)"}};
+        for (const auto& c : cases) {
+            compile_qos_apply(c.q);
+            const qos_class_t self = qos_class_self(), block = dispatched();
+            CHECK(self == c.want, "compile_qos_apply(%s): the thread is at %#x, expected %#x", c.name, self, c.want);
+            CHECK(block == c.want, "compile_qos_apply(%s): MoltenVK's block from it ran at %#x, expected %#x", c.name, block, c.want);
+        }
+        precompile_handoff::ThreadQos tq;   // (behind_worker's: a giant before the game, a small item, then behind the game)
+        tq.want(precompile_handoff::qos_for(Qos::Utility, false, true), compile_qos_apply);
+        CHECK(qos_class_self() == QOS_CLASS_UTILITY, "a giant's run before the game: %#x", qos_class_self());
+        tq.want(precompile_handoff::qos_for(Qos::Utility, false, false), compile_qos_apply);
+        CHECK(qos_class_self() == QOS_CLASS_DEFAULT, "a small item before the game: %#x", qos_class_self());
+        tq.want(precompile_handoff::qos_for(Qos::Utility, true, false), compile_qos_apply);
+        CHECK(qos_class_self() == QOS_CLASS_UTILITY && dispatched() == QOS_CLASS_UTILITY, "behind the game: %#x", qos_class_self());
+    }).join();
+    if (fails) {
+        std::printf("compile qos: %d failures\n", fails);
+        return 1;
+    }
+    std::printf("compile qos: all checks passed\n");
+    return 0;
+}
+"""
+
 
 def check_source(fails):
     def part(text, marker):   # (a piece the source lacks is a failure said, not a stop: a tree from before shows each)
@@ -200,7 +289,8 @@ def check_source(fails):
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
     run = part(draw, "void precompile_run(void (*progress)(size_t done, size_t total)) {")
     classic = part(run, "const auto worker = [pre, total] {")
-    for gone in ("pre->hand", "behind", "slots", "order[", "giants", "claim_below"):
+    for gone in ("pre->hand", "pre->behind", "pre->slots", "pre->order[", "pre->giants", "claim_below", "qos_for",
+                 "hold_presents", "hold_over", "pre->hold", "giants->hold", "presents_now"):
         if gone in classic:
             fails.append("precompile_run's worker (every driver's) has compiler_service's " + gone)
     for needle in ("const auto behind_worker = [pre, total, tag_of, behind_done] {",
@@ -217,7 +307,14 @@ def check_source(fails):
                    "pre->words = std::move(words_of);",
                    "pre->giants = std::make_unique<precompile_handoff::Giants>(gate.cap(), gate.words(), workers);",
                    # (behind the game the share's bound: never every one of the share on a giant compile)
-                   "pre->behind->start(share);\n            pre->giants->phase(share);"):
+                   "pre->behind->start(share);\n            pre->giants->phase(share);",
+                   # (behind the game no giant starts until the game has shown its first frames: held before the share goes
+                   # on, from the two switches; and the workers' QoS class from its switch)
+                   'precompile_handoff::giant_hold_presents(getenv("RX_VK_GIANT_HOLD_PRESENTS"))',
+                   'precompile_handoff::giant_hold_s(getenv("RX_VK_GIANT_HOLD_S"))',
+                   'precompile_handoff::compile_qos(getenv("RX_VK_COMPILE_QOS"))',
+                   "if (pre->hold_presents) {", "pre->presents_at = __atomic_load_n(&presents_now, __ATOMIC_RELAXED);",
+                   "pre->giants->hold();\n            }\n            pre->behind->start(share);\n            pre->giants->phase(share);"):
         if needle not in run:
             fails.append("precompile_run lacks: " + needle)
     behind = part(run, "const auto behind_worker = [pre, total, tag_of, behind_done] {")
@@ -233,7 +330,11 @@ def check_source(fails):
                    "pre->giants->next(", "precompile_handoff::claim_below(pre->next, pre->runs, total, take)",
                    "[pre](size_t at) { return pre->words[pre->order[at]]; }",
                    "if (giant) pre->giants->end(), giant = false;", "if (got == precompile_handoff::Giants::Got::Wait) {",
-                   "pre->next++;   // (this worker ran out"):
+                   "pre->next++;   // (this worker ran out",
+                   # (the hold asked before each claim and ended once, by frames shown or its time; the class set per run)
+                   "if (pre->giants->held()) {", "precompile_handoff::hold_over(shown, pre->hold_presents, held_s, pre->hold_s);",
+                   "if (why && pre->giants->release())", "precompile_handoff::ThreadQos thread_qos;",
+                   "thread_qos.want(precompile_handoff::qos_for(pre->qos, pre->behind->on(), giant), compile_qos_apply);"):
         if needle not in behind:
             fails.append("precompile_run's behind_worker lacks: " + needle)
     if "worker_caches::claim(" in behind:
@@ -259,10 +360,29 @@ def check_source(fails):
        "                                   : caches ? create_cached(guarded_compute_held, &ci, &pl) : guarded_compute_held(pcache, &ci, &pl);" \
             not in warm:
         fails.append("prepare_run's compute warm does not go through create_watched with the worker caches where compiles are watched")
+    apply = part(draw, "void compile_qos_apply(precompile_handoff::Qos q) {")
+    if "#if defined(__APPLE__)\n    pthread_set_qos_class_self_np(" not in apply or "#else\n    (void)q;\n#endif" not in apply:
+        fails.append("compile_qos_apply: not pthread_set_qos_class_self_np on macOS alone, nothing elsewhere")
+    if "#if defined(__APPLE__)\n#include <pthread/qos.h>" not in draw:
+        fails.append("vk_draw.cpp: <pthread/qos.h> not included on macOS alone")
+    if draw.count("compile_qos_apply") != 3:   # (the include's note, the definition, behind_worker's call)
+        fails.append("compile_qos_apply is named somewhere other than its include's note, its definition and behind_worker")
     watched = part(draw, "VkResult create_watched(")
     if "(ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT)" not in watched or \
-            "if (r == VK_ERROR_INITIALIZATION_FAILED && service) r = compile_again(create, ci, pl);" not in watched:
+            "if (r == VK_ERROR_INITIALIZATION_FAILED && service && compile_retry == Retry::Now) r = compile_again(create, ci, pl);" \
+            not in watched:
         fails.append("create_watched: an ask is watched or tried again, or a failure is not tried again")
+    # (a giant compute compile in the precompile that failed: tried once more alone, not at once among the other giants)
+    behind = part(run, "const auto behind_worker = [pre, total, tag_of, behind_done] {")
+    for needle in ("compile_retry = giant ? precompile_handoff::Retry::Later : precompile_handoff::Retry::Now;",
+                   "else if (compile_failed_later && (made = compute_alone(ci))) pre->computes_compiled++;",
+                   "const size_t ticket = pre->giants->solo_ask();", "while (!pre->giants->solo(ticket)) {",
+                   "compile_retry = precompile_handoff::Retry::Fresh;", "pre->giants->solo_end();",
+                   "pre->giants->solo_cancel(ticket);"):
+        if needle not in behind:
+            fails.append("behind_worker lacks the giant's retry alone: " + needle)
+    if "Retry::" in classic or "compile_retry" in classic:
+        fails.append("precompile_run's worker (every driver's) changes how a failed compile is tried again")
     if "return compiler_service_on() ? 10.0 : 0.0;" not in part(draw, "double slow_compile_s() {"):
         fails.append("slow_compile_s: not 10 s with compiler_service and none elsewhere")
     # (build_graphics itself is left as it is: test_fallback_pipeline_state compiles it cut from the source; its callers name it)
@@ -330,10 +450,29 @@ def main():
                 print(ran.stdout.strip())
                 if ran.returncode:
                     fails.append("the compile_again fixture failed:\n" + (ran.stdout + ran.stderr)[-3000:])
+        if sys.platform == "darwin":   # (the QoS classes are macOS's; elsewhere compile_qos_apply does nothing, checked above)
+            try:
+                source = block(draw, "void compile_qos_apply(precompile_handoff::Qos q) {")
+            except ValueError:
+                fails.append("vk_draw.cpp: no compile_qos_apply")
+                source = None
+            if source:
+                (tmp / "qos.cpp").write_text(QOS.replace("@@SOURCE@@", source), encoding="utf-8")
+                exe = tmp / "qos"
+                built = subprocess.run([a.cxx, *arch, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-pthread", "-I" + str(VK),
+                                        str(tmp / "qos.cpp"), "-o", str(exe)], capture_output=True, text=True)
+                if built.returncode:
+                    fails.append("the QoS fixture did not build:\n" + (built.stdout + built.stderr)[-3000:])
+                else:
+                    ran = subprocess.run([*run, str(exe)], capture_output=True, text=True, timeout=60)
+                    print(ran.stdout.strip())
+                    if ran.returncode:
+                        fails.append("the QoS fixture failed:\n" + (ran.stdout + ran.stderr)[-3000:])
     if fails:
         raise SystemExit("FAIL:\n" + "\n".join(fails))
     print("PASS: the precompile goes on behind the game where Metal's compiler service compiles, every item still built; slow "
-          "compiles named; a failed compile tried once more with a new cache; every other driver as before")
+          "compiles named; a failed compile tried once more with a new cache; behind the game no giant starts before the game's "
+          "first frame, and the workers build below the game's QoS class; every other driver as before")
 
 
 if __name__ == "__main__":

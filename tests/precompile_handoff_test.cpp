@@ -163,16 +163,35 @@ struct GiantRun {
     std::mutex mu;
     std::vector<std::pair<size_t, size_t>> deferrals;   // (item, the count its line says)
     const std::vector<uint32_t> runs;                   // (one item at a time, as the compute programs are taken)
-
+    // (the hold behind the game, as behind_worker asks it before each claim: the frames the game has shown, those it waits for and
+    // its time; the releases; giants begun behind the game before the first frame)
+    std::atomic<int64_t> presents{0}, handed_ns{0};
+    unsigned hold_presents = 0;
+    double hold_s = 1e9;
+    std::atomic<int> releases{0}, begun_before_present{0};
+    // (giants whose first compile fails, as when the compiler service ends under them: tried once more alone, as behind_worker's
+    // compute_alone; any other giant in flight during such a try is counted)
+    std::set<size_t> fail_once;
+    std::atomic<int> solo_runs{0}, solo_overlap{0};
+    // (the QoS class each run is built at, as behind_worker sets it through ThreadQos: what was set against what is due, by kind)
+    Qos lowered = Qos::Keep;
+    std::atomic<int> qos_wrong{0}, qos_applies{0}, small_kept{0}, giants_lowered{0}, behind_lowered{0};
+    static thread_local Qos thread_qos;
     void worker() {
         const size_t slot = slots.take();
         size_t i = 0, run_end = 0;
-        bool held = false, counted = false;
+        bool held = false, counted = false, run_behind = false;
+        ThreadQos tq;
+        thread_qos = Qos::Keep;
         for (;;) {
             if (++i >= run_end) {
                 if (held) gate.end(), held = false;
                 if (!behind.go_on()) return;
                 size_t n = 1;
+                if (gate.held()) {   // (behind_worker's: the hold over once the game has shown its frames, or after its time)
+                    const double s = (double)(now_ns() - handed_ns.load()) / 1e9;
+                    if (hold_over(presents.load(), hold_presents, s, hold_s) && gate.release()) releases++;
+                }
                 const Giants::Got got = gate.next([&](size_t* take) { return claim_below(next, runs, total, take); }, total,
                                                   [&](size_t at) -> uint64_t { return giants.count(at) ? 150000 : 1000; },
                                                   [&](size_t at, size_t count) {
@@ -192,11 +211,14 @@ struct GiantRun {
                 }
                 CHECK(held == (giants.count(i) != 0), "giants: item %zu given %s a place among the giants", i, held ? "with" : "without");
                 run_end = i + n;
+                run_behind = behind.on();
+                tq.want(qos_for(lowered, run_behind, held), [&](Qos q) { qos_applies++, thread_qos = q; });
             }
             if (behind.on() && !counted) counted = true, took_behind++;
             slots.begin(slot, i, now_ns());
             if (giants.count(i)) {
                 const bool after = handed.load();
+                if (after && hold_presents && presents.load() == 0) begun_before_present++;
                 const int f = ++in_flight;
                 for (int p = peak.load(); f > p && !peak.compare_exchange_weak(p, f);) {
                 }
@@ -209,11 +231,29 @@ struct GiantRun {
                 std::this_thread::sleep_for(std::chrono::milliseconds(after ? 50 : 20));
                 if (after) behind_in_flight--;
                 in_flight--;
+                if (fail_once.count(i)) {   // (its compile failed: its place given back, then once more alone)
+                    const size_t ticket = gate.solo_ask();
+                    held = false;
+                    while (!gate.solo(ticket)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    if (in_flight.load() != 0) solo_overlap++;
+                    ++in_flight;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    if (in_flight.load() != 1) solo_overlap++;
+                    in_flight--;
+                    gate.solo_end();
+                    solo_runs++;
+                }
             } else {
                 if (i == stuck) unstick.wait();
                 if (gate.waiting()) small_while_deferred++;
                 if (handed.load() && behind_in_flight.load() > 0) small_beside_giants++;
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            {   // (the class it is built at: behind the game every run, before it a giant's alone, lowered; the rest the thread's own)
+                const bool giant_item = giants.count(i) != 0;
+                const Qos due = run_behind || giant_item ? lowered : Qos::Keep;
+                if (thread_qos != due) qos_wrong++;
+                else if (lowered != Qos::Keep) (run_behind ? behind_lowered : giant_item ? giants_lowered : small_kept)++;
             }
             built[i]++;
             slots.end(slot, now_ns(), nullptr);
@@ -239,6 +279,8 @@ struct GiantRun {
         for (size_t item : items) CHECK(giants.count(item), "%s: item %zu deferred, not a giant", what, item);
     }
 };
+
+thread_local Qos GiantRun::thread_qos = Qos::Keep;
 
 /// Run until every small item is done while the gate is shut: what is in flight and deferred then; the gate opened after that
 static void giants_before_the_game() {
@@ -333,6 +375,79 @@ static void giants_keep_a_worker() {
           "the 151 left", r.small_beside_giants.load());
     CHECK(r.took_behind.load() <= 2, "keep a worker: %u workers took items behind the game, its share is 2", r.took_behind.load());
     CHECK(r.last_out.load(), "keep a worker: the last worker out behind the game did not say so");
+}
+
+/// (8) Two giants whose first compile fails (191 and 196 of 190-199; three giants at once among four workers): each is tried once
+/// more alone, after the giants in flight end and with none started meanwhile, in the order they failed; every item is built once
+static void giants_retry_alone() {
+    std::set<size_t> giants;
+    for (size_t g = 190; g < 200; g++) giants.insert(g);
+    GiantRun r(200, 4, giants, 4);
+    r.fail_once = {191, 196};
+    r.open.release();
+    std::vector<std::thread> pool;
+    for (unsigned w = 0; w < r.workers; w++) pool.emplace_back([&r] { r.worker(); });
+    for (auto& t : pool) t.join();
+    r.check("retry alone", 3);
+    CHECK(r.solo_runs.load() == 2 && r.gate.solos() == 2 && r.solo_overlap.load() == 0,
+          "retry alone: %d tries alone (the gate says %zu), %d with another giant in flight; expected 2, 2 and 0", r.solo_runs.load(),
+          r.gate.solos(), r.solo_overlap.load());
+}
+
+/// (7) The hold behind the game (Giants::hold) and the workers' QoS class (qos_for, ThreadQos), as precompile_run's hand-off and
+/// behind_worker use them: the giants at the end of the order, four workers (three giants at once before the game), the hand-off
+/// once only giants run. At the hand-off the gate holds: the three giants in flight finish, and no other starts until the game
+/// has shown a frame (present: the test sets it, as vk_replay.cpp's presents_now counts), or until the hold's time when it shows
+/// none. Lowered (utility): every giant and everything behind the game built at it, every small item before the game at the
+/// thread's own class
+static void giants_hold(const char* what, bool present, double hold_s) {
+    std::set<size_t> giants;
+    for (size_t g = 190; g < 200; g++) giants.insert(g);
+    GiantRun r(200, 4, giants, 4);
+    r.hold_presents = 1, r.hold_s = hold_s, r.lowered = Qos::Utility;
+    std::vector<std::thread> pool;
+    for (unsigned w = 0; w < r.workers; w++) pool.emplace_back([&r] { r.worker(); });
+    size_t done_at = 0, waiting_at = 0;
+    unsigned running_at = 0;
+    const bool handed = wait(
+        r.done, r.next, r.total, pool.size(), 30, 0.3, Rule::Behind, [] {}, [] { return false; },
+        [] { std::this_thread::sleep_for(std::chrono::milliseconds(20)); }, now_s, [&] { return r.slots.youngest_s(now_ns()); },
+        [&](double) {
+            done_at = r.done.load(), waiting_at = r.gate.waiting(), running_at = r.gate.running();
+            r.handed_ns = now_ns();
+            r.gate.hold();   // (before the share goes on, as precompile_run's hand-off)
+            r.behind.start(2);
+            r.gate.phase(2);
+            r.slots.mark_stragglers(now_ns(), [](size_t, double) {});
+            r.handed = true;
+        });
+    CHECK(handed && done_at == 190 && running_at == 3 && waiting_at == 7, "%s: %s at %zu done with %u giants in flight and %zu "
+          "deferred; expected 190, 3 and 7", what, handed ? "handed off" : "no hand-off", done_at, running_at, waiting_at);
+    r.open.release();   // (the three in flight at the hand-off finish behind the game)
+    if (present) {
+        const double t0 = now_s();
+        while (r.done.load() < 193 && now_s() - t0 < 10) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));   // (time for a giant to start, if the hold let one)
+        CHECK(r.done.load() == 193 && r.gate.held() && r.gate.waiting() == 7 && r.behind_peak.load() == 0,
+              "%s: before the first frame %zu done (193 expected), held %d, %zu deferred (7), %d giants begun behind the game (0)",
+              what, r.done.load(), (int)r.gate.held(), r.gate.waiting(), r.behind_peak.load());
+        r.presents = 1;   // (the game's first frame)
+    }
+    for (auto& t : pool) t.join();
+    const double after_s = (double)(now_ns() - r.handed_ns.load()) / 1e9;
+    r.check(what, 3);
+    CHECK(r.releases.load() == 1 && !r.gate.held(), "%s: the hold ended %d times, held at the end %d (expected once, no)", what,
+          r.releases.load(), (int)r.gate.held());
+    CHECK(r.begun_before_present.load() == (present ? 0 : 7), "%s: %d giants begun behind the game before its first frame, expected "
+          "%d", what, r.begun_before_present.load(), present ? 0 : 7);
+    CHECK(r.behind_peak.load() == 1, "%s: %d giants at once behind the game on a share of 2, expected 1", what, r.behind_peak.load());
+    if (!present) CHECK(after_s >= hold_s, "%s: all built %.2f s after the hand-off, before the hold's %.2f s", what, after_s, hold_s);
+    CHECK(r.qos_wrong.load() == 0, "%s: %d runs built at a QoS class other than due", what, r.qos_wrong.load());
+    CHECK(r.small_kept.load() == 190 && r.giants_lowered.load() == 3 && r.behind_lowered.load() == 7,
+          "%s: %d small items at the thread's own class before the game (190), %d giants lowered before it (3), %d runs lowered "
+          "behind it (7)", what, r.small_kept.load(), r.giants_lowered.load(), r.behind_lowered.load());
+    CHECK(r.qos_applies.load() <= 2 * (int)r.workers + 2, "%s: the class was set %d times: only when it changes", what,
+          r.qos_applies.load());
 }
 
 int main() {
@@ -436,6 +551,85 @@ int main() {
     giants_before_the_game();
     giants_behind_the_game();
     giants_keep_a_worker();
+    giants_hold("hold until the first frame", true, 60);
+    giants_hold("hold's time, no frame shown", false, 0.4);
+    giants_retry_alone();
+    {   // (a try alone waits for the giants in flight and for the hold; while it is asked for or runs, no giant starts)
+        Giants g(4, 100000, 16);
+        std::atomic<size_t> next{0};
+        const std::vector<uint32_t> none;
+        size_t at = 0, n = 0, deferred = 0;
+        bool held = false;
+        const auto words = [](size_t) -> uint64_t { return 900000; };
+        const auto claim = [&](size_t* take) { return claim_below(next, none, 3, take); };
+        const auto defer = [&](size_t, size_t) { deferred++; };
+        CHECK(g.next(claim, 3, words, defer, &at, &n, &held) == Giants::Got::Run && at == 0 && held, "solo: giant 0 not given");
+        CHECK(g.next(claim, 3, words, defer, &at, &n, &held) == Giants::Got::Run && at == 1 && held, "solo: giant 1 not given");
+        const size_t t = g.solo_ask();   // (giant 1 failed: its place back)
+        CHECK(g.running() == 1 && !g.solo(t), "solo: went with giant 0 still in flight (%u running)", g.running());
+        CHECK(g.next(claim, 3, words, defer, &at, &n, &held) == Giants::Got::Wait && deferred == 1,
+              "solo: giant 2 started while a try alone was asked for (%zu deferred)", deferred);
+        g.end();   // (giant 0 done)
+        g.hold();
+        CHECK(!g.solo(t), "solo: went while held");
+        g.release();
+        CHECK(g.solo(t) && g.running() == 1, "solo: did not go with nothing in flight");
+        CHECK(g.next(claim, 3, words, defer, &at, &n, &held) == Giants::Got::Wait, "solo: a deferred giant was given beside it");
+        g.solo_end();
+        CHECK(g.next(claim, 3, words, defer, &at, &n, &held) == Giants::Got::Run && at == 2 && held && g.solos() == 1,
+              "solo: the deferred giant was not given after it (at %zu, %zu alone)", at, g.solos());
+        const size_t u = g.solo_ask(), v = g.solo_ask();
+        g.solo_cancel(u);
+        CHECK(g.solo(v), "solo: a cancelled ticket held up the next one");
+        g.solo_end();
+    }
+    CHECK(giant_hold_presents(nullptr) == 1 && giant_hold_presents("") == 1 && giant_hold_presents("0") == 0 &&
+              giant_hold_presents("3") == 3, "RX_VK_GIANT_HOLD_PRESENTS: %u %u %u %u", giant_hold_presents(nullptr),
+          giant_hold_presents(""), giant_hold_presents("0"), giant_hold_presents("3"));
+    CHECK(giant_hold_s(nullptr) == 120 && giant_hold_s("") == 120 && giant_hold_s("5") == 5 && giant_hold_s("-1") == 0,
+          "RX_VK_GIANT_HOLD_S: %g %g %g %g", giant_hold_s(nullptr), giant_hold_s(""), giant_hold_s("5"), giant_hold_s("-1"));
+    CHECK(hold_over(0, 1, 0, 120) == 0 && hold_over(1, 1, 0, 120) == 1 && hold_over(0, 1, 120, 120) == 2 &&
+              hold_over(5, 3, 1, 120) == 1 && hold_over(2, 3, 119.9, 120) == 0,
+          "hold_over: %d %d %d %d %d (expected 0 1 2 1 0)", hold_over(0, 1, 0, 120), hold_over(1, 1, 0, 120),
+          hold_over(0, 1, 120, 120), hold_over(5, 3, 1, 120), hold_over(2, 3, 119.9, 120));
+    CHECK(compile_qos(nullptr) == Qos::Utility && compile_qos("") == Qos::Utility && compile_qos("utility") == Qos::Utility &&
+              compile_qos("background") == Qos::Background && compile_qos("default") == Qos::Keep && compile_qos("0") == Qos::Keep,
+          "RX_VK_COMPILE_QOS: unset, empty, utility, background, default, 0 read wrong");
+    CHECK(qos_for(Qos::Utility, false, false) == Qos::Keep && qos_for(Qos::Utility, false, true) == Qos::Utility &&
+              qos_for(Qos::Utility, true, false) == Qos::Utility && qos_for(Qos::Background, true, true) == Qos::Background &&
+              qos_for(Qos::Keep, true, true) == Qos::Keep,
+          "qos_for: before the game a small item keeps the thread's class, a giant and everything behind it are lowered");
+    {
+        ThreadQos tq;
+        int applied = 0;
+        Qos last = Qos::Keep;
+        const auto apply = [&](Qos q) { applied++, last = q; };
+        tq.want(Qos::Keep, apply);
+        tq.want(Qos::Utility, apply);
+        tq.want(Qos::Utility, apply);
+        tq.want(Qos::Keep, apply);
+        CHECK(applied == 2 && last == Qos::Keep && tq.now() == Qos::Keep, "ThreadQos: set %d times (2 expected: only on a change)",
+              applied);
+    }
+    {   // (held: a giant claimed is deferred even with places free, a deferred one not taken; the release gives it, once)
+        Giants g(4, 100000, 16);
+        std::atomic<size_t> next{0};
+        const std::vector<uint32_t> none;
+        size_t at = 0, n = 0, deferred = 0;
+        bool held = false;
+        const auto words = [](size_t i) -> uint64_t { return i == 0 ? 900000 : 1000; };
+        const auto claim = [&](size_t* take) { return claim_below(next, none, 2, take); };
+        g.hold();
+        Giants::Got got = g.next(claim, 2, words, [&](size_t, size_t) { deferred++; }, &at, &n, &held);
+        CHECK(got == Giants::Got::Run && at == 1 && !held && deferred == 1 && g.running() == 0,
+              "hold: the giant was not deferred with every place free (got %d at %zu, %zu deferred)", (int)got, at, deferred);
+        got = g.next(claim, 2, words, [&](size_t, size_t) { deferred++; }, &at, &n, &held);
+        CHECK(got == Giants::Got::Wait, "hold: a deferred giant was given while held (%d)", (int)got);
+        CHECK(g.release() && !g.release() && !g.held(), "hold: release did not say once that it ended the hold");
+        got = g.next(claim, 2, words, [&](size_t, size_t) { deferred++; }, &at, &n, &held);
+        CHECK(got == Giants::Got::Run && at == 0 && held && g.running() == 1, "hold: the deferred giant was not given after the "
+              "release (got %d at %zu)", (int)got, at);
+    }
     // (the bound of a phase: never every worker, at least one; the precompile's 16 workers and the 4 behind the game on an M4 Max)
     CHECK(Giants::limit_for(4, 16) == 4 && Giants::limit_for(4, 4) == 3 && Giants::limit_for(4, 2) == 1 &&
               Giants::limit_for(4, 1) == 1 && Giants::limit_for(4, 0) == 1 && Giants::limit_for(2, 4) == 2 &&

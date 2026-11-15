@@ -25,6 +25,8 @@ THIRD_PARTY = ("gpu/vk/eden/", "gpu/vk/sirit/", "third_party/imgui/", "third_par
 def production_code(path):
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     names = {"tree_headers", "vk_sources", "flag_text", "object_key", "zstd_jobs"}
+    if any(isinstance(n, ast.FunctionDef) and n.name == "renderer_flags" for n in tree.body):
+        names.add("renderer_flags")
     functions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
     assert {n.name for n in functions} == names
     main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
@@ -107,7 +109,7 @@ class ShaderStampCacheTests(unittest.TestCase):
         namespace = {
             "os": os, "hashlib": hashlib,
             "GPU": str(self.root / "gpu"), "POSIX": str(self.root / "host/posix"), "HOST": str(self.root / "host"),
-            "LINUX": linux, "CPU": ["-march=native", "-DLONGSHOT_NATIVE_CPU=fixture"],
+            "LINUX": linux, "DARWIN": False, "CPU": ["-march=native", "-DLONGSHOT_NATIVE_CPU=fixture"],
             # (the third-party parts' CPU level and the stamp their keys end with: nx2/third_party_objects.py)
             "THIRD_PARTY_CPU": ["-march=x86-64-v3", "-ffp-contract=off"], "tp_deps": b"third-party " + stamp.encode(),
             "kit": SimpleNamespace(ROOT=str(self.root), HERE=str(self.root / "nx2")),

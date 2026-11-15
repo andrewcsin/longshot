@@ -75,6 +75,7 @@ class CpmDiscoveryTests(unittest.TestCase):
         with (mock.patch.dict(sys.modules, {"kit": kit, "rtgen": types.ModuleType("rtgen"),
                                            "toolchain": toolchain}),
               mock.patch.object(sys, "path", list(sys.path)),
+              mock.patch.object(sys, "platform", "linux" if sys.platform == "darwin" else sys.platform),
               mock.patch.dict(os.environ, env, clear=False),
               mock.patch.object(subprocess, "run", side_effect=no_process),
               mock.patch.object(subprocess, "Popen", side_effect=AssertionError("Unexpected process launch"))):

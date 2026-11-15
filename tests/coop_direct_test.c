@@ -901,14 +901,23 @@ static void check_on(const char *server, unsigned drop) {
         const unsigned got = GET(alice.got), limited = info(&alice, b).limited;
         const uint32_t ahead = base.counter + 100000;
         const unsigned flood = 3000;
+        // The flood is paced by the clock, not by the sleep: Windows sleeps 5 ms for about 15.6 ms when the process has not raised its
+        // timer resolution (this fixture does not; the game does), which made 100 sleeps last 1.6 s and the bucket take 1,700 frames.
+        // A sleep that was too long is made up for by the next batches, and the bound follows the time the flood really took.
+        const uint64_t flood_start = coop_now_ms();
         for (unsigned k = 0; k < flood; k++) {
             const size_t n = make_frame(frame, &base, COOP_T_DATA, 0, b, a, ahead + k, 6000 + k % 2000, 0);
             fake_inject(101, 102, frame, n);
-            if (k % 30 == 29) coop_sleep_ms(5);
+            if (k % 30 == 29) {
+                const uint64_t due = flood_start + 5u * ((k + 1) / 30), now = coop_now_ms();
+                if (now < due) coop_sleep_ms((uint32_t)(due - now));
+            }
         }
+        const unsigned flood_ms = (unsigned)(coop_now_ms() - flood_start);
         coop_sleep_ms(500);
         const unsigned taken = GET(alice.got) - got, refused = info(&alice, b).limited - limited;
-        CHECK(taken >= 800 && taken <= 1500, "a member's budget of 480 a second (and a burst of twice that) took %u of %u good frames", taken, flood);
+        const unsigned most = 960 + 480 * flood_ms / 1000 + 300;   // the burst, what the bucket refills in that time, and 300 of slack
+        CHECK(taken >= 800 && taken <= most, "a member's budget of 480 a second (and a burst of twice that) took %u of %u good frames sent in %u ms (at most %u)", taken, flood, flood_ms, most);
         CHECK(refused >= 1000 && taken + refused >= flood - 100, "and the pair counted the %u it refused (the %u more it took, and the ring's)", refused, taken);
         CHECK(in_room(&alice, 4) && info(&alice, b).state != COOP_PATH_WAIT, "Alice is in the room, and the pair is not down");
     }

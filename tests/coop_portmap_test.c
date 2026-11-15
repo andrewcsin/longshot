@@ -78,6 +78,7 @@ int main(int argc, char **argv) {
             printf("STATE %d\n", view.state);
         } else coop_portmap_status(p, status, sizeof status);
         printf("STATUS %s\nDONE\n", status);
+        fflush(stdout);   /* (the C runtime of Windows treats _IOLBF as fully buffered: the driver waits for this reply on a pipe) */
     }
     if (host) coop_shutdown();
     else { coop_portmap_finish(p); coop_portmap_free(p); }

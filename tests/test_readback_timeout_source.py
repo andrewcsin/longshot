@@ -111,7 +111,8 @@ struct { bool in_pass = false; } compact;
 namespace {
 /* DEAD */
 std::deque<Dead> dead;
-void pool_put(Dead& d) { pooled.insert(d.image); }
+[[maybe_unused]] uint64_t st_pool_refused;
+bool pool_offer(Dead& d) { pooled.insert(d.image); return true; }
 /* READBACK */
 /* FLUSH */
 bool flush_record(Flush& f, VkCommandBuffer = VK_NULL_HANDLE) { f.buf = &a_buffer; return f.ok = true; }

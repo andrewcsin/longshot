@@ -13,7 +13,8 @@ fork and the PR's head use the login Forgejo has now, not the one saved at sign-
 account can be renamed); pr status shows the state, the check, the checklist, the reviews and the last comments (and
 for a work-in-progress PR, which Forgejo never calls mergeable, whether main has moved past its base); pr
 review posts one review (approve, comment or request changes) with its inline comments on lines of the diff, refusing
-a line outside the diff's hunks before posting anything, and an approval of a work-in-progress PR.
+a line outside the diff's hunks before posting anything, and an approval of a work-in-progress PR; pr view --body
+prints the description as it is stored and nothing else (CRLF and a missing last newline too), --json the PR's fields.
 
     python -I -B tests/test_forge_pr.py
 """
@@ -690,6 +691,43 @@ deleted file mode 100644
         text = pipe.buffer.getvalue().decode("utf-8")
         self.assertEqual((code, pipe.encoding), (0, "utf-8"))
         self.assertIn("\N{ROBOT FACE} Generated", text)
+
+    # --- view --body and --json ---
+
+    def test_view_body_prints_exactly_the_description(self):
+        # (the web editor saves CRLF; a description need not end in a newline: what is printed is what pr edit takes)
+        body = "**Type:** fix\r\n\r\n## Why\r\nThe walls \N{ROBOT FACE}\r\n  indented  "
+        self.forgejo.add(5, "WIP: fix: x", body)
+        code, out, err = self.run_forge("pr", "view", "5", "--body")
+        self.assertEqual((code, out, err), (0, body, ""))
+        pipe = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")   # (redirected to a file: the bytes as they are)
+        with contextlib.redirect_stdout(pipe), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(forge.main(["pr", "view", "5", "--body"]), 0)
+        pipe.flush()
+        self.assertEqual(pipe.buffer.getvalue(), body.encode("utf-8"))
+        self.forgejo.add(6, "fix: y", None)
+        self.assertEqual(self.run_forge("pr", "view", "6", "--body")[:2], (0, ""))
+        self.assertEqual([m for m, _, _ in self.forgejo.calls], ["GET"] * 3)
+
+    def test_view_json(self):
+        pr = self.forgejo.add(5, "WIP: fix: x", "the body", labels=["testing wanted"])
+        pr["head"].update(ref="fix", sha="ab" * 20)
+        pr["base"]["sha"] = "cd" * 20
+        pr.update(merge_base="ef" * 20, created_at="2026-11-14T10:00:00Z", updated_at="2026-11-15T09:30:00Z")
+        code, out, _ = self.run_forge("pr", "view", "5", "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), {
+            "number": 5, "title": "WIP: fix: x", "state": "open", "wip": True, "author": "alice",
+            "head": {"ref": "fix", "sha": "ab" * 20, "label": "alice:fix"}, "base": {"ref": "main", "sha": "cd" * 20},
+            "merge_base": "ef" * 20, "mergeable": True, "labels": ["testing wanted"], "body": "the body",
+            "created_at": "2026-11-14T10:00:00Z", "updated_at": "2026-11-15T09:30:00Z", "closed_at": None,
+            "merged_at": None, "html_url": "https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/5"})
+        pr.update(title="fix: x", draft=False, merged=True, state="closed", merged_at="2026-11-15T10:00:00Z")
+        got = json.loads(self.run_forge("pr", "view", "5", "--json")[1])
+        self.assertEqual((got["state"], got["wip"], got["merged_at"]), ("merged", False, "2026-11-15T10:00:00Z"))
+        for both in (["--body", "--json"], ["--body", "--comments"], ["--json", "--comments"]):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                forge.main(["pr", "view", "5"] + both)
 
 
 if __name__ == "__main__":

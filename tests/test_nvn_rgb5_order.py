@@ -1,11 +1,14 @@
 """NVN's 16-bit packed texture formats sample in the Vulkan renderer as NVN defines them: every 16-bit texel of RGB5A1,
 RGB5, RGB565, BGR565 and RGBA4, decoded from the Vulkan format gpu/vk/vk_formats.cpp vk_format keeps it in (the spec's
 bit layout: packed formats from the most significant bit) and read through the sampled view's swizzle as vk_texture.cpp
-texture_view makes it, reads what the WebGPU renderer's decoding of the same NVN format reads (gpu/render/rx_nvn.cpp
-nvn_pixel_format, gpu/render/rx_texture.cpp convert_packed16), with the game's own swizzle too.
+texture_view makes it, reads what NVN's own layout of the same format reads, with the game's own swizzle too.
 
 NVN names packed formats from the lowest bit: RGB5A1 is red in bits 0-4, green 5-9, blue 10-14, alpha 15 (deko3d,
 source/maxwell/format_traits.inc: A1B5G5R5 with R,G,B,A; RGB5 the same with alpha one), as RGB565 is red in bits 0-4.
+The reference is that rule applied to each format's name (nvn_layout): its components in the name's order from bit 0 up,
+each its width; a component the name lacks reads 0, alpha one. It decodes each format as the WebGPU renderer did
+(gpu/render/rx_nvn.cpp nvn_pixel_format and rx_texture.cpp convert_packed16, which this test read until #577 removed
+that renderer): RGB5A1 as A1B5G5R5, RGB565 as B5G6R5, BGR565 as R5G6B5, RGBA4 as A4B4G4R4, RGB5 as RGB5A1 with alpha one.
 The real code is cut out of the sources and compiled with stubs. Synthetic data only.
 python -I -B tests/test_nvn_rgb5_order.py --headers <Vulkan headers> [--cxx clang++]
 """
@@ -32,6 +35,19 @@ def block(text, marker, semicolon=False):
     return text[start:end] + (";" if semicolon else "")
 
 
+def nvn_layout(name):
+    """NVN's layout of a packed format, from its name, lowest bit first: [(component 0-3 for RGBA, shift, bits)]. A run of
+    components takes one width each ("RGB565": R5 G6 B5) or one width for all of them ("RGB5A1": R5 G5 B5, then A1)."""
+    fields, shift = [], 0
+    for comps, widths in re.findall(r"([RGBA]+)(\d+)", name):
+        bits = [int(w) for w in widths] if len(widths) == len(comps) else [int(widths)] * len(comps)
+        for c, b in zip(comps, bits):
+            fields.append(("RGBA".index(c), shift, b))
+            shift += b
+    assert 0 < shift <= 16, name
+    return fields
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="clang++")
@@ -39,17 +55,18 @@ def main():
     a = p.parse_args()
     fmts = (ROOT / "gpu/vk/vk_formats.cpp").read_text(encoding="utf-8")
     tex = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
-    rx_nvn = (ROOT / "gpu/render/rx_nvn.cpp").read_text(encoding="utf-8")
-    rx_tex = (ROOT / "gpu/render/rx_texture.cpp").read_text(encoding="utf-8")
+    # (the rule as deko3d's table states it for RGB5A1, and as the WebGPU renderer decoded RGB565)
+    assert nvn_layout("RGB5A1") == [(0, 0, 5), (1, 5, 5), (2, 10, 5), (3, 15, 1)]
+    assert nvn_layout("RGB565") == [(0, 0, 5), (1, 5, 6), (2, 11, 5)]
     # the sampled view's swizzle, as texture_view makes it: from the descriptor's swizzle to the VkComponentMapping
     view = block(tex, "VkImageView texture_view(")
     start = view.index("        unsigned sw[4] = {d.swizzle_r")
     end_mark = "        cm = {component(sw[0]), component(sw[1]), component(sw[2]), component(sw[3])};"
     swizzle = view[start:view.index(end_mark) + len(end_mark)]
-    # the WebGPU renderer's pixel format of each NVN format (RGB5 has none there: RGB5A1's, alpha one)
-    webgpu = dict(re.findall(r"case NVN_FORMAT_(\w+): return P::(\w+);", block(rx_nvn, "PixelFormat nvn_pixel_format(")))
-    webgpu["RGB5"] = webgpu["RGB5A1"]
-    cases = ",\n".join(f"    {{NVN_FORMAT_{f}, PixelFormat::{webgpu[f]}, {int(f == 'RGB5')}, \"{f}\"}}" for f in FORMATS)
+    # NVN's layout of each format, from its name
+    cases = ",\n".join("    {NVN_FORMAT_%s, \"%s\", %d, {%s}}" % (f, f, len(nvn_layout(f)),
+                                                             ", ".join("{%d, %d, %d}" % x for x in nvn_layout(f)))
+                       for f in FORMATS)
     fixture = r'''
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
@@ -65,9 +82,16 @@ namespace { bool astc_native() { return false; } }
 static bool env_on(const char*) { return false; }
 ''' + block(fmts, "namespace {\nconstexpr int kAstcBw", True) + "\n" + block(fmts, "VkFormatInfo vk_format(") + "\n" + \
         block(tex, "VkComponentSwizzle component(") + r'''
-// the WebGPU renderer's decoding (gpu/render/rx_texture.cpp), to RGBA8
-enum class PixelFormat { R5G6B5_UNORM, B5G6R5_UNORM, A1R5G5B5_UNORM, A1B5G5R5_UNORM, A5B5G5R1_UNORM, A4B4G4R4_UNORM, G4R4_UNORM };
-''' + block(rx_tex, "uint8_t expand(") + "\n" + block(rx_tex, "void convert_packed16(") + r'''
+// NVN's layout of the format (nvn_layout), to RGBA8: each component's bits from bit 0 up; a component the format does not
+// name reads 0, alpha one
+struct Field { int comp, shift, bits; };
+static uint8_t expand(uint32_t v, int bits) {
+    return (uint8_t)((v * 255u + ((1u << bits) - 1) / 2) / ((1u << bits) - 1));
+}
+static void nvn_decode(const Field* f, int n, uint32_t v, uint8_t o[4]) {
+    o[0] = o[1] = o[2] = 0, o[3] = 255;
+    for (int i = 0; i < n; i++) o[f[i].comp] = expand(v >> f[i].shift & ((1u << f[i].bits) - 1), f[i].bits);
+}
 // the sampled view's component mapping for a descriptor swizzle (texture_view's code)
 static VkComponentMapping sampled(int nf, const unsigned swizzle[4]) {
     const struct { unsigned swizzle_r, swizzle_g, swizzle_b, swizzle_a; } d{swizzle[0], swizzle[1], swizzle[2], swizzle[3]};
@@ -102,7 +126,7 @@ static uint8_t nvn_pick(unsigned s, const uint8_t in[4]) {
     return s == NVN_TEXTURE_SWIZZLE_ZERO ? 0 : s == NVN_TEXTURE_SWIZZLE_ONE ? 255 : in[s - NVN_TEXTURE_SWIZZLE_R];
 }
 int main() {
-    struct Case { int nvn; PixelFormat webgpu; int alpha_one; const char* name; };
+    struct Case { int nvn; const char* name; int n; Field f[4]; };
     static const Case cases[] = {
 ''' + cases + r'''
     };
@@ -120,10 +144,8 @@ int main() {
             const VkComponentMapping cm = sampled(c.nvn, sw);
             const VkComponentSwizzle map[4] = {cm.r, cm.g, cm.b, cm.a};
             for (uint32_t v = 0; v < 65536; v++, texels++) {
-                const uint8_t bytes[2] = {(uint8_t)v, (uint8_t)(v >> 8)};
                 uint8_t nvn[4], image[4];
-                convert_packed16(c.webgpu, bytes, nvn, 1);
-                if (c.alpha_one) nvn[3] = 255;
+                nvn_decode(c.f, c.n, v, nvn);
                 vk_decode(f, v, image);
                 for (int k = 0; k < 4; k++) {
                     const uint8_t want = nvn_pick(sw[k], nvn), got = vk_pick(map[k], k, image);

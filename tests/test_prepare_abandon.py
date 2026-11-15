@@ -89,17 +89,22 @@ static bool is_alive(const void* s) { std::lock_guard lk(alive_mu); return alive
 struct Targets {};
 struct PipeNote { uint64_t key, prog, variant; uint32_t topo; NvnState s; };
 struct Program {
+    struct Stage { uintptr_t module = 0; };
+    std::vector<Stage> stages;
     uint64_t key = 0, variant = 0;
     bool compute = false, fallback = false, mesh = false;
     std::atomic<int> compute_state{0};
     VkPipeline compute_pipeline = VK_NULL_HANDLE;
+    std::atomic<bool> optimize_owed{false};
 };
 struct VkComputePipelineCreateInfo { int unused = 0; };
+bool precompile_compute_quick(VkComputePipelineCreateInfo&) { return false; }   // (the optimizer kept: as before quick pipelines)
 struct PredictCounts { size_t vertex_types = 0, output_types = 0, variants_unfit = 0, notes_unfit = 0, refit = 0; };
 struct ComputePlan {
     std::unordered_set<uint64_t> keys;
     bool all = false, none = true, learned_only = false;
     size_t shipped = 0, learned = 0, fresh = 0;
+    uint64_t coverage() const { return 0; }
 };
 struct { uintptr_t device = 1; } dev;
 thread_local bool driver_cache_only = false;
@@ -193,7 +198,17 @@ bool pcache_drop_stale() { return false; }
 std::string precompile_built_path() { return pipe_notes_path() + ".built"; }
 bool precompile_covers_notes() { return false; }
 void precompile_warm(void (*)(size_t, size_t)) {}
-void precompile_at_create() {}
+void precompile_at_create(void (*)(size_t, size_t)) {}
+bool notes_lost_by_driver() { return false; }
+const char* precompile_computes_which() { return nullptr; }
+const ComputePlan& compute_warm_plan() { static ComputePlan p; return p; }
+bool compute_pin_needed(const Program&) { return false; }
+compute_pin::Uses compute_program_uses(const Program&, const Program::Stage&) { return {}; }
+bool prepare_compiling() { return false; }
+bool prepare_compiler_busy() { return false; }
+thread_local precompile_save::Outcome pcache_save_outcome;
+std::atomic<bool> prepare_saving_now{false};
+void pipeline_cache_save(bool) {}
 void pcache_init() {}
 std::mutex note_mu, state_mu;
 FILE* note_file = nullptr;
@@ -212,7 +227,7 @@ const Program* program_find(uint64_t key, uint64_t) {
     p.key = key;
     return &p;
 }
-void precompile_built_write(size_t) {}
+void precompile_built_write(size_t, uint64_t) {}
 void predicted_check() {}
 '''
 
@@ -342,7 +357,10 @@ def check_runs(cxx, tmp):
     start = draw.index("struct PipeEntry {")
     entry = draw[start:draw.index("\n};", start) + 3]
     globals_ = "std::unordered_map<uint64_t, std::unique_ptr<PipeEntry>> pipelines;\n"
-    code = (RUN_HEAD + entry + "\n" + globals_ + block(draw, "void precompile_run(") + "\n" + block(draw, "void predict_run(") +
+    # (main's own headers the cut functions call into: the unfinished-run markers, the save before the title, the 32 lanes)
+    headers = "".join('#include "%s"\n' % (ROOT / "gpu/vk" / h).as_posix()
+                      for h in ("crash_markers.h", "precompile_save.h", "compute_pin.h"))
+    code = (headers + RUN_HEAD + entry + "\n" + globals_ + block(draw, "void precompile_run(") + "\n" + block(draw, "void predict_run(") +
             RUN_MAIN)
     exe = compile_exe(cxx, "runs", code, tmp)
     env = dict(os.environ, RX_VK_PREDICT_STALL_S="1", RX_VK_PRECOMPILE_STALL_S="1", FIXTURE_DIR=tmp)

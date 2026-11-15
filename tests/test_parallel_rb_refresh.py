@@ -72,6 +72,10 @@ def main():
         # (Pool as Windows and Linux lay it out: the Apple import owner's member is darwin_import_lifetime_test's, as in
         # tests/test_import_buffer_binding.py)
         "rb_pool.inc": block(memory, "struct Pool {").replace("#if defined(__APPLE__)", "#if 0") + ";\n",
+        # (the table's only ways in and out, which keep the live imports' reach memory_note_gpu_write's scan stops at)
+        "rb_table.inc": cut(memory, "import_reach::Reach live_reach;", "\n") + "\n"
+        + block(memory, "std::map<uint64_t, Pool>::iterator imported_add(") + "\n"
+        + block(memory, "std::map<uint64_t, Pool>::node_type imported_take("),
         "rb_writeback.inc": block(memory, "struct WriteBack {") + ";\n",
         "rb_refresh.inc": cut(memory, "// ---- (from PR 430, YunaraDebugs) Readback pages", "BufferRef gpu_buffer(uint64_t gpu, uint64_t size) {"),
         "rb_bindtail.inc": cut(block(memory, "BufferRef gpu_buffer_bind("),

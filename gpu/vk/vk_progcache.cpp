@@ -380,7 +380,7 @@ void program_cache_save(const Program& p, const std::vector<std::vector<uint32_t
             const bool gi = rt::gi_patch_fragment(patched);
             const uint32_t refl = rt::refl_patch_fragment(patched, gi);
             if (!gi && !refl) continue;
-            if (const VkShaderModule m = make_module(patched, p.key)) {
+            if (const VkShaderModule m = make_module(patched, p.key, nullptr)) {
                 if (st.module) vkDestroyShaderModule(dev.device, st.module, nullptr);
                 st.module = m;
                 if (gi) const_cast<Program&>(p).rt_gi = true;

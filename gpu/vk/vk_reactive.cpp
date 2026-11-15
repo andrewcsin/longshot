@@ -13,6 +13,7 @@
 #include <mutex>
 #include <vector>
 
+#include "retire_later.h"
 #include "vk_draw.h"   // (descriptors_disturbed)
 #include "vk_texture.h"
 #include "vk_temporal.h"
@@ -53,8 +54,7 @@ struct State {
     // (value: vk_retirement_value when let go. The frames counted are the replay's: with no window (HOS_HEADLESS, as test runs
     // use) nothing waits for the present ring, and only the 48-slot recording ring bounds how far behind the GPU is, many frames
     // when a frame has few recordings, so 4 frames on did not prove the GPU done with it. Freed once both have passed; never at 0)
-    struct Dead { uint64_t frame; uint64_t value; std::function<void()> free; };
-    std::vector<Dead> dead;   // (what work in flight may still use: freed a few frames on)
+    retire_later::Held<std::function<void()>> dead;   // (what work in flight may still use: freed a few frames on)
     const char* reason = nullptr;
     bool told = false;
     uint64_t masks = 0;
@@ -77,20 +77,8 @@ float env_float(const char* name, float otherwise, float lo, float hi) {
     return v >= lo && v <= hi ? v : otherwise;   // (and a NaN is neither)
 }
 
-void later(std::function<void()> f) { st().dead.push_back({texture_frame_no(), vk_retirement_value(), std::move(f)}); }
-void free_dead() {
-    State& s = st();
-    const uint64_t now = texture_frame_no(), done = vk_timeline_completed();
-    for (size_t i = 0; i < s.dead.size();) {
-        if (now - s.dead[i].frame > 4 && s.dead[i].value && done >= s.dead[i].value) {
-            s.dead[i].free();
-            s.dead[i] = std::move(s.dead.back());
-            s.dead.pop_back();
-        } else {
-            i++;
-        }
-    }
-}
+void later(std::function<void()> f) { st().dead.hold(texture_frame_no(), vk_retirement_value(), std::move(f)); }
+void free_dead() { st().dead.free_aged(texture_frame_no(), vk_timeline_completed(), [](std::function<void()>& free) { free(); }); }
 
 /// An image of ours, made again when its format or size changes, cleared when made (the mask's is larger than what is
 /// written of it)

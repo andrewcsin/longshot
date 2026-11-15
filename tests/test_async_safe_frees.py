@@ -39,7 +39,8 @@ def compile_run(a, name, code, failures):
         cpp, exe = Path(tmp) / (name + ".cpp"), Path(tmp) / (name + ".exe")
         cpp.write_text(code, encoding="utf-8")
         r = subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                            "-Wno-missing-field-initializers", "-I" + str(a.headers), str(cpp), "-o", str(exe)],
+                            "-Wno-missing-field-initializers", "-I" + str(a.headers), "-I" + str(a.source.resolve() / "gpu" / "vk"),
+                            str(cpp), "-o", str(exe)],
                            capture_output=True, text=True, timeout=300)
         if r.returncode:
             failures.append("%s: the fixture did not build: %s" % (name, (r.stdout + r.stderr).strip()[-600:]))
@@ -60,6 +61,9 @@ PRELUDE = r'''
 #include <functional>
 #include <mutex>
 #include <vector>
+#if __has_include("retire_later.h")   // (gpu/vk, of the tree read: a tree before it has none)
+#include "retire_later.h"
+#endif
 static int failed;
 static void check(bool ok, const char* what) { if (!ok) { std::printf("FAIL: %s\n", what); failed++; } }
 '''
@@ -110,13 +114,22 @@ int main() {
 '''
 
 
+HELD = "    retire_later::Held<std::function<void()>> dead;"
+
+
 def later_system(namespace, source, failures):
+    """The list and its two functions, as the source has them: gpu/vk/retire_later.h's holder, or (a tree before it, as
+    --source may name) a Dead list of the file's own."""
     dead = re.search(r"\n    struct Dead \{[^\n]*\};\n", source)
-    if not dead:
-        failures.append("%s: no Dead list" % namespace)
+    if dead:
+        state = dead.group(0) + "    std::vector<Dead> dead;\n"
+    elif HELD in source:
+        state = "\n" + HELD + "\n"
+    else:
+        failures.append("%s: no dead list" % namespace)
         return ""
-    return ("namespace %s {\nstruct State {%s    std::vector<Dead> dead;\n};\nState& st() { static State s; return s; }\n%s\n%s\n}\n"
-            % (namespace, dead.group(0), block(source, "void later("), block(source, "void free_dead(")))
+    return ("namespace %s {\nstruct State {%s};\nState& st() { static State s; return s; }\n%s\n%s\n}\n"
+            % (namespace, state, block(source, "void later("), block(source, "void free_dead(")))
 
 
 def main():

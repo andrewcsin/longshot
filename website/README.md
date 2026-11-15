@@ -79,6 +79,28 @@ when one changes, change the other to match.
 The progress board and the front page's release and activity panels are collected from Forgejo when the site is
 built; see `PROGRESS.md`.
 
+The homepage's “What's new” section shows the most recently published Longshot game/build
+release, separately from the launcher's version. It compares that release with the latest
+stable release, or the previous published build while no stable exists. When the newest
+release is itself stable, its baseline is the previous stable. A first release has no
+invented comparison. The section follows the existing light/dark theme and uses a native
+disclosure for the full list, including without JavaScript.
+
+`src/lib/release-summary.ts` resolves release tags to commit hashes and verifies the
+baseline's ancestry. Only the complete source-commit range is summarized; merged PRs
+outside that range and cumulative release-note bodies are not release changes. Reviewed
+short highlights live in `release-highlights.json`, keyed by the exact source commit SHA;
+unreviewed commits fall back to their public subject line. These are descriptions of
+source changes, not measured performance claims. The full range and each highlight link
+back to their source. The build timestamp makes the snapshot's age visible.
+
+Collection reads only the public Longshot repository, with bounded pagination (20 pages
+of up to 100 releases), and rejects incomplete comparisons, repeated pages and divergent
+history. Failed collection shows an unavailable state locally and fails `npm run check`
+through validation of `release-summary.json`; it cannot silently publish a partial list.
+No browser polling or additional dependency is introduced. Run
+`node --test tests/release-summary.test.ts` for the release-selection and collector cases.
+
 The reference manual, contributor guide and saves guide are generated directly from
 `README.md`, `CONTRIBUTING.md` and `docs/saves.md`. They have one maintained source;
 the generated copies are ignored by Git and rebuilt automatically. Historical

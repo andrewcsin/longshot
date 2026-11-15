@@ -1,4 +1,5 @@
 ---
+import ReleaseSummary from './ReleaseSummary.astro';
 import { repository, sourceUrl } from '../site.ts';
 import { buildFeed } from '../lib/progress-feed.ts';
 
@@ -27,6 +28,7 @@ const steps = [
 ];
 ---
 <div class="home not-content">
+  <ReleaseSummary />
   <section class="section" id="features" aria-labelledby="features-title">
     <p class="eyebrow">WHAT YOU GET</p>
     <h2 id="features-title">The whole adventure, on your PC.</h2>

@@ -13,9 +13,12 @@ test('publication check rejects the deployed error-only feed and malformed feeds
   const date = '2026-11-13T00:00:00Z';
   const valid = { version: 1, repository: REPOSITORY, collectionStartedAt: date, generatedAt: date,
     closedSince: date, warning: '', stableRelease: null, items: [] };
+  const validRelease = { version: 1, repository: REPOSITORY, generatedAt: date, status: 'empty',
+    latest: null, stable: null, baseline: null, compareUrl: null, changes: [] };
   try {
     await mkdir(path.join(root, 'dist'));
     await writeFile(path.join(root, 'dist/index.html'), '<html><body>Longshot</body></html>');
+    await writeFile(path.join(root, 'dist/release-summary.json'), JSON.stringify(validRelease));
     for (const data of [{ error: 'Progress data was unavailable when the site was built.' }, { ...valid, items: [{}] }, null, '{bad JSON', valid]) {
       await writeFile(path.join(root, 'dist/progress-feed.json'), typeof data === 'string' ? data : JSON.stringify(data));
       const result = spawnSync(process.execPath, [script], { cwd: root, encoding: 'utf8' });
@@ -23,6 +26,17 @@ test('publication check rejects the deployed error-only feed and malformed feeds
       assert.equal(result.status, data === valid ? 0 : 1, result.stderr);
       if (data !== valid) assert.match(result.stderr, /Progress feed is not publishable/);
     }
+    for (const data of [{ error: 'Release information unavailable.' }, { ...validRelease, latest: {} }, null, '{bad JSON', validRelease]) {
+      await writeFile(path.join(root, 'dist/release-summary.json'), typeof data === 'string' ? data : JSON.stringify(data));
+      const result = spawnSync(process.execPath, [script], { cwd: root, encoding: 'utf8' });
+      assert.ifError(result.error);
+      assert.equal(result.status, data === validRelease ? 0 : 1, result.stderr);
+      if (data !== validRelease) assert.match(result.stderr, /Release summary is not publishable/);
+    }
+    await rm(path.join(root, 'dist/release-summary.json'));
+    const missing = spawnSync(process.execPath, [script], { cwd: root, encoding: 'utf8' });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /Release summary is not publishable/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

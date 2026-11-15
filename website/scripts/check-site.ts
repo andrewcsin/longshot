@@ -6,6 +6,7 @@ import { editUrl, siteUrl } from '../src/site.ts';
 import { readProblemSearchHash } from '../src/lib/problem-search.ts';
 import { validateFeed } from '../src/lib/progress.ts';
 import { GAME_BRANDING as gameBranding } from '../src/lib/public-copy.ts';
+import { validateReleaseSummary } from '../src/lib/release-summary.ts';
 
 const dist = path.resolve('dist');
 const editBase = editUrl('');
@@ -53,6 +54,16 @@ try {
   }
 } catch (error) {
   errors.push(`Progress feed is not publishable: ${error.message} Check the collection log and rebuild before deploying.`);
+}
+try {
+  const summary = validateReleaseSummary(JSON.parse(await readFile(path.join(dist, 'release-summary.json'), 'utf8')));
+  for (const change of summary.changes) {
+    if ([change.title, change.highlight?.title || '', change.highlight?.summary || ''].some(value => gameBranding.test(value))) {
+      errors.push(`Release change ${change.sha}: game branding remains in public copy`);
+    }
+  }
+} catch (error) {
+  errors.push(`Release summary is not publishable: ${error.message} Check the collection log and rebuild before deploying.`);
 }
 if (!pages.length) errors.push('No pages in dist/: run the build first.');
 if (errors.length) {

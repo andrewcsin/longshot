@@ -1,0 +1,17 @@
+{
+  "a0dac82ebedd2f666349a71b609cddfbbbb59f7e": {
+    "title": "A clearer crash report",
+    "summary": "A new crash window explains what happened, with a button to copy a redacted report and open the issue form.",
+    "reviewedAt": "2026-11-15T01:40:00Z"
+  },
+  "2b1d38c682baaa4d52f2cacc75fffb9505c1f34f": {
+    "title": "More pipelines prepared up front",
+    "summary": "22,987 additional pipelines are prepared before the title screen, from a tour of maps, actors and cutscenes.",
+    "reviewedAt": "2026-11-15T01:40:00Z"
+  },
+  "40aec7ca8e253a264be920e9fe3050ea38b53c9f": {
+    "title": "More resilient release uploads",
+    "summary": "Release uploads retry when the forge returns a server error.",
+    "reviewedAt": "2026-11-15T01:40:00Z"
+  }
+}

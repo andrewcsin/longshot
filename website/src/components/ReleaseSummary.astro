@@ -1,0 +1,133 @@
+---
+import { buildReleaseSummary, changeGroups } from '../lib/release-summary.ts';
+import { repository } from '../site.ts';
+
+const summary = await buildReleaseSummary();
+const latest = summary?.latest;
+const baseline = summary?.baseline;
+const changes = summary?.changes || [];
+const highlights = [...changes.filter(c => c.highlight), ...changes.filter(c => !c.highlight)].slice(0, 3);
+const name = (release) => release.channel === 'Nightly' && /^nightly-\d+-/.test(release.tag)
+  ? `Nightly ${release.tag.split('-')[1]}` : release.tag;
+const date = (value) => new Date(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+---
+<section class="release-summary" id="release-summary" aria-labelledby="release-summary-title">
+  <header class="section-heading">
+    <div><p class="eyebrow">GAME &amp; BUILD UPDATES</p><h2 id="release-summary-title">What’s new in Longshot.</h2></div>
+    <a class="text-link" href={`${repository}/releases`}>All releases <span aria-hidden="true">↗︎</span></a>
+  </header>
+  {latest ? (
+    <div class="release-panel">
+      <div class="version-card">
+        <div class="version-label"><span class:list={['channel', { stable: latest.channel === 'Stable' }]}>{latest.channel}</span><span>Latest published build</span></div>
+        <h3>{name(latest)}</h3>
+        <p class="version-tag"><code>{latest.tag}</code></p>
+        <p class="published">Released <time datetime={latest.publishedAt}>{date(latest.publishedAt)}</time> · UTC</p>
+        <p class="release-guidance">{latest.channel === 'Stable'
+          ? 'The current stable Longshot release.'
+          : 'A prerelease for testing. It may contain changes that still need wider testing.'}</p>
+        <a class="button primary" href={latest.url}>Release notes <span aria-hidden="true">↗︎</span></a>
+        <p class="launcher-note">Update through the Longshot Launcher. Its version number is separate from this game build.</p>
+        <div class="stable-status"><span class="status-dot" aria-hidden="true"></span><p>{summary.stable
+          ? <>Latest stable: <a href={summary.stable.url}>{summary.stable.tag}</a></>
+          : <>No stable release yet.<br />For now, changes are compared with the previous published build.</>}</p></div>
+      </div>
+      <div class="changes-card">
+        <div class="changes-heading">
+          <p class="eyebrow">{baseline?.channel === 'Stable' ? (latest.channel === 'Stable' ? 'SINCE THE PREVIOUS STABLE' : 'SINCE THE LATEST STABLE') : 'IN THIS UPDATE'}</p>
+          <h3>{baseline ? <>What changed since {name(baseline)}.</> : 'The first release in this comparison.'}</h3>
+        </div>
+        {baseline ? <>
+          <ul class="highlights">{highlights.map(change => <li>
+            <span class="change-group">{change.group}</span>
+            <div><h4><a href={change.url}>{change.highlight?.title || change.title}<span class="source-arrow" aria-hidden="true"> ↗︎</span></a></h4>
+              {change.highlight && <p>{change.highlight.summary}</p>}</div>
+          </li>)}</ul>
+          {!changes.length && <p>These releases point to the same source revision. There are no new source commits to summarize.</p>}
+          <div class="change-counts" role="group" aria-label="Source changes by category">{changeGroups.map(group => {
+            const count = changes.filter(c => c.group === group).length;
+            return count > 0 && <span><strong>{count}</strong> {group === 'Performance' ? `performance ${count === 1 ? 'change' : 'changes'}` : group.toLowerCase()}</span>;
+          })}</div>
+        </> : <p class="empty-note">There is no earlier {summary.stable ? 'stable ' : ''}release to compare. The release notes describe what is available.</p>}
+      </div>
+      <footer class="release-footer">
+        <p>Checked <time datetime={summary.generatedAt}>{date(summary.generatedAt)}</time> · UTC. {baseline ? 'Summary covers source commits included between these releases.' : 'Release information is captured when this site is built.'}</p>
+        {baseline && <a class="text-link" href={summary.compareUrl}>Compare source <span aria-hidden="true">↗︎</span></a>}
+      </footer>
+      {baseline && <details class="all-changes">
+        <summary>All {changes.length} source {changes.length === 1 ? 'change' : 'changes'} <span aria-hidden="true">+</span></summary>
+        <p class="comparison-range"><code>{baseline.tag}</code><span aria-hidden="true"> → </span><code>{latest.tag}</code></p>
+        <ul>{changes.map(change => <li><span>{change.group}</span><a href={change.url}>{change.title}</a></li>)}</ul>
+      </details>}
+    </div>
+  ) : <div class="unavailable"><h3>{summary?.status === 'empty' ? 'The first release is still ahead.' : 'Release information is unavailable right now.'}</h3>
+    <p>{summary?.status === 'empty' ? 'Published builds will appear here with their release notes.' : 'We couldn’t confirm the latest published build when this page was updated.'} <a href={`${repository}/releases`}>Check releases on Forgejo ↗︎</a></p>
+  </div>}
+</section>
+
+<style>
+  .release-summary { margin: 0 0 5rem; scroll-margin-top: calc(var(--sl-nav-height) + 1.5rem); }
+  .section-heading { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 1rem; margin-bottom: 1.6rem; }
+  h2 { margin: .55rem 0 0; font-size: var(--text-heading); line-height: 1.15; letter-spacing: -.025em; color: var(--sl-color-white); }
+  h3, h4 { color: var(--sl-color-white); margin: 0; }
+  p { color: var(--sl-color-gray-2); }
+  .eyebrow { margin: 0; }
+  .text-link { display: inline-flex; align-items: center; gap: .6rem; min-height: 44px; color: var(--sl-color-text-accent); }
+  .release-panel { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.5fr); border: 1px solid var(--border); border-radius: 14px; overflow: clip; background: var(--panel); }
+  .version-card { padding: 2rem; background: linear-gradient(145deg, #a6d95812, transparent 65%); border-right: 1px solid var(--border); }
+  .version-label { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; font-size: var(--text-xs); color: var(--sl-color-gray-2); }
+  .channel { display: inline-block; padding: .2rem .65rem; border: 1px solid #bcad7555; border-radius: 99px; background: #b19d4912; color: #e1d39e; font-weight: 700; }
+  .channel.stable { color: var(--sl-color-text-accent); border-color: var(--sl-color-text-accent); }
+  :global(:root[data-theme='light']) .channel:not(.stable) { color: #68501a; border-color: #ad9759; }
+  .version-card h3 { margin-top: 1.3rem; font-size: clamp(1.8rem, 3vw, 2.7rem); line-height: 1.1; overflow-wrap: anywhere; }
+  .version-tag { margin: .7rem 0 0; font-size: var(--text-xs); }
+  code { overflow-wrap: anywhere; background: transparent; padding: 0; color: var(--sl-color-gray-2); font-size: .85em; }
+  .published { margin: .35rem 0 0; font-size: var(--text-xs); }
+  .release-guidance { margin: 1.2rem 0; font-size: var(--text-sm); }
+  .version-card .button { width: 100%; }
+  .launcher-note { font-size: var(--text-xs); margin: 1rem 0; }
+  .stable-status { display: flex; gap: .65rem; align-items: baseline; margin-top: 1.5rem; padding-top: 1.1rem; border-top: 1px solid var(--border); }
+  .stable-status p { margin: 0; font-size: var(--text-xs); }
+  .stable-status a { color: var(--sl-color-text-accent); }
+  .status-dot { flex: 0 0 7px; height: 7px; background: var(--sl-color-gray-3); border-radius: 50%; }
+  .changes-card { padding: 2rem 2.25rem; min-width: 0; }
+  .changes-heading h3 { font-family: var(--sl-font); font-size: var(--text-xl); line-height: 1.35; margin-top: .6rem; overflow-wrap: anywhere; }
+  .highlights { list-style: none; margin: 1.25rem 0 0; padding: 0; }
+  .highlights li { display: grid; grid-template-columns: 6rem minmax(0, 1fr); gap: 1rem; padding: 1.1rem 0; border-top: 1px solid var(--border); }
+  .change-group { color: var(--sl-color-text-accent); font-size: var(--text-xs); padding-top: .2rem; }
+  h4 { font: 700 var(--text-base)/1.4 var(--sl-font); }
+  h4 a { color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+  h4 a:hover { text-decoration: underline; }
+  .source-arrow { color: var(--sl-color-text-accent); }
+  .highlights p { margin: .4rem 0 0; font-size: var(--text-sm); line-height: 1.6; }
+  .change-counts { display: flex; flex-wrap: wrap; gap: .65rem 1.2rem; padding-top: 1rem; font-size: var(--text-xs); color: var(--sl-color-gray-2); }
+  .change-counts strong { color: var(--sl-color-white); }
+  .release-footer { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1.5rem; padding: .8rem 2rem; border-top: 1px solid var(--border); }
+  .release-footer p { margin: 0; font-size: var(--text-xs); max-width: 42rem; }
+  .release-footer a { font-size: var(--text-sm); }
+  .all-changes { grid-column: 1 / -1; border-top: 1px solid var(--border); padding: 0 2rem; }
+  summary { cursor: pointer; min-height: 56px; padding-block: 1rem; color: var(--sl-color-white); font-weight: 600; font-size: var(--text-sm); }
+  summary > span { float: right; color: var(--sl-color-text-accent); }
+  details[open] summary > span { transform: rotate(45deg); }
+  .comparison-range { overflow-wrap: anywhere; margin-top: 0; }
+  .all-changes ul { margin: 0 0 1.5rem; padding: 0; list-style: none; }
+  .all-changes li { display: grid; grid-template-columns: 6rem minmax(0, 1fr); gap: 1rem; padding: .7rem 0; border-top: 1px solid var(--border); font-size: var(--text-sm); }
+  .all-changes li > span { color: var(--sl-color-gray-2); font-size: var(--text-xs); }
+  .all-changes a, .unavailable a { color: var(--sl-color-text-accent); overflow-wrap: anywhere; }
+  .release-summary :is(a, summary):focus-visible { outline: 3px solid var(--sl-color-text-accent); outline-offset: 4px; border-radius: 3px; }
+  .unavailable { padding: 2rem; border: 1px solid var(--border); border-radius: 14px; background: var(--panel); }
+  .unavailable h3 { font-family: var(--sl-font); font-size: var(--text-xl); }
+  @media (max-width: 55rem) {
+    .release-panel { grid-template-columns: minmax(0, 1fr); }
+    .version-card { border-right: 0; border-bottom: 1px solid var(--border); }
+    .version-card .button { width: auto; }
+  }
+  @media (max-width: 30rem) {
+    .version-card, .changes-card, .unavailable { padding: 1.3rem; }
+    .release-footer { padding-inline: 1.3rem; }
+    .all-changes { padding-inline: 1.3rem; }
+    .highlights li, .all-changes li { grid-template-columns: minmax(0, 1fr); gap: .35rem; }
+    .version-card .button { width: 100%; }
+    .release-summary { margin-bottom: 3rem; }
+  }
+</style>

@@ -2311,6 +2311,9 @@ static int game_main(int argc, char **argv) {
         extern const struct CoopIceOps coop_ice_juice;   /* host/coop_ice_juice.c: libjuice */
         void coop_set_direct(const struct CoopPathOps *path, const struct CoopIceOps *ice);
         coop_set_direct(&coop_path_ops, &coop_ice_juice);   /* the direct paths coop_direct=probe looks for (host/coop.c) */
+        const char *coop_invite_env_note(void);   /* host/coop_invite.c */
+        const char *invite_note = coop_invite_env_note();   /* (HOS_COOP_INVITE: a whole invite code is this run's room and relay; the note holds no part of it) */
+        if (invite_note) hos_log("coop: HOS_COOP_INVITE: %s", invite_note);
         void coop_init(void);
         coop_init();   /* only after the native profile choice is settled */
     }

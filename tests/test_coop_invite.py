@@ -15,7 +15,8 @@ This driver also holds the checks a C fixture cannot make itself:
 - the check is what the header says (CRC-16/XMODEM of "SECRET@host:port", four digits of 27) and the room secret's alphabet is
   the alphabet of host/coop_proto.c;
 - host/coop_invite.c holds no log call, no printing and no file access: a code never reaches a log or a file from here; its
-  default port is host/coop.c's;
+  default port is host/coop.c's; hos_main.c reads HOS_COOP_INVITE once, before coop_init, and logs only a fixed note; no other file
+  of the game names the code's functions or the variable (the Bug report's masks and switch list, which hide it, are the exception);
 - --mutants: the fixture is run against a dozen damaged copies of host/coop_invite.c (the check ignored, the relay left out of
   it, a missing port guessed, leading zeros let through, the variable left in the environment, a bad code let into it ...); each
   must fail. Not part of the ordinary run (a dozen builds).
@@ -264,7 +265,21 @@ def source_checks():
     for text in ("H7K3WM-BCDFGH-234567-4477@relay.example.org:24680", "XXXXXX-XXXXXX-XXXXXX-CCCC@host:port"):
         if text not in header:
             raise SystemExit("FAIL: the header does not show %s" % text)
-    print("source: no log, print or file call in coop_invite.c; the alphabet and the default port are the session's")
+    # wired: the game reads HOS_COOP_INVITE once, before co-op starts, and logs only the note (a fixed text); nothing else in the game
+    # names the code's functions or its variable, so nothing keeps or writes one (the options file is written only by the menu)
+    main_c = (HOST / "hos_main.c").read_text(encoding="utf-8")
+    call = main_c.index("coop_invite_env_note();")
+    init = main_c.index("coop_init();   /* only after the native profile choice is settled */")
+    if not call < init or 'hos_log("coop: HOS_COOP_INVITE: %s", invite_note);' not in main_c:
+        raise SystemExit("FAIL: hos_main.c does not read HOS_COOP_INVITE before coop_init and log only its note")
+    users = sorted(p.name for p in list(HOST.glob("*.c")) + list(HOST.glob("*.h")) + list((ROOT / "gpu").rglob("*.cpp")) + list((ROOT / "gpu").rglob("*.h"))
+                   if re.search(r"coop_invite|HOS_COOP_INVITE", p.read_text(encoding="utf-8", errors="replace")))
+    if users != ["coop_invite.c", "coop_invite.h", "hos_main.c", "vk_bug_report.cpp", "vk_bug_report.h"]:
+        raise SystemExit("FAIL: files that name the invite code's functions or variable: %s" % users)
+    for name in ("coop.md", "development.md"):
+        if "HOS_COOP_INVITE" not in (ROOT / "docs" / name).read_text(encoding="utf-8"):
+            raise SystemExit("FAIL: docs/%s does not document HOS_COOP_INVITE" % name)
+    print("source: no log, print or file call in coop_invite.c; the alphabet and the default port are the session's; hos_main.c reads the variable once")
 
 
 # a damaged copy of host/coop_invite.c each: (name, what is there, what replaces it). The fixture must fail on every one.

@@ -332,6 +332,26 @@ makes, and the maker passes it on to the others (by voice, a chat message). The 
 secret whose room is open on the relay is refused (it is not a join), so nobody can be put into a room they did not
 mean to join.
 
+### Invite codes
+
+The room's secret and its relay in one text, with a check: `XXXXXX-XXXXXX-XXXXXX-CCCC@host:port`, for example
+`H7K3WM-BCDFGH-234567-4477@relay.example.org:24680` (`host/coop_invite.c`). The first three groups are the secret, `host:port`
+(`[IPv6]:port`) the relay, always with its port, and `CCCC` the check: the CRC-16/XMODEM (polynomial 0x1021, start 0) of
+`SECRET@host:port`, the secret in capitals, the host in small letters, the port as a number, written as four digits of the secret's
+own 27 symbols, the first the most significant. It finds every one wrong character in the code and every two neighbouring
+characters swapped before any network is tried; other damage passes with the chance 1 in 65,536. A code is read out of a whole chat
+line: any case, spaces, tabs and line breaks between its symbols and around the `@`, and punctuation, quotes and markdown around
+it (the 22 symbols nearest the `@` are the code; the first whole code of a text is taken). A text with no check group
+(`secret@relay`) is not a code, a port is never guessed, and a port is written without leading zeros, so that one relay has one
+text. The secret and the relay keep their own fields; a code does not replace them.
+
+A code holds the room's secret, so it is kept as the secret is: it is never logged, never written to the options file (nothing in
+`host/coop_invite.c` logs or writes a file, and the game never saves what it was given), and a bug report removes it (the Bug
+report's masks take an invite code and a bare secret out of both logs by their shape; the report's switch list never shows the value of
+`HOS_COOP_INVITE`). A code that names a hosting PC shows that PC's address to whoever receives it: pass it on as you pass on the
+secret, to the players of the room. `HOS_COOP_INVITE=<code>` (below) is the way a game takes one today; the Co-op tab's Join field and
+a Copy-invite row come with the Co-op tab's own change.
+
 ## Switching it on: the game's settings
 
 Co-op is off unless switched on. Off, the game opens no socket and starts no thread (`coop_init` in
@@ -348,6 +368,7 @@ game, or in the launcher's user folder when it starts the game with `--user`), a
 | `coop_host=1` | `HOS_COOP_HOST=1` | Make a room hosts the relay on this PC; `coop_server` selects its local address/port, as above | off |
 | `coop_portmap=1` | `HOS_COOP_PORTMAP=1` | ask the local IPv4 gateway for a short PCP/NAT-PMP UDP lease (UPnP IGD when it answers neither): for the hosted relay's port while hosting on this PC, and, with `coop_direct` probe or on, for the direct paths' port while a pair is looked for | off |
 | | `HOS_COOP_AUTO=create\|join` with `HOS_COOP_ROOM=<secret>` | make or join that room at start, and stay: a room the relay lost (a restart) is made again by its maker and waited for by the others, for as long as the game runs (a room made on the Co-op tab comes back the same way but is waited for two minutes: [A relay that restarts](#a-relay-that-restarts)). `create` without a room makes a new one. For tests; with `HOS_COOP_ROOM` alone, the tab's Make a room makes the room of that secret | off |
+| | `HOS_COOP_INVITE=<invite code>` | for a game started with `HOS_COOP_AUTO`: a whole [invite code](#invite-codes) is the room (`HOS_COOP_ROOM`) and the relay (`HOS_COOP_SERVER`) of this run, over what those held; the variable is removed from the environment at once, and the log says only `coop: HOS_COOP_INVITE: <how it read>` (no part of the code). A text that is no whole code (no check group, a wrong check, no port) changes nothing and says which. Like every `HOS_COOP*` name it is never taken from `longshot_env.txt`. For tests and parties | unset |
 | | `HOS_COOP_DROP=<percent>` | a test's loss: that share of the received datagrams is thrown away | 0 |
 | | `HOS_COOP_TRACE=1` | a log line for every datagram sent and received, and the relay's address | off |
 | | `HOS_COOP_RELAY_STUN=0` | the relay this PC hosts does not answer STUN requests: by default a game can learn its public address from the relay it uses. Unset is on; set, the switches' rule (empty, 0, false, off and no are off). Read when the room is made | on |
@@ -658,6 +679,7 @@ It never logs the room secret.
 |---|---|
 | `on, as <name>; the relay from HOS_COOP_SERVER` (or `longshot_options.ini`), or `...; no relay given (...)` | at start, co-op on |
 | `HOS_COOP_AUTO=<create\|join>: room XXX… at start` (or `a new room at start`) | the room the game makes or joins at start |
+| `HOS_COOP_INVITE: <words>` | at start, when `HOS_COOP_INVITE` is set: `invite code taken: its room and its relay are used`, or why it was not (no check group, a wrong check, no relay port); never a symbol of the code or its relay |
 | `connecting to the relay`, `the relay answered in <n> ms` | each attempt; the first answer of one |
 | `room XXX… created (member 1)`, `joined room XXX… as member <n>`, `rejoined room XXX… as member <n>` | in the room |
 | `<name> (member <n>) joined the room`, `... left the room`, `... is away`, `... is back`, `member <n> is now <name>` | the others, from the relay's roster |
@@ -772,6 +794,18 @@ Besides what they compile and run, the protocol, session, progress and menu test
 are wired in (the build, the game's start and its ways out, the present, the save mount, the menu's interface and the
 host's table). The menu tests use scripted input and a simulated session; they do not cover a real window's events,
 keyboards or controllers.
+
+### Bad connections: `scripts/coop_netsim.py`
+
+Two games on one PC talk over a perfect network. `scripts/coop_netsim.py` is a UDP proxy for one game: `python -I scripts/coop_netsim.py
+--listen 24681 --relay 127.0.0.1:24680 --lag 300 --jitter 80 --loss 5` (150 ms each way, give or take 80 ms, and 5 % lost each way) passes the game's datagrams to the relay (and its answers back) late,
+lost, doubled, out of order, through a slow link or frozen for a moment; the game's relay address (`HOS_COOP_SERVER`, the Relay field, or
+the relay in an [invite code](#invite-codes)) is the proxy's. `--lag` is the added round trip (half each way), `--jitter`, `--loss`,
+`--dup`, `--reorder`, `--rate` and `--spike MS/S` apply to each direction, `--up` and `--down` set one direction alone, `--seed` repeats the
+drops, `--stats FILE` writes the counts as JSON (at every report, at the end and on SIGTERM). The relay knows a game by its source
+address, so the proxy belongs on the game's side, one for each game: it keeps one socket towards the relay for each game address, and the
+relay sees the same member for as long as the game sends. Datagrams are passed on as they are. `tests/test_coop_netsim.py` checks the
+scheduler, the proxy in front of an echo server and the real relay behind two proxies.
 
 ## Reliable events
 

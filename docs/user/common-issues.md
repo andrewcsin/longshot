@@ -289,7 +289,9 @@ means a guess, not a known virus.
    **Open the log folder** shows the logs. The report is also saved in the game folder's `bug-reports/pending` folder.
 2. **Make a bug report.** Open the menu (<kbd>F1</kbd>), go to **Gameplay** and choose **Bug report**. It saves a folder
    in `bug-reports` in the game folder with the log, a picture and `report.txt`, which ends with a link that opens the
-   report form already filled in. Your home folder and user name are taken out.
+   report form already filled in. Your home folder, user name and PC name are taken out, every IP address in the logs is written by its
+   kind and number (`<lan-1>`, `<public-1>`, ...: the same address is the same word in both logs, so lines about one PC can still be
+   read together), and a password, secret or invite code is removed.
 3. **Or find the log yourself,** if the game doesn't get that far: `longshot_log.txt` in the game folder's `logs` folder is the last
    run, and `longshot_log.1.txt` to `.4.txt` the four before it. On Linux, `longshot_startup.log` has the startup
    errors. The logs are safe to send: your home folder is written `~` and your user name `<user>`.

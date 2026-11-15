@@ -21,8 +21,10 @@ inline bool enabled(const char* env) { return !env || atoi(env) != 0; }
 /// The driver's count over 90% of what it allows: a run starts for less free space, and the next one sooner
 inline bool pressed(uint64_t used, uint64_t allowed) { return allowed && used > allowed / 10 * 9; }
 
-/// The free space in the textures' pool from which a run starts: RX_VK_COMPACT_MB (512), 192 MB while pressed. The cache grows
-/// into what a run gave back while the next one waits: under a 9.8 GB allowance the count reached 10.2 GB with 1.1-1.6 GB free
+/// The free space in the textures' pool from which a run starts: proportional to `allowed` (allowed / 16, clamped to 64-512 MB)
+/// unless overridden by RX_VK_COMPACT_MB, and 192 MB while pressed.
+inline uint64_t default_min_free(uint64_t allowed) {
+    return allowed ? std::clamp<uint64_t>(allowed / 16, 64ull << 20, 512ull << 20) : (512ull << 20);}
 inline uint64_t run_from(uint64_t min_free, bool is_pressed) { return is_pressed ? std::min<uint64_t>(min_free, 192ull << 20) : min_free; }
 
 /// The blocks a pool starts with (#2438: each block made in play is a vkAllocateMemory on the replay thread, ~170 ms on AMD's
@@ -88,15 +90,6 @@ inline uint64_t reclaimable(uint64_t block_free, uint64_t pool_free) { return st
 /// what the textures hold (total) less the excess, and never more than the budget was
 /// Global minimum graphics memory requirement for the game (~8 GB, matching Switch 2 UMA footprint).
 inline constexpr uint64_t GLOBAL_MIN_GRAPHICS_REQ = 8192ull << 20;
-
-/// Dynamic shared VRAM headroom on constrained GPUs (< 8 GB).
-/// Capped at 256 MB so pressure rules (90%/97%) and render-target trimming fire before WDDM pages to system RAM.
-inline uint64_t shared_vram_headroom(uint64_t allowed) {
-    if (!allowed || allowed >= GLOBAL_MIN_GRAPHICS_REQ) return 0;
-    const uint64_t deficit = GLOBAL_MIN_GRAPHICS_REQ - allowed;
-    return std::min<uint64_t>(deficit, 256ull << 20);
-}
-
 /// Sane texture working set floor to prevent thrashing and downward budget ratcheting.
 /// Preserves a 1800 MB baseline on < 8 GB cards for complex open-world scenes (e.g. Kokiri Forest, Hyrule Field).
 inline uint64_t texture_min_floor(uint64_t allowed) {
@@ -105,26 +98,46 @@ inline uint64_t texture_min_floor(uint64_t allowed) {
     return std::max<uint64_t>(1800ull << 20, allowed / 4);
 }
 
-/// The texture budget with dynamic shared headroom and damped contraction.
-inline uint64_t held_budget(uint64_t budget, uint64_t total, uint64_t used, uint64_t reclaim, uint64_t allowed, uint64_t pct) {
-    const uint64_t headroom = shared_vram_headroom(allowed);
-    const uint64_t effective_allowed = allowed + headroom;
+/// Dynamic texture floor with hysteresis targeting the 86%-92% VRAM sweet spot on constrained GPUs.
+inline uint64_t update_dynamic_floor(uint64_t current_floor, uint64_t total_bytes, uint64_t used, uint64_t pressure, uint64_t allowed) {
+    const uint64_t min_floor = texture_min_floor(allowed);
+    if (!allowed || allowed >= GLOBAL_MIN_GRAPHICS_REQ) return min_floor;
 
-    const uint64_t line = effective_allowed / 100 * pct;
+    const uint64_t max_floor = std::max(min_floor, allowed / 2);
+    uint64_t floor = current_floor ? std::clamp(current_floor, min_floor, max_floor) : min_floor;
+
+    const uint64_t sweet_low = allowed / 100 * 86;
+    const uint64_t sweet_high = allowed / 100 * 92;
+    const uint64_t hard_high = allowed / 100 * 95;
+    const uint64_t emergency_high = allowed / 100 * 97;
+    constexpr uint64_t kStep = 32ull << 20;
+
+    if (used > emergency_high) {
+        floor = min_floor;
+    } else if (pressure > sweet_high || used > hard_high) {
+        floor = floor > min_floor + kStep ? floor - kStep : min_floor;
+    } else if (pressure < sweet_low && used < sweet_high && total_bytes >= floor / 10 * 9) {
+        const uint64_t demand_cap = std::min(max_floor, total_bytes + (64ull << 20));
+        if (floor < demand_cap) {
+            floor = std::min(demand_cap, floor + kStep);
+        }
+    }
+    return std::clamp(floor, min_floor, max_floor);
+}
+
+/// The texture budget that holds the count at pct% of `allowed`, with damped contraction on constrained GPUs.
+inline uint64_t held_budget(uint64_t budget, uint64_t total, uint64_t used, uint64_t reclaim, uint64_t allowed, uint64_t pct, uint64_t floor_override = 0) {
+    const uint64_t line = allowed / 100 * pct;
     const uint64_t pressure = used - std::min(used, reclaim);
     if (!allowed || pressure <= line) return budget;
-
     const uint64_t over = pressure - line;
-    // Damped contraction (alpha = 0.25) when operating with shared headroom to smoothly absorb transient frame spikes.
-    const uint64_t damped_over = (headroom > 0) ? (over / 4) : over;
+    // Damped contraction (alpha = 0.25) on < 8 GB GPUs to smoothly absorb transient frame spikes without thrashing.
+    const uint64_t damped_over = (allowed < GLOBAL_MIN_GRAPHICS_REQ) ? (over / 4) : over;
     uint64_t target = total > damped_over ? total - damped_over : 0;
-
-    // Minimum texture floor derived from GLOBAL_MIN_GRAPHICS_REQ.
-    const uint64_t floor = texture_min_floor(allowed);
+    const uint64_t floor = floor_override ? floor_override : texture_min_floor(allowed);
     if (floor && target < floor) {
         target = floor;
     }
-
     uint64_t res = std::min(budget, target);
     if (floor && res < floor) res = floor;
     return res;

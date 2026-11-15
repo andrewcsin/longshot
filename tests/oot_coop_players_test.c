@@ -387,6 +387,32 @@ static void apart(void) {
     printf("coop players: every member in another map: one position in %d ms; the full rate at once when one could show it\n", COOP_PLAYERS_APART_MS);
 }
 
+/* the animation slots Link does not use (no node) are not sent past the last one that has a node: a receiver skips a slot with no node, so
+   only the count changes (five bytes for each: 15 of a 77-byte message with three of them). Empty slots between named ones stay. */
+static void trimmed(void) {
+    static CoopPlayers s;
+    uint8_t out[COOP_MAX_MESSAGE], full[COOP_MAX_MESSAGE];
+    CoopPos me = {.flags = COOP_POS_IN_WORLD | COOP_POS_LOADED, .area = "Forest", .pos = {1, 2, 3}, .yaw = 0.5f, .nslots = 4}, back;
+    const int ids[2] = {1, 2};
+    const uint64_t sessions[2] = {11, 22};
+    uint64_t now = 7000000;
+    coop_players_roster(&s, 1, ids, sessions, 2);
+    snprintf(me.slot[0].node, sizeof me.slot[0].node, "%s", "Wait"), me.slot[0].frame = 3.5f;
+    const size_t with_all_four = coop_pos_pack(full, sizeof full, &me);
+    size_t k = coop_players_send(&s, out, sizeof out, &me, now);
+    CHECK(k && coop_pos_parse(out, k, &back) && back.nslots == 1 && !strcmp(back.slot[0].node, "Wait") && back.slot[0].frame == 3.5f);
+    CHECK(k + 15 == with_all_four);                                                                /* three empty slots of five bytes */
+    now += COOP_PLAYERS_SEND_MS;
+    me.nslots = 4, snprintf(me.slot[2].node, sizeof me.slot[2].node, "%s", "Move"), me.slot[2].frame = 7;
+    k = coop_players_send(&s, out, sizeof out, &me, now);                                           /* an empty slot between two named ones stays */
+    CHECK(k && coop_pos_parse(out, k, &back) && back.nslots == 3 && !back.slot[1].node[0] && !strcmp(back.slot[2].node, "Move") && back.slot[2].frame == 7);
+    now += COOP_PLAYERS_SEND_MS;
+    me.nslots = 4, memset(me.slot, 0, sizeof me.slot);
+    k = coop_players_send(&s, out, sizeof out, &me, now);                                           /* no node at all: no slot */
+    CHECK(k && coop_pos_parse(out, k, &back) && back.nslots == 0);
+    printf("coop players: animation slots with no node are not sent past the last one with a node\n");
+}
+
 static void clock_bounds(void) {
     CoopPlayers p = {0};
     const int ids[] = {1, 2};
@@ -1213,14 +1239,14 @@ static void game_side(const char *steps_path) {
     hos_oot_coop_players_start();
     CHECK(P.anim && !strcmp(P.actor_name[0], "CoopPuppet_Child"));
     frame(16);
-    CHECK(sends == 1 && coop_pos_parse(sent, sent_n, &mine) && mine.nslots == 2 && !strcmp(mine.slot[0].node, "Wait") && mine.slot[0].frame == 12.5f &&
-          !mine.slot[1].node[0] && calls[FN_FRAME_GET] == 0);
+    CHECK(sends == 1 && coop_pos_parse(sent, sent_n, &mine) && mine.nslots == 1 && !strcmp(mine.slot[0].node, "Wait") && mine.slot[0].frame == 12.5f &&
+          calls[FN_FRAME_GET] == 0);   /* (Link's second slot has no node: not sent) */
     const uint64_t sampled_slot = ld(ld(link_control + 0x20, 8), 8);
     for (int i = 0; i < 3; i++) {
         const float current = i == 0 ? 17.25f : i == 1 ? 1.0f : NAN;
         stf(sampled_slot + 0x10c, current);
         frame(COOP_PLAYERS_SEND_MS);
-        CHECK(coop_pos_parse(sent, sent_n, &mine) && mine.nslots == 2);
+        CHECK(coop_pos_parse(sent, sent_n, &mine) && mine.nslots == 1);
         CHECK(mine.slot[0].frame == (isfinite(current) ? current : 0));
         CHECK(!calls[FN_FRAME_GET]);   /* duration must never become playback phase */
     }
@@ -1385,7 +1411,7 @@ static void body_gear(void) {
     frame(100);
     CoopPos mine;
     CHECK(coop_pos_parse(sent, sent_n, &mine) && (mine.flags & COOP_POS_ADULT) && mine.sword == COOP_SWORD_MASTER &&
-          mine.shield == COOP_SHIELD_HYLIAN && mine.hands == COOP_HAND_SWORD && mine.nslots == 2);
+          mine.shield == COOP_SHIELD_HYLIAN && mine.hands == COOP_HAND_SWORD && mine.nslots == 1);
     CHECK(!ld(own_eu + 0x13bc, 1)); /* transient request cleared; not falsely sheathed */
     for (unsigned invalid = 0; invalid < 5; invalid++) {
         if (invalid == 1 || invalid == 2) continue;
@@ -2038,6 +2064,7 @@ int main(int argc, char **argv) {
     messages();
     slow();
     apart();
+    trimmed();
     clock_bounds();
     interpolation_bounds();
     if (argc < 2) { fprintf(stderr, "usage: %s <steps file>\n", argv[0]); return 2; }

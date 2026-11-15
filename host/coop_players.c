@@ -108,6 +108,8 @@ size_t coop_players_send(CoopPlayers *p, uint8_t *out, size_t cap, CoopPos *me, 
         const uint64_t wait = !full ? COOP_PLAYERS_SLOW_MS : all_apart(p, me, now_ms) ? COOP_PLAYERS_APART_MS : COOP_PLAYERS_SEND_MS;
         if (since < COOP_PLAYERS_SEND_MS || (!changed && since < wait)) return 0;
     }
+    // (the slots Link does not use come with no node: a receiver skips such a slot, so those past the last one with a node are not sent)
+    while (me->nslots && !me->slot[me->nslots - 1].node[0]) me->nslots--;
     me->pseq = p->pseq + 1, me->t_ms = (uint32_t)now_ms;
     const size_t n = coop_pos_pack(out, cap, me);
     if (n) {

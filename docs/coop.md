@@ -801,8 +801,9 @@ recorded message again under a new counter. So the envelope does not make a mess
 repeat matters checks a counter of its own, and signs what only one player may make.
 
 **POS** (kind 2), where a player is: the map's name, flags (child or adult; Link stands in the map; a save is played;
-the sender shows nobody), position, facing, and room for the node and frame of Link's first four animation slots,
-with a counter one higher for each POS sent (`coop_proto.h`). An accepted child game with signed presentation
+the sender shows nobody), position, facing, and room for the node and frame of Link's first four animation slots (the ones
+past the last that has a node are not sent: a receiver skips a slot with no node, and with three of them left out a message is
+62 bytes instead of 77), with a counter one higher for each POS sent (`coop_proto.h`). An accepted child game with signed presentation
 permission sends it about15 times a second while displaying bodies and standing in a map (four a second, one in 250 ms, while
 every other member's newest position, heard within 3 s, is in another map), otherwise every2s and when
 its map or flags change, then with no position. A POS with a name that is not printable ASCII or a number that is not

@@ -416,6 +416,18 @@ def save_problems(path):
     return problems
 
 
+def interrupted_copy(path):
+    """Why a folder is no whole copy of a save (None when it may be one): co-op's coop-backup/ keeps what a game closed in the
+    middle of its copy was making as .partial-<name>, and a slot of any save copy without progress.sav is no slot to put back
+    (it would replace the player's slot with half of one, with no word of it)."""
+    if os.path.basename(os.path.normpath(path)).startswith(".partial-"):
+        return "it is named .partial-: the copy the game was making when it closed"
+    bad = [s for s in slots(path) if not os.path.isfile(os.path.join(path, s, "progress.sav"))]
+    if bad:
+        return "%s without a progress.sav" % ", ".join(bad)
+    return None
+
+
 def copy_saves(src, dst, backup, keep_settings, dry_run):
     target_path = os.path.normcase(os.path.realpath(dst))
     backup_path = os.path.normcase(os.path.realpath(backup))
@@ -1182,6 +1194,11 @@ def run(args):
         problems = save_problems(src)
         if problems:
             raise Fail("%s is not a Hookshot save that can be imported: %s. Nothing was copied" % (src, "; ".join(problems)))
+    if other is FOLDER and importing:
+        why = interrupted_copy(src)
+        if why:
+            raise Fail("%s is not a whole copy of a save (%s). Nothing was copied. In coop-backup, pick a first-<date-time> or a "
+                       "<date-time> folder, never one starting with a dot" % (src, why))
     if not args.force:
         for save in (src, dst):
             tx = pending_commit(save)

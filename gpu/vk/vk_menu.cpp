@@ -473,7 +473,8 @@ Row rows[] = {
      "you join it again under the new name."},
     {TAB_COOP, "Relay", nullptr, 0, 0, 0, nullptr,
      "The relay the room goes through, as host or host:port. One of you runs scripts/coop_relay.py and gives the others its "
-     "address; there is no public one. Changed while in a room, you leave it."},
+     "address; there is no public one. Or a game hosts it: coop_host=1 in longshot_options.ini, then Make a room. Changed "
+     "while in a room, you leave it."},
     {TAB_COOP, "Make a room", nullptr, 0, 0, 0, nullptr,
      "Makes a new room on the relay and shows its secret. Tell the others the secret by voice or a private message: whoever "
      "has it can join."},

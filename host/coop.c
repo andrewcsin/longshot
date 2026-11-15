@@ -2002,7 +2002,9 @@ static void do_command(CoopSess *s, int cmd, const char *secret, uint64_t now) {
         }
         if (!s->host[0]) {
             SAY_LIMITED(s, L_NO_SERVER, now, "no relay given (coop_server= in longshot_options.ini or HOS_COOP_SERVER)");
-            go_left(s, "no server configured", 0);
+            // (the status says what to do: a game can host the relay itself, but only to make a room, never to join one)
+            go_left(s, cmd == COOP_CMD_CREATE ? "no relay: type its address in Relay (or coop_host=1 to host here)"
+                                              : "no relay: type its address in Relay", 0);
             break;
         }
         s->recovering = 0;

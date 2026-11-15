@@ -218,7 +218,9 @@ Set `coop_host=1` in `longshot_options.ini`, or `HOS_COOP_HOST=1` in your own en
 Nothing else needs starting. This is off by default and applies only to Make, not Join. Leave **Relay** empty for UDP
 port 24680, or use `127.0.0.1:<port>` to choose another. An address in `coop_server` must be `localhost`, loopback or a
 numeric address of this PC; a different host is refused with a clear log line, not silently replaced. `coop_port`
-still selects the game's own client socket, not the relay port: normally leave it at 0.
+still selects the game's own client socket, not the relay port: normally leave it at 0. With **Relay** empty and
+`coop_host` off, **Make a room** and **Join a room** end in `no relay: type its address in Relay (or coop_host=1 to host here)`
+(a join leaves out the part in brackets: a game never hosts to join).
 
 On one home network, give friends one of the addresses printed as `hosting: players on this network can try ...`,
 and the room secret separately. They put that address in **Relay** and join with the secret. The maker's own game

@@ -369,6 +369,9 @@ static void check_texts() {
     const char* leave = row(kCoopLeave).help;
     CHECK(std::strstr(leave, "A room hosted on this PC ends for everyone") && std::strstr(leave, "made elsewhere the others play on in it") &&
           std::strstr(leave, "While connecting, it stops trying") && std::strstr(leave, "Press twice"));
+    // Relay: with no relay the status says what to do (host/coop.c); the help names the other way, a game that hosts the relay itself
+    CHECK(std::strstr(row(kCoopRelay).help, "coop_host=1") && std::strstr(row(kCoopRelay).help, "longshot_options.ini") &&
+          std::strstr(row(kCoopRelay).help, "scripts/coop_relay.py"));
 }
 // ---- Direct connections: the row (the host's coop_direct: off, probe, on), its warning and the members' path tags ----
 static Row& direct_row() {

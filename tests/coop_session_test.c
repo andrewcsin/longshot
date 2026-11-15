@@ -81,6 +81,10 @@ static int fails;
 #define STALE_NO_LOSS_MS (1500 + 4000 + 1000 + 1000)
 
 static const char ROOM_SECRET[] = "H7K3WMBCDFGH234567";   // tests/coop_vectors.txt's room
+// What a create and a join say while no relay is given (host/coop.c): the remedy is in the text. A game hosts the relay itself
+// only to make a room, so the join's text leaves coop_host=1 out
+static const char NO_RELAY[] = "no relay: type its address in Relay (or coop_host=1 to host here)";
+static const char NO_RELAY_JOIN[] = "no relay: type its address in Relay";
 
 static uint64_t rng_state = 0x9E3779B97F4A7C15ull;
 static uint32_t rnd32(void) {
@@ -464,8 +468,10 @@ static void check_off_then_on(void) {
     CHECK(log_count("coop: on, as From the file; no relay given (coop_server= in longshot_options.ini or HOS_COOP_SERVER)") == 1,
           "the log says co-op is on, as whom, and that no relay was given");
     CHECK(coop_command(COOP_CMD_CREATE, NULL), "a create is taken");
-    CHECK(WAIT_FOR((coop_view_get(&v), v.state == COOP_LEFT && strstr(v.status, "no server")), 2000), "and says there is no relay: %s", v.status);
+    CHECK(WAIT_FOR((coop_view_get(&v), v.state == COOP_LEFT && !strcmp(v.status, NO_RELAY)), 2000), "and says there is no relay, and what to do: %s", v.status);
     CHECK(log_count("coop: no relay given (coop_server= in longshot_options.ini or HOS_COOP_SERVER)") == 1, "in the log too");
+    CHECK(coop_command(COOP_CMD_JOIN, ROOM_SECRET), "a join is taken");
+    CHECK(WAIT_FOR((coop_view_get(&v), v.state == COOP_LEFT && !strcmp(v.status, NO_RELAY_JOIN)), 2000), "and says there is no relay, without the hosting a join never does: %s", v.status);
     // the game closes: no room to say goodbye to, and the thread ends
     const uint64_t t0 = coop_now_ms();
     coop_shutdown();
@@ -495,7 +501,7 @@ static int tasks(void) { return count_entries("/proc/self/task"); }
 static int files(void) { return count_entries("/proc/self/fd"); }
 
 // The menu switches co-op on while the game runs (it was off at start): coop_configure starts the thread, a command
-// right after it is queued, and off ends the thread again. No relay: the command ends in "no server". Then off, on, off
+// right after it is queued, and off ends the thread again. No relay: the command ends in NO_RELAY. Then off, on, off
 // with a relay that never answers, so that a socket is open each time; and stops the thread is too slow for.
 static void check_menu_on(void) {
     set_env("HOS_COOP", NULL), set_env("HOS_COOP_AUTO", NULL), set_env("HOS_COOP_SERVER", NULL), set_env("HOS_COOP_NAME", NULL);
@@ -507,7 +513,7 @@ static void check_menu_on(void) {
     CHECK(coop_configure(0, "Menu", "") && count_entries("/proc/self/task") == threads, "the menu switching it off starts nothing");
     CHECK(coop_configure(1, "  Menu\x01name ", ""), "the menu switches co-op on");
     CHECK(coop_command(COOP_CMD_CREATE, NULL), "a create right after it is queued, before the thread has applied it");
-    CHECK(WAIT_FOR((coop_view_get(&v), v.state == COOP_LEFT && strstr(v.status, "no server")), 3000),
+    CHECK(WAIT_FOR((coop_view_get(&v), v.state == COOP_LEFT && !strcmp(v.status, NO_RELAY)), 3000),
           "the thread started, applied the menu's settings, then the create, which says there is no relay (state %d, %s)", v.state, v.status);
     CHECK(!strcmp(v.name, "  Menu?name "), "the view's name is the cleaned name in use (\"%s\")", v.name);
     CHECK(count_entries("/proc/self/task") <= 0 || count_entries("/proc/self/task") == threads + 1, "one thread more");
@@ -1584,7 +1590,7 @@ static void check_sessions(const char *relay, unsigned drop, const char *self, c
     CHECK(WAIT_FOR(view_of(&dave).state == COOP_LEFT, 5000), "and leaves when told to");
     coop_sess_configure(dave.sess, &(CoopParams){.server = "", .name = "Dave", .on = 1});
     coop_sess_command(dave.sess, COOP_CMD_CREATE, "");
-    CHECK(WAIT_FOR(view_of(&dave).state == COOP_LEFT && strstr(view_of(&dave).status, "no server"), 5000), "with no relay given a create says so: %s",
+    CHECK(WAIT_FOR(view_of(&dave).state == COOP_LEFT && !strcmp(view_of(&dave).status, NO_RELAY), 5000), "with no relay given a create says so: %s",
           view_of(&dave).status);
     player_end(&dave);
 

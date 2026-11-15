@@ -70,7 +70,9 @@ def main():
         subprocess.run([str(exe)], check=True)
 
     host = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
-    need(host, r'if \(!strncmp\(line, "options_version=", 16\)\) version = atoi\(line \+ 16\);',
+    need(host, r'if \(hos_options_text\("ultrawide", text, sizeof text\)\) saved = atoi\(text\) != 0;',
+         "host/hos_main.c does not read ultrawide= from the options file")
+    need(host, r'const int version = hos_options_int\("options_version", 0\);',
          "host/hos_main.c does not read options_version with ultrawide=")
     need(host, r"const int on = hos_aspect_on\(saved, version, sw, sh\);", "host/hos_main.c does not start with hos_aspect_on")
     menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")

@@ -19,6 +19,7 @@
 #include "oot_heart_containers.h"   /* (the Discord status's pieces of heart) */
 #include "game_layout.h"
 #include "options_path.h"
+#include "options_read.h"
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
 #include "../gpu/vk/vk_api.h"
@@ -2302,16 +2303,10 @@ static int game_main(int argc, char **argv) {
         const char *e = getenv("HOS_ASPECT");
         float want = e ? (float)atof(e) : 0.0f;
         if (!e) {
-            int saved = -1, version = 0;   /* (the Aspect ratio's ultrawide= and options_version=, -1 / 0 without them) */
-            FILE *o = fopen(hos_options_file(), "r");
-            if (o) {
-                char line[80];
-                while (fgets(line, sizeof line, o)) {
-                    if (!strncmp(line, "ultrawide=", 10)) saved = atoi(line + 10) != 0;
-                    if (!strncmp(line, "options_version=", 16)) version = atoi(line + 16);
-                }
-                fclose(o);
-            }
+            int saved = -1;   /* (the Aspect ratio's ultrawide=, -1 without it; options_version= below, 0 without it) */
+            char text[HOS_OPTIONS_LINE];
+            if (hos_options_text("ultrawide", text, sizeof text)) saved = atoi(text) != 0;
+            const int version = hos_options_int("options_version", 0);
             void hos_monitor_prepare(void);
             int hos_monitor_screen_size(int *,int *);
             hos_monitor_prepare();

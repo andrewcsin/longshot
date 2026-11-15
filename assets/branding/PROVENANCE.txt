@@ -10,3 +10,4 @@ Saved unchanged as magicbean-team-logo.webp (512x512 RGBA WebP); SHA-256 ab917db
 hero/ holds the front page hero's art (wordmark, clouds, beans, grass), from the hero design supplied November 15, 2026.
 Files still marked "Placeholder" inside are stand-ins drawn for layout until the design's own SVGs replace them.
 hero/bean.svg supplied November 15, 2026, copied unchanged; the hero draws every bean in its row from it, each in its own colour, size and tilt.
+hero/grass-clump.svg supplied November 15, 2026, copied unchanged; the hero's grass is this clump repeated in different heights, some mirrored, on a solid base (its own frame mask, which cuts the clump off, isn't used).

@@ -54,8 +54,13 @@ def census_checks(draw_src):
     before(indirect, "vkCmdDrawIndexedIndirect(cmd, quad_records.records.buffer, quad_records.records.offset, std::max(d.max, 1),",
            "quad_drawn(p, true);", "draw: an indirect quad draw counted after it is recorded")
     direct = branch[branch.index("if (d.count < 4) SKIP_HERE();"):]
-    before(direct, "vkCmdDrawIndexed(cmd, quads * 6,", "st_draws++, ps.draws++, census_draw(s, p.key);\n        quad_drawn(p, false);",
-           "draw: a direct quad draw counted after it is recorded")
+    # (DrawIdDirect: the direct quad draw is built as drawid_direct::indexed's record and drawn from its words, or as that one record
+    # indirectly on MoltenVK; FanKey's census follows the count, then this one)
+    before(direct, "drawid_direct::indexed(quads * 6,", "vkCmdDrawIndexed(cmd, rq.w[0], rq.w[1], rq.w[2], (int32_t)rq.w[3], rq.w[4]);",
+           "draw: a direct quad draw recorded from its record")
+    count = "st_draws++, ps.draws++, census_draw(s, p.key), provoking_note(s, p, d, game_topo);"   # (ProvokingFirst's count on it)
+    before(direct, "vkCmdDrawIndexed(cmd, rq.w[0],", count, "draw: a direct quad draw counted after it is recorded")
+    before(direct, count, "quad_drawn(p, false);", "draw: a direct quad draw counted after it is recorded")
     reads = function(draw_src, "uint32_t quad_split_reads(const Program& p) {")
     for part in ("VK_SHADER_STAGE_FRAGMENT_BIT", "Shader::Interpolation::Flat", "st.info.loads.Generic(i)",
                  "Shader::IR::Attribute::PrimitiveId"):

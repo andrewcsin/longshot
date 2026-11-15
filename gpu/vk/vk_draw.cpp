@@ -12656,7 +12656,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             occ.issue();
             vkCmdDrawIndexedIndirect(cmd, quad_records.records.buffer, quad_records.records.offset, std::max(d.max, 1),
                                      quad_draws::kRecordOut);
-            st_draws++, ps.draws++, census_draw(s, p.key);
+            st_draws++, ps.draws++, census_draw(s, p.key), provoking_note(s, p, d, game_topo);
+            census_fan_draw(*pe, pl, topo, d.prim);   // (FanKey's census, MoltenVK: quads are a triangle list)
             quad_drawn(p, true);
             return;
         }

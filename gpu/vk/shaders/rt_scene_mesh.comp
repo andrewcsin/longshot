@@ -11,7 +11,8 @@
 layout(local_size_x = 64) in;
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Words { uint w[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Floats { float f[]; };
-layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Count { uint w[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Count { uint w[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Pool { uint w[]; };
 layout(push_constant) uniform P {
     layout(row_major) mat4 inv_vp;   // (clip to world)
     uint64_t records;                // (the records buffer: its header, then the records)
@@ -20,17 +21,45 @@ layout(push_constant) uniform P {
     uint words;                      // (a record's words)
     uint cap;                        // (corners written)
     uint pos;                        // (the clip position's first word in a record)
+    // (bit 30 of header: a draw of the static shadow map, captured once when its area loads. Its triangles go to a pool that
+    // lasts the area (`pool` its address, `pool_bytes` its bytes; its first word the bytes used), at a place this shader takes
+    // itself, the draw's count not being known to the CPU: with bit 29 too, one invocation reserves it (`cap`: the bytes of
+    // opacity states a triangle, kept after the vertices) and writes into the draw's count slot, words 124 to 126, the
+    // vertices' offset, the states' and the triangles taken (0: no room); without, the corners are written there)
     uint header;                     // (the header's words; bit 31: positions captured by transform feedback: no validity
                                      // word, and the depth already Vulkan's, (z + w) / 2, turned back to the game's)
+    uint64_t pool;                   // (bit 30: the area's pool)
+    uint pool_bytes, pad;
 } pc;
 
 void main() {
     const uint v = gl_GlobalInvocationID.x;
-    if (v >= pc.cap) return;
+    // (the reservation's `cap` is not a count of corners)
+    if (v >= pc.cap && (pc.header & 0x20000000u) == 0u) return;
     Words r = Words(pc.records);
     const uint header = pc.header & 0xffffu;
     const bool captured = (pc.header & 0x80000000u) != 0u;
     const uint n = r.w[0];
+    const bool pooled = (pc.header & 0x40000000u) != 0u;
+    if (pooled && (pc.header & 0x20000000u) != 0u) {   // (the reservation: one invocation)
+        if (v != 0u) return;
+        Count k = Count(pc.count);
+        Pool pool = Pool(pc.pool);
+        uint tris = n / 3u;
+        const uint vbytes = tris * 36u, obytes = (tris * pc.cap + 15u) & ~15u;
+        const uint base = pool.w[0];
+        if (tris > 0x1000000u || base + vbytes + obytes > pc.pool_bytes) tris = 0u;
+        else pool.w[0] = base + vbytes + obytes;
+        k.w[0] = n, k.w[123] = base;   // (the count and the pool's fill as found: what a draw not taken says of itself)
+        k.w[124] = base, k.w[125] = base + vbytes, k.w[126] = tris;
+        return;
+    }
+    uint64_t result = pc.result;
+    if (pooled) {
+        Count k = Count(pc.count);
+        if (v >= k.w[126] * 3u) return;
+        result = pc.pool + uint64_t(k.w[124]);
+    }
     if (v == 0u) {   // (the count, and the first triangle's records as they are: a diagnostic's, 40 words a corner)
         Count k = Count(pc.count);
         k.w[0] = n;
@@ -54,6 +83,6 @@ void main() {
         ok = ok && p.w != 0.0 && !any(isinf(world)) && !any(isnan(world));
     }
     if (!ok) world = vec3(uintBitsToFloat(0x7fc00000u));
-    Floats o = Floats(pc.result);
+    Floats o = Floats(result);
     o.f[v * 3u] = world.x, o.f[v * 3u + 1u] = world.y, o.f[v * 3u + 2u] = world.z;
 }

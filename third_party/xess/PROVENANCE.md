@@ -8,8 +8,9 @@ Intel's MIT-licensed XeSS-SR API headers, the Vulkan path only: `inc/xess/xess.h
 Not the `v3.0.2` tag: its headers carry Intel's proprietary notice, not the MIT one; the commit above is the first whose
 `inc/` is MIT. Only these headers are taken. Nothing else of the SDK is here: not the D3D12 or D3D11 headers, not XeSS Frame
 Generation or XeLL (D3D12 only), not the import library, and never `libxess.dll`, which is Intel's under the Intel Simplified
-Software License and is the player's to put beside the game (README, Intel XeSS). `gpu/vk/vk_xess.cpp` compiles against these
-headers for their types and loads the player's `libxess.dll` at run time through `GetProcAddress`.
+Software License: the player puts it beside the game, or a build with `--fetch-xess-runtime` downloads it on the player's PC
+from this same commit, checked against its SHA-256 (`scripts/xess_sdk.py`; README, Intel XeSS). `gpu/vk/vk_xess.cpp` compiles
+against these headers for their types and loads the player's `libxess.dll` at run time through `GetProcAddress`.
 
 The files are upstream's, unmodified but for their line endings: upstream stores them with CRLF, and this repository keeps
 text files with LF (`.gitattributes`). With CRLF put back they are upstream's blobs byte for byte (git blob ids:

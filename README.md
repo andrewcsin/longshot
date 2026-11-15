@@ -1084,11 +1084,22 @@ leave it out: then the library is not even loaded). The Auto (this PC) preset ne
 the DLL is there.
 
 - **Intel's file:** Longshot includes only Intel's MIT-licensed XeSS API headers (`third_party/xess`). `libxess.dll` is
-  Intel's, under the Intel Simplified Software License, and Longshot does not ship or download it. Take it from the
+  Intel's, under the Intel Simplified Software License, and Longshot does not ship it. Take it from the
   `bin` folder of a recent [Intel XeSS SDK](https://github.com/intel/xess/releases) release (one whose `inc` folder has
   `xess_vk.h`: the Vulkan path), or from a game that ships it, and put it beside the game's exe (`bin\longshot.exe`) or in the game folder.
   (`RX_VK_XESS_DIR` names another folder, for testing: set it in the environment or a `HOS_ENV_FILE` file;
   `longshot_env.txt` takes no paths.) Without it the Upscaler row does not offer XeSS and its hint says why.
+- **Or fetched for you:** RecompLauncher's **Intel XeSS** tick (Windows; off until you accept Intel's license, which it
+  shows), or `make_game.py --fetch-xess-runtime --accept-intel-license`, downloads `libxess.dll` 2.0.2.68 (78 MB, signed
+  by Intel) with Intel's license and third-party notices from Intel's XeSS SDK repository, at the commit
+  `third_party/xess`'s headers come from, checks each against its SHA-256, and puts them in the game folder
+  (`LONGSHOT_XESS_SDK=<folder>` keeps them between builds, default `work/xess-sdk`).
+  `python -I scripts/xess_sdk.py --accept-intel-license --game <game folder>` does the same for a game built already.
+  Without `--accept-intel-license` nothing is downloaded (the script asks when run by hand), as with AMD's and NVIDIA's
+  licenses. A `libxess.dll` already in the game folder that is not this one (a newer SDK's, put there by hand) is left
+  alone, and the build says so. It is Intel's, under the
+  [Intel Simplified Software License](https://github.com/intel/xess/blob/de0fb9c1c510661c571164e1418ceca8101dab69/LICENSE.txt)
+  (`LICENSE-INTEL-XESS-SDK.txt` beside it). On Linux the flag does nothing but say so.
 - **Windows only.** Intel makes no XeSS library for Linux, so a Linux build has no XeSS, and the row says so. XeSS Frame
   Generation and Intel's latency reduction (XeLL) are Direct3D 12 only and are not in Longshot.
 

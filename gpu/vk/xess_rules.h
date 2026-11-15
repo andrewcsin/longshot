@@ -60,7 +60,7 @@ inline const char* share_name(int percent) {
     return p < 0 ? nullptr : kName[p];
 }
 
-/// Where Intel's library (libxess.dll, the player's own) is looked for, in order: RX_VK_XESS_DIR (env) when set, the
+/// Where Intel's library (libxess.dll, the player's own or --fetch-xess-runtime's) is looked for, in order: RX_VK_XESS_DIR (env) when set, the
 /// executable's folder (bin\ beside the launcher), then the game folder when it is another. As AMD FSR 4's (vk_fsr4.cpp)
 inline std::vector<std::string> library_dirs(const char* env, const std::string& exe_dir, const std::string& game_dir) {
     std::vector<std::string> d;

@@ -123,6 +123,26 @@ constexpr uint32_t restart_value(int itype) { return itype == 0 ? 0xFFu : itype 
 /// a triangle program's is drawn indexed through this static list instead, position j reads record rotation(j): each triangle's
 /// corners {2, 0, 1} (its last first, the winding kept). Lines and points as they are
 constexpr uint32_t rotation(uint32_t j) { return j - j % 3 + (j % 3 == 0 ? 2u : j % 3 - 1); }
+// ---- (the fix for the mesh fallback, with MeshCountDraws, mesh_area.h) The records area grows past the first 64 MB, and a count
+// draw's maxDrawCount commands lie in the recording's arena, record i's drawing [firstVertex, + vertexCount) of the corners its
+// workgroups took from the shared allocator, its first vertex the allocator before it: a multiple of 3 for triangles, as each
+// workgroup takes whole primitives. A draw's rotation list must cover every corner the epilogue lets it take: its fit, the header's
+// area words over a record's words. Then position firstVertex + k of the list reads record firstVertex + rotation(k).
+/// The corners a records area of area_words holds for a program whose record takes `words` words (the epilogue's fit): what the
+/// rotation list of a draw on it covers
+constexpr uint64_t fallback_corners(uint64_t area_words, uint32_t words) { return area_words / (words ? words : 1u); }
+/// The area words a rotated draw's header carries (MESH_FALLBACK_AREA_WORD): its records area's, unchanged, when its list of n
+/// corners covers every corner the area holds (fallback_corners: the area's last words, fewer than a record's, hold none); else
+/// what the list covers, so that no workgroup takes a corner past the list: those are cut as past the area, and the census counts
+/// them. No index past the list is read. Fewer words than the area's only when the epilogue's fit is smaller (a cut)
+constexpr uint64_t fallback_area(uint64_t area_words, uint64_t n, uint32_t words) {
+    const uint64_t w = words ? words : 1u;
+    return n < area_words / w ? n * w : area_words;
+}
+/// A count draw's command in the arena: 16 bytes drawn as it is (a VkDrawIndirectCommand, the header's draw command); 20 rotated (a
+/// VkDrawIndexedIndirectCommand: the same four words as {indexCount, instanceCount, firstIndex, vertexOffset 0}, then a first
+/// instance of 0)
+constexpr uint32_t fallback_command_bytes(bool rotated) { return rotated ? 20u : 16u; }
 
 /// Positions [0, n) of a draw of a convertible topology t as the triangle list with each triangle's last vertex first (any other
 /// topology: nothing). src(i): the index at position i (the game's index, or i itself for a draw without indices). restart: a

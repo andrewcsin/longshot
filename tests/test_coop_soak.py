@@ -9,11 +9,16 @@ see tests/soak_coop.py. What this runs, with AddressSanitizer, UBSan and LeakSan
   cycle        40 joins and leaves of a second player (the same session and a new game by turns), accepting each time: the sessions'
                threads, files and sockets and the heap of the process end where they began and the relay's tables do not grow,
                through the script and through the hosted relay's code
-  restart      the relay killed and started again three times, with a session that keeps its room (the test aid's) and without it
-               (the Co-op tab's: the room is closed and the players make and join again)
+  restart      the relay killed and started again, with a session that keeps its room (the test aid's) and without it (the Co-op
+               tab's): both come back to the room by themselves within a few seconds, the joiner asking for the room before the maker
+               made it again and after, and nothing they accepted before carries over
+  gone         the maker's game ends and the relay is started again, so the room is really gone: the other player's asking is not a
+               storm (a few datagrams, a few of the network's joins), a tab session gives up and says the room is closed
+  nomaker      the relay has no maker for the room (the maker's game ended, a new one made the room again): a removal is refused
+               where it is asked, and says why, instead of being reported as taken
   direct       20 of those cycles with coop_direct on: a pair over libjuice at every join, none left behind at every leave
 
-    python -I -B tests/test_coop_soak.py [--cc gcc] [--only roomlimit|cycle|restart|direct]
+    python -I -B tests/test_coop_soak.py [--cc gcc] [--only roomlimit|cycle|restart|gone|nomaker|direct]
 """
 import argparse
 import importlib.util
@@ -67,7 +72,7 @@ def steady(result, what):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
-    p.add_argument("--only", choices=("roomlimit", "cycle", "restart", "direct"))
+    p.add_argument("--only", choices=("roomlimit", "cycle", "restart", "gone", "nomaker", "direct"))
     a = p.parse_args()
     if sys.platform != "linux":
         print("SKIP: Linux only")
@@ -97,12 +102,29 @@ def main():
                 else:
                     failures += steady(result, "cycle (%s relay)" % relay)
         if a.only in (None, "restart"):
-            for relay, retry in (("script", 1), ("script", 0), ("c", 1)):
-                result, code = run(folder, "restart-%s-%d" % (relay, retry), exe, build,
-                                   ["--relay", relay, "--scenario", "restart", "--cycles", "3", "--every", "1", "--raise-joins", "--retry", str(retry),
-                                    "--down", "0.05,0.5,2"])
+            # 400 ms between the maker's and the joiner's noticing that the relay is gone puts them in the two orders (two cycles, the relay
+            # down 0.05 s and 0.5 s: both shorter than the silence, so the order holds); before, the joiner who asked first waited 10 s, and
+            # a tab's room was closed
+            for relay, retry, skew in (("script", 0, 400), ("script", 0, -400), ("script", 1, 400), ("c", 0, 400), ("c", 1, -400)):
+                name = "restart-%s-%d-%s" % (relay, retry, "joiner-first" if skew > 0 else "maker-first")
+                result, code = run(folder, name, exe, build,
+                                   ["--relay", relay, "--scenario", "restart", "--cycles", "2", "--every", "1", "--raise-joins", "--retry", str(retry),
+                                    "--down", "0.05,0.5", "--skew", str(skew), "--max-back", "8000"])
                 if code or not result:
-                    failures.append("restart (%s relay, retry %d): the soak failed (exit %s)" % (relay, retry, code))
+                    failures.append("restart (%s relay, retry %d, %s): the soak failed (exit %s; see its output above)" % (relay, retry, "joiner first" if skew > 0 else "maker first", code))
+        if a.only in (None, "gone"):
+            for relay, retry, window in (("script", 0, 0), ("script", 1, 15), ("c", 0, 0)):
+                result, code = run(folder, "gone-%s-%d" % (relay, retry), exe, build,
+                                   ["--relay", relay, "--scenario", "gone", "--cycles", "1", "--raise-joins", "--retry", str(retry), "--down", "0.5",
+                                    "--window", str(window)])
+                if code or not result:
+                    failures.append("gone (%s relay, retry %d): the asking for a room that is really gone is not bounded (exit %s; see its output above)" % (relay, retry, code))
+        if a.only in (None, "nomaker"):
+            for relay, retry, window in (("script", 0, 0), ("script", 1, 18), ("c", 0, 0), ("c", 1, 0)):
+                result, code = run(folder, "nomaker-%s-%d" % (relay, retry), exe, build,
+                                   ["--relay", relay, "--scenario", "nomaker", "--cycles", "1", "--raise-joins", "--retry", str(retry), "--window", str(window)])
+                if code or not result:
+                    failures.append("nomaker (%s relay, retry %d): a removal the relay would ignore was reported as taken (exit %s; see its output above)" % (relay, retry, code))
         if a.only in (None, "direct"):
             try:
                 direct = soak.compile_fixture(build, folder, direct=True)

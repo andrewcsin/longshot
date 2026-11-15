@@ -93,8 +93,11 @@ void coop_shutdown(void);
 // cleaned name in use.
 int coop_command(CoopCmd cmd, const char *secret);
 // The room's maker removes a member (its id): every game drops its identity (progress sync signs the removal with the
-// maker's key, coop_state.h), and when the relay names this player the maker, the relay drops the member and refuses
-// it again under that identity. 1 when either was done.
+// maker's key, coop_state.h), and when the relay's roster names this player the maker, the relay drops the member and refuses
+// it again under that identity. 1 when either was done. The relay ignores a removal from any other member without a word
+// (a maker's game that ended and made the room again is one: the mark went with the old game), so that is refused here: the
+// view's status says so for a few seconds ("the relay has no maker for this room ...") and the relay's part is not reported as done.
+// coop_sess_remove: the same for one session, 0 when refused (also for oneself, a member not in the room, and no room).
 int coop_remove_member(int member);
 // fn(member, user) when coop_remove_member is called, on the caller's thread, before the relay is asked: the layer that
 // signs removals (progress sync) registers here; 1 when it removed the member. One hook.
@@ -172,9 +175,10 @@ typedef struct {
     int on;                     // 0: off (COOP_OFF); 1: on, in no room until a command says
     uint16_t local_port;        // 0: any
     unsigned drop_pct;          // percent of received datagrams thrown away, for tests
-    int retry;                  // a room the relay lost (a restart) is made or waited for again instead of ending the session
-    // timings in ms, 0 for the defaults (2000, 8000, 250, 1000, 15000, 60000); tests shorten them
-    uint32_t ping_ms, silence_ms, burst_gap_ms, backoff_first_ms, backoff_max_ms, stats_ms;
+    int retry;                  // a game started with HOS_COOP_AUTO: a room it waits for (not there yet, or lost) is waited for for ever; any other session
+                                // gives up on a room the relay lost after recover_ms
+    // timings in ms, 0 for the defaults (2000, 8000, 250, 1000, 15000, 60000, 120000); tests shorten them
+    uint32_t ping_ms, silence_ms, burst_gap_ms, backoff_first_ms, backoff_max_ms, stats_ms, recover_ms;
     // direct paths (coop_path.h): path.mode COOP_DIRECT_OFF, the default, makes none. path_ops: the path layer to use (NULL: none
     // is linked: coop_set_direct); path.ice its ICE backend. stun: "host[:port]" of the STUN server the agents ask (NULL or "": the
     // relay's own address and port). Tests shorten path's timers and set its loopback and drop_pct.

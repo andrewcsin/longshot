@@ -1124,7 +1124,9 @@ static void check_process(const char *server, unsigned drop, Player *alice, uint
     static uint8_t too_long[COOP_MAX_MESSAGE + 1];
     CHECK(coop_send_to(1, COOP_K_TEST, "abc", 3) && !coop_send_to(0, COOP_K_TEST, "abc", 3) && !coop_send(COOP_K_TEST, too_long, sizeof too_long),
           "coop_send_to takes a member, a message that is too long is refused");
-    CHECK(!coop_remove_member(1) || WAIT_FOR(in_room(alice, 3), 3000), "a member that did not make the room removes nobody");
+    CHECK(!coop_remove_member(1), "a member that did not make the room removes nobody: the removal is refused here, not reported as taken");
+    CHECK(WAIT_FOR((coop_view_get(&v), strstr(v.status, "maker") != NULL), 3000), "and says why: only the room's maker removes (\"%s\")", v.status);
+    CHECK(WAIT_FOR(in_room(alice, 3), 3000), "and nobody left the room");
 
     // commands
     CHECK(!coop_command(COOP_CMD_JOIN, "not a secret") && !coop_command(COOP_CMD_JOIN, NULL) && !coop_command(COOP_CMD_CREATE, "H7K3WM"),
@@ -1531,7 +1533,8 @@ static void check_sessions(const char *relay, unsigned drop, const char *self, c
           view_of(&carol).state, view_of(&carol).status);
     CHECK(WAIT_FOR(in_room(&alice, 3), ROSTER_WAIT_MS), "Alice sees Carol");
     int carol_id = view_of(&carol).self;
-    CHECK(!coop_sess_remove(bob.sess, carol_id) || WAIT_FOR(in_room(&carol, 3), 2000), "Bob, who did not make the room, cannot remove Carol");
+    CHECK(!coop_sess_remove(bob.sess, carol_id), "Bob, who did not make the room, cannot remove Carol: the removal is refused here, not reported as taken");
+    CHECK(WAIT_FOR(strstr(view_of(&bob).status, "maker") != NULL, 3000), "and Bob is told why (\"%s\")", view_of(&bob).status);
     coop_sleep_ms(500);
     CHECK(in_room(&carol, 3), "Carol is still in the room");
     CHECK(coop_sess_remove(alice.sess, carol_id), "the maker's removal is taken");

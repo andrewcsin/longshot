@@ -207,17 +207,30 @@ def main():
             run("safe", "", expect=1, extra=[str(slot / "escape/new")])
             (slot / "escape").unlink()
         else:
-            # Windows: a junction (made without any privilege) is the link that leaves the profile, and a second name of a save file is
-            # the multiply-linked file; both are refused (docs/coop.md, "Links, junctions, reparse points and multiply-linked files")
+            # Windows: a junction (made without any privilege) is the link that leaves the profile (docs/coop.md, "Links, junctions,
+            # reparse points and multiply-linked files")
             junction = slot / "escape"
             subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(outside)], check=True, capture_output=True)
             run("prepare", expect=1)
             run("safe", "", expect=1, extra=[str(junction / "new")])
             os.rmdir(junction)
-            os.link(slot / "progress.sav", slot / "second-name.sav")
-            run("prepare", expect=1)
-            (slot / "second-name.sav").unlink()
-            run("prepare")   # and with both gone the profile copies again
+        # A second name of a file (a hard link) is the multiply-linked file of the same section, on both systems: the copy refuses it and
+        # so does the path check (that is what the game's writes in a temporary copy are held to, host/nn_fs.c host_path), for both names
+        # and for an empty file too, which a copy never opens to read; with the extra names gone the profile copies again.
+        second = slot / "second-name.sav"
+        os.link(slot / "progress.sav", second)
+        run("prepare", expect=1)
+        run("safe", "", expect=1, extra=[str(second)])
+        run("safe", "", expect=1, extra=[str(slot / "progress.sav")])
+        second.unlink()
+        run("safe", "", extra=[str(slot / "progress.sav")])
+        (slot / "empty.sav").write_bytes(b"")
+        os.link(slot / "empty.sav", slot / "empty-two.sav")
+        run("prepare", expect=1)
+        run("safe", "", expect=1, extra=[str(slot / "empty-two.sav")])
+        (slot / "empty-two.sav").unlink()
+        (slot / "empty.sav").unlink()
+        run("prepare")
         assert hashes(user / "save") == before
         assert not (user / "cache").exists() and not (user / "temp").exists()
         print("PASS: copy/restart/return, original byte hashes, private keys excluded, tampered/one-use/crash tickets, all user mounts, links and traversal")

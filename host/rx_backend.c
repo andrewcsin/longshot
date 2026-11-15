@@ -219,6 +219,19 @@ static void host_slept_ns(int64_t out[2]) {
     out[1] = hos_slept_ns[1] + __atomic_load_n(&hos_acquire_slept_ns, __ATOMIC_RELAXED);
 }
 
+/* (longshot) HOS_COUNTERS: the runtime's part of a counters line (MkwVkHost.host_counters), JSON members without braces:
+   the guest heap and how much of it is used, the address regions handed out, and the process's memory */
+int hos_mem_regions(void);   /* hos_mem.c */
+void hos_process_memory(uint64_t *private_bytes, uint64_t *working_set);   /* mkw_glue.c */
+static int host_counters(char *out, int cap) {
+    uint64_t priv = 0, ws = 0;
+    hos_process_memory(&priv, &ws);
+    const int n = snprintf(out, (size_t)cap, "\"heap_mb\":%.1f,\"heap_used_mb\":%.1f,\"regions\":%d,\"private_mb\":%.1f,"
+                           "\"working_set_mb\":%.1f", hos_heap_size / 1048576.0, hos_heap_used / 1048576.0, hos_mem_regions(),
+                           priv / 1048576.0, ws / 1048576.0);
+    return n > 0 && n < cap ? n : 0;
+}
+
 /* (longshot) typed text for the Insert menu's text fields (MkwVkHost.take_text): the window's thread puts each character and
    editing key in (host/display.c WM_CHAR and WM_KEYDOWN, host/posix/display_sdl.c SDL's text input and key events), the menu
    takes them out at its frames, in order. Nothing is kept while no field has the keyboard, and the window then takes no text
@@ -262,19 +275,6 @@ static int host_take_text(int focus, uint32_t *out, int max) {
     for (; n < max && text_n; n++, text_n--, text_first = (text_first + 1) % TEXT_QUEUE) out[n] = text_queue[text_first];
     ReleaseSRWLockExclusive(&text_lock);
     return n;
-}
-
-/* (longshot) HOS_COUNTERS: the runtime's part of a counters line (MkwVkHost.host_counters), JSON members without braces:
-   the guest heap and how much of it is used, the address regions handed out, and the process's memory */
-int hos_mem_regions(void);   /* hos_mem.c */
-void hos_process_memory(uint64_t *private_bytes, uint64_t *working_set);   /* mkw_glue.c */
-static int host_counters(char *out, int cap) {
-    uint64_t priv = 0, ws = 0;
-    hos_process_memory(&priv, &ws);
-    const int n = snprintf(out, (size_t)cap, "\"heap_mb\":%.1f,\"heap_used_mb\":%.1f,\"regions\":%d,\"private_mb\":%.1f,"
-                           "\"working_set_mb\":%.1f", hos_heap_size / 1048576.0, hos_heap_used / 1048576.0, hos_mem_regions(),
-                           priv / 1048576.0, ws / 1048576.0);
-    return n > 0 && n < cap ? n : 0;
 }
 
 static const MkwVkHost vk_host = {

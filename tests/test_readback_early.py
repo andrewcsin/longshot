@@ -491,7 +491,7 @@ def main():
         raise SystemExit("FAIL: invalidate: the early wait comes after the usual choice")
     rep = block(replay, "void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* end = nullptr) {")
     if "if (split_after || memory_split_wanted()) early_split_pending = true;" not in rep or \
-            "if (early_split_pending && part_work >= early_gap) {\n                const int parts = rec_parts;\n                split_part(cmd);" not in rep:
+            "if (early_split_pending && part_work >= early_gap) early_split(cmd);\n        }\n        p += h.size;" not in rep:
         raise SystemExit("FAIL: replay: a part does not end after an op that asked for it, at least the gap into it")
     mem_note = block(memory, "void note_direct_write(")
     if "early_in_place_write(p.lo + off, p.lo + std::min(off + size, p.hi - p.lo), mem_rec_value);" not in mem_note.split("if (size <=")[0]:
@@ -516,11 +516,16 @@ def main():
         raise SystemExit("FAIL: a recording is finished without closing its RX_VK_LOG_RB_WRITERS span")
     if "++part_work < every" not in block(replay, "void maybe_split(VkCommandBuffer& cmd) {"):
         raise SystemExit("FAIL: maybe_split no longer ends a part by its count")
+    # (the end after a writer: at once, or at the next plain draw where a part ends only there, RX_VK_SPLIT_BEFORE_DRAW;
+    # tests/test_early_split_before_draw.py runs it)
+    ends = block(replay, "void early_split(VkCommandBuffer& cmd) {")
+    if "if (part_ends_before_draw()) {" not in ends or "part_end_wanted = true;" not in ends or "split_part(cmd);" not in ends:
+        raise SystemExit("FAIL: early_split no longer ends the part at once, or at the next plain draw where parts end only there")
     split = block(replay, "void split_part(VkCommandBuffer& cmd) {")
     if "part_work = 0;" not in split:
         raise SystemExit("FAIL: split_part: a part's count of draws is no longer kept")
-    if "early_split_pending = false;" not in split or "(void)memory_split_wanted();" not in split or \
-            "(void)memory_split_wanted(), early_split_pending = false;" not in block(replay, "bool run_submit("):
+    if "early_split_pending = early_end_asked = false;" not in split or "(void)memory_split_wanted();" not in split or \
+            "(void)memory_split_wanted(), early_split_pending = early_end_asked = false;" not in block(replay, "bool run_submit("):
         raise SystemExit("FAIL: a part ended by its count or its submission's end leaves a split asked for, and the next part ends at once")
     with tempfile.TemporaryDirectory(prefix="readback-early-") as tmp:
         tmp = Path(tmp)

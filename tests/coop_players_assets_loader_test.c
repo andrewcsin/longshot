@@ -18,9 +18,9 @@ void hos_log(const char *fmt, ...) {
     va_end(ap);
 }
 
-int hos_ini_option(const char *key, int otherwise) {
-    const char *value = getenv("TEST_PLAYERS_OPTION");
-    return !strcmp(key, "coop_players") && value ? atoi(value) : otherwise;
+int hos_ini_option(const char *key, int otherwise) {   /* the options file's coop_players and coop lines, when the test gives them */
+    const char *value = !strcmp(key, "coop_players") ? getenv("TEST_PLAYERS_OPTION") : !strcmp(key, "coop") ? getenv("TEST_COOP_OPTION") : NULL;
+    return value ? atoi(value) : otherwise;
 }
 
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) {

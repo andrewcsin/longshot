@@ -3,7 +3,7 @@
 Compile the actual loader/instance code and device-extension selection against authored call recorders, plus the pure
 Darwin decisions. Windows' System32 loader and Linux's names/surface list are pinned to main 514591a3. A fixed semantic
 contract pins the non-Apple API version, host size and named member offsets; Apple appends its Vulkan callbacks
-and typed import pin/unpin callbacks at version 24.
+at version 24 and typed import pin/unpin callbacks at version 25.
 SDL2/SDL3's loader and extension bridge is exercised with ABI-correct stand-ins, not a real video driver.
 
     python -I -B tests/test_vk_darwin_admission.py --cxx clang++ --headers <Vulkan-Headers/include>
@@ -407,10 +407,10 @@ static_assert(sizeof(MkwVkHost) == 368 && MKWVK_API_VERSION == 23);
 #endif
 static void abi_run() {
     const int before = failures;
-    check(FIXTURE_APPLE_API_VERSION == 24, "Apple host API version is 24");
+    check(FIXTURE_APPLE_API_VERSION == 25, "Apple host API version is 25");
     apple_abi<AppleHost>();
     if (before == failures)
-        std::printf("PASS: fixed non-Apple ABI: version 23, size %zu, all 46 named offsets; Apple version 24, size %zu, typed callbacks at 368/376/384/392\n",
+        std::printf("PASS: fixed non-Apple ABI: version 23, size %zu, all 46 named offsets; Apple version 25, size %zu, typed callbacks at 368/376/384/392\n",
                     sizeof(NonAppleHost), sizeof(AppleHost));
 }
 '''

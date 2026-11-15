@@ -36,6 +36,12 @@ def import_excerpts(root, legacy=False):
         typed[0:0] = ["struct DarwinImportBacking {", "struct DarwinImportView {"]
     types = "void destroy_import_buffer(VkBuffer);\n" + "\n".join(block(memory, marker) + ";" for marker in typed)
     types += "\n" + block(internal, "struct BufferRef {") + ";\n"
+    # (memory_admit's interface and state, where the source has admission: vk_internal.h, the alias isolation globals)
+    admission = "Admit memory_admit(" in memory
+    if admission:
+        start = internal.index("enum class DemandClass")
+        end = internal.index("\n", internal.index("void memory_admission_stats(AdmissionStats* out);"))
+        types += internal[start:end] + "\n"
     if not legacy:
         apple = select(memory, True, False)
         for name in ("imported", "bg_ready", "retired_pools", "dead_imports", "evicted_pools"):
@@ -53,16 +59,36 @@ def import_excerpts(root, legacy=False):
             "bool darwin_allocate_backing(", "bool darwin_import_view(", "bool darwin_import_pool(",
         ):
             code += block(memory, marker) + "\n"
+    # (the live-import reach, import_reach.h: the table's only ways in and out; absent from the original legacy topology)
+    if "std::map<uint64_t, Pool>::iterator imported_add(" in memory:
+        start = memory.index("import_reach::Reach live_reach;")
+        code += memory[start:memory.index(";", start) + 1] + "\n"
+        code += block(memory, "std::map<uint64_t, Pool>::iterator imported_add(") + "\n"
+        code += block(memory, "std::map<uint64_t, Pool>::node_type imported_take(") + "\n"
+    if admission:
+        start = memory.index("bool alias_isolation = false;")
+        code += memory[start:memory.index("\n", memory.index("bool admitting = false;"))] + "\n"
+    lookup = "Pool* pool_lookup(uint64_t guest, uint64_t size) {"
     for marker in (
         "bool import_on_hold(", "void import_remember_failure(", "bool import_pool(",
         "void guest_pages_set(", "bool memory_init(",
         "void memory_sync(",
-        "void bg_drain(", "void span_game_pools(", "Pool* pool_lookup(uint64_t guest, uint64_t size) {",
+        "void bg_drain(", "void span_game_pools(", lookup,
         "Pool* pool_of(", "void retire_pool(std::map<uint64_t, Pool>::iterator it) {", "BufferRef gpu_buffer(",
         "int memory_guest_imported(", "void reap_mirrors(", "retired_give_back::Mode retired_mode(",
         "void retired_imports_give_back(",
     ):
-        code += block(memory, marker) + "\n"
+        if admission and marker == lookup:   # (pool_lookup with the plan and guard it shares with memory_admit)
+            start = memory.index("// ---- (longshot) Admission's state")
+            body = block(memory, lookup)
+            code += memory[start:memory.index(body) + len(body)] + "\n"
+        else:
+            code += block(memory, marker) + "\n"
+    if admission:   # (memory_admit itself; its namespace braces dropped: the fixture's excerpts share one scope)
+        start = memory.index("// ---- (longshot) Admission: an operation's guest buffers")
+        body = block(memory, "void memory_admission_stats(")
+        region = memory[start:memory.index(body) + len(body)]
+        code += region.replace("namespace {\n", "", 1).replace("} // namespace\n", "", 1) + "\n"
     if not legacy:
         code += block(memory, "int darwin_guest_imported(uint64_t lo, uint64_t hi) {") + "\n"
         sync = block(memory, "void memory_sync() {")
@@ -74,7 +100,8 @@ def import_excerpts(root, legacy=False):
         for marker, target in (("void retire_pool(std::map<uint64_t, Pool>::iterator it) {", "retired_pools"),
                                ("void imports_give_back() {", "evicted_pools")):
             body = block(memory, marker)
-            if body.index(target + ".emplace_back();") > body.index("imported.extract("):
+            taken = "imported_take(" if "imported_take(" in body else "imported.extract("
+            if body.index(target + ".emplace_back();") > body.index(taken):
                 raise AssertionError("retirement moved an in-flight owner before allocating its queue slot")
         retired = block(memory, "void retired_imports_give_back() {")
         if retired.index("dead_imports.emplace_back()") > retired.index("std::move(p.import_view)"):
@@ -148,7 +175,9 @@ def run_checks(args, out):
                 exe = out / (label + ".exe")
                 command = [args.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                            "-Wno-unused-variable", "-Wno-missing-field-initializers", "-D_CRT_SECURE_NO_WARNINGS", "-pthread",
-                           "-DHAVE_DARWIN_IMPORTS=" + str(int(not legacy)), "-I" + str(args.headers.resolve()),
+                           "-DHAVE_DARWIN_IMPORTS=" + str(int(not legacy)),
+                           "-DHAVE_ADMISSION=" + str(int("Admit memory_admit(" in (root / "gpu/vk/vk_memory.cpp").read_text(encoding="utf-8"))),
+                           "-I" + str(args.headers.resolve()),
                            "-I" + str(out), "-I" + str(ROOT), "-I" + str(root), str(fixture), "-o", str(exe)]
                 if sys.platform == "darwin":
                     command += ["-mmacosx-version-min=14.4"]

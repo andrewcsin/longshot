@@ -27,7 +27,13 @@ def main():
     if ": mirror_on() ? 4 : 16) << 20;" not in chunk:
         raise SystemExit("vk_memory.cpp: import_chunk()'s default is not 4 MB where the pools have VRAM mirrors and 16 where "
                          "they have none (16 left 28-39% of the mirrors outside the game's pools; without mirrors 4 only adds imports)")
-    if "span_game_pools(" not in block(mem, "Pool* pool_lookup(uint64_t guest, uint64_t size) {"):
+    # (pool_lookup's first plan is the spanned one, plan_import(..., true), which takes the pools across its ends in: the planner
+    # moved the span out of pool_lookup's body into plan_import, the steps and their order unchanged)
+    lookup = block(mem, "Pool* pool_lookup(uint64_t guest, uint64_t size) {")
+    plan = block(mem, "ImportPlan plan_import(") if "ImportPlan plan_import(" in mem else lookup
+    spanned = "span_game_pools(" in lookup or (
+        "plan_import(want_lo, want_hi, keep, chunk, true)" in lookup and "if (spanned && chunk) span_game_pools(" in plan)
+    if not spanned:
         raise SystemExit("vk_memory.cpp: pool_lookup() no longer takes a game pool across a chunk's end into one import")
     print("imports by 4 MB chunk by default: ok")
 

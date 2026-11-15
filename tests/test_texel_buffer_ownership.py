@@ -51,6 +51,7 @@ def main():
         block(memory, "void destroy_import_buffer("),
         block(memory, "template<class T> void destroy_import("),
         block(memory, "BufferRef gpu_buffer("),
+        *([block(texture, "bool texel_buffer_extent(")] if "bool texel_buffer_extent(" in texture else []),
         block(texture, "VkBufferView texel_buffer_view("),
         block(memory, "void reap_mirrors("),
         eviction,

@@ -8,8 +8,9 @@ write-back does not see (a bare table entry's guessed range past its first 64 by
 what they were.
 
 Cuts the production code (memory_rb_refresh and its bookkeeping, gpu_buffer_bind's write-back note, the texture
-recording hooks and vk_draw.cpp's storage-descriptor binding) into tests/parallel_rb_refresh_test.cpp and runs three
-cases: parallel (the meter's sum), untracked (a bare entry's write past its head), serial (the copies, exactly).
+recording hooks and vk_draw.cpp's storage-descriptor binding: storage_binding's bare-entry guess and range, then
+build_descriptors' binding from them) into tests/parallel_rb_refresh_test.cpp and runs three cases: parallel (the
+meter's sum), untracked (a bare entry's write past its head), serial (the copies, exactly).
 
 python -I -B tests/test_parallel_rb_refresh.py [--cxx g++]
 """
@@ -67,6 +68,9 @@ def main():
         raise SystemExit("the parallel block's recordings no longer share one submission: update this test")
     segments_begin = "memory_rb_segments_begin(base, seg.size());" in par
 
+    # (vk_draw.cpp's storage-descriptor binding, split by ae1d7812: storage_binding's guesses and range, which the operation's
+    # resolver shares, then build_descriptors' binding from them)
+    binding = block(draw, "StorageBinding storage_binding(")
     inc = {
         "rb_bufferref.inc": block(internal, "struct BufferRef {") + ";\n",
         # (Pool as Windows and Linux lay it out: the Apple import owner's member is darwin_import_lifetime_test's, as in
@@ -84,9 +88,12 @@ def main():
         "rb_texture.inc": "\n".join(block(texture, m) for m in (
             "uint64_t texture_segment() {", "void texture_set_segment(uint64_t seg) {",
             "void texture_begin_recording(VkCommandBuffer upload, uint64_t value) {", "bool texture_uploads_recorded() {")),
-        "rb_draw.inc": cut(draw, "if (d.count > 1 && !size && addr && !(addr & 3) && host->gpu_guest(addr))",
-                           "// (Fritchii's storage buffer pass, Info::native_global_bounds)")
-        + cut(draw, "const uint64_t base = addr & ~(salign - 1);", "{   // (EvilOOT) the wanted programs' storage descriptors"),
+        "rb_storagebinding.inc": block(draw, "struct StorageBinding {") + ";\n",
+        "rb_storage.inc": cut(binding, "if (d.count > 1 && !b.size && b.addr && !(b.addr & 3) && host->gpu_guest(b.addr))",
+                              "// (Fritchii's storage buffer pass, Info::native_global_bounds)")
+        + cut(binding, "b.base = b.addr & ~(salign - 1);", "return b;"),
+        "rb_draw.inc": cut(block(draw, "void build_descriptors("), "const StorageBinding sb = storage_binding(s, st, d, k, salign);",
+                           "{   // (EvilOOT) the wanted programs' storage descriptors"),
     }
     compiler = shutil.which(args.cxx)
     if not compiler:

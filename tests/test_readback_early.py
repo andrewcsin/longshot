@@ -333,6 +333,10 @@ def main():
     inv = block(replay, "void invalidate(uint64_t gpu, uint64_t size) {")
     if inv.index("rb_diag_finish(rbd, v);") > inv.index("rb_diag_done(gpu, size, rbd, d / 1e6, line);"):
         raise SystemExit("FAIL: diagnostic snapshot precedes the whole-submission wait")
+    diag = block(replay, "void rb_diag_wait(")
+    if "rb_diag_early_part(early, part, early_allowed)" not in diag or \
+            "rb_diag_wait(gpu, size, rbd, whole, part, unforced && by_part && whole > completed())" not in inv:
+        raise SystemExit("FAIL: diagnostic does not use the actual early-wait target and eligibility")
     early = between(inv, "bool early_done = false;", "if (early_done) {")
     if "if (early_done) {\n            } else if (pending && !late) {\n                int ok = 0;" not in inv:
         raise SystemExit("FAIL: invalidate: the early wait no longer replaces the usual choice only when it waited")

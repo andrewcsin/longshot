@@ -131,9 +131,12 @@ def required_output_names(romfs, contract=ROOT / 'host/coop_players_assets.h'):
 
 
 def run_loader(exe, game, romfs, names=(), *, players='1', animation=None, ini=0, mods=None):
+    """ini: the options file's coop_players (0 or 1), or None for a file with no such line (the default decides)."""
     env = os.environ.copy()
-    env.update(TEST_GAME_EXE=str(game / 'longshot.exe'), TEST_ROMFS=str(romfs),
-               TEST_PLAYERS_OPTION=str(ini), HOS_MODS=str(mods if mods is not None else game / 'mods'))
+    env.update(TEST_GAME_EXE=str(game / 'longshot.exe'), TEST_ROMFS=str(romfs), HOS_MODS=str(mods if mods is not None else game / 'mods'))
+    env.pop('TEST_PLAYERS_OPTION', None)
+    if ini is not None:
+        env['TEST_PLAYERS_OPTION'] = str(ini)
     for key, value in (('HOS_COOP_PLAYERS', players), ('HOS_COOP_PLAYERS_ANIM', animation)):
         if value is None:
             env.pop(key, None)
@@ -624,6 +627,8 @@ class Loader(unittest.TestCase):
                 files, _ = self.assert_ready(0, **settings)
                 self.assertTrue(all(path is None for path in files.values()))
         self.assert_ready(1, players=None, ini=1)
+        self.assert_ready(1, players=None, ini=None)   # no environment and no line in the options file: shown, so indexed (the default)
+        self.assert_ready(0, players='0', ini=None)    # the environment still turns it off
         self.assert_ready(1, animation=None)
         self.assert_ready(1, animation='1')
 

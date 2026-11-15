@@ -83,7 +83,7 @@ def check_source(fails):
         heavy = block(draw, "bool heavy_program(const Program& p, uint64_t words) {")
         board = block(draw, "precompile_handoff::Board& compile_board() {")
         stale = block(draw, "double stale_compile() {")
-        build = block(draw, "auto build = [job, board_on] {")
+        build = block(draw, "auto build = [job, on_worker, made_how, board_on] {")   # (main's build: Intel's worker path, #252)
         giants = block(handoff, "class Giants {")
     except ValueError as e:
         fails.append("a function not found (%s)" % e)

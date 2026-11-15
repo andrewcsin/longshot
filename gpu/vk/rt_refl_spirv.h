@@ -84,6 +84,7 @@ inline Shape shape_of(uint32_t op) {
         return {2, 3, -1, 0};
     case OpVariable: case OpFunction: return {2, 4, -1, 0};
     case OpLoad: case OpCompositeExtract: return {2, 3, 4, 0};
+    case 68: return {2, 3, 4, 0};   // (OpArrayLength: a runtime array's length, its structure an id, the member a literal)
     case OpVectorShuffle: case OpCompositeInsert: return {2, 3, 5, 0};
     case OpExtInst: return {2, 3, 4, 5};
     case OpImageSampleImplicitLod: case OpImageSampleExplicitLod: case OpImageFetch: case OpImageRead: return {2, 3, 5, 6};

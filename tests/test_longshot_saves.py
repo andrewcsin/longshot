@@ -304,6 +304,25 @@ class Copy(Case):
         self.assertEqual(tree(self.hs), tree(eden_save(portable)))
         self.assertTrue(all(b.name.startswith("import-folder-") for b in self.backup_dirs()))
 
+    def test_an_interrupted_coop_backup_is_not_imported(self):
+        # (docs/coop.md, going back to your save: `import --from <backup folder>`. What a game killed in the middle of its backup
+        # left, ".partial-<name>", or a copy that lost files, is no save to put back: it used to be copied in, slot by slot, with
+        # "Done." and no word of the missing slots)
+        backup = self.tmp / "user" / "coop-backup"
+        make_save(backup / "first-20261115-010203Z", b"B")
+        make_save(backup / ".partial-first-20261115-010204Z", b"P")
+        make_save(backup / "20261115-010205Z", b"C")
+        (backup / "20261115-010205Z" / "slot_01" / "progress.sav").unlink()   # (a half-removed old copy)
+        before = tree(self.hs)
+        for name in (".partial-first-20261115-010204Z", "20261115-010205Z"):
+            code, out, err = self.run_main("import", "--from", str(backup / name))
+            self.assertEqual(code, 1, name)
+            self.assertEqual(tree(self.hs), before, name)
+            self.assertIn("coop-backup", err + out)
+        code, out, err = self.run_main("import", "--from", str(backup / "first-20261115-010203Z"))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(tree(self.hs), tree(backup / "first-20261115-010203Z"))
+
     def test_to_a_folder(self):
         portable = self.tmp / "Eglantine" / "user"
         target = eden_save(portable)

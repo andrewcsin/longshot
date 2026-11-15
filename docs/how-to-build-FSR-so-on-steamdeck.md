@@ -1,7 +1,9 @@
 # 1. Create and enter Fedora Distrobox
 
+```shell
 distrobox create --name fedora-fsr4 --image registry.fedoraproject.org/fedora:latest
 distrobox enter fedora-fsr4
+```
 
 # 2. Install dependencies
 

@@ -519,6 +519,7 @@ struct Program {
     bool fallback_task = false;
     uint32_t fallback_task_threads = 1;
     std::vector<VkPipeline> fallback_compute;
+    std::atomic<int> compute_state{2};   // (fallback_pipelines_ready's: built)
 };
 struct DescWriterStub { const Program* prog = nullptr; } desc_writer;
 DescWriterStub& dw() { return desc_writer; }
@@ -536,8 +537,14 @@ uint64_t fallback_buffer_address(VkBuffer b) {
 uint64_t fallback_indirect_input = 0, fallback_payload_address = 0, fallback_records_address = 0;
 VkBuffer fallback_draw_records = VK_NULL_HANDLE;
 namespace Shader::Backend::SPIRV {
-constexpr uint32_t MESH_FALLBACK_CAPACITY = 1024, MESH_FALLBACK_DISPATCH_WORD = 5, MESH_FALLBACK_HEADER_WORDS = 8;
+constexpr uint32_t MESH_FALLBACK_CAPACITY = 1024, MESH_FALLBACK_DISPATCH_WORD = 5, MESH_FALLBACK_CENSUS_WORD = 8,
+                   MESH_FALLBACK_HEADER_WORDS = 16;
 }
+// (MeshCountDraws' log-only counters: vk_draw.cpp's MeshTally and the census row, none here)
+enum MeshLost : int { kLostCount, kLostDescriptors, kLostBuffers, kLostCompiling, kLostRefused, kLostArena, kLostConverted, kLostBind };
+void mesh_lost(MeshLost) {}
+struct { std::atomic<int64_t> groups_past{0}; } mesh_tally;
+uint64_t mesh_census_row(const Program&) { return 0; }
 bool bind_descriptors(VkCommandBuffer, VkPipelineBindPoint, const Program&) { rec("bind descriptors"); return true; }
 void push_constants(VkCommandBuffer, const Program&, const void*, uint32_t) {
     rec("push constants (indirect input %#llx)", (unsigned long long)fallback_indirect_input);

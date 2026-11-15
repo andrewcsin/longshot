@@ -42,7 +42,9 @@ ROOT = Path(__file__).resolve().parents[1]
 COMMON_SHA256 = {
     "actor.common": "93cff1de835239ba709a2ca96fb0da6344bd5bbe697fc5e09442794af8c6a5e1",
     "draw.dump.common": "574b9b95b1bcef52f25d4561139baaeb055f673694ad505b167b69dd336ca716",
-    "draw.fallback.common": "d31c991afa3ffbc8906f0b596b592516ccfb1bd17182116ff115124e305045a0",
+    # (MeshCountDraws: the records' header reset by one 64-byte update, the census row's address in it, not four fills; recorded
+    # from that commit's tree with --print-common. The span cases' gathers and refusals are unchanged)
+    "draw.fallback.common": "764d83bb58c8203764993ace6d8175b0d87bbee6f6e2b3ad81836e84052e1c25",
     "draw.mesh_convert.common": "04a31945db5e22919affd51f3c6f9931df7b740f4b0afc472a78d5579dbf45a7",
     "draw.stats.common": "c60b59c5836ce0463cf9c0896acaddbf64a4c5dd0e20dae51addcbcb935f7146",
     "replay.b2b.common": "4c6bda369e0a16901a5a5b99e5380a5f34cb7100886460a7d8b4ac9a49afecc7",

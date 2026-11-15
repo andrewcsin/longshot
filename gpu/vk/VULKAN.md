@@ -160,6 +160,12 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   its end. `RX_VK_MIRROR=0` turns it off, `RX_VK_MIRROR_MB` (3072) is its budget.
 - **Mesh shading**: `NOP_DRAW_MESH` records NVN2's DrawMeshTasks*; programs whose code writes the internal stage
   buffer are the task / mesh stages (marked in their headers as Eden's GraphicsEnvironment does). Unverified.
+  The host prints the first three calls of each NVN mesh call and every 20,000th of each (`nvn: DrawMeshTasks…`), and a
+  `vk: mesh draws` line with the frame statistics counts the game's mesh draws by kind (direct, indirect, with a count),
+  those drawn by path (native, the compute fallback), the batches, and the fallback's draws left out by reason. On the
+  fallback each program has a census row (`emit_spirv.h` `MESH_FALLBACK_CENSUS_WORD`, an address in the records' header)
+  where its stages count what they cut: mesh workgroups past `task_cap`, slots past `MESH_FALLBACK_CAPACITY`, records past
+  the area; `vk: mesh fallback cuts` sums them and names the programs that cut something.
 - **Frame interpolation** (`vk_framegen.cpp`, `RX_VK_FRAMEGEN=1`): the WebGPU renderer's, ported to GLSL
   (`shaders/`, compiled with glslang): made frames between the game's, shown evenly by a display thread.
 - **Headless**: without a window presents render offscreen; `RX_VK_SHOTS=<dir>` writes every `RX_VK_SHOT_EVERY`-th

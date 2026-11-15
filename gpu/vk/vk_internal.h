@@ -328,6 +328,8 @@ bool memory_rb_writers(uint64_t guest, uint64_t size, RbWriter& first, RbWriter&
 // part to end right after it (memory_split_wanted; memory_rb_waited_range for a uniform update the stream makes).
 // memory_in_place_writer_part: that part, when the newest write in place it knows is the range's newest (whole), else 0
 bool readback_early_on();
+/// Whether this run replays on the render thread (RX_VK_ASYNC or the Threaded rendering row: vk_replay.cpp async_on), read once
+bool vk_render_thread_on();
 void early_in_place_write(uint64_t lo, uint64_t hi, uint64_t value);
 uint64_t memory_in_place_writer_part(uint64_t guest, uint64_t size, uint64_t whole);
 void memory_rb_waited(uint64_t guest, uint64_t size);

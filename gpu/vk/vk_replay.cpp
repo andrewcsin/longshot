@@ -6050,6 +6050,8 @@ bool init_pools_make(const VkCommandPoolCreateInfo& pi) {
 
 } // namespace
 
+bool vk_render_thread_on() { return async_on(); }   // (vk_internal.h)
+
 bool replay_start() {
     menu_init();
     if (!memory_init() || !vma_init(instance_proc())) return false;

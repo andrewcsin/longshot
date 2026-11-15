@@ -1987,13 +1987,19 @@ bool rb_writers_on() {
 /// Not with a parallel replay (RX_VK_PARALLEL=2 or more): its segments' recordings are numbered as parts but never put on the
 /// recordings' timeline (vk_replay.cpp begin_segment_recording), so a read of a page a segment wrote would wait for a part that
 /// never comes (250 ms); and the part a command buffer's segments follow had its write-back late there (ballotstomper, the team
-/// room). The reads then wait for their whole submission, as without the switch
+/// room). The reads then wait for their whole submission, as without the switch. Nor with the render thread (RX_VK_ASYNC, or
+/// Threaded rendering: #588 runs invalidate's part waits there too, with the replay a frame behind the game): not measured with it,
+/// and #588's Auto leaves it off where pools have no mirror (zeldaootr's review of #303, finding 2)
 bool readback_early_on() {
     static const bool on = [] {
         if (!env_on("RX_VK_READBACK_EARLY")) return false;
         const char* par = getenv("RX_VK_PARALLEL");
         if (par && atoi(par) >= 2) {
             logf("vk: RX_VK_READBACK_EARLY left off: RX_VK_PARALLEL=%s records segments whose parts a read cannot wait for", par);
+            return false;
+        }
+        if (vk_render_thread_on()) {
+            logf("vk: RX_VK_READBACK_EARLY left off: the render thread (RX_VK_ASYNC or Threaded rendering) is not measured with it");
             return false;
         }
         return true;

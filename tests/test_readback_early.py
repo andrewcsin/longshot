@@ -16,7 +16,8 @@ after the writer. Cut from the source and run:
   - invalidate's early wait: for the newest of the in-place writer's part and a mirror's part, when a page written in place is
     not done; the whole submission otherwise (writer not known, only mirrored pages pending, the part not found); none for a
     range RX_VK_READBACK_LATE reads late;
-  - with RX_VK_PARALLEL=2 or more the switch is left off (a segment's part never reaches the recordings' timeline);
+  - with RX_VK_PARALLEL=2 or more the switch is left off (a segment's part never reaches the recordings' timeline), and with
+    the render thread (RX_VK_ASYNC=1, #588: not measured with it);
   - the wiring: note_direct_write notes every in-place write; the early wait comes before the choice of the usual wait, which
     it replaces only when it waited; the replay ends a part after an op that asked, at least RX_VK_READBACK_EARLY_GAP draws
     into it, maybe_split still ends one every RX_VK_CHUNK draws, and a draw of a program that writes storage buffers builds
@@ -83,6 +84,7 @@ struct RbWriter {
 };
 bool rb_writers_on();
 bool readback_early_on();
+static bool vk_render_thread_on() { const char* e = std::getenv("RX_VK_ASYNC"); return e && std::atoi(e) != 0; }
 uint64_t memory_in_place_writer_part(uint64_t guest, uint64_t size, uint64_t whole);
 void memory_rb_waited(uint64_t guest, uint64_t size);
 bool memory_rb_waited_range(uint64_t guest, uint64_t size);
@@ -359,6 +361,11 @@ def main():
         print(r.stdout, end="")
         if r.returncode:
             raise SystemExit("FAIL: with RX_VK_PARALLEL=3 the switch is not left off\n" + r.stderr)
+        env_async = dict(env_on, RX_VK_ASYNC="1")   # (the render thread, #588: not measured with the switch)
+        r = subprocess.run([str(mem_exe), "off"], capture_output=True, text=True, timeout=60, env=env_async)
+        print(r.stdout, end="")
+        if r.returncode:
+            raise SystemExit("FAIL: with the render thread the switch is not left off\n" + r.stderr)
         choice_src, choice_exe = tmp / "choice.cpp", tmp / ("choice.exe" if os.name == "nt" else "choice")
         choice_src.write_text(CHOICE.replace("/* EARLY */", early), encoding="utf-8")
         run(a.cxx, choice_src, choice_exe)

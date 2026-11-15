@@ -42,8 +42,9 @@ Read the guide for each task you perform:
   and the command line.
 - **Opening, updating, reviewing or marking a pull request ready:**
   [docs/agent-pull-requests.md](docs/agent-pull-requests.md) has the agent-specific PR workflow.
-- **Reviewing a pull request, or having a branch reviewed cold:** follow the
-  [review skill](.claude/skills/review/SKILL.md).
+- **Reviewing a pull request, or having a branch reviewed cold:** follow Tooling's
+  [review skill](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/skills/review/SKILL.md) (`/magicbean:review`),
+  against [docs/review-checklist.md](docs/review-checklist.md).
 - **Posting a claim, finding, PR, blocker or finished task:** follow the
   [team-updates skill](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/skills/team-updates/SKILL.md).
 - **Measuring a change or a switch in the game against `main`:** follow the

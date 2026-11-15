@@ -85,7 +85,13 @@ rays. Segments recorded out of order would break that. Parallel replay is off by
   from the game's buffers in place and again only when the game wrote those pages. Its instance carries the draw's
   object-to-world matrix (the first 48 bytes of vertex uniform buffer 4, plus an origin at 0x40).
 - **Skinned characters**: skinned into a buffer of ours each frame by `rt_scene_skin.comp` from the game's vertex stream
-  and a copy of the bone palette, over the number of influences the draw's block says. Rebuilt each frame.
+  and a copy of the bone palette, over the number of influences the draw's block says. Rebuilt each frame. An object is
+  known by the mean of its bones' positions (within 4 m), not by the order of the draws, and one drawn again by another
+  pass within 25 cm is placed once. An object drawn on 8 frames or more stays in the top level in its last pose while
+  the camera does not draw it (the lanterns, signs and people behind the camera stay in the reflections); it is let go
+  when its place is in view within 40 m and the game has not drawn it for 3 frames, when another object of its geometry
+  drawn this frame stands within 0.5 m, on a loading gap or a 30 m camera jump. `RX_VK_RT_REMEMBER_SKINNED=0` turns
+  that off.
 - **The height-field ground**: evaluated by `rt_scene_terrain.comp` (grid, height texture, level-of-detail morph) and
   cut by the game's hole map, so a cave's mouth or the floor over an interior is open.
 - **The sun's cascades** (depth-only D16): what casts into the picture from outside the camera's view is only drawn
@@ -97,8 +103,19 @@ rays. Segments recorded out of order would break that. Parallel replay is off by
   the Temple of Time's vault left the structure whenever the camera looked level and the sun's rays reached the floor
   (40 % of the picture open to the sun; 0.2 % with this). It is let go when its memory is rewritten, its bottom level is
   freed, a frame passes with no scene (a loading screen) or the camera jumps 30 m, so the last area's models (which stand
-  at the same coordinates) are not kept. A roof the camera has not drawn since arriving is still missing.
+  at the same coordinates) are not kept. A roof the camera has not drawn since arriving is still missing. A model is
+  remembered also when a cascade placed it at that place first (the cascades draw before the camera's pass).
   `RX_VK_RT_REMEMBER=0` turns it off.
+- **The static shadow map's casters**: the game draws its 12288 x 12288 static shadow map (D16) once, while an area
+  loads (some 2000 to 3600 depth-only draws in a frame or two, with no scene yet). Its draws are noted as the cascades'
+  are and kept in a set of the area's own, placed every frame as `0x40` / `0x80` like a cascade's draw, a caster once by
+  its geometry and place, so what the camera never shows and no cascade reaches still shades (the mound by Link's house,
+  the cliff across Kakariko's terraces). Its mesh-shader draws (trunks, rocks; 24 to 56 a batch) run through the
+  fallback's stages once, and `rt_scene_mesh.comp` writes their triangles into a pool that lasts the area (192 MB,
+  `RX_VK_RT_STATIC_MESH_MB`; `rt_scene_omm.comp` a card's opacity states); their bottom levels are built once the counts
+  are read back (`0x80`, cards `0x88`). The set is let go when the map is drawn again after a pause (another area).
+  `RX_VK_RT_STATIC_MAP=0` / `RX_VK_RT_STATIC_MESH=0` leave them out. Kakariko: 1966 draws, 1830 kept; Kokiri: 3629, 3560,
+  56 mesh draws with 231665 triangles.
 
 Not taken: blended draws (the water's surface), the camera's instanced quads (sprites), terrain patches with another
 placement rule, characters in the cascades (they would be in twice). A small environment probe the game renders some frames with
@@ -106,7 +123,9 @@ cameras of its own is not a scene: nothing under 320 x 180 is, and mesh draws mu
 
 Builds are limited a frame (`RX_VK_RT_BUILD_TRIS`, 400000 triangles), so a new area fills over a few frames. Bottom
 levels unused for 900 frames, or past 768 MB, are let go. Every 600 presents the log has a status line
-(`vk: rt scene: ... bottom levels ...`).
+(`vk: rt scene: ... bottom levels ...`); the static shadow map's batch has one of its own. A logged frame
+(`RX_VK_RT_SCENE_LOG`, or the word `log` in the debug file) lists every placed instance, the remembered models and the
+skinned objects.
 
 ### Instance masks
 
@@ -119,7 +138,7 @@ An instance's mask says what it is (`vk_rt.h`), so each ray takes what it should
 | `0x04` kSkinned | skinned characters |
 | `0x10` kFoliage | compute mode: the scene's mesh-shader cards (grass, flowers, ferns, leaves) the camera's culling left. Cut, two-sided |
 | `0x88` kCascade + kCaster | compute mode: the cascades' foliage cards, leaves as the sun sees them whatever the camera shows. Another level of detail than `0x10`'s |
-| `0x80` kCaster | the world out of the camera's view: a model only a cascade drew this frame that the pre-pass has drawn before, the cascades' solid mesh draws, and draws captured by transform feedback (falling leaves) |
+| `0x80` kCaster | the world out of the camera's view: a model only a cascade drew this frame that the pre-pass has drawn before, the cascades' solid mesh draws, the static shadow map's casters, and draws captured by transform feedback (falling leaves) |
 | `0x40` kBlocker | a model only the cascades ever drew: the game's shadow-only blockers (a sheet over Hyrule Field's forest tunnel), and a caster not yet seen by the camera. For the sun alone |
 | `0x20` kLate | static draws carried from the frame before (flat sheets over Kokiri's paths). No part's rays take it |
 
@@ -191,8 +210,7 @@ triangle normal is `normalize(cross(...))` of its fetched corners (see the comme
 `vk_rt.h`): flat, no vertex normals.
 
 Open: textured hits (a UV a hit and an array of the albedo textures; only the cutout family's UV stream is known),
-alpha-tested parts of skinned characters (whole triangles), the wind's sway, and the casters of the game's static
-12288 x 12288 shadow map, which are not drawn the way the cascades are.
+alpha-tested parts of skinned characters (whole triangles) and the wind's sway.
 
 ## AO and sun shadows
 
@@ -423,6 +441,8 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_MESH_EVERY=<n>` | a mesh draw, or a draw captured by transform feedback, captured every n-th frame (4) |
 | `RX_VK_RT_XFB=0` | no transform feedback capture (the Lost Woods' falling leaves left out) |
 | `RX_VK_RT_REMEMBER=0` | static models out of the camera's view not kept as casters (interiors lose their roofs) |
+| `RX_VK_RT_REMEMBER_SKINNED=0` | skinned objects out of the camera's view not kept |
+| `RX_VK_RT_STATIC_MAP=0`, `RX_VK_RT_STATIC_MESH=0` | the static shadow map's casters, or its mesh draws, not taken |
 | `RX_VK_RT_OMM=0`, `RX_VK_RT_FETCH=0`, `RX_VK_RT_CUT=0`, `RX_VK_RT_HOLES=0` | no micromaps, no position fetch, alpha-tested models whole, the ground whole |
 | `RX_VK_RT_CUTOUT`, `RX_VK_RT_SUN_CUTOUT=1` | the scene's rule for what is a cutout (1 default; 0 alpha to coverage only, 2 any discard); the sun's rays meet the alpha-tested cards by their coverage (off by default) |
 

@@ -1591,7 +1591,8 @@ bool upload_all_zero(Texture& tex, uint64_t total, const Ranges* dirty, bool wid
     std::atomic<bool> found{false};
     std::atomic<uint64_t> nread{0};
     const uint32_t nthreads = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
-    const uint64_t per = ((total / nthreads) + 4095) & ~4095ull;
+    // (the ceiling: the floor, already whole pages, left up to nthreads - 1 bytes at the storage's end unread)
+    const uint64_t per = (((total + nthreads - 1) / nthreads) + 4095) & ~4095ull;
     auto part = [&](uint32_t t) {
         const uint64_t a = std::min<uint64_t>(total, (uint64_t)t * per), b = std::min<uint64_t>(total, a + per);
         uint64_t mine = 0;

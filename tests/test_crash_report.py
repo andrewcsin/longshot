@@ -489,6 +489,12 @@ class CrashReportTest(unittest.TestCase):
         finally:
             cr.build = real
 
+    def test_the_game_logs_the_renderer_it_started(self):
+        # (the report's Renderer: host/rx_backend.c's report: renderer lines, which the crash window's game test found missing)
+        src = (ROOT / "host" / "rx_backend.c").read_text(encoding="utf-8")
+        self.assertIn('hos_log("report: renderer Vulkan")', src)
+        self.assertIn('hos_log("report: renderer WebGPU (no usable Vulkan device)")', src)
+
     def test_the_addresses_are_in_addresses_ini(self):
         self.assertTrue(cr.ENDPOINT.startswith("https://") and cr.ENDPOINT.endswith("/crash"))
         self.assertTrue(cr.ISSUE_URL.startswith("https://") and cr.ISSUE_URL.endswith("/issues/81"))

@@ -107,7 +107,7 @@ int main(int argc, char **argv) {
                f.map, f.preparing, f.prepared, f.files, f.vulkan, f.window, f.reserve, f.memory, f.low_memory, f.device_lost,
                hos_crash_stage(&f), hos_crash_start_failed(&f));
         printf("version=%s\ngpu=%s\ndriver=%s\ndevices=%s\ndlss=%s\nfsr4=%s\n", f.version, f.gpu, f.driver, f.devices, f.dlss, f.fsr4);
-    } else if (!strcmp(cmd, "verdict")) {   /* record log have_exit exit_code replaced */
+    } else if (!strcmp(cmd, "verdict")) {   /* record log have_exit exit_code replaced [send] */
         HosCrashRecord r;
         HosCrashLog f;
         char *text = strcmp(argv[2], "-") ? slurp(argv[2]) : NULL;
@@ -119,7 +119,7 @@ int main(int argc, char **argv) {
         /* (no log, "-": the helper's stage when it found none) */
         const int cause = hos_crash_cause(v, &r, &f, have, code), stage = strcmp(argv[3], "-") ? hos_crash_stage(&f) : HOS_STAGE_UNKNOWN;
         char message[1400];
-        hos_crash_message(message, sizeof message, v, stage, cause);
+        hos_crash_message(message, sizeof message, v, stage, cause, argc > 7 && atoi(argv[7]));
         printf("%d %d %d\n%s\n%s\n", v, cause, stage, hos_crash_title(v), message);
         free(text);
     } else if (!strcmp(cmd, "redact")) {   /* home user windows file */
@@ -593,8 +593,8 @@ def logic_checks(exe, menu, tmp, form):
         path.write_text("".join(l + "\n" for l in head + list(lines)), encoding="utf-8")
         return path
 
-    def verdict(rec, lg, have=0, code=0, replaced=0):
-        out = run(exe, "verdict", rec or "-", lg or "-", have, code, replaced).split("\n", 3)
+    def verdict(rec, lg, have=0, code=0, replaced=0, send=0):
+        out = run(exe, "verdict", rec or "-", lg or "-", have, code, replaced, send).split("\n", 3)
         v, cause, stage = map(int, out[0].split())
         return v, cause, stage, out[1], out[2] + "\n" + out[3]
     QUIET, CRASH, UNCLEAN, START = 0, 1, 2, 3
@@ -605,6 +605,10 @@ def logic_checks(exe, menu, tmp, form):
     assert v[:3] == (CRASH, UNKNOWN, 0) and v[3] == "Longshot closed unexpectedly", v
     assert v[4].startswith("Longshot closed unexpectedly during the start.") and "An unexpected error." in v[4]
     assert "Report copies" in v[4] and "Longshot itself sends nothing" in v[4]
+    v = verdict(crash, plain, send=1)[4]
+    assert "Send to the team shows you what would go" in v and "sends it only when you press Send" in v, v
+    assert "Report itself sends nothing" in v and "Longshot itself sends nothing" not in v, \
+        "with Send offered the window never says Longshot sends nothing"
     assert verdict(crash, log("[hos Main] map: Hyrule Field"))[:3] == (CRASH, UNKNOWN, 2)
     assert "while you were playing" in verdict(crash, log("[hos Main] map: Hyrule Field"))[4]
     assert "while it prepared the shaders" in verdict(crash, log("[hos host] vk: precompile: 1 programs"))[4]

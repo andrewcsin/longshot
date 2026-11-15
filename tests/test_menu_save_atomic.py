@@ -68,7 +68,7 @@ enum { HOS_SW_N = 16, HOS_KEY_OC_NOTE_L = 24, HOS_KEY_OC_NOTE_X = 28, HOS_KEY_N 
 enum { HOS_BIND_PAD, HOS_BIND_KEY };
 struct Out { unsigned w, h; };
 struct Options { int preset = 1, fps_cap = 0, vram_budget = 1, output_res = 0, ultrawide = 1, game_lang = 0, budget = 1,
-                 hold_toggle = 0, gpu_device = 0; } opts;
+                 hold_toggle = 0, gpu_device = 0, coop_direct = 0, coop_notices = 0; } opts;
 struct Row { const char* name; int* value; };
 int output_pick = 0;
 std::string output_want, output_saved_name;
@@ -114,9 +114,9 @@ struct { int steps = 0; bool went_down = false; } auto_tuning;
 const char* const bind_names[HOS_KEY_N] = {"a", "b", "x", "y", "ls", "rs", "l", "r", "zl", "zr", "plus", "minus", "left",
     "up", "right", "down", "move_up", "move_down", "move_left", "move_right", "cam_up", "cam_down", "cam_left", "cam_right",
     "note_l", "note_r", "note_a", "note_y", "note_x", "walk"};
-struct Host { int (*binding)(int set, int button, int slot); };
+struct Host { int (*binding)(int set, int button, int slot); int (*coop_command)(int, const char*, uint32_t); int (*coop_chat)(int, const char*, uint32_t); };
 int binding(int set, int button, int slot) { return set == HOS_BIND_PAD ? (slot ? -1 : button % 4) : slot ? 0 : 'A' + button; }
-Host host_v{binding};
+Host host_v{binding, nullptr, nullptr};
 Host* host = &host_v;
 bool can_bind() { return true; }
 // (the Co-op tab's part of save(): its name and relay fields, and row_key for the Room rules rows' keys; none of them in
@@ -124,6 +124,13 @@ bool can_bind() { return true; }
 struct { int len; const char* text; } coop_name_field{0, ""}, coop_relay_field{0, ""};
 bool coop_relay_whole = true;
 const char* row_key(const Row&, const char* named) { return named; }
+// (the room line's part of save(): the Direct connections row's word (the real coop_direct_word below), the room rules'
+// feature entries (none in this fixture: tests/test_menu_feature_rules.py exercises the real helpers), and the host being told
+// the rules file is whole and the Notices row's value (no host commands here: the pointers are null, as in test_menu_env_overrides.py))
+enum { HOS_COOP_CMD_RULES_CHANGED = 9, HOS_COOP_CHAT_NOTICES = 3 };
+bool coop_feature_saved_key(const char*) { return false; }
+void coop_feature_save(FILE*) {}
+@WORD@
 
 @SAVE@
 
@@ -373,7 +380,7 @@ def main():
         print("SKIP: as root the read-only cases' modes do not hold")
         return
     src = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
-    fixture = FIXTURE.replace("@SAVE@", block(src, "void save() {"))
+    fixture = FIXTURE.replace("@WORD@", block(src, "const char* coop_direct_word(")).replace("@SAVE@", block(src, "void save() {"))
     failed = []
     with tempfile.TemporaryDirectory(prefix="menu-save-") as tmp:
         cpp = Path(tmp) / "menu_save.cpp"

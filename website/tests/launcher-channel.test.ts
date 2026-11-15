@@ -68,7 +68,7 @@ test('no published releases is different from a lookup failure', async () => {
   await installLauncherChannel(failed.document, async () => new Response('offline', { status: 502 }));
   assert.match(failed.version.textContent, /Version information is unavailable/);
   assert.equal(failed.root.hidden, false);
-  assert.equal(failed.links[0].getAttribute('href'), '/download/launcher/rc/windows');
+  assert.equal(failed.links[0].getAttribute('href'), '/download/launcher/windows');
   failed.picked.value = 'nightly'; failed.change();
   assert.equal(failed.links[0].getAttribute('href'), '/download/launcher/nightly/windows');
 });
@@ -92,7 +92,7 @@ test('invalid download metadata cannot replace the existing links', async () => 
     const f = fixture();
     await installLauncherChannel(f.document, async () => Response.json(bad));
     assert.match(f.version.textContent, /Version information is unavailable/);
-    assert.equal(f.links[0].getAttribute('href'), '/download/launcher/rc/windows');
+    assert.equal(f.links[0].getAttribute('href'), '/download/launcher/windows');
   }
 });
 
@@ -149,4 +149,18 @@ test('timeout and invalid release metadata keep every channel reachable', async 
     f.picked.value = 'nightly'; f.change();
     assert.equal(f.links[0].getAttribute('href'), '/download/launcher/nightly/windows');
   }
+});
+
+
+test('pending metadata keeps best-channel routes until the user explicitly chooses a channel', async () => {
+  const f = fixture();
+  let resolve;
+  const ready = installLauncherChannel(f.document, () => new Promise(done => { resolve = done; }));
+  assert.equal(f.links[0].getAttribute('href'), '/download/launcher/windows');
+  assert.equal(f.links[1].getAttribute('href'), '/download/launcher/linux');
+  f.picked.value = 'rc'; f.change();
+  assert.equal(f.links[0].getAttribute('href'), '/download/launcher/rc/windows');
+  resolve(new Response('offline', { status: 502 }));
+  await ready;
+  assert.equal(f.links[0].getAttribute('href'), '/download/launcher/rc/windows');
 });

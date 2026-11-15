@@ -443,12 +443,12 @@ void timeline_run(bool widen, bool raw, Seen& seen) {
 }
 void timeline() {
     Seen on, a_arm, off;
-    timeline_run(true, true, on);       // (widen8 and index8_raw on: the default on MoltenVK)
-    timeline_run(false, true, a_arm);   // (widen8 off, index8_raw on: PerfInstr B1's A arm)
+    timeline_run(true, true, on);       // (widen8 and index8_raw on: RX_VK_WIDEN8=1)
+    timeline_run(false, true, a_arm);   // (widen8 off, index8_raw on: the default on MoltenVK since Integration 40; PerfInstr B1's A arm)
     timeline_run(true, false, off);     // (index8_raw off: MoltenVK's values, as before)
-    CHECK(on.ahead_off > 0 && on.at_draw > 0 && on.split > 0, "the default: restart-off draws from ranges ahead %d, at the draw %d (%d "
+    CHECK(on.ahead_off > 0 && on.at_draw > 0 && on.split > 0, "widen8 on: restart-off draws from ranges ahead %d, at the draw %d (%d "
           "passes ended)", on.ahead_off, on.at_draw, on.split);
-    CHECK(a_arm.ahead_off == 0 && a_arm.at_draw > 0 && a_arm.split > 0, "widen8 off: every restart-off draw widened at the draw (%d)",
+    CHECK(a_arm.ahead_off == 0 && a_arm.at_draw > 0 && a_arm.split > 0, "widen8 off (the default): every restart-off draw widened at the draw (%d)",
           a_arm.at_draw);
     CHECK(off.at_draw == 0 && off.split == 0, "index8_raw off: none widened at the draw");
 }

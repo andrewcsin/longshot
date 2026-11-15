@@ -53,8 +53,8 @@ def gate_checks():
     """MoltenVK's driver only, with RX_VK_WIDEN8 and RX_VK_INDEX8_RAW; push descriptors; the bench's B arm on MoltenVK only"""
     vendor = (VK / "vk_vendor.h").read_text(encoding="utf-8")
     fixes = function(vendor, "inline VendorFixes vendor_fixes(const VendorFacts& f) {")
-    if "x.widen8 = f.driver_id == VK_DRIVER_ID_MOLTENVK;" not in fixes or fixes.count("widen8") != 1:
-        raise SystemExit("vk_vendor.h: widen8 is not on for MoltenVK's driver alone")
+    if "x.widen8 = false;" not in fixes or fixes.count("widen8") != 1:
+        raise SystemExit("vk_vendor.h: widen8 (the look ahead) is not off by default (Integration 40: under the E-series' noise)")
     if "x.index8_raw = f.driver_id == VK_DRIVER_ID_MOLTENVK;" not in fixes or fixes.count("index8_raw") != 1:
         raise SystemExit("vk_vendor.h: index8_raw is not on for MoltenVK's driver alone")
     if 'over("RX_VK_WIDEN8", x.widen8);' not in vendor or 'over("RX_VK_INDEX8_RAW", x.index8_raw);' not in vendor:
@@ -67,6 +67,15 @@ def gate_checks():
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
     on = function(draw, "bool widen8_on() {")
     need(on, ["dev.push_descriptor", "dev.driver_id == VK_DRIVER_ID_MOLTENVK", "dev.widen8", 'perf_lines::bench_b("widen8")'], "widen8_on")
+    # (Integration 40) with the look ahead off, its default, index8_raw's widening at the draw is as it was: widen8_before_draw asks
+    # index8_raw alone, and widen8_before_pass records a draw's own range whether the look ahead is on or not (only its scan is gated)
+    bd = function(draw, "void widen8_before_draw(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, VkPrimitiveTopology topo, ")
+    if "if (!dev.index8_raw) return;" not in bd or "widen8_on()" in bd:
+        raise SystemExit("widen8_before_draw: not index8_raw's alone (it must work with the look ahead off)")
+    bp8 = function(draw, "void widen8_before_pass(VkCommandBuffer cmd, uint64_t serial) {")
+    before(bp8, "const bool at_draw = ask.serial == serial && ask.cmd == c && ask.dst;", "if (widen8_on()) {",
+           "widen8_before_pass: a draw's own range asked before, and apart from, the look ahead")
+    before(bp8, "if (widen8_on()) {", "if (wants.empty() && !at_draw) return;", "widen8_before_pass: a draw's own range made with the look ahead off")
     if "index8_raw" in on:
         raise SystemExit("widen8_on: the bench's widen8 arm is not a speed-only comparison (index8_raw is on in both arms)")
     before(function(draw, "void widen8_before_pass(VkCommandBuffer cmd, uint64_t serial) {"), "if (widen8_on()) {", "widen8::scan(",

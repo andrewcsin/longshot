@@ -91,7 +91,8 @@ struct VendorFixes {
     // (stored) and begins it again (loaded) at each such draw (MVKCmdDraw.mm convertUint8IndexBuffer). Both forms of each range
     // (restart's, 0xFF to 0xFFFF, and the zero-extended one), read from the same binding with nothing between that may write it; a
     // draw binds the one its restart asks for (widen8::mapped: index8_raw's rule, or MoltenVK's values with it off). MoltenVK's driver
-    // only. RX_VK_WIDEN8
+    // only (widen8_on). Off by default: the E-series measured it under the run-to-run noise (reports/2026-11-15-mac-perf-before-after.md).
+    // RX_VK_WIDEN8=1 turns it on. index8_raw's widening at the draw does not need it
     bool widen8 = false;
     // (Widen8: widen8.h) An 8-bit indexed draw with restart off draws vertex 255 where its indices hold 0xFF, as NVN draws it: MoltenVK's
     // public build widens 0xFF to 0xFFFF whatever the draw's restart state (convertUint8Indices) and Metal restarts there, so those
@@ -124,7 +125,7 @@ inline VendorFixes vendor_fixes(const VendorFacts& f) {
     x.set_for_lengths = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     x.index8_size = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     x.load_clear = false;   // (off by default: under the noise, reports/2026-11-15-mac-perf-before-after.md; RX_VK_LOAD_CLEAR=1)
-    x.widen8 = f.driver_id == VK_DRIVER_ID_MOLTENVK;
+    x.widen8 = false;       // (off by default: under the noise, reports/2026-11-15-mac-perf-before-after.md; RX_VK_WIDEN8=1)
     x.index8_raw = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     return x;
 }

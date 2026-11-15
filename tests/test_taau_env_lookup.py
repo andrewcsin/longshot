@@ -31,12 +31,20 @@ PREFIX = r'''
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <atomic>
 #include <vector>
-static const char *configured_keys, *no_f16;
+// (taau_key's rule since RX_VK_TAAU_FULL_SIZE; without it the fixture still builds, and the cases below fail on what they check)
+#if __has_include("taau_default.h")
+#include "taau_default.h"
+#endif
+namespace mkwvk {}
+using namespace mkwvk;
+static const char *configured_keys, *no_f16, *full_size;
 static int key_reads;
 static const char* fixture_getenv(const char* name) {
     if (!strcmp(name, "RX_VK_TAAU_KEYS")) { ++key_reads; return configured_keys; }
     if (!strcmp(name, "RX_VK_NO_F16")) return no_f16;
+    if (!strcmp(name, "RX_VK_TAAU_FULL_SIZE")) return full_size;
     return nullptr;
 }
 #define getenv fixture_getenv
@@ -48,8 +56,7 @@ using VkCommandBuffer = int;
 using VkImageView = int;
 constexpr int VK_IMAGE_VIEW_TYPE_2D=2, VK_FORMAT_B10G11R11_UFLOAT_PACK32=7;
 constexpr int VK_FORMAT_R16G16B16A16_SFLOAT=97, VK_FORMAT_UNDEFINED=0;
-static bool tone=false, resolve_input=true, rgba_views=true;
-static bool scene_tonemap_on(){return tone;}
+static bool resolve_input=true, rgba_views=true;
 enum class ViewUse { Sample, Storage };
 struct Desc { unsigned count=1; int format=23; };
 struct Info { std::vector<Desc> texture_descriptors, image_descriptors; };
@@ -60,6 +67,11 @@ struct Texture { int format=VK_FORMAT_B10G11R11_UFLOAT_PACK32; };
 static Texture texture;
 static Texture input_texture{VK_FORMAT_R16G16B16A16_SFLOAT};
 static struct { bool push_descriptor=false; } dev;
+static bool psychov35;
+[[maybe_unused]] static bool scene_tonemap_on(){return psychov35;}
+static int full_size_logs;
+static const char* last_log="";
+[[maybe_unused]] static void logf(const char* f,...){++full_size_logs;last_log=f;}
 static bool vkCmdPushDescriptorSetKHR=true;
 struct ImageInfo { VkImageView imageView; };
 static struct DrawWork { std::vector<ImageInfo> imgs; } draw_work;
@@ -104,8 +116,33 @@ int main(int argc,char** argv){
     else if(!strcmp(argv[1],"disabled"))configured_keys="-",expected=false;
     else if(!strcmp(argv[1],"custom"))configured_keys="0123456789abcdef",target=0x0123456789abcdefull;
     else if(!strcmp(argv[1],"prefixes"))configured_keys="abcd,fd029a";
+    // (the full-size pass, 9dc98871eb7fc101: the network runs unless RX_VK_TAAU_FULL_SIZE=1, as on main; the Steam Deck is
+    // "software", every GPU that multiplies in software is the same here)
+    else if(!strcmp(argv[1],"full-unset"))target=0x9dc98871eb7fc101ull,expected=false;
+    else if(!strcmp(argv[1],"full-off"))full_size="0",target=0x9dc98871eb7fc101ull,expected=false;
+    else if(!strcmp(argv[1],"full-on"))full_size="1",target=0x9dc98871eb7fc101ull;
+    else if(!strcmp(argv[1],"full-on-no-f16"))no_f16="1",full_size="1",target=0x9dc98871eb7fc101ull,expected=false;
+    else if(!strcmp(argv[1],"full-on-hardware"))Shader::Backend::SPIRV::mma_software=false,full_size="1",target=0x9dc98871eb7fc101ull,expected=false;
+    else if(!strcmp(argv[1],"full-on-psychov35"))full_size="1",psychov35=true,target=0x9dc98871eb7fc101ull,expected=false;
+    else if(!strcmp(argv[1],"full-keys-psychov35"))psychov35=true,configured_keys="9dc98871",target=0x9dc98871eb7fc101ull;
     else if(strcmp(argv[1],"software"))return 91;
     check(taau_key(target)==expected && !taau_key(0),"existing key matcher unchanged");
+    // (the 3/4 network keeps its default wherever the multiplies are in software; the full-size pass's announced once)
+    if(!configured_keys)check(taau_key(0xfd029a317a9a4b94ull)==(Shader::Backend::SPIRV::mma_software||no_f16),"3/4 network default unchanged");
+    // (the switch applies: no RX_VK_TAAU_KEYS, multiplies in software, the networks not left out, RX_VK_TAAU_FULL_SIZE on)
+    const bool applies=!configured_keys&&Shader::Backend::SPIRV::mma_software&&!no_f16&&fixture_env_on("RX_VK_TAAU_FULL_SIZE");
+    check(full_size_logs==(applies?1:0),"the full-size pass's answer is logged once, where the switch applies");
+    check(!applies||strstr(last_log,psychov35?"runs while PsychoV35 is on":"is stood in for by FXAA"),"the log says what happens");
+    check(taau_key(target)==expected,"the answer stays the same");
+    if(!strcmp(argv[1],"full-on")){   // (PsychoV35 turned on in play, and off again: the network back, then the stand-in)
+        psychov35=true;
+        check(!taau_key(target) && full_size_logs==2 && strstr(last_log,"runs while PsychoV35 is on"),"PsychoV35 turned on keeps the network, logged");
+        check(!taau_key(target) && full_size_logs==2,"... once");
+        psychov35=false;
+        check(taau_key(target) && full_size_logs==2,"PsychoV35 turned off: stood in for again, not logged again");
+    }
+    char target_hex[24];
+    snprintf(target_hex,sizeof target_hex,"%016llx",(unsigned long long)target);
     NvnState state{};Program program{target,{}};Stage stage;
     stage.info.texture_descriptors={{1,23},{2,23}};stage.info.image_descriptors={{1,23}};program.stages.push_back(stage);
     key_reads=0;
@@ -135,19 +172,21 @@ int main(int argc,char** argv){
             check(forwarded_cmd==19 && forwarded_input==11 && forwarded_output==44 && forwarded_texture==&texture && forwarded_level==7 && forwarded_key==target && forwarded_temporal,"eligible arguments preserved");
             check(forwarded_text==text,"current key text forwarded verbatim");
         };
-        accepted(configured_keys?configured_keys:"fd029a317a9a4b94",true);
+        accepted(configured_keys?configured_keys:target_hex,true);   // (the label: the keys asked for, or the network's own)
         configured_keys="later diagnostic override";accepted(configured_keys,false);
-        configured_keys=nullptr;accepted("fd029a317a9a4b94",true);
-        // A matching PsychoV35 pair must replace both views, not bind a packed storage view to RGBA.
-        texture.format=VK_FORMAT_R16G16B16A16_SFLOAT;
-        rejected("RGBA without Native PsychoV35");tone=true;
-        resolve_input=false;rejected("RGBA without input image");resolve_input=true;
-        input_texture.format=VK_FORMAT_B10G11R11_UFLOAT_PACK32;rejected("mixed packed/RGBA");
-        input_texture.format=VK_FORMAT_R16G16B16A16_SFLOAT;
-        rgba_views=false;rejected("missing matching typed views");rgba_views=true;
-        check(taau_stand_in(19,state,program),"PsychoV35 accepted");
-        check(forwarded_input==51 && forwarded_output==52 && forwarded_level==7 && forwarded_temporal,
-              "both RGBA views forwarded to gameplay helper");
+        configured_keys=nullptr;accepted(target_hex,true);
+        if(target!=0x9dc98871eb7fc101ull){   // (the RGBA path under PsychoV35; the full-size pass's PsychoV35 answer is taau_key's, above)
+            // A matching PsychoV35 pair must replace both views, not bind a packed storage view to RGBA.
+            texture.format=VK_FORMAT_R16G16B16A16_SFLOAT;
+            rejected("RGBA without Native PsychoV35");psychov35=true;
+            resolve_input=false;rejected("RGBA without input image");resolve_input=true;
+            input_texture.format=VK_FORMAT_B10G11R11_UFLOAT_PACK32;rejected("mixed packed/RGBA");
+            input_texture.format=VK_FORMAT_R16G16B16A16_SFLOAT;
+            rgba_views=false;rejected("missing matching typed views");rgba_views=true;
+            check(taau_stand_in(19,state,program),"PsychoV35 accepted");
+            check(forwarded_input==51 && forwarded_output==52 && forwarded_level==7 && forwarded_temporal,
+                  "both RGBA views forwarded to gameplay helper");
+        }
     }
     printf("%s failures=%u eligible=%d\n",argv[1],failures,upscale_calls);
     return failures?1:0;
@@ -163,6 +202,7 @@ def main():
     p.add_argument('--cxx-arg', action='append', default=[], help='extra compiler/linker flag (repeatable)')
     args = p.parse_args()
     cpp = fixture((args.source / 'gpu/vk/vk_draw.cpp').read_text(encoding='utf-8'))
+    vk_dir = str(args.source / 'gpu' / 'vk')   # (taau_default.h, which taau_key reads)
     if args.emit_only:
         with args.emit_only.open('x', encoding='utf-8') as f:
             f.write(cpp)
@@ -174,20 +214,22 @@ def main():
         source.write_text(cpp, encoding='utf-8')
         if Path(args.cxx).name.lower() in ('cl', 'cl.exe', 'clang-cl', 'clang-cl.exe'):
             # (/FI, -include: env_on, the switches' rule, before the code cut out of the sources: gpu/vk/compat/longshot_env.h)
-            command = [args.cxx, '/nologo', '/std:c++17', '/EHsc', '/W4', '/WX', '/FI' + ENV_ON_H, str(source),
+            command = [args.cxx, '/nologo', '/std:c++17', '/EHsc', '/W4', '/WX', '/FI' + ENV_ON_H, '/I' + vk_dir, str(source),
                        '/Fo' + str(folder / 'fixture.obj'), '/Fe' + str(exe), *args.cxx_arg]
         else:
-            command = [args.cxx, '-std=c++17', '-include', ENV_ON_H, '-Wall', '-Wextra', '-Werror', *args.cxx_arg, str(source), '-o',
+            command = [args.cxx, '-std=c++17', '-include', ENV_ON_H, '-I', vk_dir, '-Wall', '-Wextra', '-Werror', *args.cxx_arg, str(source), '-o',
                        str(exe)]
         subprocess.run(command, cwd=folder, check=True)
         failed = False
-        for case in ('software', 'hardware', 'no-f16', 'empty', 'disabled', 'custom', 'prefixes'):
+        for case in ('software', 'hardware', 'no-f16', 'empty', 'disabled', 'custom', 'prefixes', 'full-unset', 'full-off',
+                     'full-on', 'full-on-no-f16', 'full-on-hardware', 'full-on-psychov35', 'full-keys-psychov35'):
             result = subprocess.run([str(exe), case], cwd=folder)
             print(case, 'exit', result.returncode, flush=True)
             failed |= result.returncode != 0
         if failed:
             raise SystemExit(1)
-    print('PASS: seven key configurations; rejected lookups removed, eligible per-call forwarding preserved')
+    print('PASS: fourteen key configurations (the full-size pass off unless RX_VK_TAAU_FULL_SIZE=1); rejected lookups removed, '
+          'eligible per-call forwarding preserved')
 
 
 if __name__ == '__main__':

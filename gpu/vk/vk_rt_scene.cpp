@@ -211,6 +211,12 @@ struct Blas {
     uint64_t mm_scratch = 0;
     bool cut = false;        // (made for a build with a micromap)
     bool shown = false;      // (the scene's pre-pass has drawn this geometry)
+    // (a skinned object's: the mean of its bones' positions in the world when last drawn, the frame it was, the frames it was
+    // drawn on. Its draws are matched to it by that place, so the same object keeps its own bottom level whatever the game
+    // draws or leaves out before it)
+    float anchor[3]{};
+    uint64_t drawn = 0;
+    uint32_t seen = 0;
 };
 
 /// A skinned draw's vertex layout and palette (dlss_actor.h's names; vk_draw.cpp skin_check's rules)
@@ -422,6 +428,10 @@ struct State {
     float remembered_eye[3]{};                             // (the camera's place the frame before: a jump is another place)
     uint64_t st_remembered = 0;
     std::unordered_map<uint64_t, Blas> skins;   // (the skinned draws' own, by geometry and which draw of it in the frame)
+    // (a skinned geometry's objects, their keys in `skins`; and the draw each was last drawn by, to place it out of view)
+    std::unordered_map<uint64_t, std::vector<uint64_t>> skin_keys;
+    std::unordered_map<uint64_t, Note> skin_notes;
+    uint64_t skin_serial = 0, st_skin_kept = 0;
     uint64_t blas_bytes = 0;
     VkBuffer arena = VK_NULL_HANDLE;            // (the frame's skinned vertices, three floats each)
     VmaAllocation arena_memory = nullptr;
@@ -1867,7 +1877,7 @@ void begin_frame(State& S, uint64_t frame) {
     if (frame == S.frame + 1) S.carried = std::move(S.late);
     else S.carried.clear();
     // (frames with no scene between: a loading screen, another area, whose models stand at the same coordinates)
-    if (frame != S.frame + 1) S.remembered.clear();
+    if (frame != S.frame + 1) S.remembered.clear(), S.skin_notes.clear();
     S.late.clear(), S.geos.clear(), S.cam_block = 0, S.cascade_blocks.clear();
     S.mesh_draws.clear(), S.mesh_nth.clear(), S.mesh_arena_used = 0, S.mesh_pending = false, S.omm_arena_used = 0;
     S.xfb_used = 0;
@@ -2565,7 +2575,9 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     std::vector<TerrainJob> terrain_jobs;
     std::unordered_map<uint64_t, uint32_t> nth;   // (the same model drawn twice with other bones: the n-th draw of it keeps its own bottom level)
     std::vector<CutJob> cut_jobs;
-    const auto place = [&](const Note& n, const float* m, uint64_t reference, bool cut = false, bool shown = false) {
+    // (kept_gen: not 0 for an instance not drawn this frame (remembered, of the static shadow map, carried, a skinned object
+    // out of view); the logged frame names it)
+    const auto place = [&](const Note& n, const float* m, uint64_t reference, bool cut = false, bool shown = false, uint32_t kept_gen = 0) {
         VkAccelerationStructureInstanceKHR in{};
         std::memcpy(in.transform.matrix, m, 48);
         const auto material = S.geo_material.find(GeoHash{}(n.g));
@@ -2588,6 +2600,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                    (n.ccw ? 0 : VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR);
         in.accelerationStructureReference = reference;
         instances.push_back(in);
+        if (S.log_frame)   // (a logged frame: every instance, to see what stays out of view)
+            logf("vk: rt scene placed: prog %016llx %u idx mask %#x %s%s%s%s%s kept %u at %.2f %.2f %.2f", (unsigned long long)n.program,
+                 n.g.count, in.mask, n.skinned ? "skinned " : "", n.terrain ? "terrain " : "", n.cascade ? "cascade " : "",
+                 n.late ? "late " : "", shown ? "shown" : "", kept_gen, m[3], m[7], m[11]);
         if (debug_mode()) {
             State::Placed pl{n.program, n.g.count, in.mask, n.skinned ? 's' : n.terrain ? 't' : n.cascade ? 'c' : n.late ? 'l' : 'm', {}};
             std::memcpy(pl.m, m, 48);
@@ -2621,8 +2637,62 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 h = mix(h, w);
             }
             if (!placed.insert(h).second || !make_skin(S)) continue;   // (the same character drawn again by a later pass)
-            Blas& b = S.skins[mix(gh, nth[gh]++)];
+            // (which object of this geometry it is: the one not drawn yet this frame whose bones were nearest, within 4 m. By
+            // the order of the draws instead, an object the game culls gives its bottom level to the next one)
+            float anchor[3]{};
+            bool anchored = false;
+            if (n.k.nbones && n.k.nbones <= 1024) {
+                const uint64_t pbytes = (uint64_t)n.k.nbones * 48;
+                const float* bone = nullptr;
+                if (n.palette.size() >= pbytes) {
+                    bone = (const float*)n.palette.data();
+                } else {
+                    palette_now.resize(pbytes);
+                    if (ub_read(n.k.bones, palette_now.data(), pbytes)) bone = (const float*)palette_now.data();
+                }
+                if (bone) {
+                    double sum[3]{};
+                    for (uint32_t j = 0; j < n.k.nbones; j++)
+                        for (int i = 0; i < 3; i++) sum[i] += bone[j * 12 + i * 4 + 3];
+                    for (int i = 0; i < 3; i++) anchor[i] = (float)(sum[i] / n.k.nbones) + n.m[i * 4 + 3];
+                    anchored = std::isfinite(anchor[0]) && std::isfinite(anchor[1]) && std::isfinite(anchor[2]);
+                }
+            }
+            uint64_t skey = 0;
+            if (anchored) {
+                auto& keys = S.skin_keys[gh];
+                float best = 4.0f * 4.0f;
+                bool again = false;   // (the same object drawn again this frame by another pass, its palette elsewhere: one is enough)
+                for (size_t i = 0; i < keys.size();) {
+                    const auto f = S.skins.find(keys[i]);
+                    if (f == S.skins.end()) {   // (let go of: no more its)
+                        keys[i] = keys.back(), keys.pop_back();
+                        continue;
+                    }
+                    float d = 0;
+                    for (int j = 0; j < 3; j++) d += (f->second.anchor[j] - anchor[j]) * (f->second.anchor[j] - anchor[j]);
+                    if (f->second.drawn == frame) again |= d < 0.25f * 0.25f;
+                    else if (d < best) best = d, skey = keys[i];
+                    i++;
+                }
+                if (again) continue;
+                if (!skey) keys.push_back(skey = mix(gh ^ 0x5ce1ull, ++S.skin_serial));
+            } else {
+                skey = mix(gh, nth[gh]++);
+            }
+            Blas& b = S.skins[skey];
             b.used = frame;
+            if (anchored) {
+                std::memcpy(b.anchor, anchor, sizeof anchor);
+                if (b.drawn != frame) b.seen++;
+                b.drawn = frame;
+                Note& kept = S.skin_notes[skey];
+                kept = n;
+                kept.palette.clear();
+                if (S.log_frame)
+                    logf("vk: rt scene skin object: drawn prog %016llx %u idx key %016llx seen %u at %.2f %.2f %.2f", (unsigned long long)n.program,
+                         g.count, (unsigned long long)skey, b.seen, anchor[0], anchor[1], anchor[2]);
+            }
             if (frame < b.retry) continue;
             if (!b.vertices && !(b.vertices = vertices_of(g))) {
                 b.retry = frame + 300;
@@ -3013,13 +3083,14 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         // moved by it, the same place but for the rounding)
         uint64_t h = GeoHash{}(g);
         for (int i = 0; i < 12; i++) h = mix(h, (uint64_t)(int64_t)std::llround((double)n.m[i] * 1024.0));
-        if (!placed.insert(h).second) continue;
-        place(n, n.m, b.address, b.mm != VK_NULL_HANDLE && b.cut, b.shown);
+        // (the camera's draw is remembered also when a cascade's placed it at this place first: the cascades draw before it)
         if (remember && at < own && !n.cascade && !n.late && !n.skinned && !n.terrain) {
             Remembered& r = S.remembered[h];
             if (r.seen != frame) r.frames++, r.seen = frame;
             if (r.frames == 1) r.n = n;
         }
+        if (!placed.insert(h).second) continue;
+        place(n, n.m, b.address, b.mm != VK_NULL_HANDLE && b.cut, b.shown, at >= own ? std::max<uint32_t>(b.gen, 1) : 0);
     }
     // (the static models the camera's pass has drawn and does not now: out of its view, they still stand and cast. The game
     // culls each pass to its own view, and indoors no cascade draws what is over the camera: inside the Temple of Time the
@@ -3034,10 +3105,13 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         float jump = 0;
         for (int i = 0; i < 3; i++) jump += (S.cam.eye[i] - S.remembered_eye[i]) * (S.cam.eye[i] - S.remembered_eye[i]);
         std::memcpy(S.remembered_eye, S.cam.eye, sizeof S.remembered_eye);
-        if (!(jump <= 30.0f * 30.0f)) S.remembered.clear();
+        if (!(jump <= 30.0f * 30.0f)) S.remembered.clear(), S.skin_notes.clear();
         const bool check = frame % 16 == 0;
         for (auto it = S.remembered.begin(); it != S.remembered.end();) {
             Remembered& r = it->second;
+            if (S.log_frame)
+                logf("vk: rt scene remembered: prog %016llx %u idx frames %u unseen %llu at %.2f %.2f %.2f", (unsigned long long)r.n.program,
+                     r.n.g.count, r.frames, (unsigned long long)(frame - r.seen), r.n.m[3], r.n.m[7], r.n.m[11]);
             if (r.seen == frame) {
                 ++it;
                 continue;
@@ -3057,9 +3131,65 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 if (placed.insert(it->first).second) {
                     Note c = r.n;
                     c.cascade = true;   // (placed as what only a cascade drew, and the camera has shown: a caster)
-                    place(c, c.m, b->second.address, b->second.mm != VK_NULL_HANDLE && b->second.cut, true);
+                    place(c, c.m, b->second.address, b->second.mm != VK_NULL_HANDLE && b->second.cut, true, std::max<uint32_t>(b->second.gen, 1));
                     S.st_remembered++;
                 }
+            }
+            ++it;
+        }
+        // (the skinned objects out of view: lanterns on their chains, a sign, a character standing by. Each drawn on 8 frames
+        // or more stays where and as it was last drawn: its bottom level is ours and holds that pose. Let go of when its
+        // place is in the camera's view, within 40 m, and the game has not drawn it for 3 frames (it is gone: picked up,
+        // killed, walked off), when its bottom level is gone, or as the remembered models are. RX_VK_RT_REMEMBER_SKINNED=0:
+        // only what is drawn this frame)
+        static const bool keep_skins = env_int("RX_VK_RT_REMEMBER_SKINNED", 1) != 0;
+        static const float identity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+        for (auto it = S.skin_notes.begin(); keep_skins && it != S.skin_notes.end();) {
+            const auto f = S.skins.find(it->first);
+            if (f == S.skins.end() || !f->second.as || !f->second.built) {
+                it = S.skin_notes.erase(it);
+                continue;
+            }
+            Blas& b = f->second;
+            if (b.drawn == frame || b.seen < 8) {
+                ++it;
+                continue;
+            }
+            bool gone = false;
+            if (S.cam.valid && frame - b.drawn > 2) {
+                const float* v = S.cam.vp;
+                const float x = v[0] * b.anchor[0] + v[1] * b.anchor[1] + v[2] * b.anchor[2] + v[3];
+                const float y = v[4] * b.anchor[0] + v[5] * b.anchor[1] + v[6] * b.anchor[2] + v[7];
+                const float w = v[12] * b.anchor[0] + v[13] * b.anchor[1] + v[14] * b.anchor[2] + v[15];
+                float d = 0;
+                for (int i = 0; i < 3; i++) d += (b.anchor[i] - S.cam.eye[i]) * (b.anchor[i] - S.cam.eye[i]);
+                gone = w > 0.3f && std::fabs(x) < 0.85f * w && std::fabs(y) < 0.85f * w && d < 40.0f * 40.0f;
+            }
+            // (another object of its geometry drawn this frame within 0.5 m: the same one, drawn by another pass with a pose a
+            // little other than the one it was matched by. Not placed twice)
+            if (!gone) {
+                const auto keys = S.skin_keys.find(GeoHash{}(it->second.g));
+                for (size_t i = 0; keys != S.skin_keys.end() && i < keys->second.size() && !gone; i++) {
+                    const auto o = keys->second[i] != it->first ? S.skins.find(keys->second[i]) : S.skins.end();
+                    if (o == S.skins.end() || o->second.drawn != frame) continue;
+                    float d = 0;
+                    for (int j = 0; j < 3; j++) d += (o->second.anchor[j] - b.anchor[j]) * (o->second.anchor[j] - b.anchor[j]);
+                    gone = d < 0.5f * 0.5f;
+                }
+            }
+            if (gone) {
+                b.seen = 0;
+                it = S.skin_notes.erase(it);
+                continue;
+            }
+            if (instances.size() < 60000) {
+                b.used = frame;   // (in use: not let go)
+                place(it->second, identity, b.address, false, false, UINT32_MAX);
+                S.st_skin_kept++;
+                if (S.log_frame)
+                    logf("vk: rt scene skin object: kept prog %016llx %u idx key %016llx seen %u unseen %llu at %.2f %.2f %.2f",
+                         (unsigned long long)it->second.program, it->second.g.count, (unsigned long long)it->first, b.seen,
+                         (unsigned long long)(frame - b.drawn), b.anchor[0], b.anchor[1], b.anchor[2]);
             }
             ++it;
         }
@@ -3732,9 +3862,9 @@ void scene_present() {
             int cn = 0;
             for (int i = 1; i < R_COUNT; i++)
                 if (S.st_cascade_left[i]) cn += snprintf(casc + cn, sizeof casc - cn, "%s%s %.1f", cn ? ", " : "", reason_names[i], S.st_cascade_left[i] / f);
-            logf("vk: rt scene: a frame, draws of the sun's cascades left out: %s; %.1f instances kept from when the camera drew them; "
-                 "%zu casters of the static shadow map kept",
-                 *casc ? casc : "none", S.st_remembered / f, S.statics.size());
+            logf("vk: rt scene: a frame, draws of the sun's cascades left out: %s; %.1f instances kept from when the camera drew them, "
+                 "%.1f skinned objects out of view; %zu casters of the static shadow map kept",
+                 *casc ? casc : "none", S.st_remembered / f, S.st_skin_kept / f, S.statics.size());
             if (S.static_draws) {
                 char left[400] = "";
                 int ln = 0;
@@ -3750,7 +3880,7 @@ void scene_present() {
                      (unsigned long long)S.static_draws, (unsigned long long)S.static_mesh, (unsigned long long)S.static_mesh_asked,
                      (unsigned long long)S.static_mesh_done, mesh_built, mesh_tris, S.statics.size(), terrain, left);
             }
-            S.st_remembered = 0;
+            S.st_remembered = 0, S.st_skin_kept = 0;
         }
         std::memset(S.st_cascade_left, 0, sizeof S.st_cascade_left);
         std::memset(S.st_reasons, 0, sizeof S.st_reasons);

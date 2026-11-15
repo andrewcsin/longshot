@@ -134,6 +134,7 @@ namespace gpu_choice = mkwvk::gpu_choice;
 std::vector<gpu_choice::Card> gpu_device_cards;
 std::string gpu_saved_card;
 bool gpu_card_missing = false;
+int auto_deck_profile = -1;
 // (the Steam Deck profile's state, which menu_init and apply_auto read and set: off here, as on a PC that is no Deck)
 int steam_deck_saved = -1;
 bool auto_deck_turned = false;

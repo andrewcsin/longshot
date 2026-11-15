@@ -6389,7 +6389,8 @@ int64_t par_now_ns() {
 /// RX_VK_RECORDER is unset. false: too late, the recorder's mode was read already
 // (with RX_VK_PARALLEL the recorder thread is refused: left unasked, so mode_init does not log a refusal of a variable not set)
 bool recorder_profile_thread() {
-    return !::mkwvk::rec::parallel_configured() && ::mkwvk::rec::set_unset_mode(::mkwvk::rec::THREAD);
+    return opts.threaded_rendering != 2 && !::mkwvk::rec::parallel_configured() &&
+           ::mkwvk::rec::set_unset_mode(::mkwvk::rec::THREAD);
 }
 
 } // namespace mkwvk

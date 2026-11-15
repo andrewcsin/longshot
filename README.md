@@ -363,6 +363,10 @@ a thread of its own and keeps no graphics pipelines ready before the title, whic
 `RX_VK_STEAM_DECK=0` in `longshot_env.txt` (or a line `steam_deck=0` in `longshot_options.ini`) turns it off (Auto then
 gives back Minimum's VRAM budget; Frame generation stays as it is), and `=1` turns it on elsewhere.
 The log's `vk: Steam Deck profile:` and `Auto (this PC)` lines say what it did.
+The profile line describes the policy; the precompile log says whether graphics warming was skipped in this run
+(start mode only, never a shader-preparation process). Threaded rendering Off disables the profile's recorder too.
+Auto saves its profile transitions: turning `RX_VK_STEAM_DECK` off once and removing it can initialize Frame generation
+to 2x again next time. Keep `steam_deck=0` for a persistent opt-out.
 
 The largest gain on the Deck is its GPU clock, which the game cannot set itself. In Gaming Mode, open the Quick Access
 menu (the **...** button), then **Performance**: turn on **Use per-game profile** and **Manual GPU clock control**, and

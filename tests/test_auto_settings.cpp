@@ -263,6 +263,15 @@ int main() {
         Hardware docked = sd;   // (docked to another screen: the hardware changed, the profile did not)
         docked.screen_w = 1920, docked.screen_h = 1080;
         expect(!deck_turned(with, docked, 0x1002, 0x1435), "another screen with the profile on all along: not turned");
+        expect(!deck_turned(with, docked, 0x1002, 0x1435, DECK_ON),
+               "saved profile state preserves player choices after docking");
+        docked.deck = false;
+        const bool turned_off = deck_turned(with, docked, 0x1002, 0x1435, DECK_ON);
+        expect(turned_off && deck_settings(false, true, turned_off).restore_cap,
+               "turning the profile off while docking restores the VRAM cap");
+        docked.deck = true;
+        expect(deck_turned(without, docked, 0x1002, 0x1435, DECK_OFF),
+               "turning the profile on while docking applies its defaults once");
         expect(deck_settings(true, false, false).apply, "a first start or Auto picked on the row: the profile's settings");
         expect(deck_settings(true, true, true).apply, "the profile just turned on (this update on a Deck): its settings once");
         expect(!deck_settings(true, true, false).apply, "Auto choosing again for another screen: Frame generation stays the player's");

@@ -184,14 +184,16 @@ inline uint64_t fingerprint(const Hardware& h, uint32_t vendor_id, uint32_t devi
 // The Steam Deck profile's settings as Auto chooses (vk_menu.cpp apply_auto). Its Frame generation 2x and VRAM budget Auto are set
 // when the profile is chosen: a first start, Auto picked on its row (keep_own false), or the profile turned on for this PC since
 // Auto chose last (turned). When Auto chooses again for other hardware (another screen, a build with DLSS or FSR 4) they are the
-// player's, as every preset leaves Frame generation. turned: the fingerprint Auto chose for (auto_for) is this hardware's with the
-// profile the other way; when it turned off (restore_cap), the VRAM budget Auto it set is not taken for the player's: the tier's
+// player's, as every preset leaves Frame generation. The previous profile state is kept separately from the fingerprint, so
+// turning it off while changing monitors still restores the cap. Older files without that state use the fingerprint once.
+// When it turned off (restore_cap), the VRAM budget Auto it set is not taken for the player's: the tier's
 // cap comes back. Frame generation stays as it is, a row no preset sets
 struct DeckSettings {
     bool apply = false;        // (set Frame generation 2x and the VRAM budget Auto)
     bool restore_cap = false;  // (the profile turned off: a VRAM budget at Auto is the profile's, not the player's)
 };
-inline bool deck_turned(uint64_t auto_for, Hardware h, uint32_t vendor_id, uint32_t device_id) {
+inline bool deck_turned(uint64_t auto_for, Hardware h, uint32_t vendor_id, uint32_t device_id, int previous = DECK_AUTO) {
+    if (previous == DECK_OFF || previous == DECK_ON) return (previous == DECK_ON) != h.deck;
     h.deck = !h.deck;
     return auto_for != 0 && auto_for == fingerprint(h, vendor_id, device_id);
 }

@@ -1190,6 +1190,15 @@ retry state. Device discovery refreshes when the menu opens, rather than polling
 | `walk_mode` | 0 Hold, 1 Toggle |
 | `layout_preset` | 0 Nintendo, 1 Xbox / PC, 2 Swap Face, 3 Custom |
 | `steam_deck` | No row writes it; the menu keeps a line you add. 1 the Steam Deck profile on, 0 off; without the line, on where a Steam Deck is found. `RX_VK_STEAM_DECK` wins over it (above) |
+| `auto_deck_profile` | The last profile state Auto applied (0 off, 1 on), saved separately from its hardware fingerprint so turning the profile off while changing monitors still restores the VRAM cap. Written by the menu, not a user override. |
+
+`RX_VK_STEAM_DECK` selects the profile for the run, but changes Auto applies are saved. Turning it off once and removing
+the override counts as turning it on again on the next start: Auto may then initialize Frame generation to 2x again.
+Use `steam_deck=0` for a persistent opt-out. Existing files without `auto_deck_profile` use their old fingerprint once
+to identify a transition; the new state is written when Auto next chooses or confirms the same hardware.
+The startup profile line announces the policy, not the live Frame generation or precompile result; the Auto and
+precompile lines report those separately. Explicit Threaded rendering Off also suppresses the profile's recorder.
+`RX_VK_PRECOMPILE_GRAPHICS` accepts `none` and `all` without case sensitivity; other values log a warning and keep all.
 
 The other rows are 0 Off and 1 On. Some are read at the start, before the menu exists, by the code that needs them:
 `handheld_profile` and `output_res` (`host/nn_applet.c`), `ultrawide` (`host/hos_main.c`), `robust_buffers`

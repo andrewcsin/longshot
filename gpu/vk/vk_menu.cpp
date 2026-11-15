@@ -982,6 +982,7 @@ void env_release(const int* value);   // (below: a row the environment held, set
 /// Choice::framegen; -1 elsewhere, where the row keeps its built-in default). The Bug report asks (report_default_depends_on_pc)
 bool framegen_by_pc() { return auto_choice.framegen >= 0; }
 uint64_t auto_for = 0;               // (the fingerprint of the hardware the options' Auto settings were chosen for: auto_for=)
+int auto_deck_profile = ::auto_settings::DECK_AUTO;
 uint64_t auto_fp = 0;                // (this PC's, menu_auto_for_gpu)
 uint64_t auto_tuned = 0;             // (the fingerprint the measured tuning in play finished for: auto_tuned=)
 ::auto_settings::Tuning auto_tuning;   // (the measured tuning in play, menu_auto_tune; its steps kept as auto_steps=)
@@ -1047,6 +1048,7 @@ void apply_auto(bool keep_own) {
     auto_tuning = {};
     opts.preset = kAutoPreset;   // (apply_preset set the tier's number)
     auto_for = auto_fp;          // (chosen for this PC, whether at a start or on the menu's row)
+    auto_deck_profile = c.vram_auto ? ::auto_settings::DECK_ON : ::auto_settings::DECK_OFF;
 }
 
 MENU_HINTS(hn_preset, 0, "Each row as you set it. Changing most rows yourself comes back to Custom.",
@@ -2222,6 +2224,7 @@ void save() {
             // (and the VRAM budget row's, removed: one rule by the card, texture_budget.h and mirror_budget.h)
             mine |= key == "vram_budget";
             mine |= key == "gpu_device_id";   // (the GPU device row's card: written below)
+            mine |= key == "auto_deck_profile";
             for (const Row& r : rows)
                 if (!mine && r.value && key == ini_key(r)) mine = true;
             if (!mine) others += line, others += others.back() == '\n' ? "" : "\n";
@@ -2256,6 +2259,7 @@ void save() {
                                  : opts.gpu_device == 0 && gpu_card_missing ? gpu_saved_card : std::string();
         if (!card.empty()) fprintf(f, "gpu_device_id=%s\n", card.c_str());
         if (auto_for) fprintf(f, "auto_for=%016llx\n", (unsigned long long)auto_for);   // (the hardware Auto (this PC) chose for)
+        if (auto_deck_profile != ::auto_settings::DECK_AUTO) fprintf(f, "auto_deck_profile=%d\n", auto_deck_profile);
         if (auto_tuned) fprintf(f, "auto_tuned=%016llx\n", (unsigned long long)auto_tuned);   // (and measured in play for)
         // (the tuning's steps so far and whether one went down: the no-seesaw rule and the two steps hold across restarts)
         if (auto_for && auto_tuning.steps) fprintf(f, "auto_steps=%d,%d\n", auto_tuning.steps, auto_tuning.went_down ? 1 : 0);
@@ -5021,6 +5025,11 @@ void menu_init() {
             if (!strcmp(line, "menu_size") && atoi(eq + 1) == 0) menu_auto = true;
             if (!strcmp(line, "auto_for")) auto_for = strtoull(eq + 1, nullptr, 16);
             if (!strcmp(line, "gpu_device_id")) gpu_saved_card.assign(eq + 1, strcspn(eq + 1, " \t\r\n"));   // (menu_set_gpu_count)
+            if (!strcmp(line, "auto_deck_profile")) {
+                const int previous = atoi(eq + 1);
+                auto_deck_profile = previous == ::auto_settings::DECK_OFF || previous == ::auto_settings::DECK_ON
+                                        ? previous : ::auto_settings::DECK_AUTO;
+            }
             if (!strcmp(line, "auto_tuned")) auto_tuned = strtoull(eq + 1, nullptr, 16);
             if (!strcmp(line, "steam_deck")) steam_deck_saved = env_value_off(eq + 1) ? 0 : 1;
             if (!strcmp(line, "auto_steps")) {
@@ -5145,10 +5154,14 @@ void menu_auto_for_gpu(const VkPhysicalDeviceProperties& props, ::auto_settings:
     // mip trimming: low_vram_texture_mips)
     if (opts.budget == 0) opts.budget = auto_choice.tier;
     if (fp == auto_for) {
+        if (auto_deck_profile == ::auto_settings::DECK_AUTO) {
+            auto_deck_profile = hw.deck ? ::auto_settings::DECK_ON : ::auto_settings::DECK_OFF;
+            save();
+        }
         logf("vk: Auto (this PC): the settings chosen for this PC before (%s)", hw_line);
         return;
     }
-    auto_deck_turned = ::auto_settings::deck_turned(auto_for, hw, props.vendorID, props.deviceID);
+    auto_deck_turned = ::auto_settings::deck_turned(auto_for, hw, props.vendorID, props.deviceID, auto_deck_profile);
     apply_auto(!first);   // (the hardware changed: Frame generation stays the player's)
     // (a row that takes a restart Auto sets, the Profile (docked), applies at the next start, a first start's too: host/hos_main.c
     // read it at boot, before the device, and this run keeps what menu_init recorded. It is Auto's, not the player's: closing the

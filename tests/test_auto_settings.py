@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cxx", "g++"]
+RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -102,7 +102,7 @@ def check_deck_profile(menu, main, auto):
                               'if (deck.apply && c.framegen >= 0 && !getenv("RX_VK_FRAMEGEN_MULT")) opts.framegen = c.framegen;',
                               "if (own_budget || deck.apply) {", "opts.vram_budget = own_budget ? vram_budget : 0;"])
     chooses = body(menu, "void menu_auto_for_gpu(const VkPhysicalDeviceProperties& props, ::auto_settings::Hardware hw) {")
-    if not chooses.index("auto_deck_turned = ::auto_settings::deck_turned(auto_for, hw, props.vendorID, props.deviceID);") < \
+    if not chooses.index("auto_deck_turned = ::auto_settings::deck_turned(auto_for, hw, props.vendorID, props.deviceID, auto_deck_profile);") < \
             chooses.index("apply_auto(!first);"):
         raise SystemExit("menu_auto_for_gpu: whether the profile turned must be known before apply_auto")
     pick = main[main.index("bool pick_device() {"):]
@@ -116,16 +116,22 @@ def check_deck_profile(menu, main, auto):
     need("deck_profile_decide", decide, ['const char* env = getenv("RX_VK_STEAM_DECK");',
                                          "::auto_settings::deck_mode(env, menu_steam_deck())",
                                          'if (!getenv("RX_VK_RECORDER"))', "recorder_profile_thread()"])
+    if "Frame generation 2x" in decide or "no graphics pipelines kept ready" in decide:
+        raise SystemExit("deck_profile_decide advertises proposed defaults as this run's settings")
+    need("profile state", menu, ['mine |= key == "auto_deck_profile";', 'fprintf(f, "auto_deck_profile=%d\\n"',
+                                'if (!strcmp(line, "auto_deck_profile"))',
+                                'auto_deck_profile = c.vram_auto ? ::auto_settings::DECK_ON : ::auto_settings::DECK_OFF;'])
     need("auto_profile", body(main, "void auto_profile() {"), ["hw.handheld = handheld_found(p);", "hw.deck = deck_profile_now;"])
     # (the profile by the Deck's APU alone: SteamDeck=1 is Steam's Deck-style session, on other handhelds too)
     found = body(main, "bool deck_found(const VkPhysicalDeviceProperties& p) {")
     if "SteamDeck" in found or "0x163F" not in found or "0x1435" not in found:
         raise SystemExit("deck_found: the Steam Deck by its APU (0x163F, 0x1435), not SteamDeck=1")
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
-    need("recorder_profile_thread", body(replay, "bool recorder_profile_thread() {"), ["!::mkwvk::rec::parallel_configured() &&"])
+    need("recorder_profile_thread", body(replay, "bool recorder_profile_thread() {"),
+         ["opts.threaded_rendering != 2 &&", "!::mkwvk::rec::parallel_configured() &&"])
     recorder = (ROOT / "gpu/vk/vk_recorder.h").read_text(encoding="utf-8")
     need("vk_recorder.h", recorder, ['if (const char* e = getenv("RX_VK_RECORDER")) return e;', "const char* e = requested();",
-                                     "requested(), getenv(\"RX_VK_PARALLEL\"));"])
+                                     'requested() ? requested() : "thread (the Threaded rendering setting)"'])
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     need("precompile_graphics_none", body(draw, "bool precompile_graphics_none() {"),
          ['if (env_on("LONGSHOT_PREPARE_ONLY")) return false;', 'getenv("RX_VK_PRECOMPILE_GRAPHICS")', "return deck_profile_on();"])

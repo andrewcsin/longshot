@@ -28,6 +28,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURE = r'''#include "gpu/vk/vk_menu_keys.h"
+#include "gpu/vk/auto_settings.h"
 // API_ENUMS
 #include <algorithm>
 #include <atomic>
@@ -216,6 +217,7 @@ static std::string output_name_key(const char* text) { return text; }
 [[maybe_unused]] static uint64_t auto_for = 0, auto_tuned = 0;   // (the Quality preset Auto (this PC)'s fingerprints, which save() writes)
 static struct { int steps = 0; bool went_down = false; } auto_tuning;   // (and its tuning's steps)
 [[maybe_unused]] static int steam_deck_saved = -1;   // (steam_deck= in the options file: the Steam Deck profile)
+int auto_deck_profile = -1;
 static bool env_value_off(const char* v) { return !*v || !strcmp(v, "0"); }
 static std::string mic_key(const char* name) { return name; }
 static void mic_tell_host() {}

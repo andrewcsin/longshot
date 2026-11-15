@@ -8731,7 +8731,15 @@ bool precompile_wanted() {
 /// create calls keeps none ready anyway (precompile_warm builds each into the driver's cache and lets it go), and is left as it is
 bool precompile_graphics_none() {
     if (env_on("LONGSHOT_PREPARE_ONLY")) return false;
-    if (const char* e = getenv("RX_VK_PRECOMPILE_GRAPHICS")) return !strcmp(e, "none");
+    if (const char* e = getenv("RX_VK_PRECOMPILE_GRAPHICS")) {
+        std::string value(e);
+        for (char& c : value) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (value == "none") return true;
+        if (value == "all") return false;
+        static bool warned = false;
+        if (!warned) warned = true, logf("vk: RX_VK_PRECOMPILE_GRAPHICS=%s is not none or all; keeping all graphics pipelines", e);
+        return false;
+    }
     return deck_profile_on();
 }
 namespace {

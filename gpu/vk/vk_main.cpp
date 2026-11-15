@@ -239,13 +239,12 @@ void deck_profile_decide() {
     if (!getenv("RX_VK_RECORDER")) {
         const char* par = getenv("RX_VK_PARALLEL");
         recorder = par && atoi(par) >= 2 ? "the recorder off, as RX_VK_PARALLEL records on several threads"
+                   : opts.threaded_rendering == 2 ? "the recorder off, as Threaded rendering is Off"
                    : recorder_profile_thread() ? "the command recorder on a thread of its own (RX_VK_RECORDER=thread)"
                                                : "the recorder's mode was read already, so as before";
     }
-    logf("vk: Steam Deck profile: on (%s): %s; %s; with the Quality preset Auto (this PC), Frame generation 2x and the VRAM "
-         "budget Auto (RX_VK_STEAM_DECK=0 turns the profile off)", why, recorder,
-         getenv("RX_VK_PRECOMPILE_GRAPHICS") ? "graphics pipelines precompiled as RX_VK_PRECOMPILE_GRAPHICS says"
-                                             : "no graphics pipelines kept ready before the title (RX_VK_PRECOMPILE_GRAPHICS=none)");
+    logf("vk: Steam Deck profile: on (%s): %s; Auto applies its menu defaults only when the profile is chosen; "
+         "the precompile log reports this run's graphics policy (RX_VK_STEAM_DECK=0 turns the profile off)", why, recorder);
 }
 
 bool pick_device() {

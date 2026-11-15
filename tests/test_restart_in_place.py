@@ -391,7 +391,7 @@ def check_sources():
             "hos_relaunch_setenv(&r, HOS_RESTART_NOTE, hos_oot_restart_note());" not in relaunch:
         raise SystemExit("hos_relaunch.c: the note is not set, or not taken out, on both systems")
     hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
-    if "hos_oot_restart_input();" not in function(hid, "static void read_input(uint64_t *buttons, int32_t stick[4]) {"):
+    if "hos_oot_restart_input();" not in function(hid, "static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {"):
         raise SystemExit("nn_hid.c: read_input does not run oot_restart.c")
     if "Restart in place" not in (ROOT / "docs" / "user" / "graphics-and-controls.md").read_text(encoding="utf-8"):
         raise SystemExit("docs/user/graphics-and-controls.md: the Restart in place row is not documented")

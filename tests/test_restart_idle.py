@@ -282,7 +282,7 @@ def main():
     root = args.source_root.resolve()
     hid = (root / "host/nn_hid.c").read_text(encoding="utf-8")
     game = (root / "host/hos_main.c").read_text(encoding="utf-8")
-    input_hook = between(hid, "    scripted_input(buttons, stick);", "    /* (longshot) HOS_CONTROL:")
+    input_hook = between(hid, "    scripted_input(buttons, taps, stick);", "    /* (longshot) HOS_CONTROL:")
     player_hook = between(game, "    last_player_tick = now;", "    int action = rx_option(HOS_OPT_CHEAT_ACTION, 0);")
     demand = "hos_oot_menu_work" in (root / "host/oot_autoload.h").read_text(encoding="utf-8")
     source = HARNESS.replace("@HAS_DEMAND@", str(int(demand))).replace("@INPUT@", input_hook).replace("@PLAYER@", player_hook)

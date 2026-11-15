@@ -527,6 +527,7 @@ DescWriterStub& dw() { return desc_writer; }
 struct FallbackBuffers {
     VkBuffer records = VK_NULL_HANDLE, payload = VK_NULL_HANDLE;
     uint64_t records_address = 0, payload_address = 0;
+    uint64_t area_words = 0;   // (MeshCountDraws: the records area's words, in the header's word 10)
 } fb_buffers;
 bool fallback_buffers_of(const Program&, FallbackBuffers*& f) { f = &fb_buffers; return true; }
 bool fallback_pipelines_ready(Program&) { return true; }
@@ -542,7 +543,7 @@ uint32_t fallback_draw_count = 1, fallback_draw_id = 0;
 uint32_t mesh_ind_count_word() { return 0; }
 namespace Shader::Backend::SPIRV {
 constexpr uint32_t MESH_FALLBACK_CAPACITY = 1024, MESH_FALLBACK_DISPATCH_WORD = 5, MESH_FALLBACK_CENSUS_WORD = 8,
-                   MESH_FALLBACK_HEADER_WORDS = 16;
+                   MESH_FALLBACK_AREA_WORD = 10, MESH_FALLBACK_HEADER_WORDS = 16;
 }
 // (MeshCountDraws' log-only counters: vk_draw.cpp's MeshTally and the census row, none here)
 enum MeshLost : int { kLostRecords, kLostRewrite, kLostDescriptors, kLostBuffers, kLostCompiling, kLostRefused, kLostArena,

@@ -230,7 +230,7 @@ void MeshFallbackEpilogue(EmitContext& ctx) {
     const MeshInfo& mesh{ctx.mesh_info};
     const u32 corners{mesh.Corners()};
     const u32 words{FallbackRecordWords(mesh)};
-    const u32 fit{MESH_FALLBACK_RECORD_WORDS / words};   // (this program's records the buffer holds)
+    // (this program's records the area holds: its words, the host's header word (it grows), over a record's words)
     const Id none{ctx.Const(0xFFFFFFFFU)};
     Barrier(ctx);
     // (with a task program every workgroup dispatched was started by it: the dispatch is the map's, TaskEpilogue)
@@ -251,9 +251,12 @@ void MeshFallbackEpilogue(EmitContext& ctx) {
         ctx.OpStore(ctx.mesh_primitive_count, none);
         If(ctx, ctx.OpINotEqual(ctx.U1, taken, ctx.u32_zero_value), [&] {
             const Id base{atomic_add(MESH_FALLBACK_ALLOC_WORD, taken)};
-            const Id fits{ctx.OpLogicalAnd(ctx.U1, ctx.OpULessThanEqual(ctx.U1, base, ctx.Const(fit)),
-                                           ctx.OpULessThanEqual(ctx.U1, taken,
-                                                                ctx.OpISub(ctx.U32[1], ctx.Const(fit), base)))};
+            const Id fit{ctx.OpUDiv(ctx.U32[1],
+                                    LoadWord(ctx, BufferWord(ctx, ctx.mesh_fallback_records_member_index,
+                                                             ctx.Const(MESH_FALLBACK_AREA_WORD))),
+                                    ctx.Const(words))};
+            const Id fits{ctx.OpLogicalAnd(ctx.U1, ctx.OpULessThanEqual(ctx.U1, base, fit),
+                                           ctx.OpULessThanEqual(ctx.U1, taken, ctx.OpISub(ctx.U32[1], fit, base)))};
             If(ctx, fits, [&] {
                 atomic_add(MESH_FALLBACK_DRAW_WORD, taken);
                 ctx.OpStore(ctx.mesh_primitive_count, base);
@@ -263,7 +266,11 @@ void MeshFallbackEpilogue(EmitContext& ctx) {
                 WithCensus(ctx, [&](auto add) {
                     add(MESH_CENSUS_RECORDS_PAST, taken);
                     add(MESH_CENSUS_GROUPS_UNFIT, ctx.Const(1U));
-                    add(MESH_CENSUS_RECORDS_NEED, ctx.OpIAdd(ctx.U32[1], base, taken), true);
+                    // (the words of area this draw has needed so far, saturated: the host grows the area to it)
+                    const Id end{ctx.OpIAdd(ctx.U32[1], base, taken)};
+                    const Id need{ctx.OpSelect(ctx.U32[1], ctx.OpUGreaterThan(ctx.U1, end, ctx.Const(0xFFFFFFFFU / words)),
+                                               ctx.Const(0xFFFFFFFFU), ctx.OpIMul(ctx.U32[1], end, ctx.Const(words)))};
+                    add(MESH_CENSUS_RECORDS_NEED, need, true);
                 });
             });
         });

@@ -75,9 +75,11 @@ constexpr u32 MESH_FALLBACK_DISPATCH_WORD = 5;
 // (longshot, MeshCountDraws) the census: words 8 and 9 hold the device address of the drawn program's census row (a u64, low
 // word first; 0: none), set by the host with the rest of the header at each draw. A fallback stage that cuts something (a
 // task's mesh workgroups past task_cap, a slot past MESH_FALLBACK_CAPACITY, records past the area) adds what it cut to a word of
-// that row; vk_draw.cpp sums the rows for its report (draw_mesh_report). Nothing is read there unless something was cut. Words
-// 10 to 15 are the host's, 0 for now
+// that row; vk_draw.cpp sums the rows for its report (draw_mesh_report). Nothing is read there unless something was cut
 constexpr u32 MESH_FALLBACK_CENSUS_WORD = 8;
+// (longshot, MeshCountDraws) the records area's words past the header, set by the host at each draw: the area grows on demand
+// (vk_draw.cpp fallback_buffers_of, mesh_area.h), so a mesh workgroup's fit is this over its record's words, not a constant
+constexpr u32 MESH_FALLBACK_AREA_WORD = 10;
 constexpr u32 MESH_FALLBACK_HEADER_WORDS = 16;
 // (the census row's words, MESH_CENSUS_ROW_WORDS of them)
 constexpr u32 MESH_CENSUS_CAPPED_MESHLETS = 0;   // mesh workgroups task workgroups asked for past task_cap: sum of count - cap
@@ -88,9 +90,10 @@ constexpr u32 MESH_CENSUS_SLOTS_PAST = 4;        // meshlets a task started that
 constexpr u32 MESH_CENSUS_MESH_PAST = 5;         // mesh workgroups of a mesh-only program past the capacity, with primitives
 constexpr u32 MESH_CENSUS_RECORDS_PAST = 6;      // records past the area: the sum of each workgroup's that did not fit
 constexpr u32 MESH_CENSUS_GROUPS_UNFIT = 7;      // mesh workgroups whose records did not fit
-constexpr u32 MESH_CENSUS_RECORDS_NEED = 8;      // the most records a draw took (its allocator's end at a workgroup that did not fit)
+constexpr u32 MESH_CENSUS_RECORDS_NEED = 8;      // the most words of area a draw took (its allocator's end at a workgroup that did not
+                                                 // fit, times its record's words; 0xFFFFFFFF past that): the area grows to it
 constexpr u32 MESH_CENSUS_ROW_WORDS = 16;
-constexpr u32 MESH_FALLBACK_RECORD_WORDS = 16u << 20;   // (64 MB: ~47k grass primitives of 31 words are 17 MB)
+constexpr u32 MESH_FALLBACK_RECORD_WORDS = 16u << 20;   // (the first area: 64 MB, ~47k grass primitives of 31 words are 17 MB)
 
 [[nodiscard]] std::vector<u32> EmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_info, IR::Program& program, Bindings& bindings);
 [[nodiscard]] inline std::vector<u32> EmitSPIRV(const Profile& profile, IR::Program& program) {

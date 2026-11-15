@@ -61,6 +61,7 @@
 #include "quick_pipe.h"
 #include "mode_census.h"   // (ModeCensus: polygon modes and restart-off strips counted for the Apple drivers; log-only)
 #include "count_draws.h"   // (CountDraws: a count draw's records rewritten where the device has no drawIndirectCount)
+#include "mesh_area.h"     // (MeshCountDraws: the mesh fallback's records area, grown on demand within the allowance)
 
 #include "shaders/clear_f_frag_spv.h"
 #include "shaders/clear_i_frag_spv.h"
@@ -7354,6 +7355,22 @@ uint64_t mesh_census_row(const Program& p) {
     last_address = c.address + (uint64_t)row * Shader::Backend::SPIRV::MESH_CENSUS_ROW_WORDS * 4;
     return last_address;
 }
+/// (MeshCountDraws, mesh_area.h) The most words of records area a draw has needed so far (the census rows' MESH_CENSUS_RECORDS_NEED,
+/// whose GPU writes a fenced recording has made visible), read at most once a frame; 0 before any draw outgrew its area
+uint64_t mesh_area_need() {
+    static std::atomic<uint64_t> need{0}, frame{~0ull};
+    MeshCensus& c = mesh_census();
+    const uint64_t now = texture_frame_no();
+    if (!c.words || frame.exchange(now, std::memory_order_relaxed) == now) return need.load(std::memory_order_relaxed);
+    const uint32_t rows = std::min(c.used.load(std::memory_order_acquire), kCensusRows);
+    invalidate_mapped(c.alloc, (uint64_t)rows * Shader::Backend::SPIRV::MESH_CENSUS_ROW_WORDS * 4);
+    uint64_t most = need.load(std::memory_order_relaxed);
+    for (uint32_t r = 0; r < rows; r++)
+        most = std::max<uint64_t>(most, c.words[(size_t)r * Shader::Backend::SPIRV::MESH_CENSUS_ROW_WORDS +
+                                                Shader::Backend::SPIRV::MESH_CENSUS_RECORDS_NEED]);
+    need.store(most, std::memory_order_relaxed);
+    return most;
+}
 } // namespace
 
 void draw_mesh_report(const char* when, double frames) {
@@ -7406,14 +7423,14 @@ void draw_mesh_report(const char* when, double frames) {
         }
         logf("vk: mesh fallback cuts in %s%016llx (so far, %s): %u mesh workgroups past task_cap in %u task workgroups (the most "
              "one asked: %u), %u meshlets refused past the slots (%u task workgroups wholly past), %u mesh-only workgroups past the "
-             "slots, %u records past the area in %u workgroups (the most a draw needed: %u)",
+             "slots, %u records past the area in %u workgroups (the most a draw needed: %u words of area)",
              r ? "program " : "the programs past the census's rows, last ", (unsigned long long)key, when, w[MESH_CENSUS_CAPPED_MESHLETS],
              w[MESH_CENSUS_CAPPED_TASKS], w[MESH_CENSUS_MOST_MESHLETS], w[MESH_CENSUS_SLOTS_PAST], w[MESH_CENSUS_TASKS_PAST],
              w[MESH_CENSUS_MESH_PAST], w[MESH_CENSUS_RECORDS_PAST], w[MESH_CENSUS_GROUPS_UNFIT], w[MESH_CENSUS_RECORDS_NEED]);
     }
     logf("vk: mesh fallback cuts so far (the census, %u programs): %llu mesh workgroups past task_cap in %llu task workgroups (the "
          "most one asked: %llu), %llu meshlets refused past the slots (%llu task workgroups wholly past), %llu mesh-only workgroups "
-         "past the slots, %llu records past the area in %llu workgroups (the most a draw needed: %llu records of the area's)",
+         "past the slots, %llu records past the area in %llu workgroups (the most a draw needed: %llu words of area; it grows to it)",
          rows - 1, (unsigned long long)total[MESH_CENSUS_CAPPED_MESHLETS], (unsigned long long)total[MESH_CENSUS_CAPPED_TASKS],
          (unsigned long long)total[MESH_CENSUS_MOST_MESHLETS], (unsigned long long)total[MESH_CENSUS_SLOTS_PAST],
          (unsigned long long)total[MESH_CENSUS_TASKS_PAST], (unsigned long long)total[MESH_CENSUS_MESH_PAST],
@@ -7446,6 +7463,7 @@ struct FallbackBuffers {
     VmaAllocation records_mem = nullptr, payload_mem = nullptr;
     uint64_t records_address = 0, payload_address = 0;
     uint64_t records_bytes = 0, payload_bytes = 0;
+    uint64_t area_words = 0;   // (MeshCountDraws: the records area's words past the header, the header's MESH_FALLBACK_AREA_WORD)
 };
 // (grown pairs stay: a command buffer recorded before the growth may still read them)
 TLS_OBJECT(fallback_buffers, std::vector<FallbackBuffers>)
@@ -7471,13 +7489,14 @@ uint64_t fallback_buffer_address(VkBuffer buffer) {
 bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
     if (!p.fallback_vertices_per_workgroup || !p.fallback_record_words) return false;
     const uint64_t capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
-    // (the header, the draw's command, the allocator and the mesh dispatch, and then a fixed area every program takes records
-    // from, a primitive's corners at a time: only the primitives the mesh workgroups output, not a slot's worst case each.
-    // Slots a primitive could fill were ~650 MB for the floor grass's ~13900 slots; it outputs ~17 MB)
-    const uint64_t records = (uint64_t)(Shader::Backend::SPIRV::MESH_FALLBACK_HEADER_WORDS +
-                                        Shader::Backend::SPIRV::MESH_FALLBACK_RECORD_WORDS) * 4;
-    // (per thread, not per program: one program needing more than this is left out instead of taking the budget)
-    if (records > (128ull << 20)) return false;
+    // (the header, the draw's command, the allocator and the mesh dispatch, and then an area every program takes records from, a
+    // primitive's corners at a time: only the primitives the mesh workgroups output, not a slot's worst case each. Slots a primitive
+    // could fill were ~650 MB for the floor grass's ~13900 slots; it outputs ~17 MB. MeshCountDraws: the area was a fixed 64 MB and
+    // what did not fit was not drawn; now it grows to the most a draw needed (the census, mesh_area.h), while the renderer's
+    // allowance holds it (vram_usage: on unified memory, unified_budget.h's)
+    const uint64_t header = Shader::Backend::SPIRV::MESH_FALLBACK_HEADER_WORDS;
+    const uint64_t wanted = mesh_area::words_for(mesh_area_need());
+    uint64_t records = (header + wanted) * 4;
     // (the map, a slot a started mesh workgroup, and a payload a task workgroup, its threads' meshlets sharing it)
     const uint64_t threads = std::max(1u, p.fallback_task_threads);
     const uint64_t payload = p.fallback_task ? capacity * 4 + (capacity + threads - 1) / threads * (uint64_t)p.fallback_payload_words * 4 : 0;
@@ -7486,6 +7505,34 @@ bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
         if (it->records && it->records_bytes >= records && (!payload || (it->payload && it->payload_bytes >= payload))) {
             out = &*it;
             return true;
+        }
+    }
+    // (a bigger area than the thread's largest only within the renderer's allowance; else the largest it has, its cuts counted)
+    uint64_t largest = 0;
+    for (const FallbackBuffers& s : sets) largest = std::max(largest, s.records_bytes);
+    if (records > largest && largest) {
+        uint64_t used = 0, allowed = 0;
+        const bool known = vram_usage(&used, &allowed);
+        if (!known || !mesh_area::affordable(records + payload, used, allowed)) {
+            static std::atomic<int> told{0};
+            if (told++ < 8)
+                logf("vk: fallback: the mesh records area stays %llu MB, not %llu MB: %llu MB of the GPU's memory in use, %llu MB "
+                     "allowed%s; what does not fit is cut, and counted (vk: mesh fallback cuts)",
+                     (unsigned long long)(largest >> 20), (unsigned long long)(records >> 20), (unsigned long long)(used >> 20),
+                     (unsigned long long)(allowed >> 20), known ? "" : " (unknown)");
+            records = largest;
+            for (auto it = sets.rbegin(); it != sets.rend(); ++it)
+                if (it->records_bytes >= records && (!payload || (it->payload && it->payload_bytes >= payload))) {
+                    out = &*it;
+                    return true;
+                }
+        } else {
+            static std::atomic<int> told{0};
+            if (told++ < 16)
+                logf("vk: fallback: the mesh records area grows from %llu MB to %llu MB for a recording thread (the most a draw needed: "
+                     "%llu MB; %llu MB of the GPU's memory in use, %llu MB allowed)", (unsigned long long)(largest >> 20),
+                     (unsigned long long)(records >> 20), (unsigned long long)((mesh_area_need() * 4) >> 20),
+                     (unsigned long long)(used >> 20), (unsigned long long)(allowed >> 20));
         }
     }
     FallbackBuffers f;
@@ -7499,6 +7546,7 @@ bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
         return false;
     f.records_address = fallback_buffer_address(f.records);
     f.records_bytes = records;
+    f.area_words = records / 4 - header;
     if (!f.records_address) {
         destroy_buffer(f.records, f.records_mem);
         return false;
@@ -7703,7 +7751,7 @@ bool fallback_record_count(VkCommandBuffer cmd, Program& p, const DrawArgs& d, F
     full_barrier(cmd);   // (the shared pair: the last fallback draw on it, of any program of this thread, has read it)
     if (gathered) seg_gather(cmd, *pieces, gathered, 0);
     const uint64_t census = mesh_census_row(p);
-    const uint32_t header[16] = {0, 1, 0, 0, 0, 0, 1, 1, (uint32_t)census, (uint32_t)(census >> 32), 0, 0, 0, 0, 0, 0};
+    const uint32_t header[16] = {0, 1, 0, 0, 0, 0, 1, 1, (uint32_t)census, (uint32_t)(census >> 32), (uint32_t)f.area_words, 0, 0, 0, 0, 0};
     cmd_update_buffer(cmd, f.records, 0, sizeof header, header);
     // (the dispatch records, between two full barriers: the first orders the gather and the header's update too)
     BufferRef dispatches;
@@ -7800,9 +7848,9 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     // only those taken this time; nor the payload buffer: the mesh dispatch reads only the map entries and payloads its task wrote.
     // One update of the whole header (cmd_update_buffer: on MoltenVK a copy from the recording's stream), in place of fills)
     static_assert(Shader::Backend::SPIRV::MESH_FALLBACK_DISPATCH_WORD == 5 && Shader::Backend::SPIRV::MESH_FALLBACK_CENSUS_WORD == 8 &&
-                  Shader::Backend::SPIRV::MESH_FALLBACK_HEADER_WORDS == 16);
+                  Shader::Backend::SPIRV::MESH_FALLBACK_AREA_WORD == 10 && Shader::Backend::SPIRV::MESH_FALLBACK_HEADER_WORDS == 16);
     const uint64_t census = mesh_census_row(p);
-    const uint32_t header[16] = {0, 1, 0, 0, 0, 0, 1, 1, (uint32_t)census, (uint32_t)(census >> 32), 0, 0, 0, 0, 0, 0};
+    const uint32_t header[16] = {0, 1, 0, 0, 0, 0, 1, 1, (uint32_t)census, (uint32_t)(census >> 32), (uint32_t)f->area_words, 0, 0, 0, 0, 0};
     cmd_update_buffer(cmd, f->records, 0, sizeof header, header);
     fallback_draw_records = f->records;
     full_barrier(cmd);

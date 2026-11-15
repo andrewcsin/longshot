@@ -98,6 +98,8 @@ bool env_on(const char*) { return false; }   // (RX_VK_LOAD_ALL_VARIANTS: progra
 namespace rt {
 enum : int { kAO = 1, kShadow = 2, kGI = 4, kRefl = 8 };
 inline int mode() { return 0; }
+inline bool on() { return false; }
+template <class P, class S> inline void scene_program_translated(const P&, const S&) {}   // (the ray tracing scene's capture: off here)
 inline bool gi_patch_fragment(std::vector<uint32_t>&) { return false; }
 inline uint32_t refl_patch_fragment(std::vector<uint32_t>&, bool) { return 0; }
 }

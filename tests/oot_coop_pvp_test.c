@@ -12,6 +12,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32   /* (the Windows CRT has no setenv/unsetenv: _putenv_s, and "" removes the variable) */
+static int setenv(const char *name, const char *value, int overwrite) {
+    return !overwrite && getenv(name) ? 0 : _putenv_s(name, value);
+}
+static int unsetenv(const char *name) { return _putenv_s(name, ""); }
+#endif
+
 #include "coop.h"
 #include "coop_pvp.h"
 #include "coop_state.h"

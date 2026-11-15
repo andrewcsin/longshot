@@ -19,7 +19,7 @@ struct HosSdlEvent {};
 struct ProcessExit { int code; };
 static int sdl_ready, start_asked, visible_window_started;
 static int game_argc, game_token, event_token, window_event_token;
-static unsigned event_calls, window_waited;
+static unsigned event_calls, window_waited, clean_ends;
 static char** game_argv;
 static int hos_posix_window[4];
 [[maybe_unused]] static HANDLE renderer_up;
@@ -45,7 +45,7 @@ static void hos_log(const char* format, ...) {
     logs.emplace_back(text);
 }
 [[maybe_unused]] static void hos_log_flush() { ++flushes; }
-void hos_crash_clean_end(void) { require(flushes != 0, "clean-end mark before log flush"); }
+void hos_crash_clean_end(void) { require(flushes != 0, "clean-end mark before log flush"); ++clean_ends; }
 static const char* hos_sdl_error() { return "authored missing Vulkan loader"; }
 static int hos_sdl_load() { ++loads; return mode == "load_failure" || mode.starts_with("prepare_") ? 0 : 3; }
 static void hos_sdl_identity(const char*, const char*) {}
@@ -157,6 +157,7 @@ int main(int argc, char** argv) {
                     "SDL initialization failure started game work");
         } else if (mode == "renderer_event_failure" || mode == "window_event_failure") {
             require(status == 1 && flushes == 1 && logs.size() == 1, "readiness allocation failure did not exit and flush");
+            require(clean_ends == 1, "readiness allocation failure left a false crash record");
             require(logs[0].find(mode == "renderer_event_failure" ? "CreateEventA renderer" : "CreateEventA window") != std::string::npos,
                     "wrong readiness allocation failure diagnostic");
             require(!start_asked && !windows && !offscreen && !window_waited, "allocation failure started window work");

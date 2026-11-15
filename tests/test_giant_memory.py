@@ -12,11 +12,13 @@ each compiler service compiling giants reached 12.7-15.1 GB, the Mac went to cri
   said once each; no more in flight than fit beside the game; play's own giant waits while critical only, still ahead of the
   precompile's; every item built once by workers while the memory comes and goes; system_memory.h's decoding and (macOS) this
   Mac's memory;
-- a fixture cut from vk_replay.cpp's own wait_rec_seq and vk_timeline_wait with a wait that comes back VK_ERROR_DEVICE_LOST: said
-  as a lost device, not as a wait that timed out (done 0), and on the Mac ended there (device_lost); a timeout said as before;
+- a fixture cut from vk_replay.cpp's own wait_rec_seq and vk_timeline_wait with a wait that comes back VK_ERROR_DEVICE_LOST: on
+  the Mac said as a lost device, not as a wait that timed out (done 0), and ended there (device_lost); every other platform's
+  lines as they were; a timeout said as before;
 - a fixture cut from vk_replay.cpp's own device_lost: on the Mac the system memory said and 200 ms given before the end;
 - the source's wiring: the gate on at the hand-off and only under compiler_service, play's wait on the board, the deferral's
-  reason, the slow submit and slow frame lines' system memory on the Mac only.
+  reason, the slow submit and slow frame lines' system memory on the Mac only, and every other platform's text of the waits,
+  device_lost and the slow frame line as it was.
 No GPU or game. python -I -B tests/test_giant_memory.py --headers <Vulkan-Headers/include> [--cxx clang++] [--arch x86_64]
 """
 import argparse
@@ -97,10 +99,22 @@ def check_source(fails):
     if apple not in slow:
         fails.append("SlowWatch: the slow submit line has no system memory on the Mac, or has it elsewhere")
     frame = part("void log_slow_frame() {", replay)
-    if "#if defined(__APPLE__)\n        system_memory_suffix(mem, sizeof mem);" not in frame or '"%lld uploads%s"' not in frame:
-        fails.append("log_slow_frame: the slow frame line has no system memory on the Mac, or has it elsewhere")
+    if "#if defined(__APPLE__)\n        char mem[200] = \"\";\n        system_memory_suffix(mem, sizeof mem);" not in frame or \
+            '"%lld uploads%s"' not in frame or "#else\n" not in frame or '"%lld uploads", (long long)presents' not in frame:
+        fails.append("log_slow_frame: the slow frame line has no system memory on the Mac, or other platforms' line changed")
     if replay.count("system_memory_suffix(") != 2 or replay.count("system_memory_read(") != 1:
         fails.append("vk_replay.cpp: the system memory read somewhere else than the two slow lines and device_lost")
+    # (every other platform compiles the waits, device_lost and the header list as they were: the lost wait's line is the Mac's)
+    for needle, what in (
+            ('#if defined(__APPLE__)\n#include "system_memory.h"', "system_memory.h included off the Mac"),
+            ("#else\n    if (vkWaitSemaphores(dev.device, &wi, 250000000ull) == VK_TIMEOUT) {",
+             "vk_timeline_wait's wait changed off the Mac"),
+            ("#else\n        *ok = vkWaitSemaphores(dev.device, &wi, timeout_ns) == VK_SUCCESS;", "wait_rec_seq's wait changed off the Mac"),
+            ("#else\n    std::call_once(once, checkpoints_report);", "device_lost changed off the Mac")):
+        if needle not in replay:
+            fails.append("vk_replay.cpp: " + what)
+    if "wait_rec_result" in replay:
+        fails.append("vk_replay.cpp: a lost recording wait's result kept for every platform")
 
 
 FIXTURE_WAITS = r"""
@@ -161,16 +175,19 @@ static bool said(const char* s) {
 static void lost_case(bool recording) {
     logs.clear(), lost_calls = 0, by_recording = recording, wait_gives = VK_ERROR_DEVICE_LOST;
     try { vk_timeline_wait(9646); } catch (const Lost&) {}
-#if defined(__APPLE__)
-    const int want = 1;
-#else
-    const int want = 0;
-#endif
     const char* where = recording ? "a wait for recording 9646" : "a capture's wait for write-back 9646";
+#if defined(__APPLE__)
+    // (the Mac: said as a lost device and ended there)
     std::string line = std::string(where) + " came back VK_ERROR_DEVICE_LOST";
     if (!said(line.c_str())) std::printf("FAIL: %s: not said as a lost device\n", where), fails++;
     if (said("timed out")) std::printf("FAIL: %s: a lost device said as a wait that timed out (done 0)\n", where), fails++;
-    if (lost_calls != want) std::printf("FAIL: %s: device_lost ran %d times (expected %d)\n", where, lost_calls, want), fails++;
+    if (lost_calls != 1) std::printf("FAIL: %s: device_lost ran %d times (expected 1)\n", where, lost_calls), fails++;
+#else
+    // (every other platform: the waits as they were; a recording's lost wait still reads as one that timed out there)
+    if (said("came back VK_ERROR_DEVICE_LOST") || lost_calls)
+        std::printf("FAIL: %s: the lost wait's line or end off the Mac (device_lost %d)\n", where, lost_calls), fails++;
+    if (recording != said("timed out (done 0)")) std::printf("FAIL: %s: not as before off the Mac\n", where), fails++;
+#endif
     for (const auto& l : logs) std::printf("  %s\n", l.c_str());
 }
 int main() {
@@ -257,9 +274,9 @@ def main():
                         "the giant memory fixture (gpu/vk/precompile_handoff.h, system_memory.h)")
         if ran is not None and ran.returncode:
             fails.append("the giant memory fixture failed:\n" + (ran.stdout + ran.stderr)[-3000:])
-        # (the result and the line of a lost wait, before vk_timeline_wait; a tree from before has neither, and its waits are
-        # cut as they are, to show what they did)
-        start = replay.find("thread_local VkResult wait_rec_result")
+        # (the Mac's line and end of a lost wait, before vk_timeline_wait; a tree from before has neither, and its waits are cut as
+        # they are, to show what they did)
+        start = replay.find("#if defined(__APPLE__)\n/// (longshot, the Mac) A wait's result r:")
         end = replay.find("} // namespace\nuint64_t vk_timeline_completed()")
         pieces = replay[start:end] if 0 <= start < end else ""
         try:
@@ -286,7 +303,8 @@ def main():
     if fails:
         raise SystemExit("FAIL:\n" + "\n".join(fails))
     print("PASS: behind the game no giant compile starts while the system's memory is short, none is dropped, play's waits only at "
-          "critical pressure; a lost device's wait said as one, and on the Mac the memory said and MoltenVK's line given time; "
+          "critical pressure; on the Mac a lost device's wait said as one and ended there, the memory said and MoltenVK's line "
+          "given time; "
           "every other driver and platform as before")
 
 

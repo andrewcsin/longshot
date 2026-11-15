@@ -1629,14 +1629,39 @@ static int present_poll(Ctx *c, int64_t ns) {
 volatile int hos_fps_timing;
 volatile int64_t hos_poll_slept_ns, hos_acquire_slept_ns;
 _Thread_local int64_t hos_slept_ns[2];
+/* (longshot, PerfInstr) and the poll's sleep it is in now, so that its time asleep is right at any moment (hos_poll_asleep_ns): a
+   readback's wait on another thread is split into what passed while the poll slept and the rest (gpu/vk/vk_perf.cpp, L5), and T1
+   reads it at each present. A sequence count around the two words: odd while they change (the poll is one thread's) */
+static volatile int64_t hos_poll_since_ns, hos_poll_seq;
+int64_t hos_poll_asleep_ns(void) {
+    for (;;) {
+        const int64_t s0 = __atomic_load_n(&hos_poll_seq, __ATOMIC_ACQUIRE);
+        if (s0 & 1) continue;
+        const int64_t slept = __atomic_load_n(&hos_poll_slept_ns, __ATOMIC_ACQUIRE);
+        const int64_t since = __atomic_load_n(&hos_poll_since_ns, __ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&hos_poll_seq, __ATOMIC_ACQUIRE) == s0) return slept + (since ? hos_now_ns() - since : 0);
+    }
+}
+static int is_poll(uint64_t lr) { return (lr & ~1ull) == 0x80590520; }
 static void slept_since(uint64_t lr, int64_t t0) {
     if (!t0) return;
     const int64_t d = hos_now_ns() - t0;
-    if ((lr & ~1ull) == 0x80590520) InterlockedAdd64(&hos_poll_slept_ns, d);
-    else hos_slept_ns[1] += d;
+    if (is_poll(lr)) {
+        __atomic_add_fetch(&hos_poll_seq, 1, __ATOMIC_ACQ_REL);
+        InterlockedAdd64(&hos_poll_slept_ns, d);
+        __atomic_store_n(&hos_poll_since_ns, 0, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&hos_poll_seq, 1, __ATOMIC_ACQ_REL);
+    } else {
+        hos_slept_ns[1] += d;
+    }
 }
 HLE(_ZN2nn2os11SleepThreadENS_8TimeSpanE) {
     const int64_t t0 = hos_fps_timing ? hos_now_ns() : 0;
+    if (t0 && is_poll(c->x[30])) {   /* (PerfInstr: the poll's sleep begins) */
+        __atomic_add_fetch(&hos_poll_seq, 1, __ATOMIC_ACQ_REL);
+        __atomic_store_n(&hos_poll_since_ns, t0, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&hos_poll_seq, 1, __ATOMIC_ACQ_REL);
+    }
     if (present_poll(c, (int64_t)ARG(0))) { slept_since(c->x[30], t0); return; }
     if (c->x[30] == 0x80590520 && env_on("HOS_SLEEP_LOG")) {   /* (longshot, diagnostic: OoT's present poll) */
         static int logged;

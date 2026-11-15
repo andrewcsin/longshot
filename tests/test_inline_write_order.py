@@ -13,6 +13,8 @@ import tempfile
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 ROOT = Path(__file__).resolve().parents[1]
+# (PerfInstr: full_barrier's B arm for RX_VK_BENCH_AB, perf_lines::bench_b: off here)
+PERF_LINES_H = str(ROOT / "gpu" / "vk" / "perf_lines.h")
 
 
 def block(source, marker):
@@ -198,7 +200,8 @@ def main():
                 raise SystemExit("negative-control source moved: " + name)
             cpp, exe = Path(tmp) / (name + ".cpp"), Path(tmp) / (name + (".exe" if os.name == "nt" else ""))
             cpp.write_text(text, encoding="utf-8")
-            cmd = [args.cxx, "-std=c++20", "-O2", "-Wno-missing-field-initializers", "-I" + str(args.headers), str(cpp), "-o", str(exe)]
+            cmd = [args.cxx, "-std=c++20", "-O2", "-Wno-missing-field-initializers", "-I" + str(args.headers), "-include", PERF_LINES_H,
+                   str(cpp), "-o", str(exe)]
             if os.name == "nt": cmd.append("-static")
             subprocess.run(cmd, check=True, timeout=60)
             result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10)

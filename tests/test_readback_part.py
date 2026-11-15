@@ -131,13 +131,14 @@ static void rb_diag_wait(uint64_t, uint64_t, RbDiag&, uint64_t, uint64_t, bool) 
 /// what a readback of [guest, guest + size) waits for: the recording (0: none)
 static uint64_t readback(uint64_t guest, uint64_t size) {
     bool w = false;
+    bool waited_value = false, waited_part = false, waited_held = false;   // (PerfInstr L5: what the wait was for)
     waited_seq = 0;
     uint64_t part = 0, whole = 0;
     const uint64_t v = memory_writeback_value(guest, size, nullptr, &part, &whole);
     const uint64_t f0 = fence_handed, gpu = guest;
     RbDiag rbd;
     /* CHOICE */
-    (void)w;
+    (void)w, (void)waited_value, (void)waited_part, (void)waited_held;
     return waited_seq;
 }
 

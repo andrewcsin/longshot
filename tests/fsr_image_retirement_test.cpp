@@ -71,6 +71,7 @@ void gprof_submitted(int slot, bool) {
     flushed_slot = -1;
 }
 void gpu_time_end(Recording&) {}
+void perf_part_submit(int) {}   // (PerfInstr T1: the part's submit on the CPU's clock; RX_VK_GPU_TIMELINE off here)
 void end_pass(VkCommandBuffer) {}
 void flush_ub_updates(VkCommandBuffer) {}
 void memory_end_submission(VkCommandBuffer, uint64_t) {}

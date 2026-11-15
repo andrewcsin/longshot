@@ -125,6 +125,7 @@ extern std::atomic<uint32_t> g_table_check_unchecked;
 #include "intel_compiles.h"   // (intel_prepare_workers: the preparation's threads where Intel's compiler takes them side by side)
 #include "compute_pin.h"
 #include "mesh_conv.h"   // (RX_VK_MESH_CONV: the indirect mesh draws' ring slots and the batch at the game's barriers)
+#include "vk_perf.h"   // (PerfInstr: RX_VK_PERF_LINES, RX_VK_GPU_TIMELINE)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -6686,6 +6687,37 @@ VkImageLayout depth_attachment_layout(bool samples_depth, bool writes_depth, boo
     return VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 }
 
+/// (PerfInstr: RX_VK_PERF_LINES L1, L2, L4; RX_VK_GPU_TIMELINE T1) a pass begins on at: its attachments' key and the bytes loading
+/// them reads (and storing them writes), the discarded targets it takes up, its span
+void perf_pass_begins(VkCommandBuffer cmd, const Targets& at) {
+    if (perf_lines::lines()) {
+        const uint64_t area = (uint64_t)at.width * at.height * std::max<uint32_t>(1, (uint32_t)at.samples);
+        uint64_t key = perf_lines::mix((uint64_t)at.width << 32 | at.height, (uint64_t)(uintptr_t)at.depth_view), bytes = 0;
+        uint64_t mem[9];
+        int n = 0;
+        bool unknown = false;
+        for (int i = 0; i < at.n; i++) {
+            key = perf_lines::mix(key, (uint64_t)(uintptr_t)at.color_view[i]);
+            if (!at.color_view[i]) continue;
+            const uint32_t b = perf_lines::texel_bytes((uint32_t)at.color_format[i]);
+            unknown |= !b, bytes += area * b;
+            if (at.color[i]) mem[n++] = at.color[i]->gpu;
+        }
+        if (at.depth) {
+            const uint32_t b = perf_lines::texel_bytes((uint32_t)at.depth_format);
+            unknown |= !b, bytes += area * b;
+            mem[n++] = at.depth->gpu;
+        }
+        perf_lines::discard_attach(mem, n, perf_lines::pass_begin(key, bytes, unknown));
+    }
+    if (perf_timeline_on()) {
+        perf_lines::Shape sh;
+        sh.w = at.width, sh.h = at.height, sh.format = (uint32_t)(at.n ? at.color_format[0] : at.depth_format);
+        sh.colors = (uint8_t)at.n, sh.depth = at.depth != nullptr;
+        perf_span_begin(cmd, sh);
+    }
+}
+
 void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth_clear_aspect = 0,
                 VkClearDepthStencilValue depth_clear_val = VkClearDepthStencilValue()) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
@@ -6693,6 +6725,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
                 ps.n == at.n && ps.width == at.width && ps.height == at.height && !depth_clear_aspect;
     for (int i = 0; i < at.n && same; i++) same = ps.color[i] == at.color_view[i];
     if (same) return;
+    perf_lines::why(perf_lines::PassEnd::TargetChange);
     end_pass(cmd);
     if (at.has_block_images) {
         full_barrier(cmd, "barrier (before BC slice loads)");
@@ -6749,6 +6782,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
     ri.pColorAttachments = ca;
     if (at.depth && depth_aspect(at.depth_format)) ri.pDepthAttachment = &da;
     if (at.depth && has_stencil(at.depth_format)) ri.pStencilAttachment = &sa;
+    if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_pass_begins(cmd, at);
     gprof_begin(cmd);
     ps.draws = 0, ps.format0 = at.n ? at.color_format[0] : at.depth_format;
     ps.wm_or = 0, ps.wm_n = 0;
@@ -7335,6 +7369,7 @@ void reactive_scene_draw(VkCommandBuffer cmd, const Program& p, const NvnState& 
                  reactive_policy::kCopies, (unsigned long long)now);
         return;
     }
+    perf_lines::why(perf_lines::PassEnd::ReactiveCopy);
     end_pass(cmd);   // (a copy cannot be made in a pass)
     reactive::copy_scene(cmd, at.color[0], at.color_level[0], at.color_layer[0], at.width, at.height);
 }
@@ -7385,9 +7420,19 @@ uint16_t draw_hazards(VkCommandBuffer cmd, const Program& p, const NvnState& s, 
     if (logged++ < 8)
         logf("vk: a draw (program %016llx) %s, after %d draws of the pass (%ux%u): a pass of its own", (unsigned long long)p.key,
              kind, ps.draws, ps.width, ps.height);
+    perf_lines::why(perf_lines::PassEnd::Hazard);
     end_pass(cmd);
     return writes;
 }
+/// (PerfInstr: RX_VK_PERF_LINES L2, L4) a clear in the open pass, of attachment slot (colour i, depth 8): whole when it covers the
+/// render area and every channel or aspect
+void perf_cleared(int slot, const VkRect2D& rect, uint32_t w, uint32_t h, bool every, VkFormat f, VkSampleCountFlagBits samples,
+                  const Texture* tex) {
+    const bool whole = every && rect.offset.x == 0 && rect.offset.y == 0 && rect.extent.width == w && rect.extent.height == h;
+    const uint64_t bytes = (uint64_t)w * h * std::max<uint32_t>(1, (uint32_t)samples) * perf_lines::texel_bytes((uint32_t)f);
+    perf_lines::pass_clear(slot, whole, bytes, tex ? tex->gpu : 0);
+}
+
 
 } // namespace
 
@@ -7405,6 +7450,8 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
     const VkRect2D rect = clear_rect(s, lw, lh);
     if (!rect.extent.width || !rect.extent.height) return;
     st_clears++, pass().clears++;
+    if (perf_lines::lines()) [[unlikely]]
+        perf_cleared(index, rect, lw, lh, mask == 0xF, at.color_format[index], at.samples, at.color[index]);
     if (mask == 0xF) {
         VkClearAttachment ca{};
         ca.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -7467,6 +7514,11 @@ void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool dep
     }
     pass().written |= 1u << 8;
     st_clears++, pass().clears++;
+    if (perf_lines::lines()) [[unlikely]] {
+        const VkImageAspectFlags every = (depth_aspect(at.depth_format) ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) |
+                                         (has_stencil(at.depth_format) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
+        perf_cleared(8, rect, at.width, at.height, aspect == every, at.depth_format, at.samples, at.depth);
+    }
 }
 
 void clear_stats(int64_t* clears, int64_t* masked) {
@@ -7881,10 +7933,12 @@ void seg_xfer_refused(const char* what, uint64_t gpu, uint64_t size, const char*
 } // namespace
 void end_pass(VkCommandBuffer cmd) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
+    if (perf_lines::lines()) [[unlikely]] perf_lines::pass_end(ps.open);   // (PerfInstr L1, L2, L3, L6: why it ends, before the open check)
     if (!ps.open) return;
     vkCmdEndRendering(cmd);
     ps.open = false;
     ps.depth_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (perf_timeline_on()) [[unlikely]] perf_span_end(cmd);   // (PerfInstr T1, RX_VK_GPU_TIMELINE=2: the pass's end on the GPU)
     if (ps.has_block_images) {
         full_barrier(cmd, "barrier (before BC slice stores)");
         for (int i = 0; i < ps.n; i++)
@@ -8019,6 +8073,38 @@ void sim_turf_sample_demand(VkCommandBuffer cmd, const NvnState& s, const Progra
     barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_2_HOST_BIT;
     barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_HOST_READ_BIT;
     vkCmdPipelineBarrier2(cmd, &dependency);
+}
+
+/// (PerfInstr: RX_VK_PERF_LINES) each op the replay records: what a pass end it causes means (L1), NVN's discards and the copies
+/// that read a texture (L4). Textures by their storage's GPU address (none is made or looked up here)
+void draw_perf_op(NvnState& s, uint32_t op, const uint8_t* a, uint32_t avail) {
+    perf_lines::op(perf_lines::of_op(op));
+    if (op == NOP_DISCARD) {
+        nvn_p_discard d{};
+        std::memcpy(&d, a, std::min<size_t>(sizeof d, avail));
+        const nvn_tex* t = d.depth ? s.rt.depth : d.index >= 0 && d.index < std::clamp(s.rt.n, 0, 8) ? s.rt.color[d.index] : nullptr;
+        const uint64_t mem = t ? t->gpu : 0;
+        const Pass& ps = pass();
+        bool in_pass = false;
+        if (ps.open && mem) {
+            for (int i = 0; i < ps.n; i++) in_pass |= ps.tex[i] && ps.tex[i]->gpu == mem;
+            in_pass |= ps.depth_tex && ps.depth_tex->gpu == mem;
+        }
+        perf_lines::discard(mem, d.depth != 0, in_pass, perf_lines::tls.serial);
+        return;
+    }
+    if (!perf_lines::dis.n.load(std::memory_order_relaxed) || (op != NOP_COPY_T2B && op != NOP_COPY_T2T)) return;
+    const nvn_tex* src = nullptr;
+    if (op == NOP_COPY_T2B) {
+        nvn_p_copy_bt c{};
+        std::memcpy(&c, a, std::min<size_t>(sizeof c, avail));
+        src = c.tex;
+    } else {
+        nvn_p_copy_tt c{};
+        std::memcpy(&c, a, std::min<size_t>(sizeof c, avail));
+        src = c.src;
+    }
+    if (src) perf_lines::discard_read(src->gpu, perf_lines::Read::Copied);
 }
 
 const std::vector<uint64_t>& record_progs();
@@ -8984,6 +9070,7 @@ bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
     if (!mesh_ring_slot(n, &off, &start)) return false;
     st_mc[kMcOne].fetch_add(1, std::memory_order_relaxed);
     if (!dev.mesh_shader) st_mc[kMcFallback].fetch_add(1, std::memory_order_relaxed);
+    perf_lines::why(perf_lines::PassEnd::MeshArgs);
     end_pass(cmd);
     GprofSpan gp(cmd, "meshconv (an indirect mesh draw's arguments -> {count, 1, 1}, with its barriers)");   // (RX_VK_PASS_TIMING)
     thread_local std::vector<VkBufferCopy> regions;
@@ -9885,6 +9972,7 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     fallback_payload_address = f->payload_address;
     fallback_records_address = f->records_address;
     const uint32_t capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
+    perf_lines::why(perf_lines::PassEnd::MeshFallback);
     end_pass(cmd);
     // (RX_VK_PASS_TIMING: the fills, barriers and dispatches below as one span of their own, "fallback prog <key>", not glue
     // between the spans; its barriers are in it, not among the "barrier" spans. After end_pass, which closes the pass's span)
@@ -10764,6 +10852,7 @@ bool count_rewrite_records(VkCommandBuffer cmd, const BufferRef& args, uint64_t 
     const SegArenaRef dst = seg_arena_take((uint64_t)max_draws * record, align);
     if (!dst) return *why = "no room in the recording's arena for its records", false;
     const count_draws::Window cw = count_draws::window(cnt.offset, 4, align);
+    perf_lines::why(perf_lines::PassEnd::CountDraw);
     end_pass(cmd);
     full_barrier(cmd, "barrier (before a count draw's records)");
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cp.pipe);
@@ -10899,6 +10988,21 @@ void draw_drawid_report(const char* when, double frames) {
          when, (ind - l_ind) / frames, (idx - l_idx) / frames, (tess - l_tess) / frames, (fan - l_fan) / frames, (fi - l_fi) / frames,
          (un - l_un) / frames, (long long)ind, (long long)(tess + fan + fi + un));
     l_ind = ind, l_idx = idx, l_tess = tess, l_fan = fan, l_fi = fi, l_un = un;
+}
+
+/// (PerfInstr: RX_VK_PERF_LINES L3, L4, L6; RX_VK_GPU_TIMELINE's pass labels) a draw recorded into the open pass
+static void perf_drawn(VkCommandBuffer cmd, const Program& p, const DrawArgs& d, VkPrimitiveTopology topo, int pass_draws) {
+    if (perf_lines::lines()) {
+        perf_lines::DrawFacts f;
+        f.index8 = d.indexed && d.itype == 0 && d.prim != NVN_DRAW_PRIMITIVE_QUADS;
+        f.fan = topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+        f.occ = d.occ_pool != VK_NULL_HANDLE;
+        f.fallback = p.fallback && d.mesh;
+        f.writes_memory = writes_memory(p);
+        perf_lines::pass_draw(f);
+        for (const Texture* t : gfx_sampled()) perf_lines::discard_read(t->gpu, perf_lines::Read::Sampled);
+    }
+    if (perf_timeline_on() && pass_draws == 1) perf_span_prog(cmd, p.key);
 }
 
 // ---- (longshot, IndirectQuads) Quad draws, counted for the frame statistics (draw_quad_report). Quads have no Vulkan topology:
@@ -12159,6 +12263,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (!src && !src_pieces) SKIP_HERE();
         if (mesh_args_ready()) {
             static const uint32_t word = getenv("RX_VK_MESH_COUNT_WORD") ? (uint32_t)atoi(getenv("RX_VK_MESH_COUNT_WORD")) : 0;
+            perf_lines::why(perf_lines::PassEnd::MeshArgs);
             end_pass(cmd);
             full_barrier(cmd);
             static thread_local std::vector<VkBufferCopy> copies;
@@ -12277,6 +12382,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (seg_build().lost) SKIP_HERE();
     }
     if (!seg_build().pending.empty()) {
+        perf_lines::why(perf_lines::PassEnd::Gathers);
         end_pass(cmd);
         full_barrier(cmd, "barrier (before segment gathers)");
         for (const SegGather& g : seg_build().pending) seg_gather(cmd, g.src, g.dst, 0);
@@ -12473,6 +12579,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             }
             st_mesh++, mesh_tally.drawn[1]++;
             st_draws++, ps.draws++, census_draw(s, p.key), provoking_note(s, p, d, game_topo);
+            if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_drawn(cmd, p, d, topo, ps.draws);
             return;
         }
         {   // (amd-fix, diagnosis) RX_VK_LOG_MESH_PROGS=1: each mesh program's first draw and every 600th, with what its
@@ -12540,6 +12647,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 st_mesh++, mesh_tally.drawn[0]++;
                 if (cnt && d.max > 4096) mesh_tally.past_ring++;   // (MeshCountDraws: records past the ring's 4096 not drawn)
                 st_draws++, ps.draws++, census_draw(s, p.key), provoking_note(s, p, d, game_topo);
+                if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_drawn(cmd, p, d, topo, ps.draws);
                 return;
             }
             if (d.max < 0 || d.stride < 0) SKIP_HERE();   // (longshot: the game's ints; a negative count was ~4e9 draws)
@@ -12573,6 +12681,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
         st_mesh++, mesh_tally.drawn[0]++;
         st_draws++, ps.draws++, census_draw(s, p.key), provoking_note(s, p, d, game_topo);
+        if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_drawn(cmd, p, d, topo, ps.draws);
         return;
     }
     // vertex streams (from their pools, strides dynamic) and the zero stream
@@ -12689,6 +12798,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (!drawid_indirect(cmd, p, topo, rq)) vkCmdDrawIndexed(cmd, rq.w[0], rq.w[1], rq.w[2], (int32_t)rq.w[3], rq.w[4]);
         st_draws++, ps.draws++, census_draw(s, p.key), provoking_note(s, p, d, game_topo);
         census_fan_draw(*pe, pl, topo, d.prim);   // (FanKey's census, MoltenVK: quads are a triangle list)
+        if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_drawn(cmd, p, d, topo, ps.draws);
         quad_drawn(p, false);
         return;
     }
@@ -12777,6 +12887,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     st_draws++, ps.draws++, census_draw(s, p.key), provoking_note(s, p, d, game_topo);
     census_fan_draw(*pe, pl, topo, d.prim);   // (FanKey's census, MoltenVK)
     fan_indirect_note(fan_way, p, d, (bool)count_records);   // (FanIndirect's census, MoltenVK: indirect fans and their records)
+    if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_drawn(cmd, p, d, topo, ps.draws);
 }
 
 /// A dispatch over 2 ms is logged, 60 times, and only while RX_VK_SLOW_DISPATCH is set. Off, the clock is not read.
@@ -15368,6 +15479,18 @@ void compute_optimize(Program& q) {
         logf("vk: compute pipeline of %016llx: optimized in %lld ms, bound from now on", (unsigned long long)q.key, (long long)ms);
 }
 
+/// (PerfInstr: RX_VK_PERF_LINES L4; RX_VK_GPU_TIMELINE T1) a dispatch is recorded: the rendered textures it samples or stores (its
+/// descriptors' build), and its span
+static void perf_dispatched(VkCommandBuffer cmd, const Program& p) {
+    if (perf_lines::lines())
+        for (const Texture* t : draw_sampled()) perf_lines::discard_read(t->gpu, perf_lines::Read::Sampled);
+    if (perf_timeline_on()) {
+        perf_lines::Shape sh;
+        sh.dispatch = 1, sh.prog = p.key;
+        perf_span_begin(cmd, sh);
+    }
+}
+
 void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
     PROF(PROF_DISPATCH);
     mesh_batch_drop();   // (RX_VK_MESH_CONV=2: it may write the counts of the draws after it)
@@ -15751,6 +15874,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, optimized ? optimized : pipe);
     if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) SKIP_HERE();
     push_constants(cmd, p, nullptr);
+    if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_dispatched(cmd, p);
     gprof_begin(cmd);
     if (stats_frame_now()) {   // (EvilOOT, RX_VK_DRAW_STATS) the pointers this dispatch's small buffers hold
         const auto scan = [&](const nvn_p_bind_buf& b, uint64_t most) {
@@ -15827,6 +15951,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     sim_turf_sample_demand(cmd, s, p);
     route_network_drawn(s, p);
     if (dump_on() && dump_ssbo_wanted(p.key)) dump_ssbos(cmd, p, "after");
+    if (perf_timeline_on()) [[unlikely]] perf_span_end(cmd);   // (PerfInstr T1, RX_VK_GPU_TIMELINE=2: the dispatch's end on the GPU)
     if (gprof_on()) {
         char label[96];
         snprintf(label, sizeof label, "dispatch %s prog %016llx", indirect ? "indirect" : "", (unsigned long long)p.key);

@@ -34,6 +34,7 @@
 #include "count_draws.h"   // (CountDraws: record_bytes, as the cut indirect binds name it)
 #include "drawid_direct.h"   // (DrawIdDirect: the direct draws' records, as the cut binds name them)
 #include "fan_indirect.h"   // (FanIndirect: the way, as the cut pre-pass and indirect binds name it)
+#include "perf_lines.h"    // (PerfInstr: the cut pass ends say their reason, perf_lines::why; a no-op with RX_VK_PERF_LINES off)
 
 #define FINE_SCOPE(...) ((void)0)
 #define FINE_N(...) ((void)0)

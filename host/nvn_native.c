@@ -2484,8 +2484,20 @@ NV(nvnCommandBufferSetDepthBounds) {
 NV(nvnCommandBufferSetTiledCacheAction) {}
 NV(nvnCommandBufferSetTiledCacheTileSize) {}
 NV(nvnCommandBufferSetSubpixelPrecisionBias) {}
-NV(nvnCommandBufferDiscardColor) {}
-NV(nvnCommandBufferDiscardDepthStencil) {}
+/* (longshot, PerfInstr) The discards change nothing here (every pass loads and stores its attachments). With RX_VK_PERF_LINES they
+   go into the recording as NOP_DISCARD, for the renderer to count where they fall and what reads a discarded target after (L4:
+   whether DONT_CARE would be exact); without it nothing is recorded, as before */
+static int discards_recorded(void) { static int v = -1; if (v < 0) v = env_on("RX_VK_PERF_LINES"); return v; }
+NV(nvnCommandBufferDiscardColor) {
+    if (!discards_recorded()) return;
+    nvn_p_discard *d = REC(CB(P(0)), NOP_DISCARD, nvn_p_discard);
+    d->depth = 0, d->index = I(1);
+}
+NV(nvnCommandBufferDiscardDepthStencil) {
+    if (!discards_recorded()) return;
+    nvn_p_discard *d = REC(CB(P(0)), NOP_DISCARD, nvn_p_discard);
+    d->depth = 1, d->index = 0;
+}
 NV(nvnCommandBufferSaveZCullData) {}
 NV(nvnCommandBufferRestoreZCullData) {}
 NV(nvnCommandBufferSetAlphaRef) {}

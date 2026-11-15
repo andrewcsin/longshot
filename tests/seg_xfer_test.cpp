@@ -33,6 +33,7 @@
 #include "span_xfer.h"
 #endif
 #include "dlss_actor.h"
+#include "perf_lines.h"   // (PerfInstr: the cut pass ends say their reason, perf_lines::why; a no-op with RX_VK_PERF_LINES off)
 
 // ---- the recording ----
 std::vector<std::string> LOG;

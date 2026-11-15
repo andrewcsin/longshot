@@ -31,6 +31,7 @@ FIXTURE = r'''
 #include <initializer_list>
 #include <string>
 #include <vector>
+#include "perf_lines.h"   // (PerfInstr: the handoff says why its pass ends, perf_lines::why; a no-op with RX_VK_PERF_LINES off)
 namespace mkwvk {
 static std::vector<std::string> calls;
 static void check(bool ok, const char* what) { if (!ok) { std::fprintf(stderr, "FAIL: %s\n", what); std::exit(1); } }
@@ -210,7 +211,7 @@ def main():
         for arch in a.arch or [None]:
             exe = Path(temp) / ("fixture-" + (arch or "native"))
             command = [a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter",
-                       "-Wno-missing-field-initializers", "-I" + str(a.headers), str(cpp), "-o", str(exe)]
+                       "-Wno-missing-field-initializers", "-I" + str(a.headers), "-I" + str(a.source / "gpu/vk"), str(cpp), "-o", str(exe)]
             if sys.platform == "darwin":
                 command += ["-mmacosx-version-min=14.4"] + (["-arch", arch] if arch else [])
             print("COMPILE:", " ".join(command), flush=True)

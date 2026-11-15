@@ -99,7 +99,6 @@
 #include "fan_indirect.h"   // (FanIndirect: on MoltenVK, the indirect fan draws of more than one record)
 #include "quad_draws.h"   // (IndirectQuads: the triangles a quad becomes)
 #include "widen8_scan.h"   // (Widen8: a pass's 8-bit indices widened by LS before it, MoltenVK only)
-#include "load_clear.h"   // (MacPerf #7: a pass's leading whole clears as its attachments' LOAD_OP_CLEAR, on MoltenVK: dev.policy.load_clear)
 #include "mesh_batch.h"   // (MeshBatch: on MoltenVK, a pass's mesh fallback draws in that pass, their dispatches first)
 
 #include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
@@ -1810,8 +1809,6 @@ struct Targets {
     VkImageLayout depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     int n = 0;
     bool has_block_images = false;
-    bool whole_extent = false;   // (every attachment's own extent is the render area, single-sampled, no BC slice or raw view of BC:
-                                 // a load op's clear then covers each attachment whole and no texel past it. load_clear.h)
     uint32_t width = 0, height = 0;
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
 };
@@ -6774,10 +6771,6 @@ struct Pass {
     std::vector<const Texture*> sampled;   // First six distinct samples for pass tracing only.
     uint16_t sampled_targets = 0;          // (colour i bit i, depth bit 8: targets earlier draws sampled)
     uint16_t written = 0;                  // (its targets written so far: colour i bit i, depth bit 8)
-    // (MacPerf #7, load_clear.h) what vkCmdBeginRendering is given. lead.held: the pass is open but that call not yet recorded, while
-    // only its leading whole clears have come (each its attachment's LOAD_OP_CLEAR); pass_settle records it, in lead_cmd
-    load_clear::Held lead;
-    VkCommandBuffer lead_cmd = VK_NULL_HANDLE;
 };
 TLS_OBJECT(pass, Pass)
 /// (vk_replay.cpp maybe_split) whether this thread's command buffer is inside a render pass: a part that ends with none open
@@ -7015,8 +7008,6 @@ Targets targets(NvnState& s) {
     if (targets_serial == s.rt_serial) return cached_targets;
     Targets at;
     at.n = std::clamp(s.rt.n, 0, 8);
-    uint32_t ext_w[8]{}, ext_h[8]{};   // (each colour attachment's own extent: whole_extent below)
-    bool plain = true;                 // (no attachment multisampled or a raw view of BC, the depth the render area's size)
     for (int i = 0; i < at.n; i++) {
         const nvn_tex* t = s.rt.color[i];
         Texture* tex = t ? texture_get(t, false) : nullptr;
@@ -7035,8 +7026,6 @@ Targets targets(NvnState& s) {
         // view of OoT's noise volumes put the render area past the attachment)
         const auto bc = [](VkFormat x) { return x >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && x <= VK_FORMAT_BC7_SRGB_BLOCK; };
         if (bc(tex->format) && !bc(f)) w = (w + 3) / 4, h = (h + 3) / 4;
-        ext_w[i] = w, ext_h[i] = h;
-        plain &= tex->samples == VK_SAMPLE_COUNT_1_BIT && !(bc(tex->format) && !bc(f));
         at.width = at.width ? std::min(at.width, w) : w;
         at.height = at.height ? std::min(at.height, h) : h;
         at.samples = tex->samples;
@@ -7064,16 +7053,9 @@ Targets targets(NvnState& s) {
                 at.width = at.width ? std::min(at.width, w) : w;
                 at.height = at.height ? std::min(at.height, h) : h;
                 if (!at.n) at.samples = tex->samples;
-                plain &= tex->samples == VK_SAMPLE_COUNT_1_BIT;
-                if (w != at.width || h != at.height) plain = false;
             }
         }
     }
-    // (MacPerf #7, load_clear.h: a load op's clear covers each attachment whole, and no texel past the render area, only where every
-    // attachment is the render area's size: MoltenVK uses Metal's clear load action once the render area is the last attachment's
-    // size (MVKCommandBuffer.mm beginRenderpass), and that clears every attachment whole, a larger one past the render area too)
-    for (int i = 0; i < at.n && plain; i++) plain = !at.color_view[i] || (ext_w[i] == at.width && ext_h[i] == at.height);
-    at.whole_extent = plain && !at.has_block_images;
     targets_serial = s.rt_serial;
     cached_targets = at;
     return at;
@@ -7134,8 +7116,7 @@ void perf_pass_begins(VkCommandBuffer cmd, const Targets& at) {
 }
 
 /// Whether begin_pass keeps the open pass for at: the same attachments and extent, in the depth layout begin_pass would give it
-/// (Widen8's widen8_before_draw asks it first too; LoadClear's begin_pass settles a held begin there, and lead_why asks whether a
-/// clear's pass is begun)
+/// (Widen8's widen8_before_draw asks it first too)
 bool pass_keeps(const Pass& ps, const Targets& at) {
     bool same = ps.open && ps.depth == at.depth_view && (!at.depth || ps.depth_layout == at.depth_layout) &&
                 ps.n == at.n && ps.width == at.width && ps.height == at.height;
@@ -7143,29 +7124,11 @@ bool pass_keeps(const Pass& ps, const Targets& at) {
     return same;
 }
 
-/// (MacPerf #7, load_clear.h) The open pass's vkCmdBeginRendering, held while only its leading whole clears have come (each now its
-/// attachment's LOAD_OP_CLEAR), recorded now: before anything else goes into the pass or the command buffer (begin_pass for a draw or
-/// another clear, the replay's next operation that is neither a clear nor a change of state: draw_pass_settle) and before it ends
-/// (end_pass). Nothing is recorded between the pass's begin and this call, so the command buffer holds what it held with the clears
-/// in the pass, less the clears
-void pass_settle(Pass& ps) {
-    if (!ps.lead.held) return;
-    ps.lead.held = false;
-    const VkRenderingInfo ri = ps.lead.info();
-    vkCmdBeginRendering(ps.lead_cmd, &ri);
-}
-
-/// lead: the caller is a whole clear the pass may begin with as its load op (clear_color_target, clear_depth_stencil): a pass begun for
-/// it holds its vkCmdBeginRendering (ps.lead.held) until pass_settle. Any other caller settles a held pass on the same targets first.
-/// depth_clear_aspect: a whole clear that opens the pass is the depth's and/or the stencil's load op (clear_depth_stencil), as an
-/// ordinary caller's is recorded at once
-void begin_pass(VkCommandBuffer cmd, const Targets& at, bool lead = false, VkImageAspectFlags depth_clear_aspect = 0,
+/// depth_clear_aspect: a whole clear that opens the pass is the depth's and/or the stencil's load op (clear_depth_stencil)
+void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth_clear_aspect = 0,
                 VkClearDepthStencilValue depth_clear_val = VkClearDepthStencilValue()) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
-    if (pass_keeps(ps, at) && !depth_clear_aspect) {
-        if (ps.lead.held && !lead) pass_settle(ps);
-        return;
-    }
+    if (pass_keeps(ps, at) && !depth_clear_aspect) return;
     perf_lines::why(perf_lines::PassEnd::TargetChange);
     end_pass(cmd);
     if (at.has_block_images) {
@@ -7184,7 +7147,13 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, bool lead = false, VkIma
     }
     widen8_before_pass(cmd, ++w8_serial);   // (Widen8: the 8-bit indices of the draws ahead widened for this pass, MoltenVK only)
     work_since_barrier = true;
+    VkRenderingAttachmentInfo ca[8]{};
     for (int i = 0; i < at.n; i++) {
+        ca[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        ca[i].imageView = at.color_view[i];
+        ca[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        ca[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         ps.color[i] = at.color_view[i];
         ps.block_image[i] = at.block_image[i];
         ps.tex[i] = at.color[i], ps.level[i] = at.color_level[i], ps.layer[i] = at.color_layer[i];
@@ -7192,8 +7161,17 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, bool lead = false, VkIma
         texture_rendered(at.color[i]);
     }
     for (int i = at.n; i < 8; i++) ps.color[i] = VK_NULL_HANDLE;
+    VkRenderingAttachmentInfo da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    VkRenderingAttachmentInfo sa{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     if (at.depth) {
         const bool ro = at.depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        da.imageView = at.depth_view;
+        da.imageLayout = at.depth_layout;
+        da.loadOp = (depth_clear_aspect & VK_IMAGE_ASPECT_DEPTH_BIT) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        da.storeOp = ro ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
+        da.clearValue.depthStencil = depth_clear_val;
+        sa = da;
+        sa.loadOp = (depth_clear_aspect & VK_IMAGE_ASPECT_STENCIL_BIT) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
         if (!ro) texture_written(at.depth, "a pass's depth target");
         texture_rendered(at.depth);
     }
@@ -7202,15 +7180,13 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, bool lead = false, VkIma
     ps.has_block_images = at.has_block_images;
     ps.depth_tex = at.depth, ps.depth_level = at.depth_level, ps.depth_layer = at.depth_layer;
     ps.n = at.n, ps.width = at.width, ps.height = at.height;
-    // (load_clear.h: every attachment LOAD_OP_LOAD, STORE_OP_STORE, the colours in layout GENERAL and the depth in the pass's layout,
-    // which a read-only one stores nothing to; the depth's and the stencil's own structs, alike until a clear)
-    ps.lead.set(at.color_view, at.n, at.depth_view, at.depth && depth_aspect(at.depth_format), at.depth && has_stencil(at.depth_format),
-                at.width, at.height, at.depth ? at.depth_layout : VK_IMAGE_LAYOUT_GENERAL);
-    if (depth_clear_aspect)   // (a whole clear that opens the pass: the depth's and/or the stencil's load op, recorded at once)
-        ps.lead.fold_depth_stencil((depth_clear_aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0,
-                                   (depth_clear_aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0, depth_clear_val.depth,
-                                   depth_clear_val.stencil);
-    const VkRenderingInfo ri = ps.lead.info();
+    VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ri.renderArea = {{0, 0}, {at.width, at.height}};
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = (uint32_t)at.n;
+    ri.pColorAttachments = ca;
+    if (at.depth && depth_aspect(at.depth_format)) ri.pDepthAttachment = &da;
+    if (at.depth && has_stencil(at.depth_format)) ri.pStencilAttachment = &sa;
     // (MeshBatch: the fallback draw's pass opened in a segment, its rendering begun in cmd at the emission. The span and the gprof pass
     // asked of the segment are none (neither knows it): mesh_batch_emit begins them in cmd)
     const VkCommandBuffer rec = mesh_batch_open(cmd, at, ri) ? mesh_bp().segs.back() : cmd;
@@ -7220,11 +7196,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, bool lead = false, VkIma
     ps.wm_or = 0, ps.wm_n = 0;
     ps.clears = 0, ps.first_prog = 0;
     ps.sampled.clear(), ps.sampled_targets = 0, ps.written = 0;
-    if (lead) {   // (its vkCmdBeginRendering when something other than a leading whole clear comes: pass_settle)
-        ps.lead.held = true, ps.lead_cmd = cmd;
-    } else if (rec == cmd) {
-        vkCmdBeginRendering(cmd, &ri);
-    }
+    if (rec == cmd) vkCmdBeginRendering(cmd, &ri);
     ps.open = true;
     st_passes++;
 }
@@ -7833,7 +7805,7 @@ int format_kind(VkFormat f) {   // 0 float, 1 unsigned integer, 2 signed integer
     }
 }
 
-int64_t st_clears, st_masked_clears, st_load_clears;
+int64_t st_clears, st_masked_clears;
 
 // doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 5: clears after draws get a pass of their own)
 /// A clear after draws of the open pass: in a pass of its own, after a full barrier (begin_pass makes it). In the pass
@@ -7848,25 +7820,6 @@ void clear_after_draws(VkCommandBuffer cmd) {
         logf("vk: a clear after %d draws of its pass (%ux%u, %d colour targets%s, last program %016llx): a pass of its own",
              pass().draws, pass().width, pass().height, pass().n, pass().depth ? " + depth" : "", (unsigned long long)pass().prog);
     end_pass(cmd);
-}
-
-/// (MacPerf #7, load_clear.h) Leading whole clears as their attachments' load ops now: on MoltenVK by default (dev.policy.load_clear,
-/// RX_VK_LOAD_CLEAR). With RX_VK_BENCH_AB=load_clear off, but in the bench's B block (perf_lines::bench_b): the bench then replays the
-/// same frame with LOAD and the clears (A) and with the load ops (B)
-bool load_clear_now() {
-    static const bool benched = std::strcmp(perf_lines::g_bench_ab, "load_clear") == 0;   // (set at the device's making: perf_start)
-    return benched ? perf_lines::bench_b("load_clear") : dev.policy.load_clear;
-}
-
-/// (MacPerf #7) Whether a clear of the whole render area, of every channel or aspect it clears (value: both of MoltenVK's ways write
-/// its value alike, load_clear.h), may ride on its attachment's load op in the pass it opens or that is held open, or why not
-load_clear::Why lead_why(const Targets& at, bool value) {
-    using load_clear::Why;
-    if (!load_clear_now()) return Why::Off;
-    if (!at.whole_extent) return Why::Extent;
-    if (!value) return Why::Value;
-    const Pass& ps = pass();
-    return pass_keeps(ps, at) && !ps.lead.held ? Why::Begun : Why::Folded;   // (on other targets begin_pass opens a pass for it)
 }
 
 /// (longshot) The temporal upscalers' reactive mask (vk_reactive.h, RX_VK_REACTIVE=1): before the scene's transparent draws
@@ -7957,19 +7910,12 @@ uint16_t draw_hazards(VkCommandBuffer cmd, const Program& p, const NvnState& s, 
     return writes;
 }
 /// (PerfInstr: RX_VK_PERF_LINES L2, L4) a clear in the open pass, of attachment slot (colour i, depth 8): whole when it covers the
-/// render area and every channel or aspect; why: what it became (MacPerf #7, load_clear.h)
+/// render area and every channel or aspect
 void perf_cleared(int slot, const VkRect2D& rect, uint32_t w, uint32_t h, bool every, VkFormat f, VkSampleCountFlagBits samples,
-                  const Texture* tex, load_clear::Why why) {
+                  const Texture* tex) {
     const bool whole = every && rect.offset.x == 0 && rect.offset.y == 0 && rect.extent.width == w && rect.extent.height == h;
     const uint64_t bytes = (uint64_t)w * h * std::max<uint32_t>(1, (uint32_t)samples) * perf_lines::texel_bytes((uint32_t)f);
-    perf_lines::pass_clear(slot, whole, bytes, tex ? tex->gpu : 0, (int)why);
-}
-
-/// (MacPerf #7) A leading whole clear made its attachment's load op: counted, and said once
-void load_cleared(const Targets& at) {
-    if (st_load_clears++ == 0)
-        logf("vk: a pass's leading whole clears are its attachments' load ops (LOAD_OP_CLEAR, no vkCmdClearAttachments; "
-             "RX_VK_LOAD_CLEAR): the first at %ux%u, %d colour targets%s", at.width, at.height, at.n, at.depth ? " + depth" : "");
+    perf_lines::pass_clear(slot, whole, bytes, tex ? tex->gpu : 0);
 }
 
 } // namespace
@@ -7983,32 +7929,20 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
     const Targets at = targets(s);
     if (index < 0 || index >= at.n || !at.color_view[index]) return;
     clear_after_draws(cmd);
+    begin_pass(cmd, at);
+    cmd = mesh_batch_cmd(cmd);   // (MeshBatch: in the open batch's segment)
     const uint32_t lw = at.width, lh = at.height;
     const VkRect2D rect = clear_rect(s, lw, lh);
-    VkClearColorValue value;
-    std::memcpy(&value, rgba, 16);
-    // (MacPerf #7: a whole clear of every channel, of a value both of MoltenVK's ways write alike, rides on its attachment's load op)
-    const load_clear::Why why = mask == 0xF && load_clear::whole(rect, lw, lh)
-                                    ? lead_why(at, load_clear::color_value(at.color_format[index], value))
-                                    : load_clear::Why::Value;
-    begin_pass(cmd, at, why == load_clear::Why::Folded);
-    cmd = mesh_batch_cmd(cmd);   // (MeshBatch: in the open batch's segment)
     if (!rect.extent.width || !rect.extent.height) return;
     mesh_bp().st.draw(0, (uint16_t)(1u << index), false);   // (MeshBatch: a write of an attachment the segments before sampled: mesh_batch.h)
     st_clears++, pass().clears++;
     if (perf_lines::lines()) [[unlikely]]
-        perf_cleared(index, rect, lw, lh, mask == 0xF, at.color_format[index], at.samples, at.color[index], why);
-    if (why == load_clear::Why::Folded) {   // (its LOAD_OP_CLEAR: the pass's vkCmdBeginRendering is held, pass_settle)
-        pass().lead.fold_color(index, value);
-        pass().written |= (uint16_t)(1u << index);
-        load_cleared(at);
-        return;
-    }
+        perf_cleared(index, rect, lw, lh, mask == 0xF, at.color_format[index], at.samples, at.color[index]);
     if (mask == 0xF) {
         VkClearAttachment ca{};
         ca.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         ca.colorAttachment = (uint32_t)index;
-        ca.clearValue.color = value;
+        std::memcpy(&ca.clearValue.color, rgba, 16);
         const VkClearRect cr{rect, 0, 1};
         vkCmdClearAttachments(cmd, 1, &ca, 1, &cr);
         pass().written |= (uint16_t)(1u << index);
@@ -8046,12 +7980,7 @@ void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool dep
     const VkRect2D rect = clear_rect(s, at.width, at.height);
     if (!rect.extent.width || !rect.extent.height) return;
     at.depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;   // (a clear writes the depth: the pass is in the attachment layout)
-    const float d = std::clamp(depth, 0.0f, 1.0f);
-    // (MacPerf #7: a whole clear, of a depth both of MoltenVK's ways write alike, rides on the depth's and the stencil's load ops)
-    const bool d_value = !(aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || load_clear::depth_value(at.depth_format, d);
-    const load_clear::Why why = load_clear::whole(rect, at.width, at.height) ? lead_why(at, d_value) : load_clear::Why::Value;
-    const bool folded = why == load_clear::Why::Folded;
-    const VkClearDepthStencilValue val{d, stencil & 0xFF};
+    const VkClearDepthStencilValue val{std::clamp(depth, 0.0f, 1.0f), stencil & 0xFF};
     Pass& ps = pass();
     bool same_open = ps.open && ps.depth == at.depth_view &&
                      ps.depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL &&
@@ -8059,42 +7988,29 @@ void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool dep
     for (int i = 0; i < at.n && same_open; i++) same_open = ps.color[i] == at.color_view[i];
     const bool full_rect = rect.offset.x == 0 && rect.offset.y == 0 &&
                            rect.extent.width == at.width && rect.extent.height == at.height;
-    if (!folded && !same_open && full_rect) {
-        begin_pass(cmd, at, false, aspect, val);   // (a whole clear that opens the pass: the depth's and/or the stencil's load op)
+    if (!same_open && full_rect) {
+        begin_pass(cmd, at, aspect, val);   // (a whole clear that opens the pass: the depth's and/or the stencil's load op)
     } else {
-        begin_pass(cmd, at, why == load_clear::Why::Folded);
+        begin_pass(cmd, at);
         cmd = mesh_batch_cmd(cmd);   // (MeshBatch: in the open batch's segment)
         mesh_bp().st.draw(0, 1u << 8, false);   // (MeshBatch: a write of an attachment the segments before sampled: mesh_batch.h)
-        if (folded) {   // (their LOAD_OP_CLEAR: the pass's vkCmdBeginRendering is held, pass_settle)
-            pass().lead.fold_depth_stencil((aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0, (aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0, d,
-                                           stencil & 0xFF);
-            load_cleared(at);
-        } else {
-            VkClearAttachment ca{};
-            ca.aspectMask = aspect;
-            ca.clearValue.depthStencil = val;
-            const VkClearRect cr{rect, 0, 1};
-            vkCmdClearAttachments(cmd, 1, &ca, 1, &cr);
-        }
+        VkClearAttachment ca{};
+        ca.aspectMask = aspect;
+        ca.clearValue.depthStencil = val;
+        const VkClearRect cr{rect, 0, 1};
+        vkCmdClearAttachments(cmd, 1, &ca, 1, &cr);
     }
     pass().written |= 1u << 8;
     st_clears++, pass().clears++;
     if (perf_lines::lines()) [[unlikely]] {
         const VkImageAspectFlags every = (depth_aspect(at.depth_format) ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) |
                                          (has_stencil(at.depth_format) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
-        perf_cleared(8, rect, at.width, at.height, aspect == every, at.depth_format, at.samples, at.depth, why);
+        perf_cleared(8, rect, at.width, at.height, aspect == every, at.depth_format, at.samples, at.depth);
     }
 }
 
 void clear_stats(int64_t* clears, int64_t* masked) {
     *clears = st_clears, *masked = st_masked_clears;
-}
-
-bool draw_pass_held() {
-    return pass().lead.held;
-}
-void draw_pass_settle() {
-    pass_settle(pass());
 }
 
 namespace {
@@ -8508,7 +8424,6 @@ void end_pass(VkCommandBuffer cmd) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
     if (perf_lines::lines()) [[unlikely]] perf_lines::pass_end(ps.open);   // (PerfInstr L1, L2, L3, L6: why it ends, before the open check)
     if (!ps.open) return;
-    pass_settle(ps);   // (MacPerf #7: a pass of leading whole clears only begins, with them as its load ops, and ends)
     mesh_batch_owed = false;   // (MeshBatch: the pass end this draw owed is this one)
     // (MeshBatch: a batch's pass emitted into its primary first; then the rendering ended there, and what the segments had bound carried)
     const bool batch = mesh_bp().st.open;

@@ -96,7 +96,6 @@ struct Counts {
     // L2
     std::atomic<int64_t> passes{0}, load_bytes{0}, unknown_formats{0}, lead_clear_passes{0}, dead_loads{0}, dead_load_bytes{0},
         empty_passes{0};
-    std::atomic<int64_t> leads[5]{}, lead_bytes[5]{};   // (those dead loads by what the clear became: kLeads, load_clear.h Why)
     // L3
     std::atomic<int64_t> draws{0}, index8{0}, fans{0}, occ_passes{0};
     // L6
@@ -275,28 +274,14 @@ inline uint64_t pass_begin(uint64_t key, uint64_t bytes, bool unknown) {
     if (unknown) g.unknown_formats.fetch_add(1, std::memory_order_relaxed);
     return tls.serial;
 }
-/// A leading whole clear's fate (load_clear.h Why, MacPerf #7): 0 its attachment's LOAD_OP_CLEAR, 1 the switch off, 2 an attachment of
-/// another size or samples, 3 its value, format or mask, 4 the pass's vkCmdBeginRendering recorded already
-constexpr int kLeads = 5;
-static_assert(sizeof(Counts::leads) / sizeof(Counts::leads[0]) == kLeads, "a counter for each fate");
-inline const char* lead_name(int w) {
-    static const char* const n[kLeads] = {"as CLEAR load ops", "switched off", "other attachment sizes or samples", "values or formats",
-                                          "the pass begun already"};
-    return w >= 0 && w < kLeads ? n[w] : "?";
-}
-/// A clear in the open pass: slot (colour i, depth 8), whole (all of the attachment's texels and aspects), bytes (the attachment's),
-/// lead (what it became: lead_name)
-inline void pass_clear(int slot, bool whole, uint64_t bytes, uint64_t tex, int lead = 1) {
+/// A clear in the open pass: slot (colour i, depth 8), whole (all of the attachment's texels and aspects), bytes (the attachment's)
+inline void pass_clear(int slot, bool whole, uint64_t bytes, uint64_t tex) {
     tls.any_clear = true;
     if (!tls.no_draw || !whole || slot < 0 || slot > 8 || (tls.cleared >> slot & 1)) return;
     if (!tls.cleared) g.lead_clear_passes.fetch_add(1, std::memory_order_relaxed);   // (once a pass: its first whole leading clear)
     tls.cleared |= (uint16_t)(1u << slot);
     g.dead_loads.fetch_add(1, std::memory_order_relaxed);
     g.dead_load_bytes.fetch_add((int64_t)bytes, std::memory_order_relaxed);
-    if (lead >= 0 && lead < kLeads) {
-        g.leads[lead].fetch_add(1, std::memory_order_relaxed);
-        g.lead_bytes[lead].fetch_add((int64_t)bytes, std::memory_order_relaxed);
-    }
     discard_cleared(tex);
 }
 struct DrawFacts {

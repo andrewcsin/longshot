@@ -145,9 +145,6 @@ struct Device {
     VkPhysicalDeviceDriverProperties driver{};
     DeviceFacts facts{};
     DevicePolicy policy{};
-    // (longshot) the vendor and driver workarounds this device needs (vk_vendor.h vendor_fixes; vk_main.cpp create_device). Its
-    // load_clear, widen8 and index8_raw are the macOS fixes' switches (load_clear.h, widen8.h)
-    VendorFixes fixes{};
     uint32_t max_push_descriptors = 0;
     uint32_t max_vertex_divisor = 0;   // (maxVertexAttribDivisor, with dev.vertex_divisor)
     // no window (HOS_HEADLESS): presents go to an image of their own, which RX_VK_SHOTS can write out

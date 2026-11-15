@@ -70,8 +70,9 @@ def check_source():
                 # (on its line, or a guard opening the statement or block it is in, at most 3 lines above)
                 if not any(GUARD.search(g) for g in [line] + lines[max(0, i - 3):i]):
                     raise SystemExit("%s: %s is called without its switch: %s" % (name, call, line.strip()))
-    if replay.count("draw_perf_op(") != 1 or "if (perf_lines::lines() && !dry) [[unlikely]] draw_perf_op(s, h.op, a, avail);" not in replay:
-        raise SystemExit("vk_replay.cpp: the op hook is not the replay's one, behind the switch and the dry pass")
+    # (main's replay has no dry pass to leave out: the hook is its one call, behind its switch)
+    if replay.count("draw_perf_op(") != 1 or "if (perf_lines::lines()) [[unlikely]] draw_perf_op(s, h.op, a, avail);" not in replay:
+        raise SystemExit("vk_replay.cpp: the op hook is not the replay's one, behind the switch")
     rep = function(replay, "void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* end = nullptr) {")
     before(rep, "perf_lines::OpScope perf_op_scope;", "for (;;) {", "replay: the op is not cleared when the replay returns")
     before(rep, "draw_perf_op(s, h.op, a, avail);", "switch (h.op) {", "replay: the op is not known before it is recorded")
@@ -81,7 +82,7 @@ def check_source():
     end = function(draw, "void end_pass(VkCommandBuffer cmd) {")
     before(end, "perf_lines::pass_end(ps.open);", "if (!ps.open) return;", "end_pass: a pass end's reason is not taken first")
     before(end, "vkCmdEndRendering(cmd);", "perf_span_end(cmd);", "end_pass: the span ends before the pass")
-    begin = function(draw, "void begin_pass(VkCommandBuffer cmd, const Targets& at, bool lead = false) {")
+    begin = function(draw, "void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth_clear_aspect = 0,")
     said_before_end(begin, "TargetChange", "begin_pass")
     # (MeshBatch: rec, the command buffer the pass is recorded into: cmd, or a batch's first segment, whose rendering cmd begins later)
     before(begin, "perf_pass_begins(rec, at);", "vkCmdBeginRendering(cmd, &ri);", "begin_pass: the pass is counted after it begins")

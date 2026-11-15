@@ -96,17 +96,14 @@ def gate_checks():
 def widening_checks(draw):
     """Between begin_pass's pass-start barrier and the pass; a full barrier before, the index barrier after; its own bindings; both forms
     of each range ahead, and the range of the draw that asked for it"""
-    bp = function(draw, "void begin_pass(VkCommandBuffer cmd, const Targets& at, bool lead = false,")
+    bp = function(draw, "void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth_clear_aspect = 0,")
     call = "widen8_before_pass(cmd, ++w8_serial);"
     if bp.count(call) != 1:
         raise SystemExit("begin_pass: the widening is not made once a new pass")
     before(bp, "pass_start_barrier(cmd);", call, "begin_pass: the widening after the pass-start barrier")
     before(bp, 'full_barrier(cmd, "barrier (after BC slice loads)");', call, "begin_pass: the widening after the BC slice loads")
     before(bp, call, "vkCmdBeginRendering(cmd, &ri);", "begin_pass: the widening before the pass")
-    # (Integration 39: LoadClear holds a pass's begin for its leading whole clears; the widening comes before the hold too, so it is
-    # recorded before the held begin, which pass_settle records later; tests/test_load_clear.py runs it)
-    before(bp, call, "ps.lead.held = true, ps.lead_cmd = cmd;", "begin_pass: the widening before a held begin")
-    keep = "if (pass_keeps(ps, at) && !depth_clear_aspect) {\n        if (ps.lead.held && !lead) pass_settle(ps);\n        return;\n    }"
+    keep = "if (pass_keeps(ps, at) && !depth_clear_aspect) return;"
     before(bp, keep, call, "begin_pass: no widening for a pass already open")
     before(bp, keep, "end_pass(cmd);", "begin_pass: pass_keeps decides whether the pass is kept")
     keeps = function(draw, "bool pass_keeps(const Pass& ps, const Targets& at) {")

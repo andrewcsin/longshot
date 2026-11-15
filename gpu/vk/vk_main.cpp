@@ -1149,13 +1149,6 @@ bool create_device() {
         if (dev.driver.driverID == VK_DRIVER_ID_MOLTENVK && argument_buffers && strcmp(argument_buffers, "0") == 0)
             logf("vk: MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0: MoltenVK binds no descriptor set through an argument buffer, so the "
                  "programs with a storage buffer table will not translate (their pipelines fail)");
-#if defined(__APPLE__)
-        // (device_policy.h load_clear: MacPerf #7) said once, on MoltenVK or wherever it is on (other drivers' logs as before); the first
-        // pass that takes it says so too (vk_draw.cpp load_cleared)
-        if (dev.driver.driverID == VK_DRIVER_ID_MOLTENVK || dev.policy.load_clear)
-            logf("vk: a pass's leading whole clears as its attachments' load ops (LOAD_OP_CLEAR): %s (RX_VK_LOAD_CLEAR)",
-                 dev.policy.load_clear ? "on" : "off");
-#endif
 #endif
     }
     // (longshot) Intel XeSS's features (vk_xess.cpp), last, into the chain as it will be made: the library sets what it needs in

@@ -108,12 +108,11 @@ def source_checks():
     records = block(draw, "bool batch_records_of(int j, uint64_t bytes, BatchRecords& out) {")
     require("mesh_area::affordable(bytes, used, allowed)" in records and "VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT" in records,
             "batch_records_of: not within the allowance, or not an indirect buffer as the records are")
-    # (Integration 39: begin_pass has LoadClear's lead: a foldable clear's begin is held, never a batch's, which opens only for a draw)
+    # (MeshBatch: begin_pass's segment is the batch's; where it is not, the rendering is begun in cmd right there)
     bp = block(draw, "void begin_pass(VkCommandBuffer cmd")
-    in_order(bp, ["pass_start_barrier(cmd);", "const VkRenderingInfo ri = ps.lead.info();",
-                  "const VkCommandBuffer rec = mesh_batch_open(cmd, at, ri) ? mesh_bp().segs.back() : cmd;",
+    in_order(bp, ["pass_start_barrier(cmd);", "const VkCommandBuffer rec = mesh_batch_open(cmd, at, ri) ? mesh_bp().segs.back() : cmd;",
                   "perf_pass_begins(rec, at);", "gprof_begin(rec);", "ps.sampled.clear(), ps.sampled_targets = 0, ps.written = 0;",
-                  "if (lead) {", "} else if (rec == cmd) {\n        vkCmdBeginRendering(cmd, &ri);", "ps.open = true;"], "begin_pass")
+                  "if (rec == cmd) vkCmdBeginRendering(cmd, &ri);", "ps.open = true;"], "begin_pass")
     op = block(draw, "bool mesh_batch_open(VkCommandBuffer cmd, const Targets& at, const VkRenderingInfo& ri) {")
     in_order(op, ["!mesh_batch_opens || cmd != rec_cmd || !cur || at.has_block_images", "!mesh_batch_on()", "!desc_carry(VK_NULL_HANDLE, false)",
                   "b.ri.flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT;", "b.inh.rasterizationSamples = at.samples;",
@@ -132,13 +131,12 @@ def source_checks():
     in_order(ep, ["if (!ps.open) return;", "mesh_batch_owed = false;", "const bool batch = mesh_bp().st.open;", "if (batch) cmd = mesh_batch_emit();",
                   "vkCmdEndRendering(cmd);", "if (batch) draw_binds_carry(cmd);", "ps.open = false;"], "end_pass")
     cc = block(draw, "void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float rgba[4], uint32_t mask) {")
-    in_order(cc, ["clear_after_draws(cmd);", "begin_pass(cmd, at, why == load_clear::Why::Folded);\n    cmd = mesh_batch_cmd(cmd);",
+    in_order(cc, ["clear_after_draws(cmd);", "begin_pass(cmd, at);\n    cmd = mesh_batch_cmd(cmd);",
                   "mesh_bp().st.draw(0, (uint16_t)(1u << index), false);", "vkCmdClearAttachments(cmd"], "clear_color_target")
-    # (a depth clear that opens the pass has its load ops from begin_pass (LoadClear); otherwise it folds into the held begin or clears in
-    # the batch's segment, which is MeshBatch's: written before it, as clear_color_target's is)
+    # (a whole depth clear that opens the pass is its attachments' load ops (begin_pass); otherwise it clears in the batch's segment,
+    # which is MeshBatch's: written before it, as clear_color_target's is)
     cd = block(draw, "void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool depth_mask, uint32_t stencil,")
-    in_order(cd, ["clear_after_draws(cmd);", "begin_pass(cmd, at, false, aspect, val);",
-                  "begin_pass(cmd, at, why == load_clear::Why::Folded);", "\n        cmd = mesh_batch_cmd(cmd);",
+    in_order(cd, ["clear_after_draws(cmd);", "begin_pass(cmd, at, aspect, val);", "begin_pass(cmd, at);", "\n        cmd = mesh_batch_cmd(cmd);",
                   "mesh_bp().st.draw(0, 1u << 8, false);", "vkCmdClearAttachments(cmd"], "clear_depth_stencil")
     owed = block(draw, "struct MeshBatchOwed {")
     in_order(owed, ["if (!mesh_batch_owed) return;", "mesh_batch_owed = false;", "if (!mesh_bp().st.open) return;", "end_pass(mesh_bp().primary);"],

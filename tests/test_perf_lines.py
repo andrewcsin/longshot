@@ -106,7 +106,10 @@ def check_source():
             rest != "if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_drawn(cmd, p, d, topo, ps.draws);"
             for _, _, rest in sites):
         raise SystemExit("draw: not every recorded draw is counted right after it is (%d places)" % len(sites))
-    for start, reason in (("void maybe_split(VkCommandBuffer& cmd) {", "PartSplit"), ("VkCommandBuffer admission_handoff(", "Handoff"),
+    # (main's #443: a part's pass ends in split_part, which maybe_split calls or a plain draw asks for: said there where it is)
+    split = "void split_part(VkCommandBuffer& cmd) {" if "void split_part(VkCommandBuffer& cmd) {" in replay else \
+        "void maybe_split(VkCommandBuffer& cmd) {"
+    for start, reason in ((split, "PartSplit"), ("VkCommandBuffer admission_handoff(", "Handoff"),
                           ("void record_segment(VkCommandBuffer& cmd, const Segment& g) {", "RecordingEnd"),
                           ("void bench_replay(", "RecordingEnd"), ("void finish_recording(uint64_t value) {", "RecordingEnd")):
         said_before_end(function(replay, start), reason, start.split("(")[0])

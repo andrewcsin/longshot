@@ -99,6 +99,56 @@ Launcher's build log shows info and above unless its level picker asks for more;
 shows the line with it. Per-item lines a player can't act on (one per program or pipeline, a decoder's details) are debug or
 trace; `HOS_TRACE`'s calls are trace. `tests/test_log_levels.py` checks the tags.
 
+### macOS guest-memory groundwork
+
+`host/posix/darwin_mem.c` supplies the memory primitives for macOS, targeting 14.4 or later. It keeps no state, and
+the macOS source lists link it wherever they link `host/posix/win32_posix.c`, including the renderer. The executable
+alone links `host/posix/darwin_guest_mem.c`, the one owner of the guest window: it reserves the 512 GiB window at its
+fixed address without replacing an occupant, and holds the import pins and the watch states. The window is
+readable/writable and demand-paged; a 64 KiB guest commit preserves existing bytes, and a commit that fails is fatal.
+Each copy of `win32_posix.c` finds the owner's commit, discard and protect once through `dlsym(RTLD_MAIN_ONLY, ...)`
+and refuses guest changes without them; it cannot reserve or release a range inside the window itself.
+
+The low-level discard zeroes exactly the requested bytes. Complete interior *hardware* pages (`darwin_mem_hardware_page`:
+the kernel's 16 KiB page, also under Rosetta) get fresh anonymous backing; partial edges are zeroed in place, so
+adjacent live 4 KiB guest pages survive a free. A free never replaces part of a hardware page: under Rosetta a 4 KiB
+replacement left one 16 KiB page in two memory objects, IOGPU refused it as a client buffer, and every host-memory
+import over it failed (`reports/2026-11-14-rosetta-import.md` in the macOS work area). The Win32 layer retains its
+existing guest-page contracts: MEM_DECOMMIT rounds outward to 4 KiB, and MEM_RESET discards only complete 4 KiB pages
+inside the request. The Darwin helper adapts that range to the host granule. `MADV_DONTNEED` is not used for
+zero-on-free on Darwin. Guest protections, watches and pins use the hardware page (16 KiB natively and under Rosetta:
+a 16 KiB page with one 4 KiB part read-only cannot be imported by the GPU either); other host allocations and guard
+stacks use the process's real page size (4 KiB under Rosetta), not the guest's granule. Host imports are aligned to
+the same hardware page (`darwin_import::alignment`). A refused import is remembered with its VkResult and the call
+that refused it, and asked again only once the host's backing generation for its range changes (a page there replaced
+or reprotected) or, for a refusal for lack of memory, an import was given back since (`gpu/vk/import_hold.h`
+`ImportRefusals`); the frame statistics report how many ranges are held, once each a frame. The Apple renderer ABI is
+26 (the backing generation, after the import pins at 25); non-Apple remains 23.
+
+Frees keep their range until its bytes are gone: the address-region and page frees zero or discard under the
+allocator's lock, so an allocation cannot get the range back while the free still writes it, and a page allocation
+over pages already in use keeps their bytes (`HOS_ZERO_ALL_PAGES=1` still clears them). A free that fails returns its
+error (`0xCA01`), or is fatal for an address region, and the pages it did not free stay counted as mapped. A GPU
+import pins its whole host-page backing with `hos_posix_guest_import_pin(lo, hi)` until its last owner is gone
+(`hos_posix_guest_import_unpin`); duplicate and overlapping pins each count, and a free under a pin zeroes in place
+instead of replacing the backing. Asking the renderer whether a range is imported is no pin, so the frees no longer
+ask: the renderer's pins are its own change. Heap shrink still zeroes without reclaiming.
+
+`VirtualQuery` reads the real Mach regions, holes and protections included, and `VirtualProtect` returns the real
+previous protection. Protection is per host page, not per 4 KiB guest page. The `RX_NVN_WATCH_TEXELS_SRC` write watch
+covers whole host pages: a fault marks every 4 KiB dirty page of its host page, the handler takes no lock and
+allocates nothing, and the log line comes later from the rearm thread, with the fault's PC. The dirty-page scan reads
+the write marks with byte atomics, as they are written. All of this is macOS only: Windows and Linux keep their code
+as it was (issue #432 is the version for every platform).
+
+`python -I -B tests/test_darwin_guest_memory.py --cc clang` compiles the real helpers and text-extracted callers for
+the current native architecture. On Apple Silicon, add `--arch arm64 --arch x86_64` for explicit two-route acceptance
+(the latter requires Rosetta; the test never installs it). It uses no game or graphics device, checks collision
+refusal, neighboring subpages, byte-exact helper discard, guest-rounded wrappers, errors, import pins, a free racing
+an allocation or a pin, real write faults through the vectored handler, protection failures, and resident memory
+before readback. `--behavior-only` leaves out the resident-memory experiment, `--watch-protection-only` runs only the
+watch and protection checks, and `--source <tree>` runs the same check against another source tree.
+
 ## Switches for testing and debugging
 
 The running game reads its switches from the environment or from `longshot_env.txt` beside `image.bin` (one
@@ -1063,6 +1113,42 @@ See [control.md](control.md) for the fields, sampling, bounds and examples.
 agent sets it when it runs the game as its low-rights user. Only a local user account's SID is taken (`S-1-5-21-...`, a
 RID of 1000 or more); a group such as Everyone or Users is refused and logged. Unset, the pipe is the game's user's
 alone. See [control.md](control.md#security).
+
+## macOS fault-context bridge
+
+`host/posix/darwin_fault.c` supplies the signal-context part of the POSIX layer for macOS 14.4 and later; this
+alone is not a working macOS host build. It must be included alongside `win32_posix.c` in a Darwin build's source
+list. The Linux signal code and Windows implementation are unchanged.
+
+The layer's existing x64-shaped `CONTEXT` keeps its layout. On Darwin x86-64 it carries the integer registers,
+instruction and stack pointers and flags. On arm64, `Rip` means the native program counter and `Rsp` the native
+stack pointer, with `CONTEXT_CONTROL`; x64-only integer, flags and debug fields are zero, not aliases for ARM
+registers. The native ARM registers, flags and SIMD state remain in the signal frame, untouched on return.
+`ExceptionAddress` is the faulting PC; `ExceptionInformation[1]` is `si_addr`. The access kind is 0 for a read,
+1 for a write and 8 for an instruction fetch when the architecture's fault syndrome identifies it. Other
+syndromes are not classified as writes. `EXCEPTION_CONTINUE_EXECUTION` copies supported context edits back:
+fixing a page retries the original instruction; changing `Rip` resumes at the replacement PC.
+
+Both SIGBUS and SIGSEGV enter the bridge. A declined fault reaches the previous signal handler with the original
+signal context. Darwin keeps synchronous faults deliverable: blocking one can retry it indefinitely. A per-thread
+guard terminates a nested fault instead of dispatching callbacks again. An existing per-thread alternate signal
+stack is used, but the bridge does not create one or promise recovery from stack exhaustion. The crash reporter's
+logging/unwinding and the platform's lazy TLS access are not made async-signal-safe here. Callbacks, including prior
+signal handlers, must return normally (not jump out past the bridge). Thread suspension, sampling and hardware watchpoints are
+not implemented by this bridge. The optional NVN write watch still assumes 4 KiB host pages and needs separate
+host-page accounting before use on native 16 KiB hosts.
+
+`python -I -B tests/test_darwin_fault_context.py` compiles the real helper and source-extracted bridge for the
+running Python process's architecture by default: an ordinary native arm64 suite does not need Rosetta. To
+qualify both routes on Apple Silicon with Rosetta installed, use:
+
+```
+python -I -B tests/test_darwin_fault_context.py --arch arm64 --arch x86_64
+```
+
+Apple clang builds both targets natively; the x86-64 test executes with `arch -x86_64`. No game or graphics
+device is needed. Each target's protected-handler-stack child intentionally terminates; core dumps are
+disabled, but macOS can write crash reports.
 
 ## Layout
 

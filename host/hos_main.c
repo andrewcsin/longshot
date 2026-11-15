@@ -42,6 +42,9 @@ const char *hos_version(void) { return LONGSHOT_VERSION; }   /* (discord_rpc.c's
 #include <unistd.h>
 #include <sys/syscall.h>
 #endif
+#if defined(__APPLE__)
+#include "posix/darwin_mem.h"
+#endif
 /* (linux) the separator of the paths the executable's folder is joined with */
 #ifdef _WIN32
 #define SEP 92
@@ -141,6 +144,19 @@ static int reserve_guest(void) {
     void hos_commit_init(void);
     hos_commit_init();
     return VirtualAlloc((void *)A64_HOST_BASE, GUEST_SPACE, MEM_RESERVE, PAGE_NOACCESS) == (void *)A64_HOST_BASE;
+#elif defined(__APPLE__)
+    /* Keep the whole window RW and demand-paged, without replacing an occupant. */
+    void hos_commit_init(void);
+    hos_commit_init();
+    const int ok = hos_posix_guest_reserve((void *)A64_HOST_BASE, GUEST_SPACE) == (void *)A64_HOST_BASE;
+    if (!ok) {
+        const char *why = errno == EEXIST ? "address range already occupied" : strerror(errno);
+        if (startup_stderr >= 0) dprintf(startup_stderr, "mem: cannot reserve macOS guest window: %s\n", why);
+        hos_log("mem: cannot reserve macOS guest window at %#llx (%llu GiB): %s",
+                (unsigned long long)A64_HOST_BASE, (unsigned long long)(GUEST_SPACE >> 30), why);
+    }
+    if (startup_stderr >= 0) close(startup_stderr), startup_stderr = -1;
+    return ok;
 #else
     /* (linux) the whole window readable and writable at once, its pages made as they are first touched (no commit
        step: MAP_NORESERVE). Decommitting is madvise (host/posix/win32_posix.c VirtualFree): the pages read as zero. */
@@ -224,9 +240,11 @@ static int reserve_guest(void) {
    they read as zero again on either kind of mapping */
 int hos_guest_memfd = -1;
 int hos_posix_guest_memfd(void) { return hos_guest_memfd; }
+#if !defined(__APPLE__)
 int hos_posix_guest_discard(void *p, size_t n) {
     return madvise(p, n, hos_guest_memfd >= 0 ? MADV_REMOVE : MADV_DONTNEED);
 }
+#endif
 #endif
 
 /* The guest window, for the renderer (gpu/render/rx_buffer.cpp). */

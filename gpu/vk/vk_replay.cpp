@@ -1051,6 +1051,13 @@ bool dry_clears_on() {   // (the dry pass marks a clear's targets too: NOP_CLEAR
 int64_t dry_work = 0;
 size_t ub_first_of_recording = 0;  // (the current recording's first entry)
 uint64_t rec_value_now = 0;
+// (longshot) Admission (vk_internal.h memory_admit, replay_admit below): the command buffer of the recording a handoff began during
+// the operation being replayed, which replay() goes on with after it; and, in a parallel replay's dry pass under alias isolation,
+// the demands of every operation of its segments (null otherwise) and whether one could not be known before it is recorded
+thread_local VkCommandBuffer handoff_cmd = VK_NULL_HANDLE;
+thread_local DemandList* dry_demands = nullptr;
+thread_local bool dry_unknown = false;
+thread_local bool admit_fallback = false;   // (a parallel replay's segments recorded here, in order, each operation admitted)
 
 bool deferred_late() {   // (RX_VK_DEFERRED_LATE=1: deferred binds read from the game's arrays at the replay)
     static const bool v = env_on("RX_VK_DEFERRED_LATE");
@@ -1238,13 +1245,14 @@ bool ub_read(uint64_t addr, void* dst, uint64_t n) {
 namespace {
 
 /// The recording's uniform updates into guest memory (after its draws: the ones that came after an update read
-/// their overlay copies)
-void flush_ub_updates(VkCommandBuffer cmd) {
-    if (ub_first_of_recording >= ub_updates.size()) return;
+/// their overlay copies). end: the first not written (a handoff in a dry-passed command buffer: only those before its place)
+void flush_ub_updates(VkCommandBuffer cmd, size_t end = SIZE_MAX) {
+    end = std::min(end, ub_updates.size());
+    if (ub_first_of_recording >= end) return;
     GprofSpan gp(cmd, "ubupd (the stream's uniform updates -> guest memory, with its barriers)");
-    gp.items = (int)(ub_updates.size() - ub_first_of_recording);
+    gp.items = (int)(end - ub_first_of_recording);
     full_barrier(cmd);
-    for (size_t i = ub_first_of_recording; i < ub_updates.size(); i++)
+    for (size_t i = ub_first_of_recording; i < end; i++)
         gpu_write(cmd, ub_updates[i].dst, ub_updates[i].bytes.data(), ub_updates[i].bytes.size()), gp.bytes += ub_updates[i].bytes.size();
     full_barrier(cmd);
 }
@@ -1277,6 +1285,29 @@ bool op_is_work(uint32_t op) {
            op == NOP_DISPATCH_INDIRECT;
 }
 
+/// (longshot) An operation's guest buffers, before it binds the first (vk_internal.h memory_admit): admitted where the replay may
+/// hand off (replay_admit: cmd becomes the new recording's), collected for the batch in a parallel replay's dry pass under alias
+/// isolation (dry_demands), nothing elsewhere
+void op_admit(VkCommandBuffer& cmd, bool dry, const BufferDemand* d, size_t n) {
+    if (dry) {
+        if (dry_demands) dry_demands->insert(dry_demands->end(), d, d + n);
+        return;
+    }
+    cmd = replay_admit(cmd, d, n);
+}
+void op_admit(VkCommandBuffer& cmd, bool dry, std::initializer_list<BufferDemand> d) { op_admit(cmd, dry, d.begin(), d.size()); }
+/// (longshot) A copy's or a clear's textures, before the copy resolves them (vk_xfer.cpp resolve: texture_get for sampling, whose
+/// upload may take the GPU unswizzle and bind the image's storage): their storage, where it would (texture_unswizzle_source), as
+/// op_admit admits it. Known before the copy is recorded, so a parallel replay's dry pass collects them too
+void texture_admit(VkCommandBuffer& cmd, bool dry, std::initializer_list<const nvn_tex*> textures) {
+    if (!memory_admission_on()) return;
+    BufferDemand d[2];
+    size_t n = 0;
+    for (const nvn_tex* t : textures)
+        if (n < 2 && texture_unswizzle_source(t, &d[n].gpu, &d[n].size)) d[n++].cls = DemandClass::Storage;
+    if (n) op_admit(cmd, dry, d, n);
+}
+
 void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* end = nullptr) {
     const Mode mode = rmode;
     const bool dry = mode == Mode::Dry, worker = mode == Mode::Worker;
@@ -1299,6 +1330,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 if (it == ev_values.end()) host->gpu_read(e.gpu, &old, 4);
                 ev_values[e.gpu] = e.mode == NVN_EVENT_SIGNAL_MODE_ADD ? old + e.value : e.value;
             }
+            op_admit(cmd, dry, {{payload<nvn_p_signal>(a, avail).gpu, 4, DemandClass::Gather, true}});   // (gpu_write below)
             if (dry) break;
             const auto e = payload<nvn_p_signal>(a, avail);
             uint32_t v = e.value;
@@ -1389,6 +1421,10 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             break;
         }
         case NOP_COPY_B2B: {
+            {
+                const auto c = payload<nvn_p_copy_bb>(a, avail);
+                op_admit(cmd, dry, {{c.src, c.size, DemandClass::Gather, false}, {c.dst, c.size, DemandClass::Gather, true}});
+            }
             if (dry) break;
             ParLock lk;
             const auto c = payload<nvn_p_copy_bb>(a, avail);
@@ -1439,6 +1475,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 for (auto& w : words) w = c0.value;
                 guest_cpu_write(c0.dst, words, std::min<uint64_t>(c0.size, sizeof words));   // (longshot: not past words)
             }
+            if (c0.size) op_admit(cmd, dry, {{c0.dst, c0.size, DemandClass::Gather, true}});
             if (dry) break;
             ParLock lk;
             const auto c = c0;
@@ -1473,13 +1510,18 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             full_barrier(cmd);
             break;
         }
-        case NOP_COPY_B2T: if (!dry) { ParLock lk; copy_b2t(cmd, s, payload<nvn_p_copy_bt>(a, avail), true); } break;
-        case NOP_COPY_T2B: if (!dry) { ParLock lk; copy_b2t(cmd, s, payload<nvn_p_copy_bt>(a, avail), false); } break;
-        case NOP_COPY_T2T: if (!dry) { ParLock lk; copy_t2t(cmd, s, payload<nvn_p_copy_tt>(a, avail)); } break;
-        case NOP_CLEAR_TEX: if (!dry) { ParLock lk; clear_tex(cmd, s, payload<nvn_p_clear_tex>(a, avail)); } break;
+        // (a buffer<->texture copy admits its texture first (texture_admit) and its buffer in copy_b2t, once the texture is resolved:
+        // that one is unknown to a dry pass's batch)
+        case NOP_COPY_B2T: texture_admit(cmd, dry, {payload<nvn_p_copy_bt>(a, avail).tex}); if (!dry) { ParLock lk; copy_b2t(cmd, s, payload<nvn_p_copy_bt>(a, avail), true); } else if (dry_demands) dry_unknown = true; break;
+        case NOP_COPY_T2B: texture_admit(cmd, dry, {payload<nvn_p_copy_bt>(a, avail).tex}); if (!dry) { ParLock lk; copy_b2t(cmd, s, payload<nvn_p_copy_bt>(a, avail), false); } else if (dry_demands) dry_unknown = true; break;
+        case NOP_COPY_T2T: texture_admit(cmd, dry, {payload<nvn_p_copy_tt>(a, avail).src, payload<nvn_p_copy_tt>(a, avail).dst}); if (!dry) { ParLock lk; copy_t2t(cmd, s, payload<nvn_p_copy_tt>(a, avail)); } break;
+        case NOP_CLEAR_TEX: texture_admit(cmd, dry, {payload<nvn_p_clear_tex>(a, avail).tex}); if (!dry) { ParLock lk; clear_tex(cmd, s, payload<nvn_p_clear_tex>(a, avail)); } break;
         case NOP_UPDATE_UB: {
             const auto u = payload<nvn_p_update_ub>(a, avail);
             if (worker) {   // (appended by the dry pass: the draws after it read it from here on)
+                // (longshot) a parallel replay's batch recorded here in order (admit_fallback): its destination admitted as the serial
+                // replay admits it (below), before it counts as passed: a handoff there writes only the updates before it
+                if (admit_fallback && u.size && u.size <= avail - sizeof u) op_admit(cmd, dry, {{u.dst, u.size, DemandClass::Gather, true}});
                 // (longshot) counted only when the dry pass appended it (the same test as below): an update of no bytes, or of more
                 // than the stream holds, is not in ub_updates, and counting it moved every later draw of the segment one update ahead
                 if (u.size && u.size <= avail - sizeof u) ub_limit++, ub_gen++;
@@ -1492,6 +1534,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                      (unsigned long long)u.dst, (unsigned)u.size, f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11]);
             }
             if (u.size && u.size <= avail - sizeof u) {
+                op_admit(cmd, dry, {{u.dst, u.size, DemandClass::Gather, true}});   // (flush_ub_updates binds it at the recording's end)
                 UbUpdate up{rec_value_now, u.dst, std::vector<uint8_t>(a + sizeof u, a + sizeof u + u.size)};
                 ub_updates.push_back(std::move(up));
                 ub_list_epoch.fetch_add(1, std::memory_order_relaxed);
@@ -1754,10 +1797,13 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             const auto d = payload<nvn_p_draw>(a, avail);
             DrawArgs da;
             occ_take(s, da, dry);   // (longshot: RX_VK_OCC_QUERIES, numbered in the dry pass too)
-            if (s.render_enabled && !s.raster_discard && !dry) {
+            if (s.render_enabled && !s.raster_discard && (!dry || dry_demands)) {
                 da.prim = d.prim, da.first = d.first, da.count = d.count;
                 da.base_instance = d.base_instance, da.instances = d.instances;
-                draw(cmd, s, da);
+                if (!dry) draw(cmd, s, da);
+                // (a parallel replay's batch: a draw's buffers follow from its program and targets, which are resolved, views made,
+                // only as it is recorded; unknown to the dry pass, so its command buffer is recorded here in order, each admitted)
+                else dry_unknown = true;
             }
             s.samples_passed += 16;
             break;
@@ -1766,11 +1812,12 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             const auto d = payload<nvn_p_draw_idx>(a, avail);
             DrawArgs da;
             occ_take(s, da, dry);   // (longshot: RX_VK_OCC_QUERIES, numbered in the dry pass too)
-            if (s.render_enabled && !s.raster_discard && !dry) {
+            if (s.render_enabled && !s.raster_discard && (!dry || dry_demands)) {
                 da.prim = d.prim, da.indexed = true, da.itype = d.itype, da.count = d.count;
                 da.base_vertex = d.base_vertex, da.base_instance = d.base_instance, da.instances = d.instances;
                 da.ibuf = d.ibuf;
-                draw(cmd, s, da);
+                if (!dry) draw(cmd, s, da);
+                else dry_unknown = true;
             }
             s.samples_passed += 16;
             break;
@@ -1779,11 +1826,12 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             const auto d = payload<nvn_p_draw_indirect>(a, avail);
             DrawArgs da;
             occ_take(s, da, dry);   // (longshot: RX_VK_OCC_QUERIES, numbered in the dry pass too)
-            if (s.render_enabled && !s.raster_discard && !dry) {
+            if (s.render_enabled && !s.raster_discard && (!dry || dry_demands)) {
                 da.prim = d.prim, da.indexed = d.indexed != 0, da.itype = d.itype;
                 da.indirect = d.indirect, da.count_addr = d.count_addr, da.max = d.max, da.stride = d.stride;
                 da.ibuf = d.ibuf;
-                draw(cmd, s, da);
+                if (!dry) draw(cmd, s, da);
+                else dry_unknown = true;
             }
             s.samples_passed += 16;
             break;
@@ -1796,14 +1844,15 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                      d.z, (unsigned long long)d.indirect, (unsigned long long)d.count_addr, d.max, d.stride);
             DrawArgs da;
             occ_take(s, da, dry);   // (longshot: RX_VK_OCC_QUERIES, numbered in the dry pass too)
-            if (s.render_enabled && !s.raster_discard && !dry) {
+            if (s.render_enabled && !s.raster_discard && (!dry || dry_demands)) {
                 da.mesh = true;
                 // (DrawMeshTasks(first, count): the count of task workgroups, as Eden draws NVN2's mesh draws; a
                 // first task other than 0 has no Vulkan counterpart)
                 da.groups[0] = d.y, da.groups[1] = 1, da.groups[2] = 1;
                 if (d.kind == 0) da.first_task = d.x;   // (longshot: the task programs add it, vk_draw.cpp's mesh_args)
                 da.indirect = d.indirect, da.count_addr = d.count_addr, da.max = d.max, da.stride = d.stride;
-                draw(cmd, s, da);
+                if (!dry) draw(cmd, s, da);
+                else dry_unknown = true;
             }
             s.samples_passed += 16;
             break;
@@ -1811,19 +1860,28 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         case NOP_DISPATCH: {
             const auto d = payload<nvn_p_dispatch>(a, avail);
             if (s.render_enabled && !dry) dispatch(cmd, s, (uint32_t)d.x, (uint32_t)d.y, (uint32_t)d.z, 0);
+            else if (s.render_enabled && dry_demands) dry_unknown = true;   // (as a draw's: its program is resolved as it is recorded)
             break;
         }
         case NOP_DISPATCH_INDIRECT: {
             const auto d = payload<nvn_p_dispatch_indirect>(a, avail);
             if (s.render_enabled && !dry) dispatch(cmd, s, 1, 1, 1, d.addr);
+            else if (s.render_enabled && dry_demands) dry_unknown = true;
             break;
         }
         default: break;
         }
+        if (handoff_cmd) [[unlikely]] {   // (the operation's admission handed off: what follows goes into the new recording)
+            cmd = handoff_cmd;
+            handoff_cmd = VK_NULL_HANDLE;
+        }
         if (op_is_work(h.op)) {
             if (dry) {
                 const bool compute = h.op == NOP_DISPATCH || h.op == NOP_DISPATCH_INDIRECT;
-                if (s.render_enabled && (compute || !s.raster_discard)) dry_mark_written(s, compute, dry_work == 0);
+                // (longshot: not under alias isolation's batch admission (dry_demands): a draw or dispatch there made the batch unknown
+                // (dry_unknown), so the command buffer is recorded on this thread in order, each operation marking its own targets as it
+                // records; and the compute marks make the storage images' views, whose upload may bind guest memory unadmitted)
+                if (s.render_enabled && (compute || !s.raster_discard) && !dry_demands) dry_mark_written(s, compute, dry_work == 0);
                 if (++dry_work % 64 == 0) par_points.push_back({p + h.size, s, ub_updates.size(), par_conds.size(), dry_work});
             } else if (!worker) {
                 maybe_split(cmd);
@@ -1882,6 +1940,84 @@ void maybe_split(VkCommandBuffer& cmd) {
     part_work = 0;
     rec_parts++;
 }
+
+// ---- (longshot) Admission's handoff (vk_internal.h memory_admit): a growth over memory the recorded work may still reach ----
+// The AliasDiscriminator's growth arms that passed (reports/2026-11-13-alias-discriminator.md), in the replay's terms. The
+// recording ends as maybe_split ends a part (its pass, its uniform updates, its write-backs), its writes made the host's
+// (ALL_COMMANDS/MEMORY_WRITE -> HOST/HOST_READ|HOST_WRITE); it is submitted and waited for (recording_wait: its fence or its
+// batch; every submission before it on the queue is done once its signal is). Only then are the imports made
+// (memory_admit_after_handoff: what they replace retired, kept until its submissions are done; new buffers and their device
+// addresses; the page table's changes held for the new recording's uploads, after its mirror work). The new recording begins as
+// maybe_split begins one, its work after the host's (HOST/HOST_WRITE -> ALL_COMMANDS/MEMORY_READ|MEMORY_WRITE) and a full barrier;
+// its caches of buffer references start empty (draw_begin_recording) and the pools' generation stales the threads' pool caches and
+// bind memos (retire_pool). No payload byte is read or written by the CPU. replay_mu held, on the replay thread, no worker
+std::atomic<int64_t> st_handoff_ns{0};
+int64_t st_handoffs = 0, st_admit_in_order = 0;   // (the handoffs; a parallel replay's batches its dry pass could not know)
+void host_handoff_barrier(VkCommandBuffer cmd, bool to_host) {
+    VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    if (to_host) {
+        mb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, mb.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+        mb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT, mb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_HOST_WRITE_BIT;
+    } else {
+        mb.srcStageMask = VK_PIPELINE_STAGE_2_HOST_BIT, mb.srcAccessMask = VK_ACCESS_2_HOST_WRITE_BIT;
+        mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        mb.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    }
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.memoryBarrierCount = 1, di.pMemoryBarriers = &mb;
+    vkCmdPipelineBarrier2(cmd, &di);
+}
+VkCommandBuffer admission_handoff(size_t ub_end = SIZE_MAX) {
+    const auto t0 = std::chrono::steady_clock::now();
+    Recording& old = *rec_cur;
+    const VkCommandBuffer cmd = old.cmd;
+    end_pass(cmd);
+    // (the uniform updates before this place: in a command buffer the dry pass walked (a parallel replay's segments recorded here),
+    // the ones after it are listed already, and go into guest memory only at their own recording's end; ub_end: a batch's, whose
+    // dry pass listed its own from there)
+    const size_t upto = std::min(rmode == Mode::Worker ? ub_limit : ub_end, ub_updates.size());
+    flush_ub_updates(cmd, upto);
+    memory_end_submission(cmd, old.part);
+    full_barrier(cmd, "barrier (recording end)");
+    host_handoff_barrier(cmd, true);
+    submit_recording(old, false);
+    recording_wait(old);
+    ub_first_of_recording = std::max(ub_first_of_recording, upto);
+    Recording& r = begin_recording(rec_cur_value);
+    memory_begin_submission();
+    memory_admit_after_handoff();
+    host_handoff_barrier(r.cmd, false);
+    full_barrier(r.cmd, "barrier (recording start)");
+    rec_cur = &r;
+    part_work = 0;
+    rec_parts++;
+    const int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    st_handoff_ns.fetch_add(ns, std::memory_order_relaxed);
+    if (++st_handoffs <= 8 || st_handoffs % 64 == 0) {
+        AdmissionStats a;
+        memory_admission_stats(&a);
+        logf("vk: admission handoff %lld (%.2f ms; %.1f ms in all): %lld operations admitted, %lld imports planned, %lld views on "
+             "imported memory, %lld batches recorded in order, %lld bindings the guard held back (%lld settled)",
+             (long long)st_handoffs, ns / 1e6, st_handoff_ns.load() / 1e6, (long long)a.ops, (long long)a.planned, (long long)a.reused,
+             (long long)st_admit_in_order, (long long)a.guarded, (long long)a.debts_settled);
+    }
+    return r.cmd;
+}
+} // namespace
+
+VkCommandBuffer replay_admit(VkCommandBuffer cmd, const BufferDemand* d, size_t n) {
+    // (only where the replay may hand off: the replay thread's own recording, or a parallel replay's segments recorded here; a
+    // worker's segment was admitted with its batch before it began)
+    if (!memory_admission_on() || !n || !rec_cur || par_active.load(std::memory_order_relaxed) ||
+        (rmode != Mode::Serial && !admit_fallback))
+        return cmd;
+    if (memory_admit(d, n) != Admit::Handoff) return cmd;
+    return handoff_cmd = admission_handoff();
+}
+VkCommandBuffer replay_handoff_cmd(VkCommandBuffer cmd) {
+    return handoff_cmd ? handoff_cmd : cmd;
+}
+namespace {
 
 // ---- parallel replay: the threads and a command buffer's segments ----
 // (RX_VK_PARALLEL=<threads recording a command buffer, the replay thread one of them>; 0, 1: off, the default. Segments
@@ -2030,12 +2166,18 @@ const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_st
     const size_t ub0 = ub_updates.size();
     par_points.clear(), par_conds.clear(), dry_work = 0;
     dry_marks_begin();
+    // (longshot, alias isolation: memory_admit) every operation's buffers, collected by the dry pass for one admission before any
+    // segment is recorded; an operation whose buffers cannot be known before it is recorded makes the batch unknown
+    DemandList dry_batch;
+    const bool batch_admit = memory_admission_on();
+    if (batch_admit) dry_demands = &dry_batch, dry_unknown = false;
     rmode = Mode::Dry;
     VkCommandBuffer none = cmd;
     suspend_ok = may_stop;
     replay(none, state, h);
     suspend_ok = false;
     rmode = Mode::Serial;
+    dry_demands = nullptr;
     const uint8_t* const stop = suspend_at;   // (the segments end there)
     const int64_t total = dry_work;
     static double dry_ms, seg_ms, segs_n;
@@ -2054,6 +2196,24 @@ const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_st
         seg.push_back({at->p, nullptr, &at->s, at->ub, at->cond});
     }
     seg.back().end = stop;
+    if (batch_admit) {
+        // (the segments' buffers admitted at once, on this thread, before a worker starts: their memories are then the ones every
+        // segment binds, frozen while par_active (a span past the cap as segments too, SegMem). A batch that needs a handoff has it
+        // here, before the segments' recordings begin (the updates its dry pass listed, from ub0, written at the new recording's
+        // end); one its dry pass could not know is recorded here in order from its start, as one segment, each operation admitted as
+        // the serial replay admits it)
+        const Admit admitted = dry_unknown ? Admit::Split : memory_admit(dry_batch.data(), dry_batch.size());
+        if (admitted == Admit::Handoff) cmd = admission_handoff(ub0);
+        if (admitted == Admit::Split) {
+            st_admit_in_order++;
+            Segment whole = seg[0];
+            whole.end = stop;
+            admit_fallback = true;
+            record_segment(cmd, whole);
+            admit_fallback = false;
+            return stop;
+        }
+    }
     if (seg.size() == 1) {   // (one segment: here, as the dry pass left the reports and conditions)
         record_segment(cmd, seg[0]);
         return stop;
@@ -3857,6 +4017,7 @@ void log_frame_stats() {
                  waits[gpu_wait_stats::kIdle] * scale, waits[gpu_wait_stats::kQuery] * scale);
         }
         draw_skip_report(120.0);
+        memory_import_refusal_report(120.0);   // (macOS: the refused host imports, once each a frame; nothing elsewhere)
         {   // (longshot: the full barriers recorded and the ones left out as the second of two in a row, RX_VK_BARRIER_DEDUPE_OFF=1)
             static int64_t l_made, l_left;
             int64_t made = 0, left = 0;
@@ -5936,6 +6097,29 @@ bool init_pools_make(const VkCommandPoolCreateInfo& pi) {
 
 } // namespace
 
+// Only for a failed replay_start, before any recording/image/stream can use these resources.
+bool replay_start_rollback() {
+    init_pools_destroy();
+    for (Recording& r : recordings) {
+        if (r.upload_pool) vkDestroyCommandPool(dev.device, r.upload_pool, nullptr);
+        if (r.pool) vkDestroyCommandPool(dev.device, r.pool, nullptr);
+        if (r.fence) vkDestroyFence(dev.device, r.fence, nullptr);
+        r = {};
+    }
+    for (Frame& f : frames) {
+        if (f.pool) vkDestroyCommandPool(dev.device, f.pool, nullptr);
+        if (f.done) vkDestroyFence(dev.device, f.done, nullptr);
+        if (f.acquired) vkDestroySemaphore(dev.device, f.acquired, nullptr);
+        f = {};
+    }
+    if (timeline) vkDestroySemaphore(dev.device, timeline, nullptr);
+    if (batch_tl) vkDestroySemaphore(dev.device, batch_tl, nullptr);
+    if (rec_timeline) vkDestroySemaphore(dev.device, rec_timeline, nullptr);
+    timeline = batch_tl = rec_timeline = VK_NULL_HANDLE;
+    vma_startup_rollback();
+    return false;
+}
+
 bool replay_start() {
     menu_init();
     if (!memory_init() || !vma_init(instance_proc())) return false;
@@ -5943,7 +6127,10 @@ bool replay_start() {
     ti.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
     VkSemaphoreCreateInfo tsi{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     tsi.pNext = &ti;
-    if (vkCreateSemaphore(dev.device, &tsi, nullptr, &timeline) != VK_SUCCESS) return false;
+    if (vkCreateSemaphore(dev.device, &tsi, nullptr, &timeline) != VK_SUCCESS) {
+        timeline = VK_NULL_HANDLE;
+        return replay_start_rollback();
+    }
     if (vkCreateSemaphore(dev.device, &tsi, nullptr, &batch_tl) != VK_SUCCESS) batch_tl = VK_NULL_HANDLE;
     if (vkCreateSemaphore(dev.device, &tsi, nullptr, &rec_timeline) != VK_SUCCESS) rec_timeline = VK_NULL_HANDLE;
     VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -5955,27 +6142,45 @@ bool replay_start() {
     for (Recording& r : recordings) {
         r.slot = slot++;
         VkFenceCreateInfo rfi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        if (vkCreateFence(dev.device, &rfi, nullptr, &r.fence) != VK_SUCCESS) return false;
-        if (vkCreateCommandPool(dev.device, &pi, nullptr, &r.pool) != VK_SUCCESS) return false;
-        if (vkCreateCommandPool(dev.device, &pi, nullptr, &r.upload_pool) != VK_SUCCESS) return false;
+        if (vkCreateFence(dev.device, &rfi, nullptr, &r.fence) != VK_SUCCESS) {
+            r.fence = VK_NULL_HANDLE;
+            return replay_start_rollback();
+        }
+        if (vkCreateCommandPool(dev.device, &pi, nullptr, &r.pool) != VK_SUCCESS) {
+            r.pool = VK_NULL_HANDLE;
+            return replay_start_rollback();
+        }
+        if (vkCreateCommandPool(dev.device, &pi, nullptr, &r.upload_pool) != VK_SUCCESS) {
+            r.upload_pool = VK_NULL_HANDLE;
+            return replay_start_rollback();
+        }
         ai.commandPool = r.pool;
         ai.commandBufferCount = 1;
-        vkAllocateCommandBuffers(dev.device, &ai, &r.cmd);
+        if (vkAllocateCommandBuffers(dev.device, &ai, &r.cmd) != VK_SUCCESS) return replay_start_rollback();
         ai.commandPool = r.upload_pool;
-        vkAllocateCommandBuffers(dev.device, &ai, &r.upload);
+        if (vkAllocateCommandBuffers(dev.device, &ai, &r.upload) != VK_SUCCESS) return replay_start_rollback();
     }
     ai.commandBufferCount = 1;
     for (Frame& f : frames) {
-        if (vkCreateCommandPool(dev.device, &pi, nullptr, &f.pool) != VK_SUCCESS) return false;
+        if (vkCreateCommandPool(dev.device, &pi, nullptr, &f.pool) != VK_SUCCESS) {
+            f.pool = VK_NULL_HANDLE;
+            return replay_start_rollback();
+        }
         ai.commandPool = f.pool;
-        vkAllocateCommandBuffers(dev.device, &ai, &f.cmd);
+        if (vkAllocateCommandBuffers(dev.device, &ai, &f.cmd) != VK_SUCCESS) return replay_start_rollback();
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-        vkCreateFence(dev.device, &fi, nullptr, &f.done);
+        if (vkCreateFence(dev.device, &fi, nullptr, &f.done) != VK_SUCCESS) {
+            f.done = VK_NULL_HANDLE;
+            return replay_start_rollback();
+        }
         VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        vkCreateSemaphore(dev.device, &si, nullptr, &f.acquired);
+        if (vkCreateSemaphore(dev.device, &si, nullptr, &f.acquired) != VK_SUCCESS) {
+            f.acquired = VK_NULL_HANDLE;
+            return replay_start_rollback();
+        }
     }
-    if (par_threads() >= 2 && !init_pools_make(pi)) return false;   // (last: nothing after it fails and leaves them made)
+    if (par_threads() >= 2 && !init_pools_make(pi)) return replay_start_rollback();   // (last fallible step)
     logf("vk: replay ready (%s; push descriptors %s (%u), extended dynamic state 3 %s, custom border colours %s)",
          dev.offscreen ? "offscreen" : "window", dev.push_descriptor ? "yes" : "no", dev.max_push_descriptors,
          dev.eds3_blend ? "yes" : "no", dev.custom_border_color ? "yes" : "no");

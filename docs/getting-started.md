@@ -48,3 +48,9 @@ a slower PC. Then press **Play**. The first start prepares the game's shaders, s
 
 See [the in-game menu](../README.md#in-game-menu) for settings and controls. If something goes wrong, start with
 [Common problems](common-issues.md) and [the README's troubleshooting](../README.md#if-something-goes-wrong).
+
+## Launcher
+
+Explore [the proposed launcher UI](launcher.md): player profiles, the Kid / Normal / Advanced home screens,
+channels, saves and the Steam Deck flow. This is a **preview guide** to the redesign, not instructions for features
+in the current download.

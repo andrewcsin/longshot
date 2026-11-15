@@ -46,6 +46,23 @@
   .sl-markdown-content .manual-guide table { display: table; overflow: visible; font-size: var(--text-label); }
 }
 
+/* The launcher preview is a reading guide, not an interactive replica of the app. */
+.sl-markdown-content {
+  .launcher-tour { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .8rem; padding: 0; list-style: none; }
+  .launcher-tour > li { margin: 0; padding: 1.1rem; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+  .launcher-tour-step { display: block; margin-bottom: .6rem; color: var(--sl-color-text-accent); font-weight: 700; font-size: var(--text-sm); }
+  .launcher-tour a { display: inline-block; font-weight: 700; }
+  .launcher-tour p { margin-top: .5rem; font-size: var(--text-sm); color: var(--sl-color-gray-2); }
+  .launcher-homes { padding: 1.4rem 1.6rem; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+  .launcher-homes h3 { color: var(--sl-color-text-accent); }
+  .launcher-homes > :first-child { margin-top: 0; }
+  .launcher-homes h3:not(:first-child) { padding-top: 1.4rem; margin-top: 1.4rem; border-top: 1px solid var(--border); }
+}
+@media (max-width: 38rem) {
+  .sl-markdown-content .launcher-tour { grid-template-columns: 1fr; }
+  .sl-markdown-content .launcher-homes { padding: 1.2rem; }
+}
+
 /* Common issues */
 .sl-markdown-content {
   /* The problem finder: one card per group, listing its problems. */

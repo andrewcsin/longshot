@@ -2262,6 +2262,266 @@ void msl_arrayptr(const Profile& renderer, const Profile& narrow) {
     }
     if (wrong) fail("msl-arrayptr", "a compare-exchange loop's CPU run differs (in pieces from whole, or the table's from its model)");
 }
+
+// ---- TexOrder (Profile::materialize_image_reads, reports/2026-11-14-tex-order.md): SPIRV-Cross prints an OpImageRead's result,
+// and a pure read helper's call, where the value is first used, after the same invocation's later writes and atomics on that image
+// (MoltenVK, TO-01 on the GPU). With the flag every storage image and image buffer read, and every read helper's call, is stored to a
+// variable right at the read. The order-* modules are made with the flag where the tree has it: against a tree without it (--source)
+// they are the plain modules, and the rule below fails, as it must ----
+
+/// The profile with the flag, where this tree's Profile has it
+template <typename P>
+P with_order(P p) {
+    if constexpr (requires(P& q) { q.materialize_image_reads = true; }) {
+        p.materialize_image_reads = true;
+    }
+    return p;
+}
+
+/// The read-in-place rule: every OpImageRead whose function does not return it, and every call of a function that returns an
+/// OpImageRead's result (a read helper), is followed at once by an OpStore of that result to a Private or Function variable.
+/// Returns the reads and calls that break it; *checked counts those looked at
+size_t reads_out_of_place(const std::vector<u32>& code, size_t* checked) {
+    struct Op { spv::Op op; std::vector<u32> w; u32 function; };
+    std::vector<Op> ops;
+    std::map<u32, u32> variable_class;
+    u32 function{};
+    for (size_t at = 5; at < code.size();) {
+        const u32 count{code[at] >> 16};
+        if (count == 0 || at + count > code.size()) throw std::runtime_error("bad SPIR-V");
+        Op o{static_cast<spv::Op>(code[at] & 0xffff), std::vector<u32>(code.begin() + at + 1, code.begin() + at + count), 0};
+        if (o.op == spv::Op::OpFunction) function = o.w[1];
+        o.function = function;
+        if (o.op == spv::Op::OpVariable) variable_class[o.w[1]] = o.w[2];
+        if (o.op == spv::Op::OpFunctionEnd) function = 0;
+        ops.push_back(std::move(o));
+        at += count;
+    }
+    std::set<u32> reads, returned, helpers;
+    for (const Op& o : ops) {
+        if (o.op == spv::Op::OpImageRead) reads.insert(o.w[1]);
+        if (o.op == spv::Op::OpReturnValue && reads.contains(o.w[0])) returned.insert(o.w[0]), helpers.insert(o.function);
+    }
+    const auto stored_at_once{[&](size_t i, u32 result) {
+        if (i + 1 >= ops.size() || ops[i + 1].op != spv::Op::OpStore || ops[i + 1].w[1] != result) return false;
+        const auto it{variable_class.find(ops[i + 1].w[0])};
+        return it != variable_class.end() &&
+               (it->second == static_cast<u32>(spv::StorageClassPrivate) || it->second == static_cast<u32>(spv::StorageClassFunction));
+    }};
+    size_t bad{};
+    for (size_t i = 0; i < ops.size(); ++i) {
+        const Op& o{ops[i]};
+        const bool read{o.op == spv::Op::OpImageRead && !returned.contains(o.w[1])};
+        const bool call{o.op == spv::Op::OpFunctionCall && helpers.contains(o.w[2])};
+        if (!read && !call) continue;
+        ++*checked;
+        bad += !stored_at_once(i, o.w[1]);
+    }
+    return bad;
+}
+
+/// The barrier rule (TexOrder TO-03): every OpImageWrite, every atomic on an OpImageTexelPointer, and every call of a function doing
+/// one of them (a write or atomic helper), outside such helpers, has an OpMemoryBarrier with ImageMemory semantics before it in its
+/// block, with no image read, write, atomic or call between. A helper's own writes and atomics are ordered at its calls.
+/// Returns those that break it; *checked counts those looked at
+size_t writes_unfenced(const std::vector<u32>& code, size_t* checked) {
+    struct Op { spv::Op op; std::vector<u32> w; u32 function; };
+    std::vector<Op> ops;
+    std::map<u32, u32> constants;
+    std::set<u32> texel_pointers, entries;
+    u32 function{};
+    for (size_t at = 5; at < code.size();) {
+        const u32 count{code[at] >> 16};
+        if (count == 0 || at + count > code.size()) throw std::runtime_error("bad SPIR-V");
+        Op o{static_cast<spv::Op>(code[at] & 0xffff), std::vector<u32>(code.begin() + at + 1, code.begin() + at + count), 0};
+        if (o.op == spv::Op::OpFunction) function = o.w[1];
+        o.function = function;
+        if (o.op == spv::Op::OpConstant) constants[o.w[1]] = o.w[2];
+        if (o.op == spv::Op::OpImageTexelPointer) texel_pointers.insert(o.w[1]);
+        if (o.op == spv::Op::OpEntryPoint) entries.insert(o.w[1]);
+        if (o.op == spv::Op::OpFunctionEnd) function = 0;
+        ops.push_back(std::move(o));
+        at += count;
+    }
+    const auto image_atomic{[&](const Op& o) {
+        const u32 op{static_cast<u32>(o.op)};
+        if (op < static_cast<u32>(spv::Op::OpAtomicLoad) || op > static_cast<u32>(spv::Op::OpAtomicXor)) return false;
+        return texel_pointers.contains(o.op == spv::Op::OpAtomicStore ? o.w[0] : o.w[2]);
+    }};
+    std::set<u32> writers;   // (functions writing an image or taking an atomic on one, themselves or through a call)
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (const Op& o : ops) {
+            const bool writes{o.op == spv::Op::OpImageWrite || image_atomic(o) ||
+                              (o.op == spv::Op::OpFunctionCall && writers.contains(o.w[2]))};
+            if (writes && o.function && writers.insert(o.function).second) grew = true;
+        }
+    }
+    size_t bad{};
+    for (size_t i = 0; i < ops.size(); ++i) {
+        const Op& o{ops[i]};
+        if (!o.function || (writers.contains(o.function) && !entries.contains(o.function))) continue;
+        if (o.op != spv::Op::OpImageWrite && !image_atomic(o) && !(o.op == spv::Op::OpFunctionCall && writers.contains(o.w[2]))) continue;
+        ++*checked;
+        bool fenced{};
+        for (size_t j = i; j-- > 0 && ops[j].function == o.function;) {
+            const Op& p{ops[j]};
+            if (p.op == spv::Op::OpMemoryBarrier) {
+                const auto it{constants.find(p.w[1])};
+                if (it != constants.end() && (it->second & static_cast<u32>(spv::MemorySemanticsImageMemoryMask))) {
+                    fenced = true;
+                    break;
+                }
+            }
+            if (p.op == spv::Op::OpLabel || p.op == spv::Op::OpImageRead || p.op == spv::Op::OpImageWrite ||
+                p.op == spv::Op::OpFunctionCall || image_atomic(p))
+                break;
+        }
+        bad += !fenced;
+    }
+    return bad;
+}
+
+/// One module's entry point over lanes lanes after setup binds its buffers: its storage buffers' words and its texel views' elements
+std::pair<std::map<u32, std::vector<u32>>, std::map<std::pair<u32, u32>, std::vector<u32>>> run_lanes(
+    const std::vector<u32>& code, u32 lanes, const std::function<void(spirv_run::Machine&)>& setup) {
+    spirv_run::Machine m{code};
+    setup(m);
+    for (u32 l = 0; l < lanes; ++l) m.RunEntry({l / 64, 0, 0}, {l % 64, 0, 0});
+    std::map<std::pair<u32, u32>, std::vector<u32>> views;
+    for (const auto& [key, view] : m.texels) views[key] = view.elements;
+    return {m.storage, views};
+}
+
+void tex_read_order(const Profile& renderer) {
+    using Kind = SegEntry::Kind;
+    const bool bounds{Backend::SPIRV::fetch_bounds}, bounds_buffers{Backend::SPIRV::fetch_bounds_buffers};
+    Backend::SPIRV::fetch_bounds = Backend::SPIRV::fetch_bounds_buffers = true;   // (Apple's: mma_layout.h)
+    struct Made { std::string name; std::vector<u32> on, off; };
+    std::vector<Made> made;
+    const auto make{[&](const std::string& name, const std::function<void(Fixture&)>& build, const Profile& profile, const RuntimeInfo& rt) {
+        Fixture a, b;
+        build(a);
+        build(b);
+        made.push_back({name, emit(a, with_order(profile), rt), emit(b, profile, rt)});
+        save(name, made.back().on);
+        return made.size() - 1;
+    }};
+    const std::vector<SegEntry> texel_pieces{{Kind::TexBuf, 0, 3}, {Kind::ImgBuf, 0, 2}};
+    RuntimeInfo seg{};
+    seg.segmented = texel_pieces;
+    const Profile null_renderer{with_null(renderer)};
+    // (the image buffer program of NS4 and TO-01, whole and in pieces, without and with the NullShader bit)
+    const size_t texel{make("order-texel", build_texel_run, renderer, {})};
+    const size_t texel_seg{make("order-texel-seg", build_texel_run, renderer, seg)};
+    const size_t null_texel{make("order-null-texel", build_texel_run, null_renderer, {})};
+    const size_t null_texel_seg{make("order-null-texel-seg", build_texel_run, null_renderer, seg)};
+    // (every storage image type's read, write and atomic; fragment)
+    make("order-images", build_images, renderer, {});
+    make("order-null-images", build_images, null_renderer, {});
+    // (carrier codecs' element reads, whole and in pieces, without and with the bit)
+    Profile codecs{renderer};
+    codecs.support_texel_codecs = true;
+    const std::vector<SegEntry> codec_pieces{{Kind::TexBuf, 0, 3}, {Kind::ImgBuf, 0, 2}, {Kind::ImgBuf, 1, 4}};
+    std::vector<std::pair<size_t, TexelCodec>> codec_made;
+    for (const TexelCodec codec : {TexelCodec::Rgb8Unorm, TexelCodec::Rgb32Float}) {
+        RuntimeInfo rt{};
+        rt.texel_codecs = {{Kind::TexBuf, 0, codec}, {Kind::ImgBuf, 0, codec}, {Kind::ImgBuf, 1, codec}};
+        RuntimeInfo rt_seg{rt};
+        rt_seg.segmented = codec_pieces;
+        const auto program{[](Fixture& f) { build_texel_codec(f, 1); }};
+        const std::string name{TexelCodecName(codec)};
+        codec_made.push_back({make("order-codec-" + name, program, codecs, rt), codec});
+        codec_made.push_back({make("order-codecseg-" + name, program, codecs, rt_seg), codec});
+        codec_made.push_back({make("order-nullcodec-" + name, program, with_null(codecs), rt), codec});
+        codec_made.push_back({make("order-nullcodecseg-" + name, program, with_null(codecs), rt_seg), codec});
+    }
+    Backend::SPIRV::fetch_bounds = bounds;
+    Backend::SPIRV::fetch_bounds_buffers = bounds_buffers;
+    // 1. the rule: every read in place with the flag; the same programs without it break it (the reason the flag exists). A base
+    // tree's build (--base-tree, TEX_ORDER_BASE: a tree without the flag) emits the order- modules as its plain programs only for the
+    // set's sake: there the rule is not applied. A --source run against such a tree applies it, and fails
+#ifdef TEX_ORDER_BASE
+    constexpr bool rule{false};
+#else
+    constexpr bool rule{true};
+#endif
+    size_t checked{}, bad_total{}, off_checked{}, off_bad{}, fence_checked{}, fence_bad{}, fence_off_checked{}, fence_off_bad{};
+    for (const Made& m : made) {
+        size_t n{}, w{};
+        const size_t bad{reads_out_of_place(m.on, &n)};
+        const size_t unfenced{writes_unfenced(m.on, &w)};
+        checked += n, bad_total += bad, fence_checked += w, fence_bad += unfenced;
+        if (rule && n == 0) fail(m.name, "no image read or read helper call to check");
+        if (rule && bad) fail(m.name, std::to_string(bad) + " of " + std::to_string(n) + " image reads or read helper calls not stored at once");
+        if (rule && w == 0) fail(m.name, "no image write, image atomic or write helper call to check");
+        if (rule && unfenced)
+            fail(m.name, std::to_string(unfenced) + " of " + std::to_string(w) +
+                             " image writes, image atomics or write helper calls without an image memory barrier before them");
+        off_bad += reads_out_of_place(m.off, &off_checked);
+        fence_off_bad += writes_unfenced(m.off, &fence_off_checked);
+    }
+    if (rule && off_bad != off_checked) fail("order", "a module without the flag stores a read at once: the rule could not tell");
+    if (rule && fence_off_bad != fence_off_checked)
+        fail("order", "a module without the flag has an image memory barrier before a write: the rule could not tell");
+    if (!rule) std::printf("order: a base tree without the flag (TEX_ORDER_BASE): the read-in-place and barrier rules not applied\n");
+    // 2. the CPU runs: each module's results with the flag the same as without it, word for word
+    size_t runs{}, differ{};
+    const auto same{[&](const std::string& name, const Made& m, u32 lanes, const std::function<void(spirv_run::Machine&)>& setup) {
+        ++runs;
+        if (run_lanes(m.on, lanes, setup) != run_lanes(m.off, lanes, setup)) ++differ, fail(name, "the CPU run with the flag differs");
+    }};
+    std::mt19937 rng{0x7e40d3u};
+    std::vector<u32> texbuf(128), imgbuf(128);
+    for (u32& x : texbuf) x = static_cast<u32>(rng());
+    for (u32& x : imgbuf) x = static_cast<u32>(rng()) & 0x00ffffffu;
+    for (const auto& [index, pieces] : {std::pair<size_t, u32>{texel, 0}, {texel_seg, 1}, {null_texel, 0}, {null_texel_seg, 1}}) {
+        const bool null{index == null_texel || index == null_texel_seg};
+        for (const u32 presence : null ? std::vector<u32>{3, 2, 1, 0} : std::vector<u32>{~0u}) {
+            same(made[index].name, made[index], 128, [&, pieces, presence](spirv_run::Machine& m) {
+                m.storage[0].assign(128 * 4, 0);
+                if (presence != ~0u) {
+                    m.push.assign(Backend::SPIRV::PRESENCE_PUSH_OFFSET / 4 + 1, 0);
+                    m.push.back() = presence;
+                }
+                bind_view(m, 1, texbuf, 0xffffffffu, pieces ? 3 : 0);
+                bind_view(m, 2, imgbuf, 0xffffffffu, pieces ? 2 : 0);
+            });
+        }
+    }
+    for (const auto& [index, codec] : codec_made) {
+        const std::string& name{made[index].name};
+        const bool pieces{name.find("seg-") != std::string::npos}, null{name.find("null") != std::string::npos};
+        const u32 k{TexelCarrierElements(codec)}, top{element_max(codec)};
+        std::vector<u32> tex(100 * k), read(90 * k), written(110 * k, 0xa5a5a5a5u & top), colors(128 * 4);
+        for (u32& x : tex) x = static_cast<u32>(rng()) & top;
+        for (u32& x : read) x = static_cast<u32>(rng()) & top;
+        for (u32& x : colors) x = static_cast<u32>(rng());
+        for (const u32 presence : null ? std::vector<u32>{7, 0, 1} : std::vector<u32>{~0u}) {
+            same(name, made[index], 128, [&, pieces, presence, top](spirv_run::Machine& m) {
+                m.storage[0].assign(128 * 12, 0);
+                m.storage[1] = colors;
+                if (presence != ~0u) {
+                    m.push.assign(Backend::SPIRV::PRESENCE_PUSH_OFFSET / 4 + 1, 0);
+                    m.push.back() = presence;
+                }
+                bind_view(m, 2, tex, top, pieces ? 3 : 0);
+                bind_view(m, 3, read, top, pieces ? 2 : 0);
+                bind_view(m, 4, written, top, pieces ? 4 : 0);
+            });
+        }
+    }
+    // 3. a program with no image read: the flag alone changes nothing
+    Fixture a, b;
+    build_storage_run(a);
+    build_storage_run(b);
+    if (emit(a, with_order(renderer), {}) != emit(b, renderer, {})) fail("order", "the flag changed a program with no image read");
+    std::printf("order: %zu modules with Profile::materialize_image_reads: %zu of %zu image reads and read helper calls stored at once, "
+                "%zu of %zu image writes, atomics and write helper calls after an image memory barrier; without the flag the same "
+                "programs leave %zu of %zu reads in place to SPIRV-Cross and %zu of %zu writes without a barrier; %zu CPU runs, %zu "
+                "differ from the module without the flag\n", made.size(), checked - bad_total, checked, fence_checked - fence_bad,
+                fence_checked, off_bad, off_checked, fence_off_bad, fence_off_checked, runs, differ);
+}
 #endif
 
 }  // namespace
@@ -2437,6 +2697,7 @@ int main(int argc, char** argv) {
 #ifdef NULL_SHADER
         null_shader(renderer, native_fadd, narrow, argc == 3 ? argv[2] : nullptr);
         msl_arrayptr(renderer, narrow);
+        tex_read_order(renderer);
 #endif
 #endif
     } catch (const std::exception& e) {

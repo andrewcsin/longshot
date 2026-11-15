@@ -88,6 +88,9 @@ python -I scripts/forge.py pr review 12 (--approve | --comment | --request-chang
   what changed, so the description stays the PR as it is now and the comments keep the history. With `--comment` only,
   it only comments.
 - `pr edit` and `pr update` warn when a PR marked ready no longer passes the check: `pr wip` it if it needs more work.
+- To edit the description as it is on the forge: `pr view 12 --body > pr.md` prints it alone, exactly as stored, then
+  `pr update 12 --body-file pr.md --comment "..."` puts it back. `pr view 12 --json` gives the PR's fields (state, WIP,
+  head and base commits, author, labels, description, times) to a script.
 - Take your PR out of WIP yourself (`pr ready`) as soon as it is complete: a WIP PR isn't reviewed, so it waits until
   you do. Forgejo shows a WIP PR as not mergeable, whether or not it needs a rebase.
 
@@ -128,7 +131,7 @@ Pick the verdict by what the review asks for:
 
 ```
 python -I scripts/forge.py pr list [--mine] [--state open|closed|all]
-python -I scripts/forge.py pr view 12 [--comments]
+python -I scripts/forge.py pr view 12 [--comments | --body | --json]   --body: the description alone, to a file
 python -I scripts/forge.py pr comment 12 "Tested on an RX 6700 XT: fixed."   (or --body-file F)
 python -I scripts/forge.py pr comment 12 --body-file result.md --attach main.png pr.png   with pictures
 python -I scripts/forge.py pr checkout 12                         its head as the bookmark (jj) or branch (git) pr/12

@@ -17,7 +17,7 @@ Standard library only (Windows and Linux), so any agent can use it; people may p
                                   [--inline F.json] [--at PATH:LINE TEXT]...   a review, with comments on lines of the diff
     python -I scripts/forge.py pr status N                          WIP or ready, the checklist, reviews, last comments
     python -I scripts/forge.py pr list [--mine] [--state open|closed|all]
-    python -I scripts/forge.py pr view N [--comments]
+    python -I scripts/forge.py pr view N [--comments | --body | --json]   --body: the description alone, as stored
     python -I scripts/forge.py pr checkout N                       its head as the local branch pr/N
 
     python -I scripts/forge.py issue list [--state open|closed|all] [--label L]
@@ -821,6 +821,31 @@ def cmd_pr_status(args):
                                     text if len(text) <= 100 else text[:99] + "..."))
 
 
+def print_raw(text):
+    """text exactly as it is: into a file or a pipe, its UTF-8 bytes (CRLF stays CRLF, where Windows' text mode would
+    double the CR); on a console, through its encoding"""
+    out = sys.stdout
+    if hasattr(out, "buffer") and not out.isatty():
+        out.flush()
+        out.buffer.write(text.encode("utf-8"))
+        out.buffer.flush()
+    else:
+        out.write(text)
+
+
+def pr_json(p):
+    """The fields a script reads off a pull request, named as pr view --json prints them"""
+    head, base = p.get("head") or {}, p.get("base") or {}
+    return {"number": p["number"], "title": p["title"],
+            "state": "merged" if p.get("merged") else p["state"], "wip": desc.is_draft(p["title"], p.get("draft")),
+            "author": p["user"]["login"], "head": {"ref": head.get("ref"), "sha": head.get("sha"),
+                                                   "label": head.get("label")},
+            "base": {"ref": base.get("ref"), "sha": base.get("sha")}, "merge_base": p.get("merge_base"),
+            "mergeable": p.get("mergeable"), "labels": [l["name"] for l in p.get("labels") or []],
+            "body": p.get("body") or "", "created_at": p.get("created_at"), "updated_at": p.get("updated_at"),
+            "closed_at": p.get("closed_at"), "merged_at": p.get("merged_at"), "html_url": p.get("html_url")}
+
+
 def cmd_pr(args):
     commands = {"ready": cmd_pr_ready, "wip": cmd_pr_wip, "edit": cmd_pr_edit, "update": cmd_pr_update,
                 "status": cmd_pr_status, "review": cmd_pr_review}
@@ -877,6 +902,10 @@ def cmd_pr(args):
             print("no pull requests")
     elif args.action == "view":
         p = get_pr(args.number)
+        if args.body:
+            return print_raw(p.get("body") or "")
+        if args.json:
+            return print(json.dumps(pr_json(p), indent=2, ensure_ascii=False))
         state = "merged" if p.get("merged") else ("work in progress" if p["state"] == "open" and desc.is_draft(
             p["title"], p.get("draft")) else p["state"])
         print("#%d %s\n%s, by %s: %s -> %s, %s\n%s\n\n%s" % (
@@ -1040,7 +1069,12 @@ def main(argv=None):
     s.add_argument("--state", choices=["open", "closed", "all"], default="open")
     s = pr.add_parser("view", help="the title, state and description")
     s.add_argument("number", type=int)
-    s.add_argument("--comments", action="store_true", help="the comments too")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--comments", action="store_true", help="the comments too")
+    g.add_argument("--body", action="store_true",
+                   help="only the description, exactly as stored (to edit it: pr view N --body > F, pr edit N --body-file F)")
+    g.add_argument("--json", action="store_true", help="its number, title, state, WIP, refs, commits, author, labels, "
+                   "description and times, as JSON")
     s = pr.add_parser("checkout", help="its head as the local bookmark (jj) or branch (git) pr/N")
     s.add_argument("number", type=int)
 

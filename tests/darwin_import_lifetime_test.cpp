@@ -219,6 +219,15 @@ static uint32_t generation = ~0u;
 static ImportHolds import_holds;
 static thread_local bool import_cooling;
 static thread_local VkResult import_result = VK_SUCCESS;
+// (macOS) the refused-import memory and what it is keyed on: the host's backing generation (import_backing), the hardware's
+// page memory_init aligns to (darwin_hardware_page: 16 KiB, also under Rosetta) and the frame it counts in
+static ImportRefusals import_refusals;
+static thread_local const char* import_step = "";
+static uint64_t backing_generation = 1, hardware_page = 16384, frame_no = 1;
+static uint64_t import_backing(uint64_t, uint64_t) { return backing_generation; }
+static thread_local uint64_t import_backing_seen, import_given_back_seen;
+static uint64_t darwin_hardware_page() { return hardware_page; }
+static uint64_t texture_frame_no() { return frame_no; }
 static int failures;
 static std::atomic<int64_t> memsync_lock_wait_ns{0}, memsync_part_ns[3]{};
 static std::mutex bg_mu;
@@ -289,7 +298,7 @@ static void clean() {
 static void reset() {
     clean(); mem_rec_value = 7; mem_completed = 0; generation = ~0u; ++host_generation;
     host_pools = {{base, 2 * chunk_bytes}}; guest_pools.clear();
-    import_holds.rows.clear(); events.clear(); table_pending.clear(); table_defer = false;
+    import_holds.rows.clear(); import_refusals = {}; events.clear(); table_pending.clear(); table_defer = false;
     std::fill(page_storage.begin(), page_storage.end(), 0);
     query_failure = pin_failure = commit_failure = reserved = watched = noaccess = zero_address = requirements_oversize = wrong_types = wait_failure = false;
     view_bind_failure = false;
@@ -429,9 +438,35 @@ static void failures_unwind() {
     two.reset(); check(pins.empty() && pin_calls == unpin_calls, "duplicate pin balance");
     check(!darwin_pin_backing({base + 4096, base + 8192}) && !darwin_pin_backing({window - 16384, window + 16384}),
           "unaligned or out-of-window backing accepted");
-    reset(); host_page = driver_alignment = 4096; check(memory_init(), "4 KiB host route"); admit();
-    Pool subpage; check(import_pool(base + 4096, base + 8192, subpage), "4 KiB view inside shared backing");
-    release(subpage); clean(); host_page = driver_alignment = 16384;
+    reset(); host_page = driver_alignment = 4096;
+    check(memory_init() && align == 16384, "Rosetta route (4 KiB process and driver pages, 16 KiB hardware): not 16 KiB imports");
+    admit();
+    Pool subpage; check(import_pool(base + 4096, base + 8192, subpage) && subpage.lo == base && subpage.hi == base + 16384,
+                        "a 4 KiB view's import did not cover its whole hardware page");
+    release(subpage); clean();
+    reset(); hardware_page = 4096; check(memory_init() && align == 4096, "4 KiB host route"); admit();
+    Pool small; check(import_pool(base + 4096, base + 8192, small), "4 KiB view inside shared backing");
+    release(small); clean(); host_page = driver_alignment = 16384; hardware_page = 16384;
+}
+
+// (macOS, run #29) A refused import reaches the driver once: asks over the same backing are answered from memory, counted
+// once a frame, until the host changes the backing (or, for lack of memory, gives an import back)
+static void refusals_remembered() {
+    reset(); admit();
+    const auto asks = [] { size_t n = 0; for (const auto& e : events) n += std::string(e) == "allocate"; return n; };
+    const size_t a0 = asks();
+    allocation_failure = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    Pool p; check(!import_pool(base, base + chunk_bytes, p) && !import_cooling && asks() == a0 + 1, "the first refusal was not the driver's");
+    for (frame_no = 2; frame_no < 12; frame_no++)
+        for (int i = 0; i < 100; i++) { Pool q; check(!import_pool(base, base + chunk_bytes, q) && import_cooling, "asked the driver again"); }
+    check(asks() == a0 + 1 && import_refusals.held == 1000 && import_refusals.held_frames == 10, "asked again, or not counted once a frame");
+    check(import_refusals.rows.size() == 1 && !std::strcmp(import_refusals.rows.begin()->second.step, "vkAllocateMemory over the host pages") &&
+          import_refusals.rows.begin()->second.result == VK_ERROR_OUT_OF_DEVICE_MEMORY, "refusal not remembered with its reason");
+    st_retired_imports_freed++;   // (lack of memory: an import given back since: asked again, refused again)
+    { Pool q; check(!import_pool(base, base + chunk_bytes, q) && !import_cooling && asks() == a0 + 2, "memory given back: not asked"); }
+    backing_generation++; allocation_failure = VK_SUCCESS;   // (the host replaced pages there: asked again, imported)
+    { Pool q; check(import_pool(base, base + chunk_bytes, q) && import_refusals.rows.empty(), "a changed backing was not asked again"); release(q); }
+    clean(); frame_no = 1;
 }
 
 static void valid_small_views() {
@@ -615,6 +650,9 @@ static void run(bool leave_process_owned, const char* only) {
     }
 #endif
     raw_lifetime_topology(); shared_owner_consumer(); retained_sources(); failures_unwind(); valid_small_views();
+#if HAVE_DARWIN_IMPORTS
+    refusals_remembered();
+#endif
 #if HAVE_ADMISSION
     spare_backing_view();
     spare_backing_cross(false); spare_backing_cross(true); spare_backing_overlap(); spare_view_failure(); background_epoch();

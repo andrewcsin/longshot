@@ -54,6 +54,10 @@
 #include "mem_account.h"
 #include <atomic>
 #include <unordered_set>
+#if defined(__APPLE__)
+#include "darwin_import.h"
+#include <mach/vm_page_size.h>
+#endif
 #ifdef __linux__
 #include <cerrno>
 #include <dlfcn.h>
@@ -73,6 +77,9 @@
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
+#if defined(__APPLE__)
+extern uint64_t st_retired_imports_freed;   // (imports given back to the driver: retired_imports_give_back, below)
+#endif
 namespace {
 
 // Every raw imported-buffer destruction goes through here, including unpublished allocation rollback.
@@ -227,22 +234,46 @@ bool alias_dirty = false;   // (pools_mu) work that may reach the live imports (
 bool alias_conflict(uint64_t lo, uint64_t hi, VkDeviceMemory same = VK_NULL_HANDLE);   // (with the retirement queues, below)
 bool seg_overlaps(uint64_t lo, uint64_t hi);   // ([lo, hi) over a segmented domain: SegMem, with the admission's state below)
 bool admitting = false;     // (pools_mu) memory_admit makes its plan: pool_lookup's guard does not refuse the planner's own growth
-ImportHolds import_holds;          // (a failed import is not tried again for ImportHolds::kGapMs)
+ImportHolds import_holds;          // (issue 218: a failed import is not tried again for ImportHolds::kGapMs; macOS: import_refusals)
 std::mutex import_holds_mu;
 thread_local bool import_cooling = false;
 thread_local VkResult import_result = VK_SUCCESS;
+#if defined(__APPLE__)
+ImportRefusals import_refusals;    // (import_holds_mu) macOS: refused imports, asked again only once their backing changed
+thread_local const char* import_step = "";   // (the call that refused the import import_result is from)
+/// The page the hardware maps (vm_kernel_page_size): 16 KiB on Apple Silicon, also under Rosetta, where the process's is 4 KiB
+uint64_t darwin_hardware_page() { return vm_kernel_page_size; }
+#endif
 
 int64_t import_now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+#if defined(__APPLE__)
+/// What a refusal of [lo, hi) depends on, read before the import is asked (a change during the attempt counts as one)
+uint64_t import_backing(uint64_t lo, uint64_t hi) { return host->guest_backing_generation(lo, hi); }
+thread_local uint64_t import_backing_seen = 0, import_given_back_seen = 0;   // (import_on_hold's reads: a refusal's key)
+#endif
 bool import_on_hold(uint64_t lo, uint64_t hi) {
+#if defined(__APPLE__)
+    import_step = "";
+    import_backing_seen = import_backing(lo, hi), import_given_back_seen = st_retired_imports_freed;
+    std::lock_guard lk(import_holds_mu);
+    import_cooling = !import_refusals.allow(lo, hi, import_backing_seen, import_given_back_seen, texture_frame_no());
+#else
     std::lock_guard lk(import_holds_mu);
     import_cooling = !import_holds.allow(lo, hi, import_now_ms());
+#endif
     return import_cooling;
 }
 void import_remember_failure(uint64_t lo, uint64_t hi) {
     std::lock_guard lk(import_holds_mu);
+#if defined(__APPLE__)
+    // (no step named: import_pool's own size check, the one refusal before the darwin_* calls, which name theirs)
+    import_refusals.refuse(lo, hi, import_backing_seen, import_given_back_seen, (int32_t)import_result,
+                           *import_step ? import_step : "the device's allocation/buffer limit");
+#else
     import_holds.deny_for(lo, hi, import_now_ms());
+#endif
 }
 
 constexpr VkBufferUsageFlags kUsage =
@@ -280,15 +311,15 @@ std::shared_ptr<DarwinImportBacking> darwin_pin_backing(darwin_import::Range ran
     darwin_import::Range checked;
     if (!darwin_import::rounded(range.lo, range.hi, align, host->guest_size(), checked) ||
         checked.lo != range.lo || checked.hi != range.hi || range.hi - range.lo > max_import_size) {
-        import_result = VK_ERROR_MEMORY_MAP_FAILED;
+        import_step = "the backing's geometry", import_result = VK_ERROR_MEMORY_MAP_FAILED;
         return {};
     }
     std::shared_ptr<DarwinImportBacking> b;
     try { b = std::make_shared<DarwinImportBacking>(); }
-    catch (const std::bad_alloc&) { import_result = VK_ERROR_OUT_OF_HOST_MEMORY; return {}; }
+    catch (const std::bad_alloc&) { import_step = "the backing's record", import_result = VK_ERROR_OUT_OF_HOST_MEMORY; return {}; }
     b->lo = range.lo, b->hi = range.hi;
     if (!host->guest_import_pin || !host->guest_import_unpin || host->guest_import_pin(range.lo, range.hi) != 1) {
-        import_result = VK_ERROR_MEMORY_MAP_FAILED;
+        import_step = "the host's pin", import_result = VK_ERROR_MEMORY_MAP_FAILED;
         return {};
     }
     b->pinned = true;
@@ -297,10 +328,11 @@ std::shared_ptr<DarwinImportBacking> darwin_pin_backing(darwin_import::Range ran
 
 bool darwin_allocate_backing(DarwinImportBacking& b, uint32_t buffer_types) {
     if (!darwin_import_commit(b.lo, b.hi)) {
-        import_result = VK_ERROR_MEMORY_MAP_FAILED;
+        import_step = "the host's commit", import_result = VK_ERROR_MEMORY_MAP_FAILED;
         return false;
     }
     VkMemoryHostPointerPropertiesEXT hp{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+    import_step = "vkGetMemoryHostPointerPropertiesEXT";
     import_result = vkGetMemoryHostPointerPropertiesEXT(dev.device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
                                                        host->guest_base() + b.lo, &hp);
     if (import_result != VK_SUCCESS) return false;
@@ -311,7 +343,7 @@ bool darwin_allocate_backing(DarwinImportBacking& b, uint32_t buffer_types) {
             break;
         }
     if (b.type == UINT32_MAX) {
-        import_result = VK_ERROR_FEATURE_NOT_PRESENT;
+        import_step = "no host-visible coherent memory type", import_result = VK_ERROR_FEATURE_NOT_PRESENT;
         return false;
     }
     VkMemoryAllocateFlagsInfo flags{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
@@ -323,6 +355,7 @@ bool darwin_allocate_backing(DarwinImportBacking& b, uint32_t buffer_types) {
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.pNext = &im, ai.allocationSize = b.hi - b.lo, ai.memoryTypeIndex = b.type;
     VkDeviceMemory memory = VK_NULL_HANDLE;
+    import_step = "vkAllocateMemory over the host pages";
     import_result = vkAllocateMemory(dev.device, &ai, nullptr, &memory);
     if (import_result != VK_SUCCESS) return false;   // The output of a failed allocation is not an owned handle.
     b.memory = memory;
@@ -331,7 +364,7 @@ bool darwin_allocate_backing(DarwinImportBacking& b, uint32_t buffer_types) {
 
 bool darwin_import_view(uint64_t lo, uint64_t hi, Pool& p, std::shared_ptr<DarwinImportBacking> b, bool extend_unallocated = false) {
     if (!b || !b->pinned || lo < b->lo || hi > b->hi || hi <= lo || p.buffer || p.memory) {
-        import_result = VK_ERROR_MEMORY_MAP_FAILED;
+        import_step = "the view's range", import_result = VK_ERROR_MEMORY_MAP_FAILED;
         return false;
     }
     VkExternalMemoryBufferCreateInfo eb{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
@@ -339,6 +372,7 @@ bool darwin_import_view(uint64_t lo, uint64_t hi, Pool& p, std::shared_ptr<Darwi
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.pNext = &eb, bi.size = hi - lo, bi.usage = kUsage;
     VkBuffer buffer = VK_NULL_HANDLE;
+    import_step = "vkCreateBuffer";
     import_result = vkCreateBuffer(dev.device, &bi, nullptr, &buffer);
     if (import_result != VK_SUCCESS) return false;
     DarwinImportView view;
@@ -349,7 +383,7 @@ bool darwin_import_view(uint64_t lo, uint64_t hi, Pool& p, std::shared_ptr<Darwi
     if (extend_unallocated && !b->memory && req.size > b->hi - lo) {
         darwin_import::Range full;
         if (req.size > UINT64_MAX - lo || !darwin_import::rounded(b->lo, lo + req.size, align, host->guest_size(), full)) {
-            import_result = VK_ERROR_MEMORY_MAP_FAILED;
+            import_step = "the enlarged backing's geometry", import_result = VK_ERROR_MEMORY_MAP_FAILED;
             return false;
         }
         auto enlarged = darwin_pin_backing(full);
@@ -360,17 +394,18 @@ bool darwin_import_view(uint64_t lo, uint64_t hi, Pool& p, std::shared_ptr<Darwi
     const uint64_t offset = lo - b->lo;
     if (!req.alignment || offset % req.alignment || req.size < hi - lo || req.size > b->hi - lo ||
         (b->memory && !(req.memoryTypeBits & (1u << b->type)))) {
-        import_result = VK_ERROR_MEMORY_MAP_FAILED;
+        import_step = "the buffer's requirements", import_result = VK_ERROR_MEMORY_MAP_FAILED;
         return false;
     }
     if (!b->memory && !darwin_allocate_backing(*b, req.memoryTypeBits)) return false;
+    import_step = "vkBindBufferMemory";
     import_result = vkBindBufferMemory(dev.device, buffer, b->memory, offset);
     if (import_result != VK_SUCCESS) return false;
     VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
     da.buffer = buffer;
     const VkDeviceAddress address = vkGetBufferDeviceAddress(dev.device, &da);
     if (!address) {
-        import_result = VK_ERROR_UNKNOWN;
+        import_step = "vkGetBufferDeviceAddress", import_result = VK_ERROR_UNKNOWN;
         return false;
     }
     p.lo = lo, p.hi = hi, p.buffer = buffer, p.memory = b->memory, p.address = address;
@@ -381,7 +416,7 @@ bool darwin_import_view(uint64_t lo, uint64_t hi, Pool& p, std::shared_ptr<Darwi
 bool darwin_import_pool(uint64_t lo, uint64_t hi, Pool& p) {
     darwin_import::Range backing;
     if (!darwin_import::rounded(lo, hi, align, host->guest_size(), backing)) {
-        import_result = VK_ERROR_MEMORY_MAP_FAILED;
+        import_step = "the import's geometry", import_result = VK_ERROR_MEMORY_MAP_FAILED;
         return false;
     }
     auto b = darwin_pin_backing(backing);
@@ -605,7 +640,9 @@ bool import_dma_buf(uint64_t lo, uint64_t hi, Pool& p) {
 bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {
     import_cooling = false;
     import_result = VK_SUCCESS;
-    if (import_on_hold(lo, hi)) return false;   // (tried recently and failed: not again until the hold ends)
+    // (macOS: refused before over this backing: not asked again until the host changes its pages, or, for lack of memory,
+    // gives an import back: import_on_hold's ImportRefusals. Elsewhere: tried recently and failed: not until the hold ends)
+    if (import_on_hold(lo, hi)) return false;
     if (hi <= lo || hi - lo > max_import_size) {
         logf("vk: import %#llx..%#llx exceeds the device's allocation/buffer limit", (unsigned long long)lo,
              (unsigned long long)hi);
@@ -984,13 +1021,19 @@ bool memory_init() {
 #if defined(__APPLE__)
     SYSTEM_INFO system{};
     GetSystemInfo(&system);
-    align = std::max<uint64_t>(align, system.dwPageSize);
-    if (!align || (align & (align - 1)) || max_import_size < align) return false;
+    // (the hardware's page too: under Rosetta MoltenVK and the process say 4 KiB, but the GPU maps 16 KiB pages, and an
+    // import edge inside one shares it with guest bytes the import does not own: reports/2026-11-14-rosetta-import.md)
+    align = darwin_import::alignment(align, system.dwPageSize, darwin_hardware_page());
+    if (!align || max_import_size < align) return false;
     // (MoltenVK: two host imports of the same bytes read stale data in one submission; one memory's several views do not)
     alias_isolation = true;
-#endif
+    logf("vk: guest memory imported in place (alignment %llu%s)%s", (unsigned long long)align,
+         system.dwPageSize < align ? ", the hardware's page: this process's pages are smaller (Rosetta)" : "",
+         "; one memory per guest byte in each handoff epoch (memory_admit)");
+#else
     logf("vk: guest memory imported in place (alignment %llu)%s", (unsigned long long)align,
          alias_isolation ? "; one memory per guest byte in each handoff epoch (memory_admit)" : "");
+#endif
     return true;
 }
 
@@ -4441,18 +4484,33 @@ std::map<uint64_t, Pool>::iterator import_planned(uint64_t ask_lo, uint64_t ask_
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         static double total_ms;
         static int n, logged;
+#if defined(__APPLE__)
+        // (macOS: an ask answered from import_refusals reached no driver: not an import, not counted; a refusal says so)
+        if (import_cooling) continue;
+        total_ms += ms, n++;
+        if ((ms >= 2.0 && logged++ < 200) || n % 256 == 0)
+            logf("vk: pool %#llx+%#llx %s in %.1f ms as %#llx..%#llx (%d imports, %.0f ms in all)", (unsigned long long)ask_lo,
+                 (unsigned long long)(ask_hi - ask_lo), ok ? "imported" : "refused", ms, (unsigned long long)pl.lo,
+                 (unsigned long long)pl.hi, n, total_ms);
+#else
         total_ms += ms, n++;
         if ((ms >= 2.0 && logged++ < 200) || n % 256 == 0)
             logf("vk: pool %#llx+%#llx imported in %.1f ms as %#llx..%#llx (%d imports, %.0f ms in all)", (unsigned long long)ask_lo,
                  (unsigned long long)(ask_hi - ask_lo), ms, (unsigned long long)pl.lo, (unsigned long long)pl.hi, n, total_ms);
+#endif
     }
     if (!ok) {
         if (!import_cooling && failures++ < 16) {
+#if defined(__APPLE__)
+            logf("vk: pool %#llx+%#llx not imported (VkResult %d at %s; asked again once its backing changes)",
+                 (unsigned long long)ask_lo, (unsigned long long)(ask_hi - ask_lo), (int)import_result, import_step);
+#else
             if (import_result != VK_SUCCESS)
                 logf("vk: pool %#llx+%#llx not imported (VkResult %d)", (unsigned long long)ask_lo, (unsigned long long)(ask_hi - ask_lo),
                      (int)import_result);
             else
                 logf("vk: pool %#llx+%#llx not imported", (unsigned long long)ask_lo, (unsigned long long)(ask_hi - ask_lo));
+#endif
         }
         return imported.end();
     }
@@ -8896,5 +8954,25 @@ void memory_capture_peek(int64_t* pages, int64_t* pools) {
         if (std::find(seen.begin(), seen.end(), key) == seen.end()) seen.push_back(key);
     }
     *pools = (int64_t)seen.size();
+}
+/// (macOS) The refused imports, with the frame statistics (every `frames` presents): how many ranges are remembered, and since
+/// the last report how many were refused, asked again after their backing changed, and held a frame (each range once a
+/// frame, however many bindings asked). Nothing when nothing changed. Elsewhere import_holds' timed holds stand (no report)
+void memory_import_refusal_report(double frames) {
+#if defined(__APPLE__)
+    static int64_t l_refused, l_retried, l_held, l_frames;
+    std::lock_guard lk(import_holds_mu);
+    const ImportRefusals& r = import_refusals;
+    if (r.refused == l_refused && r.retried == l_retried && r.held == l_held && r.rows.empty()) return;
+    uint64_t bytes = 0;
+    for (const auto& [range, row] : r.rows) (void)row, bytes += range.second - range.first;
+    logf("vk: imports refused: %zu ranges remembered (%llu MB); since the last report %lld refused, %lld asked again after "
+         "their backing changed; a frame: %.1f ranges held, %.1f bindings answered from memory", r.rows.size(),
+         (unsigned long long)(bytes >> 20), (long long)(r.refused - l_refused), (long long)(r.retried - l_retried),
+         (r.held_frames - l_frames) / frames, (r.held - l_held) / frames);
+    l_refused = r.refused, l_retried = r.retried, l_held = r.held, l_frames = r.held_frames;
+#else
+    (void)frames;
+#endif
 }
 } // namespace mkwvk

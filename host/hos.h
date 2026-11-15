@@ -91,6 +91,7 @@ int hos_mem_region(uint64_t addr, uint64_t size);      /* (hos_mem.c) the contro
    GPU memory lifetime. Every successful pin, duplicates included, is balanced. */
 int hos_posix_guest_import_pin(uint64_t lo, uint64_t hi);
 void hos_posix_guest_import_unpin(uint64_t lo, uint64_t hi);
+uint64_t hos_posix_guest_backing_generation(uint64_t lo, uint64_t hi);
 int hos_posix_guest_discard(void *p, size_t n);
 void hos_posix_guest_watch_mark(void);
 #endif

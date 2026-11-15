@@ -1,6 +1,10 @@
 /* Canonical Darwin guest backing and diagnostic watches. Link into the host
    executable ONLY; darwin_mem.c and the Win32 shim may also live in dylibs.
-   Guest ownership remains 4 KiB; these watch states describe native host pages.
+   Guest ownership remains 4 KiB; these watch states, protections and pins use
+   the hardware's page (darwin_mem_hardware_page: 16 KiB natively and under
+   Rosetta, whose process pages are 4 KiB): a 16 KiB page with a 4 KiB part
+   replaced or reprotected cannot be imported by the GPU (RI-01,
+   reports/2026-11-14-rosetta-import.md), so Rosetta keeps arm64's geometry.
    No renderer callback is made while holding the ownership mutex. */
 #if defined(__APPLE__)
 #include "darwin_mem.h"
@@ -22,6 +26,19 @@ typedef struct ImportPin {
     struct ImportPin *next;
 } ImportPin;
 static ImportPin *pins;
+
+/* The backing generation (hos_posix_guest_backing_generation): a lazy counter per 2 MiB cell of the window, set from one
+   clock whenever memory_mu's holder replaces pages there (a discard's remap) or changes their protection. Address space
+   only (8 bytes a cell, 2 MiB of it for 512 GiB); read without the lock. */
+enum { BACKING_CELL_SHIFT = 21 };
+static uint64_t *backing_cells, backing_clock;
+static size_t backing_count;
+static void backing_changed(uintptr_t lo, uintptr_t hi) {   /* memory_mu held; host addresses inside the window */
+    if (hi <= lo) return;
+    const uint64_t now = ++backing_clock;
+    for (size_t c = (lo - guest_base) >> BACKING_CELL_SHIFT; c <= (hi - 1 - guest_base) >> BACKING_CELL_SHIFT; c++)
+        __atomic_store_n(&backing_cells[c], now, __ATOMIC_RELEASE);
+}
 
 /* A lazy byte per native page costs address space, not a resident 512 GiB
    ledger. Touched watch states never move or disappear, including in a signal.
@@ -89,23 +106,32 @@ static int covered(uintptr_t lo, uintptr_t hi, int writable) {
 void *hos_posix_guest_reserve(void *addr, size_t size) {
     pthread_mutex_lock(&memory_mu);
     if (ready) { pthread_mutex_unlock(&memory_mu); errno = EEXIST; return MAP_FAILED; }
-    const size_t page = (size_t)getpagesize();
+    const size_t page = darwin_mem_hardware_page();
     if (!addr || !size || (page != 4096 && page != 16384) || ((uintptr_t)addr & (page - 1)) ||
         (size & (page - 1)) || size > UINTPTR_MAX - (uintptr_t)addr) {
         pthread_mutex_unlock(&memory_mu); errno = EINVAL; return MAP_FAILED;
     }
     unsigned char *states = mmap(NULL, size / page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (states == MAP_FAILED) { pthread_mutex_unlock(&memory_mu); return MAP_FAILED; }
+    const size_t cells = ((size - 1) >> BACKING_CELL_SHIFT) + 1;
+    uint64_t *backing = mmap(NULL, cells * sizeof *backing, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (backing == MAP_FAILED) {
+        const int err = errno;
+        munmap(states, size / page);
+        pthread_mutex_unlock(&memory_mu); errno = err; return MAP_FAILED;
+    }
     void *p = darwin_mem_map(addr, size, PROT_READ | PROT_WRITE);
     if (p == MAP_FAILED) {
         const int err = errno;
         munmap(states, size / page);
+        munmap(backing, cells * sizeof *backing);
         pthread_mutex_unlock(&memory_mu); errno = err; return MAP_FAILED;
     }
     guest_base = (uintptr_t)p;
     guest_end = guest_base + size;
     host_page = page;
     watch_state = states;
+    backing_cells = backing, backing_count = cells;
     __atomic_store_n(&ready, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&memory_mu);
     return p;
@@ -155,6 +181,16 @@ void hos_posix_guest_import_unpin(uint64_t lo, uint64_t hi) {
     errno = EINVAL;
 }
 
+uint64_t hos_posix_guest_backing_generation(uint64_t lo, uint64_t hi) {
+    if (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE) || hi <= lo || hi > guest_end - guest_base) return UINT64_MAX;
+    uint64_t newest = 0;
+    for (size_t c = lo >> BACKING_CELL_SHIFT; c <= (hi - 1) >> BACKING_CELL_SHIFT && c < backing_count; c++) {
+        const uint64_t g = __atomic_load_n(&backing_cells[c], __ATOMIC_ACQUIRE);
+        if (g > newest) newest = g;
+    }
+    return newest;
+}
+
 static int unwatch_for_write(uintptr_t lo, uintptr_t hi) {
     const unsigned n = __atomic_load_n(&watch_count, __ATOMIC_ACQUIRE);
     for (unsigned i = 0; i < n; i++) {
@@ -190,6 +226,7 @@ int hos_posix_guest_discard(void *addr, size_t size) {
        Zeroing pinned bytes is distinct from replacing their memory object. */
     const int result = imported ? (memset(addr, 0, size), 0) : darwin_mem_discard(addr, size);
     if (!result) mark_written(lo, size);
+    if (!result && !imported) backing_changed(lo, hi);
     pthread_mutex_unlock(&memory_mu);
     return result;
 }
@@ -247,6 +284,7 @@ int hos_posix_guest_protect(void *addr, size_t size, int protect, int *old) {
         }
     }
     if (!result && old) *old = prior;
+    if (!result) backing_changed(lo, hi);
     pthread_mutex_unlock(&memory_mu);
     if (result) errno = err;
     return result;

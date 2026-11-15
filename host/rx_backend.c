@@ -582,7 +582,7 @@ static const MkwVkHost vk_host = {
     game_menu_rows,   /* (version 48, longshot: the game's Insert menu rows, game/menu/) */
 #if defined(__APPLE__)
     hos_darwin_vulkan_library, hos_darwin_vulkan_extensions,
-    hos_posix_guest_import_pin, hos_posix_guest_import_unpin,
+    hos_posix_guest_import_pin, hos_posix_guest_import_unpin, hos_posix_guest_backing_generation,
 #endif
 };
 

@@ -10,6 +10,9 @@
 //   depth-seg:   the same with the texture buffer bound as 3 pieces (RuntimeInfo::segmented): each fetch a call to a helper
 //   depth-arith: CHAIN_ARITH levels of x = ((x ^ a_k) * 0x01000193) + b_k
 //   depth-call:  (written with Sirit, not the back end) CHAIN_CALL calls x = f(x), f(v) = (v * 0x01000193) ^ 0x9e3779b9
+//   depth-combine, depth-dead: (written word by word) CHAIN_CALL calls of a pure function returning a uvec2 whose two scalar
+//                extracts SPIRV-Cross reads once (reports/2026-11-14-msl-depth2.md, build_pair_chain): the first model counted two
+//                reads (a temporary) and missed both chains
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -231,6 +234,113 @@ std::vector<u32> build_call_chain() {
     return m;
 }
 
+/// The vector chains, written word by word like build_call_chain (binding 0: out, uint words), each level a call of a pure
+/// DontInline function returning a uvec2 and both of its scalar extracts, which a first model of SPIRV-Cross counted as two reads
+/// (a temporary). SPIRV-Cross reads the call once: in depth-combine the extracts rebuild the uvec2 in an OpCompositeConstruct,
+/// printed as one swizzle of the call (build_composite_combiner, spirv_glsl.cpp 12342-12425), uint2(chain_pair(uint2(...)));
+/// in depth-dead the .y extract is never used, so never printed, chain_split(chain_split(...).x).x
+///   depth-combine: c = g(c), g(v) = uvec2((v.x * 0x01000193) ^ 0x9e3779b9, v.y ^ v.x), c0 = (x0, lane); out = c.x ^ c.y
+///   depth-dead:    x = h(x).x, h(v) = uvec2((v * 0x01000193) ^ 0x9e3779b9, v + 1); out = x
+std::vector<u32> build_pair_chain(bool combine) {
+    std::vector<u32> m{spv::MagicNumber, 0x00010300u, 0, 0, 0};
+    const auto op{[&m](spv::Op op, std::initializer_list<u32> words, const std::vector<u32>& tail = {}) {
+        m.push_back(static_cast<u32>((1 + words.size() + tail.size()) << 16) | static_cast<u32>(op));
+        m.insert(m.end(), words.begin(), words.end());
+        m.insert(m.end(), tail.begin(), tail.end());
+    }};
+    enum : u32 { Void = 1, U32, UVec2, UVec3, Runtime, Block, BlockPtr, WordPtr, InputPtr, Out, LocalId, Zero, One, Prime, Golden,
+                 FType, MainType, F, V, FLabel, A, B, C, D, E, R, Main, MainLabel, Loaded, Lane, First };
+    const u32 argument{combine ? u32{UVec2} : u32{U32}};
+    op(spv::OpCapability, {spv::CapabilityShader});
+    op(spv::OpMemoryModel, {spv::AddressingModelLogical, spv::MemoryModelGLSL450});
+    op(spv::OpEntryPoint, {spv::ExecutionModelGLCompute, Main}, [] {
+        std::vector<u32> w{literal("main")};
+        w.push_back(LocalId);
+        return w;
+    }());
+    op(spv::OpExecutionMode, {Main, spv::ExecutionModeLocalSize, kLanes, 1, 1});
+    op(spv::OpName, {F}, literal(combine ? "chain_pair" : "chain_split"));
+    op(spv::OpDecorate, {Runtime, spv::DecorationArrayStride, 4});
+    op(spv::OpDecorate, {Block, spv::DecorationBlock});
+    op(spv::OpMemberDecorate, {Block, 0, spv::DecorationOffset, 0});
+    op(spv::OpDecorate, {Out, spv::DecorationDescriptorSet, 0});
+    op(spv::OpDecorate, {Out, spv::DecorationBinding, 0});
+    op(spv::OpDecorate, {LocalId, spv::DecorationBuiltIn, spv::BuiltInLocalInvocationId});
+    op(spv::OpTypeVoid, {Void});
+    op(spv::OpTypeInt, {U32, 32, 0});
+    op(spv::OpTypeVector, {UVec2, U32, 2});
+    op(spv::OpTypeVector, {UVec3, U32, 3});
+    op(spv::OpTypeRuntimeArray, {Runtime, U32});
+    op(spv::OpTypeStruct, {Block, Runtime});
+    op(spv::OpTypePointer, {BlockPtr, spv::StorageClassStorageBuffer, Block});
+    op(spv::OpTypePointer, {WordPtr, spv::StorageClassStorageBuffer, U32});
+    op(spv::OpTypePointer, {InputPtr, spv::StorageClassInput, UVec3});
+    op(spv::OpTypeFunction, {FType, UVec2, argument});
+    op(spv::OpTypeFunction, {MainType, Void});
+    op(spv::OpConstant, {U32, Zero, 0});
+    op(spv::OpConstant, {U32, One, 1});
+    op(spv::OpConstant, {U32, Prime, 0x01000193u});
+    op(spv::OpConstant, {U32, Golden, 0x9e3779b9u});
+    op(spv::OpVariable, {BlockPtr, Out, spv::StorageClassStorageBuffer});
+    op(spv::OpVariable, {InputPtr, LocalId, spv::StorageClassInput});
+    op(spv::OpFunction, {UVec2, F, spv::FunctionControlDontInlineMask, FType});
+    op(spv::OpFunctionParameter, {argument, V});
+    op(spv::OpLabel, {FLabel});
+    if (combine) {
+        op(spv::OpCompositeExtract, {U32, A, V, 0});
+        op(spv::OpCompositeExtract, {U32, B, V, 1});
+        op(spv::OpIMul, {U32, C, A, Prime});
+        op(spv::OpBitwiseXor, {U32, D, C, Golden});
+        op(spv::OpBitwiseXor, {U32, E, B, A});
+    } else {
+        op(spv::OpIMul, {U32, C, V, Prime});
+        op(spv::OpBitwiseXor, {U32, D, C, Golden});
+        op(spv::OpIAdd, {U32, E, V, One});
+    }
+    op(spv::OpCompositeConstruct, {UVec2, R, D, E});
+    op(spv::OpReturnValue, {R});
+    op(spv::OpFunctionEnd, {});
+    op(spv::OpFunction, {Void, Main, spv::FunctionControlMaskNone, MainType});
+    op(spv::OpLabel, {MainLabel});
+    op(spv::OpLoad, {UVec3, Loaded, LocalId});
+    op(spv::OpCompositeExtract, {U32, Lane, Loaded, 0});
+    u32 next{First};
+    u32 x{next++};   // (the chain's value)
+    op(spv::OpIMul, {U32, x, Lane, Golden});
+    if (combine) {
+        const u32 c{next++};
+        op(spv::OpCompositeConstruct, {UVec2, c, x, Lane});
+        x = c;
+    }
+    for (u32 k = 0; k < CHAIN_CALL; ++k) {
+        const u32 call{next++}, ex{next++}, ey{next++};
+        op(spv::OpFunctionCall, {UVec2, call, F, x});
+        op(spv::OpCompositeExtract, {U32, ex, call, 0});
+        op(spv::OpCompositeExtract, {U32, ey, call, 1});   // (depth-dead: never used)
+        if (combine) {
+            const u32 c{next++};
+            op(spv::OpCompositeConstruct, {UVec2, c, ex, ey});
+            x = c;
+        } else {
+            x = ex;
+        }
+    }
+    if (combine) {
+        const u32 a{next++}, b{next++}, o{next++};
+        op(spv::OpCompositeExtract, {U32, a, x, 0});
+        op(spv::OpCompositeExtract, {U32, b, x, 1});
+        op(spv::OpBitwiseXor, {U32, o, a, b});
+        x = o;
+    }
+    const u32 pointer{next++};
+    op(spv::OpAccessChain, {WordPtr, pointer, Out, Zero, Lane});
+    op(spv::OpStore, {pointer, x});
+    op(spv::OpReturn, {});
+    op(spv::OpFunctionEnd, {});
+    m[3] = next;
+    return m;
+}
+
 void save(const std::string& name, const std::vector<u32>& words) {
     std::ofstream file(out_dir / name, std::ios::binary);
     file.write(reinterpret_cast<const char*>(words.data()), static_cast<std::streamsize>(words.size() * sizeof(u32)));
@@ -251,8 +361,16 @@ std::vector<u32> reference(const std::string& name, const std::vector<u32>& t) {
     std::vector<u32> out(kLanes);
     for (u32 lane = 0; lane < kLanes; ++lane) {
         u32 x{lane * 0x9e3779b9u};
-        if (name == "depth-call") {
+        if (name == "depth-call" || name == "depth-dead") {
             for (u32 k = 0; k < CHAIN_CALL; ++k) x = (x * 0x01000193u) ^ 0x9e3779b9u;
+        } else if (name == "depth-combine") {
+            u32 y{lane};
+            for (u32 k = 0; k < CHAIN_CALL; ++k) {
+                const u32 nx{(x * 0x01000193u) ^ 0x9e3779b9u};
+                y ^= x;
+                x = nx;
+            }
+            x ^= y;
         } else if (name == "depth-arith") {
             for (u32 k = 0; k < CHAIN_ARITH; ++k) x = ((x ^ key_a(k)) * 0x01000193u) + key_b(k);
         } else {
@@ -267,7 +385,7 @@ std::vector<u32> run(const std::string& name, const std::vector<u32>& code, cons
                      size_t* steps) {
     spirv_run::Machine m{code};
     m.storage[0].assign(kLanes, 0);
-    if (name != "depth-call" && name != "depth-arith") {
+    if (name == "depth-plain" || name == "depth-seg") {
         if (pieces) {
             u32 at{};
             for (u32 j = 0; j < kPieces.size(); ++j) {
@@ -335,15 +453,20 @@ int main(int argc, char** argv) {
         program("depth-plain", chain(true, false), false, t);
         program("depth-seg", chain(true, true), true, t);
         program("depth-arith", chain(false, false), false, t);
-        program("depth-call", [](bool bound) {
-            std::vector<u32> code{build_call_chain()};
+        const auto words{[](std::function<std::vector<u32>()> build) {
+            return [build](bool bound) {
+                std::vector<u32> code{build()};
 #ifdef MSL_DEPTH
-            if (bound) Backend::SPIRV::BoundForwardedDepth(code);
+                if (bound) Backend::SPIRV::BoundForwardedDepth(code);
 #else
-            (void)bound;
+                (void)bound;
 #endif
-            return code;
-        }, false, t);
+                return code;
+            };
+        }};
+        program("depth-call", words(build_call_chain), false, t);
+        program("depth-combine", words([] { return build_pair_chain(true); }), false, t);
+        program("depth-dead", words([] { return build_pair_chain(false); }), false, t);
         std::printf("PROBE out_binding=0 texbuf_binding=1 local_size_x=%u workgroups=1 texels=%u pieces=%u,%u,%u table_format=R32_SFLOAT "
                     "chain_texel=%u chain_arith=%u chain_call=%u\n", kLanes, kTexels, kPieces[0], kPieces[1], kPieces[2],
                     CHAIN_TEXEL, CHAIN_ARITH, CHAIN_CALL);

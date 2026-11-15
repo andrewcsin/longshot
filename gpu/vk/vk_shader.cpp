@@ -1802,9 +1802,10 @@ uint64_t translator_stamp() {
         add(&image_reads, sizeof image_reads);
     }
     // (longshot) and the nesting bound for MoltenVK (make_profile, msl_depth.h): only then, as the f16 word, so that other GPUs
-    // keep their caches
+    // keep their caches. "msl2": the model counts only the reads SPIRV-Cross certainly makes (msl_depth.cpp), so programs cached
+    // under the first model's "msld", which missed chains through vector extracts, are translated again
     if (profile().bound_forwarded_depth) {
-        const uint32_t msl_depth = 0x6d736c64u;   // ("msld")
+        const uint32_t msl_depth = 0x6d736c32u;   // ("msl2")
         add(&msl_depth, sizeof msl_depth);
     }
     // (RX_VK_GP_, not RX_VK_GP: that took RX_VK_GPL with it, which changes no translation, and switching the stage libraries on

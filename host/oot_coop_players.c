@@ -645,10 +645,10 @@ static void equipment_probe(Ctx *c, uint64_t eu, const char *who) {
    the kinds (the table read from the image: Weapon 0, SubWeapon 1, ThirdWeapon 2, Sheath 3, Quiver 4, Bow 5, Shield 6, ArmorHead 7,
    ArmorUpper 8, ArmorLower 9, ArmorHand 10, Tool 11, SubTool 12, Accessory1 to 4, Extra 17) make the tunic ArmorUpper, the boots
    ArmorLower and the mask ArmorHead. A piece lives in one of 13 armour links, each of one kind (the game's table, in the
-   image: link 0 and 1 are ArmorUpper's, 2 ArmorLower's, 5 and 6 ArmorHead's); the game's own "no tunic" removes link 1. */
+   image: link 1 is ArmorUpper's, 2 ArmorLower's, 0 ArmorHead's as seen in a game); the game's own "no tunic" removes link 1. */
 static const unsigned outfit_kind[3] = {8, 9, 7};
-static const uint8_t armour_link_kind[13] = {8, 8, 9, 10, 3, 7, 7, 4, 13, 14, 15, 17, 16};
-static const unsigned outfit_link[3] = {1, 2, 5};   /* where a piece of each part is removed when none is seen (a request still waiting) */
+static const uint8_t armour_link_kind[13] = {7, 8, 9, 10, 3, 7, 7, 4, 13, 14, 15, 17, 16};   /* (link 0 is ArmorHead's in a game: a mask landed there, as the player's own does) */
+static const unsigned outfit_link[3] = {1, 2, 0};   /* where a piece of each part is removed when none is seen (a request still waiting) */
 static const struct { const OutfitName *names; size_t n; } outfit_parts[3] = {
     {outfit_tunics, sizeof outfit_tunics / sizeof outfit_tunics[0]}, {outfit_boots, sizeof outfit_boots / sizeof outfit_boots[0]},
     {outfit_masks, sizeof outfit_masks / sizeof outfit_masks[0]}};

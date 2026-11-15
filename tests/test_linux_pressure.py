@@ -139,7 +139,10 @@ def main():
     cache_h = (ROOT / "gpu/vk/vk_progcache.h").read_text(encoding="utf-8")
     header = (ROOT / "gpu/vk/vk_shader.h").read_text(encoding="utf-8")
 
-    structs = "\n".join(block(header, m) + ";" for m in ("struct Stage {", "struct Program {"))
+    # (a back end with segmented variants: Program::seg is vk_shader.h's SegSig over runtime_info.h's SegEntry, which the
+    # fixture's global prelude stands in for, as tests/test_program_cache_one_variant.py's does)
+    seg = "struct SegSig {" in header
+    structs = "\n".join(block(header, m) + ";" for m in (("struct SegSig {",) if seg else ()) + ("struct Stage {", "struct Program {"))
     structs += "\n" + block(cache_h, "struct DiskRecord {") + ";"
     functions = "\n".join(block(shader, m) for m in ("uint64_t answers_hash(", "bool answers_fit("))
     functions += "\n" + block(cache, "void idx_put(")
@@ -158,8 +161,12 @@ def main():
         folder = Path(tmp).resolve()
         (folder / "cache_types.inc").write_text(structs, encoding="utf-8")
         (folder / "cache_functions.inc").write_text(functions, encoding="utf-8")
+        (folder / "seg_prelude.h").write_text(
+            "#pragma once\n#include <compare>\n#include <cstdint>\nnamespace Shader { struct SegEntry { uint8_t kind; uint16_t desc; "
+            "uint8_t pieces; auto operator<=>(const SegEntry&) const = default; }; }\n", encoding="utf-8")
         exe = folder / "linux-pressure-test.exe"
         subprocess.run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS",
+                        *(["-include", str(folder / "seg_prelude.h")] if seg else []),
                         "-I" + str(folder), str(ROOT / "tests/linux_pressure_test.cpp"), "-o", str(exe)],
                        check=True, cwd=folder)
         subprocess.run([str(exe), str(folder)], check=True, timeout=30)

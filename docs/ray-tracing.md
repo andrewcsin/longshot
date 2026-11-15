@@ -505,7 +505,7 @@ started with one.
 The game keeps its local lights (lamps, torches, the fairy) in one list that every lit draw is given: the first storage block of the
 vertex stage, 16 bytes of header, then records of 96 bytes (its colour, one over its range, where it is, where it points, its kind, a
 number; 100 is the fairy). The layout was found by JayDeGoodz (pull request #815). `vk_rt_lights.cpp` reads it once a frame, at the first
-depth pre-pass draw that has it, so no pass of its own runs over the draws; `rt_lights_policy.h` decodes it (with no Vulkan in it, so
+draw into the scene's targets that has it, so no pass of its own runs over the draws; `rt_lights_policy.h` decodes it (with no Vulkan in it, so
 `tests/test_rt_lights.py` runs it on invented blocks) and refuses a block that is not the list, or a record that is not a lamp (not
 finite, no colour, a range of nothing, a kind other than 0 and 2). A pass takes the frame's list with `rt::lights(cmd)`: a storage
 buffer of 64 lamps at most, uploaded when the list changed, laid out as `shaders/rt_lights.glsl` declares it. Nothing uses it yet:

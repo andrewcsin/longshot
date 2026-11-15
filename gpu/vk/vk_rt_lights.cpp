@@ -1,7 +1,7 @@
 // The game's local lights (lamps, torches, the fairy) for the ray tracing passes (docs/ray-tracing.md, Local lights). The game gives every
 // lit draw a list of them in one storage block (the vertex stage's first: rt_lights_policy.h has its layout, found by JayDeGoodz in pull
-// request #815, whose capture of it this takes over). It is read here once a frame, at the first depth pre-pass draw that has it, which
-// scene_note_draw is told of anyway: no pass of its own over the draws. The decoded lamps are kept; rt::lights(cmd) hands the frame's
+// request #815, whose capture of it this takes over). It is read here once a frame, at the first draw into the scene's targets that has
+// it: no pass of its own over the draws. The decoded lamps are kept; rt::lights(cmd) hands the frame's
 // list to a pass as a GPU buffer (shaders/rt_lights.glsl), uploaded when it changed.
 // RX_VK_RT_LIGHTS=1: the capture, on its own (no acceleration structures, no other part needed). RX_VK_RT_LIGHTS_LOG=<n>: every n-th frame
 // with a list, one `vk: rt: lights:` line with the count and the first lamps. Off, the draw hook is one load (lights_on).
@@ -31,6 +31,7 @@ struct State {
     std::atomic<uint64_t> done{~0ull};   // (the frame whose list was read, or whose attempts were used up: the draws after it return at once)
     uint64_t tries_frame = ~0ull;
     uint32_t tries = 0;                  // (blocks refused so far this frame)
+    uint64_t refused_addr = 0, refused_size = 0;   // (the last block refused this frame: the draws after it that have the same one return at once)
     uint64_t frame = ~0ull;              // (the frame of `lamps`)
     std::vector<rt_lights::Lamp> lamps;
     uint64_t version = 0;                // (counts changes of `lamps`)
@@ -47,7 +48,7 @@ State& st() {
     return s;
 }
 
-constexpr uint32_t kTries = 8;   // (blocks a frame may be refused before the capture gives up on the frame: the first draws of the pre-pass may be given another storage block)
+constexpr uint32_t kTries = 64;   // (different blocks a frame may be refused before the capture gives up on the frame: some of the scene's draws are given another storage block)
 
 void log_lamps(const State& S, uint64_t frame) {
     char line[768];
@@ -69,25 +70,27 @@ void lights_note_draw(const NvnState& s, const Program& p, uint32_t colours, VkF
     State& S = st();
     const uint64_t now = texture_frame_no();
     if (S.done.load(std::memory_order_relaxed) == now) return;
-    // (the scene's depth pre-pass: the scene's colour target and D32F, depth tested and written, no colour stored. The lit draws are given the
-    // list too, but the pre-pass comes first and is the draw scene_note_draw takes the geometry from)
+    // (any draw into the scene's targets, the scene's colour and D32F: the pre-pass's draws and the lit ones are given the list alike, and the
+    // block's own shape says whether it is the list (rt_lights_policy.h). Which of a draw's stages stores colour, and whether it writes depth,
+    // do not tell: the pre-pass's programs store a colour the pipeline masks off, and the lit draws only test the depth)
+    (void)p;
     if (!colours || colour_format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || depth_format != VK_FORMAT_D32_SFLOAT) return;
-    if (!s.ds.dt || !s.ds.dw || s.raster_discard) return;
-    for (const Stage& stage : p.stages)
-        if (stage.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && stage.info.stores_frag_color[0]) return;
+    if (s.raster_discard) return;
     const nvn_p_bind_buf& list = s.ssbo[0][rt_lights::kBlock];
     if (!list.addr) return;
     std::lock_guard lk(S.mu);
     if (S.done.load(std::memory_order_relaxed) == now) return;
-    if (S.tries_frame != now) S.tries_frame = now, S.tries = 0;
+    if (S.tries_frame != now) S.tries_frame = now, S.tries = 0, S.refused_addr = 0, S.refused_size = 0;
+    if (list.addr == S.refused_addr && list.size == S.refused_size) return;   // (the block the last draw had, refused already)
     std::vector<rt_lights::Lamp> found;
     const bool is_list = rt_lights::capture(
         settings(), list.addr, list.size, [](uint64_t at, void* to, uint64_t n) { return memory_read_as_submitted(at, to, n); }, found);
     if (!is_list) {
+        S.refused_addr = list.addr, S.refused_size = list.size;
         if (++S.tries >= kTries) S.done.store(now, std::memory_order_relaxed);
         if (!S.told_refused && S.tries >= kTries) {
             S.told_refused = true;
-            logf("vk: rt: lights: frame %llu: the first %u pre-pass draws' storage block 0 is not the game's lamp list (last: %llu bytes)",
+            logf("vk: rt: lights: frame %llu: %u different storage blocks of the scene's draws are not the game's lamp list (last: %llu bytes)",
                  (unsigned long long)now, kTries, (unsigned long long)list.size);
         }
         return;

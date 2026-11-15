@@ -1,5 +1,5 @@
 """Temporary profile storage and actual nn::fs mount/path routing, without game data.
-Run with --mutation links|hardlinks|ticket|mount to remove one guard; the same test must fail.
+Run with --mutation links|hardlinks|ticket|mount|notes to remove one guard; the same test must fail.
 """
 import argparse
 import hashlib
@@ -118,6 +118,9 @@ int main(int argc, char **argv) {
         puts(coop_profile_root());
     } else if (!strcmp(argv[2], "safe")) {
         return coop_profile_path_safe(argv[4]) ? 0 : 12;
+    } else if (!strcmp(argv[2], "note")) {   /* what a refused (or accepted) copy tells the player: the Co-op tab's save note */
+        const int ok = coop_profile_prepare();
+        printf("%d|%s\n", ok, coop_profile_note());
     } else return 2;
     return 0;
 }
@@ -133,7 +136,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
     p.add_argument("--source-root", type=Path, default=ROOT)
-    p.add_argument("--mutation", choices=["links", "hardlinks", "ticket", "mount"])
+    p.add_argument("--mutation", choices=["links", "hardlinks", "ticket", "mount", "notes"])
     a = p.parse_args()
     root = a.source_root
     fs = (root / "host/nn_fs.c").read_text()
@@ -157,6 +160,9 @@ def main():
         source = source.replace(" || memcmp(want, got, 32)", "")
     elif a.mutation == "mount":
         actual = actual.replace("return p[0] ? p : hos_user_dir;", "(void)p; return hos_user_dir;")
+    elif a.mutation == "notes":   # a refused copy tells the player nothing
+        source = source.replace('snprintf(note, sizeof note, "Copy refused: %s.", why);', "(void)why;")
+        assert source != (root / "host/coop_profile.c").read_text()
     with tempfile.TemporaryDirectory(prefix="coop-profile-") as t:
         tmp = Path(t)
         c = tmp / "profile.c"
@@ -237,7 +243,61 @@ def main():
         run("prepare")
         assert hashes(user / "save") == before
         assert not (user / "cache").exists() and not (user / "temp").exists()
-        print("PASS: copy/restart/return, original byte hashes, private keys excluded, tampered/one-use/crash tickets, all user mounts, links and traversal")
+
+        # What the player is told. A refused copy says why on the Co-op tab's own line (coop_profile_note, host/coop_menu.c save_note), so the
+        # two presses never end in silence: a link or junction, a file with two names, the 16-copy limit, a save too big for the kept copies, too
+        # many files, a coop-sessions that is not a folder. Each case is a fresh user folder with its own copy of the save.
+        def fresh(name):
+            u = tmp / name
+            shutil.copytree(user / "save", u / "save")
+            return u
+
+        def note(u):
+            r = subprocess.run([str(exe), str(u), "note"], capture_output=True, text=True)
+            assert r.returncode == 0, (u, r.returncode, r.stdout, r.stderr)
+            ok, _, text = r.stdout.strip().partition("|")
+            return int(ok), text
+
+        def refused(u, *words):
+            ok, text = note(u)
+            assert ok == 0 and text.startswith("Copy refused: ") and all(w in text for w in words), (u.name, ok, text, words)
+            assert len(text) <= 72, (u.name, len(text), text)   # the tab's note line shows about 73 characters, then "..." (a window picture of the Windows game)
+            assert not any((u / "coop-sessions").glob("*/*")) if (u / "coop-sessions").is_dir() else True   # nothing was copied
+
+        ok, text = note(fresh("note-good"))
+        assert ok == 1 and text.startswith("Copy ready"), (ok, text)
+        u = fresh("note-link")
+        if os.name != "nt":
+            (u / "save/profile/slot_00/escape").symlink_to(outside, target_is_directory=True)
+        else:
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(u / "save/profile/slot_00/escape"), str(outside)], check=True, capture_output=True)
+        refused(u, "link", "junction")
+        u = fresh("note-two-names")
+        os.link(u / "save/profile/slot_00/progress.sav", u / "save/profile/slot_00/second-name.sav")
+        refused(u, "two names")
+        for kept, expect in ((15, 1), (16, 0)):
+            u = fresh("note-kept-%d" % kept)
+            for i in range(kept):
+                (u / "coop-sessions" / ("%032x" % i)).mkdir(parents=True)
+            if expect:
+                ok, text = note(u)
+                assert ok == 1 and text.startswith("Copy ready"), (kept, ok, text)
+            else:
+                refused(u, "16")
+        u = fresh("note-big-copies")   # 33 MiB: the original and the working copy together are over the kept copies' 64 MiB
+        (u / "save/profile/big.sav").write_bytes(bytes(33 * 1024 * 1024))
+        refused(u, "64 MiB")
+        u = fresh("note-big-file")
+        (u / "save/profile/big.sav").write_bytes(bytes(65 * 1024 * 1024))
+        refused(u, "64 MiB")
+        u = fresh("note-many")
+        for i in range(4097):
+            (u / "save/profile/slot_00" / ("f%04d.sav" % i)).write_bytes(b"")
+        refused(u, "4096")
+        u = fresh("note-store")
+        (u / "coop-sessions").write_bytes(b"not a folder")
+        refused(u, "coop-sessions")
+        print("PASS: copy/restart/return, original byte hashes, private keys excluded, tampered/one-use/crash tickets, all user mounts, links and traversal, and a reason on the Co-op tab for every refused copy")
 
 
 if __name__ == "__main__":

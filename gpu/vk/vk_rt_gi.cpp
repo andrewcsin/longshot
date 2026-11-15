@@ -781,7 +781,7 @@ void capture(VkCommandBuffer cmd, State& k, Texture* color, uint32_t level, uint
             {(int32_t)k.width, (int32_t)k.height}, t.debug >= 0 ? 1 : 2, std::max(t.debug, 0), 1.0f,
             t.debug == 3 ? t.history : t.debug == 5 ? 0.05f : 0.5f};
         w.run(cmd, k.apply, k.width, k.height, &pc, sizeof pc);
-        texture_written(color, "rt gi");
+        texture_written(color);   // (no reason: the lit draw that drew it noted its page map, under the ParLock or in the dry pass; this hook holds no ParLock)
     }
     full_barrier(cmd);
 }

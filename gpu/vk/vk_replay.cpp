@@ -1982,7 +1982,16 @@ void split_part(VkCommandBuffer& cmd) {
 // that, Castle Town's market and eight other places showed no black frame on 3 to 8 threads; the Kakariko walk was not run
 // again, so it stays off. On a 9950X3D the replay's wall time in the market goes from 10.9 ms a frame to 7.75 on 3 threads.
 int par_threads() {
-    static const int n = std::clamp(getenv("RX_VK_PARALLEL") ? atoi(getenv("RX_VK_PARALLEL")) : 0, 0, 8);
+    // (longshot-rt) Not with ray tracing on (vk_rt.h): its parts record in the stream's order (the frame's captures, the scene's
+    // top level, the lit draws' sets), which segments recorded out of order would break
+    static const int n = [] {
+        const int want = std::clamp(getenv("RX_VK_PARALLEL") ? atoi(getenv("RX_VK_PARALLEL")) : 0, 0, 8);
+        if (want > 1 && rt::on()) {
+            logf("vk: parallel replay off (RX_VK_PARALLEL=%d): ray tracing records in the stream's order", want);
+            return 0;
+        }
+        return want;
+    }();
     return n;
 }
 struct ParPool {

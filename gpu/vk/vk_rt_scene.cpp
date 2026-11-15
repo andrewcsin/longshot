@@ -396,6 +396,8 @@ struct State {
     std::unordered_map<uint32_t, uint32_t> tex_slot;       // (by texture id: the slot its mean is in)
     std::vector<MeanJob> mean_jobs;
     std::vector<GroundJob> ground_jobs;
+    GroundJob ground_known{};    // (the ground's albedo array and its ids' layers, one for every patch: from the first lit
+    bool ground_seen = false;    // draw that samples the array, c47fca91e9571382's; most patches' programs sample the map alone)
     std::unordered_map<uint32_t, uint32_t> ground_slot;   // (by a terrain patch's map's texture id: its material's slot)
     VkPipeline ground = VK_NULL_HANDLE;
     VkPipelineLayout ground_layout = VK_NULL_HANDLE;
@@ -914,7 +916,7 @@ void ground_material(State& S, const NvnState& s, const Stage& fs) {
     static const bool on = env_int("RX_VK_RT_GROUND_MATERIAL", 1) != 0;
     GroundJob j{};
     const uint32_t map = on ? ground_map(s, fs, &j.map, &j.map_view, &j.map_has_view) : 0;
-    if (!map || S.ground_slot.count(map) || !(fs.info.constant_buffer_mask & (1u << 8))) return;
+    if (!map || S.ground_slot.count(map)) return;
     bool found = false;
     for (const auto& td : fs.info.texture_descriptors) {
         if (td.type != Shader::TextureType::ColorArray2D) continue;
@@ -930,18 +932,37 @@ void ground_material(State& S, const NvnState& s, const Stage& fs) {
         j.albedo = nt, j.albedo_view = nv, j.albedo_has_view = has_view, found = true;
         break;
     }
-    if (!found || S.materials_next >= kMaterials) return;
-    const uint32_t used = fs.info.constant_buffer_used_sizes[8];
-    for (uint32_t id = 0; id < 124; id++) {
-        const uint32_t at = 168 + 16 * id;
-        if (at + 4 > used) break;
-        const uint32_t w = stage_cbuf_word(s, fs, 8, at);
-        float f;
-        std::memcpy(&f, &w, 4);
-        const uint32_t layer = std::isfinite(f) ? (uint32_t)std::clamp(std::nearbyint(f), 0.0f, 255.0f) : 0;
-        j.table[id >> 2] |= layer << ((id & 3) * 8);
+    if (found && (fs.info.constant_buffer_mask & (1u << 8))) {
+        const uint32_t used = fs.info.constant_buffer_used_sizes[8];
+        std::memset(j.table, 0, sizeof j.table);
+        for (uint32_t id = 0; id < 124; id++) {
+            const uint32_t at = 168 + 16 * id;
+            if (at + 4 > used) break;
+            const uint32_t w = stage_cbuf_word(s, fs, 8, at);
+            float f;
+            std::memcpy(&f, &w, 4);
+            const uint32_t layer = std::isfinite(f) ? (uint32_t)std::clamp(std::nearbyint(f), 0.0f, 255.0f) : 0;
+            j.table[id >> 2] |= layer << ((id & 3) * 8);
+        }
+        if (!S.ground_seen) {
+            S.ground_known = j, S.ground_seen = true;
+            logf("vk: rt scene: the ground's albedo array and its layers found (program's map #%u)", map);
+        }
+    } else {
+        if (!S.ground_seen) return;
+        const GroundJob mine = j;
+        j = S.ground_known;
+        j.map = mine.map, j.map_view = mine.map_view, j.map_has_view = mine.map_has_view;
     }
+    if (S.materials_next >= kMaterials) return;
+    const uint32_t used = fs.info.constant_buffer_used_sizes[8];
     j.slot = S.materials_next++;
+    if (S.ground_slot.size() < 4) {   // (what the first maps' ids are taken to be)
+        char line[600];
+        int n = snprintf(line, sizeof line, "vk: rt scene: ground material slot %u, map #%u, buffer 8 used %u bytes, layers of ids 0-31:", j.slot, map, used);
+        for (uint32_t id = 0; id < 32 && n < 560; id++) n += snprintf(line + n, sizeof line - n, " %u", (j.table[id >> 2] >> ((id & 3) * 8)) & 0xff);
+        logf("%s", line);
+    }
     S.ground_slot[map] = j.slot;
     S.ground_jobs.push_back(j);
 }
@@ -1971,7 +1992,10 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         t.mask = kOpaque, t.ccw = ccw, t.cascade = cascade;   // (the ground is solid, whatever its fragment stage fades)
         holes_note(s, p, t.c);
         for (const Stage& st : p.stages)
-            if (st.nvn_stage == 1) t.ground = ground_map(s, st);
+            if (st.nvn_stage == 1) {
+                t.ground = ground_map(s, st);
+                if (!lit) ground_material(S, s, st);   // (its record, once the array is known: by the map alone)
+            }
         S.notes.push_back(t);
         return leave(R_TAKEN);
     }
@@ -2774,10 +2798,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         if (!micromaps.empty()) {
             for (size_t i = 0; i < micromaps.size(); i++) micromaps[i].pUsageCounts = &micromap_usage[i];
             full_barrier(cmd, "barrier (rt scene: before the micromaps)");
+            ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (the build records into cmd itself, not through vk_work.h: what this thread recorded reaches cmd first)
             mm_build(cmd, (uint32_t)micromaps.size(), micromaps.data());
             note_work();
         }
         full_barrier(cmd, "barrier (rt scene: before the bottom levels)");   // (the mirrors' syncs, the game's own writes of its buffers)
+        ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (the build records into cmd itself, not through vk_work.h: what this thread recorded reaches cmd first)
         as_build(cmd, (uint32_t)infos.size(), infos.data(), ranges.data());
         note_work();
         S.st_tris += tris;
@@ -2840,6 +2866,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     VkAccelerationStructureBuildRangeInfoKHR tr{};
     tr.primitiveCount = count;
     const VkAccelerationStructureBuildRangeInfoKHR* trp = &tr;
+    ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (the build records into cmd itself, not through vk_work.h: what this thread recorded reaches cmd first)
     as_build(cmd, 1, &ti, &trp);
     note_work();
     full_barrier(cmd, "barrier (rt scene: the top level built)");

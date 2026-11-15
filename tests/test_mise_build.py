@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN = "python3 -I nx2/make_game.py \"$@\""
+RUN_WIN = "powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts/run-vk.ps1 -Window -Graceful \"$@\""
 
 
 class MiseBuildTest(unittest.TestCase):
@@ -29,7 +30,7 @@ class MiseBuildTest(unittest.TestCase):
             "build-dev": ("python3 -I nx2/build.py --standalone --jobs 4 \"$@\"", True),
             "build-fast": ("RX_HOT_OPT=O1 python3 -I nx2/build.py --standalone --jobs 8 \"$@\"", True),
             "packs": ("python3 -I scripts/dev_packs.py \"$@\"", True),
-            "run-win": ("powershell -File scripts/run-vk.ps1 -Window \"$@\"", False),
+            "run-win": (RUN_WIN, False),
         }
         for name, (run, needs_deps) in expected.items():
             with self.subTest(task=name):
@@ -40,6 +41,46 @@ class MiseBuildTest(unittest.TestCase):
         self.assertEqual(tasks["setup"]["depends"], ["build-deps"])
         self.assertIn("never for measurements or releases", tasks["build-fast"]["description"])
         self.assertIn("Windows-only", tasks["run-win"]["description"])
+
+    def test_windows_tooling_and_graceful_launcher(self):
+        """Run-win must not depend on Aqua or a machine-wide PowerShell policy change."""
+        with (ROOT / "mise.toml").open("rb") as f:
+            config = tomllib.load(f)
+        self.assertEqual(config["tools"]["pypi:pre-commit"], "4.0.1")
+        self.assertNotIn("aqua:pre-commit/pre-commit", config["tools"])
+        self.assertNotIn("aqua:pre-commit/pre-commit", (ROOT / "mise.lock").read_text(encoding="utf-8"))
+
+        launcher = (ROOT / "scripts" / "run-vk.ps1").read_text(encoding="utf-8")
+        self.assertIn("[switch]$Graceful", launcher)
+        self.assertIn("-Graceful requires -Window", launcher)
+        self.assertIn("if ($Graceful)", launcher)
+        self.assertIn("$p.CloseMainWindow()", launcher)
+        self.assertIn("$p.WaitForExit(10000)", launcher)
+        self.assertLess(launcher.index("$p.CloseMainWindow()"), launcher.index("Stop-Process -Id $p.Id"))
+        self.assertIn("if ($Graceful -and -not $exited) { exit 1 }", launcher)
+        self.assertIn("if ($Graceful) { exit $p.ExitCode }", launcher)
+
+    @unittest.skipUnless(shutil.which("mise") and shutil.which("bash") and shutil.which("python3"),
+                         "the PowerShell argv recorder needs mise, bash and python3")
+    def test_windows_task_arguments(self):
+        """A fake PowerShell records the policy, -Graceful and user args without launching a game."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "bin").mkdir()
+            recorder = root / "bin" / "powershell"
+            recorder.write_text("#!/usr/bin/env python3\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n",
+                                encoding="utf-8")
+            recorder.chmod(0o755)
+            env = dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ.get("PATH", ""))
+            done = subprocess.run(["mise", "run", "--yes", "run-win", "-Seconds", "2", "-Name", "Fake Folder\\"],
+                                  cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  timeout=60)
+            self.assertEqual(done.returncode, 0, done.stdout)
+            actual = json.loads(done.stdout.strip().splitlines()[-1])
+            self.assertEqual(actual[:3], ["-NoProfile", "-ExecutionPolicy", "RemoteSigned"])
+            self.assertEqual(actual[3], "-File")
+            self.assertTrue(actual[4].replace("\\", "/").endswith("scripts/run-vk.ps1"), actual)
+            self.assertEqual(actual[5:], ["-Window", "-Graceful", "-Seconds", "2", "-Name", "Fake Folder\\"])
 
     @unittest.skipUnless(shutil.which("mise") and shutil.which("bash") and shutil.which("python3"),
                          "standalone task help needs mise, bash and python3")

@@ -143,9 +143,16 @@ def check_source():
             raise SystemExit("FAIL: layout_pushes does not read %s" % text)
     if "p.push = layout_pushes(p, bindings, stage_first, total);" not in cut(draw, "void ensure_layout(Program& p) {"):
         raise SystemExit("FAIL: ensure_layout does not decide the push through layout_pushes")
-    # (the programs set_for_tables gives a set for their read_write textures are counted, and logged at close)
-    if "st_sets_for_rw_textures++" not in pushes or "st_sets_for_rw_textures" not in cut(draw, "void draw_layouts_report() {"):
-        raise SystemExit("FAIL: the programs given a set for their read_write textures are not counted for the close's log")
+    # (the programs set_for_tables gives a set for their read_write textures, and for a stage's buffers, textures or samplers past
+    # a Metal function's tables, are counted, and logged at close)
+    for count in ("st_sets_for_rw_textures", "st_sets_for_buffers", "st_sets_for_textures", "st_sets_for_samplers"):
+        if count + "++" not in pushes or count not in cut(draw, "void draw_layouts_report() {"):
+            raise SystemExit("FAIL: the programs set_for_tables gives a set are not counted for the close's log (%s)" % count)
+    # (set_for_tables' ordinary sets are update-after-bind layouts, test_set_for_tables; the recording's pools, which hold them, are
+    # made update-after-bind under the same fix)
+    pool_flag = "if (dev.policy.set_for_tables) ci.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;"
+    if pool_flag not in cut(draw, "VkDescriptorPool make_pool(uint32_t shift = 0) {"):
+        raise SystemExit("FAIL: make_pool does not make set_for_tables' pools update-after-bind")
     for fix in ("dev.policy.set_for_tables", "dev.policy.set_for_lengths"):
         if fix not in main[at:main.index("vkCreateDevice(dev.physical, &ci")]:
             raise SystemExit("FAIL: the vendor fixes' log line at device creation does not say %s" % fix)

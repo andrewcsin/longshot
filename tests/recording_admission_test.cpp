@@ -41,7 +41,8 @@ template<class T> struct FaultVector : std::vector<T> {
 };
 struct Allocation { std::vector<uint8_t> bytes; };
 using VmaAllocation = Allocation*;
-struct { VkDevice device{}; VkPhysicalDeviceProperties props{}; } dev;
+// (fixes: make_pool reads set_for_tables, MoltenVK's update-after-bind pools; off here, as on every other driver)
+struct { VkDevice device{}; VkPhysicalDeviceProperties props{}; struct { bool set_for_tables = false; } fixes{}; } dev;
 std::map<VkBuffer, Allocation> buffers;
 std::set<VkDescriptorPool> pools;
 std::map<VkDescriptorSet, VkDescriptorPool> sets;

@@ -1,4 +1,4 @@
-"""MoltenVK: programs whose SPIR-V reads a storage buffer's length get a descriptor set, not a push (gpu/vk/vk_vendor.h
+"""MoltenVK: programs whose SPIR-V reads a storage buffer's length get a descriptor set, not a push (gpu/vk/device_policy.h
 set_for_lengths; gpu/vk/vk_draw.cpp layout_pushes).
 
 MoltenVK 1.4.2 fills the buffer sizes OpArrayLength reads only for a set bound with vkCmdBindDescriptorSets, so every pushed
@@ -8,7 +8,7 @@ buffer (its length read: compute, and a vertex stage), global memory with no sto
 accesses (no length). Each module's OpArrayLength instructions are counted here, independently of the fixture and of the
 renderer. Then vk_draw.cpp's layout code (kPushSize to the end of ensure_layout) is compiled with those modules' descriptors and
 each stage's note (Stage::array_length: 1, 0, or -1 for a compute program read from the cache without its code) and the real
-vk_vendor.h, on MoltenVK and ten other drivers, with RX_VK_SET_FOR_LENGTHS unset, 0 and 1:
+device_policy.h, on MoltenVK and ten other drivers, with RX_VK_SET_FOR_LENGTHS unset, 0 and 1:
   - on MoltenVK a program with a length in any stage gets a set, one without is pushed, whatever global memory it uses;
   - a stage not read yet counts as reading one where it uses global memory;
   - every other driver pushes as before, and the switch forces the choice either way;
@@ -61,7 +61,7 @@ LAYOUT_FIXTURE = r"""
 #include <map>
 #include <string>
 #include <vector>
-#include "vk_vendor.h"
+#include "device_policy.h"
 
 namespace Shader {
 namespace Backend::SPIRV {
@@ -94,7 +94,7 @@ struct Device {
     VkDevice device = VK_NULL_HANDLE;
     bool push_descriptor = true;
     uint32_t max_push_descriptors = 287;
-    VendorFixes fixes{};
+    DevicePolicy policy{};
 } dev;
 static void VKAPI_CALL push_stub(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, uint32_t, uint32_t, const VkWriteDescriptorSet*) {}
 PFN_vkCmdPushDescriptorSetKHR vkCmdPushDescriptorSetKHR = push_stub;
@@ -132,10 +132,10 @@ static std::vector<Shader::Desc> counts(std::initializer_list<uint32_t> c) {
 @@STAGES@@
 static int failures = 0, cases = 0;
 static Made run(const char* what, VkDriverId driver, uint32_t vendor, Program p, bool want_push) {
-    VendorFacts f;
+    DeviceFacts f;
     f.vendor_id = vendor, f.driver_id = driver, f.device_type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, f.driver_info = "";
-    dev.fixes = vendor_fixes(f);
-    vendor_fixes_env(dev.fixes, get);
+    dev.policy = device_policy(f);
+    device_policy_fixes_env(dev.policy, get);
     const size_t before = made.size();
     ensure_layout(p);
     const bool one = made.size() == before + 1;

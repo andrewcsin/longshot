@@ -6063,6 +6063,39 @@ void draw_mode_census_report(const char* when) {
     if (!mode_census::kOn) return;
     for (const std::string& line : mode_tally.report(when, !dev.eds3_polygon)) logf("%s", line.c_str());
 }
+// ---- (longshot, vk_vendor.h index8_size) A MoltenVK device's 8-bit indexed draws, which MoltenVK widens to 16 bits on the GPU into its
+// command pools' temporary buffers: counted, with the bytes a direct draw's bind gives and what each draw's pool holds from its
+// indices to its end (all MoltenVK widens of a buffer bound to its end). Log-only: what is bound and drawn is not changed. Reported
+// with the frame statistics (draw_index8_report). Quads are not counted: draw() makes their indices 32-bit ----
+struct Index8Tally {
+    std::atomic<int64_t> direct{0}, indirect{0}, rest_known{0};
+    std::atomic<uint64_t> direct_bytes{0}, rest_bytes{0}, rest_max{0};
+};
+Index8Tally index8_tally;
+void index8_note(const DrawArgs& d) {
+    Index8Tally& t = index8_tally;
+    (d.indirect ? t.indirect : t.direct).fetch_add(1, std::memory_order_relaxed);
+    if (!d.indirect) t.direct_bytes.fetch_add((uint64_t)std::max(d.count, 1), std::memory_order_relaxed);   // (index_bytes, a byte each)
+    const uint64_t end = d.ibuf < (1ull << 40) ? gpu_pool_end(d.ibuf) : 0;   // (guest addresses only: a pool's end there is its own)
+    if (end <= d.ibuf) return;
+    const uint64_t rest = end - d.ibuf;
+    t.rest_known.fetch_add(1, std::memory_order_relaxed);
+    t.rest_bytes.fetch_add(rest, std::memory_order_relaxed);
+    for (uint64_t m = t.rest_max.load(std::memory_order_relaxed); rest > m && !t.rest_max.compare_exchange_weak(m, rest);) {
+    }
+}
+void draw_index8_report(const char* when) {
+    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return;
+    const Index8Tally& t = index8_tally;
+    const int64_t direct = t.direct.load(), indirect = t.indirect.load(), known = t.rest_known.load();
+    logf("vk: 8-bit indices (%s; MoltenVK widens them to 16 bits on the GPU, in its command pools' temporary buffers): %lld direct draws "
+         "bound %s (%.1f KB of indices in all), %lld indirect draws bound to their pool's end; their pools held %.1f MB from the "
+         "indices to their end a draw on average, %.1f MB at most (%lld draws in a pool; bound to the end, MoltenVK's temporary is "
+         "the next power of two over twice that)",
+         when, (long long)direct, dev.index8_size ? "with their own size" : "to their pool's end", t.direct_bytes.load() / 1024.0,
+         (long long)indirect, known ? (double)t.rest_bytes.load() / known / 1048576.0 : 0.0, t.rest_max.load() / 1048576.0,
+         (long long)known);
+}
 void descriptors_disturbed() {
     pushed()[0].cmd = pushed()[1].cmd = VK_NULL_HANDLE;
 }
@@ -6511,7 +6544,7 @@ struct VertexSet {
     bool on = false;
 };
 struct IndexBind {
-    uint64_t buffer = 0, offset = 0;
+    uint64_t buffer = 0, offset = 0, size = VK_WHOLE_SIZE;
     uint32_t type = 0;
     bool on = false;
 };
@@ -9493,13 +9526,21 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
 }
 } // namespace
 
-void bind_index(VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, VkIndexType type) {
+static bool index_bind_same(uint64_t buffer, uint64_t offset, uint64_t size, uint32_t type, uint64_t cached_buffer, uint64_t cached_offset,
+                     uint64_t cached_size, uint32_t cached_type, int on) {
+    return on && buffer && buffer == cached_buffer && offset == cached_offset && size == cached_size && type == cached_type;
+}
+/// size: VK_WHOLE_SIZE, the buffer from offset to its end (vkCmdBindIndexBuffer); else those bytes alone (vkCmdBindIndexBuffer2KHR:
+/// index8_bind_size, with VK_KHR_maintenance5 on)
+void bind_index(VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, VkIndexType type, VkDeviceSize size = VK_WHOLE_SIZE) {
     const uint64_t b = (uint64_t)(uintptr_t)buffer;
     CmdBound& cb = bound();
-    if (index_bind_same(b, (uint64_t)offset, (uint32_t)type, cb.ib.buffer, cb.ib.offset, cb.ib.type, cb.ib.on))
+    if (index_bind_same(b, (uint64_t)offset, (uint64_t)size, (uint32_t)type, cb.ib.buffer, cb.ib.offset, cb.ib.size, cb.ib.type,
+                        cb.ib.on))
         return;
-    vkCmdBindIndexBuffer(cmd, buffer, offset, type);
-    cb.ib = {b, (uint64_t)offset, (uint32_t)type, true};
+    if (size == VK_WHOLE_SIZE) vkCmdBindIndexBuffer(cmd, buffer, offset, type);
+    else vkCmdBindIndexBuffer2KHR(cmd, buffer, offset, size, type);
+    cb.ib = {b, (uint64_t)offset, (uint64_t)size, (uint32_t)type, true};
 }
 
 /// (longshot, a diagnostic for the temporal upscaler's motion: vk_temporal.cpp) RX_VK_DLSS_TRACE=<frames>: every that many frames, one frame's
@@ -9938,6 +9979,12 @@ uint64_t indirect_bytes(const DrawArgs& d) {   // (an indirect draw's records, a
 uint64_t index_bytes(const DrawArgs& d) {   // (a direct indexed draw's indices)
     const uint32_t unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
     return (uint64_t)std::max(d.count, 1) * unit;
+}
+/// (vk_vendor.h index8_size) The size a draw's index buffer is bound with. on (dev.index8_size: VK_KHR_maintenance5 on for the fix) and a
+/// direct draw of 8-bit indices: its own indices, the count it draws from the bound offset (draw() records firstIndex 0), all that
+/// MoltenVK then widens. Anything else, or no index to draw: VK_WHOLE_SIZE, the buffer to its end, as before
+uint64_t index8_bind_size(bool on, const DrawArgs& d) {
+    return on && d.indexed && !d.indirect && d.itype == 0 && d.count > 0 ? (uint64_t)d.count : VK_WHOLE_SIZE;
 }
 uint64_t mesh_args_bytes(const DrawArgs& d) {   // (an indirect mesh draw's own records)
     return (uint64_t)std::max(d.max, 1) * (uint64_t)std::max(d.stride, 12);
@@ -11094,6 +11141,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     const VkIndexType itype = d.itype == 0 ? VK_INDEX_TYPE_UINT8_EXT : d.itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
     // (quads read their indices on the CPU and draw with 32-bit ones: they need no uint8 index support)
     if (d.indexed && d.itype == 0 && !dev.index_uint8 && d.prim != NVN_DRAW_PRIMITIVE_QUADS) SKIP_HERE();
+    if (d.indexed && d.itype == 0 && d.prim != NVN_DRAW_PRIMITIVE_QUADS && dev.driver_id == VK_DRIVER_ID_MOLTENVK) index8_note(d);
     if (d.prim == NVN_DRAW_PRIMITIVE_QUADS) {   // (quads as two triangles each: indices made in the stream)
         if (d.indirect || d.count < 4) SKIP_HERE();
         if (d.count > (1 << 24)) SKIP_HERE();   // (longshot: 4M quads at most; the game's count sized host vectors of up to 16 GB)
@@ -11163,13 +11211,13 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             // draws share one VkBuffer at their own offsets, so with the offset in the bind nearly every draw rebound it (0.97
             // binds a draw in the Market on an RX 7900 XTX, each a driver call), and with it in the draw only a new buffer
             // does. Where the offset is not a whole number of indices, or the first index would not fit, the bind takes it as
-            // before. RX_VK_INDEX_REBASE=0: always in the bind)
+            // before. RX_VK_INDEX_REBASE=0: always in the bind. 8-bit indices keep the offset and their own size (index8_size)
             static const bool rebase = !(getenv("RX_VK_INDEX_REBASE") && !strcmp(getenv("RX_VK_INDEX_REBASE"), "0"));
-            if (rebase && ib.offset % unit == 0 && ib.offset / unit <= 0x7fffffffull) {
+            if (rebase && itype != VK_INDEX_TYPE_UINT8_EXT && ib.offset % unit == 0 && ib.offset / unit <= 0x7fffffffull) {
                 first_index = (uint32_t)(ib.offset / unit);
                 bind_index(cmd, ib.buffer, 0, itype);
             } else {
-                bind_index(cmd, ib.buffer, ib.offset, itype);
+                bind_index(cmd, ib.buffer, ib.offset, itype, index8_bind_size(dev.index8_size, d));
             }
             if (seg_ib) last_ib.on = false;   // (SegBind: gathered indices are never kept as the bound index buffer)
         }

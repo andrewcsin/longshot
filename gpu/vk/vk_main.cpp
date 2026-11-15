@@ -937,6 +937,48 @@ bool create_device() {
     dev.eds3_clamp = dev.dynamic_state3 && eds3.extendedDynamicState3DepthClampEnable;
     dev.eds3_blend = dev.dynamic_state3 && eds3.extendedDynamicState3ColorBlendEnable &&
                      eds3.extendedDynamicState3ColorBlendEquation && eds3.extendedDynamicState3ColorWriteMask;
+    {   // (longshot) the vendor and driver workarounds this device needs: vk_vendor.h, each forced by its RX_VK_ switch
+        VkPhysicalDeviceDriverProperties drv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        p2.pNext = &drv;
+        vkGetPhysicalDeviceProperties2(dev.physical, &p2);
+        VendorFacts facts;
+        facts.vendor_id = p2.properties.vendorID;
+        facts.driver_id = drv.driverID;
+        facts.device_type = p2.properties.deviceType;
+        facts.driver_info = drv.driverInfo;
+        dev.fixes = vendor_fixes(facts);
+        vendor_fixes_env(dev.fixes, [](const char* name) -> const char* { return getenv(name); });
+        logf("vk: vendor fixes for %s (%s): out-of-bounds texel fetches 0 %d, NaN tests by bits %d, gather offset %d, "
+             "storage buffer tables in descriptor sets, not pushed %d, programs reading storage buffer lengths in descriptor sets, "
+             "not pushed %d",
+             drv.driverName, drv.driverInfo, (int)dev.fixes.fetch_bounds, (int)dev.fixes.nan_bits, (int)dev.fixes.gather_offset,
+             (int)dev.fixes.set_for_tables, (int)dev.fixes.set_for_lengths);
+        // (MoltenVK's sets are argument buffers unless this turns them off: then it binds every set's resources one by one, and
+        // SPIRV-Cross cannot translate a storage buffer table there either, set_for_tables or not)
+        const char* argument_buffers = getenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS");
+        if (drv.driverID == VK_DRIVER_ID_MOLTENVK && argument_buffers && strcmp(argument_buffers, "0") == 0)
+            logf("vk: MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0: MoltenVK binds no descriptor set through an argument buffer, so the "
+                 "programs with a storage buffer table will not translate (their pipelines fail)");
+    }
+    // (longshot, device_policy.h index8_size) VK_KHR_maintenance5 for vkCmdBindIndexBuffer2KHR: a direct draw's 8-bit indices bound with
+    // their own size, so MoltenVK widens only those. Asked for only where that fix is on (MoltenVK's driver): elsewhere the device
+    // is made as before
+    VkPhysicalDeviceMaintenance5FeaturesKHR m5{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR};
+    dev.index8_size = false;
+    if (dev.policy.index8_size && dev.index_uint8 && has_extension(exts, VK_KHR_MAINTENANCE_5_EXTENSION_NAME)) {
+        VkPhysicalDeviceFeatures2 m5q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &m5};
+        vkGetPhysicalDeviceFeatures2(dev.physical, &m5q);
+        m5.pNext = nullptr;
+        if (m5.maintenance5) {
+            *tail = &m5, tail = &m5.pNext;
+            want.push_back(VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
+            dev.index8_size = true;
+        }
+    }
+    if (dev.policy.index8_size)
+        logf("vk: 8-bit indices: a direct draw's bound with their own size, so MoltenVK widens only those (VK_KHR_maintenance5): %s",
+             dev.index8_size ? "yes" : !dev.index_uint8 ? "no, no 8-bit indices on this device" : "no, VK_KHR_maintenance5 missing");
     dev.eds3_a2c = dev.dynamic_state3 && eds3.extendedDynamicState3AlphaToCoverageEnable;
     dev.vk12 = f12;
     dev.vk13 = f13;

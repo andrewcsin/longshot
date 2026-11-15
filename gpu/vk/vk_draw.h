@@ -100,6 +100,9 @@ void draw_skip_report(double frames);   // (longshot) skips by the line that mad
 /// strip or fan draws with restart off and those whose indices hold the all-ones value, so far: with the frame statistics ("at present
 /// N") and at close ("at close")
 void draw_mode_census_report(const char* when);
+/// (longshot, vk_vendor.h index8_size; MoltenVK only) The 8-bit indexed draws so far, direct and indirect, the bytes a direct one binds
+/// and what their pools hold from the indices to their end (MoltenVK widens all a bind to the end holds): with the frame statistics
+void draw_index8_report(const char* when);
 /// (longshot) Once, at close: how many programs set_for_tables gave a descriptor set for their read_write textures and for a stage's
 /// buffers, textures or samplers past a Metal function's tables, and set_for_lengths for their storage buffer lengths (vk_vendor.h;
 /// vk_draw.cpp layout_pushes)

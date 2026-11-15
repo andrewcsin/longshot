@@ -27,32 +27,32 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
 
-# name, vendor, driver id, device type, driverInfo -> fetch_bounds, nan_bits, gather_offset, set_for_tables, set_for_lengths
+# name, vendor, driver id, device type, driverInfo -> fetch_bounds, nan_bits, gather_offset, set_for_tables, set_for_lengths, index8_size
 DEVICES = [
-    ("RTX 3090, NVIDIA's Linux driver", 0x10DE, "NVIDIA_PROPRIETARY", "DISCRETE_GPU", "580.105.08", "00000"),
-    ("RTX 4070 laptop, NVIDIA's Windows driver", 0x10DE, "NVIDIA_PROPRIETARY", "DISCRETE_GPU", "581.57", "00000"),
-    ("GTX 1650, NVK", 0x10DE, "MESA_NVK", "DISCRETE_GPU", "Mesa 26.0.1", "00000"),
+    ("RTX 3090, NVIDIA's Linux driver", 0x10DE, "NVIDIA_PROPRIETARY", "DISCRETE_GPU", "580.105.08", "000000"),
+    ("RTX 4070 laptop, NVIDIA's Windows driver", 0x10DE, "NVIDIA_PROPRIETARY", "DISCRETE_GPU", "581.57", "000000"),
+    ("GTX 1650, NVK", 0x10DE, "MESA_NVK", "DISCRETE_GPU", "Mesa 26.0.1", "000000"),
     ("RX 6700 XT, AMD's Windows driver (RDNA 2 branch)", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU",
-     "26.10.1 (AMD proprietary shader compiler)", "11100"),
+     "26.10.1 (AMD proprietary shader compiler)", "111000"),
     ("RX 5700, AMD's Windows driver (RDNA 1 branch)", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU",
-     "25.9.1 (AMD proprietary shader compiler)", "11100"),
-    ("RX 9070 XT, AMD's Windows driver (LLPC)", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU", "26.10.1 (LLPC)", "10100"),
-    ("RX 7600, AMD's Windows driver, no driverInfo", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU", "", "10100"),
+     "25.9.1 (AMD proprietary shader compiler)", "111000"),
+    ("RX 9070 XT, AMD's Windows driver (LLPC)", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU", "26.10.1 (LLPC)", "101000"),
+    ("RX 7600, AMD's Windows driver, no driverInfo", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU", "", "101000"),
     ("AMD's driver naming another shader compiler", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU", "26.10.1 (LLPC shader compiler)",
-     "10100"),
-    ("RX 580, RADV", 0x1002, "MESA_RADV", "DISCRETE_GPU", "Mesa 26.2.5", "10100"),
-    ("Steam Deck, RADV", 0x1002, "MESA_RADV", "INTEGRATED_GPU", "Mesa 25.1.0", "10100"),
-    ("RX 6800, AMDVLK", 0x1002, "AMD_OPEN_SOURCE", "DISCRETE_GPU", "2025.Q2.1 (LLPC)", "10100"),
-    ("UHD Graphics, Intel's Windows driver", 0x8086, "INTEL_PROPRIETARY_WINDOWS", "INTEGRATED_GPU", "101.7088", "10100"),
-    ("Iris Xe, Intel's Windows driver", 0x8086, "INTEL_PROPRIETARY_WINDOWS", "INTEGRATED_GPU", "101.7092", "10100"),
-    ("Arc B580, Intel's Windows driver", 0x8086, "INTEL_PROPRIETARY_WINDOWS", "DISCRETE_GPU", "101.8132", "10100"),
-    ("Iris Xe, ANV", 0x8086, "INTEL_OPEN_SOURCE_MESA", "INTEGRATED_GPU", "Mesa 26.0.1", "10100"),
-    ("llvmpipe", 0x10005, "MESA_LLVMPIPE", "CPU", "Mesa 26.0.1 (LLVM 20.1.8)", "10000"),
-    ("Apple M4 Max, MoltenVK", 0x106B, "MOLTENVK", "INTEGRATED_GPU", "1.4.2", "10011"),
+     "101000"),
+    ("RX 580, RADV", 0x1002, "MESA_RADV", "DISCRETE_GPU", "Mesa 26.2.5", "101000"),
+    ("Steam Deck, RADV", 0x1002, "MESA_RADV", "INTEGRATED_GPU", "Mesa 25.1.0", "101000"),
+    ("RX 6800, AMDVLK", 0x1002, "AMD_OPEN_SOURCE", "DISCRETE_GPU", "2025.Q2.1 (LLPC)", "101000"),
+    ("UHD Graphics, Intel's Windows driver", 0x8086, "INTEL_PROPRIETARY_WINDOWS", "INTEGRATED_GPU", "101.7088", "101000"),
+    ("Iris Xe, Intel's Windows driver", 0x8086, "INTEL_PROPRIETARY_WINDOWS", "INTEGRATED_GPU", "101.7092", "101000"),
+    ("Arc B580, Intel's Windows driver", 0x8086, "INTEL_PROPRIETARY_WINDOWS", "DISCRETE_GPU", "101.8132", "101000"),
+    ("Iris Xe, ANV", 0x8086, "INTEL_OPEN_SOURCE_MESA", "INTEGRATED_GPU", "Mesa 26.0.1", "101000"),
+    ("llvmpipe", 0x10005, "MESA_LLVMPIPE", "CPU", "Mesa 26.0.1 (LLVM 20.1.8)", "100000"),
+    ("Apple M4 Max, MoltenVK", 0x106B, "MOLTENVK", "INTEGRATED_GPU", "1.4.2", "100111"),
 ]
-FIELDS = ['fetch_bounds', 'nan_bits', 'gather_offset', 'set_for_tables', 'set_for_lengths']
+FIELDS = ['fetch_bounds', 'nan_bits', 'gather_offset', 'set_for_tables', 'set_for_lengths', 'index8_size']
 SWITCHES = ["RX_VK_FETCH_BOUNDS", "RX_VK_NAN_BITS", "RX_VK_GATHER_OFFSET", "RX_VK_SET_FOR_TABLES",
-            "RX_VK_SET_FOR_LENGTHS"]   # (FIELDS' order)
+            "RX_VK_SET_FOR_LENGTHS", "RX_VK_INDEX8_SIZE"]   # (FIELDS' order)
 
 FIXTURE = r"""
 #include <cstdio>
@@ -67,7 +67,7 @@ static const char* get(const char* name) {
     return it == env.end() ? nullptr : it->second.c_str();
 }
 static void print(const char* what, const DevicePolicy& x) {
-    std::printf("%s %d%d%d%d%d\n", what, x.fetch_bounds, x.nan_bits, x.gather_offset, x.set_for_tables, x.set_for_lengths);
+    std::printf("%s %d%d%d%d%d%d\n", what, x.fetch_bounds, x.nan_bits, x.gather_offset, x.set_for_tables, x.set_for_lengths, x.index8_size);
 }
 int main() {
     struct D { const char* name; uint32_t vendor; VkDriverId driver; VkPhysicalDeviceType type; const char* info; };
@@ -239,7 +239,7 @@ APPLE_FIXTURE = r"""
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include "vk_vendor.h"
+#include "device_policy.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/stage.h"   // (make_profile: MoltenVK's vertex-function stages, SubgroupVertex)
 using namespace mkwvk;
@@ -248,8 +248,17 @@ struct {   // (vk_internal.h's Device: what make_profile reads)
     VkShaderStageFlags subgroup_stages = VK_SHADER_STAGE_ALL;   // (every stage lists subgroups: none cleared)
     VkDriverId driver_id{};
     bool float_atomic_add = false, null_descriptor = false;
-    struct { struct { uint64_t minStorageBufferOffsetAlignment = 16; } limits; } props;
-    VendorFixes fixes;
+    struct { uint32_t driverVersion = 0; struct { uint64_t minStorageBufferOffsetAlignment = 16; } limits; } props;
+    struct {
+        VkShaderFloatControlsIndependence denormBehaviorIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL,
+                                          roundingModeIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL;
+        VkBool32 shaderSignedZeroInfNanPreserveFloat16 = 1, shaderSignedZeroInfNanPreserveFloat32 = 1,
+                 shaderDenormPreserveFloat32 = 1, shaderDenormFlushToZeroFloat32 = 1;
+    } float_controls;
+    struct { bool shaderStorageImageArrayNonUniformIndexing = true, shaderUniformTexelBufferArrayNonUniformIndexing = true,
+             shaderStorageTexelBufferArrayNonUniformIndexing = true;
+        uint32_t shaderBufferInt64Atomics = 1; } vk12;
+    DevicePolicy policy;
 } dev;
 inline bool texel_codecs_on() { return false; }
 inline bool table_loops_on() { return false; }   // (GmLoop's switch: not one of the columns checked here)
@@ -264,12 +273,12 @@ int main() {
 @@DEVICES@@
     };
     for (const D& d : devices) {
-        VendorFacts f;
+        DeviceFacts f;
         f.vendor_id = d.vendor, f.driver_id = d.driver;
         dev.driver_id = d.driver, dev.null_descriptor = d.null_descriptor;
-        dev.fixes = vendor_fixes(f);
+        dev.policy = device_policy(f);
         const Shader::Profile p = make_profile();
-        const VendorFixes& x = dev.fixes;
+        const DevicePolicy& x = dev.policy;
         std::printf("%s|%d%d%d%d%d%d\n", d.name, p.materialize_image_reads, p.emulate_null_descriptors, x.set_for_tables,
                     x.set_for_lengths, x.fetch_bounds, seg_variants_on());
     }
@@ -306,7 +315,7 @@ def check_apple_drivers(cxx, headers):
                                capture_output=True, text=True, timeout=300)
             if r.returncode:
                 print(r.stdout + r.stderr)
-                raise SystemExit("FAIL: the Apple drivers' fixture did not build (make_profile, seg_variants_on, vk_vendor.h)")
+                raise SystemExit("FAIL: the Apple drivers' fixture did not build (make_profile, seg_variants_on, device_policy.h)")
             out = dict(line.split("|") for line in
                        subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=True).stdout.splitlines())
             apple = out.pop("apple", "") == "1" or forced

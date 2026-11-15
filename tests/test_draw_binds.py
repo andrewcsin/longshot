@@ -81,12 +81,17 @@ int main() {{
     addr[15] = 0x9999;
     CHECK(vertex_set_same(3, addr, size, stride, 3, caddr, csize, cstride, 1));
     addr[15] = 0;
-    CHECK(index_bind_same(0x10, 32, 1, 0x10, 32, 1, 1));
-    CHECK(!index_bind_same(0x10, 64, 1, 0x10, 32, 1, 1));
-    CHECK(!index_bind_same(0x10, 32, 2, 0x10, 32, 1, 1));
-    CHECK(!index_bind_same(0x20, 32, 1, 0x10, 32, 1, 1));
-    CHECK(!index_bind_same(0x10, 32, 1, 0x10, 32, 1, 0));
-    CHECK(!index_bind_same(0, 0, 1, 0, 0, 1, 1));
+    const uint64_t W = ~0ull;   // (VK_WHOLE_SIZE: bound to the buffer's end)
+    CHECK(index_bind_same(0x10, 32, W, 1, 0x10, 32, W, 1, 1));
+    CHECK(!index_bind_same(0x10, 64, W, 1, 0x10, 32, W, 1, 1));
+    CHECK(!index_bind_same(0x10, 32, W, 2, 0x10, 32, W, 1, 1));
+    CHECK(!index_bind_same(0x20, 32, W, 1, 0x10, 32, W, 1, 1));
+    CHECK(!index_bind_same(0x10, 32, W, 1, 0x10, 32, W, 1, 0));
+    CHECK(!index_bind_same(0, 0, W, 1, 0, 0, W, 1, 1));
+    CHECK(index_bind_same(0x10, 32, 6, 0, 0x10, 32, 6, 0, 1));    // (8-bit indices bound with their size: vk_vendor.h index8_size)
+    CHECK(!index_bind_same(0x10, 32, 12, 0, 0x10, 32, 6, 0, 1));  // (more indices at the same place: bound again)
+    CHECK(!index_bind_same(0x10, 32, W, 0, 0x10, 32, 6, 0, 1));   // (an indirect draw's whole buffer after a sized bind)
+    CHECK(!index_bind_same(0x10, 32, 6, 0, 0x10, 32, W, 0, 1));
     std::printf("PASS: a draw keeps the vertex set and index buffer already bound\\n");
 }}
 '''

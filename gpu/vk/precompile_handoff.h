@@ -21,7 +21,10 @@
 // - a compile running for longer than the slow time is named while it runs, at the slow time and each doubling of it, and
 //   again when it ends, with its kind, key, variant, stage and SPIR-V words (Watch), and written to the slow list;
 // - at most a few compiles of a giant's SPIR-V are in flight at once, before the game and behind it; one more is deferred,
-//   never dropped, while the workers take the smaller items, and taken as soon as one of them ends (Giants).
+//   never dropped, while the workers take the smaller items, and taken as soon as one of them ends (Giants);
+// - behind the game no giant starts until the game has shown its first frame (Giants::hold): run 17's game thread waited about
+//   four minutes in its first submit, for a driver blit program whose compile request was queued behind giants on Metal's
+//   compiler connections; and the workers build behind the game, and every giant, at a QoS class below the game's (Qos).
 // Every other driver keeps Rule::Classic, which is the rule as it was, and none of the rest.
 //
 // No Vulkan here: tests/test_precompile_handoff.py runs it with a create that blocks.
@@ -188,6 +191,25 @@ public:
         std::lock_guard lk(mu_);
         return limit_;
     }
+    /// Behind the game until it has shown its first frames: no giant starts, the deferred ones included; the ones in flight
+    /// finish. A giant claimed meanwhile is deferred as at the bound. Metal's compiler service serves a compile on one of a fixed
+    /// number of connections (16 on an M4 Max), and a request the game's thread makes itself (the driver's blit programs, at its
+    /// first submit) waits for the compile running on the connection it was given: a giant's minutes (run 17)
+    void hold() {
+        std::lock_guard lk(mu_);
+        held_ = true;
+    }
+    /// The hold over: the deferred giants go on first, as at the bound. True only for the call that ended it
+    bool release() {
+        std::lock_guard lk(mu_);
+        const bool was = held_;
+        held_ = false;
+        return was;
+    }
+    bool held() const {
+        std::lock_guard lk(mu_);
+        return held_;
+    }
     unsigned cap() const { return cap_; }
     uint64_t words() const { return words_; }
     bool giant(uint64_t w) const { return cap_ && w > words_; }
@@ -201,7 +223,7 @@ public:
         *held = false;
         {
             std::lock_guard lk(mu_);
-            if (!deferred_.empty() && running_ < limit_) {
+            if (!deferred_.empty() && may_start()) {
                 *at = deferred_.front().first, *n = deferred_.front().second;
                 deferred_.pop_front();
                 running_++, peak_ = std::max(peak_, running_);
@@ -223,7 +245,7 @@ public:
             size_t count = 0;
             {
                 std::lock_guard lk(mu_);
-                if (running_ < limit_) {
+                if (may_start()) {
                     running_++, peak_ = std::max(peak_, running_);
                     *at = i, *n = take, *held = true;
                     return Got::Run;
@@ -257,14 +279,98 @@ public:
         std::lock_guard lk(mu_);
         return ever_;
     }
+    /// A giant whose compile failed, as when Metal's compiler service ended under it (runs 12 to 18: an LLVM allocation failure
+    /// in a service instance holding up to 8 compiles, XPC_ERROR_CONNECTION_INTERRUPTED after Metal's retries): tried once more
+    /// alone. solo_ask() gives its place back and queues it; solo(ticket) says when it may go: no other giant in flight, the hold
+    /// over, and the ones asked before it gone. No giant starts while one is queued or runs alone. solo_end() after it, or
+    /// solo_cancel() if its worker is stopped before it went
+    size_t solo_ask() {
+        std::lock_guard lk(mu_);
+        if (running_) running_--;
+        solo_.push_back(++tickets_);
+        return tickets_;
+    }
+    bool solo(size_t ticket) {
+        std::lock_guard lk(mu_);
+        if (held_ || running_ || solo_.empty() || solo_.front() != ticket) return false;
+        solo_.pop_front();
+        running_ = 1, alone_ = true, solos_++;
+        peak_ = std::max(peak_, running_);
+        return true;
+    }
+    void solo_end() {
+        std::lock_guard lk(mu_);
+        if (running_) running_--;
+        alone_ = false;
+    }
+    void solo_cancel(size_t ticket) {
+        std::lock_guard lk(mu_);
+        for (auto it = solo_.begin(); it != solo_.end(); ++it)
+            if (*it == ticket) {
+                solo_.erase(it);
+                return;
+            }
+    }
+    /// The giants that were tried once more alone
+    size_t solos() const {
+        std::lock_guard lk(mu_);
+        return solos_;
+    }
 
 private:
+    /// (under mu_) A giant may start: no hold, none alone or queued to go alone, and a place free
+    bool may_start() const { return !held_ && !alone_ && solo_.empty() && running_ < limit_; }
     mutable std::mutex mu_;
     const unsigned cap_;
     const uint64_t words_;
     unsigned limit_, running_ = 0, peak_ = 0;
+    bool held_ = false, alone_ = false;
     std::deque<std::pair<size_t, size_t>> deferred_;
-    size_t ever_ = 0;
+    std::deque<size_t> solo_;
+    size_t ever_ = 0, tickets_ = 0, solos_ = 0;
+};
+
+/// How vk_draw.cpp create_watched treats a compile that fails (VK_ERROR_INITIALIZATION_FAILED, which a compiler service that ended
+/// under it gives too): Now, once more at once with a new pipeline cache (compile_again); Later, not now, only said
+/// (compile_failed_later): a giant's, tried once more alone (Giants::solo); Fresh, that try, with a new pipeline cache from the
+/// start (its first one left the failed library in the cache it was compiled with)
+enum class Retry { Now, Later, Fresh };
+
+/// RX_VK_GIANT_HOLD_PRESENTS: behind the game, no giant compile starts until the game has shown this many frames since the
+/// hand-off (Giants::hold); 1 unset, 0: no hold
+inline unsigned giant_hold_presents(const char* e) { return e && *e ? (unsigned)std::strtoul(e, nullptr, 10) : 1u; }
+/// RX_VK_GIANT_HOLD_S: the hold lasts this long at most, so that a start that shows no frame still builds every giant; 120 unset
+inline double giant_hold_s(const char* e) { return e && *e ? std::max(0.0, std::strtod(e, nullptr)) : 120.0; }
+/// Whether the hold is over: 0 not yet, 1 the frames shown since the hand-off, 2 its time up
+inline int hold_over(int64_t presents_since, unsigned want, double held_s, double max_s) {
+    if (presents_since >= (int64_t)want) return 1;
+    return held_s >= max_s ? 2 : 0;
+}
+
+/// The QoS class a precompile worker builds a run at. Keep: the thread's own, QOS_CLASS_DEFAULT (pthread_create's, the game's
+/// threads' too). Utility or Background: below the game's threads, whose requests Metal's compiler then serves first and whose
+/// compiles get the service's CPU first (Metal takes a request's QoS from the thread that makes it; WWDC25 205, 254)
+enum class Qos { Keep, Utility, Background };
+/// RX_VK_COMPILE_QOS: utility (unset), background, or anything else (default, 0) for the thread's own
+inline Qos compile_qos(const char* e) {
+    if (!e || !*e || !std::strcmp(e, "utility")) return Qos::Utility;
+    return !std::strcmp(e, "background") ? Qos::Background : Qos::Keep;
+}
+/// Which: behind the game every run; before it a giant's run alone (lowered: compile_qos), so that a giant still in flight at
+/// the hand-off already asks below the game. The title waits for the rest, which keep the thread's own
+inline Qos qos_for(Qos lowered, bool behind, bool giant) { return behind || giant ? lowered : Qos::Keep; }
+/// A worker thread's QoS class, changed only when the next run needs another: apply(q) sets it on the calling thread
+class ThreadQos {
+public:
+    template <class Apply> void want(Qos q, Apply&& apply) {
+        if (q == now_) return;
+        apply(q);
+        now_ = q;
+    }
+    Qos now() const { return now_; }
+
+private:
+    Qos now_ = Qos::Keep;
 };
 
 /// The precompile's wait on the calling thread, while its workers build: tick() then sleep() (100 ms) each round; it ends when

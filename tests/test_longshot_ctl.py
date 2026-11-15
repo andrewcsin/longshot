@@ -222,6 +222,8 @@ def serve(f):
         elif cmd == "relaunch":
             f.write((json.dumps(dict(r, relaunching=True)) + "\n").encode())
             time.sleep(0.2)   # (the client has the reply before the stand-in goes, as the game's flush sees to)
+            if os.environ.get("FAKE_RELAUNCH_EXIT"):   # (a restart that fails: the game only exits, as hos_relaunch.c logs)
+                f.flush_and_exit()
             f.flush_and_relaunch()
         elif cmd == "release":
             r.update(released=2)
@@ -382,6 +384,49 @@ class Sessions(unittest.TestCase):
         ctl(*args, "raw", '{"cmd":"fixture_game","game":null}', check=0)
         self.assertIsNone(attached.request("status")["game"])
         self.assertEqual(len(ctl(*args, "status", check=0).stdout.splitlines()), 1)
+
+    def test_the_session_follows_a_relaunch(self):
+        """relaunch in a run: the manifest names the game started again (Windows: a new process, the stand-in's execv;
+        Linux: the same pid, execve), the supervisor watches it, and show and stop go on with it"""
+        session = self.start(profile="test")
+        time.sleep(0.5)   # (the client takes a status for the new game's when its uptime is no longer than the wait: an old one
+        #                   asked within 50 ms of its start would pass for it)
+        before = session.info()
+        args = ("--run", str(session.folder))
+        st = json.loads(ctl("--json", *args, "relaunch", "--timeout", "30", check=0).stdout)
+        self.assertEqual(st["session"], "followed" if WINDOWS else "same-process")
+        after = session.info()
+        self.assertEqual(after["relaunch"]["state"], st["session"])
+        self.assertEqual(after["relaunch"]["from"], {"pid": before["pid"], "process_start": before["process_start"]})
+        self.assertEqual(after["relaunch"]["to"], {"pid": after["pid"], "process_start": after["process_start"]})
+        if WINDOWS:
+            self.assertNotEqual(after["pid"], before["pid"])
+            self.assertEqual(after["relaunches"], 1)
+            self.assertFalse(self.m.same_process(before["pid"], before["process_start"]))
+        else:
+            self.assertEqual((after["pid"], after["process_start"]), (before["pid"], before["process_start"]))
+        self.assertTrue(self.m.same_process(after["pid"], after["process_start"]))
+        time.sleep(0.5)   # (the old process gone on Windows: the supervisor took the new one rather than ending the run)
+        self.assertEqual(session.info()["state"], "running")
+        self.assertEqual(json.loads(ctl("--json", *args, "show", check=0).stdout)["pid"], after["pid"])
+        self.assertEqual(json.loads(ctl("--json", *args, "status", check=0).stdout)["state"], "play")
+        stopped = session.stop()
+        self.assertEqual((stopped["state"], stopped["stop_method"]), ("finished", "quit"))
+        self.assertTrue(stopped["process_exited"])
+        self.assertFalse(self.m.same_process(after["pid"], after["process_start"]))
+
+    def test_a_relaunch_that_does_not_come_back_ends_the_run(self):
+        """the client's ticket says failed when the game does not answer again, and the supervisor ends the run once it
+        stops waiting for the relaunch, as for any exit"""
+        session = self.start(profile="test", env={"FAKE_RELAUNCH_EXIT": "1"})
+        time.sleep(0.5)   # (as above: older than the client's wait)
+        with self.assertRaisesRegex(self.m.Failed, "did not answer again"):
+            self.m.relaunch(session.connect(), 1)
+        self.assertEqual(session.info()["relaunch"]["state"], "failed")
+        deadline = time.monotonic() + 10
+        while session.info()["state"] not in ("finished", "failed") and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(session.info()["state"], "finished")
 
     def test_default_profile_and_unique_folders(self):
         first, second = self.start(), self.start()

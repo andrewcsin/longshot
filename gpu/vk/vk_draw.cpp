@@ -10837,7 +10837,8 @@ struct DrawIdTally {
 DrawIdTally drawid_tally;
 /// Whether p's stages read the draw index: the SPIR-V back end declares BuiltIn DrawIndex for a stage exactly when its Info loads
 /// IR::Attribute::DrawID (spirv_emit_context.cpp; its other declaration is the task stage's mesh-first path, native mesh shaders only,
-/// which MoltenVK lacks). Info is kept whole in the program cache (vk_progcache.cpp put_info)
+/// which MoltenVK lacks; a mesh fallback's task and mesh stages read theirs pushed, MeshCountDraws, and draw() records no direct draw of
+/// them). Info is kept whole in the program cache (vk_progcache.cpp put_info)
 bool program_reads_draw_index(const Program& p) {
     for (const Stage& st : p.stages)
         if (st.info.loads[Shader::IR::Attribute::DrawID]) return true;

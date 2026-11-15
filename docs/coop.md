@@ -384,7 +384,9 @@ enough for `on`: a message uses the pair only after a sealed PROBE has come back
   and maps the relay's port only. It does not open the PC's firewall, covers IPv4 and one default gateway, and UPnP is not implemented.
 - **Ends and tries again.** A pair that finds nothing in 20 s, that ICE reports failed, or that hears nothing from the
   member for 4 s, is closed (`no direct path`) and tried again after 10, 30, 60, 120 and 120 s, then not until the roster
-  changes or the game joins again. A room whose relay runs on the maker's PC makes no pair with the maker: the relay is that
+  changes or the game joins again; a pair that then stays direct for a minute (not suspect in between) forgets the failed
+  attempts before it (`direct for 60 s: the failed attempts before are forgotten`), so five blips of the network over a long
+  session do not end the direct path for good, and five failures in a row still do. A room whose relay runs on the maker's PC makes no pair with the maker: the relay is that
   hop already.
 
 ### Mode on: where each message goes

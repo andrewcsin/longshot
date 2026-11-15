@@ -1,7 +1,8 @@
 # Longshot
 
 **Longshot** is the port's name (as Skybound is TOTKPort's and BlueShell is mkw-recomp's); the game builds as
-`longshot.exe` + `longshot_vk.dll` (`longshot` + `longshot_vk.so` on Linux).
+`longshot.exe` + `longshot_vk.dll` (`longshot` + `longshot_vk.so` on Linux; `longshot` + `longshot_vk.dylib` on the
+experimental macOS path).
 
 A static recompilation of the game's Switch 2 remake to native x86-64 Windows and Linux:
 the game's code lifted to C (NotRexed's a64-kit, Rexcomp's AArch64 kit), the Horizon OS and NVN2 implemented
@@ -37,6 +38,124 @@ The button-prompt packages in `nx2/prompt_requirements.txt` remain optional; thi
 The sysroot (`scripts/linux/deps.sh tools`) copies the system libraries it takes by value: a host's absolute
 development alias such as `libmvec.so` becomes the library's bytes, so the packed tool does not depend on the player's
 filesystem. Only its own relative `lib -> usr/lib` stays a link.
+
+macOS has an **experimental standalone build path**, not an established gameplay/support claim. It selects Mach-O,
+targets macOS 14.4, and defaults to arm64 on Apple Silicon (`RX_ARCH=x86_64` selects the Rosetta route). Keep Python
+and the compiler native: compile with `-arch x86_64`, then run that executable under Rosetta, not clang itself.
+Windows and Linux retain their frozen compiler/linker command arrays. `third_party/a64-kit` stays as it is: its
+`tools/toolchain.py` and `lift/build_emit.py` get their macOS behaviour from `nx2/darwin_toolchain.py`, which `kit.py` and
+`make_game.py` install over four of toolchain's functions (`find`, `need`, `native_target`, `native_link`) and over
+build_emit's output and build on a Mac only. A topic branch needs all Darwin helper repairs integrated before
+attempting the complete game build; game-free fixtures are not that build.
+
+`EMSDK` may name a normal LLVM prefix (`bin/`) or the existing emsdk layout (`upstream/bin/`); compiler and
+`llvm-profdata` discovery then tries PATH and `xcrun`. The SDK is `SDKROOT`, otherwise `xcrun --sdk macosx
+--show-sdk-path`. A found `ld64.lld` links Mach-O; otherwise Apple's `ld` does. The preflight reports actual tool
+versions: LLVM 23.1.5 is the release pin, while Apple clang is accepted, not relabelled. Compiler bytes, target
+flags and SDK settings key macOS objects. A tiny link does not qualify a full generated corpus or play profile.
+
+FFmpeg and SDL2 discovery uses `pkg-config` (PATH, then `/opt/homebrew/bin/pkg-config`). `LONGSHOT_FFMPEG` selects
+only that prefix's `.pc` files; static builds must retain their transitive files, including `dav1d.pc`. Every
+non-system `-l` is resolved to an exact file before linking. Headers, target slice, declared minimum OS and the
+recursive dylib load-command closure are checked by both the maker preflight and a direct standalone build.
+Linker warnings are not compatibility evidence: an arm64-only, minimum-26 Homebrew library cannot qualify an
+x86_64 or minimum-14.4 build even when a probe returns success. No dependency is installed or downloaded here.
+
+Runtime inputs are explicit library files:
+
+| Variable | Input and packaged name |
+|---|---|
+| `LONGSHOT_SDL2` | SDL2 or SDL2-compat dylib, packaged as `libSDL2-2.0.0.dylib`; otherwise pkg-config selects SDL2 |
+| `LONGSHOT_SDL3` | SDL3 dylib when used, packaged as `libSDL3.0.dylib`, with the internal `libSDL3.dylib` symlink SDL2-compat dlopens |
+| `LONGSHOT_MOLTENVK` | Required approved MoltenVK dylib, packaged as `libMoltenVK.dylib`; not a Vulkan loader/ICD configuration download |
+| `LONGSHOT_VULKAN_LOADER` | Optional Vulkan loader dylib (LunarG's macOS SDK `macOS/lib/libvulkan.1.dylib`), packaged as `libvulkan.1.dylib`. With it, each packaged driver gets a loader manifest beside it (`vulkan_moltenvk_icd.json`, `vulkan_kosmickrisp_icd.json`; `library_path` relative to the manifest's folder) and the game points `VK_DRIVER_FILES` at the one it chooses, so no system loader or driver is used: MoltenVK on every macOS, KosmicKrisp only with `RX_VK_DRIVER=kosmickrisp` (or when it is the only packaged driver). Without it, MoltenVK is loaded directly, as before |
+| `LONGSHOT_KOSMICKRISP` | Optional KosmicKrisp driver dylib (the SDK's `macOS/lib/libvulkan_kosmickrisp.dylib`), packaged as `libvulkan_kosmickrisp.dylib`; arm64 builds only (it has no x86_64 slice) and only with `LONGSHOT_VULKAN_LOADER`. Used only with `RX_VK_DRIVER=kosmickrisp`, and it needs Apple silicon with Metal 4 (macOS 26 or later) to work: start #20 measured its pipeline compiles far slower than MoltenVK's (244 of 38,809 pipelines in 14 minutes; MoltenVK's whole precompile took 626 s). Its flat imports are admitted by name only: Mesa's weak dispatch entrypoints and CoreGraphics' colour spaces (`nx2/darwin_package.py` `FLAT_IMPORTS`) |
+
+SDL2-compat's SDL3 is a dynamic `dlopen` dependency, not necessarily an `LC_LOAD_DYLIB` edge or an SDL3-named rpath
+(its own build has only `@loader_path`): supply both SDL files, normally from one target-specific prefix. An SDL2
+library whose file names SDL3 anywhere (case-insensitive) requires the explicit SDL3 input and its internal alias;
+a classic SDL2 that names no SDL3 needs none.
+The supported dependency recipe must account for any other dynamically loaded plugins; a load-command walk alone
+cannot discover arbitrary runtime filenames. All selected SDL3/MoltenVK/codec dependencies receive the same checks.
+
+Ordinary static archive members must declare macOS <=14.4. NASM x86_64 objects can lack that command. They remain
+unknown unless `LONGSHOT_DARWIN_ARCHIVE_RECEIPT` and `LONGSHOT_DARWIN_ARCHIVE_RECEIPT_SHA256` select one exact
+`longshot.macos-archive-qualification.v1` receipt: archive and member bytes/ordinal/name, native NASM/source/include/
+generator identities and command, actual undefined symbols with closed providers/availability evidence, and every
+exported instruction entry's baseline or guarded-dispatch ISA mapping. A separate semantic-review packet binds
+each complete member qualification by hash. Missing, ambiguous, changed or unreviewed mappings fail closed; there
+is no `approved` boolean, unknown-member waiver or cosmetic deployment stamping. Accepted exceptions are
+**receipt-qualified unversioned assembly**, not `LC_BUILD_VERSION`-proven objects. This still does not prove
+execution on an actual macOS 14.4 installation.
+
+Archive framing is checked before any member is read: each member size must be plain decimal and inside the
+archive, and members are thin target Mach-O objects. A member's object is exactly the extent its own load commands
+describe (segments, sections, relocations, symbol/string and dynamic-symbol tables, linkedit data). Apple `ar` pads
+members with newlines inside the member size; fewer than eight trailing `0x0a` bytes are that framing, and
+anything else, or a load command with file data the reader cannot bound, is refused. Member SHA-256 values (in the
+receipt, its review rows and archive-member import providers) cover only the object bytes, so they equal the
+original NASM output's digest. No member is trimmed, stamped or rewritten.
+
+The renderer has install name `@rpath/longshot_vk.dylib`, `@loader_path` rpath, system libc++, dead stripping and
+an explicit undefined-error link. The executable exports `_hos_posix_*` for explicit canonical service lookups.
+Neither `-Bsymbolic`, flat namespace nor blanket dynamic lookup is used. Weak optional imports with known provider
+libraries retain their linker semantics; unbound imports, including weak ones, are rejected. That check reads the
+binding dyld actually applies (the `LC_DYLD_INFO` bind, weak-bind and lazy-bind opcodes, or the chained-fixups
+import table) as well as the symbol table: a flat-lookup or main-executable import, or a library ordinal naming no
+loaded dylib, is refused. Ordinal -3 (`BIND_SPECIAL_DYLIB_WEAK_LOOKUP`, used for C++ weak definitions) is accepted,
+but it is not two-level: dyld resolves it by a process-wide search, in load order, among images with weak
+definitions. ld records it only for a weak definition it resolved while linking. In the lazy-bind stream a library
+ordinal carries across entries, as dyld applies it. Host services use
+explicit `hos_posix_*` lookups rather than unbound weak linkage. `hot_order.txt` remains unchanged: the build writes
+`hot_order.txt.macos` with Mach-O underscores. GNU ELF symbol/strip commands are not used on Mach-O.
+
+After both links, `nx2/darwin_package.py` copies the admitted closure into owned staging, thins universal inputs
+to the qualified target, rewrites non-system loads to `@loader_path/<name>`, removes external rpaths, and applies
+local ad-hoc signatures (`codesign --sign -`, no account/certificate/keychain changes). Only verified copies replace
+build outputs. `longshot-macos.json` records the actual complete output set and hashes; `make_game.py` stages and
+verifies that set, including SDL aliases and transitive libraries rather than a fixed three-file list. Only alias
+entries may be symlinks; every other manifest entry and the manifest itself must be a regular file. A leftover
+unmanaged SDL3/Vulkan loader may not override the selected runtime. Inputs outside owned output storage are never
+rewritten. This is a relocatable source-build directory, not a notarized `.app`, launcher or published release.
+
+The integrated POSIX source policy is explicit in `nx2/darwin_build.py`; an unknown `darwin_*.c` stops selection
+until its dependencies are classified, rather than copying host logger/SDL dependencies into the renderer:
+
+| Images | Darwin helpers |
+|---|---|
+| Host and renderer | `darwin_fault.c`, `darwin_fiber.c`, `darwin_mem.c`, `darwin_process.c`, `darwin_wait.c` |
+| Executable only | `darwin_control_sockets.c`, `darwin_cpu.c`, `darwin_guest_mem.c`, `darwin_prof.c`, `darwin_vulkan.c`, `darwin_wait_state.c` |
+
+Both images also compile `win32_posix.c`; only the host includes `display_sdl.c` and `linux_stubs.c`. Linux's
+`prof.c` is not compiled on Darwin. Python-loaded helpers (`a64emit`, `zbic`) use the Python process architecture,
+not `RX_ARCH`. NVIDIA NGX, AMD's FSR runtime, the WebGPU backend and the custom `RX_PGO=gen` runtime have no
+qualified macOS route in this tree.
+
+A previously qualified experimental lift is not a production cache. Reusing generated sources requires a local
+compatibility decision bound to public translator/HLE/runtime/header identities and the actual compiler/flags/
+target, and new candidate-owned work storage. Never run `make_game.py --work` against the donor, invent `.lift_key`,
+kept/hash-cache stamps, or relift merely to repeat qualification. The existing `OOT_WORK=<owned work> python -I -B
+nx2/build.py --standalone --jobs 6` entry builds genuinely imported sources normally; experiment object reuse needs
+its own exact input evidence, not a newer receipt date. All imported sources, images, objects and raw logs stay local
+under work. The production builder has no experiment-specific import/exception subsystem.
+
+Game-free checks (no game, device or source-tree dry run):
+
+```
+python -I -B tests/test_macos_build_flags.py --arch arm64 --arch x86_64
+python -I -B tests/test_macos_package.py --arch arm64 --arch x86_64
+python -I -B tests/test_finish_output.py
+```
+
+Real fixtures default to the current process architecture. Explicit x86_64 selection requires Rosetta and fails
+if unavailable. `--fixtures-out <new directory>` retains actual commands/products. The command fixture links the
+real `darwin_wait_state.c` with production host flags and checks its canonical exported array from two distinct
+dylibs. `--wait-provider <source.c>` may name that exact reviewed input before branch integration; it is recorded
+with its header hash, not substituted with an authored provider. `--llvm-prefix` adds the second compiler route.
+Relocation fixtures move authored Mach-O products and hide their original library directory before loading them;
+they are not actual SDL/Vulkan/game execution. Earlier object-only, wait, memory or Vulkan experiments retain their
+original tested heads and limitations rather than becoming evidence for an unrun integrated build.
+
 
 On Linux, a game folder's `longshot` (`builder/linux/longshot-folder`) starts the program named by `builder=` in
 `longshot_version.txt`, the one that built the folder (the Longshot Launcher, or a builder AppImage), with
@@ -497,6 +616,7 @@ Pipeline-cache file ownership, temporary storage and failure behavior are descri
 |---|---|
 | `RX_VK_VALIDATION` (set) | The Khronos validation layer |
 | `RX_VK_LIBRARY=<path>` | macOS only: first Vulkan loader or MoltenVK dylib to try. Unset or empty: no override. Next, beside the actual game executable (including `bin/` in a packaged layout), `libvulkan.1.dylib` then `libMoltenVK.dylib`; last, `libvulkan.1.dylib` through dyld's normal library search. A failed candidate is logged before the next is tried. No Vulkan library is installed or assumed to exist on macOS. The dylib needs an arm64 slice for a native build or x86_64 for Rosetta. SDL and the renderer use the same selected library; the log names it and the selected driver. This admits an instance and device, not a qualified macOS rendering path |
+| `RX_VK_DRIVER=kosmickrisp` or `moltenvk` | macOS only, with the loader packaged: the packaged driver the loader is given (`VK_DRIVER_FILES` set to its manifest beside the executable, at startup before any thread, `host/posix/darwin_vulkan.c`). Unset: MoltenVK on every macOS (KosmicKrisp only when it is the only packaged driver). KosmicKrisp only with `kosmickrisp` and its manifest packaged (arm64 builds); it needs Apple silicon with Metal 4 (macOS 26 or later) to work, and forcing it outside that range is allowed for measurement. Why: start #20 measured KosmicKrisp's pipeline compiles far slower (244 of 38,809 pipelines in 14 minutes, against MoltenVK's whole precompile in 626 s). Another value, or a driver that is not packaged, is logged and the choice goes on as if unset. A `VK_DRIVER_FILES` or `VK_ICD_FILENAMES` already set is left to the loader unless this switch chose a packaged driver. The log's `vk: Vulkan driver:` line names the driver, the reason and the manifest: `vk: Vulkan driver: MoltenVK (default; RX_VK_DRIVER=kosmickrisp to measure KosmicKrisp): VK_DRIVER_FILES=<game>/vulkan_moltenvk_icd.json` |
 | `RX_VK_CHECKPOINTS=0` | No NVIDIA checkpoints (on by default; after a lost device they name the draw it stopped at) |
 | `RX_VK_HANG_DUMP=<file>` | Every thread's stack to the file once no frame was shown for `RX_VK_HANG_SEC` seconds (20) (Windows) |
 | `RX_VK_GPU_HANG_SEC=<s>` | Work sent to the GPU that finishes nothing for this long (30) is a hang: the lost-device report, then the game ends. `0`: the stall is logged and the game waits |
@@ -601,12 +721,15 @@ A build reads and writes tens of gigabytes. When the game folder or the build fi
 | `LONGSHOT_MINGW=<dir>`, `LONGSHOT_MSVC=1` | The llvm-mingw to build with; the Visual Studio route instead |
 | `RX_CPM=<dir>`, `WGPU_NATIVE=<dir>` | The CPM cache (Vulkan and SPIR-V headers, VMA, FFmpeg) and wgpu-native |
 | `RX_TARGET=windows` | On Linux: the Windows game, with llvm-mingw's Linux build in `LONGSHOT_MINGW` |
+| `RX_ARCH=arm64` or `x86_64` | (macOS only) The game/renderer architecture; default arm64 on Apple Silicon, x86_64 on Intel. Helpers loaded by Python keep that process's architecture |
+| `EMSDK=<dir>`, `SDKROOT=<dir>` | (macOS) Explicit LLVM prefix (`bin/` or `upstream/bin/`), before PATH and `xcrun`; explicit Apple SDK, otherwise `xcrun`'s macOS SDK. Minimum target stays 14.4 |
+| `LONGSHOT_FFMPEG=<dir>`, `LONGSHOT_SDL2=<file.dylib>` | (macOS) FFmpeg prefix with `.pc` metadata, or an explicit SDL2 library; otherwise pkg-config/Homebrew. All linked libraries must contain the chosen architecture |
 | `RX_RELEASE=1` | A release build (`make_game.py` sets it): no console window, the shaders prepared before the title |
 | `RX_PGO=gen` or `RX_PGO=<file>` | The hot code counting its branches for a profile, or built with one (`make_game.py` passes the shipped profile) |
 | `RX_VK_PGO=gen` or `RX_VK_PGO=<file>` | The Vulkan back end's own files counting their branches for a profile, or built with one (`make_game.py` passes `work/longshot_vk.profdata` when it is there, else the committed `assets/profiles/longshot_vk.profdata.xz`; a compiler that can't read it builds without): [the renderer's play profile](#the-renderers-play-profile) |
 | `RX_HOT_OPT=<level>` | The hot pieces' optimisation level (default `O2`); `O1` for [a faster build for development](#a-faster-build-for-development) |
 | `LONGSHOT_SPLIT_GIANTS=<KB>` | Compiles each lifted function of 256 KB of C or more as pieces of about `<KB>` (8 is the measured best) cut at its labels, with a dispatch loop under its own name (`nx2/split_giants.py`). Measured on a Ryzen 5 5600, 16 GB: the 15 giant-function chunks compile 2.6x faster one at a time (their largest compile's peak memory 2,263 -> 586 MB; a single 2-6 MB function's peak falls to about a fifth), and a whole first build's compile (`--jobs 4`) takes ~21% less time, with ~6% less summed compiler memory. The lifted files are not changed (`build.py` compiles a copy). On by default at 8; `0` turns it off |
-| `RX_MARCH=<level>` | The CPU level to build for. Default: `native` (this PC's own CPU) on a CPU with `x86-64-v3`'s features, else `x86-64-v2`, else `x86-64`; `x86-64-v3` if clang can't say what `native` is here. With `native` the CPU clang finds goes into the object keys (`-DLONGSHOT_NATIVE_CPU=`, in the build log), so another CPU compiles again ([issue 182](https://git.magicbean.dev/MagicBeanDev/Longshot/issues/182)). `RX_MARCH=x86-64-v3` builds as before. `native` also tunes for this CPU (the Steam Deck's Zen 2 too), so there is no tuning switch. The third-party code is built for `x86-64-v3` on every CPU that has it, not `native`, so the objects a release ships fit (`LONGSHOT_THIRD_PARTY_OBJECTS`); with an `RX_MARCH`, or below v3, it is built as the rest |
+| `RX_MARCH=<level>` | The CPU level to build for. Default on Windows and Linux: `native` (this PC's own CPU) on a CPU with `x86-64-v3`'s features, else `x86-64-v2`, else `x86-64`; `x86-64-v3` if clang can't say what `native` is here. With `native` the CPU clang finds goes into the object keys (`-DLONGSHOT_NATIVE_CPU=`, in the build log), so another CPU compiles again ([issue 182](https://git.magicbean.dev/MagicBeanDev/Longshot/issues/182)). `RX_MARCH=x86-64-v3` builds as before. `native` also tunes for this CPU (the Steam Deck's Zen 2 too), so there is no tuning switch. The third-party code is built for `x86-64-v3` on every CPU that has it, not `native`, so the objects a release ships fit (`LONGSHOT_THIRD_PARTY_OBJECTS`); with an `RX_MARCH`, or below v3, it is built as the rest. macOS x86_64: `x86-64-v2`; macOS arm64: no `-march` by default. An explicit level must match the target architecture |
 | `RX_VK_ONLY=1` | Only the Vulkan back end, with no lift |
 | `OOT_WORK`, `OOT_DUMP`, `OOT_EXEFS`, `OOT_ROMFS` | The work folder and the dump's folders, over `work/dump.txt` |
 
@@ -1138,13 +1261,27 @@ disabled, but macOS can write crash reports.
 |---|---|
 | `docs/design.md` | why mkw-recomp's pipeline, the architecture, MKW's lessons as rules, stages, testing |
 | `nx2/` | the lift pipeline and its tests (mkw-recomp's, made game-neutral; `kit.py` has the paths), and `make_game.py`, which the launcher and the builders run |
-| `host/` | the standalone Horizon runtime (TOTKPort's `hos/` as adapted by mkw-recomp), with the native NVN2 layer `nvn_native.c`; `host/posix` has the Win32 calls on Linux |
-| `gpu/vk/` | the Vulkan back end (`longshot_vk.dll`, `longshot_vk.so`), with Eden's shader recompiler and sirit |
+| `host/` | the standalone Horizon runtime (TOTKPort's `hos/` as adapted by mkw-recomp), with native NVN2 in `nvn_native.c`; `host/posix` has the Win32 layer and separately selected Linux/macOS helpers |
+| `gpu/vk/` | the Vulkan back end (`longshot_vk.dll`, `longshot_vk.so`, `longshot_vk.dylib`), with Eden's shader recompiler and sirit |
 | `gpu/render/`, `gpu/third_party/` | the WebGPU renderer the Windows exe falls back to when it was built with wgpu-native, its op stream (`rx_nvn.h`), suyu's decoders |
 | `builder/` | Longshot Builder, command-line only (players use the Longshot Launcher): the Windows `--cli` program (.NET 8), its setup (also a game folder's `longshot.exe`), and the Linux AppImage's `AppRun`, tools and game folder scripts |
 | `scripts/` | test runs, the profile and log readers, the save copier (`longshot_saves.py`), release tooling, `scripts/linux` (dependencies, AppImage) |
 | `tests/` | the game-free checks, all run by `tests/run_all.py` |
 | `third_party/` | a64-kit (with Hookshot's changes, marked `(hookshot)`, and Longshot's, `(longshot)`: its PROVENANCE.md), libopus, zbic (Atmosphere's zstd with ZBIC, for unpacking only), SDL2's licence, Dear ImGui and its Vulkan backend, zstd's decoder, the Libertinus fonts |
+
+The POSIX layer's macOS waits are in shared `host/posix/darwin_wait.c` (macOS 14.4 or newer): address comparisons of
+all requested bytes (1/2/4/8, including upper-half and cross-word differences), uptime deadlines and initialized SRW
+locks. The executable-only `darwin_wait_state.c` supplies one stable zero-initialized array of 256 sequence words
+through `hos_posix_address_wait_sequences`. Both image-local wait helpers resolve that provider once through
+`RTLD_MAIN_ONLY`; a missing provider is fatal, never a private-array fallback. Snapshot-before-compare and
+increment-before-wake preserve the cross-image protocol. Both wake wrappers broadcast; bucket collisions and wakes
+can be spurious, so callers must recheck their predicates. QPC/ticks/deadlines use awake uptime; FILETIME is realtime.
+
+`python -I -B tests/test_darwin_waits.py --shared-only --arch arm64 --arch x86_64` selects the two-image behavior
+checks without rerunning a timing campaign. The earlier failing cross-image receipts and held timing work are not
+silently superseded by source-list changes. The layer's relative-only waitable timers still ignore the wait's
+millisecond limit, periodic/APC requests and timer flags; polling wait-all still consumes ready objects before all
+are ready. Full host/runtime and game acceptance require the integrated candidate's own evidence.
 
 License: GPL-3.0-or-later, as mkw-recomp: a64-kit's translator is suyu's (GPL-2.0-or-later) and Eden's code is
 GPL-3.0.

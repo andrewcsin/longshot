@@ -70,11 +70,17 @@ PGO = os.environ.get("RX_PGO", "")
 # against that root (the AppImage's: glibc 2.35, so the game runs on older systems than the one that built it). The Vulkan back
 # end is compiled by every build, the AppImage's player builds too, from the sources the AppImage carries (no prebuilt one since
 # 2026-11-14: one way to build it, with this PC's CPU and the committed play profile)
-LINUX = not toolchain.windows()   # (longshot: RX_TARGET=windows on Linux builds the Windows game, with llvm-mingw)
+# (macOS: Mach-O, longshot_vk.dylib; nx2/darwin_build.py, and a64-kit's toolchain made for it in nx2/darwin_toolchain.py)
+LINUX = not toolchain.windows() and sys.platform != "darwin"   # (longshot: RX_TARGET=windows on Linux builds the Windows game, with llvm-mingw)
+DARWIN = sys.platform == "darwin" and not toolchain.windows()
+if DARWIN:
+    import darwin_build
+    import darwin_toolchain
+    import darwin_package
 POSIX = os.path.join(kit.HERE, "..", "host", "posix")
 SYSROOT = os.environ.get("LONGSHOT_SYSROOT", "")
-EXE = "longshot" if LINUX else "longshot.exe"
-VK_LIB = "longshot_vk.so" if LINUX else "longshot_vk.dll"
+EXE = darwin_build.EXE if DARWIN else ("longshot" if LINUX else "longshot.exe")
+VK_LIB = darwin_build.VK_LIB if DARWIN else ("longshot_vk.so" if LINUX else "longshot_vk.dll")
 
 
 def check_vk_symbols(so):
@@ -90,6 +96,8 @@ def check_vk_symbols(so):
     globals written inside an anonymous namespace, which makes a different symbol that nothing
     defines.
     """
+    if DARWIN:
+        return darwin_build.post_link(so)
     nm = shutil.which("nm") or shutil.which("llvm-nm")
     if not nm:
         return True   # (not a reason to fail a build; the check is a guard, not a dependency)
@@ -150,13 +158,15 @@ def HOT_ORDER():
     p = os.path.join(kit.WORK, "hot_order.txt")
     if not os.path.exists(p) or os.environ.get("RX_NO_ORDER"):
         return []
+    if DARWIN:
+        return linker("-order_file", darwin_build.order_file(p))
     if LINUX:
         return linker("--symbol-ordering-file=" + p, "--no-warn-symbol-ordering")
     return linker("/order:@" + p.replace("\\", "/"), "/ignore:4037")
 
 
-HOST_LIBS = ["-lpthread", "-ldl", "-lm"] if LINUX else \
-    ["-lwinhttp", "-luser32", "-lwinmm", "-ladvapi32", "-lole32", "-lshell32", "-lgdi32", "-ldbghelp"]
+HOST_LIBS = [] if DARWIN else (["-lpthread", "-ldl", "-lm"] if LINUX else
+    ["-lwinhttp", "-luser32", "-lwinmm", "-ladvapi32", "-lole32", "-lshell32", "-lgdi32", "-ldbghelp"])
 GPU = os.path.join(kit.HERE, "..", "gpu")
 # FFmpeg (libavcodec's VP8/VP9 decoders, swscale) for nn::codec's video decoders (host/nn_video.c): the static build
 # in the Eglantine clone's package cache
@@ -212,6 +222,47 @@ def ngx_sdk(sdk, linux):
               "DLSS" % (sdk, os.path.basename(ngx_library(sdk, linux)), "linux" if linux else "windows"), flush=True)
         return ""
     return sdk
+
+
+def executable_link(cc, exe, rsp, *, wgpu=False, manifest="", resource=""):
+    """The real executable command, callable with authored objects and no game or generated headers."""
+    if DARWIN:
+        return [cc] + target() + toolchain.native_link() + ["-o", exe] + \
+            linker("-map", exe + ".map", "-dead_strip", "-undefined", "error", "-headerpad_max_install_names",
+                   "-exported_symbol", "_hos_posix_*", "-rpath", "@executable_path") + \
+            ["@" + rsp] + HOT_ORDER() + (["-fprofile-instr-generate"] if PGO == "gen" else []) + \
+            (FFMPEG_MAC[1] if FFMPEG_MAC else [])
+    if LINUX:
+        return [cc] + target() + ["-fuse-ld=lld", "-o", exe] + linker("-Map=" + exe + ".map") + \
+            ["-Wl,--gc-sections", "-Wl,--export-dynamic-symbol=hos_posix_*", "@" + rsp] + HOT_ORDER() + \
+            (["-fprofile-instr-generate"] if PGO == "gen" else []) + (FFMPEG_LX[1] if FFMPEG_LX else []) + HOST_LIBS
+    return [cc] + toolchain.native_target() + toolchain.native_link() + \
+        ["-o", exe] + linker("/map:" + exe[:-4] + ".map") + [toolchain.link_opt("/stack:8388608"), "@" + rsp] + HOT_ORDER() + HOST_LIBS + \
+        ([toolchain.link_opt("/nodefaultlib:clang_rt.profile.lib")] if PGO == "gen" else []) + \
+        ([resource] if resource else []) + [manifest] + \
+        ([toolchain.link_opt("/subsystem:windows"), toolchain.link_opt("/entry:mainCRTStartup")] if os.environ.get("RX_RELEASE") == "1" else []) + \
+        ([os.path.join(WGPU, "lib", "wgpu_native.dll.lib")] if wgpu else []) + \
+        ([os.path.join(FFMPEG, "lib", l + ".lib") for l in ("avcodec", "swscale", "swresample", "avutil")] +
+         ["-lbcrypt", "-lmfplat", "-lmfuuid", "-lstrmiids", "-lole32"] if FFMPEG else []) + \
+        ([os.path.join(dav1d_windows(), "lib", "libdav1d.a")] if dav1d_windows() else []) + \
+        (["-lc++", "-lunwind"] if toolchain.mingw() else [])
+
+
+def renderer_link(cc, cxx, vdll, vrsp):
+    """Mach-O stays two-level and rejects undefined symbols; ELF/COFF arrays are unchanged."""
+    if DARWIN:
+        return [cxx] + target() + toolchain.native_link() + ["-dynamiclib", "-o", vdll] + \
+            linker("-map", vdll + ".map", "-dead_strip", "-undefined", "error", "-headerpad_max_install_names", "-install_name",
+                   "@rpath/" + os.path.basename(vdll), "-rpath", "@loader_path") + ["@" + vrsp, "-stdlib=libc++"]
+    if LINUX:   # (its C++ runtime inside: the game folder runs where the AppImage's sysroot is older than the system)
+        return [cxx] + target() + ["-fuse-ld=lld", "-shared", "-o", vdll] + \
+            linker("-Map=" + vdll + ".map") + ["-Wl,-Bsymbolic", "-Wl,--gc-sections", "-static-libstdc++", "-static-libgcc", "@" + vrsp] + \
+            ([ngx_library(NGX_SDK, True)] if NGX_SDK else []) + ["-ldl", "-lpthread", "-lm"]
+    # (RX_VK_PGO=gen: no profile library, as in the game's link; host/pgo_rt.c writes the counters)
+    return [cc] + toolchain.native_target() + toolchain.native_link() + \
+        ["-shared", "-o", vdll] + linker("/map:" + vdll[:-4] + ".map") + ["@" + vrsp, "-luser32"] + \
+        (linker("/nodefaultlib:clang_rt.profile.lib") if os.environ.get("RX_VK_PGO") == "gen" else []) + \
+        (["-lc++", "-lunwind"] if toolchain.mingw() else []) + ngx_link(NGX_SDK, toolchain.mingw())
 
 
 # LONGSHOT_NGX_SDK=<folder>: the Vulkan back end with NVIDIA DLSS Super Resolution, from NVIDIA's NGX SDK fetched into that
@@ -303,6 +354,8 @@ def header_package(cpm_name, probe, env=None, work=None):
                 parent = os.path.dirname(e)
                 if os.path.normpath(os.path.join(parent, "include")) == os.path.normpath(e):
                     return parent
+    if DARWIN and ok("/opt/homebrew"):
+        return "/opt/homebrew"
     for prefix in ("/usr/local", "/usr"):
         if ok(prefix):
             return prefix
@@ -609,6 +662,9 @@ def ffmpeg_linux(missing=None):
 if LINUX:
     FFMPEG_LX = ffmpeg_linux()
     FFMPEG = None
+elif DARWIN:
+    FFMPEG_MAC = darwin_build.ffmpeg_flags(FFMPEG_LIBS)
+    FFMPEG = None
 
 
 def ffmpeg_version_key():
@@ -619,6 +675,8 @@ def ffmpeg_version_key():
         incs.append(os.path.join(FFMPEG, "include"))
     if LINUX and FFMPEG_LX:
         incs += [f[2:] for f in FFMPEG_LX[0] if f.startswith("-I")]
+    if DARWIN and FFMPEG_MAC:
+        incs += [f[2:] for f in FFMPEG_MAC[0] if f.startswith("-I")]
     incs.append("/usr/include")
     for inc in incs:
         parts = []
@@ -646,12 +704,16 @@ WRITE_TRACK = ["-DA64_WRITE_TRACK"]
 from host_cpu import host_march, native_cpu   # (make_game.py asks it too: the AppImage's renderer)
 
 MARCH = os.environ.get("RX_MARCH") or host_march()
-if os.environ.get("RX_MARCH"):
+if DARWIN:
+    if darwin_toolchain.architecture() == "arm64" and MARCH.startswith(("x86", "znver", "haswell", "skylake")):
+        raise SystemExit("RX_MARCH=%s is x86-specific; use RX_ARCH=x86_64, or an ARM level for arm64" % MARCH)
+    print("build: macOS %s%s" % (darwin_toolchain.architecture(), " -march=" + MARCH if MARCH else " (baseline ISA)"), flush=True)
+elif os.environ.get("RX_MARCH"):
     if MARCH != "x86-64-v3":
         print("build: the game is built for %s (RX_MARCH)" % MARCH, flush=True)
 elif MARCH != "x86-64-v3":
     print("build: this CPU has no AVX2: the game is built for %s (a little slower)" % MARCH, flush=True)
-CPU = ["-march=" + MARCH, "-ffp-contract=off"]
+CPU = (["-march=" + MARCH] if MARCH else []) + ["-ffp-contract=off"]
 # (issue 182) A CPU with x86-64-v3's features gets the game built for itself, -march=native: what it has beyond v3 (AVX-512 and
 # the rest), and tuned for it (native tunes as well, the Steam Deck's Zen 2 included: no tuning flag of our own). RX_MARCH=x86-64-v3
 # builds as before. native names no CPU, and the object keys are made from the flags, so the CPU clang resolves it to goes into
@@ -671,6 +733,7 @@ if MARCH == "native" and not _native:
 if _native:
     print("build: the game is built for this PC's CPU (%s)" % _native, flush=True)
     CPU += ["-DLONGSHOT_NATIVE_CPU=" + _native]
+CX16 = [] if DARWIN and darwin_toolchain.architecture() == "arm64" else ["-mcx16"]
 # The third-party code (nx2/third_party_objects.py SOURCES: Eden's recompiler, sirit, Dear ImGui, zstd, libopus) is built for
 # x86-64-v3 on every CPU that has it, not -march=native: the release ships it compiled for that level, so a player's build
 # links it instead of compiling it (its keys name no CPU). A CPU below v3, or an RX_MARCH, builds it as the rest
@@ -682,9 +745,30 @@ OPT = "O1"   # (the lifted code's level; code_hot.c's is RX_HOT_OPT)
 def flags(gen, rt64, opt, polls):
     return target() + CPU + [
         "-I" + rt64, "-I" + gen, "-I" + os.path.join(kit.KIT, "rt"), "-I" + NX2_RT, "-Wno-everything",
-        "-fno-strict-aliasing", "-mcx16", "-" + opt, "-g0", "-mllvm", "-rotation-max-header-size=0",
+        "-fno-strict-aliasing"] + CX16 + ["-" + opt, "-g0", "-mllvm", "-rotation-max-header-size=0",
         "-ffunction-sections", "-mllvm", "-capture-tracking-max-uses-to-explore=5000"] + \
         (["-DA64_POLLING"] if polls else []) + WRITE_TRACK
+
+
+def host_flags(gen, rt64):
+    return target() + CPU + (["-I" + POSIX] if DARWIN else (["-I" + POSIX, "-D_GNU_SOURCE"] if LINUX else [])) + \
+        ["-I" + HOST, "-I" + rt64, "-I" + gen, "-Wno-everything", "-O2", "-g0"] + CX16 + ["-DA64_POLLING"] + WRITE_TRACK
+
+
+def renderer_flags(vk, spirv_headers, vk_headers, vma_headers, gen_dir):
+    return target() + CPU + (["-fPIC", "-I" + POSIX] if DARWIN else (["-fPIC", "-I" + POSIX, "-D_GNU_SOURCE"] if LINUX else [])) + [
+        "-include", "algorithm", "-include", "cstdio", "-include", "cstdlib", "-include", "cstring", "-include", "functional",
+        "-include", "string", "-include", "vector",
+        "-std=c++20", "-O2", "-g0", "-DNDEBUG", "-Wno-everything", "-DVK_NO_PROTOTYPES", "-DMKWVK_BUILDING",
+        *(["-DLONGSHOT_RELEASE"] if os.environ.get("RX_RELEASE") == "1" else []),
+        "-DMKWVK_INCLUDES=2",
+        "-I" + os.path.join(vk, "compat"), "-I" + os.path.join(GPU, "compat"), "-I" + os.path.join(vk, "eden"),
+        "-I" + os.path.join(GPU, "third_party", "suyu"),
+        "-I" + os.path.join(vk, "sirit", "include"), "-I" + os.path.join(vk, "sirit", "src"),
+        "-I" + os.path.join(spirv_headers, "include"), "-I" + os.path.join(spirv_headers, "include", "spirv", "unified1"),
+        "-I" + os.path.join(vk_headers, "include"), "-I" + os.path.join(vma_headers, "include"),
+        "-I" + vk, "-I" + gen_dir,
+        "-I" + os.path.join(kit.ROOT, "third_party", "zbic")]
 
 
 def write_info(out):
@@ -712,6 +796,8 @@ def flag_text(fl):
         else:
             f = f.replace(kit.ROOT, "<root>")
         kept.append(f)
+    if DARWIN:
+        kept.append("macos-toolchain=" + darwin_build.compiler_key())
     return " ".join(kept)
 
 
@@ -1049,10 +1135,22 @@ def main():
     p.add_argument("--kept-lift", metavar="LIST", help="(make_game.py) the lifted C was let go after the last build: its objects "
                    "by this list (KEPT_LIST); exit status KEPT_STALE when it no longer fits")
     a = p.parse_args()
+    if DARWIN and (os.environ.get("LONGSHOT_NGX_SDK") or FSR):
+        print("macOS: NVIDIA NGX and AMD's FSR runtime have no supported library here; build without those options", flush=True)
+        return 1
     sa = os.path.join(kit.WORK, "sa")
     gen = os.path.join(sa if a.standalone else kit.WORK, "gen")
     out = os.path.join(sa if a.standalone else kit.WORK, "build")
     obj_dir = os.path.join(out, "obj")
+    mac_dependencies = None
+    if DARWIN and a.standalone and not kit.env_on("RX_VK_ONLY"):
+        global FFMPEG_MAC
+        try:
+            mac_dependencies = darwin_build.dependencies(FFMPEG_LIBS, executable_dir=out)
+            FFMPEG_MAC = mac_dependencies.ffmpeg
+        except (darwin_package.DependencyError, OSError) as e:
+            print(str(e), flush=True)
+            return 1
     gen_dir = os.path.join(out, "gen")   # (the logo and the fonts the Vulkan back end compiles in: made with it, below)
     os.makedirs(obj_dir, exist_ok=True)
     load_hashes(out)
@@ -1098,10 +1196,12 @@ def main():
         # its own stand-ins, host/posix/linux_stubs.c)
         have_wgpu = os.path.isfile(os.path.join(WGPU, "include", "webgpu", "webgpu.h"))
         host_srcs = sorted(os.path.join(HOST, f) for f in os.listdir(HOST) if f.endswith(".c") and (f != "pgo_rt.c" or PGO == "gen")
-                           and not (LINUX and f in ("display.c", "mf_av1.c", "rx_nowgpu.c")) and (f != "rx_nowgpu.c" or not have_wgpu)
+                           and not ((LINUX or DARWIN) and f in ("display.c", "mf_av1.c", "rx_nowgpu.c")) and (f != "rx_nowgpu.c" or not have_wgpu)
                            and (f != "dav1d_av1.c" or dav1d_windows()))
         if LINUX:   # (the window on SDL2, the Win32 calls on POSIX, no Media Foundation and no WebGPU renderer)
             host_srcs += [os.path.join(POSIX, f) for f in ("win32_posix.c", "display_sdl.c", "linux_stubs.c", "prof.c")]
+        elif DARWIN:
+            host_srcs += darwin_build.posix_sources(POSIX)
     else:
         srcs += [os.path.join(NX2_RT, "eden_shim.c"), write_info(out)]
     if kit.env_on("RX_VK_ONLY"):   # (no lift needed: the back end alone)
@@ -1150,16 +1250,17 @@ def main():
         fp(deps), fp(norm(fl)), fp(norm(hot_fl)), code.hexdigest()[:10],
         sum(1 for x in srcs if os.path.basename(x).startswith("code_"))), flush=True)
     # the runtime: ordinary C at -O2, with its own headers (any host/*.h change rebuilds all of it)
-    host_fl = target() + CPU + (["-I" + POSIX, "-D_GNU_SOURCE"] if LINUX else []) + \
-        ["-I" + HOST, "-I" + rt64, "-I" + gen, "-Wno-everything", "-O2", "-g0", "-mcx16", "-DA64_POLLING"] + WRITE_TRACK
+    host_fl = host_flags(gen, rt64)
     host_deps = deps + b"".join(open(os.path.join(HOST, f), "rb").read() for f in sorted(os.listdir(HOST))
                                 if f.endswith(".h"))
-    if LINUX:
+    if LINUX or DARWIN:
         host_deps += b"".join(open(os.path.join(POSIX, f), "rb").read() for f in sorted(os.listdir(POSIX)) if f.endswith(".h"))
     host_deps += open(os.path.join(GPU, "vk", "vk_api.h"), "rb").read()   # (the renderer ABI used by host/rx_backend.c)
     host_deps += open(os.path.join(GPU, "vk", "dlss_math.h"), "rb").read()   # (host/rx_backend.c's DLSS jitter)
     host_deps += open(os.path.join(GPU, "vk", "compat", "longshot_env.h"), "rb").read()   # (env_on: the switches' one rule)
     host_deps += ffmpeg_version_key()
+    if mac_dependencies:
+        host_deps += mac_dependencies.header_key
     dav1d = dav1d_windows() if host_srcs else None
     dav1d_fl = ["-DLONGSHOT_DAV1D", "-I" + os.path.join(dav1d, "include")] if dav1d else []
     if dav1d:
@@ -1170,6 +1271,7 @@ def main():
               host_fl + ["-I" + os.path.join(OPUS, "include")] +
               (["-I" + os.path.join(FFMPEG, "include")] if FFMPEG else []) +
               (FFMPEG_LX[0] if LINUX and FFMPEG_LX else []) +
+              (FFMPEG_MAC[0] if DARWIN and FFMPEG_MAC else []) +
               ([stamp_def] if os.path.basename(s) == "hos_main.c" else []) +
               (["-I" + ZSTD] if os.path.basename(s) in ZSTD_HOST else []) +
               (dav1d_fl if os.path.basename(s) in ("nn_video.c", "dav1d_av1.c") else []),
@@ -1190,8 +1292,8 @@ def main():
                                                             "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0"], obj_dir, "zstd_",
                           tp_deps)
     # the renderer (C++20, NDEBUG: no asserts in it or suyu), when a wgpu-native release is there
-    wgpu = a.standalone and not LINUX and os.path.isfile(os.path.join(WGPU, "include", "webgpu", "webgpu.h"))
-    if a.standalone and not wgpu and not LINUX:
+    wgpu = a.standalone and not (LINUX or DARWIN) and os.path.isfile(os.path.join(WGPU, "include", "webgpu", "webgpu.h"))
+    if a.standalone and not wgpu and not (LINUX or DARWIN):
         print("no wgpu-native at %s (WGPU_NATIVE): building without the renderer" % WGPU)
     if wgpu:
         cxx = toolchain.need(toolchain.find("clang++"))
@@ -1232,23 +1334,8 @@ def main():
         # (what the shader caches are good for: what translates shaders, not the whole DLL, so a build that changes something else
         # keeps them: nx2/translator_files.py names it, for scripts/dev_packs.py and the bake tools too)
         shader_stamp = "-DLONGSHOT_SHADER_STAMP=0x%sull" % translator_files.stamp(vk)
-        vflags = target() + CPU + (["-fPIC", "-I" + POSIX, "-D_GNU_SOURCE"] if LINUX else []) + [   # (longshot: the replay is the frame's limit now)
-            # (what the code takes for granted, which newer C++ libraries bring in by themselves and older ones do not: issue 48)
-            "-include", "algorithm", "-include", "cstdio", "-include", "cstdlib", "-include", "cstring", "-include", "functional",
-            "-include", "string", "-include", "vector",
-            "-std=c++20", "-O2", "-g0", "-DNDEBUG", "-Wno-everything", "-DVK_NO_PROTOTYPES", "-DMKWVK_BUILDING",
-            *(["-DLONGSHOT_RELEASE"] if os.environ.get("RX_RELEASE") == "1" else []),   # (the shaders precompiled before the game)
-            # (Eden's recompiler before suyu's root: suyu has its own shader_recompiler/ headers, and a Shader::Info
-            # of the other layout in some objects is what crashed the descriptor walk. MKWVK_INCLUDES changes the
-            # object keys, which leave the include folders out, when this order changes)
-            "-DMKWVK_INCLUDES=2",
-            "-I" + os.path.join(vk, "compat"), "-I" + os.path.join(GPU, "compat"), "-I" + os.path.join(vk, "eden"),
-            "-I" + os.path.join(GPU, "third_party", "suyu"),
-            "-I" + os.path.join(vk, "sirit", "include"), "-I" + os.path.join(vk, "sirit", "src"),
-            "-I" + os.path.join(spirv_headers, "include"), "-I" + os.path.join(spirv_headers, "include", "spirv", "unified1"),
-            "-I" + os.path.join(vk_headers, "include"), "-I" + os.path.join(vma_headers, "include"),
-            "-I" + vk, "-I" + gen_dir,
-            "-I" + os.path.join(kit.ROOT, "third_party", "zbic")]
+        # Includes keep Eden's recompiler before suyu's; MKWVK_INCLUDES keys that order.
+        vflags = renderer_flags(vk, spirv_headers, vk_headers, vma_headers, gen_dir)
         # (the third-party parts' flags: the same, at THIRD_PARTY_CPU, and without the release's define, which none of them
         # reads, so a set made for players fits a developer's build too)
         tp_vflags = target() + THIRD_PARTY_CPU + [f for f in vflags[len(target()) + len(CPU):] if f != "-DLONGSHOT_RELEASE"]
@@ -1285,7 +1372,7 @@ def main():
         # (zstd's decoder and encoder: third_party/zbic's single file, built below with the program cache's zstd; it serves
         # the game's font files too, so the decompression-only third_party/zstd is not built as well)
         # (the bundled fonts, compiled in: nx2/ui_fonts.py's file of the build's own)
-        vk_jobs.append((cxx, fonts_cpp, os.path.join(obj_dir, "vk_ui_fonts.o"), target() + (["-fPIC"] if LINUX else []) + ["-O0", "-g0", "-w"],
+        vk_jobs.append((cxx, fonts_cpp, os.path.join(obj_dir, "vk_ui_fonts.o"), target() + (["-fPIC"] if LINUX or DARWIN else []) + ["-O0", "-g0", "-w"],
                         b""))
         # (longshot, after ProjectReLink) RX_VK_PGO=gen: the back end's own files (not Eden's recompiler, sirit, Dear ImGui or
         # zstd) count their branches, and host/pgo_rt.c in the module writes them (RX_VK_PGO_FILE=<path>, <path>.reset and
@@ -1321,7 +1408,7 @@ def main():
         zstd_src = os.path.join(kit.ROOT, "third_party", "zbic", "zstd.c")
         zstd_deps = b"".join(open(os.path.join(zbic, f), "rb").read() for f in ("zstd.h", "zstd_errors.h"))
         vk_jobs.append((cc, zstd_src, os.path.join(obj_dir, "vk_zstd.o"),
-                        target() + THIRD_PARTY_CPU + (["-fPIC"] if LINUX else []) +
+                        target() + THIRD_PARTY_CPU + (["-fPIC"] if LINUX or DARWIN else []) +
                         ["-O2", "-g0", "-DNDEBUG", "-Wno-everything", "-fvisibility=hidden", "-I" + zbic], zstd_deps + tp_deps))
         if NGX_SDK and not LINUX and toolchain.mingw():
             # (llvm-mingw: NVIDIA's static library was built with Microsoft's compiler for its static runtime (/MT). What it asks
@@ -1334,6 +1421,11 @@ def main():
             pdeps = tree_headers(POSIX)
             for f in ("win32_posix.c",):
                 vk_jobs.append((cc, os.path.join(POSIX, f), os.path.join(obj_dir, "vk_posix_" + f[:-2] + ".o"), cflags, pdeps))
+        elif DARWIN:
+            cflags = target() + CPU + ["-fPIC", "-O2", "-g0", "-Wno-everything", "-I" + POSIX]
+            pdeps = tree_headers(POSIX)
+            for src in darwin_build.posix_sources(POSIX, renderer=True):
+                vk_jobs.append((cc, src, os.path.join(obj_dir, "vk_posix_" + os.path.basename(src)[:-2] + ".o"), cflags, pdeps))
         if vk_pgo == "gen":   # (the counters' writer, the module's own copy: the sections it reads are the module's)
             vk_jobs.append((cc, os.path.join(HOST, "pgo_rt.c"), os.path.join(obj_dir, "vk_pgo_rt.o"),
                             target() + (CPU + ["-fPIC", "-D_GNU_SOURCE", "-I" + POSIX] if LINUX else []) +
@@ -1447,14 +1539,11 @@ def main():
     objs = [j[2] for j in jobs if j[2] not in vk_objs]
     rsp = os.path.join(out, "objs.rsp")
     open(rsp, "w", encoding="utf-8").write("\n".join('"%s"' % o.replace("\\", "/") for o in objs))
-    if a.standalone and not vk_only and LINUX:
+    if a.standalone and not vk_only and (LINUX or DARWIN):
         exe = os.path.join(out, EXE)   # (+ longshot.map: crash offsets -> f_<guest address>)
         t = time.time()
         # (--export-dynamic-symbol: the window's state, which the Vulkan back end's own Win32 calls read by name)
-        r = subprocess.run([cc] + target() + ["-fuse-ld=lld", "-o", exe] + linker("-Map=" + exe + ".map") +
-                           ["-Wl,--gc-sections", "-Wl,--export-dynamic-symbol=hos_posix_*", "@" + rsp] + HOT_ORDER() +
-                           (["-fprofile-instr-generate"] if PGO == "gen" else []) +
-                           (FFMPEG_LX[1] if FFMPEG_LX else []) + HOST_LIBS,
+        r = subprocess.run(executable_link(cc, exe, rsp),
                            capture_output=True, text=True)
         undefined = sorted({l.strip() for l in (r.stdout + r.stderr).splitlines() if "undefined symbol" in l})
         if r.returncode:
@@ -1462,24 +1551,18 @@ def main():
             print("\n".join(undefined[:60]) if undefined else (r.stdout + r.stderr)[-3000:])
             return 1
         print("linked %s: %d MB (%.0fs)" % (exe, os.path.getsize(exe) >> 20, time.time() - t))
-        sdl = os.environ.get("LONGSHOT_SDL2", "")   # (libSDL2-2.0.so.0 beside it, when the AppImage brings one)
-        if sdl and os.path.exists(sdl):
-            import shutil
-            shutil.copyfile(sdl, os.path.join(out, "libSDL2-2.0.so.0"))
+        if not DARWIN:
+            sdl = os.environ.get("LONGSHOT_SDL2", "")   # (libSDL2-2.0.so.0 beside it, when the AppImage brings one)
+            if sdl and os.path.exists(sdl):
+                import shutil
+                shutil.copyfile(sdl, os.path.join(out, "libSDL2-2.0.so.0"))
     elif a.standalone and not vk_only:
         exe = os.path.join(out, "longshot.exe")   # (+ longshot.map: crash offsets -> f_<guest address>)
         t = time.time()
-        r = subprocess.run([cc] + toolchain.native_target() + toolchain.native_link() +
-                           ["-o", exe] + linker("/map:" + exe[:-4] + ".map") + [toolchain.link_opt("/stack:8388608"), "@" + rsp] + HOT_ORDER() + HOST_LIBS +
-                           ([toolchain.link_opt("/nodefaultlib:clang_rt.profile.lib")] if PGO == "gen" else []) +
-                           ([os.path.join(kit.WORK, "longshot.res")] if os.path.exists(os.path.join(kit.WORK, "longshot.res")) else []) +   # (nx2/make_icon.py)
-                           [win_manifest.write(os.path.join(out, "longshot_manifest.res"))] +   # (UTF-8 paths: nx2/win_manifest.py)
-                           ([toolchain.link_opt("/subsystem:windows"), toolchain.link_opt("/entry:mainCRTStartup")] if os.environ.get("RX_RELEASE") == "1" else []) +   # (no console window)
-                           ([os.path.join(WGPU, "lib", "wgpu_native.dll.lib")] if wgpu else []) +
-                           ([os.path.join(FFMPEG, "lib", l + ".lib") for l in ("avcodec", "swscale", "swresample", "avutil")] +
-                            ["-lbcrypt", "-lmfplat", "-lmfuuid", "-lstrmiids", "-lole32"] if FFMPEG else []) +
-                           ([os.path.join(dav1d_windows(), "lib", "libdav1d.a")] if dav1d_windows() else []) +
-                           (["-lc++", "-lunwind"] if toolchain.mingw() else []),   # (llvm-mingw: the C++ parts' runtime, linked in; MSVC's comes by itself)
+        resource = os.path.join(kit.WORK, "longshot.res")
+        r = subprocess.run(executable_link(cc, exe, rsp, wgpu=wgpu,
+                           resource=resource if os.path.exists(resource) else "",
+                           manifest=win_manifest.write(os.path.join(out, "longshot_manifest.res"))),
                            capture_output=True, text=True)
         undefined = sorted({l.strip() for l in (r.stdout + r.stderr).splitlines() if "undefined symbol" in l})
         if r.returncode:
@@ -1516,29 +1599,23 @@ def main():
         vrsp = os.path.join(out, "vk_objs.rsp")
         open(vrsp, "w", encoding="utf-8").write("\n".join('"%s"' % j[2].replace("\\", "/") for j in vk_jobs))
         t = time.time()
-        if LINUX:   # (its C++ runtime inside: the game folder runs where the AppImage's sysroot is older than the system)
-            link = [toolchain.need(toolchain.find("clang++"))] + target() + ["-fuse-ld=lld", "-shared", "-o", vdll] + \
-                linker("-Map=" + vdll + ".map") + ["-Wl,-Bsymbolic", "-Wl,--gc-sections", "-static-libstdc++", "-static-libgcc", "@" + vrsp] + \
-                ([ngx_library(NGX_SDK, True)] if NGX_SDK else []) + ["-ldl", "-lpthread", "-lm"]
-        else:   # (RX_VK_PGO=gen: no profile library, as in the game's link; host/pgo_rt.c writes the counters)
-            link = [cc] + toolchain.native_target() + toolchain.native_link() + \
-                ["-shared", "-o", vdll] + linker("/map:" + vdll[:-4] + ".map") + ["@" + vrsp, "-luser32"] + \
-                (linker("/nodefaultlib:clang_rt.profile.lib") if os.environ.get("RX_VK_PGO") == "gen" else []) + \
-                (["-lc++", "-lunwind"] if toolchain.mingw() else []) + ngx_link(NGX_SDK, toolchain.mingw())
+        link = renderer_link(cc, toolchain.need(toolchain.find("clang++")) if LINUX or DARWIN else cc, vdll, vrsp)
         r = subprocess.run(link, capture_output=True, text=True)
         if r.returncode:
             undefined = sorted({l.strip() for l in (r.stdout + r.stderr).splitlines() if "undefined symbol" in l})
             print("%s link FAILED, %d undefined symbols" % (VK_LIB, len(undefined)))
             print("\n".join(undefined[:60]) if undefined else (r.stdout + r.stderr)[-3000:])
             return 1
-        if LINUX and not check_vk_symbols(vdll):
+        if (LINUX or DARWIN) and not check_vk_symbols(vdll):
             return 1
         print("linked %s: %d MB (%.0fs)" % (vdll, os.path.getsize(vdll) >> 20, time.time() - t))
     if a.dll:
         dll = os.path.join(out, "longshot_game.dll")   # (+ longshot_game.map: crash offsets -> f_<guest address>)
         t = time.time()
-        r = subprocess.run([cc] + toolchain.native_target() + toolchain.native_link() +
-                           ["-shared", "-o", dll] + linker("/map:" + dll[:-4] + ".map") + ["@" + rsp],
+        link = (renderer_link(cc, cc, dll, rsp) if DARWIN else
+                [cc] + toolchain.native_target() + toolchain.native_link() +
+                ["-shared", "-o", dll] + linker("/map:" + dll[:-4] + ".map") + ["@" + rsp])
+        r = subprocess.run(link,
                            capture_output=True, text=True)
         undefined = sorted({l.strip() for l in (r.stdout + r.stderr).splitlines() if "undefined symbol" in l})
         if r.returncode:
@@ -1546,6 +1623,14 @@ def main():
             print("\n".join(undefined[:40]) if undefined else (r.stdout + r.stderr)[-3000:])
             return 1
         print("linked %s: %d MB, no undefined symbols (%.0fs)" % (dll, os.path.getsize(dll) >> 20, time.time() - t))
+    if mac_dependencies:
+        try:
+            packaged = darwin_package.package(out, mac_dependencies)
+        except (darwin_package.DependencyError, OSError) as e:
+            print("macOS package FAILED: " + str(e), flush=True)
+            return 1
+        print("macOS package: %d target-%s files, minimum %s; no installed non-system dylib paths" %
+              (len(packaged["files"]), packaged["arch"], packaged["minimum_os"]), flush=True)
     return 0
 
 

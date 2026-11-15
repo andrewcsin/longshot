@@ -122,7 +122,8 @@ stacks use the process's real page size (4 KiB under Rosetta), not the guest's g
 the same hardware page (`darwin_import::alignment`). A refused import is remembered with its VkResult and the call
 that refused it, and asked again only once the host's backing generation for its range changes (a page there replaced
 or reprotected) or, for a refusal for lack of memory, an import was given back since (`gpu/vk/import_hold.h`
-`ImportRefusals`); the frame statistics report how many ranges are held, once each a frame.
+`ImportRefusals`); the frame statistics report how many ranges are held, once each a frame. The Apple renderer ABI is
+26 (the backing generation, after the import pins at 25); non-Apple remains 23.
 
 Frees keep their range until its bytes are gone: the address-region and page frees zero or discard under the
 allocator's lock, so an allocation cannot get the range back while the free still writes it, and a page allocation

@@ -3,7 +3,8 @@
 Decoded ASTC is re-encoded to BC3 on the GPU, which needs staging memory for the ASTC blocks and the BC3 scratch. With the
 VRAM full (a 4 GB card after an alt-tab: the textures evicted and made again) those could not be had, the upload failed,
 and the texture was marked uploaded anyway: its uninitialized blocks were drawn as coloured noise and never made again
-unless the game rewrote its memory. Now it stays not uploaded and is tried again 30 frames on, and the log says why.
+unless the game rewrote its memory. Now it stays not uploaded and is tried again 30 frames on, as any texture whose upload
+failed is (tests/test_upload_retry.py), and the log says why.
 
 python -I -B tests/test_bc_upload_retry.py
 """
@@ -15,15 +16,10 @@ VK = ROOT / "gpu" / "vk"
 
 def main():
     tex = (VK / "vk_texture.cpp").read_text(encoding="utf-8")
-    header = (VK / "vk_texture.h").read_text(encoding="utf-8")
-    if "uint64_t bc_retry_frame = 0;" not in header:
-        raise SystemExit("a texture has no frame to try a failed BC3 upload again from")
-    failed = tex[tex.index("} else if (tex->bc) {"):]
-    failed = failed[:failed.index("} else {")]
-    if "tex->uploaded = true" in failed or "tex->bc_retry_frame = frame_no + 30;" not in failed:
-        raise SystemExit("a BC3 texture whose upload failed is marked uploaded (drawn as noise, never made again)")
-    if "if (tex->bc && !tex->uploaded && tex->bc_retry_frame > frame_no) return tex;" not in tex:
-        raise SystemExit("a failed BC3 upload is tried again every submission (it stages the whole ASTC source)")
+    failed = tex[tex.index("    } else if (upload_never(*tex)) {"):]
+    failed = failed[failed.index("    } else {"):]
+    if "its upload failed (%s): tried again in 30 frames" not in failed or "astc_fail ? astc_fail" not in failed:
+        raise SystemExit("a BC3 texture whose upload failed does not log why")
     upload = tex[tex.index("bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {"):]
     upload = upload[:upload.index("\n}\n")]
     if upload.count("return false;") != upload.count("astc_fail = \"") or "no memory for the BC3 scratch" not in upload:

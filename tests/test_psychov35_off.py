@@ -1,6 +1,7 @@
 """Execute Off's production dispatch with fake Vulkan: typed output, decode and rejection without GPU work."""
 import argparse
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -123,7 +124,8 @@ int main() {
     if 'bool make_rgba_stretch(' in source:
         signatures.insert(2, 'bool make_rgba_stretch(')
     production = '\n'.join(function(source, signature) for signature in signatures)
-    assert 'if (mode == ur::GAME) return temporal_off() && stretch(' in function(source, 'bool temporal_upscale(')
+    # (the game's own upscale is left alone unless Off stretches: the co-op overlay only watches the output size beside it)
+    assert re.search(r'if \(mode == ur::GAME\) \{\s*if \(temporal_off\(\)\) return stretch\(', function(source, 'bool temporal_upscale('))
     fixture = fixture.replace('/* PRODUCTION */', production)
     with tempfile.TemporaryDirectory(prefix='psycho-off-') as folder:
         cpp, exe = Path(folder)/'test.cpp', Path(folder)/'test.exe'

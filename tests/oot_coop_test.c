@@ -189,6 +189,7 @@ static void kind_init(int t, unsigned base, unsigned stride, unsigned cap, unsig
     k->base = base, k->stride = stride, k->cap = cap, k->max = max, k->count = 0;
     k->entries = galloc((uint64_t)stride * max), k->table = galloc(8ull * cap);
     st(mgr + base + 0x10, k->entries, 8), st(mgr + base + 0x18, k->table, 8), st(mgr + base + 0x24, cap, 4), st(mgr + base + 0x08, 0, 4);
+    st(mgr + base + 0x28, 64, 4), st(mgr + base + 0x30, galloc(12 * 64), 8), st(mgr + base + 0x38, 0, 4);   /* the pending ring: 64 slots, none taken */
 }
 static void table_put(uint64_t table, unsigned cap, uint32_t hash, uint32_t idx) {
     uint32_t i = hash % cap;
@@ -699,6 +700,42 @@ int main(int argc, char **argv) {
         int got = -1;
         CHECK(game_get_bool(&c, mgr, plain[1], &got) == 1 && got == 1 && !memcmp(&c, &before, sizeof c));
         CHECK(game_get_bool(&c, mgr, 0x7777777u, &got) == 0);
+    }
+
+    /* ---- the rings: a set of ours is made only while fewer than half of the container's slots are taken (the game ends when a
+       ring is full, or when its drain empties the ring between a setter's taking a slot and finishing it) */
+    {
+        const uint64_t bool_word = mgr + C_BOOL + CN_RING_CTR, int_word = mgr + C_INT + CN_RING_CTR;
+        const uint64_t int_ring = galloc(12 * 64);
+        st(mgr + C_INT + CN_RING, int_ring, 8), st(mgr + C_INT + CN_RING_CAP, 64, 4);
+        nsets = 0;
+        st(bool_word, 31, 4);                                        /* 31 of 64 taken: room */
+        CHECK(set_flag(&c, mgr, 0, plain[2], 1) && nsets == 1);
+        st(bool_word, 32, 4);                                        /* half taken: no room */
+        CHECK(!set_flag(&c, mgr, 0, plain[2], 1) && nsets == 1);
+        st(bool_word, 64, 4);                                        /* full: the game would end */
+        CHECK(!set_flag(&c, mgr, 0, plain[2], 1) && nsets == 1);
+        st(bool_word, 3u << 28 | 5u << 20 | 31, 4);                  /* the finished slots and the round are not slots taken */
+        CHECK(set_flag(&c, mgr, 0, plain[2], 1) && nsets == 2);
+        st(bool_word, 0, 4);
+        st(int_word, 40, 4);                                         /* the Int ring is its own: 40 taken, the Bool ring empty */
+        CHECK(!set_flag(&c, mgr, 1, I_POUCH, 7) && nsets == 2 && set_flag(&c, mgr, 0, plain[2], 1) && nsets == 3);
+        st(int_word, 0, 4);
+        CHECK(set_flag(&c, mgr, 1, I_POUCH, 7) && nsets == 4);
+        st(int_word, 65, 4);                                         /* more taken than the ring has: it does not read as one */
+        CHECK(!set_flag(&c, mgr, 1, I_POUCH, 7) && nsets == 4);
+        st(int_word, 0, 4);
+        const uint64_t cap_at = mgr + C_BOOL + CN_RING_CAP, ring_at = mgr + C_BOOL + CN_RING;
+        const uint32_t cap = (uint32_t)ld(cap_at, 4);
+        const uint64_t ring = ld(ring_at, 8);
+        st(cap_at, 0, 4);                                            /* no capacity */
+        CHECK(!set_flag(&c, mgr, 0, plain[2], 1) && nsets == 4);
+        st(cap_at, 0x200000, 4);                                     /* a capacity no ring has */
+        CHECK(!set_flag(&c, mgr, 0, plain[2], 1) && nsets == 4);
+        st(cap_at, cap, 4), st(ring_at, 0x1234, 8);                  /* slots outside the guest */
+        CHECK(!set_flag(&c, mgr, 0, plain[2], 1) && nsets == 4);
+        st(ring_at, ring, 8);
+        CHECK(set_flag(&c, mgr, 0, plain[2], 1) && nsets == 5);
     }
 
     /* ---- the check before anything is shared: the table against the game's getter */

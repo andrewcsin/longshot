@@ -58,7 +58,7 @@ PIECES = [
     "static void add_nested(", "typedef struct { uint64_t mgr; uint32_t member; uint64_t flag; } FindMember;", "static void find_member(",
     "static uint64_t member_entry(", "typedef struct { int cat; uint8_t inv; uint32_t max, cap_member; } Class;", "static Class classify(",
     "static GFlag *add_flag(", "static int cmp_pool_last(", "static int cmp_by_hash(", "static int build_table(", "static int32_t raw_of(",
-    "static uint32_t reg_of(", "static GFlag *flag_by_hash(", "static int int_pending(", "static int apply_value(",
+    "static uint32_t reg_of(", "static GFlag *flag_by_hash(", "static int int_pending(", "static int ring_room(", "static int apply_value(",
     "static int game_get_bool(", "static int set_flag(", "static int check_table(", "static uint32_t limit_fn(",
     "static int presentation_locked(", "static int kit_consent_locked(", "static void gameplay_revoke_locked(", "static void publish_members(", "static void publish_none(", "static void sync_on(", "static void on_view(",
     "static int accept_always(", "static int offer_of(", "static int key_accepted(", "static uint32_t shown_of(",
@@ -68,6 +68,9 @@ PIECES = [
     "static volatile int title_starts;", "void hos_oot_coop_rom_open(", "static int gate(",
     "static void gameplay_context_locked(", "static int start(", "static void copy_present(", "void hos_oot_coop_present(",
 ]
+
+
+OPTIONAL_PIECES = {"int hos_oot_coop_presence_play(", "static int ring_room("}
 
 
 def piece(text, marker):
@@ -140,8 +143,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="longshot-oot-coop-") as temp:
         temp = Path(temp)
         pieces = temp / "oot_coop_pieces.c"
-        pieces.write_text("\n".join(piece(coop, m) for m in PIECES
-                                   if m != "int hos_oot_coop_presence_play(" or m in coop) + "\n", encoding="utf-8")
+        # (pieces a source before a change lacks stay optional, so that a failing-before run reaches the behaviour's checks)
+        pieces.write_text("\n".join(piece(coop, m) for m in PIECES if m not in OPTIONAL_PIECES or m in coop) + "\n", encoding="utf-8")
         exe = temp / "oot_coop_test.exe"
         base = [a.cc, "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I" + str(host),
                 '-DOOT_COOP_PIECES="%s"' % pieces.as_posix(), str(ROOT / "tests" / "oot_coop_test.c"), str(host / "coop_state.c"),

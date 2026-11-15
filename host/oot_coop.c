@@ -96,6 +96,7 @@ enum {
     KEY_MAX = 15,           /* the most small keys of one dungeon the room may set (the most any dungeon has is 9) */
     CLOCK_MS = 2500,        /* progress/travel still require a recent native clock tick; body grace is separate */
     CHECK_FLAGS = 24,       /* Bool flags read both ways (the table, the game's getter) before a save is shared */
+    RING_MAX = 0xFFFFF,     /* the most slots a ring can have: the queue word counts the slots taken in 20 bits */
 };
 
 /* Struct and member hashes (MurmurHash3 of the names the game uses). */
@@ -203,6 +204,8 @@ static struct {
     uint64_t clock_at, clock_entry, loading_entry, transition_entry[4];
     uint32_t frames;        /* frames played since the save was bound */
     unsigned applied[COOP_CAT_N], applied_total;
+    unsigned ring_waits;    /* sets kept for a later frame: the game's ring had no room */
+    uint64_t ring_said;
     uint64_t applied_log_at;
     uint32_t schema;        /* of the table: games merge only with the same */
     int probed;
@@ -464,6 +467,18 @@ static int int_pending(Ctx *c, uint64_t mgr, uint32_t hash) {
     return 0;
 }
 
+/* Room in a container's ring of pending sets for one more of ours (base: C_BOOL or C_INT). The game takes a set by a slot
+   of that ring and ends the game when the ring is full, or when its drain empties the ring between a setter's taking a slot
+   and its finishing (the queue word: bits 0-19 the slots taken, 20-27 finished, 28-31 the round); so a set of ours is made
+   only while fewer than half of the slots are taken, which leaves the game's own sets in the same frame their room. A ring
+   that does not read as such (no capacity, a capacity beyond what a ring holds, slots outside the guest, more taken than
+   there are) has none: the set waits. */
+static int ring_room(Ctx *c, uint64_t mgr, unsigned base) {
+    const uint64_t k = mgr + base, ring = recomp_load64(c, k + CN_RING);
+    const uint32_t n = (uint32_t)recomp_load32(c, k + CN_RING_CTR) & 0xFFFFF, cap = (uint32_t)recomp_load32(c, k + CN_RING_CAP);
+    return cap && cap <= RING_MAX && n <= cap && n < cap / 2 && rd_ok(ring, 8ull * cap);
+}
+
 /* What the game is given for apply a of flag f (the engine checked it against the limits already; this is the check of
    last resort): 1 and the value to set, 0 when it is refused. A flag of another category here, a Bool set to anything
    but "changed", a count above the flag's limit or below 0: refused. Values are only raised: a flag is set to the value
@@ -500,9 +515,11 @@ static int game_get_bool(Ctx *c, uint64_t mgr, uint32_t hash, int *value) {
     return found;
 }
 
+/* A set through the game's own routine. 0, nothing called, when there is no routine or the container's ring has no room
+   for it (ring_room): the caller keeps the value and asks again at a later frame. */
 static int set_flag(Ctx *c, uint64_t mgr, int is_int, uint32_t hash, int32_t value) {
     A64Fn set = a64_lookup(is_int ? SET_INT_FN : SET_BOOL_FN);
-    if (!set) return 0;
+    if (!set || !ring_room(c, mgr, is_int ? C_INT : C_BOOL)) return 0;
     const Ctx saved = *c;
     c->x[0] = mgr, c->x[1] = (uint64_t)(uint32_t)value, c->x[2] = hash, c->x[30] = 0;
     set(c);
@@ -1534,14 +1551,14 @@ static void run_test_aid(Ctx *c, uint64_t mgr) {
             else if (ie) hos_log("coop: test: Int %08x reads %d in the table", t->hash, (int)recomp_load32(c, ie + I_CURRENT));
         }
         if (t->done || G.frames < t->frame) continue;
-        t->done = 1;
         const int is_int = entry_of(c, mgr, C_BOOL, BOOL_SIZE, t->hash) ? 0 : entry_of(c, mgr, C_INT, INT_SIZE, t->hash) ? 1 : -1;
         if (is_int < 0) {
             hos_log("coop: test: no Bool or Int flag %08x", t->hash);
             t->done = 2;
             continue;
         }
-        set_flag(c, mgr, is_int, t->hash, t->value);
+        if (!set_flag(c, mgr, is_int, t->hash, t->value)) continue;   /* the game's ring has no room: the next frame */
+        t->done = 1;
         hos_log("coop: test: set %s %08x = %d at frame %u", is_int ? "Int" : "Bool", t->hash, t->value, G.frames);
     }
 }
@@ -1561,6 +1578,12 @@ static int progress_write(void *game, const void *payload) {
     if (!apply_value(f, a, f ? raw_of(w->ctx, f) : 0, &value)) return 0;
     if (!set_flag(w->ctx, w->mgr, f->is_int, f->hash, value)) {
         coop_sync_untake(G.eng, a);
+        G.ring_waits++;
+        if (coop_now_ms() - G.ring_said >= 10000) {
+            G.ring_said = coop_now_ms();
+            hos_log("coop: sync: a set waits: the game's queue of pending %s sets is half full (or its routine is missing); %u waits so far, "
+                    "each value is kept for the next frame", f->is_int ? "Int" : "Bool", G.ring_waits);
+        }
         return 0;
     }
     if (a->pool) coop_sync_pool_wrote(G.eng, f->hash, value);

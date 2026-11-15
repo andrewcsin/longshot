@@ -8,6 +8,8 @@ own (the function keeps its switch and the memfd in statics):
   allholes   a storage all holes: all zero, nothing read
   holes      a storage all holes but one page of zeros: all zero, and the memfd has no more pages than before
   data       a byte not zero past the holes: found, still no hole given a page
+  tail       the storage's last byte not zero, in a size the check's threads don't divide evenly (each one's share a whole
+             number of pages): found (the floor of the share left up to a byte a thread, at the end, unread)
   outside    the storage's pointer not in the guest window: read whole (the memfd grows)
   nofd       no guest memfd (-1): read whole
   pipe       the extent search failing (an fd lseek can't seek): read whole
@@ -122,7 +124,8 @@ static uint64_t backed(int fd) {
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL:%d %s\n", __LINE__, #x); return 1; } } while (0)
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
-    const uint64_t MB = 1ull << 20, total = 64 * MB, at = 128 * MB;
+    /* (tail: 840 pages, divided by any thread count from 2 to 8, times 10, and a byte: share a whole number of pages, one over) */
+    const uint64_t MB = 1ull << 20, total = mode == "tail" ? 840 * 4096 * 10 + 1 : 64 * MB, at = 128 * MB;
     window_size = 512 * MB;
     const int fd = (int)syscall(SYS_memfd_create, "upload-all-zero-test", 1u /* MFD_CLOEXEC */);
     CHECK(fd >= 0 && ftruncate(fd, (off_t)window_size) == 0);
@@ -143,6 +146,7 @@ int main(int argc, char** argv) {
     }
     if (mode != "allholes") std::memset(window + at + 8 * MB, 0, 4096);   /* (a page that holds data, all zero) */
     if (mode == "data") window[at + 48 * MB + 123] = 1;
+    if (mode == "tail") window[at + total - 1] = 1;
     Texture tex;
     tex.gpu = at;
     const uint64_t before = backed(fd);
@@ -150,8 +154,8 @@ int main(int argc, char** argv) {
     const uint64_t after = backed(fd);
     std::printf("%s: %s, the memfd %llu KB backed before the check and %llu KB after\n", mode.c_str(),
                 zero ? "all zero" : "not all zero", (unsigned long long)(before >> 10), (unsigned long long)(after >> 10));
-    if (mode == "allholes" || mode == "holes" || mode == "data") {
-        CHECK(zero == (mode != "data") && clears == (zero ? 1 : 0));
+    if (mode == "allholes" || mode == "holes" || mode == "data" || mode == "tail") {
+        CHECK(zero == (mode != "data" && mode != "tail") && clears == (zero ? 1 : 0));
         CHECK(after == before);   /* (no hole read: the bug was every page of the storage backed here) */
     } else {
         CHECK(zero && clears == 1);
@@ -162,7 +166,7 @@ int main(int argc, char** argv) {
 }
 '''
 
-MODES = (("allholes", {}), ("holes", {}), ("data", {}), ("outside", {}), ("nofd", {}), ("pipe", {}), ("off", {"RX_VK_ZERO_HOLES": "0"}))
+MODES = (("allholes", {}), ("holes", {}), ("data", {}), ("tail", {}), ("outside", {}), ("nofd", {}), ("pipe", {}), ("off", {"RX_VK_ZERO_HOLES": "0"}))
 
 
 def cut_upload_all_zero():

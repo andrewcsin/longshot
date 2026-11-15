@@ -605,6 +605,8 @@ typedef struct {
     volatile int mark, spoof;   // the roster names this member the maker (toggles), or lists another session for it
     volatile uint32_t forge_roster;      // a roster to member 1 this far ahead of the mock's counter, another session for member 2
     volatile uint64_t rate_cid;          // CONNECTs of this client are refused for the network's joins
+    volatile uint64_t refuse_cid;        // CONNECTs of this client are refused with refuse_reason
+    volatile int refuse_reason;
     volatile uint64_t watch_cid;         // CONNECTs of this client with their proof (a cookie or token) are counted in watch_n
     volatile unsigned watch_n;
     MockRoom rooms[4];
@@ -678,6 +680,7 @@ static void mock_connect(MockRelay *r, const uint8_t *d, size_t n, const CoopHdr
     if (!coop_dgram_verify(d, n, c.locator)) return;
     if (r->watch_cid && c.client_id == r->watch_cid) r->watch_n++;
     if (r->rate_cid && c.client_id == r->rate_cid) return mock_error(r, from, COOP_E_RATE, c.nonce, c.locator);
+    if (r->refuse_cid && c.client_id == r->refuse_cid) return mock_error(r, from, (uint8_t)r->refuse_reason, c.nonce, c.locator);
     if (r->lie) {   // answers this attempt never asked for: another nonce, no tag, another room; then the real one
         r->lie = 0;
         mock_error(r, from, COOP_E_ROOM_FULL, c.nonce ^ 1, c.locator);
@@ -1452,6 +1455,36 @@ static void check_hostile_relay(MockRelay *mock, Player *alice, Player *bob, uin
           "every 10 s (%u questions in 4 s)", mock->watch_n - asked);
     player_end(&fay);
     mock->watch_cid = 0;
+    // every refusal the relay can answer says what to do next in the status the Co-op tab shows (host/coop.c's refused), within its
+    // first 44 characters: the status line holds about 45 at the Large menu size, and a step after them is cut off. The log keeps the
+    // reason alone. A session that does not keep its room leaves it at the first answer
+    static const struct { int reason, command; const char *log, *status; } refusals[] = {
+        {COOP_E_NO_ROOM, COOP_CMD_JOIN, "no such room", "no such room: check its secret"},
+        {COOP_E_ROOM_FULL, COOP_CMD_JOIN, "the room is full", "the room is full: ask its maker"},
+        {COOP_E_PROTO, COOP_CMD_JOIN, "update required: the relay speaks another protocol version", "relay and game versions differ: update one"},
+        {COOP_E_RATE, COOP_CMD_JOIN, "too many joins from this network; try again in a minute", "too many joins from here: try in a minute"},
+        {COOP_E_SERVER_FULL, COOP_CMD_CREATE, "the relay cannot take another room", "the relay is full: use another relay"},
+        {COOP_E_ROOM_EXISTS, COOP_CMD_CREATE, "a room with this secret is already open on the relay: join it", "room already open on the relay: join it"},
+        {COOP_E_REMOVED, COOP_CMD_JOIN, "the room's maker removed this player", "removed by the room's maker: ask them"},
+        {COOP_E_SESSION_USED, COOP_CMD_JOIN, "the relay saw this session in the room before (a replay on the way?)", "relay saw this session before: join again"},
+        {99, COOP_CMD_JOIN, "the relay refused", "the relay refused: try again later"},
+    };
+    for (size_t i = 0; i < sizeof refusals / sizeof *refusals; i++) {
+        CHECK(strlen(refusals[i].status) <= 44, "the status of refusal %d is %zu characters: the Large size cuts it at about 45", refusals[i].reason,
+              strlen(refusals[i].status));
+        Player gil;
+        char log_line[160];
+        mock->refuse_cid = 0xA11CE000u + i, mock->refuse_reason = refusals[i].reason;
+        player_start(&gil, "Gil", 0xA11CE000u + i, srv, 0, 0, 0);
+        coop_sess_command(gil.sess, refusals[i].command, ROOM_SECRET);
+        CHECK(WAIT_FOR(view_of(&gil).state == COOP_LEFT && !strcmp(view_of(&gil).status, refusals[i].status), 5000),
+              "a refusal (reason %d) ends in no room and says what to do next: \"%s\", not \"%s\" (state %d)", refusals[i].reason,
+              refusals[i].status, view_of(&gil).status, view_of(&gil).state);
+        snprintf(log_line, sizeof log_line, "coop[Gil]: no room: %s", refusals[i].log);
+        CHECK(log_count(log_line) == 1, "and the log keeps the reason alone: %s", log_line);
+        player_end(&gil);
+    }
+    mock->refuse_cid = 0;
     printf("coop-session-test: the hostile relay: nothing it changed, forged or sent again was delivered\n");
 }
 

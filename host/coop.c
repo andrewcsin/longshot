@@ -545,8 +545,10 @@ static void stop_host_relay(CoopSess *s) {
     s->relay_known = 0;
 }
 
-// Out of the room (or never in): closes the socket and shows why.
-static void go_left(CoopSess *s, const char *why, int log_it) {
+// Out of the room (or never in): closes the socket and shows why. `why` is the log's reason; `shown` what the tab says: the same, or
+// the reason shortened and what to do next (the status line holds about 45 characters at the Large menu size, a next step after
+// them is cut off).
+static void go_left_say(CoopSess *s, const char *why, const char *shown, int log_it) {
     int was_in = s->state == COOP_JOINED || s->state == COOP_RECONNECTING;
     if (log_it) {
         if (was_in) say(s, "left room (%s)", why);
@@ -564,9 +566,10 @@ static void go_left(CoopSess *s, const char *why, int log_it) {
     s->build_at = 0, s->build_sent = 0;
     events_reset(s);
     set_state(s, COOP_LEFT);
-    set_status(s, "%s", why);
+    set_status(s, "%s", shown);
     s->dirty = 1;
 }
+static void go_left(CoopSess *s, const char *why, int log_it) { go_left_say(s, why, why, log_it); }
 
 // ---- reaching the relay
 
@@ -575,7 +578,7 @@ static int ensure_socket(CoopSess *s, uint64_t now) {
     if (!s->sock) {
         s->sock = coop_udp_open(s->local_port);
         if (!s->sock) {
-            set_status(s, "cannot open a UDP socket");
+            set_status(s, "cannot open a UDP socket: check the firewall");
             SAY_LIMITED(s, L_SOCKET, now, "cannot open a UDP socket");
             return 0;
         }
@@ -584,7 +587,7 @@ static int ensure_socket(CoopSess *s, uint64_t now) {
         say(s, "connecting to the relay");
         TRACE(s, "the relay is %s", s->server);
         if (!coop_net_resolve(s->host, s->port, &s->relay)) {
-            set_status(s, "cannot find the relay's address");
+            set_status(s, "cannot find the relay's address: check Relay");
             SAY_LIMITED(s, L_RESOLVE, now, "cannot resolve the relay's name");
             return 0;
         }
@@ -1345,11 +1348,13 @@ static void refused(CoopSess *s, uint8_t reason, const char *text, uint64_t now)
                 s->no_room_asks++;
             }
         } else {
-            go_left(s, "no such room", 1);
+            go_left_say(s, "no such room", "no such room: check its secret", 1);
         }
         break;
-    case COOP_E_ROOM_FULL: go_left(s, "the room is full", 1); break;
-    case COOP_E_PROTO: go_left(s, "update required: the relay speaks another protocol version", 1); break;
+    case COOP_E_ROOM_FULL: go_left_say(s, "the room is full", "the room is full: ask its maker", 1); break;
+    case COOP_E_PROTO:
+        go_left_say(s, "update required: the relay speaks another protocol version", "relay and game versions differ: update one", 1);
+        break;
     case COOP_E_RATE: {
         // the relay's reason is one of two limits: the network's joins (one every 3 s once its 20 are spent) or its open rooms (each
         // stays 10 minutes after its last player left, so a minute does not help); the player is told which
@@ -1364,8 +1369,9 @@ static void refused(CoopSess *s, uint8_t reason, const char *text, uint64_t now)
             set_status(s, rooms ? "too many rooms are open from this network; trying again in a minute"
                                 : "too many joins from this network; trying again in a minute");
         } else {
-            go_left(s, rooms ? "too many rooms are open from this network; wait for one to close (10 minutes) or join one"
-                             : "too many joins from this network; try again in a minute", 1);
+            go_left_say(s, rooms ? "too many rooms are open from this network; wait for one to close (10 minutes) or join one"
+                                 : "too many joins from this network; try again in a minute",
+                        rooms ? "too many rooms here: join one or wait 10 min" : "too many joins from here: try in a minute", 1);
         }
         break;
     }
@@ -1377,20 +1383,21 @@ static void refused(CoopSess *s, uint8_t reason, const char *text, uint64_t now)
             say(s, "room %s is open already; joining it", label);
             if (begin_episode(s, COOP_INTENT_JOIN, s->want, 0, now)) set_status(s, "the room is open already; joining it");
         } else {
-            go_left(s, "a room with this secret is already open on the relay: join it", 1);
+            go_left_say(s, "a room with this secret is already open on the relay: join it", "room already open on the relay: join it", 1);
         }
         break;
-    case COOP_E_REMOVED: go_left(s, "the room's maker removed this player", 1); break;
+    case COOP_E_REMOVED: go_left_say(s, "the room's maker removed this player", "removed by the room's maker: ask them", 1); break;
+    case COOP_E_SERVER_FULL: go_left_say(s, "the relay cannot take another room", "the relay is full: use another relay", 1); break;
     case COOP_E_SESSION_USED:
         if (keeps_room(s)) {   // someone sent this attempt's CONNECT first (seen on the way): a new attempt, a new session
             say(s, "the relay saw this session in the room before (a replay on the way?); trying again with a new one");
             int rejoin = s->state == COOP_RECONNECTING;
             if (begin_episode(s, s->intent, s->want, rejoin, now)) s->next_tx = now + NO_ROOM_WAIT_MS;
         } else {
-            go_left(s, "the relay saw this session in the room before (a replay on the way?)", 1);
+            go_left_say(s, "the relay saw this session in the room before (a replay on the way?)", "relay saw this session before: join again", 1);
         }
         break;
-    default: go_left(s, "the relay refused", 1); break;
+    default: go_left_say(s, "the relay refused", "the relay refused: try again later", 1); break;
     }
 }
 
@@ -2084,7 +2091,7 @@ static void timers(CoopSess *s, uint64_t now) {
         if (s->recovering && !s->retry && now - s->recover_at >= s->recover_ms) {   // the room did not come back: a tab session says so and ends
             char label[8];
             say(s, "room %s did not come back in %u s", label_of(s->want, label), s->recover_ms / 1000);
-            go_left(s, "the room is closed", 1);
+            go_left_say(s, "the room is closed", "the room is closed: make or join one", 1);
             break;
         }
         connect_timers(s, now);

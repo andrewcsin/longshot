@@ -54,6 +54,8 @@ MUTATIONS = {
                                "static int outfit_ours(unsigned part, const char *name) { (void)part; return name[0] != 0; }\nstatic int outfit_ours_unused(unsigned part, const char *name) {"),
     "outfit-removal-link": ("const Call remove = {.x = {eu, link, 0}};", "const Call remove = {.x = {eu, link + 1, 0}};"),
     "outfit-backoff": ("now - p->outfit_at[part] < AGAIN_MS", "0"),
+    "outfit-bound": ("if (again && p->outfit_asks[part] >= OUTFIT_ASKS) {", "if (0) {"),
+    "outfit-new-body": ("memset(p->outfit, 0, sizeof p->outfit), memset(p->outfit_set, 0, sizeof p->outfit_set), memset(p->outfit_asks, 0, sizeof p->outfit_asks);", ""),
 }
 
 STEPS = """# seconds what

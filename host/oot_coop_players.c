@@ -133,6 +133,7 @@ enum {
     NAME_MAX_LEN = 63,
     ASK_MS = 20000,         /* a request not made after this long is cancelled */
     AGAIN_MS = 2000,        /* failed/cancelled creation, unexpected actor loss and semantic removals keep this backoff */
+    OUTFIT_ASKS = 4,        /* requests for one wanted piece that is never seen worn: no more after these */
     TEST_MEMBER = COOP_MAX_MEMBERS,
     TEST_STEPS = 64,
     RING = 128,
@@ -158,6 +159,7 @@ typedef struct {
     uint64_t gear_at[2];             /* bound asynchronous equip requests to at most one per 2 seconds per piece */
     uint8_t outfit[3], outfit_set[3];   /* the tunic, boots and mask number last asked for (0: none), and whether that is known */
     uint64_t outfit_at[3];              /* when each was asked: no second request before the backoff */
+    uint8_t outfit_asks[3];             /* requests for the wanted piece so far without seeing it worn (a bound, not a retry loop) */
 } Puppet;
 
 enum { T_ACTOR, T_AT, T_ABS, T_SHADOW, T_GONE };
@@ -681,7 +683,7 @@ static uint64_t outfit_find(Ctx *c, uint64_t eu, unsigned part, char *name, size
 static void outfit_remove(Ctx *c, Puppet *p, uint64_t eu, unsigned part, unsigned link, const char *why) {
     const Call remove = {.x = {eu, link, 0}};
     game_call(c, OUTFIT_REMOVE_FN, &remove, NULL);
-    p->outfit[part] = 0, p->outfit_set[part] = 1;
+    p->outfit[part] = 0, p->outfit_set[part] = 1, p->outfit_asks[part] = 0;
     if (P.trace) hos_log("coop: puppet: %s %s removed (armour link %u): %s", p->name, part == OUTFIT_TUNIC ? "tunic" : part == OUTFIT_BOOTS ? "boots" : "mask", link, why);
 }
 
@@ -703,19 +705,28 @@ static void outfit_play(Ctx *c, Puppet *p, uint64_t eu, const CoopPos *at, int p
         }
         if (!wanted[0]) {
             if (p->outfit_set[part] && p->outfit[part]) outfit_remove(c, p, eu, part, outfit_link[part], "a request still waiting is cancelled");
-            p->outfit[part] = 0, p->outfit_set[part] = 1;
+            p->outfit[part] = 0, p->outfit_set[part] = 1, p->outfit_asks[part] = 0;
             continue;
         }
         if (item) {
-            p->outfit[part] = id, p->outfit_set[part] = 1;
+            p->outfit[part] = id, p->outfit_set[part] = 1, p->outfit_asks[part] = 0;
             continue;
         }
-        if (p->outfit_set[part] && p->outfit[part] == id && now - p->outfit_at[part] < AGAIN_MS) continue;
+        const int again = p->outfit_set[part] && p->outfit[part] == id;   /* the same piece asked for before, not seen worn */
+        if (again && now - p->outfit_at[part] < AGAIN_MS) continue;
+        if (again && p->outfit_asks[part] >= OUTFIT_ASKS) {
+            if (p->outfit_asks[part] == OUTFIT_ASKS && P.trace)
+                hos_log("coop: puppet: %s %s %s was asked for %d times and not seen; no more requests for it", p->name,
+                        part == OUTFIT_TUNIC ? "tunic" : part == OUTFIT_BOOTS ? "boots" : "mask", wanted, OUTFIT_ASKS);
+            p->outfit_asks[part] = OUTFIT_ASKS + 1;   /* (said once) */
+            continue;
+        }
         const uint64_t cell = p->block + B_OUTFIT + part * B_GEAR_STRIDE, text = cell + 8;
         memcpy(GP(text), wanted, strlen(wanted) + 1);
         recomp_store64(c, cell, text);
         const Call equip = {.x = {eu, outfit_kind[part], cell, 0, UINT32_MAX, 1, 0}};
         const int requested = (int)(game_call(c, EQUIP_FN, &equip, NULL) & 1);
+        p->outfit_asks[part] = again ? (uint8_t)(p->outfit_asks[part] + 1) : 1;
         p->outfit[part] = id, p->outfit_set[part] = 1, p->outfit_at[part] = now;
         if (P.trace) hos_log("coop: puppet: %s %s %s request: %s", p->name, part == OUTFIT_TUNIC ? "tunic" : part == OUTFIT_BOOTS ? "boots" : "mask", wanted, requested ? "taken" : "not taken");
     }
@@ -831,6 +842,7 @@ static void puppet_step(Ctx *c, int id, int reason, const CoopPos *at, uint64_t 
         P.made++, p->state = PP_SHOWN, p->said_ms = now;
         memset(p->node, 0, sizeof p->node), memset(p->plays, 0, sizeof p->plays);
         memset(p->gear_set, 0, sizeof p->gear_set);
+        memset(p->outfit, 0, sizeof p->outfit), memset(p->outfit_set, 0, sizeof p->outfit_set), memset(p->outfit_asks, 0, sizeof p->outfit_asks);   /* a new body wears nothing */
         hos_log("coop: puppet: member %d is shown as %s at %.2f %.2f %.2f (made in %u ms)", id, p->name, at->pos[0], at->pos[1], at->pos[2],
                 (unsigned)(now - p->asked_ms));
     }

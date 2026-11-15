@@ -65,6 +65,7 @@ constexpr uint32_t VK_DRIVER_ID_AMD_PROPRIETARY = 1;
 constexpr uint32_t VK_DRIVER_ID_NVIDIA_PROPRIETARY = 4;
 constexpr uint32_t VK_DRIVER_ID_MESA_RADV = 3;
 constexpr uint32_t VK_DRIVER_ID_MOLTENVK = 14;
+constexpr uint32_t VK_DRIVER_ID_MESA_KOSMICKRISP = 28;   // (make_profile reads it: on Apple, Profile::materialize_image_reads too)
 struct {
     uint32_t sg32_stages = 0, subgroup_size = 32, subgroup_max = 32, driver_id = 0;
     uint32_t subgroup_stages = VK_SHADER_STAGE_ALL;

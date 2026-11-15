@@ -241,15 +241,19 @@ APPLE_FIXTURE = r"""
 #include <cstdlib>
 #include "vk_vendor.h"
 #include "shader_recompiler/profile.h"
+#include "shader_recompiler/stage.h"   // (make_profile: MoltenVK's vertex-function stages, SubgroupVertex)
 using namespace mkwvk;
 struct {   // (vk_internal.h's Device: what make_profile reads)
     uint32_t subgroup_max = 32;
+    VkShaderStageFlags subgroup_stages = VK_SHADER_STAGE_ALL;   // (every stage lists subgroups: none cleared)
     VkDriverId driver_id{};
     bool float_atomic_add = false, null_descriptor = false;
     struct { struct { uint64_t minStorageBufferOffsetAlignment = 16; } limits; } props;
     VendorFixes fixes;
 } dev;
 inline bool texel_codecs_on() { return false; }
+inline bool table_loops_on() { return false; }   // (GmLoop's switch: not one of the columns checked here)
+inline bool local_zero_loop_on() { return false; }   // (LocalMemBuffer's switch: not one of the columns checked here)
 inline bool gpu_span_any() { return false; }   // (no segmented domain)
 @@ALIGN@@
 @@PROFILE@@

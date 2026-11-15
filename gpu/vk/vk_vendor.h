@@ -83,20 +83,11 @@ struct VendorFixes {
     // An indirect draw's indices are read where the GPU finds them, any to its pool's end (index_extent), so it keeps the whole
     // buffer. MoltenVK's driver only. RX_VK_INDEX8_SIZE
     bool index8_size = false;
-    // (Widen8: widen8.h) A pass's 8-bit indices are widened to 16 bits by LS on the GPU before the pass begins, and its draws bind those
-    // as VK_INDEX_TYPE_UINT16: MoltenVK widens every 8-bit indexed draw's itself in a compute encoder, which ends the Metal render pass
-    // (stored) and begins it again (loaded) at each such draw (MVKCmdDraw.mm convertUint8IndexBuffer). Both forms of each range
-    // (restart's, 0xFF to 0xFFFF, and the zero-extended one), read from the same binding with nothing between that may write it; a
-    // draw binds the one its restart asks for (widen8::mapped: index8_raw's rule, or MoltenVK's values with it off). MoltenVK's driver
-    // only (widen8_on). Off by default: the E-series measured it under the run-to-run noise (reports/2026-11-15-mac-perf-before-after.md).
-    // RX_VK_WIDEN8=1 turns it on. index8_raw's widening at the draw does not need it
-    bool widen8 = false;
     // (Widen8: widen8.h) An 8-bit indexed draw with restart off draws vertex 255 where its indices hold 0xFF, as NVN draws it: MoltenVK's
     // public build widens 0xFF to 0xFFFF whatever the draw's restart state (convertUint8Indices) and Metal restarts there, so those
-    // primitives were lost. The draw binds widened indices zero-extended (widen8::mapped), from the ranges widened before its pass
-    // (widen8) or, where none serves it, widened at the draw from its own binding, its pass ended and begun again for it as MoltenVK's
-    // own widening ends the Metal pass (widen8::at_draw). On with widen8 on or off. MoltenVK's driver only. RX_VK_INDEX8_RAW=0:
-    // MoltenVK's values, as before
+    // primitives were lost. The draw binds indices widened zero-extended by LS at the draw from its own binding (or a range so widened
+    // for an earlier draw of its pass with the same binding), its pass ended and begun again for it as MoltenVK's own widening ends the
+    // Metal pass (widen8::at_draw). MoltenVK's driver only. RX_VK_INDEX8_RAW=0: MoltenVK's values, as before
     bool index8_raw = false;
 };
 
@@ -121,7 +112,6 @@ inline VendorFixes vendor_fixes(const VendorFacts& f) {
     x.set_for_tables = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     x.set_for_lengths = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     x.index8_size = f.driver_id == VK_DRIVER_ID_MOLTENVK;
-    x.widen8 = false;       // (off by default: under the noise, reports/2026-11-15-mac-perf-before-after.md; RX_VK_WIDEN8=1)
     x.index8_raw = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     return x;
 }
@@ -137,7 +127,6 @@ template <class Get> void vendor_fixes_env(VendorFixes& x, Get get) {
     over("RX_VK_SET_FOR_TABLES", x.set_for_tables);
     over("RX_VK_SET_FOR_LENGTHS", x.set_for_lengths);
     over("RX_VK_INDEX8_SIZE", x.index8_size);
-    over("RX_VK_WIDEN8", x.widen8);
     over("RX_VK_INDEX8_RAW", x.index8_raw);
 }
 

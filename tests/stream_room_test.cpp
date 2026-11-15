@@ -253,7 +253,7 @@ int skipped = 0;
 
 // ---- the replay around draw(): recordings in slots, the pass, the batch, the admission's handoff, the descriptors' uploads ----
 struct Cfg {
-    bool mesh_batch = true, look_ahead = false, grow = true, handoff = false;
+    bool mesh_batch = true, grow = true, handoff = false;
     uint64_t stream = 2u << 20;
 };
 Cfg cfg;
@@ -495,10 +495,9 @@ void fallback() {
     }
     mark(mesh_batch_cmd(rec_cmd));
 }
-/// A restart-off 8-bit draw (Widen8, index8_raw): its pass ends for its widening at the draw unless the look ahead widened it before
-/// the pass; a batch's pass never has ranges ahead (the scan stops at a mesh draw), so it ends a batch either way
+/// A restart-off 8-bit draw (Widen8, index8_raw): its pass ends for its widening at the draw (a batch's pass too)
 void restart_off_8bit() {
-    if (mesh_bp().st.open || !cfg.look_ahead) end_pass();
+    end_pass();
     mark(rec_cmd);
 }
 
@@ -567,7 +566,7 @@ void compare(const std::string& name) {
 }
 std::string cfg_name(const Cfg& c) {
     char b[160];
-    snprintf(b, sizeof b, "mesh batch %s, look ahead %s, growth %s, %llu KB stream%s", c.mesh_batch ? "on" : "off", c.look_ahead ? "on" : "off",
+    snprintf(b, sizeof b, "mesh batch %s, growth %s, %llu KB stream%s", c.mesh_batch ? "on" : "off",
              c.grow ? "on" : "off (RX_VK_STREAM_GROW_OFF)", (unsigned long long)(c.stream >> 10), c.handoff ? ", handoffs" : "");
     return b;
 }
@@ -579,9 +578,9 @@ void report(const std::string& name) {
 
 // ---- the cases ----
 void case_matrix() {   // (every switch: no draw left out; lists wherever the stream can hold them)
-    for (int m = 0; m < 32; m++) {
+    for (int m = 0; m < 16; m++) {
         Cfg c;
-        c.mesh_batch = m & 1, c.look_ahead = m & 2, c.grow = !(m & 4), c.stream = m & 8 ? 4096 : 2u << 20, c.handoff = m & 16;
+        c.mesh_batch = m & 1, c.grow = !(m & 2), c.stream = m & 4 ? 4096 : 2u << 20, c.handoff = m & 8;
         reset(c);
         if (c.stream == 4096) upload_bytes = 1280;   // (a 4 KB stream fills within a frame: its growth, or with it off its limit)
         for (int f = 0; f < 60; f++) frame(f);

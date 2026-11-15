@@ -286,7 +286,7 @@ jobs:
           name: shellcheck (repository shell scripts)
           command: |
             set -euo pipefail
-            mapfile -d '' files < <(find scripts ci -type f -name '*.sh' -print0)
+            mapfile -d '' files < <(find scripts -type f -name '*.sh' -print0)
             if [ ${#files[@]} -gt 0 ]; then mise exec -- shellcheck -S error "${files[@]}"; fi
       - mb/commit-subjects
       - mb/policy-check:

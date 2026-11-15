@@ -20,6 +20,7 @@
 #include "shader_recompiler/backend/spirv/mma_layout.h"   // (longshot)
 #include "shader_recompiler/backend/spirv/mma_software.h"   // (longshot: the Dot2 form's capability)
 #include "shader_recompiler/backend/spirv/msl_depth.h"   // (longshot)
+#include "shader_recompiler/backend/spirv/msl_scope.h"   // (longshot)
 
 namespace Shader::Backend::SPIRV {
 namespace {
@@ -747,6 +748,9 @@ std::vector<u32> EmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_in
     PatchMeshInstructions(code, ctx);
     if (profile.bound_forwarded_depth) {   // (longshot: MoltenVK, Metal's 256 nested brackets)
         BoundForwardedDepth(code);
+    }
+    if (profile.bound_scope_nesting) {   // (longshot: MoltenVK, Metal's 256 nested braces; after the expressions' bound)
+        BoundScopeNesting(code);
     }
     return code;
 }

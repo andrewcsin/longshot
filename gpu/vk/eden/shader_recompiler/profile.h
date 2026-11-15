@@ -131,6 +131,12 @@ struct Profile {
     /// module (backend/spirv/msl_depth.h BoundForwardedDepth). Set by vk_shader.cpp make_profile on MoltenVK only; the translator
     /// stamp gets a word for it only when it is on. Off, nothing reads it: the same SPIR-V byte for byte
     bool bound_forwarded_depth{};
+    /// (longshot, CompileGaps) MoltenVK: Metal's compiler refuses more than 256 braces open at once, and SPIRV-Cross prints every
+    /// selection and loop construct as a scope of its own, so a function whose control flow nests 256 constructs deep failed a
+    /// pipeline: EmitSPIRV moves constructs past half that into functions of their own, last (backend/spirv/msl_scope.h
+    /// BoundScopeNesting). Set by vk_shader.cpp make_profile on MoltenVK only; the translator stamp gets a word for it only when
+    /// it is on. Off, nothing reads it: the same SPIR-V byte for byte
+    bool bound_scope_nesting{};
     u32 max_subgroup_size{};
 
     u32 gl_max_compute_smem_size{};

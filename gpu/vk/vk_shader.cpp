@@ -43,6 +43,7 @@ extern char** environ;   // (translator_stamp's _environ: Darwin's <unistd.h> de
 #include "shader_recompiler/ir_opt/lens_eye_pass.h"
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
+#include "shader_recompiler/backend/spirv/msl_scope.h"   // (CompileGaps: scope_bound, logged where a program is kept)
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/exception.h"
 #include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
@@ -787,6 +788,9 @@ Shader::Profile make_profile() {
     // (longshot) MoltenVK: no expression SPIRV-Cross forwards nests deeper than Metal's compiler takes (msl_depth.h; in the
     // cache's stamp)
     p.bound_forwarded_depth = dev.driver_id == VK_DRIVER_ID_MOLTENVK;
+    // (longshot, CompileGaps) MoltenVK: no function's control flow nests deeper than Metal's compiler takes (msl_scope.h; in the
+    // cache's stamp)
+    p.bound_scope_nesting = dev.driver_id == VK_DRIVER_ID_MOLTENVK;
     p.min_ssbo_alignment = storage_binding_align();   // (at least 16: vk_internal.h)
     return p;
 }
@@ -1808,6 +1812,13 @@ uint64_t translator_stamp() {
         const uint32_t msl_depth = 0x6d736c32u;   // ("msl2")
         add(&msl_depth, sizeof msl_depth);
     }
+    // (longshot, CompileGaps) and the control flow nesting bound for MoltenVK (make_profile, msl_scope.h): only then, as the f16
+    // word, so that other GPUs keep their caches, and programs cached without it (two refused for their 257th brace) are translated
+    // again
+    if (profile().bound_scope_nesting) {
+        const uint32_t msl_scope = 0x6d736c62u;   // ("mslb")
+        add(&msl_scope, sizeof msl_scope);
+    }
     // (RX_VK_GP_, not RX_VK_GP: that took RX_VK_GPL with it, which changes no translation, and switching the stage libraries on
     // threw the whole program cache away. What the libraries are good for is the prepare's second stamp, vk_draw.cpp warmed_stamp)
     // (and every other switch the translation reads: the storage buffer pass's (RX_VK_ALL_GLOBAL_PROGS) and the miss log's
@@ -1866,6 +1877,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
         explicit ModuleProgram(uint64_t key) { module_program = key; }
         ~ModuleProgram() { module_program = 0; }
     } module_for{p.key};
+    Shader::Backend::SPIRV::scope_bound = {};   // (CompileGaps: what msl_scope.h's bound does to this program's stages, logged below)
     try {
         // (an allocation refused in the translation fails this program (NewNothrow), rather than wait 5 s in the renderer's
         // new_handler and stop the game: a bad shader can ask for a size no PC has)
@@ -2072,6 +2084,12 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
         if (questions || answers_in || !texel.empty()) record_answers(p, s, questions || answers_in, texel);
         st_translated++;
         ptr_diag_log(p.key, csc ? "compute" : fsc ? "graphics" : "vertex");
+        // (CompileGaps) a program whose control flow nested deeper than Metal's compiler takes: constructs moved into functions of
+        // their own (msl_scope.h), or, if none could be, the program as it is, which Metal will refuse
+        if (const Shader::Backend::SPIRV::ScopeBound& sb = Shader::Backend::SPIRV::scope_bound; sb.moved || !sb.bounded)
+            logf("vk: program %016llx: control flow %u levels deep, %u constructs moved into functions of their own, %u levels "
+                 "after%s (msl_scope.h; Metal takes 256 braces)", (unsigned long long)p.key, sb.deepest, sb.moved,
+                 sb.deepest_after, sb.bounded ? "" : ": not bounded, no construct around it could be moved");
         if (seed_capture) *seed_capture = std::move(kept);
         else program_cache_save(p, kept);
     } catch (const std::exception& e) {

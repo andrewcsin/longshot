@@ -107,6 +107,10 @@ int main(int argc, char** argv) {
     // (msl_depth.h's bound on MoltenVK only, and in every stage's profile)
     assert(profile().bound_forwarded_depth == (dev.driver_id == VK_DRIVER_ID_MOLTENVK));
     assert(profile_pinned().bound_forwarded_depth == profile().bound_forwarded_depth);
+    // (CompileGaps: msl_scope.h's bound on MoltenVK only, and in every stage's profile)
+    assert(profile().bound_scope_nesting == (dev.driver_id == VK_DRIVER_ID_MOLTENVK));
+    assert(profile_pinned().bound_scope_nesting == profile().bound_scope_nesting);
+    assert(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT).bound_scope_nesting == profile().bound_scope_nesting);
     assert(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT).bound_forwarded_depth == profile().bound_forwarded_depth);
     check(profile_graphics(VK_SHADER_STAGE_VERTEX_BIT), number(6));
     check(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT), number(7));

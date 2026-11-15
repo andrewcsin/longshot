@@ -147,7 +147,12 @@ static void messages(void) {
     CHECK(coop_players_show(&s, 3, both, "Field", now + 200, &at) == COOP_PLAYER_SHOWN);
     CHECK(fabsf(at.pos[0] - 1) < 0.05f && fabsf(at.pos[2] - 2) < 0.05f);
     CHECK(fabsf(fabsf(at.yaw) - 3.1416f) < 0.15f);                      /* through pi, not through 0 */
-    CHECK(coop_players_show(&s, 3, both, "Field", now + 350, &at) == COOP_PLAYER_SHOWN && at.pos[0] == 2 && at.pos[2] == 4);   /* the newest */
+    /* past the newest (the delay was raised by the 200 ms between the two poses: 145 ms here, so 4 ms past it): carried on at the speed of the
+       last two (0.01 m and 0.02 m a millisecond), and held 100 ms along */
+    CoopPlaceInfo info;
+    CHECK(coop_players_show_info(&s, 3, both, "Field", now + 350, &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_EXTRAPOLATED && info.behind_ms == 145);
+    CHECK(info.target_t_ms == 5204 && fabsf(at.pos[0] - 2.04f) < 1e-3f && fabsf(at.pos[2] - 4.08f) < 1e-3f);
+    CHECK(coop_players_show(&s, 3, both, "Field", now + 800, &at) == COOP_PLAYER_SHOWN && fabsf(at.pos[0] - 3) < 1e-3f && fabsf(at.pos[2] - 6) < 1e-3f);
     n = pos_bytes(b, 22, 5400, "Forest", 50, 0, 50, 0, COOP_POS_IN_WORLD);   /* no place between two maps */
     CHECK(coop_players_receive(&s, 3, b, n, now + 400));
     /* (the sender's 5300, half way between the two: one of them as it is, never a place between them) */
@@ -159,7 +164,8 @@ static void messages(void) {
         n = pos_bytes(b, 100 + i, 6000 + 66 * i, "Forest", (float)i, 0, 0, 0, COOP_POS_IN_WORLD);
         CHECK(coop_players_receive(&s, 3, b, n, now + 1000 + 66 * i));
     }
-    CHECK(coop_players_show(&s, 3, both, "Forest", now + 1000 + 66 * 39 + 500, &at) == COOP_PLAYER_SHOWN && at.pos[0] == 39);
+    CHECK(coop_players_show_info(&s, 3, both, "Forest", now + 1000 + 66 * 39 + 500, &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_EXTRAPOLATED &&
+          fabsf(at.pos[0] - (39 + 100.0f / 66)) < 1e-3f);   /* the newest carried on 100 ms (one pose, 66 ms) */
 
     /* a member that left: what was kept of it is dropped, and stays dropped when the id is given again */
     const int two[2] = {1, 2};
@@ -254,8 +260,8 @@ static void slow(void) {
     CHECK(coop_players_show(&s, 3, two, "Forest", now + 600, &at) == COOP_PLAYER_NOT_IN_MAP);
     n = pos_bytes(b, 3, 1600, "Forest", 20, 0, 20, 0, COOP_POS_IN_WORLD | COOP_POS_LOADED);
     CHECK(coop_players_receive(&s, 3, b, n, now + 600));
-    /* (shown 100 ms behind: the sender's 1575, three quarters of the way from the one in no map: its own place, not 15) */
-    CHECK(coop_players_show(&s, 3, two, "Forest", now + 675, &at) == COOP_PLAYER_SHOWN && at.pos[0] == 20 && at.pos[2] == 20);
+    /* (shown 128 ms behind: the sender's 1572, over half way from the one in no map: its own place, not 15) */
+    CHECK(coop_players_show(&s, 3, two, "Forest", now + 700, &at) == COOP_PLAYER_SHOWN && at.pos[0] == 20 && at.pos[2] == 20);   /* (the 500 ms gap raised the delay to 128 ms) */
     /* the member leaves: nothing kept for the tab */
     coop_players_roster(&s, 1, ids, sessions, 2);
     CHECK(!coop_players_last(&s, 3, now + 700, &at, &age) && coop_players_last(&s, 2, now + 700, &at, &age));
@@ -865,8 +871,10 @@ static void game_side(const char *steps_path) {
     CHECK(calls[FN_TAKE] == 1 && P.puppet[2].state == PP_SHOWN && P.puppet[2].actor == last_actor && P.made == 1 && logged("member 2 is shown as PouchPlayer_Child"));
     CHECK(calls[FN_MTX] == 1 && mtx_actor == last_actor && ld(P.puppet[2].block + B_REQUEST, 8) == 0);
     frame(200);
-    CHECK(calls[FN_MTX] == 2 && mtx[3] == 13 && mtx[7] == 5 && mtx[11] == 25 && ldf(last_actor + 0x31c) == 13 && ldf(last_actor + 0x324) == 25 &&
-          ldf(last_actor + 0x2ec) == 13 && fabsf(ldf(last_actor + 0x328) - cosf(1)) < 1e-5f);
+    /* 200 ms on, with nothing newer: the member's place carried on at the speed of its last two poses (1 m in x and z in 48 ms) for 100 ms, no further */
+    const float on = 100.0f / 48;
+    CHECK(calls[FN_MTX] == 2 && fabsf(mtx[3] - (13 + on)) < 1e-3f && mtx[7] == 5 && fabsf(mtx[11] - (25 + on)) < 1e-3f && fabsf(ldf(last_actor + 0x31c) - (13 + on)) < 1e-3f &&
+          fabsf(ldf(last_actor + 0x324) - (25 + on)) < 1e-3f && fabsf(ldf(last_actor + 0x2ec) - (13 + on)) < 1e-3f && fabsf(ldf(last_actor + 0x328) - cosf(1)) < 1e-5f);
     they_are_at("Forest", 14, 5, 26, 1.0f, COOP_POS_IN_WORLD);
     frame(200);
     CHECK(calls[FN_MTX] == 3 && mtx[3] == 14 && calls[FN_CREATE] == 1 && calls[FN_TAKE] == 1);

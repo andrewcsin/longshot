@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "span_segments.h"
+#include "count_draws.h"   // (CountDraws: record_bytes, as the cut indirect binds name it)
 
 #define FINE_SCOPE(...) ((void)0)
 #define FINE_N(...) ((void)0)
@@ -295,6 +296,17 @@ void build_descriptors(const NvnState&, const Program& p) {
     }
     if (build_plan.lost) seg_lost("a planted refusal", p.key, 0, 0);
 }
+// (CountDraws, vk_draw.cpp count_rewrite: a count draw on a device without drawIndirectCount. The fixture's device has it unless a
+// case says not; the stand-in records what the rewrite is given, as draw() binds it, and hands back maxDrawCount records of the arena)
+bool count_rewrite_want = false;
+bool count_rewrite_on() { return count_rewrite_want; }
+bool count_rewrite(VkCommandBuffer, const DrawArgs& d, const BufferRef& args, const BufferRef& cnt, VkPrimitiveTopology, BufferRef& out) {
+    cmds.push_back({"count_rewrite", args.buffer, cnt.buffer, args.offset, cnt.offset, (uint64_t)std::max(d.max, 1)});
+    const SegArenaRef a = seg_arena_take((uint64_t)std::max(d.max, 1) * count_draws::record_bytes(d.indexed), 16);
+    if (!a) return false;
+    out = BufferRef{a.buffer, a.offset, a.size, a.address};
+    return true;
+}
 bool fixture_draw(NvnState& s, const DrawArgs& d, Program& p, bool same_desc) {
     VkCommandBuffer cmd = CMD;
     Pass& ps = pass();
@@ -306,6 +318,7 @@ bool fixture_draw(NvnState& s, const DrawArgs& d, Program& p, bool same_desc) {
     BufferRef mesh_args{};
     uint32_t mesh_args_at = 0;
     const bool mesh_rewrite = mesh_rewrite_on;
+    const VkPrimitiveTopology topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;   // (CountDraws: what count_rewrite is told)
     @MESH_REWRITE@
     @PREPASS@
     begin_pass(cmd);
@@ -558,6 +571,26 @@ void cases() {
     std::printf("JSON {\"case\":\"count_words\",\"kind\":\"count\",\"guest\":%u,\"bytes\":4,\"align\":4,\"in_place\":true,\"pieces\":"
                 "[{\"segment\":2,\"offset\":65532,\"size\":4,\"guest\":%u}],\"draw\":{\"also\":{\"guest\":%u,\"segment\":3,\"offset\":0}}}\n",
                 192 * 1024 - 4, 192 * 1024 - 4, 192 * 1024);
+
+    // ---- 8b. (CountDraws) the same on a device without drawIndirectCount: the rewrite reads the gathered records and the count in
+    // place, after the gathers' barrier and before the pass; the draw reads its own records from the arena, plain ----
+    fresh();
+    count_rewrite_want = true;
+    check(fixture_draw(s, d, prog, false), "count_rewrite: drawn");
+    count_rewrite_want = false;
+    const Cmd* cr = find("count_rewrite");
+    check(cr && is_arena(cr->a) && cr->b == seg_buffer(0, 3) && cr->y == 0 && cr->z == 4,
+          "count_rewrite: given the gathered records and the count word in place");
+    check(ordered("count_rewrite") && !find("draw_indirect_count"), "count_rewrite: after the gathers, the driver's count draw never recorded");
+    di = find("draw_indirect");
+    check(cr && di && is_arena(di->a) && di->x >= cr->x + 64 && di->y == 4 && di->z == 16,
+          "count_rewrite: the draw reads the rewritten records (4 of 16 bytes), not the gathered ones");
+    int at_rewrite = -1, at_begin = -1;
+    for (int i = 0; i < (int)cmds.size(); i++) {
+        if (cmds[i].op == "count_rewrite") at_rewrite = i;
+        if (cmds[i].op == "begin_pass" && at_begin < 0) at_begin = i;
+    }
+    check(at_rewrite >= 0 && at_begin > at_rewrite, "count_rewrite: before the pass begins");
 
     // ---- 9. a count word across a cut (unaligned): never gathered, the draw left out, loudly ----
     fresh();

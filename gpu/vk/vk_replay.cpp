@@ -1047,13 +1047,13 @@ uint64_t ts_anchor_ns = 0;   // (the last present's time: counter timestamps are
 // gpu_buffer_bind returns such a range empty; the failure branch binds it piece by piece (gpu_span_bind, after the operation's
 // admission, which demanded the whole range) and records the command per piece, in place, in command order as one. Only where
 // a domain exists (gpu_span_any: macOS); everywhere else every path below is the one it was ----
-/// gpu_write's chunk across a cut: one vkCmdUpdateBuffer per piece of sp, in order, its bytes from d (cuts are multiples of
+/// gpu_write's chunk across a cut: one update per piece of sp (cmd_update_buffer), in order, its bytes from d (cuts are multiples of
 /// 16 KiB, so the pieces of a 4-aligned chunk stay 4-aligned). False, nothing recorded: no pieces (a piece in no live import)
 /// or one not 4-aligned; gpu_write then writes the chunk on the CPU, as it does an unaligned or unbound one
 bool gpu_write_pieces(VkCommandBuffer cmd, const SpanRef& sp, const uint8_t* d) {
     if (!span_xfer::aligned(sp, 4)) return false;
     span_xfer::split(sp, 0, sp.size, [&](uint32_t, const SpanPiece& q, uint64_t offset, uint64_t from, uint64_t bytes) {
-        vkCmdUpdateBuffer(cmd, q.buffer, offset, bytes, d + from);
+        cmd_update_buffer(cmd, q.buffer, offset, bytes, d + from);
     });
     return true;
 }
@@ -1073,7 +1073,8 @@ void fill_pieces(VkCommandBuffer cmd, const SpanRef& sp, uint32_t value) {
     });
 }
 
-/// A GPU-timeline write of guest memory (the stream's own writes: they reach memory in command order)
+/// A GPU-timeline write of guest memory (the stream's own writes: they reach memory in command order). Each chunk is a buffer
+/// update as the renderer records them (cmd_update_buffer: on MoltenVK a copy from the recording's stream)
 void gpu_write(VkCommandBuffer cmd, uint64_t gpu, const void* data, uint64_t n) {
     const uint8_t* d = (const uint8_t*)data;
     while (n) {   // (vkCmdUpdateBuffer: up to 64 KB, 4-byte aligned)
@@ -1085,7 +1086,7 @@ void gpu_write(VkCommandBuffer cmd, uint64_t gpu, const void* data, uint64_t n) 
             guest_cpu_write(gpu, d, k);
         } else {
             full_barrier(cmd);   // overlapping inline writes must reach memory in stream order
-            vkCmdUpdateBuffer(cmd, b.buffer, b.offset, k, d);
+            cmd_update_buffer(cmd, b.buffer, b.offset, k, d);
         }
         gpu += k, d += k, n -= k;
     }
@@ -4225,6 +4226,11 @@ void log_frame_stats() {
             snprintf(when, sizeof when, "at present %lld", (long long)presents);
             draw_mode_census_report(when);
             draw_index8_report(when);   // (MoltenVK only: its 8-bit indexed draws so far, vk_vendor.h index8_size)
+        }
+        {   // (CountDraws: only where the device has no drawIndirectCount: the count draws whose records were rewritten, vk_draw.h)
+            char when[48];
+            snprintf(when, sizeof when, "at present %lld", (long long)presents);
+            draw_count_report(when, 120.0);
         }
         memory_import_refusal_report(120.0);   // (macOS: the refused host imports, once each a frame; nothing elsewhere)
         {   // (longshot: the full barriers recorded and the ones left out as the second of two in a row, RX_VK_BARRIER_DEDUPE_OFF=1)

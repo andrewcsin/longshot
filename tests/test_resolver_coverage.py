@@ -229,11 +229,23 @@ SITES_MESH = {
 CALLERS_MESH = {"fallback_record_count": {"fallback_record"}}
 
 
+# ---- Widen8's sites (that lane alone adds to this block): a restart-off 8-bit draw's own index binding, asked for before begin_pass
+# (widen8_before_draw, index8_raw) with the arguments draw()'s 8-bit binds use: a direct draw's index_bytes(d), an indirect draw's 4
+# bytes inside its demanded index extent ----
+SITES_WIDEN8 = {
+    ("vk_draw.cpp", "widen8_before_draw", "gpu_buffer_bind(d.ibuf, indirect ? 4 : index_bytes(d), false)"):
+        ("draw_demands", ["{d.ibuf, index_bytes(d),", "if (d.indexed) out.push_back({d.ibuf, index_extent(d),"],
+         ["indirect ? 4 : index_bytes(d)"]),
+}
+# (its binder: called only from draw(), after its seam)
+CALLERS_WIDEN8 = {"widen8_before_draw": {"draw"}}
+
+
 def merged_sites():
     """SITES_BASE and the lanes' blocks as one list, with every key named in more than one block (two owners of one site)"""
     sites, twice = {}, []
     for name, part in (("SITES_BASE", SITES_BASE), ("SITES_BIND", SITES_BIND), ("SITES_XFER", SITES_XFER),
-                       ("SITES_TEXEL", SITES_TEXEL), ("SITES_MESH", SITES_MESH)):
+                       ("SITES_TEXEL", SITES_TEXEL), ("SITES_MESH", SITES_MESH), ("SITES_WIDEN8", SITES_WIDEN8)):
         for key, value in part.items():
             if key in sites:
                 twice.append("%s %s in %s: listed in %s and in an earlier block" % (key[0], key[2], key[1], name))
@@ -261,6 +273,7 @@ CALLERS = {
 }
 CALLER_FILES = ("vk_draw.cpp", "vk_replay.cpp", "vk_xfer.cpp", "vk_texture.cpp", "vk_temporal.cpp", "vk_memory.cpp")
 CALLERS.update(CALLERS_TEXEL)
+CALLERS.update(CALLERS_WIDEN8)
 
 # The resolver's own functions: no binding, import, upload, view or command may happen in them
 RESOLVER = {

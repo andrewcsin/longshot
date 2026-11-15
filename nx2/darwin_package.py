@@ -23,7 +23,7 @@ LOAD_DYLIB = {0xc, 0x80000018, 0x20, 0x8000001f, 0x80000023}
 # the game points VK_DRIVER_FILES at the one it chose. {manifest: (driver library, is_portability_driver)}
 ICD_MANIFESTS = {"vulkan_kosmickrisp_icd.json": ("libvulkan_kosmickrisp.dylib", False),
                  "vulkan_moltenvk_icd.json": ("libMoltenVK.dylib", True)}
-ICD_API_VERSION = "1.4.0"  # (both upstream manifests': LunarG SDK 1.4.363.1 icd.d, MoltenVK 1.4.2's MoltenVK_icd.json)
+ICD_API_VERSION = "1.4.0"  # (the upstream manifests': LunarG SDK 1.4.363.1 icd.d; MoltenVK_icd.json of 1.4.2 and main 5189f8de)
 RUNTIME_NAMES = ("libSDL2-2.0.0.dylib", "libSDL3.0.dylib", "libSDL3.dylib", "libMoltenVK.dylib", "libvulkan.1.dylib",
                  "libvulkan_kosmickrisp.dylib") + tuple(ICD_MANIFESTS)
 # The flat (dynamic-lookup) imports one input may keep, by name, where the strict two-level contract (_import) refuses every

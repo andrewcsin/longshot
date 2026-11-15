@@ -137,11 +137,12 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   a full-screen triangle for channel masks); a target the fragment shader does not write keeps its texels (write
   mask 0); duplicate attachments are left unattached; draws without targets get the viewport's area.
 - **Count draws** (an indirect draw with a count buffer) go to `vkCmdDraw(Indexed)IndirectCount` where the device has
-  `drawIndirectCount`. On macOS where it has not (MoltenVK 1.4.2, whose two functions are empty: the draws were dropped),
-  their records are rewritten first (`count_draws.h`, `shaders/count_draws.comp`): outside the pass, between two full
-  barriers, a dispatch copies the records under the count the GPU reads into the recording's arena and zeroes the rest up
-  to maxDrawCount, which a plain `vkCmdDraw(Indexed)Indirect` then draws, each record with its own draw index. A pass break
-  a count draw; a `vk: count draws` line with the frame statistics counts them (`RX_VK_COUNT_REWRITE=1`: the rewrite on a
+  `drawIndirectCount`, which MoltenVK built from `main` at 5189f8de or later has (MoltenVK PR #2775): it draws them
+  itself. On macOS where it has not (MoltenVK 1.4.2, whose two functions are empty: the draws were dropped), their records
+  are rewritten first (`count_draws.h`, `shaders/count_draws.comp`): outside the pass, between two full barriers, a
+  dispatch copies the records under the count the GPU reads into the recording's arena and zeroes the rest up to
+  maxDrawCount, which a plain `vkCmdDraw(Indexed)Indirect` then draws, each record with its own draw index. A pass break a
+  count draw; a `vk: count draws` line with the frame statistics counts them (`RX_VK_COUNT_REWRITE=1`: the rewrite on a
   device with the feature too, to compare). Windows and Linux call the driver's count draw on every device, as before.
 - **Descriptors**: one set in Eden's order, pushed (`VK_KHR_push_descriptor`) when it fits (on MoltenVK not a set with a
   storage buffer table, a stage with more than 8 storage images and storage texel buffers, or a stage with more buffers,
@@ -172,11 +173,12 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
 - **Uniform updates** (`UPDATE_UB`) go to guest memory at the end of their recording; draws after one bind a copy
   of the range with it applied (`ub_overlay`).
 - **Buffer updates** (the stream's GPU-timeline writes: events, uniform updates, `gpu_write`) are recorded through
-  `cmd_update_buffer`. On MoltenVK the bytes go into the recording's stream and are copied from there: MoltenVK (1.4.2,
-  its newest release) stages a `vkCmdUpdateBuffer`'s bytes in its command pool's temporary buffers, and every direct
-  draw whose pipeline reads the draw index zeroes the first word of the temporary buffer its own draw index lies in
-  (`MVKCmdDraw.mm:212`, fixed upstream after the release), so an update staged there lost its first word before the GPU
-  copied it (`reports/2026-11-14-copy-race.md`, CR-01). Elsewhere `vkCmdUpdateBuffer` as before.
+  `cmd_update_buffer`. On MoltenVK the bytes go into the recording's stream and are copied from there: MoltenVK 1.4.2
+  stages a `vkCmdUpdateBuffer`'s bytes in its command pool's temporary buffers, and every direct draw whose pipeline
+  reads the draw index zeroes the first word of the temporary buffer its own draw index lies in (`MVKCmdDraw.mm:212`),
+  so an update staged there lost its first word before the GPU copied it (`reports/2026-11-14-copy-race.md`, CR-01).
+  MoltenVK fixed it after 1.4.2 (bc0d5bf733, in `main` at 5189f8de); the copy stays on every MoltenVK, keyed on the
+  driver, not its version. Elsewhere `vkCmdUpdateBuffer` as before.
 - **Direct draws that read the draw index** (a program whose `Shader::Info` loads `DrawID`, which the SPIR-V back end
   declares as `DrawIndex`): on MoltenVK `draw()` records them as a one-record `vkCmdDraw(Indexed)Indirect` from the
   recording's stream, the record holding the direct draw's own parameters (`drawid_direct.h`). MoltenVK 1.4.2 writes a

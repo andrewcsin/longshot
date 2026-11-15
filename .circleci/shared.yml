@@ -27,10 +27,6 @@ executors:
     docker:
       - image: cimg/base:2026.10-24.04
     resource_class: arm.medium.gen2
-  py312:
-    docker:
-      - image: cimg/python:3.12.7
-    resource_class: medium
   py312-large:
     docker:
       - image: cimg/python:3.12.7
@@ -60,10 +56,6 @@ executors:
     machine:
       image: ubuntu-2404:2026.05.1
     resource_class: medium
-  x86-small:
-    docker:
-      - image: cimg/base:2026.10-24.04
-    resource_class: small
 
 commands:
   glslang:
@@ -1014,33 +1006,6 @@ jobs:
           root: .
           paths:
             - dist
-
-  release-notes:
-    executor: x86-small
-    steps:
-      - attach_workspace:
-          at: .
-      - checkout:
-          method: full
-      - fetch-release-history
-      - main-release-py
-      - run:
-          name: git-cliff release notes
-          command: |
-            set -euo pipefail
-            . release.env
-            if [ -z "${TAG:-}" ]; then
-              echo "no release tag"
-              exit 0
-            fi
-            GIT_CLIFF=$(python3 -I "$MAIN_RELEASE_PY" git-cliff /tmp/cliff)
-            export GIT_CLIFF
-            python3 -I "$MAIN_RELEASE_PY" notes "$TAG" --out notes.md
-            test -s notes.md
-      - persist_to_workspace:
-          root: .
-          paths:
-            - notes.md
 
   release-stage:
     executor: small

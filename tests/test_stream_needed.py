@@ -134,8 +134,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="stream-needed-") as tmp:
         cpp, exe = Path(tmp) / "stream_needed_test.cpp", Path(tmp) / "stream_needed_test.exe"
         cpp.write_text(fixture(tree), encoding="utf-8")
+        # (RecordingRes keeps its c1 uploads in a FlatMap since main's #231: the cut tree's own gpu/vk/flat_map.h, as main's
+        # test_draw_stream_visibility includes it)
+        flat = tree / "gpu" / "vk" / "flat_map.h"
         cmd = [a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers", "-I", str(a.headers),
-               str(cpp), "-o", str(exe)]
+               *(["-include", str(flat)] if flat.exists() else []), str(cpp), "-o", str(exe)]
         if subprocess.run(cmd).returncode != 0:
             raise SystemExit("stream_needed_test.cpp did not build against %s" % tree)
         env = {k: v for k, v in os.environ.items() if not k.startswith("RX_VK_")}

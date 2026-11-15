@@ -36,6 +36,9 @@ static_assert(mkwvk::kQueueGraphics == VK_QUEUE_GRAPHICS_BIT && mkwvk::kQueueCom
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
 #endif
+#if defined(__APPLE__)
+#include "metal_cache.h"
+#endif
 
 namespace vkx {
 #define VKX_DEFINE(f) PFN_##f f;
@@ -47,6 +50,9 @@ VKX_DEVICE3(VKX_DEFINE)
 #undef VKX_DEFINE
 
 static PFN_vkGetInstanceProcAddr get_instance_proc;
+#if defined(__APPLE__)
+static metal_cache::Asked metal_cache_asked;   // (RX_VK_METAL_CACHE_DIR: asked before the library, checked after the device)
+#endif
 
 bool load_global() {
 #if defined(__APPLE__)
@@ -54,6 +60,7 @@ bool load_global() {
         mkwvk::logf("vk: missing macOS host Vulkan library callback");
         return false;
     }
+    metal_cache_asked = metal_cache::ask(metal_cache::system(), mkwvk::logf);   // (before Metal is first used: metal_cache.h)
     HMODULE m = mkwvk::host->vulkan_library();
 #else
 #ifdef _WIN32   // (longshot: the loader from System32 only, not from the current folder or PATH)
@@ -1782,6 +1789,9 @@ const MkwVkRenderer* mkwvk_init(const MkwVkHost* h) {
         logf("vk: create_device failed");
         return nullptr;
     }
+#if defined(__APPLE__)
+    metal_cache::check(vkx::metal_cache_asked, mkwvk::logf);   // (Metal has fixed its shader cache's folder by now: did it take ours?)
+#endif
     logf("vk: %s, Vulkan %u.%u, driver %#x; mesh shaders %s, host memory import %s, pipeline libraries %s",
          dev.props.deviceName, VK_VERSION_MAJOR(dev.props.apiVersion), VK_VERSION_MINOR(dev.props.apiVersion),
          dev.props.driverVersion, dev.mesh_shader ? "yes" : "no", dev.external_memory_host ? "yes" : "no",

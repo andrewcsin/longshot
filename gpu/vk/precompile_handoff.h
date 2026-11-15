@@ -188,6 +188,27 @@ inline uint64_t giant_room_mb(const char* e, uint64_t physical_mb) {
 }
 /// Whether memory lets a giant compile start behind the game: the pressure normal and room_mb available
 inline bool memory_lets_giant_start(const SystemMemory& m, uint64_t room_mb) { return m.level < 2 && m.available_mb >= room_mb; }
+/// (GiantCompile2, reports/2026-11-15-giant-compile-2.md) Progress first: with no giant compile in flight one may start whatever
+/// memory is available, unless the pressure is critical. Run 32 held all 1,302 giants for its whole run under a room of 16384 MB
+/// that a loaded game never leaves (the room came from the compiler service's virtual size, its pointer ranges, not the physical
+/// memory a compile uses); the room still bounds the second giant and those after it
+inline bool memory_lets_first_giant(const SystemMemory& m, unsigned running) { return running == 0 && m.level < 4; }
+
+/// RX_VK_HEAVY_WEIGHT: a compile whose largest Private or Function array's access chains times its 32-bit words reach this is a
+/// heavy one, compiled alone (Giants: no other compile of the precompile in flight while it runs); 10,000,000 unset, 0: none by
+/// weight. Run 31's three giants that ended Metal's compiler service: 8,013 x 2,276 and 7,982 x 2,316 (18.2M, 18.5M), made alone
+/// or two to an instance in runs 18, 21, 26 and 31 (run 35 lost the two 464k-word ones together); every other module noted there
+/// 5.4M at most (ecbbff63, 17-19 s). Probe GC-02 (synthetic, LS's lowering): the 464k giants' twin made alone, after 48 other
+/// compiles too; one of four times their size ended every instance alone. The weight is a marker, not the cost: AGX pays for
+/// control flow (the same program straight-line, 1/6 of the memory)
+inline uint64_t heavy_weight(const char* e) { return e && *e ? std::strtoull(e, nullptr, 10) : 10000000ull; }
+/// RX_VK_HEAVY_WORDS: a compile of at least this many SPIR-V words is a heavy one too; 1,000,000 unset, 0: none by size (runs 17-21:
+/// the 1.09M-word mesh fallbacks ea4dd64d and 93e3e999 lost their compiler service each time they were compiled among others)
+inline uint64_t heavy_words(const char* e) { return e && *e ? std::strtoull(e, nullptr, 10) : 1000000ull; }
+/// Whether a compile is heavy: its local memory weight (private_memory.h local_weight) or its SPIR-V words at a threshold, 0 none
+inline bool heavy_compile(uint64_t weight, uint64_t words, uint64_t weight_min, uint64_t words_min) {
+    return (weight_min && weight >= weight_min) || (words_min && words >= words_min);
+}
 /// How many giant compiles fit beside the game: what physical memory leaves beside this process's footprint, in rooms; 1 at
 /// least (the gate above still asks for one room available) and cap at most. Run 21: (65536 - 36121) / 16384, 1
 inline unsigned memory_giant_limit(const SystemMemory& m, uint64_t room_mb, unsigned cap) {
@@ -472,7 +493,12 @@ struct MemoryTurn {
 /// ended. A worker with nothing else to take waits for that (Got::Wait) and leaves only when no giant is deferred (Got::None), so
 /// every deferred one is built by a worker still there: the one that deferred it at the latest. The limit is the phase's
 /// (phase): giants never hold every worker of it. Behind the game, memory too (memory): while the system's memory is short a
-/// giant is deferred as at the limit, and the limit is what fits beside the game
+/// giant is deferred as at the limit, and the limit is what fits beside the game.
+/// Heavy compiles (heavy_compile: run 31's three giants, which ended four compiler service instances in a row with three of them
+/// in one instance; reports/2026-11-15-giant-compile-2.md) run alone: one starts only once no run of the precompile is in flight
+/// (every run a worker takes counts until run_left), and nothing else starts while it runs. One claimed while others run waits in
+/// its own queue; while the hold, play or memory keep it back the other runs go on, and once only the runs in flight do, no worker
+/// takes anything new, so they drain and it starts. The workers wait (Got::Wait) meanwhile, and leave only when nothing is queued
 class Giants {
 public:
     Giants(unsigned cap, uint64_t words, unsigned workers) : cap_(cap), words_(words), limit_(limit_for(cap, workers)) {}
@@ -498,7 +524,8 @@ public:
         return read_ && mem_limit_ ? std::min(limit_, mem_limit_) : limit_;
     }
     /// Behind the game (vk_draw.cpp, at the hand-off; compiler_service on macOS): a giant starts only while memory lets it
-    /// (memory_lets_giant_start: the pressure normal and room_mb available), the deferred ones and a try alone included, and no
+    /// (memory_lets_giant_start: the pressure normal and room_mb available; with none in flight, unless the pressure is critical:
+    /// memory_lets_first_giant), the deferred ones and a try alone included, and no
     /// more are in flight at once than fit beside the game (memory_giant_limit); the ones in flight finish. read() gives the
     /// memory now, read at each start asked for; said(turn) once as giants are paused, once as they go on, and as the limit beside
     /// the game changes (under this gate's lock: it must not call in here). room_mb 0, or memory unread (known false): as before
@@ -549,18 +576,31 @@ public:
     }
     enum class Got { Run, Wait, None };
     /// The next run for a worker. claim(&n): the first item of the next run in the order and n, or total when none is left
-    /// (claim_below); words_of(at): the SPIR-V words of the run at at; deferred(at, count): once for each run deferred, count
-    /// being how many have been so far. Run: the run in *at and *n, *held when it is a giant's (one of the limit's places, until
-    /// end()); Wait: nothing left to hand out, but a giant deferred and no place free (ask again shortly); None: nothing left
-    template <class Claim, class WordsOf, class Deferred>
-    Got next(Claim&& claim, size_t total, WordsOf&& words_of, Deferred&& deferred, size_t* at, size_t* n, bool* held) {
-        *held = false;
+    /// (claim_below); words_of(at): the SPIR-V words of the run at at; heavy_of(at): whether it is a heavy compile's;
+    /// deferred(at, count): once for each run deferred, count being how many have been so far. Run: the run in *at and *n, *held
+    /// when it is a giant's (one of the limit's places, until end()), *alone when it is a heavy one run alone (until run_left);
+    /// every Run counts in flight until run_left. Wait: nothing to take now (a heavy one waits for the runs in flight or runs, or
+    /// a giant is deferred with no place free: ask again shortly); None: nothing left
+    template <class Claim, class WordsOf, class HeavyOf, class Deferred>
+    Got next(Claim&& claim, size_t total, WordsOf&& words_of, HeavyOf&& heavy_of, Deferred&& deferred, size_t* at, size_t* n,
+             bool* held, bool* alone) {
+        *held = *alone = false;
         {
             std::lock_guard lk(mu_);
+            if (alone_running_) return Got::Wait;
+            if (!heavy_.empty() && heavy_ready()) {
+                if (busy_ || running_) return Got::Wait;   // (the runs in flight drain: nothing new is taken)
+                *at = heavy_.front().first, *n = heavy_.front().second;
+                heavy_.pop_front();
+                begin_alone_locked();
+                *held = *alone = true;
+                return Got::Run;
+            }
             if (!deferred_.empty() && !held_back() && may_start()) {
                 *at = deferred_.front().first, *n = deferred_.front().second;
                 deferred_.pop_front();
                 begin_locked();
+                busy_++;
                 *held = true;
                 return Got::Run;
             }
@@ -570,9 +610,29 @@ public:
             const size_t i = claim(&take);
             if (i >= total) {
                 std::lock_guard lk(mu_);
-                return deferred_.empty() ? Got::None : Got::Wait;
+                return deferred_.empty() && heavy_.empty() ? Got::None : Got::Wait;
+            }
+            if (heavy_of(i)) {
+                size_t count = 0;
+                bool drain = false;
+                {
+                    std::lock_guard lk(mu_);
+                    if (heavy_.empty() && heavy_may_start()) {
+                        begin_alone_locked();
+                        *at = i, *n = take, *held = *alone = true;
+                        return Got::Run;
+                    }
+                    heavy_.emplace_back(i, take);
+                    count = ++ever_;
+                    drain = heavy_ready();
+                }
+                deferred(i, count);
+                if (drain) return Got::Wait;   // (nothing new is taken while it waits: the runs in flight drain)
+                continue;   // (it waits for the hold, play or memory: the other runs go on meanwhile)
             }
             if (!giant(words_of(i))) {
+                std::lock_guard lk(mu_);
+                busy_++;
                 *at = i, *n = take;
                 return Got::Run;
             }
@@ -581,6 +641,7 @@ public:
                 std::lock_guard lk(mu_);
                 if (!held_back() && may_start()) {
                     begin_locked();
+                    busy_++;
                     *at = i, *n = take, *held = true;
                     return Got::Run;
                 }
@@ -589,6 +650,35 @@ public:
             }
             deferred(i, count);
         }
+    }
+    /// next() with no heavy compile (the gate as before it)
+    template <class Claim, class WordsOf, class Deferred>
+    Got next(Claim&& claim, size_t total, WordsOf&& words_of, Deferred&& deferred, size_t* at, size_t* n, bool* held) {
+        bool alone = false;
+        return next(claim, total, words_of, [](size_t) { return false; }, deferred, at, n, held, &alone);
+    }
+    /// A run next() gave is done (or left), after end() for a giant's: no longer in flight; a heavy one's (alone) lets the others go
+    void run_left(bool alone) {
+        std::lock_guard lk(mu_);
+        if (busy_) busy_--;
+        if (alone) alone_running_ = false;
+    }
+    /// A heavy compile runs alone now; one waits for the runs in flight to drain; runs in flight; heavy compiles run alone so far
+    bool alone_running() const {
+        std::lock_guard lk(mu_);
+        return alone_running_;
+    }
+    bool alone_waiting() const {
+        std::lock_guard lk(mu_);
+        return !heavy_.empty();
+    }
+    unsigned in_flight() const {
+        std::lock_guard lk(mu_);
+        return busy_;
+    }
+    size_t alone_runs() const {
+        std::lock_guard lk(mu_);
+        return alone_runs_;
     }
     /// A giant's run done (or left): its place free
     void end() {
@@ -660,13 +750,25 @@ private:
     /// (under mu_) A giant may start: no hold, a place free and memory letting it (memory_lets); a try alone queued or running
     /// holds it back too (held_back)
     bool may_start() { return !held_ && running_ < limit_ && memory_lets(true); }
-    /// (under mu_) Behind the game with memory (memory): whether it lets a giant start, its pause and its resume said once each;
-    /// with limit, also no more in flight than fit beside the game, a change of that said
+    /// (under mu_) A heavy compile may start alone: no run of the precompile in flight, and ready (heavy_ready)
+    bool heavy_may_start() { return !busy_ && !running_ && heavy_ready(); }
+    /// (under mu_) Whether a heavy compile would start but for the runs in flight: no hold, no giant of play's in flight, play waiting
+    /// for no compile and no try alone queued or running (held_back), and memory letting a first giant start. Only then do the runs
+    /// in flight drain for it; until then the others go on
+    bool heavy_ready() { return !held_ && !held_back() && (!board_ || board_->giants() == 0) && memory_lets(false); }
+    void begin_alone_locked() {
+        begin_locked();
+        busy_++, alone_runs_++;
+        alone_running_ = true;
+    }
+    /// (under mu_) Behind the game with memory (memory): whether it lets a giant start (the first one whatever is available, unless
+    /// the pressure is critical: memory_lets_first_giant), its pause and its resume said once each; with limit, also no more in
+    /// flight than fit beside the game, a change of that said
     bool memory_lets(bool limit) {
         if (!read_ || !room_mb_) return true;
         const SystemMemory m = read_();
         if (!m.known) return true;
-        if (!memory_lets_giant_start(m, room_mb_)) {
+        if (!memory_lets_giant_start(m, room_mb_) && !memory_lets_first_giant(m, running_)) {
             if (!paused_) {
                 paused_ = true, pauses_++, paused_at_ = std::chrono::steady_clock::now();
                 turn(MemoryTurn::Paused, m, 0);
@@ -708,7 +810,10 @@ private:
     unsigned limit_, running_ = 0, peak_ = 0;
     bool held_ = false;
     std::deque<std::pair<size_t, size_t>> deferred_;
-    size_t ever_ = 0, solos_ = 0;
+    std::deque<std::pair<size_t, size_t>> heavy_;   // (heavy runs waiting to run alone, in the order claimed)
+    size_t ever_ = 0, solos_ = 0, alone_runs_ = 0;
+    unsigned busy_ = 0;            // (runs next() gave, not yet left: run_left)
+    bool alone_running_ = false;   // (a heavy run alone in flight)
     Board own_;
     Board* board_ = nullptr;
     // (memory behind the game: memory())

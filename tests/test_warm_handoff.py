@@ -231,7 +231,7 @@ def check_source(fails):
     if "}, plan.all, true);" not in pre or "computes.push_back(&p);" not in pre:
         fails.append("precompile_run: the plan's kept compute programs are not its work")
     # (one the precompile does not take, or does not make: its first dispatch starts its compile on a worker)
-    if "const bool fresh = p.compute_state.compare_exchange_strong(none, 1);" not in draw or \
+    if "const bool fresh = plain.compute_state.compare_exchange_strong(none, 1) &&" not in draw or \
             "else jobs_push(std::move(build), true, nullptr, failed);" not in draw:
         fails.append("the dispatch does not compile a compute pipeline it finds unmade")
 

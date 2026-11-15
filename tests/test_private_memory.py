@@ -298,15 +298,15 @@ def source_checks():
     failures = []
     progcache = (VK / "vk_progcache.cpp").read_text(encoding="utf-8")
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
-    # (every place a stage's storage buffer length use is noted, with its phis, notes its private memory on the next line)
-    words = [m.start() for m in re.finditer(r"\.array_length = spirv_lengths::array_length\(spirv(?:\[k\])?\.data\(\), spirv(?:\[k\])?\.size\(\)\);", progcache)]
+    # (every place a stage's words are noted notes its private memory on the next line)
+    words = [m.start() for m in re.finditer(r"\.words = \(uint32_t\)std::min<size_t>\(spirv(?:\[k\])?\.size\(\), UINT32_MAX\);", progcache)]
     notes = re.findall(r"\n\s*note_private_memory\(", progcache)
     if len(words) != 3 or len(notes) != 3:
-        failures.append("vk_progcache.cpp: %d places note a stage's length use, %d note its private memory (3 each expected)" % (len(words), len(notes)))
+        failures.append("vk_progcache.cpp: %d places note a stage's words, %d note its private memory (3 each expected)" % (len(words), len(notes)))
     for at in words:
         following = progcache[at:].split("\n", 2)[1]
         if "note_private_memory(" not in following:
-            failures.append("vk_progcache.cpp: the stage's length use at offset %d is not followed by note_private_memory" % at)
+            failures.append("vk_progcache.cpp: the stage's words at offset %d are not followed by note_private_memory" % at)
     if "if (!private_memory::on() || k >= p.stages.size()) return;" not in progcache:
         failures.append("vk_progcache.cpp: note_private_memory does not return at once with the switch unset")
     for bind, call in (("vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, optimized ? optimized : pipe);",

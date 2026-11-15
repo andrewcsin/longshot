@@ -99,8 +99,8 @@ def check_source(fails):
     named = d if seg_at < 0 else d[:seg_at]
     if "SKIP_HERE()" in named:
         fails.append("dispatch: a SKIP_HERE() not named through SKIP_DISPATCH")
-    if d.count("SKIP_DISPATCH(") < 8:
-        fails.append("dispatch: %d dispatches left out are named (expected 8 or more)" % d.count("SKIP_DISPATCH("))
+    if d.count("SKIP_DISPATCH(") < 13:   # (main's dispatch's eight and the segmented binding's five)
+        fails.append("dispatch: %d dispatches left out are named (expected 13 or more)" % d.count("SKIP_DISPATCH("))
     if "if (skip_log_on())\n                skip_named(plain.key, compute_retry_pending(plain) ?" not in d:
         fails.append("dispatch: one left out while its pipeline compiles is not named, or named with the log off")
     # (off, nothing of it is worked out: every skip_named behind skip_log_on(), which is RX_VK_SKIP_LOG)
@@ -113,7 +113,8 @@ def check_source(fails):
             fails.append("dispatch: skip_named not behind skip_log_on(): " + line.strip())
     header = (VK / "precompile_handoff.h").read_text(encoding="utf-8")
     giants = block(header, "class Giants {")
-    if giants.count("!held_back()") != 2 or "if (board_) board_->giant_end();" not in giants:
+    # (the deferred giant's start, a claimed giant's, and a heavy compile's run alone: heavy_ready, GiantCompile2)
+    if giants.count("!held_back()") != 3 or "if (board_) board_->giant_end();" not in giants:
         fails.append("precompile_handoff.h Giants: a giant starts while the board holds, or is not counted on it")
 
 

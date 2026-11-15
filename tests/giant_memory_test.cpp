@@ -2,8 +2,9 @@
 // vk_draw.cpp uses them under dev.fixes.compiler_service (MoltenVK) once the game has started. A fake memory source stands for
 // kern.memorystatus_vm_pressure_level and the available pages; threads stand for the workers behind the game and play's builds:
 // - the defaults: one giant's room a quarter of memory, 16384 MB at most; the limit beside the game; the pressure tests;
-// - while the pressure is warning or critical, or less than one room is available, no giant starts behind the game (a deferred one
-//   included), the small items go on, the ones in flight finish; the pause said once, the resume once, with the level and MB;
+// - with no giant in flight one starts unless the pressure is critical (progress first: run 32 held all 1,302 giants for want of
+//   16384 MB available); another only while the pressure is normal with one room available, the deferred ones included; the
+//   small items go on, the ones in flight finish; the pause said once, the resume once, with the level and MB;
 // - no more giants in flight at once than fit beside the game (run 21's numbers: 1), the limit said once as it changes;
 // - memory unread, room 0, or the gate not on yet (before the game): as before, nothing read;
 // - a precompile giant's try alone waits for memory as a start does;
@@ -136,8 +137,9 @@ static void defaults() {
     CHECK(!memory_holds_play(m), "an unread memory holds play's giant");
 }
 
-/// (2) Behind the game, warning pressure: giants paused (said once), small items on; normal with a room: they go on (said once),
-/// the deferred first; critical: the ones in flight finish
+/// (2) Behind the game, warning pressure: with none in flight the first giant starts (progress first); a second is deferred and
+/// the pause said once, small items on; once the first ends the deferred one starts, the resume said once; normal with a room: one
+/// more beside it; critical: the ones in flight finish
 static void pause_and_resume() {
     Board board(100);
     Giants g(4, 100, 16);
@@ -148,37 +150,43 @@ static void pause_and_resume() {
     fake.set(2, 40000);
     g.memory(16384, fake.reader(), turns.sink());
     Order o;
-    o.words = {500, 50, 600, 60};
+    o.words = {500, 50, 600, 60, 700};
     size_t at = 99;
-    bool held = true;
+    bool held = false;
     Giants::Got got = o.take(g, &at, &held);
-    CHECK(got == Giants::Got::Run && at == 1 && !held && o.deferred.size() == 1 && o.deferred[0] == 0,
-          "warning: a giant started (got %d at %zu, %zu deferred)", (int)got, at, o.deferred.size());
-    CHECK(g.memory_paused() && turns.count(MemoryTurn::Paused) == 1, "warning: the pause not said once (%zu)",
+    CHECK(got == Giants::Got::Run && at == 0 && held && board.giants() == 1, "warning, none in flight: the first giant not started "
+          "(got %d at %zu)", (int)got, at);
+    CHECK(!g.memory_paused() && turns.count(MemoryTurn::Paused) == 0, "warning, none in flight: paused");
+    got = o.take(g, &at, &held);
+    CHECK(got == Giants::Got::Run && at == 1 && !held, "warning: a small item not taken (got %d at %zu)", (int)got, at);
+    got = o.take(g, &at, &held);
+    CHECK(got == Giants::Got::Run && at == 3 && !held && o.deferred.size() == 1 && o.deferred[0] == 2,
+          "warning, one in flight: a second giant started (got %d at %zu, %zu deferred)", (int)got, at, o.deferred.size());
+    CHECK(g.memory_paused() && turns.count(MemoryTurn::Paused) == 1, "warning, one in flight: the pause not said once (%zu)",
           turns.count(MemoryTurn::Paused));
     const MemoryTurn p = turns.last(MemoryTurn::Paused);
-    CHECK(p.m.level == 2 && p.m.available_mb == 40000 && p.room_mb == 16384, "the pause's line: level %d, %llu MB, room %llu",
-          p.m.level, (unsigned long long)p.m.available_mb, (unsigned long long)p.room_mb);
+    CHECK(p.m.level == 2 && p.m.available_mb == 40000 && p.room_mb == 16384 && p.running == 1,
+          "the pause's line: level %d, %llu MB, room %llu, %u running", p.m.level, (unsigned long long)p.m.available_mb,
+          (unsigned long long)p.room_mb, p.running);
     got = o.take(g, &at, &held);
-    CHECK(got == Giants::Got::Run && at == 3 && !held && o.deferred.size() == 2, "warning: the second giant started");
-    got = o.take(g, &at, &held);
-    CHECK(got == Giants::Got::Wait && g.running() == 0 && board.giants() == 0, "warning, only giants left: %d (expected Wait)",
+    CHECK(got == Giants::Got::Wait && o.deferred.size() == 2 && g.running() == 1, "warning, only giants left: %d (expected Wait)",
           (int)got);
     CHECK(turns.count(MemoryTurn::Paused) == 1 && g.memory_pauses() == 1, "the pause said again (%zu)",
           turns.count(MemoryTurn::Paused));
-    // (normal, one room available: the deferred ones go on, in order, each counted on the board)
-    fake.set(1, 20000);
+    // (the first ends: none in flight, the first deferred one starts at warning, the resume said once)
+    g.end();
     got = o.take(g, &at, &held);
-    CHECK(got == Giants::Got::Run && at == 0 && held && board.giants() == 1, "normal again: the first deferred giant not taken "
-          "(got %d at %zu)", (int)got, at);
+    CHECK(got == Giants::Got::Run && at == 2 && held && board.giants() == 1, "none in flight again: the first deferred giant not "
+          "taken (got %d at %zu)", (int)got, at);
     CHECK(!g.memory_paused() && turns.count(MemoryTurn::Resumed) == 1, "the resume not said once (%zu)",
           turns.count(MemoryTurn::Resumed));
-    const MemoryTurn r = turns.last(MemoryTurn::Resumed);
-    CHECK(r.m.level == 1 && r.m.available_mb == 20000 && r.paused_s >= 0, "the resume's line: level %d, %llu MB", r.m.level,
-          (unsigned long long)r.m.available_mb);
+    CHECK(turns.last(MemoryTurn::Resumed).m.level == 2 && turns.last(MemoryTurn::Resumed).paused_s >= 0, "the resume's line: level %d",
+          turns.last(MemoryTurn::Resumed).m.level);
+    // (normal with a room: the second deferred one beside it)
+    fake.set(1, 20000);
     got = o.take(g, &at, &held);
-    CHECK(got == Giants::Got::Run && at == 2 && held && g.running() == 2, "normal again: the second deferred giant not taken");
-    // (critical: the two in flight finish; none starts)
+    CHECK(got == Giants::Got::Run && at == 4 && held && g.running() == 2, "normal with a room: the second deferred giant not taken");
+    // (critical: the two in flight finish)
     fake.set(4, 900);
     g.end();
     CHECK(g.running() == 1 && board.giants() == 1, "critical: a giant in flight did not end");
@@ -186,10 +194,10 @@ static void pause_and_resume() {
     CHECK(g.running() == 0 && board.giants() == 0, "critical: the giants in flight did not all end");
     got = o.take(g, &at, &held);
     CHECK(got == Giants::Got::None, "critical, nothing left: %d (expected None)", (int)got);
-    CHECK(turns.count(MemoryTurn::Resumed) == 1 && turns.count(MemoryTurn::Paused) == 1, "turns said with nothing to start");
 }
 
-/// (3) Normal pressure but less than one room available: paused; a room exactly: on
+/// (3) Run 32's starved floor: normal pressure but less than one room available. With none in flight the giant starts; a second
+/// waits (the pause said) until the first ends, then starts; critical with none in flight: none starts; a room: it does
 static void short_of_room() {
     Giants g(4, 100, 16);
     g.phase(4);
@@ -198,14 +206,21 @@ static void short_of_room() {
     fake.set(1, 10000);
     g.memory(16384, fake.reader(), turns.sink());
     Order o;
-    o.words = {500};
-    size_t at = 0;
+    o.words = {500, 600, 700};
+    size_t at = 99;
     bool held = false;
-    CHECK(o.take(g, &at, &held) == Giants::Got::Wait && o.deferred.size() == 1, "10000 MB available: a giant started");
+    CHECK(o.take(g, &at, &held) == Giants::Got::Run && at == 0 && held, "10000 MB available, none in flight: the giant held back");
+    CHECK(o.take(g, &at, &held) == Giants::Got::Wait && o.deferred.size() == 2, "10000 MB, one in flight: another giant started");
     CHECK(turns.count(MemoryTurn::Paused) == 1 && turns.last(MemoryTurn::Paused).m.available_mb == 10000, "short: no pause said");
-    fake.set(1, 16384);
-    CHECK(o.take(g, &at, &held) == Giants::Got::Run && held, "one room available: the giant not started");
+    g.end();
+    CHECK(o.take(g, &at, &held) == Giants::Got::Run && at == 1 && held, "the first ended: the deferred giant not started");
     CHECK(turns.count(MemoryTurn::Resumed) == 1, "short: no resume said");
+    g.end();
+    fake.set(4, 10000);
+    CHECK(o.take(g, &at, &held) == Giants::Got::Wait && o.deferred.size() == 2 && g.running() == 0,
+          "critical, none in flight: a giant started");
+    fake.set(1, 16384);
+    CHECK(o.take(g, &at, &held) == Giants::Got::Run && at == 2 && held, "a room available: the giant not started");
     g.end();
 }
 
@@ -285,19 +300,20 @@ static void as_before() {
     CHECK(turns.said.empty(), "as before: %zu turns said", turns.said.size());
 }
 
-/// (6) A precompile giant's try alone waits for memory as a start does
+/// (6) A precompile giant's try alone waits for memory as a start does: alone (none in flight) it goes unless the pressure is
+/// critical
 static void solo_waits_for_memory() {
     Giants g(4, 100, 16);
     g.phase(4);
     Fake fake;
     Turns turns;
-    fake.set(2, 40000);
+    fake.set(4, 900);
     g.memory(16384, fake.reader(), turns.sink());
     const size_t ticket = g.solo_ask();
-    CHECK(!g.solo(ticket), "warning: a try alone went");
+    CHECK(!g.solo(ticket), "critical: a try alone went");
     CHECK(turns.count(MemoryTurn::Paused) == 1, "a try alone's pause not said");
-    fake.set(1, 20000);
-    CHECK(g.solo(ticket), "normal: the try alone did not go");
+    fake.set(2, 9000);
+    CHECK(g.solo(ticket), "warning, short of a room, none in flight: the try alone did not go");
     g.solo_end();
     CHECK(turns.count(MemoryTurn::Resumed) == 1, "a try alone's resume not said");
 }

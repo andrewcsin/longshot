@@ -23,6 +23,7 @@ layout(binding = 0, std140, row_major) uniform RtMaskParams {
                            // this is not a hit, m)
     vec4 extra2;           // (x: the cards' and the foliage's query starts this far along the sun's ray, m; y: and this per m of view depth;
                            // z: the sun gate's sums take texels nearer than this, m; w: the traced sun hands over to the game's from this depth to twice it)
+    vec4 extra3;           // (z: the AO's deep occlusion deepened, o + z o^2; x, y, w: unused)
 } u;
 
 // (a channel of the mask: left as the game made it, the AO or the sun's visibility in its place, or the darker of the two)

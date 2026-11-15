@@ -57,7 +57,7 @@
 //                                  top level does not hold but the screen shows (grass, characters, the ground's patches):
 //                                  1 the AO's rays (the default), 2 the sun's (its contact march), 0 neither
 //   RX_VK_RT_AO_MARCH_RADIUS=<m>   and how far that march of an AO ray goes (0.4), RX_VK_RT_AO_MARCH_WEIGHT=<x> what its hit
-//                                  weighs (0.6: the grass came out twice as dark as the game's SSAO has it at 1)
+//                                  weighs (0.3; at 1 the grass came out twice as dark as the game's SSAO, and with RX_VK_RT_AO_CONTACT 0.6 still does)
 //   RX_VK_RT_SUN_GATE=<lo>,<hi>    a safety net for a broken top level, not a match with the game: the traced shadow is
 //                                  written unless it keeps under <lo> (0.25) of the sunlight the game's own mask shows (a
 //                                  stray caster between the ground and the sun: a lid over Lake Hylia kept 4 %), back over
@@ -70,8 +70,15 @@
 //   RX_VK_RT_SUN_CUTOUT=1          (off: a card's own rays meet the card, characters and plants went black) the sun's rays also meet the alpha-tested cards (rt::kCutout: leaves, plants, fences), each
 //                                  hit a caster with the chance of its material's mean alpha (rt::scene_materials) times
 //                                  RX_VK_RT_CUTOUT_COVER (1): a canopy shadows by its coverage, not as a sheet
-//   RX_VK_RT_AO_MASK=<n>, RX_VK_RT_SHADOW_MASK=<n>   the instance mask of the AO's and the sun's rays (23 and 223: vk_rt.h's
-//                                  kOpaque | kCutout | kSkinned | kFoliage, and kCascade | kBlocker | kCaster for the sun)
+//   RX_VK_RT_AO_CONTACT=<k>        deep occlusion deepened, o + k o^2 (1.5). With RX_VK_RT_AO_MARCH_WEIGHT 0.3 and the foliage
+//                                  out of the AO's rays (RX_VK_RT_AO_MASK 7), the written AO against the game's SSAO, mean
+//                                  where the SSAO is under 0.5 / 0.5-0.8 / over 0.95: a Kakariko house 0.27 0.56 0.98
+//                                  (SSAO 0.34 0.68 0.99; before 0.49 0.70 0.98), Link's house 0.32 0.64 0.89 (0.30 0.67 0.99;
+//                                  before 0.48 0.71 0.97), the Kokiri spawn 0.44 0.60 0.97 (0.38 0.68 0.99; before 0.49 0.62
+//                                  0.96). Radius and strength do not do it: strength 1.5 takes the middle to 0.46 outdoors,
+//                                  a radius of 1.6 or 2 greys the open walls (0.89, 0.84 in Link's house)
+//   RX_VK_RT_AO_MASK=<n>, RX_VK_RT_SHADOW_MASK=<n>   the instance mask of the AO's and the sun's rays (7 and 223: vk_rt.h's
+//                                  kOpaque | kCutout | kSkinned, and with them kFoliage | kCascade | kBlocker | kCaster for the sun)
 //   RX_VK_RT_CHANNELS=<rgba>       what goes into each channel, a digit each: 0 the game's, 1 the AO, 2 min(game, AO), 3 the
 //                                  sun's shadow, 4 min(game, shadow), 5 one, 6 min(game, shadow) under the sun gate,
 //                                  7 one under the sun gate.
@@ -147,7 +154,7 @@ struct Pipe {
 /// The pass's numbers (the switches in this file's head)
 struct Tune {
     float bits = -1;   // (the pass's own AO / shadow bits; < 0: RX_VK_RT's)
-    float ao_rays = 2, ao_radius = 0.8f, ao_strength = 1, ao_power = 1, ao_falloff = 0.5f, ao_steps = 8, ao_thickness = 0.5f, ao_march_radius = 0.4f, ao_march_weight = 0.6f, ao_far = 120, ao_quarter = 1;
+    float ao_rays = 2, ao_radius = 0.8f, ao_strength = 1, ao_power = 1, ao_falloff = 0.5f, ao_steps = 8, ao_thickness = 0.5f, ao_march_radius = 0.4f, ao_march_weight = 0.3f, ao_far = 120, ao_quarter = 1, ao_contact = 1.5f;
     float sun_soft = 0.5f, shadow_rays = 1, shadow_dist = 300, shadow_bias = 1, shadow_slope = 1;
     float contact = 0.6f, contact_steps = 24, contact_thickness = 0.2f;
     float bias = 0.0015f, lift = 0.01f, back = 0.25f, leaf_min = 0.02f, leaf_min_far = 0;
@@ -160,7 +167,7 @@ struct Tune {
     // reads the same with and without kCascade.) kLate (sheets over the paths, a frame late) is in neither)
     // (kCaster, scene's a736075: the world's geometry outside the camera's view, what stands behind or over the camera
     // between a point and the sun: the sun's alone, 0x9f)
-    float ao_mask = kOpaque | kCutout | kSkinned | kFoliage,
+    float ao_mask = kOpaque | kCutout | kSkinned,   // (not kFoliage: see RX_VK_RT_AO_CONTACT)
           // (0xdf, all of them. Measured in Hyrule Field by leaving classes out: the gorge's exit needs kCaster, the walls
           // outside the view (98 % of the game's sunlight kept with it, 142-149 % without); inside the tunnel next to it
           // kCaster and kCascade each take light the game shows (41-43 % with either, 72 % with neither), and no mask serves
@@ -332,7 +339,7 @@ struct Named { const char* name; float Tune::* field; };
 const Named kNamed[] = {
     {"BITS", &Tune::bits}, {"AO_RAYS", &Tune::ao_rays}, {"AO_RADIUS", &Tune::ao_radius}, {"AO_STRENGTH", &Tune::ao_strength},
     {"AO_POWER", &Tune::ao_power}, {"AO_FALLOFF", &Tune::ao_falloff}, {"AO_STEPS", &Tune::ao_steps},
-    {"AO_THICKNESS", &Tune::ao_thickness}, {"AO_MARCH_RADIUS", &Tune::ao_march_radius}, {"AO_MARCH_WEIGHT", &Tune::ao_march_weight}, {"LIFT", &Tune::lift}, {"SUN_LOG", &Tune::sun_log}, {"SUN_GATE_FAR", &Tune::sun_gate_far}, {"SUN_KEEP", &Tune::sun_keep}, {"SUN_FADE", &Tune::sun_fade}, {"SUN_TILT", &Tune::sun_tilt}, {"SUN_TURN", &Tune::sun_turn}, {"BACK", &Tune::back}, {"LEAF_MIN", &Tune::leaf_min}, {"LEAF_MIN_FAR", &Tune::leaf_min_far}, {"AO_FAR", &Tune::ao_far}, {"AO_QUARTER", &Tune::ao_quarter}, {"SUN_SOFT", &Tune::sun_soft}, {"SHADOW_RAYS", &Tune::shadow_rays},
+    {"AO_THICKNESS", &Tune::ao_thickness}, {"AO_MARCH_RADIUS", &Tune::ao_march_radius}, {"AO_MARCH_WEIGHT", &Tune::ao_march_weight}, {"LIFT", &Tune::lift}, {"SUN_LOG", &Tune::sun_log}, {"SUN_GATE_FAR", &Tune::sun_gate_far}, {"SUN_KEEP", &Tune::sun_keep}, {"SUN_FADE", &Tune::sun_fade}, {"SUN_TILT", &Tune::sun_tilt}, {"SUN_TURN", &Tune::sun_turn}, {"BACK", &Tune::back}, {"LEAF_MIN", &Tune::leaf_min}, {"LEAF_MIN_FAR", &Tune::leaf_min_far}, {"AO_FAR", &Tune::ao_far}, {"AO_QUARTER", &Tune::ao_quarter}, {"AO_CONTACT", &Tune::ao_contact}, {"SUN_SOFT", &Tune::sun_soft}, {"SHADOW_RAYS", &Tune::shadow_rays},
     {"SHADOW_DIST", &Tune::shadow_dist}, {"SHADOW_BIAS", &Tune::shadow_bias}, {"SHADOW_SLOPE", &Tune::shadow_slope},
     {"CONTACT", &Tune::contact}, {"CONTACT_STEPS", &Tune::contact_steps}, {"CONTACT_THICKNESS", &Tune::contact_thickness},
     {"BIAS", &Tune::bias}, {"HISTORY", &Tune::history}, {"HISTORY_TOL", &Tune::history_tol}, {"CLAMP", &Tune::clamp},
@@ -599,9 +606,9 @@ struct Params {
     int32_t size_frame[4];
     float ao[4], ao2[4], shadow[4], shadow2[4], temporal[4], force[4];
     int32_t mode[4], chan[4];
-    float extra[4], extra2[4];
+    float extra[4], extra2[4], extra3[4];
 };
-static_assert(sizeof(Params) == 416, "RtMaskParams");
+static_assert(sizeof(Params) == 432, "RtMaskParams");
 
 void not_now(const char* why) {   // (why, when it changes)
     State& k = st();
@@ -727,6 +734,7 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun) {
     channels_default(bits, traced != 0, t.sun_keep != 0, chan);
     for (int i = 0; i < 4; i++) q.chan[i] = t.chan[i] >= 0 ? t.chan[i] : chan[i];
     q.extra2[0] = std::max(t.leaf_min, 0.0f), q.extra2[1] = std::max(t.leaf_min_far, 0.0f), q.extra2[2] = std::max(t.sun_gate_far, 1.0f), q.extra2[3] = std::max(t.sun_fade, 0.0f);
+    q.extra3[0] = q.extra3[1] = q.extra3[3] = 0, q.extra3[2] = std::max(t.ao_contact, 0.0f);
     q.extra[0] = t.lift, q.extra[1] = t.ao_march_weight, q.extra[2] = std::max(t.ao_far, 1.0f), q.extra[3] = t.back;
     flush_mapped(up.memory, sizeof(Params));
 
@@ -757,6 +765,11 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun) {
             // Temple of Time the game's mask keeps the sun out wholly and the rays, with no roof over the hall in the top
             // level, lit 40 % of it and the floor burnt white. Read as far over the game's sunlight: the game's values stay)
             k.sun_kept += (1.5f - k.sun_kept) * 0.1f;
+        } else if (!cut && sum[2] > 1000) {
+            // (next to no sunlight in either, and they agree within a twentieth of the picture: nothing against the traced
+            // shadow, so a gate that closed on the way in, the Temple of Time's hall before its vault was in the top level,
+            // opens again; Hyrule Field's tunnel reads so too)
+            k.sun_kept += (1.0f - k.sun_kept) * 0.1f;
         }
         // (two thresholds and a state between them, so the shadow cannot flip back and forth at one: off under the first, on
         // again only over the second; and the change itself is blended over ten frames, not a pop)

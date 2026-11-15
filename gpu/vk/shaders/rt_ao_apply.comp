@@ -87,7 +87,10 @@ void main() {
     }
     if (!sky) {
         // (the AO as the lighting takes it: strength scales the occlusion, power bends it)
-        const float ao = pow(clamp(1.0 - u.ao.y * (1.0 - value.r), 0.0, 1.0), u.ao.z);
+        // (and deep occlusion deepened, o + k o^2: a crease or the floor under a table reads 0.49 traced where the game's SSAO
+        // has 0.30-0.38, while open walls and lightly covered ground already match; strength alone darkens those too)
+        const float occ = 1.0 - value.r;
+        const float ao = pow(clamp(1.0 - u.ao.y * (occ + u.extra3.z * occ * occ), 0.0, 1.0), u.ao.z);
         const float lit = clamp(value.g, 0.0, 1.0);
         // (the traced sun hands over to the game's own value where the game's sun shadow ends, from u.extra2.w to twice that
         // of view depth: past it the game shows the far cliffs lit, and a shadow the rays add there takes away sunlight the

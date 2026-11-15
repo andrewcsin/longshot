@@ -148,7 +148,7 @@ static void transport(void) {
         assert(coop_dgram_parse(bytes, (size_t)size, &h, &payload));
         assert(h.type == COOP_T_DATA && h.src >= 1 && h.src <= 2);
         const int side = 2 - h.src;
-        assert(h.dst == COOP_DST_ALL || h.dst == side + 1);
+        if (h.dst != COOP_DST_ALL && h.dst != side + 1) continue;   /* (to the third member of version_member, who is not here) */
         memcpy(sessions[side]->rx, bytes, (size_t)size);
         selected = side;
         handle_datagram(sessions[side], (size_t)size, &sessions[side]->relay, clock_ms);
@@ -183,6 +183,29 @@ static void accept_room(int side) {
     assert(coop_sync_copy_wanted(G.eng));
     coop_sync_copied(G.eng, 1); /* Synthetic native-backup completion, not fabricated identity or acceptance. */
 }
+/* A member whose co-op version is not this game's (host/coop.c judges it, coop_proto.h), or has not been judged yet, is not the progress engine's:
+   it is not waited for, offered or accepted, as one that never identifies itself would be. The same member with a matching version, in the
+   same place, is waited for (the control), so that what holds the room back is the verdict and not the fixture. */
+static void version_member(const CoopRoster *members) {
+    for (int side = 0; side < 2; side++) {
+        const CoopView real = sessions[side]->view;
+        for (int control = 0; control < 3; control++) {   /* (0 refused, 1 its number has not come yet, 2 the same) */
+            CoopView v = real;   /* (the view's own version number: nothing else in the fixture asks for it again) */
+            v.n = 3;
+            v.member[2] = (CoopPeer){.id = 3, .session = 303, .compat = control == 0 ? COOP_COMPAT_OLDER : control == 1 ? COOP_COMPAT_PENDING : COOP_COMPAT_SAME};
+            snprintf(v.member[2].name, sizeof v.member[2].name, "C");
+            selected = side; host_on_view(&v, NULL);
+            pump(60, members);
+            const CoopOffer o = preview(side);
+            if (control == 2) assert(o.unidentified == 1);   /* (a new player is a new offer: the room waits for it, and is not accepted as it was) */
+            else assert(o.accepted && !o.unidentified && o.n == 1 && o.member[0].id == 2 - side);   /* (one that is refused, or not judged yet, is not one: the room stays as accepted) */
+            selected = side; host_on_view(&real, NULL);
+            pump(10, members);
+        }
+        assert(!preview(side).unidentified);
+    }
+    printf("PASS join: a member refused for its co-op version is not waited for, a matching one is\n");
+}
 static void scenario(int order) {
     const char *label = order == 0 ? "engine before JOINED" : order == 1 ? "JOINED before engine" : "JOINED before hooks";
     memset(hosts, 0, sizeof hosts); memset(digest_received, 0, sizeof digest_received); memset(view_callbacks, 0, sizeof view_callbacks);
@@ -196,6 +219,7 @@ static void scenario(int order) {
         s->relay_known = 1; s->state = COOP_CONNECTING;
         s->session = side ? 202 : 101; s->nonce = 700 + (unsigned)side;
         s->intent = side ? COOP_INTENT_JOIN : COOP_INTENT_CREATE;
+        s->gate_off = 1;   /* (this fixture runs no timers, which send the co-op version: it plays two builds from before the gate, and version_member judges by hand) */
         memcpy(s->want, "H7K3WMBCDFGH234567", COOP_SECRET_LEN + 1);
         coop_room_keys(s->want, s->locator, s->msg_key);
         coop_lock_init(&hosts[side].lock); coop_lock_init(&hosts[side].pub_lock);
@@ -231,6 +255,7 @@ static void scenario(int order) {
         assert(G.gameplay.generation == generation && view_callbacks[selected] == callbacks && G.presence);
     }
     printf("PASS join: %s; two identified members, matching signed charter, explicit acceptance, heartbeat presence stable\n", label);
+    if (order == 0) version_member(&members);
     for (int side = 0; side < 2; side++) {
         coop_sync_free(hosts[side].eng); coop_sess_free(sessions[side]);
 #ifndef _WIN32

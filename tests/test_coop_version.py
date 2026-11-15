@@ -1,0 +1,153 @@
+"""The co-op version gate (docs/coop.md, "Co-op version"): two players on builds that do not match are refused, in words, and told
+who has to update; no message crosses between them either way.
+
+tests/coop_version_test.c is the real host/coop.c with a relay that only copies datagrams between its sessions and a clock the test
+moves: same versions talk, a newer and an older game refuse each other (maker newer, joiner newer), a game that sends no number
+(every build before the gate) is told after a wait and never before, a BUILD that is junk decides nothing, a member who comes back in
+another session is judged again, and in a room of three the two that match go on. The compile follows the other session fixtures (with
+AddressSanitizer and UBSan on Linux when the compiler has them). This driver also pins the docs: the table of versions ends with the
+number and label this build sends, and the words the game says are the words the docs quote; and that the relay does not read the number
+(it is a message between players, sealed).
+
+    python -I -B tests/test_coop_version.py [--cc gcc] [--mutations]
+
+--mutations compiles copies of host/coop.c with the gate broken in one place each and requires every copy to fail the fixture.
+"""
+import argparse
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+RUN_ALL_ARGS = ["--cc", "gcc"]
+
+ROOT = Path(__file__).resolve().parents[1]
+MONOCYPHER = ROOT / "third_party" / "monocypher"
+
+# (name, what the copy of host/coop.c gets wrong) are in MUTATIONS below, filled in by the commit that adds them.
+MUTATIONS = []
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=600, **kw)
+
+
+def compile_fixture(cc, folder, mutated=False):
+    """The fixture's path; with sanitizers on Linux when this compiler links them. mutated: folder holds another copy of host/coop.c (a
+    mutation), which the fixture's #include "coop.c" finds before host/."""
+    exe = folder / ("coop_version_test" + (".exe" if os.name == "nt" else ""))
+    if os.name == "nt":   # (mingw's printf takes %zu with its own stdio; Winsock and BCryptGenRandom)
+        tries, libs = [["-D__USE_MINGW_ANSI_STDIO=1", "-D_CRT_SECURE_NO_WARNINGS"]], ["-lws2_32", "-lbcrypt", "-liphlpapi"]
+    else:
+        tries, libs = [["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"], []], ["-pthread"]
+    include = ["-I" + str(ROOT / "host")]
+    if mutated:
+        include = ["-I" + str(folder), "-I" + str(ROOT / "host")]
+    for i, extra in enumerate(tries):
+        mono = folder / "monocypher.o"
+        r = run([cc, "-std=c99", "-O2", "-w", "-c", str(MONOCYPHER / "monocypher.c"), "-o", str(mono)] + extra)
+        if r.returncode == 0:
+            r = run([cc, "-std=c11", "-D_GNU_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror"] + include +
+                    [str(ROOT / "tests" / "coop_version_test.c"), str(ROOT / "host" / "coop_net.c"), str(ROOT / "host" / "coop_relay.c"),
+                     str(ROOT / "host" / "coop_portmap.c"), str(ROOT / "host" / "coop_proto.c"), str(mono), "-o", str(exe)] + extra + libs)
+        if r.returncode == 0:
+            print("compiled%s" % (" with " + " ".join(extra) if extra else ""))
+            return exe
+        if i + 1 == len(tries):
+            print(r.stdout + r.stderr)
+            raise SystemExit("FAIL: the fixture does not compile")
+        print("(not with %s: %s)" % (" ".join(extra), ((r.stdout + r.stderr).strip().splitlines() or [""])[-1]))
+
+
+def header_value(pattern, what):
+    found = re.findall(pattern, (ROOT / "host" / "coop_proto.h").read_text(encoding="utf-8"))
+    if len(found) != 1:
+        raise SystemExit("FAIL: host/coop_proto.h: %s must be defined once (%r)" % (what, found))
+    return found[0]
+
+
+def check_docs():
+    """The table of versions in docs/coop.md and the words the game says."""
+    number = int(header_value(r"\bCOOP_VERSION\s*=\s*(\d+)", "COOP_VERSION"))
+    label = header_value(r'#define COOP_BUILD_LABEL "([^"]+)"', "COOP_BUILD_LABEL")
+    last = header_value(r'#define COOP_BUILD_LAST_UNVERSIONED "([^"]+)"', "COOP_BUILD_LAST_UNVERSIONED")
+    docs = (ROOT / "docs" / "coop.md").read_text(encoding="utf-8")
+    m = re.search(r"^## Co-op version\n(.*?)(?=^## )", docs, re.S | re.M)
+    if not m:
+        raise SystemExit("FAIL: docs/coop.md has no section '## Co-op version'")
+    section = m.group(1)
+    rows = re.findall(r"^\|\s*(\d+)\s*\|\s*([^|]+?)\s*\|", section, re.M)
+    if not rows or [int(r[0]) for r in rows] != list(range(len(rows))):
+        raise SystemExit("FAIL: docs/coop.md: the table of co-op versions must list 0, 1, 2 ... in order (got %r)" % [r[0] for r in rows])
+    if len(rows) - 1 != number or rows[-1][1] != label:
+        raise SystemExit("FAIL: docs/coop.md: the table ends with version %s (%s); host/coop_proto.h sends %d (%s)" % (rows[-1][0], rows[-1][1], number, label))
+    if rows[0][1] != last + " and earlier":
+        raise SystemExit("FAIL: docs/coop.md: version 0 is %r; the builds that send no number are %r" % (rows[0][1], last + " and earlier"))
+    labels = [r[1] for r in rows]
+    if len(set(labels)) != len(labels):
+        raise SystemExit("FAIL: docs/coop.md: two versions have the same label %r" % labels)
+    # the words, as the game says them (tests/coop_proto_test.c pins the game's side of the same strings)
+    for text in ("PlayerX uses an older co-op version (r16). Both players need the same Longshot test build: ask PlayerX to update to the newest one.",
+                 "PlayerX uses a newer co-op version (r18). Both players need the same Longshot test build: update your game to the newest one."):
+        if text not in docs:
+            raise SystemExit("FAIL: docs/coop.md does not quote the game's words: %s" % text)
+    # the relay never reads the number: BUILD is a sealed message between the players, and a relay that does not know it keeps working
+    for path in ("scripts/coop_relay.py", "host/coop_relay.c"):
+        source = (ROOT / path).read_text(encoding="utf-8")
+        if re.search(r"K_BUILD|COOP_VERSION|BUILD\b", source):
+            raise SystemExit("FAIL: %s mentions the co-op version: the relay must not read it (docs/coop.md, 'Co-op version')" % path)
+    print("coop_version: docs pinned: version %d (%s), %d rows, the game's words quoted, the relay unaware" % (number, label, len(rows)))
+
+
+def run_fixture(exe):
+    env = dict(os.environ)
+    env["ASAN_OPTIONS"] = "detect_leaks=0"
+    r = run([str(exe)], env=env)
+    sys.stdout.write(r.stdout)
+    sys.stdout.write(r.stderr)
+    return r.returncode
+
+
+def mutate(source, old, new):
+    if source.count(old) != 1:
+        raise SystemExit("FAIL: mutation target must occur once in host/coop.c: %r (%d)" % (old, source.count(old)))
+    return source.replace(old, new)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--cc", default=os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang") or "gcc")
+    p.add_argument("--mutations", action="store_true")
+    a = p.parse_args()
+    check_docs()
+    with tempfile.TemporaryDirectory(prefix="longshot-coop-version-") as temp:
+        folder = Path(temp)
+        exe = compile_fixture(a.cc, folder)
+        if run_fixture(exe):
+            print("FAIL: tests/coop_version_test.c failed")
+            return 1
+        if a.mutations:
+            source = (ROOT / "host" / "coop.c").read_text(encoding="utf-8")
+            if not MUTATIONS:
+                raise SystemExit("FAIL: no mutations are defined")
+            survived = []
+            for name, old, new in MUTATIONS:
+                work = folder / ("mutation-" + name)
+                work.mkdir()
+                (work / "coop.c").write_text(mutate(source, old, new), encoding="utf-8")
+                mexe = compile_fixture(a.cc, work, mutated=True)
+                if run_fixture(mexe) == 0:
+                    survived.append(name)
+                    print("FAIL: mutation %r passed the fixture" % name)
+                else:
+                    print("coop_version: mutation %r is caught" % name)
+            if survived:
+                return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

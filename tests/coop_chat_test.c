@@ -202,6 +202,66 @@ static void history_notices(void) {
     assert(!coop_chat_snapshot(&s, &feed, 91000, 1) && !s.count);
     puts("PASS chat-feed: join/left/lost/back/item/song notices, local modes, history/expiry caps, unsafe scene and off");
 }
+static void version_notices(void) {
+    CoopChat s; MkwVkCoopFeed feed;
+    coop_chat_init(&s);
+    memset(&view, 0, sizeof view); memset(&offer, 0, sizeof offer);
+    view.state = COOP_JOINED; view.self = 1; view.session = 101; view.n = 2;
+    strcpy(view.name, "Alice");
+    view.member[0].id = 1; view.member[0].session = 101;
+    view.member[1].id = 2; view.member[1].session = 202; strcpy(view.member[1].name, "Bob");
+    /* a pair that matches, or has no verdict yet: no word */
+    view.member[1].compat = COOP_COMPAT_PENDING; coop_chat_room(&s, &view, &offer, 0, 10000);
+    assert(!coop_chat_snapshot(&s, &feed, 10000, 1));
+    view.member[1].compat = COOP_COMPAT_SAME; coop_chat_room(&s, &view, &offer, 0, 10100);
+    assert(!coop_chat_snapshot(&s, &feed, 10100, 1) && !feed.count);
+    /* the other game is older: two lines, the same words as the tab, though no room was accepted and Bob has no key */
+    view.member[1].compat = COOP_COMPAT_OLDER; view.member[1].build_version = 1; strcpy(view.member[1].build, "r16");
+    coop_chat_room(&s, &view, &offer, 0, 11000);
+    assert(coop_chat_snapshot(&s, &feed, 11000, 1) && feed.count == 2 && feed.visible && !feed.can_chat && !feed.members);
+    assert(feed.line[1].kind == HOS_COOP_FEED_VERSION && feed.line[1].member == 2 && !strcmp(feed.line[1].text, "Bob uses an older co-op version (r16)."));
+    assert(feed.line[0].kind == HOS_COOP_FEED_VERSION && !strcmp(feed.line[0].text, "Both players need the same Longshot test build; ask them to update."));
+    /* said once for a member's session and verdict, whatever the roster does meanwhile; hidden while a scene hides the feed */
+    view.version++; coop_chat_room(&s, &view, &offer, 0, 12000); coop_chat_room(&s, &view, &offer, 0, 13000);
+    assert(coop_chat_snapshot(&s, &feed, 13000, 1) && feed.count == 2);
+    assert(coop_chat_snapshot(&s, &feed, 13000, 0) && !feed.count && !feed.visible);
+    /* gone after the life of a notice; then it is not said again for the same session and verdict */
+    assert(!coop_chat_snapshot(&s, &feed, 11000 + COOP_CHAT_LIFE_MS, 1) && !feed.count);
+    coop_chat_room(&s, &view, &offer, 0, 21000);
+    assert(!coop_chat_snapshot(&s, &feed, 21000, 1));
+    /* the member's game is replaced by a newer one (another session, another verdict): said again, in the other direction */
+    view.member[1].session = 303; view.member[1].compat = COOP_COMPAT_NEWER; strcpy(view.member[1].build, "r18");
+    coop_chat_room(&s, &view, &offer, 0, 22000);
+    assert(coop_chat_snapshot(&s, &feed, 22000, 1) && feed.count == 2 && !strcmp(feed.line[1].text, "Bob uses a newer co-op version (r18)."));
+    assert(!strcmp(feed.line[0].text, "Both players need the same Longshot test build; update your game."));
+    /* a verdict that changes for the same session is said again (a late number); one that goes back to matching says nothing */
+    view.member[1].compat = COOP_COMPAT_SAME; coop_chat_room(&s, &view, &offer, 0, 40000);
+    assert(!coop_chat_snapshot(&s, &feed, 40000, 1));
+    view.member[1].compat = COOP_COMPAT_NONE; view.member[1].build[0] = 0; view.member[1].build_version = 0;
+    coop_chat_room(&s, &view, &offer, 0, 41000);
+    assert(coop_chat_snapshot(&s, &feed, 41000, 1) && !strcmp(feed.line[1].text, "Bob uses an older co-op version (r16 or earlier)."));
+    /* Notices Off says nothing, Joins only and Everything say it; a muted member is not a reason to hide a refusal */
+    assert(coop_chat_notices(&s, 0));
+    assert(!coop_chat_snapshot(&s, &feed, 41000, 1));
+    view.member[1].session = 404; coop_chat_room(&s, &view, &offer, 0, 60000);
+    assert(!coop_chat_snapshot(&s, &feed, 60000, 1));
+    assert(coop_chat_notices(&s, 1));
+    view.member[1].session = 505; coop_chat_room(&s, &view, &offer, 0, 61000);
+    assert(coop_chat_snapshot(&s, &feed, 61000, 1) && feed.count == 2);
+    /* in an accepted room the lines come with the others: the refused member is not one of the room's */
+    setup(&s);
+    view.member[1].compat = COOP_COMPAT_SAME;
+    view.n = 3; view.member[2].id = 3; view.member[2].session = 303; strcpy(view.member[2].name, "Cy");
+    view.member[2].compat = COOP_COMPAT_OLDER; strcpy(view.member[2].build, "r16");
+    coop_chat_room(&s, &view, &offer, 4, clock_ms + 1000);
+    assert(coop_chat_snapshot(&s, &feed, clock_ms + 1000, 1) && feed.count == 3 && feed.can_chat && s.members == 4);
+    assert(feed.line[1].kind == HOS_COOP_FEED_VERSION && !strcmp(feed.line[1].text, "Cy uses an older co-op version (r16)."));
+    assert(feed.line[2].kind == HOS_COOP_FEED_JOIN);
+    /* a room that is left takes them with it */
+    coop_chat_room(&s, NULL, NULL, 0, 91000);
+    assert(!coop_chat_snapshot(&s, &feed, 91000, 1) && !s.count);
+    puts("PASS chat-version: the version gate's two lines, once a session and verdict, without acceptance, hidden by a scene, Notices Off, gone with the room");
+}
 static void runtime(void) {
     CoopChat tmp; setup(&tmp); MkwVkCoopFeed feed;
     assert(!hos_coop_feed(&feed));
@@ -226,6 +286,6 @@ static void runtime(void) {
     puts("PASS chat-runtime: real callbacks, queue failure/no echo, presentation-only EVENT receive, scene cancellation, off");
 }
 int main(void) {
-    text_cases(); wire_cases(); receive_cases(); keep_cases(); history_notices(); runtime();
+    text_cases(); wire_cases(); receive_cases(); keep_cases(); history_notices(); version_notices(); runtime();
     return 0;
 }

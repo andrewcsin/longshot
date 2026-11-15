@@ -16,6 +16,8 @@
 // 5. The PATH message (COOP_K_PATH, the candidate exchange of co-op's optional direct connections): known answers for each
 //    operation made by hand from coop_proto.h's description, every message that parses packs to the same bytes, and every
 //    truncated, lengthened, changed or out-of-range one is refused.
+// 6. The BUILD message (COOP_K_BUILD, the co-op version): a known answer, the fields a later build may append, every refused or
+//    reduced input, the verdict of two numbers and the words a player gets (exact texts, and no line over 72 characters).
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -652,6 +654,131 @@ static void check_path(void) {
     printf("coop_proto: PATH message: 5 known answers, 10 hostile edits, 200000 random and changed inputs (%d parsed)\n", parsed);
 }
 
+// ---- BUILD (COOP_K_BUILD): the co-op version a game says it speaks, and the words a player gets when two do not match
+
+static void check_build(void) {
+    // a known answer, made by hand from coop_proto.h's description: u8 format 1, u16 version 1 little endian, u8 label
+    // length 3, "r17"
+    static const uint8_t known[] = {0x01, 0x01, 0x00, 0x03, 'r', '1', '7'};
+    CoopBuild b = {.version = 1};
+    snprintf(b.label, sizeof b.label, "r17");
+    uint8_t out[64];
+    size_t n = coop_build_pack(out, sizeof out, &b);
+    CHECK(n == sizeof known && !memcmp(out, known, n), "BUILD: the known answer packs to other bytes (%zu)", n);
+    CoopBuild got;
+    CHECK(coop_build_parse(known, sizeof known, &got) && got.version == 1 && !strcmp(got.label, "r17"), "BUILD: the known answer does not parse");
+    CHECK(COOP_K_BUILD == 22 && COOP_VERSION >= 1 && sizeof COOP_BUILD_LABEL - 1 <= COOP_BUILD_LABEL_MAX && COOP_BUILD_LABEL[0],
+          "BUILD: this build's number and label are not ones it can send");
+    // an empty label, and the largest version
+    b.version = 0xFFFF, b.label[0] = 0;
+    n = coop_build_pack(out, sizeof out, &b);
+    CHECK(n == 4 && out[1] == 0xFF && out[2] == 0xFF && out[3] == 0 && coop_build_parse(out, n, &got) && got.version == 0xFFFF && !got.label[0],
+          "BUILD: an empty label or the largest version does not round trip");
+    // a later build may add fields after the label (a format only appends): the prefix is still read; a later format byte too
+    uint8_t longer[64];
+    memcpy(longer, known, sizeof known);
+    memset(longer + sizeof known, 0xAB, 9);
+    CHECK(coop_build_parse(longer, sizeof known + 9, &got) && got.version == 1 && !strcmp(got.label, "r17"), "BUILD: fields appended after the label are not ignored");
+    longer[0] = 2;
+    CHECK(coop_build_parse(longer, sizeof known + 9, &got) && got.version == 1 && !strcmp(got.label, "r17"), "BUILD: a later format byte with the same prefix is not read");
+    // refused: cut short, format 0, version 0, a label longer than the bytes or than the limit
+    static const uint8_t cut[] = {0x01, 0x01, 0x00};
+    static const uint8_t format0[] = {0x00, 0x01, 0x00, 0x00};
+    static const uint8_t version0[] = {0x01, 0x00, 0x00, 0x00};
+    static const uint8_t label_cut[] = {0x01, 0x01, 0x00, 0x04, 'r', '1', '7'};
+    static const uint8_t label_long[] = {0x01, 0x01, 0x00, 0x10, 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p'};
+    CHECK(!coop_build_parse(NULL, 0, &got) && !coop_build_parse(cut, sizeof cut, &got) && !coop_build_parse(format0, sizeof format0, &got) &&
+          !coop_build_parse(version0, sizeof version0, &got) && !coop_build_parse(label_cut, sizeof label_cut, &got) &&
+          !coop_build_parse(label_long, sizeof label_long, &got),
+          "BUILD: a malformed message parses");
+    // a label that holds anything but letters, digits and . - _ + is dropped, the number is kept: nothing but those reaches a screen
+    static const uint8_t odd[] = {0x01, 0x07, 0x00, 0x05, 'r', '1', '%', 's', '\n'};
+    memset(&got, 0x55, sizeof got);
+    CHECK(coop_build_parse(odd, sizeof odd, &got) && got.version == 7 && !got.label[0], "BUILD: a label with other characters is shown");
+    static const uint8_t high[] = {0x01, 0x07, 0x00, 0x02, 0xC3, 0xA9};
+    CHECK(coop_build_parse(high, sizeof high, &got) && got.version == 7 && !got.label[0], "BUILD: a label of UTF-8 is shown");
+    static const uint8_t fine[] = {0x01, 0x09, 0x00, 0x0F, 'r', '1', '7', '-', 'r', 'c', '.', '2', '_', 'a', '+', 'Z', '9', '9', '9'};
+    CHECK(coop_build_parse(fine, sizeof fine, &got) && got.version == 9 && !strcmp(got.label, "r17-rc.2_a+Z999"), "BUILD: a label of the allowed characters is changed");
+    // not sendable: no number, a label too long or with a character the receiver would drop, no room
+    CoopBuild bad = {.version = 0};
+    CHECK(!coop_build_pack(out, sizeof out, &bad), "BUILD: version 0 packs");
+    bad.version = 1;
+    memcpy(bad.label, "abcdefghijklmnop", sizeof bad.label);   // (16 characters and no end: one too many)
+    CHECK(!coop_build_pack(out, sizeof out, &bad), "BUILD: a label of 16 characters packs");
+    snprintf(bad.label, sizeof bad.label, "r 17");
+    CHECK(!coop_build_pack(out, sizeof out, &bad), "BUILD: a label with a space packs");
+    snprintf(bad.label, sizeof bad.label, "r17");
+    CHECK(!coop_build_pack(out, 6, &bad) && coop_build_pack(out, 7, &bad) == 7, "BUILD: the room it needs is not checked");
+    // the verdicts
+    CHECK(coop_build_judge(2, 2) == COOP_COMPAT_SAME && coop_build_judge(2, 1) == COOP_COMPAT_OLDER &&
+          coop_build_judge(2, 3) == COOP_COMPAT_NEWER && coop_build_judge(2, 0) == COOP_COMPAT_NONE &&
+          coop_build_judge(1, 0xFFFF) == COOP_COMPAT_NEWER && coop_build_judge(0xFFFF, 1) == COOP_COMPAT_OLDER,
+          "BUILD: the verdict of two numbers");
+    // the words: exact texts, each tab line within the tab's note width whatever the name and label
+    CoopVersionWords w;
+    CHECK(coop_version_words(COOP_COMPAT_OLDER, "PlayerX", "r16", &w) &&
+          !strcmp(w.line1, "PlayerX uses an older co-op version (r16).") &&
+          !strcmp(w.line2, "Both players need the same Longshot test build; ask them to update.") &&
+          !strcmp(w.full, "PlayerX uses an older co-op version (r16). Both players need the same Longshot test build: ask PlayerX to update to the newest one."),
+          "words, older: %s | %s | %s", w.line1, w.line2, w.full);
+    CHECK(coop_version_words(COOP_COMPAT_NEWER, "PlayerX", "r18", &w) &&
+          !strcmp(w.line1, "PlayerX uses a newer co-op version (r18).") &&
+          !strcmp(w.line2, "Both players need the same Longshot test build; update your game.") &&
+          !strcmp(w.full, "PlayerX uses a newer co-op version (r18). Both players need the same Longshot test build: update your game to the newest one."),
+          "words, newer: %s | %s | %s", w.line1, w.line2, w.full);
+    // a build that sends no number is older than any that does; its label is "r16 or earlier" (the last build before the gate), whatever is passed
+    CHECK(!strcmp(COOP_BUILD_LAST_UNVERSIONED, "r16") &&
+          coop_version_words(COOP_COMPAT_NONE, "PlayerX", "ignored", &w) && !strcmp(w.line1, "PlayerX uses an older co-op version (r16 or earlier).") &&
+          !strcmp(w.line2, "Both players need the same Longshot test build; ask them to update.") &&
+          !strcmp(w.full, "PlayerX uses an older co-op version (r16 or earlier). Both players need the same Longshot test build: ask PlayerX to update to the newest one."),
+          "words, none: %s | %s | %s", w.line1, w.line2, w.full);
+    CHECK(coop_version_words(COOP_COMPAT_NEWER, "PlayerX", "", &w) && !strcmp(w.line1, "PlayerX uses a newer co-op version.") &&
+          coop_version_words(COOP_COMPAT_OLDER, "PlayerX", NULL, &w) && !strcmp(w.line1, "PlayerX uses an older co-op version."),
+          "words with no label: %s", w.line1);
+    // no words for a pair that matches, or has no verdict yet
+    CHECK(!coop_version_words(COOP_COMPAT_SAME, "PlayerX", "r17", &w) && !coop_version_words(COOP_COMPAT_PENDING, "PlayerX", "r17", &w) &&
+          !coop_version_words(99, "PlayerX", "r17", &w), "words for a pair that has none");
+    // the widest name and label: every line within 72 characters, whatever the compat, and every string ended
+    char name[COOP_NAME_MAX + 1], label[COOP_BUILD_LABEL_MAX + 1];
+    memset(name, 'W', COOP_NAME_MAX), name[COOP_NAME_MAX] = 0;
+    memset(label, 'W', COOP_BUILD_LABEL_MAX), label[COOP_BUILD_LABEL_MAX] = 0;
+    static const int compats[] = {COOP_COMPAT_OLDER, COOP_COMPAT_NEWER, COOP_COMPAT_NONE};
+    size_t widest = 0;
+    for (size_t i = 0; i < 3; i++) {
+        CHECK(coop_version_words(compats[i], name, label, &w), "words for the widest name");
+        const size_t a = strlen(w.line1), c = strlen(w.line2);
+        widest = widest > a ? widest : a;
+        widest = widest > c ? widest : c;
+        CHECK(a <= COOP_VERSION_LINE && c <= COOP_VERSION_LINE && strlen(w.full) < sizeof w.full && a < sizeof w.line1 && c < sizeof w.line2,
+              "words for compat %d are %zu and %zu characters, over the tab's %d", compats[i], a, c, COOP_VERSION_LINE);
+        CHECK(!strncmp(w.line1, name, COOP_NAME_MAX), "words: the name is not first");
+    }
+    CHECK(COOP_VERSION_LINE == 72, "the tab's note width is 72 characters");
+    // a name longer than a name can be, or with a '%' in it, is shown as it is, cut: the words never read past a buffer
+    char long_name[200];
+    memset(long_name, 'n', sizeof long_name - 1), long_name[sizeof long_name - 1] = 0;
+    CHECK(coop_version_words(COOP_COMPAT_OLDER, long_name, "r16", &w) && strlen(w.line1) <= COOP_VERSION_LINE, "words for a long name");
+    CHECK(coop_version_words(COOP_COMPAT_OLDER, "50%s%n", "r16", &w) && !strncmp(w.line1, "50%s%n uses", 11), "words with a format in the name");
+    // BUILD into every parser's mouth: nothing crashes, and what parses with a label packs to its own prefix
+    int parsed = 0;
+    for (int i = 0; i < 100000; i++) {
+        uint8_t buf[40];
+        size_t len = rnd32() % sizeof buf;
+        for (size_t k = 0; k < len; k++) buf[k] = (uint8_t)rnd32();
+        if (len > 3 && (rnd32() & 1)) buf[0] = 1, buf[3] = (uint8_t)(rnd32() % 17);
+        CoopBuild f;
+        if (coop_build_parse(buf, len, &f)) {
+            parsed++;
+            CHECK(f.version && strlen(f.label) <= COOP_BUILD_LABEL_MAX, "a BUILD that parses has no number or a label too long");
+            uint8_t back[32];
+            const size_t bk = coop_build_pack(back, sizeof back, &f);
+            CHECK(bk && bk <= len && coop_build_parse(back, bk, &got) && got.version == f.version && !strcmp(got.label, f.label), "a BUILD that parses packs to other fields");
+        }
+    }
+    CHECK(parsed > 500, "the BUILD fuzz reached the parser's accepting side (%d parsed)", parsed);
+    printf("coop_proto: BUILD message: a known answer, 12 refused or reduced inputs, the verdicts, the words (%zu characters at the widest) and 100000 random inputs (%d parsed)\n", widest, parsed);
+}
+
 static void print_sealed(void) {
     static const struct { const char *name; uint8_t src, dst; uint64_t session; uint32_t counter; uint8_t kind; const char *message; } v[] = {
         {"test", 3, 255, 0x0123456789abcdefull, 1, 0xf0, "hello"},
@@ -684,6 +811,7 @@ int main(int argc, char **argv) {
     check_fuzz();
     check_pos_counter();
     check_path();
+    check_build();
     if (fails) {
         fprintf(stderr, "coop_proto: %d checks failed\n", fails);
         return 1;

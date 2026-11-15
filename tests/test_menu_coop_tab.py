@@ -1120,6 +1120,33 @@ static void real(void) {
     }
     incompatible_member = 1; hos_coop_menu_view(&v); CHECK(v.member[0].pos_incompatible && !v.member[1].pos_incompatible);
     incompatible_member = 0;
+    {   /* (a member whose co-op version is not this game's: the tab says who and what to do, in two lines) */
+        session.member[0].compat = COOP_COMPAT_OLDER, session.member[0].build_version = 1;
+        snprintf(session.member[0].build, sizeof session.member[0].build, "r16");
+        hos_coop_menu_view(&v);
+        CHECK(!strcmp(v.status, "Malon uses an older co-op version (r16).") && !strcmp(v.save_note, "Both players need the same Longshot test build; ask them to update."));
+        CHECK(strlen(v.status) <= 72 && strlen(v.save_note) <= 72);
+        session.member[0].compat = COOP_COMPAT_NEWER;
+        snprintf(session.member[0].build, sizeof session.member[0].build, "r18");
+        hos_coop_menu_view(&v);
+        CHECK(!strcmp(v.status, "Malon uses a newer co-op version (r18).") && !strcmp(v.save_note, "Both players need the same Longshot test build; update your game."));
+        session.member[0].compat = COOP_COMPAT_NONE, session.member[0].build[0] = 0;
+        hos_coop_menu_view(&v);
+        CHECK(!strcmp(v.status, "Malon uses an older co-op version (r16 or earlier).") && !strcmp(v.save_note, "Both players need the same Longshot test build; ask them to update."));
+        /* (the note line is a temporary copy's own when it has one: the status still says who) */
+        temporary = 1;
+        hos_coop_menu_view(&v);
+        CHECK(!strcmp(v.status, "Malon uses an older co-op version (r16 or earlier).") && !strcmp(v.save_note, "Temporary copy"));
+        temporary = 0;
+        /* (one that matches, or has no verdict yet: the session's own words) */
+        session.member[0].compat = COOP_COMPAT_SAME;
+        hos_coop_menu_view(&v);
+        CHECK(!strcmp(v.status, "in the room") && !v.save_note[0]);
+        session.member[0].compat = COOP_COMPAT_PENDING;
+        hos_coop_menu_view(&v);
+        CHECK(!strcmp(v.status, "in the room") && !v.save_note[0]);
+        session.member[0].compat = COOP_COMPAT_SAME;
+    }
     temporary = 1;
     hos_coop_menu_view(&v);
     CHECK(v.temporary_save && !v.accepted && !v.member[0].accepted);
@@ -1382,8 +1409,8 @@ def main():
                         "int (*coop_feed)(MkwVkCoopFeed *out);",
                         "int (*coop_chat)(int command, const char *text, uint32_t number);"]:
         raise SystemExit("FAIL: vk_api.h: combined co-op callbacks must follow options_path in host initializer order")
-    if version != 34:
-        raise SystemExit("FAIL: vk_api.h: the members' path tag and HOS_COOP_CMD_DIRECT are API 30")
+    if version != 40:
+        raise SystemExit("FAIL: vk_api.h: the members' path tag and HOS_COOP_CMD_DIRECT are API 30, the version gate's notice kind API 31")
     need(backend, r"host_take_text, hos_options_file, hos_coop_menu_view, hos_coop_menu_command, hos_coop_menu_feature,\s*hos_coop_overlay_snapshot,\s*hos_coop_feed, hos_coop_chat_command,\s*\};",
          "rx_backend.c: vk_host does not end with the combined co-op callbacks")
     need(menu, r"TAB_DEBUG = 4,[^\n]*\n\s*TAB_COOP = 5,[^\n]*\n\s*TAB_COUNT = 6,", "vk_menu.cpp: the Co-op tab is not the strip's last")
@@ -1449,6 +1476,10 @@ def main():
     need(menu, r'\{&opts\.coop_direct, "coop_direct"\}', "vk_menu.cpp: coop_options does not name the row's key")
     need(coop_draw, r"row_fixed\(r\.value\)", "draw_coop_rows: a row held by the environment is shown with arrows")
     need(coop_draw, r"if \(const char\* path = coop_path_tag\(p\)\)", "draw_coop_rows: the member list does not show the path tag")
+    # ---- the version gate's notice (API 31): a feed line that carries its own words, after the others' kinds ----
+    need(api, r"HOS_COOP_FEED_LOST, HOS_COOP_FEED_BACK, HOS_COOP_FEED_ITEM, HOS_COOP_FEED_VERSION \};", "vk_api.h: no HOS_COOP_FEED_VERSION after the others' kinds")
+    need(block(menu, "void draw_chat(ui::Ctx& c) {"), r'line\.kind == HOS_COOP_FEED_VERSION\) snprintf\(text, sizeof text, "%s", line\.text\)',
+         "draw_chat: the version gate's notice is not drawn as its own words")
     print("PASS: the Co-op tab's wiring: the interface's coop_view and coop_command, the host's table, the strip, the Room "
           "rules page, the options file")
 

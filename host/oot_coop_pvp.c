@@ -59,6 +59,8 @@ enum {
 static struct {
     int enabled;                 /* the switch, read once */
     int started, fns, known;
+    int noshield;                /* HOS_COOP_PVP_NOSHIELD: an unreadable guard reading counts as not guarding (test runs only) */
+    unsigned guard_traces;       /* guard readings that were unknown or null, logged with their pointers (bounded) */
     SRWLOCK lock, update;        /* lock: the match and its queues (session thread and Link's update); update: one update at a time */
     CoopPvp pvp;                 /* under lock */
     CoopPvpTune tune;
@@ -138,18 +140,33 @@ typedef struct {
     char file[48];
 } Native;
 
+/* The game's own guard-front query (f_82a0c530) gives "not guarding" when the equipped actor of the slot or its player component is
+   null (f_8084acc0 returns 0 for an actor without a parts pointer); only a pointer that is not readable stays unknown. The first
+   unknown or null readings are logged with every pointer of the chain: the real game gave -1 on the first run and nothing said why. */
+static void guard_trace(int stage, uint64_t equipment, uint64_t usable, uint64_t item, uint64_t parts, uint64_t player) {
+    if (D.guard_traces >= 8) return;
+    D.guard_traces++;
+    hos_log("coop: duel: guard trace: stage %d equipment %#llx usable %llu item %#llx parts %#llx player %#llx", stage,
+            (unsigned long long)equipment, (unsigned long long)usable, (unsigned long long)item, (unsigned long long)parts,
+            (unsigned long long)player);
+}
 static int guard_read(Ctx *c, uint64_t actor) {
     if (!D.fns) return -1;
     const uint64_t equipment = rd64(c, rd64(c, actor + A_PARTS) + PARTS_EQUIPMENT);
-    if (!rd_ok(equipment, 0x60)) return -1;
+    if (!rd_ok(equipment, 0x60)) return guard_trace(1, equipment, 0, 0, 0, 0), -1;
     const Call usable = {{equipment + 32}};
-    if (!(game_call(c, FN_EQUIP_USABLE, &usable) & 1)) return 0;
+    const uint64_t can = game_call(c, FN_EQUIP_USABLE, &usable) & 1;
+    if (!can) return guard_trace(2, equipment, can, 0, 0, 0), 0;
     const Call get = {{equipment + 32, 0, 1}};
     const uint64_t item = game_call(c, FN_EQUIP_GET, &get);
-    if (!item) return 0;
-    if (!rd_ok(item, A_SIZE)) return -1;
-    const uint64_t player = rd64(c, rd64(c, item + A_PARTS) + PARTS_PLAYER);
-    if (!rd_ok(player, PLAYER_GUARD_BYTE + 1)) return -1;
+    if (!item) return guard_trace(3, equipment, can, item, 0, 0), 0;
+    if (!rd_ok(item, A_SIZE)) return guard_trace(4, equipment, can, item, 0, 0), -1;
+    const uint64_t parts = rd64(c, item + A_PARTS);
+    if (!parts) return guard_trace(5, equipment, can, item, parts, 0), 0;
+    if (!rd_ok(parts + PARTS_PLAYER, 8)) return guard_trace(6, equipment, can, item, parts, 0), -1;
+    const uint64_t player = rd64(c, parts + PARTS_PLAYER);
+    if (!player) return guard_trace(7, equipment, can, item, parts, player), 0;
+    if (!rd_ok(player, PLAYER_GUARD_BYTE + 1)) return guard_trace(8, equipment, can, item, parts, player), -1;
     return (recomp_load8(c, player + PLAYER_GUARD_BYTE) >> 4) & 1;
 }
 
@@ -185,6 +202,7 @@ static int native_read(Ctx *c, uint64_t actor, Native *n) {
     else if (strcmp(n->file, "Player_Child")) return 0;
     n->link_id = rd32(c, actor + A_ID);
     n->guard = guard_read(c, actor);
+    if (n->guard < 0 && D.noshield) n->guard = 0;
     n->invulnerable = invulnerable_read(c, actor);
     n->sword_id = sword_read(c, actor);
     return n->link_id != 0;
@@ -205,6 +223,8 @@ static void start(Ctx *c) {
     D.known = !strcmp(hos_main_build_id, PVP_BUILD);
     D.fns = D.known && a64_lookup(FN_EQUIP_USABLE) && a64_lookup(FN_EQUIP_GET);
     D.trace = env_on("HOS_COOP_PVP_TRACE");
+    D.noshield = env_on("HOS_COOP_PVP_NOSHIELD");
+    if (D.noshield) hos_log("coop: duel: HOS_COOP_PVP_NOSHIELD: an unreadable shield reading counts as not guarding; blocks may go undetected in this run");
     coop_pvp_tune_default(&D.tune);
     const char *tune = getenv("HOS_COOP_PVP_TUNE");
     if (tune && *tune) {

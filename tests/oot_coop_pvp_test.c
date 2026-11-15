@@ -296,8 +296,14 @@ static void native_reads(void) {
     w8(SHIELD_PLAYER + 50, 0x10);
     shield_held = 0; CHECK(native_read(&c, ACTOR, &n) && n.guard == 0); shield_held = 1;   /* no shield in the slot: known not guarding */
     usable = 0; CHECK(native_read(&c, ACTOR, &n) && n.guard == 0); usable = 1;
-    w64(SHIELD + 0x270, 0); CHECK(native_read(&c, ACTOR, &n) && n.guard == -1); w64(SHIELD + 0x270, SHIELD_COMPS);   /* a broken chain is unknown, not false */
-    w64(SHIELD_COMPS + 856, 0); CHECK(native_read(&c, ACTOR, &n) && n.guard == -1); w64(SHIELD_COMPS + 856, SHIELD_PLAYER);
+    /* the game's own query (f_82a0c530) says "not guarding" for a null parts or player pointer; only an unreadable one is unknown */
+    w64(SHIELD + 0x270, 0); CHECK(native_read(&c, ACTOR, &n) && n.guard == 0 && saw("guard trace: stage 5")); w64(SHIELD + 0x270, SHIELD_COMPS);
+    w64(SHIELD + 0x270, 0x7000000000ull); CHECK(native_read(&c, ACTOR, &n) && n.guard == -1 && saw("guard trace: stage 6")); w64(SHIELD + 0x270, SHIELD_COMPS);
+    w64(SHIELD_COMPS + 856, 0); CHECK(native_read(&c, ACTOR, &n) && n.guard == 0 && saw("guard trace: stage 7")); w64(SHIELD_COMPS + 856, SHIELD_PLAYER);
+    w64(SHIELD_COMPS + 856, 0x7000000000ull); CHECK(native_read(&c, ACTOR, &n) && n.guard == -1 && saw("guard trace: stage 8"));
+    D.noshield = 1; CHECK(native_read(&c, ACTOR, &n) && n.guard == 0); D.noshield = 0;   /* the test run's opt-in: unreadable counts as not guarding */
+    CHECK(native_read(&c, ACTOR, &n) && n.guard == -1); w64(SHIELD_COMPS + 856, SHIELD_PLAYER);
+    D.guard_traces = 8; log_n = 0; w64(SHIELD + 0x270, 0x7000000000ull); CHECK(native_read(&c, ACTOR, &n) && n.guard == -1 && !log_n); w64(SHIELD + 0x270, SHIELD_COMPS);   /* the trace is bounded */
     fns_present = 0; D.fns = 0; CHECK(native_read(&c, ACTOR, &n) && n.guard == -1); fns_present = 1; D.fns = 1;
     w32(LIFE + 7280, 1); CHECK(native_read(&c, ACTOR, &n) && n.invulnerable == 1);
     w32(LIFE + 7280, 0); w32(LIFE + 7224, 3); CHECK(native_read(&c, ACTOR, &n) && n.invulnerable == 1);
@@ -320,7 +326,7 @@ static void refusals(void) {
     terms_available = 1; power_known = 0; D.slow_at = 0; hos_oot_coop_pvp_request(); tick(300); CHECK(saw("swing your sword once") && !place_calls);
     power_known = 1; power_owner = 777; power_at = 6; hos_oot_coop_pvp_request(); tick(30);   /* a new sample, read from another actor */
     CHECK(saw("swing your sword once") && !place_calls && saw("read from actor 777, which is neither this Link ("));   /* another actor's swing is not this Link's */
-    power_owner = 100; shield_held = 1; w64(SHIELD + 0x270, 0); hos_oot_coop_pvp_request(); tick(30);
+    power_owner = 100; shield_held = 1; w64(SHIELD + 0x270, 0x7000000000ull); hos_oot_coop_pvp_request(); tick(30);   /* an unreadable pointer: unknown */
     CHECK(saw("shield or invulnerability reading is not available") && !place_calls); w64(SHIELD + 0x270, SHIELD_COMPS);
     warp_event = 1; hos_oot_coop_pvp_request(); tick(30); CHECK(saw("Link cannot be placed now") && !place_calls); warp_event = 0;
     warp_safe = 0; hos_oot_coop_pvp_request(); tick(30); CHECK(!place_calls); warp_safe = 1;

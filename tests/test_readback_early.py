@@ -212,7 +212,13 @@ static uint64_t completed() { return done_value; }
 static bool early_on = true, late_rule = false;   // (late_rule: RX_VK_READBACK_LATE names the range)
 static bool readback_early_on() { return early_on; }
 static uint64_t writer_part;
-static uint64_t memory_in_place_writer_part(uint64_t, uint64_t, uint64_t) { return early_on ? writer_part : 0; }
+static int writer_asks, recorded_waits, writer_asked_after_recorded;
+static bool recorded_ok = true;   // (the writer's submission recorded to its end within the wait's 250 ms)
+static bool early_recorded_wait(uint64_t, double* ms) { recorded_waits++, *ms = recorded_ok ? 0 : 250; return recorded_ok; }
+static uint64_t memory_in_place_writer_part(uint64_t, uint64_t, uint64_t) {
+    writer_asks++, writer_asked_after_recorded += recorded_waits == writer_asks;
+    return early_on ? writer_part : 0;
+}
 static int waited_marks;
 static void memory_rb_waited(uint64_t, uint64_t) { waited_marks++; }
 static uint64_t waited_part;
@@ -226,6 +232,7 @@ struct Host { uint64_t gpu_guest(uint64_t g) const { return g; } };
 static Host host_v;
 static Host* host = &host_v;
 static std::atomic<int64_t> st_early_waits{0}, st_early_ns{0}, st_early_whole{0};
+static std::atomic<int64_t> st_early_rec{0}, st_early_rec_ns{0}, st_early_rec_late{0};
 static const bool unforced = true, by_part = true;
 static int failures;
 static void check(bool ok, const char* what) {
@@ -256,13 +263,138 @@ int main() {
     check(!choose(12, 0, 12), "the part not found: the whole submission");
     part_known = true;
     check(!choose(9, 0, 9), "done already: no wait");
+    check(writer_asks == recorded_waits && writer_asked_after_recorded == writer_asks,
+          "the writer's part is asked for only once its submission is recorded to its end");
+    recorded_ok = false;
+    const int asks = writer_asks;
+    check(!choose(12, 0, 12) && waited_part == 0 && writer_asks == asks,
+          "its submission still recorded after the wait's 250 ms: the whole submission, no writer asked for");
+    check(st_early_rec == 1 && st_early_rec_ns == 250000000 && st_early_rec_late == 1,
+          "the wait for the recording counted, and that it ran past its 250 ms");
+    recorded_ok = true;
     late_rule = true;
     check(!choose(12, 0, 12) && waited_part == 0, "a range RX_VK_READBACK_LATE reads late: no wait, not marked");
     late_rule = false;
     early_on = false;
     check(!choose(12, 0, 12), "off: the usual choice");
-    check(st_early_waits == 3 && st_early_whole == 2, "counted");
-    check(waited_marks == 5, "each read with a page written in place pending marked its pages (not one of mirrored pages only)");
+    check(st_early_waits == 3 && st_early_whole == 3, "counted");
+    check(waited_marks == 6, "each read with a page written in place pending marked its pages (not one of mirrored pages only)");
+    return failures ? 1 : 0;
+}
+"""
+
+RECORDED = r"""
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <thread>
+#include "compat/longshot_env.h"
+static void logf(const char*, ...) {}
+static std::mutex rec_map_mu;
+static std::condition_variable rec_map_cv;
+static bool rb_writers_on() { return true; }
+static uint64_t closed_value;
+/* OPEN */
+/* CLOSE */
+void rb_release_close(uint64_t value) { closed_value = value; }
+static int failures;
+static void check(bool ok, const char* what) {
+    std::printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
+    failures += !ok;
+}
+int main(int argc, char** argv) {
+    double ms = -1;
+    if (argc > 1 && !std::strcmp(argv[1], "off")) {   // (RX_VK_READBACK_EARLY_RECORDED=0)
+        rec_open(5);
+        check(early_recorded_wait(5, &ms) && ms == 0, "RX_VK_READBACK_EARLY_RECORDED=0: no wait for its own recording");
+        return failures ? 1 : 0;
+    }
+    check(early_recorded_wait(7, &ms) && ms == 0, "no recording open: no wait");
+    rec_open(7);
+    check(early_recorded_wait(8, &ms) && ms == 0, "another submission's recording open: no wait");
+    std::thread t([] { std::this_thread::sleep_for(std::chrono::milliseconds(40)); rec_close(); });
+    const bool done = early_recorded_wait(7, &ms);
+    t.join();
+    check(done && ms >= 30 && ms < 240, "its own submission's recording open: waits until it is finished");
+    check(closed_value == 7, "and the release probe is told which recording finished");
+    rec_open(9);
+    check(!early_recorded_wait(9, &ms) && ms >= 240, "a recording not finished within 250 ms: false (the whole submission)");
+    rec_close();
+    check(early_recorded_wait(9, &ms) && ms == 0, "finished since: no wait");
+    return failures ? 1 : 0;
+}
+"""
+
+PROBE = r"""
+#include <algorithm>
+#include <atomic>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+struct RbWriter { uint64_t value = 0, part = 0, work = 0, key = 0; uint32_t what = 0; };
+static RbWriter newest;   // (the diagnostics' record of the range: its newest writer)
+static bool memory_rb_writers(uint64_t, uint64_t, RbWriter& first, RbWriter& last, int* pages) {
+    first = last = newest, *pages = 1;
+    return newest.value != 0;
+}
+struct Host { uint64_t gpu_guest(uint64_t g) const { return g; } };
+static Host host_v;
+static Host* host = &host_v;
+static std::atomic<uint64_t> rec_open_tag{0};
+static std::string logged;
+static void logf(const char* f, ...) {
+    char b[1024];
+    va_list ap;
+    va_start(ap, f);
+    std::vsnprintf(b, sizeof b, f, ap);
+    va_end(ap);
+    logged += b, logged += "\n";
+}
+/* PROBE */
+static int failures;
+static void check(bool ok, const char* what) {
+    std::printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
+    failures += !ok;
+}
+int main() {
+    const uint64_t A = 0x1000, N = 0x3980;
+    rec_open_tag = 20;
+    newest = {20, 5, 100};                                       // (the first writers of submission 20 recorded)
+    rb_release_note(A, N, 20, true, true);                       // (this thread let go at them)
+    std::thread([&] { rb_release_note(A, N, 20, true, true); }).join();   // (another thread too, never reading it again)
+    newest = {20, 8, 160};                                       // (a writer of the range recorded after both)
+    rb_release_note(A, N, 20, true, true);                       // (this thread reads it again: let go at that writer)
+    rb_release_note(A, N, 19, true, false);                      // (a read whose record names another submission: not counted)
+    rb_release_close(20);
+    rec_open_tag = 0;
+    rb_release_note(A, N, 20, false, false);                     // (and once more after, done: no release, a read again)
+    newest = {30, 12, 300};                                      // (submission 30, its recording finished before its reads)
+    for (int i = 0; i < 3; i++) rb_release_note(0x9000, 0x40, 30, true, true);
+    rb_release_report();
+    check(logged.empty(), "a release is reported an interval after its recording finished, not at once");
+    rb_release_report();
+    check(logged.find("size 0x3980: 3 let go before their writer's submission was done (3 by the early wait), 3 of them while it "
+                      "was still recorded; 2 before a writer of the range recorded later in it (2 by the early wait), 1 of those the "
+                      "thread's last read of the range for it") != std::string::npos, "counted");
+    check(logged.find("size 0x40: 3 let go before their writer's submission was done (3 by the early wait), 0 of them while it was "
+                      "still recorded; 0 before a writer") != std::string::npos,
+          "a read let go once its writer's recording had finished: counted as such, at once, before no later writer");
+    std::printf("%s", logged.c_str());
+    logged.clear();
+    rb_release_report();
+    check(logged.empty(), "and let go");
     return failures ? 1 : 0;
 }
 """
@@ -335,6 +467,21 @@ def main():
             "rb_diag_wait(gpu, size, rbd, whole, part, unforced && by_part && whole > completed())" not in inv:
         raise SystemExit("FAIL: diagnostic does not use the actual early-wait target and eligibility")
     early = between(inv, "bool early_done = false;", "if (early_done) {")
+    # (the writer's part is chosen only once its submission is recorded to its end: a read let go while the rest was recorded took
+    # the newest writer so far, and the culling camera block's last writer came after it in 269 of 745 reads on the Steam Deck)
+    if "const bool recorded = early_recorded_wait(whole, &rec_ms);" not in early or \
+            early.index("early_recorded_wait(whole, &rec_ms)") > early.index("memory_in_place_writer_part("):
+        raise SystemExit("FAIL: invalidate: the early wait takes its writer's part before the writer's submission is recorded")
+    if "early_recorded_wait(whole, &rec_ms)" not in diag or diag.index("early_recorded_wait") > diag.index("memory_in_place_writer_part("):
+        raise SystemExit("FAIL: rb_diag_wait does not wait for the writer's recording as invalidate does: not its target")
+    if "rec_open(tag);" not in block(replay, "bool run_submit(") or "rec_open(value);" not in block(replay, "void bench_replay(") or \
+            "rec_close();" not in block(replay, "void finish_recording(uint64_t value) {") or \
+            "rec_close();" not in block(replay, "void bench_replay("):
+        raise SystemExit("FAIL: a recording opens or finishes without saying so to the early wait (rec_open, rec_close)")
+    if replay.count("    rec_cur = nullptr;") != 2:   # (finish_recording's and bench_replay's: each closes its recording)
+        raise SystemExit("FAIL: a recording is let go somewhere new: say so to the early wait there (rec_close)")
+    if "rb_release_note(gpu, size, v, pending, early_done);" not in inv or "rb_release_report();" not in inv:
+        raise SystemExit("FAIL: invalidate: the release probe (RX_VK_LOG_RB_WRITERS) is not told of the reads")
     if "if (early_done) {\n            } else if (pending && !late) {\n                int ok = 0;" not in inv:
         raise SystemExit("FAIL: invalidate: the early wait no longer replaces the usual choice only when it waited")
     if inv.index("bool early_done = false;") > inv.index("const bool in_place_after = memory_in_place_part() > part;"):
@@ -395,6 +542,22 @@ def main():
         diag_src.write_text(DIAGNOSTIC.replace("/* TARGET */", block(replay, "uint64_t rb_diag_early_part("))
                             .replace("/* FINISH */", block(replay, "void rb_diag_finish(")), encoding="utf-8")
         run(a.cxx, diag_src, diag_exe)
+        rec_src, rec_exe = tmp / "recorded.cpp", tmp / ("recorded.exe" if os.name == "nt" else "recorded")
+        rec_src.write_text(RECORDED.replace("/* OPEN */", between(replay, "std::atomic<uint64_t> rec_open_tag{0};", "void rec_close();"))
+                           .replace("/* CLOSE */", between(replay, "void rb_release_close(uint64_t value);   // (RX_VK_LOG_RB_WRITERS",
+                                                             "static void wait_rec_seq(")), encoding="utf-8")
+        env_rec = {k: v for k, v in os.environ.items() if k != "RX_VK_READBACK_EARLY_RECORDED"}
+        run(a.cxx, rec_src, rec_exe, env=env_rec)
+        r = subprocess.run([str(rec_exe), "off"], capture_output=True, text=True, timeout=60,
+                           env=dict(env_rec, RX_VK_READBACK_EARLY_RECORDED="0"))
+        print(r.stdout, end="")
+        if r.returncode:
+            raise SystemExit("FAIL: RX_VK_READBACK_EARLY_RECORDED=0\n" + r.stderr)
+        probe_src, probe_exe = tmp / "probe.cpp", tmp / ("probe.exe" if os.name == "nt" else "probe")
+        probe_src.write_text(PROBE.replace("/* PROBE */", between(replay, "struct RbRelease {",
+                                                                  "/// (longshot) invalidate's wait for a write-back's value")),
+                             encoding="utf-8")
+        run(a.cxx, probe_src, probe_exe)
         span_src, span_exe = tmp / "span.cpp", tmp / ("span.exe" if os.name == "nt" else "span")
         span_src.write_text(SPAN.replace("/* SPANS */", between(replay, "struct SubSpan {", "const char* rb_what_name("))
                             .replace("/* BURST_END */", block(replay, "void burst_end() {")), encoding="utf-8")

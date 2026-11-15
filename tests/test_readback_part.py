@@ -111,7 +111,8 @@ static bool readback_late_wanted(uint64_t size, bool newest) { return readback_l
 static bool readback_early_on() { return false; }
 static void memory_rb_waited(uint64_t, uint64_t) {}
 static uint64_t memory_in_place_writer_part(uint64_t, uint64_t, uint64_t) { return 0; }
-static std::atomic<int64_t> st_early_waits{0}, st_early_ns{0}, st_early_whole{0};
+static bool early_recorded_wait(uint64_t, double* ms) { *ms = 0; return true; }
+static std::atomic<int64_t> st_early_waits{0}, st_early_ns{0}, st_early_whole{0}, st_early_rec{0}, st_early_rec_ns{0}, st_early_rec_late{0};
 struct Host { uint64_t gpu_guest(uint64_t g) const { return g; } };
 static Host host_v;
 static Host* host = &host_v;
@@ -120,6 +121,7 @@ struct RbDiag {};
 static bool diag_on;
 static int diag_waits;
 static bool rb_writers_on() { return diag_on; }
+static bool rb_probe_only() { return false; }   // (RX_VK_LOG_RB_WRITERS=2: the release probe alone, no wait)
 static void rb_diag_wait(uint64_t, uint64_t, RbDiag&, uint64_t, uint64_t, bool) { diag_waits++; }
 /// what a readback of [guest, guest + size) waits for: the recording (0: none)
 static uint64_t readback(uint64_t guest, uint64_t size) {

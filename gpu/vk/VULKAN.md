@@ -187,6 +187,18 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   3,744). Tessellated draws (direct: DI-01 read 0; indirect: about 135 MB of GPU memory a draw), fans (MoltenVK writes
   their index) and a first instance without `drawIndirectFirstInstance` stay direct, counted; a `vk: direct draws reading
   the draw index` line with the frame statistics counts them. Every other driver records the direct draw as before.
+- **Fans on MoltenVK** (`fan_key.h`): a graphics pipeline is keyed by its topology's class and built with the topology of
+  the draw that first asked for it; the topology is set per draw. MoltenVK 1.4.2 converts a fan by the pipeline's static
+  topology instead (`MVKCmdDraw.mm:183`, `:456`, `:731`, `:1052`) and draws a dynamic `TRIANGLE_FAN` as a triangle list
+  (`mvk_datatypes.mm:507`), so a fan drawn with a pipeline a list or strip made is drawn as a list, and a list or strip
+  drawn with one a fan made is converted as a fan (NVN's `POLYGON` is drawn as a fan). So on MoltenVK a fan has a key of
+  its own (`pipeline_class`: the pipeline key, the last-two cache and the vertex input library's key), and its pipeline is
+  built as a fan; the pipeline notes kept before are not used there (`program_cache_stamp`'s word "fank"). MoltenVK's
+  other static-topology decisions follow the class (the Metal pipeline's topology class, point sizes, line widths, cull
+  state), which the key already holds. Every other driver keys as before. A census registers every whole pipeline by its
+  handle and static topology and compares each triangle draw with the pipeline it binds: a `vk: fans on MoltenVK` line
+  with the frame statistics and at close counts the fans (polygons among them), those drawn wrong either way (0 with the
+  key), the pipelines drawn both ways and the pipelines built as fans. Other drivers print nothing.
 - **The VRAM mirror** (`vk_memory.cpp`, TOTK's): pools bound as buffers get a device-local copy at the next
   submission; CPU-written pages are copied in at each submission's first use, GPU writes go back to guest memory at
   its end. `RX_VK_MIRROR=0` turns it off, `RX_VK_MIRROR_MB` (3072) is its budget.

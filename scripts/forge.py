@@ -31,8 +31,9 @@ it is skipped when a git sign-in is saved already (--again redoes it). Then it:
     git push, git fetch and jj git push sign in by themselves, the token renewed when it runs out;
   - adds the remote "forge" for MagicBeanDev/Longshot to the repository you run it in, unless one already points there
     (fetch from it; its main takes reviewed pull requests only, nobody pushes to it).
-That is all reading, testing and test requests need. To send changes, fork sets up pushing: it makes your fork,
-<you>/Longshot, if you have none, and adds the remote "forge-fork" for it (push your branches there). pr create does
+That is all reading, testing and test requests need. To send changes, fork sets up pushing: it reuses your direct
+fork (including a renamed one), or makes <you>/Longshot after a complete search, and adds the remote "forge-fork"
+for it (push your branches there). pr create does
 the same when it hasn't been done. pr create opens a pull request from BRANCH on your fork into Longshot's main (push
 the branch to your fork first: jj git push --remote forge-fork -b BRANCH, or git push forge-fork BRANCH). git calls
 this script as "forge.py credential get|store|erase".
@@ -212,18 +213,66 @@ def add_remote(name, repo):
     return "added remote %s: %s" % (name, url)
 
 
+def is_direct_fork(repo, login):
+    """Validate identity metadata; a shared source/ancestor is not an immediate parent."""
+    if not isinstance(repo, dict):
+        raise ForgeError("fork discovery incomplete: invalid repository")
+    full_name, owner, parent = repo.get("full_name"), repo.get("owner"), repo.get("parent")
+    valid_name = lambda value: isinstance(value, str) and re.fullmatch(r"[^/\s?#\\]+/[^/\s?#\\]+", value)
+    if (not valid_name(full_name) or not isinstance(owner, dict)
+            or not isinstance(owner.get("login"), str) or not owner["login"]
+            or full_name.split("/")[0].lower() != owner["login"].lower()
+            or type(repo.get("fork")) is not bool):
+        raise ForgeError("fork discovery incomplete: invalid owner or full name")
+    if not repo["fork"]:
+        return False
+    if not isinstance(parent, dict) or not valid_name(parent.get("full_name")):
+        raise ForgeError("fork discovery incomplete: missing immediate parent")
+    return owner["login"].lower() == login.lower() and parent["full_name"].lower() == REPO.lower()
+
+
 def ensure_fork(login):
-    """<login>/Longshot, made from MagicBeanDev/Longshot if missing; (its full name, whether it was made now)."""
+    """Reuse your direct fork (including a renamed one), or make one after complete discovery."""
     name = REPO.split("/")[1]
+    missing = False
     try:
         mine = api("GET", "/repos/%s/%s" % (login, name))
     except ForgeError as e:
-        if "HTTP 404" not in str(e):
+        # LoginError carries text, not a status field: match the formatter's metadata prefix only.
+        absent = "GET %s/api/v1/repos/%s/%s: HTTP 404 " % (BASE, login, name)
+        if not str(e).startswith(absent):
             raise
-        return api("POST", "/repos/%s/forks" % REPO, {})["full_name"], True
-    if not (mine.get("fork") and (mine.get("parent") or {}).get("full_name", "").lower() == REPO.lower()):
+        mine, missing = None, True
+    try:
+        if is_direct_fork(mine, login):
+            return mine["full_name"], False
+    except ForgeError:
+        pass   # An inadmissible homonym does not prevent finding a valid renamed fork.
+    candidates, seen = [], set()
+    # Require an empty terminal page, even if the server caps pages below our requested size.
+    # At most 100 requests (5,000 rows); never create after an incomplete search.
+    for page in range(1, 101):
+        forks = api("GET", "/repos/%s/forks?limit=50&page=%d" % (REPO, page))
+        if not isinstance(forks, list) or len(forks) > 50:
+            raise ForgeError("fork discovery incomplete: invalid page")
+        if not forks:
+            break
+        for fork in forks:
+            ident = fork.get("id") if isinstance(fork, dict) else None
+            if type(ident) is not int or ident <= 0 or ident in seen:
+                raise ForgeError("fork discovery incomplete: missing or repeated repository id")
+            seen.add(ident)
+            if is_direct_fork(fork, login):
+                candidates.append(fork["full_name"])
+    else:
+        raise ForgeError("fork discovery incomplete: page limit reached")
+    if len(candidates) > 1:
+        raise ForgeError("ambiguous direct forks: %s" % ", ".join(candidates))
+    if candidates:
+        return candidates[0], False
+    if not missing:
         raise ForgeError("%s/%s exists but is not a fork of %s: rename it, or fork by hand" % (login, name, REPO))
-    return mine["full_name"], False
+    return api("POST", "/repos/%s/forks" % REPO, {})["full_name"], True
 
 
 # --- commands ------------------------------------------------------------------------------------------------------

@@ -692,5 +692,231 @@ deleted file mode 100644
         self.assertIn("\N{ROBOT FACE} Generated", text)
 
 
+class DirectFork(unittest.TestCase):
+    """Small explicit API fixtures: never contact Forgejo or read a saved sign-in."""
+
+    def repo(self, ident=114, name="alice/Longshot-contributions", owner="alice", parent=forge.REPO):
+        return {"id": ident, "full_name": name, "owner": {"login": owner},
+                "fork": True, "parent": {"full_name": parent}}
+
+    def discover(self, pages, homonym=None):
+        self.calls = []
+
+        def api(method, path, body=None):
+            self.calls.append((method, path, body))
+            if method == "GET" and path == "/repos/alice/Longshot":
+                if homonym is None:
+                    raise forge.ForgeError("GET %s/api/v1/repos/alice/Longshot: HTTP 404 Not Found" % forge.BASE)
+                if isinstance(homonym, Exception):
+                    raise homonym
+                return homonym
+            if method == "GET" and path.startswith("/repos/%s/forks?" % forge.REPO):
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+                self.assertEqual(query["limit"], ["50"])
+                page = int(query["page"][0])
+                result = pages(page) if callable(pages) else pages[page - 1]
+                if isinstance(result, Exception):
+                    raise result
+                return result
+            if method == "POST" and path == "/repos/%s/forks" % forge.REPO:
+                return {"full_name": "alice/Longshot"}
+            raise AssertionError((method, path, body))
+
+        for patch in (mock.patch.object(forge, "api", api),
+                      mock.patch.object(forge.auth, "forge_session", no_network),
+                      mock.patch.object(forge.urllib.request, "urlopen", no_network)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_incomplete_or_ambiguous_discovery_never_creates_or_selects(self):
+        cases = {
+            "ambiguous": [[self.repo(), self.repo(115, "alice/other")], []],
+            "repeated": lambda page: [self.repo(2, "bob/repo", "bob")],
+            "bound": lambda page: [self.repo(page, "bob/repo%d" % page, "bob")],
+            "null": [None], "object": [{}], "string": ["bad"],
+            "bad-row": [[None]], "missing-id": [[{"full_name": "bob/repo"}], []],
+            "error-after-match": [[self.repo()], forge.ForgeError("HTTP 503")],
+            "duplicate-id": [[self.repo()], [self.repo(114, "alice/other")], []],
+        }
+        for name, pages in cases.items():
+            with self.subTest(name=name):
+                self.discover(pages)
+                with self.assertRaises(forge.ForgeError):
+                    forge.ensure_fork("alice")
+                self.assertTrue(all(m == "GET" for m, _, _ in self.calls))
+                self.assertLessEqual(len(self.calls), 101)
+
+    def test_identity_metadata_cannot_select_or_allow_creation(self):
+        variants = [dict(self.repo(), owner=None), dict(self.repo(), owner={}),
+                    dict(self.repo(), full_name="bob/Longshot-contributions"),
+                    dict(self.repo(), full_name="alice/repo/extra"), dict(self.repo(), full_name=None),
+                    dict(self.repo(), parent=None), dict(self.repo(), parent={}),
+                    dict(self.repo(), parent={"full_name": 5}), dict(self.repo(), fork="true")]
+        for repo in variants:
+            with self.subTest(repo=repo):
+                self.discover([[repo], []])
+                with self.assertRaises(forge.ForgeError):
+                    forge.ensure_fork("alice")
+                self.assertTrue(all(m == "GET" for m, _, _ in self.calls))
+
+    def test_invalid_homonym_is_not_a_fast_path(self):
+        for repo in (dict(self.repo(), owner={"login": "bob"}),
+                     dict(self.repo(), full_name="bob/Longshot"),
+                     dict(self.repo(), fork="true"), {"fork": True, "parent": None}, []):
+            with self.subTest(repo=repo):
+                self.discover([[self.repo()], []], homonym=repo)
+                self.assertEqual(forge.ensure_fork("alice"), ("alice/Longshot-contributions", False))
+                self.assertEqual(len(self.calls), 3)
+
+    def test_successful_null_homonym_response_is_not_absence(self):
+        self.discover([[]], homonym={})
+        base_api = forge.api
+
+        def api(method, path, body=None):
+            if path == "/repos/alice/Longshot":
+                self.calls.append((method, path, body))
+                return None
+            return base_api(method, path, body)
+
+        with mock.patch.object(forge, "api", api), self.assertRaises(forge.ForgeError):
+            forge.ensure_fork("alice")
+        self.assertTrue(all(m == "GET" for m, _, _ in self.calls))
+
+    def test_valid_homonym_fast_path_preserves_case(self):
+        self.discover([], self.repo(name="ALICE/LongShot", owner="Alice", parent="magicbeandev/longshot"))
+        self.assertEqual(forge.ensure_fork("alice"), ("ALICE/LongShot", False))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_complete_absence_creates_only_after_empty_terminal_page(self):
+        self.discover([[self.repo(2, "bob/Longshot", "bob")], []])
+        self.assertEqual(forge.ensure_fork("alice"), ("alice/Longshot", True))
+        self.assertEqual([m for m, _, _ in self.calls], ["GET", "GET", "GET", "POST"])
+        self.assertEqual(self.calls[-1], ("POST", "/repos/%s/forks" % forge.REPO, {}))
+
+    def test_intermediate_or_nonfork_homonym_without_candidate_still_refuses(self):
+        for homonym in (self.repo(parent="other/Longshot"), dict(self.repo(), fork=False)):
+            with self.subTest(homonym=homonym):
+                self.discover([[self.repo(2, "bob/Longshot", "bob")], []], homonym)
+                with self.assertRaisesRegex(forge.ForgeError, "exists but is not a fork"):
+                    forge.ensure_fork("alice")
+                self.assertTrue(all(m == "GET" for m, _, _ in self.calls))
+
+    def test_same_ancestor_wrong_parent_is_never_selected(self):
+        nested = dict(self.repo(), source={"full_name": forge.REPO}, parent={"full_name": "other/Longshot"})
+        self.discover([[nested], []], homonym=nested)
+        with self.assertRaises(forge.ForgeError):
+            forge.ensure_fork("alice")
+        self.assertTrue(all(m == "GET" for m, _, _ in self.calls))
+
+    def test_http503_body_404_never_authorizes_listing_or_post(self):
+        self.check_official_homonym_error(503)
+
+    def test_transport_error_404_never_authorizes_listing_or_post(self):
+        self.check_official_homonym_error(None)
+
+    def test_official_404_creates_only_after_complete_empty_listing(self):
+        self.check_official_homonym_error(404)
+
+    def check_official_homonym_error(self, status):
+        # Exercise the real formatter and api wrapper, replacing only wire IO/token lookup.
+        calls = []
+        url = forge.BASE + "/api/v1/repos/alice/Longshot"
+
+        def urlopen(req, timeout):
+            method, target = req.get_method(), req.full_url
+            calls.append((method, target))
+            if target == url:
+                if status is None:
+                    raise urllib.error.URLError("upstream returned HTTP 404")
+                error = urllib.error.HTTPError(target, status, "synthetic", {},
+                                               io.BytesIO(b"upstream returned HTTP 404"))
+                self.addCleanup(error.close)
+                raise error
+            if method == "GET" and target.endswith("/forks?limit=50&page=1"):
+                return io.BytesIO(b"[]")
+            if method == "POST" and target.endswith("/forks"):
+                return io.BytesIO(b'{"full_name": "alice/Longshot"}')
+            raise AssertionError((method, target))
+
+        with mock.patch.object(forge, "token", return_value={"access_token": "synthetic"}), \
+                mock.patch.object(forge.auth, "forge_session", no_network), \
+                mock.patch.object(forge.urllib.request, "urlopen", urlopen):
+            if status == 404:
+                self.assertEqual(forge.ensure_fork("alice"), ("alice/Longshot", True))
+                self.assertEqual(calls, [("GET", url),
+                    ("GET", forge.BASE + "/api/v1/repos/" + forge.REPO + "/forks?limit=50&page=1"),
+                    ("POST", forge.BASE + "/api/v1/repos/" + forge.REPO + "/forks")])
+            else:
+                caught = None
+                try:
+                    forge.ensure_fork("alice")
+                except forge.ForgeError as error:
+                    caught = error
+                self.assertEqual(calls, [("GET", url)], "non404 error authorized listing/POST")
+                self.assertIsNotNone(caught, "non404 error swallowed")
+                expected = ("GET " + url + ": HTTP 503 upstream returned HTTP 404" if status == 503
+                            else "cannot reach " + forge.HOST + ": <urlopen error upstream returned HTTP 404>")
+                self.assertEqual(str(caught), expected)
+
+    def test_non404_homonym_error_propagates_without_listing(self):
+        for status in (401, 403, 429, 500):
+            with self.subTest(status=status):
+                self.discover([], forge.ForgeError("HTTP %d" % status))
+                with self.assertRaisesRegex(forge.ForgeError, str(status)):
+                    forge.ensure_fork("alice")
+                self.assertEqual(len(self.calls), 1)
+
+    def test_case_insensitive_owner_and_parent_keep_selected_full_name(self):
+        self.discover([[self.repo(name="Alice/Custom", owner="ALICE", parent="magicbeandev/LONGSHOT")], []])
+        self.assertEqual(forge.ensure_fork("alice"), ("Alice/Custom", False))
+
+    def test_fork_and_pr_callers_use_selected_full_name(self):
+        nested = self.repo(10, "alice/Longshot", parent="other/Longshot")
+        self.discover([[self.repo()], []], nested)
+        discovery_api, server = forge.api, Forgejo()
+
+        def api(method, path, body=None):
+            if path == "/repos/alice/Longshot" or path.startswith("/repos/%s/forks?" % forge.REPO):
+                return discovery_api(method, path, body)
+            if path == "/repos/alice/Longshot-contributions/branches/fix":
+                server.calls.append((method, path, body))
+                return {"name": "fix"}
+            return server(method, path, body)
+
+        with mock.patch.object(forge, "api", api), mock.patch.object(forge, "api_text", server.text), \
+                mock.patch.object(forge, "add_remote", return_value="remote") as remote, \
+                mock.patch.object(forge, "git", return_value=type("Git", (), {"returncode": 0})()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(forge.main(["fork"]), 0)
+            remote.assert_called_once_with("forge-fork", "alice/Longshot-contributions")
+            self.assertEqual(forge.main(["pr", "create", "fix", "--title", "feat: x", "--body", "b"]), 0)
+        self.assertIn(("GET", "/repos/alice/Longshot-contributions/branches/fix", None), server.calls)
+        posted = [body for method, path, body in server.calls if method == "POST" and path.endswith("/pulls")]
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0]["head"], "alice:fix")
+        self.assertNotIn("head_repo", posted[0])
+        self.assertTrue(all(method == "GET" for method, _, _ in self.calls))
+
+    def test_discovery_bound_counts_terminal_page(self):
+        self.discover(lambda page: [] if page == 100 else [self.repo(page, "bob/r%d" % page, "bob")])
+        self.assertEqual(forge.ensure_fork("alice"), ("alice/Longshot", True))
+        self.assertEqual(len(self.calls), 102)  # homonym + 100 listing pages + creation
+
+    def test_oversized_page_is_incomplete(self):
+        self.discover([[self.repo(i, "bob/r%d" % i, "bob") for i in range(1, 52)]])
+        with self.assertRaisesRegex(forge.ForgeError, "invalid page"):
+            forge.ensure_fork("alice")
+        self.assertTrue(all(m == "GET" for m, _, _ in self.calls))
+
+    def test_owner_mismatch_is_not_a_candidate(self):
+        self.discover([[self.repo(2, "bob/Longshot", "bob"), self.repo()], []])
+        self.assertEqual(forge.ensure_fork("alice"), ("alice/Longshot-contributions", False))
+
+    def test_renamed_direct_fork_on_later_short_page(self):
+        self.discover([[self.repo(2, "bob/Longshot", "bob")], [self.repo()], []])
+        self.assertEqual(forge.ensure_fork("alice"), ("alice/Longshot-contributions", False))
+        self.assertEqual([m for m, _, _ in self.calls], ["GET"] * 4)
+
+
 if __name__ == "__main__":
     unittest.main()

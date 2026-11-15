@@ -51,6 +51,5 @@ See [the in-game menu](../README.md#in-game-menu) for settings and controls. If 
 
 ## Launcher
 
-Explore [the proposed launcher UI](launcher.md): player profiles, the Kid / Normal / Advanced home screens,
-channels, saves and the Steam Deck flow. This is a **preview guide** to the redesign, not instructions for features
-in the current download.
+Get to know [the launcher](launcher.md): choose a player, find your saves, pick a release channel and use the
+Steam Deck controls. The illustrated guide previews the upcoming launcher; some screens may differ from your download.

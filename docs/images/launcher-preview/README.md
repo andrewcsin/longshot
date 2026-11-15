@@ -15,6 +15,7 @@ Keep these files separate from `../guide/manifest.json`, which tracks actual app
 source-review hashes. A hash match here establishes byte integrity only, not implementation or release status.
 
 `website/src/repo-docs/assets.ts` copies this manifest's files unchanged into the site. `docs/launcher.md` supplies
-descriptive alt text, explicit design-mockup captions and full-size links beside each explanation. Do not replace
+descriptive alt text, explanatory captions and full-size links beside each explanation; its opening preview notice
+identifies all the pictures as design mockups. Do not replace
 these files with game-derived screenshots. When the redesign ships, verify a named launcher release and follow
 `../guide/README.md` for real UI-only captures, then update the guide and its status together.

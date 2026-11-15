@@ -135,22 +135,22 @@ int main(void) {
         block[32]=block[34]=3840;block[33]=block[35]=2160;
         for (unsigned j=0;j<sizeof windows/sizeof windows[0];++j) {
             const float next=(float)windows[j][0]/windows[j][1], ratio=next/(16.0f/9.0f);
-            assert(oot_ui_squeeze((unsigned char*)block,sizeof block,ratio>1?1/ratio:1,ratio<1?ratio:1));
+            assert(oot_ui_squeeze((unsigned char*)block,sizeof block,ratio>1?1/ratio:1,ratio<1?ratio:1,NULL));
             eq(block[0],x[0]*(ratio>1?1/ratio:1)*OOT_UI_MARK);
             eq(block[5],y[1]*(ratio<1?ratio:1));
             eq(block[21],-block[5]);
             float kept[36];memcpy(kept,block,sizeof block);
-            assert(oot_ui_squeeze((unsigned char*)block,sizeof block,ratio>1?1/ratio:1,ratio<1?ratio:1));
+            assert(oot_ui_squeeze((unsigned char*)block,sizeof block,ratio>1?1/ratio:1,ratio<1?ratio:1,NULL));
             assert(!memcmp(kept,block,sizeof block));
         }
         // Full-screen canvases and unrelated buffers stay unchanged.
         block[0]=block[16]=2.0f/3840;
         float kept[36];memcpy(kept,block,sizeof block);
-        assert(!oot_ui_squeeze((unsigned char*)block,sizeof block,1,1));
+        assert(!oot_ui_squeeze((unsigned char*)block,sizeof block,1,1,NULL));
         assert(!memcmp(kept,block,sizeof block));
-        assert(!oot_ui_squeeze((unsigned char*)block,sizeof block,0,1));
-        assert(!oot_ui_squeeze((unsigned char*)block,sizeof block,NAN,1));
-        assert(!oot_ui_squeeze((unsigned char*)block,128,1,1));
+        assert(!oot_ui_squeeze((unsigned char*)block,sizeof block,0,1,NULL));
+        assert(!oot_ui_squeeze((unsigned char*)block,sizeof block,NAN,1,NULL));
+        assert(!oot_ui_squeeze((unsigned char*)block,128,1,1,NULL));
     }
     const HosWideSize four_k = hos_wide_window_size(3840,2160,2160);
     assert(four_k.picture == ((uint64_t)2160 << 32 | 3840));

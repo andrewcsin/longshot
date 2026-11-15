@@ -28,7 +28,7 @@ def main():
     source = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
     fn = block(source, "bool dyn_same(")
     pack = block(source, "int dyn_pack(")
-    for needle in ("s.viewport", "s.scissor", "s.chmask", "s.blend", "s.ds", "cur_program", "s.poly"):
+    for needle in ("s.viewport", "s.scissor", "s.chmask", "s.blend", "s.ds", "cur_program", "s.poly", "ui_clip_scale"):
         if needle not in pack:
             raise SystemExit(f"dynamic state is remembered without {needle}")
     # (the program in the key is what its write masks are made from: a draw of another program with the same masks is the same state)

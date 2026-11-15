@@ -14,7 +14,7 @@ have the architecture.
 **No game files, keys, or anything made from them leave your PC.** The repository does not contain the game and never
 will. That includes:
 
-- the `.nup`, `romfs`, `exefs`, `.nso`, `.nca`, `.nsp`, `.xci` or `.nsz`/`.xcz` files, and any title keys;
+- the `.nup` or `.nx`, `romfs`, `exefs`, `.nso`, `.nca`, `.nsp`, `.xci` or `.nsz`/`.xcz` files, and any title keys;
 - `work/` and everything in it: the extracted dump, `image.bin`, the lifted C, test builds, runs and screenshots;
 - `longshot.exe`, `longshot_vk.dll` and other build output, and the game folder's `cache/` (`longshot_programs.bin` and
   its `.idx`, `longshot_pipelines.bin`, `longshot_vk_pipelines.bin`);

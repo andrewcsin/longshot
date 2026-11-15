@@ -95,7 +95,7 @@ Longshot's first version will be **v3.0.0**; the launcher's first will be **v1.0
 <!-- website/src/content/docs/requirements.mdx copies this section: when one changes, change the other to match. -->
 
 **Your game copy:** program `0400486024DEC000` · update **v131072** · build `e0f3ccfa`.
-Use a `.nup` file, or the `romfs` and `exefs` folders. Other game versions are not supported.
+Use a `.nup` file, a `.nx` archive made from one (NXFormat's `nxconvert pack-nup`), or the `romfs` and `exefs` folders. Other game versions are not supported.
 
 These are estimates from the [tested configurations catalogue](https://longshot.magicbean.dev/tested-configurations/), not a promise of a particular
 frame rate: the game runs on more than this, and performance depends on the resolution and settings you choose.
@@ -838,7 +838,7 @@ python -I nx2/make_game.py --nup "C:\path\your-game.nup" --out "C:\Games\Longsho
 python -I nx2/make_game.py --romfs "C:\path\romfs" --exefs "C:\path\exefs" --out "C:\Games\Longshot" --language en-US
 ```
 
-Add `--check` with your `.nup` or `--exefs` to only check the game's version. It builds nothing.
+`--nup` also takes a `.nx` archive. Add `--check` with your `.nup` (or `.nx`) or `--exefs` to only check the game's version. It builds nothing.
 Add `--log "C:\path\build.log"` to also save the build's output to a file (UTF-8, replaced if it exists); it works
 with `--check` and `--update` too, and on Linux.
 `LONGSHOT_JOBS=<n>` (or `--jobs <n>`) limits how many files compile at once.

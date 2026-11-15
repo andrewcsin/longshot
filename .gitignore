@@ -13,6 +13,7 @@ romfs/
 *.xci
 gamefile/
 *.nup
+*.nx
 *.nsz
 *.xcz
 # (saves: only the scrubbed ones in assets/saves, CONTRIBUTING.md)

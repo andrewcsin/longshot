@@ -364,6 +364,11 @@ static void check_rules_footer() {
 static void check_texts() {
     // Your name: the four characters of "Player-%04x" are hexadecimal, letters and digits
     CHECK(std::strstr(row(kCoopName).help, "Player- and four random letters or digits") && !std::strstr(row(kCoopName).help, "four random digits"));
+    // Leave the room: a room hosted on this PC ends for everyone (docs/coop.md, "Hosting a room on your own PC"), the row also stops
+    // a connection that is still trying, and it takes a second press
+    const char* leave = row(kCoopLeave).help;
+    CHECK(std::strstr(leave, "A room hosted on this PC ends for everyone") && std::strstr(leave, "made elsewhere the others play on in it") &&
+          std::strstr(leave, "While connecting, it stops trying") && std::strstr(leave, "Press twice"));
 }
 // ---- Direct connections: the row (the host's coop_direct: off, probe, on), its warning and the members' path tags ----
 static Row& direct_row() {

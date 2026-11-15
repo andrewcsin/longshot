@@ -494,7 +494,9 @@ Row rows[] = {
     {TAB_COOP, "Go to friend", nullptr, 0, 0, 0, nullptr,
      "Choose an accepted friend with Left and Right, then press twice. Travel needs a fresh shared position and a safe place. "
      "After a map change starts, cancellation leaves you at its entrance."},
-    {TAB_COOP, "Leave the room", nullptr, 0, 0, 0, nullptr, "Leaves the room; the others play on in it. Press twice."},
+    {TAB_COOP, "Leave the room", nullptr, 0, 0, 0, nullptr,
+     "Leaves the room. A room hosted on this PC ends for everyone; in a room made elsewhere the others play on in it. While "
+     "connecting, it stops trying. Press twice."},
     {TAB_COOP, "Room rules", nullptr, 0, 0, 0, nullptr,
      "What a room you make shares: progress, items, songs and quest items shared or per player; small keys, rupees and "
      "ammunition in one pool or per player. The rules are the maker's: in a room another player made, theirs apply."},

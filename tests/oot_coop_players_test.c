@@ -455,7 +455,7 @@ int coop_send(uint8_t kind, const void *bytes, size_t n) {
 
 /* the game's actor system: requests of 0x30 bytes (+0 state, +8 the actor), actors of 0x400 */
 enum { FN_CREATE, FN_TAKE, FN_DROP, FN_FIND, FN_FREE, FN_REQ_DELETE, FN_DELETE, FN_MTX, FN_PLAY, FN_FRAME_GET, FN_FRAME_SET,
-       FN_EQUIP, FN_GEAR_STATE, FN_HAND, FN_GEAR_REMOVE, FNS };
+       FN_EQUIP, FN_GEAR_STATE, FN_HAND, FN_GEAR_REMOVE, FN_OUTFIT_REMOVE, FNS };
 static int calls[FNS], missing_fn = -1, refuse_create;
 static uint64_t the_mgr, the_queue, last_request, last_actor, next_id = 500;
 static char made_name[64];
@@ -572,7 +572,7 @@ static uint64_t give_equipment(uint64_t actor) {
     if (!parts) parts = galloc(0x208), st(actor + 0x270, parts, 8);
     const uint64_t eu = galloc(0x1400);
     st(parts + 0x200, eu, 8), st(eu + 0x18, actor, 8);
-    for (unsigned slot = 0; slot < 8; slot++) st(eu + 0x30 + slot * 0x18, UINT32_MAX, 4);
+    for (unsigned slot = 0; slot < 21; slot++) st(eu + 0x30 + slot * 0x18, UINT32_MAX, 4);   /* the hand links (0 to 7) and the armour links (8 to 20) */
     return eu;
 }
 static uint64_t give_piece(uint64_t eu, unsigned slot, const char *name, unsigned state) {
@@ -586,12 +586,19 @@ static uint64_t give_piece(uint64_t eu, unsigned slot, const char *name, unsigne
     return actor;
 }
 static int equip_refuse;
+/* every piece requested: its kind and name; armour pieces land in the armour link of their kind (the game's table: kind 8 in link slot 1, 9 in 2, 7 in 5) */
+static struct { unsigned kind; char name[64]; } equipped[16];
+static int equipped_n;
+static unsigned armour_link(unsigned kind) { return 8 + (kind == 8 ? 1 : kind == 9 ? 2 : 5); }
 static void fake_equip(Ctx *c) {
     calls[FN_EQUIP]++;
-    CHECK((c->x[1] == 0 || c->x[1] == 6) && c->x[3] == 2 && c->x[4] == UINT32_MAX && c->x[5] == 1 && c->x[6] == 0);
+    const unsigned kind = (unsigned)c->x[1];
+    const int armour = kind == 7 || kind == 8 || kind == 9;
+    CHECK((kind == 0 || kind == 6 || armour) && c->x[3] == (armour ? 0u : 2u) && c->x[4] == UINT32_MAX && c->x[5] == 1 && c->x[6] == 0);
     const char *name = (const char *)gp(ld(c->x[2], 8));
-    CHECK(!strncmp(name, c->x[1] ? "Weapon_Shield_" : "Weapon_Sword_", c->x[1] ? 14 : 13));
-    if (!equip_refuse) give_piece(c->x[0], c->x[1] ? 4 : 0, name, 2);
+    CHECK(armour ? !strncmp(name, "Armor_", 6) : !strncmp(name, kind ? "Weapon_Shield_" : "Weapon_Sword_", kind ? 14 : 13));
+    if (equipped_n < 16) equipped[equipped_n].kind = kind, snprintf(equipped[equipped_n++].name, 64, "%s", name);
+    if (!equip_refuse) give_piece(c->x[0], armour ? armour_link(kind) : kind ? 4 : 0, name, armour ? 0 : 2);
     clobber(c); c->x[0] = !equip_refuse;
 }
 static void fake_gear_state(Ctx *c) {
@@ -613,12 +620,22 @@ static void fake_gear_remove(Ctx *c) {
     st(c->x[0] + 0x30 + c->x[1] * 0x18, UINT32_MAX, 4);
     clobber(c);
 }
+/* (EquipmentUser, armour link slot, 0): the piece in the slot is removed, as the game's own "no tunic" does for slot 1 */
+static unsigned removed_slot[16], removed_n;
+static void fake_outfit_remove(Ctx *c) {
+    calls[FN_OUTFIT_REMOVE]++;
+    CHECK(c->x[1] < 13 && !c->x[2]);
+    if (removed_n < 16) removed_slot[removed_n++] = (unsigned)c->x[1];
+    st(c->x[0] + 0x30 + (8 + c->x[1]) * 0x18, UINT32_MAX, 4);
+    clobber(c);
+}
 static A64Fn a64_lookup(uint64_t addr) {
     static const struct { uint64_t at; A64Fn fn; } t[FNS] = {
         {0x80392a70ull, fake_create}, {0x8038fbd0ull, fake_take}, {0x8038fde0ull, fake_drop}, {0x80b4e020ull, fake_find},
         {0x80b4e6e0ull, fake_free}, {0x80b4e2e0ull, fake_req_delete}, {0x800c6490ull, fake_delete}, {0x80c8fd60ull, fake_mtx},
         {0x802222a0ull, fake_play}, {0x837d57c0ull, fake_frame_get}, {0x837d5d70ull, fake_frame_set},
-        {0x82e17b20ull, fake_equip}, {0x80d07ab0ull, fake_gear_state}, {0x80e54c40ull, fake_hand}, {0x82e1d1b0ull, fake_gear_remove}};
+        {0x82e17b20ull, fake_equip}, {0x80d07ab0ull, fake_gear_state}, {0x80e54c40ull, fake_hand}, {0x82e1d1b0ull, fake_gear_remove},
+        {0x810cceb0ull, fake_outfit_remove}};
     for (int i = 0; i < FNS; i++)
         if (t[i].at == addr) return i == missing_fn ? NULL : t[i].fn;
     return NULL;
@@ -680,7 +697,7 @@ static void fresh(void) {
     unsetenv("HOS_COOP_PLAYERS_ANIM");
     ini_players = -1;
     assets_ready = 0;   /* legacy lifetime cases deliberately use the standing fallback */
-    equip_refuse = 0;
+    equip_refuse = 0, equipped_n = 0, removed_n = 0;
     snprintf(hos_main_build_id, sizeof hos_main_build_id, "%s", "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348");
 }
 /* a room of this player (1) and member 2, as the session's view says it */
@@ -1393,6 +1410,106 @@ static void outfit_sender(void) {
     puts("coop players: the outfit is read from the chosen names, fitted to the age, sent only with the equipment permission, and carried by POS4");
 }
 
+/* ---- the outfit on a body (POS v4): the member's tunic, boots and mask are asked of its equipment user by kind (the game's own names
+   of the kinds: ArmorUpper 8, ArmorLower 9, ArmorHead 7), removed through the game's armour-link removal when they change or go,
+   fitted to the age, within the equipment permission; nothing but this adapter's own pieces is ever removed. */
+static const char *worn_at(uint64_t eu, unsigned link) {
+    const uint64_t actor = piece_at(&ctx, eu, link);
+    return actor ? (const char *)gp(ld(actor + A_FILE, 8)) : "";
+}
+static void outfit_send(CoopPos *pose) {
+    uint8_t bytes[COOP_MAX_MESSAGE];
+    pose->pseq = ++their_pseq, pose->t_ms = (uint32_t)now_ms;
+    pos_fn(2, bytes, coop_pos_pack(bytes, sizeof bytes, pose), NULL);
+}
+/* a fresh game (missing_routine: the fixture's routine that is not in the image, or -1; env: the local outfit switch, or NULL) with member 2's
+   body made (an adult or a child, as the pose says) and its first outfit asked for: its equipment user */
+static uint64_t outfit_body(CoopPos *pose, int missing_routine, const char *env) {
+    fresh();
+    missing_fn = missing_routine;
+    if (env) setenv("HOS_COOP_PLAYERS_OUTFIT", env, 1);
+    ini_players = 1, presence = COOP_PRESENCE_SUPPORTED;
+    room(1), accepted = 1u << 2;
+    st(link_actor + A_FILE, gtext(pose->flags & COOP_POS_ADULT ? "Player_Adult" : "Player_Child"), 8);
+    st(link_actor + A_PARTS, 0, 8);
+    hos_oot_coop_players_start();
+    unsetenv("HOS_COOP_PLAYERS_OUTFIT");
+    outfit_send(pose), frame(16);
+    CHECK(P.puppet[2].state == PP_ASKED);
+    game_makes();
+    const uint64_t eu = give_equipment(last_actor);
+    frame(16);
+    return eu;
+}
+static void outfit_receiver(void) {
+    CoopPos pose = {.flags = COOP_POS_IN_WORLD | COOP_POS_ADULT, .area = "Forest", .pos = {7, 5, 9}, .tunic = COOP_TUNIC_GORON, .boots = COOP_BOOTS_IRON};
+    uint64_t eu = outfit_body(&pose, -1, NULL);
+    /* the tunic is ArmorUpper (kind 8), the boots ArmorLower (kind 9); an adult has no mask; the sword and shield (none) ask nothing */
+    CHECK(P.outfit && P.puppet[2].state == PP_SHOWN && calls[FN_EQUIP] == 2);
+    CHECK(equipped[0].kind == 8 && !strcmp(equipped[0].name, "Armor_Adult_Goron") && equipped[1].kind == 9 && !strcmp(equipped[1].name, "Armor_Adult_HeavyBoot"));
+    CHECK(!strcmp(worn_at(eu, 9), "Armor_Adult_Goron") && !strcmp(worn_at(eu, 10), "Armor_Adult_HeavyBoot") && !calls[FN_OUTFIT_REMOVE]);
+    for (int i = 0; i < 4; i++) outfit_send(&pose), frame(200);
+    CHECK(calls[FN_EQUIP] == 2 && !calls[FN_OUTFIT_REMOVE] && !calls[FN_GEAR_REMOVE]);   /* worn: not asked again, nothing removed */
+    /* another tunic: the worn piece goes (its armour link, slot 1), then the new one is asked for */
+    pose.tunic = COOP_TUNIC_ZORA, outfit_send(&pose), frame(200);
+    CHECK(calls[FN_OUTFIT_REMOVE] == 1 && removed_slot[0] == 1 && !*worn_at(eu, 9) && calls[FN_EQUIP] == 2);
+    frame(16);
+    CHECK(calls[FN_EQUIP] == 3 && equipped[2].kind == 8 && !strcmp(equipped[2].name, "Armor_Adult_Zora") && !strcmp(worn_at(eu, 9), "Armor_Adult_Zora"));
+    /* the Kokiri tunic is the body's own: the piece goes and nothing is asked; the boots stay */
+    pose.tunic = COOP_TUNIC_KOKIRI, outfit_send(&pose), frame(200), frame(16), frame(16);
+    CHECK(calls[FN_OUTFIT_REMOVE] == 2 && removed_slot[1] == 1 && !*worn_at(eu, 9) && calls[FN_EQUIP] == 3 && !strcmp(worn_at(eu, 10), "Armor_Adult_HeavyBoot"));
+    /* other boots: removed (ArmorLower's link, slot 2), then asked; none: removed */
+    pose.boots = COOP_BOOTS_HOVER, outfit_send(&pose), frame(200), frame(16), frame(16);
+    CHECK(calls[FN_OUTFIT_REMOVE] == 3 && removed_slot[2] == 2 && calls[FN_EQUIP] == 4 && equipped[3].kind == 9 &&
+          !strcmp(equipped[3].name, "Armor_Adult_HoverBoot") && !strcmp(worn_at(eu, 10), "Armor_Adult_HoverBoot"));
+    pose.boots = COOP_BOOTS_NONE, outfit_send(&pose), frame(200), frame(16), frame(16);
+    CHECK(calls[FN_OUTFIT_REMOVE] == 4 && removed_slot[3] == 2 && calls[FN_EQUIP] == 4 && !*worn_at(eu, 10));
+    /* a mask is the child's, the child's other age's tunics and a number this build does not know are nothing: asked for nothing */
+    pose.mask = COOP_MASK_BUNNY, pose.tunic = 200, pose.boots = 77, outfit_send(&pose), frame(200), frame(16), frame(16);
+    CHECK(calls[FN_EQUIP] == 4 && calls[FN_OUTFIT_REMOVE] == 4);
+    /* a piece that is not this adapter's own (a default head the game gave the body) is never removed, whatever is wanted */
+    give_piece(eu, armour_link(7), "Armor_Adult_Default_Head", 0);
+    pose.mask = COOP_MASK_NONE, outfit_send(&pose), frame(200), frame(16);
+    CHECK(calls[FN_OUTFIT_REMOVE] == 4 && !strcmp(worn_at(eu, armour_link(7)), "Armor_Adult_Default_Head") && calls[FN_EQUIP] == 4);
+    /* the equipment permission: with it off what was worn goes at once, and nothing is asked again */
+    pose.tunic = COOP_TUNIC_GORON, pose.boots = COOP_BOOTS_IRON, outfit_send(&pose), frame(200), frame(16), frame(16);
+    CHECK(calls[FN_EQUIP] == 6 && !strcmp(worn_at(eu, 9), "Armor_Adult_Goron") && !strcmp(worn_at(eu, 10), "Armor_Adult_HeavyBoot"));
+    presence = COOP_PRESENCE_SUPPORTED & ~COOP_PRESENCE_EQUIPMENT;
+    outfit_send(&pose), frame(200), frame(16), frame(16);
+    CHECK(calls[FN_OUTFIT_REMOVE] == 6 && !*worn_at(eu, 9) && !*worn_at(eu, 10) && calls[FN_EQUIP] == 6);
+    presence = COOP_PRESENCE_SUPPORTED;
+    outfit_send(&pose), frame(200), frame(16), frame(16);
+    CHECK(calls[FN_EQUIP] == 8 && !strcmp(worn_at(eu, 9), "Armor_Adult_Goron"));   /* and back with it */
+    /* a request the game refused is asked again only after the backoff; a link the game recycled is not "worn" */
+    st(eu + 0x30 + armour_link(9) * 0x18, 4242, 4);   /* (the boots' link: its generation no longer matches its holder) */
+    CHECK(!*worn_at(eu, armour_link(9)));
+    equip_refuse = 1;
+    outfit_send(&pose), frame(200), frame(16);
+    CHECK(calls[FN_EQUIP] == 8);   /* the boots were asked a moment ago: the backoff holds */
+    frame(AGAIN_MS), outfit_send(&pose), frame(200);
+    CHECK(calls[FN_EQUIP] == 9 && equipped[8].kind == 9 && !strcmp(equipped[8].name, "Armor_Adult_HeavyBoot"));
+    equip_refuse = 0;
+    /* the child: masks, the Kokiri tunic and nothing of the adult's; permission is per age, as for the sword */
+    CoopPos child = {.flags = COOP_POS_IN_WORLD, .area = "Forest", .pos = {7, 5, 9}, .tunic = COOP_TUNIC_GORON, .boots = COOP_BOOTS_IRON, .mask = COOP_MASK_BUNNY};
+    eu = outfit_body(&child, -1, NULL);
+    CHECK(calls[FN_EQUIP] == 1 && equipped[0].kind == 7 && !strcmp(equipped[0].name, "Armor_Child_Mask_Bunny") && !strcmp(worn_at(eu, armour_link(7)), "Armor_Child_Mask_Bunny"));
+    child.mask = COOP_MASK_GERUDO, outfit_send(&child), frame(200), frame(16), frame(16);
+    CHECK(calls[FN_OUTFIT_REMOVE] == 1 && removed_slot[0] == 5 && calls[FN_EQUIP] == 2 && !strcmp(equipped[1].name, "Armor_Child_Mask_Gerudo"));
+    child.mask = COOP_MASK_NONE, outfit_send(&child), frame(200), frame(16), frame(16);
+    CHECK(calls[FN_OUTFIT_REMOVE] == 2 && removed_slot[1] == 5 && calls[FN_EQUIP] == 2 && !*worn_at(eu, armour_link(7)));
+    /* without the routine that removes a piece nothing of the outfit is asked, and the sword and shield go on as before */
+    CoopPos plain = {.flags = COOP_POS_IN_WORLD | COOP_POS_ADULT, .area = "Forest", .pos = {7, 5, 9}, .tunic = COOP_TUNIC_ZORA, .sword = COOP_SWORD_MASTER};
+    eu = outfit_body(&plain, FN_OUTFIT_REMOVE, NULL);
+    CHECK(!P.outfit && P.gear && calls[FN_EQUIP] == 1 && equipped[0].kind == 0 && !calls[FN_OUTFIT_REMOVE] && !*worn_at(eu, 9));
+    /* the local switch: HOS_COOP_PLAYERS_OUTFIT=0 shows no outfit, and the sword and shield are as before */
+    plain.tunic = COOP_TUNIC_GORON, plain.boots = COOP_BOOTS_IRON;
+    eu = outfit_body(&plain, -1, "0");
+    CHECK(!P.outfit && calls[FN_EQUIP] == 1 && equipped[0].kind == 0 && !calls[FN_OUTFIT_REMOVE] && !*worn_at(eu, 9) && !*worn_at(eu, 10));
+    eu = outfit_body(&plain, -1, "1");
+    CHECK(P.outfit && calls[FN_EQUIP] == 3);
+    puts("coop players: the outfit is asked of the body's equipment user by kind, removed when it changes, fitted to the age, within the equipment permission, and nothing else is touched");
+}
+
 static void gear_codec(void) {
     CoopPos p = {.flags = COOP_POS_IN_WORLD | COOP_POS_ADULT, .sword = COOP_SWORD_BIGGORON,
                  .shield = COOP_SHIELD_MIRROR, .hands = 3, .nslots = 4};
@@ -1533,6 +1650,7 @@ int main(int argc, char **argv) {
     body_gear();
     gear_codec();
     outfit_sender();
+    outfit_receiver();
     hud_privacy();
     version_notice();
     hide_cause();

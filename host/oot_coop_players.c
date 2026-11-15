@@ -104,6 +104,7 @@ int hos_coop_players_assets(void);   /* mods.c: generated files indexed without 
 #define EQUIP_STATE_FN 0x80d07ab0ULL  /* (EquipmentUser, hand slot): lasting state, including after request bytes clear */
 #define EQUIP_HAND_FN 0x80e54c40ULL   /* (EquipmentUser, hand slot, 1 drawn / 2 sheathed) */
 #define EQUIP_REMOVE_FN 0x82e1d1b0ULL /* (EquipmentUser, hand slot, 1, 0, 0, 0, 0, 1): cancel pending and delete piece */
+#define OUTFIT_REMOVE_FN 0x810cceb0ULL /* (EquipmentUser, armour link slot, 0): removes the piece linked there (the game's own "no tunic" uses it) */
 static const uint64_t game_fns[] = {CREATE_FN, TAKE_FN, DROP_FN, QUEUE_FIND_FN, REQUEST_FREE_FN, REQUEST_DELETE_FN, ACTOR_DELETE_FN, SET_MTX_FN,
                                     AS_PLAY_FN, AS_FRAME_SET_FN};
 
@@ -126,7 +127,8 @@ enum {
     B_MATCHER = 0xc0,       /* {vtable, the request cell's address} */
     B_TEXT = 0xd0,          /* the name's bytes */
     B_GEAR = 0x120, B_GEAR_STRIDE = 0x50, /* two persistent name cells; native requests can outlive this frame */
-    B_SIZE = B_GEAR + 2 * B_GEAR_STRIDE,
+    B_OUTFIT = B_GEAR + 2 * B_GEAR_STRIDE,   /* three more, for the tunic, boots and mask pieces */
+    B_SIZE = B_OUTFIT + 3 * B_GEAR_STRIDE,
     SCRATCH_MTX = 0x00, SCRATCH_PLAY = 0x40, SCRATCH_NODE = 0x80, SCRATCH_SIZE = 0xc0,
     NAME_MAX_LEN = 63,
     ASK_MS = 20000,         /* a request not made after this long is cancelled */
@@ -154,6 +156,8 @@ typedef struct {
     uint8_t plays[COOP_POS_SLOTS];                  /* the actor's animation set has that node */
     uint8_t gear[2], gear_set[2];
     uint64_t gear_at[2];             /* bound asynchronous equip requests to at most one per 2 seconds per piece */
+    uint8_t outfit[3], outfit_set[3];   /* the tunic, boots and mask number last asked for (0: none), and whether that is known */
+    uint64_t outfit_at[3];              /* when each was asked: no second request before the backoff */
 } Puppet;
 
 enum { T_ACTOR, T_AT, T_ABS, T_SHADOW, T_GONE };
@@ -164,6 +168,7 @@ static struct {
     int show;               /* the switch: the other players are shown, and this game's place is sent at the full rate */
     int trace;
     int probe;              /* HOS_COOP_EQUIP_PROBE with the trace: log what an EquipmentUser holds, per kind and hand slot (a diagnostic) */
+    int outfit;             /* the tunic, boots and mask of a body are drawn (HOS_COOP_PLAYERS_OUTFIT, the routine that removes a piece is in the image) */
     int anim;               /* generated animation by default; environment is a diagnostic override */
     int gear;               /* native equipment routines available; still requires signed equipment permission */
     char actor_name[2][NAME_MAX_LEN + 1];   /* child and adult; never substitute one age for the other */
@@ -541,9 +546,10 @@ static uint64_t equipment_user(Ctx *c, uint64_t actor) {
     return rd_ok(eu, 0x13c4) && rd64(c, eu + 0x18) == actor ? eu : 0;
 }
 
-/* The local native link, not a peer-chosen address. Generation belongs to the holder, not the actor ID. */
-static uint64_t equipment_actor(Ctx *c, uint64_t eu, unsigned piece) {
-    const uint64_t link = eu + 0x20 + 0x18 * gear_slot[piece], holder = rd64(c, link + 8);
+/* The live piece in the equipment user's link record n (0 to 7 the hand slots, 8 to 20 the 13 armour links that follow them). The
+   local native link, not a peer-chosen address. Generation belongs to the holder, not the actor ID. */
+static uint64_t piece_at(Ctx *c, uint64_t eu, unsigned n) {
+    const uint64_t link = eu + 0x20 + 0x18 * n, holder = rd64(c, link + 8);
     const uint32_t generation = rd32(c, link + 16);
     if (!holder || generation == UINT32_MAX || !rd_ok(holder, 0x50) || rd32(c, holder + 0x48) != generation) return 0;
     const uint64_t actor = rd64(c, holder + 0x40);
@@ -551,6 +557,8 @@ static uint64_t equipment_actor(Ctx *c, uint64_t eu, unsigned piece) {
     const unsigned state = rd32(c, actor + A_STATE);
     return state >= 3 && state <= 6 ? actor : 0;
 }
+
+static uint64_t equipment_actor(Ctx *c, uint64_t eu, unsigned piece) { return piece_at(c, eu, gear_slot[piece]); }
 
 static void equipment_read(Ctx *c, uint64_t actor, CoopPos *me) {
     const uint64_t eu = equipment_user(c, actor);
@@ -618,19 +626,99 @@ static void equipment_probe(Ctx *c, uint64_t eu, const char *who) {
         }
         if (used + 200 > sizeof line) break;
     }
-    for (unsigned slot = 0; slot < 8 && used + 100 < sizeof line; slot++) {   /* the live links: a holder whose generation still matches */
-        const uint64_t link = eu + 0x20 + 0x18ull * slot, holder = rd64(c, link + 8);
-        const uint32_t generation = rd32(c, link + 16);
-        if (!holder || generation == UINT32_MAX || !rd_ok(holder, 0x50) || rd32(c, holder + 0x48) != generation) continue;
-        const uint64_t actor = rd64(c, holder + 0x40);
-        if (!rd_ok(actor, A_SIZE) || !text_at(rd64(c, actor + A_FILE), name, sizeof name)[0]) continue;
-        used += (size_t)snprintf(line + used, sizeof line - used, " slot %u %s (actor state %u);", slot, name, (unsigned)rd32(c, actor + A_STATE));
+    for (unsigned slot = 0; slot < 21 && used + 100 < sizeof line; slot++) {   /* the live links (hands 0 to 7, armour 8 to 20): a holder whose generation still matches */
+        const uint64_t actor = piece_at(c, eu, slot);
+        if (!actor || !text_at(rd64(c, actor + A_FILE), name, sizeof name)[0]) continue;
+        used += (size_t)snprintf(line + used, sizeof line - used, " %s %u %s (actor state %u);", slot < 8 ? "slot" : "armour link", slot < 8 ? slot : slot - 8, name,
+                                 (unsigned)rd32(c, actor + A_STATE));
     }
     for (size_t i = 0; i < used; i++) sum = (sum ^ (uint8_t)line[i]) * 1099511628211ull;
     uint64_t *seen = &last[!strcmp(who, "own")];
     if (sum == *seen) return;
     *seen = sum;
     hos_log("coop: equip probe (%s): eu %#llx:%s", who, (unsigned long long)eu, used ? line : " no kind holds a record");
+}
+
+/* ---- the outfit on a remote body (POS v4): its tunic, boots and mask, asked of its equipment user by kind. The game's own names of
+   the kinds (the table read from the image: Weapon 0, SubWeapon 1, ThirdWeapon 2, Sheath 3, Quiver 4, Bow 5, Shield 6, ArmorHead 7,
+   ArmorUpper 8, ArmorLower 9, ArmorHand 10, Tool 11, SubTool 12, Accessory1 to 4, Extra 17) make the tunic ArmorUpper, the boots
+   ArmorLower and the mask ArmorHead. A piece lives in one of 13 armour links, each of one kind (the game's table, in the
+   image: link 0 and 1 are ArmorUpper's, 2 ArmorLower's, 5 and 6 ArmorHead's); the game's own "no tunic" removes link 1. */
+static const unsigned outfit_kind[3] = {8, 9, 7};
+static const uint8_t armour_link_kind[13] = {8, 8, 9, 10, 3, 7, 7, 4, 13, 14, 15, 17, 16};
+static const unsigned outfit_link[3] = {1, 2, 5};   /* where a piece of each part is removed when none is seen (a request still waiting) */
+static const struct { const OutfitName *names; size_t n; } outfit_parts[3] = {
+    {outfit_tunics, sizeof outfit_tunics / sizeof outfit_tunics[0]}, {outfit_boots, sizeof outfit_boots / sizeof outfit_boots[0]},
+    {outfit_masks, sizeof outfit_masks / sizeof outfit_masks[0]}};
+
+/* The piece a body wears for a wire number: the game's own name, "" for none and for the Kokiri tunic (the body wears it: the game's
+   "no tunic" is that very name on ArmorUpper). Nothing outside the table is ever a name. */
+static const char *outfit_piece(unsigned part, unsigned id) {
+    if (!id || (part == OUTFIT_TUNIC && id == COOP_TUNIC_KOKIRI)) return "";
+    for (size_t i = 0; i < outfit_parts[part].n; i++)
+        if (outfit_parts[part].names[i].id == id) return outfit_parts[part].names[i].name;
+    return "";
+}
+
+/* Whether name is a piece this adapter asks for in part (a default head or any other piece the game gave the body is not). */
+static int outfit_ours(unsigned part, const char *name) {
+    for (size_t i = 0; i < outfit_parts[part].n; i++)
+        if (!strcmp(name, outfit_parts[part].names[i].name) && *outfit_piece(part, outfit_parts[part].names[i].id)) return 1;
+    return 0;
+}
+
+/* The live piece of this adapter's in the armour links of part's kind: its actor, its name in name, its link (0 to 12) in link. */
+static uint64_t outfit_find(Ctx *c, uint64_t eu, unsigned part, char *name, size_t cap, unsigned *link) {
+    for (unsigned n = 0; n < 13; n++) {
+        if (armour_link_kind[n] != outfit_kind[part]) continue;
+        const uint64_t actor = piece_at(c, eu, 8 + n);
+        if (actor && outfit_ours(part, text_at(rd64(c, actor + A_FILE), name, cap))) return *link = n, actor;
+    }
+    name[0] = 0;
+    return 0;
+}
+
+static void outfit_remove(Ctx *c, Puppet *p, uint64_t eu, unsigned part, unsigned link, const char *why) {
+    const Call remove = {.x = {eu, link, 0}};
+    game_call(c, OUTFIT_REMOVE_FN, &remove, NULL);
+    p->outfit[part] = 0, p->outfit_set[part] = 1;
+    if (P.trace) hos_log("coop: puppet: %s %s removed (armour link %u): %s", p->name, part == OUTFIT_TUNIC ? "tunic" : part == OUTFIT_BOOTS ? "boots" : "mask", link, why);
+}
+
+/* The outfit the member's pose says, on its body: each part is what its wire number names for this age within the equipment permission;
+   another of this adapter's pieces, or one no longer wanted, is removed first; a missing piece is asked for, no more than once in the backoff. */
+static void outfit_play(Ctx *c, Puppet *p, uint64_t eu, const CoopPos *at, int permitted, uint64_t now) {
+    if (!P.outfit) return;
+    const int adult = (at->flags & COOP_POS_ADULT) != 0;
+    const uint8_t wire[3] = {at->tunic, at->boots, at->mask};
+    for (unsigned part = 0; part < 3; part++) {
+        const uint8_t id = permitted && outfit_fits(part, wire[part], adult) ? wire[part] : 0;
+        const char *wanted = outfit_piece(part, id);
+        char name[NAME_MAX_LEN + 1];
+        unsigned link = 0;
+        const uint64_t item = outfit_find(c, eu, part, name, sizeof name, &link);
+        if (item && strcmp(name, wanted)) {   /* another of ours, or none wanted: it goes (a new one is asked for on a later frame) */
+            outfit_remove(c, p, eu, part, link, wanted[0] ? "another is wanted" : "none is wanted");
+            continue;
+        }
+        if (!wanted[0]) {
+            if (p->outfit_set[part] && p->outfit[part]) outfit_remove(c, p, eu, part, outfit_link[part], "a request still waiting is cancelled");
+            p->outfit[part] = 0, p->outfit_set[part] = 1;
+            continue;
+        }
+        if (item) {
+            p->outfit[part] = id, p->outfit_set[part] = 1;
+            continue;
+        }
+        if (p->outfit_set[part] && p->outfit[part] == id && now - p->outfit_at[part] < AGAIN_MS) continue;
+        const uint64_t cell = p->block + B_OUTFIT + part * B_GEAR_STRIDE, text = cell + 8;
+        memcpy(GP(text), wanted, strlen(wanted) + 1);
+        recomp_store64(c, cell, text);
+        const Call equip = {.x = {eu, outfit_kind[part], cell, 0, UINT32_MAX, 1, 0}};
+        const int requested = (int)(game_call(c, EQUIP_FN, &equip, NULL) & 1);
+        p->outfit[part] = id, p->outfit_set[part] = 1, p->outfit_at[part] = now;
+        if (P.trace) hos_log("coop: puppet: %s %s %s request: %s", p->name, part == OUTFIT_TUNIC ? "tunic" : part == OUTFIT_BOOTS ? "boots" : "mask", wanted, requested ? "taken" : "not taken");
+    }
 }
 
 static void equipment_play(Ctx *c, Puppet *p, const CoopPos *at, uint64_t now) {
@@ -673,6 +761,7 @@ static void equipment_play(Ctx *c, Puppet *p, const CoopPos *at, uint64_t now) {
             game_call(c, EQUIP_HAND_FN, &hand, NULL);
         }
     }
+    outfit_play(c, p, eu, at, permitted, now);
 }
 
 /* ---- a member's actor */
@@ -1164,6 +1253,9 @@ void hos_oot_coop_players_start(void) {
         P.anim = animate && hos_coop_players_assets();
         P.gear = a64_lookup(EQUIP_FN) && a64_lookup(EQUIP_STATE_FN) && a64_lookup(EQUIP_HAND_FN) && a64_lookup(EQUIP_REMOVE_FN);
         if (!P.gear) hos_log("coop: players: sword/shield display unavailable: native equipment routines are missing");
+        const char *outfit = getenv("HOS_COOP_PLAYERS_OUTFIT");
+        P.outfit = P.gear && a64_lookup(OUTFIT_REMOVE_FN) && (!outfit || !env_value_off(outfit));
+        if (P.gear && !P.outfit && !outfit) hos_log("coop: players: tunic, boots and mask display unavailable: the native routine that removes a piece is missing");
         if (animate && !P.anim)
             hos_log("coop: players: animation unavailable: using standing child/adult models of the correct age; the body assets "
                     "are loaded at start, when co-op is on then or coop_players is set (restart with co-op on), and rebuild local "

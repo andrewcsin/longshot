@@ -26,12 +26,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import switch_list  # noqa: E402
 
-# (env_line_allowed's own table and its two names of other shapes, before host/switches.def: these stay LOCAL)
+# (env_line_allowed's own table and its two names of other shapes, before host/switches.def: these stay LOCAL.
+# The table also had names the game no longer reads, so they are not listed: LONGSHOT_BUILDER_HOME since #13 (only the
+# builder's own scripts read it, and the game starts no builder), and the WebGPU renderer's RX_DUMP_WGSL,
+# RX_DUMP_SLOW_WGSL, RX_DUMP_TICS and RX_WGSL_OVERRIDE since #577 took that renderer out)
 REFUSED_BEFORE = {"HOS_AUDIO_DUMP", "HOS_AUDIO_WB_DUMP", "HOS_SHADER_DUMP", "HOS_FS_OVERLAY", "HOS_MODS",
                   "HOS_INPUT_LIVE", "HOS_INPUT_SCRIPT", "HOS_SAMPLE_ALL", "HOS_CHAIN", "HOS_WATCH",
-                  "LONGSHOT_BUILDER_HOME", "RX_VK_SHOTS", "RX_VK_SHOT_GO", "RX_VK_FRAMELOG", "RX_VK_HANG_DUMP",
+                  "RX_VK_SHOTS", "RX_VK_SHOT_GO", "RX_VK_FRAMELOG", "RX_VK_HANG_DUMP",
                   "RX_VK_DUMP", "RX_VK_DUMP_SPV", "RX_VK_DUMP_MESH_SPV", "RX_VK_DUMP_STAGES", "RX_VK_DUMP_FAILED",
-                  "RX_VK_IR", "RX_VK_MENU_SCRIPT", "RX_DUMP_WGSL", "RX_DUMP_SLOW_WGSL", "RX_DUMP_TICS", "RX_WGSL_OVERRIDE",
+                  "RX_VK_IR", "RX_VK_MENU_SCRIPT",
                   "RX_VK_FRAME_LOG", "HOS_PRESENT_TRACE", "HOS_CRASH_TEST"}
 CASES = [   # (name, value, taken from longshot_env.txt)
     ("RX_VK_NOOPT", "1", 1), ("RX_VK_PACE", "1", 1), ("HOS_WINDOW_SIZE", "1280x720", 1),

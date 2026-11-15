@@ -24,7 +24,7 @@ CALL = re.compile(r'\b(getenv|secure_getenv|env_on|env_int|env_float|menu_env_on
 LIT = re.compile(r'"((?:RX|HOS|LONGSHOT|EDEN|NVN)_[A-Z0-9_]+)"')
 LINE = re.compile(r'^SWITCH\((\w+), (FLAG|INT|FLOAT|TEXT|PATH|ANY), (GAME|LOCAL|SYSTEM), "([^"]*)", "((?:[^"\\]|\\.)*)"\)\s*$')
 # (the variables of the system and of the libraries the game reads, not switches of its own)
-SYSTEM = re.compile(r"^(XDG_\w+|TMPDIR|HOME|APPIMAGE|USERPROFILE|USERNAME|USER|WINDIR|WAYLAND_DISPLAY|DISPLAY|SDL_\w+|"
+SYSTEM = re.compile(r"^(XDG_\w+|TMPDIR|HOME|APPIMAGE|USERPROFILE|USERNAME|USER|WINDIR|WAYLAND_DISPLAY|GAMESCOPE_WAYLAND_DISPLAY|DISPLAY|SDL_\w+|"
                     r"LOCALAPPDATA|APPDATA|PATH|LANG|LC_\w+)$")
 
 

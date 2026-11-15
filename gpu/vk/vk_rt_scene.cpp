@@ -500,6 +500,8 @@ struct State {
     uint64_t st_carried = 0;  // (draws carried from the frame before)
     uint64_t st_mat[7]{};     // (materials: lit draws asked, known, no textures, held off, looked up, means asked, means taken)
     uint64_t st_reasons[R_COUNT]{};
+    uint64_t st_cascade_left[R_COUNT]{};              // (draws of the sun's cascades left out, by reason: casters the rays lack)
+    std::unordered_set<uint64_t> cascade_left_keys;   // (their programs, each said once)
     int64_t st_ns = 0, st_note_ns = 0;
     uint64_t st_note_frames = 0;
     uint64_t presents = 0;
@@ -1901,6 +1903,11 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         }
     }
     const auto leave = [&](Reason why) {
+        if (cascade && why != R_TAKEN && solid && !material_only) {   // (a caster the sun's rays will not meet: counted apart)
+            S.st_cascade_left[why]++;
+            if (S.cascade_left_keys.size() < 24 && S.cascade_left_keys.insert(p.key).second)
+                logf("vk: rt scene: a draw of a sun cascade is left out, next line:"), log_candidate(s, p, d, why);
+        }
         if (!solid || material_only || (cascade && why != R_TAKEN)) return;   // (counted by reason once, in the pre-pass)
         if (late) {   // (not counted: said in a logged frame)
             if (S.log_frame) logf("vk: rt scene log: late, next line:"), log_candidate(s, p, d, why);
@@ -3094,6 +3101,14 @@ void scene_present() {
         S.st_mesh = S.st_mesh_tris = S.st_mesh_cap = S.st_foliage = S.st_cards = S.st_cut = S.st_cut_built = S.st_mesh_kept = S.st_mesh_cascade = S.st_holes = 0;
         S.st_native_asked = S.st_native_dropped = 0;
         S.st_ns = S.st_note_ns = 0, S.st_note_frames = 0;
+        {
+            char casc[400] = "";
+            int cn = 0;
+            for (int i = 1; i < R_COUNT; i++)
+                if (S.st_cascade_left[i]) cn += snprintf(casc + cn, sizeof casc - cn, "%s%s %.1f", cn ? ", " : "", reason_names[i], S.st_cascade_left[i] / f);
+            logf("vk: rt scene: a frame, draws of the sun's cascades left out: %s", *casc ? casc : "none");
+        }
+        std::memset(S.st_cascade_left, 0, sizeof S.st_cascade_left);
         std::memset(S.st_reasons, 0, sizeof S.st_reasons);
     }
 }

@@ -408,6 +408,8 @@ F(vkCmdWriteTimestamp2, (VkCommandBuffer cb, VkPipelineStageFlags2 s, VkQueryPoo
 F(vkCmdResetQueryPool, (VkCommandBuffer cb, VkQueryPool p, uint32_t f, uint32_t n), handle(cb), handle(p), put(f), put(n);)
 F(vkCmdCopyQueryPoolResults, (VkCommandBuffer cb, VkQueryPool p, uint32_t f, uint32_t n, VkBuffer b, VkDeviceSize o, VkDeviceSize s,
   VkQueryResultFlags fl), handle(cb), handle(p), put(f), put(n), handle(b), put(o), put(s), put(fl);)
+F(vkCmdExecuteCommands, (VkCommandBuffer cb, uint32_t n, const VkCommandBuffer* s), handle(cb), put(n);
+  each(s, n, [](VkCommandBuffer v) { handle(v); });)   // (MeshBatch's segments: the handles, in order)
 
 static VkResult VKAPI_CALL fake_vkBeginCommandBuffer(VkCommandBuffer cb, const VkCommandBufferBeginInfo* bi) {
     Guard g_(cb, "vkBeginCommandBuffer", false);
@@ -764,6 +766,11 @@ static void frame() {
             default: vkCmdDrawMeshTasksIndirectCountEXT(cmd, H<VkBuffer>(0x9E02), 0, H<VkBuffer>(0x9E01), 12, 5, 12); break;
             }
             vkCmdEndQuery(cmd, H<VkQueryPool>(0x401), at);
+        }
+        {   // (MeshBatch's emit: a run of segments, their handles in a vector the next batch reuses)
+            VkCommandBuffer segs[3] = {H<VkCommandBuffer>(0x7A00 + pass), H<VkCommandBuffer>(0x7B00 + pass), H<VkCommandBuffer>(0x7C00 + pass)};
+            vkCmdExecuteCommands(cmd, 2 + pass % 2, segs);
+            if (g_mutate) poison(&segs);
         }
         {   // (a clear inside the pass: a rect and an attachment on the stack; the shader clear's own viewport and scissor)
             VkClearAttachment ca{VK_IMAGE_ASPECT_COLOR_BIT, 1, {}};

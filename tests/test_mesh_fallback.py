@@ -173,7 +173,9 @@ def main():
             "push_constants(cmd, p, nullptr, d.first_task);" not in draw or \
             "LoadWord(ctx, BufferWordAt(ctx, base, ctx.Const(1U)))" not in isbe:
         raise SystemExit("a task draw loses its direct or GPU-provided starting workgroup")
-    if "if (p.fallback && d.mesh && !fallback_record(cmd, p, d)) {" not in draw:
+    record = "const bool recorded = !(p.fallback && d.mesh) || fallback_record(cmd, p, d);"   # (MeshBatch's form)
+    at = draw.find(record)   # (draw is the whole file: the begin_pass after the record, in draw())
+    if at < 0 or draw.find("begin_pass(cmd, at);", at) < 0:
         raise SystemExit("the fallback dispatches do not run before the pass")
     # (MeshCountDraws: a single draw's command is the records' header, a count draw's are its maxDrawCount commands in the arena;
     # MeshProvoking: a program drawn through ProvokingFirst's rotation list, the same commands indexed, 20 bytes apart, in the same loop)

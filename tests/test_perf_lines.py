@@ -83,10 +83,13 @@ def check_source():
     before(end, "vkCmdEndRendering(cmd);", "perf_span_end(cmd);", "end_pass: the span ends before the pass")
     begin = function(draw, "void begin_pass(VkCommandBuffer cmd, const Targets& at, bool lead = false) {")
     said_before_end(begin, "TargetChange", "begin_pass")
-    before(begin, "perf_pass_begins(cmd, at);", "vkCmdBeginRendering(cmd, &ri);", "begin_pass: the pass is counted after it begins")
+    # (MeshBatch: rec, the command buffer the pass is recorded into: cmd, or a batch's first segment, whose rendering cmd begins later)
+    before(begin, "perf_pass_begins(rec, at);", "vkCmdBeginRendering(cmd, &ri);", "begin_pass: the pass is counted after it begins")
+    # (MeshCountDraws: a count draw's rewrite, and its end_pass, live in count_rewrite_records, which count_rewrite and the mesh
+    # fallback's count draws (fallback_record_count, its own pass end said MeshFallback first) both call)
     for start, reason in (("uint16_t draw_hazards(", "Hazard"), ("bool fallback_record(", "MeshFallback"),
-                          ("bool count_rewrite(VkCommandBuffer cmd,", "CountDraw"), ("void reactive_scene_draw(", "ReactiveCopy"),
-                          ("bool mesh_indirect_convert(", "MeshArgs")):
+                          ("bool fallback_record_count(", "MeshFallback"), ("bool count_rewrite_records(VkCommandBuffer cmd,", "CountDraw"),
+                          ("void reactive_scene_draw(", "ReactiveCopy"), ("bool mesh_indirect_convert(", "MeshArgs")):
         said_before_end(function(draw, start), reason, start.rstrip("("))
     d = function(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
     said_before_end(d, "Gathers", "draw's segment gathers")

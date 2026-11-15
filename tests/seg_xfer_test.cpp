@@ -588,6 +588,9 @@ uint64_t fallback_indirect_input = 0, fallback_payload_address = 0, fallback_rec
 VkBuffer fallback_draw_records = VK_NULL_HANDLE;
 uint64_t fallback_draw_offset = 0;   // (MeshCountDraws: the draw commands' place and number, and the pushed draw index)
 uint32_t fallback_draw_count = 1, fallback_draw_id = 0;
+FallbackBuffers* mesh_batch_slot = nullptr;   // (MeshBatch: no batch here: mesh_indirect_convert and fallback_record end the pass)
+bool mesh_batch_owed = false;
+bool mesh_batch_holds(VkCommandBuffer) { return false; }
 // (MeshProvoking: fallback_record's decision, vk_draw.cpp provoking_fallback: no rotation here, the records area as it is)
 struct FallbackRotation {
     VkBuffer list = VK_NULL_HANDLE;

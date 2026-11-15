@@ -73,7 +73,8 @@ STEPS = [  # draw(): hold depth, then hold colour only for a failed record whose
     "if (fallback_role == FallbackRole::DepthOnly && fallback_list_held(d.indirect)) {",
     "mesh_lost(kLostHeld);",   # (MeshCountDraws: counted for the mesh report, then left out)
     "SKIP_HERE();",
-    "if (p.fallback && d.mesh && !fallback_record(cmd, p, d)) {",
+    "const bool recorded = !(p.fallback && d.mesh) || fallback_record(cmd, p, d);",   # (MeshBatch: a member's set cleared after it)
+    "if (!recorded) {",
     "if (fallback_role == FallbackRole::Colour && p.compute_state.load(std::memory_order_acquire) == 1)",
     "fallback_list_hold(d.indirect, true);",
     "if (fallback_role == FallbackRole::Colour) fallback_list_hold(d.indirect, false);",

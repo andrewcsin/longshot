@@ -100,6 +100,7 @@
 #include "quad_draws.h"   // (IndirectQuads: the triangles a quad becomes)
 #include "widen8_scan.h"   // (Widen8: a pass's 8-bit indices widened by LS before it, MoltenVK only)
 #include "load_clear.h"   // (MacPerf #7: a pass's leading whole clears as its attachments' LOAD_OP_CLEAR, on MoltenVK: dev.policy.load_clear)
+#include "mesh_batch.h"   // (MeshBatch: on MoltenVK, a pass's mesh fallback draws in that pass, their dispatches first)
 
 #include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
 #include "shaders/clear_f_frag_spv.h"
@@ -812,6 +813,11 @@ struct RecordingRes {
     size_t ai = 0;                 // (the one in use)
     uint64_t arena_used = 0;       // (what the recording took of it)
     uint32_t arena_idle = 0;       // (recordings of the slot that stayed in the first arena)
+    // (MeshBatch: the secondary command buffers a batch of mesh fallback draws records its pass into, a segment each, from a pool of
+    // the slot's own, reset with the slot as its descriptor pool is: the slot's last submission is done)
+    VkCommandPool batch_pool = VK_NULL_HANDLE;
+    std::vector<VkCommandBuffer> batch_cbs;
+    size_t batch_used = 0;
 };
 // (a recording's first stream: one for each of the kRecordings slots. RX_VK_STREAM_MB=<n>: that size, 1 by default; a recording
 // that needs more is given a bigger stream for the rest of it; the most a recording used is logged: "the recording streams".
@@ -5965,6 +5971,7 @@ struct Pushed {
     std::vector<uint32_t> at;
 };
 TLS_OBJECT(pushed, std::array<Pushed, 2>)   // [graphics, compute]
+thread_local VkDescriptorSet last_desc_set = VK_NULL_HANDLE;   // (the set a draw last bound at the graphics bind point: MeshBatch's desc_carry)
 } // namespace
 std::string state_list_snapshot(bool* present) { return state_list_bytes(present); }   // (vk_draw.h: the menu's)
 bool uniform_snapshot_on() {   // (vk_internal.h: ub_snapshot_wanted's answer for vk_memory.cpp's guard)
@@ -6465,6 +6472,7 @@ bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program
     }
     vkUpdateDescriptorSets(dev.device, (uint32_t)wr.writes.size(), wr.writes.data(), 0, nullptr);
     vkCmdBindDescriptorSets(cmd, bp, p.layout, 0, 1, &set, 0, nullptr);
+    if (bp == VK_PIPELINE_BIND_POINT_GRAPHICS) last_desc_set = set;
     return true;
 }
 
@@ -6812,6 +6820,185 @@ struct IndexBind {
 };
 int64_t st_desc_reused;
 
+// ---- (longshot, MeshBatch: mesh_batch.h) on MoltenVK, a pass's mesh fallback draws drawn in that pass, their dispatches first. The open
+// batch's pass is recorded into secondary command buffers, a segment a member (MeshBatchPass::segs), and emitted into the primary as it
+// ends (end_pass: mesh_batch_emit); its members' argument conversions and dispatches go into the primary before it ----
+struct MeshBatchPass {
+    mesh_batch::State st;
+    VkCommandBuffer primary = VK_NULL_HANDLE;   // (the recording's command buffer: the members' dispatches, then the pass)
+    std::vector<VkCommandBuffer> segs;          // (the segments in order; the last is being recorded)
+    VkRenderingAttachmentInfo ca[8]{}, da{};
+    VkRenderingInfo ri{};                       // (the pass's attachments as begin_pass made them: its rendering, begun at the emission)
+    VkFormat cf[8]{};
+    VkCommandBufferInheritanceRenderingInfo inh{};   // (what each segment continues: those attachments' formats and samples)
+    perf_lines::Shape shape{};                  // (RX_VK_GPU_TIMELINE=2: the pass's span, begun at the emission)
+};
+TLS_OBJECT(mesh_bp, MeshBatchPass)   // (the thread's batch: vectors inside, so made on first use, as test_tls_objects asks)
+thread_local bool mesh_batch_opens = false;   // (draw(): its fallback draw's dispatches are recorded, and its begin_pass may open a batch)
+// (a pass end the replay without batching makes at this draw, for its argument conversion or its dispatches, not made because they went
+// before the open batch's pass: made at the draw's end unless the draw joined (its segment's virtual split is that end) or the pass ended)
+thread_local bool mesh_batch_owed = false;
+struct MeshBatchOwed {   // (the draw's, on every way out of it)
+    ~MeshBatchOwed() {
+        if (!mesh_batch_owed) return;
+        mesh_batch_owed = false;
+        if (!mesh_bp().st.open) return;
+        perf_lines::why(perf_lines::PassEnd::MeshFallback);
+        end_pass(mesh_bp().primary);
+    }
+};
+struct MeshBatchTally {   // (draw_mesh_batch_report)
+    std::atomic<int64_t> batches{0}, members{0}, splits{0}, slots{0}, slot_mb{0};
+    std::atomic<int64_t> refused[mesh_batch::kRefusals]{};
+};
+MeshBatchTally mesh_batch_tally;
+bool desc_carry(VkCommandBuffer to, bool record);   // (below: the graphics descriptors a draw may keep, bound again in another command buffer)
+void draw_binds_carry(VkCommandBuffer to);          // (below: what the old command buffer had bound, forgotten or bound again in `to`)
+
+/// RX_VK_MESH_BATCH, read once: the members a batch may hold (0: off)
+int mesh_batch_members() {
+    static const int n = [] {
+        bool bad = false;
+        const char* e = getenv("RX_VK_MESH_BATCH");
+        const int v = mesh_batch::parse_members(e, &bad);
+        if (bad) logf("vk: RX_VK_MESH_BATCH=%s is not 0 or a number from 2 to %d: ignored", e, mesh_batch::kMostMembers);
+        return v;
+    }();
+    return n;
+}
+/// Whether this recording thread batches now: on MoltenVK alone (KosmicKrisp and every other driver never), with RX_VK_MESH_BATCH not 0 or
+/// the bench's B arm asking for it (RX_VK_BENCH_AB=mesh_batch), the replay recording its own command buffers in order (no recorder
+/// thread, no parallel replay), and none of the tools that record work around a pass (dumps, probes, draw statistics, a pass a draw)
+bool mesh_batch_on() {
+    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return false;
+    if (!mesh_batch_members() && !perf_lines::bench_b("mesh_batch")) return false;
+    static const bool tools = probe_on() || getenv("RX_VK_DRAW_STATS") || env_on("RX_VK_BARRIER_EVERY_DRAW");
+    return !tools && !dump_on() && !rec::on() && !par_active.load(std::memory_order_relaxed);
+}
+/// The members a batch may hold (the bench's B arm with RX_VK_MESH_BATCH=0: the default)
+int mesh_batch_most() {
+    const int n = mesh_batch_members();
+    return n ? n : mesh_batch::kMembers;
+}
+/// The command buffer a draw or a clear in the open pass records into: the batch's segment where cmd is its primary
+VkCommandBuffer mesh_batch_cmd(VkCommandBuffer cmd) {
+    const MeshBatchPass& b = mesh_bp();
+    return b.st.open && cmd == b.primary ? b.segs.back() : cmd;
+}
+/// Whether a fallback draw's argument conversion may be recorded into cmd before the open batch's pass, which then stays open: cmd is its
+/// primary and no draw of the pass may write memory (the game's records the conversion reads)
+bool mesh_batch_holds(VkCommandBuffer cmd) {
+    const MeshBatchPass& b = mesh_bp();
+    return b.st.holds() && cmd == b.primary;
+}
+/// A segment begun and made the one recorded: a secondary command buffer of the recording slot's pool, continuing the pass's rendering
+/// (false: none could be had)
+bool mesh_batch_segment_begin() {
+    RecordingRes& r = *cur;
+    if (!r.batch_pool) {
+        VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        pi.queueFamilyIndex = dev.queue_family;
+        pi.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+        if (vkCreateCommandPool(dev.device, &pi, nullptr, &r.batch_pool) != VK_SUCCESS) {
+            r.batch_pool = VK_NULL_HANDLE;
+            return false;
+        }
+    }
+    if (r.batch_used == r.batch_cbs.size()) {
+        VkCommandBuffer more[8]{};
+        VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        ai.commandPool = r.batch_pool, ai.level = VK_COMMAND_BUFFER_LEVEL_SECONDARY, ai.commandBufferCount = 8;
+        if (vkAllocateCommandBuffers(dev.device, &ai, more) != VK_SUCCESS) return false;
+        r.batch_cbs.insert(r.batch_cbs.end(), more, more + 8);
+    }
+    const VkCommandBuffer cb = r.batch_cbs[r.batch_used];
+    VkCommandBufferInheritanceInfo ii{VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO};
+    ii.pNext = &mesh_bp().inh;
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT | VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;
+    bi.pInheritanceInfo = &ii;
+    if (vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) return false;
+    r.batch_used++;
+    std::vector<VkCommandBuffer>& segs = mesh_bp().segs;
+    if (!segs.empty()) vkEndCommandBuffer(segs.back());   // (the segment before it is complete)
+    segs.push_back(cb);
+    draw_binds_carry(cb);   // (a secondary command buffer begins with nothing bound)
+    return true;
+}
+/// begin_pass: a batch opened on cmd for the fallback draw whose dispatches draw() just recorded (mesh_batch_opens), ri kept for the
+/// emission and its first segment begun. False: an ordinary pass (BC targets' block images and passes with no attachment are not batched)
+bool mesh_batch_open(VkCommandBuffer cmd, const Targets& at, const VkRenderingInfo& ri) {
+    if (!mesh_batch_opens || cmd != rec_cmd || !cur || at.has_block_images || (!at.n && !at.depth) || !mesh_batch_on() ||
+        !desc_carry(VK_NULL_HANDLE, false))
+        return false;
+    MeshBatchPass& b = mesh_bp();
+    for (int i = 0; i < 8; i++) {
+        b.ca[i] = i < (int)ri.colorAttachmentCount ? ri.pColorAttachments[i] : VkRenderingAttachmentInfo{};
+        b.cf[i] = i < at.n && at.color_view[i] ? at.color_format[i] : VK_FORMAT_UNDEFINED;
+    }
+    b.da = ri.pDepthAttachment ? *ri.pDepthAttachment : ri.pStencilAttachment ? *ri.pStencilAttachment : VkRenderingAttachmentInfo{};
+    b.ri = ri;
+    b.ri.flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT;
+    b.ri.pColorAttachments = b.ca;
+    b.ri.pDepthAttachment = ri.pDepthAttachment ? &b.da : nullptr;
+    b.ri.pStencilAttachment = ri.pStencilAttachment ? &b.da : nullptr;
+    b.inh = VkCommandBufferInheritanceRenderingInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO};
+    b.inh.colorAttachmentCount = (uint32_t)at.n;
+    b.inh.pColorAttachmentFormats = b.cf;
+    b.inh.depthAttachmentFormat = ri.pDepthAttachment ? at.depth_format : VK_FORMAT_UNDEFINED;
+    b.inh.stencilAttachmentFormat = ri.pStencilAttachment ? at.depth_format : VK_FORMAT_UNDEFINED;
+    b.inh.rasterizationSamples = at.samples;
+    b.primary = cmd;
+    b.segs.clear();
+    if (!mesh_batch_segment_begin()) return false;
+    b.shape = perf_lines::Shape{};
+    b.shape.w = at.width, b.shape.h = at.height, b.shape.format = (uint32_t)(at.n ? at.color_format[0] : at.depth_format);
+    b.shape.colors = (uint8_t)at.n, b.shape.depth = at.depth != nullptr;
+    b.st.begin();
+    mesh_batch_tally.batches++, mesh_batch_tally.members++;
+    return true;
+}
+/// end_pass: the open batch's pass into its primary, whose rendering begins only now: each run of segments (mesh_batch::State::runs)
+/// its own rendering with those segments executed in it, a run after the first after a full barrier, as the replay's own pass after
+/// work begins (pass_start_barrier). The last run's rendering is left for end_pass to end (and what draws find bound, carried into the
+/// primary after it: draw_binds_carry). Returns the primary, whatever command buffer end_pass was given (the primary or a segment)
+VkCommandBuffer mesh_batch_emit() {
+    MeshBatchPass& b = mesh_bp();
+    const VkCommandBuffer cmd = b.primary;
+    vkEndCommandBuffer(b.segs.back());   // (the earlier segments were ended as the next began)
+    if (perf_timeline_on()) [[unlikely]] {   // (PerfInstr T1: the span of the batch's emitted passes, labelled with its first program)
+        perf_span_begin(cmd, b.shape);
+        perf_span_prog(cmd, pass().first_prog);
+    }
+    gprof_begin(cmd);
+    bool first = true;
+    b.st.runs([&](size_t from, size_t to) {
+        if (!first) {
+            vkCmdEndRendering(cmd);
+            full_barrier(cmd, "barrier (pass start)");
+            st_passes++;
+        }
+        first = false;
+        vkCmdBeginRendering(cmd, &b.ri);
+        vkCmdExecuteCommands(cmd, (uint32_t)(to - from), b.segs.data() + from);
+    });
+    mesh_batch_tally.splits += b.st.splits();
+    b.st.close(), b.segs.clear();
+    return cmd;
+}
+/// draw_begin_recording: the slot's segments back to their pool, its last submission done. No batch is open here: a recording ends its
+/// pass, and with it the batch, before it is submitted
+void mesh_batch_recording_begun(RecordingRes& r) {
+    if (r.batch_pool) vkResetCommandPool(dev.device, r.batch_pool, 0);
+    r.batch_used = 0;
+    MeshBatchPass& b = mesh_bp();
+    if (b.st.open) {
+        logf_at(log_error, "vk: mesh batch: a batch left open at a recording's begin (%zu segments): not drawn", b.segs.size());
+        b.st.close(), b.segs.clear();
+    }
+    mesh_batch_owed = false;
+}
+
 thread_local uint64_t targets_serial = ~0ull;   // (the state's render targets resolved once per NOP_SET_RT)
 thread_local Targets cached_targets;
 
@@ -7014,16 +7201,19 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, bool lead = false, VkIma
         ps.lead.fold_depth_stencil((depth_clear_aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0,
                                    (depth_clear_aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0, depth_clear_val.depth,
                                    depth_clear_val.stencil);
-    if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_pass_begins(cmd, at);
-    gprof_begin(cmd);
+    const VkRenderingInfo ri = ps.lead.info();
+    // (MeshBatch: the fallback draw's pass opened in a segment, its rendering begun in cmd at the emission. The span and the gprof pass
+    // asked of the segment are none (neither knows it): mesh_batch_emit begins them in cmd)
+    const VkCommandBuffer rec = mesh_batch_open(cmd, at, ri) ? mesh_bp().segs.back() : cmd;
+    if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_pass_begins(rec, at);
+    gprof_begin(rec);
     ps.draws = 0, ps.format0 = at.n ? at.color_format[0] : at.depth_format;
     ps.wm_or = 0, ps.wm_n = 0;
     ps.clears = 0, ps.first_prog = 0;
     ps.sampled.clear(), ps.sampled_targets = 0, ps.written = 0;
     if (lead) {   // (its vkCmdBeginRendering when something other than a leading whole clear comes: pass_settle)
         ps.lead.held = true, ps.lead_cmd = cmd;
-    } else {
-        const VkRenderingInfo ri = ps.lead.info();
+    } else if (rec == cmd) {
         vkCmdBeginRendering(cmd, &ri);
     }
     ps.open = true;
@@ -7102,6 +7292,83 @@ bool desc_slots_kept(const DescBound& k, uint64_t reg_gen) {
     for (const uint64_t e : k.fp)
         if (texture_slot_version((int)(e & 0xFFFFF)) != (uint32_t)(e >> 20)) return false;
     return true;
+}
+/// (MeshBatch) The graphics descriptors the last draw bound, as bind_descriptors kept them (bound().desc: what a draw whose same_desc
+/// holds keeps), bound again in `to` (record), or only asked whether they can be. Pushed again from the words bind_descriptors kept of
+/// the push (each write's type and binding, then each descriptor's buffer, offset and range, sampler and view, or texel view; images in
+/// the general layout, as every write's are), or the set bound again. True also when nothing is kept (bound().desc.valid off)
+bool desc_carry(VkCommandBuffer to, bool record) {
+    CmdBound& cb = bound();
+    if (!cb.desc.valid || !cb.desc.prog) return true;
+    const Program& p = *cb.desc.prog;
+    if (!p.push) {
+        if (!last_desc_set) return false;
+        if (record) vkCmdBindDescriptorSets(to, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, 0, 1, &last_desc_set, 0, nullptr);
+        return true;
+    }
+    Pushed& g = pushed()[0];
+    if (g.layout != p.layout || !g.n || g.at.size() != g.n) return false;
+    const auto span = [&](size_t i, const uint64_t*& b, const uint64_t*& e) {
+        b = g.words.data() + g.at[i], e = g.words.data() + (i + 1 < g.n ? g.at[i + 1] : g.words.size());
+    };
+    const auto per = [](VkDescriptorType t) -> size_t {
+        switch (t) {
+        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER: case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
+        case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC: return 3;
+        case VK_DESCRIPTOR_TYPE_SAMPLER: case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+        case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: return 2;
+        case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER: case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER: return 1;
+        default: return 0;
+        }
+    };
+    size_t nb = 0, ni = 0, nv = 0;
+    for (size_t i = 0; i < g.n; i++) {
+        const uint64_t *b, *e;
+        span(i, b, e);
+        const size_t k = b < e ? per((VkDescriptorType)(*b >> 32)) : 0;
+        if (!k || (size_t)(e - b - 1) % k) return false;
+        (k == 3 ? nb : k == 2 ? ni : nv) += (size_t)(e - b - 1) / k;
+    }
+    if (!record) return true;
+    static thread_local std::vector<VkWriteDescriptorSet> w;
+    static thread_local std::vector<VkDescriptorBufferInfo> bufs;
+    static thread_local std::vector<VkDescriptorImageInfo> imgs;
+    static thread_local std::vector<VkBufferView> views;
+    w.assign(g.n, VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET});
+    bufs.clear(), imgs.clear(), views.clear();
+    bufs.reserve(nb), imgs.reserve(ni), views.reserve(nv);   // (no reallocation below: the writes point into them)
+    for (size_t i = 0; i < g.n; i++) {
+        const uint64_t *b, *e;
+        span(i, b, e);
+        const VkDescriptorType t = (VkDescriptorType)(*b >> 32);
+        const size_t k = per(t), count = (size_t)(e - b - 1) / k;
+        w[i].dstBinding = (uint32_t)*b, w[i].descriptorType = t, w[i].descriptorCount = (uint32_t)count;
+        const uint64_t* q = b + 1;
+        if (k == 3) w[i].pBufferInfo = bufs.data() + bufs.size();
+        else if (k == 2) w[i].pImageInfo = imgs.data() + imgs.size();
+        else w[i].pTexelBufferView = views.data() + views.size();
+        for (size_t j = 0; j < count; j++, q += k) {
+            if (k == 3) bufs.push_back({(VkBuffer)(uintptr_t)q[0], q[1], q[2]});
+            else if (k == 2) imgs.push_back({(VkSampler)(uintptr_t)q[0], (VkImageView)(uintptr_t)q[1], VK_IMAGE_LAYOUT_GENERAL});
+            else views.push_back((VkBufferView)(uintptr_t)q[0]);
+        }
+    }
+    vkCmdPushDescriptorSetKHR(to, VK_PIPELINE_BIND_POINT_GRAPHICS, g.layout, 0, (uint32_t)g.n, w.data());
+    g.cmd = to;   // (the next draw's changes go to it as deltas)
+    return true;
+}
+/// (MeshBatch) The command buffer draws record into changed (a segment begun; the batch's segments executed in its primary): what the
+/// old one had bound is not in the new one. The pipeline, dynamic state, vertex streams and index buffer are forgotten (draw() binds them
+/// again after its begin_pass, where it asks); the compute bind point's pushes too (bound again in full); the graphics descriptors are
+/// bound again in `to` (desc_carry), since a draw keeping them decided so before its pass began. Where they could not be (never, once
+/// mesh_batch_open and mesh_batch_join have asked desc_carry), none is kept
+void draw_binds_carry(VkCommandBuffer to) {
+    CmdBound& cb = bound();
+    cb.dyn_valid = false, cb.vb_valid = false, cb.pipeline = VK_NULL_HANDLE;
+    cb.vertex_set.on = false, cb.ib.on = false;
+    pushed()[1].cmd = VK_NULL_HANDLE;
+    if (!desc_carry(to, true)) cb.desc.valid = false, pushed()[0].cmd = VK_NULL_HANDLE;
+    else if (!cb.desc.valid) pushed()[0].cmd = VK_NULL_HANDLE;
 }
 /// wm_sig: what the draw's program makes of the write masks (program_wm_sig)
 int dyn_pack(const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool mesh, uint64_t wm_sig, float* fp, uint32_t* up,
@@ -7716,7 +7983,9 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
                                     ? lead_why(at, load_clear::color_value(at.color_format[index], value))
                                     : load_clear::Why::Value;
     begin_pass(cmd, at, why == load_clear::Why::Folded);
+    cmd = mesh_batch_cmd(cmd);   // (MeshBatch: in the open batch's segment)
     if (!rect.extent.width || !rect.extent.height) return;
+    mesh_bp().st.draw(0, (uint16_t)(1u << index), false);   // (MeshBatch: a write of an attachment the segments before sampled: mesh_batch.h)
     st_clears++, pass().clears++;
     if (perf_lines::lines()) [[unlikely]]
         perf_cleared(index, rect, lw, lh, mask == 0xF, at.color_format[index], at.samples, at.color[index], why);
@@ -7785,6 +8054,8 @@ void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool dep
         begin_pass(cmd, at, false, aspect, val);   // (a whole clear that opens the pass: the depth's and/or the stencil's load op)
     } else {
         begin_pass(cmd, at, why == load_clear::Why::Folded);
+        cmd = mesh_batch_cmd(cmd);   // (MeshBatch: in the open batch's segment)
+        mesh_bp().st.draw(0, 1u << 8, false);   // (MeshBatch: a write of an attachment the segments before sampled: mesh_batch.h)
         if (folded) {   // (their LOAD_OP_CLEAR: the pass's vkCmdBeginRendering is held, pass_settle)
             pass().lead.fold_depth_stencil((aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0, (aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0, d,
                                            stencil & 0xFF);
@@ -7937,6 +8208,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     r.c1_at.reset();   // (its array kept: emptied at every recording's start, it fills again to about the same size)
     static std::atomic<uint64_t> ub_snap_epochs{0};   // (every recording a number of its own: ub_snap_slot gives out only its copies)
     r.ub_snap_epoch = ++ub_snap_epochs;   // (the uniform copies of the slot's last recording are no longer given out)
+    mesh_batch_recording_begun(r);   // (MeshBatch: the slot's segments back to their pool)
     cur = &r;
     pass() = Pass{};
     work_since_barrier = false;
@@ -8228,7 +8500,12 @@ void end_pass(VkCommandBuffer cmd) {
     if (perf_lines::lines()) [[unlikely]] perf_lines::pass_end(ps.open);   // (PerfInstr L1, L2, L3, L6: why it ends, before the open check)
     if (!ps.open) return;
     pass_settle(ps);   // (MacPerf #7: a pass of leading whole clears only begins, with them as its load ops, and ends)
+    mesh_batch_owed = false;   // (MeshBatch: the pass end this draw owed is this one)
+    // (MeshBatch: a batch's pass emitted into its primary first; then the rendering ended there, and what the segments had bound carried)
+    const bool batch = mesh_bp().st.open;
+    if (batch) cmd = mesh_batch_emit();
     vkCmdEndRendering(cmd);
+    if (batch) draw_binds_carry(cmd);
     ps.open = false;
     ps.depth_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (perf_timeline_on()) [[unlikely]] perf_span_end(cmd);   // (PerfInstr T1, RX_VK_GPU_TIMELINE=2: the pass's end on the GPU)
@@ -9363,8 +9640,12 @@ bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
     if (!mesh_ring_slot(n, &off, &start)) return false;
     st_mc[kMcOne].fetch_add(1, std::memory_order_relaxed);
     if (!dev.mesh_shader) st_mc[kMcFallback].fetch_add(1, std::memory_order_relaxed);
-    perf_lines::why(perf_lines::PassEnd::MeshArgs);
-    end_pass(cmd);
+    if (!mesh_batch_holds(cmd)) {   // (MeshBatch: before the open batch's pass, where no draw of it may write the records read here)
+        perf_lines::why(perf_lines::PassEnd::MeshArgs);
+        end_pass(cmd);
+    } else {
+        mesh_batch_owed = true;
+    }
     GprofSpan gp(cmd, "meshconv (an indirect mesh draw's arguments -> {count, 1, 1}, with its barriers)");   // (RX_VK_PASS_TIMING)
     thread_local std::vector<VkBufferCopy> regions;
     if (args) {
@@ -9650,6 +9931,30 @@ uint64_t mesh_area_need() {
 }
 } // namespace
 
+void draw_mesh_batch_report(const char* when, double frames) {
+    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK || !dev.mesh_fallback) return;
+    const MeshBatchTally& t = mesh_batch_tally;
+    const int64_t batches = t.batches.load(), members = t.members.load(), splits = t.splits.load();
+    if (!mesh_batch_members() && !batches) return;   // (off, and the bench's B arm never ran)
+    static int64_t l_batches, l_members, l_splits, l_refused[mesh_batch::kRefusals];
+    std::string refused;
+    for (int i = 1; i < mesh_batch::kRefusals; i++) {
+        const int64_t n = t.refused[i].load();
+        if (n != l_refused[i]) {
+            char c[96];
+            snprintf(c, sizeof c, "%s%s %.1f", refused.empty() ? "" : ", ", mesh_batch::refuse_name((mesh_batch::Refuse)i), (n - l_refused[i]) / frames);
+            refused += c;
+        }
+        l_refused[i] = n;
+    }
+    const double b = (batches - l_batches) / frames, m = (members - l_members) / frames, r = (splits - l_splits) / frames;
+    logf("vk: mesh batch (RX_VK_MESH_BATCH=%d, %s): %.1f batches a frame of %.1f fallback draws (%.1f joined one, their dispatches before "
+         "its pass), %.1f segments a pass of their own: %.1f pass ends saved a frame; refused to join: %s; records sets %lld (%lld MB); so "
+         "far %lld batches, %lld draws in them", mesh_batch_members(), when, b, m, m - b, r, m - b - r, refused.empty() ? "none" : refused.c_str(),
+         (long long)t.slots.load(), (long long)t.slot_mb.load(), (long long)batches, (long long)members);
+    l_batches = batches, l_members = members, l_splits = splits;
+}
+
 void draw_mesh_report(const char* when, double frames) {
     using namespace Shader::Backend::SPIRV;
     const MeshTally& t = mesh_tally;
@@ -9892,6 +10197,102 @@ bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
     sets.push_back(f);
     out = &sets.back();
     return true;
+}
+
+// ---- (MeshBatch: mesh_batch.h) a member's records set: a records buffer of its own, the size of the set it would draw from without
+// batching (so the same records area, header area word and rotation decision: provoking_fallback), with that set's payload buffer, which
+// its own mesh dispatch reads before the next member's task dispatch writes it (full barriers between). The first member draws from
+// the set itself ----
+struct BatchRecords {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VmaAllocation mem = nullptr;
+    uint64_t address = 0, bytes = 0;
+};
+TLS_OBJECT(batch_records, std::vector<BatchRecords>)   // (made as runs need them and kept: a recording made before may still read them)
+thread_local FallbackBuffers mesh_batch_set;           // (the joining member's: its set with the member's records buffer)
+thread_local FallbackBuffers* mesh_batch_slot = nullptr;   // (draw() to fallback_record: the joining member's set; null: none)
+
+/// Member j's records buffer (j >= 1) of `bytes`: the j-th of that size this thread made, made within the renderer's allowance (as the
+/// records area grows: mesh_area::affordable over vram_usage). Null: not affordable, or not made
+bool batch_records_of(int j, uint64_t bytes, BatchRecords& out) {
+    auto& all = batch_records();
+    int seen = 0;
+    for (const BatchRecords& r : all)
+        if (r.bytes == bytes && ++seen == j) return out = r, true;
+    for (; seen < j; seen++) {
+        uint64_t used = 0, allowed = 0;
+        if (!vram_usage(&used, &allowed) || !mesh_area::affordable(bytes, used, allowed)) return false;
+        BatchRecords r;
+        void* mapped = nullptr;
+        const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                         VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                                         VK_BUFFER_USAGE_TRANSFER_SRC_BIT;   // (as fallback_buffers_of's records)
+        if (!create_buffer(bytes, usage, false, r.buffer, r.mem, &mapped)) return false;
+        r.address = fallback_buffer_address(r.buffer), r.bytes = bytes;
+        if (!r.address) {
+            destroy_buffer(r.buffer, r.mem);
+            return false;
+        }
+        all.push_back(r);
+        const int64_t n = ++mesh_batch_tally.slots;
+        mesh_batch_tally.slot_mb += (int64_t)(bytes >> 20);
+        if (n <= 16)
+            logf("vk: mesh batch: a records set of %llu MB for a batch's member %d (%lld made, %lld MB; %llu MB of the GPU's memory in use, "
+                 "%llu MB allowed)", (unsigned long long)(bytes >> 20), j, (long long)n, (long long)mesh_batch_tally.slot_mb.load(),
+                 (unsigned long long)(used >> 20), (unsigned long long)(allowed >> 20));
+    }
+    return out = all.back(), true;
+}
+/// The attachments of at that the draw's descriptors sample or load as images, in any of its stages (gfx_sampled: rendered textures and
+/// storage images): colour i bit i, depth bit 8, as Pass::written
+uint16_t attachments_sampled(const Targets& at) {
+    uint16_t bits = 0;
+    for (const Texture* t : gfx_sampled()) {
+        for (int i = 0; i < at.n; i++)
+            if (at.color[i] == t) bits |= (uint16_t)(1u << i);
+        if (at.depth == t) bits |= 1u << 8;
+    }
+    return bits;
+}
+/// draw(): whether the fallback draw of p on at joins the open batch (mesh_batch::State::join; writes: its program may write memory; its
+/// graphics descriptors as the last draw left them can be carried into its segment; a records set). On yes mesh_batch_slot is its set:
+/// fallback_record records its argument conversion and dispatches into the primary, before the pass, into it. Refusals are counted
+/// (draw_mesh_batch_report)
+bool mesh_batch_join(VkCommandBuffer cmd, const Program& p, const Targets& at, bool writes) {
+    using mesh_batch::Refuse;
+    MeshBatchPass& b = mesh_bp();
+    const Pass& ps = pass();
+    bool same = ps.open && ps.depth == at.depth_view && ps.n == at.n && ps.width == at.width && ps.height == at.height;
+    for (int i = 0; i < at.n && same; i++) same = ps.color[i] == at.color_view[i];
+    Refuse why = cmd != b.primary ? Refuse::Recording : b.st.join(same, writes, attachments_sampled(at), mesh_batch_most());
+    if (why == Refuse::None && !desc_carry(VK_NULL_HANDLE, false)) why = Refuse::Recording;
+    FallbackBuffers* f = nullptr;
+    BatchRecords r;
+    if (why == Refuse::None && (!fallback_buffers_of(p, f) || !batch_records_of(b.st.members, f->records_bytes, r))) why = Refuse::Slot;
+    if (why != Refuse::None) {
+        mesh_batch_tally.refused[(int)why]++;
+        return false;
+    }
+    mesh_batch_set = *f;
+    mesh_batch_set.records = r.buffer, mesh_batch_set.records_mem = r.mem, mesh_batch_set.records_address = r.address;
+    mesh_batch_slot = &mesh_batch_set;
+    return true;
+}
+/// draw(): the joined member's dispatches are recorded (fallback_record); its draw begins a segment: a virtual split (State::split), the
+/// pass's hazard state from nothing, as begin_pass leaves it (draw_hazards then decides as it would without batching). No segment to be
+/// had: the pass ends (it is emitted after the member's dispatches; its draw opens a pass after)
+void mesh_batch_member(VkCommandBuffer cmd) {
+    Pass& ps = pass();
+    if (!mesh_batch_segment_begin()) {
+        perf_lines::why(perf_lines::PassEnd::MeshFallback);
+        end_pass(cmd);
+        return;
+    }
+    mesh_bp().st.split();
+    mesh_batch_owed = false;   // (the virtual split is the pass end its conversion and dispatches made without batching)
+    ps.draws = 0;
+    ps.sampled.clear(), ps.sampled_targets = 0, ps.written = 0;
+    mesh_batch_tally.members++;
 }
 
 bool fallback_compute_pipelines(Program& p) {
@@ -10170,7 +10571,12 @@ bool fallback_record_count(VkCommandBuffer cmd, Program& p, const DrawArgs& d, F
     }
     for (int k = 0; k < (p.fallback_task ? 2 : 1); k++)
         if (stages[k] >= p.fallback_compute.size() || !p.fallback_compute[stages[k]]) return refused(kLostRefused, "a compute stage missing");
-    end_pass(cmd);
+    if (!mesh_batch_slot) {   // (MeshBatch: a member's dispatches go before the open batch's pass, which stays open)
+        perf_lines::why(perf_lines::PassEnd::MeshFallback);
+        end_pass(cmd);
+    } else {
+        mesh_batch_owed = true;
+    }
     full_barrier(cmd);   // (the shared pair: the last fallback draw on it, of any program of this thread, has read it)
     if (gathered) seg_gather(cmd, *pieces, gathered, 0);
     const uint64_t census = mesh_census_row(p);
@@ -10234,8 +10640,8 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
         mesh_lost(kLostDescriptors);
         return false;
     }
-    FallbackBuffers* f = nullptr;
-    if (!fallback_buffers_of(p, f)) return mesh_lost(kLostBuffers), false;
+    FallbackBuffers* f = mesh_batch_slot;   // (MeshBatch: a joining member's own records set, its area the set's: mesh_batch_join)
+    if (!f && !fallback_buffers_of(p, f)) return mesh_lost(kLostBuffers), false;
     if (!fallback_pipelines_ready(p))
         return mesh_lost(p.compute_state.load(std::memory_order_acquire) == 2 ? kLostRefused : kLostCompiling), false;
     // (ProvokingFirst: on a device without provokingVertexLast, a dependent triangle program's commands drawn through a rotation list
@@ -10265,8 +10671,12 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     fallback_payload_address = f->payload_address;
     fallback_records_address = f->records_address;
     const uint32_t capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
-    perf_lines::why(perf_lines::PassEnd::MeshFallback);
-    end_pass(cmd);
+    if (!mesh_batch_slot) {   // (MeshBatch: a member's dispatches go before the open batch's pass, which stays open)
+        perf_lines::why(perf_lines::PassEnd::MeshFallback);
+        end_pass(cmd);
+    } else {
+        mesh_batch_owed = true;
+    }
     // (RX_VK_PASS_TIMING: the fills, barriers and dispatches below as one span of their own, "fallback prog <key>", not glue
     // between the spans; its barriers are in it, not among the "barrier" spans. After end_pass, which closes the pass's span)
     char label[32] = "";
@@ -12160,6 +12570,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
 #endif
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
     CmdBound& cb = bound();   // (once, as the pass: what the command buffer has bound)
+    MeshBatchOwed mesh_owed;   // (MeshBatch: the pass end a conversion or dispatches held back owes, made on the way out: last of all)
     PROF_HOT(PROF_DRAW);
     FINE_N(FC_DRAWS, 1);
     stats_tick();
@@ -12706,7 +13117,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // arguments (max x stride). A count is 4 bytes on a 4-byte boundary and never crosses a cut (checked: left out if it did). With the
     // uniform buffers build_descriptors queued they are recorded here, outside the pass and before the mesh fallback's dispatches,
     // between two full barriers: exact, for a pass break each (plan R1c). The gathered refs are this draw's: never kept in kept_vb,
-    // vertex_set or last_ib
+    // bound()'s vertex_set or index buffer
     SegArenaRef seg_vb[16], seg_ib, seg_args;
     uint64_t seg_vb_bytes[16]{};
     bool seg_vertex = false;
@@ -12813,11 +13224,17 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         mesh_lost(kLostHeld);   // (MeshCountDraws)
         SKIP_HERE();
     }
-    if (p.fallback && d.mesh && !fallback_record(cmd, p, d)) {
+    // (MeshBatch: a fallback draw while a batch is open joins it, its conversion and dispatches before the pass, into a records set of its
+    // own (mesh_batch_join); one that does not ends the pass where it would without batching: in fallback_record)
+    const bool joined = p.fallback && d.mesh && mesh_bp().st.open && mesh_batch_join(cmd, p, at, writes_memory(p));
+    const bool recorded = !(p.fallback && d.mesh) || fallback_record(cmd, p, d);
+    mesh_batch_slot = nullptr;
+    if (!recorded) {
         if (fallback_role == FallbackRole::Colour && p.compute_state.load(std::memory_order_acquire) == 1)
             fallback_list_hold(d.indirect, true);
         SKIP_HERE();
     }
+    if (joined) mesh_batch_member(cmd);   // (MeshBatch: its draw begins a segment)
     if (fallback_role == FallbackRole::Colour) fallback_list_hold(d.indirect, false);
     // (Widen8, vk_vendor.h index8_raw) a restart-off 8-bit indexed draw no range of the open pass serves: its indices widened
     // zero-extended at the draw, recorded as its pass begins again (outside the pass, after the segment gathers it may read)
@@ -12825,7 +13242,15 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         widen8_before_draw(cmd, s, d, topo, seg_ib, at);
     {
         FINE_SCOPE(FT_HAZARD);
+        // (MeshBatch: a fallback draw's pass may open a batch, unless its program may write memory: nothing could join it)
+        mesh_batch_opens = p.fallback && d.mesh && !joined && mesh_batch_on() && !writes_memory(p);
         begin_pass(cmd, at);
+        mesh_batch_opens = false;
+    }
+    cmd = mesh_batch_cmd(cmd);   // (MeshBatch: the open batch's draws go into its segment)
+    if (MeshBatchPass& b = mesh_bp(); b.st.open) {   // (MeshBatch: what it samples, writes (stencil too) and may write against the segments before: mesh_batch.h)
+        const uint16_t stencil = at.depth && s.ds.st && has_stencil(at.depth_format) ? 1u << 8 : 0u;
+        b.st.draw(attachments_sampled(at), (uint16_t)(writes | stencil), writes_memory(p));
     }
     widen8_drawn(cmd, p);   // (Widen8: whether this draw may write memory, once a range was widened for the pass)
     probe_draw(s, p, ps.draws);   // (longshot: RX_VK_PROBE)
@@ -13205,7 +13630,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             const W8Bind w8 = d.itype == 0 ? widen8_range(cmd, d, ib, cb.dyn.restart) : W8Bind{};
             if (w8) bind_index(cmd, w8.buffer, w8.offset, VK_INDEX_TYPE_UINT16);
             else bind_index(cmd, ib.buffer, ib.offset, itype);
-            if (seg_ib) last_ib.on = false;   // (SegBind: a gathered extent is never kept as the bound index buffer)
+            if (seg_ib) cb.ib.on = false;   // (SegBind: a gathered extent is never kept as the bound index buffer)
             census_restart(s, d, topo, p.key);   // (ModeCensus: a restart-off strip or fan counted, not scanned: its range is the GPU's)
             occ.issue();
             if (fan_way == fan_indirect::Way::Split)   // (FanIndirect: a call a record, from the rewrite where there is one)
@@ -13261,7 +13686,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             } else {
                 bind_index(cmd, ib.buffer, ib.offset, itype, index8_bind_size(dev.index8_size, d));
             }
-            if (seg_ib) last_ib.on = false;   // (SegBind: gathered indices are never kept as the bound index buffer)
+            if (seg_ib) cb.ib.on = false;   // (SegBind: gathered indices are never kept as the bound index buffer)
         }
         census_restart(s, d, topo, p.key);   // (ModeCensus: a restart-off strip or fan's indices read for the all-ones index)
         FINE_SCOPE(FT_DRAWCALL);

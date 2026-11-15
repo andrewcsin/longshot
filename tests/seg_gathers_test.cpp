@@ -247,6 +247,7 @@ struct W8Bind {
 W8Bind widen8_range(VkCommandBuffer, const DrawArgs&, const BufferRef&, bool) { return {}; }
 VkPipeline last_pipeline = VK_NULL_HANDLE;
 void descriptors_disturbed() {}
+void mesh_batch_recording_begun(RecordingRes&) {}   // (MeshBatch: the slot's secondary command buffers back to their pool)
 std::unordered_map<int, int>& handle_hits() { static thread_local std::unordered_map<int, int> h; return h; }
 struct BankCache { uint64_t at = 0; };
 std::array<std::array<BankCache, kNvnStages>, 2>& bank_cache() { static thread_local std::array<std::array<BankCache, kNvnStages>, 2> b; return b; }

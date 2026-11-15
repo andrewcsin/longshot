@@ -5159,6 +5159,11 @@ void log_frame_stats() {
             snprintf(when, sizeof when, "at present %lld", (long long)presents);
             draw_quad_report(when, 120.0);
         }
+        {   // (MeshBatch: only on MoltenVK with RX_VK_MESH_BATCH not 0: the fallback draws batched in their pass, vk_draw.h)
+            char when[48];
+            snprintf(when, sizeof when, "at present %lld", (long long)presents);
+            draw_mesh_batch_report(when, 120.0);
+        }
         {   // (longshot: the full barriers recorded and the ones left out as the second of two in a row, RX_VK_BARRIER_DEDUPE_OFF=1)
             static int64_t l_made, l_left;
             int64_t made = 0, left = 0;

@@ -224,6 +224,29 @@ uint64_t w8_serial = 0;
 struct WidenCall { size_t at; bool rendering, held; };
 std::vector<WidenCall> widen_calls;
 void widen8_before_pass(VkCommandBuffer, uint64_t) { widen_calls.push_back({cmds.size(), rendering, pass().lead.held}); }
+// (Integration 39: MeshBatch. A fallback draw's begin_pass (mesh_batch_opens, as draw() sets it) opens a batch: its pass is recorded in
+// segments and its rendering begun at the emission, with the info begin_pass gave it. Here the emission is recorded where the batch
+// opens, its segments in the command buffer. A batch's begin must load every attachment (no clear is folded into it), it never opens
+// on a held begin or inside a pass, and begin_pass records no begin of its own for it)
+bool mesh_batch_opens = false;
+struct MeshBatchPass {
+    std::vector<VkCommandBuffer> segs{VK_NULL_HANDLE};
+    struct { void draw(uint32_t, uint32_t, bool) {} } st;
+};
+MeshBatchPass& mesh_bp() { static MeshBatchPass b; return b; }
+int batch_bad = 0;
+int64_t batches = 0;
+bool mesh_batch_open(VkCommandBuffer cmd, const Targets&, const VkRenderingInfo& ri) {
+    if (!mesh_batch_opens) return false;
+    batches++;
+    batch_bad += rendering || pass().lead.held;
+    for (uint32_t i = 0; i < ri.colorAttachmentCount; i++) batch_bad += ri.pColorAttachments[i].loadOp != VK_ATTACHMENT_LOAD_OP_LOAD;
+    if (ri.pDepthAttachment) batch_bad += ri.pDepthAttachment->loadOp != VK_ATTACHMENT_LOAD_OP_LOAD;
+    if (ri.pStencilAttachment) batch_bad += ri.pStencilAttachment->loadOp != VK_ATTACHMENT_LOAD_OP_LOAD;
+    vkCmdBeginRendering(cmd, &ri);   // (its emission)
+    return true;
+}
+VkCommandBuffer mesh_batch_cmd(VkCommandBuffer cmd) { return cmd; }
 @BEGIN_PASS@
 int64_t st_clears, st_masked_clears, st_load_clears;
 @CLEAR_AFTER_DRAWS@
@@ -297,6 +320,10 @@ void replay(VkCommandBuffer cmd, NvnState& s, const std::vector<Op>& ops) {
         case NOP_CLEAR_COLOR: clear_color_target(cmd, s, o.index, o.rgba, o.mask), held = draw_pass_held(); break;
         case NOP_CLEAR_DS: clear_depth_stencil(cmd, s, o.depth, o.dmask, o.stencil, o.smask), held = draw_pass_held(); break;
         case NOP_DRAW: game_draw(cmd, s); break;
+        case NOP_DRAW_MESH:   // (Integration 39: a fallback draw: its dispatches end the pass, then its begin_pass may open a batch)
+            end_pass(cmd), full_barrier(cmd);
+            mesh_batch_opens = true, game_draw(cmd, s), mesh_batch_opens = false;
+            break;
         case NOP_BARRIER: end_pass(cmd), full_barrier(cmd); break;
         default: break;   // (NOP_UPDATE_UB, NOP_BIND_STATE, NOP_REPORT_COUNTER: nothing recorded here)
         }
@@ -466,12 +493,12 @@ void rt_sets() {
 }
 
 // ---- a run: one sequence with the switch off or on ----
-struct Run { std::map<VkImageView, Image> mem; std::vector<Cmd> cmds; int violations = 0; int64_t folds = 0, clears = 0; std::string why; int w8_bad = 0; };
+struct Run { std::map<VkImageView, Image> mem; std::vector<Cmd> cmds; int violations = 0; int64_t folds = 0, clears = 0; std::string why; int w8_bad = 0, batch_bad = 0; };
 Run run(const std::vector<Op>& ops, bool on) {
     dev.policy.load_clear = on;
     pass() = Pass{};
     targets_serial = ~0ull;
-    cmds.clear(), views.clear(), rendering = false, violations = 0, last_violation.clear(), draws = 0, widen_calls.clear();
+    cmds.clear(), views.clear(), rendering = false, violations = 0, last_violation.clear(), draws = 0, widen_calls.clear(), batch_bad = 0;
     const int64_t folds0 = st_load_clears;
     NvnState s;
     s.rt = rts[0];
@@ -481,7 +508,7 @@ Run run(const std::vector<Op>& ops, bool on) {
     // (Integration 39) one widening a pass begun, each outside a pass with no begin held, the pass's begin the next command recorded
     size_t begins = 0;
     for (const Cmd& c : cmds) begins += c.op == "begin";
-    r.w8_bad = widen_calls.size() != begins;
+    r.w8_bad = widen_calls.size() != begins, r.batch_bad = batch_bad;
     for (const WidenCall& w : widen_calls)
         r.w8_bad += w.rendering || w.held || w.at >= cmds.size() || cmds[w.at].op != "begin";
     for (const Cmd& c : cmds) {
@@ -512,6 +539,8 @@ int64_t check_pair(const Run& off, const Run& on, const char* what) {
     CHECK(off.violations == 0 && on.violations == 0);
     if (off.w8_bad || on.w8_bad) std::fprintf(stderr, "%s: Widen8's widening not right before its pass's begin\n", what);
     CHECK(off.w8_bad == 0 && on.w8_bad == 0);
+    if (off.batch_bad || on.batch_bad) std::fprintf(stderr, "%s: a mesh batch opened on a held begin, in a pass or with a clear in it\n", what);
+    CHECK(off.batch_bad == 0 && on.batch_bad == 0);
     CHECK(off.folds == 0);
     bool same = off.mem.size() == on.mem.size();
     for (const auto& [v, im] : off.mem) same = same && on.mem.count(v) && on.mem.at(v).px == im.px;
@@ -613,7 +642,7 @@ std::vector<Op> random_ops(Rng& rng) {
             const bool whole = rng.below(2);
             ops.push_back(whole ? sc(0, 0, 0, 0) : sc((int32_t)rng.below(40), (int32_t)rng.below(20), (int32_t)rng.below(70), (int32_t)rng.below(40)));
         } else if (pick < 70) {
-            ops.push_back(op(NOP_DRAW));
+            ops.push_back(op(rng.below(4) ? NOP_DRAW : NOP_DRAW_MESH));   // (Integration 39: a fallback draw, which may open a batch)
         } else if (pick < 78) {
             ops.push_back(op(NOP_BARRIER));
         } else if (pick < 86) {
@@ -784,6 +813,9 @@ int normal_main() {
     for (int k = 0; k < 6000; k++) folds += compare(random_ops(rng), "a random sequence");
     std::printf("random sequences: 6000, %lld clears made load ops\n", (long long)folds);
     CHECK(folds > 1000);
+    std::printf("mesh batches opened in them (Integration 39): %lld, each with every attachment loaded, none on a held begin\n",
+                (long long)batches);
+    CHECK(batches > 1000);
     std::printf("PASS: a pass's leading whole clears are its load ops on MoltenVK alone, where both of MoltenVK's ways write alike\n");
     return 0;
 }
@@ -898,17 +930,26 @@ def check_source():
         found = records.search(body)
         if found:
             bad.append("replay(): %s, which keeps_lead keeps, records: %s" % (op, found.group(0)))
-    # (vk_draw.cpp: vkCmdBeginRendering only in begin_pass and pass_settle; end_pass settles right before it ends the pass)
+    # (vk_draw.cpp: vkCmdBeginRendering only in begin_pass, pass_settle and (Integration 39) MeshBatch's emission, a batch's pass, which
+    # begin_pass opens only for a fallback draw (mesh_batch_opens) and never holds; end_pass settles right before it ends the pass, its
+    # batch's emission between)
     begins = [m.start() for m in re.finditer(r"vkCmdBeginRendering\(", draw)]
     begin_pass = block(draw, "void begin_pass(VkCommandBuffer cmd, const Targets& at, bool lead = false) {")
     settle = block(draw, "void pass_settle(Pass& ps) {")
-    if len(begins) != 2 or not any(inside(draw, p, begin_pass) for p in begins) or not any(inside(draw, p, settle) for p in begins):
-        bad.append("vk_draw.cpp: vkCmdBeginRendering other than once in begin_pass and once in pass_settle")
+    emit = block(draw, "VkCommandBuffer mesh_batch_emit() {")
+    if len(begins) != 3 or not any(inside(draw, p, begin_pass) for p in begins) or not any(inside(draw, p, settle) for p in begins) \
+            or not any(inside(draw, p, emit) for p in begins):
+        bad.append("vk_draw.cpp: vkCmdBeginRendering other than once in begin_pass, pass_settle and mesh_batch_emit")
     end = block(draw, "void end_pass(VkCommandBuffer cmd) {")
-    if not re.search(r"if \(!ps\.open\) return;\n\s*pass_settle\(ps\);[^\n]*\n\s*vkCmdEndRendering\(cmd\);", end):
-        bad.append("end_pass: no pass_settle right before vkCmdEndRendering")
+    if not re.search(r"if \(!ps\.open\) return;\n\s*pass_settle\(ps\);[^\n]*\n\s*mesh_batch_owed = false;[^\n]*\n\s*//[^\n]*\n"
+                     r"\s*const bool batch = mesh_bp\(\)\.st\.open;\n\s*if \(batch\) cmd = mesh_batch_emit\(\);\n\s*vkCmdEndRendering\(cmd\);", end):
+        bad.append("end_pass: no pass_settle right before vkCmdEndRendering (with MeshBatch's emission between)")
     if "if (lead) {" not in begin_pass or "ps.lead.held = true, ps.lead_cmd = cmd;" not in begin_pass:
         bad.append("begin_pass: the held begin is not set for a lead clear")
+    if "    } else if (rec == cmd) {\n        vkCmdBeginRendering(cmd, &ri);\n" not in begin_pass:
+        bad.append("begin_pass: a held begin and a batch's are not apart")
+    if len(re.findall(r"\bmesh_batch_opens = (?!false)", draw)) != 1 or "begin_pass(cmd, at);\n        mesh_batch_opens = false;" not in draw:
+        bad.append("vk_draw.cpp: a batch may open for a begin_pass other than a draw's (a held clear's)")
     if "if (ps.lead.held && !lead) pass_settle(ps);" not in begin_pass:
         bad.append("begin_pass: a held pass on the same targets is not settled for another caller")
     for fn in ("void clear_color_target(", "void clear_depth_stencil("):

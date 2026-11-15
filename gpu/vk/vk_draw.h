@@ -126,6 +126,11 @@ void draw_fan_census_report(const char* when);
 /// stages cut on the GPU so far (the census: mesh workgroups past task_cap, slots past the capacity, records past the area). With
 /// the frame statistics ("at present N"). Log-only
 void draw_mesh_report(const char* when, double frames);
+/// (longshot, MeshBatch; mesh_batch.h) Only on MoltenVK where the fallback draws mesh programs and RX_VK_MESH_BATCH is not 0 (or the
+/// bench's B arm batched): the batches since the last report, a frame over `frames` frames: their fallback draws, those that joined one
+/// (dispatches before its pass), the segments made passes of their own, the pass ends saved, the refusals by reason, the records sets
+/// made. With the frame statistics ("at present N"). Log-only
+void draw_mesh_batch_report(const char* when, double frames);
 /// (longshot, FanIndirect; fan_indirect.h) Only on MoltenVK: the indirect fan draws since the last report, a frame over `frames`
 /// frames (indexed, with a count; those of more than one record with their records and the most; those drawn a call a record, with
 /// their calls and the count draws rewritten for it; those kept as one call because their program reads the draw index), and in

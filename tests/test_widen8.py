@@ -191,7 +191,15 @@ def at_draw_checks(draw):
     if d.count("widen8_before_draw(") != 1 or call not in d:
         raise SystemExit("draw: the widening at the draw is not asked for once, for the 8-bit indexed draws that bind 8-bit indices")
     before(d, "if (!seg_build().pending.empty()) {", call, "draw: the widening at the draw after the segment gathers it may read")
-    before(d, "if (p.fallback && d.mesh && !fallback_record(cmd, p, d)) {", call, "draw: after the mesh fallback's dispatches")
+    before(d, "const bool recorded = !(p.fallback && d.mesh) || fallback_record(cmd, p, d);", call,
+           "draw: after the mesh fallback's dispatches")
+    # (Integration 39, MeshBatch: the widening at the draw, which may end the pass (a batch's too: end_pass emits it first), is asked
+    # before the draw goes into an open batch's segment. A batch's pass begins at a mesh draw, where the look ahead stops (widen8_scan.h),
+    # so no range serves its draws: they bind 8-bit indices (restart on) or end the batch for the widening at the draw (restart off))
+    before(d, call, "cmd = mesh_batch_cmd(cmd);   // (MeshBatch: the open batch's draws go into its segment)",
+           "draw: the widening at the draw before a batch's segment")
+    if "case NOP_DRAW_MESH:" not in (VK / "widen8_scan.h").read_text(encoding="utf-8"):
+        raise SystemExit("widen8_scan.h: the look ahead does not stop at a mesh draw (a batch's pass)")
     before(d, call, "begin_pass(cmd, at);", "draw: the widening at the draw before its pass begins again")
     rule = function(draw, "bool draw_restart(const NvnState& s, VkPrimitiveTopology topo, bool mesh) {")
     dyn = function(draw, "void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool mesh, const Program& p) {")

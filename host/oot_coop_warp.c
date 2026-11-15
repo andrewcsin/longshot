@@ -193,7 +193,8 @@ static void update(Ctx *c, uint64_t actor, uint64_t components) {
     if (W.phase == WARP_LOAD) {
         /* While our area reloads the presentation generation may have no pose yet. Never follow a second map. */
         if (!why && strcmp(pose.area, W.map)) { cancel("friend changed map during loading"); return; }
-        if (strcmp(local.map, W.map) || local.loading || !hos_oot_coop_playing()) { W.landed = W.settled = 0, W.seen = 0; return; }
+        if (strcmp(local.map, W.map) || local.loading) { W.landed = W.settled = 0, W.seen = 0; return; }   /* not here yet, or loading again */
+        if (!hos_oot_coop_playing()) return;   /* here, but the game's play clock is stopped: nothing is waited for or placed meanwhile */
         if (!W.landed) {
             W.landed = now;
             note("The map is here; waiting for the game's own arrival to end...");

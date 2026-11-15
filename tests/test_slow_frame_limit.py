@@ -45,6 +45,8 @@ static int64_t prof_ns[PROF_COUNT], presents;
 static void draw_stats(int64_t *d, int64_t *sk, int64_t *di, int64_t *pl) { ++stats_reads; *d = draws; *sk = *di = *pl = 0; }
 static void shader_stats(int64_t *tr, int64_t *fl) { *tr = *fl = 0; }
 static void texture_stats(int64_t *up, int64_t *astc, int64_t *upb) { *up = *astc = *upb = 0; }
+/* (the Mac's system memory at the end of the line, gpu/vk/system_memory.h: nothing here) */
+inline int system_memory_suffix(char *out, size_t cap) { if (cap) out[0] = 0; return 0; }
 static void logf(const char *format, ...) {
     char line[2048]; va_list args; va_start(args, format); vsnprintf(line, sizeof line, format, args); va_end(args);
     logs.emplace_back(line);

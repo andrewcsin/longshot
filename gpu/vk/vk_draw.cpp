@@ -1771,12 +1771,26 @@ static nvidia_cache_limit::Limit nvidia_limit() {
 // ---- (longshot, dev.policy.compiler_service: MoltenVK) Metal's compiler service: slow compiles named, a failed one tried once more
 // (precompile_handoff.h) ----
 bool compiler_service_on() { return dev.policy.compiler_service; }
+/// RX_VK_GIANT_ROOM_MB (precompile_handoff.h giant_room_mb): the room one giant compile is given behind the game, from physical
+/// memory as system_memory.h reads it (macOS); 0 where it is not read, or when set to 0: no memory gate (Giants::memory,
+/// Board::memory)
+uint64_t giant_room() {
+    static const uint64_t mb = precompile_handoff::giant_room_mb(getenv("RX_VK_GIANT_ROOM_MB"), system_memory_read().physical_mb);
+    return mb;
+}
+void play_memory_said(bool waits, const SystemMemory& m, double waited_s);
 } // namespace
 /// The compiles play waits for against the precompile's giants behind the game (precompile_handoff.h Board): one board, its giant
-/// size the precompile's (RX_VK_GIANT_WORDS). Used under compiler_service alone. Outside the anonymous namespace: vk_main.cpp's
-/// Metal archive saver waits on the same board (mkwvk::compile_board, declared there)
+/// size the precompile's (RX_VK_GIANT_WORDS), play's own giant compiles held while the memory pressure is critical (giant_room
+/// not 0). Used under compiler_service alone. Outside the anonymous namespace: vk_main.cpp's Metal archive saver waits on the
+/// same board (mkwvk::compile_board, declared there)
 precompile_handoff::Board& compile_board() {
     static precompile_handoff::Board board(precompile_handoff::giant_words(getenv("RX_VK_GIANT_WORDS")));
+    static const bool watched = [] {
+        if (giant_room()) board.memory(system_memory_read, play_memory_said);
+        return true;
+    }();
+    (void)watched;
     return board;
 }
 namespace {
@@ -1860,6 +1874,48 @@ struct Tagged {
     Tagged& operator=(const Tagged&) = delete;
     precompile_handoff::Tag before;
 };
+/// Play's giant compile waiting while the system's memory pressure is critical (Board::memory), and going on: once each, for the
+/// program the calling thread compiles (compile_tag), 64 waits at most
+void play_memory_said(bool waits, const SystemMemory& m, double waited_s) {
+    static std::atomic<int> told{0};
+    thread_local bool said_wait = false;
+    if (waits && told++ >= 64) return;
+    if (!waits && !said_wait) return;
+    said_wait = waits;
+    const precompile_handoff::Tag t = compile_tag;
+    char mem[200];
+    system_memory_text(m, mem, sizeof mem);
+    if (waits)
+        logf("vk: %s %016llx variant %016llx (%s, %llu SPIR-V words): play's compile waits while the system's memory pressure is "
+             "critical (%s); its dispatches are left out meanwhile, and it still goes ahead of every giant compile behind the game "
+             "(RX_VK_GIANT_ROOM_MB=0: no wait)", t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage,
+             (unsigned long long)t.words, mem);
+    else
+        logf("vk: %s %016llx variant %016llx (%s, %llu SPIR-V words): play's compile goes on after %.1f s waiting for the memory "
+             "pressure (%s)", t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage, (unsigned long long)t.words,
+             waited_s, mem);
+}
+/// The memory gate behind the game (Giants::memory), each pause and resume once, and each change of the limit beside the game (32
+/// of those at most)
+void giant_memory_said(const precompile_handoff::MemoryTurn& t) {
+    char mem[200];
+    system_memory_text(t.m, mem, sizeof mem);
+    using precompile_handoff::MemoryTurn;
+    if (t.kind == MemoryTurn::Paused)
+        logf("vk: precompile: behind the game: giant compiles paused for memory (%s; one starts with the pressure normal and %llu "
+             "MB available, RX_VK_GIANT_ROOM_MB): %u in flight finish, %zu deferred wait, each built once memory is back or where it "
+             "is first needed", mem, (unsigned long long)t.room_mb, t.running, t.waiting);
+    else if (t.kind == MemoryTurn::Resumed)
+        logf("vk: precompile: behind the game: giant compiles go on after %.1f s paused for memory (%s): %zu deferred, at most %u at "
+             "once", t.paused_s, mem, t.waiting, t.limit);
+    else {
+        static std::atomic<int> told{0};
+        if (told++ < 32)
+            logf("vk: precompile: behind the game: at most %u giant compiles at once, as many as fit beside the game (%s; %llu MB of "
+                 "memory less this process's, in rooms of %llu MB, RX_VK_GIANT_ROOM_MB; RX_VK_GIANT_COMPILES allows %u here)",
+                 t.limit, mem, (unsigned long long)t.m.physical_mb, (unsigned long long)t.room_mb, t.bound);
+    }
+}
 precompile_handoff::Tag compute_tag(const Program& p) {
     precompile_handoff::Tag t;
     t.key = p.key, t.variant = p.variant, t.kind = "compute", t.stage = "compute";
@@ -15848,10 +15904,11 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         if (pre->caches) worker_caches_merge(*pre->caches, "the precompile, behind the game");
         logf("vk: precompile: behind the game: done, %zu of %zu items, %.1f s after the game started (compute pipelines: %zu from the "
              "caches, %zu compiled, %zu not made, %zu that play had begun; %zu noted pipelines not made, each made at its first draw; "
-             "%zu giant compiles deferred while others ran, RX_VK_GIANT_COMPILES; %zu tries alone of failed ones, RX_VK_ALONE_TRIES)",
+             "%zu giant compiles deferred while others ran, RX_VK_GIANT_COMPILES; %zu pauses of them for memory, RX_VK_GIANT_ROOM_MB; "
+             "%zu tries alone of failed ones, RX_VK_ALONE_TRIES)",
              pre->done.load(), total, (double)(steady_ns() - pre->handed_ns.load()) / 1e9, pre->computes_cached.load(),
              pre->computes_compiled.load(), pre->computes_failed.load(), pre->computes_to_play.load(), pre->notes_failed.load(),
-             pre->giants->deferred_in_all(), pre->giants->solos());
+             pre->giants->deferred_in_all(), pre->giants->memory_pauses(), pre->giants->solos());
     };
     const auto worker = [pre, total] {
         ub_thread_off();   // (a background thread: see ub_thread_off)
@@ -16000,6 +16057,15 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                      "than %llu SPIR-V words starts until the game has shown a frame (RX_VK_GIANT_HOLD_PRESENTS); built after that "
                      "(%zu deferred so far)", t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage,
                      (unsigned long long)t.words, (unsigned long long)pre->giants->words(), count);
+            else if (pre->giants->memory_paused())
+                logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words) deferred: behind the game the system's memory "
+                     "is short (giant compiles paused, RX_VK_GIANT_ROOM_MB); built once it is back (%zu deferred so far)", t.kind,
+                     (unsigned long long)t.key, (unsigned long long)t.variant, t.stage, (unsigned long long)t.words, count);
+            else if (pre->giants->limit_now() < pre->giants->limit())
+                logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words) deferred: %u compiles of more than %llu SPIR-V "
+                     "words are in flight, as many as fit beside the game in memory (RX_VK_GIANT_ROOM_MB, RX_VK_GIANT_WORDS); built "
+                     "when one of them ends (%zu deferred so far)", t.kind, (unsigned long long)t.key, (unsigned long long)t.variant,
+                     t.stage, (unsigned long long)t.words, pre->giants->limit_now(), (unsigned long long)pre->giants->words(), count);
             else
                 logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words) deferred: %u compiles of more than %llu SPIR-V "
                      "words are in flight (RX_VK_GIANT_COMPILES, RX_VK_GIANT_WORDS); built when one of them ends (%zu deferred so far)",
@@ -16182,6 +16248,18 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
              pre->hold_s, pre->qos == precompile_handoff::Qos::Keep ? "at their own QoS class" :
              pre->qos == precompile_handoff::Qos::Utility ? "the giants, and everything behind the game, at QoS class utility" :
              "the giants, and everything behind the game, at QoS class background");
+        // (behind the game, memory too: precompile_handoff.h Giants::memory, Board::memory; on at the hand-off)
+        const SystemMemory mem = system_memory_read();
+        char now[200];
+        system_memory_text(mem, now, sizeof now);
+        if (giant_room())
+            logf("vk: precompile: behind the game, a giant compile starts only while the system's memory pressure is normal and %llu "
+                 "MB are available, and no more of them at once than fit beside the game in the %llu MB of memory (RX_VK_GIANT_ROOM_MB; "
+                 "unset, a quarter of memory, 16384 at most; 0, no memory gate); play's own giant compiles wait while the pressure is "
+                 "critical (now: %s)", (unsigned long long)giant_room(), (unsigned long long)mem.physical_mb, now);
+        else
+            logf("vk: precompile: behind the game, giant compiles have no memory gate (%s)", getenv("RX_VK_GIANT_ROOM_MB") ?
+                 "RX_VK_GIANT_ROOM_MB=0" : "the system's memory is not read here");
     }
     if (own_caches) {
         pre->caches = std::make_unique<worker_caches::Set>(worker_cache_calls, workers);
@@ -16244,6 +16322,8 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
             }
             pre->behind->start(share);
             pre->giants->phase(share);   // (behind the game: never every one of the share on a giant compile)
+            // (and memory: a giant starts only while it lets one, no more of them at once than fit beside the game)
+            pre->giants->memory(giant_room(), system_memory_read, giant_memory_said);
             logf("vk: precompile: %zu of %zu done (%zu handed out), %s: the game starts, the rest go on behind it on %u workers, every "
                  "one of them still built (RX_VK_PRECOMPILE_STALL_S, RX_VK_SLOW_COMPILE_S); at most %u giant compiles at once there",
                  done.load(), total, std::min(next.load(), total), quiet_s > stall_s ? "nothing finished for longer than the stall time" :

@@ -11,11 +11,13 @@ renderer and map, each on its own.
   unticking deletes the file, every summary that hasn't been sent yet, and the copies in `perf_sent/`.
 - `perf_sent/` in the game folder: each summary the relay took, exactly as it was sent (the 48 sent last). A player or a
   tester can open them to see what went to the team; `python -I nx2/perf_report.py <folder>` says how many are there.
+  The launcher's **Keep a copy of what was sent**, under the tick and on by default, turns the copies off
+  (`keep_sent=0` in `longshot_perf.ini`) and deletes the ones kept.
 - Nothing in the game. The log says `vk: performance statistics on (...)` at the first frame when it's on.
 
 ## What is sent
 
-One summary every 5 minutes of play and one at exit, each the counts since the one before (the relay's version 1, JSON,
+One summary every 5 minutes of play (`RX_VK_PERF_INTERVAL`) and one at exit, each the counts since the one before (the relay's version 1, JSON,
 under 60 KiB):
 
 - **The machine:** the GPU and its driver, VRAM, the CPU, RAM, the OS and kernel (`report:` lines, as the crash report
@@ -46,25 +48,43 @@ summary carries no ID, so two summaries can't be tied to one player.
   - `perf_report_init()` reads `longshot_perf.ini` at the first frame. Off, nothing else runs.
   - On, the FPS counter (`vk_fps.cpp`) times every frame's parts as its Breakdown does and hands each frame to
     `perf_frame()`, which adds it to the current map's totals (a few array increments).
-  - Every 5 minutes a summary is made under a lock and written on a thread of its own to
+  - Every 5 minutes (`RX_VK_PERF_INTERVAL`) a summary is made under a lock and written on a thread of its own to
     `perf_pending/<unix time>-<n>.json`. The last one is written when the window closes (`mkwvk_close_asked`, since
     `ExitProcess` is `_exit` on Linux) or the device is lost.
   - Before each summary the game reads the tick again: unticked while it runs, it stops measuring and writes nothing more.
   - At most 48 summaries wait in `perf_pending/`: past that the game writes none, so a player who never opens the
     launcher doesn't fill the disk.
-  - The map and the movies' totals come from the host (`hos_perf_info`, `MkwVkHost::perf_info`, API 22). Movie pictures
+  - The map and the movies' totals come from the host (`hos_perf_info`, `MkwVkHost::perf_info`, API 23). Movie pictures
     are counted as the game takes them, so a movie still playing at a summary counts too.
 - **The launcher** (LongshotLauncher, with `nx2/perf_report.py`): it shows the tick, and at its start runs
   `nx2/perf_report.py <folder> --send` in a process of its own, so Play, which closes the launcher at once, doesn't cut a
-  send short. It sends what is waiting to `perf_reports` in `nx2/addresses.ini`, oldest first. A summary the relay took
-  or refused is deleted (one it took is kept as sent in `perf_sent/`); one it couldn't reach (or a 429 or 5xx) stays for
-  next time.
+  send short. It sends what is waiting to `perf_reports` in `nx2/addresses.ini`, oldest first, over one kept
+  connection (one TLS handshake for them all; through a system proxy, one request each), at most 12 a start. A summary
+  the relay took or refused is deleted (one it took is kept as sent in `perf_sent/`, unless the copies are off); one it
+  couldn't reach, or one it answered busy (429 or 5xx), stays for next time. A busy relay isn't asked again before its
+  `Retry-After` (at most a day), or else an hour, doubled each time it is busy again, up to a day: the time is kept in
+  `perf_pending/.next`.
 - **The relay** (Longshot-api's telemetry service, `POST https://api.magicbean.gmatte.xyz/telemetry/perf`, run by
   Bean-Ops): checks each summary, caps every label's values (the rest become
   `other`), and exposes them as Prometheus metrics. Grafana's **Longshot performance** dashboard reads them, with a
   toggle between official builds, unofficial ones and both.
 
 `python -I nx2/perf_report.py <game folder>` prints what would be sent; `--send` sends it.
+
+## Switches
+
+Each has a polite default, so none needs setting. A value out of range is clamped, and one that can't be read is the
+default; either is said on the sender's stderr. The game reads its own from the environment or `longshot_env.txt`
+(development.md, *Switches for testing and debugging*); the sender reads its from the launcher's environment.
+
+| Switch | Default | Range | What it does |
+|---|---|---|---|
+| `RX_VK_PERF_INTERVAL` (the game) | `300` s | 60 to 840 | Seconds of play between two summaries. A summary ends on the frame past it, and the relay takes a map's seconds up to 900: 840 leaves a minute for that frame |
+| `LONGSHOT_PERF_MAX_SENDS` | `12` | 1 to 48 | Summaries sent at one start (an hour of play); the rest wait for the next start |
+| `LONGSHOT_PERF_TIMEOUT` | `10` s | 2 to 60 | A request's time limit |
+| `LONGSHOT_PERF_BACKOFF` | on | on, off | Leaves a busy relay alone as above; off asks it at every start |
+| `LONGSHOT_PERF_KEEP_SENT` | the launcher's choice (on) | on, off | Keeps the copies in `perf_sent/`, over `keep_sent` in `longshot_perf.ini`; off keeps none and deletes those kept |
+| `LONGSHOT_PERF_URL` | `perf_reports` in `nx2/addresses.ini` | https, or http to this PC | Where the summaries go: a local relay for a test |
 
 ## Cost
 

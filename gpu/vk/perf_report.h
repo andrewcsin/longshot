@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <string>
 
@@ -61,6 +62,16 @@ struct Waits {
     double memsync = 0;     // (the guest memory's sync to the GPU)
     double readback = 0;    // (read-backs' waits for the GPU)
 };
+
+/// Seconds of play between summaries: RX_VK_PERF_INTERVAL's whole seconds, 60 to 840, else 300. A summary ends on the frame
+/// past it, and the relay takes a map's seconds up to 900: 840 leaves a minute for that frame
+constexpr int kPeriodDefault = 300, kPeriodMin = 60, kPeriodMax = 840;
+inline int summary_period(const char* env) {
+    char* end = nullptr;
+    const long s = env ? strtol(env, &end, 10) : 0;
+    if (!env || end == env || *end) return kPeriodDefault;   // (unset, empty or not a number: the default)
+    return (int)std::clamp<long>(s, kPeriodMin, kPeriodMax);
+}
 
 /// A hitch: a frame over twice its target, and at least 25 ms (a 240 fps frame twice as long is not a stutter anyone sees)
 inline bool is_hitch(double ms, double target_ms) { return ms > std::max(2.0 * target_ms, 25.0); }

@@ -42,28 +42,60 @@ def check(ok, what):
 
 
 class Relay:
-    """A stand-in perf relay: answers each POST with the next code of `codes` (then 201), keeps the bodies"""
-    def __init__(self, codes=()):
-        self.codes, self.bodies = list(codes), []
+    """A stand-in perf relay over HTTP/1.1: answers each POST with the next code of `codes` (then 201) and the headers of
+    `headers`, keeps the bodies, counts its connections; `drop_after_first` closes the first connection after its answer
+    without saying so (a kept connection the relay let go)"""
+    def __init__(self, codes=(), headers=None):
+        self.codes, self.bodies, self.headers, self.connections, self.drop_after_first = list(codes), [], headers or {}, 0, False
         relay = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self):
+                super().setup()
+                relay.connections += 1
+
             def do_POST(self):
                 relay.bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
                 code = relay.codes.pop(0) if relay.codes else 201
                 self.send_response(code)
+                for k, v in relay.headers.items():
+                    self.send_header(k, v)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
+                if relay.drop_after_first:
+                    relay.drop_after_first = False
+                    self.close_connection = True
 
             def log_message(self, *a):
                 pass
-        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = "http://127.0.0.1:%d/perf" % self.server.server_port
 
     def close(self):
         self.server.shutdown()
         self.server.server_close()
+
+
+class Env:
+    """Switches set for a with block, as they were after it"""
+    def __init__(self, **values):
+        self.values, self.before = values, {}
+
+    def __enter__(self):
+        for k, v in self.values.items():
+            self.before[k] = os.environ.get(k)
+            os.environ[k] = v
+        return self
+
+    def __exit__(self, *a):
+        for k, v in self.before.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 def game_folder(tmp, name, summaries=3, tick=True, version="v3.1.0", source="abcd1234", log_source="abcd1234", wrote=""):
@@ -137,7 +169,8 @@ def launcher_side(tmp):
 
         f6 = game_folder(tmp, "many", summaries=pr.MAX_PENDING + 5)
         relay.bodies.clear()
-        pr.send_waiting(str(f6), url=relay.url)
+        with Env(LONGSHOT_PERF_MAX_SENDS="48"):
+            pr.send_waiting(str(f6), url=relay.url)
         check(len(relay.bodies) == pr.MAX_PENDING and relay.bodies[0]["n"] == 5, "at most 48: the oldest go unsent")
         check(len(list((f6 / pr.SENT).glob("*.json"))) == pr.MAX_PENDING, "perf_sent/ keeps the newest 48")
 
@@ -210,6 +243,108 @@ def launcher_side(tmp):
     check(addresses.address("perf_reports", str(ini)) == "", "a broken addresses.ini turns the use off, never raises")
 
 
+def sender_switches(tmp):
+    """The polite sending and its switches: one connection, LONGSHOT_PERF_MAX_SENDS, the busy relay left alone
+    (LONGSHOT_PERF_BACKOFF), the copies (keep_sent, LONGSHOT_PERF_KEEP_SENT), LONGSHOT_PERF_URL"""
+    relay = Relay()
+    try:
+        f = game_folder(tmp, "one connection", summaries=5)
+        got = pr.send_waiting(str(f), url=relay.url)
+        check(got["sent"] == 5 and relay.connections == 1, "every summary over one connection (%d)" % relay.connections)
+
+        f = game_folder(tmp, "dropped", summaries=3)
+        relay.connections, relay.drop_after_first = 0, True
+        relay.bodies.clear()
+        got = pr.send_waiting(str(f), url=relay.url)
+        check(got == {"sent": 3, "refused": 0, "left": 0} and len(relay.bodies) == 3 and relay.connections == 2,
+              "a kept connection the relay let go: the next summary on a new one, none sent twice (%s)" % got)
+
+        f = game_folder(tmp, "a start's share", summaries=20)
+        relay.bodies.clear()
+        got = pr.send_waiting(str(f), url=relay.url)
+        check(got == {"sent": 12, "refused": 0, "left": 8} and [b["n"] for b in relay.bodies] == list(range(12)),
+              "at most 12 a start by default, oldest first; the rest wait (%s)" % got)
+        with Env(LONGSHOT_PERF_MAX_SENDS="3"):
+            got = pr.send_waiting(str(f), url=relay.url)
+        check(got == {"sent": 3, "refused": 0, "left": 5}, "LONGSHOT_PERF_MAX_SENDS=3 (%s)" % got)
+        with Env(LONGSHOT_PERF_MAX_SENDS="1000"):
+            check(pr.env_number("LONGSHOT_PERF_MAX_SENDS", 12, 1, 48) == 48, "a switch past its range: clamped")
+        with Env(LONGSHOT_PERF_MAX_SENDS="lots"):
+            check(pr.env_number("LONGSHOT_PERF_MAX_SENDS", 12, 1, 48) == 12, "a switch that isn't a number: the default")
+        with Env(LONGSHOT_PERF_TIMEOUT="0"):
+            check(pr.env_number("LONGSHOT_PERF_TIMEOUT", 10, 2, 60) == 2, "LONGSHOT_PERF_TIMEOUT at least 2 s")
+    finally:
+        relay.close()
+
+    busy = Relay(codes=[201, 429], headers={"Retry-After": "120"})
+    try:
+        f = game_folder(tmp, "busy relay", summaries=3)
+        got = pr.send_waiting(str(f), url=busy.url)
+        at, wait = pr.busy_until(str(f))
+        check(got == {"sent": 1, "refused": 0, "left": 2} and wait == 120 and 100 < at - pr.time.time() <= 120,
+              "429 with Retry-After: 120: not asked again for 2 minutes (%s, %s)" % (got, wait))
+        busy.bodies.clear()
+        got = pr.send_waiting(str(f), url=busy.url)
+        check(got["left"] == 2 and not busy.bodies, "while the relay asked to be left alone: nothing sent, nothing asked")
+        with Env(LONGSHOT_PERF_BACKOFF="off"):
+            got = pr.send_waiting(str(f), url=busy.url)
+        check(got["sent"] == 2 and not (f / pr.PENDING / pr.NEXT).exists(),
+              "LONGSHOT_PERF_BACKOFF=off: sent anyway; all of it taken, the wait is gone (%s)" % got)
+    finally:
+        busy.close()
+
+    busy = Relay(codes=[503, 503], headers={})
+    try:
+        f = game_folder(tmp, "busy again", summaries=1)
+        pr.send_waiting(str(f), url=busy.url)
+        first = pr.busy_until(str(f))[1]
+        (f / pr.PENDING / pr.NEXT).write_text("0 %d\n" % first)   # (the hour went by)
+        pr.send_waiting(str(f), url=busy.url)
+        second = pr.busy_until(str(f))[1]
+        (f / pr.PENDING / pr.NEXT).write_text("0 80000\n")
+        busy.codes[:] = [503]
+        pr.send_waiting(str(f), url=busy.url)
+        check((first, second, pr.busy_until(str(f))[1]) == (3600, 7200, 86400),
+              "busy without Retry-After: an hour, then doubled, at most a day (%s, %s)" % (first, second))
+        check(pr.wait_of("Wed, 21 Oct 2099 07:28:00 GMT") > 86400 and pr.wait_of("soon") is None,
+              "Retry-After as an HTTP date; one that can't be read is none")
+    finally:
+        busy.close()
+
+    relay = Relay()
+    try:
+        f = game_folder(tmp, "no copies", summaries=2)
+        (f / pr.SENT).mkdir()
+        (f / pr.SENT / "1600000000-0.json").write_text("{}")
+        script = str(ROOT / "nx2" / "perf_report.py")
+        off = subprocess.run([sys.executable, "-I", script, str(f), "--tick", "on", "--keep-sent", "off"],
+                             capture_output=True, text=True)
+        check(off.returncode == 0 and (f / pr.CHOICE).read_text() == "send=1\nkeep_sent=0\n"
+              and pr.sending(str(f)) and not pr.keeping_sent(str(f)) and not list((f / pr.SENT).glob("*.json")),
+              "--keep-sent off: keep_sent=0, the tick still on, and perf_sent/ emptied (%s)" % off.stderr.strip())
+        got = pr.send_waiting(str(f), url=relay.url)
+        check(got["sent"] == 2 and not list((f / pr.SENT).glob("*.json")), "copies off: sent, and no copy kept")
+        bad = subprocess.run([sys.executable, "-I", script, str(f), "--tick", "on", "--keep-sent", "maybe"],
+                             capture_output=True, text=True)
+        check(bad.returncode != 0, "--keep-sent takes on or off only")
+        with Env(LONGSHOT_PERF_KEEP_SENT="on"):
+            check(pr.keeping_sent(str(f)), "LONGSHOT_PERF_KEEP_SENT=on wins over keep_sent=0")
+        f2 = game_folder(tmp, "copies by default", summaries=1)
+        with Env(LONGSHOT_PERF_KEEP_SENT="off"):
+            got = pr.send_waiting(str(f2), url=relay.url)
+        check(pr.keeping_sent(str(f2)) and got["sent"] == 1 and not list((f2 / pr.SENT).glob("*.json")),
+              "copies on by default; LONGSHOT_PERF_KEEP_SENT=off keeps none")
+    finally:
+        relay.close()
+
+    with Env(LONGSHOT_PERF_URL="http://example.com/perf"):
+        check(pr.endpoint() == pr.ENDPOINT, "LONGSHOT_PERF_URL over plain http to another PC: not taken")
+    with Env(LONGSHOT_PERF_URL="http://127.0.0.1:8080/perf"):
+        check(pr.endpoint() == "http://127.0.0.1:8080/perf", "LONGSHOT_PERF_URL to this PC: a local relay")
+    with Env(LONGSHOT_PERF_URL="https://relay.example/telemetry/perf"):
+        check(pr.endpoint() == "https://relay.example/telemetry/perf", "LONGSHOT_PERF_URL over https")
+
+
 def wiring():
     vk = ROOT / "gpu" / "vk"
     fps = (vk / "vk_fps.cpp").read_text(encoding="utf-8")
@@ -217,6 +352,8 @@ def wiring():
     check("perf_measure" in (vk / "vk_fps.h").read_text(encoding="utf-8"), "the Breakdown is measured while the summary is on")
     cpp = (vk / "perf_report.cpp").read_text(encoding="utf-8")
     check('"longshot_perf.ini"' in cpp and '"send="' in cpp, "the game reads the tick from longshot_perf.ini")
+    check('pr::summary_period(getenv("RX_VK_PERF_INTERVAL"))' in cpp and "since_summary >= period" in cpp,
+          "the game's interval is RX_VK_PERF_INTERVAL")
     check('"perf_pending"' in cpp and "rename(" in cpp, "summaries are written whole into perf_pending")
     for f, use in (("vk_replay.cpp", "perf_report_final(perf_report::kDeviceLost)"), ("vk_replay.cpp", "kVramOverBudget"),
                    ("vk_replay.cpp", "kMovieUpscalerDropped"), ("vk_dlss.cpp", "kDlssRecreated")):
@@ -256,6 +393,7 @@ def main():
     wiring()
     with tempfile.TemporaryDirectory() as tmp:
         launcher_side(tmp)
+        sender_switches(tmp)
     print("%d failed" % len(failures) if failures else "all passed")
     return 1 if failures else 0
 

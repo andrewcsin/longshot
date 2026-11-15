@@ -3,7 +3,7 @@
 // counter shows (vk_fps.h fps_breakdown_on), and each frame is added here, on the thread that presents, to its map's totals:
 // a bucket, a few sums and the renderer's counters read since the frame before. No allocation, no file and no lookup a
 // frame: the map is asked of the host about once a second, the memory once a summary, and a summary's JSON is made and
-// written on a thread of its own every kPeriod seconds and at exit. Off, the only cost is fps_presented's look at perf_measure.
+// written on a thread of its own every `period` seconds (RX_VK_PERF_INTERVAL) and at exit. Off, the only cost is fps_presented's look at perf_measure.
 #include "perf_report.h"
 
 #include <algorithm>
@@ -45,7 +45,7 @@ namespace {
 namespace pr = perf_report;
 namespace fs = fps_stats;
 
-constexpr double kPeriod = 300;      // (seconds of play between summaries)
+double period = pr::kPeriodDefault;   // (seconds of play between summaries: RX_VK_PERF_INTERVAL, perf_report_init)
 constexpr double kMapEvery = 1;      // (seconds between asking the host where Link is)
 constexpr int kMaxPending = 48;      // (summaries waiting in perf_pending at most, about four hours of play: a player who never
                                      // starts the launcher, or is offline, doesn't fill the disk; the newest go unwritten)
@@ -239,13 +239,14 @@ bool perf_report_init() {
         for (std::filesystem::directory_iterator it(folder / "perf_pending", ec), end; !ec && it != end; it.increment(ec))
             if (it->path().extension() == ".tmp") std::filesystem::remove(it->path(), ec);
     }
+    period = pr::summary_period(getenv("RX_VK_PERF_INTERVAL"));
     started_ns = fps_clock();
     int64_t translated = 0;
     shader_stats(&translated, &l_failed);   // (the renderer's counts so far: only what comes after is counted)
     l_swap = dev.swapchain_generation;
     std::atexit(at_exit);
     logf("vk: performance statistics on (the launcher's Send performance statistics): a summary every %.0f s into perf_pending",
-         kPeriod);
+         period);
     perf_measure.store(true, std::memory_order_relaxed);
     return true;
 }
@@ -287,7 +288,7 @@ void perf_frame(const fs::Frame& f, double wait_ms) {
     pr::add_frame(*current, f, w, target, last_ms, usual);
     last_ms = f.ms;
     since_map += f.ms / 1000.0, since_summary += f.ms / 1000.0;
-    if (since_summary >= kPeriod) summarize(false), since_summary = 0;
+    if (since_summary >= period) summarize(false), since_summary = 0;
 }
 
 void perf_report_final(int event) {

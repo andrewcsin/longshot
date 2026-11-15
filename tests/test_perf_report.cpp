@@ -1,4 +1,4 @@
-// tests/test_perf_report.py: gpu/vk/perf_report.h, the performance summary: its buckets, what a hitch is and what it waited on,
+// tests/test_perf_report.py: gpu/vk/perf_report.h, the performance summary: its interval, its buckets, what a hitch is and what it waited on,
 // the pacing misses, the JSON the relay takes, and what a frame costs to add
 #include "../gpu/vk/perf_report.h"
 
@@ -25,6 +25,13 @@ int main() {
     CHECK("a 60 fps frame", pr::bucket_of(16.6, pr::kFrameBuckets) == 4);
     CHECK("on the bound", pr::bucket_of(16.7, pr::kFrameBuckets) == 4);
     CHECK("past every bound", pr::bucket_of(5000, pr::kFrameBuckets) == pr::kFrameBucketCount - 1);
+
+    // the interval between summaries: RX_VK_PERF_INTERVAL, 60 to 840 s (the relay's 900 s, a minute left for the last frame)
+    CHECK("unset: 5 minutes", pr::summary_period(nullptr) == 300 && pr::summary_period("") == 300);
+    CHECK("10 minutes", pr::summary_period("600") == 600);
+    CHECK("at least a minute", pr::summary_period("10") == 60 && pr::summary_period("-5") == 60);
+    CHECK("at most 14 minutes", pr::summary_period("900") == 840 && pr::summary_period("99999999999") == 840);
+    CHECK("not a number: the default", pr::summary_period("soon") == 300 && pr::summary_period("600s") == 300);
 
     // a hitch: over twice the target and at least 25 ms
     CHECK("60 fps, 40 ms", pr::is_hitch(40, 16.7));

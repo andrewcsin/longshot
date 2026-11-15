@@ -73,6 +73,8 @@ def main():
     binding = block(draw, "StorageBinding storage_binding(")
     inc = {
         "rb_bufferref.inc": block(internal, "struct BufferRef {") + ";\n",
+        # (SegMem's piece types, which build_descriptors' piece path names: SegBind)
+        "rb_span.inc": "".join(block(internal, m) + ";\n" for m in ("struct SpanPiece {", "struct SpanRef {", "struct SpanLayout {")),
         # (Pool as Windows and Linux lay it out: the Apple import owner's member is darwin_import_lifetime_test's, as in
         # tests/test_import_buffer_binding.py)
         "rb_pool.inc": block(memory, "struct Pool {").replace("#if defined(__APPLE__)", "#if 0") + ";\n",

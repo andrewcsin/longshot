@@ -66,8 +66,9 @@ SITES_BASE = {
         ("draw_demands", ["std::max<uint64_t>(s.vbuf[b].size, 1)"], ["vb_size = std::max<uint64_t>(s.vbuf[b].size, 1)"]),
     ("vk_draw.cpp", "draw", "gpu_buffer_bind(d.indirect, indirect_bytes(d), false)"):
         ("draw_demands", ["{d.indirect, indirect_bytes(d),"], []),
+    # (an indexed indirect draw's 4 bytes: inside the index extent its records may read, which is demanded: SegBind, O9)
     ("vk_draw.cpp", "draw", "gpu_buffer_bind(d.ibuf, 4, false)"):
-        ("draw_demands", ["if (d.indexed) out.push_back({d.ibuf, 4,"], []),
+        ("draw_demands", ["if (d.indexed) out.push_back({d.ibuf, index_extent(d),"], []),
     ("vk_draw.cpp", "draw", "gpu_buffer_bind(d.ibuf, index_bytes(d), false)"):
         ("draw_demands", ["{d.ibuf, index_bytes(d),"], []),
     ("vk_draw.cpp", "dispatch", "gpu_buffer_bind(indirect, 12, false)"):
@@ -113,17 +114,105 @@ SITES_BASE = {
 
 # ---- SegBind's sites (L1 alone adds to this block): vk_draw.cpp's descriptor core, gathers, draw() and dispatch() ----
 SITES_BIND = {
+    # (a uniform buffer across a segment's cut: its pieces, gathered into the arena; the range uniform_range binds whole)
+    ("vk_draw.cpp", "uniform_range", "gpu_span_bind(u.addr, n, false)"):
+        ("descriptor_demands", ["uniform_bind_size(u, uniform_used(st, index))"], ["uniform_bind_size(u, used)", "uniform_used(st, index)"]),
+    # (a segmented variant's storage entry across a cut: its pieces over the demanded range; the prefix rule's shorter runs, the
+    # bare head and a wide binding lie inside what descriptor_demands demands for the same entry)
+    ("vk_draw.cpp", "build_descriptors", "gpu_span_bind(base, n, d.is_written && !bare)"):
+        ("descriptor_demands", ["storage_binding(s, st, d, k, salign)", "{b.base, b.n,"], ["storage_binding(s, st, d, k, salign)"]),
+    ("vk_draw.cpp", "build_descriptors", "gpu_span_bind(base, m, d.is_written && !bare)"):
+        ("descriptor_demands", ["{b.base, b.n,"], ["const uint64_t m = *c - base;", "if (*--c <= base) break;"]),
+    ("vk_draw.cpp", "build_descriptors", "gpu_span_bind(base, (head + 3) & ~3ull, true)"):
+        ("descriptor_demands", ["{b.base, b.n,"], ["const uint64_t head = std::min<uint64_t>(n, (addr - base) + 0x40);"]),
+    ("vk_draw.cpp", "build_descriptors", "gpu_span_bind(base, wide_n, false)"):
+        ("descriptor_demands", ["{b.base, b.wide_n,"], ["wide_n = sb.wide_n"]),
+    # (draw()'s pre-pass gathers, design 3.1: a vertex stream (one bound whole: to its pool's end in its domain), the indices (an
+    # indexed indirect draw's whole extent), the indirect and mesh arguments, the mesh-args rewrite's records)
+    ("vk_draw.cpp", "draw", "gpu_buffer_bind(vx_addr, vx_bytes, false)"):
+        ("draw_demands", ["std::max<uint64_t>(s.vbuf[b].size, 1)", "vertex_gather_bytes(s, b)"], ["vx_bytes = vertex_gather_bytes(s, b)"]),
+    ("vk_draw.cpp", "draw", "gpu_span_bind(vx_addr, vx_bytes, false)"):
+        ("draw_demands", ["std::max<uint64_t>(s.vbuf[b].size, 1)", "vertex_gather_bytes(s, b)"], ["vx_bytes = vertex_gather_bytes(s, b)"]),
+    ("vk_draw.cpp", "draw", "gpu_span_bind(d.indirect, indirect_bytes(d), false)"):
+        ("draw_demands", ["{d.indirect, indirect_bytes(d),"], []),
+    ("vk_draw.cpp", "draw", "gpu_buffer_bind(d.ibuf, ix_bytes, false)"):
+        ("draw_demands", ["if (d.indexed) out.push_back({d.ibuf, index_extent(d),"], ["std::min(index_extent(d), l.hi - d.ibuf)"]),
+    ("vk_draw.cpp", "draw", "gpu_span_bind(d.ibuf, ix_bytes, false)"):
+        ("draw_demands", ["if (d.indexed) out.push_back({d.ibuf, index_extent(d),"], ["std::min(index_extent(d), l.hi - d.ibuf)"]),
+    ("vk_draw.cpp", "draw", "gpu_span_bind(d.ibuf, index_bytes(d), false)"):
+        ("draw_demands", ["{d.ibuf, index_bytes(d),"], []),
+    ("vk_draw.cpp", "draw", "gpu_span_bind(d.indirect, mesh_args_bytes(d), false)"):
+        ("draw_demands", ["{d.indirect, mesh_args_bytes(d),"], []),
+    ("vk_draw.cpp", "draw", "gpu_span_bind(d.indirect, mesh_rewrite_bytes(d), false)"):
+        ("draw_demands", ["mesh_args_rewrite_on() && d.mesh && d.indirect", "mesh_rewrite_bytes(d)"], ["mesh_args_rewrite_on()"]),
+    # (an indirect dispatch's grid across a cut: gathered with the uniform buffers after its build)
+    ("vk_draw.cpp", "dispatch", "gpu_span_bind(indirect, 12, false)"):
+        ("dispatch_demands", ["if (indirect) out.push_back({indirect, 12,"], []),
 }
 
 
 # ---- SegXfer's sites (L2 alone adds to this block): replay writes and copies, B2T/T2B, the GPU unswizzle, the side readers ----
 SITES_XFER = {
+    # (each in the failure branch of the site SITES_BASE lists with the same arguments: the same bytes, the same demand)
+    ("vk_replay.cpp", "gpu_write", "gpu_span_bind(gpu, k, true)"):
+        ("replay", ["op_admit(cmd, dry, {{payload<nvn_p_signal>(a, avail).gpu, 4,", "op_admit(cmd, dry, {{u.dst, u.size,"],
+         ["if (!b && !(k & 3) && gpu_span_any()"]),
+    ("vk_replay.cpp", "replay", "gpu_span_bind(c.src, c.size, false)"):
+        ("replay", ["{c.src, c.size, DemandClass::Gather, false}"], ["if ((!src || !dst) && gpu_span_any())"]),
+    ("vk_replay.cpp", "replay", "gpu_span_bind(c.dst, c.size, true)"):
+        ("replay", ["{c.dst, c.size, DemandClass::Gather, true}", "op_admit(cmd, dry, {{c0.dst, c0.size,"],
+         ["if ((!src || !dst) && gpu_span_any())", "if (!dst && gpu_span_any())"]),
+    ("vk_xfer.cpp", "buffer_side", "gpu_span_bind(addr, size, written)"):
+        ("copy_b2t", ["buffer_extent(st, s, row, bytes)", "{p.buf, bytes,"],
+         ["buffer_extent(st, s, row, size)", "if (addr && !span && pieces && gpu_span_any())"]),
+    ("vk_texture.cpp", "upload_unswizzle_gpu", "gpu_span(tex.gpu, total)"):
+        ("texture_unswizzle_source", ["unswizzle_shape(", "*gpu = t->gpu, *size = t->L.size;", "unswizzle_may_run()"],
+         ["unswizzle_shape(", "unswizzle_ready()", "if (!src && gpu_span_any())"]),
+    # (the bones and origin across a cut where actor_motion copies them from the game's memory, as SITES_BASE's: both decide
+    # it with pose_read_at_draw, main's #59)
+    ("vk_temporal.cpp", "actor_motion", "gpu_span_bind(reads.gpu[0], reads.size[0], false)"):
+        ("temporal_actor_demands", ["actor_reads(k)", "k.k.depth != s.cam.depth", "pose_read_at_draw(s, k, staged) ? 2 : 0"],
+         ["const ActorReads reads = actor_reads(k);", "pose_read_at_draw(s, k, stage.map != nullptr)", "if (gpu_span_any())"]),
+    ("vk_temporal.cpp", "actor_motion", "gpu_span_bind(reads.gpu[1], reads.size[1], false)"):
+        ("temporal_actor_demands", ["for (int i = pose_read_at_draw(s, k, staged) ? 2 : 0; i < 4; i++)"], ["if (gpu_span_any())"]),
+    ("vk_temporal.cpp", "actor_motion", "gpu_span_bind(reads.gpu[2], reads.size[2], false)"):
+        ("temporal_actor_demands", ["for (int i = pose_read_at_draw(s, k, staged) ? 2 : 0; i < 4; i++)"],
+         ["if ((!vb || !ib) && gpu_span_any()"]),
+    ("vk_temporal.cpp", "actor_motion", "gpu_span_bind(reads.gpu[3], reads.size[3], false)"):
+        ("temporal_actor_demands", ["for (int i = pose_read_at_draw(s, k, staged) ? 2 : 0; i < 4; i++)"],
+         ["if ((!vb || !ib) && gpu_span_any()"]),
+    ("vk_draw.cpp", "end_pass", "gpu_span_bind(addr, 16, false)"):
+        ("draw_demands", ["if (dump_on()) out.push_back({d.indirect, 16,"], ["dump_mesh_indirect()", "else if (gpu_span_any())"]),
+    ("vk_draw.cpp", "StatsQuery::copy_watch", "gpu_span_bind(w[k], 16, false)"):
+        ("stats_demands", ["if (dispatch && stats_watch)", "{w, 16,"], ["watch_addrs()", "if (gpu_span_any())"]),
+    ("vk_draw.cpp", "StatsQuery::gpu_dump", "gpu_span_bind(b.addr, bytes, false)"):
+        ("stats_demands", ["std::min<uint64_t>(b.size, kGpuDumpSlot) & ~3ull", "if ((stage == 5) != dispatch) continue;"],
+         ["std::min<uint64_t>(b.size, kGpuDumpSlot) & ~3u", "!gpu_span_any() ||"]),
+    ("vk_draw.cpp", "StatsQuery::copy_args", "gpu_span_bind(d.indirect, 16, false)"):
+        ("stats_demands", ["if (stats_args && d.indirect)", "{d.indirect, 16,"], ["(!args || (d.count_addr && !cnt)) && gpu_span_any()"]),
+    ("vk_draw.cpp", "StatsQuery::copy_args", "gpu_span_bind(d.count_addr, 4, false)"):
+        ("stats_demands", ["{d.count_addr, 4,"], ["(!args || (d.count_addr && !cnt)) && gpu_span_any()"]),
+    ("vk_draw.cpp", "mesh_indirect_convert", "gpu_span_bind(d.indirect, bytes, false)"):
+        ("draw", ["if (const uint64_t n = mesh_convert_bytes(d))"], ["const uint64_t bytes = mesh_convert_bytes(d);", "if (!args && gpu_span_any())"]),
+    ("vk_draw.cpp", "fallback_record", "gpu_span_bind(d.indirect, 8, false)"):
+        ("draw_demands", ["if (p.fallback_task && d.indirect) out.push_back({d.indirect, 8,"],
+         ["p.fallback_task && d.indirect && !input && gpu_span_any()"]),
 }
 
 
 # ---- TexelDesc's sites (L3 alone adds to this block): the texel views and their pieces ----
 SITES_TEXEL = {
+    # (texel_piece_views: the element's bytes as texel_buffer_view binds them, one memory, else one piece a segment; both inside the
+    # texel buffer's demand, which descriptor_demands takes from texel_buffer_extent as texel_buffer_view does)
+    ("vk_texture.cpp", "texel_piece_views", "gpu_buffer(t->gpu, size)"):
+        ("descriptor_demands", ["texel_buffer_extent(&t, has_view ? &v : nullptr, &f, &bpb, &size)", "{t.gpu, size,"],
+         ["texel_buffer_extent(t, v, &f, &bpb, &size)"]),
+    ("vk_texture.cpp", "texel_piece_views", "gpu_span(t->gpu, size)"):
+        ("descriptor_demands", ["texel_buffer_extent(&t, has_view ? &v : nullptr, &f, &bpb, &size)", "{t.gpu, size,"],
+         ["texel_buffer_extent(t, v, &f, &bpb, &size)"]),
 }
+# (TexelDesc's binders: called only from the seamed descriptor build)
+CALLERS_TEXEL = {"texel_piece_views": {"build_descriptors"}}
 
 
 def merged_sites():
@@ -157,6 +246,7 @@ CALLERS = {
     "texture_unswizzle_source": {"texture_demand", "texture_admit"},
 }
 CALLER_FILES = ("vk_draw.cpp", "vk_replay.cpp", "vk_xfer.cpp", "vk_texture.cpp", "vk_temporal.cpp", "vk_memory.cpp")
+CALLERS.update(CALLERS_TEXEL)
 
 # The resolver's own functions: no binding, import, upload, view or command may happen in them
 RESOLVER = {
@@ -335,10 +425,10 @@ def main():
     try:
         draw = block(files["vk_draw.cpp"], "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
         before(draw, "mesh_convert_bytes(d)", "mesh_indirect_convert(cmd, d);", "draw(): the records' seam")
-        seam = "draw_demands(s, d, p, dl);"
+        seam = "draw_demands(s, d, plain, dl);"   # (SegBind: the plain variant is admitted; the segmented one has its Info)
         before(draw, seam, "cmd = replay_admit(cmd, dl.data(), dl.size());", "draw(): the main seam")
         for later in ("build_descriptors(", "fallback_record(", "StatsQuery stats_query(", "dump_mesh_indirect().push_back(",
-                      "skin_check(s, p, d, at);"):
+                      "skin_check(s, p, d, at);", "seg_sig_of(s, plain, &refused)", "program_segmented(s, plain, sig, types)"):
             before(draw, seam, later, "draw(): its seam before " + later)
         tail = draw[draw.index(seam):]
         head = draw[:draw.index(seam)]
@@ -348,9 +438,10 @@ def main():
             failures.append("draw(): its bindings moved: update the check")
         dispatch = block(files["vk_draw.cpp"], "void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {")
         before(dispatch, "upscale_stub_demands(s, dl);", "upscale_stub(cmd, s, compute_code_key(s))", "dispatch(): the stand-in's seam")
-        mseam = "dispatch_demands(s, p, indirect, dl);"
+        mseam = "dispatch_demands(s, plain, indirect, dl);"   # (SegBind: as draw()'s)
         for later in ("build_descriptors(s, p);", "fsr3_stand_in(cmd, s, p)", "temporal_stand_in(cmd, s, p)", "taau_stand_in(cmd, s, p)",
-                      "StatsQuery stats_query(", "gpu_buffer_bind(indirect, 12, false)", "dump_ssbos(cmd, p,"):
+                      "StatsQuery stats_query(", "gpu_buffer_bind(indirect, 12, false)", "dump_ssbos(cmd, p,",
+                      "seg_sig_of(s, plain, &refused)", "program_segmented(s, plain, sig, types)"):
             before(dispatch, mseam, later, "dispatch(): its seam before " + later)
         b2t = block(files["vk_xfer.cpp"], "void copy_b2t(")
         before(b2t, "cmd = replay_admit(cmd, &dm, 1);", "buffer_side(st, s, p.buf", "copy_b2t(): the buffer's seam")

@@ -2,7 +2,9 @@
 
 A program change pushes every write, and the next draws of it push the writes that changed. The old bookkeeping was a vector of
 vectors resized to each program's writes, so a program with more writes than the one before it grew new vectors word by word.
-python -I -B tests/test_push_state.py [--cxx g++]
+(SegBind) A program's push range is kPushSize plus its presence words (NullShader's, at PRESENCE_PUSH_OFFSET = kPushSize; 0 off
+Apple), and a program with presence words always pushes (TexelDesc's push_constants writes them each draw).
+python -I -B tests/test_push_state.py [--cxx g++] [--source <tree>]
 """
 import argparse
 import subprocess
@@ -25,8 +27,16 @@ def block(text, marker):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="g++")
+    p.add_argument("--source", type=Path, default=ROOT)
     a = p.parse_args()
-    source = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
+    source = (a.source.resolve() / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
+    layout = block(source, "void ensure_layout(Program& p) {")
+    if "const VkPushConstantRange range{stages, 0, kPushSize + 4u * p.presence_words};" not in layout:
+        raise SystemExit("ensure_layout: the push range is not kPushSize + 4 * presence_words")
+    if "if (p.presence_words) p.uses_push = true;" not in layout:
+        raise SystemExit("ensure_layout: a program with presence words does not always push")
+    if "constexpr uint32_t kPushSize = Shader::Backend::SPIRV::MESH_FALLBACK_PUSH_END;" not in source:
+        raise SystemExit("kPushSize is not the emitter's MESH_FALLBACK_PUSH_END (= PRESENCE_PUSH_OFFSET)")
     old = block(source, "void write_words(")
     app = block(source, "void words_append(")
     same = block(source, "int words_same_store(")

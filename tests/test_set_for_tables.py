@@ -25,7 +25,7 @@ images); more than 16 samplers (combined image samplers, a single descriptor or 
 fragment stages each have their own tables; the fallback's task and mesh stages share one. Every other driver pushes them, the
 switch forces it both ways, and the programs given a set for it are counted by class for the log at close.
 
-    python -I -B tests/test_set_for_tables.py --headers <Vulkan-Headers/include> [--cxx g++]
+    python -I -B tests/test_set_for_tables.py --headers <Vulkan-Headers/include> [--cxx g++] [--source <tree>]
 """
 import argparse
 from pathlib import Path
@@ -35,7 +35,6 @@ import tempfile
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-VK = ROOT / "gpu" / "vk"
 
 FIXTURE = r"""
 #define VK_NO_PROTOTYPES
@@ -76,6 +75,7 @@ struct Program {
     bool push = false;
     VkShaderStageFlags push_stages = 0;
     bool uses_render_area = false, uses_push = true, fallback = false;
+    uint16_t presence_words = 0;   // (NullShader's presence words: 0 here; SegBind's ensure_layout grows the push range by them)
 };
 struct Device {
     VkDevice device = VK_NULL_HANDLE;
@@ -99,6 +99,21 @@ VkResult vkCreateDescriptorSetLayout(VkDevice, const VkDescriptorSetLayoutCreate
 VkResult vkCreatePipelineLayout(VkDevice, const VkPipelineLayoutCreateInfo*, const VkAllocationCallbacks*, VkPipelineLayout* out) {
     *out = reinterpret_cast<VkPipelineLayout>(uintptr_t(0x1000 + made.size()));
     return VK_SUCCESS;
+}
+
+// (SegBind: vk_draw.cpp's seg_layout_count, above kPushSize: a segmented variant's piece arrays. Here a storage buffer's count can be
+// given as its pieces make it, by "<stage>.ssbo.<index>"; any other descriptor keeps its own)
+std::map<std::string, uint32_t> seg_counts;
+uint32_t seg_layout_count(const Program& p, const void* d, uint32_t count) {
+    for (size_t s = 0; s < p.stages.size(); s++) {
+        const auto& v = p.stages[s].info.storage_buffers_descriptors;
+        for (size_t i = 0; i < v.size(); i++)
+            if (&v[i] == d) {
+                const auto it = seg_counts.find(std::to_string(s) + ".ssbo." + std::to_string(i));
+                return it == seg_counts.end() ? count : it->second;
+            }
+    }
+    return count;
 }
 
 @@EXCERPT@@
@@ -399,6 +414,12 @@ int main() {
     run("moltenvk.switch_empty.table_compute", mvk, 0x106B, table_compute(), false);
     run("nvidia.switch_empty.table_compute", VK_DRIVER_ID_NVIDIA_PROPRIETARY, 0x10DE, table_compute(), true);
     env.clear();
+    // (SegBind) a segmented variant's single storage buffer in 3 pieces is an array at its binding: a set on MoltenVK, pushed on every
+    // other driver (none of which ever has a segmented domain)
+    seg_counts["0.ssbo.0"] = 3;
+    run("moltenvk.segmented_single", mvk, 0x106B, plain(), false);
+    for (const auto& o : others) run((std::string(o.name) + ".segmented_single").c_str(), o.id, o.vendor, plain(), true);
+    seg_counts.clear();
     // The same bindings pushed or not: only the flag differs
     const bool same = same_bindings(mvk_table, nvidia_table) && mvk_table.bindings.size() == 6 &&
                       mvk_table.bindings[2].descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && mvk_table.bindings[2].descriptorCount == 16;
@@ -474,7 +495,7 @@ int main() {
 }
 """
 
-CASES = 7 + 10 * 6 + 4 + 6 + 2 + 12 + 10 * 4 + 3 + 18 + 10 * 8 + 5
+CASES = 7 + 10 * 6 + 4 + 6 + 2 + 12 + 10 * 4 + 3 + 11 + 18 + 10 * 8 + 5
 # (the programs each count of layout_pushes holds after the cases: read_write, MoltenVK's six over 8 in a stage and NVIDIA's with
 # the switch on; buffers, MoltenVK's four and NVIDIA's; textures, MoltenVK's one; samplers, MoltenVK's three and NVIDIA's)
 MOVED = {"rw_textures": 6 + 1, "buffers": 4 + 1, "textures": 1, "samplers": 3 + 1}
@@ -495,9 +516,9 @@ def block_end(text, start):
     return end
 
 
-def excerpt():
+def excerpt(vk):
     """vk_draw.cpp from kPushSize to the end of ensure_layout: the layout code with whatever it calls there"""
-    source = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
+    source = (vk / "vk_draw.cpp").read_text(encoding="utf-8")
     start = source.index("constexpr uint32_t kPushSize = ")
     at = source.index("void ensure_layout(Program& p) {", start)
     return source[start:block_end(source, at)]
@@ -507,15 +528,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--headers", type=Path, required=True)
     parser.add_argument("--cxx", default="g++")
+    parser.add_argument("--source", type=Path, default=ROOT, help="the tree whose vk_draw.cpp is cut (B2: the segmented case fails)")
     args = parser.parse_args()
-    code = excerpt()
+    vk = args.source.resolve() / "gpu" / "vk"
+    code = excerpt(vk)
     # (an older tree keeps fewer counts: the cases still run, and the check fails)
     present = [n for n in MOVED if "st_sets_for_%s" % n in code]
     with tempfile.TemporaryDirectory(prefix="set-for-tables-") as tmp:
         tmp = Path(tmp)
         cpp, exe = tmp / "fixture.cpp", tmp / "fixture"
         cpp.write_text(FIXTURE.replace("@@EXCERPT@@", code).replace("@@COUNTED@@", counted_printf(present)), encoding="utf-8")
-        r = subprocess.run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Werror", "-I" + str(VK), "-I" + str(args.headers),
+        r = subprocess.run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Werror", "-I" + str(vk), "-I" + str(args.headers),
                             str(cpp), "-o", str(exe)], capture_output=True, text=True, timeout=300)
         if r.returncode:
             print(r.stdout + r.stderr)

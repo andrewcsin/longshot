@@ -34,8 +34,12 @@
 //   RX_VK_RT_SUN_SOFT=<degrees>    the sun's angular radius: the penumbra's width (0.5; the real sun: 0.27)
 //   RX_VK_RT_SHADOW_RAYS=<1-8>     sun rays a texel a frame (1)
 //   RX_VK_RT_SHADOW_DIST=<m>       how far a sun ray looks (300)
-//   RX_VK_RT_SHADOW_BIAS=<x>       the sun ray's start off the surface, times the AO's (2); RX_VK_RT_SHADOW_SLOPE=<x> more
-//                                  of it at a grazing sun (3)
+//   RX_VK_RT_SHADOW_BIAS=<x>       the sun ray's start off the surface, times the AO's (1); RX_VK_RT_SHADOW_SLOPE=<x> more
+//                                  of it at a grazing sun (1). The offset grows with the view depth: at 2 and 3 it was
+//                                  3-12 cm at 10 m, more than the gaps between a fern's leaves, and the plants a few metres
+//                                  off lost their own shadows. Kokiri spawn, one frame, texels the game shadows and the rays
+//                                  light / the rays shadow and the game lights, 6-20 m: 4.0 / 2.9 % at 2 and 3, 1.1 / 4.4 %
+//                                  at 1 and 1; 20-60 m: 5.3 / 8.3 -> 1.6 / 9.5 %
 //   RX_VK_RT_CONTACT=<m>, RX_VK_RT_CONTACT_STEPS=<n>, RX_VK_RT_CONTACT_THICKNESS=<m>   the depth march's sun ray: its
 //                                  length (0.6), steps (24) and thickness (0.2)
 //   RX_VK_RT_BIAS=<x>              a ray's start off the surface, metres per metre of view depth (0.0015)
@@ -144,7 +148,7 @@ struct Pipe {
 struct Tune {
     float bits = -1;   // (the pass's own AO / shadow bits; < 0: RX_VK_RT's)
     float ao_rays = 2, ao_radius = 0.8f, ao_strength = 1, ao_power = 1, ao_falloff = 0.5f, ao_steps = 8, ao_thickness = 0.5f, ao_march_radius = 0.4f, ao_march_weight = 0.6f, ao_far = 120, ao_quarter = 1;
-    float sun_soft = 0.5f, shadow_rays = 1, shadow_dist = 300, shadow_bias = 2, shadow_slope = 3;
+    float sun_soft = 0.5f, shadow_rays = 1, shadow_dist = 300, shadow_bias = 1, shadow_slope = 1;
     float contact = 0.6f, contact_steps = 24, contact_thickness = 0.2f;
     float bias = 0.0015f, lift = 0.01f, back = 0.25f, leaf_min = 0.02f, leaf_min_far = 0;
     float history = 12, history_tol = 0.03f, clamp = 1, filter = 2;

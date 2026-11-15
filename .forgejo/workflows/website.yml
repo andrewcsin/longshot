@@ -29,7 +29,7 @@ enable-email-notifications: false
 # Outages use a single authenticated incident instead of hourly failure emails.
 # Never interrupt a deployment. Each production run checks out current main after acquiring its slot.
 concurrency:
-  group: website-${{ github.event_name == 'pull_request_target' && github.event.label.name != 'preview' && format('ignored-{0}', github.run_id) || github.event.pull_request.number || 'production' }}
+  group: website-${{ github.event_name == 'pull_request_target' && github.event.label.name != 'preview' && 'ignored-label' || github.event.pull_request.number || 'production' }}
   cancel-in-progress: false
 
 on:

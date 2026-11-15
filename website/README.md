@@ -178,16 +178,18 @@ Failed production refreshes also open one Forgejo issue, with the failing run an
 source commit. Further failures leave that issue alone; a successful deployment
 closes it with a recovery link. This uses the existing job token, without a webhook
 or recipient configuration. Incidents must match both the marker and the authenticated
-job-token user ID obtained from `/user`; a copied marker from another author is ignored.
+job-token user ID obtained from `/user`, including Forgejo’s reserved Actions identity
+(`id: -2`, `login: forgejo-actions`); a copied marker from another author is ignored.
 If that identity cannot be verified, the reporter makes no writes. PR previews never create or close these incidents.
 If checkout itself or Forgejo's issue API fails, the reporter cannot create the issue;
 the workflow stays failed and the hourly refresh tries again. It does not detect a
 disabled workflow, offline runner, or total Forgejo outage; those need external monitoring.
 
 Website failure emails are disabled to avoid hourly repeat emails during an outage;
-the single incident and Actions log carry the failure and recovery. Release's existing
-failure-email setting is unchanged. Unrelated label events use a separate concurrency
-group and cannot replace a pending preview. No address, webhook or credential is embedded.
+the single incident and Actions log carry the failure and recovery. Release explicitly
+enables failure emails for the whole workflow, including publication and website dispatch. Unrelated label events use a separate concurrency
+group (`website-ignored-label`) and cannot replace a pending preview. It does not depend
+on a run ID, which is unavailable when Forgejo evaluates workflow concurrency. No address, webhook or credential is embedded.
 
 After merge and authorized rollout, maintainers must verify a release dispatch and
 incident creation/recovery with the real Actions identity. Local tests execute the

@@ -43,7 +43,7 @@ class WebsiteRefresh(unittest.TestCase):
         self.assertIn('HEAD_SHA=$(git rev-parse HEAD)', self.website)
 
     def test_queue_fallback_alerts_and_validation_remain(self):
-        self.assertIn("github.event.label.name != 'preview' && format('ignored-{0}', github.run_id) || github.event.pull_request.number || 'production'", self.website)
+        self.assertIn("github.event.label.name != 'preview' && 'ignored-label' || github.event.pull_request.number || 'production'", self.website)
         self.assertIn("cancel-in-progress: false", self.website)
         self.assertIn("cron: '7 * * * *'", self.website)
         self.assertIn("\nenable-email-notifications: true\n", self.release)
@@ -70,11 +70,11 @@ class WebsiteRefresh(unittest.TestCase):
             ("schedule", None, None, "production"),
             ("pull_request", 638, None, "638"),
             ("pull_request_target", 638, "preview", "638"),
-            ("pull_request_target", 638, "bug", "ignored-42"),
+            ("pull_request_target", 638, "bug", "ignored-label"),
         ]
         for event, number, label, expected in cases:
             with self.subTest(event=event, label=label):
-                context = {"event_name": event, "run_id": 42, "event": {"pull_request": {"number": number}, "label": {"name": label}}}
+                context = {"event_name": event, "run_id": "", "event": {"pull_request": {"number": number}, "label": {"name": label}}}
                 result = subprocess.run(["node", "-e", script, json.dumps(context)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), expected)

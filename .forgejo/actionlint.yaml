@@ -9,3 +9,6 @@ paths:
       - 'specifying action ".+" in invalid format because owner and repo and ref should not be empty'
       # (Forgejo's own context, as github)
       - 'undefined variable "forgejo"'
+      # Forgejo's documented email setting; retain lint errors for every other unknown key.
+      # https://forgejo.org/docs/latest/user/actions/reference/#enable-email-notifications
+      - 'unexpected key "enable-email-notifications" for "workflow" section'

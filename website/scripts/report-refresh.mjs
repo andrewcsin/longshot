@@ -16,7 +16,9 @@ export async function reportRefresh({ api, token, result, runUrl, sha }, request
     return response.status === 204 ? null : response.json();
   };
   const identity = await call('GET', '', undefined, api.replace(/\/repos\/[^/]+\/[^/]+$/, '/user'));
-  if (!Number.isSafeInteger(identity?.id) || identity.id < 1) throw new Error('Refresh report: cannot verify authenticated identity');
+  // Forgejo job tokens authenticate as its reserved Actions user, not a positive-ID account.
+  const actionsUser = identity?.id === -2 && identity.login === 'forgejo-actions';
+  if (!Number.isSafeInteger(identity?.id) || (identity.id < 1 && !actionsUser)) throw new Error('Refresh report: cannot verify authenticated identity');
   let incident;
   for (let page = 1; page <= 20; page++) {
     const issues = await call('GET', `/issues?state=open&type=issues&limit=50&page=${page}`);

@@ -216,6 +216,10 @@ int main(void) {
     reset(); land(); tick(WARP_ARRIVE_MS - 1); local.loading = 1; tick(1); assert(W.phase == WARP_LOAD && !placed);
     local.loading = 0; tick(1); tick(WARP_ARRIVE_MS - 1); assert(W.phase == WARP_LOAD && !placed);
     tick(1); assert(W.phase == WARP_POSE && !placed);
+    // A stalled play clock (not a load) pauses the wait without restarting it: nothing is placed, and the wait is not forgotten.
+    reset(); land(); tick(WARP_ARRIVE_MS - 1); playing = 0; tick(1); assert(W.phase == WARP_LOAD && !placed);
+    playing = 1; tick(1); assert(W.phase == WARP_POSE && !placed);
+    reset(); land(); playing = 0; tick(WARP_ARRIVE_MS + 500); assert(W.phase == WARP_LOAD && !placed);
     reset(); poses.r[2].pose[poses.r[2].head].pos[0] = NAN; refused("unsafe");
     reset(); poses.r[2].pose[poses.r[2].head].yaw = INFINITY; refused("unsafe");
     puts("PASS: travel refusals, four cancellation phases, owner revoke/reaccept, first cross-map and same-map placement, no double travel");
@@ -357,6 +361,7 @@ def main():
                 "arrival_settle": ("if (now - W.settled < WARP_SETTLE_MS) return;", "if (0 && now - W.settled < WARP_SETTLE_MS) return;"),
                 "arrival_event": ("if (local.event) { W.seen = 1, W.settled = 0; return; }", "if (local.event) { W.seen = 1; return; }"),
                 "reload_restart": ("{ W.landed = W.settled = 0, W.seen = 0; return; }", "return;"),
+                "stall_restart": ("if (strcmp(local.map, W.map) || local.loading) { W.landed", "if (strcmp(local.map, W.map) || local.loading || !hos_oot_coop_playing()) { W.landed"),
                 "no_retry": ("} else if (W.tries < WARP_TRIES) {", "} else if (0) {"),
                 "unbounded_retry": ("} else if (W.tries < WARP_TRIES) {", "} else if (1) {"),
             }
@@ -364,7 +369,7 @@ def main():
                 assert old in production, name
                 run(name, FIXTURE.replace("@@WARP@@", production.replace(old, new, 1)), extra, True)
             run("age_and_map", FIXTURE.replace("@@WARP@@", production).replace('return -1;\n}\nint hos_oot_coop_warp_travel', 'return 1;\n}\nint hos_oot_coop_warp_travel'), extra, True)
-            print("PASS: 14 compiled behavioral mutations caught", flush=True)
+            print("PASS: 15 compiled behavioral mutations caught", flush=True)
 
 
 if __name__ == "__main__":

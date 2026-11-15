@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "drawid_direct.h"
+#include "mesh_batch.h"
 
 namespace Shader {
 namespace IR {
@@ -136,6 +137,17 @@ void vkCmdDrawIndexedIndirect(VkCommandBuffer c, VkBuffer b, VkDeviceSize off, u
     commands.push_back(k);
 }
 
+// (MeshBatch, vk_draw.cpp: an open batch's pass is recorded in secondary command buffers, a segment a member, which its primary, the
+// recording's command buffer, executes at the pass's end in the same submission)
+struct MeshBatchPass {
+    mesh_batch::State st;
+    VkCommandBuffer primary = VK_NULL_HANDLE;
+    std::vector<VkCommandBuffer> segs;
+};
+MeshBatchPass batch;
+MeshBatchPass& mesh_bp() { return batch; }
+/* CUT_RECORDS */
+
 /* CUT_DRAWID */
 
 struct DrawArgs {
@@ -238,7 +250,7 @@ void begin(std::vector<uint64_t> sizes = {1u << 16}) {
     auto& bytes = streams[rec.stream];
     bytes.assign(sizes[0], 0xA5);
     rec.mapped = bytes.data(), rec.size = bytes.size();
-    cur = &rec, rec_cmd = kCmd;
+    cur = &rec, rec_cmd = kCmd, batch = MeshBatchPass{};
 }
 Program program(uint64_t key, int stages, int reads_at) {   // (reads_at: the stage that reads gl_DrawID, -1 none)
     Program p;
@@ -427,6 +439,54 @@ void test_recording() {
     expect(lines.empty(), "no line in a recording with room");
 }
 
+// ---- 3b. in an open mesh batch's segments (MeshBatch): a segment the recording's command buffer executes reads the recording's
+// stream as that command buffer does, each draw from its own record; a segment of a batch opened on another command buffer, of a
+// closed batch, or an earlier segment than the one recorded is not the recording's ----
+void test_segments() {
+    dev.driver_id = VK_DRIVER_ID_MOLTENVK, dev.features.drawIndirectFirstInstance = VK_TRUE;
+    const Program reads = program(11, 2, 1);
+    const VkCommandBuffer seg0 = reinterpret_cast<VkCommandBuffer>(uintptr_t(0xD0)), seg1 = reinterpret_cast<VkCommandBuffer>(uintptr_t(0xD1));
+    begin({256, 1u << 16});
+    batch.st.begin(), batch.primary = kCmd, batch.segs = {seg0};
+    std::vector<Command> want;
+    for (int i = 0; i < 24; i++) {
+        if (i == 12) batch.st.split(), batch.segs.push_back(seg1);   // (a member joined: a new segment)
+        DrawArgs d;
+        d.indexed = i % 2 == 0, d.count = 3 + i, d.instances = 1 + i % 3, d.first = 9 * i, d.base_vertex = i % 4, d.base_instance = i % 5;
+        const int site = i % 3;
+        const VkCommandBuffer cmd = batch.segs.back();
+        call(site, cmd, reads, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, d, (uint32_t)d.count / 4 + 1);
+        want.push_back(before(site, cmd, d, (uint32_t)d.count / 4 + 1));
+    }
+    expect(stream_index == 1, "the segments' records moved the recording to its next stream");
+    expect(commands.size() == want.size(), "one command a draw in the segments");
+    for (size_t i = 0; i < want.size() && i < commands.size(); i++) {
+        const Command& k = commands[i];
+        expect(k.cmd == want[i].cmd, "draw " + std::to_string(i) + ": in its segment");
+        expect(k.kind == 3 || k.kind == 4, "draw " + std::to_string(i) + ": drawn from its record in the recording's stream, not direct");
+        const std::vector<Made> made = run(k);
+        expect(made.size() == 1 && made[0] == meant(want[i]), "draw " + std::to_string(i) + ": the record read at the GPU's time");
+    }
+    expect(lines.empty(), "no line for draws in the open batch's segments");
+    struct Way {
+        const char* what;
+        int how;
+    } ways[] = {{"a segment of a batch opened on another command buffer", 0}, {"a segment of a closed batch", 1},
+                {"an earlier segment than the one recorded", 2}};
+    for (const Way& w : ways) {
+        begin();
+        batch.st.begin(), batch.primary = w.how == 0 ? kOther : kCmd, batch.segs = {seg0, seg1};
+        if (w.how == 1) batch.st.close();
+        DrawArgs d;
+        d.count = 6, d.instances = 2, d.first = 4, d.base_instance = 1;
+        const VkCommandBuffer cmd = w.how == 2 ? seg0 : seg1;
+        site_plain(cmd, reads, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, d);
+        expect(commands.size() == 1 && commands[0] == before(2, cmd, d, 1), std::string(w.what) + ": the direct call as before");
+        expect(lines.size() == 1 && lines[0].find("not the recording's command buffer") != std::string::npos,
+               std::string(w.what) + ": an error line with the reason");
+    }
+}
+
 // ---- 4. kept direct when the record cannot be made: no room, another command buffer, no recording ----
 void test_unstaged() {
     dev.driver_id = VK_DRIVER_ID_MOLTENVK, dev.features.drawIndirectFirstInstance = VK_TRUE;
@@ -489,6 +549,7 @@ int main() {
     test_records();
     test_sites();
     test_recording();
+    test_segments();
     test_unstaged();
     test_report();
     std::printf("%d checks, %d failures\n", checks, failures);

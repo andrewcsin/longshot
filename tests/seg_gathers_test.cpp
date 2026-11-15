@@ -341,13 +341,17 @@ bool quad_rewrite(VkCommandBuffer, const NvnState&, const Program&, const DrawAr
     out.records = BufferRef{a.buffer, a.offset, a.size, a.address};
     return true;
 }
-// (ProvokingFirst, vk_draw.cpp provoking_list/provoking_write: on a device without provokingVertexLast a direct triangle draw depending
-// on the provoking vertex is drawn as a triangle list written into the stream. The fixture's device has it: no draw is one)
+// (ProvokingFirst, vk_draw.cpp provoking_list/provoking_room/provoking_write: on a device without provokingVertexLast a direct triangle
+// draw depending on the provoking vertex is drawn as a triangle list written into the room taken for it in the stream. The fixture's
+// device has it: no draw is one)
 struct ProvokingList { bool made = false; };
-struct ProvokingWrite { VkBuffer buffer = VK_NULL_HANDLE; uint64_t at = 0; uint32_t n = 0; };
-ProvokingWrite provoking_write(VkCommandBuffer, const NvnState&, const DrawArgs&, VkPrimitiveTopology, const ProvokingList&) {
-    std::abort();
-}
+struct ProvokingRoom {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    uint64_t at = 0;
+    uint8_t* mapped = nullptr;
+    explicit operator bool() const { return buffer != VK_NULL_HANDLE; }
+};
+uint32_t provoking_write(const NvnState&, const DrawArgs&, VkPrimitiveTopology, const ProvokingList&, const ProvokingRoom&) { std::abort(); }
 // (FanIndirect, vk_draw.cpp fan_indirect_way, fan_indirect_split: on MoltenVK an indirect fan of more than one record is drawn a call a
 // record. The fixture's device is not MoltenVK and its draws are triangle lists: the way is the driver's, and nothing is split)
 fan_indirect::Way fan_indirect_way(const Program&, VkPrimitiveTopology, const DrawArgs&) { return fan_indirect::Way::Driver; }
@@ -364,7 +368,8 @@ bool fixture_draw(NvnState& s, const DrawArgs& d, Program& p, bool same_desc) {
     uint32_t mesh_args_at = 0;
     const bool mesh_rewrite = mesh_rewrite_on;
     const VkPrimitiveTopology topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;   // (CountDraws: what count_rewrite is told)
-    const ProvokingList pv{};   // (ProvokingFirst: no list here, above)
+    const ProvokingList pv{};     // (ProvokingFirst: no list here, above)
+    const ProvokingRoom room{};   // (nor room for one)
     const VkPrimitiveTopology game_topo = topo;
     @MESH_REWRITE@
     @PREPASS@

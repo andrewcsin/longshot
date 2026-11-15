@@ -1054,9 +1054,13 @@ path. Close the game before removing an unwanted temporary folder.
 
 Links, junctions, reparse points and multiply-linked files are refused. Windows
 uses UTF-8 to wide paths, exclusive file access and non-replacing renames; Linux
-uses no-follow file opens, a process lease and non-replacing rename. This is not
-a sandbox against another process running as the same operating-system user.
-Local file-locking, durability and junction behavior still need Windows execution.
+uses no-follow file opens, a process lease and non-replacing rename. On both, the
+path check refuses a file that has more than one name (an empty one too), so a
+write in a temporary copy cannot land in another file; `tests/test_coop_profile.py`
+makes a junction (Windows) or symbolic link (Linux) and second names of a file, and
+must see all of them refused. This is not a sandbox against another process running
+as the same operating-system user.
+Local file-locking and durability still need Windows execution.
 
 ## Signed checkpoint transfers
 

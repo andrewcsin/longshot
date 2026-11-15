@@ -202,14 +202,21 @@ static size_t build_digest(FzIn *f, uint8_t *out) {
     return (size_t)(p - out);
 }
 
+// What a section's parts take, in bytes: a pool record, a flag, and the counter and signature after the records.
+enum { POOL_BYTES = 1 + 1 + 4 + COOP_PK_LEN + 5 * 4 + COOP_SIG_LEN, FLAG_BYTES = 1 + 1 + 4 + 4, SEC_TAIL_BYTES = 8 + COOP_SIG_LEN };
+
+// A SECTION of up to 11 records. It stops adding at what fits a message (COOP_MAX_MESSAGE, as the engine's own sections do, and what
+// its receiver refuses beyond): eleven pool records are 1,420 bytes. The count it says is the number it made, or one more.
 static size_t build_section(FzIn *f, uint8_t *out) {
     uint8_t *p = out, sel = fz_u8(f);
     put8(&p, sel & 1 ? 4 : COOP_K_DIGEST_VER);
     put32(&p, sel & 2 ? fz_u32(f) : SCHEMA);
-    uint8_t n = fz_u8(f) % 12;
-    put8(&p, sel & 4 ? (uint8_t)(n + 1) : n);
+    uint8_t n = fz_u8(f) % 12, made = 0, *count = p;
+    put8(&p, 0);
     for (int i = 0; i < n; i++) {
         uint8_t e = fz_u8(f), cat = (uint8_t)(e & 7);
+        if ((size_t)(p - out) + (e & 16 ? POOL_BYTES : FLAG_BYTES) + SEC_TAIL_BYTES > COOP_MAX_MESSAGE) break;
+        made++;
         uint32_t hash = hash_of(e & 8 ? cat : fz_u8(f) % CATS, fz_u8(f) % (HASHES + 4));
         if (e & 16) {   // a pool record
             put8(&p, COOP_R_POOL), put8(&p, cat), put32(&p, hash);
@@ -226,8 +233,10 @@ static size_t build_section(FzIn *f, uint8_t *out) {
             put32(&p, fz_u8(f) % 6);
         }
     }
+    *count = sel & 4 ? (uint8_t)(made + 1) : made;
     put64(&p, sel & 8 ? fz_u64(f) : 1 + (uint64_t)(fz_u8(f) & 31));   // counter
     memset(p, fz_u8(f), COOP_SIG_LEN), p += COOP_SIG_LEN;
+    FZ_REQUIRE((size_t)(p - out) <= COOP_MAX_MESSAGE, "the builder's section (%zu bytes) is within a message", (size_t)(p - out));
     return (size_t)(p - out);
 }
 

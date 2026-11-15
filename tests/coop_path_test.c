@@ -1,0 +1,698 @@
+// host/coop_path.c, co-op's path layer, without the session, the relay or any socket: compiled by tests/test_coop_path.py with
+// host/coop_proto.c, host/coop_net.c (its lock) and Monocypher. The layer runs against a scripted ICE backend (what a real one
+// reports, when the test says so) and a host that records every PATH message it is asked to send, on a clock the test moves.
+//
+//  1. Off, or no backend: no paths object.
+//  2. HELLO: nothing before consent, one at once with it, again 1, 1, 1, 2, 2, 4, 8 steps later and then every 30, never once
+//     the member's has been heard; every message names both sessions and the attempt.
+//  3. The lower member's side is controlling: it opens its agent when both HELLOs are through, gives it the STUN server and
+//     the ports, sends its credentials and the candidates that are fit to send (never loopback, link-local, unspecified,
+//     and not host candidates when the player shares none), again every cand_ms; it takes the other's credentials and
+//     candidates once each; ICE up starts the PROBEs; the ECHO makes the pair direct and says so in the log.
+//  4. The higher member's side waits for the other's credentials and opens its agent with them.
+//  5. What is refused: no consent, another session, another receiver, an older attempt, the wrong route, a candidate no
+//     peer should send (loopback and the like), a change of credentials within an attempt, bad bytes, a member that is not
+//     there; a newer attempt is adopted.
+//  6. A pair ends and starts again by the rules: consent withdrawn (attempt + 1 when it comes back), a new session of the
+//     member (attempt 1), nothing in give_up_ms, ICE failed, silence once direct, the other's CLOSE; the waits grow and the
+//     fifth failure is the last until the roster changes.
+//  7. A member whose relay runs on the player's PC, and a player whose relay runs on its PC, make no agents.
+//  8. A closed agent's late calls are ignored; datagrams of a pair are delivered, counted, budgeted per member and thrown
+//     away by the test's drop; PROBEs are answered and keep a direct pair alive.
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "coop_net.h"
+#include "coop_path.h"
+#include "coop_proto.h"
+
+static int fails;
+#define CHECK(c, ...) do { if (!(c)) { fails++; fprintf(stderr, "FAIL coop_path: "); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
+
+enum { SELF = 2, UP_MEMBER = 3, DOWN_MEMBER = 1 };   // the member id of this player; one above it (this player is controlling), one below
+#define SELF_SESSION 0x5E1F5E1Full
+static uint64_t session_of(int member) { return 0x1000u + (uint64_t)member; }
+
+// ---- the host the layer is given
+
+static uint64_t T;   // the clock, ms
+static int g_consent[COOP_MAX_MEMBERS + 1];
+static uint64_t g_session[COOP_MAX_MEMBERS + 1];
+static CoopPaths *P;
+
+typedef struct { int member, direct; uint64_t at; CoopPathMsg m; } Out;
+static Out outs[1024];
+static int nout;
+static char logs[128][200];
+static int nlogs;
+static struct { int member; size_t n; uint8_t first; } delivered[2048];
+static int ndelivered, deliver_result = 1;
+
+static int h_consent(void *user, int member, uint64_t *session) {
+    (void)user;
+    if (member < 1 || member > COOP_MAX_MEMBERS || !g_consent[member]) return 0;
+    *session = g_session[member];
+    return 1;
+}
+static int h_send(void *user, int member, int direct, const uint8_t *msg, size_t n) {
+    (void)user;
+    CHECK(nout < 1024, "too many messages");
+    if (nout >= 1024) return 0;
+    CoopPathMsg m;
+    const int ok = coop_path_parse(msg, n, &m);
+    CHECK(ok, "the layer sent a message its own codec refuses");
+    if (!ok) return 0;
+    outs[nout++] = (Out){member, direct, T, m};
+    return direct ? coop_paths_send_direct(P, member, msg, n) : 1;
+}
+static int h_deliver(void *user, int member, const uint8_t *d, size_t n) {
+    (void)user;
+    if (ndelivered < 2048) delivered[ndelivered++] = (typeof(delivered[0])){member, n, n ? d[0] : 0};
+    return deliver_result;
+}
+static void h_log(void *user, const char *line) {
+    (void)user;
+    if (nlogs < 128) snprintf(logs[nlogs++], sizeof logs[0], "%s", line);
+}
+static const CoopPathHost HOST = {NULL, h_consent, h_send, h_deliver, h_log};
+
+static int log_has(const char *text) {
+    for (int i = 0; i < nlogs; i++)
+        if (strstr(logs[i], text)) return 1;
+    return 0;
+}
+
+// ---- the scripted ICE backend
+
+typedef struct {
+    uint32_t tag;
+    int controlling, gathered, closed, remote_set, selected_ok;
+    char ru[8], rp[32], su[8], sp[32], ufrag[8], pwd[32];
+    CoopCand remote[64];
+    int nremote;
+    size_t sent_n[64];
+    int nsent;
+    CoopIceSink sink;
+} Fake;
+static Fake fk[64];
+static int nfk, fail_open;
+static CoopIceCfg last_cfg;
+
+static CoopIce *f_open(const CoopIceCfg *cfg, const CoopIceSink *sink, uint32_t tag, int controlling, const char *ru, const char *rp,
+                       char ufrag[8], char pwd[32]) {
+    if (fail_open || nfk >= 64) return NULL;
+    Fake *f = &fk[nfk++];
+    memset(f, 0, sizeof *f);
+    f->tag = tag, f->controlling = controlling, f->sink = *sink, f->selected_ok = 1;
+    if (ru) snprintf(f->ru, sizeof f->ru, "%s", ru);
+    if (rp) snprintf(f->rp, sizeof f->rp, "%s", rp);
+    snprintf(f->ufrag, sizeof f->ufrag, "F%02dx", nfk);
+    snprintf(f->pwd, sizeof f->pwd, "fakefakefakefakefake%02d", nfk);
+    memcpy(ufrag, f->ufrag, 8), memcpy(pwd, f->pwd, 32);
+    last_cfg = *cfg;
+    return (CoopIce *)f;
+}
+static int f_gather(CoopIce *i) { ((Fake *)i)->gathered = 1; return 1; }
+static int f_set_remote(CoopIce *i, const char *u, const char *p) {
+    Fake *f = (Fake *)i;
+    f->remote_set++;
+    snprintf(f->su, sizeof f->su, "%s", u), snprintf(f->sp, sizeof f->sp, "%s", p);
+    return 1;
+}
+static int f_add_remote(CoopIce *i, const CoopCand *c) {
+    Fake *f = (Fake *)i;
+    if (f->nremote < 64) f->remote[f->nremote++] = *c;
+    return 1;
+}
+static int f_send(CoopIce *i, const void *b, size_t n) {
+    (void)b;
+    Fake *f = (Fake *)i;
+    if (f->nsent < 64) f->sent_n[f->nsent++] = n;
+    return !f->closed;
+}
+static int f_selected(CoopIce *i, char *out, size_t cap) {
+    if (!((Fake *)i)->selected_ok) return 0;
+    snprintf(out, cap, "host/host");
+    return 1;
+}
+static void f_close(CoopIce *i) { ((Fake *)i)->closed = 1; }
+static const CoopIceOps FAKE = {"scripted", f_open, f_gather, f_set_remote, f_add_remote, f_send, f_selected, f_close};
+
+static Fake *last_fake(void) { return nfk ? &fk[nfk - 1] : NULL; }
+static CoopCand cand4(int type, int a, int b, int c, int d, int port) {
+    CoopCand x = {.type = (uint8_t)type, .family = 4, .ip = {(uint8_t)a, (uint8_t)b, (uint8_t)c, (uint8_t)d}, .port = (uint16_t)port, .priority = 1000u + (unsigned)port};
+    return x;
+}
+static void ice_cand(Fake *f, CoopCand c) { f->sink.candidate(f->sink.user, f->tag, &c); }
+static void ice_state(Fake *f, int s) { f->sink.state(f->sink.user, f->tag, s); }
+
+// ---- running it
+
+static CoopPathParams params(void) {
+    CoopPathParams p = {.mode = COOP_DIRECT_PROBE, .ice = &FAKE, .hello_ms = 100, .cand_ms = 200, .give_up_ms = 3000, .silence_ms = 600,
+                        .probe_ms = 200, .wait_ms = 500};
+    snprintf(p.cfg.stun_host, sizeof p.cfg.stun_host, "203.0.113.9");
+    p.cfg.stun_port = 24680, p.cfg.port_first = 24690, p.cfg.port_count = 10;
+    return p;
+}
+
+static void setup_with(CoopPathParams p, int hosts_relay) {
+    nout = nlogs = ndelivered = nfk = fail_open = 0;
+    deliver_result = 1;
+    memset(g_consent, 0, sizeof g_consent);
+    for (int m = 1; m <= COOP_MAX_MEMBERS; m++) g_session[m] = session_of(m);
+    T = 100000;
+    P = coop_paths_new(&p, &HOST);
+    if (P) coop_paths_start(P, SELF, SELF_SESSION, hosts_relay);
+}
+static void setup(void) { setup_with(params(), 0); }
+static void finish(void) {
+    coop_paths_free(P);
+    P = NULL;
+}
+static void run(unsigned ms) {
+    for (unsigned i = 0; i < ms / 10; i++) {
+        T += 10;
+        coop_paths_step(P, T);
+    }
+}
+
+static CoopPathMsg msg_from(int from, int op, int attempt) {
+    CoopPathMsg m;
+    memset(&m, 0, sizeof m);
+    m.op = (uint8_t)op, m.sender = g_session[from], m.receiver = SELF_SESSION, m.attempt = (uint8_t)attempt;
+    return m;
+}
+static int inject_via(int from, CoopPathMsg m, int via_direct) {
+    uint8_t b[300];
+    const size_t n = coop_path_pack(b, sizeof b, &m);
+    CHECK(n > 0, "the test's own message packs");
+    return n ? coop_paths_message(P, from, via_direct, b, n, T) : 0;
+}
+static int inject(int from, CoopPathMsg m) { return inject_via(from, m, 0); }
+static int hello_from(int from, int attempt, int flags) {
+    CoopPathMsg m = msg_from(from, COOP_PATH_HELLO, attempt);
+    m.flags = (uint8_t)flags;
+    return inject(from, m);
+}
+static CoopPathMsg cands_from(int from, int attempt, const char *ufrag, const char *pwd, const CoopCand *c, int n) {
+    CoopPathMsg m = msg_from(from, COOP_PATH_CANDIDATES, attempt);
+    memcpy(m.ufrag, ufrag, 5), memcpy(m.pwd, pwd, 23);
+    m.n = (uint8_t)n;
+    for (int i = 0; i < n; i++) m.cand[i] = c[i];
+    return m;
+}
+static const char *PU = "Pe01", *PP = "peerpeerpeerpeerpeer01";
+
+static CoopPathInfo info(int member) {
+    CoopPathInfo i;
+    memset(&i, 0, sizeof i);
+    CHECK(coop_paths_info(P, member, &i), "info for member %d", member);
+    return i;
+}
+static int count_out(int member, int op, int direct) {
+    int n = 0;
+    for (int i = 0; i < nout; i++) n += outs[i].member == member && outs[i].m.op == op && (direct < 0 || outs[i].direct == direct);
+    return n;
+}
+static const Out *nth_out(int member, int op, int k) {
+    for (int i = 0; i < nout; i++)
+        if (outs[i].member == member && outs[i].m.op == op && k-- == 0) return &outs[i];
+    return NULL;
+}
+
+// both HELLOs through, the agent open (controlling toward UP_MEMBER)
+static Fake *handshake_up(void) {
+    g_consent[UP_MEMBER] = 1;
+    run(20);
+    hello_from(UP_MEMBER, 1, COOP_PATH_F_DIRECT);
+    run(20);
+    return last_fake();
+}
+// the credentials and a candidate of the member through: checks possible
+static void remote_known(int member) {
+    CoopCand c[2] = {cand4(COOP_CAND_HOST, 10, 0, 0, member, 5000), cand4(COOP_CAND_SRFLX, 203, 0, 113, 50, 6000)};
+    inject(member, cands_from(member, 1, PU, PP, c, 2));
+}
+// ICE up, the PROBE answered: direct
+static void make_direct(int member) {
+    Fake *f = last_fake();
+    ice_state(f, COOP_ICE_UP);
+    run(20);
+    const Out *probe = nth_out(member, COOP_PATH_PROBE, 0);
+    CHECK(probe != NULL, "a PROBE went out once ICE was up");
+    if (!probe) return;
+    CoopPathMsg echo = msg_from(member, COOP_PATH_ECHO, 1);
+    echo.token = probe->m.token;
+    CHECK(inject_via(member, echo, 1), "the ECHO is taken");
+    run(10);
+}
+
+// ---- 1. off, or no backend
+
+static void check_off(void) {
+    CoopPathParams p = params();
+    p.mode = COOP_DIRECT_OFF;
+    CHECK(!coop_paths_new(&p, &HOST), "off makes no paths object");
+    p = params();
+    p.ice = NULL;
+    CHECK(!coop_paths_new(&p, &HOST), "no backend makes no paths object");
+    p = params();
+    p.mode = 7;
+    CHECK(!coop_paths_new(&p, &HOST), "a mode nobody knows makes none");
+}
+
+// ---- 2. HELLO
+
+static void check_hello(void) {
+    setup();
+    run(1000);
+    CHECK(nout == 0 && nfk == 0, "nothing is sent or opened before a member is accepted (%d sent, %d agents)", nout, nfk);
+    g_consent[UP_MEMBER] = 1;
+    run(20);
+    const Out *h = nth_out(UP_MEMBER, COOP_PATH_HELLO, 0);
+    CHECK(h && !h->direct && h->m.attempt == 1 && h->m.flags == COOP_PATH_F_DIRECT && h->m.sender == SELF_SESSION && h->m.receiver == session_of(UP_MEMBER),
+          "a HELLO goes through the relay at once with the attempt, the flags and both sessions");
+    run(3500);
+    const int total = count_out(UP_MEMBER, COOP_PATH_HELLO, 0);
+    CHECK(total == 8, "HELLOs by the schedule 1, 1, 1, 2, 2, 4, 8 steps of 100 ms (%d in 3.5 s, 8 expected)", total);
+    static const int gaps[] = {100, 100, 100, 200, 200, 400, 800};
+    for (int k = 1; k < total && k <= 7; k++) {
+        const int gap = (int)(nth_out(UP_MEMBER, COOP_PATH_HELLO, k)->at - nth_out(UP_MEMBER, COOP_PATH_HELLO, k - 1)->at);
+        CHECK(gap >= gaps[k - 1] && gap <= gaps[k - 1] + 20, "the gap before HELLO %d is %d ms (%d expected)", k + 1, gap, gaps[k - 1]);
+    }
+    run(1200);
+    CHECK(count_out(UP_MEMBER, COOP_PATH_HELLO, 0) == 8, "then one every 30 steps: none up to 4.7 s");
+    run(300);
+    CHECK(count_out(UP_MEMBER, COOP_PATH_HELLO, 0) == 9, "and the ninth 3 s after the eighth");
+    // the member's HELLO ends it
+    hello_from(UP_MEMBER, 1, COOP_PATH_F_DIRECT);
+    const int before = count_out(UP_MEMBER, COOP_PATH_HELLO, 0);
+    run(2500);   // (within give_up_ms: a second attempt would say HELLO again)
+    CHECK(count_out(UP_MEMBER, COOP_PATH_HELLO, 0) == before, "no HELLO once the member's has been heard");
+    finish();
+
+    // heard first: the answer goes out at once, and a repeat of the member's (it did not get ours) is answered again
+    setup();
+    g_consent[UP_MEMBER] = 1;
+    hello_from(UP_MEMBER, 1, COOP_PATH_F_DIRECT);   // before any step
+    run(20);
+    CHECK(count_out(UP_MEMBER, COOP_PATH_HELLO, 0) == 1, "a member heard first is answered by one HELLO (%d)", count_out(UP_MEMBER, COOP_PATH_HELLO, 0));
+    run(300);
+    hello_from(UP_MEMBER, 1, COOP_PATH_F_DIRECT);
+    run(20);
+    CHECK(count_out(UP_MEMBER, COOP_PATH_HELLO, 0) == 2, "a repeated HELLO is answered again (%d)", count_out(UP_MEMBER, COOP_PATH_HELLO, 0));
+    hello_from(UP_MEMBER, 1, COOP_PATH_F_DIRECT);
+    run(20);
+    CHECK(count_out(UP_MEMBER, COOP_PATH_HELLO, 0) == 2, "but not twice within a step of the interval (%d)", count_out(UP_MEMBER, COOP_PATH_HELLO, 0));
+    finish();
+}
+
+// ---- 3. the controlling side
+
+static void check_controlling(void) {
+    setup();
+    Fake *f = handshake_up();
+    CHECK(f && nfk == 1 && f->controlling && f->gathered && !f->ru[0], "the lower member's side opens one controlling agent when both HELLOs are through");
+    CHECK(f && !strcmp(last_cfg.stun_host, "203.0.113.9") && last_cfg.stun_port == 24680 && last_cfg.port_first == 24690 && last_cfg.port_count == 10,
+          "and gives it the STUN server and the ports");
+    CHECK(info(UP_MEMBER).state == COOP_PATH_GATHER, "gathering (state %d)", info(UP_MEMBER).state);
+    const Out *c = nth_out(UP_MEMBER, COOP_PATH_CANDIDATES, 0);
+    CHECK(c && c->m.n == 0 && !strcmp(c->m.ufrag, f->ufrag) && !strcmp(c->m.pwd, f->pwd) && !c->direct && c->m.attempt == 1,
+          "its credentials go out at once, through the relay, with no candidates yet");
+    ice_cand(f, cand4(COOP_CAND_HOST, 192, 168, 1, 10, 24690));
+    ice_cand(f, cand4(COOP_CAND_SRFLX, 198, 51, 100, 7, 51000));
+    ice_cand(f, cand4(COOP_CAND_HOST, 127, 0, 0, 1, 24690));     // loopback
+    ice_cand(f, cand4(COOP_CAND_HOST, 169, 254, 3, 4, 24690));   // link-local
+    ice_cand(f, cand4(COOP_CAND_HOST, 0, 0, 0, 0, 24690));       // unspecified
+    ice_cand(f, cand4(COOP_CAND_HOST, 224, 0, 0, 5, 24690));     // multicast
+    ice_cand(f, cand4(COOP_CAND_HOST, 192, 168, 1, 10, 24690));  // twice
+    run(30);
+    const int sent = count_out(UP_MEMBER, COOP_PATH_CANDIDATES, 0);
+    const Out *l = nth_out(UP_MEMBER, COOP_PATH_CANDIDATES, sent - 1);
+    CHECK(l && l->m.n == 2 && l->m.cand[0].type == COOP_CAND_HOST && l->m.cand[0].ip[3] == 10 && l->m.cand[1].type == COOP_CAND_SRFLX && l->m.cand[1].port == 51000,
+          "the candidates fit to send go out: the host and the server-reflexive one (%d, n %d), not loopback, link-local, unspecified, multicast or a twin",
+          sent, l ? l->m.n : -1);
+    run(450);
+    CHECK(count_out(UP_MEMBER, COOP_PATH_CANDIDATES, 0) >= sent + 2, "and again every cand_ms while the pair is not direct (%d, was %d)", count_out(UP_MEMBER, COOP_PATH_CANDIDATES, 0), sent);
+    // the member's credentials and candidates
+    CoopCand bad[2] = {cand4(COOP_CAND_HOST, 10, 0, 0, 3, 5000), cand4(COOP_CAND_HOST, 127, 0, 0, 1, 5001)};
+    CHECK(!inject(UP_MEMBER, cands_from(UP_MEMBER, 1, PU, PP, bad, 2)) && !f->remote_set && !f->nremote, "a message with a loopback candidate is refused whole");
+    CHECK(info(UP_MEMBER).dropped == 1, "and counted (%u)", info(UP_MEMBER).dropped);
+    CoopCand good[2] = {cand4(COOP_CAND_HOST, 10, 0, 0, 3, 5000), cand4(COOP_CAND_SRFLX, 203, 0, 113, 50, 6000)};
+    CHECK(inject(UP_MEMBER, cands_from(UP_MEMBER, 1, PU, PP, good, 2)), "a good one is taken");
+    run(20);
+    CHECK(f->remote_set == 1 && !strcmp(f->su, PU) && !strcmp(f->sp, PP) && f->nremote == 2, "the credentials are set once and both candidates added (%d, %d)", f->remote_set, f->nremote);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_CHECK, "checking (state %d)", info(UP_MEMBER).state);
+    inject(UP_MEMBER, cands_from(UP_MEMBER, 1, PU, PP, good, 2));
+    CoopCand three[3] = {good[0], good[1], cand4(COOP_CAND_HOST, 10, 0, 0, 3, 5002)};
+    inject(UP_MEMBER, cands_from(UP_MEMBER, 1, PU, PP, three, 3));
+    CHECK(f->remote_set == 1 && f->nremote == 3, "the same message again adds nothing, a new candidate in it is added (%d, %d)", f->remote_set, f->nremote);
+    CoopCand again[1] = {cand4(COOP_CAND_HOST, 10, 0, 0, 3, 5000)};
+    CHECK(!inject(UP_MEMBER, cands_from(UP_MEMBER, 1, "Pe02", PP, again, 1)) && f->remote_set == 1, "other credentials within the attempt are refused");
+    // ICE up: PROBEs until the ECHO
+    CHECK(count_out(UP_MEMBER, COOP_PATH_PROBE, -1) == 0, "no PROBE before ICE says a pair works");
+    ice_state(f, COOP_ICE_UP);
+    run(300);
+    const int probes = count_out(UP_MEMBER, COOP_PATH_PROBE, 1);
+    CHECK(probes >= 8 && probes <= 14 && count_out(UP_MEMBER, COOP_PATH_PROBE, 0) == 0 && f->nsent == probes,
+          "PROBEs go over the pair, one every probe_ms / 8 (%d in 300 ms, %d reached the agent)", probes, f->nsent);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_CHECK, "still checking until the ECHO");
+    CoopPathMsg echo = msg_from(UP_MEMBER, COOP_PATH_ECHO, 1);
+    echo.token = nth_out(UP_MEMBER, COOP_PATH_PROBE, probes - 1)->m.token + 100;   // a token of nobody's
+    CHECK(!inject_via(UP_MEMBER, echo, 1) && info(UP_MEMBER).state == COOP_PATH_CHECK, "an ECHO of a token never sent does not make a pair direct");
+    echo.token = nth_out(UP_MEMBER, COOP_PATH_PROBE, probes - 1)->m.token;
+    CHECK(!inject_via(UP_MEMBER, echo, 0), "an ECHO that came through the relay is refused");
+    CHECK(inject_via(UP_MEMBER, echo, 1) && info(UP_MEMBER).state == COOP_PATH_DIRECT, "an ECHO of a recent token over the pair makes it direct");
+    CoopPathInfo i = info(UP_MEMBER);
+    CHECK(i.direct_ms >= 400 && i.direct_ms < 1500 && !strcmp(i.pair, "host/host"), "the time to direct and the pair are kept (%u ms, %s)", i.direct_ms, i.pair);
+    CHECK(log_has("path to member 3: direct (host/host)"), "the log says so");
+    for (int k = 0; k < nlogs; k++) CHECK(!strstr(logs[k], "10.0.") && !strstr(logs[k], "203.0.") && !strstr(logs[k], "192.168."), "no address in the log: %s", logs[k]);
+    const int cands = count_out(UP_MEMBER, COOP_PATH_CANDIDATES, 0);
+    run(1000);
+    CHECK(count_out(UP_MEMBER, COOP_PATH_CANDIDATES, 0) == cands, "no candidates are sent once the pair is direct");
+    finish();
+
+    // share no LAN addresses; and loopback allowed for tests
+    CoopPathParams p = params();
+    p.no_lan = 1;
+    setup_with(p, 0);
+    f = handshake_up();
+    ice_cand(f, cand4(COOP_CAND_HOST, 192, 168, 1, 10, 24690));
+    ice_cand(f, cand4(COOP_CAND_SRFLX, 198, 51, 100, 7, 51000));
+    run(30);
+    const Out *s = nth_out(UP_MEMBER, COOP_PATH_CANDIDATES, count_out(UP_MEMBER, COOP_PATH_CANDIDATES, 0) - 1);
+    CHECK(s && s->m.n == 1 && s->m.cand[0].type == COOP_CAND_SRFLX, "no_lan offers only the server-reflexive candidate");
+    CoopCand lan[1] = {cand4(COOP_CAND_HOST, 10, 0, 0, 3, 5000)};
+    CHECK(inject(UP_MEMBER, cands_from(UP_MEMBER, 1, PU, PP, lan, 1)), "but the member's host candidates are taken");
+    finish();
+    p = params();
+    p.loopback = 1;
+    setup_with(p, 0);
+    f = handshake_up();
+    ice_cand(f, cand4(COOP_CAND_HOST, 127, 0, 0, 1, 24690));
+    run(30);
+    s = nth_out(UP_MEMBER, COOP_PATH_CANDIDATES, count_out(UP_MEMBER, COOP_PATH_CANDIDATES, 0) - 1);
+    CoopCand lo[1] = {cand4(COOP_CAND_HOST, 127, 0, 0, 1, 5000)};
+    CHECK(s && s->m.n == 1 && inject(UP_MEMBER, cands_from(UP_MEMBER, 1, PU, PP, lo, 1)), "a test that allows loopback offers and takes it");
+    finish();
+}
+
+// ---- 4. the higher member's side
+
+static void check_controlled(void) {
+    setup();
+    g_consent[DOWN_MEMBER] = 1;
+    run(20);
+    hello_from(DOWN_MEMBER, 1, COOP_PATH_F_DIRECT);
+    run(500);
+    CHECK(nfk == 0 && info(DOWN_MEMBER).state == COOP_PATH_GATHER && count_out(DOWN_MEMBER, COOP_PATH_CANDIDATES, -1) == 0,
+          "the higher member waits for the other's credentials: no agent, no candidates (%d agents)", nfk);
+    CoopCand c[1] = {cand4(COOP_CAND_HOST, 10, 0, 0, 1, 5000)};
+    CHECK(inject(DOWN_MEMBER, cands_from(DOWN_MEMBER, 1, PU, PP, c, 1)), "their credentials arrive");
+    run(20);
+    Fake *f = last_fake();
+    CHECK(nfk == 1 && !f->controlling && !strcmp(f->ru, PU) && !strcmp(f->rp, PP) && f->gathered && f->nremote == 1 && !f->remote_set,
+          "one agent, controlled, opened with them, the candidate added (%d agents)", nfk);
+    const Out *o = nth_out(DOWN_MEMBER, COOP_PATH_CANDIDATES, 0);
+    CHECK(o && !strcmp(o->m.ufrag, f->ufrag) && o->m.n == 0 && info(DOWN_MEMBER).state == COOP_PATH_CHECK, "and its credentials go back, checking (state %d)", info(DOWN_MEMBER).state);
+    // candidates before any HELLO of theirs: they say the member can do direct
+    finish();
+    setup();
+    g_consent[DOWN_MEMBER] = 1;
+    run(20);
+    inject(DOWN_MEMBER, cands_from(DOWN_MEMBER, 1, PU, PP, c, 1));
+    run(20);
+    CHECK(nfk == 1, "credentials heard before a HELLO count as one");
+    finish();
+}
+
+// ---- 5. what is refused
+
+static void check_refused(void) {
+    setup();
+    g_consent[UP_MEMBER] = 1;
+    run(20);
+    CHECK(!hello_from(5, 1, COOP_PATH_F_DIRECT), "a HELLO from a member nobody accepted is refused");
+    CHECK(info(5).dropped == 1 && info(5).state == COOP_PATH_RELAY, "and counted, the pair stays the relay");
+    CoopPathMsg m = msg_from(UP_MEMBER, COOP_PATH_HELLO, 1);
+    m.flags = COOP_PATH_F_DIRECT;
+    m.sender = 0xBAD;
+    CHECK(!inject(UP_MEMBER, m), "a HELLO in another session than the roster's is refused");
+    m = msg_from(UP_MEMBER, COOP_PATH_HELLO, 1);
+    m.flags = COOP_PATH_F_DIRECT, m.receiver = SELF_SESSION + 1;
+    CHECK(!inject(UP_MEMBER, m), "a HELLO to another session than this player's is refused");
+    m = msg_from(UP_MEMBER, COOP_PATH_HELLO, 1);
+    m.flags = COOP_PATH_F_DIRECT;
+    CHECK(!inject_via(UP_MEMBER, m, 1), "a HELLO over a pair is refused");
+    CHECK(!coop_paths_message(P, UP_MEMBER, 0, (const uint8_t *)"\x01\x01garbage", 9, T) && !coop_paths_message(P, SELF, 0, (const uint8_t *)"x", 1, T) &&
+              !coop_paths_message(P, 0, 0, (const uint8_t *)"x", 1, T) && !coop_paths_message(P, 9, 0, (const uint8_t *)"x", 1, T),
+          "bad bytes, this player's own id, and members that are not there are refused");
+    CHECK(info(UP_MEMBER).dropped == 4 && nfk == 0, "four counted for the member, no agent (%u dropped, %d agents)", info(UP_MEMBER).dropped, nfk);
+    CHECK(!inject(UP_MEMBER, msg_from(UP_MEMBER, COOP_PATH_PROBE, 1)) && !inject(UP_MEMBER, msg_from(UP_MEMBER, COOP_PATH_ECHO, 1)),
+          "a PROBE or ECHO through the relay, or with no pair, is refused");
+    CHECK(hello_from(UP_MEMBER, 1, COOP_PATH_F_DIRECT), "a good HELLO is taken");
+    run(20);
+    // an older attempt is ignored, a newer one adopted
+    {
+        uint8_t raw[300];
+        CoopPathMsg odd = msg_from(UP_MEMBER, COOP_PATH_HELLO, 1);
+        odd.flags = COOP_PATH_F_DIRECT;
+        const size_t on = coop_path_pack(raw, sizeof raw, &odd);
+        raw[18] = 0x80;   // a flag this version does not know
+        CHECK(on == 20 && !coop_paths_message(P, UP_MEMBER, 0, raw, on, T), "a HELLO with a flag this version does not know is refused");
+    }
+    Fake *f = last_fake();
+    CHECK(f && nfk == 1 && info(UP_MEMBER).attempt == 1, "one agent of attempt 1");
+    CHECK(hello_from(UP_MEMBER, 5, COOP_PATH_F_DIRECT), "a HELLO of a newer attempt is taken");
+    run(20);
+    CHECK(f->closed && info(UP_MEMBER).attempt == 5 && nfk == 2 && !fk[1].closed && count_out(UP_MEMBER, COOP_PATH_HELLO, -1) >= 1 &&
+              nth_out(UP_MEMBER, COOP_PATH_HELLO, count_out(UP_MEMBER, COOP_PATH_HELLO, -1) - 1)->m.attempt == 5,
+          "it closes the old agent, adopts the attempt, answers with it and opens a new agent (%d agents)", nfk);
+    CHECK(!hello_from(UP_MEMBER, 4, COOP_PATH_F_DIRECT) && info(UP_MEMBER).attempt == 5 && !fk[1].closed, "an older attempt is ignored");
+    CoopCand c[1] = {cand4(COOP_CAND_HOST, 10, 0, 0, 3, 5000)};
+    CHECK(!inject(UP_MEMBER, cands_from(UP_MEMBER, 3, PU, PP, c, 1)), "candidates of an older attempt are ignored");
+    finish();
+}
+
+// ---- 6. a pair ends and starts again
+
+static void check_ends(void) {
+    // consent withdrawn: the agent is closed within a step; attempt + 1 when it comes back
+    setup();
+    Fake *f = handshake_up();
+    remote_known(UP_MEMBER);
+    make_direct(UP_MEMBER);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_DIRECT, "direct");
+    g_consent[UP_MEMBER] = 0;
+    run(10);
+    CHECK(f->closed && info(UP_MEMBER).state == COOP_PATH_RELAY, "consent withdrawn closes the agent within a step and the pair is the relay");
+    const int before = nout;
+    run(2000);
+    CHECK(nout == before && nfk == 1, "and nothing more is sent or opened");
+    g_consent[UP_MEMBER] = 1;
+    run(20);
+    const Out *h = nth_out(UP_MEMBER, COOP_PATH_HELLO, count_out(UP_MEMBER, COOP_PATH_HELLO, -1) - 1);
+    CHECK(h && h->m.attempt == 2, "consent given again starts attempt 2 (%d)", h ? h->m.attempt : -1);
+    hello_from(UP_MEMBER, 2, COOP_PATH_F_DIRECT);
+    run(20);
+    CHECK(nfk == 2 && !fk[1].closed, "with a new agent");
+    // a new session of the member: attempt 1 again, the old agent closed
+    g_session[UP_MEMBER] = 0x7777;
+    run(10);
+    CHECK(fk[1].closed && info(UP_MEMBER).state == COOP_PATH_RELAY, "a new session of the member closes the agent");
+    run(20);
+    h = nth_out(UP_MEMBER, COOP_PATH_HELLO, count_out(UP_MEMBER, COOP_PATH_HELLO, -1) - 1);
+    CHECK(h && h->m.attempt == 1 && h->m.receiver == 0x7777, "and starts again at attempt 1 for the new session");
+    finish();
+
+    // nothing in give_up_ms; the waits grow; the fifth failure is the last
+    setup();
+    handshake_up();
+    f = last_fake();
+    static const unsigned waits[] = {500, 1500, 3000, 6000, 6000};
+    for (int attempt = 1; attempt <= 5; attempt++) {
+        const uint64_t began = T;
+        run(3100);
+        CHECK(f->closed && info(UP_MEMBER).state == COOP_PATH_WAIT && info(UP_MEMBER).failures == (unsigned)attempt,
+              "attempt %d: no pair in give_up_ms closes the agent and the pair waits (failures %u)", attempt, info(UP_MEMBER).failures);
+        const Out *c = nth_out(UP_MEMBER, COOP_PATH_CLOSE, attempt - 1);
+        CHECK(c && !c->direct && c->m.attempt == attempt, "attempt %d: a CLOSE goes through the relay", attempt);
+        CHECK(attempt > 1 || log_has("no direct path (nothing found in 3 s); the relay carries it"), "the log says why: %s", nlogs ? logs[nlogs - 1] : "");
+        if (attempt == 5) break;
+        const int hellos = count_out(UP_MEMBER, COOP_PATH_HELLO, -1);
+        run(waits[attempt - 1] - (unsigned)(T - began - 3000) - 150);
+        CHECK(count_out(UP_MEMBER, COOP_PATH_HELLO, -1) == hellos, "attempt %d: no HELLO before its wait (%u ms) is over", attempt, waits[attempt - 1]);
+        run(250);
+        CHECK(count_out(UP_MEMBER, COOP_PATH_HELLO, -1) > hellos, "attempt %d is followed by HELLO of attempt %d after the wait", attempt, attempt + 1);
+        const Out *hh = nth_out(UP_MEMBER, COOP_PATH_HELLO, count_out(UP_MEMBER, COOP_PATH_HELLO, -1) - 1);
+        CHECK(hh && hh->m.attempt == attempt + 1, "with attempt %d", attempt + 1);
+        hello_from(UP_MEMBER, attempt + 1, COOP_PATH_F_DIRECT);
+        run(20);
+        f = last_fake();
+        CHECK(!f->closed, "and a new agent");
+    }
+    const int sent = nout;
+    run(60000);
+    CHECK(nout == sent && info(UP_MEMBER).state == COOP_PATH_WAIT, "after the fifth failure nothing more is tried (%d more messages)", nout - sent);
+    coop_paths_start(P, SELF, SELF_SESSION, 0);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_RELAY && info(UP_MEMBER).failures == 0, "a new join starts everything again");
+    finish();
+
+    // ICE failed
+    setup();
+    f = handshake_up();
+    remote_known(UP_MEMBER);
+    ice_state(f, COOP_ICE_FAILED);
+    run(20);
+    CHECK(f->closed && info(UP_MEMBER).state == COOP_PATH_WAIT && log_has("no direct path (ICE failed)"), "ICE failing closes the agent: %s", nlogs ? logs[nlogs - 1] : "");
+    finish();
+
+    // the other side gives up
+    setup();
+    f = handshake_up();
+    remote_known(UP_MEMBER);
+    CoopPathMsg close = msg_from(UP_MEMBER, COOP_PATH_CLOSE, 1);
+    CHECK(inject(UP_MEMBER, close), "a CLOSE of the attempt is taken");
+    run(20);
+    CHECK(f->closed && info(UP_MEMBER).state == COOP_PATH_WAIT && count_out(UP_MEMBER, COOP_PATH_CLOSE, -1) == 0, "it closes the agent and answers nothing");
+    finish();
+
+    // an agent that will not open
+    setup();
+    fail_open = 1;
+    g_consent[UP_MEMBER] = 1;
+    run(20);
+    hello_from(UP_MEMBER, 1, COOP_PATH_F_DIRECT);
+    run(20);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_WAIT && log_has("no direct path (cannot start ICE)"), "an agent that cannot open is a failed attempt");
+    finish();
+
+    // silence once direct; a datagram of the member keeps it alive
+    setup();
+    f = handshake_up();
+    remote_known(UP_MEMBER);
+    make_direct(UP_MEMBER);
+    const int probes = count_out(UP_MEMBER, COOP_PATH_PROBE, 1);
+    for (int i = 0; i < 20; i++) {   // a datagram every 100 ms for 2 s: well within the 600 ms
+        f->sink.data(f->sink.user, f->tag, (const uint8_t *)"abc", 3);
+        run(100);
+    }
+    CHECK(info(UP_MEMBER).state == COOP_PATH_DIRECT && !f->closed, "datagrams of the member keep a direct pair alive");
+    CHECK(count_out(UP_MEMBER, COOP_PATH_PROBE, 1) >= probes + 8, "a PROBE every probe_ms keeps the mapping open (%d more in 2 s)", count_out(UP_MEMBER, COOP_PATH_PROBE, 1) - probes);
+    deliver_result = 0;
+    for (int i = 0; i < 20; i++) f->sink.data(f->sink.user, f->tag, (const uint8_t *)"abc", 3), run(50);   // datagrams the session does not take
+    CHECK(f->closed && info(UP_MEMBER).state == COOP_PATH_WAIT && log_has("(the direct path went silent)"), "a pair with nothing the session takes for silence_ms is lost: %s", nlogs ? logs[nlogs - 1] : "");
+    CHECK(count_out(UP_MEMBER, COOP_PATH_CLOSE, 0) == 1, "and the member is told");
+    finish();
+}
+
+// ---- 7. relay on a PC
+
+static void check_hosts_relay(void) {
+    // the member's relay runs on its PC
+    setup();
+    g_consent[UP_MEMBER] = 1;
+    run(20);
+    hello_from(UP_MEMBER, 1, COOP_PATH_F_DIRECT | COOP_PATH_F_HOSTS_RELAY);
+    run(2000);
+    CHECK(nfk == 0 && info(UP_MEMBER).skip && info(UP_MEMBER).state == COOP_PATH_RELAY && count_out(UP_MEMBER, COOP_PATH_CANDIDATES, -1) == 0,
+          "a member whose relay runs on its PC gets no agent and no candidates");
+    CHECK(log_has("path to member 3: its relay runs on its PC"), "and the log says why");
+    finish();
+    // this player's own
+    setup_with(params(), 1);
+    g_consent[UP_MEMBER] = g_consent[DOWN_MEMBER] = 1;
+    run(20);
+    const Out *h = nth_out(UP_MEMBER, COOP_PATH_HELLO, 0);
+    CHECK(h && h->m.flags == (COOP_PATH_F_DIRECT | COOP_PATH_F_HOSTS_RELAY), "a player whose relay runs on its PC says so in its HELLO");
+    hello_from(UP_MEMBER, 1, COOP_PATH_F_DIRECT);
+    hello_from(DOWN_MEMBER, 1, COOP_PATH_F_DIRECT);
+    CoopCand c[1] = {cand4(COOP_CAND_HOST, 10, 0, 0, 1, 5000)};
+    inject(DOWN_MEMBER, cands_from(DOWN_MEMBER, 1, PU, PP, c, 1));
+    run(2000);
+    CHECK(nfk == 0, "and makes no agent for anyone (%d)", nfk);
+    finish();
+}
+
+// ---- 8. late calls, datagrams, budgets
+
+static void check_data(void) {
+    setup();
+    Fake *f = handshake_up();
+    remote_known(UP_MEMBER);
+    CHECK(!coop_paths_send_direct(P, 5, "x", 1), "nothing goes over a pair that is not there");
+    uint8_t d[200];
+    memset(d, 0x42, sizeof d);
+    f->sink.data(f->sink.user, f->tag, d, 100);
+    run(20);
+    CHECK(ndelivered == 1 && delivered[0].member == UP_MEMBER && delivered[0].n == 100 && delivered[0].first == 0x42 && info(UP_MEMBER).rx_direct == 1,
+          "a datagram of the pair is delivered once, with its member, and counted");
+    CHECK(coop_paths_busy(P), "an agent exists: busy");
+    make_direct(UP_MEMBER);
+    // a flood: the member's budget, not the session's CPU
+    const int before_flood = ndelivered;
+    for (int k = 0; k < 3000; k++) {   // 3000 datagrams in no time at all, each taken by a step
+        f->sink.data(f->sink.user, f->tag, d, 200);
+        coop_paths_step(P, T);
+    }
+    CoopPathInfo i = info(UP_MEMBER);
+    const int taken = ndelivered - before_flood;
+    CHECK(taken >= 900 && taken <= 1000 && i.limited >= 2000, "a flood is cut by the member's budget at the relay's own burst, 960 datagrams (%d delivered, %u limited)", taken, i.limited);
+    // stale calls of a closed agent
+    g_consent[UP_MEMBER] = 0;
+    run(20);
+    CHECK(f->closed, "closed");
+    const int delivered_before = ndelivered, out_before = nout;
+    f->sink.data(f->sink.user, f->tag, d, 100);
+    f->sink.state(f->sink.user, f->tag, COOP_ICE_UP);
+    f->sink.candidate(f->sink.user, f->tag, &(CoopCand){.type = COOP_CAND_HOST, .family = 4, .ip = {10, 0, 0, 9}, .port = 99});
+    f->sink.gathering_done(f->sink.user, f->tag);
+    f->sink.data(f->sink.user, 0xDEAD0003u, d, 100);   // a tag nobody was given
+    run(50);
+    CHECK(ndelivered == delivered_before && nout == out_before && info(UP_MEMBER).state == COOP_PATH_RELAY, "a closed agent's late calls, and a tag nobody has, change nothing");
+    finish();
+
+    // the test's drop, and a ring that overflows
+    CoopPathParams p = params();
+    p.drop_pct = 100;
+    setup_with(p, 0);
+    f = handshake_up();
+    remote_known(UP_MEMBER);
+    for (int k = 0; k < 20; k++) f->sink.data(f->sink.user, f->tag, d, 100);
+    run(20);
+    CHECK(ndelivered == 0 && info(UP_MEMBER).limited == 20, "drop 100 throws every datagram away and counts them (%d, %u)", ndelivered, info(UP_MEMBER).limited);
+    for (int k = 0; k < 100000; k++) f->sink.data(f->sink.user, f->tag, d, 100);
+    run(20);
+    CHECK(ndelivered == 0, "100,000 calls between two steps do not break the queue");
+    finish();
+    // PROBEs are answered
+    setup();
+    f = handshake_up();
+    remote_known(UP_MEMBER);
+    CoopPathMsg probe = msg_from(UP_MEMBER, COOP_PATH_PROBE, 1);
+    probe.token = 0xABCD1234u;
+    CHECK(inject_via(UP_MEMBER, probe, 1), "a PROBE over the pair is taken");
+    const Out *e = nth_out(UP_MEMBER, COOP_PATH_ECHO, 0);
+    CHECK(e && e->direct && e->m.token == 0xABCD1234u && e->m.attempt == 1, "and answered over the pair with its token");
+    finish();
+}
+
+int main(void) {
+    check_off();
+    check_hello();
+    check_controlling();
+    check_controlled();
+    check_refused();
+    check_ends();
+    check_hosts_relay();
+    check_data();
+    if (fails) {
+        fprintf(stderr, "coop_path: %d checks failed\n", fails);
+        return 1;
+    }
+    printf("coop_path: passed\n");
+    return 0;
+}

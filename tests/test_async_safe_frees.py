@@ -1,14 +1,13 @@
-"""Frees that waited on a time or a frame count, not on the GPU's progress, game-free. No GPU. Each is a hazard on every GPU,
-reached when the GPU runs late.
+"""Frees that waited on a frame count, not on the GPU's progress, game-free. No GPU. Each is a hazard on every GPU, reached
+when the GPU runs late.
 
-- Read-backs: a read-back whose 5 s wait ran out keeps its pool and fence until its submit is seen done: the real
-  readback_begin, readback_submit_wait and readback_settle (gpu/vk/vk_texture.cpp) run against a GPU that does not finish in
-  time, and nothing is reset or begun under it. The batch's textures wait for the submission after it.
 - Frees counted in frames: what the reactive mask, the temporal upscalers (DLSS and FSR 4 through temporal_later) and the
   FSR 3 inputs let go (later, free_dead) waits for the timeline value that followed it (vk_retirement_value) as well as for its
   frames, and never for a value of 0: the real functions run on a clock and a timeline of the test's. With no window nothing
   waits for the present ring, and 4 frames are fewer than the 48 recordings the GPU may be behind. (The overlays' dead list
   with no window: tests/test_ui_texture_upload.py, case headless.)
+- (A read-back after a timed-out one, and the textures it copies from: main's #553 and #554, with their own tests,
+  tests/test_readback_timeout_reuse.py and tests/test_readback_timeout_source.py.)
 
     python -I -B tests/test_async_safe_frees.py --headers <Vulkan-Headers/include> [--cxx clang++] [--source <tree>]
 
@@ -63,46 +62,6 @@ PRELUDE = r'''
 #include <vector>
 static int failed;
 static void check(bool ok, const char* what) { if (!ok) { std::printf("FAIL: %s\n", what); failed++; } }
-'''
-
-F5_READBACK = r'''
-// ---- a GPU whose read-back may not finish within a bounded wait; a reset or a begin while it runs is a fault ----
-bool gpu_busy = false, stuck = false;
-int faults = 0, unbounded_waits = 0;
-struct { VkDevice device = (VkDevice)1; VkQueue queue = (VkQueue)2; uint32_t queue_family = 0; std::mutex present_mu; } dev;
-void queue_flush_locked() {}
-// (no other stand-ins: readback_begin, readback_submit_wait and readback_settle call only the above)
-VkResult vkCreateCommandPool(VkDevice, const VkCommandPoolCreateInfo*, const VkAllocationCallbacks*, VkCommandPool* p) {
-    *p = (VkCommandPool)(uintptr_t)3; return VK_SUCCESS;
-}
-VkResult vkAllocateCommandBuffers(VkDevice, const VkCommandBufferAllocateInfo*, VkCommandBuffer* c) { *c = (VkCommandBuffer)4; return VK_SUCCESS; }
-VkResult vkCreateFence(VkDevice, const VkFenceCreateInfo*, const VkAllocationCallbacks*, VkFence* f) { *f = (VkFence)(uintptr_t)5; return VK_SUCCESS; }
-VkResult vkResetCommandPool(VkDevice, VkCommandPool, VkCommandPoolResetFlags) { faults += gpu_busy; return VK_SUCCESS; }
-VkResult vkBeginCommandBuffer(VkCommandBuffer, const VkCommandBufferBeginInfo*) { faults += gpu_busy; return VK_SUCCESS; }
-VkResult vkEndCommandBuffer(VkCommandBuffer) { return VK_SUCCESS; }
-void vkCmdPipelineBarrier2(VkCommandBuffer, const VkDependencyInfo*) {}
-VkResult vkResetFences(VkDevice, uint32_t, const VkFence*) { faults += gpu_busy; return VK_SUCCESS; }
-VkResult vkQueueSubmit2(VkQueue, uint32_t, const VkSubmitInfo2*, VkFence) { gpu_busy = true; return VK_SUCCESS; }
-VkResult vkWaitForFences(VkDevice, uint32_t, const VkFence*, VkBool32, uint64_t timeout) {
-    if (!gpu_busy) return VK_SUCCESS;
-    if (stuck && timeout != UINT64_MAX) return VK_TIMEOUT;
-    unbounded_waits += timeout == UINT64_MAX;
-    gpu_busy = false;
-    return VK_SUCCESS;
-}
-/* ACTUAL */
-int main() {
-    check(readback_begin() && readback_submit_wait() && !faults, "a read-back that completes in time, as before");
-    stuck = true;
-    check(readback_begin(), "the next read-back begins");
-    check(!readback_submit_wait(), "a read-back that does not complete in 5 s is not taken as done");
-    stuck = false;   // (the GPU gets to it later)
-    check(readback_begin(), "the read-back after it begins");
-    check(!faults, "read-back: rb_pool, rb_fence and rb_cmd are not reset or begun while the timed-out read-back still runs");
-    check(unbounded_waits == 1, "read-back: the timed-out read-back is waited for, without a limit, before its pool is reset");
-    check(readback_submit_wait() && !faults, "and that read-back goes on as before");
-    return failed ? 1 : 0;
-}
 '''
 
 F6_LATER = r'''
@@ -167,19 +126,7 @@ def main():
     p.add_argument("--source", type=Path, default=ROOT)
     a = p.parse_args()
     vk = a.source.resolve() / "gpu" / "vk"
-    texture = (vk / "vk_texture.cpp").read_text(encoding="utf-8")
     failures = []
-
-    # the read-back, run
-    start = texture.index("VkCommandPool rb_pool = VK_NULL_HANDLE;")
-    end = texture.index("bool readback_submit_wait() {", start)
-    actual = texture[start:end] + block(texture, "bool readback_submit_wait() {")
-    compile_run(a, "f5_readback", PRELUDE + F5_READBACK.replace("/* ACTUAL */", actual), failures)
-    # the batch's textures after a read-back that ran out of time
-    batch = block(texture, "void flush_textures(std::vector<Flush>& fs) {")
-    late = batch[batch.index("if (any && !gpu_ok) {"):]
-    if "f.t->last_value = std::max(f.t->last_value, rec_value + 1);" not in late:
-        failures.append("read-back: a batch whose read-back ran out of time leaves its textures free to be destroyed under the copies")
 
     # the three later() lists, run
     systems = "".join(later_system(ns, (vk / name).read_text(encoding="utf-8"), failures)
@@ -197,7 +144,7 @@ def main():
         print("FAIL " + f)
     if failures:
         raise SystemExit("FAIL: %d" % len(failures))
-    print("PASS: the read-back after a timeout and the later lists free on the GPU's progress")
+    print("PASS: the later lists free on the GPU's progress")
 
 
 if __name__ == "__main__":

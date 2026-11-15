@@ -1,9 +1,10 @@
 """Temporary profile storage and actual nn::fs mount/path routing, without game data.
-Run with --mutation links|ticket|mount to remove one guard; the same test must fail.
+Run with --mutation links|hardlinks|ticket|mount to remove one guard; the same test must fail.
 """
 import argparse
 import hashlib
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -132,7 +133,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
     p.add_argument("--source-root", type=Path, default=ROOT)
-    p.add_argument("--mutation", choices=["links", "ticket", "mount"])
+    p.add_argument("--mutation", choices=["links", "hardlinks", "ticket", "mount"])
     a = p.parse_args()
     root = a.source_root
     fs = (root / "host/nn_fs.c").read_text()
@@ -149,6 +150,9 @@ def main():
     source = (root / "host/coop_profile.c").read_text()
     if a.mutation == "links":
         source = source.replace("if (lstat(p, &s))", "if (stat(p, &s))").replace("if (a & FILE_ATTRIBUTE_REPARSE_POINT) return -1;", "")
+    elif a.mutation == "hardlinks":   # every check of a file's link count, in the path check and after an open, on both systems
+        source = re.sub(r"\b(?:s|st|info)\.(?:st_nlink|nNumberOfLinks) == 1", "1", source)
+        assert source != (root / "host/coop_profile.c").read_text()
     elif a.mutation == "ticket":
         source = source.replace(" || memcmp(want, got, 32)", "")
     elif a.mutation == "mount":

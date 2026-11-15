@@ -502,8 +502,8 @@ class VulkanDriverPackage(PackageFixture):
         with mock.patch.object(darwin_build, "ffmpeg_flags", return_value=(["-I" + str(lib.parent / "include")], ["-L" + str(lib), "-lavcodec"])), \
                 mock.patch.object(darwin_build, "sdl_flags", return_value=([], [str(sdl)])), \
                 mock.patch.dict(os.environ, env), \
-                mock.patch.object(darwin_build.toolchain, "architecture", return_value=arch), \
-                mock.patch.object(darwin_build.toolchain, "darwin_sdk", return_value=str(self.sdk)), \
+                mock.patch.object(darwin_build.darwin_toolchain, "architecture", return_value=arch), \
+                mock.patch.object(darwin_build.darwin_toolchain, "darwin_sdk", return_value=str(self.sdk)), \
                 mock.patch.object(darwin_build.toolchain, "need", side_effect=lambda p: p):
             missing = []
             return darwin_build.dependencies(names, missing=missing), missing

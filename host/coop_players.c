@@ -74,21 +74,27 @@ static float turn_between(float a, float b, float t) {   // from angle a toward 
 }
 
 // The place of r shown at now: between the two positions around COOP_PLAYERS_BEHIND_MS ago by the sender's clock, the
-// newest one when that is older, the oldest kept when all are newer.
-static void place_at(const CoopPlayerTrack *r, uint32_t now, CoopPos *out) {
+// newest one when that is older, the oldest kept when all are newer. info (NULL: not wanted) says which poses it used.
+static void place_at(const CoopPlayerTrack *r, uint32_t now, CoopPos *out, CoopPlaceInfo *info) {
     const uint32_t t = now - (uint32_t)r->offset - COOP_PLAYERS_BEHIND_MS;
     const CoopPos *newest = &r->pose[r->head];
     *out = *newest;
+    if (info) {
+        *info = (CoopPlaceInfo){.newest_pseq = newest->pseq, .newest_t_ms = newest->t_ms, .a_pseq = newest->pseq, .b_pseq = newest->pseq,
+                                .target_t_ms = t, .offset_ms = r->offset, .f = 1.0f, .n = (uint8_t)r->n, .at = COOP_PLACE_NEWEST};
+    }
     if ((int32_t)(t - newest->t_ms) >= 0) return;
     for (int k = 0; k + 1 < r->n; k++) {
         const CoopPos *b = &r->pose[(r->head - k + COOP_PLAYERS_HIST) % COOP_PLAYERS_HIST];
         const CoopPos *a = &r->pose[(r->head - k - 1 + COOP_PLAYERS_HIST) % COOP_PLAYERS_HIST];
         if ((int32_t)(t - a->t_ms) < 0) {
             *out = *a;
+            if (info) info->a_pseq = info->b_pseq = a->pseq, info->f = 0.0f, info->at = COOP_PLACE_OLDEST;
             continue;
         }
         const int32_t span = (int32_t)(b->t_ms - a->t_ms);
         const float f = span > 0 ? fminf(1.0f, fmaxf(0.0f, (float)(int32_t)(t - a->t_ms) / (float)span)) : 1.0f;
+        if (info) info->a_pseq = a->pseq, info->b_pseq = b->pseq, info->f = f, info->at = COOP_PLACE_BETWEEN;
         *out = f < 0.5f ? *a : *b;
         // Never blend different ages/maps or a pose with no place. Gear remains discrete, not an interpolated ID.
         if (strcmp(a->area, b->area) || ((a->flags ^ b->flags) & COOP_POS_ADULT) || !(a->flags & b->flags & COOP_POS_IN_WORLD)) return;
@@ -101,7 +107,8 @@ static void place_at(const CoopPlayerTrack *r, uint32_t now, CoopPos *out) {
     }
 }
 
-int coop_players_show(const CoopPlayers *p, int id, uint32_t accepted, const char *map, uint64_t now_ms, CoopPos *out) {
+int coop_players_show_info(const CoopPlayers *p, int id, uint32_t accepted, const char *map, uint64_t now_ms, CoopPos *out, CoopPlaceInfo *info) {
+    if (info) *info = (CoopPlaceInfo){0};
     if (!member_ok(id) || id == p->self || !p->listed[id]) return COOP_PLAYER_ABSENT;
     if (!(accepted >> id & 1)) return COOP_PLAYER_NOT_ACCEPTED;
     const CoopPlayerTrack *r = &p->r[id];
@@ -115,11 +122,15 @@ int coop_players_show(const CoopPlayers *p, int id, uint32_t accepted, const cha
     if (age >= COOP_PLAYERS_GRACE_MS) return COOP_PLAYER_TIMED_OUT;
     if (age >= COOP_PLAYERS_FRESH_MS) return COOP_PLAYER_HELD;
     CoopPos at;
-    place_at(r, (uint32_t)now_ms, &at);
+    place_at(r, (uint32_t)now_ms, &at, info);
     if (out) *out = at;
     if (!(at.flags & COOP_POS_IN_WORLD) || !at.area[0]) return COOP_PLAYER_NOT_IN_MAP;
     if (!map || strcmp(at.area, map)) return COOP_PLAYER_OTHER_MAP;
     return COOP_PLAYER_SHOWN;
+}
+
+int coop_players_show(const CoopPlayers *p, int id, uint32_t accepted, const char *map, uint64_t now_ms, CoopPos *out) {
+    return coop_players_show_info(p, id, accepted, map, now_ms, out, NULL);
 }
 
 const char *coop_players_why(int reason) {

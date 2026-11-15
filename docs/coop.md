@@ -1441,6 +1441,20 @@ or left untouched. Loading, title screens and events do not create or move a bod
 replication, masks, boots, tunic colours, other held items, companions, mounts, shared enemies or PvP.
 The receiver's clock offset saturates at the signed-integer limit rather than overflowing on a peer timestamp.
 
+### The pose trace (a test switch)
+
+`HOS_COOP_POSE_TRACE=<file>` (environment only, no menu row or option) writes a bounded binary trace of how smoothly the other
+players' bodies move, for the coop-play runner's jank detector. At every update of Link in play it records where this game's Link
+is (LOCAL), every position message this game sends (SENT) and receives (RX, the refused ones too, with their counter), and for
+each body it shows the place it was drawn at (DRAWN) with the two received poses that place was interpolated between, the time
+shown and the clock offset the receiver tracked, and where the actor stood before this placement. `1`, `on`, `true` or `yes`
+write `coop_pose_trace.bin` in the current folder; `0`, `off`, `false` or `no` (or nothing) switch it off, which is the default
+and costs a game one test of a flag, nothing else. The file is made at the first update in play with co-op on, not before, so a game
+with co-op off, or at the title screen, makes none; a path that cannot be written is said once in the log and the game
+goes on. It stops, with a closing record, at 48 MiB. Times are the game's own clock in milliseconds (the one the interpolation
+reads); on two games of one PC that is one clock. The format is listed in `tests/test_coop_pose_trace.py`; the trace changes no
+decision of the game, sends nothing and reads nothing the bodies do not already read.
+
 `nx2/coop_players_assets.py` generates separate child and adult actor packs and registration/resource tables during the normal build,
 only from that player's own game. No model, animation, extracted allocation value or table ships in the repository
 or over the network. Generated output under `coop-players/romfs` is private game data and must never be distributed.
@@ -1491,6 +1505,7 @@ starts no game. These checks cover the asset boundary, not animation quality in 
 | `HOS_COOP_PLAYERS_OUTFIT` |on|Diagnostic: 0/off/false draws no tunic, boots or mask on the bodies (swords and shields as usual).|
 | `HOS_COOP_PLAYERS_TEST` |unset|Diagnostic position feed for member8; it still needs that member's accepted presentation ticket, never synthetic consent.|
 | `HOS_COOP_TRACE` |0|Existing bounded position, creation, deletion and animation diagnostics.|
+| `HOS_COOP_POSE_TRACE` |unset|Test-only: the file a bounded binary trace of Link, the poses sent and received and each body's drawn place is written to ([the pose trace](#the-pose-trace-a-test-switch)). Off costs one flag test.|
 
 A room-secret holder can still spoof another accepted member's ephemeral pose or delay/replay positions. Signed
 membership and receiver context limit who may cause cosmetic effects; they do not prove an invited client is honest.

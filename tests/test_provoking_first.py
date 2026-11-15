@@ -9,9 +9,10 @@ topology and kind, and the adjacency draws of any program, for the frame statist
 Runs tests/provoking_first_test.cpp (provoking.h's classes, needs, generic masks, lists and rotation on the CPU; and, with FanKey's
 key cut from vk_draw.cpp (topology_class, pipeline_class) and draw()'s topology for a decided list, that on MoltenVK a converted draw
 is drawn with a pipeline built as a list or strip, never as a fan, and a fan drawn as it was with one built as a fan), then checks the
-source: the gates (a device with provokingVertexLast counts and prints nothing), the counter at every draw site of draw(), the list
-decided before the pipeline and written after the admission, the report's wiring, and that the SPIR-V back end decorates a fragment
-input Flat exactly as provoking_need reads it (Info::interpolation Flat, integer input types never given to the fragment stage).
+source: the gates (a device with provokingVertexLast, and every device off macOS, counts and prints nothing), the counter at every
+draw site of draw(), the list decided before the pipeline and written after the admission, the report's wiring, and that the SPIR-V
+back end decorates a fragment input Flat exactly as provoking_need reads it (Info::interpolation Flat, integer input types never given
+to the fragment stage).
 
 python -I -B tests/test_provoking_first.py --headers <Vulkan-Headers/include> [--cxx c++]
 """
@@ -79,9 +80,19 @@ def check_source():
                     "provoking_note (vk_draw.cpp)")
     report = function(draw_src, "void draw_provoking_report(const char* when, double frames) {", "draw_provoking_report (vk_draw.cpp)")
     need = function(draw_src, "uint8_t provoking_need(const Program& p) {", "provoking_need (vk_draw.cpp)")
-    if first_statement(note) != "if (dev.provoking_vertex) return;":
+    # the gate: a device without provokingVertexLast, on macOS only; Windows and Linux record and print as main does
+    gate = function(draw_src, "bool provoking_first() {", "provoking_first (vk_draw.cpp)")
+    if "#if defined(__APPLE__)" not in gate or "#else" not in gate:
+        raise SystemExit("provoking_first: not macOS's alone")
+    apple = gate[gate.index("#if defined(__APPLE__)"):gate.index("#else")]
+    other = gate[gate.index("#else"):gate.index("#endif")]
+    if "return !dev.provoking_vertex;" not in apple or "return false;" not in other or "dev." in other:
+        raise SystemExit("provoking_first: not asked of provokingVertexLast on macOS, or not off elsewhere")
+    if draw_src.count("if (dev.provoking_vertex) return") != 0:
+        raise SystemExit("vk_draw.cpp: a ProvokingFirst gate asks the device alone, not provoking_first (every platform)")
+    if first_statement(note) != "if (!provoking_first()) return;":
         raise SystemExit("provoking_note: its first statement is not the provokingVertexLast gate")
-    if first_statement(report) != "if (dev.provoking_vertex) return;":
+    if first_statement(report) != "if (!provoking_first()) return;":
         raise SystemExit("draw_provoking_report: it prints on a device with provokingVertexLast")
     for want in ("frag->info.interpolation[i] == Shader::Interpolation::Flat", "provoking::generics(frag->info.loads.mask)",
                  "provoking::generics(o.mask)", "Shader::IR::Attribute::Layer", "Shader::IR::Attribute::ViewportIndex",
@@ -102,7 +113,7 @@ def check_source():
     # draw is recorded, after the memory admission (which may hand the draw to a new recording and stream), and drawn in its place
     lst = function(draw_src, "ProvokingList provoking_list(VkCommandBuffer cmd, const Program& p, const DrawArgs& d, VkPrimitiveTopology topo) {",
                    "provoking_list (vk_draw.cpp)")
-    if first_statement(lst) != "if (dev.provoking_vertex) return {};":
+    if first_statement(lst) != "if (!provoking_first()) return {};":
         raise SystemExit("provoking_list: its first statement is not the provokingVertexLast gate")
     for want in ("if (d.mesh || d.indirect || d.prim == NVN_DRAW_PRIMITIVE_QUADS || d.count <= 0) return {};",
                  "if (!provoking::convertible(t)) return {};", "if (st.vk_stage == VK_SHADER_STAGE_GEOMETRY_BIT) return {};",
@@ -156,7 +167,7 @@ def check_source():
 
     # the mesh fallback: its header drawn as an indexed record through the rotation list, only without provokingVertexLast
     fb = function(draw_src, "VkBuffer provoking_fallback(const Program& p, const DrawArgs& d) {", "provoking_fallback (vk_draw.cpp)")
-    if first_statement(fb) != "if (dev.provoking_vertex) return VK_NULL_HANDLE;":
+    if first_statement(fb) != "if (!provoking_first()) return VK_NULL_HANDLE;":
         raise SystemExit("provoking_fallback: its first statement is not the provokingVertexLast gate")
     for want in ("if (p.fallback_topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || !provoking_need(p)) return VK_NULL_HANDLE;",
                  "if (dev.features.drawIndirectFirstInstance != VK_TRUE) {",

@@ -8362,7 +8362,7 @@ void draw_drawid_report(const char* when, double frames) {
 // ---- (longshot, ProvokingFirst: provoking.h, reports/2026-11-14-provoking-first.md) On a device without provokingVertexLast (MoltenVK:
 // Metal's [[flat]] takes a primitive's first vertex) the draws whose rasterized result depends on the provoking vertex, counted by
 // topology and kind for the frame statistics (draw_provoking_report). A device with it draws NVN's last vertex as asked: nothing is
-// counted or printed there ----
+// counted or printed there. On macOS only (provoking_first): Windows and Linux record and print as before, whatever their device ----
 namespace {
 struct ProvokingTally {
     std::atomic<int64_t> draws{0}, by[provoking::kKinds][provoking::kTopos]{}, flat{0}, layer{0}, geometry{0}, unfilled{0}, restart{0};
@@ -8376,6 +8376,16 @@ struct ProvokingTally {
     std::atomic<int64_t> adj[provoking::kKinds]{}, adj_geometry{0};
 };
 ProvokingTally provoking_tally;
+/// Whether the draws that depend on the provoking vertex are counted and converted here: a device without provokingVertexLast, on
+/// macOS only (MoltenVK 1.4.2 offers it only with Metal's private API). Windows and Linux record and print as before, whatever their
+/// device says: taking the count and the lists to every device without provokingVertexLast is a change for every platform
+bool provoking_first() {
+#if defined(__APPLE__)
+    return !dev.provoking_vertex;
+#else
+    return false;   // (Windows and Linux: NVN's last vertex asked of the device, as before)
+#endif
+}
 static_assert((int)Shader::IR::Attribute::Generic0X == 32, "provoking::generics reads generic i at mask bits 32 + 4i");
 /// Why p's rasterized result depends on the provoking vertex (provoking::Need): its fragment stage reads a generic that is flat
 /// (Shader::Info::interpolation, the fragment program's own, PixelImap::Constant: the SPIR-V back end decorates exactly those Flat,
@@ -8403,7 +8413,7 @@ uint8_t provoking_need(const Program& p) {
 }
 /// A draw recorded: counted when the device has no provokingVertexLast and p depends on it; an adjacency draw, counted of any program
 void provoking_note(const NvnState& s, const Program& p, const DrawArgs& d, VkPrimitiveTopology topo) {
-    if (dev.provoking_vertex) return;
+    if (!provoking_first()) return;
     ProvokingTally& t = provoking_tally;
     t.draws++;
     const provoking::Topo pt = provoking::topo_of((uint32_t)topo, !d.mesh && d.prim == NVN_DRAW_PRIMITIVE_QUADS);
@@ -8464,7 +8474,7 @@ ProvokingList provoking_kept(const DrawArgs& d, const char* why) {
 /// CPU as they were submitted (as draw()'s quads are). Not made (made false): another device or draw, or logged at error level and
 /// counted, the draw then drawn as it was
 ProvokingList provoking_list(VkCommandBuffer cmd, const Program& p, const DrawArgs& d, VkPrimitiveTopology topo) {
-    if (dev.provoking_vertex) return {};
+    if (!provoking_first()) return {};
     if (d.mesh || d.indirect || d.prim == NVN_DRAW_PRIMITIVE_QUADS || d.count <= 0) return {};
     const provoking::Topo t = provoking::topo_of((uint32_t)topo, false);
     if (!provoking::convertible(t)) return {};
@@ -8560,7 +8570,7 @@ VkBuffer provoking_rotation(uint32_t n) {
 /// VK_NULL_HANDLE: drawn as before (another device, points or lines (counted only, provoking.h), a program that does not depend on
 /// it; or logged and counted)
 VkBuffer provoking_fallback(const Program& p, const DrawArgs& d) {
-    if (dev.provoking_vertex) return VK_NULL_HANDLE;
+    if (!provoking_first()) return VK_NULL_HANDLE;
     if (p.fallback_topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || !provoking_need(p)) return VK_NULL_HANDLE;
     if (dev.features.drawIndirectFirstInstance != VK_TRUE) {
         provoking_kept(d, "the mesh fallback's draw, and no drawIndirectFirstInstance");
@@ -8577,7 +8587,7 @@ VkBuffer provoking_fallback(const Program& p, const DrawArgs& d) {
 /// frame over `frames` frames, of all the draws, by kind and topology (the cells that are not 0), the indirect and count ones among
 /// them, and the adjacency draws of any program; with the totals. Log-only
 void draw_provoking_report(const char* when, double frames) {
-    if (dev.provoking_vertex) return;
+    if (!provoking_first()) return;
     const ProvokingTally& t = provoking_tally;
     static int64_t l_draws, l_by[provoking::kKinds][provoking::kTopos], l_flat, l_layer, l_geometry, l_unfilled, l_restart, l_ind,
         l_ind_indexed, l_ind_records, l_ind_bound, l_adj[provoking::kKinds], l_adj_geometry, l_listed, l_rotated;

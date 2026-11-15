@@ -94,7 +94,7 @@ def fixture(tree):
         "@PREPASS@": prepass,
         "@VERTEX@": between(draw, "    uint64_t vaddr[16]{};", "    if (g_fine) fine_ns[FT_VERTEX]", draw_fn),
         "@BINDS@": between(draw, "    if (d.indirect) {\n        // (longshot) the records the draw reads",
-                           "    st_draws++, ps.draws++;\n}\n\n/// A dispatch over 2 ms", draw_fn),
+                           "    st_draws++, ps.draws++", draw_fn),   # (the draw's last line; ModeCensus's count may follow on it)
         "@DISPATCH@": dispatch_cut,
         "@DISPATCH_ARGS@": dispatch_args,
         "@FALLBACKS@": "".join(v for k, v in FALLBACKS.items() if k not in draw),

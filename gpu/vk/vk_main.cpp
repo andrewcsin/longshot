@@ -762,9 +762,27 @@ bool create_device() {
             logf("vk: a pass's leading whole clears as its attachments' load ops (LOAD_OP_CLEAR): %s (RX_VK_LOAD_CLEAR)",
                  dev.fixes.load_clear ? "on" : "off");
     }
+    // (longshot, vk_vendor.h index8_size) VK_KHR_maintenance5 for vkCmdBindIndexBuffer2KHR: a direct draw's 8-bit indices bound with
+    // their own size, so MoltenVK widens only those. Asked for only where that fix is on (MoltenVK's driver): elsewhere the device
+    // is made as before
+    VkPhysicalDeviceMaintenance5FeaturesKHR m5{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR};
+    dev.index8_size = false;
+    if (dev.fixes.index8_size && dev.index_uint8 && has_extension(exts, VK_KHR_MAINTENANCE_5_EXTENSION_NAME)) {
+        VkPhysicalDeviceFeatures2 m5q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &m5};
+        vkGetPhysicalDeviceFeatures2(dev.physical, &m5q);
+        m5.pNext = nullptr;
+        if (m5.maintenance5) {
+            *tail = &m5, tail = &m5.pNext;
+            want.push_back(VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
+            dev.index8_size = true;
+        }
+    }
     // (longshot, PerfInstr: vk_perf.h) RX_VK_GPU_TIMELINE: the GPU's timestamps placed on the CPU's clock (VK_KHR_calibrated_timestamps,
     // or the EXT). Asked for only with that switch: otherwise the device is made as before
     if (const char* calibrated = perf_timeline_extension(exts)) want.push_back(calibrated);
+    if (dev.fixes.index8_size)
+        logf("vk: 8-bit indices: a direct draw's bound with their own size, so MoltenVK widens only those (VK_KHR_maintenance5): %s",
+             dev.index8_size ? "yes" : !dev.index_uint8 ? "no, no 8-bit indices on this device" : "no, VK_KHR_maintenance5 missing");
     dev.eds3_a2c = dev.dynamic_state3 && eds3.extendedDynamicState3AlphaToCoverageEnable;
     dev.vk12 = f12;
     // (longshot, CountDraws: count_draws.h) MoltenVK 1.4.2 reports no drawIndirectCount, and its vkCmdDraw*IndirectCount are empty

@@ -100,8 +100,12 @@ static void WaitForSingleObject(HANDLE h, unsigned timeout) {
     require(h == &game_token && timeout == INFINITE, "changed game-thread wait");
     ++waited;
 }
-static int env_loads;
+#if defined(__APPLE__)
+static int env_loads;   // (Darwin's main chooses the Vulkan driver after it: hos_darwin_vulkan_choose_driver below)
 static void load_longshot_env() { ++env_loads; }
+#else
+static void load_longshot_env() {}
+#endif
 static void hos_game_layout() {}   // (host/game_layout.c: the game folder's cache/ and logs/)
 static void hos_options_choose(int, char**) {}   // (host/options_path.c: the settings file, in the user folder)
 static void driver_cache_room() {}   // (host/hos_main.c: the drivers' shader caches' size, #2033)

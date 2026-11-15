@@ -27,8 +27,14 @@
    from main+0x712b9c, the one that makes the frame's box while playing (traced in Hyrule Field). So the box hook needs
    nothing from the basis hook's call: it acts on a cascade whose basis rows 0 and 1 are exactly the ones the basis hook
    last stored. The box holds the game's own, so every caster and receiver the game's fit covered is still
-   covered. The other cascades and every other light keep the game's fit. HOS_SHADOW_STABLE=0: the game's fit, as
-   shipped. */
+   covered. The other cascades and every other light keep the game's fit.
+
+   Only on Shadow resolution Highest (a map of 3072 texels or more, host/oot_shadow.c): the square holds the slice
+   whichever way the camera turns, so it is larger than the game's box standing still, and on the game's 1600 texels
+   thin shadows such as chains are visibly softer standing still at 32:9 (2.4 cm a texel against about 2.0 x 1.1 cm);
+   at 3072 they are about as sharp as the game's own fit at 1600. Below Highest the game's fit is kept. Changing the
+   size starts the fit afresh. HOS_SHADOW_STABLE=0: the game's fit at every size, as shipped; HOS_SHADOW_STABLE=1: the
+   steady fit at every size. */
 #include "hos.h"
 #include <math.h>
 #include <stdlib.h>
@@ -36,6 +42,7 @@
 
 #define FIT_MAIN 0x80020000ULL
 #define FIT_RESET 0.99985   /* the cosine of a degree: a bigger turn of the sun between two fits starts the rows afresh */
+#define FIT_MIN_SIZE 3072   /* Shadow resolution Highest's map: the smallest the steady fit runs at by default */
 
 /* Kept between cascade 0's fits. The trace shows one box fit of cascade 0 after another, never two at once. */
 static double held;             /* the box's half size kept, in the light's units (metres); 0 before the first fit */
@@ -46,16 +53,22 @@ static double sun_was[3];       /* row 2 at the last fit */
 static int carried;             /* axes, sun_was and anchor hold a fit; 0 before the first and after the sun overhead */
 static float stored[2][4];      /* rows 0 and 1 with their origins, as the basis hook last stored them */
 static int stored_any;
+static uint32_t size_was;       /* the map's size at cascade 0's last fit, steady or not; 0 before the first */
 
-static int fit_on(void) {
-    static int on = -1;
-    if (on < 0) {
+/* HOS_SHADOW_STABLE: 0 the game's fit at every size, 2 (set to 1) the steady fit at every size, 1 (unset) the steady fit
+   on Shadow resolution Highest only */
+static int fit_mode(void) {
+    static int mode = -1;
+    if (mode < 0) {
         const char *e = getenv("HOS_SHADOW_STABLE");
-        on = !(e && (!strcmp(e, "0") || !strcmp(e, "false") || !strcmp(e, "off") || !strcmp(e, "no")));
-        hos_log("shadow: the sun's nearest cascade %s", on ? "is kept steady (HOS_SHADOW_STABLE=0: the game's fit)"
-                                                           : "keeps the game's fit (HOS_SHADOW_STABLE=0)");
+        if (e && (!strcmp(e, "0") || !strcmp(e, "false") || !strcmp(e, "off") || !strcmp(e, "no"))) mode = 0;
+        else if (e && (!strcmp(e, "1") || !strcmp(e, "true") || !strcmp(e, "on") || !strcmp(e, "yes"))) mode = 2;
+        else mode = 1;
+        if (mode != 1)
+            hos_log("shadow: the sun's nearest cascade %s", mode ? "is kept steady at every size (HOS_SHADOW_STABLE=1)"
+                                                                 : "keeps the game's fit (HOS_SHADOW_STABLE=0)");
     }
-    return on;
+    return mode;
 }
 
 static uint64_t linked(Ctx *c, uint64_t at, uint64_t vtable) {
@@ -78,7 +91,7 @@ static void store_f(Ctx *c, uint64_t a, float f) {
 
 /* The map's size (texels a side) when cascade is the sun's cascade 0 on the plain orthographic path, else 0. */
 static uint32_t sun_cascade0(Ctx *c, uint64_t cascade) {
-    if (!cascade || !fit_on()) return 0;
+    if (!cascade || !fit_mode()) return 0;
     const uint64_t scene = linked(c, FIT_MAIN + 0x4e3e258, FIT_MAIN + 0x4b895b0);
     const uint64_t renderer = scene ? linked(c, scene + 0x1e8, FIT_MAIN + 0x4b8bc00) : 0;
     const uint64_t sun = renderer ? linked(c, renderer + 0xb30, FIT_MAIN + 0x4b8a0a8) : 0;   /* the sun's shadow object */
@@ -90,7 +103,15 @@ static uint32_t sun_cascade0(Ctx *c, uint64_t cascade) {
     for (int i = 0; i < 16; i++)
         if (load_f(c, cascade + 0x188 + 4 * i) != plain[i]) return 0;
     const uint32_t size = (uint32_t)recomp_load32(c, sun + 0xe0);
-    return size >= 64 && size <= 16384 && size % 2 == 0 ? size : 0;
+    if (!(size >= 64 && size <= 16384 && size % 2 == 0)) return 0;
+    if (size != size_was) {   /* a new size (Shadow resolution changed): the fit starts afresh, the game's below Highest */
+        held = 0.0, under = 0, carried = 0, stored_any = 0;
+        if (fit_mode() == 1)
+            hos_log("shadow: the sun's nearest cascade %s (%u texels)",
+                    size >= FIT_MIN_SIZE ? "is kept steady" : "keeps the game's fit below Shadow resolution Highest", size);
+        size_was = size;
+    }
+    return fit_mode() == 2 || size >= FIT_MIN_SIZE ? size : 0;
 }
 
 /* The slice's bounding sphere, from the cascade's slice (+0x144 near, +0x154 far) and the view's projection (+0x318):

@@ -1,5 +1,6 @@
 """Game-free checks of the steady sun shadows (host/oot_shadow_fit.c, nx2/oot_shadow_fit.py): the install's checks, the
-sun's cascade 0 only, a world-fixed basis, a steady square on whole texels that holds the game's box, the switch.
+sun's cascade 0 only, a world-fixed basis, a steady square on whole texels that holds the game's box, the switch, and by
+default the steady fit on Shadow resolution Highest's 3072 texels only, the game's below.
 
 The host helper is compiled with the lifter's injected calls against authored game objects: a camera turning and walking
 over a slice like Hyrule Field's (0.1 to about 10 m, an ultrawide view). No dump, lifted code or game assets are needed.
@@ -189,6 +190,31 @@ int main(void) {
         CHECK(writes == 0 && !memcmp(b, game, sizeof b));
         puts("PASS: steady sun shadows off"); return 0;
     }
+    if (getenv("FIXTURE_GATE")) {   /* HOS_SHADOW_STABLE unset: the game's fit below Shadow resolution Highest (3072) */
+        for (int round = 0; round < 2; round++) {
+            put32(SUN + 0xe0, 1600);
+            for (int k = 0; k < 3; k++) {
+                setup(CASCADES, 0.3 + 0.2 * k, pos, 10.8, pos); writes = 0; run(CASCADES, b, game);
+                CHECK(writes == 0 && !memcmp(b, game, sizeof b));
+            }
+            put32(SUN + 0xe0, 3072);   /* Highest, at once: the steady square, on whole texels, the game's box inside */
+            double first[8];
+            for (int k = 0; k < 3; k++) {
+                setup(CASCADES, 0.3 + 0.2 * k, pos, 10.8, pos); writes = 0; run(CASCADES, b, game);
+                CHECK(writes > 0 && memcmp(b, game, sizeof b));
+                CHECK(b[0] <= game[0] && b[1] >= game[1] && b[2] <= game[2] && b[3] >= game[3]);
+                CHECK(fabs((b[3] - b[2]) - (b[1] - b[0])) < 1e-4);
+                const double texel = (b[1] - b[0]) / 3072, t = b[0] / texel;
+                CHECK(fabs(t - floor(t + 0.5)) < 0.01);
+                double m[8];
+                for (int i = 0; i < 8; i++) m[i] = getf(CASCADES + 0x158 + 4 * i);
+                if (!k) memcpy(first, m, sizeof first);
+                for (int i = 0; i < 8; i++) if (i % 4 != 3) CHECK(fabs(m[i] - first[i]) < 1e-6);   /* one basis */
+                CHECK(fabs(m[1]) < 1e-7);   /* afresh from the world's up after the size changed */
+            }
+        }
+        puts("PASS: steady sun shadows on Highest only by default"); return 0;
+    }
 
     /* Cascade 1, another light's cascade, a cascade with a warp: the game's basis and box. */
     const uint64_t others[3] = {CASCADES + 0x628, OTHER, CASCADES};
@@ -326,7 +352,9 @@ def main():
                           encoding="utf-8")
         subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(source), "-o", str(executable),
                         "-lm"], check=True)
-        subprocess.run([str(executable)], check=True, env={k: v for k, v in os.environ.items() if k != "HOS_SHADOW_STABLE"})
+        subprocess.run([str(executable)], check=True, env=dict(os.environ, HOS_SHADOW_STABLE="1"))
+        subprocess.run([str(executable)], check=True,
+                       env=dict({k: v for k, v in os.environ.items() if k != "HOS_SHADOW_STABLE"}, FIXTURE_GATE="1"))
         subprocess.run([str(executable)], check=True, env=dict(os.environ, HOS_SHADOW_STABLE="0", FIXTURE_OFF="1"))
 
 

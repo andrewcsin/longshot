@@ -7,6 +7,9 @@ Standard library only (Windows and Linux), so any agent can use it; people may p
     python -I scripts/forge.py whoami
     python -I scripts/forge.py logout
 
+    python -I scripts/forge.py search WORD|"A PHRASE" ... [--state open|closed|all] [--mine] [--limit N]
+                                  pull requests and issues whose title or description has them all: before building
+
     python -I scripts/forge.py pr create BRANCH --title T [--body TEXT | --body-file F] [--ready [--force]]
     python -I scripts/forge.py pr ready N [--force]                 take WIP: off, once the description is complete
     python -I scripts/forge.py pr wip N [--needs-measurements]      put WIP: back: it needs more work
@@ -71,6 +74,7 @@ missing file and an attach: with no file of its name are refused before anything
 there, with no retry: the error names the comment, what went up and what didn't, and the comment shows those that did.
 """
 import argparse
+import concurrent.futures
 import getpass
 import json
 import os
@@ -322,6 +326,96 @@ def cmd_credential(args):
 def show_comments(number):
     for c in api("GET", "/repos/%s/issues/%d/comments" % (REPO, number)) or []:
         print("\n--- %s, %s\n%s" % (c["user"]["login"], c["created_at"][:16].replace("T", " "), c["body"].strip()))
+
+
+# --- search: pull requests and issues by their title and description ----------------------------------------------
+
+# Forgejo's own search (the issue listing's q=) goes through its indexer, which matched 70 of the 90 open and closed
+# items with "mesh" and "shaders" in their title or description, and was no faster than listing them all. So search
+# lists them (both kinds in one listing, 50 a page, a few pages at once) and matches here: every item, exactly.
+PAGE = 50
+PAGES_AT_ONCE = 4
+CONTEXT = 120   # (the most of a description's line shown, around the match)
+
+
+def listing(query):
+    """The items of a paged API listing, in its order, a few pages fetched at once"""
+    token()   # (renewed once here, not by each page's thread)
+    page = 1
+    with concurrent.futures.ThreadPoolExecutor(PAGES_AT_ONCE) as pool:
+        while True:
+            pages = list(pool.map(lambda n: api("GET", "%s&limit=%d&page=%d" % (query, PAGE, n)) or [],
+                                  range(page, page + PAGES_AT_ONCE)))
+            for items in pages:
+                yield from items
+                if len(items) < PAGE:
+                    return
+            page += PAGES_AT_ONCE
+
+
+def flat(text):
+    return " ".join(text.split())
+
+
+def matching_line(body, terms):
+    """The description's line with the first of terms it has, around the match; None when only the title has them"""
+    lines = [flat(line) for line in body.splitlines()]
+    for term in terms:
+        for line in lines + [flat(body)]:   # (last, the whole: a phrase across a line break)
+            at = line.lower().find(term)
+            if at < 0:
+                continue
+            if len(line) <= CONTEXT:
+                return line
+            start = max(0, min(at - CONTEXT // 3, len(line) - CONTEXT))
+            if start:
+                start = line.find(" ", start) + 1 or start
+            end = start + CONTEXT
+            if end < len(line):
+                end = max(line.rfind(" ", at + len(term), end), at + len(term))
+            return "%s%s%s" % ("..." if start else "", line[start:end].strip(), "..." if end < len(line) else "")
+    return None
+
+
+def item_state(item):
+    pr = item.get("pull_request")
+    if pr and pr.get("merged"):
+        return "merged"
+    if pr and item["state"] == "open" and desc.is_draft(item["title"], pr.get("draft")):
+        return "wip"
+    return item["state"]
+
+
+def cmd_search(args):
+    terms = [flat(w).lower() for w in args.words if w.strip()]
+    if not terms:
+        raise ForgeError("give what to search for: a switch name, a function name or words")
+    mine = me() if args.mine else None
+    where = "%s%spull requests and issues" % ("your " if mine else "", {
+        "open": "open ", "closed": "closed ", "all": "" if mine else "all "}[args.state])
+    query = "/repos/%s/issues?state=%s%s" % (REPO, args.state,
+                                             "&created_by=" + urllib.parse.quote(mine) if mine else "")
+    shown = 0
+    for item in listing(query):
+        if mine and item["user"]["login"] != mine:
+            continue
+        body = item.get("body") or ""
+        text = flat(item["title"] + "\n" + body).lower()
+        if not all(t in text for t in terms):
+            continue
+        if args.limit and shown == args.limit:
+            print("The newest %d found in %s; there may be more (--limit 0 for all)." % (shown, where))
+            return
+        print("#%-5d %-6s %-7s %-16s %s" % (item["number"], "PR" if item.get("pull_request") else "issue",
+                                           item_state(item), item["user"]["login"], item["title"]))
+        line = matching_line(body, terms)
+        if line:
+            print("       " + line)
+        shown += 1
+    if shown:
+        print("%d found in %s." % (shown, where))
+    else:
+        print("nothing found for %s in %s." % (" ".join('"%s"' % flat(w) for w in args.words if w.strip()), where))
 
 
 # --- pull requests: work in progress, ready, the description and the comments ------------------------------------
@@ -1031,6 +1125,15 @@ def main(argv=None):
     sub.add_parser("logout")
     s = sub.add_parser("credential")
     s.add_argument("action", choices=["get", "store", "erase"])
+    s = sub.add_parser("search", help="pull requests and issues by their title and description: search before building",
+                       description="Lists the pull requests and issues whose title or description has every WORD (a "
+                       "switch name, a function name, a word; \"a phrase\" in quotes is one), in any case, newest "
+                       "first: number, PR or issue, state (open, wip, merged, closed), author, title, and the "
+                       "description's line with the match.")
+    s.add_argument("words", nargs="+", metavar="WORD")
+    s.add_argument("--state", choices=["open", "closed", "all"], default="open", help="default open")
+    s.add_argument("--mine", action="store_true", help="yours only")
+    s.add_argument("--limit", type=int, default=50, metavar="N", help="the newest N found (default 50; 0 for all)")
 
     def body_args(s, text=False, what="the description"):
         if text:
@@ -1148,7 +1251,7 @@ def main(argv=None):
 
     args = p.parse_args(argv)
     commands = {"login": cmd_login, "fork": cmd_fork, "whoami": cmd_whoami, "logout": cmd_logout, "credential": cmd_credential,
-                "pr": cmd_pr, "issue": cmd_issue}
+                "search": cmd_search, "pr": cmd_pr, "issue": cmd_issue}
     try:
         return commands[args.cmd](args) or 0
     except (ForgeError, auth.LoginError) as e:

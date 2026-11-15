@@ -42,6 +42,21 @@ python -I scripts/forge.py fork
 It makes your fork, `<you>/Longshot`, if you have none, and adds the remote `forge-fork` for it: push your branches
 there. (`pr create` does this too if it hasn't been done.)
 
+## Search before building
+
+```
+python -I scripts/forge.py search RX_VK_ASTC_BC1                  a switch name
+python -I scripts/forge.py search "mesh shaders" fallback         a phrase in quotes, and a word
+python -I scripts/forge.py search vk_upload --state all [--mine] [--limit N]
+```
+
+Before starting a change, look for one already open: `search` lists the pull requests and issues whose title or
+description has every word given (in any case; a phrase in quotes counts as one), newest first, with the number, PR or
+issue, the state (`open`, `wip`, `merged`, `closed`), the author, the title and the description's line with the match.
+It looks at open ones by default; `--state closed` or `all` for the rest, `--mine` for yours, `--limit N` for more or
+fewer than 50 (`0` for all). Nothing found says so. It reads every item and matches them itself, so a WIP PR that names
+your switch in its Flags table is found; comments are not searched.
+
 ## A change, start to finish
 
 ```
@@ -135,6 +150,7 @@ Pick the verdict by what the review asks for:
 ## Other commands
 
 ```
+python -I scripts/forge.py search WORD|"A PHRASE" ... [--state open|closed|all] [--mine] [--limit N]
 python -I scripts/forge.py pr list [--mine] [--state open|closed|all]
 python -I scripts/forge.py pr view 12 [--comments | --body | --json]   --body: the description alone, to a file
 python -I scripts/forge.py pr comment 12 "Tested on an RX 6700 XT: fixed."   (or --body-file F)

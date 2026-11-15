@@ -31,7 +31,8 @@ def main():
     # Skip-title already owns 44; the other controls are on concurrent branches.
     for name, value in (("HOS_OPT_SKIP_TITLE", 44), ("HOS_OPT_WALK_MODE", 49), ("HOS_OPT_WALK_SPEED", 50),
                         ("HOS_OPT_HOLD_TOGGLE", 54), ("HOS_OPT_AUDIO_OUTPUT", 57),
-                        ("HOS_OPT_ITEM_WHEEL", 60), ("HOS_OPT_FOREST_VOICES", 62)):
+                        ("HOS_OPT_ITEM_WHEEL", 60), ("HOS_OPT_FOREST_VOICES", 62),
+                        ("HOS_OPT_RESTART_PLACE", 64)):
         if name not in names:
             cases.append(str(value))
     source = "\n".join(declarations) + "\nint option_id(int id) { switch (id) {\n"
@@ -47,7 +48,7 @@ def main():
         assert result.returncode == 0, result.stderr
         # Prove the guard catches collisions with Walk's current IDs, an implicit enum value,
         # and a legacy numeric ID, not just collisions among explicit constants.
-        for collision in (49, 50, 54, 57, 60, 62, 33, 7):
+        for collision in (49, 50, 54, 57, 60, 62, 64, 33, 7):
             broken = source.replace("HOS_OPT_FOV = 51", f"HOS_OPT_FOV = {collision}")
             assert broken != source
             assert compile(broken).returncode != 0, f"Missed ID collision at {collision}"

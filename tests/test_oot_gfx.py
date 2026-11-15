@@ -76,8 +76,8 @@ HEAD = r'''
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
 typedef struct { uint64_t x[32]; unsigned char vreg[32][16]; } Ctx;
 static void a64_vset64(void *v, uint64_t bits) { memcpy(v, &bits, 8); memset((char *)v + 8, 0, 8); }
-enum { HOS_OPT_GFX_FOLIAGE = 63, HOS_OPT_GFX_OBJECTS, HOS_OPT_GFX_GRASS, HOS_OPT_GFX_SHADOWS, HOS_OPT_GFX_CONTACT_SHADOWS,
-       HOS_OPT_GFX_BASE_QUALITY };
+enum { HOS_OPT_GFX_FOLIAGE = 63, HOS_OPT_GFX_OBJECTS = 70, HOS_OPT_GFX_GRASS = 65,
+       HOS_OPT_GFX_SHADOWS = 66, HOS_OPT_GFX_CONTACT_SHADOWS = 67, HOS_OPT_GFX_BASE_QUALITY = 68 };
 static unsigned char objects[0x10000], globals[0x80000];
 static int opt[6] = {100, 100, 100, 100, 1, 0}, accesses;
 static void *ptr(uint64_t a, unsigned n) {
@@ -91,9 +91,11 @@ static uint8_t recomp_load8(Ctx *c, uint64_t a) { (void)c; accesses++; return *(
 static void recomp_store32(Ctx *c, uint64_t a, uint64_t v) { uint32_t w = (uint32_t)v; (void)c; accesses++; memcpy(ptr(a, 4), &w, 4); }
 static void recomp_store8(Ctx *c, uint64_t a, uint64_t v) { (void)c; accesses++; *(uint8_t *)ptr(a, 1) = (uint8_t)v; }
 int rx_option(int id, int otherwise) {
-    CHECK(id >= HOS_OPT_GFX_FOLIAGE && id <= HOS_OPT_GFX_BASE_QUALITY);
+    CHECK(id == HOS_OPT_GFX_OBJECTS || id == HOS_OPT_GFX_FOLIAGE ||
+          (id >= HOS_OPT_GFX_GRASS && id <= HOS_OPT_GFX_BASE_QUALITY));
     CHECK(otherwise == (id == HOS_OPT_GFX_CONTACT_SHADOWS ? 1 : id == HOS_OPT_GFX_BASE_QUALITY ? 0 : 100));
-    return opt[id - HOS_OPT_GFX_FOLIAGE];
+    const int slot = id == HOS_OPT_GFX_OBJECTS ? 1 : id == HOS_OPT_GFX_FOLIAGE ? 0 : id - HOS_OPT_GFX_GRASS + 2;
+    return opt[slot];
 }
 '''
 

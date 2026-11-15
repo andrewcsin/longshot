@@ -136,6 +136,13 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
 - **Passes** stay open while the targets stay; clears run inside them (`vkCmdClearAttachments`, cut by the scissor,
   a full-screen triangle for channel masks); a target the fragment shader does not write keeps its texels (write
   mask 0); duplicate attachments are left unattached; draws without targets get the viewport's area.
+- **Count draws** (an indirect draw with a count buffer) go to `vkCmdDraw(Indexed)IndirectCount` where the device has
+  `drawIndirectCount`. On macOS where it has not (MoltenVK 1.4.2, whose two functions are empty: the draws were dropped),
+  their records are rewritten first (`count_draws.h`, `shaders/count_draws.comp`): outside the pass, between two full
+  barriers, a dispatch copies the records under the count the GPU reads into the recording's arena and zeroes the rest up
+  to maxDrawCount, which a plain `vkCmdDraw(Indexed)Indirect` then draws, each record with its own draw index. A pass break
+  a count draw; a `vk: count draws` line with the frame statistics counts them (`RX_VK_COUNT_REWRITE=1`: the rewrite on a
+  device with the feature too, to compare). Windows and Linux call the driver's count draw on every device, as before.
 - **Descriptors**: one set in Eden's order, pushed (`VK_KHR_push_descriptor`) when it fits (on MoltenVK not a set with a
   storage buffer table, a stage with more than 8 storage images and storage texel buffers, or a stage with more buffers,
   textures or samplers than the Metal function's own tables leave it, `vk_vendor.h` `set_for_tables`: Metal takes 8
@@ -164,6 +171,12 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   `reports/2026-11-14-compile-gaps.md`).
 - **Uniform updates** (`UPDATE_UB`) go to guest memory at the end of their recording; draws after one bind a copy
   of the range with it applied (`ub_overlay`).
+- **Buffer updates** (the stream's GPU-timeline writes: events, uniform updates, `gpu_write`) are recorded through
+  `cmd_update_buffer`. On MoltenVK the bytes go into the recording's stream and are copied from there: MoltenVK (1.4.2,
+  its newest release) stages a `vkCmdUpdateBuffer`'s bytes in its command pool's temporary buffers, and every direct
+  draw whose pipeline reads the draw index zeroes the first word of the temporary buffer its own draw index lies in
+  (`MVKCmdDraw.mm:212`, fixed upstream after the release), so an update staged there lost its first word before the GPU
+  copied it (`reports/2026-11-14-copy-race.md`, CR-01). Elsewhere `vkCmdUpdateBuffer` as before.
 - **The VRAM mirror** (`vk_memory.cpp`, TOTK's): pools bound as buffers get a device-local copy at the next
   submission; CPU-written pages are copied in at each submission's first use, GPU writes go back to guest memory at
   its end. `RX_VK_MIRROR=0` turns it off, `RX_VK_MIRROR_MB` (3072) is its budget.

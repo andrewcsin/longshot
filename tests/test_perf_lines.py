@@ -81,7 +81,7 @@ def check_source():
     end = function(draw, "void end_pass(VkCommandBuffer cmd) {")
     before(end, "perf_lines::pass_end(ps.open);", "if (!ps.open) return;", "end_pass: a pass end's reason is not taken first")
     before(end, "vkCmdEndRendering(cmd);", "perf_span_end(cmd);", "end_pass: the span ends before the pass")
-    begin = function(draw, "void begin_pass(VkCommandBuffer cmd, const Targets& at, bool lead = false) {")
+    begin = function(draw, "void begin_pass(VkCommandBuffer cmd, const Targets& at) {")
     said_before_end(begin, "TargetChange", "begin_pass")
     # (MeshBatch: rec, the command buffer the pass is recorded into: cmd, or a batch's first segment, whose rendering cmd begins later)
     before(begin, "perf_pass_begins(rec, at);", "vkCmdBeginRendering(cmd, &ri);", "begin_pass: the pass is counted after it begins")

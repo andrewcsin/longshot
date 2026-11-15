@@ -108,12 +108,10 @@ def source_checks():
     records = block(draw, "bool batch_records_of(int j, uint64_t bytes, BatchRecords& out) {")
     require("mesh_area::affordable(bytes, used, allowed)" in records and "VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT" in records,
             "batch_records_of: not within the allowance, or not an indirect buffer as the records are")
-    # (Integration 39: begin_pass has LoadClear's lead: a foldable clear's begin is held, never a batch's, which opens only for a draw)
-    bp = block(draw, "void begin_pass(VkCommandBuffer cmd, const Targets& at, bool lead = false) {")
-    in_order(bp, ["pass_start_barrier(cmd);", "const VkRenderingInfo ri = ps.lead.info();",
-                  "const VkCommandBuffer rec = mesh_batch_open(cmd, at, ri) ? mesh_bp().segs.back() : cmd;",
+    bp = block(draw, "void begin_pass(VkCommandBuffer cmd, const Targets& at) {")
+    in_order(bp, ["pass_start_barrier(cmd);", "const VkCommandBuffer rec = mesh_batch_open(cmd, at, ri) ? mesh_bp().segs.back() : cmd;",
                   "perf_pass_begins(rec, at);", "gprof_begin(rec);", "ps.sampled.clear(), ps.sampled_targets = 0, ps.written = 0;",
-                  "if (lead) {", "} else if (rec == cmd) {\n        vkCmdBeginRendering(cmd, &ri);", "ps.open = true;"], "begin_pass")
+                  "if (rec == cmd) vkCmdBeginRendering(cmd, &ri);", "ps.open = true;"], "begin_pass")
     op = block(draw, "bool mesh_batch_open(VkCommandBuffer cmd, const Targets& at, const VkRenderingInfo& ri) {")
     in_order(op, ["!mesh_batch_opens || cmd != rec_cmd || !cur || at.has_block_images", "!mesh_batch_on()", "!desc_carry(VK_NULL_HANDLE, false)",
                   "b.ri.flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT;", "b.inh.rasterizationSamples = at.samples;",
@@ -134,7 +132,7 @@ def source_checks():
     for head in ("void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float rgba[4], uint32_t mask) {",
                  "void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool depth_mask, uint32_t stencil,"):
         c = block(draw, head)
-        in_order(c, ["clear_after_draws(cmd);", "begin_pass(cmd, at, why == load_clear::Why::Folded);\n    cmd = mesh_batch_cmd(cmd);", "mesh_bp().st.draw(0, ",
+        in_order(c, ["clear_after_draws(cmd);", "begin_pass(cmd, at);\n    cmd = mesh_batch_cmd(cmd);", "mesh_bp().st.draw(0, ",
                      "vkCmdClearAttachments(cmd"], head.split("(")[0])
     owed = block(draw, "struct MeshBatchOwed {")
     in_order(owed, ["if (!mesh_batch_owed) return;", "mesh_batch_owed = false;", "if (!mesh_bp().st.open) return;", "end_pass(mesh_bp().primary);"],

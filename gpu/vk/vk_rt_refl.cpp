@@ -46,16 +46,26 @@
 //   RX_VK_RT_REFL_DITHER=<0|1|2>   the dither of the march's start and of the cone's rays: 1 a pattern fixed to the pixel (the
 //                                  default: steady frame to frame, with or without a temporal upscaler), 2 moved every frame
 //                                  (for an upscaler's history to even out), 0 none
-//   RX_VK_RT_REFL_RES=<1-4>        the kept picture's size: the scene's over this (1)
+//   RX_VK_RT_REFL_SHARE=<0-2>      neighbours share their rays (2): 1 pairs side by side, 2 the 2 x 2 quad. One ray a pixel:
+//                                  the quad's first pixel traces, the others on the same surface (vector and distance close)
+//                                  take its answer: a quarter of the rays. Several (the material-F0 class's cone): each traces
+//                                  its own and the quad's answers are averaged, a filter for the cone's grain. 0: every pixel
+//                                  its own rays
+//   RX_VK_RT_REFL_RES=<1-4>        the kept picture's size: the scene's over this (2: a quarter of the pixels to copy and
+//                                  march over; the rippled water shows no difference against 1)
 //   RX_VK_RT_REFL_MASK=<n>         the rays' instance mask (151: rt::kOpaque | rt::kCutout | rt::kSkinned | rt::kFoliage | rt::kCaster
 //                                  (the world out of the camera's view, as the cascades draw it): fences, plant
 //                                  cards, leaves and grass are cut by their alpha in the structure; the mesh-shader solids come
-//                                  with kOpaque; 31: the cascades' casters too; never kLate, 32)
+//                                  with kOpaque; 31: the cascades' casters too; never kLate, 32). Without opacity micromaps
+//                                  (rt::scene_cuts() false) a cut card would be a whole opaque triangle: the cut classes
+//                                  (kCutout, kFoliage, kCascade) are then taken out of whatever mask is set (151 -> 133)
 //   RX_VK_RT_REFL_SUN=<x>, RX_VK_RT_REFL_AMBIENT=<x>   a hit off the kept picture is lit by the picture's mean light times
 //                                  ambient + sun * 0.5 * visible (2, 0.5: a sunlit one about 1.5 of the mean, a shadowed one 0.5)
 //   RX_VK_RT_REFL_CLAMP=<x>        the kept picture is held under this, scene units (64): a lamp's core in every blurred level
-//   RX_VK_RT_DEBUG=refl|reflr|reflh|reflw|reflt   a picture instead of the scene (shaders/rt_refl_debug.comp names them). The
-//                                  lit programs then get a build of the lookup that stores what it found (slower: not for timing)
+//   RX_VK_RT_DEBUG=refl|reflr|reflh|reflw|reflt|refln|reflv   a picture instead of the scene (shaders/rt_refl_debug.comp
+//                                  names them: the traced term, roughness, hit kind, weight, distance, the normal, the
+//                                  reflection vector). The lit programs then get a build of the lookup that stores what it
+//                                  found (slower: not for timing)
 //   RX_VK_RT_REFL_PROBE=<frames>   every that many frames, the game's light block and decode, logged
 //   RX_VK_RT_REFL_CTL=<file>       a test's switches while the game runs: the file is read once a frame, its words are
 //                                  off | on, view=<a debug picture's name, or none>, strength=, rough=, length=, rays=, cone=,
@@ -119,8 +129,9 @@ struct Tune {
     int rays = env_int("RX_VK_RT_REFL_RAYS", 1, 1, 16);
     int steps = env_int("RX_VK_RT_REFL_STEPS", 16, 0, 256);
     int march_all = env_int("RX_VK_RT_REFL_MARCH_ALL", 0, 0, 1);
+    int share = env_int("RX_VK_RT_REFL_SHARE", 2, 0, 2);
     int dither = env_int("RX_VK_RT_REFL_DITHER", 1, 0, 2);
-    int res = env_int("RX_VK_RT_REFL_RES", 1, 1, 4);
+    int res = env_int("RX_VK_RT_REFL_RES", 2, 1, 4);
     int mask = env_int("RX_VK_RT_REFL_MASK", (int)(kOpaque | kCutout | kSkinned | kFoliage | kCaster), 1, 255);
     int debug = 0;      // (rt_refl_lookup.frag's rf.flags.x: 0 none)
     bool off = false;   // (RX_VK_RT_REFL_CTL's off: every lookup is the game's)
@@ -138,6 +149,13 @@ Tune& tune_now() {
 }
 const Tune& tune() { return tune_now(); }
 bool refl_on() { return (mode() & kRefl) != 0; }
+
+/// The rays' instance mask: without opacity micromaps the cut classes would hit as whole triangles, so they go
+uint32_t ray_mask(int mask) {
+    if (scene_cuts()) return (uint32_t)mask;
+    const uint32_t m = (uint32_t)mask & ~(uint32_t)(kCutout | kFoliage | kCascade);
+    return m ? m : (uint32_t)(kOpaque | kSkinned);
+}
 
 /// RX_VK_RT_REFL_CTL=<file>: the file's words over the switches, once a frame (a test's: nothing is read without it)
 void read_ctl() {
@@ -175,13 +193,14 @@ void read_ctl() {
         else if ((v = value("rays"))) t.rays = std::clamp(atoi(v), 1, 16);
         else if ((v = value("steps"))) t.steps = std::clamp(atoi(v), 0, 256);
         else if ((v = value("marchall"))) t.march_all = std::clamp(atoi(v), 0, 1);
+        else if ((v = value("share"))) t.share = std::clamp(atoi(v), 0, 2);
         else if ((v = value("dither"))) t.dither = std::clamp(atoi(v), 0, 2);
         else if ((v = value("mask"))) t.mask = std::clamp(atoi(v), 1, 255);
     }
-    logf("vk: rt refl: switches now: %s, view %d, strength %.2f, rough %.2f, length %.0f, rays %d, cone %.2f, steps %d, stride %.0f, "
-         "thickness %.3f, mask %d, dither %d, sun %.2f, ambient %.2f",
-         t.off ? "off" : "on", t.debug, t.strength, t.rough, t.length, t.rays, t.cone, t.steps, t.stride, t.thickness, t.mask, t.dither,
-         t.sun, t.ambient);
+    logf("vk: rt refl: switches now: %s, share %d, view %d, strength %.2f, rough %.2f, metal %.2f / %d rays, length %.0f, rays %d, "
+         "cone %.2f, steps %d, stride %.0f, thickness %.3f, mask %d, dither %d, sun %.2f, ambient %.2f",
+         t.off ? "off" : "on", t.share, t.debug, t.strength, t.rough, t.metal_rough, t.metal_rays, t.length, t.rays, t.cone, t.steps,
+         t.stride, t.thickness, t.mask, t.dither, t.sun, t.ambient);
 }
 
 /// rt_refl_lookup.frag's frame block (std140; the matrices row major, as rt::View has them)
@@ -466,7 +485,7 @@ bool make_once(VkCommandBuffer cmd, State& k) {
     const Tune& t = tune();
     logf("vk: rt refl: on: a ray a lit pixel under roughness %.2f, %.0f m, strength %.2f, %d ray%s, march %d steps of %.0f texels, the "
          "kept picture at 1/%d, mask %d%s; the lookup is in %lld fragment modules (of %lld read from the program cache)",
-         t.rough, t.length, t.strength, t.rays, t.rays == 1 ? "" : "s", t.steps, t.stride, t.res, t.mask, t.debug ? ", a debug picture" : "",
+         t.rough, t.length, t.strength, t.rays, t.rays == 1 ? "" : "s", t.steps, t.stride, t.res, (int)ray_mask(t.mask), t.debug ? ", a debug picture" : "",
          (long long)k.patched.load(), (long long)k.modules.load());
     return k.ready = true;
 }
@@ -608,8 +627,8 @@ int prepare(VkCommandBuffer cmd, State& k, const NvnState& s, const Program& p) 
     fb.tune[0] = t.strength, fb.tune[1] = t.rough, fb.tune[2] = t.length, fb.tune[3] = t.cone;
     // (a world unit across the view at depth 1, in texels of the kept picture: the projection's [1][1] is 1 / tan(half fov))
     fb.march[0] = (float)t.steps, fb.march[1] = t.thickness, fb.march[2] = t.stride, fb.march[3] = std::fabs(v.proj[5]) * 0.5f * (float)k.color.height;
-    fb.flags[0] = t.debug, fb.flags[1] = t.mask, fb.flags[2] = (int32_t)(now & 0xffff), fb.flags[3] = t.dither;
-    fb.count[0] = t.rays, fb.count[1] = t.metal_rays, fb.count[2] = t.march_all;
+    fb.flags[0] = t.debug, fb.flags[1] = ray_mask(t.mask), fb.flags[2] = (int32_t)(now & 0xffff), fb.flags[3] = t.dither;
+    fb.count[0] = t.rays, fb.count[1] = t.metal_rays, fb.count[2] = t.march_all, fb.count[3] = t.share;
     k.block_slot = k.block_slot % (kBlockSlots - 1) + 1;   // (1 .. kBlockSlots - 1: slot 0 is "off")
     k.block_offset = k.block_slot * kBlockStride;
     std::memcpy(k.block_at + k.block_offset, &fb, sizeof fb);
@@ -626,6 +645,7 @@ int prepare(VkCommandBuffer cmd, State& k, const NvnState& s, const Program& p) 
 /// The lit scene kept for the next frame's rays (k.mu held): its colour with blurrier levels, its depth as a distance
 void capture(VkCommandBuffer cmd, State& k) {
     k.captured = true;
+    if (tune().off) return (void)(k.capture_why = "switched off");   // (no lit draw traces: nothing will read it)
     const View& v = view();
     Texture* color = k.lit;
     Texture* depth = k.lit_depth && k.lit_depth->image && is_depth_format(k.lit_depth->format) ? k.lit_depth : v.depth;
@@ -724,6 +744,17 @@ void new_frame(State& k, uint64_t now) {
 
 uint32_t refl_patch_fragment(std::vector<uint32_t>& spirv, bool after_gi) {
     if (!refl_on() || !scene_supported()) return 0;
+    // (the lookup's pixels share rays through quad swaps: a device without them in fragment shaders gets no reflections)
+    static const bool quads = [] {
+        VkPhysicalDeviceSubgroupProperties sp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        p2.pNext = &sp;
+        vkGetPhysicalDeviceProperties2(dev.physical, &p2);
+        const bool ok = (sp.supportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT) && (sp.supportedStages & VK_SHADER_STAGE_FRAGMENT_BIT);
+        if (!ok) logf("vk: rt refl: the device has no quad subgroup operations in fragment shaders: off");
+        return ok;
+    }();
+    if (!quads) return 0;
     State& k = st();
     k.modules++;
     const uint32_t set = after_gi ? 2u : 1u;

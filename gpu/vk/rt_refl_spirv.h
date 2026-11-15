@@ -68,7 +68,7 @@ struct Shape {
 inline Shape shape_of(uint32_t op) {
     // (values made of ids alone: conversions, arithmetic, logic and comparisons, bits, derivatives)
     if ((op >= 109 && op <= 122) || op == 124 || (op >= 126 && op <= 152) || (op >= 154 && op <= 191) || (op >= 194 && op <= 205) ||
-        (op >= 207 && op <= 215) || (op >= 6016 && op <= 6032) || op == 5340)   // (5340: the hit's triangle's corners)
+        (op >= 207 && op <= 215) || (op >= 6016 && op <= 6032) || op == 5340 || op == 366)   // (5340: the hit's triangle's corners; 366: a quad swap)
         return {2, 3, -1, 0};
     switch (op) {
     case OpTypeVoid: case OpTypeBool: case OpTypeInt: case OpTypeFloat: case OpTypeSampler: case OpTypeRayQueryKHR:

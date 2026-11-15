@@ -1,5 +1,6 @@
 #version 460
 #extension GL_EXT_ray_query : require
+#extension GL_KHR_shader_subgroup_quad : require   // (neighbours share their rays: rt_refl_main)
 #ifdef FULL   // (the build for a device with both: rt::scene_cuts() and rt::scene_position_fetch(); vk_rt_refl.cpp picks)
 #extension GL_EXT_opacity_micromap : require   // (the scene's cutouts and foliage are cut by the game's alpha in the structure
                                                //  itself: only for a shader that declares this, with the flag on each ray)
@@ -42,7 +43,8 @@ layout(set = 7, binding = 0, std140, row_major) uniform ReflFrame {
                            //  w: texels of the kept picture a world unit covers at depth 1)
     ivec4 flags;           // (x: the debug picture, 0 none; y: the rays' instance mask; z: the frame's number; w: the dither, see rt_refl_main)
     ivec4 count;           // (x: rays a pixel: 1 is the vector itself, more are spread over the roughness's cone; y: rays of a rough
-                           //  pixel of a program with a material F0; z: 1 = every ray marches, 0 = only one the top level misses)
+                           //  pixel of a program with a material F0; z: 1 = every ray marches, 0 = only one the top level misses;
+                           //  w: neighbours share, 0 no, 1 pairs side by side, 2 the 2 x 2 quad: see rt_refl_main)
 } rf;
 layout(set = 7, binding = 1) uniform accelerationStructureEXT rt_refl_tlas;
 layout(set = 7, binding = 2) uniform sampler2D rt_refl_color;   // (the frame before's lit picture, its levels blurrier)
@@ -267,7 +269,31 @@ void rt_refl_main() {
     float t = 0.0;
     vec4 found;   // (rgb: the radiance times its share, a: the share)
     const int rays = clamp(metal && rough >= rf.decode.w ? max(rf.count.x, rf.count.y) : rf.count.x, 1, 16);
-    if (rays == 1) {
+    // (NEIGHBOURS SHARE, rf.count.w: the quad's pixels see each other's values. A neighbour counts only when it is one
+    // indeed (an inactive one's values are undefined: its place must be this pixel's next), takes as many rays, and is on
+    // the same surface (its vector and distance close). One ray a pixel: the quad's first pixel (even x and y) traces and
+    // the others take its answer, so a quarter of the rays (pairs: half); one that cannot take it traces its own. Several
+    // rays (the material-F0 class's cone): each pixel traces its own and the answers of the quad are averaged, four times
+    // the rays for the grain of the cone without one more traced)
+    const int share_mode = rf.count.w;
+    bool ok_h = false, ok_v = false, ok_d = false, take = false;
+    const bool odd_x = (int(gl_FragCoord.x) & 1) != 0, odd_y = (int(gl_FragCoord.y) & 1) != 0;
+    if (share_mode != 0) {
+        const vec4 me = vec4(gl_FragCoord.xy, far, float(rays));
+        const vec4 mh = subgroupQuadSwapHorizontal(me), mv = subgroupQuadSwapVertical(me), md = subgroupQuadSwapDiagonal(me);
+        const vec3 rh = subgroupQuadSwapHorizontal(r), rv = subgroupQuadSwapVertical(r), rd = subgroupQuadSwapDiagonal(r);
+        const float near = 0.03 * far + 0.05;
+        ok_h = abs(abs(mh.x - me.x) - 1.0) < 0.5 && abs(mh.y - me.y) < 0.5 && mh.w == me.w && abs(mh.z - far) < near && dot(rh, r) > 0.95;
+        ok_v = abs(mv.x - me.x) < 0.5 && abs(abs(mv.y - me.y) - 1.0) < 0.5 && mv.w == me.w && abs(mv.z - far) < near && dot(rv, r) > 0.95;
+        ok_d = abs(abs(md.x - me.x) - 1.0) < 0.5 && abs(abs(md.y - me.y) - 1.0) < 0.5 && md.w == me.w && abs(md.z - far) < near && dot(rd, r) > 0.95;
+        if (share_mode == 1) ok_v = ok_d = false;
+        if (rays == 1)
+            take = share_mode == 1 ? odd_x && ok_h
+                                   : (odd_x && !odd_y && ok_h) || (!odd_x && odd_y && ok_v) || (odd_x && odd_y && ok_d);
+    }
+    if (take) {
+        found = vec4(0.0);
+    } else if (rays == 1) {
         found = rt_refl_trace(o, r, rough, dither, kind, t);
         found.rgb *= found.a;
     } else {
@@ -287,6 +313,24 @@ void rt_refl_main() {
             if (i == 0) kind = ki, t = ti;
         }
         found /= float(rays);
+    }
+    if (share_mode != 0) {   // (the same for every pixel of a draw: the quad's pixels that got here are all in it)
+        const vec4 fh = subgroupQuadSwapHorizontal(found), fv = subgroupQuadSwapVertical(found), fd = subgroupQuadSwapDiagonal(found);
+        const vec2 kt = vec2(float(kind), t);
+        const vec2 kh = subgroupQuadSwapHorizontal(kt), kv = subgroupQuadSwapVertical(kt), kd = subgroupQuadSwapDiagonal(kt);
+        if (take) {
+            const bool h = share_mode == 1 || (odd_x && !odd_y), v = !odd_x && odd_y;
+            found = h ? fh : v ? fv : fd;
+            const vec2 k = h ? kh : v ? kv : kd;
+            kind = int(k.x), t = k.y;
+        } else if (rays > 1) {
+            vec4 sum = found;
+            float n_of = 1.0;
+            if (ok_h) sum += fh, n_of += 1.0;
+            if (ok_v) sum += fv, n_of += 1.0;
+            if (ok_d) sum += fd, n_of += 1.0;
+            found = sum / n_of;
+        }
     }
     const float w = share * found.a;
     SHOW(view == 1, vec4(found.rgb * share, 1.0));

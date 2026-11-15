@@ -96,7 +96,8 @@ def main():
         raise SystemExit("draw: the fallback's commands are not drawn as one indirect draw of maxDrawCount, with its query")
     if "vkCmdDrawMeshTasksIndirectCountEXT" in fb:
         raise SystemExit("draw: a fallback program reaches the native count draw")
-    before(draw, "if (p.fallback && d.mesh && !fallback_record(cmd, p, d)) {", "begin_pass(cmd, at);", "draw: the dispatches before the pass")
+    before(draw, "const bool recorded = !(p.fallback && d.mesh) || fallback_record(cmd, p, d);", "begin_pass(cmd, at);",
+           "draw: the dispatches before the pass")
     convert = block(draw_src, "uint64_t mesh_convert_bytes(const DrawArgs& d) {")
     if "if (d.count_addr && dev.mesh_fallback) return 0;" not in convert:
         raise SystemExit("mesh_convert_bytes: the ring is made for a count draw the fallback rewrites itself")

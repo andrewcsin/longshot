@@ -120,6 +120,8 @@ bool work_since_barrier = false, last_dyn_valid = false, last_desc_valid = false
 VkPipeline last_pipeline{};
 struct { bool on = false; } vertex_set, last_ib;
 void descriptors_disturbed() {}
+void mesh_batch_recording_begun(RecordingRes&) {}   // (MeshBatch: the slot's secondary command buffers back to their pool)
+VkDescriptorSet last_desc_set = VK_NULL_HANDLE;    // (MeshBatch: the graphics set bind_descriptors bound last)
 std::unordered_map<int, int>& handle_hits() { static thread_local std::unordered_map<int, int> h; return h; }
 struct Program {};
 constexpr int kNvnStages = 8;

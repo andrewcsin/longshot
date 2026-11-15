@@ -126,7 +126,8 @@ def build_run(cxx, headers, tree, parts, out, label, opt):
 def check_source(tree):
     src = (tree / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
     record = function(src, RECORD, "fallback_record (vk_draw.cpp)")
-    order = ["if (!fallback_buffers_of(p, f)) return mesh_lost(kLostBuffers), false;", "if (!fallback_pipelines_ready(p))",
+    # (MeshBatch: a joining member's set given, mesh_batch_slot, else the thread's pair)
+    order = ["if (!f && !fallback_buffers_of(p, f)) return mesh_lost(kLostBuffers), false;", "if (!fallback_pipelines_ready(p))",
              "fallback_rotation = provoking_fallback(p, d, *f);", "if (d.count_addr) return fallback_record_count(cmd, p, d, *f, rot);"]
     places = [record.find(o) for o in order]
     if min(places) < 0 or places != sorted(places):

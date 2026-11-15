@@ -193,6 +193,8 @@ uint32_t fallback_draw_id = 0;
 VkBuffer fallback_draw_records = VK_NULL_HANDLE;
 uint64_t fallback_draw_offset = 0;
 uint32_t fallback_draw_count = 1;
+FallbackBuffers* mesh_batch_slot = nullptr;   // (MeshBatch: no batch here: fallback_record ends the pass itself)
+bool mesh_batch_owed = false;
 
 // (the guest's records and count, and where count draws' commands go: the recording's arena, fresh every draw)
 constexpr uint64_t kGameRecords = 0x7000000000ull, kGameCount = 0x7100000000ull;

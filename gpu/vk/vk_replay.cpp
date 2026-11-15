@@ -4103,6 +4103,7 @@ void log_frame_stats() {
             char when[48];
             snprintf(when, sizeof when, "at present %lld", (long long)presents);
             draw_mesh_report(when, 120.0);
+        }
         {   // (FanIndirect: only on MoltenVK: the indirect fan draws, those of more than one record and their records, vk_draw.h)
             char when[48];
             snprintf(when, sizeof when, "at present %lld", (long long)presents);

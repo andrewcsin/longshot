@@ -28,10 +28,12 @@ def main():
         print("SKIP: Vulkan headers unavailable")
         return 0
     source = args.source.read_text(encoding="utf-8")
+    # (buffer_side's rows and size, split out for copy_b2t's admission (vk_internal.h memory_admit): the same code, bound after)
+    extent = ("bool buffer_extent(",) if "bool buffer_extent(" in source else ()
     production = block(source, "struct Sub {") + ";\n" + "\n".join(
         block(source, marker) for marker in (
             "VkImageSubresourceLayers layers(", "VkOffset3D offset(",
-            "VkExtent3D extent(", "bool buffer_side("
+            "VkExtent3D extent(", *extent, "bool buffer_side("
         )
     )
     fixture = (ROOT / "tests/vulkan_copy_span_gpu.cpp").read_text(encoding="utf-8").replace(

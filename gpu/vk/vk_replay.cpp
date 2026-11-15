@@ -1426,6 +1426,9 @@ thread_local uint64_t ub_gen = 0;   // (each recording thread's: its draws' over
 thread_local size_t ub_limit = SIZE_MAX;   // (the uniform updates a thread's reads see: all of them; 0 on a background thread, ub_thread_off)
 size_t ub_first_of_recording = 0;  // (the current recording's first entry)
 uint64_t rec_value_now = 0;
+// (longshot) Admission (vk_internal.h memory_admit, replay_admit below): the command buffer of the recording a handoff began during
+// the operation being replayed, which replay() goes on with after it
+thread_local VkCommandBuffer handoff_cmd = VK_NULL_HANDLE;
 
 void ub_prune(uint64_t done) {
     if (ub_updates.empty() || ub_updates.front().value > done) return;
@@ -1638,13 +1641,15 @@ void ub_batch_emit(VkCommandBuffer cmd, UbBatch& b) {
 /// starts behind a barrier of its own, where an update writes bytes an earlier one of the batch wrote, or goes to another
 /// buffer: stream order, as when each update had its own barrier and vkCmdUpdateBuffer (80 a frame: 0.33 ms of GPU time).
 /// One with no room in the stream is written as before (gpu_put), after the batch before it; bytes no import holds on the CPU
-void flush_ub_updates(VkCommandBuffer cmd) {
-    if (ub_first_of_recording >= ub_updates.size()) return;
+/// end: the first not written (a handoff writes only those before its place)
+void flush_ub_updates(VkCommandBuffer cmd, size_t end = SIZE_MAX) {
+    end = std::min(end, ub_updates.size());
+    if (ub_first_of_recording >= end) return;
     memory_writer_note(kRbWriterUb, 0);   // (RX_VK_LOG_RB_WRITERS: what these write is the uniform updates')
     GprofSpan gp(cmd, "ubupd (the stream's uniform updates -> guest memory, with its barriers)");
-    gp.items = (int)(ub_updates.size() - ub_first_of_recording);
+    gp.items = (int)(end - ub_first_of_recording);
     UbBatch batch;
-    for (size_t i = ub_first_of_recording; i < ub_updates.size(); i++) {
+    for (size_t i = ub_first_of_recording; i < end; i++) {
         uint64_t gpu = ub_updates[i].dst, n = ub_updates[i].bytes.size();
         const uint8_t* d = ub_updates[i].bytes.data();
         gp.bytes += n;
@@ -1746,6 +1751,22 @@ bool op_is_work(uint32_t op) {
            op == NOP_DISPATCH_INDIRECT;
 }
 
+/// (longshot) An operation's guest buffers, before it binds the first (vk_internal.h memory_admit): admitted where the replay may
+/// hand off (replay_admit: cmd becomes the new recording's), nothing off alias isolation
+void op_admit(VkCommandBuffer& cmd, const BufferDemand* d, size_t n) { cmd = replay_admit(cmd, d, n); }
+void op_admit(VkCommandBuffer& cmd, std::initializer_list<BufferDemand> d) { op_admit(cmd, d.begin(), d.size()); }
+/// (longshot) A copy's or a clear's textures, before the copy resolves them (vk_xfer.cpp resolve: texture_get for sampling, whose
+/// upload may take the GPU unswizzle and bind the image's storage): their storage, where it would (texture_unswizzle_source), as
+/// op_admit admits it. Known before the copy is recorded
+void texture_admit(VkCommandBuffer& cmd, std::initializer_list<const nvn_tex*> textures) {
+    if (!memory_admission_on()) return;
+    BufferDemand d[2];
+    size_t n = 0;
+    for (const nvn_tex* t : textures)
+        if (n < 2 && texture_unswizzle_source(t, &d[n].gpu, &d[n].size)) d[n++].cls = DemandClass::Storage;
+    if (n) op_admit(cmd, d, n);
+}
+
 void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* end = nullptr) {
     // (RX_VK_LOG_RB_WRITERS, RX_VK_READBACK_EARLY: each op said, as the writer of what it writes)
     static const bool rb_writers = rb_writers_on(), early = readback_early_on(), note_ops = rb_writers || early;
@@ -1767,6 +1788,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         case NOP_BEGIN: case NOP_JUMP: case NOP_CALL: break;
         // ---- memory the stream writes: on the GPU timeline ----
         case NOP_SIGNAL_EVENT: {
+            op_admit(cmd, {{payload<nvn_p_signal>(a, avail).gpu, 4, DemandClass::Gather, true}});   // (gpu_write below)
             const auto e = payload<nvn_p_signal>(a, avail);
             {   // (in stream order)
                 ev_cpu_apply();
@@ -1867,6 +1889,10 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             break;
         }
         case NOP_COPY_B2B: {
+            {
+                const auto c = payload<nvn_p_copy_bb>(a, avail);
+                op_admit(cmd, {{c.src, c.size, DemandClass::Gather, false}, {c.dst, c.size, DemandClass::Gather, true}});
+            }
             const auto c = payload<nvn_p_copy_bb>(a, avail);
             BufferRef src = gpu_buffer_bind(c.src, c.size, false), dst = gpu_buffer_bind(c.dst, c.size, true);
             {   // (RX_VK_WATCH_RANGE=<lo>:<hi>: buffer copies into it or out of it, 400 lines)
@@ -1915,6 +1941,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 for (auto& w : words) w = c0.value;
                 guest_cpu_write(c0.dst, words, std::min<uint64_t>(c0.size, sizeof words));   // (longshot: not past words)
             }
+            if (c0.size) op_admit(cmd, {{c0.dst, c0.size, DemandClass::Gather, true}});
             const auto c = c0;
             if (!c.size) break;
             end_pass(cmd);
@@ -1934,10 +1961,11 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             }
             break;
         }
-        case NOP_COPY_B2T: copy_b2t(cmd, s, payload<nvn_p_copy_bt>(a, avail), true); break;
-        case NOP_COPY_T2B: copy_b2t(cmd, s, payload<nvn_p_copy_bt>(a, avail), false); break;
-        case NOP_COPY_T2T: copy_t2t(cmd, s, payload<nvn_p_copy_tt>(a, avail)); break;
-        case NOP_CLEAR_TEX: clear_tex(cmd, s, payload<nvn_p_clear_tex>(a, avail)); break;
+        // (a buffer<->texture copy admits its texture first (texture_admit) and its buffer in copy_b2t, once the texture is resolved)
+        case NOP_COPY_B2T: texture_admit(cmd, {payload<nvn_p_copy_bt>(a, avail).tex}); copy_b2t(cmd, s, payload<nvn_p_copy_bt>(a, avail), true); break;
+        case NOP_COPY_T2B: texture_admit(cmd, {payload<nvn_p_copy_bt>(a, avail).tex}); copy_b2t(cmd, s, payload<nvn_p_copy_bt>(a, avail), false); break;
+        case NOP_COPY_T2T: texture_admit(cmd, {payload<nvn_p_copy_tt>(a, avail).src, payload<nvn_p_copy_tt>(a, avail).dst}); copy_t2t(cmd, s, payload<nvn_p_copy_tt>(a, avail)); break;
+        case NOP_CLEAR_TEX: texture_admit(cmd, {payload<nvn_p_clear_tex>(a, avail).tex}); clear_tex(cmd, s, payload<nvn_p_clear_tex>(a, avail)); break;
         case NOP_UPDATE_UB: {
             const auto u = payload<nvn_p_update_ub>(a, avail);
             if (dump_on() && u.size && u.size <= avail - sizeof u) {   // (in a dump: each update, its first words)
@@ -1947,6 +1975,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                      (unsigned long long)u.dst, (unsigned)u.size, f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11]);
             }
             if (u.size && u.size <= avail - sizeof u) {
+                op_admit(cmd, {{u.dst, u.size, DemandClass::Gather, true}});   // (flush_ub_updates binds it at the recording's end)
                 UbUpdate up{rec_value_now, u.dst, std::vector<uint8_t>(a + sizeof u, a + sizeof u + u.size)};
                 ub_updates.push_back(std::move(up));
                 ub_list_epoch.fetch_add(1, std::memory_order_relaxed);
@@ -2252,6 +2281,10 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         }
         default: break;
         }
+        if (handoff_cmd) [[unlikely]] {   // (the operation's admission handed off: what follows goes into the new recording)
+            cmd = handoff_cmd;
+            handoff_cmd = VK_NULL_HANDLE;
+        }
         if (op_is_work(h.op)) {
             if (rb_writers) memory_count_work();
             maybe_split(cmd);
@@ -2414,6 +2447,81 @@ void early_split(VkCommandBuffer& cmd) {
     }
     split_part(cmd);
 }
+
+// ---- (longshot) Admission's handoff (vk_internal.h memory_admit): a growth over memory the recorded work may still reach ----
+// The AliasDiscriminator's growth arms that passed (reports/2026-11-13-alias-discriminator.md), in the replay's terms. The
+// recording ends as maybe_split ends a part (its pass, its uniform updates, its write-backs), its writes made the host's
+// (ALL_COMMANDS/MEMORY_WRITE -> HOST/HOST_READ|HOST_WRITE); it is submitted and waited for (recording_wait: its fence or its
+// batch; every submission before it on the queue is done once its signal is). Only then are the imports made
+// (memory_admit_after_handoff: what they replace retired, kept until its submissions are done; new buffers and their device
+// addresses; the page table's changes held for the new recording's uploads, after its mirror work). The new recording begins as
+// maybe_split begins one, its work after the host's (HOST/HOST_WRITE -> ALL_COMMANDS/MEMORY_READ|MEMORY_WRITE) and a full barrier;
+// its caches of buffer references start empty (draw_begin_recording) and the pools' generation stales the threads' pool caches and
+// bind memos (retire_pool). No payload byte is read or written by the CPU. replay_mu held, on the replay thread
+std::atomic<int64_t> st_handoff_ns{0};
+int64_t st_handoffs = 0;   // (the handoffs)
+void host_handoff_barrier(VkCommandBuffer cmd, bool to_host) {
+    VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    if (to_host) {
+        mb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, mb.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+        mb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT, mb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_HOST_WRITE_BIT;
+    } else {
+        mb.srcStageMask = VK_PIPELINE_STAGE_2_HOST_BIT, mb.srcAccessMask = VK_ACCESS_2_HOST_WRITE_BIT;
+        mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        mb.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    }
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.memoryBarrierCount = 1, di.pMemoryBarriers = &mb;
+    vkCmdPipelineBarrier2(cmd, &di);
+}
+VkCommandBuffer admission_handoff(size_t ub_end = SIZE_MAX) {
+    const auto t0 = std::chrono::steady_clock::now();
+    Recording& old = *rec_cur;
+    const VkCommandBuffer cmd = old.cmd;
+    end_pass(cmd);
+    // (the uniform updates before this place: only those up to ub_end, a caller's bound; the rest go into guest memory at their
+    // own recording's end)
+    const size_t upto = std::min(ub_end, ub_updates.size());
+    flush_ub_updates(cmd, upto);
+    memory_end_submission(cmd, old.part);
+    full_barrier(cmd, "barrier (recording end)");
+    host_handoff_barrier(cmd, true);
+    submit_recording(old, false);
+    recording_wait(old);
+    ub_first_of_recording = std::max(ub_first_of_recording, upto);
+    Recording& r = begin_recording(rec_cur_value);
+    memory_begin_submission();
+    memory_admit_after_handoff();
+    host_handoff_barrier(r.cmd, false);
+    full_barrier(r.cmd, "barrier (recording start)");
+    rec_cur = &r;
+    part_work = 0;
+    rec_parts++;
+    const int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    st_handoff_ns.fetch_add(ns, std::memory_order_relaxed);
+    if (++st_handoffs <= 8 || st_handoffs % 64 == 0) {
+        AdmissionStats a;
+        memory_admission_stats(&a);
+        logf("vk: admission handoff %lld (%.2f ms; %.1f ms in all): %lld operations admitted, %lld imports planned, %lld views on "
+             "imported memory, %lld bindings the guard held back (%lld settled)",
+             (long long)st_handoffs, ns / 1e6, st_handoff_ns.load() / 1e6, (long long)a.ops, (long long)a.planned, (long long)a.reused,
+             (long long)a.guarded, (long long)a.debts_settled);
+    }
+    return r.cmd;
+}
+} // namespace
+
+VkCommandBuffer replay_admit(VkCommandBuffer cmd, const BufferDemand* d, size_t n) {
+    // (only where the replay may hand off: the replay thread's own recording; nothing is admitted in a background thread's upload)
+    if (!memory_admission_on() || !n || !rec_cur) return cmd;
+    if (memory_admit(d, n) != Admit::Handoff) return cmd;
+    return handoff_cmd = admission_handoff();
+}
+VkCommandBuffer replay_handoff_cmd(VkCommandBuffer cmd) {
+    return handoff_cmd ? handoff_cmd : cmd;
+}
+namespace {
+
 
 /// The replay cannot go on: logged, the host's queued log written out (as hos_fatal does: a device lost's report is many
 /// lines, and the queue went with the process), written to stderr and the process ended (exit code 3). Under NVIDIA

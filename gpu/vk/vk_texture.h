@@ -220,6 +220,14 @@ void texture_rendered(Texture* tex);
 uint64_t texture_frame_no();
 /// A texel buffer view over guest memory (texture targets of NVN_TEXTURE_TARGET_BUFFER, and image buffers)
 VkBufferView texel_buffer_view(const nvn_tex* t, const nvn_view* v, bool storage);
+/// (longshot) The guest bytes such a view covers, as texel_buffer_view binds them (from t->gpu, size bytes), its format and bytes per
+/// texel; false: no view. texel_buffer_view's, and the operation resolver's (vk_draw.cpp draw_demands)
+bool texel_buffer_extent(const nvn_tex* t, const nvn_view* v, VkFormat* f, uint32_t* bpb, uint64_t* size);
+/// (longshot) The guest bytes an upload of t's image binds when it takes the GPU unswizzle (vk_texture.cpp upload_unswizzle_gpu's
+/// source: from t->gpu, size bytes), from the same shape test, with no image made and nothing bound; false: it never takes it.
+/// The operation resolver's (vk_draw.cpp descriptor_demands, upscale_stub_demands; vk_replay.cpp texture_admit): a texture an
+/// operation samples or writes may be uploaded as it is resolved
+bool texture_unswizzle_source(const nvn_tex* t, uint64_t* gpu, uint64_t* size);
 /// Release an imported buffer's views immediately before its completed destruction (memory.cpp).
 void release_texel_buffer_views(VkBuffer buffer);
 /// The texture whose image was rendered for the window (present): t's own, or one rendered at its storage

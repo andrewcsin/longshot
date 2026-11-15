@@ -2038,6 +2038,10 @@ static WaveAudioAliveFn darwin_audio_alive;
 static pthread_once_t darwin_audio_once = PTHREAD_ONCE_INIT;
 static void darwin_audio_resolve(void) {
     darwin_audio_open = (WaveAudioOpenFn)dlsym(RTLD_MAIN_ONLY, "hos_posix_audio_open");
+    /* (once, as the lookup: every waveOutOpen after it fails the same way, and says nothing more) */
+    if (!darwin_audio_open)
+        fprintf(stderr, "[win32] waveOutOpen: the executable provides no hos_posix_audio_open (host/hos_sdl.c, looked up "
+                        "with RTLD_MAIN_ONLY): no sound\n");
     darwin_audio_close = (WaveAudioCloseFn)dlsym(RTLD_MAIN_ONLY, "hos_posix_audio_close");
     darwin_audio_alive = (WaveAudioAliveFn)dlsym(RTLD_MAIN_ONLY, "hos_posix_audio_alive");
 }

@@ -223,6 +223,10 @@ struct Program { bool fallback_task = false; } prog;
 uint32_t task_batch = 0;
 uint32_t fallback_task_groups(const Program&) { return task_batch; }
 #define SKIP_HERE() return
+// (longshot, vk_internal.h: after a task batch's draw, whose admission may have begun a new recording, the command buffer to go on
+// with; counted: one ask per batch draw)
+int handoff_asks = 0;
+VkCommandBuffer replay_handoff_cmd(VkCommandBuffer c) { return ++handoff_asks, c; }
 enum Path { kDraws, kReturnsEarly, kVertexMissing } path = kDraws;
 uint64_t samples_each = 0;
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
@@ -536,7 +540,9 @@ int main() {
         one(0x3010, kReturnsEarly);
         one(0x3020, kVertexMissing);
         prog.fallback_task = true, task_batch = 2;
+        handoff_asks = 0;
         one(0x3030, kDraws, 5);   // (5 task groups in batches of 2: three draws of the batch path)
+        CHECK(handoff_asks == 3);   // (each batch's draw followed by its command buffer to go on with)
         prog.fallback_task = false;
         CHECK(!begun_twice && open_q.empty() && begins == ends && begins == 1);
         uint64_t nd[3];
@@ -839,6 +845,9 @@ def check_wiring(replay, draw):
     assert "if (!vertex_complete) occ.drop(kOccVertexInput);" in fn
     batches = batch_code(draw)
     assert batches.index("batch.occ_pool = VK_NULL_HANDLE") < batches.index("draw(cmd, s, batch);")
+    if "replay_handoff_cmd" in batches:   # (longshot: each batch's draw, then the recording a handoff in it may have begun)
+        assert batches.index("draw(cmd, s, batch);") < batches.index("cmd = replay_handoff_cmd(cmd);") < batches.index(
+            "batch.first_task +=")
 
 
 def compile_and_run(cxx, tmp, name, code, env=None, includes=()):

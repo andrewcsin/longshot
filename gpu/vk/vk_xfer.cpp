@@ -148,12 +148,12 @@ VkExtent3D extent(const Sub& s) {
     return {s.w, s.h, s.d};
 }
 
-/// The buffer side: rows of the copy stride when the game set one, else of the region's blocks
-bool buffer_side(const NvnState& st, const Sub& s, uint64_t addr, uint64_t& size, VkBufferImageCopy& c,
-                 BufferRef& span, bool written) {
+/// The buffer side's bytes: rows of the copy stride when the game set one, else of the region's blocks. False: no copy (warned).
+/// buffer_side binds them, and copy_b2t admits them first (vk_internal.h memory_admit)
+bool buffer_extent(const NvnState& st, const Sub& s, uint64_t& row, uint64_t& size) {
     const uint32_t wb = (s.w + (uint32_t)s.bw - 1) / (uint32_t)s.bw;
     const uint32_t hb = (s.h + (uint32_t)s.bh - 1) / (uint32_t)s.bh;
-    const uint64_t row = st.copy_stride > 0 ? (uint64_t)st.copy_stride : (uint64_t)wb * s.bpb;
+    row = st.copy_stride > 0 ? (uint64_t)st.copy_stride : (uint64_t)wb * s.bpb;
     if (row % s.bpb || row < (uint64_t)wb * s.bpb || row / s.bpb * (uint64_t)s.bw > UINT32_MAX) {
         warn(3, "copy row stride does not fit the level's blocks: skipped");
         return false;
@@ -166,6 +166,15 @@ bool buffer_side(const NvnState& st, const Sub& s, uint64_t addr, uint64_t& size
         warn(3, "copy buffer size overflows: skipped");
         return false;
     }
+    return true;
+}
+
+/// The buffer side: buffer_extent's bytes bound, and the copy's region
+bool buffer_side(const NvnState& st, const Sub& s, uint64_t addr, uint64_t& size, VkBufferImageCopy& c,
+                 BufferRef& span, bool written) {
+    const uint32_t hb = (s.h + (uint32_t)s.bh - 1) / (uint32_t)s.bh;
+    uint64_t row = 0;
+    if (!buffer_extent(st, s, row, size)) return false;
     span = gpu_buffer_bind(addr, size, written);
     if (!addr || !span) {
         warn(3, "copy buffer is not one mapped pool span: skipped");
@@ -254,6 +263,13 @@ void copy_b2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_bt& p, bool to
     uint64_t size = 0;
     VkBufferImageCopy c{};
     BufferRef span;
+    if (memory_admission_on()) {   // (longshot: the buffer side admitted before it is bound; buffer_side warns of a bad one)
+        uint64_t row = 0, bytes = 0;
+        if (p.buf && buffer_extent(st, s, row, bytes)) {
+            const BufferDemand dm{p.buf, bytes, DemandClass::Gather, !to_image};
+            cmd = replay_admit(cmd, &dm, 1);
+        }
+    }
     if (!buffer_side(st, s, p.buf, size, c, span, !to_image)) return;
     if (s.tex->astc && !to_image) {
         warn(4, "copy of a decoded ASTC texture to a buffer: skipped");

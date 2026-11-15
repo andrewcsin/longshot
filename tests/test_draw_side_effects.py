@@ -127,6 +127,16 @@ void ensure_layout(Program&) {}
 // These cases use non-fallback programs, whose topology stays unchanged.
 int pipeline_topology(const Program&, int drawn) { return drawn; }
 PipeEntry* graphics_pipeline(const Program&, NvnState&, const Targets&, int, const unsigned char*) { return &pipe_entry; }
+// (longshot: the operation's admission seam, vk_internal.h memory_admit, on as on macOS: counted, the buffers not modeled. A
+// draw admits its buffers once its pipeline is known and before it binds any, so exactly the draws that are drawn admit)
+struct BufferDemand { uint64_t gpu = 0, size = 0; int cls = 0; bool written = false; };
+using DemandList = std::vector<BufferDemand>;
+int admissions;
+bool memory_admission_on() { return true; }
+DemandList& demand_scratch() { static DemandList list; return list; }
+void draw_demands(const NvnState&, const DrawArgs&, const Program&, DemandList&) {}
+int replay_admit(int cmd, const BufferDemand*, size_t) { return ++admissions, cmd; }
+int replay_handoff_cmd(int cmd) { return cmd; }
 @WRITES_MEMORY@
 void decision(const Program* cp, const Targets& at) {
     NvnState s; DrawArgs d; int cmd = 0, topo = 0; unsigned char types[8]{};
@@ -138,7 +148,7 @@ void decision(const Program* cp, const Targets& at) {
 int failures;
 void check(bool ok, const char* label) { if (!ok) { ++failures; std::printf("FAIL %s\n", label); } }
 void scenario(int kind, bool translated, bool pipeline_hot, bool persistent, bool fast = true, bool checked = true) {
-    scans = early_reads = translation_waits = bounded_waits = pipeline_waits = draws = output = st_pending_skips = st_waits = 0;
+    scans = early_reads = translation_waits = bounded_waits = pipeline_waits = draws = output = st_pending_skips = st_waits = admissions = 0;
     Program p; current = &p; effect = kind; fast_translation = fast;
     if (translated) publish();
     pipe_entry.ready.store(pipeline_hot, std::memory_order_release);
@@ -174,6 +184,7 @@ void scenario(int kind, bool translated, bool pipeline_hot, bool persistent, boo
     check(st_waits == int(bounded && !spent) + (translation_waits + pipeline_waits), "a wait counted only when it could wait");
     if (pipeline_hot || force || !persistent || skip_unknown) check(scans == 0, "unnecessary classification");
     check(pipeline_waits == int(!pipeline_hot && should_draw), "pending pipeline must publish before draw");
+    check(admissions == draws, "the draw's buffers admitted once, after its pipeline is known, only when it is drawn");
     std::printf("%s %s draws%d skips%d scans%d twait%d pwait%d\n", failures == before ? "PASS" : "RED", label,
                 draws, st_pending_skips, scans, translation_waits, pipeline_waits);
 }
@@ -199,6 +210,7 @@ int main() {
             check(pipeline_waits == want_pwaits, "the full build waited for as expected");
             check(translation_waits == want_twaits, "a translation still waited out as before");
             check(st_waits == translation_waits + pipeline_waits + brief_waits, "every wait counted");
+            check(admissions == draws, "a quick-path draw admitted exactly when drawn");
             check(pipe_entry.pipeline.load() != 0 || !want_draws, "drawn with a pipeline");
             std::printf("%s quick %s\n", failures == before ? "PASS" : "RED", label);
             quick_gives = false, brief_ms = 0, fast_pipeline = false;

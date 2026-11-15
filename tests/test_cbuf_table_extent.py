@@ -16,9 +16,14 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--cxx',default='clang++');a=p.parse_args()
     source=(ROOT/'gpu/vk/vk_draw.cpp').read_text(encoding='utf-8')
     start=source.index('VkDescriptorBufferInfo uniform_range(')
-    start=source.index('uint32_t used = index < Shader::Info::MAX_CBUFS',start)
     stop=source.index('if (index == 0 || index == 2)',start)
-    used=source[start:stop]
+    # (uniform_range's `used`: since ae1d7812 the call of uniform_used, which the operation's resolver shares; the lines this
+    # test cut from uniform_range before are its body, from the bank's own size on. The fixture runs both, as uniform_range does)
+    head=source[start:stop]
+    call=head[head.index('uint32_t used = '):]
+    helper=source.index('uint32_t uniform_used(const Stage& st, uint32_t index) {')
+    begin=source.index('uint32_t used = index < Shader::Info::MAX_CBUFS',helper,source.index('\n}\n',helper))
+    used=source[begin:source.index('return used;',begin,source.index('\n}\n',helper))]
     begin=source.index('const uint32_t n =',stop);end=source.index(';',begin)+1
     rounded=source[begin:end]
     # (the simulated-turf private storage buffers' encoding, which the range reads through: ir_opt/sim_turf_pool_pass.h)
@@ -38,8 +43,11 @@ namespace Shader { using Info=::Info; using u32=uint32_t; using StorageBufferDes
 ''' + private + r'''
 }
 struct Stage { Info info; };
+uint32_t uniform_used(const Stage& st,uint32_t index) {
+''' + used + r'''return used;
+}
 uint32_t extent(const Stage& st,uint32_t index) {
-''' + used + rounded + r'''
+''' + call + rounded + r'''
     return n;
 }
 int main() {

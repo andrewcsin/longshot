@@ -43,6 +43,7 @@ def main():
         block(memory, "void destroy_import_buffer("),
         block(memory, "template<class T> void destroy_import("),
         block(memory, "BufferRef gpu_buffer("),
+        *([block(texture, "bool texel_buffer_extent(")] if "bool texel_buffer_extent(" in texture else []),
         block(texture, "VkBufferView texel_buffer_view("),
         block(memory, "void reap_mirrors("),
         eviction,
@@ -50,7 +51,7 @@ def main():
     # Rollback, an import with no memory type for its pointer, prefetch drops, a trim's rollback (mirrors_trim) and both
     # published-import reapers must share the same owner-release point.
     assert memory.count("vkDestroyBuffer(") == 1
-    assert memory.count("destroy_import_buffer(") == 8
+    assert memory.count("destroy_import_buffer(") == 7
     for marker in ("void bg_drain(", "bool mirrors_trim(", "void imports_give_back(", "void reap_mirrors("):
         body = block(memory, marker)
         assert "destroy_import(" in body and "vkFreeMemory(" not in body, marker

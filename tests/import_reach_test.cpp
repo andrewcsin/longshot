@@ -101,7 +101,14 @@ static thread_local VkResult import_result = VK_SUCCESS;
 static Pool* pool_lookup(uint64_t, uint64_t);
 static void retire_pool(std::map<uint64_t, Pool>::iterator);
 
+#if HAVE_ADMISSION
+enum class DemandClass : uint8_t { Gather, Uniform, Texel, Storage };   // (vk_internal.h: an admitted range's class, SegMem's cut weight)
+struct AdmissionStats { int64_t ops = 0, planned = 0, handoffs = 0, reused = 0, guarded = 0, debts_settled = 0, wait_ns = 0; };
+#endif
 /* ACTUAL */
+#if HAVE_ADMISSION
+bool alias_conflict(uint64_t, uint64_t, VkDeviceMemory) { return false; }   // (alias isolation is off here: tests/test_alias_admission.py)
+#endif
 
 static void reset() {
     imported.clear(), retired_pools.clear(), evicted_pools.clear(), bg_ready.clear(), bg_queue.clear(), bg_inflight.clear();
@@ -148,7 +155,7 @@ static void put(uint64_t lo, uint64_t hi) {
     Pool p;
     check(import_pool(lo, hi, p), "fixture import");
 #if HAVE_REACH
-    imported_add(p);
+    imported_add(std::move(p));
 #else
     imported.emplace(p.lo, p);
 #endif

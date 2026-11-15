@@ -84,7 +84,9 @@ def main():
     cxx = parser.parse_args().cxx
     src = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     draw = src.index("void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
-    helpers = src[src.index("static bool writes_memory"):draw]
+    # (the helpers up to draw(), without the operation's resolver the planner put just before it: its helpers bind nothing here)
+    resolver = src.find("// ---- (longshot) The operation's resolver")
+    helpers = src[src.index("static bool writes_memory"):resolver if 0 <= resolver < draw else draw]
     at = draw
     for step in STEPS:
         at = src.index(step, at)   # (ValueError: missing, or out of order)

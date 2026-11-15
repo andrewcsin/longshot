@@ -28,6 +28,13 @@ def main():
     # (the table's only ways in and out, which keep the live imports' reach the scans stop at: gpu/vk/import_reach.h)
     reach_at=source.index('import_reach::Reach live_reach;');reach=source[reach_at:source.index('\n',reach_at)]
     table=block(source,'std::map<uint64_t, Pool>::iterator imported_add(')+'\n'+block(source,'std::map<uint64_t, Pool>::node_type imported_take(')
+    # (alias isolation's globals and the admission types the lookup's guards read since ae1d7812: off, as on Windows and Linux;
+    # the Apple route is tests/test_alias_admission.py's)
+    at=source.index('bool alias_isolation = false;')
+    isolation=source[at:source.index('\n',source.index('bool admitting = false;',at))]
+    internal=(ROOT/'gpu/vk/vk_internal.h').read_text(encoding='utf-8')
+    at=internal.index('enum class DemandClass ')
+    admission=internal[at:internal.index('\n',at)]+'\n'+block(internal,'struct AdmissionStats {')+';'
     fixture='''#include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -60,7 +67,10 @@ void bg_start() { bg_starts++; } // Recording spy: no thread or GPU import is st
 void logf(const char*,...){} void bg_drain(){}
 void guest_pages_set(uint64_t,uint64_t,uint64_t){}
 void retire_pool(std::map<uint64_t,Pool>::iterator it) { imported_take(it);last_pool=nullptr;std::fill(std::begin(pool_cache),std::end(pool_cache),nullptr);retires++; }
+using VkDeviceMemory=struct VkDeviceMemory_T*;
+#define VK_NULL_HANDLE nullptr
 enum { VK_SUCCESS = 0 };
+'''+isolation+'\n'+admission+'''
 thread_local bool import_cooling = false;
 thread_local int import_result = 0;
 bool import_on_hold(uint64_t, uint64_t) { import_cooling = false; return false; }
@@ -70,12 +80,13 @@ bool mirror_on() { return true; } // (import_chunk's default: 4 MB with VRAM mir
     p.lo=lo;p.hi=hi;imports++;return true;
 }
 '''+prefetch+'\n'+chunking+'\n'+lookup+'\n'+cache+'''
+bool alias_conflict(uint64_t,uint64_t,VkDeviceMemory) { return false; } // (alias isolation is off here: tests/test_alias_admission.py)
 int check_prefetch(int mode) {
     const uint64_t base=0x1000000000ull,chunk=16ull<<20;
     guest_pools.push_back({base,base+8*chunk});
     dev.external_memory_host=mode!=2;
     Pool seed;seed.lo=base+3*chunk;seed.hi=base+4*chunk;seed.prefetched=true;
-    auto &ready=imported_add(seed)->second;
+    auto &ready=imported_add(Pool(seed))->second;
     CHECK(pool_lookup(seed.lo+64,64)==&ready && !ready.prefetched && st_prefetch_used==1 && imports==0);
     if(mode==1) {
         CHECK(bg_queue.size()==2 && bg_starts==2 && st_prefetch_sent==2);
@@ -84,7 +95,7 @@ int check_prefetch(int mode) {
     } else CHECK(bg_queue.empty() && bg_starts==0 && st_prefetch_sent==0);
     CHECK(pool_lookup(seed.lo+128,64)==&ready && st_prefetch_used==1 && imports==0);
     Pool plain;plain.lo=base+6*chunk;plain.hi=base+7*chunk;
-    auto &unprefetched=imported_add(plain)->second;
+    auto &unprefetched=imported_add(Pool(plain))->second;
     CHECK(pool_lookup(plain.lo+64,64)==&unprefetched && !unprefetched.prefetched && st_prefetch_used==1 && imports==0);
     CHECK(bg_starts==(mode==1?2:0) && st_prefetch_sent==(mode==1?2:0));
     auto demand=pool_lookup(base+64,64);

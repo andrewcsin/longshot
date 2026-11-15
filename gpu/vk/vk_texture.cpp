@@ -1697,11 +1697,19 @@ struct UnswizzlePush {
 VkDescriptorSetLayout unsw_set = VK_NULL_HANDLE;
 VkPipelineLayout unsw_layout = VK_NULL_HANDLE;
 VkPipeline unsw_pipe = VK_NULL_HANDLE;
+int unsw_state = 0;   // (unswizzle_ready: 0 not tried yet, 1 ready, -1 not available)
+/// (longshot) Whether the GPU unswizzle may run, with no Vulkan object made: the operation resolver's question
+/// (texture_unswizzle_source), which unswizzle_ready then answers for good
+bool unswizzle_may_run() {
+    if (unsw_state) return unsw_state > 0;
+    return dev.push_descriptor && vkCmdPushDescriptorSetKHR && !(getenv("RX_VK_GPU_UNSWIZZLE") && !atoi(getenv("RX_VK_GPU_UNSWIZZLE")));
+}
 bool unswizzle_ready() {
-    static int state = 0;
+    int& state = unsw_state;
     if (state) return state > 0;
+    const bool may = unswizzle_may_run();   // (asked while the state is still 0: its answer is the switch's and the device's)
     state = -1;
-    if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR) return false;
+    if (!may) return false;
     const VkDescriptorSetLayoutBinding b[2] = {
         {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
@@ -1859,28 +1867,39 @@ struct UploadLayoutGuard {
     }
 };
 
+/// (longshot) Whether an image of this shape uploads through the GPU unswizzle, and as which storage format (vf): image is the
+/// image's format, source the format its storage holds. upload_unswizzle_gpu's test on the texture's own fields, and
+/// texture_unswizzle_source's on the NVN texture's as create() makes them
+bool unswizzle_shape(VkImageType type, bool astc, VkFormat image, VkFormat source, bool linear, uint64_t total, int bw, int bh,
+                     int bpb, VkFormat* vf) {
+    if (type != VK_IMAGE_TYPE_2D || astc || is_bc(image) || is_astc(image) || is_depth_format(image) || linear) return false;
+    if (total < (8u << 20) || bw != 1 || bh != 1) return false;
+    int widen_from = 0;
+    widened(source, &widen_from);
+    if (widen_from) return false;
+    switch (bpb) {
+    case 1: *vf = VK_FORMAT_R8_UINT; break;
+    case 2: *vf = VK_FORMAT_R16_UINT; break;
+    case 4: *vf = VK_FORMAT_R32_UINT; break;
+    case 8: *vf = VK_FORMAT_R32G32_UINT; break;
+    case 16: *vf = VK_FORMAT_R32G32B32A32_UINT; break;
+    default: return false;
+    }
+    return true;
+}
+
 /// The whole texture (every level and layer dirty overlaps) unswizzled on the GPU; false: not a texture for it
 bool upload_unswizzle_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("texture upload_unswizzle_gpu");
 #endif
-    if (tex.type != VK_IMAGE_TYPE_2D || tex.astc || tex.bc || !(tex.usage & VK_IMAGE_USAGE_STORAGE_BIT) ||
-        is_bc(tex.format) || is_astc(tex.format) || is_depth_format(tex.format) || nvn_tex_is_linear(&tex.d))
-        return false;
-    if (total < (8u << 20) || tex.block_w != 1 || tex.block_h != 1) return false;
-    int widen_from = 0;
-    widened(tex.d.format ? vk_format(tex.nvn_format).format : tex.format, &widen_from);
-    if (widen_from) return false;
     VkFormat vf;
-    switch (tex.bpb) {
-    case 1: vf = VK_FORMAT_R8_UINT; break;
-    case 2: vf = VK_FORMAT_R16_UINT; break;
-    case 4: vf = VK_FORMAT_R32_UINT; break;
-    case 8: vf = VK_FORMAT_R32G32_UINT; break;
-    case 16: vf = VK_FORMAT_R32G32B32A32_UINT; break;
-    default: return false;
-    }
+    if (tex.bc || !(tex.usage & VK_IMAGE_USAGE_STORAGE_BIT) ||
+        !unswizzle_shape(tex.type, tex.astc, tex.format, tex.d.format ? vk_format(tex.nvn_format).format : tex.format,
+                         nvn_tex_is_linear(&tex.d), total, tex.block_w, tex.block_h, tex.bpb, &vf))
+        return false;
     if (!unswizzle_ready()) return false;
+    // (its source: texture_unswizzle_source's, admitted with the operation that samples the texture, vk_internal.h memory_admit)
     const BufferRef src = gpu_buffer(tex.gpu, total);
     const uint64_t align = std::max<uint64_t>(dev.props.limits.minStorageBufferOffsetAlignment, 16);
     if (!src || (src.offset % align)) return false;
@@ -5361,11 +5380,46 @@ void release_texel_buffer_views(VkBuffer buffer) {
     texel_views.erase(it);   // (a later import may receive the same numerical VkBuffer handle)
 }
 
-VkBufferView texel_buffer_view(const nvn_tex* t, const nvn_view* v, bool storage) {
-    if (!t || !t->gpu) return VK_NULL_HANDLE;
+bool texel_buffer_extent(const nvn_tex* t, const nvn_view* v, VkFormat* f, uint32_t* bpb, uint64_t* size) {
+    if (!t || !t->gpu) return false;
     const int nf = view_nvn_format(t, v);
-    VkFormat f = vk_format(nf).format;
-    if (f == VK_FORMAT_UNDEFINED) return VK_NULL_HANDLE;
+    *f = vk_format(nf).format;
+    if (*f == VK_FORMAT_UNDEFINED) return false;
+    int bw = 1, bh = 1;
+    const int b = nvn_block_size(nf, &bw, &bh);
+    if (b <= 0) return false;
+    *bpb = (uint32_t)b;
+    *size = (uint64_t)std::max(1u, t->d.width) * *bpb;
+    return true;
+}
+
+bool texture_unswizzle_source(const nvn_tex* t, uint64_t* gpu, uint64_t* size) {
+    // (as texture_get makes the image: its format, blocks and image type as create() sets them, upload_inner's one sample; the
+    // image's storage usage is not known before it is made, so taken as granted: a superset, never less than the upload binds)
+    if (!t || !t->gpu || t->d.target == NVN_TEXTURE_TARGET_BUFFER || std::max(1, t->d.samples) != 1 || !unswizzle_may_run())
+        return false;
+    const VkFormatInfo fi = vk_format(t->d.format);
+    if (fi.format == VK_FORMAT_UNDEFINED) return false;
+    int bw = 1, bh = 1;
+    const int bpb = nvn_block_size(t->d.format, &bw, &bh);
+    if (bpb <= 0) return false;
+    const VkImageType type = t->d.target == NVN_TEXTURE_TARGET_1D || t->d.target == NVN_TEXTURE_TARGET_1D_ARRAY ? VK_IMAGE_TYPE_1D
+                           : t->d.target == NVN_TEXTURE_TARGET_3D                                             ? VK_IMAGE_TYPE_3D
+                                                                                                              : VK_IMAGE_TYPE_2D;
+    int from = 0;
+    VkFormat vf;
+    if (!unswizzle_shape(type, fi.astc, image_format_of(widened(fi.format, &from), fi.astc), fi.format, nvn_tex_is_linear(&t->d),
+                         t->L.size, bw, bh, bpb, &vf))
+        return false;
+    *gpu = t->gpu, *size = t->L.size;   // (upload_unswizzle_gpu's gpu_buffer(tex.gpu, total): total is the image's guest_size)
+    return true;
+}
+
+VkBufferView texel_buffer_view(const nvn_tex* t, const nvn_view* v, bool storage) {
+    VkFormat f = VK_FORMAT_UNDEFINED;
+    uint32_t bpb = 0;
+    uint64_t size = 0;
+    if (!texel_buffer_extent(t, v, &f, &bpb, &size)) return VK_NULL_HANDLE;
     {   // (a format the device has no texel buffers of, e.g. some 3-component ones: no view rather than an invalid one; a
         // dummy view where the device has no null descriptor)
         if (!(format_props(f).bufferFeatures & (storage ? VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT : VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT))) {
@@ -5375,10 +5429,6 @@ VkBufferView texel_buffer_view(const nvn_tex* t, const nvn_view* v, bool storage
             return dev.null_descriptor ? VK_NULL_HANDLE : dummy_texel_view(f);
         }
     }
-    int bw = 1, bh = 1;
-    const int bpb = nvn_block_size(nf, &bw, &bh);
-    if (bpb <= 0) return VK_NULL_HANDLE;
-    const uint64_t size = (uint64_t)std::max(1u, t->d.width) * bpb;
     // (a formatted store into it: textures over that memory are uploaded again once the GPU is done)
     if (storage) texture_gpu_wrote(t->gpu, size);
     // Resolve and stamp even a cache hit: the address can be remapped, and cached-only bindings are not idle.

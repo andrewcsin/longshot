@@ -4389,6 +4389,21 @@ thread_local uint64_t grid_patch_at = UINT64_MAX;
 thread_local VkBuffer grid_patch_buf = VK_NULL_HANDLE;   // (the stream c0 went to: the streams can move on)
 
 int desc_reuse_level();   // (below: RX_VK_DESC_REUSE and the Descriptor reuse row)
+/// (longshot) The bytes a stage's program reads of its constant buffer index: its own size, and the descriptor words the global
+/// fallbacks read (added after the IR's constant-bank usage was collected). uniform_range's, and the resolver's (draw_demands)
+uint32_t uniform_used(const Stage& st, uint32_t index) {
+    uint32_t used = index < Shader::Info::MAX_CBUFS ? st.info.constant_buffer_used_sizes[index] : 0;
+    if (st.info.uses_global_memory)
+        for (const auto& d : st.info.storage_buffers_descriptors)
+            if (d.cbuf_index == index) used = std::max(used, Shader::SimTurfStorageOrig(d) + d.count * 16u);
+    return used;
+}
+/// (longshot) The bytes uniform_range binds of a game uniform buffer u (index 3 and up) its program reads `used` bytes of
+uint64_t uniform_bind_size(const nvn_p_bind_buf& u, uint32_t used) {
+    const uint64_t want = used ? std::max<uint64_t>(used, 16) : std::max<uint64_t>(u.size, 16);
+    return std::min<uint64_t>(std::min<uint64_t>(want, u.size ? std::max<uint64_t>(u.size, 16) : want),
+                              dev.props.limits.maxUniformBufferRange);
+}
 /// (longshot) Whether a uniform buffer is copied into the stream as submitted rather than bound where the game keeps it
 /// (RX_VK_UB_SNAPSHOT; the reason in uniform_range). On by default on Intel, its iGPUs and its discrete Arc cards alike
 bool ub_snapshot_wanted() {
@@ -4523,11 +4538,7 @@ float grass_reach() {
 VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index) {
     VkDescriptorBufferInfo bi{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
     const uint64_t align = std::max<uint64_t>(dev.props.limits.minUniformBufferOffsetAlignment, 16);
-    uint32_t used = index < Shader::Info::MAX_CBUFS ? st.info.constant_buffer_used_sizes[index] : 0;
-    // Global fallbacks read descriptor words added after the IR's constant-bank usage was collected.
-    if (st.info.uses_global_memory)
-        for (const auto& d : st.info.storage_buffers_descriptors)
-            if (d.cbuf_index == index) used = std::max(used, Shader::SimTurfStorageOrig(d) + d.count * 16u);
+    const uint32_t used = uniform_used(st, index);
     if (index == 0 || index == 2) {   // the driver's banks: only what the program reads of them
         FINE_SCOPE(FT_BANK);
         FINE_N(FC_BANK_CALLS, 1);
@@ -4601,9 +4612,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         FINE_N(FC_UBO_CALLS, 1);
         const nvn_p_bind_buf& u = s.ubo[std::clamp(st.nvn_stage, 0, kNvnStages - 1)][index - 3];
         if (!u.addr) return bi;
-        const uint64_t want = used ? std::max<uint64_t>(used, 16) : std::max<uint64_t>(u.size, 16);
-        const uint64_t n = std::min<uint64_t>(std::min<uint64_t>(want, u.size ? std::max<uint64_t>(u.size, 16) : want),
-                                              dev.props.limits.maxUniformBufferRange);
+        const uint64_t n = uniform_bind_size(u, used);
         {   // (the Grass distance row: grass_reach)
             uint16_t words[2];
             int power[2];
@@ -4918,6 +4927,79 @@ void dump_ssbos(VkCommandBuffer cmd, const Program& p, const char* when) {
     }
 }
 
+struct StorageBinding {
+    uint64_t addr = 0, size = 0;   // (the descriptor's words: the address, and the size word or a bare entry's guess)
+    uint64_t base = 0, n = 0;      // (bound from base, addr aligned down to the translator's storage alignment, n bytes)
+    uint64_t wide_n = 0;           // (RX_VK_SSBO_WIDE: the longer binding of the same buffer, nothing more written)
+    bool bare = false;             // (a guessed range: not written back)
+    bool plausible = false;        // (a table entry past the table's end that does not look like a buffer: not bound)
+};
+
+StorageBinding storage_binding(const NvnState& s, const Stage& st, const Shader::StorageBufferDescriptor& d, uint32_t k,
+                               uint64_t salign) {
+    StorageBinding b;
+    const Shader::Info& info = st.info;
+    const uint32_t off = d.cbuf_offset + k * 16;
+    // (AyyBeeDee20738, PR 138; EvilOOT the same before it, for OoT's culling tables in c4) through the stage's banks as
+    // its program reads them (c1 from the program, c3+ from the bound uniform buffer with the stream's inline updates):
+    // a storage buffer named there read 0 from the driver banks and was bound to nothing
+    b.addr = stage_cbuf_word(s, st, d.cbuf_index, off) | (uint64_t)stage_cbuf_word(s, st, d.cbuf_index, off + 4) << 32;
+    b.size = stage_cbuf_word(s, st, d.cbuf_index, off + 8);
+    // (EvilOOT) a table entry that is a bare pointer (its size word 0, as OoT's culling setup keeps them): bound up to
+    // 1 MB of its pool, as the mesh pointer table's regions are; the shader takes the binding's length as its end.
+    // Not marked written: the 1 MB is a guess past the real buffer, and its copy back to guest memory overwrote
+    // the CPU's own data beside it (a pool header's pointer, the game crashed). What the GPU writes there (the
+    // culling passes' group counts) is read by later GPU work, which binds the same mirror.
+    // (Fritchii 8193f926f, jpkto, Lichii #351) A read-only one is the base of an object pool the shader reads
+    // anywhere in: bound to the pool's end, as far as a storage buffer reaches (at most 1 GB). OoT's froxel fog
+    // finds its light probes this way, up to ~130 MB past the pointer: the probes past the binding read 0 and the
+    // fog took an overbright constant from them (the white haze, zones overexposed or too dark). Written ones keep
+    // 1 MB. RX_VK_BARE_READ_MB=<MB> caps it (1: as before)
+    static const uint64_t bare_read = [] {
+        const uint64_t reach = std::min<uint64_t>(dev.props.limits.maxStorageBufferRange, 1ull << 30);
+        const uint64_t cap = getenv("RX_VK_BARE_READ_MB") ? (uint64_t)atoll(getenv("RX_VK_BARE_READ_MB")) << 20 : reach;
+        return std::max<uint64_t>(1ull << 20, std::min(cap, reach - std::min<uint64_t>(reach, 64ull << 10)));
+    }();
+    if (d.count > 1 && !b.size && b.addr && !(b.addr & 3) && host->gpu_guest(b.addr))
+        if (const uint64_t end = gpu_pool_end(b.addr); end > b.addr)
+            b.size = std::min<uint64_t>(end - b.addr, d.is_written ? (1ull << 20) : bare_read) & ~3ull, b.bare = true;
+    // (EvilOOT) the pointer table's regions (c0+0x880, vk_bank.cpp pointer_table) are guesses too: GPU-only, as above
+    if (d.cbuf_index == 0 && d.cbuf_offset == 0x880 && d.count == 3) b.bare = true;
+    // (Fritchii's storage buffer pass, Info::native_global_bounds) a program whose accesses pick among candidate
+    // pointers at run time: those are bare 8-byte arguments, the word after one another argument (a stride, a
+    // handle), not an NVN size. Unless that word looks like this pointer's size (its high half 0, inside the
+    // pool), bound to the pool's end, 8 MB at most (Fritchii's limit), 1 MB and GPU-only if written, as the
+    // bare table entries above; the shaders take the binding's length as the end
+    if (info.native_global_bounds && d.count == 1 && d.cbuf_index != 0 && b.addr && !(b.addr & 3) && host->gpu_guest(b.addr)) {
+        const uint64_t end = gpu_pool_end(b.addr);
+        const bool sized = b.size && !stage_cbuf_word(s, st, d.cbuf_index, off + 12) && end > b.addr && b.size <= end - b.addr;
+        if (!sized && end > b.addr)
+            b.size = std::min<uint64_t>(end - b.addr, d.is_written ? (1ull << 20) : (8ull << 20)) & ~3ull, b.bare = true;
+    }
+    b.base = b.addr & ~(salign - 1);
+    b.n = std::max<uint64_t>(((b.size + (b.addr - b.base)) + 3) & ~3ull, 16);
+    {   // (longshot, RX_VK_SSBO_STRETCH=1: a read-only buffer bound to its pool's end, up to 64 MB. Lichii bf3f395c9: the grass's
+        // task and mesh programs read records 12-18 MB past a base whose size word said less, read 0 and culled every blade)
+        static const bool stretch = env_on("RX_VK_SSBO_STRETCH");
+        if (stretch && !d.is_written && b.addr && d.count == 1)
+            if (const uint64_t end = gpu_pool_end(b.base); end > b.base + b.n)
+                b.n = std::max<uint64_t>(b.n, std::min<uint64_t>(end - b.base, 64ull << 20) & ~uint64_t{3});
+    }
+    // (EvilOOT) RX_VK_SSBO_WIDE=<MB>, experiment: single storage buffers bound from their base to the end of their
+    // pool (that many MB at most), so that a pointer loaded through the buffer and used with the buffer's binding
+    // (the pointer pass's split accesses) reads its target instead of 0 past the descriptor's size. Only the
+    // descriptor's own range is marked written (copied back to guest memory): the rest stays the GPU's.
+    {
+        static const uint64_t wide = getenv("RX_VK_SSBO_WIDE") ? (uint64_t)atoll(getenv("RX_VK_SSBO_WIDE")) << 20 : 0;
+        if (wide && d.count == 1 && b.addr)
+            if (const uint64_t end = gpu_pool_end(b.base); end > b.base + b.n) b.wide_n = std::min(end - b.base, wide) & ~3ull;
+    }
+    // (longshot) a storage buffer table's entries (count > 1, Info::global_tables): the ones past the table's
+    // end are whatever the constant buffer holds there, bound only when they look like a buffer
+    b.plausible = d.count == 1 || (b.size && b.size <= (256ull << 20) && host->gpu_guest(b.base));
+    return b;
+}
+
 void build_descriptors(const NvnState& s, const Program& p) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("build_descriptors");
@@ -5010,69 +5092,16 @@ void build_descriptors(const NvnState& s, const Program& p) {
                         continue;
                     }
                 }
-                // (as EvilOOT, for OoT's culling tables in c4) through the stage's banks as
-                // its program reads them (c1 from the program, c3+ from the bound uniform buffer with the stream's inline updates):
-                // a storage buffer named there read 0 from the driver banks and was bound to nothing
-                const uint64_t addr = stage_cbuf_word(s, st, d.cbuf_index, off) |
-                                      (uint64_t)stage_cbuf_word(s, st, d.cbuf_index, off + 4) << 32;
-                uint64_t size = stage_cbuf_word(s, st, d.cbuf_index, off + 8);
-                // (EvilOOT) a table entry that is a bare pointer (its size word 0, as OoT's culling setup keeps them): bound up to
-                // 1 MB of its pool, as the mesh pointer table's regions are; the shader takes the binding's length as its end.
-                // Not marked written: the 1 MB is a guess past the real buffer, and its copy back to guest memory overwrote
-                // the CPU's own data beside it (a pool header's pointer, the game crashed). What the GPU writes there (the
-                // culling passes' group counts) is read by later GPU work, which binds the same mirror.
-                bool bare = false;
-                // A read-only one is the base of an object pool the shader reads
-                // anywhere in: bound to the pool's end, as far as a storage buffer reaches (at most 1 GB). OoT's froxel fog
-                // finds its light probes this way, up to ~130 MB past the pointer: the probes past the binding read 0 and the
-                // fog took an overbright constant from them (the white haze, zones overexposed or too dark). Written ones keep
-                // 1 MB. RX_VK_BARE_READ_MB=<MB> caps it (1: the written ones' 1 MB)
-                static const uint64_t bare_read = [] {
-                    const uint64_t reach = std::min<uint64_t>(dev.props.limits.maxStorageBufferRange, 1ull << 30);
-                    const uint64_t cap = getenv("RX_VK_BARE_READ_MB") ? (uint64_t)atoll(getenv("RX_VK_BARE_READ_MB")) << 20 : reach;
-                    return std::max<uint64_t>(1ull << 20, std::min(cap, reach - std::min<uint64_t>(reach, 64ull << 10)));
-                }();
-                if (d.count > 1 && !size && addr && !(addr & 3) && host->gpu_guest(addr))
-                    if (const uint64_t end = gpu_pool_end(addr); end > addr)
-                        size = std::min<uint64_t>(end - addr, d.is_written ? (1ull << 20) : bare_read) & ~3ull, bare = true;
-                // (EvilOOT) the pointer table's regions (c0+0x880, vk_bank.cpp pointer_table) are guesses too: GPU-only, as above
-                if (d.cbuf_index == 0 && d.cbuf_offset == 0x880 && d.count == 3) bare = true;
-                // (Fritchii's storage buffer pass, Info::native_global_bounds) a program whose accesses pick among candidate
-                // pointers at run time: those are bare 8-byte arguments, the word after one another argument (a stride, a
-                // handle), not an NVN size. Unless that word looks like this pointer's size (its high half 0, inside the
-                // pool), bound to the pool's end, 8 MB at most (Fritchii's limit), 1 MB and GPU-only if written, as the
-                // bare table entries above; the shaders take the binding's length as the end
-                if (info.native_global_bounds && d.count == 1 && d.cbuf_index != 0 && addr && !(addr & 3) &&
-                    host->gpu_guest(addr)) {
-                    const uint64_t end = gpu_pool_end(addr);
-                    const bool sized = size && !stage_cbuf_word(s, st, d.cbuf_index, off + 12) && end > addr && size <= end - addr;
-                    if (!sized && end > addr)
-                        size = std::min<uint64_t>(end - addr, d.is_written ? (1ull << 20) : (8ull << 20)) & ~3ull, bare = true;
-                }
+                // (the binding as the stage's banks name it, with every guess about its reach: storage_binding, the resolver's too)
+                const StorageBinding sb = storage_binding(s, st, d, k, salign);
+                const uint64_t addr = sb.addr, size = sb.size, base = sb.base, wide_n = sb.wide_n;
+                uint64_t n = sb.n;
+                const bool bare = sb.bare;
                 if (d.is_written) memory_writer_key(p.key);   // (RX_VK_LOG_RB_WRITERS: the program a written page is from)
-                const uint64_t base = addr & ~(salign - 1);
-                uint64_t n = std::max<uint64_t>(((size + (addr - base)) + 3) & ~3ull, 16);
-                {   // (longshot, RX_VK_SSBO_STRETCH=1: a read-only buffer bound to its pool's end, up to 64 MB. Lichii bf3f395c9: the grass's
-                    // task and mesh programs read records 12-18 MB past a base whose size word said less, read 0 and culled every blade)
-                    static const bool stretch = env_on("RX_VK_SSBO_STRETCH");
-                    if (stretch && !d.is_written && addr && d.count == 1)
-                        if (const uint64_t end = gpu_pool_end(base); end > base + n)
-                            n = std::max<uint64_t>(n, std::min<uint64_t>(end - base, 64ull << 20) & ~uint64_t{3});
-                }
-                // (EvilOOT) RX_VK_SSBO_WIDE=<MB>, experiment: single storage buffers bound from their base to the end of their
-                // pool (that many MB at most), so that a pointer loaded through the buffer and used with the buffer's binding
-                // (the pointer pass's split accesses) reads its target instead of 0 past the descriptor's size. Only the
-                // descriptor's own range is marked written (copied back to guest memory): the rest stays the GPU's.
-                uint64_t wide_n = 0;
-                {
-                    static const uint64_t wide = getenv("RX_VK_SSBO_WIDE") ? (uint64_t)atoll(getenv("RX_VK_SSBO_WIDE")) << 20 : 0;
-                    if (wide && d.count == 1 && addr)
-                        if (const uint64_t end = gpu_pool_end(base); end > base + n) wide_n = std::min(end - base, wide) & ~3ull;
-                }
                 const auto t0 = slow_desc_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                 // (longshot) a storage buffer table's entries (count > 1, Info::global_tables): the ones past the table's
                 // end are whatever the constant buffer holds there, bound only when they look like a buffer
-                const bool plausible = d.count == 1 || (size && size <= (256ull << 20) && host->gpu_guest(base));
+                const bool plausible = sb.plausible;
                 BufferRef b = addr && plausible ? gpu_buffer_bind(base, n, d.is_written && !bare) : BufferRef{};
                 // a table entry's region that does not fit its pool this moment is bound smaller, down to 1 MB, rather than to
                 // nothing: bound to nothing, then bound again the next frame, its reads flip between the data and 0 and the picture
@@ -7933,6 +7962,10 @@ void stats_tick() {
     logf("vk: draw stats: frame %lld, %u draws of %zu programs -> %s", (long long)at, n, rows.size(), path.c_str());
     stats_frame.store(-1);   // (ready for another trigger)
 }
+/// (StatsQuery::begin's test before it takes a query; the resolver's too, stats_demands: what the query then copies is admitted)
+bool stats_query_may_begin() {
+    return stats_pool && stats_frame_now();
+}
 /// One draw's query, ended on every way out of draw()
 struct StatsQuery {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -8144,6 +8177,18 @@ uint32_t mesh_count_word() {
     static const uint32_t word = getenv("RX_VK_MESH_IND_COUNT_WORD") ? (uint32_t)atoi(getenv("RX_VK_MESH_IND_COUNT_WORD")) & 3 : 0;
     return word;
 }
+// (RX_VK_MESH_ARGS=1: an indirect mesh draw's records rewritten {count, 1, 1, first}; sharkiix version: off, as upstream)
+bool mesh_args_rewrite_on() {
+    static const bool v = getenv("RX_VK_MESH_ARGS") && atoi(getenv("RX_VK_MESH_ARGS")) != 0;
+    return v;
+}
+uint64_t mesh_convert_bytes(const DrawArgs& d) {   // (mesh_indirect_convert's read of the records, the resolver's too; 0: it does not run)
+    static const bool raw = getenv("RX_VK_MESH_IND_RAW") && atoi(getenv("RX_VK_MESH_IND_RAW")) != 0;
+    static const uint32_t word = getenv("RX_VK_MESH_IND_COUNT_WORD") ? (uint32_t)atoi(getenv("RX_VK_MESH_IND_COUNT_WORD")) & 3 : 0;
+    if (raw || mesh_args_rewrite_on() || !d.mesh || !d.indirect) return 0;
+    const uint32_t n = (uint32_t)std::clamp(d.max, 1, 4096), stride = d.stride > 0 ? (uint32_t)d.stride : 8;
+    return (uint64_t)(n - 1) * stride + 4 * (word + 1);
+}
 bool mesh_args_rewrite() {
     // (amd-fix: the rewrite with the firsts in the draw does it, RX_VK_MESH_ARGS; this one drew every draw from its first 0)
     static const bool rewrite = getenv("RX_VK_MESH_ARGS") && atoi(getenv("RX_VK_MESH_ARGS")) != 0;   // (sharkiix version: off, as upstream)
@@ -8210,7 +8255,6 @@ bool mesh_ring_slot(uint32_t n, uint64_t* off, uint64_t* start) {
 }
 bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
     mesh_conv_buf = VK_NULL_HANDLE;
-    if (mesh_args_rewrite() || !d.mesh || !d.indirect) return false;
     const int mode = mesh_mode;
     // (longshot) Converted without mesh shaders too: the compute fallback dispatches the draw's workgroups from these records
     // (fallback_record: vkCmdDispatchIndirect from mesh_conv_buf), and leaves out an indirect mesh draw that has none. #1846
@@ -8228,11 +8272,14 @@ bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
             st_mc[kMcStale].fetch_add(1, std::memory_order_relaxed);   // (the ring came round onto it: converted again below)
         }
     }
+    // (longshot) the records an indirect mesh draw reads (the resolver's mesh bytes too): none where it does not run
+    const uint64_t bytes = mesh_convert_bytes(d);
+    if (!bytes) return false;
     PROF_EXACT();   // (a pass ended and three barriers: not one of the cheap per-draw steps PROF_DRAW samples)
     const uint32_t word = mesh_count_word();
     const uint32_t n = (uint32_t)std::clamp(d.max, 1, (int)mesh_conv::kMaxRecords);
     const uint32_t stride = d.stride > 0 ? (uint32_t)d.stride : 8;
-    const BufferRef args = gpu_buffer_bind(d.indirect, (uint64_t)(n - 1) * stride + 4 * (word + 1), false);
+    const BufferRef args = gpu_buffer_bind(d.indirect, bytes, false);
     if (!args) return false;
     uint64_t off = 0, start = 0;
     if (!mesh_ring_slot(n, &off, &start)) return false;
@@ -9236,6 +9283,171 @@ static bool fallback_list_held(uint64_t list) {
     return false;
 }
 
+// ---- (longshot) The operation's resolver: what a draw or a dispatch binds of guest memory (vk_internal.h memory_admit) ----
+// Every buffer the binding paths below bind, from the helpers they bind with, binding none: the uniform buffers (uniform_range:
+// uniform_used, uniform_bind_size; a range the stream's updates overlay is admitted too, needed or not), the storage buffers
+// (storage_binding, its wide binding and a table entry's first shrink), the texel buffers (texel_buffer_extent), the storage of
+// every image it samples or writes, whose upload as the view is made may take the GPU unswizzle (texture_unswizzle_source), the
+// vertex, index, indirect, count and mesh argument buffers as draw() and dispatch() bind them (the *_bytes helpers), the
+// temporal upscaler's actor motion where a dispatch's stand-in may run it (temporal_actor_demands), and the diagnostic readers'
+// copies (RX_VK_DRAW_STATS: stats_demands; RX_VK_DUMP: a mesh draw's arguments). tests/test_resolver_coverage.py holds every
+// binding call site of the renderer to one of these.
+bool gameplay_network(uint64_t key);   // (below, with the upscale stand-ins)
+DemandList& demand_scratch() {
+    static thread_local DemandList list;
+    return list;
+}
+uint64_t indirect_bytes(const DrawArgs& d) {   // (an indirect draw's records, at the stride it reads them with)
+    return (uint64_t)std::max(d.max, 1) * (uint64_t)std::max(d.stride, d.indexed ? 20 : 16);
+}
+uint64_t index_bytes(const DrawArgs& d) {   // (a direct indexed draw's indices)
+    const uint32_t unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
+    return (uint64_t)std::max(d.count, 1) * unit;
+}
+uint64_t mesh_args_bytes(const DrawArgs& d) {   // (an indirect mesh draw's own records)
+    return (uint64_t)std::max(d.max, 1) * (uint64_t)std::max(d.stride, 12);
+}
+uint64_t mesh_rewrite_bytes(const DrawArgs& d) {   // (draw()'s mesh-args rewrite (RX_VK_MESH_ARGS): the records it copies)
+    const uint32_t n = (uint32_t)std::clamp(d.max, 1, (int)(kMeshArgs / 2)), stride = d.stride ? (uint32_t)d.stride : 16u;
+    return (uint64_t)n * stride;
+}
+/// A texture slot's image storage, should the image's upload take the GPU unswizzle when the operation makes its view
+/// (texture_view_of, xfer resolve, upscale_stub: texture_get for sampling, upload_unswizzle_gpu)
+void texture_demand(uint32_t handle, DemandList& out) {
+    nvn_tex t;
+    nvn_view v;
+    bool has_view = false;
+    uint64_t gpu = 0, size = 0;
+    if (handle && texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view) && texture_unswizzle_source(&t, &gpu, &size))
+        out.push_back({gpu, size, DemandClass::Storage, false});
+}
+/// (EvilOOT, RX_VK_DRAW_STATS) What the operation's StatsQuery copies out of guest memory, when its query may begin: the indirect
+/// arguments and count (copy_args), a dispatch's watched words (copy_watch), a wanted program's storage buffers (gpu_dump)
+void stats_demands(const NvnState& s, uint64_t prog, const DrawArgs& d, bool dispatch, DemandList& out) {
+    if (!stats_query_may_begin()) return;
+    if (stats_args && d.indirect) {
+        out.push_back({d.indirect, 16, DemandClass::Gather, false});
+        if (d.count_addr) out.push_back({d.count_addr, 4, DemandClass::Gather, false});
+    }
+    if (dispatch && stats_watch)
+        for (const uint64_t w : watch_addrs()) out.push_back({w, 16, DemandClass::Gather, false});
+    static const bool gpu_dump_on = env_on("RX_VK_GPU_DUMP");
+    if (gpu_dump_on && stats_prog_wanted(prog))
+        for (const int stage : {7, 6, 5}) {
+            if ((stage == 5) != dispatch) continue;
+            for (int i = 0; i < 16; i++) {
+                const nvn_p_bind_buf& b = s.ssbo[stage][i];
+                if (b.addr && b.size) out.push_back({b.addr, std::min<uint64_t>(b.size, kGpuDumpSlot) & ~3ull, DemandClass::Gather, false});
+            }
+        }
+}
+/// The descriptors' buffers of program p, as build_descriptors binds them
+void descriptor_demands(const NvnState& s, const Program& p, DemandList& out) {
+    const uint64_t salign = storage_binding_align();
+    for (const Stage& st : p.stages) {
+        const Shader::Info& info = st.info;
+        if (!ub_snapshot_wanted())   // (a snapshot is a copy in the stream; the driver's banks and c1 are the stream's always)
+            for (const auto& d : info.constant_buffer_descriptors)
+                for (uint32_t k = 0; k < d.count; k++) {
+                    const uint32_t index = d.index + k;
+                    if (index < 3 || index >= 3 + 16) continue;
+                    const nvn_p_bind_buf& u = s.ubo[std::clamp(st.nvn_stage, 0, kNvnStages - 1)][index - 3];
+                    if (u.addr) out.push_back({u.addr, uniform_bind_size(u, uniform_used(st, index)), DemandClass::Uniform, false});
+                }
+        for (const auto& d : info.storage_buffers_descriptors)
+            for (uint32_t k = 0; k < d.count; k++) {
+                if (d.count == 1 && d.cbuf_index == 0 && d.cbuf_offset == 0xff0) continue;   // (miss_binding: the renderer's own)
+                const StorageBinding b = storage_binding(s, st, d, k, salign);
+                if (!b.addr || !b.plausible) continue;
+                const bool written = d.is_written && !b.bare;
+                out.push_back({b.base, b.n, DemandClass::Storage, written});
+                if (b.wide_n) out.push_back({b.base, b.wide_n, DemandClass::Storage, false});
+                if (d.count > 1)   // (a table entry over its pool's end: build_descriptors' first smaller try)
+                    if (const uint64_t end = gpu_pool_end(b.base); end > b.base && end - b.base < b.n && end - b.base >= (1ull << 20))
+                        out.push_back({b.base, end - b.base, DemandClass::Storage, written});
+            }
+        const auto texels = [&](const auto& list, bool storage) {
+            for (const auto& d : list)
+                for (uint32_t k = 0; k < d.count; k++) {
+                    const uint32_t handle = handle_of(s, st, d, k);
+                    nvn_tex t;
+                    nvn_view v;
+                    bool has_view = false;
+                    VkFormat f = VK_FORMAT_UNDEFINED;
+                    uint32_t bpb = 0;
+                    uint64_t size = 0;
+                    if (handle && texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view) &&
+                        texel_buffer_extent(&t, has_view ? &v : nullptr, &f, &bpb, &size))
+                        out.push_back({t.gpu, size, DemandClass::Texel, storage});
+                }
+        };
+        texels(info.texture_buffer_descriptors, false);
+        texels(info.image_buffer_descriptors, true);
+        const auto images = [&](const auto& list) {   // (texture_view_of for sampling or storage: its image may be uploaded)
+            for (const auto& d : list)
+                for (uint32_t k = 0; k < d.count; k++) texture_demand(handle_of(s, st, d, k), out);
+        };
+        images(info.texture_descriptors);
+        images(info.image_descriptors);
+    }
+}
+/// A draw's buffers once its program p is ready (draw(), from its admission seam on)
+void draw_demands(const NvnState& s, const DrawArgs& d, const Program& p, DemandList& out) {
+    descriptor_demands(s, p, out);
+    stats_demands(s, p.key, d, false, out);
+    if (mesh_args_rewrite_on() && d.mesh && d.indirect)   // (draw()'s mesh-args rewrite reads the records)
+        out.push_back({d.indirect, mesh_rewrite_bytes(d), DemandClass::Gather, false});
+    if (d.mesh) {
+        if (p.fallback) {   // (fallback_record: its task program's indirect input; the draw reads its own records)
+            if (p.fallback_task && d.indirect) out.push_back({d.indirect, 8, DemandClass::Gather, false});
+            return;
+        }
+        if (d.indirect) {
+            if (d.count_addr) out.push_back({d.count_addr, 4, DemandClass::Gather, false});
+            if (d.max >= 0 && d.stride >= 0) out.push_back({d.indirect, mesh_args_bytes(d), DemandClass::Gather, false});
+            if (dump_on()) out.push_back({d.indirect, 16, DemandClass::Gather, false});   // (end_pass's dump of its arguments)
+        }
+        return;
+    }
+    for (uint32_t b = 0; b < 15; b++)
+        if (s.vbuf[b].address) out.push_back({s.vbuf[b].address, std::max<uint64_t>(s.vbuf[b].size, 1), DemandClass::Gather, false});
+    if (d.prim == NVN_DRAW_PRIMITIVE_QUADS) return;   // (its indices are read on the CPU into the stream)
+    if (d.indirect) {
+        if (d.max < 0 || d.stride < 0) return;
+        out.push_back({d.indirect, indirect_bytes(d), DemandClass::Gather, false});
+        if (d.count_addr) out.push_back({d.count_addr, 4, DemandClass::Gather, false});
+        if (d.indexed) out.push_back({d.ibuf, 4, DemandClass::Gather, false});
+    } else if (d.indexed) {
+        out.push_back({d.ibuf, index_bytes(d), DemandClass::Gather, false});
+    }
+}
+/// A dispatch's buffers once its program p is ready (dispatch(), from its admission seam on)
+void dispatch_demands(const NvnState& s, const Program& p, uint64_t indirect, DemandList& out) {
+    descriptor_demands(s, p, out);
+    if (indirect) out.push_back({indirect, 12, DemandClass::Gather, false});
+    // (temporal_stand_in: the temporal upscaler in place of a network, its actor motion binding the skinned draws' buffers. A
+    // superset of its own test: every network the upscaler may take)
+    if ((temporal_wanted() || temporal_off()) && !p.stages.empty() &&
+        (gameplay_network(p.key) || p.stages[0].info.uses_cooperative_matrix))
+        temporal_actor_demands(out);
+    DrawArgs a{};
+    a.indirect = indirect;
+    stats_demands(s, p.key, a, true, out);
+}
+/// What upscale_stub may bind for a dispatch whose program is missing, failed or a slow network (dispatch(), its admission seam
+/// before the stub): the images of the program's texture and image slots (it samples the largest texture and writes the largest
+/// image, each made as it is resolved) and, when it offers the frame to the temporal upscaler (temporal_rejected_network), the
+/// actor motion's buffers
+void upscale_stub_demands(const NvnState& s, DemandList& out) {
+    static const bool off = env_on("RX_VK_NO_UPSCALE_STUB");   // (upscale_stub's switch)
+    if (off) return;
+    uint32_t ntex = 0, nimg = 0;
+    cs_slot_counts(s, &ntex, &nimg);
+    for (uint32_t i = 0; i < std::min(ntex, 128u); i++) texture_demand((uint32_t)s.tex[5][i], out);
+    for (uint32_t i = 0; i < std::min(nimg, 32u); i++) texture_demand((uint32_t)s.img[5][i], out);
+    if (temporal_wanted() || temporal_off()) temporal_actor_demands(out);
+}
+
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("draw");
@@ -9245,6 +9457,11 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     PROF_HOT(PROF_DRAW);
     FINE_N(FC_DRAWS, 1);
     stats_tick();
+    if (memory_admission_on())   // (longshot: the records it copies, admitted before they are bound: vk_internal.h memory_admit)
+        if (const uint64_t n = mesh_convert_bytes(d)) {
+            const BufferDemand dm{d.indirect, n, DemandClass::Gather, false};
+            cmd = replay_admit(cmd, &dm, 1);
+        }
     mesh_indirect_convert(cmd, d);   // (EvilOOT: before the pass opens; sets mesh_conv_buf for the mesh draw below)
     VkPrimitiveTopology topo = kMeshDrawTopology;
     if (!d.mesh && !topology(d.prim, topo)) {
@@ -9447,6 +9664,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             for (int remaining = d.groups[0]; remaining > 0; remaining -= batch.groups[0]) {
                 batch.groups[0] = std::min(remaining, batch_size);
                 draw(cmd, s, batch);
+                cmd = replay_handoff_cmd(cmd);   // (a batch's admission may have begun a new recording)
                 batch.first_task += (uint32_t)batch.groups[0];
             }
             return;
@@ -9499,6 +9717,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (use.on) use.pipeline_made(pe->how.load(std::memory_order_relaxed));
     const VkPipeline pl = pe->pipeline;
     if (!pl) SKIP_HERE();
+    if (memory_admission_on()) {   // (longshot: its buffers admitted before the first is bound: vk_internal.h memory_admit)
+        DemandList& dl = demand_scratch();
+        dl.clear();
+        draw_demands(s, d, p, dl);
+        cmd = replay_admit(cmd, dl.data(), dl.size());
+    }
     dlss_trace_draw(s, p, d, at);
     SkinnedDraw skinned;
     skin_check(s, p, d, at, skinned);
@@ -9664,10 +9888,10 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // (RX_VK_MESH_ARGS=1: rewritten {count, 1, 1, first}. Off: it did not bring the canopies back, and it ends the pass at each draw)
     // (amd-fix, 11-07: on by default with the firsts (RX_VK_MESH_FIRST), the canopies back; RX_VK_MESH_ARGS=0: off. A single indirect
     // draw has no stride of its own: its entry is NVN's 16 bytes, taken as 8 the first was never copied)
-    static const bool mesh_rewrite = getenv("RX_VK_MESH_ARGS") && atoi(getenv("RX_VK_MESH_ARGS")) != 0;   // (sharkiix version: off, as upstream)
+    const bool mesh_rewrite = mesh_args_rewrite_on();
     if (mesh_rewrite && d.mesh && d.indirect) {   // (out of the pass: a copy cannot be made in one)
         const uint32_t n = (uint32_t)std::clamp(d.max, 1, (int)(kMeshArgs / 2)), stride = d.stride ? (uint32_t)d.stride : 16u;
-        BufferRef src = gpu_buffer_bind(d.indirect, (uint64_t)n * stride, false);
+        BufferRef src = gpu_buffer_bind(d.indirect, mesh_rewrite_bytes(d), false);   // ((uint64_t)n * stride)
         if (!src) SKIP_HERE();
         if (mesh_args_ready()) {
             static const uint32_t word = getenv("RX_VK_MESH_COUNT_WORD") ? (uint32_t)atoi(getenv("RX_VK_MESH_COUNT_WORD")) : 0;
@@ -9927,7 +10151,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             }
             if (d.max < 0 || d.stride < 0) SKIP_HERE();   // (longshot: the game's ints; a negative count was ~4e9 draws)
             if (!mesh_args.buffer) {
-                mesh_args = gpu_buffer_bind(d.indirect, (uint64_t)std::max(d.max, 1) * std::max(d.stride, 12), false);
+                mesh_args = gpu_buffer_bind(d.indirect, mesh_args_bytes(d), false);
                 if (!mesh_args) SKIP_HERE();
             }
             const uint32_t step = mesh_args.buffer == mesh_args_buffer && mesh_args_buffer ? 16u : (uint32_t)std::max(d.stride, 12);
@@ -10060,7 +10284,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         // negative count or stride from the game is no draw
         if (d.max < 0 || d.stride < 0) SKIP_HERE();
         const int ind_stride = std::max(d.stride, d.indexed ? 20 : 16);
-        BufferRef args = gpu_buffer_bind(d.indirect, (uint64_t)std::max(d.max, 1) * (uint64_t)ind_stride, false);
+        BufferRef args = gpu_buffer_bind(d.indirect, indirect_bytes(d), false);
         BufferRef cnt = d.count_addr ? gpu_buffer_bind(d.count_addr, 4, false) : BufferRef{};
         if (!args) SKIP_HERE();
         if (d.indexed) {
@@ -10081,7 +10305,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         BufferRef ib;
         {
             FINE_SCOPE(FT_VERTEX);
-            ib = gpu_buffer_bind(d.ibuf, (uint64_t)std::max(d.count, 1) * unit, false);
+            ib = gpu_buffer_bind(d.ibuf, index_bytes(d), false);
             if (!ib) SKIP_HERE();
             FINE_N(FC_IBIND, 1);
             // (the index buffer bound at its buffer's start and the draw's own place given as its first index: a pool's
@@ -12770,7 +12994,14 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                                   cp->stages[0].info.uses_cooperative_matrix, gameplay_network(cp->key)) ||
                                (force_stub && cp->stages[0].info.uses_cooperative_matrix &&
                                 (force_stub >= 2 || !gameplay_network(cp->key))));
-    if ((!cp || cp->failed || slow_network) && upscale_stub(cmd, s, compute_code_key(s))) {
+    const bool stub = !cp || cp->failed || slow_network;
+    if (stub && memory_admission_on()) {   // (longshot: what the stand-in may bind, admitted first: upscale_stub_demands)
+        DemandList& dl = demand_scratch();
+        dl.clear();
+        upscale_stub_demands(s, dl);
+        cmd = replay_admit(cmd, dl.data(), dl.size());
+    }
+    if (stub && upscale_stub(cmd, s, compute_code_key(s))) {
         // (a gameplay upscale's picture, as the dispatch below copies its own: frame generation's HUD mark)
         if (stub_picture) finish_upscale_picture(cmd, stub_picture, 0);
         return void(st_dispatches++);
@@ -12945,6 +13176,12 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         pcache_built_since_save++;
     }
     dclock.t_pipe = slow_dispatch_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    if (memory_admission_on()) {   // (longshot: its buffers admitted before the first is bound: vk_internal.h memory_admit)
+        DemandList& dl = demand_scratch();
+        dl.clear();
+        dispatch_demands(s, p, indirect, dl);
+        cmd = replay_admit(cmd, dl.data(), dl.size());
+    }
     end_pass(cmd);
     grid_patch_want = indirect, grid_patch_at = UINT64_MAX;
     sim_turf_bound().clear();

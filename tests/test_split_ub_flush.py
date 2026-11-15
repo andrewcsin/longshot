@@ -107,10 +107,13 @@ def main():
     finish = block(src, "void finish_recording(uint64_t value) {")
     if "flush_ub_updates(r.cmd);" not in finish:
         raise SystemExit("FAIL: finish_recording no longer writes the submission's uniform updates")
-    flush = block(src, "void flush_ub_updates(VkCommandBuffer cmd) {")
-    if "for (size_t i = ub_first_of_recording; i < ub_updates.size(); i++)" not in flush:
-        raise SystemExit("FAIL: flush_ub_updates no longer writes from ub_first_of_recording on: check what a part's "
-                         "end has to keep")
+    # (flush_ub_updates writes up to an end, for a handoff in a dry-passed command buffer: alias isolation, vk_internal.h
+    # memory_admit; by default, as every caller above passes none, up to the last update)
+    flush = block(src, "void flush_ub_updates(VkCommandBuffer cmd, size_t end = SIZE_MAX) {")
+    if "end = std::min(end, ub_updates.size());" not in flush or \
+            "for (size_t i = ub_first_of_recording; i < end; i++)" not in flush:
+        raise SystemExit("FAIL: flush_ub_updates no longer writes from ub_first_of_recording on, up to the last update by "
+                         "default: check what a part's end has to keep")
     print("source: a part's end writes the updates and moves the window only under part_flush; the last part writes "
           "them all")
 

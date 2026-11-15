@@ -24,6 +24,8 @@ def main():
     args = parser.parse_args()
     args.gpu = args.gpu or bool(args.gpu_device)
     source = args.source.read_text(encoding="utf-8")
+    # (buffer_side's rows and size, split out for copy_b2t's admission (vk_internal.h memory_admit): the same code, bound after)
+    extent = ("bool buffer_extent(",) if "bool buffer_extent(" in source else ()
     fixture = r'''
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
@@ -46,7 +48,7 @@ BufferRef gpu_buffer_bind(uint64_t addr, uint64_t size, bool written) {
 }
 ''' + block(source, "struct Sub {") + ";\n" + "\n".join(
         block(source, marker) for marker in ("VkImageSubresourceLayers layers(", "VkOffset3D offset(",
-                                             "VkExtent3D extent(", "bool buffer_side(")) + r'''
+                                             "VkExtent3D extent(", *extent, "bool buffer_side(")) + r'''
 void run(uint32_t w, uint32_t h, uint32_t depth, uint32_t layers_n, int bw, int bh,
          uint32_t bpb, int64_t stride, uint64_t available, uint64_t expected, bool valid) {
     Sub s; s.w=w; s.h=h; s.d=depth; s.layers=layers_n; s.bw=bw; s.bh=bh; s.bpb=bpb;
@@ -81,7 +83,7 @@ int main() {
     if args.gpu:
         production = block(source, "struct Sub {") + ";\n" + "\n".join(
             block(source, marker) for marker in ("VkImageSubresourceLayers layers(", "VkOffset3D offset(",
-                                                 "VkExtent3D extent(", "bool buffer_side("))
+                                                 "VkExtent3D extent(", *extent, "bool buffer_side("))
         fixture = (ROOT / "tests/vulkan_copy_span_gpu.cpp").read_text(encoding="utf-8").replace(
             "// PRODUCTION_COPY_LAYOUT", production)
     with tempfile.TemporaryDirectory(prefix="longshot-copy-span-") as directory:

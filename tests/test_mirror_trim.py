@@ -73,7 +73,8 @@ def check_source():
     # (a trimmed pool's mirror is inherited by each of its parts: the first does not end it)
     need("vk_memory.cpp: mirror_make()", block(mem, "bool mirror_make(Pool& pool) {"), ["if (!r.trimmed) r.inherit_pending = false;"])
     # (an import made again over trimmed ones remembers it, so the wait grows)
-    need("vk_memory.cpp: pool_lookup()", block(mem, "Pool* pool_lookup(uint64_t guest, uint64_t size) {"),
+    # (pool_lookup and memory_admit make an import through import_planned, which keeps the marks of what it takes in)
+    need("vk_memory.cpp: import_planned()", block(mem, "std::map<uint64_t, Pool>::iterator import_planned("),
          ["p.trims = std::max(p.trims, o->second.trims)", "p.trim_epoch = std::max(p.trim_epoch, o->second.trim_epoch)"])
 
 

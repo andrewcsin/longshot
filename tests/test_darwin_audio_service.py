@@ -15,6 +15,8 @@ import tempfile
 RUN_ALL_SKIP = {"windows": "Darwin RTLD_MAIN_ONLY and Mach-O strict-link contract", "linux": "Darwin RTLD_MAIN_ONLY and Mach-O strict-link contract"}
 ROOT = Path(__file__).resolve().parents[1]
 
+# (win32_posix.c darwin_audio_resolve: the one line a missing executable audio service gets)
+MISSING_LINE = "[win32] waveOutOpen: the executable provides no hos_posix_audio_open"
 
 MODULE = r'''
 #include <windows.h>
@@ -22,6 +24,7 @@ MODULE = r'''
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 /* ACTUAL */
@@ -91,6 +94,8 @@ int main(int argc, char** argv) {
 #else
     check(result == MMSYSERR_ERROR && calls == 0 && wave == (HWAVEOUT)(uintptr_t)0x1234,
           "missing executable provider used a renderer-local lookalike");
+    /* A second open fails the same way; the missing service is named once, on the first (run_checks counts the line) */
+    check(open_wave(&wave, 0, &format, 0, 0, 0) == MMSYSERR_ERROR && calls == 0, "second open without a provider");
 #endif
     check(dlclose(module) == 0, "fixture module close");
     puts("PASS: strict Mach-O waveOut service, executable-only resolution, callback ABI and failure result; no SDL/audio opened");
@@ -151,6 +156,11 @@ def run_checks(args, out):
                 print("EXIT:", result.returncode, flush=True)
                 if result.returncode:
                     return result.returncode
+                # (the missing service is named once per process, not at every open; and never when it is there)
+                named = result.stdout.count(MISSING_LINE)
+                if named != (1 if label == "run-missing" else 0):
+                    print("FAIL: %s named the missing audio service %d times" % (label, named), flush=True)
+                    return 1
         return 0
     finally:
         (out / "manifest.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")

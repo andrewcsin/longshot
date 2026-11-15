@@ -96,9 +96,9 @@ def check_source(fails):
     # (every dispatch left out is named: no bare SKIP_HERE in dispatch, the still-compiling one named too)
     if "SKIP_HERE()" in d:
         fails.append("dispatch: a SKIP_HERE() not named through SKIP_DISPATCH")
-    if d.count("SKIP_DISPATCH(") < 8:   # (main's dispatch; the segmented binding's five come with it)
-        fails.append("dispatch: %d dispatches left out are named (expected 8 or more)" % d.count("SKIP_DISPATCH("))
-    if "if (skip_log_on())\n                skip_named(p.key, compute_retry_pending(p) ?" not in d:
+    if d.count("SKIP_DISPATCH(") < 13:   # (main's dispatch's eight and the segmented binding's five)
+        fails.append("dispatch: %d dispatches left out are named (expected 13 or more)" % d.count("SKIP_DISPATCH("))
+    if "if (skip_log_on())\n                skip_named(plain.key, compute_retry_pending(plain) ?" not in d:
         fails.append("dispatch: one left out while its pipeline compiles is not named, or named with the log off")
     # (off, nothing of it is worked out: every skip_named behind skip_log_on(), which is RX_VK_SKIP_LOG)
     if 'static const bool on = env_on("RX_VK_SKIP_LOG");\n    return on;' not in part("bool skip_log_on() {"):

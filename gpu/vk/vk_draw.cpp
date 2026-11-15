@@ -12096,12 +12096,12 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     if (seg_variants_on()) {
         bool refused = false;
         const SegSig sig = seg_sig_of(s, plain, &refused);
-        if (refused) SKIP_HERE();
+        if (refused) SKIP_DISPATCH(plain.key, "its descriptors were refused as segments (SegBind)");
         if (sig.hash != 0) {
             const Program* sp = program_segmented(s, plain, sig, types);
             if (!sp) {
                 seg_variant_lost(plain, sig);
-                SKIP_HERE();
+                SKIP_DISPATCH(plain.key, "its segmented variant was not made (SegBind)");
             }
             seg = const_cast<Program*>(sp);
             ParLock lk;
@@ -12114,7 +12114,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                     seg_variant_lost(plain, sig);
                 }
             }
-            if (seg->failed) SKIP_HERE();
+            if (seg->failed) SKIP_DISPATCH(plain.key, "its segmented variant failed (SegBind)");
         }
     }
     Program& p = seg ? *seg : plain;
@@ -12123,14 +12123,14 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     grid_patch_want = indirect && !no_grid_patch, grid_patch_at = UINT64_MAX;
     build_descriptors(s, p);
     grid_patch_want = false;
-    if (seg_build().lost) SKIP_HERE();   // (SegBind: a piece array or a gather it needs could not be made: seg_lost)
+    if (seg_build().lost) SKIP_DISPATCH(p.key, "a segment's piece array or gather was not made (SegBind)");   // (SegBind: a piece array or a gather it needs could not be made: seg_lost)
     SegArenaRef seg_args;   // (SegBind: an indirect grid across a segment's cut, gathered into the arena with the uniform buffers)
     if (indirect && gpu_span_any() && gpu_span_pieces(indirect, 12) > 1 && !gpu_buffer_bind(indirect, 12, false)) {
         const SpanRef sp = gpu_span_bind(indirect, 12, false);
         seg_args = sp ? seg_arena_take(12, 4) : SegArenaRef{};
         if (!seg_args) {
             seg_lost("an indirect dispatch's grid across a segment's cut not gathered (not bound, or no arena room)", p.key, indirect, 12);
-            SKIP_HERE();
+            SKIP_DISPATCH(p.key, "its indirect grid across a segment's cut was not gathered (SegBind)");
         }
         seg_build().pending.push_back({sp, seg_args});
     }

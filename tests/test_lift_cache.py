@@ -110,6 +110,7 @@ def main():
     check_compile_only()
     check_key_after_lift()
     check_lift_env()
+    check_hot_list_override()
     print("ok: the lift key follows the game, the tools (the modules the lift imports), the hot list, the chunks and the settings")
 
 
@@ -192,7 +193,10 @@ def check_lift_sources():
 def check_lift_env():
     """The key hashes the variables whose values change the lifted C (make_game.py LIFT_ENV_PREFIXES, LIFT_ENV_NAMES), not the
     paths of what it reads by content (LIFT_PATH_ENV), nor the renderer's switches or RX_RELEASE, which the lift does not read;
-    and every variable the lift's sources read is one of these, or in LIFT_ENV_NOT_OUTPUT with why it changes nothing"""
+    and every variable the lift's sources read is one of these, or in LIFT_ENV_NOT_OUTPUT with why it changes nothing.
+    The scan for those reads sees a name written out where it is read: os.environ["X"], os.environ.get("X"), getenv("X"),
+    env_on("X") and env_int("X"). A read through an alias (e = os.environ; e.get("X")) or of a name built at run time slips past
+    it (HumanBean on #22): a variable read that way has to be added to the lists by hand"""
     import re
     with tempfile.TemporaryDirectory(prefix="longshot-lift-env-") as d:
         d = Path(d)
@@ -226,6 +230,42 @@ def check_lift_env():
                      and n not in make_game.LIFT_PATH_ENV and n not in make_game.LIFT_ENV_NOT_OUTPUT)
     check("every variable the lift's sources read is in the key, a path hashed by content, or in LIFT_ENV_NOT_OUTPUT "
           "(not yet: %s)" % ", ".join(unknown), not unknown)
+
+
+def check_hot_list_override():
+    """(HumanBean on #22) A64_HOT_FUNCS is a path the key leaves out: the build sets it to <work>/hot_funcs.txt, whose contents
+    the key holds. With no <work>/hot_funcs.txt, a developer's own list named in the shell is what the lift reads, so the key holds
+    its contents, or its path when the file is not there; with the build's own list, that one is read and the shell's is not"""
+    with tempfile.TemporaryDirectory(prefix="longshot-hot-list-") as d:
+        d = Path(d)
+        (d / "exefs").mkdir()
+        (d / "work" / "image").mkdir(parents=True)
+        (d / "elsewhere").mkdir()
+        (d / "exefs" / "main").write_bytes(b"NSO0 one")
+        mine, same, other = d / "mine.txt", d / "elsewhere" / "same.txt", d / "other.txt"
+        for path, text in ((mine, "f_80000000\n"), (same, "f_80000000\n"), (other, "f_80000040\n")):
+            path.write_text(text)
+        exefs, work, out = str(d / "exefs"), str(d / "work"), str(d / "out")
+        env = {"A64_HOT_CHUNK": "1", "OOT_WORK": work}   # (no <work>/hot_funcs.txt: the build sets no A64_HOT_FUNCS)
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("A64_", "OOT_", "RX_", "SUYU_"))}
+
+        def key(hot, share=False, given=env):
+            with mock.patch.dict(os.environ, {"A64_HOT_FUNCS": str(hot)} if hot else {}):
+                return make_game.lift_share_key(exefs, work, out, given) if share else make_game.lift_key(exefs, work, given)
+        with mock.patch.dict(os.environ, clean, clear=True):
+            none, k_mine, share_mine = key(None), key(mine), key(mine, share=True)
+            check("a hot list named in the shell changes the key", k_mine != none)
+            check("...by its contents: the same list elsewhere gives the same key", key(same) == k_mine)
+            check("...and another list another key", key(other) != k_mine)
+            check("a hot list named in the shell that is not there: its path is in the key",
+                  key(d / "gone.txt") not in (none, key(d / "gone2.txt")))
+            mine.write_text("f_80000040\n")
+            check("an edit to the shell's hot list changes the key", key(mine) != k_mine)
+            check("...and the share key", key(mine, share=True) != share_mine)
+            (d / "work" / "hot_funcs.txt").write_text("f_80000000\n")
+            built = dict(env, A64_HOT_FUNCS=str(d / "work" / "hot_funcs.txt"))
+            check("with the build's own hot list, the shell's is not the one read and does not change the key",
+                  key(other, given=built) == key(None, given=built))
 
 
 def check_compile_only():

@@ -74,7 +74,7 @@ def check_source(draw):
             raise SystemExit(f"{name} applies to a shader still translating: that wait stays as it is "
                              "(https://github.com/NotRexed/Hookshot/pull/1573)")
     pipe = between(body, "    if (!pe->ready.load(std::memory_order_acquire)) {", "\n    if (use.on) use.pipeline_made(")
-    for name in ("quick_pipeline(*pe, p, s, at, topo, !may_skip)", "pipe_wait_budget_ms()", "jobs_hurry(pe->ready)",
+    for name in ("quick_pipeline(*pe, plain, s, at, topo, !may_skip)", "pipe_wait_budget_ms()", "jobs_hurry(pe->ready)",
                  "wait_for(pe->ready)"):
         if name not in pipe:
             raise SystemExit(f"draw()'s pipeline wait lacks {name}")

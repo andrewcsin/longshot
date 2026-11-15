@@ -4,9 +4,10 @@ The two packing functions (draw_key.h, which vk_draw.cpp includes) are run: ever
 do not overlap, and counts that do not fit give the "not counted" word, never another count's. The source is then read
 for the rules the build keeps: the kept word is used only when it is not ~0, the counts are kept only for a program
 that is ready (its stages are final), and the reserve that keeps the writes' pointers stable is made from the counts
-either way.
+either way. (SegBind) A segmented variant's storage and texel buffer counts are its piece counts (seg_layout_count, the same
+as ensure_layout's descriptorCount: tests/test_seg_bind.py runs it); constant buffers, textures and images count as before.
 
-python -I -B tests/test_desc_counts.py [--cxx g++] [--headers <Vulkan headers>]
+python -I -B tests/test_desc_counts.py [--cxx g++] [--headers <Vulkan headers>] [--source <tree>]
 """
 import argparse
 import subprocess
@@ -61,20 +62,34 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="g++")
     p.add_argument("--headers", type=Path, help="the Vulkan headers, where the compiler does not find them itself")
+    p.add_argument("--source", type=Path, default=ROOT)
     a = p.parse_args()
-    src = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
+    tree = a.source.resolve()
+    src = (tree / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
     build = block(src, "void build_descriptors(const NvnState& s, const Program& p) {")
     for needle, why in (
         ("if (kept != ~0ull) {", "the kept word is used only when the program has one"),
         ("p.ready.load(std::memory_order_acquire)", "the counts are kept only for a program that is ready"),
         ("if (packed != ~0ull) p.desc_counts.store(", "counts that do not fit are not kept"),
         ("out.bufs.reserve(nbuf), out.imgs.reserve(nimg), out.views.reserve(nview);", "the reserve is made from the counts"),
+        ("for (const auto& d : st.info.constant_buffer_descriptors) nbuf += d.count;", "constant buffers count as before"),
+        ("for (const auto& d : st.info.storage_buffers_descriptors) nbuf += seg_layout_count(p, &d, d.count);",
+         "storage buffers count a segmented variant's pieces"),
+        ("for (const auto& d : st.info.texture_buffer_descriptors) nview += seg_layout_count(p, &d, d.count);",
+         "uniform texel buffers count a segmented variant's pieces"),
+        ("for (const auto& d : st.info.image_buffer_descriptors) nview += seg_layout_count(p, &d, d.count);",
+         "storage texel buffers count a segmented variant's pieces"),
+        ("for (const auto& d : st.info.texture_descriptors) nimg += d.count;", "textures count as before"),
+        ("for (const auto& d : st.info.image_descriptors) nimg += d.count;", "images count as before"),
     ):
         if needle not in build:
             raise SystemExit("build_descriptors: " + why + " (not found: " + needle + ")")
     if "dw()." in build:
         raise SystemExit("build_descriptors asks for the thread's writer again (dw().): it has it in `out`")
-    header = (ROOT / "gpu" / "vk" / "vk_shader.h").read_text(encoding="utf-8")
+    layout = block(src, "void ensure_layout(Program& p) {")
+    if "const uint32_t count = seg_layout_count(p, &d, d.count);" not in layout or "total += count;" not in layout:
+        raise SystemExit("ensure_layout: descriptorCount is not the piece count build_descriptors counts (seg_layout_count)")
+    header = (tree / "gpu" / "vk" / "vk_shader.h").read_text(encoding="utf-8")
     if "mutable std::atomic<uint64_t> desc_counts{~0ull};" not in header:
         raise SystemExit("vk_shader.h: Program::desc_counts must start as ~0 (not counted)")
     # (the functions run below are draw_key.h's, which vk_draw.cpp includes: they were cut out of vk_draw.cpp by their text)

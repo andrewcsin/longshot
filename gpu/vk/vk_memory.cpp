@@ -7133,7 +7133,6 @@ SpanRef gpu_span_bind(uint64_t gpu, uint64_t size, bool written) {
     }
     // (each piece's device address, from the pool its binding is of: gpu_buffer_bind returns none, its consumers bind by buffer)
     if (r && dev.vk12.bufferDeviceAddress) {
-        ParLock plk;   // (before pools_mu, always)
         std::lock_guard lk(pools_mu);
         for (uint32_t i = 0; i < r.count; i++) {
             SpanPiece& q = i < SpanRef::kInline ? r.inline_piece[i] : r.more[i - SpanRef::kInline];

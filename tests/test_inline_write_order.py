@@ -68,6 +68,12 @@ BufferRef stream_copy(const void* src, uint64_t n) {
     return {stream, at};
 }
 void guest_cpu_write(uint64_t, const void*, uint64_t) { ++fallbacks; }
+// (SegXfer's span path in gpu_write, macOS: a chunk across a segment's cut, written per piece. No domain here, as off macOS:
+// gpu_span_any() is false and the path is never taken)
+struct SpanRef {};
+bool gpu_span_any() { return false; }
+SpanRef gpu_span_bind(uint64_t, uint64_t, bool) { return {}; }
+bool gpu_write_pieces(VkCommandBuffer, const SpanRef&, const uint8_t*) { return false; }
 }
 namespace mkwvk::rec {   // (the recorder's packers, which vk_work.h's wrappers call after their count: the spy)
 void rx_vkCmdPipelineBarrier2(VkCommandBuffer cmd, const VkDependencyInfo* d) {

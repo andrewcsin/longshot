@@ -85,6 +85,9 @@ std::unordered_map<int,int>& handle_hits() { static std::unordered_map<int,int> 
 struct BankCache { uint64_t at=0; };
 std::array<std::array<BankCache,2>,2>& bank_cache() { static std::array<std::array<BankCache,2>,2> b;return b; }
 void make_dummies() {}
+std::atomic<uint64_t> seg_arena_made{0};   // (SegBind's arena bytes and null_storage: the arena is never taken here)
+void null_storage_make() {}
+void make_stand_ins() {}
 /* BEGIN */
 struct Use { BufferRef ref;std::vector<uint8_t> expected; };
 std::vector<Use> pending;

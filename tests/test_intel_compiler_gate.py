@@ -100,10 +100,10 @@ def main():
     need("gate_busy = true;" in busy, "a quick pipeline cannot distinguish a busy Intel gate from a cache miss")
     # (a dispatch's module, for a program read without its code: made on the replay thread when the gate is free, so a
     # prepared pipeline is had at once, and left to the worker, not waited for, while a worker holds it. Its code is looked
-    # at under the cache's lock once the CAS is won, not before)
+    # at under the cache's lock once the CAS is won, not before. SegBind: the program before the seam is `plain`)
     dispatch = draw[draw.index("bool on_worker = false;"):]
     dispatch = dispatch[:dispatch.index("if (serial) jobs_push_serial(std::move(build)")]
-    need("(program_cache_complete_ask(p, &on_worker) || on_worker ||" in dispatch and "if (!program_cache_complete(q))" in dispatch,
+    need("(program_cache_complete_ask(plain, &on_worker) || on_worker ||" in dispatch and "if (!program_cache_complete(q))" in dispatch,
          "on Intel a dispatch waits for the gate to make its module on the replay thread")
     need("code_words" not in dispatch, "the dispatch reads a program's code_words before its CAS is won")
     need("if (on_worker) intel_gate_busy();" in dispatch, "a dispatch's module left to the worker is not counted")

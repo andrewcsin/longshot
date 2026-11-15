@@ -72,6 +72,7 @@
 #include "hidden_mesh.h"
 #include "pre_bloom.h"
 #include "temporal_jitter.h"
+#include "span_xfer.h"   // (SegXfer: a skinned draw's reads across a segment's cut, per piece)
 #include "upscaler_rows.h"
 #include "vk_dlss.h"
 #include "vk_dlssg.h"   // (NVIDIA DLSS Frame Generation: the chain's depth and motion are its inputs; the Upscaler row as it runs)
@@ -719,6 +720,39 @@ bool pose_read_at_draw(const State& s, const State::Skin& k, bool staged) {
     return k.pose != State::Skin::kNoPose && staged && (size_t)k.pose + 16 + (size_t)k.nbones * 48 <= s.pose_bytes.size();
 }
 
+// ---- (longshot) SegXfer: a skinned draw's reads across a segment's cut (docs/segmented-binding.md). gpu_buffer_bind returns such
+// a range empty; actor_motion's failure branches bind it piece by piece (gpu_span_bind, after the dispatch's admission, which
+// demanded it: temporal_actor_demands). Only where a domain exists (gpu_span_any: macOS) ----
+/// A refused read (no room in the recording's arena): logged at error level and counted (the first 16, then every 1000th); the
+/// draw is skipped, as one whose buffers are not bound
+std::atomic<int64_t> st_seg_xfer_refused{0};
+void seg_xfer_refused(const char* what, uint64_t gpu, uint64_t size, const char* why) {
+    const int64_t n = ++st_seg_xfer_refused;
+    if (n <= 16 || n % 1000 == 0)
+        logf_at(log_error, "vk: %s of %#llx+%#llx across a segment's cut: %s: skipped (%lld so far)", what, (unsigned long long)gpu,
+                (unsigned long long)size, why, (long long)n);
+}
+/// The pose's bytes of s (its bones, or its origin) into the pose buffer at at: one copy per piece, in order
+void pose_pieces(VkCommandBuffer cmd, const SpanRef& s, VkBuffer pose, uint64_t at) {
+    span_xfer::split(s, 0, s.size, [&](uint32_t, const SpanPiece& q, uint64_t offset, uint64_t from, uint64_t bytes) {
+        const VkBufferCopy c{offset, at + from, bytes};
+        vkCmdCopyBuffer(cmd, q.buffer, pose, 1, &c);
+    });
+}
+/// A skinned draw's vertices or indices across a cut: gathered into the recording's arena (outside any pass: the actor's opens
+/// after the poses' barrier, which orders this copy before its vertex shader), and the address they are read at there. 0 (the
+/// draw is skipped): no pieces (a piece in no live import), or no room in the arena (refused, loudly)
+uint64_t actor_gather(VkCommandBuffer cmd, const SpanRef& s, const char* what) {
+    if (!s.count) return 0;
+    const SegArenaRef r = seg_arena_take(s.size, 16);
+    if (!r || !r.address) {
+        seg_xfer_refused(what, s.guest, s.size, r ? "the arena has no device address" : "no room in the arena");
+        return 0;
+    }
+    seg_gather(cmd, s, r, 0);
+    return r.address;
+}
+
 /// The skinned draws into the scene (cam's depth) with a pose of the frame before (the engine's last), drawn into the motion
 /// image over the camera's motion. Each one's pose (bones and origin), as its draw read it (temporal_note_skinned_draw),
 /// else copied on the GPU from where the game has it, goes into this frame's pose buffer, for this frame and the next.
@@ -841,13 +875,28 @@ int actor_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, ui
             // (this frame's pose, from where the game has it now: its bones, then its origin at the object's 0x40)
             const BufferRef bones = gpu_buffer_bind(reads.gpu[0], reads.size[0], false);
             const BufferRef origin = gpu_buffer_bind(reads.gpu[1], reads.size[1], false);
-            if (!bones || !origin) {
-                s.actor_skipped++;
-                continue;
+            if (!bones || !origin) {   // (longshot, SegXfer: one across a segment's cut is copied piece by piece, the other whole)
+                bool copied = false;
+                if (gpu_span_any()) {
+                    const SpanRef b = bones ? span_xfer::whole<SpanRef>(bones, reads.gpu[0], reads.size[0])
+                                            : gpu_span_bind(reads.gpu[0], reads.size[0], false);
+                    const SpanRef o = origin ? span_xfer::whole<SpanRef>(origin, reads.gpu[1], reads.size[1])
+                                             : gpu_span_bind(reads.gpu[1], reads.size[1], false);
+                    if (b.count && o.count) {
+                        pose_pieces(cmd, o, here.buffer, at);
+                        pose_pieces(cmd, b, here.buffer, at + 16);
+                        copied = true;
+                    }
+                }
+                if (!copied) {
+                    s.actor_skipped++;
+                    continue;
+                }
+            } else {
+                const VkBufferCopy c0{origin.offset, at, 12}, c1{bones.offset, at + 16, (uint64_t)k.nbones * 48};
+                vkCmdCopyBuffer(cmd, origin.buffer, here.buffer, 1, &c0);
+                vkCmdCopyBuffer(cmd, bones.buffer, here.buffer, 1, &c1);
             }
-            const VkBufferCopy c0{origin.offset, at, 12}, c1{bones.offset, at + 16, (uint64_t)k.nbones * 48};
-            vkCmdCopyBuffer(cmd, origin.buffer, here.buffer, 1, &c0);
-            vkCmdCopyBuffer(cmd, bones.buffer, here.buffer, 1, &c1);
             s.poses_copied++;
         }
         State::Pose& kept = s.poses[k.key];
@@ -868,8 +917,16 @@ int actor_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, ui
             continue;
         }
         // (the vertices and indices where the game has them: its buffers as this recording binds them)
-        const uint64_t va = device_address(gpu_buffer_bind(reads.gpu[2], reads.size[2], false));
-        const uint64_t ia = device_address(gpu_buffer_bind(reads.gpu[3], reads.size[3], false));
+        const BufferRef vb = gpu_buffer_bind(reads.gpu[2], reads.size[2], false);
+        uint64_t va = device_address(vb);
+        const BufferRef ib = gpu_buffer_bind(reads.gpu[3], reads.size[3], false);
+        uint64_t ia = device_address(ib);
+        // (longshot, SegXfer) either across a segment's cut: gathered into the recording's arena, and read there by address
+        if ((!vb || !ib) && gpu_span_any() && k.k.count > 0 && k.k.itype >= 0 && k.k.itype <= 2) {
+            if (!vb && reads.size[2] && !(reads.gpu[2] & 3))   // (a vertex buffer not 4-aligned is skipped, bound whole or not)
+                va = actor_gather(cmd, gpu_span_bind(reads.gpu[2], reads.size[2], false), "a skinned draw's vertices");
+            if (!ib && reads.size[3]) ia = actor_gather(cmd, gpu_span_bind(reads.gpu[3], reads.size[3], false), "a skinned draw's indices");
+        }
         if (!va || !ia || va % 4 || k.k.count <= 0 || k.k.itype < 0 || k.k.itype > 2) {
             s.actor_skipped++;
             continue;

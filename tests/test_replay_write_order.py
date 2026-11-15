@@ -53,6 +53,7 @@ PREFIX = r'''
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -61,6 +62,21 @@ PREFIX = r'''
 namespace mkwvk {
 enum { NOP_CLEAR_BUF = 1 };
 @@BUFFERREF@@;
+
+// ---- SegXfer's span path (gpu_write's chunks and NOP_CLEAR_BUF's fills across a segment's cut, macOS): no domain here, as off
+// macOS, so gpu_span_any() is false and neither path is ever taken. The pieces themselves are tests/test_seg_xfer.py's ----
+struct SpanRef {
+    uint32_t count = 0;
+    const struct SpanPiece* at(uint32_t) const { return nullptr; }
+};
+struct SpanPiece {};
+bool gpu_span_any() { return false; }
+SpanRef gpu_span_bind(uint64_t, uint64_t, bool) { return {}; }
+bool gpu_write_pieces(VkCommandBuffer, const SpanRef&, const uint8_t*) { return false; }
+void fill_pieces(VkCommandBuffer, const SpanRef&, uint32_t) {}
+namespace span_xfer {
+inline bool aligned(const SpanRef&, uint64_t) { return false; }
+}   // namespace span_xfer
 
 // ---- guest memory, imported in place: game pools 0 and 1 adjacent, a gap, pool 2, and pool 3 whose import fails ----
 constexpr uint64_t kSize = 0x50000, kVirt = 1ull << 41;

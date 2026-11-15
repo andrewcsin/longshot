@@ -67,7 +67,7 @@ def guard_code(text):
 def batch_code(text):
     """draw()'s mesh fallback task batches: one draw of the game's as several"""
     return block(block(text, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {"),
-                 "if (p.fallback_task && !d.indirect) {")
+                 "if (plain.fallback_task && !d.indirect) {")
 
 
 COMMON = r'''
@@ -230,7 +230,7 @@ VkCommandBuffer replay_handoff_cmd(VkCommandBuffer c) { return ++handoff_asks, c
 enum Path { kDraws, kReturnsEarly, kVertexMissing } path = kDraws;
 uint64_t samples_each = 0;
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
-    Program& p = prog;
+    Program& plain = prog;   // (draw()'s name for the bound state's program before its seam: SegBind)
     (void)s;
 ''' + "%BATCH%" + r'''
     OccGuard occ(cmd, d);

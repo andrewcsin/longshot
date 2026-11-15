@@ -408,7 +408,7 @@ struct SpanRef {
 /// (C0) Whether any segmented domain is live: a relaxed atomic count of SegMem's domains (vk_memory.cpp seg_domains), stored where
 /// the domain set changes (seg_commit: in an admission, on the replay thread, never while a parallel replay's workers run). The
 /// common path's only per-operation cost: every consumer tests it before it asks gpu_span_pieces / gpu_span_layout (which take
-/// ParLock and pools_mu) or takes any span path. False: no domain exists, so no range is across a cut; gpu_span_pieces would say 1,
+/// pools_mu) or takes any span path. False: no domain exists, so no range is across a cut; gpu_span_pieces would say 1,
 /// gpu_span_layout false, and gpu_span / gpu_span_bind would be the single binding, so the consumer goes on exactly as before
 /// SegMem. Always false off alias isolation (memory_admission_on(): Windows, Linux): nothing new runs there. True is conservative:
 /// some domain exists, not that this range is in one. Exact for the operation being recorded: the count changes only in an
@@ -423,7 +423,7 @@ bool gpu_span_any();
 /// gpu_buffer_bind takes it (a virtual pool's address is translated first). Only from a consumer's failure branch (above). Each
 /// piece's address is its buffer's (the import's, or the mirror's when the binding is the mirror) plus offset, 0 only where
 /// bufferDeviceAddress is off. Empty (count 0): a piece is in no live import (not admitted), and nothing of the view is bound: the
-/// consumer reports it as it reports gpu_buffer_bind's empty result. Any recording thread; takes ParLock and pools_mu itself (per
+/// consumer reports it as it reports gpu_buffer_bind's empty result. Any recording thread; takes pools_mu itself (per
 /// piece, and once more for the addresses), so never under pools_mu
 SpanRef gpu_span_bind(uint64_t gpu, uint64_t size, bool written);
 /// (C0) gpu_buffer's flavour of gpu_span_bind, for the readers that take guest memory through gpu_buffer, not gpu_buffer_bind

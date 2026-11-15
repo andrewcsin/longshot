@@ -2,7 +2,9 @@
 
 A program change pushes every write, and the next draws of it push the writes that changed. The old bookkeeping was a vector of
 vectors resized to each program's writes, so a program with more writes than the one before it grew new vectors word by word.
-python -I -B tests/test_push_state.py [--cxx g++] [--headers <Vulkan headers>]
+(SegBind) A program's push range is kPushSize plus its presence words (NullShader's, at PRESENCE_PUSH_OFFSET = kPushSize; 0 off
+Apple), and a program with presence words always pushes (TexelDesc's push_constants writes them each draw).
+python -I -B tests/test_push_state.py [--cxx g++] [--headers <Vulkan headers>] [--source <tree>]
 """
 import argparse
 import subprocess
@@ -21,15 +23,25 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="g++")
     p.add_argument("--headers", type=Path, help="the Vulkan headers, where the compiler does not find them itself")
+    p.add_argument("--source", type=Path, default=ROOT)
     a = p.parse_args()
-    source = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
+    tree = a.source.resolve()
+    source = (tree / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
     # (the functions run below are draw_key.h's, which vk_draw.cpp includes: they were cut out of vk_draw.cpp by their text)
-    key = (ROOT / "gpu" / "vk" / "draw_key.h").read_text(encoding="utf-8")
+    key = (tree / "gpu" / "vk" / "draw_key.h").read_text(encoding="utf-8")
     if '#include "draw_key.h"' not in source:
         raise SystemExit("vk_draw.cpp does not include draw_key.h: what runs below is not what a draw runs")
     for fn in ("void words_append(", "int words_same_store("):
         if fn in source or fn not in key:
             raise SystemExit("draw_key.h is not the one place that defines " + fn)
+    # (SegBind: the push range carries the presence words, and a program with them always pushes)
+    layout = block(source, "void ensure_layout(Program& p) {")
+    if "const VkPushConstantRange range{stages, 0, kPushSize + 4u * p.presence_words};" not in layout:
+        raise SystemExit("ensure_layout: the push range is not kPushSize + 4 * presence_words")
+    if "if (p.presence_words) p.uses_push = true;" not in layout:
+        raise SystemExit("ensure_layout: a program with presence words does not always push")
+    if "constexpr uint32_t kPushSize = Shader::Backend::SPIRV::MESH_FALLBACK_PUSH_END;" not in source:
+        raise SystemExit("kPushSize is not the emitter's MESH_FALLBACK_PUSH_END (= PRESENCE_PUSH_OFFSET)")
     bind = block(source, "bool bind_descriptors(")
     full = bind[: bind.index("static thread_local std::vector<VkWriteDescriptorSet> changed")]
     if "ps.words.clear(), ps.at.clear()" not in full or "ps.n = wr.writes.size()" not in full:

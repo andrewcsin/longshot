@@ -29,7 +29,8 @@ FIXTURE = r"""
 @QUICK_PIPE_H@
 #define PROF_EXACT() ((void)0)
 #define PROF_HOT(x) ((void)0)
-#define SKIP_HERE() return
+int skips;   // (every SKIP_HERE: counted in vk_draw.cpp too)
+#define SKIP_HERE() do { ++skips; return; } while (0)
 using VkPipeline = int;
 struct Desc { bool is_written = false; };
 struct Info {
@@ -92,8 +93,26 @@ void publish() {
     current->stages.values = {Stage{}, shader_stage(effect)};
     current->ready.store(true, std::memory_order_release);
 }
+// (SegBind, after the seam: the draw's segmented variant, as seg_sig_of and program_segmented give it; mode 0: no descriptor in
+// pieces, 1: a variant, 2: one that does not translate)
+struct SegSig { uint64_t hash = 0; std::vector<int> entries; };
+int seg_mode, seg_waits, seg_lost_logs;
+Program seg_program;
+PipeEntry seg_pipe;
+bool seg_variants_on() { return true; }
+SegSig seg_sig_of(const NvnState&, const Program&, bool* refused) {
+    *refused = false;
+    SegSig sig;
+    if (seg_mode) sig.hash = 7, sig.entries = {1};
+    return sig;
+}
+const Program* program_segmented(const NvnState&, const Program&, const SegSig&, const unsigned char*) {
+    return seg_mode == 1 ? &seg_program : nullptr;
+}
+void seg_variant_lost(const Program&, const SegSig&) { ++seg_lost_logs; }
 bool jobs_wait(const std::atomic<bool>& ready) {
     if (&ready == &current->ready) { ++translation_waits; publish(); }
+    else if (&ready == &seg_pipe.ready) { ++seg_waits; seg_pipe.pipeline.store(3); seg_pipe.ready.store(true, std::memory_order_release); }
     else { ++pipeline_waits; pipe_entry.pipeline.store(1); pipe_entry.ready.store(true, std::memory_order_release); }
     return true;
 }
@@ -126,7 +145,9 @@ void exposure_note(NvnState&, const Program&) {}
 void ensure_layout(Program&) {}
 // These cases use non-fallback programs, whose topology stays unchanged.
 int pipeline_topology(const Program&, int drawn) { return drawn; }
-PipeEntry* graphics_pipeline(const Program&, NvnState&, const Targets&, int, const unsigned char*) { return &pipe_entry; }
+PipeEntry* graphics_pipeline(const Program& p, NvnState&, const Targets&, int, const unsigned char*) {
+    return &p == &seg_program ? &seg_pipe : &pipe_entry;
+}
 // (longshot: the operation's admission seam, vk_internal.h memory_admit, on as on macOS: counted, the buffers not modeled. A
 // draw admits its buffers once its pipeline is known and before it binds any, so exactly the draws that are drawn admit)
 struct BufferDemand { uint64_t gpu = 0, size = 0; int cls = 0; bool written = false; };
@@ -224,6 +245,24 @@ int main() {
         quick_case("memory writer, none quick: waits for the full build", 1, true, false, 100, false, 1, 1, true, 0, 1, 0);
         quick_case("untranslated: the translation waited out, then quick", 0, false, true, 100, false, 1, 1, false, 0, 0, 1);
     }
+    {   // (SegBind) after the seam: a draw whose descriptors need pieces draws with its segmented variant, whose pipeline is waited
+        // for (never the skip rule); one whose variant does not translate is left out once, counted and logged
+        const auto seg_case = [](const char* label, int mode, bool seg_hot, int want_draws, int want_seg_waits, int want_lost) {
+            seg_mode = mode, seg_waits = seg_lost_logs = skips = 0;
+            seg_pipe.ready.store(seg_hot), seg_pipe.pipeline.store(seg_hot ? 3 : 0);
+            scenario(0, true, true, true, true, false);   // (a skippable draw, translated, its plain pipeline ready)
+            const int before = failures;
+            check(draws == want_draws, label);
+            check(seg_waits == want_seg_waits, "the segmented variant's pipeline waited for, never left out by the skip rule");
+            check(seg_lost_logs == want_lost && skips == want_lost, "a variant that does not translate: exactly one counted, logged skip");
+            check(admissions == 1, "the draw admitted once, at its seam, before its variant is chosen");
+            std::printf("%s seg %s\n", failures == before ? "PASS" : "RED", label);
+            seg_mode = 0;
+        };
+        seg_case("segmented variant, its pipeline not built yet: waited for and drawn", 1, false, 1, 1, 0);
+        seg_case("segmented variant, its pipeline ready: drawn", 1, true, 1, 0, 0);
+        seg_case("segmented variant not translated: left out once", 2, false, 0, 0, 1);
+    }
     // (the switch's value: a typo is not read as 0)
     double v = 0;
     check(translate_wait::parse("8", v) && v == 8, "parse 8");
@@ -231,6 +270,49 @@ int main() {
     check(translate_wait::parse("-1", v) && v == -1, "parse -1");
     for (const char* bad : {"", "8ms", "off", "nan", "inf", " "}) check(!translate_wait::parse(bad, v), "parse rejects a non-number");
     std::printf("%d failures; fake CPU decision check only\n", failures);
+    return failures ? 1 : 0;
+}
+"""
+
+
+# (SegBind) draw()'s descriptor reuse, its same_desc statement cut out: never a set holding a gathered snapshot (a uniform buffer
+# across a segment's cut, read into the arena), nor one over pieces once gpu_bind_stamp() moved; otherwise as before
+SAME_DESC = r"""
+#include <cstdint>
+#include <cstdio>
+struct Program { bool fallback = false; };
+struct NvnState { uint64_t bind_gen = 1; };
+struct DescWriter { const Program* prog = nullptr; } writer;
+DescWriter& dw() { return writer; }
+bool last_desc_valid = true, last_desc_fp_on = false, last_desc_seg_gathered = false, last_desc_seg_pieces = false;
+const Program* last_desc_prog = nullptr;
+uint64_t last_desc_bind = 1, last_desc_ub = 0, last_desc_dgen = 0, last_desc_reg = 0, last_desc_seg_stamp = 0, stamp = 5;
+uint64_t gpu_bind_stamp() { return stamp; }
+bool desc_slots_kept(uint64_t) { return true; }
+bool reused(const Program& p, const NvnState& s) {
+    const bool no_reuse = false, slotgen = false;
+    const uint64_t ub_gen = 0, dgen = 0, reg_gen = 0;
+@SAME_DESC@
+    return same_desc;
+}
+int main() {
+    Program p;
+    NvnState s;
+    last_desc_prog = &p;
+    int failures = 0;
+    const auto check = [&](bool ok, const char* label) { if (!ok) ++failures, std::printf("FAIL %s\n", label); };
+    check(reused(p, s), "a set with nothing new is reused");
+    last_desc_seg_gathered = true;
+    check(!reused(p, s), "a set holding a gathered uniform buffer is never reused");
+    last_desc_seg_gathered = false, last_desc_seg_pieces = true, last_desc_seg_stamp = 5;
+    check(reused(p, s), "a set over pieces is reused while the bind stamp stays");
+    stamp = 6;
+    check(!reused(p, s), "a set over pieces is not reused once the bind stamp moved");
+    last_desc_seg_pieces = false;
+    check(reused(p, s), "a set over no piece does not care about the bind stamp");
+    s.bind_gen = 2;
+    check(!reused(p, s), "new bindings: built again, as before");
+    std::printf("%d failures; same_desc\n", failures);
     return failures ? 1 : 0;
 }
 """
@@ -263,6 +345,19 @@ def main():
         cpp.write_text(fixture, encoding="utf-8")
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Wno-unused-variable",
                         str(cpp), "-o", str(exe)], check=True, timeout=60)
+        try:   # (SegBind: the reuse rule)
+            at = src.index("    const bool same_desc = ", src.index("void draw(VkCommandBuffer"))
+            statement = src[at:src.index(";\n", at) + 2]
+        except ValueError:
+            raise SystemExit("draw()'s descriptor reuse changed; update this test's extraction anchors") from None
+        reuse_cpp, reuse_exe = Path(tmp) / "reuse.cpp", Path(tmp) / "reuse"
+        reuse_cpp.write_text(SAME_DESC.replace("@SAME_DESC@", statement), encoding="utf-8")
+        subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Wno-unused-variable", str(reuse_cpp), "-o", str(reuse_exe)],
+                       check=True, timeout=60)
+        reuse = subprocess.run([str(reuse_exe)], capture_output=True, text=True, timeout=10)
+        print(reuse.stdout.strip())
+        if reuse.returncode != 0 or "0 failures; same_desc" not in reuse.stdout:
+            raise SystemExit("draw()'s descriptor reuse keeps a gathered or stale piece set")
         failed = False
         for mode, wait in [(m, w) for m in (None, "0", "1", "2") for w in (None, "8", "0", "8ms")]:
             env = os.environ.copy()
@@ -275,6 +370,7 @@ def main():
             result = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=10)
             lines = result.stdout.splitlines()
             complete = "0 failures; fake CPU decision check only" in lines and sum(l.startswith("PASS kind") for l in lines) == 33
+            complete = complete and sum(l.startswith("PASS seg") for l in lines) == 3   # (SegBind's variants, every mode)
             if mode is None and wait is None:   # (the quick path's cases run here)
                 complete = complete and sum(l.startswith("PASS quick") for l in lines) == 7
             ok = result.returncode == 0 and complete
@@ -285,6 +381,8 @@ def main():
                 print("fixture failed or did not finish all 33 cases\n" + result.stdout + result.stderr)
         if failed:
             raise SystemExit(1)
+    print("PASS: segmented variants are waited for after the seam, one that does not translate is left out once and counted, and "
+          "a gathered or stale piece set is never reused (SegBind)")
     print("PASS: unknown translations are waited out by default; with RX_VK_TRANSLATE_WAIT_MS they wait within a frame's bound, "
           "then are left out on persistent targets (a bound of 0 counts no wait; a non-number is ignored); mode 0 waits them out; "
           "mode 2 restores their old skip; translated writers wait; hot draws do not scan stages")

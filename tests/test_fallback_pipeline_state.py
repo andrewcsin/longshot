@@ -198,6 +198,10 @@ void replay_vertex_binding(const Program& p, VkPipeline pl, const NvnState& s) {
     CmdBound& cb = bound_state;
     /* BIND_PIPELINE */
     if (p.mesh || p.fallback) return; // These draw paths return before ordinary vertex-buffer binding.
+    // (draw()'s SegBind pre-pass gathers, before the vertex block: none here; no stream of these draws lies across a segment's cut)
+    struct { VkBuffer buffer = VK_NULL_HANDLE; uint64_t offset = 0; explicit operator bool() const { return buffer != VK_NULL_HANDLE; } } seg_vb[16];
+    const uint64_t seg_vb_bytes[16]{};
+    const bool seg_vertex = false;
     /* BIND_VERTICES */
 }
 """

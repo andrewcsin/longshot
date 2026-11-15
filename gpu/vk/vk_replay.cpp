@@ -26,6 +26,7 @@
 #include <thread>
 #include <string>
 #include <map>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -54,6 +55,7 @@
 #include "vk_state.h"
 #include "vk_texture.h"
 #include "vk_xfer.h"
+#include "span_xfer.h"   // (SegXfer: the stream's writes, copies and fills of a range across a segment's cut, per piece)
 #include "vk_present_rect.h"
 #include "vk_present_trace.h"
 #include "colour_vision.h"
@@ -1354,6 +1356,36 @@ bool gpu_put(VkCommandBuffer cmd, const BufferRef& b, const uint8_t* d, uint64_t
     return true;
 }
 
+// ---- (longshot) SegXfer: the stream's writes, copies and fills of a range across a segment's cut (docs/segmented-binding.md).
+// gpu_buffer_bind returns such a range empty; the failure branch binds it piece by piece (gpu_span_bind, after the operation's
+// admission, which demanded the whole range) and records the command per piece, in place, in command order as one. Only where
+// a domain exists (gpu_span_any: macOS); everywhere else every path below is the one it was ----
+/// gpu_write's chunk across a cut: one vkCmdUpdateBuffer per piece of sp, in order, its bytes from d (cuts are multiples of
+/// 16 KiB, so the pieces of a 4-aligned chunk stay 4-aligned). False, nothing recorded: no pieces (a piece in no live import)
+/// or one not 4-aligned; gpu_write then writes the chunk on the CPU, as it does an unaligned or unbound one
+bool gpu_write_pieces(VkCommandBuffer cmd, const SpanRef& sp, const uint8_t* d) {
+    if (!span_xfer::aligned(sp, 4)) return false;
+    span_xfer::split(sp, 0, sp.size, [&](uint32_t, const SpanPiece& q, uint64_t offset, uint64_t from, uint64_t bytes) {
+        vkCmdUpdateBuffer(cmd, q.buffer, offset, bytes, d + from);
+    });
+    return true;
+}
+/// A buffer copy of size bytes between two spans (one side or both across a cut): regions wherever either side's piece ends,
+/// one vkCmdCopyBuffer per (source buffer, destination buffer) pair, in the order each pair is first met
+void copy_pieces(VkCommandBuffer cmd, const SpanRef& src, const SpanRef& dst, uint64_t size) {
+    std::vector<span_xfer::Region> rs;
+    span_xfer::regions(src, dst, size, rs);
+    span_xfer::groups<VkBufferCopy>(src, dst, rs, [&](VkBuffer a, VkBuffer b, const VkBufferCopy* c, uint32_t n) {
+        vkCmdCopyBuffer(cmd, a, b, n, c);
+    });
+}
+/// A buffer clear across a cut: one vkCmdFillBuffer per piece of sp (the caller checked every piece is 4-aligned)
+void fill_pieces(VkCommandBuffer cmd, const SpanRef& sp, uint32_t value) {
+    span_xfer::split(sp, 0, sp.size, [&](uint32_t, const SpanPiece& q, uint64_t offset, uint64_t, uint64_t bytes) {
+        vkCmdFillBuffer(cmd, q.buffer, offset, bytes, value);
+    });
+}
+
 /// A GPU-timeline write of guest memory (the stream's own writes: they reach memory in command order). (longshot) Every part an
 /// import holds goes on the GPU, an unaligned one too, one import at a time; only bytes no import holds are written on the CPU,
 /// at record time, which is exact outside every pool: no import there, so the GPU neither reads nor writes them. An unaligned
@@ -1363,7 +1395,11 @@ void gpu_write(VkCommandBuffer cmd, uint64_t gpu, const void* data, uint64_t n) 
     while (n) {
         uint64_t k = std::min<uint64_t>(n, 65536);
         const BufferRef b = gpu_piece_bind(gpu, k);
-        if (!b || !gpu_put(cmd, b, d, k)) guest_cpu_write(gpu, d, k);   // (no import, a failed one, or a full stream: on the CPU)
+        if (!b && !(k & 3) && gpu_span_any() && gpu_write_pieces(cmd, gpu_span_bind(gpu, k, true), d)) {
+            // (longshot, SegXfer: across a segment's cut, one update per piece)
+        } else if (!b || !gpu_put(cmd, b, d, k)) {
+            guest_cpu_write(gpu, d, k);   // (no import, a failed one, or a full stream: on the CPU)
+        }
         gpu += k, d += k, n -= k;
     }
 }
@@ -1895,6 +1931,14 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             }
             const auto c = payload<nvn_p_copy_bb>(a, avail);
             BufferRef src = gpu_buffer_bind(c.src, c.size, false), dst = gpu_buffer_bind(c.dst, c.size, true);
+            // (longshot, SegXfer) a side across a segment's cut is bound piece by piece, the other as its one piece, and the copy
+            // goes as regions between them; a side in no live import leaves both empty: on the CPU, as before
+            std::optional<SpanRef> sp, dp;
+            if ((!src || !dst) && gpu_span_any()) {
+                sp.emplace(src ? span_xfer::whole<SpanRef>(src, c.src, c.size) : gpu_span_bind(c.src, c.size, false));
+                dp.emplace(dst ? span_xfer::whole<SpanRef>(dst, c.dst, c.size) : gpu_span_bind(c.dst, c.size, true));
+                if (!sp->count || !dp->count) sp.reset(), dp.reset();
+            }
             {   // (RX_VK_WATCH_RANGE=<lo>:<hi>: buffer copies into it or out of it, 400 lines)
                 static const std::pair<uint64_t, uint64_t> range = [] {
                     unsigned long long lo = 0, hi = 0;
@@ -1906,8 +1950,8 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                                                   (c.src < range.second && c.src + c.size > range.first));
                 if (hit && logged++ < 400)
                     logf("vk: watch range buffer copy %#llx -> %#llx (%#llx bytes): source %s, destination %s", (unsigned long long)c.src,
-                         (unsigned long long)c.dst, (unsigned long long)c.size, src ? "bound" : "NOT bound",
-                         dst ? "bound" : "NOT bound (on the CPU)");
+                         (unsigned long long)c.dst, (unsigned long long)c.size, src ? "bound" : sp ? "bound in pieces" : "NOT bound",
+                         dst ? "bound" : dp ? "bound in pieces" : "NOT bound (on the CPU)");
             }
             end_pass(cmd);
             GprofSpan gp(cmd, "copy buffer->buffer (with its barriers)");
@@ -1916,6 +1960,10 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             if (src && dst) {
                 const VkBufferCopy r{src.offset, dst.offset, c.size};
                 vkCmdCopyBuffer(cmd, src.buffer, dst.buffer, 1, &r);
+                const uint64_t guest = host->gpu_guest(c.dst);
+                if (guest) memory_stamp_gpu(guest, c.size);
+            } else if (sp) {   // (longshot, SegXfer: across a cut, as regions between the pieces)
+                copy_pieces(cmd, *sp, *dp, c.size);
                 const uint64_t guest = host->gpu_guest(c.dst);
                 if (guest) memory_stamp_gpu(guest, c.size);
             } else {   // (outside the pools: on the CPU)
@@ -1944,11 +1992,26 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             if (c0.size) op_admit(cmd, {{c0.dst, c0.size, DemandClass::Gather, true}});
             const auto c = c0;
             if (!c.size) break;
+            // (longshot, SegXfer) a clear across a segment's cut: its pieces, one fill each, else gpu_fill's own parts (an
+            // unaligned clear's ends through the stream, several imports, the CPU's rest): everywhere without a domain, gpu_fill's
+            std::optional<SpanRef> dp;
+            if (gpu_span_any()) {
+                dp.emplace(gpu_span_bind(c.dst, c.size, true));
+                if (!dp->count || !span_xfer::aligned(*dp, 4)) dp.reset();
+            }
             end_pass(cmd);
             GprofSpan gp(cmd, "clear buffer (with its barriers)");
             gp.bytes = c.size;
             full_barrier(cmd);
-            const bool on_gpu = gpu_fill(cmd, c.dst, c.size, c.value, in_stream);
+            bool on_gpu = false;
+            if (dp) {
+                fill_pieces(cmd, *dp, c.value);
+                const uint64_t guest = host->gpu_guest(c.dst);
+                if (guest && !in_stream) memory_stamp_gpu(guest, c.size);
+                on_gpu = true;
+            } else {
+                on_gpu = gpu_fill(cmd, c.dst, c.size, c.value, in_stream);
+            }
             full_barrier(cmd);
             {   // (EvilOOT: RX_VK_WATCH_RANGE, the clears into it too)
                 unsigned long long lo = 0, hi = 0;
@@ -1957,7 +2020,8 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 static int logged;
                 if (hi && c.dst < hi && c.dst + c.size > lo && logged++ < 400)
                     logf("vk: watch range buffer clear %#llx (%#llx bytes) to %#x: %s", (unsigned long long)c.dst,
-                         (unsigned long long)c.size, (unsigned)c.value, on_gpu ? "on the GPU" : "NOT all on the GPU");
+                         (unsigned long long)c.size, (unsigned)c.value,
+                         on_gpu ? (dp ? "on the GPU in pieces" : "on the GPU") : "NOT all on the GPU");
             }
             break;
         }

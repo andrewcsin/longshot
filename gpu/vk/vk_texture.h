@@ -219,8 +219,42 @@ void texture_watch_prog(uint64_t prog);
 void texture_rendered(Texture* tex);
 /// The presents so far (the frame number textures are aged by)
 uint64_t texture_frame_no();
-/// A texel buffer view over guest memory (texture targets of NVN_TEXTURE_TARGET_BUFFER, and image buffers)
-VkBufferView texel_buffer_view(const nvn_tex* t, const nvn_view* v, bool storage);
+/// A texel buffer view over guest memory (texture targets of NVN_TEXTURE_TARGET_BUFFER, and image buffers), as plan says
+/// (texel_codec.h; vk_shader.h texel_plan for a count-1 descriptor, texel_plan_native for an array): a view of plan.view (the
+/// format's own, an alias, a typed access's declared format, or a carrier R8, R16 or R32 UINT) over the texture's bytes from t->gpu,
+/// keyed (format, offset, range) with its backing, so a carrier's and a native view of one backing coexist and
+/// release_texel_buffer_views takes both. Its range: whole texels, at most maxTexelBufferElements of the view's elements (elements
+/// of plan.element_bytes, else the bound format's bpb; a longer view binds whole only as pieces, texel_piece_views). plan.zero: a
+/// 16-byte view of plan.view over zeros (texel_zero_view), no binding. plan.view UNDEFINED, or nothing bound: VK_NULL_HANDLE (the
+/// caller binds the stand-in where null_dummies_on). Without texel codecs the plan is the format's own view and nothing changes
+VkBufferView texel_buffer_view(const nvn_tex* t, const nvn_view* v, bool storage, const texel_codec::Plan& plan);
+/// (TexelDesc) Whether the null descriptors' stand-ins are made and bound (null_dummies.h wanted): on Apple without nullDescriptor
+bool null_dummies_on();
+/// (TexelDesc) The texel stand-in of format f (null_dummies.h texel_zero_format gives it): a 16-byte view of f over zeros with both
+/// texel usages, cached for the run; the storage ones over other bytes than the uniform ones. VK_NULL_HANDLE where no stand-ins are
+/// made (null_dummies_on false: before, as with nullDescriptor) or f has none. Any recording thread
+VkBufferView texel_zero_view(VkFormat f, bool storage);
+/// (TexelDesc) The image and sampler stand-ins (null_dummies.h; reports/2026-11-14-null-descriptors-design.md 3.1, 3.6, 3.7), made
+/// once by null_dummies_make and read by vk_draw.cpp build_descriptors. VK_NULL_HANDLE where none is made (another device, or a
+/// combination the device lacks: logged at startup as an error)
+struct NullDummies {
+    static constexpr uint32_t kViewTypes = 7, kClasses = 3, kStorageFormats = 9;   // (null_dummies.h's: asserted there)
+    VkImageView sampled[kViewTypes][kClasses][2]{};   // [VkImageViewType][null_dummies::SampledClass][multisample]
+    VkImageView storage[kViewTypes][kStorageFormats]{};   // [VkImageViewType][null_dummies::storage_index]
+    VkSampler null_sampler = VK_NULL_HANDLE;           // (a stand-in element's: nearest, clamp to edge, LOD 0)
+    VkSampler null_compare_sampler = VK_NULL_HANDLE;   // (a depth stand-in's: the same, comparing NEVER: reads 0)
+    VkSampler default_sampler = VK_NULL_HANDLE;           // (a real view whose sampler could not be made: linear, repeat)
+    VkSampler default_compare_sampler = VK_NULL_HANDLE;   // (the same comparing LESS_OR_EQUAL)
+    bool made = false;
+    // (vk_draw.cpp make_dummies, main's #403) the generic 1x1 RGBA8 view of each VkImageViewType, made on every device without
+    // nullDescriptor whether or not the stand-ins above are: what build_descriptors binds where no stand-in is
+    VkImageView view[kViewTypes]{};
+};
+/// Makes them where null_dummies_on (once: true from then on; false where none are wanted): 1x1 zero images by kind and format,
+/// their views, the texel zero views and four samplers, each combination checked first with
+/// vkGetPhysicalDeviceImageFormatProperties, with one clear submit of its own waited for. A combination that cannot be made is
+/// logged as an error naming it. The replay thread, before the first recording (vk_draw.cpp make_stand_ins)
+bool null_dummies_make(NullDummies* out);
 /// (longshot) The guest bytes such a view covers, as texel_buffer_view binds them (from t->gpu, size bytes), its format and bytes per
 /// texel; false: no view. texel_buffer_view's, and the operation resolver's (vk_draw.cpp draw_demands)
 bool texel_buffer_extent(const nvn_tex* t, const nvn_view* v, VkFormat* f, uint32_t* bpb, uint64_t* size);

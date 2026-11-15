@@ -45,9 +45,10 @@
 
 namespace mkwvk {
 
-/// (longshot) The cache's own format: raise it with any change to what a record holds or how the file or its index is laid out
-constexpr uint32_t kProgramCacheFormat = 1;
-// (what a record holds as it lies in memory, as format 1 has it: a build that changes one stops here. Raise kProgramCacheFormat, then
+/// (longshot) The cache's own format: raise it with any change to what a record holds or how the file or its index is laid out.
+/// 2: a record's answers may hold texel buffer codecs (Program::Answer with desc | Program::kTexelAnswer, vk_shader.cpp texel_entries)
+constexpr uint32_t kProgramCacheFormat = 2;
+// (what a record holds as it lies in memory, as format 2 has it: a build that changes one stops here. Raise kProgramCacheFormat, then
 // change these to the new layout)
 static_assert(sizeof(Program::Answer) == 6 && offsetof(Program::Answer, stage) == 0 && offsetof(Program::Answer, desc) == 2 &&
               offsetof(Program::Answer, type) == 4 && offsetof(Program::Answer, image) == 5 &&
@@ -370,7 +371,9 @@ void program_cache_save(const Program& p, const std::vector<std::vector<uint32_t
     if (spirv.size() == p.stages.size())
         for (size_t k = 0; k < p.stages.size(); k++) p.stages[k].phis = fallback_size::spirv_phis(spirv[k].data(), spirv[k].size());
     disk_init();
-    if (!disk_on || spirv.size() != p.stages.size()) return;
+    // (longshot) a segmented variant (Program::seg) is made for one draw's memory layout, with the plain variant's descriptors in
+    // pieces: never kept, so the file holds plain variants only. Its phis above are still noted: the fallback's pipelines read them
+    if (!disk_on || spirv.size() != p.stages.size() || p.seg.hash != 0) return;
     std::vector<uint8_t> o;
     o.reserve(256 << 10);
     put_head(o, p);
@@ -866,8 +869,8 @@ std::vector<uint64_t> program_cache_keys(std::vector<Program*>* loaded) {
     for (const auto& a : at) keys.push_back(a.second);
     std::lock_guard lk(shader_mu);
     for (const auto& kv : programs)
-        for (const auto& p : kv.second)
-            if (p->ready.load(std::memory_order_acquire) && !p->failed && !p->compute) loaded->push_back(p.get());
+        for (const auto& p : kv.second)   // (longshot: not a segmented variant, which is no kept program's)
+            if (p->ready.load(std::memory_order_acquire) && !p->failed && !p->compute && p->seg.hash == 0) loaded->push_back(p.get());
     return keys;
 }
 

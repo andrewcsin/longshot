@@ -19,7 +19,16 @@
    fps); 4 steps a 60 fps frame would be 0 above 240. A moving platform (the stone one under the spikes in the Deku Tree)
    then slides out from under Link (issue 1798). While the step is under 1 the count is rounded up instead, so a solver step
    never covers more time than at 60 fps, give or take 10% (the frame time's jitter, so a steady rate keeps a steady count),
-   and it is at least 1 and never under the game's. A step of 1 or more (a frame slower than 60 fps) keeps the game's count. */
+   and it is at least 1 and never under the game's. A step of 1 or more (a frame slower than 60 fps) keeps the game's count.
+
+   A third place needs a whole frame rate: Gohma, the Deku Tree's boss. Above 60 fps she climbs into the walls and runs on
+   inside them (#312, Hookshot #1742; seen 2026-11-13 at a cap of 120). Her climb (the AI node ExecuteDungeonBossGohmaClimbProc,
+   its update f_826ba2b0) turns the distance to her next wall point into a velocity of 60 / step a frame, which her character
+   controller and the wall contacts do not follow at a step under 1. Until that is found and made to keep time, her fight
+   runs at 60: her climb and her turn node (ExecutePhysicsCctDungeonBossGohmaSetAngularVelocityToMoveTo, f_827a87e0) call
+   hos_oot_boss_hold each update, and while one did in the last OOT_BOSS_HOLD_NS the cap of the present is 60 (host/nn_vi.c
+   fps_refresh: the pacing, the game's limiter and its step follow, as when the row comes down to 60 in play, so every patch
+   above runs as at 60). A cap of 60 is left as it is. HOS_FPS_BOSS_HOLD=0: no hold. */
 #pragma once
 #include <math.h>
 #include <stdint.h>
@@ -74,6 +83,8 @@ static inline int oot_sound_gate(OotSoundGate *g, uint32_t phase, float step, in
 static inline uint32_t oot_sound_step(uint32_t step_bits, int timed) {
     return oot_sound_partial(oot_bits_float(step_bits), timed) ? 0x3f800000u : step_bits;
 }
+
+#define OOT_BOSS_HOLD_NS (20LL * 1000000000LL)   /* (after her last update: her fight's pauses, its cutscenes, kept at 60 too) */
 
 /* The solver's steps: game (the game's own count), scaled_bits (frame step * steps a 60 fps frame + 0.001, the float it cut),
    per_frame_bits (the steps of a 60 fps frame, a float) */

@@ -129,6 +129,10 @@ enum { FPS_UNCAPPED = 1000, FPS_MOVIE = 240 };   /* (FPS_MOVIE: the pacing while
    over MOVIE_STALE_NS is over: fps_refresh comes back to the game's cap, so play keeps the 60 the game asked for) */
 static volatile uint64_t movie_seen_at;
 static const int64_t MOVIE_STALE_NS = 250000000LL;   /* (a quarter second: three 60 fps frames of grace) */
+/* (issue #312: until when a boss's fight holds a cap above 60 at 60, ns, 0 before the first: Gohma's climb and turn nodes
+   stamp it each update (hos_oot_boss_hold, host/oot_high_fps.c; host/oot_high_fps.h has why) and fps_refresh watches it
+   at each present, as it does the movie's stamp) */
+extern volatile int64_t hos_fps_hold_until;
 static volatile int fps_now;   /* (the cap this present runs at, 0 before the first: fps_refresh) */
 static int fps_of(int want) { return want > 60 ? (want > FPS_UNCAPPED ? FPS_UNCAPPED : want) : 60; }
 static void fps_refresh(void) {
@@ -158,11 +162,16 @@ static void fps_refresh(void) {
         const uint64_t seen = __atomic_load_n(&movie_seen_at, __ATOMIC_RELAXED);
         if (seen && hos_now_ns() - (int64_t)seen < MOVIE_STALE_NS) v = FPS_MOVIE;
     }
+    /* (issue #312: a cap above 60 is 60 while Gohma's fight lasts. One decision a present, as for the movie: the limiter's
+       restore and the step below give the game its own limiter, rate and step back, as when the row comes down in play) */
+    const int held = row > 60 && hos_now_ns() < __atomic_load_n(&hos_fps_hold_until, __ATOMIC_RELAXED);
+    if (held) v = 60;
     const int was = fps_now;
     if (v == was) return;
     fps_now = v;
     if (v == FPS_MOVIE && row == 60) hos_log("vi: a movie is playing: the frame rate goes to %d for it (HOS_MOVIE_PACE=0 leaves it)", FPS_MOVIE);
     else if (was == FPS_MOVIE && row == 60) hos_log("vi: the movie is over: back to the game's frame rate cap 60");
+    else if (held) hos_log("vi: Gohma's fight: the frame rate cap is 60 while it lasts, %d after (HOS_FPS_BOSS_HOLD=0 leaves it)", row);
     else if (v == FPS_UNCAPPED) hos_log("vi: frame rate uncapped: pacing, the game's limiter and its time step follow the frames");
     else if (v > 60) hos_log("vi: frame rate cap %d: pacing, the game's limiter and its time step follow it", v);
     else if (was) hos_log("vi: frame rate cap 60: the game's own limiter and step");

@@ -568,6 +568,30 @@ SOLVER_NEW = SOLVER_OLD.replace(
 SOLVER_DECL = "extern uint32_t hos_oot_solver_steps(uint32_t game, uint32_t scaled_bits, uint32_t per_frame_bits);\n"
 
 
+# Gohma's fight at 60 fps (host/oot_high_fps.h has why): the updates of her climb node (f_826ba2b0, the AI node
+# ExecuteDungeonBossGohmaClimbProc) and her turn node (f_827a87e0, ExecutePhysicsCctDungeonBossGohmaSetAngularVelocityToMoveTo)
+# call hos_oot_boss_hold first, which holds the frame rate cap at 60 while her fight lasts. Found by name, the supported build only.
+BOSS_HOLD_HEADS = ("void f_826ba2b0(Ctx *__restrict A64_NOESC c) {\n", "void f_827a87e0(Ctx *__restrict A64_NOESC c) {\n")
+BOSS_HOLD_CALL = "    hos_oot_boss_hold();   /* (nx2/oot_patches.py: Gohma's fight at 60 fps) */\n"
+BOSS_HOLD_DECL = "extern void hos_oot_boss_hold(void);\n"
+
+
+def patch_boss_hold(s):
+    """The hold's call at the head of Gohma's two node updates: (s, how many of them are in s with it, made now or before)"""
+    done = 0
+    for head_text in BOSS_HOLD_HEADS:
+        head = s.find(head_text)
+        if head < 0:
+            continue
+        at = head + len(head_text)
+        if not s.startswith(BOSS_HOLD_CALL, at):
+            s = s[:at] + BOSS_HOLD_CALL + s[at:]
+        done += 1
+    if done and BOSS_HOLD_DECL not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + BOSS_HOLD_DECL, 1)
+    return s, done
+
+
 def _function(s, head_text):
     """(start, end) of the function whose head is head_text, or None"""
     head = s.find(head_text)
@@ -965,6 +989,12 @@ def patch_file(s, name, protect_hearts=False):
     if solver != out:
         lines.append("oot_patches: the solver steps rounded up above 60 fps in " + name)
     out = solver
+    if protect_hearts:   # (found by name alone: in another build these addresses are other functions)
+        held, found = patch_boss_hold(out)
+        counts["boss hold sites"] += found
+        if held != out:
+            lines.append("oot_patches: Gohma's fight held at 60 fps in " + name)
+        out = held
     return out, counts, lines
 
 
@@ -1010,6 +1040,8 @@ def report(paths, counts, protect_hearts=False):
             print("oot_patches: WARNING: the %s was found %d times" % (what, n))
     if protect_hearts and speed_hooks != len(SPEED_PLACES):
         print("oot_patches: WARNING: the movement speed's places were found %d times, not %d" % (speed_hooks, len(SPEED_PLACES)))
+    if protect_hearts and total["boss hold sites"] != len(BOSS_HOLD_HEADS):   # (without them, above 60 fps Gohma climbs into the walls)
+        print("oot_patches: WARNING: Gohma's nodes were found at %d of %d places" % (total["boss hold sites"], len(BOSS_HOLD_HEADS)))
     if protect_hearts and total["opening skip"] != 3:
         print("oot_patches: WARNING: the opening skip was found at %d of 3 functions" % total["opening skip"])
     if protect_hearts and camera_speed != len(CAMERA_SPEED_HEADS):

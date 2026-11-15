@@ -113,6 +113,7 @@ int main(void) {
     CHECK(OURS(1.6f, 4.0f, 1) == 6 && OURS(1.708f, 8.0f, 1) == 13);   /* (a slow frame: the game's count) */
     CHECK(oot_solver_steps(3, bits(NAN), bits(4.0f), 1) == 3 && oot_solver_steps(0, bits(-1.0f), bits(4.0f), 1) == 0);
     CHECK(oot_solver_steps(1, bits(2.0f), bits(0.0f), 1) == 1);   /* (no steps a frame: the game's) */
+    CHECK(OOT_BOSS_HOLD_NS >= 10LL * 1000000000LL);   /* (long enough to keep her fight's pauses at 60: no 60/120 swaps) */
     if (!fails) printf("PASS\n");
     return fails != 0;
 }
@@ -166,6 +167,21 @@ class HighFpsTests(unittest.TestCase):
         self.assertEqual(oot_patches.patch_solver_steps(out), (out, 2))
         other = LIFTED_SOLVER.replace("+ 712", "+ 716")
         self.assertEqual(oot_patches.patch_solver_steps(other), (other, 0))
+
+    def test_boss_hold_patch(self):
+        lifted = '#include "a64.h"\n' + "".join(head + "    c->x[8]=1;\n}\n" for head in oot_patches.BOSS_HOLD_HEADS)
+        out, n = oot_patches.patch_boss_hold(lifted)
+        self.assertEqual(n, 2)
+        for head in oot_patches.BOSS_HOLD_HEADS:   # (first in each of Gohma's two node updates, before their own code)
+            self.assertTrue(out[out.index(head) + len(head):].startswith(oot_patches.BOSS_HOLD_CALL))
+        self.assertEqual(out.count(oot_patches.BOSS_HOLD_DECL), 1)
+        self.assertEqual(oot_patches.patch_boss_hold(out), (out, 2))   # (patched before: as it is)
+        none = lifted.replace("void f_826ba2b0", "void f_926ba2b0").replace("void f_827a87e0", "void f_927a87e0")
+        self.assertEqual(oot_patches.patch_boss_hold(none), (none, 0))
+        _, counts, _ = oot_patches.patch_file(lifted, "code_170.c", True)
+        self.assertEqual(counts["boss hold sites"], 2)   # (the supported build's lift)
+        _, counts, _ = oot_patches.patch_file(lifted, "code_170.c", False)
+        self.assertEqual(counts["boss hold sites"], 0)   # (another build: these addresses are other functions)
 
 
 if __name__ == "__main__":

@@ -84,6 +84,7 @@ static int live_cap = -1;   /* (the Game frame rate cap row changed in play: HOS
 int rx_option(int id, int otherwise) { return id == HOS_OPT_FPS_CAP && live_cap >= 0 ? live_cap : otherwise; }
 volatile uint64_t hos_step_probe, hos_res_module;
 volatile uint32_t hos_frame_seconds_bits;
+volatile int64_t hos_fps_hold_until;   /* (host/oot_high_fps.c's: until when Gohma's fight holds the cap at 60, issue #312) */
 /* (the host clock the extracted cap code reads for the movie pacing; movie_seen_at itself comes with the
    extracted block, which starts at the cap's enum) */
 static int64_t hos_now_ns(void) { return now; }
@@ -170,6 +171,16 @@ int main(int argc, char **argv) {
         CHECK(frames(16, 1.0 / 60) == 0.0f && *limit == 60 && *rate == 60);   /* (the window passed with no new updates (16 x 1/60 = 266 ms > 250 ms): the game's limiter and step back) */
         movie_seen_at = (uint64_t)now;   /* (another movie: up again, and the first movie's game_limit is not lost) */
         CHECK(near(frames(5, 1.0 / 120), 1.0 / 120) && *limit == 240);
+    } else if (!strcmp(mode, "boss hold")) {   /* (issue #312, started at 120: Gohma's nodes stamp a hold, the cap is 60 until it ends) */
+        CHECK(near(frames(600, 1.0 / 120), 1.0 / 120) && *rate == 60 && *limit == 120);
+        hos_fps_hold_until = now + 1000000000LL;   /* (her climb's update: hos_oot_boss_hold in the host) */
+        CHECK(frames(30, 1.0 / 60) == 0.0f && *limit == 60 && *rate == 60);   /* (the game's own limiter, rate and step) */
+        hos_fps_hold_until = now + 1000000000LL;   /* (she is still climbing: the hold goes on) */
+        CHECK(frames(30, 1.0 / 60) == 0.0f && *limit == 60 && *rate == 60);
+        CHECK(near(frames(90, 1.0 / 120), 1.0 / 120) && *limit == 120 && *rate == 60);   /* (a second after her last update: the row's 120 again) */
+        live_cap = 0;   /* (the row at 60: a hold changes nothing) */
+        hos_fps_hold_until = now + 1000000000LL;
+        CHECK(frames(10, 1.0 / 60) == 0.0f && *limit == 60 && *rate == 60);
     } else if (!strcmp(mode, "movie pace off")) {   /* (HOS_MOVIE_PACE=0: even a fresh movie stamp leaves the game's cap) */
         movie_seen_at = (uint64_t)now;
         CHECK(frames(10, 1.0 / 60) == 0.0f && *limit == 60 && *rate == 60);
@@ -257,7 +268,8 @@ def main():
                                        ("no hook", "120", None, None), ("uncapped", None, None, "6"), ("uncapped", "1000", None, None),
                                        ("unknown index", None, None, "7"), ("cap 120", None, None, "2"), ("clock log", "60", None, None),
                                        ("live", None, None, "2"), ("live step off", None, "0", "2"),
-                                       ("movie pace", None, None, None), ("movie pace off", None, None, None)):
+                                       ("movie pace", None, None, None), ("movie pace off", None, None, None),
+                                       ("boss hold", None, None, "2"), ("boss hold", "120", None, None)):
             env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_") and k != "T_CAP_INDEX"}
             if mode == "clock log":
                 env["HOS_FPS_LOG"] = "1"

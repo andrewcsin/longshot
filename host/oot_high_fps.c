@@ -12,6 +12,16 @@
 extern volatile uint32_t hos_frame_seconds_bits;   /* (host/nn_vi.c: the frame's seconds, 0 at a cap of 60) */
 
 static int timed(void) { return __atomic_load_n(&hos_frame_seconds_bits, __ATOMIC_RELAXED) != 0; }
+
+/* (oot_high_fps.h, OOT_BOSS_HOLD_NS: until when the cap is 60 for a boss; host/nn_vi.c fps_refresh reads it) */
+volatile int64_t hos_fps_hold_until = 0;
+/* Gohma's climb and turn nodes, each update (nx2/oot_patches.py patch_boss_hold). HOS_FPS_BOSS_HOLD=0: no hold (for comparisons) */
+void hos_oot_boss_hold(void) {
+    static int on = -1;   /* (read by the game's threads) */
+    int v = __atomic_load_n(&on, __ATOMIC_RELAXED);
+    if (v < 0) v = !(getenv("HOS_FPS_BOSS_HOLD") && !atoi(getenv("HOS_FPS_BOSS_HOLD"))), __atomic_store_n(&on, v, __ATOMIC_RELAXED);
+    if (v) __atomic_store_n(&hos_fps_hold_until, hos_now_ns() + OOT_BOSS_HOLD_NS, __ATOMIC_RELAXED);
+}
 static int fps_log(void) {
     static int on = -1;   /* (read by the game's threads) */
     int v = __atomic_load_n(&on, __ATOMIC_RELAXED);

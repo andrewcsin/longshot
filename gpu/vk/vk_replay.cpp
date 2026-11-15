@@ -1078,10 +1078,12 @@ thread_local Mode rmode = Mode::Serial;
 thread_local size_t ub_limit = SIZE_MAX;   // (a worker: the uniform updates before its place in the stream)
 thread_local size_t cond_at = 0;           // (a worker: the next render condition's result)
 std::vector<uint8_t> par_conds;            // (the render conditions' results, in stream order: the dry pass's)
+thread_local size_t sig_at = 0;            // (a worker: the next event signal's value)
+std::vector<uint32_t> par_signals;         // (the values the stream's event signals write, in stream order: the dry pass's)
 struct ParPoint {
     const uint8_t* p;
     NvnState s;
-    size_t ub, cond;
+    size_t ub, cond, sig;
     int64_t work;
 };
 std::vector<ParPoint> par_points;   // (every 64 draws and dispatches of the dry pass)
@@ -1340,22 +1342,26 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         case NOP_BEGIN: case NOP_JUMP: case NOP_CALL: break;
         // ---- memory the stream writes: on the GPU timeline ----
         case NOP_SIGNAL_EVENT: {
+            // (the GPU writes the value the event has here in stream order. An add once took guest memory's value, which the
+            // GPU writes of the signals before it have not reached while their recording is not done: two adds in a recording
+            // wrote the same value, and the game's nvnEventGetValue saw one add where the stream made two)
+            const auto e = payload<nvn_p_signal>(a, avail);
+            uint32_t v = e.value;
             if (!worker) {   // (in stream order: the replay thread's pass)
-                const auto e = payload<nvn_p_signal>(a, avail);
                 ev_cpu_apply();
                 auto it = ev_values.find(e.gpu);
                 uint32_t old = it != ev_values.end() ? it->second : 0;
                 if (it == ev_values.end()) host->gpu_read(e.gpu, &old, 4);
-                ev_values[e.gpu] = e.mode == NVN_EVENT_SIGNAL_MODE_ADD ? old + e.value : e.value;
-            }
-            if (dry) break;
-            const auto e = payload<nvn_p_signal>(a, avail);
-            uint32_t v = e.value;
-            if (e.mode == NVN_EVENT_SIGNAL_MODE_ADD) {   // (the add on the CPU's view: events are few and in order)
+                v = ev_values[e.gpu] = e.mode == NVN_EVENT_SIGNAL_MODE_ADD ? old + e.value : e.value;
+                if (dry) par_signals.push_back(v);
+            } else if (sig_at < par_signals.size()) {   // (as the dry pass found it)
+                v = par_signals[sig_at++];
+            } else if (e.mode == NVN_EVENT_SIGNAL_MODE_ADD) {   // (none from the dry pass: the add on the CPU's view)
                 uint32_t old = 0;
                 host->gpu_read(e.gpu, &old, 4);
                 v = old + e.value;
             }
+            if (dry) break;
             end_pass(cmd);
             GprofSpan gp(cmd, "event signal (barrier, write, barrier)");
             full_barrier(cmd);
@@ -1879,7 +1885,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             if (dry) {
                 const bool compute = h.op == NOP_DISPATCH || h.op == NOP_DISPATCH_INDIRECT;
                 if (s.render_enabled && (compute || !s.raster_discard)) dry_mark_written(s, compute, dry_work == 0);
-                if (++dry_work % 64 == 0) par_points.push_back({p + h.size, s, ub_updates.size(), par_conds.size(), dry_work});
+                if (++dry_work % 64 == 0) par_points.push_back({p + h.size, s, ub_updates.size(), par_conds.size(), par_signals.size(), dry_work});
             } else if (!worker) {
                 maybe_split(cmd);
             }
@@ -2032,13 +2038,13 @@ Recording& begin_segment_recording(uint64_t value) {
 struct Segment {
     const uint8_t *p, *end;
     const NvnState* s;
-    size_t ub, cond;
+    size_t ub, cond, sig;
 };
 /// One segment recorded into cmd from the state at its start (any thread: the replay thread's own included)
 void record_segment(VkCommandBuffer& cmd, const Segment& g) {
     rmode = Mode::Worker;
     NvnState s = *g.s;
-    ub_limit = g.ub, cond_at = g.cond;
+    ub_limit = g.ub, cond_at = g.cond, sig_at = g.sig;
     ub_gen++;
     full_barrier(cmd);   // (after what the command buffers before it did)
     replay(cmd, s, g.p, g.end);
@@ -2118,7 +2124,7 @@ const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_st
     const auto t_dry0 = std::chrono::steady_clock::now();
     const NvnState start = state;
     const size_t ub0 = ub_updates.size();
-    par_points.clear(), par_conds.clear(), dry_work = 0;
+    par_points.clear(), par_conds.clear(), par_signals.clear(), dry_work = 0;
     dry_marks_begin();
     rmode = Mode::Dry;
     VkCommandBuffer none = cmd;
@@ -2133,7 +2139,7 @@ const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_st
     dry_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_dry0).count();
     const int nseg = (int)std::clamp<int64_t>(total / per, 1, kMaxBatch);
     std::vector<Segment> seg;
-    seg.push_back({h, nullptr, &start, ub0, 0});
+    seg.push_back({h, nullptr, &start, ub0, 0, 0});
     for (int k = 1; k < nseg; k++) {
         const int64_t want = total * k / nseg;
         const ParPoint* at = nullptr;
@@ -2141,7 +2147,7 @@ const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_st
             if (q.work >= want) { at = &q; break; }
         if (!at || at->p == seg.back().p) continue;
         seg.back().end = at->p;
-        seg.push_back({at->p, nullptr, &at->s, at->ub, at->cond});
+        seg.push_back({at->p, nullptr, &at->s, at->ub, at->cond, at->sig});
     }
     seg.back().end = stop;
     if (seg.size() == 1) {   // (one segment: here, as the dry pass left the reports and conditions)

@@ -1,10 +1,12 @@
-"""Game-free: the OoT debug tools (cheats, pouch, flight, lift, free view) and the HOS_OOT_PROTECT_HEARTS switch are
-compiled on Linux as well as Windows. They were inside `#ifdef _WIN32`, although everything they call exists on Linux
-too (host/posix provides the Windows calls they use), so a Linux build had the Insert menu's cheats without their code.
+"""Game-free: the OoT debug tools (cheats, pouch, flight, lift, free view, teleport) and the HOS_OOT_PROTECT_HEARTS switch
+are compiled on Linux and macOS as well as Windows. They were inside `#ifdef _WIN32`, although everything they call exists
+on Linux too (host/posix provides the Windows calls they use), so a Linux build had the Insert menu's cheats without their
+code. macOS was then left out the same way, and its executable did not link: host/control.c's game table names the
+teleport, age and state functions.
 
 The check follows game/oot_tools.c's and host/hos_main.c's preprocessor conditions to each tool's definition (and to the
-switch's read, in game/oot_tools.c's game_init, and hos_main.c's call of it) and
-evaluates them twice: with _WIN32 defined, and with __linux__ defined instead. Conditions on other macros count as true.
+switch's read, in game/oot_tools.c's game_init, and hos_main.c's call of it) and evaluates them three times: with _WIN32
+defined, with __linux__ defined instead, and with __APPLE__. Conditions on other macros count as true.
 
 python -I -B tests/test_debug_tools_linux.py
 """
@@ -13,18 +15,29 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# The debug tools' definitions (game/oot_tools.c), the line that reads the hearts switch (game/oot_tools.c game_init),
-# and host/hos_main.c's call of game_init.
+SYSTEMS = (("Windows", "_WIN32"), ("Linux", "__linux__"), ("macOS", "__APPLE__"))
+KNOWN = tuple(macro for _, macro in SYSTEMS)
+
+# The debug tools' definitions (game/oot_tools.c), the functions host/control.c's game table names, the line that reads
+# the hearts switch (game/oot_tools.c game_init), and host/hos_main.c's call of game_init.
 TOOLS = [
     ("game/oot_tools.c", r"static int oot_pouch_change\("),
     ("game/oot_tools.c", r"static void oot_update_player_cheats\("),
     ("game/oot_tools.c", r"int game_flight_shortcut_ready\(void\) \{"),
+    ("game/oot_tools.c", r"int hos_oot_player_seen\(void\) \{"),   # (#399 moved the flight readiness read here; Skip title screen asks it too)
     ("game/oot_tools.c", r"static void oot_write_flight_rotation\("),
     ("game/oot_tools.c", r"void hos_oot_flight_rotation\("),
     ("game/oot_tools.c", r"void hos_oot_flight_pose\("),
     ("game/oot_tools.c", r"void hos_oot_lift_player\("),
     ("game/oot_tools.c", r"static void oot_build_free_view\("),
     ("game/oot_tools.c", r"void hos_oot_free_view\("),
+    ("game/oot_tools.c", r"int game_state\("),
+    ("game/oot_tools.c", r"int game_current_map\("),
+    ("game/oot_tools.c", r"int game_destination\("),
+    ("game/oot_tools.c", r"int game_teleport_ask\("),
+    ("game/oot_tools.c", r"int game_age_ask\("),
+    ("game/oot_tools.c", r"int game_teleport_result\("),
+    ("game/oot_tools.c", r"void game_teleport_cancel\("),
     ("game/oot_tools.c", r'getenv\("HOS_OOT_PROTECT_HEARTS"\)'),
     ("host/hos_main.c", r"\bgame_init\(\);"),
 ]
@@ -34,16 +47,16 @@ def condition(expr, defined):
     """True, False or None (a condition on other macros) for one #if / #ifdef / #ifndef line."""
     m = re.match(r"#\s*ifdef\s+(\w+)", expr)
     if m:
-        return m.group(1) in defined if m.group(1) in ("_WIN32", "__linux__") else None
+        return m.group(1) in defined if m.group(1) in KNOWN else None
     m = re.match(r"#\s*ifndef\s+(\w+)", expr)
     if m:
-        return m.group(1) not in defined if m.group(1) in ("_WIN32", "__linux__") else None
+        return m.group(1) not in defined if m.group(1) in KNOWN else None
     m = re.match(r"#\s*(?:el)?if\s+(.*)", expr)
     if not m:
         return None
     body = re.sub(r"/\*.*?\*/|//.*", "", m.group(1)).strip()
     names = re.findall(r"defined\s*\(\s*(\w+)\s*\)", body)
-    if not names or any(n not in ("_WIN32", "__linux__") for n in names):
+    if not names or any(n not in KNOWN for n in names):
         return None
     rest = re.sub(r"defined\s*\(\s*\w+\s*\)", "", body).replace("||", "").replace("!", "").strip()
     if rest:
@@ -89,12 +102,12 @@ def main():
             problems.append("not found in %s: %s" % (rel, pattern))
             continue
         for i in hits + [first_statement(lines, i) for i in hits if lines[i].rstrip().endswith("{")]:
-            for system, defined in (("Windows", {"_WIN32"}), ("Linux", {"__linux__"})):
-                if not compiled(lines, i, defined):
+            for system, macro in SYSTEMS:
+                if not compiled(lines, i, {macro}):
                     problems.append("%s:%d (%s) is not compiled on %s" % (rel, i + 1, lines[i].strip(), system))
     if problems:
         raise SystemExit("\n".join(problems))
-    print("ok: the %d debug tools are compiled on Windows and Linux" % len(TOOLS))
+    print("ok: the %d debug tools are compiled on %s" % (len(TOOLS), ", ".join(system for system, _ in SYSTEMS)))
 
 
 if __name__ == "__main__":

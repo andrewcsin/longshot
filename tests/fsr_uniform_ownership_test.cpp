@@ -77,6 +77,7 @@ void descriptors_disturbed() {}
 std::unordered_map<int,int>& handle_hits() { static std::unordered_map<int,int> h;return h; }
 struct BankCache { uint64_t at=0; };
 std::array<std::array<BankCache,2>,2>& bank_cache() { static std::array<std::array<BankCache,2>,2> b;return b; }
+uint64_t desc_kept_part=0;   // (vk_draw.cpp: build_descriptors' kept stages last one part)
 void make_dummies() {}
 /* BEGIN */
 struct Use { BufferRef ref;std::vector<uint8_t> expected; };

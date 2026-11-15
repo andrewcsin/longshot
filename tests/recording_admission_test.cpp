@@ -124,6 +124,7 @@ constexpr int kNvnStages = 8;
 int desc_reuse_level() { return 2; }   // (vk_draw.cpp: RX_VK_DESC_REUSE and the Descriptor reuse row; the banks are kept)
 /* BANK_CACHE */
 std::array<std::array<BankCache, kNvnStages>, 2>& bank_cache() { static thread_local std::array<std::array<BankCache, kNvnStages>, 2> b; return b; }
+thread_local uint64_t desc_kept_part = 0;   // (vk_draw.cpp: build_descriptors' kept stages last one part)
 void make_dummies() {}
 /* BEGIN */
 #define FINE_SCOPE(...) ((void)0)

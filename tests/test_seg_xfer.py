@@ -35,8 +35,10 @@ import tempfile
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 ROOT = Path(__file__).resolve().parents[1]
 
-# (each common case's log, as B2's functions record it: sha256 of its lines joined by newlines; recorded from
-# `--source <git archive of 08cccafb> --print-common`, the same on arm64 and x86_64)
+# (each common case's log, as the base's functions record it: sha256 of its lines joined by newlines; recorded from
+# `--source <git archive of 08cccafb> --print-common`, the same on arm64 and x86_64. replay.gpu_write.common recorded again on
+# main 6c9edffe, whose #329 puts a full barrier before each inline update: `--print-common` at mac/seg-consumers, equal to
+# its base's with --base)
 COMMON_SHA256 = {
     "actor.common": "93cff1de835239ba709a2ca96fb0da6344bd5bbe697fc5e09442794af8c6a5e1",
     "draw.dump.common": "574b9b95b1bcef52f25d4561139baaeb055f673694ad505b167b69dd336ca716",
@@ -45,7 +47,7 @@ COMMON_SHA256 = {
     "draw.stats.common": "c60b59c5836ce0463cf9c0896acaddbf64a4c5dd0e20dae51addcbcb935f7146",
     "replay.b2b.common": "4c6bda369e0a16901a5a5b99e5380a5f34cb7100886460a7d8b4ac9a49afecc7",
     "replay.clear.common": "3a250338235ae6bed8f48d1f91ed48a9c13c33320b48b5ffb572b4ecb58da0d5",
-    "replay.gpu_write.common": "42103d64231d0708f8686caae263bf1179e5612b4524b002f56cac9f67116b9c",
+    "replay.gpu_write.common": "e0058e992c3557a72e300794c0b1ab251e8ba0ccb1ae711e034ad78d8913a88d",
     "unswizzle.common": "8eed140150cc9f2816d6bd88bd114c2b6059e323235239ef57bf72915bb8b11c",
 }
 

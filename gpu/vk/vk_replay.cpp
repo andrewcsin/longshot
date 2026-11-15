@@ -1164,6 +1164,25 @@ void log_stage_bind(uint32_t op, int stage) {
 
 void split_part(VkCommandBuffer& cmd, bool now);
 void maybe_split(VkCommandBuffer& cmd) { split_part(cmd, false); }
+/// Whether a part's end writes the stream's uniform updates recorded so far (split_part)
+bool ub_part_flush() {
+    // (a part's end does not write the stream's uniform updates recorded so far into guest memory, nor start a new window
+    // of them: the submission's last part writes them all, as an unsplit submission does (finish_recording) and as the
+    // parallel replay does. A uniform binding is not what changes: one overlapping an update gets an overlay copy built
+    // from the whole list (ub_overlay), the same bytes either way. What changes is everything else that reads guest memory
+    // after a part's end: a later part's storage, vertex, index or texture reads of an updated range, and, on a GPU whose
+    // buffer pools have no VRAM mirror, the game's own CPU reads, since the GPU then writes the memory the game sees partway
+    // through its frame. Written at each part's end, on Intel without mirrors: white blocks and flashes at Kokiri, and
+    // a whole-screen white flash every 8 frames on the Arc 140V (https://github.com/NotRexed/Hookshot/issues/999).
+    // Measured on an Intel iGPU only (no mirrors), so the default there; with mirrors (Arc discrete) the write goes to the
+    // mirror, and it was not tested there: left as before. RX_VK_SPLIT_UBFLUSH=1: written at each part's end, as before,
+    // =0: at the last part's on any GPU)
+    static const bool part_flush = [] {
+        const char* e = getenv("RX_VK_SPLIT_UBFLUSH");
+        return e ? env_on("RX_VK_SPLIT_UBFLUSH") : dev.props.vendorID != 0x8086 || pools_mirrored();
+    }();
+    return part_flush;
+}
 bool early_split_pending = false;   // (RX_VK_READBACK_EARLY: a writer of a waited-for range is in the part being recorded)
 extern int64_t part_work;
 extern uint64_t rec_cur_value;   // (the submission being recorded: the occlusion queries' value)
@@ -1411,7 +1430,10 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 ub_list_epoch.fetch_add(1, std::memory_order_relaxed);
                 ub_gen++;
                 st_ub_updates++;
-                if (early && !dry && memory_rb_waited_range(host->gpu_guest(u.dst), u.size)) split_after = true;
+                // (only where a part's end writes the updates (ub_part_flush): otherwise the last part writes them and notes them
+                // with its own part, and an end after this one would be a submit and two barriers for nothing. zeldaootr's review
+                // of #303, finding 6)
+                if (early && !dry && ub_part_flush() && memory_rb_waited_range(host->gpu_guest(u.dst), u.size)) split_after = true;
             }
             break;
         }
@@ -1777,24 +1799,12 @@ std::atomic<int64_t> st_early_splits{0};   // (RX_VK_READBACK_EARLY: parts ended
 void split_part(VkCommandBuffer& cmd, bool now) {
     static const int64_t every = getenv("RX_VK_CHUNK") ? atoll(getenv("RX_VK_CHUNK")) : 120;
     if (split_off || !rec_cur || rec_parts + 1 >= kMaxParts || dump_on()) return;
-    if (!now && (every <= 0 || ++part_work < every)) return;
+    // (counted with RX_VK_CHUNK=0 too, which ends no part by its count: RX_VK_READBACK_EARLY's ends wait for its gap of draws.
+    // zeldaootr's review of #303, finding 6)
+    if (!now && (++part_work < every || every <= 0)) return;
     if (now) st_early_splits++;
     end_pass(cmd);
-    // (a part's end does not write the stream's uniform updates recorded so far into guest memory, nor start a new window
-    // of them: the submission's last part writes them all, as an unsplit submission does (finish_recording) and as the
-    // parallel replay does. A uniform binding is not what changes: one overlapping an update gets an overlay copy built
-    // from the whole list (ub_overlay), the same bytes either way. What changes is everything else that reads guest memory
-    // after a part's end: a later part's storage, vertex, index or texture reads of an updated range, and, on a GPU whose
-    // buffer pools have no VRAM mirror, the game's own CPU reads, since the GPU then writes the memory the game sees partway
-    // through its frame. Written at each part's end, on Intel without mirrors: white blocks and flashes at Kokiri, and
-    // a whole-screen white flash every 8 frames on the Arc 140V (https://github.com/NotRexed/Hookshot/issues/999).
-    // Measured on an Intel iGPU only (no mirrors), so the default there; with mirrors (Arc discrete) the write goes to the
-    // mirror, and it was not tested there: left as before. RX_VK_SPLIT_UBFLUSH=1: written at each part's end, as before,
-    // =0: at the last part's on any GPU)
-    static const bool part_flush = [] {
-        const char* e = getenv("RX_VK_SPLIT_UBFLUSH");
-        return e ? env_on("RX_VK_SPLIT_UBFLUSH") : dev.props.vendorID != 0x8086 || pools_mirrored();
-    }();
+    const bool part_flush = ub_part_flush();
     if (part_flush) flush_ub_updates(cmd);
     memory_end_submission(cmd, rec_cur->part);
     full_barrier(cmd, "barrier (recording end)");

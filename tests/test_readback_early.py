@@ -330,7 +330,7 @@ def main():
     if "const bool same_desc = !no_reuse && !early_rebind && " not in draw or "if (d.is_written) return true;" not in draw or \
             "const bool early_rebind = early && memory_readback_early_active() && [&] {" not in draw:
         raise SystemExit("FAIL: vk_draw.cpp: a draw of a program that writes storage buffers may keep the set before, its write not noted")
-    if "if (early && !dry && memory_rb_waited_range(host->gpu_guest(u.dst), u.size)) split_after = true;" not in rep:
+    if "if (early && !dry && ub_part_flush() && memory_rb_waited_range(host->gpu_guest(u.dst), u.size)) split_after = true;" not in rep:
         raise SystemExit("FAIL: replay: an update of uniforms a read waited for does not end its part")
     for where, text in (("run_submit", block(replay, "bool run_submit(")), ("resume_queue", replay)):
         if "rb_span_close(), finish_recording(" not in text:
@@ -340,8 +340,8 @@ def main():
     if "void maybe_split(VkCommandBuffer& cmd) { split_part(cmd, false); }" not in replay:
         raise SystemExit("FAIL: maybe_split no longer ends a part by its count")
     split = block(replay, "void split_part(VkCommandBuffer& cmd, bool now) {")
-    if "if (!now && (every <= 0 || ++part_work < every)) return;" not in split or "part_work = 0;" not in split:
-        raise SystemExit("FAIL: split_part: a part's count of draws is no longer kept")
+    if "if (!now && (++part_work < every || every <= 0)) return;" not in split or "part_work = 0;" not in split:
+        raise SystemExit("FAIL: split_part: a part's count of draws is no longer kept, with RX_VK_CHUNK=0 too (the early ends' gap)")
     if "early_split_pending = false;" not in split or "(void)memory_split_wanted();" not in split or \
             "(void)memory_split_wanted(), early_split_pending = false;" not in block(replay, "bool run_submit("):
         raise SystemExit("FAIL: a part ended by its count or its submission's end leaves a split asked for, and the next part ends at once")

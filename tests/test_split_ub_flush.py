@@ -81,7 +81,8 @@ def main():
     src = (VK / "vk_replay.cpp").read_text(encoding="utf-8")
 
     split = block(src, "void split_part(VkCommandBuffer& cmd, bool now) {")
-    if "static const bool part_flush = [] {" not in split:
+    decide = block(src, "bool ub_part_flush() {")   # (the decision, which RX_VK_READBACK_EARLY's split after an update asks too)
+    if "static const bool part_flush = [] {" not in decide or "const bool part_flush = ub_part_flush();" not in split:
         raise SystemExit("FAIL: split_part writes the uniform updates at every part's end (no part_flush decision)")
     code = "\n".join(line.split("//")[0] for line in split.splitlines())
     if code.count("flush_ub_updates(") != 1 or "if (part_flush) flush_ub_updates(cmd);" not in code:
@@ -100,7 +101,7 @@ def main():
     print("source: a part's end writes the updates and moves the window only under part_flush; the last part writes "
           "them all")
 
-    lam = split[split.index("static const bool part_flush = [] {") + len("static const bool part_flush = "):]
+    lam = decide[decide.index("static const bool part_flush = [] {") + len("static const bool part_flush = "):]
     lam = lam[:lam.index("}();") + 1]
     with tempfile.TemporaryDirectory(prefix="split-ubflush-") as tmp:
         tmp = Path(tmp)

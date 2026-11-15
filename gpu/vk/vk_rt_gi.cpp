@@ -201,7 +201,7 @@ const Tune& tune() { return tune_now(); }
 void area_set(Tune& t, const char* map) {
     static const struct { const char* map; float add, length; bool measured; } rows[] = {
         {"KokiriForest", 2.0f, 8.0f, true},    {"InsideTheDekuTree", 1.5f, 8.0f, true}, {"KakarikoVillage", 3.0f, 10.0f, false},
-        {"HyruleField", 2.0f, 12.0f, false},  {"LinkHouse", 1.5f, 6.0f, false},
+        {"HyruleField", 2.0f, 12.0f, false},  {"LinkHouse", 1.5f, 6.0f, false}, {"DeathMountainTrail", 2.0f, 8.0f, true},
     };
     for (const auto& r : rows)
         if (!strncmp(map, r.map, strlen(r.map))) {
@@ -222,12 +222,17 @@ void area_by_mask(Tune& t, uint64_t key) {
     static const bool fixed = getenv("RX_VK_RT_GI_AREA") && *getenv("RX_VK_RT_GI_AREA");
     static const struct { uint64_t key; const char* map; } rows[] = {
         {0xd8180bd8c6ecc77bull, "KokiriForest"}, {0x590952439f58fc96ull, "HyruleField"}, {0x02ae25f1d5797f30ull, "InsideTheDekuTree"},
-        {0x4e7f9b152519b671ull, "InsideTheDekuTree"},
+        {0x4e7f9b152519b671ull, "InsideTheDekuTree"},   // (also Zora's Domain and Dodongo's Cavern: the same kind)
+        {0xa3dbbb6cb2054ed3ull, "DeathMountainTrail"},  // (a rock canyon in full sun: Kokiri's numbers, +11 % measured)
     };
     logf("vk: rt gi: the light mask's last program is now %016llx", (unsigned long long)key);
     if (fixed) return;
     for (const auto& r : rows)
         if (r.key == key) return area_set(t, r.map);
+    // (a kind of place not in the table: the switches' own values, not the last area's)
+    const Tune fresh;
+    t.add = fresh.add, t.length = fresh.length;
+    logf("vk: rt gi: no area row for it: add %.1f, rays %.0f m", t.add, t.length);
 }
 
 /// RX_VK_RT_GI_CTL=<file>: the file's words over the switches, once a frame (a test's: nothing is read without it)

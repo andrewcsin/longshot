@@ -70,7 +70,7 @@ sequenceDiagram
 | `.circleci/forks.yml` | Forks project: `mb/fork-doorbell` or `mb/fork-stale` |
 | `.circleci/shared.yml` | Jobs, executors, Longshot commands |
 | `.circleci/events/*.yml` | Workflows per event; each ends at `mb/gate` (fork: `mb/fork-report`) |
-| `.circleci/mapping.conf` | Path areas → pipeline booleans (`.circleci/`, `docs/tested*` also run the website jobs) |
+| `.circleci/mapping.conf` | Path areas (`full`, `tests`, `gpu`, `linux`, `windows`, `website`) → pipeline booleans; `.circleci/`, `docs/tested*` also run the website jobs; `scripts/tools.py`, `nx2/third_party_objects.py` and `nx2/build.py` run both builders; docs-only changes turn on no area (lint, `third-party` and `guide-screenshots` always run) |
 | `.circleci/test-suites.yml` | Smarter Testing `game-free checks` |
 
 ## Routing
@@ -79,13 +79,17 @@ sequenceDiagram
 |---------|-------|-------|
 | `pull_request` (not `main`) | `pr.yml` | Path-filtered; website preview |
 | `push` to **`main`** (no tag) | `main.yml` | CI + nightly release in one workflow (release after green checks) |
-| Tag **`v*`** | `release.yml` | `mb/release-sign` / `mb/release-publish` |
+| Tag **`v*`** | `release.yml` | Core and Windows checks, then `mb/release-sign` / `mb/release-publish` |
 | `schedule` + **`nightly`** | `nightly.yml` | Third-party upstream |
 | `schedule` + **`website_refresh`** | `scheduled.yml` | Website deploy |
 | `api` + manual flags | `manual.yml` | Release dry-run or Vulkan DLSS link |
 | `api` + `full: true` only | `main.yml` (dry run) | Force-full main workflow via `setup-api-full` |
 | `custom_webhook` (forks project) | `fork.yml` | `fork_pr` / `fork_sha`; doorbell sets **`full: true`** |
 | Other tags, bare schedule/api | `setup-noop` in config | No continuation (e.g. `nightly-*` tags) |
+
+## Tag: checks before release
+
+On **`release.yml`**, `release-version` requires `lint`, `third-party`, `test-linux`, `builder-cli`, `spirv-fixtures`, `windows-builder` (the zip's PE and Wine checks, as `build-windows.yml`) and `windows-vulkan`, so nothing is built for release until the Windows checks pass.
 
 ## Main push: CI before nightly release
 

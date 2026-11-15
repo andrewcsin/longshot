@@ -19,8 +19,6 @@ parameters:
   linux: {type: boolean, default: false}
   windows: {type: boolean, default: false}
   website: {type: boolean, default: false}
-  thirdparty: {type: boolean, default: false}
-  docs_only: {type: boolean, default: false}
 
 executors:
   small:

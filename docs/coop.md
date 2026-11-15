@@ -1096,6 +1096,29 @@ An item another player got arrives in your inventory as if you had picked it up,
 pose for it (your game only sets the flags; no event runs); which sword, shield, tunic or boots you hold or wear stays
 your choice in the pause menu.
 
+What the game's own pickup also does and a set of flags does not, is done after the room gave the item, once and only upward:
+the Goron's Bracelet and the gauntlets raise what Link can lift (`PlayerStatus.LiftGrade`, an Enum the sync never reads or
+shares: with it at None every bomb Link takes out of the bag is deleted at once), and a magic meter, new or doubled, is filled
+(its size is shared, the magic in it is each player's own). A game that was never given such an item is left as it is.
+
+### Known limits of progress sync
+
+- **Two players taking the same chest** within the network delay (the other's flag arrives after the player's own pickup
+  started) both get its item; a key chest adds two keys to the pool for one key. The sync cannot tell which pool gain belongs
+  to which flag, so it does not take one back.
+- **A played-event flag arrives at once**, also in a room whose event the receiving game did not play. The room's own change
+  (a ladder that falls, a lift that lowers) is not made in a game that is already in the room, and the event cannot play there
+  again; leaving and entering the room makes it from the flag. Another co-op's players met a softlock this way (their issue
+  129). These flags are plain saved Bools like the other 11,000: no mark of the game tells them apart, and a list of about 400
+  hashes is game data that stays out of the source, so there is no rule for them yet.
+- **Records of one player's failed or reset try** that a room sets (the Deku Tree's room K failure, the Fire Temple's
+  switch-was-reset flags, the Ganon's Castle candle) are shared like any flag; the other co-op leaves them out (their issue
+  149). Not met in this co-op.
+- **A set can meet the game's drain.** Progress sets run on the presenting thread, the game's drain of the pending sets on a
+  worker of the frame's module phase, and nothing orders them. A set that lands between a setter taking a ring slot and
+  finishing (about twenty instructions) ends the game, one that lands just before the drain's exchange is lost. Making the
+  sets from Link's update (as the body, kit and travel writers do) would close it.
+
 ### The room's rules
 
 The rules belong to the room: every game in it merges the same way. They are the settings of the player who made the

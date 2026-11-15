@@ -101,8 +101,13 @@ static void fake_set_int(Ctx *c) {
     if (nsets < 16) sets[nsets].mgr = c->x[0], sets[nsets].value = c->x[1], sets[nsets].hash = c->x[2], sets[nsets++].fn = 0x80183b70;
     c->x[0] = 0, c->x[5] = 0xdead;
 }
+static void fake_set_enum(Ctx *c) {
+    if (nsets < 16) sets[nsets].mgr = c->x[0], sets[nsets].value = c->x[1], sets[nsets].hash = c->x[2], sets[nsets++].fn = 0x80400980;
+    c->x[0] = 0, c->x[5] = 0xdead;
+}
 static A64Fn a64_lookup(uint64_t addr) {
-    return addr == 0x8022d9c0ull ? fake_get : addr == 0x806a2b20ull ? fake_set_bool : addr == 0x80183b70ull ? fake_set_int : NULL;
+    return addr == 0x8022d9c0ull ? fake_get : addr == 0x806a2b20ull ? fake_set_bool : addr == 0x80183b70ull ? fake_set_int :
+           addr == 0x80400980ull ? fake_set_enum : NULL;
 }
 
 /* the switch's surroundings: the environment and the options file as the test sets them, the session's hook
@@ -172,7 +177,7 @@ static void apply(Ctx *c, uint64_t m) { (void)c, (void)m; applies++; }
 /* ---- the made-up database (the layout the source's header comment gives) */
 static uint64_t mgr;
 typedef struct { unsigned base, stride, cap, max; uint64_t entries, table; unsigned count; } Kind;
-static Kind kinds[3];   /* Bool, Int, UInt */
+static Kind kinds[4];   /* Bool, Int, UInt, Enum */
 
 static uint64_t entry_lookup(uint64_t m, unsigned base, unsigned stride, uint32_t hash) {
     const uint64_t k = m + base, table = ld(k + 0x18, 8), entries = ld(k + 0x10, 8);
@@ -228,6 +233,7 @@ static void make_database(void) {
     const uint64_t holder = galloc(8);
     st(holder, mgr, 8), st(0x84c9e180ull, holder, 8);
     kind_init(0, 0x008, 0x18, 128, 100), kind_init(1, 0x0c8, 0x28, 64, 60), kind_init(2, 0x788, 0x28, 8, 4);
+    kind_init(3, 0x248, 0x38, 16, 8);
     st_entries = galloc(0x20 * 16), st_table = galloc(8 * 64), st_count = 0;
     st(mgr + 0xc18, st_entries, 8), st(mgr + 0xc20, st_table, 8), st(mgr + 0xc2c, 64, 4), st(mgr + 0xc10, 0, 4);
     for (int i = 0; i < NB; i++) plain[i] = 0x10000001u + 0x1000u * (uint32_t)i, add(0, plain[i], 8, 0, 0, i & 1);
@@ -740,6 +746,56 @@ int main(int argc, char **argv) {
         CHECK(!set_flag(&c, mgr, 0, plain[2], 1) && nsets == 4);
         st(ring_at, ring, 8);
         CHECK(set_flag(&c, mgr, 0, plain[2], 1) && nsets == 5);
+    }
+
+    /* ---- what the game does when the player gets an item himself, after the room gave the item: the lift grade (an Enum) and
+       the magic meter */
+    {
+        const uint64_t grade = add(3, F_LIFT_GRADE, 8, 0, (int32_t)lift_values[0], (int32_t)lift_values[0]);
+        const uint64_t magic = add(1, F_MAGIC_NOW, 8, 0, 0, 0), silver = add(1, lift_items[1], 8, 0, 0, 0);
+        add(1, lift_items[0], 8, 0, 0, 0), add(1, lift_items[2], 8, 0, 0, 0);
+        nsets = 0;
+        G.mend_lift = G.mend_magic = 0, G.mend_lift_rank = G.mend_magic_to = 0;
+        mend_note(I_POUCH, 3);                                       /* another item: nothing to do */
+        mend_note(lift_items[0], 0);                                 /* a strength item at 0: nothing was given */
+        CHECK(!G.mend_lift && !G.mend_magic && !mend_lift(&c, mgr) && !mend_magic(&c, mgr) && nsets == 0);
+        mend_note(lift_items[0], 1);   /* the room gave the bracelet (the game's own count shows 0 until its drain) */
+        CHECK(G.mend_lift == MEND_FRAMES && G.mend_lift_rank == 1);
+        CHECK(mend_lift(&c, mgr) == 1 && nsets == 1 && sets[0].fn == 0x80400980 && sets[0].mgr == mgr && sets[0].hash == F_LIFT_GRADE &&
+              sets[0].value == lift_values[1]);                      /* None to Low, by the Enum setter */
+        st(grade + I_CURRENT, lift_values[1], 4);                    /* the game's drain made it Low */
+        CHECK(mend_lift(&c, mgr) == 0 && !G.mend_lift && !G.mend_lift_rank && nsets == 1);   /* there: nothing more */
+        st(silver + I_CURRENT, 1, 4);                                /* Silver Gauntlets given: Middle */
+        mend_note(lift_items[1], 1);
+        CHECK(mend_lift(&c, mgr) == 1 && nsets == 2 && sets[1].value == lift_values[2]);
+        st(grade + I_CURRENT, lift_values[3], 4);                    /* High already: never lowered */
+        CHECK(mend_lift(&c, mgr) == 0 && !G.mend_lift && nsets == 2);
+        st(grade + I_CURRENT, 0x1234, 4);                            /* a value this file does not know: left alone */
+        mend_note(lift_items[0], 1);
+        CHECK(mend_lift(&c, mgr) == 0 && !G.mend_lift && nsets == 2);
+        st(grade + I_CURRENT, lift_values[0], 4);                    /* the Enum's ring has no room: the mend waits and asks again */
+        st(silver + I_CURRENT, 0, 4);
+        mend_note(lift_items[0], 1);
+        st(mgr + C_ENUM + CN_RING_CTR, 40, 4);
+        CHECK(mend_lift(&c, mgr) == 0 && G.mend_lift == MEND_FRAMES - 1 && nsets == 2);
+        st(mgr + C_ENUM + CN_RING_CTR, 0, 4);
+        CHECK(mend_lift(&c, mgr) == 1 && nsets == 3 && sets[2].value == lift_values[1]);
+        G.mend_lift = 1;                                             /* a grade that never shows: given up after its presents */
+        st(grade + I_CURRENT, lift_values[0], 4);
+        CHECK(mend_lift(&c, mgr) == 1 && !G.mend_lift && !G.mend_lift_rank && nsets == 4);
+        CHECK(mend_lift(&c, mgr) == 0 && nsets == 4);
+        mend_note(F_MAGIC_SIZE, 240);                                /* the room gave the meter (240): it is filled, once */
+        CHECK(G.mend_magic == MEND_FRAMES && G.mend_magic_to == 240);
+        CHECK(mend_magic(&c, mgr) == 1 && nsets == 5 && sets[4].fn == 0x80183b70 && sets[4].hash == F_MAGIC_NOW && sets[4].value == 240);
+        st(magic + I_CURRENT, 240, 4);
+        CHECK(mend_magic(&c, mgr) == 0 && !G.mend_magic && nsets == 5);
+        mend_note(F_MAGIC_SIZE, 480);                                /* doubled: filled to 480, as the game does on getting it */
+        st(magic + I_CURRENT, 100, 4);
+        CHECK(mend_magic(&c, mgr) == 1 && nsets == 6 && sets[5].value == 480);
+        st(magic + I_CURRENT, 480, 4);
+        CHECK(mend_magic(&c, mgr) == 0 && !G.mend_magic);
+        mend_note(F_MAGIC_SIZE, 0);                                  /* nothing given */
+        CHECK(!G.mend_magic && mend_magic(&c, mgr) == 0 && nsets == 6);
     }
 
     /* ---- the check before anything is shared: the table against the game's getter */

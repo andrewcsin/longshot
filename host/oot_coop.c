@@ -81,12 +81,13 @@ int hos_ini_option(const char *key, int otherwise);  /* (nn_applet.c: the option
 #define GET_BOOL_FN 0x8022d9c0ULL     /* GameDataMgr::GetBool(mgr, out, hash): 1 when found (oot_gamedata_bool) */
 #define SET_BOOL_FN 0x806a2b20ULL     /* SetBool(mgr, value, hash) */
 #define SET_INT_FN 0x80183b70ULL      /* SetInt(mgr, value, hash) */
+#define SET_ENUM_FN 0x80400980ULL     /* SetEnum(mgr, hash of the value's name, flag hash) */
 #define PLAYER_PTR 0x84e571d0ULL      /* [PLAYER_PTR] + 0x480: the Player actor, none before the first load */
 
 enum {
-    C_BOOL = 0x008, C_INT = 0x0c8, C_UINT = 0x788,
+    C_BOOL = 0x008, C_INT = 0x0c8, C_ENUM = 0x248, C_UINT = 0x788,
     CN_COUNT = 0x08, CN_ENTRIES = 0x10, CN_TABLE = 0x18, CN_CAP = 0x24, CN_RING_CAP = 0x28, CN_RING = 0x30, CN_RING_CTR = 0x38,
-    BOOL_SIZE = 0x18, INT_SIZE = 0x28,
+    BOOL_SIZE = 0x18, INT_SIZE = 0x28, ENUM_SIZE = 0x38,
     E_RESET = 0x08, E_FILE = 0x10, B_DEFAULT = 0x15, B_CURRENT = 0x16, I_CURRENT = 0x1c,
     ST_COUNT = 0xc10, ST_ENTRIES = 0xc18, ST_TABLE = 0xc20, ST_CAP = 0xc2c, ST_SIZE = 0x20, STE_MEMBERS = 0x08, STE_MCAP = 0x14,
     MGR_SIZE = 0xd80,
@@ -109,6 +110,8 @@ enum {
 #define S_CAPACITY 0xf80f8077u   /* wallet, bomb bag, quiver, seed bag, stick and nut capacities */
 #define F_RUPEES 0xa77921d7u
 #define F_MAGIC_SIZE 0x12d63a97u
+#define F_MAGIC_NOW 0x76b18200u  /* Int: the magic in the meter (F_MAGIC_SIZE is its size) */
+#define F_LIFT_GRADE 0x59979321u /* Enum: what Link can lift: None, Low, Middle, High */
 /* The save's total play time, never reset by an area change. The former counter (0xe53eb6d1) was seconds in the
    current area: every area change reset it and was mistaken for loading another save. */
 #define F_PLAY_CLOCK 0xe573f564u
@@ -126,6 +129,10 @@ static const uint32_t heart_reward_flags[] = {0x6b8fc751, 0x1d1793e9, 0xb5127e75
    co-op were locked out of the Deku Tree's boss room that way). Saved Bools like the rest, so no mark of the game tells them
    apart: six, of five dungeons. */
 static const uint32_t unshared_flags[] = {0xe44433dc, 0x88b1b922, 0xf0adbc2e, 0x3822d87a, 0x8046b089, 0x0d94327f};
+/* PlayerStatus.LiftGrade's values (the hashes of their names, None to High) and the strength items that give Low, Middle and
+   High: the Goron's Bracelet, the Silver and the Golden Gauntlets (their counts). */
+static const uint32_t lift_values[] = {0xb6eede09, 0xd9e40095, 0xb6a1ccdf, 0x165af889};
+static const uint32_t lift_items[] = {0xd1317941, 0x0012b8c0, 0x40ae1183};
 static const uint32_t quest_counts[] = {0x692d57cb, 0x5ce254a6, 0x0151a68f, 0x0c7a5fd0, 0x204d2063, 0x235c7d9a,
                                         0xcbd1e58c, 0x7d69ad47, 0xb8e3bf45, 0xf3b14ce2, 0xfeb4d56b};
 static const uint32_t own_counts[] = {0x07f10aaf, 0x0165e7ca, 0x51d89ef0, 0x07de3e6f, 0x58c9bc78, 0xa862d276, 0x2815c82a,
@@ -212,6 +219,8 @@ static struct {
     unsigned applied[COOP_CAT_N], applied_total;
     unsigned ring_waits;    /* sets kept for a later frame: the game's ring had no room */
     uint64_t ring_said;
+    unsigned mend_lift, mend_magic;   /* presents left to raise the lift grade / fill the meter after the room gave the item */
+    int mend_lift_rank, mend_magic_to;/* the grade the room's strength item gives (1 Low to 3 High); the size of the meter it gave */
     uint64_t applied_log_at;
     uint32_t schema;        /* of the table: games merge only with the same */
     int probed;
@@ -522,15 +531,94 @@ static int game_get_bool(Ctx *c, uint64_t mgr, uint32_t hash, int *value) {
     return found;
 }
 
-/* A set through the game's own routine. 0, nothing called, when there is no routine or the container's ring has no room
-   for it (ring_room): the caller keeps the value and asks again at a later frame. */
-static int set_flag(Ctx *c, uint64_t mgr, int is_int, uint32_t hash, int32_t value) {
-    A64Fn set = a64_lookup(is_int ? SET_INT_FN : SET_BOOL_FN);
-    if (!set || !ring_room(c, mgr, is_int ? C_INT : C_BOOL)) return 0;
+/* The game's own set routine of a container (base, its ring) with the registers it takes. 0, nothing called, when there is no
+   routine or the ring has no room for it (ring_room): the caller keeps the value and asks again at a later frame. */
+static int call_set(Ctx *c, uint64_t fn, unsigned base, uint64_t mgr, uint32_t hash, int32_t value) {
+    A64Fn set = a64_lookup(fn);
+    if (!set || !ring_room(c, mgr, base)) return 0;
     const Ctx saved = *c;
     c->x[0] = mgr, c->x[1] = (uint64_t)(uint32_t)value, c->x[2] = hash, c->x[30] = 0;
     set(c);
     *c = saved;
+    return 1;
+}
+static int set_flag(Ctx *c, uint64_t mgr, int is_int, uint32_t hash, int32_t value) {
+    return call_set(c, is_int ? SET_INT_FN : SET_BOOL_FN, is_int ? C_INT : C_BOOL, mgr, hash, value);
+}
+static int set_enum(Ctx *c, uint64_t mgr, uint32_t hash, uint32_t value) { return call_set(c, SET_ENUM_FN, C_ENUM, mgr, hash, (int32_t)value); }
+
+/* What the game does when the player gets an item himself and a set of the item's flags does not do. They follow what the room
+   gave (mend_note), once the game's own value was set:
+   - the Goron's Bracelet and the gauntlets raise PlayerStatus.LiftGrade, an Enum (what Link can lift). Without it every bomb
+     Link takes out of the bag is deleted at once (the other co-op's players met that with a shared bracelet);
+   - a magic meter, new or doubled, fills: its size (F_MAGIC_SIZE) is shared, the magic in it is each player's own.
+   Both only raise, and a flag nobody gave to this game is left as its player has it. MEND_FRAMES presents wait for the
+   game's drain to show what was set before the mend gives up. */
+enum { MEND_FRAMES = 120 };
+
+static void mend_note(uint32_t hash, int32_t value) {
+    if (value <= 0) return;
+    for (int i = 0; i < 3; i++)
+        if (lift_items[i] == hash) {
+            G.mend_lift = MEND_FRAMES;
+            if (G.mend_lift_rank < i + 1) G.mend_lift_rank = i + 1;
+        }
+    if (hash == F_MAGIC_SIZE) G.mend_magic = MEND_FRAMES, G.mend_magic_to = value;
+}
+
+static int lift_rank(uint32_t value) {
+    for (int i = 0; i < 4; i++)
+        if (lift_values[i] == value) return i;
+    return -1;
+}
+
+/* One look at the grade: raised to what the room's item gives or the player holds. 1 when a set was made. */
+static int mend_lift_step(Ctx *c, uint64_t mgr) {
+    const uint64_t grade = entry_of(c, mgr, C_ENUM, ENUM_SIZE, F_LIFT_GRADE);
+    const int now = grade ? lift_rank((uint32_t)recomp_load32(c, grade + I_CURRENT)) : -1;
+    if (now < 0) {   /* no such flag, or a value this file does not know: left alone */
+        G.mend_lift = 0, G.mend_lift_rank = 0;
+        return 0;
+    }
+    int want = G.mend_lift_rank;
+    for (int i = 0; i < 3; i++) {
+        const uint64_t e = entry_of(c, mgr, C_INT, INT_SIZE, lift_items[i]);
+        if (e && (int32_t)recomp_load32(c, e + I_CURRENT) > 0 && want < i + 1) want = i + 1;
+    }
+    if (now >= want) {   /* the grade is there, as the room's item gives it */
+        if (G.mend_lift_rank) hos_log("coop: sync: Link's lift grade is %s, as the strength item the room gave needs", want == 1 ? "Low" : want == 2 ? "Middle" : "High");
+        G.mend_lift = 0, G.mend_lift_rank = 0;
+        return 0;
+    }
+    if (!set_enum(c, mgr, F_LIFT_GRADE, lift_values[want])) return 0;
+    hos_log("coop: sync: Link's lift grade raised to %s for the strength item the room gave", want == 1 ? "Low" : want == 2 ? "Middle" : "High");
+    return 1;
+}
+
+/* The lift grade mend, once a present while the room's item waits for it, and for MEND_FRAMES presents at most. */
+static int mend_lift(Ctx *c, uint64_t mgr) {
+    if (!G.mend_lift) return 0;
+    const int set = mend_lift_step(c, mgr);
+    if (G.mend_lift) G.mend_lift--;
+    if (!G.mend_lift) G.mend_lift_rank = 0;
+    return set;
+}
+
+/* The magic meter filled to the size the room gave. 1 when a set was made. */
+static int mend_magic(Ctx *c, uint64_t mgr) {
+    if (!G.mend_magic) return 0;
+    G.mend_magic--;
+    const uint64_t magic = entry_of(c, mgr, C_INT, INT_SIZE, F_MAGIC_NOW);
+    if (!magic) {
+        G.mend_magic = 0;
+        return 0;
+    }
+    if ((int32_t)recomp_load32(c, magic + I_CURRENT) >= G.mend_magic_to) {   /* full already (or filled by the set below) */
+        G.mend_magic = 0;
+        return 0;
+    }
+    if (!set_flag(c, mgr, 1, F_MAGIC_NOW, G.mend_magic_to)) return 0;
+    hos_log("coop: sync: the magic meter the room gave is filled to %d", G.mend_magic_to);
     return 1;
 }
 
@@ -1572,10 +1660,12 @@ static void run_test_aid(Ctx *c, uint64_t mgr) {
 
 typedef struct { Ctx *ctx; uint64_t mgr; } ProgressWrite;
 
-/* Called only by the registered progress owner, with G.lock held. Native setters do not re-enter this engine. */
+/* Called only by the registered progress owner, with G.lock held. Native setters do not re-enter this engine. A request of
+   category COOP_CAT_N is not from the room: it asks the mends of the items the room gave (apply makes it, once a frame). */
 static int progress_write(void *game, const void *payload) {
     const ProgressWrite *w = game;
     const CoopApply *a = payload;
+    if (a->cat == COOP_CAT_N) return mend_lift(w->ctx, w->mgr) + mend_magic(w->ctx, w->mgr);
     const GFlag *f = flag_by_hash(a->hash);
     int32_t value = 0;
     if (f && a->pool && int_pending(w->ctx, w->mgr, f->hash)) {
@@ -1594,6 +1684,7 @@ static int progress_write(void *game, const void *payload) {
         return 0;
     }
     if (a->pool) coop_sync_pool_wrote(G.eng, f->hash, value);
+    if (f->cat == COOP_CAT_ITEMS && f->is_int) mend_note(f->hash, value);
     G.applied[f->cat]++, G.applied_total++;
     if (TRACE_ON) hos_log("coop: sync: applied %s %08x = %d", coop_cat_name(f->cat), f->hash, value);
     return 1;
@@ -1658,6 +1749,10 @@ static void apply(Ctx *c, uint64_t mgr) {
     // Revocation cannot race a native write after a receive-time-only check.
     for (int i = 0; i < n; i++)
         coop_gameplay_dispatch(&G.gameplay, &ticket, &a[i], sizeof a[i], &game);
+    if (allowed && (G.mend_lift || G.mend_magic)) {   /* what the items the room gave still need (a lift grade, a full meter) */
+        const CoopApply mend = {.cat = COOP_CAT_N};
+        coop_gameplay_dispatch(&G.gameplay, &ticket, &mend, sizeof mend, &game);
+    }
     ReleaseSRWLockExclusive(&G.lock);
     const uint64_t now = coop_now_ms();
     if (G.applied_total && now - G.applied_log_at >= 5000) {

@@ -124,7 +124,13 @@ Across the internet, forward that **one UDP port** on the router to the maker's 
 and give friends the router's public address and port. A router behind carrier-grade NAT may not accept a port forward;
 use a reachable relay elsewhere in that case. The game does not discover a public address or change a router or firewall.
 Windows may ask whether to allow Longshot on a network: allow the network you intend to host on, not every network
-indiscriminately. That prompt and Windows networking have not been tested here.
+indiscriminately. A Windows PC hosting from its own game, with a Linux PC on the same home network joining its address
+with the room secret, has been run once, on an earlier build of this co-op code: the Linux game joined, both players
+accepted the room's signed terms, each saw the other's body walk, a chat line went each way, and Leave removed both
+bodies. On that PC Windows had asked when that copy first hosted, and the answer was Allow, for private and public
+networks (the prompt's own wording was not looked at). Not tested: internet play through a router forward, IPv6, other
+Windows setups. In the other direction (Linux hosting, Windows joining) the Linux PC's own firewall dropped the game's
+inbound UDP port, so the port has to be allowed on whichever PC hosts.
 
 The maker pays for forwarding: each member has 480 forwarded copies and 256 KiB per second, with a two-second burst;
 a broadcast to seven costs seven copies and seven times its bytes. With eight members this bounds DATA forwarding at

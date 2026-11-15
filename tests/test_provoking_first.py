@@ -102,13 +102,13 @@ def check_source():
     if "dev.provoking_vertex = dev.provoking_vertex && pv.provokingVertexLast;" not in (VK / "vk_main.cpp").read_text(encoding="utf-8"):
         raise SystemExit("vk_main.cpp: dev.provoking_vertex is no longer provokingVertexLast")
 
-    # every draw draw() records is counted by the topology the game drew: each census_draw is followed by provoking_note, five sites
-    # (IndirectQuads' indirect quads are a sixth: whichever of the two lands second adds provoking_note there and makes this six)
+    # every draw draw() records is counted by the topology the game drew: each census_draw is followed by provoking_note, six sites (the
+    # indirect quads' (IndirectQuads) among them)
     body = function(draw_src, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {", "draw (vk_draw.cpp)")
     sites = body.count("census_draw(s, p.key)")
     noted = body.count("census_draw(s, p.key), provoking_note(s, p, d, game_topo);")
-    if sites != 5 or noted != sites:
-        raise SystemExit("draw(): %d census_draw sites, %d of them counted for the provoking vertex (expected 5 and 5)" % (sites, noted))
+    if sites != 6 or noted != sites:
+        raise SystemExit("draw(): %d census_draw sites, %d of them counted for the provoking vertex (expected 6 and 6)" % (sites, noted))
 
     # the fix: decided only without provokingVertexLast, before the pipeline is chosen (the list's); written into the stream where the
     # draw is recorded, after the memory admission (which may hand the draw to a new recording and stream), and drawn in its place

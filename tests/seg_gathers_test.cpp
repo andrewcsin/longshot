@@ -32,6 +32,7 @@
 
 #include "span_segments.h"
 #include "count_draws.h"   // (CountDraws: record_bytes, as the cut indirect binds name it)
+#include "drawid_direct.h"   // (DrawIdDirect: the direct draws' records, as the cut binds name them)
 
 #define FINE_SCOPE(...) ((void)0)
 #define FINE_N(...) ((void)0)
@@ -307,6 +308,9 @@ bool count_rewrite(VkCommandBuffer, const DrawArgs& d, const BufferRef& args, co
     out = BufferRef{a.buffer, a.offset, a.size, a.address};
     return true;
 }
+// (DrawIdDirect, vk_draw.cpp drawid_indirect: on MoltenVK a direct draw of a program that reads the draw index is drawn as one
+// indirect record from the stream. The fixture's device is not MoltenVK: the cut binds make the direct call from the record's words)
+bool drawid_indirect(VkCommandBuffer, const Program&, VkPrimitiveTopology, const drawid_direct::Record&) { return false; }
 bool fixture_draw(NvnState& s, const DrawArgs& d, Program& p, bool same_desc) {
     VkCommandBuffer cmd = CMD;
     Pass& ps = pass();

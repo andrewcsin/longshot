@@ -100,6 +100,11 @@ void draw_skip_report(double frames);   // (longshot) skips by the line that mad
 /// whose records were rewritten since the last report, a frame over `frames` frames (indexed, 8-bit, tessellated, the passes they
 /// broke, their maxDrawCount) and in all, with those left out. With the frame statistics ("at present N"). Log-only
 void draw_count_report(const char* when, double frames);
+/// (longshot, DrawIdDirect; drawid_direct.h) Only on MoltenVK: the direct draws of programs that read the draw index since the last
+/// report, a frame over `frames` frames: drawn as one-record indirect draws from the stream (indexed among them), and those kept
+/// direct by why (tessellated, fans, a first instance without drawIndirectFirstInstance, not in the stream), with the totals. With
+/// the frame statistics ("at present N"). Log-only
+void draw_drawid_report(const char* when, double frames);
 /// (longshot, ModeCensus; Apple only, mode_census.h) The graphics pipelines built and draws recorded by polygon mode, and the indexed
 /// strip or fan draws with restart off and those whose indices hold the all-ones value, so far: with the frame statistics ("at present
 /// N") and at close ("at close")

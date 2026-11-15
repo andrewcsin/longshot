@@ -117,7 +117,10 @@ std::deque<RecordingRes> res;
 thread_local RecordingRes* cur = nullptr;
 const uint64_t kStream = 1024;
 constexpr VkBufferUsageFlags kStreamUse = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+VkBufferUsageFlags stream_usage() { return kStreamUse; }   // (DrawIdDirect: vk_draw.cpp adds the indirect usage on MoltenVK only; not this device)
 std::atomic<uint64_t> stream_extra{0}, stream_grown{0}, stream_peak{0}, pools_extra{0};
+bool grow_off = false;
+bool stream_grow_off() { return grow_off; }
 struct BufferRef { VkBuffer buffer{}; uint64_t offset = 0, size = 0, address = 0; };
 /* POOL */
 /* STREAM */

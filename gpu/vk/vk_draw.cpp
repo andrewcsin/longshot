@@ -92,6 +92,7 @@
 #include "quick_pipe.h"
 #include "mode_census.h"   // (ModeCensus: polygon modes and restart-off strips counted for the Apple drivers; log-only)
 #include "count_draws.h"   // (CountDraws: a count draw's records rewritten where the device has no drawIndirectCount)
+#include "drawid_direct.h"   // (DrawIdDirect: on MoltenVK a direct draw of a program reading the draw index drawn as one indirect record)
 
 #include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
 #include "shaders/clear_f_frag_spv.h"
@@ -848,13 +849,18 @@ VkDescriptorPool make_pool(uint32_t shift = 0) {
 constexpr VkBufferUsageFlags kStreamUse = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
                                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;   // (vertex too: a binding served from a copy, gpu_buffer_bind)
+/// (longshot, DrawIdDirect: drawid_direct.h) on MoltenVK the stream also holds the one-record indirect draws draw() makes of direct
+/// draws that read the draw index; every other driver's streams are made as before
+VkBufferUsageFlags stream_usage() {
+    return kStreamUse | (dev.driver_id == VK_DRIVER_ID_MOLTENVK ? VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT : 0);
+}
 // Commit ownership only after the complete mapping and its container entry exist.
 bool stream_insert(RecordingRes& r, size_t index, uint64_t bytes) {
     if (!bytes || index > r.streams.size()) return false;
     RecordingRes::Stream s{};
     s.size = bytes;
     void* mapped = nullptr;
-    if (!create_buffer(bytes, kStreamUse, true, s.buffer, s.alloc, &mapped, true) || !s.buffer || !s.alloc || !mapped) {
+    if (!create_buffer(bytes, stream_usage(), true, s.buffer, s.alloc, &mapped, true) || !s.buffer || !s.alloc || !mapped) {
         if (s.buffer || s.alloc) destroy_buffer(s.buffer, s.alloc);
         return false;
     }
@@ -10373,6 +10379,81 @@ void draw_count_report(const char* when, double frames) {
     l_draws = draws, l_indexed = indexed, l_index8 = index8, l_tess = tess, l_breaks = breaks, l_sum = sum;
 }
 
+// ---- (longshot, DrawIdDirect: drawid_direct.h, reports/2026-11-14-drawid-direct.md) On MoltenVK a direct draw of a program that reads
+// the draw index is recorded as a one-record vkCmdDraw(Indexed)Indirect from the recording's stream: MoltenVK 1.4.2 writes a direct
+// draw's draw index into the first word of its temporary's MTLBuffer, not its own word (MVKCmdDraw.mm:212, :495), and writes
+// an indirect draw's. Counted for the frame statistics (draw_drawid_report): those drawn so, and those kept direct by why. Every other
+// driver records the direct draw as before and prints nothing of this ----
+namespace {
+struct DrawIdTally {
+    std::atomic<int64_t> indirect{0}, indexed{0}, tess{0}, fan{0}, first_instance{0}, unstaged{0};
+};
+DrawIdTally drawid_tally;
+/// Whether p's stages read the draw index: the SPIR-V back end declares BuiltIn DrawIndex for a stage exactly when its Info loads
+/// IR::Attribute::DrawID (spirv_emit_context.cpp; its other declaration is the task stage's mesh-first path, native mesh shaders only,
+/// which MoltenVK lacks). Info is kept whole in the program cache (vk_progcache.cpp put_info)
+bool program_reads_draw_index(const Program& p) {
+    for (const Stage& st : p.stages)
+        if (st.info.loads[Shader::IR::Attribute::DrawID]) return true;
+    return false;
+}
+void drawid_kept(std::atomic<int64_t>& n, const Program& p, const char* why) {
+    const int64_t k = ++n;
+    if (k <= 16 || k % 1000 == 0)
+        logf_at(log_error, "vk: a direct draw of program %016llx, which reads the draw index, recorded direct on MoltenVK (%s): MoltenVK "
+                "1.4.2 writes a direct draw's draw index to the wrong word (%lld so far)", (unsigned long long)p.key, why, (long long)k);
+}
+/// draw()'s direct draw r (its parameters as the record that draws the same, drawid_direct.h) of program p, topology topo: on
+/// MoltenVK, when p reads the draw index, recorded as vkCmdDraw(Indexed)Indirect of that one record from the recording's stream (cmd
+/// must be the recording's: rec_cmd), and true. False: the caller records the direct draw from r's words, as every other driver does
+bool drawid_indirect(VkCommandBuffer cmd, const Program& p, VkPrimitiveTopology topo, const drawid_direct::Record& r) {
+    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return false;
+    using drawid_direct::Way;
+    DrawIdTally& t = drawid_tally;
+    switch (drawid_direct::choose(true, program_reads_draw_index(p), topo == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST,
+                                  topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, r.w[0], r.w[1], r.w[r.indexed() ? 4 : 3],
+                                  dev.features.drawIndirectFirstInstance == VK_TRUE)) {
+    case Way::Indirect: break;
+    case Way::Tessellated: t.tess++; return false;   // (DI-01: their direct draw index read 0; the indirect form costs ~135 MB a draw)
+    case Way::Fan: t.fan++; return false;   // (MoltenVK writes a fan pipeline's direct draw index itself)
+    case Way::FirstInstance:
+        drawid_kept(t.first_instance, p, "a first instance, and no drawIndirectFirstInstance");
+        return false;
+    default: return false;   // (Driver, NoDrawIndex, Empty)
+    }
+    const uint64_t at = cur && cur->stream && cur->mapped && cmd == rec_cmd ? stream_alloc(r.bytes, drawid_direct::kAlign) : UINT64_MAX;
+    if (at == UINT64_MAX) {
+        drawid_kept(t.unstaged, p, !cur || !cur->stream || !cur->mapped ? "no recording"
+                                   : cmd != rec_cmd                      ? "not the recording's command buffer"
+                                                                         : "no room in the recording's stream");
+        return false;
+    }
+    std::memcpy(cur->mapped + at, r.w, r.bytes);   // (cur->stream is the stream at's in after stream_alloc; flushed at the submit)
+    if (r.indexed()) vkCmdDrawIndexedIndirect(cmd, cur->stream, at, 1, r.bytes);
+    else vkCmdDrawIndirect(cmd, cur->stream, at, 1, r.bytes);
+    t.indirect++, t.indexed += r.indexed();
+    return true;
+}
+static_assert(sizeof(VkDrawIndirectCommand) == 16 && sizeof(VkDrawIndexedIndirectCommand) == 20 &&
+                  offsetof(VkDrawIndexedIndirectCommand, vertexOffset) == 12 && offsetof(VkDrawIndirectCommand, firstInstance) == 12,
+              "drawid_direct::Record is VkDrawIndirectCommand or VkDrawIndexedIndirectCommand word for word");
+} // namespace
+/// (DrawIdDirect) Only on MoltenVK: the direct draws of programs that read the draw index since the last report, a frame over `frames`
+/// frames: drawn as one-record indirect draws (indexed among them), and kept direct by why; with the totals. Log-only
+void draw_drawid_report(const char* when, double frames) {
+    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return;
+    const DrawIdTally& t = drawid_tally;
+    static int64_t l_ind, l_idx, l_tess, l_fan, l_fi, l_un;
+    const int64_t ind = t.indirect.load(), idx = t.indexed.load(), tess = t.tess.load(), fan = t.fan.load(), fi = t.first_instance.load(),
+                  un = t.unstaged.load();
+    logf("vk: direct draws reading the draw index (%s; MoltenVK 1.4.2 writes a direct draw's draw index to the wrong word: each drawn as a "
+         "one-record indirect draw from the stream): %.1f a frame (%.1f indexed); kept direct, a frame: %.1f tessellated, %.1f fans, "
+         "%.1f with a first instance and no drawIndirectFirstInstance, %.1f not in the stream; %lld so far, %lld kept direct",
+         when, (ind - l_ind) / frames, (idx - l_idx) / frames, (tess - l_tess) / frames, (fan - l_fan) / frames, (fi - l_fi) / frames,
+         (un - l_un) / frames, (long long)ind, (long long)(tess + fan + fi + un));
+    l_ind = ind, l_idx = idx, l_tess = tess, l_fan = fan, l_fi = fi, l_un = un;
+}
+
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("draw");
@@ -11320,8 +11401,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
         bind_index(cmd, cur->stream, at6, VK_INDEX_TYPE_UINT32);
         occ.issue();
-        vkCmdDrawIndexed(cmd, quads * 6, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : 0,
-                         (uint32_t)d.base_instance);
+        const drawid_direct::Record rq = drawid_direct::indexed(quads * 6, (uint32_t)std::max(1, d.instances), 0,
+                                                                d.indexed ? d.base_vertex : 0, (uint32_t)d.base_instance);
+        if (!drawid_indirect(cmd, p, topo, rq)) vkCmdDrawIndexed(cmd, rq.w[0], rq.w[1], rq.w[2], (int32_t)rq.w[3], rq.w[4]);
         st_draws++, ps.draws++, census_draw(s, p.key);
         return;
     }
@@ -11380,12 +11462,15 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         census_restart(s, d, topo, p.key);   // (ModeCensus: a restart-off strip or fan's indices read for the all-ones index)
         FINE_SCOPE(FT_DRAWCALL);
         occ.issue();
-        vkCmdDrawIndexed(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), first_index, d.base_vertex,
-                         (uint32_t)d.base_instance);
+        const drawid_direct::Record ri = drawid_direct::indexed((uint32_t)d.count, (uint32_t)std::max(1, d.instances), first_index,
+                                                                d.base_vertex, (uint32_t)d.base_instance);   // (DrawIdDirect: the one record on MoltenVK)
+        if (!drawid_indirect(cmd, p, topo, ri)) vkCmdDrawIndexed(cmd, ri.w[0], ri.w[1], ri.w[2], (int32_t)ri.w[3], ri.w[4]);
     } else {
         FINE_SCOPE(FT_DRAWCALL);
         occ.issue();
-        vkCmdDraw(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), (uint32_t)d.first, (uint32_t)d.base_instance);
+        const drawid_direct::Record rp = drawid_direct::plain((uint32_t)d.count, (uint32_t)std::max(1, d.instances), (uint32_t)d.first,
+                                                              (uint32_t)d.base_instance);   // (DrawIdDirect: the one record on MoltenVK)
+        if (!drawid_indirect(cmd, p, topo, rp)) vkCmdDraw(cmd, rp.w[0], rp.w[1], rp.w[2], rp.w[3]);
     }
     st_draws++, ps.draws++, census_draw(s, p.key);
 }

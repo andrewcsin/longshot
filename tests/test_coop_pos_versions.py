@@ -1,6 +1,6 @@
-"""POS2/3 must refuse each other rather than misread the richer tail.
-The frozen version-2 parser below is the production parser at bfc7a99b, with only its symbol renamed.
-It uses unchanged wire scalar helpers from the current production translation unit.
+"""POS2, POS3 and POS4 must refuse each other rather than misread a richer or poorer tail.
+The frozen version-2 and version-3 parsers below are the production parsers at bfc7a99b and at 5137c513a, with only their symbols renamed.
+They use unchanged wire scalar helpers from the current production translation unit.
 """
 import argparse
 import os
@@ -14,8 +14,8 @@ C=r'''
 #include "coop_proto.c"
 #include <assert.h>
 #include <stdio.h>
-static int legacy_parse(const uint8_t *p, size_t n, CoopPos *out) {
-    if (n < POS_HEAD || p[0] != 2 || p[10] > COOP_POS_TEXT || n < POS_HEAD + p[10] + 17u ||
+static int legacy_parse(const uint8_t *p, size_t n, CoopPos *out, int version) {
+    if (n < POS_HEAD || p[0] != version || p[10] > COOP_POS_TEXT || n < POS_HEAD + p[10] + 17u ||
         !printable(p + POS_HEAD, p[10]))
         return 0;
     CoopPos r;
@@ -35,23 +35,35 @@ static int legacy_parse(const uint8_t *p, size_t n, CoopPos *out) {
         memcpy(r.slot[i].node, p + at + 1, p[at]);
         at += 1u + p[at] + 4;
     }
-    if (at != n) return 0;
+    if (version == 2 && at != n) return 0;
+    if (version == 3) {   // the version-3 tail: gear (sword, shield, hands) and health, nothing after
+        if (at + 7 != n || (p[at + 2] & ~COOP_HAND_MASK)) return 0;
+        r.sword = p[at], r.shield = p[at + 1], r.hands = p[at + 2];
+        r.health_q = get16(p + at + 3), r.max_health_q = get16(p + at + 5);
+        if (r.health_q > r.max_health_q || r.max_health_q > COOP_POS_HEALTH_MAX) return 0;
+    }
     *out = r;
     return 1;
 }
 int main(void) {
     CoopPos pose={.pseq=42,.t_ms=200,.flags=COOP_POS_IN_WORLD,.area="Fixture",.pos={1,2,3},.nslots=1,
-                  .slot={{"Walk",2}},.health_q=9,.max_health_q=12},out;
+                  .slot={{"Walk",2}},.health_q=9,.max_health_q=12,.tunic=COOP_TUNIC_GORON,.boots=COOP_BOOTS_IRON,.mask=COOP_MASK_BUNNY},out;
     uint8_t current[COOP_MAX_MESSAGE],old[COOP_MAX_MESSAGE];
     const size_t n=coop_pos_pack(current,sizeof current,&pose);
-    assert(n && coop_pos_parse(current,n,&out) && !legacy_parse(current,n,&out));
-    // Seven bytes follow the old slots: three gear bytes, then four health bytes.
-    memcpy(old,current,n-7);old[0]=2;
-    assert(legacy_parse(old,n-7,&out) && out.pseq==42 && out.nslots==1 && out.slot[0].frame==2);
-    assert(!coop_pos_parse(old,n-7,&out));
-    old[0]=COOP_POS_VERSION;assert(!coop_pos_parse(old,n-7,&out));
-    current[0]=2;assert(!legacy_parse(current,n,&out));
-    puts("PASS POS versions: frozen v2 accepts v2/refuses v3; current v3 accepts v3/refuses v2; changing only the version cannot bypass length checks");
+    assert(n && coop_pos_parse(current,n,&out) && out.tunic==COOP_TUNIC_GORON && out.boots==COOP_BOOTS_IRON && out.mask==COOP_MASK_BUNNY);
+    assert(!legacy_parse(current,n,&out,3) && !legacy_parse(current,n,&out,2));
+    // Three outfit bytes close the tail: version 3 is the same message without them, version 2 also without gear and health.
+    memcpy(old,current,n-3);old[0]=3;
+    assert(legacy_parse(old,n-3,&out,3) && out.pseq==42 && out.nslots==1 && out.slot[0].frame==2 && out.max_health_q==12);
+    assert(!coop_pos_parse(old,n-3,&out));
+    old[0]=COOP_POS_VERSION;assert(!coop_pos_parse(old,n-3,&out));
+    memcpy(old,current,n-10);old[0]=2;
+    assert(legacy_parse(old,n-10,&out,2) && out.pseq==42);
+    assert(!coop_pos_parse(old,n-10,&out));
+    old[0]=COOP_POS_VERSION;assert(!coop_pos_parse(old,n-10,&out));
+    current[0]=3;assert(!legacy_parse(current,n,&out,3));assert(!coop_pos_parse(current,n,&out));
+    current[0]=2;assert(!legacy_parse(current,n,&out,2));
+    puts("PASS POS versions: frozen v2 and v3 accept their own, refuse v4; current v4 accepts v4 and refuses v3 and v2; changing only the version cannot bypass length checks");
 }
 '''
 def main():

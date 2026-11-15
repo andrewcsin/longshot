@@ -80,7 +80,7 @@ int main(void) {
     assert(out.health_q==9 && out.max_health_q==12);
     assert(!coop_pos_parse(b,n-1,&out) && !coop_pos_parse(b,n-4,&out));
     b[0]=2; assert(!coop_pos_parse(b,n-4,&out)); b[0]=COOP_POS_VERSION;
-    b[n-1]=1; assert(!coop_pos_parse(b,n,&out));
+    b[n-4]=1; assert(!coop_pos_parse(b,n,&out));   // the high byte of the maximum: over 160 quarter hearts
     sample.health_q=13; assert(!coop_pos_pack(b,sizeof b,&sample));
     sample.health_q=0; sample.max_health_q=161; assert(!coop_pos_pack(b,sizeof b,&sample));
     sample.max_health_q=12; n=coop_pos_pack(b,sizeof b,&sample); assert(n && coop_pos_parse(b,n,&out) && out.max_health_q==12 && !out.health_q);

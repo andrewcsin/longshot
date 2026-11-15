@@ -990,7 +990,8 @@ The file saves enabled flags, not held state; a restart starts with no button la
 
 Put mods in a `mods` folder in the game folder, beside `longshot.exe` (or point `HOS_MODS` at another folder), in the
 layout emulators use: `mods/<name>/romfs/...` holds files that replace or add to the game's own, `mods/<name>/exefs/`
-patches to the game's code (`.ips`, IPS32, `.pchtxt`), and `mods/<name>/cheats/E0F3CCFAF50065AE.txt` Atmosphere cheats.
+patches to the game's code (`.ips`, IPS32, `.pchtxt`) and code modules (`subsdk0` to `subsdk9`), and
+`mods/<name>/cheats/E0F3CCFAF50065AE.txt` Atmosphere cheats.
 Deeper layouts such as `mods/contents/<title id>/<name>/romfs` work too. A folder whose name starts with `-` or `_` is off.
 
 The Insert menu's **Mods** tab (shown when there are mods) lists them in their order, each On or Off: Left and Right
@@ -1028,6 +1029,14 @@ build id, `E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348`; others are left out. The b
 game last started with; `make_game.py --user <folder>` names the user folder's). `exefs_patches.txt` in the game folder lists
 what the build applied. Bytes a patch writes into a word that the game's loader relocates (a pointer in its data) are
 left out, and the file's line there says how many.
+
+**Code modules** (`mods/<name>/exefs/subsdk0` to `subsdk9`, a mod's own compiled code) are built in the same way, at
+the next build: the module is translated with the game and started before it, after the game's own modules. This works
+for a module that only adds code and reaches the game through a patch file's stubs, the game's functions and the
+system calls Longshot has. A module that installs its hooks by writing into the game's code while it runs (exlaunch
+and similar frameworks), one that needs a system call Longshot lacks, and a replaced `main`, `sdk` or `rtld` are left
+out; `exefs_patches.txt` has a line for each module with the reason. Two mods may ship a module under the same file
+name. `HOS_QUERY_MEMORY_OLD=1` is for A/B only: with it such a module does not find the game.
 
 **Cheats** of the mods that are on are listed under them on the Mods tab and switched there, at once. Cheats that change
 memory run as Atmosphere runs them, every frame (opcodes 0 to A and C0 to C3); a cheat that writes the game's code is

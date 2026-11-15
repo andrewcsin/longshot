@@ -348,6 +348,7 @@ format, tone mapper, encoding and luminance changes reset the corresponding hist
 | `HOS_GPU_ALLOC_TEST_FAIL=<n>` or `<gpu>,<cpu>` | A test: the first n of those allocations of each kind (or that many of the GPU memory and of the CPU buffers) refused by the heap they name, as a full heap would, so the retry runs |
 | `HOS_VOICE_OPTION_FOLLOW=0` | The game's Voice Language option applied only when the game lists it as written, as shipped: a choice read from `option.sav` at the start can then stay unapplied, the voices in the text language's default (`host/oot_voice.c`, issue 430). For A/B |
 | `HOS_MEMINFO_OLD=1` | The used memory the game is told (`QueryMemoryInfo`, svc `GetInfo` 7 and 22) is the program and the system's share alone, as before. By default it adds the heap and the pages the game mapped through `AllocateMemoryPages`, at most the console's total (`hos_used_memory`, `host/hos_mem.c`): told less, the game kept mapping pages for its caches (7.9 GB in a long session). For A/B |
+| `HOS_QUERY_MEMORY_OLD=1` | `svcQueryMemory` answers for the whole image as one executable region, as before. By default it answers module by module as the kernel does: each module's `.text`, `.rodata` and `.data` with its `.bss` (`image_region`, `host/hos_svc.c`, from the table `nx2/standalone.py` writes into `gen/hos_image.c`). A mod's code module finds the game's `main` by those regions (`nx2/exefs_modules.py`), so with this switch it does not. For A/B |
 | `HOS_HEAP_COMMIT=1` | Windows: the whole heap committed at `SetMemoryHeapSize`, as before. By default it is only reserved and committed 64 KB at a time as it is first touched (`commit_on_touch`, `host/mkw_glue.c`), and host calls that hand guest memory to the kernel (`nn_fs.c`'s reads and writes) commit their range first; a commit refused at Windows' commit limit then shows mid-play instead of at the heap's setup. For A/B |
 | `HOS_PAGES_LIMIT=1` | A diagnostic: `AllocateMemoryPages` is refused past the console's total (heap and mapped pages), as on the console. Keep it off: the game retries a refused allocation forever |
 
@@ -1685,8 +1686,11 @@ renamed `longshot_mods.txt.imported`.
 The Mods tab keeps a file of its own beside it, `mods.json`: `"mods"`, an entry a mod in the list's order with its `id`
 (`local/<name>`) and `enabled`, and `"cheats"` for the cheats' switches. A mod the file doesn't name comes after the
 named ones, by name, and is on; with no file the order is the folders' names'. `nx2/exefs_patches.py` reads the same
-file when the game is built, for the mods whose ExeFS patches go in. Two more files are written, not edited:
-`exefs_patches.txt` (the build: the patch files it applied, which the Mods tab compares with the mods' folders) and
+file when the game is built, for the mods whose ExeFS patches go in, and `nx2/exefs_modules.py` for the mods' code
+modules (`exefs/subsdk*`: loaded after the game's own modules by `nx2/image.py`, so no address of the game moves, and
+translated with it). Two more files are written, not edited:
+`exefs_patches.txt` (the build: the patch files it applied and the code modules it took or left out, a line a file; the
+Mods tab compares the patch files with the mods' folders) and
 `modcache/rsizetable.zs` (the game, at each start with mods: the merged resource size table).
 
 `HOS_CONTROL=<socket path>` turns on the control bridge: a local socket a tool or coding agent drives the running game

@@ -11,7 +11,9 @@ A mod is a folder with a `romfs` subfolder. Paths below it replace or add to the
 understand their contents. There is no file-extension allowlist or format validator. A file mod does not supply host
 code or callbacks. An `exefs` folder's patches (`.ips`, IPS32, `.pchtxt`) are not applied by this loader: Longshot
 compiles the game's instructions ahead of time, so they are applied when the game is built and only reported at a
-start (the [README's Mods section](../README.md#mods)); any other file in `exefs` is ignored. A `cheats` folder holds
+start (the [README's Mods section](../README.md#mods)). A code module there (`subsdk0` to `subsdk9`) is taken at the
+build too, when it is of the kind that section describes; it is not loaded by this loader and is not a native-module
+ABI. Any other file in `exefs` is ignored. A `cheats` folder holds
 Atmosphere cheats, listed on the Mods tab. Scripts, native libraries and a manifest beside `romfs` are not executed or
 read as a mod interface. This is not a security sandbox or a guarantee that a mod cannot damage a save.
 

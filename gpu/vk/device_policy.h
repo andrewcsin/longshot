@@ -417,7 +417,8 @@ struct DevicePolicy {
     // behind the game (every item still built); it takes the noted pipelines first and what an earlier run found slow last; a
     // compile over RX_VK_SLOW_COMPILE_S seconds is named with its program, kind, stage and SPIR-V words while it runs and when it
     // ends; and a pipeline whose compile failed is compiled once more with a new pipeline cache, as MoltenVK keeps a failed
-    // library in the cache it was compiled with. MoltenVK's driver only. RX_VK_COMPILER_SERVICE
+    // library in the cache it was compiled with. MoltenVK's and KosmicKrisp's drivers: KosmicKrisp too compiles Metal
+    // source in that service, at pipeline creation, and its compiles grow faster with size than MoltenVK's. RX_VK_COMPILER_SERVICE
     bool compiler_service = false;
     // AMD's Windows driver: its compiler gets fragment-stage subgroup shuffles wrong, a basket in Link's house drew as a
     // white blob; broadcasts and selects there instead. RX_VK_FRAG_SHUFFLE_FALLBACK, read at the site. Read
@@ -705,7 +706,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.index8_raw = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     p.worker_caches = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     p.pcache_no_load = f.driver_id == VK_DRIVER_ID_MOLTENVK;
-    p.compiler_service = f.driver_id == VK_DRIVER_ID_MOLTENVK;
+    p.compiler_service = f.driver_id == VK_DRIVER_ID_MOLTENVK || f.driver_id == VK_DRIVER_ID_MESA_KOSMICKRISP;
     p.mesh_fallback_strict_fmul = p.nan_bits;
     p.bc_copy_per_layer = f.amd_win();
     switch (f.driver_id) {

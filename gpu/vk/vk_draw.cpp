@@ -1769,7 +1769,7 @@ static nvidia_cache_limit::Limit nvidia_limit() {
     }();
     return limit;
 }
-// ---- (longshot, dev.policy.compiler_service: MoltenVK) Metal's compiler service: slow compiles named, a failed one tried once more
+// ---- (longshot, dev.policy.compiler_service: MoltenVK, KosmicKrisp) Metal's compiler service: slow compiles named, a failed one tried once more
 // (precompile_handoff.h) ----
 bool compiler_service_on() { return dev.policy.compiler_service; }
 /// RX_VK_GIANT_ROOM_MB (precompile_handoff.h giant_room_mb): the room one giant compile is given behind the game, from physical
@@ -1964,6 +1964,21 @@ void compile_watch_end(uint64_t id, VkResult r) {
          (unsigned long long)t.variant, t.stage, (unsigned long long)t.words, s, r == VK_SUCCESS ? "made" : "not made", (int)r);
     slow_list_add(t, s, true);
 }
+/// (longshot, compiler_service: KosmicKrisp) A compile that failed in Metal's compiler service, as the tries again below read it:
+/// MoltenVK's VK_ERROR_INITIALIZATION_FAILED (compile_again). KosmicKrisp gives VK_ERROR_INVALID_SHADER_NV for every Metal library
+/// or pipeline its MTL4Compiler did not make, one whose compiler service ended under it included (Mesa 269a955c kk_shader.c
+/// kk_compile_compute_pipeline and kk_compile_graphics_pipeline; start 20's three libraries "failed due to an interrupted
+/// connection: XPC_ERROR_CONNECTION_INTERRUPTED"): read as MoltenVK's code, said once. Its pipeline cache keeps only what compiled
+/// (Mesa vk_pipeline.c vk_pipeline_compile_compute_stage), so compile_again's new cache costs it the one compile alone. Any other
+/// code, and every other driver's, as it is
+VkResult service_failed(VkResult r) {
+    if (r != VK_ERROR_INVALID_SHADER_NV || dev.driver_id != VK_DRIVER_ID_MESA_KOSMICKRISP) return r;
+    static std::atomic<bool> told{false};
+    if (!told.exchange(true))
+        logf("vk: KosmicKrisp: a pipeline compile failed (VK_ERROR_INVALID_SHADER_NV: Metal made no library or pipeline); read as "
+             "VK_ERROR_INITIALIZATION_FAILED from here on, so that the compiler service's tries again take it (said once)");
+    return VK_ERROR_INITIALIZATION_FAILED;
+}
 /// A compile that failed once more, with a new pipeline cache of its own: MoltenVK keeps a library whose Metal compile failed in the
 /// cache it was compiled with (MVKShaderModule.mm MVKShaderLibraryCache::addShaderLibrary adds it whatever compileLibrary made, and
 /// its nil MTLLibrary gives a nil function: MVKPipeline.mm "could not be compiled into pipeline", VK_ERROR_INITIALIZATION_FAILED),
@@ -1989,7 +2004,7 @@ VkResult compile_again(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline
              t.stage, (unsigned long long)t.words, compile_retry == precompile_handoff::Retry::Fresh ? ", alone (no other giant "
              "compile in flight)," : "", r == VK_SUCCESS ? "made" : "not made", (int)r,
              r == VK_SUCCESS ? "" : "; it is asked for again where it is next needed");
-    return r;
+    return service_failed(r);
 }
 /// A pipeline through the caches (create_cached), and with compiler_service the slow ones named (Watch) and a failed compile tried
 /// once more (compile_again): at once, or (compile_retry Later) left for behind_worker to try alone, Fresh being that try. An ask
@@ -2003,6 +2018,7 @@ VkResult create_watched(VkResult (*create)(VkPipelineCache, const CI*, VkPipelin
     const uint64_t id = slow ? compile_watch_begin() : 0;
     using precompile_handoff::Retry;
     VkResult r = service && compile_retry == Retry::Fresh ? compile_again(create, ci, pl) : create_cached(create, ci, pl);
+    if (service) r = service_failed(r);
     if (r == VK_ERROR_INITIALIZATION_FAILED && service && compile_retry == Retry::Now) r = compile_again(create, ci, pl);
     else if (r == VK_ERROR_INITIALIZATION_FAILED && service && compile_retry == Retry::Later) compile_failed_later = true;
     if (id) compile_watch_end(id, r);
@@ -15072,9 +15088,10 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     // did not end, and the next start goes without it. Those libraries are then built when a draw first needs them
     bool warm = libraries && !background;
     bool warm_cs = !env_on("RX_VK_NO_WARM") && !background;
-    // (longshot, compiler_service: MoltenVK) the compute programs' Metal compiles are not made here, where nothing can hand them
-    // to the game: on the Mac's cold start 14 (reports/2026-11-14-mac-startup-14.md) 13 of the 16 workers were each held by one
-    // compile of 122k-209k SPIR-V words for 205-274 s, and the preparation reached 278 of its 38,809 programs in 430 s. Each
+    // (longshot, compiler_service: MoltenVK, KosmicKrisp) the compute programs' Metal compiles are not made here, where nothing can
+    // hand them to the game: on the Mac's cold start 14 (reports/2026-11-14-mac-startup-14.md) 13 of the 16 workers were each held
+    // by one compile of 122k-209k SPIR-V words for 205-274 s, and the preparation reached 278 of its 38,809 programs in 430 s;
+    // KosmicKrisp's start 20, the same warm here, 1,607 in 1,770 s (reports/2026-11-14-kk-slow.md). Each
     // variant is still translated and kept here (seed_compute, program_cache_save), and the state list and the record follow as
     // before; its pipeline is compiled by precompile_run, which takes every kept compute program on a first start (computes_plan),
     // smallest first, a few giants at a time, and behind the game once it has started (precompile_handoff.h). One it does not take

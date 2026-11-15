@@ -17,8 +17,10 @@ came. It runs:
 - vk_draw.cpp's own create_watched and compile_again against a made-up driver that, as MoltenVK 1.4.2 does
   (MVKShaderModule.mm MVKShaderLibraryCache::addShaderLibrary), keeps a failed library in the pipeline cache it was compiled with:
   a compile that failed once (the compiler service ended under it) is made by the second try with a new cache; one that always
-  fails is tried twice and said not made; an ask alone and a driver without compiler_service are as before;
-- device_policy.h: compiler_service on MoltenVK's driver alone, RX_VK_COMPILER_SERVICE over it;
+  fails is tried twice and said not made; an ask alone and a driver without compiler_service are as before; and a made-up
+  KosmicKrisp (Mesa 269a955c kk_shader.c, vk_pipeline.c), whose failed compile is VK_ERROR_INVALID_SHADER_NV and whose cache keeps
+  none: read as MoltenVK's code there alone (service_failed), so the same tries again apply, said once;
+- device_policy.h: compiler_service on MoltenVK's and KosmicKrisp's drivers alone, RX_VK_COMPILER_SERVICE over it;
 - the source's wiring: the classic worker and log line as they were, the other worker and the wait under compiler_service, the
   compiles named where they are made, the SPIR-V words noted where the program cache writes and reads them; on main's code
   (#190's guarded_*_held, #252's Intel gate and quick compute builds, the worker caches' create_cached under the gate in
@@ -72,6 +74,7 @@ double slow_compile_s() { return slow; }
 thread_local precompile_handoff::Tag compile_tag;
 thread_local precompile_handoff::Retry compile_retry = precompile_handoff::Retry::Now;
 thread_local bool compile_failed_later = false;
+struct { VkDriverId driver_id = VK_DRIVER_ID_MOLTENVK; } dev;   // (service_failed reads the device's driver)
 static int begun = 0, ended = 0;
 uint64_t compile_watch_begin() { return (uint64_t)++begun; }
 void compile_watch_end(uint64_t, VkResult) { ended++; }
@@ -87,7 +90,10 @@ void logf(const char* fmt, ...) {
 }
 // (the made-up driver: a pipeline cache remembers a module whose compile failed and fails it again without compiling, as
 // MoltenVK's MVKShaderLibraryCache keeps the library with its nil MTLLibrary. Modules: 1 fails its first compile only (the
-// compiler service ended under it), 2 fails every compile, 3 compiles)
+// compiler service ended under it), 2 fails every compile, 3 compiles. kk: KosmicKrisp's way instead, a failed compile is
+// VK_ERROR_INVALID_SHADER_NV and its cache keeps none: Mesa 269a955c kk_shader.c kk_compile_compute_pipeline, vk_pipeline.c
+// vk_pipeline_compile_compute_stage, which adds to the cache only what compiled)
+static bool kk = false;
 struct Cache { std::set<uint64_t> failed, built; };
 static int compiles = 0, crashed = 0, made_caches = 0, destroyed_caches = 0;
 static Cache shared_cache;
@@ -109,6 +115,7 @@ VkResult driver_compute(VkPipelineCache c, const VkComputePipelineCreateInfo* ci
     if (k && k->failed.count(m)) return VK_ERROR_INITIALIZATION_FAILED;   // (no compile: its failed library is found)
     compiles++;
     const bool fail = m == 2 || (m == 1 && crashed++ == 0);
+    if (fail && kk) return VK_ERROR_INVALID_SHADER_NV;
     if (fail) {
         if (k) k->failed.insert(m);
         return VK_ERROR_INITIALIZATION_FAILED;
@@ -190,11 +197,44 @@ int main() {
           "alone: %d, %d compiles, %d caches made, line: %s", (int)r, compiles - compiles_before, made_caches - caches_before,
           logged.c_str());
     compile_retry = precompile_handoff::Retry::Now;
-    // (device_policy.h: MoltenVK's driver alone, the switch over it)
+    // (KosmicKrisp: its failure read as MoltenVK's, said once; the same tries again: one that failed once made by the second
+    // compile, one that always fails tried twice and said not made with KosmicKrisp's own code, a giant's failure left for its
+    // try alone)
+    dev.driver_id = VK_DRIVER_ID_MESA_KOSMICKRISP, kk = true, crashed = 0, shared_cache = Cache{}, logged.clear();
+    int at = compiles;
+    r = make(1, 0, &pl);
+    CHECK(r == VK_SUCCESS && pl && compiles == at + 2, "KosmicKrisp, failed once: %d, %d compiles, expected 2", (int)r, compiles - at);
+    CHECK(logged.find("KosmicKrisp: a pipeline compile failed (VK_ERROR_INVALID_SHADER_NV") != std::string::npos &&
+              logged.find("with a new pipeline cache: made (0)") != std::string::npos,
+          "KosmicKrisp, failed once: the reading or the try again not said: %s", logged.c_str());
+    logged.clear(), at = compiles;
+    r = make(2, 0, &pl);
+    CHECK(r == VK_ERROR_INITIALIZATION_FAILED && !pl && compiles == at + 2 && logged.find("not made (-1000012000)") != std::string::npos &&
+              logged.find("read as") == std::string::npos,
+          "KosmicKrisp, always failing: %d, %d compiles, line: %s", (int)r, compiles - at, logged.c_str());
+    compile_retry = precompile_handoff::Retry::Later, compile_failed_later = false, crashed = 0, logged.clear(), at = compiles;
+    r = make(1, 0, &pl);
+    CHECK(r == VK_ERROR_INITIALIZATION_FAILED && compile_failed_later && compiles == at + 1 && logged.empty(),
+          "KosmicKrisp, a giant's failure: %d, said %d, %d compiles, line: %s", (int)r, (int)compile_failed_later, compiles - at,
+          logged.c_str());
+    compile_retry = precompile_handoff::Retry::Now;
+    // (on MoltenVK's driver the same code is not read as a failed compile: returned as it is, not tried again)
+    dev.driver_id = VK_DRIVER_ID_MOLTENVK, crashed = 0, at = compiles;
+    r = make(1, 0, &pl);
+    CHECK(r == VK_ERROR_INVALID_SHADER_NV && !pl && compiles == at + 1, "MoltenVK, VK_ERROR_INVALID_SHADER_NV: %d, %d compiles",
+          (int)r, compiles - at);
+    // (nor without compiler_service on KosmicKrisp: RX_VK_COMPILER_SERVICE=0 leaves it as it is)
+    dev.driver_id = VK_DRIVER_ID_MESA_KOSMICKRISP, service = false, crashed = 0, at = compiles;
+    r = make(1, 0, &pl);
+    CHECK(r == VK_ERROR_INVALID_SHADER_NV && compiles == at + 1, "KosmicKrisp without compiler_service: %d, %d compiles", (int)r,
+          compiles - at);
+    service = true, kk = false, dev.driver_id = VK_DRIVER_ID_MOLTENVK;
+    // (device_policy.h: MoltenVK's and KosmicKrisp's drivers alone, the switch over it)
     using namespace mkwvk;
     DeviceFacts f;
     const VkDriverId ids[] = {VK_DRIVER_ID_NVIDIA_PROPRIETARY, VK_DRIVER_ID_AMD_PROPRIETARY, VK_DRIVER_ID_MESA_RADV,
-                              VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS, VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA, VK_DRIVER_ID_QUALCOMM_PROPRIETARY};
+                              VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS, VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA, VK_DRIVER_ID_QUALCOMM_PROPRIETARY,
+                              VK_DRIVER_ID_MESA_HONEYKRISP};
     for (VkDriverId id : ids) {
         f.driver_id = id;
         CHECK(!device_policy(f).compiler_service, "compiler_service on for driver %d", (int)id);
@@ -202,6 +242,13 @@ int main() {
     f.driver_id = VK_DRIVER_ID_MOLTENVK;
     DevicePolicy x = device_policy(f);
     CHECK(x.compiler_service, "compiler_service off on MoltenVK");
+    f.driver_id = VK_DRIVER_ID_MESA_KOSMICKRISP;
+    CHECK(device_policy(f).compiler_service, "compiler_service off on KosmicKrisp");
+    x = device_policy(f);
+    device_policy_fixes_env(x, [](const char* n) -> const char* { return std::strcmp(n, "RX_VK_COMPILER_SERVICE") ? nullptr : "0"; });
+    CHECK(!x.compiler_service, "RX_VK_COMPILER_SERVICE=0 did not turn it off on KosmicKrisp");
+    f.driver_id = VK_DRIVER_ID_MOLTENVK;
+    x = device_policy(f);
     device_policy_fixes_env(x, [](const char* n) -> const char* { return std::strcmp(n, "RX_VK_COMPILER_SERVICE") ? nullptr : "0"; });
     CHECK(!x.compiler_service, "RX_VK_COMPILER_SERVICE=0 did not turn it off");
     f.driver_id = VK_DRIVER_ID_NVIDIA_PROPRIETARY;
@@ -372,6 +419,11 @@ def check_source(fails):
             "if (r == VK_ERROR_INITIALIZATION_FAILED && service && compile_retry == Retry::Now) r = compile_again(create, ci, pl);" \
             not in watched:
         fails.append("create_watched: an ask is watched or tried again, or a failure is not tried again")
+    # (KosmicKrisp's failure code read as MoltenVK's where the service's compiles are made, and only there)
+    if "if (service) r = service_failed(r);" not in watched or "return service_failed(r);" not in part(draw, "VkResult compile_again(") \
+            or draw.count("service_failed(") != 3:
+        fails.append("create_watched/compile_again: KosmicKrisp's failure code not read where the service's compiles are made, or "
+                     "read elsewhere too")
     # (a giant compute compile in the precompile that failed: tried once more alone, not at once among the other giants)
     behind = part(run, "const auto behind_worker = [pre, total, tag_of, behind_done] {")
     for needle in ("compile_retry = giant ? precompile_handoff::Retry::Later : precompile_handoff::Retry::Now;",
@@ -402,9 +454,9 @@ def check_source(fails):
     if prog.count(".words = (uint32_t)std::min<size_t>(") != 3:
         fails.append("vk_progcache.cpp: a stage's SPIR-V words are not noted where its phis are (3 places)")
     policy = (VK / "device_policy.h").read_text(encoding="utf-8")
-    if "p.compiler_service = f.driver_id == VK_DRIVER_ID_MOLTENVK;" not in policy or \
+    if "p.compiler_service = f.driver_id == VK_DRIVER_ID_MOLTENVK || f.driver_id == VK_DRIVER_ID_MESA_KOSMICKRISP;" not in policy or \
             'over(Sw::compiler_service, "RX_VK_COMPILER_SERVICE", p.compiler_service);' not in policy:
-        fails.append("device_policy.h: compiler_service not MoltenVK's alone with its switch")
+        fails.append("device_policy.h: compiler_service not MoltenVK\'s and KosmicKrisp\'s alone with its switch")
 
 
 def main():
@@ -431,10 +483,10 @@ def main():
             if ran.returncode:
                 fails.append("the handoff fixture failed:\n" + (ran.stdout + ran.stderr)[-3000:])
         try:
-            source = "template <class CI>\n" + block(draw, "VkResult compile_again(") + "\ntemplate <class CI>\n" + \
-                     block(draw, "VkResult create_watched(")
+            source = block(draw, "VkResult service_failed(") + "\ntemplate <class CI>\n" + block(draw, "VkResult compile_again(") + \
+                     "\ntemplate <class CI>\n" + block(draw, "VkResult create_watched(")
         except ValueError as e:
-            fails.append("vk_draw.cpp: no compile_again or create_watched (%s)" % e)
+            fails.append("vk_draw.cpp: no service_failed, compile_again or create_watched (%s)" % e)
             source = None
         if source:
             (tmp / "retry.cpp").write_text(RETRY.replace("@@SOURCE@@", source), encoding="utf-8")

@@ -71,6 +71,16 @@ MENU_FIXTURE = r"""
 #include <mutex>
 #include <string>
 #include <vector>
+#include <cerrno>   // (main's #550: save() replaces the options file whole: what failed, the file's mode, its move)
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include "longshot_env.h"   // (gpu/vk/compat: env_value_off, the switches' rule)
 #include "hos_wide_size.h"   // (host/: the output sizes the menu accepts, hos_output_size_valid)
 #include "display_modes.h"   // (gpu/vk/: the sizes the Output resolution offers)
@@ -107,6 +117,7 @@ constexpr int HOS_KEY_OC_NOTE_L = 1, HOS_KEY_OC_NOTE_X = 1;
 const char* const bind_names[1] = {"a"};
 struct Host { int (*binding)(int, int, int); } host_value{nullptr}, *host = &host_value;
 bool can_bind() { return host->binding != nullptr; }
+void logf(const char*, ...) {}   // (main's #550: save()'s line when the file cannot be written)
 /* INI_KEY */
 /* SAVE */
 // (menu_init's reading of longshot_options.ini, a line at a time: its loop over the rows is the menu's own)

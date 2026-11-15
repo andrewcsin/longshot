@@ -460,6 +460,42 @@ static void trimmed(void) {
     printf("coop players: animation slots with no node are not sent past the last one with a node\n");
 }
 
+/* what a viewer shows is the same whether the unused slots come or not: the same poses at the same times, one viewer given the message with
+   all four slots and the other the trimmed one (the poses carry a second named slot now and then, and a changing first one) */
+static void trimmed_same(void) {
+    static CoopPlayers sender, whole_view, cut_view;
+    const int ids[2] = {1, 2};
+    const uint64_t sessions[2] = {11, 22};
+    const uint32_t both = 1u << 1 | 1u << 2;
+    uint64_t t = 8000000;
+    int compared = 0, shorter = 0;
+    coop_players_roster(&sender, 1, ids, sessions, 2);
+    coop_players_roster(&whole_view, 2, ids, sessions, 2);
+    coop_players_roster(&cut_view, 2, ids, sessions, 2);
+    for (int i = 0; i < 150; i++, t += COOP_PLAYERS_SEND_MS + 1) {
+        CoopPos pose = {.flags = COOP_POS_IN_WORLD | COOP_POS_LOADED, .area = "Forest", .pos = {1 + 0.05f * (float)i, 2, 3 - 0.02f * (float)i},
+                        .yaw = 0.01f * (float)i, .nslots = 4}, echo, a, b;
+        uint8_t cut[COOP_MAX_MESSAGE], whole[COOP_MAX_MESSAGE];
+        snprintf(pose.slot[0].node, sizeof pose.slot[0].node, "%s", i % 40 < 20 ? "Move" : "Wait"), pose.slot[0].frame = (float)(i % 20);
+        if (i % 50 >= 25) snprintf(pose.slot[1].node, sizeof pose.slot[1].node, "%s", "Hold"), pose.slot[1].frame = 2.5f;
+        const size_t kc = coop_players_send(&sender, cut, sizeof cut, &pose, t);   /* (pose now carries the counter, the time and the trimmed count) */
+        CHECK(kc && coop_pos_parse(cut, kc, &echo));
+        shorter += echo.nslots < 4;
+        echo.nslots = 4;                                                           /* the same pose with the slots that have no node */
+        const size_t kw = coop_pos_pack(whole, sizeof whole, &echo);
+        CHECK(kw > kc && coop_players_receive(&whole_view, 1, whole, kw, t + 10) && coop_players_receive(&cut_view, 1, cut, kc, t + 10));
+        const int ra = coop_players_show(&whole_view, 1, both, "Forest", t + 60, &a), rb = coop_players_show(&cut_view, 1, both, "Forest", t + 60, &b);
+        CHECK(ra == rb);
+        if (ra == COOP_PLAYER_SHOWN && rb == COOP_PLAYER_SHOWN) {
+            CHECK(a.pos[0] == b.pos[0] && a.pos[1] == b.pos[1] && a.pos[2] == b.pos[2] && a.yaw == b.yaw && a.flags == b.flags);
+            CHECK(!memcmp(a.slot, b.slot, sizeof a.slot));
+            compared++;
+        }
+    }
+    CHECK(compared >= 140 && shorter == 150);
+    printf("coop players: %d placements the same with the unused slots sent or not\n", compared);
+}
+
 static void clock_bounds(void) {
     CoopPlayers p = {0};
     const int ids[] = {1, 2};
@@ -2113,6 +2149,7 @@ int main(int argc, char **argv) {
     apart();
     arrival();
     trimmed();
+    trimmed_same();
     clock_bounds();
     interpolation_bounds();
     if (argc < 2) { fprintf(stderr, "usage: %s <steps file>\n", argv[0]); return 2; }

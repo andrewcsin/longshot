@@ -755,9 +755,10 @@ bool create_device() {
         vendor_fixes_env(dev.fixes, [](const char* name) -> const char* { return getenv(name); });
         logf("vk: vendor fixes for %s (%s): out-of-bounds texel fetches 0 %d, NaN tests by bits %d, gather offset %d, "
              "storage buffer tables in descriptor sets, not pushed %d, programs reading storage buffer lengths in descriptor sets, "
-             "not pushed %d",
+             "not pushed %d, a pipeline cache per worker %d, the pipeline cache's files unread %d (RX_VK_PCACHE_LOAD over it)",
              drv.driverName, drv.driverInfo, (int)dev.fixes.fetch_bounds, (int)dev.fixes.nan_bits, (int)dev.fixes.gather_offset,
-             (int)dev.fixes.set_for_tables, (int)dev.fixes.set_for_lengths);
+             (int)dev.fixes.set_for_tables, (int)dev.fixes.set_for_lengths, (int)dev.fixes.worker_caches,
+             (int)dev.fixes.pcache_no_load);
         // (MoltenVK's sets are argument buffers unless this turns them off: then it binds every set's resources one by one, and
         // SPIRV-Cross cannot translate a storage buffer table there either, set_for_tables or not)
         const char* argument_buffers = getenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS");

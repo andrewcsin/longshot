@@ -10,6 +10,12 @@
 // the free memory allows: each worker more held 0.4-0.5 GB more at the peak (6 more: 8.9 -> 11.3 GB private on one build,
 // 9.0 -> 12.1 GB on another), and a worker is added only for each kPerWorkerMB free past kReserveMB. Without it (Linux, a
 // Windows before 10 2004 that ignores the manifest, a build without it) the count is half_cpus, as before.
+//
+// macOS: every usable CPU (kEveryCpu). Neither reason for half holds there: the driver's compiles are not in the process (MoltenVK
+// converts the SPIR-V to MSL itself, a few ms, and hands each compile to Metal's compiler service, MTLCompilerService, a launchd
+// service at nice 0), so its heap is not ours, and the workers mostly wait on the service. With a pipeline cache per worker
+// (worker_caches.h), 16 threads compiled 56-61 % more compute and 35-39 % more graphics pipelines a second than 8 in a synthetic
+// benchmark on an M4 Max (16 CPUs, MoltenVK 1.4.2, macOS 26.7.1), the compiler services then busy on about 13 of the 16 cores.
 #pragma once
 
 #include <algorithm>
@@ -20,11 +26,17 @@ namespace prepare_workers {
 constexpr uint64_t kReserveMB = 4096;    // (physical memory left to the rest of the PC)
 constexpr uint64_t kPerWorkerMB = 768;   // (a worker past half the CPUs, each: measured 400-520 MB at the peak, with room)
 constexpr unsigned kMaxWorkers = 32;
+#if defined(__APPLE__)
+constexpr bool kEveryCpu = true;
+#else
+constexpr bool kEveryCpu = false;
+#endif
 
 /// half: half_cpus(); usable: usable_cpus(); avail_mb: physical memory free now (MB); segment: the process heap is the segment
-/// heap. At least 1, at most kMaxWorkers
-inline unsigned count(unsigned half, unsigned usable, uint64_t avail_mb, bool segment) {
+/// heap; every: each usable CPU gets a worker (kEveryCpu). At least 1, at most kMaxWorkers
+inline unsigned count(unsigned half, unsigned usable, uint64_t avail_mb, bool segment, bool every = false) {
     const unsigned base = std::clamp(half, 1u, kMaxWorkers);
+    if (every) return std::clamp(std::max(usable, base), 1u, kMaxWorkers);
     if (!segment || usable <= base) return base;
     const uint64_t room = avail_mb > kReserveMB ? (avail_mb - kReserveMB) / kPerWorkerMB : 0;
     const uint64_t extra = std::min<uint64_t>(room, (uint64_t)(usable - base));

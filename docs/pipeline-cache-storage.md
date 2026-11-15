@@ -6,6 +6,15 @@ cache, play-generation files, startup compaction and subsequent base-cache saves
 The existing Vulkan cache format, generation retention, growth threshold and
 `RX_VK_PCACHE_LOAD` / `RX_VK_PLAY_CACHE` switches are unchanged.
 
+On MoltenVK the files are neither read nor written by default (`gpu/vk/vk_vendor.h`
+`pcache_no_load`; `pcache_files_unused` in `gpu/vk/vk_draw.cpp`): MoltenVK keeps MSL in
+a pipeline cache and compiles every stored library again, one after another, as the
+cache is read, which took longer than compiling the same pipelines anew on the
+preparation's workers. The cache lives in memory for the run; no play file is written
+or merged, the stamp is left alone, and `RX_VK_LOAD=create`'s marker is dropped at
+each start. `RX_VK_PCACHE_LOAD=1` reads and writes them as on every other driver;
+elsewhere `RX_VK_PCACHE_LOAD=0` keeps its meaning.
+
 The small device/driver header is checked before acquiring the complete payload.
 Windows holds a read-only mapping with write sharing denied. Linux maps the
 opened source directly with read-only `MAP_PRIVATE`: reads create no temporary

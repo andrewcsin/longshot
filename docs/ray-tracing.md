@@ -95,7 +95,9 @@ rays. Segments recorded out of order would break that. Parallel replay is off by
 - **The height-field ground**: evaluated by `rt_scene_terrain.comp` (grid, height texture, level-of-detail morph) and
   cut by the game's hole map, so a cave's mouth or the floor over an interior is open.
 - **The sun's cascades** (depth-only D16): what casts into the picture from outside the camera's view is only drawn
-  there. The same geometry at the same place is in the top level once.
+  there. The same geometry at the same place is in the top level once, also within 2 cm (the rotation rounded to
+  1/256, 2 cm cells and their neighbours), so a cascade's copy and the camera's do not both stand when their rounding
+  falls apart (`RX_VK_RT_NEAR_DEDUPE=0`: the exact place alone).
 - **Late draws**: what writes the scene's depth after the top level was built and was not in the pre-pass, carried into
   the next frame's.
 - **Remembered models**: a static model the pre-pass has drawn at one place for eight frames stays in the top level as a
@@ -205,7 +207,16 @@ Graveyard, foliage) to 99.7 % (Goron City, Dodongo's Cavern) over 15 areas. What
 
 `rt::scene_materials()` is 4096 `vec4` records, an instance's custom index its record: the mean of its albedo texture
 (the first 2D texture a lit draw of the geometry samples through an sRGB view, linear; 0.5 grey until known) and its mean
-alpha. The ground's colour is read from the ground's own lit shader rule, one colour a patch. With position fetch a hit's
+alpha. The ground's colour is read from the ground's own lit shader rule, one colour a patch. A second block of 4096
+records follows (`scene_materials` is 131072 bytes): record 4096 + the slot is the material's emission, rgb linear in
+the albedo's scale, its alpha 1 when the material is known to glow, zero until written (see `vk_rt.h`). The game has no
+emissive texture: the glow of the lanterns' program family (constant buffer 5 indexed at run time) is a light inside the
+object added last to the output, `E = c5[106] * M * G * C`, the colour `C` from a table in constant buffer 5, `G` the
+light's power over its radius squared times a falloff (the mean over the geometry's vertices of
+`min(1, (radius / d)^2)`, N.L a half), `M` the red channel of a material texture the program names (none where that is
+a screen buffer). `rt_scene_emission.comp` writes the mask's mean times the colour, again when it changes by a tenth (the
+lanterns flicker), every 8 frames at most; a glowing geometry has its own slot. At the door lanterns of Link's house
+both glow in `RX_VK_RT_DEBUG=tlase`. `RX_VK_RT_EMISSION=0` writes none, `RX_VK_RT_EMISSION_GAIN` scales it (1). With position fetch a hit's
 triangle normal is `normalize(cross(...))` of its fetched corners (see the comment on `scene_position_fetch` in
 `vk_rt.h`): flat, no vertex normals.
 
@@ -427,7 +438,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 |---|---|
 | `RX_VK_RT=<bits>` | 1 AO, 2 sun shadows, 4 GI, 8 reflections; over the Graphics tab's rows. Read once |
 | `RX_VK_MESH_SHADERS=compute` | the mesh-shader foliage in the structure ([development guide](development.md#the-gpu)) |
-| `RX_VK_RT_DEBUG=<view>` | a debug picture instead of a part's result. Scene: `tlas` (agreement with the game's depth), `tlasn`, `tlasd`, `tlasi`, `tlasf` (front faces), `tlasm` (materials), `tlasg` (hit normals), `tlass` / `tlasu` (what covers a point towards the sun / straight up). Mask: `worldpos`, `normal`, `depth`, `ao`, `shadow`, `ao_raw`, `shadow_raw`, `count`, `mask_r` to `mask_a`. GI: `gi`, `gi_raw`, `gi_normal`, `gi_frames`, `gi_hits`, `gi_scale`, `gi_added`. Reflections: `refl`, `reflr` (roughness), `reflh` (hit kinds), `reflw` (share), `reflt`, `refln`, `reflv` |
+| `RX_VK_RT_DEBUG=<view>` | a debug picture instead of a part's result. Scene: `tlas` (agreement with the game's depth), `tlasn`, `tlasd`, `tlasi`, `tlasf` (front faces), `tlasm` (materials), `tlase` (emission over the materials dimmed to a fifth), `tlasg` (hit normals), `tlass` / `tlasu` (what covers a point towards the sun / straight up). Mask: `worldpos`, `normal`, `depth`, `ao`, `shadow`, `ao_raw`, `shadow_raw`, `count`, `mask_r` to `mask_a`. GI: `gi`, `gi_raw`, `gi_normal`, `gi_frames`, `gi_hits`, `gi_scale`, `gi_added`. Reflections: `refl`, `reflr` (roughness), `reflh` (hit kinds), `reflw` (share), `reflt`, `refln`, `reflv` |
 | `RX_VK_RT_DEBUG_MASK=<mask>`, `RX_VK_RT_DEBUG_POINT=x,y`, `RX_VK_RT_DEBUG_FILE=<file>` | the scene views' instance mask; the point whose covering instance is logged; a file naming the view and mask, read every 30 presents |
 | `RX_VK_RT_TUNE=<file>` | AO and sun shadows: `NAME=value` lines (the switches without `RX_VK_RT_`, and `BITS`), read every 20 frames |
 | `RX_VK_RT_GI_CTL=<file>`, `RX_VK_RT_REFL_CTL=<file>` | GI's and the reflections' switches while the game runs: words such as `off`, `on`, `view=gi`, `add=2`, `rough=0.35`, `clock=22` (the world clock set to that hour, as the Cheats page does; an area takes it when it loads again), read once a frame (the heads of `vk_rt_gi.cpp` and `vk_rt_refl.cpp` list them) |
@@ -441,6 +452,8 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_MESH_EVERY=<n>` | a mesh draw, or a draw captured by transform feedback, captured every n-th frame (4) |
 | `RX_VK_RT_XFB=0` | no transform feedback capture (the Lost Woods' falling leaves left out) |
 | `RX_VK_RT_REMEMBER=0` | static models out of the camera's view not kept as casters (interiors lose their roofs) |
+| `RX_VK_RT_EMISSION=0`, `RX_VK_RT_EMISSION_GAIN` | no emission records; their scale (1) |
+| `RX_VK_RT_NEAR_DEDUPE=0` | a geometry placed once at its exact place only, not within 2 cm |
 | `RX_VK_RT_REMEMBER_SKINNED=0` | skinned objects out of the camera's view not kept |
 | `RX_VK_RT_STATIC_MAP=0`, `RX_VK_RT_STATIC_MESH=0` | the static shadow map's casters, or its mesh draws, not taken |
 | `RX_VK_RT_OMM=0`, `RX_VK_RT_FETCH=0`, `RX_VK_RT_CUT=0`, `RX_VK_RT_HOLES=0` | no micromaps, no position fetch, alpha-tested models whole, the ground whole |

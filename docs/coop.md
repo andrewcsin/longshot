@@ -1004,13 +1004,25 @@ co-op registry before using it. This is the allocation table; a reservation is n
 | 8 | HIT | Reserved by `coop-hits` (committed-hit observations there) |
 | 9 | COMBAT_CONTROL | Reserved by `coop-hits` |
 | 10 | ATTACK | Reserved by `coop-hits` |
-| 11 | WORLD | Reserved by `coop-world` (batched enemy state) |
-| 12 | WORLD_EVENT | Reserved by `coop-world` (authority/lifecycle events) |
+| 11 | WORLD | The shared world's replaceable datagrams: one batch of every object the sender owns (10–15 Hz, the world layer's); `host/coop_owner.h`'s PRESENT and OWNERS ride here. See [The shared world](#the-shared-world-owners-and-ledgers) |
+| 12 | WORLD_EVENT | The shared world's reliable events, carried by EVENT16/ACK17: spawn, remove, break, kill; `host/coop_owner.h`'s CLAIM, RELEASE, ASK, STATE and ACK; `host/coop_ledger.h`'s DAMAGE, DELTA, SET_ASK and SET |
 | 13 | CLOCK | Shared day and night (rule 57): `host/coop_clock.[ch]` (the message and the engine), `host/oot_coop_clock.c`; formerly reserved as AREA by `coop-area` |
 | 14 | WARP | Reserved by `coop-warp`; that branch currently uses POS |
 | 15 | CHAT | Accepted-member text, carried only by EVENT16/ACK17 |
 | 16 | EVENT | Session helper, not an application payload |
 | 17 | EVENT_ACK | Session helper, not an application payload |
+| 18 | SAVE_OFFER | In use: checkpoint transfer offer (see Signed checkpoint transfers) |
+| 19 | SAVE_CONTROL | In use: checkpoint transfer control |
+| 20 | SAVE_CHUNK | In use: checkpoint transfer chunk |
+| 21 | PATH | In use: the candidate exchange of the direct connections |
+| 22 | SHOT | Reserved for shots in flight (seeds, arrows, nuts, bombs, hook): one batched datagram per sender |
+| 23 | DOWNED | Reserved for the down-but-not-out player |
+| 24 | VOICE | Reserved for proximity voice (two 20 ms frames a datagram) |
+| 25 | BOSS | Reserved for boss rooms and scenes |
+| 26 | DUNGEON_EVENT | Reserved for live dungeon events; held played events ride kind 12 |
+| 27 | LOOK | Reserved for colours and looks |
+| 28 | SOUND | Reserved for shared sounds |
+| 29 | RIDE | Reserved for riding (Epona) |
 | 0xF0 | TEST | Fixtures only; 0xF0–0xFF are not production allocations |
 
 Use `coop_send(kind, bytes, n)` for a replaceable state broadcast, `coop_send_to(member, kind, bytes, n)` for one peer,
@@ -2767,3 +2779,94 @@ from, whether those files are marked, and what was done with it.
   notice of their own: his project is licensed under the GNU General Public License version 3 (its `LICENSE` file) and many of its other files are marked
   `SPDX-License-Identifier: GPL-3.0-or-later`; the findings are used with his permission. Nothing of his code and none of his generated lists is taken: ours are
   read from the player's own game files, the proof is ours, and the room carries it through the progress engine, not through a message of its own.
+
+## The shared world: owners and ledgers
+
+The engines that every shared-world feature (enemies, drops, shots, bosses, dungeon events) stands on are game-free C that reads no
+guest memory and opens no socket: `host/coop_owner.[ch]` (who runs an object while the other games show a copy) and
+`host/coop_ledger.[ch]` (what every peer keeps so that a hit counts once and a broken thing stays broken). A game layer feeds them
+what its actor walk lists and what the session delivers and sends what they return; the game side is each feature's own change.
+There is no host and no server: an owner is a function of what every peer already has, and every figure merges in an order-free way.
+They add no wire kind of their own: their messages start with a version byte and a type byte (owner 1–7, ledger 16–20) and ride kinds 11
+and 12 above.
+
+### Owner election (`coop_owner.h`)
+
+- A claim is (epoch, member). The higher epoch wins and at the same epoch the lower member, so peers that claim at once settle without
+  anyone deciding; every peer keeps the highest claim it has seen. A claim must name the member's own area; an epoch cannot jump past
+  what a hand-over history explains (1,024) or wrap; a made object's maker holds it at epoch 1.
+- An object nobody owns goes to the lowest accepted session (then the lowest member) among the members in the same area that list it
+  and are fit (not loading, paused for 6 s, dead for 10 s or downed: the sender's own game counts the time and says so in PRESENT, so
+  POS needs no status field for ownership). The next in that order waits 400 ms longer, a first listing waits 600 ms for the others'
+  lists and for the answer (OWNERS) that tells a newcomer who already owns what.
+- Ownership is sticky. It ends when the owner leaves, changes area, is no longer accepted, becomes unfit, unloads the object (RELEASE) or
+  is silent for 2.5 s (its batch names every object it owns at least once a second); the next lister claims epoch+1 at once (after the
+  silence: 2.5 s).
+- A nearer player asks (ASK) when it has been within 30 m, at least 10 m nearer than the owner, and the owner farther than 40 m or the
+  asker within 20 m, for 3 s, not within 5 s of the last change or refusal and out of a fight (12 s after the owner or any hit said so,
+  60 s for a boss); a copy that chases its own Link for 500 ms asks at once. The owner answers with opaque state bytes (STATE); the
+  asker claims epoch+1 and acknowledges (ACK). An owner that does not answer within 500 ms is replaced from the last sample; one that
+  refuses blocks the asker for 5 s. The state carries the ledger's totals, which is why a hand-over cannot heal.
+- Lists carry a counter: a list that does not rise is ignored, and a forged counter far ahead locks a member's own lists out for 6 s
+  at most. A member may list 96 objects; the table is 256 fixed records. The room key is shared: this is not protection against a
+  trusted member lying, it makes a lie cost one epoch of one object and keeps a stale or made-up message from moving an object back
+  or into another area.
+
+### Ledgers (`coop_ledger.h`)
+
+- **Damage**: each player's running total per enemy and life, merged by the highest, then summed. Two players that strike at once, each
+  sending 2, make 4. A total comes only from its own player's session (or in a current owner's hand-over state); one above the
+  object's plausibility cap is refused; the most life a new owner may have is max_life minus the sum.
+- **Lives**: an enemy's life is one above the highest generation recorded dead, so a respawn is a new life with new totals; a total of
+  a life whose kill has not arrived yet is held (16 at most) and merged when it does.
+- **Breaks and kills**: monotone sets per area (512 and 256, never evicted, up to four areas kept), merged by union and by the highest
+  generation. A newcomer asks the lead of the area (the lowest session there), then everyone, once a second, up to four times; the
+  answer is one SET in one reliable event (an empty SET says "you hold all of it"); unasked, repeated, broken or other-area answers do
+  nothing. Settled, one member in turn is asked to compare digests every 5 s, so an event that missed a member is found.
+- **Made objects**: a made object is (maker's session, counter), counters 1, 2, 3…, never wrapping. A receiver keeps the highest seen
+  and a window of 64, and tells the next counter from a gap, a late arrival, a repeat and one too old; the first counter seen from a
+  maker is its base. A gap is asked about (MADE_ASK), and the maker resends.
+
+Tests: `tests/test_coop_owner.py`, `tests/test_coop_ledger.py` (both also `--mutations`: every production rule broken in turn must fail
+the fixture), `tests/test_coop_world_loopback.py` (real sealed sessions, loss, reordering, duplicates, replays and forged senders) and
+the `world` fuzz harness (`tests/fuzz/fuzz_world.c`).
+
+### Reserved numbers
+
+Every new rule defaults to 0 and **absent means off**. Numbers in use today are 16, 18–21, 30–47, 57 (`coop_clock`), 64, 66 (`coop_story_scenes`), 72, 80, 83–99 and 101.
+
+| Rule | Key | Reserved for |
+|---|---|---|
+| 48 | `coop_world` | bit 1 breakables, 2 enemies, townspeople and animals, 4 drops, 8 enemy shots, 16 made objects |
+| 49 | `coop_dungeon` | bit 1 held played events, 2 live events, 4 platforms |
+| 50 | `coop_boss` | bit 0 intros together, bit 1 move me into a fight |
+| 51 | `coop_difficulty` | difficulty from the player count |
+| 56 | `coop_downed` | the down-but-not-out player (58 bleed seconds, 59 revive hold in tenths) |
+| 60 | `coop_voice` | proximity voice |
+
+Presence bits (rule 99) in use: 1, 2, 4, 8, 16, 64. Reserved: 32 colours, 128 sounds, 256 Epona (`COOP_PRESENCE_SUPPORTED` widens with each).
+
+`coop_gameplay.h` version 4 has ten writer slots, each with one capability and one fixed payload size (in-process only, no wire effect):
+
+| Slot | Writer | Capability |
+|---|---|---|
+| 0 | PROGRESS | durable |
+| 1 | BODIES | presentation |
+| 2 | WORLD | durable (a killed enemy or a broken pot can reach the save) |
+| 3 | CLOCK | durable |
+| 4 | TRAVEL | temporary |
+| 5 | KIT | temporary |
+| 6 | SHOTS | temporary |
+| 7 | EVENTS | durable (played room events reach the save) |
+| 8 | DOWNED | temporary |
+| 9 | spare | |
+
+### Credits for ported work
+
+Co-op's shared world follows the work of daurosk (`daurosk/oot-remake-multiplayer`, GPL-3.0). Used with the author's permission; the
+written confirmation that the files without a notice may be used under "or later" is pending, so those rows are marked.
+
+| Our file | Their file at 866b2b86 | Their notice | What was taken |
+|---|---|---|---|
+| `host/coop_owner.[ch]` | `server/session.cpp`, `docs/objects.md` | none; author permission, written or-later line pending | the thresholds of the hand-over rule and the sequence owner, epoch, ask, state, claim, as a description; no code |
+| `host/coop_ledger.[ch]` | `server/world.cpp`, `server/session.hpp` (`dead_`), `lichii/hook/coop_drops.cpp` (`DROP_ASK`) | none; GPL-3.0-or-later (drops); author permission, written or-later line pending | the shape of the retained world and of the newcomer's ask, as a description; no code |

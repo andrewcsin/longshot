@@ -254,6 +254,26 @@ def chat_seeds():
     out["send"] = u8(5) + room + u8(2) + u8(2) + blob(b"hi there")
     return out
 
+# ---- world (the owner election and the ledgers: tests/fuzz/fuzz_world.c's operations, one byte of opcode each)
+
+def world_seeds():
+    out = {}
+    tick = lambda n: u8(0) + u8(n)                      # op 0: 10 ms * (1 + n % 64)
+    lst = lambda node, key, flags=0: u8(1) + u8(node) + u8(key) + u8(flags)
+    net = lambda loss, dup, delay, room=1: u8(8) + u8(loss) + u8(dup) + u8(delay) + u8(0) + u8(room)
+    out["election"] = u8(0) + lst(0, 0) + lst(1, 0) + tick(63) * 6 + tick(63) * 6
+    out["three-games"] = u8(1) + lst(0, 1) + lst(1, 1) + lst(2, 1) + lst(0, 2) + tick(63) * 12
+    out["handover"] = u8(0) + lst(0, 0) + lst(1, 0) + tick(63) * 12 + (u8(6) + u8(1) + u8(0) + u8(20) + u8(180) + tick(15)) * 40
+    out["lossy"] = u8(1) + net(30, 20, 60) + lst(0, 0) + lst(1, 0) + lst(2, 0) + tick(63) * 20
+    out["made"] = u8(0) + lst(0, 2) + lst(1, 2) + u8(5) + u8(0) + u8(0) + tick(63) * 8
+    out["leaves"] = u8(0) + lst(0, 0) + lst(1, 0) + tick(63) * 8 + u8(3) + u8(0) + u8(2) + u8(1) + tick(63) * 8 + u8(3) + u8(0) + u8(1) + u8(1) + tick(63) * 8
+    out["ledger"] = u8(0) + (u8(11) + u8(0) + u8(1) + u8(3)) + (u8(11) + u8(1) + u8(1) + u8(4)) + (u8(11) + u8(0) + u8(2) + u8(2)) + (u8(11) + u8(1) + u8(0) + u8(1) + u8(3)) * 3 + tick(63) * 6
+    ctl = b"\x01\x02" + u64(0xA11CE) + u64(0) + u64(1) + u32(1) + u8(0)     # a CLAIM of object 1 at epoch 1, as bytes
+    out["raw-owner"] = u8(0) + u8(9) + u8(0) + u8(1) + blob(ctl) + tick(63) * 4
+    out["raw-ledger"] = u8(0) + u8(10) + u8(0) + u8(1) + blob(b"\x01\x11" + u64(0xA11CE) + u8(1) + u8(1) + u64(0) + u64(5) + u32(1)) + tick(63) * 4
+    out["field-messages"] = u8(0) + (u8(12) + u8(0) + u8(1) + u8(2) + u8(0) + u8(0) + u8(3)) + (u8(13) + u8(0) + u8(1) + u8(1) + u8(2) + u8(0) + u8(1) + u8(1) + u8(2)) + tick(63) * 4
+    return out
+
 
 def clock_seeds():
     """The shared clock (fuzz_clock.c): a settings byte (1: on), then operations of the fields its comment lists."""
@@ -274,7 +294,7 @@ def clock_seeds():
 
 
 BUILDERS = {"proto": proto_seeds, "relay": relay_seeds, "path": path_seeds, "session": session_seeds, "events": events_seeds,
-            "state": state_seeds, "save": save_seeds, "chat": chat_seeds, "clock": clock_seeds}
+            "state": state_seeds, "save": save_seeds, "chat": chat_seeds, "clock": clock_seeds, "world": world_seeds}
 
 
 def main():

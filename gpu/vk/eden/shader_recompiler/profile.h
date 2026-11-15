@@ -64,8 +64,9 @@ struct Profile {
     /// each storage image and image buffer read's result to a Private variable at the read and loads it back, and SPIRV-Cross prints
     /// a store where it stands. And Metal orders a thread's own read and later atomic on a texture_buffer only through a fence: the
     /// back end puts an image memory barrier right before each storage image and image buffer write and atomic, or its helper's call
-    /// (TO-02). Set by vk_shader.cpp make_profile for MoltenVK only; the translator stamp gets a word for it only when it is on. Off,
-    /// nothing reads it: no new IDs, the same SPIR-V byte for byte
+    /// (TO-02). Set by vk_shader.cpp make_profile for MoltenVK and KosmicKrisp (whose Metal also returned a whole image buffer's read
+    /// after a later atomic, TO-01 flag off: reports/2026-11-14-kosmickrisp.md); the translator stamp gets a word for it only when it
+    /// is on. Off, nothing reads it: no new IDs, the same SPIR-V byte for byte
     bool materialize_image_reads{};
     bool support_shared_int64_atomics{};
     bool support_derivative_control{};

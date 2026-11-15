@@ -317,8 +317,11 @@ same image. So in MSL the read can run after them and return the later value.
 TexOrder's TO-01 probe proved this on the GPU for LS's plain output, with and without
 the NullShader bit (`reports/2026-11-14-tex-order.md`).
 
-- `Profile::materialize_image_reads`: `make_profile` sets it on Apple for MoltenVK only,
-  and it gets the translator stamp word "rord".
+- `Profile::materialize_image_reads`: `make_profile` sets it on Apple for MoltenVK and
+  KosmicKrisp, and it gets the translator stamp word "rord". KosmicKrisp has no
+  SPIRV-Cross, but TO-01 with the flag off on it read a whole image buffer after the
+  same invocation's later atomic (128 of 128 lanes), as TO-02 saw Metal do; with the flag
+  every case read before (`reports/2026-11-14-kosmickrisp.md`).
 - With the flag, `emit_spirv_image.cpp`'s `InPlace` stores every storage image and
   image buffer read's result to a Private variable at the read and loads it back. That
   covers the plain read, the segmented read helper's call and a carrier codec's element

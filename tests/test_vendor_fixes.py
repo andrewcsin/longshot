@@ -11,6 +11,9 @@ the device's fixes are made from its properties at device creation, the translat
 gather offset (and the program cache's stamp tells the three apart), and the pipeline layouts are told set_for_tables and
 set_for_lengths, which are not translation inputs (in neither the profile nor the stamp); set_for_lengths reads each
 stage's OpArrayLength note, made where the program cache writes or reads its SPIR-V.
+Last, the two Apple drivers' decisions together: make_profile (vk_shader.cpp) and seg_variants_on (vk_draw.cpp) with the
+vendor fixes, where MoltenVK keeps every fix made for it and KosmicKrisp gets TexOrder's stored reads alone of them, beside
+segmented binding (every Apple driver) and the out-of-bounds fetches (every GPU but NVIDIA's).
 
     python -I -B tests/test_vendor_fixes.py --headers <Vulkan-Headers/include> [--cxx g++]
 """
@@ -210,6 +213,112 @@ def main():
         raise SystemExit("FAIL:\n  " + "\n  ".join(failures))
     print("ok: %d devices, each fix on only where it is for, none on NVIDIA's driver; every switch forces its fix both ways"
           % len(DEVICES))
+    check_apple_drivers(args.cxx, args.headers)
+
+
+# (the Apple drivers' decisions together: make_profile cut from vk_shader.cpp and seg_variants_on from vk_draw.cpp, run with the
+# real vk_vendor.h on made-up devices. MoltenVK keeps every fix made for it. KosmicKrisp (Mesa's driver on Metal 4: nullDescriptor,
+# its own NIR to MSL, no SPIRV-Cross) gets only TexOrder's stored reads and image barriers of them: TO-01 with the flag off read a
+# whole image buffer after the same invocation's later atomic there, and every other MoltenVK fix's probe matched Vulkan without
+# it, or was not measured (the pipeline cache's and the compiler service's: reports/2026-11-14-kosmickrisp.md, section 6).
+# Segmented binding is every Apple driver's, the out-of-bounds fetches every GPU's but NVIDIA's. Built twice: as the compiler has
+# it, and with the Apple gates of make_profile and seg_variants_on taken as true, so a host that is not a Mac checks them too. The
+# columns are the fixes this tree makes; the MSL nesting bound's, the pipeline cache's and the compiler service's join them where
+# the tree has those)
+APPLE_COLUMNS = ["materialize_image_reads", "emulate_null_descriptors", "set_for_tables", "set_for_lengths", "fetch_bounds",
+                 "seg_variants_on"]
+APPLE_GATED = {"materialize_image_reads", "emulate_null_descriptors", "seg_variants_on"}   # (off, not Apple: no segmented domain)
+# name, vendor, driver id, nullDescriptor -> APPLE_COLUMNS on Apple
+APPLE_DEVICES = [
+    ("Apple M4 Max, MoltenVK", 0x106B, "MOLTENVK", 0, "111111"),
+    ("Apple M4 Max, KosmicKrisp", 0x106B, "MESA_KOSMICKRISP", 1, "100011"),
+    ("RTX 3090, NVIDIA's Linux driver", 0x10DE, "NVIDIA_PROPRIETARY", 1, "000001"),
+    ("RX 9070 XT, RADV", 0x1002, "MESA_RADV", 1, "000011"),
+]
+APPLE_FIXTURE = r"""
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include "vk_vendor.h"
+#include "shader_recompiler/profile.h"
+using namespace mkwvk;
+struct {   // (vk_internal.h's Device: what make_profile reads)
+    uint32_t subgroup_max = 32;
+    VkDriverId driver_id{};
+    bool float_atomic_add = false, null_descriptor = false;
+    struct { struct { uint64_t minStorageBufferOffsetAlignment = 16; } limits; } props;
+    VendorFixes fixes;
+} dev;
+inline bool texel_codecs_on() { return false; }
+inline bool gpu_span_any() { return false; }   // (no segmented domain)
+@@ALIGN@@
+@@PROFILE@@
+@@SEG@@
+int main() {
+    struct D { const char* name; uint32_t vendor; VkDriverId driver; bool null_descriptor; };
+    const D devices[] = {
+@@DEVICES@@
+    };
+    for (const D& d : devices) {
+        VendorFacts f;
+        f.vendor_id = d.vendor, f.driver_id = d.driver;
+        dev.driver_id = d.driver, dev.null_descriptor = d.null_descriptor;
+        dev.fixes = vendor_fixes(f);
+        const Shader::Profile p = make_profile();
+        const VendorFixes& x = dev.fixes;
+        std::printf("%s|%d%d%d%d%d%d\n", d.name, p.materialize_image_reads, p.emulate_null_descriptors, x.set_for_tables,
+                    x.set_for_lengths, x.fetch_bounds, seg_variants_on());
+    }
+#if defined(__APPLE__)
+    std::printf("apple|1\n");
+#else
+    std::printf("apple|0\n");
+#endif
+    return 0;
+}
+"""
+
+
+def check_apple_drivers(cxx, headers):
+    gate = "#if defined(__APPLE__)"
+    profile = cut((VK / "vk_shader.cpp").read_text(encoding="utf-8"), "Shader::Profile make_profile() {")
+    seg = cut((VK / "vk_draw.cpp").read_text(encoding="utf-8"), "bool seg_variants_on() {")
+    if profile.count(gate) != 1 or seg.count(gate) != 1:
+        raise SystemExit("FAIL: make_profile or seg_variants_on no longer has one Apple gate: update this check")
+    align = cut((VK / "vk_internal.h").read_text(encoding="utf-8"), "inline uint64_t storage_binding_align() {")
+    rows = ",\n".join('        {"%s", 0x%X, VK_DRIVER_ID_%s, %s}' % (n, v, d, "true" if null else "false")
+                      for n, v, d, null, _ in APPLE_DEVICES)
+    failures = []
+    with tempfile.TemporaryDirectory(prefix="vendor-apple-drivers-") as tmp:
+        tmp = Path(tmp)
+        for forced in (False, True):
+            cpp, exe = tmp / ("forced.cpp" if forced else "native.cpp"), tmp / ("forced" if forced else "native")
+            text = APPLE_FIXTURE.replace("@@ALIGN@@", align).replace("@@DEVICES@@", rows)
+            text = text.replace("@@PROFILE@@", profile.replace(gate, "#if 1") if forced else profile)
+            text = text.replace("@@SEG@@", seg.replace(gate, "#if 1") if forced else seg)
+            cpp.write_text(text, encoding="utf-8")
+            r = subprocess.run([cxx, "-std=c++20", "-O1", "-Wall", "-Werror", "-I" + str(VK), "-I" + str(VK / "eden"),
+                                "-I" + str(ROOT / "gpu" / "third_party" / "suyu"), "-I" + str(headers), str(cpp), "-o", str(exe)],
+                               capture_output=True, text=True, timeout=300)
+            if r.returncode:
+                print(r.stdout + r.stderr)
+                raise SystemExit("FAIL: the Apple drivers' fixture did not build (make_profile, seg_variants_on, vk_vendor.h)")
+            out = dict(line.split("|") for line in
+                       subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=True).stdout.splitlines())
+            apple = out.pop("apple", "") == "1" or forced
+            if len(out) != len(APPLE_DEVICES):
+                failures.append("%d devices printed" % len(out))
+            for name, _, _, _, want in APPLE_DEVICES:
+                got = out.get(name, "")
+                for k, column in enumerate(APPLE_COLUMNS):
+                    expect = want[k] if apple or column not in APPLE_GATED else "0"
+                    if got[k:k + 1] != expect:
+                        failures.append("%s%s: %s %s, expected %s" % (name, " (Apple gates taken as true)" if forced else "",
+                                                                       column, got[k:k + 1] or "missing", expect))
+    if failures:
+        raise SystemExit("FAIL:\n  " + "\n  ".join(failures))
+    print("ok: Apple drivers: MoltenVK keeps all %d of its fixes; KosmicKrisp gets materialize_image_reads alone of them, with "
+          "segmented binding and fetch_bounds (as compiled, and with the Apple gates taken as true)" % (len(APPLE_COLUMNS) - 2))
 
 
 if __name__ == "__main__":

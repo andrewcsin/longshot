@@ -621,11 +621,12 @@ Id CoordType(EmitContext& ctx, TextureType type) {
     }
 }
 
-// (longshot, TexOrder) Profile::materialize_image_reads (MoltenVK): a storage image's or image buffer's read result, or a read helper's
-// call result, stored to a variable of its own at the read and loaded back. SPIRV-Cross prints an OpImageRead's result, and a pure
-// helper call's, where the value is first used, and nothing orders it against the same invocation's later writes and atomics on that
-// image, so in MSL the read ran after them (reports/2026-11-14-tex-order.md, TO-01); a store is printed where it stands. The variable
-// is Private: a Function variable must lead the function's first block, and the read is mid-body. Off: the value as it is, no new ID
+// (longshot, TexOrder) Profile::materialize_image_reads (MoltenVK, KosmicKrisp): a storage image's or image buffer's read result, or a
+// read helper's call result, stored to a variable of its own at the read and loaded back. SPIRV-Cross prints an OpImageRead's result,
+// and a pure helper call's, where the value is first used, and nothing orders it against the same invocation's later writes and atomics
+// on that image, so in MSL the read ran after them (reports/2026-11-14-tex-order.md, TO-01); a store is printed where it stands. The
+// variable is Private: a Function variable must lead the function's first block, and the read is mid-body. Off: the value as it is, no
+// new ID
 Id InPlace(EmitContext& ctx, Id type, Id value) {
     if (!ctx.profile.materialize_image_reads) {
         return value;
@@ -710,12 +711,12 @@ Id CodecRead(EmitContext& ctx, IR::Inst* inst, bool texbuf, u32 index, Id coords
 }
 } // Anonymous namespace
 
-// (longshot, TexOrder) Profile::materialize_image_reads (MoltenVK): an image memory barrier right before each storage image or image
-// buffer write and atomic, or the call of the helper doing it. Metal orders a thread's own accesses to a read_write texture only
-// through a fence, and SPIRV-Cross prints one only before reads: a texture_buffer read stored before a native atomic on the texel
-// still returned the atomic's result (TO-02 on the GPU). Printed as atomic_thread_fence(mem_flags::mem_texture, memory_order_seq_cst,
-// thread_scope_device) (MSL 3.2 and up, no execution scope): texture memory only; device scope, the scope TO-02 proved. Plain reads
-// cost nothing. Off: nothing, no new ID
+// (longshot, TexOrder) Profile::materialize_image_reads (MoltenVK, KosmicKrisp): an image memory barrier right before each storage
+// image or image buffer write and atomic, or the call of the helper doing it. Metal orders a thread's own accesses to a read_write
+// texture only through a fence, and SPIRV-Cross prints one only before reads: a texture_buffer read stored before a native atomic on
+// the texel still returned the atomic's result (TO-02 on the GPU). Printed as atomic_thread_fence(mem_flags::mem_texture,
+// memory_order_seq_cst, thread_scope_device) (MSL 3.2 and up, no execution scope): texture memory only; device scope, the scope TO-02
+// proved. Plain reads cost nothing. Off: nothing, no new ID
 void OrderImageWrite(EmitContext& ctx) {
     if (!ctx.profile.materialize_image_reads) {
         return;

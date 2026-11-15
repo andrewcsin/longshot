@@ -56,6 +56,8 @@ enum { COOP_K_HELLO = 1, COOP_K_POS = 2, COOP_K_DIGEST = 3, COOP_K_SECTION = 4, 
        COOP_K_BYE = 7, COOP_K_HIT = 8, COOP_K_COMBAT_CONTROL = 9, COOP_K_ATTACK = 10, COOP_K_CHAT = 15,
        COOP_K_EVENT = 16, COOP_K_EVENT_ACK = 17,
        COOP_K_SAVE_OFFER = 18, COOP_K_SAVE_CONTROL = 19, COOP_K_SAVE_CHUNK = 20, COOP_K_TEST = 0xF0 };
+// 21: PATH, the candidate exchange of the optional direct connections (docs/coop.md, "Direct connections"), below.
+enum { COOP_K_PATH = 21 };
 
 typedef struct {
     uint8_t ver, type;
@@ -240,3 +242,35 @@ typedef struct {
     int any;                    // a pose was taken
 } CoopPosSeen;
 int coop_pos_fresh(CoopPosSeen *s, uint64_t session, uint32_t pseq, uint64_t now_ms);
+
+// ---- PATH (COOP_K_PATH): what two players say to each other, through the relay, to find a direct UDP path between their
+// games, and over that path once it is up. A sealed player message like the others (the relay forwards it and cannot read
+// it); the bytes after the kind, little endian:
+//   u8 version (COOP_PATH_V1), u8 op, u64 the sender's session, u64 the receiver's session, then by op:
+//   HELLO       u8 flags (COOP_PATH_F_*), u8 attempt: "I can do direct paths", sent to a member this player accepted
+//   CANDIDATES  u8 attempt, u8[4] ufrag, u8[22] pwd, u8 done, u8 n (at most 8), n x { u8 type, u8 family (4 or 6), u8[16] ip
+//               (an IPv4 address in the first four, the rest zero), u16 port, u32 priority }: the ICE credentials of the
+//               sender's agent for this pair and every candidate it has gathered, sent again whenever they change; done: the
+//               list is complete
+//   PROBE, ECHO u32 token, u8 attempt: sent only over the direct path, an ECHO answers the PROBE of its token
+//   CLOSE       u8 attempt: the sender gave this attempt up and closed its agent
+// Candidates are fields, not SDP text: the game checks each one before it formats the line it hands the ICE library. The
+// session and attempt in every message bind it to this pair of joins; a message of another session or attempt is ignored.
+enum { COOP_PATH_V1 = 1, COOP_PATH_UFRAG = 4, COOP_PATH_PWD = 22, COOP_PATH_MAX_CANDS = 8 };
+enum { COOP_PATH_HELLO = 1, COOP_PATH_CANDIDATES, COOP_PATH_PROBE, COOP_PATH_ECHO, COOP_PATH_CLOSE };
+enum { COOP_PATH_F_DIRECT = 1, COOP_PATH_F_HOSTS_RELAY = 2 };   // HELLO flags: can do direct paths; its relay runs on its PC
+enum { COOP_CAND_HOST = 1, COOP_CAND_SRFLX = 2 };
+typedef struct {
+    uint8_t type, family, ip[16];
+    uint16_t port;
+    uint32_t priority;
+} CoopCand;
+typedef struct {
+    uint8_t op, flags, attempt, done, n;
+    uint64_t sender, receiver;   // the sessions of the sender and the receiver, as the relay's roster lists them
+    uint32_t token;
+    char ufrag[COOP_PATH_UFRAG + 1], pwd[COOP_PATH_PWD + 1];
+    CoopCand cand[COOP_PATH_MAX_CANDS];
+} CoopPathMsg;
+size_t coop_path_pack(uint8_t *out, size_t cap, const CoopPathMsg *m);   // 0 when it does not fit cap or m is not a message
+int coop_path_parse(const uint8_t *p, size_t n, CoopPathMsg *m);        // 1 when p is exactly one message of a known op

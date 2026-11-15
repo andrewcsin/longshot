@@ -756,15 +756,15 @@ bool create_device() {
         if (drv.driverID == VK_DRIVER_ID_MOLTENVK && argument_buffers && strcmp(argument_buffers, "0") == 0)
             logf("vk: MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0: MoltenVK binds no descriptor set through an argument buffer, so the "
                  "programs with a storage buffer table will not translate (their pipelines fail)");
+        // (vk_vendor.h load_clear: MacPerf #7) said once, on MoltenVK or wherever it is on (other drivers' logs as before); the first
+        // pass that takes it says so too (vk_draw.cpp load_cleared)
+        if (drv.driverID == VK_DRIVER_ID_MOLTENVK || dev.fixes.load_clear)
+            logf("vk: a pass's leading whole clears as its attachments' load ops (LOAD_OP_CLEAR): %s (RX_VK_LOAD_CLEAR)",
+                 dev.fixes.load_clear ? "on" : "off");
     }
     // (longshot, PerfInstr: vk_perf.h) RX_VK_GPU_TIMELINE: the GPU's timestamps placed on the CPU's clock (VK_KHR_calibrated_timestamps,
     // or the EXT). Asked for only with that switch: otherwise the device is made as before
     if (const char* calibrated = perf_timeline_extension(exts)) want.push_back(calibrated);
-    // (longshot, vk_vendor.h load_clear: MacPerf #7) said once, as the device is made, where it is on or asked for (other drivers' logs
-    // as before); the first pass that takes it says so too (vk_draw.cpp load_cleared)
-    if (dev.fixes.load_clear || getenv("RX_VK_LOAD_CLEAR"))
-        logf("vk: a pass's leading whole clears as its attachments' load ops (LOAD_OP_CLEAR): %s (RX_VK_LOAD_CLEAR)",
-             dev.fixes.load_clear ? "on" : "off");
     dev.eds3_a2c = dev.dynamic_state3 && eds3.extendedDynamicState3AlphaToCoverageEnable;
     dev.vk12 = f12;
     // (longshot, CountDraws: count_draws.h) MoltenVK 1.4.2 reports no drawIndirectCount, and its vkCmdDraw*IndirectCount are empty

@@ -862,7 +862,9 @@ def check_source():
         bad.append("replay(): held taken other than after the two clears")
     # (keeps_lead's operations record nothing: their cases name no command buffer and call nothing that records)
     keeps = block(replay_cpp, "bool keeps_lead(uint32_t op) {")
-    kept = re.findall(r"case (NOP_\w+):", keeps)
+    kept = re.findall(r"op_bit\((NOP_\w+)\)", keeps)
+    if len(kept) < 30 or "return op < 64 && (kept >> op & 1);" not in keeps:
+        bad.append("keeps_lead: not the set of bits it reads")
     if set(kept) & {"NOP_DRAW", "NOP_DRAW_IDX", "NOP_DRAW_INDIRECT", "NOP_DRAW_MESH", "NOP_DISPATCH", "NOP_DISPATCH_INDIRECT", "NOP_BARRIER",
                     "NOP_UPDATE_UB", "NOP_SIGNAL_EVENT", "NOP_WAIT_EVENT", "NOP_COPY_B2B", "NOP_COPY_B2T", "NOP_COPY_T2B", "NOP_COPY_T2T",
                     "NOP_CLEAR_TEX", "NOP_CLEAR_BUF"}:
@@ -942,7 +944,7 @@ def main():
         "@CLEAR_DS@": block(draw, "void clear_depth_stencil("),
         "@DRAW_PASS_HELD@": block(draw, "bool draw_pass_held("),
         "@DRAW_PASS_SETTLE@": block(draw, "void draw_pass_settle("),
-        "@KEEPS_LEAD@": block(replay_cpp, "bool keeps_lead(uint32_t op) {"),
+        "@KEEPS_LEAD@": block(replay_cpp, "constexpr uint64_t op_bit(") + "\n" + block(replay_cpp, "bool keeps_lead(uint32_t op) {"),
     }
     text = FIXTURE
     for key, value in parts.items():

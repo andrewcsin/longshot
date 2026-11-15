@@ -1325,21 +1325,22 @@ bool op_is_work(uint32_t op) {
 
 /// (MacPerf #7) An operation that records nothing on the GPU (state the next draw reads, the CPU's own bookkeeping) or is a clear: a
 /// pass holding its vkCmdBeginRendering for its leading whole clears (vk_draw.cpp pass_settle) holds it through these, and the
-/// replay records it before any other (tests/test_load_clear.py: none of these cases records anything)
+/// replay records it before any other (tests/test_load_clear.py: none of these operations' cases records anything). A set of bits,
+/// not case labels: other tests find replay()'s cases by their first "case NOP_" text
+constexpr uint64_t op_bit(uint32_t op) { return 1ull << op; }
 bool keeps_lead(uint32_t op) {
-    switch (op) {
-    case NOP_CLEAR_COLOR: case NOP_CLEAR_DS:   // (a clear that cannot be a load op records it itself: begin_pass)
-    case NOP_SET_RT: case NOP_VIEWPORTS: case NOP_SCISSOR: case NOP_DEPTH_RANGE: case NOP_BIND_PROGRAM: case NOP_BIND_STATE:
-    case NOP_BIND_VATTR: case NOP_BIND_VSTREAM: case NOP_BIND_VBUF: case NOP_BIND_BUFS: case NOP_BIND_UBO: case NOP_BIND_SSBO:
-    case NOP_BIND_TEX: case NOP_BIND_SAMP: case NOP_BIND_IMG: case NOP_STENCIL: case NOP_POLY_OFFSET: case NOP_BLEND_COLOR:
-    case NOP_PRIMITIVE_RESTART: case NOP_DEPTH_CLAMP: case NOP_RASTER_DISCARD: case NOP_RENDER_ENABLE: case NOP_RENDER_COND:
-    case NOP_SET_TEX_POOL: case NOP_SET_SAMP_POOL: case NOP_COPY_STRIDE: case NOP_PUSH_CONST:
-    case NOP_REPORT_COUNTER: case NOP_RESET_COUNTER:   // (reports written by the CPU in stream order; occlusion runs counted)
-    case NOP_BEGIN: case NOP_JUMP: case NOP_CALL: case NOP_END: case NOP_DISCARD:
-        return true;
-    default:
-        return false;
-    }
+    static_assert(NOP_COUNT_ <= 64, "a bit an operation");
+    constexpr uint64_t kept =
+        op_bit(NOP_CLEAR_COLOR) | op_bit(NOP_CLEAR_DS) |   // (a clear that cannot be a load op records it itself: begin_pass)
+        op_bit(NOP_SET_RT) | op_bit(NOP_VIEWPORTS) | op_bit(NOP_SCISSOR) | op_bit(NOP_DEPTH_RANGE) | op_bit(NOP_BIND_PROGRAM) |
+        op_bit(NOP_BIND_STATE) | op_bit(NOP_BIND_VATTR) | op_bit(NOP_BIND_VSTREAM) | op_bit(NOP_BIND_VBUF) | op_bit(NOP_BIND_BUFS) |
+        op_bit(NOP_BIND_UBO) | op_bit(NOP_BIND_SSBO) | op_bit(NOP_BIND_TEX) | op_bit(NOP_BIND_SAMP) | op_bit(NOP_BIND_IMG) |
+        op_bit(NOP_STENCIL) | op_bit(NOP_POLY_OFFSET) | op_bit(NOP_BLEND_COLOR) | op_bit(NOP_PRIMITIVE_RESTART) |
+        op_bit(NOP_DEPTH_CLAMP) | op_bit(NOP_RASTER_DISCARD) | op_bit(NOP_RENDER_ENABLE) | op_bit(NOP_RENDER_COND) |
+        op_bit(NOP_SET_TEX_POOL) | op_bit(NOP_SET_SAMP_POOL) | op_bit(NOP_COPY_STRIDE) | op_bit(NOP_PUSH_CONST) |
+        op_bit(NOP_REPORT_COUNTER) | op_bit(NOP_RESET_COUNTER) |   // (reports written by the CPU in stream order; occlusion runs counted)
+        op_bit(NOP_BEGIN) | op_bit(NOP_JUMP) | op_bit(NOP_CALL) | op_bit(NOP_END) | op_bit(NOP_DISCARD);
+    return op < 64 && (kept >> op & 1);
 }
 
 /// (longshot) An operation's guest buffers, before it binds the first (vk_internal.h memory_admit): admitted where the replay may

@@ -58,6 +58,7 @@ FIXTURE = r"""
 #include "longshot_env.h"   // (gpu/vk/compat: env_value_off, the switches' rule)
 #include "hos_wide_size.h"   // (host/: the output sizes the menu accepts, hos_output_size_valid)
 #include "display_modes.h"   // (gpu/vk/: the sizes the Output resolution offers)
+#include "auto_settings.h"
 using namespace mkwvk;
 // (the screen's display modes: HOS_DISPLAY_MODES names them here)
 std::vector<display_modes::Size> screen_modes() { return {}; }
@@ -99,6 +100,7 @@ namespace gpu_choice = mkwvk::gpu_choice;
 std::vector<gpu_choice::Card> gpu_device_cards;
 std::string gpu_saved_card;
 bool gpu_card_missing = false;
+int auto_deck_profile = -1;
 struct { int steps = 0; bool went_down = false; } auto_tuning;   // (and its tuning's steps)
 constexpr int HOS_KEY_N = 1, HOS_SW_N = 1, HOS_BIND_PAD = 0, HOS_BIND_KEY = 1;
 constexpr int HOS_KEY_OC_NOTE_L = 1, HOS_KEY_OC_NOTE_X = 1;   /* (the note rows: past this stub's one row) */

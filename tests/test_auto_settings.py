@@ -118,7 +118,7 @@ def check_deck_profile(menu, main, auto):
                                          'if (!getenv("RX_VK_RECORDER"))', "recorder_profile_thread()"])
     if "Frame generation 2x" in decide or "no graphics pipelines kept ready" in decide:
         raise SystemExit("deck_profile_decide advertises proposed defaults as this run's settings")
-    need("profile state", menu, ['mine |= key == "auto_deck_profile";', 'fprintf(f, "auto_deck_profile=%d\\n"',
+    need("profile state", menu, ['key == "auto_deck_profile" ||', 'fprintf(f, "auto_deck_profile=%d\\n"',
                                 'if (!strcmp(line, "auto_deck_profile"))',
                                 'auto_deck_profile = c.vram_auto ? ::auto_settings::DECK_ON : ::auto_settings::DECK_OFF;'])
     need("auto_profile", body(main, "void auto_profile() {"), ["hw.handheld = handheld_found(p);", "hw.deck = deck_profile_now;"])

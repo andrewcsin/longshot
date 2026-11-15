@@ -1,8 +1,9 @@
 min_version = "2026.11.3"
 
 [tasks.setup]
-description = "Install git hooks (pre-commit and commit-msg)"
+description = "Install git hooks (pre-commit and commit-msg) and the Python build requirements"
 shell = "bash -c"
+depends = ["build-deps"]
 run = "pre-commit install"
 
 [tools]
@@ -51,6 +52,29 @@ description = "Build a game folder from your own dump (same arguments as nx2/mak
 shell = "bash -c"
 depends = ["build-deps"]
 run = 'python3 -I nx2/make_game.py "$@"'
+
+[tasks.build-dev]
+description = "Compile the standalone development build in work/sa (default: 4 jobs)"
+shell = "bash -c"
+depends = ["build-deps"]
+run = 'python3 -I nx2/build.py --standalone --jobs 4 "$@"'
+
+[tasks.build-fast]
+description = "Faster standalone development build (-O1, default: 8 jobs); never for measurements or releases"
+shell = "bash -c"
+depends = ["build-deps"]
+run = 'RX_HOT_OPT=O1 python3 -I nx2/build.py --standalone --jobs 8 "$@"'
+
+[tasks.packs]
+description = "Development bases, changed packs and runtimes (mise run packs <base|pack|rt|warm|ls> ...)"
+shell = "bash -c"
+depends = ["build-deps"]
+run = 'python3 -I scripts/dev_packs.py "$@"'
+
+[tasks.run-win]
+description = "Windows-only standalone Vulkan smoke run with screenshots (scripts/run-vk.ps1)"
+shell = "bash -c"
+run = 'powershell -File scripts/run-vk.ps1 -Window "$@"'
 
 [tasks.lint]
 description = "pre-commit on what this branch changed (as CI does) + actionlint"

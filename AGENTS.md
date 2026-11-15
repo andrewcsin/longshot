@@ -30,8 +30,8 @@ Read the guide for each task you perform:
 
 - **Discovering project commands:** run `mise tasks`, then use a listed task where one fits.
   `mise run build --nup "path/game.nup" --out build --language en-US` builds a game folder from your own dump,
-  forwarding its arguments to `nx2/make_game.py` after installing the build requirements; use
-  `mise exec -- python -I <script> ...` for a script with no task.
+  forwarding its arguments to `nx2/make_game.py` after installing the build requirements. `mise run build-dev` compiles
+  an existing standalone tree. Use `mise exec -- python -I <script> ...` for a script with no task.
 - **Choosing or claiming work:** [docs/workflow.md](docs/workflow.md) covers priorities, hardware tiers and the steps
   from claim to release. Pick from the top of [docs/worklist.md](docs/worklist.md) unless the person you work for says
   otherwise, and read the [team-updates skill](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/skills/team-updates/SKILL.md) before claiming.
@@ -89,6 +89,6 @@ What CONTRIBUTING.md doesn't spell out, and agents trip on:
 - **Builds and game runs go through the PC's job queue** (`scripts/job_queue.py`; `scripts/dev_build.py` for bases,
   packs and runtimes): `--mode timing` for numbers, `--mode shared` for every other game run. Never on a RAM file system
   (`/tmp` is often one): [Sharing a PC](docs/development.md#sharing-a-pc-the-job-queue).
-- **Test a change against a base, not in a new full build**: `scripts/dev_packs.py`, [Testing a change against a
+- **Test a change against a base, not in a new full build**: `mise run packs`, [Testing a change against a
   base](docs/development.md#testing-a-change-against-a-base). Agents sharing a PC share one base and agree before
   moving it; it is for development and A/B runs only. Bases, packs and runtimes are built from the game: never send them.

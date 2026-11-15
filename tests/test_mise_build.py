@@ -1,4 +1,4 @@
-"""The game build task in mise.toml forwards every argument to nx2/make_game.py unchanged."""
+"""The mise build and development tasks forward their arguments to the existing scripts unchanged."""
 
 import json
 import os
@@ -24,6 +24,34 @@ class MiseBuildTest(unittest.TestCase):
         self.assertEqual(build["shell"], "bash -c")
         self.assertEqual(build["run"], RUN)
         self.assertIn("nx2/make_game.py", build["description"])
+
+        expected = {
+            "build-dev": ("python3 -I nx2/build.py --standalone --jobs 4 \"$@\"", True),
+            "build-fast": ("RX_HOT_OPT=O1 python3 -I nx2/build.py --standalone --jobs 8 \"$@\"", True),
+            "packs": ("python3 -I scripts/dev_packs.py \"$@\"", True),
+            "run-win": ("powershell -File scripts/run-vk.ps1 -Window \"$@\"", False),
+        }
+        for name, (run, needs_deps) in expected.items():
+            with self.subTest(task=name):
+                task = tasks[name]
+                self.assertEqual(task["shell"], "bash -c")
+                self.assertEqual(task["run"], run)
+                self.assertEqual(task.get("depends"), ["build-deps"] if needs_deps else None)
+        self.assertEqual(tasks["setup"]["depends"], ["build-deps"])
+        self.assertIn("never for measurements or releases", tasks["build-fast"]["description"])
+        self.assertIn("Windows-only", tasks["run-win"]["description"])
+
+    @unittest.skipUnless(shutil.which("mise") and shutil.which("bash") and shutil.which("python3"),
+                         "standalone task help needs mise, bash and python3")
+    def test_standalone_and_packs_help(self):
+        """The new task entry points reach nx2/build.py and dev_packs.py's help without starting a build."""
+        for name in ("build-dev", "build-fast", "packs"):
+            with self.subTest(task=name):
+                done = subprocess.run(["mise", "run", "--yes", name, "--", "--help"], cwd=ROOT,
+                                      text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+                self.assertEqual(done.returncode, 0, done.stdout)
+                expected = "usage: build.py" if name.startswith("build-") else "usage: dev_packs.py"
+                self.assertIn(expected, done.stdout)
 
     @unittest.skipUnless(shutil.which("mise") and shutil.which("bash") and shutil.which("python3"),
                          "the mise build task needs mise, bash and python3")

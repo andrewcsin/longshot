@@ -118,7 +118,7 @@ Where a step below needs files from the Builder, use the Windows builder of the 
 
 ### Tools: mise, CircleCI and AI agents
 
-- **mise** pins every tool this repo uses. Install it ([mise docs](https://mise.jdx.dev/getting-started.html)), then in the repo run `mise install` and, once per clone, `mise run setup` (it installs the pre-commit and commit-msg hooks). `mise run lint` and `mise run test` run the same checks CI does. List all tasks with `mise tasks`. `mise run build`
+- **mise** pins every tool this repo uses. Install it ([mise docs](https://mise.jdx.dev/getting-started.html)), then in the repo run `mise install` and, once per clone, `mise run setup` (it installs the pre-commit and commit-msg hooks and the Python build requirements). `mise run lint` and `mise run test` run the same checks CI does. List all tasks with `mise tasks`. `mise run build`
   builds a game folder from your own dump, and `mise exec --` runs a script that has no task in the pinned tool environment.
 - **CircleCI** runs CI for this repo; [docs/ci.md](docs/ci.md) has the flow and what runs when. Sign up at https://circleci.com/signup and ask in Discord to be added to the MagicBeanDev org, so you can see runs, read logs and rerun jobs.
 - **CircleCI CLI:** `mise install` installs the pinned version, or see the [official install docs](https://circleci.com/docs/guides/toolkit/circleci-cli/). Run `circleci auth login` once.
@@ -205,6 +205,10 @@ state on an external SSD, see [portable Builder setup](docs/windows-portable-bui
 
 ## Building
 
+`build-dev` and `build-fast` compile an already lifted standalone workspace. In a fresh workspace, lift it first with
+`mise exec -- python -I nx2/lift.py --standalone --write` (using your own dump), then rerun the compile task. Use the
+full `mise run build` task to produce a complete game folder from a `.nup` or extracted dump.
+
 `mise run build` takes the same arguments as `python -I nx2/make_game.py`, quoted for your shell; it passes each one to the
 builder unchanged. Its `build-deps` dependency installs `requirements.txt` into mise's Python first (downloading the
 packages the first time), so the pinned interpreter has the same prerequisites as the direct builder command.
@@ -216,12 +220,17 @@ packages the first time), so the pinned interpreter has the same prerequisites a
 | `mise run build --check --nup "C:\path\your-game.nup"` | Check the game and version without building. |
 | `python -I nx2/dump.py --dump <folder with exefs/ and romfs/> --set` | Record the dump in `work/dump.txt`. |
 | `python -I nx2/lift.py --standalone --write` | Lift the game to C in `work/sa/gen`. |
-| `python -I nx2/build.py --standalone --jobs 4` | Compile `work/sa/build/longshot.exe` and `longshot_vk.dll`. |
-| `powershell -File scripts/run-vk.ps1 -Window -Seconds 120` | Run the standalone build and take screenshots in `work/runs/<name>/shots`. |
+| `mise run build-dev` | Compile the existing lifted tree into `work/sa/build/longshot.exe` (or Linux's `longshot`), defaulting to 4 jobs; extra arguments go to `nx2/build.py`. |
+| `mise run build-fast` | The standalone build at `-O1`, defaulting to 8 jobs: development only, never for performance numbers. |
+| `mise run run-win -Seconds 120` | Windows only: run the standalone build and take screenshots in `work/runs/<name>/shots` (defaults to `vk`). |
+| `mise run packs ls ../base-main` | List development packs over a base, without building anything. |
+| `mise run packs base ../base-main --romfs <romfs> --exefs <exefs>` | Build this checkout as a development base ([Testing a change against a base](docs/development.md#testing-a-change-against-a-base)). |
+| `mise run packs pack ../base-main my-fix --tree <checkout>` | Build one change as a small pack over its base. |
+| `mise run packs rt ../base-main ../rt-my-fix my-fix` | Assemble a runtime from a base and a pack. |
 | `python -I scripts/prof.py <stacks file>` | Read a profile sampled with `HOS_PROFILE_EVERY`, `HOS_SAMPLE` and `HOS_SAMPLE_FILE`. |
 
 Use a separate `--work` folder (or `OOT_WORK`) to keep more than one dump. The lifted C and every build stay local.
-Not measuring speed? [A faster build for development](docs/development.md#a-faster-build-for-development) compiles the
+Not measuring speed? `mise run build-fast` ([details](docs/development.md#a-faster-build-for-development)) compiles the
 hot code at `-O1`, about a quarter less compile time; never use it for fps, timings or a release.
 
 ## Testing

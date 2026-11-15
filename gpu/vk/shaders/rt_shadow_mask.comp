@@ -1,0 +1,87 @@
+#version 460
+// (longshot) Ray-traced sun shadows, into the game's own shadow mask (vk_rt.cpp shadow_break): the game draws its lights'
+// shadows into a mask the size of the scene, which its lit passes read, and the sun's is one channel of it. This pass
+// darkens that channel where a ray toward the sun was blocked (shaders/rt_ao.comp traced it with the occlusion's rays,
+// blended it with the last frames' and rt_ao_filter.comp smoothed it: the picture's fourth channel), keeping the darker of
+// the game's shadow and the ray's, so the shadow maps' own shadows stay and the contact shadows they miss are added. It
+// runs before the game blurs the mask, so the game softens the rays' shadows as it does its own. Where the picture is half
+// the scene's size, the four pixels around a scene pixel count by their nearness and by how near their view depth is to
+// its own.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, std140) uniform Params {
+    mat4 inv_vp;      // world = inv_vp * clip (column major), the camera the depth was drawn with
+    mat4 prev_vp;
+    ivec2 size;       // the scene's level, and the mask's
+    ivec2 ao_size;    // the rays' picture
+    int rays;
+    uint frame;
+    float radius;
+    float strength;
+    float bias;
+    int flags;        // 4 the picture's y not flipped, 8 reversed depth (the sky at 0)
+    int scale;        // scene pixels a pixel of the picture stands for, each way
+    int history;
+    vec4 sun;                // the direction toward the sun (world), and the tangent of the half angle its disc is seen under
+    float shadow_reach;      // world units a ray toward the sun looks
+    float shadow_bias;       // its start off the surface along the normal
+    int shadow_rays;         // rays toward the sun a pixel (0: none, the sun is not known or its shadows were not asked for)
+    float shadow_strength;   // 0 nothing, 1 the whole shadow
+} pc;
+layout(binding = 1) uniform sampler2D depth;
+layout(binding = 2) uniform sampler2D rays;   // occlusion, view depth, frames blended, the sun's visibility (under 0: no ray)
+layout(binding = 3, rgba8) uniform image2D mask;
+layout(push_constant) uniform P {
+    int channel;   // the mask's channel that is the sun's shadow
+    int check;     // not 0: the channel written as fully shadowed (which channel the lit passes take for the sun: a check); 2: as fully lit
+} sh;
+
+float depth_at(ivec2 p) {
+    return texelFetch(depth, clamp(p, ivec2(0), pc.size - 1), 0).x;
+}
+bool sky(float d) {
+    return (pc.flags & 8) != 0 ? d <= 0.0 : d >= 1.0;
+}
+/// A scene pixel's view depth (as shaders/rt_ao.comp's world_at)
+float view_depth(ivec2 p, float d) {
+    vec2 ndc = (vec2(p) + 0.5) / vec2(pc.size) * 2.0 - 1.0;
+    if ((pc.flags & 4) == 0) ndc.y = -ndc.y;
+    const vec4 h = pc.inv_vp * vec4(ndc, d * 2.0 - 1.0, 1.0);
+    return 1.0 / h.w;
+}
+
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.size))) return;
+    vec4 m = imageLoad(mask, g);
+    if (sh.check != 0) {
+        m[sh.channel] = sh.check == 2 ? 1.0 : 0.0;   // (2: written as all lit, to see what the game had there)
+        imageStore(mask, g, m);
+        return;
+    }
+    const float d = depth_at(g);
+    if (sky(d)) return;
+    float lit;
+    if (pc.scale <= 1) {
+        lit = texelFetch(rays, min(g, pc.ao_size - 1), 0).a;
+        if (lit < 0.0) return;   // (no ray went toward the sun from it: the game's)
+    } else {
+        const float w = view_depth(g, d);
+        const vec2 at = vec2(g) / float(pc.scale);   // (a pixel of the picture stands for the scene pixel at its top left)
+        const ivec2 b = ivec2(floor(at));
+        const vec2 fr = at - vec2(b);
+        float sum = 0.0, weight = 0.0;
+        for (int k = 0; k < 4; k++) {
+            const ivec2 q = min(b + ivec2(k & 1, k >> 1), pc.ao_size - 1);
+            const vec4 t = texelFetch(rays, q, 0);
+            if (!(t.g > 0.0) || t.a < 0.0) continue;
+            const float near = max(0.0, 1.0 - abs(t.g - w) / (0.05 * w));
+            const float k_weight = (((k & 1) != 0 ? fr.x : 1.0 - fr.x) * ((k >> 1) != 0 ? fr.y : 1.0 - fr.y) + 1e-4) * near;
+            sum += k_weight * t.a, weight += k_weight;
+        }
+        lit = weight > 1e-4 ? sum / weight : 1.0;   // (none of the four is this surface: no shadow of theirs here)
+    }
+    lit = mix(1.0, clamp(lit, 0.0, 1.0), pc.shadow_strength);
+    if (lit >= m[sh.channel]) return;
+    m[sh.channel] = lit;
+    imageStore(mask, g, m);
+}

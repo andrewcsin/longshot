@@ -852,6 +852,10 @@ const char* tx_robust(int v) {
     static const char* t[] = {"Auto", "Off", "On"};
     return (unsigned)v < 3 ? t[v] : t[0];
 }
+const char* tx_rtao(int v) {   // (rt_policy.h's steps: Shape)
+    static const char* t[] = {"Off", "Low", "Medium", "High", "Ultra"};
+    return (unsigned)v < 5 ? t[v] : t[0];
+}
 const char* tx_preset(int v) {
     static const char* t[] = {"Custom", "Minimum (4GB)", "Low (6GB)", "Balanced (8GB)", "High (12GB)", "Ultra (16GB+)",
                               "Auto (this PC)"};
@@ -1482,6 +1486,21 @@ Row rows[] = {
     {TAB_DEBUG, "Sampler cache", &opts.sampler_cache, 0, 1, 1, tx_onoff,
      "What a sampler holds is kept beside it on the replay thread, so resolving a sampler that was not registered anew takes no "
      "lock. Helps while the game streams textures. Changes at once.", nullptr, false, true},
+    // (longshot) ray-traced ambient occlusion, vk_rt.cpp: opt-in, read at the start (rt_option)
+    {TAB_DEBUG, "Ray traced AO", &opts.ray_traced_ao, 0, 4, 1, tx_rtao,
+     "Experimental. Ambient occlusion traced with rays against the frame's own geometry, in place of the game's screen-space "
+     "one: the game's lighting uses it where it used its own. Needs a GPU with ray queries (RTX, RX 6000 and newer, Arc); "
+     "without one the game's own stays. The steps trade cost for sharpness. Grass, leaves and other cut-out things cast "
+     "none, nor does what mesh shaders draw. Applies after restart.", nullptr, true, true},
+    {TAB_DEBUG, "Ray traced shadows", &opts.ray_traced_shadows, 0, 1, 1, tx_onoff,
+     "Experimental, with Ray traced AO on. A ray toward the sun from every point: where something blocks it, the game's own "
+     "sun shadow is darkened, which adds the contact shadows its shadow maps miss. The game's shadows stay as they are. "
+     "Applies after restart.", nullptr, true, true},
+    // (longshot) ray-traced bounce light, vk_rt.cpp bounce_apply: opt-in, read at the start (rt_policy.h bounce_from)
+    {TAB_DEBUG, "Ray traced GI", &opts.ray_traced_gi, 0, 1, 1, tx_onoff,
+     "Experimental, with Ray traced AO on. Light that leaves a lit surface reaches the ones near it, in that surface's "
+     "colour: a wall in shade beside sunlit ground is lifted, and a dark room takes light from a bright one beside it. Only "
+     "light from what is in view is counted. Applies after restart.", nullptr, true, true},
     {TAB_DEBUG, "Robust buffers", &opts.robust, 0, 2, 1, tx_robust,
      "Bounds-checked buffer reads: a read past a buffer's end is dropped instead of stopping the GPU. Applies after a "
      "restart.", hn_robust, true, true},

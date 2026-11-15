@@ -130,6 +130,12 @@ struct { int64_t play_loads = 0, play_load_ns = 0; } census;
 std::atomic<bool> programs_in_play{false};
 void programs_load_wait(uint64_t) {}   // (the load at a program's create call, gpu/vk/vk_programs.cpp: none here)
 void module_id_learned(uint64_t, uint64_t, VkShaderModule) {}   // (shader module identifiers, vk_programs.cpp: none here)
+// (the vertex stages' capturing modules are vk_shader.cpp's, RX_VK_RTAO: here a module like any other)
+VkShaderModule make_module(const std::vector<uint32_t>& spirv, uint64_t program, bool* busy);
+VkShaderModule make_vertex_module(Program&, const std::vector<uint32_t>& spirv, uint64_t program, bool* busy) {
+    return make_module(spirv, program, busy);
+}
+void note_fragment_stage(Program&, const std::vector<uint32_t>&) {}   // (the real one reads the stage for a discard: vk_shader.cpp)
 #include "cache_functions.inc"
 
 void save(uint64_t key, bool empty_second = false, int bad_answer = 0) {

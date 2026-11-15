@@ -1,0 +1,102 @@
+#version 460
+// (longshot) Ray-traced ambient occlusion, shown (vk_rt.cpp debug_view, only with RX_VK_RTAO_DEBUG): the scene's colour
+// replaced by the occlusion alone (1), by the normals the rays' pass makes of the depth (2), by the sun's visibility as
+// the rays found it (3), or by the depth as grey with the sky magenta (16: the write path checked), written through an R32UI view of the colour target's B10G11R11 format at
+// the first draw that samples the scene. Where the occlusion's picture is half the scene's size, the four occlusion
+// pixels around the scene pixel count by their nearness and by how near their view depth is to its own. The occlusion
+// itself reaches the picture through the game's own image (shaders/rt_ao_game.comp), never through this pass.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, std140) uniform Params {
+    mat4 inv_vp;      // world = inv_vp * clip (column major), the camera the depth was drawn with
+    mat4 prev_vp;
+    ivec2 size;       // the scene's level
+    ivec2 ao_size;    // the occlusion's picture
+    int rays;
+    uint frame;
+    float radius;
+    float strength;   // 0 nothing, 1 the whole occlusion
+    float bias;
+    int flags;        // 1 show the AO alone, 2 show the normals, 4 the picture's y not flipped, 8 reversed depth (the sky at 0), 16 the write check
+    int scale;        // scene pixels an occlusion pixel stands for, each way
+    int history;
+    vec4 sun;                // the direction toward the sun (world), and the tangent of the half angle its disc is seen under
+    float shadow_reach;      // world units a ray toward the sun looks
+    float shadow_bias;       // its start off the surface along the normal
+    int shadow_rays;         // rays toward the sun a pixel (0: none, the sun is not known or its shadows were not asked for)
+    float shadow_strength;   // 0 nothing, 1 the whole shadow
+} pc;
+layout(binding = 1) uniform sampler2D depth;
+layout(binding = 2) uniform sampler2D occlusion;   // occlusion, view depth, frames blended
+layout(binding = 3, r32ui) uniform uimage2D scene;
+
+// B10G11R11 UFLOAT: an 11-bit float is a half without its low four mantissa bits, a 10-bit one without five (rt_policy.h)
+uint pack_scene(vec3 c) {
+    c = max(c, vec3(0.0));
+    const uint r = packHalf2x16(vec2(c.r, 0.0)), g = packHalf2x16(vec2(c.g, 0.0)), b = packHalf2x16(vec2(c.b, 0.0));
+    return ((r >> 4) & 0x7ffu) | (((g >> 4) & 0x7ffu) << 11) | (((b >> 5) & 0x3ffu) << 22);
+}
+
+float depth_at(ivec2 p) {
+    return texelFetch(depth, clamp(p, ivec2(0), pc.size - 1), 0).x;
+}
+bool sky(float d) {
+    return (pc.flags & 8) != 0 ? d <= 0.0 : d >= 1.0;
+}
+/// A scene pixel's world position, and its view depth (as shaders/rt_ao.comp's)
+vec4 world_at(ivec2 p, float d) {
+    vec2 ndc = (vec2(p) + 0.5) / vec2(pc.size) * 2.0 - 1.0;
+    if ((pc.flags & 4) == 0) ndc.y = -ndc.y;
+    const vec4 h = pc.inv_vp * vec4(ndc, d * 2.0 - 1.0, 1.0);
+    return vec4(h.xyz / h.w, 1.0 / h.w);
+}
+
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.size)) || (pc.flags & (1 | 2 | 16)) == 0) return;
+    const float d = depth_at(g);
+    if ((pc.flags & 16) != 0) {   // (a check of the write path and the depth read: the depth as grey, the sky magenta)
+        imageStore(scene, g, uvec4(pack_scene(sky(d) ? vec3(1.0, 0.0, 1.0) : vec3(d)), 0u, 0u, 0u));
+        return;
+    }
+    if (sky(d)) return;
+    const vec4 pw = world_at(g, d);
+    vec3 c;
+    if ((pc.flags & 1) != 0) {
+        // the occlusion here: its pixel, or the four around this place in its picture, each by nearness and by its surface
+        const bool sun = (pc.flags & 2) != 0;   // (1 and 2 together: the picture's fourth channel)
+        float ao;
+        if (pc.scale <= 1) {
+            const vec4 t = texelFetch(occlusion, min(g, pc.ao_size - 1), 0);
+            ao = sun ? (t.a < 0.0 ? 1.0 : t.a) : t.r;   // (the sun's: under 0 where no ray went, shown as lit)
+        } else {
+            const vec2 at = vec2(g) / float(pc.scale);   // (an occlusion pixel stands for the scene pixel at its top left)
+            const ivec2 b = ivec2(floor(at));
+            const vec2 fr = at - vec2(b);
+            float sum = 0.0, weight = 0.0, plain = 0.0, plain_weight = 0.0;
+            for (int k = 0; k < 4; k++) {
+                const ivec2 q = min(b + ivec2(k & 1, k >> 1), pc.ao_size - 1);
+                const vec4 t = texelFetch(occlusion, q, 0);
+                const float w = ((k & 1) != 0 ? fr.x : 1.0 - fr.x) * ((k >> 1) != 0 ? fr.y : 1.0 - fr.y) + 1e-4;
+                const float v = sun ? (t.a < 0.0 ? 1.0 : t.a) : t.r;
+                plain += w * v, plain_weight += w;
+                if (!(t.g > 0.0)) continue;
+                const float near = max(0.0, 1.0 - abs(t.g - pw.w) / (0.05 * pw.w));
+                sum += w * near * v, weight += w * near;
+            }
+            ao = weight > 1e-4 ? sum / weight : plain / plain_weight;   // (none of the four is this surface: the plain blend)
+        }
+        c = vec3(mix(1.0, clamp(ao, 0.0, 1.0), pc.strength));
+    } else {   // (the normal the rays' pass makes of the depth, as a colour)
+        const vec3 p = pw.xyz;
+        const vec3 px0 = world_at(g - ivec2(1, 0), depth_at(g - ivec2(1, 0))).xyz, px1 = world_at(g + ivec2(1, 0), depth_at(g + ivec2(1, 0))).xyz;
+        const vec3 py0 = world_at(g - ivec2(0, 1), depth_at(g - ivec2(0, 1))).xyz, py1 = world_at(g + ivec2(0, 1), depth_at(g + ivec2(0, 1))).xyz;
+        const vec3 dx = length(px1 - p) < length(p - px0) ? px1 - p : p - px0;
+        const vec3 dy = length(py1 - p) < length(p - py0) ? py1 - p : p - py0;
+        vec3 n = cross(dx, dy);
+        n = dot(n, n) > 0.0 ? normalize(n) : vec3(0.0);
+        const vec3 eye = world_at(g, (pc.flags & 8) != 0 ? 1.0 : 0.0).xyz;
+        if (dot(n, eye - p) < 0.0) n = -n;
+        c = n * 0.5 + 0.5;
+    }
+    imageStore(scene, g, uvec4(pack_scene(c), 0u, 0u, 0u));
+}

@@ -52,6 +52,7 @@ void state_list_prepare(void(*progress)(size_t,size_t),bool open_seed=false){
 int seed_open(){std::exit(8);}
 void logf(const char*,...){std::exit(9);}
 bool warm_libraries(void(*)(size_t,size_t)){std::exit(10);}
+bool rt_captures(){return false;}   // (vk_rt.h's: ray tracing's vertex capture, named in the line that says why the driver's part is made again)
 struct PreparedFor {int warmed=1;};
 void prepared_write(const std::string&, PreparedFor){std::exit(11);}
 bool fresh_seed=true;

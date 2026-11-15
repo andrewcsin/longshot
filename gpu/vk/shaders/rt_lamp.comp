@@ -1,0 +1,135 @@
+#version 460
+// (longshot) Ray-traced lamp shadows, their rays (vk_rt.cpp lamp_pass, rt_policy.h Lamps). The game lights a place with a
+// list of lamps (its lanterns, braziers, the fairy's glow: rt_policy.h lamps_of reads it) and draws a shadow for none of
+// them; all their light at a pixel is multiplied by one channel of its shadow mask, which it leaves lit. For each pixel
+// of the rays' picture, each lamp near enough to light it gets a share of the pixel's lamp light (its brightness over the
+// square of its distance, by how the surface faces it; one that points lights the side it points to), and a ray goes
+// from the pixel toward each of the few with the largest shares: the shares of the lamps that are hidden are the
+// pixel's shadow. A lamp's brightness and reach come from the range the game itself gives it (rt_policy.h lamp_of has
+// how that was measured), and a shadow's depth goes down to nothing over the outer half of the reach: a shadow fades
+// out with distance instead of ending at a line. The game drops a lamp from its list once nothing in view is in the
+// lamp's range: its shadows then go over some frames, as they come (the lamp's strength, rt_policy.h lamps_follow).
+// The ray stops short of the lamp, whose own housing is around it. Written as the picture shaders/rt_shadow_mask.comp
+// reads (the view depth, and the visibility in the fourth channel, under 0 where no lamp reaches), which puts it into
+// that channel before the game blurs the mask: the game's own blur is the shadow's edge.
+#extension GL_EXT_ray_query : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, std140) uniform Params {
+    mat4 inv_vp;      // world = inv_vp * clip (column major), the camera the depth was drawn with
+    mat4 prev_vp;
+    ivec2 size;       // the scene's level
+    ivec2 ao_size;    // the rays' picture, and this one
+    int rays;
+    uint frame;
+    float radius;
+    float strength;
+    float bias;
+    int flags;        // 4 the picture's y not flipped, 8 reversed depth (the sky at 0)
+    int scale;        // scene pixels a pixel of the picture stands for, each way
+    int history;
+    vec4 sun;
+    float shadow_reach;
+    float shadow_bias;       // a ray's start off the surface along the normal
+    int shadow_rays;
+    float shadow_strength;
+} pc;
+layout(binding = 1) uniform sampler2D depth;
+layout(binding = 2) uniform accelerationStructureEXT tlas;
+layout(binding = 3, rgba16f) uniform writeonly image2D lit;
+struct Lamp {
+    vec4 place;   // where it is (world), and how far its shadows reach
+    vec4 way;     // where it points, and 1 when it lights that side only (0: all round)
+    vec4 light;   // how bright it is; how far from it a ray stops (its housing); how much of its shadows' depth there is
+};
+layout(binding = 4, std140) uniform Lamps {
+    ivec4 count;      // the lamps here, at most kLamps
+    Lamp lamp[16];
+} lamps;
+
+const int kRays = 3;   // (rays a pixel at most: the lamps with the largest shares)
+
+float depth_at(ivec2 p) {
+    return texelFetch(depth, clamp(p, ivec2(0), pc.size - 1), 0).x;
+}
+bool sky(float d) {
+    return (pc.flags & 8) != 0 ? d <= 0.0 : d >= 1.0;
+}
+/// A scene pixel's world position, and its view depth (as shaders/rt_ao.comp's)
+vec4 world_at(ivec2 p, float d) {
+    vec2 ndc = (vec2(p) + 0.5) / vec2(pc.size) * 2.0 - 1.0;
+    if ((pc.flags & 4) == 0) ndc.y = -ndc.y;
+    const vec4 h = pc.inv_vp * vec4(ndc, d * 2.0 - 1.0, 1.0);
+    return vec4(h.xyz / h.w, 1.0 / h.w);
+}
+
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.ao_size))) return;
+    const ivec2 f = min(g * pc.scale, pc.size - 1);
+    const float d = depth_at(f);
+    if (sky(d)) {
+        imageStore(lit, g, vec4(0.0, 0.0, 0.0, -1.0));
+        return;
+    }
+    const vec4 pw = world_at(f, d);
+    const vec3 p = pw.xyz;
+    // the normal, as rt_ao.comp takes it
+    const vec3 px0 = world_at(f - ivec2(1, 0), depth_at(f - ivec2(1, 0))).xyz, px1 = world_at(f + ivec2(1, 0), depth_at(f + ivec2(1, 0))).xyz;
+    const vec3 py0 = world_at(f - ivec2(0, 1), depth_at(f - ivec2(0, 1))).xyz, py1 = world_at(f + ivec2(0, 1), depth_at(f + ivec2(0, 1))).xyz;
+    const vec3 dx = length(px1 - p) < length(p - px0) ? px1 - p : p - px0;
+    const vec3 dy = length(py1 - p) < length(p - py0) ? py1 - p : p - py0;
+    vec3 n = cross(dx, dy);
+    float visible = -1.0;   // (under 0: no lamp reaches this pixel, or it has no surface to speak of: the mask is left as it is)
+    if (dot(n, n) > 0.0 && !any(isnan(p)) && !any(isinf(p))) {
+        n = normalize(n);
+        const vec3 eye = world_at(f, (pc.flags & 8) != 0 ? 1.0 : 0.0).xyz;
+        if (dot(n, eye - p) < 0.0) n = -n;
+        // each lamp's share of the pixel's lamp light, and the few largest
+        float total = 0.0;
+        float share[kRays], depth[kRays];
+        int which[kRays];
+        for (int k = 0; k < kRays; k++) share[k] = 0.0, depth[k] = 0.0, which[k] = -1;
+        const int count = min(lamps.count.x, 16);
+        for (int i = 0; i < count; i++) {
+            const vec3 to = lamps.lamp[i].place.xyz - p;
+            const float away2 = dot(to, to), reach = lamps.lamp[i].place.w;
+            if (away2 >= reach * reach || away2 < 1e-4) continue;
+            const float away = sqrt(away2);
+            const vec3 dir = to / away;
+            const float facing = dot(n, dir);
+            if (facing <= 0.0) continue;
+            // (brightness over the distance squared, down to nothing at the reach)
+            const float fade = 1.0 - away2 / (reach * reach);
+            float s = lamps.lamp[i].light.x * facing * fade * fade / max(away2, 0.05);
+            // (one that points: the side it points to, and nothing behind it)
+            if (lamps.lamp[i].way.w > 0.0) s *= smoothstep(-0.2, 0.1, dot(-dir, lamps.lamp[i].way.xyz));
+            if (!(s > 0.0)) continue;
+            total += s;
+            int least = 0;
+            for (int k = 1; k < kRays; k++)
+                if (share[k] < share[least]) least = k;
+            // (its shadow's depth: whole over the inner half of its reach, nothing at the end; less while the lamp comes or goes)
+            if (s > share[least])
+                share[least] = s, depth[least] = smoothstep(0.0, 0.5, 1.0 - away / reach) * lamps.lamp[i].light.z, which[least] = i;
+        }
+        if (total > 0.0) {
+            // the shares that are hidden: a ray toward each of the few largest; the rest count as seen
+            const vec3 from = p + n * (pc.shadow_bias + 0.002 * pw.w);
+            float hidden = 0.0;
+            for (int k = 0; k < kRays; k++) {
+                if (which[k] < 0 || share[k] < 0.04 * total) continue;
+                const vec3 to = lamps.lamp[which[k]].place.xyz - from;
+                const float away = length(to) - lamps.lamp[which[k]].light.y;
+                if (!(away > 0.05)) continue;
+                rayQueryEXT q;
+                // (what the game lets cast no shadow, the structure's part that is not opaque, casts none here either, in any
+                // place: a lantern's own glass, and a room's walls the game draws into no shadow map)
+                rayQueryInitializeEXT(q, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 0xffu, from, 0.0, normalize(to), away);
+                rayQueryProceedEXT(q);
+                if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) hidden += share[k] * depth[k];
+            }
+            visible = 1.0 - hidden / total;
+        }
+    }
+    imageStore(lit, g, vec4(0.0, pw.w, 0.0, visible));
+}

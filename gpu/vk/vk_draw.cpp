@@ -51,6 +51,10 @@
 #include "linux_pressure.h"
 #include "pcache_stamp.h"
 #include "vk_reactive.h"   // (the upscalers' reactive mask: the scene copied before its transparent draws)
+#include "vk_rt_probe.h"   // (longshot: RX_VK_RT_PROBE, the ray-tracing geometry probe: the mesh draws' fallback records read back)
+#include "rt_probe_policy.h"
+#include "vk_rt.h"         // (longshot: RX_VK_RTAO, ray-traced ambient occlusion from the same records)
+#include "rt_policy.h"     // (captured_topology: the vertex draws whose positions transform feedback captures)
 #include "vk_dump.h"
 #include "vk_gprof.h"
 #include "vk_jobs.h"
@@ -3594,12 +3598,34 @@ void desc_counts_unpack(uint64_t packed, size_t* nbuf, size_t* nimg, size_t* nvi
     *nbuf = (size_t)(packed & kMask), *nimg = (size_t)(packed >> 21 & kMask), *nview = (size_t)(packed >> 42 & kMask);
 }
 
+/// (longshot, RX_VK_RTGI) The lit passes' lighting block (rt_policy.h kLightingStage: the fragment stage's uniform buffer
+/// 3, one buffer for every lit draw of a frame), read once a frame as the first draw that binds it is bound it (the
+/// stream's copy with the inline updates in, else the game's memory as submitted): the bounce light takes the sun's
+/// colour from it (vk_rt.cpp note_lighting_block). Read only: nothing of the game's is changed. Nothing without the switch
+static void rt_lighting_seen(const NvnState& s, const VkDescriptorBufferInfo& bi) {
+    if (!rt::bounce_wanted() || !cur) return;
+    static thread_local uint64_t done = ~0ull;
+    const uint64_t now = texture_frame_no();
+    if (done == now) return;
+    const nvn_p_bind_buf& u = s.ubo[rt_policy::kLightingStage][rt_policy::kLightingSlot];
+    if (!bi.buffer || !u.addr || u.size != rt_policy::kLightingBytes || bi.range == VK_WHOLE_SIZE || bi.range < rt_policy::kLightingHead) return;
+    uint8_t head[rt_policy::kLightingHead];
+    const uint8_t* from = nullptr;   // (the bytes as bound, when they are a stream's: this recording's streams stay mapped)
+    for (const RecordingRes::Stream& st : cur->streams)
+        if (st.buffer == bi.buffer && st.mapped && bi.offset + bi.range <= st.size) from = st.mapped + bi.offset;
+    if (from) std::memcpy(head, from, sizeof head);
+    else if (!memory_read_as_submitted(u.addr, head, sizeof head)) return;
+    done = now;
+    rt::note_lighting_block(head, sizeof head);
+}
+
 void build_descriptors(const NvnState& s, const Program& p) {
     // (longshot) the thread's writer asked for once: each dw() is a thread-local lookup, a call in a shared library, and a
     // build made dozens of them
     DescWriter& out = dw();
     out.reset();
     out.prog = &p;
+    size_t rt_block = SIZE_MAX;   // (longshot, RX_VK_RTGI: the lit passes' lighting block among the buffers, rt_lighting_seen)
     desc_fp().clear(), desc_fp_dummy = false;   // (Descriptor reuse: the samplers' generation is read before the first handle,
     desc_fp_on = desc_slotgen_on();             // (the row read once for the whole build: it changes in play)
     desc_samp_seen = sampler_registrations_generation();   // (so one registered during the build still forces the next rebuild)
@@ -3649,6 +3675,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
             for (uint32_t k = 0; k < d.count; k++) {
                 const auto t0 = slow_desc_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                 out.bufs.push_back(uniform_range(s, st, d.index + k));
+                if (st.nvn_stage == rt_policy::kLightingStage && d.index + k == 3u + rt_policy::kLightingSlot) rt_block = out.bufs.size() - 1;
                 if (slow_desc_timing()) slow_descriptor(t0, "uniform buffer", d.index + k, out.bufs.back().range);
             }
             w.pBufferInfo = &out.bufs[first];
@@ -4029,7 +4056,8 @@ void build_descriptors(const NvnState& s, const Program& p) {
                              (unsigned long long)p.key, (unsigned long long)tex->gpu, handle, (int)image_format(d.format),
                              view ? "view made" : "NO view");
                 }
-                if (view && tex && d.is_written && (dump_on() || probe_on())) dump_written().push_back({tex, level});
+                // (longshot, RX_VK_RTAO: and for the game's own occlusion, known by the image its programs write: rt_game_ao_dispatch)
+                if (view && tex && d.is_written && (dump_on() || probe_on() || rt_wanted())) dump_written().push_back({tex, level});
                 if (dump_on()) dump_input(d.is_written ? 'W' : 'R', (uint32_t)out.imgs.size(), handle, view ? tex : nullptr);
                 if (!view && !dev.null_descriptor) view = dummies.view[(int)vt];
                 out.imgs.push_back({VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL});
@@ -4038,6 +4066,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
             out.writes.push_back(w);
         }
     }
+    if (rt_block != SIZE_MAX && rt_wanted()) rt_lighting_seen(s, out.bufs[rt_block]);   // (longshot, RX_VK_RTGI: the sun's colour)
 }
 
 /// Binds the descriptors built: pushed, or a set from the recording's pool
@@ -6636,6 +6665,7 @@ struct FallbackBuffers {
 // (grown pairs stay: a command buffer recorded before the growth may still read them)
 TLS_OBJECT(fallback_buffers, std::vector<FallbackBuffers>)
 thread_local VkBuffer fallback_draw_records = VK_NULL_HANDLE;   // (the last fallback_record's: its header is the draw's command)
+thread_local uint64_t fallback_draw_records_bytes = 0;        // (its size: the ray-tracing probe's copy, vk_rt_probe.cpp)
 
 uint32_t fallback_task_groups(const Program& p) {
     return Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY / std::max(1u, p.fallback_task_threads);
@@ -6669,8 +6699,9 @@ bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
     }
     FallbackBuffers f;
     void* mapped = nullptr;
+    // (TRANSFER_SRC: the ray-tracing probe copies the records out, vk_rt_probe.cpp; a usage bit only, nothing else of it)
     const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                                     VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+                                     VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
     // (the records' header is the vertex stage's indirect draw and the mesh stage's indirect dispatch)
     if (!create_buffer(records, usage | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, false, f.records, f.records_mem, &mapped)) return false;
     f.records_address = fallback_buffer_address(f.records);
@@ -6854,6 +6885,7 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     vkCmdFillBuffer(cmd, f->records, 8, 16, 0);   // (firstVertex, firstInstance, the allocator, the dispatch's x)
     vkCmdFillBuffer(cmd, f->records, 24, 8, 1);   // (the dispatch's y and z)
     fallback_draw_records = f->records;
+    fallback_draw_records_bytes = f->records_bytes;
     full_barrier(cmd);
     if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) return false;
     push_constants(cmd, p, nullptr, d.first_task);
@@ -6961,6 +6993,198 @@ static void dlss_trace_draw(const NvnState& s, const Program& p, const DrawArgs&
                                                   (unsigned long long)s.ssbo[ns][u].size);
     }
     logf("%s", line);
+}
+
+/// (longshot, RX_VK_RT_PROBE) The ray-tracing geometry probe (vk_rt_probe.cpp): a mesh draw after its fallback dispatches, with the
+/// records they wrote and the uniform buffers that may hold the camera block (binding 0 of each of its stages first, then 1 to 3,
+/// as temporal_note_scene_draw reads the vertex stage's binding 0). Called only with the switch set: nothing of it otherwise
+static void rt_probe_note(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, const Targets& at) {
+    RtProbeDraw r;
+    r.key = p.key;
+    r.fallback = p.fallback;
+    r.task = p.fallback_task;
+    for (const Stage& st : p.stages)
+        if (st.vk_stage == VK_SHADER_STAGE_TASK_BIT_EXT) r.task = true;
+    r.indirect = d.indirect != 0;
+    r.groups = d.groups[0];
+    r.width = at.width, r.height = at.height;
+    r.colours = at.n, r.depth = at.depth != nullptr, r.colour_format = at.n ? (int)at.color_format[0] : 0;
+    if (p.fallback) {
+        r.records = fallback_draw_records, r.records_bytes = fallback_draw_records_bytes;
+        r.record_words = p.fallback_record_words;
+        r.corners = p.fallback_topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST ? 1 : p.fallback_topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST ? 2 : 3;
+        r.position_lines = p.fallback_position_lines;
+    }
+    for (int bind = 0; bind < 4 && r.n_cameras < 8; bind++)
+        for (const Stage& st : p.stages) {
+            const int ns = std::clamp(st.nvn_stage, 0, kNvnStages - 1);
+            const nvn_p_bind_buf& u = s.ubo[ns][bind];
+            if (!u.addr || u.size < rt_probe::kCameraBytes || r.n_cameras >= 8) continue;
+            bool seen = false;
+            for (int i = 0; i < r.n_cameras; i++) seen |= r.cameras[i] == u.addr;
+            if (!seen) r.cameras[r.n_cameras++] = u.addr;
+        }
+    rt_probe_mesh_draw(cmd, r);
+}
+
+/// (longshot, RX_VK_RTAO) The uniform buffers of a draw that may hold the camera block, as the probe tries them: binding 0 of
+/// each stage first, then 1 to 3. Their count, 8 at most
+static int rt_camera_buffers(const NvnState& s, const Program& p, uint64_t out[8]) {
+    int n = 0;
+    for (int bind = 0; bind < 4 && n < 8; bind++)
+        for (const Stage& st : p.stages) {
+            const int ns = std::clamp(st.nvn_stage, 0, kNvnStages - 1);
+            const nvn_p_bind_buf& u = s.ubo[ns][bind];
+            if (!u.addr || u.size < rt_probe::kCameraBytes || n >= 8) continue;
+            bool seen = false;
+            for (int i = 0; i < n; i++) seen |= out[i] == u.addr;
+            if (!seen) out[n++] = u.addr;
+        }
+    return n;
+}
+/// (longshot, RX_VK_RTAO) Ray-traced ambient occlusion (vk_rt.cpp): a fallback mesh draw of the scene's depth prepass (it writes
+/// depth and no colour; the lit pass draws the same meshes again: once is enough, and the prepass is done before the game's
+/// lighting reads its occlusion image) hands its records over for the frame's triangles, after its dispatches
+static void rt_note_geometry(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, const Targets& at) {
+    if (at.n) {   // (the first distinct target set-ups mesh draws with colour targets come with, for when none passes)
+        static std::mutex mu;
+        static std::set<uint64_t> seen;
+        const uint64_t what = p.key ^ ((uint64_t)at.width << 48) ^ ((uint64_t)at.height << 32) ^ ((uint64_t)at.color_format[0] << 8) ^
+                              (uint64_t)target_write_mask(p, s, 0);
+        std::lock_guard lk(mu);
+        if (seen.size() < 24 && seen.insert(what).second)
+            logf("vk: rtao: a mesh draw of %016llx: %d colour targets (format %d), depth %s, %ux%u, write mask %#x", (unsigned long long)p.key,
+                 at.n, (int)at.color_format[0], at.depth ? "yes" : "no", at.width, at.height, (unsigned)target_write_mask(p, s, 0));
+    }
+    if (!at.n || !at.color[0] || !at.depth || at.color_format[0] != VK_FORMAT_B10G11R11_UFLOAT_PACK32) return;
+    if (target_write_mask(p, s, 0) != 0 || !s.ds.dw) return;
+    rt::Geometry g;
+    g.records = fallback_records_address;
+    g.words = p.fallback_record_words, g.position_lines = p.fallback_position_lines;
+    g.groups = (uint32_t)std::max(d.groups[0], 0), g.vertices_per_group = p.fallback_vertices_per_workgroup;
+    g.width = at.width, g.height = at.height;
+    g.color = at.color[0], g.level = at.color_level[0], g.layer = at.color_layer[0];
+    g.depth = at.depth, g.depth_level = at.depth_level, g.depth_layer = at.depth_layer;
+    g.n_cameras = rt_camera_buffers(s, p, g.cameras);
+    g.cutout = p.discards;
+    rt::note_geometry(cmd, g);
+}
+/// (longshot, RX_VK_RTAO) A vertex draw into a scene-like target (the buildings, the ground, the characters: most of what a
+/// frame draws), before its pass: counted for the frame's scene, and true when transform feedback is to capture the
+/// positions its vertex stage writes (vk_rt.cpp note_vertex_draw: a triangle draw of the depth prepass, which writes depth
+/// and no colour, into the scene through the frame's camera). The draw call is then wrapped in rt::capture_begin and
+/// capture_end
+static bool rt_vertex_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, const Targets& at,
+                           VkPrimitiveTopology topo, rt::Capture& where) {
+    if (!rt_wanted() || d.mesh || p.mesh || p.fallback) return false;
+    if (!at.n || !at.color[0] || !at.depth || at.color_format[0] != VK_FORMAT_B10G11R11_UFLOAT_PACK32) return false;
+    rt::VertexDraw v;
+    v.prepass = target_write_mask(p, s, 0) == 0;   // (the lit pass draws the same triangles again: once is enough)
+    v.width = at.width, v.height = at.height;
+    v.color = at.color[0], v.level = at.color_level[0], v.layer = at.color_layer[0];
+    v.depth = at.depth, v.depth_level = at.depth_level, v.depth_layer = at.depth_layer;
+    v.opaque = s.ds.dt != 0 && (v.prepass || (s.color.blend_en & 1) == 0);
+    v.depth_write = s.ds.dw != 0;
+    // (quads are drawn as triangles made in the stream, by a path of their own that is not wrapped: left out)
+    v.triangles = rt_policy::captured_topology((int)topo) && d.prim != NVN_DRAW_PRIMITIVE_QUADS;
+    v.captures = p.captures_position;
+    v.cutout = p.discards;   // (its fragment stage can discard: grass and leaf cards, a thing faded out near the camera)
+    v.depth_halved = host->depth_minus_w() != 0;
+    v.indices = d.indirect ? 0u : (uint32_t)std::max(d.count, 0) * (uint32_t)std::max(d.instances, 1);
+    // (an indirect draw's count is the GPU's to read: no part of the capture can be given to it here)
+    v.most_triangles = d.indirect || !v.triangles
+                           ? 0u
+                           : rt_policy::captured_triangles((int)topo, (uint32_t)std::max(d.count, 0), (uint32_t)std::max(d.instances, 1));
+    v.n_cameras = rt_camera_buffers(s, p, v.cameras);
+    v.program = p.key;
+    v.vertices = s.vbuf[0].address;
+    v.identity = rt_policy::piece_identity(s.vbuf[0].address, d.indexed ? d.ibuf : 0, (uint32_t)d.first, (uint32_t)std::max(d.count, 0),
+                                           d.base_vertex, (uint32_t)std::max(d.instances, 1), p.key);
+    // (the draw's own block, the vertex stage's second uniform buffer: two draws of one model have one each)
+    v.placed = s.ubo[0][rt_policy::kKeepOwnBlock].addr;
+    // (the game's list of lamps, which every draw of the scene is given: read at the frame's first that has it)
+    if (v.prepass && rt::lamps_wanted()) {
+        static thread_local uint64_t have = ~0ull;
+        const uint64_t now = texture_frame_no();
+        const nvn_p_bind_buf& list = s.ssbo[0][rt_policy::kLampBlock];
+        if (have != now && list.addr && rt::note_lights(list.addr, list.size)) have = now;
+    }
+    return rt::note_vertex_draw(cmd, v, where);
+}
+/// (longshot, RX_VK_RTAO) The lighting's first draw of the frame that reads the game's own occlusion image (vk_rt.cpp
+/// game_ao_sampled): the depth prepass is done, so the frame's acceleration structures are built and the ray-traced
+/// occlusion written into that image, in a break of the pass, before this draw reads it
+static void rt_game_ao_draw(VkCommandBuffer cmd, const Targets& at) {
+    if (!rt_wanted()) return;
+    static thread_local uint64_t done = ~0ull;
+    const uint64_t now = texture_frame_no();
+    if (done == now) return;
+    Texture* game_ao = rt::game_ao_sampled(gfx_sampled().data(), gfx_sampled().size());
+    if (!game_ao) return;
+    done = now;
+    end_pass(cmd);
+    // (the draw's own target is the game's shadow mask: the sun's shadows go into it later, rt_mask_draw)
+    rt::occlusion_break(cmd, game_ao, at.n ? at.color[0] : nullptr, at.n ? at.color_level[0] : 0, at.n ? at.color_layer[0] : 0);
+}
+/// (longshot, RX_VK_RT_SHADOWS, RX_VK_RT_LAMPS) The first draw of the frame that reads the game's shadow mask once the
+/// lighting has drawn it (vk_rt.cpp mask_sampled; the game's blur of the mask is that draw): the rays' shadows written into
+/// the mask's channels, the sun's and the lamps', in a break of the pass, before this draw reads it
+static void rt_mask_draw(VkCommandBuffer cmd) {
+    if (!rt::mask_wanted()) return;
+    static thread_local uint64_t done = ~0ull;
+    const uint64_t now = texture_frame_no();
+    if (done == now) return;
+    if (!rt::mask_sampled(gfx_sampled().data(), gfx_sampled().size())) return;
+    done = now;
+    end_pass(cmd);
+    rt::shadow_break(cmd);
+}
+/// (longshot, RX_VK_RT_BLANK) A look at what the lit passes take their light from: the texture the switch names is cleared
+/// before the frame's first draw into a scene-like colour target that samples it (vk_rt.cpp blank). Nothing without the switch
+static void rt_blank_draw(VkCommandBuffer cmd, const Targets& at) {
+    static const bool asked = getenv("RX_VK_RT_BLANK") && *getenv("RX_VK_RT_BLANK");
+    if (!asked || !rt_wanted() || !at.n || at.color_format[0] != VK_FORMAT_B10G11R11_UFLOAT_PACK32) return;
+    static thread_local uint64_t done = ~0ull;
+    const uint64_t now = texture_frame_no();
+    if (done == now) return;
+    const Texture* t = rt::blank_sampled(gfx_sampled().data(), gfx_sampled().size());
+    if (!t) return;
+    done = now;
+    end_pass(cmd);
+    rt::blank(cmd, const_cast<Texture*>(t));
+}
+/// (longshot, RX_VK_RT_SHADOWS, RX_VK_RTGI) A depth-only draw, a shadow map's: the camera it is drawn through says where the sun is
+static void rt_light_draw(const NvnState& s, const Program& p, const Targets& at) {
+    if (at.n || !at.depth || !rt::sun_wanted()) return;
+    rt::LightDraw l;
+    l.width = at.width, l.height = at.height, l.depth = at.depth, l.layer = at.depth_layer;
+    l.n_cameras = rt_camera_buffers(s, p, l.cameras);
+    l.vertices = s.vbuf[0].address;
+    rt::note_light_draw(l);
+}
+/// (longshot, RX_VK_RTAO) A compute dispatch that is one of the game's own occlusion's (vk_rt.cpp game_ao_dispatch: the
+/// program that makes it and the blurs after it, by the one image each writes), once the ray-traced occlusion takes its
+/// place: true, and the dispatch is left out (its descriptors were built: the image it writes is noted as written)
+static bool rt_game_ao_dispatch(const Program& p) {
+    return rt::game_ao_dispatch(p.key, draw_sampled().data(), draw_sampled().size(), dump_written().size() == 1 ? dump_written()[0].tex : nullptr);
+}
+/// (longshot, RX_VK_RTGI, RX_VK_RTAO_DEBUG) The first draw of the frame that samples the scene's target (post-processing
+/// begins, the scene is whole): the bounce light added to it and the scene kept for the next frame's bounce rays (vk_rt.cpp
+/// bounce_apply), then the debug view written over it, in a break of the pass. Nothing without one of the switches
+static void rt_scene_draw(VkCommandBuffer cmd) {
+    if (!rt::debug_view_wanted() && !rt::bounce_wanted()) return;
+    const uint64_t now = texture_frame_no();
+    static thread_local uint64_t done = ~0ull;
+    if (done == now) return;
+    Texture* scene = rt::scene_target();
+    if (!scene) return;
+    bool samples = false;
+    for (const Texture* t : gfx_sampled()) samples |= t == scene;
+    if (!samples) return;
+    done = now;
+    end_pass(cmd);
+    rt::bounce_apply(cmd);
+    rt::debug_view(cmd);
 }
 
 /// (longshot) A skinned draw into the scene, for the temporal upscaler's actor motion (vk_temporal.cpp: DLSS's and FSR's). OoT's characters and the things that
@@ -7530,6 +7754,13 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     static const bool barrier_every = env_on("RX_VK_BARRIER_EVERY_DRAW");   // (an experiment: a pass each)
     if (barrier_every) end_pass(cmd);
     reactive_scene_draw(cmd, p, s, at);
+    rt_game_ao_draw(cmd, at);   // (longshot: RX_VK_RTAO, at the lighting's first draw that reads the game's occlusion image)
+    rt_mask_draw(cmd);          // (RX_VK_RT_SHADOWS, at the first draw that reads the shadow mask that draw wrote)
+    rt_light_draw(s, p, at);    // (and where the sun is, from a shadow map's draw)
+    rt_blank_draw(cmd, at);     // (RX_VK_RT_BLANK: a lighting input cleared, to see what its light was)
+    rt_scene_draw(cmd);     // (RX_VK_RTGI's bounce light and RX_VK_RTAO_DEBUG's view, at the first draw that samples the scene)
+    rt::Capture rt_where;
+    const bool rt_captured = rt_vertex_draw(cmd, s, p, d, at, topo, rt_where);   // (and a vertex draw's triangles for it: may end the pass)
     uint16_t writes;
     {
         FINE_SCOPE(FT_HAZARD);
@@ -7607,6 +7838,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         SKIP_HERE();
     }
     if (fallback_role == FallbackRole::Colour) fallback_list_hold(d.indirect, false);
+    if (d.mesh && rt_probe_on()) rt_probe_note(cmd, s, p, d, at);   // (longshot: RX_VK_RT_PROBE, the ray-tracing geometry probe)
+    if (d.mesh && p.fallback && rt_wanted()) rt_note_geometry(cmd, s, p, d, at);   // (longshot: RX_VK_RTAO)
     {
         FINE_SCOPE(FT_HAZARD);
         begin_pass(cmd, at);
@@ -7926,6 +8159,15 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         st_draws++, ps.draws++;
         return;
     }
+    // (longshot, RX_VK_RTAO: transform feedback around the draw call alone, its pipeline bound; ended however the draw leaves)
+    struct RtCapture {
+        VkCommandBuffer cmd;
+        bool on;
+        ~RtCapture() {
+            if (on) rt::capture_end(cmd);
+        }
+    } rt_capture{cmd, rt_captured};
+    if (rt_captured) rt::capture_begin(cmd, rt_where);
     if (d.indirect) {
         // (longshot) the records the draw reads, at the stride it reads them with (20 for indexed draws), all bound; a
         // negative count or stride from the game is no draw
@@ -8686,6 +8928,12 @@ PrepareWhy prepare_check(const std::string& path, const std::string& seed, uint6
 /// What the driver's part is good for: these programs, this driver on this GPU (its version too: the cache's UUID is the driver's
 /// to choose), with the stage libraries or without, and what warm_libraries builds of them (kWarmRecipe, to be counted up when that
 /// changes: vk_draw.cpp is not in the translator's stamp)
+/// (longshot, RX_VK_RTAO) And whether the vertex modules capture their position (vk_rt.h rt_captures): with ray tracing on,
+/// every vertex program's vertex module is another one to the driver, and a folder prepared with it off had none of their
+/// libraries or pipelines: each was compiled in the draw that first needed it (some 500 in the first minutes of play). The
+/// stamp without the capture is the one it was before, so a folder prepared by an earlier build is not prepared again; the
+/// record keeps one stamp, so switching ray tracing makes the driver's part again at the next start, each way (what the
+/// pipeline cache still holds of it is quick)
 constexpr uint32_t kWarmRecipe = 2;   // (2: the libraries are in our pipeline cache)
 uint64_t warmed_stamp(bool libraries) {
     uint64_t h = program_cache_stamp();
@@ -8696,6 +8944,7 @@ uint64_t warmed_stamp(bool libraries) {
     const uint32_t v[] = {dev.props.vendorID, dev.props.deviceID, dev.props.driverVersion,
                           libraries ? (gpl_libs_cached() ? 1u : 3u) : 0u, kWarmRecipe};
     add(v, sizeof v);
+    if (rt_captures()) add("captures", 8);
     return h;
 }
 /// (longshot) An update: every shader was prepared once here, for another translator. Each release changes the translator, and every
@@ -8838,8 +9087,9 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
         if (prepared_for.warmed == warmed || background) return false;
         // (translated, and the driver's part is another driver's, or of before the libraries were wanted: that part alone, no
         // shader translated. Without libraries it is predict_run's pipelines, which follow a prepare that prepared)
-        logf("vk: the shaders are prepared, but their driver's part was made for another driver or other settings: made again%s",
-             libraries ? "" : " (no stage libraries: the predicted pipelines alone)");
+        logf("vk: the shaders are prepared, but their driver's part was made for another driver or other settings: made again%s%s",
+             libraries ? "" : " (no stage libraries: the predicted pipelines alone)",
+             rt_captures() ? " (ray tracing is on: the vertex shaders capture their positions)" : "");
         if (libraries) {
             if (FILE* f = fopen(warming.c_str(), "rb")) {
                 fclose(f);
@@ -10169,6 +10419,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         }
     }
     if (fsr3_stand_in(cmd, s, p)) return void(st_dispatches++);
+    // (longshot, RX_VK_RTAO: the game's own ambient occlusion is not made once the ray-traced one is written in its place)
+    if (rt_wanted() && rt_game_ao_dispatch(p)) return void(st_dispatches++);
     if (temporal_stand_in(cmd, s, p)) return void(st_dispatches++);
     if (taau_stand_in(cmd, s, p)) return void(st_dispatches++);
     if (!p.compute_pipeline) SKIP_HERE();

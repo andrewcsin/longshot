@@ -1,0 +1,126 @@
+#version 460
+// (longshot) The kept world, measured (vk_rt.cpp keep_pass, RX_VK_RT_KEEP=measure): which of a frame's captured draws hold
+// still. Each captured draw is a piece (rt_policy.h piece_key: what it draws, by its buffers, range and program) with a part
+// of a pool of world-space triangles of its own. A piece's first frame writes its triangles there, unprojected as
+// shaders/rt_capture.comp unprojects them; every later frame compares what the draw captured now with what the pool holds,
+// and counts for the draw: how far the farthest corner is from its kept place, in world units and in tolerances (one is
+// kTolerance plus kToleranceFar a unit from the eye: the unprojection is less exact far away), how many triangles were
+// compared, how many are a triangle in one and not in the other, and the box of its triangles. Nothing here reaches the
+// acceleration structure or the picture: the counts are read back and logged.
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 256) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Floats { float f[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Pool { float f[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Table { uint u[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Results { uint u[]; };
+layout(push_constant) uniform P {
+    uint64_t captured;      // the capture: clip positions
+    uint64_t pool;          // the kept triangles, three floats a corner, three corners a triangle
+    uint64_t table;         // a captured draw's four words: its first triangle here, in the capture, in the pool; what to do
+    uint64_t results;       // a captured draw's twelve words (below)
+    uint draws;             // the table's draws (one more entry after them: the triangles of all)
+    uint triangles;         // the triangles of all the draws
+    uint flags;             // 1: the stages halved the depth range (as rt_capture.comp); 2: inv_vp takes (x, y, w, 1), no depth
+    uint pad;
+    layout(offset = 48) mat4 inv_vp;   // world = inv_vp * clip (column major)
+    layout(offset = 112) vec3 eye;     // the eye's place in the world
+    float reach;                       // a corner farther than this from the eye rejects its triangle (0: any distance)
+} pc;
+
+const float kNaN = uintBitsToFloat(0x7fc00000u);
+const float kTolerance = 0.02, kToleranceFar = 0.0005;   // (rt_policy.h kKeepTolerance, kKeepToleranceFar)
+const uint kCompare = 0u, kWrite = 1u;                   // (what to do: anything else counts the draw's triangles and box only)
+// a draw's results: 0 the farthest a corner is from its kept place (a float's bits), 1 triangles compared, 2 triangles that
+// are one in the capture or in the pool and not in the other, 3 triangles the capture holds, 4 to 6 the least x, y, z of
+// them and 7 to 9 the most (ordered: below), 10 that farthest distance in tolerances, 11 nothing
+const uint kWords = 12u;
+
+vec3 corner(Floats cap, uint at) {
+    vec4 clip = vec4(cap.f[at], cap.f[at + 1u], cap.f[at + 2u], cap.f[at + 3u]);
+    vec3 world;
+    if ((pc.flags & 2u) != 0u) {
+        // (a perspective camera's x, y and w say where the point is: the depth, whose share of the full inverse is two large
+        // numbers that all but cancel, is left out. rt_policy.h exact_unprojection)
+        world = (pc.inv_vp * vec4(clip.x, clip.y, clip.w, 1.0)).xyz;
+    } else {
+        if ((pc.flags & 1u) != 0u) clip.z = 2.0 * clip.z - clip.w;
+        const vec4 h = pc.inv_vp * clip;
+        if (!(abs(h.w) > 1e-20)) return vec3(kNaN);
+        world = h.xyz / h.w;
+    }
+    if (any(isnan(world)) || any(isinf(world)) || any(greaterThan(abs(world), vec3(1.0e6)))) return vec3(kNaN);
+    if (pc.reach > 0.0 && !(distance(world, pc.eye) <= pc.reach)) return vec3(kNaN);
+    return world;
+}
+
+/// A float as a word that sorts as the float does (rt_policy.h ordered_bits)
+uint ordered(float f) {
+    const uint u = floatBitsToUint(f);
+    return (u & 0x80000000u) != 0u ? ~u : (u | 0x80000000u);
+}
+void most(Results r, uint at, uint v) {
+    if (v > r.u[at]) atomicMax(r.u[at], v);
+}
+void least(Results r, uint at, uint v) {
+    if (v < r.u[at]) atomicMin(r.u[at], v);
+}
+
+void main() {
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.triangles) return;
+    Table tab = Table(pc.table);
+    uint lo = 0u, hi = pc.draws;   // (the draw whose triangles i is among: the entries' first triangles rise)
+    while (hi - lo > 1u) {
+        const uint mid = (lo + hi) >> 1;
+        if (tab.u[mid * 4u] <= i) lo = mid;
+        else hi = mid;
+    }
+    const uint local = i - tab.u[lo * 4u];
+    const uint from = tab.u[lo * 4u + 1u] + local, to = (tab.u[lo * 4u + 2u] + local) * 9u, what = tab.u[lo * 4u + 3u];
+    Floats cap = Floats(pc.captured);
+    Pool pool = Pool(pc.pool);
+    Results r = Results(pc.results);
+    const uint at = lo * kWords;
+    vec3 world[3];
+    bool whole = true;
+    for (uint c = 0u; c < 3u; c++) {
+        world[c] = corner(cap, (from * 3u + c) * 4u);
+        whole = whole && !isnan(world[c].x);
+    }
+    if (whole) {
+        atomicAdd(r.u[at + 3u], 1u);
+        const vec3 a = min(world[0], min(world[1], world[2])), b = max(world[0], max(world[1], world[2]));
+        least(r, at + 4u, ordered(a.x)), least(r, at + 5u, ordered(a.y)), least(r, at + 6u, ordered(a.z));
+        most(r, at + 7u, ordered(b.x)), most(r, at + 8u, ordered(b.y)), most(r, at + 9u, ordered(b.z));
+    }
+    if (what == kWrite) {
+        for (uint c = 0u; c < 3u; c++) {
+            const vec3 p = whole ? world[c] : vec3(kNaN);
+            pool.f[to + c * 3u] = p.x;
+            pool.f[to + c * 3u + 1u] = p.y;
+            pool.f[to + c * 3u + 2u] = p.z;
+        }
+    } else if (what == kCompare) {
+        vec3 kept[3];
+        bool kept_whole = true;
+        for (uint c = 0u; c < 3u; c++) {
+            kept[c] = vec3(pool.f[to + c * 3u], pool.f[to + c * 3u + 1u], pool.f[to + c * 3u + 2u]);
+            kept_whole = kept_whole && !isnan(kept[c].x);
+        }
+        if (whole && kept_whole) {
+            float off_most = 0.0, off_in_tolerances = 0.0;
+            for (uint c = 0u; c < 3u; c++) {
+                const vec3 d = abs(world[c] - kept[c]);
+                const float off = max(d.x, max(d.y, d.z));
+                off_most = max(off_most, off);
+                off_in_tolerances = max(off_in_tolerances, off / (kTolerance + kToleranceFar * distance(kept[c], pc.eye)));
+            }
+            atomicAdd(r.u[at + 1u], 1u);
+            most(r, at, floatBitsToUint(off_most));   // (not negative: its bits sort as it does)
+            most(r, at + 10u, floatBitsToUint(off_in_tolerances));
+        } else if (whole != kept_whole) {
+            atomicAdd(r.u[at + 2u], 1u);
+        }
+    }
+}

@@ -1,0 +1,61 @@
+#version 460
+// (longshot) Ray-traced bounce light, the picture its rays read (vk_rt.cpp bounce_apply, RX_VK_RTGI): the frame's lit
+// scene, once it is whole (at the first draw that samples it), averaged down to the size of the bounce's pictures. The next
+// frame's bounce rays take the light of the surfaces they meet from it (shaders/rt_ao.comp), so the light a surface sends
+// on is what the game's own lighting made of it, with its colour, and with the bounce it was given itself: light that
+// bounces more than once comes of that over the frames.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, std140) uniform Params {
+    mat4 inv_vp;      // world = inv_vp * clip (column major), the camera the depth was drawn with
+    mat4 prev_vp;
+    ivec2 size;       // the scene's level
+    ivec2 ao_size;    // the occlusion's picture
+    int rays;
+    uint frame;
+    float radius;
+    float strength;
+    float bias;
+    int flags;        // 4 the picture's y not flipped, 8 reversed depth (the sky at 0)
+    int scale;        // scene pixels a pixel of the occlusion's picture stands for, each way
+    int history;
+    vec4 sun;                // the direction toward the sun (world), and the tangent of the half angle its disc is seen under
+    float shadow_reach;
+    float shadow_bias;
+    int shadow_rays;         // 0: the sun is not known
+    float shadow_strength;
+    float gi_reach;          // world units a bounce ray looks
+    float gi_gain;           // how much of the bounce is added to the picture
+    int gi_rays;             // bounce rays a pixel (0: no bounce light)
+    int gi_history;          // frames of it blended at most (0: no last frames to blend with)
+    float gi_shade;          // what a surface out of the sun looks like in the lit scene (0: not known)
+    uint gi_side;
+    float gi_bias;           // a bounce ray's start off the surface along the normal
+    float gi_most;           // the most a hit's light counts for
+    uvec2 vertices;          // the structure's vertices (a device address): nine floats a triangle
+    int gi_view;             // 1: the bounce alone is shown
+    int gi_seen;             // 1: the last frame's picture can be read (binding 5), through prev_vp
+    vec4 eye;                // the eye's place (w 0: not known)
+    vec4 sunlit;             // what a surface in the sun looks like in the lit scene, for each unit it faces the sun (0: not known), and the share of it a surface outside the picture is given
+    ivec2 gi_size;           // the bounce's pictures (its light, the last lit scene): the occlusion's size or smaller
+    int gi_scale;            // scene pixels a pixel of theirs stands for, each way (the occlusion's scale, or more)
+} pc;
+layout(binding = 1) uniform usampler2D scene;   // the scene's colour target, B10G11R11 as R32UI
+layout(binding = 2, rgba16f) uniform writeonly image2D radiance;
+
+// B10G11R11 UFLOAT through an R32UI view: an 11-bit float is a half without its low four mantissa bits, a 10-bit one
+// without five (rt_policy.h)
+vec3 unpack_scene(uint v) {
+    return vec3(unpackHalf2x16((v & 0x7ffu) << 4).x, unpackHalf2x16(((v >> 11) & 0x7ffu) << 4).x, unpackHalf2x16(((v >> 22) & 0x3ffu) << 5).x);
+}
+
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.gi_size))) return;
+    vec3 sum = vec3(0.0);
+    for (int y = 0; y < pc.gi_scale; y++)
+        for (int x = 0; x < pc.gi_scale; x++) sum += unpack_scene(texelFetch(scene, min(g * pc.gi_scale + ivec2(x, y), pc.size - 1), 0).r);
+    sum /= float(pc.gi_scale * pc.gi_scale);
+    // (a number that is none, or a highlight far brighter than anything a surface spreads, would stay in the bounce for frames)
+    if (any(isnan(sum)) || any(isinf(sum))) sum = vec3(0.0);
+    imageStore(radiance, g, vec4(min(sum, vec3(pc.gi_most)), 1.0));
+}

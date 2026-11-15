@@ -69,6 +69,10 @@ struct Device {
     bool eds3_polygon = false, eds3_clamp = false, eds3_blend = false, eds3_a2c = false;
     bool swapchain_colorspace = false;   // (longshot) VK_EXT_swapchain_colorspace: HDR10 surfaces are listed
     bool hdr = false;                    // (longshot) the swapchain is HDR10 (ST 2084, Rec. 2020): framegen_hdr writes it
+    // (longshot) ray-traced ambient occlusion (vk_rt.cpp, only asked for with RX_VK_RTAO): VK_KHR_acceleration_structure and
+    // VK_KHR_ray_query with their features, and whether the device builds from counts it wrote itself (accelerationStructureIndirectBuild)
+    bool accel_struct = false, ray_query = false, accel_indirect = false;
+    bool transform_feedback = false;   // (longshot: only with RX_VK_RTAO, for the vertex draws' triangles; vk_rt.cpp)
     bool mesh_fallback = false;   // (longshot) no VK_EXT_mesh_shader: task and mesh programs as compute shaders (vk_shader.cpp)
     bool task_mesh_fallback = false;
     bool mesh_capable = false;    // (longshot) the card has task and mesh shaders, whatever the Mesh shaders mode this run uses

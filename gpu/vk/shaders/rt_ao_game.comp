@@ -1,0 +1,49 @@
+#version 460
+// (longshot) Ray-traced ambient occlusion, into the game's own (vk_rt.cpp): the game makes a screen-space occlusion of its
+// depth in an R8 image at half the scene's size, and its lighting takes that image for the shadow mask the lit passes
+// read. With RX_VK_RTAO the game's programs that make it are not run, and this pass writes the ray-traced occlusion
+// (shaders/rt_ao.comp traced it, rt_ao_filter.comp smoothed it) into the same image before the lighting reads it: the
+// game's lighting then uses the occlusion where and how it always did, and there is one occlusion, not two. Where the
+// ray-traced picture is larger than the game's image, each pixel of the image is the mean of the pixels it covers.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, std140) uniform Params {
+    mat4 inv_vp;
+    mat4 prev_vp;
+    ivec2 size;
+    ivec2 ao_size;    // the ray-traced occlusion's picture
+    int rays;
+    uint frame;
+    float radius;
+    float strength;   // 0 nothing, 1 the whole occlusion
+    float bias;
+    int flags;        // 64: no occlusion (the image is written as unoccluded: a frame whose rays could not be traced)
+    int scale;
+    int history;
+    vec4 sun;                // the direction toward the sun (world), and the tangent of the half angle its disc is seen under
+    float shadow_reach;      // world units a ray toward the sun looks
+    float shadow_bias;       // its start off the surface along the normal
+    int shadow_rays;         // rays toward the sun a pixel (0: none, the sun is not known or its shadows were not asked for)
+    float shadow_strength;   // 0 nothing, 1 the whole shadow
+} pc;
+layout(binding = 1) uniform sampler2D occlusion;   // occlusion, view depth, frames blended
+layout(binding = 2, r8) uniform writeonly image2D game;
+
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 size = imageSize(game);
+    if (any(greaterThanEqual(g, size))) return;
+    float ao = 1.0;
+    if ((pc.flags & 64) == 0) {
+        if (all(greaterThanEqual(pc.ao_size, size))) {
+            const ivec2 per = max(pc.ao_size / size, ivec2(1));
+            float sum = 0.0;
+            for (int y = 0; y < per.y; y++)
+                for (int x = 0; x < per.x; x++) sum += texelFetch(occlusion, min(g * per + ivec2(x, y), pc.ao_size - 1), 0).r;
+            ao = sum / float(per.x * per.y);
+        } else {
+            ao = texelFetch(occlusion, min(g * pc.ao_size / size, pc.ao_size - 1), 0).r;
+        }
+        ao = mix(1.0, clamp(ao, 0.0, 1.0), pc.strength);
+    }
+    imageStore(game, g, vec4(ao, 0.0, 0.0, 1.0));
+}

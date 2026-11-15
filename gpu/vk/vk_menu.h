@@ -88,6 +88,12 @@ struct Options {
     int prompts = 0;      // the button icons: 0 Auto (the controller), 1 Switch, 2 Xbox, 3 PS4, 4 PS5, 5 Steam Deck (host/prompts.c)
     int robust = 0;       // bounds-checked buffer access: 0 Auto (on), 1 Off, 2 On (gpu/vk/vk_main.cpp; RX_VK_ROBUST)
     int descriptor_reuse = 1;  // (on by default since options_version 4) a draw keeps its descriptors through other slots' registrations (gpu/vk/vk_draw.cpp; RX_VK_DESC_REUSE)
+    int ray_traced_ao = 0;     // (longshot) ray-traced ambient occlusion in place of the game's own: 0 Off, 1 Low, 2 Medium, 3 High, 4 Ultra
+                               // (gpu/vk/vk_rt.cpp rt_option; RX_VK_RTAO over it). Read once, at the start
+    int ray_traced_shadows = 0;   // (longshot) ray-traced sun shadows with it: 0 Off, 1 On (gpu/vk/vk_rt.cpp; RX_VK_RT_SHADOWS over it).
+                                  // Read once, at the start
+    int ray_traced_gi = 0;        // (longshot) ray-traced bounce light with it: 0 Off, 1 On (gpu/vk/vk_rt.cpp bounce_apply; RX_VK_RTGI
+                                  // over it). Read once, at the start
     int sampler_cache = 0;     // sampler ids answer their parameters without the registrations' lock (gpu/vk/vk_draw.cpp; RX_VK_SAMPLER_CACHE)
     int astc_rgba8 = 0;   // (longshot) big ASTC textures kept as decoded RGBA8, not re-encoded to BC3 (gpu/vk/vk_texture.cpp bc_ready;
                           // RX_VK_ASTC_RGBA8 over it): the AMD texture workaround. Read once, at the start

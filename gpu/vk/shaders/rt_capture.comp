@@ -1,0 +1,82 @@
+#version 460
+// (longshot) The frame's vertex draws into the scene, as transform feedback captured them (vk_rt.cpp capture_begin: the clip
+// position each vertex stage wrote, four floats a vertex, three vertices a triangle, strips and fans as their triangles),
+// unprojected through the frame's camera into world-space triangles and appended to the frame's vertex buffer beside the mesh
+// draws' (shaders/rt_extract.comp), for its acceleration structure. Each draw wrote into a part of the capture of its own,
+// sized for the most triangles it could make; what it left unwritten is NaN. A triangle with a corner that is NaN, or
+// whose unprojection is not a point of the scene, becomes NaN whole, which the build takes as an inactive triangle. Each workgroup takes 256 triangles at a time and claims their place with one atomic add of the
+// frame's triangle count.
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 256) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Floats { float f[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Vertices { float f[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Counter { uint triangles; };
+layout(push_constant) uniform P {
+    uint64_t captured;      // the capture: clip positions
+    uint64_t vertices;      // the frame's vertices, three floats each, three a triangle
+    uint64_t counter;       // the frame's triangle count
+    uint capacity;          // triangles the vertices hold
+    uint triangles;         // triangles of the capture given out to the frame's draws
+    uint flags;             // 1: the stages halved the depth range, z = (z + w) / 2 (Eden's ConvertDepthMode): undone here;
+                            // 2: inv_vp takes (x, y, w, 1) and the depth is not used (rt_policy.h exact_unprojection)
+    uint pad;
+    layout(offset = 48) mat4 inv_vp;   // world = inv_vp * clip (column major)
+    layout(offset = 112) vec3 eye;     // the eye's place in the world
+    float reach;                       // a corner farther than this from the eye rejects its triangle (0: any distance)
+} pc;
+
+shared uint base;
+
+const float kNaN = uintBitsToFloat(0x7fc00000u);
+
+vec3 corner(Floats cap, uint at) {
+    vec4 clip = vec4(cap.f[at], cap.f[at + 1u], cap.f[at + 2u], cap.f[at + 3u]);
+    vec3 world;
+    if ((pc.flags & 2u) != 0u) {
+        // (a perspective camera's x, y and w say where the point is. The depth's share of the whole inverse is two large
+        // numbers that all but cancel: through it a far corner lands a tenth of a unit off, and elsewhere each frame)
+        world = (pc.inv_vp * vec4(clip.x, clip.y, clip.w, 1.0)).xyz;
+    } else {
+        if ((pc.flags & 1u) != 0u) clip.z = 2.0 * clip.z - clip.w;
+        const vec4 h = pc.inv_vp * clip;
+        if (!(abs(h.w) > 1e-20)) return vec3(kNaN);
+        world = h.xyz / h.w;
+    }
+    // (as rt_extract.comp: a corner that unprojects to the far side of the world is no part of a surface a ray should meet)
+    if (any(isnan(world)) || any(isinf(world)) || any(greaterThan(abs(world), vec3(1.0e6)))) return vec3(kNaN);
+    // (and one far outside the scene widens the structure's bounds until every ray visits most of it: rt_policy.h reach_from)
+    if (pc.reach > 0.0 && !(distance(world, pc.eye) <= pc.reach)) return vec3(kNaN);
+    return world;
+}
+
+void main() {
+    Floats cap = Floats(pc.captured);
+    Vertices outv = Vertices(pc.vertices);
+    const uint triangles = pc.triangles;
+    const uint per = 256u;
+    const uint t = gl_LocalInvocationID.x;
+    for (uint first = gl_WorkGroupID.x * per; first < triangles; first += gl_NumWorkGroups.x * per) {
+        const uint count = min(per, triangles - first);
+        if (t == 0u) base = atomicAdd(Counter(pc.counter).triangles, count);
+        barrier();
+        const uint b = base;
+        barrier();
+        if (t < count && b + t < pc.capacity) {
+            // (a triangle is inactive to the build only when every corner's x is NaN: one rejected corner rejects all three)
+            vec3 world[3];
+            bool whole = true;
+            for (uint c = 0u; c < 3u; c++) {
+                world[c] = corner(cap, ((first + t) * 3u + c) * 4u);
+                whole = whole && !isnan(world[c].x);
+            }
+            for (uint c = 0u; c < 3u; c++) {
+                const vec3 p = whole ? world[c] : vec3(kNaN);
+                const uint v = ((b + t) * 3u + c) * 3u;
+                outv.f[v] = p.x;
+                outv.f[v + 1u] = p.y;
+                outv.f[v + 2u] = p.z;
+            }
+        }
+    }
+}

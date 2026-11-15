@@ -1,0 +1,310 @@
+#version 460
+// (longshot) Ray-traced ambient occlusion, its rays (vk_rt.cpp): for each pixel of the occlusion's own picture (the scene's
+// size, or half of it each way), the world position and normal of the scene pixel it stands for from the depth target, then
+// a few cosine-weighted rays over the hemisphere, traced against the frame's acceleration structure: the share that hit
+// nothing within the radius is this frame's occlusion. It is blended with the last frames' at the place the point was then
+// (the last frame's view-projection finds it; a history whose depth there is another surface's is not this point's and is
+// dropped), so a ray or two a pixel add up to many over a few frames. With the sun's shadows asked for, one more ray goes
+// toward the sun, somewhere on its disc: blocked, the point is in shadow; the disc makes the shadow's edge soft, more the
+// farther its caster. Written with the pixel's view depth, the frames blended and the sun's visibility (under 0 where no ray
+// went toward the sun: a surface turned from it, which the game's own shading leaves unlit; such a pixel is no "lit" to
+// blend or smooth into its neighbours');
+// shaders/rt_ao_filter.comp smooths it, rt_ao_game.comp writes the occlusion into the game's own image and
+// rt_shadow_mask.comp the shadow into the game's shadow mask.
+// With the bounce light (RX_VK_RTGI) one more ray a pixel, over the same hemisphere, looks for the nearest surface within
+// its reach and takes the light that surface sends back: where the last frame's lit picture shows that surface (its place
+// there found through the last frame's camera, the picture's depth there the hit's, seen from the side the ray met), the
+// picture's colour; where it does not (outside the picture, or behind something in it), if it faces the sun and a ray
+// toward the sun is free, what the picture's own such surfaces look like (rt_gi_apply.comp counts them: out of doors
+// that is sunlit ground, indoors, where no ceiling is in the structure and every ray is free, a dark floor). Blended over more frames than the
+// occlusion, into a picture of its own (rt_gi_filter.comp smooths it, rt_gi_apply.comp adds it to the lit picture).
+// That picture may be smaller than the occlusion's (gi_scale: bounce light changes slowly over a surface): the bounce's
+// ray then goes from one occlusion pixel in each two each way, the one that stands for the same scene pixel.
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, std140) uniform Params {
+    mat4 inv_vp;      // world = inv_vp * clip (column major), the camera the depth was drawn with
+    mat4 prev_vp;     // clip = prev_vp * world, the camera of the frame the history is of
+    ivec2 size;       // the scene's level
+    ivec2 ao_size;    // the occlusion's picture
+    int rays;
+    uint frame;
+    float radius;     // world units a ray looks
+    float strength;   // 0 nothing, 1 the whole occlusion
+    float bias;       // the ray's start off the surface along its normal
+    int flags;        // 1 show the AO alone, 2 show the normals, 4 the picture's y not flipped, 8 reversed depth (the sky at 0), 16 the write check, 32 no rays,
+                      // 128 a ray toward the sun meets everything (the casters known are not trusted to be the scene's)
+    int scale;        // scene pixels an occlusion pixel stands for, each way
+    int history;      // frames blended at most (0: the history is not of the last frames, none)
+    vec4 sun;                // the direction toward the sun (world), and the tangent of the half angle its disc is seen under
+    float shadow_reach;      // world units a ray toward the sun looks
+    float shadow_bias;       // its start off the surface along the normal
+    int shadow_rays;         // rays toward the sun a pixel (0: none, the sun is not known or neither its shadows nor the bounce were asked for)
+    float shadow_strength;   // 0 nothing, 1 the whole shadow
+    float gi_reach;          // world units a bounce ray looks
+    float gi_gain;           // how much of the bounce is added to the picture
+    int gi_rays;             // bounce rays a pixel (0: no bounce light)
+    int gi_history;          // frames of it blended at most (0: no last frames to blend with)
+    float gi_shade;          // what a surface out of the sun looks like in the lit scene (0: not known)
+    uint gi_side;            // the first triangle of the structure's side among the vertices (vk_rt.cpp blas_side_geometry)
+    float gi_bias;           // a bounce ray's start off the surface along the normal
+    float gi_most;           // the most a hit's light counts for
+    uvec2 vertices;          // the structure's vertices (a device address): nine floats a triangle
+    int gi_view;             // 1: the bounce alone is shown
+    int gi_seen;             // 1: the last frame's picture can be read (binding 5), through prev_vp
+    vec4 eye;                // the eye's place (w 0: not known)
+    vec4 sunlit;             // what a surface in the sun looks like in the lit scene, for each unit it faces the sun (0: not known), and the share of it a surface outside the picture is given
+    ivec2 gi_size;           // the bounce's pictures (its light, the last lit scene): the occlusion's size or smaller
+    int gi_scale;            // scene pixels a pixel of theirs stands for, each way (the occlusion's scale, or more)
+} pc;
+layout(binding = 1) uniform sampler2D depth;
+layout(binding = 2) uniform sampler2D before;                 // the history: occlusion, view depth, frames blended
+layout(binding = 3, rgba16f) uniform writeonly image2D now;   // this frame's, the same
+layout(binding = 4) uniform accelerationStructureEXT tlas;
+layout(binding = 5) uniform sampler2D radiance;               // the last frame's lit picture, at the bounce's size
+layout(binding = 6) uniform sampler2D bounce_before;          // the bounce's history: its light, the frames blended
+layout(binding = 7, rgba16f) uniform writeonly image2D bounce_now;   // (written only with gi_rays)
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Floats { float f[]; };
+const float kThin = 0.5;   // how far behind the picture's surface a bounce ray's hit still is that thing's far side, in world units
+// How far outside the picture a hit's guess is trusted at all, in half pictures past its edge (1: as far out again as the
+// middle is from the edge): the structure holds what the frame draws, so out there what would shade the hit is not in it
+const float kGuessEdge = 1.0;
+
+float depth_at(ivec2 p) {
+    return texelFetch(depth, clamp(p, ivec2(0), pc.size - 1), 0).x;
+}
+bool sky(float d) {
+    return (pc.flags & 8) != 0 ? d <= 0.0 : d >= 1.0;
+}
+/// A scene pixel's world position, and its view depth (the clip w it was drawn with)
+vec4 world_at(ivec2 p, float d) {
+    vec2 ndc = (vec2(p) + 0.5) / vec2(pc.size) * 2.0 - 1.0;
+    // (the game's clip y is up and the renderer draws it through a flipped viewport: row 0 is clip y +1. Without the flip the
+    // floor reconstructed as a ceiling overhead, its normal down, and the rays missed the world: the normals view showed it)
+    if ((pc.flags & 4) == 0) ndc.y = -ndc.y;
+    const vec4 h = pc.inv_vp * vec4(ndc, d * 2.0 - 1.0, 1.0);   // (OpenGL-style depth: the mesh epilogue's ConvertDepth)
+    return vec4(h.xyz / h.w, 1.0 / h.w);
+}
+
+uint hash(uint x) {
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+    return x;
+}
+float unit(inout uint s) {   // (0 to 1)
+    s = hash(s);
+    return float(s & 0xffffffu) / 16777216.0;
+}
+
+// A ray toward the sun: the structure's opaque part is what the game lets cast a shadow, and the rest is left out; unless
+// the casters known are not trusted to be the scene's, when every triangle counts (rt_policy.h casters_in_side)
+uint sun_flags() {
+    return gl_RayFlagsTerminateOnFirstHitEXT | ((pc.flags & 128) != 0 ? gl_RayFlagsOpaqueEXT : gl_RayFlagsCullNoOpaqueEXT);
+}
+
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.ao_size))) return;
+    const ivec2 f = min(g * pc.scale, pc.size - 1);   // (the scene pixel this one stands for)
+    // the bounce's picture: this pixel is one of its own where it stands for the scene pixel a bounce pixel stands for
+    // (every pixel, the two pictures of one size; one in each two each way, the bounce's half the occlusion's)
+    const int every = max(pc.gi_scale / pc.scale, 1);
+    const bool bouncing = pc.gi_rays > 0 && all(equal(g % every, ivec2(0)));
+    const ivec2 gb = g / every;
+    const float d = depth_at(f);
+    if (sky(d)) {   // (a view depth of 0: no surface)
+        imageStore(now, g, vec4(1.0, 0.0, 0.0, 1.0));
+        if (bouncing) imageStore(bounce_now, gb, vec4(0.0));
+        return;
+    }
+    const vec4 pw = world_at(f, d);
+    const vec3 p = pw.xyz;
+    // the normal from the smaller of each axis' differences (the far side of a silhouette would bend it)
+    const vec3 px0 = world_at(f - ivec2(1, 0), depth_at(f - ivec2(1, 0))).xyz, px1 = world_at(f + ivec2(1, 0), depth_at(f + ivec2(1, 0))).xyz;
+    const vec3 py0 = world_at(f - ivec2(0, 1), depth_at(f - ivec2(0, 1))).xyz, py1 = world_at(f + ivec2(0, 1), depth_at(f + ivec2(0, 1))).xyz;
+    const vec3 dx = length(px1 - p) < length(p - px0) ? px1 - p : p - px0;
+    const vec3 dy = length(py1 - p) < length(p - py0) ? py1 - p : p - py0;
+    vec3 n = cross(dx, dy);
+    float ao = 1.0, lit = -1.0;   // (lit: under 0 until a ray goes toward the sun)
+    vec3 bounce = vec3(0.0);
+    bool bounced = false;   // (a bounce ray was traced this frame)
+    if (dot(n, n) > 0.0) {
+        n = normalize(n);
+        const vec3 eye = world_at(f, (pc.flags & 8) != 0 ? 1.0 : 0.0).xyz;   // (the near plane under this pixel: the eye's side)
+        if (dot(n, eye - p) < 0.0) n = -n;
+        // a tangent frame and the rays
+        const vec3 t = normalize(abs(n.y) < 0.99 ? cross(vec3(0.0, 1.0, 0.0), n) : cross(vec3(1.0, 0.0, 0.0), n));
+        const vec3 bt = cross(n, t);
+        uint seed = hash(uint(g.x) * 1973u + uint(g.y) * 9277u + pc.frame * 26699u);
+        float blocked = 0.0;
+        const vec3 origin = p + n * pc.bias;
+        // (a ray whose origin or direction is not a number is undefined to the traversal: such a pixel is left unoccluded)
+        const bool traced = (pc.flags & 32) == 0 && !(any(isnan(origin)) || any(isinf(origin)) || any(isnan(t)) || any(isnan(bt)));
+        for (int i = 0; i < (traced ? pc.rays : 0); i++) {
+            const float u1 = unit(seed), u2 = unit(seed);
+            const float r = sqrt(u1), phi = 6.28318530718 * u2;
+            const vec3 dir = t * (r * cos(phi)) + bt * (r * sin(phi)) + n * sqrt(max(0.0, 1.0 - u1));
+            rayQueryEXT q;
+            // (the structure's side, what the game lets cast no shadow, is not opaque: taken as opaque here)
+            rayQueryInitializeEXT(q, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xffu, origin, 0.0, dir, pc.radius);
+            rayQueryProceedEXT(q);
+            if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) blocked += 1.0;
+        }
+        ao = 1.0 - blocked / float(max(pc.rays, 1));
+        // toward the sun. A surface turned away from it is unlit by the game's own shading: no ray
+        if (traced && pc.shadow_rays > 0 && dot(n, pc.sun.xyz) > 0.0) {
+            const vec3 su = normalize(abs(pc.sun.y) < 0.99 ? cross(vec3(0.0, 1.0, 0.0), pc.sun.xyz) : cross(vec3(1.0, 0.0, 0.0), pc.sun.xyz));
+            const vec3 sv = cross(pc.sun.xyz, su);
+            // (farther off the surface the farther the point: the depth's precision, and the triangles the point came from)
+            const vec3 from = p + n * (pc.shadow_bias + 0.002 * pw.w);
+            float shadowed = 0.0;
+            for (int i = 0; i < pc.shadow_rays; i++) {
+                const float r = sqrt(unit(seed)) * pc.sun.w, phi = 6.28318530718 * unit(seed);
+                const vec3 dir = normalize(pc.sun.xyz + su * (r * cos(phi)) + sv * (r * sin(phi)));
+                rayQueryEXT q;
+                // (what is not opaque is left out here: the game's own shadow maps let the sun through a window's glass)
+                rayQueryInitializeEXT(q, tlas, sun_flags(), 0xffu, from, 0.0, dir, pc.shadow_reach);
+                rayQueryProceedEXT(q);
+                if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) shadowed += 1.0;
+            }
+            lit = 1.0 - shadowed / float(pc.shadow_rays);
+        }
+        // the bounce: the nearest surface each ray meets, and the light it sends back
+        if (traced && bouncing) {
+            const vec3 from = p + n * (pc.gi_bias + 0.002 * pw.w);
+            Floats corners = Floats(pc.vertices);
+            for (int i = 0; i < pc.gi_rays; i++) {
+                const float u1 = unit(seed), u2 = unit(seed);
+                const float r = sqrt(u1), phi = 6.28318530718 * u2;
+                const vec3 dir = t * (r * cos(phi)) + bt * (r * sin(phi)) + n * sqrt(max(0.0, 1.0 - u1));
+                rayQueryEXT q;
+                rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, 0xffu, from, 0.0, dir, pc.gi_reach);
+                while (rayQueryProceedEXT(q)) {}
+                if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionTriangleEXT) continue;
+                const vec3 hit = from + dir * rayQueryGetIntersectionTEXT(q, true);
+                // the side of its triangle the ray met
+                const uint c = (uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true)) +
+                                (rayQueryGetIntersectionGeometryIndexEXT(q, true) != 0 ? pc.gi_side : 0u)) * 9u;
+                const vec3 a0 = vec3(corners.f[c], corners.f[c + 1u], corners.f[c + 2u]);
+                const vec3 a1 = vec3(corners.f[c + 3u], corners.f[c + 4u], corners.f[c + 5u]);
+                const vec3 a2 = vec3(corners.f[c + 6u], corners.f[c + 7u], corners.f[c + 8u]);
+                vec3 side = cross(a1 - a0, a2 - a0);
+                const float area = length(side);
+                if (!(area > 0.0)) continue;
+                side = dot(side, dir) > 0.0 ? -side / area : side / area;
+                vec3 light = vec3(0.0);
+                bool seen = false, guessed = false;
+                float trust = 1.0;   // how far the guess for a hit the picture does not show is trusted (kGuessEdge)
+                if (pc.gi_seen != 0) {
+                    const vec4 was = pc.prev_vp * vec4(hit, 1.0);
+                    if (!(was.w > 1e-6)) trust = 0.0;   // (behind the eye)
+                    if (was.w > 1e-6) {
+                        vec2 ndc = was.xy / was.w;
+                        if ((pc.flags & 4) == 0) ndc.y = -ndc.y;
+                        trust = clamp(1.0 - (max(abs(ndc.x), abs(ndc.y)) - 1.0) / kGuessEdge, 0.0, 1.0);
+                        if (all(lessThan(abs(ndc), vec2(1.0)))) {
+                            const vec2 at = (ndc * 0.5 + 0.5) * vec2(pc.size);   // (among the scene's pixels)
+                            const ivec2 dq = clamp(ivec2(floor((at - 0.5) / float(pc.scale) + 0.5)), ivec2(0), pc.ao_size - 1);
+                            const float z = texelFetch(before, dq, 0).g;
+                            // (the picture's surface there is the one the ray met, not one in front of it)
+                            const bool faces = pc.eye.w == 0.0 || dot(side, pc.eye.xyz - hit) > 0.0;
+                            const bool same = faces && abs(z - was.w) <= 0.05 * was.w + 0.05;
+                            // (or the ray met the far side of a thin thing whose near side the picture has, no more than kThin
+                            // behind it: a character's other side, the back of a post. Its near side's light stands for it. The
+                            // guess below would take it for sunlit wherever the structure has nothing between it and the sun,
+                            // and the structure has only what the frame draws: in the shade of a building out of view, every
+                            // hidden side of a character read as sunlit, and he and the ground at his feet glowed)
+                            const bool behind = was.w > z && was.w - z <= kThin + 0.05 * was.w;
+                            if (z > 0.0 && (same || behind)) {
+                                const ivec2 rq = clamp(ivec2(floor(at / float(pc.gi_scale))), ivec2(0), pc.gi_size - 1);
+                                light = min(texelFetch(radiance, rq, 0).rgb, vec3(pc.gi_most));
+                                seen = true;
+                            }
+                        }
+                    }
+                }
+                if (!seen && trust > 0.0 && pc.sunlit.w > 0.0 && pc.shadow_rays > 0) {
+                    const float facing = dot(side, pc.sun.xyz);
+                    if (facing > 0.0) {
+                        rayQueryEXT sq;
+                        rayQueryInitializeEXT(sq, tlas, sun_flags(), 0xffu, hit + side * (pc.shadow_bias + 0.02), 0.0, pc.sun.xyz,
+                                              pc.shadow_reach);
+                        rayQueryProceedEXT(sq);
+                        if (rayQueryGetIntersectionTypeEXT(sq, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+                            light = min(pc.sunlit.rgb * (facing * pc.sunlit.w * trust), vec3(pc.gi_most));
+                            guessed = true;
+                        }
+                    }
+                }
+                // (RX_VK_RTGI_VIEW=2, diagnosis: what the ray found in place of its light. Red: a hit the last picture
+                // shows; green: one it does not show, taken for sunlit; blue: one it does not show, taken for dark)
+                if (pc.gi_view == 2) light = seen ? vec3(1.0, 0.0, 0.0) : guessed ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
+                bounce += light;
+            }
+            bounce /= float(pc.gi_rays);
+            bounced = true;
+        }
+    }
+    // the last frames' occlusion of this point, where it was in their picture
+    float frames = 1.0, bounce_frames = bounced ? 1.0 : 0.0;
+    const bool blends = bouncing && pc.gi_history > 0;   // (the bounce's last frames are blended into this pixel's)
+    if (pc.history > 0 || blends) {
+        const vec4 was = pc.prev_vp * vec4(p, 1.0);
+        if (was.w > 1e-6) {
+            vec2 ndc = was.xy / was.w;
+            if ((pc.flags & 4) == 0) ndc.y = -ndc.y;
+            // (an occlusion pixel stands for the scene pixel at its top left: its place among them is the scene's, scaled)
+            const vec2 place = (ndc * 0.5 + 0.5) * vec2(pc.size) - 0.5;
+            const vec2 at = place / float(pc.scale);
+            const ivec2 b = ivec2(floor(at));
+            const vec2 fr = at - vec2(b);
+            float sum = 0.0, shade = 0.0, shade_weight = 0.0, count = 0.0, weight = 0.0, light_weight = 0.0;
+            vec4 light = vec4(0.0);
+            for (int k = 0; k < 4; k++) {
+                const ivec2 q = b + ivec2(k & 1, k >> 1);
+                if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, pc.ao_size))) continue;
+                const vec4 h = texelFetch(before, q, 0);
+                // (the same surface: its view depth then is what this point's was, within a twentieth)
+                if (!(h.g > 0.0) || abs(h.g - was.w) > 0.05 * was.w) continue;
+                const float w = ((k & 1) != 0 ? fr.x : 1.0 - fr.x) * ((k >> 1) != 0 ? fr.y : 1.0 - fr.y);
+                sum += w * h.r, count += w * h.b, weight += w;
+                if (h.a >= 0.0) shade += w * h.a, shade_weight += w;   // (a ray went toward the sun there)
+                if (blends && every == 1) light += w * texelFetch(bounce_before, q, 0), light_weight += w;
+            }
+            // (the bounce's picture smaller than the occlusion's: the four of its own pixels around the place, each one's
+            // surface told by the occlusion pixel that stands for the same scene pixel)
+            if (blends && every > 1) {
+                const vec2 bat = place / float(pc.gi_scale);
+                const ivec2 bb = ivec2(floor(bat));
+                const vec2 bfr = bat - vec2(bb);
+                for (int k = 0; k < 4; k++) {
+                    const ivec2 q = bb + ivec2(k & 1, k >> 1);
+                    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, pc.gi_size))) continue;
+                    const float z = texelFetch(before, min(q * every, pc.ao_size - 1), 0).g;
+                    if (!(z > 0.0) || abs(z - was.w) > 0.05 * was.w) continue;
+                    const float w = ((k & 1) != 0 ? bfr.x : 1.0 - bfr.x) * ((k >> 1) != 0 ? bfr.y : 1.0 - bfr.y);
+                    light += w * texelFetch(bounce_before, q, 0), light_weight += w;
+                }
+            }
+            if (light_weight > 1e-3) {
+                light /= light_weight;
+                if (!bounced) {   // (no ray this frame: what the last frames found stays)
+                    bounce = light.rgb, bounce_frames = light.a;
+                } else if (light.a > 0.0) {
+                    bounce_frames = min(light.a + 1.0, float(pc.gi_history));
+                    bounce = mix(light.rgb, bounce, 1.0 / bounce_frames);
+                }
+            }
+            if (weight > 1e-3 && pc.history > 0) {
+                frames = min(count / weight + 1.0, float(pc.history));
+                ao = mix(sum / weight, ao, 1.0 / frames);
+                // (a shadow moves with what casts it, and a long blend would leave it trailing: four frames at most; the
+                // game's own shadow is there the frame its caster moves, and the rays' only adds to it)
+                if (lit >= 0.0 && shade_weight > 1e-3) lit = mix(shade / shade_weight, lit, max(1.0 / frames, 0.25));
+            }
+        }
+    }
+    imageStore(now, g, vec4(ao, pw.w, frames, lit));
+    if (bouncing) imageStore(bounce_now, gb, vec4(bounce, bounce_frames));
+}

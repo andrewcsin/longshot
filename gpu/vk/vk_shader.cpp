@@ -99,6 +99,9 @@ void ptr_diag_log(uint64_t key, const char* kind) {
 }
 } // namespace
 #include "vk_shader.h"
+#include "rt_probe_policy.h"   // (longshot: the ray-tracing probe reads the fallback records: which lines are the position)
+#include "rt_policy.h"         // (longshot: capture_position, the vertex stages' modules with RX_VK_RTAO)
+#include "vk_rt.h"             // (rt_wanted)
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
 #endif
@@ -755,6 +758,25 @@ VkShaderModule make_module(const std::vector<uint32_t>& spirv, uint64_t program,
         if (r == (VkResult)-77) driver_faulted_module(program);
         return VK_NULL_HANDLE;
     }
+    return m;
+}
+
+/// (longshot, RX_VK_RTAO) A vertex program's vertex stage. With the switch and transform feedback on the device, its module
+/// also captures the position it writes (rt_policy.h capture_position), which is where the ray tracing's triangles of vertex
+/// draws come from (vk_rt.cpp capture_begin). The capture is the module's alone: the SPIR-V the program cache keeps is the
+/// translator's own, and without the switch the module is that
+/// (longshot, RX_VK_RTAO) A program's fragment stage as its module is made: whether it can discard (Program::discards).
+/// Nothing unless ray tracing was asked for
+void note_fragment_stage(Program& p, const std::vector<uint32_t>& spirv) {
+    if (rt_wanted()) p.discards = rt_policy::spirv_discards(spirv);
+}
+// (program, busy: make_module's, handed on as they are)
+VkShaderModule make_vertex_module(Program& p, const std::vector<uint32_t>& spirv, uint64_t program, bool* busy) {
+    if (!rt_captures() || p.fallback || p.mesh || p.compute) return make_module(spirv, program, busy);
+    std::vector<uint32_t> captured = spirv;
+    if (!rt_policy::capture_position(captured)) return make_module(spirv, program, busy);
+    const VkShaderModule m = make_module(captured, program, busy);
+    p.captures_position = m != VK_NULL_HANDLE;
     return m;
 }
 
@@ -1481,7 +1503,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                          bi ? " base instance" : "", di ? " draw index" : "");
             }
             v.info = vs->program.info;
-            v.module = make_module(vspirv);
+            v.module = make_vertex_module(p, vspirv);   // (longshot: with RX_VK_RTAO its position is captured too)
             kept.push_back(vspirv);
             v.vk_stage = VK_SHADER_STAGE_VERTEX_BIT;
             v.c1 = vsc->c1;
@@ -1508,6 +1530,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                 f.nvn_stage = 1;
                 f.info = fs->program.info;
                 f.module = make_module(fspirv);
+                note_fragment_stage(p, fspirv);   // (longshot, RX_VK_RTAO: a cutout is left out of the ray tracing's structure)
                 kept.push_back(fspirv);
                 f.vk_stage = VK_SHADER_STAGE_FRAGMENT_BIT;
                 f.c1 = fsc->c1;
@@ -1690,6 +1713,8 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
             p.fallback_record_words = 1 + static_cast<u32>(mi.vertex_lines.size()) +
                                       static_cast<u32>(mi.primitive_lines.size());
             p.fallback_payload_words = mi.payload_words;
+            p.fallback_position_lines = rt_probe::pack_position_lines(mi.vertex_lines.data(), mi.vertex_lines.size(),
+                                                                      static_cast<u32>(Shader::IR::Attribute::PositionX));
         }
         if (fsc) {
             Env fenv{s, *fsc, Shader::Stage::Fragment};
@@ -1721,6 +1746,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
             f.nvn_stage = 1;
             f.info = fs->program.info;
             f.module = make_module(fspirv);
+            note_fragment_stage(p, fspirv);   // (longshot, RX_VK_RTAO: a cutout is left out of the ray tracing's structure)
             f.vk_stage = VK_SHADER_STAGE_FRAGMENT_BIT;
             f.c1 = fsc->c1;
             p.stages.push_back(std::move(f));

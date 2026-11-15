@@ -1,0 +1,77 @@
+#version 460
+// (longshot) Ray-traced bounce light, its smoothing (vk_rt.cpp, RX_VK_RTGI): one direction of a separable blur over the
+// bounce's picture (shaders/rt_ao.comp wrote it: the light, the frames blended), run across and then down, twice: next
+// to each other first, then three pixels apart, so one ray a pixel becomes the light of a few hundred. Bounce light
+// changes slowly over a surface, so the blur is wide; a neighbour counts by a Gaussian of its distance and by how near
+// its view depth (the occlusion's picture has it) is to the pixel's, so the light of one surface does not spread over the
+// edge of another in front of it, and not at all while nothing was traced for it yet. The bounce's picture may be
+// smaller than the occlusion's (gi_scale): a pixel's depth is then that of the occlusion pixel that stands for the same
+// scene pixel.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, std140) uniform Params {
+    mat4 inv_vp;      // world = inv_vp * clip (column major), the camera the depth was drawn with
+    mat4 prev_vp;
+    ivec2 size;       // the scene's level
+    ivec2 ao_size;    // the occlusion's picture
+    int rays;
+    uint frame;
+    float radius;
+    float strength;
+    float bias;
+    int flags;        // 4 the picture's y not flipped, 8 reversed depth (the sky at 0)
+    int scale;        // scene pixels a pixel of the occlusion's picture stands for, each way
+    int history;
+    vec4 sun;                // the direction toward the sun (world), and the tangent of the half angle its disc is seen under
+    float shadow_reach;
+    float shadow_bias;
+    int shadow_rays;         // 0: the sun is not known
+    float shadow_strength;
+    float gi_reach;          // world units a bounce ray looks
+    float gi_gain;           // how much of the bounce is added to the picture
+    int gi_rays;             // bounce rays a pixel (0: no bounce light)
+    int gi_history;          // frames of it blended at most (0: no last frames to blend with)
+    float gi_shade;          // what a surface out of the sun looks like in the lit scene (0: not known)
+    uint gi_side;
+    float gi_bias;           // a bounce ray's start off the surface along the normal
+    float gi_most;           // the most a hit's light counts for
+    uvec2 vertices;          // the structure's vertices (a device address): nine floats a triangle
+    int gi_view;             // 1: the bounce alone is shown
+    int gi_seen;             // 1: the last frame's picture can be read (binding 5), through prev_vp
+    vec4 eye;                // the eye's place (w 0: not known)
+    vec4 sunlit;             // what a surface in the sun looks like in the lit scene, for each unit it faces the sun (0: not known), and the share of it a surface outside the picture is given
+    ivec2 gi_size;           // the bounce's pictures (its light, the last lit scene): the occlusion's size or smaller
+    int gi_scale;            // scene pixels a pixel of theirs stands for, each way (the occlusion's scale, or more)
+} pc;
+layout(binding = 1) uniform sampler2D picture;   // the occlusion's: its second channel is the view depth
+layout(binding = 2) uniform sampler2D from;      // the bounce: light, frames blended
+layout(binding = 3, rgba16f) uniform writeonly image2D to;
+layout(push_constant) uniform P {
+    ivec2 step;   // (n, 0) across, (0, n) down: n pixels apart
+} dir;
+
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.gi_size))) return;
+    const int every = max(pc.gi_scale / pc.scale, 1);   // (occlusion pixels a bounce pixel stands for, each way)
+    const float zc = texelFetch(picture, min(g * every, pc.ao_size - 1), 0).g;
+    const vec4 c = texelFetch(from, g, 0);
+    if (!(zc > 0.0)) {   // (no surface)
+        imageStore(to, g, vec4(0.0));
+        return;
+    }
+    float weight = c.a > 0.0 ? 1.0 : 0.0;
+    vec3 sum = c.rgb * weight;
+    for (int i = -4; i <= 4; i++) {
+        if (i == 0) continue;
+        const ivec2 q = g + dir.step * i;
+        if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, pc.gi_size))) continue;
+        const float z = texelFetch(picture, min(q * every, pc.ao_size - 1), 0).g;
+        if (!(z > 0.0)) continue;
+        const vec4 t = texelFetch(from, q, 0);
+        if (!(t.a > 0.0)) continue;
+        const float near = max(0.0, 1.0 - abs(z - zc) / (0.1 * zc));
+        const float w = exp(-float(i * i) / 12.5) * near;
+        sum += w * t.rgb, weight += w;
+    }
+    imageStore(to, g, weight > 0.0 ? vec4(sum / weight, max(c.a, 1.0)) : vec4(0.0));
+}

@@ -1,0 +1,59 @@
+#version 460
+// (longshot) Ray-traced ambient occlusion, its smoothing (vk_rt.cpp): one direction of a separable blur over the occlusion's
+// picture (shaders/rt_ao.comp wrote it: occlusion, view depth, frames blended, the sun's visibility), run across and then
+// down. A neighbour counts by a Gaussian of its distance and by how near its view depth is to the pixel's, so the occlusion
+// of one surface does not spread over the edge of another in front of it. A pixel with many frames blended is smoothed less: it is no longer noisy,
+// and a wide blur would only soften its contact shadows.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, std140) uniform Params {
+    mat4 inv_vp;
+    mat4 prev_vp;
+    ivec2 size;
+    ivec2 ao_size;    // the occlusion's picture
+    int rays;
+    uint frame;
+    float radius;
+    float strength;
+    float bias;
+    int flags;
+    int scale;
+    int history;
+    vec4 sun;                // the direction toward the sun (world), and the tangent of the half angle its disc is seen under
+    float shadow_reach;      // world units a ray toward the sun looks
+    float shadow_bias;       // its start off the surface along the normal
+    int shadow_rays;         // rays toward the sun a pixel (0: none, the sun is not known or its shadows were not asked for)
+    float shadow_strength;   // 0 nothing, 1 the whole shadow
+} pc;
+layout(binding = 1) uniform sampler2D from;
+layout(binding = 2, rgba16f) uniform writeonly image2D to;
+layout(push_constant) uniform P {
+    ivec2 step;   // (1, 0) across, (0, 1) down
+} dir;
+
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.ao_size))) return;
+    const vec4 c = texelFetch(from, g, 0);
+    if (!(c.g > 0.0)) {   // (no surface)
+        imageStore(to, g, c);
+        return;
+    }
+    // (four pixels each way while the pixel is new, down to one once sixteen frames are in it)
+    const float reach = clamp(4.0 - (c.b - 1.0) * 0.2, 1.0, 4.0);
+    const float sigma = reach * 0.6;
+    // (the sun's visibility is smoothed among the pixels a ray went from: one it did not go from, under 0, stays so)
+    float sum = c.r, shade = max(c.a, 0.0), weight = 1.0, shade_weight = c.a < 0.0 ? 0.0 : 1.0;
+    for (int i = -4; i <= 4; i++) {
+        if (i == 0 || abs(float(i)) > reach) continue;
+        const ivec2 q = g + dir.step * i;
+        if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, pc.ao_size))) continue;
+        const vec4 t = texelFetch(from, q, 0);
+        if (!(t.g > 0.0)) continue;
+        // (a tenth of the depth apart is another surface; a slope seen at a grazing angle still counts for most of the way)
+        const float near = max(0.0, 1.0 - abs(t.g - c.g) / (0.1 * c.g));
+        const float w = exp(-float(i * i) / (2.0 * sigma * sigma)) * near;
+        sum += w * t.r, weight += w;
+        if (t.a >= 0.0) shade += w * t.a, shade_weight += w;
+    }
+    imageStore(to, g, vec4(sum / weight, c.g, c.b, c.a < 0.0 ? -1.0 : shade / shade_weight));
+}

@@ -84,6 +84,14 @@ struct Program {
     uint32_t fallback_record_words = 1;             // (validity, then the vertex and primitive lines)
     uint32_t fallback_payload_words = 0;
     uint32_t fallback_task_threads = 1;             // (mesh workgroups one task workgroup may start)
+    // (longshot, the ray-tracing geometry probe: which record lines hold PositionX..W, a byte each, 0xFF none: rt_probe_policy.h)
+    uint32_t fallback_position_lines = 0xFFFFFFFFu;
+    // (longshot, RX_VK_RTAO: its vertex stage's module also captures the position by transform feedback, make_vertex_module;
+    // not kept in the program cache, which holds the translator's own SPIR-V)
+    bool captures_position = false;
+    // (longshot, RX_VK_RTAO: its fragment stage can discard, rt_policy.h spirv_discards: a cutout, left out of the ray tracing's
+    // structure. Not kept in the program cache: read from the stage's SPIR-V when its module is made)
+    bool discards = false;
     std::vector<VkPipeline> fallback_compute;       // (per stage: the mesh program's dispatches)
     // What the translator was told about the bound textures (when it asked: most texture instructions carry their
     // type themselves), by stage and texture descriptor: the variant stands while the textures still answer the same

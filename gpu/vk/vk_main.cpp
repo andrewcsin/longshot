@@ -30,6 +30,7 @@ static_assert(mkwvk::kQueueGraphics == VK_QUEUE_GRAPHICS_BIT && mkwvk::kQueueCom
 #include "vk_fsr4.h"
 #include "vk_reflex.h"
 #include "vk_antilag.h"
+#include "vk_rt.h"        // (longshot: ray-traced ambient occlusion: its extensions asked for with RX_VK_RTAO only)
 #include "vk_progress.h"
 #include "vk_programs.h"
 #include "mesh_mode.h"
@@ -391,6 +392,16 @@ bool create_device() {
     if (fsr4_wants_descriptor_buffer()) optional(VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME, fsr_descriptor_buffer);
     reflex_device_extensions(want, exts);   // (longshot: NVIDIA Reflex's, vk_reflex.cpp)
     antilag_device_extensions(want, exts);   // (longshot: AMD Anti-Lag 2's, vk_antilag.cpp)
+    // (longshot: ray-traced ambient occlusion, vk_rt.cpp. Asked of the device only with RX_VK_RTAO set: nothing of ray tracing is
+    // enabled otherwise. The acceleration structures need deferred host operations enabled with them, and ray queries them)
+    if (rt_wanted()) {
+        bool deferred = false;
+        optional(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME, deferred);
+        if (deferred) optional(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, dev.accel_struct);
+        if (dev.accel_struct) optional(VK_KHR_RAY_QUERY_EXTENSION_NAME, dev.ray_query);
+        // (the vertex draws' triangles: their clip positions captured as the vertex stage writes them, vk_rt.cpp capture_begin)
+        if (dev.ray_query) optional(VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME, dev.transform_feedback);
+    }
 
     // the queue: one family for graphics, compute and transfer
     vkGetPhysicalDeviceQueueFamilyProperties(dev.physical, &n, nullptr);
@@ -506,6 +517,12 @@ bool create_device() {
     if (dev.coop_matrix) *tail = &coop, tail = &coop.pNext;
     VkPhysicalDeviceShaderAtomicFloatFeaturesEXT afloat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
     if (atomic_float) *tail = &afloat, tail = &afloat.pNext;
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR accel{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+    VkPhysicalDeviceRayQueryFeaturesKHR rq{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+    if (dev.accel_struct) *tail = &accel, tail = &accel.pNext;   // (longshot: vk_rt.cpp, with RX_VK_RTAO only)
+    if (dev.ray_query) *tail = &rq, tail = &rq.pNext;
+    VkPhysicalDeviceTransformFeedbackFeaturesEXT xfb{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT};
+    if (dev.transform_feedback) *tail = &xfb, tail = &xfb.pNext;
     VkPhysicalDeviceDescriptorBufferFeaturesEXT descriptor_buffer{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_FEATURES_EXT};
     if (fsr_descriptor_buffer) *tail = &descriptor_buffer, tail = &descriptor_buffer.pNext;
     reflex_device_features(tail);   // (present ids, when NVIDIA Reflex's extensions are there)
@@ -519,6 +536,22 @@ bool create_device() {
     vkGetPhysicalDeviceFeatures2(dev.physical, &f);
     if (module_id && module_idf.shaderModuleIdentifier) module_ids_on();
     descriptor_buffer.descriptorBufferCaptureReplay = VK_FALSE;
+    // (longshot: ray queries need the acceleration structures' feature, device addresses and descriptor indexing (the extension's
+    // requirements); the rest of the struct's features stay as the device answered, none asked for that it lacks)
+    accel.accelerationStructureCaptureReplay = accel.accelerationStructureHostCommands = VK_FALSE;
+    dev.accel_struct = dev.accel_struct && accel.accelerationStructure && f12.bufferDeviceAddress && f12.descriptorIndexing;
+    dev.accel_indirect = dev.accel_struct && accel.accelerationStructureIndirectBuild;
+    dev.ray_query = dev.ray_query && dev.accel_struct && rq.rayQuery;
+    if (!dev.accel_struct) accel.accelerationStructure = accel.accelerationStructureIndirectBuild = VK_FALSE;
+    if (!dev.ray_query) rq.rayQuery = VK_FALSE;
+    dev.transform_feedback = dev.transform_feedback && dev.ray_query && xfb.transformFeedback;
+    xfb.geometryStreams = VK_FALSE;
+    if (!dev.transform_feedback) xfb.transformFeedback = VK_FALSE;
+    if (rt_wanted())
+        logf("vk: rtao: asked for (the Ray traced AO row, or RX_VK_RTAO): acceleration structures %s, ray queries %s, builds from the GPU's own counts %s, "
+             "transform feedback %s",
+             dev.accel_struct ? "yes" : "no", dev.ray_query ? "yes" : "no", dev.accel_indirect ? "yes" : "no",
+             dev.transform_feedback ? "yes" : "no");
     dev.view_2d_of_3d = dev.view_2d_of_3d && v2d3d.sampler2DViewOf3D;
     coop.cooperativeMatrixRobustBufferAccess = VK_FALSE;
     dev.coop_matrix = dev.coop_matrix && coop.cooperativeMatrix &&

@@ -493,6 +493,7 @@ class RomfsFromTests(NupCacheHarness):
         romfs.mkdir(parents=True)
         (romfs / "a.zs").write_bytes(b"authored asset a")
         (self.other / "romfs" / "b.txt").write_bytes(b"authored asset b")
+        game_files(self.other / "romfs")
         (self.other / ".longshot_exefs").mkdir()
         (self.other / ".longshot_exefs" / "main").write_bytes(module_bytes(payload=b"other authored module"))
         stamp = self.stamp(self.new_nup)
@@ -530,6 +531,14 @@ class RomfsFromTests(NupCacheHarness):
             self.run_to_lift(third, romfs_from=self.other)
         self.assertEqual(self.extractions, [third])
         self.assertIn("unpacked from another .nup", self.output)
+        self.assertFalse((self.out / "romfs" / "b.txt").exists())
+
+    def test_a_folder_without_what_the_game_needs_is_passed_over(self):
+        shutil.rmtree(self.other / "romfs" / "Pack")   # (unpacked by a builder before the romfs check)
+        with self.assertRaises(Prepared):
+            self.run_to_lift(self.new_nup, romfs_from=self.other)
+        self.assertEqual(self.extractions, [self.new_nup])
+        self.assertIn("this .nup is read", self.output)
         self.assertFalse((self.out / "romfs" / "b.txt").exists())
 
     def test_a_folder_with_no_game_files_is_passed_over(self):

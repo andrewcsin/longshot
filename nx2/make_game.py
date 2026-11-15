@@ -575,6 +575,12 @@ def romfs_from_build(other, out, stamp, romfs, kept, exefs):
     if read_stamp(src_stamp).strip() != stamp:
         print("the game folder %s was unpacked from another .nup: this one is read" % other, flush=True)
         return False
+    # (a folder unpacked by a builder before check_unpacked_romfs may lack what the game's start needs: read the .nup instead,
+    # whose unpack is checked, rather than link in game files a game could not start from)
+    missing = romfs_missing(src_romfs)
+    if missing:
+        print("the game folder %s has no %s: this .nup is read" % (other, missing), flush=True)
+        return False
     refuse_dump_links(src_romfs)
     print("the game files come from %s, unpacked from this .nup before: linked, not read again" % other, flush=True)
     with contextlib.suppress(FileNotFoundError):   # (a new romfs: what was said about the old one goes until it is copied)

@@ -37,7 +37,8 @@ def main():
     assert len(entries) >= 18
     assert '{TAB_GAMEPLAY, "Damage taken"' not in table
     assert sum('"Damage taken"' in entry for entry in entries) == 1
-    source = '#define _Static_assert static_assert\n#include "vk_api.h"\n#include <atomic>\n#include <cassert>\n#include <cstring>\n#include <iterator>\n'
+    # (_CRT_SECURE_NO_WARNINGS before the first include: the fixture's strcpy into a Co-op term's key is a deprecation error on Windows under -Werror)
+    source = '#define _CRT_SECURE_NO_WARNINGS\n#define _Static_assert static_assert\n#include "vk_api.h"\n#include <atomic>\n#include <cassert>\n#include <cstring>\n#include <iterator>\n'
     source += 'namespace menu { struct Setting; }   // (Row.setting: a module\'s row, #1633)\n'
     source += block(header, "struct Options {") + ';\nOptions opts;\n'
     source += block(menu, "enum MenuTab {") + ';\n'

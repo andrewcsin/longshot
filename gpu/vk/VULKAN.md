@@ -144,6 +144,17 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   maxDrawCount, which a plain `vkCmdDraw(Indexed)Indirect` then draws, each record with its own draw index. A pass break a
   count draw; a `vk: count draws` line with the frame statistics counts them (`RX_VK_COUNT_REWRITE=1`: the rewrite on a
   device with the feature too, to compare). Windows and Linux call the driver's count draw on every device, as before.
+- **Quads** have no Vulkan topology: each becomes two triangles, `{v0, v1, v2, v0, v2, v3}` (`quad_draws.h`), drawn as a
+  triangle list. A direct quad draw's indices are made in the recording's stream. An **indirect** quad draw (with or
+  without a count, every driver) has its records rewritten first (`shaders/quad_draws.comp`), outside the pass between
+  full barriers, into indexed triangle-list records that one
+  `vkCmdDrawIndexedIndirect` of maxDrawCount records draws, each record with its own draw index: a non-indexed record over
+  a device-wide pattern of quads (sized from the streams' vertices, grown on demand), an indexed one over triangles a
+  dispatch makes from its indices into a device-wide buffer of one slot a phase of firstIndex used (at most 4, each
+  6 ceil(K / 4) indices for the draw's K-index extent), only for the quads the records use. Records past the count are
+  zero and never read. Primitive restart is not applied to quads, on either path. A `vk: quad draws` line with the frame
+  statistics counts them, those whose fragment program reads a flat input or the primitive id, the pass breaks, those
+  left out, and records the pattern or the index extent could not hold (counted on the GPU).
 - **Descriptors**: one set in Eden's order, pushed (`VK_KHR_push_descriptor`) when it fits (on MoltenVK not a set with a
   storage buffer table, a stage with more than 8 storage images and storage texel buffers, or a stage with more buffers,
   textures or samplers than the Metal function's own tables leave it, `vk_vendor.h` `set_for_tables`: Metal takes 8

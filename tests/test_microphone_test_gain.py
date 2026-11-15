@@ -47,7 +47,10 @@ def main():
     assert 'mic_tick{mine}' in menu and '~MicTick() { mic_test_tick(focused); }' in menu
     assert 'mic_testing = !mic_testing;' in menu
     # The meter must never register slider hit bounds: it has no editable row value.
-    assert 'mic_levels[1], selected, &unused0, &unused1)' in menu
+    assert 'mic_levels[1], selected, t0, t1, false)' in menu
+    slider = block(menu, 'void slider_cell(')
+    assert 'ui::triangle' in block(slider, 'if (adjustable)')
+    assert '*t0 = adjustable ? x0 : 0, *t1 = adjustable ? x1 : 0;' in slider
     assert '"Microphone level")) press[7] = false;' in menu
     assert 'mic_testing' not in block(menu, 'void save()')
     assert 'mic_testing' not in block(menu, 'void menu_init()')

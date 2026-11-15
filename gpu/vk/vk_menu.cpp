@@ -1550,7 +1550,9 @@ Row rows[] = {
     {TAB_AUDIO, "Test microphone", nullptr, 0, 0, 0, nullptr,
      "Start or stop capture to check your microphone. No playback or recording file. Leaving Audio stops the test; the game can still use the mic."},
     {TAB_AUDIO, "Microphone level", nullptr, 0, 0, 0, nullptr,
-     "Incoming and adjusted peak levels. Clipping means the input or amplified signal reached its limit. This does not measure note recognition."},
+     "First percentage: incoming microphone peak before gain. Second percentage and the bar: peak after Microphone gain. "
+     "At 100% gain they match; increasing gain raises the second level until it clips. Clipping can distort the signal. "
+     "These are signal levels, not a measure of note recognition."},
 
     // Gameplay
     {TAB_GAMEPLAY, "FPS counter", &opts.show_fps, 0, fps_stats::kLevels - 1, 1, tx_fps_level,
@@ -3371,8 +3373,8 @@ void halves_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const char* lo, const char* hi,
     ui::text_mid_centre(c, high ? c.f.strong : c.f.body, px, (xm + b.x) * 0.5f, mid, high ? on : ui::kDim, hi);
     if (sel) ui::glow(c, a, b);
 }
-/// A slider's value cell: the value, a track with its knob along the cell's foot; *t0, *t1 the track (for the mouse)
-void slider_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const char* value, int permille, bool sel, float* t0, float* t1) {
+/// A slider's value cell; a display-only meter omits adjustment arrows and mouse track bounds.
+void slider_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const char* value, int permille, bool sel, float* t0, float* t1, bool adjustable = true) {
     const float s = c.s, mid = (a.y + b.y) * 0.5f, in = 4 * s, px = 18 * s;
     c.d->AddRectFilled(a, b, ui::kCellDark);
     c.d->AddRect(a, b, ui::kEdge, 0, std::max(1.0f, s));
@@ -3383,10 +3385,12 @@ void slider_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const char* value, int permille
     c.d->AddRectFilled(ImVec2(x0, ty - 1.5f * s), ImVec2(xv, ty + 1.5f * s), done, 1.5f * s);
     ui::diamond(c, ImVec2(xv, ty), 4.5f * s, done);
     ui::text_mid_centre(c, c.f.strong, px, (a.x + b.x) * 0.5f, mid - 3 * s, sel ? ui::kGoldInk : ui::kInk, value);
-    const ImU32 arrow = sel ? ui::kGoldInk : ui::kDim;
-    ui::triangle(c, ImVec2(a.x + in + 11 * s, mid), 9 * s, 0, arrow), ui::triangle(c, ImVec2(b.x - in - 11 * s, mid), 9 * s, 1, arrow);
+    if (adjustable) {
+        const ImU32 arrow = sel ? ui::kGoldInk : ui::kDim;
+        ui::triangle(c, ImVec2(a.x + in + 11 * s, mid), 9 * s, 0, arrow), ui::triangle(c, ImVec2(b.x - in - 11 * s, mid), 9 * s, 1, arrow);
+    }
     if (sel) ui::glow(c, a, b);
-    *t0 = x0, *t1 = x1;
+    *t0 = adjustable ? x0 : 0, *t1 = adjustable ? x1 : 0;
 }
 /// (longshot) A text field's value cell: its text from the left (cut with "..." when too long); empty, the placeholder, dim.
 /// While it has the keyboard (typing): light text on the dark cell inside a gold frame, a steady caret at its place, the text slid
@@ -3719,8 +3723,7 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
                                  !(mic_test_state & 8) ? "Waiting for samples" : (mic_test_state & 16) ? "Clipping" : "Microphone active";
             snprintf(text, sizeof text, "%s: %d%% -> %d%%%s", status, mic_levels[0] / 10, mic_levels[1] / 10,
                      mic_test_state & 4 ? " (Default fallback)" : "");
-            float unused0 = 0, unused1 = 0; // display only: do not register a draggable slider on a null-valued row
-            slider_cell(c, va, vb, text, mic_levels[1], selected, &unused0, &unused1);
+            slider_cell(c, va, vb, text, mic_levels[1], selected, t0, t1, false);
         }
         else if (pending == &r) choice_cell(c, va, vb, "Press again to confirm", selected, false, false);
         else if (is_share_row(r)) choice_cell(c, va, vb, share_value.empty() ? "Save" : share_value, selected, false, false);   // (an action, not a page)

@@ -166,14 +166,15 @@ copy made on a thread). `rt_scene_mesh.comp` turns the positions into world tria
 every `RX_VK_RT_MESH_EVERY` frames like the mesh draws. Its instances are `0x80`: the sun and the reflections take them,
 AO does not. The extension is asked for only when the device lists it (`RX_VK_RT_XFB=0` turns the capture off). In the
 Lost Woods the status line's count of cascade draws left out went from 5.5 a frame to none. The same leaf seen by two
-cascades is in twice, at the same place. The capturing vertex stage is made from the program cache, so on the first
-visit to an area such draws are missing until the cache has saved their programs (the Market's particles); a capture
-that does not run is counted among the left-out draws as "not captured", with the reason logged, and retried every 180
-frames.
+cascades is in twice, at the same place. The capturing vertex stage is made from the program's SPIR-V: a program translated in this run
+hands it over at `program_cache_save` (the vertex stages of the programs that would be captured, at most 512 kept), and a
+program loaded from the cache file is read by a background scan, so the particles are in on an area's first visit too. A
+capture that does not run is counted among the left-out draws as "not captured", with the reason logged, and retried
+every 180 frames.
 
 Over 17 areas in the native mode (Kokiri Forest, the Lost Woods, Hyrule Field, Lake Hylia, inside the Deku Tree,
 Kakariko, the Graveyard, the Market, Hyrule Castle, the Sacred Forest Meadow, Death Mountain Trail and Crater, Goron City,
-Zora's River, Domain and Fountain, Gerudo Valley) no sun cascade draw is left out after the first visit, and the structure
+Zora's River, Domain and Fountain, Gerudo Valley) no sun cascade draw is left out, and the structure
 agrees with the game's depth on 88 % (the Graveyard's foliage edges) to 99.9 % of the screen.
 
 Measured against the game's depth (share of the pixels the game drew where a camera ray stops on the same surface,

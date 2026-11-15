@@ -14,6 +14,7 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <cmath>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -25,6 +26,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 #if __has_include("span_xfer.h")
@@ -397,11 +399,17 @@ struct State {
         SkinnedDraw k;
         uint64_t key = 0;
         uint32_t nbones = 0;
+        static constexpr uint32_t kNoPose = UINT32_MAX;   // (main's #59: a pose read at the draw, at this byte of pose_bytes)
+        uint32_t pose = kNoPose;
     };
     std::vector<Skin> skins;
+    std::vector<uint8_t> pose_bytes;
+    std::chrono::steady_clock::time_point poses_time{};
     struct Pose {
         uint32_t at = 0, nbones = 0;
         uint64_t frame = 0;
+        bool placed = false;
+        float place[3]{};
     };
     std::unordered_map<uint64_t, Pose> poses;
     struct PoseBuffer {
@@ -418,7 +426,10 @@ struct State {
         void* map = nullptr;
     } uploads[6];
     int upload_at = 0;
+    Upload pose_stages[6];   // (main's #59: the poses read at the draws, staged for their copy)
+    int pose_stage_at = 0;
     uint64_t actor_draws = 0, actor_frames = 0, actor_skipped = 0;
+    uint64_t poses_read = 0, poses_copied = 0;
     int64_t actor_ns = 0;
     Image motion;
 };

@@ -83,6 +83,7 @@ def fixture(source):
         raise SystemExit("vk_temporal.cpp: no kPoseBytes")
     tmp = "\n".join([block(temporal, "uint64_t device_address(const BufferRef& r) {"), pose.group(0),
                      block(temporal, "struct ActorReads {") + ";", block(temporal, "ActorReads actor_reads("),
+                     optional(temporal, "bool pose_read_at_draw("),   # (main's #59, shared with the resolver: P19's rework)
                      optional(temporal, "void seg_xfer_refused("), optional(temporal, "void pose_pieces("),
                      optional(temporal, "uint64_t actor_gather("), block(temporal, "int actor_motion(")])
     draw_helpers = "\n".join(optional(draw, m) for m in ("bool copy_span_into(", "void dump_pieces(", "void seg_xfer_refused("))

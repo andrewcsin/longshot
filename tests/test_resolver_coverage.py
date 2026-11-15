@@ -168,15 +168,19 @@ SITES_XFER = {
     ("vk_texture.cpp", "upload_unswizzle_gpu", "gpu_span(tex.gpu, total)"):
         ("texture_unswizzle_source", ["unswizzle_shape(", "*gpu = t->gpu, *size = t->L.size;", "unswizzle_may_run()"],
          ["unswizzle_shape(", "unswizzle_ready()", "if (!src && gpu_span_any())"]),
+    # (the bones and origin across a cut where actor_motion copies them from the game's memory, as SITES_BASE's: both decide
+    # it with pose_read_at_draw, main's #59)
     ("vk_temporal.cpp", "actor_motion", "gpu_span_bind(reads.gpu[0], reads.size[0], false)"):
-        ("temporal_actor_demands", ["actor_reads(k)", "k.k.depth != s.cam.depth"],
-         ["const ActorReads reads = actor_reads(k);", "if (gpu_span_any())"]),
+        ("temporal_actor_demands", ["actor_reads(k)", "k.k.depth != s.cam.depth", "pose_read_at_draw(s, k, staged) ? 2 : 0"],
+         ["const ActorReads reads = actor_reads(k);", "pose_read_at_draw(s, k, stage.map != nullptr)", "if (gpu_span_any())"]),
     ("vk_temporal.cpp", "actor_motion", "gpu_span_bind(reads.gpu[1], reads.size[1], false)"):
-        ("temporal_actor_demands", ["for (int i = 0; i < 4; i++)"], ["if (gpu_span_any())"]),
+        ("temporal_actor_demands", ["for (int i = pose_read_at_draw(s, k, staged) ? 2 : 0; i < 4; i++)"], ["if (gpu_span_any())"]),
     ("vk_temporal.cpp", "actor_motion", "gpu_span_bind(reads.gpu[2], reads.size[2], false)"):
-        ("temporal_actor_demands", ["for (int i = 0; i < 4; i++)"], ["if ((!vb || !ib) && gpu_span_any()"]),
+        ("temporal_actor_demands", ["for (int i = pose_read_at_draw(s, k, staged) ? 2 : 0; i < 4; i++)"],
+         ["if ((!vb || !ib) && gpu_span_any()"]),
     ("vk_temporal.cpp", "actor_motion", "gpu_span_bind(reads.gpu[3], reads.size[3], false)"):
-        ("temporal_actor_demands", ["for (int i = 0; i < 4; i++)"], ["if ((!vb || !ib) && gpu_span_any()"]),
+        ("temporal_actor_demands", ["for (int i = pose_read_at_draw(s, k, staged) ? 2 : 0; i < 4; i++)"],
+         ["if ((!vb || !ib) && gpu_span_any()"]),
     ("vk_draw.cpp", "end_pass", "gpu_span_bind(addr, 16, false)"):
         ("draw_demands", ["if (dump_on()) out.push_back({d.indirect, 16,"], ["dump_mesh_indirect()", "else if (gpu_span_any())"]),
     ("vk_draw.cpp", "StatsQuery::copy_watch", "gpu_span_bind(w[k], 16, false)"):

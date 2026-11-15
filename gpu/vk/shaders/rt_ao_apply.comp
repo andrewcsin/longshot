@@ -69,7 +69,7 @@ void main() {
         else if (debug == kDebugG) show = vec3(m.g);
         else if (debug == kDebugB) show = vec3(m.b);
         else if (debug == kDebugA) show = vec3(m.a);
-        else if (sky) show = debug == kDebugAO || debug == kDebugShadow ? vec3(1.0) : vec3(0.0, 0.0, 0.25);   // (the sky: lit and open)
+        else if (sky && debug < kDebugSunCmp) show = debug == kDebugAO || debug == kDebugShadow ? vec3(1.0) : vec3(0.0, 0.0, 0.25);   // (the sky: lit and open)
         else if (debug == kDebugWorld) show = fract(Pc * 0.25);   // (a 4 m lattice: straight on what is straight in the world)
         else if (debug == kDebugNormal) show = Nc * 0.5 + 0.5;
         else if (debug == kDebugAO) show = vec3(value.r);
@@ -78,6 +78,10 @@ void main() {
         else if (debug == kDebugCount) show = vec3(c.a / max(u.temporal.x, 1.0));
         else if (debug == kDebugAORaw) show = vec3(texelFetch(cur, g, 0).r);
         else if (debug == kDebugShadowRaw) show = vec3(texelFetch(cur, g, 0).g);
+        // (one frame's comparison: the game's sun (g times a), the traced, the view depth / 200 m; and the characters' own
+        // shadow (b), the sun's cosine on the depth-derived normal, the view depth / 20 m)
+        else if (debug == kDebugSunCmp) show = vec3(m.g * m.b * m.a, value.g, clamp(c.b / 200.0, 0.0, 1.0));
+        else if (debug == kDebugSunCmp2) show = vec3(m.b, max(dot(Nc, u.sun.xyz), 0.0), clamp(c.b / 20.0, 0.0, 1.0));
         imageStore(mask, g, vec4(show, m.a));
         return;
     }
@@ -85,25 +89,35 @@ void main() {
         // (the AO as the lighting takes it: strength scales the occlusion, power bends it)
         const float ao = pow(clamp(1.0 - u.ao.y * (1.0 - value.r), 0.0, 1.0), u.ao.z);
         const float lit = clamp(value.g, 0.0, 1.0);
-        // (like with like: only nearer than where the game's cascades begin to fade, u.extra2.z. Past it the game has no
-        // shadow to compare with, and what the rays shadow there, a cliff on the far shore, is theirs to add)
-        if ((u.size_frame.w & kFlagShadow) != 0 && (g & 7) == ivec2(0) && c.b < u.extra2.z) {
-            atomicAdd(sums.game, uint(m.g * m.a * 255.0 + 0.5));
-            // (the sun as the write leaves it, g times a, each the traced shadow, the darker of it and the game's, or the game's)
-            const float ag = u.chan.g == kChanShadow ? lit : u.chan.g == kChanKeepShadow || u.chan.g == kChanMinShadow ? min(m.g, lit) : m.g;
-            const float aa = u.chan.a == kChanShadow ? lit : u.chan.a == kChanKeepShadow || u.chan.a == kChanMinShadow ? min(m.a, lit) : m.a;
-            atomicAdd(sums.traced, uint(ag * aa * 255.0 + 0.5));
-            atomicAdd(sums.texels, 1u);
-        }
+        // (the traced sun hands over to the game's own value where the game's sun shadow ends, from u.extra2.w to twice that
+        // of view depth: past it the game shows the far cliffs lit, and a shadow the rays add there takes away sunlight the
+        // game shows; the game's far shadow, where it has one, stays)
+        const float near = u.extra2.w > 0.0 ? 1.0 - smoothstep(u.extra2.w, 2.0 * u.extra2.w, c.b) : 1.0;
+        const float gate = float(u.mode.w) / 256.0 * near;
+        // (the mask as written, at a gate: 1 the pass's own, 0 the game's)
+        vec4 w0 = m, w1 = m;
         for (int i = 0; i < 4; i++) {
             const int op = u.chan[i];
-            if (op == kChanAO) m[i] = ao;
-            else if (op == kChanMinAO) m[i] = min(m[i], ao);
-            else if (op == kChanShadow) m[i] = mix(m[i], lit, float(u.mode.w) / 256.0);
-            else if (op == kChanMinShadow) m[i] = min(m[i], lit);
-            else if (op == kChanKeepShadow) m[i] = mix(m[i], min(m[i], lit), float(u.mode.w) / 256.0);
-            else if (op == kChanOne) m[i] = 1.0;
+            float v = m[i];
+            bool gated = false;
+            if (op == kChanAO) v = ao;
+            else if (op == kChanMinAO) v = min(m[i], ao);
+            else if (op == kChanShadow) v = lit, gated = true;
+            else if (op == kChanMinShadow) v = min(m[i], lit);
+            else if (op == kChanKeepShadow) v = min(m[i], lit), gated = true;
+            else if (op == kChanOne) v = 1.0;
+            else if (op == kChanOneGated) v = 1.0, gated = true;
+            w1[i] = gated ? mix(m[i], v, near) : v;
+            w0[i] = gated ? mix(m[i], v, gate) : v;
         }
+        // (the sun gate's sums, like with like: only nearer than u.extra2.z. The sun is times g, b and a: the game's, and
+        // what this pass would write with the gate open)
+        if ((u.size_frame.w & kFlagShadow) != 0 && (g & 7) == ivec2(0) && c.b < u.extra2.z) {
+            atomicAdd(sums.game, uint(m.g * m.b * m.a * 255.0 + 0.5));
+            atomicAdd(sums.traced, uint(w1.g * w1.b * w1.a * 255.0 + 0.5));
+            atomicAdd(sums.texels, 1u);
+        }
+        m = w0;
     }
     for (int i = 0; i < 4; i++)
         if (u.force[i] >= 0.0) m[i] = u.force[i];

@@ -611,8 +611,8 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   Game's is the console's own. `RX_VK_ANISO=<n>` sets it for one run (0: the game's).
 - **Ray tracing** (Graphics tab): ambient occlusion and sun shadows traced in place of the game's own, light bounced into
   the shade on top of its baked light, and reflections of the scene where the game shows its environment map. Each needs
-  a GPU with Vulkan ray queries and costs GPU time (about 2 to 5 ms a frame for all four at 4K on an RTX 5090); leaf and
-  grass shadows need the mesh shaders' compute path (`RX_VK_MESH_SHADERS=compute`). `RX_VK_RT=<bits>` sets them for one
+  a GPU with Vulkan ray queries and costs GPU time (about 2 to 5 ms a frame for all four at 4K on an RTX 5090); the plants
+  (grass, leaves) cast traced shadows too. `RX_VK_RT=<bits>` sets them for one
   run (1 AO, 2 sun shadows, 4 GI, 8 reflections).
 - **Upscaler Off** (`dlss=6` in `longshot_options.ini`) is for slow GPUs and for measuring: no DLSS, no FSR, and not the
   game's own network either, which otherwise runs on every frame (at the game's usual 3/4 share it scales the 3D up and

@@ -43,12 +43,9 @@ struct Choice {
     int upscaler = 0;
     int resolution = 0;         // (0: the tier's own, as the preset sets it)
     int framegen = -1;          // (the Frame generation row's value; -1: as the player set it. The Steam Deck profile's 2x)
-<<<<<<< HEAD
     bool deck_profile = false;  // (the Deck's menu defaults are eligible when the profile is chosen)
-=======
     int foliage_distance = -1, object_detail = -1, grass_density = -1, shadow_distance = -1;
     int contact_shadows = -1, base_quality = -1;
->>>>>>> 36b74ab2 (feat(graphics): draw distances and low Steam Deck defaults)
     char why[480] = {};
 };
 

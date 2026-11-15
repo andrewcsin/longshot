@@ -998,7 +998,6 @@ uint64_t auto_tuned = 0;             // (the fingerprint the measured tuning in 
 ::auto_settings::Tuning auto_tuning;   // (the measured tuning in play, menu_auto_tune; its steps kept as auto_steps=)
 std::string gpu_saved_card;           // (the GPU device row's card as the options file saved it, gpu_device_id=: gpu_choice.h)
 bool gpu_card_missing = false;        // (that card is not among this run's GPUs: menu_set_gpu_count)
-=======
 const char* gfx_env(const char* primary, const char* alias) {
     if (const char* e = getenv(primary)) return e;
     return getenv(alias);
@@ -1010,7 +1009,6 @@ static unsigned gfx_bit(const int* value) {
     for (unsigned i = 0; i < 6; ++i) if (value == values[i]) return 1u << i;
     return 0;
 }
->>>>>>> 36b74ab2 (feat(graphics): draw distances and low Steam Deck defaults)
 void apply_auto(bool keep_own);   // (below: the Auto preset's rows)
 static bool auto_deck_turned = false;   // (the Steam Deck profile turned on or off since Auto chose last: menu_auto_for_gpu)
 void apply_preset(int p) {
@@ -5243,7 +5241,6 @@ void menu_auto_for_gpu(const VkPhysicalDeviceProperties& props, ::auto_settings:
         logf("vk: Auto (this PC) would be: %s (%s)", auto_choice.why, hw_line);   // (for a bug report: what Auto would choose)
         return;
     }
-<<<<<<< HEAD
     // (an options file from the VRAM budget row, set under Auto: memory_budget=0, the preset Auto's tier is again, for Minimum's
     // mip trimming: low_vram_texture_mips)
     if (opts.budget == 0) opts.budget = auto_choice.tier;

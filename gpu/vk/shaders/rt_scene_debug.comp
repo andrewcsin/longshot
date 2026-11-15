@@ -133,6 +133,8 @@ void main() {
     else if (pc.mode == 3) c = t > 0.0 ? hash_color(which) * lit : vec3(0.0);
     else if (pc.mode == 4) c = t > 0.0 ? (facing ? vec3(0.1, 1.0, 0.1) : vec3(1.0, 0.1, 0.1)) * lit : vec3(0.0);
     else if (pc.mode == 5) c = t > 0.0 ? materials.m[inst].rgb * lit : vec3(0.0);
+    // (mode 10, tlase: the hit's emission, rt::scene_materials' second block, over its material dimmed to a fifth)
+    else if (pc.mode == 10) c = t > 0.0 ? materials.m[4096u + min(inst, 4095u)].rgb + materials.m[inst].rgb * lit * 0.2 : vec3(0.0);
     else if (pc.mode == 6) c = t > 0.0 ? own * 0.5 + 0.5 : vec3(0.0);
     else if (pc.mode == 7 || pc.mode == 8) {
         if (sky) {

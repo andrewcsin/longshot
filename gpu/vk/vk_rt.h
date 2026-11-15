@@ -92,6 +92,9 @@ bool scene_cuts();
 /// (0.5 grey while it is not known: record 0, and any geometry whose lit draw has not been seen yet); a: that texture's mean alpha,
 /// a cutout's coverage (1 when not known). VK_NULL_HANDLE until the first top level was built; bytes: its size
 VkBuffer scene_materials(VkDeviceSize* bytes = nullptr);
+/// (scene_materials' second block, records 4096 to 8191: a material's emission, record 4096 + its slot. rgb: the light it gives
+/// off, linear, to add as is to a hit's lit colour, in the albedo's scale (a white surface under light 1 is 1); a: 1 where the
+/// material is known to glow, else 0 and rgb 0. bytes counts both blocks: 131072)
 /// After a draw was recorded (its pass still open: end_pass(cmd) first), as mask_after_draw: the scene part's debug picture
 /// (RX_VK_RT_DEBUG=tlas, tlasn, tlasd, tlasi: shaders/rt_scene_debug.comp), over the scene's colour once its opaque draws are in
 void scene_after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at);

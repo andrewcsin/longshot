@@ -93,6 +93,7 @@
 #include "shaders/rt_scene_mean_array_comp_spv.h"
 #include "shaders/rt_scene_mean_ground_comp_spv.h"
 #include "shaders/rt_scene_mean_comp_spv.h"
+#include "shaders/rt_scene_emission_comp_spv.h"
 #include "shaders/rt_scene_mesh_comp_spv.h"
 #include "shaders/rt_scene_cut_comp_spv.h"
 #include "shaders/rt_scene_cut_holes_comp_spv.h"
@@ -352,6 +353,14 @@ struct MeanJob {
     bool has_view;
     bool array = false;      // (an array texture, every layer of it: the mesh draws' cards)
 };
+/// A glowing material's emission (shaders/rt_scene_emission.comp): its mask texture's mean times the colour the CPU found
+struct EmissionJob {
+    uint32_t slot;
+    nvn_tex tex;
+    nvn_view view;
+    bool has_view;
+    float scale[4];
+};
 /// A terrain patch's material: its map's ids through its layers' table to the means of the ground's albedo array
 /// (shaders/rt_scene_mean_ground.comp)
 struct GroundJob {
@@ -447,6 +456,19 @@ struct State {
     std::unordered_map<uint64_t, Material> geo_material;   // (by geometry: its material's slot)
     std::unordered_map<uint32_t, uint32_t> tex_slot;       // (by texture id: the slot its mean is in)
     std::vector<MeanJob> mean_jobs;
+    std::vector<EmissionJob> emission_jobs;
+    struct EmissionLast {
+        float scale[3];
+        uint64_t frame;
+    };
+    std::unordered_map<uint32_t, EmissionLast> emission_last;   // (by material slot: what its record was last written from)
+    std::unordered_map<uint32_t, uint64_t> emission_owner;      // (by material slot: the geometry whose glow it holds)
+    std::unordered_map<uint64_t, float> glow_falloff;           // (glow_falloff's, by geometry, point and radius)
+    VkPipeline emission = VK_NULL_HANDLE;
+    VkPipelineLayout emission_layout = VK_NULL_HANDLE;
+    bool emission_tried = false;
+    uint64_t st_emission = 0;
+    std::unordered_map<uint32_t, MeanJob> slot_mean;            // (by material slot: the mean asked for it, its texture)
     std::vector<GroundJob> ground_jobs;
     GroundJob ground_known{};    // (the ground's albedo array and its ids' layers, one for every patch: from the first lit
     bool ground_seen = false;    // draw that samples the array, c47fca91e9571382's; most patches' programs sample the map alone)
@@ -1050,6 +1072,135 @@ void ground_material(State& S, const NvnState& s, const Stage& fs) {
     S.ground_jobs.push_back(j);
 }
 
+/// A lit draw's glow, as the lanterns' program family has it (read from c012b5595725b5f1's fragment stage): a light inside
+/// the object, not lit by the scene, added last to the output:
+///   E = c5[106] * M * G * C,  C = c5[4j+32..34], j = c5[78];  G = falloff * c5[75] / clamp(c5[72], 0.01, 1)^2;
+///   M = the material's texture k = c5[79], its red channel: k 0-5 the texture at c2+0x20 + 8k, k 6 at c2+0x68 (read from
+///   9357fdc112e91bf3, the door lanterns'; 700c26a16fa2a79d the same). Where the program binds a screen buffer there (one
+///   level: c012's 0x40 and 0x48) the game's mask is 0, so the mask must have a mip chain.
+/// The falloff is the mean over the geometry's vertices of min(1, (c5[72] / d)^2), d their distance to the light's point
+/// c5[56..58], times 0.5 for N.L (glow_falloff; RX_VK_RT_EMISSION_GAIN scales the result, 1 by default).
+/// The family is told by its fragment stage: constant buffer 5 indexed at run time (the colour's table: used size 65536) and four material textures at c2+0x20..0x38. A record is written again when its colour changes by a tenth (the lanterns
+/// flicker), at most every 8 frames. RX_VK_RT_EMISSION=0: none
+float half_to_float(uint16_t h) {
+    const uint32_t sign = (uint32_t)(h >> 15) << 31, e = (h >> 10) & 31, m = h & 1023;
+    uint32_t u;
+    if (e == 0) {
+        const float f = (float)m / 16777216.0f;   // (a subnormal: m * 2^-24)
+        std::memcpy(&u, &f, 4);
+        u |= sign;
+    } else if (e == 31) {
+        u = sign | 0x7f800000u | (m << 13);
+    } else {
+        u = sign | ((e + 112) << 23) | (m << 13);
+    }
+    float f;
+    std::memcpy(&f, &u, 4);
+    return f;
+}
+
+/// The glow's falloff over a geometry: the mean over its vertices (up to 4096 of them, evenly) of min(1, (radius / d)^2), d
+/// the vertex's distance to the glow's point (c5[56..58]), in the model's units (the object's scale cancels: the game scales
+/// the radius by it). A lantern's glass is near its point (about 1); a long string or a large plant mostly far (small).
+/// Read once a geometry and point; -1: its vertices could not be read
+float glow_falloff(State& S, const Geo& g, float radius, const float point[3]) {
+    uint64_t key = GeoHash{}(g);
+    for (int i = 0; i < 3; i++) key = mix(key, (uint64_t)(int64_t)std::llround(point[i] * 1000.0f));
+    key = mix(key, (uint64_t)(int64_t)std::llround(radius * 10000.0f));
+    if (const auto it = S.glow_falloff.find(key); it != S.glow_falloff.end()) return it->second;
+    float result = -1;
+    const uint32_t unit = g.half ? 2 : 4;
+    if (g.stride >= 3 * unit && g.vsize >= g.stride && g.vsize <= (64ull << 20)) {
+        const uint64_t count = g.vsize / g.stride, step = std::max<uint64_t>(1, count / 4096);
+        std::vector<uint8_t> v(g.stride);
+        double sum = 0;
+        uint64_t n = 0;
+        for (uint64_t i = 0; i < count; i += step) {
+            if (!memory_read_as_submitted(g.vbuf + i * g.stride, v.data(), g.stride) || g.pos + 3 * unit > g.stride) break;
+            float p[3];
+            for (int k = 0; k < 3; k++) {
+                if (g.half) {
+                    uint16_t h;
+                    std::memcpy(&h, &v[g.pos + 2 * k], 2);
+                    p[k] = half_to_float(h);
+                } else {
+                    std::memcpy(&p[k], &v[g.pos + 4 * k], 4);
+                }
+            }
+            const float d2 = (p[0] - point[0]) * (p[0] - point[0]) + (p[1] - point[1]) * (p[1] - point[1]) + (p[2] - point[2]) * (p[2] - point[2]);
+            if (!std::isfinite(d2)) continue;
+            sum += d2 <= radius * radius ? 1.0 : (double)radius * radius / d2;
+            n++;
+        }
+        if (n) result = (float)(sum / n);
+    }
+    S.glow_falloff[key] = result;
+    return result;
+}
+
+void emission_note(State& S, const NvnState& s, const Stage& fs, Material& material, uint64_t gh, const Geo& g) {
+    uint32_t slot = material.slot;
+    static const bool on = env_int("RX_VK_RT_EMISSION", 1) != 0;
+    static const float gain = getenv("RX_VK_RT_EMISSION_GAIN") ? (float)atof(getenv("RX_VK_RT_EMISSION_GAIN")) : 1.0f;
+    if (!on || slot >= kMaterials || fs.info.constant_buffer_used_sizes[5] < 65536) return;
+    const auto w = [&](uint32_t i) {
+        const uint32_t u = stage_cbuf_word(s, fs, 5, i * 4);
+        float f;
+        std::memcpy(&f, &u, 4);
+        return std::isfinite(f) ? f : 0.0f;
+    };
+    const float kf = w(79), jf = w(78), intensity = w(106), radius = std::clamp(w(72), 0.01f, 1.0f), power = w(75);
+    if (!(kf >= 0 && kf < 7 && jf >= 0 && jf < 64 && intensity > 0 && power > 0)) return;
+    const uint32_t k = (uint32_t)kf, j = (uint32_t)jf;
+    const float c[3] = {w(4 * j + 32), w(4 * j + 33), w(4 * j + 34)};
+    if (!(c[0] > 0 || c[1] > 0 || c[2] > 0)) return;
+    // (the falloff over the surface, from the geometry; the wrapped N.L taken as a half)
+    const float point[3] = {w(56), w(57), w(58)};
+    const float falloff = glow_falloff(S, g, radius, point);
+    if (falloff <= 0) return;
+    float scale[3];
+    for (int i = 0; i < 3; i++) scale[i] = std::min(intensity * power / (radius * radius) * falloff * 0.5f * gain * std::max(c[i], 0.0f), 1000.0f);
+    // (the mask: the material's texture k)
+    const Shader::TextureDescriptor* mask = nullptr;
+    for (const auto& td : fs.info.texture_descriptors)
+        if (td.cbuf_index == 2 && td.cbuf_offset == (k < 6 ? 0x20 + 8 * k : 0x68) && td.type == Shader::TextureType::Color2D) mask = &td;
+    if (!mask) return;
+    const uint64_t frame = texture_frame_no();
+    // (a slot is an albedo texture's: two geometries with that albedo may glow apart, a lantern's frame not. The first
+    // glowing geometry owns the slot's emission; another gets a slot of its own, the same albedo)
+    if (const auto owner = S.emission_owner.find(slot); owner != S.emission_owner.end() && owner->second != gh) {
+        const auto known = S.slot_mean.find(slot);
+        if (S.materials_next >= kMaterials || known == S.slot_mean.end()) return;
+        MeanJob t = known->second;
+        const uint32_t own = S.materials_next++;
+        t.slot = own;
+        S.mean_jobs.push_back(t);
+        S.slot_mean[own] = t;
+        material.slot = slot = own;
+    }
+    S.emission_owner[slot] = gh;
+    const auto last = S.emission_last.find(slot);
+    if (last != S.emission_last.end()) {
+        float change = 0, size = 1e-6f, now = 0;
+        for (int i = 0; i < 3; i++) change += std::fabs(scale[i] - last->second.scale[i]), size += last->second.scale[i], now += scale[i];
+        if (change < 0.1f * size || frame - last->second.frame < 8) return;
+        // (the same geometry drawn with a much weaker glow too, two lanterns from one buffer: the stronger stands a while)
+        if (now < 0.5f * size && frame - last->second.frame < 120) return;
+    }
+    const uint32_t handle = stage_cbuf_word(s, fs, mask->cbuf_index, mask->cbuf_offset);
+    EmissionJob job{};
+    if (!(handle & 0xFFFFF) || !texture_of((int)(handle & 0xFFFFF), &job.tex, &job.view, &job.has_view)) return;
+    if (const Texture* t = texture_get(&job.tex, true); !t || t->levels < 2) return;   // (a screen buffer: no glow)
+    job.slot = slot;
+    std::memcpy(job.scale, scale, sizeof scale);
+    S.emission_jobs.push_back(job);
+    S.emission_last[slot] = {{scale[0], scale[1], scale[2]}, frame};
+    static std::atomic<int> told{0};
+    if (told++ < 40)
+        logf("vk: rt scene: material slot %u glows: colour %.4g %.4g %.4g (c5: intensity %g, power %g, radius %g, colour %u, mask texture %u; "
+             "falloff %.4g, point %g %g %g)", slot, scale[0], scale[1], scale[2], intensity, power, radius, j, k, falloff, point[0], point[1], point[2]);
+}
+
 /// A lit draw of the scene (the forward lighting's: it tests the depth and leaves it): its geometry's material, once. The
 /// albedo is taken to be the fragment stage's first 2D texture sampled through an sRGB view (the normal maps, masks and
 /// lookup tables are linear); its mean is asked of the GPU (shaders/rt_scene_mean.comp) into the materials' buffer, a slot a
@@ -1081,6 +1232,7 @@ void material_note(State& S, const NvnState& s, const Program& p, const Geo& g, 
     }
     if (ground && fs) return ground_material(S, s, *fs);   // (the patches share their grid: a material a map)
     S.st_mat[0]++;
+    if (m.slot && fs) emission_note(S, s, *fs, m, gh, g);
     if (m.slot) return void(S.st_mat[1]++);
     if (!fs || fs->info.texture_descriptors.empty()) return void(S.st_mat[2]++);   // (no textures: a depth-only draw of it)
     int mine = m.prog[0] == p.key ? 0 : m.prog[1] == p.key ? 1 : -1;
@@ -1110,6 +1262,7 @@ void material_note(State& S, const NvnState& s, const Program& p, const Geo& g, 
         m.slot = S.materials_next++;
         S.tex_slot[t->id] = m.slot;
         S.mean_jobs.push_back({m.slot, nt, nv, has_view});
+        S.slot_mean[m.slot] = S.mean_jobs.back();
         S.st_mat[5]++;
         return;
     }
@@ -1152,6 +1305,35 @@ bool make_mean(State& S) {
     return S.mean != VK_NULL_HANDLE;
 }
 
+/// shaders/rt_scene_emission.comp's pipeline: the mask, the materials (both blocks); the slot and the colour
+bool make_emission(State& S) {
+    if (S.emission_tried) return S.emission != VK_NULL_HANDLE;
+    S.emission_tried = true;
+    if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR || !S.mips) return false;
+    const VkDescriptorSetLayoutBinding b[2] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                                               {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+    li.bindingCount = 2, li.pBindings = b;
+    VkDescriptorSetLayout set{};
+    if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &set) != VK_SUCCESS) return false;
+    const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 32};
+    VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pi.setLayoutCount = 1, pi.pSetLayouts = &set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
+    if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &S.emission_layout) != VK_SUCCESS) return false;
+    VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    mi.codeSize = sizeof RT_SCENE_EMISSION_COMP_SPV, mi.pCode = RT_SCENE_EMISSION_COMP_SPV;
+    VkShaderModule m{};
+    if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) return false;
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
+    ci.layout = S.emission_layout;
+    if (vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &S.emission) != VK_SUCCESS) S.emission = VK_NULL_HANDLE;
+    vkDestroyShaderModule(dev.device, m, nullptr);
+    logf("vk: rt scene: the materials' emissions %s", S.emission ? "ready" : "not made");
+    return S.emission != VK_NULL_HANDLE;
+}
+
 /// shaders/rt_scene_mean_ground.comp's pipeline: the albedo array, the materials, the map; the slot and the layers' table
 bool make_ground(State& S) {
     if (S.ground_tried) return S.ground != VK_NULL_HANDLE;
@@ -1182,15 +1364,17 @@ bool make_ground(State& S) {
     return S.ground != VK_NULL_HANDLE;
 }
 
-/// The materials' buffer, every record grey until its texture's mean is in (made at the first top level, in cmd)
+/// The materials' buffer, every record grey until its texture's mean is in (made at the first top level, in cmd). Two blocks
+/// of kMaterials records: the albedos' means, then the emissions (zero: none), rt::scene_materials
 bool make_materials(State& S, VkCommandBuffer cmd) {
     if (S.materials) return true;
-    if (!create_device_buffer((uint64_t)kMaterials * 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, S.materials,
+    if (!create_device_buffer((uint64_t)kMaterials * 32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, S.materials,
                               S.materials_memory))
         return S.materials = VK_NULL_HANDLE, false;
     std::vector<float> grey((size_t)kMaterials * 4);
     for (size_t i = 0; i < grey.size(); i++) grey[i] = (i & 3) == 3 ? 1.0f : 0.5f;
     vkCmdUpdateBuffer(cmd, S.materials, 0, (uint64_t)kMaterials * 16, grey.data());   // (65536 bytes: one update's most)
+    vkCmdFillBuffer(cmd, S.materials, (uint64_t)kMaterials * 16, (uint64_t)kMaterials * 16, 0);   // (the emissions: none known)
     return true;
 }
 
@@ -1918,7 +2102,7 @@ void dump_spirv(std::unordered_set<uint64_t> keys) {
 // ---- the debug picture --------------------------------------------------------------------------------------------------
 int debug_mode_of(const char* v) {   // (0: none; 100: the top level built, no picture)
     return !strcmp(v, "tlas") ? 1 : !strcmp(v, "tlasn") ? 2 : !strcmp(v, "tlasd") ? 3 : !strcmp(v, "tlasi") ? 4 : !strcmp(v, "tlasf") ? 5
-           : !strcmp(v, "tlasm") ? 6 : !strcmp(v, "tlasg") ? 7 : !strcmp(v, "tlasu") ? 8 : !strcmp(v, "tlass") ? 9 : !strcmp(v, "build") ? 100 : 0;
+           : !strcmp(v, "tlasm") ? 6 : !strcmp(v, "tlasg") ? 7 : !strcmp(v, "tlasu") ? 8 : !strcmp(v, "tlass") ? 9 : !strcmp(v, "tlase") ? 11 : !strcmp(v, "build") ? 100 : 0;
 }
 int debug_mode() {
     static const int m = debug_mode_of(debug_view());
@@ -2175,7 +2359,7 @@ bool scene_cuts() { return scene_supported() && omm_ok; }
 
 
 VkBuffer scene_materials(VkDeviceSize* bytes) {
-    if (bytes) *bytes = (VkDeviceSize)kMaterials * 16;
+    if (bytes) *bytes = (VkDeviceSize)kMaterials * 32;
     return st().materials;
 }
 
@@ -2566,6 +2750,24 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     S.placed_now.clear();
     instances.reserve(S.notes.size());
     std::unordered_set<uint64_t> placed;   // (a geometry at a place once: the pre-pass and a later pass may both draw it)
+    // (and once within 2 cm: the exact hash above splits a cascade's copy from the camera's when their rounding falls on two
+    // sides of a step. The rotation and scale to 1/256, the place in 2 cm cells, the 27 cells around looked at)
+    std::unordered_set<uint64_t> placed_near;
+    static const bool near_dedupe = env_int("RX_VK_RT_NEAR_DEDUPE", 1) != 0;   // (0: the exact hash alone)
+    const auto near_first = [&](const Geo& g, const float* m) {
+        if (!near_dedupe) return true;
+        uint64_t h = GeoHash{}(g) ^ 0x6e3aull;
+        for (int i : {0, 1, 2, 4, 5, 6, 8, 9, 10}) h = mix(h, (uint64_t)(int64_t)std::llround((double)m[i] * 256.0));
+        int64_t c[3];
+        for (int i = 0; i < 3; i++) c[i] = (int64_t)std::floor((double)m[i * 4 + 3] / 0.02);
+        const auto key = [&](int64_t x, int64_t y, int64_t z) { return mix(mix(mix(h, (uint64_t)x), (uint64_t)y), (uint64_t)z); };
+        for (int dx = -1; dx <= 1; dx++)
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dz = -1; dz <= 1; dz++)
+                    if (placed_near.count(key(c[0] + dx, c[1] + dy, c[2] + dz))) return false;
+        placed_near.insert(key(c[0], c[1], c[2]));
+        return true;
+    };
     static const bool remember = env_int("RX_VK_RT_REMEMBER", 1) != 0;
     const uint32_t gen = memory_generation();
     uint64_t scratch_used = 0, tris = 0, waiting = 0, arena_used = 0, skin_tris = 0, terrain_tris = 0, omm_scratch_used = 0;
@@ -3089,7 +3291,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             if (r.seen != frame) r.frames++, r.seen = frame;
             if (r.frames == 1) r.n = n;
         }
-        if (!placed.insert(h).second) continue;
+        if (!placed.insert(h).second || !near_first(g, n.m)) continue;
         place(n, n.m, b.address, b.mm != VK_NULL_HANDLE && b.cut, b.shown, at >= own ? std::max<uint32_t>(b.gen, 1) : 0);
     }
     // (the static models the camera's pass has drawn and does not now: out of its view, they still stand and cast. The game
@@ -3128,7 +3330,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             }
             if (r.frames >= 8 && instances.size() < 60000) {
                 b->second.used = frame;   // (its bottom level is in use: not let go)
-                if (placed.insert(it->first).second) {
+                if (placed.insert(it->first).second && near_first(g, r.n.m)) {
                     Note c = r.n;
                     c.cascade = true;   // (placed as what only a cascade drew, and the camera has shown: a caster)
                     place(c, c.m, b->second.address, b->second.mm != VK_NULL_HANDLE && b->second.cut, true, std::max<uint32_t>(b->second.gen, 1));
@@ -3221,6 +3423,34 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             vkCmdDispatch(cmd, 1, 1, 1);
         }
         S.mean_jobs.erase(S.mean_jobs.begin(), S.mean_jobs.begin() + n);
+        descriptors_disturbed();
+    }
+    if (!S.emission_jobs.empty() && S.materials && make_mean(S) && make_emission(S)) {
+        const size_t n = std::min<size_t>(S.emission_jobs.size(), 64);
+        std::vector<VkImageView> views(n, VK_NULL_HANDLE);
+        for (size_t i = 0; i < n; i++) {
+            const EmissionJob& j = S.emission_jobs[i];
+            if (Texture* t = texture_get(&j.tex, true))
+                views[i] = texture_view(t, &j.tex, j.has_view ? &j.view : nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample);
+        }
+        full_barrier(cmd, "barrier (rt scene: before the emissions)");
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.emission);
+        for (size_t i = 0; i < n; i++) {
+            const EmissionJob& j = S.emission_jobs[i];
+            if (!views[i]) continue;   // (its mask is gone: the record stays as it was)
+            S.st_emission++;
+            const VkDescriptorImageInfo ii{S.mips, views[i], VK_IMAGE_LAYOUT_GENERAL};
+            const VkDescriptorBufferInfo bi{S.materials, 0, (uint64_t)kMaterials * 32};
+            VkWriteDescriptorSet w[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+            w[0].dstBinding = 0, w[0].descriptorCount = 1, w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w[0].pImageInfo = &ii;
+            w[1].dstBinding = 1, w[1].descriptorCount = 1, w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[1].pBufferInfo = &bi;
+            vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.emission_layout, 0, 2, w);
+            uint32_t pc[8]{j.slot, 0, 0, 0};
+            std::memcpy(pc + 4, j.scale, 16);
+            vkCmdPushConstants(cmd, S.emission_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+            vkCmdDispatch(cmd, 1, 1, 1);
+        }
+        S.emission_jobs.erase(S.emission_jobs.begin(), S.emission_jobs.begin() + n);
         descriptors_disturbed();
     }
     if (!S.ground_jobs.empty() && S.materials && make_mean(S) && make_ground(S)) {
@@ -3752,7 +3982,7 @@ void scene_after_draw(VkCommandBuffer cmd, const NvnState&, const Program& p, co
     VkWriteDescriptorSetAccelerationStructureKHR wa{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
     wa.accelerationStructureCount = 1, wa.pAccelerationStructures = &tlas;
     const VkDescriptorImageInfo di{S.point, dv, VK_IMAGE_LAYOUT_GENERAL}, ci{VK_NULL_HANDLE, cv, VK_IMAGE_LAYOUT_GENERAL};
-    const VkDescriptorBufferInfo bi{S.counters, 0, 64}, mi{S.materials, 0, (uint64_t)kMaterials * 16};
+    const VkDescriptorBufferInfo bi{S.counters, 0, 64}, mi{S.materials, 0, (uint64_t)kMaterials * 32};
     VkWriteDescriptorSet w[5]{};
     for (uint32_t i = 0; i < 5; i++) w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, w[i].dstBinding = i, w[i].descriptorCount = 1;
     w[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[4].pBufferInfo = &mi;

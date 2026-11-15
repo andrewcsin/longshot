@@ -1507,8 +1507,8 @@ Row rows[] = {
      "movement speed. Off puts flight, the free camera and heart protection away and Link back to his own speed and damage.", nullptr, false, true},
     {TAB_DEBUG, "Heart protection", nullptr, 0, 0, 0, nullptr,
      "Protects Link's hearts. Hits can still knock him back.", nullptr, false, true, 0},
-    {TAB_DEBUG, "Transition autosave", &opts.transition_autosave, 0, 1, 1, tx_onoff,
-     "Controls the autosave requested by map transitions. Manual saves and other save events remain available.", nullptr, false, true},
+    {TAB_DEBUG, "Autosave:", &opts.transition_autosave, 0, 1, 1, tx_onoff,
+     "Works with Debug tools off. Turning it off skips supported autosaves. You can still save manually.", nullptr, false, true},
     {TAB_DEBUG, "Damage taken", &opts.damage_taken, 0, 3, 1, tx_damage_taken,
      "How much health Link loses from a hit. Normal is unchanged. Half rounds up to the next quarter heart. "
      "Changes apply at once; healing is unchanged. Heart protection takes priority. Debug tools Off makes it Normal "
@@ -4116,8 +4116,8 @@ void draw_debug_warning(ui::Ctx& c) {
     c.d->AddRectFilled(a, ImVec2(b.x, a.y + 48 * s), ui::kBanner);
     ui::text_mid_centre(c, c.f.heading, 23 * s, (a.x + b.x) * .5f, a.y + 24 * s, ui::kBannerInk, "Enable Debug Tools?");
     ui::para(c, c.f.body, 18 * s, a + ImVec2(24 * s, 62 * s), ui::kInk,
-             "Warps, age changes, and inventory edits can break progression. Autosave can make those changes permanent. "
-             "Use a backup save. Autosave Off enables Debug tools and turns off transition autosaves.", width - 48 * s);
+             "Debug tools can change your progress. Use a backup save. You can turn off autosave without enabling Debug tools. "
+             "Choose Autosave Off below to enable Debug tools and turn off autosave together.", width - 48 * s);
     const char* labels[] = {"Cancel", "Enable", "Autosave Off"};
     const float half = (width - 72 * s) / 3;
     for (int i = 0; i < 3; ++i) {

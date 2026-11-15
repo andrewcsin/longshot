@@ -70,7 +70,7 @@ bool model_shown(bool available) { return available; }
     source += r'''
 int main() {
     int order[64], dev, heading;
-    const char* expected[] = {"Debug tools", "Transition autosave", "Heart protection", "Damage taken", "No-clip flight",
+    const char* expected[] = {"Debug tools", "Autosave:", "Heart protection", "Damage taken", "No-clip flight",
         "Movement speed", "Switch age", "Inventory", "Teleport", "Mark position", "Return to mark",
         "Free camera", "Set time"};
     for (int env = 0; env < 2; ++env) for (int enabled = 0; enabled < 2; ++enabled) {

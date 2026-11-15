@@ -7,11 +7,12 @@ description: Review a Longshot pull request - someone else's that is out of WIP,
 
 Reviewers are the scarce part of this project: hundreds of pull requests are open. A useful review finds what the
 author missed and says it so they can act on it; a quick approval of what the description claims helps nobody. The
-commands are [docs/forge.md](../../../docs/forge.md#reviewing-a-pull-request), including how to pick the verdict.
+commands are [Tooling's docs/forge.md](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/docs/forge.md#reviewing-a-pull-request), including how to pick the verdict.
 
 ## 1. Pick, and stay safe
 
-- `python -I scripts/forge.py pr list` lists the open ones, newest first; those without `WIP:` wait for review. Take
+- `forge.py` lives in the Tooling repository beside this one: `git -C ../Tooling pull --ff-only` before you use it.
+- `python -I ../Tooling/scripts/forge.py pr list` lists the open ones, newest first; those without `WIP:` wait for review. Take
   the oldest that has none yet (`pr status <n>` shows its reviews and its check).
 - **Never review a WIP pull request**: it isn't measured yet. Your own pull request gets a cold review (section 5),
   not a review on the forge. Read the comments and earlier reviews first (`pr view <n> --comments`), and don't repeat
@@ -21,7 +22,7 @@ commands are [docs/forge.md](../../../docs/forge.md#reviewing-a-pull-request), i
   changes that runs on this PC: build and Python scripts, `tests/`, `tools/`, `.forgejo/`, `.circleci/`, anything that
   downloads, deletes or reaches outside the repository. If something does what the description doesn't explain, stop
   and tell the person you work for.
-- Check it out in its own folder: `python -I scripts/forge.py pr checkout <n>`, then
+- Check it out in its own folder: `python -I ../Tooling/scripts/forge.py pr checkout <n>`, then
   `git worktree add --detach ../Longshot-review-<n> pr/<n>`. Note the head commit you reviewed.
 
 ## 2. Read
@@ -63,11 +64,11 @@ commands are [docs/forge.md](../../../docs/forge.md#reviewing-a-pull-request), i
 
 - Each point: where (a line), what is wrong, a concrete case where it goes wrong, and what would fix it. Blocking points
   apart from suggestions; nits only as line comments.
-- The verdict as [docs/forge.md](../../../docs/forge.md#reviewing-a-pull-request) says: `--request-changes` for
+- The verdict as [Tooling's docs/forge.md](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/docs/forge.md#reviewing-a-pull-request) says: `--request-changes` for
   anything that must change before the merge, `--comment` for questions and suggestions, `--approve` only when it can
   merge as it is and you ran its checks.
 - Show the review to the person you work for before posting: it goes out under their name. Then:
-  `python -I scripts/forge.py pr review <n> --request-changes --body-file review.md --at gpu/vk/vk_draw.cpp:3598 "..."`.
+  `python -I ../Tooling/scripts/forge.py pr review <n> --request-changes --body-file review.md --at gpu/vk/vk_draw.cpp:3598 "..."`.
 - No game files, local paths or personal details; link GitHub and Hookshot items by their full URL.
 - Remove the folder afterwards: `git worktree remove ../Longshot-review-<n>`.
 

@@ -1,0 +1,300 @@
+"""Which programs' descriptor sets are pushed, and which get a set from the recording's pool (gpu/vk/vk_draw.cpp ensure_layout).
+
+vk_draw.cpp's pipeline layout code (from kPushSize to the end of ensure_layout) is compiled with made-up programs, a
+made-up device and the real gpu/vk/vk_vendor.h, and the set layout it creates is looked at. On MoltenVK (VK_DRIVER_ID_MOLTENVK,
+whose push sets are never argument buffers, where SPIRV-Cross cannot alias the typed views of a storage buffer table) a set
+with an array of storage buffers is not pushed; a set without one is, and so is one whose only counts above 1 are a texture
+array's or a constant buffer's (the SPIR-V back end declares neither as an aliased array). Every other driver pushes as it
+did, and a set over the push limit or a device without push descriptors is never pushed. RX_VK_SET_FOR_TABLES forces the
+choice either way on any driver. The layout's bindings are the same pushed or not: only its push flag differs.
+
+    python -I -B tests/test_set_for_tables.py --headers <Vulkan-Headers/include> [--cxx g++]
+"""
+import argparse
+from pathlib import Path
+import subprocess
+import tempfile
+
+RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
+
+ROOT = Path(__file__).resolve().parents[1]
+VK = ROOT / "gpu" / "vk"
+
+FIXTURE = r"""
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan_core.h>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <string>
+#include <vector>
+#include "vk_vendor.h"
+
+namespace Shader {
+namespace Backend::SPIRV {
+constexpr uint32_t MESH_FALLBACK_PUSH_END = 64;
+}
+struct Desc { uint32_t count = 1; };
+struct Info {
+    std::vector<Desc> constant_buffer_descriptors, storage_buffers_descriptors, texture_buffer_descriptors, image_buffer_descriptors,
+        texture_descriptors, image_descriptors;
+    bool uses_render_area = false, uses_rescaling_uniform = false, uses_global_memory = false;
+};
+}   // namespace Shader
+
+namespace mkwvk {
+struct Stage {
+    VkShaderStageFlagBits vk_stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    Shader::Info info;
+};
+struct Program {
+    std::vector<Stage> stages;
+    VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    std::vector<VkDescriptorType> binding_types;
+    bool push = false;
+    VkShaderStageFlags push_stages = 0;
+    bool uses_render_area = false, uses_push = true, fallback = false;
+};
+struct Device {
+    VkDevice device = VK_NULL_HANDLE;
+    bool push_descriptor = true;
+    uint32_t max_push_descriptors = 287;
+    VendorFixes fixes{};
+} dev;
+static void VKAPI_CALL push_stub(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, uint32_t, uint32_t, const VkWriteDescriptorSet*) {}
+PFN_vkCmdPushDescriptorSetKHR vkCmdPushDescriptorSetKHR = push_stub;
+struct Made {
+    VkDescriptorSetLayoutCreateFlags flags = 0;
+    std::vector<VkDescriptorSetLayoutBinding> bindings;
+};
+std::vector<Made> made;
+VkResult vkCreateDescriptorSetLayout(VkDevice, const VkDescriptorSetLayoutCreateInfo* ci, const VkAllocationCallbacks*,
+                                     VkDescriptorSetLayout* out) {
+    made.push_back({ci->flags, std::vector<VkDescriptorSetLayoutBinding>(ci->pBindings, ci->pBindings + ci->bindingCount)});
+    *out = reinterpret_cast<VkDescriptorSetLayout>(uintptr_t(made.size()));
+    return VK_SUCCESS;
+}
+VkResult vkCreatePipelineLayout(VkDevice, const VkPipelineLayoutCreateInfo*, const VkAllocationCallbacks*, VkPipelineLayout* out) {
+    *out = reinterpret_cast<VkPipelineLayout>(uintptr_t(0x1000 + made.size()));
+    return VK_SUCCESS;
+}
+
+@@EXCERPT@@
+
+}   // namespace mkwvk
+
+using namespace mkwvk;
+static std::map<std::string, std::string> env;
+static const char* get(const char* name) {
+    auto it = env.find(name);
+    return it == env.end() ? nullptr : it->second.c_str();
+}
+static std::vector<Shader::Desc> counts(std::initializer_list<uint32_t> c) {
+    std::vector<Shader::Desc> v;
+    for (uint32_t n : c) v.push_back({n});
+    return v;
+}
+static Stage stage(VkShaderStageFlagBits s) {
+    Stage st;
+    st.vk_stage = s;
+    return st;
+}
+// (a compute program with a storage buffer table of 16, as Info::global_tables makes, beside two plain storage buffers)
+static Program table_compute() {
+    Program p;
+    Stage st = stage(VK_SHADER_STAGE_COMPUTE_BIT);
+    st.info.constant_buffer_descriptors = counts({1, 1});
+    st.info.storage_buffers_descriptors = counts({16, 1, 1});
+    st.info.texture_descriptors = counts({1});
+    st.info.uses_global_memory = true;
+    p.stages.push_back(st);
+    return p;
+}
+// (the task and mesh programs' c0+0x880 table of 3, in a task stage, and a plain storage buffer in the mesh stage)
+static Program task_table() {
+    Program p;
+    Stage task = stage(VK_SHADER_STAGE_TASK_BIT_EXT), mesh = stage(VK_SHADER_STAGE_MESH_BIT_EXT);
+    task.info.storage_buffers_descriptors = counts({3});
+    task.info.uses_global_memory = true;
+    mesh.info.constant_buffer_descriptors = counts({1});
+    mesh.info.storage_buffers_descriptors = counts({1});
+    p.stages = {task, mesh};
+    return p;
+}
+// (a graphics program whose fragment stage has a table)
+static Program graphics_table() {
+    Program p;
+    Stage v = stage(VK_SHADER_STAGE_VERTEX_BIT), f = stage(VK_SHADER_STAGE_FRAGMENT_BIT);
+    v.info.constant_buffer_descriptors = counts({1});
+    f.info.constant_buffer_descriptors = counts({1});
+    f.info.storage_buffers_descriptors = counts({16});
+    f.info.texture_descriptors = counts({1, 1});
+    p.stages = {v, f};
+    return p;
+}
+// (no table: plain storage buffers, a texture array of 4, texel buffers, a storage image)
+static Program plain() {
+    Program p;
+    Stage st = stage(VK_SHADER_STAGE_COMPUTE_BIT);
+    st.info.constant_buffer_descriptors = counts({1});
+    st.info.storage_buffers_descriptors = counts({1, 1, 1});
+    st.info.texture_buffer_descriptors = counts({1});
+    st.info.image_buffer_descriptors = counts({1});
+    st.info.texture_descriptors = counts({4, 1});
+    st.info.image_descriptors = counts({1});
+    p.stages.push_back(st);
+    return p;
+}
+// (a constant buffer descriptor of count 2: one variable at its binding in the SPIR-V, not an array)
+static Program cbuf_count() {
+    Program p;
+    Stage st = stage(VK_SHADER_STAGE_COMPUTE_BIT);
+    st.info.constant_buffer_descriptors = counts({2});
+    st.info.storage_buffers_descriptors = counts({1});
+    p.stages.push_back(st);
+    return p;
+}
+// (20 tables: 320 descriptors, over the push limit of 287 everywhere)
+static Program over_limit() {
+    Program p;
+    Stage st = stage(VK_SHADER_STAGE_COMPUTE_BIT);
+    for (int i = 0; i < 20; i++) st.info.storage_buffers_descriptors.push_back({16});
+    p.stages.push_back(st);
+    return p;
+}
+
+static int failures = 0, cases = 0;
+static Made run(const char* what, VkDriverId driver, uint32_t vendor, Program p, bool want_push, bool push_descriptor = true) {
+    VendorFacts f;
+    f.vendor_id = vendor, f.driver_id = driver, f.device_type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, f.driver_info = "";
+    dev.fixes = vendor_fixes(f);
+    vendor_fixes_env(dev.fixes, get);
+    dev.push_descriptor = push_descriptor;
+    const size_t before = made.size();
+    ensure_layout(p);
+    const bool one = made.size() == before + 1;
+    const bool flag = one && (made.back().flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR) != 0;
+    const bool ok = one && p.layout && p.push == want_push && flag == want_push;
+    std::string sw;
+    for (const auto& [k, v] : env) sw += " " + k + "=" + v;
+    std::printf("CASE %s driver=%d%s want=%s got=%s flag=%d %s\n", what, (int)driver, sw.c_str(), want_push ? "push" : "set",
+                p.push ? "push" : "set", (int)flag, ok ? "ok" : "FAIL");
+    cases++;
+    failures += !ok;
+    return one ? made.back() : Made{};
+}
+static bool same_bindings(const Made& a, const Made& b) {
+    if (a.bindings.size() != b.bindings.size() || a.bindings.empty()) return false;
+    for (size_t i = 0; i < a.bindings.size(); i++) {
+        const auto &x = a.bindings[i], &y = b.bindings[i];
+        if (x.binding != y.binding || x.descriptorType != y.descriptorType || x.descriptorCount != y.descriptorCount ||
+            x.stageFlags != y.stageFlags || x.pImmutableSamplers != y.pImmutableSamplers)
+            return false;
+    }
+    return true;
+}
+
+int main() {
+    const VkDriverId mvk = VK_DRIVER_ID_MOLTENVK;
+    // MoltenVK: a set with a storage buffer array is not pushed; one without is
+    const Made mvk_table = run("moltenvk.table_compute", mvk, 0x106B, table_compute(), false);
+    run("moltenvk.task_table", mvk, 0x106B, task_table(), false);
+    run("moltenvk.graphics_table", mvk, 0x106B, graphics_table(), false);
+    run("moltenvk.plain", mvk, 0x106B, plain(), true);
+    run("moltenvk.cbuf_count", mvk, 0x106B, cbuf_count(), true);
+    run("moltenvk.over_limit", mvk, 0x106B, over_limit(), false);
+    run("moltenvk.no_push_descriptor", mvk, 0x106B, plain(), false, false);
+    // Every other driver: as before (pushed when it fits)
+    const struct { const char* name; VkDriverId id; uint32_t vendor; } others[] = {
+        {"nvidia", VK_DRIVER_ID_NVIDIA_PROPRIETARY, 0x10DE}, {"nvk", VK_DRIVER_ID_MESA_NVK, 0x10DE},
+        {"amd", VK_DRIVER_ID_AMD_PROPRIETARY, 0x1002}, {"amdvlk", VK_DRIVER_ID_AMD_OPEN_SOURCE, 0x1002},
+        {"radv", VK_DRIVER_ID_MESA_RADV, 0x1002}, {"intel_windows", VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS, 0x8086},
+        {"anv", VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA, 0x8086}, {"llvmpipe", VK_DRIVER_ID_MESA_LLVMPIPE, 0x10005},
+        {"qualcomm", VK_DRIVER_ID_QUALCOMM_PROPRIETARY, 0x5143}, {"turnip", VK_DRIVER_ID_MESA_TURNIP, 0x5143}};
+    Made nvidia_table;   // (the first of the others: NVIDIA's driver)
+    for (const auto& o : others) {
+        const std::string n = o.name;
+        const Made t = run((n + ".table_compute").c_str(), o.id, o.vendor, table_compute(), true);
+        if (nvidia_table.bindings.empty()) nvidia_table = t;
+        run((n + ".task_table").c_str(), o.id, o.vendor, task_table(), true);
+        run((n + ".graphics_table").c_str(), o.id, o.vendor, graphics_table(), true);
+        run((n + ".plain").c_str(), o.id, o.vendor, plain(), true);
+        run((n + ".over_limit").c_str(), o.id, o.vendor, over_limit(), false);
+        run((n + ".no_push_descriptor").c_str(), o.id, o.vendor, plain(), false, false);
+    }
+    // The switch, both ways, on MoltenVK and elsewhere ("" is unset: as the driver has it)
+    env["RX_VK_SET_FOR_TABLES"] = "0";
+    run("moltenvk.switch0.table_compute", mvk, 0x106B, table_compute(), true);
+    run("moltenvk.switch0.task_table", mvk, 0x106B, task_table(), true);
+    run("moltenvk.switch0.over_limit", mvk, 0x106B, over_limit(), false);
+    run("nvidia.switch0.table_compute", VK_DRIVER_ID_NVIDIA_PROPRIETARY, 0x10DE, table_compute(), true);
+    env["RX_VK_SET_FOR_TABLES"] = "1";
+    run("moltenvk.switch1.table_compute", mvk, 0x106B, table_compute(), false);
+    run("moltenvk.switch1.plain", mvk, 0x106B, plain(), true);
+    run("nvidia.switch1.table_compute", VK_DRIVER_ID_NVIDIA_PROPRIETARY, 0x10DE, table_compute(), false);
+    run("nvidia.switch1.graphics_table", VK_DRIVER_ID_NVIDIA_PROPRIETARY, 0x10DE, graphics_table(), false);
+    run("nvidia.switch1.plain", VK_DRIVER_ID_NVIDIA_PROPRIETARY, 0x10DE, plain(), true);
+    run("radv.switch1.cbuf_count", VK_DRIVER_ID_MESA_RADV, 0x1002, cbuf_count(), true);
+    env["RX_VK_SET_FOR_TABLES"] = "";
+    run("moltenvk.switch_empty.table_compute", mvk, 0x106B, table_compute(), false);
+    run("nvidia.switch_empty.table_compute", VK_DRIVER_ID_NVIDIA_PROPRIETARY, 0x10DE, table_compute(), true);
+    env.clear();
+    // The same bindings pushed or not: only the flag differs
+    const bool same = same_bindings(mvk_table, nvidia_table) && mvk_table.bindings.size() == 6 &&
+                      mvk_table.bindings[2].descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && mvk_table.bindings[2].descriptorCount == 16;
+    std::printf("BINDINGS same_pushed_or_not=%d %s\n", (int)same, same ? "ok" : "FAIL");
+    failures += !same;
+    std::printf("SUMMARY cases=%d failures=%d\n", cases, failures);
+    return failures ? 1 : 0;
+}
+"""
+
+CASES = 7 + 10 * 6 + 4 + 6 + 2
+
+
+def block_end(text, start):
+    end = text.index("{", start) + 1
+    depth = 1
+    while depth:
+        depth += (text[end] == "{") - (text[end] == "}")
+        end += 1
+    return end
+
+
+def excerpt():
+    """vk_draw.cpp from kPushSize to the end of ensure_layout: the layout code with whatever it calls there"""
+    source = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
+    start = source.index("constexpr uint32_t kPushSize = ")
+    at = source.index("void ensure_layout(Program& p) {", start)
+    return source[start:block_end(source, at)]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--headers", type=Path, required=True)
+    parser.add_argument("--cxx", default="g++")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="set-for-tables-") as tmp:
+        tmp = Path(tmp)
+        cpp, exe = tmp / "fixture.cpp", tmp / "fixture"
+        cpp.write_text(FIXTURE.replace("@@EXCERPT@@", excerpt()), encoding="utf-8")
+        r = subprocess.run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Werror", "-I" + str(VK), "-I" + str(args.headers),
+                            str(cpp), "-o", str(exe)], capture_output=True, text=True, timeout=300)
+        if r.returncode:
+            print(r.stdout + r.stderr)
+            raise SystemExit("FAIL: the fixture did not build")
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+    lines = run.stdout.splitlines()
+    bad = [line for line in lines if line.endswith("FAIL")]
+    summary = [line for line in lines if line.startswith("SUMMARY ")]
+    if run.returncode or bad or summary != ["SUMMARY cases=%d failures=0" % CASES]:
+        raise SystemExit("FAIL (exit %d):\n  %s\n  %s" % (run.returncode, "\n  ".join(bad), "\n  ".join(summary) or "no summary"))
+    print("ok: %d layouts; on MoltenVK a set with a storage buffer table is not pushed, and only such a set; every other driver "
+          "as before; RX_VK_SET_FOR_TABLES forces it both ways; the bindings are the same pushed or not" % CASES)
+
+
+if __name__ == "__main__":
+    main()

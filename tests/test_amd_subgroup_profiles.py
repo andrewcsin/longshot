@@ -111,6 +111,14 @@ int main(int argc, char** argv) {
     assert(profile().bound_scope_nesting == (dev.driver_id == VK_DRIVER_ID_MOLTENVK));
     assert(profile_pinned().bound_scope_nesting == profile().bound_scope_nesting);
     assert(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT).bound_scope_nesting == profile().bound_scope_nesting);
+    // (SubgroupVertex: one-lane warps in the stages Metal runs as vertex functions, VertexA and VertexB, tessellation evaluation
+    // and geometry, on MoltenVK only; every other driver keeps every stage whatever it lists, and every stage's profile has it)
+    const uint32_t vertex_functions = 1u << uint32_t(Stage::VertexA) | 1u << uint32_t(Stage::VertexB) |
+                                      1u << uint32_t(Stage::TessellationEval) | 1u << uint32_t(Stage::Geometry);
+    assert(profile().supported_subgroup_stages ==
+           (dev.driver_id == VK_DRIVER_ID_MOLTENVK ? VK_SHADER_STAGE_ALL & ~vertex_functions : VK_SHADER_STAGE_ALL));
+    assert(profile_pinned().supported_subgroup_stages == profile().supported_subgroup_stages);
+    assert(profile_graphics(VK_SHADER_STAGE_VERTEX_BIT).supported_subgroup_stages == profile().supported_subgroup_stages);
     assert(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT).bound_forwarded_depth == profile().bound_forwarded_depth);
     check(profile_graphics(VK_SHADER_STAGE_VERTEX_BIT), number(6));
     check(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT), number(7));

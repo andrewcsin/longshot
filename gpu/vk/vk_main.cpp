@@ -966,6 +966,7 @@ bool create_device() {
         dev.float_controls = fc;
         dev.subgroup_max = sc.maxSubgroupSize > sg.subgroupSize ? sc.maxSubgroupSize : sg.subgroupSize;
         dev.driver_id = drv.driverID;
+        dev.subgroup_stages = sg.supportedStages;
         // (RADV on GCN 1-4, GFX6-8: no 16-bit shader inputs and outputs there, which RADV has from GFX9 (packed 16-bit math) on.
         // Its compiler cannot build the biggest mesh fallback programs: fallback_size_policy.h)
         dev.radv_gcn = drv.driverID == VK_DRIVER_ID_MESA_RADV && !f11.storageInputOutput16;
@@ -977,6 +978,10 @@ bool create_device() {
              dev.vk12.shaderBufferInt64Atomics);
         if (drv.driverID == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA && getenv("shader_spilling_rate"))
             logf("vk: Mesa's Intel compiler spills at rate %s (driconf shader_spilling_rate: 2 unless set)", getenv("shader_spilling_rate"));
+        // (longshot, SubgroupVertex) MoltenVK lists the stages Metal runs as kernels and fragment functions only: make_profile
+        // translates the others' warp operations as one-lane warps
+        if (drv.driverID == VK_DRIVER_ID_MOLTENVK && !(sg.supportedStages & VK_SHADER_STAGE_VERTEX_BIT))
+            logf("vk: subgroups on stages %#x only: the vertex stages' warp operations run as one-lane warps", (unsigned)sg.supportedStages);
     }
 #if defined(__APPLE__)
     if (const char* missing = darwin_required_feature(f12, f13)) {

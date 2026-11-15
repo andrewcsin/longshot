@@ -791,6 +791,20 @@ Shader::Profile make_profile() {
     // (longshot, CompileGaps) MoltenVK: no function's control flow nests deeper than Metal's compiler takes (msl_scope.h; in the
     // cache's stamp)
     p.bound_scope_nesting = dev.driver_id == VK_DRIVER_ID_MOLTENVK;
+    // (longshot, SubgroupVertex) MoltenVK: Metal has SIMD-group functions and lane ids in kernel and fragment functions only (MSL 4.1
+    // section 6.10; tables 5.2-5.5), MoltenVK lists only the stages it runs as those in subgroupSupportedStages (fragment, compute,
+    // tessellation control), and SPIRV-Cross refuses a lane id in a vertex function. A stage Metal runs as a vertex function (the
+    // vertex programs, tessellation evaluation, geometry) that the device does not list gets one-lane warps (emit_spirv_warp.cpp
+    // StageSupportsSubgroups; reports/2026-11-14-subgroup-vertex.md; in the cache's stamp). Task and mesh programs keep theirs:
+    // with no mesh shaders they are compute shaders (the mesh fallback)
+    if (dev.driver_id == VK_DRIVER_ID_MOLTENVK) {
+        const struct { VkShaderStageFlags vk; Shader::Stage stage; } vertex_functions[] = {
+            {VK_SHADER_STAGE_VERTEX_BIT, Shader::Stage::VertexA}, {VK_SHADER_STAGE_VERTEX_BIT, Shader::Stage::VertexB},
+            {VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, Shader::Stage::TessellationEval},
+            {VK_SHADER_STAGE_GEOMETRY_BIT, Shader::Stage::Geometry}};
+        for (const auto& f : vertex_functions)
+            if (!(dev.subgroup_stages & f.vk)) p.supported_subgroup_stages &= ~(1u << static_cast<uint32_t>(f.stage));
+    }
     p.min_ssbo_alignment = storage_binding_align();   // (at least 16: vk_internal.h)
     return p;
 }
@@ -1818,6 +1832,12 @@ uint64_t translator_stamp() {
     if (profile().bound_scope_nesting) {
         const uint32_t msl_scope = 0x6d736c62u;   // ("mslb")
         add(&msl_scope, sizeof msl_scope);
+    }
+    // (longshot, SubgroupVertex) and the stages translated with one-lane warps (make_profile: MoltenVK's vertex stages): only then,
+    // as the f16 word, so that other GPUs keep their caches
+    if (profile().supported_subgroup_stages != VK_SHADER_STAGE_ALL) {
+        const uint32_t one_lane[] = {0x73677631u, profile().supported_subgroup_stages};   // ("sgv1", and the stages with subgroups)
+        add(one_lane, sizeof one_lane);
     }
     // (RX_VK_GP_, not RX_VK_GP: that took RX_VK_GPL with it, which changes no translation, and switching the stage libraries on
     // threw the whole program cache away. What the libraries are good for is the prepare's second stamp, vk_draw.cpp warmed_stamp)

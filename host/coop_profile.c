@@ -158,19 +158,21 @@ static int io(const char *p, int write, int create, uint32_t off, void *buf, siz
 /* A bounded, sorted inventory makes the checkpoint digest independent of directory
    enumeration order. Only local names enter it; no remote name is ever accepted. */
 typedef struct { char rel[256]; uint32_t size; } Entry;
-typedef struct { Entry e[4096]; unsigned n; uint64_t bytes; } Inventory;
+typedef struct { Entry e[4096]; unsigned n; uint64_t bytes; const char *why; } Inventory;
+/* What a refusal says to the player (the Co-op tab's save note): the first reason found, kept in the inventory, so the two presses never end in silence. */
+static int no(Inventory *v, const char *why) { if (!v->why) v->why = why; return 0; }
 static int inventory(Inventory *v, const char *base, const char *rel, unsigned depth) {
     char dir[COOP_PROFILE_PATH];
-    if (depth > 8 || !path(dir, base, rel) || !coop_profile_path_safe(dir) || kind(dir) != 2) return 0;
+    if (depth > 8 || !path(dir, base, rel) || !coop_profile_path_safe(dir) || kind(dir) != 2) return no(v, "a folder in the save is a link, too deep or too long");
 #ifdef _WIN32
     char pat[COOP_PROFILE_PATH];
-    if (!path(pat, dir, "*")) return 0;
+    if (!path(pat, dir, "*")) return no(v, "a folder in the save has too long a path");
     WIN32_FIND_DATAW data;
     HANDLE f = FindFirstFileW(W(pat), &data);
-    if (f == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
+    if (f == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND ? 1 : no(v, "the save folder cannot be read");
 #else
     DIR *f = opendir(dir);
-    if (!f) return 0;
+    if (!f) return no(v, "the save folder cannot be read");
     struct dirent *data;
 #endif
     int ok = 1;
@@ -178,39 +180,40 @@ static int inventory(Inventory *v, const char *base, const char *rel, unsigned d
         char name[256];
         uint64_t size = 0;
 #ifdef _WIN32
-        if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, data.cFileName, -1, name, sizeof name, NULL, NULL)) { ok = 0; break; }
+        if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, data.cFileName, -1, name, sizeof name, NULL, NULL)) { ok = no(v, "a file name in the save cannot be copied"); break; }
         size = (uint64_t)data.nFileSizeHigh << 32 | data.nFileSizeLow;
 #else
         errno = 0;
         data = readdir(f);
-        if (!data) { if (errno) ok = 0; break; }
-        if (snprintf(name, sizeof name, "%s", data->d_name) >= (int)sizeof name) { ok = 0; break; }
+        if (!data) { if (errno) ok = no(v, "the save folder cannot be read"); break; }
+        if (snprintf(name, sizeof name, "%s", data->d_name) >= (int)sizeof name) { ok = no(v, "a file name in the save cannot be copied"); break; }
 #endif
         if (strcmp(name, ".") && strcmp(name, "..")) {
             char next[256], full[COOP_PROFILE_PATH];
-            if (strchr(name, '\\') || strchr(name, ':') || snprintf(next, sizeof next, "%s%s%s", rel, *rel ? "/" : "", name) >= (int)sizeof next || !path(full, base, next)) { ok = 0; break; }
+            if (strchr(name, '\\') || strchr(name, ':') || snprintf(next, sizeof next, "%s%s%s", rel, *rel ? "/" : "", name) >= (int)sizeof next || !path(full, base, next)) { ok = no(v, "a file name in the save cannot be copied"); break; }
             int k = kind(full);
             if (k == 2) {
-                if (v->n == 4096) ok = 0;
+                if (v->n == 4096) ok = no(v, "the save has more than 4096 files");
                 else {
                     Entry *e = &v->e[v->n++]; strcpy(e->rel, next); e->size = UINT32_MAX;
                     ok = inventory(v, base, next, depth + 1);
                 }
             }
-            else if (k != 1) ok = 0;
+            else if (k != 1) ok = no(v, "a link, junction or file with two names is in the save");
             else {
 #ifndef _WIN32
                 struct stat st;
-                if (lstat(full, &st) || st.st_size < 0) { ok = 0; break; }
+                if (lstat(full, &st) || st.st_size < 0) { ok = no(v, "a file in the save cannot be read"); break; }
                 size = (uint64_t)st.st_size;
 #endif
-                if (v->n == 4096 || size > COOP_PROFILE_BYTES || v->bytes + size > COOP_PROFILE_BYTES) ok = 0;
+                if (v->n == 4096) ok = no(v, "the save has more than 4096 files");
+                else if (size > COOP_PROFILE_BYTES || v->bytes + size > COOP_PROFILE_BYTES) ok = no(v, "the save is over 64 MiB");
                 else { Entry *e = &v->e[v->n++]; strcpy(e->rel, next); e->size = (uint32_t)size; v->bytes += size; }
             }
             if (!ok) break;
         }
 #ifdef _WIN32
-        if (!FindNextFileW(f, &data)) { if (GetLastError() != ERROR_NO_MORE_FILES) ok = 0; break; }
+        if (!FindNextFileW(f, &data)) { if (GetLastError() != ERROR_NO_MORE_FILES) ok = no(v, "the save folder cannot be read"); break; }
 #endif
     }
 #ifdef _WIN32
@@ -266,10 +269,12 @@ static int tree(const char *src, const char *dst, uint8_t digest[32]) {
 static int store_ready(void) {
     return store[0] && coop_profile_path_safe(store) && (kind(store) == 2 || mkdir_one(store));
 }
-static int quota(uint64_t extra) {
+/* NULL when `extra` more bytes and one more copy fit among the kept copies; else what to tell the player. */
+static const char *quota(uint64_t extra) {
     /* Includes abandoned partials: disk pressure never silently deletes a copy. */
     Inventory *v = calloc(1, sizeof *v);
-    if (!v) return 0;
+    if (!v) return "there is no memory to look at the kept copies";
+    const char *why = NULL;
     int ok = inventory(v, store, "", 0);
     unsigned count = 0;
     char prior[33] = "";
@@ -277,9 +282,11 @@ static int quota(uint64_t extra) {
     for (unsigned i = 0; i < v->n; i++) if (strlen(v->e[i].rel) >= 32 && (v->e[i].rel[32] == '/' || !v->e[i].rel[32]) && strncmp(prior, v->e[i].rel, 32)) {
         memcpy(prior, v->e[i].rel, 32); prior[32] = 0; count++;
     }
-    ok = ok && count < COOP_PROFILE_LIMIT && v->bytes + extra <= COOP_PROFILE_BYTES;
+    if (!ok) why = "coop-sessions holds something it cannot read";
+    else if (count >= COOP_PROFILE_LIMIT) why = "16 copies are already kept; remove one in coop-sessions";
+    else if (v->bytes + extra > COOP_PROFILE_BYTES) why = "the kept copies would use more than 64 MiB";
     free(v);
-    return ok;
+    return why;
 }
 const char *coop_profile_root(void) { return selected_root[0] ? selected_root : normal_root; }
 int coop_profile_active(void) { return active_id[0] != 0; }
@@ -313,15 +320,26 @@ int coop_profile_init(const char *normal, const char *token) {
     return 1;
 }
 
+/* A copy that is not started tells the player why (the Co-op tab shows the note, one line of about 70 characters: the reason comes first and the
+   whole note is kept short): a refusal is never silent. */
+static int refuse(const char *why) {
+    snprintf(note, sizeof note, "Copy refused: %s.", why);
+    return 0;
+}
 static int prepare_copy(void) {
-    if (coop_profile_active() || pending[0] || !store_ready()) return 0;
+    if (coop_profile_active() || pending[0]) return 0;
+    if (!store_ready()) return refuse("coop-sessions cannot be made or is not a plain folder");
     char id[33], dir[COOP_PROFILE_PATH], src[COOP_PROFILE_PATH], original[COOP_PROFILE_PATH], user[COOP_PROFILE_PATH], dst[COOP_PROFILE_PATH], req[COOP_PROFILE_PATH];
     uint8_t digest[32], verify[32];
     Inventory *v = calloc(1, sizeof *v);
-    if (!v) return 0;
-    int room = path(src, normal_root, "save") && inventory(v, src, "", 0) && quota(v->bytes * 2 + 32);
+    if (!v) return refuse("there is no memory to look at the save");
+    const char *why = NULL;
+    if (!path(src, normal_root, "save")) why = "the save folder's path is too long";
+    else if (kind(src) == 0) why = "there is no saved game yet; save in the game first";
+    else if (!inventory(v, src, "", 0)) why = v->why ? v->why : "the save folder cannot be read";
+    else why = quota(v->bytes * 2 + 32);
     free(v);
-    if (!room) return 0;
+    if (why) return refuse(why);
     if (!random_id(id) || !path(dir, store, id) || !path(src, normal_root, "save") || !path(original, dir, "original") ||
         !path(user, dir, "user") || !path(dst, user, "save") || !path(req, dir, "restart.ticket") ||
         !coop_profile_path_safe(src) || kind(src) != 2 || !mkdir_one(dir) || !mkdir_one(original) ||
@@ -360,7 +378,7 @@ static int transfer_path(char out[COOP_PROFILE_PATH], const char *id, const char
 }
 static int stage_copy(char id[33]) {
     char dir[COOP_PROFILE_PATH], p[COOP_PROFILE_PATH];
-    if (!store_ready() || !quota(1048576) || !random_id(id) || !path(dir, store, id) || !mkdir_one(dir) ||
+    if (!store_ready() || quota(1048576) || !random_id(id) || !path(dir, store, id) || !mkdir_one(dir) ||
         !transfer_path(p, id, ".partial") || !mkdir_one(p)) return 0;
     uint8_t zero = 0;
     /* Reserve the maximum package in quota accounting before releasing the lock.

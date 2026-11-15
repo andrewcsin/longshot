@@ -326,8 +326,8 @@ static ma::Calls fake_calls() {
         saves_in_job += in_job;
         Archive* a = static_cast<Archive*>(archive);
         const std::string staged = a->staging;
-        a->staging.clear();   // (the save hands the writer to the compiler service: the archive forgets it)
-        if (fail_saves > 0) {   // (the service deletes the writer's folder when it fails, MTLGPUArchiverDeleteWithId)
+        a->staging.clear();   // (made-up Metal: after a save the archive names a new staging folder)
+        if (fail_saves > 0) {   // (made-up Metal: a failed save leaves no staging folder; the saver copes either way)
             fail_saves--, failed_saves++;
             if (!staged.empty()) erase_tree(staged);
             files[path] = "partial";
@@ -408,7 +408,7 @@ static ma::Calls fake_calls() {
         if (stage_mode == 1) { *why = "made-up: no getArchiveIDWithError:"; return std::string(); }
         if (stage_mode == 2) return std::string("/elsewhere/gpuarchiver-9");
         Archive* a = static_cast<Archive*>(archive);
-        if (a->staging.empty()) {   // (getArchiveIDWithErrorInternal: made now, the one its adds stage in)
+        if (a->staging.empty()) {   // (made now, the one its adds stage in)
             a->staging = kArchiver + "/gpuarchiver-" + std::to_string(next_staging++);
             dirs.insert(a->staging);
             files[a->staging + "/PersistentState"] = "pspsps";

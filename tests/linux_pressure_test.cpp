@@ -143,7 +143,7 @@ size_t ZSTD_decompress(void* dst, size_t dst_cap, const void* src, size_t src_si
 }
 bool ZSTD_isError(size_t code) { return code == ~size_t{0}; }
 
-VkShaderModule make_module(const std::vector<uint32_t>& spirv) {
+VkShaderModule make_module(const std::vector<uint32_t>& spirv, uint64_t /*program*/ = 0, bool* /*busy*/ = nullptr) {
     ++make_module_calls;
     if (fail_make_module || spirv.empty()) return VK_NULL_HANDLE;
     const VkShaderModule h = ++next_module_id;

@@ -128,6 +128,13 @@ void coop_view_get(CoopView *v) { *v = view_now; }
 int hos_oot_coop_offer(CoopOffer *o) { *o = offer_now; return 1; }
 int hos_oot_coop_presentation(CoopRules *r, uint32_t *m) { *r = offer_now.rules; *m = members_now; return 1; }
 int hos_oot_coop_kit_ready(uint32_t offer, uint32_t epoch) { (void)offer; (void)epoch; return kit_ok; }
+static unsigned queue_traces;
+void oot_coop_kit_queue_trace(Ctx *c) { (void)c; queue_traces++; }
+static unsigned token_calls, accept_calls;
+static int token_ok = 1, accept_ok = 1;
+static char token_text[64] = "stamp-1";
+int hos_oot_coop_kit_token(char *out, size_t cap) { token_calls++; if (!token_ok) return 0; snprintf(out, cap, "%s", token_text); return 1; }
+int hos_oot_coop_kit_accept(const char *stamp, uint32_t token) { accept_calls++; CHECK(token == offer_now.token && !strcmp(stamp, token_text)); return accept_ok; }
 int hos_oot_coop_duel_generations(uint64_t *s, uint64_t *a, uint64_t *k) { *s = gens[0]; *a = gens[1]; *k = gens[2]; return gens[0] && gens[2]; }
 int hos_oot_coop_playing(void) { return playing; }
 int hos_oot_coop_players_shown(int id, CoopPos *out, uint64_t *age) { (void)id; if (!peer_shown) return 0; *out = peer_pose; *age = peer_age; return 1; }
@@ -311,7 +318,8 @@ static void refusals(void) {
     tick(300); CHECK(!D.pvp.has);                                    /* no request: nothing begins on its own */
     hos_oot_coop_pvp_request(); terms_available = 0; D.terms_ok = 0; D.slow_at = 0; tick(30); CHECK(saw("duel terms are not available") && !place_calls);
     terms_available = 1; power_known = 0; D.slow_at = 0; hos_oot_coop_pvp_request(); tick(300); CHECK(saw("swing your sword once") && !place_calls);
-    power_known = 1; power_owner = 777; hos_oot_coop_pvp_request(); tick(30); CHECK(saw("swing your sword once") && !place_calls);   /* another actor's swing is not this Link's */
+    power_known = 1; power_owner = 777; power_at = 6; hos_oot_coop_pvp_request(); tick(30);   /* a new sample, read from another actor */
+    CHECK(saw("swing your sword once") && !place_calls && saw("read from actor 777, which is neither this Link ("));   /* another actor's swing is not this Link's */
     power_owner = 100; shield_held = 1; w64(SHIELD + 0x270, 0); hos_oot_coop_pvp_request(); tick(30);
     CHECK(saw("shield or invulnerability reading is not available") && !place_calls); w64(SHIELD + 0x270, SHIELD_COMPS);
     warp_event = 1; hos_oot_coop_pvp_request(); tick(30); CHECK(saw("Link cannot be placed now") && !place_calls); warp_event = 0;
@@ -391,12 +399,35 @@ static void arena_and_cancel(void) {
     send_result = COOP_EVENT_QUEUED; run(90); CHECK(!D.retry_n && sent_n >= 1);
     puts("PASS: leaving the arena, a cancel and an open menu interrupt; a message that could not be queued is retried");
 }
+static void kit_consent(void) {
+    token_ok = accept_ok = 1; strcpy(token_text, "stamp-1");
+    reset_adapter(); token_calls = accept_calls = 0; run(1000);
+    CHECK(accept_calls == 1 && saw("consent was taken for the copy"));                  /* once, not every quarter second */
+    strcpy(token_text, "stamp-2"); run(1000); CHECK(accept_calls == 2);                  /* a new stamp (another save load) is a new consent */
+    reset_adapter(); token_calls = accept_calls = 0; temporary_now = 0; run(1000); CHECK(!accept_calls && !token_calls);   /* a normal save: never */
+    reset_adapter(); token_calls = accept_calls = 0; offer_now.presence_accepted = 0; run(1000); CHECK(!accept_calls && !token_calls);   /* see-and-talk not accepted */
+    reset_adapter(); token_calls = accept_calls = 0; token_ok = 0; run(1000); CHECK(token_calls >= 3 && !accept_calls);   /* no stamp yet: asked again */
+    token_ok = 1; run(500); CHECK(accept_calls == 1);
+    reset_adapter(); token_calls = accept_calls = 0; accept_ok = 0; run(1000); CHECK(accept_calls >= 3 && !saw("consent was taken"));   /* refused: tried again */
+    accept_ok = 1; run(500); CHECK(saw("consent was taken for the copy"));
+    puts("PASS: the native switch takes the readback-only kit's consent once per stamp, only on an accepted temporary copy, and retries a refusal");
+}
+static void queue_trace(void) {
+    unsetenv("HOS_COOP_PVP_TRACE");
+    reset_adapter(); queue_traces = 0; run(5000); CHECK(!queue_traces);                    /* tracing off: the flag queue is never read */
+    setenv("HOS_COOP_PVP_TRACE", "1", 1);
+    reset_adapter(); queue_traces = 0; run(3500); CHECK(queue_traces >= 3 && queue_traces <= 4);   /* about once a second in a joined room */
+    run(150000); CHECK(queue_traces == QUEUE_TRACE_SAMPLES);                               /* and bounded */
+    reset_adapter(); queue_traces = 0; view_now.state = COOP_LEFT; run(5000); CHECK(!queue_traces);   /* no room, no sample */
+    unsetenv("HOS_COOP_PVP_TRACE");
+    puts("PASS: the kit queue trace is off without HOS_COOP_PVP_TRACE, about once a second in a room, and bounded");
+}
 int main(int argc, char **argv) {
     CHECK(argc == 2);
     if (!strcmp(argv[1], "off")) { off_and_unsupported(); }
     else {
         setenv("HOS_COOP_PVP_NATIVE", "1", 1);
-        switched_on(); native_reads(); refusals(); a_duel(); arena_and_cancel();
+        switched_on(); native_reads(); refusals(); a_duel(); arena_and_cancel(); queue_trace(); kit_consent();
     }
     printf("PASS: %u adapter fixture assertions (%s)\n", checks, argv[1]);
     return 0;

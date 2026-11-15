@@ -1542,9 +1542,16 @@ compile then fail behaviorally, including silent overflow, shared-capacity regre
 room hold a **sword duel** between its two players. Off, a Link update costs one cached atomic read and nothing else is
 registered. On, a duel still needs everything the diagnostic Ready above needs (signed mode 1, every signed term, both
 players accepted, both in a **temporary save copy**, the sword-practice kit verified, a private arena descriptor) plus the
-native proofs below. The game's own health, inventory, flags and saves are never written: there is no native death and the
+native proofs below. **With this switch the kit is verified by readback only**: the copy's own sword and shield (the
+Kokiri Sword and Deku Shield for a child arena, the Master Sword and Hylian Shield for an adult one) must already be owned
+and worn as live equipment actors, nothing is given, selected or queued, and so no separate kit consent press is needed
+(accepted see-and-talk presence on the copy is enough; a normal save never takes this path). The game's own health,
+inventory, flags and saves are never written: there is no native death and the
 copy keeps what it had. The only write into the game is a placement of Link at his own arena spawn (the Go-to-friend
-controller call, position only; facing stays the player's).
+controller call, position only; facing stays the player's). The ordinary kit (give and equip through the game's flag queue)
+is unchanged without the switch; in a real game its writer never saw the queue read quiet, so `HOS_COOP_PVP_TRACE=1` logs
+`coop: kit: trace rings ...` (capacity/pending of every typed container of the game-data manager, once a second for 90 s in a
+room), and the kit itself logs a few `coop: kit: trace queue/item ...` lines per setup (what its wait and the equipment links read).
 
 **Why not a native collider.** The other player's body is a passive menu-derived actor with no attack or target sensor, so the
 game's own collision never sees it, and its damage path would also take real native life. Every decision is therefore the

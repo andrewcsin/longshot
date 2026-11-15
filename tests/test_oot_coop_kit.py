@@ -38,6 +38,16 @@ def main():
         "off": ('|| !w->kit.version', '|| 0'),
         "queue": ('cap - n < OOT_KIT_QUEUE_HEADROOM', 'cap - n < 1u'),
         "queue-overfull": ('n > cap ||', ''),
+        "readback-owned": ('if (counts[n] != 1 || !kit_equipped(c, unit, &kit_items[first + n])) return 0;',
+                           'if ((void)counts, !kit_equipped(c, unit, &kit_items[first + n])) return 0;'),
+        "readback-worn": ('if (counts[n] != 1 || !kit_equipped(c, unit, &kit_items[first + n])) return 0;',
+                          'if ((void)c, (void)unit, counts[n] != 1) return 0;'),
+        "readback-branch": ('if (readback) return kit_readback(c, r, unit, first, counts);', 'if (0) return kit_readback(c, r, unit, first, counts);'),
+        "readback-support": ('(!readback && (!a64_lookup(0x828d4a70ULL) || !a64_lookup(0x80a9acd0ULL)))',
+                             '(!a64_lookup(0x828d4a70ULL) || !a64_lookup(0x80a9acd0ULL))'),
+        "readback-capacity": ('(!readback && kit_capacity(c, item->name) < 1)', 'kit_capacity(c, item->name) < 1'),
+        "readback-switch": ('const int readback = hos_oot_coop_pvp_enabled();', 'const int readback = 0; (void)hos_oot_coop_pvp_enabled;'),
+        "trace-due": ('return waited == 1 || waited == 10 || waited == 60 || waited == 150 || waited == 299;', 'return waited > 0;'),
     }
     with tempfile.TemporaryDirectory(prefix="coop-kit-") as temp:
         folder = Path(temp)

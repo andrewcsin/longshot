@@ -51,6 +51,8 @@ int hos_oot_coop_duel_generations(uint64_t *save, uint64_t *area, uint64_t *kit)
 int hos_oot_coop_kit_token(char *out, size_t cap);
 int hos_oot_coop_kit_accept(const char *stamp, uint32_t token);
 int oot_coop_kit_step(Ctx *c, OotCoopKitRun *run, const OotCoopKitWork *work);
+/* A log line with every typed container's pending-set ring (capacity/pending), read from Link's update (HOS_COOP_PVP_TRACE). */
+void oot_coop_kit_queue_trace(Ctx *c);
 extern volatile int hos_oot_coop_kit_active;
 void hos_oot_coop_kit_update(Ctx *c);
 

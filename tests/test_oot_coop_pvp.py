@@ -44,6 +44,14 @@ MUTATIONS = {
     "build-gate": ("D.known = !strcmp(hos_main_build_id, PVP_BUILD);", "D.known = 1;"),
     "cancel": ("coop_pvp_cancel(&D.pvp, &ctx, now);", "(void)ctx;"),
     "retry": ("if (D.retry_n) retry_sends(now);", "(void)retry_sends;"),
+    "queue-trace-gate": ("if (D.trace && D.view.state == COOP_JOINED &&", "if (D.view.state == COOP_JOINED &&"),
+    "queue-trace-room": ("D.trace && D.view.state == COOP_JOINED && D.queue_samples", "D.trace && D.queue_samples"),
+    "queue-trace-cap": ("D.queue_samples < QUEUE_TRACE_SAMPLES && now - D.queue_at", "now - D.queue_at"),
+    "queue-trace-rate": ("D.queue_samples < QUEUE_TRACE_SAMPLES && now - D.queue_at >= QUEUE_TRACE_MS", "D.queue_samples < QUEUE_TRACE_SAMPLES"),
+    "consent-presence": ("if (!coop_profile_active() || !D.offer.presence_accepted) return;", "if (!coop_profile_active()) return;"),
+    "consent-temporary": ("if (!coop_profile_active() || !D.offer.presence_accepted) return;", "if (!D.offer.presence_accepted) return;"),
+    "consent-record": ('snprintf(D.consent_stamp, sizeof D.consent_stamp, "%s", stamp);', "(void)0;"),
+    "consent-accept": ("if (!hos_oot_coop_kit_accept(stamp, D.offer.token)) return;", "(void)hos_oot_coop_kit_accept(stamp, D.offer.token);"),
 }
 
 

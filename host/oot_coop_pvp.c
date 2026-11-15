@@ -52,6 +52,7 @@ enum {
     PARTS_EQUIP_USER = 0x200, PARTS_EQUIPMENT = 472, PARTS_PLAYER = 856, PARTS_LIFE = 0x2b8,
     LIFE_INVULNERABLE_A = 7280, LIFE_INVULNERABLE_B = 7224, PLAYER_GUARD_BYTE = 50,
     SLOW_MS = 250, KIT_HOLD_MS = 600, SETTLE_MS = 300, PLACE_TIMEOUT_MS = 4000, RETRY_MS = 2000, HUD_MS = 250, TRACE_MS = 500,
+    QUEUE_TRACE_MS = 1000, QUEUE_TRACE_SAMPLES = 90,   /* HOS_COOP_PVP_TRACE: the game-data manager's pending-set rings, once a second in a room */
     SPAWN_TOLERANCE_MM = 750,
 };
 
@@ -79,7 +80,9 @@ static struct {
     /* sends that were not queued yet */
     struct { uint8_t bytes[COOP_DUEL_CONTROL_BYTES]; int member; uint64_t at; } retry[COOP_PVP_OUT];
     unsigned retry_n;
-    uint64_t hud_at, trace_at, power_logged;
+    uint64_t hud_at, trace_at, power_logged, queue_at;
+    unsigned queue_samples;
+    char consent_stamp[64];      /* the kit consent already taken: offer, epoch, room session and save load */
     unsigned hud_key[8];
     int hud_any;
 } D = {.lock = SRWLOCK_INIT, .update = SRWLOCK_INIT};
@@ -240,12 +243,25 @@ int hos_oot_coop_pvp_hud(char *out, size_t cap) {
     return has;
 }
 
+/* The kit is verified by readback only under this switch (host/oot_coop_kit.c): nothing is given or selected, so there is no
+   inventory change to consent to. The adapter takes the same consent the Co-op tab's two presses would give, once per offer, rules
+   epoch, room session and save load, as soon as the copy has accepted see-and-talk. A normal save never gets one. */
+static void take_kit_consent(void) {
+    char stamp[64];
+    if (!coop_profile_active() || !D.offer.presence_accepted) return;
+    if (!hos_oot_coop_kit_token(stamp, sizeof stamp) || !strcmp(stamp, D.consent_stamp)) return;
+    if (!hos_oot_coop_kit_accept(stamp, D.offer.token)) return;
+    snprintf(D.consent_stamp, sizeof D.consent_stamp, "%s", stamp);
+    hos_log("coop: kit: native duel switch: the kit is verified by readback only; its consent was taken for the copy (nothing is given or selected)");
+}
+
 /* ---- the slow reads: the room, the kit, the generations and the signed terms (every SLOW_MS, not every frame) */
 static void refresh(uint64_t now) {
     D.slow_at = now;
     coop_view_get(&D.view);
     memset(&D.offer, 0, sizeof D.offer);
     hos_oot_coop_offer(&D.offer);
+    take_kit_consent();
     CoopRules rules;
     uint32_t members = 0;
     D.members = hos_oot_coop_presentation(&rules, &members) && rules.epoch == D.offer.rules.epoch ? members : 0;
@@ -308,6 +324,10 @@ void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components) {
     if (!D.known) { ReleaseSRWLockExclusive(&D.update); return; }
     const uint64_t now = coop_now_ms();
     if (!D.slow_at || now - D.slow_at >= SLOW_MS) refresh(now);
+    if (D.trace && D.view.state == COOP_JOINED && D.queue_samples < QUEUE_TRACE_SAMPLES && now - D.queue_at >= QUEUE_TRACE_MS) {
+        D.queue_at = now, D.queue_samples++;
+        oot_coop_kit_queue_trace(c);   /* the native flag queue as Link's update sees it: why the r16 kit never read it quiet */
+    }
     AcquireSRWLockExclusive(&D.lock);
     const int busy = D.pvp.has || D.pvp.in_n || __atomic_load_n(&D.want_ready, __ATOMIC_ACQUIRE) || D.arm;
     ReleaseSRWLockExclusive(&D.lock);
@@ -324,10 +344,15 @@ void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components) {
     }
     uint32_t units = 0, owner = 0;
     uint64_t power_at = 0;
-    const int power = hos_oot_hits_pvp_power(&units, &owner, &power_at) && read && (owner == n.link_id || owner == n.sword_id);
+    const int have_power = hos_oot_hits_pvp_power(&units, &owner, &power_at);
+    const int power = have_power && read && (owner == n.link_id || owner == n.sword_id);
     if (power && power_at != D.power_logged) {
         D.power_logged = power_at;
         hos_log("coop: duel: native sword power read: %u quarter hearts a hit (owner actor %u)", units, owner);
+    } else if (have_power && read && !power && power_at != D.power_logged) {
+        D.power_logged = power_at;
+        hos_log("coop: duel: a native attack power was read from actor %u, which is neither this Link (%u) nor his held sword (%u): not used",
+                owner, n.link_id, n.sword_id);
     }
     const int peer_id = D.terms_ok ? D.terms.member[1 - D.self] : D.pvp.has ? D.pvp.duel.terms.member[1 - D.pvp.duel.context.self] : 0;
     CoopPos peer = {0};
@@ -435,8 +460,9 @@ void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components) {
     hud(now);
     if (D.trace && now - D.trace_at >= TRACE_MS) {
         D.trace_at = now;
-        hos_log("coop: duel: trace: link %.2f %.2f %.2f yaw %.0f guard %d invulnerable %d power %u | peer %s %.2f %.2f %.2f yaw %.0f %s %.1f age %llu | caps %x state %d",
+        hos_log("coop: duel: trace: link %.2f %.2f %.2f yaw %.0f guard %d invulnerable %d power %u (actors %u/%u) | peer %s %.2f %.2f %.2f yaw %.0f %s %.1f age %llu | caps %x state %d",
                 (double)n.pos[0], (double)n.pos[1], (double)n.pos[2], (double)n.yaw * 57.29578, n.guard, n.invulnerable, power ? units : 0,
+                n.link_id, n.sword_id,
                 peer_ok ? "shown" : "none", (double)peer.pos[0], (double)peer.pos[1], (double)peer.pos[2], (double)peer.yaw * 57.29578,
                 peer_ok && peer.nslots ? peer.slot[0].node : "-", peer_ok && peer.nslots ? (double)peer.slot[0].frame : 0.0,
                 (unsigned long long)age, ctx.capabilities, D.pvp.has ? D.pvp.duel.state : -1);

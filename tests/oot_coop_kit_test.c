@@ -13,7 +13,8 @@
 
 static unsigned char image[0x400000], heap[0x40000];
 static unsigned reads, gives, equips, capacity_calls, logs;
-static int active = 1, safe = 1, grant_status = 2, delayed, equip_fail, missing_fn;
+static int active = 1, safe = 1, grant_status = 2, delayed, equip_fail, missing_fn, missing_write, native_switch;
+int hos_oot_coop_pvp_enabled(void) { return native_switch; }   /* HOS_COOP_PVP_NATIVE: the kit verifies by readback only */
 static int stock[4], capacities[4];
 static char mount_path[1024], root_path[128], build[64] = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
 #define hos_main_build_id build
@@ -33,7 +34,19 @@ static uint64_t recomp_load64(Ctx *c, uint64_t p) { (void)c; return ld(p, 8); }
 static uint64_t recomp_load32(Ctx *c, uint64_t p) { (void)c; return ld(p, 4); }
 static void recomp_store64_sp(Ctx *c, uint64_t p, uint64_t v) { (void)c; st(p, v, 8); }
 static void recomp_store32_sp(Ctx *c, uint64_t p, uint64_t v) { (void)c; st(p, v, 4); }
-static void hos_log(const char *fmt, ...) { (void)fmt; logs++; }
+static char logtext[64][512];
+static void hos_log(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(logtext[logs % 64], sizeof logtext[0], fmt, ap);
+    va_end(ap);
+    logs++;
+}
+static unsigned log_has(const char *needle) {
+    unsigned n = 0;
+    for (unsigned i = 0; i < logs && i < 64; i++) n += strstr(logtext[i], needle) != NULL;
+    return n;
+}
 int coop_profile_active(void) { return active; }
 const char *coop_profile_root(void) { return root_path; }
 int coop_profile_path_safe(const char *path) { assert(path); return safe; }
@@ -77,6 +90,7 @@ static void equip_native(Ctx *c) {
 }
 static A64Fn a64_lookup(uint64_t fn) {
     if (missing_fn) return NULL;
+    if (missing_write && (fn == 0x828d4a70 || fn == 0x80a9acd0)) return NULL;
     return fn == 0x805b63e0 ? count_native : fn == 0x828d4a70 ? give_native :
            fn == 0x805b5cf0 ? capacity_native : fn == 0x80a9acd0 ? equip_native : NULL;
 }
@@ -87,7 +101,7 @@ static Ctx reset(unsigned age) {
     memset(image, 0, sizeof image); memset(heap, 0, sizeof heap);
     memset(stock, 0, sizeof stock);
     for (int i = 0; i < 4; i++) capacities[i] = 1;
-    active = safe = 1; grant_status = 2; delayed = equip_fail = missing_fn = 0;
+    active = safe = 1; grant_status = 2; delayed = equip_fail = missing_fn = missing_write = 0;
     gives = equips = reads = capacity_calls = logs = 0;
     strcpy(root_path, "/owned/coop-sessions/0123456789abcdef0123456789abcdef/user");
     snprintf(mount_path, sizeof mount_path, "%s/save/account", root_path);
@@ -188,6 +202,53 @@ int main(void) {
     assert(!oot_coop_kit_step(&c, &r, &w) && r.state == OOT_KIT_CANCELLED && gives == 1);
     c = reset(0); memset(&r, 0, sizeof r); w = work(0); w.kit.version = 0;
     assert(!oot_coop_kit_step(&c, &r, &w) && !reads && !gives && !equips && r.state == OOT_KIT_IDLE);
+    /* The native duel test switch verifies what the copy already wears and writes nothing (docs/coop.md): the flag queue need never
+       be quiet for it, so a queue that never drains (the real game's) cannot stop it. */
+    for (unsigned age = 0; age < 2; age++) {
+        native_switch = 1;
+        Ctx c = reset(age); OotCoopKitRun r = {0}; OotCoopKitWork w = work(age);
+        stock[2 * age] = stock[2 * age + 1] = 1; wear(2 * age); wear(2 * age + 1);
+        st(mgr + 0x008 + 0x38, 3, 4); st(mgr + 0x0c8 + 0x38, 1, 4); st(mgr + 0x608 + 0x38, 2, 4);   /* never quiet */
+        finish(&c, &r, &w);
+        assert(r.state == OOT_KIT_READY && !gives && !equips);
+        assert(r.result[2 * age] == OOT_KIT_ENTRY_EQUIPPED && r.result[2 * age + 1] == OOT_KIT_ENTRY_EQUIPPED);
+        assert(log_has("readback only") && log_has("sword practice ready"));
+        assert(oot_coop_kit_step(&c, &r, &w) == 1 && !gives && !equips);
+        stock[2 * age] = 0;   /* the sword leaves the pouch after setup */
+        assert(oot_coop_kit_step(&c, &r, &w) == 0 && r.state == OOT_KIT_REFUSED && !gives && !equips);
+        c = reset(age); memset(&r, 0, sizeof r); stock[2 * age] = stock[2 * age + 1] = 1; wear(2 * age);   /* the shield is owned, not worn */
+        for (int i = 0; i < OOT_KIT_WAIT_FRAMES + 2; i++) oot_coop_kit_step(&c, &r, &w);
+        assert(r.state == OOT_KIT_REFUSED && !gives && !equips && r.result[2 * age + 1] == OOT_KIT_ENTRY_REFUSED);
+        assert(log_has("not found owned and worn") && !log_has("sword practice ready"));
+        c = reset(age); memset(&r, 0, sizeof r); wear(2 * age); wear(2 * age + 1);   /* worn, not owned */
+        for (int i = 0; i < OOT_KIT_WAIT_FRAMES + 2; i++) oot_coop_kit_step(&c, &r, &w);
+        assert(r.state == OOT_KIT_REFUSED && !gives && !equips && !log_has("sword practice ready"));
+        c = reset(age ^ 1); memset(&r, 0, sizeof r); finish(&c, &r, &w);   /* the loaded player has the other age */
+        assert(r.state == OOT_KIT_REFUSED && !gives && !equips);
+        c = reset(age); memset(&r, 0, sizeof r); stock[2 * age] = stock[2 * age + 1] = 1; wear(2 * age); wear(2 * age + 1);
+        snprintf(mount_path, sizeof mount_path, "/owned/save/account");   /* never on a normal save */
+        finish(&c, &r, &w); assert(r.state == OOT_KIT_REFUSED && !gives && !equips);
+        c = reset(age); memset(&r, 0, sizeof r); stock[2 * age] = stock[2 * age + 1] = 1;   /* worn a few frames late: still ready */
+        for (int i = 0; i < 5; i++) oot_coop_kit_step(&c, &r, &w);
+        assert(r.state == OOT_KIT_APPLYING && !gives && !equips);
+        wear(2 * age); wear(2 * age + 1); finish(&c, &r, &w); assert(r.state == OOT_KIT_READY && !gives && !equips);
+        c = reset(age); memset(&r, 0, sizeof r); stock[2 * age] = stock[2 * age + 1] = 1; wear(2 * age); wear(2 * age + 1);
+        capacities[2 * age] = capacities[2 * age + 1] = 0; missing_write = 1;   /* only reading is needed: no capacity, no giver, no selector */
+        finish(&c, &r, &w); assert(r.state == OOT_KIT_READY && !gives && !equips);
+        assert(log_has("trace item") && log_has("capacity 0"));
+    }
+    native_switch = 0;
+    /* The trace names what the queue looks like, so a never-quiet queue can be read from the log. */
+    c = reset(0); memset(&r, 0, sizeof r); w = work(0); st(mgr + 0x608 + 0x28, 8, 4);   /* a small String64 ring */
+    for (int i = 0; i <= OOT_KIT_WAIT_FRAMES; i++) oot_coop_kit_step(&c, &r, &w);
+    assert(r.state == OOT_KIT_REFUSED && !gives && log_has("trace queue") && log_has("+0x608") && log_has("capacity 8"));
+    c = reset(0); memset(&r, 0, sizeof r); logs = 0; st(mgr + 0x008 + 0x38, 5, 4);
+    for (int i = 0; i <= OOT_KIT_WAIT_FRAMES; i++) oot_coop_kit_step(&c, &r, &w);
+    assert(log_has("pending 5") && logs < 16);   /* a few lines, not one per frame */
+    c = reset(1); logs = 0; oot_coop_kit_queue_trace(&c);
+    assert(log_has("trace rings") && log_has("c16 ") && logs == 1);
+    st(0x84c9e180, 0, 8); logs = 0; oot_coop_kit_queue_trace(&c); assert(log_has("not readable"));
     puts("PASS: sword kit child/adult dependencies, native give/equip/readback, capacity, unknown/incompatible rules, age, mount, repeat/off, queue and cancellation");
+    puts("PASS: native readback-only kit (never-quiet queue, worn late, not worn, not owned, wrong age, normal mount) and the queue trace");
     return 0;
 }

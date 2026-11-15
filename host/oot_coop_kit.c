@@ -10,6 +10,9 @@
 #include <string.h>
 
 int hos_fs_save_root(char *out, size_t cap);
+/* host/oot_coop_pvp.c: HOS_COOP_PVP_NATIVE, the native duel test switch (environment only, read once). With it the kit is verified by
+   readback of what the copy already wears and nothing is given, selected or queued. */
+int hos_oot_coop_pvp_enabled(void);
 
 typedef struct { const char *name; unsigned age, slot; } KitItem;
 static const KitItem kit_items[OOT_KIT_ITEMS] = {
@@ -53,6 +56,10 @@ static int kit_refuse(OotCoopKitRun *r, const char *why) {
     return 0;
 }
 
+/* The manager's pending-set rings the kit's native writes go through: Bool, Int and String64 (equipment selection). Each container
+   holds its ring's capacity at +0x28, slots at +0x30 and its pending count in the low 20 bits of +0x38. */
+static const unsigned kit_container[] = {0x008, 0x0c8, 0x608};
+
 /* Native flag requests are queued, and the kit's own sets need room in each ring it writes through (Bool, Int and String64
    equipment selection). The ring must have free slots for them; it does NOT have to be empty. A real game's Int and String64 rings
    carried a constant residue (2 of 512 and 3 of 96 pending for a whole 90 s trace, the Bool ring 0), so a gate that waited for
@@ -62,15 +69,45 @@ enum { OOT_KIT_QUEUE_HEADROOM = 16 };
 static int kit_queue_quiet(Ctx *c) {
     const uint64_t mgr = kit_ptr(c, kit_ptr(c, 0x84c9e180ULL));
     if (!kit_range(mgr, 0xd80)) return 0;
-    static const unsigned container[] = {0x008, 0x0c8, 0x608}; /* Bool, Int, String64 equipment selection */
-    for (unsigned i = 0; i < sizeof container / sizeof *container; i++) {
-        const uint64_t k = mgr + container[i];
+    for (unsigned i = 0; i < sizeof kit_container / sizeof *kit_container; i++) {
+        const uint64_t k = mgr + kit_container[i];
         const uint32_t cap = (uint32_t)recomp_load32(c, k + 0x28);
         const uint32_t n = (uint32_t)recomp_load32(c, k + 0x38) & 0xfffff;
         if (cap < 64 || cap > 1048576 || n > cap || cap - n < OOT_KIT_QUEUE_HEADROOM ||
             !kit_range(kit_ptr(c, k + 0x30), (size_t)cap * 12)) return 0;
     }
     return 1;
+}
+
+/* What the queue looks like from Link's update, for the log (reads only): a few lines per setup, at the 1st, 10th, 60th, 150th and
+   299th wait, and the equipment links of both items at the first and the last. The real game's kit never passed kit_queue_quiet and
+   nothing in the log said which ring stopped it. */
+static int kit_trace_due(int waited) { return waited == 1 || waited == 10 || waited == 60 || waited == 150 || waited == 299; }
+static void kit_trace_queue(Ctx *c, int waited) {
+    const uint64_t mgr = kit_ptr(c, kit_ptr(c, 0x84c9e180ULL));
+    if (!kit_range(mgr, 0xd80)) { hos_log("coop: kit: trace queue (wait %d): the game-data manager is not readable", waited); return; }
+    char text[400];
+    size_t at = 0;
+    for (unsigned i = 0; i < sizeof kit_container / sizeof *kit_container; i++) {
+        const uint64_t k = mgr + kit_container[i];
+        const uint32_t cap = (uint32_t)recomp_load32(c, k + 0x28), n = (uint32_t)recomp_load32(c, k + 0x38) & 0xfffff;
+        at += (size_t)snprintf(text + at, sizeof text - at, "%s+%#05x capacity %u pending %u slots %s", i ? "; " : "", kit_container[i], cap, n,
+                               kit_range(kit_ptr(c, k + 0x30), (size_t)cap * 12) ? "readable" : "not readable");
+    }
+    hos_log("coop: kit: trace queue (wait %d): %s", waited, text);
+}
+void oot_coop_kit_queue_trace(Ctx *c) {
+    const uint64_t mgr = kit_ptr(c, kit_ptr(c, 0x84c9e180ULL));
+    if (!kit_range(mgr, 0xd80)) { hos_log("coop: kit: trace rings: the game-data manager is not readable"); return; }
+    char text[640];
+    size_t at = 0;
+    for (unsigned i = 0; i < 21; i++) {   /* every typed container of the manager: 0x60 bytes each from +8 */
+        const uint64_t k = mgr + 8 + 0x60 * i;
+        const uint32_t cap = (uint32_t)recomp_load32(c, k + 0x28), n = (uint32_t)recomp_load32(c, k + 0x38) & 0xfffff;
+        at += (size_t)snprintf(text + at, sizeof text - at, "%sc%02u %u/%u%s", i ? " " : "", i, cap, n,
+                               cap >= 64 && cap <= 1048576 && kit_range(kit_ptr(c, k + 0x30), (size_t)cap * 12) ? "+" : "-");
+    }
+    hos_log("coop: kit: trace rings (capacity/pending, + when the slots read): %s", text);
 }
 
 /* Native capacity query, the same manager/name wrapper as Pouch_Count. */
@@ -109,6 +146,27 @@ static int kit_equipped(Ctx *c, uint64_t unit, const KitItem *item) {
     return kit_range(piece, 0x270) && recomp_load32(c, piece + 0x2c) == 4 &&
            kit_text(c, kit_ptr(c, piece + 0x260), item->name);
 }
+/* Log what the equipment link of one item reads (the real game's kit has never run: nothing yet says whether these offsets hold). */
+static void kit_trace_item(Ctx *c, uint64_t unit, const KitItem *item, int count) {
+    const uint64_t link = unit + 0x20 + 0x18 * item->slot, holder = kit_ptr(c, link + 8);
+    const int held = kit_range(holder, 0x50);
+    const uint64_t piece = held ? kit_ptr(c, holder + 0x40) : 0;
+    char name[48] = "-";
+    if (kit_range(piece, 0x270)) {
+        const uint64_t text = kit_ptr(c, piece + 0x260);
+        size_t n = 0;
+        for (; n + 1 < sizeof name && kit_range(text + n, 1); n++) {
+            const char ch = ((const char *)GP(text + n))[0];
+            if (ch < 0x20 || ch > 0x7e) break;
+            name[n] = ch;
+        }
+        name[n] = 0;
+    }
+    hos_log("coop: kit: trace item %s: owned %d, capacity %d, slot %u link generation %u, holder %s (generation %u), piece %s (state %u) named '%s'",
+            item->name, count, kit_capacity(c, item->name), item->slot, (unsigned)recomp_load32(c, link + 16),
+            held ? "readable" : "not readable", held ? (unsigned)recomp_load32(c, holder + 0x48) : 0u,
+            piece ? "readable" : "not readable", kit_range(piece, 0x270) ? (unsigned)recomp_load32(c, piece + 0x2c) : 0u, name);
+}
 /* Pouch_SelectEquipmentByActorName, also called by the native give routine:
    manager, &name, equipment-state policy 3, no forced UI animation. Unlike the
    cosmetic EquipmentUser request it updates the pouch's selected equipment. */
@@ -127,8 +185,25 @@ static int kit_equip(Ctx *c, const KitItem *item) {
     return accepted; /* zero may be an unchanged selection; neither answer proves a live slot */
 }
 
+/* The native duel test switch (HOS_COOP_PVP_NATIVE): nothing is given, selected or queued. The sword and shield this copy already has
+   must be owned and worn as live equipment actors; checked on each update for the setup's bounded number of frames. The flag queue
+   is not involved, so a queue that never drains cannot stop it. */
+static int kit_readback(Ctx *c, OotCoopKitRun *r, uint64_t unit, unsigned first, const int *counts) {
+    for (unsigned n = 0; n < 2; n++)
+        if (counts[n] != 1 || !kit_equipped(c, unit, &kit_items[first + n])) return 0;
+    hos_log("coop: kit: readback only (native duel test switch): nothing is given, selected or queued");
+    for (unsigned n = 0; n < 2; n++) {
+        r->result[first + n] = OOT_KIT_ENTRY_EQUIPPED;
+        hos_log("coop: kit: %s usable: owned, age and live equipment slot verified", kit_items[first + n].name);
+    }
+    r->state = OOT_KIT_READY;
+    hos_log("coop: kit: sword practice ready (offer %08x, epoch %u); not a duel permission", r->offer, r->epoch);
+    return 1;
+}
+
 int oot_coop_kit_step(Ctx *c, OotCoopKitRun *r, const OotCoopKitWork *w) {
     if (!w || !w->offer || !w->epoch || !w->generation || !w->kit.version) return 0;
+    const int readback = hos_oot_coop_pvp_enabled();
     if (r->state && (r->offer != w->offer || r->epoch != w->epoch || r->generation != w->generation ||
                     memcmp(&r->kit, &w->kit, sizeof r->kit))) {
         if (r->state != OOT_KIT_CANCELLED) hos_log("coop: kit: setup cancelled; restart a temporary baseline for another kit");
@@ -148,7 +223,8 @@ int oot_coop_kit_step(Ctx *c, OotCoopKitRun *r, const OotCoopKitWork *w) {
     if (!kit_range(events, 112) || recomp_load64(c, events + 104)) return 0;
     const uint64_t actor = kit_player(c, r->kit.age), unit = actor ? kit_equipment(c, actor) : 0;
     if (!actor) return kit_refuse(r, "the loaded player has the wrong age or is unavailable");
-    if (!unit || !a64_lookup(0x828d4a70ULL) || !a64_lookup(0x805b63e0ULL) || !a64_lookup(0x80a9acd0ULL))
+    if (!unit || !a64_lookup(0x805b63e0ULL) ||
+        (!readback && (!a64_lookup(0x828d4a70ULL) || !a64_lookup(0x80a9acd0ULL))))   /* readback needs only the count */
         return kit_refuse(r, "native item or equipment support is unavailable");
     const unsigned first = r->kit.age ? OOT_KIT_MASTER : OOT_KIT_KOKIRI;
     /* Validate both entries before giving either one. No partial unknown kit. */
@@ -156,7 +232,7 @@ int oot_coop_kit_step(Ctx *c, OotCoopKitRun *r, const OotCoopKitWork *w) {
     for (unsigned n = 0; n < 2; n++) {
         const KitItem *item = &kit_items[first + n];
         counts[n] = oot_pouch_count(c, item->name);
-        if (item->age != r->kit.age || counts[n] < 0 || counts[n] > 1 || kit_capacity(c, item->name) < 1)
+        if (item->age != r->kit.age || counts[n] < 0 || counts[n] > 1 || (!readback && kit_capacity(c, item->name) < 1))
             return kit_refuse(r, "native ownership or capacity cannot support this item");
     }
     if (r->state == OOT_KIT_READY) {
@@ -164,7 +240,14 @@ int oot_coop_kit_step(Ctx *c, OotCoopKitRun *r, const OotCoopKitWork *w) {
             if (counts[n] != 1 || !kit_equipped(c, unit, &kit_items[first + n])) return kit_refuse(r, "kit changed after setup");
         return 1;
     }
-    if (++r->waited > OOT_KIT_WAIT_FRAMES) return kit_refuse(r, "native setup did not complete; no give is retried");
+    if (++r->waited > OOT_KIT_WAIT_FRAMES)
+        return kit_refuse(r, readback ? "the sword and shield were not found owned and worn" : "native setup did not complete; no give is retried");
+    if (kit_trace_due(r->waited)) {
+        kit_trace_queue(c, r->waited);
+        if (r->waited == 1 || r->waited == 299)
+            for (unsigned n = 0; n < 2; n++) kit_trace_item(c, unit, &kit_items[first + n], counts[n]);
+    }
+    if (readback) return kit_readback(c, r, unit, first, counts);
     if (!kit_queue_quiet(c)) return 0;
     for (unsigned n = 0; n < 2; n++) {
         const unsigned i = first + n;

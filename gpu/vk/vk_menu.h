@@ -41,6 +41,10 @@ struct Options {
     int sharpness = 0;    // 0 to 100
     int anisotropy = 4;   // (longshot) Anisotropic filtering: 0 the game's own (1x or 2x), 1 2x, 2 4x, 3 8x, 4 16x (the
                           // device's limit at most; gpu/vk/vk_draw.cpp aniso_override, RX_VK_ANISO over it)
+    // (longshot-rt) the Ray tracing rows, each 0 off or 1 on, read once at the start (vk_rt_scene.cpp rt::mode; RX_VK_RT over
+    // them all): ambient occlusion and sun shadows written into the game's light mask, global illumination and reflections
+    // linked into the lit programs. Off by default: about 2 to 5 ms a frame at 4K on an RTX 5090, and a GPU with ray queries
+    int rt_ao = 0, rt_shadows = 0, rt_gi = 0, rt_refl = 0;
     int realtime = 1;     // game time follows the clock (host/nn_vi.c); 0: per frame (slower frames, slower game)
     int handheld = 0;     // the game's handheld profile: ~4 fps, softer; read once, at the start (host/nn_applet.c)
     int ultrawide = 1;    // the Aspect ratio row. Saved as ultrawide=, read once, at the start (host/hos_main.c): 1 the monitor's own

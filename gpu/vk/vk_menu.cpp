@@ -1315,6 +1315,21 @@ Row rows[] = {
     {TAB_GRAPHICS, "Anisotropic filtering", &opts.anisotropy, 0, 4, 1, tx_anisotropy,
      "Keeps textures sharp on surfaces seen at a slant, such as the ground ahead: higher is sharper in the distance, for a "
      "little GPU time. Game's is the console's own (1x or 2x).", nullptr, false, true},
+    // (longshot-rt, vk_rt.h: each part read once, at the start, as RX_VK_RT's bits; the game's own effect where it is off)
+    {TAB_GRAPHICS, "Ray tracing", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
+    {TAB_GRAPHICS, "Ray-traced ambient occlusion", &opts.rt_ao, 0, 1, 1, tx_onoff,
+     "Contact shadows in corners, under characters and plants, traced against the scene in place of the game's screen-space "
+     "occlusion. Needs a GPU with ray tracing. Applies after a restart.", nullptr, true, true},
+    {TAB_GRAPHICS, "Ray-traced sun shadows", &opts.rt_shadows, 0, 1, 1, tx_onoff,
+     "The sun's shadows traced, sharp at their caster and softer further away, also past the game's shadow range. Leaf and grass "
+     "shadows need the mesh shaders' compute path (RX_VK_MESH_SHADERS=compute). Needs a GPU with ray tracing. Applies after a "
+     "restart.", nullptr, true, true},
+    {TAB_GRAPHICS, "Ray-traced global illumination", &opts.rt_gi, 0, 1, 1, tx_onoff,
+     "Light bounced from lit surfaces into the shade, coloured by what it bounced off, on top of the game's baked light. Needs "
+     "a GPU with ray tracing. Applies after a restart.", nullptr, true, true},
+    {TAB_GRAPHICS, "Ray-traced reflections", &opts.rt_refl, 0, 1, 1, tx_onoff,
+     "Water, metal and polished floors reflect the scene itself where the game shows its environment map. Needs a GPU with ray "
+     "tracing. Applies after a restart.", nullptr, true, true},
     // (the rows to change when something is wrong, or on a card short of memory: last)
     {TAB_GRAPHICS, "GPU and memory", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     {TAB_GRAPHICS, "GPU device", &opts.gpu_device, 0, 8, 1, tx_gpu,

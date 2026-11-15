@@ -63,8 +63,9 @@
 // RX_VK_RT_SCENE_LOG=<n>: the n-th frame with a scene, every candidate draw logged with its vertex layout and object block.
 // RX_VK_RT_SCENE_SPV=<folder>: and the SPIR-V of those draws' programs written there (from the program cache), to read
 // what their vertex stages do.
-// Nothing here runs unless RX_VK_RT is set: the extensions are not even asked for.
+// Nothing here runs unless ray tracing is on (RX_VK_RT, or the Graphics tab's Ray tracing rows): the extensions are not even asked for.
 #include "vk_rt.h"
+#include "vk_menu.h"   // (opts.rt_*: the Graphics tab's Ray tracing rows, rt::mode)
 
 #include <algorithm>
 #include <atomic>
@@ -108,7 +109,12 @@ uint32_t stage_cbuf_word(const NvnState& s, const Stage& st, uint32_t index, uin
 namespace mkwvk::rt {
 
 int mode() {
-    static const int m = getenv("RX_VK_RT") ? atoi(getenv("RX_VK_RT")) : 0;
+    // (RX_VK_RT over the Graphics tab's Ray tracing rows, vk_menu.h opts.rt_*: those are loaded by menu_init, before the
+    // device is made and its extensions chosen, the first call. Read once: every part decides at the start)
+    static const int m = [] {
+        if (const char* e = getenv("RX_VK_RT")) return atoi(e);
+        return (opts.rt_ao ? kAO : 0) | (opts.rt_shadows ? kShadow : 0) | (opts.rt_gi ? kGI : 0) | (opts.rt_refl ? kRefl : 0);
+    }();
     return m;
 }
 

@@ -1899,8 +1899,8 @@ static void version_notice(void) {
     puts("PASS: incompatible POS refuses, retires old poses and explains the member once per accepted session");
 }
 
-/* Why the bodies are hidden: the log names the real cause. A withdrawn permission (the room is no longer accepted: a new or unidentified
-   player, changed rules) is not "a map change or a load", which a soak found printed for it while Link stood still in one map; and
+/* Why the bodies are hidden: the log names the real cause. A withdrawn permission (the room is no longer accepted: changed rules, another
+   save) is not "a map change or a load", which a soak found printed for it while Link stood still in one map; and
    neither is the player's own Leave: the join/leave soak's game that left the room said "a map change or a load" for the other's body. */
 static void hide_cause(void) {
     static int expired;
@@ -1941,6 +1941,7 @@ static void hide_cause(void) {
    no new actor made and nothing logged as hidden; the room's terms changing still takes it (the rules are what the permission is for),
    and so does the member's own binding. Member 3's pose is taken only while it is accepted. */
 static void consent_keep(void) {
+    const int failed_before = failures;
     fresh();
     ini_players = 1;
     room(3);
@@ -1950,7 +1951,7 @@ static void consent_keep(void) {
     frame(16);
     accepted = 1u << 2;
     they_are_at("Forest", 12, 5, 24, 1.0f, COOP_POS_IN_WORLD);
-    frame(16);
+    frame(16), game_makes(), frame(16), frame(16);
     CHECK(P.puppet[2].state == PP_SHOWN);
     const unsigned made = P.made;
     log_clear();
@@ -1973,13 +1974,17 @@ static void consent_keep(void) {
         if (step == 6) owner_offer++, owner_rules++;                                   /* the room's charter moves for another reason */
         they_are_at("Forest", 12.0f + (float)step, 5, 24, 1.0f, COOP_POS_IN_WORLD);
         frame(16), frame(16);
-        CHECK(P.puppet[2].state == PP_SHOWN && P.made == made && !logged("is hidden"));
+        const int before = failures;
+        CHECK(P.puppet[2].state == PP_SHOWN);
+        CHECK(P.made == made);
+        CHECK(!logged("member 2 is hidden"));
+        if (failures != before) fprintf(stderr, "(consent keep: at step %d; log: %s)\n", step, logbuf);
     }
     /* what the permission is for still takes everything: the terms (the rules, the key, the save) */
     owner_terms++;
     frame(16);
-    CHECK(P.puppet[2].state == PP_NONE && logged("is hidden"));
-    if (!failures) puts("PASS consent keep: a friend's body stays over a newcomer, its identity, the admission, its acceptance and its leave; the terms take it");
+    CHECK(P.puppet[2].state == PP_NONE && logged("member 2 is hidden"));
+    if (failures == failed_before) puts("PASS consent keep: a friend's body stays over a newcomer, its identity, the admission, its acceptance and its leave; the terms take it");
 }
 
 /* ---- the dense pose trace (HOS_COOP_POSE_TRACE): unset it costs nothing, set it follows every update of Link and of a shown body */

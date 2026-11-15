@@ -3532,12 +3532,6 @@ static CoopPresence presence_of(CoopSync *e, uint64_t now) {
     return p;
 }
 
-static const CoopOfferMember *offer_member(const CoopOffer *o, int id) {
-    for (int i = 0; i < o->n; i++)
-        if (o->member[i].id == id) return &o->member[i];
-    return NULL;
-}
-
 static void check_consent_keep(void) {
     const char *code = "CKEEP1";
     Net net = {0};
@@ -3719,8 +3713,13 @@ static void check_consent_keep_copy(void) {
     puts("coop-sync-test: consent keeps on a copy: a member's change moves only that member; the rules withdraw all for good");
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     fails = 0;
+    if (argc > 1 && !strcmp(argv[1], "consent-keep")) {   // only the consent checks (tests/test_coop_consent_keep.py breaks the engine on purpose)
+        check_consent_keep();
+        check_consent_keep_copy();
+        return fails != 0;
+    }
     if (getenv("COOP_ADVERSARY")) {
         check_adversary();
         return fails != 0;

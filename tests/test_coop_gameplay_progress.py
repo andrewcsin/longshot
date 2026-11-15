@@ -44,7 +44,13 @@ int coop_sync_offer(CoopSync *engine, CoopOffer *out, uint64_t now) { (void)engi
 int coop_sync_open(CoopSync *engine) { (void)engine; return current.accepted; }
 int coop_sync_member_accepted(const CoopSync *engine, int id, uint64_t session) { (void)engine; return id == 2 && session == 202 && current.accepted; }
 void coop_sync_temporary(CoopSync *engine, int active) { (void)engine; (void)active; }
-uint32_t coop_sync_presence_members(CoopSync *engine) { (void)engine; return current.presence_accepted ? 1u << 2 : 0; }
+/* what the stubbed engine presents: the terms once the room is accepted (on a copy: once the player accepted to see and talk), and member 2 */
+int coop_sync_presence(CoopSync *engine, CoopPresence *out, uint64_t now) {
+    (void)engine; (void)now; memset(out, 0, sizeof *out);
+    if (!(temporary ? current.presence_accepted : current.accepted)) return 0;
+    out->terms = 5, out->members = 1u << 2, out->session[2] = 202, out->rules = current.rules;
+    return 1;
+}
 static int presence_rule_present, presence_rule_value;
 static int warp_rule_present, warp_rule_value;
 int coop_feature_present(const CoopRules *rules, int id, int *value) {

@@ -230,7 +230,7 @@ int main(void) {
         assert(hos_oot_coop_presentation(&rules, &members) && members == (1u << 1) && presence_mask == members && G.presence);
         int pose = 0;
         assert(hos_oot_coop_gameplay_dispatch(&friend1, &pose, sizeof pose, NULL));   // the friend's ticket never changed
-        assert(!hos_oot_coop_presence_accept(before_member));   // an old number accepts nothing, but nothing is lost
+        native_writes = 0;   // (that was the bodies writer, which presentation owns; the counter is for the durable ones)
         pose_arrival(1);
     }
     // Leave and rejoin the same room do not restore copy presence.

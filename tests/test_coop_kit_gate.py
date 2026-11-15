@@ -37,7 +37,13 @@ static void hos_log(const char *fmt, ...) { (void)fmt; }
 int coop_profile_active(void) { return temporary; }
 void coop_view_get(CoopView *out) { *out = room; }
 void coop_sync_temporary(CoopSync *s, int active) { (void)s; (void)active; }
-uint32_t coop_sync_presence_members(CoopSync *s) { (void)s; return current.presence_accepted ? 1u << 2 : 0; }
+/* what the stubbed engine presents: on a copy, the terms once the player accepted to see and talk, and the member it recorded */
+int coop_sync_presence(CoopSync *s, CoopPresence *out, uint64_t now) {
+    (void)s; (void)now; memset(out, 0, sizeof *out);
+    if (!current.presence_accepted) return 0;
+    out->terms = 5, out->members = 1u << 2, out->session[2] = 202, out->rules = current.rules;
+    return 1;
+}
 int coop_sync_offer(CoopSync *s, CoopOffer *out, uint64_t now) { (void)s; (void)now; *out = current; return current.token != 0; }
 int coop_sync_open(CoopSync *s) { (void)s; return 0; }
 int coop_sync_member_accepted(const CoopSync *s, int id, uint64_t session) { (void)s; (void)id; (void)session; return 0; }
@@ -88,7 +94,9 @@ int main(void) {
         if(changed==2)room.session++;
         if(changed==3)G.save_generation++;
         assert(!hos_oot_coop_kit_accept(stamp,7)); hos_oot_coop_kit_update(&c);
-        assert(!native_calls && !G.gameplay.context.capabilities);
+        /* the kit's consent is bound to the whole offer, its charter epoch and this save, and ends with any of them; see and talk, bound to the room's
+           terms, goes on over the charter's epoch (an admission) and over a save's generation, and ends only with the room itself (leave, session) */
+        assert(!native_calls && G.gameplay.context.capabilities == (changed == 0 || changed == 3 ? COOP_GAMEPLAY_PRESENTATION : 0));
     }
     setup(); accept_kit(&c); frame(&c,0); hos_oot_coop_kit_update(&c); assert(!native_calls);
     setup(); current.presence_accepted=1; assert(coop_feature_set(&current.rules,40,16));

@@ -286,16 +286,18 @@ void hos_coop_menu_view(MkwVkCoopView *out) {
     if (has) {
         out->offer = offer.token, out->accepted = out->temporary_save ? offer.presence_accepted : offer.accepted;
         out->unidentified = offer.unidentified;
-        for (int j = 0; j < offer.n && j < COOP_MAX_MEMBERS; j++)
-            for (int k = 0; k < out->n; k++)
-                if (out->member[k].id == offer.member[j].id && !out->member[k].self) {
-                    copy_text(out->member[k].key, sizeof out->member[k].key, offer.member[j].key);
-                    if (out->temporary_save && offer.member[j].heard && offer.member[j].name[0])
-                        copy_text(out->member[k].name, sizeof out->member[k].name, offer.member[j].name);
-                    out->member[k].accepted = (uint8_t)(out->accepted && offer.member[j].key[0] &&
-                                                       !offer.member[j].removed && !offer.member[j].accepted_as[0]);
-                }
     }
+    /* (each member by itself, also while the offer as a whole is not accepted, or not there for a few seconds: a friend this player accepted stays accepted
+       while a newcomer waits, and the newcomer shows as not accepted) */
+    for (int j = 0; j < offer.n && j < COOP_MAX_MEMBERS; j++)
+        for (int k = 0; k < out->n; k++)
+            if (out->member[k].id == offer.member[j].id && !out->member[k].self) {
+                copy_text(out->member[k].key, sizeof out->member[k].key, offer.member[j].key);
+                if (out->temporary_save && offer.member[j].heard && offer.member[j].name[0])
+                    copy_text(out->member[k].name, sizeof out->member[k].name, offer.member[j].name);
+                out->member[k].accepted = (uint8_t)((out->accepted || offer.member[j].accepted) && offer.member[j].key[0] &&
+                                                   !offer.member[j].removed && !offer.member[j].accepted_as[0]);
+            }
     /* (the path layer's word for each friend this player accepted: none while coop_direct is off, there is no layer then) */
     for (int k = 0; k < out->n; k++) {
         CoopPathInfo path;

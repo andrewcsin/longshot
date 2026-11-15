@@ -58,6 +58,15 @@ static void add_line(CoopChat *s, int member, int kind, const char *text, uint64
     s->next = (s->next + 1) % COOP_CHAT_HISTORY;
     if (s->count < COOP_CHAT_HISTORY) s->count++;
 }
+/* A signature of the rules the lines were said under: the category modes and the numbered rules, the chat permission among them. The charter's epoch moves
+   for other reasons too (the maker admitting or removing a member with the rules as they were), and then the lines stay; a change of the rules takes them. */
+static uint32_t rules_signature(const CoopRules *r) {
+    uint32_t h = 2166136261u;
+    for (unsigned i = 0; i < COOP_CAT_N; i++) h = (h ^ r->mode[i]) * 16777619u;
+    h = (h ^ r->features.count) * 16777619u;
+    for (unsigned i = 0; i < 3u * r->features.count && i < sizeof r->features.bytes; i++) h = (h ^ r->features.bytes[i]) * 16777619u;
+    return h;
+}
 void coop_chat_room(CoopChat *s, const CoopView *v, const CoopOffer *offer, uint32_t accepted, uint64_t now) {
     if (!v || (v->state != COOP_JOINED && v->state != COOP_RECONNECTING)) {
         if (s->room_session || s->enabled) {
@@ -79,11 +88,11 @@ void coop_chat_room(CoopChat *s, const CoopView *v, const CoopOffer *offer, uint
     }
     int permission = 0;
     const int enabled = v->state == COOP_JOINED && offer && offer->accepted && !offer->disagree && !offer->unidentified;
-    const uint32_t epoch = offer ? offer->rules.epoch : 0;
+    const uint32_t epoch = offer ? offer->rules.epoch : 0, terms = offer ? rules_signature(&offer->rules) : 0;
     if (enabled) coop_feature_present(&offer->rules, COOP_RULE_SOCIAL, &permission);
     permission = enabled && permission == COOP_SOCIAL_CHAT;
-    if (s->epoch != epoch || s->enabled != enabled || s->permission != permission) history_clear(s);
-    s->epoch = epoch, s->enabled = enabled, s->permission = permission, s->self = v->self;
+    if (s->terms != terms || s->enabled != enabled || s->permission != permission) history_clear(s);
+    s->epoch = epoch, s->terms = terms, s->enabled = enabled, s->permission = permission, s->self = v->self;
     s->members = enabled ? accepted & ~(1u << v->self) : 0;
     for (int id = 1; id <= COOP_MAX_MEMBERS; id++) {
         CoopChatPeer *p = &s->peer[id];

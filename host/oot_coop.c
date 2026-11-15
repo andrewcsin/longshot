@@ -640,21 +640,28 @@ static int send_fn(int member, uint8_t kind, const uint8_t *bytes, size_t n, voi
 }
 
 
-/* G.lock held. This grants presentation only, not a save write, inventory change, travel or download. */
-static int presentation_locked(const CoopView *v, CoopOffer *o, uint32_t *members) {
-    *members = 0;
-    if (!G.eng || v->state != COOP_JOINED || v->version != G.view.version || v->session != G.view.session) return 0;
+/* G.lock held. What may be shown now, which is presentation only: not a save write, inventory change, travel or download. 0: nothing (co-op is off, the
+   live view is not joined or is of another room session than the engine was told, or the room's terms are not accepted: the rules, a permission, the key
+   that signs them, the save, the room's mode, or on a copy the acceptance). Otherwise 1, plus 2 when the whole offer is accepted as well, which the durable
+   and temporary capabilities need: a member that just appeared, one not yet identified or one nobody accepted leaves the 1 as it is (the engine's presence
+   does not depend on who else is in the room).
+   *o: the engine's offer, its unidentified and disagree counted as they concern the members shown. *members: the members this player accepted that the LIVE
+   roster lists in the session the engine accepted them in. A roster the engine has not heard yet (the frames between the session's publication and
+   view_changed) only changes who is in it: a newcomer is not, a member that left is not, the others are. *terms: what presentation is bound to. */
+static int presentation_locked(const CoopView *v, CoopOffer *o, uint32_t *members, uint32_t *terms) {
+    *members = *terms = 0;
+    if (!G.eng || v->state != COOP_JOINED || v->session != G.view.session) return 0;
     coop_sync_temporary(G.eng, coop_profile_active());
-    if (!coop_sync_offer(G.eng, o, coop_now_ms())) return 0;
-    if (coop_profile_active()) {
-        *members = coop_sync_presence_members(G.eng);
-        return o->presence_accepted;
+    const int offered = coop_sync_offer(G.eng, o, coop_now_ms());
+    CoopPresence p;
+    if (!coop_sync_presence(G.eng, &p, coop_now_ms())) return 0;
+    for (int i = 0; i < v->n; i++) {
+        const int id = v->member[i].id;
+        if (id >= 1 && id <= COOP_MAX_MEMBERS && (p.members >> id & 1) && p.session[id] == v->member[i].session) *members |= 1u << id;
     }
-    if (!o->accepted || !coop_sync_open(G.eng)) return 0;
-    for (int i = 0; i < v->n; i++)
-        if (coop_sync_member_accepted(G.eng, v->member[i].id, v->member[i].session))
-            *members |= 1u << v->member[i].id;
-    return 1;
+    o->rules = p.rules, o->unidentified = 0, o->disagree = p.disagree;
+    *terms = p.terms;
+    return 1 | (offered && (coop_profile_active() ? o->presence_accepted : o->accepted && coop_sync_open(G.eng)) ? 2 : 0);
 }
 /* Kit consent is local and separate from see/talk, bound to this exact copy load. G.lock held. */
 static int kit_consent_locked(const CoopView *view, const CoopOffer *offer) {
@@ -675,9 +682,9 @@ int hos_oot_coop_kit_token(char *out, size_t cap) {
     if (!coop_profile_active() || !TryAcquireSRWLockExclusive(&G.lock)) return 0;
     CoopView view;
     CoopOffer offer;
-    uint32_t members = 0;
+    uint32_t members = 0, terms = 0;
     coop_view_get(&view);
-    const int ok = presentation_locked(&view, &offer, &members) && kit_stamp_locked(&view, &offer, out, cap);
+    const int ok = presentation_locked(&view, &offer, &members, &terms) && kit_stamp_locked(&view, &offer, out, cap);
     ReleaseSRWLockExclusive(&G.lock);
     return ok;
 }
@@ -685,10 +692,10 @@ int hos_oot_coop_kit_accept(const char *stamp, uint32_t token) {
     if (!stamp || !coop_profile_active() || !TryAcquireSRWLockExclusive(&G.lock)) return 0;
     CoopView view;
     CoopOffer offer;
-    uint32_t members = 0;
+    uint32_t members = 0, terms = 0;
     char expected[64] = {0};
     coop_view_get(&view);
-    const int ok = presentation_locked(&view, &offer, &members) && token == offer.token &&
+    const int ok = presentation_locked(&view, &offer, &members, &terms) && token == offer.token &&
                    kit_stamp_locked(&view, &offer, expected, sizeof expected) && !strcmp(stamp, expected);
     if (ok) {
         G.kit_offer = offer.token, G.kit_epoch = offer.rules.epoch;
@@ -699,26 +706,38 @@ int hos_oot_coop_kit_accept(const char *stamp, uint32_t token) {
     return ok;
 }
 
-/* The engine owns consent; the session gets only current member/session bindings (G.lock held).
+/* The engine owns consent; the session gets only current member/session bindings (G.lock held). The session thread may only narrow what the game thread
+   granted: everything when the room's terms or this player's own room are not the ones it was given for, the durable and temporary capabilities (and the kit
+   consent) when the whole offer is not accepted as it was, and the binding of a member that is no longer accepted: a newcomer or a member that left takes
+   nothing from the others.
    Read the live view, not G.view: a roster and a removal can arrive in the same receive batch before on_view. */
 static void gameplay_revoke_locked(const CoopView *v) {
-    const CoopGameplayContext *c = &G.gameplay.context;
-    if (!c->capabilities) return;
+    CoopGameplayContext c = G.gameplay.context;
+    if (!c.capabilities) return;
     CoopOffer o;
-    uint32_t members = 0;
-    int valid = presentation_locked(v, &o, &members) && v->session == c->room_session &&
-                o.token == c->offer && o.rules.epoch == c->rules_epoch;
-    if (valid && coop_profile_active() && ((c->capabilities & COOP_GAMEPLAY_DURABLE) ||
-        ((c->capabilities & COOP_GAMEPLAY_TEMPORARY) && !kit_consent_locked(v, &o)))) valid = 0;
-    for (int id = 1; valid && id <= COOP_GAMEPLAY_MEMBERS; id++)
-        if (c->accepted_session[id] && !(members & (1u << id))) valid = 0;
-    if (!valid) {
+    uint32_t members = 0, terms = 0;
+    const int present = presentation_locked(v, &o, &members, &terms);
+    int drop_kit = 0;
+    if (!present || v->session != c.room_session || terms != c.terms) {
+        c = (CoopGameplayContext){0};
+        drop_kit = 1;
+    } else {
+        const unsigned strict = c.capabilities & (COOP_GAMEPLAY_DURABLE | COOP_GAMEPLAY_TEMPORARY);
+        int valid = (present & 2) && o.token == c.offer && o.rules.epoch == c.rules_epoch;
+        if (valid && coop_profile_active() && ((strict & COOP_GAMEPLAY_DURABLE) ||
+            ((strict & COOP_GAMEPLAY_TEMPORARY) && !kit_consent_locked(v, &o)))) valid = 0;
+        if (strict && !valid) c.capabilities &= ~strict, c.offer = c.rules_epoch = 0, drop_kit = 1;
+        if (G.kit_offer && !((present & 2) && kit_consent_locked(v, &o))) drop_kit = 1;
+        for (int id = 1; id <= COOP_GAMEPLAY_MEMBERS; id++)
+            if (c.accepted_session[id] && !(members & (1u << id))) c.accepted_session[id] = 0;
+    }
+    if (drop_kit) {
         G.kit_offer = 0;
-        coop_gameplay_publish(&G.gameplay, NULL);
         __atomic_store_n(&hos_oot_coop_kit_active, 0, __ATOMIC_RELEASE);
         if (G.kit.state == OOT_KIT_APPLYING || G.kit.state == OOT_KIT_READY) G.kit.state = OOT_KIT_CANCELLED;
-        __atomic_store_n(&G.presence, 0, __ATOMIC_RELEASE);
     }
+    coop_gameplay_publish(&G.gameplay, c.capabilities ? &c : NULL);
+    if (!(c.capabilities & COOP_GAMEPLAY_PRESENTATION)) __atomic_store_n(&G.presence, 0, __ATOMIC_RELEASE);
 }
 
 static void publish_members(void) {
@@ -731,8 +750,8 @@ static void publish_members(void) {
             members |= 1u << v.member[i].id;
     coop_accept_members(&v, members);
     CoopOffer offer;
-    uint32_t presented = 0;
-    const int presentation = presentation_locked(&v, &offer, &presented);
+    uint32_t presented = 0, terms = 0;
+    const int presentation = presentation_locked(&v, &offer, &presented, &terms) != 0;
     coop_presence_members(&v, presentation ? presented : 0);
     __atomic_store_n(&G.pub_shown, presentation ? presented : 0, __ATOMIC_RELEASE);
     hos_oot_hits_room(presentation ? &offer.rules : NULL, presentation);
@@ -941,9 +960,9 @@ int hos_oot_coop_presentation(CoopRules *rules, uint32_t *members) {
     if (!__atomic_load_n(&G.on, __ATOMIC_ACQUIRE) || !TryAcquireSRWLockExclusive(&G.lock)) return 0;
     CoopView view;
     CoopOffer offer;
-    uint32_t mask = 0;
+    uint32_t mask = 0, terms = 0;
     coop_view_get(&view);
-    const int ok = presentation_locked(&view, &offer, &mask);
+    const int ok = presentation_locked(&view, &offer, &mask, &terms) != 0;
     if (ok) {
         if (rules) *rules = offer.rules;
         if (members) *members = mask;
@@ -1033,9 +1052,18 @@ static void offer_update(uint64_t now) {
         if (o.disagree)
             hos_log("coop: sync: members carry rules signed by different keys: before accepting, compare the key that signs these rules with the "
                     "maker's, by voice or chat");
+        {
+            int kept = 0;
+            for (int i = 0; i < o.n; i++) kept += o.member[i].accepted;
+            if (kept)
+                hos_log("coop: sync: the %d player(s) you accepted stay shown and in chat; the %d player(s) who are new or changed wait until you accept "
+                        "them. Only a change of the rules, a permission, the key that signs them or the save takes everyone until you accept again",
+                        kept, o.pending);
+        }
         if (o.unidentified)
             hos_log("coop: sync: %d member(s) in the room are not identified (never said who they are, or two keys present themselves for "
-                    "one): the room cannot be accepted while they are in it (the maker can remove them, or everyone moves to a new room)",
+                    "one): the room cannot be accepted while they are in it (the maker can remove them, or everyone moves to a new room); "
+                    "they get nothing, and the players you accepted are not affected",
                     o.unidentified);
         else if (coop_profile_active())
             hos_log("coop: presence: playing a temporary copy; accept the named members to see and talk. "
@@ -1541,19 +1569,23 @@ static void gameplay_context_locked(void) {
     int presence = 0;
     coop_view_get(&view);
     const int temporary = coop_profile_active();
-    uint32_t members = 0;
+    uint32_t members = 0, terms = 0;
+    int present = 0;
     if (G.eng && (G.bound || temporary) && G.gate && G.loaded &&
-        presentation_locked(&view, &offer, &members)) {
+        (present = presentation_locked(&view, &offer, &members, &terms))) {
         context.version = COOP_GAMEPLAY_VERSION, context.size = sizeof context;
-        context.capabilities = temporary ? 0 : COOP_GAMEPLAY_DURABLE;
+        /* presentation is granted with the room's terms; what a game does or writes needs the whole offer as well, so a member nobody accepted yet holds those
+           (and only those) back */
+        context.capabilities = temporary || !(present & 2) ? 0 : COOP_GAMEPLAY_DURABLE;
         if (coop_feature_present(&offer.rules, COOP_RULE_PRESENCE, &presence) &&
             (presence & (COOP_PRESENCE_BODIES | COOP_PRESENCE_HEALTH | COOP_PRESENCE_ARROWS | COOP_PRESENCE_PLACE)))
             context.capabilities |= COOP_GAMEPLAY_PRESENTATION;
         int warp = 0;
-        if ((!temporary && coop_feature_present(&offer.rules, COOP_RULE_WARP, &warp) && warp == 1) ||
-            (temporary && kit_consent_locked(&view, &offer)))
+        if ((present & 2) && ((!temporary && coop_feature_present(&offer.rules, COOP_RULE_WARP, &warp) && warp == 1) ||
+                              (temporary && kit_consent_locked(&view, &offer))))
             context.capabilities |= COOP_GAMEPLAY_TEMPORARY;
-        context.offer = offer.token, context.rules_epoch = offer.rules.epoch;
+        context.terms = terms;
+        if (context.capabilities & (COOP_GAMEPLAY_DURABLE | COOP_GAMEPLAY_TEMPORARY)) context.offer = offer.token, context.rules_epoch = offer.rules.epoch;
         context.room_session = view.session;
         context.save_generation = G.save_generation, context.area_generation = G.area_generation;
         for (int i = 0; i < view.n && i < COOP_MAX_MEMBERS; i++) {
@@ -1715,10 +1747,10 @@ static void temporary_kit_present(Ctx *c, uint64_t mgr, int open) {
     if (!TryAcquireSRWLockExclusive(&G.lock)) return;
     CoopView view;
     CoopOffer offer;
-    uint32_t members = 0;
+    uint32_t members = 0, terms = 0;
     OotCoopKit kit;
     coop_view_get(&view);
-    const int allowed = open && presentation_locked(&view, &offer, &members) &&
+    const int allowed = open && presentation_locked(&view, &offer, &members, &terms) &&
                         kit_consent_locked(&view, &offer) &&
                         oot_coop_kit_parse(&offer.rules, &kit) == OOT_KIT_VALID &&
                         (G.gameplay.context.capabilities & COOP_GAMEPLAY_TEMPORARY);

@@ -16,7 +16,7 @@ typedef struct {
 } CoopChatLine;
 typedef struct {
     uint64_t room_session, sequence, send_ms;
-    uint32_t epoch, members, generation;
+    uint32_t epoch, terms, members, generation;   /* epoch: the charter's, the packets' tag; terms: a signature of the rules, which the lines belong to */
     int enabled, permission, self, notices, count, next;
     CoopChatPeer peer[COOP_MAX_MEMBERS + 1];
     CoopChatLine history[COOP_CHAT_HISTORY];

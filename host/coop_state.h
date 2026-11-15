@@ -54,7 +54,9 @@
 // (coop_sync_copied), and another save joins the pools only once it is accepted too; a member that is
 // present and has not identified itself after a few seconds keeps the room unaccepted. The offer's number is keyed
 // with this start's random value, so nobody can compute it in advance; it changes with any of those, and so does the
-// acceptance.
+// acceptance. Seeing and talking with a member (coop_sync_presence) asks for less: the room's terms (the rules and
+// permissions, the key that signs them, the save) accepted, and that member accepted by itself, so a member that appears,
+// stays silent about who it is, identifies itself, is accepted, or leaves changes nobody else's.
 //
 // Threads: none of its own and no lock. The game side holds one lock around every call.
 #pragma once
@@ -194,9 +196,12 @@ void coop_sync_name(CoopSync *s, const char *name);   // this player's name, sig
 // it appeared shows with heard 0, counts in unidentified and keeps the room unaccepted); removed: the maker removed
 // it. A key the player accepted counts as accepted only under the name it signed then: under another name it is a new
 // offer (accepted_as says the name it was accepted as). No offer (token 0) outside a room, before the rules are known
-// (the members and disagree are filled in), and while a member that just appeared is not identified yet.
+// (the members and disagree are filled in), and while a member that just appeared is not identified yet. accepted: this
+// player accepted that member, one by one, under the terms it accepted (the rules, the key that signs them, the save): what the
+// tab shows beside each name; pending counts the identified members that are not. The offer as a whole is accepted when the
+// terms and every member are, but a member's acceptance does not wait for the others': see coop_sync_presence.
 typedef struct {
-    int id, heard, maker, removed;
+    int id, heard, maker, removed, accepted;
     char name[COOP_NAME_MAX + 1];   // the name it signed; "" until heard (the game side shows the relay's)
     char key[20];                   // its key's fingerprint, xxxx-xxxx-xxxx-xxxx; "" until heard
     char accepted_as[COOP_NAME_MAX + 1];   // its key was accepted under this other name ("" when not, or under this one)
@@ -214,6 +219,7 @@ typedef struct {
                         // what every save played in the room brought (the last one's too)
     int copy;           // the copy of the save for this acceptance: 0 not yet, 1 made, -1 failed (accept again to retry)
     int unidentified;   // members in the room that never identified themselves: the room cannot be accepted meanwhile
+    int pending;        // identified members this player has not accepted (all of them, while the terms are not accepted)
     int disagree;       // members carry rules signed by different keys (or by another than the one in force)
     char refusal[96];   // why this room cannot be accepted; host-authored, not remote text
     uint32_t membership_revision;   // local revision of signed admit/removed sets; independent of rules/pool epochs
@@ -233,10 +239,25 @@ int coop_sync_member_accepted(const CoopSync *s, int member, uint64_t session);
 // Mount-domain boundary, set locally before the engine is used. Both transitions discard every consent and merged
 // value. Temporary engines exchange identities/charters only; ordinary acceptance and durable APIs stay closed.
 void coop_sync_temporary(CoopSync *s, int active);
-// Separate local see/talk acceptance, only in that temporary domain. Binds the exact offer, charter and sessions.
+// Separate local see/talk acceptance, only in that temporary domain. It binds the terms (the rules, the key and the save: a number over them,
+// which no member's arrival or leave changes), this player's own session, and each member it saw, by the session it saw it in.
 int coop_sync_presence_accept(CoopSync *s, uint32_t token);
 void coop_sync_presence_revoke(CoopSync *s);
-uint32_t coop_sync_presence_members(CoopSync *s);
+// What this player may show and talk about now, in the normal domain and on a copy alike (the host's presentation, host/oot_coop.c). terms: a
+// number over the room's terms (0: none, nothing is shown), keyed with this start's random value like the offer's; it does not change when a member
+// joins, identifies itself, is accepted, leaves or is admitted to the pools (the charter's epoch moves then), and it does when the rules, a
+// permission, the key that signs them or the save change, when this player's own session ends, and on a copy when its acceptance is withdrawn.
+// members: the members this player accepted, one by one (a bit per id), identified, not disputed, ignored or removed; session: the session each
+// was accepted in (the caller binds them to its own roster). disagree: one of those members carries rules signed by another key than the one in
+// force. A newcomer nobody accepted, or that has not said who it is, is in no mask and changes none of this. 1 when terms is not 0; the normal
+// domain also needs the copy of the save, and a Co-op room (not PvP setup).
+typedef struct {
+    uint32_t terms, members;
+    uint64_t session[COOP_MAX_MEMBERS + 1];
+    CoopRules rules;
+    int disagree;
+} CoopPresence;
+int coop_sync_presence(CoopSync *s, CoopPresence *out, uint64_t now_ms);
 // A separate local choice for downloading a checkpoint. Never grants progress,
 // pool membership, save application or another event kind. Any offer, charter or
 // session change invalidates it; callers must ask again.

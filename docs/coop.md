@@ -44,7 +44,11 @@ of removed players is full (each at most every 10 s); and with `--log-joins`, wh
   A repeated unchanged roster refreshes the receive sequence/time without publishing a new view. Otherwise
   a game-thread context read between publication and the consent callback could briefly revoke body permission
   and delete/recreate a friend who never left. Member IDs, sessions, flags, names, count and order still publish
-  real changes immediately; the stale-view consent fence is unchanged.
+  real changes immediately. A context read in that gap never revokes anybody either: the members a read takes are
+  the engine's accepted members listed by the live roster in the session the engine accepted them in, so a roster the
+  engine has not heard yet changes only who is in the mask (a newcomer is not, a member that left is not, the others
+  are); only this player's own room, a state other than joined, or lost terms close the permission there
+  ([Presentation consent, member by member](#presentation-consent-member-by-member)).
   The consent consumer acknowledges a view only after applying it to its engine. If JOINED arrives before the
   native engine exists, the next session tick applies the current view once it does; no changed roster or
   periodic republication is needed to initialize identity and the signed charter.
@@ -576,6 +580,15 @@ heap of the sessions, and the relay's tables, must end where they began. The lon
 vanish without a goodbye, a full room of eight restarting, names, ThreadSanitizer) are `tests/soak_coop.py` by hand; its
 docstring has the options.
 
+`tests/coop_sync_test.c` (`check_consent_keep`, on a normal save and on a copy), `tests/oot_coop_test.c`
+(`check_consent_keep_publication`: three real engines through the host's publication and gameplay context),
+`tests/test_coop_roster_presence.py` (the ten real roster changes, judged per member, in the frames between publication and
+callback), `tests/test_coop_gameplay.py` (presentation and member generations), `tests/oot_coop_players_test.c`
+(`consent_keep`: a friend's body is not hidden or remade over a newcomer, its acceptance and its leave), `tests/coop_chat_test.c`
+(`keep_cases`) and `tests/coop_copy_presence_test.c` pin "players you accepted stay while the room's members change"
+([What joining a room means for your save](#what-joining-a-room-means-for-your-save)); `tests/test_coop_consent_keep.py
+--mutation NAME` breaks each keep and each withdraw rule on purpose and requires one of them to fail.
+
 Besides what they compile and run, the protocol, session, progress and menu tests check in the source where the pieces
 are wired in (the build, the game's start and its ways out, the present, the save mount, the menu's interface and the
 host's table). The menu tests use scripted input and a simulated session; they do not cover a real window's events,
@@ -658,6 +671,35 @@ copy it uses only the separate presence acceptance below. Native body effects al
 Only HIT8, COMBAT_CONTROL9, ATTACK10 and CHAT15 reliable events can use the presence-only mask. Unknown/world/clock
 events still require ordinary acceptance, and save events still require their independent download consent.
 Revocation cancels pending presentation events, including a partial event revoked and reaccepted between socket steps.
+
+### Presentation consent, member by member
+
+What this player may show and talk about now is `coop_sync_presence(engine, &presence, now)` (`host/coop_state.c`), the same call
+on a normal save and on a temporary copy. `presence.terms` is a number over the room's terms alone: the rules and permissions,
+the key that signs them, the save (and on a copy the withdrawal counter and this player's own session). It is 0 (nothing is
+shown) when those are not accepted as they stand, when the room is refused, outside a room, and on a normal save before the
+copy of the save was made or when the room is not Co-op. It does not change when a member joins, says who it is, is accepted,
+leaves or is admitted to the pools (the charter's epoch moves then; the terms do not depend on it). `presence.members` is
+the mask of members this player accepted one by one (identified, not disputed, ignored or removed, under the name their key
+was accepted as; on a copy the session the presence acceptance recorded) and `presence.session[id]` the session each was
+accepted in. A newcomer, an unidentified member and a member nobody accepted are in no mask, and the room's other members
+are not held back by them: `coop_sync_offer` still makes the whole offer (`accepted` is the terms and every member,
+`pending` counts the identified members that are not accepted, `member[].accepted` is each member's own state, which the
+Co-op tab shows beside each name).
+
+`presentation_locked` (`host/oot_coop.c`) is the one gate: nothing is shown when co-op is off, the live view is not joined or
+carries another room session than the one the engine was told, or the engine's terms are 0. It no longer compares the
+session's view version with the engine's copy: the members are the engine's mask intersected with the **live** roster by
+`(id, session)`. It returns the presentation (1) and whether the whole offer is accepted too (2): the durable and temporary
+capabilities (progress writer, Go to friend, the kit) need the 2; bodies, labels, chat and notices, and hit observations
+need only the 1. The session thread may only narrow the context it published (`gameplay_revoke_locked`): everything when the
+terms or this player's own room changed, the strict capabilities when the whole offer is no longer accepted as it was, and a
+member's binding when that member is no longer accepted.
+
+On a temporary copy the same holds with its own acceptance: **Accept to see and talk** records the terms and the session of
+each member it saw. A member that joins, leaves, comes back in another session, is disputed, ignored or removed loses its own
+record only (and does not get it back without a new acceptance); a changed charter, this player's own session, another room or
+a disagreement among the recorded members withdraws everyone, for good (the withdrawal counter is in the terms' number).
 
 ## Adding a layer
 
@@ -820,7 +862,8 @@ Read this before you join a room.
   you to accept. Until then your game takes nothing from the room. You accept players by their keys, not their names:
   a new player, a player whose game restarted, a second player with a name you know, other rules, rules signed by
   another key, and another save loaded in the room are each a new offer. A player in the room whose game never says who
-  it is keeps the room from being accepted at all. Accepting every room without asking (`HOS_COOP_ACCEPT=always`, for
+  it is keeps the room, as a whole, from being accepted (nothing durable moves while it is there, and Accept cannot take it);
+  it gets nothing itself, and the players you already accepted are not affected (next point). Accepting every room without asking (`HOS_COOP_ACCEPT=always`, for
   tests) works only from the environment, never from `longshot_env.txt`.
 - **Your game takes values only from players you accepted.** Every message that can change your save is signed by the
   player who sent it, so someone who knows the room's secret and runs the relay can still make no message in another
@@ -848,6 +891,17 @@ Read this before you join a room.
 - **On a temporary copy, acceptance means see and talk only.** The row says **Accept to see and talk**, names the
   members and their signed fingerprints, and takes two presses around the same signed-terms preview. Nothing
   durable is shared by that acceptance; see [temporary local saves](#temporary-local-saves).
+- **Players you accepted stay while the room's members change.** An acceptance is for the room's terms (the rules and
+  permissions, the key that signs them, the save you play) and, one by one, for each player's key. When a player joins,
+  says who it is, is accepted, leaves or comes back, or the maker admits someone to the pools, the players you already
+  accepted keep their bodies, labels and chat, and nothing is hidden for a moment either; only the newcomer waits until you
+  accept it (the Co-op tab, or `HOS_COOP_ACCEPT=always`). It gets none of your positions and no chat message, and its
+  messages count for nothing, meanwhile; each player accepts for itself, so it sees nobody of yours until it accepts too. A
+  game that started again is another player (another key) and waits. A change of the rules, of a permission (names,
+  presence, chat, Go to friend, ...), of the key that signs them or of the save you play still takes everyone from
+  everybody until you accept again. What still waits for the room as a whole, everybody present identified and accepted:
+  progress and pools (and the copy of your save they wait for), Go to friend, the sword-practice kit, downloads; the
+  tab's **Accept** takes the whole offer.
 
 ### Going back to your save from before a session
 
@@ -1031,7 +1085,13 @@ wrong payload size or incompatible structure is refused before its callback.
 
 Tickets capture the current room session, signed offer and rules epoch, save/area generation and accepted member
 sessions. Revocation closes the capability and advances its generation; reaccepting identical terms cannot revive
-queued work from before the revocation. Presentation, temporary effects and durable progression are separate
+queued work from before the revocation. A **presentation** writer (bodies) is bound to what presentation needs only: the
+presentation generation (the room's terms, the room session, this save and this area, the capability itself) and, for a
+member's ticket, that member's own generation (its binding). A newcomer, another member's acceptance, leave or restart, the
+whole offer's number (it covers the member list) and the charter's epoch (an admission) change nothing for it; every other
+slot keeps the generation that moves with any change of the context, and the travel slot its own. The context
+(`COOP_GAMEPLAY_VERSION` 4) carries `terms`; `offer` and `rules_epoch` are required, and bind, only for the durable and
+temporary capabilities. Presentation, temporary effects and durable progression are separate
 capabilities, not permission to use one another's writers. This is trusted native code, not a sandbox or a plugin SDK.
 
 The existing progress adapter is the sole durable writer. It checks the current accepted room and completed backup,
@@ -1061,9 +1121,11 @@ It is not duel readiness, native damage, inventory permission, travel, shared it
 direction, a save download or a save upload. Reset pools is unavailable on a copy.
 
 This presence acceptance lasts only on the mounted copy. Entry and return discard both kinds of acceptance;
-returning cannot restore an earlier normal-save grant. Leave, revoke, a changed charter, identity, session or
-member list closes presentation and cancels pending confirmation. Changing the terms back never revives the old
-grant. Download consent, a packet and `HOS_COOP_ACCEPT=always` cannot grant copy presence; the explicit local
+returning cannot restore an earlier normal-save grant. Leave, revoke, a changed charter (the rules, a
+permission, a removal), another room or this player's own session closes presentation for everyone and cancels pending
+confirmation; a member that joins, leaves, comes back in another session, is disputed, ignored or removed loses only its
+own acceptance (the others keep theirs, and a newcomer shows as waiting until accepted again). Changing the terms back never
+revives the old grant. Download consent, a packet and `HOS_COOP_ACCEPT=always` cannot grant copy presence; the explicit local
 command is 13, distinct from ordinary Accept4 and copy/return10.
 
 The copy's engine exchanges signed identities and room rules but refuses progress sections, local values,
@@ -1621,7 +1683,11 @@ Its default is0 and an absent rule is off. Once both players accept those terms,
 (change **Chat** in Controls, saved as `key_chat`) or choose **Chat** on the Co-op tab.
 Enter sends the line to the currently accepted members; Esc cancels. The keyboard, mouse,
 controller, scripted inputs and duel readiness belong to the text field until the finishing
-keys/buttons are released. Losing focus, entering an event, leaving or changed terms cancels it.
+keys/buttons are released. Losing focus, entering an event, leaving or changed terms cancels it. Chat with the players you
+accepted goes on, and its lines stay, while a player joins, says who it is or leaves, and when the maker admits a player to
+the pools (the lines go with a change of the rules or of the chat permission; a message sent in the fraction of a second in
+which the maker's new charter epoch is reaching the others is refused, since the wire tag is that epoch); a player nobody
+accepted yet is no chat partner in either direction.
 The Co-op action rows scroll while the member list stays below, so Chat and Mute remain reachable.
 The existing controller confirm/back/paste controls work in the field; controller-only text
 entry requires the platform's keyboard or a prepared clipboard, not a new on-screen keyboard.

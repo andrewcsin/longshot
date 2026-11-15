@@ -961,7 +961,8 @@ static void rx_note(int from, int taken, const uint8_t *bytes, size_t n, uint64_
 static int receive_pose(int from, const uint8_t *bytes, size_t n, uint64_t now, const CoopGameplayTicket *ticket) {
     if (from < 1 || from > COOP_MAX_MEMBERS) return 0;
     const CoopGameplayTicket *old = &P.ticket[from];
-    if (old->owner != ticket->owner || old->generation != ticket->generation || old->session != ticket->session)
+    if (old->owner != ticket->owner || old->generation != ticket->generation || old->member_generation != ticket->member_generation ||
+        old->session != ticket->session)
         P.store.r[from].n = 0;
     const int taken = coop_players_receive(&P.store, from, bytes, n, now);
     if (__atomic_load_n(&P.pose.armed, __ATOMIC_RELAXED)) rx_note(from, taken, bytes, n, now);
@@ -1172,11 +1173,11 @@ static void update(Ctx *c, uint64_t actor) {
     if (play == COOP_PRESENCE_CLOSED || !permitted || play == COOP_PRESENCE_EXPIRED) {
         const int timeout = permitted && play == COOP_PRESENCE_EXPIRED;
         /* the real cause: this player is in no room (it left, or co-op is off), the game is not played (a map change, a load, the title
-           screen), the room's permission is not in force (the room is not accepted now: a new or not yet identified player, changed rules,
-           a withdrawn acceptance), or the grace ran out. Leaving closes the game's presence too, which is not "a map change or a load" */
+           screen), the room's permission is not in force (the room is not accepted now: changed rules or permissions, another save,
+           a withdrawn acceptance; a newcomer, a member not yet identified or one that left takes nobody else's), or the grace ran out. Leaving closes the game's presence too, which is not "a map change or a load" */
         const char *why = !__atomic_load_n(&P.in_room, __ATOMIC_ACQUIRE) ? "this game is not in a room (it left the room, or co-op is off)" :
                           play == COOP_PRESENCE_CLOSED ? "this game stopped being played: a map change or a load" :
-                          !permitted ? "the room is not accepted now (a new or unidentified player, changed rules or a withdrawn acceptance)" :
+                          !permitted ? "the room is not accepted now (changed rules or permissions, another save, or a withdrawn acceptance)" :
                                        "this game's body liveness grace expired";
         if (P.was_playing) remove_all(c, why, now, timeout ? 0 : AGAIN_MS);
         __atomic_store_n(&P.was_playing, 0, __ATOMIC_RELAXED);
@@ -1271,7 +1272,7 @@ int hos_oot_coop_players_last(int id, char area[COOP_POS_TEXT + 1], uint8_t *fla
 }
 
 static int same_ticket(const CoopGameplayTicket *a, const CoopGameplayTicket *b) {
-    return a->owner == b->owner && a->generation == b->generation && a->session == b->session;
+    return a->owner == b->owner && a->generation == b->generation && a->member_generation == b->member_generation && a->session == b->session;
 }
 
 int hos_oot_coop_players_snapshot(int id, CoopPos *out, uint64_t *age_ms) {

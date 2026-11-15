@@ -43,9 +43,6 @@ int coop_sync_open(CoopSync *engine) { (void)engine; return offer.accepted; }
 int coop_sync_member_accepted(const CoopSync *engine, int id, uint64_t serial) {
     (void)engine; return id == 2 && serial == 202 && offer.accepted;
 }
-uint32_t coop_sync_presence_members(CoopSync *engine) {
-    (void)engine; return offer.presence_accepted ? 1u << 2 : 0;
-}
 /* what the stubbed engine presents: the terms accepted (0: none) and the members accepted on the sessions it knows */
 static CoopPresence presenting;
 int coop_sync_presence(CoopSync *engine, CoopPresence *out, uint64_t now) {
@@ -197,7 +194,10 @@ int main(void) {
             if (closing == 1) session->state = COOP_RECONNECTING, session->dirty = 1, publish(session);
             if (closing == 2) presenting.terms = 0, session->dirty = 1, publish(session), gameplay_context_locked();
             gameplay_context_locked();
-            assert(!G.presence && !coop_gameplay_dispatch(&G.gameplay, &ticket, &pose, sizeof pose, NULL));
+            /* (a new room session of this player is closed in the gap, and a ticket of the old one never works again; once the callback told the engine
+               the room as it is, the friends are bound anew. The other two stay closed.) */
+            assert(!coop_gameplay_dispatch(&G.gameplay, &ticket, &pose, sizeof pose, NULL));
+            assert(closing == 0 || !G.presence);
         }
         session->state = COOP_JOINED; session->room_session = 101;
         session->roster = original; session->dirty = 1; session->n_hooks = 0; publish(session);

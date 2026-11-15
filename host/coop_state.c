@@ -230,7 +230,7 @@ struct CoopSync {
     uint32_t download_token, download_epoch;
     uint64_t download_self, download_session[COOP_MAX_MEMBERS + 1];
     int temporary;
-    uint32_t presence_token, presence_epoch;
+    uint32_t presence_token, presence_terms;
     uint64_t presence_revision, presence_self, presence_session[COOP_MAX_MEMBERS + 1];
 
     Push push[PUSH_SLOTS];
@@ -1389,24 +1389,99 @@ int coop_sync_contributors(const CoopSync *s, CoopContributor *out, int max) {
     return n;
 }
 
-// ---- the offer
-// Sticky cancellation: changing the offer and changing it back cannot restore an old local acceptance.
-static int presence_matches(CoopSync *s, const CoopOffer *o) {
-    if (!s->temporary || !s->presence_token) return 0;
-    int valid = s->presence_revision != UINT64_MAX && o->token == s->presence_token &&
-                o->rules.epoch == s->presence_epoch && !o->unidentified && !o->disagree &&
-                s->self_session == s->presence_self;
-    for (int id = 1; valid && id <= COOP_MAX_MEMBERS; id++) {
+// ---- who this player consented to, and for which terms
+// Why the room cannot be run, in host-authored text, "" when nothing stands in the way: a member of another format or with rules this game does not
+// read, then the signed room mode.
+static void refusal_text(const CoopSync *s, char out[96]) {
+    for (int id = 1; id <= COOP_MAX_MEMBERS; id++) {
         const Peer *p = &s->peer[id];
-        const uint64_t session = p->present && !removed(s, p->kid) ? p->session : 0;
-        if (session != s->presence_session[id] ||
-            (session && (!p->ident || disputed(s, p) || p->ignored))) valid = 0;
+        if (!p->present) continue;
+        if (p->format == 4) snprintf(out, 96, "Format-4 peer: update every game to signed room mode (format 5).");
+        else if (p->bad_rules) snprintf(out, 96, "Unsupported room rules or unknown mode: update every game.");
     }
-    if (!valid) coop_sync_presence_revoke(s);
-    return valid;
+    if (!s->have_room) return;
+    int mode = COOP_ROOM_OFF, combat = 0;
+    if (!coop_feature_present(&s->room, COOP_RULE_ROOM_MODE, &mode))
+        snprintf(out, 96, "Missing signed room mode: update the maker's game.");
+    else if (mode == COOP_ROOM_OFF)
+        snprintf(out, 96, "Room mode is off: the maker must choose Co-op or PvP room setup.");
+    else if (mode != COOP_ROOM_COOP && mode != COOP_ROOM_PVP_SETUP)
+        snprintf(out, 96, "Unknown room mode: update every game.");
+    else if (mode == COOP_ROOM_COOP && coop_feature_present(&s->room, 16, &combat) && combat)
+        snprintf(out, 96, "Combat rules conflict with Co-op mode: ask the maker to correct them.");
 }
 
+// The terms a normal save's acceptance covers, whoever is in the room: the key the rules are signed by (the one pinned), the category modes, the
+// numbered feature rules (the permissions) and the save being played.
+static int terms_accepted(const CoopSync *s) {
+    return s->accepted && s->have_pin && s->have_room && s->pin_kid == s->ch.kid && !memcmp(s->acc_mode, s->room.mode, COOP_CAT_N) &&
+           features_equal(&s->acc_features, &s->room.features) && s->acc_save_gen == s->save_gen;
+}
 
+// A number over those terms alone, keyed with this start's random value as the offer's is. Not the members (a newcomer does not change it), and not
+// the charter's epoch (it moves when the maker admits a member to the pools, or removes one, with the rules as they were).
+static uint32_t terms_number(const CoopSync *s) {
+    uint8_t m[COOP_SECRET_TEXT + 8 + COOP_CAT_N + 4 + COOP_FEATURE_BYTES + 16], *at = m;
+    putn(&at, s->code, strlen(s->code));
+    put64(&at, s->ch.kid);
+    putn(&at, s->room.mode, COOP_CAT_N);
+    put32(&at, s->save_gen);
+    features_write(&at, &s->room.features);
+    if (s->temporary) {
+        put64(&at, s->presence_revision);
+        put64(&at, s->self_session);
+    }
+    uint64_t h = coop_siphash24(s->offer_k0 ^ 0x7465726d73ull, s->offer_k1, m, (size_t)(at - m));   // another key than the offer's own number
+    return (uint32_t)(h ^ h >> 32) | 1;
+}
+
+// Whether any of the members in mask carries rules signed by another key than the one in force: a disagreement among the members this player
+// accepted. (A member nobody accepted takes no part: what it carries does not count.)
+static int charter_differs(const CoopSync *s, uint32_t members) {
+    for (int id = 1; id <= COOP_MAX_MEMBERS; id++) {
+        const Peer *p = &s->peer[id];
+        if ((members >> id & 1) && p->ch_seen && p->ch_kid && p->ch_kid != s->ch.kid) return 1;
+    }
+    return 0;
+}
+
+// Whether this player consented to see and talk with member id as it is now, the room's terms apart. On a normal save: its key accepted under the name
+// it signs now. On a copy: the session its presence acceptance recorded. Either way identified, not disputed, not ignored, not removed.
+static int member_consented(const CoopSync *s, int id) {
+    if (id < 1 || id > COOP_MAX_MEMBERS || id == s->self) return 0;
+    const Peer *p = &s->peer[id];
+    if (!peer_counts(s, p)) return 0;
+    if (s->temporary) return s->presence_token && s->presence_session[id] && s->presence_session[id] == p->session;
+    int a = acc_index(s, p->kid);
+    return s->accepted && s->acc_save_gen == s->save_gen && a >= 0 && !strcmp(s->acc_name[a], p->raw);
+}
+
+// Sticky cancellation: changing the terms and changing them back cannot restore an old local acceptance. A copy's presence acceptance holds for the terms
+// it was given for (the number over the rules, the key and the save, which carries a withdrawal counter), this player's own session, and no disagreement
+// among the members it recorded; anything else withdraws it for everyone, for good. A member that stops counting (it left, came back in another session,
+// is disputed, ignored or removed) loses its own record and never gets it back without a new acceptance, and nobody else loses anything.
+static int presence_terms_ok(CoopSync *s) {
+    if (!s->temporary || !s->presence_token || s->presence_revision == UINT64_MAX || !s->have_room) return 0;
+    uint32_t recorded = 0;
+    for (int id = 1; id <= COOP_MAX_MEMBERS; id++) {
+        const Peer *p = &s->peer[id];
+        if (s->presence_session[id] && !(p->present && p->session == s->presence_session[id] && peer_counts(s, p))) s->presence_session[id] = 0;
+        if (s->presence_session[id]) recorded |= 1u << id;
+    }
+    int ok = terms_number(s) == s->presence_terms && s->self_session == s->presence_self && !charter_differs(s, recorded);
+    if (!ok) coop_sync_presence_revoke(s);
+    return ok;
+}
+
+// The whole offer of a copy: the terms hold and every member in the room is recorded.
+static int presence_matches(CoopSync *s, const CoopOffer *o) {
+    if (!presence_terms_ok(s) || o->unidentified) return 0;
+    for (int id = 1; id <= COOP_MAX_MEMBERS; id++)
+        if (s->peer[id].present && !removed(s, s->peer[id].kid) && !member_consented(s, id)) return 0;
+    return 1;
+}
+
+// ---- the offer
 int coop_sync_offer(CoopSync *s, CoopOffer *o, uint64_t now) {
     memset(o, 0, sizeof *o);
     if (now > s->now) s->now = now;
@@ -1415,8 +1490,7 @@ int coop_sync_offer(CoopSync *s, CoopOffer *o, uint64_t now) {
     for (int id = 1; id <= COOP_MAX_MEMBERS; id++) {
         const Peer *p = &s->peer[id];
         if (!p->present) continue;
-        if (p->format == 4) snprintf(o->refusal, sizeof o->refusal, "Format-4 peer: update every game to signed room mode (format 5).");
-        else if (p->bad_rules) snprintf(o->refusal, sizeof o->refusal, "Unsupported room rules or unknown mode: update every game.");
+        // (a member of another format, or with rules this game does not read, is told by refusal_text below)
         CoopOfferMember *m = &o->member[o->n++];
         int ident = p->ident && !disputed(s, p);   // two keys for its session: identified as neither
         m->id = id, m->heard = ident, m->removed = ident && removed(s, p->kid);
@@ -1433,6 +1507,7 @@ int coop_sync_offer(CoopSync *s, CoopOffer *o, uint64_t now) {
             o->unidentified++;   // present and silent about who it is: the room cannot be accepted while it is there
         }
     }
+    refusal_text(s, o->refusal);
     int differ, recent;
     members_signer(s, s->have_room ? s->ch.kid : 0, &differ, &recent);
     o->disagree = differ;
@@ -1445,15 +1520,16 @@ int coop_sync_offer(CoopSync *s, CoopOffer *o, uint64_t now) {
     o->maker_moved = s->maker && s->maker != s->self && s->peer[s->maker].ident && s->peer[s->maker].kid != s->ch.kid;
     o->new_save = s->accepted && s->save_gen != s->acc_save_gen;
     o->copy = s->copy_gen == s->save_gen ? s->copy : 0;
-    int mode = COOP_ROOM_OFF, combat = 0;
-    if (!coop_feature_present(&o->rules, COOP_RULE_ROOM_MODE, &mode))
-        snprintf(o->refusal, sizeof o->refusal, "Missing signed room mode: update the maker's game.");
-    else if (mode == COOP_ROOM_OFF)
-        snprintf(o->refusal, sizeof o->refusal, "Room mode is off: the maker must choose Co-op or PvP room setup.");
-    else if (mode != COOP_ROOM_COOP && mode != COOP_ROOM_PVP_SETUP)
-        snprintf(o->refusal, sizeof o->refusal, "Unknown room mode: update every game.");
-    else if (mode == COOP_ROOM_COOP && coop_feature_present(&o->rules, 16, &combat) && combat)
-        snprintf(o->refusal, sizeof o->refusal, "Combat rules conflict with Co-op mode: ask the maker to correct them.");
+    // the members this player consented to, one by one, under the terms it accepted: what the Co-op tab shows beside each name. A newcomer is pending
+    // until its own acceptance, and moves nobody else
+    if (!o->refusal[0]) {
+        const int terms = s->temporary ? presence_terms_ok(s) : terms_accepted(s);
+        for (int i = 0; i < o->n; i++) {
+            CoopOfferMember *m = &o->member[i];
+            m->accepted = terms && member_consented(s, m->id);
+            o->pending += m->heard && !m->removed && !m->accepted && peer_counts(s, &s->peer[m->id]);
+        }
+    }
     if (o->refusal[0]) return 0;
     if (waiting) return 0;
     // the number: keyed with this start's random value, over everything the acceptance covers (each key with the name it
@@ -1485,8 +1561,7 @@ int coop_sync_offer(CoopSync *s, CoopOffer *o, uint64_t now) {
     }
     uint64_t h = coop_siphash24(s->offer_k0, s->offer_k1, m, (size_t)(at - m));
     o->token = (uint32_t)(h ^ h >> 32) | 1;
-    int ok = s->accepted && s->have_pin && s->pin_kid == s->ch.kid && !memcmp(s->acc_mode, s->room.mode, COOP_CAT_N) &&
-             features_equal(&s->acc_features, &s->room.features) && s->acc_save_gen == s->save_gen && !o->unidentified;
+    int ok = terms_accepted(s) && !o->unidentified;
     for (int i = 0; i < nw && ok; i++) {
         int a = acc_index(s, who[i]->kid);
         ok = a >= 0 && !strcmp(s->acc_name[a], who[i]->raw);
@@ -1546,7 +1621,7 @@ int coop_sync_presence_accept(CoopSync *s, uint32_t token) {
     if (!s || !s->temporary || s->presence_revision == UINT64_MAX || !token ||
         !coop_sync_offer(s, &o, s->now) || o.token != token || o.unidentified || o.disagree) return 0;
     s->presence_token = token;
-    s->presence_epoch = o.rules.epoch;
+    s->presence_terms = terms_number(s);
     s->presence_self = s->self_session;
     for (int id = 1; id <= COOP_MAX_MEMBERS; id++)
         s->presence_session[id] = s->peer[id].present && !removed(s, s->peer[id].kid) ? s->peer[id].session : 0;
@@ -1554,16 +1629,30 @@ int coop_sync_presence_accept(CoopSync *s, uint32_t token) {
     return 1;
 }
 
-uint32_t coop_sync_presence_members(CoopSync *s) {
-    CoopOffer o;
-    if (!s || !coop_sync_offer(s, &o, s->now) || !o.presence_accepted) {
-        if (s && s->presence_token) coop_sync_presence_revoke(s);
+// The members this player may see and talk with now, and the terms that grant it (host/oot_coop.c's presentation). It does not depend on who else is in
+// the room: a member that just appeared, one not yet identified, one not accepted, hold nothing back for the others. It is 0 only when the terms are not
+// accepted (the rules, a permission, the key that signs them or the save changed, or the room is refused), outside a room, or, on a normal save, before the
+// copy of the save was made or when the room is not Co-op.
+int coop_sync_presence(CoopSync *s, CoopPresence *out, uint64_t now) {
+    memset(out, 0, sizeof *out);
+    if (now > s->now) s->now = now;
+    if (!s->in_room || !s->have_room) return 0;
+    char refusal[96] = "";
+    int mode = COOP_ROOM_OFF;
+    refusal_text(s, refusal);
+    if (refusal[0] || !coop_feature_present(&s->room, COOP_RULE_ROOM_MODE, &mode)) return 0;
+    if (s->temporary) {
+        if (!presence_terms_ok(s)) return 0;
+    } else if (!terms_accepted(s) || mode != COOP_ROOM_COOP || s->copy != 1 || s->copy_gen != s->save_gen) {
         return 0;
     }
-    uint32_t mask = 0;
     for (int id = 1; id <= COOP_MAX_MEMBERS; id++)
-        if (id != s->self && peer_counts(s, &s->peer[id])) mask |= 1u << id;
-    return mask;
+        if (member_consented(s, id)) out->members |= 1u << id, out->session[id] = s->peer[id].session;
+    out->disagree = charter_differs(s, out->members);
+    out->rules = s->room;
+    out->rules.maker = (uint8_t)member_of_kid(s, s->ch.kid);
+    out->terms = terms_number(s);
+    return 1;
 }
 
 int coop_sync_download_accept(CoopSync *s, uint32_t token) {
@@ -1717,12 +1806,12 @@ void coop_sync_room(CoopSync *s, const char *code, int self, const int *ids, con
     for (int id = 1; id <= COOP_MAX_MEMBERS; id++) {
         Peer *p = &s->peer[id];
         if (seen[id] && (!p->present || p->session != sess[id])) {
-            if (s->temporary) coop_sync_presence_revoke(s);
+            if (s->temporary) s->presence_session[id] = 0;   // the member alone loses its record; nobody else does
             memset(p, 0, sizeof *p);
             p->present = 1, p->session = sess[id], p->seen_at = now;
             s->digest_to |= 1ull << id;   // a member who just joined hears this player's state at once
         } else if (!seen[id] && p->present) {
-            if (s->temporary) coop_sync_presence_revoke(s);
+            if (s->temporary) s->presence_session[id] = 0;
             memset(p, 0, sizeof *p);
         }
     }

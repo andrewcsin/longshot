@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Public contracts: dyld(3), dlopen(3), and wiki.libsdl.org/SDL2 (or SDL3)/SDL_Vulkan_LoadLibrary,
-   SDL_Vulkan_GetVkGetInstanceProcAddr, SDL_Vulkan_GetInstanceExtensions. No SDL call on the renderer thread. */
+   SDL_Vulkan_GetVkGetInstanceProcAddr, SDL_Vulkan_GetInstanceExtensions. No SDL call on the renderer thread.
+   The Vulkan loader's VK_DRIVER_FILES: github.com/KhronosGroup/Vulkan-Loader docs/LoaderInterfaceArchitecture.md and
+   LoaderDriverInterface.md (a manifest's relative library_path is relative to the manifest's folder). */
 #if defined(__APPLE__)
 #include "darwin_vulkan.h"
 #include <dlfcn.h>
@@ -9,6 +11,8 @@
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
 
 void hos_log(const char *format, ...);
 
@@ -34,15 +38,105 @@ int hos_darwin_vulkan_candidate(unsigned index, const char *configured, const ch
     return n >= 0 && (size_t)n < cap ? 1 : -1;
 }
 
+int hos_darwin_vulkan_beside(const char *exe, const char *name, char *out, size_t cap) {
+    const char *slash = exe && exe[0] == '/' ? strrchr(exe, '/') : NULL;
+    if (!slash) return 0;
+    const int n = snprintf(out, cap, "%.*s%s", (int)(slash + 1 - exe), exe, name);
+    return n >= 0 && (size_t)n < cap ? 1 : -1;
+}
+
+int hos_darwin_vulkan_driver(const char *requested, const char *user_files, int arm64, int os_major, int has_kosmickrisp,
+                             int has_moltenvk, const char **why) {
+    /* MoltenVK unless RX_VK_DRIVER=kosmickrisp: on KosmicKrisp start #20 compiled 244 of the 38,809 pipelines in 14 minutes,
+       where MoltenVK's whole precompile took 626 s (#19). KosmicKrisp needs Metal 4: Apple silicon and macOS 26 or later
+       (LunarG SDK 1.4.363 getting started); no x86_64 slice. That range only words the log here; it chooses nothing */
+    const int kosmickrisp_runs = arm64 && os_major >= 26;
+    if (requested && *requested) {
+        if (!strcmp(requested, "kosmickrisp") && has_kosmickrisp) {
+            *why = kosmickrisp_runs ? "RX_VK_DRIVER=kosmickrisp" : "RX_VK_DRIVER=kosmickrisp, outside its Apple silicon and macOS 26";
+            return HOS_DARWIN_VK_KOSMICKRISP;
+        }
+        if (!strcmp(requested, "moltenvk") && has_moltenvk) {
+            *why = "RX_VK_DRIVER=moltenvk";
+            return HOS_DARWIN_VK_MOLTENVK;
+        }
+    }
+    if (user_files && *user_files) {
+        *why = "VK_DRIVER_FILES or VK_ICD_FILENAMES is set";
+        return HOS_DARWIN_VK_LOADER;
+    }
+    if (has_moltenvk) {
+        *why = "default; RX_VK_DRIVER=kosmickrisp to measure KosmicKrisp";
+        return HOS_DARWIN_VK_MOLTENVK;
+    }
+    if (has_kosmickrisp) {   /* (never the loader's search of system folders while a packaged driver is there) */
+        *why = kosmickrisp_runs ? "the only packaged driver" : "the only packaged driver, outside its Apple silicon and macOS 26";
+        return HOS_DARWIN_VK_KOSMICKRISP;
+    }
+    *why = "no driver manifest beside the executable";
+    return HOS_DARWIN_VK_LOADER;
+}
+
+/* The executable's own path, links resolved (the packaged layout keeps its libraries and manifests beside it) */
+static void executable_path(char exe[PATH_MAX]) {
+    char resolved[PATH_MAX];
+    uint32_t size = PATH_MAX;
+    if (_NSGetExecutablePath(exe, &size) != 0) exe[0] = 0;
+    else if (realpath(exe, resolved)) memcpy(exe, resolved, strlen(resolved) + 1);
+}
+
+/* Before the loader is loaded, and so before it reads VK_DRIVER_FILES: the packaged driver's manifest, never a system one */
+static pthread_once_t driver_once = PTHREAD_ONCE_INIT;
+static void choose_driver(void) {
+    char exe[PATH_MAX] = "", manifest[2][PATH_MAX];
+    executable_path(exe);
+    int packaged[2];
+    const char *const names[2] = {HOS_DARWIN_VK_KOSMICKRISP_ICD, HOS_DARWIN_VK_MOLTENVK_ICD};
+    for (int i = 0; i < 2; i++) {
+        struct stat st;
+        packaged[i] = hos_darwin_vulkan_beside(exe, names[i], manifest[i], sizeof manifest[i]) == 1 &&
+                      stat(manifest[i], &st) == 0 && S_ISREG(st.st_mode);
+    }
+    char version[32] = "";
+    size_t size = sizeof version;
+    if (sysctlbyname("kern.osproductversion", version, &size, NULL, 0) != 0) version[0] = 0;
+#if defined(__arm64__) || defined(__aarch64__)
+    const int arm64 = 1;
+#else
+    const int arm64 = 0;
+#endif
+    const char *files = getenv("VK_DRIVER_FILES");
+    if (!files || !*files) files = getenv("VK_ICD_FILENAMES");
+    const char *requested = getenv("RX_VK_DRIVER");
+    const char *why = "";
+    const int driver = hos_darwin_vulkan_driver(requested, files, arm64, atoi(version), packaged[0], packaged[1], &why);
+    if (requested && *requested && strncmp(why, "RX_VK_DRIVER=", 13) != 0)
+        hos_log("vk: RX_VK_DRIVER=%s not used: kosmickrisp or moltenvk, with its manifest beside the executable", requested);
+    if (driver == HOS_DARWIN_VK_LOADER) {
+        hos_log("vk: Vulkan driver: none chosen here (%s)", why);
+        return;
+    }
+    const char *chosen = manifest[driver == HOS_DARWIN_VK_KOSMICKRISP ? 0 : 1];
+    /* Once, before any Vulkan library is loaded; the loader reads it when it looks for drivers */
+    if (setenv("VK_DRIVER_FILES", chosen, 1) != 0) {
+        hos_log("vk: cannot set VK_DRIVER_FILES to %s", chosen);
+        return;
+    }
+    hos_log("vk: Vulkan driver: %s (%s): VK_DRIVER_FILES=%s", driver == HOS_DARWIN_VK_KOSMICKRISP ? "KosmicKrisp" : "MoltenVK", why,
+            chosen);
+}
+void hos_darwin_vulkan_choose_driver(void) {
+    pthread_once(&driver_once, choose_driver);
+}
+
 static pthread_once_t library_once = PTHREAD_ONCE_INIT;
 static void *library;
 static char library_path[PATH_MAX];
 static void choose_library(void) {
-    char exe[PATH_MAX] = "", resolved[PATH_MAX];
-    uint32_t size = sizeof exe;
-    if (_NSGetExecutablePath(exe, &size) != 0) exe[0] = 0;
-    else if (realpath(exe, resolved)) memcpy(exe, resolved, strlen(resolved) + 1);
+    char exe[PATH_MAX] = "";
+    executable_path(exe);
     const char *configured = getenv("RX_VK_LIBRARY");
+    hos_darwin_vulkan_choose_driver();   /* (main() made it already, before any other thread: setenv) */
     for (unsigned i = 0;; i++) {
         char path[PATH_MAX];
         const int candidate = hos_darwin_vulkan_candidate(i, configured, exe, path, sizeof path);

@@ -116,7 +116,12 @@ static void WaitForSingleObject(HANDLE h, unsigned timeout) {
 }
 static void hand_over(int, char**) {}   // (host/hos_main.c: started by itself in a version folder, the builder's to start)
 static int bc_claim() { return 0; }   // (host/builder_channel.c: the builder's channel ends kept; none here)
+#if defined(__APPLE__)
+static int env_loads;   // (Darwin's main chooses the Vulkan driver after it: hos_darwin_vulkan_choose_driver below)
+static void load_longshot_env() { ++env_loads; }
+#else
 static void load_longshot_env() {}
+#endif
 static void profile_start_slot() {}   // (host/hos_main.c: the profile's start_slot handed on)
 static void hos_game_layout() {}   // (game/game_layout.c: the game folder's cache/ and logs/)
 static void hos_options_choose() {}   // (host/options_path.c: the settings file, the profile's)
@@ -135,6 +140,14 @@ static int hos_relaunch_keep_startup(int argc, char* const argv[], char* const e
     require(!loads && !threads && !windows && !offscreen, "startup command kept after display or game work began");
     ++kept_startup, kept_argc = argc, kept_argv = argv, kept_envp = envp;
     return 0;
+}
+// Darwin's main points VK_DRIVER_FILES at the packaged Vulkan driver after longshot_env.txt (RX_VK_DRIVER may be set there)
+// and before any thread or display work (host/posix/darwin_vulkan.c: setenv).
+static int chose_driver;
+[[maybe_unused]] static void hos_darwin_vulkan_choose_driver() {   // (unused by a main that never chooses: the require below fails)
+    require(env_loads == 1 && !loads && !threads && !windows && !offscreen,
+            "Vulkan driver chosen before longshot_env.txt or after display or game work began");
+    ++chose_driver;
 }
 #endif
 
@@ -178,6 +191,7 @@ int main(int argc, char** argv) {
 #if defined(__APPLE__)
         require(kept_startup == 1 && kept_argc == app_argc && kept_argv == app_argv && kept_envp == environ,
                 "startup command and environment not kept once, before startup");
+        require(chose_driver == 1, "packaged Vulkan driver not chosen once at startup");
 #endif
         if (mode == "load_failure" || mode == "init_failure" || mode == "window_failure") {
             require(status == 1, "unexpected display failure did not exit nonzero");

@@ -1529,6 +1529,12 @@ int main(int argc, char **argv) {
     profile_start_slot();   /* (the profile's start_slot as HOS_START_SLOT, after the file, which may set it) */
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
     hos_options_choose();   /* (before the Discord status reads it, below: host/options_path.c) */
+#if defined(__APPLE__)
+    {   /* (the packaged Vulkan driver, KosmicKrisp or MoltenVK, set in the environment before any thread reads it) */
+        void hos_darwin_vulkan_choose_driver(void);
+        hos_darwin_vulkan_choose_driver();
+    }
+#endif
     driver_cache_room();
     driver_cache_folder();
     driver_env_choose();

@@ -58,6 +58,16 @@
 #ifdef __linux__
 #include <dirent.h>
 #endif
+#ifdef _WIN32
+#include <mmsystem.h>
+#endif
+// A thread's CPU time and the stepping rate (--cpu) are read on Linux (/proc/self/task/<id>/stat) and on Windows (GetThreadTimes).
+// The process's threads and open files (the leak checks) are counted on Linux only: on a Windows 11 PC WSAStartup adds 6 handles, the
+// first UDP socket 2 more that stay after it is closed, and the first getaddrinfo a thread and 20 handles that stay, so no count of
+// the process taken before co-op's first use would be equal after it.
+#if defined(__linux__) || defined(_WIN32)
+#define TEST_THREAD_CPU 1
+#endif
 
 #include "coop.h"
 #include "coop_ice.h"
@@ -142,7 +152,7 @@ typedef struct {
     unsigned ticks;                            // steps of the session thread (a tick hook counts them)
     uint8_t arrived[SEQ_MAX];                  // by sequence number: 1 once taken (written by the session's thread, read by the test)
     uint64_t rx_ns;                            // when the last message of the test was taken
-    unsigned long tid;                         // the session thread's id (Linux), for its CPU time
+    uintptr_t tid;                             // the session thread's id (Linux) or a handle of it (Windows, only when want_thread_handle), for its CPU time
     unsigned ev_got, ev_dups, ev_bad;          // reliable events: taken, taken again, wrong in size, content or sender
     uint64_t ev_seen;                          // by number
     int expect_from;
@@ -154,10 +164,18 @@ typedef struct {
 #include <sys/syscall.h>
 #include <unistd.h>
 #endif
+#ifdef _WIN32
+static int want_thread_handle;   // set by --cpu: a duplicate of the stepping thread's handle for GetThreadTimes (closed by that check)
+#endif
 static void player_loop(void *arg) {
     Player *p = arg;
 #ifdef __linux__
-    __atomic_store_n(&p->tid, (unsigned long)syscall(SYS_gettid), __ATOMIC_RELAXED);
+    __atomic_store_n(&p->tid, (uintptr_t)syscall(SYS_gettid), __ATOMIC_RELAXED);
+#elif defined(_WIN32)
+    HANDLE self = NULL;
+    if (__atomic_load_n(&want_thread_handle, __ATOMIC_ACQUIRE) &&
+        DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &self, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        __atomic_store_n(&p->tid, (uintptr_t)self, __ATOMIC_RELAXED);
 #endif
     while (!GET(p->stop)) coop_sess_step(p->sess);
 }
@@ -933,18 +951,24 @@ static void check_on(const char *server, unsigned drop) {
 
 // ---- --cpu
 
-#ifdef __linux__
+#ifdef TEST_THREAD_CPU
 static void count_tick(uint64_t now_ms, void *user) {
     (void)now_ms;
     __atomic_add_fetch(&((Player *)user)->ticks, 1, __ATOMIC_RELAXED);
 }
-#endif
 
-#ifdef __linux__
-static double thread_cpu_ms(unsigned long tid) {
+// CPU time (user and kernel) of a thread in ms, -1 when it cannot be read: Linux reads /proc/self/task/<id>/stat (tid is the thread's
+// id), Windows GetThreadTimes (tid is a handle of it; the clock of that call ticks about every 15.6 ms, fine over 4 s).
+static double thread_cpu_ms(uintptr_t tid) {
+#ifdef _WIN32
+    FILETIME created, exited, kernel, user;
+    if (!tid || !GetThreadTimes((HANDLE)tid, &created, &exited, &kernel, &user)) return -1;
+    const uint64_t k = ((uint64_t)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime, u = ((uint64_t)user.dwHighDateTime << 32) | user.dwLowDateTime;
+    return (double)(k + u) / 10000.0;   // (100 ns units)
+#else
     char path[64], line[1024];
     unsigned long ut = 0, st = 0;
-    snprintf(path, sizeof path, "/proc/self/task/%lu/stat", tid);
+    snprintf(path, sizeof path, "/proc/self/task/%lu/stat", (unsigned long)tid);
     FILE *f = fopen(path, "r");
     if (!f) return -1;
     const char *got = fgets(line, sizeof line, f);
@@ -952,6 +976,7 @@ static double thread_cpu_ms(unsigned long tid) {
     const char *p = got ? strrchr(line, ')') : NULL;
     if (!p || sscanf(p + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu", &ut, &st) != 2) return -1;
     return (double)(ut + st) * 1000.0 / (double)sysconf(_SC_CLK_TCK);
+#endif
 }
 #endif
 
@@ -959,7 +984,14 @@ static double thread_cpu_ms(unsigned long tid) {
 // and 60 messages a second each way (the 2 ms step): printed, and none may be a busy loop (under 20 % of a core)
 static void check_cpu(const char *server) {
     printf("coop-direct-test: the session thread's CPU with and without a direct pair\n");
-#ifdef __linux__
+#ifdef TEST_THREAD_CPU
+#ifdef _WIN32
+    // As the game: it asks for a 1 ms timer at its start (host/hos_main.c, timeBeginPeriod(1)); a console process that has not asked gets
+    // the 15.6 ms of the system's default, and select() and Sleep() wake no sooner. COOP_TEST_NO_TIMER_RAISE=1 leaves it out to see that.
+    const int raise_timer = !getenv("COOP_TEST_NO_TIMER_RAISE");
+    if (raise_timer) timeBeginPeriod(1);
+    __atomic_store_n(&want_thread_handle, 1, __ATOMIC_RELEASE);
+#endif
     fake_reset();
     g_ice = &coop_ice_fake;
     Player alice, bob;
@@ -972,7 +1004,7 @@ static void check_cpu(const char *server) {
     coop_sess_command(bob.sess, COOP_CMD_JOIN, ROOM_SECRET);
     CHECK(WAIT_FOR(in_room(&alice, 2) && in_room(&bob, 2), ROSTER_WAIT_MS), "Bob is in the room");
     coop_sleep_ms(500);
-    unsigned long tid = GET(alice.tid);
+    uintptr_t tid = GET(alice.tid);
     double c0 = thread_cpu_ms(tid);
     unsigned t0 = GET(alice.ticks);
     coop_sleep_ms(4000);
@@ -997,6 +1029,11 @@ static void check_cpu(const char *server) {
     CHECK(relay_only >= 0 && idle >= 0 && busy >= 0 && relay_only < 800 && idle < 800 && busy < 800, "no busy loop: each under 800 ms in 4 s");
     player_end(&bob);
     player_end(&alice);
+#ifdef _WIN32
+    if (tid) CloseHandle((HANDLE)tid);
+    __atomic_store_n(&want_thread_handle, 0, __ATOMIC_RELEASE);
+    if (raise_timer) timeEndPeriod(1);
+#endif
 #else
     (void)server;
 #endif

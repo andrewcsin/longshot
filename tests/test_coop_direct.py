@@ -111,7 +111,7 @@ def compile_fixture(cc, folder, label, sanitizer, with_juice):
     """(path of the fixture, flags) or None when this compiler cannot make it with sanitizer (never for the plain build)."""
     exe = folder / ("coop_direct_test_%s%s" % (label, ".exe" if os.name == "nt" else ""))
     if os.name == "nt":   # (mingw's printf takes its own stdio; Winsock and BCryptGenRandom are coop_net.c's and the library's)
-        flags, libs = ["-D__USE_MINGW_ANSI_STDIO=1", "-D_CRT_SECURE_NO_WARNINGS", "-DWIN32_LEAN_AND_MEAN"], ["-lws2_32", "-lbcrypt", "-liphlpapi"]
+        flags, libs = ["-D__USE_MINGW_ANSI_STDIO=1", "-D_CRT_SECURE_NO_WARNINGS", "-DWIN32_LEAN_AND_MEAN"], ["-lws2_32", "-lbcrypt", "-liphlpapi", "-lwinmm"]   # (winmm: the --cpu run raises the timer as the game does)
     else:
         flags, libs = ["-pthread"], []
     extra = sanitizer if os.name != "nt" else []

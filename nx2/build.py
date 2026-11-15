@@ -1177,10 +1177,10 @@ def main():
     if host_srcs:
         jobs += zstd_jobs(cc, target() + CPU + ["-O2", "-g0", "-DNDEBUG", "-Wno-everything", "-DZSTD_DISABLE_ASM",
                                                 "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0"], obj_dir, "zstd_")
-    # Monocypher 4.0.2 (third_party/monocypher): co-op's cryptography (host/coop_proto.c)
+    # Monocypher 4.0.3 (third_party/monocypher): co-op's cryptography (host/coop_proto.c)
     if host_srcs:
         jobs.append((cc, os.path.join(MONOCYPHER, "monocypher.c"), os.path.join(obj_dir, "monocypher.o"),
-                     target() + CPU + ["-O2", "-g0", "-Wno-everything"], b"monocypher-4.0.2"))
+                     target() + CPU + ["-O2", "-g0", "-Wno-everything"], b"monocypher-4.0.3"))
     # the renderer (C++20, NDEBUG: no asserts in it or suyu), when a wgpu-native release is there
     wgpu = a.standalone and not LINUX and os.path.isfile(os.path.join(WGPU, "include", "webgpu", "webgpu.h"))
     if a.standalone and not wgpu and not LINUX:

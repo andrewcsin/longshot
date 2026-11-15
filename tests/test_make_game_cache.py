@@ -541,6 +541,53 @@ class RomfsFromTests(NupCacheHarness):
         self.assertIn("this .nup is read", self.output)
         self.assertFalse((self.out / "romfs" / "b.txt").exists())
 
+    def test_a_folder_without_its_code_is_passed_over_and_nothing_goes_first(self):
+        (self.other / ".longshot_exefs" / "main").unlink()   # (a matching stamp, but no code to build from)
+        with self.assertRaises(Prepared):
+            self.run_to_lift(self.new_nup, romfs_from=self.other)
+        self.assertEqual(self.extractions, [self.new_nup])
+        self.assertIn("can't be built from (no main): this .nup is read", self.output)
+        self.assertEqual((self.out / "romfs" / "new-only.txt").read_bytes(), b"new authored file")
+        self.assertFalse((self.out / "romfs" / "b.txt").exists())
+
+    def test_a_link_that_stops_leaves_the_last_copy(self):
+        def stop_part_way(src, dst):
+            Path(dst, "Data").mkdir(parents=True)
+            Path(dst, "Data", "a.zs").write_bytes(b"half")
+            raise OSError(errno.ENOSPC, "authored disk-full failure")
+        before = self.cache()
+        romfs, kept = str(self.out / "romfs"), str(self.out / ".longshot_exefs")
+        with mock.patch.object(make_game, "link_or_copy", side_effect=stop_part_way), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(OSError):
+                make_game.romfs_from_build(str(self.other), str(self.out), self.stamp(self.new_nup), romfs, kept,
+                                           str(self.work / "exefs"))
+        self.assertEqual(self.cache(), before, "this folder's last usable copy (romfs, kept code, stamp) is as it was")
+        self.assertEqual(sorted(p.name for p in self.out.iterdir() if p.name.endswith(".part")), [])
+
+    def test_a_mark_linked_out_of_the_folder_is_not_written_through(self):
+        sentinel = self.root / "outside sentinel.txt"
+        sentinel.write_bytes(b"authored sentinel outside the build folder")
+        try:
+            os.link(sentinel, self.out / ".longshot_romfs_checked")
+        except OSError as e:
+            self.skipTest("no hard links here: %s" % e)
+        with self.assertRaises(Prepared):
+            self.run_to_lift(self.new_nup, romfs_from=self.other)
+        self.assertEqual(sentinel.read_bytes(), b"authored sentinel outside the build folder")
+        self.assertEqual((self.out / ".longshot_romfs_checked").read_bytes(), (self.other / ".longshot_romfs_checked").read_bytes())
+
+    def test_a_mark_that_is_a_symbolic_link_stops_the_build_before_any_write(self):
+        sentinel = self.root / "outside sentinel.txt"
+        sentinel.write_bytes(b"authored sentinel outside the build folder")
+        try:
+            os.symlink(sentinel, self.out / make_game.HEADS)
+        except OSError as e:
+            self.skipTest("no symbolic links here: %s" % e)
+        with self.assertRaises(SystemExit):
+            self.run_to_lift(self.new_nup, romfs_from=self.other)
+        self.assertEqual(sentinel.read_bytes(), b"authored sentinel outside the build folder")
+        self.assertEqual((self.out / "romfs" / "asset.txt").read_bytes(), b"old authored assets")
+
     def test_a_folder_with_no_game_files_is_passed_over(self):
         with self.assertRaises(Prepared):
             self.run_to_lift(self.new_nup, romfs_from=self.root / "nowhere")

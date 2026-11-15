@@ -559,6 +559,41 @@ DAMAGED_NOTE = "longshot_damaged_files.txt"   # (in the game folder: the damaged
 ROMFS_MARKS = (".longshot_romfs_checked", HEADS, DAMAGED_NOTE)   # (what stand_in_damaged_files left in a folder, about its romfs)
 
 
+def exefs_problem(exefs):
+    """Why a kept exefs can't be built from, or None: no main, a module the tools can't read, another build of the game.
+    check_modules' and check_supported_build's questions, answered without stopping the build"""
+    try:
+        names = os.listdir(exefs)
+        if "main" not in names:
+            return "no main"
+        for name in names:
+            if name == "main.npdm" or name.endswith(".part"):
+                continue
+            with open(os.path.join(exefs, name), "rb") as f:
+                head = f.read(0x60)
+            if head[:4] != b"NSO0":
+                return "%s is not a game module" % name
+            if name == "main" and not head[0x40:0x60].hex().startswith(BUILD_ID):
+                return "another build of the game"
+    except OSError as e:
+        return "it could not be read: %s" % (e.strerror or e)
+    return None
+
+
+def replace_file(src, target):
+    """src's bytes at target, by a staged file and a rename: an existing target is replaced, never written through, so a hard
+    link there can't carry the write to a file outside the build folder"""
+    fd, staged = tempfile.mkstemp(prefix=".longshot-", dir=os.path.dirname(target))
+    try:
+        with os.fdopen(fd, "wb") as f, open(src, "rb") as s:
+            shutil.copyfileobj(s, f)
+        os.replace(staged, target)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(staged)
+        raise
+
+
 def romfs_from_build(other, out, stamp, romfs, kept, exefs):
     """--romfs-from: the game files of another game folder this builder unpacked from the same .nup (its .longshot_romfs stamp
     is this one's), hard-linked into this one where the disk allows (link_or_copy), its kept exefs copied, and what its
@@ -581,21 +616,37 @@ def romfs_from_build(other, out, stamp, romfs, kept, exefs):
     if missing:
         print("the game folder %s has no %s: this .nup is read" % (other, missing), flush=True)
         return False
+    problem = exefs_problem(src_kept)
+    if problem:
+        print("the game folder %s's copy of the game's code can't be built from (%s): this .nup is read" % (other, problem), flush=True)
+        return False
     refuse_dump_links(src_romfs)
+    # (made beside this folder's copy first, then put in its place: a link or copy that stops part-way, a full disk, leaves the last
+    # usable copy as it was. The marks' paths are checked too: a link there would carry their write out of the build folder)
+    staged_romfs, staged_kept = romfs + ".from.part", kept + ".from.part"
+    marks = [os.path.join(out, name) for name in ROMFS_MARKS]
+    check_cache_paths(out, [staged_romfs, staged_kept, os.path.join(out, ".longshot_romfs")] + marks)
+    for staged in (staged_romfs, staged_kept):
+        if os.path.lexists(staged):
+            shutil.rmtree(staged)
     print("the game files come from %s, unpacked from this .nup before: linked, not read again" % other, flush=True)
-    with contextlib.suppress(FileNotFoundError):   # (a new romfs: what was said about the old one goes until it is copied)
+    try:
+        link_or_copy(src_romfs, staged_romfs)
+        shutil.copytree(src_kept, staged_kept)
+    except BaseException:
+        for staged in (staged_romfs, staged_kept):
+            shutil.rmtree(staged, ignore_errors=True)
+        raise
+    with contextlib.suppress(FileNotFoundError):   # (a new romfs: what was said about the old one goes with it)
         os.remove(os.path.join(out, ".longshot_romfs"))
-    if os.path.exists(romfs):
-        shutil.rmtree(romfs)
-    link_or_copy(src_romfs, romfs)
-    shutil.rmtree(kept, ignore_errors=True)
-    shutil.copytree(src_kept, kept)
+    for staged, final in ((staged_romfs, romfs), (staged_kept, kept)):
+        if os.path.exists(final):
+            shutil.rmtree(final)
+        os.replace(staged, final)
     shutil.copytree(kept, exefs)
-    check_supported_build(exefs)
-    for name in ROMFS_MARKS:
-        target = os.path.join(out, name)
+    for name, target in zip(ROMFS_MARKS, marks):
         if os.path.isfile(os.path.join(other, name)):
-            shutil.copyfile(os.path.join(other, name), target)
+            replace_file(os.path.join(other, name), target)
         else:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(target)

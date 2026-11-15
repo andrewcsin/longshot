@@ -89,6 +89,7 @@ struct Program {
     bool push = false;
     VkShaderStageFlags push_stages = 0;
     bool uses_render_area = false, uses_push = true, fallback = false;
+    uint16_t presence_words = 0;   // (NullShader's presence words: 0 here; SegBind's ensure_layout grows the push range by them)
 };
 struct Device {
     VkDevice device = VK_NULL_HANDLE;
@@ -113,6 +114,10 @@ VkResult vkCreatePipelineLayout(VkDevice, const VkPipelineLayoutCreateInfo*, con
     *out = reinterpret_cast<VkPipelineLayout>(uintptr_t(0x1000 + made.size()));
     return VK_SUCCESS;
 }
+
+// (SegBind: vk_draw.cpp's seg_layout_count, above kPushSize: a segmented variant's piece arrays. The modules here are plain
+// variants, so every descriptor keeps its own count)
+uint32_t seg_layout_count(const Program&, const void*, uint32_t count) { return count; }
 
 @@EXCERPT@@
 

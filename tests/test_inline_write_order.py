@@ -53,6 +53,12 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t n, bool write) {
         ? BufferRef{buffer, gpu - base} : BufferRef{};
 }
 void guest_cpu_write(uint64_t, const void*, uint64_t) { ++fallbacks; }
+// (SegXfer's span path in gpu_write, macOS: a chunk across a segment's cut, written per piece. No domain here, as off macOS:
+// gpu_span_any() is false and the path is never taken)
+struct SpanRef {};
+bool gpu_span_any() { return false; }
+SpanRef gpu_span_bind(uint64_t, uint64_t, bool) { return {}; }
+bool gpu_write_pieces(VkCommandBuffer, const SpanRef&, const uint8_t*) { return false; }
 namespace rec {
 void rx_vkCmdPipelineBarrier2(VkCommandBuffer cmd, const VkDependencyInfo* d) {
     assert(cmd == cb && d->memoryBarrierCount == 1);

@@ -136,11 +136,17 @@ StorageBinding storage_binding(const Words& s, const Stage&, const Desc& d, uint
 #include "rb_storage.inc"
     return b;
 }
+// (SegBind's piece path in the cut: only a segmented variant's descriptors take it; a plain one's P is 0, so it never runs here)
+#include "rb_span.inc"
+uint32_t gpu_span_pieces(uint64_t, uint64_t) { std::abort(); }
+SpanRef gpu_span_bind(uint64_t, uint64_t, bool) { std::abort(); }
+bool gpu_span_layout(uint64_t, uint64_t, SpanLayout*) { std::abort(); }
 BufferRef bind_storage(const Desc& d, uint64_t entry_addr, uint64_t entry_size, uint64_t* base_out) {
     const Words s{entry_addr, entry_size};
     const Stage st{};
     const uint32_t k = 0;
     const uint64_t salign = 16;   // (minStorageBufferOffsetAlignment)
+    const uint32_t P = 0;   // (a plain variant: no descriptor bound as pieces, SegBind)
 #include "rb_draw.inc"
     (void)t0, (void)size;
     *base_out = base;

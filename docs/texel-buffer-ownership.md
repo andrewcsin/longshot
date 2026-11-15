@@ -44,3 +44,17 @@ Run through `python -I -B tests/run_all.py texel_buffer_ownership --strict`, or
 directly with `--headers <Vulkan include folder> --cxx <compiler>`. The direct
 runner also supports `--sanitize` on Linux. The fixture does not reproduce native
 GPU memory pressure, a device loss, a full campaign or a performance gain.
+
+## Texel codecs' views and piece views (TexelDesc)
+
+The view a descriptor binds comes from its plan (`gpu/vk/texel_codec.h`;
+`docs/texel-buffer-formats.md`). A carrier's view (R8, R16 or R32 UINT) and the
+native view of the same bytes have different formats. They are two keys under one
+backing, and `release_texel_buffer_views` destroys both. Piece views go through
+the same cache, keyed with their own segment's buffer, so each is released with
+that segment. Zero views are keyed with the zero buffer `null_dummies_make`
+creates, which lives for the run. The fixture covers carrier keys, whole-texel
+ranges for every codec and alias, the clamp, typed views, zero views, release per
+backing, and piece views (across a cut, over-long, stale counts, unbound pieces,
+seams). It writes the GPU probe's `texel-views.json` and `texel-pieces.json`
+with `--json-out`.

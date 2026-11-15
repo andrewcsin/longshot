@@ -73,14 +73,17 @@ SITES = {
         ("replay", ["{c.src, c.size, DemandClass::Gather, false}"], []),
     ("vk_replay.cpp", "replay", "gpu_buffer_bind(c.dst, c.size, true)"):
         ("replay", ["{c.dst, c.size, DemandClass::Gather, true}", "op_admit(cmd, dry, {{c0.dst, c0.size,"], []),
+    # (the pose's bones and origin only where actor_motion copies them from the game's memory: both decide it with
+    # pose_read_at_draw, since #59 takes a pose read at its draw through the stage)
     ("vk_temporal.cpp", "actor_motion", "gpu_buffer_bind(reads.gpu[0], reads.size[0], false)"):
-        ("temporal_actor_demands", ["actor_reads(k)", "k.k.depth != s.cam.depth"], ["const ActorReads reads = actor_reads(k);"]),
+        ("temporal_actor_demands", ["actor_reads(k)", "k.k.depth != s.cam.depth", "pose_read_at_draw(s, k, staged) ? 2 : 0"],
+         ["const ActorReads reads = actor_reads(k);", "pose_read_at_draw(s, k, stage.map != nullptr)"]),
     ("vk_temporal.cpp", "actor_motion", "gpu_buffer_bind(reads.gpu[1], reads.size[1], false)"):
-        ("temporal_actor_demands", ["for (int i = 0; i < 4; i++)"], []),
+        ("temporal_actor_demands", ["for (int i = pose_read_at_draw(s, k, staged) ? 2 : 0; i < 4; i++)"], []),
     ("vk_temporal.cpp", "actor_motion", "gpu_buffer_bind(reads.gpu[2], reads.size[2], false)"):
-        ("temporal_actor_demands", ["for (int i = 0; i < 4; i++)"], []),
+        ("temporal_actor_demands", ["for (int i = pose_read_at_draw(s, k, staged) ? 2 : 0; i < 4; i++)"], []),
     ("vk_temporal.cpp", "actor_motion", "gpu_buffer_bind(reads.gpu[3], reads.size[3], false)"):
-        ("temporal_actor_demands", ["for (int i = 0; i < 4; i++)"], []),
+        ("temporal_actor_demands", ["for (int i = pose_read_at_draw(s, k, staged) ? 2 : 0; i < 4; i++)"], []),
     ("vk_texture.cpp", "upload_unswizzle_gpu", "gpu_buffer(tex.gpu, total)"):
         ("texture_unswizzle_source", ["unswizzle_shape(", "*gpu = t->gpu, *size = t->L.size;", "unswizzle_may_run()"],
          ["unswizzle_shape(", "unswizzle_ready()"]),
@@ -121,7 +124,7 @@ RESOLVER = {
                     "storage_binding", "uniform_used", "uniform_bind_size", "mesh_convert_bytes", "mesh_rewrite_bytes",
                     "mesh_args_bytes", "indirect_bytes", "index_bytes", "stats_query_may_begin"],
     "vk_texture.cpp": ["texture_unswizzle_source", "unswizzle_shape", "unswizzle_may_run", "texel_buffer_extent"],
-    "vk_temporal.cpp": ["temporal_actor_demands", "actor_reads"],
+    "vk_temporal.cpp": ["temporal_actor_demands", "actor_reads", "pose_read_at_draw"],
     "vk_xfer.cpp": ["buffer_extent"],
     "vk_memory.cpp": ["seg_plan", "seg_invariants", "gpu_span_layout", "gpu_span_pieces"],
 }

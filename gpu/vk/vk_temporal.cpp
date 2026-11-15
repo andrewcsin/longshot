@@ -543,12 +543,19 @@ uint64_t device_address(const BufferRef& r) {
 constexpr uint64_t kPoseBytes = 4 << 20;   // (a pose buffer: 280 bones of 48 bytes are 13 KB a draw, 300 of them)
 
 /// (longshot) What actor_motion binds of guest memory for one skinned draw, in its order: its bones, its origin (at the object's
-/// 0x40), its vertices and its indices. actor_motion's, and the operation resolver's (temporal_actor_demands, admitted with the
-/// dispatch whose stand-in runs it)
+/// 0x40), its vertices and its indices. The first two only when it copies the pose from the game's memory (pose_read_at_draw
+/// false). actor_motion's, and the operation resolver's (temporal_actor_demands, admitted with the dispatch whose stand-in
+/// runs it)
 struct ActorReads { uint64_t gpu[4], size[4]; };
 ActorReads actor_reads(const State::Skin& k) {
     return {{k.k.bones, k.k.object + 0x40, k.k.vbuf, k.k.ibuf},
             {(uint64_t)k.nbones * 48, 12, k.k.vsize, (uint64_t)k.k.count << k.k.itype}};
+}
+/// (longshot) Whether actor_motion takes a draw's pose as the draw read it (temporal_note_skinned_draw), through the stage, in
+/// place of a copy from the game's memory: read at the draw, kept in pose_bytes, and a stage to put it in (staged).
+/// actor_motion's, and the operation resolver's
+bool pose_read_at_draw(const State& s, const State::Skin& k, bool staged) {
+    return k.pose != State::Skin::kNoPose && staged && (size_t)k.pose + 16 + (size_t)k.nbones * 48 <= s.pose_bytes.size();
 }
 
 /// The skinned draws into the scene (cam's depth) with a pose of the frame before (the engine's last), drawn into the motion
@@ -623,9 +630,7 @@ int actor_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, ui
                                : std::chrono::duration<double>(taken - s.poses_time).count();
     s.poses_time = taken;
     const float reach = speed * (float)std::clamp(between, 1.0 / 60.0, 1.0 / 30.0);
-    const auto read_at_draw = [&](const State::Skin& k) {
-        return k.pose != State::Skin::kNoPose && stage.map && (size_t)k.pose + 16 + (size_t)k.nbones * 48 <= s.pose_bytes.size();
-    };
+    const auto read_at_draw = [&](const State::Skin& k) { return pose_read_at_draw(s, k, stage.map != nullptr); };
     struct Copies {
         std::vector<dlss_actor::Placed> now, then;
         std::vector<size_t> skin;    // (now's: its index in skins)
@@ -1039,10 +1044,16 @@ void temporal_actor_demands(DemandList& out) {
     State& s = st();
     std::lock_guard lk(s.mu);
     if (!s.cam.valid) return;   // (temporal_upscale stops before its actor motion without this frame's camera)
+    // (the stage actor_motion takes next. When it has none yet, actor_motion makes it, so a pose read at its draw may still
+    // be copied from the game's memory if that fails: its bones and origin are demanded then)
+    const bool staged = s.pose_stages[s.pose_stage_at].map != nullptr;
     for (const State::Skin& k : s.skins) {
         if (k.k.depth != s.cam.depth) continue;   // (actor_motion's own: the skinned draws into the scene's depth)
         const ActorReads r = actor_reads(k);
-        for (int i = 0; i < 4; i++) out.push_back({r.gpu[i], r.size[i], DemandClass::Gather, false});
+        // (its bones and origin only when actor_motion copies the pose from the game's memory: #59 takes a pose read at its
+        // draw through the stage, and binds only the vertices and indices for it)
+        for (int i = pose_read_at_draw(s, k, staged) ? 2 : 0; i < 4; i++)
+            out.push_back({r.gpu[i], r.size[i], DemandClass::Gather, false});
     }
 }
 

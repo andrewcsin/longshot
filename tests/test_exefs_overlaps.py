@@ -11,7 +11,7 @@ Modelled on a real case: two HUD mods put a stub at 0x83c66700-0x83c66778, insid
     this, Main.classify left that byte out of the lower file's writes and the higher file's byte stayed);
   - an "empty" file (every byte the game's) that puts bytes back is code now;
   - a file that is off, another version's, or a byte into a relocated word: no clash;
-  - many places: the note names the first three and counts the rest;
+  - many places: the note names the first three and counts the rest; a byte both write alike does not split a place;
   - collect() over mods folders with longshot_mods.txt's order: the notes reach exefs_patches.txt.
 
 python -I -B tests/test_exefs_overlaps.py
@@ -118,6 +118,12 @@ class Overlaps(unittest.TestCase):
         files, found, _ = run(a, b)
         self.assertEqual(files[0]["note"], "20 of its bytes are taken by B lower in the list (main+1900-1903, main+1920-1923, "
                                            "main+1940-1943 and 2 more places)")
+
+    def test_a_byte_written_alike_does_not_split_a_place(self):
+        b = {o: 2 for o in range(0x1900, 0x1908)}
+        b[0x1903] = 1                                           # (as A has it)
+        files, found, _ = run(entry("A", {o: 1 for o in range(0x1900, 0x1a00)}), entry("B", b))
+        self.assertEqual(files[0]["note"], "7 of its bytes are taken by B lower in the list (main+1900-1907)")
 
     def test_two_files_of_one_mod(self):
         files, _, _ = run(entry("M", {0x1900: 1}, name="a.pchtxt"), entry("M", {0x1900: 2}, name="b.pchtxt"))

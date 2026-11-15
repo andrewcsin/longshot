@@ -19,7 +19,8 @@
    (hookshot) The resource size table (restbl.h): when the mods serve files, the game's table (or the button prompts' copy of
    it) is served with every enabled mod's own table merged in (an entry larger than the game's wins) and the entry of every file
    a mod serves raised to what its size needs: two mods that each grow files load together. Written to
-   modcache/rsizetable.zs in the game folder at each start that needs it (merge_sizes).
+   modcache/rsizetable.zs in the game folder at each start that needs it (merge_sizes). The members of a pack a mod serves
+   (Pack/.../x.pack.zs) have entries of their own: those that grew are raised too (pack_members, restbl.h restbl_pack_raise).
    (hookshot) ExeFS patches are applied when the game is built (nx2/exefs_patches.py: the code is compiled ahead of time from
    the patched instructions, their data writes are in image.bin). The build lists what it applied in exefs_patches.txt in the
    game folder; a patch file the list does not have with the same contents waits for the next build, and the menu says so.
@@ -705,6 +706,28 @@ static void exefs_status(const char *game_dir) {
 }
 
 /* ---- the size table */
+
+/* (the members of the packs mods serve: restbl_pack_raise) */
+#define PACK_MAX (256u << 20)   /* (the largest pack read, decompressed; TOTK's largest is 24 MiB) */
+typedef struct { const char *pack, *mod; int *lines; } PackNote;
+static void pack_note(const char *key, uint32_t was, uint32_t now, void *ctx) {
+    PackNote *pn = (PackNote *)ctx;
+    if ((*pn->lines)++ < 16) hos_log("mods: resource size table: %s in %s (%s): entry %u -> %u", key, pn->pack, pn->mod, was, now);
+}
+/* the members of the pack e serves, raised in out against the game's table base and the game's copy of the pack: the number
+   raised, -1 when it cannot be read as a pack (a frame without the game's dictionary, not a SARC archive) */
+static int pack_members(const Entry *e, const char *host, const Restbl *base, Restbl *out, int *lines) {
+    size_t n = 0, orig_n = 0;
+    uint8_t *mod = hos_zs_read(host, &n, PACK_MAX), *orig = NULL;
+    char game[MAX_PATH];
+    if (mod && game_file(e->rel, game, sizeof game)) orig = hos_zs_read(game, &orig_n, PACK_MAX);   /* (none: each an estimate) */
+    PackNote pn = {e->rel, e->mod >= 0 ? mods[e->mod].name : "", lines};
+    const int r = mod ? restbl_pack_raise(out, base, mod, n, orig, orig_n, pack_note, &pn) : -1;
+    free(mod);
+    free(orig);
+    return r;
+}
+
 static int fit_sizes(const char *game_dir) {
     if (!sizes_rel[0]) return 0;
     int any = nshipped > 0;
@@ -738,7 +761,7 @@ static int fit_sizes(const char *game_dir) {
         restbl_free(out);
         return 0;
     }
-    int tables = 0, merged = 0, raised = 0, estimated = 0;
+    int tables = 0, merged = 0, raised = 0, estimated = 0, members = 0, packs = 0, bad_packs = 0, lines = 0;
     for (int s = 0; s < nshipped; s++) {
         raw = hos_zs_read(shipped[s].host, &n, 64u << 20);
         Restbl *t = raw ? restbl_parse(raw, n) : NULL;
@@ -769,6 +792,14 @@ static int fit_sizes(const char *game_dir) {
         snprintf(host, sizeof host, "%s", e->host);
         for (char *p = host; *p; p++) if (*p == '\\') *p = '/';
         const int zs = ends_ci(e->rel, ".zs");
+        if (ends_ci(e->rel, ".pack.zs")) {   /* (a pack: its members' entries, then its own below) */
+            const int r = pack_members(e, host, base, out, &lines);
+            if (r < 0 && bad_packs++ < 4)
+                hos_log("mods: %s (%s) cannot be read as a pack: its members keep the game's entries", e->rel,
+                        e->mod >= 0 ? mods[e->mod].name : "");
+            members += r > 0 ? r : 0;
+            packs += r > 0;
+        }
         const uint64_t now = zs ? hos_zs_content_size(host) : e->size;
         uint32_t entry, want;
         if (game_file(e->rel, game, sizeof game)) {
@@ -795,7 +826,7 @@ static int fit_sizes(const char *game_dir) {
     }
     restbl_free(base);
     int served = 0;
-    if (merged || raised) {
+    if (merged || raised || members) {
         size_t rn = 0;
         uint8_t *bytes = restbl_write(out, &rn);
         CreateDirectoryA(cache_dir, NULL);
@@ -809,8 +840,8 @@ static int fit_sizes(const char *game_dir) {
     }
     restbl_free(out);
     hos_log("mods: resource size table: %d tables of mods merged (%d entries), %d entries raised for mod files (%d added files "
-            "estimated)%s, %.0f ms", tables, merged, raised, estimated, served ? ", served from modcache" : ": the game's fits",
-            (hos_now_ns() - t0) / 1e6);
+            "estimated), %d for the members of %d packs%s, %.0f ms", tables, merged, raised, estimated, members, packs,
+            served ? ", served from modcache" : ": the game's fits", (hos_now_ns() - t0) / 1e6);
     return served;
 }
 

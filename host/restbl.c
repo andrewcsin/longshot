@@ -12,8 +12,12 @@
    bgyml 10.6, bcul 5, bntx 3.65, bkprcb 2.73, bkprb 2.53, bkres 2.06, bbox 1.91, asb 1.42; bgyml and bkres also a constant
    of up to 8 KiB). A type the table does not list takes 1.5 times its size plus 8 KiB, as TOTK's does. A file that grew
    takes its entry in proportion (the same allowance per byte as the game's own copy), not TOTK's per-type factor: the
-   types whose entry is a multiple of the size vary from file to file here. The members of packs (TOTK sizes them each)
-   are left out: Ocarina of Time's packs are sized as a whole. */
+   types whose entry is a multiple of the size vary from file to file here.
+   The members of packs (restbl_pack_raise, after the same project's runtime/restbl.c): the game loads each member of an
+   actor pack as a resource of its own, in a heap of the member's own entry (its path inside the pack, e.g.
+   "Component/AnimationParam/x.bgyml"; nearly every member of Ocarina of Time's packs has one, beside the pack's own), and
+   the stock entries fit to the byte. A member that grows and keeps its entry loads, then the heap runs out for what is
+   parsed out of it and the loading thread fails on a null object: the game waits at a loading screen for ever. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -234,4 +238,101 @@ uint32_t restbl_grow(const char *key, uint32_t entry, uint64_t old, uint64_t new
     uint64_t scaled = ((uint64_t)entry * new_size + old - 1) / old, plus = entry + (new_size - old);
     uint64_t e = scaled > plus ? scaled : plus;
     return clamp32((e + 31) & ~(uint64_t)31);
+}
+
+/* ---- packs. SARC: "SARC", u16 header size, u16 byte order mark 0xfeff, u32 archive size, u32 data offset, u16 version, u16
+   pad; SFAT: "SFAT", u16 header size, u16 node count, u32 hash key, then per node {u32 name hash, u32 attributes (bit 24: it
+   has a name, bits 0-23: the name's offset in SFNT / 4), u32 data start, u32 data end}, the data offsets relative to the
+   archive's data offset; SFNT: "SFNT", u16 header size, u16 pad, then the NUL-terminated names */
+static uint32_t rd16(const uint8_t *p) { return p[0] | p[1] << 8; }
+
+int restbl_sarc_each(const uint8_t *p, size_t n, RestblMember *each, void *ctx) {
+    if (n < 0x14 || memcmp(p, "SARC", 4) || rd16(p + 6) != 0xfeff) return 0;
+    const size_t head = rd16(p + 4), data = rd32(p + 12);
+    if (head + 12 > n || memcmp(p + head, "SFAT", 4) || data > n) return 0;
+    const size_t count = rd16(p + head + 6), nodes = head + rd16(p + head + 4);
+    size_t names = nodes + count * 16;
+    if (names + 8 > n || memcmp(p + names, "SFNT", 4) || rd16(p + names + 4) < 8) return 0;
+    names += rd16(p + names + 4);
+    for (size_t i = 0; i < count; i++) {
+        const uint8_t *e = p + nodes + i * 16;
+        const uint32_t attr = rd32(e + 4), lo = rd32(e + 8), hi = rd32(e + 12);
+        if (!(attr >> 24)) continue;   /* (without a name: nothing the game looks up by path) */
+        const size_t s = names + (size_t)(attr & 0xffffff) * 4;
+        if (s >= n || !memchr(p + s, 0, n - s) || lo > hi || hi > n - data) return 0;
+        each((const char *)p + s, p + data + lo, hi - lo, ctx);
+    }
+    return 1;
+}
+
+/* The decompressed size a zstd frame p[0..n) records (its content size); 4 times n when it records none (as host/zs.c
+   hos_zs_content_size takes a loose file's), n when it is not a frame */
+static uint64_t frame_content_size(const uint8_t *p, size_t n) {
+    static const uint8_t did_bytes[4] = {0, 1, 2, 4};
+    if (n < 6 || rd32(p) != 0xFD2FB528u) return n;
+    const uint8_t fhd = p[4];
+    const int single = fhd >> 5 & 1, fcs = fhd >> 6;
+    const size_t at = 5 + !single + did_bytes[fhd & 3], len = fcs ? (size_t)1 << fcs : (size_t)single;
+    if (!len || at + len > n) return (uint64_t)n * 4;
+    uint64_t v = 0;
+    for (size_t i = 0; i < len; i++) v |= (uint64_t)p[at + i] << 8 * i;
+    return len == 2 ? v + 256 : v;
+}
+
+typedef struct { const char *name; uint64_t size; } Member;
+typedef struct { Member *m; size_t n, cap; int full; } Members;
+
+static int ends_with(const char *s, const char *tail) {
+    const size_t n = strlen(s), k = strlen(tail);
+    return n >= k && !strcmp(s + n - k, tail);
+}
+
+/* a member's size as the game unpacks it: a .zs member's content size, else its bytes */
+static void member_add(const char *name, const uint8_t *data, size_t size, void *ctx) {
+    Members *ms = (Members *)ctx;
+    if (ms->n == ms->cap) {
+        const size_t cap = ms->cap ? ms->cap * 2 : 64;
+        Member *grown = (Member *)realloc(ms->m, cap * sizeof *grown);
+        if (!grown) {
+            ms->full = 1;
+            return;
+        }
+        ms->m = grown, ms->cap = cap;
+    }
+    ms->m[ms->n++] = (Member){name, ends_with(name, ".zs") ? frame_content_size(data, size) : size};
+}
+
+static int by_name(const void *a, const void *b) { return strcmp(((const Member *)a)->name, ((const Member *)b)->name); }
+
+int restbl_pack_raise(Restbl *t, const Restbl *base, const uint8_t *mod, size_t mod_n, const uint8_t *orig, size_t orig_n,
+                      RestblNote *note, void *ctx) {
+    Members m = {0}, o = {0};
+    int raised = -1;
+    if (!restbl_sarc_each(mod, mod_n, member_add, &m) || m.full ||
+        (orig && (!restbl_sarc_each(orig, orig_n, member_add, &o) || o.full)))
+        goto done;
+    if (o.n) qsort(o.m, o.n, sizeof *o.m, by_name);
+    raised = 0;
+    for (size_t i = 0; i < m.n; i++) {
+        char key[1024];
+        uint32_t entry, before = 0, want;
+        restbl_key(m.m[i].name, key, sizeof key);
+        const Member *was = o.n ? (const Member *)bsearch(&m.m[i], o.m, o.n, sizeof *o.m, by_name) : NULL;
+        if (was) {
+            if (m.m[i].size <= was->size) continue;   /* (as the game's, or smaller: its entry fits) */
+            if (!restbl_get(base, key, &entry)) continue;   /* (the game sizes it without the table: streamed) */
+            want = restbl_grow(key, entry, was->size, m.m[i].size);
+        } else {   /* (new to this pack: no copy of the game's to grow from) */
+            want = restbl_estimate(key, m.m[i].size);
+        }
+        restbl_get(t, key, &before);
+        if (want && restbl_raise(t, key, want)) {
+            raised++;
+            if (note) note(key, before, want, ctx);
+        }
+    }
+done:
+    free(m.m);
+    free(o.m);
+    return raised;
 }

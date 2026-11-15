@@ -94,6 +94,7 @@
 #include "count_draws.h"   // (CountDraws: a count draw's records rewritten where the device has no drawIndirectCount)
 #include "drawid_direct.h"   // (DrawIdDirect: on MoltenVK a direct draw of a program reading the draw index drawn as one indirect record)
 #include "fan_key.h"   // (FanKey: on MoltenVK, fans and other triangle draws against the static topology of the pipeline they bind)
+#include "fan_indirect.h"   // (FanIndirect: on MoltenVK, the indirect fan draws of more than one record)
 
 #include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
 #include "shaders/clear_f_frag_spv.h"
@@ -10490,6 +10491,83 @@ void draw_drawid_report(const char* when, double frames) {
     l_ind = ind, l_idx = idx, l_tess = tess, l_fan = fan, l_fi = fi, l_un = un;
 }
 
+// ---- (longshot, FanIndirect: fan_indirect.h, reports/2026-11-14-fan-indirect.md) On MoltenVK, the indirect fan draws: MoltenVK
+// 1.4.2 converts all of a draw's records into one temporary, each record's triangles from its own first index (first vertex), so the
+// records of a draw of more than one were drawn from each other's indices. Such a draw is recorded as one call a record, record i
+// from its own address (fan_indirect_split); a program that reads the draw index keeps its one call, counted and logged. Counted for
+// the frame statistics (draw_fan_indirect_report): how many, indexed, with a count, those of more than one record with their
+// records and the most, those drawn a call a record (and their count draws rewritten for it) and those kept. Every other driver
+// records as before and counts and prints nothing ----
+namespace {
+struct FanIndirectTally {
+    std::atomic<int64_t> fans{0}, indexed{0}, counted{0}, multi{0}, split{0}, rewritten{0}, kept{0};
+    std::atomic<uint64_t> records{0}, most{0}, calls{0};
+};
+FanIndirectTally fan_indirect_tally;
+/// How draw() records d, of program p and topology topo (fan_indirect::choose); the program is asked only for a MoltenVK indirect fan
+fan_indirect::Way fan_indirect_way(const Program& p, VkPrimitiveTopology topo, const DrawArgs& d) {
+    const bool moltenvk = dev.driver_id == VK_DRIVER_ID_MOLTENVK, indirect = d.indirect != 0 && !d.mesh;
+    const bool fan = fan_indirect::counted(moltenvk, indirect, (int)topo);
+    return fan_indirect::choose(moltenvk, indirect, (int)topo, d.max, fan && program_reads_draw_index(p));
+}
+/// (Way::Split) An indirect fan's records [0, records(max)) of `records`, `stride` bytes apart, each drawn by a call of its own:
+/// record i from records.offset + i × stride (the stride is the draw's own, which Vulkan does not read for one record)
+void fan_indirect_split(VkCommandBuffer cmd, bool indexed, const BufferRef& records, uint32_t stride, int max) {
+    const uint32_t n = fan_indirect::records(max);
+    for (uint32_t i = 0; i < n; i++) {
+        const VkDeviceSize at = fan_indirect::record_at(records.offset, stride, i);
+        if (indexed) vkCmdDrawIndexedIndirect(cmd, records.buffer, at, 1, stride);
+        else vkCmdDrawIndirect(cmd, records.buffer, at, 1, stride);
+    }
+}
+/// An indirect draw draw() recorded (d, of program p, the way w), on MoltenVK: counted if it is a fan. rewrote: its count's records
+/// were rewritten above (count_rewrite)
+void fan_indirect_note(fan_indirect::Way w, const Program& p, const DrawArgs& d, bool rewrote) {
+    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return;
+    using fan_indirect::Way;
+    if (w == Way::Driver || w == Way::NotFan) return;
+    FanIndirectTally& t = fan_indirect_tally;
+    const uint32_t n = fan_indirect::records(d.max);
+    t.fans++, t.indexed += d.indexed, t.counted += d.count_addr != 0;
+    if (w == Way::One) return;
+    t.multi++, t.records += n;
+    for (uint64_t m = t.most.load(std::memory_order_relaxed); n > m && !t.most.compare_exchange_weak(m, n);) {
+    }
+    if (w == Way::Split) {
+        t.split++, t.calls += n, t.rewritten += rewrote && !count_rewrite_on();
+        return;
+    }
+    const int64_t k = ++t.kept;   // (Way::DrawIndex)
+    if (k <= 16 || k % 1000 == 0)
+        logf_at(log_error, "vk: an indirect fan of %u records of program %016llx, which reads the draw index, drawn as one call on "
+                "MoltenVK: MoltenVK 1.4.2 may draw its records from each other's indices, and a call a record would give each draw "
+                "index 0 (%lld so far)", n, (unsigned long long)p.key, (long long)k);
+}
+static_assert(fan_indirect::kTriangleFan == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, "fan_indirect.h's fan is Vulkan's");
+} // namespace
+/// (FanIndirect) Only on MoltenVK: the indirect fan draws since the last report, a frame over `frames` frames (indexed, with a count;
+/// of more than one record with their records and the most; drawn a call a record with their calls and the count draws rewritten
+/// for it; kept as one call for the draw index), and in all. Log-only
+void draw_fan_indirect_report(const char* when, double frames) {
+    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return;
+    const FanIndirectTally& t = fan_indirect_tally;
+    static int64_t l_fans, l_idx, l_cnt, l_multi, l_split, l_rw, l_kept;
+    static uint64_t l_rec, l_calls;
+    const int64_t fans = t.fans.load(), idx = t.indexed.load(), cnt = t.counted.load(), multi = t.multi.load(), split = t.split.load(),
+                  rw = t.rewritten.load(), kept = t.kept.load();
+    const uint64_t rec = t.records.load(), calls = t.calls.load();
+    logf("vk: indirect fans on MoltenVK (%s; MoltenVK 1.4.2 converts a draw's records into one temporary, each record's 3(n-2) "
+         "triangle indices from its own first index or first vertex, so records closer than that write over each other's): %.1f a "
+         "frame (%.1f indexed, %.1f with a count); of more than one record %.1f a frame (%.1f records a frame, %llu at most): %.1f "
+         "drawn a call a record (%.1f calls a frame, %.1f count draws rewritten for it), %.1f kept as one call (their program reads "
+         "the draw index); %lld so far, %lld of more than one record, %lld kept as one call",
+         when, (fans - l_fans) / frames, (idx - l_idx) / frames, (cnt - l_cnt) / frames, (multi - l_multi) / frames,
+         (double)(rec - l_rec) / frames, (unsigned long long)t.most.load(), (split - l_split) / frames,
+         (double)(calls - l_calls) / frames, (rw - l_rw) / frames, (kept - l_kept) / frames, (long long)fans, (long long)multi,
+         (long long)kept);
+    l_fans = fans, l_idx = idx, l_cnt = cnt, l_multi = multi, l_split = split, l_rw = rw, l_kept = kept, l_rec = rec, l_calls = calls;
+}
+
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("draw");
@@ -11093,13 +11171,16 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         seg_build().pending.clear();
         st_seg_gather_breaks++;
     }
+    // (longshot, FanIndirect: fan_indirect.h) on MoltenVK an indirect fan of more than one record is drawn below a call a record (a
+    // count draw's records rewritten first, here, so that each call reads its record with the count applied)
+    const fan_indirect::Way fan_way = fan_indirect_way(p, topo, d);
     // (longshot, CountDraws: count_draws.h) a count draw on a device without drawIndirectCount, where vkCmdDraw*IndirectCount must not
     // be called (MoltenVK 1.4.2's are empty functions: the draw was dropped): its records rewritten here, outside the pass and after
     // the segment gathers (whose copy of the records it reads), and drawn below as a plain indirect draw of maxDrawCount records. Not
     // done, it is left out, loudly. A count no pool holds is drawn below as on every driver: its maximum, the count not read
     BufferRef count_records{};
     if (!d.mesh && d.indirect && d.count_addr && d.max >= 0 && d.stride >= 0 && d.prim != NVN_DRAW_PRIMITIVE_QUADS &&
-        !(d.indexed && d.itype == 0 && !dev.index_uint8) && count_rewrite_on()) {
+        !(d.indexed && d.itype == 0 && !dev.index_uint8) && fan_indirect::rewrite_count(count_rewrite_on(), fan_way)) {
         const BufferRef args = seg_args ? BufferRef{seg_args.buffer, seg_args.offset, seg_args.size, seg_args.address}   // (SegBind)
                                         : gpu_buffer_bind(d.indirect, indirect_bytes(d), false);
         const BufferRef cnt = gpu_buffer_bind(d.count_addr, 4, false);
@@ -11461,13 +11542,19 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             if (seg_ib) last_ib.on = false;   // (SegBind: a gathered extent is never kept as the bound index buffer)
             census_restart(s, d, topo, p.key);   // (ModeCensus: a restart-off strip or fan counted, not scanned: its range is the GPU's)
             occ.issue();
-            if (count_records)   // (CountDraws: the records rewritten above, maxDrawCount of them)
+            if (fan_way == fan_indirect::Way::Split)   // (FanIndirect: a call a record, from the rewrite where there is one)
+                fan_indirect_split(cmd, true, count_records ? count_records : args,
+                                   count_records ? count_draws::record_bytes(true) : (uint32_t)ind_stride, d.max);
+            else if (count_records)   // (CountDraws: the records rewritten above, maxDrawCount of them)
                 vkCmdDrawIndexedIndirect(cmd, count_records.buffer, count_records.offset, std::max(d.max, 1), count_draws::record_bytes(true));
             else if (cnt) vkCmdDrawIndexedIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride);
             else vkCmdDrawIndexedIndirect(cmd, args.buffer, args.offset, std::max(d.max, 1), ind_stride);
         } else {
             occ.issue();
-            if (count_records)   // (CountDraws)
+            if (fan_way == fan_indirect::Way::Split)   // (FanIndirect)
+                fan_indirect_split(cmd, false, count_records ? count_records : args,
+                                   count_records ? count_draws::record_bytes(false) : (uint32_t)ind_stride, d.max);
+            else if (count_records)   // (CountDraws)
                 vkCmdDrawIndirect(cmd, count_records.buffer, count_records.offset, std::max(d.max, 1), count_draws::record_bytes(false));
             else if (cnt) vkCmdDrawIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride);
             else vkCmdDrawIndirect(cmd, args.buffer, args.offset, std::max(d.max, 1), ind_stride);
@@ -11511,6 +11598,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     st_draws++, ps.draws++, census_draw(s, p.key);
     census_fan_draw(*pe, pl, topo, d.prim);   // (FanKey's census, MoltenVK)
+    fan_indirect_note(fan_way, p, d, (bool)count_records);   // (FanIndirect's census, MoltenVK: indirect fans and their records)
 }
 
 /// A dispatch over 2 ms is logged, 60 times, and only while RX_VK_SLOW_DISPATCH is set. Off, the clock is not read.

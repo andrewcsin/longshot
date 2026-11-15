@@ -99,7 +99,10 @@ def fixture(tree, apple):
     for key, value in parts.items():
         text = text.replace(key, value.replace("#if defined(__APPLE__)", "#if FIXTURE_APPLE"))
     have = "VkBuffer null_storage = VK_NULL_HANDLE;" in draw
-    return "#define FIXTURE_APPLE %d\n#define HAVE_NULL_STORAGE %d\n" % (int(apple), int(have)) + text
+    # (main's #231: a recording's c1 uploads are a FlatMap keyed by the stage's address; flat_map.h comes with -include)
+    flat_c1 = "FlatMap<uintptr_t, std::pair<VkBuffer, uint64_t>> c1_at;" in draw
+    return "#define FIXTURE_APPLE %d\n#define HAVE_NULL_STORAGE %d\n#define HAVE_FLAT_C1 %d\n" % (
+        int(apple), int(have), int(flat_c1)) + text
 
 
 def build(tree, apple, out, a):
@@ -110,6 +113,8 @@ def build(tree, apple, out, a):
            "-I", str(tree / "gpu/vk"), str(cpp), "-o", str(out)]
     if a.arch:
         cmd[1:1] = ["-arch", a.arch]
+    if (tree / "gpu/vk/flat_map.h").exists():
+        cmd[1:1] = ["-include", str(tree / "gpu/vk/flat_map.h")]
     subprocess.run(cmd, check=True, timeout=300)
     return out
 

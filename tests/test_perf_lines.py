@@ -91,8 +91,11 @@ def check_source():
     d = function(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
     said_before_end(d, "Gathers", "draw's segment gathers")
     said_before_end(d, "MeshArgs", "draw's mesh arguments")
-    # (each place draw() counts a recorded draw counts it here too: the mesh fallback's, the native mesh draws', the quads', the rest)
-    sites = re.findall(r"st_draws\+\+, ps\.draws\+\+, census_draw\(s, p\.key\);\n(\s*)(.*)\n", d + "\n")
+    # (each place draw() counts a recorded draw counts it here too: the mesh fallback's, the native mesh draws', the quads', the rest;
+    # the count line carries ProvokingFirst's provoking_note; at the quads' and the rest's, FanKey's census line comes between, which
+    # test_fan_key requires right after the count)
+    sites = re.findall(r"st_draws\+\+, ps\.draws\+\+, census_draw\(s, p\.key\), provoking_note\(s, p, d, game_topo\);\n"
+                       r"(?:[ \t]*census_fan_draw\(\*pe, pl, topo, d\.prim\);[^\n]*\n)?(\s*)(.*)\n", d + "\n")
     if len(sites) != 5 or any(rest != "if (perf_lines::lines() || perf_timeline_on()) [[unlikely]] perf_drawn(cmd, p, d, topo, ps.draws);"
                               for _, rest in sites):
         raise SystemExit("draw: not every recorded draw is counted right after it is (%d places)" % len(sites))

@@ -35,7 +35,9 @@ def main():
         raise SystemExit("a vertex set remembers an empty size as empty")
     if "gpu_bind_stamp() == vstamp" not in draw:
         raise SystemExit("a vertex set is remembered across a mirror")
-    if draw.count("bind_index(") != 3:
+    # (the indirect, quads' and indexed draws'; and ProvokingFirst's two on a device without provokingVertexLast: a converted draw's
+    # list in the stream, the mesh fallback's rotation list)
+    if draw.count("bind_index(") != 5:
         raise SystemExit("an indexed draw binds its index buffer on its own")
     bound = block(source, "void bind_index(")
     if bound.index("index_bind_same(") > bound.index("vkCmdBindIndexBuffer("):

@@ -5914,7 +5914,9 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.nvn_present = present;
     t.nvn_register_texture = register_texture_queued;
     t.nvn_event_signal = event_signal_queued;
-    t.option = [](int id) -> int {   // (3: the fixed path's scale in 1/10000, vk_menu.cpp; DLAA: full scale, vk_dlss.cpp)
+    t.pc_menu_tick = pc_menu_tick;
+    t.option = [](int id) -> int {
+        if (id == HOS_OPT_PC_CONTROLS) return opts.pc_controls;   // (3: the fixed path's scale in 1/10000, vk_menu.cpp; DLAA: full scale, vk_dlss.cpp)
         if (id == 11) return opts.stick_dead_zone;
         if (id == HOS_OPT_WALK_MODE) return opts.walk_mode;
         if (id == HOS_OPT_WALK_SPEED) return opts.walk_speed;

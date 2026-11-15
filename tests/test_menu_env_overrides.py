@@ -65,6 +65,7 @@ static int setenv(const char* name, const char* value, int) { return _putenv_s(n
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); return 1; } } while (0)
 /* OPTIONS */
 Options opts;
+int sprint_key = 0, sprint_toggle_key = 84, roll_key = 5;
 /* TABS */
 /* ROW */
 /* OUTPUTS */

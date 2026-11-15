@@ -86,6 +86,7 @@ static int down_key, queued_key;
 static bool focused, pad_last;
 // OPTIONS
 static Options opts;
+int sprint_key = 0, sprint_toggle_key = 84, roll_key = 5;
 static HWND GetForegroundWindow() { return 1; }
 static DWORD GetCurrentProcessId() { return 1; }
 static void GetWindowThreadProcessId(HWND, DWORD* pid) { *pid = focused ? 1 : 2; }
@@ -315,7 +316,7 @@ def main():
          "the shortcut choice must be saved in Controls and exempt from presets")
     need(menu, r"const bool disabled = .*ctl.button == HOS_SW_PLUS.*ctl.button == HOS_SW_MINUS",
          "Plus and Minus must have disabled Toggle cells")
-    need(tick, r"const int columns = .*?controls\[i\].button != HOS_SW_PLUS && controls\[i\].button != HOS_SW_MINUS",
+    need(tick, r"const bool toggle = .*?controls\[i\].button != HOS_SW_PLUS && controls\[i\].button != HOS_SW_MINUS",
          "keyboard navigation must skip Plus and Minus Toggle cells")
     # (Insert, F1 or Esc: Esc on a closed menu opens it, and that press does not also go back a page)
     need(tick, r"const bool esc_opens = opts\.menu_shortcut == 2 && press\[5\] && !open_now\.load\(\);\s*"
@@ -334,7 +335,7 @@ def main():
     # (the page links on the tabs: confirm opens them)
     need(tick, r"else if \(r\.cheat >= 0\) cheat_press\(r\.cheat, press, changed\)", "the debug tools' rows do not act on the Debug tab")
     need(tick, r"press\[7\] && is_motion_row\(r\)\) cur_tab = TAB_MOTION", "Motion does not open on confirm")
-    need(tick, r"press\[7\] && !r\.value && can_bind\(\)\) page = 1", "Controls does not open on confirm")
+    need(tick, r"press\[7\] && !r\.value && can_bind\(\)\) \{[\s\S]*?page = 1", "Controls does not open on confirm")
     need(tick, r"press\[5\] && cur_tab == TAB_MOTION\) cur_tab = TAB_CONTROLS", "back does not leave the Motion page")
     # (a click on a link row is confirm)
     need(tick, r"else if \(!d\.value\) press\[7\] = true;", "a click on a page row does not open it")

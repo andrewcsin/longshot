@@ -59,6 +59,9 @@ bool resized = false;
 bool prebake_needed(uint32_t, uint32_t) { return resized; }
 void draw_startup(ui::Ctx&) { calls += "s"; }
 void draw_menu(ui::Ctx&) { calls += "m"; }
+bool hud = false;
+bool pc_dpad_active() { return hud; }
+void pc_dpad_draw(ui::Ctx&) { if (hud) calls += "h"; }
 void draw_fps(ui::Ctx&, bool under_banner) { calls += under_banner ? "F" : "f"; }
 ''' + fn + r'''
 int main() {
@@ -85,6 +88,9 @@ int main() {
         want += "dr";   // (the recorder boundary right before the recording)
         CHECK(calls == want);
     }
+    opts.show_fps = false; open_now = false; startup_on = false; can_draw = true; hud = true; calls.clear();
+    menu_record(1, 2, 640, 360);
+    CHECK(calls == "bphdr"); // HUD labels alone still have one ImGui frame/recording.
     std::printf("PASS: one ImGui frame and recording for whatever shows, in order, nothing while nothing shows\n");
 }
 '''

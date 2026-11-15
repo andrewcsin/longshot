@@ -467,7 +467,8 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | Discord status | Off, On ("Playing Longshot" and the time played in your Discord status, while Discord runs on this PC) | On |
 | | Skip opening | Off, On (skips the new-game opening: the story movie and Navi waking Link; later cutscenes and the title screen stay) | Off |
 | | Bug report | Saves a report into a new folder in `bug-reports` (below) | |
-| Controls | Controller in background | Off, On | Off |
+| Controls | PC keyboard controls | Off, On: separate keyboard actions and keyboard D-pad labels; controllers stay native | Off |
+| | Controller in background | Off, On | Off |
 | | Mouse camera | As the stick, Native, Off | As the stick |
 | | Disable camera centering | Off, On | Off |
 | | Mouse sensitivity | 0.10 to 5.00, in steps of 0.10 | 1.00 |
@@ -482,7 +483,8 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | Motion | Opens the Motion page: Motion controls (Off, On; On), Motion sensitivity X (10% to 600%) and Y (10% to 300%, in steps of 10; 100%), Invert motion X and Y (Off, On; Off), Motion deadzone (Low, Standard, High; Standard) | |
 | | Walk mode | Hold, Toggle | Hold |
 | | Walk speed | 15% to 90%, in steps of 5 | 45% |
-| | Controls | Opens the Controls page | |
+| | Controller bindings | Opens the controller-only bindings page; retains the native hold-to-toggle column | |
+| | Keyboard & Mouse | Opens keyboard bindings, including Sprint (hold), Sprint (toggle), Roll and Interact / confirm | |
 | | Menu shortcut | Insert or F1; F1 only; Insert, F1 or Esc | Insert, F1 or Esc |
 | | Compact menu key | Right Shift, Right Ctrl | Right Shift |
 | Debug | Debug tools | Off, On (while on, the tools below it: Heart protection, No-clip flight, Mark position, Return to mark, Set time, Inventory item, Change quantity, Free camera, Teleport, Switch age, Inventory, Movement speed) | Off |
@@ -1263,3 +1265,5 @@ people:
   DLSS, DLAA and Reflex, the exposure flicker and fog fixes, build speed, CI), madebyjordan (AMD FSR 4.1), N3oTraX (FSR 4 on
   Linux), shayderrr, gab9281, Wpaif, nicholasgower, ZurielAtr, Joey-Magnus, Zorkats,
   d3zessete, chrispository, vzeol, leonidasmark, Segmentree, ShyVortex, hiKareeem and i900gaming, among others.
+
+PC keyboard controls is opt-in. Interact follows Switch A (E by default); Sprint (hold) starts unbound, Sprint (toggle) defaults to T, and Roll to Mouse 4. Bindings take effect immediately. Controller A keeps its native interaction, roll and sprint behavior. Movement, Walk, camera and ocarina bindings remain available on the keyboard page; ocarina bindings also remain on the controller page.

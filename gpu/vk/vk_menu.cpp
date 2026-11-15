@@ -18,6 +18,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <climits>
 #include <utility>
 #include <cstdio>
 #include <cstring>
@@ -1408,6 +1409,8 @@ Row rows[] = {
      "meeting, and the title screen alone.", nullptr, false, true},
 
     // Controls (16 rows; Motion opens the 6 TAB_MOTION rows, Controls its page with the 2 TAB_PAGE rows)
+    {TAB_CONTROLS, "PC keyboard controls", &opts.pc_controls, 0, 1, 1, tx_onoff,
+     "Separate keyboard sprint and roll from interaction and show keyboard D-pad labels. Controllers keep their original actions. Bind sprint and cancel to different keys on the Keyboard & Mouse page.", nullptr, false, true},
     {TAB_CONTROLS, "Controller in background", &opts.pad_background, 0, 1, 1, tx_onoff,
      "Whether the controller plays the game while another window has the focus.", hn_background, false, true},
     {TAB_CONTROLS, "Mouse camera", &opts.mouse_native, 0, 2, 1, tx_mousecam, "How the captured mouse turns the camera.",
@@ -1464,9 +1467,11 @@ Row rows[] = {
     {TAB_CONTROLS, "Walk speed", &opts.walk_speed, 15, 90, 5, tx_percent,
      "How far the movement keys tilt the stick while Link walks, in percent of the whole way. Controllers, the mouse and "
      "the camera keys are not changed.", nullptr, false, true},
-    {TAB_CONTROLS, "Controls", nullptr, 0, 0, 0, nullptr,   // (longshot: opens its page)
+    {TAB_CONTROLS, "Controller bindings", nullptr, 0, 0, 0, nullptr,   // (longshot: opens its page)
      "The layout preset, the button prompts, and which gamepad button and which keys press each of the Switch's "
      "buttons."},
+    {TAB_CONTROLS, "Keyboard & Mouse", nullptr, 0, 0, 0, nullptr,
+     "Keyboard and mouse bindings, including separate Interact, Sprint and Roll actions. Controller bindings are independent."},
     {TAB_CONTROLS, "Menu shortcut", &opts.menu_shortcut, 0, 2, 1, tx_menu_shortcut,
      "Which keys open and close this menu. F1 always does; F1 only leaves Insert free for an overlay. With Esc, Esc opens it "
      "too, as a PC game's pause menu (open, Esc still goes back a page or closes it).",
@@ -1914,6 +1919,7 @@ std::string ini_path() {
     return dir.substr(0, dir.find_last_of("\\/") + 1) + "longshot_options.ini";
 }
 const char* ini_key(const Row& r) {
+    if (r.value == &opts.pc_controls) return "pc_controls";
     if (r.value == &opts.output_res) return "output_res";   // (host/nn_applet.c reads it at the start)
     if (r.value == &opts.vsync) return "vsync";
     // (rows renamed since their values were first saved keep their keys: an options file from before still loads)
@@ -1973,6 +1979,111 @@ int detect_pad_layout() {
 // (longshot) the row's choice to the host: off, the default, or a microphone by its name (and its place in the host's list,
 // -1 while it is unplugged: of two with one name, the one chosen). Unplugged, the name is the kept one, cut: the host takes
 // a name that starts with it
+// (longshot) Keyboard HUD labels follow the most recently used input device.
+std::atomic<uint64_t> pc_hud_stamp{0};
+std::atomic<bool> pc_keyboard_device{true};
+const char* key_name(int vk);
+extern int sprint_toggle_key;
+void pc_cancel_toggle();
+void pc_prompt_input_tick() {
+    if(!opts.pc_controls)return;
+    if(!host || !host->binding || GetForegroundWindow()!=app_window())return;
+    uint64_t buttons=0;int32_t sticks[4]={};
+    if(host->pc_pad)host->pc_pad(&buttons,sticks);
+    if(host->pad_raw)buttons|=host->pad_raw();
+    bool pad=buttons!=0;
+    for(int v:sticks)if(v>5000 || v< -5000)pad=true;
+    bool keyboard=false;
+    for(int b=0;b<HOS_KEY_N;++b)for(int slot=0;slot<2;++slot){int k=host->binding(HOS_BIND_KEY,b,slot);
+        if(k>0 && k<256 && (GetAsyncKeyState(k)&0x8000))keyboard=true;}
+    if((GetAsyncKeyState(VK_SHIFT)&0x8000)||(GetAsyncKeyState(VK_XBUTTON1)&0x8000))keyboard=true;
+    static POINT before={};POINT at;
+    if(GetCursorPos(&at)){
+        if(!pad && (std::abs(at.x-before.x)>2 || std::abs(at.y-before.y)>2))keyboard=true;
+        before=at;
+    }
+    if(sprint_toggle_key>0 && sprint_toggle_key<256 && (GetAsyncKeyState(sprint_toggle_key)&0x8000))keyboard=true;
+    if(pad && !keyboard)pc_cancel_toggle();
+    if(pad)pc_keyboard_device=false;
+    if(keyboard)pc_keyboard_device=true;
+}
+bool pc_dpad_active() {
+    return opts.pc_controls && pc_keyboard_device && pc_hud_stamp.load()!=0 && GetTickCount64()-pc_hud_stamp.load()<150;
+}
+std::string pc_keycap_name(int key) {
+    switch(key){case VK_BACK:return "Bksp";case VK_SPACE:return "Spc";case VK_LBUTTON:return "M1";
+        case VK_RBUTTON:return "M2";case VK_MBUTTON:return "M3";case VK_XBUTTON1:return "M4";case VK_XBUTTON2:return "M5";}
+    return key>0?key_name(key):"-";
+}
+void pc_dpad_draw(ui::Ctx& c) {
+    if(!pc_dpad_active() || !host || !host->binding)return;
+    const float s=c.h/1080.f,ox=std::max(0.f,(c.w-c.h*16.f/9.f)*.5f),cx=ox+144*s,cy=230*s;
+
+    // Let the game's own D-pad and companion art show through; labels sit just outside its arms.
+    const int button[4]={HOS_SW_LEFT,HOS_SW_UP,HOS_SW_RIGHT,HOS_SW_DOWN};
+    const float dx[4]={-29,0,29,0},dy[4]={0,-28,0,28};
+    for(int i=0;i<4;++i){int key=host->binding(HOS_BIND_KEY,button[i],0);
+        if(!key)key=host->binding(HOS_BIND_KEY,button[i],1);
+        if(!key)continue;
+        std::string text=pc_keycap_name(key);
+        const float px=(text.size()>2?10.f:12.f)*s;
+        const ImVec2 at(cx+dx[i]*s,cy+dy[i]*s);
+        const bool down=(GetAsyncKeyState(key)&0x8000)!=0;
+        for(const ImVec2 d:{ImVec2(-s,0),ImVec2(s,0),ImVec2(0,-s),ImVec2(0,s)})
+            ui::text_mid_centre(c,c.f.strong,px,at.x+d.x,at.y+d.y,ui::rgba(10,12,10,220),text.c_str());
+        ui::text_mid_centre(c,c.f.strong,px,at.x,at.y,down?ui::rgba(255,222,142):ui::rgba(245,245,230,235),text.c_str());
+    }
+}
+
+
+// A host-independent keyboard action; the executable's gameplay detour reads this shared binding.
+constexpr int kSprintBinding = HOS_KEY_N, kRollBinding = HOS_KEY_N + 1, kSprintToggleBinding = HOS_KEY_N + 2;
+int sprint_key = 0, roll_key = VK_XBUTTON1, sprint_toggle_key = 84;
+volatile LONG* sprint_toggle_state = nullptr;
+void pc_cancel_toggle() { if(sprint_toggle_state)InterlockedExchange(sprint_toggle_state,0); }
+void sprint_publish() {
+    if(!host || !host->pc_controls)return;
+    auto* data=host->pc_controls();if(!data)return;
+    InterlockedExchange(reinterpret_cast<volatile LONG*>(&data->hold_key),sprint_key);
+    InterlockedExchange(reinterpret_cast<volatile LONG*>(&data->roll_key),roll_key);
+    InterlockedExchange(reinterpret_cast<volatile LONG*>(&data->toggle_key),sprint_toggle_key);
+    InterlockedExchange(reinterpret_cast<volatile LONG*>(&data->toggle_previous),0);
+    sprint_toggle_state=reinterpret_cast<volatile LONG*>(&data->toggle_latch);
+    pc_cancel_toggle();
+}
+
+int* special_binding(int button) {
+    if(button==kSprintBinding)return &sprint_key;
+    if(button==kSprintToggleBinding)return &sprint_toggle_key;
+    if(button==kRollBinding)return &roll_key;
+    return nullptr;
+}
+int control_binding(int kind,int button,int slot) {
+    if(int* key=special_binding(button))return kind==HOS_BIND_KEY && slot==0 ? *key : 0;
+    return host->binding(kind,button,slot);
+}
+void control_bind(int kind,int button,int slot,int value) {
+    if(int* key=special_binding(button)) {
+        if(kind!=HOS_BIND_KEY || slot!=0)return;
+        *key=value;
+        if(value) {
+            for(int* other : {&sprint_key,&sprint_toggle_key,&roll_key})if(other!=key && *other==value)*other=0;
+            for(int i=0;i<HOS_KEY_OC_NOTE_L;++i)for(int k=0;k<2;++k)
+                if(host->binding(HOS_BIND_KEY,i,k)==value)host->bind(HOS_BIND_KEY,i,k,0);
+        }
+        sprint_publish();
+    } else {
+        if(kind==HOS_BIND_KEY && button<HOS_KEY_OC_NOTE_L && value) {
+            bool changed=false;
+            for(int* key : {&sprint_key,&sprint_toggle_key,&roll_key})if(*key==value)*key=0,changed=true;
+            if(changed)sprint_publish();
+        }
+        host->bind(kind,button,slot,value);
+    }
+}
+
+
+
 void mic_tell_host() {
     if (!can_mic()) return;
     if (opts.mic <= 1) host->mic_select(opts.mic <= 0 ? 0 : 1, "", -1);
@@ -2026,6 +2137,7 @@ void save() {
     if (FILE* f = fopen(ini_path().c_str(), "r")) {
         char line[256];
         while (fgets(line, sizeof line, f)) {
+            if (!strncmp(line, "key_sprint=", 11) || !strncmp(line, "key_sprint_toggle=", 18) || !strncmp(line, "key_roll=", 9)) continue;
             if (!strncmp(line, "pad_", 4) || !strncmp(line, "key_", 4) || !strncmp(line, "toggle_", 7)) {
                 kept += line;
                 continue;
@@ -2035,7 +2147,7 @@ void save() {
             const std::string key(line, (size_t)(eq - line));
             // (memory_budget and auto_for too: save() writes them, and the file's old line, kept after it, won at the next start;
             // auto_output, the Output resolution Auto once set, is no longer written: its old line is dropped)
-            bool mine = key == "microphone_device" || key == "options_version" || key == "memory_budget" || key == "auto_for" ||
+            bool mine = key == "key_sprint" || key == "key_sprint_toggle" || key == "key_roll" || key == "microphone_device" || key == "options_version" || key == "memory_budget" || key == "auto_for" ||
                         key == "auto_tuned" || key == "auto_output" || key == "auto_steps";
             // (and the Mesh shaders row's line, no longer read (gpu/vk/mesh_mode.h): dropped, not kept for nothing)
             mine |= key == "mesh_shaders";
@@ -2073,6 +2185,7 @@ void save() {
         // Menu shortcut "Insert, F1 or Esc" by default, see menu_init; 6: the Aspect ratio's 16:9 from before moves on a
         // screen narrower than 16:9, see menu_init and host/hos_wide_size.h)
         fprintf(f, "options_version=6\n");
+        fprintf(f, "key_sprint=%d\nkey_roll=%d\nkey_sprint_toggle=%d\n", sprint_key, roll_key, sprint_toggle_key);
         fputs(others.c_str(), f);
         if (!can_bind()) fputs(kept.c_str(), f);
         for (int i = 0; i < HOS_KEY_N && can_bind(); i++) {   // (the stick's and camera's rows, HOS_KEY_MOVE_*/CAM_*, have no pad_ line; the ocarina note rows do)
@@ -2685,7 +2798,8 @@ struct Control {
     int button;   // HOS_SW_*, or HOS_KEY_* (keys only)
     const char* name;
 };
-const Control controls[] = {{HOS_SW_A, "A"}, {HOS_SW_B, "B"}, {HOS_SW_X, "X"}, {HOS_SW_Y, "Y"}, {HOS_SW_L, "L"},
+const Control keyboard_controls[] = {{HOS_SW_A, "Interact / confirm"},
+    {kSprintBinding, "Sprint (hold)"}, {kSprintToggleBinding, "Sprint (toggle)"}, {kRollBinding, "Roll"}, {HOS_SW_B, "B"}, {HOS_SW_X, "X"}, {HOS_SW_Y, "Y"}, {HOS_SW_L, "L"},
                             {HOS_SW_R, "R"}, {HOS_SW_ZL, "ZL"}, {HOS_SW_ZR, "ZR"}, {HOS_SW_PLUS, "Plus"},
                             {HOS_SW_MINUS, "Minus"}, {HOS_SW_LS, "Left stick press"}, {HOS_SW_RS, "Right stick press"},
                             {HOS_SW_UP, "D-pad up"}, {HOS_SW_DOWN, "D-pad down"}, {HOS_SW_LEFT, "D-pad left"},
@@ -2696,12 +2810,19 @@ const Control controls[] = {{HOS_SW_A, "A"}, {HOS_SW_B, "B"}, {HOS_SW_X, "X"}, {
                             {HOS_KEY_CAM_RIGHT, "Camera right"}, {HOS_KEY_WALK, "Walk"}, {HOS_KEY_OC_NOTE_L, "Ocarina note (L)"},
                             {HOS_KEY_OC_NOTE_R, "Ocarina note (R)"}, {HOS_KEY_OC_NOTE_A, "Ocarina note (A)"},
                             {HOS_KEY_OC_NOTE_Y, "Ocarina note (Y)"}, {HOS_KEY_OC_NOTE_X, "Ocarina note (X)"}};
-constexpr int kControls = sizeof controls / sizeof controls[0];   // (then "Reset to defaults")
-// (the stick's and camera's directions and Walk: keys only; the ocarina's note rows take a gamepad input too, host/nn_hid.c)
-bool keys_only(int i) {
-    return i < kControls && ((controls[i].button >= HOS_KEY_MOVE_UP && controls[i].button <= HOS_KEY_CAM_RIGHT) ||
-                             controls[i].button == HOS_KEY_WALK);
-}
+const Control controller_controls[] = {
+    {HOS_SW_A,"A"},{HOS_SW_B,"B"},{HOS_SW_X,"X"},{HOS_SW_Y,"Y"},
+    {HOS_SW_L,"L"},{HOS_SW_R,"R"},{HOS_SW_ZL,"ZL"},{HOS_SW_ZR,"ZR"},
+    {HOS_SW_PLUS,"Plus"},{HOS_SW_MINUS,"Minus"},{HOS_SW_LS,"Left stick press"},
+    {HOS_SW_RS,"Right stick press"},{HOS_SW_UP,"D-pad up"},{HOS_SW_DOWN,"D-pad down"},
+    {HOS_SW_LEFT,"D-pad left"},{HOS_SW_RIGHT,"D-pad right"},
+    {HOS_KEY_OC_NOTE_L,"Ocarina note (L)"},{HOS_KEY_OC_NOTE_R,"Ocarina note (R)"},
+    {HOS_KEY_OC_NOTE_A,"Ocarina note (A)"},{HOS_KEY_OC_NOTE_Y,"Ocarina note (Y)"},
+    {HOS_KEY_OC_NOTE_X,"Ocarina note (X)"}};
+bool keyboard_page = false;
+const Control* controls = controller_controls;
+int kControls = sizeof controller_controls / sizeof controller_controls[0];   // (then "Reset to defaults")
+bool keys_only(int i) { return keyboard_page && i < kControls; }
 // a pad input's name on the controller of the button prompts (the Button prompts row's choice; Auto: the face in use),
 // else by its place
 const char* pad_name(int p) {
@@ -2790,12 +2911,12 @@ const std::vector<int>& bindable_keys() {
 int page = 0;          // 0 the options, 1 the controls, 3 the teleport list, 4 the inventory, 5 the restart question (2: was the
                        // debug tools' own page, now on the Debug tab)
 int csel = 0, ccol = menu_hit::kCtlPrimary;   // the page's row (options, then bindings and reset) and binding column
-const int kTop = tab_row_count(TAB_PAGE);   // (Layout preset and Button prompts: a preset shows in the grid at once)
+int kTop = tab_row_count(TAB_PAGE);   // (Layout preset and Button prompts: a preset shows in the grid at once)
 int listening = 0;     // waiting for the new input: 1 a gamepad's, 2 a key
 bool listen_armed = false;   // (once what started it was let go)
 int64_t listen_end = 0;
 std::string keys_text(int button) {
-    const int a = host->binding(HOS_BIND_KEY, button, 0), b = host->binding(HOS_BIND_KEY, button, 1);
+    const int a = control_binding(HOS_BIND_KEY, button, 0), b = control_binding(HOS_BIND_KEY, button, 1);
     std::string t = a ? key_name(a) : "";
     if (b) t += std::string(a ? ", " : "") + key_name(b);
     return t.empty() ? "None" : t;
@@ -3609,14 +3730,15 @@ void draw_controls(ui::Ctx& c) {
     using enum menu_hit::CtlColumn;
     // (the page's own rows first, kTop of them (the layout preset, the button prompts), then a row per control and Reset to
     // defaults: one list, csel its selection)
-    const float s = c.s, hh = title_banner(c, "Controls", nullptr);
+    const float s = c.s, hh = title_banner(c, keyboard_page ? "Keyboard & Mouse" : "Controller bindings", nullptr);
     float cx0, cx1, hx0, hx1;
     bool narrow;
     columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
     column(c, cx0, cx1, hh);
     const int n = kTop + kControls + 1, sel_i = csel - kTop;   // (sel_i: the control's, kControls Reset; negative: a page row)
-    const ui::Prompt idle[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Column"}, {ui::kConfirm, "Bind"}, {ui::kKey, "Clear", "Del"},
+    const ui::Prompt idle[] = {{ui::kUpDown, "Choose"}, {ui::kConfirm, "Bind"}, {ui::kKey, "Clear", "Del"},
                                {ui::kBack, "Back"}};
+    const ui::Prompt controller_idle[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Column"}, {ui::kConfirm, "Bind"}, {ui::kKey, "Clear", "Del"}, {ui::kBack, "Back"}};
     const ui::Prompt option[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Change"}, {ui::kBack, "Back"}};
     const ui::Prompt wait[] = {{ui::kBack, "Cancel"}};
     const float bar_top = ui::prompt_bar_top(c);   // (the strip itself drawn last, over all: below)
@@ -3628,9 +3750,14 @@ void draw_controls(ui::Ctx& c) {
                          controls[sel_i].button != HOS_SW_MINUS && ccol == kCtlToggle
                            ? "Hold-to-toggle: press once to hold this Switch button, again to release it. Either gamepad input or a "
                              "bound key works. Opening Insert, pressing Plus or Minus, focus loss or rebinding releases it. Off by default."
-                           : "Either gamepad input or an assigned key presses the selected Switch button. Enter binds the "
-                             "selected input and Delete clears it. A button's only gamepad input stays with it: it does not move into "
-                             "another's empty Input 2. The game's button icons follow after a restart.";
+                       : sel_i >= 0 && sel_i < kControls && controls[sel_i].button == kRollBinding
+                         ? "Press to roll while moving. Mouse 4 is the back side mouse button. Interact and Sprint have their own bindings."
+                       : sel_i >= 0 && sel_i < kControls && controls[sel_i].button == kSprintToggleBinding
+                         ? "Press once to sprint, press again to stop. Opening this menu, leaving the game window or using a controller cancels toggle sprint. Keyboard and mouse only."
+                       : sel_i >= 0 && sel_i < kControls && controls[sel_i].button == kSprintBinding
+                         ? "Hold this key to sprint. Interact / confirm remains a separate action. Changes apply immediately."
+                                  : (keyboard_page ? "Select a keyboard or mouse binding. Enter binds it; Delete clears it. Changes apply immediately."
+                                                   : "Either gamepad input or an assigned key presses the selected Switch button. Enter binds the selected input and Delete clears it. A button's only gamepad input stays with it: it does not move into another's empty Input 2. The game's button icons follow after a restart.");
     const char* hint = page_row ? (page_row->hint ? page_row->hint(*page_row->value, -1) : nullptr)
                                 : "Gamepad: the D-pad moves, A binds, B goes back. Ocarina note keys are only notes while "
                                   "the ocarina waits for one; away from it they do their other jobs.";
@@ -3644,13 +3771,13 @@ void draw_controls(ui::Ctx& c) {
                  hh + 18 * s, bar_top - 12 * s);
     }
     const float rx0 = cx0 + 44 * s, rx1 = cx1 - 44 * s, width = rx1 - rx0;
-    const float pad_x = rx0 + width * 0.28f, key_x = rx0 + width * 0.64f, toggle_x = rx0 + width * 0.87f;
-    const float col_x[] = {pad_x, (pad_x + key_x) * 0.5f, key_x, toggle_x, rx1};
+    const float pad_x = rx0 + width * 0.46f, key_x = keyboard_page ? rx1 : rx0 + width * 0.86f;
+    const float col_x[] = {pad_x, (pad_x + key_x) * 0.5f, keyboard_page ? pad_x : key_x, key_x, rx1};
     float top = hh + 22 * s;
-    ui::text_mid_centre(c, c.f.body, 15 * s, col_x[kCtlAlternate], top + 8 * s, ui::kDim, "Gamepad");
+    ui::text_mid_centre(c, c.f.body, 15 * s, col_x[kCtlAlternate], top + 8 * s, ui::kDim, keyboard_page ? "Keyboard & Mouse" : "Gamepad");
     ui::text_mid(c, c.f.body, 15 * s, rx0 + 20 * s, top + 27 * s, ui::kDim, "Button");
     const char* titles[kCtlColumns] = {"Input 1", "Input 2", "Keyboard", "Toggle"};
-    for (int col = kCtlPrimary; col < kCtlColumns; col++)
+    for (int col = kCtlPrimary; col < kCtlColumns; col++) if (keyboard_page ? col == kCtlKeyboard : col != kCtlKeyboard)
         ui::text_mid_centre(c, c.f.body, 15 * s, (col_x[col] + col_x[col + 1]) * 0.5f, top + 27 * s, ui::kDim, titles[col]);
     top += 43 * s;
     const float rh = 36 * s, pitch = 42 * s;
@@ -3683,6 +3810,7 @@ void draw_controls(ui::Ctx& c) {
         hits.add(rx0, y0, pad_x, y1, menu_hit::kCtlRow, i);
         const bool keys = keys_only(i);
         for (int col = kCtlPrimary; col < kCtlColumns; col++) {
+            if (keyboard_page ? col != kCtlKeyboard : col == kCtlKeyboard) continue;
             const bool keyboard = col == kCtlKeyboard, toggle = col == kCtlToggle;
             const bool disabled = (keys && !keyboard) || (toggle && (ctl.button >= HOS_SW_N || ctl.button == HOS_SW_PLUS || ctl.button == HOS_SW_MINUS));
             const float a = col_x[col] + (col == kCtlPrimary ? 0 : 3 * s), b = col_x[col + 1] - (toggle ? 0 : 3 * s);
@@ -3705,7 +3833,7 @@ void draw_controls(ui::Ctx& c) {
         }
     }
     c.d->PopClipRect();
-    (void)(listening ? ui::prompt_bar(c, wait, 1) : sel_i < 0 ? ui::prompt_bar(c, option, 3) : ui::prompt_bar(c, idle, 5));   // (the prompts, on top of the help and the rows)
+    (void)(listening ? ui::prompt_bar(c, wait, 1) : sel_i < 0 ? ui::prompt_bar(c, option, 3) : ui::prompt_bar(c, keyboard_page ? idle : controller_idle, keyboard_page ? 4 : 5));   // (the prompts, on top of the help and the rows)
 }
 
 /// A small square page arrow at a (its size side): dir 0 back, 1 on; dim when it cannot go that way
@@ -4465,6 +4593,9 @@ void menu_init() {
             // (a file with only the builders' Compile shaders in it, compile_shaders=, which make_game.py writes into a new
             // folder before the game ever started: still a first start, so Auto (this PC) chooses as it would with no file)
             has_options |= strcmp(line, "compile_shaders") != 0;
+            if (!strcmp(line, "key_roll")) roll_key = std::clamp(atoi(eq + 1), 0, 255);
+            if (!strcmp(line, "key_sprint_toggle")) sprint_toggle_key = std::clamp(atoi(eq + 1), 0, 255);
+            if (!strcmp(line, "key_sprint")) sprint_key = std::clamp(atoi(eq + 1), 0, 255);
             for (Row& r : rows) {
                 if (!r.value || r.value == &opts.game_lang || strcmp(line, ini_key(r))) continue;
                 const int v = atoi(eq + 1);
@@ -4572,6 +4703,7 @@ void menu_init() {
     }
     outputs_sync();   // (the Aspect ratio follows the size read)
     restart_init();   // (what this run started with: the rows that take a restart differ from it once changed)
+    sprint_publish();
 }
 
 /// (longshot) The Quality preset "Auto (this PC)", once the card is chosen (vk_main.cpp pick_device): the profile auto_settings.h
@@ -5135,9 +5267,19 @@ void outputs_follow_screen() {
          dm::ratio_name({sw, sh}).c_str(), added);
 }
 
+// (longshot) Observe the existing menu tick on its game thread; no guest calls are made here.
+void pc_menu_tick(void*, uint64_t screen) {
+    if (!opts.pc_controls || !host || !host->guest_base || !host->guest_size ||
+        screen < 0x100000 || screen >= host->guest_size() || sizeof(uint64_t) > host->guest_size() - screen) return;
+    uint64_t vt;
+    std::memcpy(&vt, host->guest_base() + screen, sizeof vt);
+    if (vt == 0x84c08300) pc_hud_stamp.store(GetTickCount64());
+}
+
 void menu_tick() {
     std::lock_guard lk(menu_mu);   // (the control bridge's settings: menu_setting_set)
     share_finish();   // (Save my pipeline list's worker, done)
+    pc_prompt_input_tick();
     fullscreen_tick();
     game_lang_tick();
     outputs_follow_screen();
@@ -5394,8 +5536,8 @@ void menu_tick() {
                     }
                 if (!listen_armed) listen_armed = !down;
                 else if (down) {
-                    host->bind(HOS_BIND_KEY, controls[csel - kTop].button, 0, down);
-                    host->bind(HOS_BIND_KEY, controls[csel - kTop].button, 1, 0);
+                    control_bind(HOS_BIND_KEY, controls[csel - kTop].button, 0, down);
+                    control_bind(HOS_BIND_KEY, controls[csel - kTop].button, 1, 0);
                     listening = 0, changed = true;
                     save();
                 }
@@ -5429,19 +5571,47 @@ void menu_tick() {
                 set_row(r, *r.value + (press[3] ? -r.step : r.step), press[3] ? -1 : 1);
                 changed = true;
             } else if (i >= 0) {
-                const int columns = i < kControls && controls[i].button < HOS_SW_N &&
-                                    controls[i].button != HOS_SW_PLUS && controls[i].button != HOS_SW_MINUS ? kCtlColumns : kCtlToggle;
-                if (ccol >= columns) ccol = kCtlKeyboard;   // (no toggle on pause, map, stick directions or ocarina notes)
-                if ((press[3] || press[4]) && i < kControls && !keys_only(i)) {
-                    ccol = (ccol + columns + (press[3] ? -1 : 1)) % columns;
+                // Moving onto Plus/Minus must leave the disabled hold-toggle cell,
+                // even when no horizontal key was pressed this tick.
+                if (!keyboard_page && ccol == kCtlToggle &&
+                    (i >= kControls || controls[i].button >= HOS_SW_N ||
+                     controls[i].button == HOS_SW_PLUS || controls[i].button == HOS_SW_MINUS))
+                    ccol = kCtlPrimary;
+                if (keyboard_page) ccol = kCtlKeyboard;
+                else if ((press[3] || press[4]) && i < kControls) {
+                    const bool toggle = controls[i].button < HOS_SW_N && controls[i].button != HOS_SW_PLUS && controls[i].button != HOS_SW_MINUS;
+                    const int choices[] = {kCtlPrimary, kCtlAlternate, kCtlToggle};
+                    const int n = toggle ? 3 : 2;
+                    int at = ccol == kCtlAlternate ? 1 : ccol == kCtlToggle && toggle ? 2 : 0;
+                    ccol = choices[(at + n + (press[3] ? -1 : 1)) % n];
                     changed = true;
                 }
-                const int col = keys_only(i) ? kCtlKeyboard : ccol;
+                const int col = keyboard_page ? kCtlKeyboard : ccol;
                 if (press[7]) {
                     if (i == kControls) {
+                        int pad[HOS_KEY_N][2], keys[HOS_KEY_N][2];
+                        for (int b = 0; b < HOS_KEY_N; ++b) for (int k=0;k<2;++k) pad[b][k] = host->binding(HOS_BIND_PAD,b,k);
+                        for (int b = 0; b < HOS_KEY_N; ++b) for (int k = 0; k < 2; ++k)
+                            keys[b][k] = host->binding(HOS_BIND_KEY,b,k);
                         host->bind(HOS_BIND_PAD, -1, 0, 0);
-                        opts.pad_layout = 0;
-                        opts.hold_toggle = 0;
+                        if (keyboard_page) {
+                            for (int b = 0; b < HOS_KEY_N; ++b) for (int k=0;k<2;++k) host->bind(HOS_BIND_PAD,b,k,pad[b][k]);
+                            sprint_key = 0;
+                            sprint_toggle_key = 84;
+                            roll_key = VK_XBUTTON1;
+                            host->bind(HOS_BIND_KEY,HOS_SW_B,0,VK_BACK);
+                            host->bind(HOS_BIND_KEY,HOS_SW_B,1,0);
+                            host->bind(HOS_BIND_KEY,HOS_SW_A,0,69);
+                            host->bind(HOS_BIND_KEY,HOS_SW_A,1,0);
+                            sprint_publish();
+                        } else {
+                            for (int b = 0; b < HOS_KEY_N; ++b) for (int k = 0; k < 2; ++k)
+                                host->bind(HOS_BIND_KEY,b,k,0);
+                            for (int b = 0; b < HOS_KEY_N; ++b) for (int k = 0; k < 2; ++k)
+                                host->bind(HOS_BIND_KEY,b,k,keys[b][k]);
+                            opts.pad_layout = 0;
+                        }
+                        if (!keyboard_page) opts.hold_toggle = 0;
                         save();
                     }
                     else if (col == kCtlToggle) {
@@ -5457,7 +5627,7 @@ void menu_tick() {
                         host->bind(HOS_BIND_PAD, controls[i].button, col, -1);
                         opts.pad_layout = detect_pad_layout();
                     }
-                    else for (int k = 0; k < 2; k++) host->bind(HOS_BIND_KEY, controls[i].button, k, 0);
+                    else for (int k = 0; k < 2; k++) control_bind(HOS_BIND_KEY, controls[i].button, k, 0);
                     changed = true;
                     save();
                 }
@@ -5622,7 +5792,15 @@ void menu_tick() {
         else if (press[7] && is_laptop_row(r)) weak_laptop_apply(), press[7] = false, changed = true;
         else if (press[7] && &r == &rows[kBugReportRow]) bug_report_save(), press[7] = false, changed = true;
         else if (const FieldRow* f = press[7] ? field_row(r) : nullptr) edit_start(*f->field, f->apply), changed = true;   // (longshot)
-        else if (press[7] && !r.value && can_bind()) page = 1, csel = 0, ccol = menu_hit::kCtlPrimary, changed = true;
+        else if (press[7] && !r.value && can_bind()) {
+            keyboard_page = !strcmp(r.name, "Keyboard & Mouse");
+            controls = keyboard_page ? keyboard_controls : controller_controls;
+            kControls = keyboard_page ? sizeof keyboard_controls / sizeof keyboard_controls[0]
+                                     : sizeof controller_controls / sizeof controller_controls[0];
+            kTop = keyboard_page ? 0 : tab_row_count(TAB_PAGE);
+            page = 1; csel = 0; ccol = keyboard_page ? menu_hit::kCtlKeyboard : menu_hit::kCtlPrimary; changed = true;
+            scroll_at[kControlsSlot] = scroll_want[kControlsSlot] = 0;
+        }
         if ((press[3] || press[4] || press[7]) && r.value) {   // (Enter, or A, as Right)
             if (press[7]) press[4] = true;
             set_row(r, *r.value + (press[4] ? r.step : -r.step), press[4] ? 1 : -1);
@@ -5678,7 +5856,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     const bool start = startup_on.load(std::memory_order_acquire);
     const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
-    if (!start && !fps && !open) {   // (nothing shows: no ImGui frame, no render pass)
+    if (!start && !fps && !open && !pc_dpad_active()) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {
@@ -5701,6 +5879,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     ui::Ctx c = ui_ctx(w, h);
     prebake(c);   // (the menu's glyphs at this size, before it opens: no hitch then)
     if (start) draw_startup(c);   // (under the menu)
+    if (!open && !start) pc_dpad_draw(c);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
@@ -5710,9 +5889,10 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
 void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h) {
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool fps = opts.show_fps && !startup_on.load(std::memory_order_acquire);
-    if (!open && !fps) return;
+    if (!open && !fps && !pc_dpad_active()) return;
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
+    if (!open && !startup_on.load()) pc_dpad_draw(c);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)

@@ -920,3 +920,5 @@ See [control.md](control.md) for the fields, sampling, bounds and examples.
 
 License: GPL-3.0-or-later, as mkw-recomp: a64-kit's translator is suyu's (GPL-2.0-or-later) and Eden's code is
 GPL-3.0.
+
+`pc_controls=1` opts into keyboard-only gameplay action separation and keyboard HUD labels (default 0). The Keyboard & Mouse page stores virtual-key codes in `key_sprint`, `key_sprint_toggle` and `key_roll` (0 means unbound). Defaults are unbound, T and Mouse 4. Ordinary interaction uses the existing A binding. Controller A is unchanged. Toggle sprint cancels on Insert-menu entry, focus loss or controller use. The three guest input sites must all match the supported game before any action hook is installed. API 23 adds the shared keyboard-action record, pad sampling and game-thread menu observer; main’s text-input callback is retained.

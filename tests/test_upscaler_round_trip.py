@@ -59,6 +59,7 @@ void menu_debug_rows(int, int) { CHECK(false); }
 /* OPTIONS */
 /* AUTO_PRESET */
 Options opts;
+int sprint_key = 0, sprint_toggle_key = 84, roll_key = 5;
 /* TABS */
 /* ROW */
 unsigned available = (1u << ur::kUpscalers) - 1;

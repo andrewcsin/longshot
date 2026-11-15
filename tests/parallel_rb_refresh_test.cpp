@@ -76,8 +76,9 @@ std::mutex pools_mu;
 std::map<uint64_t, Pool> imported;
 uint64_t mirror_epoch = 0;
 bool mirror_upload = false;
-// (RX_VK_READBACK_EARLY's writer tracking: tests/test_readback_early.py)
+// (RX_VK_READBACK_EARLY's writer tracking and RX_VK_LOG_EARLY_CHECK's kind: tests/test_readback_early.py)
 uint64_t mem_rec_value = 0;
+thread_local int ec_kind = 0;
 void early_in_place_write(uint64_t, uint64_t, uint64_t) {}
 #include "rb_writeback.inc"
 std::vector<WriteBack> writebacks;

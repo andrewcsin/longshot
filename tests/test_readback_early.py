@@ -22,6 +22,10 @@ after the writer. Cut from the source and run:
     it replaces only when it waited; the replay ends a part after an op that asked, at least RX_VK_READBACK_EARLY_GAP draws
     into it, maybe_split still ends one every RX_VK_CHUNK draws, and a draw of a program that writes storage buffers builds
     its descriptors;
+  - RX_VK_LOG_EARLY_CHECK (a diagnostic): words changed after a read let go early, by whether the CPU wrote a page they are on
+    (ec_compare, a word across a page's end included), the CPU's pages by interval and the second full collection begun after a
+    copy closing it (early_check_cpu_pages), cut out and run; and its wiring: the sampled read's main wait is invalidate's usual
+    choice;
   - RX_VK_LOG_RB_WRITERS: a recording closes its submission's span on every path that finishes it, a burst's end included
     (burst_end and the spans cut out and run).
 
@@ -84,6 +88,7 @@ struct RbWriter {
 };
 bool rb_writers_on();
 bool readback_early_on();
+static void early_check_gpu_write(uint64_t, uint64_t, uint64_t, uint64_t, int) {}   // (RX_VK_LOG_EARLY_CHECK: below)
 static bool vk_render_thread_on() { const char* e = std::getenv("RX_VK_ASYNC"); return e && std::atoi(e) != 0; }
 uint64_t memory_in_place_writer_part(uint64_t guest, uint64_t size, uint64_t whole);
 void memory_rb_waited(uint64_t guest, uint64_t size);
@@ -189,6 +194,9 @@ CHOICE = r"""
 static uint64_t done_value;
 static uint64_t completed() { return done_value; }
 static bool early_on = true, late_rule = false;   // (late_rule: RX_VK_READBACK_LATE names the range)
+static int checks_added;   // (RX_VK_LOG_EARLY_CHECK: a read let go early is checked)
+static bool early_check_on() { return true; }
+static void early_check_read(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, bool) { checks_added++; }
 static bool readback_early_on() { return early_on; }
 static uint64_t writer_part;
 static uint64_t memory_in_place_writer_part(uint64_t, uint64_t, uint64_t) { return early_on ? writer_part : 0; }
@@ -241,7 +249,84 @@ int main() {
     early_on = false;
     check(!choose(12, 0, 12), "off: the usual choice");
     check(st_early_waits == 3 && st_early_whole == 2, "counted");
+    check(checks_added == st_early_waits, "every read let go early is checked, no other");
     check(waited_marks == 5, "each read with a page written in place pending marked its pages (not one of mirrored pages only)");
+    return failures ? 1 : 0;
+}
+"""
+
+CHECK = r"""
+#include <algorithm>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <vector>
+static bool early_check_on() { return true; }
+static int reaps;
+static void ec_reap() { reaps++; }
+/* COMPARE */
+/* STRUCT */
+static std::mutex ec_mu;
+static std::deque<std::unique_ptr<EarlyCheck>> ec_pending;
+/* CPU_PAGES */
+static int failures;
+static void check(bool ok, const char* what) {
+    std::printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
+    failures += !ok;
+}
+int main() {
+    const uint64_t g = 0x10000ff0;   // (a range across pages 0x10000-0x10003, as 0x3980 bytes from +0xff0)
+    std::vector<uint8_t> a(0x3980, 7), b = a;
+    EcDiff d = ec_compare(a.data(), b.data(), g, 0x3980, 0);
+    check(!d.words_gpu && !d.words_cpu, "unchanged: nothing");
+    b[0x20] = 1, b[0x21] = 2;          // (one word on the range's page 1: guest 0x10001010)
+    b[0x2000] = 9;                     // (page 3)
+    d = ec_compare(a.data(), b.data(), g, 0x3980, 0);
+    check(d.words_gpu == 2 && d.first_gpu == 0x20 && !d.words_cpu, "changed where the CPU wrote no page: the GPU's, with the first offset");
+    d = ec_compare(a.data(), b.data(), g, 0x3980, 1u << 1);
+    check(d.words_gpu == 1 && d.words_cpu == 1 && d.first_gpu == 0x2000, "a word on a page the CPU wrote: the CPU's");
+    std::vector<uint8_t> c(6, 0), e2 = c;
+    e2[5] = 1;
+    d = ec_compare(c.data(), e2.data(), 0x5000, 6, 0);
+    check(d.words_gpu == 1, "a size not a multiple of 4: its last bytes compared");
+    std::vector<uint8_t> u(8, 0), u2 = u;
+    u2[3] = 1;   // (guest 0x1ffe + 3 = 0x2001: the word at +0 runs from page 1 into page 2)
+    d = ec_compare(u.data(), u2.data(), 0x1ffe, 8, 1u << 1);
+    check(d.words_cpu == 1 && !d.words_gpu, "a word across a page's end: the CPU's when it wrote either page");
+    const uint32_t pages[] = {0x10003, 0x9999, 0x10000};
+    check(ec_pages_hit(g, 0x3980, pages, 3) == ((1u << 0) | (1u << 3)), "the collected pages of the range, as bits");
+
+    ec_pending.push_back(std::make_unique<EarlyCheck>());
+    EarlyCheck& x = *ec_pending.back();
+    x.guest = g, x.size = 0x3980;
+    const uint32_t p1[] = {0x10001};
+    early_check_cpu_pages(p1, 1, false, 0);
+    check(x.cpu1 == 2 && !x.cpu2, "a capture's pages before sm: the first interval's");
+    early_check_cpu_pages(nullptr, 0, true, 5);
+    check(!x.closed1, "a full collection before sm is taken closes nothing");
+    x.stage = 1, x.gen_m = 5;
+    const uint32_t p2[] = {0x10002};
+    early_check_cpu_pages(p2, 1, true, 5);
+    check(!x.closed1 && x.cpu1 == 6 && x.cpu2 == 4, "one begun before sm was taken: both intervals', the first still open");
+    early_check_cpu_pages(nullptr, 0, true, 6);
+    check(!x.closed1, "the first full collection begun after sm does not close it yet (a mark published late)");
+    early_check_cpu_pages(nullptr, 0, true, 7);
+    check(x.closed1 && !x.closed2, "the second closes the first interval");
+    const uint32_t p3[] = {0x10000};
+    early_check_cpu_pages(p3, 1, false, 0);
+    check(x.cpu1 == 6 && x.cpu2 == 5, "then pages count for the second only");
+    x.stage = 2, x.gen_2 = 8;
+    early_check_cpu_pages(nullptr, 0, true, 8);
+    check(!x.closed2, "one begun before s2 does not close the second");
+    early_check_cpu_pages(nullptr, 0, true, 9);
+    check(!x.closed2, "nor the first begun after it");
+    const int reaps_before = reaps;
+    early_check_cpu_pages(nullptr, 0, true, 10);
+    check(x.closed2 && reaps == reaps_before + 1, "the second does; the done ones are reaped at each report");
     return failures ? 1 : 0;
 }
 """
@@ -332,6 +417,39 @@ def main():
         raise SystemExit("FAIL: vk_draw.cpp: a draw of a program that writes storage buffers may keep the set before, its write not noted")
     if "if (early && !dry && ub_part_flush() && memory_rb_waited_range(host->gpu_guest(u.dst), u.size)) split_after = true;" not in rep:
         raise SystemExit("FAIL: replay: an update of uniforms a read waited for does not end its part")
+    # RX_VK_LOG_EARLY_CHECK (log only): a read let go early is checked, the replay's writes and the CPU's pages reach it, and the
+    # snapshots' collection generation is read after their copy
+    if "if (early_check_on()) early_check_read(gpu, size, v, whole, target, unforced);" not in early:
+        raise SystemExit("FAIL: invalidate: a read let go at its writer's part is not checked (RX_VK_LOG_EARLY_CHECK)")
+    if "early_check_gpu_write(lo, hi, value, part," not in block(memory, "void early_in_place_write("):
+        raise SystemExit("FAIL: early_in_place_write does not report the replay's writes to the early-read check")
+    if "ec_kind = 2;\n    early_in_place_write(guest, guest + size, mem_rec_value);\n    ec_kind = 0;" not in gpu_write:
+        raise SystemExit("FAIL: memory_note_gpu_write's bare or wide ranges are not told apart for the early-read check")
+    collect = block(memory, "void memory_collect_written() {")
+    if collect.index("early_check_collect_begin()") > collect.index("host->collect_written(&pages)") or \
+            "if (ec_gen) early_check_cpu_pages(pages, n, true, ec_gen);" not in collect:
+        raise SystemExit("FAIL: memory_collect_written's generation is not taken before it collects, or its pages not reported")
+    if "if (n > 0) early_check_cpu_pages(pages, n, false, 0);" not in block(memory, "std::unique_ptr<Capture> capture_make() {"):
+        raise SystemExit("FAIL: capture_make's collected pages are not reported to the early-read check")
+    thread = block(replay, "void early_check_thread() {")
+    if thread.index("host->gpu_read(e->gpu, snap.data(), e->size)") > thread.index("e->gen_2 = ec_full_begun.load();") or \
+            "e->cpu2 |= e->cpu1;" not in thread:
+        raise SystemExit("FAIL: s2's collection generation is read before its copy, or the pages collected while sm was copied are "
+                         "not the second interval's too: a CPU write in between would be the GPU's")
+    read = block(replay, "void early_check_read(")
+    order = ["std::lock_guard lk(ec_mu);", "ok1 = host->gpu_read(gpu, x->s1.data(), size);", "ec_pending.push_back(std::move(x));",
+             "if (!(unforced && wait_recorded(v, UINT64_MAX, &ok))) {", "readback_wait_value(v);",
+             "const bool okm = host->gpu_read(gpu, sm.data(), size);", "e->gen_m = ec_full_begun.load();"]
+    at = [read.find(s) for s in order]
+    if -1 in at or at != sorted(at):
+        raise SystemExit("FAIL: early_check_read: s1 under ec_mu and listed before the read goes on, then main's wait (the usual "
+                         "choice: wait_recorded, else the whole submission), then sm, then its collection generation")
+    usual = inv[inv.index("} else if (pending && !late) {"):]
+    if "!(unforced && wait_recorded(v, UINT64_MAX, &ok))" not in usual or "readback_wait_value(v);" not in usual:
+        raise SystemExit("FAIL: invalidate's usual wait changed: early_check_read's copy of it must follow")
+    if "if (reads.fetch_add(1, std::memory_order_relaxed) % early_check_every()) return;" not in read or \
+            "if (size > 0x10000 || v != whole) {" not in read:
+        raise SystemExit("FAIL: early_check_read: one read in RX_VK_LOG_EARLY_CHECK, of 64 KiB or less, all written in place")
     for where, text in (("run_submit", block(replay, "bool run_submit(")), ("resume_queue", replay)):
         if "rb_span_close(), finish_recording(" not in text:
             raise SystemExit("FAIL: %s finishes a recording without closing its RX_VK_LOG_RB_WRITERS span" % where)
@@ -369,6 +487,12 @@ def main():
         choice_src, choice_exe = tmp / "choice.cpp", tmp / ("choice.exe" if os.name == "nt" else "choice")
         choice_src.write_text(CHOICE.replace("/* EARLY */", early), encoding="utf-8")
         run(a.cxx, choice_src, choice_exe)
+        check_src, check_exe = tmp / "check.cpp", tmp / ("check.exe" if os.name == "nt" else "check")
+        cpu = block(replay, "void early_check_cpu_pages(const uint32_t* pages, int64_t n, bool full, uint32_t gen) {")
+        check_src.write_text(CHECK.replace("/* COMPARE */", between(replay, "struct EcDiff {", "int early_check_every() {"))
+                             .replace("/* STRUCT */", between(replay, "struct EarlyCheck {", "std::mutex ec_mu;"))
+                             .replace("/* CPU_PAGES */", cpu), encoding="utf-8")
+        run(a.cxx, check_src, check_exe)
         span_src, span_exe = tmp / "span.cpp", tmp / ("span.exe" if os.name == "nt" else "span")
         span_src.write_text(SPAN.replace("/* SPANS */", between(replay, "struct SubSpan {", "const char* rb_what_name("))
                             .replace("/* BURST_END */", block(replay, "void burst_end() {")), encoding="utf-8")

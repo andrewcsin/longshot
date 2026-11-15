@@ -98,12 +98,10 @@ int main(void) {
     alias_now = 0;
 
     memset(vc_owner, 0, sizeof vc_owner);
-    t.vc_remask = 0;
     check(vc_free_for(&t) == 1, "the cached core is taken while it is free");
     thread(&other, "holder", 16, 2);
-    vc_owner[1] = &other;   /* the cached core is taken: another free core and a remask */
-    t.vc_remask = 0;
-    check(vc_free_for(&t) == 0 && t.vc_remask, "contention moves the thread and asks for a remask");
+    vc_owner[1] = &other;   /* the cached core is taken: another free core */
+    check(vc_free_for(&t) == 0, "contention moves the thread to another free core");
     memset(vc_owner, 0, sizeof vc_owner);
 
     /* a mask change that excludes the held core is queued; the checkpoint moves it */
@@ -116,7 +114,7 @@ int main(void) {
     vc_note_mask_change(&t);
     check(t.vc_kick == 2, "a mask change outside the held core queues a move");
     vc_yield(&t, 0);
-    check(t.vc_held == 2 && t.vc_remask == 0, "the next checkpoint moves to the allowed core");
+    check(t.vc_held == 2, "the next checkpoint moves to the allowed core");
 
     /* the TLS cell follows the core on every take and on a same-core mask change */
     wrapper_valid = 1, wrapper_mask = 2, alias_now = 0;
@@ -131,6 +129,23 @@ int main(void) {
     t.vc_held = 2, t.tls_slots[0] = 9;
     vc_note_mask_change(&t);
     check(t.vc_kick == 0 && t.tls_slots[0] == 2, "a same-core mask change syncs the cell");
+
+    /* a raw mask with no bit inside the virtual cores stays pinned, not floating */
+    thread(&t, "outside", 16, 0x40);
+    wrapper_valid = 1, wrapper_mask = 0x40, alias_now = 0;
+    t.vc_held = 1, t.vc_last = 1, t.ideal_core = 0, t.vc_kick = 0;
+    t.tls_slots[0] = 2;   /* the guest cached core 1 */
+    vc_nq = 0;
+    memset(vc_owner, 0, sizeof vc_owner);
+    vc_owner[0] = &t;
+    check(vc_allowed(&t) == (1u << hos_thread_core(&t)), "a mask outside the virtual cores stays pinned");
+    vc_owner[0] = &other;
+    check(vc_free_for(&t) == -1, "a pinned out-of-range mask does not float to another core");
+    vc_owner[0] = &t;
+    vc_note_mask_change(&t);
+    check(t.vc_kick == 0, "an out-of-range mask change does not queue a move");
+    vc_take(&t, 0);
+    check(t.tls_slots[0] == 1, "the pinned thread's cell is its core + 1");
 
     if (!bad) puts("ok");
     return bad;

@@ -122,7 +122,9 @@ static int vc_mask_changed(uint64_t old_mask, uint64_t new_mask);
 void hos_thread_affinity(HosThread *t, int ideal, uint64_t mask) {
     if (ideal >= 0) t->ideal_core = ideal;
     const uint64_t old_mask = t->core_mask;
-    t->core_mask = mask;   /* (0 is a real mask: no affinity, and the game still caches the core) */
+    /* (the real kernel refuses an empty affinity; 0 is this game's own no-affinity convention, and its
+       trampoline caches the entry core for it) */
+    t->core_mask = mask;
     pin_by_core(t);
 #if !defined(__EMSCRIPTEN__)
     if (vc_mask_changed(old_mask, mask)) vc_note_mask_change(t);
@@ -1505,7 +1507,9 @@ HLE(_ZN2nn2os11SleepThreadENS_8TimeSpanE) {
 
 /* ---- TLS slots --------------------------------------------------------------------------------------------- */
 static volatile LONG slot_used[HOS_TLS_SLOTS];
-/* the guest's core-cache key: f_834aa7e0 allocates 0x84e9f7ac; its slot is where the trampoline writes core+1 */
+/* the guest's core-cache key: f_834aa7e0 allocates 0x84e9f7ac; its slot is where the trampoline writes core+1.
+   The key, the wrapper entry 0x834a2e50 and its +0xb0/+0xb8 fields are this build's addresses: another build
+   matches nothing, core_tls_slot stays -1 and core_tls_alias_now() returns 1, so the code is inert. */
 static volatile int core_tls_slot = -1;
 static int core_tls_alias_now(void) {
     if (core_tls_slot < 0) return 1;
@@ -1531,7 +1535,12 @@ HLE(_ZN2nn2os15AllocateTlsSlotEPNS0_7TlsSlotEPFvmE) {
     RET(0x2C01);   /* os::ResultOutOfResource */
 }
 
-HLE(_ZN2nn2os11FreeTlsSlotENS0_7TlsSlotE) { if ((uint32_t)ARG(0) < HOS_TLS_SLOTS) slot_used[(uint32_t)ARG(0)] = 0; }
+HLE(_ZN2nn2os11FreeTlsSlotENS0_7TlsSlotE) {
+    if ((uint32_t)ARG(0) < HOS_TLS_SLOTS) {
+        slot_used[(uint32_t)ARG(0)] = 0;
+        if ((int)(uint32_t)ARG(0) == core_tls_slot) core_tls_slot = -1;
+    }
+}
 HLE(_ZN2nn2os11GetTlsValueENS0_7TlsSlotE) { RET((uint32_t)ARG(0) < HOS_TLS_SLOTS ? cur->tls_slots[(uint32_t)ARG(0)] : 0); }
 HLE(_ZN2nn2os11SetTlsValueENS0_7TlsSlotEm) { if ((uint32_t)ARG(0) < HOS_TLS_SLOTS) cur->tls_slots[(uint32_t)ARG(0)] = ARG(1); }
 
@@ -1775,7 +1784,8 @@ int hos_vcores_on(void) {
     return on;
 }
 static int vc_cores(void) { return hos_cores() > 8 ? 8 : hos_cores(); }
-/* (a raw mask change outside the cores the host has is not a remask: 0x40 -> 0x80 on a 6-core host) */
+/* (a raw mask change outside the virtual cores is not a remask: 0x40 -> 0x80 on a 6-core host; the
+   thread stays pinned as before) */
 static int vc_mask_changed(uint64_t old_mask, uint64_t new_mask) {
     const uint64_t all = (1u << vc_cores()) - 1;
     return (old_mask & all) != (new_mask & all);
@@ -1795,10 +1805,15 @@ static int vc_pref_core(HosThread *t) {
     if (c < 0 || c >= vc_cores()) c = 0;
     return c;
 }
+/* the bits of the guest mask this host can use; 0 for a mask wholly outside the virtual cores */
+static uint32_t vc_mask(const HosThread *t) {
+    return (uint32_t)(t->core_mask & ((1u << vc_cores()) - 1));
+}
 static unsigned vc_allowed(HosThread *t) {
     const unsigned all = (1u << vc_cores()) - 1;
-    const unsigned m = (unsigned)(t->core_mask & all);
-    return m ? m : all;   /* (mask 0 is no affinity; vc_free_for prefers the cached/last core) */
+    if (t->core_mask == 0) return all;   /* (the guest's no-affinity value) */
+    const unsigned m = vc_mask(t);
+    return m ? m : (1u << hos_thread_core(t));   /* (nonzero but past the vcores: pinned as before) */
 }
 /* a runs before b: a starved waiter first (the one waiting longest first among them), then by priority */
 static int vc_better(HosThread *a, HosThread *b) {
@@ -1824,8 +1839,11 @@ static int vc_free_for(HosThread *t) {
     return -1;
 }
 /* the guest's TLS core cell follows the core the thread actually holds; a multi-bit mask has none */
+/* The cell is 8-byte aligned. At a take the target is blocked; a same-core mask change writes it from the
+   SetThreadCoreMask thread while the target may read or write it: one checkpoint of disagreement is accepted,
+   and the next take rewrites it. */
 static void vc_sync_tls(HosThread *t, int c) {
-    const uint32_t mask = (uint32_t)(t->core_mask & ((1u << vc_cores()) - 1));
+    const uint32_t mask = vc_mask(t);
     uint32_t wm = 0;
     if (hos_thread_wrapper_mask(t, &wm) && core_tls_slot >= 0 && core_tls_slot < HOS_TLS_SLOTS &&
         !core_tls_alias_now()) {
@@ -1841,10 +1859,13 @@ static void vc_sync_tls(HosThread *t, int c) {
 static void vc_note_mask_change(HosThread *t) {
     if (!hos_vcores_on() || !t) return;
     AcquireSRWLockExclusive(&vc_lock);
-    const uint32_t mask = (uint32_t)(t->core_mask & ((1u << vc_cores()) - 1));
+    const uint32_t mask = vc_mask(t);
     if (t->vc_held) {
         const int c = t->vc_held - 1;
-        const int move = mask == 0 ? (c != vc_pref_core(t)) : !((mask >> c) & 1);
+        int move;
+        if (t->core_mask == 0) move = (c != vc_pref_core(t));
+        else if (mask == 0) move = 0;   /* (nonzero but past the vcores: pinned as before) */
+        else move = !((mask >> c) & 1);
         if (move) t->vc_kick = 2;
         else vc_sync_tls(t, c);
     }
@@ -2074,8 +2095,13 @@ static void vc_yield(HosThread *t, int strict) {
     if (!__atomic_load_n(&vc_nq, __ATOMIC_ACQUIRE) && !__atomic_load_n(&t->vc_kick, __ATOMIC_RELAXED)) return;
     AcquireSRWLockExclusive(&vc_lock);
     const int c = t->vc_held - 1;
-    /* a mask change that excludes the held core must move even when nobody waits */
-    int any = t->core_mask == 0 ? (c != vc_pref_core(t)) : !((t->core_mask >> c) & 1);
+    /* a mask change that excludes the held core must move even when nobody waits; a nonzero mask
+       wholly outside the vcores is pinned as before and does not force a move */
+    const uint32_t mask = vc_mask(t);
+    int any;
+    if (t->core_mask == 0) any = (c != vc_pref_core(t));
+    else if (mask == 0) any = 0;
+    else any = !((mask >> c) & 1);
     for (int i = 0; i < vc_nq && !any; i++) {
         HosThread *w = vc_queue[i];
         any = (vc_allowed(w) >> c & 1) && (w->vc_starved || (strict ? w->priority < t->priority : w->priority <= t->priority));

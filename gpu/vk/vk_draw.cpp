@@ -2469,6 +2469,9 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
 /// part: -1 the whole pipeline, or the graphics pipeline library it stands for: 0 vertex input, 1 pre-rasterization, 2 fragment
 /// shader, 3 fragment output
 /// cold: made only if the driver has it compiled already; set, and nothing made, when it would have had to compile
+/// (vk_rt.h scene_xfb_module) Set while rt_xfb_pipeline builds: the vertex module the pipeline takes in its vertex stage's place
+thread_local VkShaderModule rt_xfb_vertex = VK_NULL_HANDLE;
+
 VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, int part, bool* cold) {
     if (at.n < 0 || at.n > 8 || program_modules_dropped(p)) return VK_NULL_HANDLE;   // (longshot: at most 8 colour targets)
     const Shader::Info& vs = *vertex_info(p);
@@ -2483,6 +2486,7 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
         VkPipelineShaderStageCreateInfo si{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         si.stage = st.vk_stage;
         si.module = st.module;
+        if (rt_xfb_vertex && st.vk_stage == VK_SHADER_STAGE_VERTEX_BIT) si.module = rt_xfb_vertex;   // (rt_xfb_pipeline)
         si.pName = "main";
         pin_subgroup(si);
         stages.push_back(si);
@@ -7176,6 +7180,33 @@ static void rt_capture_draw(VkCommandBuffer cmd, NvnState& s, Program& p, const 
     else rt::scene_mesh_drop();
 }
 
+/// A draw captured by transform feedback for the ray tracing scene (vk_rt.h scene_xfb_wanted): the draw's own pipeline with
+/// the vertex module the scene part made of its vertex stage (build_graphics takes rt_xfb_vertex in its place), a state each
+static VkPipeline rt_xfb_pipeline(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, VkShaderModule m) {
+    static std::mutex mu;
+    static std::unordered_map<uint64_t, VkPipeline> made;   // (null: it could not be made, not tried again)
+    const uint64_t key = pipeline_key(p, s, at, topo) ^ ((uint64_t)(uintptr_t)m * 0x9e3779b97f4a7c15ull);
+    std::lock_guard lk(mu);
+    if (const auto it = made.find(key); it != made.end()) return it->second;
+    rt_xfb_vertex = m;
+    const VkPipeline pl = build_graphics(p, s, at, topo);
+    rt_xfb_vertex = VK_NULL_HANDLE;
+    return made[key] = pl;
+}
+/// The same indexed draw once more, nothing rasterized, its positions into the scene part's buffer
+static void rt_xfb_capture(VkCommandBuffer cmd, const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo,
+                           const DrawArgs& d) {
+    const VkShaderModule m = rt::scene_xfb_module(p);
+    const VkPipeline pl = m ? rt_xfb_pipeline(p, s, at, topo, m) : VK_NULL_HANDLE;
+    if (!pl) return rt::scene_xfb_drop();
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl), last_pipeline = pl;
+    vkCmdSetRasterizerDiscardEnable(cmd, VK_TRUE);
+    last_dyn_valid = false;   // (the rasterizer's state is not the draws' any more: the next one sets its own)
+    if (!rt::scene_xfb_begin(cmd)) return rt::scene_xfb_drop();
+    vkCmdDrawIndexed(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), 0, d.base_vertex, (uint32_t)d.base_instance);
+    rt::scene_xfb_end(cmd);
+}
+
 static bool writes_memory(const Program& p) {
     for (const Stage& st : p.stages) {
         const auto& info = st.info;
@@ -8044,6 +8075,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         FINE_SCOPE(FT_DRAWCALL);
         occ.issue();
         vkCmdDrawIndexed(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), 0, d.base_vertex, (uint32_t)d.base_instance);
+        if (rt::on() && rt::scene_xfb_wanted(p)) rt_xfb_capture(cmd, p, s, at, topo, d);
     } else {
         FINE_SCOPE(FT_DRAWCALL);
         occ.issue();

@@ -760,10 +760,10 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun) {
         const bool low = t.sun_log >= 0.5f && now - k.sun_told_frame >= 120;
         if (was != k.sun_on || k.sun_told < 0 || low) {
             logf("vk: rt mask: the traced sun keeps %.0f %% of the game's sunlight here (eye %.1f %.1f %.1f, looking %.2f %.2f %.2f): %s "
-                 "(this frame: %u texels, the game's sun %.1f %% of them, the traced %.1f %%%s)",
+                 "(this frame: %u texels, the game's sun %.1f %% of them, the traced %.1f %%%s; towards the sun %.3f %.3f %.3f)",
                  k.sun_kept * 100.0f, v.eye[0], v.eye[1], v.eye[2], -v.view_mat[8], -v.view_mat[9], -v.view_mat[10],
                  k.sun_on ? "written" : "not written, the game's own shadow stays", sum[2],
-                 sum[2] ? sum[0] / 2.55f / (float)sum[2] : 0.0f, sum[2] ? sum[1] / 2.55f / (float)sum[2] : 0.0f, cut ? ", a cut" : "");
+                 sum[2] ? sum[0] / 2.55f / (float)sum[2] : 0.0f, sum[2] ? sum[1] / 2.55f / (float)sum[2] : 0.0f, cut ? ", a cut" : "", v.sun[0], v.sun[1], v.sun[2]);
             k.sun_told = k.sun_on ? 2 : 0, k.sun_told_frame = now;
         }
         vkCmdFillBuffer(cmd, k.sums.buffer, 0, 16, 0);

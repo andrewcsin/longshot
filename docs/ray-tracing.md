@@ -92,8 +92,8 @@ rays. Segments recorded out of order would break that. Parallel replay is off by
 - **Late draws**: what writes the scene's depth after the top level was built and was not in the pre-pass, carried into
   the next frame's.
 
-Not taken: blended draws (the water's surface), instanced quads (particles), terrain patches with another placement
-rule, characters in the cascades (they would be in twice). A small environment probe the game renders some frames with
+Not taken: blended draws (the water's surface), the camera's instanced quads (sprites), terrain patches with another
+placement rule, characters in the cascades (they would be in twice). A small environment probe the game renders some frames with
 cameras of its own is not a scene: nothing under 320 x 180 is, and mesh draws must have the scene's camera block.
 
 Builds are limited a frame (`RX_VK_RT_BUILD_TRIS`, 400000 triangles), so a new area fills over a few frames. Bottom
@@ -111,7 +111,7 @@ An instance's mask says what it is (`vk_rt.h`), so each ray takes what it should
 | `0x04` kSkinned | skinned characters |
 | `0x10` kFoliage | compute mode: the scene's mesh-shader cards (grass, flowers, ferns, leaves) the camera's culling left. Cut, two-sided |
 | `0x88` kCascade + kCaster | compute mode: the cascades' foliage cards, leaves as the sun sees them whatever the camera shows. Another level of detail than `0x10`'s |
-| `0x80` kCaster | the world out of the camera's view: a model only a cascade drew this frame that the pre-pass has drawn before, and the cascades' solid mesh draws |
+| `0x80` kCaster | the world out of the camera's view: a model only a cascade drew this frame that the pre-pass has drawn before, the cascades' solid mesh draws, and draws captured by transform feedback (falling leaves) |
 | `0x40` kBlocker | a model only the cascades ever drew: the game's shadow-only blockers (a sheet over Hyrule Field's forest tunnel), and a caster not yet seen by the camera. For the sun alone |
 | `0x20` kLate | static draws carried from the frame before (flat sheets over Kokiri's paths). No part's rays take it |
 
@@ -148,6 +148,18 @@ variant (`mesh_fallback_forced`), its task and mesh stages writing the records a
 micromaps as in compute mode. In Kokiri Forest that is 23 mesh draws a frame, about a quarter of them run through the
 fallback each frame. `RX_VK_RT_NATIVE_MESH=0` turns it off. The first native run in an area translates and compiles the
 fallback variants (a slow first minute).
+
+### Draws placed by their own vertex stage
+
+Some cascade draws place their triangles by a rule the scene cannot read: the Lost Woods' falling leaves take each
+particle's place, spin and age from storage buffers. Such a draw (its vertex stage has the particles' camera block,
+uniform buffer 13) is recorded once more right after itself with its own vertex stage, the rasterizer off, and its clip
+positions captured by `VK_EXT_transform_feedback` (`rt_xfb_capture` in `vk_draw.cpp`; the vertex module is a patched
+copy made on a thread). `rt_scene_mesh.comp` turns the positions into world triangles, one bottom level a draw, rebuilt
+every `RX_VK_RT_MESH_EVERY` frames like the mesh draws. Its instances are `0x80`: the sun and the reflections take them,
+AO does not. The extension is asked for only when the device lists it (`RX_VK_RT_XFB=0` turns the capture off). In the
+Lost Woods the status line's count of cascade draws left out went from 5.5 a frame to none. The same leaf seen by two
+cascades is in twice, at the same place.
 
 Measured against the game's depth (share of the pixels the game drew where a camera ray stops on the same surface,
 `RX_VK_RT_DEBUG=tlas`): Kokiri Forest 65 % with native mesh shaders, 90 % in compute mode; in compute mode 87 % (the
@@ -337,12 +349,13 @@ the game's own on Kakariko's guard), and a single-ray pixel takes the quad leade
 surface. A device without quad operations in fragment shaders gets no reflections (the log says so). Without opacity
 micromaps the rays leave the cut classes out (mask `0x85` in place of `0x97`), as GI does.
 
-Shown: nine water surfaces (Lake Hylia, Zora's River, Zora's Fountain, Zora's Domain's pool, the Market's fountain,
-Kokiri Forest's pond and stream, Gerudo Valley's stream, the Castle moat) and Kakariko's guard's plate armour. On rough ground nothing
-changes measurably.
+Shown: ten water surfaces (Lake Hylia, Zora's River, Zora's Fountain, Zora's Domain's pool, the Market's fountain,
+Kokiri Forest's pond and stream, Gerudo Valley's stream, the Castle moat, Hyrule Field's river), Kakariko's guard's plate
+armour (2 rays a pixel: 1 blotched the plate), and the Market's shop windows, which take the street and the shop fronts
+(faint head-on, as glass is). On rough ground nothing changes measurably.
 
-Open: textured hits off the picture (one tone an instance); a single leaf's or fence's outline in rippled water; glass
-(traced, not seen); the material-`F0` class also takes cloth; Kakariko's pond and Hyrule Field's moat and river not reached yet. A debug
+Open: textured hits off the picture (one tone an instance); a single leaf's or fence's outline in rippled water; the
+material-`F0` class also takes cloth; the Temple of Time not reached yet. A debug
 picture (`RX_VK_RT_DEBUG=refl...`) links a build that stores from every lit pixel and is much slower: never time a run
 started with one.
 
@@ -369,14 +382,15 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_DEBUG=<view>` | a debug picture instead of a part's result. Scene: `tlas` (agreement with the game's depth), `tlasn`, `tlasd`, `tlasi`, `tlasf` (front faces), `tlasm` (materials), `tlasg` (hit normals), `tlass` / `tlasu` (what covers a point towards the sun / straight up). Mask: `worldpos`, `normal`, `depth`, `ao`, `shadow`, `ao_raw`, `shadow_raw`, `count`, `mask_r` to `mask_a`. GI: `gi`, `gi_raw`, `gi_normal`, `gi_frames`, `gi_hits`, `gi_scale`, `gi_added`. Reflections: `refl`, `reflr` (roughness), `reflh` (hit kinds), `reflw` (share), `reflt`, `refln`, `reflv` |
 | `RX_VK_RT_DEBUG_MASK=<mask>`, `RX_VK_RT_DEBUG_POINT=x,y`, `RX_VK_RT_DEBUG_FILE=<file>` | the scene views' instance mask; the point whose covering instance is logged; a file naming the view and mask, read every 30 presents |
 | `RX_VK_RT_TUNE=<file>` | AO and sun shadows: `NAME=value` lines (the switches without `RX_VK_RT_`, and `BITS`), read every 20 frames |
-| `RX_VK_RT_GI_CTL=<file>`, `RX_VK_RT_REFL_CTL=<file>` | GI's and the reflections' switches while the game runs: words such as `off`, `on`, `view=gi`, `add=2`, `rough=0.35`, read once a frame (the heads of `vk_rt_gi.cpp` and `vk_rt_refl.cpp` list them) |
+| `RX_VK_RT_GI_CTL=<file>`, `RX_VK_RT_REFL_CTL=<file>` | GI's and the reflections' switches while the game runs: words such as `off`, `on`, `view=gi`, `add=2`, `rough=0.35`, `clock=22` (the world clock set to that hour, as the Cheats page does; an area takes it when it loads again), read once a frame (the heads of `vk_rt_gi.cpp` and `vk_rt_refl.cpp` list them) |
 | `RX_VK_RT_AO_STRENGTH`, `RX_VK_RT_AO_RADIUS`, `RX_VK_RT_AO_FALLOFF` | the AO's darkness (1), reach (0.8 m) and falloff (0.5) |
 | `RX_VK_RT_SUN_SOFT`, `RX_VK_RT_SUN_GATE=<lo>,<hi>[,<on>,<off>]` | the sun's angular radius (0.5 degrees); the gate (0.6, 0.85, 1.15, 1.25; `0`: no gate) |
 | `RX_VK_RT_SUN_KEEP=1` | debug: the traced sun shadow added to the game's (the darker of the two) instead of in its place (0, the default) |
 | `RX_VK_RT_CHANNELS=<rgba>`, `RX_VK_RT_FORCE=r,g,b,a` | what goes into each mask channel; a channel forced to a value |
 | `RX_VK_RT_GI_ADD`, `RX_VK_RT_GI_STRENGTH`, `RX_VK_RT_GI_LENGTH`, `RX_VK_RT_GI_AREA=<map>` | the light added (2), the scale's strength (1), the rays' reach (8 m), an area's row |
 | `RX_VK_RT_REFL_STRENGTH`, `RX_VK_RT_REFL_ROUGH`, `RX_VK_RT_REFL_METAL_ROUGH`, `RX_VK_RT_REFL_MASK` | the traced share (1), the roughness cutoffs (0.35, and 0.65 for material `F0`), the rays' mask (151) |
-| `RX_VK_RT_MESH_EVERY=<n>` | a mesh draw captured every n-th frame (4) |
+| `RX_VK_RT_MESH_EVERY=<n>` | a mesh draw, or a draw captured by transform feedback, captured every n-th frame (4) |
+| `RX_VK_RT_XFB=0` | no transform feedback capture (the Lost Woods' falling leaves left out) |
 | `RX_VK_RT_OMM=0`, `RX_VK_RT_FETCH=0`, `RX_VK_RT_CUT=0`, `RX_VK_RT_HOLES=0` | no micromaps, no position fetch, alpha-tested models whole, the ground whole |
 | `RX_VK_RT_CUTOUT`, `RX_VK_RT_SUN_CUTOUT=1` | the scene's rule for what is a cutout (1 default; 0 alpha to coverage only, 2 any discard); the sun's rays meet the alpha-tested cards by their coverage (off by default) |
 

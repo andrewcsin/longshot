@@ -101,6 +101,17 @@ void scene_after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, 
 bool scene_mesh_capture_wanted();
 /// The capture of a mesh draw did not run (its fallback was not ready, or left out): what scene_note_draw noted of it is dropped
 void scene_mesh_drop();
+/// A draw whose vertex rule the scene part does not know (particles, instanced models of another family), by transform
+/// feedback (VK_EXT_transform_feedback): after such a draw is recorded, scene_xfb_wanted(p) says once whether its positions are
+/// wanted this frame. Then vk_draw.cpp binds a pipeline of the same state whose vertex module is scene_xfb_module(p) (the
+/// program's own vertex stage with its position captured; null until read from the program cache), turns the rasterizer off,
+/// calls scene_xfb_begin(cmd) (false: no room), records the same draw again and calls scene_xfb_end(cmd), which ends the
+/// pass and turns the captured clip positions into the draw's triangles. scene_xfb_drop(): the capture did not run
+bool scene_xfb_wanted(const Program& p);
+VkShaderModule scene_xfb_module(const Program& p);
+bool scene_xfb_begin(VkCommandBuffer cmd);
+void scene_xfb_end(VkCommandBuffer cmd);
+void scene_xfb_drop();
 /// vk_main.cpp create_device, only with RX_VK_RT set: the ray tracing extensions asked for when the device lists them all
 /// (VK_KHR_acceleration_structure, VK_KHR_ray_query, VK_KHR_deferred_host_operations), their feature structures chained for the
 /// query and the device, what is not used of them turned off after the query, and their functions loaded once the device is made

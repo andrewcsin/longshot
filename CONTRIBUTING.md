@@ -222,7 +222,7 @@ packages the first time), so the pinned interpreter has the same prerequisites a
 | `python -I nx2/lift.py --standalone --write` | Lift the game to C in `work/sa/gen`. |
 | `mise run build-dev` | Compile the existing lifted tree into `work/sa/build/longshot.exe` (or Linux's `longshot`), defaulting to 4 jobs; extra arguments go to `nx2/build.py`. |
 | `mise run build-fast` | The standalone build at `-O1`, defaulting to 8 jobs: development only, never for performance numbers. |
-| `mise run run-win -Seconds 120` | Windows only: run the standalone build and take screenshots in `work/runs/<name>/shots` (defaults to `vk`). |
+| `mise run run-win -Seconds 120` | Windows only: run the standalone build and take screenshots in `work/runs/<name>/shots` (defaults to `vk`). Uses a process-local PowerShell policy; at the time limit, asks the window to close and waits 10 s. A forced fallback returns 1 and says so. |
 | `mise run packs ls ../base-main` | List development packs over a base, without building anything. |
 | `mise run packs base ../base-main --romfs <romfs> --exefs <exefs>` | Build this checkout as a development base ([Testing a change against a base](docs/development.md#testing-a-change-against-a-base)). |
 | `mise run packs pack ../base-main my-fix --tree <checkout>` | Build one change as a small pack over its base. |

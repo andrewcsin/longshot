@@ -54,7 +54,7 @@ MUTATIONS = {
     "refusal-facts": ("            context_facts(&ctx, facts, sizeof facts);", "            facts[0] = 0;"),
     "arena-bound": ("if (D.placed && arena_known && read && coop_arena_contains(arena, n.pos)) ctx.capabilities |= COOP_DUEL_CAP_SPAWN;",
                     "if (D.placed && arena_known && read) ctx.capabilities |= COOP_DUEL_CAP_SPAWN;"),
-    "contact-cap": ("if (contact) ctx.capabilities |= COOP_DUEL_CAP_CONTACT;", "ctx.capabilities |= COOP_DUEL_CAP_CONTACT;"),
+    "contact-cap": ("if (contact) ctx.capabilities |= COOP_DUEL_CAP_CONTACT;", "(void)contact; ctx.capabilities |= COOP_DUEL_CAP_CONTACT;"),
     "contact-hold": ("const int contact = peer_ok || (D.contact_at && now - D.contact_at < CONTACT_HOLD_MS);", "const int contact = peer_ok;"),
     "contact-hold-forever": ("(D.contact_at && now - D.contact_at < CONTACT_HOLD_MS);", "(D.contact_at != 0);"),
     "contact-say": ("if (!D.contact_lost_logged || now - D.contact_say_at >= 1000) {", "if (0) {"),

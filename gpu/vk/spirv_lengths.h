@@ -1,6 +1,6 @@
 // (longshot) Whether SPIR-V reads a storage buffer's length (OpArrayLength): each program stage's note (vk_shader.h
 // Stage::array_length), made where the program cache writes or reads its SPIR-V (vk_progcache.cpp), for MoltenVK's set_for_lengths
-// (vk_vendor.h; vk_draw.cpp layout_pushes). Plain code over the words, no Vulkan, as fallback_size_policy.h's phis beside it.
+// (device_policy.h; vk_draw.cpp layout_pushes). Plain code over the words, no Vulkan, as fallback_size_policy.h's phis beside it.
 // tests/test_set_for_lengths.py
 #pragma once
 #include <cstddef>

@@ -29,30 +29,31 @@ VK = ROOT / "gpu" / "vk"
 
 # name, vendor, driver id, device type, driverInfo -> fetch_bounds, nan_bits, gather_offset, set_for_tables, set_for_lengths, index8_size, index8_raw
 DEVICES = [
-    ("RTX 3090, NVIDIA's Linux driver", 0x10DE, "NVIDIA_PROPRIETARY", "DISCRETE_GPU", "580.105.08", "0000000"),
-    ("RTX 4070 laptop, NVIDIA's Windows driver", 0x10DE, "NVIDIA_PROPRIETARY", "DISCRETE_GPU", "581.57", "0000000"),
-    ("GTX 1650, NVK", 0x10DE, "MESA_NVK", "DISCRETE_GPU", "Mesa 26.0.1", "0000000"),
+    ("RTX 3090, NVIDIA's Linux driver", 0x10DE, "NVIDIA_PROPRIETARY", "DISCRETE_GPU", "580.105.08", "00000000"),
+    ("RTX 4070 laptop, NVIDIA's Windows driver", 0x10DE, "NVIDIA_PROPRIETARY", "DISCRETE_GPU", "581.57", "00000000"),
+    ("GTX 1650, NVK", 0x10DE, "MESA_NVK", "DISCRETE_GPU", "Mesa 26.0.1", "00000000"),
     ("RX 6700 XT, AMD's Windows driver (RDNA 2 branch)", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU",
-     "26.10.1 (AMD proprietary shader compiler)", "1110000"),
+     "26.10.1 (AMD proprietary shader compiler)", "11100000"),
     ("RX 5700, AMD's Windows driver (RDNA 1 branch)", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU",
-     "25.9.1 (AMD proprietary shader compiler)", "1110000"),
-    ("RX 9070 XT, AMD's Windows driver (LLPC)", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU", "26.10.1 (LLPC)", "1010000"),
-    ("RX 7600, AMD's Windows driver, no driverInfo", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU", "", "1010000"),
+     "25.9.1 (AMD proprietary shader compiler)", "11100000"),
+    ("RX 9070 XT, AMD's Windows driver (LLPC)", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU", "26.10.1 (LLPC)", "10100000"),
+    ("RX 7600, AMD's Windows driver, no driverInfo", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU", "", "10100000"),
     ("AMD's driver naming another shader compiler", 0x1002, "AMD_PROPRIETARY", "DISCRETE_GPU", "26.10.1 (LLPC shader compiler)",
-     "1010000"),
-    ("RX 580, RADV", 0x1002, "MESA_RADV", "DISCRETE_GPU", "Mesa 26.2.5", "1010000"),
-    ("Steam Deck, RADV", 0x1002, "MESA_RADV", "INTEGRATED_GPU", "Mesa 25.1.0", "1010000"),
-    ("RX 6800, AMDVLK", 0x1002, "AMD_OPEN_SOURCE", "DISCRETE_GPU", "2025.Q2.1 (LLPC)", "1010000"),
-    ("UHD Graphics, Intel's Windows driver", 0x8086, "INTEL_PROPRIETARY_WINDOWS", "INTEGRATED_GPU", "101.7088", "1010000"),
-    ("Iris Xe, Intel's Windows driver", 0x8086, "INTEL_PROPRIETARY_WINDOWS", "INTEGRATED_GPU", "101.7092", "1010000"),
-    ("Arc B580, Intel's Windows driver", 0x8086, "INTEL_PROPRIETARY_WINDOWS", "DISCRETE_GPU", "101.8132", "1010000"),
-    ("Iris Xe, ANV", 0x8086, "INTEL_OPEN_SOURCE_MESA", "INTEGRATED_GPU", "Mesa 26.0.1", "1010000"),
-    ("llvmpipe", 0x10005, "MESA_LLVMPIPE", "CPU", "Mesa 26.0.1 (LLVM 20.1.8)", "1000000"),
-    ("Apple M4 Max, MoltenVK", 0x106B, "MOLTENVK", "INTEGRATED_GPU", "1.4.2", "1001111"),
+     "10100000"),
+    ("RX 580, RADV", 0x1002, "MESA_RADV", "DISCRETE_GPU", "Mesa 26.2.5", "10100000"),
+    ("Steam Deck, RADV", 0x1002, "MESA_RADV", "INTEGRATED_GPU", "Mesa 25.1.0", "10100000"),
+    ("RX 6800, AMDVLK", 0x1002, "AMD_OPEN_SOURCE", "DISCRETE_GPU", "2025.Q2.1 (LLPC)", "10100000"),
+    ("UHD Graphics, Intel's Windows driver", 0x8086, "INTEL_PROPRIETARY_WINDOWS", "INTEGRATED_GPU", "101.7088", "10100000"),
+    ("Iris Xe, Intel's Windows driver", 0x8086, "INTEL_PROPRIETARY_WINDOWS", "INTEGRATED_GPU", "101.7092", "10100000"),
+    ("Arc B580, Intel's Windows driver", 0x8086, "INTEL_PROPRIETARY_WINDOWS", "DISCRETE_GPU", "101.8132", "10100000"),
+    ("Iris Xe, ANV", 0x8086, "INTEL_OPEN_SOURCE_MESA", "INTEGRATED_GPU", "Mesa 26.0.1", "10100000"),
+    ("llvmpipe", 0x10005, "MESA_LLVMPIPE", "CPU", "Mesa 26.0.1 (LLVM 20.1.8)", "10000000"),
+    ("Apple M4 Max, MoltenVK", 0x106B, "MOLTENVK", "INTEGRATED_GPU", "1.4.2", "10011111"),
 ]
-FIELDS = ['fetch_bounds', 'nan_bits', 'gather_offset', 'set_for_tables', 'set_for_lengths', 'index8_size', 'index8_raw']
+FIELDS = ['fetch_bounds', 'nan_bits', 'gather_offset', 'set_for_tables', 'set_for_lengths', 'index8_size', 'index8_raw',
+          'worker_caches']
 SWITCHES = ["RX_VK_FETCH_BOUNDS", "RX_VK_NAN_BITS", "RX_VK_GATHER_OFFSET", "RX_VK_SET_FOR_TABLES",
-            "RX_VK_SET_FOR_LENGTHS", "RX_VK_INDEX8_SIZE", "RX_VK_INDEX8_RAW"]   # (FIELDS' order)
+            "RX_VK_SET_FOR_LENGTHS", "RX_VK_INDEX8_SIZE", "RX_VK_INDEX8_RAW", "RX_VK_WORKER_CACHES"]   # (FIELDS' order)
 
 FIXTURE = r"""
 #include <cstdio>
@@ -67,7 +68,7 @@ static const char* get(const char* name) {
     return it == env.end() ? nullptr : it->second.c_str();
 }
 static void print(const char* what, const DevicePolicy& x) {
-    std::printf("%s %d%d%d%d%d%d%d\n", what, x.fetch_bounds, x.nan_bits, x.gather_offset, x.set_for_tables, x.set_for_lengths, x.index8_size, x.index8_raw);
+    std::printf("%s %d%d%d%d%d%d%d%d\n", what, x.fetch_bounds, x.nan_bits, x.gather_offset, x.set_for_tables, x.set_for_lengths, x.index8_size, x.index8_raw, x.worker_caches);
 }
 int main() {
     struct D { const char* name; uint32_t vendor; VkDriverId driver; VkPhysicalDeviceType type; const char* info; };
@@ -213,11 +214,94 @@ def main():
         raise SystemExit("FAIL:\n  " + "\n  ".join(failures))
     print("ok: %d devices, each fix on only where it is for, none on NVIDIA's driver; every switch forces its fix both ways"
           % len(DEVICES))
+    check_cache_fixes(args.cxx, args.headers)
     check_apple_drivers(args.cxx, args.headers)
 
 
+# (the pipeline cache fixes, MoltenVK's alone, checked last by main: a cache per preparation worker, and the cache's files neither
+# read nor written, on the same devices and on MoltenVK, in the vendor fixes' log line. worker_caches has its own switch;
+# pcache_no_load is the device's default for RX_VK_PCACHE_LOAD, which vk_draw.cpp applies where the files are read (over the
+# device's default), so device_policy_fixes_env leaves it alone whatever that switch says)
+CACHE_FIXTURE = r"""
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <string>
+#include "device_policy.h"
+using namespace mkwvk;
+static std::map<std::string, std::string> env;
+static const char* get(const char* name) {
+    auto it = env.find(name);
+    return it == env.end() ? nullptr : it->second.c_str();
+}
+int main() {
+    struct D { const char* name; uint32_t vendor; VkDriverId driver; };
+    const D devices[] = {
+@@DEVICES@@
+    };
+    for (const D& d : devices) {
+        DeviceFacts f;
+        f.vendor_id = d.vendor, f.driver_id = d.driver;
+        const char* cases[][2] = {{"", ""}, {"RX_VK_WORKER_CACHES", "0"}, {"RX_VK_WORKER_CACHES", "1"},
+                                  {"RX_VK_PCACHE_LOAD", "0"}, {"RX_VK_PCACHE_LOAD", "1"}};
+        for (const auto& c : cases) {
+            env.clear();
+            if (*c[0]) env[c[0]] = c[1];
+            DevicePolicy x = device_policy(f);
+            device_policy_fixes_env(x, get);
+            std::printf("%s|%s=%s|%d%d\n", d.name, c[0], c[1], (int)x.worker_caches, (int)x.pcache_no_load);
+        }
+    }
+    return 0;
+}
+"""
+
+
+def check_cache_fixes(cxx, headers):
+    devices = [(n, v, d) for n, v, d, _, _, _ in DEVICES] + [("Apple M4 Max, MoltenVK 1.4.2", 0x106B, "MOLTENVK")]
+    rows = ",\n".join('        {"%s", 0x%X, VK_DRIVER_ID_%s}' % row for row in devices)
+    with tempfile.TemporaryDirectory(prefix="vendor-cache-fixes-") as tmp:
+        tmp = Path(tmp)
+        cpp, exe = tmp / "fixture.cpp", tmp / "fixture"
+        cpp.write_text(CACHE_FIXTURE.replace("@@DEVICES@@", rows), encoding="utf-8")
+        r = subprocess.run([cxx, "-std=c++20", "-O1", "-Wall", "-Werror", "-I" + str(VK), "-I" + str(headers), str(cpp), "-o", str(exe)],
+                           capture_output=True, text=True, timeout=300)
+        if r.returncode:
+            print(r.stdout + r.stderr)
+            raise SystemExit("FAIL: the pipeline cache fixes' fixture did not build (device_policy.h: worker_caches, pcache_no_load)")
+        out = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=True).stdout.splitlines()
+    failures = []
+    if len(out) != 5 * len(devices):
+        failures.append("%d lines" % len(out))
+    for line in out:
+        name, case, got = line.split("|")
+        moltenvk = "MoltenVK" in name
+        worker = {"RX_VK_WORKER_CACHES=0": "0", "RX_VK_WORKER_CACHES=1": "1"}.get(case, "1" if moltenvk else "0")
+        want = worker + ("1" if moltenvk else "0")   # (pcache_no_load: the driver's alone, RX_VK_PCACHE_LOAD or not)
+        if got != want:
+            failures.append("%s with %s: worker_caches, pcache_no_load %s, expected %s" % (name, case or "no switch", got, want))
+    # (the device's fixes logged as it is made, and the files' switch applied where they are read, over the device's default)
+    main_cpp = (VK / "vk_main.cpp").read_text(encoding="utf-8")
+    log = main_cpp[main_cpp.index('logf("vk: vendor fixes for'):]
+    log = log[:log.index(";")]
+    for text in ("(int)dev.policy.worker_caches", "(int)dev.policy.pcache_no_load"):
+        if text not in log:
+            failures.append("vk_main.cpp: the vendor fixes' log line lacks %s" % text)
+    draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
+    load = cut(draw, "bool pcache_load_off() {")
+    if 'getenv("RX_VK_PCACHE_LOAD")' not in load or "dev.policy.pcache_no_load" not in load or \
+            load.index('getenv("RX_VK_PCACHE_LOAD")') > load.index("dev.policy.pcache_no_load"):
+        failures.append("vk_draw.cpp: pcache_load_off does not take RX_VK_PCACHE_LOAD over the device's pcache_no_load")
+    if "bool pcache_files_unused() { return pcache_load_off() && dev.policy.pcache_no_load; }" not in draw:
+        failures.append("vk_draw.cpp: no pcache_files_unused, the files left unused where the driver carries nothing itself")
+    if failures:
+        raise SystemExit("FAIL:\n  " + "\n  ".join(failures))
+    print("ok: %d devices: a cache per worker and the cache's files unread on MoltenVK alone; RX_VK_WORKER_CACHES forces the first, "
+          "RX_VK_PCACHE_LOAD is applied where the files are read" % len(devices))
+
+
 # (the Apple drivers' decisions together: make_profile cut from vk_shader.cpp and seg_variants_on from vk_draw.cpp, run with the
-# real vk_vendor.h on made-up devices. MoltenVK keeps every fix made for it. KosmicKrisp (Mesa's driver on Metal 4: nullDescriptor,
+# real device_policy.h on made-up devices. MoltenVK keeps every fix made for it. KosmicKrisp (Mesa's driver on Metal 4: nullDescriptor,
 # its own NIR to MSL, no SPIRV-Cross) gets only TexOrder's stored reads and image barriers of them: TO-01 with the flag off read a
 # whole image buffer after the same invocation's later atomic there, and every other MoltenVK fix's probe matched Vulkan without
 # it, or was not measured (the pipeline cache's and the compiler service's: reports/2026-11-14-kosmickrisp.md, section 6).

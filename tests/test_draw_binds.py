@@ -91,7 +91,7 @@ int main() {{
     CHECK(!index_bind_same(0x20, 32, W, 1, 0x10, 32, W, 1, 1));
     CHECK(!index_bind_same(0x10, 32, W, 1, 0x10, 32, W, 1, 0));
     CHECK(!index_bind_same(0, 0, W, 1, 0, 0, W, 1, 1));
-    CHECK(index_bind_same(0x10, 32, 6, 0, 0x10, 32, 6, 0, 1));    // (8-bit indices bound with their size: vk_vendor.h index8_size)
+    CHECK(index_bind_same(0x10, 32, 6, 0, 0x10, 32, 6, 0, 1));    // (8-bit indices bound with their size: device_policy.h index8_size)
     CHECK(!index_bind_same(0x10, 32, 12, 0, 0x10, 32, 6, 0, 1));  // (more indices at the same place: bound again)
     CHECK(!index_bind_same(0x10, 32, W, 0, 0x10, 32, 6, 0, 1));   // (an indirect draw's whole buffer after a sized bind)
     CHECK(!index_bind_same(0x10, 32, 6, 0, 0x10, 32, W, 0, 1));

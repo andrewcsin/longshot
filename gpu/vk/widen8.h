@@ -1,4 +1,4 @@
-// (longshot, Widen8: vk_vendor.h index8_raw, RX_VK_INDEX8_RAW) MoltenVK widens every 8-bit indexed draw's indices to 16 bits itself, in
+// (longshot, Widen8: device_policy.h index8_raw, RX_VK_INDEX8_RAW) MoltenVK widens every 8-bit indexed draw's indices to 16 bits itself, in
 // a compute encoder that ends the Metal render pass (its attachments stored) and begins it again with loads (MVKCmdDraw.mm
 // convertUint8IndexBuffer, called before every vkCmdDrawIndexed and vkCmdDrawIndexedIndirect with a VK_INDEX_TYPE_UINT8 binding), and
 // its public build (the game's) makes 0xFF 0xFFFF whatever the draw's restart state (convertUint8Indices), where Metal restarts: an

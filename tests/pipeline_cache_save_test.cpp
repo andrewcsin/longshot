@@ -10,6 +10,7 @@
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -44,6 +45,9 @@ using VkResult = int;
 constexpr VkResult VK_SUCCESS = 0, VK_ERROR_UNKNOWN = -13;
 struct { int device = 1; } dev;
 int pcache = 2;
+// (vk_draw.cpp: a merge into pcache holds pcache_mu alone, and a save's reads of its data hold it shared where the worker caches
+// are on, MoltenVK's, pcache_use_held; off here, as on every other driver)
+std::shared_lock<std::shared_mutex> pcache_use_held() { return std::shared_lock<std::shared_mutex>(); }
 std::string pcache_path;
 std::atomic<int64_t> pcache_built_since_save{32};
 std::atomic<std::size_t> pcache_saved_size{0};

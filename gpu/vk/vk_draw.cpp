@@ -66,6 +66,8 @@
 #include "upscaler_rows.h"
 #include "linux_pressure.h"
 #include "pcache_stamp.h"
+#include "prepare_workers.h"   // (kEveryCpu: the preparation's log line)
+#include "worker_caches.h"     // (a pipeline cache per preparation worker: dev.policy.worker_caches)
 #include "pcache_load.h"     // (longshot: whether the pipeline cache file is read)
 #include "nvidia_cache_limit.h"   // (longshot: how big NVIDIA's own shader cache may grow)
 #ifndef _WIN32
@@ -1351,6 +1353,50 @@ std::atomic<int64_t> pcache_built_since_save{0};
 std::atomic<size_t> pcache_saved_size{0};
 bool pcache_no_save = false;   // (RX_VK_PCACHE_LOAD=0: pcache_init)
 bool pcache_file_rejected = false;   // (pcache_init: the cache's file was there but not for this device and driver)
+// (longshot) Held alone by a merge into pcache (a preparation phase's worker caches, worker_caches.h: vkMergePipelineCaches needs
+// its destination to itself, vk.xml: dstCache externsync), and shared by what uses pcache once other threads may (create_cached;
+// a fetch of its data): the asks of pcache by a phase's stragglers go on beside the merge of a phase left running. Only where the
+// worker caches are on (pcache_use_held): elsewhere no merge into pcache runs beside its users, and nothing is taken
+std::shared_mutex pcache_mu;
+bool pcache_fetch_lock_on();   // (below: #190's fetch lock, PcacheFetch)
+/// (longshot) The preparation's workers compile with pipeline caches of their own, merged into pcache after the join, and play's
+/// compiles with caches of their own merged into the generation's at once (worker_caches.h): dev.policy.worker_caches (MoltenVK,
+/// RX_VK_WORKER_CACHES), with pipelineCreationCacheControl, which lets pcache be asked first without compiling. Never with the
+/// fetch lock (pcache_fetch_lock_on: Intel's Windows driver, RX_VK_PCACHE_FETCH_LOCK=1): a merge reads its caches' data as a
+/// fetch does, which that lock keeps apart from the builds there, and Intel's compiler is entered by one thread at a time there
+/// anyway (IntelDriverGate), which is what a cache per worker would undo
+bool worker_caches_on() { return dev.policy.worker_caches && dev.vk13.pipelineCreationCacheControl && !pcache_fetch_lock_on(); }
+/// (longshot) pcache_mu, held shared for one use of pcache, where the worker caches are on; an empty lock elsewhere. The order
+/// of the locks: Intel's gate (IntelDriverGate), then this, then the fetch lock (PcacheFetch, PcacheUse); a merge takes this
+/// alone and no other
+std::shared_lock<std::shared_mutex> pcache_use_held() {
+    return worker_caches_on() ? std::shared_lock<std::shared_mutex>(pcache_mu) : std::shared_lock<std::shared_mutex>();
+}
+/// (longshot) The Vulkan calls of worker_caches.h's sets, made here, after vk_work.h: a cache's destruction is a recorder boundary
+const worker_caches::Calls worker_cache_calls{
+    [](VkPipelineCache* out) {
+        const VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+        return vkCreatePipelineCache(dev.device, &ci, nullptr, out);
+    },
+    [](VkPipelineCache cache) { vkDestroyPipelineCache(dev.device, cache, nullptr); },
+    [](VkPipelineCache dst, uint32_t count, const VkPipelineCache* src) { return vkMergePipelineCaches(dev.device, dst, count, src); },
+};
+/// (longshot) A phase's worker caches merged into pcache in their slot order, alone with it; what: the phase, for the log. Only
+/// where the worker caches are on, so no fetch lock is ever held with it (worker_caches_on)
+void worker_caches_merge(const worker_caches::Set& set, const char* what) {
+    const auto t0 = std::chrono::steady_clock::now();
+    VkResult r;
+    {
+        std::unique_lock lk(pcache_mu);
+        r = set.merge_into(pcache);
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (r == VK_SUCCESS)
+        logf("vk: pipeline cache: %s: the caches of its %zu workers merged into it in %.1f ms", what, set.claimed(), ms);
+    else
+        logf("vk: pipeline cache: %s: the caches of its %zu workers could not be merged into it (%d): what they built is not "
+             "saved, and is compiled again at the next start", what, set.claimed(), (int)r);
+}
 /// A pipeline cache file's data, or nothing when it cannot be read or was made by another device or driver
 PipelineCacheFile pcache_file_read(const std::string& path) {
     return PipelineCacheFile::read(path, [](const uint8_t* head, uint64_t size) {
@@ -1444,6 +1490,11 @@ struct PlayCache {
     std::atomic<int64_t> built{0};   // (pipelines put into it)
     // (of play's pipelines while it was the generation: from the driver's own cache, compiled, from pcache)
     std::atomic<int64_t> from_driver{0}, compiled{0}, from_start{0};
+    // (longshot, worker_caches_on) each compile into a cache of its own, merged into this one at once under mu, which the asks of
+    // this one hold shared (worker_caches.h made_alone): with one cache for every play thread, MoltenVK held its lock across each
+    // thread's compile, and the asks waited behind it too
+    bool alone = false;
+    std::shared_mutex mu;
 };
 std::atomic<PlayCache*> play_cache{nullptr};   // (null before play, and without pipelineCreationCacheControl)
 uint32_t play_seq = 0;                         // (the highest play file number read or written)
@@ -1519,8 +1570,10 @@ PlayCache* play_cache_make() {
         delete g;   // (never published)
         return nullptr;
     }
+    g->alone = worker_caches_on();
     return g;
 }
+bool pcache_files_unused();  // (below, with pcache_load_off)
 /// (the start-up done, vk_main's start) play begins: what is made from now on goes into the play generations
 void play_cache_begin() {
     static const bool off = getenv("RX_VK_PLAY_CACHE") && atoi(getenv("RX_VK_PLAY_CACHE")) == 0;
@@ -1528,7 +1581,11 @@ void play_cache_begin() {
     // left unread by the automatic rule (pcache_load.h) keeps them: what play makes goes into them and play_cache_save lets
     // each go at a save, not written
     static const bool switched_off = [] { const char* e = getenv("RX_VK_PCACHE_LOAD"); return e && *e && env_value_off(e); }();
-    if ((pcache_no_save && switched_off) || off || !pcache || !dev.vk13.pipelineCreationCacheControl || play_cache.load()) return;
+    // (but where the files are not used at all, MoltenVK's pcache_files_unused, play still makes its pipelines into a generation,
+    // in memory, for its compiles in caches of their own (alone), and play_cache_save writes none of it)
+    if ((pcache_no_save && switched_off && !pcache_files_unused()) || off || !pcache || !dev.vk13.pipelineCreationCacheControl ||
+        play_cache.load())
+        return;
     if (PlayCache* g = play_cache_make()) {
         play_cache.store(g);
         logf("vk: pipeline cache: what play makes goes into play files (RX_VK_PLAY_CACHE=0: into the one cache)");
@@ -1540,8 +1597,12 @@ void predicted_use_log();   // (below, with the predicted pipelines)
 /// (PcacheFetch), which is never held across the wait for a generation's users. With the fetch lock on, a bounded save (the
 /// window's close, the background save's poll) waits for the users that long too: a build stuck in the driver leaves its
 /// generation for a next save, and neither the save nor a close behind it (mu) hangs. With the lock off the users are waited
-/// for as before. The close's worst case: wait_ms for the users, then wait_ms for each of play_file_write's two fetches
+/// for as before. The close's worst case: wait_ms for the users, then wait_ms for each of play_file_write's two fetches.
+/// Where the cache's files are not used (pcache_files_unused: MoltenVK), nothing: the generation stays as it is, in memory, and
+/// no play file is written, as no start reads one (written, they would pile up: they are taken into the main file only where
+/// they are read, play_files_merge)
 void play_cache_save(int wait_ms = -1, bool queue = true) {
+    if (pcache_files_unused()) return;
     static std::mutex mu;   // (a save's thread and the window's close, pipeline_cache_close)
     std::lock_guard lk(mu);
     static std::vector<PlayCache*> unsaved;
@@ -1610,8 +1671,21 @@ void play_cache_save(int wait_ms = -1, bool queue = true) {
 thread_local bool ask_start_first = false;
 template <class CI>
 VkResult create_cached(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline*), const CI* ci, VkPipeline* pl) {
+    // (pcache under pcache_mu, held shared where the worker caches are on: a merge into it waits for the pipeline,
+    // worker_caches_merge; pcache_use_held, taken before create's fetch lock, PcacheUse)
+    const auto start = [&](const CI* c) {
+        const auto merges = pcache_use_held();
+        return create(pcache, c, pl);
+    };
     PlayCache* g = play_cache.load();
-    if (!g) return create(pcache, ci, pl);
+    if (!g) {
+        // (longshot) a preparation worker with a cache of its own (worker_caches.h): pcache asked first, without compiling, so
+        // that what it holds is found there; one it lacks made with the worker's own, merged into pcache after the workers join
+        if (worker_caches::Set* w = worker_caches::current())
+            if (const VkPipelineCache own = w->mine())
+                return worker_caches::create(ci, pl, start, [&](const CI* c) { return create(own, c, pl); });
+        return start(ci);
+    }
     const bool ask_only = (ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) != 0;
     // (counted in before it is used: a save takes the generation away only once its count is back to 0)
     for (;;) {
@@ -1620,33 +1694,51 @@ VkResult create_cached(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline
         if (play_cache.load() == g) break;
         g->users.fetch_sub(1);
     }
+    // (the generation's cache under its lock, held shared where a compile goes into a cache of its own and is merged into it at
+    // once, alone; elsewhere nothing is merged into it while it is in use, and no lock is taken)
+    const auto generation = [&](const CI* c) {
+        std::shared_lock lk(g->mu, std::defer_lock);
+        if (g->alone) lk.lock();
+        return create(g->cache, c, pl);
+    };
+    const auto compile = [&](const CI* c) -> VkResult {
+        if (!g->alone) return generation(c);
+        return worker_caches::made_alone(
+            worker_cache_calls, [&](VkPipelineCache own) { return create(own, c, pl); },
+            [&](VkPipelineCache own) {
+                std::unique_lock lk(g->mu);
+                vkMergePipelineCaches(dev.device, g->cache, 1, &own);
+            },
+            [&] { return generation(c); });
+    };
     CI ask = *ci;
     ask.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
-    if (ask_only && ((ci->flags & VK_PIPELINE_CREATE_LIBRARY_BIT_KHR) || ask_start_first)) {
-        VkResult r = create(pcache, &ask, pl);
+    static const bool start_first = !getenv("RX_VK_PLAY_ASK_START_FIRST") || atoi(getenv("RX_VK_PLAY_ASK_START_FIRST")) != 0;
+    if (ask_only && (((ci->flags & VK_PIPELINE_CREATE_LIBRARY_BIT_KHR) && start_first) || ask_start_first)) {
+        VkResult r = start(&ask);
         // (the census counts what a draw or dispatch asked for; what the load at create asks for is counted there)
         if (r == VK_SUCCESS) {
             g->from_start.fetch_add(1), census.play_from_start += !ask_start_first, use_counters.made_how = 2;
         } else if (r == VK_PIPELINE_COMPILE_REQUIRED) {
             *pl = VK_NULL_HANDLE;
-            r = create(g->cache, &ask, pl);   // (one play compiled into this generation)
+            r = generation(&ask);   // (one play compiled into this generation)
             if (r == VK_SUCCESS)
                 g->built.fetch_add(1), g->from_driver.fetch_add(1), census.play_from_driver += !ask_start_first, use_counters.made_how = 1;
         }
         g->users.fetch_sub(1);
         return r;
     }
-    VkResult r = create(g->cache, &ask, pl);
+    VkResult r = generation(&ask);
     if (r == VK_SUCCESS) {
         g->built.fetch_add(1), g->from_driver.fetch_add(1), census.play_from_driver++, use_counters.made_how = 1;
     } else if (r == VK_PIPELINE_COMPILE_REQUIRED) {
         *pl = VK_NULL_HANDLE;
-        r = create(pcache, &ask, pl);
+        r = start(&ask);
         if (r == VK_SUCCESS) {
             g->from_start.fetch_add(1), census.play_from_start++, use_counters.made_how = 2;
         } else if (r == VK_PIPELINE_COMPILE_REQUIRED && !ask_only) {
             *pl = VK_NULL_HANDLE;
-            r = create(g->cache, ci, pl);
+            r = compile(ci);
             if (r == VK_SUCCESS) g->built.fetch_add(1), g->compiled.fetch_add(1), census.play_compiled++, use_counters.made_how = 3;
         }
     }
@@ -1674,11 +1766,16 @@ static nvidia_cache_limit::Limit nvidia_limit() {
 // starts empty and is not saved; the driver's own shader cache is all there is.) (longshot) Unset, the file is
 // not read either on a Linux PC with NVIDIA's own driver, 20 GB of RAM or less and programs loaded at their create calls,
 // where NVIDIA's own shader cache is on and not nearly empty: the driver's copy of the file is most of a gigabyte of a 16 GB
-// PC's swap (pcache_load.h). RX_VK_PCACHE_LOAD=1 reads it there too. One log line gives the answer and why, on every PC
+// PC's swap (pcache_load.h). RX_VK_PCACHE_LOAD=1 reads it there too. One log line gives the answer and why, on every PC.
+// (longshot) On MoltenVK the device's default is not to read it at all (device_policy.h pcache_no_load): its own cache keeps
+// MSL, not GPU code, and reading a file compiles every stored library one after another. RX_VK_PCACHE_LOAD=1 there reads it
+// too. Read once, after the device is made (pcache_drop_stale and pcache_init ask)
 bool pcache_load_off() {
     static const bool off = [] {
         const char* e = getenv("RX_VK_PCACHE_LOAD");
-        const int sw = e && *e ? (env_value_off(e) ? 0 : 1) : -1;   // (longshot_env.h: 0/off/false/no)
+        if (e) return env_value_off(e);   // (longshot_env.h: 0/off/false/no, or empty)
+        if (dev.policy.pcache_no_load) return true;   // (device_policy.h: MoltenVK's default, the files not used)
+        const int sw = -1;   // (no switch: the automatic rule below decides)
         const bool preparing = env_on("LONGSHOT_PREPARE_ONLY"), at_create = programs_load_at_create();
         bool cgroup_limited = false;
 #ifdef _WIN32
@@ -1734,6 +1831,16 @@ bool pcache_load_off() {
     }();
     return off;
 }
+/// (longshot) The files not read, on a driver whose own cache carries nothing across runs that a cache-only ask finds (MoltenVK,
+/// device_policy.h pcache_no_load): then nothing at all goes from one start to the next through the pipeline cache. Neither the main
+/// file nor the play files are read, neither is written (pcache_no_save; play_cache_save), the stamp is left alone
+/// (pcache_drop_stale), and RX_VK_LOAD=create's marker that the notes are in the cache does not hold at a later start
+/// (precompile_run). Saving was kept nowhere it is still read: the prepare's record (prepared_for, its own file and stamp),
+/// --prepare-shaders (whose saved cache only a play start that reads it would use) and the warm pass's libraries
+/// (pcache_saved_now, graphics pipeline libraries, which MoltenVK does not have) read nothing of it; a start with
+/// RX_VK_PCACHE_LOAD=1 makes and saves its own, and its stamp, as on every other driver. Elsewhere RX_VK_PCACHE_LOAD=0 keeps its
+/// meaning: the driver's own cache answers there, nothing is read or saved and play makes no generation (play_cache_begin)
+bool pcache_files_unused() { return pcache_load_off() && dev.policy.pcache_no_load; }
 /// (longshot) The pipeline cache's files judged against this translator (pcache_stamp.h check, program_cache_stamp): kept when
 /// they were made for it (or for it under an earlier program cache format, pipelines_stamp_ok, as their stamp file says, so a
 /// build of that format keeps them too); another translator's carried within their bound, as most of their pipelines are this
@@ -1789,6 +1896,9 @@ void pcache_init() {
     }
     logf("vk: pipeline cache %s (%zu KB)", pcache_path.c_str(), data.size() >> 10);
     data = {};
+    if (pcache_files_unused())
+        logf("vk: pipeline cache: its files are neither read nor written on MoltenVK, play files neither: a cache read in is compiled "
+             "again one library after another, slower than its pipelines compiled anew (RX_VK_PCACHE_LOAD=1: read and written)");
     if (pcache && !off) play_files_merge();
     // (what it holds as read, the play files too: a save of data that size has nothing to add to the files)
     size_t held = 0;
@@ -6118,7 +6228,7 @@ void draw_mode_census_report(const char* when) {
     if (!mode_census::kOn) return;
     for (const std::string& line : mode_tally.report(when, !dev.eds3_polygon)) logf("%s", line.c_str());
 }
-// ---- (longshot, vk_vendor.h index8_size) A MoltenVK device's 8-bit indexed draws, which MoltenVK widens to 16 bits on the GPU into its
+// ---- (longshot, device_policy.h index8_size) A MoltenVK device's 8-bit indexed draws, which MoltenVK widens to 16 bits on the GPU into its
 // command pools' temporary buffers: counted, with the bytes a direct draw's bind gives and what each draw's pool holds from its
 // indices to its end (all MoltenVK widens of a buffer bound to its end). Log-only: what is bound and drawn is not changed. Reported
 // with the frame statistics (draw_index8_report). Quads are not counted: draw() makes their indices 32-bit ----
@@ -11066,7 +11176,7 @@ uint64_t index_bytes(const DrawArgs& d) {   // (a direct indexed draw's indices)
     const uint32_t unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
     return (uint64_t)std::max(d.count, 1) * unit;
 }
-/// (vk_vendor.h index8_size) The size a draw's index buffer is bound with. on (dev.index8_size: VK_KHR_maintenance5 on for the fix) and a
+/// (device_policy.h index8_size) The size a draw's index buffer is bound with. on (dev.index8_size: VK_KHR_maintenance5 on for the fix) and a
 /// direct draw of 8-bit indices: its own indices, the count it draws from the bound offset (draw() records firstIndex 0), all that
 /// MoltenVK then widens. Anything else, or no index to draw: VK_WHOLE_SIZE, the buffer to its end, as before
 uint64_t index8_bind_size(bool on, const DrawArgs& d) {
@@ -13111,7 +13221,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     if (joined) mesh_batch_member(cmd);   // (MeshBatch: its draw begins a segment)
     if (fallback_role == FallbackRole::Colour) fallback_list_hold(d.indirect, false);
-    // (Widen8, vk_vendor.h index8_raw) a restart-off 8-bit indexed draw no range of the open pass serves: its indices widened
+    // (Widen8, device_policy.h index8_raw) a restart-off 8-bit indexed draw no range of the open pass serves: its indices widened
     // zero-extended at the draw, recorded as its pass begins again (outside the pass, after the segment gathers it may read)
     if (d.indexed && d.itype == 0 && !d.mesh && !room && d.prim != NVN_DRAW_PRIMITIVE_QUADS)
         widen8_before_draw(cmd, s, d, topo, seg_ib, at);
@@ -14442,6 +14552,7 @@ bool pcache_saved_now() {
     // would pass for it: the record is not written as done)
     if (!pcache || pcache_no_save) return false;
     {
+        const auto merges = pcache_use_held();   // (longshot: not beside a merge into pcache, worker_caches_merge)
         PcacheFetch fetch(-1);
         if (vkGetPipelineCacheData(dev.device, pcache, &before, nullptr) != VK_SUCCESS) return false;
     }
@@ -14684,6 +14795,8 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     }
     pcache_init();   // (once, here: the workers below build compute pipelines into it)
     std::atomic<size_t> next{0}, done{0}, made{0}, libs{0}, variants{0}, asking{0}, capped{0};
+    // (longshot, worker_caches_on: MoltenVK) a pipeline cache for each worker's compute warm, merged into pcache after the join
+    std::unique_ptr<worker_caches::Set> caches;
     // (longshot) The compute programs first: each is its texture variants, up to 64 translations and as many driver compiles, seconds
     // to tens of seconds on one worker, where a graphics program is a few milliseconds. In the seed's order they were spread over its
     // second half, the last of them the seed's very last program: the other workers ran out of work and waited on the last few
@@ -14735,10 +14848,15 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
         {
             const ComputeTurn turn(ci);   // (as cached_compute: as many of the driver's compiles at once as the memory holds)
             IntelDriverGate gate;   // (inside the turn, as cached_compute)
-            if (turn.ok() && guarded_compute_held(pcache, &ci, &pl) == VK_SUCCESS && pl) {
-                vkDestroyPipeline(dev.device, pl, nullptr);
-                libs++;
-                pcache_built_since_save++;
+            // (with a cache per worker: pcache asked first, without compiling, then compiled with the worker's own, create_cached:
+            // cached_compute's path, under the gate above, which cached_compute would take a second time)
+            if (turn.ok()) {
+                const VkResult r = caches ? create_cached(guarded_compute_held, &ci, &pl) : guarded_compute_held(pcache, &ci, &pl);
+                if (r == VK_SUCCESS && pl) {
+                    vkDestroyPipeline(dev.device, pl, nullptr);
+                    libs++;
+                    pcache_built_since_save++;
+                }
             }
         }
         if (p.layout) vkDestroyPipelineLayout(dev.device, p.layout, nullptr), p.layout = VK_NULL_HANDLE;
@@ -14753,7 +14871,8 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     };
     const auto worker = [&] {
         ub_thread_off();   // (a background thread: see ub_thread_off)
-        // (below normal, and half the CPUs, below: on all of them at High the driver's compiles froze the whole PC)
+        const worker_caches::Scope own_cache(caches.get());
+        // (below normal, and half the CPUs but on macOS, prepare_cpus: on all of them at High the driver's compiles froze the whole PC)
         SetThreadPriority(GetCurrentThread(), background ? THREAD_PRIORITY_IDLE : THREAD_PRIORITY_BELOW_NORMAL);
         // (a preparation thread, its modules side by side where intel_prepare_open; in play, background, as play's: vk_internal.h)
         const IntelPrepareLane lane(!background);
@@ -14799,9 +14918,13 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     // (in play: a quarter of the CPUs, two to four, the game's own threads before them)
     // (device_policy.h program_workers_in_play; and never more than the process may use now)
     const unsigned workers = background ? std::min(dev.policy.program_workers_in_play, cpus) : prepare_cpus();
+    if (!background && warm_cs && worker_caches_on()) caches = std::make_unique<worker_caches::Set>(worker_cache_calls, workers);
     if (!background)
-        logf("vk: preparation: %u workers for the shader programs (%u CPUs usable; %s)", workers, cpus,
-             segment_heap() ? "the segment heap: as many as the free memory allows" : "half the CPUs");
+        logf("vk: preparation: %u workers for the shader programs (%u CPUs usable; %s)%s", workers, cpus,
+             prepare_workers::kEveryCpu ? "every one: macOS, whose compiles run in Metal's compiler service"
+             : segment_heap()           ? "the segment heap: as many as the free memory allows"
+                                        : "half the CPUs",
+             caches ? ", each compiling with a pipeline cache of its own (RX_VK_WORKER_CACHES=0: one for all)" : "");
     for (unsigned i = 0; i < workers; i++) threads.emplace_back(worker);
     while (done.load() < total && !prepare_stopped()) {
         if (progress) progress(work_of.done(work.load()), programs);   // (in programs' worth, as the log counts them, PrepareWork)
@@ -14810,6 +14933,7 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
         if (next.load() >= total + threads.size()) break;
     }
     for (std::thread& t : threads) t.join();
+    if (caches) worker_caches_merge(*caches, "the compute warm"), caches.reset();
     if (!background) state_list_prepare(nullptr);   // (in play it is too late for the precompile: an update's is state_list_run, before)
     if (!env_on("RX_VK_SEED_CHECK")) seed_close();
     if (prepare_stopped()) {   // (closed: what was made is in the program cache already, the rest is made at the next start)
@@ -15020,7 +15144,14 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
     auto log_at = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     std::chrono::steady_clock::time_point save_at{};   // (warm_save_tick: the cache written as it goes)
     const unsigned threads = prepare_pipeline_threads(std::min(usable_cpus(), 16u), "the noted pipelines");
+    // (longshot, worker_caches_on: MoltenVK) each pass's workers with a pipeline cache of their own, merged into pcache after it
+    const auto worker_set = [&](size_t n) {
+        return worker_caches_on() && n ? std::make_unique<worker_caches::Set>(worker_cache_calls, (unsigned)std::min<size_t>(threads, n))
+                                       : std::unique_ptr<worker_caches::Set>();
+    };
+    std::unique_ptr<worker_caches::Set> caches = worker_set(progs.size());
     warm_bounded::run(progs.size(), threads, [&](size_t i) {
+        const worker_caches::Scope own_cache(caches.get());
         static thread_local bool off = (ub_thread_off(), true);   // (a background thread: see ub_thread_off)
         static thread_local FILE* in = fopen(notes_path.c_str(), "rb");
         static thread_local std::unique_ptr<PipeNote> note = std::make_unique<PipeNote>();
@@ -15046,9 +15177,16 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
         warm_save_tick(save_at);
     });
     // Build the selected compute pipelines into the cache after the graphics notes.
+    if (caches) worker_caches_merge(*caches, "the noted pipelines' warm");
+    // (the compute pipelines too, every kept compute program's: a first start in start mode makes them all, and a load at a
+    // create call only asks the caches, so on a new install a first dispatch found none (666 in one first session). Built
+    // into the cache and let go, as the noted ones; only once those are all done)
     std::atomic<size_t> computes_done{0}, computes_built{0}, computes_failed{0};
     const auto c0 = std::chrono::steady_clock::now();
-    warm_bounded::run(done == total && !prepare_stopped() ? computes.size() : 0, threads, [&](size_t i) {
+    const size_t computes_n = done == total && !prepare_stopped() ? computes.size() : 0;
+    caches = worker_set(computes_n);
+    warm_bounded::run(computes_n, threads, [&](size_t i) {
+        const worker_caches::Scope own_cache(caches.get());
         static thread_local bool off = (ub_thread_off(), true);
         (void)off;
         program_cache_borrow(computes[i], [&](Program& p) {
@@ -15070,6 +15208,7 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
         prepare_progress_log("compute pipelines", computes_done.load(), computes.size(), c0, log_at);
         warm_save_tick(save_at);
     });
+    if (caches) worker_caches_merge(*caches, "the compute pipelines' warm"), caches.reset();
     const bool all = done == total && computes_done == computes.size();
     static const bool prepare_only = env_on("LONGSHOT_PREPARE_ONLY");   // (a --prepare-shaders run: vk_main.cpp)
     if (all && !prepare_stopped()) {
@@ -15133,6 +15272,9 @@ void precompile_at_create(void (*progress)(size_t done, size_t total)) {
         std::string notes_path;
         std::atomic<size_t> next{0}, next_kept{0}, done{0}, kept_pipes{0}, kept_cold{0};
         std::atomic<bool> gone{false};   // (the game went on: no new item is taken, the builds under way end on their own)
+        // (longshot, worker_caches_on: MoltenVK) each worker compiles the fallback's compute pipelines with a cache of its own,
+        // merged into pcache after them; kept with the pass when its stragglers go on
+        std::unique_ptr<worker_caches::Set> caches;
     };
     Pass* const pass = new Pass;
     // (every program read in here, kept from now on: its records are taken as they are read, so the load its create call
@@ -15153,6 +15295,7 @@ void precompile_at_create(void (*progress)(size_t done, size_t total)) {
     const auto taking = [pass] { return !prepare_stopped() && !pass->gone.load(std::memory_order_relaxed); };
     const auto worker = [pass, taking] {
         ub_thread_off();
+        const worker_caches::Scope own_cache(pass->caches.get());
         for (size_t i; taking() && (i = pass->next++) < pass->fallbacks.size();) {
             int none = 0;
             if (pass->fallbacks[i]->compute_state.compare_exchange_strong(none, 1)) {
@@ -15182,7 +15325,9 @@ void precompile_at_create(void (*progress)(size_t done, size_t total)) {
     };
     const size_t total = pass->fallbacks.size() + pass->kept.size();
     std::vector<std::thread> threads;
-    for (unsigned i = 0; i < std::min<size_t>(usable_cpus(), pass->kept.size()); i++) threads.emplace_back(worker);
+    const unsigned workers = (unsigned)std::min<size_t>(usable_cpus(), pass->kept.size());
+    if (workers && worker_caches_on()) pass->caches = std::make_unique<worker_caches::Set>(worker_cache_calls, workers);
+    for (unsigned i = 0; i < workers; i++) threads.emplace_back(worker);
     static const int stall_s = getenv("RX_VK_PRECOMPILE_STALL_S") ? atoi(getenv("RX_VK_PRECOMPILE_STALL_S")) : 30;
     const auto built0 = std::chrono::steady_clock::now();
     auto log_at = built0 + std::chrono::seconds(10);
@@ -15216,9 +15361,10 @@ void precompile_at_create(void (*progress)(size_t done, size_t total)) {
                  "the game starts, the builds still in the driver go on behind it (RX_VK_PRECOMPILE_STALL_S=0: wait for all)",
                  pass->done.load(), total, stall_s);
         }
-        for (std::thread& t : threads) t.detach();
+        for (std::thread& t : threads) t.detach();   // (their caches stay in the pass, let go with it, never freed)
     } else {
         for (std::thread& t : threads) t.join();
+        if (pass->caches) worker_caches_merge(*pass->caches, "the mesh fallback's compute pipelines at create"), pass->caches.reset();
     }
     const size_t notes_n = refs.size(), kept_n = pass->kept.size(), kept_pipes = pass->kept_pipes.load(),
                  kept_cold = pass->kept_cold.load();
@@ -15321,9 +15467,10 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     // there and lets each go, precompile_warm: before the game, and never more of them alive than workers)
     if (programs_load_at_create()) {
         // (the pipeline cache's files dropped at this start, pcache_drop_stale, or its file refused as another driver's,
-        // pcache_init: what the marker says is in them is gone. The file read first, so the marker is judged on what it holds)
+        // pcache_init, or not used at all, pcache_files_unused: what the marker says is in them is gone. The file read first,
+        // so the marker is judged on what it holds)
         pcache_init();
-        if (pcache_drop_stale() || pcache_file_rejected) remove(precompile_built_path().c_str());
+        if (pcache_drop_stale() || pcache_file_rejected || pcache_files_unused()) remove(precompile_built_path().c_str());
         // (and where the driver's own cache lost what the marker says was built: notes_lost_by_driver)
         if (precompile_covers_notes() && !env_on("LONGSHOT_PREPARE_ONLY") && notes_lost_by_driver())
             remove(precompile_built_path().c_str());
@@ -15430,8 +15577,19 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         std::mutex mu, first_graphics;
         std::atomic<bool> graphics_begun{false};
         bool abandoned = false;
+        // (longshot, worker_caches_on: MoltenVK) a pipeline cache for each worker, merged into pcache after them, and the runs of
+        // items one worker takes whole (worker_caches::runs: a program variant's notes)
+        std::unique_ptr<worker_caches::Set> caches;
+        std::vector<uint32_t> runs;
     };
     const size_t graphics_n = notes.size(), computes_n = computes.size(), fallbacks_n = fallbacks.size();
+    // (longshot) with a cache per worker, a program variant's notes one after the other, each run of them taken by one worker: its
+    // shader libraries compiled once, with that worker's cache, and not by every worker that met one of its notes at the same time
+    const bool own_caches = worker_caches_on();
+    if (own_caches)
+        std::stable_sort(notes.begin(), notes.end(), [](const std::unique_ptr<PipeNote>& a, const std::unique_ptr<PipeNote>& b) {
+            return a->prog != b->prog ? a->prog < b->prog : a->variant < b->variant;
+        });
     Pre* pre = new Pre;
     pre->notes = std::move(notes), pre->computes = std::move(computes), pre->fallbacks = std::move(fallbacks);
     auto& next = pre->next;
@@ -15439,13 +15597,19 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     const auto worker = [pre, total] {
         ub_thread_off();   // (a background thread: see ub_thread_off)
         const IntelPrepareLane lane;   // (a preparation thread: its graphics pipelines side by side where intel_prepare_open)
+        const worker_caches::Scope own_cache(pre->caches.get());
         auto& notes = pre->notes;
         auto& computes = pre->computes;
         auto& fallbacks = pre->fallbacks;
+        size_t i = 0, run_end = 0;   // (the item, and the end of the run this worker took: one item, or a run of notes)
         for (;;) {
             if (prepare_stopped()) return;
-            const size_t i = pre->next++;
-            if (i >= total) return;
+            if (++i >= run_end) {
+                size_t n = 1;
+                i = worker_caches::claim(pre->next, pre->runs, &n);
+                if (i >= total) return;
+                run_end = i + n;
+            }
             if (i < computes.size()) {
                 Program& p = *computes[i];
                 VkComputePipelineCreateInfo ci = compute_pipeline_info(p, false);
@@ -15504,6 +15668,15 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     std::vector<std::thread> threads;
     const unsigned cpus = usable_cpus();
     const unsigned workers = prepare_pipeline_threads(std::min(cpus, 64u), "the precompile");
+    if (own_caches) {
+        pre->caches = std::make_unique<worker_caches::Set>(worker_cache_calls, workers);
+        const size_t singles = computes_n + fallbacks_n;
+        pre->runs = worker_caches::runs(total, singles, [pre, singles](size_t a, size_t b) {
+            const PipeNote& x = *pre->notes[a - singles];
+            const PipeNote& y = *pre->notes[b - singles];
+            return x.prog == y.prog && x.variant == y.variant;
+        });
+    }
     for (unsigned i = 0; i < workers; i++) threads.emplace_back(worker);
     static const int stall_s = getenv("RX_VK_PRECOMPILE_STALL_S") ? atoi(getenv("RX_VK_PRECOMPILE_STALL_S")) : 30;
     size_t last_done = 0;
@@ -15545,10 +15718,13 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     };
     if (gone_on) {
         compute_counts();   // (as far as they got: the stragglers go on)
+        // (what the workers built so far into pcache; a straggler's last pipeline stays in its cache, which is let go with pre)
+        if (pre->caches) worker_caches_merge(*pre->caches, "the precompile, its stragglers left running");
         for (std::thread& t : threads) t.detach();
     } else {
         for (std::thread& t : threads) t.join();
         compute_counts();
+        if (pre->caches) worker_caches_merge(*pre->caches, "the precompile");
         delete pre;
     }
     logf("vk: precompile: %zu programs, %zu graphics and %zu compute pipelines, %zu mesh fallback programs in %.0f ms (%.0f ms "
@@ -17027,6 +17203,7 @@ void pipeline_cache_save(bool force) {
         const int wait_ms = force ? -1 : queue ? kFetchQueueMs : kFetchPollMs;
         bool had = true;
         auto fetch = [&](size_t* n, void* data) {
+            const auto merges = pcache_use_held();   // (longshot: not beside a merge into pcache, worker_caches_merge)
             PcacheFetch lock(wait_ms, queue);
             had = lock.held();
             return had && vkGetPipelineCacheData(dev.device, pcache, n, data) == VK_SUCCESS;

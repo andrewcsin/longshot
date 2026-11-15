@@ -308,7 +308,7 @@ enum class Sw : unsigned {
     astc_on_cpu, batch_submits, compute_builds_serial, pcache_fetch_lock, split_before_draw, ub_snapshot, split_ub_flush,
     occ_copy, mirrors, fsr4_tune, position_invariant, equal_depth_bias, cap_spare_max, staging_keep, workers, acquire_ahead,
     mesh_fallback_strict_fmul, bc_copy_per_layer,
-    fetch_bounds, nan_bits, gather_offset, set_for_tables, set_for_lengths, index8_size, index8_raw,   // (device_policy_fixes_env's seven)
+    fetch_bounds, nan_bits, gather_offset, set_for_tables, set_for_lengths, index8_size, index8_raw, worker_caches,   // (device_policy_fixes_env's eight)
     count
 };
 
@@ -398,6 +398,19 @@ struct DevicePolicy {
     // for an earlier draw of its pass with the same binding), its pass ended and begun again for it as MoltenVK's own widening ends the
     // Metal pass (widen8::at_draw). MoltenVK's driver only. RX_VK_INDEX8_RAW=0: MoltenVK's values, as before
     bool index8_raw = false;
+    // (worker_caches.h) Each preparation worker compiles with a pipeline cache of its own, merged into the start's cache after the
+    // workers join (vk_draw.cpp create_cached), and a compile in play goes into a cache of its own merged into the play generation's
+    // at once. MoltenVK holds one lock per pipeline cache across the SPIR-V to MSL conversion and Metal's compile, so the workers
+    // sharing one cache compiled one pipeline at a time. Not a change to what is built, nor to the cache's file: the same pipelines
+    // end up in the same cache. MoltenVK's driver only (on with pipelineCreationCacheControl, and never with vk_draw.cpp's fetch
+    // lock, Intel's: worker_caches_on). RX_VK_WORKER_CACHES
+    bool worker_caches = false;
+    // The pipeline cache's files are neither read at the start nor written (vk_draw.cpp pcache_load_off, pcache_files_unused): the
+    // cache starts empty each run and lives in memory, and play's generations are not written. MoltenVK 1.4.2 keeps MSL, not GPU
+    // code, in a pipeline cache, and reading one compiles every stored library one after another on the reading thread. MoltenVK's
+    // driver only. Its switch is the cache file's own, RX_VK_PCACHE_LOAD (1: read and written as on every other driver), applied
+    // where the files are read, not in device_policy_fixes_env
+    bool pcache_no_load = false;
     // AMD's Windows driver: its compiler gets fragment-stage subgroup shuffles wrong, a basket in Link's house drew as a
     // white blob; broadcasts and selects there instead. RX_VK_FRAG_SHUFFLE_FALLBACK, read at the site. Read
     // (vk_shader.cpp make_profile; in the program cache's stamp)
@@ -682,6 +695,8 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.set_for_lengths = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     p.index8_size = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     p.index8_raw = f.driver_id == VK_DRIVER_ID_MOLTENVK;
+    p.worker_caches = f.driver_id == VK_DRIVER_ID_MOLTENVK;
+    p.pcache_no_load = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     p.mesh_fallback_strict_fmul = p.nan_bits;
     p.bc_copy_per_layer = f.amd_win();
     switch (f.driver_id) {
@@ -891,6 +906,7 @@ template <class Get> void device_policy_fixes_env(DevicePolicy& p, Get get) {
     over(Sw::set_for_lengths, "RX_VK_SET_FOR_LENGTHS", p.set_for_lengths);
     over(Sw::index8_size, "RX_VK_INDEX8_SIZE", p.index8_size);
     over(Sw::index8_raw, "RX_VK_INDEX8_RAW", p.index8_raw);
+    over(Sw::worker_caches, "RX_VK_WORKER_CACHES", p.worker_caches);
 }
 
 /// One line of the block, built in a buffer under 900 characters whatever it is given (a long driverInfo is cut short)
@@ -948,6 +964,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("set_for_lengths", p.set_for_lengths, p.set(Sw::set_for_lengths));
         l.flag("index8_size", p.index8_size, p.set(Sw::index8_size));
         l.flag("index8_raw", p.index8_raw, p.set(Sw::index8_raw));
+        l.flag("worker_caches", p.worker_caches, p.set(Sw::worker_caches));
         l.flag("frag_shuffle_fallback", p.frag_shuffle_fallback);
         l.flag("position_invariant", p.position_invariant, p.set(Sw::position_invariant));
         l.add(" equal_depth_bias=%g%s", (double)p.equal_depth_bias, p.set(Sw::equal_depth_bias) ? "*" : "");

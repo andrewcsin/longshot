@@ -1139,9 +1139,10 @@ bool create_device() {
         native_zstd_default.store(dev.policy.native_zstd_keep_core ? 2 : 1, std::memory_order_release);
         logf("vk: vendor fixes for %s (%s): out-of-bounds texel fetches 0 %d, NaN tests by bits %d, gather offset %d, "
              "storage buffer tables in descriptor sets, not pushed %d, programs reading storage buffer lengths in descriptor sets, "
-             "not pushed %d",
+             "not pushed %d, a pipeline cache per worker %d, the pipeline cache's files unread %d (RX_VK_PCACHE_LOAD over it)",
              dev.driver.driverName, dev.driver.driverInfo, (int)dev.policy.fetch_bounds, (int)dev.policy.nan_bits,
-             (int)dev.policy.gather_offset, (int)dev.policy.set_for_tables, (int)dev.policy.set_for_lengths);
+             (int)dev.policy.gather_offset, (int)dev.policy.set_for_tables, (int)dev.policy.set_for_lengths,
+             (int)dev.policy.worker_caches, (int)dev.policy.pcache_no_load);
 #if defined(__APPLE__)
         // (MoltenVK's sets are argument buffers unless this turns them off: then it binds every set's resources one by one, and
         // SPIRV-Cross cannot translate a storage buffer table there either, set_for_tables or not)

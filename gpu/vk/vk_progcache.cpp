@@ -1505,7 +1505,8 @@ unsigned prepare_cpus() {
     MEMORYSTATUSEX m{sizeof m};
     if (GlobalMemoryStatusEx(&m)) avail_mb = m.ullAvailPhys >> 20;
 #endif
-    return prepare_workers::count(half_cpus(), usable_cpus(), avail_mb, segment_heap());
+    // (macOS: every usable CPU, prepare_workers.h kEveryCpu)
+    return prepare_workers::count(half_cpus(), usable_cpus(), avail_mb, segment_heap(), prepare_workers::kEveryCpu);
 }
 
 } // namespace mkwvk

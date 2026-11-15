@@ -1954,20 +1954,24 @@ struct ProgFast {
     const Program* p = nullptr;
     uint32_t amask = ~0u;           // (answer_stage_mask of p, ~0 for a compute program)
     uint64_t tex_gen[kNvnStages]{};   // (the stages' tex_gen it was kept at)
-    const Pick* pick = nullptr;       // (the entry of picks it was kept from, and that entry's gen then)
-    uint64_t pick_gen = 0;
+    // (the key of the entry of picks it was kept from, and that entry's gen then. A key, not a pointer: picks is a FlatMap, whose
+    // inserts can move every entry (flat_map.h), and a kept pick outlives the call that kept it)
+    bool has_pick = false;
+    uint64_t pick_key = 0, pick_gen = 0;
 };
 thread_local ProgFast prog_fast[2];
 // (longshot) Whether the pick through `picks` would keep a kept pick's program as it is, for a program whose answers are read from c2
 // (answer_stage_mask) and whose stages' textures are the same: the entry still names the program with the handles it was kept at
 // (Pick::gen), and none of the slots those handles name was registered anew since (the versions beside them). Its handles are then
 // the same as those the pick would read, whatever else was registered and whatever uniforms were updated
-bool pick_slots_kept(const ProgFast& f) {
-    if (!f.pick || f.pick->gen != f.pick_gen) return false;
-    const std::vector<uint32_t>& h = f.pick->handles;
+const Pick* pick_slots_kept(const ProgFast& f) {
+    if (!f.has_pick) return nullptr;
+    auto* e = picks.find(f.pick_key);
+    if (!e || e->second.gen != f.pick_gen) return nullptr;
+    const std::vector<uint32_t>& h = e->second.handles;
     for (size_t i = 0; i + 1 < h.size(); i += 2)
-        if (texture_slot_version((int)h[i]) != h[i + 1]) return false;
-    return true;
+        if (texture_slot_version((int)h[i]) != h[i + 1]) return nullptr;
+    return &e->second;   // (good until the next insert into picks: used at once by program_for)
 }
 
 const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t color_types[8]) {
@@ -2000,6 +2004,7 @@ const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t co
     // as before
     static const bool by_reg = env_on("RX_VK_PICK_REG_GEN");
     const Pick* by_slots = nullptr;
+    uint64_t by_slots_key = 0;
     for (const ProgFast& f : prog_fast) {   // (the draw before this one, and the one that took turns with it)
         if (!(f.on && f.p && f.p->ready.load(std::memory_order_acquire) && !f.p->failed)) continue;
         uint64_t fbind = f.bind;
@@ -2015,15 +2020,16 @@ const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t co
         if (prog_same((int)kind, s.prog.serial, stages, bind, reg, ub, s.nvattr, s.vattr, color_types, f.kind, f.serial,
                       f.stages, fbind, slots ? reg : f.reg, slots ? ub : f.ub, f.nvattr, f.vattr, f.ct)) {
             if (slots) {
-                if (!pick_slots_kept(f)) continue;
-                by_slots = f.pick;
+                by_slots = pick_slots_kept(f);
+                if (!by_slots) continue;
+                by_slots_key = f.pick_key;
                 break;
             }
             st_by_tex += by_tex && f.bind != bind;
             return st_hit++, f.p;
         }
     }
-    auto keep = [&](const Program* p, const Pick* from) {
+    auto keep = [&](const Program* p, const Pick* from, uint64_t from_key) {
         if (!p || !p->ready.load(std::memory_order_acquire) || p->failed) return p;
         if (!(prog_fast[0].on && prog_fast[0].p == p)) prog_fast[1] = prog_fast[0];
         ProgFast& f = prog_fast[0];
@@ -2033,25 +2039,25 @@ const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t co
         std::memcpy(f.tex_gen, s.tex_gen, sizeof f.tex_gen);
         std::memcpy(f.vattr, s.vattr, sizeof f.vattr);
         std::memcpy(f.ct, color_types, sizeof f.ct);
-        f.pick = from, f.pick_gen = from ? from->gen : 0;
+        f.has_pick = from != nullptr, f.pick_key = from_key, f.pick_gen = from ? from->gen : 0;
         return p;
     };
-    if (by_slots) return st_by_slots++, st_hit++, keep(by_slots->p, by_slots);   // (the same answer and the same keep as below)
+    if (by_slots) return st_by_slots++, st_hit++, keep(by_slots->p, by_slots, by_slots_key);   // (the same answer and the same keep as below)
     const uint64_t key = (compute ? 0x5EED : pick_inputs(s, color_types)) * 1099511628211ull ^ s.prog.serial;
     // (held across program_pick below and written through after it, though an insert into the FlatMap picks would move it
     // (flat_map.h): nothing in between inserts into this thread's picks. program_pick takes shader_mu, which is not recursive,
     // so it cannot reach program_for again; a callback from it into the draw path would have to look pk up anew)
     Pick& pk = picks[key];
     if (pk.p && pk.p->ready.load(std::memory_order_acquire) && !pk.p->failed) {
-        if (pk.p->answers.empty()) return st_hit++, keep(pk.p, &pk);
+        if (pk.p->answers.empty()) return st_hit++, keep(pk.p, &pk, key);
         static thread_local std::vector<uint32_t> now;
         answer_handles(s, *pk.p, now);
-        if (now == pk.handles) return st_hit++, keep(pk.p, &pk);
+        if (now == pk.handles) return st_hit++, keep(pk.p, &pk, key);
         st_differ++;
         if (still_valid(s, *pk.p)) {   // (other textures of the same types: the same variant)
             pk.handles.swap(now);
             pk.gen++;
-            return keep(pk.p, &pk);
+            return keep(pk.p, &pk, key);
         }
     } else {
         st_none++;
@@ -2064,8 +2070,9 @@ const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t co
         pk.p = nullptr;
     }
     pk.gen++;
-    picked = keep(picked, &pk);
-    if (picks.size() > 65536) picks.clear(), prog_fast[0].pick = prog_fast[1].pick = nullptr;   // (the entries they were kept from)
+    picked = keep(picked, &pk, key);
+    if (picks.size() > 65536)   // (and the kept picks forget their entries: one made again under the same key starts its gen anew)
+        picks.clear(), prog_fast[0].has_pick = prog_fast[1].has_pick = false;
     return picked;
 }
 

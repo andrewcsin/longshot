@@ -49,6 +49,7 @@ FIXTURE = r'''
 #include <unordered_map>
 #include <vector>
 #include "vk_shader.h"
+#include "flat_map.h"
 namespace mkwvk {
 // (the world: 63 texture slots, their versions and the types they answer, a uniform buffer handles are read from too)
 static uint32_t versions[64], types_of[64];
@@ -179,13 +180,19 @@ def main():
     choose = block(shader, "const Program* program_for(")
     for needle, why in (
         ("!by_reg && !compute && f.amask != ~0u && fbind == bind", "the slots stand in for a program whose handles may move"),
-        ("keep(by_slots->p, by_slots)", "a pick kept by its slots is not kept again as the full pick keeps it"),
-        ("f.pick = from, f.pick_gen = from ? from->gen : 0", "a kept pick does not remember its entry"),
-        ("prog_fast[0].pick = prog_fast[1].pick = nullptr", "the kept picks outlive the entries they name"),
+        ("keep(by_slots->p, by_slots, by_slots_key)", "a pick kept by its slots is not kept again as the full pick keeps it"),
+        ("f.has_pick = from != nullptr, f.pick_key = from_key, f.pick_gen = from ? from->gen : 0",
+         "a kept pick does not remember its entry"),
+        ("picks.clear(), prog_fast[0].has_pick = prog_fast[1].has_pick = false", "the kept picks outlive the entries they name"),
         ('env_on("RX_VK_PICK_REG_GEN")', "the switch is missing"),
     ):
         if needle not in choose:
             raise SystemExit(f"program_for: {why} ({needle} missing)")
+    # (a kept pick names its entry by key and looks it up again: picks is a FlatMap, whose inserts move every entry, so a pointer
+    # kept from one draw to the next could point into freed memory after the table grows)
+    kept = block(shader, "const Pick* pick_slots_kept(")
+    if "picks.find(f.pick_key)" not in kept or "const Pick* pick =" in shader or "Pick* pick;" in shader:
+        raise SystemExit("pick_slots_kept: a kept pick holds a pointer into picks, which an insert can move")
     if choose.count("pk.gen++") != 2 or choose.index("pk.handles.swap(now);") > choose.index("pk.gen++"):
         raise SystemExit("program_for: an entry of picks changes without its gen")
     code = span(shader, "struct Pick {", "void answer_handles(") + "\n\n" + span(shader, "bool prog_same(", "const Program* program_for(")

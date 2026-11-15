@@ -110,7 +110,8 @@ def check_source(fails):
             fails.append("dispatch: skip_named not behind skip_log_on(): " + line.strip())
     header = (VK / "precompile_handoff.h").read_text(encoding="utf-8")
     giants = block(header, "class Giants {")
-    if giants.count("!held_back()") != 2 or "if (board_) board_->giant_end();" not in giants:
+    # (the deferred giant's start, a claimed giant's, and a heavy compile's run alone: heavy_ready, GiantCompile2)
+    if giants.count("!held_back()") != 3 or "if (board_) board_->giant_end();" not in giants:
         fails.append("precompile_handoff.h Giants: a giant starts while the board holds, or is not counted on it")
 
 

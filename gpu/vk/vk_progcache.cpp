@@ -39,6 +39,7 @@
 #include "fallback_size_policy.h"
 #include "spirv_lengths.h"
 #include "private_memory.h"
+#include "precompile_handoff.h"   // (local_weight)
 #include "vk_paths.h"
 #include "vk_internal.h"
 #include "vk_progcache.h"
@@ -369,6 +370,15 @@ void get_info(Reader& r, Shader::Info& i) {
     if (!descriptor_counts_fit(i)) r.bad = true;   // (left out, and translated again)
 }
 
+// (longshot, GiantCompile2: precompile_handoff.h heavy_compile) a module of more than 100,000 words (a giant compile's): its local
+// memory's weight, the largest Private or Function array's access chains times its words, noted on the stage with its phis, so for
+// every translated program and every one read from the cache, whatever RX_VK_LMEM_LOG. The precompile compiles a heavy one alone
+static void note_local_weight(const Program& p, size_t k, const std::vector<uint32_t>& spirv) {
+    if (k >= p.stages.size() || spirv.size() <= 100000) return;
+    const private_memory::Sizes w = private_memory::scan(spirv.data(), spirv.size());
+    p.stages[k].local_weight = precompile_handoff::local_weight(w.largest_chains, w.largest);
+}
+
 // (longshot, MetalScratch: private_memory.h) RX_VK_LMEM_LOG=1: what stage k of p asks of memory a thread, noted on the stage for its
 // pipelines' first binds and logged once for the module; noted with its phis, so for every translated program and every one read
 // from the cache. Unset: nothing scanned
@@ -393,6 +403,7 @@ void program_cache_save(const Program& p, const std::vector<std::vector<uint32_t
             p.stages[k].array_length = spirv_lengths::array_length(spirv[k].data(), spirv[k].size());
             p.stages[k].words = (uint32_t)std::min<size_t>(spirv[k].size(), UINT32_MAX);
             note_private_memory(p, k, spirv[k]);   // (RX_VK_LMEM_LOG)
+            note_local_weight(p, k, spirv[k]);
         }
     disk_init();
     // (longshot) a segmented variant (Program::seg) is made for one draw's memory layout, with the plain variant's descriptors in
@@ -532,6 +543,7 @@ void program_cache_read(FILE* in, std::mutex* mu, uint64_t key, const std::vecto
             st.array_length = spirv_lengths::array_length(spirv.data(), spirv.size());
             st.words = (uint32_t)std::min<size_t>(spirv.size(), UINT32_MAX);
             note_private_memory(*p, (size_t)k, spirv);   // (RX_VK_LMEM_LOG)
+            note_local_weight(*p, (size_t)k, spirv);
             ok = ok && st.module;
         }
         ok = ok && answers_fit(*p, p->answers);   // (longshot: an answer past the stages or their slots: not this record)
@@ -658,6 +670,7 @@ bool complete_from(Program& p, FILE* in, std::mutex* mu, bool* busy = nullptr) {
     st.array_length = spirv_lengths::array_length(spirv.data(), spirv.size());   // (a light program's layout may be made already)
     st.words = (uint32_t)std::min<size_t>(spirv.size(), UINT32_MAX);
     note_private_memory(p, 0, spirv);   // (RX_VK_LMEM_LOG)
+    note_local_weight(p, 0, spirv);
     module_id_learned(p.key, p.variant, st.module);   // (the next run's load makes its pipeline without this read: vk_programs.h)
     return true;
 }

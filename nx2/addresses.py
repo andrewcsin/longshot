@@ -1,6 +1,6 @@
 """The addresses Longshot's tools send to, from nx2/addresses.ini: kept out of the code, to edit in one place.
 
-    address("perf_reports")   -> "https://api.magicbean.gmatte.xyz/telemetry/perf", or "" when it isn't set
+    address("perf_reports")   -> "https://data-services.magicbean.dev/telemetry/perf", or "" when it isn't set
 """
 import configparser
 import os

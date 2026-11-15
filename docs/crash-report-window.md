@@ -51,7 +51,7 @@ The game folder has no Python, so the window doesn't build the report itself: th
 | `nx2/make_game.py` | writes `sender=<path>` into `longshot_version.txt` from `LONGSHOT_CRASH_SENDER`, which the Longshot Launcher alone sets (to itself), so a build from a command-line builder has no Report automatically, and the game's boxes. Also `source=`, for the release flag (below) |
 | the Longshot Launcher | `--crash-window`: the window (`App/CrashWindow.cs`, `Core/CrashWindowInfo.cs`), running `crash_report.py --card` for its card; `--crash-preview` and `--crash-send`, for the game's boxes, answered without a window: it finds the folder's own version's tools and runs `crash_report.py` with their Python, in the game's environment (LongshotLauncher's `Core/CrashReports.cs`) |
 | `nx2/crash_report.py` | `--record <name> --preview <payload.json> <shown.txt> [--card <card.json>]`: the report and the boxes' text of it (and the launcher window's card, as data), nothing sent; `--record <name> --send-file <payload.json> --answer <answer.txt>`: posts the file and writes the answer as `key: value` lines (`sent`, `said`, `link`), as the window reads records |
-| `nx2/addresses.ini` | `crash_reports` (Longshot-api's `https://api.magicbean.gmatte.xyz/telemetry/crash`) and `crash_issue` (#81, where Open it may go: only that issue or one of its comments), read through `nx2/addresses.py` |
+| `nx2/addresses.ini` | `crash_reports` (Longshot-api's `https://data-services.magicbean.dev/telemetry/crash`) and `crash_issue` (#81, where Open it may go: only that issue or one of its comments), read through `nx2/addresses.py` |
 
 The report is made from what is on disk, never from the crashed process:
 

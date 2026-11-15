@@ -107,6 +107,7 @@ static std::vector<uint64_t> bg_inflight;
 static std::vector<std::pair<uint64_t, Pool>> bg_ready;
 static int64_t st_bg_waits, st_prefetch_sent, st_prefetch_used, st_prefetch_dropped;
 static std::vector<Pool*> mirror_wanted;
+static std::vector<Pool*> sparse_wanted;   // (main's #250: pools a binding found a sparse block with no memory in)
 static int trims_waiting;   // (vk_memory.cpp's: retired imports whose mirror each of several new pools still wants: trims_settle)
 static uint64_t mem_rec_value = 7, mirror_epoch = 10;
 static int failures;

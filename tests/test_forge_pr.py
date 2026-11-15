@@ -14,7 +14,9 @@ account can be renamed); pr status shows the state, the check, the checklist, th
 for a work-in-progress PR, which Forgejo never calls mergeable, whether main has moved past its base); pr
 review posts one review (approve, comment or request changes) with its inline comments on lines of the diff, refusing
 a line outside the diff's hunks before posting anything, and an approval of a work-in-progress PR; pr view --body
-prints the description as it is stored and nothing else (CRLF and a missing last newline too), --json the PR's fields.
+prints the description as it is stored and nothing else (CRLF and a missing last newline too), --json the PR's fields;
+pr close posts the comment saying why, then closes, refusing without one and on someone else's PR (unless --force);
+pr reopen opens a closed one again, not a merged one.
 
     python -I -B tests/test_forge_pr.py
 """
@@ -691,6 +693,58 @@ deleted file mode 100644
         text = pipe.buffer.getvalue().decode("utf-8")
         self.assertEqual((code, pipe.encoding), (0, "utf-8"))
         self.assertIn("\N{ROBOT FACE} Generated", text)
+
+    # --- close and reopen ---
+
+    def test_close_says_why_then_closes(self):
+        self.forgejo.add(5, "WIP: perf(vk): x", "b")
+        code, out, err = self.run_forge("pr", "close", "5", "--comment", "Superseded by #7, merged.")
+        self.assertEqual(code, 0, err)
+        url = "https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/5"
+        self.assertEqual(self.forgejo.writes(), [
+            ("POST", "/repos/MagicBeanDev/Longshot/issues/5/comments", {"body": "Superseded by #7, merged."}),
+            ("PATCH", "/repos/MagicBeanDev/Longshot/pulls/5", {"state": "closed"})])
+        self.assertEqual(out, "Closed #5: %s\n%s#issuecomment-1\n" % (url, url))
+        self.assertEqual(self.forgejo.prs[5]["state"], "closed")
+        self.assertIn("is closed", self.run_forge("pr", "close", "5", "--comment", "again")[2])
+        self.forgejo.add(6, "fix: y", "b")
+        why = self.file("Fixed on main by #9.\n", "why.md")
+        self.assertEqual(self.run_forge("pr", "close", "6", "--comment-file", why)[0], 0)
+        self.assertEqual(self.forgejo.comments[6][0]["body"], "Fixed on main by #9.\n")
+        self.assertEqual(len(self.forgejo.writes()), 4)
+
+    def test_close_needs_a_reason_and_your_own_pr(self):
+        self.forgejo.add(5, "fix: x", "b")["user"] = {"login": "bob"}
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            forge.main(["pr", "close", "5"])
+        code, _, err = self.run_forge("pr", "close", "5", "--comment", "  \n")
+        self.assertEqual(code, 1)
+        self.assertIn("say why", err)
+        code, _, err = self.run_forge("pr", "close", "5", "--comment", "superseded")
+        self.assertEqual(code, 1)
+        self.assertIn("#5 is bob's, not yours", err)
+        self.assertIn("--force", err)
+        self.assertEqual(self.forgejo.writes(), [], "nothing is posted")
+        self.assertEqual(self.run_forge("pr", "close", "5", "--comment", "superseded", "--force")[0], 0)
+        self.assertEqual(self.forgejo.prs[5]["state"], "closed")
+        self.forgejo.prs[5].update(state="open", merged=True)
+        self.assertIn("#5 is merged", self.run_forge("pr", "close", "5", "--comment", "x", "--force")[2])
+
+    def test_reopen(self):
+        self.forgejo.add(5, "fix: x", "b")["state"] = "closed"
+        code, out, _ = self.run_forge("pr", "reopen", "5")
+        self.assertEqual((code, out), (0, "Reopened #5: https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/5\n"))
+        self.assertEqual(self.forgejo.writes(), [("PATCH", "/repos/MagicBeanDev/Longshot/pulls/5", {"state": "open"})])
+        self.assertEqual(self.run_forge("pr", "reopen", "5")[1], "#5 is open already.\n")
+        self.forgejo.prs[5]["state"] = "closed"
+        self.assertEqual(self.run_forge("pr", "reopen", "5", "--comment", "Not superseded after all.")[0], 0)
+        self.assertEqual([(m, b) for m, _, b in self.forgejo.writes()[1:]],
+                         [("PATCH", {"state": "open"}), ("POST", {"body": "Not superseded after all."})])
+        self.forgejo.prs[5].update(state="closed", merged=True)
+        code, _, err = self.run_forge("pr", "reopen", "5")
+        self.assertEqual(code, 1)
+        self.assertIn("#5 is merged", err)
+        self.assertEqual(len(self.forgejo.writes()), 3)
 
     # --- view --body and --json ---
 

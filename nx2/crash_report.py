@@ -8,8 +8,8 @@ The report is built from what is on disk, never from the crashed process:
 - that run's log (logs/longshot_log.txt or a rotated longshot_log.<n>.txt, found by its run_id: line), its first line (the
   version and its source fingerprint), its report: lines (the system, the CPU, the GPU, the renderer: the game logs them
   at startup), its last map: line (before any, "Preparing shaders" or "Title and intro") and its CRASH: lines;
-- longshot_options.ini: every setting, defaults included; longshot_defaults.ini, when the game wrote it, says which
-  differ;
+- longshot_options.ini (the one the run's log names, in the user folder since #729; else the game folder's): every setting,
+  defaults included; longshot_defaults.ini, when the game wrote it, says which differ;
 - longshot_version.txt's source= line (a release's fingerprint, from its signed VERSION file) for the release flag.
 
 What it never holds: the register and memory rows of the crash (the game's memory), the bindings, the microphone's name,
@@ -51,6 +51,8 @@ RECORD_NAME = re.compile(r"^crash-\d{8}T\d{6}Z(?:-\d+-\d+)?\.txt$")   # (host/ho
 LOG_DIRS = ["logs", ""]
 LOGS = ["longshot_log.txt"] + ["longshot_log.%d.txt" % k for k in range(1, 5)]
 OPTIONS, DEFAULTS, VERSION_FILE = "longshot_options.ini", "longshot_defaults.ini", "longshot_version.txt"
+# (host/options_path.c logs the file it chose: in the user folder since #729, "none (...)" when there is none)
+OPTIONS_LINE = re.compile(r"options: the settings file is (none \(.*|.+?longshot_options\.ini)\s*$")
 
 # The relay's limits (Longshot-api's telemetry/crash/report.go): a report past them is cut there anyway
 FIELD_LIMITS = {"version": 40, "os": 200, "renderer": 120, "gpu": 200, "cpu": 200, "map": 120, "options": 4000}
@@ -141,10 +143,20 @@ def clean(text, limit, home=None, user=None, devices=()):
     return redact(text, home, user).strip()[:limit]
 
 
-def devices(folder):
+def options_file(folder, lines=()):
+    """The settings file the crashed run played with: the one its log names (host/options_path.c: in the user folder when the
+    launcher gave --user), None when it says there was none, else the game folder's, where a build from before kept it"""
+    for line in reversed(list(lines)):
+        m = OPTIONS_LINE.search(line)
+        if m:
+            return None if m.group(1).startswith("none (") else m.group(1)
+    return os.path.join(folder, OPTIONS)
+
+
+def devices(folder, lines=()):
     """The device names the options file holds (microphone_device=<name>), to leave out of every line"""
     names = []
-    for line in read_lines(os.path.join(folder, OPTIONS)) or []:
+    for line in read_lines(options_file(folder, lines)) or []:
         if line.startswith("microphone_device="):
             name = line.split("=", 1)[1].strip()
             if len(name) >= 3:
@@ -153,6 +165,8 @@ def devices(folder):
 
 
 def read_lines(path):
+    if not path:
+        return None
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             return f.read().splitlines()
@@ -230,10 +244,10 @@ def read_settings(path):
     return out
 
 
-def settings(folder):
+def settings(folder, lines=()):
     """Every setting, defaults included: [(key, value, changed)], the changed ones first. Without an options file yet (a
-    crash before the first save) the defaults are the settings"""
-    current = read_settings(os.path.join(folder, OPTIONS))
+    crash before the first save) the defaults are the settings. lines: the crashed run's log, which names its file"""
+    current = read_settings(options_file(folder, lines))
     defaults = dict(read_settings(os.path.join(folder, DEFAULTS)))
     if not current:
         current = sorted(defaults.items())
@@ -323,7 +337,7 @@ def release_source(folder):
 
 def build(folder, lines, home=None, user=None):
     """The report, as the relay takes it, from the crashed run's log lines and the game folder"""
-    names = devices(folder)
+    names = devices(folder, lines)
     version, source = "", ""
     for line in lines[:5]:
         m = FIRST_LINE.search(line)
@@ -352,7 +366,7 @@ def build(folder, lines, home=None, user=None):
             if CRASH_START.search(line):
                 line = PLACE_MODULE.sub(place_module, line, count=1)
             crash.append(clean(line, LINE_LIMIT, home, user, names))
-    rows = settings(folder)
+    rows = settings(folder, lines)
     options = ""
     for key, value, _changed in rows:
         if len(options) + len(key) + len(value) + 2 > FIELD_LIMITS["options"]:
@@ -498,11 +512,12 @@ def preview(folder, name, payload_path, shown_path, card_path=None):
     """--preview: the report, exactly as it would be sent, and the window's text of it (and, with --card, its card as data);
     nothing sent. False (the reason in shown_path) when there's nothing to send"""
     try:
-        report = build(folder, crash_lines(folder, name))
+        lines = crash_lines(folder, name)
+        report = build(folder, lines)
     except NoReport as e:
         write_text(shown_path, str(e) + "\n")
         return False
-    rows = settings(folder)
+    rows = settings(folder, lines)
     write_text(payload_path, json.dumps(report, indent=1) + "\n")
     write_text(shown_path, shown_text(report, rows))
     if card_path:

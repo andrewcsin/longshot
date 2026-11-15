@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
                a.log ? a.log : "NULL");
     } else if (!strcmp(cmd, "options")) {   /* (the helper's command line: the run's settings file after the log) */
         HosCrashArgs a;
-        const int m = hos_crash_args(argc - 1, argv + 1, &a);
+        const int m = hos_crash_args(argc - 2, argv + 2, &a);
         printf("%d|%s\n", m, a.options ? a.options : "NULL");
     } else if (!strcmp(cmd, "wanted")) {   /* headless off pgo gamescope run [args...] */
         const char *run = strcmp(argv[6], "none") ? argv[6] : NULL;

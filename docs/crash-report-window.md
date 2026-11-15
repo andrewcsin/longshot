@@ -58,7 +58,9 @@ The report is made from what is on disk, never from the crashed process:
 - the crash record (`bug-reports/pending/crash-<UTC>.txt`, `host/hos_crash_record.c`): its `run_id` names the run;
 - that run's log, found by its `run_id:` line in `logs/` (or beside the game, from before `logs/`), also after the game
   started again (`longshot_log.1.txt` to `.4.txt`);
-- `longshot_options.ini` and `longshot_defaults.ini`, and `longshot_version.txt`'s `source=`.
+- `longshot_options.ini`: the one the run's log names (`options: the settings file is ...`, in the user folder when the
+  launcher gave `--user`; "none" means every setting at its default), else the game folder's, as a build from before kept it;
+- `longshot_defaults.ini`, and `longshot_version.txt`'s `source=`.
 
 The game logs what the report needs at startup, worded as the Insert menu's Bug report words it: `report: renderer`
 (the back end that started, `host/rx_backend.c`), and from the renderer (`gpu/vk/vk_main.cpp`) `report: gpu`,

@@ -1392,8 +1392,9 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
                                auto&& callback, bool add_label = true) {
         if (add_label) AddLabel();
         // (longshot, global_table_loop: the tables' entries in a loop, its counter here, where the function's variables must be.
-        // The CAS loops' callers open the block themselves: theirs stay written out)
-        const Id table_counter{global_table_loop && add_label && !ssbo_tables.empty()
+        // The CAS loops' callers open the block themselves: theirs stay written out. GmLoop, Profile::search_tables_in_loops:
+        // theirs in the loop too, the counter made here right after their own variables, before anything else of the function)
+        const Id table_counter{((global_table_loop && add_label) || profile.search_tables_in_loops) && !ssbo_tables.empty()
                                    ? AddLocalVariable(TypePointer(spv::StorageClass::Function, U32[1]), spv::StorageClass::Function)
                                    : Id{}};
         if (Sirit::ValidId(table_counter)) AddCapability(spv::Capability::StorageBufferArrayDynamicIndexing);   // (the tables by k)

@@ -65,6 +65,7 @@ struct {
     struct { bool warp64 = false, frag_shuffle_fallback = false, gather_offset = false; } policy;
 } dev;
 bool texel_codecs_on() { return false; }   // (make_profile asks: a GPU that views every texel buffer format)
+bool table_loops_on() { return false; }   // (make_profile asks on Apple: GmLoop's table loops, MoltenVK and KosmicKrisp)
 
 using Shader::Stage;
 using Id = uint32_t;

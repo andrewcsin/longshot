@@ -701,6 +701,27 @@ bool handle_tables_on() {
     return on;
 }
 
+#if defined(__APPLE__)
+/// (longshot, GmLoop) Profile::search_tables_in_loops: MoltenVK and KosmicKrisp, with dynamic indexing of storage buffer arrays (a
+/// table indexed by the loop's counter). SPIRV-Cross's MSL (MoltenVK) and Mesa's NIR (KosmicKrisp) inline every function, so each
+/// global access of the culling programs carried every entry of its tables written out: compute modules of 100k-560k SPIR-V words,
+/// minutes in Metal's compiler service, and allocation failures there (reports/2026-11-14-gm-loop.md). RX_VK_GM_LOOP=0: written
+/// out, as before (in the cache's stamp). Apple only, by the parent's gate; mma_layout.h global_table_loop stays Intel's switch
+bool table_loops_wanted(VkDriverId driver, bool dynamic_indexing, const char* env) {
+    return (driver == VK_DRIVER_ID_MOLTENVK || driver == VK_DRIVER_ID_MESA_KOSMICKRISP) && dynamic_indexing && !(env && env_value_off(env));
+}
+
+bool table_loops_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_GM_LOOP");
+        const bool want = table_loops_wanted(dev.driver_id, dev.features.shaderStorageBufferArrayDynamicIndexing, e);
+        if (want) logf("vk: storage buffer tables searched in loops by every global memory fallback (RX_VK_GM_LOOP=0: written out)");
+        return want;
+    }();
+    return on;
+}
+#endif
+
 Shader::Profile make_profile() {
     Shader::Profile p{};
     p.supported_spirv = 0x00010600;
@@ -751,6 +772,8 @@ Shader::Profile make_profile() {
     // (longshot, TexOrder) SPIRV-Cross prints a storage image's or image buffer's read where its value is used, after the same
     // invocation's later writes and atomics on that image (reports/2026-11-14-tex-order.md): each read is stored in place on MoltenVK
     p.materialize_image_reads = dev.driver_id == VK_DRIVER_ID_MOLTENVK;
+    // (longshot, GmLoop) the global memory fallbacks' table searches in loops (table_loops_on: MoltenVK and KosmicKrisp)
+    p.search_tables_in_loops = table_loops_on();
 #endif
     p.support_derivative_control = true;
     p.support_native_ndc = false;   // (the vertex stage converts NVN's -1..1 depth: RuntimeInfo::convert_depth_mode)
@@ -1839,6 +1862,13 @@ uint64_t translator_stamp() {
     if (profile().supported_subgroup_stages != VK_SHADER_STAGE_ALL) {
         const uint32_t one_lane[] = {0x73677631u, profile().supported_subgroup_stages};   // ("sgv1", and the stages with subgroups)
         add(one_lane, sizeof one_lane);
+    }
+    // (longshot, GmLoop) and the tables searched in loops by every global memory fallback (make_profile: MoltenVK and KosmicKrisp):
+    // only then, as the f16 word, so that other GPUs keep their caches. Not the flags word's global_table_loop bit: that is Intel's
+    // form, which leaves the 8/16-bit stores' and float adds' searches written out
+    if (profile().search_tables_in_loops) {
+        const uint32_t table_loops = 0x676d6c70u;   // ("gmlp")
+        add(&table_loops, sizeof table_loops);
     }
     // (RX_VK_GP_, not RX_VK_GP: that took RX_VK_GPL with it, which changes no translation, and switching the stage libraries on
     // threw the whole program cache away. What the libraries are good for is the prepare's second stamp, vk_draw.cpp warmed_stamp)

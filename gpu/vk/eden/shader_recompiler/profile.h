@@ -137,6 +137,14 @@ struct Profile {
     /// BoundScopeNesting). Set by vk_shader.cpp make_profile on MoltenVK only; the translator stamp gets a word for it only when
     /// it is on. Off, nothing reads it: the same SPIR-V byte for byte
     bool bound_scope_nesting{};
+    /// (longshot, GmLoop) the global memory fallbacks search each storage buffer table in a loop over its entries (the table indexed by
+    /// the loop's counter: shaderStorageBufferArrayDynamicIndexing), in every fallback function: the loads, stores and atomics that
+    /// backend/spirv/mma_layout.h global_table_loop loops (Intel's), and the 8/16-bit stores' and float adds' that it leaves written
+    /// out. A driver that inlines every function (SPIRV-Cross's MSL, Mesa's NIR) writes each fallback out at every global access, so
+    /// a table of N entries costs N times its test there at each one (reports/2026-11-14-gm-loop.md). Set by vk_shader.cpp
+    /// make_profile for MoltenVK and KosmicKrisp only; the translator stamp gets a word for it only when it is on. Off, nothing reads
+    /// it: the same SPIR-V byte for byte
+    bool search_tables_in_loops{};
     u32 max_subgroup_size{};
 
     u32 gl_max_compute_smem_size{};

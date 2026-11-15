@@ -920,6 +920,21 @@ private:
                 r[in.w[1]].w[0] = old;
                 break;
             }
+            case spv::Op::OpAtomicFAddEXT: {   // (GmLoop: the native float add of a global fallback, as OpFAdd adds)
+                const u32 value{get(in.w[5]).w[0]};
+                const u32 old{Atomic(get(in.w[2]), in.w[0], [&](u32 x) {
+                    float a, b;
+                    std::memcpy(&a, &x, 4);
+                    std::memcpy(&b, &value, 4);
+                    const float sum{a + b};
+                    u32 out;
+                    std::memcpy(&out, &sum, 4);
+                    return out;
+                })};
+                r[in.w[1]] = Val{};
+                r[in.w[1]].w[0] = old;
+                break;
+            }
             case spv::Op::OpImageTexelPointer: {
                 const Val& image{get(in.w[2])};
                 if (image.w[0] != ImageVariable) Fail("a texel pointer not of an image variable");

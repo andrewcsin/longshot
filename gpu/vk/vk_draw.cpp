@@ -8998,9 +8998,10 @@ ProvokingRotation provoking_rotation(uint64_t want, uint64_t first) {
 /// the epilogue's fit; the area grows); where it covers fewer (the allowance held it back), the header carries what it covers
 /// (provoking::fallback_area), so the epilogue cuts the corners past it as past the area and the census counts them: no index past
 /// the list is read. area: the words the draw's header carries. No list: drawn as before (another device, points or lines (counted
-/// only, provoking.h), a program that does not depend on it; or, with kept's reason, logged and counted at the draw)
+/// only, provoking.h), a program that does not depend on it; or, with kept's reason, logged and counted at the draw). On macOS only
+/// (provoking_first): Windows and Linux draw the fallback as before, whatever their device
 FallbackRotation provoking_fallback(const Program& p, const DrawArgs& d, const FallbackBuffers& f) {
-    if (dev.provoking_vertex) return FallbackRotation(f.area_words);
+    if (!provoking_first()) return FallbackRotation(f.area_words);
     FallbackRotation r(f.area_words);
     if (p.fallback_topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || !provoking_need(p)) return r;
     if (!d.count_addr && dev.features.drawIndirectFirstInstance != VK_TRUE) {
@@ -9020,9 +9021,9 @@ FallbackRotation provoking_fallback(const Program& p, const DrawArgs& d, const F
 }
 /// (the fix for the mesh fallback, at its draw) provoking_fallback's decision counted: drawn through the list (and, where the list
 /// covered fewer corners than the area holds, the area cut to it: logged at error level, counted), or drawn as it was (logged at
-/// error level, counted), or neither (another device or program)
+/// error level, counted), or neither (another device or program; Windows and Linux)
 void provoking_fallback_drawn(const Program& p, const DrawArgs& d, const FallbackRotation& r) {
-    if (dev.provoking_vertex) return;
+    if (!provoking_first()) return;
     if (r.kept) provoking_kept(d, r.kept);
     if (!r.list) return;
     provoking_tally.rotated++;

@@ -167,12 +167,13 @@ def check_source():
         raise SystemExit("draw(): the list is not written once, after the memory admission")
 
     # the mesh fallback, with MeshCountDraws (MeshProvoking): decided in fallback_record after its buffers, only without
-    # provokingVertexLast; its commands (a single draw's header, a count draw's maxDrawCount in the arena) drawn indexed through the
-    # rotation list in draw()'s own loop at fallback_draw_offset; the list covers what the draw's area holds, past the first area's
-    # corners only within the allowance, else the header carries what it covers (tests/test_mesh_provoking.py runs that code)
+    # provokingVertexLast on macOS (provoking_first); its commands (a single draw's header, a count draw's maxDrawCount in the
+    # arena) drawn indexed through the rotation list in draw()'s own loop at fallback_draw_offset; the list covers what the draw's
+    # area holds, past the first area's corners only within the allowance, else the header carries what it covers
+    # (tests/test_mesh_provoking.py runs that code)
     fb = function(draw_src, "FallbackRotation provoking_fallback(const Program& p, const DrawArgs& d, const FallbackBuffers& f) {",
                   "provoking_fallback (vk_draw.cpp)")
-    if first_statement(fb) != "if (dev.provoking_vertex) return FallbackRotation(f.area_words);":
+    if first_statement(fb) != "if (!provoking_first()) return FallbackRotation(f.area_words);":
         raise SystemExit("provoking_fallback: its first statement is not the provokingVertexLast gate")
     for want in ("if (p.fallback_topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || !provoking_need(p)) return r;",
                  "if (!d.count_addr && dev.features.drawIndirectFirstInstance != VK_TRUE) {",

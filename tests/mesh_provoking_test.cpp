@@ -86,6 +86,8 @@ struct {
         } limits;
     } props;
 } dev;
+/// vk_draw.cpp's provoking_first() as it reads on macOS (Windows and Linux: false): the device without provokingVertexLast
+static bool provoking_first() { return !dev.provoking_vertex; }
 
 // ---- the GPU's buffers, word by word, by handle; the records' corners by who wrote them ----
 std::map<uintptr_t, std::vector<uint32_t>> buffers;

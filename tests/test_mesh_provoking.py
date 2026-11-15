@@ -52,7 +52,8 @@ MUTANTS = [
      "    if (d.count_addr) {\n        r.kept = \"the guard\";\n        return r;\n    }\n"
      "    const uint32_t words = std::max<uint32_t>(p.fallback_record_words, 1);\n"),
     ("the list grown past the first area's corners without the allowance", "provoking", "    if (n > first) {", "    if (false) {"),
-    ("rotated on a device with provokingVertexLast", "provoking", "    if (dev.provoking_vertex) return FallbackRotation(f.area_words);\n", ""),
+    ("rotated on a device with provokingVertexLast", "provoking", "    if (!provoking_first()) return FallbackRotation(f.area_words);\n",
+     ""),
     ("a count command's first index not copied", "count", "sizeof(VkDrawIndirectCommand)};   // (rotated", "8};   // (rotated"),
 ]
 
@@ -129,7 +130,7 @@ def check_source(tree):
     if "fallback_draw_area" in src:
         raise SystemExit("vk_draw.cpp: Integration 37's interim fallback_draw_area is still there")
     decide = function(src, DECIDE, "provoking_fallback (vk_draw.cpp)")
-    if decide.split("{", 1)[1].lstrip().split("\n", 1)[0] != "if (dev.provoking_vertex) return FallbackRotation(f.area_words);":
+    if decide.split("{", 1)[1].lstrip().split("\n", 1)[0] != "if (!provoking_first()) return FallbackRotation(f.area_words);":
         raise SystemExit("provoking_fallback: its first statement is not the provokingVertexLast gate")
     if src.count("(uint32_t)census, (uint32_t)(census >> 32), (uint32_t)rot.area,") != 2:
         raise SystemExit("vk_draw.cpp: a fallback header that does not carry the decided area")

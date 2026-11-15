@@ -932,6 +932,19 @@ VkFormat supported_vertex_format(VkFormat f) {
 // (+ the guest page table's address, a task draw's first, and the fallback's two buffer addresses)
 constexpr uint32_t kPushSize = Shader::Backend::SPIRV::MESH_FALLBACK_PUSH_END;
 
+/// Whether a program's set is pushed (VK_KHR_push_descriptor) or allocated from the recording's pool (bind_descriptors): pushed
+/// where the device pushes and the set fits its limit, but not, with dev.policy.set_for_tables (MoltenVK: device_policy.h), a set that
+/// has an array of storage buffers. The SPIR-V back end declares each storage buffer array once per typed view at its one binding
+/// (spirv_emit_context.cpp DefineSsbos), the only arrays it aliases: a texture array is one variable at its binding, and a
+/// constant buffer one variable whatever its count. bindings: the set's, as ensure_layout makes them; total: their descriptors
+bool layout_pushes(const std::vector<VkDescriptorSetLayoutBinding>& bindings, uint64_t total) {
+    if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR || total > dev.max_push_descriptors) return false;
+    if (dev.policy.set_for_tables)
+        for (const VkDescriptorSetLayoutBinding& b : bindings)
+            if (b.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && b.descriptorCount > 1) return false;
+    return true;
+}
+
 void ensure_layout(Program& p) {
     if (p.layout) return;
     std::vector<VkDescriptorSetLayoutBinding> bindings;
@@ -951,7 +964,7 @@ void ensure_layout(Program& p) {
         add(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, st.vk_stage, st.info.texture_descriptors);
         add(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, st.vk_stage, st.info.image_descriptors);
     }
-    p.push = dev.push_descriptor && vkCmdPushDescriptorSetKHR && total <= dev.max_push_descriptors;
+    p.push = layout_pushes(bindings, total);
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     if (p.push) li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
     li.bindingCount = (uint32_t)bindings.size();

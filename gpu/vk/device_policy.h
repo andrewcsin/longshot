@@ -308,7 +308,7 @@ enum class Sw : unsigned {
     astc_on_cpu, batch_submits, compute_builds_serial, pcache_fetch_lock, split_before_draw, ub_snapshot, split_ub_flush,
     occ_copy, mirrors, fsr4_tune, position_invariant, equal_depth_bias, cap_spare_max, staging_keep, workers, acquire_ahead,
     mesh_fallback_strict_fmul, bc_copy_per_layer,
-    fetch_bounds, nan_bits, gather_offset,   // (device_policy_fixes_env's three)
+    fetch_bounds, nan_bits, gather_offset, set_for_tables,   // (device_policy_fixes_env's four)
     count
 };
 
@@ -361,6 +361,17 @@ struct DevicePolicy {
     // Hookshot had never turned on). Eden and Lichii turn it on for these drivers: shadow edges drawn as dashed lines
     // without it. RX_VK_GATHER_OFFSET. Read (vk_shader.cpp make_profile; in the program cache's stamp)
     bool gather_offset = false;
+    // A program whose set has an array of storage buffers (a storage buffer table: Info::global_tables, the c0+0x880 pointer
+    // table of the task and mesh programs) gets an ordinary descriptor set from the recording's pool instead of a pushed one
+    // (vk_draw.cpp layout_pushes). The SPIR-V back end declares such an array once per typed view at one binding
+    // (spirv_emit_context.cpp DefineSsbos; any global memory access uses the U32, U32x2 and U32x4 views), and SPIRV-Cross
+    // (6c09849f, the revision MoltenVK 1.4.2 pins) aliases a fixed-size descriptor array only inside a Metal argument buffer.
+    // MoltenVK binds a push set's resources one by one, never through an argument buffer (MVKDescriptorSet.mm
+    // pickArgumentBufferMode), so each such pipeline failed to translate ("Attempting to alias same binding with a descriptor
+    // array which is not implemented through argument buffers"); its ordinary sets are Metal 3 argument buffers. Not a change to
+    // the translation: the SPIR-V and the program cache's stamp are the same either way. MoltenVK's driver only.
+    // RX_VK_SET_FOR_TABLES. Read (vk_draw.cpp layout_pushes)
+    bool set_for_tables = false;
     // AMD's Windows driver: its compiler gets fragment-stage subgroup shuffles wrong, a basket in Link's house drew as a
     // white blob; broadcasts and selects there instead. RX_VK_FRAG_SHUFFLE_FALLBACK, read at the site. Read
     // (vk_shader.cpp make_profile; in the program cache's stamp)
@@ -641,6 +652,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     // one driver's bug
     p.fetch_bounds = !f.nvidia();
     p.nan_bits = f.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY && f.driver_info && std::strstr(f.driver_info, "proprietary shader compiler");
+    p.set_for_tables = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     p.mesh_fallback_strict_fmul = p.nan_bits;
     p.bc_copy_per_layer = f.amd_win();
     switch (f.driver_id) {
@@ -846,6 +858,7 @@ template <class Get> void device_policy_fixes_env(DevicePolicy& p, Get get) {
     over(Sw::fetch_bounds, "RX_VK_FETCH_BOUNDS", p.fetch_bounds);
     over(Sw::nan_bits, "RX_VK_NAN_BITS", p.nan_bits);
     over(Sw::gather_offset, "RX_VK_GATHER_OFFSET", p.gather_offset);
+    over(Sw::set_for_tables, "RX_VK_SET_FOR_TABLES", p.set_for_tables);
 }
 
 /// One line of the block, built in a buffer under 900 characters whatever it is given (a long driverInfo is cut short)
@@ -899,6 +912,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("mesh_fallback_strict_fmul", p.mesh_fallback_strict_fmul, p.set(Sw::mesh_fallback_strict_fmul), "0x800161");
         l.flag("bc_copy_per_layer", p.bc_copy_per_layer, p.set(Sw::bc_copy_per_layer), "0x800161");
         l.flag("gather_offset", p.gather_offset, p.set(Sw::gather_offset));
+        l.flag("set_for_tables", p.set_for_tables, p.set(Sw::set_for_tables));
         l.flag("frag_shuffle_fallback", p.frag_shuffle_fallback);
         l.flag("position_invariant", p.position_invariant, p.set(Sw::position_invariant));
         l.add(" equal_depth_bias=%g%s", (double)p.equal_depth_bias, p.set(Sw::equal_depth_bias) ? "*" : "");

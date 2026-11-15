@@ -54,6 +54,7 @@ void hos_fs_wait_writes(void) { assert(order == 1); }
 void hos_ab_end(void) { assert(order == 2); }   /* (host/hos_ab.c: the A/B's sums after the close work, before the flush) */
 static void relaunch(void) { assert(order == 4); restarted++; }
 static void ExitProcess(unsigned code) { assert(order == 4 && code == 0); exited++; }
+void coop_shutdown(void) {}   /* (host/coop.c: a co-op room's BYE and LEAVE; game_quit and the window's exit say it before the close tail) */
 /* ACTUAL_FINISH */
 /* ACTUAL_CLOSE */
 /* ACTUAL_QUIT */

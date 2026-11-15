@@ -413,8 +413,11 @@ def split_giants_flags():
 
 
 def free_mb():
-    """The memory free now (MemAvailable on Linux, the available physical memory on Windows), in MB; None: not known"""
+    """The memory available now in MB (macOS: reclaimable RAM estimate); None: not known"""
     try:
+        if sys.platform == "darwin":
+            import darwin_memory
+            return darwin_memory.free_mb()
         if os.name == "nt":
             m = MemoryStatus()
             m.len = ctypes.sizeof(MemoryStatus)
@@ -429,7 +432,10 @@ def free_mb():
 
 
 def tree_rss(pid):
-    """(linux) The resident bytes of a process and the processes it started (a driver that runs its compiler as a child, or ccache)"""
+    """The resident bytes of a process and the processes it started (a driver that runs its compiler as a child, or ccache)"""
+    if sys.platform == "darwin":
+        import darwin_memory
+        return darwin_memory.tree_rss(pid)
     with open("/proc/%d/statm" % pid) as f:
         n = int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
     for task in os.listdir("/proc/%d/task" % pid):

@@ -20,6 +20,10 @@ came. It runs:
   fails is tried twice and said not made; an ask alone and a driver without compiler_service are as before; and a made-up
   KosmicKrisp (Mesa 269a955c kk_shader.c, vk_pipeline.c), whose failed compile is VK_ERROR_INVALID_SHADER_NV and whose cache keeps
   none: read as MoltenVK's code there alone (service_failed), so the same tries again apply, said once;
+- (MtlCrash) with vk_draw.cpp's own service_reach, service_defer and service_noted around them, the made-up driver's compiler
+  service out of reach (every compile failing at once, as in run N3): 8 fast failures say it is lost, then play's thread asks the
+  driver nothing (kServiceOutOfReach, service_skipped), a background compile thread waits until the probe finds the service back
+  and is made, a deferred build runs then, and a module that failed in the shared cache meanwhile is made by its new cache;
 - device_policy.h: compiler_service on MoltenVK's and KosmicKrisp's drivers alone, RX_VK_COMPILER_SERVICE over it;
 - the source's wiring: the classic worker and log line as they were, the other worker and the wait under compiler_service, the
   compiles named where they are made, the SPIR-V words noted where the program cache writes and reads them; on main's code
@@ -74,6 +78,16 @@ double slow_compile_s() { return slow; }
 thread_local precompile_handoff::Tag compile_tag;
 thread_local precompile_handoff::Retry compile_retry = precompile_handoff::Retry::Now;
 thread_local bool compile_failed_later = false;
+// (MtlCrash: what vk_draw.cpp has around its real service_reach, service_defer and service_noted, below)
+constexpr VkResult kServiceOutOfReach = (VkResult)-78;
+thread_local bool service_waits = false, service_skipped = false;
+std::mutex service_deferred_mu;
+std::vector<std::function<void()>> service_deferred;
+int64_t service_lost_ns = 0;
+static std::atomic<bool> stopped{false};
+bool prepare_stopped() { return stopped.load(); }
+void Sleep(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+static std::atomic<bool> down{false};   // (the made-up driver's service out of reach: every compile fails at once, as in run N3)
 struct { VkDriverId driver_id = VK_DRIVER_ID_MOLTENVK; } dev;   // (service_failed reads the device's driver)
 static int begun = 0, ended = 0;
 uint64_t compile_watch_begin() { return (uint64_t)++begun; }
@@ -113,6 +127,11 @@ VkResult driver_compute(VkPipelineCache c, const VkComputePipelineCreateInfo* ci
         return VK_PIPELINE_COMPILE_REQUIRED;
     }
     if (k && k->failed.count(m)) return VK_ERROR_INITIALIZATION_FAILED;   // (no compile: its failed library is found)
+    if (down) {   // (MtlCrash: out of reach, its failed library kept in the cache as any other, MoltenVK's way)
+        compiles++;
+        if (k) k->failed.insert(m);
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
     compiles++;
     const bool fail = m == 2 || (m == 1 && crashed++ == 0);
     if (fail && kk) return VK_ERROR_INVALID_SHADER_NV;
@@ -229,6 +248,51 @@ int main() {
     CHECK(r == VK_ERROR_INVALID_SHADER_NV && compiles == at + 1, "KosmicKrisp without compiler_service: %d, %d compiles", (int)r,
           compiles - at);
     service = true, kk = false, dev.driver_id = VK_DRIVER_ID_MOLTENVK;
+    {   // (MtlCrash: the service out of reach, run N3: every compile fails at once. Play's thread first: each failure tried once
+        // more with a new cache (compile_again) until 8 fast failures in a row say it is lost, then nothing more asked of the driver
+        // (kServiceOutOfReach), the caller told (service_skipped); a background compile thread waits, the probe after 1 s finds the
+        // service back and its compile is made; what was deferred runs then; a module that failed during the outage in the shared
+        // cache is made after it (its failed library found at once, the new cache compiles it); play's thread asks again)
+        shared_cache = Cache{}, crashed = 0;
+        r = make(3, 0, &pl);   // (made: the run of fast failures the checks above left starts again)
+        CHECK(r == VK_SUCCESS && !service_reach().lost(), "before the outage: %d", (int)r);
+        down = true, logged.clear(), shared_cache = Cache{};
+        compile_retry = precompile_handoff::Retry::Now;
+        int deferred_ran = 0;
+        const int at0 = compiles;
+        for (uint64_t m = 10; m < 14; m++) r = make(m, 0, &pl);
+        CHECK(r == VK_ERROR_INITIALIZATION_FAILED && !pl && compiles == at0 + 8 && service_skipped && service_reach().lost() &&
+                  logged.find("Metal's compiler service cannot be reached: 8 compiles in a row failed") != std::string::npos,
+              "out of reach: %d, %d compiles, skipped %d, lost %d, line: %s", (int)r, compiles - at0, (int)service_skipped,
+              (int)service_reach().lost(), logged.c_str());
+        int at = compiles;
+        r = make(14, 0, &pl);
+        CHECK(r == kServiceOutOfReach && !pl && compiles == at && service_skipped, "play's thread asked the driver while out of reach: "
+              "%d, %d compiles", (int)r, compiles - at);
+        service_defer([&] { deferred_ran++; });
+        CHECK(deferred_ran == 0, "a deferred build ran while out of reach");
+        std::atomic<bool> bg_done{false};
+        VkResult bg_r = VK_ERROR_UNKNOWN;
+        VkPipeline bg_pl = VK_NULL_HANDLE;
+        std::thread bg([&] {
+            service_waits = true;
+            bg_r = make(15, 0, &bg_pl);
+            bg_done = true;
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(!bg_done && compiles == at, "the background thread did not wait: done %d, %d compiles", (int)bg_done.load(), compiles - at);
+        down = false;
+        bg.join();
+        CHECK(bg_r == VK_SUCCESS && bg_pl && !service_reach().lost() && deferred_ran == 1 &&
+                  logged.find("Metal's compiler service answers again after") != std::string::npos,
+              "back: %d, lost %d, deferred %d, line: %s", (int)bg_r, (int)service_reach().lost(), deferred_ran, logged.c_str());
+        at = compiles;
+        r = make(10, 0, &pl);
+        CHECK(r == VK_SUCCESS && pl && compiles == at + 1 && !service_skipped,
+              "a module failed in the shared cache during the outage: %d, %d compiles", (int)r, compiles - at);
+        r = make(14, 0, &pl);
+        CHECK(r == VK_SUCCESS && pl, "play's skipped compile not made after the service is back: %d", (int)r);
+    }
     // (device_policy.h: MoltenVK's and KosmicKrisp's drivers alone, the switch over it)
     using namespace mkwvk;
     DeviceFacts f;
@@ -417,7 +481,8 @@ def check_source(fails):
         fails.append("compile_qos_apply is named somewhere other than its include's note, its definition and behind_worker")
     watched = part(draw, "VkResult create_watched(")
     if "(ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT)" not in watched or \
-            "if (r == VK_ERROR_INITIALIZATION_FAILED && service && compile_retry == Retry::Now) r = compile_again(create, ci, pl);" \
+            "if (r == VK_ERROR_INITIALIZATION_FAILED && service && !service_skipped && compile_retry == Retry::Now) {\n" \
+            "        const int64_t t1 = precompile_handoff::clock_ns();\n        r = compile_again(create, ci, pl);" \
             not in watched:
         fails.append("create_watched: an ask is watched or tried again, or a failure is not tried again")
     # (KosmicKrisp's failure code read as MoltenVK's where the service's compiles are made, and only there)
@@ -484,7 +549,10 @@ def main():
             if ran.returncode:
                 fails.append("the handoff fixture failed:\n" + (ran.stdout + ran.stderr)[-3000:])
         try:
-            source = block(draw, "VkResult service_failed(") + "\ntemplate <class CI>\n" + block(draw, "VkResult compile_again(") + \
+            source = block(draw, "precompile_handoff::ServiceReach& service_reach() {") + "\n" + \
+                     block(draw, "void service_defer(std::function<void()> fn) {") + "\n" + \
+                     block(draw, "bool service_noted(VkResult r, int64_t took_ns, bool probe) {") + "\n" + \
+                     block(draw, "VkResult service_failed(") + "\ntemplate <class CI>\n" + block(draw, "VkResult compile_again(") + \
                      "\ntemplate <class CI>\n" + block(draw, "VkResult create_watched(")
         except ValueError as e:
             fails.append("vk_draw.cpp: no service_failed, compile_again or create_watched (%s)" % e)

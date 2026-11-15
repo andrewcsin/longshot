@@ -1792,6 +1792,67 @@ double slow_first_time() {
     static const double s = precompile_handoff::slow_first_s(getenv("RX_VK_SLOW_FIRST_S"));
     return s;
 }
+// ---- (MtlCrash, reports/2026-11-15-mtlcompiler-crash.md §6-7) Metal's compiler service out of reach (precompile_handoff.h
+// ServiceReach): judged from the compiles' results under compiler_service. Out of reach, no compile goes to it but one probe at a
+// time; a compile on a thread that may wait (service_waits: the precompile's workers under compiler_service, whose wait hands the
+// game on once nothing has finished for the stall time all the same, and the tries alone) waits for it; one anywhere else (the
+// preparation's workers, play's job workers, the replay) is not asked (kServiceOutOfReach), so that nothing the title waits for hangs
+// on the service, and the calling thread is told (service_skipped): what the start did not make is left for its first draw or
+// dispatch, a compute program's build is asked for again at its next dispatch, a graphics pipeline's once the service answers again
+// (service_defer), and no try alone is counted for it (Board::alone_refund). Run N3 lost 7,932 compute pipelines and every try
+// alone in two minutes without it ----
+constexpr VkResult kServiceOutOfReach = (VkResult)-78;   // (a compile not asked of Metal's compiler service: it cannot be reached)
+precompile_handoff::ServiceReach& service_reach() {
+    static precompile_handoff::ServiceReach r(precompile_handoff::service_fast_ns(getenv("RX_VK_SERVICE_FAST_MS")),
+                                              precompile_handoff::service_burst(getenv("RX_VK_SERVICE_BURST")), 1000000000ll,
+                                              30000000000ll);
+    return r;
+}
+thread_local bool service_waits = false;     // (this thread's compiles wait while the service is out of reach)
+thread_local bool service_skipped = false;   // (this thread's last compile was not asked, or failed while out of reach)
+std::mutex service_deferred_mu;
+std::vector<std::function<void()>> service_deferred;   // (run once the service answers again)
+int64_t service_lost_ns = 0;                            // (when it was judged out of reach; service_deferred_mu)
+/// fn once the service answers again: at once when it already does
+void service_defer(std::function<void()> fn) {
+    {
+        std::lock_guard lk(service_deferred_mu);
+        if (service_reach().lost()) return service_deferred.push_back(std::move(fn));
+    }
+    fn();
+}
+/// A compile's result for service_reach, and what changed said: a loss once, a recovery once with what waited for it. True when the
+/// compile failed while the service is out of reach (service_skipped)
+bool service_noted(VkResult r, int64_t took_ns, bool probe) {
+    using Change = precompile_handoff::ServiceReach::Change;
+    static uint64_t skipped_at_loss = 0;   // (service_deferred_mu)
+    const int64_t now = precompile_handoff::clock_ns();
+    const Change c = service_reach().note(r == VK_SUCCESS, took_ns, now, probe);
+    if (c == Change::Lost) {
+        {
+            std::lock_guard lk(service_deferred_mu);
+            service_lost_ns = now, skipped_at_loss = service_reach().skipped();
+        }
+        logf("vk: Metal's compiler service cannot be reached: %u compiles in a row failed in under %lld ms (RX_VK_SERVICE_BURST, "
+             "RX_VK_SERVICE_FAST_MS). Until it answers, the precompile's compiles wait, play's builds are left out and asked for "
+             "again, one compile at a time asks the service (after 1 s, then twice as long each time, 30 s at most), and no try "
+             "alone is counted", precompile_handoff::service_burst(getenv("RX_VK_SERVICE_BURST")),
+             (long long)(precompile_handoff::service_fast_ns(getenv("RX_VK_SERVICE_FAST_MS")) / 1000000));
+    } else if (c == Change::Back) {
+        std::vector<std::function<void()>> run;
+        int64_t lost_ns;
+        uint64_t skipped;
+        {
+            std::lock_guard lk(service_deferred_mu);
+            run.swap(service_deferred);
+            lost_ns = service_lost_ns, skipped = service_reach().skipped() - skipped_at_loss;
+        }
+        logf("vk: Metal's compiler service answers again after %.1f s: %llu compiles were not asked of it meanwhile; %zu graphics "
+             "pipelines are built again now", (double)(now - lost_ns) / 1e9, (unsigned long long)skipped, run.size());
+        for (auto& fn : run) fn();
+    }
+    return r != VK_SUCCESS && service_reach().lost();
+}
 void play_memory_said(bool waits, const SystemMemory& m, double waited_s);
 } // namespace
 /// The compiles play waits for against the precompile's giants behind the game (precompile_handoff.h Board): one board, its giant
@@ -2044,18 +2105,38 @@ VkResult compile_again(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline
 /// A pipeline through the caches (create_cached), and with compiler_service the slow ones named (Watch) and a failed compile tried
 /// once more (compile_again): at once, or (compile_retry Later) left for behind_worker to try alone, Fresh being that try. An ask
 /// alone (VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) compiles nothing: none of it applies to it. Elsewhere, and
-/// with neither on, create_cached as it is
+/// with neither on, create_cached as it is. (MtlCrash) With compiler_service, a compile asks service_reach first: while the service
+/// is out of reach it waits where the thread may (service_waits) or is not asked (kServiceOutOfReach); its result is
+/// noted, and a failure while the service is out of reach is tried once more by nobody (service_skipped tells the caller)
 template <class CI>
 VkResult create_watched(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline*), const CI* ci, VkPipeline* pl) {
     const bool service = compiler_service_on(), slow = slow_compile_s() > 0;
     if ((!service && !slow) || (ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT))
         return create_cached(create, ci, pl);
-    const uint64_t id = slow ? compile_watch_begin() : 0;
     using precompile_handoff::Retry;
+    using Ask = precompile_handoff::ServiceReach::Ask;
+    Ask ask = Ask::Go;
+    service_skipped = false;
+    if (service)
+        while ((ask = service_reach().ask(precompile_handoff::clock_ns())) == Ask::Wait) {
+            if (!service_waits || prepare_stopped()) {
+                *pl = VK_NULL_HANDLE;
+                service_skipped = true;
+                return kServiceOutOfReach;
+            }
+            Sleep(100);
+        }
+    const uint64_t id = slow ? compile_watch_begin() : 0;
+    const int64_t t0 = precompile_handoff::clock_ns();
     VkResult r = service && compile_retry == Retry::Fresh ? compile_again(create, ci, pl) : create_cached(create, ci, pl);
     if (service) r = service_failed(r);
-    if (r == VK_ERROR_INITIALIZATION_FAILED && service && compile_retry == Retry::Now) r = compile_again(create, ci, pl);
-    else if (r == VK_ERROR_INITIALIZATION_FAILED && service && compile_retry == Retry::Later) compile_failed_later = true;
+    if (service) service_skipped = service_noted(r, precompile_handoff::clock_ns() - t0, ask == Ask::Probe);
+    if (r == VK_ERROR_INITIALIZATION_FAILED && service && !service_skipped && compile_retry == Retry::Now) {
+        const int64_t t1 = precompile_handoff::clock_ns();
+        r = compile_again(create, ci, pl);
+        service_skipped = service_noted(r, precompile_handoff::clock_ns() - t1, false);
+    } else if (r == VK_ERROR_INITIALIZATION_FAILED && service && compile_retry == Retry::Later)
+        compile_failed_later = true;
     if (id) compile_watch_end(id, r);
     return r;
 }
@@ -4044,6 +4125,19 @@ static void private_memory_bound(VkPipeline pl, const Program& p, bool compute, 
 
 bool predicted_key(uint64_t key);   // (the predicted pipelines' keys, below)
 void predicted_use(int how);
+/// (MtlCrash) A graphics pipeline's full build not asked of Metal's compiler service, or failed while it could not be reached: built
+/// again once it answers (service_defer), on a worker, into the same entry. The entry stays ready meanwhile, its draws left out (or
+/// drawn with a quick or linked pipeline it had), so nothing waits for the service; a build made then is drawn with from then on
+void graphics_rebuild(PipeEntry* e, const Program* p, NvnState s, Targets at, VkPrimitiveTopology topo) {
+    service_defer([=] {
+        jobs_push([=] {
+            service_skipped = false;
+            const VkPipeline full = build_graphics(*p, s, at, topo);
+            if (full) e->pipeline = full;
+            else if (service_skipped) graphics_rebuild(e, p, s, at, topo);
+        });
+    });
+}
 PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, const uint8_t color_types[8]) {
     // the key: what is baked into it (the rest is dynamic state)
     // (longshot: and which variant: p.key is the same for all the variants of a program by its textures' types, and a draw of
@@ -4166,10 +4260,12 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
         }
         use_counters.made_how = 0;
         VkPipeline full;
+        service_skipped = false;   // (MtlCrash: what this build's compiles say, below)
         {   // (RX_VK_TEST_SLOW_MS: held inside the driver-fault gate, build_graphics)
             const quick_pipe::Raise slow(slow_full_build);
             full = build_graphics(*job->p, job->s, job->at, job->topo);
         }
+        if (!full && service_skipped) graphics_rebuild(job->e, job->p, job->s, job->at, job->topo);   // (MtlCrash)
         if (full) {
             job->e->pipeline = full;
         } else if (job->e->pipeline.load(std::memory_order_acquire)) {
@@ -16083,6 +16179,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     // takes it (kept_ready: `pipelines` is the replay's own once the game runs)
     const auto behind_worker = [pre, total, tag_of, behind_done] {
         ub_thread_off();   // (a background thread: see ub_thread_off)
+        service_waits = true;   // (MtlCrash: its compiles wait while the service is out of reach; the wait hands the game on all the same)
         const worker_caches::Scope own_cache(pre->caches.get());
         auto& notes = pre->notes;
         auto& computes = pre->computes;
@@ -16126,6 +16223,8 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                 VkPipeline made = VK_NULL_HANDLE;
                 const VkResult r = cached_compute(&ci, &made);
                 if (r != VK_SUCCESS) made = VK_NULL_HANDLE;
+                // (MtlCrash: a try not asked of the service, or failed while it could not be reached, is given back)
+                if (!made && service_skipped) compile_board().alone_refund(t.key, t.variant);
                 pre->giants->solo_end();
                 alone_tried("precompile: ", t, k, waited_s, made != VK_NULL_HANDLE, (int)r);
                 if (made) return made;
@@ -17192,6 +17291,7 @@ bool compute_retry_pending(const Program& p) {
 void compute_alone_one(Program& q) {
     const precompile_handoff::Tag t = compute_tag(q);
     bool made = false;
+    bool unreached = false;   // (MtlCrash: a try failed while Metal's compiler service could not be reached: not the program's failure)
     VkResult last = VK_ERROR_INITIALIZATION_FAILED;
     const auto t0 = std::chrono::steady_clock::now();
     auto asked = t0;
@@ -17209,7 +17309,11 @@ void compute_alone_one(Program& q) {
                 compile_retry = precompile_handoff::Retry::Fresh;
                 last = cached_compute(&ci, &pl);
                 compile_retry = precompile_handoff::Retry::Now;
-                if (last != VK_SUCCESS || !pl) return false;
+                if (last != VK_SUCCESS || !pl) {
+                    unreached = service_skipped;   // (the last try's)
+                    if (service_skipped) compile_board().alone_refund(t.key, t.variant);
+                    return false;
+                }
                 q.compute_pipeline = pl;
                 return true;
             },
@@ -17224,7 +17328,13 @@ void compute_alone_one(Program& q) {
         compile_retry = precompile_handoff::Retry::Now;
         logf("vk: compute pipeline of %016llx: its retry alone failed", (unsigned long long)t.key);
     }
-    if (!made) {
+    if (!made && unreached) {   // (MtlCrash: asked for again at its next dispatch, with its tries alone)
+        q.compute_pipeline = VK_NULL_HANDLE;
+        static std::atomic<int> told{0};
+        if (told++ < 8)
+            logf("vk: compute pipeline of %016llx not made while Metal's compiler service could not be reached: asked for again at "
+                 "its next dispatch, its tries alone kept", (unsigned long long)t.key);
+    } else if (!made) {
         q.compute_pipeline = VK_NULL_HANDLE;
         q.failed = true;
         alone_used_up("", t, "its dispatches are left out");
@@ -17235,6 +17345,11 @@ void compute_alone_one(Program& q) {
     {
         std::lock_guard lk(alone_mu);
         alone_pending.erase(&q);
+    }
+    if (!made && unreached) {   // (MtlCrash: not done: its next dispatch asks for it again)
+        q.compute_state.store(0, std::memory_order_release);
+        compile_board().unwant(q.key, q.variant);
+        return;
     }
     q.compute_state.store(2, std::memory_order_release);
     compile_board().unwant(q.key, q.variant);
@@ -17256,6 +17371,7 @@ void compute_retry_alone(Program& q, VkResult first) {
     std::call_once(once, [] {
         thread_stack::thread([] {
             ub_thread_off();   // (a background thread: see ub_thread_off)
+            service_waits = true;   // (MtlCrash: the tries alone wait while the service is out of reach)
             for (;;) {
                 Program* q = nullptr;
                 {
@@ -17464,9 +17580,12 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                 const bool beside = board_on && compile_board().overlapped(span);
                 if (board_on) compile_board().play_end(span);
                 // (a failure beside a giant compile, while the program has tries alone left: tried again alone; with none left (the
-                // precompile's or play's had them all), failed, as a failure alone twice is the program's own, and said once)
-                const bool retry = (r != VK_SUCCESS || !made) && beside && r == VK_ERROR_INITIALIZATION_FAILED && alone_left(compile_tag) > 0;
-                if (retry) {
+                // precompile's or play's had them all), failed, as a failure alone twice is the program's own, and said once.
+                // MtlCrash: one not asked of Metal's compiler service, or failed while it could not be reached, is neither: its
+                // dispatches are left out and its next dispatch asks for it again)
+                const bool unreached = (r != VK_SUCCESS || !made) && service_skipped;
+                const bool retry = !unreached && (r != VK_SUCCESS || !made) && beside && r == VK_ERROR_INITIALIZATION_FAILED && alone_left(compile_tag) > 0;
+                if (retry || unreached) {
                     if (made) vkDestroyPipeline(dev.device, made, nullptr);
                 } else if (r != VK_SUCCESS || !made) {
                     static std::atomic<int> told{0};
@@ -17488,6 +17607,10 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                 if (retry) {   // (compute_state stays 1; the want goes when the retry ends)
                     compute_retry_alone(q, r);
                     want.on = false;
+                    return;
+                }
+                if (unreached) {   // (MtlCrash: not done: its next dispatch asks for it again)
+                    q.compute_state.store(0, std::memory_order_release);
                     return;
                 }
                 q.compute_state.store(2, std::memory_order_release);

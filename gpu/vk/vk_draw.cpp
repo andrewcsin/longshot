@@ -1779,16 +1779,24 @@ uint64_t giant_room() {
     static const uint64_t mb = precompile_handoff::giant_room_mb(getenv("RX_VK_GIANT_ROOM_MB"), system_memory_read().physical_mb);
     return mb;
 }
+/// RX_VK_STALE_COMPILE_S (precompile_handoff.h stale_compile_s), read once: a compile in flight this long, unless heavy, keeps
+/// nothing of the precompile's back any more (Board::stale_s, Giants)
+double stale_compile() {
+    static const double s = precompile_handoff::stale_compile_s(getenv("RX_VK_STALE_COMPILE_S"));
+    return s;
+}
 void play_memory_said(bool waits, const SystemMemory& m, double waited_s);
 } // namespace
 /// The compiles play waits for against the precompile's giants behind the game (precompile_handoff.h Board): one board, its giant
 /// size the precompile's (RX_VK_GIANT_WORDS), play's own giant compiles held while the memory pressure is critical (giant_room
-/// not 0). Used under compiler_service alone. Outside the anonymous namespace: vk_main.cpp's Metal archive saver waits on the
-/// same board (mkwvk::compile_board, declared there)
+/// not 0), and a compile in flight past the stale time, unless heavy, keeping nothing of the precompile's back (stale_compile).
+/// Used under compiler_service alone. Outside the anonymous namespace: vk_main.cpp's Metal archive saver waits on the same board
+/// (mkwvk::compile_board, declared there)
 precompile_handoff::Board& compile_board() {
     static precompile_handoff::Board board(precompile_handoff::giant_words(getenv("RX_VK_GIANT_WORDS")));
     static const bool watched = [] {
         if (giant_room()) board.memory(system_memory_read, play_memory_said);
+        board.stale_s(stale_compile());
         return true;
     }();
     (void)watched;
@@ -1932,6 +1940,26 @@ precompile_handoff::Tag graphics_tag(const Program& p) {
         if (!(p.fallback && (st.vk_stage & (VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT))))
             t.words += st.words;
     return t;
+}
+/// (GiantCompile2, precompile_handoff.h heavy_compile) RX_VK_HEAVY_WEIGHT and RX_VK_HEAVY_WORDS, read once; a program's local
+/// memory weight, its stages' largest (noted where the program cache saw their SPIR-V: vk_progcache.cpp note_local_weight); and
+/// whether a compile of it of this many SPIR-V words is a heavy one: the precompile's run alone (Giants), play's keep them from
+/// beginning whatever their age (Board::play_begin)
+uint64_t heavy_weight_min() {
+    static const uint64_t n = precompile_handoff::heavy_weight(getenv("RX_VK_HEAVY_WEIGHT"));
+    return n;
+}
+uint64_t heavy_words_min() {
+    static const uint64_t n = precompile_handoff::heavy_words(getenv("RX_VK_HEAVY_WORDS"));
+    return n;
+}
+uint64_t program_weight(const Program& p) {
+    uint64_t w = 0;
+    for (const Stage& st : p.stages) w = std::max(w, st.local_weight);
+    return w;
+}
+bool heavy_program(const Program& p, uint64_t words) {
+    return precompile_handoff::heavy_compile(program_weight(p), words, heavy_weight_min(), heavy_words_min());
 }
 int64_t steady_ns() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -16101,15 +16129,16 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
             const precompile_handoff::Tag t = tag_of(pre->order[at]);
             if (pre->heavy[pre->order[at]])
                 logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words, local memory weight %llu) deferred: a heavy "
-                     "compile runs alone, once no other compile of the precompile is in flight, and none starts until it ends "
-                     "(RX_VK_HEAVY_WEIGHT, RX_VK_HEAVY_WORDS; %u in flight now; %zu deferred so far)", t.kind,
-                     (unsigned long long)t.key, (unsigned long long)t.variant, t.stage, (unsigned long long)t.words,
-                     (unsigned long long)pre->weight[pre->order[at]], pre->giants->in_flight(), count);
+                     "compile runs alone, once no other compile of the precompile is in flight but ones in flight for %g s or more, "
+                     "none heavy, and none starts until it ends (RX_VK_HEAVY_WEIGHT, RX_VK_HEAVY_WORDS, RX_VK_STALE_COMPILE_S; %u in "
+                     "flight now; %zu deferred so far)", t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage,
+                     (unsigned long long)t.words, (unsigned long long)pre->weight[pre->order[at]], stale_compile(),
+                     pre->giants->in_flight(), count);
             else if (compile_board().wanted())
                 logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words) deferred: play waits for a compile, which goes "
-                     "ahead of every giant not started yet (%u giant compiles in flight); built once it ends (%zu deferred so far)",
-                     t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage, (unsigned long long)t.words,
-                     compile_board().giants(), count);
+                     "ahead of every giant not started yet (%u giant compiles in flight); built once it ends, or has been asked for "
+                     "%g s (RX_VK_STALE_COMPILE_S; %zu deferred so far)", t.kind, (unsigned long long)t.key,
+                     (unsigned long long)t.variant, t.stage, (unsigned long long)t.words, compile_board().giants(), stale_compile(), count);
             else if (compile_board().alone_waiting() || compile_board().alone_running())
                 logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words) deferred: a failed compile is tried again alone, "
                      "with no giant compile beside it (RX_VK_ALONE_TRIES); built once it ends (%zu deferred so far)", t.kind,
@@ -16135,15 +16164,16 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                      pre->giants->limit(), (unsigned long long)pre->giants->words(), count);
         };
         bool in_run = false, alone = false;   // (a run next() gave, until run_left; it is a heavy one's, run alone)
+        size_t run_at = 0;                    // (that run's first item, run_left's)
         for (;;) {
             if (prepare_stopped()) {
                 if (giant) pre->giants->end();
-                if (in_run) pre->giants->run_left(alone);
+                if (in_run) pre->giants->run_left(run_at, alone);
                 return leave();
             }
             if (++i >= run_end) {
                 if (giant) pre->giants->end(), giant = false;
-                if (in_run) pre->giants->run_left(alone), in_run = alone = false;
+                if (in_run) pre->giants->run_left(run_at, alone), in_run = alone = false;
                 if (!pre->behind->go_on()) return;   // (behind the game, more workers than its share: this one stops here)
                 size_t n = 1;
                 // (behind the game: the giants' hold ends once the game has shown its first frames since the hand-off, or after
@@ -16175,13 +16205,22 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                     pre->next++;   // (this worker ran out: the wait counts those, next >= total + threads, claim_below)
                     return leave();
                 }
-                run_end = i + n, in_run = true;
+                run_end = i + n, run_at = i, in_run = true;
                 if (alone) {
                     const precompile_handoff::Tag t = tag_of(pre->order[i]);
-                    logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words, local memory weight %llu): a heavy "
-                         "compile begins alone, nothing else of the precompile in flight (RX_VK_HEAVY_WEIGHT, RX_VK_HEAVY_WORDS)",
-                         t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage, (unsigned long long)t.words,
-                         (unsigned long long)pre->weight[pre->order[i]]);
+                    const precompile_handoff::Giants::Beside b = pre->giants->alone_beside();
+                    if (b.runs || b.wanted || b.giants)
+                        logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words, local memory weight %llu): a heavy "
+                             "compile begins, nothing else of the precompile starting beside it; still in flight, each for %g s or "
+                             "more and none heavy: %zu runs of the precompile's, %u compiles play waits for, %u giant compiles of "
+                             "play's (RX_VK_STALE_COMPILE_S, RX_VK_HEAVY_WEIGHT, RX_VK_HEAVY_WORDS)", t.kind, (unsigned long long)t.key,
+                             (unsigned long long)t.variant, t.stage, (unsigned long long)t.words,
+                             (unsigned long long)pre->weight[pre->order[i]], stale_compile(), b.runs, b.wanted, b.giants);
+                    else
+                        logf("vk: precompile: %s %016llx variant %016llx (%s, %llu SPIR-V words, local memory weight %llu): a heavy "
+                             "compile begins alone, nothing else of the precompile in flight (RX_VK_HEAVY_WEIGHT, RX_VK_HEAVY_WORDS)",
+                             t.kind, (unsigned long long)t.key, (unsigned long long)t.variant, t.stage, (unsigned long long)t.words,
+                             (unsigned long long)pre->weight[pre->order[i]]);
                 }
                 // (behind the game every run, and a giant's before it, below the game's QoS class: Metal serves the game's own
                 // compile requests first. The title waits for the rest, which keep the thread's class)
@@ -16295,17 +16334,13 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         const precompile_handoff::Giants gate(precompile_handoff::giant_compiles(getenv("RX_VK_GIANT_COMPILES")),
                                               precompile_handoff::giant_words(getenv("RX_VK_GIANT_WORDS")), workers);
         // (GiantCompile2: the heavy compiles, run alone: an item's weight its stages' largest, noted where their SPIR-V was seen)
-        const uint64_t heavy_weight = precompile_handoff::heavy_weight(getenv("RX_VK_HEAVY_WEIGHT"));
-        const uint64_t heavy_words = precompile_handoff::heavy_words(getenv("RX_VK_HEAVY_WORDS"));
+        const uint64_t heavy_weight = heavy_weight_min(), heavy_words = heavy_words_min();
         const auto weight_of = [pre, computes_n, fallbacks_n](size_t item) {
             const Program* p = item < computes_n ? pre->computes[item]
                                : item < computes_n + fallbacks_n ? pre->fallbacks[item - computes_n]
                                : program_find(pre->notes[item - computes_n - fallbacks_n]->prog,
                                               pre->notes[item - computes_n - fallbacks_n]->variant);
-            uint64_t w = 0;
-            if (p)
-                for (const Stage& st : p->stages) w = std::max(w, st.local_weight);
-            return w;
+            return p ? program_weight(*p) : 0;
         };
         pre->weight.assign(total, 0), pre->heavy.assign(total, 0);
         for (size_t item = 0; item < total; item++) {
@@ -16335,10 +16370,11 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
              "such items here (RX_VK_GIANT_WORDS)", graphics_n, fallbacks_n, computes_n, slow_n, slow_list.size(),
              slow_list_path().c_str(), pre->giants->limit(), (unsigned long long)pre->giants->words(), pre->giants->cap(), workers,
              giants_n);
-        logf("vk: precompile: %zu heavy compiles, each run alone: it starts once no other compile of the precompile is in flight, and "
-             "none starts until it ends (local memory weight %llu or more, its largest array's access chains times its words, "
-             "RX_VK_HEAVY_WEIGHT; or %llu SPIR-V words or more, RX_VK_HEAVY_WORDS; 0: none)", heavy_n,
-             (unsigned long long)heavy_weight, (unsigned long long)heavy_words);
+        logf("vk: precompile: %zu heavy compiles, each run alone: it starts once no other compile of the precompile is in flight (but "
+             "ones in flight for %g s or more, RX_VK_STALE_COMPILE_S, and never beside a heavy one, play's included), and none starts "
+             "until it ends (local memory weight %llu or more, its largest array's access chains times its words, RX_VK_HEAVY_WEIGHT; "
+             "or %llu SPIR-V words or more, RX_VK_HEAVY_WORDS; 0: none)", heavy_n, stale_compile(), (unsigned long long)heavy_weight,
+             (unsigned long long)heavy_words);
         logf("vk: precompile: behind the game, no giant compile starts until the game has shown %u frames (0: none waits), %g s at "
              "most (RX_VK_GIANT_HOLD_PRESENTS, RX_VK_GIANT_HOLD_S); the workers build %s (RX_VK_COMPILE_QOS)", pre->hold_presents,
              pre->hold_s, pre->qos == precompile_handoff::Qos::Keep ? "at their own QoS class" :
@@ -17161,14 +17197,15 @@ void compute_alone_one(Program& q) {
         alone_pending.erase(&q);
     }
     q.compute_state.store(2, std::memory_order_release);
-    compile_board().unwant();
+    compile_board().unwant(q.key, q.variant);
 }
-/// The want a dispatch's build holds on the board from its push (compiler_service): let go when the build ends, by return or by a
-/// throw (before the job's failed() runs), unless a retry alone has taken it over (compute_alone_one lets it go then)
+/// The want a dispatch's build holds on the board from its push (compiler_service), by its program: let go when the build ends, by
+/// return or by a throw (before the job's failed() runs), unless a retry alone has taken it over (compute_alone_one lets it go then)
 struct BuildWant {
     bool on;
+    uint64_t key, variant;
     ~BuildWant() {
-        if (on) compile_board().unwant();
+        if (on) compile_board().unwant(key, variant);
     }
 };
 /// A dispatch's build that could not make q's pipeline beside a giant compile hands it here (first: what that compile gave): the
@@ -17351,12 +17388,13 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             const VkPipeline cached = on_worker ? VK_NULL_HANDLE : compute_pipeline_cached(plain, true);
             if (on_worker) made_how = std::make_shared<std::atomic<uint8_t>>(0);
             // (longshot, compiler_service: MoltenVK) wanted from here until it is made or given up: the precompile behind the game
-            // starts no giant meanwhile (precompile_handoff.h Board), and one this build could not make beside another giant compile
-            // is tried again alone (compute_retry_alone), its dispatches left out and counted as still compiling until then
+            // starts no giant meanwhile (precompile_handoff.h Board; for the stale time at most, RX_VK_STALE_COMPILE_S, and a heavy
+            // one of play's keeps the precompile's heavy ones back whatever its age), and one this build could not make beside another
+            // giant compile is tried again alone (compute_retry_alone), its dispatches left out and counted as still compiling until then
             const bool board_on = compiler_service_on();
             auto build = [job, on_worker, made_how, board_on] {
                 Program& q = const_cast<Program&>(*job);
-                BuildWant want{board_on};   // (first: every ending lets play's want go, the on_worker returns below too)
+                BuildWant want{board_on, q.key, q.variant};   // (first: every ending lets play's want go, the on_worker returns below too)
                 use_counters.made_how = 0;
                 if (on_worker) {
                     if (!program_cache_complete(q)) {
@@ -17381,7 +17419,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                 VkPipeline made = VK_NULL_HANDLE;
                 const Tagged tagged(compute_tag(q));   // (what a slow compile's line names)
                 precompile_handoff::Board::Span span;
-                if (board_on) span = compile_board().play_begin(compile_tag.words);
+                if (board_on) span = compile_board().play_begin(compile_tag.words, heavy_program(q, compile_tag.words));
                 const VkResult r = cached_compute(&ci, &made);
                 const bool beside = board_on && compile_board().overlapped(span);
                 if (board_on) compile_board().play_end(span);
@@ -17430,7 +17468,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                 };
                 // (first: a dispatch is a pass over the scene (its light, its exposure), left out while it builds; the
                 // mesh fallback's are a model each. Kokiri Forest's first dispatch on a UHD Graphics waited minutes behind them)
-                if (board_on) compile_board().want();
+                if (board_on) compile_board().want(plain.key, plain.variant);
                 if (serial) jobs_push_serial(std::move(build), failed, true);
                 else jobs_push(std::move(build), true, nullptr, failed);
             }

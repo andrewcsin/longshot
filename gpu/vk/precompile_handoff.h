@@ -219,15 +219,31 @@ inline unsigned memory_giant_limit(const SystemMemory& m, uint64_t room_mb, unsi
 /// Whether play's own giant compile waits (Board::play_begin): the system's memory pressure critical. Not at warning: run 19 sat
 /// at warning for 16 minutes at the title, and a dispatch is left out while its compile waits
 inline bool memory_holds_play(const SystemMemory& m) { return m.known && m.level >= 4; }
+/// The steady clock in nanoseconds: what a Board reads its times with (Board::clock: a test's own)
+inline int64_t clock_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+/// RX_VK_STALE_COMPILE_S (GiantStarve, reports/2026-11-15-giant-starve.md): a compile in flight this long, unless it is a heavy
+/// one, keeps no compile of the precompile's from starting any more (Board::stale_s): neither a heavy one, run alone (Giants),
+/// nor a giant behind a compile play waits for. 240 unset, 0: never (every compile in flight counts until it ends). Run 36 left
+/// seven of eight heavy compiles unstarted for its 15-minute hold behind compute 44511d69 (126,010 SPIR-V words), which play's
+/// dispatch began at the load into play and which takes about 15 minutes (889 s in run 25, 965.6 s in run 34). Of the 234 other
+/// compiles but the heavy ones of 10 s or more that ended in runs 32 and 34-36 and I39's eight, half took at most 20.8 s, all
+/// but three at most 182.7 s (3e6fe279 216.1 and 228.3 s), and one 429.8 s
+inline double stale_compile_s(const char* e) { return e && *e ? std::max(0.0, std::strtod(e, nullptr)) : 240.0; }
 
 /// Play's compiles against the precompile's giant compiles (compiler_service: MoltenVK). In starts 17 and 18
 /// (reports/2026-11-14-mac-startup-17.md, -18.md) the precompile went on behind the game with three or four giants in flight for
 /// minutes, and Metal's compiler service ended under 13 and 8 compiles; MoltenVK reports such an end as it reports any failed
 /// compile (VK_ERROR_INITIALIZATION_FAILED, compile_again in vk_draw.cpp), and a compute pipeline that failed where a dispatch
 /// made it was failed for good: its program was never picked again (vk_shader.cpp program_pick). Here:
-/// - a compile play waits for (a dispatch's compute pipeline not made yet) is wanted (want) from when it is asked for until it
-///   ends: while one is, the precompile starts no giant (Giants::share) and tries none of its own alone; play's own compiles never
-///   wait on the giant bound;
+/// - a compile play waits for (a dispatch's compute pipeline not made yet) is wanted (want, by its program) from when it is asked
+///   for until it ends: while one is, the precompile starts no giant (Giants::share) and tries none of its own alone; play's own
+///   compiles never wait on the giant bound;
+/// - a compile play waits for, or a giant compile of play's, in flight for the stale time (stale_s) keeps no giant of the
+///   precompile's from starting any more, nor a heavy one (Giants), unless it is heavy itself (play_keeps_heavy): it has gone
+///   ahead long enough, and one that runs for a quarter of an hour (run 36) would hold them back for all of it. Tries alone keep
+///   their rule: every giant compile in flight and every compile play waits for count, whatever their age (may_go);
 /// - the one place where a failed compile is tried again alone (alone_ask, alone_go; alone_begin): a compile of play's that failed
 ///   while another giant compile was in flight (overlapped; retry_alone), and a giant of the precompile's that failed
 ///   (Giants::solo). One try alone at a time, once no giant compile is in flight, with none beginning beside it; play's tries go
@@ -244,24 +260,63 @@ public:
     explicit Board(uint64_t words = 100000) : words_(words) {}
     uint64_t words() const { return words_; }
     bool giant(uint64_t w) const { return w > words_; }
-    /// A compile play waits for, from when it is asked for (queued) until it ends or is given up
-    void want() {
+    /// The stale time (stale_compile_s, RX_VK_STALE_COMPILE_S), 0 as made: never stale. And the clock the board reads its times
+    /// with (clock_ns), which a test gives its own; the precompile's runs are timed with it too (Giants)
+    using Clock = int64_t (*)();
+    void stale_s(double s) {
         std::lock_guard lk(mu_);
-        wanted_++;
+        stale_ns_ = (int64_t)(s * 1e9);
     }
-    void unwant() {
+    void clock(Clock c) {
         std::lock_guard lk(mu_);
-        if (wanted_) wanted_--;
+        clock_ = c;
+    }
+    int64_t now() const {
+        std::lock_guard lk(mu_);
+        return clock_();
+    }
+    /// Whether a compile in flight since then is stale at now: in flight the stale time or longer
+    bool stale(int64_t since, int64_t now) const {
+        std::lock_guard lk(mu_);
+        return stale_locked(since, now);
+    }
+    /// A compile play waits for (its program's key and variant), from when it is asked for (queued) until it ends or is given up
+    void want(uint64_t key, uint64_t variant) {
+        std::lock_guard lk(mu_);
+        wants_.emplace(std::make_pair(key, variant), clock_());
+    }
+    void unwant(uint64_t key, uint64_t variant) {
+        std::lock_guard lk(mu_);
+        if (const auto it = wants_.find({key, variant}); it != wants_.end()) wants_.erase(it);
         cv_.notify_all();
     }
+    /// The compiles play waits for that hold the precompile's giants back: those asked for less than the stale time ago
     unsigned wanted() const {
         std::lock_guard lk(mu_);
-        return wanted_;
+        return wanted_locked(clock_());
     }
-    /// Whether the precompile is to start no giant compile now: play wants one, or a try alone is queued or runs
+    /// Whether the precompile is to start no giant compile now: play wants one (wanted), or a try alone is queued or runs
     bool holds() const {
         std::lock_guard lk(mu_);
-        return wanted_ || !queue_.empty() || alone_running_;
+        return wanted_locked(clock_()) || !queue_.empty() || alone_running_;
+    }
+    /// Whether one of play's giant compiles in flight keeps a heavy compile of the precompile's from beginning: a heavy one,
+    /// whatever its age, or one begun less than the stale time ago
+    bool play_keeps_heavy() const {
+        std::lock_guard lk(mu_);
+        const int64_t now = clock_();
+        for (const auto& [id, f] : plays_)
+            if (f.heavy || !stale_locked(f.since, now)) return true;
+        return false;
+    }
+    /// Play's compiles in flight, whatever their age: those it waits for (want), and its giant ones (play_begin)
+    unsigned play_wants() const {
+        std::lock_guard lk(mu_);
+        return (unsigned)wants_.size();
+    }
+    unsigned play_giants() const {
+        std::lock_guard lk(mu_);
+        return (unsigned)plays_.size();
     }
     /// A giant compile in flight: the precompile's (Giants, while it shares this board) or play's (play_begin)
     void giant_begin() {
@@ -282,6 +337,8 @@ public:
         uint64_t begun = 0;     // (giant compiles begun before it)
         unsigned in_flight = 0; // (giant compiles in flight as it began)
         bool giant = false;     // (it is one: counted in flight until play_end)
+        bool heavy = false;     // (it is a heavy one: play_keeps_heavy whatever its age)
+        uint64_t id = 0;        // (its place among play's giant compiles in flight)
         double memory_wait_s = 0;   // (how long it waited for the memory pressure to leave critical: memory_wait)
     };
     /// (compiler_service on macOS) The system's memory for play's giant compiles: read() gives it now; said(waits, m, waited_s)
@@ -292,20 +349,26 @@ public:
         std::lock_guard lk(mu_);
         read_ = std::move(read), said_ = std::move(said), poll_ms_ = poll_ms ? poll_ms : 1;
     }
-    /// One of play's compiles of this many SPIR-V words begins: a giant one waits while the memory pressure is critical, and while
-    /// a try alone runs; then it counts in flight
-    Span play_begin(uint64_t w) {
+    /// One of play's compiles of this many SPIR-V words begins (heavy: a heavy one, precompile_handoff heavy_compile; it counts as
+    /// a giant one whatever its size): a giant one waits while the memory pressure is critical, and while a try alone runs; then it
+    /// counts in flight, from now
+    Span play_begin(uint64_t w, bool heavy = false) {
         Span s;
-        s.giant = giant(w);
+        s.giant = giant(w) || heavy, s.heavy = heavy;
         if (s.giant) s.memory_wait_s = memory_wait();
         std::unique_lock lk(mu_);
         if (s.giant) cv_.wait(lk, [this] { return !alone_running_; });
         s.begun = begun_, s.in_flight = giants_;
-        if (s.giant) giants_++, begun_++;
+        if (s.giant) giants_++, begun_++, s.id = ++spans_, plays_[s.id] = Flight{clock_(), heavy};
         return s;
     }
     void play_end(const Span& s) {
-        if (s.giant) giant_end();
+        if (!s.giant) return;
+        {
+            std::lock_guard lk(mu_);
+            plays_.erase(s.id);
+        }
+        giant_end();
     }
     /// Whether another giant compile was in flight at any time during the one the span began (before its play_end): one in flight
     /// as it began, or one begun since
@@ -399,14 +462,24 @@ private:
         unsigned had = 0;   // (tries alone it has had)
         bool told = false;  // (alone_used_up said so)
     };
+    struct Flight {
+        int64_t since = 0;   // (when it began, by clock_)
+        bool heavy = false;
+    };
+    bool stale_locked(int64_t since, int64_t now) const { return stale_ns_ > 0 && now - since >= stale_ns_; }   // (under mu_)
+    unsigned wanted_locked(int64_t now) const {   // (under mu_)
+        unsigned n = 0;
+        for (const auto& [program, since] : wants_) n += !stale_locked(since, now);
+        return n;
+    }
     void queue_locked(size_t ticket, bool play) {   // (under mu_)
         auto at = queue_.end();
         if (play) at = std::find_if(queue_.begin(), queue_.end(), [](const Queued& q) { return !q.play; });
         queue_.insert(at, Queued{ticket, play});
     }
-    bool may_go(size_t ticket) const {   // (under mu_)
+    bool may_go(size_t ticket) const {   // (under mu_; every giant compile in flight and every want, whatever their age)
         return !giants_ && !alone_running_ && !queue_.empty() && queue_.front().ticket == ticket &&
-               (queue_.front().play || !wanted_);
+               (queue_.front().play || wants_.empty());
     }
     void go_locked() {   // (under mu_, may_go)
         queue_.pop_front();
@@ -438,7 +511,12 @@ private:
     mutable std::mutex mu_;
     std::condition_variable cv_;
     const uint64_t words_;
-    unsigned wanted_ = 0, giants_ = 0;
+    unsigned giants_ = 0;
+    std::multimap<std::pair<uint64_t, uint64_t>, int64_t> wants_;   // (the compiles play waits for, by program: since when)
+    std::map<uint64_t, Flight> plays_;   // (play's giant compiles in flight, by Span::id)
+    uint64_t spans_ = 0;
+    Clock clock_ = clock_ns;
+    int64_t stale_ns_ = 0;   // (stale_s; 0: never stale)
     bool alone_running_ = false;
     uint64_t begun_ = 0;
     std::deque<Queued> queue_;
@@ -498,7 +576,12 @@ struct MemoryTurn {
 /// in one instance; reports/2026-11-15-giant-compile-2.md) run alone: one starts only once no run of the precompile is in flight
 /// (every run a worker takes counts until run_left), and nothing else starts while it runs. One claimed while others run waits in
 /// its own queue; while the hold, play or memory keep it back the other runs go on, and once only the runs in flight do, no worker
-/// takes anything new, so they drain and it starts. The workers wait (Got::Wait) meanwhile, and leave only when nothing is queued
+/// takes anything new, so they drain and it starts. The workers wait (Got::Wait) meanwhile, and leave only when nothing is queued.
+/// A compile in flight for the stale time (Board::stale_s, RX_VK_STALE_COMPILE_S; reports/2026-11-15-giant-starve.md) no longer
+/// keeps it back, nor play's want of it the other giants: a run of the precompile's (timed from when next() gave it), play's giant
+/// compile or a compile play waits for (Board). Never a heavy one: one heavy compile never begins beside another, play's
+/// included, whatever its age (Board::play_keeps_heavy; the precompile's own run alone, alone_running_), nor while memory or the
+/// hold keep it back; one that began beside stale compiles says so (alone_beside)
 class Giants {
 public:
     Giants(unsigned cap, uint64_t words, unsigned workers) : cap_(cap), words_(words), limit_(limit_for(cap, workers)) {}
@@ -579,8 +662,8 @@ public:
     /// (claim_below); words_of(at): the SPIR-V words of the run at at; heavy_of(at): whether it is a heavy compile's;
     /// deferred(at, count): once for each run deferred, count being how many have been so far. Run: the run in *at and *n, *held
     /// when it is a giant's (one of the limit's places, until end()), *alone when it is a heavy one run alone (until run_left);
-    /// every Run counts in flight until run_left. Wait: nothing to take now (a heavy one waits for the runs in flight or runs, or
-    /// a giant is deferred with no place free: ask again shortly); None: nothing left
+    /// every Run counts in flight until run_left(*at), from now. Wait: nothing to take now (a heavy one waits for the runs in
+    /// flight or runs, or a giant is deferred with no place free: ask again shortly); None: nothing left
     template <class Claim, class WordsOf, class HeavyOf, class Deferred>
     Got next(Claim&& claim, size_t total, WordsOf&& words_of, HeavyOf&& heavy_of, Deferred&& deferred, size_t* at, size_t* n,
              bool* held, bool* alone) {
@@ -589,10 +672,10 @@ public:
             std::lock_guard lk(mu_);
             if (alone_running_) return Got::Wait;
             if (!heavy_.empty() && heavy_ready()) {
-                if (busy_ || running_) return Got::Wait;   // (the runs in flight drain: nothing new is taken)
+                if (fresh_run(false)) return Got::Wait;   // (the runs in flight drain, or go stale: nothing new is taken)
                 *at = heavy_.front().first, *n = heavy_.front().second;
                 heavy_.pop_front();
-                begin_alone_locked();
+                begin_alone_locked(*at);
                 *held = *alone = true;
                 return Got::Run;
             }
@@ -600,7 +683,7 @@ public:
                 *at = deferred_.front().first, *n = deferred_.front().second;
                 deferred_.pop_front();
                 begin_locked();
-                busy_++;
+                run_begin(*at, true);
                 *held = true;
                 return Got::Run;
             }
@@ -618,7 +701,7 @@ public:
                 {
                     std::lock_guard lk(mu_);
                     if (heavy_.empty() && heavy_may_start()) {
-                        begin_alone_locked();
+                        begin_alone_locked(i);
                         *at = i, *n = take, *held = *alone = true;
                         return Got::Run;
                     }
@@ -632,7 +715,7 @@ public:
             }
             if (!giant(words_of(i))) {
                 std::lock_guard lk(mu_);
-                busy_++;
+                run_begin(i, false);
                 *at = i, *n = take;
                 return Got::Run;
             }
@@ -641,7 +724,7 @@ public:
                 std::lock_guard lk(mu_);
                 if (!held_back() && may_start()) {
                     begin_locked();
-                    busy_++;
+                    run_begin(i, true);
                     *at = i, *n = take, *held = true;
                     return Got::Run;
                 }
@@ -657,10 +740,11 @@ public:
         bool alone = false;
         return next(claim, total, words_of, [](size_t) { return false; }, deferred, at, n, held, &alone);
     }
-    /// A run next() gave is done (or left), after end() for a giant's: no longer in flight; a heavy one's (alone) lets the others go
-    void run_left(bool alone) {
+    /// The run next() gave at at is done (or left), after end() for a giant's: no longer in flight; a heavy one's (alone) lets the
+    /// others go
+    void run_left(size_t at, bool alone) {
         std::lock_guard lk(mu_);
-        if (busy_) busy_--;
+        runs_.erase(at);
         if (alone) alone_running_ = false;
     }
     /// A heavy compile runs alone now; one waits for the runs in flight to drain; runs in flight; heavy compiles run alone so far
@@ -674,11 +758,21 @@ public:
     }
     unsigned in_flight() const {
         std::lock_guard lk(mu_);
-        return busy_;
+        return (unsigned)runs_.size();
     }
     size_t alone_runs() const {
         std::lock_guard lk(mu_);
         return alone_runs_;
+    }
+    /// What the last heavy compile to begin began beside, each in flight for the stale time or longer and none heavy: the
+    /// precompile's other runs, play's compiles it waits for, and play's giant compiles (all 0: it began alone)
+    struct Beside {
+        size_t runs = 0;
+        unsigned wanted = 0, giants = 0;
+    };
+    Beside alone_beside() const {
+        std::lock_guard lk(mu_);
+        return beside_;
     }
     /// A giant's run done (or left): its place free
     void end() {
@@ -750,16 +844,35 @@ private:
     /// (under mu_) A giant may start: no hold, a place free and memory letting it (memory_lets); a try alone queued or running
     /// holds it back too (held_back)
     bool may_start() { return !held_ && running_ < limit_ && memory_lets(true); }
-    /// (under mu_) A heavy compile may start alone: no run of the precompile in flight, and ready (heavy_ready)
-    bool heavy_may_start() { return !busy_ && !running_ && heavy_ready(); }
-    /// (under mu_) Whether a heavy compile would start but for the runs in flight: no hold, no giant of play's in flight, play waiting
-    /// for no compile and no try alone queued or running (held_back), and memory letting a first giant start. Only then do the runs
-    /// in flight drain for it; until then the others go on
-    bool heavy_ready() { return !held_ && !held_back() && (!board_ || board_->giants() == 0) && memory_lets(false); }
-    void begin_alone_locked() {
+    /// (under mu_) A heavy compile may start alone: no run of the precompile in flight but stale ones (fresh_run), and ready
+    /// (heavy_ready)
+    bool heavy_may_start() { return !fresh_run(false) && heavy_ready(); }
+    /// (under mu_) Whether a heavy compile would start but for the runs in flight: no hold, no heavy compile of play's in flight
+    /// and no giant one begun less than the stale time ago (Board::play_keeps_heavy), no giant run of the precompile's given less
+    /// than the stale time ago, play waiting for no compile asked for less than the stale time ago and no try alone queued or
+    /// running (held_back), and memory letting a first giant start. Only then do the runs in flight drain for it; until then the
+    /// others go on
+    bool heavy_ready() {
+        return !held_ && !held_back() && !(board_ && board_->play_keeps_heavy()) && !fresh_run(true) && memory_lets(false);
+    }
+    void begin_alone_locked(size_t at) {
+        const bool shared = board_ != nullptr;
+        beside_ = Beside{runs_.size(), shared ? board_->play_wants() : 0u, shared ? board_->play_giants() : 0u};
         begin_locked();
-        busy_++, alone_runs_++;
+        run_begin(at, true);
+        alone_runs_++;
         alone_running_ = true;
+    }
+    /// (under mu_) A run in flight from now, until run_left(at); whether a giant's
+    void run_begin(size_t at, bool giant) { runs_[at] = Run{slot().now(), giant}; }
+    /// (under mu_) Whether a run of the precompile's in flight (a giant's, with giants) was given less than the stale time ago
+    bool fresh_run(bool giants) {
+        if (runs_.empty()) return false;
+        const Board& b = slot();
+        const int64_t now = b.now();
+        for (const auto& [at, r] : runs_)
+            if ((!giants || r.giant) && !b.stale(r.since, now)) return true;
+        return false;
     }
     /// (under mu_) Behind the game with memory (memory): whether it lets a giant start (the first one whatever is available, unless
     /// the pressure is critical: memory_lets_first_giant), its pause and its resume said once each; with limit, also no more in
@@ -812,7 +925,12 @@ private:
     std::deque<std::pair<size_t, size_t>> deferred_;
     std::deque<std::pair<size_t, size_t>> heavy_;   // (heavy runs waiting to run alone, in the order claimed)
     size_t ever_ = 0, solos_ = 0, alone_runs_ = 0;
-    unsigned busy_ = 0;            // (runs next() gave, not yet left: run_left)
+    struct Run {
+        int64_t since = 0;   // (when next() gave it, by the board's clock)
+        bool giant = false;
+    };
+    std::map<size_t, Run> runs_;   // (runs next() gave, not yet left (run_left), by their first item)
+    Beside beside_;                // (alone_beside)
     bool alone_running_ = false;   // (a heavy run alone in flight)
     Board own_;
     Board* board_ = nullptr;

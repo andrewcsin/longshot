@@ -868,7 +868,7 @@ uint64_t chain_memory() { return fsr3::memory(); }   // (its internal images, fo
 // The vendored passes are already compiled with HDR_COLOR_INPUT=1. Only PsychoV35 opts into
 // the chain's linear HDR preparation/output; keep Vanilla's existing perceptual path unchanged.
 bool chain_hdr() {
-    static const bool enabled = env_switch("RX_VK_PSYCHOV35_DLSS") == 1;
+    static const bool enabled = upscaler_rows::psychov35_compatibility(env_switch("RX_VK_PSYCHOV35_DLSS"));
     return enabled && scene_tonemap_on();
 }
 // (fsr_depth: its passes are built with FFX_FSR3UPSCALER_OPTION_INVERTED_DEPTH, scripts/fsr3_shaders.py; retry: an

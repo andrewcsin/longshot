@@ -163,8 +163,8 @@ late), which is how the ranges worth a rule are found on a PC.
 
 Native HDR PsychoV35 automatically enables the compatible RGBA16F scene path for DLSS/DLAA, AMD FSR 4 (and its Native AA), and FSR 3.1 on the shared chain.
 `RX_VK_PSYCHOV35_DLSS=0` disables that route for troubleshooting; unset, empty or nonzero enables it. The value is read
-once per process, so restart after changing `longshot_env.txt`. The existing flag name is retained for compatibility
-with Native HDR and PsychoV35. The successful upscale supplies NVIDIA frame generation with depth, camera and actor
+once per process, so restart after changing `longshot_env.txt`. The existing flag name is retained for existing
+configurations. The successful upscale supplies NVIDIA frame generation with depth, camera and actor
 motion as usual. It requires the engine's native-HDR context: DLSS's HDR feature (`RX_VK_DLSS_HDR=0` prevents this
 path), FSR 4's HDR context (`RX_VK_FSR4_HDR=0` prevents it), or FSR 3.1's already-HDR-capable passes. FSR 3.1 keeps
 Vanilla's existing colour path; its linear HDR path is limited to Native PsychoV35. Its legacy own-input route

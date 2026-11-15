@@ -1,4 +1,4 @@
-"""Execute both production admission gates with unset/empty/0/1 switches in separate processes."""
+"""Execute both admission gates and FSR's HDR callback with real environment values in separate processes."""
 import argparse
 import os
 from pathlib import Path
@@ -26,6 +26,7 @@ def main():
     a = p.parse_args()
     temporal = (a.source/'gpu/vk/vk_temporal.cpp').read_text(encoding='utf-8')
     independent = (a.source/'gpu/vk/vk_fsr3_inputs.cpp').read_text(encoding='utf-8')
+    fsr = (a.source/'gpu/vk/vk_fsr3.cpp').read_text(encoding='utf-8')
     menu = (a.source/'gpu/vk/vk_menu.cpp').read_text(encoding='utf-8')
     code = r'''
 #include <cassert>
@@ -44,6 +45,7 @@ bool temporal_off(){return mode==ur::OFF;}
 int env_switch(const char* name){const char* s=std::getenv(name);return s && *s?std::atoi(s):-1;}
 namespace fsr3fi {int frames_wanted(){return fg;}}
 /* TONE */
+/* HDR_CALLBACK */
 /* TEMPORAL */
 namespace independent {
 /* INDEPENDENT */
@@ -53,6 +55,7 @@ int main(int argc,char**){
  for(int display:{0,1})for(int hdr:{0,1,2})for(int tone:{0,1}){
   dev.hdr=display;opts.hdr=hdr;opts.hdr_tonemap=tone;
   const bool psycho=display && hdr==2 && tone==1;
+  assert(chain_hdr()==(enabled && psycho));
   for(mode=0;mode<ur::kUpscalers;++mode)for(int in:{0,44,97,122})for(int out:{0,44,97,122}){
    const bool rgba=psycho && (mode==ur::OFF || (enabled && ur::takes_psychov35(mode)));
    assert(temporal_scene_format(in)==(in==122 || (rgba && in==97)));
@@ -68,6 +71,7 @@ int main(int argc,char**){
 }
 '''
     code = code.replace('/* TONE */', function(menu, 'bool scene_tonemap_on('))
+    code = code.replace('/* HDR_CALLBACK */', function(fsr, 'bool chain_hdr('))
     code = code.replace('/* TEMPORAL */', '\n'.join(function(temporal, s) for s in
                         ['bool temporal_scene_format(', 'bool temporal_colour_pair(']))
     code = code.replace('/* INDEPENDENT */', '\n'.join(function(independent, s) for s in
@@ -83,7 +87,7 @@ int main(int argc,char**){
             if value is not None:
                 env['RX_VK_PSYCHOV35_DLSS'] = value
             subprocess.run([str(exe), *(['enabled'] if value!='0' else [])], env=env, check=True)
-    print('PsychoV35 default: both real gates, real Native HDR selection, unset/empty/0/1/2, formats and 2x limits pass')
+    print('PsychoV35 default: both gates, FSR HDR callback, Native HDR selection, unset/empty/0/1/2, formats and 2x limits pass')
 
 
 if __name__ == '__main__':

@@ -16,6 +16,8 @@ const MkwVkHost* host = nullptr;
 Device dev{}; // No physical device: hide hardware-specific Debug actions in this UI-only fixture.
 void logf(const char*, ...) {}
 std::vector<std::string> gpu_device_names;
+std::vector<gpu_choice::Card> gpu_device_cards;
+std::string options_path() { std::abort(); } // Capture never reads or writes player settings.
 bool dlss_built() { return false; }
 DlssWhy dlss_why() { return DLSS_NOT_BUILT; }
 int dlss_fg_skip(unsigned* most) { if (most) *most = 0; return FG_SKIP_NOT_BUILT; }

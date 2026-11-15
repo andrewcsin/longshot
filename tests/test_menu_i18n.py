@@ -73,6 +73,18 @@ class MenuI18nTests(unittest.TestCase):
             for name, hint in hints.items():
                 self.assertTrue(hint in keys, "%s: missing current %s hint" % (table, name))
 
+    def test_speaker_layout_texts_are_translated(self):
+        texts = ("Speaker layout",
+                 "5.1 when the selected/default output has 5.1 or more speakers at startup, else stereo.")
+        for text in texts:
+            self.assertIn(text, self.menu)
+        for table, pairs in self.tables.items():
+            translated = dict(pairs)
+            for text in texts:
+                with self.subTest(table=table, text=text):
+                    self.assertIn(text, translated)
+                    self.assertNotEqual(translated[text], text)
+
     def test_custom_output_texts_are_translated(self):
         texts = (
             "Custom output size",

@@ -62,6 +62,12 @@ extern char** environ;
 #endif
 #if defined(__APPLE__)
 #include "metal_cache.h"
+#include "metal_archive.h"
+#include "precompile_handoff.h"   // (the compile board: the giant compiles in flight, which the archives' saver waits for)
+namespace mkwvk {
+precompile_handoff::Board& compile_board();   // (vk_draw.cpp)
+extern int64_t presents_now;                  // (vk_replay.cpp: the game's presents so far)
+}
 #endif
 
 namespace vkx {
@@ -76,6 +82,14 @@ VKX_DEVICE3(VKX_DEFINE)
 static PFN_vkGetInstanceProcAddr get_instance_proc;
 #if defined(__APPLE__)
 static metal_cache::Asked metal_cache_asked;   // (RX_VK_METAL_CACHE_DIR: asked before the library, checked after the device)
+// (RX_VK_METAL_ARCHIVE_DIR: begun after the device, closed with the window; never destroyed, because a pipeline's job may still run
+// on its own thread while the process exits)
+static metal_archive::Archives& metal_archives = *new metal_archive::Archives;
+// (what the archives wait on: their saver while a giant compile is in flight or the game is in play; their adds from the game's
+// first frame on, when pipelines are only looked up)
+static const metal_archive::Gate metal_archive_gate{
+    [] { return mkwvk::compile_board().giants(); },
+    [] { return __atomic_load_n(&mkwvk::presents_now, __ATOMIC_RELAXED) > 0; }};
 #endif
 
 bool load_global() {
@@ -2391,6 +2405,9 @@ void mkwvk_close_asked(void) {
     import_stats_log("close");        // (guest-memory imports made, refused by the driver, held after a refusal: vk_memory.cpp)
     fsr4_close();             // (AMD FSR 4's tuned layers: their background builds stopped first, what they made then saved below)
     pipeline_cache_close();   // (in play: the pipelines made since the last save, kept for the next start)
+#if defined(__APPLE__)
+    vkx::metal_archives.close();   // (this start's binary archives saved: the next start makes their pipelines without a compile)
+#endif
     if (prep_running.load() && !prepare_stopped()) {
         logf("vk: the window was closed while the shaders were prepared: stopping, what is done is kept");
         prepare_stop();
@@ -2501,6 +2518,8 @@ static const MkwVkRenderer* init_body(const MkwVkHost* h) {
     }
 #if defined(__APPLE__)
     metal_cache::check(vkx::metal_cache_asked, mkwvk::logf);   // (Metal has fixed its shader cache's folder by now: did it take ours?)
+    // (before any pipeline: MoltenVK's are kept in binary archives)
+    metal_archive::begin(vkx::metal_archives, mkwvk::logf, vkx::metal_archive_gate);
     logf("vk: the renderer's threads start with %zu MiB of stack (thread_stack.h; a macOS thread's own is 512 KiB)",
          thread_stack::kBytes >> 20);
 #endif

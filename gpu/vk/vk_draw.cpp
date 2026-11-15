@@ -1771,12 +1771,15 @@ static nvidia_cache_limit::Limit nvidia_limit() {
 // ---- (longshot, dev.policy.compiler_service: MoltenVK) Metal's compiler service: slow compiles named, a failed one tried once more
 // (precompile_handoff.h) ----
 bool compiler_service_on() { return dev.policy.compiler_service; }
+} // namespace
 /// The compiles play waits for against the precompile's giants behind the game (precompile_handoff.h Board): one board, its giant
-/// size the precompile's (RX_VK_GIANT_WORDS). Used under compiler_service alone
+/// size the precompile's (RX_VK_GIANT_WORDS). Used under compiler_service alone. Outside the anonymous namespace: vk_main.cpp's
+/// Metal archive saver waits on the same board (mkwvk::compile_board, declared there)
 precompile_handoff::Board& compile_board() {
     static precompile_handoff::Board board(precompile_handoff::giant_words(getenv("RX_VK_GIANT_WORDS")));
     return board;
 }
+namespace {
 /// RX_VK_ALONE_TRIES (precompile_handoff.h alone_tries): how many tries alone a program has in all, in compile_board()'s one place
 /// for them, a giant of the precompile's (behind_worker's compute_alone) and a dispatch's build (compute_retry_alone) together; 2
 /// unset, 0 none

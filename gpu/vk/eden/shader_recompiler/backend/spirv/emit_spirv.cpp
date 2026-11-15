@@ -165,10 +165,22 @@ void Traverse(EmitContext& ctx, IR::Program& program) {
                 if (!probed && inst.GetOpcode() != IR::Opcode::Phi) {   // (after the phis: they must lead the block)
                     probed = true;
                     const u32 at{128U + std::min<u32>(block_index(node.data.block), 4000U)};
-                    const Id counter{ctx.OpAccessChain(ctx.storage_types.U32.element, ctx.probe_log, ctx.u32_zero_value,
-                                                       ctx.Const(at))};
-                    ctx.OpAtomicIAdd(ctx.U32[1], counter, ctx.Const(static_cast<u32>(spv::Scope::Device)), ctx.u32_zero_value,
-                                     ctx.Const(1U));
+                    if (ctx.profile.emulate_null_descriptors) {   // (longshot, NullShader: the log may be a 1-byte dummy: guarded)
+                        ctx.SegmentedStorageCall(
+                            static_cast<u32>(ctx.probe_log_index), ctx.storage_types.U32, &StorageDefinitions::U32, "atomic_iadd",
+                            ctx.U32[1], ctx.Const(at), {{ctx.U32[1], ctx.Const(1U)}},
+                            [](EmitContext& c, const EmitContext::SegPiece& piece, std::span<const Id> params) {
+                                const Id pointer{c.OpAccessChain(c.storage_types.U32.element, piece.pointer, c.u32_zero_value,
+                                                                 piece.index)};
+                                return c.OpAtomicIAdd(c.U32[1], pointer, c.Const(static_cast<u32>(spv::Scope::Device)),
+                                                      c.u32_zero_value, params[0]);
+                            });
+                    } else {
+                        const Id counter{ctx.OpAccessChain(ctx.storage_types.U32.element, ctx.probe_log, ctx.u32_zero_value,
+                                                           ctx.Const(at))};
+                        ctx.OpAtomicIAdd(ctx.U32[1], counter, ctx.Const(static_cast<u32>(spv::Scope::Device)), ctx.u32_zero_value,
+                                         ctx.Const(1U));
+                    }
                 }
                 if (ctx.wmma16_fused.active) {
                     if (ctx.wmma16_fused.skip_insts.contains(&inst)) continue;

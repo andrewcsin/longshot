@@ -88,21 +88,24 @@ Id SegmentedAtomic(EmitContext& ctx, const IR::Value& binding, const IR::Value& 
         });
 }
 
-// (longshot) the same for an operation through one of the compare-exchange loop functions (CasLoop), on the piece's block and the
-// index in it. (MslArrayPtr) The loop is written out in the piece (CasLoopHere), not called with the piece: a piece is an element of
-// a storage buffer array, which SPIRV-Cross's MSL cannot pass to a function (reports/2026-11-14-msl-arrayptr.md)
+// (longshot) the same for an operation through one of the compare-exchange loop functions (CasLoop), which take the index and
+// the buffer: the piece's block and the index in it. (MslArrayPtr) A descriptor bound as pieces has the loop written out in its
+// piece instead (CasLoopHere): a piece is an element of a storage buffer array, which SPIRV-Cross's MSL cannot pass to a function
+// (reports/2026-11-14-msl-arrayptr.md). One bound whole (NullShader's guarded helper) still passes its block
 Id SegmentedCasLoop(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset, std::string_view op, Id type,
                     Id value, Id function) {
+    const bool here{ctx.IsSegmentedStorage(binding)};
     return ctx.SegmentedStorageCall(
         binding.U32(), ctx.storage_types.U32, &StorageDefinitions::U32, op, type, StorageIndex(ctx, offset, sizeof(u32)),
-        {{type, value}}, [type, function](EmitContext& c, const EmitContext::SegPiece& piece, std::span<const Id> params) {
-            return c.CasLoopHere(function, type, params[0], piece.pointer, piece.index);
-        }, true);
+        {{type, value}}, [type, function, here](EmitContext& c, const EmitContext::SegPiece& piece, std::span<const Id> params) {
+            return here ? c.CasLoopHere(function, type, params[0], piece.pointer, piece.index)
+                        : c.OpFunctionCall(type, function, piece.index, params[0], piece.pointer);
+        }, here);
 }
 
 Id StorageAtomicU32(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset, Id value,
                     Id (Sirit::Module::*atomic_func)(Id, Id, Id, Id, Id)) {
-    if (ctx.IsSegmentedStorage(binding)) {
+    if (ctx.StorageThroughHelper(binding)) {   // (longshot: bound as pieces; NullShader: or guarded)
         return SegmentedAtomic(ctx, binding, offset, ctx.storage_types.U32, &StorageDefinitions::U32, sizeof(u32),
                                fmt::format("atomic_{}", EmitContext::AtomicOpName(atomic_func)), ctx.U32[1],
                                {{ctx.U32[1], value}}, [atomic_func](EmitContext& c, Id pointer, std::span<const Id> params) {
@@ -125,7 +128,7 @@ Id StorageAtomicU64(EmitContext& ctx, const IR::Value& binding, const IR::Value&
     }
 
     if (ctx.profile.support_int64_atomics) {
-        if (ctx.IsSegmentedStorage(binding)) {
+        if (ctx.StorageThroughHelper(binding)) {
             return SegmentedAtomic(ctx, binding, offset, ctx.storage_types.U64, &StorageDefinitions::U64, sizeof(u64),
                                    fmt::format("atomic64_{}", EmitContext::AtomicOpName(atomic_func)), ctx.U64,
                                    {{ctx.U64, value}}, [atomic_func](EmitContext& c, Id pointer, std::span<const Id> params) {
@@ -145,7 +148,7 @@ Id StorageAtomicU64(EmitContext& ctx, const IR::Value& binding, const IR::Value&
         c.OpStore(pointer, c.OpBitcast(c.U32[2], result));
         return original_value;
     }};
-    if (ctx.IsSegmentedStorage(binding)) {
+    if (ctx.StorageThroughHelper(binding)) {
         return SegmentedAtomic(ctx, binding, offset, ctx.storage_types.U32x2, &StorageDefinitions::U32x2, sizeof(u32[2]),
                                fmt::format("nonatomic64_{}", NonAtomicName(non_atomic_func)), ctx.U64, {{ctx.U64, value}},
                                [fallback](EmitContext& c, Id pointer, std::span<const Id> params) {
@@ -171,7 +174,7 @@ Id StorageAtomicU32x2(EmitContext& ctx, const IR::Value& binding, const IR::Valu
         c.OpStore(pointer, result);
         return original_value;
     }};
-    if (ctx.IsSegmentedStorage(binding)) {
+    if (ctx.StorageThroughHelper(binding)) {
         return SegmentedAtomic(ctx, binding, offset, ctx.storage_types.U32x2, &StorageDefinitions::U32x2, sizeof(u32[2]),
                                fmt::format("nonatomic32x2_{}", NonAtomicName(non_atomic_func)), ctx.U32[2],
                                {{ctx.U32[2], value}}, [fallback](EmitContext& c, Id pointer, std::span<const Id> params) {
@@ -291,7 +294,7 @@ Id EmitStorageAtomicUMax32(EmitContext& ctx, const IR::Value& binding, const IR:
 
 Id EmitStorageAtomicInc32(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
                           Id value) {
-    if (ctx.IsSegmentedStorage(binding)) {   // (longshot: bound as pieces)
+    if (ctx.StorageThroughHelper(binding)) {   // (longshot: bound as pieces; NullShader: or guarded)
         return SegmentedCasLoop(ctx, binding, offset, "inc_cas", ctx.U32[1], value, ctx.increment_cas_ssbo);
     }
     const Id ssbo{ctx.ssbos[binding.U32()].U32};
@@ -301,7 +304,7 @@ Id EmitStorageAtomicInc32(EmitContext& ctx, const IR::Value& binding, const IR::
 
 Id EmitStorageAtomicDec32(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
                           Id value) {
-    if (ctx.IsSegmentedStorage(binding)) {   // (longshot: bound as pieces)
+    if (ctx.StorageThroughHelper(binding)) {   // (longshot: bound as pieces; NullShader: or guarded)
         return SegmentedCasLoop(ctx, binding, offset, "dec_cas", ctx.U32[1], value, ctx.decrement_cas_ssbo);
     }
     const Id ssbo{ctx.ssbos[binding.U32()].U32};
@@ -331,7 +334,7 @@ Id EmitStorageAtomicExchange32(EmitContext& ctx, const IR::Value& binding, const
 
 Id EmitStorageAtomicCompareExchange32(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
                                       Id comparator, Id value) {   // (longshot: ATOMG.CAS)
-    if (ctx.IsSegmentedStorage(binding)) {   // (longshot: bound as pieces)
+    if (ctx.StorageThroughHelper(binding)) {   // (longshot: bound as pieces; NullShader: or guarded)
         return SegmentedAtomic(ctx, binding, offset, ctx.storage_types.U32, &StorageDefinitions::U32, sizeof(u32), "cas",
                                ctx.U32[1], {{ctx.U32[1], comparator}, {ctx.U32[1], value}},
                                [](EmitContext& c, Id pointer, std::span<const Id> params) {
@@ -397,7 +400,7 @@ Id EmitStorageAtomicXor64(EmitContext& ctx, const IR::Value& binding, const IR::
 Id EmitStorageAtomicExchange64(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
                                Id value) {
     if (ctx.profile.support_int64_atomics) {
-        if (ctx.IsSegmentedStorage(binding)) {   // (longshot: bound as pieces)
+        if (ctx.StorageThroughHelper(binding)) {   // (longshot: bound as pieces; NullShader: or guarded)
             return SegmentedAtomic(ctx, binding, offset, ctx.storage_types.U64, &StorageDefinitions::U64, sizeof(u64),
                                    "atomic64_exchange", ctx.U64, {{ctx.U64, value}},
                                    [](EmitContext& c, Id pointer, std::span<const Id> params) {
@@ -411,7 +414,7 @@ Id EmitStorageAtomicExchange64(EmitContext& ctx, const IR::Value& binding, const
         return ctx.OpAtomicExchange(ctx.U64, pointer, scope, semantics, value);
     }
     LOG_WARNING(Shader_SPIRV, "Int64 atomics not supported, fallback to non-atomic");
-    if (ctx.IsSegmentedStorage(binding)) {   // (longshot: bound as pieces; the value stored as the view's two words)
+    if (ctx.StorageThroughHelper(binding)) {   // (longshot: bound as pieces, the value stored as the view's two words; NullShader: or guarded)
         return SegmentedAtomic(ctx, binding, offset, ctx.storage_types.U32x2, &StorageDefinitions::U32x2, sizeof(u32[2]),
                                "nonatomic64_exchange", ctx.U64, {{ctx.U64, value}},
                                [](EmitContext& c, Id pointer, std::span<const Id> params) {
@@ -470,7 +473,7 @@ Id EmitStorageAtomicXor32x2(EmitContext& ctx, const IR::Value& binding, const IR
 Id EmitStorageAtomicExchange32x2(EmitContext& ctx, const IR::Value& binding,
                                  const IR::Value& offset, Id value) {
     LOG_WARNING(Shader_SPIRV, "Int64 atomics not supported, fallback to non-atomic");
-    if (ctx.IsSegmentedStorage(binding)) {   // (longshot: bound as pieces)
+    if (ctx.StorageThroughHelper(binding)) {   // (longshot: bound as pieces; NullShader: or guarded)
         return SegmentedAtomic(ctx, binding, offset, ctx.storage_types.U32x2, &StorageDefinitions::U32x2, sizeof(u32[2]),
                                "nonatomic32x2_exchange", ctx.U32[2], {{ctx.U32[2], value}},
                                [](EmitContext& c, Id pointer, std::span<const Id> params) {
@@ -489,7 +492,7 @@ Id EmitStorageAtomicExchange32x2(EmitContext& ctx, const IR::Value& binding,
 Id EmitStorageAtomicAddF32(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
                            Id value) {
     if (ctx.native_f32_add) {   // (longshot) the GPU's own float add: one atomic, never given up (DefineStorageBuffers)
-        if (ctx.IsSegmentedStorage(binding)) {   // (longshot: bound as pieces)
+        if (ctx.StorageThroughHelper(binding)) {   // (longshot: bound as pieces; NullShader: or guarded)
             return SegmentedAtomic(ctx, binding, offset, ctx.storage_types.F32, &StorageDefinitions::F32, sizeof(f32),
                                    "fadd", ctx.F32[1], {{ctx.F32[1], value}},
                                    [](EmitContext& c, Id pointer, std::span<const Id> params) {
@@ -502,7 +505,7 @@ Id EmitStorageAtomicAddF32(EmitContext& ctx, const IR::Value& binding, const IR:
         const auto [scope, semantics]{AtomicArgs(ctx)};
         return ctx.OpAtomicFAddEXT(ctx.F32[1], pointer, scope, semantics, value);
     }
-    if (ctx.IsSegmentedStorage(binding)) {   // (longshot: bound as pieces)
+    if (ctx.StorageThroughHelper(binding)) {   // (longshot: bound as pieces; NullShader: or guarded)
         return SegmentedCasLoop(ctx, binding, offset, "fadd_cas", ctx.F32[1], value, ctx.f32_add_cas);
     }
     const Id ssbo{ctx.ssbos[binding.U32()].U32};
@@ -513,7 +516,7 @@ Id EmitStorageAtomicAddF32(EmitContext& ctx, const IR::Value& binding, const IR:
 
 Id EmitStorageAtomicAddF16x2(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
                              Id value) {
-    const Id result{ctx.IsSegmentedStorage(binding)   // (longshot: bound as pieces)
+    const Id result{ctx.StorageThroughHelper(binding)   // (longshot: bound as pieces; NullShader: or guarded)
                         ? SegmentedCasLoop(ctx, binding, offset, "f16x2_add_cas", ctx.F16[2], value, ctx.f16x2_add_cas)
                         : ctx.OpFunctionCall(ctx.F16[2], ctx.f16x2_add_cas, StorageIndex(ctx, offset, sizeof(u32)), value,
                                              ctx.ssbos[binding.U32()].U32)};
@@ -522,7 +525,7 @@ Id EmitStorageAtomicAddF16x2(EmitContext& ctx, const IR::Value& binding, const I
 
 Id EmitStorageAtomicAddF32x2(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
                              Id value) {
-    const Id result{ctx.IsSegmentedStorage(binding)   // (longshot: bound as pieces)
+    const Id result{ctx.StorageThroughHelper(binding)   // (longshot: bound as pieces; NullShader: or guarded)
                         ? SegmentedCasLoop(ctx, binding, offset, "f32x2_add_cas", ctx.F32[2], value, ctx.f32x2_add_cas)
                         : ctx.OpFunctionCall(ctx.F32[2], ctx.f32x2_add_cas, StorageIndex(ctx, offset, sizeof(u32)), value,
                                              ctx.ssbos[binding.U32()].U32)};
@@ -531,7 +534,7 @@ Id EmitStorageAtomicAddF32x2(EmitContext& ctx, const IR::Value& binding, const I
 
 Id EmitStorageAtomicMinF16x2(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
                              Id value) {
-    const Id result{ctx.IsSegmentedStorage(binding)   // (longshot: bound as pieces)
+    const Id result{ctx.StorageThroughHelper(binding)   // (longshot: bound as pieces; NullShader: or guarded)
                         ? SegmentedCasLoop(ctx, binding, offset, "f16x2_min_cas", ctx.F16[2], value, ctx.f16x2_min_cas)
                         : ctx.OpFunctionCall(ctx.F16[2], ctx.f16x2_min_cas, StorageIndex(ctx, offset, sizeof(u32)), value,
                                              ctx.ssbos[binding.U32()].U32)};
@@ -540,7 +543,7 @@ Id EmitStorageAtomicMinF16x2(EmitContext& ctx, const IR::Value& binding, const I
 
 Id EmitStorageAtomicMinF32x2(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
                              Id value) {
-    const Id result{ctx.IsSegmentedStorage(binding)   // (longshot: bound as pieces)
+    const Id result{ctx.StorageThroughHelper(binding)   // (longshot: bound as pieces; NullShader: or guarded)
                         ? SegmentedCasLoop(ctx, binding, offset, "f32x2_min_cas", ctx.F32[2], value, ctx.f32x2_min_cas)
                         : ctx.OpFunctionCall(ctx.F32[2], ctx.f32x2_min_cas, StorageIndex(ctx, offset, sizeof(u32)), value,
                                              ctx.ssbos[binding.U32()].U32)};
@@ -549,7 +552,7 @@ Id EmitStorageAtomicMinF32x2(EmitContext& ctx, const IR::Value& binding, const I
 
 Id EmitStorageAtomicMaxF16x2(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
                              Id value) {
-    const Id result{ctx.IsSegmentedStorage(binding)   // (longshot: bound as pieces)
+    const Id result{ctx.StorageThroughHelper(binding)   // (longshot: bound as pieces; NullShader: or guarded)
                         ? SegmentedCasLoop(ctx, binding, offset, "f16x2_max_cas", ctx.F16[2], value, ctx.f16x2_max_cas)
                         : ctx.OpFunctionCall(ctx.F16[2], ctx.f16x2_max_cas, StorageIndex(ctx, offset, sizeof(u32)), value,
                                              ctx.ssbos[binding.U32()].U32)};
@@ -558,7 +561,7 @@ Id EmitStorageAtomicMaxF16x2(EmitContext& ctx, const IR::Value& binding, const I
 
 Id EmitStorageAtomicMaxF32x2(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
                              Id value) {
-    const Id result{ctx.IsSegmentedStorage(binding)   // (longshot: bound as pieces)
+    const Id result{ctx.StorageThroughHelper(binding)   // (longshot: bound as pieces; NullShader: or guarded)
                         ? SegmentedCasLoop(ctx, binding, offset, "f32x2_max_cas", ctx.F32[2], value, ctx.f32x2_max_cas)
                         : ctx.OpFunctionCall(ctx.F32[2], ctx.f32x2_max_cas, StorageIndex(ctx, offset, sizeof(u32)), value,
                                              ctx.ssbos[binding.U32()].U32)};

@@ -45,6 +45,16 @@ def main():
     prefixes = re.findall(r'"([A-Z0-9_]+)"', loop[:loop.index("add(*e")])
     if "EDEN_" not in prefixes:
         raise SystemExit("translator_stamp: the list of prefixes was not found")
+    # (NullShader) the null-descriptor emulation's word, "nnul", only when the profile has it on (as "txcd" and "nf16"), and the
+    # profile's bit set on Apple only, from the device's nullDescriptor: a GPU with nullDescriptor keeps its stamp and its cache
+    nnul = re.search(r"if \(profile\(\)\.emulate_null_descriptors\) \{\s*const uint32_t (\w+) = 0x6e6e756cu;[^\n]*\n\s*add\(&\1, sizeof \1\);\s*\}",
+                     stamp)
+    if not nnul or stamp.count("0x6e6e756cu") != 1:
+        raise SystemExit("translator_stamp: the \"nnul\" word is not added exactly when profile().emulate_null_descriptors is on")
+    profile = block(shader, "Shader::Profile make_profile()")
+    gate = re.search(r"#if defined\(__APPLE__\)[^#]*p\.emulate_null_descriptors = !dev\.null_descriptor;[^#]*#endif", profile)
+    if not gate or profile.count("emulate_null_descriptors") != 2:   # (the comment's mention, and the one assignment)
+        raise SystemExit("make_profile: emulate_null_descriptors is not set from !dev.null_descriptor on Apple alone")
 
     names = {}
     for path in sorted((args.source / "gpu" / "vk" / "eden" / "shader_recompiler").rglob("*")):

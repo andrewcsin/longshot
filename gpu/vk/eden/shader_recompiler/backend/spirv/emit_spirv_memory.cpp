@@ -66,6 +66,17 @@ Id LoadStorage(EmitContext& ctx, const IR::Value& binding, const IR::Value& offs
                 return c.OpLoad(result_type, c.OpAccessChain(element, piece.pointer, c.u32_zero_value, piece.index));
             });
     }
+    if (ctx.StorageThroughHelper(binding)) {
+        // (longshot, NullShader: Profile::emulate_null_descriptors) inside the bound range by the U32 view's length, or 0: the
+        // element read is then element 0, inside the buffer the range is in (a dummy's 1-byte range is at its start), and not used
+        const Id index{StorageIndex(ctx, offset, element_size, index_offset)};
+        const Id length{ctx.StorageViewLength(ctx.ssbos[binding.U32()].U32, static_cast<u32>(element_size))};
+        const Id inside{ctx.OpULessThan(ctx.U1, index, length)};
+        const Id safe{ctx.OpSelect(ctx.U32[1], inside, index, ctx.u32_zero_value)};
+        const Id value{ctx.OpLoad(result_type, ctx.OpAccessChain(type_def.element, ctx.ssbos[binding.U32()].*member_ptr,
+                                                                 ctx.u32_zero_value, safe))};
+        return ctx.OpSelect(result_type, inside, value, ctx.ConstantNull(result_type));
+    }
     const Id pointer{
         StoragePointer(ctx, binding, offset, type_def, element_size, member_ptr, index_offset)};
     return ctx.OpLoad(result_type, pointer);
@@ -80,7 +91,7 @@ Id LoadStorage32(EmitContext& ctx, const IR::Value& binding, const IR::Value& of
 void WriteStorage(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset, Id value,
                   const StorageTypeDefinition& type_def, size_t element_size,
                   Id StorageDefinitions::*member_ptr, u32 index_offset = 0) {
-    if (ctx.IsSegmentedStorage(binding)) {   // (longshot: bound as pieces)
+    if (ctx.StorageThroughHelper(binding)) {   // (longshot: bound as pieces; NullShader: or every one, guarded)
         const Id element{type_def.element};
         ctx.SegmentedStorageCall(
             binding.U32(), type_def, member_ptr, "store", ctx.void_id, StorageIndex(ctx, offset, element_size, index_offset),
@@ -104,16 +115,22 @@ void WriteStorage32(EmitContext& ctx, const IR::Value& binding, const IR::Value&
 
 void WriteStorageByCasLoop(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
                            Id value, Id bit_offset, Id bit_count) {
-    if (ctx.IsSegmentedStorage(binding)) {   // (longshot: bound as pieces; the loop on the word in its piece)
-        // (MslArrayPtr: the loop is written out in the piece, CasStoreHere: no pointer into a storage buffer array is passed to a
-        // function, which SPIRV-Cross's MSL cannot do, reports/2026-11-14-msl-arrayptr.md)
+    if (ctx.StorageThroughHelper(binding)) {   // (longshot: bound as pieces, the loop on the word in its piece; NullShader: guarded)
+        // (MslArrayPtr: in pieces the loop is written out in the piece, CasStoreHere: no pointer into a storage buffer array is
+        // passed to a function, which SPIRV-Cross's MSL cannot do, reports/2026-11-14-msl-arrayptr.md)
+        const bool here{ctx.IsSegmentedStorage(binding)};
         ctx.SegmentedStorageCall(
             binding.U32(), ctx.storage_types.U32, &StorageDefinitions::U32, "store_cas", ctx.void_id,
             StorageIndex(ctx, offset, sizeof(u32)), {{ctx.U32[1], value}, {ctx.U32[1], bit_offset}, {ctx.U32[1], bit_count}},
-            [](EmitContext& c, const EmitContext::SegPiece& piece, std::span<const Id> params) {
-                c.CasStoreHere(piece.pointer, piece.index, params[0], params[1], params[2]);
+            [here](EmitContext& c, const EmitContext::SegPiece& piece, std::span<const Id> params) {
+                if (here) {
+                    c.CasStoreHere(piece.pointer, piece.index, params[0], params[1], params[2]);
+                    return Id{};
+                }
+                const Id pointer{c.OpAccessChain(c.storage_types.U32.element, piece.pointer, c.u32_zero_value, piece.index)};
+                c.OpFunctionCall(c.void_id, c.write_storage_cas_loop_func, pointer, params[0], params[1], params[2]);
                 return Id{};
-            }, true);
+            }, here);
         return;
     }
     const Id pointer{StoragePointer(ctx, binding, offset, ctx.storage_types.U32, sizeof(u32),

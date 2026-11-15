@@ -61,7 +61,8 @@ namespace mkwvk {
 /// 2: a stage's SPIR-V may be a reference into the shader store (spirv_pack.h), and the file's head names the store
 /// 3: the reference keeps the words' hash too, which a read of them checks
 /// 4: a record's answers may hold texel buffer codecs (Program::Answer with desc | Program::kTexelAnswer, vk_shader.cpp texel_entries)
-constexpr uint32_t kProgramCacheFormat = 4;
+/// 5: a record's head holds Program::presence_words (NullShader: the presence bits its stages read, Profile::emulate_null_descriptors)
+constexpr uint32_t kProgramCacheFormat = 5;
 // (what a record holds as it lies in memory, as format 1 has it: a build that changes one stops here. Raise kProgramCacheFormat, then
 // change these to the new layout)
 static_assert(sizeof(Program::Answer) == 6 && offsetof(Program::Answer, stage) == 0 && offsetof(Program::Answer, desc) == 2 &&
@@ -76,7 +77,8 @@ static_assert(std::is_same_v<decltype(Program::workgroup), std::array<uint32_t, 
               std::is_same_v<decltype(Program::fallback_vertices_per_workgroup), uint32_t> &&
               std::is_same_v<decltype(Program::fallback_record_words), uint32_t> &&
               std::is_same_v<decltype(Program::fallback_payload_words), uint32_t> &&
-              std::is_same_v<decltype(Program::fallback_task_threads), uint32_t>, "the record head's words (put_head)");
+              std::is_same_v<decltype(Program::fallback_task_threads), uint32_t> &&
+              std::is_same_v<decltype(Program::presence_words), uint16_t>, "the record head's words (put_head)");
 
 /// The program cache's stamp for this translator had its format been `format`
 uint64_t program_cache_stamp_of(uint32_t format) {
@@ -461,6 +463,7 @@ void put_head(std::vector<uint8_t>& o, const Program& p) {
     put(o, p.fallback_record_words);
     put(o, p.fallback_payload_words);
     put(o, p.fallback_task_threads);
+    put(o, p.presence_words);   // (format 3)
 }
 void get_head(Reader& r, Program& p) {
     const uint32_t kind = r.get<uint32_t>();
@@ -474,6 +477,7 @@ void get_head(Reader& r, Program& p) {
     p.fallback_record_words = r.get<uint32_t>();
     p.fallback_payload_words = r.get<uint32_t>();
     p.fallback_task_threads = r.get<uint32_t>();
+    p.presence_words = r.get<uint16_t>();
 }
 
 /// Shader::Info is plain data but for these members (the boost containers are heap vectors here, static_vector too);

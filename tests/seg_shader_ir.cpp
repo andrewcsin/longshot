@@ -18,6 +18,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <bit>
+#include <tuple>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -46,6 +48,9 @@
 #if !defined(SEG_SHADER_BASE) && !defined(TEXEL_CODEC_BASE)
 #define TEXEL_CODECS 1   // (this tree: RuntimeInfo::texel_codecs)
 #include "spirv_run.h"
+#endif
+#if defined(TEXEL_CODECS) && !defined(NULL_SHADER_BASE)
+#define NULL_SHADER 1   // (this tree: Profile::emulate_null_descriptors in the back end; NULL_SHADER_BASE: a tree before it)
 #endif
 
 using namespace Shader;
@@ -452,7 +457,31 @@ struct Module {
     std::map<u32, u32> function_of;            // (instruction index: the function it is in)
     std::map<u32, u32> controls;               // (function: its function control)
     std::map<u32, std::string> names;
+    // (NullShader's checks)
+    std::map<u32, u32> storage_classes;        // (variable: its storage class)
+    std::map<u32, std::vector<u32>> structs;   // (struct type: its members)
+    std::map<u32, u32> runtime_arrays;         // (runtime array type: element)
+    std::map<u32, u32> strides;                // (array type: ArrayStride)
+    std::map<std::pair<u32, u32>, u32> member_offsets;
+    std::map<std::pair<u32, u32>, std::string> member_names;
+    std::map<u32, u32> constant_types;         // (constant: its type)
+    std::map<u32, std::pair<u32, u32>> ints;   // (int type: width, signedness)
+    std::map<u32, size_t> defined_at;          // (result id: its instruction's index; typed results only)
 };
+
+/// Whether op's words start with a result type and a result id (the ops these checks follow)
+bool typed_result(spv::Op op) {
+    switch (op) {
+    case spv::Op::OpAccessChain: case spv::Op::OpLoad: case spv::Op::OpSelect: case spv::Op::OpULessThan:
+    case spv::Op::OpULessThanEqual: case spv::Op::OpArrayLength: case spv::Op::OpShiftLeftLogical:
+    case spv::Op::OpShiftRightLogical: case spv::Op::OpBitwiseAnd: case spv::Op::OpINotEqual: case spv::Op::OpFunctionCall:
+    case spv::Op::OpIAdd: case spv::Op::OpLogicalAnd: case spv::Op::OpVariable: case spv::Op::OpConstant:
+    case spv::Op::OpConstantNull: case spv::Op::OpImageQuerySize:
+        return true;
+    default:
+        return false;
+    }
+}
 
 Module parse(const std::vector<u32>& code) {
     Module m;
@@ -466,13 +495,27 @@ Module parse(const std::vector<u32>& code) {
         case spv::Op::OpCapability: m.capabilities.insert(w[0]); break;
         case spv::Op::OpMemoryModel: m.addressing = w[0]; break;
         case spv::Op::OpEntryPoint: m.entry = w[1]; break;
-        case spv::Op::OpConstant: m.constants[w[1]] = w[2]; break;
+        case spv::Op::OpConstant:
+            m.constants[w[1]] = w[2];
+            m.constant_types[w[1]] = w[0];
+            break;
         case spv::Op::OpTypePointer: m.pointers[w[0]] = {w[1], w[2]}; break;
         case spv::Op::OpTypeArray: m.arrays[w[0]] = {w[1], w[2]}; break;
-        case spv::Op::OpVariable: m.variable_types[w[1]] = w[0]; break;
+        case spv::Op::OpTypeRuntimeArray: m.runtime_arrays[w[0]] = w[1]; break;
+        case spv::Op::OpTypeStruct: m.structs[w[0]] = std::vector<u32>(w.begin() + 1, w.end()); break;
+        case spv::Op::OpTypeInt: m.ints[w[0]] = {w[1], w[2]}; break;
+        case spv::Op::OpVariable:
+            m.variable_types[w[1]] = w[0];
+            m.storage_classes[w[1]] = w[2];
+            break;
         case spv::Op::OpDecorate:
             if (w[1] == static_cast<u32>(spv::DecorationBinding)) m.bindings[w[0]] = w[2];
+            if (w[1] == static_cast<u32>(spv::DecorationArrayStride)) m.strides[w[0]] = w[2];
             break;
+        case spv::Op::OpMemberDecorate:
+            if (w[2] == static_cast<u32>(spv::DecorationOffset)) m.member_offsets[{w[0], w[1]}] = w[3];
+            break;
+        case spv::Op::OpMemberName: m.member_names[{w[0], w[1]}] = reinterpret_cast<const char*>(w.data() + 2); break;
         case spv::Op::OpName: m.names[w[0]] = reinterpret_cast<const char*>(w.data() + 1); break;
         case spv::Op::OpFunction:
             function = w[1];
@@ -481,6 +524,7 @@ Module parse(const std::vector<u32>& code) {
         case spv::Op::OpFunctionEnd: function = 0; break;
         default: break;
         }
+        if (typed_result(inst.op) && w.size() >= 2) m.defined_at[w[1]] = m.insts.size();
         m.function_of[static_cast<u32>(m.insts.size())] = function;
         m.insts.push_back(std::move(inst));
         at += count;
@@ -853,12 +897,18 @@ std::vector<u32> view_elements(spirv_run::Machine& m, u32 binding, u32 pieces, s
 /// The codec module's whole entry point (build_texel_codec(f, 1)) run on the CPU for 128 lanes over texel buffers in memory (the
 /// texture buffer 100 texels, image buffer 0 90, image buffer 1 110, each with a part of a texel after its last whole one), bound
 /// whole or as pieces (pieces: the texture buffer's and the two image buffers'), and its stores compared with the reference: lanes
-/// past a buffer's last whole texel read (0, 0, 0, 0) and write nothing, every element past them is kept, no write leaves a view
-void test_codec_entry(const std::string& name, const std::vector<u32>& code, TexelCodec codec, const std::array<u32, 3>& pieces) {
+/// past a buffer's last whole texel read (0, 0, 0, 0) and write nothing, every element past them is kept, no write leaves a view.
+/// (NullShader) presence: a module made with Profile::emulate_null_descriptors, pushed these presence bits (bit 0 the texture
+/// buffer, 1 and 2 the image buffers); a descriptor whose bit is clear is bound to a null dummy (a zeroed 16-byte view of its
+/// carrier, in each piece) and reads (0, 0, 0, 0), sizes 0 and takes no write. ~0: a module without presence bits
+void test_codec_entry(const std::string& name, const std::vector<u32>& code, TexelCodec codec, const std::array<u32, 3>& pieces,
+                      u32 presence = ~0u) {
     constexpr u32 lanes{128}, tex_texels{100}, read_texels{90}, write_texels{110};
     const u32 k{TexelCarrierElements(codec)};
     const u32 top{element_max(codec)};
     const u32 partial{k > 1 ? k - 1 : 0};
+    const auto present{[&](u32 bit) { return presence == ~0u || ((presence >> bit) & 1) != 0; }};
+    const u32 dummy_elements{16 / TexelCarrierBytes(codec)};
     std::mt19937 rng{0xc0dec0deu + static_cast<u32>(codec)};
     const auto random_elements{[&](u32 count) {
         std::vector<u32> v(count);
@@ -874,25 +924,36 @@ void test_codec_entry(const std::string& name, const std::vector<u32>& code, Tex
     spirv_run::Machine m{code};
     m.storage[0].assign(lanes * 12, 0);
     m.storage[1] = colors;
-    bind_view(m, 2, texbuf, top, pieces[0]);
-    bind_view(m, 3, read, top, pieces[1]);
-    bind_view(m, 4, before, top, pieces[2]);
+    if (presence != ~0u) {
+        m.push.assign(Backend::SPIRV::PRESENCE_PUSH_OFFSET / 4 + 1, 0);
+        m.push.back() = presence;
+    }
+    const auto bind{[&](u32 binding, u32 bit, const std::vector<u32>& elements, u32 piece_count) {
+        if (present(bit)) {
+            bind_view(m, binding, elements, top, piece_count);
+        } else {   // (a dummy in every slot)
+            for (u32 j = 0; j < std::max(piece_count, 1u); ++j) m.texels[{binding, j}] = {std::vector<u32>(dummy_elements, 0), top};
+        }
+    }};
+    bind(2, 0, texbuf, pieces[0]);
+    bind(3, 1, read, pieces[1]);
+    bind(4, 2, before, pieces[2]);
     for (u32 group = 0; group < lanes / 64; ++group)
         for (u32 lane = 0; lane < 64; ++lane) m.RunEntry({group, 0, 0}, {lane, 0, 0});
     std::vector<u32> want_out(lanes * 12, 0);
-    std::vector<u32> want_written{before};
+    std::vector<u32> want_written{present(2) ? before : std::vector<u32>(dummy_elements * std::max(pieces[2], 1u), 0)};
     const auto texel{[&](const std::vector<u32>& v, u32 w) { return std::array<u32, 3>{v[w * k], k > 1 ? v[w * k + 1] : 0, k > 1 ? v[w * k + 2] : 0}; }};
     for (u32 w = 0; w < lanes; ++w) {
-        if (w < tex_texels) {
+        if (w < tex_texels && present(0)) {
             const std::array<u32, 4> c{ref_decode(codec, texel(texbuf, w))};
             std::copy(c.begin(), c.end(), want_out.begin() + w * 12);
         }
-        if (w < read_texels) {
+        if (w < read_texels && present(1)) {
             const std::array<u32, 4> c{ref_decode(codec, texel(read, w))};
             std::copy(c.begin(), c.end(), want_out.begin() + w * 12 + 4);
         }
-        want_out[w * 12 + 8] = tex_texels;
-        if (w < write_texels) {
+        want_out[w * 12 + 8] = present(0) ? tex_texels : 0;
+        if (w < write_texels && present(2)) {
             const std::array<u32, 3> e{ref_encode(codec, {colors[w * 4], colors[w * 4 + 1], colors[w * 4 + 2], colors[w * 4 + 3]})};
             for (u32 j = 0; j < k; ++j) want_written[w * k + j] = e[j];
         }
@@ -906,13 +967,18 @@ void test_codec_entry(const std::string& name, const std::vector<u32>& code, Tex
         if (m.storage[0][i] != want_out[i] && wrong_out++ < 6)
             std::printf("  %s: lane %zu word %zu: %08x, not %08x\n", name.c_str(), i / 12, i % 12, m.storage[0][i], want_out[i]);
     }
-    for (size_t i = 0; i < want_written.size(); ++i) {
-        if (written[i] != want_written[i] && wrong_written++ < 6)
-            std::printf("  %s: written element %zu: %08x, not %08x\n", name.c_str(), i, written[i], want_written[i]);
+    if (written.size() != want_written.size()) {
+        ++wrong_written;
+    } else {
+        for (size_t i = 0; i < want_written.size(); ++i) {
+            if (written[i] != want_written[i] && wrong_written++ < 6)
+                std::printf("  %s: written element %zu: %08x, not %08x\n", name.c_str(), i, written[i], want_written[i]);
+        }
     }
-    std::printf("%s entry point: %u lanes over texel buffers in %u, %u and %u pieces (0: whole), %zu instructions: %zu output "
+    std::printf("%s entry point%s: %u lanes over texel buffers in %u, %u and %u pieces (0: whole), %zu instructions: %zu output "
                 "words and %zu written elements differ, %zu writes outside a view, %zu reads past one\n",
-                name.c_str(), lanes, pieces[0], pieces[1], pieces[2], m.steps, wrong_out, wrong_written, bad_writes, reads_past);
+                name.c_str(), presence == ~0u ? "" : (" (presence " + std::to_string(presence) + ")").c_str(), lanes, pieces[0],
+                pieces[1], pieces[2], m.steps, wrong_out, wrong_written, bad_writes, reads_past);
     if (wrong_out || wrong_written || bad_writes || reads_past) fail(name, "the entry point's results differ from the reference");
 }
 
@@ -1076,11 +1142,1133 @@ void probe_module(const Profile& profile) {
 }
 #endif
 
+#ifdef NULL_SHADER
+// ---- NullShader (Profile::emulate_null_descriptors, reports/2026-11-14-null-shader.md): the storage guard, the presence bits and
+// the segmented helpers' last piece, in the modules' structure, and their entry points run on the CPU (tests/spirv_run.h). The
+// renderer profile above keeps the bit off: every module before this section is what every other GPU gets, byte for byte the base
+// tree's (--base-tree); the null-* modules are this Mac's ----
+
+Profile with_null(Profile p) {
+    p.emulate_null_descriptors = true;
+    return p;
+}
+
+/// The program's direct storage accesses: each is one access in the module (every profile here has descriptor aliasing)
+size_t direct_storage_ops(const IR::Program& program) {
+    size_t n{};
+    for (IR::Block* const block : program.blocks)
+        for (const IR::Inst& inst : *block) {
+            const std::string_view name{IR::NameOf(inst.GetOpcode())};
+            n += name.starts_with("LoadStorage") || name.starts_with("WriteStorage") || name.starts_with("StorageAtomic");
+        }
+    return n;
+}
+
+const Inst* defined(const Module& m, u32 id) {
+    const auto it{m.defined_at.find(id)};
+    return it == m.defined_at.end() ? nullptr : &m.insts[it->second];
+}
+
+/// Whether id is the OpArrayLength of a U32 view (stride 4) of the storage buffer at binding, in words or shifted to another
+/// view's elements
+bool u32_length_of(const Module& m, u32 id, u32 binding) {
+    const Inst* in{defined(m, id)};
+    if (in && (in->op == spv::Op::OpShiftLeftLogical || in->op == spv::Op::OpShiftRightLogical)) in = defined(m, in->words[2]);
+    if (!in || in->op != spv::Op::OpArrayLength) return false;
+    const u32 var{in->words[2]};
+    if (!m.bindings.contains(var) || m.bindings.at(var) != binding || !m.variable_types.contains(var)) return false;
+    const u32 block{m.pointers.at(m.variable_types.at(var)).second};
+    const u32 array{m.structs.at(block).at(in->words[3])};
+    return m.runtime_arrays.contains(array) && m.strides.contains(array) && m.strides.at(array) == 4;
+}
+
+/// A module with the bit on: each direct storage access of the program is in main either a load guarded inline (its index a
+/// select of index < the U32 view's OpArrayLength of its binding, else 0, and the value it loads selected by the same test) or a
+/// call to a null_ssbo / seg_ssbo helper; no other access chain in main reaches a storage buffer; every null_ssbo helper is
+/// DontInline and measures its U32 view
+void check_null_storage(const std::string& name, const std::vector<u32>& code, size_t want) {
+    const Module m{parse(code)};
+    size_t loads{}, calls{}, bare{}, helpers{};
+    for (size_t i = 0; i < m.insts.size(); ++i) {
+        const Inst& in{m.insts[i]};
+        if (m.function_of.at(static_cast<u32>(i)) != m.entry) continue;
+        if (in.op == spv::Op::OpFunctionCall) {
+            const auto it{m.names.find(in.words[2])};
+            if (it != m.names.end() && (it->second.starts_with("null_ssbo") || it->second.starts_with("seg_ssbo"))) ++calls;
+            continue;
+        }
+        if (in.op != spv::Op::OpAccessChain || !m.storage_classes.contains(in.words[2]) ||
+            m.storage_classes.at(in.words[2]) != static_cast<u32>(spv::StorageClassStorageBuffer))
+            continue;
+        const u32 binding{m.bindings.at(in.words[2])};
+        const Inst* select{in.words.size() == 5 ? defined(m, in.words[4]) : nullptr};
+        const Inst* cond{select && select->op == spv::Op::OpSelect ? defined(m, select->words[2]) : nullptr};
+        bool ok{cond && cond->op == spv::Op::OpULessThan && cond->words[2] == select->words[3] &&
+                u32_length_of(m, cond->words[3], binding) && m.constants.contains(select->words[4]) &&
+                m.constants.at(select->words[4]) == 0};
+        if (ok) {   // (the chain loaded right after, and that value selected by the same test)
+            ok = i + 2 < m.insts.size() && m.insts[i + 1].op == spv::Op::OpLoad && m.insts[i + 1].words[2] == in.words[1] &&
+                 m.insts[i + 2].op == spv::Op::OpSelect && m.insts[i + 2].words[2] == cond->words[1] &&
+                 m.insts[i + 2].words[3] == m.insts[i + 1].words[1];
+        }
+        ok ? ++loads : ++bare;
+    }
+    for (const auto& [function, title] : m.names) {
+        if (!title.starts_with("null_ssbo") || !m.controls.contains(function)) continue;
+        ++helpers;
+        if (m.controls.at(function) != static_cast<u32>(spv::FunctionControlDontInlineMask)) fail(name, title + " is not DontInline");
+        bool measured{};
+        for (size_t i = 0; i < m.insts.size(); ++i)
+            measured |= m.function_of.at(static_cast<u32>(i)) == function && m.insts[i].op == spv::Op::OpArrayLength;
+        if (!measured) fail(name, title + " measures no U32 view");
+    }
+    if (bare) fail(name, std::to_string(bare) + " direct storage accesses in main without their guard");
+    if (loads + calls != want)
+        fail(name, std::to_string(loads + calls) + " guards for the program's " + std::to_string(want) + " direct storage accesses");
+    std::printf("%s: %zu direct storage accesses, %zu guarded loads and %zu helper calls, %zu null_ssbo helpers, %zu unguarded\n",
+                name.c_str(), want, loads, calls, helpers, bare);
+}
+
+/// Each segmented helper of kind (seg_ssbo, seg_imgbuf) measures all of its pieces, the last one too (OpArrayLength,
+/// OpImageQuerySize): the last piece guarded; without the bit the last one takes what is left, unmeasured
+void check_last_piece(const std::string& name, const std::vector<u32>& code, std::string_view kind, u32 pieces, bool guarded) {
+    const Module m{parse(code)};
+    const spv::Op measure{kind == "seg_ssbo" ? spv::Op::OpArrayLength : spv::Op::OpImageQuerySize};
+    size_t helpers{}, wrong{};
+    for (const auto& [function, title] : m.names) {
+        if (!title.starts_with(kind) || !m.controls.contains(function)) continue;
+        ++helpers;
+        size_t measured{};
+        for (size_t i = 0; i < m.insts.size(); ++i)
+            measured += m.function_of.at(static_cast<u32>(i)) == function && m.insts[i].op == measure;
+        if (measured != (guarded ? pieces : pieces - 1)) {
+            ++wrong;
+            std::printf("  %s: %s measures %zu of its %u pieces\n", name.c_str(), title.c_str(), measured, pieces);
+        }
+    }
+    if (!helpers || wrong) fail(name, std::string(kind) + " helpers that do not measure their last piece as they should");
+    std::printf("%s: %zu %.*s helpers, each measuring %u of %u pieces\n", name.c_str(), helpers, static_cast<int>(kind.size()),
+                kind.data(), guarded ? pieces : pieces - 1, pieces);
+}
+
+/// The presence member: a push constant block's member named "presence", its Offset, its words (an array whose length is an S32
+/// constant: a type of its own)
+struct PresenceMember {
+    bool found{};
+    u32 offset{}, words{};
+    bool s32_length{};
+    u32 block{}, index{};
+};
+PresenceMember presence_member(const Module& m) {
+    for (const auto& [key, title] : m.member_names) {
+        if (title != "presence") continue;
+        const u32 type{m.structs.at(key.first).at(key.second)};
+        const u32 length{m.arrays.at(type).second};
+        return {true, m.member_offsets.at(key), m.constants.at(length), m.ints.at(m.constant_types.at(length)).second == 1, key.first,
+                key.second};
+    }
+    return {};
+}
+
+/// The presence bits function reads, in order: a word of the presence member (a constant index) loaded and ANDed with a constant
+/// mask of one bit gives word * 32 + that bit; a computed word or mask (a dynamic element) gives ~0
+std::vector<u32> presence_reads(const Module& m, u32 function) {
+    const PresenceMember pm{presence_member(m)};
+    std::vector<u32> bits;
+    if (!pm.found) return bits;
+    std::map<u32, u32> words;   // (access chain or load: the word it reads, ~0 dynamic)
+    for (size_t i = 0; i < m.insts.size(); ++i) {
+        if (m.function_of.at(static_cast<u32>(i)) != function) continue;
+        const Inst& in{m.insts[i]};
+        if (in.op == spv::Op::OpAccessChain && in.words.size() == 5 && m.variable_types.contains(in.words[2]) &&
+            m.pointers.at(m.variable_types.at(in.words[2])).second == pm.block && m.constants.contains(in.words[3]) &&
+            m.constants.at(in.words[3]) == pm.index) {
+            words[in.words[1]] = m.constants.contains(in.words[4]) ? m.constants.at(in.words[4]) : ~0u;
+        } else if (in.op == spv::Op::OpLoad && words.contains(in.words[2])) {
+            words[in.words[1]] = words.at(in.words[2]);
+        } else if (in.op == spv::Op::OpBitwiseAnd && words.contains(in.words[2])) {
+            const u32 word{words.at(in.words[2])};
+            const bool constant_mask{m.constants.contains(in.words[3]) && std::popcount(m.constants.at(in.words[3])) == 1};
+            bits.push_back(word == ~0u || !constant_mask ? ~0u : word * 32 + static_cast<u32>(std::countr_zero(m.constants.at(in.words[3]))));
+        }
+    }
+    return bits;
+}
+
+/// The presence member as it should be: none when the module reads no bit (words 0), else at Offset 88 (PRESENCE_PUSH_OFFSET), of
+/// words words, its length an S32 constant
+void check_presence_member(const std::string& name, const std::vector<u32>& code, u32 words) {
+    const PresenceMember pm{presence_member(parse(code))};
+    if (words == 0) {
+        if (pm.found) fail(name, "a presence member where nothing reads one");
+        return;
+    }
+    if (!pm.found) {
+        fail(name, "no presence member");
+        return;
+    }
+    if (pm.offset != Backend::SPIRV::PRESENCE_PUSH_OFFSET) fail(name, "the presence member at offset " + std::to_string(pm.offset));
+    if (pm.words != words) fail(name, "the presence member has " + std::to_string(pm.words) + " words, not " + std::to_string(words));
+    if (!pm.s32_length) fail(name, "the presence member's length is not an S32 constant (its type would be shared)");
+    std::printf("%s: presence member at offset %u, %u words\n", name.c_str(), pm.offset, pm.words);
+}
+
+/// (run on the CPU) Compute, 64 lanes a workgroup, lane w = workgroup * 64 + lane, its 16 bytes at 16w of storage buffer 0: loads
+/// of 32, 8, 16, 64 and 128 bits (u8 at 16w + 5, s8 + 6, u16 + 10, s16 + 14), their values to storage buffer 1 (32 words a lane);
+/// then stores of 128, 64, 32, 16 and 8 bits, every 32-bit atomic, the increment and decrement loops, a compare-exchange and a float
+/// add, their returns to storage buffer 1 (words 12 to 24); last an 8-bit store at 16w, the first byte a piece can start at
+void build_storage_run(Fixture& f) {
+    IR::Block& b{f.block()};
+    f.program.stage = Stage::Compute;
+    f.program.workgroup_size = {64, 1, 1};
+    f.single(b);
+    IR::IREmitter ir{b};
+    const IR::U32 w{ir.IAdd(ir.IMul(ir.WorkgroupIdX(), ir.Imm32(64u)), ir.LocalInvocationIdX())};
+    const IR::U32 at{ir.ShiftLeftLogical(w, ir.Imm32(4u))};
+    const IR::U32 out{ir.ShiftLeftLogical(w, ir.Imm32(7u))};
+    const auto plus{[&](const IR::U32& v, u32 n) { return IR::U32{ir.IAdd(v, ir.Imm32(n))}; }};
+    const IR::Value d0{ir.Imm32(0u)}, d1{ir.Imm32(1u)};
+    using Op = IR::Opcode;
+    const auto put{[&](u32 word, const IR::Value& v) { append(b, Op::WriteStorage32, {d1, plus(out, word * 4), v}); }};
+    const IR::Value word{append(b, Op::LoadStorage32, {d0, at})};
+    const IR::Value u8{append(b, Op::LoadStorageU8, {d0, plus(at, 5)})};
+    const IR::Value s8{append(b, Op::LoadStorageS8, {d0, plus(at, 6)})};
+    const IR::Value u16{append(b, Op::LoadStorageU16, {d0, plus(at, 10)})};
+    const IR::Value s16{append(b, Op::LoadStorageS16, {d0, plus(at, 14)})};
+    const IR::Value pair{append(b, Op::LoadStorage64, {d0, at})};
+    const IR::Value quad{append(b, Op::LoadStorage128, {d0, at})};
+    put(0, word);
+    put(1, u8);
+    put(2, s8);
+    put(3, u16);
+    put(4, s16);
+    append(b, Op::WriteStorage64, {d1, plus(out, 24), pair});
+    append(b, Op::WriteStorage128, {d1, plus(out, 32), quad});
+    const IR::Value turned{ir.CompositeConstruct(ir.CompositeExtract(quad, 1), ir.CompositeExtract(quad, 2),
+                                                 ir.CompositeExtract(quad, 3), ir.CompositeExtract(quad, 0))};
+    append(b, Op::WriteStorage128, {d0, at, turned});
+    append(b, Op::WriteStorage64, {d0, plus(at, 8), pair});
+    append(b, Op::WriteStorage32, {d0, plus(at, 4), u16});
+    append(b, Op::WriteStorageU16, {d0, plus(at, 2), word});
+    append(b, Op::WriteStorageS16, {d0, plus(at, 14), u8});
+    append(b, Op::WriteStorageU8, {d0, plus(at, 1), s16});
+    append(b, Op::WriteStorageS8, {d0, plus(at, 7), word});
+    struct Atomic {
+        Op op;
+        u32 offset, value;
+    };
+    u32 slot{12};
+    for (const Atomic& a : {Atomic{Op::StorageAtomicIAdd32, 8, 3}, Atomic{Op::StorageAtomicSMin32, 8, 0x80000005u},
+                            Atomic{Op::StorageAtomicUMin32, 12, 0x10000}, Atomic{Op::StorageAtomicSMax32, 12, 7},
+                            Atomic{Op::StorageAtomicUMax32, 8, 0x7fffffffu}, Atomic{Op::StorageAtomicAnd32, 0, 0xff00ff00u},
+                            Atomic{Op::StorageAtomicOr32, 4, 0x11}, Atomic{Op::StorageAtomicXor32, 0, 0xffff},
+                            Atomic{Op::StorageAtomicExchange32, 4, 0x1234}, Atomic{Op::StorageAtomicInc32, 12, 0xffffffffu},
+                            Atomic{Op::StorageAtomicDec32, 8, 0x1000}})
+        put(slot++, append(b, a.op, {d0, plus(at, a.offset), ir.Imm32(a.value)}));
+    put(slot++, append(b, Op::StorageAtomicCompareExchange32, {d0, plus(at, 8), word, ir.Imm32(0x600du)}));
+    put(slot++, ir.BitCast<IR::U32>(IR::F32{append(b, Op::StorageAtomicAddF32, {d0, plus(at, 4), ir.Imm32(1.5f)})}));
+    append(b, Op::WriteStorageU8, {d0, at, ir.Imm32(0xc3u)});
+    IR::IREmitter tail{b};
+    tail.Epilogue();
+    f.finish();
+    TestEnvironment env{Stage::Compute, f.program.workgroup_size};
+    Optimization::CollectShaderInfoPass(env, f.program);
+    f.program.info.storage_buffers_descriptors.push_back({0, 0x10, 1, true});
+    f.program.info.storage_buffers_descriptors.push_back({0, 0x20, 1, true});
+}
+
+constexpr u32 kRunLanes{320};   // (build_storage_run's lanes: 256 inside a 4096-byte range, 64 past it)
+
+struct StorageRun {
+    std::vector<u32> out;
+    std::vector<std::vector<u32>> pieces;   // (storage buffer 0's memory after the run: whole, or each piece's)
+    size_t reads_past{}, reads_at_zero{}, writes_past{}, atomics{};
+};
+/// build_storage_run's module over storage buffer 0 bound as these pieces (memory, bound bytes; one: bound whole), lanes 0 to
+/// lanes - 1, one after the other
+StorageRun run_storage(const std::vector<u32>& code, u32 lanes, const std::vector<std::pair<std::vector<u32>, u32>>& pieces) {
+    spirv_run::Machine m{code};
+    for (u32 j = 0; j < pieces.size(); ++j) {
+        m.storage_elements[{0, j}] = pieces[j].first;
+        m.storage_range[{0, j}] = pieces[j].second;
+    }
+    m.storage[1].assign(kRunLanes * 32, 0);
+    for (u32 l = 0; l < lanes; ++l) m.RunEntry({l / 64, 0, 0}, {l % 64, 0, 0});
+    StorageRun r{m.storage[1], {}, m.storage_reads_past, m.storage_reads_at_zero, m.storage_writes_past, m.atomics};
+    for (u32 j = 0; j < pieces.size(); ++j) r.pieces.push_back(m.storage_elements.at({0, j}));
+    return r;
+}
+
+/// The storage guard on the CPU (profile's modules of build_storage_run): plain, the module without the bit over a 4096-byte range
+/// for the 256 lanes inside it, is the reference. With the bit: (1) the same range for all 320 lanes: the 256 give the reference's
+/// words and memory, the 64 past it read 0, return 0 from every atomic and write nothing; (2) a null dummy's 1-byte range (its 64
+/// KiB of zeros): every load 0, every atomic 0, the dummy still zeros, no store; (3) in pieces of 1024, 2048 and 1024 bytes, and
+/// (4) of 2048, 2048 and a dummy: as (1), nothing written past the last piece or into the dummy (an 8-bit view's own OpArrayLength
+/// of a 1-byte range is 1: the store at its byte 0 is the 8-bit case). The control: without the bit the pieces' module writes past
+/// its last piece, which (3) would see
+void test_storage_cpu(const std::string& name, const Profile& profile) {
+    const auto emit_run{[&](const Profile& p, const std::vector<SegEntry>& segmented) {
+        Fixture f;
+        build_storage_run(f);
+        RuntimeInfo rt{};
+        rt.segmented = segmented;
+        return emit(f, p, rt);
+    }};
+    const std::vector<SegEntry> three{{SegEntry::Kind::Storage, 0, 3}};
+    const std::vector<u32> plain{emit_run(profile, {})}, guarded{emit_run(with_null(profile), {})};
+    const std::vector<u32> seg_plain{emit_run(profile, three)}, seg_guarded{emit_run(with_null(profile), three)};
+    save(name, guarded);
+    save(name + "-seg", seg_guarded);
+    std::vector<u32> data(kRunLanes * 4);
+    for (size_t i = 0; i < data.size(); ++i) data[i] = 0x9e3779b9u * static_cast<u32>(i + 1);
+    const auto slice{[&](size_t from, size_t to, size_t extra) {   // (words; extra zero words past the range)
+        std::vector<u32> v(data.begin() + static_cast<std::ptrdiff_t>(from), data.begin() + static_cast<std::ptrdiff_t>(to));
+        v.resize(v.size() + extra, 0);
+        return v;
+    }};
+    const StorageRun ref{run_storage(plain, 256, {{data, 4096}})};
+    size_t wrong{};
+    const auto expect{[&](bool ok, const std::string& what) {
+        if (!ok) {
+            ++wrong;
+            std::printf("  %s: %s\n", name.c_str(), what.c_str());
+        }
+    }};
+    const auto outs_match{[&](const StorageRun& r) {
+        return std::equal(ref.out.begin(), ref.out.begin() + 256 * 32, r.out.begin()) &&
+               std::all_of(r.out.begin() + 256 * 32, r.out.end(), [](u32 x) { return x == 0; });
+    }};
+    const auto clean{[&](const StorageRun& r, bool zero_reads_allowed) {
+        return r.writes_past == 0 && r.reads_past == 0 && (zero_reads_allowed || r.reads_at_zero == 0);
+    }};
+    const StorageRun whole{run_storage(guarded, kRunLanes, {{data, 4096}})};
+    expect(outs_match(whole), "bound whole: the words differ from the reference's (inside) or are not 0 (past the range)");
+    expect(whole.pieces[0] == ref.pieces[0], "bound whole: the memory differs from the reference's, or was written past the range");
+    expect(clean(whole, false), "bound whole: an access past the range");
+    const StorageRun dummy{run_storage(guarded, kRunLanes, {{std::vector<u32>(16384, 0), 1}})};
+    expect(std::all_of(dummy.out.begin(), dummy.out.end(), [](u32 x) { return x == 0; }), "a dummy: a load or atomic not 0");
+    expect(std::all_of(dummy.pieces[0].begin(), dummy.pieces[0].end(), [](u32 x) { return x == 0; }), "a dummy: written");
+    expect(clean(dummy, true), "a dummy: an access past its byte");
+    const std::vector<u32> front(ref.pieces[0].begin(), ref.pieces[0].begin() + 1024);   // (the reference's 4096 bytes)
+    const auto joined{[&](const StorageRun& r, const std::vector<size_t>& words) {
+        std::vector<u32> v;
+        for (size_t j = 0; j < words.size(); ++j) v.insert(v.end(), r.pieces[j].begin(), r.pieces[j].begin() + static_cast<std::ptrdiff_t>(words[j]));
+        return v;
+    }};
+    const auto tails_zero{[&](const StorageRun& r, const std::vector<size_t>& words) {
+        for (size_t j = 0; j < words.size(); ++j)
+            if (!std::all_of(r.pieces[j].begin() + static_cast<std::ptrdiff_t>(words[j]), r.pieces[j].end(), [](u32 x) { return x == 0; }))
+                return false;
+        return true;
+    }};
+    const StorageRun a{run_storage(seg_guarded, kRunLanes, {{slice(0, 256, 0), 1024}, {slice(256, 768, 0), 2048},
+                                                           {slice(768, 1024, 1024), 1024}})};
+    expect(outs_match(a), "in 3 pieces: the words differ");
+    expect(joined(a, {256, 512, 256}) == front && tails_zero(a, {256, 512, 256}), "in 3 pieces: the memory differs, or past the last");
+    expect(clean(a, false), "in 3 pieces: an access past a piece");
+    const StorageRun d{run_storage(seg_guarded, kRunLanes, {{slice(0, 512, 0), 2048}, {slice(512, 1024, 0), 2048},
+                                                           {std::vector<u32>(1024, 0), 1}})};
+    expect(outs_match(d), "in 2 pieces and a dummy: the words differ");
+    expect(joined(d, {512, 512}) == front && tails_zero(d, {512, 512, 0}), "in 2 pieces and a dummy: the memory or the dummy changed");
+    expect(clean(d, false), "in 2 pieces and a dummy: an access past a piece");
+    const StorageRun control{run_storage(seg_plain, kRunLanes, {{slice(0, 256, 0), 1024}, {slice(256, 768, 0), 2048},
+                                                               {slice(768, 1024, 1024), 1024}})};
+    expect(control.writes_past > 0, "the control (no bit) wrote nothing past its last piece: the pieces' runs could see no such write");
+    std::printf("%s: storage guard on the CPU: reference %zu atomics; whole %zu, dummy %zu (%zu clamped reads), 3 pieces %zu, "
+                "2 pieces and a dummy %zu atomics; control (no bit) %zu writes past its last piece; %zu differences\n",
+                name.c_str(), ref.atomics, whole.atomics, dummy.atomics, dummy.reads_at_zero, a.atomics, d.atomics,
+                control.writes_past, wrong);
+    if (wrong) fail(name, "the storage guard's CPU runs differ from what a null descriptor and robustBufferAccess2 give");
+}
+
+/// (run on the CPU) Compute, lane w: texture buffer 0's texel w fetched and its size, image buffer 0's (R32 UINT) texel w read, an
+/// atomic add of 0x100 to it, then w + 0x10000 written there; fetch (its bits), size, read and the atomic's return to storage
+/// buffer 0 (4 words a lane). Bindings: storage buffer 0 at 0, the texture buffer at 1, the image buffer at 2
+void build_texel_run(Fixture& f) {
+    IR::Block& b{f.block()};
+    f.program.stage = Stage::Compute;
+    f.program.workgroup_size = {64, 1, 1};
+    f.single(b);
+    IR::IREmitter ir{b};
+    const IR::U32 w{ir.IAdd(ir.IMul(ir.WorkgroupIdX(), ir.Imm32(64u)), ir.LocalInvocationIdX())};
+    IR::TextureInstInfo texbuf{};
+    texbuf.type.Assign(TextureType::Buffer);
+    IR::TextureInstInfo imgbuf{};
+    imgbuf.type.Assign(TextureType::Buffer);
+    imgbuf.image_format.Assign(ImageFormat::R32_UINT);
+    const IR::Value zero{ir.Imm32(0u)};
+    using Op = IR::Opcode;
+    const IR::Value fetched{append(b, Op::ImageFetch, {zero, w, IR::Value{}, zero, IR::Value{}}, texbuf.raw)};
+    const IR::Value size{append(b, Op::ImageQueryDimensions, {zero, zero, IR::Value{true}}, texbuf.raw)};
+    const IR::Value read{append(b, Op::ImageRead, {zero, w}, imgbuf.raw)};
+    const IR::Value old{append(b, Op::ImageAtomicIAdd32, {zero, w, ir.Imm32(0x100u)}, imgbuf.raw)};
+    IR::IREmitter mid{b};
+    const IR::Value color{mid.CompositeConstruct(mid.IAdd(w, mid.Imm32(0x10000u)), mid.Imm32(0u), mid.Imm32(0u), mid.Imm32(0u))};
+    append(b, Op::ImageWrite, {zero, w, color}, imgbuf.raw);
+    const IR::U32 out{mid.ShiftLeftLogical(w, mid.Imm32(4u))};
+    append(b, Op::WriteStorage32, {zero, out, mid.BitCast<IR::U32>(IR::F32{mid.CompositeExtract(fetched, 0)})});
+    append(b, Op::WriteStorage32, {zero, mid.IAdd(out, mid.Imm32(4u)), mid.CompositeExtract(size, 0)});
+    append(b, Op::WriteStorage32, {zero, mid.IAdd(out, mid.Imm32(8u)), mid.CompositeExtract(read, 0)});
+    append(b, Op::WriteStorage32, {zero, mid.IAdd(out, mid.Imm32(12u)), old});
+    IR::IREmitter tail{b};
+    tail.Epilogue();
+    f.finish();
+    TestEnvironment env{Stage::Compute, f.program.workgroup_size};
+    Optimization::CollectShaderInfoPass(env, f.program);
+    f.program.info.storage_buffers_descriptors.push_back({0, 0x10, 1, true});
+    f.program.info.texture_buffer_descriptors.push_back({.has_secondary = false, .cbuf_index = 0, .cbuf_offset = 0x80,
+                                                         .shift_left = 0, .secondary_cbuf_index = 0, .secondary_cbuf_offset = 0,
+                                                         .secondary_shift_left = 0, .count = 1, .size_shift = 0});
+    f.program.info.image_buffer_descriptors.push_back({.format = ImageFormat::R32_UINT, .is_written = true, .is_read = true,
+                                                       .is_integer = true, .cbuf_index = 0, .cbuf_offset = 0x88, .count = 1,
+                                                       .size_shift = 0});
+    f.program.info.uses_image_buffers = true;
+}
+
+/// The presence bits on the CPU (build_texel_run, texel fetches bounded as on this Mac): the texture buffer (bit 0) 100 texels, the
+/// image buffer (bit 1) 90; a descriptor whose bit is clear is bound to a null dummy (4 zero texels, in each piece). Each lane's
+/// words against the model: present, a fetch inside the buffer gives its texel, the size 100, a read and the atomic inside the
+/// image buffer its texel, and the write lands; absent or past the end (the image buffer's R2 bound too): 0, size 0, nothing
+/// written, and no access leaves a view. The module without the bit, for the 90 lanes inside both, gives the model's words too
+void test_texel_cpu(const std::string& name, const std::vector<SegEntry>& segmented) {
+    const bool bounds{Backend::SPIRV::fetch_bounds}, bounds_buffers{Backend::SPIRV::fetch_bounds_buffers};
+    Backend::SPIRV::fetch_bounds = Backend::SPIRV::fetch_bounds_buffers = true;   // (Apple's: mma_layout.h)
+    const auto emit_run{[&](const Profile& p) {
+        Fixture f;
+        build_texel_run(f);
+        RuntimeInfo rt{};
+        rt.segmented = segmented;
+        return emit(f, p, rt);
+    }};
+    const std::vector<u32> plain{emit_run(renderer_profile())}, guarded{emit_run(with_null(renderer_profile()))};
+    Backend::SPIRV::fetch_bounds = bounds;
+    Backend::SPIRV::fetch_bounds_buffers = bounds_buffers;
+    save(name, guarded);
+    u32 tex_pieces{}, img_pieces{};
+    for (const SegEntry& e : segmented) (e.kind == SegEntry::Kind::TexBuf ? tex_pieces : img_pieces) = e.pieces;
+    constexpr u32 tex_texels{100}, img_texels{90}, lanes{128};
+    std::mt19937 rng{0x0babe5u};
+    std::vector<u32> texbuf(tex_texels), imgbuf(img_texels);
+    for (u32& x : texbuf) x = static_cast<u32>(rng());
+    for (u32& x : imgbuf) x = static_cast<u32>(rng()) & 0x00ffffffu;
+    size_t wrong{};
+    const auto run{[&](const std::vector<u32>& code, u32 presence, u32 run_lanes) {
+        spirv_run::Machine m{code};
+        m.storage[0].assign(lanes * 4, 0);
+        if (presence != ~0u) {
+            m.push.assign(Backend::SPIRV::PRESENCE_PUSH_OFFSET / 4 + 1, 0);
+            m.push.back() = presence;
+        }
+        const bool tex_present{presence == ~0u || (presence & 1) != 0}, img_present{presence == ~0u || (presence & 2) != 0};
+        const auto bind{[&](u32 binding, bool present, const std::vector<u32>& elements, u32 pieces) {
+            if (present) {
+                bind_view(m, binding, elements, 0xffffffffu, pieces);
+            } else {
+                for (u32 j = 0; j < std::max(pieces, 1u); ++j) m.texels[{binding, j}] = {std::vector<u32>(4, 0), 0xffffffffu};
+            }
+        }};
+        bind(1, tex_present, texbuf, tex_pieces);
+        bind(2, img_present, imgbuf, img_pieces);
+        for (u32 l = 0; l < run_lanes; ++l) m.RunEntry({l / 64, 0, 0}, {l % 64, 0, 0});
+        size_t bad_writes{}, reads_past{};
+        (void)view_elements(m, 1, tex_pieces, &bad_writes, &reads_past);
+        const std::vector<u32> after{view_elements(m, 2, img_pieces, &bad_writes, &reads_past)};
+        size_t differ{};
+        for (u32 l = 0; l < run_lanes; ++l) {
+            const bool texel_in{tex_present && l < tex_texels}, image_in{img_present && l < img_texels};
+            const std::array<u32, 4> want{texel_in ? texbuf[l] : 0u, tex_present ? tex_texels : 0u, image_in ? imgbuf[l] : 0u,
+                                          image_in ? imgbuf[l] : 0u};
+            for (u32 k = 0; k < 4; ++k)
+                if (m.storage[0][l * 4 + k] != want[k] && differ++ < 6)
+                    std::printf("  %s (presence %d): lane %u word %u: %08x, not %08x\n", name.c_str(), static_cast<int>(presence), l, k,
+                                m.storage[0][l * 4 + k], want[k]);
+        }
+        std::vector<u32> want_after{img_present ? imgbuf : std::vector<u32>(4 * std::max(img_pieces, 1u), 0)};
+        if (img_present)
+            for (u32 l = 0; l < std::min(run_lanes, img_texels); ++l) want_after[l] = l + 0x10000;
+        if (after != want_after) ++differ, std::printf("  %s (presence %d): the image buffer's texels differ\n", name.c_str(), static_cast<int>(presence));
+        if (bad_writes || reads_past)
+            ++differ, std::printf("  %s (presence %d): %zu writes and %zu reads past a view\n", name.c_str(), static_cast<int>(presence), bad_writes, reads_past);
+        wrong += differ;
+        return m.steps;
+    }};
+    if (segmented.empty()) (void)run(plain, ~0u, img_texels);   // (the model, checked against the module without the bit)
+    size_t steps{};
+    for (const u32 presence : {3u, 2u, 1u, 0u}) steps += run(guarded, presence, lanes);
+    std::printf("%s: presence bits on the CPU (texture buffer in %u pieces, image buffer in %u; 0: whole), presence 3, 2, 1 and 0 "
+                "over %u lanes, %zu instructions: %zu differences\n", name.c_str(), tex_pieces, img_pieces, lanes, steps, wrong);
+    if (wrong) fail(name, "the presence bits' CPU runs differ from what null descriptors give");
+}
+
+TextureDescriptor texture_desc(TextureType type, u32 count, u32 offset, bool multisample = false) {
+    return {.type = type, .is_depth = false, .is_multisample = multisample, .is_integer = false, .has_secondary = false,
+            .cbuf_index = 0, .cbuf_offset = offset, .shift_left = 0, .secondary_cbuf_index = 0, .secondary_cbuf_offset = 0,
+            .secondary_shift_left = 0, .count = count, .size_shift = 0};
+}
+ImageDescriptor image_desc(TextureType type, u32 count, u32 offset) {
+    return {.type = type, .format = ImageFormat::R32_UINT, .is_written = true, .is_read = true, .is_integer = true, .cbuf_index = 0,
+            .cbuf_offset = offset, .count = count, .size_shift = 0};
+}
+
+/// Fragment: every sampled image type's size query (and levels; samples for the multisampled one) and a LOD query, a handle
+/// table's (4 textures) at an index read from c0, and every storage image type's read, write and atomic. Descriptors: textures
+/// 1D, 1D array, 2D, 2D array, 3D, cube, cube array, 2D multisampled, the table; images 1D, 1D array, 2D, 2D array, 3D
+constexpr std::array<TextureType, 8> kSampledTypes{TextureType::Color1D, TextureType::ColorArray1D, TextureType::Color2D,
+                                                   TextureType::ColorArray2D, TextureType::Color3D, TextureType::ColorCube,
+                                                   TextureType::ColorArrayCube, TextureType::Color2D};
+constexpr std::array<TextureType, 5> kStorageTypes{TextureType::Color1D, TextureType::ColorArray1D, TextureType::Color2D,
+                                                   TextureType::ColorArray2D, TextureType::Color3D};
+void build_images(Fixture& f) {
+    IR::Block& b{f.block()};
+    f.program.stage = Stage::Fragment;
+    f.single(b);
+    IR::IREmitter ir{b};
+    const IR::U32 x{ir.GetCbuf(ir.Imm32(0u), ir.Imm32(0x40u))};
+    using Op = IR::Opcode;
+    for (u32 d = 0; d <= kSampledTypes.size(); ++d) {
+        IR::TextureInstInfo info{};
+        info.type.Assign(d == kSampledTypes.size() ? TextureType::Color2D : kSampledTypes[d]);
+        info.descriptor_index.Assign(d);
+        const IR::Value index{d == kSampledTypes.size() ? IR::Value{x} : IR::Value{ir.Imm32(0u)}};   // (the table: dynamic)
+        (void)append(b, Op::ImageQueryDimensions, {index, ir.Imm32(0u), IR::Value{d == 7}}, info.raw);
+        if (d == 2) {
+            const IR::Value coords{ir.CompositeConstruct(ir.Imm32(0.25f), ir.Imm32(0.75f))};
+            (void)append(b, Op::ImageQueryLod, {ir.Imm32(0u), coords}, info.raw);
+        }
+    }
+    for (u32 d = 0; d < kStorageTypes.size(); ++d) {
+        IR::TextureInstInfo info{};
+        info.type.Assign(kStorageTypes[d]);
+        info.descriptor_index.Assign(d);
+        info.image_format.Assign(ImageFormat::R32_UINT);
+        const u32 dims{kStorageTypes[d] == TextureType::Color1D ? 1u : kStorageTypes[d] == TextureType::ColorArray1D ||
+                                                                           kStorageTypes[d] == TextureType::Color2D ? 2u : 3u};
+        const IR::Value coords{dims == 1 ? IR::Value{x} : dims == 2 ? ir.CompositeConstruct(x, x) : ir.CompositeConstruct(x, x, x)};
+        const IR::Value read{append(b, Op::ImageRead, {ir.Imm32(0u), coords}, info.raw)};
+        append(b, Op::ImageWrite, {ir.Imm32(0u), coords, read}, info.raw);
+        (void)append(b, Op::ImageAtomicIAdd32, {ir.Imm32(0u), coords, ir.Imm32(1u)}, info.raw);
+    }
+    IR::IREmitter tail{b};
+    tail.Epilogue();
+    f.finish();
+    TestEnvironment env{Stage::Fragment, {1, 1, 1}};
+    Optimization::CollectShaderInfoPass(env, f.program);
+    add_cbuf(f.program.info, 0);
+    f.program.info.used_constant_buffer_types |= IR::Type::U32;
+    for (u32 d = 0; d < kSampledTypes.size(); ++d)
+        f.program.info.texture_descriptors.push_back(texture_desc(kSampledTypes[d], 1, 0x80 + 8 * d, d == 7));
+    f.program.info.texture_descriptors.push_back(texture_desc(TextureType::Color2D, 4, 0x100));
+    for (u32 d = 0; d < kStorageTypes.size(); ++d) f.program.info.image_descriptors.push_back(image_desc(kStorageTypes[d], 1, 0x140 + 8 * d));
+}
+
+/// Fragment: a texel fetch of a 2D texture (bounded by FetchInBounds, not a presence reader: a dummy's texels are 0) and nothing
+/// else of a descriptor: with the bit on, byte for byte as without it
+void build_sample(Fixture& f) {
+    IR::Block& b{f.block()};
+    f.program.stage = Stage::Fragment;
+    f.single(b);
+    IR::IREmitter ir{b};
+    const IR::U32 x{ir.GetCbuf(ir.Imm32(0u), ir.Imm32(0x40u))};
+    IR::TextureInstInfo info{};
+    info.type.Assign(TextureType::Color2D);
+    (void)append(b, IR::Opcode::ImageFetch, {ir.Imm32(0u), ir.CompositeConstruct(x, x), IR::Value{}, ir.Imm32(0u), IR::Value{}}, info.raw);
+    IR::IREmitter tail{b};
+    tail.Epilogue();
+    f.finish();
+    TestEnvironment env{Stage::Fragment, {1, 1, 1}};
+    Optimization::CollectShaderInfoPass(env, f.program);
+    add_cbuf(f.program.info, 0);
+    f.program.info.used_constant_buffer_types |= IR::Type::U32;
+    f.program.info.texture_descriptors.push_back(texture_desc(TextureType::Color2D, 1, 0x80));
+}
+
+// ---- the presence map (backend/bindings.h's numbering, through the real back end) for the synthetic programs of
+// reports/TexelDesc-files/presence-programs.json, which the parent compares with TexelDesc's (vk_draw.cpp build_descriptors') ----
+
+constexpr std::array<const char*, 4> kPresenceKinds{"texture_buffer", "image_buffer", "texture", "image"};
+struct PresenceStage {
+    std::string stage;   // (compute, vertex, fragment, task_cs, mesh_cs, generated_vertex)
+    std::array<std::vector<u32>, 4> counts;   // (by kPresenceKinds: each descriptor's count, in its Info list's order)
+};
+struct PresenceProgram {
+    std::string name;
+    std::vector<PresenceStage> stages;
+};
+/// TexelDesc's programs (presence-programs.json e8c4c619...), used when the driver passes none
+std::vector<PresenceProgram> builtin_presence_programs() {
+    return {{"compute", {{"compute", {{{1, 1}, {1}, {1, 4}, {1}}}}}},
+            {"graphics", {{"vertex", {{{1}, {}, {2}, {}}}}, {"fragment", {{{1}, {1, 1}, {1, 3}, {1}}}}}},
+            {"mesh-fallback", {{"task_cs", {{{1}, {}, {1}, {}}}}, {"mesh_cs", {{{}, {1}, {2}, {1}}}},
+                               {"generated_vertex", {{{}, {}, {}, {}}}}, {"fragment", {{{1}, {}, {1, 2}, {}}}}}},
+            {"wide", {{"compute", {{{1, 1}, {1}, {16, 12}, {1, 1}}}}}}};
+}
+/// The driver's text form of presence-programs.json: "program <name>", then "stage <stage> <tb> <ib> <tex> <img>" lines, each list
+/// its counts joined by commas, "-" for none
+std::vector<PresenceProgram> read_presence_programs(const std::string& path) {
+    std::ifstream file(path);
+    if (!file) throw std::runtime_error("cannot read " + path);
+    std::vector<PresenceProgram> out;
+    std::string word;
+    while (file >> word) {
+        if (word == "program") {
+            out.emplace_back();
+            file >> out.back().name;
+        } else if (word == "stage" && !out.empty()) {
+            PresenceStage s;
+            file >> s.stage;
+            for (auto& list : s.counts) {
+                std::string text;
+                file >> text;
+                for (size_t at = 0; text != "-" && at < text.size();) {
+                    const size_t comma{std::min(text.find(',', at), text.size())};
+                    list.push_back(static_cast<u32>(std::stoul(text.substr(at, comma - at))));
+                    at = comma + 1;
+                }
+            }
+            out.back().stages.push_back(std::move(s));
+        } else {
+            throw std::runtime_error("bad presence program line at " + word);
+        }
+    }
+    return out;
+}
+
+/// One stage of a presence program: each element of each descriptor read once, with an immediate index, in the numbering's order
+/// (texture buffers and textures by a size query, image buffers and storage images, R32 UINT 2D, by a read)
+void build_presence_stage(Fixture& f, const PresenceStage& s, Stage stage) {
+    IR::Block& b{f.block()};
+    f.program.stage = stage;
+    const bool workgroups{stage == Stage::Compute || stage == Stage::Task || stage == Stage::Mesh};
+    f.program.workgroup_size = {workgroups ? 32u : 1u, 1, 1};
+    if (stage == Stage::Task || stage == Stage::Mesh) {
+        f.program.mesh.payload_words = 1;
+        f.program.mesh.max_vertices = stage == Stage::Mesh ? 1 : 0;
+        f.program.mesh.max_primitives = stage == Stage::Mesh ? 1 : 0;
+        f.program.output_vertices = stage == Stage::Mesh ? 1 : 0;
+    }
+    f.single(b);
+    IR::IREmitter ir{b};
+    using Op = IR::Opcode;
+    for (u32 kind = 0; kind < 4; ++kind)
+        for (u32 d = 0; d < s.counts[kind].size(); ++d)
+            for (u32 e = 0; e < s.counts[kind][d]; ++e) {
+                IR::TextureInstInfo info{};
+                info.descriptor_index.Assign(d);
+                info.type.Assign(kind < 2 ? TextureType::Buffer : TextureType::Color2D);
+                if (kind % 2 == 0) {
+                    (void)append(b, Op::ImageQueryDimensions, {ir.Imm32(e), ir.Imm32(0u), IR::Value{true}}, info.raw);
+                } else {
+                    info.image_format.Assign(ImageFormat::R32_UINT);
+                    const IR::Value coords{kind == 1 ? IR::Value{ir.Imm32(0u)} : ir.CompositeConstruct(ir.Imm32(0u), ir.Imm32(0u))};
+                    (void)append(b, Op::ImageRead, {ir.Imm32(e), coords}, info.raw);
+                }
+            }
+    IR::IREmitter tail{b};
+    tail.Epilogue();
+    f.finish();
+    TestEnvironment env{stage, f.program.workgroup_size};
+    Optimization::CollectShaderInfoPass(env, f.program);
+    u32 offset{0x80};
+    for (const u32 c : s.counts[0])
+        f.program.info.texture_buffer_descriptors.push_back({.has_secondary = false, .cbuf_index = 0, .cbuf_offset = offset += 8,
+                                                             .shift_left = 0, .secondary_cbuf_index = 0, .secondary_cbuf_offset = 0,
+                                                             .secondary_shift_left = 0, .count = c, .size_shift = 0});
+    for (const u32 c : s.counts[1])
+        f.program.info.image_buffer_descriptors.push_back({.format = ImageFormat::R32_UINT, .is_written = false, .is_read = true,
+                                                           .is_integer = true, .cbuf_index = 0, .cbuf_offset = offset += 8, .count = c,
+                                                           .size_shift = 0});
+    for (const u32 c : s.counts[2]) f.program.info.texture_descriptors.push_back(texture_desc(TextureType::Color2D, c, offset += 8));
+    for (const u32 c : s.counts[3]) f.program.info.image_descriptors.push_back(image_desc(TextureType::Color2D, c, offset += 8));
+    f.program.info.uses_image_buffers = !s.counts[1].empty();
+}
+
+/// Each presence program's stages emitted in order with one Bindings and the bit on, as vk_shader.cpp translate_into and
+/// translate_mesh_into do (the mesh fallback's generated vertex stage from the mesh program with its Info emptied); every bit read
+/// taken from the module (presence_reads) and compared with the numbering's (a counter over the stages' elements in order); each
+/// stage's member covers its own highest bit; Program::presence_words is ceil(total / 32). Prints the PRESENCE lines
+/// tests/test_seg_shader.py writes presence-map.json from
+void presence_map(const std::vector<PresenceProgram>& programs, const Profile& renderer) {
+    const Profile on{with_null(renderer)};
+    for (const PresenceProgram& program : programs) {
+        Backend::Bindings bindings{};
+        u32 counter{};
+        std::string stages;
+        IR::Program mesh_program_info{};   // (the mesh stage's MeshInfo, for the generated vertex stage)
+        for (size_t index = 0; index < program.stages.size(); ++index) {
+            const PresenceStage& s{program.stages[index]};
+            stages += (index ? "," : "") + s.stage;
+            RuntimeInfo rt{};
+            Stage stage{Stage::Compute};
+            if (s.stage == "vertex") stage = Stage::VertexB;
+            else if (s.stage == "fragment") stage = Stage::Fragment;
+            else if (s.stage == "task_cs") stage = Stage::Task, rt.mesh_fallback = true;
+            else if (s.stage == "mesh_cs") stage = Stage::Mesh, rt.mesh_fallback = true, rt.mesh_fallback_task = true,
+                                           rt.mesh_fallback_task_threads = 32;
+            else if (s.stage == "generated_vertex") stage = Stage::VertexB, rt.mesh_fallback = true, rt.mesh_fallback_vertex = true;
+            else if (s.stage != "compute") throw std::runtime_error("unknown presence stage " + s.stage);
+            rt.mesh_fallback_capacity = Backend::SPIRV::MESH_FALLBACK_CAPACITY;
+            Fixture f;
+            build_presence_stage(f, s, stage);
+            if (s.stage == "generated_vertex") {
+                for (const auto& list : s.counts)
+                    if (!list.empty()) throw std::runtime_error("a generated vertex stage with descriptors");
+                f.program.info = Info{};
+                f.program.mesh = mesh_program_info.mesh;
+            }
+            if (s.stage == "mesh_cs") mesh_program_info.mesh = f.program.mesh;
+            const std::vector<u32> code{Backend::SPIRV::EmitSPIRV(on, rt, f.program, bindings)};
+            const std::string module{"null-presence-" + program.name + "-" + std::to_string(index) + "-" + s.stage};
+            save(module, code);
+            const Module m{parse(code)};
+            const std::vector<u32> read{presence_reads(m, m.entry)};
+            size_t at{};
+            u32 highest{};
+            bool any{};
+            for (u32 kind = 0; kind < 4; ++kind)
+                for (u32 d = 0; d < s.counts[kind].size(); ++d)
+                    for (u32 e = 0; e < s.counts[kind][d]; ++e, ++counter, ++at) {
+                        const u32 bit{at < read.size() ? read[at] : ~0u};
+                        if (bit != counter)
+                            fail(module, std::string("element ") + std::to_string(e) + " of " + kPresenceKinds[kind] + " " +
+                                             std::to_string(d) + " reads bit " + std::to_string(static_cast<int>(bit)) + ", not " +
+                                             std::to_string(counter));
+                        std::printf("PRESENCE program=%s stage=%zu kind=%s desc=%u element=%u bit=%u\n", program.name.c_str(), index,
+                                    kPresenceKinds[kind], d, e, bit);
+                        highest = counter, any = true;
+                    }
+            if (read.size() != at) fail(module, std::to_string(read.size()) + " presence reads for " + std::to_string(at) + " elements");
+            check_presence_member(module, code, any ? highest / 32 + 1 : 0);
+        }
+        const u32 words{bindings.presence_read ? (bindings.presence + 31) / 32 : 0};
+        if (bindings.presence != counter) fail(program.name, "Bindings::presence " + std::to_string(bindings.presence) + ", not " + std::to_string(counter));
+        if (words != (counter + 31) / 32) fail(program.name, "presence words " + std::to_string(words));
+        std::printf("PRESENCE_PROGRAM name=%s stages=%s total=%u words=%u\n", program.name.c_str(), stages.c_str(), counter, words);
+    }
+}
+
+/// Everything of NullShader's: the modules with the bit on (spirv-val by the driver), their structure, and the CPU runs
+void null_shader(const Profile& renderer, const Profile& native_fadd, const Profile& narrow, const char* presence_file) {
+    using Kind = SegEntry::Kind;
+    const Profile on{with_null(renderer)};
+    const auto module_of{[](const std::function<void(Fixture&)>& build, const Profile& p, const std::vector<SegEntry>& segmented,
+                            size_t* direct = nullptr) {
+        Fixture f;
+        build(f);
+        if (direct) *direct = direct_storage_ops(f.program);
+        RuntimeInfo rt{};
+        rt.segmented = segmented;
+        return emit(f, p, rt);
+    }};
+    // (the storage guard: every direct access guarded, no presence member; the segmented helpers measure their last piece)
+    const std::vector<SegEntry> storage3{{Kind::Storage, 0, 3}}, arm_e4{{Kind::Storage, 0, 4}};
+    const std::vector<std::tuple<std::string, std::function<void(Fixture&)>, Profile, std::vector<SegEntry>>> storage_cases{
+        {"null-storage", [](Fixture& f) { build_storage(f, true); }, on, {}},
+        {"null-storage-native-fadd", [](Fixture& f) { build_storage(f, true); }, with_null(native_fadd), {}},
+        {"null-storage-narrow", [](Fixture& f) { build_storage(f, false); }, with_null(narrow), {}},
+        {"null-fragment", build_fragment, on, {}},
+        {"null-arm-e", build_arm_e, on, {}},
+        {"null-global", [](Fixture& f) { build_global(f, false); }, on, {}},
+        {"null-global-native", [](Fixture& f) { build_global(f, true); }, on, {}},
+        {"nullseg-storage", [](Fixture& f) { build_storage(f, true); }, on, storage3},
+        {"nullseg-storage-narrow", [](Fixture& f) { build_storage(f, false); }, with_null(narrow), storage3},
+        {"nullseg-arm-e", build_arm_e, on, arm_e4},
+        {"nullseg-global", [](Fixture& f) { build_global(f, false); }, on, {{Kind::Storage, 0, 3}, {Kind::Table, 1, 2}}}};
+    for (const auto& [name, build, profile, segmented] : storage_cases) {
+        size_t direct{};
+        const std::vector<u32> code{module_of(build, profile, segmented, &direct)};
+        save(name, code);
+        check_null_storage(name, code, direct);
+        check_presence_member(name, code, 0);
+        if (!segmented.empty() && segmented[0].kind == Kind::Storage && name.find("global") == std::string::npos) {
+            check_last_piece(name, code, "seg_ssbo", segmented[0].pieces, true);
+            check_last_piece(name + " (no bit)", module_of(build, renderer, segmented), "seg_ssbo", segmented[0].pieces, false);
+        }
+        if (module_of(build, profile, segmented) != code) fail(name, "a second emission differs");
+    }
+    {   // (the miss log, RX_VK_MISS_LOG's c0+0xff0: its counter and pairs guarded by its length)
+        const auto build{[](Fixture& f) {
+            build_global(f, false);
+            // (before the table: the back end finds the log by its descriptor index in ssbos, which counts single descriptors)
+            auto& list{f.program.info.storage_buffers_descriptors};
+            list.insert(list.begin() + 1, {0, 0xff0, 1, true});
+        }};
+        const std::vector<u32> code{module_of(build, on, {})};
+        save("null-global-misslog", code);
+        const Module m{parse(code)};
+        u32 miss{~0u};
+        for (const auto& [variable, binding] : m.bindings)
+            if (m.names.contains(variable) && m.names.at(variable) == "ssbo1") miss = binding;   // (the second single descriptor)
+        size_t lengths{};
+        for (const Inst& in : m.insts)
+            lengths += in.op == spv::Op::OpArrayLength && m.bindings.contains(in.words[2]) && m.bindings.at(in.words[2]) == miss;
+        if (miss == ~0u || lengths == 0) fail("null-global-misslog", "the miss log's accesses not guarded by its length");
+        std::printf("null-global-misslog: %zu OpArrayLength of the miss log (binding %u)\n", lengths, miss);
+    }
+    // (the presence bits: the texel and image programs read them, a member at 88; a program reading none is unchanged)
+    for (const bool bounds : {false, true}) {
+        Backend::SPIRV::fetch_bounds = Backend::SPIRV::fetch_bounds_buffers = bounds;
+        const std::string suffix{bounds ? "-bounds" : ""};
+        const std::vector<std::pair<std::string, std::vector<SegEntry>>> texel_cases{
+            {"null-texel" + suffix, {}}, {"nullseg-texel-texbuf" + suffix, {{Kind::TexBuf, 0, 3}}},
+            {"nullseg-texel-imgbuf" + suffix, {{Kind::ImgBuf, 0, 2}}}};
+        for (const auto& [name, segmented] : texel_cases) {
+            const std::vector<u32> code{module_of(build_texel, on, segmented)};
+            save(name, code);
+            check_presence_member(name, code, 1);
+            const Module m{parse(code)};
+            const std::vector<u32> reads{presence_reads(m, m.entry)};
+            // (the texture buffer's fetch and size, bit 0; the image buffer's read, write and two atomics, bit 1)
+            if (reads != std::vector<u32>{0, 0, 1, 1, 1, 1}) fail(name, "the texel program reads other presence bits");
+            if (!segmented.empty() && segmented[0].kind == Kind::ImgBuf) check_last_piece(name, code, "seg_imgbuf", 2, true);
+        }
+        Backend::SPIRV::fetch_bounds = Backend::SPIRV::fetch_bounds_buffers = false;
+    }
+    {
+        const std::vector<u32> code{module_of(build_images, on, {})};
+        save("null-images", code);
+        check_presence_member("null-images", code, 1);
+        const Module m{parse(code)};
+        std::vector<u32> want;
+        for (u32 d = 0; d < kSampledTypes.size(); ++d) {
+            want.push_back(d);
+            if (d == 2) want.push_back(d);   // (the LOD query)
+        }
+        want.push_back(~0u);   // (the table, at a dynamic index: base 8 plus it, clamped to 3)
+        for (u32 d = 0; d < kStorageTypes.size(); ++d) want.insert(want.end(), {12 + d, 12 + d, 12 + d});
+        const std::vector<u32> reads{presence_reads(m, m.entry)};
+        if (reads != want) fail("null-images", "the images' presence reads are not each element's bit");
+        std::printf("null-images: %zu presence reads, each its element's bit\n", reads.size());
+    }
+    {
+        Fixture a;
+        Fixture b;
+        build_sample(a);
+        build_sample(b);
+        const std::vector<u32> with_bit{emit(a, on, {})};
+        save("null-sample", with_bit);
+        if (with_bit != emit(b, renderer, {})) fail("null-sample", "the profile bit alone changed a program that reads no bit");
+        check_presence_member("null-sample", with_bit, 0);
+        std::printf("null-sample: with the bit and nothing to guard, byte for byte as without it\n");
+    }
+    // (the texel codecs with the bit: every module validates; on the CPU with every bit set, none, and the texture buffer's alone)
+    Profile codecs{on};
+    codecs.support_texel_codecs = true;
+    const std::vector<SegEntry> codec_pieces{{Kind::TexBuf, 0, 3}, {Kind::ImgBuf, 0, 2}, {Kind::ImgBuf, 1, 4}};
+    for (u32 c = static_cast<u32>(TexelCodec::NativeUint); c < static_cast<u32>(TexelCodec::Count); ++c) {
+        const TexelCodec codec{static_cast<TexelCodec>(c)};
+        const bool carrier{IsTexelCarrierCodec(codec)};
+        RuntimeInfo rt{};
+        rt.texel_codecs = {{Kind::TexBuf, 0, codec}};
+        if (carrier) {
+            rt.texel_codecs.push_back({Kind::ImgBuf, 0, codec});
+            rt.texel_codecs.push_back({Kind::ImgBuf, 1, codec});
+        }
+        Fixture f;
+        build_texel_codec(f, 1);
+        const std::vector<u32> code{emit(f, codecs, rt)};
+        save(std::string("nullcodec-") + TexelCodecName(codec), code);
+        check_presence_member(std::string("nullcodec-") + TexelCodecName(codec), code, 1);
+        rt.segmented = codec_pieces;
+        Fixture g;
+        build_texel_codec(g, 1);
+        const std::vector<u32> seg{emit(g, codecs, rt)};
+        save(std::string("nullcodecseg-") + TexelCodecName(codec), seg);
+        if (!carrier) continue;
+        for (const u32 presence : {7u, 0u, 1u}) {
+            test_codec_entry(std::string("nullcodec-") + TexelCodecName(codec), code, codec, {0, 0, 0}, presence);
+            test_codec_entry(std::string("nullcodecseg-") + TexelCodecName(codec), seg, codec, {3, 2, 4}, presence);
+        }
+    }
+    // (the CPU runs)
+    test_storage_cpu("null-run-storage", renderer);
+    test_storage_cpu("null-run-storage-narrow", narrow);
+    test_texel_cpu("null-run-texel", {});
+    test_texel_cpu("null-run-texel-seg", {{Kind::TexBuf, 0, 3}, {Kind::ImgBuf, 0, 2}});
+    presence_map(presence_file ? read_presence_programs(presence_file) : builtin_presence_programs(), renderer);
+}
+
+// ---- MslArrayPtr (reports/2026-11-14-msl-arrayptr.md): every compare-exchange loop the back end writes for a storage buffer, and a
+// storage buffer table's global atomics and loops, run on the CPU in programs MslArrayPtr's GPU probe runs too (its generator
+// includes this file). A descriptor bound as pieces has its loops written out in the piece (CasLoopHere): SPIRV-Cross's MSL cannot
+// pass a pointer into a storage buffer array to a function. Each run's words go to <module>.cpurun, which test_seg_shader.py
+// --changed-segmented compares with the base tree's: the same results before and after ----
+
+/// (run on the CPU and the GPU) Compute, 64 lanes a workgroup, lane w = workgroup * 64 + lane, its 16 bytes at 16w of storage buffer
+/// 0: an increment loop at +0 (to 0xffffffff), a decrement loop at +4 (from 0x1000), a float add of 1.5 at +8 (a loop where the
+/// device has no float add), f32x2 add, min and max of (1, 2) at +12 (packed halves), then an 8-bit store of w at +1 and a 16-bit
+/// one at +6 (the narrow profile's loops); each atomic's return to storage buffer 1, 8 words a lane at 32w
+void build_cas_run(Fixture& f) {
+    IR::Block& b{f.block()};
+    f.program.stage = Stage::Compute;
+    f.program.workgroup_size = {64, 1, 1};
+    f.single(b);
+    IR::IREmitter ir{b};
+    const IR::U32 w{ir.IAdd(ir.IMul(ir.WorkgroupIdX(), ir.Imm32(64u)), ir.LocalInvocationIdX())};
+    const IR::U32 at{ir.ShiftLeftLogical(w, ir.Imm32(4u))};
+    const IR::U32 out{ir.ShiftLeftLogical(w, ir.Imm32(5u))};
+    const auto plus{[&](const IR::U32& v, u32 n) { return IR::U32{ir.IAdd(v, ir.Imm32(n))}; }};
+    const IR::Value d0{ir.Imm32(0u)}, d1{ir.Imm32(1u)};
+    using Op = IR::Opcode;
+    const auto put{[&](u32 word, const IR::Value& v) { append(b, Op::WriteStorage32, {d1, plus(out, word * 4), v}); }};
+    put(0, append(b, Op::StorageAtomicInc32, {d0, at, ir.Imm32(0xffffffffu)}));
+    put(1, append(b, Op::StorageAtomicDec32, {d0, plus(at, 4), ir.Imm32(0x1000u)}));
+    put(2, ir.BitCast<IR::U32>(IR::F32{append(b, Op::StorageAtomicAddF32, {d0, plus(at, 8), ir.Imm32(1.5f)})}));
+    const IR::Value pair{ir.CompositeConstruct(ir.Imm32(1.0f), ir.Imm32(2.0f))};
+    put(3, append(b, Op::StorageAtomicAddF32x2, {d0, plus(at, 12), pair}));
+    put(4, append(b, Op::StorageAtomicMinF32x2, {d0, plus(at, 12), pair}));
+    put(5, append(b, Op::StorageAtomicMaxF32x2, {d0, plus(at, 12), pair}));
+    append(b, Op::WriteStorageU8, {d0, plus(at, 1), w});
+    append(b, Op::WriteStorageU16, {d0, plus(at, 6), w});
+    IR::IREmitter tail{b};
+    tail.Epilogue();
+    f.finish();
+    TestEnvironment env{Stage::Compute, f.program.workgroup_size};
+    Optimization::CollectShaderInfoPass(env, f.program);
+    f.program.info.storage_buffers_descriptors.push_back({0, 0x10, 1, true});
+    f.program.info.storage_buffers_descriptors.push_back({0, 0x20, 1, true});
+}
+
+/// build_cas_run's storage buffer 0 for lanes lanes: values every GPU computes exactly (the float add's halves and sums of small
+/// numbers), the counters below their limits and at them
+std::vector<u32> cas_run_data(u32 lanes) {
+    std::vector<u32> d(lanes * 4);
+    for (u32 w = 0; w < lanes; ++w) {
+        const auto half{[](float v) {
+            u32 x;
+            std::memcpy(&x, &v, 4);
+            return x;
+        }};
+        d[4 * w] = w % 5 == 0 ? 0xffffffffu : w * 0x01010101u;          // (the increment: wraps at 0xffffffff)
+        d[4 * w + 1] = w % 7 == 0 ? 0u : (w % 3 == 0 ? 0x2000u : w);   // (the decrement: 0 and above 0x1000 give 0x1000)
+        d[4 * w + 2] = half(static_cast<float>(w) * 0.25f - 8.0f);
+        // (two halves: (w % 9 - 4) / 2 and (w % 6) / 4, exact in f16, as are their sums with 1 and 2)
+        const u32 lo{spirv_run::Machine::HalfOf(half((static_cast<float>(w % 9) - 4.0f) * 0.5f))};
+        const u32 hi{spirv_run::Machine::HalfOf(half(static_cast<float>(w % 6) * 0.25f))};
+        d[4 * w + 3] = lo | hi << 16;
+    }
+    return d;
+}
+
+/// A run's words, as <module>.cpurun holds them: storage buffer 1 (or 0: the table run's), then each piece's memory, then the
+/// storage reads past, reads at zero, writes past and atomics counted
+std::vector<u32> cas_run(const std::vector<u32>& code, u32 lanes, const std::vector<std::pair<std::vector<u32>, u32>>& pieces) {
+    spirv_run::Machine m{code};
+    for (u32 j = 0; j < pieces.size(); ++j) {
+        m.storage_elements[{0, j}] = pieces[j].first;
+        m.storage_range[{0, j}] = pieces[j].second;
+    }
+    m.storage[1].assign(lanes * 8, 0);
+    for (u32 l = 0; l < lanes; ++l) m.RunEntry({l / 64, 0, 0}, {l % 64, 0, 0});
+    std::vector<u32> words{m.storage[1]};
+    for (u32 j = 0; j < pieces.size(); ++j) words.insert(words.end(), m.storage_elements.at({0, j}).begin(), m.storage_elements.at({0, j}).end());
+    for (const size_t n : {m.storage_reads_past, m.storage_reads_at_zero, m.storage_writes_past, m.atomics}) words.push_back(static_cast<u32>(n));
+    return words;
+}
+
+/// The table run's addresses: entry k of the table at kTableBase + k * kTableStride, 4096 bytes each; storage buffer 0 (c3+0x10)
+/// far from them. Outside both of the page table's windows
+constexpr u64 kTableBase{0x2000000000ull}, kTableStride{0x10000ull}, kTableOut{0x3000000000ull};
+
+/// (run on the CPU and the GPU) Compute, lane w: a storage buffer table (descriptor 1, four entries at c0+0x40, 4096 bytes each)
+/// reached only through global addresses: c3+0x80 holds entry 2's; at A = that + 16w, a load of +0, an atomic add of 3 at +4, a
+/// compare-exchange at +8 expecting the word loaded there (it stores 0x600d), a float add of 1.5 at +12 (the global loop where
+/// the device has no float add) and an 8-bit store of w at +1 (the global byte loop). Through storage buffer 0 (descriptor 0,
+/// c3+0x10, a single one, bound whole: the bit guards it): the four returns at 32w, then an increment loop at 32w + 16 (to
+/// 0xffffffff, its function given the buffer's block) and its return at 32w + 20
+void build_table_run(Fixture& f) {
+    IR::Block& b{f.block()};
+    f.program.stage = Stage::Compute;
+    f.program.workgroup_size = {64, 1, 1};
+    f.single(b);
+    IR::IREmitter ir{b};
+    const IR::U32 w{ir.IAdd(ir.IMul(ir.WorkgroupIdX(), ir.Imm32(64u)), ir.LocalInvocationIdX())};
+    const IR::U64 base{ir.PackUint2x32(ir.CompositeConstruct(ir.GetCbuf(ir.Imm32(3u), ir.Imm32(0x80u)),
+                                                              ir.GetCbuf(ir.Imm32(3u), ir.Imm32(0x84u))))};
+    const IR::U64 a{ir.IAdd(base, ir.UConvert(64, IR::U32{ir.ShiftLeftLogical(w, ir.Imm32(4u))}))};
+    const auto at{[&](u32 n) { return IR::U64{ir.IAdd(a, ir.Imm64(u64{n}))}; }};
+    const IR::U32 word{ir.LoadGlobal32(a)};
+    const IR::Value added{ir.GlobalAtomicIAdd(at(4), ir.Imm32(3u))};
+    const IR::U64 at8{at(8)};
+    const IR::U32 expected{ir.LoadGlobal32(at8)};
+    const IR::Value exchanged{ir.GlobalAtomicCompareExchange(at8, expected, ir.Imm32(0x600du))};
+    const IR::Value summed{ir.GlobalAtomicF32Add(at(12), ir.Imm32(1.5f))};
+    ir.WriteGlobalU8(at(1), w);
+    const IR::U32 out{ir.ShiftLeftLogical(w, ir.Imm32(5u))};
+    const IR::Value d0{ir.Imm32(0u)};
+    using Op = IR::Opcode;
+    const auto put{[&](u32 n, const IR::Value& v) { append(b, Op::WriteStorage32, {d0, ir.IAdd(out, ir.Imm32(n)), v}); }};
+    put(0, word);
+    put(4, added);
+    put(8, exchanged);
+    put(12, ir.BitCast<IR::U32>(IR::F32{summed}));
+    put(20, append(b, Op::StorageAtomicInc32, {d0, ir.IAdd(out, ir.Imm32(16u)), ir.Imm32(0xffffffffu)}));
+    ir.Epilogue();
+    f.finish();
+    TestEnvironment env{Stage::Compute, f.program.workgroup_size};
+    Optimization::CollectShaderInfoPass(env, f.program);
+    add_cbuf(f.program.info, 0);   // (c0 the table's, read by the back end alone; c3 the program's)
+    add_cbuf(f.program.info, 3);
+    f.program.info.used_constant_buffer_types |= IR::Type::U32 | IR::Type::U32x2;
+    f.program.info.storage_buffers_descriptors.push_back({3, 0x10, 1, true});
+    f.program.info.storage_buffers_descriptors.push_back({0, 0x40, 4, true});
+}
+
+/// A module's binding of the variable OpName names so (~0: none)
+u32 binding_named(const Module& m, const std::string& name) {
+    for (const auto& [variable, title] : m.names)
+        if (title == name && m.bindings.contains(variable)) return m.bindings.at(variable);
+    return ~0u;
+}
+
+/// What build_table_run's run is given: c0 and c3's words, the table's four entries (entry 2 the lanes'), storage buffer 0
+struct TableRunData {
+    std::vector<u32> c0, c3;
+    std::array<std::vector<u32>, 4> entries;
+    std::vector<u32> out;
+};
+TableRunData table_run_data(u32 lanes) {
+    TableRunData d;
+    d.c0.assign(64, 0);
+    d.c3.assign(64, 0);
+    for (u32 k = 0; k < 4; ++k) {   // (entry k at c0+0x40+16k: its address, then its size)
+        const u64 address{kTableBase + k * kTableStride};
+        d.c0[0x40 / 4 + 4 * k] = static_cast<u32>(address);
+        d.c0[0x40 / 4 + 4 * k + 1] = static_cast<u32>(address >> 32);
+        d.c0[0x40 / 4 + 4 * k + 2] = 4096;
+        d.entries[k].assign(1024, 0);
+        for (u32 i = 0; i < 1024; ++i) d.entries[k][i] = 0x51ed0000u + k * 0x1000u + i;
+    }
+    d.c3[0x10 / 4] = static_cast<u32>(kTableOut);   // (storage buffer 0: its address and size, apart from the table's)
+    d.c3[0x10 / 4 + 1] = static_cast<u32>(kTableOut >> 32);
+    d.c3[0x18 / 4] = lanes * 32;
+    const u64 lanes_base{kTableBase + 2 * kTableStride};
+    d.c3[0x80 / 4] = static_cast<u32>(lanes_base);
+    d.c3[0x84 / 4] = static_cast<u32>(lanes_base >> 32);
+    for (u32 w = 0; w < lanes; ++w) {   // (entry 2: the float add's word a float, exact plus 1.5)
+        const float v{static_cast<float>(w) * 0.5f - 16.0f};
+        std::memcpy(&d.entries[2][4 * w + 3], &v, 4);
+    }
+    d.out.assign(lanes * 8, 0);
+    return d;
+}
+
+/// build_table_run's module run over that data: storage buffer 0's words, then the four entries', then the counters
+std::vector<u32> table_run(const std::vector<u32>& code, u32 lanes) {
+    const Module parsed{parse(code)};
+    const u32 c0{binding_named(parsed, "c0")}, c3{binding_named(parsed, "c3")}, out{binding_named(parsed, "ssbo0")},
+        table{binding_named(parsed, "ssbo_table0")};
+    if (c0 == ~0u || c3 == ~0u || out == ~0u || table == ~0u) throw std::runtime_error("the table run's bindings not found");
+    const TableRunData d{table_run_data(lanes)};
+    spirv_run::Machine m{code};
+    m.uniform[c0] = d.c0;
+    m.uniform[c3] = d.c3;
+    m.storage[out] = d.out;
+    for (u32 k = 0; k < 4; ++k) m.storage_elements[{table, k}] = d.entries[k];
+    m.push.assign(64, 0);   // (the page table's address: 0, none)
+    for (u32 l = 0; l < lanes; ++l) m.RunEntry({l / 64, 0, 0}, {l % 64, 0, 0});
+    std::vector<u32> words{m.storage.at(out)};
+    for (u32 k = 0; k < 4; ++k) words.insert(words.end(), m.storage_elements.at({table, k}).begin(), m.storage_elements.at({table, k}).end());
+    for (const size_t n : {m.storage_reads_past, m.storage_reads_at_zero, m.storage_writes_past, m.atomics}) words.push_back(static_cast<u32>(n));
+    return words;
+}
+
+void save_run(const std::string& name, const std::vector<u32>& words) {
+    std::ofstream file(out_dir / (name + ".cpurun"), std::ios::binary);
+    file.write(reinterpret_cast<const char*>(words.data()), static_cast<std::streamsize>(words.size() * sizeof(u32)));
+    if (!file) {
+        std::fprintf(stderr, "could not write %s\n", name.c_str());
+        std::exit(2);
+    }
+}
+
+/// The runs: build_cas_run in both profiles, bound whole and in pieces of 1024, 2048 and 1024 bytes, without and with the bit
+/// (with it, 64 lanes past the range too); the pieces' words and memory must be the whole one's. build_table_run without and with
+/// the bit, against a model of what it does
+void msl_arrayptr(const Profile& renderer, const Profile& narrow) {
+    using Kind = SegEntry::Kind;
+    const std::vector<SegEntry> three{{Kind::Storage, 0, 3}};
+    size_t wrong{};
+    for (const auto& [suffix, profile] : {std::pair<std::string, Profile>{"", renderer}, {"-narrow", narrow}}) {
+        for (const bool bit : {false, true}) {
+            const u32 lanes{bit ? kRunLanes : 256U};
+            const std::vector<u32> data{cas_run_data(kRunLanes)};
+            const auto slice{[&](size_t from, size_t to, size_t extra) {
+                std::vector<u32> v(data.begin() + static_cast<std::ptrdiff_t>(from), data.begin() + static_cast<std::ptrdiff_t>(to));
+                v.resize(v.size() + extra, 0);
+                return v;
+            }};
+            const std::string name{"msl-cas" + suffix + (bit ? "-null" : "")};
+            std::array<std::vector<u32>, 2> runs;
+            for (const bool seg : {false, true}) {
+                Fixture f;
+                build_cas_run(f);
+                RuntimeInfo rt{};
+                if (seg) rt.segmented = three;
+                const std::vector<u32> code{emit(f, bit ? with_null(profile) : profile, rt)};
+                save(name + (seg ? "-seg" : ""), code);
+                runs[seg] = seg ? cas_run(code, lanes, {{slice(0, 256, 0), 1024}, {slice(256, 768, 0), 2048}, {slice(768, 1024, 1024), 1024}})
+                                : cas_run(code, lanes, {{slice(0, 1024, 256), 4096}});
+                save_run(name + (seg ? "-seg" : ""), runs[seg]);
+            }
+            // (the same words; the pieces' memory, joined, the whole one's; the counters but the atomics' alike)
+            const size_t out_words{lanes * 8U};
+            const std::vector<u32>& whole{runs[0]};
+            const std::vector<u32>& seg{runs[1]};
+            const bool words_same{std::equal(whole.begin(), whole.begin() + static_cast<std::ptrdiff_t>(out_words), seg.begin())};
+            const auto at{[&](const std::vector<u32>& v, size_t i) { return v.begin() + static_cast<std::ptrdiff_t>(out_words + i); }};
+            const bool memory_same{std::equal(at(whole, 0), at(whole, 1024), at(seg, 0))};
+            const bool atomics_same{whole.back() == seg.back()};
+            if (!words_same || !memory_same || !atomics_same) {
+                ++wrong;
+                std::printf("  %s: in pieces: words %d, memory %d, atomics %u and %u\n", name.c_str(), words_same, memory_same,
+                            whole.back(), seg.back());
+            }
+            std::printf("%s: %u lanes, whole and in 3 pieces: the same words and memory, %u atomics\n", name.c_str(), lanes, whole.back());
+        }
+    }
+    for (const bool bit : {false, true}) {
+        const std::string name{std::string("msl-table") + (bit ? "-null" : "")};
+        Fixture f;
+        build_table_run(f);
+        const std::vector<u32> code{emit(f, bit ? with_null(renderer) : renderer, {})};
+        save(name, code);
+        const std::vector<u32> run{table_run(code, 256)};
+        save_run(name, run);
+        TableRunData model{table_run_data(256)};
+        std::vector<u32>& lanes_entry{model.entries[2]};
+        for (u32 w = 0; w < 256; ++w) {
+            u32* const word{&lanes_entry[4 * w]};
+            u32* const out{&model.out[8 * w]};
+            out[0] = word[0];
+            out[1] = word[1];
+            word[1] += 3;
+            out[2] = word[2];
+            word[2] = 0x600du;
+            out[3] = word[3];
+            float v;
+            std::memcpy(&v, &word[3], 4);
+            v += 1.5f;
+            std::memcpy(&word[3], &v, 4);
+            word[0] = (word[0] & ~0xff00u) | (w & 0xffu) << 8;
+            out[5] = out[4];   // (the increment from 0: returns 0, leaves 1)
+            out[4] = 1;
+        }
+        std::vector<u32> want{model.out};
+        for (const std::vector<u32>& entry : model.entries) want.insert(want.end(), entry.begin(), entry.end());
+        const bool same{std::equal(want.begin(), want.end(), run.begin())};
+        if (!same) ++wrong;
+        std::printf("%s: the table's global atomics, loops and stores and storage buffer 0's increment as the model: %s; %u atomics, "
+                    "%u writes past\n", name.c_str(), same ? "yes" : "NO", run.back(), run[run.size() - 2]);
+    }
+    if (wrong) fail("msl-arrayptr", "a compare-exchange loop's CPU run differs (in pieces from whole, or the table's from its model)");
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::fprintf(stderr, "usage: seg_shader_ir <output folder>\n");
+    if (argc != 2 && argc != 3) {
+        std::fprintf(stderr, "usage: seg_shader_ir <output folder> [presence programs (NullShader)]\n");
         return 2;
     }
     out_dir = argv[1];
@@ -1245,6 +2433,10 @@ int main(int argc, char** argv) {
             }
             std::printf("codec refusals: %zu lists that do not fit the program or the profile refused\n", bads.size());
         }
+#endif
+#ifdef NULL_SHADER
+        null_shader(renderer, native_fadd, narrow, argc == 3 ? argv[2] : nullptr);
+        msl_arrayptr(renderer, narrow);
 #endif
 #endif
     } catch (const std::exception& e) {

@@ -741,6 +741,12 @@ Shader::Profile make_profile() {
     p.support_int64_atomics = dev.vk12.shaderBufferInt64Atomics != VK_FALSE;   // (VUID-RuntimeSpirv-None-06278)
     p.support_float32_atomic_add = dev.float_atomic_add;   // (one OpAtomicFAddEXT for a float add, not a compare-exchange loop: vk_main.cpp)
     p.support_texel_codecs = texel_codecs_on();   // (longshot: texel buffer formats the GPU cannot view, through codecs: texel_codec.h)
+#if defined(__APPLE__)
+    // (longshot, NullShader) MoltenVK has no nullDescriptor (reports/2026-11-14-null-descriptors-design.md): the renderer binds real
+    // dummies there, and the translation keeps what a null descriptor gives (Profile::emulate_null_descriptors). Apple only, by the
+    // parent's gate: another GPU without nullDescriptor keeps the translation it has
+    p.emulate_null_descriptors = !dev.null_descriptor;
+#endif
     p.support_derivative_control = true;
     p.support_native_ndc = false;   // (the vertex stage converts NVN's -1..1 depth: RuntimeInfo::convert_depth_mode)
     p.support_scaled_attributes = false;   // (*_UI2F / *_I2F read as integers, converted in the shader: R32 has no scaled format)
@@ -1776,6 +1782,13 @@ uint64_t translator_stamp() {
         const uint32_t texel_codecs = 0x74786364u;   // ("txcd")
         add(&texel_codecs, sizeof texel_codecs);
     }
+    // (longshot, NullShader) and the null descriptors' emulation (make_profile: Apple, no nullDescriptor): its programs guard their
+    // storage accesses and read presence bits, which a GPU with nullDescriptor neither needs nor is pushed, and the other way about.
+    // Only then, as the f16 word: every other GPU keeps its cache
+    if (profile().emulate_null_descriptors) {
+        const uint32_t null_descriptors = 0x6e6e756cu;   // ("nnul")
+        add(&null_descriptors, sizeof null_descriptors);
+    }
     // (RX_VK_GP_, not RX_VK_GP: that took RX_VK_GPL with it, which changes no translation, and switching the stage libraries on
     // threw the whole program cache away. What the libraries are good for is the prepare's second stamp, vk_draw.cpp warmed_stamp)
     // (and every other switch the translation reads: the storage buffer pass's (RX_VK_ALL_GLOBAL_PROGS) and the miss log's
@@ -1814,6 +1827,15 @@ std::vector<Shader::TexelEntry> stage_texel_entries(const NvnState& s, const Pro
     st.c1 = c1;
     st.info = info;
     return texel_entries(s, p, st, p.stages.size(), answers);
+}
+/// (longshot, NullShader) Program::presence_words from the stages' Bindings (backend/bindings.h): ceil(presence / 32) when a stage
+/// reads a presence bit (Profile::emulate_null_descriptors, Apple only), else 0. More words than the push constants hold after
+/// PRESENCE_PUSH_OFFSET (maxPushConstantsSize) fail the program loudly: no layout could push what its stages read
+void set_presence_words(Program& p, const Shader::Backend::Bindings& b) {
+    const uint32_t words = b.presence_read ? (b.presence + 31) / 32 : 0;
+    const uint32_t room = (dev.props.limits.maxPushConstantsSize - Shader::Backend::SPIRV::PRESENCE_PUSH_OFFSET) / 4;
+    if (words > room) throw Shader::LogicError("{} presence words, past the push constants' {}", words, room);
+    p.presence_words = static_cast<uint16_t>(words);
 }
 
 void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* fsc, const Code* csc,
@@ -2024,6 +2046,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                 p.stages.push_back(std::move(f));
             }
         }
+        set_presence_words(p, bindings);   // (longshot, NullShader: after the last stage, every element counted)
         for (const Stage& st : p.stages)
             if (!st.module) throw Shader::LogicError("vkCreateShaderModule failed");
         // (longshot: and with texel codecs on, a program with texel buffers records their codecs whether it asked or not)
@@ -2267,6 +2290,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
                 if (FILE* f = fopen(path, "wb")) fwrite(kept[k].data(), 4, kept[k].size(), f), fclose(f);
             }
         }
+        set_presence_words(p, bindings);   // (longshot, NullShader: after the last stage, every element counted)
         for (const Stage& st : p.stages)
             if (!st.module) throw Shader::LogicError("vkCreateShaderModule failed");
         record_answers(p, s, true, texel);   // (task questions not counted: kept conservative)

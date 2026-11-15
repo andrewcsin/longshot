@@ -274,3 +274,36 @@ Scope: the back end's half of the null-descriptor design:
 
 With the profile bit off, every module stays byte for byte as it is
 (`tests/test_seg_shader.py --base-tree`).
+
+How it is done (`backend/spirv`):
+- A direct load is guarded inline: `index < length`, where `length` is the
+  descriptor's U32 view's `OpArrayLength` shifted to the view's elements; the
+  element read is index 0 when out, and its value selected away. A store, a
+  compare-exchange loop or an atomic goes through a DontInline `null_ssbo*`
+  helper (the segmented helpers' mechanism, one piece), which does nothing and
+  returns 0 when out. The miss log's counter and pairs are guarded the same way.
+- Segmented helpers measure every piece by the U32 view, the last one too: past
+  it, nothing. A 1-byte dummy is 0 in every view, an 8-bit one too.
+- Presence bits: `DefinePresence` numbers every element whatever the profile
+  (`Bindings::presence`) and, with the bit on, sizes the stage's member from the
+  instructions that read one. The member sits in `ResolutionInfo`, or in
+  `RenderAreaInfo` for a stage that has that block (one push block a stage). Its
+  length, and the rescaling arrays' with the bit on, are S32 constants: types of
+  their own, so no Function or Workgroup array of as many words gets their
+  `ArrayStride` (VUID-StandaloneSpirv-None-10684).
+- Readers: size and LOD queries, texture buffer fetches, image buffer and
+  storage image reads (clear: 0, the coordinate clamped), writes and atomics
+  (clear: nothing, through `null_img*` / `null_imgbuf*` helpers or the codec
+  write's extra parameter). Image buffer accesses are bounded by their size too.
+- `Program::presence_words` = `ceil(presence / 32)` when a stage reads a bit;
+  more than the push constants hold fails the program loudly.
+- The storage guard adds `OpArrayLength` to every program with a direct storage
+  access: on MoltenVK those programs get a descriptor set through MvkPush's
+  `set_for_lengths`, because pushed lengths read 0 there.
+- Known gap, before NullShader and on every platform: `DefineImages` and
+  `DefineImageBuffers` declare one image whatever the descriptor's `count`
+  (texture buffers refuse a count above 1, textures declare arrays), while
+  `Image()` indexes the variable for a count above 1: such a module fails
+  spirv-val ("OpAccessChain reached non-composite type"). The `null_img*` /
+  `null_imgbuf*` helpers take the element the same way, so they share the gap;
+  declaring those arrays changes every platform's SPIR-V and is the owner's call.

@@ -111,6 +111,11 @@ struct EmitContext : Sirit::Module {
     struct SegPiece { Id pointer; Id image; Id index; };
     using SegAccess = std::function<Id(EmitContext&, const SegPiece&, std::span<const Id>)>;
     bool IsSegmentedStorage(const IR::Value&) const { return false; }
+    // (NullShader: also every descriptor with Profile::emulate_null_descriptors, which this fixture's profile leaves off)
+    bool StorageThroughHelper(const IR::Value& binding) const {
+        if (profile.emulate_null_descriptors) throw std::logic_error("no null-descriptor emulation here");
+        return IsSegmentedStorage(binding);
+    }
     Id SegmentedStorageCall(u32, const StorageTypeDefinition&, Id StorageDefinitions::*, std::string_view, Id, Id,
                             std::initializer_list<SegArg>, SegAccess, bool = false) { throw std::logic_error("no segmented storage here"); }
     Id CasLoopHere(Id, Id, Id, Id, Id) { throw std::logic_error("no loop written out in a piece here"); }

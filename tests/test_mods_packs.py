@@ -8,6 +8,9 @@ waits at a loading screen for ever. On made-up archives and tables, no game data
   table does not list (streamed) is not, a .zs member is sized by its frame, a member new to the pack gets an estimate, a pack
   the game lacks has every member estimated, a second pass raises nothing, a pack or a game copy that is not a SARC archive
   gives -1, and a table that already holds a larger entry keeps it;
+- the shape that crashed the game with growth in proportion: a BYML parameter file that grows to several times its size by
+  list elements (made-up sizes of that shape) gets at least 8 entry bytes a byte grown plus 4 KiB, well above what the
+  proportion gives; an .ainb member that grows keeps the proportion;
 - host/mods.c as it is (Windows' own file calls on Windows, host/posix's on Linux), over a game folder whose packs are
   compressed with a dictionary of Pack/ZsDic.pack.zs as the game's are (made up and trained here; needs the zstandard
   package, else that half is skipped): the merged table served for the game's has the grown members' entries, two mods
@@ -124,11 +127,14 @@ def table_entries(t):
     return dict(struct.unpack_from("<II", t, 22 + 8 * i) for i in range(nh))
 
 
-def grow(entry, old, new):
-    """host/restbl.c restbl_grow: in proportion, never less than the growth, rounded up to 32"""
+def grow(entry, old, new, byml=True):
+    """host/restbl.c restbl_grow: in proportion, never less than the growth, a BYML file at least 8 bytes a byte grown plus
+    4 KiB; rounded up to 32"""
     if new <= old:
         return entry
     e = max((entry * new + old - 1) // old, entry + new - old)
+    if byml:
+        e = max(e, entry + (new - old) * 8 + 4096)
     return (e + 31) & ~31
 
 
@@ -172,12 +178,13 @@ int main(int argc, char **argv) {   /* table base mod orig|- [shipped]: the rais
 '''
 
 BASE = {D + "Grown.bgyml": 5352, D + "Same.bgyml": 5400, D + "Shrunk.bgyml": 5500, D + "Packed.bgyml": 5600,
-        D + "Bigger.bgyml": 6000}
+        D + "Bigger.bgyml": 6000, D + "Lists.bgyml": 34000, D + "Logic.ainb": 20400}
 ORIG = {D + "Grown.bgyml": bytes(152), D + "Same.bgyml": bytes(50), D + "Shrunk.bgyml": bytes(200),
-        D + "Streamed.bgyml": bytes(10), D + "Packed.bgyml.zs": raw_frame(bytes(100)), D + "Bigger.bgyml": bytes(100)}
+        D + "Streamed.bgyml": bytes(10), D + "Packed.bgyml.zs": raw_frame(bytes(100)), D + "Bigger.bgyml": bytes(100),
+        D + "Lists.bgyml": bytes(15000), D + "Logic.ainb": bytes(20000)}
 MOD = {D + "Grown.bgyml": bytes(304), D + "Same.bgyml": bytes(50), D + "Shrunk.bgyml": bytes(100),
        D + "Streamed.bgyml": bytes(4000), D + "Packed.bgyml.zs": raw_frame(bytes(400)), D + "Bigger.bgyml": bytes(110),
-       D + "New.bgyml": bytes(100)}
+       D + "New.bgyml": bytes(100), D + "Lists.bgyml": bytes(56000), D + "Logic.ainb": bytes(30000)}
 
 
 def alone_checks(cc, tmp):
@@ -207,15 +214,22 @@ def alone_checks(cc, tmp):
         return res
 
     keys = [D + n for n in ("Grown.bgyml", "Same.bgyml", "Shrunk.bgyml", "Streamed.bgyml", "Packed.bgyml", "Bigger.bgyml",
-                            "New.bgyml")]
+                            "New.bgyml", "Lists.bgyml", "Logic.ainb")]
     # (the table already holds a larger entry for Bigger than its growth asks: kept)
-    table = dict(BASE, **{D + "Bigger.bgyml": 9000})
+    table = dict(BASE, **{D + "Bigger.bgyml": 20000})
     r = run(table, sarc(MOD), sarc(ORIG), *keys)
     want = {D + "Grown.bgyml": grow(5352, 152, 304), D + "Same.bgyml": 5400, D + "Shrunk.bgyml": 5500, D + "Streamed.bgyml": 0,
-            D + "Packed.bgyml": grow(5600, 100, 400), D + "Bigger.bgyml": 9000, D + "New.bgyml": estimate_bgyml(100)}
+            D + "Packed.bgyml": grow(5600, 100, 400), D + "Bigger.bgyml": 20000, D + "New.bgyml": estimate_bgyml(100),
+            D + "Lists.bgyml": grow(34000, 15000, 56000), D + "Logic.ainb": grow(20400, 20000, 30000, byml=False)}
     check(r["entries"] == want, "one pack against the game's copy: %s, not %s" % (r["entries"], want))
-    check(r["raised"] == 3 and r["again"] == 0, "raised %s, then %s (3, then 0)" % (r.get("raised"), r.get("again")))
-    check(set(r["notes"]) == {D + "Grown.bgyml", D + "Packed.bgyml", D + "New.bgyml"}
+    # (the shape that crashed in the game with growth in proportion: 34,000 * 56,000 / 15,000 = 126,934; the BYML rule)
+    lists = r["entries"][D + "Lists.bgyml"]
+    check(lists >= 34000 + 8 * 41000 + 4096 and lists > 2 * ((34000 * 56000 + 14999) // 15000),
+          "a BYML member grown by list elements: %d" % lists)
+    check(r["entries"][D + "Logic.ainb"] == (20400 * 30000 + 19999) // 20000 + 31 & ~31,
+          "an .ainb member keeps the proportion: %d" % r["entries"][D + "Logic.ainb"])
+    check(r["raised"] == 5 and r["again"] == 0, "raised %s, then %s (5, then 0)" % (r.get("raised"), r.get("again")))
+    check(set(r["notes"]) == {D + "Grown.bgyml", D + "Packed.bgyml", D + "New.bgyml", D + "Lists.bgyml", D + "Logic.ainb"}
           and r["notes"][D + "Grown.bgyml"] == (5352, want[D + "Grown.bgyml"]) and r["notes"][D + "New.bgyml"][0] == 0,
           "the notes: %s" % r["notes"])
     # (a pack the game lacks: each member an estimate, never below an entry the table has)
@@ -227,8 +241,8 @@ def alone_checks(cc, tmp):
                             ("a member outside the archive", sarc(MOD)[:-40], sarc(ORIG))):
         r = run(BASE, mod, orig, D + "Grown.bgyml")
         check(r["raised"] == -1 and r["entries"][D + "Grown.bgyml"] == 5352, "%s: %s" % (what, r))
-    print("ok: restbl_pack_raise: grown, same, smaller, streamed, .zs and new members; a new pack; a larger entry kept; "
-          "3 unreadable packs refused")
+    print("ok: restbl_pack_raise: grown, same, smaller, streamed, .zs and new members; a BYML member grown by lists past the "
+          "proportion; an .ainb member in proportion; a new pack; a larger entry kept; 3 unreadable packs refused")
 
 
 # ---- host/mods.c over folders
@@ -241,6 +255,7 @@ void hos_log(const char *f, ...) { va_list ap; va_start(ap, f); printf("log: ");
 int64_t hos_now_ns(void) { return 0; }
 int hos_regions(uint64_t (*out)[2], int cap) { (void)out; (void)cap; return 0; }
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
+int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
 const char *hos_romfs_dir;
 void hos_mods_init(const char *image_path);
 int hos_mods_romfs(const char *rel, char *out, size_t cap);
@@ -343,7 +358,8 @@ def mods_checks(cc, tmp, zstandard):
     check(e(D + "Bad.bgyml") == 5700, "the pack that cannot be read: %d" % e(D + "Bad.bgyml"))
     check("mods: %s (04-bad) cannot be read as a pack: its members keep the game's entries" % BAD_PACK in out,
           "the unreadable pack is not named:\n" + out)
-    check("2 for the members of 2 packs" in out, "the log line's count:\n" + out)
+    check("2 for the members of 2 packs, served from modcache" in out and " of which packs " in out,
+          "the log line's count and its parts of the time:\n" + out)
     check("mods: resource size table: %s in %s (02-second): entry 5352 -> %d" % (D + "Grown.bgyml", PACK, grow(5352, 152, 600))
           in out, "the member's log line:\n" + out)
     print("ok: host/mods.c: members of dictionary-compressed and plain packs raised from the served mod's pack, an "

@@ -54,9 +54,11 @@ def check_source(fails):
             part("precompile_handoff::Board& compile_board() {"):
         fails.append("compile_board: not one board with the precompile's giant size")
     d = part("void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {")
-    build = part("auto build = [job, board_on] {", d)
+    build = part("auto build = [job, on_worker, made_how, board_on] {", d)   # (main's build: Intel's worker path, #252)
     retry_block = "if (retry) {   // (compute_state stays 1; the want goes when the retry ends)\n" \
                   "                    compute_retry_alone(q, r);\n                    want.on = false;\n                    return;\n"
+    if "Program& q = const_cast<Program&>(*job);\n                BuildWant want{board_on};" not in build:
+        fails.append("dispatch's build: BuildWant not first, so a return before it keeps play's want")
     for needle in ("BuildWant want{board_on};",
                    "if (board_on) span = compile_board().play_begin(compile_tag.words);",
                    "const bool beside = board_on && compile_board().overlapped(span);",
@@ -65,14 +67,15 @@ def check_source(fails):
                    retry_block, "q.compute_state.store(2, std::memory_order_release);"):
         if needle not in build:
             fails.append("dispatch's build lacks: " + needle)
-    if retry_block in build and "q.compute_state.store(2" in build and build.index(retry_block) > build.index("q.compute_state.store(2"):
+    # (the build's own ending, its last store: main's Intel worker path, on_worker, has its stores above, for its own returns)
+    if retry_block in build and "q.compute_state.store(2" in build and build.index(retry_block) > build.rindex("q.compute_state.store(2"):
         fails.append("dispatch's build marks the pipeline done before a retry alone takes it")
     # (the want goes when the build ends, by return or throw, before its failed() runs: test_jobs_failure runs failed() as it is)
     if "~BuildWant() {\n        if (on) compile_board().unwant();" not in part("struct BuildWant {"):
         fails.append("BuildWant: a build that ends or throws keeps play's want")
     if "auto failed = [job]() noexcept {" not in d:
         fails.append("dispatch: the build's failed() is not the one test_jobs_failure runs")
-    push = "if (board_on) compile_board().want();\n                if (serial) jobs_push_serial(std::move(build), failed);\n" \
+    push = "if (board_on) compile_board().want();\n                if (serial) jobs_push_serial(std::move(build), failed, true);\n" \
            "                else jobs_push(std::move(build), true, nullptr, failed);"
     if push not in d or "const bool board_on = compiler_service_on();" not in d:
         fails.append("dispatch: the build not wanted from its push, or the board not behind compiler_service")
@@ -93,9 +96,9 @@ def check_source(fails):
     # (every dispatch left out is named: no bare SKIP_HERE in dispatch, the still-compiling one named too)
     if "SKIP_HERE()" in d:
         fails.append("dispatch: a SKIP_HERE() not named through SKIP_DISPATCH")
-    if d.count("SKIP_DISPATCH(") < 13:
-        fails.append("dispatch: %d dispatches left out are named (expected 13 or more)" % d.count("SKIP_DISPATCH("))
-    if "if (skip_log_on())\n                skip_named(plain.key, compute_retry_pending(plain) ?" not in d:
+    if d.count("SKIP_DISPATCH(") < 8:   # (main's dispatch; the segmented binding's five come with it)
+        fails.append("dispatch: %d dispatches left out are named (expected 8 or more)" % d.count("SKIP_DISPATCH("))
+    if "if (skip_log_on())\n                skip_named(p.key, compute_retry_pending(p) ?" not in d:
         fails.append("dispatch: one left out while its pipeline compiles is not named, or named with the log off")
     # (off, nothing of it is worked out: every skip_named behind skip_log_on(), which is RX_VK_SKIP_LOG)
     if 'static const bool on = env_on("RX_VK_SKIP_LOG");\n    return on;' not in part("bool skip_log_on() {"):

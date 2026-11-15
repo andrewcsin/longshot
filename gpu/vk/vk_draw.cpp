@@ -10753,6 +10753,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             const bool board_on = compiler_service_on();
             auto build = [job, on_worker, made_how, board_on] {
                 Program& q = const_cast<Program&>(*job);
+                BuildWant want{board_on};   // (first: every ending lets play's want go, the on_worker returns below too)
                 use_counters.made_how = 0;
                 if (on_worker) {
                     if (!program_cache_complete(q)) {
@@ -10776,7 +10777,6 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                 const auto t0 = std::chrono::steady_clock::now();
                 VkPipeline made = VK_NULL_HANDLE;
                 const Tagged tagged(compute_tag(q));   // (what a slow compile's line names)
-                BuildWant want{board_on};
                 precompile_handoff::Board::Span span;
                 if (board_on) span = compile_board().play_begin(compile_tag.words);
                 const VkResult r = cached_compute(&ci, &made);

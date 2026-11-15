@@ -43,7 +43,7 @@ struct Choice {
     int upscaler = 0;
     int resolution = 0;         // (0: the tier's own, as the preset sets it)
     int framegen = -1;          // (the Frame generation row's value; -1: as the player set it. The Steam Deck profile's 2x)
-    bool vram_auto = false;     // (the VRAM budget row at Auto, the renderer's own rule, over the tier's: the Steam Deck profile)
+    bool deck_profile = false;  // (the Deck's menu defaults are eligible when the profile is chosen)
     char why[480] = {};
 };
 
@@ -51,8 +51,7 @@ struct Choice {
 // the CPU's, a serial chain of the replay (~52 ms) and the game's main thread (~15 ms): ~15 fps at stock clocks. Over the
 // Minimum tier Auto (this PC) sets:
 // - Frame generation 2x: ~34 fps shown, the 95th percentile ~47 ms; Auto paced worse (~31 fps, 54-66 ms) and cost ~1 real fps
-// - the VRAM budget row at Auto: the integrated GPU's own rule, 2560 MB with 16 GB of RAM, not Minimum's 2.2 GB cap and its
-//   dropped mips; a cap of 1200 MB dropped panning to 6 fps
+// VRAM budgets follow the card's own rules (texture_budget.h, mirror_budget.h), not this profile or a menu row.
 // and the renderer, whatever the preset, each only while its own switch is unset (vk_main.cpp deck_profile_decide):
 // - the command recorder on a thread of its own (RX_VK_RECORDER=thread): the replay's commands 9.6 -> 6.0 ms
 // - no graphics pipelines kept ready before the title (RX_VK_PRECOMPILE_GRAPHICS=none, vk_draw.cpp precompile_run; the compute
@@ -150,8 +149,8 @@ inline Choice choose(const Hardware& h) {
         add(c, "4 threads or fewer: the game's own at 33%");
     }
     if (h.deck) {
-        c.framegen = 2, c.vram_auto = true;
-        add(c, "Frame generation 2x; the VRAM budget Auto (the integrated GPU's own)");
+        c.framegen = 2, c.deck_profile = true;
+        add(c, "Frame generation 2x");
     }
     return c;
 }
@@ -181,16 +180,14 @@ inline uint64_t fingerprint(const Hardware& h, uint32_t vendor_id, uint32_t devi
     return f;
 }
 
-// The Steam Deck profile's settings as Auto chooses (vk_menu.cpp apply_auto). Its Frame generation 2x and VRAM budget Auto are set
+// The Steam Deck profile's settings as Auto chooses (vk_menu.cpp apply_auto). Frame generation 2x is set
 // when the profile is chosen: a first start, Auto picked on its row (keep_own false), or the profile turned on for this PC since
 // Auto chose last (turned). When Auto chooses again for other hardware (another screen, a build with DLSS or FSR 4) they are the
 // player's, as every preset leaves Frame generation. The previous profile state is kept separately from the fingerprint, so
-// turning it off while changing monitors still restores the cap. Older files without that state use the fingerprint once.
-// When it turned off (restore_cap), the VRAM budget Auto it set is not taken for the player's: the tier's
-// cap comes back. Frame generation stays as it is, a row no preset sets
+// changing monitors does not hide whether the profile changed. Older files use the fingerprint once.
+// Turning the profile off leaves Frame generation as the player set it; VRAM budgets are always the card's own.
 struct DeckSettings {
-    bool apply = false;        // (set Frame generation 2x and the VRAM budget Auto)
-    bool restore_cap = false;  // (the profile turned off: a VRAM budget at Auto is the profile's, not the player's)
+    bool apply = false;
 };
 inline bool deck_turned(uint64_t auto_for, Hardware h, uint32_t vendor_id, uint32_t device_id, int previous = DECK_AUTO) {
     if (previous == DECK_OFF || previous == DECK_ON) return (previous == DECK_ON) != h.deck;
@@ -200,7 +197,6 @@ inline bool deck_turned(uint64_t auto_for, Hardware h, uint32_t vendor_id, uint3
 inline DeckSettings deck_settings(bool profile_on, bool keep_own, bool turned) {
     DeckSettings d;
     d.apply = profile_on && (!keep_own || turned);
-    d.restore_cap = !profile_on && keep_own && turned;
     return d;
 }
 

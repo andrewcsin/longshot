@@ -1034,7 +1034,7 @@ void apply_preset(int p) {
 void apply_auto(bool keep_own) {
     const ::auto_settings::Choice& c = auto_choice;
     if (c.tier < 1) return;
-    const ::auto_settings::DeckSettings deck = ::auto_settings::deck_settings(c.vram_auto, keep_own, auto_deck_turned);
+    const ::auto_settings::DeckSettings deck = ::auto_settings::deck_settings(c.deck_profile, keep_own, auto_deck_turned);
     env_release(&opts.dlss);
     opts.dlss = c.upscaler;   // (before the tier's rows: apply_preset snaps its Render resolution to this upscaler)
     apply_preset(c.tier);   // (the tier's scaling rows)
@@ -1048,7 +1048,7 @@ void apply_auto(bool keep_own) {
     auto_tuning = {};
     opts.preset = kAutoPreset;   // (apply_preset set the tier's number)
     auto_for = auto_fp;          // (chosen for this PC, whether at a start or on the menu's row)
-    auto_deck_profile = c.vram_auto ? ::auto_settings::DECK_ON : ::auto_settings::DECK_OFF;
+    auto_deck_profile = c.deck_profile ? ::auto_settings::DECK_ON : ::auto_settings::DECK_OFF;
 }
 
 MENU_HINTS(hn_preset, 0, "Each row as you set it. Changing most rows yourself comes back to Custom.",

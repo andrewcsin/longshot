@@ -164,7 +164,7 @@ void samplers_changed() {}
 void temporal_reset_failure() {}
 void prompts_at_once(const Row&) {}
 /* STOPS */
-void apply_auto();
+void apply_auto(bool keep_own);
 /* PRESET */
 /* APPLY_AUTO */
 bool menu_refresh = false;

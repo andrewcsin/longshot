@@ -45,12 +45,12 @@ def check_source():
                                "::auto_settings::tune(tuning,", 'fprintf(f, "auto_tuned=%016llx\\n"', 'fprintf(f, "auto_steps=%d,%d\\n"',
                                'if (!strcmp(line, "auto_steps"))',
                                # (the hardware changed, or Auto chosen on the row: all of its rows)
-                               "apply_auto();   // (the hardware changed)", "apply_auto();   // (chosen on the row"])
+                               "apply_auto(!first);", "apply_auto(false);"])
     need("vk_menu.h", (ROOT / "gpu/vk/vk_menu.h").read_text(encoding="utf-8"), ["constexpr int kAutoPreset = 6;"])
     if "constexpr int kAutoPreset" in menu:
         raise SystemExit("vk_menu.cpp defines kAutoPreset again: vk_menu.h has it")
     # (the upscaler set before the tier's rows: apply_preset snaps the Render resolution to it)
-    auto = body(menu, "void apply_auto() {")
+    auto = body(menu, "void apply_auto(bool keep_own) {")
     if not auto.index("opts.dlss = c.upscaler;") < auto.index("apply_preset(c.tier);"):
         raise SystemExit("apply_auto: opts.dlss must be set before apply_preset")
     # (Auto never sets the Output resolution: host/hos_main.c reads it at boot, before the card is known, so a size chosen here
@@ -93,14 +93,14 @@ def check_source():
 
 def check_deck_profile(menu, main, auto):
     """The Steam Deck profile: decided as the card is picked, before the device and its first command buffer (the recorder's
-    mode), from RX_VK_STEAM_DECK, steam_deck= and the Deck found; Auto sets its Frame generation and VRAM budget; the precompile
+    mode), from RX_VK_STEAM_DECK, steam_deck= and the Deck found; Auto initializes Frame generation; the precompile
     keeps no graphics pipeline ready with it, and says none were built"""
     need("vk_menu.cpp", menu, ['if (!strcmp(line, "steam_deck")) steam_deck_saved = env_value_off(eq + 1) ? 0 : 1;',
                                "int menu_steam_deck() { return steam_deck_saved; }"])
-    need("apply_auto", auto, ["::auto_settings::deck_settings(c.vram_auto, keep_own, auto_deck_turned);",
-                              "!(deck.restore_cap && opts.vram_budget == 0);",
-                              'if (deck.apply && c.framegen >= 0 && !getenv("RX_VK_FRAMEGEN_MULT")) opts.framegen = c.framegen;',
-                              "if (own_budget || deck.apply) {", "opts.vram_budget = own_budget ? vram_budget : 0;"])
+    need("apply_auto", auto, ["::auto_settings::deck_settings(c.deck_profile, keep_own, auto_deck_turned);",
+                              'if (deck.apply && c.framegen >= 0 && !getenv("RX_VK_FRAMEGEN_MULT")) opts.framegen = c.framegen;'])
+    if "vram_budget" in auto or "vram_auto" in auto:
+        raise SystemExit("apply_auto must not restore removed VRAM row policy")
     chooses = body(menu, "void menu_auto_for_gpu(const VkPhysicalDeviceProperties& props, ::auto_settings::Hardware hw) {")
     if not chooses.index("auto_deck_turned = ::auto_settings::deck_turned(auto_for, hw, props.vendorID, props.deviceID, auto_deck_profile);") < \
             chooses.index("apply_auto(!first);"):
@@ -120,7 +120,7 @@ def check_deck_profile(menu, main, auto):
         raise SystemExit("deck_profile_decide advertises proposed defaults as this run's settings")
     need("profile state", menu, ['key == "auto_deck_profile" ||', 'fprintf(f, "auto_deck_profile=%d\\n"',
                                 'if (!strcmp(line, "auto_deck_profile"))',
-                                'auto_deck_profile = c.vram_auto ? ::auto_settings::DECK_ON : ::auto_settings::DECK_OFF;'])
+                                'auto_deck_profile = c.deck_profile ? ::auto_settings::DECK_ON : ::auto_settings::DECK_OFF;'])
     need("auto_profile", body(main, "void auto_profile() {"), ["hw.handheld = handheld_found(p);", "hw.deck = deck_profile_now;"])
     # (the profile by the Deck's APU alone: SteamDeck=1 is Steam's Deck-style session, on other handhelds too)
     found = body(main, "bool deck_found(const VkPhysicalDeviceProperties& p) {")

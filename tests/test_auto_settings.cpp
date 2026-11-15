@@ -234,26 +234,26 @@ int main() {
         Hardware sd = deck;   // (the Steam Deck above, as the renderer reports it)
         sd.integrated = true, sd.ram_mb = 15232, sd.threads = 8, sd.refresh_hz = 60;
         const Choice off = choose(sd);
-        expect(off.tier == 1 && off.framegen == -1 && !off.vram_auto && !std::strstr(off.why, "Steam Deck profile"),
-               "a Deck with the profile off: Minimum as before, Frame generation and the VRAM budget left alone");
+        expect(off.tier == 1 && off.framegen == -1 && !off.deck_profile && !std::strstr(off.why, "Steam Deck profile"),
+               "a Deck with the profile off: Minimum as before, Frame generation left alone");
         Hardware on_hw = sd;
         on_hw.deck = true;
         const Choice on = choose(on_hw);
-        expect(on.tier == 1 && on.upscaler == GAME && on.resolution == 0 && on.framegen == 2 && on.vram_auto,
-               "the Steam Deck profile: Minimum, the game's own, 2x, VRAM Auto");
+        expect(on.tier == 1 && on.upscaler == GAME && on.resolution == 0 && on.framegen == 2 && on.deck_profile,
+               "the Steam Deck profile: Minimum, the game's own, 2x");
         expect(std::strstr(on.why, "Steam Deck profile") && std::strstr(on.why, "Frame generation 2x"), on.why);
         expect(fingerprint(on_hw, 0x1002, 0x1435) != fingerprint(sd, 0x1002, 0x1435), "the profile on or off: another fingerprint");
         Hardware docked = on_hw;   // (docked to a 1080p screen: still Minimum's memory and the profile)
         docked.screen_w = 1920, docked.screen_h = 1080;
         const Choice tv = choose(docked);
-        expect(tv.tier == 1 && tv.framegen == 2 && tv.vram_auto, "the profile docked: the same choice");
+        expect(tv.tier == 1 && tv.framegen == 2 && tv.deck_profile, "the profile docked: the same choice");
         Hardware other = r6600;   // (RX_VK_STEAM_DECK=1 on a PC that is no Deck: the profile all the same)
         other.deck = true;
         const Choice o = choose(other);
-        expect(o.tier == 1 && o.framegen == 2 && o.vram_auto, "the profile turned on elsewhere: its settings");
+        expect(o.tier == 1 && o.framegen == 2 && o.deck_profile, "the profile turned on elsewhere: its settings");
     }
     {
-        // (when the profile's Frame generation 2x and VRAM budget Auto are set: when it is chosen, not at each choice again)
+        // (Frame generation is initialized when the profile is chosen, not on ordinary re-chooses)
         Hardware sd = deck;
         sd.deck = true;
         Hardware plain = deck;
@@ -267,8 +267,8 @@ int main() {
                "saved profile state preserves player choices after docking");
         docked.deck = false;
         const bool turned_off = deck_turned(with, docked, 0x1002, 0x1435, DECK_ON);
-        expect(turned_off && deck_settings(false, true, turned_off).restore_cap,
-               "turning the profile off while docking restores the VRAM cap");
+        expect(turned_off && !deck_settings(false, true, turned_off).apply,
+               "turning the profile off while docking preserves Frame generation");
         docked.deck = true;
         expect(deck_turned(without, docked, 0x1002, 0x1435, DECK_OFF),
                "turning the profile on while docking applies its defaults once");
@@ -276,8 +276,8 @@ int main() {
         expect(deck_settings(true, true, true).apply, "the profile just turned on (this update on a Deck): its settings once");
         expect(!deck_settings(true, true, false).apply, "Auto choosing again for another screen: Frame generation stays the player's");
         expect(!deck_settings(false, false, false).apply && !deck_settings(false, true, true).apply, "the profile off: none of it");
-        expect(deck_settings(false, true, true).restore_cap && !deck_settings(false, true, false).restore_cap &&
-               !deck_settings(true, true, true).restore_cap, "turned off: Minimum's VRAM cap comes back");
+        expect(!deck_settings(false, true, true).apply && !deck_settings(false, true, false).apply,
+               "profile off never initializes menu defaults");
     }
     {
         // (the profile off: the fingerprint is the one from before the profile, so no other PC's Auto chooses again)

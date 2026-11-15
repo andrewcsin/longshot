@@ -68,7 +68,9 @@ Longshot serves one table made from the button prompts' copy of the game's (else
 own table merged in (the larger entry wins) and the entry of every file a mod serves raised to what its size needs; a
 file the game doesn't have gets an estimate unless a mod's table gives it. Two mods that each grow files load together.
 The table is written to `modcache/rsizetable.zs` in the game folder. A mod file whose path is in another case than the
-game's takes the game's entry. A mod's table for another game version only raises the entries of its own mod's files.
+game's takes the game's entry. A mod's table for another game version only raises the entries of its own mod's files. The files inside
+a pack a mod serves have entries of their own and are raised the same way (`restbl_pack_raise`);
+`tests/test_mods_packs.py` checks that on made-up packs.
 
 If the table can't be made, the last enabled mod's own table is served, with `host/prompts.c` merging the button
 prompts' entries into it (the larger size of each), keyed by the game's own table name; a table it cannot merge is

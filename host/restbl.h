@@ -15,7 +15,8 @@
    WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
    COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
    OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-   (hookshot) The estimates are Ocarina of Time's (restbl.c), the packs' members are left out. */
+   (hookshot) The estimates are Ocarina of Time's (restbl.c). The members of packs: restbl_pack_raise, after the same
+   project's runtime/restbl.c (restbl_sarc_each, restbl_pack_raise). */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -44,3 +45,17 @@ uint32_t restbl_estimate(const char *key, uint64_t size);
 /* The entry of a file the game lists with `entry` for its own copy of `old` bytes (decompressed), now `new_size`: raised
    in proportion, never lowered */
 uint32_t restbl_grow(const char *key, uint32_t entry, uint64_t old, uint64_t new_size);
+
+/* The members of the SARC archive p[0..n): each(name, data, size, ctx) for every named member, in the archive's order. 0 when
+   p is not a SARC archive or a member lies outside it */
+typedef void RestblMember(const char *name, const uint8_t *data, size_t size, void *ctx);
+int restbl_sarc_each(const uint8_t *p, size_t n, RestblMember *each, void *ctx);
+
+/* A pack (Pack/.../x.pack.zs, decompressed: a SARC archive) whose members the game loads as resources of their own, each in
+   a heap sized by its own entry. The entries of a mod's pack `mod` raised in t against the game's table `base` and the
+   game's copy of the pack `orig` (NULL for a pack the game lacks): a member that grew by restbl_grow, a member the game's
+   copy lacks by restbl_estimate, the others left as they are. note(key, entry before, entry after, ctx) for each raised
+   entry. The number raised; -1 when either pack is not a SARC archive */
+typedef void RestblNote(const char *key, uint32_t was, uint32_t now, void *ctx);
+int restbl_pack_raise(Restbl *t, const Restbl *base, const uint8_t *mod, size_t mod_n, const uint8_t *orig, size_t orig_n,
+                      RestblNote *note, void *ctx);

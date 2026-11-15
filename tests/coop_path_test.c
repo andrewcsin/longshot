@@ -19,6 +19,11 @@
 //  7. A member whose relay runs on the player's PC, and a player whose relay runs on its PC, make no agents.
 //  8. A closed agent's late calls are ignored; datagrams of a pair are delivered, counted, budgeted per member and thrown
 //     away by the test's drop; PROBEs are answered and keep a direct pair alive.
+//  9. Mode on: where a message to a member goes (coop_paths_route): the relay until a pair is direct, which a sealed PROBE
+//     that came back proves and ICE being up does not; the pair only once it is, both the pair and the relay once the member
+//     has been silent for suspect_ms (SUSPECT), the relay alone once it has been for silence_ms or the pair ends; anything that
+//     arrives over the pair takes a suspect one back; the defaults (1,500 ms, 4,000 ms, a PROBE every 500 ms); probe mode
+//     never leaves the relay; a copy that came by both routes counts as a path duplicate while the pair is not relay-only.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -471,6 +476,7 @@ static void check_refused(void) {
     CHECK(f->closed && info(UP_MEMBER).attempt == 5 && nfk == 2 && !fk[1].closed && count_out(UP_MEMBER, COOP_PATH_HELLO, -1) >= 1 &&
               nth_out(UP_MEMBER, COOP_PATH_HELLO, count_out(UP_MEMBER, COOP_PATH_HELLO, -1) - 1)->m.attempt == 5,
           "it closes the old agent, adopts the attempt, answers with it and opens a new agent (%d agents)", nfk);
+    CHECK(log_has("path to member 3: the other player began attempt 5"), "and the log says so");
     CHECK(!hello_from(UP_MEMBER, 4, COOP_PATH_F_DIRECT) && info(UP_MEMBER).attempt == 5 && !fk[1].closed, "an older attempt is ignored");
     CoopCand c[1] = {cand4(COOP_CAND_HOST, 10, 0, 0, 3, 5000)};
     CHECK(!inject(UP_MEMBER, cands_from(UP_MEMBER, 3, PU, PP, c, 1)), "candidates of an older attempt are ignored");
@@ -630,7 +636,9 @@ static void check_data(void) {
     run(20);
     CHECK(ndelivered == 1 && delivered[0].member == UP_MEMBER && delivered[0].n == 100 && delivered[0].first == 0x42 && info(UP_MEMBER).rx_direct == 1,
           "a datagram of the pair is delivered once, with its member, and counted");
-    CHECK(coop_paths_busy(P), "an agent exists: busy");
+    CHECK(coop_paths_route(P, UP_MEMBER) == COOP_ROUTE_RELAY && coop_paths_route(P, 5) == COOP_ROUTE_RELAY && coop_paths_route(P, 0) == COOP_ROUTE_RELAY &&
+              coop_paths_route(P, 9) == COOP_ROUTE_RELAY,
+          "with an agent that is not proven, and for members that have no pair or are not there, a message goes through the relay");
     make_direct(UP_MEMBER);
     // a flood: the member's budget, not the session's CPU
     const int before_flood = ndelivered;
@@ -641,6 +649,21 @@ static void check_data(void) {
     CoopPathInfo i = info(UP_MEMBER);
     const int taken = ndelivered - before_flood;
     CHECK(taken >= 900 && taken <= 1000 && i.limited >= 2000, "a flood is cut by the member's budget at the relay's own burst, 960 datagrams (%d delivered, %u limited)", taken, i.limited);
+    finish();
+    // the byte budget alone: 1,100-byte datagrams are cut by the 256 KiB a second (and a burst of twice that), at 476, before the 960 datagrams of the packet budget
+    setup();
+    f = handshake_up();
+    remote_known(UP_MEMBER);
+    make_direct(UP_MEMBER);
+    uint8_t big[1100];
+    memset(big, 0x42, sizeof big);
+    const int before_big = ndelivered;
+    for (int k = 0; k < 1000; k++) {
+        f->sink.data(f->sink.user, f->tag, big, sizeof big);
+        coop_paths_step(P, T);
+    }
+    i = info(UP_MEMBER);
+    CHECK(ndelivered - before_big >= 440 && ndelivered - before_big <= 500 && i.limited >= 500, "1,100-byte datagrams are cut by the byte budget, at the relay's burst of 512 KiB (%d delivered, %u limited)", ndelivered - before_big, i.limited);
     // stale calls of a closed agent
     g_consent[UP_MEMBER] = 0;
     run(20);
@@ -680,6 +703,174 @@ static void check_data(void) {
     finish();
 }
 
+// ---- 9. mode on
+
+static CoopPathParams on_params(void) {
+    CoopPathParams p = params();
+    p.mode = COOP_DIRECT_ON, p.suspect_ms = 400, p.silence_ms = 1000, p.probe_ms = 200;
+    return p;
+}
+
+static int route(int member) { return coop_paths_route(P, member); }
+
+static void check_on(void) {
+    CoopPathParams bad = params();
+    bad.mode = COOP_DIRECT_ON;
+    CoopPaths *made = coop_paths_new(&bad, &HOST);
+    CHECK(made != NULL, "mode on makes a paths object");
+    coop_paths_free(made);
+
+    // the route: the relay until a PROBE has come back, whatever ICE says
+    setup_with(on_params(), 0);
+    Fake *f = handshake_up();
+    CHECK(route(UP_MEMBER) == COOP_ROUTE_RELAY, "gathering: the relay");
+    CHECK(log_has("path to member 3: looking for a direct path"), "a line in the log for the change to gathering");
+    remote_known(UP_MEMBER);
+    run(20);
+    CHECK(log_has("path to member 3: checking addresses"), "and one for the change to checking");
+    CHECK(info(UP_MEMBER).state == COOP_PATH_CHECK && route(UP_MEMBER) == COOP_ROUTE_RELAY, "checking: the relay");
+    ice_state(f, COOP_ICE_UP);
+    run(300);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_CHECK && route(UP_MEMBER) == COOP_ROUTE_RELAY, "ICE up and PROBEs sent but no ECHO yet: still the relay (state %d)", info(UP_MEMBER).state);
+    const Out *probe = nth_out(UP_MEMBER, COOP_PATH_PROBE, count_out(UP_MEMBER, COOP_PATH_PROBE, 1) - 1);
+    CoopPathMsg echo = msg_from(UP_MEMBER, COOP_PATH_ECHO, 1);
+    echo.token = probe ? probe->m.token : 0;
+    CHECK(probe && inject_via(UP_MEMBER, echo, 1), "the ECHO of the last PROBE comes");
+    run(10);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_DIRECT && route(UP_MEMBER) == COOP_ROUTE_DIRECT, "a sealed PROBE that came back makes the pair the route (state %d, route %d)",
+          info(UP_MEMBER).state, route(UP_MEMBER));
+    CHECK(route(DOWN_MEMBER) == COOP_ROUTE_RELAY, "another member, with no pair: the relay");
+
+    // silence: SUSPECT after suspect_ms, both routes; anything from the member takes it back
+    run(350);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_DIRECT && route(UP_MEMBER) == COOP_ROUTE_DIRECT, "350 ms of silence (400 allowed): still direct");
+    run(100);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_SUSPECT && route(UP_MEMBER) == COOP_ROUTE_BOTH, "450 ms of silence: suspect, both routes (state %d, route %d)",
+          info(UP_MEMBER).state, route(UP_MEMBER));
+    CHECK(log_has("path to member 3: nothing over the direct path for 0.4 s; messages go both ways"), "the log says so: %s", nlogs ? logs[nlogs - 1] : "");
+    CHECK(f->closed == 0 && info(UP_MEMBER).failures == 0, "the agent stays and nothing failed");
+    f->sink.data(f->sink.user, f->tag, (const uint8_t *)"abc", 3);
+    run(10);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_DIRECT && route(UP_MEMBER) == COOP_ROUTE_DIRECT, "a datagram of the member takes the pair back to direct");
+    CHECK(log_has("path to member 3: direct again"), "and the log says so: %s", nlogs ? logs[nlogs - 1] : "");
+    run(450);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_SUSPECT, "silent again: suspect again");
+    CoopPathMsg probe_in = msg_from(UP_MEMBER, COOP_PATH_PROBE, 1);
+    probe_in.token = 0x1234;
+    const int echoes = count_out(UP_MEMBER, COOP_PATH_ECHO, 1);
+    CHECK(inject_via(UP_MEMBER, probe_in, 1) && count_out(UP_MEMBER, COOP_PATH_ECHO, 1) == echoes + 1, "a PROBE of the member is answered in SUSPECT");
+    run(10);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_DIRECT, "and takes it back to direct");
+    run(450);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_SUSPECT, "suspect once more");
+    const Out *last = nth_out(UP_MEMBER, COOP_PATH_PROBE, count_out(UP_MEMBER, COOP_PATH_PROBE, 1) - 1);
+    echo.token = last->m.token;
+    CHECK(inject_via(UP_MEMBER, echo, 1), "an ECHO of a recent PROBE is taken in SUSPECT");
+    run(10);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_DIRECT, "and takes it back to direct");
+
+    // DOWN after silence_ms: the relay alone, the agent closed, the member told, a new agent after the wait
+    run(1100);
+    CHECK(f->closed && info(UP_MEMBER).state == COOP_PATH_WAIT && route(UP_MEMBER) == COOP_ROUTE_RELAY, "1.1 s of silence (1 s allowed): down, the relay alone (state %d)", info(UP_MEMBER).state);
+    CHECK(log_has("(the direct path went silent)") && count_out(UP_MEMBER, COOP_PATH_CLOSE, 0) == 1, "with the reason in the log and the member told");
+    const int hellos = count_out(UP_MEMBER, COOP_PATH_HELLO, 0);
+    run(700);
+    CHECK(count_out(UP_MEMBER, COOP_PATH_HELLO, 0) > hellos && info(UP_MEMBER).attempt == 2 && log_has("path to member 3: trying again (attempt 2)"), "a new attempt after the wait, and the log says so");
+    hello_from(UP_MEMBER, 2, COOP_PATH_F_DIRECT);
+    run(20);
+    CHECK(nfk == 2 && !last_fake()->closed && route(UP_MEMBER) == COOP_ROUTE_RELAY, "with a new agent, and still the relay until it is proven");
+    finish();
+
+    // the CLOSE of the member in SUSPECT ends the pair at once
+    setup_with(on_params(), 0);
+    f = handshake_up();
+    remote_known(UP_MEMBER);
+    make_direct(UP_MEMBER);
+    run(450);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_SUSPECT, "suspect");
+    CoopPathMsg close = msg_from(UP_MEMBER, COOP_PATH_CLOSE, 1);
+    CHECK(inject(UP_MEMBER, close), "a CLOSE is taken in SUSPECT");
+    run(10);
+    CHECK(f->closed && info(UP_MEMBER).state == COOP_PATH_WAIT && route(UP_MEMBER) == COOP_ROUTE_RELAY, "and the pair is down at once, the relay alone");
+    finish();
+
+    // consent withdrawn closes the pair, whichever state it is in
+    setup_with(on_params(), 0);
+    f = handshake_up();
+    remote_known(UP_MEMBER);
+    make_direct(UP_MEMBER);
+    g_consent[UP_MEMBER] = 0;
+    run(10);
+    CHECK(f->closed && route(UP_MEMBER) == COOP_ROUTE_RELAY, "consent withdrawn: the relay within a step");
+    CHECK(log_has("path to member 3: closed, the member is no longer accepted"), "and the log says so");
+    finish();
+
+    // a pair that keeps going quiet and coming back does not fill the log: six lines of it in a minute, then one that says so
+    setup_with(on_params(), 0);
+    f = handshake_up();
+    remote_known(UP_MEMBER);
+    make_direct(UP_MEMBER);
+    for (int k = 0; k < 12; k++) {
+        run(450);
+        f->sink.data(f->sink.user, f->tag, (const uint8_t *)"abc", 3);
+        run(10);
+    }
+    int quiet = 0, again = 0, said = 0;
+    for (int k = 0; k < nlogs; k++)
+        quiet += strstr(logs[k], "nothing over the direct path") != NULL, again += strstr(logs[k], "direct again") != NULL,
+            said += strstr(logs[k], "it keeps going quiet and coming back") != NULL;
+    CHECK(quiet + again == 6 && said == 1 && info(UP_MEMBER).state == COOP_PATH_DIRECT && !f->closed, "12 times suspect and back: %d lines of it, then %d that says the rest are not logged (it works all the same: state %d)", quiet + again, said, info(UP_MEMBER).state);
+    finish();
+
+    // a copy that came by both routes: a path duplicate while the pair is not relay-only
+    setup_with(on_params(), 0);
+    f = handshake_up();
+    remote_known(UP_MEMBER);
+    CHECK(!coop_paths_duplicate(P, UP_MEMBER) && !coop_paths_duplicate(P, 5) && !coop_paths_duplicate(P, 0), "no pair proven: a duplicate is not the pair's");
+    make_direct(UP_MEMBER);
+    CHECK(coop_paths_duplicate(P, UP_MEMBER) && coop_paths_duplicate(P, UP_MEMBER), "direct: a duplicate is counted for the pair");
+    run(450);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_SUSPECT && coop_paths_duplicate(P, UP_MEMBER), "suspect: and counted again");
+    run(10);
+    CHECK(info(UP_MEMBER).path_dups == 3, "the pair shows 3 path duplicates (%u)", info(UP_MEMBER).path_dups);
+    run(700);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_WAIT && !coop_paths_duplicate(P, UP_MEMBER), "relay-only: a duplicate is not the pair's, the session counts it as any replay");
+    finish();
+
+    // probe mode never leaves the relay, whatever the pair does
+    CoopPathParams q = on_params();
+    q.mode = COOP_DIRECT_PROBE;
+    setup_with(q, 0);
+    f = handshake_up();
+    remote_known(UP_MEMBER);
+    make_direct(UP_MEMBER);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_DIRECT && route(UP_MEMBER) == COOP_ROUTE_RELAY, "probe mode: direct, and still the relay");
+    run(450);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_SUSPECT && route(UP_MEMBER) == COOP_ROUTE_RELAY, "probe mode: suspect, and still the relay");
+    finish();
+
+    // the defaults: suspect after 1.5 s, down after 4 s, a PROBE every 500 ms
+    CoopPathParams d = on_params();
+    d.suspect_ms = d.silence_ms = d.probe_ms = 0;
+    setup_with(d, 0);
+    f = handshake_up();
+    remote_known(UP_MEMBER);
+    make_direct(UP_MEMBER);
+    const int probes = count_out(UP_MEMBER, COOP_PATH_PROBE, 1);
+    run(1000);
+    const int in_second = count_out(UP_MEMBER, COOP_PATH_PROBE, 1) - probes;
+    CHECK(in_second >= 1 && in_second <= 3, "an idle direct pair sends a PROBE every 500 ms (%d in 1 s)", in_second);
+    run(400);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_DIRECT, "1.4 s of silence: direct");
+    run(200);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_SUSPECT && route(UP_MEMBER) == COOP_ROUTE_BOTH, "1.6 s: suspect, both routes");
+    run(2200);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_SUSPECT, "3.8 s: still suspect");
+    run(400);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_WAIT && route(UP_MEMBER) == COOP_ROUTE_RELAY, "4.2 s: down, the relay alone");
+    finish();
+}
+
 int main(void) {
     check_off();
     check_hello();
@@ -689,6 +880,7 @@ int main(void) {
     check_ends();
     check_hosts_relay();
     check_data();
+    check_on();
     if (fails) {
         fprintf(stderr, "coop_path: %d checks failed\n", fails);
         return 1;

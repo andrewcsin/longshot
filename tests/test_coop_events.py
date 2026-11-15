@@ -15,7 +15,7 @@ import tempfile
 RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ("no-loss", "loss", "reorder", "parts", "duplicate", "queue", "acceptance", "codec", "threads",
-         "cancel", "cancel-accept", "reset-ack", "delayed-ack", "reaccept-step", "save-scope", "presence-scope", "counters")
+         "cancel", "cancel-accept", "reset-ack", "delayed-ack", "reaccept-step", "save-scope", "presence-scope", "counters", "routes")
 
 
 def compile_fixture(cc, source, folder, tsan=False, mutation=None):

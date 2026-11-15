@@ -11,9 +11,12 @@
 #include "coop_net.h"
 
 enum { MEMBERS = COOP_MAX_MEMBERS, EV_SLOTS = 64, DATA_SLOTS = 64, MAX_FAILURES = 5, MAX_ATTEMPT = 250, RECENT_TOKENS = 8, MEMBER_BITS = 4 };
-enum { D_HELLO = 1000, D_CAND = 2000, D_GIVE_UP = 20000, D_SILENCE = 4000, D_PROBE = 2000, D_WAIT = 10000 };
+enum { D_HELLO = 1000, D_CAND = 2000, D_GIVE_UP = 20000, D_SUSPECT = 1500, D_SILENCE = 4000, D_PROBE = 500, D_WAIT = 10000 };
 enum { EV_CAND = 1, EV_DONE, EV_STATE };
 enum { HELLO_STEADY = 30 };   // after the seventh HELLO, one every 30 hello_ms
+// A pair can go suspect and direct again as often as the member's datagrams stop and come back, which is the one change of state
+// that repeats without a wait: at most FLAP_LOG_MAX lines of it for a pair in FLAP_LOG_MS, then one that says the rest are not logged.
+enum { FLAP_LOG_MAX = 6, FLAP_LOG_MS = 60000 };
 
 // The budgets of a member's datagrams and messages, the relay's own per-member limits (docs/coop.md): 480 copies and 256 KiB
 // a second, a burst of twice that; PATH messages are few: 16 a second, a burst of 32
@@ -59,7 +62,8 @@ typedef struct {
     uint64_t cand_at;
     // the probe
     uint32_t token;
-    uint64_t probe_at, last_rx, direct_at;
+    uint64_t probe_at, last_rx, direct_at, flap_from;
+    unsigned flap_n, path_dups;
     uint32_t direct_ms;
     char sel[16];
     unsigned tx_path, rx_path, tx_direct, rx_direct, dropped, limited;
@@ -112,6 +116,14 @@ static void say(CoopPaths *P, const char *fmt, ...) {
     vsnprintf(line, sizeof line, fmt, ap);
     va_end(ap);
     if (P->h.log) P->h.log(P->h.user, line);
+}
+
+// The lines for a pair that goes suspect and comes back (see FLAP_LOG_MAX); text: what the line says after "path to member N: "
+static void flap_say(CoopPaths *P, int m, Pair *pr, uint64_t now, const char *text) {
+    if (now - pr->flap_from >= FLAP_LOG_MS) pr->flap_from = now, pr->flap_n = 0;
+    if (pr->flap_n > FLAP_LOG_MAX) return;
+    if (++pr->flap_n > FLAP_LOG_MAX) say(P, "path to member %d: it keeps going quiet and coming back; that is not logged again for a minute", m);
+    else say(P, "path to member %d: %s", m, text);
 }
 
 // ---- the sink: the ICE backend's threads
@@ -208,6 +220,14 @@ static void send_probe(CoopPaths *P, int m, Pair *pr, uint32_t token, int echo) 
 
 // ---- a pair's life
 
+// A datagram of the member came over the pair: the silence starts again, and a pair that was suspect is direct again
+static void heard(CoopPaths *P, int m, Pair *pr, uint64_t now) {
+    pr->last_rx = now;
+    if (pr->state != COOP_PATH_SUSPECT) return;
+    pr->state = COOP_PATH_DIRECT;
+    flap_say(P, m, pr, now, "direct again");
+}
+
 static void teardown(CoopPaths *P, Pair *pr) {
     if (pr->ice) P->p.ice->close(pr->ice);
     pr->ice = NULL, pr->tag = 0, pr->controlling = pr->have_peer = pr->ice_state = 0;
@@ -242,14 +262,16 @@ static void fail(CoopPaths *P, int m, Pair *pr, uint64_t now, const char *why, i
     say(P, "path to member %d: no direct path (%s); the relay carries it", m, why);
 }
 
-static void restart(Pair *pr) {
+static void restart(CoopPaths *P, int m, Pair *pr) {
     pr->attempt++;
     clear_handshake(pr);
     pr->state = COOP_PATH_RELAY;
+    say(P, "path to member %d: trying again (attempt %u)", m, (unsigned)pr->attempt);
 }
 
 // The member's attempt is newer than ours: take it
-static void adopt(CoopPaths *P, Pair *pr, uint8_t attempt) {
+static void adopt(CoopPaths *P, int m, Pair *pr, uint8_t attempt) {
+    if (pr->state != COOP_PATH_RELAY || pr->ice) say(P, "path to member %d: the other player began attempt %u; the relay carries it until that one works", m, (unsigned)attempt);
     teardown(P, pr);
     clear_handshake(pr);
     pr->attempt = attempt;
@@ -278,7 +300,8 @@ static int open_agent(CoopPaths *P, int m, Pair *pr, uint64_t now, int controlli
 }
 
 // A pair found with no consent, or no more of it: the agent closed at once; attempt + 1 when it comes back
-static void withdraw(CoopPaths *P, Pair *pr) {
+static void withdraw(CoopPaths *P, int m, Pair *pr) {
+    if (pr->state != COOP_PATH_RELAY || pr->ice) say(P, "path to member %d: closed, the member is no longer accepted or is not there; the relay carries it", m);
     teardown(P, pr);
     clear_handshake(pr);
     if (pr->attempt < MAX_ATTEMPT) pr->attempt++;
@@ -291,10 +314,13 @@ static Pair *sync_pair(CoopPaths *P, int m) {
     Pair *pr = &P->pair[m];
     uint64_t session = 0;
     if (!P->h.consent(P->h.user, m, &session) || !session) {
-        if (pr->peer_session) withdraw(P, pr);
+        if (pr->peer_session) withdraw(P, m, pr);
         return NULL;
     }
-    if (pr->peer_session && pr->peer_session != session) reset_pair(P, pr);
+    if (pr->peer_session && pr->peer_session != session) {
+        if (pr->state != COOP_PATH_RELAY || pr->ice) say(P, "path to member %d: closed, the member joined again; the relay carries it", m);
+        reset_pair(P, pr);
+    }
     if (!pr->peer_session) {
         if (pr->last_session != session) {   // another session of the member than the last: a new beginning
             const unsigned dropped = pr->dropped;
@@ -359,7 +385,7 @@ static void drain(CoopPaths *P, uint64_t now) {
             pr->limited++;
             continue;
         }
-        if (P->h.deliver(P->h.user, m, P->taken.bytes, P->taken.n)) pr->rx_direct++, pr->last_rx = now;
+        if (P->h.deliver(P->h.user, m, P->taken.bytes, P->taken.n)) pr->rx_direct++, heard(P, m, pr, now);
     }
 }
 
@@ -367,7 +393,7 @@ static void publish(CoopPaths *P, int m) {
     const Pair *pr = &P->pair[m];
     CoopPathInfo i = {.state = pr->state, .skip = pr->skip, .attempt = pr->attempt, .direct_ms = pr->direct_ms, .failures = pr->failures,
                       .tx_path = pr->tx_path, .rx_path = pr->rx_path, .tx_direct = pr->tx_direct, .rx_direct = pr->rx_direct,
-                      .dropped = pr->dropped, .limited = pr->limited};
+                      .dropped = pr->dropped, .limited = pr->limited, .path_dups = pr->path_dups};
     memcpy(i.pair, pr->sel, sizeof i.pair);
     coop_lock(&P->info_lock);
     P->pub[m] = i;
@@ -395,7 +421,7 @@ static void hello_answer(CoopPaths *P, int m, Pair *pr, uint64_t now) {
 static void step_pair(CoopPaths *P, int m, uint64_t now) {
     Pair *pr = sync_pair(P, m);
     if (!pr) return;
-    if (pr->state == COOP_PATH_WAIT && now >= pr->wait_until) restart(pr);
+    if (pr->state == COOP_PATH_WAIT && now >= pr->wait_until) restart(P, m, pr);
     if (pr->state == COOP_PATH_WAIT) return;
     if (pr->skip) return;   // its relay runs on its PC: there is nothing to find
     hello_answer(P, m, pr, now);
@@ -403,6 +429,7 @@ static void step_pair(CoopPaths *P, int m, uint64_t now) {
         hello_due(P, m, pr, now);
         if (!P->hosts_relay && pr->hello_in && pr->hello_sent) {
             pr->state = COOP_PATH_GATHER, pr->began_at = now;
+            say(P, "path to member %d: looking for a direct path", m);
             if (m > P->self && !open_agent(P, m, pr, now, 1, NULL, NULL)) return;   // the lower member's agent is the controlling one
         }
     }
@@ -418,10 +445,18 @@ static void step_pair(CoopPaths *P, int m, uint64_t now) {
             send_probe(P, m, pr, ++pr->token, 0);
             pr->probe_at = now + ms_or(P->p.probe_ms, D_PROBE) / 8 + 1;
         }
-    } else if (pr->state == COOP_PATH_DIRECT) {
-        if (now - pr->last_rx > ms_or(P->p.silence_ms, D_SILENCE)) {
+    } else if (pr->state == COOP_PATH_DIRECT || pr->state == COOP_PATH_SUSPECT) {
+        const uint64_t silent = now - pr->last_rx;
+        if (silent > ms_or(P->p.silence_ms, D_SILENCE)) {
             fail(P, m, pr, now, "the direct path went silent", 1);
             return;
+        }
+        if (pr->state == COOP_PATH_DIRECT && silent > ms_or(P->p.suspect_ms, D_SUSPECT)) {
+            char text[120];
+            pr->state = COOP_PATH_SUSPECT;
+            snprintf(text, sizeof text, P->p.mode == COOP_DIRECT_ON ? "nothing over the direct path for %.1f s; messages go both ways" : "nothing over the direct path for %.1f s",
+                     (double)ms_or(P->p.suspect_ms, D_SUSPECT) / 1000.0);
+            flap_say(P, m, pr, now, text);
         }
         if (now >= pr->probe_at) {
             send_probe(P, m, pr, ++pr->token, 0);
@@ -449,7 +484,7 @@ int coop_paths_message(CoopPaths *P, int from, int via_direct, const uint8_t *ms
     int ok = (via_direct || take(&pr->path, 1, PATH_RATE, now)) && coop_path_parse(msg, n, &m) && m.sender == pr->peer_session && m.receiver == P->self_session;
     int result = 0;
     if (ok && m.attempt > pr->attempt && (m.op == COOP_PATH_HELLO || m.op == COOP_PATH_CANDIDATES) && !via_direct) {
-        adopt(P, pr, m.attempt);
+        adopt(P, from, pr, m.attempt);
     }
     if (ok && m.attempt != pr->attempt) ok = 0;
     if (!ok) {
@@ -470,7 +505,7 @@ int coop_paths_message(CoopPaths *P, int from, int via_direct, const uint8_t *ms
         }
     } else if (m.op == COOP_PATH_CANDIDATES && !via_direct) {
         const int we_control = P->self < from;   // the lower member's agent is the controlling one
-        int fit = !pr->skip && !P->hosts_relay && pr->state != COOP_PATH_WAIT && pr->state != COOP_PATH_DIRECT;
+        int fit = !pr->skip && !P->hosts_relay && pr->state != COOP_PATH_WAIT && pr->state != COOP_PATH_DIRECT && pr->state != COOP_PATH_SUSPECT;
         for (int i = 0; fit && i < m.n; i++) fit = addr_ok(&m.cand[i], P->p.loopback);
         if (fit && pr->ice && pr->have_peer && (strcmp(pr->peer_ufrag, m.ufrag) || strcmp(pr->peer_pwd, m.pwd))) fit = 0;   // other credentials within an attempt
         if (fit && we_control && !pr->ice) fit = 0;   // credentials of a player that cannot have ours yet
@@ -478,16 +513,18 @@ int coop_paths_message(CoopPaths *P, int from, int via_direct, const uint8_t *ms
             pr->dropped++;
         } else {
             pr->hello_in = 1;   // credentials before a HELLO say the member can do direct
-            if (pr->state == COOP_PATH_RELAY) pr->state = COOP_PATH_GATHER, pr->began_at = now;
+            if (pr->state == COOP_PATH_RELAY) pr->state = COOP_PATH_GATHER, pr->began_at = now, say(P, "path to member %d: looking for a direct path", from);
             if (!pr->ice && !we_control) {   // the higher member's agent opens with the controlling side's credentials
                 if (open_agent(P, from, pr, now, 0, m.ufrag, m.pwd)) {
                     pr->have_peer = 1, pr->state = COOP_PATH_CHECK;
                     memcpy(pr->peer_ufrag, m.ufrag, sizeof m.ufrag), memcpy(pr->peer_pwd, m.pwd, sizeof m.pwd);
+                    say(P, "path to member %d: checking addresses", from);
                 }
             } else if (pr->ice && !pr->have_peer) {
                 pr->have_peer = 1, pr->state = COOP_PATH_CHECK;
                 memcpy(pr->peer_ufrag, m.ufrag, sizeof m.ufrag), memcpy(pr->peer_pwd, m.pwd, sizeof m.pwd);
                 P->p.ice->set_remote(pr->ice, m.ufrag, m.pwd);
+                say(P, "path to member %d: checking addresses", from);
             }
             if (pr->ice && pr->have_peer) {
                 for (int i = 0; i < m.n; i++) {
@@ -501,16 +538,16 @@ int coop_paths_message(CoopPaths *P, int from, int via_direct, const uint8_t *ms
             }
         }
     } else if (m.op == COOP_PATH_PROBE && via_direct) {
-        if (pr->ice && (pr->state == COOP_PATH_GATHER || pr->state == COOP_PATH_CHECK || pr->state == COOP_PATH_DIRECT)) {
+        if (pr->ice && (pr->state == COOP_PATH_GATHER || pr->state == COOP_PATH_CHECK || pr->state == COOP_PATH_DIRECT || pr->state == COOP_PATH_SUSPECT)) {
             send_probe(P, from, pr, m.token, 1);
-            pr->last_rx = now;
+            heard(P, from, pr, now);
             result = 1;
         } else {
             pr->dropped++;
         }
     } else if (m.op == COOP_PATH_ECHO && via_direct) {
-        if (pr->ice && (pr->state == COOP_PATH_CHECK || pr->state == COOP_PATH_DIRECT) && (uint32_t)(pr->token - m.token) < RECENT_TOKENS) {
-            pr->last_rx = now;
+        if (pr->ice && (pr->state == COOP_PATH_CHECK || pr->state == COOP_PATH_DIRECT || pr->state == COOP_PATH_SUSPECT) && (uint32_t)(pr->token - m.token) < RECENT_TOKENS) {
+            heard(P, from, pr, now);
             if (pr->state == COOP_PATH_CHECK) {
                 pr->state = COOP_PATH_DIRECT;
                 pr->direct_at = now, pr->direct_ms = (uint32_t)(now - pr->began_at), pr->probe_at = now + ms_or(P->p.probe_ms, D_PROBE);
@@ -543,7 +580,7 @@ int coop_paths_send_direct(CoopPaths *P, int member, const void *datagram, size_
 // ---- the object
 
 CoopPaths *coop_paths_new(const CoopPathParams *p, const CoopPathHost *host) {
-    if (p->mode != COOP_DIRECT_PROBE || !p->ice || !host->consent || !host->send || !host->deliver) return NULL;
+    if ((p->mode != COOP_DIRECT_PROBE && p->mode != COOP_DIRECT_ON) || !p->ice || !host->consent || !host->send || !host->deliver) return NULL;
     CoopPaths *P = calloc(1, sizeof *P);
     if (!P) return NULL;
     P->data = calloc(DATA_SLOTS, sizeof *P->data);
@@ -587,10 +624,20 @@ void coop_paths_step(CoopPaths *P, uint64_t now) {
     }
 }
 
-int coop_paths_busy(const CoopPaths *P) {
-    for (int m = 1; m <= MEMBERS; m++)
-        if (P->pair[m].ice) return 1;
-    return 0;
+// Mode on and a pair that a sealed PROBE proved: over the pair; suspect: the pair and the relay, whichever of them gets it first.
+// Whether the member is still accepted is the session's to ask at the send: it holds the lock that acceptance changes under.
+int coop_paths_route(const CoopPaths *P, int member) {
+    if (P->p.mode != COOP_DIRECT_ON || member < 1 || member > MEMBERS) return COOP_ROUTE_RELAY;
+    const int state = P->pair[member].state;
+    return state == COOP_PATH_DIRECT ? COOP_ROUTE_DIRECT : state == COOP_PATH_SUSPECT ? COOP_ROUTE_BOTH : COOP_ROUTE_RELAY;
+}
+
+int coop_paths_duplicate(CoopPaths *P, int member) {
+    if (member < 1 || member > MEMBERS) return 0;
+    Pair *pr = &P->pair[member];
+    if (pr->state != COOP_PATH_DIRECT && pr->state != COOP_PATH_SUSPECT) return 0;
+    pr->path_dups++;
+    return 1;
 }
 
 int coop_paths_info(CoopPaths *P, int member, CoopPathInfo *out) {
@@ -602,4 +649,4 @@ int coop_paths_info(CoopPaths *P, int member, CoopPathInfo *out) {
 }
 
 const CoopPathOps coop_path_ops = {coop_paths_new, coop_paths_free, coop_paths_start, coop_paths_step, coop_paths_message,
-                                   coop_paths_send_direct, coop_paths_busy, coop_paths_info};
+                                   coop_paths_send_direct, coop_paths_route, coop_paths_duplicate, coop_paths_info};

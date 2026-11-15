@@ -32,6 +32,11 @@
 // With coop_direct=probe it also looks for a direct UDP path to each member this player accepted (coop_path.h): hellos and
 // candidates travel as sealed PATH messages through the relay like any other message, an ICE agent per pair tries the addresses
 // and a PROBE with its ECHO proves a pair. In probe mode that is all; every message of the game still goes through the relay.
+// With coop_direct=on a message to a member goes over a pair that is proven (the same datagram the relay would get, so the
+// receiver needs nothing new), on both the pair and the relay while the pair is suspect (nothing from the member for 1.5 s: the
+// receiver takes the first copy and counts the second as a path duplicate, not as lost), and through the relay alone otherwise;
+// a message for everyone is split into one copy for each member as soon as any pair carries one, and each copy takes its member's
+// route. Acceptance is asked again at every send: a member this player no longer accepts is sent nothing over a pair.
 #include "coop_net.h"   // (first: winsock2.h before windows.h)
 
 #include <stdarg.h>
@@ -101,14 +106,16 @@ enum { L_MALFORMED, L_SENDER, L_TAG, L_REPLAY, L_OUTBOX, L_NO_SERVER, L_RESOLVE,
 
 // The counters of one sender's session seen last: a counter at most 64 below the highest is taken once, an older one
 // is not, unless the sender's own messages keep arriving below the window (window_below). A new session (the roster
-// names it) starts a new window. low and low_n: the last counter that opened below it, and how many did in a row.
-typedef struct { uint64_t session; uint32_t high, low; uint64_t bits; int valid, low_n; } Window;
+// names it) starts a new window. low and low_n: the last counter that opened below it, and how many did in a row. direct: bit k
+// is set when the first copy of counter high - k came over a pair (not through the relay), and second when a copy that came by the
+// other route has been counted, so that a copy that comes by the other route is told from a replay, and counted once.
+typedef struct { uint64_t session; uint32_t high, low; uint64_t bits, direct, second; int valid, low_n; } Window;
 enum { WINDOW_AGAIN = 4 };
 
 struct CoopSess {
     // ---- settings, set by coop_sess_new and coop_sess_configure
     char tag[16];
-    uint32_t ping_ms, silence_ms, burst_gap_ms, backoff_first_ms, backoff_max_ms;
+    uint32_t ping_ms, silence_ms, burst_gap_ms, backoff_first_ms, backoff_max_ms, stats_ms;
     // what the stepping thread works with now
     char server[160], name[COOP_NAME_MAX + 1], host[128];
     uint16_t port, local_port;
@@ -226,7 +233,7 @@ static int trace_on(void) {
 static void say(const CoopSess *s, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 static void say(const CoopSess *s, const char *fmt, ...) {
-    char msg[384];   /* includes worst-case decimal stats counters without dropping the final fields */
+    char msg[896];   /* includes worst-case decimal stats counters, and the path state of seven members, without dropping the final fields */
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(msg, sizeof msg, fmt, ap);
@@ -350,16 +357,20 @@ int coop_server_parse(const char *text, char *host, size_t cap, uint16_t *port) 
 
 // ---- sending
 
+// A datagram, packed, to the relay.
+static void send_packed(CoopSess *s, uint8_t type, uint8_t dst, const uint8_t *d, size_t k) {
+    if (!k || !s->sock || !s->relay_known) return;
+    coop_udp_send(s->sock, &s->relay, d, k);
+    bump(&s->n_tx);
+    TRACE(s, "tx %s to %u, %u bytes", type_name(type), dst, (unsigned)k);
+}
+
 // One datagram to the relay, tagged with the locator.
 static void send_dgram(CoopSess *s, uint8_t type, uint32_t room, uint8_t src, uint8_t dst, uint32_t seq,
                        const void *payload, size_t n) {
     uint8_t d[COOP_MAX_DGRAM];
     CoopHdr h = {.ver = COOP_PROTO, .type = type, .src = src, .dst = dst, .room = room, .seq = seq};
-    size_t k = coop_dgram_pack(d, sizeof d, &h, payload, n, s->locator);
-    if (!k || !s->sock || !s->relay_known) return;
-    coop_udp_send(s->sock, &s->relay, d, k);
-    bump(&s->n_tx);
-    TRACE(s, "tx %s to %u, %u bytes", type_name(type), dst, (unsigned)k);
+    send_packed(s, type, dst, d, coop_dgram_pack(d, sizeof d, &h, payload, n, s->locator));
 }
 
 // A datagram of the room we are in.
@@ -370,17 +381,57 @@ static void send_room(CoopSess *s, uint8_t type, uint8_t dst, const void *payloa
 static void go_left(CoopSess *s, const char *why, int log_it);
 static void events_reset(CoopSess *s);
 static void paths_stop(CoopSess *s);
+static int path_accepted(CoopSess *s, int member, uint64_t *session, int held);
 
-// A player message, sealed with the room's message key under this session and the next counter.
-static void send_sealed(CoopSess *s, uint8_t dst, uint8_t kind, const void *bytes, size_t n) {
+// A sealed payload as the datagram of the room's DATA type: the same bytes go to the relay, which forwards them in its own
+// datagram, and over a pair, which delivers them to the member as they are.
+static size_t pack_data(CoopSess *s, uint8_t dst, const uint8_t *payload, size_t n, uint8_t d[COOP_MAX_DGRAM]) {
+    const CoopHdr h = {.ver = COOP_PROTO, .type = COOP_T_DATA, .src = (uint8_t)s->self, .dst = dst, .room = s->room, .seq = s->out_seq++};
+    return coop_dgram_pack(d, COOP_MAX_DGRAM, &h, payload, n, s->locator);
+}
+
+// Where a message to member goes (COOP_ROUTE_*): the relay unless coop_direct is on, the member is still accepted (asked here, at
+// every send, against the live roster and the acceptance: held says the caller has s->lock) and the pair to it is proven.
+static int route_of(CoopSess *s, int member, int held) {
+    uint64_t session;
+    if (!s->paths || !path_accepted(s, member, &session, held)) return COOP_ROUTE_RELAY;
+    return s->path_ops->route(s->paths, member);
+}
+
+// One message sealed for dst (a member, or everyone as one datagram for the relay to copy), on the route of its member: the relay's,
+// the pair's, or both, in which case the receiver takes the first copy that arrives. A pair that does not take the datagram
+// leaves it to the relay. 0 when the session ended doing it.
+static int seal_to(CoopSess *s, uint8_t dst, uint8_t kind, const void *bytes, size_t n, int held) {
     if (s->out_counter == UINT32_MAX) {   // the nonce includes this counter: a new join must supply a new session
         go_left(s, "encrypted message counter exhausted; join the room again", 1);
-        return;
+        return 0;
     }
-    uint8_t payload[COOP_MAX_PAYLOAD];
-    size_t k = coop_seal(payload, sizeof payload, s->msg_key, (uint8_t)s->self, dst, s->session, ++s->out_counter, kind, bytes, n);
-    if (k) send_room(s, COOP_T_DATA, dst, payload, k);
+    uint8_t payload[COOP_MAX_PAYLOAD], d[COOP_MAX_DGRAM];
+    const size_t k = coop_seal(payload, sizeof payload, s->msg_key, (uint8_t)s->self, dst, s->session, ++s->out_counter, kind, bytes, n);
+    const size_t dn = k ? pack_data(s, dst, payload, k, d) : 0;
+    if (!dn) return 1;
+    const int route = dst == COOP_DST_ALL ? COOP_ROUTE_RELAY : route_of(s, dst, held);
+    const int on_pair = route != COOP_ROUTE_RELAY && s->path_ops->send_direct(s->paths, dst, d, dn);
+    if (route != COOP_ROUTE_DIRECT || !on_pair) send_packed(s, COOP_T_DATA, dst, d, dn);
+    return 1;
 }
+
+// A player message, sealed with the room's message key under this session and the next counter. For everyone, it is one datagram for
+// the relay to copy until a pair carries some member's messages; then each member gets a copy of its own (sealed for it, as a
+// message to one member is), over its own route. held: the caller holds s->lock (the final check of a pose and its send are one step).
+static void send_sealed_x(CoopSess *s, uint8_t dst, uint8_t kind, const void *bytes, size_t n, int held) {
+    if (dst == COOP_DST_ALL && s->paths) {
+        int split = 0;
+        for (int i = 0; i < s->roster.n; i++) split |= s->roster.m[i].id != s->self && route_of(s, s->roster.m[i].id, held) != COOP_ROUTE_RELAY;
+        if (split) {
+            for (int i = 0; i < s->roster.n; i++)
+                if (s->roster.m[i].id != s->self && !seal_to(s, s->roster.m[i].id, kind, bytes, n, held)) return;
+            return;
+        }
+    }
+    seal_to(s, dst, kind, bytes, n, held);
+}
+static void send_sealed(CoopSess *s, uint8_t dst, uint8_t kind, const void *bytes, size_t n) { send_sealed_x(s, dst, kind, bytes, n, 0); }
 
 static void send_connect(CoopSess *s, uint64_t now) {
     CoopConnect c = {.intent = (uint8_t)s->intent, .client_id = s->client_id, .session = s->session, .nonce = s->nonce};
@@ -1000,20 +1051,30 @@ static int window_check(const Window *w, uint64_t session, uint32_t counter) {
     return !(w->bits >> (unsigned)-d & 1);
 }
 
-static void window_commit(Window *w, uint64_t session, uint32_t counter) {
+// direct: the copy came over a pair, not through the relay
+static void window_commit(Window *w, uint64_t session, uint32_t counter, int direct) {
     if (!w->valid || w->session != session) {
-        *w = (Window){.session = session, .high = counter, .bits = 1, .valid = 1};
+        *w = (Window){.session = session, .high = counter, .bits = 1, .direct = direct ? 1 : 0, .valid = 1};
         return;
     }
     int32_t d = (int32_t)(counter - w->high);
     if (d > 0) {
         w->bits = d >= 64 ? 1 : w->bits << d | 1;
+        w->direct = d >= 64 ? (direct ? 1 : 0) : w->direct << d | (direct ? 1u : 0u);
+        w->second = d >= 64 ? 0 : w->second << d;
         w->high = counter;
         w->low_n = 0;
     } else {
         w->bits |= 1ull << (unsigned)-d;
+        if (direct) w->direct |= 1ull << (unsigned)-d;
     }
 }
+
+// Of a counter the window has taken (window_check said 0): whether its first copy came over a pair, and whether a copy by the other
+// route has been counted (window_second_counted)
+static int window_first_direct(const Window *w, uint32_t counter) { return (int)(w->direct >> (unsigned)-(int32_t)(counter - w->high) & 1); }
+static int window_second_seen(const Window *w, uint32_t counter) { return (int)(w->second >> (unsigned)-(int32_t)(counter - w->high) & 1); }
+static void window_second_counted(Window *w, uint32_t counter) { w->second |= 1ull << (unsigned)-(int32_t)(counter - w->high); }
 
 // A message that opened with the room's message key but is too old for the window. That key is the whole room's, so
 // whoever holds it can seal one message in a member's name with a counter far ahead and leave every later message of
@@ -1023,11 +1084,11 @@ static void window_commit(Window *w, uint64_t session, uint32_t counter) {
 // sender's own cannot hold the row there). The window forgets what it took: recorded messages of the session above the
 // new start, and its last 64, can then be taken again (coop.h says what a handler does about it). 1 when the window
 // started again.
-static int window_below(Window *w, uint32_t counter) {
+static int window_below(Window *w, uint32_t counter, int direct) {
     if (w->low_n && (int32_t)(counter - w->low) <= 0) w->low_n = 0;
     w->low = counter;
     if (++w->low_n < WINDOW_AGAIN) return 0;
-    *w = (Window){.session = w->session, .high = counter, .bits = 1, .valid = 1};
+    *w = (Window){.session = w->session, .high = counter, .bits = 1, .direct = direct ? 1 : 0, .valid = 1};
     return 1;
 }
 
@@ -1079,7 +1140,7 @@ static int on_joined(CoopSess *s, const uint8_t *d, size_t n, const CoopHdr *h, 
     s->roster_at = now, s->own_taken = 0;
     s->last_rx = now;
     s->next_ping = now + s->ping_ms;
-    s->next_stats = now + STATS_MS;
+    s->next_stats = now + s->stats_ms;
     char label[8];
     label_of(s->secret, label);
     if (rejoined) say(s, "rejoined room %s as member %u", label, s->self);
@@ -1241,25 +1302,35 @@ static int on_data(CoopSess *s, const uint8_t *d, size_t n, const CoopHdr *h, co
         s->n_malformed++, bump(&s->n_lost);
         return 0;
     }
+    uint8_t kind, bytes[COOP_MAX_PAYLOAD];
+    size_t nb;
     int fresh = session == m->session ? window_check(&s->rw[h->src], session, counter) : 0;
     if (!fresh) {   // an earlier session's, or seen
+        // A copy that came by the other route than the first one (a pair's and the relay's, sent both ways while the pair is suspect)
+        // is not a replay, the first time: it counts for the pair, and, since it opened with the room's key, it is a datagram of the
+        // member's and taken (a forged one is not: a datagram the relay's address or a pair seems to send must open, or it does
+        // not keep the relay or the pair alive). Another copy by either route is one, as before.
+        Window *w = &s->rw[h->src];
+        if (session == m->session && s->paths && window_first_direct(w, counter) != via_direct && !window_second_seen(w, counter) &&
+            coop_open(p, h->len, s->msg_key, h->src, h->dst, &kind, bytes, sizeof bytes, &nb) && s->path_ops->duplicate(s->paths, h->src)) {
+            window_second_counted(w, counter);
+            return 1;
+        }
         s->n_dup++, bump(&s->n_lost);
         SAY_LIMITED(s, L_REPLAY, now, "a message of member %u that is not of its present session, or seen before, was thrown away", h->src);
         return 0;
     }
-    uint8_t kind, bytes[COOP_MAX_PAYLOAD];
-    size_t nb;
     if (!coop_open(p, h->len, s->msg_key, h->src, h->dst, &kind, bytes, sizeof bytes, &nb)) {
         s->n_bad_tag++, bump(&s->n_lost);
         SAY_LIMITED(s, L_TAG, now, "a message that does not open with the room's key was thrown away");
         return 0;
     }
-    if (fresh < 0 && !window_below(&s->rw[h->src], counter)) {
+    if (fresh < 0 && !window_below(&s->rw[h->src], counter, via_direct)) {
         s->n_dup++, bump(&s->n_lost);
         SAY_LIMITED(s, L_REPLAY, now, "a message of member %u older than its last 64 was thrown away", h->src);
         return 0;
     }
-    if (fresh > 0) window_commit(&s->rw[h->src], session, counter);
+    if (fresh > 0) window_commit(&s->rw[h->src], session, counter, via_direct);
     coop_lock(&s->lock);
     s->heard_at[h->src] = now;
     coop_unlock(&s->lock);
@@ -1320,30 +1391,30 @@ static void handle_datagram(CoopSess *s, size_t n, const CoopAddr *from, uint64_
 // ---- direct paths (coop_path.h)
 //
 // The path layer has everything it does done here, on this thread: what this player accepted, a sealed message to send (through
-// the relay, or over the pair it found), a datagram that arrived over a pair, a line for the log. Nothing is sent over a pair but
-// the PROBE and ECHO that prove it: the game's messages go through the relay.
+// the relay, or over the pair it found), a datagram that arrived over a pair, a line for the log. The game's own messages take
+// a pair only with coop_direct=on, and only through send_sealed (above), which asks the path layer where each goes.
 
 // The settings the path layer is made from, the same: nothing else restarts the pairs.
 static int path_params_same(const CoopPathParams *a, const CoopPathParams *b) {
     return a->mode == b->mode && a->ice == b->ice && a->cfg.port_first == b->cfg.port_first && a->cfg.port_count == b->cfg.port_count &&
            a->no_lan == b->no_lan && a->loopback == b->loopback && a->drop_pct == b->drop_pct && a->hello_ms == b->hello_ms &&
-           a->cand_ms == b->cand_ms && a->give_up_ms == b->give_up_ms && a->silence_ms == b->silence_ms && a->probe_ms == b->probe_ms &&
-           a->wait_ms == b->wait_ms;
+           a->cand_ms == b->cand_ms && a->give_up_ms == b->give_up_ms && a->suspect_ms == b->suspect_ms && a->silence_ms == b->silence_ms &&
+           a->probe_ms == b->probe_ms && a->wait_ms == b->wait_ms;
 }
 
 // 1 and the member's session when this player accepted that member (the gameplay acceptance, never the presentation-only
 // binding: a direct path shows this PC's addresses to the member), the roster lists it and it is not away. Asked again at
-// every send, against the live roster.
-static int path_consent(void *user, int member, uint64_t *session) {
-    CoopSess *s = user;
+// every send, against the live roster. held: the caller already holds s->lock (a pose's final check and its send are one step).
+static int path_accepted(CoopSess *s, int member, uint64_t *session, int held) {
     const CoopMemberInfo *m = member >= 1 && member <= COOP_MAX_MEMBERS && member != s->self ? member_of(s, member) : NULL;
     if (!m || s->state != COOP_JOINED || (m->flags & COOP_FLAG_AWAY)) return 0;
-    coop_lock(&s->lock);
+    if (!held) coop_lock(&s->lock);
     const int ok = s->accepted_self == s->room_session && s->accepted[member] && s->accepted[member] == m->session;
-    coop_unlock(&s->lock);
+    if (!held) coop_unlock(&s->lock);
     if (ok) *session = m->session;
     return ok;
 }
+static int path_consent(void *user, int member, uint64_t *session) { return path_accepted(user, member, session, 0); }
 
 static int path_send(void *user, int member, int direct, const uint8_t *msg, size_t n) {
     CoopSess *s = user;
@@ -1358,8 +1429,7 @@ static int path_send(void *user, int member, int direct, const uint8_t *msg, siz
         return 1;
     }
     uint8_t d[COOP_MAX_DGRAM];
-    const CoopHdr h = {.ver = COOP_PROTO, .type = COOP_T_DATA, .src = (uint8_t)s->self, .dst = (uint8_t)member, .room = s->room, .seq = s->out_seq++};
-    const size_t dn = coop_dgram_pack(d, sizeof d, &h, payload, k, s->locator);
+    const size_t dn = pack_data(s, (uint8_t)member, payload, k, d);
     return dn && s->path_ops->send_direct(s->paths, member, d, dn);
 }
 
@@ -1419,6 +1489,37 @@ static void paths_cfg(CoopSess *s, CoopIceCfg *cfg) {
     cfg->stun_port = a.port;
 }
 
+static const char *path_state_name(int state) {
+    static const char *const names[] = {"relay", "gathering", "checking", "direct", "waiting", "suspect"};
+    return state >= 0 && state < (int)(sizeof names / sizeof *names) ? names[state] : "?";
+}
+
+// The path state of each member for the stats line: "; paths: member 2 direct (sent 812, taken 790, duplicates 14, thrown away 0), member 3 relay";
+// empty with no path layer. activity: what the pairs counted so far, so that a minute of nothing but direct traffic still prints the line.
+static void path_stats(const CoopSess *s, char *out, size_t cap, uint64_t *activity) {
+    size_t n = 0;
+    out[0] = 0, *activity = 0;
+    if (!s->paths || !s->path_pub_valid) return;
+    for (int i = 0; i < s->roster.n && n + 1 < cap; i++) {
+        const int id = s->roster.m[i].id;
+        if (id == s->self || id < 1 || id > COOP_MAX_MEMBERS) continue;
+        const CoopPathInfo *p = &s->path_pub[id];
+        *activity += (uint64_t)p->tx_direct + p->rx_direct + p->path_dups + p->limited;
+        const char *lead = n ? "," : "; paths:";
+        int k;
+        if (p->state == COOP_PATH_RELAY && !p->tx_direct && !p->rx_direct && !p->failures)
+            k = snprintf(out + n, cap - n, "%s member %d relay", lead, id);
+        else if (p->failures)
+            k = snprintf(out + n, cap - n, "%s member %d %s (sent %u, taken %u, duplicates %u, thrown away %u, failed %u)", lead, id, path_state_name(p->state),
+                         p->tx_direct, p->rx_direct, p->path_dups, p->limited, p->failures);
+        else
+            k = snprintf(out + n, cap - n, "%s member %d %s (sent %u, taken %u, duplicates %u, thrown away %u)", lead, id, path_state_name(p->state),
+                         p->tx_direct, p->rx_direct, p->path_dups, p->limited);
+        if (k < 0 || (size_t)k >= cap - n) break;
+        n += (size_t)k;
+    }
+}
+
 static void paths_stop(CoopSess *s) {
     if (!s->paths) return;
     s->path_ops->destroy(s->paths);   // closes every agent
@@ -1453,7 +1554,10 @@ static void paths_sync(CoopSess *s, uint64_t now) {
         }
         s->paths_said = 0;   // (made: said again when it ends and starts anew)
         s->path_ops->start(s->paths, s->self, s->session, s->host_relay != NULL);
-        say(s, "direct paths: probing; every message of the game still goes through the relay");
+        if (s->path_params.mode == COOP_DIRECT_ON)
+            say(s, "direct paths: on; a message goes over a direct path to a member once one is proven, and through the relay otherwise");
+        else
+            say(s, "direct paths: probing; every message of the game still goes through the relay");
     }
     s->path_ops->step(s->paths, now);
     CoopPathInfo info[COOP_MAX_MEMBERS + 1];
@@ -1491,7 +1595,7 @@ static void flush_outbox(CoopSess *s) {
             if (!exhausted && (accepted_locked(s, slot->dst) || presence_locked(s, slot->dst)) &&
                 slot->pos_self == s->view.session && slot->pos_epoch == s->accepted_epoch[slot->dst] &&
                 slot->pos_session == (presence_locked(s, slot->dst) ? s->presence[slot->dst] : s->accepted[slot->dst]))
-                send_sealed(s, slot->dst, slot->kind, slot->data, slot->len);
+                send_sealed_x(s, slot->dst, slot->kind, slot->data, slot->len, 1);
             s->out_tail = (s->out_tail + 1) % OUT_SLOTS;
             coop_unlock(&s->lock);
             if (exhausted) go_left(s, "encrypted message counter exhausted; join the room again", 1);
@@ -1703,18 +1807,21 @@ static void timers(CoopSess *s, uint64_t now) {
             s->next_ping = now + s->ping_ms;
         }
         if (now >= s->next_stats) {
-            s->next_stats = now + STATS_MS;
+            s->next_stats = now + s->stats_ms;
             coop_lock(&s->lock);
             const uint64_t retries = s->n_event_retries, given_up = s->n_event_given_up;
             const uint32_t ping = s->view.ping_ms;
             coop_unlock(&s->lock);
-            const uint64_t seen = (uint64_t)s->n_rx + s->n_tx + s->n_lost + s->n_test_drop + retries + given_up;
+            char paths[640];
+            uint64_t path_seen;
+            path_stats(s, paths, sizeof paths, &path_seen);
+            const uint64_t seen = (uint64_t)s->n_rx + s->n_tx + s->n_lost + s->n_test_drop + retries + given_up + path_seen;
             if (seen != s->stats_seen) {
                 s->stats_seen = seen;
-                say(s, "stats: sent %u, accepted %u, thrown away %u (tag %u, sender %u, not co-op %u, replay %u), dropped by the test %u, outbox full %u, reliable retries %llu, events given up %llu, round trip %u ms",
+                say(s, "stats: sent %u, accepted %u, thrown away %u (tag %u, sender %u, not co-op %u, replay %u), dropped by the test %u, outbox full %u, reliable retries %llu, events given up %llu, round trip %u ms%s",
                     s->n_tx, s->n_rx, s->n_lost, s->n_bad_tag, s->n_sender, s->n_malformed, s->n_dup, s->n_test_drop,
                     __atomic_load_n(&s->n_outbox_full, __ATOMIC_RELAXED), (unsigned long long)retries,
-                    (unsigned long long)given_up, ping);
+                    (unsigned long long)given_up, ping, paths);
             }
         }
         break;
@@ -1838,6 +1945,7 @@ CoopSess *coop_sess_new(const CoopParams *p) {
     s->burst_gap_ms = p->burst_gap_ms ? p->burst_gap_ms : BURST_GAP_MS;
     s->backoff_first_ms = p->backoff_first_ms ? p->backoff_first_ms : BACKOFF_FIRST_MS;
     s->backoff_max_ms = p->backoff_max_ms ? p->backoff_max_ms : BACKOFF_MAX_MS;
+    s->stats_ms = p->stats_ms ? p->stats_ms : STATS_MS;
     coop_lock_init(&s->lock);
     coop_event_init(&s->off_done, 1, 0);
     coop_event_init(&s->wake, 0, 0);
@@ -2008,8 +2116,9 @@ uint64_t coop_client_id(void) {
 // parties; a room the relay lost is made or waited for again), and HOS_COOP_DROP, a test's share of the received
 // datagrams thrown away (percent). The relay's address reaches the log only with HOS_COOP_TRACE. No HOS_COOP name is
 // taken from longshot_env.txt, a file players pass around (host/hos_main.c env_line_allowed): the environment itself only.
-// Direct paths (docs/coop.md, "Direct connections"): coop_direct= is off (the default) or probe (look for a direct path to each
-// member this player accepted; every game message still goes through the relay), coop_stun= the STUN server as "host[:port]" (empty:
+// Direct paths (docs/coop.md, "Direct connections"): coop_direct= is off (the default), probe (look for a direct path to each
+// member this player accepted; every game message still goes through the relay) or on (and send the game's messages over the path
+// to each member it is proven for, the relay otherwise), coop_stun= the STUN server as "host[:port]" (empty:
 // the relay's own address and port), coop_direct_port= the first of ten local UDP ports the agents use (24690), coop_direct_lan=0
 // keeps this PC's LAN addresses out of the offer. Environment: HOS_COOP_DIRECT, HOS_COOP_STUN, HOS_COOP_DIRECT_PORT and
 // HOS_COOP_DIRECT_LAN, over the file's. For tests: HOS_COOP_DIRECT_DROP, a share of the datagrams of a pair thrown away (percent).
@@ -2072,8 +2181,9 @@ static void read_direct_settings(void) {
     setting("HOS_COOP_STUN", "coop_stun", g_set.stun, sizeof g_set.stun);
     const char *from = setting("HOS_COOP_DIRECT", "coop_direct", text, sizeof text);
     if (!text[0] || !strcmp(text, "off") || !strcmp(text, "0")) return;   // (the default: nothing to say)
-    if (strcmp(text, "probe")) {
-        hos_log("coop: coop_direct=%s is not off or probe: direct paths stay off", text);
+    const int on = !strcmp(text, "on");
+    if (!on && strcmp(text, "probe")) {
+        hos_log("coop: coop_direct=%s is not off, probe or on: direct paths stay off", text);
         return;
     }
     const char *port_text = getenv("HOS_COOP_DIRECT_PORT");
@@ -2082,14 +2192,16 @@ static void read_direct_settings(void) {
     const uint16_t first = port >= 1 && port <= 65526 ? (uint16_t)port : 24690;
     const char *lan_text = getenv("HOS_COOP_DIRECT_LAN");
     const char *drop_text = getenv("HOS_COOP_DIRECT_DROP");
-    g_set.path.mode = COOP_DIRECT_PROBE;
+    g_set.path.mode = on ? COOP_DIRECT_ON : COOP_DIRECT_PROBE;
     g_set.path.cfg.port_first = first, g_set.path.cfg.port_count = 10;
     g_set.path.no_lan = (lan_text ? strtol(lan_text, NULL, 10) : hos_ini_option("coop_direct_lan", 1)) == 0;
     g_set.path.drop_pct = drop_text ? (unsigned)strtoul(drop_text, NULL, 10) : 0;
     if (g_set.path.drop_pct > 100) g_set.path.drop_pct = 100;
-    hos_log("coop: coop_direct=probe (from %s): a direct path is looked for to each member you accept, from local UDP ports %u to %u, with %s%s; every message of the game still goes through the relay",
-            from ? from : "the settings", first, first + 9, g_set.stun[0] ? "the STUN server of coop_stun" : "the relay's own address as the STUN server",
-            g_set.path.no_lan ? ", without this PC's LAN addresses" : "");
+    hos_log("coop: coop_direct=%s (from %s): a direct path is looked for to each member you accept, from local UDP ports %u to %u, with %s%s; %s",
+            on ? "on" : "probe", from ? from : "the settings", first, first + 9,
+            g_set.stun[0] ? "the STUN server of coop_stun" : "the relay's own address as the STUN server", g_set.path.no_lan ? ", without this PC's LAN addresses" : "",
+            on ? "a message goes over a direct path to a member once one is proven, and through the relay otherwise"
+               : "every message of the game still goes through the relay");
     if (g_set.path.drop_pct) hos_log("coop: HOS_COOP_DIRECT_DROP: %u%% of the datagrams of a direct path are thrown away (a test)", g_set.path.drop_pct);
 }
 

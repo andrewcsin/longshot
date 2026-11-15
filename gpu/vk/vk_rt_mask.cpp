@@ -67,7 +67,11 @@
 //   RX_VK_RT_AO_MASK=<n>, RX_VK_RT_SHADOW_MASK=<n>   the instance mask of the AO's and the sun's rays (23 and 223: vk_rt.h's
 //                                  kOpaque | kCutout | kSkinned | kFoliage, and kCascade | kBlocker | kCaster for the sun)
 //   RX_VK_RT_CHANNELS=<rgba>       what goes into each channel, a digit each: 0 the game's, 1 the AO, 2 min(game, AO), 3 the
-//                                  sun's shadow, 4 min(game, shadow), 5 one. Default: channels_default
+//                                  sun's shadow, 4 min(game, shadow), 5 one, 6 min(game, shadow) under the sun gate.
+//                                  Default: channels_default
+//   RX_VK_RT_SUN_KEEP=0            the traced shadow takes the place of the game's (static map; and cascades with
+//                                  RX_VK_MESH_SHADERS=compute) instead of adding to it (1): the rays miss casters the game
+//                                  has (native mesh shaders: every plant), and keeping the game's shadow loses none of them
 //   RX_VK_RT_FORCE=<r>,<g>,<b>,<a> a channel forced to a value (-1: not): what each channel does to the picture
 //   RX_VK_RT_DEBUG=<name>          a picture in the mask's r g b instead (a frame dump writes it: "rt-mask after"):
 //                                  worldpos, normal, ao, shadow, depth, mask_r, mask_g, mask_b, mask_a, count, ao_raw,
@@ -148,7 +152,7 @@ struct Tune {
           // kCaster and kCascade each take light the game shows (41-43 % with either, 72 % with neither), and no mask serves
           // both places: the tunnel is left to the sun gate, which keeps the game's own shadow there)
           shadow_mask = kOpaque | kCutout | kSkinned | kCascade | kFoliage | kBlocker | kCaster;
-    float sun_gate[4] = {0.6f, 0.85f, 1.15f, 1.25f}, sun_log = 0, sun_gate_far = 80;   // (sun_log, RX_VK_RT_SUN_LOG=1: the share logged every 120 frames)
+    float sun_gate[4] = {0.6f, 0.85f, 1.15f, 1.25f}, sun_log = 0, sun_gate_far = 80, sun_keep = 1;   // (sun_log, RX_VK_RT_SUN_LOG=1: the share logged every 120 frames)
     float force[4] = {-1, -1, -1, -1};
     int chan[4] = {-1, -1, -1, -1};   // (< 0: channels_default)
     int debug = 0;
@@ -314,7 +318,7 @@ struct Named { const char* name; float Tune::* field; };
 const Named kNamed[] = {
     {"BITS", &Tune::bits}, {"AO_RAYS", &Tune::ao_rays}, {"AO_RADIUS", &Tune::ao_radius}, {"AO_STRENGTH", &Tune::ao_strength},
     {"AO_POWER", &Tune::ao_power}, {"AO_FALLOFF", &Tune::ao_falloff}, {"AO_STEPS", &Tune::ao_steps},
-    {"AO_THICKNESS", &Tune::ao_thickness}, {"AO_MARCH_RADIUS", &Tune::ao_march_radius}, {"AO_MARCH_WEIGHT", &Tune::ao_march_weight}, {"LIFT", &Tune::lift}, {"SUN_LOG", &Tune::sun_log}, {"SUN_GATE_FAR", &Tune::sun_gate_far}, {"BACK", &Tune::back}, {"LEAF_MIN", &Tune::leaf_min}, {"LEAF_MIN_FAR", &Tune::leaf_min_far}, {"AO_FAR", &Tune::ao_far}, {"AO_QUARTER", &Tune::ao_quarter}, {"SUN_SOFT", &Tune::sun_soft}, {"SHADOW_RAYS", &Tune::shadow_rays},
+    {"AO_THICKNESS", &Tune::ao_thickness}, {"AO_MARCH_RADIUS", &Tune::ao_march_radius}, {"AO_MARCH_WEIGHT", &Tune::ao_march_weight}, {"LIFT", &Tune::lift}, {"SUN_LOG", &Tune::sun_log}, {"SUN_GATE_FAR", &Tune::sun_gate_far}, {"SUN_KEEP", &Tune::sun_keep}, {"BACK", &Tune::back}, {"LEAF_MIN", &Tune::leaf_min}, {"LEAF_MIN_FAR", &Tune::leaf_min_far}, {"AO_FAR", &Tune::ao_far}, {"AO_QUARTER", &Tune::ao_quarter}, {"SUN_SOFT", &Tune::sun_soft}, {"SHADOW_RAYS", &Tune::shadow_rays},
     {"SHADOW_DIST", &Tune::shadow_dist}, {"SHADOW_BIAS", &Tune::shadow_bias}, {"SHADOW_SLOPE", &Tune::shadow_slope},
     {"CONTACT", &Tune::contact}, {"CONTACT_STEPS", &Tune::contact_steps}, {"CONTACT_THICKNESS", &Tune::contact_thickness},
     {"BIAS", &Tune::bias}, {"HISTORY", &Tune::history}, {"HISTORY_TOL", &Tune::history_tol}, {"CLAMP", &Tune::clamp},
@@ -406,11 +410,18 @@ bool foliage_traced() {
     }();
     return on;
 }
-void channels_default(int bits, bool traced, int chan[4]) {
+/// Keep (RX_VK_RT_SUN_KEEP, the default): the traced shadow is added to the game's, the darker of the two, so no shadow the
+/// game draws is lost: the rays alone miss 15 % of the picture's shadow at the Kokiri spawn with native mesh shaders (every
+/// plant: a mesh stage's output cannot be captured) and 6 % with the foliage traced, against the cascades and the static
+/// map (4K, one frame). What the rays add: the static map's 25 m and the cascades' 80-160 m are no limit, casters the maps
+/// miss, contact-hard edges. The sun gate still takes it back where it removes too much of the game's sunlight. Only a
+/// takes it, in both mesh modes: the sun is g times a, and the darker of the game's and the traced in both would count the
+/// rays twice (a penumbra squared: 9.1 % of the Kokiri picture's sunlight lost against 7.7 % this way, compute mode)
+void channels_default(int bits, bool traced, bool keep, int chan[4]) {
     chan[0] = bits & kAO ? 1 : 0;
-    chan[1] = bits & kShadow && traced && foliage_traced() ? 3 : 0;
+    chan[1] = bits & kShadow && traced && foliage_traced() && !keep ? 3 : 0;
     chan[2] = 0;
-    chan[3] = bits & kShadow ? (traced ? 3 : 4) : 0;
+    chan[3] = bits & kShadow ? (traced ? (keep ? 6 : 3) : 4) : 0;
 }
 
 // ---- the pass's images, views and pipelines -------------------------------------------------------------------------------
@@ -685,7 +696,7 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun) {
     std::memcpy(q.force, t.force, sizeof q.force);
     q.mode[0] = t.debug, q.mode[1] = (int)(std::clamp(t.cutout_cover, 0.0f, 8.0f) * 256.0f), q.mode[2] = ((int)t.ao_mask & 0xff) | (((int)t.shadow_mask & 0xff) << 8), q.mode[3] = 0;
     int chan[4];
-    channels_default(bits, traced != 0, chan);
+    channels_default(bits, traced != 0, t.sun_keep != 0, chan);
     for (int i = 0; i < 4; i++) q.chan[i] = t.chan[i] >= 0 ? t.chan[i] : chan[i];
     q.extra2[0] = std::max(t.leaf_min, 0.0f), q.extra2[1] = std::max(t.leaf_min_far, 0.0f), q.extra2[2] = std::max(t.sun_gate_far, 1.0f), q.extra2[3] = 0;
     q.extra[0] = std::max(t.lift, 0.0f), q.extra[1] = t.ao_march_weight, q.extra[2] = std::max(t.ao_far, 1.0f), q.extra[3] = t.back;

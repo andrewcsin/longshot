@@ -213,11 +213,20 @@ picture is sunlit. The log says `vk: rt mask: the traced sun keeps N % of the ga
 or `not written`. Measured: 98-102 % in Kokiri Forest and Kakariko, 98-99 % at Lake Hylia (native mesh shaders),
 87 % (native) and 92-96 % (compute mode) at Hyrule Field's gorge exit. The tunnel by the Lost Woods bridge is left to the gate (no mask serves it and the gorge beside it).
 
+The traced sun shadow is added to the game's, not put in its place (`RX_VK_RT_SUN_KEEP=1`, the default): where the gate
+writes, the static shadow map's channel takes the darker of the game's value and the traced one, and the cascades' channel
+stays the game's, so no shadow the game shows is lost. The rays alone miss casters the game's maps have: with native mesh
+shaders every plant (a mesh stage's output cannot be captured), 15 % of the Kokiri spawn's picture is game shadow the rays
+leave lit; 5.8 % with `RX_VK_MESH_SHADERS=compute`. Measured on the same frames, share of the picture, lost shadow / lost
+sun, without and with the keep: native Kokiri 1.7 -> 0 % / 1.9 %; compute Kokiri 5.8 -> 0 % / 7.3 -> 7.7 %; the gorge exit
+0 % / 0.9 % (native), 1.1 -> 0 % / 1.8 -> 2.1 % (compute); Lake Hylia 0 % / 8.9 % (the far cliffs, past the cascades'
+reach). `RX_VK_RT_SUN_KEEP=0`: the traced shadow in the game's place, as before.
+
 Open: shadows past 80 m are the rays' (the game's cascades end there; Lake Hylia's far shore is darker than the game
 has it); leaf-over-leaf shadow the cascades do not show; AO from the depth-derived normal is noisy on thin blades;
-dynamic resolution and DLSS upscaling below the output size were not run. The ray-query build of `rt_ao_trace.comp`
-always declares the opacity micromap capability: a GPU with ray queries but without `VK_EXT_opacity_micromap` was not
-tried.
+dynamic resolution and DLSS upscaling below the output size were not run. Without `VK_EXT_opacity_micromap` (or with
+`RX_VK_RT_OMM=0`) the plain ray-query build of `rt_ao_trace.comp` runs: checked with `RX_VK_RT_OMM=0`, the cards then
+whole triangles (Kokiri Forest's sun 92 % of the game's); a GPU without the extension was not tried.
 
 ## Global illumination
 
@@ -338,6 +347,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_GI_CTL=<file>`, `RX_VK_RT_REFL_CTL=<file>` | GI's and the reflections' switches while the game runs: words such as `off`, `on`, `view=gi`, `add=2`, `rough=0.35`, read once a frame (the heads of `vk_rt_gi.cpp` and `vk_rt_refl.cpp` list them) |
 | `RX_VK_RT_AO_STRENGTH`, `RX_VK_RT_AO_RADIUS`, `RX_VK_RT_AO_FALLOFF` | the AO's darkness (1), reach (0.8 m) and falloff (0.5) |
 | `RX_VK_RT_SUN_SOFT`, `RX_VK_RT_SUN_GATE=<lo>,<hi>[,<on>,<off>]` | the sun's angular radius (0.5 degrees); the gate (0.6, 0.85, 1.15, 1.25; `0`: no gate) |
+| `RX_VK_RT_SUN_KEEP` | 1 (default): the traced sun shadow added to the game's (the darker of the two); 0: in its place |
 | `RX_VK_RT_CHANNELS=<rgba>`, `RX_VK_RT_FORCE=r,g,b,a` | what goes into each mask channel; a channel forced to a value |
 | `RX_VK_RT_GI_ADD`, `RX_VK_RT_GI_STRENGTH`, `RX_VK_RT_GI_LENGTH`, `RX_VK_RT_GI_AREA=<map>` | the light added (2), the scale's strength (1), the rays' reach (8 m), an area's row |
 | `RX_VK_RT_REFL_STRENGTH`, `RX_VK_RT_REFL_ROUGH`, `RX_VK_RT_REFL_METAL_ROUGH`, `RX_VK_RT_REFL_MASK` | the traced share (1), the roughness cutoffs (0.35, and 0.65 for material `F0`), the rays' mask (151) |

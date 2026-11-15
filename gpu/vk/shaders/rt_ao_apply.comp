@@ -89,8 +89,10 @@ void main() {
         // shadow to compare with, and what the rays shadow there, a cliff on the far shore, is theirs to add)
         if ((u.size_frame.w & kFlagShadow) != 0 && (g & 7) == ivec2(0) && c.b < u.extra2.z) {
             atomicAdd(sums.game, uint(m.g * m.a * 255.0 + 0.5));
-            // (what the sun is times after the write: the traced shadow alone where it takes g's place too)
-            atomicAdd(sums.traced, uint((u.chan.g == kChanShadow ? 1.0 : m.g) * lit * 255.0 + 0.5));
+            // (the sun as the write leaves it, g times a, each the traced shadow, the darker of it and the game's, or the game's)
+            const float ag = u.chan.g == kChanShadow ? lit : u.chan.g == kChanKeepShadow || u.chan.g == kChanMinShadow ? min(m.g, lit) : m.g;
+            const float aa = u.chan.a == kChanShadow ? lit : u.chan.a == kChanKeepShadow || u.chan.a == kChanMinShadow ? min(m.a, lit) : m.a;
+            atomicAdd(sums.traced, uint(ag * aa * 255.0 + 0.5));
             atomicAdd(sums.texels, 1u);
         }
         for (int i = 0; i < 4; i++) {
@@ -99,6 +101,7 @@ void main() {
             else if (op == kChanMinAO) m[i] = min(m[i], ao);
             else if (op == kChanShadow) m[i] = mix(m[i], lit, float(u.mode.w) / 256.0);
             else if (op == kChanMinShadow) m[i] = min(m[i], lit);
+            else if (op == kChanKeepShadow) m[i] = mix(m[i], min(m[i], lit), float(u.mode.w) / 256.0);
             else if (op == kChanOne) m[i] = 1.0;
         }
     }

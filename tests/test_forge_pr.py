@@ -13,8 +13,7 @@ fork and the PR's head use the login Forgejo has now, not the one saved at sign-
 account can be renamed); pr status shows the state, the check, the checklist, the reviews and the last comments (and
 for a work-in-progress PR, which Forgejo never calls mergeable, whether main has moved past its base); pr
 review posts one review (approve, comment or request changes) with its inline comments on lines of the diff, refusing
-a line outside the diff's hunks before posting anything, and an approval of a work-in-progress PR; issue view lists
-the files attached to the issue and to its comments (name, size, link), fetching none.
+a line outside the diff's hunks before posting anything, and an approval of a work-in-progress PR.
 
     python -I -B tests/test_forge_pr.py
 """
@@ -108,7 +107,7 @@ class Forgejo:
             return dict(self.comment(int(parts[2])))
         number = int(parts[1])
         pr = self.prs[number]
-        if parts[0] in ("pulls", "issues") and len(parts) == 2:   # (an issue: the same record, as on Forgejo)
+        if parts[0] == "pulls" and len(parts) == 2:
             if method == "PATCH":
                 pr.update(body)
                 pr["draft"] = self.draft(pr["title"])
@@ -691,53 +690,6 @@ deleted file mode 100644
         text = pipe.buffer.getvalue().decode("utf-8")
         self.assertEqual((code, pipe.encoding), (0, "utf-8"))
         self.assertIn("\N{ROBOT FACE} Generated", text)
-
-    def test_issue_view_lists_the_attachments(self):
-        # (a report's log is an attachment, not text: issue view names each file of the issue and of its comments, by
-        # size and link, fetching none; a picture the text already links, as pr comment --attach leaves it, once only)
-        issue = self.forgejo.add(9, "Game: crash at launch", "The log is attached.")
-        issue["assets"] = [{"name": "longshot_log.txt", "size": 13700, "browser_download_url": ATTACHMENT % 1},
-                           {"name": "dump.zip", "size": 3 << 20, "browser_download_url": ATTACHMENT % 2}]
-        self.forgejo.comments[9] = [
-            {"id": 1, "body": "Another run.", "user": {"login": "bob"}, "created_at": "2026-11-13T19:50:00Z",
-             "assets": [{"name": "env.txt", "size": 26, "browser_download_url": ATTACHMENT % 3}]},
-            {"id": 2, "body": "![shot](%s)" % (ATTACHMENT % 4), "user": {"login": "bob"},
-             "created_at": "2026-11-13T19:51:00Z",
-             "assets": [{"name": "shot.png", "size": 900, "browser_download_url": ATTACHMENT % 4}]}]
-        code, out, _ = self.run_forge("issue", "view", "9", "--comments")
-        self.assertEqual(code, 0)
-        for want in ('attached: "longshot_log.txt" (13.4 KiB) ' + ATTACHMENT % 1,
-                     'attached: "dump.zip" (3.0 MiB) ' + ATTACHMENT % 2,
-                     'Another run.\nattached: "env.txt" (26 bytes) ' + ATTACHMENT % 3):
-            self.assertIn(want, out)
-        self.assertEqual(out.count("attached:"), 3, out)
-        self.assertLess(out.index("dump.zip"), out.index("--- bob"))   # (the issue's own before its comments')
-        self.assertEqual(self.forgejo.writes(), [])
-        self.assertEqual(self.run_forge("issue", "view", "9")[1].count("attached:"), 2)   # (no --comments: its own)
-        self.forgejo.add(10, "Idea: x", "No files.")   # (none attached: as before)
-        self.assertEqual(self.run_forge("issue", "view", "10", "--comments")[1].count("attached"), 0)
-
-    def test_attachment_names_and_links_are_escaped(self):
-        # (a name or link from the tracker is someone's text: a newline, an escape code or CR/LF in it stays one line
-        # and reaches no terminal raw, in the issue's rows and a comment's, and a name cp1252 has no letters for prints)
-        odd = {"name": "log\n\x1b[31m.txt", "size": 1, "browser_download_url": ATTACHMENT % 5 + "\r\nforged"}
-        cjk = {"name": "\N{CJK UNIFIED IDEOGRAPH-6F22}\N{CJK UNIFIED IDEOGRAPH-5B57}.txt", "size": 2,
-               "browser_download_url": ATTACHMENT % 6}
-        issue = self.forgejo.add(11, "Game: x", "Logs attached.")
-        issue["assets"] = [odd, cjk]
-        self.forgejo.comments[11] = [{"id": 1, "body": "More.", "user": {"login": "bob"},
-                                      "created_at": "2026-11-13T19:50:00Z", "assets": [odd, cjk]}]
-        pipe = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
-        with contextlib.redirect_stdout(pipe), contextlib.redirect_stderr(io.StringIO()):
-            code = forge.main(["issue", "view", "11", "--comments"])
-        pipe.flush()
-        out = pipe.buffer.getvalue().decode("utf-8")
-        self.assertEqual(code, 0)
-        rows = [line for line in out.splitlines() if line.startswith("attached:")]
-        self.assertEqual(rows, ['attached: "log\\n\\u001b[31m.txt" (1 bytes) ' + ATTACHMENT % 5 + "\\r\\nforged",
-                                'attached: "\\u6f22\\u5b57.txt" (2 bytes) ' + ATTACHMENT % 6] * 2, out)
-        self.assertNotIn("\x1b", out)
-        self.assertNotIn("\nforged", out)
 
 
 if __name__ == "__main__":

@@ -27,8 +27,25 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 MONOCYPHER = ROOT / "third_party" / "monocypher"
 
-# (name, what the copy of host/coop.c gets wrong) are in MUTATIONS below, filled in by the commit that adds them.
-MUTATIONS = []
+# A copy of host/coop.c with the gate broken in one place each: (name, text that occurs once in host/coop.c, what replaces it). The fixture
+# must fail every one.
+MUTATIONS = [
+    ("verdict-refuses-nobody", "s->peer_build[id].compat == COOP_COMPAT_SAME;", "1;"),
+    ("receive-not-gated", "if (gate_kind(kind) && !gate_open(s, h->src)) {", "if (0) {"),
+    ("send-to-one-not-gated", "if (dst != COOP_DST_ALL && gate_kind(kind) && !gate_open(s, dst)) return 1;", ""),
+    ("broadcast-not-split", "split |= (s->paths && route_of(s, id, held) != COOP_ROUTE_RELAY) || (gate_kind(kind) && !gate_open(s, id));",
+     "split |= (s->paths && route_of(s, id, held) != COOP_ROUTE_RELAY);"),
+    ("no-number-never-told", "else if (b->first_heard && now - b->first_heard >= BUILD_WAIT_MS) verdict = COOP_COMPAT_NONE;",
+     "else if (now == 0) verdict = COOP_COMPAT_NONE;"),
+    ("no-number-told-at-once", "now - b->first_heard >= BUILD_WAIT_MS", "now - b->first_heard >= 1"),
+    ("numbers-swapped", "coop_build_judge(s->build_version, b->version)", "coop_build_judge(b->version, s->build_version)"),
+    ("record-not-restarted-by-a-new-session", "if (pb->session != m->session) build_forget(s, h->src), pb->session = m->session;", "if (!pb->session) pb->session = m->session;"),
+    ("verdict-not-of-the-roster-session", "if (m && b->session == m->session) {", "if (m) {"),
+    ("number-never-sent", "if (n) send_sealed(s, COOP_DST_ALL, COOP_K_BUILD, bytes, n);", "(void)n;"),
+    ("status-without-words", "copy_str(v->status, sizeof v->status, w.line1);", ""),
+    ("a-layer-may-take-build", "kind == COOP_K_PATH || kind == COOP_K_BUILD) return 0;", "kind == COOP_K_PATH) return 0;"),
+    ("direct-path-ignores-gate", "(m->flags & COOP_FLAG_AWAY) || !gate_open(s, member)) return 0;", "(m->flags & COOP_FLAG_AWAY)) return 0;"),
+]
 
 
 def run(cmd, **kw):

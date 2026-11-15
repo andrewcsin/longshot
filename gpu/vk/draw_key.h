@@ -316,10 +316,10 @@ inline void vertex_bind_range(const VkBuffer* b, const VkDeviceSize* o, const Vk
         }
     *first = a == 16 ? 0 : a, *count = a == 16 ? 0 : e - a;
 }
-/// The index buffer already bound on this command buffer (a new recording is not)
-inline bool index_bind_same(uint64_t buffer, uint64_t offset, uint32_t type, uint64_t cached_buffer, uint64_t cached_offset,
-                            uint32_t cached_type, int on) {
-    return on && buffer && buffer == cached_buffer && offset == cached_offset && type == cached_type;
+/// The index buffer already bound on this command buffer (a new recording is not), with the same size (VK_WHOLE_SIZE: to its end)
+inline bool index_bind_same(uint64_t buffer, uint64_t offset, uint64_t size, uint32_t type, uint64_t cached_buffer, uint64_t cached_offset,
+                            uint64_t cached_size, uint32_t cached_type, int on) {
+    return on && buffer && buffer == cached_buffer && offset == cached_offset && size == cached_size && type == cached_type;
 }
 
 } // namespace mkwvk

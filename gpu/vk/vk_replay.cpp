@@ -5031,6 +5031,11 @@ void log_frame_stats() {
             draw_fan_indirect_report(when, 120.0);
         }
         memory_import_refusal_report(120.0);   // (macOS: the refused host imports, once each a frame; nothing elsewhere)
+        {   // (IndirectQuads: once any quad draw was recorded: direct, indirect, and what their triangles decide, vk_draw.h)
+            char when[48];
+            snprintf(when, sizeof when, "at present %lld", (long long)presents);
+            draw_quad_report(when, 120.0);
+        }
         {   // (longshot: the full barriers recorded and the ones left out as the second of two in a row, RX_VK_BARRIER_DEDUPE_OFF=1)
             static int64_t l_made, l_left;
             int64_t made = 0, left = 0;

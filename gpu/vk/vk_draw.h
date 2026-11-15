@@ -119,6 +119,10 @@ void draw_fan_census_report(const char* when);
 /// their calls and the count draws rewritten for it; those kept as one call because their program reads the draw index), and in
 /// all. With the frame statistics ("at present N"). Log-only
 void draw_fan_indirect_report(const char* when, double frames);
+/// (longshot, IndirectQuads) Once any quad draw has been recorded: the quad draws since the last report, a frame over `frames` frames,
+/// and in all: direct (with flat-interpolated inputs, reading the primitive id) and indirect (left out; with a count, indexed). With
+/// the frame statistics ("at present N"). Log-only
+void draw_quad_report(const char* when, double frames);
 /// (longshot, ModeCensus; Apple only, mode_census.h) The graphics pipelines built and draws recorded by polygon mode, and the indexed
 /// strip or fan draws with restart off and those whose indices hold the all-ones value, so far: with the frame statistics ("at present
 /// N") and at close ("at close")

@@ -96,6 +96,7 @@
 #include "provoking.h"   // (ProvokingFirst: draws depending on the provoking vertex, on a device without provokingVertexLast)
 #include "fan_key.h"   // (FanKey: on MoltenVK, fans and other triangle draws against the static topology of the pipeline they bind)
 #include "fan_indirect.h"   // (FanIndirect: on MoltenVK, the indirect fan draws of more than one record)
+#include "quad_draws.h"   // (IndirectQuads: the triangles a quad becomes)
 
 #include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
 #include "shaders/clear_f_frag_spv.h"
@@ -107,6 +108,7 @@
 #include "shaders/shadow_stab_comp_spv.h"
 #include "shaders/movie_upscale_comp_spv.h"
 #include "shaders/count_draws_comp_spv.h"
+#include "shaders/quad_draws_comp_spv.h"
 #include "shader_recompiler/backend/spirv/mma_layout.h"
 namespace Shader::Optimization {   // (collect_shader_info_pass.cpp: RX_VK_GP_TABLE=2's programs left unchecked)
 extern std::atomic<uint32_t> g_table_check_unchecked;
@@ -9573,12 +9575,6 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
 }
 } // namespace
 
-static bool index_bind_same(uint64_t buffer, uint64_t offset, uint64_t size, uint32_t type, uint64_t cached_buffer, uint64_t cached_offset,
-                     uint64_t cached_size, uint32_t cached_type, int on) {
-    return on && buffer && buffer == cached_buffer && offset == cached_offset && size == cached_size && type == cached_type;
-}
-/// size: VK_WHOLE_SIZE, the buffer from offset to its end (vkCmdBindIndexBuffer); else those bytes alone (vkCmdBindIndexBuffer2KHR:
-/// index8_bind_size, with VK_KHR_maintenance5 on)
 void bind_index(VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, VkIndexType type, VkDeviceSize size = VK_WHOLE_SIZE) {
     const uint64_t b = (uint64_t)(uintptr_t)buffer;
     CmdBound& cb = bound();
@@ -10165,7 +10161,7 @@ void draw_demands(const NvnState& s, const DrawArgs& d, const Program& p, Demand
     if (gpu_span_any())   // (SegBind: a stream bound whole whose start a segmented domain holds: up to its pool's end, its gather's)
         for (uint32_t b = 0; b < 15; b++)
             if (s.vbuf[b].address && !s.vbuf[b].size) out.push_back({s.vbuf[b].address, vertex_gather_bytes(s, b), DemandClass::Gather, false});
-    if (d.prim == NVN_DRAW_PRIMITIVE_QUADS) return;   // (its indices are read on the CPU into the stream)
+    if (d.prim == NVN_DRAW_PRIMITIVE_QUADS && !d.indirect) return;   // (its indices are read on the CPU into the stream)
     if (d.indirect) {
         if (d.max < 0 || d.stride < 0) return;
         out.push_back({d.indirect, indirect_bytes(d), DemandClass::Gather, false});
@@ -10493,6 +10489,357 @@ void draw_drawid_report(const char* when, double frames) {
     l_ind = ind, l_idx = idx, l_tess = tess, l_fan = fan, l_fi = fi, l_un = un;
 }
 
+// ---- (longshot, IndirectQuads) Quad draws, counted for the frame statistics (draw_quad_report). Quads have no Vulkan topology:
+// draw() makes a direct quad draw's triangles in the stream ({v0, v1, v2, v0, v2, v3} a quad, quad_draws.h), and rewrites an indirect
+// one's records on the GPU (quad_rewrite below). Counted: the direct and indirect ones, those whose fragment program reads what the
+// split into two triangles decides (a flat-interpolated input, NVN's constant IMAP: which vertex provokes; the primitive id: one a
+// triangle, not one a quad), the indirect ones' count buffers, indices and maxDrawCount, the passes they broke, and those left out ----
+namespace {
+struct QuadTally {
+    std::atomic<int64_t> direct{0}, indirect{0}, flat{0}, prim_id{0}, counted{0}, indexed{0}, lost{0}, breaks{0}, dispatches{0};
+    std::atomic<uint64_t> max_sum{0}, max_most{0};
+};
+QuadTally quad_tally;
+/// What p's fragment stage reads that a quad's two triangles decide: bit 0 a flat-interpolated generic it loads, bit 1 the
+/// primitive id
+uint32_t quad_split_reads(const Program& p) {
+    uint32_t bits = 0;
+    for (const Stage& st : p.stages) {
+        if (st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT) continue;
+        for (size_t i = 0; i < st.info.interpolation.size(); i++)
+            if (st.info.interpolation[i] == Shader::Interpolation::Flat && st.info.loads.Generic(i)) bits |= 1u;
+        if (st.info.loads[Shader::IR::Attribute::PrimitiveId]) bits |= 2u;
+    }
+    return bits;
+}
+/// A quad draw recorded: direct (its triangles made in the stream) or indirect (its records rewritten); what its program reads
+void quad_drawn(const Program& p, bool indirect) {
+    QuadTally& t = quad_tally;
+    const uint32_t reads = quad_split_reads(p);
+    t.direct += !indirect, t.flat += (reads & 1u) != 0, t.prim_id += (reads & 2u) != 0;
+}
+/// An indirect quad draw left out: counted and said why (error level, the first 16 and every 1000th). False
+bool quad_lost(const DrawArgs& d, const char* why) {
+    const int64_t n = ++quad_tally.lost;
+    if (n <= 16 || n % 1000 == 0)
+        logf_at(log_error, "vk: an indirect quad draw left out: %s (%s, records at %#llx, count at %#llx, maxDrawCount %d, stride %d; "
+                "%lld so far)", why, d.indexed ? "indexed" : "not indexed", (unsigned long long)d.indirect,
+                (unsigned long long)d.count_addr, d.max, d.stride, (long long)n);
+    return false;
+}
+// An indirect quad draw, with or without a count, on every driver (quad_draws.h): its records rewritten on the GPU into indexed
+// triangle-list records (quad_rewrite, at draw()'s pre-pass point, outside the pass), an indexed one's triangles made from its indices
+// into the device's triangles buffer, then drawn with one vkCmdDrawIndexedIndirect of maxDrawCount records over the device's pattern
+// (not indexed) or those triangles. Device-wide, under QuadDevice::mu: the pattern (host-visible, written by the CPU before any
+// recording names it), the triangles buffer (written and read only inside recordings, between full barriers: a barrier's first scope
+// holds every earlier submission on the queue, so one draw's triangles are read before the next draw writes them, whatever recording
+// holds it) and the census (host-cached: what no record could draw, read for the report and the pattern's growth). Grown, never
+// shrunk; a replaced buffer is destroyed once a submission after every recording that may hold it is done (vk_retirement_value)
+struct QuadPipe {
+    VkPipeline pipe = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+};
+/// shaders/quad_draws.comp: five storage buffers pushed (source, count, destination, state, census) and quad_draws::Push. Made at the
+/// first indirect quad draw; none without push descriptors (as every compute pass of the back end's own)
+const QuadPipe& quad_pipe() {
+    static const QuadPipe made = [] {
+        QuadPipe c;
+        if (dev.push_descriptor && vkCmdPushDescriptorSetKHR) {
+            VkDescriptorSetLayoutBinding b[5];
+            for (uint32_t i = 0; i < 5; i++) b[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+            VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+            li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+            li.bindingCount = 5, li.pBindings = b;
+            VkDescriptorSetLayout set = VK_NULL_HANDLE;
+            const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(quad_draws::Push)};
+            VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+            pi.setLayoutCount = 1, pi.pSetLayouts = &set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
+            VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+            mi.codeSize = sizeof QUAD_DRAWS_COMP_SPV, mi.pCode = QUAD_DRAWS_COMP_SPV;
+            VkShaderModule m = VK_NULL_HANDLE;
+            if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &set) == VK_SUCCESS &&
+                vkCreatePipelineLayout(dev.device, &pi, nullptr, &c.layout) == VK_SUCCESS &&
+                vkCreateShaderModule(dev.device, &mi, nullptr, &m) == VK_SUCCESS) {
+                VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+                ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
+                ci.layout = c.layout;
+                if (vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &c.pipe) != VK_SUCCESS) c.pipe = VK_NULL_HANDLE;
+            }
+            if (m) vkDestroyShaderModule(dev.device, m, nullptr);
+        }
+        logf("vk: indirect quad draws: their records are rewritten on the GPU into indexed triangle lists, an indexed one's triangles "
+             "made from its indices: %s", c.pipe ? "ready" : !dev.push_descriptor ? "no push descriptors, every indirect quad draw is "
+             "left out" : "the pipeline was not made, every indirect quad draw is left out");
+        return c;
+    }();
+    return made;
+}
+struct QuadBuffer {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VmaAllocation alloc = nullptr;
+    uint64_t bytes = 0;
+};
+struct QuadDevice {
+    std::mutex mu;
+    QuadBuffer pattern, triangles, census;
+    uint32_t pattern_quads = 0, pattern_corners = 0;   // (the quads the pattern holds; quad_draws::packed of its corners)
+    volatile uint32_t* census_words = nullptr;
+    std::vector<std::pair<uint64_t, QuadBuffer>> retired;
+};
+QuadDevice& quad_device() {
+    static QuadDevice q;
+    return q;
+}
+/// A buffer replaced: destroyed once vk_retirement_value()'s submission is done (q.mu held)
+void quad_retire(QuadDevice& q, QuadBuffer& b) {
+    if (b.buffer) q.retired.push_back({vk_retirement_value(), b});
+    b = {};
+}
+void quad_free_retired(QuadDevice& q) {
+    const uint64_t done = vk_timeline_completed();
+    for (size_t i = 0; i < q.retired.size();) {
+        if (q.retired[i].first && done >= q.retired[i].first) {
+            destroy_buffer(q.retired[i].second.buffer, q.retired[i].second.alloc);
+            q.retired[i] = q.retired.back();
+            q.retired.pop_back();
+        } else {
+            i++;
+        }
+    }
+}
+/// The census, made at the first use (q.mu held): zero, host-visible. False: not made
+bool quad_census(QuadDevice& q) {
+    if (q.census_words) return true;
+    void* mapped = nullptr;
+    const uint64_t bytes = 4 * quad_draws::kCensusWords;
+    if (!create_buffer_cached(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, q.census.buffer, q.census.alloc, &mapped, false) || !mapped) {
+        if (q.census.buffer) destroy_buffer(q.census.buffer, q.census.alloc);
+        q.census = {};
+        return false;
+    }
+    std::memset(mapped, 0, bytes);
+    flush_mapped(q.census.alloc, bytes);
+    q.census.bytes = bytes;
+    q.census_words = (volatile uint32_t*)mapped;
+    return true;
+}
+/// Census word w as the GPU has left it so far (the report and the pattern's growth only: no fence is waited on)
+uint32_t quad_census_word(QuadDevice& q, uint32_t w) {
+    if (!q.census_words) return 0;
+    invalidate_mapped(q.census.alloc, q.census.bytes);
+    return q.census_words[w];
+}
+/// The pattern, holding at least `quads` quads of these corners (q.mu held): made or grown here, written by the CPU. False: not made
+bool quad_pattern(QuadDevice& q, uint32_t quads, const uint32_t* corners) {
+    const uint32_t packed = quad_draws::packed(corners);
+    if (q.pattern.buffer && q.pattern_quads >= quads && q.pattern_corners == packed) return true;
+    QuadBuffer b;
+    void* mapped = nullptr;
+    b.bytes = (uint64_t)quads * 6 * 4;
+    if (!create_buffer(b.bytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, true, b.buffer, b.alloc, &mapped, true) || !mapped) {
+        if (b.buffer) destroy_buffer(b.buffer, b.alloc);
+        return false;
+    }
+    quad_draws::pattern(quads, corners, (uint32_t*)mapped);
+    flush_mapped(b.alloc, b.bytes);
+    quad_retire(q, q.pattern);
+    q.pattern = b, q.pattern_quads = quads, q.pattern_corners = packed;
+    logf("vk: indirect quad draws: the pattern holds %u quads (%llu MB)", quads, (unsigned long long)(b.bytes >> 20));
+    return true;
+}
+/// The triangles buffer, at least `bytes` (q.mu held): made or grown here. False: not made
+bool quad_triangles(QuadDevice& q, uint64_t bytes) {
+    if (q.triangles.buffer && q.triangles.bytes >= bytes) return true;
+    QuadBuffer b;
+    b.bytes = bytes;
+    if (!create_device_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, b.buffer, b.alloc, true) ||
+        !b.buffer) {
+        if (b.buffer || b.alloc) destroy_buffer(b.buffer, b.alloc);
+        return false;
+    }
+    quad_retire(q, q.triangles);
+    q.triangles = b;
+    logf("vk: indirect quad draws: the triangles buffer holds %llu MB", (unsigned long long)(bytes >> 20));
+    return true;
+}
+/// The vertices program p's per-vertex streams can address at this draw: each stream's bytes (its size, or to its pool's end where it
+/// is bound whole) over its stride, the most of them; 0 with none
+uint64_t quad_stream_vertices(const NvnState& s, const Program& p) {
+    uint64_t most = 0;
+    for (const Stage& st : p.stages) {
+        if (st.vk_stage != VK_SHADER_STAGE_VERTEX_BIT) continue;
+        for (uint32_t i = 0; i < 16 && (int)i < s.nvattr; i++) {
+            if (!st.info.loads.Generic(i)) continue;
+            const nvn_va_st a = *reinterpret_cast<const nvn_va_st*>(&s.vattr[i]);
+            if (a.stream >= 15) continue;
+            const uint64_t addr = s.vbuf[a.stream].address, stride = s.vstream[a.stream].stride;
+            if (!addr || !stride || s.vstream[a.stream].divisor) continue;   // (per-instance streams address no vertex)
+            uint64_t bytes = s.vbuf[a.stream].size;
+            if (!bytes) {
+                const uint64_t end = gpu_pool_end(addr);
+                bytes = end > addr ? end - addr : 0;
+            }
+            most = std::max(most, bytes / stride);
+        }
+    }
+    return most;
+}
+/// What an indirect quad draw is drawn from: its rewritten records and the index buffer they index
+struct QuadDraw {
+    BufferRef records;
+    VkBuffer index = VK_NULL_HANDLE;
+    VkIndexType type = VK_INDEX_TYPE_UINT32;
+};
+/// The quad draw's records rewritten (and an indexed one's triangles made) outside the pass: a full barrier before (every earlier
+/// write of the records, the count and the indices before the dispatches read them, and every earlier draw's reads of the triangles
+/// buffer before it is written again), one after each stage the next reads, and one after the last (the records and triangles before
+/// the draw reads them as indirect commands and indices). args, cnt, ib: the game's records, its count (none: every record is drawn)
+/// and an indexed draw's index extent (ib.size bytes; SegBind's gathers of any of them), as draw() binds them. False: not done, said
+/// why (error level, counted): the draw is left out
+bool quad_rewrite(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, const BufferRef& args,
+                  const BufferRef& cnt, const BufferRef& ib, QuadDraw& out) {
+    QuadTally& t = quad_tally;
+    const uint32_t max_draws = (uint32_t)std::max(d.max, 1), stride = (uint32_t)std::max(d.stride, d.indexed ? 20 : 16);
+    const uint32_t read = quad_draws::record_in(d.indexed), unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
+    t.indirect++, t.counted += cnt ? 1 : 0, t.indexed += d.indexed;
+    t.max_sum += max_draws;
+    for (uint64_t m = t.max_most.load(std::memory_order_relaxed); max_draws > m && !t.max_most.compare_exchange_weak(m, max_draws);) {
+    }
+    if (!args) return quad_lost(d, "its records are in no pool");
+    if (d.indexed && !ib) return quad_lost(d, "its index extent is in no pool");
+    if (!count_draws::words(args.offset, stride, cnt ? cnt.offset : 0))
+        return quad_lost(d, "its records, their stride or its count are not on 4-byte boundaries (invalid on every driver)");
+    const QuadPipe& qp = quad_pipe();
+    if (!qp.pipe) return quad_lost(d, "no pipeline for the rewrite");
+    const uint64_t align = std::max<uint64_t>(dev.props.limits.minStorageBufferOffsetAlignment, 4);
+    const uint64_t range = dev.props.limits.maxStorageBufferRange;
+    const uint32_t gx = dev.props.limits.maxComputeWorkGroupCount[0], gy = dev.props.limits.maxComputeWorkGroupCount[1];
+    // (the plans, tried before anything is recorded)
+    if (!quad_draws::each_chunk(args.offset, stride, max_draws, read, quad_draws::kRecordOut, 0, align, range, gx,
+                                [](const quad_draws::Chunk&) {}))
+        return quad_lost(d, "maxStorageBufferRange holds no record");
+    quad_draws::Expansion e;
+    if (d.indexed && !quad_draws::expansion(ib.size, unit, max_draws, align, range, gx, gy, e))
+        return quad_lost(d, "its index extent holds no quad, or no piece of it fits a binding");
+    const uint32_t* corners = quad_draws::kLastVertex;
+    QuadDevice& q = quad_device();
+    VkBuffer pattern = VK_NULL_HANDLE, triangles = VK_NULL_HANDLE, census = VK_NULL_HANDLE;
+    uint32_t pattern_quads = 0;
+    {
+        std::lock_guard lk(q.mu);
+        quad_free_retired(q);
+        if (!quad_census(q)) return quad_lost(d, "no census buffer");
+        census = q.census.buffer;
+        if (d.indexed) {
+            if (!quad_triangles(q, e.out_bytes)) return quad_lost(d, "no memory for its triangles");
+            triangles = q.triangles.buffer;
+        } else {
+            const uint32_t want = quad_draws::pattern_quads(quad_stream_vertices(s, p), quad_census_word(q, quad_draws::kMostAsked));
+            if (!quad_pattern(q, std::max(want, q.pattern_quads), corners)) return quad_lost(d, "no memory for the pattern");
+            pattern = q.pattern.buffer, pattern_quads = q.pattern_quads;
+        }
+    }
+    const SegArenaRef dst = seg_arena_take((uint64_t)max_draws * quad_draws::kRecordOut, align);
+    if (!dst) return quad_lost(d, "no room in the recording's arena for its records");
+    SegArenaRef state{};
+    if (d.indexed && !(state = seg_arena_take(4 * quad_draws::state_words(e.slots, e.pieces), align)))
+        return quad_lost(d, "no room in the recording's arena for its state");
+    const count_draws::Window none{0, 4 * quad_draws::kCensusWords, 0};   // (an unused binding: the census stands in, never read)
+    const count_draws::Window cw = cnt ? count_draws::window(cnt.offset, 4, align) : none;
+    const count_draws::Window sw = d.indexed ? count_draws::window(state.offset, state.size, align) : none;
+    const VkBuffer count_buffer = cnt ? cnt.buffer : census, state_buffer = d.indexed ? state.buffer : census;
+    quad_draws::Push pc{};
+    pc.stride_words = stride / 4, pc.count_word = cw.word, pc.has_count = cnt ? 1 : 0, pc.corners = quad_draws::packed(corners);
+    pc.pattern_quads = pattern_quads, pc.positions = e.positions, pc.unit = unit, pc.out16 = e.out_unit == 2 ? 1 : 0;
+    pc.slot_entries = e.slot_entries, pc.slots = e.slots, pc.piece_quads = e.piece_quads, pc.pieces = e.pieces, pc.max_groups = gx;
+    pc.state_word = sw.word;
+    const auto push = [&](const count_draws::Window& src_w, VkBuffer src_b, const count_draws::Window& dst_w, VkBuffer dst_b) {
+        const VkDescriptorBufferInfo bi[5] = {{src_b, src_w.offset, src_w.range}, {count_buffer, cw.offset, cw.range},
+                                              {dst_b, dst_w.offset, dst_w.range}, {state_buffer, sw.offset, sw.range},
+                                              {census, 0, 4 * quad_draws::kCensusWords}};
+        VkWriteDescriptorSet w[5]{};
+        for (uint32_t i = 0; i < 5; i++) {
+            w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, w[i].dstBinding = i, w[i].descriptorCount = 1;
+            w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[i].pBufferInfo = &bi[i];
+        }
+        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, qp.layout, 0, 5, w);
+        vkCmdPushConstants(cmd, qp.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+    };
+    const auto records = [&](uint32_t mode) {   // (a pass over the records: modes 0-2)
+        pc.mode = mode;
+        quad_draws::each_chunk(args.offset, stride, max_draws, read, quad_draws::kRecordOut, dst.offset, align, range, gx,
+                               [&](const quad_draws::Chunk& c) {
+            pc.first = c.first, pc.n = c.n, pc.src_word = c.src.word, pc.dst_word = c.dst.word;
+            push(c.src, args.buffer, c.dst, dst.buffer);
+            vkCmdDispatch(cmd, quad_draws::groups(c), 1, 1);
+            t.dispatches++;
+        });
+    };
+    if (pass().open) t.breaks++;
+    end_pass(cmd);
+    full_barrier(cmd, "barrier (before a quad draw's records)");
+    if (d.indexed) {   // (the state: no phase used; each phase's first quad past any, its end before any)
+        vkCmdFillBuffer(cmd, state.buffer, state.offset, 4, 0);
+        vkCmdFillBuffer(cmd, state.buffer, state.offset + 4, 16, 0xFFFFFFFFu);
+        vkCmdFillBuffer(cmd, state.buffer, state.offset + 20, 16, 0);
+        full_barrier(cmd, "barrier (after a quad draw's state is set)");
+    }
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, qp.pipe);
+    if (!d.indexed) {
+        records(quad_draws::kPlainRecords);
+    } else {
+        records(quad_draws::kIndexedSpans);
+        full_barrier(cmd, "barrier (after a quad draw's spans)");
+        records(quad_draws::kIndexedRecords);
+        full_barrier(cmd, "barrier (after a quad draw's dispatch sizes)");
+        pc.mode = quad_draws::kExpand, pc.n = 0, pc.src_word = 0;
+        for (uint32_t slot = 0; slot < e.slots; slot++)
+            for (uint32_t j = 0; j < e.pieces; j++) {
+                const count_draws::Window iw = quad_draws::index_window(e, unit, ib.offset, ib.size, j, align);
+                const count_draws::Window ow = quad_draws::out_window(e, slot, j, align);
+                pc.first = j, pc.slot = slot, pc.index_byte = quad_draws::index_byte(e, unit, ib.offset, j, align), pc.dst_word = ow.word;
+                push(iw, ib.buffer, ow, triangles);
+                vkCmdDispatchIndirect(cmd, state.buffer, state.offset + quad_draws::args_byte(slot, j, e.pieces));
+                t.dispatches++;
+            }
+    }
+    descriptors_disturbed();   // (what bind_descriptors remembers pushing at the compute bind point is not what is bound now)
+    full_barrier(cmd, "barrier (after a quad draw's records)");
+    out.records = BufferRef{dst.buffer, dst.offset, dst.size, dst.address};
+    out.index = d.indexed ? triangles : pattern;
+    out.type = d.indexed && e.out_unit == 2 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+    return true;
+}
+} // namespace
+/// (IndirectQuads) The quad draws since the last report, a frame over `frames` frames, and in all; nothing until the first quad draw.
+/// Log-only
+void draw_quad_report(const char* when, double frames) {
+    const QuadTally& t = quad_tally;
+    static int64_t l_direct, l_indirect, l_flat, l_prim_id, l_counted, l_indexed, l_breaks;
+    static uint64_t l_sum;
+    const int64_t direct = t.direct.load(), indirect = t.indirect.load(), flat = t.flat.load(), prim_id = t.prim_id.load(),
+                  counted = t.counted.load(), indexed = t.indexed.load(), breaks = t.breaks.load(), lost = t.lost.load();
+    const uint64_t sum = t.max_sum.load();
+    if (!direct && !indirect) return;
+    uint32_t census[quad_draws::kCensusWords] = {};
+    {
+        QuadDevice& q = quad_device();
+        std::lock_guard lk(q.mu);
+        for (uint32_t w = 0; w < quad_draws::kCensusWords; w++) census[w] = quad_census_word(q, w);
+    }
+    const int64_t n = indirect - l_indirect;
+    logf("vk: quad draws (%s): %.1f a frame direct, %.1f indirect (%.1f with a count, %.1f indexed; maxDrawCount %.1f on average, %llu "
+         "at most), %.1f with flat-interpolated inputs, %.1f reading the primitive id, %.1f pass breaks a frame; %lld direct and %lld "
+         "indirect so far, %lld left out, %lld dispatches; records past the pattern %u (the most quads asked %u), records with quads "
+         "past their index extent %u (%u quads)",
+         when, (direct - l_direct) / frames, n / frames, (counted - l_counted) / frames, (indexed - l_indexed) / frames,
+         n ? (double)(sum - l_sum) / (double)n : 0.0, (unsigned long long)t.max_most.load(), (flat - l_flat) / frames,
+         (prim_id - l_prim_id) / frames, (breaks - l_breaks) / frames, (long long)direct, (long long)indirect, (long long)lost,
+         (long long)t.dispatches.load(), census[quad_draws::kPastPattern], census[quad_draws::kMostAsked],
+         census[quad_draws::kPastExtent], census[quad_draws::kQuadsPastExtent]);
+    l_direct = direct, l_indirect = indirect, l_flat = flat, l_prim_id = prim_id, l_counted = counted, l_indexed = indexed;
+    l_breaks = breaks, l_sum = sum;
+}
 // ---- (longshot, FanIndirect: fan_indirect.h, reports/2026-11-14-fan-indirect.md) On MoltenVK, the indirect fan draws: MoltenVK
 // 1.4.2 converts all of a draw's records into one temporary, each record's triangles from its own first index (first vertex), so the
 // records of a draw of more than one were drawn from each other's indices. Such a draw is recorded as one call a record, record i
@@ -11419,7 +11766,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 seg_vb_bytes[b] = vx_bytes, seg_vertex = true;
             }
             const uint32_t unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
-            if (d.prim == NVN_DRAW_PRIMITIVE_QUADS) {   // (its indices are read on the CPU into the stream)
+            if (d.prim == NVN_DRAW_PRIMITIVE_QUADS && !d.indirect) {   // (its indices are read on the CPU into the stream)
             } else if (d.indirect && d.max >= 0 && d.stride >= 0) {
                 if (gpu_span_pieces(d.indirect, indirect_bytes(d)) > 1 && !gpu_buffer_bind(d.indirect, indirect_bytes(d), false))
                     seg_args = gather(d.indirect, indirect_bytes(d), gpu_span_bind(d.indirect, indirect_bytes(d), false), 4,
@@ -11471,6 +11818,28 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                                         : gpu_buffer_bind(d.indirect, indirect_bytes(d), false);
         const BufferRef cnt = gpu_buffer_bind(d.count_addr, 4, false);
         if (args && cnt && !count_rewrite(cmd, d, args, cnt, topo, count_records)) SKIP_HERE();
+    }
+    // (longshot, IndirectQuads: quad_draws.h) an indirect quad draw, with or without a count, on every driver: its records rewritten
+    // here into indexed triangle-list records (an indexed one's triangles made from its indices), outside the pass and after the
+    // segment gathers (whose copies of the records and the index extent it reads), and drawn below with one vkCmdDrawIndexedIndirect
+    // of maxDrawCount records. Not done, it is left out, loudly. A count no pool holds is drawn as on every driver: its maximum
+    QuadDraw quad_records{};
+    if (d.prim == NVN_DRAW_PRIMITIVE_QUADS && d.indirect && d.max >= 0 && d.stride >= 0) {
+        const BufferRef args = seg_args ? BufferRef{seg_args.buffer, seg_args.offset, seg_args.size, seg_args.address}   // (SegBind)
+                                        : gpu_buffer_bind(d.indirect, indirect_bytes(d), false);
+        const BufferRef cnt = d.count_addr ? gpu_buffer_bind(d.count_addr, 4, false) : BufferRef{};
+        BufferRef ib{};
+        if (d.indexed && seg_ib) {   // (SegBind: the extent gathered)
+            ib = BufferRef{seg_ib.buffer, seg_ib.offset, seg_ib.size, seg_ib.address};
+        } else if (d.indexed) {   // (the extent its records may read, as SegBind's gather takes it)
+            SpanLayout l;
+            const uint64_t ix_bytes = gpu_span_any() && gpu_span_layout(d.ibuf, 4, &l) && l.hi > d.ibuf
+                                          ? std::min(index_extent(d), l.hi - d.ibuf)
+                                          : index_extent(d);
+            ib = gpu_buffer_bind(d.ibuf, ix_bytes, false);
+            ib.size = ix_bytes;
+        }
+        if (!quad_rewrite(cmd, s, p, d, args, cnt, ib, quad_records)) SKIP_HERE();
     }
     const FallbackRole fallback_role = p.fallback && d.mesh ? fallback_role_of(p, s, at, d) : FallbackRole::None;
     if (fallback_role == FallbackRole::DepthOnly && fallback_list_held(d.indirect)) SKIP_HERE();
@@ -11780,11 +12149,25 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (g_fine) fine_ns[FT_VERTEX] += prof_now() - fine_vertex_t0;
     if (!vertex_complete) occ.drop(kOccVertexInput);
     const VkIndexType itype = d.itype == 0 ? VK_INDEX_TYPE_UINT8_EXT : d.itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
-    // (quads read their indices on the CPU and draw with 32-bit ones: they need no uint8 index support)
+    // (8-bit indices bound as such; a quad draw's are read into 32-bit or 16-bit triangles)
     if (d.indexed && d.itype == 0 && !dev.index_uint8 && d.prim != NVN_DRAW_PRIMITIVE_QUADS) SKIP_HERE();
     if (d.indexed && d.itype == 0 && d.prim != NVN_DRAW_PRIMITIVE_QUADS && dev.driver_id == VK_DRIVER_ID_MOLTENVK) index8_note(d);
     if (d.prim == NVN_DRAW_PRIMITIVE_QUADS) {   // (quads as two triangles each: indices made in the stream)
-        if (d.indirect || d.count < 4) SKIP_HERE();
+        if (d.indirect) {   // (IndirectQuads: the records rewritten above, maxDrawCount indexed triangle-list records)
+            if (!quad_records.records) {   // (a negative maxDrawCount or stride from the game: as every indirect draw, no draw)
+                quad_tally.indirect++;
+                quad_lost(d, "a negative maxDrawCount or stride (the game's ints)");
+                SKIP_HERE();
+            }
+            bind_index(cmd, quad_records.index, 0, quad_records.type);
+            occ.issue();
+            vkCmdDrawIndexedIndirect(cmd, quad_records.records.buffer, quad_records.records.offset, std::max(d.max, 1),
+                                     quad_draws::kRecordOut);
+            st_draws++, ps.draws++, census_draw(s, p.key);
+            quad_drawn(p, true);
+            return;
+        }
+        if (d.count < 4) SKIP_HERE();
         if (d.count > (1 << 24)) SKIP_HERE();   // (longshot: 4M quads at most; the game's count sized host vectors of up to 16 GB)
         const uint32_t quads = (uint32_t)d.count / 4, unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
         std::vector<uint32_t> src(d.indexed ? (size_t)quads * 4 : 0);
@@ -11800,13 +12183,10 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         const uint64_t at6 = stream_alloc((uint64_t)quads * 6 * 4, 16);
         if (at6 == UINT64_MAX) SKIP_HERE();
         uint32_t* out = reinterpret_cast<uint32_t*>(cur->mapped + at6);
-        for (uint32_t q = 0; q < quads; q++) {
-            const uint32_t b = q * 4;
-            const uint32_t v[4] = {d.indexed ? src[b] : (uint32_t)d.first + b, d.indexed ? src[b + 1] : (uint32_t)d.first + b + 1,
-                                   d.indexed ? src[b + 2] : (uint32_t)d.first + b + 2, d.indexed ? src[b + 3] : (uint32_t)d.first + b + 3};
-            const uint32_t tri[6] = {v[0], v[1], v[2], v[0], v[2], v[3]};
-            std::memcpy(out + q * 6, tri, sizeof tri);
-        }
+        // (IndirectQuads, quad_draws.h: {v0, v1, v2, v0, v2, v3} a quad)
+        const uint32_t first = (uint32_t)d.first;
+        quad_draws::triangles(quads, quad_draws::kLastVertex, [&](uint32_t i) { return d.indexed ? src[i] : first + i; },
+                              out);
         bind_index(cmd, cur->stream, at6, VK_INDEX_TYPE_UINT32);
         occ.issue();
         const drawid_direct::Record rq = drawid_direct::indexed(quads * 6, (uint32_t)std::max(1, d.instances), 0,
@@ -11814,6 +12194,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (!drawid_indirect(cmd, p, topo, rq)) vkCmdDrawIndexed(cmd, rq.w[0], rq.w[1], rq.w[2], (int32_t)rq.w[3], rq.w[4]);
         st_draws++, ps.draws++, census_draw(s, p.key), provoking_note(s, p, d, game_topo);
         census_fan_draw(*pe, pl, topo, d.prim);   // (FanKey's census, MoltenVK: quads are a triangle list)
+        quad_drawn(p, false);
         return;
     }
     if (d.indirect) {

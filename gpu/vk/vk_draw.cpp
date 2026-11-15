@@ -64,6 +64,7 @@
 #include "drawid_direct.h"   // (DrawIdDirect: on MoltenVK a direct draw of a program reading the draw index drawn as one indirect record)
 #include "provoking.h"   // (ProvokingFirst: draws depending on the provoking vertex, on a device without provokingVertexLast)
 #include "fan_key.h"   // (FanKey: on MoltenVK, fans and other triangle draws against the static topology of the pipeline they bind)
+#include "widen8_scan.h"   // (Widen8: a pass's 8-bit indices widened by LS before it, MoltenVK only)
 #include "load_clear.h"   // (MacPerf #7: a pass's leading whole clears as its attachments' LOAD_OP_CLEAR, on MoltenVK: dev.fixes.load_clear)
 
 #include "shaders/clear_f_frag_spv.h"
@@ -75,6 +76,7 @@
 #include "shaders/shadow_stab_comp_spv.h"
 #include "shaders/movie_upscale_comp_spv.h"
 #include "shaders/count_draws_comp_spv.h"
+#include "shaders/widen8_comp_spv.h"
 #include "shader_recompiler/backend/spirv/mma_layout.h"
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
@@ -4736,6 +4738,7 @@ void index8_note(const DrawArgs& d) {
     for (uint64_t m = t.rest_max.load(std::memory_order_relaxed); rest > m && !t.rest_max.compare_exchange_weak(m, rest);) {
     }
 }
+void widen8_report(const char* when);
 void draw_index8_report(const char* when) {
     if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return;
     const Index8Tally& t = index8_tally;
@@ -4747,6 +4750,7 @@ void draw_index8_report(const char* when) {
          when, (long long)direct, dev.index8_size ? "with their own size" : "to their pool's end", t.direct_bytes.load() / 1024.0,
          (long long)indirect, known ? (double)t.rest_bytes.load() / known / 1048576.0 : 0.0, t.rest_max.load() / 1048576.0,
          (long long)known);
+    widen8_report(when);
 }
 /// (FanKey) Only on MoltenVK: the census's line, totals so far. Log-only
 void draw_fan_census_report(const char* when) {
@@ -4755,6 +4759,147 @@ void draw_fan_census_report(const char* when) {
 }
 void descriptors_disturbed() {
     pushed()[0].cmd = pushed()[1].cmd = VK_NULL_HANDLE;
+}
+
+// ---- (longshot, vk_vendor.h widen8: widen8.h) A pass's 8-bit indices widened to 16 bits by LS on the GPU before the pass begins, so that
+// MoltenVK does not end the Metal pass at each 8-bit indexed draw to widen them itself. begin_pass widens the ranges of the 8-bit
+// indexed draws ahead (widen8_scan.h) in one compute run between its pass-start barrier and the pass; draw() binds a range's 16-bit
+// indices (widen8_range) only where widen8::Table::find allows: the same pass instance, the same binding, no draw before it in the
+// pass that may write memory, and on MoltenVK's private API restart on. Everything else binds its 8-bit indices as before ----
+struct W8Pipe {
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkPipeline pipe = VK_NULL_HANDLE;
+};
+const W8Pipe& w8_pipe() {
+    static const W8Pipe made = [] {
+        W8Pipe c;
+        if (dev.push_descriptor && vkCmdPushDescriptorSetKHR) {
+            VkDescriptorSetLayoutBinding b[2];
+            for (uint32_t i = 0; i < 2; i++) b[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+            VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+            li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+            li.bindingCount = 2, li.pBindings = b;
+            VkDescriptorSetLayout set = VK_NULL_HANDLE;
+            const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(widen8::Push)};
+            VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+            pi.setLayoutCount = 1, pi.pSetLayouts = &set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
+            VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+            mi.codeSize = sizeof WIDEN8_COMP_SPV, mi.pCode = WIDEN8_COMP_SPV;
+            VkShaderModule m = VK_NULL_HANDLE;
+            if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &set) == VK_SUCCESS &&
+                vkCreatePipelineLayout(dev.device, &pi, nullptr, &c.layout) == VK_SUCCESS &&
+                vkCreateShaderModule(dev.device, &mi, nullptr, &m) == VK_SUCCESS) {
+                VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+                ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
+                ci.layout = c.layout;
+                if (vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &c.pipe) != VK_SUCCESS) c.pipe = VK_NULL_HANDLE;
+            }
+            if (m) vkDestroyShaderModule(dev.device, m, nullptr);
+        }
+        logf("vk: 8-bit indices widened by LS: %s", c.pipe ? "the pipeline is ready"
+                                                           : "the pipeline was not made, MoltenVK widens every 8-bit index buffer as before");
+        return c;
+    }();
+    return made;
+}
+namespace {   // (this file's own: the tallies, and each thread's table, look ahead, pass serial and draw flag)
+struct W8Tally {
+    std::atomic<int64_t> passes{0}, ranges{0}, bytes{0}, unbound{0}, direct{0}, indirect{0}, not_found{0}, after_writes{0},
+        restart_off{0};
+};
+W8Tally w8_tally;
+TLS_OBJECT(w8_table, widen8::Table)
+TLS_OBJECT(w8_wants, std::vector<widen8::Want>)
+thread_local uint64_t w8_serial = 0;    // (this thread's pass instances begun: begin_pass's)
+thread_local bool w8_drawn16 = false;   // (the draw being recorded binds widened indices: PerfInstr L3 counts it as no MoltenVK split)
+} // namespace
+/// On (MoltenVK's driver, push descriptors): vendor fix widen8 (RX_VK_WIDEN8), or the bench's B arm (PerfInstr B1, RX_VK_BENCH_AB=widen8)
+bool widen8_on() {
+    return dev.push_descriptor && dev.driver_id == VK_DRIVER_ID_MOLTENVK && (dev.widen8 || perf_lines::bench_b("widen8"));
+}
+/// The pass instance `serial` about to begin on cmd (begin_pass, after its pass-start barrier): the 8-bit indexed draws ahead of it in
+/// the replay's op stream widened into the recording's arena, each from the binding its draw makes (gpu_buffer_bind_imported: a direct
+/// draw's count; an indirect draw's whole extent to the buffer's end, as MoltenVK widens a binding without a size), after a full barrier
+/// (every earlier write, as MoltenVK's widening at the draw sees them), with one barrier from the widening to the index reads. A draw
+/// whose range is not held whole by one pool bound in place, past widen8::kMostDirect or kMostIndirect, or without arena room is left to
+/// MoltenVK (counted). Nothing is recorded without a range
+void widen8_before_pass(VkCommandBuffer cmd, uint64_t serial) {
+    widen8::Table& t = w8_table();
+    t.begin(serial, (uint64_t)(uintptr_t)cmd);
+    if (!widen8_on() || cmd != rec_cmd || !cur) return;
+    const uint8_t* end = nullptr;
+    const uint8_t* at = replay_cursor(&end);
+    if (!at) return;
+    std::vector<widen8::Want>& wants = w8_wants();
+    wants.clear();
+    widen8::scan(at, end, widen8::kMostRanges, wants);
+    if (wants.empty()) return;
+    const W8Pipe& wp = w8_pipe();
+    if (!wp.pipe) return;
+    const uint64_t align = std::max<uint64_t>(dev.props.limits.minStorageBufferOffsetAlignment, 4);
+    struct Job {
+        BufferRef src;
+        SegArenaRef dst;
+        uint64_t n;
+    };
+    Job jobs[widen8::kMostRanges];
+    size_t n_jobs = 0;
+    for (const widen8::Want& w : wants) {
+        if (t.has(w)) continue;
+        uint64_t to_end = 0;
+        const BufferRef src = gpu_buffer_bind_imported(w.ibuf, w.indirect ? 1 : w.count, &to_end);
+        const uint64_t n = w.indirect ? to_end : w.count;
+        SegArenaRef dst{};
+        if (!src || n > (w.indirect ? widen8::kMostIndirect : widen8::kMostDirect) ||
+            !(dst = seg_arena_take(widen8::dst_bytes(n), align))) {
+            w8_tally.unbound.fetch_add(1, std::memory_order_relaxed);
+            continue;
+        }
+        t.ranges.push_back({w.ibuf, n, w.indirect, (uint64_t)(uintptr_t)src.buffer, src.offset, (uint64_t)(uintptr_t)dst.buffer, dst.offset});
+        jobs[n_jobs++] = {src, dst, n};
+        w8_tally.bytes.fetch_add(n, std::memory_order_relaxed);
+    }
+    if (!n_jobs) return;
+    full_barrier(cmd, "barrier (before a pass's 8-bit indices are widened)");
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, wp.pipe);
+    for (size_t i = 0; i < n_jobs; i++) {
+        const Job& j = jobs[i];
+        count_draws::Window sw = count_draws::window(j.src.offset, j.n, align);
+        sw.range = (sw.range + 3) & ~3ull;   // (whole words: a pool's buffer ends on a page)
+        const VkDescriptorBufferInfo bi[2] = {{j.src.buffer, sw.offset, sw.range}, {j.dst.buffer, j.dst.offset, widen8::dst_bytes(j.n)}};
+        VkWriteDescriptorSet wr[2]{};
+        for (uint32_t k = 0; k < 2; k++) {
+            wr[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, wr[k].dstBinding = k, wr[k].descriptorCount = 1;
+            wr[k].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, wr[k].pBufferInfo = &bi[k];
+        }
+        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, wp.layout, 0, 2, wr);
+        const widen8::Push pc{(uint32_t)(j.src.offset - sw.offset), (uint32_t)j.n, 1u, 0u};
+        vkCmdPushConstants(cmd, wp.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+        vkCmdDispatch(cmd, widen8::groups(j.n), 1, 1);
+    }
+    descriptors_disturbed();   // (what bind_descriptors remembers pushing at the compute bind point is not what is bound now)
+    VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    b.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+    b.dstStageMask = VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT;
+    b.dstAccessMask = VK_ACCESS_2_INDEX_READ_BIT;
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.memoryBarrierCount = 1, dep.pMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &dep);
+    w8_tally.passes.fetch_add(1, std::memory_order_relaxed);
+    w8_tally.ranges.fetch_add((int64_t)n_jobs, std::memory_order_relaxed);
+}
+/// (with draw_index8_report's line, MoltenVK only, once widening was ever on) what LS widened and what MoltenVK still did, so far
+void widen8_report(const char* when) {
+    const W8Tally& t = w8_tally;
+    if (!dev.widen8 && !t.passes.load()) return;
+    logf("vk: 8-bit indices widened by LS (%s; RX_VK_WIDEN8): %lld ranges (%.1f KB of indices) before %lld passes, %lld found ahead "
+         "not widened (not held whole by a pool bound in place, past the limit, or no arena room); %lld direct and %lld indirect draws "
+         "bound with them; still widened by MoltenVK (the pass ended and begun again): %lld not widened before their pass, %lld after "
+         "a draw of their pass that may write memory, %lld with restart off on MoltenVK's private API",
+         when, (long long)t.ranges.load(), t.bytes.load() / 1024.0, (long long)t.passes.load(), (long long)t.unbound.load(),
+         (long long)t.direct.load(), (long long)t.indirect.load(), (long long)t.not_found.load(), (long long)t.after_writes.load(),
+         (long long)t.restart_off.load());
 }
 bool stream_holds(const uint8_t* base, uint64_t at, uint64_t n) {
     return cur && cur->mapped == base && n && at + n >= at && at + n <= cur->used;
@@ -5406,6 +5551,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, bool lead = false) {
     } else {
         pass_start_barrier(cmd);   // (what the pass before wrote, and the transfers before it: vk_texture.cpp)
     }
+    widen8_before_pass(cmd, ++w8_serial);   // (Widen8: the 8-bit indices of the draws ahead widened for this pass, MoltenVK only)
     work_since_barrier = true;
     bool marks = !texture_marked(at.depth);
     for (int i = 0; i < at.n && !marks; i++) marks = !texture_marked(at.color[i]);
@@ -8579,7 +8725,7 @@ void draw_drawid_report(const char* when, double frames) {
 static void perf_drawn(VkCommandBuffer cmd, const Program& p, const DrawArgs& d, VkPrimitiveTopology topo, int pass_draws) {
     if (perf_lines::lines()) {
         perf_lines::DrawFacts f;
-        f.index8 = d.indexed && d.itype == 0 && d.prim != NVN_DRAW_PRIMITIVE_QUADS;
+        f.index8 = d.indexed && d.itype == 0 && d.prim != NVN_DRAW_PRIMITIVE_QUADS && !w8_drawn16;   // (Widen8: bound 16-bit)
         f.fan = topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
         f.occ = d.occ_pool != VK_NULL_HANDLE;
         f.fallback = p.fallback && d.mesh;
@@ -8866,6 +9012,36 @@ void draw_provoking_report(const char* when, double frames) {
     l_draws = draws, l_flat = flat, l_layer = layer, l_geometry = geometry, l_unfilled = unfilled, l_restart = restart;
     l_ind = ind, l_ind_indexed = ind_indexed, l_ind_records = ind_records, l_ind_bound = ind_bound, l_adj_geometry = adj_geometry;
     l_listed = listed, l_rotated = rotated;
+}
+
+/// (Widen8) A draw of the open pass, before it is recorded (draw(), after begin_pass): whether it may write memory, once a range was
+/// widened for the pass (the draws after it then bind their 8-bit indices as before)
+void widen8_drawn(VkCommandBuffer cmd, const Program& p) {
+    w8_drawn16 = false;
+    widen8::Table& t = w8_table();
+    if (t.live(w8_serial, (uint64_t)(uintptr_t)cmd)) t.drawn(writes_memory(p));
+}
+/// (Widen8) The 16-bit range a direct or indirect 8-bit indexed draw binds instead of its 8-bit indices from ib, the binding it makes;
+/// restart: the primitive restart dynamic_state set for it (last_dyn). nullptr: it binds its 8-bit indices as before (counted, on)
+const widen8::Range* widen8_range(VkCommandBuffer cmd, const DrawArgs& d, const BufferRef& ib, bool restart) {
+    if (!widen8_on()) return nullptr;
+    const widen8::Table& t = w8_table();
+    const uint64_t c = (uint64_t)(uintptr_t)cmd;
+    const bool indirect = d.indirect != 0;
+    const widen8::Range* r = pass().open ? t.find(w8_serial, c, d.ibuf, indirect ? 0 : (uint64_t)d.count, indirect,
+                                                  (uint64_t)(uintptr_t)ib.buffer, ib.offset)
+                                         : nullptr;
+    if (r && !widen8::usable(dev.provoking_vertex, restart)) {
+        w8_tally.restart_off.fetch_add(1, std::memory_order_relaxed);
+        return nullptr;
+    }
+    if (!r) {
+        (t.live(w8_serial, c) && t.writes ? w8_tally.after_writes : w8_tally.not_found).fetch_add(1, std::memory_order_relaxed);
+        return nullptr;
+    }
+    (indirect ? w8_tally.indirect : w8_tally.direct).fetch_add(1, std::memory_order_relaxed);
+    w8_drawn16 = true;
+    return r;
 }
 
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
@@ -9435,6 +9611,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         FINE_SCOPE(FT_HAZARD);
         begin_pass(cmd, at);
     }
+    widen8_drawn(cmd, p);   // (Widen8: whether this draw may write memory, once a range was widened for the pass)
     probe_draw(s, p, ps.draws);   // (longshot: RX_VK_PROBE)
     gprof_run(cmd, p.key);   // (RX_VK_PASS_TIMING=2)
     ps.prog = p.key;
@@ -9781,7 +9958,10 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             BufferRef ib = seg_ib ? BufferRef{seg_ib.buffer, seg_ib.offset, seg_ib.size, seg_ib.address}   // (SegBind: gathered)
                                   : gpu_buffer_bind(d.ibuf, 4, false);
             if (!ib) SKIP_HERE();
-            bind_index(cmd, ib.buffer, ib.offset, itype);
+            // (Widen8: the 16-bit indices widened before the pass, from this binding to its end, where the draw may use them)
+            const widen8::Range* w8 = d.itype == 0 && !seg_ib ? widen8_range(cmd, d, ib, last_dyn.restart) : nullptr;
+            if (w8) bind_index(cmd, (VkBuffer)(uintptr_t)w8->dst_buffer, w8->dst_offset, VK_INDEX_TYPE_UINT16);
+            else bind_index(cmd, ib.buffer, ib.offset, itype);
             if (seg_ib) last_ib.on = false;   // (SegBind: a gathered extent is never kept as the bound index buffer)
             census_restart(s, d, topo, p.key);   // (ModeCensus: a restart-off strip or fan counted, not scanned: its range is the GPU's)
             occ.issue();
@@ -9816,7 +9996,10 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                         : gpu_buffer_bind(d.ibuf, index_bytes(d), false);
             if (!ib) SKIP_HERE();
             FINE_N(FC_IBIND, 1);
-            bind_index(cmd, ib.buffer, ib.offset, itype, index8_bind_size(dev.index8_size, d));
+            // (Widen8: the 16-bit indices widened before the pass, from this binding, where the draw may use them)
+            const widen8::Range* w8 = d.itype == 0 && !seg_ib ? widen8_range(cmd, d, ib, last_dyn.restart) : nullptr;
+            if (w8) bind_index(cmd, (VkBuffer)(uintptr_t)w8->dst_buffer, w8->dst_offset, VK_INDEX_TYPE_UINT16);
+            else bind_index(cmd, ib.buffer, ib.offset, itype, index8_bind_size(dev.index8_size, d));
             if (seg_ib) last_ib.on = false;   // (SegBind: gathered indices are never kept as the bound index buffer)
         }
         census_restart(s, d, topo, p.key);   // (ModeCensus: a restart-off strip or fan's indices read for the all-ones index)

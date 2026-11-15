@@ -233,6 +233,16 @@ thread_local uint64_t rec_value = 0, targets_serial = 0;
 struct Pass { int draws = 0; };
 Pass& pass() { static thread_local Pass p; return p; }
 bool work_since_barrier = false, last_dyn_valid = false, last_desc_valid = false;
+// (Widen8: draw()'s 8-bit binds ask widen8_range for a 16-bit range; none here, as on every driver but MoltenVK: the 8-bit bind as before)
+struct {
+    VkBool32 restart = VK_FALSE;
+} last_dyn;
+namespace widen8 {
+struct Range {
+    uint64_t dst_buffer = 0, dst_offset = 0;
+};
+}   // namespace widen8
+const widen8::Range* widen8_range(VkCommandBuffer, const DrawArgs&, const BufferRef&, bool) { return nullptr; }
 VkPipeline last_pipeline = VK_NULL_HANDLE;
 void descriptors_disturbed() {}
 std::unordered_map<int, int>& handle_hits() { static thread_local std::unordered_map<int, int> h; return h; }

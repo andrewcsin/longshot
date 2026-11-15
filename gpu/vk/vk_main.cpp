@@ -906,6 +906,14 @@ bool create_device() {
         vkGetPhysicalDeviceProperties2(dev.physical, &p2);
         dev.max_push_descriptors = pp.maxPushDescriptors;
     }
+    // (longshot, vk_vendor.h widen8: widen8.h) a pass's 8-bit indices widened by LS before it, on MoltenVK's driver, through push
+    // descriptors (as the quad and count rewrites); MoltenVK's private-API build (provokingVertexLast) only where a draw's restart is on
+    dev.widen8 = dev.fixes.widen8 && dev.push_descriptor;
+    if (dev.fixes.widen8)
+        logf("vk: 8-bit indices: a pass's widened to 16 bits by LS on the GPU before it begins, its draws bound with those (MoltenVK "
+             "otherwise ends the Metal pass at each 8-bit indexed draw to widen them; RX_VK_WIDEN8=0: as before): %s%s",
+             dev.widen8 ? "yes" : "no, no push descriptors",
+             dev.widen8 && dev.provoking_vertex ? " (MoltenVK's private API is on: only draws with restart on)" : "");
     return true;
 }
 

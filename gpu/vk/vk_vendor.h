@@ -86,6 +86,12 @@ struct VendorFixes {
     // measured faster is adopted. RX_VK_LOAD_CLEAR=1 turns it on (with these values, which convert with no rounding, Vulkan's rules make
     // it exact on every driver: an owner item)
     bool load_clear = false;
+    // (Widen8: widen8.h) A pass's 8-bit indices are widened to 16 bits by LS on the GPU before the pass begins, and its draws bind those
+    // as VK_INDEX_TYPE_UINT16: MoltenVK widens every 8-bit indexed draw's itself in a compute encoder, which ends the Metal render pass
+    // (stored) and begins it again (loaded) at each such draw (MVKCmdDraw.mm convertUint8IndexBuffer). The same 16-bit values (its
+    // kernel's, 0xFF to 0xFFFF), read from the same binding with nothing between that may write it: what is drawn is the same.
+    // MoltenVK's driver only. RX_VK_WIDEN8
+    bool widen8 = false;
 };
 
 /// Which of the fixes the device needs (before the RX_VK_ switches: vendor_fixes_env)
@@ -110,6 +116,7 @@ inline VendorFixes vendor_fixes(const VendorFacts& f) {
     x.set_for_lengths = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     x.index8_size = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     x.load_clear = false;   // (off by default: under the noise, reports/2026-11-15-mac-perf-before-after.md; RX_VK_LOAD_CLEAR=1)
+    x.widen8 = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     return x;
 }
 
@@ -125,6 +132,7 @@ template <class Get> void vendor_fixes_env(VendorFixes& x, Get get) {
     over("RX_VK_SET_FOR_LENGTHS", x.set_for_lengths);
     over("RX_VK_INDEX8_SIZE", x.index8_size);
     over("RX_VK_LOAD_CLEAR", x.load_clear);
+    over("RX_VK_WIDEN8", x.widen8);
 }
 
 } // namespace mkwvk

@@ -419,7 +419,7 @@ have them, the DLSS model where DLSS does not run. HDR paper white and
 HDR peak brightness and HDR contrast show only while HDR is on, the HDR tone mapper only with HDR set to Native.
 
 **HUD mode:** Normal is unchanged. Hidden removes the gameplay HUD, including health, action prompts and the minimap.
-Dialogue, item messages, loading screens and menus remain visible. Choose Normal to restore it at once. This option
+Dialogue, item messages, loading screens and menus remain visible. The choice applies on the next start. Choose Normal and restart to restore it. This option
 changes visibility only, not HUD position or size. In `longshot_options.ini`:
 
 ```ini
@@ -452,7 +452,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | V-Sync | Auto, On, Off | Auto |
 | | Window scaling filter | Off, Catmull-Rom, Lanczos (shows "Not needed (window = output)" while the window is the Output resolution's size) | Off; a quality preset sets it |
 | | Ultrawide menus | Full width; Centred, blurred sides; Centred, black bars (with the Aspect ratio at the monitor's shape) | Centred, blurred sides |
-| | HUD mode | Hidden, Normal (live; dialogue, item messages and menus remain visible) | Normal |
+| | HUD mode | Hidden, Normal (next start; dialogue, item messages and menus remain visible) | Normal |
 | | HDR | Off, Expanded, Native (the game's) | Off |
 | | HDR paper white | 80 to 400 nits, in steps of 10 (while HDR is on) | 200 nits |
 | | HDR peak brightness | 400 to 4000 nits, in steps of 100 (while HDR is on) | 1000 nits |

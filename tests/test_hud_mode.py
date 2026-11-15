@@ -1,5 +1,6 @@
-"""Hidden HUD: execute the real canvas hook and host option, without a game or GPU."""
+"""Restart-applied Hidden HUD: canvas construction and the real restart-state option, without a game or GPU."""
 import argparse
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -14,6 +15,7 @@ import oot_wide
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cxx", default="g++")
     args = parser.parse_args()
     host = ROOT / "host/oot_hud.c"
     assert host.exists(), "main has no Hidden HUD mode"
@@ -25,7 +27,45 @@ def main():
     assert '"HUD mode", &opts.hud_mode, 0, 1, 1, tx_hud_mode' in menu
     assert '"Hidden", "Normal"' in menu
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text()
-    assert "if (id == HOS_OPT_HUD_MODE) return opts.hud_mode;" in replay
+    assert "if (id == HOS_OPT_HUD_MODE) return menu_hud_mode();" in replay
+    row = re.search(r'\{TAB_GRAPHICS, "HUD mode".*?\},', menu, re.S).group(0)
+    assert re.search(r", nullptr, true, true\},$", row), "HUD mode must use the existing restart tracking"
+    assert "next start" in row
+    restart = menu[menu.index("namespace mr = menu_restart;"):menu.index("void restart_values(int* now)")]
+    restart_source = r'''
+#include <cassert>
+#include <cstdlib>
+#include "gpu/vk/menu_restart.h"
+namespace menu_restart = mkwvk::menu_restart;
+struct { int audio_output = 1, output_res = 0, hud_mode = 1, game_lang = 0; } opts;
+struct Row { const char* name; int* value; bool restart; };
+Row rows[] = {{"Other", &opts.game_lang, false}, {"HUD mode", &opts.hud_mode, true}};
+constexpr int kRows = sizeof rows / sizeof *rows;
+struct Out { unsigned w, h; };
+Out output_at(int) { return {1920, 1080}; }
+namespace i18n { int game_lang_index() { return 0; } }
+RESTART
+int main(int argc, char** argv) {
+    assert(argc == 2);
+    const int boot = atoi(argv[1]);
+    assert(menu_hud_mode() == 1); // no restart state before menu initialization
+    opts.hud_mode = boot;
+    restart_init();
+    assert(menu_hud_mode() == boot && !restart_changed(rows[1]));
+    opts.hud_mode = 1 - boot;
+    assert(menu_hud_mode() == boot && restart_changed(rows[1]));
+    opts.audio_output = 2; // unrelated changes do not change the applied HUD mode
+    assert(menu_hud_mode() == boot && restart_changed(rows[1]));
+    opts.hud_mode = boot;
+    assert(menu_hud_mode() == boot && !restart_changed(rows[1]));
+}
+'''.replace("RESTART", restart)
+    with tempfile.TemporaryDirectory(prefix="longshot-hud-restart-") as temp:
+        cpp, exe = Path(temp) / "restart.cpp", Path(temp) / "restart"
+        cpp.write_text(restart_source)
+        subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT), str(cpp), "-o", str(exe)], check=True)
+        for boot in (0, 1):
+            subprocess.run([str(exe), str(boot)], check=True)
     source = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -63,9 +103,13 @@ int main(void) {
             canvas(&hidden); mode = 0; hud(&hidden);
             float x[4], y[4]; memcpy(x, hidden.vreg[1], 16); memcpy(y, hidden.vreg[4], 16);
             for (int k = 0; k < 4; k++) assert(x[k] == 0 && y[k] == 0);
-            /* The uploaded triangles have zero area; depth, registers and guest memory are not changed. */
+            /* Construction changes only the temporary rows. Retaining this canvas does not poll the option again. */
+            mode = 1;
+            memcpy(x, hidden.vreg[1], 16); memcpy(y, hidden.vreg[4], 16);
+            for (int k = 0; k < 4; k++) assert(x[k] == 0 && y[k] == 0);
             memcpy(hidden.vreg[1], normal.vreg[1], 16); memcpy(hidden.vreg[4], normal.vreg[4], 16);
             assert(!memcmp(&hidden, &normal, sizeof normal));
+            /* A new start constructs a fresh Normal canvas, not a live restoration. */
             canvas(&restored); mode = 1; hud(&restored);
             assert(!memcmp(&normal, &restored, sizeof normal));
             for (int invalid = -1; invalid <= 2; invalid += 3) {
@@ -85,7 +129,7 @@ int main(void) {
     canvas(&before); after = before; hud(&after); assert(!memcmp(&before, &after, sizeof before) && !reads);
     mode = 0; vtable = gameplay[0]; memset(before.vreg[1], 0, 16); after = before; hud(&after);
     assert(!memcmp(&before, &after, sizeof before));
-    puts("PASS: Hidden/Normal, live restore, invalid modes, gameplay allowlist, kept/unknown UI and every shape");
+    puts("PASS: restart-tracked Hidden/Normal, canvas construction, invalid modes, gameplay allowlist, kept/unknown UI and every shape");
 }
 '''.replace("HOOK", oot_wide.HUD)
     with tempfile.TemporaryDirectory(prefix="longshot-hud-mode-") as temp:

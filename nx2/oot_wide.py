@@ -63,8 +63,8 @@ HUD = ("{ extern volatile float hos_wide_squeeze; if (hos_wide_squeeze > 0.0f) {
 # Gameplay screen identities from the owner's HUD patch (0007), not all UI except menus.
 # Keep dialogue, item messages, loading and unknown screens visible. The bottom guide and minimap are included.
 HUD_VTABLES = tuple(MAIN + off for off in (0x4beb710, 0x4be5a50, 0x4be2d48, 0x4be7400, 0x4bea140, 0x4be5318, 0x4be8300))
-# Do not change the stored canvas or game layout: the next setup loads the original rows again. Zero-area UI triangles
-# hide only this canvas. Normal bypasses even the guest read, at every aspect, independently of widescreen layout.
+# The game retains these canvases, so HUD mode applies at startup. Do not change the stored source projection or
+# game layout. Zero-area UI triangles hide only this canvas. Normal bypasses the extra guest read at every aspect.
 HUD_HIDE = ("{ extern int hos_oot_hud_hidden(void); if (hos_oot_hud_hidden()) { float _hx, _hy; "
             "memcpy(&_hx, c->vreg[1], 4); memcpy(&_hy, (const uint8_t *)c->vreg[4] + 4, 4); "
             "if (_hx == %s && _hy == %s) { const uint64_t _hvt = recomp_load64(c, c->x[0] - 0x1b8); "

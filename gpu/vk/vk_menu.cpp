@@ -1299,7 +1299,7 @@ Row rows[] = {
      "screens and pre-rendered movies, which draw no world either, get the same sides. Changes at once.", hn_wide_menus, false, true},
     {TAB_GRAPHICS, "HUD mode", &opts.hud_mode, 0, 1, 1, tx_hud_mode,
      "Hidden removes the gameplay HUD, including health, prompts and the minimap. Dialogue, item messages and menus "
-     "stay visible. Normal restores it. Changes at once.", nullptr, false, true},
+     "stay visible. Applies on the next start; choose Normal and restart to restore it.", nullptr, true, true},
     {TAB_GRAPHICS, "HDR", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     {TAB_GRAPHICS, "HDR", &opts.hdr, 0, 2, 1, tx_hdr,
      "HDR10 out on an HDR display (Windows: Use HDR on in the display settings). Expanded: the game's SDR picture, its white at "
@@ -1745,6 +1745,18 @@ int restart_slot_of(const Row& r) { return restart_slot[&r - rows]; }
 bool restart_changed(const Row& r) {
     const int slot = restart_slot_of(r);
     return r.value && r.restart && slot >= 0 && row_restart_value(r) != restart_state.start[slot];
+}
+// The canvas is retained by the game. Use the same startup value that the restart indicator compares against,
+// including canvases first constructed after the player changed the saved row.
+int menu_hud_mode() {
+    static const int row = [] {
+        for (int i = 0; i < kRows; i++)
+            if (rows[i].value == &opts.hud_mode) return i;
+        return -1;
+    }();
+    if (row < 0) return 1;
+    const int slot = restart_slot[row];
+    return slot >= 0 && slot < restart_state.n ? restart_state.start[slot] : 1;
 }
 void restart_values(int* now) {
     for (int i = 0; i < kRows; i++)

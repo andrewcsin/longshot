@@ -1,4 +1,4 @@
-/* The canvas hook asks the existing renderer option callback; no separate saved or latched HUD state. */
+/* The canvas hook reads the renderer's restart-tracked startup value, not the row saved for the next start. */
 #include "../gpu/vk/vk_api.h"
 
 int rx_option(int id, int otherwise);

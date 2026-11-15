@@ -224,6 +224,7 @@ struct CoopSess {
     uint64_t rng;
     uint64_t log_at[L_CAUSES];
     uint32_t n_tx, n_rx, n_lost;                // (read by other threads for the view: written with bump)
+    uint64_t bytes_tx, bytes_rx, pair_tx, pair_rx;   // the sizes of the datagrams n_tx and n_rx count, and of those sent and taken over pairs (the stepping thread's)
     uint32_t n_malformed, n_bad_tag, n_sender, n_dup, n_test_drop, n_outbox_full;
     uint64_t n_event_retries, n_event_given_up, stats_seen; /* lock: repeated fragments and retired recipient deliveries */
     uint8_t rx[2048];
@@ -380,6 +381,7 @@ static void send_packed(CoopSess *s, uint8_t type, uint8_t dst, const uint8_t *d
     if (!k || !s->sock || !s->relay_known) return;
     coop_udp_send(s->sock, &s->relay, d, k);
     bump(&s->n_tx);
+    s->bytes_tx += k;
     TRACE(s, "tx %s to %u, %u bytes", type_name(type), dst, (unsigned)k);
 }
 
@@ -430,6 +432,10 @@ static int seal_to(CoopSess *s, uint8_t dst, uint8_t kind, const void *bytes, si
     if (!dn) return 1;
     const int route = dst == COOP_DST_ALL ? COOP_ROUTE_RELAY : route_of(s, dst, held);
     const int on_pair = route != COOP_ROUTE_RELAY && s->path_ops->send_direct(s->paths, dst, d, dn);
+    if (on_pair) {
+        s->pair_tx += dn;
+        TRACE(s, "tx DATA to %u, %u bytes (direct path)", dst, (unsigned)dn);
+    }
     if (route != COOP_ROUTE_DIRECT || !on_pair) send_packed(s, COOP_T_DATA, dst, d, dn);
     return 1;
 }
@@ -1426,6 +1432,7 @@ static void handle_datagram(CoopSess *s, size_t n, const CoopAddr *from, uint64_
     }
     if (ok) {
         bump(&s->n_rx);
+        s->bytes_rx += n;
         s->last_rx = now;   // a datagram the relay made: it is there
     }
 }
@@ -1472,7 +1479,12 @@ static int path_send(void *user, int member, int direct, const uint8_t *msg, siz
     }
     uint8_t d[COOP_MAX_DGRAM];
     const size_t dn = pack_data(s, (uint8_t)member, payload, k, d);
-    return dn && s->path_ops->send_direct(s->paths, member, d, dn);
+    const int sent = dn && s->path_ops->send_direct(s->paths, member, d, dn);
+    if (sent) {
+        s->pair_tx += dn;
+        TRACE(s, "tx PATH to %u, %u bytes (direct path)", (unsigned)member, (unsigned)dn);
+    }
+    return sent;
 }
 
 // A datagram that came over member's pair: the checks of one from the relay (tag, room, the roster's member and session, the
@@ -1498,7 +1510,10 @@ static int path_deliver(void *user, int member, const uint8_t *d, size_t n) {
         s->n_bad_tag++, bump(&s->n_lost);
         return 0;
     }
-    return on_data(s, d, n, &h, p, now, 1);
+    TRACE(s, "rx DATA, %u bytes (direct path)", (unsigned)n);
+    const int ok = on_data(s, d, n, &h, p, now, 1);
+    if (ok) s->pair_rx += n;
+    return ok;
 }
 
 static void path_log(void *user, const char *line) { say(user, "%s", line); }
@@ -1967,10 +1982,11 @@ static void timers(CoopSess *s, uint64_t now) {
             const uint64_t seen = (uint64_t)s->n_rx + s->n_tx + s->n_lost + s->n_test_drop + retries + given_up + path_seen;
             if (seen != s->stats_seen) {
                 s->stats_seen = seen;
-                say(s, "stats: sent %u, accepted %u, thrown away %u (tag %u, sender %u, not co-op %u, replay %u), dropped by the test %u, outbox full %u, reliable retries %llu, events given up %llu, round trip %u ms%s",
+                say(s, "stats: sent %u, accepted %u, thrown away %u (tag %u, sender %u, not co-op %u, replay %u), dropped by the test %u, outbox full %u, reliable retries %llu, events given up %llu, round trip %u ms, bytes sent %llu, bytes accepted %llu, direct bytes sent %llu, direct bytes taken %llu%s",
                     s->n_tx, s->n_rx, s->n_lost, s->n_bad_tag, s->n_sender, s->n_malformed, s->n_dup, s->n_test_drop,
                     __atomic_load_n(&s->n_outbox_full, __ATOMIC_RELAXED), (unsigned long long)retries,
-                    (unsigned long long)given_up, ping, paths);
+                    (unsigned long long)given_up, ping, (unsigned long long)s->bytes_tx, (unsigned long long)s->bytes_rx,
+                    (unsigned long long)s->pair_tx, (unsigned long long)s->pair_rx, paths);
             }
         }
         break;

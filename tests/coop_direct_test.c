@@ -216,6 +216,17 @@ static int log_count(const char *text) {
     coop_unlock(&log_lock);
     return n;
 }
+// The number that follows key in the last log line that holds line (0 when there is none).
+static unsigned long long log_last_number(const char *line, const char *key) {
+    unsigned long long n = 0;
+    coop_lock(&log_lock);
+    const char *last = NULL;
+    for (const char *p = log_text; p && (p = strstr(p, line)); p += strlen(line)) last = p;
+    const char *at = last ? strstr(last, key) : NULL, *eol = last ? strchr(last, '\n') : NULL;
+    if (at && eol && at < eol) n = strtoull(at + strlen(key), NULL, 10);
+    coop_unlock(&log_lock);
+    return n;
+}
 int hos_ini_text(const char *key, char *out, size_t size) {
     (void)key, (void)out, (void)size;
     return 0;
@@ -921,6 +932,15 @@ static void check_on(const char *server, unsigned drop) {
     // the stats line has the path state of every member
     CHECK(WAIT_FOR(log_count("coop[Alice]: stats: ") >= 1 && log_count("member 2 direct (sent ") >= 1, 15000), "the periodic stats line has Alice's pair with Bob (direct, what it sent and took)");
     CHECK(log_count("member 3 relay") >= 1 && log_count("member 4 relay") >= 1, "and the members without a pair");
+    {   // the line also counts bytes: what went to and came from the relay, and what went over pairs (a datagram of a pair is 54 bytes at least)
+        const char *line = "coop[Alice]: stats: ";
+        const unsigned long long relay_tx = log_last_number(line, ", bytes sent "), relay_rx = log_last_number(line, ", bytes accepted ");
+        const unsigned long long pair_tx = log_last_number(line, ", direct bytes sent "), pair_rx = log_last_number(line, ", direct bytes taken ");
+        const unsigned long long sent = log_last_number(line, "member 2 direct (sent "), taken = log_last_number(line, ", taken ");
+        CHECK(relay_tx > 0 && relay_rx > 0, "the stats line counts the bytes to and from the relay (%llu, %llu)", relay_tx, relay_rx);
+        CHECK(sent > 0 && taken > 0 && pair_tx >= 54 * sent && pair_rx >= 54 * taken,
+              "and the bytes over pairs: %llu sent in at least %llu datagrams, %llu taken in at least %llu", pair_tx, sent, pair_rx, taken);
+    }
 
     // the wire blocked one way, the other way open, each way in turn: what the blocked way's sender sends stops being lost within about
     // the suspect time (the receiver hears nothing and the sender hears no answer: both go suspect), nothing is delivered twice, a

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="630" viewBox="0 0 1600 630" fill="none">
+  <defs>
+    <radialGradient id="field" cx="0" cy="0" r="1" gradientTransform="translate(810 350) rotate(90) scale(480 850)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#31433a"/><stop offset=".5" stop-color="#172c25"/><stop offset="1" stop-color="#081317"/>
+    </radialGradient>
+    <linearGradient id="trail" x1="350" y1="560" x2="1220" y2="80" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#b8cba0" stop-opacity="0"/><stop offset=".45" stop-color="#cad5a3" stop-opacity=".5"/><stop offset="1" stop-color="#cbd7ad" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="shade"><stop offset=".4" stop-color="#081317" stop-opacity="0"/><stop offset="1" stop-color="#081317" stop-opacity=".6"/></radialGradient>
+    <filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".7" numOctaves="3" stitchTiles="stitch"/><feColorMatrix type="saturate" values="0"/></filter>
+  </defs>
+  <path fill="url(#field)" d="M0 0h1600v630H0z"/>
+  <g stroke="#95b69a" stroke-opacity=".1" stroke-width="1">
+    <path d="M-120 510C200 330 100 76 490-40M-100 550C230 370 145 100 540-40M-70 590C270 420 190 135 600-30M-30 640C310 470 240 170 665-20M45 660C350 530 280 220 730-15"/>
+    <path d="M1050-50C830 150 1180 225 1130 410S1250 680 1580 700M1100-50C885 145 1235 220 1185 410S1290 640 1640 670M1150-50C940 140 1290 215 1240 410S1340 600 1700 630M1200-50C995 135 1345 210 1295 410S1390 560 1750 580"/>
+  </g>
+  <g stroke="url(#trail)">
+    <path d="M250 650C410 440 1120 540 1160 230C1190 20 770 30 660 150" stroke-width="2"/>
+    <path d="M225 655C410 412 1150 527 1185 230C1210 0 755 8 640 145" stroke-width=".7"/>
+    <path d="M290 650C470 475 1060 555 1128 240" stroke-width=".7" stroke-dasharray="2 12"/>
+  </g>
+  <g fill="#d4dfb3" opacity=".45">
+    <circle cx="1092" cy="397" r="2"/><circle cx="465" cy="479" r="2"/><circle cx="119" cy="324" r="1"/><circle cx="1310" cy="195" r="1.5"/><circle cx="1002" cy="520" r="1"/>
+  </g>
+  <path fill="url(#shade)" d="M0 0h1600v630H0z"/>
+  <path filter="url(#grain)" opacity=".035" d="M0 0h1600v630H0z" fill="#fff"/>
+</svg>

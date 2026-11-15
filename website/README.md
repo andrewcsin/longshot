@@ -26,9 +26,11 @@ The front page has Guides, Help, Development, Team and About navigation, site se
 controls, and team credits. The main Grappling Hook Bean becomes the Glowing Fairy
 Bean after three clicks, taps or keyboard button activations. Reload resets it.
 A failed image load keeps the original artwork and allows a retry.
-The hero artwork gently bobs over six seconds, matching the main MagicBean homepage.
-Hovering or focusing the bean pauses it; reduced-motion preferences disable the sway.
-The button and focus outline stay stationary, including after the fairy swap.
+The homepage hero uses an oversized Atkinson wordmark and original SVG trail artwork,
+with separate dark and light palettes following the existing theme switcher. A mouse
+can move the mascot by at most 10px horizontally and 6px vertically; touch, keyboard
+focus and reduced-motion preferences keep it still. The button and focus outline stay
+stationary, including after the fairy swap. Primary actions use the shared button style.
 
 The homepage's bean punchline changes once per page load from ten short lines.
 Session storage prevents an immediate repeat across reloads in the same tab when

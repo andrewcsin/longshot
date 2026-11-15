@@ -2,16 +2,19 @@
 gpu/vk/eden/shader_recompiler/backend/spirv/msl_depth.h; reports/2026-11-14-msl-depth.md), without game files or a GPU.
 
 Metal's compiler refuses source nesting more than 256 brackets, and SPIRV-Cross (MoltenVK's translator) prints a value used once
-inside its user's expression. The test builds two fixtures against a tree's back end: tests/msl_depth_ir.cpp emits four deep
-single-use chains (texel fetches bound whole and as pieces, integer arithmetic, calls of a pure function) with the flag off and on
-and runs both on the CPU (tests/spirv_run.h) against the chain's reference; tests/seg_shader_ir.cpp emits its fixture modules plain
-and again with the flag (--msl-depth), running its own CPU checks on them. Every module goes through spirv-val. Then each module's
-worst-case forwarded depth is computed here, from SPIR-V's grammar (spirv.core.grammar.json), on the model msl_depth.cpp states:
-a value's depth is 0 where SPIRV-Cross prints it by name (a temporary: read by two instructions and not one whose reads it does not
-count; a phi, parameter or variable), else 1 + its operands' deepest (an assignment's operands at its own level). Every module made
-with the flag must be at most MSL_NESTING_LEVELS deep; the deep chains without it must be deeper, and a fixture module may change
-only if it needed the bound. Against a tree without the bound (--tree, e.g. a7711f3c) the deep chains' "on" modules are the plain
-ones, and the test fails.
+inside its user's expression. The test builds two fixtures against a tree's back end: tests/msl_depth_ir.cpp emits six deep
+single-use chains (texel fetches bound whole and as pieces, integer arithmetic, calls of a pure function, and calls returning a
+uvec2 whose two scalar extracts SPIRV-Cross reads once: rebuilt by one OpCompositeConstruct, or one never used) with the flag off
+and on and runs both on the CPU (tests/spirv_run.h) against the chain's reference; tests/seg_shader_ir.cpp emits its fixture modules
+plain and again with the flag (--msl-depth), running its own CPU checks on them. Every module goes through spirv-val. Then each
+module's worst-case forwarded depth is computed here, from SPIR-V's grammar (spirv.core.grammar.json, its operands and instruction
+classes), on the model msl_depth.cpp states: a value's depth is 0 where SPIRV-Cross prints it by name (a temporary: certainly read
+twice, by two instructions in reached blocks that take its text as they are emitted, a vector's scalar extracts counted both as the
+places that print them and as reads, the fewer taken; a phi, parameter or variable), else 1 + its operands' deepest (an
+assignment's operands at its own level). Every module made with the flag must be at most MSL_NESTING_LEVELS deep; the deep chains
+without it must be deeper, and a fixture module may change only if it needed the bound. Against a tree without the bound or with
+the first model (--tree, e.g. a7711f3c or 0155d2f2) the deep chains' "on" modules the bound misses are the plain ones, and the
+test fails.
 
     python -I -B tests/test_msl_depth.py --headers <SPIRV-Headers/include> --spirv-val spirv-val [--cxx clang++] [--jobs N]
         [--arch x86_64] [--tree <checkout>] [--keep <folder>] [--probe <folder>]
@@ -37,7 +40,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{spirv_headers}", "--spirv-val",
 RUN_ALL_SKIP = {"windows": "needs spirv-val: checked on Linux"}
 
 ROOT = Path(__file__).resolve().parents[1]
-DEEP = ('depth-plain', 'depth-seg', 'depth-arith', 'depth-call')
+DEEP = ('depth-plain', 'depth-seg', 'depth-arith', 'depth-call', 'depth-combine', 'depth-dead')
 
 
 def levels_bound():
@@ -156,6 +159,8 @@ class Module:
         self.g = grammar
         self.types = {}      # (id: (opcode name, words))
         self.result_type = {}
+        self.words = {}      # (an instruction's first word: its words)
+        self.glsl = set()    # (the OpExtInstImport results of GLSL.std.450)
         self.functions = []
         self.function_ids = {}   # (OpFunction's result: the function's index)
         current = None
@@ -163,9 +168,14 @@ class Module:
         names = {v: k for k, v in grammar.names.items()}
         for at, w in instructions(code):
             opcode, type_, result, ids = decode(grammar, w, width)
+            self.words[at] = w
             name = names[opcode]
             if name.startswith('OpType'):
                 self.types[result] = (name, w)
+            if name == 'OpExtInstImport':
+                text = b''.join(x.to_bytes(4, 'little') for x in w[2:]).split(b'\0')[0]
+                if text == b'GLSL.std.450':
+                    self.glsl.add(result)
             if result and type_:
                 self.result_type[result] = type_
             if name == 'OpFunction':
@@ -186,6 +196,12 @@ SUPPRESSED = {'OpLoad', 'OpAccessChain', 'OpInBoundsAccessChain', 'OpPtrAccessCh
               'OpSampledImage', 'OpCompositeExtract', 'OpVectorShuffle', 'OpExpectKHR'}
 ASSIGNMENT = {'OpStore', 'OpReturnValue', 'OpCopyMemory'}
 VALUE_TYPES = {'OpTypeInt', 'OpTypeFloat', 'OpTypeBool', 'OpTypeVector', 'OpTypeStruct', 'OpTypeArray', 'OpTypeMatrix'}
+SCALAR_TYPES = {'OpTypeInt', 'OpTypeFloat', 'OpTypeBool'}
+# (instruction classes whose every <id> operand's text SPIRV-Cross takes as it emits them: emit_op's callers)
+EAGER_CLASSES = {'Arithmetic', 'Bit', 'Relational_and_Logical', 'Conversion', 'Derivative', 'Atomic', 'Group', 'Non-Uniform'}
+EAGER_COMPOSITES = {'OpCompositeConstruct', 'OpCompositeInsert', 'OpVectorShuffle', 'OpVectorExtractDynamic',
+                    'OpVectorInsertDynamic', 'OpCopyObject', 'OpTranspose'}
+LAZY = {'OpLoad', 'OpAccessChain', 'OpInBoundsAccessChain', 'OpPtrAccessChain'}   # (take their operands' text where printed)
 
 
 def users(body):
@@ -199,11 +215,87 @@ def users(body):
     return defined, count
 
 
+def reached(body):
+    """The indices of body's instructions in blocks a branch reaches from the first (SPIRV-Cross prints no other)"""
+    blocks, first, current = {}, None, None
+    for k, (_, name, _, result, _) in enumerate(body):
+        if name == 'OpLabel':
+            current = result
+            blocks[result] = []
+            first = result if first is None else first
+        if current is not None:
+            blocks[current].append(k)
+    reach, pending, seen = set(), [first] if first is not None else [], set()
+    while pending:
+        label = pending.pop()
+        if label in seen or label not in blocks:
+            continue
+        seen.add(label)
+        reach.update(blocks[label])
+        _, name, _, _, ids = body[blocks[label][-1]]
+        if name == 'OpBranch':
+            pending += ids[:1]
+        elif name == 'OpBranchConditional':
+            pending += ids[1:3]
+        elif name == 'OpSwitch':
+            pending += ids[1:]
+    return reach
+
+
+def reads(module, body):
+    """SPIRV-Cross's reads of body's values (msl_depth.cpp Reads, from the grammar's classes and operand names): the results it
+    certainly reads twice (temporaries) and, for the bracket estimate, each value's reading instructions as SPIRV-Cross 6c09849f
+    counts them (a vector's scalar extracts as the places that print them; a load's and an access chain's not counted)"""
+    defined = {r: k for k, (_, _, _, r, _) in enumerate(body) if r}
+    read, other, extracts = {}, {}, []
+    for k in sorted(reached(body)):
+        at, name, type_, result, ids = body[k]
+        spec = module.g.ops[module.g.op(name)]
+        cls = spec.get('class')
+        taken = []
+        if name == 'OpCompositeExtract':
+            base = ids[0]
+            if (len(module.words[at]) == 5 and module.type_name(type_) in SCALAR_TYPES and base in defined
+                    and module.type_name(body[defined[base]][2]) == 'OpTypeVector'):
+                extracts.append((base, k))
+                continue
+            taken = ids[:1]
+        elif name == 'OpStore':
+            taken = ids[1:2]
+        elif name in ('OpBranchConditional', 'OpSwitch', 'OpReturnValue'):
+            taken = ids[:1]
+        elif name == 'OpExtInst':
+            taken = ids[1:] if ids and ids[0] in module.glsl else []
+        elif name == 'OpFunctionCall':
+            taken = ids[1:]
+        elif cls == 'Image':   # (the coordinate; a buffer drops a level, a sample index)
+            if any('Coordinate' in o.get('name', '') for o in spec.get('operands', [])):
+                taken = ids[1:2]
+        elif cls in EAGER_CLASSES or name in EAGER_COMPOSITES:
+            taken = ids
+        for v in set(taken):
+            if v in defined:
+                read.setdefault(v, set()).add(k)
+        if name not in LAZY:
+            for v in set(ids) - set(taken):
+                if v in defined:
+                    other.setdefault(v, set()).add(k)
+    lazy = {v: set(s) for v, s in read.items()}
+    alt = {v: set(s) for v, s in read.items()}
+    for v, e in extracts:
+        lazy.setdefault(v, set()).update(read.get(body[e][3], set()))
+        alt.setdefault(v, set()).add(e)
+    temporaries = {v for v in defined if len(lazy.get(v, ())) >= 2 and len(alt.get(v, ())) >= 2}
+    counted = {v: lazy.get(v, set()) | other.get(v, set()) for v in defined}
+    return temporaries, counted
+
+
 def forwarded_depth(module):
     """The model's deepest expression (msl_depth.cpp): (depth, the function's index, its word, its opcode)"""
     deepest = (0, -1, 0, '')
     for index, body in enumerate(module.functions):
-        defined, count = users(body)
+        defined, _ = users(body)
+        temporaries, _ = reads(module, body)
         depth = {}
         for at, name, type_, result, ids in body:
             if name in BY_NAME:
@@ -214,7 +306,7 @@ def forwarded_depth(module):
             if raw > deepest[0]:
                 deepest = (raw, index, at, name)
             if result:
-                temporary = count.get(result, 0) >= 2 and name not in SUPPRESSED and module.type_name(type_) in VALUE_TYPES
+                temporary = result in temporaries and name not in SUPPRESSED and module.type_name(type_) in VALUE_TYPES
                 depth[result] = 0 if temporary else raw
     return deepest
 
@@ -275,7 +367,8 @@ def nesting_estimate(module):
     impure = impure_functions(module)
     deepest = 0
     for body in module.functions:
-        defined, count = users(body)
+        defined, _ = users(body)
+        _, counted = reads(module, body)   # (a vector's scalar extracts read it where printed: reads)
         brackets, deps, forwarded, named = {}, {}, {}, set()
         for _, name, type_, result, ids in body:
             if name in BY_NAME:   # (variables in SPIRV-Cross, not expressions: no dependency)
@@ -287,7 +380,7 @@ def nesting_estimate(module):
             if not result or not type_:
                 deepest = max(deepest, text + (1 if name in ('OpBranchConditional', 'OpSwitch', 'OpFunctionCall') else 0))
                 continue
-            single = count.get(result, 0) < 2 or name in SUPPRESSED
+            single = len(counted.get(result, ())) < 2 or name in SUPPRESSED
             capped = any(len(deps.get(i, ())) >= 64 for i in operands if forwarded.get(i))
             call = name == 'OpFunctionCall'
             temporary = name.startswith('OpAtomic') or (call and module.function_ids.get(ids[0], -1) in impure)

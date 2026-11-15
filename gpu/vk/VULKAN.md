@@ -135,7 +135,9 @@ Designed after totk-pc-recomp's runtime/vk_*.c (MIT) and Eden's renderer_vulkan,
   new images' layout changes and mirror syncs.
 - **Passes** stay open while the targets stay; clears run inside them (`vkCmdClearAttachments`, cut by the scissor,
   a full-screen triangle for channel masks); a target the fragment shader does not write keeps its texels (write
-  mask 0); duplicate attachments are left unattached; draws without targets get the viewport's area.
+  mask 0); duplicate attachments are left unattached; draws without targets get the viewport's area. On MoltenVK a
+  pass's leading whole clears are its attachments' `LOAD_OP_CLEAR` instead (`load_clear.h`, `RX_VK_LOAD_CLEAR`): its
+  `vkCmdBeginRendering` is held until something other than a clear or a change of state comes (`pass_settle`).
 - **Count draws** (an indirect draw with a count buffer) go to `vkCmdDraw(Indexed)IndirectCount` where the device has
   `drawIndirectCount`, which MoltenVK built from `main` at 5189f8de or later has (MoltenVK PR #2775): it draws them
   itself. On macOS where it has not (MoltenVK 1.4.2, whose two functions are empty: the draws were dropped), their records

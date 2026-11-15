@@ -69,11 +69,17 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d);
 /// (longshot) the occlusion queries draw() left unbegun since the last call, by why: the draw returned before drawing, its
 /// vertex input was not all bound, a mesh fallback's task batches (vk_replay.cpp's RX_VK_OCC_LOG line)
 void occ_draw_counts(uint64_t out[3]);
-/// Clears of the bound targets, inside the open pass (NOP_CLEAR_COLOR, NOP_CLEAR_DS)
+/// Clears of the bound targets, inside the open pass (NOP_CLEAR_COLOR, NOP_CLEAR_DS). A pass's leading whole clears may instead be its
+/// attachments' load ops (MacPerf #7, load_clear.h): its vkCmdBeginRendering is then held until something else comes
 void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float rgba[4], uint32_t mask);
 void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool depth_mask, uint32_t stencil,
                          uint32_t stencil_mask);
 void clear_stats(int64_t* clears, int64_t* masked);
+/// (MacPerf #7) This thread's pass holds its vkCmdBeginRendering (only leading whole clears so far)
+bool draw_pass_held();
+/// ... and records it now, in the command buffer the pass began in (the replay, before an operation that is neither a clear nor a
+/// change of state)
+void draw_pass_settle();
 /// indirect: the workgroup counts' GPU address (x, y, z unused)
 void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect);
 void dry_mark_written(NvnState& s, bool compute, bool first);   // (longshot: the parallel replay's dry pass)

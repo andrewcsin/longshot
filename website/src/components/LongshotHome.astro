@@ -1,7 +1,7 @@
 ---
-import ReleaseSummary from './ReleaseSummary.astro';
 import { repository, sourceUrl } from '../site.ts';
 import { buildFeed } from '../lib/progress-feed.ts';
+import ReleaseSummary from './ReleaseSummary.astro';
 
 // The front page works without project activity; the feed is collected when the site is built.
 const feed = await buildFeed();

@@ -1582,9 +1582,8 @@ Row rows[] = {
      "Contact shadows in corners, under characters and plants, traced against the scene in place of the game's screen-space "
      "occlusion. Needs a GPU with ray tracing. Applies after a restart.", nullptr, true, true},
     {TAB_GRAPHICS, "Ray-traced sun shadows", &opts.rt_shadows, 0, 1, 1, tx_onoff,
-     "The sun's shadows traced, sharp at their caster and softer further away, also past the game's shadow range. Leaf and grass "
-     "shadows need the mesh shaders' compute path (RX_VK_MESH_SHADERS=compute). Needs a GPU with ray tracing. Applies after a "
-     "restart.", nullptr, true, true},
+     "The sun's shadows traced in place of the game's, for the world, the characters, the leaves and the grass: sharp at "
+     "their caster and softer further away. Needs a GPU with ray tracing. Applies after a restart.", nullptr, true, true},
     {TAB_GRAPHICS, "Ray-traced global illumination", &opts.rt_gi, 0, 1, 1, tx_onoff,
      "Light bounced from lit surfaces into the shade, coloured by what it bounced off, on top of the game's baked light. Needs "
      "a GPU with ray tracing. Applies after a restart.", nullptr, true, true},

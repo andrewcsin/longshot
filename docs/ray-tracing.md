@@ -21,9 +21,8 @@ four; `0`: all off, whatever the rows say).
 
 The game draws its plants with mesh shaders, whose output can only be read back through the compute fallback: the
 plants are put in the structure by running that fallback for capture alone, in both mesh modes (see
-[Mesh-shader foliage](#mesh-shader-foliage)). In the native mode the sun shadow's cascades channel does not take them yet,
-so leaf and grass sun shadows still come from the game's cascades there; with `RX_VK_MESH_SHADERS=compute` they are
-traced. That mode costs about 1.3 ms of GPU a frame at 4K on its own, and changes the program cache's stamp, so its first
+[Mesh-shader foliage](#mesh-shader-foliage)). Their sun shadows are traced in both modes. `RX_VK_MESH_SHADERS=compute` draws them through the
+fallback too; it costs about 1.3 ms of GPU a frame at 4K on its own, and changes the program cache's stamp, so its first
 run translates the programs again.
 
 The first start with GI or reflections on also compiles the lit programs' pipelines again, since their fragment modules
@@ -212,29 +211,38 @@ What is written by default: R the traced AO in place of the SSAO; A the traced s
 native mesh shaders, the traced shadow too in compute mode (where the structure has the leaves); B the game's.
 `RX_VK_RT_CHANNELS` overrides it, a digit a channel.
 
-### The sun gate
+### Replacing the game's sun shadow
 
-Every frame the sunlight of the picture's texels nearer than 80 m (`RX_VK_RT_SUN_GATE_FAR`, where the cascades start to
-fade) is summed with the game's shadow and with the traced one. If the traced shadow keeps under 60 % of the game's
-sunlight, or over 125 %, the game's own shadow comes back; the traced one returns over 85 %, or under 115 %. A switch
-needs eight frames in a row, is blended over ten, is not read across a camera cut, and is not read when under 5 % of the
-picture is sunlit. The log says `vk: rt mask: the traced sun keeps N % of the game's sunlight here (eye ...): written`
-or `not written`. Measured: 98-102 % in Kokiri Forest and Kakariko, 98-99 % at Lake Hylia (native mesh shaders),
-87 % (native) and 92-96 % (compute mode) at Hyrule Field's gorge exit. The tunnel by the Lost Woods bridge is left to the gate (no mask serves it and the gorge beside it).
+The traced sun shadow takes the place of the game's in every channel the sun goes through: the cascades', the static
+shadow map's and the characters' (Link and the people are in the structure, skinned), so no caster is shadowed twice.
+The plants are traced in both mesh modes (`foliage_traced()`: the scene's native capture, or
+`RX_VK_MESH_SHADERS=compute`). Past 60 m the traced shadow hands over to the game's value, fully by 120 m
+(`RX_VK_RT_SUN_FADE`), where the structure's far geometry is coarser. `RX_VK_RT_SUN_KEEP=1` is a debug switch that adds
+the traced shadow to the game's instead (the darker of the two), which shows what the rays miss.
 
-The traced sun shadow takes the place of the game's (the static shadow map's channel, and the cascades' too where the
-foliage is traced). `RX_VK_RT_SUN_KEEP=1` is a debug switch that adds it to the game's instead: where the gate writes,
-the static map's channel takes the darker of the game's value and the traced one and the cascades' channel stays the
-game's, which shows what the rays miss. The rays alone miss casters the game's maps have: with native mesh
-shaders every plant (a mesh stage's output cannot be captured), 15 % of the Kokiri spawn's picture is game shadow the rays
-leave lit; 5.8 % with `RX_VK_MESH_SHADERS=compute`. Measured on the same frames, share of the picture, lost shadow / lost
-sun, without and with the keep: native Kokiri 1.7 -> 0 % / 1.9 %; compute Kokiri 5.8 -> 0 % / 7.3 -> 7.7 %; the gorge exit
-0 % / 0.9 % (native), 1.1 -> 0 % / 1.8 -> 2.1 % (compute); Lake Hylia 0 % / 8.9 % (the far cliffs, past the cascades'
-reach). Every plant in the structure in the native mesh mode is what the replacement still needs (see Mesh-shader
-foliage).
+The sun gate is a safety net for a broken structure, not a match for the game: every frame the sunlight of the
+picture's texels nearer than 80 m (`RX_VK_RT_SUN_GATE_FAR`) is summed with the game's shadow and with the traced one,
+and the game's own shadow comes back only if the traced one keeps under 25 % of the game's sunlight (it returns over
+40 %), or over 125 % (back under 115 %). A switch needs eight frames in a row, is blended over ten, is not read across a
+camera cut, and is not read when under 5 % of the picture is sunlit. The log names its sums: `vk: rt mask: the traced
+sun keeps N % of the game's sunlight here (eye ...): written` or `not written`.
 
-Open: shadows past 80 m are the rays' (the game's cascades end there; Lake Hylia's far shore is darker than the game
-has it); leaf-over-leaf shadow the cascades do not show; AO from the depth-derived normal is noisy on thin blades;
+Measured with the native mesh mode, one frame per view at 4K, share of the picture against the game's shadow (lost
+shadow: the game shadows, the rays do not / the rays shadow where the game does not / the gate live):
+
+| View | Lost shadow | Shadow the game lacks | Gate |
+|---|---|---|---|
+| Kokiri Forest spawn | 4.3 % (15.0 % before the native foliage capture) | 4.9 % | 99-100 %, written |
+| Hyrule Field, the tunnel | 0.1 % | 1.0 % | no reading, written |
+| Hyrule Field, the gorge exit | 0.9 % | 1.7 % | 92-93 %, written |
+| Lost Woods | 2.4 % | 15.6 % (canopy and blade-on-blade shadow the cascades lack, Link's back away from the sun) | 63 %, written |
+| Lake Hylia | 5.4 % | 1.4 % | 118 %, written |
+
+The gate fired in none of the five. What is left is not a missing caster: at the Kokiri spawn it is scattered (the plants'
+own leaf surfaces, where the cascades draw another level of detail; thin edge bands; parts of Link), at Lake Hylia a band
+along one side of every shadow edge, where the game's blurred static map reaches further than the traced edge.
+
+Open: the night (the moon's direction) and held items not checked; AO from the depth-derived normal is noisy on thin blades;
 dynamic resolution and DLSS upscaling below the output size were not run. Without `VK_EXT_opacity_micromap` (or with
 `RX_VK_RT_OMM=0`) the plain ray-query build of `rt_ao_trace.comp` runs: checked with `RX_VK_RT_OMM=0`, the cards then
 whole triangles (Kokiri Forest's sun 92 % of the game's); a GPU without the extension was not tried.

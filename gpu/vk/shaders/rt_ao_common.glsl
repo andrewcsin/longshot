@@ -22,15 +22,16 @@ layout(binding = 0, std140, row_major) uniform RtMaskParams {
                            // z: the view depth past which there is no AO, m; w: a back face nearer the ray's start than
                            // this is not a hit, m)
     vec4 extra2;           // (x: the cards' and the foliage's query starts this far along the sun's ray, m; y: and this per m of view depth;
-                           // z: the sun gate's sums take texels nearer than this, m)
+                           // z: the sun gate's sums take texels nearer than this, m; w: the traced sun hands over to the game's from this depth to twice it)
 } u;
 
 // (a channel of the mask: left as the game made it, the AO or the sun's visibility in its place, or the darker of the two)
-const int kChanKeep = 0, kChanAO = 1, kChanMinAO = 2, kChanShadow = 3, kChanMinShadow = 4, kChanOne = 5, kChanKeepShadow = 6;
+const int kChanKeep = 0, kChanAO = 1, kChanMinAO = 2, kChanShadow = 3, kChanMinShadow = 4, kChanOne = 5, kChanKeepShadow = 6, kChanOneGated = 7;
 
 const int kFlagAO = 1, kFlagShadow = 2, kFlagHistory = 4, kFlagTlas = 8, kFlagHybrid = 16, kFlagHybridShadow = 32, kFlagCutout = 64, kFlagQuarter = 128;
 const int kDebugNone = 0, kDebugWorld = 1, kDebugNormal = 2, kDebugAO = 3, kDebugShadow = 4, kDebugDepth = 5, kDebugR = 6,
-          kDebugG = 7, kDebugB = 8, kDebugA = 9, kDebugCount = 10, kDebugAORaw = 11, kDebugShadowRaw = 12;
+          kDebugG = 7, kDebugB = 8, kDebugA = 9, kDebugCount = 10, kDebugAORaw = 11, kDebugShadowRaw = 12,
+          kDebugSunCmp = 13, kDebugSunCmp2 = 14;
 
 /// With kFlagQuarter the AO's rays are traced for one texel of each 2 x 2 block a frame, another one each frame (all four in
 /// four frames): which one this frame

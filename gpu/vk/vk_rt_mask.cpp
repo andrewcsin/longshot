@@ -54,10 +54,12 @@
 //                                  1 the AO's rays (the default), 2 the sun's (its contact march), 0 neither
 //   RX_VK_RT_AO_MARCH_RADIUS=<m>   and how far that march of an AO ray goes (0.4), RX_VK_RT_AO_MARCH_WEIGHT=<x> what its hit
 //                                  weighs (0.6: the grass came out twice as dark as the game's SSAO has it at 1)
-//   RX_VK_RT_SUN_GATE=<lo>,<hi>    the traced shadow is written only where it keeps the game's sunlight: under <lo> (0.6) of the
-//                                  frame's sunlight kept the game's own shadow comes back, and the traced one returns only over <hi>
-//                                  (0.85); the same on the other side, off over 1.25 and on again under 1.15 (RX_VK_RT_SUN_GATE's third
-//                                  and fourth numbers): the rays lack casters. The change is blended over ten frames. 0: no gate. The share and the place are logged
+//   RX_VK_RT_SUN_GATE=<lo>,<hi>    a safety net for a broken top level, not a match with the game: the traced shadow is
+//                                  written unless it keeps under <lo> (0.25) of the sunlight the game's own mask shows (a
+//                                  stray caster between the ground and the sun: a lid over Lake Hylia kept 4 %), back over
+//                                  <hi> (0.4); and off over the fourth number (1.25), on again under the third (1.15): the
+//                                  top level lacks the world. Real canopy the game's cascades leave out reads 50 % and is
+//                                  kept (the Lost Woods). The change is blended over ten frames. 0: no gate. Logged
 //   RX_VK_RT_SUN_GATE_FAR=<m>      the gate's reading takes texels nearer than this (80: where the game's cascades begin to
 //                                  fade). Past it the rays' shadows are theirs to add: at Lake Hylia the far shore's cliffs,
 //                                  which the game leaves lit, read as 21 % of the sunlight lost
@@ -67,8 +69,13 @@
 //   RX_VK_RT_AO_MASK=<n>, RX_VK_RT_SHADOW_MASK=<n>   the instance mask of the AO's and the sun's rays (23 and 223: vk_rt.h's
 //                                  kOpaque | kCutout | kSkinned | kFoliage, and kCascade | kBlocker | kCaster for the sun)
 //   RX_VK_RT_CHANNELS=<rgba>       what goes into each channel, a digit each: 0 the game's, 1 the AO, 2 min(game, AO), 3 the
-//                                  sun's shadow, 4 min(game, shadow), 5 one, 6 min(game, shadow) under the sun gate.
+//                                  sun's shadow, 4 min(game, shadow), 5 one, 6 min(game, shadow) under the sun gate,
+//                                  7 one under the sun gate.
 //                                  Default: channels_default
+//   RX_VK_RT_SUN_FADE=<m>          the traced sun shadow hands over to the game's own value from this view depth to twice
+//                                  it (60: the game's sun shadow thins out from 100 m and ends near 120; past it the game
+//                                  shows the far cliffs lit. Lake Hylia, share of the picture's sunlight the rays took: 8.9 %
+//                                  without, 2.8 % at 80, 0.8 % at 60; 0: none)
 //   RX_VK_RT_SUN_KEEP=1            debug: the traced shadow added to the game's (the darker of the two) instead of taking
 //                                  its place (0, the default: the static map, and the cascades with RX_VK_MESH_SHADERS=
 //                                  compute). For comparisons: the rays miss casters the game has (native mesh shaders:
@@ -76,7 +83,8 @@
 //   RX_VK_RT_FORCE=<r>,<g>,<b>,<a> a channel forced to a value (-1: not): what each channel does to the picture
 //   RX_VK_RT_DEBUG=<name>          a picture in the mask's r g b instead (a frame dump writes it: "rt-mask after"):
 //                                  worldpos, normal, ao, shadow, depth, mask_r, mask_g, mask_b, mask_a, count, ao_raw,
-//                                  shadow_raw
+//                                  shadow_raw, sun_cmp (the game's sun g x a, the traced, depth / 200 m: one frame's
+//                                  comparison), sun_cmp2 (the characters' b, the sun's cosine on the normal, depth / 20 m)
 //   RX_VK_RT_TUNE=<file>           development: "NAME=value" lines (the names above without RX_VK_RT_, and BITS=<n> for the
 //                                  pass's own AO / shadow bits), read again every 20 frames: tuning without a restart
 //   RX_VK_RT_PROBE=<frames>        every that many frames, what the mask's programs are drawn with, logged
@@ -153,7 +161,7 @@ struct Tune {
           // kCaster and kCascade each take light the game shows (41-43 % with either, 72 % with neither), and no mask serves
           // both places: the tunnel is left to the sun gate, which keeps the game's own shadow there)
           shadow_mask = kOpaque | kCutout | kSkinned | kCascade | kFoliage | kBlocker | kCaster;
-    float sun_gate[4] = {0.6f, 0.85f, 1.15f, 1.25f}, sun_log = 0, sun_gate_far = 80, sun_keep = 0;   // (sun_log, RX_VK_RT_SUN_LOG=1: the share logged every 120 frames)
+    float sun_gate[4] = {0.25f, 0.4f, 1.15f, 1.25f}, sun_log = 0, sun_gate_far = 80, sun_keep = 0, sun_fade = 60;   // (sun_log, RX_VK_RT_SUN_LOG=1: the share logged every 120 frames)
     float force[4] = {-1, -1, -1, -1};
     int chan[4] = {-1, -1, -1, -1};   // (< 0: channels_default)
     int debug = 0;
@@ -319,7 +327,7 @@ struct Named { const char* name; float Tune::* field; };
 const Named kNamed[] = {
     {"BITS", &Tune::bits}, {"AO_RAYS", &Tune::ao_rays}, {"AO_RADIUS", &Tune::ao_radius}, {"AO_STRENGTH", &Tune::ao_strength},
     {"AO_POWER", &Tune::ao_power}, {"AO_FALLOFF", &Tune::ao_falloff}, {"AO_STEPS", &Tune::ao_steps},
-    {"AO_THICKNESS", &Tune::ao_thickness}, {"AO_MARCH_RADIUS", &Tune::ao_march_radius}, {"AO_MARCH_WEIGHT", &Tune::ao_march_weight}, {"LIFT", &Tune::lift}, {"SUN_LOG", &Tune::sun_log}, {"SUN_GATE_FAR", &Tune::sun_gate_far}, {"SUN_KEEP", &Tune::sun_keep}, {"BACK", &Tune::back}, {"LEAF_MIN", &Tune::leaf_min}, {"LEAF_MIN_FAR", &Tune::leaf_min_far}, {"AO_FAR", &Tune::ao_far}, {"AO_QUARTER", &Tune::ao_quarter}, {"SUN_SOFT", &Tune::sun_soft}, {"SHADOW_RAYS", &Tune::shadow_rays},
+    {"AO_THICKNESS", &Tune::ao_thickness}, {"AO_MARCH_RADIUS", &Tune::ao_march_radius}, {"AO_MARCH_WEIGHT", &Tune::ao_march_weight}, {"LIFT", &Tune::lift}, {"SUN_LOG", &Tune::sun_log}, {"SUN_GATE_FAR", &Tune::sun_gate_far}, {"SUN_KEEP", &Tune::sun_keep}, {"SUN_FADE", &Tune::sun_fade}, {"BACK", &Tune::back}, {"LEAF_MIN", &Tune::leaf_min}, {"LEAF_MIN_FAR", &Tune::leaf_min_far}, {"AO_FAR", &Tune::ao_far}, {"AO_QUARTER", &Tune::ao_quarter}, {"SUN_SOFT", &Tune::sun_soft}, {"SHADOW_RAYS", &Tune::shadow_rays},
     {"SHADOW_DIST", &Tune::shadow_dist}, {"SHADOW_BIAS", &Tune::shadow_bias}, {"SHADOW_SLOPE", &Tune::shadow_slope},
     {"CONTACT", &Tune::contact}, {"CONTACT_STEPS", &Tune::contact_steps}, {"CONTACT_THICKNESS", &Tune::contact_thickness},
     {"BIAS", &Tune::bias}, {"HISTORY", &Tune::history}, {"HISTORY_TOL", &Tune::history_tol}, {"CLAMP", &Tune::clamp},
@@ -327,7 +335,7 @@ const Named kNamed[] = {
 };
 int debug_of(const char* name) {   // (shaders/rt_ao_common.glsl kDebug*)
     static const char* const names[] = {"", "worldpos", "normal", "ao", "shadow", "depth", "mask_r", "mask_g", "mask_b", "mask_a",
-                                        "count", "ao_raw", "shadow_raw"};
+                                        "count", "ao_raw", "shadow_raw", "sun_cmp", "sun_cmp2"};
     for (int i = 1; i < (int)(sizeof names / sizeof names[0]); i++)
         if (!strcmp(name, names[i])) return i;
     return 0;
@@ -403,11 +411,16 @@ void tune_file(Tune& t, const char* path) {
 /// every sun shadow in the picture is the rays'. Measured live at the Kokiri spawn after scene's 10230f9 (the environment
 /// probe's mesh draws had been in the top level, misplaced over the foreground: 43-65 % kept before it): the rays alone keep
 /// 109-111 % of the game's sunlight, a alone 97 %; walking, 110-149 % (over 100: shadows of the game's that the rays do not
-/// have). Native mesh shaders: no foliage in the top level, g stays the cascades'
+/// have). Native mesh shaders take the foliage too through the scene part's capture (foliage_traced); with it off g stays the cascades'
+/// The mesh-shader foliage is in the scene's top level: with RX_VK_MESH_SHADERS=compute (its fallback draws), or natively by the
+/// scene part's capture-only fallback runs (RX_VK_RT_NATIVE_MESH, on by default); RX_VK_RT_MESH=0 takes neither (the scene
+/// part's own switches, read the same way). Where the capture does not work after all, the sun gate keeps the game's shadow
 bool foliage_traced() {
     static const bool on = [] {
+        const auto flag = [](const char* n) { const char* e = getenv(n); return !e || atoi(e) != 0; };
         const char* e = getenv("RX_VK_MESH_SHADERS");
-        return e && !strcmp(e, "compute");
+        const bool compute = e && !strcmp(e, "compute");
+        return flag("RX_VK_RT_MESH") && (compute || flag("RX_VK_RT_NATIVE_MESH"));
     }();
     return on;
 }
@@ -419,9 +432,13 @@ bool foliage_traced() {
 /// takes it, in both mesh modes: the sun is g times a, and the darker of the game's and the traced in both would count the
 /// rays twice (a penumbra squared: 9.1 % of the Kokiri picture's sunlight lost against 7.7 % this way, compute mode)
 void channels_default(int bits, bool traced, bool keep, int chan[4]) {
+    // (everything traced: the sun is times g, b and a, so the traced shadow goes into a alone, once, and the cascades' g and
+    // the characters' b are one: Link's and the others' shadows are the rays' (they are skinned in the top level), nothing is
+    // shadowed twice and a penumbra is not squared. All three under the sun gate and the far hand-over)
+    const bool all = bits & kShadow && traced && foliage_traced() && !keep;
     chan[0] = bits & kAO ? 1 : 0;
-    chan[1] = bits & kShadow && traced && foliage_traced() && !keep ? 3 : 0;
-    chan[2] = 0;
+    chan[1] = all ? 7 : 0;
+    chan[2] = all ? 7 : 0;
     chan[3] = bits & kShadow ? (traced ? (keep ? 6 : 3) : 4) : 0;
 }
 
@@ -699,15 +716,13 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun) {
     int chan[4];
     channels_default(bits, traced != 0, t.sun_keep != 0, chan);
     for (int i = 0; i < 4; i++) q.chan[i] = t.chan[i] >= 0 ? t.chan[i] : chan[i];
-    q.extra2[0] = std::max(t.leaf_min, 0.0f), q.extra2[1] = std::max(t.leaf_min_far, 0.0f), q.extra2[2] = std::max(t.sun_gate_far, 1.0f), q.extra2[3] = 0;
+    q.extra2[0] = std::max(t.leaf_min, 0.0f), q.extra2[1] = std::max(t.leaf_min_far, 0.0f), q.extra2[2] = std::max(t.sun_gate_far, 1.0f), q.extra2[3] = std::max(t.sun_fade, 0.0f);
     q.extra[0] = std::max(t.lift, 0.0f), q.extra[1] = t.ao_march_weight, q.extra[2] = std::max(t.ao_far, 1.0f), q.extra[3] = t.back;
     flush_mapped(up.memory, sizeof(Params));
 
-    // (the sun gate. The traced shadow takes the place of the game's static shadow only where it keeps the game's sunlight:
-    // at Lake Hylia the top level has something solid a few metres over the lake's floor, the traced sun kept 4 % of the
-    // sunlight the game's mask shows (Kokiri Forest: 100 %, Kakariko: 95 %), and the lake went dark. Below
-    // RX_VK_RT_SUN_GATE's first number (0.6) of the game's sunlight kept, the game's own value stays; over its second (0.85)
-    // the traced one is written whole)
+    // (the sun gate: a safety net. The frame's sunlight as the game's mask has it and as this pass would write it, summed by
+    // rt_ao_apply.comp; far under the game's, something in the top level stands between the ground and the sun that is not
+    // in the world (Lake Hylia once: 4 % kept), far over it the top level lacks the world: the game's own values stay then)
     if (!k.sums.buffer && !create_buffer_cached(16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                                 k.sums.buffer, k.sums.memory, &k.sums.map))
         return k.sums = {}, not_now("no memory for its sums");
@@ -741,12 +756,14 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun) {
         k.sun_past = want != k.sun_on ? k.sun_past + 1 : 0;
         if (k.sun_past >= 8 || lo <= 0) k.sun_on = want, k.sun_past = 0;
         k.sun_gate = std::clamp(k.sun_gate + (k.sun_on ? 0.1f : -0.1f), 0.0f, 1.0f);
-        // (logged with the place: when it changes side, and every 120 frames while the rays keep under 90 %)
-        const bool low = (k.sun_kept < 0.9f || t.sun_log >= 0.5f) && now - k.sun_told_frame >= 120;
+        // (logged with the place: when it changes side, and every 120 frames with RX_VK_RT_SUN_LOG)
+        const bool low = t.sun_log >= 0.5f && now - k.sun_told_frame >= 120;
         if (was != k.sun_on || k.sun_told < 0 || low) {
-            logf("vk: rt mask: the traced sun keeps %.0f %% of the game's sunlight here (eye %.1f %.1f %.1f, looking %.2f %.2f %.2f): %s",
+            logf("vk: rt mask: the traced sun keeps %.0f %% of the game's sunlight here (eye %.1f %.1f %.1f, looking %.2f %.2f %.2f): %s "
+                 "(this frame: %u texels, the game's sun %.1f %% of them, the traced %.1f %%%s)",
                  k.sun_kept * 100.0f, v.eye[0], v.eye[1], v.eye[2], -v.view_mat[8], -v.view_mat[9], -v.view_mat[10],
-                 k.sun_on ? "written" : "not written, the game's own shadow stays");
+                 k.sun_on ? "written" : "not written, the game's own shadow stays", sum[2],
+                 sum[2] ? sum[0] / 2.55f / (float)sum[2] : 0.0f, sum[2] ? sum[1] / 2.55f / (float)sum[2] : 0.0f, cut ? ", a cut" : "");
             k.sun_told = k.sun_on ? 2 : 0, k.sun_told_frame = now;
         }
         vkCmdFillBuffer(cmd, k.sums.buffer, 0, 16, 0);

@@ -23,7 +23,7 @@ The fixture is compiled with AddressSanitizer and UBSan, and (the fake and the r
 has them: libjuice calls back on a thread of its own. In probe mode a direct pair is found and proved with a PROBE and its ECHO,
 and every game message still goes through the relay, which each run checks; in on mode the messages go over a pair once it is
 proved. The build wiring is checked as text: the game registers libjuice, nx2/build.py compiles it for Linux and for Windows, the
-AppImage source tree carries it.
+AppImage source tree carries it. tests/test_coop_ice_nat.py runs the same fixture in a NAT lab.
 
     python -I -B tests/test_coop_direct.py [--cc gcc] [--only off|fake|on|settings|hosted|real]
 """

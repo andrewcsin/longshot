@@ -24,17 +24,9 @@ Write down three to six terms first, and search for each, in more than one wordi
 
 ## 2. Where to look
 
-**Longshot's pull requests and issues, open, merged and closed.** If `python -I scripts/forge.py search --help` works,
-use it: `python -I scripts/forge.py search --state all <term> ["a phrase"]`. It reads every title and description.
-Otherwise ask Forgejo's own search, which matches loosely and misses some items, so read what comes back and try every
-wording:
-
-```
-python -I -c "import sys; sys.path.insert(0, 'scripts'); import forge; [print(i['state'], i['html_url'], i['title']) for i in forge.api('GET', '/repos/MagicBeanDev/Longshot/issues?state=all&limit=50&q=' + sys.argv[1])]" RX_VK_ASTC_BC1
-```
-
-(`%20` for a space in a term.) A merged pull request shows as `closed` there: `python -I scripts/forge.py pr view <n>
---comments` reads a hit and says which.
+**Longshot's pull requests and issues, open, merged and closed.**
+`python -I scripts/forge.py search --state all <term> ["a phrase"]` reads every title and description and says of each
+hit whether it is open, WIP, merged or closed; `python -I scripts/forge.py pr view <n> --comments` reads one.
 
 **Merged work.** `git fetch forge`, then `git log forge/main --oneline -i --grep <term>` and
 `git grep -n <term> forge/main`. A shallow clone sees only its own commits: `git fetch --unshallow forge` once.

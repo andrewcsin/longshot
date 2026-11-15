@@ -15,6 +15,8 @@ Standard library only (Windows and Linux), so any agent can use it; people may p
     python -I scripts/forge.py pr comment N (TEXT | --body TEXT | --body-file F) [--attach FILE ...]   with pictures
     python -I scripts/forge.py pr review N (--approve | --comment | --request-changes) [--body TEXT | --body-file F]
                                   [--inline F.json] [--at PATH:LINE TEXT]...   a review, with comments on lines of the diff
+    python -I scripts/forge.py pr close N (--comment TEXT | --comment-file F) [--force]   superseded or dropped: say why
+    python -I scripts/forge.py pr reopen N [--comment TEXT | --comment-file F]
     python -I scripts/forge.py pr status N                          WIP or ready, the checklist, reviews, last comments
     python -I scripts/forge.py pr list [--mine] [--state open|closed|all]
     python -I scripts/forge.py pr view N [--comments | --body | --json]   --body: the description alone, as stored
@@ -743,13 +745,52 @@ def cmd_pr_edit(args):
 
 
 def cmd_pr_update(args):
-    comment = text_arg(argparse.Namespace(body=args.comment, body_file=args.comment_file))
+    comment = comment_arg(args)
     if not comment.strip():
         raise ForgeError("say what changed: --comment TEXT or --comment-file F (the comments are the PR's history)")
     pr = get_pr(args.number)
     open_or_refuse(pr)
     edit_description(args, pr)
     print(post_comment(pr["number"], comment))
+
+
+def comment_arg(args):
+    return text_arg(argparse.Namespace(body=args.comment, body_file=args.comment_file))
+
+
+def cmd_pr_close(args):
+    """Posts the comment saying why, then closes: a closed PR always says why (superseded by a merged change, dropped).
+    Someone else's PR is theirs to close, unless --force."""
+    why = comment_arg(args)
+    if not why.strip():
+        raise ForgeError("say why it is closed: --comment TEXT or --comment-file F (superseded by which PR, dropped "
+                         "for what)")
+    pr = get_pr(args.number)
+    open_or_refuse(pr)
+    author = pr["user"]["login"]
+    if not args.force and author.lower() != me().lower():
+        raise ForgeError("#%d is %s's, not yours: ask them in a comment (pr comment %d), or close it anyway with "
+                         "--force" % (pr["number"], author, pr["number"]))
+    url = post_comment(pr["number"], why)
+    try:
+        edit_pr(pr["number"], state="closed")
+    except ForgeError as e:
+        raise ForgeError("the comment is posted (%s), but #%d is still open: %s" % (url, pr["number"], e))
+    print("Closed #%d: %s\n%s" % (pr["number"], pr["html_url"], url))
+
+
+def cmd_pr_reopen(args):
+    pr = get_pr(args.number)
+    if pr.get("merged"):
+        raise ForgeError("#%d is merged" % pr["number"])
+    if pr.get("state") == "open":
+        print("#%d is open already." % pr["number"])
+        return
+    edit_pr(pr["number"], state="open")
+    print("Reopened #%d: %s" % (pr["number"], pr["html_url"]))
+    comment = comment_arg(args)
+    if comment.strip():
+        print(post_comment(pr["number"], comment))
 
 
 def mergeable_note(pr, wip):
@@ -848,7 +889,7 @@ def pr_json(p):
 
 def cmd_pr(args):
     commands = {"ready": cmd_pr_ready, "wip": cmd_pr_wip, "edit": cmd_pr_edit, "update": cmd_pr_update,
-                "status": cmd_pr_status, "review": cmd_pr_review}
+                "status": cmd_pr_status, "review": cmd_pr_review, "close": cmd_pr_close, "reopen": cmd_pr_reopen}
     if args.action in commands:
         return commands[args.action](args)
     if args.action == "create":
@@ -1061,6 +1102,19 @@ def main(argv=None):
     body_args(s, what="the review's summary")
     s.add_argument("--inline", metavar="F", help="the inline comments, a JSON list (UTF-8)")
     s.add_argument("--at", nargs=2, action="append", metavar=("PATH:LINE", "TEXT"), help="an inline comment (repeatable)")
+    s = pr.add_parser("close", help="close it, saying why (superseded by a merged change, dropped)",
+                      description="Posts the comment saying why, then closes the pull request. Someone else's is theirs "
+                      "to close: ask them in a comment, or --force.")
+    s.add_argument("number", type=int)
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--comment", metavar="TEXT", help="why it is closed: superseded by which PR, dropped for what")
+    g.add_argument("--comment-file", metavar="F", help="why it is closed, from a file (UTF-8)")
+    s.add_argument("--force", action="store_true", help="close it even if it is someone else's")
+    s = pr.add_parser("reopen", help="open a closed pull request again (not a merged one)")
+    s.add_argument("number", type=int)
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--comment", metavar="TEXT", help="why it is open again")
+    g.add_argument("--comment-file", metavar="F", help="why it is open again, from a file (UTF-8)")
     s = pr.add_parser("status", help="WIP or ready, the description check, the checklist, mergeable, reviews, comments")
     s.add_argument("number", type=int)
     s.add_argument("--last", type=int, default=3, metavar="N", help="the last N comments (default 3)")

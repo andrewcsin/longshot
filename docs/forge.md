@@ -73,6 +73,8 @@ python -I scripts/forge.py pr edit 12 [--title T] [--body-file F]   the title or
 python -I scripts/forge.py pr update 12 [--body-file F] --comment "what changed and why"
 python -I scripts/forge.py pr comment 12 ("text" | --body-file F) [--attach FILE ...]   with pictures (below)
 python -I scripts/forge.py pr status 12                          WIP or ready, the check, the checklist, reviews, comments
+python -I scripts/forge.py pr close 12 --comment "Superseded by #15, merged."   [--force: someone else's]
+python -I scripts/forge.py pr reopen 12 [--comment "..."]
 python -I scripts/forge.py pr review 12 (--approve | --comment | --request-changes) [--body-file F] [--at PATH:LINE TEXT]...
 ```
 
@@ -88,6 +90,9 @@ python -I scripts/forge.py pr review 12 (--approve | --comment | --request-chang
   what changed, so the description stays the PR as it is now and the comments keep the history. With `--comment` only,
   it only comments.
 - `pr edit` and `pr update` warn when a PR marked ready no longer passes the check: `pr wip` it if it needs more work.
+- `pr close` is for a PR that is superseded (a merged change did it) or dropped: it posts the comment saying why, which
+  it requires, then closes. Someone else's PR is theirs to close: ask them in a comment, or `--force` it. `pr reopen`
+  opens a closed one again (not a merged one).
 - To edit the description as it is on the forge: `pr view 12 --body > pr.md` prints it alone, exactly as stored, then
   `pr update 12 --body-file pr.md --comment "..."` puts it back. `pr view 12 --json` gives the PR's fields (state, WIP,
   head and base commits, author, labels, description, times) to a script.

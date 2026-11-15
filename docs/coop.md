@@ -333,11 +333,12 @@ A message to a member takes the route its pair allows at that moment:
 |---|---|
 | not there, still being looked for, not proven yet, waiting to try again, or the member is no longer accepted | through the relay, as with `off` |
 | direct: a PROBE came back, and the member has been heard from over it in the last 1.5 s | over the pair only: the relay carries none of it |
-| suspect: nothing came from the member over the pair for 1.5 s (the member may be gone, or the path broken: the relay is asked too) | over the pair **and** through the relay: the receiver takes the first copy and counts the second as a path duplicate (`duplicates` in the stats line), not as a lost datagram |
-| down: nothing for 4 s | through the relay alone; the agent is closed, the member told, and a new agent tries again after the waits above |
+| suspect: nothing came from the member over the pair for 1.5 s, or it is heard but has not answered a PROBE of this player's for 1.5 s (the way from this PC is broken and the other works: the member, hearing nothing of it, is suspect as well) | over the pair **and** through the relay: the receiver takes the first copy and counts the second as a path duplicate (`duplicates` in the stats line), not as a lost datagram |
+| down: nothing heard from the member for 4 s (one that is heard but never answers stays suspect: the member, hearing nothing, closes the pair and says so) | through the relay alone; the agent is closed, the member told, and a new agent tries again after the waits above |
 
-Anything that comes from the member over the pair, a game message, a PROBE or its ECHO, takes a suspect pair back to direct. An idle
-pair sends a PROBE every 0.5 s, so a quiet pair is not mistaken for a broken one, and keeps the router's mapping open. The two ends choose
+A suspect pair is direct again when it works both ways: something came from the member over it and an ECHO of a PROBE of this player's came, each within 1.5 s.
+An idle pair sends a PROBE every 0.5 s and the member answers each with an ECHO, so a quiet pair is not mistaken for a broken one, a pair broken in one
+direction is found within about 1.5 s by the side whose way is broken (no ECHO comes back) and by the other (nothing comes), and the router's mapping stays open. The two ends choose
 their route independently: one may send over the pair while the other still sends through the relay, and both receive either.
 
 What sends a message over a pair is the same sealed datagram the relay would forward (24-byte header, sealed message), so a receiver
@@ -347,8 +348,9 @@ repeat every 2 s, and a reliable event is sent again every 250 ms with a new sea
 route is the one it takes, once. The pair that refuses a datagram (its socket failed) leaves it to the relay. A message for everyone is
 one datagram for the relay to copy while no pair carries any member's messages; as soon as one does it is sealed once for each member and
 each copy takes its own member's route, so a member without a pair costs the relay one copy as before. Each pair is judged alone: a room
-needs no particular pair to work. While a pair is direct the game thread listens to the relay's socket in 8 ms steps, so a datagram
-over a pair is taken within 8 ms of its arrival.
+needs no particular pair to work. While a pair carries messages the game thread waits 2 ms, not 8 ms, for the relay's socket between steps, so a
+datagram that arrives over a pair (and a message queued to be sent) waits 2 ms at most; with no such pair the step is 8 ms as before, and the thread
+sleeps between steps (its CPU time with and without a pair is measured in `tests/coop_direct_test.c --cpu`).
 
 - **Not on by default, and not in the menu.** `coop_direct=on` is read from the options file or the environment only; the Co-op tab has no
   row for it yet.
@@ -363,7 +365,7 @@ over a pair is taken within 8 ms of its arrival.
 | `direct paths: probing; every message of the game still goes through the relay`, `direct paths: on; a message goes over a direct path to a member once one is proven, and through the relay otherwise` | each time the game is in a room with the setting on |
 | `path to member <n>: looking for a direct path`, `path to member <n>: checking addresses` | both HELLOs are through; the other's credentials arrived and the agent is checking |
 | `path to member <n>: direct (<pair>) in <s> s` | a pair works; `<pair>` is the kinds of the two addresses, `host/host`, `srflx/host`, `host/prflx`, `srflx/srflx` ... |
-| `path to member <n>: nothing over the direct path for 1.5 s[; messages go both ways]`, `path to member <n>: direct again` | the pair went suspect (with `on`, messages go over the pair and the relay), and came back. A pair that does this over and over has six such lines in a minute and then `it keeps going quiet and coming back; that is not logged again for a minute` |
+| `path to member <n>: nothing over the direct path for 1.5 s[; messages go both ways]`, `path to member <n>: the member has not answered over the direct path for 1.5 s[; ...]`, `path to member <n>: direct again` | the pair went suspect (with `on`, messages go over the pair and the relay), and came back. A pair that does this over and over has six such lines in a minute and then `it keeps going quiet and coming back; that is not logged again for a minute` |
 | `path to member <n>: no direct path (<why>); the relay carries it` | nothing found in `<k>` s, `ICE failed`, `the direct path went silent` (4 s), `the other player gave up`, `cannot start ICE` |
 | `path to member <n>: trying again (attempt <k>)` | the wait after a failure is over |
 | `path to member <n>: closed, the member is no longer accepted or is not there; the relay carries it`, `... closed, the member joined again; ...` | the acceptance was withdrawn, the member left or joined again |

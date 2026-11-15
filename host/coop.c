@@ -1774,6 +1774,17 @@ static void do_remove(CoopSess *s, int member, uint64_t session) {
 
 // ---- the step
 
+// How long a step waits for the relay's socket in a room: 8 ms, and 2 ms while a pair carries messages (coop_direct=on): what comes
+// over a pair is taken by the next step, not by the socket, so the wait is the delay (and the delay of a message queued to be sent).
+#ifndef COOP_DIRECT_WAIT_MS
+#define COOP_DIRECT_WAIT_MS 2
+#endif
+static int paths_carrying(const CoopSess *s) {
+    for (int i = 0; s->paths && i < s->roster.n; i++)
+        if (s->path_ops->route(s->paths, s->roster.m[i].id) != COOP_ROUTE_RELAY) return 1;
+    return 0;
+}
+
 static void lost_relay(CoopSess *s, uint64_t now) {
     say(s, "relay lost; rejoining");
     begin_episode(s, COOP_INTENT_JOIN, s->want, 1, now);
@@ -1895,7 +1906,7 @@ void coop_sess_step(CoopSess *s) {
     if (remove) do_remove(s, remove, remove_session);
     flush_outbox(s);
     publish(s);   // what a command or a setting changed shows before this thread waits for a datagram
-    uint32_t wait = stopped ? 0 : s->state == COOP_JOINED ? 8 : s->state == COOP_CONNECTING || s->state == COOP_RECONNECTING ? 50 : 250;
+    uint32_t wait = stopped ? 0 : s->state == COOP_JOINED ? (paths_carrying(s) ? COOP_DIRECT_WAIT_MS : 8) : s->state == COOP_CONNECTING || s->state == COOP_RECONNECTING ? 50 : 250;
     if (s->sock) {
         CoopAddr from;
         int n = coop_udp_recv(s->sock, s->rx, sizeof s->rx, &from, wait);

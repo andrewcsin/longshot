@@ -157,6 +157,19 @@ int main(int argc, char** argv) {
     check(memory_in_place_writer_part(30 * P + 128, 64, 16) == (on ? 16u : 0u), "and for a second range of the page");
     write(31 * P, 31 * P + 64, 16, 17, kDispatch);   // (page 31: in no range)
     check(memory_in_place_writer_part(30 * P, 2 * P, 16) == 0, "a range reaching past it into a page written unseen: the whole submission");
+    // (a write over 1 MiB later in the same submission: noted in early_pages but not in wb_pages, note_direct_write. zeldaootr's
+    // and mooki's reviews of https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/303)
+    memory_rb_waited(400 * P, 4 * P);
+    write(400 * P, 400 * P + 64, 50, 20, kDispatch);
+    write(401 * P, 401 * P + 300 * P, 50, 30, kDispatch);
+    (void)memory_split_wanted();
+    check(memory_in_place_writer_part(400 * P, 4 * P, 50) == (on ? 30u : 0u), "a later write over 1 MiB of the same submission: its part");
+    memory_rb_waited(800 * P, 2 * P);
+    write(801 * P, 801 * P + 64, 60, 40, kDispatch);         // (B: submission 60, a small binding)
+    write(800 * P, 800 * P + 64, 61, 41, kDispatch);         // (A: submission 61, part 41)
+    write(801 * P, 801 * P + 320 * P, 61, 42, kDispatch);    // (B again in 61's part 42, over 1 MiB: wb_pages still says 60)
+    (void)memory_split_wanted();
+    check(memory_in_place_writer_part(800 * P, 2 * P, 61) == (on ? 42u : 0u), "a small write, then a large one of the other page: the large one's part");
     for (uint64_t r = 0; r < 64; r++) memory_rb_waited((100 + 2 * r) * P, 64);   // (64 more ranges: the first is let go)
     check(!memory_rb_waited_range(1 * P + 100, 8), "the oldest range let go");
     check(memory_in_place_writer_part(1 * P, 64, 14) == 0, "with its pages");

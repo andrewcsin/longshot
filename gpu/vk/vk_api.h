@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 29
+#define MKWVK_API_VERSION 30
 enum { HOS_OPT_CHEAT_HEARTS = 32, HOS_OPT_CHEAT_FLIGHT, HOS_OPT_CHEAT_ACTION, HOS_OPT_CHEAT_CAMERA, HOS_OPT_CHEAT_SPEED };
 /* (longshot) the Gameplay tab's Text size (host/oot_text_size.c): 0 the game's, 1 110%, 2 125%, 3 150%, 4 175% */
 enum { HOS_OPT_TEXT_SIZE = 10 };
@@ -137,6 +137,11 @@ enum { HOS_TEXT_OFF, HOS_TEXT_ON, HOS_TEXT_PASTE };
 enum { HOS_COOP_STATE_OFF, HOS_COOP_STATE_LEFT, HOS_COOP_STATE_CONNECTING, HOS_COOP_STATE_JOINED, HOS_COOP_STATE_RECONNECTING };
 enum { HOS_COOP_MEMBERS = 8 };
 enum { HOS_COOP_RULE_CATEGORIES = 7, HOS_COOP_FEATURES = 64 };
+/* (version 30) a member's path, the word the tab shows beside an accepted member while Direct connections is not Off: none (not
+   accepted, no path layer, the member is yourself), relay (what its messages go through), direct (a direct path was found and
+   proven), checking (a path is being looked for, or one that went quiet is being checked). host/coop_menu.c maps the path layer's
+   states to these */
+enum { HOS_COOP_PATH_NONE, HOS_COOP_PATH_RELAY, HOS_COOP_PATH_DIRECT, HOS_COOP_PATH_CHECKING };
 typedef struct MkwVkCoopMember {
     int32_t id;   /* 1 to 8 */
     uint8_t self, maker, away, accepted;
@@ -144,6 +149,7 @@ typedef struct MkwVkCoopMember {
     int32_t place; /* 0 unknown/stale/private, -1 other area, positive: existing destination index + 1 */
     uint16_t health_q, max_health_q; /* max=0 unknown/stale/private, never interpreted as zero health */
     uint8_t pos_incompatible; /* authenticated peer positions use another payload version */
+    uint8_t path;             /* (version 30) HOS_COOP_PATH_* */
 } MkwVkCoopMember;
 typedef struct MkwVkCoopView {
     uint32_t version;
@@ -180,7 +186,10 @@ typedef struct MkwVkCoopView {
 enum { HOS_COOP_CMD_MAKE = 1, HOS_COOP_CMD_JOIN, HOS_COOP_CMD_LEAVE, HOS_COOP_CMD_ACCEPT, HOS_COOP_CMD_NAME, HOS_COOP_CMD_SERVER,
        HOS_COOP_CMD_REMOVE, HOS_COOP_CMD_RESET_POOLS, HOS_COOP_CMD_RULES_CHANGED, HOS_COOP_CMD_TEMP_SAVE = 10,
        HOS_COOP_CMD_GO_FRIEND = 11, HOS_COOP_CMD_DUEL_READY = 12, HOS_COOP_CMD_PRESENCE_ACCEPT = 13,
-       HOS_COOP_CMD_KIT_ACCEPT = 14 };
+       HOS_COOP_CMD_KIT_ACCEPT = 14,
+       /* (version 30) Direct connections: number 0 off, 1 probe, 2 on (host/coop.h's coop_set_direct_mode); 1 when the session
+          follows, 0 when it cannot (a number that is no mode, or HOS_COOP_DIRECT in the environment holds the setting) */
+       HOS_COOP_CMD_DIRECT = 15 };
 
 /* (version 24) compiled feature-rule metadata, indexed in registry order. Strings belong to the host's immutable
    registry for its lifetime. name NULL/empty: no menu row; help NULL: generic rule help. The menu renders at most

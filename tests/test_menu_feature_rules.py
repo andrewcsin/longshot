@@ -42,7 +42,7 @@ static void seed_file() {
     if (!f) std::abort();
     // Row-less and unknown lines deliberately have formatting/value text a menu must not normalize.
     std::fputs("options_version=3\nmenu_shortcut=0\nultrawide=0\n"
-               "coop_labels=2\ncoop_amount_fixture=19\ncoop_switch_fixture=0\ncoop_added_fixture=-5\n"
+               "coop_labels=2\ncoop_amount_fixture=19\ncoop_switch_fixture=0\ncoop_added_fixture=-5\ncoop_direct=probe\n"
                "coop_legacy_fixture=  +009  \ncoop_future_fixture=009 keep me\n", f);
     std::fclose(f);
 }
@@ -88,7 +88,9 @@ int main(int argc, char** argv) {
     startup_read();
     CHECK(opts.menu_shortcut == 2 && opts.ultrawide == 1);   // the real version-3 startup migrations ran
     CHECK(opts.coop_labels == 2); // local tab value loads by its named key, not the row's display name
+    CHECK(opts.coop_direct == 1);   // the Direct connections row reads the words host/coop.c reads: coop_direct=probe
     opts.coop_labels = 0;
+    opts.coop_direct = 2;
     if (NAMED_REGISTRY) {
         CHECK(coop_feature_rows[0].value == 19 && coop_feature_rows[1].value == 0 && coop_feature_rows[2].value == -5);
         coop_feature_rows[0].value = 23;
@@ -96,6 +98,7 @@ int main(int argc, char** argv) {
     save();
     CHECK(has("coop_legacy_fixture=  +009  \n") && has("coop_future_fixture=009 keep me\n"));
     CHECK(has("coop_labels=0\n") && occurrences("coop_labels") == 1);
+    CHECK(has("coop_direct=on\n") && occurrences("coop_direct") == 1);   // written as a word, once: the line the file had is the menu's
     CHECK(has(NAMED_REGISTRY ? "coop_amount_fixture=23\n" : "coop_amount_fixture=19\n"));
     CHECK(occurrences("coop_amount_fixture") == 1 && occurrences("coop_switch_fixture") == 1 &&
           occurrences("coop_added_fixture") == 1 && occurrences("coop_legacy_fixture") == 1 && occurrences("coop_future_fixture") == 1);
@@ -111,6 +114,7 @@ int main(int argc, char** argv) {
     save();
     CHECK(opts.menu_shortcut == 2 && opts.ultrawide == 1);
     CHECK(opts.coop_labels == 2 && has("coop_labels=2\n") && occurrences("coop_labels") == 1);
+    CHECK(opts.coop_direct == 1 && has("coop_direct=probe\n") && occurrences("coop_direct") == 1);
     CHECK(has("coop_amount_fixture=19\n") && has("coop_switch_fixture=0\n") && has("coop_added_fixture=-5\n"));
     CHECK(has("coop_legacy_fixture=  +009  \n") && has("coop_future_fixture=009 keep me\n"));
     CHECK(occurrences("coop_amount_fixture") == 1 && occurrences("coop_switch_fixture") == 1 &&

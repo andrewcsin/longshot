@@ -25,13 +25,15 @@ def main():
         for backend in ["vk_fsr3.cpp", "vk_fsr3fi.cpp"]:
             source = (ROOT / "gpu/vk" / backend).read_text(encoding="utf-8")
             image = block(source, "struct Image {") + ";"
-            state = "std::vector<std::pair<uint64_t,Image>> dead;" if backend == "vk_fsr3fi.cpp" else "struct {std::vector<std::pair<uint64_t,Image>> dead;} g;"
+            if "retire_later::Held<Image> dead;" not in source:
+                raise SystemExit(backend + " no longer keeps its retired images in retire_later::Held<Image>")
+            state = "retire_later::Held<Image> dead;" if backend == "vk_fsr3fi.cpp" else "struct {retire_later::Held<Image> dead;} g;"
             actual = "\n".join(block(source, marker) for marker in ["void destroy_now(", "void drop_image(", "void free_dead("])
             code = fixture.replace("// PRODUCTION", shared + "\n" + image + "\n" + state + "\n" + actual)
             cpp = Path(tmp) / (backend + ".cpp")
             exe = Path(tmp) / (backend + (".exe" if os.name == "nt" else ".test"))
             cpp.write_text(code, encoding="utf-8")
-            subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers", "-I" + args.headers, str(cpp), "-o", str(exe)], check=True)
+            subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers", "-I" + args.headers, "-I" + str(ROOT / "gpu/vk"), str(cpp), "-o", str(exe)], check=True)
             for case in ["pending", "resumed", "post-present", "batch", "completed", "several", "out-of-order", "empty", "no-timeline", "overflow", "queue-serial", "queue-batch", "queue-parallel", "queue-post-present"]:
                 subprocess.run([str(exe), case], check=True)
                 print(backend, case, "passed", flush=True)

@@ -19,6 +19,7 @@
 #include <utility>
 
 #include "vk_fsr3fi.h"
+#include "retire_later.h"
 #include "vk_menu.h"    // (the Frame generation row)
 #include "vk_gprof.h"   // (RX_VK_PASS_TIMING: a span per pass, so the report names them)
 #include "vk_texture.h"
@@ -374,7 +375,7 @@ void memory_barrier(VkCommandBuffer cmd, VkPipelineStageFlags2 src_stage, VkAcce
 }
 
 // Images of an earlier size, released only after their GPU uses complete.
-std::vector<std::pair<uint64_t, Image>> dead;
+retire_later::Held<Image> dead;
 
 void destroy_now(Image& t) {
     for (VkImageView v : t.levels) vkDestroyImageView(dev.device, v, nullptr);
@@ -385,22 +386,11 @@ void destroy_now(Image& t) {
 
 /// Retain every view and its image until a later submission covers the old recordings.
 void drop_image(Image& t) {
-    if (t.image) dead.push_back({vk_retirement_value(), std::move(t)});
+    if (t.image) dead.hold(vk_retirement_value(), std::move(t));
     t = Image{};
 }
 
-void free_dead() {
-    const uint64_t now = vk_timeline_completed();
-    for (size_t i = 0; i < dead.size();) {
-        if (dead[i].first && now >= dead[i].first) {
-            destroy_now(dead[i].second);
-            dead[i] = std::move(dead.back());
-            dead.pop_back();
-        } else {
-            i++;
-        }
-    }
-}
+void free_dead() { dead.free_reached(vk_timeline_completed(), destroy_now); }
 
 /// One of the SDK's internal images: storage and sampled, GENERAL throughout, with a view per level
 /// when it has more than one (both pyramids bind their levels separately while the passes that read

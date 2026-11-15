@@ -19,6 +19,7 @@
 
 #include "vk_fsr3.h"
 #include "vk_fsr3_inputs.h"
+#include "retire_later.h"
 #include "vk_draw.h"      // (descriptors_disturbed)
 #include "vk_gprof.h"     // (RX_VK_PASS_TIMING: a span per pass, so the report names them)
 #include "vk_menu.h"
@@ -198,7 +199,7 @@ struct State {
     bool first_evaluation = true;   ///< the images are new: their first layout, cleared
     bool lut_uploaded = false;
     // Images of an earlier size, released only after their GPU uses complete.
-    std::vector<std::pair<uint64_t, Image>> dead;
+    retire_later::Held<Image> dead;
 };
 
 State g;
@@ -212,22 +213,11 @@ void destroy_now(Image& t) {
 
 /// Retain every view and its image until a later submission covers the old recordings.
 void drop_image(Image& t) {
-    if (t.image) g.dead.push_back({vk_retirement_value(), std::move(t)});
+    if (t.image) g.dead.hold(vk_retirement_value(), std::move(t));
     t = Image{};
 }
 
-void free_dead() {
-    const uint64_t now = vk_timeline_completed();
-    for (size_t i = 0; i < g.dead.size();) {
-        if (g.dead[i].first && now >= g.dead[i].first) {
-            destroy_now(g.dead[i].second);
-            g.dead[i] = std::move(g.dead.back());
-            g.dead.pop_back();
-        } else {
-            i++;
-        }
-    }
-}
+void free_dead() { g.dead.free_reached(vk_timeline_completed(), destroy_now); }
 
 /// One of the SDK's internal images: storage and sampled, GENERAL throughout, with a view per level when it has more than
 /// one (the pyramids bind their levels separately).

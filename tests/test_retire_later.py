@@ -70,6 +70,13 @@ def main():
             defines = ["-DHOLDER_SOURCE", "-DFREE_ARGS(x)=" + ("x" if has_all else "")] + (["-DHAS_ALL"] if has_all else [])
             compile_and_run(args.cxx, tmp, name, code, defines)
 
+        for name in ("vk_fsr3.cpp", "vk_fsr3fi.cpp"):
+            source = (VK / name).read_text(encoding="utf-8")
+            for needle in ("free_reached(vk_timeline_completed(), destroy_now)",
+                           "hold(vk_retirement_value(), std::move(t))"):
+                if needle not in source:
+                    raise SystemExit(name + " no longer has: " + needle)
+
 
 if __name__ == "__main__":
     main()

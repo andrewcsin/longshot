@@ -40,6 +40,7 @@ PREFIX = r'''#include <vulkan/vulkan.h>
 #include <map>
 #include <utility>
 #include <vector>
+#include "retire_later.h"
 typedef struct VmaAllocation_T* VmaAllocation;
 static void need(bool ok, const char* why) {
     if (!ok) { std::fprintf(stderr, "FAIL: %s\n", why); std::exit(1); }
@@ -139,7 +140,7 @@ def main():
         exe = Path(tmp) / ("fsr3_release" + (".exe" if os.name == "nt" else ".test"))
         cpp.write_text(code, encoding="utf-8")
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                        "-I" + args.headers, str(cpp), "-o", str(exe)], check=True)
+                        "-I" + args.headers, "-I" + str(ROOT / "gpu/vk"), str(cpp), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 
 

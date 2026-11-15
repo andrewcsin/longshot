@@ -5923,8 +5923,8 @@ void note_direct_write(Pool& p, uint64_t off, uint64_t size) {   // (pools_mu he
 
 /// (longshot, Widen8: widen8.h) A read binding of guest range [gpu, gpu + size) only where an imported pool already holds all of it and a
 /// draw's binding of it would be the pool itself (no mirror in use for it), the binding gpu_buffer_bind makes: nothing is imported,
-/// made, synced or waited for, so it may be asked for ahead of the operation's admission. *to_end: the pool buffer's bytes from the
-/// offset to its end. Empty: none such (a virtual pool's address, a range no one import holds, a mirror, a parallel replay)
+/// made, synced or waited for (widen8_before_draw: an indirect draw's extent to its buffer's end). *to_end: the pool buffer's bytes from
+/// the offset to its end. Empty: none such (a virtual pool's address, a range no one import holds, a mirror, a parallel replay)
 BufferRef gpu_buffer_bind_imported(uint64_t gpu, uint64_t size, uint64_t* to_end) {
     if (to_end) *to_end = 0;
     if (!size || gpu >= (1ull << 40) || size > UINT64_MAX - gpu || par_active.load(std::memory_order_relaxed)) return {};

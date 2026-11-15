@@ -353,7 +353,7 @@ def main():
                  "vkCmdCopyBuffer(upload_command_buffer(), p->buffer, p->mirror, (uint32_t)parts.size(), parts.data());",
                  "vkCmdCopyBuffer(up, p.buffer, p.mirror, (uint32_t)fill.size(), fill.data());",
                  "return {p->buffer, guest - p->lo, size, p->address + (guest - p->lo)};",
-                 "return {p.buffer, gpu - p.lo, size, 0};"):   # (Widen8's gpu_buffer_bind_imported, a draw's index range ahead)
+                 "return {p.buffer, gpu - p.lo, size, 0};"):   # (Widen8's gpu_buffer_bind_imported, an indirect draw's index extent)
         at = 0
         while (at := memory_src.find(site, at)) >= 0:
             assert "note_in_place_read(" in memory_src[max(0, at - 200):at], \
@@ -361,7 +361,7 @@ def main():
             at += 1
             noted += 1
     # (10: a sparse mirror's binding of a block with no memory, its first fill of the blocks with memory, and sparse_grow's fill;
-    # Widen8's binding of a draw's index range ahead)
+    # Widen8's binding of an indirect draw's index extent, widened at the draw)
     assert noted == 10, "the reads of guest memory in place have changed (%d found): look at each again" % noted
     import re
     sources = re.findall(r"vkCmdCopyBuffer\([^,]+, (?:p|pp)(?:->|\.)buffer, [^,]+", memory_src)

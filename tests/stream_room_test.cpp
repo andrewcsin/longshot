@@ -39,6 +39,7 @@
 #include "count_draws.h"
 #include "drawid_direct.h"
 #include "fan_indirect.h"
+#include "flat_map.h"
 #include "mesh_batch.h"
 #include "perf_lines.h"
 #include "provoking.h"
@@ -106,8 +107,13 @@ size_t logged(const char* part) {
 std::map<VkBuffer, std::vector<uint8_t>> bufs;
 uintptr_t serial = 0x10000;
 bool fail_buffer = false;
+bool grow_off = false;
+uint64_t kStream = 4096;
 bool create_buffer(uint64_t size, VkBufferUsageFlags, bool, VkBuffer& b, VmaAllocation& a, void** mapped, bool = false) {
     if (fail_buffer) return false;
+    // (main's streams always grow: RX_VK_STREAM_GROW_OFF is gone. The fixture still models the no-room arms of the tests below by
+    // refusing a stream's growth when the case asks for a stream that cannot grow, as a system with no buffer would)
+    if (grow_off && size > kStream) return false;
     b = reinterpret_cast<VkBuffer>(++serial), a = reinterpret_cast<VmaAllocation>(++serial);
     std::vector<uint8_t>& bytes = bufs[b];
     bytes.assign((size_t)size, 0xA5);
@@ -116,10 +122,9 @@ bool create_buffer(uint64_t size, VkBufferUsageFlags, bool, VkBuffer& b, VmaAllo
 }
 void destroy_buffer(VkBuffer b, VmaAllocation) { bufs.erase(b); }
 VkBufferUsageFlags stream_usage() { return 0; }
-bool grow_off = false;
 bool stream_grow_off() { return grow_off; }
-uint64_t kStream = 4096;
 std::atomic<uint64_t> stream_peak{0}, stream_extra{0}, stream_grown{0};
+struct SimTurfSample { uint64_t addr, frame; bool pool; };
 @RECORDING_RES@;
 std::deque<RecordingRes> res;
 thread_local RecordingRes* cur = nullptr;
@@ -221,12 +226,14 @@ Pass& pass() { static Pass p; return p; }
 struct OccGuard {
     void issue() {}
 };
-struct {
-    bool on = false;
-} last_ib;
-struct {
-    VkBool32 restart = VK_FALSE;
-} last_dyn;
+struct {   // (CmdBound: what the command buffer has bound; draw() reads cb.dyn.restart and clears cb.ib.on for a gathered index)
+    struct {
+        bool on = false;
+    } ib;
+    struct {
+        VkBool32 restart = VK_FALSE;
+    } dyn;
+} cb;
 struct W8Bind {
     VkBuffer buffer = VK_NULL_HANDLE;
     uint64_t offset = 0;
@@ -253,7 +260,7 @@ int skipped = 0;
 
 // ---- the replay around draw(): recordings in slots, the pass, the batch, the admission's handoff, the descriptors' uploads ----
 struct Cfg {
-    bool mesh_batch = true, look_ahead = false, grow = true, handoff = false;
+    bool mesh_batch = true, grow = true, handoff = false;
     uint64_t stream = 2u << 20;
 };
 Cfg cfg;
@@ -495,10 +502,9 @@ void fallback() {
     }
     mark(mesh_batch_cmd(rec_cmd));
 }
-/// A restart-off 8-bit draw (Widen8, index8_raw): its pass ends for its widening at the draw unless the look ahead widened it before
-/// the pass; a batch's pass never has ranges ahead (the scan stops at a mesh draw), so it ends a batch either way
+/// A restart-off 8-bit draw (Widen8, index8_raw): its pass ends for its widening at the draw (a batch's pass too)
 void restart_off_8bit() {
-    if (mesh_bp().st.open || !cfg.look_ahead) end_pass();
+    end_pass();
     mark(rec_cmd);
 }
 
@@ -567,7 +573,7 @@ void compare(const std::string& name) {
 }
 std::string cfg_name(const Cfg& c) {
     char b[160];
-    snprintf(b, sizeof b, "mesh batch %s, look ahead %s, growth %s, %llu KB stream%s", c.mesh_batch ? "on" : "off", c.look_ahead ? "on" : "off",
+    snprintf(b, sizeof b, "mesh batch %s, growth %s, %llu KB stream%s", c.mesh_batch ? "on" : "off",
              c.grow ? "on" : "off (RX_VK_STREAM_GROW_OFF)", (unsigned long long)(c.stream >> 10), c.handoff ? ", handoffs" : "");
     return b;
 }
@@ -579,9 +585,9 @@ void report(const std::string& name) {
 
 // ---- the cases ----
 void case_matrix() {   // (every switch: no draw left out; lists wherever the stream can hold them)
-    for (int m = 0; m < 32; m++) {
+    for (int m = 0; m < 16; m++) {
         Cfg c;
-        c.mesh_batch = m & 1, c.look_ahead = m & 2, c.grow = !(m & 4), c.stream = m & 8 ? 4096 : 2u << 20, c.handoff = m & 16;
+        c.mesh_batch = m & 1, c.grow = !(m & 2), c.stream = m & 4 ? 4096 : 2u << 20, c.handoff = m & 8;
         reset(c);
         if (c.stream == 4096) upload_bytes = 1280;   // (a 4 KB stream fills within a frame: its growth, or with it off its limit)
         for (int f = 0; f < 60; f++) frame(f);
@@ -615,7 +621,9 @@ void case_handoff_no_room(bool memory) {   // (a handoff after the decision: the
     Cfg c;
     c.mesh_batch = true, c.grow = memory, c.stream = 4096;
     reset(c);
+    grow_off = false;   // (the 64 KB stream slot 0 kept from an earlier recording: the case's setup, not a growth of this frame)
     if (!stream_insert(res[0], 1, 64u << 10)) std::abort();   // (slot 0 keeps a 64 KB stream an earlier recording grew into)
+    grow_off = !c.grow;
     begin_recording();   // (slot 0: the decision finds room in that stream)
     upload_bytes = 0;
     fallback();

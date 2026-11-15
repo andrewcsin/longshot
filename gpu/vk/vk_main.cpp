@@ -1211,18 +1211,12 @@ bool create_device() {
         vkGetPhysicalDeviceProperties2(dev.physical, &p2);
         dev.max_vertex_divisor = vp.maxVertexAttribDivisor;
     }
-    // (longshot, vk_vendor.h widen8 and index8_raw: widen8.h) a pass's 8-bit indices widened by LS before it, and restart-off 8-bit
-    // draws given NVN's 0xFF (vertex 255), on MoltenVK's driver, through push descriptors (as the quad and count rewrites)
-    dev.widen8 = dev.policy.widen8 && dev.push_descriptor;
+    // (longshot, device_policy.h index8_raw: widen8.h) restart-off 8-bit draws given NVN's 0xFF (vertex 255), on MoltenVK's driver, through
+    // push descriptors (as the quad and count rewrites)
     dev.index8_raw = dev.policy.index8_raw && dev.push_descriptor;
-    if (dev.policy.widen8)
-        logf("vk: 8-bit indices: a pass's widened to 16 bits by LS on the GPU before it begins, its draws bound with those (MoltenVK "
-             "otherwise ends the Metal pass at each 8-bit indexed draw to widen them; RX_VK_WIDEN8=0: as before): %s",
-             dev.widen8 ? "yes" : "no, no push descriptors");
     if (dev.policy.index8_raw)
         logf("vk: 8-bit indices with primitive restart off: 0xFF drawn as vertex 255 (NVN's), the draws bound with indices widened "
-             "zero-extended by LS, before their pass or at the draw (MoltenVK's own widening makes it 0xFFFF, a restart; "
-             "RX_VK_INDEX8_RAW=0: as before): %s",
+             "zero-extended by LS at the draw (MoltenVK's own widening makes it 0xFFFF, a restart; RX_VK_INDEX8_RAW=0: as before): %s",
              dev.index8_raw ? "yes" : "no, no push descriptors");
     return true;
 }

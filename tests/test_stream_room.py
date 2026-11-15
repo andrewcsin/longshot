@@ -9,9 +9,9 @@ own command buffer. Runs tests/stream_room_test.cpp, cut out of gpu/vk/vk_draw.c
 records_into_recording, ProvokingFirst's tally, list, room and write, DrawIdDirect's record, and from draw(): the list's decision, what
 follows its admission, the direct quads and the binds) on a model of the replay and of the GPU:
 
-- matrix: run #36's frame 60 times under each of 32 switch sets (MeshBatch on and off, Widen8's look ahead on and off, the stream
-  growing or RX_VK_STREAM_GROW_OFF, a 2 MB or a 4 KB first stream, admission handoffs or none). Every draw the GPU draws once, in the
-  game's order, with NVN's provoking vertex wherever the stream can hold the list; none left out;
+- matrix: run #36's frame 60 times under each of 16 switch sets (MeshBatch on and off, the stream growing or RX_VK_STREAM_GROW_OFF, a
+  2 MB or a 4 KB first stream, admission handoffs or none). Every draw the GPU draws once, in the game's order, with NVN's provoking
+  vertex wherever the stream can hold the list; none left out;
 - full-between: RX_VK_STREAM_GROW_OFF, room at the decision and the draw's own uploads filling the stream before its draw;
 - handoff-no-room, no-memory: an admission handoff after the decision, into a recording whose stream cannot hold the list (growth off,
   or the system making no buffer): drawn as it was, logged and counted;

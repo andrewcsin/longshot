@@ -34,8 +34,8 @@ def main():
     if "p->gpu_written = true;" not in bind[bind.rindex("if (written) {"):]:
         raise SystemExit("gpu_buffer_bind does not mark a pool the GPU writes through its mirror: after a save reload its mirror "
                          "goes and comes back without what the GPU made of it (cyan in play and over the Start menu)")
-    lookup = body(mem, "Pool* pool_lookup(uint64_t guest, uint64_t size) {")
-    took_in = lookup[lookup.index("for (uint64_t k : overlapped) {   // (the pools it took in)"):]
+    lookup = body(mem, "std::map<uint64_t, Pool>::iterator import_planned(")   # (pool_lookup's and memory_admit's imports)
+    took_in = lookup[lookup.index("for (uint64_t k : pl.overlapped) {   // (the pools it took in)"):]
     merged = took_in[:took_in.index("imported_add(std::move(p))")]   # (where the new pool goes into the table)
     if "p.gpu_only |= o->second.gpu_only" not in merged or "p.gpu_written |= o->second.gpu_written" not in merged:
         raise SystemExit("a pool that takes others in does not keep their gpu_only and gpu_written marks")

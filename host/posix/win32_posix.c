@@ -1946,6 +1946,10 @@ static pthread_once_t darwin_audio_once = PTHREAD_ONCE_INIT;
 static void darwin_audio_resolve(void) {
     /* Strict two-level dylib links have no unresolved weak SDL import. The executable alone owns SDL/audio. */
     darwin_audio_open = (WaveAudioOpenFn)dlsym(RTLD_MAIN_ONLY, "hos_posix_audio_open");
+    /* (once, as the lookup: every waveOutOpen after it fails the same way, and says nothing more) */
+    if (!darwin_audio_open)
+        fprintf(stderr, "[win32] waveOutOpen: the executable provides no hos_posix_audio_open (host/hos_sdl.c, looked up "
+                        "with RTLD_MAIN_ONLY): no sound\n");
 }
 #else
 int hos_sdl_audio_open(int freq, int channels, int s16, void (*pull)(void *user, uint8_t *out, int len), void *user)

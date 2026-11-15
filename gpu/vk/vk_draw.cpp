@@ -6137,6 +6137,7 @@ void draw_index8_report(const char* when) {
          when, (long long)direct, dev.index8_size ? "with their own size" : "to their pool's end", t.direct_bytes.load() / 1024.0,
          (long long)indirect, known ? (double)t.rest_bytes.load() / known / 1048576.0 : 0.0, t.rest_max.load() / 1048576.0,
          (long long)known);
+}
 /// (FanKey) Only on MoltenVK: the census's line, totals so far. Log-only
 void draw_fan_census_report(const char* when) {
     if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return;

@@ -499,9 +499,15 @@ def main():
                            ("void gpu_write(VkCommandBuffer", True), ("bool gpu_fill(", False)):
         if always or marker in replay:
             code.append(block(replay, marker))
+    # (payload copies a payload shorter than its type through payload_short since main's #231: cut out with it, where the
+    # source has it)
+    payload = "template <class T>\n" + block(replay, "T payload(const uint8_t* a, uint32_t bytes)")
+    short = "[[gnu::noinline, gnu::cold]] void payload_short("
+    if short in replay:
+        payload = block(replay, short) + "\n" + payload
     source = (PREFIX.replace("@@NVN@@", clear[0]).replace("@@BUFFERREF@@", block(internal, "struct BufferRef {")) +
               "\n".join(code) +
-              SUFFIX.replace("@@PAYLOAD@@", "template <class T>\n" + block(replay, "T payload(const uint8_t* a, uint32_t bytes)"))
+              SUFFIX.replace("@@PAYLOAD@@", payload)
                     .replace("@@CLEAR@@", block(replay, "case NOP_CLEAR_BUF: {")))
     with tempfile.TemporaryDirectory(prefix="replay-write-order-") as tmp:
         cpp, exe = Path(tmp) / "t.cpp", Path(tmp) / ("t.exe" if os.name == "nt" else "t")

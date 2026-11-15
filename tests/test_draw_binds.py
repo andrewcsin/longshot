@@ -36,8 +36,9 @@ def main():
     if "gpu_bind_stamp() == vstamp" not in draw:
         raise SystemExit("a vertex set is remembered across a mirror")
     # (the direct quads', the indirect quads' (IndirectQuads), the indirect and the direct draws'; and ProvokingFirst's two on a device
-    # without provokingVertexLast: a converted draw's list in the stream, the mesh fallback's rotation list)
-    if draw.count("bind_index(") != 6:
+    # without provokingVertexLast: a converted draw's list in the stream, the mesh fallback's rotation list; and Widen8's two on MoltenVK:
+    # the indirect and the direct draws' 16-bit ranges widened before their pass, tests/test_widen8.py)
+    if draw.count("bind_index(") != 8:
         raise SystemExit("an indexed draw binds its index buffer on its own")
     bound = block(source, "void bind_index(")
     if bound.index("index_bind_same(") > bound.index("vkCmdBindIndexBuffer("):

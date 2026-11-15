@@ -1,8 +1,13 @@
-// (longshot, ProvokingFirst) gpu/vk/provoking.h on the CPU: tests/test_provoking_first.py builds and runs it. No GPU.
+// (longshot, ProvokingFirst) gpu/vk/provoking.h on the CPU, and with FanKey's key (fan_key.h and vk_draw.cpp's cuts) the pipeline a
+// converted draw is drawn with: tests/test_provoking_first.py builds and runs it. No GPU.
 #include "provoking.h"
+#include "fan_key.h"
+
+#include <vulkan/vulkan_core.h>
 
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <vector>
 
 static long checks = 0, failures = 0;
@@ -180,11 +185,70 @@ static void fallback() {
     for (uint32_t j = 0; j < got.size(); j++) CHECK(got[j] == rotation(j));
 }
 
+// ---- (with FanKey, fan_key.h) the pipeline a converted draw is drawn with. MoltenVK 1.4.2 converts every draw on a pipeline built
+// as a fan as a fan, and draws the others by the topology set per draw; LS builds a key's pipeline with the topology of the first draw
+// that asks for that key. Cut from vk_draw.cpp by tests/test_provoking_first.py: topology_class, pipeline_class (FanKey's key class),
+// and draw()'s topology for a draw provoking_list decided on (drawn_topology)
+struct {
+    VkDriverId driver_id;
+} dev;
+/* CUT_COMPOSE */
+
+/// One draw of a program depending on the provoking vertex: the game's topology, and whether provoking_list made its list (a direct
+/// draw; an indirect one, or one whose list was not made, is drawn as it was)
+struct Drawn {
+    VkPrimitiveTopology game;
+    bool made;
+};
+static void compose() {
+    const Drawn kinds[] = {
+        {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, true},   {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, false},
+        {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, true},  {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false},
+        {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, true}, {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, false},
+        {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY, true}, {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY, true},
+    };
+    constexpr int K = sizeof kinds / sizeof kinds[0];
+    long converted_fans = 0, raw_fans = 0, wrong_before = 0;
+    for (const VkDriverId driver : {VK_DRIVER_ID_MOLTENVK, VK_DRIVER_ID_NVIDIA_PROPRIETARY}) {
+        dev.driver_id = driver;
+        const bool moltenvk = driver == VK_DRIVER_ID_MOLTENVK;
+        // every ordered sequence of one to three draws of one program and state, keyed by LS's key class (pipeline_class) and, to
+        // show what it keeps apart, by the class alone (topology_class, the key before FanKey)
+        for (int len = 1, total = K; len <= 3; len++, total *= K)
+            for (int code = 0; code < total; code++)
+                for (int before = 0; before < 2; before++) {
+                    std::map<int, VkPrimitiveTopology> built;   // (key class -> the topology its pipeline was built with)
+                    for (int i = 0, c = code; i < len; i++, c /= K) {
+                        const Drawn& k = kinds[c % K];
+                        const VkPrimitiveTopology topo = drawn_topology(k.game, k.made);
+                        CHECK(topo == (k.made ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST : k.game));   // (the list's own, set per draw)
+                        const int key = before ? topology_class(topo) : pipeline_class(topo);
+                        if (!moltenvk) CHECK(pipeline_class(topo) == topology_class(topo));   // (every other driver: the class, as before)
+                        const bool static_fan = built.emplace(key, topo).first->second == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+                        const bool drawn_fan = topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+                        const fan_key::Drawn got = moltenvk ? fan_key::moltenvk_draws(static_fan, drawn_fan) : fan_key::kAsAsked;
+                        if (before) {
+                            wrong_before += got != fan_key::kAsAsked;
+                            continue;
+                        }
+                        CHECK(got == fan_key::kAsAsked);
+                        if (moltenvk && k.made) CHECK(!static_fan);   // (a converted draw: a pipeline built as a list or strip)
+                        if (moltenvk && drawn_fan) CHECK(static_fan);   // (a fan drawn as it was: one built as a fan)
+                        converted_fans += moltenvk && k.made && k.game == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+                        raw_fans += moltenvk && drawn_fan;
+                    }
+                }
+    }
+    CHECK(converted_fans > 0 && raw_fans > 0);
+    CHECK(wrong_before > 0);   // (the class key alone hands a converted fan a fan's pipeline, or a fan a list's, on MoltenVK)
+}
+
 int main() {
     classes();
     needs();
     lists();
     fallback();
+    compose();
     std::printf("%ld checks, %ld failures\n", checks, failures);
     std::printf(failures ? "FAILED\n" : "ALL PASS\n");
     return failures ? 1 : 0;

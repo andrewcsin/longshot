@@ -6,10 +6,12 @@ LS asks Vulkan for the same with VK_EXT_provoking_vertex; MoltenVK lacks provoki
 there every primitive takes them from its first vertex. On such a device draw() counts the draws whose pipeline depends on it, by
 topology and kind, and the adjacency draws of any program, for the frame statistics (draw_provoking_report).
 
-Runs tests/provoking_first_test.cpp (provoking.h's classes, needs and generic masks on the CPU), then checks the source: the gates
-(a device with provokingVertexLast counts and prints nothing), the counter at every draw site of draw(), the report's wiring, and
-that the SPIR-V back end decorates a fragment input Flat exactly as provoking_need reads it (Info::interpolation Flat, integer
-input types never given to the fragment stage).
+Runs tests/provoking_first_test.cpp (provoking.h's classes, needs, generic masks, lists and rotation on the CPU; and, with FanKey's
+key cut from vk_draw.cpp (topology_class, pipeline_class) and draw()'s topology for a decided list, that on MoltenVK a converted draw
+is drawn with a pipeline built as a list or strip, never as a fan, and a fan drawn as it was with one built as a fan), then checks the
+source: the gates (a device with provokingVertexLast counts and prints nothing), the counter at every draw site of draw(), the list
+decided before the pipeline and written after the admission, the report's wiring, and that the SPIR-V back end decorates a fragment
+input Flat exactly as provoking_need reads it (Info::interpolation Flat, integer input types never given to the fragment stage).
 
 python -I -B tests/test_provoking_first.py --headers <Vulkan-Headers/include> [--cxx c++]
 """
@@ -37,10 +39,27 @@ def first_statement(fn):
     return fn.split("{", 1)[1].lstrip().split("\n", 1)[0]
 
 
+def compose_cut(draw_src):
+    """(with FanKey) topology_class and pipeline_class (the key's class, vk_draw.cpp), and draw()'s topology for a draw provoking_list
+    decided on, as drawn_topology(game topology, made)"""
+    cut = function(draw_src, "int topology_class(VkPrimitiveTopology t) {", "topology_class (vk_draw.cpp)") + \
+        function(draw_src, "int pipeline_class(VkPrimitiveTopology t) {", "pipeline_class (vk_draw.cpp: FanKey's key class)")
+    body = function(draw_src, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {", "draw (vk_draw.cpp)")
+    at = body.index("const ProvokingList pv = provoking_list(")
+    switch = body[body.index("\n", at) + 1:body.index("    PipeEntry* pe;", at)]
+    return cut + ("VkPrimitiveTopology drawn_topology(VkPrimitiveTopology topo, bool made) {\n"
+                  "    const VkPrimitiveTopology game_topo = topo;\n    (void)game_topo;\n"
+                  "    const struct { bool made; } pv{made};\n" + switch + "    return topo;\n}\n")
+
+
 def run_fixture(cxx, headers, source, out):
     exe = out / Path(source).stem
-    cmd = [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(VK), "-I", str(headers), str(ROOT / "tests" / source),
-           "-o", str(exe)]
+    text = (ROOT / "tests" / source).read_text(encoding="utf-8")
+    if text.count("/* CUT_COMPOSE */") != 1:
+        raise SystemExit("%s: no /* CUT_COMPOSE */" % source)
+    cpp = out / source
+    cpp.write_text(text.replace("/* CUT_COMPOSE */", compose_cut((VK / "vk_draw.cpp").read_text(encoding="utf-8"))), encoding="utf-8")
+    cmd = [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(VK), "-I", str(headers), str(cpp), "-o", str(exe)]
     if subprocess.run(cmd).returncode != 0:
         raise SystemExit("%s did not build" % source)
     r = subprocess.run([str(exe)], capture_output=True, text=True)
@@ -111,6 +130,14 @@ def check_source():
     pipe = body.find("pe = graphics_pipeline(plain, s, at, topo, types);")
     if not (0 <= made < switched < pipe) or body.count("provoking_list(") != 1:
         raise SystemExit("draw(): the list is not decided once, its topology given to the pipeline")
+    # (with FanKey) the pipeline chosen with that topology is keyed by pipeline_class: a converted fan by the triangles' class, so its
+    # pipeline is never one MoltenVK builds as a fan (the fixture's compose())
+    key = function(draw_src, "uint64_t pipeline_key(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo) {",
+                   "pipeline_key (vk_draw.cpp)")
+    graphics = function(draw_src, "PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology "
+                                  "topo, const uint8_t color_types[8]) {", "graphics_pipeline (vk_draw.cpp)")
+    if "(uint64_t)pipeline_class(topo) << 8" not in key or "const int topo_c = pipeline_class(topo);" not in graphics:
+        raise SystemExit("the pipeline a converted draw binds is not keyed by pipeline_class (FanKey)")
     branch = body[body.find("} else if (pv.made) {"):body.find("} else if (d.indexed) {", body.find("} else if (pv.made) {"))]
     for want in ("const ProvokingWrite pw = provoking_write(cmd, s, d, game_topo, pv);\n        if (!pw.buffer) SKIP_HERE();",
                  "bind_index(cmd, pw.buffer, pw.at, VK_INDEX_TYPE_UINT32);",

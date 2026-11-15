@@ -476,6 +476,18 @@ void copies() {
                 "BC3 into BC1: encoded as BC3 into the new image, never into the BC1 one");
         for (const Op& o : ops) require(o.kind != 'E' || !o.bc1, "BC3 into BC1: nothing is encoded into a BC1 image");
     }
+    {   // BC1 into BC1: the destination is made BC3 first, in the recording's order, then the source blitted and encoded as BC3
+        fresh();
+        Texture src = texture(8, 64, 32, 3, 2), dst = texture(8, 64, 32, 3, 2);
+        const Snapshot src_was(src), was(dst);
+        require(texture_copy_into_bc(the_cmd, &src, 0, 0, 0, 0, &dst, 0, 1, 0, 0, 64, 32, 1), "BC1 into BC1 is done");
+        check_converted(dst, was, VK_FORMAT_BC3_UNORM_BLOCK, 0);
+        const size_t n = ops.size();
+        require(ops[n - 2].kind == 'B' && ops[n - 2].image == src.image && ops[n - 1].kind == 'E' && ops[n - 1].image == dst.image &&
+                !ops[n - 1].bc1, "BC1 into BC1: the source blitted, encoded as BC3 into the new image");
+        require(src.image == src_was.image && src.bc1 && src.format == VK_FORMAT_BC1_RGB_UNORM_BLOCK, "BC1 into BC1: the source stays BC1");
+        for (const Op& o : ops) require(o.kind != 'E' || !o.bc1, "BC1 into BC1: nothing is encoded into a BC1 image");
+    }
     {   // decoded ASTC (RGBA8, which may hold alpha) into BC1: the same, with a copy
         fresh();
         Texture src = texture(0, 64, 32, 1, 1), dst = texture(8, 64, 32, 1, 1, false);
@@ -494,7 +506,6 @@ void copies() {
         };
         fresh();
         Texture rgba = texture(0), bc1_a = texture(8), bc1_b = texture(8), bc3_a = texture(16), bc3_b = texture(16);
-        left_out(bc1_a, bc1_b, 0, "BC1 into BC1 is not this function's: one format is copied block for block (vk_xfer.cpp)");
         left_out(bc3_a, bc3_b, 0, "BC3 into BC3 is not this function's either");
         left_out(rgba, bc1_a, 2, "a copy to a corner that is not a block's is left out, the BC1 destination not converted");
         no_blit_src = true;

@@ -86,7 +86,7 @@ def check_source(tex, xfer, draw):
     # Two textures kept as BC that are not of one format go to texture_copy_into_bc, not to the block-for-block copy
     copy = block(xfer, "void copy_t2t(")
     in_order(copy, "vk_xfer.cpp copy_t2t()",
-             "if (s.tex->bc != d.tex->bc || (s.tex->bc && (!same_size || s.tex->format != d.tex->format))) {",
+             "if (s.tex->bc != d.tex->bc || d.tex->bc1 || (s.tex->bc && (!same_size || s.tex->format != d.tex->format))) {",
              "if (d.tex->bc && same_size) {", "done = texture_copy_into_bc(cmd, s.tex,")
 
 

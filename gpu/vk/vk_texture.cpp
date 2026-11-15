@@ -3612,8 +3612,9 @@ bool texture_copy_into_bc(VkCommandBuffer cmd, Texture* src, uint32_t src_level,
     // (longshot, RX_VK_ASTC_BC1) from a texture kept as BC too, when the two are not of one format (BC1 and BC3: vk_xfer.cpp
     // copies two of one format block for block, and that copy cannot cross block sizes): its texels are decompressed into the
     // scratch by a blit, below. Not from a resized one (longshot-amd: its texels are not the game's), nor where this GPU does
-    // not blit from its format
-    if (src->bc && (src->format == dst->format || src->bc_resized ||
+    // not blit from its format. Into one kept as BC1 from another (vk_xfer.cpp sends every copy into BC1 here): the destination is
+    // made BC3 below, so the two are not of one format by then
+    if (src->bc && ((src->format == dst->format && !dst->bc1) || src->bc_resized ||
                     !(format_props(src->format).optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT)))
         return false;
     // (longshot-amd) into a resized BC3 image only whole levels, resized as their upload is

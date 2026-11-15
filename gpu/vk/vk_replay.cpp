@@ -4156,7 +4156,7 @@ void log_frame_stats() {
 /// different places and logged at their own rates, side by side: the runtime's (the guest heap, its regions, the process's
 /// memory: MkwVkHost.host_counters), the video memory and the system heap the driver allows, the texture cache, the
 /// mirrors and the bytes synced and written back so far, the draws, the pipelines and the program cache's hits so far. To
-/// HOS_COUNTERS_FILE, else longshot_counters.jsonl beside the game; its first line names the format and the build
+/// HOS_COUNTERS_FILE, else longshot_counters.jsonl in the game folder's logs/; its first line names the format and the build
 /// (scripts/counters.py reads it: a table, two points' difference, what only grew). Called at each present, on the replay
 /// thread, whose counters the texture cache's are; unset, nothing is read or written
 void counters_tick(int64_t now_ns) {
@@ -4170,10 +4170,7 @@ void counters_tick(int64_t now_ns) {
         if (const char* f = getenv("HOS_COUNTERS_FILE"); f && *f) {
             path = f;
         } else {
-            char exe[MAX_PATH];
-            const DWORD n = game_module_path(exe, MAX_PATH);
-            const std::string dir(exe, n);
-            path = dir.substr(0, dir.find_last_of("\\/") + 1) + "longshot_counters.jsonl";
+            path = log_path("longshot_counters.jsonl");   // (the game folder's logs/, with the run's other traces: vk_paths.h)
         }
         FILE* f = fopen(path.c_str(), "w");
         if (f) fprintf(f, "{\"counters\":1,\"version\":\"%s\",\"every_s\":%g}\n", build_version(), every);

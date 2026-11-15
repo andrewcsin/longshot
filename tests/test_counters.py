@@ -43,9 +43,7 @@ TICK = r"""
 #include <cstdlib>
 #include <string>
 #include "vk_api.h"
-typedef unsigned long DWORD;
-#define MAX_PATH 260
-static DWORD game_module_path(char* buf, DWORD size) { return (DWORD)snprintf(buf, size, "%s", getenv("GAME_EXE")); }
+static std::string log_path(const char* name) { return std::string(getenv("GAME_LOGS")) + "/" + name; }
 static const char* build_version() { return "v9.9.9 (source test)"; }
 static void logf(const char*, ...) {}
 static int host_part(char* out, int cap) { return snprintf(out, cap, "\"heap_mb\":64.0,\"private_mb\":900.5"); }
@@ -95,14 +93,14 @@ def run_tick(cxx, tmp):
     r = subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I", str(ROOT / "gpu" / "vk"),
                         str(cpp), "-o", str(exe)], capture_output=True, text=True)
     assert r.returncode == 0, "counters_tick did not compile:\n" + r.stdout + r.stderr
-    game = Path(tmp) / "game"
-    game.mkdir()
+    game = Path(tmp) / "game" / "logs"   # (log_path: the game folder's logs/)
+    game.mkdir(parents=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_COUNTERS")}
-    env["GAME_EXE"] = str(game / "longshot.exe")
+    env["GAME_LOGS"] = str(game)
     # unset: nothing written, no file made
     subprocess.run([str(exe)], env=env, check=True)
     assert not list(game.iterdir()), list(game.iterdir())
-    # every 5 s beside the game: the head, then a line at 0, 5 and 10 s (12 s of presents), not one per present
+    # every 5 s, in the game folder's logs/: the head, then a line at 0, 5 and 10 s (12 s of presents), not one per present
     subprocess.run([str(exe)], env=dict(env, HOS_COUNTERS="5"), check=True)
     lines = (game / "longshot_counters.jsonl").read_text(encoding="utf-8").splitlines()
     head, rows = json.loads(lines[0]), [json.loads(l) for l in lines[1:]]

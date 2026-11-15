@@ -1550,9 +1550,10 @@ Row rows[] = {
     {TAB_AUDIO, "Test microphone", nullptr, 0, 0, 0, nullptr,
      "Start or stop capture to check your microphone. No playback or recording file. Leaving Audio stops the test; the game can still use the mic."},
     {TAB_AUDIO, "Microphone level", nullptr, 0, 0, 0, nullptr,
-     "First percentage: incoming microphone peak before gain. Second percentage and the bar: peak after Microphone gain. "
-     "At 100% gain they match; increasing gain raises the second level until it clips. Clipping can distort the signal. "
-     "These are signal levels, not a measure of note recognition."},
+     "Shows microphone signal strength, not note recognition.\n\n"
+     "- First percentage: incoming peak before gain.\n"
+     "- Second percentage: peak after Microphone gain, also shown by the bar.\n\n"
+     "At 100% gain they match. Increasing gain raises the second level until it clips; clipping can distort the signal."},
 
     // Gameplay
     {TAB_GAMEPLAY, "FPS counter", &opts.show_fps, 0, fps_stats::kLevels - 1, 1, tx_fps_level,

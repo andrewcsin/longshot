@@ -18,6 +18,9 @@ const gameBranding = /\b(?:Nintendo|Zelda|Ocarina|OoT|Hyrule|Kokiri|Kakariko|Dek
 let links = 0;
 for (const [file, text] of html) {
   const route = '/' + path.relative(dist, file).replaceAll(path.sep, '/').replace(/index\.html$/, '');
+  for (const [tag] of text.matchAll(/<(?:table|pre)\b[^>]*>/g)) {
+    if (!/\btabindex="0"/.test(tag)) errors.push(`${route}: scroll surface lacks keyboard access: ${tag}`);
+  }
   // Audit published prose. Literal code/file paths and link destinations must remain usable and exact.
   const prose = text.replace(/<(script|style|code|pre)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
     .replace(/<!--[^]*?-->/g, '').replace(/<[^>]+>/g, ' ');

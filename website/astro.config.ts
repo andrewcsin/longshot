@@ -4,12 +4,20 @@ import { unified } from '@astrojs/markdown-remark';
 import { repository, siteUrl, editUrl } from './src/site.ts';
 import { repoAssets } from './src/repo-docs/assets.ts';
 import { remarkTestedConfigurations } from './src/repo-docs/tested-configurations.ts';
+import { rehypeKeyboardScroll } from './src/repo-docs/keyboard-scroll.ts';
 
 export default defineConfig({
   site: siteUrl,
   trailingSlash: 'always',
-  markdown: { processor: unified({ remarkPlugins: [remarkTestedConfigurations] }) },
+  markdown: { processor: unified({ remarkPlugins: [remarkTestedConfigurations], rehypePlugins: [rehypeKeyboardScroll] }) },
   integrations: [repoAssets(), starlight({
+    expressiveCode: { plugins: [{
+      name: 'Keyboard scroll fallback',
+      hooks: {
+        // Expressive Code replaces the original pre after the Markdown plugins.
+        postprocessRenderedBlock: ({ renderData }) => rehypeKeyboardScroll()(renderData.blockAst),
+      },
+    }] },
     title: 'Longshot',
     description: 'Longshot by Team MagicBean. Guides, project updates, and practical help for your PC adventure.',
     favicon: '/branding/longshot.png',

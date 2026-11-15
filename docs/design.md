@@ -257,13 +257,13 @@ dump, the runtime made game-neutral, the stage-1 tools checked on MKW's dump as 
   slower, narrow barriers no change, RX_VK_WAIT_GPU no help.
 - Tools: RX_VK_FRAMELOG + scripts/framelog.py (every frame shown), RX_VK_PROBE=2 (the passes at speed), RX_VK_SLOW_LOG, HOS_WATCH.
 - A release build (`RX_RELEASE=1` at build time) precompiles before the game starts; test builds do not unless RX_VK_PRECOMPILE=1.
-  longshot_programs.bin (with longshot_programs.idx, the list of its records), longshot_pipelines.bin and mkw_vk_pipelines.bin go
-  beside the executable.
+  longshot_programs.bin (with longshot_programs.idx, the list of its records), longshot_pipelines.bin and longshot_vk_pipelines.bin go
+  in the game folder's cache/ (gpu/vk/vk_paths.h cache_path; host/game_layout.c makes it), the logs in its logs/.
 - A program the driver's compiler faulted on (guarded_graphics) is never asked of the driver again (gpu/vk/driver_faults.h). On AMD's Windows
   driver the caught fault left the program's compile unfinished inside it, and every later build of that program waited there
   forever: the pause-menu freeze of issue 996, seen in a full dump. On AMD one program's builds also go to the driver one at a
   time (RX_VK_DRIVER_FAULTS=2: on every driver); other drivers keep building a program's variants side by side.
-  The faults are kept per driver version in longshot_driver_faults.txt beside the executable.
+  The faults are kept per driver version in longshot_driver_faults.txt in the game folder's cache/.
 
 ## 11. Findings, 2026-11-06, day
 
@@ -271,6 +271,9 @@ dump, the runtime made game-neutral, the stage-1 tools checked on MKW's dump as 
   (a release ships no hot list, so a player's build has no hot pieces: every lifted file is built at `-O1`). `RX_PGO=gen` counts branches
   (host/pgo_rt.c writes LLVM raw format 11, the toolchain has no compiler-rt profile library), `HOS_PGO=<path>` with `<path>.reset` and
   `<path>.dump` files drives a run, `nx2/pgo_pieces.py` fits the merged profile to the pieces, `RX_PGO=<file>` uses it. `RX_VK_ONLY=1`: the renderer alone.
+  (2026-11-14, after ProjectReLink) The renderer module the same way, apart from the game's: `RX_VK_PGO=gen` counts in the back end's own
+  files with the module's own copy of host/pgo_rt.c (`RX_VK_PGO_FILE=<path>` drives a run; on Linux the writer reads the ELF sections
+  `__llvm_prf_*`), `llvm-profdata merge` makes `work/longshot_vk.profdata`, `RX_VK_PGO=<file>` uses it (docs/development.md).
 - Dark frames, open: lit surfaces come out black for one frame, geometry and depth intact. 5% with `RX_VK_FRAMEGEN=0`, 2.9% with the menu's Off, about 0.1% at 4x.
   Not the cause: render conditions, clear flags, ClearBuffer order, GPU lag, write-back, the real-time step, the ambient cubemap.
   `HOS_COND_RECORD` and `RX_VK_COND_ALWAYS` look like fixes by count and are not: the picture goes white. Tools: the frame log's dark trap dumps probes, passes and conditions; `RX_VK_PROBE_MIN`, `RX_VK_PROBE_UBO_HEX`.

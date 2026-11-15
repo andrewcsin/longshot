@@ -53,6 +53,12 @@ struct Program {
     VkPipeline compute_pipeline = VK_NULL_HANDLE;
     // (the compute pipeline's build: 0 not started, 1 on a worker, 2 done (compute_pipeline made, or failed): vk_draw.cpp dispatch)
     std::atomic<int> compute_state{0};
+    // (longshot) the optimizer's build of a compute_pipeline made without it first (Intel's one-at-a-time builds), bound in its
+    // place once made: vk_draw.cpp compute_optimize. compute_pipeline stays for the session (a recording may hold it)
+    std::atomic<VkPipeline> compute_optimized{VK_NULL_HANDLE};
+    // (longshot) compute_pipeline was made without the optimizer before play (precompile_run, precompile_compute_quick): its first
+    // dispatch queues compute_optimize. Not before: a first start makes every kept compute program's, most never dispatched
+    std::atomic<bool> optimize_owed{false};
     mutable std::atomic<bool> dispatched{false};   // (longshot) noted in longshot_computes.bin (vk_draw.cpp compute_note)
     bool push = false;             // its set is pushed (VK_KHR_push_descriptor)
     VkShaderStageFlags push_stages = 0;
@@ -133,6 +139,9 @@ void program_cache_borrow(uint64_t key, const std::function<void(Program&)>& fn)
 /// program_cache_load): its SPIR-V is read and its module made here, before the first use of the module (vk_draw.cpp dispatch).
 /// True: it is whole (or was). False: its code did not read or made no module; it is marked failed
 bool program_cache_complete(Program& p);
+/// (longshot) The same without waiting for Intel's compiler gate on Windows (IntelDriverGate): while another thread holds it,
+/// *busy is set, false comes back and the program is left as it was, its code still to read (a worker completes it)
+bool program_cache_complete_ask(Program& p, bool* busy);
 /// (longshot) Every kept graphics and mesh program's key, in the file's order, no record read; *loaded: the variants in memory already
 std::vector<uint64_t> program_cache_keys(std::vector<Program*>* loaded);
 const Program* program_find(uint64_t key, uint64_t variant);

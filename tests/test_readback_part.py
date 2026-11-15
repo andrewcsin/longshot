@@ -98,6 +98,8 @@ static bool replay_behind() { return false; }
 static void wait_queue_empty() {}
 static bool readback_wait_value(uint64_t) { waited_whole_value++; return true; }
 static const bool by_part = true, unforced = true;
+static const bool behind = false;          // (RX_VK_ASYNC=1, the render thread: not here)
+static void readback_fell_back(int = 0) {}
 static uint64_t in_place_part;   // (the newest part that reads guest memory in place, as vk_memory.cpp keeps it)
 static uint64_t memory_in_place_part() { return in_place_part; }
 static int held_back;
@@ -310,6 +312,8 @@ def main():
     noted = 0
     for site in ("return remember({p->buffer, off, size, 0});", "vkCmdCopyBuffer(upload_command_buffer(), p.buffer, p.mirror,",
                  "vkCmdCopyBuffer(upload_command_buffer(), p->buffer, p->mirror, 1, &all);",
+                 "vkCmdCopyBuffer(upload_command_buffer(), p->buffer, p->mirror, (uint32_t)parts.size(), parts.data());",
+                 "vkCmdCopyBuffer(up, p.buffer, p.mirror, (uint32_t)fill.size(), fill.data());",
                  "return {p->buffer, guest - p->lo, size, p->address + (guest - p->lo)};"):
         at = 0
         while (at := memory_src.find(site, at)) >= 0:
@@ -317,10 +321,11 @@ def main():
                 "a read of guest memory in place is not noted for the readback's part wait: " + site
             at += 1
             noted += 1
-    assert noted == 6, "the reads of guest memory in place have changed (%d found): look at each again" % noted
+    # (9: a sparse mirror's binding of a block with no memory, its first fill of the blocks with memory, and sparse_grow's fill)
+    assert noted == 9, "the reads of guest memory in place have changed (%d found): look at each again" % noted
     import re
     sources = re.findall(r"vkCmdCopyBuffer\([^,]+, (?:p|pp)(?:->|\.)buffer, [^,]+", memory_src)
-    assert len(sources) == 4, "a new copy out of a guest pool (%d found): is it noted for the readback's part wait?" % len(sources)
+    assert len(sources) == 6, "a new copy out of a guest pool (%d found): is it noted for the readback's part wait?" % len(sources)
     assert memory_src.count("note_in_place_read(!mirror_upload);") == 2, \
         "a binding outside a recording's uploads must count for the next part (no part begun yet is the one that reads it)"
     refresh = block(memory_src, "bool memory_rb_refresh(VkCommandBuffer up) {")

@@ -1,33 +1,48 @@
 /* The site's theme: fonts, colours and the few rules every page shares. Components keep their own styles in their
    <style> blocks; the HTML made from the repository's documents is styled in content.css. */
 
-/* Atkinson Hyperlegible Next for text and controls, Libertinus Serif for large headings (both SIL OFL 1.1). */
-@font-face {
-  font-family: 'Atkinson Hyperlegible Next';
-  src: url('../assets/fonts/atkinson/AtkinsonHyperlegibleNext.woff2') format('woff2');
-  font-style: normal; font-weight: 200 800; font-display: swap;
-}
-@font-face {
-  font-family: 'Atkinson Hyperlegible Next';
-  src: url('../assets/fonts/atkinson/AtkinsonHyperlegibleNext-Italic.woff2') format('woff2');
-  font-style: italic; font-weight: 200 800; font-display: swap;
-}
-/* Jost for the front page's hero (SIL OFL 1.1), as in its design. */
+/* Faculty Glyphic for headings, Jost for text and controls (both SIL OFL 1.1), self-hosted: Latin and Latin
+   Extended, each loaded only when a page uses its characters. Faculty Glyphic has one weight, 400. */
 @font-face {
   font-family: 'Jost';
-  src: url('../assets/fonts/jost/Jost.woff2') format('woff2');
+  src: url('../assets/fonts/jost/Jost-latin.woff2') format('woff2');
   font-style: normal; font-weight: 100 900; font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 @font-face {
-  font-family: 'Libertinus Serif';
-  src: url('../assets/fonts/libertinus/LibertinusSerif-Semibold.woff2') format('woff2');
-  font-style: normal; font-weight: 600; font-display: swap;
+  font-family: 'Jost';
+  src: url('../assets/fonts/jost/Jost-latin-ext.woff2') format('woff2');
+  font-style: normal; font-weight: 100 900; font-display: swap;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Jost';
+  src: url('../assets/fonts/jost/Jost-Italic-latin.woff2') format('woff2');
+  font-style: italic; font-weight: 100 900; font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Jost';
+  src: url('../assets/fonts/jost/Jost-Italic-latin-ext.woff2') format('woff2');
+  font-style: italic; font-weight: 100 900; font-display: swap;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Faculty Glyphic';
+  src: url('../assets/fonts/faculty-glyphic/FacultyGlyphic-latin.woff2') format('woff2');
+  font-style: normal; font-weight: 400; font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Faculty Glyphic';
+  src: url('../assets/fonts/faculty-glyphic/FacultyGlyphic-latin-ext.woff2') format('woff2');
+  font-style: normal; font-weight: 400; font-display: swap;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 
 :root {
-  --sl-font: 'Atkinson Hyperlegible Next', 'Segoe UI', ui-sans-serif, system-ui, sans-serif;
-  --heading-font: 'Libertinus Serif', Georgia, 'Times New Roman', serif;
-  --display-font: 'Jost', var(--sl-font);
+  --sl-font: 'Jost', 'Segoe UI', ui-sans-serif, system-ui, sans-serif;
+  --heading-font: 'Faculty Glyphic', Georgia, 'Times New Roman', serif;
   /* The type scale: every font size on the site is one of these. */
   --text-label: .8125rem;  /* uppercase labels only */
   --text-xs: .875rem;      /* dates, counts, fine print */
@@ -78,8 +93,7 @@
 ::selection { background: #466b4c; color: #fff9dc; }
 a { text-underline-offset: .2em; }
 :is(a, button, input, select, summary):focus-visible { outline: 2px solid var(--sl-color-text-accent); outline-offset: 4px; }
-:is(h1, h2, h3, h4, h5, h6) { font-family: var(--heading-font); font-weight: 600; text-wrap: balance; }
-h1#_top { letter-spacing: -.03em; }
+:is(h1, h2, h3, h4, h5, h6) { font-family: var(--heading-font); font-weight: 400; text-wrap: balance; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }

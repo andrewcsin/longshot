@@ -3,12 +3,27 @@
   "version": "5.2.6",
   "upstream": "https://github.com/indestructible-type/Jost",
   "license": "SIL Open Font License 1.1",
-  "note": "The package's Latin subset, variable weight 100-900, upright only; renamed, bytes unchanged.",
+  "note": "The package's Latin and Latin Extended subsets, variable weight 100-900, upright and italic; renamed, bytes unchanged.",
   "files": {
-    "Jost.woff2": {
+    "Jost-latin.woff2": {
       "from": "files/jost-latin-wght-normal.woff2",
       "sha256": "7726a5cd6f3c0e876c028ea2a643d45f7aad4b0f164b70966c669f4a4668f4b9",
       "bytes": 26576
+    },
+    "Jost-latin-ext.woff2": {
+      "from": "files/jost-latin-ext-wght-normal.woff2",
+      "sha256": "312ef2b80cefd8d6fd0e8553536862e7103f80be117a5aeba333dac68e4c0a6a",
+      "bytes": 17104
+    },
+    "Jost-Italic-latin.woff2": {
+      "from": "files/jost-latin-wght-italic.woff2",
+      "sha256": "0cadc07f42c10553256ae8fd50fe5eb8b09afe79443f68f50a977fdfc8d25ea8",
+      "bytes": 30700
+    },
+    "Jost-Italic-latin-ext.woff2": {
+      "from": "files/jost-latin-ext-wght-italic.woff2",
+      "sha256": "11391200629cbca418e8725426a9b8b3487de41079ad0425597b7ef6a34e3d27",
+      "bytes": 19436
     },
     "OFL.txt": {
       "from": "LICENSE",

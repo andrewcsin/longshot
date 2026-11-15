@@ -2,7 +2,7 @@
    and the graphics settings. It isn't any component's own markup, so its styles are global, under .sl-markdown-content. */
 
 .sl-markdown-content {
-  h2:not(:where(.not-content *)) { letter-spacing: -.02em; margin-top: 2.5rem; }
+  h2:not(:where(.not-content *)) { margin-top: 2.5rem; }
   h3:not(:where(.not-content *)) { font-size: var(--text-lg); }
   :is(h3, h4) { font-family: var(--sl-font); letter-spacing: -.01em; }
   table { font-size: var(--text-sm); }

@@ -44,14 +44,9 @@ A panel below the hero offers a direct download link, compatibility guidance, th
 four feature cards keep the next steps close. The progress board collapses secondary
 filters on mobile and keeps the active filter summary visible when closed.
 
-The hero uses self-hosted Jost (variable weight, Latin), as in its design; `src/assets/fonts/jost/PROVENANCE.json`
-records where it came from. Body text and controls use self-hosted Atkinson Hyperlegible Next, weights 200–800,
-upright and italic. Libertinus Serif Semibold remains for large headings; code stays
-monospace. Libertinus is served as full-character WOFF2 files to reduce font downloads;
-the original TTFs remain alongside them. `src/assets/fonts/libertinus/WOFF2-PROVENANCE.json`
-records the encoder, source hashes and reproduction command. No encoder is required
-for normal website builds. Font provenance and original notices are retained in
-`src/assets/fonts/` and `public/fonts/`. No external font service or game-extracted
+Headings use Faculty Glyphic (one weight, 400) and everything else Jost (variable weight, upright and italic); code
+stays monospace. Both are self-hosted, Latin and Latin Extended, each subset loaded only when a page uses it. Their
+provenance and licences are in `src/assets/fonts/` and `public/fonts/`. No external font service or game-extracted
 fonts are used.
 
 ## Team page

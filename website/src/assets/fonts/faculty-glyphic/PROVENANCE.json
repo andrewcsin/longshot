@@ -1,0 +1,23 @@
+{
+  "source": "https://www.npmjs.com/package/@fontsource/faculty-glyphic",
+  "version": "5.3.0",
+  "upstream": "https://github.com/DylanYoungKoto/FacultyGlyphic",
+  "license": "SIL Open Font License 1.1",
+  "note": "The package's Latin and Latin Extended subsets, weight 400 (its only weight); renamed, bytes unchanged.",
+  "files": {
+    "FacultyGlyphic-latin.woff2": {
+      "from": "files/faculty-glyphic-latin-400-normal.woff2",
+      "sha256": "021b4252e5fb680143a63a037ff0561afee735a96595898f5b294b895437dca7",
+      "bytes": 19512
+    },
+    "FacultyGlyphic-latin-ext.woff2": {
+      "from": "files/faculty-glyphic-latin-ext-400-normal.woff2",
+      "sha256": "6a09cba53820b46f27f743af37e28e61166df52f2102f9c3a1ff4d87542bb5cf",
+      "bytes": 12088
+    },
+    "OFL.txt": {
+      "from": "LICENSE",
+      "sha256": "a55fb727cdd6d8dd78a3f60a59c0edfb229280333a4dc037b779af6917ae43b1"
+    }
+  }
+}

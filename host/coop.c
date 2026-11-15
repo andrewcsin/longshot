@@ -28,6 +28,10 @@
 // to copy. The thread is a plain host thread, as host/discord_rpc.c's: it never touches guest memory. The process's
 // session has it only while co-op is switched on: switching co-op off, or the game closing, ends it (asked, then waited
 // for at most STOP_WAIT_MS), and switching co-op on starts it again.
+//
+// With coop_direct=probe it also looks for a direct UDP path to each member this player accepted (coop_path.h): hellos and
+// candidates travel as sealed PATH messages through the relay like any other message, an ICE agent per pair tries the addresses
+// and a PROBE with its ECHO proves a pair. In probe mode that is all; every message of the game still goes through the relay.
 #include "coop_net.h"   // (first: winsock2.h before windows.h)
 
 #include <stdarg.h>
@@ -111,6 +115,9 @@ struct CoopSess {
     uint64_t client_id;
     unsigned drop_pct;
     int retry;
+    const CoopPathOps *path_ops;                // the path layer (coop_path.h); NULL: none is linked, and there are no direct paths
+    CoopPathParams path_params;                 // coop_direct, the backend, the ports and the path layer's timers
+    char stun[96];                              // coop_stun: "host[:port]" of the STUN server for the agents; "": the relay's own address
 
     // ---- shared, behind lock
     CoopLock lock;
@@ -121,11 +128,21 @@ struct CoopSess {
     int cmd_remove;                             // a member the maker removes, 0 none, and its session in the view then
     uint64_t cmd_remove_session;
     int cfg_pending;                            // pending holds settings the thread has not applied
-    struct { char server[160], name[COOP_NAME_MAX + 1], why[48]; uint64_t client_id; uint16_t local_port; unsigned drop_pct; int retry, on; } pending;
+    struct {
+        char server[160], name[COOP_NAME_MAX + 1], why[48], stun[96];
+        uint64_t client_id;
+        uint16_t local_port;
+        unsigned drop_pct;
+        int retry, on;
+        const CoopPathOps *path_ops;
+        CoopPathParams path;
+    } pending;
     OutMsg *out;
     unsigned out_head, out_tail;
     CoopView view;
     uint64_t heard_at[COOP_MAX_MEMBERS + 1];    // last message of each member that opened, by id; 0 never
+    CoopPathInfo path_pub[COOP_MAX_MEMBERS + 1]; // what each pair shows, copied by the thread that owns the path layer; valid while path_pub_valid
+    int path_pub_valid;
     MsgHandler msg[256];
     ViewHook hooks[VIEW_HOOKS];
     int n_hooks;
@@ -150,6 +167,8 @@ struct CoopSess {
     CoopState state;
     CoopUdp *sock;
     CoopRelay *host_relay;                      // optional, only the process's Make a room owns one
+    CoopPaths *paths;                           // the path layer: while in a room with coop_direct on and a backend linked
+    int paths_said;                             // the log said why it is not made (or that it was) for the present settings
     int process_session;
     CoopAddr relay;
     int relay_known;
@@ -350,6 +369,7 @@ static void send_room(CoopSess *s, uint8_t type, uint8_t dst, const void *payloa
 
 static void go_left(CoopSess *s, const char *why, int log_it);
 static void events_reset(CoopSess *s);
+static void paths_stop(CoopSess *s);
 
 // A player message, sealed with the room's message key under this session and the next counter.
 static void send_sealed(CoopSess *s, uint8_t dst, uint8_t kind, const void *bytes, size_t n) {
@@ -406,6 +426,7 @@ static void go_left(CoopSess *s, const char *why, int log_it) {
         else say(s, "no room: %s", why);
     }
     close_socket(s);
+    paths_stop(s);
     stop_host_relay(s);
     s->room = 0, s->self = 0, s->made_room = 0;
     s->roster.n = 0;
@@ -463,6 +484,7 @@ static int begin_episode(CoopSess *s, int intent, const char *secret, int rejoin
     coop_room_keys(s->want, s->locator, s->msg_key);
     s->session = session, s->nonce = nonce, s->out_counter = 0;
     events_reset(s);
+    paths_stop(s);   // (the agents of the old session end with it)
     s->connect_seq = s->out_seq++;
     s->have_cookie = s->said_answer = s->heard_relay = 0;
     if (!rejoin) s->have_token = 0;
@@ -1204,7 +1226,7 @@ static int on_pong(CoopSess *s, const uint8_t *d, size_t n, const CoopHdr *h, co
     return 1;
 }
 
-static int on_data(CoopSess *s, const uint8_t *d, size_t n, const CoopHdr *h, const uint8_t *p, uint64_t now) {
+static int on_data(CoopSess *s, const uint8_t *d, size_t n, const CoopHdr *h, const uint8_t *p, uint64_t now, int via_direct) {
     (void)d, (void)n;
     if (s->state != COOP_JOINED || h->room != s->room) return 0;
     const CoopMemberInfo *m = h->src != s->self ? member_of(s, h->src) : NULL;
@@ -1242,6 +1264,8 @@ static int on_data(CoopSess *s, const uint8_t *d, size_t n, const CoopHdr *h, co
     s->heard_at[h->src] = now;
     coop_unlock(&s->lock);
     TRACE(s, "rx message kind %u from member %u, %u bytes", kind, h->src, (unsigned)nb);
+    if (kind == COOP_K_PATH)   // the path layer's, never a handler's; taken and ignored when coop_direct is off
+        return h->dst == s->self && (!s->paths || s->path_ops->message(s->paths, h->src, via_direct, bytes, nb, now));
     if (kind == COOP_K_EVENT || kind == COOP_K_EVENT_ACK)
         return h->dst == s->self && event_receive(s, h->src, session, kind, bytes, nb, now);
     CoopMsgFn fn = __atomic_load_n(&s->msg[kind].fn, __ATOMIC_ACQUIRE);
@@ -1284,13 +1308,170 @@ static void handle_datagram(CoopSess *s, size_t n, const CoopAddr *from, uint64_
     case COOP_T_ERROR: ok = on_error(s, s->rx, n, &h, p, now); break;
     case COOP_T_ROSTER: ok = on_roster(s, s->rx, n, &h, p, now); break;
     case COOP_T_PONG: ok = on_pong(s, s->rx, n, &h, p, now); break;
-    case COOP_T_DATA: ok = on_data(s, s->rx, n, &h, p, now); break;
+    case COOP_T_DATA: ok = on_data(s, s->rx, n, &h, p, now, 0); break;
     default: break;
     }
     if (ok) {
         bump(&s->n_rx);
         s->last_rx = now;   // a datagram the relay made: it is there
     }
+}
+
+// ---- direct paths (coop_path.h)
+//
+// The path layer has everything it does done here, on this thread: what this player accepted, a sealed message to send (through
+// the relay, or over the pair it found), a datagram that arrived over a pair, a line for the log. Nothing is sent over a pair but
+// the PROBE and ECHO that prove it: the game's messages go through the relay.
+
+// The settings the path layer is made from, the same: nothing else restarts the pairs.
+static int path_params_same(const CoopPathParams *a, const CoopPathParams *b) {
+    return a->mode == b->mode && a->ice == b->ice && a->cfg.port_first == b->cfg.port_first && a->cfg.port_count == b->cfg.port_count &&
+           a->no_lan == b->no_lan && a->loopback == b->loopback && a->drop_pct == b->drop_pct && a->hello_ms == b->hello_ms &&
+           a->cand_ms == b->cand_ms && a->give_up_ms == b->give_up_ms && a->silence_ms == b->silence_ms && a->probe_ms == b->probe_ms &&
+           a->wait_ms == b->wait_ms;
+}
+
+// 1 and the member's session when this player accepted that member (the gameplay acceptance, never the presentation-only
+// binding: a direct path shows this PC's addresses to the member), the roster lists it and it is not away. Asked again at
+// every send, against the live roster.
+static int path_consent(void *user, int member, uint64_t *session) {
+    CoopSess *s = user;
+    const CoopMemberInfo *m = member >= 1 && member <= COOP_MAX_MEMBERS && member != s->self ? member_of(s, member) : NULL;
+    if (!m || s->state != COOP_JOINED || (m->flags & COOP_FLAG_AWAY)) return 0;
+    coop_lock(&s->lock);
+    const int ok = s->accepted_self == s->room_session && s->accepted[member] && s->accepted[member] == m->session;
+    coop_unlock(&s->lock);
+    if (ok) *session = m->session;
+    return ok;
+}
+
+static int path_send(void *user, int member, int direct, const uint8_t *msg, size_t n) {
+    CoopSess *s = user;
+    uint64_t session;
+    // (never the counter's last: running out ends the session, which would take the path layer away from under its own call)
+    if (s->state != COOP_JOINED || !s->sock || !s->relay_known || s->out_counter >= UINT32_MAX - 1 || !path_consent(s, member, &session)) return 0;
+    uint8_t payload[COOP_MAX_PAYLOAD];
+    const size_t k = coop_seal(payload, sizeof payload, s->msg_key, (uint8_t)s->self, (uint8_t)member, s->session, ++s->out_counter, COOP_K_PATH, msg, n);
+    if (!k) return 0;
+    if (!direct) {
+        send_room(s, COOP_T_DATA, (uint8_t)member, payload, k);
+        return 1;
+    }
+    uint8_t d[COOP_MAX_DGRAM];
+    const CoopHdr h = {.ver = COOP_PROTO, .type = COOP_T_DATA, .src = (uint8_t)s->self, .dst = (uint8_t)member, .room = s->room, .seq = s->out_seq++};
+    const size_t dn = coop_dgram_pack(d, sizeof d, &h, payload, k, s->locator);
+    return dn && s->path_ops->send_direct(s->paths, member, d, dn);
+}
+
+// A datagram that came over member's pair: the checks of one from the relay (tag, room, the roster's member and session, the
+// window, the message key) and, since nothing but that member may use its pair, that it is that member's message to this
+// player. It is not the relay's: neither the relay's liveness (last_rx) nor its counters (n_rx).
+static int path_deliver(void *user, int member, const uint8_t *d, size_t n) {
+    CoopSess *s = user;
+    const uint64_t now = coop_now_ms();
+    CoopHdr h;
+    const uint8_t *p;
+    if (s->state != COOP_JOINED) return 0;
+    if (!coop_dgram_parse(d, n, &h, &p)) {
+        s->n_malformed++, bump(&s->n_lost);
+        SAY_LIMITED(s, L_MALFORMED, now, "a datagram that is not a co-op datagram was thrown away");
+        return 0;
+    }
+    if (h.ver != COOP_PROTO || h.type != COOP_T_DATA || h.room != s->room || h.src != member || h.dst != s->self) {
+        s->n_sender++, bump(&s->n_lost);
+        SAY_LIMITED(s, L_SENDER, now, "a datagram over a direct path that is not a message of its member to this player was thrown away");
+        return 0;
+    }
+    if (!coop_dgram_verify(d, n, s->locator)) {
+        s->n_bad_tag++, bump(&s->n_lost);
+        return 0;
+    }
+    return on_data(s, d, n, &h, p, now, 1);
+}
+
+static void path_log(void *user, const char *line) { say(user, "%s", line); }
+
+// Whether text names a port: "host:port" or "[v6]:port", not a bare IPv6 address or a name.
+static int has_port(const char *text) {
+    const char *close = strchr(text, ']'), *colon = strrchr(text, ':');
+    if (*text == '[') return close && close[1] == ':';
+    return colon && colon == strchr(text, ':');
+}
+
+// What every agent is given of the STUN server: coop_stun's (port 3478 when it names none) or, with none, the relay's own address
+// and port (scripts/coop_relay.py answers STUN on it). Both numeric: the agents never look a name up.
+static void paths_cfg(CoopSess *s, CoopIceCfg *cfg) {
+    cfg->stun_host[0] = 0, cfg->stun_port = 0;
+    CoopAddr a;
+    if (s->stun[0]) {
+        char host[sizeof cfg->stun_host];
+        uint16_t port = 0;
+        if (!coop_server_parse(s->stun, host, sizeof host, &port) || !coop_net_resolve(host, has_port(s->stun) ? port : 3478, &a)) {
+            say(s, "direct paths: the STUN server of coop_stun could not be found; only this PC's own addresses are offered");
+            return;
+        }
+    } else if (s->relay_known) {
+        a = s->relay;
+    } else {
+        return;
+    }
+    coop_addr_host(&a, cfg->stun_host, sizeof cfg->stun_host);
+    cfg->stun_port = a.port;
+}
+
+static void paths_stop(CoopSess *s) {
+    if (!s->paths) return;
+    s->path_ops->destroy(s->paths);   // closes every agent
+    s->paths = NULL;
+    coop_lock(&s->lock);
+    s->path_pub_valid = 0;
+    memset(s->path_pub, 0, sizeof s->path_pub);
+    coop_unlock(&s->lock);
+}
+
+// Once per step: the path layer exists exactly while this session is in a room with coop_direct on and a backend linked, and
+// runs its timers; what it shows (coop_sess_path_info) is copied under the lock.
+static void paths_sync(CoopSess *s, uint64_t now) {
+    if (s->state != COOP_JOINED || s->path_params.mode == COOP_DIRECT_OFF) {
+        paths_stop(s);
+        return;
+    }
+    if (!s->paths) {
+        if (s->paths_said) return;
+        s->paths_said = 1;   // (said once for these settings, made or not)
+        if (!s->path_ops || !s->path_params.ice) {
+            say(s, "direct paths are not available in this build");
+            return;
+        }
+        CoopPathParams p = s->path_params;
+        paths_cfg(s, &p.cfg);
+        const CoopPathHost host = {.user = s, .consent = path_consent, .send = path_send, .deliver = path_deliver, .log = path_log};
+        s->paths = s->path_ops->create(&p, &host);
+        if (!s->paths) {
+            say(s, "direct paths could not start");
+            return;
+        }
+        s->paths_said = 0;   // (made: said again when it ends and starts anew)
+        s->path_ops->start(s->paths, s->self, s->session, s->host_relay != NULL);
+        say(s, "direct paths: probing; every message of the game still goes through the relay");
+    }
+    s->path_ops->step(s->paths, now);
+    CoopPathInfo info[COOP_MAX_MEMBERS + 1];
+    memset(info, 0, sizeof info);
+    for (int m = 1; m <= COOP_MAX_MEMBERS; m++) s->path_ops->info(s->paths, m, &info[m]);
+    coop_lock(&s->lock);
+    memcpy(s->path_pub, info, sizeof info);
+    s->path_pub_valid = 1;
+    coop_unlock(&s->lock);
+}
+
+int coop_sess_path_info(CoopSess *s, int member, CoopPathInfo *out) {
+    if (member < 1 || member > COOP_MAX_MEMBERS) return 0;
+    coop_lock(&s->lock);
+    const int ok = s->path_pub_valid;
+    if (ok) *out = s->path_pub[member];
+    coop_unlock(&s->lock);
+    return ok;
 }
 
 // ---- the outbox
@@ -1325,7 +1506,7 @@ static void flush_outbox(CoopSess *s) {
 }
 
 int coop_sess_send(CoopSess *s, int member, uint8_t kind, const void *bytes, size_t n) {
-    if (kind == COOP_K_EVENT || kind == COOP_K_EVENT_ACK ||
+    if (kind == COOP_K_EVENT || kind == COOP_K_EVENT_ACK || kind == COOP_K_PATH ||
         !__atomic_load_n(&s->pub_joined, __ATOMIC_ACQUIRE) || n > COOP_MAX_MESSAGE || member < 0 ||
         (member > COOP_MAX_MEMBERS && member != COOP_DST_ALL))
         return 0;
@@ -1388,8 +1569,17 @@ static void apply_settings(CoopSess *s, uint64_t now) {
     s->local_port = s->pending.local_port;
     s->drop_pct = s->pending.drop_pct;
     s->retry = s->pending.retry;
+    const CoopPathOps *path_ops = s->pending.path_ops;
+    const CoopPathParams path = s->pending.path;
+    char stun[sizeof s->stun];
+    copy_str(stun, sizeof stun, s->pending.stun);
     int on = s->pending.on;
     coop_unlock(&s->lock);
+    if (path_ops != s->path_ops || strcmp(stun, s->stun) || !path_params_same(&path, &s->path_params)) {
+        paths_stop(s);   // (the next step makes them again under the new settings)
+        s->path_ops = path_ops, s->path_params = path, s->paths_said = 0;
+        copy_str(s->stun, sizeof s->stun, stun);
+    }
     if (strcmp(server, s->server)) {
         copy_str(s->server, sizeof s->server, server);
         s->relay_known = 0;
@@ -1616,6 +1806,7 @@ void coop_sess_step(CoopSess *s) {
         coop_event_wait_ns(&s->wake, (uint64_t)wait * 1000000u);   // (a command, new settings or a stop end the wait)
     }
     timers(s, coop_now_ms());
+    paths_sync(s, coop_now_ms());
     publish(s);
     TickHook ticks[TICK_HOOKS];
     coop_lock(&s->lock);
@@ -1658,6 +1849,7 @@ CoopSess *coop_sess_new(const CoopParams *p) {
 
 void coop_sess_free(CoopSess *s) {
     if (!s) return;
+    paths_stop(s);
     if (!coop_relay_stop(&s->host_relay)) return; // still owned by its thread; never free a live relay
     close_socket(s);
     free(s->out);
@@ -1674,6 +1866,9 @@ void coop_sess_configure(CoopSess *s, const CoopParams *p) {
     s->pending.local_port = p->local_port;
     s->pending.drop_pct = p->drop_pct > 100 ? 100 : p->drop_pct;
     s->pending.retry = p->retry;
+    s->pending.path_ops = p->path_ops;
+    s->pending.path = p->path;
+    copy_str(s->pending.stun, sizeof s->pending.stun, p->stun);
     s->pending.on = p->on;
     s->pending.why[0] = 0;
     if (!p->on) coop_event_reset(&s->off_done);
@@ -1726,7 +1921,7 @@ int coop_sess_remove(CoopSess *s, int member) {
 int coop_sess_wait_off(CoopSess *s, uint32_t ms) { return coop_event_wait_ns(&s->off_done, (uint64_t)ms * 1000000u); }
 
 int coop_sess_on_message(CoopSess *s, uint8_t kind, CoopMsgFn fn, void *user) {
-    if (kind == COOP_K_EVENT || kind == COOP_K_EVENT_ACK) return 0;
+    if (kind == COOP_K_EVENT || kind == COOP_K_EVENT_ACK || kind == COOP_K_PATH) return 0;
     s->msg[kind].user = user;
     __atomic_store_n(&s->msg[kind].fn, fn, __ATOMIC_RELEASE);
     return 1;
@@ -1808,14 +2003,27 @@ uint64_t coop_client_id(void) {
 // parties; a room the relay lost is made or waited for again), and HOS_COOP_DROP, a test's share of the received
 // datagrams thrown away (percent). The relay's address reaches the log only with HOS_COOP_TRACE. No HOS_COOP name is
 // taken from longshot_env.txt, a file players pass around (host/hos_main.c env_line_allowed): the environment itself only.
+// Direct paths (docs/coop.md, "Direct connections"): coop_direct= is off (the default) or probe (look for a direct path to each
+// member this player accepted; every game message still goes through the relay), coop_stun= the STUN server as "host[:port]" (empty:
+// the relay's own address and port), coop_direct_port= the first of ten local UDP ports the agents use (24690), coop_direct_lan=0
+// keeps this PC's LAN addresses out of the offer. Environment: HOS_COOP_DIRECT, HOS_COOP_STUN, HOS_COOP_DIRECT_PORT and
+// HOS_COOP_DIRECT_LAN, over the file's. For tests: HOS_COOP_DIRECT_DROP, a share of the datagrams of a pair thrown away (percent).
 int hos_ini_option(const char *key, int otherwise);          // host/nn_applet.c: longshot_options.ini
 int hos_ini_text(const char *key, char *out, size_t size);
+
+static const CoopPathOps *g_path_ops;   // the path layer and the ICE backend this build links (coop_set_direct)
+static const CoopIceOps *g_ice_ops;
+void coop_set_direct(const CoopPathOps *path, const CoopIceOps *ice) {
+    g_path_ops = path, g_ice_ops = ice;
+}
 
 static struct {
     char name[COOP_NAME_MAX + 1], server[160], room[COOP_SECRET_LEN + 1];
     int on, automatic, join;
     uint16_t port;
     unsigned drop;
+    CoopPathParams path;
+    char stun[96];
 } g_set;                        // what the process's session is to be: coop_init's settings, coop_configure's changes
 static CoopLock g_set_lock;     // g_set, g_stop and g_ended; taken before the session's own lock, never after it
 
@@ -1852,6 +2060,34 @@ static const char *setting(const char *env, const char *key, char *out, size_t c
     return NULL;
 }
 
+// coop_direct, coop_stun and the direct paths' ports into g_set, and the line that says what they are (never an address).
+static void read_direct_settings(void) {
+    char text[32];
+    memset(&g_set.path, 0, sizeof g_set.path);
+    setting("HOS_COOP_STUN", "coop_stun", g_set.stun, sizeof g_set.stun);
+    const char *from = setting("HOS_COOP_DIRECT", "coop_direct", text, sizeof text);
+    if (!text[0] || !strcmp(text, "off") || !strcmp(text, "0")) return;   // (the default: nothing to say)
+    if (strcmp(text, "probe")) {
+        hos_log("coop: coop_direct=%s is not off or probe: direct paths stay off", text);
+        return;
+    }
+    const char *port_text = getenv("HOS_COOP_DIRECT_PORT");
+    const long port = port_text ? strtol(port_text, NULL, 10) : hos_ini_option("coop_direct_port", 24690);
+    if (port < 1 || port > 65526) hos_log("coop: the first local port of the direct paths (HOS_COOP_DIRECT_PORT or coop_direct_port=) is not 1 to 65526: 24690 is used");
+    const uint16_t first = port >= 1 && port <= 65526 ? (uint16_t)port : 24690;
+    const char *lan_text = getenv("HOS_COOP_DIRECT_LAN");
+    const char *drop_text = getenv("HOS_COOP_DIRECT_DROP");
+    g_set.path.mode = COOP_DIRECT_PROBE;
+    g_set.path.cfg.port_first = first, g_set.path.cfg.port_count = 10;
+    g_set.path.no_lan = (lan_text ? strtol(lan_text, NULL, 10) : hos_ini_option("coop_direct_lan", 1)) == 0;
+    g_set.path.drop_pct = drop_text ? (unsigned)strtoul(drop_text, NULL, 10) : 0;
+    if (g_set.path.drop_pct > 100) g_set.path.drop_pct = 100;
+    hos_log("coop: coop_direct=probe (from %s): a direct path is looked for to each member you accept, from local UDP ports %u to %u, with %s%s; every message of the game still goes through the relay",
+            from ? from : "the settings", first, first + 9, g_set.stun[0] ? "the STUN server of coop_stun" : "the relay's own address as the STUN server",
+            g_set.path.no_lan ? ", without this PC's LAN addresses" : "");
+    if (g_set.path.drop_pct) hos_log("coop: HOS_COOP_DIRECT_DROP: %u%% of the datagrams of a direct path are thrown away (a test)", g_set.path.drop_pct);
+}
+
 // The settings into g_set, and the lines that say what they are (never the relay's address, nor the room's secret).
 // menu: the name and relay the menu gives (coop_configure), over the environment's and the options file's; NULL: those.
 static void read_settings(const char *const menu[2]) {
@@ -1873,6 +2109,7 @@ static void read_settings(const char *const menu[2]) {
     hos_log("coop: on, as %s; %s%s", g_set.name, from ? "the relay from " : "no relay given (coop_server= in longshot_options.ini or HOS_COOP_SERVER)",
             from ? from : "");
     if (g_set.drop) hos_log("coop: HOS_COOP_DROP: %u%% of the received datagrams are thrown away (a test)", g_set.drop > 100 ? 100 : g_set.drop);
+    read_direct_settings();
     const char *mode = getenv("HOS_COOP_AUTO"), *room = getenv("HOS_COOP_ROOM");
     if (!mode || !*mode || !strcmp(mode, "off")) return;
     if (strcmp(mode, "create") && strcmp(mode, "join")) {
@@ -1897,7 +2134,9 @@ static void read_settings(const char *const menu[2]) {
 // g_set into the session's settings (g_set_lock held).
 static void configure_locked(CoopSess *s) {
     CoopParams p = {.server = g_set.server, .name = g_set.name, .client_id = coop_client_id(), .on = g_set.on,
-                    .retry = g_set.automatic, .local_port = g_set.port, .drop_pct = g_set.drop};
+                    .retry = g_set.automatic, .local_port = g_set.port, .drop_pct = g_set.drop, .path = g_set.path, .path_ops = g_path_ops,
+                    .stun = g_set.stun};
+    p.path.ice = g_ice_ops;
     coop_sess_configure(s, &p);
 }
 

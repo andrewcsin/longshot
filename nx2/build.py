@@ -57,6 +57,8 @@ OPUS = os.path.join(kit.HERE, "..", "third_party", "opus")
 ZSTD = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "zstd", "lib"))
 ZSTD_HOST = ("prompts.c", "hos_zstd.c")   # (the host files that use it: a mod's size table; the game's stream decode)
 MONOCYPHER = os.path.join(kit.HERE, "..", "third_party", "monocypher")
+JUICE = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "libjuice"))
+JUICE_HOST = ("coop_ice_juice.c",)   # (the host files that use its header: co-op's ICE backend for direct connections)
 OBJ_CACHE = os.path.join(kit.WORK, "objcache")
 # (LONGSHOT_OBJ_STORE: one store of objects for every work folder, nx2/object_store.py. Its folder for this work folder's compiler
 # and headers, or None)
@@ -260,6 +262,18 @@ def zstd_jobs(cc, flags, obj_dir, prefix):
             for f in ("common/debug.c", "common/entropy_common.c", "common/error_private.c", "common/fse_decompress.c",
                       "common/xxhash.c", "common/zstd_common.c", "decompress/huf_decompress.c", "decompress/zstd_ddict.c",
                       "decompress/zstd_decompress.c", "decompress/zstd_decompress_block.c")]
+
+
+def juice_jobs(cc, flags, obj_dir, prefix):
+    """libjuice (third_party/libjuice, plain C: the ICE library of co-op's direct connections) as compile jobs, objects <prefix><name>.o.
+    Its server (NO_SERVER) and Nettle (USE_NETTLE=0) are not built; JUICE_STATIC: no export decoration, it is linked into the game."""
+    src = os.path.join(JUICE, "src")
+    names = sorted(os.listdir(src))
+    deps = b"".join(open(os.path.join(src, f), "rb").read() for f in names if f.endswith(".h"))
+    deps += open(os.path.join(JUICE, "include", "juice", "juice.h"), "rb").read()
+    flags = flags + ["-std=gnu11", "-DUSE_NETTLE=0", "-DJUICE_STATIC", "-DRELEASE=1", "-DNO_SERVER", "-I" + os.path.join(JUICE, "include"),
+                     "-I" + os.path.join(JUICE, "include", "juice"), "-I" + src] + ([] if LINUX else ["-DWIN32_LEAN_AND_MEAN"])
+    return [(cc, os.path.join(src, f), os.path.join(obj_dir, prefix + f[:-2] + ".o"), flags, deps) for f in names if f.endswith(".c")]
 
 
 def cpm_dirs(work=None):
@@ -1155,14 +1169,17 @@ def main():
         host_deps += open(os.path.join(dav1d, "include", "dav1d", "version.h"), "rb").read()
         print("AV1 movies: dav1d (%s)" % dav1d, flush=True)
     zstd_api = b"".join(open(os.path.join(ZSTD, f), "rb").read() for f in sorted(os.listdir(ZSTD)) if f.endswith(".h"))   # (ZSTD_HOST's)
+    juice_api = open(os.path.join(JUICE, "include", "juice", "juice.h"), "rb").read()   # (JUICE_HOST's)
     jobs += [(cc, s, os.path.join(obj_dir, "host_" + os.path.basename(s)[:-2] + ".o"),
               host_fl + ["-I" + os.path.join(OPUS, "include")] +
               (["-I" + os.path.join(FFMPEG, "include")] if FFMPEG else []) +
               (FFMPEG_LX[0] if LINUX and FFMPEG_LX else []) +
               ([stamp_def] if os.path.basename(s) == "hos_main.c" else []) +
               (["-I" + ZSTD] if os.path.basename(s) in ZSTD_HOST else []) +
+              (["-I" + os.path.join(JUICE, "include"), "-DJUICE_STATIC"] if os.path.basename(s) in JUICE_HOST else []) +
               (dav1d_fl if os.path.basename(s) in ("nn_video.c", "dav1d_av1.c") else []),
-              host_deps + (zstd_api if os.path.basename(s) in ZSTD_HOST else b"")) for s in host_srcs]
+              host_deps + (zstd_api if os.path.basename(s) in ZSTD_HOST else b"") +
+              (juice_api if os.path.basename(s) in JUICE_HOST else b"")) for s in host_srcs]
     # libopus 1.5.2 (third_party/opus, from TOTKPort): nn::codec's hardware Opus decoder (host/nn_codec.c)
     # (longshot: built for the same CPU target as the rest (CPU), so its float code can be vectorized where the target has
     # AVX2: the vendored copy has no x86 intrinsics files of its own)
@@ -1177,6 +1194,10 @@ def main():
     if host_srcs:
         jobs += zstd_jobs(cc, target() + CPU + ["-O2", "-g0", "-DNDEBUG", "-Wno-everything", "-DZSTD_DISABLE_ASM",
                                                 "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0"], obj_dir, "zstd_")
+    # libjuice 1.7.4 (third_party/libjuice): the ICE library of co-op's direct connections (host/coop_ice_juice.c); Windows needs
+    # ws2_32 and bcrypt, which HOST_LIBS already links
+    if host_srcs:
+        jobs += juice_jobs(cc, target() + CPU + ["-O2", "-g0", "-Wno-everything"], obj_dir, "juice_")
     # Monocypher 4.0.3 (third_party/monocypher): co-op's cryptography (host/coop_proto.c)
     if host_srcs:
         jobs.append((cc, os.path.join(MONOCYPHER, "monocypher.c"), os.path.join(obj_dir, "monocypher.o"),

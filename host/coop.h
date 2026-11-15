@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "coop_path.h"
 #include "coop_proto.h"
 
 typedef enum {
@@ -165,6 +166,12 @@ typedef struct {
     int retry;                  // a room the relay lost (a restart) is made or waited for again instead of ending the session
     // timings in ms, 0 for the defaults (2000, 8000, 250, 1000, 15000); tests shorten them
     uint32_t ping_ms, silence_ms, burst_gap_ms, backoff_first_ms, backoff_max_ms;
+    // direct paths (coop_path.h): path.mode COOP_DIRECT_OFF, the default, makes none. path_ops: the path layer to use (NULL: none
+    // is linked: coop_set_direct); path.ice its ICE backend. stun: "host[:port]" of the STUN server the agents ask (NULL or "": the
+    // relay's own address and port). Tests shorten path's timers and set its loopback and drop_pct.
+    CoopPathParams path;
+    const CoopPathOps *path_ops;
+    const char *stun;
 } CoopParams;
 CoopSess *coop_sess_new(const CoopParams *p);   // p's strings are copied
 void coop_sess_free(CoopSess *s);               // the stepping thread must be gone
@@ -196,3 +203,10 @@ void coop_sess_configure(CoopSess *s, const CoopParams *p);
 void coop_sess_stop(CoopSess *s);
 // Waits at most ms for the stepping thread to have carried out a stop (or a configure with on = 0); 1 when it did.
 int coop_sess_wait_off(CoopSess *s, uint32_t ms);
+// What each pair with a member shows (coop_path.h), as of the last step; 0 when there is no path layer (coop_direct is off, no
+// backend is linked, or the session is in no room).
+int coop_sess_path_info(CoopSess *s, int member, CoopPathInfo *out);
+
+// The path layer and the ICE backend the game links for direct paths, set once before co-op starts (host/hos_main.c: the path layer
+// and libjuice); the process's session uses them when coop_direct says so, and there are no direct paths without them.
+void coop_set_direct(const CoopPathOps *path, const CoopIceOps *ice);

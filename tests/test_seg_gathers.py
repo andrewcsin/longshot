@@ -114,6 +114,8 @@ def build(tree, out, a):
            "-I", str(a.headers), "-I", str(tree / "gpu/vk"), str(cpp), "-o", str(out)]
     if a.arch:
         cmd[1:1] = ["-arch", a.arch]
+    if (tree / "gpu/vk/flat_map.h").exists():   # (main's #231: RecordingRes' c1_at is a FlatMap)
+        cmd[1:1] = ["-include", str(tree / "gpu/vk/flat_map.h")]
     subprocess.run(cmd, check=True, timeout=300)
     return out
 

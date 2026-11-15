@@ -62,6 +62,7 @@
 #include "mode_census.h"   // (ModeCensus: polygon modes and restart-off strips counted for the Apple drivers; log-only)
 #include "count_draws.h"   // (CountDraws: a count draw's records rewritten where the device has no drawIndirectCount)
 #include "drawid_direct.h"   // (DrawIdDirect: on MoltenVK a direct draw of a program reading the draw index drawn as one indirect record)
+#include "fan_key.h"   // (FanKey: on MoltenVK, fans and other triangle draws against the static topology of the pipeline they bind)
 
 #include "shaders/clear_f_frag_spv.h"
 #include "shaders/clear_i_frag_spv.h"
@@ -1393,6 +1394,7 @@ struct PipeEntry {
     std::atomic<VkPipeline> pipeline{VK_NULL_HANDLE};   // (a fast-linked one first, the worker's full build over it)
     std::atomic<uint8_t> how{0};   // (the census: how play made it, UseCounters::made_how; 0: before play, or not made)
     std::atomic<uint8_t> quick{0};   // (longshot: quick_pipeline's, before the full build: quick_pipe.h's kNone, kMaking, kTried)
+    std::atomic<uint8_t> fan_drawn{0};   // (longshot, FanKey's census on MoltenVK: drawn by a fan 1, by another triangle draw 2)
 };
 std::unordered_map<uint64_t, std::unique_ptr<PipeEntry>> pipelines;   // (the replay thread's)
 // (longshot) Pipelines made ahead of their first draw by the load at a program's create call (vk_programs.cpp), by their keys.
@@ -1583,6 +1585,7 @@ VkResult guarded_compute(VkPipelineCache cache, const VkComputePipelineCreateInf
 #endif
 VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, int part = -1,
                           bool* cold = nullptr);
+void census_fan_made(VkPipeline pl, VkPrimitiveTopology topo);   // (FanKey's census: a whole graphics pipeline built, below)
 bool gpl_libs_cached() {
     static const bool on = !env_on("RX_VK_GPL_NO_CACHE");
     return on;
@@ -2517,6 +2520,7 @@ VkPipeline gpl_link(const Program& p, const NvnState& s, const Targets& at, VkPr
     VkPipeline pl = VK_NULL_HANDLE;
     IntelDriverGate gate;
     if (guarded_graphics(VK_NULL_HANDLE, &ci, &pl) != VK_SUCCESS) return VK_NULL_HANDLE;
+    census_fan_made(pl, topo);   // (FanKey: its vertex input library's topology)
     return pl;
 }
 
@@ -2618,6 +2622,33 @@ void census_restart(const NvnState& s, const DrawArgs& d, VkPrimitiveTopology to
     mode_tally.restart(mode_counts(), {d.indexed, d.mesh, s.restart, d.indirect != 0, (int)topo, d.itype, d.ibuf, (uint32_t)d.count, prog},
                        memory_read_as_submitted);
 }
+
+// ---- (longshot, FanKey: fan_key.h, reports/2026-11-14-fan-key.md) On MoltenVK, the draws in the triangle class against the static
+// topology of the pipeline each binds: MoltenVK 1.4.2 converts a fan by that, not by the topology set per draw. Log-only: what is
+// built and drawn is not changed. Reported with the frame statistics and at close (draw_fan_census_report). Every other driver
+// counts nothing and prints nothing ----
+fan_key::Census fan_tally;
+/// A whole graphics pipeline built (build_graphics, gpl_link), by its handle and static topology
+void census_fan_made(VkPipeline pl, VkPrimitiveTopology topo) {
+    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return;
+    fan_tally.made((uint64_t)pl, (int)topo);
+}
+/// A draw recorded (where st_draws counts it) with pl, the pipeline of entry e, in topology topo; prim: NVN's
+void census_fan_draw(PipeEntry& e, VkPipeline pl, VkPrimitiveTopology topo, int prim) {
+    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return;
+    fan_tally.draw((uint64_t)pl, e.fan_drawn, (int)topo, prim == NVN_DRAW_PRIMITIVE_POLYGON);
+}
+static_assert(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN == fan_key::kTriangleFan && fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) &&
+                  fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP) &&
+                  fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN) &&
+                  fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY) &&
+                  fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY) &&
+                  !fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_POINT_LIST) && !fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_LINE_LIST) &&
+                  !fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_LINE_STRIP) &&
+                  !fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY) &&
+                  !fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY) &&
+                  !fan_key::triangle_class(VK_PRIMITIVE_TOPOLOGY_PATCH_LIST),
+              "fan_key.h's topologies are VkPrimitiveTopology's");
 
 bool predicted_key(uint64_t key);   // (the predicted pipelines' keys, below)
 void predicted_use(int how);
@@ -3030,6 +3061,7 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
         census_pipeline(p, s, at, topo);   // (ModeCensus)
         st_pipeline_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
     }
+    census_fan_made(pl, topo);   // (FanKey: whole pipelines, quick ones too; a null one is not counted)
     return pl;
 }
 
@@ -4669,6 +4701,11 @@ void draw_skip_report(double frames) { skip_report_impl(frames), fine_report(fra
 void draw_mode_census_report(const char* when) {
     if (!mode_census::kOn) return;
     for (const std::string& line : mode_tally.report(when, !dev.eds3_polygon)) logf("%s", line.c_str());
+}
+/// (FanKey) Only on MoltenVK: the census's line, totals so far. Log-only
+void draw_fan_census_report(const char* when) {
+    if (dev.driver_id != VK_DRIVER_ID_MOLTENVK) return;
+    logf("%s", fan_tally.report(when).c_str());
 }
 void descriptors_disturbed() {
     pushed()[0].cmd = pushed()[1].cmd = VK_NULL_HANDLE;
@@ -9191,6 +9228,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                                                                 d.indexed ? d.base_vertex : 0, (uint32_t)d.base_instance);
         if (!drawid_indirect(cmd, p, topo, rq)) vkCmdDrawIndexed(cmd, rq.w[0], rq.w[1], rq.w[2], (int32_t)rq.w[3], rq.w[4]);
         st_draws++, ps.draws++, census_draw(s, p.key);
+        census_fan_draw(*pe, pl, topo, d.prim);   // (FanKey's census, MoltenVK: quads are a triangle list)
         return;
     }
     if (d.indirect) {
@@ -9247,6 +9285,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (!drawid_indirect(cmd, p, topo, rp)) vkCmdDraw(cmd, rp.w[0], rp.w[1], rp.w[2], rp.w[3]);
     }
     st_draws++, ps.draws++, census_draw(s, p.key);
+    census_fan_draw(*pe, pl, topo, d.prim);   // (FanKey's census, MoltenVK)
 }
 
 /// A dispatch over 2 ms is logged, 60 times, and only while RX_VK_SLOW_DISPATCH is set. Off, the clock is not read.

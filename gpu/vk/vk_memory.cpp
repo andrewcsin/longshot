@@ -2031,7 +2031,8 @@ uint64_t memory_work_count() { return wr_work.load(std::memory_order_relaxed); }
 /// whose read waited reaches keeps it, whichever bytes of the page it writes (a read of the page's other bytes, or a range widened
 /// over them later, must not take an earlier part of the same submission: memory_in_place_writer_part), and a write of those
 /// ranges' bytes by anything but the uniform updates (written at their part's end already) asks for its part to end after it
-thread_local int ec_kind = 0;   // (RX_VK_LOG_EARLY_CHECK: 2 while memory_note_gpu_write notes a bare or wide storage range)
+thread_local int ec_kind = 0;   // (RX_VK_LOG_EARLY_CHECK: 2 while memory_note_gpu_write notes a bare or wide storage range, 3 a
+                                // storage texel buffer, memory_note_texel_write)
 void early_in_place_write(uint64_t lo, uint64_t hi, uint64_t value) {
     if (!readback_early_on() || hi <= lo || !early_any.load(std::memory_order_relaxed)) return;
     const uint64_t part = mem_rec_part.load(std::memory_order_relaxed);
@@ -2048,6 +2049,27 @@ void early_in_place_write(uint64_t lo, uint64_t hi, uint64_t value) {
         }
     }
     if (hit && wr_what != kRbWriterUb) split_wanted.store(true, std::memory_order_relaxed);
+}
+void memory_note_texel_write(uint64_t gpu, uint64_t size) {
+    if (!size || !readback_early_on() || !early_any.load(std::memory_order_relaxed)) return;
+    uint64_t avail = 0;
+    if (gpu >= (1ull << 40) && (!host->gpu_ptr(gpu, &avail) || avail < size)) return;
+    const uint64_t guest = gpu >= (1ull << 40) ? host->gpu_guest(gpu) : gpu;
+    if (!guest) return;
+    ec_kind = 3;
+    early_in_place_write(guest, guest + size, mem_rec_value);
+    ec_kind = 0;
+}
+void memory_in_place_newest(uint64_t guest, uint64_t size, uint64_t* value, uint64_t* part) {
+    *value = 0, *part = 0;
+    if (!size) return;
+    std::lock_guard lk(wb_pages_mu);
+    for (uint64_t pg = guest >> kPageShift; pg <= (guest + size - 1) >> kPageShift; pg++) {
+        const auto it = early_pages.find(pg);
+        if (it == early_pages.end()) continue;
+        if (it->second.value > *value) *value = it->second.value, *part = it->second.part;
+        else if (it->second.value == *value) *part = std::max(*part, it->second.part);
+    }
 }
 uint64_t memory_in_place_writer_part(uint64_t guest, uint64_t size, uint64_t whole) {
     if (!size || !whole || !readback_early_on()) return 0;

@@ -7417,9 +7417,11 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // read could have gone on after an earlier writer's part)
     static const bool early = readback_early_on();
     const bool early_rebind = early && memory_readback_early_active() && [&] {
-        for (const Stage& st : p.stages)
+        for (const Stage& st : p.stages) {
             for (const auto& d : st.info.storage_buffers_descriptors)
                 if (d.is_written) return true;
+            if (!st.info.image_buffer_descriptors.empty()) return true;   // (storage texel buffers: memory_note_texel_write)
+        }
         return false;
     }();
     const bool same_desc = !no_reuse && !early_rebind && last_desc_valid && last_desc_prog == &p && last_desc_bind == s.bind_gen &&

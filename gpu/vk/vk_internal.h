@@ -337,6 +337,10 @@ void early_check_gpu_write(uint64_t lo, uint64_t hi, uint64_t value, uint64_t pa
 void early_check_cpu_pages(const uint32_t* pages, int64_t n, bool full, uint32_t gen);
 uint32_t early_check_collect_begin();
 void early_in_place_write(uint64_t lo, uint64_t hi, uint64_t value);
+/// (RX_VK_READBACK_EARLY) a storage texel buffer bound at [gpu, gpu + size): its stores are writes in place (texel_buffer_view)
+void memory_note_texel_write(uint64_t gpu, uint64_t size);
+/// (RX_VK_LOG_EARLY_CHECK) the newest GPU write in place the early tracking holds for the range's pages: its submission and part
+void memory_in_place_newest(uint64_t guest, uint64_t size, uint64_t* value, uint64_t* part);
 uint64_t memory_in_place_writer_part(uint64_t guest, uint64_t size, uint64_t whole);
 void memory_rb_waited(uint64_t guest, uint64_t size);
 bool memory_rb_waited_range(uint64_t guest, uint64_t size);

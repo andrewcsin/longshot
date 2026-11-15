@@ -95,6 +95,14 @@ void memory_rb_waited(uint64_t guest, uint64_t size);
 bool memory_rb_waited_range(uint64_t guest, uint64_t size);
 bool memory_split_wanted();
 bool memory_readback_early_active();
+void memory_note_texel_write(uint64_t gpu, uint64_t size);
+void memory_in_place_newest(uint64_t guest, uint64_t size, uint64_t* value, uint64_t* part);
+// (a host whose GPU addresses below 1 TB are guest addresses: memory_note_texel_write's)
+static struct Host {
+    bool gpu_ptr(uint64_t, uint64_t* avail) { *avail = ~0ull; return true; }
+    uint64_t gpu_guest(uint64_t gpu) { return gpu; }
+} host_obj, *host = &host_obj;
+uint64_t mem_rec_value = 0;
 namespace {
 /* PAGES */
 std::atomic<uint64_t> mem_rec_part{0}, mem_in_place_part{0};
@@ -177,6 +185,23 @@ int main(int argc, char** argv) {
     write(801 * P, 801 * P + 320 * P, 61, 42, kDispatch);    // (B again in 61's part 42, over 1 MiB: wb_pages still says 60)
     (void)memory_split_wanted();
     check(memory_in_place_writer_part(800 * P, 2 * P, 61) == (on ? 42u : 0u), "a small write, then a large one of the other page: the large one's part");
+    // (a storage texel buffer's stores later in the same submission: the read waits for their part too. The #303 probe on the
+    // Steam Deck saw the 0x3980 block change after the writer's part with no write the tracking knew)
+    memory_rb_waited(900 * P, 4 * P);
+    write(900 * P, 900 * P + 64, 70, 50, kDispatch);
+    (void)memory_split_wanted();
+    mem_rec_part = 51, mem_rec_value = 70;
+    memory_note_texel_write(901 * P, 0x800);
+    check(memory_split_wanted() == on, "a storage texel buffer's store of the range asks for its part to end");
+    check(memory_in_place_writer_part(900 * P, 4 * P, 70) == (on ? 51u : 0u), "and the read waits for its part");
+    uint64_t nv = 0, np = 0;
+    memory_in_place_newest(900 * P, 4 * P, &nv, &np);
+    check(nv == (on ? 70u : 0u) && np == (on ? 51u : 0u), "the newest write the tracking holds for the range: submission and part");
+    mem_rec_part = 52, mem_rec_value = 71;
+    memory_note_texel_write(902 * P, 64);
+    memory_in_place_newest(900 * P, 4 * P, &nv, &np);
+    check(nv == (on ? 71u : 0u) && np == (on ? 52u : 0u), "a newer submission's write: the newer one");
+    (void)memory_split_wanted();
     for (uint64_t r = 0; r < 64; r++) memory_rb_waited((100 + 2 * r) * P, 64);   // (64 more ranges: the first is let go)
     check(!memory_rb_waited_range(1 * P + 100, 8), "the oldest range let go");
     check(memory_in_place_writer_part(1 * P, 64, 14) == 0, "with its pages");
@@ -413,8 +438,13 @@ def main():
         raise SystemExit("FAIL: vk_draw.cpp no longer notes a bare or wide binding's writes through memory_note_gpu_write")
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     if "const bool same_desc = !no_reuse && !early_rebind && " not in draw or "if (d.is_written) return true;" not in draw or \
-            "const bool early_rebind = early && memory_readback_early_active() && [&] {" not in draw:
-        raise SystemExit("FAIL: vk_draw.cpp: a draw of a program that writes storage buffers may keep the set before, its write not noted")
+            "const bool early_rebind = early && memory_readback_early_active() && [&] {" not in draw or \
+            "if (!st.info.image_buffer_descriptors.empty()) return true;" not in draw:
+        raise SystemExit("FAIL: vk_draw.cpp: a draw of a program that writes storage buffers or texel buffers may keep the set "
+                         "before, its write not noted")
+    tex = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
+    if "if (storage) memory_note_texel_write(t->gpu, size);" not in block(tex, "VkBufferView texel_buffer_view("):
+        raise SystemExit("FAIL: texel_buffer_view: a storage texel buffer's stores are not noted as writes in place")
     if "if (early && !dry && ub_part_flush() && memory_rb_waited_range(host->gpu_guest(u.dst), u.size)) split_after = true;" not in rep:
         raise SystemExit("FAIL: replay: an update of uniforms a read waited for does not end its part")
     # RX_VK_LOG_EARLY_CHECK (log only): a read let go early is checked, the replay's writes and the CPU's pages reach it, and the

@@ -77,6 +77,7 @@ Format vk_format(int nf) {
 }
 int nvn_block_size(int, int* w, int* h) { *w = *h = 1; return 4; }
 void texture_gpu_wrote(uint64_t gpu, uint64_t size) { writes++; written_gpu = gpu; written_size = size; }
+void memory_note_texel_write(uint64_t, uint64_t) {}   // (RX_VK_READBACK_EARLY's tracking: not this test's)
 using VmaAllocation = void*;
 struct DeadMirror { uint64_t value; VkBuffer buffer; VmaAllocation alloc; };
 std::deque<DeadMirror> dead_mirrors;

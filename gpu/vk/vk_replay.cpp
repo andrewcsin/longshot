@@ -3301,7 +3301,10 @@ struct EarlyCheck {
     bool closed1 = false, closed2 = false, valid1 = false, valid2 = false;
     int stage = 0;                    // (0: sm being taken by the read, 1: s2 to take, 2: the collections to close the intervals)
     uint64_t wb_2 = 0;                // (the range's newest write-back noted when s2 was taken: a newer submission's?)
-    int gpu_noted = 0, kinds = 0;     // (the replay's own GPU writes after the read, later parts: bit 0 binding, 1 over 1 MiB, 2 bare or wide)
+    int gpu_noted = 0, kinds = 0;     // (the replay's own GPU writes after the read, later parts: bit 0 binding, 1 over 1 MiB, 2 bare or
+                                      // wide, 3 storage texel buffer)
+    uint64_t nv_m = 0, np_m = 0;      // (the newest GPU write in place the early tracking held for the range's pages when sm was taken:
+                                      // a newer submission's, a later part of this one, or this part (a writer it never saw))
 };
 std::mutex ec_mu;
 std::condition_variable ec_cv;
@@ -3310,7 +3313,7 @@ std::atomic<uint32_t> ec_full_begun{0};
 struct EcStats {
     int64_t n = 0, lost1 = 0, same1 = 0, gpu1 = 0, amb1 = 0, clean1 = 0, clean_gpu1 = 0;
     int64_t lost2 = 0, same2 = 0, gpu2 = 0, amb2 = 0, newer2 = 0, noted = 0;
-    int64_t kinds[3] = {};
+    int64_t kinds[4] = {};
 };
 EcStats ec_st;                               // (ec_mu)
 std::map<uint64_t, EcStats> ec_by_size;      // (ec_mu)
@@ -3341,14 +3344,16 @@ void ec_finish(EarlyCheck& e) {   // (ec_mu held) one check's counts
         else if (d2.words_cpu) s->amb2++;
         else s->same2++;
         s->noted += e.gpu_noted != 0;
-        for (int k = 0; k < 3; k++) s->kinds[k] += (e.kinds >> k) & 1;
+        for (int k = 0; k < 4; k++) s->kinds[k] += (e.kinds >> k) & 1;
     }
     static int told1, told2;
     if (d1.words_gpu && told1++ < 16)
         logf("vk: early-read check: %#llx +%#llx (submission %llu, let go at part %llu): %lld words changed by main's release on pages "
-             "the CPU did not write, the first at +%#llx (%lld on pages it wrote); GPU writes recorded after the read: %d (kinds %#x)",
+             "the CPU did not write, the first at +%#llx (%lld on pages it wrote); GPU writes recorded after the read: %d (kinds %#x); "
+             "the pages' newest write in place known at main's release: submission %llu, part %llu",
              (unsigned long long)e.gpu, (unsigned long long)e.size, (unsigned long long)e.value, (unsigned long long)e.part,
-             (long long)d1.words_gpu, (unsigned long long)d1.first_gpu, (long long)d1.words_cpu, e.gpu_noted, e.kinds);
+             (long long)d1.words_gpu, (unsigned long long)d1.first_gpu, (long long)d1.words_cpu, e.gpu_noted, e.kinds,
+             (unsigned long long)e.nv_m, (unsigned long long)e.np_m);
     if (d2.words_gpu && !newer && told2++ < 16)
         logf("vk: early-read check: %#llx +%#llx (submission %llu, let go at part %llu): %lld words changed after main's release, before "
              "the submission's end, on pages the CPU did not write, the first at +%#llx; GPU writes recorded after the read: %d (kinds %#x)",
@@ -3368,11 +3373,11 @@ void ec_finish(EarlyCheck& e) {   // (ec_mu held) one check's counts
              "only on pages the CPU wrote (ambiguous), %lld lost; %lld with no CPU page written (clean), %lld of them missed; main's "
              "release -> the submission's end: %lld unchanged, %lld GPU (parts recorded after the read), %lld ambiguous, %lld a newer "
              "submission's, %lld lost; GPU writes the replay recorded after the read in a later part: %lld reads (bindings %lld, over "
-             "1 MiB %lld, bare or wide %lld)%s",
+             "1 MiB %lld, bare or wide %lld, storage texel %lld)%s",
              early_check_every(), (long long)ec_st.n, (long long)ec_skipped.exchange(0), (long long)ec_st.same1, (long long)ec_st.gpu1,
              (long long)ec_st.amb1, (long long)ec_st.lost1, (long long)ec_st.clean1, (long long)ec_st.clean_gpu1, (long long)ec_st.same2,
              (long long)ec_st.gpu2, (long long)ec_st.amb2, (long long)ec_st.newer2, (long long)ec_st.lost2, (long long)ec_st.noted,
-             (long long)ec_st.kinds[0], (long long)ec_st.kinds[1], (long long)ec_st.kinds[2], sizes.c_str());
+             (long long)ec_st.kinds[0], (long long)ec_st.kinds[1], (long long)ec_st.kinds[2], (long long)ec_st.kinds[3], sizes.c_str());
         ec_st = EcStats{};
         ec_by_size.clear();
     }
@@ -3444,8 +3449,11 @@ void early_check_read(uint64_t gpu, uint64_t size, uint64_t v, uint64_t whole, u
     }
     std::vector<uint8_t> sm(size);
     const bool okm = host->gpu_read(gpu, sm.data(), size);
+    uint64_t nv = 0, np = 0;
+    memory_in_place_newest(host->gpu_guest(gpu), size, &nv, &np);
     std::lock_guard lk(ec_mu);
     e->sm = std::move(sm), e->valid1 = ok1 && okm, e->stage = 1;
+    e->nv_m = nv, e->np_m = np;
     e->gen_m = ec_full_begun.load();   // (after the copy)
     ec_cv.notify_one();
 }

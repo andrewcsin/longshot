@@ -3921,6 +3921,9 @@ VkBufferView texel_buffer_view(const nvn_tex* t, const nvn_view* v, bool storage
     // Resolve and stamp even a cache hit: the address can be remapped, and cached-only bindings are not idle.
     BufferRef b = gpu_buffer(t->gpu, size);
     if (!b || b.offset % std::max<uint64_t>(dev.props.limits.minTexelBufferOffsetAlignment, 1)) return VK_NULL_HANDLE;
+    // (RX_VK_READBACK_EARLY: a store through it writes guest memory in place where pools have no mirror, after the writer part
+    // a read of that memory may wait for. The #303 probe on the Steam Deck)
+    if (storage) memory_note_texel_write(t->gpu, size);
     const uint64_t range = std::min<uint64_t>(size, (uint64_t)dev.props.limits.maxTexelBufferElements * bpb);
     if (!range) return VK_NULL_HANDLE;
     const TexelViewKey key{f, b.offset, range};

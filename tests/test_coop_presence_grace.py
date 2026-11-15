@@ -41,7 +41,7 @@ def main():
         command = [args.cc, "-std=gnu11", "-D_CRT_SECURE_NO_WARNINGS", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                    "-Wno-unused-function", "-I" + str(folder), "-I" + str(source / "host"), "-I" + str(ROOT / "tests"),
                    '-DOOT_COOP_PLAYERS_BODY="players-body.h"', str(ROOT / "tests/coop_presence_grace_test.c"),
-                   str(source / "host/coop_players.c"), str(source / "host/coop_proto.c"), str(source / "host/coop_state.c"),
+                   str(source / "host/coop_players.c"), str(source / "host/coop_pose_trace.c"), str(source / "host/coop_proto.c"), str(source / "host/coop_state.c"),
                    str(source / "third_party/monocypher/monocypher.c"), "-lm", "-o", str(exe)]
         print("COMPILE", " ".join(command), flush=True)
         subprocess.run(command, check=True)

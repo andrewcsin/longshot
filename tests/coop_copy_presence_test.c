@@ -33,6 +33,7 @@ static struct {
     CoopGameplayTicket ticket[COOP_MAX_MEMBERS + 1];
     uint64_t mismatch[COOP_MAX_MEMBERS + 1], mismatch_warned[COOP_MAX_MEMBERS + 1];
     struct { int any; uint8_t flags; char area[COOP_POS_TEXT + 1]; } heard[COOP_MAX_MEMBERS + 1];
+    struct { int armed; } pose;   /* (the pose trace: off here; receive_pose asks only whether it is armed) */
 } P;
 int coop_profile_active(void) { return temporary; }
 static uint64_t coop_now_ms(void) { return now; }
@@ -53,6 +54,7 @@ void hos_coop_chat_room(const CoopView *v, const CoopOffer *o, uint32_t members)
 }
 static void hos_log(const char *fmt, ...) { (void)fmt; }
 static void say_heard(int from, const CoopPos *pose) { (void)from; (void)pose; }
+static void rx_note(int from, int taken, const uint8_t *bytes, size_t n, uint64_t now_ms) { (void)from, (void)taken, (void)bytes, (void)n, (void)now_ms; }
 static void publish(const CoopOffer *offer, int has, uint64_t at);
 #include COPY_PRESENCE_HOST
 static void publish(const CoopOffer *offer, int has, uint64_t at) {

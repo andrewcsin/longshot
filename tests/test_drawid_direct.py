@@ -94,8 +94,9 @@ def main():
                            "the plain direct draw"),
     }
     direct = re.findall(r"\bvkCmdDraw(?:Indexed)?\(", body)
-    if len(direct) != 3:
-        raise SystemExit("draw(): %d direct draw calls, expected the three sites" % len(direct))
+    # (and ProvokingFirst's list, test_provoking_first.py: a fourth, behind drawid_indirect the same way)
+    if len(direct) != 4:
+        raise SystemExit("draw(): %d direct draw calls, expected the three sites and ProvokingFirst's list" % len(direct))
     for line in body.splitlines():
         if re.search(r"\bvkCmdDraw(?:Indexed)?\(", line) and "if (!drawid_indirect(cmd, p, topo, r" not in line:
             raise SystemExit("draw(): a direct draw not behind drawid_indirect: " + line.strip())

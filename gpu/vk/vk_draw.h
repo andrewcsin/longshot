@@ -105,6 +105,10 @@ void draw_count_report(const char* when, double frames);
 /// direct by why (tessellated, fans, a first instance without drawIndirectFirstInstance, not in the stream), with the totals. With
 /// the frame statistics ("at present N"). Log-only
 void draw_drawid_report(const char* when, double frames);
+/// (longshot, ProvokingFirst; provoking.h) Only on a device without provokingVertexLast (MoltenVK): the draws whose rasterized result
+/// depends on the provoking vertex (flat inputs, a layer or viewport written before rasterization) since the last report, a frame over
+/// `frames` frames, of all its draws, by kind and topology, with the totals. With the frame statistics ("at present N"). Log-only
+void draw_provoking_report(const char* when, double frames);
 /// (longshot, FanKey; fan_key.h) Only on MoltenVK: the fan draws (NVN polygons among them), the triangle-class draws whose pipeline was
 /// built with a static topology MoltenVK draws otherwise (a fan on a pipeline a list or strip made, and the other way), the pipelines
 /// drawn both ways, and the graphics pipelines built as fans and with another triangle topology, so far: with the frame statistics

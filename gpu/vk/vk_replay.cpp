@@ -5015,6 +5015,11 @@ void log_frame_stats() {
             snprintf(when, sizeof when, "at present %lld", (long long)presents);
             draw_drawid_report(when, 120.0);
         }
+        {   // (ProvokingFirst: only without provokingVertexLast: the draws depending on the provoking vertex, by kind and topology, vk_draw.h)
+            char when[48];
+            snprintf(when, sizeof when, "at present %lld", (long long)presents);
+            draw_provoking_report(when, 120.0);
+        }
         {   // (FanKey: only on MoltenVK: fans and other triangle draws against their pipelines' static topologies, so far, vk_draw.h)
             char when[48];
             snprintf(when, sizeof when, "at present %lld", (long long)presents);

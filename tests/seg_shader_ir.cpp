@@ -1986,6 +1986,282 @@ void null_shader(const Profile& renderer, const Profile& native_fadd, const Prof
     test_texel_cpu("null-run-texel-seg", {{Kind::TexBuf, 0, 3}, {Kind::ImgBuf, 0, 2}});
     presence_map(presence_file ? read_presence_programs(presence_file) : builtin_presence_programs(), renderer);
 }
+
+// ---- MslArrayPtr (reports/2026-11-14-msl-arrayptr.md): every compare-exchange loop the back end writes for a storage buffer, and a
+// storage buffer table's global atomics and loops, run on the CPU in programs MslArrayPtr's GPU probe runs too (its generator
+// includes this file). A descriptor bound as pieces has its loops written out in the piece (CasLoopHere): SPIRV-Cross's MSL cannot
+// pass a pointer into a storage buffer array to a function. Each run's words go to <module>.cpurun, which test_seg_shader.py
+// --changed-segmented compares with the base tree's: the same results before and after ----
+
+/// (run on the CPU and the GPU) Compute, 64 lanes a workgroup, lane w = workgroup * 64 + lane, its 16 bytes at 16w of storage buffer
+/// 0: an increment loop at +0 (to 0xffffffff), a decrement loop at +4 (from 0x1000), a float add of 1.5 at +8 (a loop where the
+/// device has no float add), f32x2 add, min and max of (1, 2) at +12 (packed halves), then an 8-bit store of w at +1 and a 16-bit
+/// one at +6 (the narrow profile's loops); each atomic's return to storage buffer 1, 8 words a lane at 32w
+void build_cas_run(Fixture& f) {
+    IR::Block& b{f.block()};
+    f.program.stage = Stage::Compute;
+    f.program.workgroup_size = {64, 1, 1};
+    f.single(b);
+    IR::IREmitter ir{b};
+    const IR::U32 w{ir.IAdd(ir.IMul(ir.WorkgroupIdX(), ir.Imm32(64u)), ir.LocalInvocationIdX())};
+    const IR::U32 at{ir.ShiftLeftLogical(w, ir.Imm32(4u))};
+    const IR::U32 out{ir.ShiftLeftLogical(w, ir.Imm32(5u))};
+    const auto plus{[&](const IR::U32& v, u32 n) { return IR::U32{ir.IAdd(v, ir.Imm32(n))}; }};
+    const IR::Value d0{ir.Imm32(0u)}, d1{ir.Imm32(1u)};
+    using Op = IR::Opcode;
+    const auto put{[&](u32 word, const IR::Value& v) { append(b, Op::WriteStorage32, {d1, plus(out, word * 4), v}); }};
+    put(0, append(b, Op::StorageAtomicInc32, {d0, at, ir.Imm32(0xffffffffu)}));
+    put(1, append(b, Op::StorageAtomicDec32, {d0, plus(at, 4), ir.Imm32(0x1000u)}));
+    put(2, ir.BitCast<IR::U32>(IR::F32{append(b, Op::StorageAtomicAddF32, {d0, plus(at, 8), ir.Imm32(1.5f)})}));
+    const IR::Value pair{ir.CompositeConstruct(ir.Imm32(1.0f), ir.Imm32(2.0f))};
+    put(3, append(b, Op::StorageAtomicAddF32x2, {d0, plus(at, 12), pair}));
+    put(4, append(b, Op::StorageAtomicMinF32x2, {d0, plus(at, 12), pair}));
+    put(5, append(b, Op::StorageAtomicMaxF32x2, {d0, plus(at, 12), pair}));
+    append(b, Op::WriteStorageU8, {d0, plus(at, 1), w});
+    append(b, Op::WriteStorageU16, {d0, plus(at, 6), w});
+    IR::IREmitter tail{b};
+    tail.Epilogue();
+    f.finish();
+    TestEnvironment env{Stage::Compute, f.program.workgroup_size};
+    Optimization::CollectShaderInfoPass(env, f.program);
+    f.program.info.storage_buffers_descriptors.push_back({0, 0x10, 1, true});
+    f.program.info.storage_buffers_descriptors.push_back({0, 0x20, 1, true});
+}
+
+/// build_cas_run's storage buffer 0 for lanes lanes: values every GPU computes exactly (the float add's halves and sums of small
+/// numbers), the counters below their limits and at them
+std::vector<u32> cas_run_data(u32 lanes) {
+    std::vector<u32> d(lanes * 4);
+    for (u32 w = 0; w < lanes; ++w) {
+        const auto half{[](float v) {
+            u32 x;
+            std::memcpy(&x, &v, 4);
+            return x;
+        }};
+        d[4 * w] = w % 5 == 0 ? 0xffffffffu : w * 0x01010101u;          // (the increment: wraps at 0xffffffff)
+        d[4 * w + 1] = w % 7 == 0 ? 0u : (w % 3 == 0 ? 0x2000u : w);   // (the decrement: 0 and above 0x1000 give 0x1000)
+        d[4 * w + 2] = half(static_cast<float>(w) * 0.25f - 8.0f);
+        // (two halves: (w % 9 - 4) / 2 and (w % 6) / 4, exact in f16, as are their sums with 1 and 2)
+        const u32 lo{spirv_run::Machine::HalfOf(half((static_cast<float>(w % 9) - 4.0f) * 0.5f))};
+        const u32 hi{spirv_run::Machine::HalfOf(half(static_cast<float>(w % 6) * 0.25f))};
+        d[4 * w + 3] = lo | hi << 16;
+    }
+    return d;
+}
+
+/// A run's words, as <module>.cpurun holds them: storage buffer 1 (or 0: the table run's), then each piece's memory, then the
+/// storage reads past, reads at zero, writes past and atomics counted
+std::vector<u32> cas_run(const std::vector<u32>& code, u32 lanes, const std::vector<std::pair<std::vector<u32>, u32>>& pieces) {
+    spirv_run::Machine m{code};
+    for (u32 j = 0; j < pieces.size(); ++j) {
+        m.storage_elements[{0, j}] = pieces[j].first;
+        m.storage_range[{0, j}] = pieces[j].second;
+    }
+    m.storage[1].assign(lanes * 8, 0);
+    for (u32 l = 0; l < lanes; ++l) m.RunEntry({l / 64, 0, 0}, {l % 64, 0, 0});
+    std::vector<u32> words{m.storage[1]};
+    for (u32 j = 0; j < pieces.size(); ++j) words.insert(words.end(), m.storage_elements.at({0, j}).begin(), m.storage_elements.at({0, j}).end());
+    for (const size_t n : {m.storage_reads_past, m.storage_reads_at_zero, m.storage_writes_past, m.atomics}) words.push_back(static_cast<u32>(n));
+    return words;
+}
+
+/// The table run's addresses: entry k of the table at kTableBase + k * kTableStride, 4096 bytes each; storage buffer 0 (c3+0x10)
+/// far from them. Outside both of the page table's windows
+constexpr u64 kTableBase{0x2000000000ull}, kTableStride{0x10000ull}, kTableOut{0x3000000000ull};
+
+/// (run on the CPU and the GPU) Compute, lane w: a storage buffer table (descriptor 1, four entries at c0+0x40, 4096 bytes each)
+/// reached only through global addresses: c3+0x80 holds entry 2's; at A = that + 16w, a load of +0, an atomic add of 3 at +4, a
+/// compare-exchange at +8 expecting the word loaded there (it stores 0x600d), a float add of 1.5 at +12 (the global loop where
+/// the device has no float add) and an 8-bit store of w at +1 (the global byte loop). Through storage buffer 0 (descriptor 0,
+/// c3+0x10, a single one, bound whole: the bit guards it): the four returns at 32w, then an increment loop at 32w + 16 (to
+/// 0xffffffff, its function given the buffer's block) and its return at 32w + 20
+void build_table_run(Fixture& f) {
+    IR::Block& b{f.block()};
+    f.program.stage = Stage::Compute;
+    f.program.workgroup_size = {64, 1, 1};
+    f.single(b);
+    IR::IREmitter ir{b};
+    const IR::U32 w{ir.IAdd(ir.IMul(ir.WorkgroupIdX(), ir.Imm32(64u)), ir.LocalInvocationIdX())};
+    const IR::U64 base{ir.PackUint2x32(ir.CompositeConstruct(ir.GetCbuf(ir.Imm32(3u), ir.Imm32(0x80u)),
+                                                              ir.GetCbuf(ir.Imm32(3u), ir.Imm32(0x84u))))};
+    const IR::U64 a{ir.IAdd(base, ir.UConvert(64, IR::U32{ir.ShiftLeftLogical(w, ir.Imm32(4u))}))};
+    const auto at{[&](u32 n) { return IR::U64{ir.IAdd(a, ir.Imm64(u64{n}))}; }};
+    const IR::U32 word{ir.LoadGlobal32(a)};
+    const IR::Value added{ir.GlobalAtomicIAdd(at(4), ir.Imm32(3u))};
+    const IR::U64 at8{at(8)};
+    const IR::U32 expected{ir.LoadGlobal32(at8)};
+    const IR::Value exchanged{ir.GlobalAtomicCompareExchange(at8, expected, ir.Imm32(0x600du))};
+    const IR::Value summed{ir.GlobalAtomicF32Add(at(12), ir.Imm32(1.5f))};
+    ir.WriteGlobalU8(at(1), w);
+    const IR::U32 out{ir.ShiftLeftLogical(w, ir.Imm32(5u))};
+    const IR::Value d0{ir.Imm32(0u)};
+    using Op = IR::Opcode;
+    const auto put{[&](u32 n, const IR::Value& v) { append(b, Op::WriteStorage32, {d0, ir.IAdd(out, ir.Imm32(n)), v}); }};
+    put(0, word);
+    put(4, added);
+    put(8, exchanged);
+    put(12, ir.BitCast<IR::U32>(IR::F32{summed}));
+    put(20, append(b, Op::StorageAtomicInc32, {d0, ir.IAdd(out, ir.Imm32(16u)), ir.Imm32(0xffffffffu)}));
+    ir.Epilogue();
+    f.finish();
+    TestEnvironment env{Stage::Compute, f.program.workgroup_size};
+    Optimization::CollectShaderInfoPass(env, f.program);
+    add_cbuf(f.program.info, 0);   // (c0 the table's, read by the back end alone; c3 the program's)
+    add_cbuf(f.program.info, 3);
+    f.program.info.used_constant_buffer_types |= IR::Type::U32 | IR::Type::U32x2;
+    f.program.info.storage_buffers_descriptors.push_back({3, 0x10, 1, true});
+    f.program.info.storage_buffers_descriptors.push_back({0, 0x40, 4, true});
+}
+
+/// A module's binding of the variable OpName names so (~0: none)
+u32 binding_named(const Module& m, const std::string& name) {
+    for (const auto& [variable, title] : m.names)
+        if (title == name && m.bindings.contains(variable)) return m.bindings.at(variable);
+    return ~0u;
+}
+
+/// What build_table_run's run is given: c0 and c3's words, the table's four entries (entry 2 the lanes'), storage buffer 0
+struct TableRunData {
+    std::vector<u32> c0, c3;
+    std::array<std::vector<u32>, 4> entries;
+    std::vector<u32> out;
+};
+TableRunData table_run_data(u32 lanes) {
+    TableRunData d;
+    d.c0.assign(64, 0);
+    d.c3.assign(64, 0);
+    for (u32 k = 0; k < 4; ++k) {   // (entry k at c0+0x40+16k: its address, then its size)
+        const u64 address{kTableBase + k * kTableStride};
+        d.c0[0x40 / 4 + 4 * k] = static_cast<u32>(address);
+        d.c0[0x40 / 4 + 4 * k + 1] = static_cast<u32>(address >> 32);
+        d.c0[0x40 / 4 + 4 * k + 2] = 4096;
+        d.entries[k].assign(1024, 0);
+        for (u32 i = 0; i < 1024; ++i) d.entries[k][i] = 0x51ed0000u + k * 0x1000u + i;
+    }
+    d.c3[0x10 / 4] = static_cast<u32>(kTableOut);   // (storage buffer 0: its address and size, apart from the table's)
+    d.c3[0x10 / 4 + 1] = static_cast<u32>(kTableOut >> 32);
+    d.c3[0x18 / 4] = lanes * 32;
+    const u64 lanes_base{kTableBase + 2 * kTableStride};
+    d.c3[0x80 / 4] = static_cast<u32>(lanes_base);
+    d.c3[0x84 / 4] = static_cast<u32>(lanes_base >> 32);
+    for (u32 w = 0; w < lanes; ++w) {   // (entry 2: the float add's word a float, exact plus 1.5)
+        const float v{static_cast<float>(w) * 0.5f - 16.0f};
+        std::memcpy(&d.entries[2][4 * w + 3], &v, 4);
+    }
+    d.out.assign(lanes * 8, 0);
+    return d;
+}
+
+/// build_table_run's module run over that data: storage buffer 0's words, then the four entries', then the counters
+std::vector<u32> table_run(const std::vector<u32>& code, u32 lanes) {
+    const Module parsed{parse(code)};
+    const u32 c0{binding_named(parsed, "c0")}, c3{binding_named(parsed, "c3")}, out{binding_named(parsed, "ssbo0")},
+        table{binding_named(parsed, "ssbo_table0")};
+    if (c0 == ~0u || c3 == ~0u || out == ~0u || table == ~0u) throw std::runtime_error("the table run's bindings not found");
+    const TableRunData d{table_run_data(lanes)};
+    spirv_run::Machine m{code};
+    m.uniform[c0] = d.c0;
+    m.uniform[c3] = d.c3;
+    m.storage[out] = d.out;
+    for (u32 k = 0; k < 4; ++k) m.storage_elements[{table, k}] = d.entries[k];
+    m.push.assign(64, 0);   // (the page table's address: 0, none)
+    for (u32 l = 0; l < lanes; ++l) m.RunEntry({l / 64, 0, 0}, {l % 64, 0, 0});
+    std::vector<u32> words{m.storage.at(out)};
+    for (u32 k = 0; k < 4; ++k) words.insert(words.end(), m.storage_elements.at({table, k}).begin(), m.storage_elements.at({table, k}).end());
+    for (const size_t n : {m.storage_reads_past, m.storage_reads_at_zero, m.storage_writes_past, m.atomics}) words.push_back(static_cast<u32>(n));
+    return words;
+}
+
+void save_run(const std::string& name, const std::vector<u32>& words) {
+    std::ofstream file(out_dir / (name + ".cpurun"), std::ios::binary);
+    file.write(reinterpret_cast<const char*>(words.data()), static_cast<std::streamsize>(words.size() * sizeof(u32)));
+    if (!file) {
+        std::fprintf(stderr, "could not write %s\n", name.c_str());
+        std::exit(2);
+    }
+}
+
+/// The runs: build_cas_run in both profiles, bound whole and in pieces of 1024, 2048 and 1024 bytes, without and with the bit
+/// (with it, 64 lanes past the range too); the pieces' words and memory must be the whole one's. build_table_run without and with
+/// the bit, against a model of what it does
+void msl_arrayptr(const Profile& renderer, const Profile& narrow) {
+    using Kind = SegEntry::Kind;
+    const std::vector<SegEntry> three{{Kind::Storage, 0, 3}};
+    size_t wrong{};
+    for (const auto& [suffix, profile] : {std::pair<std::string, Profile>{"", renderer}, {"-narrow", narrow}}) {
+        for (const bool bit : {false, true}) {
+            const u32 lanes{bit ? kRunLanes : 256U};
+            const std::vector<u32> data{cas_run_data(kRunLanes)};
+            const auto slice{[&](size_t from, size_t to, size_t extra) {
+                std::vector<u32> v(data.begin() + static_cast<std::ptrdiff_t>(from), data.begin() + static_cast<std::ptrdiff_t>(to));
+                v.resize(v.size() + extra, 0);
+                return v;
+            }};
+            const std::string name{"msl-cas" + suffix + (bit ? "-null" : "")};
+            std::array<std::vector<u32>, 2> runs;
+            for (const bool seg : {false, true}) {
+                Fixture f;
+                build_cas_run(f);
+                RuntimeInfo rt{};
+                if (seg) rt.segmented = three;
+                const std::vector<u32> code{emit(f, bit ? with_null(profile) : profile, rt)};
+                save(name + (seg ? "-seg" : ""), code);
+                runs[seg] = seg ? cas_run(code, lanes, {{slice(0, 256, 0), 1024}, {slice(256, 768, 0), 2048}, {slice(768, 1024, 1024), 1024}})
+                                : cas_run(code, lanes, {{slice(0, 1024, 256), 4096}});
+                save_run(name + (seg ? "-seg" : ""), runs[seg]);
+            }
+            // (the same words; the pieces' memory, joined, the whole one's; the counters but the atomics' alike)
+            const size_t out_words{lanes * 8U};
+            const std::vector<u32>& whole{runs[0]};
+            const std::vector<u32>& seg{runs[1]};
+            const bool words_same{std::equal(whole.begin(), whole.begin() + static_cast<std::ptrdiff_t>(out_words), seg.begin())};
+            const auto at{[&](const std::vector<u32>& v, size_t i) { return v.begin() + static_cast<std::ptrdiff_t>(out_words + i); }};
+            const bool memory_same{std::equal(at(whole, 0), at(whole, 1024), at(seg, 0))};
+            const bool atomics_same{whole.back() == seg.back()};
+            if (!words_same || !memory_same || !atomics_same) {
+                ++wrong;
+                std::printf("  %s: in pieces: words %d, memory %d, atomics %u and %u\n", name.c_str(), words_same, memory_same,
+                            whole.back(), seg.back());
+            }
+            std::printf("%s: %u lanes, whole and in 3 pieces: the same words and memory, %u atomics\n", name.c_str(), lanes, whole.back());
+        }
+    }
+    for (const bool bit : {false, true}) {
+        const std::string name{std::string("msl-table") + (bit ? "-null" : "")};
+        Fixture f;
+        build_table_run(f);
+        const std::vector<u32> code{emit(f, bit ? with_null(renderer) : renderer, {})};
+        save(name, code);
+        const std::vector<u32> run{table_run(code, 256)};
+        save_run(name, run);
+        TableRunData model{table_run_data(256)};
+        std::vector<u32>& lanes_entry{model.entries[2]};
+        for (u32 w = 0; w < 256; ++w) {
+            u32* const word{&lanes_entry[4 * w]};
+            u32* const out{&model.out[8 * w]};
+            out[0] = word[0];
+            out[1] = word[1];
+            word[1] += 3;
+            out[2] = word[2];
+            word[2] = 0x600du;
+            out[3] = word[3];
+            float v;
+            std::memcpy(&v, &word[3], 4);
+            v += 1.5f;
+            std::memcpy(&word[3], &v, 4);
+            word[0] = (word[0] & ~0xff00u) | (w & 0xffu) << 8;
+            out[5] = out[4];   // (the increment from 0: returns 0, leaves 1)
+            out[4] = 1;
+        }
+        std::vector<u32> want{model.out};
+        for (const std::vector<u32>& entry : model.entries) want.insert(want.end(), entry.begin(), entry.end());
+        const bool same{std::equal(want.begin(), want.end(), run.begin())};
+        if (!same) ++wrong;
+        std::printf("%s: the table's global atomics, loops and stores and storage buffer 0's increment as the model: %s; %u atomics, "
+                    "%u writes past\n", name.c_str(), same ? "yes" : "NO", run.back(), run[run.size() - 2]);
+    }
+    if (wrong) fail("msl-arrayptr", "a compare-exchange loop's CPU run differs (in pieces from whole, or the table's from its model)");
+}
 #endif
 
 }  // namespace
@@ -2160,6 +2436,7 @@ int main(int argc, char** argv) {
 #endif
 #ifdef NULL_SHADER
         null_shader(renderer, native_fadd, narrow, argc == 3 ? argv[2] : nullptr);
+        msl_arrayptr(renderer, narrow);
 #endif
 #endif
     } catch (const std::exception& e) {

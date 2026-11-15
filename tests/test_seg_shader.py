@@ -6,8 +6,8 @@ against reference conversions; every module goes through spirv-val as CI validat
 standard layout: the renderer's SPIR-V 1.6 on a device with every Vulkan 1.2 feature it has).
 
 python -I -B tests/test_seg_shader.py --headers <SPIRV-Headers/include> --spirv-val spirv-val [--cxx clang++] [--jobs N]
-    [--arch x86_64] [--base-tree <an older checkout or git archive>] [--keep <folder>] [--arm-e <folder>] [--probe <folder>]
-
+    [--arch x86_64] [--base-tree <an older checkout or git archive>] [--changed-segmented] [--keep <folder>] [--arm-e <folder>]
+    [--probe <folder>]
 --base-tree builds the same fixture against that tree's back end and asserts every module it emits is byte for byte what this tree
 emits: a tree without RuntimeInfo::segmented (SEG_SHADER_BASE) emits the plain programs, one with it but without texel codecs
 (TEXEL_CODEC_BASE) the plain and segmented ones: with no descriptor in pieces and no codec nothing changed. A tree with both (this
@@ -17,7 +17,9 @@ this tree. --arch x86_64 compiles for Intel and runs under Rosetta (macOS). --ar
 bindings (JSON) to a folder; --probe the texel codec probe's module, its bindings (JSON) and its input and expected output vectors.
 Every module this tree emits must pass no pointer into a storage (or uniform) buffer descriptor array to a function
 (array_pointer_calls): SPIRV-Cross's MSL passes such an element as the address of the pointer the array holds, which Metal refuses
-(reports/2026-11-14-msl-arrayptr.md).
+(reports/2026-11-14-msl-arrayptr.md). --changed-segmented, with a base tree of this back end's generation: the modules of a
+program with a descriptor in pieces may differ from the base's (each is listed), every other must be byte for byte the base's,
+and the CPU runs of the compare-exchange loop programs (*.cpurun) must be the base's word for word.
 """
 # SPDX-License-Identifier: GPL-3.0-or-later
 import argparse
@@ -36,44 +38,6 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{spirv_headers}", "--spirv-val",
 RUN_ALL_SKIP = {"windows": "needs spirv-val: checked on Linux"}
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-# (MslArrayPtr) the ops array_pointer_calls follows: what makes a pointer from a pointer, and a call
-OP_NAME, OP_TYPE_ARRAY, OP_TYPE_RUNTIME_ARRAY, OP_TYPE_POINTER, OP_FUNCTION_CALL, OP_VARIABLE, OP_DECORATE = 5, 28, 29, 32, 57, 59, 71
-POINTER_OPS = {65, 66, 67, 70, 83}   # (OpAccessChain, OpInBoundsAccessChain, OpPtrAccessChain, OpInBoundsPtrAccessChain, OpCopyObject)
-OP_SELECT, OP_PHI = 169, 245
-
-
-def array_pointer_calls(code):
-    """(MslArrayPtr) Each OpFunctionCall argument that is a pointer into a storage or uniform buffer descriptor array: a variable of
-    StorageBuffer or Uniform storage whose type is an array of Block or BufferBlock structs, or a pointer made from one (access
-    chains, copies, selects, phis). -> [(callee's name, the array variable's name)]"""
-    words = [int.from_bytes(code[i:i + 4], 'little') for i in range(0, len(code), 4)]
-    names, pointers, arrays, blocks, root, calls = {}, {}, {}, set(), {}, []
-    at = 5
-    while at < len(words):
-        count, op = words[at] >> 16, words[at] & 0xffff
-        w = words[at + 1:at + count]
-        if op == OP_NAME:
-            names[w[0]] = b''.join(x.to_bytes(4, 'little') for x in w[1:]).split(b'\0')[0].decode()
-        elif op == OP_DECORATE and w[1] in (2, 3):   # (Block, BufferBlock)
-            blocks.add(w[0])
-        elif op in (OP_TYPE_ARRAY, OP_TYPE_RUNTIME_ARRAY):
-            arrays[w[0]] = w[1]
-        elif op == OP_TYPE_POINTER:
-            pointers[w[0]] = w[2]
-        elif op == OP_VARIABLE and w[2] in (2, 12) and arrays.get(pointers.get(w[0])) in blocks:   # (Uniform, StorageBuffer)
-            root[w[1]] = w[1]
-        elif op in POINTER_OPS and w[2] in root:
-            root[w[1]] = root[w[2]]
-        elif op == OP_SELECT and (w[3] in root or w[4] in root):
-            root[w[1]] = root.get(w[3], root.get(w[4]))
-        elif op == OP_PHI and any(v in root for v in w[2::2]):
-            root[w[1]] = next(root[v] for v in w[2::2] if v in root)
-        elif op == OP_FUNCTION_CALL:
-            calls += [(names.get(w[2], '%%%d' % w[2]), names.get(root[a], '%%%d' % root[a])) for a in w[3:] if a in root]
-        at += max(count, 1)
-    return calls
 
 
 def build_fixture(cxx, flags, sources, exe, jobs):
@@ -156,6 +120,49 @@ def capabilities(code):
     return sorted(out)
 
 
+# (MslArrayPtr) the ops array_pointer_calls follows: what makes a pointer from a pointer, and a call
+OP_NAME, OP_TYPE_ARRAY, OP_TYPE_RUNTIME_ARRAY, OP_TYPE_POINTER, OP_FUNCTION_CALL, OP_VARIABLE, OP_DECORATE = 5, 28, 29, 32, 57, 59, 71
+POINTER_OPS = {65, 66, 67, 70, 83}   # (OpAccessChain, OpInBoundsAccessChain, OpPtrAccessChain, OpInBoundsPtrAccessChain, OpCopyObject)
+OP_SELECT, OP_PHI = 169, 245
+
+
+def array_pointer_calls(code):
+    """(MslArrayPtr) Each OpFunctionCall argument that is a pointer into a storage or uniform buffer descriptor array: a variable of
+    StorageBuffer or Uniform storage whose type is an array of Block or BufferBlock structs, or a pointer made from one (access
+    chains, copies, selects, phis). -> [(callee's name, the array variable's name)]"""
+    words = [int.from_bytes(code[i:i + 4], 'little') for i in range(0, len(code), 4)]
+    names, pointers, arrays, blocks, root, calls = {}, {}, {}, set(), {}, []
+    at = 5
+    while at < len(words):
+        count, op = words[at] >> 16, words[at] & 0xffff
+        w = words[at + 1:at + count]
+        if op == OP_NAME:
+            names[w[0]] = b''.join(x.to_bytes(4, 'little') for x in w[1:]).split(b'\0')[0].decode()
+        elif op == OP_DECORATE and w[1] in (2, 3):   # (Block, BufferBlock)
+            blocks.add(w[0])
+        elif op in (OP_TYPE_ARRAY, OP_TYPE_RUNTIME_ARRAY):
+            arrays[w[0]] = w[1]
+        elif op == OP_TYPE_POINTER:
+            pointers[w[0]] = w[2]
+        elif op == OP_VARIABLE and w[2] in (2, 12) and arrays.get(pointers.get(w[0])) in blocks:   # (Uniform, StorageBuffer)
+            root[w[1]] = w[1]
+        elif op in POINTER_OPS and w[2] in root:
+            root[w[1]] = root[w[2]]
+        elif op == OP_SELECT and (w[3] in root or w[4] in root):
+            root[w[1]] = root.get(w[3], root.get(w[4]))
+        elif op == OP_PHI and any(v in root for v in w[2::2]):
+            root[w[1]] = next(root[v] for v in w[2::2] if v in root)
+        elif op == OP_FUNCTION_CALL:
+            calls += [(names.get(w[2], '%%%d' % w[2]), names.get(root[a], '%%%d' % root[a])) for a in w[3:] if a in root]
+        at += max(count, 1)
+    return calls
+
+
+def segmented_module(name):
+    """(MslArrayPtr) A module of a program with a descriptor bound as pieces (RuntimeInfo::segmented), by the fixture's names"""
+    return name.startswith(('seg-', 'nullseg-', 'codecseg-', 'nullcodecseg-')) or '-seg' in name or name == 'arm-e.spv'
+
+
 def build_and_run(args, tree, folder, base, extra=()):
     vk = tree / 'gpu/vk'
     sources = sorted({p for directory in ('eden/shader_recompiler/backend/spirv',
@@ -203,6 +210,9 @@ def main():
     parser.add_argument('--presence-map', type=Path, default=None)
     parser.add_argument('--source', type=Path, default=None)
     parser.add_argument('--expect-fail', action='store_true')
+    # (MslArrayPtr) with a base tree of this generation: segmented modules may differ (listed), every other the base's byte for
+    # byte, and the CPU runs (*.cpurun) the base's word for word
+    parser.add_argument('--changed-segmented', action='store_true')
     args = parser.parse_args()
     failures = []
     with tempfile.TemporaryDirectory(prefix='seg-shader-') as temp:
@@ -237,6 +247,8 @@ def main():
                 failures.append('%s: %d calls pass a pointer into a storage buffer array' % (name, len(calls)))
         print('array pointers: %d of %d modules pass no pointer into a buffer descriptor array to a function' % (
             sum(not c for c in passing.values()), len(passing)), flush=True)
+        if not any(p.name.startswith('msl-') for p in spvs) or not any(modules.glob('*.cpurun')):
+            failures.append('no MslArrayPtr module or CPU run')
         if args.presence_map:
             write_presence_map(args.presence_map, emitted.stdout)
         if args.base_tree:
@@ -255,15 +267,30 @@ def main():
                 if sorted(p.name for p in theirs) != sorted(p.name for p in spvs):
                     failures.append('the base tree emitted another set of modules than this tree')
             elif kind == '-DNULL_SHADER_BASE=1':   # (every module of the base's generation compared; ours adds the null ones)
-                if sorted(p.name for p in theirs) != sorted(p.name for p in spvs if not p.name.startswith(NULL_PREFIXES)):
+                if sorted(p.name for p in theirs) != sorted(p.name for p in spvs if not p.name.startswith(NULL_PREFIXES + ('msl-',))):
                     failures.append('the base tree emitted another set of modules than this tree without its null ones')
-            same = 0
+            same, changed = 0, []
             for spv in theirs:
                 ours = modules / spv.name
-                if not ours.exists() or ours.read_bytes() != spv.read_bytes():
-                    failures.append(spv.name + ': not byte for byte the base tree\'s')
-                else:
+                if ours.exists() and ours.read_bytes() == spv.read_bytes():
                     same += 1
+                elif ours.exists() and not kind and args.changed_segmented and segmented_module(spv.name):
+                    changed.append(spv.name)
+                else:
+                    failures.append(spv.name + ': not byte for byte the base tree\'s')
+            if changed:
+                print('changed segmented modules (%d): %s' % (len(changed), ', '.join(changed)), flush=True)
+            if not kind:   # (MslArrayPtr: the CPU runs, word for word)
+                runs, base_runs = sorted(modules.glob('*.cpurun')), sorted(base_modules.glob('*.cpurun'))
+                if [p.name for p in runs] != [p.name for p in base_runs]:
+                    failures.append('the base tree made another set of CPU runs than this tree')
+                equal = sum((base_modules / p.name).exists() and (base_modules / p.name).read_bytes() == p.read_bytes()
+                            for p in runs)
+                for p in runs:
+                    if not (base_modules / p.name).exists() or (base_modules / p.name).read_bytes() != p.read_bytes():
+                        failures.append(p.name + ': the CPU run differs from the base tree\'s')
+                print('CPU runs: %d of %d word for word the base tree\'s (%s)' % (equal, len(runs), ', '.join(
+                    '%s %s' % (p.name, hashlib.sha256(p.read_bytes()).hexdigest()[:16]) for p in runs)), flush=True)
             print('base tree %s (%s): %d of %d modules byte-identical (%d plain, %d segmented, %d codec, %d codec in pieces)' % (
                 args.base_tree, kind or 'this back end', same, len(theirs), sum(p.name.startswith('plain-') for p in theirs),
                 sum(p.name.startswith('seg-') for p in theirs), sum(p.name.startswith('codec-') for p in theirs),

@@ -497,8 +497,8 @@ public:
     /// stays with its merge). (NullShader) With Profile::emulate_null_descriptors every piece is measured by the descriptor's
     /// U32 view (StorageViewLength), the last one too: past it the access does nothing and returns 0; and a descriptor bound
     /// whole comes here as well (StorageThroughHelper), its one block guarded the same way: what a null descriptor and
-    /// robustBufferAccess2 give a store or an atomic. (MslArrayPtr) cas_loop: access writes a compare-exchange loop out in the
-    /// piece (CasLoopHere, CasStoreHere): the helper makes the loop's two variables first
+    /// robustBufferAccess2 give a store or an atomic. (MslArrayPtr) cas_loop: access writes a compare-exchange loop out in a piece
+    /// of a descriptor bound as pieces (CasLoopHere, CasStoreHere): the helper makes the loop's two variables first
     Id SegmentedStorageCall(u32 binding, const StorageTypeDefinition& type_def, Id StorageDefinitions::*member,
                             std::string_view op, Id result_type, Id index, std::initializer_list<SegArg> args,
                             SegAccess access, bool cas_loop = false);
@@ -624,7 +624,6 @@ private:
         std::vector<Id> param_types;
         Id placeholder;     // (what main's calls name until PatchSegmentedCalls)
         Id function;
-        bool cas_loop{};    // (MslArrayPtr: the access writes a compare-exchange loop out: its variables, cas_vars, made first)
         // (NullShader, Profile::emulate_null_descriptors; none of these set: as before)
         bool whole{};          // (var is the descriptor bound whole, one piece: no element of it taken by the piece's index)
         Id guard_var;          // (a storage buffer's U32 view, its pieces' array or its block: each piece measured by it, the last too)
@@ -635,6 +634,7 @@ private:
         bool element{};        // (the next one: var's array element, for a descriptor of count > 1 bound whole)
         bool non_uniform{};    // (that element varies across invocations: NonUniform on what it reaches)
         Id index_type;         // (the index parameter's type; Id{}: U32)
+        bool cas_loop{};       // (MslArrayPtr: the access writes a compare-exchange loop out: its variables, cas_vars, made first)
     };
     std::vector<SegHelper> seg_helpers;
     std::unordered_map<std::string, size_t> seg_helper_keys;

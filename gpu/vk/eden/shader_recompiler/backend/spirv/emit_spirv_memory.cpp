@@ -116,15 +116,21 @@ void WriteStorage32(EmitContext& ctx, const IR::Value& binding, const IR::Value&
 void WriteStorageByCasLoop(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
                            Id value, Id bit_offset, Id bit_count) {
     if (ctx.StorageThroughHelper(binding)) {   // (longshot: bound as pieces, the loop on the word in its piece; NullShader: guarded)
-        // (MslArrayPtr: the loop is written out in the piece, CasStoreHere: no pointer into a storage buffer array is passed to a
-        // function, which SPIRV-Cross's MSL cannot do, reports/2026-11-14-msl-arrayptr.md)
+        // (MslArrayPtr: in pieces the loop is written out in the piece, CasStoreHere: no pointer into a storage buffer array is
+        // passed to a function, which SPIRV-Cross's MSL cannot do, reports/2026-11-14-msl-arrayptr.md)
+        const bool here{ctx.IsSegmentedStorage(binding)};
         ctx.SegmentedStorageCall(
             binding.U32(), ctx.storage_types.U32, &StorageDefinitions::U32, "store_cas", ctx.void_id,
             StorageIndex(ctx, offset, sizeof(u32)), {{ctx.U32[1], value}, {ctx.U32[1], bit_offset}, {ctx.U32[1], bit_count}},
-            [](EmitContext& c, const EmitContext::SegPiece& piece, std::span<const Id> params) {
-                c.CasStoreHere(piece.pointer, piece.index, params[0], params[1], params[2]);
+            [here](EmitContext& c, const EmitContext::SegPiece& piece, std::span<const Id> params) {
+                if (here) {
+                    c.CasStoreHere(piece.pointer, piece.index, params[0], params[1], params[2]);
+                    return Id{};
+                }
+                const Id pointer{c.OpAccessChain(c.storage_types.U32.element, piece.pointer, c.u32_zero_value, piece.index)};
+                c.OpFunctionCall(c.void_id, c.write_storage_cas_loop_func, pointer, params[0], params[1], params[2]);
                 return Id{};
-            }, true);
+            }, here);
         return;
     }
     const Id pointer{StoragePointer(ctx, binding, offset, ctx.storage_types.U32, sizeof(u32),

@@ -2879,11 +2879,11 @@ Id EmitContext::SegmentedStorageCall(u32 binding, const StorageTypeDefinition& t
                                    .result_type = result_type,
                                    .access = std::move(access),
                                    .name = pieces ? fmt::format("seg_ssbo{}_{}", binding, op) : fmt::format("null_ssbo{}_{}", binding, op),
-                                   .cas_loop = cas_loop,
                                    .whole = pieces == 0,
                                    .guard_var = ssbos[binding].U32,
                                    .guard_pointer = storage_types.U32.array,
-                                   .element_bytes = StorageElementBytes(member)},
+                                   .element_bytes = StorageElementBytes(member),
+                                   .cas_loop = cas_loop && pieces != 0},
                          index, args);
 }
 

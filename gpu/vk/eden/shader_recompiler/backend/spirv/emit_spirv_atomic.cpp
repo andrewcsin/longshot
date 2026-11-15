@@ -88,16 +88,19 @@ Id SegmentedAtomic(EmitContext& ctx, const IR::Value& binding, const IR::Value& 
         });
 }
 
-// (longshot) the same for an operation through one of the compare-exchange loop functions (CasLoop), on the piece's block and the
-// index in it. (MslArrayPtr) The loop is written out in the piece (CasLoopHere), not called with the piece: a piece is an element of
-// a storage buffer array, which SPIRV-Cross's MSL cannot pass to a function (reports/2026-11-14-msl-arrayptr.md)
+// (longshot) the same for an operation through one of the compare-exchange loop functions (CasLoop), which take the index and
+// the buffer: the piece's block and the index in it. (MslArrayPtr) A descriptor bound as pieces has the loop written out in its
+// piece instead (CasLoopHere): a piece is an element of a storage buffer array, which SPIRV-Cross's MSL cannot pass to a function
+// (reports/2026-11-14-msl-arrayptr.md). One bound whole (NullShader's guarded helper) still passes its block
 Id SegmentedCasLoop(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset, std::string_view op, Id type,
                     Id value, Id function) {
+    const bool here{ctx.IsSegmentedStorage(binding)};
     return ctx.SegmentedStorageCall(
         binding.U32(), ctx.storage_types.U32, &StorageDefinitions::U32, op, type, StorageIndex(ctx, offset, sizeof(u32)),
-        {{type, value}}, [type, function](EmitContext& c, const EmitContext::SegPiece& piece, std::span<const Id> params) {
-            return c.CasLoopHere(function, type, params[0], piece.pointer, piece.index);
-        }, true);
+        {{type, value}}, [type, function, here](EmitContext& c, const EmitContext::SegPiece& piece, std::span<const Id> params) {
+            return here ? c.CasLoopHere(function, type, params[0], piece.pointer, piece.index)
+                        : c.OpFunctionCall(type, function, piece.index, params[0], piece.pointer);
+        }, here);
 }
 
 Id StorageAtomicU32(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset, Id value,

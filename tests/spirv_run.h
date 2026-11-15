@@ -9,10 +9,15 @@
 // decorations lay them out, in views of 8, 16, 32 and 64-bit elements; each binding (and descriptor array element) has a bound
 // range, which OpArrayLength measures, and every access past it is counted (a read at byte 0 apart: a guard's clamped read);
 // 32-bit storage and texel atomics, the 8/16/32-bit conversions and the push constants run too
+// (MslArrayPtr, reports/2026-11-14-msl-arrayptr.md) Uniform buffers (the constant buffers, by binding, byte-addressed as storage
+// is), 64-bit integer scalars (a value's low word in w[0], its high in w[1], as a U32x2 bitcast lays it), and GLSL.std.450's
+// PackHalf2x16, UnpackHalf2x16, NMin and NMax run too: the global memory fallbacks' searches of a storage buffer table, and every
+// compare-exchange loop the back end writes
 #pragma once
 
 #include <array>
 #include <cstdint>
+#include <cmath>
 #include <cstring>
 #include <map>
 #include <stdexcept>
@@ -75,6 +80,7 @@ public:
     std::map<u32, std::vector<u32>> storage;
     std::map<std::pair<u32, u32>, std::vector<u32>> storage_elements;
     std::map<std::pair<u32, u32>, u32> storage_range;
+    std::map<u32, std::vector<u32>> uniform;   // (uniform buffers' words by binding: read only, a read past them throws)
     std::vector<u32> push;          // (the push constants, as words)
     size_t steps{};                 // (instructions run)
     size_t storage_reads_past{};    // (storage reads past a bound range, at byte 0 apart)
@@ -101,7 +107,8 @@ private:
     };
     // A pointer as a Val: space, object, offset (Function memory: words; storage and push constants: bytes) or element, and for a
     // storage buffer its descriptor array element; a texel pointer: space, binding, element, texel
-    enum Space : u32 { FunctionMemory = 1, StorageBuffer = 2, ImageVariable = 3, BuiltinInput = 4, PushSpace = 5, TexelPointer = 6 };
+    enum Space : u32 { FunctionMemory = 1, StorageBuffer = 2, ImageVariable = 3, BuiltinInput = 4, PushSpace = 5, TexelPointer = 6,
+                       UniformSpace = 7 };
 
     std::vector<u32> code;
     u32 bound{};
@@ -111,6 +118,7 @@ private:
     std::unordered_map<u32, u32> bindings;
     std::unordered_map<u32, u32> builtins;
     std::unordered_map<u32, std::vector<u32>> array_constants;   // (constant arrays' words)
+    u32 glsl_set{};   // (the GLSL.std.450 import)
     std::unordered_map<u32, std::unordered_map<u32, u32>> member_offsets;   // (struct: member -> Offset)
     std::unordered_map<u32, u32> strides;   // (array type: ArrayStride)
     std::unordered_map<u32, bool> blocks;   // (struct types decorated Block)
@@ -184,6 +192,58 @@ private:
         const Type& t{types.at(type)};
         return t.op == spv::Op::OpTypeVector ? t.b : 1;
     }
+    bool Is64(u32 type) const {   // (a 64-bit integer scalar)
+        const Type& t{types.at(type)};
+        return t.op == spv::Op::OpTypeInt && t.a == 64;
+    }
+    static std::uint64_t Join(const Val& v) { return v.w[0] | std::uint64_t{v.w[1]} << 32; }
+    static Val Split(std::uint64_t x) {
+        Val v{};
+        v.w[0] = static_cast<u32>(x);
+        v.w[1] = static_cast<u32>(x >> 32);
+        return v;
+    }
+
+public:
+    /// (MslArrayPtr) An f32's bits to the nearest f16's (ties to even; past the range infinity, a NaN stays a NaN), as
+    /// PackHalf2x16 rounds on the GPUs this runs for; and back, exactly
+    static u32 HalfOf(u32 x) {
+        const u32 sign{(x >> 16) & 0x8000u};
+        const u32 exp{(x >> 23) & 0xffu};
+        u32 mant{x & 0x7fffffu};
+        if (exp == 0xff) return sign | 0x7c00u | (mant ? 0x200u | (mant >> 13) : 0u);
+        const int e{static_cast<int>(exp) - 127 + 15};
+        if (e >= 31) return sign | 0x7c00u;
+        if (e <= 0) {   // (a half denormal, or zero)
+            if (e < -10) return sign;
+            mant |= 0x800000u;
+            const u32 shift{static_cast<u32>(14 - e)};
+            u32 half{mant >> shift};
+            const u32 rest{mant & ((1u << shift) - 1)}, mid{1u << (shift - 1)};
+            if (rest > mid || (rest == mid && (half & 1))) ++half;
+            return sign | half;
+        }
+        u32 half{(static_cast<u32>(e) << 10) | (mant >> 13)};
+        const u32 rest{mant & 0x1fffu};
+        if (rest > 0x1000u || (rest == 0x1000u && (half & 1))) ++half;   // (a carry into the exponent is right, up to infinity)
+        return sign | half;
+    }
+    static u32 FloatOfHalf(u32 h) {
+        const u32 sign{(h & 0x8000u) << 16}, exp{(h >> 10) & 0x1fu}, mant{h & 0x3ffu};
+        if (exp == 31) return sign | 0x7f800000u | (mant << 13);
+        if (exp != 0) return sign | ((exp + 112) << 23) | (mant << 13);
+        if (mant == 0) return sign;
+        u32 m{mant}, s{};
+        while (!(m & 0x400u)) m <<= 1, ++s;
+        return sign | ((113 - s) << 23) | ((m & 0x3ffu) << 13);
+    }
+    static float FloatOf(u32 x) {
+        float f;
+        std::memcpy(&f, &x, 4);
+        return f;
+    }
+
+private:
 
     void Parse() {
         if (code.size() < 5 || code[0] != spv::MagicNumber) Fail("not SPIR-V");
@@ -199,6 +259,9 @@ private:
             const u32 n{count - 1};
             switch (op) {
             case spv::Op::OpEntryPoint: entry = w[1]; break;
+            case spv::Op::OpExtInstImport:
+                if (std::string(reinterpret_cast<const char*>(w + 1)) == "GLSL.std.450") glsl_set = w[0];
+                break;
             case spv::Op::OpName: names[w[0]] = reinterpret_cast<const char*>(w + 1); break;
             case spv::Op::OpDecorate:
                 if (w[1] == static_cast<u32>(spv::DecorationBinding)) bindings[w[0]] = w[2];
@@ -265,7 +328,8 @@ private:
                     case spv::StorageClassUniformConstant: p.w = {ImageVariable, w[1], 0, 0}; break;
                     case spv::StorageClassInput: p.w = {BuiltinInput, w[1], 0, 0}; break;
                     case spv::StorageClassPushConstant: p.w = {PushSpace, w[1], 0, 0}; break;
-                    default: break;   // (Uniform, Private, Workgroup, Output: a load or store of one throws)
+                    case spv::StorageClassUniform: p.w = {UniformSpace, w[1], 0, 0}; break;
+                    default: break;   // (Private, Workgroup, Output, PhysicalStorageBuffer: a load or store of one throws)
                     }
                     break;
                 }
@@ -362,6 +426,12 @@ private:
             ReadBytes(m, p.w[2], bytes, v);
             return v;
         }
+        case UniformSpace: {
+            const auto it{uniform.find(bindings.at(p.w[1]))};
+            if (it == uniform.end()) Fail("no uniform buffer at binding " + std::to_string(bindings.at(p.w[1])));
+            ReadBytes(it->second, p.w[2], ByteSize(result_type), v);
+            return v;
+        }
         case PushSpace:
             ReadBytes(push, p.w[2], ByteSize(result_type), v);
             return v;
@@ -445,9 +515,45 @@ private:
             r[in.w[1]] = v;
         }};
         const auto s32{[](u32 x) { return static_cast<std::int32_t>(x); }};
+        // (MslArrayPtr) a 64-bit integer scalar's arithmetic, shifts and comparisons
+        const auto run64{[&](const Ins& in) {
+            switch (in.op) {
+            case spv::Op::OpIAdd: case spv::Op::OpISub: case spv::Op::OpIMul: case spv::Op::OpBitwiseAnd:
+            case spv::Op::OpBitwiseOr: case spv::Op::OpBitwiseXor: case spv::Op::OpShiftLeftLogical:
+            case spv::Op::OpShiftRightLogical: case spv::Op::OpIEqual: case spv::Op::OpINotEqual: case spv::Op::OpULessThan:
+            case spv::Op::OpULessThanEqual: case spv::Op::OpUGreaterThan: case spv::Op::OpUGreaterThanEqual: break;
+            default: return false;
+            }
+            if (in.count < 4 || !Is64(type_of[in.w[2]])) return false;
+            const std::uint64_t x{Join(get(in.w[2]))};
+            const std::uint64_t y{Is64(type_of[in.w[3]]) ? Join(get(in.w[3])) : get(in.w[3]).w[0]};
+            std::uint64_t z{};
+            switch (in.op) {
+            case spv::Op::OpIAdd: z = x + y; break;
+            case spv::Op::OpISub: z = x - y; break;
+            case spv::Op::OpIMul: z = x * y; break;
+            case spv::Op::OpBitwiseAnd: z = x & y; break;
+            case spv::Op::OpBitwiseOr: z = x | y; break;
+            case spv::Op::OpBitwiseXor: z = x ^ y; break;
+            case spv::Op::OpShiftLeftLogical:
+            case spv::Op::OpShiftRightLogical:
+                if (y >= 64) Fail("a shift past the width");
+                z = in.op == spv::Op::OpShiftLeftLogical ? x << y : x >> y;
+                break;
+            case spv::Op::OpIEqual: z = x == y; break;
+            case spv::Op::OpINotEqual: z = x != y; break;
+            case spv::Op::OpULessThan: z = x < y; break;
+            case spv::Op::OpULessThanEqual: z = x <= y; break;
+            case spv::Op::OpUGreaterThan: z = x > y; break;
+            default: z = x >= y; break;
+            }
+            r[in.w[1]] = Is64(in.w[0]) ? Split(z) : Split(z & 0xffffffffu);
+            return true;
+        }};
         for (size_t pc = 0; pc < f.body.size();) {
             const Ins& in{f.body[pc++]};
             ++steps;
+            if (run64(in)) continue;
             switch (in.op) {
             case spv::Op::OpLabel: previous = block, block = in.w[0]; break;
             case spv::Op::OpSelectionMerge:
@@ -484,7 +590,7 @@ private:
             case spv::Op::OpInBoundsAccessChain: {
                 Val p{get(in.w[2])};
                 u32 type{types.at(type_of[in.w[2]]).b};
-                const bool bytes{p.w[0] == StorageBuffer || p.w[0] == PushSpace};   // (laid out by Offset and ArrayStride)
+                const bool bytes{p.w[0] == StorageBuffer || p.w[0] == PushSpace || p.w[0] == UniformSpace};   // (Offset, ArrayStride)
                 for (u32 i = 3; i < in.count; ++i) {
                     const u32 index{get(in.w[i]).w[0]};
                     const Type& t{types.at(type)};
@@ -590,7 +696,7 @@ private:
                 const Val& y{get(in.w[4])};
                 const bool scalar{Lanes(type_of[in.w[2]]) == 1};
                 Val v{};
-                for (u32 l = 0; l < lanes(in); ++l) v.w[l] = (scalar ? c.w[0] : c.w[l]) ? x.w[l] : y.w[l];
+                for (u32 l = 0; l < (Is64(in.w[0]) ? 2u : lanes(in)); ++l) v.w[l] = (scalar ? c.w[0] : c.w[l]) ? x.w[l] : y.w[l];
                 r[in.w[1]] = v;
                 break;
             }
@@ -665,7 +771,18 @@ private:
                     return t.a;
                 }};
                 const u32 to{width(in.w[0])}, from{width(type_of[in.w[2]])};
-                if (to > 32 || from > 32) Fail("a 64-bit conversion not run here");
+                if (to == 64 || from == 64) {   // (MslArrayPtr: a 64-bit scalar's, from or to 64 bits)
+                    if (Lanes(in.w[0]) != 1) Fail("a 64-bit vector conversion not run here");
+                    std::uint64_t x{from == 64 ? Join(get(in.w[2])) : get(in.w[2]).w[0]};
+                    if (from < 64) {
+                        x &= (std::uint64_t{1} << from) - 1;
+                        if (in.op == spv::Op::OpSConvert && (x >> (from - 1))) x |= ~((std::uint64_t{1} << from) - 1);
+                    }
+                    if (to < 64) x &= (std::uint64_t{1} << to) - 1;
+                    r[in.w[1]] = Split(x);
+                    break;
+                }
+                if (to > 32 || from > 32) Fail("a conversion wider than 64 bits not run here");
                 const bool sign{in.op == spv::Op::OpSConvert};
                 unary(in, [&](u32 x) {
                     u32 v{from == 32 ? x : x & ((1u << from) - 1)};
@@ -727,6 +844,38 @@ private:
                     return out;
                 });
                 break;
+            case spv::Op::OpExtInst: {   // (MslArrayPtr: GLSL.std.450's half packing and NMin / NMax)
+                if (in.w[2] != glsl_set || glsl_set == 0) Fail("an extended instruction not of GLSL.std.450");
+                Val v{};
+                switch (in.w[3]) {
+                case 58: {   // (PackHalf2x16)
+                    const Val& x{get(in.w[4])};
+                    v.w[0] = HalfOf(x.w[0]) | HalfOf(x.w[1]) << 16;
+                    break;
+                }
+                case 62: {   // (UnpackHalf2x16)
+                    const u32 x{get(in.w[4]).w[0]};
+                    v.w[0] = FloatOfHalf(x & 0xffffu);
+                    v.w[1] = FloatOfHalf(x >> 16);
+                    break;
+                }
+                case 79:     // (NMin, NMax: a NaN operand gives the other)
+                case 80: {
+                    const Val& x{get(in.w[4])};
+                    const Val& y{get(in.w[5])};
+                    for (u32 l = 0; l < lanes(in); ++l) {
+                        const float a{FloatOf(x.w[l])}, b{FloatOf(y.w[l])};
+                        const bool take_b{std::isnan(a) || (!std::isnan(b) && (in.w[3] == 79 ? b < a : b > a))};
+                        v.w[l] = take_b ? y.w[l] : x.w[l];
+                    }
+                    break;
+                }
+                default:
+                    Fail("GLSL.std.450 instruction " + std::to_string(in.w[3]) + " not run here");
+                }
+                r[in.w[1]] = v;
+                break;
+            }
             case spv::Op::OpBitFieldInsert: {
                 const u32 offset{get(in.w[4]).w[0]};
                 const u32 width{get(in.w[5]).w[0]};

@@ -887,8 +887,12 @@ static void update(Ctx *c, uint64_t actor) {
     const int play = hos_oot_coop_presence_play(), permitted = hos_oot_coop_presence();
     if (play == COOP_PRESENCE_CLOSED || !permitted || play == COOP_PRESENCE_EXPIRED) {
         const int timeout = permitted && play == COOP_PRESENCE_EXPIRED;
-        if (P.was_playing) remove_all(c, timeout ? "this game's body liveness grace expired" :
-                                     "this game stopped being played: a map change or a load", now, timeout ? 0 : AGAIN_MS);
+        /* the real cause: the game is not played (a map change, a load, the title screen), the room's permission is not in force (the
+           room is not accepted now: a new or not yet identified player, changed rules, a withdrawn acceptance), or the grace ran out */
+        const char *why = play == COOP_PRESENCE_CLOSED ? "this game stopped being played: a map change or a load" :
+                          !permitted ? "the room is not accepted now (a new or unidentified player, changed rules or a withdrawn acceptance)" :
+                                       "this game's body liveness grace expired";
+        if (P.was_playing) remove_all(c, why, now, timeout ? 0 : AGAIN_MS);
         __atomic_store_n(&P.was_playing, 0, __ATOMIC_RELAXED);
         return;
     }

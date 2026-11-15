@@ -1442,6 +1442,36 @@ static void version_notice(void) {
     puts("PASS: incompatible POS refuses, retires old poses and explains the member once per accepted session");
 }
 
+/* Why the bodies are hidden: the log names the real cause. A withdrawn permission (the room is no longer accepted: a new or unidentified
+   player, changed rules) is not "a map change or a load", which a soak found printed for it while Link stood still in one map. */
+static void hide_cause(void) {
+    static int expired;
+    for (int cause = 0; cause < 3; cause++) {   /* 0: permission withdrawn, 1: the game stopped being played, 2: the liveness grace ran out */
+        fresh();
+        ini_players = 1;
+        room(3);
+        hos_oot_coop_players_start();
+        their_pseq = 0;
+        link_at("Forest", 10, 5, 20, 0.5f);
+        frame(16);
+        accepted = 1u << 2;
+        they_are_at("Forest", 12, 5, 24, 1.0f, COOP_POS_IN_WORLD);
+        frame(16);
+        CHECK(P.puppet[2].state != PP_NONE);
+        log_clear();
+        expired = COOP_PRESENCE_EXPIRED;
+        if (cause == 0) presence = 0;
+        else if (cause == 1) playing = 0;
+        else native_presence_play = &expired;
+        frame(16);
+        CHECK(logged("coop: puppet: member 2 is hidden ("));
+        CHECK(logged("a map change or a load") == (cause == 1));
+        CHECK(logged("the room is not accepted now") == (cause == 0));
+        CHECK(logged("liveness grace expired") == (cause == 2));
+    }
+    if (!failures) puts("PASS hide cause: withdrawn permission, game stopped, grace expired each say their own reason");
+}
+
 int main(int argc, char **argv) {
     messages();
     slow();
@@ -1453,6 +1483,7 @@ int main(int argc, char **argv) {
     gear_codec();
     hud_privacy();
     version_notice();
+    hide_cause();
     if (failures) { fprintf(stderr, "%d checks failed\n", failures); return 1; }
     printf("coop players: all checks passed\n");
     return 0;

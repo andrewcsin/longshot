@@ -55,7 +55,7 @@ static void* pending;
 static int chat_option;
 static unsigned long long hos_oc_note_bits;
 static int rx_option(int id,int) { assert(id==HOS_OPT_CHAT_FOCUS); return chat_option; }
-static void scripted_input(uint64_t* b, int32_t s[4]) { *b=0xffff; s[0]=32767; }
+static void scripted_input(uint64_t* b, uint64_t* t, int32_t s[4]) { *b=0xffff; *t=0x10; s[0]=32767; }   /* (main's: the presses, then the host's own taps, apart) */
 static int hos_control_input(uint64_t* b, int32_t s[4]) { *b|=1; s[1]=32767; return 0; }
 void hos_oot_autoload_input() {}   /* (host/oot_autoload.c: the Skip title screen row's presses; read_input asks for them after the chat-focus return) */
 @@INPUT@@
@@ -64,15 +64,15 @@ int main() {
     live.visible=live.can_chat=1; live.generation=4;
     pending=&storage; chat_open(); assert(!pending && text_calls && editing==&chat_field && menu_chat_focus() && menu_is_open() && text_focus==HOS_TEXT_ON);
     for (char c : "wasd") if (c) text_edit(chat_field,(uint32_t)c);
-    chat_option=menu_chat_focus(); uint64_t buttons=99; int32_t sticks[4]={1,2,3,4}; hos_oc_note_bits=7;
-    chat_input_entry(&buttons,sticks); assert(!buttons && !sticks[0] && !sticks[1] && !sticks[2] && !sticks[3] && !hos_oc_note_bits);
+    chat_option=menu_chat_focus(); uint64_t buttons=99, taps=77; int32_t sticks[4]={1,2,3,4}; hos_oc_note_bits=7;
+    chat_input_entry(&buttons,&taps,sticks); assert(!buttons && !taps && !sticks[0] && !sticks[1] && !sticks[2] && !sticks[3] && !hos_oc_note_bits);
     assert(text_edit(chat_field,HOS_TEXT_KEY|VK_RETURN)==kTextDone); edit_end(true);
     assert(sent==1 && !editing && menu_chat_focus() && text_focus==HOS_TEXT_OFF && !chat_field.len);
     key_held='W'; now_ns+=100000000; chat_focus_tick(true,0); assert(menu_chat_focus());
     key_held=VK_RETURN; chat_focus_tick(true,0); assert(menu_chat_focus());
     key_held=0; chat_focus_tick(true,1); assert(menu_chat_focus());
     chat_focus_tick(true,0); assert(!menu_chat_focus() && !menu_is_open());
-    chat_option=0; chat_input_entry(&buttons,sticks); assert(buttons && sticks[0] && sticks[1]);
+    chat_option=0; chat_input_entry(&buttons,&taps,sticks); assert(buttons && taps && sticks[0] && sticks[1]);
     chat_open(); text_edit(chat_field,'x'); assert(text_edit(chat_field,HOS_TEXT_KEY|VK_ESCAPE)==kTextCancel); edit_end(false);
     assert(sent==1 && !editing && !chat_field.len);
     now_ns+=100000000; chat_focus_tick(true,0);
@@ -103,7 +103,7 @@ def menu_source(root):
     entry = between(hid,"static void read_input(","    oc_notes();")
     entry = entry.replace("read_input", "chat_input_entry") + "}\n"
     # Actual routing, not a second test-only widget or an input guard after an early return.
-    assert hid.index("if (rx_option(HOS_OPT_CHAT_FOCUS, 0))") < hid.index("scripted_input(buttons, stick);",hid.index("static void read_input("))
+    assert hid.index("if (rx_option(HOS_OPT_CHAT_FOCUS, 0))") < hid.index("scripted_input(buttons, taps, stick);",hid.index("static void read_input("))
     tick = block(menu,"void menu_tick() {")
     assert tick.index("if (editing && (open_now.load() || editing == &chat_field))") < tick.index("} else if (open_now.load() && page == 5)")
     assert '!menu_chat_focus() && opts.menu_shortcut' in tick

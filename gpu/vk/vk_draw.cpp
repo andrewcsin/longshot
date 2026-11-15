@@ -417,8 +417,10 @@ struct RecordingRes {
     FlatMap<uintptr_t, std::pair<VkBuffer, uint64_t>> c1_at;   // (c1 of a stage, by the stage's address: uploaded once a recording)
 };
 // (a recording's first stream: one for each of the kRecordings slots. RX_VK_STREAM_MB=<n>: that size, 2 by default; a recording
-// that needs more is given a bigger stream for the rest of it (RX_VK_STREAM_GROW_OFF=1: draws are skipped instead, and the default
-// is 24 MB as before); the most a recording used is logged: "the recording streams")
+// that needs more is given a bigger stream for the rest of it (RX_VK_STREAM_GROW_OFF=1: what does not fit is refused instead, and the
+// default is 24 MB as before; but the index list a draw is drawn from, a direct quad draw's triangles, is needed: stream_alloc's
+// needed grows the stream for it all the same, so that no draw is left out for want of room); the most a recording used is logged:
+// "the recording streams")
 bool stream_grow_off() {
     static const bool off = env_on("RX_VK_STREAM_GROW_OFF");
     return off;
@@ -468,8 +470,9 @@ bool stream_insert(RecordingRes& r, size_t index, uint64_t bytes) {
     }
     return true;
 }
-/// The recording goes on in its next stream (made when the slot has none yet, twice the last one's size up to 32 MB, or the size asked)
-bool stream_next(uint64_t need) {
+/// The recording goes on in its next stream (made when the slot has none yet, twice the last one's size up to 32 MB, or the size asked;
+/// made under RX_VK_STREAM_GROW_OFF too when needed)
+bool stream_next(uint64_t need, bool needed) {
     constexpr uint64_t mb = 1ull << 20;
     if (!cur || need > UINT64_MAX - (mb - 1)) return false;
     RecordingRes& r = *cur;
@@ -477,7 +480,7 @@ bool stream_next(uint64_t need) {
     if (r.si + 1 < r.streams.size() && r.streams[r.si + 1].size >= need) {
         r.si++;
     } else {
-        if (stream_grow_off()) return false;
+        if (stream_grow_off() && !needed) return false;
         const uint64_t bytes = std::max<uint64_t>((need + mb - 1) & ~(mb - 1), std::min<uint64_t>(r.size, 16ull << 20) * 2);
         const size_t next = r.si + 1;
         // Keep old bindings alive; a fitting bigger stream goes before smaller retained ones.
@@ -494,8 +497,9 @@ bool stream_next(uint64_t need) {
     r.size = r.streams[r.si].size, r.used = 0;
     return true;
 }
-/// Room for n bytes at align in the recording's stream, moving it to a bigger one when there is none (false: no room)
-bool stream_reserve(uint64_t n, uint64_t align) {
+/// Room for n bytes at align in the recording's stream, moving it to a bigger one when there is none (false: no room). needed: what a
+/// draw cannot be drawn without, for which the stream grows under RX_VK_STREAM_GROW_OFF too
+bool stream_reserve(uint64_t n, uint64_t align, bool needed = false) {
     if (!cur || !cur->stream || !cur->mapped || !align || (align & (align - 1))) return false;
     if (cur->used <= cur->size) {
         const uint64_t padding = (0 - cur->used) & (align - 1);
@@ -503,14 +507,15 @@ bool stream_reserve(uint64_t n, uint64_t align) {
         if (padding <= left && n <= left - padding) return true;
     }
     if (n > UINT64_MAX - align) return false;
-    if (stream_next(n + align)) return true;
+    if (stream_next(n + align, needed)) return true;
     static int logged;
     if (logged++ < 4) logf("vk: the recording's stream is full (%llu MB)", (unsigned long long)(cur->size >> 20));
     return false;
 }
-/// Space in the recording's stream (UINT64_MAX when there is none; the buffer is cur->stream and cur->mapped after the call)
-uint64_t stream_alloc(uint64_t n, uint64_t align) {
-    if (!stream_reserve(n, align)) return UINT64_MAX;
+/// Space in the recording's stream (UINT64_MAX when there is none; the buffer is cur->stream and cur->mapped after the call). needed: as
+/// stream_reserve's
+uint64_t stream_alloc(uint64_t n, uint64_t align, bool needed = false) {
+    if (!stream_reserve(n, align, needed)) return UINT64_MAX;
     const uint64_t at = (cur->used + align - 1) & ~(align - 1);
     cur->used = at + n;
     return at;
@@ -7909,7 +7914,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 src[i] = v;
             }
         }
-        const uint64_t at6 = stream_alloc((uint64_t)quads * 6 * 4, 16);
+        // (its triangles are needed: the stream grows for them under RX_VK_STREAM_GROW_OFF too. None: no buffer could be made)
+        const uint64_t at6 = stream_alloc((uint64_t)quads * 6 * 4, 16, true);
         if (at6 == UINT64_MAX) SKIP_HERE();
         uint32_t* out = reinterpret_cast<uint32_t*>(cur->mapped + at6);
         for (uint32_t q = 0; q < quads; q++) {

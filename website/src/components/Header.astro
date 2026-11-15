@@ -4,14 +4,16 @@ import ThemeSelect from '@astrojs/starlight/components/ThemeSelect.astro';
 import { Icon } from '@astrojs/starlight/components';
 
 const { hasSidebar } = Astro.locals.starlightRoute;
+// The front page's header sits on its hero: the links in the middle, no logo (the hero's wordmark is right below).
+const isHome = Astro.url.pathname === '/';
 const links = [
   ['Get started', '/install/'],
   ['Help', '/help/'],
-  ['Development', '/progress/'],
+  [isHome ? 'Updates' : 'Development', '/progress/'],
   ['About', '/about/'],
 ];
 ---
-<div class:list={['header', { 'has-mobile-nav': !hasSidebar }]}>
+<div class:list={['header', { 'has-mobile-nav': !hasSidebar, home: isHome }]}>
   <div class="brand">
     <a class="brand-home" href="/" aria-label="Longshot home">
       <img src="/branding/longshot.png" alt="" width="512" height="512" decoding="async" />
@@ -109,5 +111,33 @@ const links = [
   }
   @media (max-width: 21.99rem) {
     .brand-home span { display: none; }
+  }
+
+  /* The front page: white on the hero's blue, the links centred as in the design. */
+  .home { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); font-family: var(--display-font); }
+  .home .brand { visibility: hidden; }
+  .home .links { margin: 0; gap: calc(20 * var(--hero-u)); }
+  .home .links a { color: #fff; font-weight: 400; font-size: max(1rem, calc(16 * var(--hero-u))); }
+  .home .links a:hover { color: #fff; }
+  .home .tools { justify-self: end; gap: .75rem; }
+  .home :is(.links a, .tools :global(button), .tools :global(select)):focus-visible { outline-color: #ffe100; }
+  .home .tools :global(button[data-open-modal]) { width: auto; border-color: #ffffff80; border-radius: 999px; background: transparent; color: #fff; }
+  .home .tools :global(button[data-open-modal]:hover) { background: #ffffff26; border-color: #fff; }
+  .home .tools :global(button[data-open-modal] kbd) { background: #ffffff26; color: #fff; }
+  .home .tools :global(site-search) { width: auto; }
+  .home .tools :global(starlight-theme-select) { color: #fff; }
+  .home .tools :global(select) { color: #fff; }
+  .home .tools :global(select option) { color: initial; }
+  @media (min-width: 50rem) and (max-width: 70rem) {
+    .home.has-mobile-nav { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); padding-inline-end: var(--sl-nav-pad-x); }
+    .home .links { display: flex; }
+    .home .tools { grid-column: 3; }
+    .home .mobile-menu { display: none; }
+  }
+  @media (max-width: 49.99rem) {
+    .home { grid-template-columns: minmax(0, 1fr) auto; }
+    .home .brand { display: none; }
+    .home .tools { grid-column: 2; }
+    .home .mobile-menu > summary { color: var(--hero-blue); background: #fff; }
   }
 </style>

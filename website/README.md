@@ -22,18 +22,12 @@ neither supplies the Worker's download metadata. Project URLs and the canonical
 
 ## Design and interaction
 
-The front page has Guides, Help, Development, Team and About navigation, site search, light/dark
-controls, and team credits. The main Grappling Hook Bean becomes the Glowing Fairy
-Bean after three clicks, taps or keyboard button activations. Reload resets it.
-A failed image load keeps the original artwork and allows a retry.
-The hero artwork gently bobs over six seconds, matching the main MagicBean homepage.
-Hovering or focusing the bean pauses it; reduced-motion preferences disable the sway.
-The button and focus outline stay stationary, including after the fairy swap.
-
-The homepage's bean punchline changes once per page load from ten short lines.
-Session storage prevents an immediate repeat across reloads in the same tab when
-available. Blocked storage still allows a random line; no JavaScript keeps the
-original “Slightly emotional beans.” There is no timed rotation or animation.
+The front page's hero follows its design: a full-width sky with the Longshot wordmark, the intro, Get started and
+Contribute, clouds, and a row of beans in the grass with the team credit and a Discord link. The site header sits on
+it with the design's links in the middle (Get started, Help, Updates, About) and keeps site search and the light/dark
+control; it scrolls away with the hero. The hero's art is SVG in `../assets/branding/hero/`, set in the design's
+1000-unit space (`LongshotHero.astro`): the clouds and beans keep to the window's edges as it widens, and on narrow
+windows the two groups of beans share the width. Other pages keep the normal header.
 
 At narrower widths splash pages use a Menu disclosure, including a no-JavaScript
 fallback. Documentation pages use one Starlight navigation drawer, with Home and
@@ -50,7 +44,8 @@ A panel below the hero offers a direct download link, compatibility guidance, th
 four feature cards keep the next steps close. The progress board collapses secondary
 filters on mobile and keeps the active filter summary visible when closed.
 
-Body text and controls use self-hosted Atkinson Hyperlegible Next, weights 200–800,
+The hero uses self-hosted Jost (variable weight, Latin), as in its design; `src/assets/fonts/jost/PROVENANCE.json`
+records where it came from. Body text and controls use self-hosted Atkinson Hyperlegible Next, weights 200–800,
 upright and italic. Libertinus Serif Semibold remains for large headings; code stays
 monospace. Libertinus is served as full-character WOFF2 files to reduce font downloads;
 the original TTFs remain alongside them. `src/assets/fonts/libertinus/WOFF2-PROVENANCE.json`

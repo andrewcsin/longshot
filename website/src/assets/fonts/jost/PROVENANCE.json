@@ -1,0 +1,18 @@
+{
+  "source": "https://www.npmjs.com/package/@fontsource-variable/jost",
+  "version": "5.2.6",
+  "upstream": "https://github.com/indestructible-type/Jost",
+  "license": "SIL Open Font License 1.1",
+  "note": "The package's Latin subset, variable weight 100-900, upright only; renamed, bytes unchanged.",
+  "files": {
+    "Jost.woff2": {
+      "from": "files/jost-latin-wght-normal.woff2",
+      "sha256": "7726a5cd6f3c0e876c028ea2a643d45f7aad4b0f164b70966c669f4a4668f4b9",
+      "bytes": 26576
+    },
+    "OFL.txt": {
+      "from": "LICENSE",
+      "sha256": "18aabf190848725e2576eefb5c29ba06aac1029d02132252a7f312eac2e50cf3"
+    }
+  }
+}

@@ -12,6 +12,12 @@
   src: url('../assets/fonts/atkinson/AtkinsonHyperlegibleNext-Italic.woff2') format('woff2');
   font-style: italic; font-weight: 200 800; font-display: swap;
 }
+/* Jost for the front page's hero (SIL OFL 1.1), as in its design. */
+@font-face {
+  font-family: 'Jost';
+  src: url('../assets/fonts/jost/Jost.woff2') format('woff2');
+  font-style: normal; font-weight: 100 900; font-display: swap;
+}
 @font-face {
   font-family: 'Libertinus Serif';
   src: url('../assets/fonts/libertinus/LibertinusSerif-Semibold.woff2') format('woff2');
@@ -21,6 +27,7 @@
 :root {
   --sl-font: 'Atkinson Hyperlegible Next', 'Segoe UI', ui-sans-serif, system-ui, sans-serif;
   --heading-font: 'Libertinus Serif', Georgia, 'Times New Roman', serif;
+  --display-font: 'Jost', var(--sl-font);
   /* The type scale: every font size on the site is one of these. */
   --text-label: .8125rem;  /* uppercase labels only */
   --text-xs: .875rem;      /* dates, counts, fine print */
@@ -112,9 +119,14 @@ header.header { border-bottom: 1px solid var(--border); }
 
 /* The front page: wide, without Starlight's own footer */
 :root[data-has-hero] { --sl-content-width: 78rem; }
-[data-has-hero] main { padding-top: 1.5rem; }
 [data-has-hero] .content-panel { padding-top: 0; }
 [data-has-hero] footer.sl-flex { display: none; }
+/* The hero runs the full width and starts at the top of the page, with the header on it (not fixed: it scrolls
+   away with the hero). --hero-u is the hero's design unit (LongshotHero.astro), for the header's links. */
+:root[data-has-hero] { --hero-u: clamp(1px, 100vw / 1000, 1.3px); --hero-blue: #146cea; }
+[data-has-hero] header.header { position: absolute; background: transparent; border-bottom: 0; }
+[data-has-hero] .main-frame { padding-top: 0; overflow-x: clip; }
+[data-has-hero] main { padding-top: 0; }
 
 /* Shared by the hero and the front page */
 .eyebrow { margin: 0; color: var(--sl-color-text-accent); font-size: var(--text-label); font-weight: 700; letter-spacing: .12em; line-height: 1.6; }

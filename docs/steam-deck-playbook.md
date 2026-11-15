@@ -66,9 +66,9 @@ HOS_SHORT_SLEEP_TIMER=1
 
 - `RX_VK_READBACK_LATE=newest` stops the host from waiting on the GPU before reading
   back small game textures. #238's Deck measurements (OLED, clock pinned) put it at
-  about +20%: Hyrule Field 21.9 to 26.4 fps, the heavy view 24.3 to 30.3 fps. The Deck
-  LCD arms in [the tested catalogue](tested-configurations.md) all ran with it on. It
-  is merged (#238) but off by default while its desktop A/B settles; on Deck, it wins.
+  about +20%: Hyrule Field 21.9 to 26.4 fps, the heavy view 24.3 to 30.3 fps. Our Deck
+  LCD arms (issue #716) all ran with it on. It is merged (#238) but off by default while
+  its desktop A/B settles; on Deck, it wins.
 - `HOS_SHORT_SLEEP_TIMER=1` makes the host's waits resolve on a finer timer. On Deck it
   is worth a few percent and shortens the game's reaction to input.
 

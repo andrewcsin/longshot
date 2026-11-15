@@ -7,15 +7,25 @@ sessions through scripts/coop_relay.py over loopback UDP, one process for each o
                before anyone accepts anyone, a refusal for a player that did not accept, a pair that comes up, one lost when its
                wire is blocked and found again when it opens, consent withdrawn, a member that joins again, hostile datagrams over
                a pair; also with 30 % of what comes from the relay thrown away
+  settings     the process's own session reads coop_direct from the environment: on, probe, a value nobody knows, off, unset: the line
+               that says what it is, and what the session says in a room
+  hosted       the room's relay runs on the maker's PC (the process's session) and a second session joins: no pair is made, either way
+  on           four sessions and the same stand-in with coop_direct=on: a message goes over a pair once a PROBE came back and the relay
+               carries none of it, an ALL message is split by member, a wire blocked one way or both falls back to the relay within the
+               silence time with nothing lost and the copies that came by both routes counted as path duplicates and not as lost, a
+               wire that opens and closes every 2 s makes and closes no agent, 30 % lost never takes the pair down, consent withdrawn
+               between two steps sends the next message through the relay, a flood of good frames is cut by the member's budget
   real         the same pair with libjuice (host/coop_ice_juice.c) over loopback and a STUN server of the fixture: a host pair, the
-               server asked once for each agent, no agent, thread or socket left when the sessions leave
+               server asked once for each agent, no agent, thread or socket left when the sessions leave; and with coop_direct=on,
+               messages over the three pairs
 
 The fixture is compiled with AddressSanitizer and UBSan, and (the fake and the real runs) with ThreadSanitizer, where the compiler
-has them: libjuice calls back on a thread of its own. Probe mode only: a direct pair is found and proved with a PROBE and its
-ECHO, and every game message still goes through the relay, which each run checks. The build wiring is checked as text: the game
-registers libjuice, nx2/build.py compiles it for Linux and for Windows, the AppImage source tree carries it.
+has them: libjuice calls back on a thread of its own. In probe mode a direct pair is found and proved with a PROBE and its ECHO,
+and every game message still goes through the relay, which each run checks; in on mode the messages go over a pair once it is
+proved. The build wiring is checked as text: the game registers libjuice, nx2/build.py compiles it for Linux and for Windows, the
+AppImage source tree carries it.
 
-    python -I -B tests/test_coop_direct.py [--cc gcc] [--only off|fake|real]
+    python -I -B tests/test_coop_direct.py [--cc gcc] [--only off|fake|on|settings|hosted|real]
 """
 import argparse
 import concurrent.futures
@@ -177,7 +187,7 @@ def run_mode(exe, name, args, env=None):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default=os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang") or "gcc")
-    p.add_argument("--only", choices=("off", "fake", "real"))
+    p.add_argument("--only", choices=("off", "fake", "on", "settings", "hosted", "real"))
     a = p.parse_args()
     check_wiring()
     asan = ["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"]
@@ -185,25 +195,32 @@ def main():
     runs = []
     with tempfile.TemporaryDirectory(prefix="longshot-coop-direct-") as temp:
         temp = Path(temp)
-        if wants("off", "fake"):
+        if wants("off", "fake", "on", "settings", "hosted"):
             plain = compile_fixture(a.cc, temp, "asan", asan, False) or compile_fixture(a.cc, temp, "plain", [], False)
             runs += [("off", plain, ["--off"]), ("fake, 0 % lost", plain, ["--fake", "--drop", "0"]),
-                     ("fake, 30 % lost", plain, ["--fake", "--drop", "30"])]
+                     ("fake, 30 % lost", plain, ["--fake", "--drop", "30"]), ("on, 0 % lost", plain, ["--on", "--drop", "0"]),
+                     ("on, 30 % lost", plain, ["--on", "--drop", "30"])]
+            runs.append(("hosted, coop_direct=on", plain, ["--hosted"]))
+            for value in ("on", "probe", "maybe", "off", "unset"):   # (one process each: the process's session reads its settings once)
+                runs.append(("settings, coop_direct=" + value, plain, ["--settings", value]))
             tsan = compile_fixture(a.cc, temp, "tsan", ["-fsanitize=thread"], False) if os.name != "nt" else None
             if tsan:
                 runs.append(("fake, ThreadSanitizer", tsan, ["--fake", "--drop", "0"]))
+                runs.append(("on, ThreadSanitizer", tsan, ["--on", "--drop", "0"]))
         if wants("real"):
             real = compile_fixture(a.cc, temp, "juice", ["-fsanitize=address"] if os.name != "nt" else [], True) or \
                 compile_fixture(a.cc, temp, "juice_plain", [], True)
             runs.append(("real, libjuice", real, ["--real", "--ports", str(free_ports(64))]))
+            runs.append(("real on, libjuice", real, ["--real", "--on", "--ports", str(free_ports(64))]))
             real_tsan = compile_fixture(a.cc, temp, "juice_tsan", ["-fsanitize=thread"], True) if os.name != "nt" else None
             if real_tsan:
                 # libjuice (upstream, unmodified) fills a static CRC table at its first use without a lock, and every port range has a
                 # thread of its own: this fixture's three players in one process have three, the game one. The same values are written.
                 supp = temp / "tsan-libjuice.supp"
                 supp.write_text("race:crc32_table\nrace:juice_crc32\n", encoding="utf-8")
-                runs.append(("real, libjuice, ThreadSanitizer", real_tsan, ["--real", "--ports", str(free_ports(64))],
-                             {"TSAN_OPTIONS": "suppressions=%s exitcode=66" % supp}))
+                for name, extra in (("real, libjuice, ThreadSanitizer", []), ("real on, libjuice, ThreadSanitizer", ["--on"])):
+                    runs.append((name, real_tsan, ["--real", *extra, "--ports", str(free_ports(64))],
+                                 {"TSAN_OPTIONS": "suppressions=%s exitcode=66" % supp}))
         runs = [r for r in runs if not a.only or r[0].startswith(a.only)]
         with concurrent.futures.ThreadPoolExecutor(len(runs)) as pool:
             results = list(pool.map(lambda r: run_mode(r[1], r[0], r[2], r[3] if len(r) > 3 else None), runs))

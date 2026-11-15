@@ -23,6 +23,10 @@ void fake_reset(void);   // every counter and rule back to the start (no agent m
 void fake_wire(unsigned from, unsigned to, int mode, unsigned pct);
 void fake_wire_both(unsigned a, unsigned b, int mode, unsigned pct);
 
+// The agents of the player labelled owner take no datagram to send from now on (their send returns 0), as a library whose socket
+// failed would; 0 puts them back.
+void fake_refuse_sends(unsigned owner, int refuse);
+
 typedef struct {
     unsigned opened, closed;        // agents made, agents closed
     unsigned live;                  // opened - closed

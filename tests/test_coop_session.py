@@ -134,6 +134,7 @@ COUNTER_FIXTURE = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "coop_path.h"
 #include "coop_proto.h"
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL: %s\n", #x); exit(1); } } while (0)
 typedef struct {
@@ -141,14 +142,28 @@ typedef struct {
     int self, left;
     uint64_t session;
     uint32_t out_counter;
+    CoopPaths *paths;                  // none: the relay's route for every message
+    const CoopPathOps *path_ops;
+    struct { int n; struct { int id; } m[COOP_MAX_MEMBERS]; } roster;
+    int state;
 } CoopSess;
 static unsigned delivered;
 static uint8_t payload[COOP_MAX_PAYLOAD];
 static size_t payload_len;
-static void send_room(CoopSess *s, uint8_t type, uint8_t dst, const void *bytes, size_t n) {
+// (the datagram of a sealed payload is the payload here: what the relay would get is what the test opens)
+static size_t pack_data(CoopSess *s, uint8_t dst, const uint8_t *p, size_t n, uint8_t d[COOP_MAX_DGRAM]) {
+    (void)s; (void)dst;
+    memcpy(d, p, n);
+    return n;
+}
+static int route_of(CoopSess *s, int member, int held) {
+    (void)s; (void)member; (void)held;
+    return COOP_ROUTE_RELAY;
+}
+static void send_packed(CoopSess *s, uint8_t type, uint8_t dst, const uint8_t *d, size_t n) {
     (void)s; (void)type; (void)dst;
     CHECK(n <= sizeof payload);
-    memcpy(payload, bytes, n);
+    memcpy(payload, d, n);
     payload_len = n;
     delivered++;
 }
@@ -181,7 +196,8 @@ int main(void) {
 
 def check_counter(cc, folder, flags, source):
     src, exe = folder / "counter.c", folder / "counter.exe"
-    src.write_text(COUNTER_FIXTURE.replace("@@SEND@@", block(source, "static void send_sealed(")), encoding="utf-8")
+    src.write_text(COUNTER_FIXTURE.replace("@@SEND@@", "\n".join(block(source, m) for m in ("static int seal_to(", "static void send_sealed_x(", "static void send_sealed("))),
+                   encoding="utf-8")
     subprocess.run([cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                     "-I" + str(ROOT / "host"), str(src), str(ROOT / "host/coop_proto.c"),
                     str(folder / "monocypher.o"), "-o", str(exe)] + flags, check=True, timeout=300)

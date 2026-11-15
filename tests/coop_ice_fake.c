@@ -30,6 +30,7 @@ static CoopLock reg_lock, rule_lock, stats_lock;
 static CoopOnce once = COOP_ONCE_INIT;
 static struct { unsigned from, to; int mode; unsigned pct; } rules[MAX_RULES];
 static int nrules;
+static unsigned refusing[8];   // owners whose sends are refused (rule_lock)
 static FakeStats stats;
 static struct { unsigned from; uint8_t bytes[COOP_MAX_DGRAM]; size_t n; } last_frame[8];   // by owner, under stats_lock
 static uint32_t rng = 0x2545F491u, serial_no;
@@ -48,6 +49,7 @@ void fake_reset(void) {
     coop_once(&once, init_locks, NULL);
     coop_lock(&rule_lock);
     nrules = 0;
+    memset(refusing, 0, sizeof refusing);
     coop_unlock(&rule_lock);
     coop_lock(&stats_lock);
     memset(&stats, 0, sizeof stats);
@@ -67,6 +69,27 @@ void fake_wire(unsigned from, unsigned to, int mode, unsigned pct) {
 void fake_wire_both(unsigned a, unsigned b, int mode, unsigned pct) {
     fake_wire(a, b, mode, pct);
     fake_wire(b, a, mode, pct);
+}
+
+void fake_refuse_sends(unsigned owner, int refuse) {
+    coop_once(&once, init_locks, NULL);
+    coop_lock(&rule_lock);
+    for (int i = 0; i < 8; i++)
+        if (refusing[i] == owner) refusing[i] = 0;
+    for (int i = 0; refuse && i < 8; i++)
+        if (!refusing[i]) {
+            refusing[i] = owner;
+            break;
+        }
+    coop_unlock(&rule_lock);
+}
+
+static int refused(unsigned owner) {
+    int yes = 0;
+    coop_lock(&rule_lock);
+    for (int i = 0; i < 8; i++) yes |= refusing[i] == owner;
+    coop_unlock(&rule_lock);
+    return yes;
 }
 
 static int wire_pass(unsigned from, unsigned to) {
@@ -273,7 +296,7 @@ static int f_add_remote(CoopIce *i, const CoopCand *c) {
 }
 static int f_send(CoopIce *i, const void *bytes, size_t n) {
     Agent *a = (Agent *)i;
-    if (n > COOP_MAX_DGRAM) return 0;
+    if (n > COOP_MAX_DGRAM || refused(a->owner)) return 0;
     coop_lock(&a->lock);
     const int up = a->up;
     const CoopAddr to = a->selected;

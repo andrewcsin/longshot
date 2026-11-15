@@ -6,11 +6,14 @@
 // through the relay and hears the member's; opens an ICE agent for the pair (coop_ice.h: the lower member's is the controlling
 // one); sends the agent's credentials and candidates in PATH messages through the relay and gives the agent the member's;
 // when the agent says a pair works, sends a PROBE over it and waits for the ECHO; then the pair is DIRECT. In probe mode that
-// is all: the result is logged and counted and every game message still goes through the relay (a later mode sends over the
-// pair). A pair that finds nothing in give_up_ms, that ICE fails, or that goes silent once direct, is closed and tried again
-// after 10, 30, 60, 120 and 120 s, then not until the roster changes. Consent withdrawn, a member gone, a new session of it
-// or of this player closes the agent at once. Candidates are offered to and taken from accepted members only, loopback,
-// link-local, unspecified and multicast addresses are never taken (nor sent), and nothing here logs an address.
+// is all: the result is logged and counted and every game message still goes through the relay. In mode on the session asks
+// coop_paths_route where a message to a member goes: over the pair while it is DIRECT, over the pair and through the relay
+// while it is SUSPECT (nothing from the member for suspect_ms: either route may be the one that works, and the receiver takes
+// the first copy), through the relay otherwise. A DIRECT pair that hears nothing for silence_ms, a pair that finds nothing in
+// give_up_ms, or that ICE fails, is closed and tried again after 10, 30, 60, 120 and 120 s, then not until the roster changes.
+// Consent withdrawn, a member gone, a new session of it or of this player closes the agent at once. Candidates are offered to
+// and taken from accepted members only, loopback, link-local, unspecified and multicast addresses are never taken (nor sent),
+// and nothing here logs an address.
 //
 // Threads: everything but the sink the ICE backend calls and coop_paths_info runs on the session's thread.
 #pragma once
@@ -20,8 +23,9 @@
 #include "coop_ice.h"
 #include "coop_proto.h"
 
-enum { COOP_DIRECT_OFF = 0, COOP_DIRECT_PROBE = 1 };   // the coop_direct setting (a later mode sends game traffic over a pair)
-enum { COOP_PATH_RELAY = 0, COOP_PATH_GATHER, COOP_PATH_CHECK, COOP_PATH_DIRECT, COOP_PATH_WAIT };   // a pair's state
+enum { COOP_DIRECT_OFF = 0, COOP_DIRECT_PROBE = 1, COOP_DIRECT_ON = 2 };   // the coop_direct setting
+enum { COOP_PATH_RELAY = 0, COOP_PATH_GATHER, COOP_PATH_CHECK, COOP_PATH_DIRECT, COOP_PATH_WAIT, COOP_PATH_SUSPECT };   // a pair's state
+enum { COOP_ROUTE_RELAY = 0, COOP_ROUTE_DIRECT = 1, COOP_ROUTE_BOTH = 2 };   // where a message to a member goes (coop_paths_route)
 
 typedef struct {
     int mode;                  // COOP_DIRECT_*; off makes no paths object at all
@@ -34,8 +38,9 @@ typedef struct {
     uint32_t hello_ms;         // HELLO again: 1, 1, 1, 2, 2, 4, 8 times this, then 30 times (1000)
     uint32_t cand_ms;          // candidates again while the pair is not direct (2000)
     uint32_t give_up_ms;       // no pair in this long since both HELLOs were through (20000)
+    uint32_t suspect_ms;       // a direct pair with no datagram from the member this long is suspect (1500)
     uint32_t silence_ms;       // a direct pair with no datagram from the member this long is lost (4000)
-    uint32_t probe_ms;         // a PROBE this often on a direct pair (2000); this often / 8 while waiting for the first ECHO
+    uint32_t probe_ms;         // a PROBE this often on a direct pair (500); this often / 8 while waiting for the first ECHO
     uint32_t wait_ms;          // the first wait after a failed attempt; the next ones 3, 6, 12 and 12 times it (10000)
 } CoopPathParams;
 
@@ -49,6 +54,7 @@ typedef struct {
     unsigned tx_path, rx_path;       // PATH messages sent and taken
     unsigned tx_direct, rx_direct;   // datagrams sent over, and taken from, the pair
     unsigned dropped;          // PATH messages refused: no consent, another session or attempt, a refused candidate, the wrong route
+    unsigned path_dups;        // game datagrams that came by both routes (the relay's and the pair's): the second is counted here, not as lost
     unsigned limited;          // datagrams of the pair thrown away: over the member's budget, or the test's drop
 } CoopPathInfo;
 
@@ -77,7 +83,8 @@ void coop_paths_step(CoopPaths *paths, uint64_t now_ms);
 // A PATH message from member that opened, over the relay (via_direct 0) or a pair (1). 1 when it was taken.
 int coop_paths_message(CoopPaths *paths, int from, int via_direct, const uint8_t *msg, size_t n, uint64_t now_ms);
 int coop_paths_send_direct(CoopPaths *paths, int member, const void *datagram, size_t n);   // 1 when the pair took it
-int coop_paths_busy(const CoopPaths *paths);   // an agent exists: the session listens in shorter steps
+int coop_paths_route(const CoopPaths *paths, int member);   // COOP_ROUTE_*: where a game datagram to member goes (on mode only, else the relay)
+int coop_paths_duplicate(CoopPaths *paths, int member);   // a datagram of member came by both routes: counted for the pair; 0 when it is relay-only
 int coop_paths_info(CoopPaths *paths, int member, CoopPathInfo *out);   // any thread; 0 for a member that is not 1..8
 
 // What the session (coop.c) calls of the path layer, as a table: the many fixtures that compile coop.c alone link without this
@@ -90,7 +97,8 @@ typedef struct CoopPathOps {
     void (*step)(CoopPaths *paths, uint64_t now_ms);
     int (*message)(CoopPaths *paths, int from, int via_direct, const uint8_t *msg, size_t n, uint64_t now_ms);
     int (*send_direct)(CoopPaths *paths, int member, const void *datagram, size_t n);
-    int (*busy)(const CoopPaths *paths);
+    int (*route)(const CoopPaths *paths, int member);
+    int (*duplicate)(CoopPaths *paths, int member);
     int (*info)(CoopPaths *paths, int member, CoopPathInfo *out);
 } CoopPathOps;
 extern const CoopPathOps coop_path_ops;   // coop_path.c

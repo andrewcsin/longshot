@@ -14,9 +14,28 @@
 //       that joins again is a new session and is not accepted until it is; hostile datagrams on a pair (a message in another
 //       member's name, a changed one, another room's, a repeat, a flood) are refused and counted. --drop N: each session
 //       throws away N % of the datagrams it receives from the relay (the PATH messages are among them).
-//   coop_direct_test --real --ports N --relay HOST:PORT            (built with libjuice)
-//       Two sessions with libjuice over loopback and a STUN server of this file: a pair comes up, the STUN server was
-//       asked once for each agent, game messages stay on the relay, and leaving closes every agent, thread and socket.
+//   coop_direct_test --on --relay HOST:PORT [--drop N]
+//       Four sessions with the fake backend, coop_direct=on, Alice and Bob accepting each other: before the pair is
+//       direct every message goes through the relay (an ALL message as one datagram); once it is, a message goes over the
+//       pair and the relay carries none of it, an ALL message goes one copy to each member by the route of each; the wire
+//       from Alice to Bob blocked: Bob goes suspect and sends both ways, the copies that arrive twice are path duplicates and
+//       not lost datagrams, then both fall back to the relay, a reliable event is not lost; the wire blocked both ways: the
+//       relay again within the silence time, with nothing lost and nothing sent over the pair once it is down, the pair
+//       found again when the wire opens; the wire opening and closing every 2 s: no agent is made or closed, nothing is
+//       delivered twice; 30 % of the pair's datagrams lost: the pair never goes down; consent withdrawn between two steps: the
+//       next message goes through the relay and the agent is closed in that step; a flood of good frames over the pair is cut by
+//       the member's budget; the path state of every member is in the periodic stats line.
+//   coop_direct_test --hosted --relay HOST:PORT
+//       The room's relay runs on the maker's PC (the process's own session, HOS_COOP_HOST) and a second session joins it, both on
+//       with coop_direct=on and both accepting: the joiner is told so by the maker's HELLO and makes no pair, the maker makes none,
+//       and their messages go through that relay. (--relay is not used: the maker's game hosts its own.)
+//   coop_direct_test --settings on|probe|maybe|off|unset --relay HOST:PORT
+//       The process's own session with HOS_COOP_DIRECT set to that: the line that says what the setting is (on, probe, or that
+//       nobody knows it and direct paths stay off; none for off and unset) and what the session in a room says of it.
+//   coop_direct_test --real --ports N [--on] --relay HOST:PORT     (built with libjuice)
+//       Three sessions with libjuice over loopback and a STUN server of this file: a pair comes up, the STUN server was
+//       asked once for each agent, game messages stay on the relay (with --on: go over the pairs, ALL messages included), and
+//       leaving closes every agent, thread and socket.
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
 #endif
@@ -38,6 +57,10 @@
 #include "coop_path.h"
 #include "coop_proto.h"
 
+#ifdef _WIN32
+#define setenv(name, value, overwrite) _putenv_s(name, value)   // (the settings run sets the environment the process's session reads)
+#endif
+
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; fprintf(stderr, "FAIL coop_direct: "); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); fflush(stderr); } } while (0)
 #define FAIL_RET(...) do { CHECK(0, __VA_ARGS__); return; } while (0)
@@ -57,7 +80,7 @@ static size_t log_len, log_cap;
 static int log_echo;
 
 void hos_log(const char *fmt, ...) {
-    char line[512];
+    char line[1100];
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(line, sizeof line, fmt, ap);
@@ -98,13 +121,18 @@ int hos_ini_option(const char *key, int otherwise) {
 
 // ---- players
 
+enum { SEQ_MAX = 8192 };
 typedef struct {
     const char *name;
     CoopSess *sess;
     CoopThread thread;
     int stop;
     unsigned got, dups, wrong;
-    uint32_t seen[2048 / 32];
+    uint32_t seen[SEQ_MAX / 32];
+    unsigned got_from[COOP_MAX_MEMBERS + 1];   // messages by sender
+    unsigned pos_got;                          // pose messages (COOP_K_POS)
+    unsigned ev_got, ev_dups, ev_bad;          // reliable events: taken, taken again, wrong in size, content or sender
+    uint64_t ev_seen;                          // by number
     int expect_from;
     unsigned label;
     CoopParams cp;   // as the session was made, for setting changes
@@ -118,13 +146,42 @@ static void player_loop(void *arg) {
 static void on_test_message(int from, const uint8_t *bytes, size_t n, void *user) {
     Player *p = user;
     uint32_t seq;
-    if (n != 9 || memcmp(bytes, "probe", 4) || !coop_u32_parse(bytes + 5, 4, &seq) || seq >= 2048) return;
+    if (n != 9 || memcmp(bytes, "probe", 4) || !coop_u32_parse(bytes + 5, 4, &seq) || seq >= SEQ_MAX) return;
     const int expect = GET(p->expect_from);
     if (expect && from != expect) __atomic_add_fetch(&p->wrong, 1, __ATOMIC_RELAXED);
     const uint32_t bit = 1u << (seq % 32);
     if (p->seen[seq / 32] & bit) __atomic_add_fetch(&p->dups, 1, __ATOMIC_RELAXED);
     p->seen[seq / 32] |= bit;
     __atomic_add_fetch(&p->got, 1, __ATOMIC_RELAXED);
+    if (from >= 1 && from <= COOP_MAX_MEMBERS) __atomic_add_fetch(&p->got_from[from], 1, __ATOMIC_RELAXED);
+}
+
+static void on_test_pos(int from, const uint8_t *bytes, size_t n, void *user) {
+    Player *p = user;
+    (void)from, (void)bytes, (void)n;
+    __atomic_add_fetch(&p->pos_got, 1, __ATOMIC_RELAXED);
+}
+
+// A reliable event of the test: its number (4 bytes), then bytes that depend on the number and the place: 16 KiB for number 0,
+// 3,000 and 37 for each more for the others.
+static size_t event_size(unsigned number) { return number ? 3000 + 37u * number : COOP_EVENT_MAX; }
+static void event_fill(uint8_t *out, unsigned number) {
+    coop_u32_pack(out, 4, number);
+    for (size_t i = 4; i < event_size(number); i++) out[i] = (uint8_t)(number * 31 + i);
+}
+static void on_test_event(int from, uint64_t session, uint64_t id, const uint8_t *bytes, size_t n, void *user) {
+    (void)session, (void)id;
+    Player *p = user;
+    uint32_t number = 0;
+    int ok = n >= 4 && coop_u32_parse(bytes, 4, &number) && number < 64 && n == event_size(number) && (!GET(p->expect_from) || from == GET(p->expect_from));
+    for (size_t i = 4; ok && i < n; i++) ok = bytes[i] == (uint8_t)(number * 31 + i);
+    if (!ok) {
+        __atomic_add_fetch(&p->ev_bad, 1, __ATOMIC_RELAXED);
+        return;
+    }
+    const uint64_t bit = 1ull << number;
+    if (__atomic_fetch_or(&p->ev_seen, bit, __ATOMIC_RELAXED) & bit) __atomic_add_fetch(&p->ev_dups, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&p->ev_got, 1, __ATOMIC_RELAXED);
 }
 
 static const CoopIceOps *g_ice;      // the backend of the mode
@@ -132,12 +189,17 @@ static const char *g_stun;           // the STUN server given to the sessions (N
 static int g_loopback = 1;
 static unsigned g_ports;             // --real: the first local port of the agents' range, 16 apart per player (--ports)
 
-static void player_start(Player *p, const char *name, uint64_t cid, const char *server, unsigned drop, unsigned label, int direct) {
+static unsigned g_give_up = 4000, g_wait = 400;   // the path layer's give_up_ms and wait_ms
+
+// mode: COOP_DIRECT_OFF, PROBE or ON. Probe mode shortens the path layer's silence (2 s); on mode runs with its own defaults: a
+// pair is suspect after 1.5 s and down after 4 s, a PROBE every 0.5 s.
+static void player_start(Player *p, const char *name, uint64_t cid, const char *server, unsigned drop, unsigned label, int mode) {
     CoopParams cp = {.tag = name, .server = server, .name = name, .client_id = cid, .on = 1, .drop_pct = drop, .retry = 1, .ping_ms = 200,
-                     .silence_ms = 1500, .burst_gap_ms = 100, .backoff_first_ms = 150, .backoff_max_ms = 500, .path_ops = &coop_path_ops, .stun = g_stun};
-    if (direct) {
-        cp.path = (CoopPathParams){.mode = COOP_DIRECT_PROBE, .ice = g_ice, .loopback = g_loopback, .hello_ms = 100, .cand_ms = 200, .give_up_ms = 4000,
-                                   .silence_ms = 2000, .probe_ms = 500, .wait_ms = 400};
+                     .silence_ms = 1500, .burst_gap_ms = 100, .backoff_first_ms = 150, .backoff_max_ms = 500, .stats_ms = 3000,
+                     .path_ops = &coop_path_ops, .stun = g_stun};
+    if (mode) {
+        cp.path = (CoopPathParams){.mode = mode, .ice = g_ice, .loopback = g_loopback, .hello_ms = 100, .cand_ms = 200, .give_up_ms = g_give_up,
+                                   .silence_ms = mode == COOP_DIRECT_ON ? 0 : 2000, .probe_ms = mode == COOP_DIRECT_ON ? 0 : 500, .wait_ms = g_wait};
         cp.path.cfg.port_first = (uint16_t)(g_ports ? g_ports + label * 16 : label);   // the fake's label; libjuice's first port
         cp.path.cfg.port_count = g_ports ? 10 : 0;
     }
@@ -146,6 +208,8 @@ static void player_start(Player *p, const char *name, uint64_t cid, const char *
     p->sess = coop_sess_new(&cp);
     if (!p->sess) return;
     coop_sess_on_message(p->sess, COOP_K_TEST, on_test_message, p);
+    coop_sess_on_message(p->sess, COOP_K_POS, on_test_pos, p);
+    coop_sess_on_event(p->sess, COOP_K_TEST, on_test_event, p);
     if (!coop_thread_start(&p->thread, player_loop, p)) p->sess = NULL;
 }
 
@@ -241,9 +305,9 @@ static void check_off(const char *server) {
     fake_reset();
     Player alice, bob;
     g_ice = &coop_ice_fake;
-    player_start(&alice, "Alice", 0xA11CE, server, 0, 101, 0);   // direct off: the default
+    player_start(&alice, "Alice", 0xA11CE, server, 0, 101, COOP_DIRECT_OFF);   // direct off: the default
     g_ice = NULL;
-    player_start(&bob, "Bob", 0xB0B, server, 0, 102, 1);        // on, with no backend in this build
+    player_start(&bob, "Bob", 0xB0B, server, 0, 102, COOP_DIRECT_ON);   // on, with no backend in this build
     if (!alice.sess || !bob.sess) FAIL_RET("a session did not start");
     coop_sess_command(alice.sess, COOP_CMD_CREATE, ROOM_SECRET);
     CHECK(WAIT_FOR(view_of(&alice).state == COOP_JOINED, 30000), "Alice made the room");
@@ -297,9 +361,9 @@ static void check_fake(const char *server, unsigned drop) {
     fake_reset();
     g_ice = &coop_ice_fake;
     Player alice, bob, carol;
-    player_start(&alice, "Alice", 0xA11CE, server, drop, 101, 1);
-    player_start(&bob, "Bob", 0xB0B, server, drop, 102, 1);
-    player_start(&carol, "Carol", 0xCA201, server, drop, 103, 1);
+    player_start(&alice, "Alice", 0xA11CE, server, drop, 101, COOP_DIRECT_PROBE);
+    player_start(&bob, "Bob", 0xB0B, server, drop, 102, COOP_DIRECT_PROBE);
+    player_start(&carol, "Carol", 0xCA201, server, drop, 103, COOP_DIRECT_PROBE);
     if (!alice.sess || !bob.sess || !carol.sess) FAIL_RET("a session did not start");
     coop_sess_command(alice.sess, COOP_CMD_CREATE, ROOM_SECRET);
     CHECK(WAIT_FOR(view_of(&alice).state == COOP_JOINED, 30000), "Alice made the room");
@@ -432,6 +496,469 @@ static void check_fake(const char *server, unsigned drop) {
     CHECK(WAIT_FOR(fake_stats().live == 0, 5000), "no agent is left open when the sessions end (%u)", fake_stats().live);
 }
 
+// ---- --on
+
+static unsigned tx_of(Player *p) { return view_of(p).tx; }
+
+// number numbered messages from a to b (member 0: everyone), gap ms apart, then what the receivers had of them after a short wait
+static void send_burst(Player *a, int to, unsigned n, uint32_t first) {
+    for (unsigned i = 0; i < n; i++) {
+        uint8_t m[9];
+        memcpy(m, "probe", 5);
+        coop_u32_pack(m + 5, 4, first + i);
+        m[4] = 0;
+        coop_sess_send(a->sess, to, COOP_K_TEST, m, sizeof m);
+        coop_sleep_ms(15);
+    }
+    coop_sleep_ms(300);
+}
+
+// Messages both ways between a and b while the wire does what tick says (tick returns 1 to stop; NULL: no tick), one each way every
+// gap ms for ms. How many each way.
+static unsigned traffic(Player *a, Player *b, uint32_t *first, unsigned ms, unsigned gap, int (*tick)(unsigned elapsed, void *arg), void *arg) {
+    const int ida = view_of(a).self, idb = view_of(b).self;
+    const uint64_t start = coop_now_ms();
+    unsigned n = 0, elapsed;
+    while ((elapsed = (unsigned)(coop_now_ms() - start)) < ms) {
+        uint8_t m[9];
+        memcpy(m, "probe", 5);
+        m[4] = 0;
+        coop_u32_pack(m + 5, 4, (*first)++);
+        coop_sess_send(a->sess, idb, COOP_K_TEST, m, sizeof m);
+        coop_u32_pack(m + 5, 4, (*first)++);
+        coop_sess_send(b->sess, ida, COOP_K_TEST, m, sizeof m);
+        n++;
+        if (tick && tick(elapsed, arg)) break;
+        coop_sleep_ms(gap);
+    }
+    return n;
+}
+
+// Reliable events a to b and b to a, numbers first to first + count - 1; 1 when every one arrived once, by timeout ms
+static int events_both(Player *a, Player *b, unsigned first, unsigned count, unsigned timeout, const char *what) {
+    const int ida = view_of(a).self, idb = view_of(b).self;
+    PUT(a->expect_from, idb), PUT(b->expect_from, ida);
+    const unsigned ga = GET(a->ev_got), gb = GET(b->ev_got);
+    static uint8_t buf[COOP_EVENT_MAX];
+    for (unsigned k = 0; k < count; k++) {
+        event_fill(buf, first + k);
+        const uint64_t until = coop_now_ms() + 10000;
+        while (coop_sess_send_event(a->sess, idb, COOP_K_TEST, buf, event_size(first + k)) != COOP_EVENT_QUEUED && coop_now_ms() < until) coop_sleep_ms(20);
+        while (coop_sess_send_event(b->sess, ida, COOP_K_TEST, buf, event_size(first + k)) != COOP_EVENT_QUEUED && coop_now_ms() < until) coop_sleep_ms(20);
+    }
+    const int ok = WAIT_FOR(GET(a->ev_got) - ga >= count && GET(b->ev_got) - gb >= count, timeout);
+    CHECK(ok, "%s: every reliable event arrived (%u and %u of %u)", what, GET(a->ev_got) - ga, GET(b->ev_got) - gb, count);
+    coop_sleep_ms(300);
+    CHECK(GET(a->ev_got) - ga == count && GET(b->ev_got) - gb == count && !GET(a->ev_dups) && !GET(b->ev_dups) && !GET(a->ev_bad) && !GET(b->ev_bad),
+          "%s: and each of them once, whole (%u and %u; twice %u and %u, wrong %u and %u)", what, GET(a->ev_got) - ga, GET(b->ev_got) - gb, GET(a->ev_dups), GET(b->ev_dups),
+          GET(a->ev_bad), GET(b->ev_bad));
+    return ok;
+}
+
+// Forty messages each way on a pair that is direct: nothing of them through the relay (view.tx rises by the PINGs only) and all over the pair
+static void exchange_direct(Player *a, Player *b, unsigned drop, const char *what, uint32_t *first) {
+    const int ida = view_of(a).self, idb = view_of(b).self;
+    PUT(a->expect_from, idb), PUT(b->expect_from, ida);
+    const CoopPathInfo a0 = info(a, idb), b0 = info(b, ida);
+    const unsigned txa = tx_of(a), txb = tx_of(b), min = drop ? 20 : 39;
+    const unsigned ab = send_messages(a, b, idb, 40, *first);
+    *first += 40;
+    const unsigned ba = send_messages(b, a, ida, 40, *first);
+    *first += 40;
+    CHECK(ab >= min && ba >= min, "%s: messages arrived: %u and %u of 40 (at least %u)", what, ab, ba, min);
+    CHECK(!GET(a->dups) && !GET(b->dups) && !GET(a->wrong) && !GET(b->wrong), "%s: none twice, none from the wrong member", what);
+    const CoopPathInfo a1 = info(a, idb), b1 = info(b, ida);
+    CHECK(a1.tx_direct - a0.tx_direct >= 40 && b1.tx_direct - b0.tx_direct >= 40 && b1.rx_direct - b0.rx_direct >= min && a1.rx_direct - a0.rx_direct >= min,
+          "%s: they went over the pair (sent %u and %u, taken %u and %u)", what, a1.tx_direct - a0.tx_direct, b1.tx_direct - b0.tx_direct, b1.rx_direct - b0.rx_direct, a1.rx_direct - a0.rx_direct);
+    CHECK(tx_of(a) - txa < 30 && tx_of(b) - txb < 30, "%s: the relay carried none of them (datagrams to it rose by %u and %u: the PINGs)", what, tx_of(a) - txa, tx_of(b) - txb);
+    // pose messages are sent with the session's lock held, after the last check of the acceptance: over the pair as well
+    const unsigned pa = GET(a->pos_got), pb = GET(b->pos_got), txa2 = tx_of(a), txb2 = tx_of(b), da = info(a, idb).tx_direct, db = info(b, ida).tx_direct;
+    for (unsigned k = 0; k < 20; k++) {
+        uint8_t pose[9] = {'p', 'o', 's', 'e', 0, 0, 0, 0, 0};
+        coop_u32_pack(pose + 5, 4, k);
+        coop_sess_send(a->sess, idb, COOP_K_POS, pose, sizeof pose);
+        coop_sess_send(b->sess, ida, COOP_K_POS, pose, sizeof pose);
+        coop_sleep_ms(15);
+    }
+    coop_sleep_ms(300);
+    CHECK(GET(a->pos_got) - pa >= min / 2 && GET(b->pos_got) - pb >= min / 2, "%s: poses arrived (%u and %u of 20)", what, GET(a->pos_got) - pa, GET(b->pos_got) - pb);
+    CHECK(info(a, idb).tx_direct - da >= 20 && info(b, ida).tx_direct - db >= 20 && tx_of(a) - txa2 < 15 && tx_of(b) - txb2 < 15, "%s: over the pair, none through the relay (%u and %u over the pair; %u and %u to the relay: the PINGs)",
+          what, info(a, idb).tx_direct - da, info(b, ida).tx_direct - db, tx_of(a) - txa2, tx_of(b) - txb2);
+}
+
+typedef struct { Player *a, *b; int ia, ib, saw_suspect, saw_wait, wire_blocked; unsigned wait_at; } Watch;
+static void watch_states(Watch *w, unsigned elapsed) {
+    const int sa = info(w->a, w->ib).state, sb = info(w->b, w->ia).state;
+    if (sa == COOP_PATH_SUSPECT || sb == COOP_PATH_SUSPECT) w->saw_suspect = 1;
+    if ((sa == COOP_PATH_WAIT || sb == COOP_PATH_WAIT) && !w->saw_wait) w->saw_wait = 1, w->wait_at = elapsed;
+}
+static int tick_until_wait(unsigned elapsed, void *arg) {
+    Watch *w = arg;
+    watch_states(w, elapsed);
+    return is_wait(w->a, w->ib, w->b, w->ia);
+}
+// the wire between labels 101 and 102 blocked for 2 s, open for 2 s, from the start
+static int tick_flap(unsigned elapsed, void *arg) {
+    Watch *w = arg;
+    watch_states(w, elapsed);
+    const int blocked = (elapsed / 2000) % 2 == 0;
+    if (blocked != w->wire_blocked) fake_wire_both(101, 102, blocked ? FAKE_WIRE_BLOCK : FAKE_WIRE_OPEN, 0), w->wire_blocked = blocked;
+    return 0;
+}
+static int tick_watch(unsigned elapsed, void *arg) {
+    watch_states(arg, elapsed);
+    return 0;
+}
+
+static void player_pause(Player *p) {   // the session stepped by the test, in its own order, until player_resume
+    PUT(p->stop, 1);
+    coop_thread_join(&p->thread, 5000);
+    PUT(p->stop, 0);
+}
+static void player_resume(Player *p) { coop_thread_start(&p->thread, player_loop, p); }
+
+static void check_on(const char *server, unsigned drop) {
+    printf("coop-direct-test: four sessions, the fake backend, coop_direct=on, %u%% of the datagrams from the relay dropped\n", drop);
+    fake_reset();
+    g_ice = &coop_ice_fake;
+    Player alice, bob, carol, dave;
+    player_start(&alice, "Alice", 0xA11CE, server, drop, 101, COOP_DIRECT_ON);
+    player_start(&bob, "Bob", 0xB0B, server, drop, 102, COOP_DIRECT_ON);
+    player_start(&carol, "Carol", 0xCA201, server, drop, 103, COOP_DIRECT_ON);
+    player_start(&dave, "Dave", 0xDA7E, server, drop, 104, COOP_DIRECT_ON);
+    if (!alice.sess || !bob.sess || !carol.sess || !dave.sess) FAIL_RET("a session did not start");
+    coop_sess_command(alice.sess, COOP_CMD_CREATE, ROOM_SECRET);
+    CHECK(WAIT_FOR(view_of(&alice).state == COOP_JOINED, 30000), "Alice made the room");
+    coop_sess_command(bob.sess, COOP_CMD_JOIN, ROOM_SECRET);
+    CHECK(WAIT_FOR(in_room(&alice, 2) && in_room(&bob, 2), ROSTER_WAIT_MS), "Bob is in the room");
+    coop_sess_command(carol.sess, COOP_CMD_JOIN, ROOM_SECRET);
+    CHECK(WAIT_FOR(in_room(&alice, 3) && in_room(&carol, 3), ROSTER_WAIT_MS), "Carol is in the room");
+    coop_sess_command(dave.sess, COOP_CMD_JOIN, ROOM_SECRET);
+    CHECK(WAIT_FOR(in_room(&alice, 4) && in_room(&bob, 4) && in_room(&carol, 4) && in_room(&dave, 4), ROSTER_WAIT_MS), "all four are in the room");
+    const int a = view_of(&alice).self, b = view_of(&bob).self, c = view_of(&carol).self, d = view_of(&dave).self;
+    CHECK(a == 1 && b == 2 && c == 3 && d == 4, "as members 1 to 4");
+    uint32_t first = 0;
+    const unsigned min = drop ? 14 : 39, min_all = drop ? 7 : 19;   // (of 40, and of 20: what is left of what the relay's 30 % loss takes, with room)
+
+    // nobody accepted anyone: no pair, every message goes through the relay, an ALL message is one datagram
+    PUT(bob.expect_from, a), PUT(carol.expect_from, a), PUT(dave.expect_from, a);
+    {
+        const unsigned tx = tx_of(&alice), gb = GET(bob.got), gc = GET(carol.got), gd = GET(dave.got);
+        send_burst(&alice, 0, 20, first);
+        first += 20;
+        const unsigned tx_used = tx_of(&alice) - tx;
+        CHECK(GET(bob.got) - gb >= min_all && GET(carol.got) - gc >= min_all && GET(dave.got) - gd >= min_all,
+              "before any pair an ALL message reaches all three (%u, %u, %u of 20)", GET(bob.got) - gb, GET(carol.got) - gc, GET(dave.got) - gd);
+        CHECK(tx_used >= 19 && tx_used <= 32, "and costs one datagram to the relay (%u for 20 messages and the PINGs)", tx_used);
+    }
+
+    // Alice and Bob accept each other: the pair comes up and is proven by a PROBE before a message uses it
+    give_consent(&alice, 1u << b);
+    give_consent(&bob, 1u << a);
+    CHECK(WAIT_FOR(is_direct(&alice, b, &bob, a), DIRECT_WAIT_MS), "the pair between Alice and Bob came up (Alice %d, Bob %d)", info(&alice, b).state, info(&bob, a).state);
+    CHECK(fake_stats().opened == 2, "with one agent each (%u)", fake_stats().opened);
+    CHECK(info(&alice, c).state == COOP_PATH_RELAY && info(&alice, d).state == COOP_PATH_RELAY && info(&carol, a).state == COOP_PATH_RELAY, "Carol and Dave have no pair");
+    exchange_direct(&alice, &bob, drop, "with the pair up", &first);
+    events_both(&alice, &bob, 0, 3, 20000, "over the pair, a 16 KiB event among them");
+    // the third and fourth players still use the relay
+    {
+        const unsigned tx = tx_of(&alice), tx_direct = info(&alice, c).tx_direct;
+        CHECK(send_messages(&alice, &carol, c, 40, first) >= min, "messages to Carol arrive");
+        first += 40;
+        CHECK(tx_of(&alice) - tx >= 40 && info(&alice, c).tx_direct == tx_direct, "through the relay, nothing over a pair (%u datagrams to the relay)", tx_of(&alice) - tx);
+    }
+
+    // an ALL message: over the pair to Bob, one copy for each of the other two through the relay
+    {
+        PUT(bob.expect_from, a), PUT(carol.expect_from, a), PUT(dave.expect_from, a);
+        const unsigned tx = tx_of(&alice), gb = GET(bob.got), gc = GET(carol.got), gd = GET(dave.got), rx = info(&bob, a).rx_direct;
+        const unsigned dups = GET(bob.dups) + GET(carol.dups) + GET(dave.dups);
+        send_burst(&alice, 0, 20, first);
+        first += 20;
+        const unsigned tx_used = tx_of(&alice) - tx;
+        CHECK(GET(bob.got) - gb >= 19 && GET(carol.got) - gc >= min_all && GET(dave.got) - gd >= min_all,
+              "an ALL message with one pair direct reaches everyone (%u, %u, %u of 20)", GET(bob.got) - gb, GET(carol.got) - gc, GET(dave.got) - gd);
+        CHECK(GET(bob.dups) + GET(carol.dups) + GET(dave.dups) == dups, "and arrives once everywhere");
+        CHECK(info(&bob, a).rx_direct - rx >= 19, "Bob's came over the pair (%u of 20)", info(&bob, a).rx_direct - rx);
+        CHECK(tx_used >= 38 && tx_used <= 55, "and cost one copy to the relay for each member without a pair, not one for all three (%u for 20 messages and the PINGs)", tx_used);
+    }
+
+    // the pair refuses a datagram (its library could not send it): it goes through the relay, and arrives once
+    {
+        PUT(bob.expect_from, a);
+        fake_refuse_sends(101, 1);
+        const unsigned tx = tx_of(&alice), txd = info(&alice, b).tx_direct, gb = GET(bob.got), dups = GET(bob.dups);
+        send_burst(&alice, b, 20, first);
+        first += 20;
+        fake_refuse_sends(101, 0);
+        CHECK(GET(bob.got) - gb >= (drop ? 7u : 19u) && GET(bob.dups) == dups, "when the pair refuses a datagram it goes through the relay instead: Bob got %u of 20, none twice", GET(bob.got) - gb);
+        CHECK(tx_of(&alice) - tx >= 19 && info(&alice, b).tx_direct == txd, "the relay carried them (%u datagrams), the pair none (%u)", tx_of(&alice) - tx, info(&alice, b).tx_direct - txd);
+        CHECK(info(&alice, b).state != COOP_PATH_WAIT, "and the pair is still there");
+    }
+
+    // the stats line has the path state of every member
+    CHECK(WAIT_FOR(log_count("coop[Alice]: stats: ") >= 1 && log_count("member 2 direct (sent ") >= 1, 15000), "the periodic stats line has Alice's pair with Bob (direct, what it sent and took)");
+    CHECK(log_count("member 3 relay") >= 1 && log_count("member 4 relay") >= 1, "and the members without a pair");
+
+    // the wire from Alice to Bob blocked, the other way open: Bob hears nothing and is suspect, Alice hears Bob
+    {
+        unsigned events_at = GET(bob.ev_got);
+        fake_wire(101, 102, FAKE_WIRE_BLOCK, 0);
+        static uint8_t buf[COOP_EVENT_MAX];
+        event_fill(buf, 5);
+        CHECK(coop_sess_send_event(alice.sess, b, COOP_K_TEST, buf, event_size(5)) == COOP_EVENT_QUEUED, "a reliable event from Alice to Bob is queued");
+        PUT(bob.expect_from, a);
+        CHECK(WAIT_FOR(info(&bob, a).state == COOP_PATH_SUSPECT, 6000), "Bob hears nothing from Alice: suspect (%d)", info(&bob, a).state);
+        CHECK(info(&alice, b).state == COOP_PATH_DIRECT, "Alice still hears Bob: direct");
+        const unsigned lost = view_of(&alice).lost, dups = info(&alice, b).path_dups;
+        PUT(alice.expect_from, b);
+        const unsigned got = send_messages(&bob, &alice, a, 40, first);
+        first += 40;
+        CHECK(got >= min, "Bob's messages to Alice arrive: %u of 40", got);
+        CHECK(!GET(alice.dups), "once each");
+        CHECK(info(&alice, b).path_dups - dups >= (drop ? 5u : 20u), "the copies that came by both routes are counted as path duplicates (%u)", info(&alice, b).path_dups - dups);
+        CHECK(view_of(&alice).lost == lost, "and not as lost datagrams (%u more)", view_of(&alice).lost - lost);
+        CHECK(WAIT_FOR(is_wait(&alice, b, &bob, a), 20000), "Bob gives up the pair after 4 s of silence and tells Alice: both wait (Alice %d, Bob %d)", info(&alice, b).state, info(&bob, a).state);
+        CHECK(WAIT_FOR(GET(bob.ev_got) > events_at, 20000), "the reliable event reached Bob by the relay");
+        coop_sleep_ms(500);
+        CHECK(GET(bob.ev_got) == events_at + 1 && !GET(bob.ev_dups) && !GET(bob.ev_bad), "once, whole");
+        CHECK(send_messages(&alice, &bob, b, 40, first) >= min, "Alice's messages to Bob arrive through the relay");
+        first += 40;
+        fake_wire(101, 102, FAKE_WIRE_OPEN, 0);
+        CHECK(WAIT_FOR(is_direct(&alice, b, &bob, a), DIRECT_WAIT_MS), "the wire open again, the pair comes back (Alice %d, Bob %d)", info(&alice, b).state, info(&bob, a).state);
+    }
+
+    // the wire blocked both ways: both sides use both routes, then the relay alone within the silence time; nothing is lost
+    {
+        const unsigned lost_at_wire = fake_stats().data_lost;
+        Watch w = {.a = &alice, .b = &bob, .ia = a, .ib = b};
+        fake_wire_both(101, 102, FAKE_WIRE_BLOCK, 0);
+        const uint64_t t0 = coop_now_ms();
+        static uint8_t buf[COOP_EVENT_MAX];
+        const unsigned ga = GET(alice.ev_got), gb = GET(bob.ev_got);
+        for (unsigned k = 0; k < 4; k++) {
+            event_fill(buf, 10 + k);
+            coop_sess_send_event(alice.sess, b, COOP_K_TEST, buf, event_size(10 + k));
+            coop_sess_send_event(bob.sess, a, COOP_K_TEST, buf, event_size(10 + k));
+        }
+        PUT(alice.expect_from, b), PUT(bob.expect_from, a);
+        const unsigned got_a = GET(alice.got), got_b = GET(bob.got);
+        const unsigned sent = traffic(&alice, &bob, &first, 9000, 40, tick_until_wait, &w);
+        const unsigned took = (unsigned)(coop_now_ms() - t0);
+        CHECK(w.saw_suspect, "both routes were used on the way (suspect was seen)");
+        CHECK(is_wait(&alice, b, &bob, a) && took <= 5500, "both sides are on the relay alone after %u ms (within the 4 s of silence and a probe interval)", took);
+        CHECK(took >= 1500, "and not before the 1.5 s of silence");
+        CHECK(fake_stats().data_lost >= lost_at_wire + 10, "datagrams were sent over the pair and lost on the way (%u)", fake_stats().data_lost - lost_at_wire);
+        coop_sleep_ms(300);
+        const unsigned rx_a = GET(alice.got) - got_a, rx_b = GET(bob.got) - got_b;
+        CHECK(rx_a >= sent / 3 && rx_b >= sent / 3 && rx_a <= sent && rx_b <= sent, "messages sent on the way mostly arrived, none twice (%u and %u of %u)", rx_a, rx_b, sent);
+        CHECK(!GET(alice.dups) && !GET(bob.dups), "none twice");
+        CHECK(WAIT_FOR(GET(alice.ev_got) - ga >= 4 && GET(bob.ev_got) - gb >= 4, 20000), "no reliable event was lost (%u and %u of 4)", GET(alice.ev_got) - ga, GET(bob.ev_got) - gb);
+        coop_sleep_ms(500);
+        CHECK(GET(alice.ev_got) - ga == 4 && GET(bob.ev_got) - gb == 4 && !GET(alice.ev_dups) && !GET(bob.ev_dups) && !GET(alice.ev_bad) && !GET(bob.ev_bad), "each once, whole");
+        // down: nothing more over the pair
+        const unsigned sent_on_pair = fake_stats().data_sent, tx_direct = info(&alice, b).tx_direct;
+        CHECK(send_messages(&alice, &bob, b, 40, first) >= min && send_messages(&bob, &alice, a, 40, first + 40) >= min, "on the relay alone messages arrive");
+        first += 80;
+        CHECK(fake_stats().data_sent == sent_on_pair && info(&alice, b).tx_direct == tx_direct, "and none goes over the pair (%u datagrams)", fake_stats().data_sent - sent_on_pair);
+        // the wire opens: found again
+        fake_wire_both(101, 102, FAKE_WIRE_OPEN, 0);
+        CHECK(WAIT_FOR(is_direct(&alice, b, &bob, a), DIRECT_WAIT_MS), "with the wire open again a new agent finds the pair (Alice %d, Bob %d)", info(&alice, b).state, info(&bob, a).state);
+        exchange_direct(&alice, &bob, drop, "after the recovery", &first);
+    }
+
+    // the wire opening and closing every 2 s: the pair goes suspect and direct again, never down; no agent is made or closed
+    {
+        const FakeStats before = fake_stats();
+        const unsigned lost_a = view_of(&alice).lost, lost_b = view_of(&bob).lost;
+        Watch w = {.a = &alice, .b = &bob, .ia = a, .ib = b, .wire_blocked = 0};
+        PUT(alice.expect_from, b), PUT(bob.expect_from, a);
+        static uint8_t buf[COOP_EVENT_MAX];
+        const unsigned ga = GET(alice.ev_got), gb = GET(bob.ev_got), ma = GET(alice.got), mb = GET(bob.got);
+        for (unsigned k = 0; k < 3; k++) {
+            event_fill(buf, 20 + k);
+            coop_sess_send_event(alice.sess, b, COOP_K_TEST, buf, event_size(20 + k));
+            coop_sess_send_event(bob.sess, a, COOP_K_TEST, buf, event_size(20 + k));
+        }
+        const unsigned sent = traffic(&alice, &bob, &first, 12000, 60, tick_flap, &w);
+        fake_wire_both(101, 102, FAKE_WIRE_OPEN, 0);
+        CHECK(w.saw_suspect && !w.saw_wait, "the pair was suspect and was not down (suspect %d, down %d)", w.saw_suspect, w.saw_wait);
+        CHECK(WAIT_FOR(is_direct(&alice, b, &bob, a), 15000), "and is direct again when the wire stays open (Alice %d, Bob %d)", info(&alice, b).state, info(&bob, a).state);
+        const FakeStats after = fake_stats();
+        CHECK(after.opened == before.opened && after.closed == before.closed, "no agent was made or closed (%u made, %u closed)", after.opened - before.opened, after.closed - before.closed);
+        CHECK(WAIT_FOR(GET(alice.ev_got) - ga >= 3 && GET(bob.ev_got) - gb >= 3, 20000), "no reliable event was lost (%u and %u of 3)", GET(alice.ev_got) - ga, GET(bob.ev_got) - gb);
+        coop_sleep_ms(500);
+        CHECK(GET(alice.ev_got) - ga == 3 && GET(bob.ev_got) - gb == 3 && !GET(alice.ev_dups) && !GET(bob.ev_dups), "each once");
+        CHECK(!GET(alice.dups) && !GET(bob.dups) && !GET(alice.wrong) && !GET(bob.wrong), "no message twice, none from the wrong member");
+        CHECK(GET(alice.got) - ma > sent / 4 && GET(bob.got) - mb > sent / 4, "a good share of the messages arrived (%u and %u of %u)", GET(alice.got) - ma, GET(bob.got) - mb, sent);
+        CHECK(view_of(&alice).lost == lost_a && view_of(&bob).lost == lost_b, "the copies that came twice were not counted as lost (%u and %u more)", view_of(&alice).lost - lost_a, view_of(&bob).lost - lost_b);
+    }
+
+    // 30 % of the pair's datagrams lost both ways: the pair never goes down
+    {
+        const FakeStats before = fake_stats();
+        Watch w = {.a = &alice, .b = &bob, .ia = a, .ib = b};
+        fake_wire_both(101, 102, FAKE_WIRE_LOSS, 30);
+        PUT(alice.expect_from, b), PUT(bob.expect_from, a);
+        const unsigned ma = GET(alice.got), mb = GET(bob.got);
+        const unsigned sent = traffic(&alice, &bob, &first, 9000, 30, tick_watch, &w);
+        coop_sleep_ms(300);
+        CHECK(!w.saw_wait, "with 30 %% lost the pair was never down");
+        const unsigned ra = GET(alice.got) - ma, rb = GET(bob.got) - mb;
+        CHECK(ra >= sent / 2 && rb >= sent / 2 && ra <= sent && rb <= sent, "about 70 %% of the messages arrived, none twice (%u and %u of %u)", ra, rb, sent);
+        CHECK(!GET(alice.dups) && !GET(bob.dups) && !GET(alice.wrong) && !GET(bob.wrong), "none twice, none from the wrong member");
+        CHECK(fake_stats().opened == before.opened && fake_stats().closed == before.closed, "no agent was made or closed");
+        CHECK(fake_stats().data_lost > before.data_lost + 20, "and the wire lost some (%u)", fake_stats().data_lost - before.data_lost);
+        events_both(&alice, &bob, 30, 3, 30000, "with 30 % lost");
+        fake_wire_both(101, 102, FAKE_WIRE_OPEN, 0);
+        CHECK(WAIT_FOR(is_direct(&alice, b, &bob, a), 15000), "the pair is direct");
+    }
+
+    // consent withdrawn between two steps of Alice: her next message goes through the relay and her agent closes in that step
+    {
+        PUT(bob.expect_from, a);
+        player_pause(&alice);
+        give_consent(&alice, 0);
+        for (unsigned k = 0; k < 10; k++) {
+            uint8_t m[9];
+            memcpy(m, "probe", 5);
+            coop_u32_pack(m + 5, 4, first + k);
+            m[4] = 0;
+            coop_sess_send(alice.sess, b, COOP_K_TEST, m, sizeof m);
+        }
+        const unsigned txd = info(&alice, b).tx_direct, tx = tx_of(&alice), closed = fake_stats().closed, got = GET(bob.got);
+        coop_sess_step(alice.sess);
+        CHECK(info(&alice, b).tx_direct == txd, "the 10 messages queued after the acceptance was withdrawn did not go over the pair (%u more)", info(&alice, b).tx_direct - txd);
+        CHECK(tx_of(&alice) - tx >= 10, "they went through the relay (%u datagrams)", tx_of(&alice) - tx);
+        CHECK(fake_stats().closed > closed && info(&alice, b).state == COOP_PATH_RELAY, "and her agent was closed in that step: the pair is the relay");
+        player_resume(&alice);
+        CHECK(WAIT_FOR(GET(bob.got) >= got + (drop ? 3u : 9u), 5000), "Bob got them (%u of 10)", GET(bob.got) - got);
+        first += 10;
+        give_consent(&alice, 1u << b);
+        CHECK(WAIT_FOR(is_direct(&alice, b, &bob, a), DIRECT_WAIT_MS), "accepted again, the pair comes back (Alice %d, Bob %d)", info(&alice, b).state, info(&bob, a).state);
+    }
+
+    // a flood of good frames over Bob's pair, past the budget of a member
+    {
+        Frame base;
+        CHECK(last_frame(102, &base) && base.h.src == b && base.h.dst == a, "Bob's last datagram over the pair is a message from member 2 to member 1");
+        uint8_t frame[COOP_MAX_DGRAM];
+        PUT(alice.expect_from, 0);
+        const unsigned got = GET(alice.got), limited = info(&alice, b).limited;
+        const uint32_t ahead = base.counter + 100000;
+        const unsigned flood = 3000;
+        for (unsigned k = 0; k < flood; k++) {
+            const size_t n = make_frame(frame, &base, COOP_T_DATA, 0, b, a, ahead + k, 6000 + k % 2000, 0);
+            fake_inject(101, 102, frame, n);
+            if (k % 30 == 29) coop_sleep_ms(5);
+        }
+        coop_sleep_ms(500);
+        const unsigned taken = GET(alice.got) - got, refused = info(&alice, b).limited - limited;
+        CHECK(taken >= 800 && taken <= 1500, "a member's budget of 480 a second (and a burst of twice that) took %u of %u good frames", taken, flood);
+        CHECK(refused >= 1000 && taken + refused >= flood - 100, "and the pair counted the %u it refused (the %u more it took, and the ring's)", refused, taken);
+        CHECK(in_room(&alice, 4) && info(&alice, b).state != COOP_PATH_WAIT, "Alice is in the room, and the pair is not down");
+    }
+
+    player_end(&dave);
+    player_end(&carol);
+    player_end(&bob);
+    player_end(&alice);
+    CHECK(WAIT_FOR(fake_stats().live == 0, 5000), "no agent is left open when the sessions end (%u)", fake_stats().live);
+    CHECK(!log_count("(127.0.0.1)") && !log_count("127.0.0.1:"), "no address was logged");
+}
+
+
+// ---- --settings
+
+// The process's own session reads coop_direct from the environment (the options file is the same lines through hos_ini_text, which
+// this fixture has none of): value is on, probe, something else, or off/unset. The line that says what it is, and what the
+// session says when it is in a room.
+static void check_settings(const char *relay, const char *value) {
+    printf("coop-direct-test: coop_direct=%s from the environment\n", value);
+    fake_reset();
+    setenv("HOS_COOP", "1", 1);
+    setenv("HOS_COOP_SERVER", relay, 1);
+    setenv("HOS_COOP_NAME", "Settings", 1);
+    if (strcmp(value, "unset")) setenv("HOS_COOP_DIRECT", value, 1);
+    coop_set_direct(&coop_path_ops, &coop_ice_fake);
+    coop_init();
+    coop_command(COOP_CMD_CREATE, ROOM_SECRET);
+    CHECK(WAIT_FOR(log_count("created (member 1)") == 1, 30000), "the process's session made a room");
+    const int on = !strcmp(value, "on"), probe = !strcmp(value, "probe"), bogus = !strcmp(value, "maybe");
+    if (on || probe) CHECK(WAIT_FOR(log_count("direct paths: ") == 1, 10000), "the session says what it does with direct paths, once");
+    else coop_sleep_ms(1500);
+    CHECK(log_count("coop: coop_direct=on (from HOS_COOP_DIRECT): a direct path is looked for to each member you accept, from local UDP ports 24690 to 24699, with the relay's own address as the STUN server; a message goes over a direct path to a member once one is proven, and through the relay otherwise") == on,
+          "the line for coop_direct=on is there only for on");
+    CHECK(log_count("coop: coop_direct=probe (from HOS_COOP_DIRECT): a direct path is looked for to each member you accept, from local UDP ports 24690 to 24699, with the relay's own address as the STUN server; every message of the game still goes through the relay") == probe,
+          "the line for probe is there only for probe");
+    CHECK(log_count("coop: coop_direct=maybe is not off, probe or on: direct paths stay off") == bogus, "and the one for a value nobody knows only for that");
+    CHECK(log_count("direct paths: on; a message goes over a direct path to a member once one is proven, and through the relay otherwise") == on &&
+              log_count("direct paths: probing; every message of the game still goes through the relay") == probe,
+          "the session in the room says on or probing, as the setting says");
+    if (!on && !probe && !bogus) CHECK(log_count("coop_direct") == 0, "off, and not set: no line about it");
+    coop_shutdown();
+}
+
+// ---- --hosted
+
+// The room's relay runs on the maker's PC: the process's own session makes the room (HOS_COOP_HOST), another session joins it. The
+// maker's relay is one hop from the joiner, and its agents would learn 127.0.0.1 from it as their public address: neither makes an
+// agent for the other, whatever they accepted, and their messages go through that relay.
+static void check_hosted(void) {
+    printf("coop-direct-test: the room's relay runs on the maker's PC, coop_direct=on\n");
+    fake_reset();
+    CoopUdp *probe = coop_udp_open(0);
+    const unsigned port = probe ? coop_udp_port(probe) : 0;
+    if (probe) coop_udp_close(probe);
+    char server[64];
+    snprintf(server, sizeof server, "127.0.0.1:%u", port);
+    setenv("HOS_COOP", "1", 1);
+    setenv("HOS_COOP_HOST", "1", 1);
+    setenv("HOS_COOP_SERVER", server, 1);
+    setenv("HOS_COOP_NAME", "Maker", 1);
+    setenv("HOS_COOP_DIRECT", "on", 1);
+    g_ice = &coop_ice_fake;
+    coop_set_direct(&coop_path_ops, &coop_ice_fake);
+    Player maker;
+    memset(&maker, 0, sizeof maker);
+    coop_on_message(COOP_K_TEST, on_test_message, &maker);
+    coop_init();
+    coop_command(COOP_CMD_CREATE, ROOM_SECRET);
+    CoopView mv;
+    CHECK(WAIT_FOR((coop_view_get(&mv), mv.state == COOP_JOINED), 30000), "the maker's game made the room");
+    CHECK(log_count("hosting on this PC, UDP port") == 1, "and hosts its relay");
+    Player bob;
+    player_start(&bob, "Bob", 0xB0B, server, 0, 102, COOP_DIRECT_ON);
+    if (!bob.sess) FAIL_RET("Bob's session did not start");
+    coop_sess_command(bob.sess, COOP_CMD_JOIN, ROOM_SECRET);
+    CHECK(WAIT_FOR(in_room(&bob, 2) && (coop_view_get(&mv), mv.n == 2), ROSTER_WAIT_MS), "Bob joined it");
+    coop_view_get(&mv);
+    coop_accept_members(&mv, 1u << 2);
+    give_consent(&bob, 1u << 1);
+    CHECK(WAIT_FOR(log_count("coop[Bob]: path to member 1: its relay runs on its PC; no direct path is needed") == 1, 20000), "Bob is told the relay runs on the maker's PC and makes no pair");
+    coop_sleep_ms(3000);
+    const CoopPathInfo i = info(&bob, 1);
+    CHECK(i.skip && i.state == COOP_PATH_RELAY && fake_stats().opened == 0, "no agent was made by either (Bob's pair: skip %d, state %d; %u agents)", i.skip, i.state, fake_stats().opened);
+    PUT(bob.expect_from, 1);
+    const unsigned maker_got = GET(maker.got);
+    CHECK(send_messages(&bob, &maker, 1, 40, 0) >= 38, "Bob's messages reach the maker");
+    uint32_t first = 100;
+    const unsigned bob_got = GET(bob.got);
+    for (unsigned k = 0; k < 40; k++) {
+        uint8_t m[9];
+        memcpy(m, "probe", 5);
+        coop_u32_pack(m + 5, 4, first + k);
+        m[4] = 0;
+        coop_send_to(2, COOP_K_TEST, m, sizeof m);
+        coop_sleep_ms(15);
+    }
+    coop_sleep_ms(300);
+    CHECK(GET(bob.got) - bob_got >= 38 && GET(maker.got) - maker_got >= 38 && !GET(bob.dups) && !GET(maker.dups), "and the maker's reach Bob: %u and %u of 40, none twice", GET(maker.got) - maker_got, GET(bob.got) - bob_got);
+    CHECK(info(&bob, 1).tx_direct == 0 && info(&bob, 1).rx_direct == 0, "none of them over a pair");
+    player_end(&bob);
+    coop_shutdown();
+}
+
 // ---- --real
 
 #ifdef COOP_TEST_JUICE
@@ -459,8 +986,8 @@ static void stun_main(void *arg) {
     }
 }
 
-static void check_real(const char *server) {
-    printf("coop-direct-test: three sessions, libjuice over loopback; Alice and Bob use a STUN server of this file, Carol the relay's own\n");
+static void check_real(const char *server, int mode) {
+    printf("coop-direct-test: three sessions, libjuice over loopback, coop_direct=%s; Alice and Bob use a STUN server of this file, Carol the relay's own\n", mode == COOP_DIRECT_ON ? "on" : "probe");
     Stun stun;
     memset(&stun, 0, sizeof stun);
     stun.sock = coop_udp_open(0);
@@ -471,10 +998,10 @@ static void check_real(const char *server) {
     g_ice = &coop_ice_juice;
     if (!g_ports) FAIL_RET("--real needs --ports N (16 UDP ports a player from N)");
     Player alice, bob, carol;
-    player_start(&alice, "Alice", 0xA11CE, server, 0, 1, 1);
-    player_start(&bob, "Bob", 0xB0B, server, 0, 2, 1);
+    player_start(&alice, "Alice", 0xA11CE, server, 0, 1, mode);
+    player_start(&bob, "Bob", 0xB0B, server, 0, 2, mode);
     g_stun = NULL;   // (Carol: no coop_stun, so the relay the harness runs answers her agents' STUN requests)
-    player_start(&carol, "Carol", 0xCA201, server, 0, 3, 1);
+    player_start(&carol, "Carol", 0xCA201, server, 0, 3, mode);
     if (!alice.sess || !bob.sess || !carol.sess) FAIL_RET("a session did not start");
     coop_sess_command(alice.sess, COOP_CMD_CREATE, ROOM_SECRET);
     CHECK(WAIT_FOR(view_of(&alice).state == COOP_JOINED, 30000), "Alice made the room");
@@ -496,8 +1023,19 @@ static void check_real(const char *server) {
     CHECK(ia.direct_ms > 0 && ia.direct_ms < 10000 && ib.direct_ms < 10000, "in %u ms and %u ms", ia.direct_ms, ib.direct_ms);
     CHECK(WAIT_FOR(GET(stun.requests) >= 4, 5000), "the STUN server of the setting was asked by the four agents of Alice and Bob (%u requests)", GET(stun.requests));
     uint32_t first = 0;
-    exchange(&alice, &bob, 0, "over libjuice (probe mode)", &first, 25);
-    exchange(&alice, &carol, 0, "with the third player", &first, 25);
+    if (mode == COOP_DIRECT_ON) {
+        exchange_direct(&alice, &bob, 0, "over libjuice (mode on)", &first);
+        exchange_direct(&alice, &carol, 0, "with the third player (mode on)", &first);
+        PUT(bob.expect_from, 1), PUT(carol.expect_from, 1);
+        const unsigned tx = tx_of(&alice), gb = GET(bob.got), gc = GET(carol.got);
+        send_burst(&alice, 0, 20, first);
+        first += 20;
+        CHECK(GET(bob.got) - gb == 20 && GET(carol.got) - gc == 20 && !GET(bob.dups) && !GET(carol.dups), "an ALL message reaches both once (%u, %u of 20)", GET(bob.got) - gb, GET(carol.got) - gc);
+        CHECK(tx_of(&alice) - tx < 15, "over the two pairs, none through the relay (%u datagrams to it: the PINGs)", tx_of(&alice) - tx);
+    } else {
+        exchange(&alice, &bob, 0, "over libjuice (probe mode)", &first, 25);
+        exchange(&alice, &carol, 0, "with the third player", &first, 25);
+    }
 #ifdef __linux__
     CHECK(count_entries("/proc/self/task") > threads && count_entries("/proc/self/fd") > files, "the agents added threads and sockets (%d threads, was %d; %d files, was %d)",
           count_entries("/proc/self/task"), threads, count_entries("/proc/self/fd"), files);
@@ -518,35 +1056,43 @@ static void check_real(const char *server) {
     coop_thread_join(&stun.thread, 2000);
     coop_udp_close(stun.sock);
 }
+
 #endif
 
 int main(int argc, char **argv) {
     coop_lock_init(&log_lock);
     log_echo = getenv("COOP_TEST_VERBOSE") != NULL;
     setvbuf(stdout, NULL, _IOLBF, 0);
-    const char *relay = NULL;
+    const char *relay = NULL, *settings = NULL;
     unsigned drop = 0;
-    int off = 0, fake = 0, real = 0;
+    int off = 0, fake = 0, real = 0, on = 0, hosted = 0;
+    const char *usage = "usage: %s --off | --fake [--drop N] | --on [--drop N] | --hosted | --settings on|probe|maybe|off|unset | --real [--on] --ports N  --relay HOST:PORT\n";
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--off")) off = 1;
         else if (!strcmp(argv[i], "--fake")) fake = 1;
         else if (!strcmp(argv[i], "--real")) real = 1;
+        else if (!strcmp(argv[i], "--on")) on = 1;
+        else if (!strcmp(argv[i], "--hosted")) hosted = 1;
         else if (!strcmp(argv[i], "--relay") && i + 1 < argc) relay = argv[++i];
         else if (!strcmp(argv[i], "--drop") && i + 1 < argc) drop = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ports") && i + 1 < argc) g_ports = (unsigned)atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--settings") && i + 1 < argc) settings = argv[++i];
         else {
-            fprintf(stderr, "usage: %s --off | --fake [--drop N] | --real --ports N  --relay HOST:PORT\n", argv[0]);
+            fprintf(stderr, usage, argv[0]);
             return 2;
         }
     }
-    if (!relay || (!off && !fake && !real)) {
-        fprintf(stderr, "usage: %s --off | --fake [--drop N] | --real --ports N  --relay HOST:PORT\n", argv[0]);
+    if (!relay || (!off && !fake && !real && !on && !settings && !hosted)) {
+        fprintf(stderr, usage, argv[0]);
         return 2;
     }
     if (off) check_off(relay);
     if (fake) check_fake(relay, drop);
+    if (on && !real) check_on(relay, drop);
+    if (settings) check_settings(relay, settings);
+    if (hosted) check_hosted();
 #ifdef COOP_TEST_JUICE
-    if (real) check_real(relay);
+    if (real) check_real(relay, on ? COOP_DIRECT_ON : COOP_DIRECT_PROBE);
 #else
     if (real) {
         fprintf(stderr, "this build has no libjuice\n");

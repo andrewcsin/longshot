@@ -459,6 +459,76 @@ static void test_counters(void) {
     puts("PASS events: retry attempts, acknowledged success, cancellation/deadline/revoke/leave abandonment once, and complete stats line");
 }
 
+// ---- a message that comes by the relay and over a pair (coop_direct=on sends both while a pair is suspect)
+
+static unsigned stub_dups, stub_relay_only;
+static int stub_route(const CoopPaths *paths, int member) { (void)paths; return member == 1 ? COOP_ROUTE_BOTH : COOP_ROUTE_RELAY; }
+static int stub_duplicate(CoopPaths *paths, int member) {
+    (void)paths;
+    if (member != 1 || stub_relay_only) return 0;
+    stub_dups++;
+    return 1;
+}
+static void stub_destroy(CoopPaths *paths) { (void)paths; }
+static const CoopPathOps STUB_PATHS = {.destroy = stub_destroy, .route = stub_route, .duplicate = stub_duplicate};
+
+// the datagram of member 1's message to member 2 with this counter (flip: a changed byte of the sealed payload, the outer tag made over it)
+static size_t message_datagram(uint32_t counter, uint8_t *d, int flip) {
+    uint8_t payload[COOP_MAX_PAYLOAD], body[9] = {'p', 'r', 'o', 'b', 'e', 0, 0, 0, 0};
+    const size_t k = coop_seal(payload, sizeof payload, a->msg_key, 1, 2, a->session, counter, COOP_K_TEST, body, sizeof body);
+    assert(k);
+    if (flip) payload[k - 1] ^= 1;
+    const CoopHdr h = {.ver = COOP_PROTO, .type = COOP_T_DATA, .src = 1, .dst = 2, .room = 17, .seq = counter};
+    return coop_dgram_pack(d, COOP_MAX_DGRAM, &h, payload, k, a->locator);
+}
+static int feed(const uint8_t *d, size_t n, int over_pair) {
+    CoopHdr h;
+    const uint8_t *payload;
+    assert(coop_dgram_parse(d, n, &h, &payload));
+    return on_data(b, d, n, &h, payload, clock_ms, over_pair);
+}
+
+static void test_routes(void) {
+    b->path_ops = &STUB_PATHS, b->paths = (CoopPaths *)&stub_dups;
+    uint8_t d[COOP_MAX_DGRAM], bad[COOP_MAX_DGRAM];
+    size_t n = message_datagram(10, d, 0);
+    assert(feed(d, n, 0) == 1 && raw_received == 1);   // the relay's copy first: taken
+    unsigned lost = b->n_lost;
+    assert(feed(d, n, 1) == 1 && raw_received == 1 && stub_dups == 1 && b->n_lost == lost && b->n_dup == 0);   // the pair's copy: the pair's duplicate, not lost
+    assert(feed(d, n, 1) == 0 && stub_dups == 1 && b->n_lost == lost + 1);   // a third copy, by either route, is a replay
+    assert(feed(d, n, 0) == 0 && stub_dups == 1 && b->n_lost == lost + 2);
+    n = message_datagram(11, d, 0);
+    assert(feed(d, n, 1) == 1 && raw_received == 2);   // the pair's copy first, the relay's after
+    assert(feed(d, n, 0) == 1 && raw_received == 2 && stub_dups == 2);
+    assert(feed(d, n, 1) == 0 && feed(d, n, 0) == 0 && stub_dups == 2);   // a replay by the first route is one, whatever came between
+    // a copy that does not open is no copy of a message: it is thrown away and neither counts for the pair nor is taken (taken, it would keep a dead relay alive)
+    n = message_datagram(12, d, 0);
+    assert(feed(d, n, 0) == 1 && raw_received == 3);
+    lost = b->n_lost;
+    const size_t bn = message_datagram(12, bad, 1);
+    assert(feed(bad, bn, 1) == 0 && stub_dups == 2 && b->n_lost == lost + 1);
+    assert(feed(d, n, 1) == 1 && stub_dups == 3);   // (and does not use up the real copy's turn)
+    // 100 messages, each by both routes in either order, in a window that moves on: each taken once, each duplicate the pair's
+    lost = b->n_lost;
+    for (uint32_t k = 0; k < 100; k++) {
+        n = message_datagram(100 + k, d, 0);
+        const int first = (int)(k % 2);
+        assert(feed(d, n, first) == 1 && feed(d, n, !first) == 1);
+    }
+    assert(raw_received == 103 && stub_dups == 103 && b->n_lost == lost);
+    n = message_datagram(190, d, 0);   // (inside the last 64)
+    assert(feed(d, n, 0) == 0 && feed(d, n, 1) == 0 && b->n_lost == lost + 2);   // already taken twice: replays
+    // a pair that is relay-only: the second copy is a replay, as with no path layer at all
+    stub_relay_only = 1;
+    n = message_datagram(200, d, 0);
+    assert(feed(d, n, 0) == 1 && feed(d, n, 1) == 0 && stub_dups == 103);
+    stub_relay_only = 0;
+    b->paths = NULL;
+    n = message_datagram(201, d, 0);
+    assert(feed(d, n, 0) == 1 && feed(d, n, 1) == 0 && stub_dups == 103);
+    puts("PASS events: a copy that came by both routes counts once for the pair and is not lost; a replay, a forgery and a relay-only pair's copy are");
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     setup();
@@ -479,6 +549,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "save-scope")) test_save_scope();
     else if (!strcmp(argv[1], "presence-scope")) test_presence_scope();
     else if (!strcmp(argv[1], "counters")) test_counters();
+    else if (!strcmp(argv[1], "routes")) test_routes();
     else assert(0);
     coop_sess_free(a), coop_sess_free(b), coop_udp_close(relay);
     return 0;

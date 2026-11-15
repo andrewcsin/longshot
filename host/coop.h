@@ -164,8 +164,8 @@ typedef struct {
     uint16_t local_port;        // 0: any
     unsigned drop_pct;          // percent of received datagrams thrown away, for tests
     int retry;                  // a room the relay lost (a restart) is made or waited for again instead of ending the session
-    // timings in ms, 0 for the defaults (2000, 8000, 250, 1000, 15000); tests shorten them
-    uint32_t ping_ms, silence_ms, burst_gap_ms, backoff_first_ms, backoff_max_ms;
+    // timings in ms, 0 for the defaults (2000, 8000, 250, 1000, 15000, 60000); tests shorten them
+    uint32_t ping_ms, silence_ms, burst_gap_ms, backoff_first_ms, backoff_max_ms, stats_ms;
     // direct paths (coop_path.h): path.mode COOP_DIRECT_OFF, the default, makes none. path_ops: the path layer to use (NULL: none
     // is linked: coop_set_direct); path.ice its ICE backend. stun: "host[:port]" of the STUN server the agents ask (NULL or "": the
     // relay's own address and port). Tests shorten path's timers and set its loopback and drop_pct.

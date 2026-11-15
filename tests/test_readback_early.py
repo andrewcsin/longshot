@@ -178,6 +178,32 @@ int main(int argc, char** argv) {
 }
 """
 
+DIAGNOSTIC = r"""
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+struct RbDiag { bool snap = false; };
+static int waits = 0;
+static uint64_t waited_value = 0;
+static bool succeeds = true;
+static bool readback_wait_value(uint64_t value) { ++waits; waited_value = value; return succeeds; }
+/* TARGET */
+/* FINISH */
+int main() {
+    if (rb_diag_early_part(20, 30, true) != 30 || rb_diag_early_part(40, 30, true) != 40 ||
+        rb_diag_early_part(0, 30, true) || rb_diag_early_part(20, 30, false)) return 1;
+    RbDiag d{true};
+    rb_diag_finish(d, 123);
+    if (!d.snap || waits != 1 || waited_value != 123) return 2;
+    succeeds = false;
+    rb_diag_finish(d, 124);
+    if (d.snap || waits != 2 || waited_value != 124) return 3;
+    rb_diag_finish(d, 125);
+    if (d.snap || waits != 2) return 4;
+    std::puts("ok: diagnostic uses the early target and requires the whole submission before comparing");
+}
+"""
+
 CHOICE = r"""
 #include <algorithm>
 #include <atomic>
@@ -305,6 +331,8 @@ def main():
     pages = between(memory, "std::mutex wb_pages_mu;", "} // namespace\n/// The newest write-back value")
     writers = between(memory, "namespace {\nthread_local uint32_t wr_what = 0;", "/// (RX_VK_LOG_RB_WRITERS) the writers of a range's pages")
     inv = block(replay, "void invalidate(uint64_t gpu, uint64_t size) {")
+    if inv.index("rb_diag_finish(rbd, v);") > inv.index("rb_diag_done(gpu, size, rbd, d / 1e6, line);"):
+        raise SystemExit("FAIL: diagnostic snapshot precedes the whole-submission wait")
     early = between(inv, "bool early_done = false;", "if (early_done) {")
     if "if (early_done) {\n            } else if (pending && !late) {\n                int ok = 0;" not in inv:
         raise SystemExit("FAIL: invalidate: the early wait no longer replaces the usual choice only when it waited")
@@ -362,6 +390,10 @@ def main():
         choice_src, choice_exe = tmp / "choice.cpp", tmp / ("choice.exe" if os.name == "nt" else "choice")
         choice_src.write_text(CHOICE.replace("/* EARLY */", early), encoding="utf-8")
         run(a.cxx, choice_src, choice_exe)
+        diag_src, diag_exe = tmp / "diag.cpp", tmp / ("diag.exe" if os.name == "nt" else "diag")
+        diag_src.write_text(DIAGNOSTIC.replace("/* TARGET */", block(replay, "uint64_t rb_diag_early_part("))
+                            .replace("/* FINISH */", block(replay, "void rb_diag_finish(")), encoding="utf-8")
+        run(a.cxx, diag_src, diag_exe)
         span_src, span_exe = tmp / "span.cpp", tmp / ("span.exe" if os.name == "nt" else "span")
         span_src.write_text(SPAN.replace("/* SPANS */", between(replay, "struct SubSpan {", "const char* rb_what_name("))
                             .replace("/* BURST_END */", block(replay, "void burst_end() {")), encoding="utf-8")

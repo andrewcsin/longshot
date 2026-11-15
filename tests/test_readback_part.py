@@ -120,7 +120,7 @@ struct RbDiag {};
 static bool diag_on;
 static int diag_waits;
 static bool rb_writers_on() { return diag_on; }
-static void rb_diag_wait(uint64_t, uint64_t, RbDiag&, uint64_t) { diag_waits++; }
+static void rb_diag_wait(uint64_t, uint64_t, RbDiag&, uint64_t, uint64_t, bool) { diag_waits++; }
 /// what a readback of [guest, guest + size) waits for: the recording (0: none)
 static uint64_t readback(uint64_t guest, uint64_t size) {
     bool w = false;

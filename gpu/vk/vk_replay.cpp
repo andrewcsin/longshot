@@ -3357,7 +3357,10 @@ struct RbDiag {
     int64_t changed_before_part = 0, changed_after_part = 0;
 };
 thread_local std::vector<uint8_t> rb_snap[3];
-void rb_diag_wait(uint64_t gpu, uint64_t size, RbDiag& d, uint64_t whole) {
+uint64_t rb_diag_early_part(uint64_t early, uint64_t part, bool allowed) {
+    return allowed && early ? std::max(early, part) : 0;
+}
+void rb_diag_wait(uint64_t gpu, uint64_t size, RbDiag& d, uint64_t whole, uint64_t part, bool early_allowed) {
     d.on = memory_rb_writers(host->gpu_guest(gpu), size, d.first, d.last, &d.pages);
     if (!d.on) return;
     // with RX_VK_READBACK_EARLY on, the part the early wait lets the read go at (its own writers' record, which holds
@@ -3366,8 +3369,7 @@ void rb_diag_wait(uint64_t gpu, uint64_t size, RbDiag& d, uint64_t whole) {
     // CPU write to the range in the wait is counted too: the game's other threads run)
     if (readback_early_on() && whole) {
         const uint64_t early = memory_in_place_writer_part(host->gpu_guest(gpu), size, whole);
-        if (!early) d.last.part = 0;   // (the whole submission: nothing to tell)
-        else d.last.part = std::max(d.last.part, early);
+        d.last.part = rb_diag_early_part(early, part, early_allowed);   // (exactly invalidate's target, or 0 for the whole)
     }
     if (size <= (1u << 20)) {
         rb_snap[0].resize(size);
@@ -3481,6 +3483,14 @@ bool readback_wait_value(uint64_t v) {
              (unsigned long long)v, (long long)limit_ms, (unsigned long long)completed(), (unsigned long long)pushed.load(),
              (unsigned long long)q_values.load());
     return false;
+}
+// The diagnostic's second snapshot must be after the whole submission even if the normal path succeeded at an early part.
+// A failed wait makes the comparison invalid; it must not be reported as an unchanged range.
+void rb_diag_finish(RbDiag& d, uint64_t value) {
+    if (!d.snap) return;
+    // value_rec can still name an earlier part while the rest is being recorded. The submission timeline advances only
+    // when the whole value is finished; a timeout leaves no valid second snapshot.
+    d.snap = readback_wait_value(value);
 }
 /// (longshot) RX_VK_READBACK_LATE (readback_late.h): whether a readback of that size, written by the newest submission or
 /// not, is read without its wait. Off unless the switch is set
@@ -3677,7 +3687,8 @@ void invalidate(uint64_t gpu, uint64_t size) {
             }
             const bool pending = v > completed(), newest = pending && v >= f0;
             const bool late = pending && readback_late_wanted(size, newest);   // (RX_VK_READBACK_LATE: read without its wait)
-            if (rb_writers_on() && pending && !late) rb_diag_wait(gpu, size, rbd, whole);   // (a read late takes no wait, the diagnostics' either)
+            if (rb_writers_on() && pending && !late)
+                rb_diag_wait(gpu, size, rbd, whole, part, unforced && by_part && whole > completed());
             // (longshot) RX_VK_READBACK_EARLY=1 (opt-in): pages written in place (no mirror: the Steam Deck's every page) are waited for
             // up to the part their last writer was recorded in, not their whole submission. There the game's job polled ~18 ms a frame
             // for its camera block's read while the GPU finished the rest of a 22-26 ms submission after the writer. The parts after
@@ -3724,6 +3735,7 @@ void invalidate(uint64_t gpu, uint64_t size) {
                 w = true;
             }
             if (w) {
+                rb_diag_finish(rbd, v);
                 waited++;
                 const int64_t d = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count();
                 ns += d;

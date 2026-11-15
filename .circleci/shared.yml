@@ -999,7 +999,13 @@ jobs:
               -lwinhttp -lbcrypt -lcomctl32 -lshell32 -lole32 -Wl,--dependent-load-flag=0x800 -o /tmp/LongshotBuilder-Setup.exe
             dotnet publish builder/LongshotBuilder/LongshotBuilder.csproj --configuration Release --runtime win-x64 \
               -p:EnableWindowsTargeting=true -p:Version="$VERSION" -p:NuGetAudit=false --output /tmp/publish
-            python3 -I scripts/builder_package.py package /tmp/package --publish /tmp/publish --setup /tmp/LongshotBuilder-Setup.exe
+            # the third-party objects a player's build links instead of compiling (build-windows.yml, #629)
+            python3 -I scripts/tools.py install /tmp/win-tools --system windows-x64 --only cpm wgpu-native --cache /tmp/tools-cache
+            W="/tmp/win-tools/LongshotBuilder/tools"
+            RX_TARGET=windows LONGSHOT_MINGW="$LLVM_MINGW" RX_CPM="$W/cpm" WGPU_NATIVE="$W/wgpu-native" \
+              python3 -I -B nx2/third_party_objects.py make /tmp/third_party_objects --jobs "$(nproc)"
+            python3 -I scripts/builder_package.py package /tmp/package --publish /tmp/publish --setup /tmp/LongshotBuilder-Setup.exe \
+              --third-party-objects /tmp/third_party_objects
             mkdir -p dist
             python3 -I scripts/builder_package.py zip /tmp/package "$rel_tag" --setup /tmp/LongshotBuilder-Setup.exe \
               --out "dist/LongshotBuilder-${rel_tag}-windows-x64.zip"

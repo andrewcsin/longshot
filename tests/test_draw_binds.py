@@ -37,7 +37,7 @@ def main():
         raise SystemExit("a vertex set is remembered across a mirror")
     # (the direct quads', the indirect quads' (IndirectQuads), the indirect and the direct draws'; and ProvokingFirst's two on a device
     # without provokingVertexLast: a converted draw's list in the stream, the mesh fallback's rotation list; and Widen8's two on MoltenVK:
-    # the indirect and the direct draws' 16-bit ranges widened before their pass, tests/test_widen8.py)
+    # the indirect and the direct restart-off draws' 16-bit indices widened at the draw (index8_raw), tests/test_widen8.py)
     if draw.count("bind_index(") != 8:
         raise SystemExit("an indexed draw binds its index buffer on its own")
     bound = block(source, "void bind_index(")

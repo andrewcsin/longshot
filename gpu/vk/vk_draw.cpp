@@ -9020,8 +9020,9 @@ FallbackRotation provoking_fallback(const Program& p, const DrawArgs& d, const F
     return r;
 }
 /// (the fix for the mesh fallback, at its draw) provoking_fallback's decision counted: drawn through the list (and, where the list
-/// covered fewer corners than the area holds, the area cut to it: logged at error level, counted), or drawn as it was (logged at
-/// error level, counted), or neither (another device or program; Windows and Linux)
+/// covered fewer corners than the area holds, the area cut to it: logged at error level, counted. Only then: an area whose last
+/// words hold less than a record is not cut, provoking::fallback_area), or drawn as it was (logged at error level, counted), or
+/// neither (another device or program; Windows and Linux)
 void provoking_fallback_drawn(const Program& p, const DrawArgs& d, const FallbackRotation& r) {
     if (!provoking_first()) return;
     if (r.kept) provoking_kept(d, r.kept);
@@ -9031,9 +9032,10 @@ void provoking_fallback_drawn(const Program& p, const DrawArgs& d, const Fallbac
     const int64_t n = ++provoking_tally.cut;
     if (n <= 16 || n % 1000 == 0)
         logf_at(log_error, "vk: the mesh fallback's %sdraw of %016llx drawn with each primitive's last corner first, its records area "
-                "cut from %llu to %llu words, what its rotation list of %llu corners covers: the corners past it are not drawn, and "
-                "counted (vk: mesh fallback cuts) (%lld so far)", d.count_addr ? "count " : "", (unsigned long long)p.key,
-                (unsigned long long)r.records, (unsigned long long)r.area, (unsigned long long)r.corners, (long long)n);
+                "cut from %llu to %llu words: its rotation list covers %llu corners of the %llu the area holds, and the corners it takes "
+                "past them are not drawn, and counted (vk: mesh fallback cuts) (%lld so far)", d.count_addr ? "count " : "",
+                (unsigned long long)p.key, (unsigned long long)r.records, (unsigned long long)r.area, (unsigned long long)r.corners,
+                (unsigned long long)provoking::fallback_corners(r.records, p.fallback_record_words), (long long)n);
 }
 } // namespace
 /// (ProvokingFirst) Only on a device without provokingVertexLast: the draws depending on the provoking vertex since the last report, a

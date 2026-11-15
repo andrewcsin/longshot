@@ -131,12 +131,13 @@ constexpr uint32_t rotation(uint32_t j) { return j - j % 3 + (j % 3 == 0 ? 2u : 
 /// The corners a records area of area_words holds for a program whose record takes `words` words (the epilogue's fit): what the
 /// rotation list of a draw on it covers
 constexpr uint64_t fallback_corners(uint64_t area_words, uint32_t words) { return area_words / (words ? words : 1u); }
-/// The area words a rotated draw's header carries (MESH_FALLBACK_AREA_WORD): its records area's or, where its list of n corners
-/// covers fewer, what the list covers, so that no workgroup takes a corner past the list: those are cut as past the area, and the
-/// census counts them. No index past the list is read
+/// The area words a rotated draw's header carries (MESH_FALLBACK_AREA_WORD): its records area's, unchanged, when its list of n
+/// corners covers every corner the area holds (fallback_corners: the area's last words, fewer than a record's, hold none); else
+/// what the list covers, so that no workgroup takes a corner past the list: those are cut as past the area, and the census counts
+/// them. No index past the list is read. Fewer words than the area's only when the epilogue's fit is smaller (a cut)
 constexpr uint64_t fallback_area(uint64_t area_words, uint64_t n, uint32_t words) {
-    const uint64_t covered = n * (words ? words : 1u);
-    return covered < area_words ? covered : area_words;
+    const uint64_t w = words ? words : 1u;
+    return n < area_words / w ? n * w : area_words;
 }
 /// A count draw's command in the arena: 16 bytes drawn as it is (a VkDrawIndirectCommand, the header's draw command); 20 rotated (a
 /// VkDrawIndexedIndirectCommand: the same four words as {indexCount, instanceCount, firstIndex, vertexOffset 0}, then a first

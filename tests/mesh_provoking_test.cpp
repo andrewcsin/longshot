@@ -505,7 +505,7 @@ uint64_t drawn_corners(const Run& r) {
 }
 
 uint64_t list_corners = 0;   // (the model's: the corners of the largest list made so far)
-long long rotated_triangles = 0, rotated_count_commands = 0, cut_draws = 0, reference_cut = 0;
+long long rotated_triangles = 0, rotated_count_commands = 0, cut_draws = 0, reference_cut = 0, remainder_draws = 0;
 
 /// A case drawn as reference and subject, for one count value; what the subject must draw against the reference
 void check(const Case& c, uint32_t count_value) {
@@ -525,7 +525,10 @@ void check(const Case& c, uint32_t count_value) {
         if (n > list_corners && !create_fails) list_corners = n;
     }
     const bool rotated = wanted && list_corners != 0;
-    const uint64_t area = rotated ? std::min<uint64_t>(c.area, list_corners * c.words) : c.area;
+    // (the header's area: the area's own while the list covers every corner it holds, even when its last words hold less than a
+    // record (run #32: 16,777,216 words of 31-word records leave 16); else what the list covers)
+    const uint64_t area = rotated && list_corners < want ? list_corners * c.words : c.area;
+    if (rotated && list_corners >= want && c.area % c.words) remainder_draws++;
     const int kept0 = kept;
     const int64_t cut0 = provoking_tally.cut;
     const Run s = draw_once(c, false, c.area, count_value);
@@ -597,8 +600,14 @@ int main() {
     both({"no list", 4, kFirst * 2, true, false, 6, 4, 4, 6, tri, true, true});
     expect(list_corners == 0 && lists_made == 0, "no list made");
     create_fails = false;
-    // 2. the allowance holds the list to the first area's corners (unknown, then known and tight): grown areas cut to what it covers
+    // 2. the allowance holds the list to the first area's corners (unknown, then known and tight). First, areas whose last words hold
+    // less than a record and a list of exactly the corners they hold (as run #32's 16M-word area of 31-word records): not cut. Then
+    // grown areas, cut to what the list covers
     vram_known = false;
+    both({"a remainder, words 31", 31, kFirst, true, false, 6, 3, 3, 4, tri, true, true});
+    both({"a remainder, words 7", 7, kFirst, false, false, 1, 3, 5, 8, tri, true, true});
+    both({"a remainder, words 7, count", 7, kFirst, true, false, 7, 64, 4, 8, tri, true, true});
+    expect(list_corners == kFirst / 7, "the list as large as the corners the first area holds");
     for (const uint32_t multi : {0u, 3u, 64u}) {
         both({"held back, single", 7, kFirst * 2, false, false, 1, multi, 5, 8, tri, true, true});
         both({"held back, count", 7, kFirst * 2, true, false, 7, multi, 4, 8, tri, true, true});
@@ -622,6 +631,9 @@ int main() {
         both({"one record", 1, kFirst * 16, true, false, 1, multi, 6, 10, tri, true, true});
     }
     expect(list_corners == kFirst * 16, "the list as large as the largest area's corners");
+    both({"grown, a remainder", 7, kFirst * 128, true, false, 9, 3, 6, 12, tri, true, true});
+    both({"grown, a remainder, single", 7, kFirst * 128, false, false, 1, 0, 8, 14, tri, true, true});
+    expect(list_corners == kFirst * 128 / 7, "the list grown to exactly the corners an area with a remainder holds");
     // 4. drawn as they are: lines, points, a program that does not depend on it; a single draw without drawIndirectFirstInstance
     // (kept); a count draw without it, rotated (its commands' first instance 0)
     both({"lines", 1, kFirst * 4, true, false, 6, 3, 5, 8, VK_PRIMITIVE_TOPOLOGY_LINE_LIST, true, true});
@@ -629,11 +641,13 @@ int main() {
     both({"not dependent", 1, kFirst * 4, true, false, 6, 3, 5, 8, tri, false, true});
     both({"no first instance, single", 1, kFirst * 4, false, false, 1, 3, 5, 8, tri, true, false});
     both({"no first instance, count", 1, kFirst * 4, true, false, 6, 3, 5, 8, tri, true, false});
-    expect(rotated_triangles > 0 && rotated_count_commands > 0 && cut_draws > 0 && reference_cut > 0, "the cases rotate, and cut");
+    expect(rotated_triangles > 0 && rotated_count_commands > 0 && cut_draws > 0 && reference_cut > 0 && remainder_draws > 0,
+           "the cases rotate, cut, and draw areas with a remainder");
     std::printf("mesh_provoking: %d cases, %lld checks, %d failures; %lld triangles rotated (%lld count commands with corners), %lld "
-                "draws cut to the list (%lld of them drawing less than the full area would); %d lists made, the largest %llu corners\n",
-                cases, checks, failures, rotated_triangles, rotated_count_commands, cut_draws, reference_cut, lists_made,
-                (unsigned long long)list_corners);
+                "draws cut to the list (%lld of them drawing less than the full area would), %lld not cut with an area's remainder; %d "
+                "lists made, the largest %llu corners\n",
+                cases, checks, failures, rotated_triangles, rotated_count_commands, cut_draws, reference_cut, remainder_draws,
+                lists_made, (unsigned long long)list_corners);
     if (failures) return 1;
     std::printf("ALL PASS\n");
     return 0;

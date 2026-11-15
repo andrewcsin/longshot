@@ -5,16 +5,18 @@ On a device without provokingVertexLast (MoltenVK) a mesh fallback program that 
 drawn indexed through a static list that puts each triangle's last corner first (ProvokingFirst). MeshCountDraws gives the fallback
 count draws (maxDrawCount commands in the recording's arena, record i's covering the corners its workgroups took) and a records area
 that grows past the first 64 MB. Now fallback_record decides the rotation after fallback_buffers_of: the list covers what the draw's
-area holds (provoking::fallback_corners), growing past the first area's corners only within the renderer's allowance; where it covers
-fewer, the header's area word is what the list covers (provoking::fallback_area), so the epilogue cuts the rest and the census counts
-it; a rotated count draw's commands are VkDrawIndexedIndirectCommands, 20 bytes apart with a first instance of 0, drawn in draw()'s
-own loop at fallback_draw_offset.
+area holds (provoking::fallback_corners), growing past the first area's corners only within the renderer's allowance; only where it
+covers fewer, the header's area word is what the list covers (provoking::fallback_area), so the epilogue cuts the rest and the census
+counts it (an area whose last words hold less than a record is left whole: nothing is cut, run #32's 53,047 false cuts); a rotated
+count draw's commands are VkDrawIndexedIndirectCommands, 20 bytes apart with a first instance of 0, drawn in draw()'s own loop at
+fallback_draw_offset.
 
 Runs tests/mesh_provoking_test.cpp with vk_draw.cpp's own code cut into it (FallbackRotation, fallback_record_count, fallback_record,
 provoking_rotation, provoking_fallback, provoking_fallback_drawn, draw()'s fallback draw) against a model of the GPU: rotated against
-unrotated, single and count draws of N > 1 records, grown areas, the allowance holding the list back. Then the same fixture with each
-of a set of mutations of that code (among them provoking-first's draw from offset 0, the interim guard, a list sized to the first area,
-the whole area in the header): each must fail. Then the source: where the decision is made and drawn.
+unrotated, single and count draws of N > 1 records, grown areas, areas that are not a multiple of a record's words, the allowance
+holding the list back. Then the same fixture with each of a set of mutations of that code (among them provoking-first's draw from
+offset 0, the interim guard, a list sized to the first area, the whole area in the header, the area trimmed to the list's words
+when nothing is cut): each must fail. Then the source: where the decision is made and drawn.
 
 python -I -B tests/test_mesh_provoking.py --headers <Vulkan-Headers/include> [--cxx c++] [--tree <checkout>] [--no-mutants]
 """
@@ -55,6 +57,8 @@ MUTANTS = [
     ("rotated on a device with provokingVertexLast", "provoking", "    if (!provoking_first()) return FallbackRotation(f.area_words);\n",
      ""),
     ("a count command's first index not copied", "count", "sizeof(VkDrawIndirectCommand)};   // (rotated", "8};   // (rotated"),
+    ("the area trimmed to the list's words though the list covers every corner it holds (3f872b0c's: run #32's false cuts)",
+     "provoking", "r.area = provoking::fallback_area(f.area_words, l.n, words);", "r.area = std::min<uint64_t>(f.area_words, l.n * words);"),
 ]
 
 

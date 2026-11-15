@@ -1793,6 +1793,26 @@ bool op_is_work(uint32_t op) {
            op == NOP_DISPATCH_INDIRECT;
 }
 
+/// (MacPerf #7) An operation that records nothing on the GPU (state the next draw reads, the CPU's own bookkeeping) or is a clear: a
+/// pass holding its vkCmdBeginRendering for its leading whole clears (vk_draw.cpp pass_settle) holds it through these, and the
+/// replay records it before any other (tests/test_load_clear.py: none of these operations' cases records anything). A set of bits,
+/// not case labels: other tests find replay()'s cases by their first "case NOP_" text
+constexpr uint64_t op_bit(uint32_t op) { return 1ull << op; }
+bool keeps_lead(uint32_t op) {
+    static_assert(NOP_COUNT_ <= 64, "a bit an operation");
+    constexpr uint64_t kept =
+        op_bit(NOP_CLEAR_COLOR) | op_bit(NOP_CLEAR_DS) |   // (a clear that cannot be a load op records it itself: begin_pass)
+        op_bit(NOP_SET_RT) | op_bit(NOP_VIEWPORTS) | op_bit(NOP_SCISSOR) | op_bit(NOP_DEPTH_RANGE) | op_bit(NOP_BIND_PROGRAM) |
+        op_bit(NOP_BIND_STATE) | op_bit(NOP_BIND_VATTR) | op_bit(NOP_BIND_VSTREAM) | op_bit(NOP_BIND_VBUF) | op_bit(NOP_BIND_BUFS) |
+        op_bit(NOP_BIND_UBO) | op_bit(NOP_BIND_SSBO) | op_bit(NOP_BIND_TEX) | op_bit(NOP_BIND_SAMP) | op_bit(NOP_BIND_IMG) |
+        op_bit(NOP_STENCIL) | op_bit(NOP_POLY_OFFSET) | op_bit(NOP_BLEND_COLOR) | op_bit(NOP_PRIMITIVE_RESTART) |
+        op_bit(NOP_DEPTH_CLAMP) | op_bit(NOP_RASTER_DISCARD) | op_bit(NOP_RENDER_ENABLE) | op_bit(NOP_RENDER_COND) |
+        op_bit(NOP_SET_TEX_POOL) | op_bit(NOP_SET_SAMP_POOL) | op_bit(NOP_COPY_STRIDE) | op_bit(NOP_PUSH_CONST) |
+        op_bit(NOP_REPORT_COUNTER) | op_bit(NOP_RESET_COUNTER) |   // (reports written by the CPU in stream order; occlusion runs counted)
+        op_bit(NOP_BEGIN) | op_bit(NOP_JUMP) | op_bit(NOP_CALL) | op_bit(NOP_END) | op_bit(NOP_DISCARD);
+    return op < 64 && (kept >> op & 1);
+}
+
 /// (longshot) An operation's guest buffers, before it binds the first (vk_internal.h memory_admit): admitted where the replay may
 /// hand off (replay_admit: cmd becomes the new recording's), nothing off alias isolation
 void op_admit(VkCommandBuffer& cmd, const BufferDemand* d, size_t n) { cmd = replay_admit(cmd, d, n); }
@@ -1813,6 +1833,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
     // (RX_VK_LOG_RB_WRITERS, RX_VK_READBACK_EARLY: each op said, as the writer of what it writes)
     static const bool rb_writers = rb_writers_on(), early = readback_early_on(), note_ops = rb_writers || early;
     perf_lines::OpScope perf_op_scope;   // (PerfInstr L1: a pass end after the replay names no op of it)
+    bool held = draw_pass_held();   // (MacPerf #7: this thread's pass holds its vkCmdBeginRendering for its leading clears)
     for (;;) {
         if (p == end) return;
         nvn_op_hdr h;
@@ -1822,6 +1843,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         const uint8_t* a = p + 8;
         const uint32_t avail = h.size - 8;
         if (perf_lines::lines()) [[unlikely]] draw_perf_op(s, h.op, a, avail);   // (PerfInstr L1, L4: RX_VK_PERF_LINES)
+        if (held && !keeps_lead(h.op)) [[unlikely]] held = false, draw_pass_settle();   // (before the operation records anything)
         // (the part's end maybe_split asked for: here, right before a draw with a vertex stage that will be recorded, so that
         // the next part begins with it and not with a mesh draw or a dispatch)
         if (part_end_wanted && (h.op == NOP_DRAW || h.op == NOP_DRAW_IDX || h.op == NOP_DRAW_INDIRECT) &&
@@ -2274,12 +2296,14 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             if (s.render_enabled) {
                 const auto c = payload<nvn_p_clear_color>(a, avail);
                 clear_color_target(cmd, s, c.index, c.rgba, (uint32_t)c.mask);
+                held = draw_pass_held();
             }
             break;
         case NOP_CLEAR_DS:
             if (s.render_enabled) {
                 const auto c = payload<nvn_p_clear_ds>(a, avail);
                 clear_depth_stencil(cmd, s, c.depth, c.depth_mask != 0, (uint32_t)c.stencil, (uint32_t)c.stencil_mask);
+                held = draw_pass_held();
             }
             break;
         case NOP_DRAW: {

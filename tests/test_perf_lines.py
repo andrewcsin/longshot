@@ -81,7 +81,7 @@ def check_source():
     end = function(draw, "void end_pass(VkCommandBuffer cmd) {")
     before(end, "perf_lines::pass_end(ps.open);", "if (!ps.open) return;", "end_pass: a pass end's reason is not taken first")
     before(end, "vkCmdEndRendering(cmd);", "perf_span_end(cmd);", "end_pass: the span ends before the pass")
-    begin = function(draw, "void begin_pass(VkCommandBuffer cmd, const Targets& at) {")
+    begin = function(draw, "void begin_pass(VkCommandBuffer cmd, const Targets& at, bool lead = false) {")
     said_before_end(begin, "TargetChange", "begin_pass")
     before(begin, "perf_pass_begins(cmd, at);", "vkCmdBeginRendering(cmd, &ri);", "begin_pass: the pass is counted after it begins")
     for start, reason in (("uint16_t draw_hazards(", "Hazard"), ("bool fallback_record(", "MeshFallback"),

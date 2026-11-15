@@ -961,6 +961,11 @@ bool create_device() {
         if (drv.driverID == VK_DRIVER_ID_MOLTENVK && argument_buffers && strcmp(argument_buffers, "0") == 0)
             logf("vk: MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0: MoltenVK binds no descriptor set through an argument buffer, so the "
                  "programs with a storage buffer table will not translate (their pipelines fail)");
+        // (vk_vendor.h load_clear: MacPerf #7) said once, on MoltenVK or wherever it is on (other drivers' logs as before); the first
+        // pass that takes it says so too (vk_draw.cpp load_cleared)
+        if (drv.driverID == VK_DRIVER_ID_MOLTENVK || dev.fixes.load_clear)
+            logf("vk: a pass's leading whole clears as its attachments' load ops (LOAD_OP_CLEAR): %s (RX_VK_LOAD_CLEAR)",
+                 dev.fixes.load_clear ? "on" : "off");
     }
     // (longshot, device_policy.h index8_size) VK_KHR_maintenance5 for vkCmdBindIndexBuffer2KHR: a direct draw's 8-bit indices bound with
     // their own size, so MoltenVK widens only those. Asked for only where that fix is on (MoltenVK's driver): elsewhere the device

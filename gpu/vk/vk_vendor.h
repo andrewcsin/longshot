@@ -83,6 +83,17 @@ struct VendorFixes {
     // An indirect draw's indices are read where the GPU finds them, any to its pool's end (index_extent), so it keeps the whole
     // buffer. MoltenVK's driver only. RX_VK_INDEX8_SIZE
     bool index8_size = false;
+    // A render pass whose first operations clear whole attachments begins with those attachments' LOAD_OP_CLEAR (the depth's and the
+    // stencil's each its own) instead of LOAD_OP_LOAD and vkCmdClearAttachments (vk_draw.cpp begin_pass, pass_settle; load_clear.h).
+    // On a tile GPU a load reads the attachment from memory into tile memory, which a clear then overwrites: Metal's clear load action
+    // only fills the tiles. Run #31 (field-dawn hold): 37.8 passes a frame begin with whole clears, 76 MB of the 650 MB loaded
+    // (reports/2026-11-14-mac-startup-31.md, L2). Only where it is exact: every attachment the render area's size and single-sampled,
+    // the clear of the whole render area and of every channel, a value both of MoltenVK's ways write alike (load_clear.h; measured by
+    // LC-01, reports/2026-11-14-load-clear.md), nothing recorded between the pass's begin and the clears. Off by default: the E-series
+    // measured it under the run-to-run noise on MoltenVK (reports/2026-11-15-mac-perf-before-after.md; noise 0.17 ms), and only what is
+    // measured faster is adopted. RX_VK_LOAD_CLEAR=1 turns it on (with these values, which convert with no rounding, Vulkan's rules make
+    // it exact on every driver: an owner item)
+    bool load_clear = false;
 };
 
 /// Which of the fixes the device needs (before the RX_VK_ switches: vendor_fixes_env)
@@ -106,6 +117,7 @@ inline VendorFixes vendor_fixes(const VendorFacts& f) {
     x.set_for_tables = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     x.set_for_lengths = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     x.index8_size = f.driver_id == VK_DRIVER_ID_MOLTENVK;
+    x.load_clear = false;   // (off by default: under the noise, reports/2026-11-15-mac-perf-before-after.md; RX_VK_LOAD_CLEAR=1)
     return x;
 }
 
@@ -120,6 +132,7 @@ template <class Get> void vendor_fixes_env(VendorFixes& x, Get get) {
     over("RX_VK_SET_FOR_TABLES", x.set_for_tables);
     over("RX_VK_SET_FOR_LENGTHS", x.set_for_lengths);
     over("RX_VK_INDEX8_SIZE", x.index8_size);
+    over("RX_VK_LOAD_CLEAR", x.load_clear);
 }
 
 } // namespace mkwvk

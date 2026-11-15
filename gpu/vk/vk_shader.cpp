@@ -64,6 +64,7 @@ extern char** environ;   // (translator_stamp's _environ: Darwin's <unistd.h> de
 #include "vk_jobs.h"
 #include "vk_draw.h"
 #include "vk_progcache.h"
+#include "spirv_profile.h"
 #include "vk_menu.h"
 #include "switches.h"   // (find_gone: a removed switch is none of the stamp's)
 
@@ -1888,6 +1889,60 @@ void set_presence_words(Program& p, const Shader::Backend::Bindings& b) {
     p.presence_words = static_cast<uint16_t>(words);
 }
 
+// (longshot, RX_VK_SPV_PROFILE: spirv_profile.h, reports/2026-11-14-spv-size.md) What the big modules translated in a run are made
+// of, for Metal's slow compiles: RX_VK_SPV_PROFILE=1, modules over RX_VK_SPV_PROFILE_MIN SPIR-V words (100000). The log's switch
+// alone: the SPIR-V is the same with it, so it is not in translator_stamp's list
+bool spv_profile_on() {
+    static const bool on = env_on("RX_VK_SPV_PROFILE");
+    return on;
+}
+size_t spv_profile_min() {
+    static const size_t min = [] {
+        const int n = env_int("RX_VK_SPV_PROFILE_MIN", spirv_profile::kMinWords);
+        return static_cast<size_t>(n < 0 ? spirv_profile::kMinWords : n);
+    }();
+    return min;
+}
+namespace spv_profiled {
+/// Shader::Backend::SPIRV::EmitSPIRV, and with RX_VK_SPV_PROFILE on and a module over its size, the same program emitted again with
+/// each Apple-only feature off (spirv_profile.h emit_measured), kept for the module's line (spv_profile_lines). Off: that one call
+std::vector<uint32_t> EmitSPIRV(const Shader::Profile& profile, const Shader::RuntimeInfo& rt, Shader::IR::Program& program,
+                                Shader::Backend::Bindings& bindings) {
+    return spirv_profile::emit_measured(spv_profile_on(), spv_profile_min(), profile, rt, bindings,
+                                        [&program](const Shader::Profile& q, const Shader::RuntimeInfo& r, Shader::Backend::Bindings& b) {
+                                            return Shader::Backend::SPIRV::EmitSPIRV(q, r, program, b);
+                                        });
+}
+} // namespace spv_profiled
+/// (RX_VK_SPV_PROFILE) A line for each module of p over the size (spirv_profile.h line), where a translated program is kept: kind,
+/// key, variant and stage as the precompile hand-off's slow compile line names them (its vk_draw.cpp compute_tag, graphics_tag, the
+/// mesh fallback's)
+void spv_profile_lines(const Program& p, const std::vector<std::vector<uint32_t>>& spirv) {
+    if (!spv_profile_on() || spirv.size() != p.stages.size()) return;
+    for (size_t k = 0; k < spirv.size(); k++) {
+        if (spirv[k].size() <= spv_profile_min()) continue;
+        const spirv_profile::FeatureWords features = spirv_profile::take(spirv[k].data(), spirv[k].size());
+        bool cap_line = false;
+        const int n = spirv_profile::take_line(&cap_line);
+        if (cap_line) logf("%s", spirv_profile::cap_reached().c_str());
+        if (!n) continue;
+        if (n == 1) logf("%s", spirv_profile::intro(spv_profile_min()).c_str());
+        const VkShaderStageFlags vs = p.stages[k].vk_stage;
+        const char* kind = p.compute                                     ? "compute"
+                           : p.fallback && vs == VK_SHADER_STAGE_COMPUTE_BIT ? "mesh fallback"
+                           : p.fallback                                  ? "mesh fallback graphics"
+                                                                         : "graphics";
+        const char* stage = vs == VK_SHADER_STAGE_COMPUTE_BIT    ? "compute"
+                            : vs == VK_SHADER_STAGE_VERTEX_BIT   ? "vertex"
+                            : vs == VK_SHADER_STAGE_FRAGMENT_BIT ? "fragment"
+                            : vs == VK_SHADER_STAGE_TASK_BIT_EXT ? "task"
+                            : vs == VK_SHADER_STAGE_MESH_BIT_EXT ? "mesh"
+                                                                 : "stage";
+        logf("%s", spirv_profile::line(n, kind, p.key, p.variant, stage, spirv_profile::count(spirv[k].data(), spirv[k].size()), features)
+                       .c_str());
+    }
+}
+
 void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* fsc, const Code* csc,
                     const uint8_t color_types[8]) {
     const auto t0 = std::chrono::steady_clock::now();
@@ -1976,7 +2031,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
             const auto& wg = t->program.workgroup_size;
             rt.segmented = seg_entries(p, p.stages.size());   // (longshot: the stage this one will be)
             rt.texel_codecs = stage_texel_entries(s, p, 5, csc->c1, t->program.info, &texel);   // (longshot: texel codecs)
-            const std::vector<uint32_t> spirv = Shader::Backend::SPIRV::EmitSPIRV(profile_pinned(uint64_t(wg[0]) * wg[1] * wg[2]), rt, t->program, bindings);
+            const std::vector<uint32_t> spirv = spv_profiled::EmitSPIRV(profile_pinned(uint64_t(wg[0]) * wg[1] * wg[2]), rt, t->program, bindings);
             // (EvilOOT) RX_VK_DUMP_SPV=<folder>: the SPIR-V of the programs RX_VK_MISS_LOG_PROG names (all: unset), for spirv-val
             if (const char* dir = getenv("RX_VK_DUMP_SPV"); dir && Shader::Optimization::g_nvn2_miss_log_this) {
                 char path[512];
@@ -2050,7 +2105,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
             v.nvn_stage = 0;
             vrt.segmented = seg_entries(p, p.stages.size());
             vrt.texel_codecs = stage_texel_entries(s, p, 0, vsc->c1, vs->program.info, &texel);
-            const std::vector<uint32_t> vspirv = Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_VERTEX_BIT), vrt, vs->program, bindings);
+            const std::vector<uint32_t> vspirv = spv_profiled::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_VERTEX_BIT), vrt, vs->program, bindings);
             dump_ir(p, "vertex", vs->program);
             {   // (the programs that read the draw's parameters from the driver bank, each once)
                 const auto& ld = vs->program.info.loads;
@@ -2085,7 +2140,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                 }
                 frt.segmented = seg_entries(p, p.stages.size());
                 frt.texel_codecs = stage_texel_entries(s, p, 1, fsc->c1, fs->program.info, &texel);
-                const std::vector<uint32_t> fspirv = Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT), frt, fs->program, bindings);
+                const std::vector<uint32_t> fspirv = spv_profiled::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT), frt, fs->program, bindings);
                 dump_ir(p, "fragment", fs->program);
                 Stage f;
                 f.nvn_stage = 1;
@@ -2111,7 +2166,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                  "after%s (msl_scope.h; Metal takes 256 braces)", (unsigned long long)p.key, sb.deepest, sb.moved,
                  sb.deepest_after, sb.bounded ? "" : ": not bounded, no construct around it could be moved");
         if (seed_capture) *seed_capture = std::move(kept);
-        else program_cache_save(p, kept);
+        else spv_profile_lines(p, kept), program_cache_save(p, kept);   // (RX_VK_SPV_PROFILE: a seed trial's at seed_compute, kept)
     } catch (const std::exception& e) {
         p.failed = true;
         const bool trial = forced && !forced->want.empty();   // (an answer seed_compute tries: it may well not translate)
@@ -2200,7 +2255,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
             rt.mesh_fallback_capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
             rt.segmented = seg_entries(p, p.stages.size());   // (longshot: the stage this one will be)
             rt.texel_codecs = stage_texel_entries(s, p, bank_stage(*task), task->c1, task_t->program.info, &texel);
-            const std::vector<uint32_t> spirv = Shader::Backend::SPIRV::EmitSPIRV(fallback ? profile_pinned() : profile_graphics(VK_SHADER_STAGE_TASK_BIT_EXT), rt, task_t->program, bindings);
+            const std::vector<uint32_t> spirv = spv_profiled::EmitSPIRV(fallback ? profile_pinned() : profile_graphics(VK_SHADER_STAGE_TASK_BIT_EXT), rt, task_t->program, bindings);
             kept.push_back(spirv);
             Stage st;
             st.nvn_stage = bank_stage(*task);
@@ -2240,7 +2295,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
         mrt.mesh_fallback_layout = fallback ? mesh_fallback_layout() : 0;
         mrt.segmented = seg_entries(p, p.stages.size());
         mrt.texel_codecs = stage_texel_entries(s, p, bank_stage(mesh), mesh.c1, mesh_t->program.info, &texel);
-        const std::vector<uint32_t> mspirv = Shader::Backend::SPIRV::EmitSPIRV(fallback ? profile_pinned() : profile_graphics(VK_SHADER_STAGE_MESH_BIT_EXT), mrt, mesh_t->program, bindings);
+        const std::vector<uint32_t> mspirv = spv_profiled::EmitSPIRV(fallback ? profile_pinned() : profile_graphics(VK_SHADER_STAGE_MESH_BIT_EXT), mrt, mesh_t->program, bindings);
         kept.push_back(mspirv);
         Stage ms;
         ms.nvn_stage = bank_stage(mesh);
@@ -2271,7 +2326,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
             }
             vrt.segmented = seg_entries(p, p.stages.size());   // (the generated stage has no descriptors: none name it)
             const std::vector<uint32_t> vspirv =
-                Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_VERTEX_BIT), vrt, mesh_t->program, bindings);
+                spv_profiled::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_VERTEX_BIT), vrt, mesh_t->program, bindings);
             mesh_t->program.info = std::move(saved_info);
             mesh_t->program.stage = saved_stage;
             kept.push_back(vspirv);
@@ -2319,7 +2374,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
             for (int i = 0; i < 8; i++) frt.color_output_types[i] = static_cast<Shader::AttributeType>(color_types[i]);
             frt.segmented = seg_entries(p, p.stages.size());
             frt.texel_codecs = stage_texel_entries(s, p, 1, fsc->c1, fs->program.info, &texel);
-            const std::vector<uint32_t> fspirv = Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT), frt, fs->program, bindings);
+            const std::vector<uint32_t> fspirv = spv_profiled::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT), frt, fs->program, bindings);
             kept.push_back(fspirv);
             Stage f;
             f.nvn_stage = 1;
@@ -2353,6 +2408,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
         record_answers(p, s, true, texel);   // (task questions not counted: kept conservative)
         (void)questions;
         ptr_diag_log(p.key, task ? "task+mesh" : "mesh");
+        spv_profile_lines(p, kept);   // (RX_VK_SPV_PROFILE)
         program_cache_save(p, kept);
         // (where its stages read their storage buffers: the driver bank layout of NVN2's stages 6 and 7)
         static std::atomic<int> logged_ssbo;
@@ -3125,7 +3181,7 @@ SeedVariants seed_compute(size_t i, size_t cap, const std::function<void(Program
     r.capped = kept.size() >= cap;
     for (Try& t : kept) {
         if (variants.insert(t.p->variant).second) {
-            program_cache_save(*t.p, t.spirv), r.variants++;
+            spv_profile_lines(*t.p, t.spirv), program_cache_save(*t.p, t.spirv), r.variants++;   // (RX_VK_SPV_PROFILE: the kept ones)
             if (made) made(*t.p);
         }
         drop(t);

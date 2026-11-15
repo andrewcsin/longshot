@@ -40,6 +40,18 @@ python3 -m pip install --disable-pip-version-check --no-deps \
   zstandard==0.25.0 pillow==13.0.0 numpy==2.5.4
 """
 
+[tasks.build-deps]
+description = "Install requirements.txt into mise's Python before a game build"
+hide = true
+shell = "bash -c"
+run = "python3 -m pip install --disable-pip-version-check -r requirements.txt"
+
+[tasks.build]
+description = "Build a game folder from your own dump (same arguments as nx2/make_game.py)"
+shell = "bash -c"
+depends = ["build-deps"]
+run = 'python3 -I nx2/make_game.py "$@"'
+
 [tasks.lint]
 description = "pre-commit on what this branch changed (as CI does) + actionlint"
 shell = "bash -c"

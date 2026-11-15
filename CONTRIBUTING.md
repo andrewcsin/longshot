@@ -118,7 +118,8 @@ Where a step below needs files from the Builder, use the Windows builder of the 
 
 ### Tools: mise, CircleCI and AI agents
 
-- **mise** pins every tool this repo uses. Install it ([mise docs](https://mise.jdx.dev/getting-started.html)), then in the repo run `mise install` and, once per clone, `mise run setup` (it installs the pre-commit and commit-msg hooks). `mise run lint` and `mise run test` run the same checks CI does.
+- **mise** pins every tool this repo uses. Install it ([mise docs](https://mise.jdx.dev/getting-started.html)), then in the repo run `mise install` and, once per clone, `mise run setup` (it installs the pre-commit and commit-msg hooks). `mise run lint` and `mise run test` run the same checks CI does. List all tasks with `mise tasks`. `mise run build`
+  builds a game folder from your own dump, and `mise exec --` runs a script that has no task in the pinned tool environment.
 - **CircleCI** runs CI for this repo; [docs/ci.md](docs/ci.md) has the flow and what runs when. Sign up at https://circleci.com/signup and ask in Discord to be added to the MagicBeanDev org, so you can see runs, read logs and rerun jobs.
 - **CircleCI CLI:** `mise install` installs the pinned version, or see the [official install docs](https://circleci.com/docs/guides/toolkit/circleci-cli/). Run `circleci auth login` once.
 - **CircleCI MCP server**, so an AI agent can read failures and logs and rerun jobs. Claude Code: `claude mcp add --transport http circleci-mcp-server https://mcp.circleci.com/v1/mcp`, then `/mcp` and Authenticate. Cursor: search "circleci" in the MCP marketplace.
@@ -183,7 +184,7 @@ builds (it prints NVIDIA's license notice and needs `--accept-nvidia-license` or
 ```powershell
 python -I scripts/ngx_sdk.py --platform windows C:\path\ngx-sdk
 $env:LONGSHOT_NGX_SDK = "C:\path\ngx-sdk"
-python -I nx2/make_game.py --nup "C:\path\your-game.nup" --out "C:\Games\Longshot-dlss"
+mise run build --nup "C:\path\your-game.nup" --out "C:\Games\Longshot-dlss"
 ```
 
 On Windows, NVIDIA's static `nvsdk_ngx_s.lib` is linked into `longshot_vk.dll` (with `gpu/vk/vk_ngx_msvc_rt.cpp` and
@@ -204,11 +205,15 @@ state on an external SSD, see [portable Builder setup](docs/windows-portable-bui
 
 ## Building
 
+`mise run build` takes the same arguments as `python -I nx2/make_game.py`, quoted for your shell; it passes each one to the
+builder unchanged. Its `build-deps` dependency installs `requirements.txt` into mise's Python first (downloading the
+packages the first time), so the pinned interpreter has the same prerequisites as the direct builder command.
+
 | Command | What it does |
 |---|---|
-| `python -I nx2/make_game.py --nup "C:\path\your-game.nup" --out "C:\Games\Longshot" --language en-US` | A complete game folder from a `.nup`, in about 15 minutes on a 12-core desktop ([build times](docs/development.md#build-times)). |
-| `python -I nx2/make_game.py --romfs "C:\path\romfs" --exefs "C:\path\exefs" --out "C:\Games\Longshot"` | The same, from extracted folders. |
-| `python -I nx2/make_game.py --check --nup "C:\path\your-game.nup"` | Check the game and its version without building. |
+| `mise run build --nup "C:\path\your-game.nup" --out "C:\Games\Longshot" --language en-US` | A complete game folder from a `.nup`, in about 15 minutes on a 12-core desktop ([build times](docs/development.md#build-times)). |
+| `mise run build --romfs "C:\path\romfs" --exefs "C:\path\exefs" --out "C:\Games\Longshot"` | The same, from extracted folders. |
+| `mise run build --check --nup "C:\path\your-game.nup"` | Check the game and version without building. |
 | `python -I nx2/dump.py --dump <folder with exefs/ and romfs/> --set` | Record the dump in `work/dump.txt`. |
 | `python -I nx2/lift.py --standalone --write` | Lift the game to C in `work/sa/gen`. |
 | `python -I nx2/build.py --standalone --jobs 4` | Compile `work/sa/build/longshot.exe` and `longshot_vk.dll`. |

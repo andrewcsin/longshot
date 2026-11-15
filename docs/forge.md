@@ -33,18 +33,8 @@ Reading, building and testing need only the sign-in. When you have something to 
 python -I scripts/forge.py fork
 ```
 
-It reuses your existing direct fork of `MagicBeanDev/Longshot`, even if you renamed it (for example,
-`<you>/Longshot-contributions`), and adds the remote `forge-fork` for it: push your branches there.
-A valid `<you>/Longshot` direct fork takes precedence without searching. Otherwise it checks the direct forks,
-matching your current Forgejo login and the immediate parent, not just a shared ancestor. A fork of an
-intermediate repository is not a direct fork.
-
-Discovery must finish with an empty page (up to 100 pages of 50 repositories). A short page alone does not finish
-it. Multiple matching direct forks, missing or inconsistent metadata, repeated repositories, an API error or the
-page limit stop the command without creating a fork. If no direct fork exists after a complete search, it makes
-`<you>/Longshot` only when that name is genuinely absent; an occupied, unsuitable name is still refused. It never
-renames or deletes the existing repository. (`pr create` uses the same selection and checks the branch in that
-fork; its existing `owner:branch` head syntax is unchanged.)
+It makes your fork, `<you>/Longshot`, if you have none, and adds the remote `forge-fork` for it: push your branches
+there. (`pr create` does this too if it hasn't been done.)
 
 ## A change, start to finish
 

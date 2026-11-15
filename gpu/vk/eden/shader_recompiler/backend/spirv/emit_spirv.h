@@ -10,6 +10,7 @@
 
 #include "common/common_types.h"
 #include "shader_recompiler/backend/bindings.h"
+#include "shader_recompiler/backend/spirv/mma_layout.h"
 #include "shader_recompiler/frontend/ir/program.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/runtime_info.h"
@@ -74,6 +75,27 @@ constexpr u64 MESH_FALLBACK_POOL_BYTES = MESH_FALLBACK_POOL_HEADER_BYTES + u64{M
 constexpr u32 MESH_FALLBACK_POOL_WAIT = 1u << 20;         // (a wait for a slot's last holder gives up after this many reads)
 static_assert((MESH_FALLBACK_POOL_SLOTS >> MESH_FALLBACK_POOL_SLOT_SHIFT) == 1 && MESH_FALLBACK_POOL_HEADER_BYTES >= 4 + MESH_FALLBACK_POOL_SLOTS * 4);
 static_assert(MESH_FALLBACK_POOL_OFFSET >= (u64{MESH_FALLBACK_HEADER_WORDS} + MESH_FALLBACK_RECORD_WORDS) * 4);
+// (longshot, mma_layout.h mesh_fallback_shared_warp) the shared warp's words in workgroup memory: an if with a warp operation
+// inside has the lanes that entered it and those that reached it; a ballot or a vote its lanes and those that arrived; a shuffle
+// a value a lane and those that arrived, or one value where the source lane is a constant
+constexpr u32 WARP_REGION_WORDS = 2;
+constexpr u32 WARP_BALLOT_WORDS = 2;
+constexpr u32 WARP_SHUFFLE_WORDS = 33;
+constexpr u32 WARP_BROADCAST_WORDS = 2;
+constexpr u32 WARP_WAIT = 1u << 16;   // (a wait for other lanes gives up after this many reads: a wrong word, not a hung GPU)
+// (its counters, three words right past the records buffer's regular end, which vk_draw.cpp fallback_buffers_of adds and
+// clears when the switch is on: the waits that gave up, and with RX_VK_MESH_SHARED_WARP_CHECK the answers compared with the
+// subgroup's and those that differed. They only grow and wrap; fallback_warp_counters logs them)
+constexpr u32 WARP_COUNTER_BYTES = 16;
+constexpr u32 WARP_COUNTER_WAITS = 0;
+constexpr u32 WARP_COUNTER_COMPARED = 4;
+constexpr u32 WARP_COUNTER_DIFFERENT = 8;
+/// The fallback's records buffer without those counters: the header and the records, and the attribute regions' pool where
+/// mma_layout.h mesh_fallback_global_attributes is on
+[[nodiscard]] inline u64 MeshFallbackRecordsBytes() {
+    return mesh_fallback_global_attributes ? MESH_FALLBACK_POOL_OFFSET + MESH_FALLBACK_POOL_BYTES
+                                           : (u64{MESH_FALLBACK_HEADER_WORDS} + MESH_FALLBACK_RECORD_WORDS) * 4;
+}
 
 // (longshot) how the records lie in their area (RuntimeInfo::mesh_fallback_layout, RX_VK_MESH_FB_LAYOUT):
 // - Aos: record after record, a record's words together (word H + record * W + line). Neighbouring threads write words a

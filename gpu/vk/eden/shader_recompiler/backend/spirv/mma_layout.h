@@ -59,5 +59,18 @@ inline bool mesh_fallback_pages = false;
 // dispatch with its region in workgroup memory, 7.4 ms given 8 KB more of it, and 2.6-2.8 ms with the region in a slot.
 // On for Intel's Mesa driver (vk_coopmat.cpp); RX_VK_MESH_GLOBAL_ATTRS=0 or 1
 inline bool mesh_fallback_global_attributes = false;
+// (longshot) The mesh fallback's task and mesh stages keep their warp in workgroup memory, not in the host's subgroup: a lane is the
+// invocation's place in its 32-thread workgroup, and ballots, votes and shuffles go through words of workgroup memory that every
+// lane of the block's region writes and waits for (emit_spirv_warp.cpp, the shared warp). Such a stage has no subgroup
+// instruction left, so it gives the same result at any lane count, and the renderer runs it at 8 lanes (vk_draw.cpp): on an
+// Iris Xe the colour mesh stages, held to 32 lanes for their subgroup instructions, spent most of their time spilling
+// (d8e59341: 843k cycles a workgroup at 32 lanes by Mesa's count, 4 x 70k at 8). Only stages it can be done for: 32-thread
+// workgroups, no warp operation in a loop, no read of the stage buffer's outputs (EmitContext::PlanSharedWarp). On for Intel's
+// Mesa driver (vk_coopmat.cpp); RX_VK_MESH_SHARED_WARP=0 or 1
+inline bool mesh_fallback_shared_warp = false;
+// (RX_VK_MESH_SHARED_WARP_CHECK=1, for a developer: each shared ballot, vote and shuffle beside the subgroup's own, those
+// compared and those that differ counted past the fallback's records (emit_spirv.h WARP_COUNTER_*) and logged; the stage
+// keeps its subgroup instructions, so it stays at 32 lanes)
+inline bool mesh_fallback_shared_warp_check = false;
 
 } // namespace Shader::Backend::SPIRV

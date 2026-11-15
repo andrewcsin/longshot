@@ -724,6 +724,16 @@ void EmitIsbeWriteMapU32(EmitContext& ctx, const IR::Value& address, Id value) {
 }
 
 void EmitMeshPrologue(EmitContext& ctx) {
+    if (ctx.stage == Stage::Mesh && ctx.mesh_fallback) {
+        // (longshot) the epilogue's loop index (MeshFallbackEpilogue): a function's variables open its first block, and the
+        // prologue is the first thing in it. Before anything else here
+        ctx.mesh_fallback_epilogue_word = ctx.AddLocalVariable(
+            ctx.TypePointer(spv::StorageClass::Function, ctx.U32[1]), spv::StorageClass::Function);
+        ctx.mesh_fallback_epilogue_line = ctx.AddLocalVariable(   // (WriteFallbackLines' inner loop)
+            ctx.TypePointer(spv::StorageClass::Function, ctx.U32[1]), spv::StorageClass::Function);
+    }
+    // (longshot, mma_layout.h mesh_fallback_shared_warp) the shared warp's lane and its words at zero, before the barriers below
+    WarpPrologue(ctx);
     if (ctx.stage == Stage::Task) {
         // (longshot) the count starts at nothing: task payload memory holds whatever the last task left, and a task that keeps no meshlet
         // never writes it. The barrier: every thread has done this before any of them goes on to write the real count
@@ -732,14 +742,6 @@ void EmitMeshPrologue(EmitContext& ctx) {
     }
     if (ctx.stage != Stage::Mesh) {
         return;
-    }
-    if (ctx.mesh_fallback) {
-        // (longshot) the epilogue's loop index (MeshFallbackEpilogue): a function's variables open its first block, and the
-        // prologue is the first thing in it. Before anything else here
-        ctx.mesh_fallback_epilogue_word = ctx.AddLocalVariable(
-            ctx.TypePointer(spv::StorageClass::Function, ctx.U32[1]), spv::StorageClass::Function);
-        ctx.mesh_fallback_epilogue_line = ctx.AddLocalVariable(   // (WriteFallbackLines' inner loop)
-            ctx.TypePointer(spv::StorageClass::Function, ctx.U32[1]), spv::StorageClass::Function);
     }
     if (ctx.mesh_fallback && ctx.runtime_info.mesh_fallback_task) {
         // (longshot) the slot its task gave this workgroup, from the map at its index of the dispatch (TaskEpilogue). Read here,

@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <map>
+#include <utility>
+#include <unordered_set>
 #include <array>
 #include <bit>
 #include <climits>
@@ -533,6 +535,7 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
     }
     DefineCommonTypes(program.info);
     DefineCommonConstants();
+    PlanSharedWarp(program);   // (longshot: before the inputs, which a stage on the shared warp declares none of the subgroup's)
     DefineInterfaces(program);
     // (RX_VK_MESH_FIRST=1, with RX_VK_MESH_ARGS=1: off, one task program with it hung or ended the game at its first draw)
     if (stage == Stage::Task && !runtime_info.mesh_fallback && env_on("RX_VK_MESH_FIRST") &&
@@ -2160,7 +2163,9 @@ void EmitContext::DefineInputs(const IR::Program& program) {
     if (info.uses_is_helper_invocation) {
         is_helper_invocation = DefineInput(*this, U1, false, spv::BuiltIn::HelperInvocation);
     }
-    if (info.uses_subgroup_mask && profile.SupportsSubgroupStage(stage)) {
+    // (longshot: a stage on the shared warp reads none of the subgroup's inputs, and declares none; its check keeps them)
+    const bool subgroup_free{warp_shared && !warp_shared_check};
+    if (info.uses_subgroup_mask && profile.SupportsSubgroupStage(stage) && !subgroup_free) {
         subgroup_mask_eq = DefineInput(*this, U32[4], false, spv::BuiltIn::SubgroupEqMaskKHR);
         subgroup_mask_lt = DefineInput(*this, U32[4], false, spv::BuiltIn::SubgroupLtMaskKHR);
         subgroup_mask_le = DefineInput(*this, U32[4], false, spv::BuiltIn::SubgroupLeMaskKHR);
@@ -2177,7 +2182,7 @@ void EmitContext::DefineInputs(const IR::Program& program) {
     if ((info.uses_fswzadd || info.uses_subgroup_invocation_id || info.uses_subgroup_shuffles ||
          (profile.warp_size_potentially_larger_than_guest &&
           (info.uses_subgroup_vote || info.uses_subgroup_mask))) &&
-        profile.SupportsSubgroupStage(stage)) {
+        profile.SupportsSubgroupStage(stage) && !subgroup_free) {
         AddCapability(spv::Capability::GroupNonUniform);
         subgroup_local_invocation_id =
             DefineInput(*this, U32[1], false, spv::BuiltIn::SubgroupLocalInvocationId);
@@ -2339,6 +2344,166 @@ void EmitContext::DefineInputs(const IR::Program& program) {
     }
 }
 
+/// (longshot, mma_layout.h mesh_fallback_shared_warp) Whether this fallback stage's warp can live in workgroup memory, and if so
+/// how many words it takes. It can when the workgroup is one warp (32 threads), no ballot, vote or shuffle is in a loop (a
+/// site's words serve one pass), nothing leaves the program inside an if (a lane that entered a region reaches its sites), and
+/// nothing depends on the lanes running in one thread in program order: no quad or matrix operation, no subgroup barrier, no
+/// read of the stage buffer's outputs. The ifs with a site inside become regions (emit_spirv_warp.cpp). Nothing is emitted
+/// here: it runs before the stage's inputs are declared (DefineInputs), which depend on the answer.
+void EmitContext::PlanSharedWarp(const IR::Program& program) {
+    // (one warp a workgroup: the lane is the invocation's x, so a workgroup of more than one row would be two warps on one set of words)
+    if (!runtime_info.mesh_fallback || (stage != Stage::Task && stage != Stage::Mesh) || !mesh_fallback_shared_warp ||
+        program.workgroup_size[0] != 32 || program.workgroup_size[1] != 1 || program.workgroup_size[2] != 1) {
+        return;
+    }
+    std::vector<const IR::Block*> open;
+    std::unordered_set<const IR::Block*> regions;
+    u32 loops{};
+    u32 words{};
+    for (const IR::AbstractSyntaxNode& node : program.syntax_list) {
+        switch (node.type) {
+        case IR::AbstractSyntaxNode::Type::Block:
+            for (const IR::Inst& inst : std::as_const(*node.data.block).Instructions()) {
+                u32 site{};
+                switch (inst.GetOpcode()) {
+                case IR::Opcode::SubgroupBallot:
+                case IR::Opcode::VoteAll:
+                case IR::Opcode::VoteAny:
+                case IR::Opcode::VoteEqual:
+                    site = WARP_BALLOT_WORDS;
+                    break;
+                case IR::Opcode::ShuffleIndex: {
+                    const IR::Value lane{inst.Arg(1).Resolve()};
+                    const IR::Value segment{inst.Arg(3).Resolve()};
+                    site = lane.IsImmediate() && segment.IsImmediate() && segment.U32() == 0 ? WARP_BROADCAST_WORDS
+                                                                                             : WARP_SHUFFLE_WORDS;
+                    break;
+                }
+                case IR::Opcode::ShuffleUp:
+                case IR::Opcode::ShuffleDown:
+                case IR::Opcode::ShuffleButterfly:
+                    site = WARP_SHUFFLE_WORDS;
+                    break;
+                case IR::Opcode::QuadBroadcast:
+                case IR::Opcode::QuadSwap:
+                case IR::Opcode::FSwizzleAdd:
+                case IR::Opcode::MatrixMulAddF16:
+                case IR::Opcode::SubgroupBarrier:
+                case IR::Opcode::IsbeReadOutput:
+                    return;
+                default:
+                    break;
+                }
+                if (!site) {
+                    continue;
+                }
+                if (loops) {
+                    return;
+                }
+                words += site;
+                regions.insert(open.begin(), open.end());
+            }
+            break;
+        case IR::AbstractSyntaxNode::Type::If:
+            open.push_back(node.data.if_node.body);
+            break;
+        case IR::AbstractSyntaxNode::Type::EndIf:
+            if (open.empty()) {
+                return;
+            }
+            open.pop_back();
+            break;
+        case IR::AbstractSyntaxNode::Type::Loop:
+            ++loops;
+            break;
+        case IR::AbstractSyntaxNode::Type::Repeat:
+            if (!loops) {
+                return;
+            }
+            --loops;
+            break;
+        case IR::AbstractSyntaxNode::Type::Break:
+            break;
+        case IR::AbstractSyntaxNode::Type::Return:
+        case IR::AbstractSyntaxNode::Type::Unreachable:
+            if (!open.empty() || loops) {
+                return;
+            }
+            break;
+        }
+    }
+    if (!open.empty() || loops) {
+        return;
+    }
+    warp_shared = true;
+    warp_shared_check = mesh_fallback_shared_warp_check;
+    warp_region_ifs = std::move(regions);
+    warp_word_count = (std::max)(words + WARP_REGION_WORDS * static_cast<u32>(warp_region_ifs.size()), 1U);
+}
+
+/// (longshot, mma_layout.h mesh_fallback_shared_warp) The shared warp's words and the function that waits on them, for a stage
+/// PlanSharedWarp took
+void EmitContext::DefineSharedWarp() {
+    if (!warp_shared) {
+        return;
+    }
+    warp_word_pointer = TypePointer(spv::StorageClass::Workgroup, U32[1]);
+    // (its length a signed constant: Sirit gives back the type already made for the same words, and u32 arrays of that
+    // length made for a block (ResolutionInfo's u32[4]) carry an ArrayStride, which a Workgroup variable must not have)
+    warp_words = DefineVariable(*this, TypeArray(U32[1], SConst(static_cast<s32>(warp_word_count))), std::nullopt,
+                                spv::StorageClass::Workgroup);
+    Name(warp_words, "warp_words");
+    // (the wait: until every one of `lanes` has its bit in the word. The lanes waited for are the region's, which reach the
+    // site as this one did; bounded all the same, as the pool's wait is, and a wait that gives up is counted past the records
+    // (emit_spirv.h WARP_COUNTER_WAITS: the host logs it, vk_draw.cpp fallback_warp_counters), since the ballot or shuffle
+    // after it may be wrong. A function: a block that calls it keeps its label, which later blocks' phis name)
+    const Id function_type{TypeFunction(void_id, U32[1], U32[1])};
+    warp_wait = OpFunction(void_id, spv::FunctionControlMask::MaskNone, function_type);
+    Name(warp_wait, "warp_wait");
+    const Id word{OpFunctionParameter(U32[1])};
+    const Id lanes{OpFunctionParameter(U32[1])};
+    AddLabel();
+    const Id waited{AddLocalVariable(TypePointer(spv::StorageClass::Function, U32[1]), spv::StorageClass::Function)};
+    const Id pointer{OpAccessChain(warp_word_pointer, warp_words, word)};
+    OpStore(waited, u32_zero_value);
+    const Id header{OpLabel()};
+    const Id body{OpLabel()};
+    const Id next{OpLabel()};
+    const Id done{OpLabel()};
+    OpBranch(header);
+    AddLabel(header);
+    OpLoopMerge(done, next, spv::LoopControlMask::DontUnroll);
+    OpBranch(body);
+    AddLabel(body);
+    const Id seen{OpAtomicLoad(U32[1], pointer, Const(static_cast<u32>(spv::Scope::Workgroup)), u32_zero_value)};
+    const Id count{OpLoad(U32[1], waited)};
+    const Id go{OpLogicalOr(U1, OpIEqual(U1, OpBitwiseAnd(U32[1], seen, lanes), lanes),
+                            OpUGreaterThanEqual(U1, count, Const(WARP_WAIT)))};
+    OpBranchConditional(go, done, next);
+    AddLabel(next);
+    OpStore(waited, OpIAdd(U32[1], count, Const(1U)));
+    OpBranch(header);
+    AddLabel(done);
+    const Id gave_up{OpUGreaterThanEqual(U1, OpLoad(U32[1], waited), Const(WARP_WAIT))};
+    const Id counted{OpLabel()};
+    const Id end{OpLabel()};
+    OpSelectionMerge(end, spv::SelectionControlMask::MaskNone);
+    OpBranchConditional(gave_up, counted, end);
+    AddLabel(counted);
+    OpAtomicIAdd(U32[1], MeshFallbackWarpCounter(WARP_COUNTER_WAITS), Const(static_cast<u32>(spv::Scope::Device)), u32_zero_value,
+                 Const(1U));
+    OpBranch(end);
+    AddLabel(end);
+    OpReturn();
+    OpFunctionEnd();
+}
+
+Id EmitContext::MeshFallbackWarpCounter(u32 counter) {
+    const Id records{OpLoad(U64, OpAccessChain(TypePointer(spv::StorageClass::PushConstant, U64), rescaling_push_constants,
+                                               Const(mesh_fallback_records_member_index)))};
+    return MeshFallbackWord(OpIAdd(U64, records, Constant(U64, MeshFallbackRecordsBytes() + counter)));
+}
+
 void EmitContext::DefineMesh(const IR::Program& program) {
     if (stage != Stage::Task && stage != Stage::Mesh) {
         return;
@@ -2350,6 +2515,7 @@ void EmitContext::DefineMesh(const IR::Program& program) {
     }
     mesh_info = program.mesh;
     mesh_threads = program.workgroup_size[0];
+    DefineSharedWarp();
     // The task's output region, which its mesh workgroups read as their input region.
     const Id payload_type{TypeArray(U32[1], Const(mesh_info.payload_words))};
     if (mesh_fallback) {

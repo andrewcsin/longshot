@@ -437,11 +437,11 @@ def classify_file(main, path, raw):
 # game's, so such a byte is put back into the lower file's writes here. Each place two files write differently is named
 # in the build's log and in both files' notes (exefs_patches.txt), where the Mods tab can show it.
 
-def ranges(offsets):
-    """[(first, last)] of the runs of consecutive offsets"""
+def ranges(offsets, gap=1):
+    """[(first, last)] of the runs of offsets, an offset at most gap after the last one going on its run"""
     out = []
     for o in sorted(offsets):
-        if out and o == out[-1][1] + 1:
+        if out and o <= out[-1][1] + gap:
             out[-1][1] = o
         else:
             out.append([o, o])
@@ -449,8 +449,9 @@ def ranges(offsets):
 
 
 def where(offsets, most=3):
-    """main+X-Y, ... for the runs of offsets, the first few"""
-    rs = ranges(offsets)
+    """main+X-Y, ... for the runs of offsets, the first few; a run goes on over up to 3 bytes the two write alike (within an
+    instruction)"""
+    rs = ranges(offsets, gap=4)
     text = ", ".join("main+%X" % a if a == b else "main+%X-%X" % (a, b) for a, b in rs[:most])
     return text + (" and %d more places" % (len(rs) - most) if len(rs) > most else "")
 

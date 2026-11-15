@@ -57,6 +57,10 @@
   .launcher-homes h3 { color: var(--sl-color-text-accent); }
   .launcher-homes > :first-child { margin-top: 0; }
   .launcher-homes h3:not(:first-child) { padding-top: 1.4rem; margin-top: 1.4rem; border-top: 1px solid var(--border); }
+  .launcher-mock { margin: 1.5rem 0; }
+  .launcher-mock > a { display: block; border-radius: 8px; }
+  .launcher-mock img { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 8px; }
+  .launcher-mock figcaption { margin-top: .65rem; font-size: var(--text-sm); color: var(--sl-color-gray-2); }
 }
 @media (max-width: 38rem) {
   .sl-markdown-content .launcher-tour { grid-template-columns: 1fr; }

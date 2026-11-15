@@ -5,11 +5,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AstroIntegration } from 'astro';
 import guideManifest from '../../../docs/images/guide/manifest.json' with { type: 'json' };
+import launcherPreview from '../../../docs/images/launcher-preview/manifest.json' with { type: 'json' };
 
 const repoRoot = path.resolve('..');
 
 export const repositoryAssets = {
   'assets/longshot.png': 'assets/longshot.png',
+  ...Object.fromEntries(launcherPreview.images.map(({ file }) => {
+    const source = `docs/images/launcher-preview/${file}`;
+    return [source, source];
+  })),
   ...Object.fromEntries(guideManifest.screenshots.map(({ file }) => {
     const source = `docs/images/guide/${file}`;
     return [source, source];

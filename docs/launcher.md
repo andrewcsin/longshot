@@ -23,7 +23,10 @@ to tell whose saves you are opening. The design also separates each player’s s
 - **Reuse a save…** would start the new player from a copy of another player’s progress, rather than sharing the original.
 - The **player menu** would let you switch people without setting the game up again.
 
-[View the proposed player picker](https://git.magicbean.dev/attachments/bc972fdb-c6f3-488b-8502-47e5808b2644).
+<figure class="launcher-mock">
+<a href="images/launcher-preview/players.png"><img src="images/launcher-preview/players.png" alt="Proposed player picker with four named bean avatars, player-kind labels, Add player and Manage players." width="960" height="600" loading="lazy" decoding="async" /></a>
+<figcaption><strong>Design mockup · issue #68.</strong> Choose who is playing; the names and progress are illustrative. <a href="images/launcher-preview/players.png">View full size</a>.</figcaption>
+</figure>
 
 ## Your home screen
 
@@ -39,12 +42,22 @@ password or a parental-control guarantee.
 
 **Updates:** automatic before Play in this design. A shared build can therefore change for other players too.
 
+<figure class="launcher-mock">
+<a href="images/launcher-preview/kid-home.png"><img src="images/launcher-preview/kid-home.png" alt="Proposed Kid home with a save card, a large Play button, Not me and Edit (grown-ups)." width="960" height="600" loading="lazy" decoding="async" /></a>
+<figcaption><strong>Design mockup · issue #68.</strong> A focused home with one main Play action. <a href="images/launcher-preview/kid-home.png">View full size</a>.</figcaption>
+</figure>
+
 ### Normal · choose when to update
 
 The last-played save, **Play**, and **Stable / Release candidate / Nightly** choices sit together. The save card provides
 context; the separate **Saves** page is intended for browsing and managing progress.
 
 **Updates:** you choose when to press **Update**. The proposal does not force an update every time you play.
+
+<figure class="launcher-mock">
+<a href="images/launcher-preview/normal-home.png"><img src="images/launcher-preview/normal-home.png" alt="Proposed Normal home with a last-played save, Play, Stable, Release candidate and Nightly choices, and shared-build details." width="960" height="600" loading="lazy" decoding="async" /></a>
+<figcaption><strong>Design mockup · issue #68.</strong> The channel choices and shared-build information sit beside Play. <a href="images/launcher-preview/normal-home.png">View full size</a>.</figcaption>
+</figure>
 
 ### Advanced · all the build tools
 
@@ -54,10 +67,13 @@ folder and the saves it uses, so you can check the destination before changing a
 **Updates:** an explicit **Check for updates** control. Experimental builds need their own review and save-isolation
 checks before this guide can recommend them for everyday play.
 
+<figure class="launcher-mock">
+<a href="images/launcher-preview/advanced-home.png"><img src="images/launcher-preview/advanced-home.png" alt="Proposed Advanced home showing installed nightly, release-candidate and pull-request builds, plus build and update controls." width="960" height="600" loading="lazy" decoding="async" /></a>
+<figcaption><strong>Design mockup · issue #68.</strong> Version numbers, storage sizes and pull requests are examples, not current recommendations. <a href="images/launcher-preview/advanced-home.png">View full size</a>.</figcaption>
+</figure>
+
 </div>
 
-[View the proposed Normal home](https://git.magicbean.dev/attachments/2383ce94-abf8-4e2e-9592-2702e64c7c93) ·
-[View the proposed Advanced home](https://git.magicbean.dev/attachments/ef4e4568-9c0e-48c6-ae06-7fac5ce1f652)
 
 ## Channels and updates
 
@@ -85,10 +101,20 @@ design are grey placeholders. Game-derived pictures must come from the player’
 **A save card is not a promise of direct loading.** Starting the game straight into a chosen save still needs game support.
 The design issue says the game currently opens its own file-selection screen.
 
+<figure class="launcher-mock">
+<a href="images/launcher-preview/saves.png"><img src="images/launcher-preview/saves.png" alt="Proposed Saves screen with selectable save cards, import choices on the right, Export saves and Done." width="960" height="600" loading="lazy" decoding="async" /></a>
+<figcaption><strong>Design mockup · issue #68.</strong> The grey save pictures and progress values are placeholders; direct slot loading is still planned. <a href="images/launcher-preview/saves.png">View full size</a>.</figcaption>
+</figure>
+
 The first-start design would show the destinations for game files, builds, saves and settings before writing them.
 **Portable** would keep them together under a chosen folder. **Where things go** would make those locations visible later.
 Folder locations, migration and per-build save isolation still need implementation and verification; do not use the
 mockups as instructions for moving or deleting your files.
+
+<figure class="launcher-mock">
+<a href="images/launcher-preview/storage.png"><img src="images/launcher-preview/storage.png" alt="Proposed Where things go screen showing a build folder, separate save and settings paths, and copy-save controls." width="960" height="600" loading="lazy" decoding="async" /></a>
+<figcaption><strong>Design mockup · issue #68.</strong> Illustrative paths and proposed save isolation. This is not a file-migration or deletion procedure. <a href="images/launcher-preview/storage.png">View full size</a>.</figcaption>
+</figure>
 
 Need to move a save now? Follow the existing [Transfer a save](saves.md) guide.
 
@@ -100,7 +126,10 @@ The proposed **Telemetry · this PC** panel has two separate choices: **Always s
 In that design, turning automatic crash reports off still allows a crash window to appear. Nothing is sent from it
 unless you choose **Send**. This describes the proposed controls, not a verified privacy setting in your installed version.
 
-[View the proposed telemetry panel](https://git.magicbean.dev/attachments/87720f64-9ba7-4ee0-83b2-876143099049).
+<figure class="launcher-mock">
+<a href="images/launcher-preview/telemetry.png"><img src="images/launcher-preview/telemetry.png" alt="Proposed Normal home with Telemetry expanded, showing separate unchecked crash-report and performance-statistics controls." width="960" height="600" loading="lazy" decoding="async" /></a>
+<figcaption><strong>Design mockup · issue #68.</strong> The proposal shows two PC-wide choices. This does not establish your installed version’s privacy settings. <a href="images/launcher-preview/telemetry.png">View full size</a>.</figcaption>
+</figure>
 
 ## Steam Deck and shortcuts
 
@@ -111,7 +140,10 @@ Button hints would follow the input you last used: controller, keyboard or mouse
 game folder is detected on a microSD card. The splash is designed not to force updates; its integration and update
 ownership still need to be settled before these become setup instructions.
 
-[View the proposed splash](https://git.magicbean.dev/attachments/9129190d-119e-4faa-b379-4591aff8e486).
+<figure class="launcher-mock">
+<a href="images/launcher-preview/splash.png"><img src="images/launcher-preview/splash.png" alt="Proposed launch splash with a countdown, optional Update, Play now, Options and Quit, plus controller button hints." width="960" height="600" loading="lazy" decoding="async" /></a>
+<figcaption><strong>Design mockup · issue #68.</strong> A quick route into play, with Options within reach. Versions and controller hints are illustrative. <a href="images/launcher-preview/splash.png">View full size</a>.</figcaption>
+</figure>
 
 ## What is still being built?
 

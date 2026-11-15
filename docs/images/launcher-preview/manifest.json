@@ -1,0 +1,62 @@
+{
+  "kind": "design-mockups",
+  "proposal": "https://git.magicbean.dev/MagicBeanDev/LongshotLauncher/issues/68",
+  "images": [
+    {
+      "file": "players.png",
+      "source": "https://git.magicbean.dev/attachments/bc972fdb-c6f3-488b-8502-47e5808b2644",
+      "sha256": "0778ab2be20c700ceda238dba5636a910126d4738f368a06e6e8289fa144cbc8",
+      "width": 960,
+      "height": 600
+    },
+    {
+      "file": "kid-home.png",
+      "source": "https://git.magicbean.dev/attachments/35b837ca-d6d5-4647-9627-517351235bc0",
+      "sha256": "63a8e0ede842325978a9f696b78a78999e7e8cc88b4990cefe71dd4d7e000620",
+      "width": 960,
+      "height": 600
+    },
+    {
+      "file": "normal-home.png",
+      "source": "https://git.magicbean.dev/attachments/2383ce94-abf8-4e2e-9592-2702e64c7c93",
+      "sha256": "07590712bf9da7cd9e5136dd5dc678579210ca2b317a281d75a94b16a81b95a3",
+      "width": 960,
+      "height": 600
+    },
+    {
+      "file": "advanced-home.png",
+      "source": "https://git.magicbean.dev/attachments/ef4e4568-9c0e-48c6-ae06-7fac5ce1f652",
+      "sha256": "3fc01b6ed564a08d05f431907330c8fdac94e518c2610962add62f8eb941f95b",
+      "width": 960,
+      "height": 600
+    },
+    {
+      "file": "saves.png",
+      "source": "https://git.magicbean.dev/attachments/a3c1c992-7232-400c-9149-341bec56d7e5",
+      "sha256": "0e4acbaa0c5608685cbff9e3b59d57d24d658085f76bb94f2d6e42463a1ef1ae",
+      "width": 960,
+      "height": 600
+    },
+    {
+      "file": "storage.png",
+      "source": "https://git.magicbean.dev/attachments/ca218a6d-02a9-4597-97e3-26316e9ef37e",
+      "sha256": "3da70cce2ee0d434ff410535186c19e9cc21e2eb32099ca969d45dd9f3a099dd",
+      "width": 960,
+      "height": 600
+    },
+    {
+      "file": "telemetry.png",
+      "source": "https://git.magicbean.dev/attachments/87720f64-9ba7-4ee0-83b2-876143099049",
+      "sha256": "e05a91c655a6ac11fb95f0411994bb453119065e469442646e1dbbbd2f5a9375",
+      "width": 960,
+      "height": 600
+    },
+    {
+      "file": "splash.png",
+      "source": "https://git.magicbean.dev/attachments/9129190d-119e-4faa-b379-4591aff8e486",
+      "sha256": "5d558f46abae15c715cc0bb0921ba68ad7f5e18f0e4dc815fbea74fea404ecdb",
+      "width": 960,
+      "height": 600
+    }
+  ]
+}

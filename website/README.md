@@ -69,10 +69,13 @@ change puts you there at the next build.
 
 The Launcher preview (`/launcher/`, under Get started) is maintained in `docs/launcher.md`, registered in
 `src/content-pages.ts`. It explains [Launcher issue #68](https://git.magicbean.dev/MagicBeanDev/LongshotLauncher/issues/68)
-as a proposal, with links to the original mockups rather than copied artwork. Before changing it into a released
+as a proposal, with eight captioned mockups stored in `docs/images/launcher-preview/`. Their separate manifest records
+the original issue attachments, dimensions and hashes; they are not release captures or part of the released-UI
+screenshot freshness manifest. The existing asset integration copies them unchanged to the site. Before changing it into a released
 feature guide, verify each control against a named launcher version, retain explicit labels for unfinished work,
 and follow `docs/images/guide/README.md` for any new UI-only screenshots. The flow cards are ordinary anchor links;
-the page needs no extra JavaScript or network fetches.
+the page needs no extra JavaScript or third-party image requests. Images reserve their aspect ratio, load lazily,
+and link to the locally served full-size PNGs.
 
 `content-sources.ts` lists the imported pages, each site path with the file it is made from. Edit their original files in `docs/`,
 `README.md` or `CONTRIBUTING.md`, not `src/content/docs/generated/`. Content preparation

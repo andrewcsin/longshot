@@ -45,6 +45,7 @@ int main(int argc, char **argv) {
     coop_sleep_ms(20);
     const int joining = !strcmp(argv[1], "join");   /* a session that Joins: coop_host and coop_portmap on, and no relay of its own */
     const int host = joining || !strcmp(argv[1], "host");
+    const int ice = !strcmp(argv[1], "ice");        /* the mapper alone, as the direct paths' socket has it (coop_portmap_new_direct) */
     ini_set("coop_portmap", argv[2]);
     int before_files = files(), before_tasks = tasks();
     CoopPortmap *p = NULL;
@@ -58,12 +59,16 @@ int main(int argc, char **argv) {
         set_env("HOS_COOP_AUTO", joining ? "join" : "create");
         set_env("HOS_COOP_ROOM", ROOM_SECRET);
         coop_init();
-    } else p = coop_portmap_new(24680);
+    } else p = ice ? coop_portmap_new_direct(24690) : coop_portmap_new(24680);
     char line[128];
     while (fgets(line, sizeof line, stdin)) {
         unsigned long long now;
         if (sscanf(line, "step %llu", &now) == 1) {
             if (!host) coop_portmap_step(p, (uint64_t)now);
+        } else if (sscanf(line, "release %llu", &now) == 1 && !host) {
+            const uint64_t began = coop_now_ms();   /* what a release costs the thread that makes it */
+            coop_portmap_release(p, (uint64_t)now);
+            printf("ELAPSED %llu\n", (unsigned long long)(coop_now_ms() - began));
         } else if (!strcmp(line, "leave\n") && host) coop_command(COOP_CMD_LEAVE, NULL);
         else if (!strcmp(line, "make\n") && host) coop_command(COOP_CMD_CREATE, NULL);
         else if (!strcmp(line, "off\n") && host) coop_configure(0, "Maker", NULL);
@@ -76,7 +81,14 @@ int main(int argc, char **argv) {
             hos_coop_menu_status(status, sizeof status);
             CHECK(!strcmp(view.status, status), "bridge status is the Co-op tab's exact text");
             printf("STATE %d\n", view.state);
-        } else coop_portmap_status(p, status, sizeof status);
+        } else {
+            uint8_t ip[4];
+            uint16_t port;
+            coop_portmap_status(p, status, sizeof status);
+            if (coop_portmap_external(p, ip, &port)) printf("EXTERNAL %u.%u.%u.%u:%u\n", ip[0], ip[1], ip[2], ip[3], (unsigned)port);
+            else printf("EXTERNAL none\n");
+            printf("RELEASED %d\n", coop_portmap_done(p));
+        }
         printf("STATUS %s\nDONE\n", status);
         fflush(stdout);   /* (the C runtime of Windows treats _IOLBF as fully buffered: the driver waits for this reply on a pipe) */
     }

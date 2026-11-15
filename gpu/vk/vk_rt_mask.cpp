@@ -69,9 +69,10 @@
 //   RX_VK_RT_CHANNELS=<rgba>       what goes into each channel, a digit each: 0 the game's, 1 the AO, 2 min(game, AO), 3 the
 //                                  sun's shadow, 4 min(game, shadow), 5 one, 6 min(game, shadow) under the sun gate.
 //                                  Default: channels_default
-//   RX_VK_RT_SUN_KEEP=0            the traced shadow takes the place of the game's (static map; and cascades with
-//                                  RX_VK_MESH_SHADERS=compute) instead of adding to it (1): the rays miss casters the game
-//                                  has (native mesh shaders: every plant), and keeping the game's shadow loses none of them
+//   RX_VK_RT_SUN_KEEP=1            debug: the traced shadow added to the game's (the darker of the two) instead of taking
+//                                  its place (0, the default: the static map, and the cascades with RX_VK_MESH_SHADERS=
+//                                  compute). For comparisons: the rays miss casters the game has (native mesh shaders:
+//                                  every plant), and keeping the game's shadow shows what they miss
 //   RX_VK_RT_FORCE=<r>,<g>,<b>,<a> a channel forced to a value (-1: not): what each channel does to the picture
 //   RX_VK_RT_DEBUG=<name>          a picture in the mask's r g b instead (a frame dump writes it: "rt-mask after"):
 //                                  worldpos, normal, ao, shadow, depth, mask_r, mask_g, mask_b, mask_a, count, ao_raw,
@@ -152,7 +153,7 @@ struct Tune {
           // kCaster and kCascade each take light the game shows (41-43 % with either, 72 % with neither), and no mask serves
           // both places: the tunnel is left to the sun gate, which keeps the game's own shadow there)
           shadow_mask = kOpaque | kCutout | kSkinned | kCascade | kFoliage | kBlocker | kCaster;
-    float sun_gate[4] = {0.6f, 0.85f, 1.15f, 1.25f}, sun_log = 0, sun_gate_far = 80, sun_keep = 1;   // (sun_log, RX_VK_RT_SUN_LOG=1: the share logged every 120 frames)
+    float sun_gate[4] = {0.6f, 0.85f, 1.15f, 1.25f}, sun_log = 0, sun_gate_far = 80, sun_keep = 0;   // (sun_log, RX_VK_RT_SUN_LOG=1: the share logged every 120 frames)
     float force[4] = {-1, -1, -1, -1};
     int chan[4] = {-1, -1, -1, -1};   // (< 0: channels_default)
     int debug = 0;
@@ -410,7 +411,7 @@ bool foliage_traced() {
     }();
     return on;
 }
-/// Keep (RX_VK_RT_SUN_KEEP, the default): the traced shadow is added to the game's, the darker of the two, so no shadow the
+/// Keep (RX_VK_RT_SUN_KEEP=1, a debug switch; off by default, the traced shadow takes the game's place): the traced shadow is added to the game's, the darker of the two, so no shadow the
 /// game draws is lost: the rays alone miss 15 % of the picture's shadow at the Kokiri spawn with native mesh shaders (every
 /// plant: a mesh stage's output cannot be captured) and 6 % with the foliage traced, against the cascades and the static
 /// map (4K, one frame). What the rays add: the static map's 25 m and the cascades' 80-160 m are no limit, casters the maps

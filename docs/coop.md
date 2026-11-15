@@ -125,8 +125,8 @@ mean to join.
 ## Switching it on: the game's settings
 
 Co-op is off unless switched on. Off, the game opens no socket and starts no thread (`coop_init` in
-`host/hos_main.c` returns at once). The settings are read once, when the game starts: `longshot_options.ini` beside the
-game, and the environment over it (a variable that is set wins over the file's line). The Insert menu's Co-op tab
+`host/hos_main.c` returns at once). The settings are read once, when the game starts: `longshot_options.ini` (beside the
+game, or in the launcher's user folder when it starts the game with `--user`), and the environment over it (a variable that is set wins over the file's line). The Insert menu's Co-op tab
 (below) changes them while the game runs.
 
 | `longshot_options.ini` | Environment | What it does | Default |
@@ -157,8 +157,9 @@ and waits for it (at most 0.4 s), with the socket closed; switching co-op on sta
 
 ### A game that ends without a goodbye
 
-The goodbye is said on the game's own ways out only (`hos_window_closed_exit` in `host/hos_relaunch.c`, and the control
-bridge's `quit` in `host/control.c`). Co-op installs no signal handler. With a window, SIGTERM and SIGINT close the
+The goodbye is said on the game's own ways out only: each ends in `hos_close_finish` in `host/hos_relaunch.c`, which says it
+(the window's close, the control bridge's `quit` in `host/control.c`, and on Windows a windowless game's stop route in
+`host/windows_stop.c`: a plain `taskkill`, Ctrl+C). Co-op installs no signal handler. With a window, SIGTERM and SIGINT close the
 window (SDL turns them into its quit event), so the goodbye is said. A game that is killed (SIGKILL; SIGTERM or SIGINT
 for a game without a window, as `HOS_HEADLESS` test runs are), crashes, or loses its network says nothing, and the
 relay goes by silence:

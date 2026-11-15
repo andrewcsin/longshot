@@ -17,7 +17,7 @@ and a second time with ThreadSanitizer, when the compiler has them). Eight runs 
               nothing (co-op installs no signal handler): the relay drops it for its silence, as its log must say
 
 Also checks the wiring: the game starts co-op beside the Discord status on both platforms (host/hos_main.c), says
-goodbye when its window closes (host/hos_relaunch.c), and links Winsock and BCrypt on Windows (nx2/build.py).
+goodbye in the shared close tail every way out reaches (hos_close_finish in host/hos_relaunch.c), and links Winsock and BCrypt on Windows (nx2/build.py).
 
 A compiled boundary fixture also checks the actual sender with the real encryption code: the last counter is sent
 once, and exhaustion leaves the room without emitting a wrapped counter.
@@ -100,14 +100,22 @@ def check_wiring():
         after = main_c[at:at + 200]
         if "coop_init();" not in after or after.index("coop_init();") > after.index("}"):
             raise SystemExit("FAIL: host/hos_main.c does not start co-op (coop_init) beside hos_discord_start at offset %d" % at)
-    # (both say it before main's shared close tail, hos_close_finish in host/hos_relaunch.c, which flushes the log: #102)
-    goodbye = block((ROOT / "host" / "hos_relaunch.c").read_text(encoding="utf-8"), "void hos_window_closed_exit(void) {")
-    if "coop_shutdown();" not in goodbye or goodbye.index("coop_shutdown();") > goodbye.index("hos_close_finish();"):
-        raise SystemExit("FAIL: host/hos_relaunch.c hos_window_closed_exit does not say goodbye (coop_shutdown) before the close tail's log flush")
-    # (the control bridge's quit, docs/control.md, is the game's other own way out)
+    # (the game's own ways out all end in hos_close_finish: the window's close, the control bridge's quit, docs/control.md, and
+    # the Windows stop worker's close work; the goodbye is said there once, before the marker and the log's flush)
+    relaunch = (ROOT / "host" / "hos_relaunch.c").read_text(encoding="utf-8")
+    finish = block(relaunch, "void hos_close_finish(void) {")
+    if finish.count("coop_shutdown();") != 1 or not (finish.index("coop_shutdown();") < finish.index('hos_log("stop: close work done')
+                                                     < finish.index("hos_log_flush();")):
+        raise SystemExit("FAIL: host/hos_relaunch.c hos_close_finish does not say goodbye (coop_shutdown) once, before its marker and the log's flush")
+    goodbye = block(relaunch, "void hos_window_closed_exit(void) {")
+    if "hos_close_finish();" not in goodbye or "coop_shutdown();" in goodbye:
+        raise SystemExit("FAIL: host/hos_relaunch.c hos_window_closed_exit does not reach the goodbye through hos_close_finish alone")
     quit_ = block((ROOT / "host" / "control.c").read_text(encoding="utf-8"), "static void game_quit(void) {")
-    if "coop_shutdown();" not in quit_ or quit_.index("coop_shutdown();") > quit_.index("hos_close_finish();"):
-        raise SystemExit("FAIL: host/control.c game_quit does not say goodbye (coop_shutdown) before the close tail's log flush")
+    if "hos_close_finish();" not in quit_ or "coop_shutdown();" in quit_:
+        raise SystemExit("FAIL: host/control.c game_quit does not reach the goodbye through hos_close_finish alone")
+    stop = (ROOT / "host" / "windows_stop.c").read_text(encoding="utf-8")
+    if "hos_close_finish();" not in block(stop, "static DWORD WINAPI stop_worker("):
+        raise SystemExit("FAIL: host/windows_stop.c's stop worker does not end in hos_close_finish (the Windows stop route's goodbye)")
     build = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8").splitlines()
     at = next(i for i, line in enumerate(build) if line.startswith("HOST_LIBS = "))
     end = next(i for i in range(at + 1, len(build)) if not build[i].startswith(" "))   # (the statement's continued lines)

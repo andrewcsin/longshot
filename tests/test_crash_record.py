@@ -138,6 +138,8 @@ def build(cc, temp, glue, threads, main):
         cmd += ["-ldbghelp", "-ladvapi32"]
     else:
         cmd += ["-I", str(ROOT / "host/posix"), "-pthread", "-ldl"]
+        if sys.platform == "darwin":
+            cmd += [str(ROOT / "host/posix/darwin_fault.c")]
     subprocess.run(cmd, check=True, timeout=120)
     return exe
 

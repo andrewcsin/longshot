@@ -19,6 +19,7 @@
 #ifdef __APPLE__
 #include <sys/resource.h>
 #include <sys/ucontext.h>
+#include "darwin_fault.h"
 #else
 #include <ucontext.h>
 #endif

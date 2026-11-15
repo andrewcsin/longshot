@@ -115,12 +115,15 @@ def main():
         if shader.suffix in (".vert", ".tesc", ".tese", ".geom", ".glsl") and "gl_DrawID" in shader.read_text(encoding="utf-8"):
             raise SystemExit("%s reads gl_DrawID" % shader.name)
 
-    # the SPIR-V back end: DrawIndex for a stage whose Info loads DrawID, and the native mesh-first task stage's
+    # the SPIR-V back end: DrawIndex for a stage whose Info loads DrawID, but for a mesh fallback's task or mesh stage (MeshCountDraws:
+    # a GLCompute stage, its draw index pushed; draw() records no direct draw of those), and the native mesh-first task stage's
     decl = [m.start() for m in re.finditer(r"spv::BuiltIn::DrawIndex\)", emit)]
-    loads = emit.find("if (loads[IR::Attribute::DrawID]) {\n        draw_index = DefineInput(*this, U32[1], true, spv::BuiltIn::DrawIndex);")
+    declared = ("if (loads[IR::Attribute::DrawID] && !(runtime_info.mesh_fallback && (stage == Stage::Task || stage == Stage::Mesh))) {\n"
+                "        draw_index = DefineInput(*this, U32[1], true, spv::BuiltIn::DrawIndex);")
+    loads = emit.find(declared)
     mesh_first = emit.find("if (stage == Stage::Task && !runtime_info.mesh_fallback && env_on(\"RX_VK_MESH_FIRST\")")
     if len(decl) != 2 or loads < 0 or mesh_first < 0 or not (mesh_first < decl[0] < emit.find("\n    }\n", mesh_first)) or \
-            not loads < decl[1] < loads + 200:
+            not loads < decl[1] < loads + len(declared):
         raise SystemExit("spirv_emit_context.cpp declares DrawIndex other than for a stage loading DrawID and the mesh-first task stage")
 
     # the stream: indirect on MoltenVK only; the report with the frame statistics, declared

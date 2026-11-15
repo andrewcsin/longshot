@@ -3357,9 +3357,18 @@ struct RbDiag {
     int64_t changed_before_part = 0, changed_after_part = 0;
 };
 thread_local std::vector<uint8_t> rb_snap[3];
-void rb_diag_wait(uint64_t gpu, uint64_t size, RbDiag& d) {
+void rb_diag_wait(uint64_t gpu, uint64_t size, RbDiag& d, uint64_t whole) {
     d.on = memory_rb_writers(host->gpu_guest(gpu), size, d.first, d.last, &d.pages);
     if (!d.on) return;
+    // with RX_VK_READBACK_EARLY on, the part the early wait lets the read go at (its own writers' record, which holds
+    // the writes over 1 MiB and the bare and wide bindings the diagnostics' record has not), or no check at all where the early
+    // wait would take the whole submission: "bytes changed after the part" is then what an early read would have missed. (Any
+    // CPU write to the range in the wait is counted too: the game's other threads run)
+    if (readback_early_on() && whole) {
+        const uint64_t early = memory_in_place_writer_part(host->gpu_guest(gpu), size, whole);
+        if (!early) d.last.part = 0;   // (the whole submission: nothing to tell)
+        else d.last.part = std::max(d.last.part, early);
+    }
     if (size <= (1u << 20)) {
         rb_snap[0].resize(size);
         d.snap = host->gpu_read(gpu, rb_snap[0].data(), size);
@@ -3668,7 +3677,7 @@ void invalidate(uint64_t gpu, uint64_t size) {
             }
             const bool pending = v > completed(), newest = pending && v >= f0;
             const bool late = pending && readback_late_wanted(size, newest);   // (RX_VK_READBACK_LATE: read without its wait)
-            if (rb_writers_on() && pending && !late) rb_diag_wait(gpu, size, rbd);   // (a read late takes no wait, the diagnostics' either)
+            if (rb_writers_on() && pending && !late) rb_diag_wait(gpu, size, rbd, whole);   // (a read late takes no wait, the diagnostics' either)
             // (longshot) RX_VK_READBACK_EARLY=1 (opt-in): pages written in place (no mirror: the Steam Deck's every page) are waited for
             // up to the part their last writer was recorded in, not their whole submission. There the game's job polled ~18 ms a frame
             // for its camera block's read while the GPU finished the rest of a 22-26 ms submission after the writer. The parts after

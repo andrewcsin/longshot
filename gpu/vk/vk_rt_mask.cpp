@@ -76,6 +76,7 @@
 //                                  it (60: the game's sun shadow thins out from 100 m and ends near 120; past it the game
 //                                  shows the far cliffs lit. Lake Hylia, share of the picture's sunlight the rays took: 8.9 %
 //                                  without, 2.8 % at 80, 0.8 % at 60; 0: none)
+//   RX_VK_RT_SUN_TILT=<deg>, RX_VK_RT_SUN_TURN=<deg>   a test: the sun's direction raised, and turned about the vertical
 //   RX_VK_RT_SUN_KEEP=1            debug: the traced shadow added to the game's (the darker of the two) instead of taking
 //                                  its place (0, the default: the static map, and the cascades with RX_VK_MESH_SHADERS=
 //                                  compute). For comparisons: the rays miss casters the game has (native mesh shaders:
@@ -161,7 +162,7 @@ struct Tune {
           // kCaster and kCascade each take light the game shows (41-43 % with either, 72 % with neither), and no mask serves
           // both places: the tunnel is left to the sun gate, which keeps the game's own shadow there)
           shadow_mask = kOpaque | kCutout | kSkinned | kCascade | kFoliage | kBlocker | kCaster;
-    float sun_gate[4] = {0.25f, 0.4f, 1.15f, 1.25f}, sun_log = 0, sun_gate_far = 80, sun_keep = 0, sun_fade = 60;   // (sun_log, RX_VK_RT_SUN_LOG=1: the share logged every 120 frames)
+    float sun_gate[4] = {0.25f, 0.4f, 1.15f, 1.25f}, sun_log = 0, sun_gate_far = 80, sun_keep = 0, sun_fade = 60, sun_tilt = 0, sun_turn = 0;   // (sun_log, RX_VK_RT_SUN_LOG=1: the share logged every 120 frames)
     float force[4] = {-1, -1, -1, -1};
     int chan[4] = {-1, -1, -1, -1};   // (< 0: channels_default)
     int debug = 0;
@@ -327,7 +328,7 @@ struct Named { const char* name; float Tune::* field; };
 const Named kNamed[] = {
     {"BITS", &Tune::bits}, {"AO_RAYS", &Tune::ao_rays}, {"AO_RADIUS", &Tune::ao_radius}, {"AO_STRENGTH", &Tune::ao_strength},
     {"AO_POWER", &Tune::ao_power}, {"AO_FALLOFF", &Tune::ao_falloff}, {"AO_STEPS", &Tune::ao_steps},
-    {"AO_THICKNESS", &Tune::ao_thickness}, {"AO_MARCH_RADIUS", &Tune::ao_march_radius}, {"AO_MARCH_WEIGHT", &Tune::ao_march_weight}, {"LIFT", &Tune::lift}, {"SUN_LOG", &Tune::sun_log}, {"SUN_GATE_FAR", &Tune::sun_gate_far}, {"SUN_KEEP", &Tune::sun_keep}, {"SUN_FADE", &Tune::sun_fade}, {"BACK", &Tune::back}, {"LEAF_MIN", &Tune::leaf_min}, {"LEAF_MIN_FAR", &Tune::leaf_min_far}, {"AO_FAR", &Tune::ao_far}, {"AO_QUARTER", &Tune::ao_quarter}, {"SUN_SOFT", &Tune::sun_soft}, {"SHADOW_RAYS", &Tune::shadow_rays},
+    {"AO_THICKNESS", &Tune::ao_thickness}, {"AO_MARCH_RADIUS", &Tune::ao_march_radius}, {"AO_MARCH_WEIGHT", &Tune::ao_march_weight}, {"LIFT", &Tune::lift}, {"SUN_LOG", &Tune::sun_log}, {"SUN_GATE_FAR", &Tune::sun_gate_far}, {"SUN_KEEP", &Tune::sun_keep}, {"SUN_FADE", &Tune::sun_fade}, {"SUN_TILT", &Tune::sun_tilt}, {"SUN_TURN", &Tune::sun_turn}, {"BACK", &Tune::back}, {"LEAF_MIN", &Tune::leaf_min}, {"LEAF_MIN_FAR", &Tune::leaf_min_far}, {"AO_FAR", &Tune::ao_far}, {"AO_QUARTER", &Tune::ao_quarter}, {"SUN_SOFT", &Tune::sun_soft}, {"SHADOW_RAYS", &Tune::shadow_rays},
     {"SHADOW_DIST", &Tune::shadow_dist}, {"SHADOW_BIAS", &Tune::shadow_bias}, {"SHADOW_SLOPE", &Tune::shadow_slope},
     {"CONTACT", &Tune::contact}, {"CONTACT_STEPS", &Tune::contact_steps}, {"CONTACT_THICKNESS", &Tune::contact_thickness},
     {"BIAS", &Tune::bias}, {"HISTORY", &Tune::history}, {"HISTORY_TOL", &Tune::history_tol}, {"CLAMP", &Tune::clamp},
@@ -701,6 +702,11 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun) {
     std::memcpy(q.prev_view_proj, v.prev_view_proj, 64);
     for (int i = 0; i < 3; i++) q.eye[i] = v.eye[i], q.sun[i] = v.sun[i];
     q.eye[3] = std::max(t.ao_march_radius, 0.01f), q.sun[3] = v.sun_known ? 1.0f : 0.0f;
+    if (t.sun_tilt != 0 || t.sun_turn != 0) {   // (a test: the sun's direction raised and turned about the vertical, degrees)
+        const float len = std::hypot(v.sun[0], v.sun[2]);
+        const float el = std::atan2(v.sun[1], len) + t.sun_tilt * 0.01745329f, az = std::atan2(v.sun[2], v.sun[0]) + t.sun_turn * 0.01745329f;
+        q.sun[0] = std::cos(el) * std::cos(az), q.sun[1] = std::sin(el), q.sun[2] = std::cos(el) * std::sin(az);
+    }
     q.depth_ab[0] = v.proj[10], q.depth_ab[1] = v.proj[11], q.depth_ab[2] = 1.0f / (float)w, q.depth_ab[3] = 1.0f / (float)h;
     // (a debug picture shows both, whatever the bits)
     const int flags = (t.debug ? kAO | kShadow : bits) | (history ? 4 : 0) | (traced ? 8 : 0) | (((int)t.hybrid & 1) ? 16 : 0) |
@@ -717,7 +723,7 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun) {
     channels_default(bits, traced != 0, t.sun_keep != 0, chan);
     for (int i = 0; i < 4; i++) q.chan[i] = t.chan[i] >= 0 ? t.chan[i] : chan[i];
     q.extra2[0] = std::max(t.leaf_min, 0.0f), q.extra2[1] = std::max(t.leaf_min_far, 0.0f), q.extra2[2] = std::max(t.sun_gate_far, 1.0f), q.extra2[3] = std::max(t.sun_fade, 0.0f);
-    q.extra[0] = std::max(t.lift, 0.0f), q.extra[1] = t.ao_march_weight, q.extra[2] = std::max(t.ao_far, 1.0f), q.extra[3] = t.back;
+    q.extra[0] = t.lift, q.extra[1] = t.ao_march_weight, q.extra[2] = std::max(t.ao_far, 1.0f), q.extra[3] = t.back;
     flush_mapped(up.memory, sizeof(Params));
 
     // (the sun gate: a safety net. The frame's sunlight as the game's mask has it and as this pass would write it, summed by
@@ -742,6 +748,11 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun) {
         if (!cut && sum[2] > 1000 && (float)sum[0] > 0.05f * 255.0f * (float)sum[2]) {
             const float kept = std::min((float)sum[1] / (float)sum[0], 1.5f);
             k.sun_kept += (kept - k.sun_kept) * 0.1f;
+        } else if (!cut && sum[2] > 1000 && (float)sum[1] - (float)sum[0] > 0.05f * 255.0f * (float)sum[2]) {
+            // (the game shows next to no sunlight and the rays would light over a twentieth of the picture more: inside the
+            // Temple of Time the game's mask keeps the sun out wholly and the rays, with no roof over the hall in the top
+            // level, lit 40 % of it and the floor burnt white. Read as far over the game's sunlight: the game's values stay)
+            k.sun_kept += (1.5f - k.sun_kept) * 0.1f;
         }
         // (two thresholds and a state between them, so the shadow cannot flip back and forth at one: off under the first, on
         // again only over the second; and the change itself is blended over ten frames, not a pop)

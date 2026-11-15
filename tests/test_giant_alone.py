@@ -55,6 +55,9 @@ def check_source(fails):
             "p.stages[k].local_weight = private_memory::local_weight(w.largest_chains, w.largest);" not in note or \
             "private_memory::on()" in note:
         fails.append("note_local_weight: a giant module's local_weight is not noted whatever RX_VK_LMEM_LOG")
+    # (macOS only: off it nothing is scanned, as Windows and Linux had it)
+    if "#if defined(__APPLE__)\n    if (k >= p.stages.size() || spirv.size() <= 100000) return;" not in note or "#else" not in note:
+        fails.append("note_local_weight: a module weighed off macOS, where nothing reads its weight")
     # (beside each of the three places that note a stage's private memory, the stage's weight)
     for site in ("note_private_memory(p, k, spirv[k]);   // (RX_VK_LMEM_LOG)\n            note_local_weight(p, k, spirv[k]);",
                  "note_private_memory(*p, (size_t)k, spirv);   // (RX_VK_LMEM_LOG)\n            note_local_weight(*p, (size_t)k, spirv);",

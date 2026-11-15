@@ -371,11 +371,16 @@ void get_info(Reader& r, Shader::Info& i) {
 
 // (longshot, GiantCompile2: precompile_handoff.h heavy_compile) a module of more than 100,000 words (a giant compile's): its local
 // memory's weight, the largest Private or Function array's access chains times its words, noted on the stage with its phis, so for
-// every translated program and every one read from the cache, whatever RX_VK_LMEM_LOG. The precompile compiles a heavy one alone
+// every translated program and every one read from the cache, whatever RX_VK_LMEM_LOG. The precompile compiles a heavy one alone.
+// macOS only: only the precompile under compiler_service (Metal's compiler service) reads it; elsewhere nothing is scanned
 static void note_local_weight(const Program& p, size_t k, const std::vector<uint32_t>& spirv) {
+#if defined(__APPLE__)
     if (k >= p.stages.size() || spirv.size() <= 100000) return;
     const private_memory::Sizes w = private_memory::scan(spirv.data(), spirv.size());
     p.stages[k].local_weight = private_memory::local_weight(w.largest_chains, w.largest);
+#else
+    (void)p, (void)k, (void)spirv;
+#endif
 }
 
 // (longshot, MetalScratch: private_memory.h) RX_VK_LMEM_LOG=1: what stage k of p asks of memory a thread, noted on the stage for its

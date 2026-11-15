@@ -40,7 +40,7 @@ struct Stage {
     mutable uint32_t private_bytes = 0;
     // (longshot, GiantCompile2) for SPIR-V of more than 100,000 words, its local memory's weight (private_memory.h
     // local_weight: the largest Private or Function array's access chains times its words), noted with phis above: the precompile
-    // compiles a heavy one alone (heavy_compile). 0 for smaller modules and while its SPIR-V has not been seen
+    // compiles a heavy one alone (heavy_compile). 0 for smaller modules, off macOS, and while its SPIR-V has not been seen
     mutable uint64_t local_weight = 0;
 };
 

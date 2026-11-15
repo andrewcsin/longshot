@@ -9,9 +9,10 @@
 // first instance), and the one record of an indirect draw has draw index 0, as a direct draw has. Every other driver, and every
 // program that does not read the draw index, keeps the direct draw.
 // Kept direct on MoltenVK, by design and counted: an empty draw (MoltenVK encodes nothing for it, :174, :447); a tessellated draw
-// (its indirect form takes MoltenVK's indirect tessellation temporaries, about 160 MiB a draw, and is bounded at 128 Ki vertices,
-// :647, :768); a triangle fan (MoltenVK draws a fan pipeline's direct draw as an indexed indirect draw of one record already, with
-// its index written, :183, :456); a first instance on a device without drawIndirectFirstInstance.
+// (DI-01: its direct form read draw index 0; its indirect form took about 135 MB of GPU memory and 3 ms of submit a draw on M4, in
+// MoltenVK's indirect tessellation temporaries, which are also bounded at 128 Ki vertices, :647, :768); a triangle fan (MoltenVK
+// draws a fan pipeline's direct draw as an indexed indirect draw of one record already, with its index written, :183, :456; DI-01:
+// 0 stale); a first instance on a device without drawIndirectFirstInstance.
 // This header holds the choice and the records; tests/drawid_direct_test.cpp checks them.
 #pragma once
 

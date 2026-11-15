@@ -8273,9 +8273,7 @@ bool drawid_indirect(VkCommandBuffer cmd, const Program& p, VkPrimitiveTopology 
                                   topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, r.w[0], r.w[1], r.w[r.indexed() ? 4 : 3],
                                   dev.features.drawIndirectFirstInstance == VK_TRUE)) {
     case Way::Indirect: break;
-    case Way::Tessellated:
-        drawid_kept(t.tess, p, "tessellated: the indirect form takes MoltenVK's indirect tessellation temporaries");
-        return false;
+    case Way::Tessellated: t.tess++; return false;   // (DI-01: their direct draw index read 0; the indirect form costs ~135 MB a draw)
     case Way::Fan: t.fan++; return false;   // (MoltenVK writes a fan pipeline's direct draw index itself)
     case Way::FirstInstance:
         drawid_kept(t.first_instance, p, "a first instance, and no drawIndirectFirstInstance");

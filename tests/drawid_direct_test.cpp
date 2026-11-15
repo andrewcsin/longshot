@@ -362,14 +362,14 @@ void test_sites() {
                             const bool tess = mvk && reads && !empty && topo == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
                             const bool first = mvk && reads && !empty && !tess && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN && fi &&
                                                !drv.first_instance;
-                            // (each reason's lines: its first 16, then every 1000th, by the tally the cut keeps)
-                            const int64_t n = tess ? drawid_tally.tess.load() : first ? drawid_tally.first_instance.load() : 0;
-                            const bool loud = (tess || first) && (n <= 16 || n % 1000 == 0);
+                            // (a first instance without the feature: its first 16 lines, then every 1000th, by the cut's tally.
+                            // Tessellated draws and fans are counted, never logged: DI-01 measured both right direct)
+                            const int64_t n = first ? drawid_tally.first_instance.load() : 0;
+                            const bool loud = first && (n <= 16 || n % 1000 == 0);
                             expect(lines.size() == (loud ? 1u : 0u), what + ": an error line exactly when kept direct with a reason");
                             if (loud && !lines.empty())
                                 expect(lines[0].rfind("E vk: a direct draw of program", 0) == 0 &&
-                                           lines[0].find(topo == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST ? "tessellated" : "no drawIndirectFirstInstance") !=
-                                               std::string::npos,
+                                           lines[0].find("no drawIndirectFirstInstance") != std::string::npos,
                                        what + ": the error line names its reason");
                             kept++;
                             continue;

@@ -61,7 +61,7 @@
 //   RX_VK_RT_SUN_GATE_FAR=<m>      the gate's reading takes texels nearer than this (80: where the game's cascades begin to
 //                                  fade). Past it the rays' shadows are theirs to add: at Lake Hylia the far shore's cliffs,
 //                                  which the game leaves lit, read as 21 % of the sunlight lost
-//   RX_VK_RT_CUTOUT=1              (off: a card's own rays meet the card, characters and plants went black) the sun's rays also meet the alpha-tested cards (rt::kCutout: leaves, plants, fences), each
+//   RX_VK_RT_SUN_CUTOUT=1          (off: a card's own rays meet the card, characters and plants went black) the sun's rays also meet the alpha-tested cards (rt::kCutout: leaves, plants, fences), each
 //                                  hit a caster with the chance of its material's mean alpha (rt::scene_materials) times
 //                                  RX_VK_RT_CUTOUT_COVER (1): a canopy shadows by its coverage, not as a sheet
 //   RX_VK_RT_AO_MASK=<n>, RX_VK_RT_SHADOW_MASK=<n>   the instance mask of the AO's and the sun's rays (23 and 223: vk_rt.h's
@@ -318,7 +318,7 @@ const Named kNamed[] = {
     {"SHADOW_DIST", &Tune::shadow_dist}, {"SHADOW_BIAS", &Tune::shadow_bias}, {"SHADOW_SLOPE", &Tune::shadow_slope},
     {"CONTACT", &Tune::contact}, {"CONTACT_STEPS", &Tune::contact_steps}, {"CONTACT_THICKNESS", &Tune::contact_thickness},
     {"BIAS", &Tune::bias}, {"HISTORY", &Tune::history}, {"HISTORY_TOL", &Tune::history_tol}, {"CLAMP", &Tune::clamp},
-    {"FILTER", &Tune::filter}, {"MARCH", &Tune::march}, {"HYBRID", &Tune::hybrid}, {"CUTOUT", &Tune::cutout}, {"CUTOUT_COVER", &Tune::cutout_cover}, {"AO_MASK", &Tune::ao_mask}, {"SHADOW_MASK", &Tune::shadow_mask},
+    {"FILTER", &Tune::filter}, {"MARCH", &Tune::march}, {"HYBRID", &Tune::hybrid}, {"SUN_CUTOUT", &Tune::cutout}, {"CUTOUT_COVER", &Tune::cutout_cover}, {"AO_MASK", &Tune::ao_mask}, {"SHADOW_MASK", &Tune::shadow_mask},
 };
 int debug_of(const char* name) {   // (shaders/rt_ao_common.glsl kDebug*)
     static const char* const names[] = {"", "worldpos", "normal", "ao", "shadow", "depth", "mask_r", "mask_g", "mask_b", "mask_a",

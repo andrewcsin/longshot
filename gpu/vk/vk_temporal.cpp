@@ -434,7 +434,7 @@ bool make_rgba_output() {
     static const VkBool32 square = VK_FALSE; // HDR prep already decoded the network colour to linear.
     static const VkSpecializationMapEntry entry{0, 0, sizeof square};
     static const VkSpecializationInfo spec{1, &entry, sizeof square, &square};
-    return make_pipeline(DLSS_OUT_RGBA_COMP_SPV, sizeof DLSS_OUT_RGBA_COMP_SPV, types, 2, 8,
+    return make_pipeline(BUILTIN_SPV_ARGS(DLSS_OUT_RGBA_COMP_SPV), types, 2, 8,
                          s.out_rgba_set, s.out_rgba_layout, s.out_rgba, &spec);
 }
 
@@ -444,7 +444,7 @@ bool make_rgba_stretch() {
     State& s = st();
     if (s.stretch_rgba) return true;
     const VkDescriptorType types[2] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
-    return make_pipeline(DLSS_OUT_RGBA_COMP_SPV, sizeof DLSS_OUT_RGBA_COMP_SPV, types, 2, 8,
+    return make_pipeline(BUILTIN_SPV_ARGS(DLSS_OUT_RGBA_COMP_SPV), types, 2, 8,
                          s.stretch_rgba_set, s.stretch_rgba_layout, s.stretch_rgba);
 }
 

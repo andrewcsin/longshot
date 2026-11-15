@@ -2247,8 +2247,9 @@ bool late_fix_pipe_ready() {
     li.pPushConstantRanges = &pr;
     if (vkCreatePipelineLayout(dev.device, &li, nullptr, &late_fix_pipe.layout) == VK_SUCCESS) {
         VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        mi.codeSize = sizeof LATE_FIX_COMP_SPV;
-        mi.pCode = LATE_FIX_COMP_SPV;
+        const auto spv = BUILTIN_SPV(LATE_FIX_COMP_SPV);
+        mi.codeSize = spv.size;
+        mi.pCode = spv.code;
         VkShaderModule m = VK_NULL_HANDLE;
         IntelDriverGate gate;   // (as wbd_pipe_ready's: Intel's compiler on Windows, one thread at a time, and the fault guard)
         if (extern_guarded_shader_module(&mi, &m) == VK_SUCCESS) {

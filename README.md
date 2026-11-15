@@ -1027,7 +1027,8 @@ patches wait for a build. A patch file is for this game when its name (IPS) or i
 build id, `E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348`; others are left out. The build takes the mods' order and switches from the same `mods.json` as the game (the one the
 game last started with; `make_game.py --user <folder>` names the user folder's). `exefs_patches.txt` in the game folder lists
 what the build applied. Bytes a patch writes into a word that the game's loader relocates (a pointer in its data) are
-left out, and the file's line there says how many.
+left out, and the file's line there says how many. A compiled code module in a mod's `exefs` (`subsdk0` to `subsdk9`, or
+a whole `main`) is not loaded: Longshot cannot run one, and the Mods tab and the log say so for that mod.
 
 **Cheats** of the mods that are on are listed under them on the Mods tab and switched there, at once. Cheats that change
 memory run as Atmosphere runs them, every frame (opcodes 0 to A and C0 to C3); a cheat that writes the game's code is

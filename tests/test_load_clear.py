@@ -217,6 +217,13 @@ Pass& pass() { static Pass p; return p; }
 @CLEAR_RECT@
 @PASS_ON@
 @PASS_SETTLE@
+// (Integration 39: Widen8's look ahead, which begin_pass calls for each new pass. Its widening is a dispatch: it must be recorded
+// outside any pass and before the pass's begin, held or not, with nothing recorded between it and that begin, so that the folded
+// clears, the begin's load ops, still come first in the pass)
+uint64_t w8_serial = 0;
+struct WidenCall { size_t at; bool rendering, held; };
+std::vector<WidenCall> widen_calls;
+void widen8_before_pass(VkCommandBuffer, uint64_t) { widen_calls.push_back({cmds.size(), rendering, pass().lead.held}); }
 @BEGIN_PASS@
 int64_t st_clears, st_masked_clears, st_load_clears;
 @CLEAR_AFTER_DRAWS@
@@ -459,18 +466,24 @@ void rt_sets() {
 }
 
 // ---- a run: one sequence with the switch off or on ----
-struct Run { std::map<VkImageView, Image> mem; std::vector<Cmd> cmds; int violations = 0; int64_t folds = 0, clears = 0; std::string why; };
+struct Run { std::map<VkImageView, Image> mem; std::vector<Cmd> cmds; int violations = 0; int64_t folds = 0, clears = 0; std::string why; int w8_bad = 0; };
 Run run(const std::vector<Op>& ops, bool on) {
     dev.fixes.load_clear = on;
     pass() = Pass{};
     targets_serial = ~0ull;
-    cmds.clear(), views.clear(), rendering = false, violations = 0, last_violation.clear(), draws = 0;
+    cmds.clear(), views.clear(), rendering = false, violations = 0, last_violation.clear(), draws = 0, widen_calls.clear();
     const int64_t folds0 = st_load_clears;
     NvnState s;
     s.rt = rts[0];
     replay(kCmd, s, ops);
     Run r;
     r.violations = violations + (rendering ? 1 : 0), r.why = last_violation, r.cmds = cmds, r.folds = st_load_clears - folds0;
+    // (Integration 39) one widening a pass begun, each outside a pass with no begin held, the pass's begin the next command recorded
+    size_t begins = 0;
+    for (const Cmd& c : cmds) begins += c.op == "begin";
+    r.w8_bad = widen_calls.size() != begins;
+    for (const WidenCall& w : widen_calls)
+        r.w8_bad += w.rendering || w.held || w.at >= cmds.size() || cmds[w.at].op != "begin";
     for (const Cmd& c : cmds) {
         if (c.cb != kCmd) r.violations++, r.why = "a command in another command buffer";
         r.clears += c.op == "clear";
@@ -497,6 +510,8 @@ std::string shape(const Cmd& c) {   // (a command without its load ops and clear
 int64_t check_pair(const Run& off, const Run& on, const char* what) {
     if (off.violations || on.violations) std::fprintf(stderr, "%s: %s\n", what, off.violations ? off.why.c_str() : on.why.c_str());
     CHECK(off.violations == 0 && on.violations == 0);
+    if (off.w8_bad || on.w8_bad) std::fprintf(stderr, "%s: Widen8's widening not right before its pass's begin\n", what);
+    CHECK(off.w8_bad == 0 && on.w8_bad == 0);
     CHECK(off.folds == 0);
     bool same = off.mem.size() == on.mem.size();
     for (const auto& [v, im] : off.mem) same = same && on.mem.count(v) && on.mem.at(v).px == im.px;
@@ -934,7 +949,7 @@ def main():
         "@TARGETS@": block(draw, "Targets targets(NvnState& s) {"),
         "@PASS_STRUCT@": block(draw, "struct Pass {"),
         "@CLEAR_RECT@": block(draw, "VkRect2D clear_rect("),
-        "@PASS_ON@": block(draw, "bool pass_on("),
+        "@PASS_ON@": block(draw, "bool pass_keeps("),   # (Integration 39: Widen8's pass_keeps, the same test, is begin_pass's)
         "@PASS_SETTLE@": block(draw, "void pass_settle(Pass& ps) {"),
         "@BEGIN_PASS@": block(draw, "void begin_pass(VkCommandBuffer cmd, const Targets& at, bool lead = false) {"),
         "@CLEAR_AFTER_DRAWS@": block(draw, "void clear_after_draws("),

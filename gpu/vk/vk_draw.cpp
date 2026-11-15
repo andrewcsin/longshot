@@ -5569,14 +5569,8 @@ void perf_pass_begins(VkCommandBuffer cmd, const Targets& at) {
     }
 }
 
-/// The pass open on this thread is on these targets (begin_pass then keeps it)
-bool pass_on(const Pass& ps, const Targets& at) {
-    bool same = ps.open && ps.depth == at.depth_view && ps.n == at.n && ps.width == at.width && ps.height == at.height;
-    for (int i = 0; i < at.n && same; i++) same = ps.color[i] == at.color_view[i];
-    return same;
-}
-
-/// Whether begin_pass keeps the open pass for at: the same attachments and extent (Widen8's widen8_before_draw asks it first too)
+/// Whether begin_pass keeps the open pass for at: the same attachments and extent (Widen8's widen8_before_draw asks it first too;
+/// LoadClear's begin_pass settles a held begin there, and lead_why asks whether a clear's pass is begun)
 bool pass_keeps(const Pass& ps, const Targets& at) {
     bool same = ps.open && ps.depth == at.depth_view && ps.n == at.n && ps.width == at.width &&
                 ps.height == at.height;
@@ -5600,7 +5594,7 @@ void pass_settle(Pass& ps) {
 /// it holds its vkCmdBeginRendering (ps.lead.held) until pass_settle. Any other caller settles a held pass on the same targets first
 void begin_pass(VkCommandBuffer cmd, const Targets& at, bool lead = false) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
-    if (pass_on(ps, at)) {
+    if (pass_keeps(ps, at)) {
         if (ps.lead.held && !lead) pass_settle(ps);
         return;
     }
@@ -6101,7 +6095,7 @@ load_clear::Why lead_why(const Targets& at, bool value) {
     if (!at.whole_extent) return Why::Extent;
     if (!value) return Why::Value;
     const Pass& ps = pass();
-    return pass_on(ps, at) && !ps.lead.held ? Why::Begun : Why::Folded;   // (on other targets begin_pass opens a pass for it)
+    return pass_keeps(ps, at) && !ps.lead.held ? Why::Begun : Why::Folded;   // (on other targets begin_pass opens a pass for it)
 }
 
 /// (longshot) The temporal upscalers' reactive mask (vk_reactive.h, RX_VK_REACTIVE=1): before the scene's transparent draws

@@ -13,26 +13,42 @@ const beanBody = beanSvg.match(/<defs>\s*<path [^>]*\sd="([^"]+)"/)![1];
 const beanFace = beanSvg.slice(beanSvg.indexOf('</mask>') + 7, beanSvg.indexOf('<defs>')).replace(/<path [^>]*mask=[^>]*\/>/, '').trim();
 const BODY = { left: 25.8, right: 123.5, top: 4.4 }; // the body's extent in the drawing's 154 x 207
 const SINK = 8; // a little lower than in the design, so the feet stay in the grass
-// From the design, in its units (see below): x is from the window's edge to the body's outer side, top from the top
-// of the hero's ground, w the body's width. The left beans are mirrored, so every bean faces the middle.
-const beans = [
-  { side: 'left', x: 10, top: 13, w: 62, color: '#f37678', tilt: -4 },
-  { side: 'left', x: 82, top: 17, w: 60, color: '#ffa95e', tilt: 3 },
-  { side: 'left', x: 142, top: 10, w: 62, color: '#c97bf6', tilt: -2 },
-  { side: 'left', x: 202, top: 4, w: 63, color: '#d0c658', tilt: 4 },
-  { side: 'left', x: 267, top: 10, w: 60, color: '#f880e2', tilt: -3 },
-  { side: 'left', x: 322, top: 1, w: 66, color: '#0babfb', tilt: 5 },
-  { side: 'right', x: 345, top: 10, w: 58, color: '#7199ff', tilt: -3 },
-  { side: 'right', x: 290, top: 20, w: 55, color: '#d09858', tilt: 4 },
-  { side: 'right', x: 225, top: 5, w: 65, color: '#35e4f0', tilt: -2 },
-  { side: 'right', x: 160, top: 8, w: 63, color: '#26de48', tilt: 3 },
-  { side: 'right', x: 20, top: 10, w: 65, color: '#9ed058', tilt: -4 },
-].map(b => {
-  const k = b.w / (BODY.right - BODY.left);
-  const edge = b.x - (154 - BODY.right) * k; // the drawing's edge, mirrored or not, is this far past the body
-  return `--edge: ${edge.toFixed(1)}; --top: ${(b.top + SINK - BODY.top * k).toFixed(1)}; --width: ${(154 * k).toFixed(1)}; ` +
-    `--tilt: ${b.tilt}deg; --bean: ${b.color}; ${b.side}: calc(var(--edge) * var(--g));` + (b.side === 'left' ? ' --flip: -1;' : '');
+type Bean = { slot: number; top: number; w: number; color: string; tilt: number };
+// Each side is a row of slots from the window's edge inward, in the design's units: a slot is the space a bean takes
+// (its body sits at the slot's outer side), top is from the top of the hero's ground, w is the body's width. The
+// first beans are the design's; the rest carry on the pattern, for wider windows. A row stops short of the middle
+// (see .beans), and a bean that doesn't fit wraps to a line that isn't shown, so the number of beans follows the
+// window's width and the team credit keeps its space. The left beans are mirrored, so every bean faces the middle.
+const colors = ['#f37678', '#ffa95e', '#c97bf6', '#d0c658', '#f880e2', '#0babfb', '#7199ff', '#d09858', '#35e4f0', '#26de48', '#9ed058'];
+const more = (first: number, step: number): Bean[] => Array.from({ length: 20 }, (_, i) => {
+  const w = [62, 58, 65, 60, 63, 57, 66][i % 7];
+  return { slot: w + [4, 1, 6, 2, 3, 0, 5][i % 7], top: [8, 14, 3, 18, 6, 12, 1][i % 7], w,
+    color: colors[(first + i * step + 11 * 20) % 11], tilt: [3, -4, 2, -2, 5, -3, 4][i % 7] };
 });
+const rows = {
+  left: [
+    { slot: 72, top: 13, w: 62, color: colors[0], tilt: -4 },
+    { slot: 60, top: 17, w: 60, color: colors[1], tilt: 3 },
+    { slot: 62, top: 10, w: 62, color: colors[2], tilt: -2 },
+    { slot: 65, top: 4, w: 63, color: colors[3], tilt: 4 },
+    { slot: 60, top: 10, w: 60, color: colors[4], tilt: -3 },
+    { slot: 66, top: 1, w: 66, color: colors[5], tilt: 5 },
+    ...more(6, 1),
+  ],
+  right: [
+    { slot: 140, top: 10, w: 65, color: colors[10], tilt: -4 }, // the gap under "Join the beans on Discord"
+    { slot: 65, top: 8, w: 63, color: colors[9], tilt: 3 },
+    { slot: 65, top: 5, w: 65, color: colors[8], tilt: -2 },
+    { slot: 55, top: 20, w: 55, color: colors[7], tilt: 4 },
+    { slot: 58, top: 10, w: 58, color: colors[6], tilt: -3 },
+    ...more(5, -1),
+  ],
+};
+const beanStyle = (b: Bean) => {
+  const k = b.w / (BODY.right - BODY.left);
+  return `--slot: ${b.slot}; --edge: ${(-(154 - BODY.right) * k).toFixed(1)}; --top: ${(b.top + SINK - BODY.top * k).toFixed(1)}; ` +
+    `--width: ${(154 * k).toFixed(1)}; --tilt: ${b.tilt}deg; --bean: ${b.color};`;
+};
 ---
 {isHome ? (
 <section class="hero" aria-labelledby="_top">
@@ -57,7 +73,9 @@ const beans = [
     <svg class="bean-art" aria-hidden="true"><defs><symbol id="bean" viewBox="0 0 154 207">
       <path d={beanBody} stroke="#000" stroke-width="6" paint-order="stroke" /><g set:html={beanFace} />
     </symbol></defs></svg>
-    {beans.map(style => <svg class="bean" viewBox="0 0 154 207" style={style} aria-hidden="true"><use href="#bean" /></svg>)}
+    {Object.entries(rows).map(([side, row]) => <div class={`beans ${side}`} aria-hidden="true">
+      {row.map(bean => <span style={beanStyle(bean)}><svg viewBox="0 0 154 207"><use href="#bean" /></svg></span>)}
+    </div>)}
     <p class="byline">by <a href="https://magicbean.dev/">Team MagicBean</a></p>
     <a class="discord" href="https://discord.gg/magicbean">Join the beans <br />on Discord</a>
   </div>
@@ -83,7 +101,8 @@ const beans = [
   .cloud { position: absolute; height: auto; }
   .cloud.left { left: 0; top: 0; width: calc(287 * var(--u)); }
   .cloud.small { left: calc(50% + 195 * var(--u)); top: calc(60 * var(--u)); width: calc(108 * var(--u)); }
-  .cloud.right { right: 0; top: calc(175 * var(--u)); width: calc(332 * var(--u)); }
+  /* Narrower below 1000 px wide, so it stays clear of the intro. */
+  .cloud.right { right: 0; top: calc(175 * var(--u)); width: min(calc(332 * var(--u)), calc(50vw - 170 * var(--u))); }
 
   .copy { display: flex; flex-direction: column; align-items: center; padding: calc(152 * var(--u)) 1rem 0; }
   h1 { margin: 0; line-height: 0; }
@@ -110,10 +129,21 @@ const beans = [
     background: url('/branding/hero/grass.svg') repeat-x left bottom / auto 100%;
   }
   .bean-art { position: absolute; width: 0; height: 0; }
-  .bean {
-    position: absolute; top: calc(var(--top) * var(--g) + var(--above, 0px)); width: calc(var(--width) * var(--g)); height: auto; overflow: visible;
-    fill: var(--bean); transform-origin: 50% 85%; transform: scaleX(var(--flip, 1)) rotate(var(--tilt));
+  /* The rows end 105 units from the middle, leaving the design's 210 for the credit; a slot that doesn't fit wraps
+     to the second line, below the ground, where it is cut off. The beans' feet are under the grass (.ground::after). */
+  .beans {
+    position: absolute; inset-block: 0; display: flex; flex-wrap: wrap; align-content: flex-start;
+    width: calc(50% - 105 * var(--g)); overflow: hidden;
   }
+  .beans.left { left: 0; padding-left: calc(10 * var(--g)); }
+  .beans.right { right: 0; flex-direction: row-reverse; padding-right: calc(20 * var(--g)); }
+  .beans span { position: relative; flex: none; width: calc(var(--slot) * var(--g)); height: 100%; }
+  .beans svg {
+    position: absolute; top: calc(var(--top) * var(--g) + var(--above, 0px)); width: calc(var(--width) * var(--g)); height: auto;
+    overflow: visible; fill: var(--bean); transform-origin: 50% 85%; transform: scaleX(var(--flip, 1)) rotate(var(--tilt));
+  }
+  .beans.left svg { left: calc(var(--edge) * var(--g)); --flip: -1; }
+  .beans.right svg { right: calc(var(--edge) * var(--g)); }
   .byline { position: absolute; left: 50%; top: calc(56 * var(--u)); translate: -50% -50%; margin: 0; font-size: calc(16.5 * var(--u)); white-space: nowrap; }
   .byline a { color: inherit; text-decoration: none; }
   .byline a:hover { text-decoration: underline; }
@@ -135,6 +165,7 @@ const beans = [
     .intro { font-size: 1.0625rem; }
     .pill { font-size: 1.0625rem; }
     .ground { --g: calc(50vw / 408); --above: 4.5rem; height: calc(153 * var(--g) + var(--above)); margin-top: 2rem; }
+    .beans { width: 50%; } /* the credit is above the beans here, so the rows meet in the middle */
     .byline, .discord { position: static; translate: none; rotate: none; display: block; font-size: 1rem; }
     .discord { margin-top: .25rem; }
     .discord br { display: none; }

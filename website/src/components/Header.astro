@@ -133,6 +133,9 @@ const links = [
     .home .links { display: flex; }
     .home .tools { grid-column: 3; }
     .home .mobile-menu { display: none; }
+    /* Only the icon, so the links keep the middle. */
+    .home .tools :global(button[data-open-modal] > :not(svg)) { display: none !important; }
+    .home .tools :global(button[data-open-modal]) { width: 44px; padding: 0; justify-content: center; }
   }
   @media (max-width: 49.99rem) {
     .home { grid-template-columns: minmax(0, 1fr) auto; }

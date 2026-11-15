@@ -317,6 +317,13 @@ def main():
     mem_note = block(memory, "void note_direct_write(")
     if "early_in_place_write(p.lo + off, p.lo + std::min(off + size, p.hi - p.lo), mem_rec_value);" not in mem_note.split("if (size <=")[0]:
         raise SystemExit("FAIL: note_direct_write does not note every write in place for the early wait, whatever its size")
+    # (the writes no page record holds, a bare storage pointer's guessed range and a wide binding (vk_draw.cpp), are writers too:
+    # zeldaootr's review of #303, finding 4)
+    gpu_write = block(memory, "void memory_note_gpu_write(uint64_t gpu, uint64_t size) {")
+    if "early_in_place_write(guest, guest + size, mem_rec_value);" not in gpu_write.split("for (auto it = imported")[0]:
+        raise SystemExit("FAIL: memory_note_gpu_write does not note a bare or wide binding's write for the early wait")
+    if "if (b && d.is_written && (bare || wide_n)) memory_note_gpu_write(base, n);" not in (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8"):
+        raise SystemExit("FAIL: vk_draw.cpp no longer notes a bare or wide binding's writes through memory_note_gpu_write")
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     if "const bool same_desc = !no_reuse && !early_rebind && " not in draw or "if (d.is_written) return true;" not in draw or \
             "const bool early_rebind = early && memory_readback_early_active() && [&] {" not in draw:

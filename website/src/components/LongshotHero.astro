@@ -50,32 +50,18 @@ const beanStyle = (b: Bean) => {
     `--width: ${(154 * k).toFixed(1)}; --tilt: ${b.tilt}deg; --bean: ${b.color};`;
 };
 
-// The grass: the supplied clump (../assets/branding/hero/grass-clump.svg; its own frame cuts it off, so only its path
-// is used) many times over, in different heights, some mirrored, on a solid base. It is one tile, made here, that
-// repeats across the window; a clump over the tile's edge is drawn on both sides, so the repeat doesn't show a seam.
-const clumpPath = readFileSync(path.resolve('../assets/branding/hero/grass-clump.svg'), 'utf8').match(/<g [^>]*>\s*<path d="([^"]+)"/)![1];
-const CLUMP = { left: 487.1, right: 589.2, top: 202.5, bottom: 339 }; // the path's extent
-const GRASS = { width: 500, height: 80, base: 28 }; // the tile and its solid base, in the design's units
+// The grass, as drawn (../assets/branding/hero/grass.svg): a strip of three frames, each the same 22 clumps 507.65
+// apart, in the mockup's pixels (two to a unit). One frame's clumps make a tile that repeats across the window; a clump
+// over the tile's edge is drawn on both sides, so the repeat doesn't show a seam. (The frames' masks, which cut those
+// clumps off at the frame's edge, aren't used, and nor is the file's 308 height, which cuts off the bottom.)
 const grassTile = (() => {
-  let seed = 7; // a fixed seed: the same grass on every build
-  const random = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
-  const scale = (CLUMP.right - CLUMP.left) / (CLUMP.bottom - CLUMP.top);
-  const uses: string[] = [];
-  for (let x = -10; x < GRASS.width; x += 10 + random() * 11) {
-    const h = 40 + random() * 34, s = h / (CLUMP.bottom - CLUMP.top), w = h * scale;
-    const bottom = GRASS.height - random() * 4, flip = random() < .5;
-    for (const dx of [0, -GRASS.width, GRASS.width]) {
-      const left = x + dx;
-      if (left + w < 0 || left > GRASS.width) continue;
-      const matrix = flip ? [-s, 0, 0, s, left + w + CLUMP.left * s, bottom - CLUMP.bottom * s]
-        : [s, 0, 0, s, left - CLUMP.left * s, bottom - CLUMP.bottom * s];
-      uses.push(`<use href="#c" transform="matrix(${matrix.map(n => +n.toFixed(3)).join(' ')})"/>`);
-    }
-  }
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${GRASS.width} ${GRASS.height}" width="${GRASS.width}" height="${GRASS.height}">` +
-    `<defs><path id="c" d="${clumpPath}"/></defs><g fill="#123a00">` +
-    `<rect y="${GRASS.height - GRASS.base}" width="${GRASS.width}" height="${GRASS.base}"/>${uses.join('')}</g></svg>`;
-  return `--grass: url("data:image/svg+xml,${encodeURIComponent(svg)}"); --grass-height: ${GRASS.height};`;
+  const strip = readFileSync(path.resolve('../assets/branding/hero/grass.svg'), 'utf8');
+  const clumps = [...strip.matchAll(/<mask id="([^"]+)"[^>]*\sx="0"[^>]*>.*?<\/mask>\s*<g mask="url\(#\1\)">\s*<path d="([^"]+)"/gs)].map(m => m[2]);
+  const PERIOD = 507.652, TOP = 202, BOTTOM = 339;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 ${TOP} ${PERIOD} ${BOTTOM - TOP}" width="${PERIOD}" height="${BOTTOM - TOP}">` +
+    `<defs><g id="c" fill="#123a00">${clumps.map(d => `<path d="${d}"/>`).join('')}</g></defs>` +
+    `<use href="#c"/><use href="#c" x="-${PERIOD}"/><use href="#c" x="${PERIOD}"/></svg>`;
+  return `--grass: url("data:image/svg+xml,${encodeURIComponent(svg)}"); --grass-height: ${(BOTTOM - TOP) / 2};`;
 })();
 ---
 {isHome ? (

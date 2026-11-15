@@ -105,7 +105,8 @@ void calibrate() {
 // ---- L-lines' last values (the 120-present deltas) ----
 struct Last {
     int64_t ends[perf_lines::kEnds]{}, reopened[perf_lines::kEnds]{};
-    int64_t passes = 0, load_bytes = 0, unknown = 0, lead = 0, dead = 0, dead_bytes = 0, empty = 0;
+    int64_t passes = 0, load_bytes = 0, unknown = 0, lead = 0, dead = 0, dead_bytes = 0, empty = 0, leads[perf_lines::kLeads]{},
+            lead_bytes[perf_lines::kLeads]{};
     int64_t draws = 0, index8 = 0, fans = 0, occ = 0;
     int64_t fb = 0, fb_split = 0, fb_writes = 0, runs[5]{}, batchable = 0;
     int64_t dcolor = 0, ddepth = 0, dend = 0, dbegin = 0;
@@ -154,10 +155,19 @@ void report_lines(int64_t presents) {
         const double passes = d(g.passes, last.passes), bytes = d(g.load_bytes, last.load_bytes), unknown = d(g.unknown_formats, last.unknown),
                      lead = d(g.lead_clear_passes, last.lead), dead = d(g.dead_loads, last.dead),
                      dead_b = d(g.dead_load_bytes, last.dead_bytes), empty = d(g.empty_passes, last.empty);
-        logf("vk: L2 attachment traffic a frame: %.1f passes load %.2f MB and store %.2f MB (every attachment LOAD_OP_LOAD, "
+        // (MacPerf #7, RX_VK_LOAD_CLEAR: what those leading whole clears became; the loads above are counted as LOAD_OP_LOAD all)
+        std::string fates;
+        char b[112];
+        for (int i = 0; i < kLeads; i++) {
+            const double n = d(g.leads[i], last.leads[i]), mbs = d(g.lead_bytes[i], last.lead_bytes[i]) / mb;
+            snprintf(b, sizeof b, "%s %s %.1f (%.2f MB)", i ? "," : "", lead_name(i), n, mbs);
+            fates += b;
+        }
+        logf("vk: L2 attachment traffic a frame: %.1f passes load %.2f MB and store %.2f MB (every attachment as LOAD_OP_LOAD, "
              "STORE_OP_STORE, the render area whole; %.1f attachments of a texel size not known, left out); %.1f passes begin with a "
-             "whole clear: %.1f attachments' loads a CLEAR load op skips (%.2f MB); %.1f passes with no draw and no clear",
-             passes, bytes / mb, bytes / mb, unknown, lead, dead, dead_b / mb, empty);
+             "whole clear: %.1f attachments' loads a CLEAR load op skips (%.2f MB); %.1f passes with no draw and no clear; those "
+             "clears (RX_VK_LOAD_CLEAR):%s",
+             passes, bytes / mb, bytes / mb, unknown, lead, dead, dead_b / mb, empty, fates.c_str());
     }
     {   // L3 (what MoltenVK splits: said on MoltenVK only)
         const double draws = d(g.draws, last.draws), i8 = d(g.index8, last.index8), fans = d(g.fans, last.fans),

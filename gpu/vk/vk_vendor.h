@@ -64,6 +64,15 @@ struct VendorFixes {
     // 0. Not a change to the translation: the SPIR-V and the program cache's stamp are the same either way. MoltenVK's driver
     // only. RX_VK_SET_FOR_LENGTHS
     bool set_for_lengths = false;
+    // A render pass whose first operations clear whole attachments begins with those attachments' LOAD_OP_CLEAR (the depth's and the
+    // stencil's each its own) instead of LOAD_OP_LOAD and vkCmdClearAttachments (vk_draw.cpp begin_pass, pass_settle; load_clear.h).
+    // On a tile GPU a load reads the attachment from memory into tile memory, which a clear then overwrites: Metal's clear load action
+    // only fills the tiles. Run #31 (field-dawn hold): 37.8 passes a frame begin with whole clears, 76 MB of the 650 MB loaded
+    // (reports/2026-11-14-mac-startup-31.md, L2). Only where it is exact: every attachment the render area's size and single-sampled,
+    // the clear of the whole render area and of every channel, a value both of MoltenVK's ways write alike (load_clear.h; measured by
+    // LC-01, reports/2026-11-14-load-clear.md), nothing recorded between the pass's begin and the clears. MoltenVK's driver only (with
+    // these values, which convert with no rounding, Vulkan's rules make it exact on every driver: an owner item). RX_VK_LOAD_CLEAR
+    bool load_clear = false;
 };
 
 /// Which of the fixes the device needs (before the RX_VK_ switches: vendor_fixes_env)
@@ -86,6 +95,7 @@ inline VendorFixes vendor_fixes(const VendorFacts& f) {
     }
     x.set_for_tables = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     x.set_for_lengths = f.driver_id == VK_DRIVER_ID_MOLTENVK;
+    x.load_clear = f.driver_id == VK_DRIVER_ID_MOLTENVK;
     return x;
 }
 
@@ -99,6 +109,7 @@ template <class Get> void vendor_fixes_env(VendorFixes& x, Get get) {
     over("RX_VK_GATHER_OFFSET", x.gather_offset);
     over("RX_VK_SET_FOR_TABLES", x.set_for_tables);
     over("RX_VK_SET_FOR_LENGTHS", x.set_for_lengths);
+    over("RX_VK_LOAD_CLEAR", x.load_clear);
 }
 
 } // namespace mkwvk

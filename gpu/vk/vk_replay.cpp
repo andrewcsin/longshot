@@ -1323,6 +1323,25 @@ bool op_is_work(uint32_t op) {
            op == NOP_DISPATCH_INDIRECT;
 }
 
+/// (MacPerf #7) An operation that records nothing on the GPU (state the next draw reads, the CPU's own bookkeeping) or is a clear: a
+/// pass holding its vkCmdBeginRendering for its leading whole clears (vk_draw.cpp pass_settle) holds it through these, and the
+/// replay records it before any other (tests/test_load_clear.py: none of these cases records anything)
+bool keeps_lead(uint32_t op) {
+    switch (op) {
+    case NOP_CLEAR_COLOR: case NOP_CLEAR_DS:   // (a clear that cannot be a load op records it itself: begin_pass)
+    case NOP_SET_RT: case NOP_VIEWPORTS: case NOP_SCISSOR: case NOP_DEPTH_RANGE: case NOP_BIND_PROGRAM: case NOP_BIND_STATE:
+    case NOP_BIND_VATTR: case NOP_BIND_VSTREAM: case NOP_BIND_VBUF: case NOP_BIND_BUFS: case NOP_BIND_UBO: case NOP_BIND_SSBO:
+    case NOP_BIND_TEX: case NOP_BIND_SAMP: case NOP_BIND_IMG: case NOP_STENCIL: case NOP_POLY_OFFSET: case NOP_BLEND_COLOR:
+    case NOP_PRIMITIVE_RESTART: case NOP_DEPTH_CLAMP: case NOP_RASTER_DISCARD: case NOP_RENDER_ENABLE: case NOP_RENDER_COND:
+    case NOP_SET_TEX_POOL: case NOP_SET_SAMP_POOL: case NOP_COPY_STRIDE: case NOP_PUSH_CONST:
+    case NOP_REPORT_COUNTER: case NOP_RESET_COUNTER:   // (reports written by the CPU in stream order; occlusion runs counted)
+    case NOP_BEGIN: case NOP_JUMP: case NOP_CALL: case NOP_END: case NOP_DISCARD:
+        return true;
+    default:
+        return false;
+    }
+}
+
 /// (longshot) An operation's guest buffers, before it binds the first (vk_internal.h memory_admit): admitted where the replay may
 /// hand off (replay_admit: cmd becomes the new recording's), collected for the batch in a parallel replay's dry pass under alias
 /// isolation (dry_demands), nothing elsewhere
@@ -1350,6 +1369,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
     const Mode mode = rmode;
     const bool dry = mode == Mode::Dry, worker = mode == Mode::Worker;
     perf_lines::OpScope perf_op_scope;   // (PerfInstr L1: a pass end after the replay names no op of it)
+    bool held = !dry && draw_pass_held();   // (MacPerf #7: this thread's pass holds its vkCmdBeginRendering for its leading clears)
     for (;;) {
         if (p == end) return;
         nvn_op_hdr h;
@@ -1357,6 +1377,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         const uint8_t* a = p + 8;
         const uint32_t avail = h.size - 8;
         if (perf_lines::lines() && !dry) [[unlikely]] draw_perf_op(s, h.op, a, avail);   // (PerfInstr L1, L4: RX_VK_PERF_LINES)
+        if (held && !keeps_lead(h.op)) [[unlikely]] held = false, draw_pass_settle();   // (before the operation records anything)
         switch (h.op) {
         case NOP_END: return;
         case NOP_BEGIN: case NOP_JUMP: case NOP_CALL: break;
@@ -1846,6 +1867,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             if (s.render_enabled && !dry) {
                 const auto c = payload<nvn_p_clear_color>(a, avail);
                 clear_color_target(cmd, s, c.index, c.rgba, (uint32_t)c.mask);
+                held = draw_pass_held();
             }
             break;
         case NOP_CLEAR_DS:
@@ -1853,6 +1875,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             if (s.render_enabled && !dry) {
                 const auto c = payload<nvn_p_clear_ds>(a, avail);
                 clear_depth_stencil(cmd, s, c.depth, c.depth_mask != 0, (uint32_t)c.stencil, (uint32_t)c.stencil_mask);
+                held = draw_pass_held();
             }
             break;
         case NOP_DRAW: {

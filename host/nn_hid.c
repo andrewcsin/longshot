@@ -378,6 +378,8 @@ static void live_input(void) {
                 if (!strncmp(line, "!flasharm", 9)) rx_flash_dark_arm();
                 extern volatile int hos_oot_live_action;   /* host/hos_main.c: "!cheat <action>", as the Cheats page sends */
                 if (!strncmp(line, "!cheat ", 7)) __atomic_store_n(&hos_oot_live_action, atoi(line + 7), __ATOMIC_RELAXED);
+                int hos_coop_duel_live(const char *action);   /* host/coop_duel_menu.c: "!duel ready" and "!duel cancel" (HOS_COOP_PVP_NATIVE=1) */
+                if (!strncmp(line, "!duel ", 6)) hos_coop_duel_live(line + 6);
                 void hos_bind(int set, int button, int slot, int code);   /* "!bind <HOS_SW_*> <HOS_PAD_*>", as the Controls page */
                 int bind_b = -1, bind_pad = -2;
                 if (!strncmp(line, "!bind ", 6) && sscanf(line + 6, "%d %d", &bind_b, &bind_pad) == 2 &&

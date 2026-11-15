@@ -1810,6 +1810,16 @@ int hos_oot_coop_kit_ready(uint32_t offer, uint32_t epoch) {
     return ready;
 }
 
+/* The three counters a duel pins (docs/coop.md, "Diagnostic arena readiness and duel ledger"): this save's load, the area's scene,
+   and the kit's readback. 1 only while the kit is verified, so a revoked or unfinished kit pins nothing. */
+int hos_oot_coop_duel_generations(uint64_t *save, uint64_t *area, uint64_t *kit) {
+    if (!save || !area || !kit) return 0;
+    *save = __atomic_load_n(&G.save_generation, __ATOMIC_ACQUIRE);
+    *area = __atomic_load_n(&G.area_generation, __ATOMIC_ACQUIRE);
+    *kit = G.kit.state == OOT_KIT_READY ? __atomic_load_n(&G.kit.generation, __ATOMIC_ACQUIRE) : 0;
+    return *save && *kit;
+}
+
 /* The switches, once, at the first present, and the session's hooks: registered whether co-op is on or not, since the
    Co-op tab may switch it on later (they are called only while the session's thread runs). */
 static int start(void) {

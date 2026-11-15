@@ -51,6 +51,12 @@ int hos_coop_feed(MkwVkCoopFeed *out) {
     coop_unlock(&lock);
     return result;
 }
+void hos_coop_chat_note(const char *label, const char *text) {
+    if (!__atomic_load_n(&active, __ATOMIC_ACQUIRE)) return;
+    coop_lock(&lock);
+    coop_chat_note(&chat, label, text, coop_now_ms());
+    coop_unlock(&lock);
+}
 int hos_coop_chat_command(int command, const char *text, uint32_t number) {
     /* Settings may be read before the session starts; initializing registers a handler, never a socket/thread. */
     hos_coop_chat_start();

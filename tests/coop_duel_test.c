@@ -36,6 +36,12 @@ int rx_option(int id, int otherwise) {
     menu_queries++; return menu_input;
 }
 int coop_profile_active(void) { return temporary; }
+static int native_switch;
+static unsigned pvp_requests, pvp_cancels;
+int hos_oot_coop_pvp_enabled(void) { return native_switch; }
+int hos_oot_coop_pvp_request(void) { pvp_requests++; return 1; }
+void hos_oot_coop_pvp_cancel(void) { pvp_cancels++; }
+int hos_oot_coop_pvp_hud(char *out, size_t cap) { snprintf(out, cap, "adapter hud line"); return 1; }
 void hos_log(const char *fmt, ...) {
     va_list args;
     va_start(args, fmt);
@@ -327,6 +333,32 @@ static void menu_tests(const char *path) {
     memset(&out,0,sizeof out); hos_coop_duel_menu_view(&out,&menu_view,&menu_offer);
     CHECK(!out.duel_digest[0] && strstr(out.duel_note,"Exactly two"));
     menu_view.member[0].away=0;
+    /* The native test switch (HOS_COOP_PVP_NATIVE): the Ready row exists without the trace switch, the same checks stand, and a Ready that
+       passes all of them is handed to the adapter instead of the diagnostic refusal. */
+    menu_view.self=1; menu_view.session=101; presented_members=1u<<2; setting("HOS_COOP_HITS_TRACE",NULL);
+    native_switch=0; CHECK(!hos_coop_duel_live("ready") && !pvp_requests && !pvp_cancels);
+    CoopDuelTerms nt; unsigned who=9; CHECK(!hos_coop_duel_native_terms(&nt,&who));
+    native_switch=1;
+    memset(&out,0,sizeof out); hos_coop_duel_menu_view(&out,&menu_view,&menu_offer);
+    CHECK(out.duel_diagnostic && strlen(out.duel_digest)==64 && strstr(out.duel_note,"Native duel test") && strstr(out.duel_score,"adapter hud line"));
+    setting("HOS_COOP_ARENA_FILE",NULL); CHECK(!hos_coop_duel_native_terms(&nt,&who));
+    setting("HOS_COOP_ARENA_FILE",path);
+    CHECK(hos_coop_duel_native_terms(&nt,&who) && who==0 && nt.member[0]==1 && nt.session[1]==202 && nt.id==3);
+    menu_view.self=2; menu_view.session=202; presented_members=1u<<1;
+    CHECK(hos_coop_duel_native_terms(&nt,&who) && who==1);
+    menu_view.self=1; menu_view.session=101; presented_members=1u<<2;
+    const unsigned asked=pvp_requests;
+    CHECK(hos_coop_duel_menu_ready(out.duel_digest,3)==1 && pvp_requests==asked+1 && !strstr(menu_log,"not proven"));
+    CHECK(!hos_coop_duel_menu_ready(out.duel_digest,2) && pvp_requests==asked+1);
+    menu_view.member[1].session++; CHECK(!hos_coop_duel_menu_ready(out.duel_digest,3) && pvp_requests==asked+1); menu_view.member[1].session--;
+    kit_ready=0; CHECK(!hos_coop_duel_menu_ready(out.duel_digest,3) && pvp_requests==asked+1); kit_ready=1;
+    chat_input=1; CHECK(!hos_coop_duel_menu_ready(out.duel_digest,3) && pvp_requests==asked+1); chat_input=0;
+    menu_input=1; CHECK(!hos_coop_duel_menu_ready(out.duel_digest,3) && pvp_requests==asked+1); menu_input=0;
+    CHECK(hos_coop_duel_live("ready")==1 && pvp_requests==asked+2);
+    CHECK(hos_coop_duel_live("cancel")==1 && pvp_cancels==1); CHECK(!hos_coop_duel_live("bogus") && !hos_coop_duel_live(NULL));
+    presentation_ready=0; CHECK(!hos_coop_duel_live("ready") && pvp_requests==asked+2); presentation_ready=1;
+    temporary=0; CHECK(!hos_coop_duel_native_terms(&nt,&who) && !hos_coop_duel_live("ready") && pvp_requests==asked+2); temporary=1;
+    native_switch=0; setting("HOS_COOP_ARENA_FILE",NULL); setting("HOS_COOP_HITS_TRACE","1");
     menu_offer.accepted=1; menu_view.state=COOP_OFF; memset(&out,0,sizeof out); hos_coop_duel_menu_view(&out,&menu_view,&menu_offer);
     CHECK(!out.duel_diagnostic); setting("HOS_COOP_HITS_TRACE",NULL);
     puts("PASS: live presentation/epoch/participant and independent kit readiness, both input fences, diagnostic native-capability refusal; switch absent/0 and co-op off stay closed");

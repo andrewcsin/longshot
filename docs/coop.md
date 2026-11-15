@@ -1357,7 +1357,7 @@ calculation, not a measured internet rate or an ETA.
 
 ## Diagnostic arena readiness and duel ledger
 
-**This build still cannot start a fight.** With `HOS_COOP_HITS_TRACE=1`, a joined PvP setup room shows
+**Without the test switch of [Native duel](#native-duel-test-switch) this build cannot start a fight.** With `HOS_COOP_HITS_TRACE=1`, a joined PvP setup room shows
 **Ready for duel**, its signed arena/hearts/rounds/kit summary, and the reason Ready is unavailable.
 The second press binds the displayed preview digest and rules epoch; changed terms or sessions disarm it.
 It never claims a successful Ready, creates collision, changes native health, or sends combat controls.
@@ -1368,9 +1368,9 @@ pretending the existing attack trace is a native hit input. Its only hit input i
 the attack identity contains **no damage amount, actor pointer, file or address**. The observer must establish
 activation, allowed kit, contact, range/facing/height, solid cover, native shield/invulnerability and native
 pre-clamp quarter-heart damage. A missing observer refuses; an attacker cannot choose the receiver's loss.
-No production observer or arena-safety adapter is installed. The runtime boundary is isolated in
-`host/coop_duel_menu.c`; a later reviewed native binding must supply these proofs and the session/game-thread
-dispatch together, without replacing the ledger or enabling a remote amount fallback.
+No production observer or arena-safety adapter is installed by default: the observer and adapter below run only with the test
+switch `HOS_COOP_PVP_NATIVE=1`. The runtime boundary is isolated in `host/coop_duel_menu.c`; a reviewed native binding supplies
+these proofs and the session/game-thread dispatch together, without replacing the ledger or enabling a remote amount fallback.
 
 Required signed terms are combat16=1, native model97=1, attack classes19=1 (sword), shield21=0,
 hearts31=1..40, rounds34=1/3/5, grace20=250..2000ms, damage18=0..400%, arena37=1,
@@ -1535,6 +1535,60 @@ exact counters, delayed publication, concurrent producers, advertised minute/bac
 `--replay-log <retained-v1-log>` reoffers every retained native record without drains; missing old records cannot
 be recovered. Synthetic floods additionally inject a real-hook player loss in their middle. Mutation modes must
 compile then fail behaviorally, including silent overflow, shared-capacity regressions and disabled tracing.
+
+## Native duel (test switch)
+
+`HOS_COOP_PVP_NATIVE=1` (environment only, off by default; a prototype for testing, not a shipped feature) lets a PvP setup
+room hold a **sword duel** between its two players. Off, a Link update costs one cached atomic read and nothing else is
+registered. On, a duel still needs everything the diagnostic Ready above needs (signed mode 1, every signed term, both
+players accepted, both in a **temporary save copy**, the sword-practice kit verified, a private arena descriptor) plus the
+native proofs below. The game's own health, inventory, flags and saves are never written: there is no native death and the
+copy keeps what it had. The only write into the game is a placement of Link at his own arena spawn (the Go-to-friend
+controller call, position only; facing stays the player's).
+
+**Why not a native collider.** The other player's body is a passive menu-derived actor with no attack or target sensor, so the
+game's own collision never sees it, and its damage path would also take real native life. Every decision is therefore the
+receiver's own, made by `host/coop_pvp.c` (game-free) from receiver-owned readings, and the engine's ledger (`coop_duel`)
+keeps separate duel hearts:
+
+| Decision | What decides it |
+|---|---|
+| Activation | The remote body's animation slot plays a slash node (`CutS*`) with its frame inside the window (default frames 3 to 14). One slash is one identity; a new node or a frame that runs back is a new one. The identity is a receiver counter: it never travels and carries no amount. |
+| Allowed kit | The remote pose shows the signed kit's sword (Kokiri for a child arena, Master for an adult one) drawn. |
+| Contact | Horizontal distance between the remote body as shown (100 ms behind) and this game's own Link, whether the body faces Link, and the height difference. Defaults: reach 1.5 m child / 1.9 m adult, a 60 degree half-cone, 1.0 m of height. These are **authored numbers, not measured sensor extents**; `HOS_COOP_PVP_TUNE="reach_child=..,reach_adult=..,cone=..,height=..,shield=..,window_lo=..,window_hi=..,fresh=.."` changes them for a run and the log prints what each swing measured. |
+| Solid cover | **Not evaluated.** The arena must be open; the descriptor's environment word asserts it and the duel is interrupted when Link leaves the descriptor's boundary. |
+| Shield | The guard-front flag of Link's own equipped shield (the game's guard query), counted only when the remote body is in the front arc of Link's own facing (default 90 degrees). The remote body's shield pose never matters. |
+| Invulnerability | The two registration counts of Link's own life component (either above 0). |
+| Damage | The game's own power for this player's sword: the attack setups of Link and his held sword give a native power and multiplier, whose product is the native quarter hearts one hit takes (one **practice swing** before Ready lets the game read it). The signed damage percent scales it once with the engine's exact carry. An unread power refuses Ready; nothing is guessed. |
+
+An unreadable native proof refuses (an unknown shield or invulnerability reading is a refusal, not a pass). The engine applies its
+own consent, context, replay, 250 ms age, rate and grace rules first, so a swing hits at most once and the grace interval follows
+the signed value.
+
+**Flow.** Both players accept the PvP room, open the Co-op tab's **Ready for duel** (two presses) or write `!duel ready` to the live
+input file, after one practice swing. Ready places Link at his spawn (participant 0, the lower member id, at spawn 0), waits for him
+to settle there, then sends the engine's Ready. When both are ready, a 3 s countdown starts and the fight begins; a round ends when
+one side's hearts reach 0 (a simultaneous last hit is a draw with no point); each next round needs a fresh Ready; the match ends
+when one side wins the signed best-of. `!duel cancel` stops it. Opening the menu or chat, a cutscene, a map change, leaving the
+arena boundary, losing the room or a missing proof interrupts both games with no point for either. COMBAT_CONTROL 9 (the 104-byte
+codec of the ledger) carries Ready, each side's own status and cancel through the reliable event helper; a received message
+waits for Link's next update so a game-thread hitch cannot age the engine's context. A new match takes the next serial in the
+match id (the other game adopts it only when the terms digest it carries is exactly the signed terms' digest under that id; a
+running duel is never replaced).
+
+**What a player sees.** The in-game feed shows a line labelled Duel (state, round, your hearts and theirs, the score) on every
+change; the Co-op tab's duel panel shows the same text; the game log has one `coop: duel: state ...` line per ledger change and
+one `coop: duel: swing ...` line per swing with the distance, angle, height, result and amount. `HOS_COOP_PVP_TRACE=1` adds the
+native readings and both bodies twice a second.
+
+**Not done.** Solid cover and a native ray test; a hit reaction, flinch or knock-back on the victim (the display and the log are the
+only feedback); ranged items, spins and jump attacks (slash nodes only); a measured sword reach; Windows and cross-play runs of the
+duel; per-sword balance (the damage percent and hearts are the only tuning). Ready places both Links at their spawns.
+
+`tests/test_coop_pvp.py` drives two receivers against each other on synthetic poses and the production engine (Ready, adoption of the
+other game's match, countdown, hits, status, round end, best of three, a new match, shield, rear hit, grace, invulnerability, range,
+facing, height, kit, missing native proof, window, stale pose, draw, interruption and cancel, wire bounds) with 20 mutation checks;
+`tests/test_coop_duel.py` covers the menu hand-over and the switch.
 
 ## Player bodies, swords and shields
 

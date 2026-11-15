@@ -113,4 +113,10 @@ extern int hos_oot_attack_observe;
 void hos_oot_hits_attack(Ctx *c, uint64_t sensor, uint64_t record);
 void hos_oot_hits_attack_id(Ctx *c, uint64_t record);
 void hos_oot_hits_attack_off(Ctx *c, uint64_t sensor, unsigned layer);
+/* The PvP receiver's native sword power (docs/coop.md, "Native duel"): on with the test switch only. owner names the actors (Link and his
+   held sword, by native number) whose attack setups are read; power is the last such reading: native power times multiplier in
+   quarter hearts, its owner and receiver-clock time. Nothing is read from a packet. */
+void hos_oot_hits_pvp(int on);
+void hos_oot_hits_pvp_owner(uint32_t link, uint32_t sword);
+int hos_oot_hits_pvp_power(uint32_t *units, uint32_t *owner, uint64_t *at_ms);
 #endif

@@ -1,0 +1,445 @@
+/* (longshot) The native duel adapter, for the supported build e0f3ccfa. See oot_coop_pvp.h and docs/coop.md ("Native duel").
+
+   Every decision is this game's own: the game-free observer (coop_pvp.c) is handed, once per update of Link, this game's Link
+   (place, facing), the remote body as shown, and four native readings of this game's own Link that no packet can supply:
+   the shield's guard-front bit, the two invulnerability counts of the life component, the sword's own attack power (read
+   from the native attack setups of Link and his held sword), and the equipped sword. The only thing written into the game is a
+   placement of Link at his own arena spawn (the Go-to-friend controller call, position only). No health, item, flag or
+   save is written, so there is no native death and the temporary copy keeps what it had.
+
+   Link's update runs on a guest worker, one at a time (the caller holds the cheats lock). The session thread only queues the
+   other game's control messages (coop_pvp_push); a message is handled on the next update, so a hitch cannot age the
+   engine's context out from under it.
+
+   The game's routines read here (this build's addresses):
+   - the life component: actor+0x270 -> +0x2b8 (f_80853e00); +7280 and +7224 are the invulnerability registration counts
+     (f_82a52460, QueryIsInvincibleAny): either above 0 is invulnerable.
+   - the guard-front query (f_82a0c530): the equipment component actor+0x270 -> +472 (f_82c3f780); f_80813ea0(eq+32) says the
+     slot is usable; f_809575f0(eq+32, 0, 1) gives the equipped actor; its player component actor+0x270 -> +856 (f_8084acc0)
+     has the guard-front flag in bit 4 of the byte at +50.
+   Switches (environment only): HOS_COOP_PVP_NATIVE=1; HOS_COOP_PVP_TUNE="reach_child=..,cone=.." (coop_pvp.h);
+   HOS_COOP_PVP_TRACE=1 logs Link, the remote body and the native readings twice a second. */
+#include "coop_net.h"
+#include <windows.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "hos.h"
+#include "coop.h"
+#include "coop_chat.h"
+#include "coop_duel_menu.h"
+#include "coop_profile.h"
+#include "coop_pvp.h"
+#include "oot_coop.h"
+#include "oot_coop_hits.h"
+#include "oot_coop_pvp.h"
+#include "oot_coop_warp.h"
+#include "../gpu/vk/vk_api.h"
+#ifndef LONGSHOT_ENV_H
+#include "../gpu/vk/compat/longshot_env.h"
+#endif
+
+int rx_option(int id, int otherwise);
+int hos_oot_is_player(Ctx *c, uint64_t component);
+int hos_oot_current_map(char *out, size_t cap);
+
+#define PVP_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"
+#define FN_EQUIP_USABLE 0x80813ea0ULL   /* (equipment+32): the slot can hold equipment */
+#define FN_EQUIP_GET 0x809575f0ULL      /* (equipment+32, 0, 1): the equipped actor of the guard slot */
+enum {
+    A_ID = 0x18, A_STATE = 0x2c, A_FILE = 0x260, A_PARTS = 0x270, A_POS = 0x31c, A_ROT = 0x328, A_SIZE = 0x400,
+    PARTS_EQUIP_USER = 0x200, PARTS_EQUIPMENT = 472, PARTS_PLAYER = 856, PARTS_LIFE = 0x2b8,
+    LIFE_INVULNERABLE_A = 7280, LIFE_INVULNERABLE_B = 7224, PLAYER_GUARD_BYTE = 50,
+    SLOW_MS = 250, KIT_HOLD_MS = 600, SETTLE_MS = 300, PLACE_TIMEOUT_MS = 4000, RETRY_MS = 2000, HUD_MS = 250, TRACE_MS = 500,
+    SPAWN_TOLERANCE_MM = 750,
+};
+
+static struct {
+    int enabled;                 /* the switch, read once */
+    int started, fns, known;
+    SRWLOCK lock, update;        /* lock: the match and its queues (session thread and Link's update); update: one update at a time */
+    CoopPvp pvp;                 /* under lock */
+    CoopPvpTune tune;
+    int trace;
+    int want_ready, want_cancel; /* from the menu or the live file, atomics */
+    int arm;                     /* 0 idle, 1 place Link, 2 wait for him to settle */
+    uint64_t arm_at, settled_at;
+    int placed;                  /* Link stands at his spawn for this match */
+    char map[COOP_POS_TEXT + 1];
+    /* slow reads, refreshed every SLOW_MS by the update */
+    uint64_t slow_at;
+    CoopView view;
+    CoopOffer offer;
+    CoopDuelTerms terms;
+    unsigned self;
+    int terms_ok, kit;
+    uint64_t kit_at, gen[3];
+    uint32_t members;
+    /* sends that were not queued yet */
+    struct { uint8_t bytes[COOP_DUEL_CONTROL_BYTES]; int member; uint64_t at; } retry[COOP_PVP_OUT];
+    unsigned retry_n;
+    uint64_t hud_at, trace_at, power_logged;
+    unsigned hud_key[8];
+    int hud_any;
+} D = {.lock = SRWLOCK_INIT, .update = SRWLOCK_INIT};
+
+int hos_oot_coop_pvp_enabled(void) {
+    static int cached = -1;
+    int v = __atomic_load_n(&cached, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        v = env_on("HOS_COOP_PVP_NATIVE");
+        __atomic_store_n(&cached, v, __ATOMIC_RELEASE);
+    }
+    return v;
+}
+
+/* ---- reading this game's own Link (every pointer checked against the guest window before it is followed) */
+static int rd_ok(uint64_t a, uint64_t n) { return a >= 0x100000 && hos_guest_range(a, n) != NULL; }
+static uint64_t rd64(Ctx *c, uint64_t a) { return rd_ok(a, 8) ? recomp_load64(c, a) : 0; }
+static uint32_t rd32(Ctx *c, uint64_t a) { return rd_ok(a, 4) ? (uint32_t)recomp_load32(c, a) : 0; }
+static float rdf(Ctx *c, uint64_t a) { const uint32_t bits = rd32(c, a); float f; memcpy(&f, &bits, 4); return f; }
+
+static const char *text_at(Ctx *c, uint64_t a, char *out, size_t cap) {
+    size_t i = 0;
+    out[0] = 0;
+    for (; i + 1 < cap && rd_ok(a + i, 1); i++) {
+        const char ch = (char)recomp_load8(c, a + i);
+        if (!ch) break;
+        if (ch < 0x20 || ch > 0x7e) return out[0] = 0, out;
+        out[i] = ch;
+    }
+    out[i] = 0;
+    return out;
+}
+
+typedef struct { uint64_t x[8]; } Call;
+/* A routine of the game, called from Link's update with the guest's registers as they were afterwards (as host/oot_coop_players.c). */
+static uint64_t game_call(Ctx *c, uint64_t fn, const Call *k) {
+    A64Fn f = a64_lookup(fn);
+    if (!f) return 0;
+    const Ctx saved = *c;
+    const uint64_t sp = (c->x[31] - 0x100) & ~0xfULL;   /* below what the hook's function holds under its stack pointer */
+    for (int i = 0; i < 8; i++) c->x[i] = k->x[i];
+    c->x[31] = sp, c->x[30] = 0;
+    f(c);
+    const uint64_t r = c->x[0];
+    *c = saved;
+    return r;
+}
+
+typedef struct {
+    float pos[3], yaw;
+    int adult, guard, invulnerable;   /* guard and invulnerable: 1, 0, or -1 when this game could not read them */
+    uint32_t link_id, sword_id;
+    char file[48];
+} Native;
+
+static int guard_read(Ctx *c, uint64_t actor) {
+    if (!D.fns) return -1;
+    const uint64_t equipment = rd64(c, rd64(c, actor + A_PARTS) + PARTS_EQUIPMENT);
+    if (!rd_ok(equipment, 0x60)) return -1;
+    const Call usable = {{equipment + 32}};
+    if (!(game_call(c, FN_EQUIP_USABLE, &usable) & 1)) return 0;
+    const Call get = {{equipment + 32, 0, 1}};
+    const uint64_t item = game_call(c, FN_EQUIP_GET, &get);
+    if (!item) return 0;
+    if (!rd_ok(item, A_SIZE)) return -1;
+    const uint64_t player = rd64(c, rd64(c, item + A_PARTS) + PARTS_PLAYER);
+    if (!rd_ok(player, PLAYER_GUARD_BYTE + 1)) return -1;
+    return (recomp_load8(c, player + PLAYER_GUARD_BYTE) >> 4) & 1;
+}
+
+static int invulnerable_read(Ctx *c, uint64_t actor) {
+    const uint64_t life = rd64(c, rd64(c, actor + A_PARTS) + PARTS_LIFE);
+    if (!rd_ok(life, LIFE_INVULNERABLE_A + 4) || !hos_oot_is_player(c, life)) return -1;
+    return (int32_t)rd32(c, life + LIFE_INVULNERABLE_A) > 0 || (int32_t)rd32(c, life + LIFE_INVULNERABLE_B) > 0;
+}
+
+/* The held sword's actor number: the slot 0 link of the equipment user, as the body adapter reads it (generation-checked). */
+static uint32_t sword_read(Ctx *c, uint64_t actor) {
+    const uint64_t user = rd64(c, rd64(c, actor + A_PARTS) + PARTS_EQUIP_USER);
+    if (!rd_ok(user, 0x13c4) || rd64(c, user + 0x18) != actor) return 0;
+    const uint64_t link = user + 0x20, holder = rd64(c, link + 8);
+    const uint32_t generation = rd32(c, link + 16);
+    if (!holder || generation == UINT32_MAX || !rd_ok(holder, 0x50) || rd32(c, holder + 0x48) != generation) return 0;
+    const uint64_t sword = rd64(c, holder + 0x40);
+    if (!rd_ok(sword, A_SIZE)) return 0;
+    const unsigned state = rd32(c, sword + A_STATE);
+    return state >= 3 && state <= 6 ? rd32(c, sword + A_ID) : 0;
+}
+
+static int native_read(Ctx *c, uint64_t actor, Native *n) {
+    memset(n, 0, sizeof *n);
+    if (!rd_ok(actor, A_SIZE)) return 0;
+    float rot[9];
+    for (unsigned i = 0; i < 3; i++) n->pos[i] = rdf(c, actor + A_POS + 4 * i);
+    for (unsigned i = 0; i < 9; i++) rot[i] = rdf(c, actor + A_ROT + 4 * i);
+    n->yaw = atan2f(rot[2], rot[8]);
+    if (!isfinite(n->pos[0]) || !isfinite(n->pos[1]) || !isfinite(n->pos[2]) || !isfinite(n->yaw)) return 0;
+    text_at(c, rd64(c, actor + A_FILE), n->file, sizeof n->file);
+    if (!strcmp(n->file, "Player_Adult")) n->adult = 1;
+    else if (strcmp(n->file, "Player_Child")) return 0;
+    n->link_id = rd32(c, actor + A_ID);
+    n->guard = guard_read(c, actor);
+    n->invulnerable = invulnerable_read(c, actor);
+    n->sword_id = sword_read(c, actor);
+    return n->link_id != 0;
+}
+
+/* ---- the other game's control messages */
+static void on_control(int from, uint64_t session, uint64_t event, const uint8_t *bytes, size_t n, void *user) {
+    (void)event, (void)user;
+    if (!hos_oot_coop_pvp_enabled() || !coop_member_present(from)) return;
+    AcquireSRWLockExclusive(&D.lock);
+    coop_pvp_push(&D.pvp, from, session, bytes, n);
+    ReleaseSRWLockExclusive(&D.lock);
+}
+
+static void start(Ctx *c) {
+    (void)c;
+    D.started = 1;
+    D.known = !strcmp(hos_main_build_id, PVP_BUILD);
+    D.fns = D.known && a64_lookup(FN_EQUIP_USABLE) && a64_lookup(FN_EQUIP_GET);
+    D.trace = env_on("HOS_COOP_PVP_TRACE");
+    coop_pvp_tune_default(&D.tune);
+    const char *tune = getenv("HOS_COOP_PVP_TUNE");
+    if (tune && *tune) {
+        if (coop_pvp_tune_parse(&D.tune, tune)) hos_log("coop: duel: tuning from HOS_COOP_PVP_TUNE: %s", tune);
+        else hos_log("coop: duel: HOS_COOP_PVP_TUNE refused (unknown key, empty item or out of range); the default numbers stay");
+    }
+    hos_log("coop: duel: native duel switch on; reach %.2f/%.2f m, cone %.0f deg, height %.2f m, shield arc %.0f deg, swing window frames %.0f..%.0f%s",
+            (double)D.tune.reach[0], (double)D.tune.reach[1], (double)D.tune.cone_deg, (double)D.tune.height, (double)D.tune.shield_deg,
+            (double)D.tune.window_lo, (double)D.tune.window_hi, D.known ? "" : "; this game build is not the supported one: no duel");
+    coop_pvp_init(&D.pvp, &D.tune);
+    if (!D.known) return;
+    hos_oot_hits_pvp(1);
+    if (!coop_on_event(COOP_K_COMBAT_CONTROL, on_control, NULL)) {
+        hos_log("coop: duel: cannot register the duel message handler; no duel");
+        D.known = 0;
+    }
+    if (!D.fns) hos_log("coop: duel: the game's shield query routines are missing from this build: no duel");
+}
+
+int hos_oot_coop_pvp_request(void) {
+    if (!hos_oot_coop_pvp_enabled()) return 0;
+    __atomic_store_n(&D.want_ready, 1, __ATOMIC_RELEASE);
+    hos_log("coop: duel: Ready accepted for the next update of Link");
+    return 1;
+}
+
+void hos_oot_coop_pvp_cancel(void) {
+    if (hos_oot_coop_pvp_enabled()) __atomic_store_n(&D.want_cancel, 1, __ATOMIC_RELEASE);
+}
+
+int hos_oot_coop_pvp_hud(char *out, size_t cap) {
+    if (!out || !cap || !hos_oot_coop_pvp_enabled() || !TryAcquireSRWLockExclusive(&D.lock)) return 0;
+    const int has = D.pvp.has;
+    if (has) coop_pvp_hud(&D.pvp, out, cap);
+    ReleaseSRWLockExclusive(&D.lock);
+    return has;
+}
+
+/* ---- the slow reads: the room, the kit, the generations and the signed terms (every SLOW_MS, not every frame) */
+static void refresh(uint64_t now) {
+    D.slow_at = now;
+    coop_view_get(&D.view);
+    memset(&D.offer, 0, sizeof D.offer);
+    hos_oot_coop_offer(&D.offer);
+    CoopRules rules;
+    uint32_t members = 0;
+    D.members = hos_oot_coop_presentation(&rules, &members) && rules.epoch == D.offer.rules.epoch ? members : 0;
+    if (hos_oot_coop_kit_ready(D.offer.token, D.offer.rules.epoch)) D.kit = 1, D.kit_at = now;
+    else if (now - D.kit_at >= KIT_HOLD_MS) D.kit = 0;
+    if (!hos_oot_coop_duel_generations(&D.gen[0], &D.gen[1], &D.gen[2])) D.gen[2] = 0;
+    CoopDuelTerms terms;
+    unsigned self = 0;
+    const int ok = hos_coop_duel_native_terms(&terms, &self);
+    if (ok && (!D.terms_ok || memcmp(terms.digest, D.terms.digest, 32))) {
+        AcquireSRWLockExclusive(&D.lock);
+        D.terms = terms, D.self = self, D.terms_ok = 1;
+        coop_pvp_prepare(&D.pvp, &terms);
+        ReleaseSRWLockExclusive(&D.lock);
+        hos_log("coop: duel: the room's duel terms are ready (each match's id derives from the signed rules epoch)");
+    } else if (!ok) {
+        D.terms_ok = 0;
+    } else {
+        D.self = self;
+    }
+}
+
+static void send_out(CoopPvpMsg *m, unsigned n, int member, uint64_t now) {
+    for (unsigned i = 0; i < n; i++) {
+        if (coop_send_event(member, COOP_K_COMBAT_CONTROL, m[i].bytes, sizeof m[i].bytes) == COOP_EVENT_QUEUED) continue;
+        if (D.retry_n < COOP_PVP_OUT) {
+            memcpy(D.retry[D.retry_n].bytes, m[i].bytes, sizeof m[i].bytes);
+            D.retry[D.retry_n].member = member, D.retry[D.retry_n].at = now;
+            D.retry_n++;
+        } else hos_log("coop: duel: a control message to member %d was lost (the event queue is full)", member);
+    }
+}
+
+static void retry_sends(uint64_t now) {
+    unsigned keep = 0;
+    for (unsigned i = 0; i < D.retry_n; i++) {
+        if (coop_send_event(D.retry[i].member, COOP_K_COMBAT_CONTROL, D.retry[i].bytes, COOP_DUEL_CONTROL_BYTES) == COOP_EVENT_QUEUED) continue;
+        if (now - D.retry[i].at >= RETRY_MS) { hos_log("coop: duel: a control message to member %d could not be queued in 2 s", D.retry[i].member); continue; }
+        if (keep != i) D.retry[keep] = D.retry[i];
+        keep++;
+    }
+    D.retry_n = keep;
+}
+
+static void hud(uint64_t now) {
+    if (!TryAcquireSRWLockExclusive(&D.lock)) return;
+    const CoopDuel *d = &D.pvp.duel;
+    const unsigned key[8] = {D.pvp.has ? d->state : 99u, d->round, d->score[0], d->score[1], d->hp[0], d->hp[1], d->ready[0], d->ready[1]};
+    char text[160] = "";
+    const int changed = D.pvp.has && (!D.hud_any || memcmp(key, D.hud_key, sizeof key)) && now - D.hud_at >= HUD_MS;
+    if (changed) coop_pvp_hud(&D.pvp, text, sizeof text), memcpy(D.hud_key, key, sizeof key), D.hud_any = 1, D.hud_at = now;
+    ReleaseSRWLockExclusive(&D.lock);
+    if (changed) hos_coop_chat_note("Duel", text);
+}
+
+void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components) {
+    if (!hos_oot_coop_pvp_enabled()) return;
+    if (!TryAcquireSRWLockExclusive(&D.update)) return;
+    if (!D.started) start(c);
+    if (!D.known) { ReleaseSRWLockExclusive(&D.update); return; }
+    const uint64_t now = coop_now_ms();
+    if (!D.slow_at || now - D.slow_at >= SLOW_MS) refresh(now);
+    AcquireSRWLockExclusive(&D.lock);
+    const int busy = D.pvp.has || D.pvp.in_n || __atomic_load_n(&D.want_ready, __ATOMIC_ACQUIRE) || D.arm;
+    ReleaseSRWLockExclusive(&D.lock);
+    if (!busy) { ReleaseSRWLockExclusive(&D.update); return; }
+
+    Native n;
+    const int read = native_read(c, actor, &n);
+    if (read) hos_oot_hits_pvp_owner(n.link_id, n.sword_id);
+    char map[COOP_POS_TEXT + 1];
+    hos_oot_current_map(map, sizeof map);
+    if (strcmp(map, D.map)) {   /* a map change: nothing is placed any more */
+        snprintf(D.map, sizeof D.map, "%s", map);
+        D.placed = 0, D.arm = 0;
+    }
+    uint32_t units = 0, owner = 0;
+    uint64_t power_at = 0;
+    const int power = hos_oot_hits_pvp_power(&units, &owner, &power_at) && read && (owner == n.link_id || owner == n.sword_id);
+    if (power && power_at != D.power_logged) {
+        D.power_logged = power_at;
+        hos_log("coop: duel: native sword power read: %u quarter hearts a hit (owner actor %u)", units, owner);
+    }
+    const int peer_id = D.terms_ok ? D.terms.member[1 - D.self] : D.pvp.has ? D.pvp.duel.terms.member[1 - D.pvp.duel.context.self] : 0;
+    CoopPos peer = {0};
+    uint64_t age = 0;
+    const int peer_ok = read && peer_id > 0 && hos_oot_coop_players_shown(peer_id, &peer, &age) && age <= D.tune.fresh_ms;
+    OotCoopWarpLocal local = {0};
+    const int local_ok = read && hos_oot_coop_warp_local(c, actor, components, &local);
+
+    /* The player's Ready: Link is placed at his spawn first, then the engine's own Ready runs with every capability proven. A Ready
+       during a running duel is refused before anything moves. */
+    int go_ready = 0;
+    if (__atomic_exchange_n(&D.want_ready, 0, __ATOMIC_ACQ_REL)) {
+        AcquireSRWLockExclusive(&D.lock);
+        const int state = D.pvp.has ? (int)D.pvp.duel.state : COOP_DUEL_OFF, waiting = D.pvp.has && D.pvp.duel.ready[D.pvp.duel.context.self];
+        ReleaseSRWLockExclusive(&D.lock);
+        if (state == COOP_DUEL_COUNTDOWN || state == COOP_DUEL_ACTIVE || state == COOP_DUEL_SETTLING || waiting)
+            hos_log("coop: duel: Ready refused: a duel is already running or this player is already ready");
+        else if (!D.terms_ok) hos_log("coop: duel: Ready refused: the room's duel terms are not available now");
+        else if (!power) hos_log("coop: duel: Ready refused: swing your sword once so the game can read its native damage");
+        else if (n.guard < 0 || n.invulnerable < 0) hos_log("coop: duel: Ready refused: the native shield or invulnerability reading is not available");
+        else if (!local_ok || local.event || local.loading || !local.safe) hos_log("coop: duel: Ready refused: Link cannot be placed now (an event, a load or flight)");
+        else D.arm = 1, D.arm_at = now;
+    }
+    if (D.arm && D.terms_ok && local_ok && read) {
+        const float *spawn = D.terms.arena.spawn[D.self];
+        const float dx = n.pos[0] - spawn[0], dz = n.pos[2] - spawn[2], dy = n.pos[1] - spawn[1];
+        const int at_spawn = hypotf(dx, dz) * 1000.0f <= (float)SPAWN_TOLERANCE_MM && fabsf(dy) <= 1.0f;
+        if (D.arm == 1) {
+            if (!at_spawn && !hos_oot_coop_warp_place(c, components, spawn)) {
+                hos_log("coop: duel: Ready refused: the game would not place Link at the arena spawn");
+                D.arm = 0;
+            } else D.arm = 2, D.arm_at = now, D.settled_at = 0;
+        } else if (D.arm == 2) {
+            if (at_spawn && !D.settled_at) D.settled_at = now;
+            if (!at_spawn) D.settled_at = 0;
+            if (D.settled_at && now - D.settled_at >= SETTLE_MS) D.placed = 1, go_ready = 1;
+            else if (now - D.arm_at >= PLACE_TIMEOUT_MS) {
+                hos_log("coop: duel: Ready refused: Link did not settle at the arena spawn in %d ms", PLACE_TIMEOUT_MS);
+                D.arm = 0;
+            }
+        }
+    } else if (D.arm) D.arm = 0;
+
+    /* the engine's context: receiver-owned facts only */
+    CoopDuelContext ctx = {0};
+    ctx.enabled = 1, ctx.diagnostic = 1;
+    ctx.joined = D.view.state == COOP_JOINED;
+    ctx.accepted = D.offer.token != 0 && peer_id > 0 && (D.members & (1u << peer_id)) != 0;
+    ctx.temporary = coop_profile_active();
+    ctx.menu_or_chat = rx_option(HOS_OPT_CHAT_FOCUS, 0) || rx_option(1, 0);
+    ctx.playing = hos_oot_coop_playing() && local_ok && !local.event && !local.loading;
+    ctx.self = D.terms_ok ? D.self : D.pvp.duel.context.self;
+    ctx.offer = D.offer.token, ctx.epoch = D.offer.rules.epoch;
+    ctx.save_generation = D.gen[0], ctx.area_generation = D.gen[1], ctx.kit_generation = D.gen[2];
+    ctx.sampled_ms = now;
+    const CoopArena *arena = D.terms_ok ? &D.terms.arena : &D.pvp.duel.terms.arena;
+    const int arena_known = D.terms_ok || D.pvp.has;
+    ctx.capabilities = D.fns ? COOP_DUEL_CAP_BUILD : 0;
+    if (ctx.temporary) ctx.capabilities |= COOP_DUEL_CAP_COPY;
+    if (D.kit) ctx.capabilities |= COOP_DUEL_CAP_KIT;
+    if (D.placed && arena_known && read && coop_arena_contains(arena, n.pos)) ctx.capabilities |= COOP_DUEL_CAP_SPAWN;
+    if (arena_known && arena->environment == COOP_ARENA_CLEAR) ctx.capabilities |= COOP_DUEL_CAP_ENVIRONMENT;
+    if (peer_ok) ctx.capabilities |= COOP_DUEL_CAP_CONTACT;
+    if (power && units) ctx.capabilities |= COOP_DUEL_CAP_DAMAGE;
+    if (read && n.guard >= 0 && n.invulnerable >= 0) ctx.capabilities |= COOP_DUEL_CAP_SHIELD;
+
+    CoopPvpFrame f;
+    memset(&f, 0, sizeof f);
+    f.now_ms = now, f.peer_valid = peer_ok;
+    if (peer_ok) f.local.peer = peer;
+    if (read) {
+        memcpy(f.local.self_pos, n.pos, sizeof n.pos);
+        f.local.self_yaw = n.yaw, f.local.self_adult = n.adult;
+        f.local.guard = n.guard, f.local.invulnerable = n.invulnerable;
+    } else f.local.guard = f.local.invulnerable = -1;
+    f.local.native_units = power ? units : 0;
+    f.local.kit_sword = arena_known && arena->age ? COOP_SWORD_MASTER : COOP_SWORD_KOKIRI;
+    f.local.tune = D.tune;
+
+    CoopPvpMsg out[COOP_PVP_OUT];
+    char notes[COOP_PVP_NOTES][COOP_PVP_NOTE];
+    unsigned nout, nnote;
+    int peer_member = peer_id, pending_ready = 0;
+    AcquireSRWLockExclusive(&D.lock);
+    if (__atomic_exchange_n(&D.want_cancel, 0, __ATOMIC_ACQ_REL)) {
+        coop_pvp_cancel(&D.pvp, &ctx, now);
+        D.arm = 0, D.placed = 0;
+    }
+    if (go_ready) {   /* Link stands at his spawn: the Ready itself, with the spawn capability proven */
+        const int why = coop_pvp_ready(&D.pvp, &ctx, now);
+        if (why) hos_log("coop: duel: Ready refused: %s", coop_duel_reason(why, ctx.capabilities));
+        else pending_ready = 1;
+        D.arm = 0;
+    }
+    coop_pvp_frame(&D.pvp, &ctx, &f);
+    if (D.pvp.has && (D.pvp.duel.state == COOP_DUEL_FINISHED || D.pvp.duel.state == COOP_DUEL_INTERRUPTED)) D.placed = 0;
+    if (D.pvp.has && D.pvp.duel.state > COOP_DUEL_PREVIEW) peer_member = D.pvp.duel.terms.member[1 - D.pvp.duel.context.self];
+    nout = coop_pvp_take_out(&D.pvp, out, COOP_PVP_OUT);
+    nnote = coop_pvp_take_notes(&D.pvp, notes, COOP_PVP_NOTES);
+    ReleaseSRWLockExclusive(&D.lock);
+    if (pending_ready) hos_log("coop: duel: Ready sent (Link stands at his spawn; swing power %u quarter hearts)", units);
+    for (unsigned i = 0; i < nnote; i++) hos_log("%s", notes[i]);
+    if (nout && peer_member > 0) send_out(out, nout, peer_member, now);
+    if (D.retry_n) retry_sends(now);
+    hud(now);
+    if (D.trace && now - D.trace_at >= TRACE_MS) {
+        D.trace_at = now;
+        hos_log("coop: duel: trace: link %.2f %.2f %.2f yaw %.0f guard %d invulnerable %d power %u | peer %s %.2f %.2f %.2f yaw %.0f %s %.1f age %llu | caps %x state %d",
+                (double)n.pos[0], (double)n.pos[1], (double)n.pos[2], (double)n.yaw * 57.29578, n.guard, n.invulnerable, power ? units : 0,
+                peer_ok ? "shown" : "none", (double)peer.pos[0], (double)peer.pos[1], (double)peer.pos[2], (double)peer.yaw * 57.29578,
+                peer_ok && peer.nslots ? peer.slot[0].node : "-", peer_ok && peer.nslots ? (double)peer.slot[0].frame : 0.0,
+                (unsigned long long)age, ctx.capabilities, D.pvp.has ? D.pvp.duel.state : -1);
+    }
+    ReleaseSRWLockExclusive(&D.update);
+}

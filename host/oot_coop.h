@@ -46,6 +46,8 @@ int hos_oot_coop_gameplay_ticket(unsigned slot, unsigned member, CoopGameplayTic
 int hos_oot_coop_gameplay_dispatch(const CoopGameplayTicket *ticket, const void *payload, size_t size, void *game);
 /* Temporary-kit readback, never a duel permission. Current accepted context only. */
 int hos_oot_coop_kit_ready(uint32_t offer, uint32_t epoch);
+/* Generation counters for the native duel adapter (host/oot_coop_pvp.c): save load, area scene, verified kit. */
+int hos_oot_coop_duel_generations(uint64_t *save, uint64_t *area, uint64_t *kit);
 int hos_oot_coop_kit_token(char *out, size_t cap);
 int hos_oot_coop_kit_accept(const char *stamp, uint32_t token);
 int oot_coop_kit_step(Ctx *c, OotCoopKitRun *run, const OotCoopKitWork *work);
@@ -68,6 +70,8 @@ void hos_oot_coop_players_start(void);
 void hos_oot_coop_players_update(Ctx *c, uint64_t actor);
 void hos_oot_coop_players_tick(int loaded, int open);
 int hos_oot_coop_players_last(int id, char area[COOP_POS_TEXT + 1], uint8_t *flags, uint64_t *age_ms);
+/* The remote body as shown (interpolated, 100 ms behind) for the PvP receiver; 1 only for an accepted, current, same-map member. */
+int hos_oot_coop_players_shown(int id, CoopPos *out, uint64_t *age_ms);
 /* Copied newest pose, only for the still-current accepted presentation ticket. Freshness is returned, not assumed. */
 int hos_oot_coop_players_snapshot(int id, CoopPos *out, uint64_t *age_ms);
 int hos_oot_coop_players_mismatch(int member, uint64_t session);

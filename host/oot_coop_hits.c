@@ -140,6 +140,11 @@ int hos_oot_is_player(Ctx *c, uint64_t component);
 int hos_oot_hits_active, hos_oot_attack_observe;
 static uint64_t hit_invocation;
 static const OotCoopLifePolicy *hit_policy;
+/* The PvP receiver's own sword power (host/oot_coop_pvp.c): the last native attack setup of this game's own Link or his
+   held sword. Cached switches and plain words only: setups arrive on guest workers. */
+static int hit_trace_on;
+static uint32_t hit_pvp_owner[2], hit_pvp_units, hit_pvp_unit_owner;
+static uint64_t hit_pvp_at;
 
 enum { HIT_PENDING = 64, HIT_BATCH = 8, HIT_LIFETIME_MS = 1000, HIT_RATE = 4096, HIT_TRACE_BATCH = 256 };
 enum { NATIVE_LIFE, NATIVE_SETUP, NATIVE_RENEW, NATIVE_OFF };
@@ -177,7 +182,7 @@ static struct {
     CoopRules rules;
     uint64_t sessions[COOP_MAX_MEMBERS + 1], area, epoch, budget_at;
     char map[COOP_POS_TEXT + 1];
-    int started, known, trace, share, policy_on, playing;
+    int started, known, trace, share, policy_on, playing, pvp;
     unsigned tokens, accepted;
     uint64_t received, dropped;
     HitPending pending[HIT_PENDING];
@@ -185,7 +190,8 @@ static struct {
 
 static void hit_active_locked(void) {
     __atomic_store_n(&hos_oot_hits_active, H.known && (H.trace || H.share || H.policy_on), __ATOMIC_RELEASE);
-    __atomic_store_n(&hos_oot_attack_observe, H.known && H.trace, __ATOMIC_RELEASE);
+    __atomic_store_n(&hit_trace_on, H.known && H.trace, __ATOMIC_RELEASE);
+    __atomic_store_n(&hos_oot_attack_observe, H.known && (H.trace || H.pvp), __ATOMIC_RELEASE);
 }
 
 int hos_oot_hits_bind(const OotCoopLifePolicy *p) {
@@ -271,6 +277,7 @@ static void hit_trace_offer(HitTrace *q, HitTraceSlot *slots, unsigned capacity,
 
 static void hit_trace(const HitNative *sample) {
     if (!__atomic_load_n(&hos_oot_attack_observe, __ATOMIC_ACQUIRE)) return;
+    if (!__atomic_load_n(&hit_trace_on, __ATOMIC_ACQUIRE)) return;
     if (sample->kind == NATIVE_LIFE) {
         /* Include protected/overkill requests, not the frequent positive attempt clamped at maximum life. */
         if (sample->delta < 0 || sample->requested < sample->before || sample->after < sample->before)
@@ -350,6 +357,16 @@ void hos_oot_hits_attack(Ctx *c, uint64_t sensor, uint64_t record) {
     const uint32_t bits = (uint32_t)recomp_load32(c, record + 324);
     memcpy(&sample.multiplier, &bits, sizeof bits);
     if (!sample.primary || !sample.secondary || !isfinite(sample.multiplier) || sample.multiplier < 0) return;
+    if (__atomic_load_n(&H.pvp, __ATOMIC_RELAXED) && sample.power > 0 &&
+        (sample.owner == __atomic_load_n(&hit_pvp_owner[0], __ATOMIC_RELAXED) ||
+         sample.owner == __atomic_load_n(&hit_pvp_owner[1], __ATOMIC_RELAXED))) {
+        const float units = (float)sample.power * sample.multiplier;
+        if (isfinite(units) && units >= 0.5f && units <= 160.0f) {
+            __atomic_store_n(&hit_pvp_units, (uint32_t)(units + 0.5f), __ATOMIC_RELAXED);
+            __atomic_store_n(&hit_pvp_unit_owner, sample.owner, __ATOMIC_RELAXED);
+            __atomic_store_n(&hit_pvp_at, coop_now_ms(), __ATOMIC_RELEASE);
+        }
+    }
     sample.invocation = hos_oot_hits_begin();
     if (!sample.invocation) return;
     sample.at_ms = coop_now_ms();
@@ -472,6 +489,7 @@ static void hit_trace_report(const char *name, HitTrace *q, uint64_t now) {
 
 static void hit_trace_frame(uint64_t now) {
     if (!__atomic_load_n(&hos_oot_attack_observe, __ATOMIC_ACQUIRE)) return;
+    if (!__atomic_load_n(&hit_trace_on, __ATOMIC_ACQUIRE)) return;
     hit_trace_drain(&T.loss, T.losses, OOT_HIT_TRACE_LOSSES, 0);
     hit_trace_drain(&T.activation, T.activations, OOT_HIT_TRACE_ACTIVATIONS, 1);
     hit_trace_drain(&T.setup, T.setups, OOT_HIT_TRACE_DETAILS, 0);
@@ -557,4 +575,27 @@ void hos_oot_hits_start(void) {
     AcquireSRWLockExclusive(&H.lock); hit_active_locked(); ReleaseSRWLockExclusive(&H.lock);
     if (trace) hos_log("coop: hit: trace-v2 enabled loss-capacity %u activation-capacity %u detail-capacity %u; native observations only",
         OOT_HIT_TRACE_LOSSES, OOT_HIT_TRACE_ACTIVATIONS, OOT_HIT_TRACE_DETAILS);
+}
+
+/* The PvP receiver (host/oot_coop_pvp.c) reads this game's own sword power from the native attack setups it already observes, and
+   only from the actors it names: never from a packet. Needs the build to be the known one; works with tracing off. */
+void hos_oot_hits_pvp(int on) {
+    AcquireSRWLockExclusive(&H.lock);
+    __atomic_store_n(&H.pvp, on != 0, __ATOMIC_RELAXED);
+    hit_active_locked();
+    ReleaseSRWLockExclusive(&H.lock);
+}
+
+void hos_oot_hits_pvp_owner(uint32_t link, uint32_t sword) {
+    __atomic_store_n(&hit_pvp_owner[0], link, __ATOMIC_RELAXED);
+    __atomic_store_n(&hit_pvp_owner[1], sword, __ATOMIC_RELAXED);
+}
+
+int hos_oot_hits_pvp_power(uint32_t *units, uint32_t *owner, uint64_t *at_ms) {
+    const uint64_t at = __atomic_load_n(&hit_pvp_at, __ATOMIC_ACQUIRE);
+    if (!at) return 0;
+    if (units) *units = __atomic_load_n(&hit_pvp_units, __ATOMIC_RELAXED);
+    if (owner) *owner = __atomic_load_n(&hit_pvp_unit_owner, __ATOMIC_RELAXED);
+    if (at_ms) *at_ms = at;
+    return 1;
 }

@@ -931,6 +931,10 @@ int hos_oot_coop_kit_accept(const char *stamp, uint32_t token) {
            !strcmp(stamp, "fixture-kit") && token == sync_offer.token;
 }
 int hos_oot_coop_kit_ready(uint32_t token, uint32_t epoch) { (void)token; (void)epoch; return 0; }
+int hos_oot_coop_pvp_enabled(void) { return 0; }
+int hos_oot_coop_pvp_request(void) { return 0; }
+void hos_oot_coop_pvp_cancel(void) {}
+int hos_oot_coop_pvp_hud(char *out, size_t cap) { (void)out; (void)cap; return 0; }
 int rx_option(int id, int otherwise) { (void)id; return otherwise; }
 int hos_oot_coop_accept(uint32_t token) { accepted_token = token; return !temporary && sync_has && token == sync_offer.token; }
 int hos_oot_coop_presence_accept(uint32_t token) {

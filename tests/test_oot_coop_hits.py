@@ -143,7 +143,8 @@ static void explicit_rule(int value) {
 static void fresh(void) {
     CHECK(!locked);
     memset(&H,0,sizeof H);memset(&T,0,sizeof T);memset(memory,0,sizeof memory);
-    hit_policy=NULL;hit_invocation=0;hos_oot_hits_active=hos_oot_attack_observe=0;
+    hit_policy=NULL;hit_invocation=0;hos_oot_hits_active=hos_oot_attack_observe=0;hit_trace_on=0;
+    hit_pvp_owner[0]=hit_pvp_owner[1]=hit_pvp_units=hit_pvp_unit_owner=0;hit_pvp_at=0;
     trace_on=protect=veto=race=0;playing=classify_player=1;accepted=1u<<2;now=1000;
     damage_setting=1;
     local_logs=remote_logs=attack_logs=activation_logs=drop_logs=registrations=sends=before_calls=commit_calls=marks=0;first_token=0;message_fn=NULL;view_fn=NULL;
@@ -306,6 +307,39 @@ static void attacks(void) {
     H.trace=0;hit_active_locked();CHECK(!hos_oot_attack_observe);
     c.x[0]=record+48;f_82ec6680(&c);CHECK(T.activation.write==2);
     puts("PASS: native setup/renew/off, power inputs, ownership, finite values and off-path");
+}
+static void pvp_power(void) {
+    /* The PvP receiver's own sword power: read from the native setups of the actors it names, with tracing off and nothing recorded. */
+    const uint64_t sensor=BASE+0xb000,components=BASE+0xc000,record=BASE+0xd000;
+    uint32_t units=0,owner=0;uint64_t at=0;
+    fresh();trace_on=0;joined();
+    store64(sensor+24,OWNER);store64(OWNER+624,components);store64(components+952,sensor);
+    store64(sensor+128,record);store32(record+320,7);store32(record+324,0x40000000);
+    Ctx c={0};c.x[19]=sensor;c.x[25]=record;
+    CHECK(!hos_oot_attack_observe && !hos_oot_hits_pvp_power(&units,&owner,&at));       /* off: the hook is not even called */
+    hos_oot_hits_pvp(1);CHECK(hos_oot_attack_observe && !hit_trace_on);
+    f_82ec53d0(&c);CHECK(!hos_oot_hits_pvp_power(&units,&owner,&at));                     /* no actor named yet: nothing is read */
+    store32(record+400,0);store32(record+408,0);
+    hos_oot_hits_pvp_owner(43,44);f_82ec53d0(&c);CHECK(!hos_oot_hits_pvp_power(&units,&owner,&at));   /* another actor's swing */
+    store32(record+400,0);store32(record+408,0);
+    hos_oot_hits_pvp_owner(42,0);f_82ec53d0(&c);
+    CHECK(hos_oot_hits_pvp_power(&units,&owner,&at) && units==14 && owner==42 && at==now);   /* 7 times 2.0 */
+    CHECK(!T.activation.write && !T.setup.write && !T.loss.write && !attack_logs && !activation_logs);   /* tracing stayed off */
+    store32(record+400,0);store32(record+408,0);store32(record+320,3);store32(record+324,0x3f000000);   /* 3 times 0.5 rounds to 2 */
+    f_82ec53d0(&c);CHECK(hos_oot_hits_pvp_power(&units,&owner,&at) && units==2);
+    store32(record+400,0);store32(record+408,0);store32(record+320,0);f_82ec53d0(&c);units=0;CHECK(hos_oot_hits_pvp_power(&units,&owner,&at) && units==2);   /* no power: the reading stays */
+    store32(record+400,0);store32(record+408,0);store32(record+320,1000);store32(record+324,0x3f800000);f_82ec53d0(&c);
+    CHECK(hos_oot_hits_pvp_power(&units,&owner,&at) && units==2);                          /* more than a heart-scale ceiling: refused, not clamped */
+    store32(record+400,0);store32(record+408,0);store32(record+320,5);store32(record+324,0x7fc00000);f_82ec53d0(&c);
+    units=0;CHECK(hos_oot_hits_pvp_power(&units,&owner,&at) && units==2);                  /* a non-finite multiplier */
+    hos_oot_hits_pvp_owner(0,42);store32(record+400,0);store32(record+408,0);store32(record+320,6);store32(record+324,0x3f800000);
+    f_82ec53d0(&c);CHECK(hos_oot_hits_pvp_power(&units,&owner,&at) && units==6 && owner==42);   /* the held sword's number counts too */
+    hos_oot_hits_pvp(0);CHECK(!hos_oot_attack_observe);
+    store32(record+400,0);store32(record+408,0);store32(record+320,9);f_82ec53d0(&c);units=0;CHECK(hos_oot_hits_pvp_power(&units,&owner,&at) && units==6);
+    H.trace=1;hit_active_locked();hos_oot_hits_pvp(1);CHECK(hit_trace_on);
+    store32(record+400,0);store32(record+408,0);store32(record+320,4);store32(record+324,0x3f800000);f_82ec53d0(&c);   /* with tracing on, both work */
+    units=0;CHECK(hos_oot_hits_pvp_power(&units,&owner,&at) && units==4 && T.activation.write==1);
+    puts("PASS: the PvP receiver reads its own sword's native power, only from the actors it names, with tracing off and recording nothing");
 }
 static void trace_start(void) {fresh();trace_on=1;hos_oot_hits_start();frame();}
 static void drain_all(void) {
@@ -526,7 +560,7 @@ static void caller_claims(void) {
 }
 #include "replayed_trace.c"
 int main(void) {
-    caller_claims();wire();native();permissions();receive();capacity();attacks();
+    caller_claims();wire();native();permissions();receive();capacity();attacks();pvp_power();
     trace_volume();trace_bounds();trace_pending_off();trace_concurrent();replayed_trace();
     CHECK(!locked);if(failed)return 1;
     puts("PASS: committed/pre-clamp life, protection, consent, EVENT, replay and complete bounded trace-v2 records");return 0;
@@ -544,7 +578,7 @@ def load_patch(path):
 
 MUTATIONS = ("cas", "pre-clamp", "attack", "owner", "build", "off",
              "loss-isolation", "activation-capacity", "silent-overflow", "offered-count",
-             "protected-request", "trace-off", "timestamp")
+             "protected-request", "trace-off", "timestamp", "pvp-owner", "pvp-ceiling", "pvp-trace-gate")
 
 
 def replay_source(paths):
@@ -612,14 +646,20 @@ def main():
         "offered-count": ("if (!hit_trace_increment(&q->offered, q)) return;", "if (0) return;"),
         "protected-request": ("sample->delta < 0 || sample->requested < sample->before || sample->after < sample->before",
                               "sample->after < sample->before"),
-        "trace-off": ("if (!__atomic_load_n(&hos_oot_attack_observe, __ATOMIC_ACQUIRE)) return;", "if (0) return;"),
+        "trace-off": [("if (!__atomic_load_n(&hos_oot_attack_observe, __ATOMIC_ACQUIRE)) return;", "if (0) return;"),
+                      ("if (!__atomic_load_n(&hit_trace_on, __ATOMIC_ACQUIRE)) return;", "")],
         "timestamp": (".at_ms = now, .owner = owner", ".at_ms = 0, .owner = owner"),
+        "pvp-owner": ("(sample.owner == __atomic_load_n(&hit_pvp_owner[0], __ATOMIC_RELAXED) ||", "(1 ||"),
+        "pvp-ceiling": ("units >= 0.5f && units <= 160.0f", "units >= 0.5f"),
+        "pvp-trace-gate": ("__atomic_store_n(&hit_trace_on, H.known && H.trace, __ATOMIC_RELEASE);",
+                           "__atomic_store_n(&hit_trace_on, H.known && (H.trace || H.pvp), __ATOMIC_RELEASE);"),
     }
     if args.mutation:
-        old, new = mutations[args.mutation]
-        if old not in source:
-            raise SystemExit("mutation anchor missing")
-        source = source.replace(old, new)
+        pairs = mutations[args.mutation]
+        for old, new in (pairs if isinstance(pairs, list) else [pairs]):
+            if old not in source:
+                raise SystemExit("mutation anchor missing")
+            source = source.replace(old, new)
     # This is a synthetic function, not lifted game code. The exact CAS is the repository's existing patch anchor.
     native = '#include "a64.h"\n' + patch.LIFE_HEAD
     for path in range(2):

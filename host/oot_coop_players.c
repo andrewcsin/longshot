@@ -1286,6 +1286,21 @@ int hos_oot_coop_players_snapshot(int id, CoopPos *out, uint64_t *age_ms) {
     return has && hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_BODIES, (unsigned)id, &after) && same_ticket(&ticket, &after);
 }
 
+/* The remote body as this game shows it (100 ms behind the newest pose, interpolated), for the PvP receiver: only while the player
+   accepted the member, the member's pose is current and in this game's map. age_ms: how old its newest pose is. */
+int hos_oot_coop_players_shown(int id, CoopPos *out, uint64_t *age_ms) {
+    CoopPos newest;
+    uint64_t age = 0;
+    if (!out || !hos_oot_coop_players_snapshot(id, &newest, &age)) return 0;
+    const uint64_t now = coop_now_ms();
+    if (!TryAcquireSRWLockExclusive(&P.lock)) return 0;
+    const int shown = coop_players_show(&P.store, id, 1u << id, P.last_me.area, now, out);
+    ReleaseSRWLockExclusive(&P.lock);
+    if (shown != COOP_PLAYER_SHOWN) return 0;
+    if (age_ms) *age_ms = age;
+    return 1;
+}
+
 int hos_coop_overlay_snapshot(MkwVkCoopOverlay *out, int labels) {
     out->nmarks = 0;
     if (labels < 1 || labels > 2 || !hos_oot_coop_playing() || !hos_oot_coop_presence()) return 0;

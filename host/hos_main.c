@@ -1908,6 +1908,8 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
     void hos_oot_state_tap(uint64_t actor);   /* the control bridge's copied snapshot and per-connection samples */
     hos_oot_state_tap(actor);
     hos_oot_coop_warp_update(c, actor, components);   /* same game-thread serialization as debug travel */
+    void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components);   /* host/oot_coop_pvp.c: the native duel (off: one read) */
+    hos_oot_coop_pvp_update(c, actor, components);
     ReleaseSRWLockExclusive(&cheats_lock);
 #else
     (void)c;

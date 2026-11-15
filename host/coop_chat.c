@@ -241,6 +241,19 @@ static int version_live(const CoopChat *s, uint64_t now) {
     }
     return 0;
 }
+/* A host-authored line of this player's own feed (the native duel's display: state and hearts). It is the player's own game
+   speaking, never another member's text, and is shown as a line of the feed under the label "Duel". */
+void coop_chat_note(CoopChat *s, const char *label, const char *text, uint64_t now) {
+    if (!s->enabled || s->self < 1 || s->self > COOP_MAX_MEMBERS || !s->peer[s->self].session) return;
+    CoopChatLine *l = &s->history[s->next];
+    memset(l, 0, sizeof *l);
+    l->at = now, l->session = s->peer[s->self].session;
+    l->line.kind = HOS_COOP_FEED_CHAT, l->line.member = (uint8_t)s->self;
+    snprintf(l->line.name, sizeof l->line.name, "%s", label ? label : "Duel");
+    snprintf(l->line.text, sizeof l->line.text, "%s", text ? text : "");
+    s->next = (s->next + 1) % COOP_CHAT_HISTORY;
+    if (s->count < COOP_CHAT_HISTORY) s->count++;
+}
 int coop_chat_snapshot(const CoopChat *s, MkwVkCoopFeed *out, uint64_t now, int safe) {
     memset(out, 0, sizeof *out);
     out->generation = s->generation;

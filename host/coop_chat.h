@@ -31,6 +31,7 @@ int coop_chat_receive(CoopChat *s, int from, uint64_t session, const uint8_t *pa
 int coop_chat_mute(CoopChat *s, unsigned member);
 int coop_chat_notices(CoopChat *s, unsigned mode);
 void coop_chat_shared(CoopChat *s, int member, uint64_t session, int category, uint32_t hash, uint32_t value, uint64_t now);
+void coop_chat_note(CoopChat *s, const char *label, const char *text, uint64_t now);
 int coop_chat_snapshot(const CoopChat *s, MkwVkCoopFeed *out, uint64_t now, int safe);
 const char *coop_chat_item_label(uint32_t hash);
 
@@ -40,4 +41,5 @@ void hos_coop_chat_room(const CoopView *v, const CoopOffer *offer, uint32_t acce
 void hos_coop_chat_shared(int member, uint64_t session, int category, uint32_t hash, uint32_t value, void *user);
 void hos_coop_chat_scene(int safe);
 int hos_coop_feed(MkwVkCoopFeed *out);
+void hos_coop_chat_note(const char *label, const char *text);
 int hos_coop_chat_command(int command, const char *text, uint32_t number);

@@ -1,0 +1,102 @@
+"""The native duel adapter (host/oot_coop_pvp.c) on a fake guest memory and the production duel engine/observer, without the game.
+
+The fixture (tests/oot_coop_pvp_test.c) includes the production file from its first constant to its end, so the adapter's real code
+runs: switch off and unsupported build do nothing, the native readings (guard-front bit, invulnerability counts, held sword) from
+made-up memory, every refusal before Link moves, Ready placing Link at his spawn and waiting for him, the duel against a simulated
+peer game over a lossless wire, a native shield block, interruptions, a cancel, retried sends. The adapter has no guest store, so a
+native write would not link.
+
+--mutations runs deliberately broken disposable copies, each of which must fail a behavioral assertion (a compile error is not a catch).
+"""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+RUN_ALL_ARGS = ["--cc", "gcc"]
+ROOT = Path(__file__).resolve().parents[1]
+MARKER = '#define PVP_BUILD "'
+WARP_STRUCT = """typedef struct {
+    char map[80];
+    float pos[3];
+    int event, loading, child, safe, travelling;
+} OotCoopWarpLocal;"""
+MUTATIONS = {
+    "guard-bit": ("(recomp_load8(c, player + PLAYER_GUARD_BYTE) >> 4) & 1", "(recomp_load8(c, player + PLAYER_GUARD_BYTE) >> 3) & 1"),
+    "guard-unknown": ("if (!rd_ok(player, PLAYER_GUARD_BYTE + 1)) return -1;", "if (!rd_ok(player, PLAYER_GUARD_BYTE + 1)) return 0;"),
+    "invulnerable-b": ("|| (int32_t)rd32(c, life + LIFE_INVULNERABLE_B) > 0;", ";"),
+    "invulnerable-sign": ("return (int32_t)rd32(c, life + LIFE_INVULNERABLE_A) > 0 ||", "return rd32(c, life + LIFE_INVULNERABLE_A) > 0 ||"),
+    "life-is-player": ("if (!rd_ok(life, LIFE_INVULNERABLE_A + 4) || !hos_oot_is_player(c, life)) return -1;",
+                       "if (!rd_ok(life, LIFE_INVULNERABLE_A + 4)) return -1;"),
+    "sword-generation": ("rd32(c, holder + 0x48) != generation) return 0;", "0) return 0;"),
+    "placement": ("if (!at_spawn && !hos_oot_coop_warp_place(c, components, spawn)) {", "if (0) {"),
+    "settle": ("if (D.settled_at && now - D.settled_at >= SETTLE_MS) D.placed = 1, go_ready = 1;", "if (D.settled_at) D.placed = 1, go_ready = 1;"),
+    "ready-running": ("state == COOP_DUEL_COUNTDOWN || state == COOP_DUEL_ACTIVE || state == COOP_DUEL_SETTLING || waiting)", "0)"),
+    "power-owner": ("&& (owner == n.link_id || owner == n.sword_id);", ";"),
+    "power-known": ("else if (!power) hos_log(\"coop: duel: Ready refused: swing your sword once", "else if (0) hos_log(\"coop: duel: Ready refused: swing your sword once"),
+    "native-unknown": ("else if (n.guard < 0 || n.invulnerable < 0) hos_log(", "else if (0) hos_log("),
+    "unsafe-link": ("else if (!local_ok || local.event || local.loading || !local.safe) hos_log(", "else if (!local_ok) hos_log("),
+    "arena-bound": ("if (D.placed && arena_known && read && coop_arena_contains(arena, n.pos)) ctx.capabilities |= COOP_DUEL_CAP_SPAWN;",
+                    "if (D.placed && arena_known && read) ctx.capabilities |= COOP_DUEL_CAP_SPAWN;"),
+    "contact-cap": ("if (peer_ok) ctx.capabilities |= COOP_DUEL_CAP_CONTACT;", "ctx.capabilities |= COOP_DUEL_CAP_CONTACT;"),
+    "off-gate": ("if (!hos_oot_coop_pvp_enabled()) return;\n    if (!TryAcquireSRWLockExclusive(&D.update)) return;", "if (!TryAcquireSRWLockExclusive(&D.update)) return;"),
+    "build-gate": ("D.known = !strcmp(hos_main_build_id, PVP_BUILD);", "D.known = 1;"),
+    "cancel": ("coop_pvp_cancel(&D.pvp, &ctx, now);", "(void)ctx;"),
+    "retry": ("if (D.retry_n) retry_sends(now);", "(void)retry_sends;"),
+    "message-gate": ("if (!hos_oot_coop_pvp_enabled() || !coop_member_present(from)) return;", "if (!hos_oot_coop_pvp_enabled()) return;"),
+}
+
+
+def run(cc, temp, mutation=None):
+    text = (ROOT / "host/oot_coop_pvp.c").read_text(encoding="utf-8")
+    assert text.count(MARKER) == 1, "the production marker moved"
+    assert "recomp_store" not in text, "the adapter must not write guest memory"
+    warp = (ROOT / "host/oot_coop_warp.h").read_text(encoding="utf-8")
+    assert WARP_STRUCT in warp, "oot_coop_warp.h's local struct changed: update the fixture's copy"
+    body = text[text.index(MARKER):]
+    if mutation:
+        old, new = MUTATIONS[mutation]
+        assert body.count(old) == 1, (mutation, "mutation anchor changed")
+        body = body.replace(old, new)
+    path = temp / "oot_coop_pvp_body.c"
+    path.write_text(body, encoding="utf-8")
+    exe = temp / "oot_coop_pvp_test.exe"
+    host = ROOT / "host"
+    command = [cc, "-std=gnu11", "-D_CRT_SECURE_NO_WARNINGS", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+               "-Wno-unused-function", "-I" + str(host), '-DOOT_COOP_PVP_BODY="%s"' % path.as_posix(), str(ROOT / "tests/oot_coop_pvp_test.c"),
+               str(host / "coop_pvp.c"), str(host / "coop_duel.c"), str(host / "coop_arena.c"), str(host / "coop_state.c"), str(host / "coop_proto.c"),
+               str(ROOT / "third_party/monocypher/monocypher.c"), "-lm", "-o", str(exe)]
+    if os.name != "nt":
+        command[1:1] = ["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-fno-omit-frame-pointer"]
+    print("COMMAND:", " ".join(command), flush=True)
+    subprocess.run(command, check=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_COOP")}
+    outputs = []
+    for mode in ("off", "on"):
+        result = subprocess.run([str(exe), mode], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        print(result.stdout, end="", flush=True)
+        outputs.append(result)
+    failed = any(r.returncode for r in outputs)
+    if mutation:
+        assert failed and any("FAIL line" in r.stdout for r in outputs), (mutation, [r.returncode for r in outputs])
+        print("PASS: deliberately broken", mutation, "caught behaviorally", flush=True)
+    else:
+        assert not failed, [r.returncode for r in outputs]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cc", default=os.environ.get("CC", "gcc"))
+    parser.add_argument("--mutations", action="store_true")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="longshot-pvp-adapter-") as name:
+        temp = Path(name)
+        run(args.cc, temp)
+        if args.mutations:
+            for mutation in MUTATIONS:
+                run(args.cc, temp, mutation)
+
+
+if __name__ == "__main__":
+    main()

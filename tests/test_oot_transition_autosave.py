@@ -47,7 +47,8 @@ int main(void) {
     for (autosave = 0; autosave <= 1; ++autosave) {
         check(wrapper, 0x80bc7710ULL, 6, 0, !autosave);
         check(wrapper, 0x80bc7864ULL, 2, 0, !autosave);
-        check(wrapper, 0x832a9764ULL, 1, 0, 0);
+        check(wrapper, 0x832a9764ULL, 1, 0, !autosave);
+        check(wrapper, 0x80bc7864ULL, 1, 0, 0);
         check(wrapper, 0x80bc7864ULL, 6, 0, 0);
         check(wrapper, 0x80bc7710ULL, 2, 0, 0);
         check(wrapper, 0x80bc7864ULL, 2, 1, 0);
@@ -72,7 +73,7 @@ def main():
         source.write_text(option + "\n" + FIXTURE.replace("// HOOK", hook), encoding="utf-8")
         subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(source), "-o", str(binary)], check=True)
         subprocess.run([str(binary)], check=True)
-    print("PASS: both transition requests respect the toggle and unrelated requests pass through")
+    print("PASS: all known transition requests respect the toggle and unrelated requests pass through")
 
 
 if __name__ == "__main__":

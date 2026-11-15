@@ -563,9 +563,10 @@ int hos_oot_trace_save(Ctx *c) {
     if (env_on("HOS_OOT_TRACE_SAVES")) hos_log("save trace: reason=%u mode=%u caller=%#llx request_site=%#llx", (unsigned)c->x[1], (unsigned)c->x[2],
             (unsigned long long)caller, (unsigned long long)(parent ? parent : caller));
     const unsigned reason = (uint32_t)c->x[1];
-    /* The arrival also queues a reason-2 request through the same wrapper. */
+    /* A crossing can queue both arrival requests in addition to the transition request. */
     const int transition = (parent == 0x80bc7710ULL && reason == 6) ||
-        (parent == 0x80bc7864ULL && reason == 2);
+        (parent == 0x80bc7864ULL && reason == 2) ||
+        (parent == 0x832a9764ULL && reason == 1);
     if (caller == 0x80bc7764ULL && transition &&
         (uint32_t)c->x[2] == 0 && !rx_option(HOS_OPT_TRANSITION_AUTOSAVE, 1)) {
         if (env_on("HOS_OOT_TRACE_SAVES")) hos_log("save trace: transition autosave suppressed");

@@ -4128,8 +4128,6 @@ void draw_debug_warning(ui::Ctx& c) {
     }
 }
 
-}
-
 void draw_ask(ui::Ctx& c) {
     const float s = c.s, W = 560 * s, H = 232 * s;
     const ImVec2 p((c.w - W) * 0.5f, (c.h - H) * 0.5f), q = p + ImVec2(W, H);

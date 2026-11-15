@@ -288,6 +288,24 @@ def patch_menu_tick(source):
         '#include "a64.h"\n', '#include "a64.h"\nextern void hos_oot_menu_tick(Ctx *c, uint64_t screen);\n', 1)
 
 
+def patch_hud_screen(source):
+    """Scope the shared map projection to f_802f1380's update; all early returns and tail calls still restore it."""
+    start = source.find(MENU_TICK_HEAD)
+    if start < 0:
+        return None
+    if "hos_oot_hud_screen(c," in source:
+        return source
+    end = source.find("\n}", start)
+    if end < 0:
+        return None
+    end += 2
+    body = source[start:end].replace(MENU_TICK_HEAD, "static void hud_screen_update_game(Ctx *__restrict A64_NOESC c) {\n", 1)
+    wrapper = ("\n\n" + MENU_TICK_HEAD +
+               "    hos_oot_hud_screen(c, hud_screen_update_game);   /* visibility only; the update always runs */\n}\n")
+    return (source[:start] + body + wrapper + source[end:]).replace(
+        '#include "a64.h"\n', '#include "a64.h"\nextern void hos_oot_hud_screen(Ctx *c, A64Fn update);\n', 1)
+
+
 TEXT_DRAW_HEAD = "void f_8152b670(Ctx *__restrict A64_NOESC c) {\n"
 TEXT_LAYOUT_HEAD = "void f_8152aec0(Ctx *__restrict A64_NOESC c) {\n"
 GLYPH_HEAD = "void f_81680c60(Ctx *__restrict A64_NOESC c) {\n"
@@ -847,6 +865,11 @@ def patch_file(s, name, protect_hearts=False):
         out = tick
         counts["menu tick hook"] += 1
         lines.append("oot_patches: the menus' update hook in " + name)
+    hud = patch_hud_screen(out) if protect_hearts else None
+    if hud is not None:
+        out = hud
+        counts["HUD map hook"] += 1
+        lines.append("oot_patches: the shared map's scoped HUD visibility in " + name)
     draw = patch_text_draw(out) if protect_hearts else None
     if draw is not None:
         out = draw

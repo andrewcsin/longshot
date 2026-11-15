@@ -61,8 +61,8 @@ HUD = ("{ extern volatile float hos_wide_squeeze; if (hos_wide_squeeze > 0.0f) {
                                      ["_vt == 0x%xULL ? %du" % (v, 1 << k) for v, k in KEEP_ALSO]) + " : 0u"))
 
 # Gameplay screen identities from the owner's HUD patch (0007), not all UI except menus.
-# Keep dialogue, item messages, loading and unknown screens visible. The bottom guide and minimap are included.
-HUD_VTABLES = tuple(MAIN + off for off in (0x4beb710, 0x4be5a50, 0x4be2d48, 0x4be7400, 0x4bea140, 0x4be5318, 0x4be8300))
+# Keep dialogue, item messages, loading and unknown screens visible. The bottom guide is included; the shared minimap/full-map screen is handled by host/oot_hud.c.
+HUD_VTABLES = tuple(MAIN + off for off in (0x4beb710, 0x4be5a50, 0x4be2d48, 0x4be7400, 0x4bea140, 0x4be5318))
 # The game retains these canvases, so HUD mode applies at startup. Do not change the stored source projection or
 # game layout. Zero-area UI triangles hide only this canvas. Normal bypasses the extra guest read at every aspect.
 HUD_HIDE = ("{ extern int hos_oot_hud_hidden(void); if (hos_oot_hud_hidden()) { float _hx, _hy; "

@@ -66,6 +66,8 @@ int main(int argc, char** argv) {
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT), str(cpp), "-o", str(exe)], check=True)
         for boot in (0, 1):
             subprocess.run([str(exe), str(boot)], check=True)
+    hidden = host.read_text().split("int hos_oot_hud_hidden(void) {", 1)[1].split("\n}", 1)[0]
+    hidden = "int hos_oot_hud_hidden(void) {" + hidden + "\n}\n"
     source = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -81,6 +83,7 @@ static uint64_t recomp_load64(Ctx *c, uint64_t p) {
 }
 volatile float hos_wide_squeeze;
 volatile uint32_t hos_wide_keep_mask = 0xf;
+HIDDEN
 static void hud(Ctx *c) { HOOK }
 static void canvas(Ctx *c) {
     memset(c, 0, sizeof *c); c->x[0] = 0x1000;
@@ -91,8 +94,8 @@ static void canvas(Ctx *c) {
 int main(void) {
     /* The plugin's screen identities, not a catch-all for UI or #95's dialogue layouts. */
     const uint64_t gameplay[] = {0x84c0b710ULL, 0x84c05a50ULL, 0x84c02d48ULL,
-        0x84c07400ULL, 0x84c0a140ULL, 0x84c05318ULL, 0x84c08300ULL};
-    const uint64_t kept[] = {0, 0xdeadbeef, 0x84c0d098ULL, 0x84c04fb0ULL, 0x84c061c8ULL, 0x84c07b30ULL};
+        0x84c07400ULL, 0x84c0a140ULL, 0x84c05318ULL};
+    const uint64_t kept[] = {0, 0xdeadbeef, 0x84c08300ULL, 0x84c0d098ULL, 0x84c04fb0ULL, 0x84c061c8ULL, 0x84c07b30ULL};
     const float shapes[] = {0, 1, 0.75f, (2448.0f / 1848) / (16.0f / 9), 16.0f / 21};
     for (unsigned shape = 0; shape < sizeof shapes / sizeof *shapes; shape++) {
         hos_wide_squeeze = shapes[shape];
@@ -131,12 +134,12 @@ int main(void) {
     assert(!memcmp(&before, &after, sizeof before));
     puts("PASS: restart-tracked Hidden/Normal, canvas construction, invalid modes, gameplay allowlist, kept/unknown UI and every shape");
 }
-'''.replace("HOOK", oot_wide.HUD)
+'''.replace("HOOK", oot_wide.HUD).replace("HIDDEN", hidden)
     with tempfile.TemporaryDirectory(prefix="longshot-hud-mode-") as temp:
         c, exe = Path(temp) / "mode.c", Path(temp) / "mode"
         c.write_text(source)
         subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT),
-                        str(c), str(host), "-o", str(exe)], check=True)
+                        str(c), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 
 

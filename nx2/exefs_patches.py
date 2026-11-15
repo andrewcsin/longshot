@@ -19,7 +19,10 @@ applies between @enabled and @disabled; @stop ends the file.
 A file is unsupported as a whole when a write falls outside main's image or into the dynamic linker's tables or a
 function pointer it binds (the lift relocates main itself, from the tables as the game ships them). Bytes into a word the
 dynamic linker fills with an explicit addend change nothing, as on the console (the relocation writes over them).
-A write into the padding after the code (a code cave) makes that padding code the lift translates.
+A write into the padding after the code (a code cave) makes that padding code the lift translates. A hook entered by a
+BL the patches wrote that goes back with a B to the call's next instruction has that B written as RET when the hook is
+entered from that call alone (the lift makes BL a C call: the B would run the rest of the caller inside the call), and
+the file's note names it; when it is entered from elsewhere too, the B stays and the note says so (make_returns).
 
   python -I nx2/exefs_patches.py --exefs <dir> --game <game folder> [--user <folder>] [--out <json>] [--list <txt>]
 
@@ -378,6 +381,10 @@ class Main:
             tables.append((d("STRTAB"), d("STRTAB") + d("STRSZ")))
         self.tables = tables
         self.bound = {r["offset"]: r["type"] for r in n.relocs}
+        # (where else code is entered: unwind starts, function symbols, pointers the dynamic linker makes: hooked_returns)
+        self.starts = set(getattr(n, "eh_funcs", ()))
+        self.starts |= {s["value"] for s in getattr(n, "symbols", ()) if s.get("defined") and s.get("type") == "func"}
+        self.starts |= {r["addend"] for r in n.relocs if r["type"] == "RELATIVE" and r.get("addend") is not None}
 
     def classify(self, writes):
         """(kind, note, {offset: byte}): code / data (what stays: bytes that differ from main's), empty, or unsupported"""
@@ -422,6 +429,174 @@ def classify_file(main, path, raw):
         return "unsupported", str(e), {}
 
 
+# ---- a hook entered with BL that goes back with B
+#
+# The lift makes BL a C call and RET a C return; a B to code that is no function start becomes a goto in the function it
+# is in. A mod's hook is often entered with `bl hook` written over one of the game's instructions and goes back with
+# `b <the call's next instruction>` (its own calls have used up x30). On the console that B is a return. Translated, the
+# hook's C function goes on into the rest of the caller, epilogue included, and then returns into the caller, which runs
+# its rest a second time with its frame already gone: a crash a few calls up.
+#
+# Where it is safe, such a B is written as RET before the lift: when the hook's code (what is reached from the call's
+# target by falling through and by branches, up to its returns, up to the call's next instruction) was all written by the
+# patches and is entered from that one call and from nowhere else. Then the B goes exactly where a return goes, whatever
+# x30 holds, and the guest's registers and stack are the same either way. Otherwise the B stays and the file's note says
+# the mod may not run as on the console: the routine is entered from elsewhere too (another call, a branch, a pointer, an
+# unwind start, an ADR, code above it falling into it), it runs the game's own code on its way back, or the way back is a
+# conditional branch (A64 has no conditional return).
+
+RET = 0xD65F03C0
+WALK_LIMIT = 4096   # (instructions: a hook's routine is small; a longer walk has left the hook)
+
+
+def _sx(v, bits):
+    return v - (1 << bits) if v & (1 << (bits - 1)) else v
+
+
+def branch(w, pc):
+    """(kind, target) of a direct branch: b, bl or cond (B.cond, CBZ/CBNZ, TBZ/TBNZ); None otherwise"""
+    if (w & 0xFC000000) == 0x14000000:
+        return "b", pc + 4 * _sx(w & 0x3FFFFFF, 26)
+    if (w & 0xFC000000) == 0x94000000:
+        return "bl", pc + 4 * _sx(w & 0x3FFFFFF, 26)
+    if (w & 0xFF000010) == 0x54000000 or (w & 0x7E000000) == 0x34000000:
+        return "cond", pc + 4 * _sx((w >> 5) & 0x7FFFF, 19)
+    if (w & 0x7E000000) == 0x36000000:
+        return "cond", pc + 4 * _sx((w >> 5) & 0x3FFF, 14)
+    return None
+
+
+def ends_block(w):
+    """RET, BR (and their pointer-authenticated forms) and UDF: nothing after them runs"""
+    return (w & 0xFFFFFC1F) in (0xD65F0000, 0xD61F0000) or w in (0xD65F0BFF, 0xD65F0FFF) \
+        or (w & 0xFFFFF81F) == 0xD61F081F or (w & 0xFFFFF800) == 0xD71F0800 or w >> 16 == 0
+
+
+def falls_through(w, pc):
+    """True when the instruction at pc can go on to the next one (a BL does, when its callee returns)"""
+    k = branch(w, pc)
+    return not ends_block(w) and not (k and k[0] == "b")
+
+
+def hook_routine(word, start, back, lo, hi):
+    """(body, Bs back, conditional branches back) of the code reached from start without passing back; None when the walk
+    leaves the code [lo, hi) or passes WALK_LIMIT instructions"""
+    body, bs, conds, todo = set(), [], [], [start]
+    while todo:
+        pc = todo.pop()
+        while pc not in body:
+            if not lo <= pc < hi or len(body) >= WALK_LIMIT:
+                return None
+            body.add(pc)
+            w = word(pc)
+            k = branch(w, pc)
+            if k and k[0] == "b":
+                if k[1] == back:
+                    bs.append(pc)
+                else:
+                    todo.append(k[1])
+                break
+            if k and k[0] == "cond":
+                if k[1] == back:
+                    conds.append(pc)
+                else:
+                    todo.append(k[1])
+            elif ends_block(w):
+                break
+            pc += 4
+    return body, bs, conds
+
+
+def _code_refs(image, end):
+    """The direct branches of [0, end) as (sources, targets, is a BL), and the addresses ADR / ADRP+ADD form there"""
+    import numpy as np
+    import adr_entries
+    w = np.frombuffer(bytes(image[:end & ~3]), dtype="<u4").astype(np.int64)
+    pcs = 4 * np.arange(len(w), dtype=np.int64)
+    b26 = (w & 0x7C000000) == 0x14000000
+    c19 = ((w & 0xFF000010) == 0x54000000) | ((w & 0x7E000000) == 0x34000000)
+    t14 = (w & 0x7E000000) == 0x36000000
+    imm = np.where(b26, w & 0x3FFFFFF, np.where(c19, (w >> 5) & 0x7FFFF, (w >> 5) & 0x3FFF))
+    bits = np.where(b26, 26, np.where(c19, 19, 14))
+    imm = np.where(imm & (1 << (bits - 1)), imm - (1 << bits), imm)
+    hit = b26 | c19 | t14
+    meta = {"base": 0, "modules": [{"segments": [{"name": ".text", "addr": 0, "size": end & ~3}]}]}
+    adr = adr_entries.code_address_refs(bytes(image[:end & ~3]), meta)
+    return pcs[hit], (pcs + 4 * imm)[hit], ((w & 0xFC000000) == 0x94000000)[hit], adr
+
+
+def hooked_returns(main, image, patched):
+    """[(call, B or conditional branch, why it stays: "" when it can be a return)] for the hook routines of the patched image:
+    entered by a BL the patches wrote, at code they wrote, going back to the call's next instruction. image: main's image
+    with every patch applied; patched: the offsets written"""
+    words = {o & ~3 for o in patched}
+    word = lambda pc: struct.unpack_from("<I", image, pc)[0]
+    end = main.code_end
+    calls = []
+    for pc in sorted(words):
+        if pc + 4 <= end:
+            k = branch(word(pc), pc)
+            if k and k[0] == "bl" and k[1] in words and 0 <= k[1] < end:
+                calls.append((pc, k[1]))
+    found = []
+    for call, target in calls:
+        walk = hook_routine(word, target, call + 4, 0, end)
+        if walk is None or not (walk[1] or walk[2]):
+            continue
+        found.append((call, target, walk))
+    if not found:
+        return []
+    import numpy as np
+    src, dst, is_bl, adr = _code_refs(image, end)
+    out = []
+    for call, target, (body, bs, conds) in found:
+        into = np.isin(dst, np.fromiter(body, np.int64, len(body)))
+        foreign = [(int(s), int(t), bool(l)) for s, t, l in zip(src[into], dst[into], is_bl[into])
+                   if not (int(s) == call and int(t) == target) and (bool(l) or int(s) not in body)]
+        falls_in = [p for p in body if p - 4 not in body and p >= 4 and falls_through(word(p - 4), p - 4)]
+        why = ("its routine runs code the patches did not write" if not body <= words else
+               "its routine is entered from elsewhere too" if foreign or falls_in or body & main.starts or body & adr else "")
+        out += [(call, b, why) for b in sorted(bs)] + [(call, c, "the way back is conditional") for c in sorted(conds)]
+    return out
+
+
+def make_returns(main, files, log=print):
+    """hooked_returns over the files that apply, in the list's order: each safe B written as RET in the writes of the file
+    that wrote it, and every such branch named in that file's note"""
+    image = bytearray(main.image)
+    owner = {}
+    use = [f for f in files if f["kind"] in ("code", "data")]
+    for i, f in enumerate(use):
+        for off, b in f["writes"]:
+            image[off] = b
+            owner[off] = i
+    if not owner:
+        return 0
+    made = 0
+    notes = {}
+    for call, at, why in hooked_returns(main, image, owner):
+        by = max(owner.get(at + i, -1) for i in range(4))
+        if by < 0:   # (the way back is the game's own code: said in the call's file)
+            by = max(owner.get(call + i, -1) for i in range(4))
+        f = use[by]
+        if not why:
+            w = dict(map(tuple, f["writes"]))
+            w.update((at + i, b) for i, b in enumerate(struct.pack("<I", RET)))
+            f["writes"] = [[o, w[o]] for o in sorted(w)]
+            made += 1
+            notes.setdefault(id(f), (f, []))[1].append("the branch at main+%X back to the call at main+%X made a return"
+                                                         % (at, call))
+        else:
+            notes.setdefault(id(f), (f, []))[1].append(
+                "the branch at main+%X goes back to the call at main+%X and %s: left as it is, it may not run as on the "
+                "console" % (at, call, why))
+    for f, lines in notes.values():
+        f["note"] = "; ".join(([f["note"]] if f["note"] else []) + lines)
+        for line in lines:
+            log("exefs: %s/exefs/%s: %s" % (f["mod"], f["file"], line))
+    return made
+
+
 def collect(exefs, game, log=print, user=None):
     """The patch files of the mods, each classified: [{mod, file, hash, kind, note, on, writes}] in the list's order (user: the
     user folder the game is started with, when the build is told: list_file)"""
@@ -451,6 +626,7 @@ def collect(exefs, game, log=print, user=None):
                     "writes": [[o, writes[o]] for o in sorted(writes)]})
         log("exefs: %-11s %s/exefs/%s%s" % (kind, name, f, (" (%s)" % note) if note else
                                             (" (%d bytes)" % len(writes)) if writes else ""))
+    make_returns(main, out, log)
     return out
 
 
@@ -469,7 +645,8 @@ def apply(modules, path=None, log=print):
     path = path or os.environ.get(ENV)
     if not path:
         return 0
-    files = json.load(open(path, encoding="utf-8"))
+    with open(path, encoding="utf-8") as src:
+        files = json.load(src)
     main = next((m for m in modules if m.name == "main"), None)
     if main is None:
         return 0

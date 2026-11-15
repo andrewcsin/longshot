@@ -442,7 +442,7 @@ def main():
          broken(rec, "c[i].pImageInfo = e.dup(w[i].pImageInfo, w[i].descriptorCount);",
                 "c[i].pImageInfo = w[i].pImageInfo;", "push descriptors"), work_h, ("sync", None)),
         ("fallback without the drain (order)",
-         broken(rec, "    else drain();\n    t_arena.fallbacks++;", "    t_arena.fallbacks++;", "fallback"), work_h, ("sync", None)),
+         broken(rec, "    else drain();\n    t_arena().fallbacks++;", "    t_arena().fallbacks++;", "fallback"), work_h, ("sync", None)),
         ("defer: no drain before vkEndCommandBuffer",
          rec, no_wait(work_h, "vkEndCommandBuffer"), (None, None)),
         ("defer: the replay lock let go without a drain",

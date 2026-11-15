@@ -4,12 +4,13 @@ import { marker, reportRefresh } from '../scripts/report-refresh.mjs';
 
 const config = { api: 'https://forge.invalid/api/v1/repos/team/site', token: 'test-token',
   runUrl: 'https://forge.invalid/team/site/actions/runs/42', sha: 'a'.repeat(40), result: 'failure' };
-const incident = { user: { id: 42 }, number: 17, body: `${marker}\nOriginal failure` };
-function fake(pages: unknown[]) {
+const actionsUser = { id: -2, login: 'forgejo-actions' };
+const incident = { user: actionsUser, number: 17, body: `${marker}\nOriginal failure` };
+function fake(pages: unknown[], identity: unknown = actionsUser) {
   const calls: { url: string; options: RequestInit }[] = [];
   return { calls, request: async (url: string, options: RequestInit) => {
     calls.push({ url, options });
-    if (url.endsWith('/user')) return Response.json({ id: 42 });
+    if (url.endsWith('/user')) return Response.json(identity);
     return new Response(JSON.stringify(options.method === 'GET' ? pages.shift() : {}));
   } };
 }
@@ -85,4 +86,20 @@ test('an unverifiable action identity makes no writes', async () => {
   const calls = [];
   await assert.rejects(reportRefresh(config, async (url, options) => { calls.push(options.method); return Response.json({}); }), /identity/);
   assert.deepEqual(calls, ['GET']);
+});
+
+
+test('ordinary authenticated accounts still own only their own incidents', async () => {
+  const user = { id: 42, login: 'refresh-bot' };
+  const api = fake([[{ ...incident, user }]], user);
+  assert.equal(await reportRefresh({ ...config, result: 'success' }, api.request), 'closed');
+});
+
+test('invalid and mismatched system identities cannot read or write incidents', async () => {
+  for (const identity of [null, {}, { id: 0 }, { id: -1 }, { id: -3 },
+    { id: -2 }, { id: -2, login: 'someone-else' }, { id: '-2', login: 'forgejo-actions' }, { id: 1.5 }]) {
+    const api = fake([[]], identity);
+    await assert.rejects(reportRefresh(config, api.request), /identity/);
+    assert.deepEqual(api.calls.map(c => c.options.method), ['GET']);
+  }
 });

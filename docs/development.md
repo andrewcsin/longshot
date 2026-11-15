@@ -254,12 +254,21 @@ readable/writable and demand-paged; a 64 KiB guest commit preserves existing byt
 Each copy of `win32_posix.c` finds the owner's commit, discard and protect once through `dlsym(RTLD_MAIN_ONLY, ...)`
 and refuses guest changes without them; it cannot reserve or release a range inside the window itself.
 
-The low-level discard zeroes exactly the requested bytes. Complete interior host pages get fresh anonymous backing;
-partial host-page edges are zeroed in place, so adjacent live 4 KiB guest pages survive a free on native 16 KiB hosts.
-The Win32 layer retains its existing guest-page contracts: MEM_DECOMMIT rounds outward to 4 KiB, and MEM_RESET
-discards only complete 4 KiB pages inside the request. The Darwin helper adapts that range to the host granule.
-`MADV_DONTNEED` is not used for zero-on-free on Darwin. Host allocation and protection use the process's real page
-size (16 KiB on native Apple Silicon, 4 KiB under Rosetta), not the guest's granule.
+The low-level discard zeroes exactly the requested bytes. Complete interior *hardware* pages (`darwin_mem_hardware_page`:
+the kernel's 16 KiB page, also under Rosetta) get fresh anonymous backing; partial edges are zeroed in place, so
+adjacent live 4 KiB guest pages survive a free. A free never replaces part of a hardware page: under Rosetta a 4 KiB
+replacement left one 16 KiB page in two memory objects, IOGPU refused it as a client buffer, and every host-memory
+import over it failed (`reports/2026-11-14-rosetta-import.md` in the macOS work area). The Win32 layer retains its
+existing guest-page contracts: MEM_DECOMMIT rounds outward to 4 KiB, and MEM_RESET discards only complete 4 KiB pages
+inside the request. The Darwin helper adapts that range to the host granule. `MADV_DONTNEED` is not used for
+zero-on-free on Darwin. Guest protections, watches and pins use the hardware page (16 KiB natively and under Rosetta:
+a 16 KiB page with one 4 KiB part read-only cannot be imported by the GPU either); other host allocations and guard
+stacks use the process's real page size (4 KiB under Rosetta), not the guest's granule. Host imports are aligned to
+the same hardware page (`darwin_import::alignment`). A refused import is remembered with its VkResult and the call
+that refused it, and asked again only once the host's backing generation for its range changes (a page there replaced
+or reprotected) or, for a refusal for lack of memory, an import was given back since (`gpu/vk/import_hold.h`
+`ImportRefusals`); the frame statistics report how many ranges are held, once each a frame. The Apple renderer ABI is
+26 (the backing generation, after the import pins at 25); non-Apple remains 23.
 
 Frees keep their range until its bytes are gone: the address-region and page frees zero or discard under the
 allocator's lock, so an allocation cannot get the range back while the free still writes it, and a page allocation

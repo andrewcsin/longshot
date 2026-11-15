@@ -1,11 +1,12 @@
 /* macOS memory, written against the SDK's mach_vm.h, vm_statistics.h and mmap(2).
    MADV_DONTNEED/MADV_FREE do not promise zero on Darwin. MAP_FIXED is used only
-   to replace complete host pages inside a caller-owned, checked writable range. */
+   to replace complete hardware pages inside a caller-owned, checked writable range. */
 #if defined(__APPLE__)
 #include "darwin_mem.h"
 #include <errno.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#include <mach/vm_page_size.h>
 #include <mach/vm_param.h>
 #include <stdint.h>
 #include <string.h>
@@ -104,19 +105,24 @@ static int writable_range(uintptr_t lo, uintptr_t hi) {
     return 0;
 }
 
+size_t darwin_mem_hardware_page(void) {
+    const size_t process = (size_t)getpagesize();
+    return vm_kernel_page_size > process ? (size_t)vm_kernel_page_size : process;
+}
+
 int darwin_mem_discard(void *addr, size_t size) {
     if (!size) return 0;
     uintptr_t end;
     if (range_end(addr, size, &end) || writable_range((uintptr_t)addr, end)) return -1;
-    const uintptr_t start = (uintptr_t)addr, mask = (uintptr_t)getpagesize() - 1;
-    const size_t edge = (size_t)(-start & mask);
-    if (size <= edge) { memset(addr, 0, size); return 0; }
-    const uintptr_t lo = start + edge, hi = end & ~mask;
+    const uintptr_t start = (uintptr_t)addr;
+    uintptr_t lo, hi;
+    darwin_mem_whole_pages(start, end, darwin_mem_hardware_page(), &lo, &hi);
     /* One replacement operation, not deallocate followed by an allocation another
        thread could beat us to. On failure, don't report a successful discard. */
     if (hi > lo && mmap((void *)lo, hi - lo, PROT_READ | PROT_WRITE,
                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) return -1;
-    if (edge) memset(addr, 0, edge);
+    if (hi == lo) { memset(addr, 0, size); return 0; }
+    if (lo > start) memset(addr, 0, lo - start);
     if (hi < end) memset((void *)hi, 0, end - hi);
     return 0;
 }

@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 23
+#define MKWVK_API_VERSION 24
 enum { HOS_OPT_CHEAT_HEARTS = 32, HOS_OPT_CHEAT_FLIGHT, HOS_OPT_CHEAT_ACTION, HOS_OPT_CHEAT_CAMERA, HOS_OPT_CHEAT_SPEED };
 /* (longshot) the Gameplay tab's Text size (host/oot_text_size.c): 0 the game's, 1 110%, 2 125%, 3 150%, 4 175% */
 enum { HOS_OPT_TEXT_SIZE = 10 };
@@ -304,6 +304,11 @@ typedef struct MkwVkRenderer {
        game's thread, before any draw uses it: what the back end kept ready for it can be loaded now (gpu/vk/vk_programs.cpp).
        Its stages' code and control sections are in the game's memory at this call */
     void (*nvn_program_created)(const nvn_prog *p);
+    /* (version 24, longshot) waits until the replay has replayed what was handed over up to fence value `fence`: the game's
+       memory that work reads is then copied or captured, so the game may write it again whatever the GPU still runs (1: done,
+       or nothing to wait for; 0: timed out). Without the render thread a submit is replayed where it is made: 1 at once.
+       The game's frame limiter (host/nvn_native.c) runs ahead of the GPU by this */
+    int (*nvn_replayed_wait)(uint64_t fence, uint64_t timeout_ns);
 } MkwVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */

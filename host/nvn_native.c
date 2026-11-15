@@ -1111,6 +1111,40 @@ NV(nvnSyncWait) {
     if (!s->fenced) { RET(NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED); return; }
     if (s->fenced == 1 && s->fence > rx_nvn_fence()) held_flush();   /* (a wait flushes what it waits for) */
     if (rx_nvn_wait(s->fence, 0)) { RET(NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED); return; }
+    /* (longshot) OoT's frame limiter (f_8042cd20, the call that returns at 0x8042cde0) waits once a frame, with no timeout, for the
+       fence set at the end of the frame before, then sets a new one on the other of its two sync objects: the game runs at most one
+       frame ahead of the GPU. With the replay between the game and the GPU that frame ends later than on the console: at Castle
+       Town's south gate the wait was 4.2 ms of a 14.9 ms frame while the GPU (75 % busy) and the render thread both had time to
+       spare. So that one wait waits for the GPU only up to the fence the limiter's wait before it asked for: two frames ahead of
+       the GPU at most, still bounded. What the wait also guards is the game's per-frame memory: it fills the scene's uniform
+       buffer of frame N + 2 in the one frame N used (two in turn). On the console the GPU has read it by then; here the replay reads
+       it (copies and captures), so the frame before must be replayed, which the render thread may not have done yet: without
+       that, Link and the scene went dark for single frames in Hyrule Field (3 and 5 a run). Only that call site: the game's other
+       sync waits guard data it reads back. HOS_FRAME_AHEAD=0: the frame before on the GPU, as the game asks */
+    {
+        static int ahead = -1;
+        if (ahead < 0) {
+            const char *e = getenv("HOS_FRAME_AHEAD");
+            ahead = !(e && env_value_off(e));
+        }
+        if (ahead && c->x[30] == 0x8042cde0ull) {
+            static uint64_t asked_before;   /* (the main thread's alone: the limiter runs there) */
+            const uint64_t want = asked_before;
+            asked_before = s->fence;
+            static volatile LONG64 n;
+            if (InterlockedIncrement64(&n) == 1) hos_log("nvn: the frame limiter waits for the frame before last (HOS_FRAME_AHEAD=0: the frame before)");
+            const int replayed = rx_nvn_replayed_wait(s->fence, 0);
+            if (replayed && (!want || rx_nvn_wait(want, 0))) { RET(NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED); return; }
+            const int away = hos_vcore_away();
+            const int64_t t0 = hos_now_ns();
+            int ok = replayed || rx_nvn_replayed_wait(s->fence, U64(1));
+            if (ok && want) ok = rx_nvn_wait(want, U64(1));
+            wait_note(ok ? 0 : 1, t0);
+            if (away) hos_vcore_back();
+            RET(ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED);
+            return;
+        }
+    }
     static int block = -1;   /* HOS_NVN_SYNC_BLOCK=1 (experiment): a poll waits for the GPU */
     if (block < 0) block = env_on("HOS_NVN_SYNC_BLOCK");
     const int away = hos_vcore_away();

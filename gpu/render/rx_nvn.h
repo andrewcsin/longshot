@@ -234,6 +234,9 @@ uint64_t rx_nvn_fence_q(uint64_t queue);   /* (longshot) a fence of one queue */
 uint64_t rx_nvn_pushed(void);
 uint64_t rx_nvn_replayed(void);
 int rx_nvn_wait(uint64_t fence, uint64_t timeout_ns);
+/* (longshot) waits until the replay has replayed (not the GPU run) what was submitted up to fence: the game's memory it read is
+   copied or captured by then (1: done or nothing to wait for, 0: timed out) */
+int rx_nvn_replayed_wait(uint64_t fence, uint64_t timeout_ns);
 /* (the threaded web build) waits while a render target writeback not in guest memory yet will write [p, p + n): the
    game's memcpy reads the targets it copies with the CPU through this, so fences need not wait for them */
 void rx_wait_writebacks_reading(const void *p, uint64_t n);

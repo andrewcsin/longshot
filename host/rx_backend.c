@@ -519,6 +519,10 @@ void rx_nvn_texture_created(const nvn_tex *t) {
     }
     if (vk && vk->nvn_texture_created) vk->nvn_texture_created(t);
 }
+/* (longshot) waits until the replay has replayed up to fence (1 at once on the WebGPU back end, which replays at the submit) */
+int rx_nvn_replayed_wait(uint64_t fence, uint64_t timeout_ns) {
+    return vk && vk->nvn_replayed_wait ? vk->nvn_replayed_wait(fence, timeout_ns) : 1;
+}
 void rx_nvn_program_released(const nvn_prog *p) { vk ? vk->nvn_program_released(p) : wgr_nvn_program_released(p); }
 void rx_nvn_program_created(const nvn_prog *p) {
     if (vk && vk->nvn_program_created) vk->nvn_program_created(p);

@@ -5477,6 +5477,7 @@ uint64_t q_handed = 0, q_done = 0;   // (jobs handed over and done: q_mu)
 // RX_VK_FRAME_GATE=0 (a test): jobs replayed as they come, as before.
 uint64_t gate_upto = 0;   // (jobs up to this hand-over number go on without their frame's present: q_mu)
 std::deque<std::pair<uint64_t, uint64_t>> gate_values;   // (the last submits' and presents' fence values and hand-over numbers: q_mu)
+std::deque<std::pair<uint64_t, uint64_t>> handed_values;   // (the same whatever the gate, for replayed_wait: q_mu)
 struct {
     std::atomic<int64_t> timeouts, demands, fences;
 } gate_st;
@@ -5783,6 +5784,10 @@ void enqueue(Job&& j) {
     if (j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) j.value = ++q_values;
     if (j.kind == JOB_SUBMIT) gf_note_value(j.value);
     q_handed++;
+    if (j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) {   // (replayed_wait: which hand-over a fence value is)
+        handed_values.emplace_back(j.value, q_handed);
+        if (handed_values.size() > 256) handed_values.pop_front();
+    }
     if ((j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) && gate_on()) {   // (a fence of it, waited for before its present: gate_need_value)
         gate_values.emplace_back(j.value, q_handed);
         if (gate_values.size() > 64) gate_values.pop_front();
@@ -5819,6 +5824,28 @@ void wait_queue_empty() {
     const int64_t t0 = bh_now();
     q_idle.wait(lk, [upto] { return q_done >= upto; });
     bh_st.catchup_ns += bh_now() - t0, bh_st.catchup_n++;
+}
+/// (longshot, MkwVkRenderer::nvn_replayed_wait) Waits until the render thread has replayed what was handed over up to fence value
+/// f: its submits have read the game's memory by then (uniform data copied into the streams, captures taken at the submit or at
+/// a CPU event's signal), so the game may write that memory again while the GPU still runs the work. 1: replayed, or nothing to
+/// wait for (no render thread: a submit is replayed where it is made; a value older than the last 256 hand-overs); 0: timed out
+int replayed_wait(uint64_t f, uint64_t timeout_ns) {
+    if (!async_on()) return 1;
+    std::unique_lock lk(q_mu);
+    uint64_t number = 0;
+    for (const auto& [value, n] : handed_values)
+        if (value >= f) {
+            number = n;
+            break;
+        }
+    if (!number || q_done >= number) return 1;
+    if (gate_on() && number > gate_upto) gate_upto = number, gate_st.fences++, q_cv.notify_all();   // (on without its present)
+    const auto done = [number] { return q_done >= number; };
+    if (timeout_ns >= 3600ull * 1000000000ull) {
+        q_idle.wait(lk, done);
+        return 1;
+    }
+    return q_idle.wait_for(lk, std::chrono::nanoseconds(timeout_ns), done) ? 1 : 0;
 }
 /// (work handed to the replay thread and not yet recorded)
 bool replay_behind() {
@@ -6221,6 +6248,7 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.guest_imported = memory_guest_imported;
     t.nvn_vmap_changing = vmap_changing;
     t.nvn_texture_created = texture_created_of;
+    t.nvn_replayed_wait = replayed_wait;
 }
 
 std::atomic<bool> par_active{false};

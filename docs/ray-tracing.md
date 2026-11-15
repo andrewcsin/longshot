@@ -228,8 +228,12 @@ so no sun shadow is traced there.
 Three compute shaders at the scene's size: `rt_ao_trace.comp` (position and normal from the depth; 2 cosine-weighted AO
 rays of 0.8 m for one texel of each 2 x 2 block a frame, a hit weighed `(1 - d/r)^0.5`; one sun ray inside a 0.5 degree
 disc, up to 300 m; an AO ray the top level lets through is also marched against the depth buffer, for what only the
-screen shows), `rt_ao_temporal.comp` (reprojected history of up to 12 frames, rejected by depth, bounded by the frame's
-neighbourhood) and `rt_ao_apply.comp` (two edge-aware a-trous steps, then the write).
+screen shows, its hit weighed 0.3), `rt_ao_temporal.comp` (reprojected history of up to 12 frames, rejected by depth,
+bounded by the frame's neighbourhood) and `rt_ao_apply.comp` (two edge-aware a-trous steps, then the write). The AO's rays
+leave the foliage out (grass doubled the darkness the game's SSAO gives it), and the written AO deepens deep occlusion as
+`o + 1.5 o^2` (`RX_VK_RT_AO_CONTACT`): creases, corners and the floor under a table come out as dark as the game's SSAO has
+them, or darker, while open walls and lightly covered ground stay as they were (a Kakariko house, where the SSAO is under
+0.5: 0.27 against the SSAO's 0.34, 0.49 before).
 
 The sun's rays ask the solid classes with a back-face rule (a back face within 0.25 m of the start is passed, since the
 ray may start under the structure's ground) and the cards and foliage in a second query without it: a leaf over a leaf

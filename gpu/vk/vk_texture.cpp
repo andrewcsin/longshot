@@ -4016,9 +4016,19 @@ int texture_flush_to_guest(uint64_t lo, uint64_t size) {
         for (auto it = vw.lower_bound(lo > kFlushMax ? lo - kFlushMax : 0); it != vw.end() && it->first < hi;)
             it = it->second > lo ? vw.erase(it) : std::next(it);
     }
-    int done = 0;
+    // (longshot) Not one whose storage another image was drawn into after its own last drawing (evict_reason.h's
+    // write_back_stale, as the eviction asks): in the list's order its old texels went over the newer image's and marked those
+    // pages written, and the newer one (an OoT HUD label in an old target's memory) was uploaded from them
+    std::vector<uint64_t> other;
+    if (!todo.empty()) other = drawn_others(std::vector<const Texture*>(todo.begin(), todo.end()));
+    int done = 0, stale = 0;
     uint64_t bytes = 0;
-    for (Texture* t : todo) {
+    for (size_t i = 0; i < todo.size(); i++) {
+        Texture* t = todo[i];
+        if (evict_reason::write_back_stale(t->last_written, other[i])) {
+            stale++;
+            continue;
+        }
         if (!flush_texture(*t, lo, hi)) continue;
         done++, bytes += t->guest_size;
         if (t->gpu < lo || t->gpu + t->guest_size > hi) continue;   // (a part of it: the rest is still only in the image)
@@ -4033,10 +4043,11 @@ int texture_flush_to_guest(uint64_t lo, uint64_t size) {
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     flushes += done, all_bytes += (int64_t)bytes, all_ms += ms;
     static int logged;
-    if (done && (logged++ < 12 || logged % 200 == 0))
-        logf("vk: virtual pages %#llx..%#llx remapped: %d texture(s) the GPU wrote there written back into their memory "
-             "(%llu KB, %.1f ms; %lld in all, %lld MB, %.0f ms)", (unsigned long long)lo, (unsigned long long)hi, done,
-             (unsigned long long)(bytes >> 10), ms, (long long)flushes, (long long)(all_bytes >> 20), all_ms);
+    if ((done || stale) && (logged++ < 12 || logged % 200 == 0))
+        logf("vk: virtual pages %#llx..%#llx remapped: %d texture(s) the GPU wrote there written back into their memory, %d not "
+             "(another image drawn into their storage since) (%llu KB, %.1f ms; %lld in all, %lld MB, %.0f ms)",
+             (unsigned long long)lo, (unsigned long long)hi, done, stale, (unsigned long long)(bytes >> 10), ms,
+             (long long)flushes, (long long)(all_bytes >> 20), all_ms);
     return done;
 }
 

@@ -1,4 +1,4 @@
-# Release tag v* workflow: the core checks pass before anything is built, signed or published. Docs: docs/ci.md.
+# Release tag v* workflow: the core checks and the Windows checks (Wine/PE files, Vulkan back end) pass before anything is built, signed or published. Docs: docs/ci.md.
 workflows:
   release:
     jobs:
@@ -15,8 +15,14 @@ workflows:
       - spirv-fixtures:
           requires: [lint]
           filters: (pipeline.git.tag or "") starts-with "v"
+      - windows-builder:
+          requires: [lint, builder-cli]
+          filters: (pipeline.git.tag or "") starts-with "v"
+      - windows-vulkan:
+          requires: [lint, spirv-fixtures]
+          filters: (pipeline.git.tag or "") starts-with "v"
       - release-version:
-          requires: [lint, third-party, test-linux, builder-cli, spirv-fixtures]
+          requires: [lint, third-party, test-linux, builder-cli, spirv-fixtures, windows-builder, windows-vulkan]
           filters: (pipeline.git.tag or "") starts-with "v"
       - release-linux:
           requires: [release-version]

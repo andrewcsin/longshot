@@ -1588,7 +1588,7 @@ uint64_t coop_client_id(void) {
     return g_client_id;
 }
 
-// The settings of the process's session, read once at coop_init. longshot_options.ini beside the game: coop=1 switches
+// The settings of the process's session, read once at coop_init. longshot_options.ini (host/options_path.c says where it is): coop=1 switches
 // co-op on, coop_name= is the player's name (empty: "Player-" and four random hex digits), coop_server= the relay
 // ("host", "host:port" or "[v6]:port"; there is no default: the players run one), coop_port= the local UDP port (0:
 // any). The environment wins over each: HOS_COOP, HOS_COOP_NAME, HOS_COOP_SERVER, HOS_COOP_PORT. Off, no thread is

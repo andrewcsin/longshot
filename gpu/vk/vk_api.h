@@ -155,7 +155,7 @@ typedef struct MkwVkSetting {
 enum { HOS_TEXT_KEY = 0x40000000 };
 enum { HOS_TEXT_OFF, HOS_TEXT_ON, HOS_TEXT_PASTE };
 
-/* (longshot, version 23) the Insert menu's Co-op tab (MkwVkHost.coop_view and coop_command, host/coop_menu.c): the room as
+/* (longshot, version 24) the Insert menu's Co-op tab (MkwVkHost.coop_view and coop_command, host/coop_menu.c): the room as
    the tab shows it. state: host/coop.h's CoopState, in order. A member's key is its identity key's fingerprint
    (xxxx-xxxx-xxxx-xxxx, "" until it is known) and accepted whether this player accepted it; offer is the number of the room's
    offer to accept (0: none, or it waits for unidentified members), accepted whether it was; remedies 1 when this game holds

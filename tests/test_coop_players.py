@@ -25,6 +25,14 @@ member fed from a file.
 The production body adapter and codec are executed below, not judged by source-text assertions. Hook placement
 and generated resources still need the current-head production build and the separate two-game proof.
 
+Part 3, the dense pose trace (HOS_COOP_POSE_TRACE; host/coop_pose_trace.c, tests/test_coop_pose_trace.py for the file itself): with
+the switch unset the adapter arms nothing, makes no file, queues nothing and calls nothing of the trace however much it
+plays; set, with co-op off or no save played it still makes no file and reads no guest memory; at a path it cannot write it says so
+once and the bodies go on; in play every update of Link is a LOCAL record, every pose sent a SENT, every message received
+(refused ones too, with their counter) an RX, and every body placed a DRAWN record that is exactly the place the game
+was given, with where the actor stood before (the previous placement) and the poses the place was worked out from; a held
+body (silence past the fresh time) is written as held, and a member in another map is not written at all.
+
     python -I -B tests/test_coop_players.py [--cc gcc]
 """
 import argparse
@@ -46,6 +54,11 @@ MUTATIONS = {
     "unknown-hand-state": ('if (hand != 1 && hand != 2) break;', 'if (0) break;'),
     "unknown-equipment": ('if (!id) {', 'if (!id && 0) {'),
     "stale-body": ('if (!actor_alive(c, p)) {', 'if (0) {'),
+    "trace-forgets-was": ('memcpy(d.was, was, sizeof d.was);', 'memcpy(d.was, at->pos, sizeof d.was); (void)was;'),
+    "trace-refused-unseen": ('if (__atomic_load_n(&P.pose.armed, __ATOMIC_RELAXED)) rx_note(from, taken, bytes, n, now);',
+                             'if (taken && __atomic_load_n(&P.pose.armed, __ATOMIC_RELAXED)) rx_note(from, taken, bytes, n, now);'),
+    "trace-file-at-start": ('    if (P.pose.armed)\n        hos_log("coop: players: pose trace is on',
+                            '    if (P.pose.armed && coop_pose_trace_begin(&P.pose, 0))\n        hos_log("coop: players: pose trace is on'),
     "equipment-permission": ('const int permitted = (hos_oot_coop_presence() & COOP_PRESENCE_EQUIPMENT) != 0;', 'const int permitted = 1;'),
     "outfit-kinds": ("static const unsigned outfit_kind[3] = {8, 9, 7};", "static const unsigned outfit_kind[3] = {7, 9, 8};"),
     "outfit-age": ("    const int adult = (at->flags & COOP_POS_ADULT) != 0;\n    const uint8_t wire[3]", "    const int adult = 1;\n    const uint8_t wire[3]"),
@@ -101,7 +114,7 @@ def main():
         exe = temp / "oot_coop_players_test.exe"
         base = [a.cc, "-std=gnu11", "-D_CRT_SECURE_NO_WARNINGS", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I" + str(host),
                 '-DOOT_COOP_PLAYERS_BODY="%s"' % body.as_posix(), str(ROOT / "tests" / "oot_coop_players_test.c"),
-                str(host / "coop_players.c"), str(host / "coop_proto.c"), str(host / "coop_state.c"),
+                str(host / "coop_players.c"), str(host / "coop_pose_trace.c"), str(host / "coop_proto.c"), str(host / "coop_state.c"),
                 str(ROOT / "third_party" / "monocypher" / "monocypher.c"),
                 "-lm", "-o", str(exe)]
         tries = [["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"], []] if os.name != "nt" else [[]]
@@ -114,7 +127,9 @@ def main():
                 print(r.stdout + r.stderr)
                 print("FAIL: the fixture does not compile")
                 return 1
-        r = subprocess.run([str(exe), str(steps)], capture_output=True, text=True, timeout=300)
+        traces = temp / "traces"
+        traces.mkdir()
+        r = subprocess.run([str(exe), str(steps), str(traces)], capture_output=True, text=True, timeout=300)
         sys.stdout.write(r.stdout + r.stderr)
         if r.returncode:
             print("FAIL: tests/oot_coop_players_test.c exited %d" % r.returncode)

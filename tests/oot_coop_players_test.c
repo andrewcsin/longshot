@@ -25,6 +25,7 @@ static int unsetenv(const char *name) { return _putenv_s(name, ""); }
 #include "coop_players.h"
 #include "coop_gameplay.h"
 #include "coop_state.h"
+#include "coop_pose_trace.h"
 #include "../gpu/vk/vk_api.h"
 #include "../gpu/vk/compat/longshot_env.h"   /* the runtime's shared environment parser */
 
@@ -683,6 +684,7 @@ static void frame(uint64_t ms) {
     CHECK(!memcmp(&before, &ctx, sizeof ctx));   /* the guest's registers as they were */
 }
 static void fresh(void) {
+    coop_pose_trace_close(&P.pose);   /* (a file the last case left open) */
     memset(&P, 0, sizeof P), P.lock = 7;   /* (7: the store's lock, for store_busy) */
     memset(&gameplay, 0, sizeof gameplay), presence = 1;
     native_playing = native_presence_play = NULL;
@@ -694,7 +696,7 @@ static void fresh(void) {
     memset(&view, 0, sizeof view);
     st(events + 104, 0, 8);
     unsetenv("HOS_COOP_PLAYERS"), unsetenv("HOS_COOP_PLAYERS_ACTOR"), unsetenv("HOS_COOP_PLAYERS_TEST"), unsetenv("HOS_COOP_TRACE");
-    unsetenv("HOS_COOP_PLAYERS_ANIM");
+    unsetenv("HOS_COOP_PLAYERS_ANIM"), unsetenv("HOS_COOP_POSE_TRACE");
     ini_players = -1;
     assets_ready = 0;   /* legacy lifetime cases deliberately use the standing fallback */
     equip_refuse = 0, equipped_n = 0, removed_n = 0;
@@ -1665,6 +1667,165 @@ static void hide_cause(void) {
     if (!failures) puts("PASS hide cause: withdrawn permission, game stopped, grace expired, room left each say their own reason");
 }
 
+/* ---- the dense pose trace (HOS_COOP_POSE_TRACE): unset it costs nothing, set it follows every update of Link and of a shown body */
+
+static unsigned char *trace_bytes;
+static size_t trace_len;
+static int trace_load(const char *path) {
+    free(trace_bytes), trace_bytes = NULL, trace_len = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    trace_len = (size_t)ftell(f);
+    fseek(f, 0, SEEK_SET);
+    trace_bytes = malloc(trace_len ? trace_len : 1);
+    if (fread(trace_bytes, 1, trace_len, f) != trace_len) trace_len = 0;
+    fclose(f);
+    return trace_len >= 32;
+}
+static const int trace_sizes[9] = {0, -1, 10, 37, 41, 61, 100, 32, 8};   /* a record's body by type (STR: 4 + its text) */
+/* The k-th record of a type: its body, NULL when there is no such. */
+static const unsigned char *trace_record(unsigned type, unsigned k) {
+    size_t at = 32;
+    while (at < trace_len) {
+        const unsigned t = trace_bytes[at];
+        const int size = t == 1 && at + 5 <= trace_len ? 4 + trace_bytes[at + 4] : t < 9 ? trace_sizes[t] : 0;
+        if (size <= 0 || at + 1 + (size_t)size > trace_len) return NULL;
+        if (t == type && !k--) return trace_bytes + at + 1;
+        at += 1 + (size_t)size;
+    }
+    return NULL;
+}
+static unsigned trace_count(unsigned type) {
+    unsigned n = 0;
+    while (trace_record(type, n)) n++;
+    return n;
+}
+static uint32_t r32(const unsigned char *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint64_t r64(const unsigned char *p) { return (uint64_t)r32(p) | (uint64_t)r32(p + 4) << 32; }
+static float rf(const unsigned char *p) { const uint32_t v = r32(p); float f; memcpy(&f, &v, 4); return f; }
+
+static void they_move(float x, float z, float frame_no, uint8_t flags) {   /* a POS of member 2 with one animation slot */
+    CoopPos p = {.pseq = ++their_pseq, .t_ms = (uint32_t)now_ms, .flags = flags, .pos = {x, 5, z}, .yaw = 1.0f, .nslots = 1};
+    snprintf(p.area, sizeof p.area, "Forest"), snprintf(p.slot[0].node, sizeof p.slot[0].node, "Move"), p.slot[0].frame = frame_no;
+    uint8_t b[COOP_MAX_MESSAGE];
+    pos_fn(2, b, coop_pos_pack(b, sizeof b, &p), NULL);
+}
+
+static void pose_trace(const char *dir) {
+    char path[600], bad[700];
+    snprintf(path, sizeof path, "%s/pose-trace.bin", dir), snprintf(bad, sizeof bad, "%s/no-such-folder/x.bin", dir);
+    remove(path);
+    st(link_actor + A_FILE, gtext("Player_Child"), 8);
+    /* switch unset: nothing is armed however much play there is, a body shown and moved included */
+    fresh();
+    setenv("HOS_COOP_PLAYERS", "1", 1);
+    room(1), accepted = 1u << 2;
+    hos_oot_coop_players_start();
+    CHECK(P.on && !P.pose.armed && !logged("pose trace"));
+    link_at("Forest", 10, 5, 20, 0.5f);
+    they_move(12, 24, 1, COOP_POS_IN_WORLD), frame(16), game_makes(), they_move(13, 25, 2, COOP_POS_IN_WORLD), frame(16);
+    for (int i = 0; i < 20; i++) they_move(13 + 0.1f * (float)i, 25, 3, COOP_POS_IN_WORLD), frame(33);
+    CHECK(P.puppet[2].state == PP_SHOWN && calls[FN_MTX] > 5);
+    CHECK(!P.pose.armed && !P.pose.state && !P.pose.f && !P.pose.records && !P.pose.used && !P.pose.nnames && !P.rx_n && !P.rx_lost);
+    CHECK(!trace_load(path));
+
+    /* switch set, co-op off: armed, and no file, no guest read, nothing queued */
+    fresh();
+    setenv("HOS_COOP_PLAYERS", "1", 1), setenv("HOS_COOP_POSE_TRACE", path, 1);
+    room(1), accepted = 1u << 2;
+    hos_oot_coop_players_start();
+    CHECK(P.on && P.pose.armed && logged("pose trace is on"));
+    presence = 0, reads = 0;
+    for (int i = 0; i < 5; i++) frame(16);
+    CHECK(!reads && !total_calls() && !P.pose.state && !trace_load(path));
+    /* co-op on, but no save is played (the title screen): the same */
+    presence = 1, playing = 0;
+    for (int i = 0; i < 5; i++) frame(16);
+    CHECK(!reads && !P.pose.state && !trace_load(path));
+
+    /* a path the game cannot write: said once, the bodies go on, nothing is retried */
+    fresh();
+    setenv("HOS_COOP_PLAYERS", "1", 1), setenv("HOS_COOP_POSE_TRACE", bad, 1);
+    room(1), accepted = 1u << 2;
+    hos_oot_coop_players_start();
+    link_at("Forest", 10, 5, 20, 0.5f);
+    they_move(12, 24, 1, COOP_POS_IN_WORLD), frame(16), game_makes(), they_move(13, 25, 2, COOP_POS_IN_WORLD), frame(16), frame(16);
+    CHECK(!P.pose.armed && P.pose.stop == COOP_POSE_TRACE_OPEN_FAILED && logged("pose trace could not be made"));
+    CHECK(P.puppet[2].state == PP_SHOWN && calls[FN_MTX] >= 2 && !P.rx_n);
+
+    /* in play: the file is made at the first active update, and each update is in it as the game saw it */
+    fresh();
+    setenv("HOS_COOP_PLAYERS", "1", 1), setenv("HOS_COOP_POSE_TRACE", path, 1);
+    room(1), accepted = 1u << 2;
+    hos_oot_coop_players_start();
+    CHECK(P.pose.armed && !P.pose.state && !trace_load(path));
+    link_at("Forest", 10, 5, 20, 0.5f);
+    float placed[200][3];
+    unsigned frames = 0, placements = 0, taken = 0, refused = 0;
+    const uint64_t first_ms = now_ms + 16;
+    they_move(12, 24, 1, COOP_POS_IN_WORLD), taken++;
+    frame(16), frames++;
+    CHECK(P.pose.state == 1 && logged("pose trace is writing") && P.pose.records == 4);   /* self, the message, Link, what was sent */
+    game_makes();
+    for (int i = 0; i < 40; i++) {
+        link_at("Forest", 10 + 0.1f * (float)i, 5, 20 + 0.05f * (float)i, 0.5f + 0.01f * (float)i);
+        if (i % 4 == 0) they_move(13 + 0.5f * (float)(i / 4), 25, (float)i, COOP_POS_IN_WORLD), taken++;
+        if (i == 13) {   /* an old message: refused, and traced as refused */
+            const uint32_t newest = their_pseq;
+            their_pseq -= 3;
+            they_move(1, 1, 0, COOP_POS_IN_WORLD), refused++;
+            their_pseq = newest;
+        }
+        store_busy = i == 20;   /* the co-op thread holds the positions: this update does nothing, the next catches up */
+        const int before = calls[FN_MTX];
+        frame(16), frames++;
+        store_busy = 0;
+        if (calls[FN_MTX] > before) placed[placements][0] = mtx[3], placed[placements][1] = mtx[7], placed[placements][2] = mtx[11], placements++;
+    }
+    CHECK(placements == 39 && P.puppet[2].state == PP_SHOWN);
+    coop_pose_trace_flush(&P.pose, now_ms);
+    CHECK(trace_load(path) && !memcmp(trace_bytes, "CPTR", 4));
+    CHECK(trace_count(2) == 1 && trace_record(2, 0)[8] == 1 && trace_record(2, 0)[9] == 2);   /* SELF: member 1 of 2, once */
+    CHECK(trace_count(3) == frames);                                                          /* LOCAL: every update, the one that did nothing else too */
+    CHECK(trace_count(5) == taken + refused);                                                 /* RX: every message, the refused one too */
+    unsigned took = 0, old = 0;
+    for (unsigned k = 0; k < trace_count(5); k++) (trace_record(5, k)[9] ? took++ : old++);
+    CHECK(took == taken && old == refused);
+    CHECK(trace_count(4) == (unsigned)sends && sends >= 8);                                  /* SENT: each POS this game sent */
+    CHECK(trace_count(6) == placements);                                                      /* DRAWN: each placement (none for the busy update) */
+    const unsigned char *first = trace_record(3, 0);
+    CHECK(first && r64(first) == first_ms && rf(first + 15) == 10 && rf(first + 19) == 5 && rf(first + 23) == 20 && fabsf(rf(first + 27) - 0.5f) < 1e-6f);
+    /* each DRAWN is the place the game was given for the body, and its 'was' where the actor stood before: the place before it */
+    for (unsigned k = 0; k < placements; k++) {
+        const unsigned char *d = trace_record(6, k);
+        CHECK(d[12] == 2 && !d[13] && (d[14] & COOP_POS_IN_WORLD) && (d[14] & COOP_POSE_TRACE_WAS_VALID));
+        CHECK(rf(d + 18) == placed[k][0] && rf(d + 22) == placed[k][1] && rf(d + 26) == placed[k][2]);
+        if (k) CHECK(rf(d + 34) == placed[k - 1][0] && rf(d + 38) == placed[k - 1][1] && rf(d + 42) == placed[k - 1][2]);
+    }
+    /* the poses it was worked out from: between two messages, at a weight, with the offset this game tracked */
+    const unsigned char *last = trace_record(6, placements - 1);
+    CHECK(last[99] == COOP_PLACE_BETWEEN && r32(last + 78) != r32(last + 82) && rf(last + 94) >= 0 && rf(last + 94) <= 1 && last[98] >= 2);
+    CHECK((int32_t)(r32(last + 86) - r32(last + 74)) < 0);   /* the time shown is before the newest message's */
+    /* silence past the fresh time: the body stays, and each held update is written as held, at the place the actor still is */
+    frame(COOP_PLAYERS_FRESH_MS + 100);
+    for (int i = 0; i < 5; i++) frame(16);
+    coop_pose_trace_flush(&P.pose, now_ms);
+    CHECK(trace_load(path) && trace_count(6) == placements + 6);
+    for (unsigned k = placements; k < placements + 6; k++) {
+        const unsigned char *h = trace_record(6, k);
+        CHECK(h[13] == 1 && (h[14] & COOP_POSE_TRACE_WAS_VALID) && rf(h + 34) == placed[placements - 1][0] && rf(h + 42) == placed[placements - 1][2]);
+    }
+    /* a member in another map is not drawn: nothing more is written for it */
+    they_are_at("Field", 0, 0, 0, 0, COOP_POS_IN_WORLD);
+    frame(16), frame(16);
+    coop_pose_trace_flush(&P.pose, now_ms);
+    CHECK(trace_load(path) && trace_count(6) == placements + 6 && trace_count(5) == taken + refused + 1);
+    free(trace_bytes), trace_bytes = NULL;
+    coop_pose_trace_close(&P.pose);
+    puts("coop players: the pose trace: nothing unset, nothing with co-op off, a record per update, refused and held updates traced");
+}
+
 int main(int argc, char **argv) {
     messages();
     slow();
@@ -1679,6 +1840,7 @@ int main(int argc, char **argv) {
     hud_privacy();
     version_notice();
     hide_cause();
+    pose_trace(argc > 2 ? argv[2] : ".");
     if (failures) { fprintf(stderr, "%d checks failed\n", failures); return 1; }
     printf("coop players: all checks passed\n");
     return 0;

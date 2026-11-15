@@ -131,6 +131,11 @@ static void player_used(void) {}
 """
 
 STUBS = r"""
+/* Walk-only boundary: Skip title is Off (rx_option returns its fallback).
+   The scheduler and its private channel contribute no presses in these cases. */
+void hos_oot_autoload_input(void) {}
+void hos_hid_autoload_cancel(void) {}
+static void autoload_merge(uint64_t *buttons) { (void)buttons; }
 /* a controller's sticks and the captured mouse as the right stick, as a case sets them */
 static int32_t pad_stick[4], mouse_right[2];
 static int mouse_captured;

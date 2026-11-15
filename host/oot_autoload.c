@@ -6,9 +6,10 @@
    The newest progress.sav is looked up to know that there is one (a first launch is left on the title screen, where a new
    game can start) and is logged.
 
-   The presses are the host's, in host/nn_hid.c's input script syntax (hos_hid_tap), added to whatever the player and a
-   test's script do. They begin 20 s after the game's first controller read (the intro and title), every 2 s, and stop as
-   soon as the player is running (host/hos_main.c: the lifted player's movement) or after 120 s. */
+   The presses use a separate channel in host/nn_hid.c, added only after physical input has been read. Accepted physical
+   input cancels this channel for the session without touching scripted, bridge or other host presses, even when an A was
+   scheduled in the same poll. They begin 20 s after the game's first controller read, every 2 s, and stop as soon as the
+   player is running (host/hos_main.c: the lifted player's movement) or after 120 s. */
 #include "oot_autoload.h"
 #include "../gpu/vk/vk_api.h"   /* (HOS_OPT_SKIP_TITLE) */
 #include <string.h>
@@ -29,7 +30,6 @@ extern void hos_log(const char *fmt, ...);
 extern int64_t hos_now_ns(void);   /* (host/hos_main.c) */
 extern int rx_option(int id, int otherwise);   /* (host/rx_backend.c) */
 extern int hos_oot_player_seen(void);   /* (host/hos_main.c) */
-extern void hos_hid_tap(const char *presses);   /* (host/nn_hid.c) */
 
 /* (the wait before the first press, the gap between presses, and when to give up: the intro and title take about 23 s on
    the supported build, and preparing the shaders comes before it) */
@@ -172,6 +172,7 @@ static int64_t start_ms, next_ms;
 static char save_path[MAX_PATH];
 
 void hos_oot_autoload_reset(void) {
+    hos_hid_autoload_reset();
     started = active = 0;
     start_ms = next_ms = 0;
     save_path[0] = 0;
@@ -179,6 +180,7 @@ void hos_oot_autoload_reset(void) {
 
 void hos_oot_autoload_input(void) {
     const int64_t now = hos_now_ns() / 1000000;
+    if (hos_hid_autoload_cancelled()) { active = 0; return; }
     if (!started) {
         started = 1;
         start_ms = now, next_ms = now + kFirstMs;
@@ -193,21 +195,24 @@ void hos_oot_autoload_input(void) {
     if (!active) return;
     if (!rx_option(HOS_OPT_SKIP_TITLE, 0)) {
         hos_log("skip title: the row was turned off while waiting");
+        hos_hid_autoload_cancel();
         active = 0;
         return;
     }
     if (rx_option(1, 0)) return;   /* (the Insert menu is open: its presses are its own) */
     if (hos_oot_player_seen()) {
         hos_log("skip title: loaded, the player is running");
+        hos_hid_autoload_cancel();
         active = 0;
         return;
     }
     if (now - start_ms >= kGiveUpMs) {
         hos_log("skip title: gave up after %.0f s", kGiveUpMs / 1000.0);
+        hos_hid_autoload_cancel();
         active = 0;
         return;
     }
     if (now < next_ms) return;
-    hos_hid_tap("0:A/200");
+    hos_hid_autoload_press();
     next_ms = now + kEveryMs;
 }

@@ -44,8 +44,11 @@ int rx_option(int id, int otherwise) {
     return otherwise;
 }
 int hos_oot_player_seen(void) { return player; }
-void hos_hid_tap(const char *presses) {
-    (void)presses;
+static int cancelled;
+void hos_hid_autoload_reset(void) { cancelled = 0; }
+int hos_hid_autoload_cancelled(void) { return cancelled; }
+void hos_hid_autoload_cancel(void) { cancelled = 1; }
+void hos_hid_autoload_press(void) {
     if (taps < (int)(sizeof tap_at / sizeof tap_at[0])) tap_at[taps++] = fake_now_ns / 1000000;
 }
 void hos_log(const char *fmt, ...) { (void)fmt; }

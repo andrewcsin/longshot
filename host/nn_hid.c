@@ -39,6 +39,7 @@
 #include "../gpu/vk/vk_api.h"   /* (the controls' names: HOS_SW_*, HOS_PAD_*) */
 #include "hos_motion.h"
 #include "hold_toggle.h"
+#include "oot_autoload.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -303,6 +304,21 @@ typedef struct { int64_t start_ms, end_ms; uint64_t buttons; int32_t stick[4]; }
 #define MAX_PRESSES 1024
 static Press presses[MAX_PRESSES];
 static int npresses = -1;
+
+/* Skip-title presses have their own channel, never the script/host queue. All of these
+   operations run on the controller-read thread (reset is for a fresh test/session).
+   Physical input can cancel even a press scheduled earlier in this very poll. */
+static int autoload_cancelled;
+static int64_t autoload_until_ns;
+void hos_hid_autoload_reset(void) { autoload_cancelled = 0; autoload_until_ns = 0; }
+int hos_hid_autoload_cancelled(void) { return autoload_cancelled; }
+void hos_hid_autoload_cancel(void) { autoload_cancelled = 1; autoload_until_ns = 0; }
+void hos_hid_autoload_press(void) {
+    if (!autoload_cancelled) autoload_until_ns = hos_now_ns() + 200000000;
+}
+static void autoload_merge(uint64_t *buttons) {
+    if (!autoload_cancelled && !rx_option(1, 0) && hos_now_ns() < autoload_until_ns) *buttons |= 1ULL << B_A;
+}
 static int64_t script_t0, script_end_ms;
 static int script_frame_clock;
 static int64_t script_frame0;
@@ -1014,7 +1030,7 @@ static void read_input(uint64_t *buttons, int32_t stick[4]) {
     hos_oot_autoload_input();
     /* (longshot) HOS_CONTROL: the control bridge's presses (host/control.c); one that asked to be exclusive keeps the
        player's devices out while it lasts */
-    if (hos_control_input(buttons, stick)) return;
+    if (hos_control_input(buttons, stick)) goto autoload_done;
     oc_notes();   /* (marks the note rows' inputs consumed before the pads and keys below are read) */
     /* A scripted run (a test) takes no input from the player's devices until 5 s after its last press (a variable
        left set in a shell no longer leaves the game without controls), and otherwise the pads count only
@@ -1025,7 +1041,7 @@ static void read_input(uint64_t *buttons, int32_t stick[4]) {
     static int exclusive = -1;
     if (exclusive < 0) exclusive = env_on("HOS_INPUT_EXCLUSIVE");
     if (exclusive && npresses > 0 && script_elapsed_ms(hos_now_ns()) < script_end_ms + 5000)
-        return;
+        goto autoload_done;
     /* (longshot, issue 389) A scripted press (HOS_INPUT_SCRIPT, HOS_INPUT_LIVE) is the test's own, not the
        player's: it counts with the game's window behind another one, so a test run can drive the game on one
        monitor while the player works in the front window. HOS_INPUT_BACKGROUND still decides the pads. */
@@ -1038,8 +1054,18 @@ static void read_input(uint64_t *buttons, int32_t stick[4]) {
         static const char *env;
         static int looked;
         if (!looked) looked = 1, env = getenv("HOS_INPUT_BACKGROUND");
-        if (pads_in_background(env, rx_option(4, 0))) pads_read(buttons, stick);
+        if (pads_in_background(env, rx_option(4, 0))) {
+            uint64_t pb = 0;
+            int32_t ps[4] = {0};
+            pads_read(&pb, ps);
+            *buttons |= pb;
+            stick_max(stick, ps);
+            /* pads_read already applies the configured stick dead zone. */
+            if (!rx_option(1, 0) && (pb || ps[0] || ps[1] || ps[2] || ps[3]))
+                hos_hid_autoload_cancel();
+        }
         walk_held(0, 0, 0);
+        autoload_merge(buttons);
         return;
     }
     {   /* (longshot) while the Insert menu is open the pads are its own, as the keyboard is (key()), and after it
@@ -1056,10 +1082,12 @@ static void read_input(uint64_t *buttons, int32_t stick[4]) {
         if (pb || ps[0] > 12000 || ps[0] < -12000 || ps[1] > 12000 || ps[1] < -12000 || ps[2] > 12000 || ps[2] < -12000 ||
             ps[3] > 12000 || ps[3] < -12000)
             player_used();
+        if (!pad_after_menu && (pb || ps[0] || ps[1] || ps[2] || ps[3]))
+            hos_hid_autoload_cancel();
     }
     binds_load();   /* (the keys: key_default's, or longshot_options.ini's; the mouse's buttons once its capture is known) */
     for (int i = 0; i < HOS_SW_N; i++)
-        if (bound_down(i, 0)) *buttons |= 1ULL << i, player_used();
+        if (bound_down(i, 0)) *buttons |= 1ULL << i, player_used(), hos_hid_autoload_cancel();
     int32_t mouse[4] = {0};
     /* the mouse's motion: the camera itself (mouse_native.c) with the menu's Mouse camera on Native, else the right
        stick; also the stick while the game does not give the camera free control (a menu, a lock-on, the pause menu,
@@ -1083,12 +1111,15 @@ static void read_input(uint64_t *buttons, int32_t stick[4]) {
     }
     if (as_stick) {
         captured = mouse_stick(&mouse[2], &mouse[3], (int)((*buttons | toggles.latched) >> B_L & 1));
-        if (captured) stick_max(stick, mouse);
+        if (captured) {
+            stick_max(stick, mouse);
+            if (mouse[2] || mouse[3]) hos_hid_autoload_cancel();
+        }
     }
     mouse_buttons_arm(captured);
     if (captured)
         for (int i = 0; i < HOS_SW_N; i++)
-            if (bound_down(i, 1)) *buttons |= 1ULL << i;
+            if (bound_down(i, 1)) *buttons |= 1ULL << i, hos_hid_autoload_cancel();
     /* (the left stick's and the camera's keys: WASD and the arrows or IJKL by default; the movement keys tilt the stick
        less while Link walks: walk_held) */
     const int walk = walk_held(bound_down(HOS_KEY_WALK, captured), !rx_option(1, 0), rx_option(HOS_OPT_WALK_MODE, 0) == 1);
@@ -1101,9 +1132,12 @@ static void read_input(uint64_t *buttons, int32_t stick[4]) {
     const int32_t keys[4] = {move[0], move[1], cx * 32767, cy * 32767};
     stick_max(stick, keys);
     if (keys[0] || keys[1] || keys[2] || keys[3]) player_used();
+    if (keys[0] || keys[1] || keys[2] || keys[3]) hos_hid_autoload_cancel();
     /* (longshot, mouse_native.c) the keys and the pads are the right stick too: while they turn the camera, its angles are
        the native mouse's new start, so the two do not undo each other */
     hos_mouse_native_stick(stick[2] != 0 || stick[3] != 0);
+autoload_done:
+    autoload_merge(buttons);
 }
 
 static void vibration_send(uint64_t handle, uint64_t value);

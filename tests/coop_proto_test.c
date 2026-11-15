@@ -13,6 +13,9 @@
 //    same bytes, and a changed datagram's tag does not verify.
 // 4. The POS counter (coop_pos_fresh): a pose sent again or older is dropped, also 35000 poses back; another session in
 //    the member id starts again; a pose forged far ahead holds the sender's own out for COOP_POS_QUIET_MS only.
+// 5. The PATH message (COOP_K_PATH, the candidate exchange of co-op's optional direct connections): known answers for each
+//    operation made by hand from coop_proto.h's description, every message that parses packs to the same bytes, and every
+//    truncated, lengthened, changed or out-of-range one is refused.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -533,6 +536,120 @@ static void check_pos_counter(void) {
 
 // ---- the sealed vectors, for tests/test_coop_relay.py's SEALED table
 
+// ---- 5. the PATH message
+
+static const struct { const char *name, *hex; } path_known[] = {
+    {"hello", "0101887766554433221100ffeeddccbbaa990302"},
+    {"candidates", "0102887766554433221100ffeeddccbbaa9901416131377077417870774178707741787077417870774178707701020104c0a8010a0000000000000000000000007260ffff0f7e020620010db8000000000000000000000001409cfffe0f64"},
+    {"probe", "0103887766554433221100ffeeddccbbaa99efbeadde03"},
+    {"echo", "0104887766554433221100ffeeddccbbaa99efbeadde03"},
+    {"close", "0105887766554433221100ffeeddccbbaa9904"},
+};
+
+static void check_path(void) {
+    uint8_t want[512], got[512];
+    CoopPathMsg m;
+    // known answers: each parses to its fields and packs to the same bytes
+    for (size_t i = 0; i < sizeof path_known / sizeof *path_known; i++) {
+        const int wn = unhex(path_known[i].hex, want, sizeof want);
+        CHECK(wn > 0 && coop_path_parse(want, (size_t)wn, &m), "PATH %s parses", path_known[i].name);
+        CHECK(m.op == i + 1 && m.sender == 0x1122334455667788ull && m.receiver == 0x99aabbccddeeff00ull, "PATH %s: op and sessions", path_known[i].name);
+        const size_t k = coop_path_pack(got, sizeof got, &m);
+        CHECK(k == (size_t)wn && !memcmp(got, want, k), "PATH %s packs to the same bytes (%u of %d)", path_known[i].name, (unsigned)k, wn);
+    }
+    unhex(path_known[0].hex, want, sizeof want);
+    coop_path_parse(want, 20, &m);
+    CHECK(m.flags == COOP_PATH_F_DIRECT + COOP_PATH_F_HOSTS_RELAY && m.attempt == 2, "PATH hello: flags 3, attempt 2");
+    unhex(path_known[1].hex, want, sizeof want);
+    coop_path_parse(want, 95, &m);
+    CHECK(m.attempt == 1 && !strcmp(m.ufrag, "Aa17") && !strcmp(m.pwd, "pwAxpwAxpwAxpwAxpwAxpw") && m.done == 1 && m.n == 2,
+          "PATH candidates: attempt, credentials, done, count");
+    CHECK(m.cand[0].type == COOP_CAND_HOST && m.cand[0].family == 4 && m.cand[0].ip[0] == 192 && m.cand[0].ip[3] == 10 && m.cand[0].port == 24690 &&
+          m.cand[0].priority == 2114977791u, "PATH candidates: a host candidate on IPv4");
+    CHECK(m.cand[1].type == COOP_CAND_SRFLX && m.cand[1].family == 6 && m.cand[1].ip[0] == 0x20 && m.cand[1].ip[15] == 1 && m.cand[1].port == 40000 &&
+          m.cand[1].priority == 1678769919u, "PATH candidates: a server-reflexive candidate on IPv6");
+    unhex(path_known[2].hex, want, sizeof want);
+    coop_path_parse(want, 23, &m);
+    CHECK(m.token == 0xdeadbeefu && m.attempt == 3, "PATH probe: token and attempt");
+
+    // the largest message: eight candidates
+    memset(&m, 0, sizeof m);
+    m.op = COOP_PATH_CANDIDATES, m.sender = 1, m.receiver = 2, m.attempt = 7, m.n = COOP_PATH_MAX_CANDS;
+    memcpy(m.ufrag, "abcd", 5), memcpy(m.pwd, "0123456789012345678901", 23);
+    for (int i = 0; i < COOP_PATH_MAX_CANDS; i++) m.cand[i] = (CoopCand){.type = COOP_CAND_HOST, .family = 4, .ip = {10, 0, 0, (uint8_t)(i + 1)}, .port = (uint16_t)(2000 + i), .priority = 100u + (unsigned)i};
+    const size_t big = coop_path_pack(got, sizeof got, &m);
+    CHECK(big == 47 + 24 * COOP_PATH_MAX_CANDS && big <= COOP_MAX_MESSAGE, "PATH candidates with eight candidates is %u bytes, within a message (%d)", (unsigned)big, COOP_MAX_MESSAGE);
+    CHECK(coop_path_parse(got, big, &m) && m.n == COOP_PATH_MAX_CANDS && m.cand[7].port == 2007, "and parses");
+    m.n = COOP_PATH_MAX_CANDS + 1;
+    CHECK(!coop_path_pack(got, sizeof got, &m), "nine candidates are not packed");
+    CHECK(!coop_path_pack(got, 10, &m), "a buffer too small takes nothing");
+
+    // refused: every length but the right one, and every changed field that makes it meaningless
+    int refused = 0, tried = 0;
+    for (size_t i = 0; i < sizeof path_known / sizeof *path_known; i++) {
+        const int wn = unhex(path_known[i].hex, want, sizeof want);
+        for (int cut = 0; cut < wn; cut++) tried++, refused += !coop_path_parse(want, (size_t)cut, &m);
+        want[wn] = 0;
+        tried++, refused += !coop_path_parse(want, (size_t)wn + 1, &m);
+        for (int at = 0; at < wn; at++) {
+            uint8_t bad[512];
+            memcpy(bad, want, (size_t)wn);
+            const char *field = NULL;
+            if (at == 0) bad[0] = 2, field = "version";
+            if (at == 1) bad[1] = 0, field = "operation 0";
+            if (at == 1 && i == 0) bad[1] = 6, field = "operation 6";
+            if (!field) continue;
+            tried++, refused += !coop_path_parse(bad, (size_t)wn, &m);
+        }
+    }
+    CHECK(refused == tried, "PATH: every truncated, lengthened or wrongly versioned message is refused (%d of %d)", refused, tried);
+    struct { const char *what; size_t at; uint8_t value; } edits[] = {
+        {"flags with a bit this version does not know", 18, 0x07}, {"attempt 0 in a hello", 19, 0},
+    };
+    unhex(path_known[0].hex, want, sizeof want);
+    for (size_t i = 0; i < sizeof edits / sizeof *edits; i++) {
+        uint8_t bad[64];
+        memcpy(bad, want, 20);
+        bad[edits[i].at] = edits[i].value;
+        CHECK(!coop_path_parse(bad, 20, &m), "PATH hello with %s is refused", edits[i].what);
+    }
+    unhex(path_known[1].hex, want, sizeof want);
+    struct { const char *what; size_t at; uint8_t value; } cedits[] = {
+        {"attempt 0", 18, 0}, {"a space in the credentials' user fragment", 19, ' '}, {"a dash in the password", 25, '-'}, {"done 2", 47 - 2, 2},
+        {"nine candidates", 47 - 1, 9}, {"candidate type 3", 47, 3}, {"candidate type 0", 47, 0}, {"candidate family 5", 48, 5},
+        {"port 0 (low byte)", 47 + 18, 0}, {"an IPv4 address with bytes past its fourth", 47 + 2 + 4, 1},
+    };
+    for (size_t i = 0; i < sizeof cedits / sizeof *cedits; i++) {
+        uint8_t bad[512];
+        memcpy(bad, want, 95);
+        bad[cedits[i].at] = cedits[i].value;
+        if (!strcmp(cedits[i].what, "port 0 (low byte)")) bad[47 + 19] = 0;
+        CHECK(!coop_path_parse(bad, 95, &m), "PATH candidates with %s is refused", cedits[i].what);
+    }
+    // random bytes and changed copies: nothing crashes, and what parses packs to the same bytes
+    int parsed = 0;
+    for (int it = 0; it < 200000; it++) {
+        uint8_t buf[300];
+        const size_t n = (size_t)(rnd32() % 280);
+        if (it % 2) {
+            const int wn = unhex(path_known[(size_t)it / 2 % (sizeof path_known / sizeof *path_known)].hex, buf, sizeof buf);
+            for (int k = 0; k < 1 + (int)(rnd32() % 3); k++) buf[rnd32() % (uint32_t)wn] = (uint8_t)rnd32();
+            if (coop_path_parse(buf, (size_t)wn, &m)) {
+                parsed++;
+                uint8_t back[512];
+                size_t bk = coop_path_pack(back, sizeof back, &m);
+                CHECK(bk == (size_t)wn && !memcmp(back, buf, bk), "a PATH message that parses packs to other bytes");
+            }
+        } else {
+            for (size_t k = 0; k < n; k++) buf[k] = (uint8_t)rnd32();
+            if (n > 1) buf[0] = 1, buf[1] = (uint8_t)(1 + rnd32() % 5);
+            coop_path_parse(buf, n, &m);
+        }
+    }
+    CHECK(parsed > 1000, "the PATH fuzz reached the parser's accepting side (%d parsed)", parsed);
+    printf("coop_proto: PATH message: 5 known answers, 10 hostile edits, 200000 random and changed inputs (%d parsed)\n", parsed);
+}
+
 static void print_sealed(void) {
     static const struct { const char *name; uint8_t src, dst; uint64_t session; uint32_t counter; uint8_t kind; const char *message; } v[] = {
         {"test", 3, 255, 0x0123456789abcdefull, 1, 0xf0, "hello"},
@@ -564,6 +681,7 @@ int main(int argc, char **argv) {
     check_vectors(argv[1]);
     check_fuzz();
     check_pos_counter();
+    check_path();
     if (fails) {
         fprintf(stderr, "coop_proto: %d checks failed\n", fails);
         return 1;

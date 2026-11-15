@@ -538,3 +538,113 @@ int coop_pos_fresh(CoopPosSeen *s, uint64_t session, uint32_t pseq, uint64_t now
     s->any = 1, s->session = session, s->last = pseq, s->at_ms = now_ms;
     return again ? 2 : 1;
 }
+
+// ---- PATH
+
+static int ice_char(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '+' || c == '/'; }
+
+static int ice_text_ok(const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++)
+        if (!ice_char(s[i])) return 0;
+    return 1;
+}
+
+enum { PATH_HEAD = 18, PATH_CAND = 24, PATH_CANDIDATES_FIXED = PATH_HEAD + 1 + COOP_PATH_UFRAG + COOP_PATH_PWD + 2 };
+
+static int cand_ok(const CoopCand *c) {
+    if (c->type != COOP_CAND_HOST && c->type != COOP_CAND_SRFLX) return 0;
+    if (c->family != 4 && c->family != 6) return 0;
+    if (c->family == 4)
+        for (int i = 4; i < 16; i++)
+            if (c->ip[i]) return 0;
+    return c->port != 0;
+}
+
+size_t coop_path_pack(uint8_t *out, size_t cap, const CoopPathMsg *m) {
+    size_t n;
+    switch (m->op) {
+    case COOP_PATH_HELLO: n = PATH_HEAD + 2; break;
+    case COOP_PATH_CANDIDATES: n = PATH_CANDIDATES_FIXED + PATH_CAND * (size_t)m->n; break;
+    case COOP_PATH_PROBE:
+    case COOP_PATH_ECHO: n = PATH_HEAD + 5; break;
+    case COOP_PATH_CLOSE: n = PATH_HEAD + 1; break;
+    default: return 0;
+    }
+    if (!m->sender || !m->receiver || !m->attempt || cap < n) return 0;
+    if (m->op == COOP_PATH_HELLO && (m->flags & ~(COOP_PATH_F_DIRECT | COOP_PATH_F_HOSTS_RELAY))) return 0;
+    if (m->op == COOP_PATH_CANDIDATES) {
+        if (m->n > COOP_PATH_MAX_CANDS || m->done > 1 || bounded_len(m->ufrag, COOP_PATH_UFRAG + 1) != COOP_PATH_UFRAG ||
+            bounded_len(m->pwd, COOP_PATH_PWD + 1) != COOP_PATH_PWD || !ice_text_ok(m->ufrag, COOP_PATH_UFRAG) || !ice_text_ok(m->pwd, COOP_PATH_PWD))
+            return 0;
+        for (int i = 0; i < m->n; i++)
+            if (!cand_ok(&m->cand[i])) return 0;
+    }
+    out[0] = COOP_PATH_V1, out[1] = m->op;
+    put64(out + 2, m->sender), put64(out + 10, m->receiver);
+    uint8_t *q = out + PATH_HEAD;
+    switch (m->op) {
+    case COOP_PATH_HELLO: q[0] = m->flags, q[1] = m->attempt; break;
+    case COOP_PATH_CANDIDATES:
+        q[0] = m->attempt;
+        memcpy(q + 1, m->ufrag, COOP_PATH_UFRAG);
+        memcpy(q + 1 + COOP_PATH_UFRAG, m->pwd, COOP_PATH_PWD);
+        q[1 + COOP_PATH_UFRAG + COOP_PATH_PWD] = m->done, q[2 + COOP_PATH_UFRAG + COOP_PATH_PWD] = m->n;
+        q += 3 + COOP_PATH_UFRAG + COOP_PATH_PWD;
+        for (int i = 0; i < m->n; i++, q += PATH_CAND) {
+            q[0] = m->cand[i].type, q[1] = m->cand[i].family;
+            memcpy(q + 2, m->cand[i].ip, 16);
+            put16(q + 18, m->cand[i].port), put32(q + 20, m->cand[i].priority);
+        }
+        break;
+    case COOP_PATH_PROBE:
+    case COOP_PATH_ECHO: put32(q, m->token), q[4] = m->attempt; break;
+    case COOP_PATH_CLOSE: q[0] = m->attempt; break;
+    }
+    return n;
+}
+
+int coop_path_parse(const uint8_t *p, size_t n, CoopPathMsg *m) {
+    if (n < PATH_HEAD + 1 || p[0] != COOP_PATH_V1) return 0;
+    CoopPathMsg r;
+    memset(&r, 0, sizeof r);
+    r.op = p[1], r.sender = get64(p + 2), r.receiver = get64(p + 10);
+    if (!r.sender || !r.receiver) return 0;
+    const uint8_t *q = p + PATH_HEAD;
+    switch (r.op) {
+    case COOP_PATH_HELLO:
+        if (n != PATH_HEAD + 2 || (q[0] & ~(COOP_PATH_F_DIRECT | COOP_PATH_F_HOSTS_RELAY))) return 0;
+        r.flags = q[0], r.attempt = q[1];
+        break;
+    case COOP_PATH_CANDIDATES: {
+        if (n < PATH_CANDIDATES_FIXED) return 0;
+        r.attempt = q[0];
+        memcpy(r.ufrag, q + 1, COOP_PATH_UFRAG);
+        memcpy(r.pwd, q + 1 + COOP_PATH_UFRAG, COOP_PATH_PWD);
+        r.done = q[1 + COOP_PATH_UFRAG + COOP_PATH_PWD], r.n = q[2 + COOP_PATH_UFRAG + COOP_PATH_PWD];
+        if (r.done > 1 || r.n > COOP_PATH_MAX_CANDS || n != PATH_CANDIDATES_FIXED + PATH_CAND * (size_t)r.n ||
+            !ice_text_ok(r.ufrag, COOP_PATH_UFRAG) || !ice_text_ok(r.pwd, COOP_PATH_PWD))
+            return 0;
+        q += 3 + COOP_PATH_UFRAG + COOP_PATH_PWD;
+        for (int i = 0; i < r.n; i++, q += PATH_CAND) {
+            r.cand[i].type = q[0], r.cand[i].family = q[1];
+            memcpy(r.cand[i].ip, q + 2, 16);
+            r.cand[i].port = (uint16_t)get16(q + 18), r.cand[i].priority = get32(q + 20);
+            if (!cand_ok(&r.cand[i])) return 0;
+        }
+        break;
+    }
+    case COOP_PATH_PROBE:
+    case COOP_PATH_ECHO:
+        if (n != PATH_HEAD + 5) return 0;
+        r.token = get32(q), r.attempt = q[4];
+        break;
+    case COOP_PATH_CLOSE:
+        if (n != PATH_HEAD + 1) return 0;
+        r.attempt = q[0];
+        break;
+    default: return 0;
+    }
+    if (!r.attempt) return 0;
+    *m = r;
+    return 1;
+}

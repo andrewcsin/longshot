@@ -209,5 +209,24 @@ void refl_bind_set(VkCommandBuffer cmd, const Program& p, const DrawTargets& at)
 /// After a dispatch was recorded: RX_VK_RT_DEBUG's reflection pictures go over the scene's colour
 void refl_after_dispatch(VkCommandBuffer cmd, const NvnState& s, const Program& p);
 
+// ---- vk_rt_lights.cpp -------------------------------------------------------------------------------------------------
+/// The game's local lights (lamps, torches, the fairy), from the list it gives every lit draw (rt_lights_policy.h). RX_VK_RT_LIGHTS=1
+/// reads them, on its own; nothing here runs without it (lights_on() is one load). RX_VK_RT_LIGHTS_LOG=<n> logs every n-th frame's list
+int lights_mode();
+inline bool lights_on() { return lights_mode() != 0; }
+/// Every draw, before it is recorded (vk_draw.cpp, just before the other parts are told): the frame's list is read at the first depth pre-pass draw
+/// that has it (the scene's colour and D32F targets, no colour stored); the draw's own targets are passed as vk_draw.cpp has them
+void lights_note_draw(const NvnState& s, const Program& p, uint32_t colours, VkFormat colour_format, VkFormat depth_format);
+/// The frame's list for a pass: a storage buffer of shaders/rt_lights.glsl's records (a uvec4 header whose x is the count, then up to
+/// 64 records of 64 bytes), uploaded into cmd when the list changed since the last call, with a barrier after. Call outside a render pass.
+/// buffer VK_NULL_HANDLE: no list seen yet, or the switch is off. frame: the frame the list was read in (older than the pass's own frame:
+/// the game gave none since). The buffer is the part's for the run, as the scene's materials are
+struct Lights {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    uint32_t count = 0;
+    uint64_t frame = 0;
+};
+Lights lights(VkCommandBuffer cmd);
+
 } // namespace rt
 } // namespace mkwvk

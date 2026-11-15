@@ -1,0 +1,134 @@
+// The game's local lights (lamps, torches, the fairy) for the ray tracing passes (docs/ray-tracing.md, Local lights). The game gives every
+// lit draw a list of them in one storage block (the vertex stage's first: rt_lights_policy.h has its layout, found by JayDeGoodz in pull
+// request #815, whose capture of it this takes over). It is read here once a frame, at the first depth pre-pass draw that has it, which
+// scene_note_draw is told of anyway: no pass of its own over the draws. The decoded lamps are kept; rt::lights(cmd) hands the frame's
+// list to a pass as a GPU buffer (shaders/rt_lights.glsl), uploaded when it changed.
+// RX_VK_RT_LIGHTS=1: the capture, on its own (no acceleration structures, no other part needed). RX_VK_RT_LIGHTS_LOG=<n>: every n-th frame
+// with a list, one `vk: rt: lights:` line with the count and the first lamps. Off, the draw hook is one load (lights_on).
+#include "vk_rt.h"
+
+#include <atomic>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <vector>
+
+#include "rt_lights_policy.h"
+#include "vk_shader.h"
+#include "vk_texture.h"
+#include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
+
+namespace mkwvk::rt {
+namespace {
+
+rt_lights::Settings settings() {
+    static const rt_lights::Settings s = rt_lights::settings_from(getenv("RX_VK_RT_LIGHTS"), getenv("RX_VK_RT_LIGHTS_LOG"));
+    return s;
+}
+
+struct State {
+    std::mutex mu;
+    std::atomic<uint64_t> done{~0ull};   // (the frame whose list was read, or whose attempts were used up: the draws after it return at once)
+    uint64_t tries_frame = ~0ull;
+    uint32_t tries = 0;                  // (blocks refused so far this frame)
+    uint64_t frame = ~0ull;              // (the frame of `lamps`)
+    std::vector<rt_lights::Lamp> lamps;
+    uint64_t version = 0;                // (counts changes of `lamps`)
+    uint64_t counted = 0;                // (frames with a list, for the log's cadence)
+    bool told_found = false, told_refused = false, told_buffer = false, told_cut = false;
+    VkBuffer buffer = VK_NULL_HANDLE;    // (the GPU list: made at the first rt::lights(), kept for the run as scene_materials is)
+    VmaAllocation memory = nullptr;
+    uint64_t uploaded = ~0ull;           // (the version in the buffer)
+    uint32_t uploaded_count = 0;
+    std::vector<uint8_t> bytes;
+};
+State& st() {
+    static State s;
+    return s;
+}
+
+constexpr uint32_t kTries = 8;   // (blocks a frame may be refused before the capture gives up on the frame: the first draws of the pre-pass may be given another storage block)
+
+void log_lamps(const State& S, uint64_t frame) {
+    char line[768];
+    int at = std::snprintf(line, sizeof line, "vk: rt: lights: frame %llu: %zu lamps", (unsigned long long)frame, S.lamps.size());
+    for (size_t i = 0; i < S.lamps.size() && i < 4 && at > 0 && static_cast<size_t>(at) < sizeof line; i++) {
+        const rt_lights::Lamp& l = S.lamps[i];
+        at += std::snprintf(line + at, sizeof line - static_cast<size_t>(at), "%s #%u kind %u at %.2f %.2f %.2f range %.2f colour %.2f %.2f %.2f%s", i ? ";" : " :",
+                            l.number, l.kind, l.place[0], l.place[1], l.place[2], l.range, l.colour[0], l.colour[1], l.colour[2],
+                            l.fairy ? " (fairy)" : l.glow ? " (glow)" : "");
+    }
+    logf("%s", line);
+}
+
+}  // namespace
+
+int lights_mode() { return settings().on ? 1 : 0; }
+
+void lights_note_draw(const NvnState& s, const Program& p, uint32_t colours, VkFormat colour_format, VkFormat depth_format) {
+    State& S = st();
+    const uint64_t now = texture_frame_no();
+    if (S.done.load(std::memory_order_relaxed) == now) return;
+    // (the scene's depth pre-pass: the scene's colour target and D32F, depth tested and written, no colour stored. The lit draws are given the
+    // list too, but the pre-pass comes first and is the draw scene_note_draw takes the geometry from)
+    if (!colours || colour_format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || depth_format != VK_FORMAT_D32_SFLOAT) return;
+    if (!s.ds.dt || !s.ds.dw || s.raster_discard) return;
+    for (const Stage& stage : p.stages)
+        if (stage.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && stage.info.stores_frag_color[0]) return;
+    const nvn_p_bind_buf& list = s.ssbo[0][rt_lights::kBlock];
+    if (!list.addr) return;
+    std::lock_guard lk(S.mu);
+    if (S.done.load(std::memory_order_relaxed) == now) return;
+    if (S.tries_frame != now) S.tries_frame = now, S.tries = 0;
+    std::vector<rt_lights::Lamp> found;
+    const bool is_list = rt_lights::capture(
+        settings(), list.addr, list.size, [](uint64_t at, void* to, uint64_t n) { return memory_read_as_submitted(at, to, n); }, found);
+    if (!is_list) {
+        if (++S.tries >= kTries) S.done.store(now, std::memory_order_relaxed);
+        if (!S.told_refused && S.tries >= kTries) {
+            S.told_refused = true;
+            logf("vk: rt: lights: frame %llu: the first %u pre-pass draws' storage block 0 is not the game's lamp list (last: %llu bytes)",
+                 (unsigned long long)now, kTries, (unsigned long long)list.size);
+        }
+        return;
+    }
+    S.done.store(now, std::memory_order_relaxed);
+    if (S.lamps != found) S.lamps = std::move(found), S.version++;
+    S.frame = now;
+    if (!S.told_found) {
+        S.told_found = true;
+        logf("vk: rt: lights: the game's lamp list found (frame %llu, %llu bytes, %zu lamps)", (unsigned long long)now,
+             (unsigned long long)list.size, S.lamps.size());
+    }
+    if (settings().log_every && S.counted++ % settings().log_every == 0) log_lamps(S, now);
+}
+
+Lights lights(VkCommandBuffer cmd) {
+    Lights out;
+    if (!lights_on()) return out;
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (S.frame == ~0ull) return out;   // (no list seen yet)
+    if (!S.buffer) {
+        if (!create_device_buffer(rt_lights::kGpuBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, S.buffer, S.memory)) {
+            S.buffer = VK_NULL_HANDLE;
+            if (!S.told_buffer) S.told_buffer = true, logf("vk: rt: lights: the lamps' buffer was not made: no lights for the passes");
+            return out;
+        }
+        S.uploaded = ~0ull;
+    }
+    if (S.uploaded != S.version) {
+        const uint32_t n = rt_lights::gpu_bytes(S.lamps, S.bytes);
+        if (S.lamps.size() > n && !S.told_cut) {
+            S.told_cut = true;
+            logf("vk: rt: lights: %zu lamps in the list, the first %u go to the passes", S.lamps.size(), n);
+        }
+        vkCmdUpdateBuffer(cmd, S.buffer, 0, S.bytes.size(), S.bytes.data());   // (4112 bytes at most: one update's most is 65536)
+        full_barrier(cmd, "barrier (rt lights)");
+        S.uploaded = S.version, S.uploaded_count = n;
+    }
+    out.buffer = S.buffer, out.count = S.uploaded_count, out.frame = S.frame;
+    return out;
+}
+
+}  // namespace mkwvk::rt

@@ -7540,6 +7540,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             rt::gi_after_draw(cmd, *s, *p, *d, at);
         }
     } rt_guard;
+    if (rt::lights_on()) rt::lights_note_draw(s, p, (uint32_t)at.n, at.n ? at.color_format[0] : VK_FORMAT_UNDEFINED, at.depth ? at.depth_format : VK_FORMAT_UNDEFINED);   // (vk_rt.h: the game's lamp list, RX_VK_RT_LIGHTS)
     if (rt::on()) {
         rt::DrawTargets& ra = rt_guard.at;
         for (int i = 0; i < 8; i++)

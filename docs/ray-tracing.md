@@ -500,6 +500,21 @@ material-`F0` class also takes cloth; the Temple of Time not reached yet. A debu
 picture (`RX_VK_RT_DEBUG=refl...`) links a build that stores from every lit pixel and is much slower: never time a run
 started with one.
 
+## Local lights
+
+The game keeps its local lights (lamps, torches, the fairy) in one list that every lit draw is given: the first storage block of the
+vertex stage, 16 bytes of header, then records of 96 bytes (its colour, one over its range, where it is, where it points, its kind, a
+number; 100 is the fairy). The layout was found by JayDeGoodz (pull request #815). `vk_rt_lights.cpp` reads it once a frame, at the first
+depth pre-pass draw that has it, so no pass of its own runs over the draws; `rt_lights_policy.h` decodes it (with no Vulkan in it, so
+`tests/test_rt_lights.py` runs it on invented blocks) and refuses a block that is not the list, or a record that is not a lamp (not
+finite, no colour, a range of nothing, a kind other than 0 and 2). A pass takes the frame's list with `rt::lights(cmd)`: a storage
+buffer of 64 lamps at most, uploaded when the list changed, laid out as `shaders/rt_lights.glsl` declares it. Nothing uses it yet:
+`RX_VK_RT_LIGHTS=1` reads it alone, so that it can be checked in the game first.
+
+`RX_VK_RT_LIGHTS_LOG=<n>` logs every n-th frame that has a list, one line: `vk: rt: lights: frame <f>: <k> lamps : #<number> kind <kind>
+at <x> <y> <z> range <r> colour <r> <g> <b>; ...` for the first four. `(fairy)` and `(glow)` (a range under half a unit: an effect's glow,
+not a lamp) mark a lamp. A block that is not the list is logged once (`... is not the game's lamp list`).
+
 ## Cost
 
 GPU time a frame, 4K scene with DLAA, RTX 5090, `RX_VK_PASS_TIMING=1` and the log's GPU time line:
@@ -548,6 +563,8 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_ALPHA=1` | on a device with no opacity micromaps, the cut-outs' opacity is baked into a buffer (the micromaps' bake, level 4 or 5) and tested in the rays' candidate loop: fences, plant cards and leaves have their shapes in the AO, sun shadows, global illumination and reflections. Off by default. Terrain holes stay whole triangles: [Cut-outs without micromaps](#cut-outs-without-micromaps) |
 | `RX_VK_RT_ALPHA_LEVEL=<3..5>`, `RX_VK_RT_ALPHA_MB=<n>`, `RX_VK_RT_ALPHA_TRIS=<n>`, `RX_VK_RT_ALPHA_REBAKE=0` | the cut-outs' bits' subdivision level (4, and 5 for a draw of up to 4096 triangles while the arena is under 5/8 full; set, it is for every draw), the arena's size (128 MB), triangles baked a frame at most (200000), and not baking again when textures were made again (default: bits are made again when their texture is another) |
 | `RX_VK_RT_ALPHA_MESH_LEVEL=<3..5>`, `RX_VK_RT_ALPHA_SKINNED=0`, `RX_VK_RT_ALPHA_CENSUS=1` | the mesh cards' bits' level (5), skinned cut-outs left whole (default: they have bits), and every 600 frames a census of the top level's instances by class and by why an instance has no bits: [Cut-outs without micromaps](#cut-outs-without-micromaps) |
+| `RX_VK_RT_LIGHTS=1` | reads the game's list of local lights each frame, on its own (no other part is needed; nothing uses it yet): [Local lights](#local-lights) |
+| `RX_VK_RT_LIGHTS_LOG=<n>` | every n-th frame with a list, a `vk: rt: lights:` line: the count and the first four lamps |
 | `RX_VK_RT_OMM=0`, `RX_VK_RT_FETCH=0`, `RX_VK_RT_CUT=0`, `RX_VK_RT_HOLES=0` | no micromaps, no position fetch, alpha-tested models whole, the ground whole |
 | `RX_VK_RT_CUTOUT`, `RX_VK_RT_SUN_CUTOUT=1` | the scene's rule for what is a cutout (1 default; 0 alpha to coverage only, 2 any discard); the sun's rays meet the alpha-tested cards by their coverage (off by default) |
 

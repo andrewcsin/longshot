@@ -136,11 +136,25 @@ static unsigned owner_of_port(uint16_t port) {
     return owner;
 }
 
+// IPv4 127.x or ::1: the only addresses the fake's sockets ever send to
+static int is_loopback(const CoopAddr *a) {
+    int zero = 1, mapped = a->ip[10] == 0xff && a->ip[11] == 0xff;
+    for (int i = 0; i < 10; i++) mapped &= a->ip[i] == 0, zero &= a->ip[i] == 0;
+    for (int i = 10; i < 15; i++) zero &= a->ip[i] == 0;
+    return (mapped && a->ip[12] == 127) || (zero && a->ip[15] == 1);
+}
+
 static void send_to(Agent *a, const CoopAddr *to, unsigned to_owner, const uint8_t *bytes, size_t n, int counted) {
     if (counted) {
         coop_lock(&stats_lock);
         stats.data_sent++;
         coop_unlock(&stats_lock);
+    }
+    if (!is_loopback(to)) {   // (a candidate that a router mapping offered, or any other address of a test: counted, never sent)
+        coop_lock(&stats_lock);
+        stats.external_refused++;
+        coop_unlock(&stats_lock);
+        return;
     }
     if (!wire_pass(a->owner, to_owner)) {
         if (counted) {
@@ -343,6 +357,33 @@ size_t fake_last_frame(unsigned from, uint8_t *out, size_t cap) {
         }
     coop_unlock(&stats_lock);
     return n;
+}
+
+uint16_t fake_port(unsigned owner) {
+    uint16_t port = 0;
+    uint32_t tag = 0;
+    coop_lock(&reg_lock);
+    for (int i = 0; i < MAX_AGENTS; i++)   // (the agent opened first of those still open: its tag counts up)
+        if (agents[i].in_use && !__atomic_load_n(&agents[i].stop, __ATOMIC_ACQUIRE) && agents[i].owner == owner && (!port || agents[i].tag < tag))
+            port = agents[i].port, tag = agents[i].tag;
+    coop_unlock(&reg_lock);
+    return port;
+}
+
+int fake_has_remote(unsigned owner, int type, const uint8_t ip[4], uint16_t port) {
+    int found = 0;
+    coop_lock(&reg_lock);
+    for (int i = 0; i < MAX_AGENTS; i++) {
+        if (!agents[i].in_use || __atomic_load_n(&agents[i].stop, __ATOMIC_ACQUIRE) || agents[i].owner != owner) continue;
+        coop_lock(&agents[i].lock);
+        for (int k = 0; k < agents[i].nremote; k++) {
+            const CoopCand *c = &agents[i].remote[k];
+            found |= c->type == type && c->family == 4 && c->port == port && !memcmp(c->ip, ip, 4);
+        }
+        coop_unlock(&agents[i].lock);
+    }
+    coop_unlock(&reg_lock);
+    return found;
 }
 
 int fake_inject(unsigned owner, unsigned peer, const uint8_t *bytes, size_t n) {

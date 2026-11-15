@@ -13,7 +13,8 @@
 // give_up_ms, or that ICE fails, is closed and tried again after 10, 30, 60, 120 and 120 s, then not until the roster changes.
 // Consent withdrawn, a member gone, a new session of it or of this player closes the agent at once. Candidates are offered to
 // and taken from accepted members only, loopback, link-local, unspecified and multicast addresses are never taken (nor sent),
-// and nothing here logs an address.
+// and nothing here logs an address. With coop_portmap on the session (coop.c) asks the router to map the one port the agents' socket
+// is bound to (coop_paths_local_port) and hands the answer back as one more candidate for the pairs (coop_paths_offer).
 //
 // Threads: everything but the sink the ICE backend calls and coop_paths_info runs on the session's thread.
 #pragma once
@@ -86,6 +87,15 @@ int coop_paths_send_direct(CoopPaths *paths, int member, const void *datagram, s
 int coop_paths_route(const CoopPaths *paths, int member);   // COOP_ROUTE_*: where a game datagram to member goes (on mode only, else the relay)
 int coop_paths_duplicate(CoopPaths *paths, int member);   // a datagram of member came by both routes: counted for the pair; 0 when it is relay-only
 int coop_paths_info(CoopPaths *paths, int member, CoopPathInfo *out);   // any thread; 0 for a member that is not 1..8
+// The local UDP port of the one socket this game's agents are bound to (libjuice's MUX mode: every agent of a game shares it), from the
+// first host candidate of the first agent opened since there were none: 0 with no agent, and until that candidate has come. The next
+// agents after the last one closed may be bound to another port of the range. Session thread; for the router mapping (coop_portmap.h).
+uint16_t coop_paths_local_port(CoopPaths *paths);
+// The router's mapping of local_port (coop.c asks the gateway when coop_portmap is on): the public IPv4 address and port the router
+// maps it to, offered in the candidates of every pair on that port as one more server-reflexive candidate, and taken back from the pairs
+// that have it when called again (ip NULL: the mapping is gone, or another address replaces it). The STUN server's answer is the same
+// candidate when the router maps outgoing datagrams as it mapped the port, and then there is still only one. Session thread.
+void coop_paths_offer(CoopPaths *paths, uint16_t local_port, const uint8_t ip[4], uint16_t port);
 
 // What the session (coop.c) calls of the path layer, as a table: the many fixtures that compile coop.c alone link without this
 // layer, and a game or a test that does not register one has no direct paths. host/hos_main.c registers coop_path_ops with
@@ -100,5 +110,7 @@ typedef struct CoopPathOps {
     int (*route)(const CoopPaths *paths, int member);
     int (*duplicate)(CoopPaths *paths, int member);
     int (*info)(CoopPaths *paths, int member, CoopPathInfo *out);
+    uint16_t (*local_port)(CoopPaths *paths);
+    void (*offer)(CoopPaths *paths, uint16_t local_port, const uint8_t ip[4], uint16_t port);
 } CoopPathOps;
 extern const CoopPathOps coop_path_ops;   // coop_path.c

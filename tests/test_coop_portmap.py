@@ -26,8 +26,11 @@ MAPPED_PORT = 45678
 
 class Gateway:
     """A responder, not a second client implementation. Retains every received datagram for assertions."""
-    def __init__(self, mode="pcp", address=PUBLIC, lifetime=300):
+    def __init__(self, mode="pcp", address=PUBLIC, lifetime=300, tolerant=False):
         self.mode, self.address, self.lifetime = mode, address, lifetime
+        # tolerant: a datagram that is no mapping request is kept apart (foreign), not answered and not an error. Other processes share
+        # loopback: a relay of theirs that still has a member at the port this one has just been given sends it its roster
+        self.tolerant, self.foreign = tolerant, []
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("127.0.0.1", 0))
         self.sock.settimeout(.05)
@@ -35,6 +38,7 @@ class Gateway:
         self.packets, self.errors = [], []
         self.last = None
         self.reply_hook = None
+        self.external = lambda internal: MAPPED_PORT   # the external port granted for an internal one (a test sets its own)
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
@@ -51,7 +55,7 @@ class Gateway:
             reply[1], reply[3] = 129, result
             struct.pack_into("!II", reply, 4, life, 123)
             reply[12:24] = b"\0" * 12
-            struct.pack_into("!H", reply, 42, MAPPED_PORT)
+            struct.pack_into("!H", reply, 42, self.external(struct.unpack_from("!H", data, 40)[0]))
             reply[44:60] = b"\0" * 10 + b"\xff\xff" + socket.inet_aton(self.address)
             return bytes(reply)
         if data == b"\0\0":
@@ -61,8 +65,12 @@ class Gateway:
             _, _, _, internal, external, lifetime = struct.unpack("!BBHHHI", data)
             assert internal and (lifetime or external == 0)
             return struct.pack("!BBHIHHI", 0, 129, 2 if self.mode == "pmp-refuse" else 0,
-                               123, internal, MAPPED_PORT if lifetime else 0, self.lifetime if lifetime else 0)
+                               123, internal, self.external(internal) if lifetime else 0, self.lifetime if lifetime else 0)
         raise AssertionError("unexpected request: " + data.hex())
+
+    @staticmethod
+    def recognized(data):
+        return (len(data) == 60 and data[:2] == b"\x02\x01") or data == b"\0\0" or (len(data) == 12 and data[:2] == b"\0\x01")
 
     def run(self):
         while not self.stop.is_set():
@@ -72,6 +80,9 @@ class Gateway:
                 continue
             except OSError:
                 return
+            if self.tolerant and not self.recognized(data):
+                self.foreign.append(data)
+                continue
             self.packets.append((data, source))
             self.last = (data, source)
             try:

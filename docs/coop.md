@@ -144,8 +144,9 @@ from `/proc/net/route`; Windows uses IP Helper. Policy routing, multiple gateway
 The log and the Co-op tab say `hosting: players on the internet can try <address>:<port>` using the gateway's
 **returned** address and port. Give those to friends, and the secret separately. This is not an internet reachability
 test: another NAT or a firewall can still block it. A private address or the shared carrier-grade range
-`100.64.0.0/10` instead gets a warning that internet forwarding will not work. Automatic mapping is never used when
-joining or using somebody else's relay. It requests a 300-second lease and renews around halfway while hosting.
+`100.64.0.0/10` instead gets a warning that internet forwarding will not work. This mapping of the relay's port is never made when
+joining or using somebody else's relay (the same switch maps [the direct paths' port](#direct-connections) of a player with
+`coop_direct` on, and never in the same game as the relay's). It requests a 300-second lease and renews around halfway while hosting.
 A gateway that grants more than 300 seconds gets a removal request, not a success message. Leave, co-op off and
 graceful game exit request removal; the log distinguishes confirmation from a lost/unanswered removal. A crash leaves
 the last granted lease until the router expires it. Router bugs, an overlong grant or implicit traffic-created state
@@ -188,6 +189,13 @@ status. For a controlled test only, `HOS_COOP_PORTMAP_TEST_GATEWAY=127.0.0.1:<po
 loopback responder. Any other or malformed value fails closed without contacting the default gateway. It does not
 enable mapping by itself.
 
+`tests/test_coop_portmap_ice.py` runs the same gateway against the game's direct paths: sessions with an ICE backend (a fake whose wire the test
+controls, and libjuice over loopback) in a room, with `coop_direct` probe and on. Nothing is asked of the gateway before a member is accepted; then
+one mapping for exactly the port each player's agents are bound to (one for all of a player's agents on libjuice), renewed with the same nonce,
+asked removed with the closing of that player's last agent, again for the next agents' port, and removed when the sessions end or the game's own
+session is switched off (its thread waits for the answer); the router's public answer offered to the other player as a candidate, with no packet
+sent to it; no mapping with the switch off or `coop_direct` off, and only the relay's port for a maker who hosts; no address in any log line.
+
 ## Rooms and secrets
 
 A room is its secret: 18 characters of `23456789BCDFGHJKMNPRSTVWXYZ` (no vowels, no 0/1/O/I/L, no Q or E), typed in
@@ -210,7 +218,7 @@ game, or in the launcher's user folder when it starts the game with `--user`), a
 | `coop_server=` | `HOS_COOP_SERVER` | the relay: `host`, `host:port`, `[IPv6]:port` or a bare IPv6 address | none (the players run one); port 24680 |
 | `coop_port=` | `HOS_COOP_PORT` | the game's own UDP port (one forwarded on the router, say) | 0: any free one |
 | `coop_host=1` | `HOS_COOP_HOST=1` | Make a room hosts the relay on this PC; `coop_server` selects its local address/port, as above | off |
-| `coop_portmap=1` | `HOS_COOP_PORTMAP=1` | ask the local IPv4 gateway for a short PCP/NAT-PMP UDP lease, only while hosting on this PC | off |
+| `coop_portmap=1` | `HOS_COOP_PORTMAP=1` | ask the local IPv4 gateway for a short PCP/NAT-PMP UDP lease: for the hosted relay's port while hosting on this PC, and, with `coop_direct` probe or on, for the direct paths' port while a pair is looked for | off |
 | | `HOS_COOP_AUTO=create\|join` with `HOS_COOP_ROOM=<secret>` | make or join that room at start, and stay: a room the relay lost (a restart) is made again by its maker and waited for by the others, for as long as the game runs (a room made on the Co-op tab comes back the same way but is waited for two minutes: [A relay that restarts](#a-relay-that-restarts)). `create` without a room makes a new one. For tests; with `HOS_COOP_ROOM` alone, the tab's Make a room makes the room of that secret | off |
 | | `HOS_COOP_DROP=<percent>` | a test's loss: that share of the received datagrams is thrown away | 0 |
 | | `HOS_COOP_TRACE=1` | a log line for every datagram sent and received, and the relay's address | off |
@@ -364,8 +372,16 @@ enough for `on`: a message uses the pair only after a sealed PROBE has come back
   public address helps, and only if each router keeps one outside port for the game (the common "easy" kind).
 - **Ports.** The game uses one UDP port from `coop_direct_port` to that plus nine for all its pairs. A firewall that
   blocks it, a router that does not map it and carrier-grade NAT leave the pair on the relay; nothing is lost.
-  [Automatic port mapping](#hosting-a-room-on-your-own-pc) (`coop_portmap`) asks the router for the hosted relay's
-  port only; it does not map these ports, and a router's mapping for them is still yours to make.
+  The game's agents share one UDP socket, on whichever of those ten ports is free (not always the first); every pair uses it until the last agent closes.
+- **Automatic port mapping of that port.** With `coop_portmap=1` or `HOS_COOP_PORTMAP=1` (the switch of [the relay's mapping](#hosting-a-room-on-your-own-pc);
+  no `coop_host` needed) and `coop_direct` probe or on, the game asks the router (PCP, then NAT-PMP, the numeric IPv4 default gateway only) for a
+  300-second mapping of the port the agents are bound to, once the first agent has told which it is (so only after a member was accepted), renews it
+  around halfway, and asks for its removal when the last agent closes, the room is left, co-op or Direct connections go off or the game closes; agents that
+  come back on another port get a mapping of that one. A public address in the answer is offered to the members this player accepted as one more
+  candidate (`srflx`, an address a member can send a check to before this PC has sent it anything); the STUN server's answer is the same address when the
+  router maps the game's outgoing datagrams as it mapped the port, and then there is still one candidate. A private, shared or non-public answer is logged
+  and not offered, and a refusal or no answer leaves the pair to the relay. Never both mappings in one game: a maker who hosts the relay opens no agent
+  and maps the relay's port only. It does not open the PC's firewall, covers IPv4 and one default gateway, and UPnP is not implemented.
 - **Ends and tries again.** A pair that finds nothing in 20 s, that ICE reports failed, or that hears nothing from the
   member for 4 s, is closed (`no direct path`) and tried again after 10, 30, 60, 120 and 120 s, then not until the roster
   changes or the game joins again. A room whose relay runs on the maker's PC makes no pair with the maker: the relay is that
@@ -419,9 +435,16 @@ sleeps between steps (its CPU time with and without a pair is measured in `tests
 | `path to member <n>: its relay runs on its PC; no direct path is needed` | the member hosts the room's relay |
 | `direct paths are not available in this build`, `direct paths could not start` | the setting is on and no backend is linked, or the agents' memory ran out |
 | `direct paths: the STUN server of coop_stun could not be found; only this PC's own addresses are offered` | `coop_stun` names a host that does not resolve |
+| `direct paths: asking the local gateway for a UDP mapping` | `coop_portmap` is on and the first agent has told its port |
+| `direct paths: router UDP port <n> is mapped to this game; offered to accepted members` | the router granted the mapping; `<n>` is the port it returned, the address is not logged |
+| `direct paths: <PCP\|NAT-PMP> UDP mapping, lease <n> seconds; renewed while the direct paths are open` | a grant or a renewal |
+| `direct paths: the router's answer is private/shared/non-public; not offered` | the router's address cannot be reached from the internet |
+| `direct paths: gateway refused automatic mapping; the relay carries the game`, `... gateway mapping timed out ...`, `... no IPv4 default gateway found ...` | the router has no PCP or NAT-PMP, refused, or did not answer: nothing is offered |
+| `direct paths: the router's mapping expired; no mapped address is offered` | the lease ran out without a renewal |
+| `direct paths: UDP mapping removal confirmed by the gateway`, or `... requested; no confirmation, ...` | the last agent closed, the room was left, co-op or Direct connections went off, or the game closed |
 | `a datagram over a direct path that is not a message of its member to this player was thrown away` | at most every 30 s |
 
-No line has an address in it. The stats line of every minute (below) ends with each member's path state: `; paths: member 2 direct (sent 812,
+No line has an address in it, the mapping's lines too: they name the port the router returned. The stats line of every minute (below) ends with each member's path state: `; paths: member 2 direct (sent 812,
 taken 790, duplicates 14, thrown away 0), member 3 relay`, where `sent` and `taken` are the datagrams over the pair, `duplicates` the copies that
 came by both routes, `thrown away` what the member's budget refused, and a pair that failed shows `failed <k>` and its state (`gathering`,
 `checking`, `suspect`, `waiting`). It prints when anything changed, and counts the pairs' datagrams.
@@ -445,7 +468,7 @@ Windows were not tried.
 Every line of the session starts with `coop: `. The room's secret never reaches the log: a room is named by its first
 three characters and `…` (`room H7K…`). A remote relay's address is logged only with `HOS_COOP_TRACE` on (`=1`; `=0`
 is off, as for every on/off switch: `env_on`). Hosting deliberately logs this PC's candidate LAN addresses and port
-so that the maker can give one to friends; automatic mapping also logs the gateway's returned address/port and lease.
+so that the maker can give one to friends; the hosted relay's automatic mapping also logs the gateway's returned address/port and lease (the direct paths' mapping logs no address).
 It never logs the room secret.
 
 | Line | When |

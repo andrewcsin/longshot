@@ -50,6 +50,7 @@
 
 #include "coop.h"
 #include "coop_relay.h"
+#include "coop_portmap.h"
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -183,6 +184,11 @@ struct CoopSess {
     CoopRelay *host_relay;                      // optional, only the process's Make a room owns one
     CoopPaths *paths;                           // the path layer: while in a room with coop_direct on and a backend linked
     int paths_said;                             // the log said why it is not made (or that it was) for the present settings
+    CoopPortmap *map;                           // the router's mapping of the direct paths' port (coop_portmap.h), asked for with the first agent
+    CoopPortmap *map_old;                       // one being asked removed (stepped until the gateway answers or 100 ms are over)
+    uint16_t map_port;                          // the port map is for (0: no agent; map is NULL too, or with the switch off, for any port)
+    uint8_t map_offered_ip[4];                  // what the path layer was last given to offer as the mapped address
+    uint16_t map_offered_port;                  // (0: nothing)
     int process_session;
     CoopAddr relay;
     int relay_known;
@@ -1605,6 +1611,63 @@ static void paths_sync(CoopSess *s, uint64_t now) {
     coop_unlock(&s->lock);
 }
 
+// ---- the router's mapping of the direct paths' port
+
+// With coop_portmap on (the options file or HOS_COOP_PORTMAP, the switch of the relay's mapping: coop_portmap.h) and a pair being looked
+// for, the router is asked for a UDP mapping of the one port the agents are bound to: with the first agent, once it has reported its
+// port (the first host candidate), kept while any agent is open, asked removed with the last, and asked again for the port the next agents
+// are bound to. A public answer is handed to the path layer, which offers it to the members this player accepted as one more candidate;
+// nothing is logged with an address in it. A game that hosts the relay opens no agent, and its relay's port has a mapping of its own:
+// the two are never both. This thread asks and steps, and never waits: a removal is stepped until the gateway answers or 100 ms are over.
+static void portmap_release(CoopSess *s, uint64_t now) {
+    if (s->map_old) {   // (a second removal inside the first's 100 ms: the first is waited for, at most that long)
+        coop_portmap_finish(s->map_old);
+        coop_portmap_free(s->map_old);
+        s->map_old = NULL;
+    }
+    if (!s->map) return;
+    coop_portmap_release(s->map, now);
+    s->map_old = s->map, s->map = NULL;
+}
+
+static void portmap_sync(CoopSess *s, uint64_t now) {
+    const uint16_t port = s->paths && !s->host_relay ? s->path_ops->local_port(s->paths) : 0;
+    if (port != s->map_port) {   // the first agent's socket, or its end, or another port of the range
+        if (s->map) portmap_release(s, now);   // (nothing of this game's own to remove: a removal still in flight is not waited for)
+        s->map_port = port;
+        s->map = port ? coop_portmap_new_direct(port) : NULL;   // (NULL with the switch off: nothing allocated, no route read, nothing sent)
+    }
+    if (s->map_old) {
+        coop_portmap_step(s->map_old, now);
+        if (coop_portmap_done(s->map_old)) {
+            coop_portmap_free(s->map_old);
+            s->map_old = NULL;
+        }
+    }
+    uint8_t ip[4] = {0};
+    uint16_t external = 0;
+    if (s->map) {
+        coop_portmap_step(s->map, now);
+        if (!coop_portmap_external(s->map, ip, &external)) external = 0, memset(ip, 0, sizeof ip);
+    }
+    if (!s->paths) {   // (a path layer made again knows nothing of what the last was given)
+        s->map_offered_port = 0, memset(s->map_offered_ip, 0, sizeof s->map_offered_ip);
+    } else if (external != s->map_offered_port || memcmp(ip, s->map_offered_ip, sizeof ip)) {
+        s->path_ops->offer(s->paths, s->map_port, external ? ip : NULL, external);
+        s->map_offered_port = external, memcpy(s->map_offered_ip, ip, sizeof ip);
+    }
+}
+
+// The session ends: what is mapped is asked removed and waited for, at most 100 ms each (the stop of the relay's mapping does the same).
+static void portmap_end(CoopSess *s) {
+    coop_portmap_finish(s->map_old);
+    coop_portmap_free(s->map_old);
+    s->map_old = NULL;
+    coop_portmap_finish(s->map);
+    coop_portmap_free(s->map);
+    s->map = NULL, s->map_port = 0;
+}
+
 int coop_sess_path_info(CoopSess *s, int member, CoopPathInfo *out) {
     if (member < 1 || member > COOP_MAX_MEMBERS) return 0;
     coop_lock(&s->lock);
@@ -1990,6 +2053,7 @@ void coop_sess_step(CoopSess *s) {
     flush_outbox(s);
     publish(s);   // what a command or a setting changed shows before this thread waits for a datagram
     uint32_t wait = stopped ? 0 : s->state == COOP_JOINED ? (paths_carrying(s) ? COOP_DIRECT_WAIT_MS : 8) : s->state == COOP_CONNECTING || s->state == COOP_RECONNECTING ? 50 : 250;
+    if (wait > 20 && s->map_old) wait = 20;   // (a mapping being removed reads the gateway's answer as the relay's thread would: every 20 ms)
     if (s->sock) {
         CoopAddr from;
         int n = coop_udp_recv(s->sock, s->rx, sizeof s->rx, &from, wait);
@@ -2008,6 +2072,7 @@ void coop_sess_step(CoopSess *s) {
     }
     timers(s, coop_now_ms());
     paths_sync(s, coop_now_ms());
+    portmap_sync(s, coop_now_ms());
     if (s->state == COOP_JOINED && s->host_relay) {
         char hosting[sizeof s->status];
         coop_relay_status(s->host_relay, hosting, sizeof hosting);
@@ -2058,6 +2123,7 @@ CoopSess *coop_sess_new(const CoopParams *p) {
 void coop_sess_free(CoopSess *s) {
     if (!s) return;
     paths_stop(s);
+    portmap_end(s);
     if (!coop_relay_stop(&s->host_relay)) return; // still owned by its thread; never free a live relay
     close_socket(s);
     free(s->out);
@@ -2365,7 +2431,7 @@ static void coop_main(void *arg) {
     CoopSess *s = arg;
     for (;;) {
         coop_sess_step(s);
-        if (!__atomic_load_n(&g_stop, __ATOMIC_ACQUIRE) || s->state != COOP_OFF || s->host_relay) continue;
+        if (!__atomic_load_n(&g_stop, __ATOMIC_ACQUIRE) || s->state != COOP_OFF || s->host_relay || s->map_old) continue;   // (a mapping asked removed is stepped to its end first: at most 100 ms)
         coop_lock(&g_set_lock);
         coop_lock(&s->lock);
         const int end = g_stop && !s->cfg_pending;   // (not when co-op was switched on again meanwhile, or a later stop waits)

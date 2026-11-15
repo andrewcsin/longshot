@@ -40,6 +40,19 @@
 //       Three sessions with libjuice over loopback and a STUN server of this file: a pair comes up, the STUN server was
 //       asked once for each agent, game messages stay on the relay (with --on: go over the pairs, ALL messages included), and
 //       leaving closes every agent, thread and socket.
+//   coop_direct_test --portmap [--on] [--offer 0|1] [--ext-add N] --relay HOST:PORT     (tests/test_coop_portmap_ice.py; HOS_COOP_PORTMAP and its gateway)
+//       Two sessions with the fake backend and the router's gateway played by the driver on loopback, which this process talks to in lines
+//       ("PHASE name", then it waits for "go"; "PORTS a b" the local ports its agents are bound to): in a room and accepted by nobody, nothing is
+//       asked of the router; with the wire held blocked and both accepting, the agents open and the router is asked for each one's port,
+//       and a public answer is offered to the other player as a server-reflexive candidate (the fake never sends to it: it is counted);
+//       the mappings are renewed, one is asked removed when its player's last agent closes (a withdrawn acceptance) and the other when
+//       its pair is lost, new ports are asked for when the pairs come back, and ending the sessions asks every removal. No address in the log.
+//   coop_direct_test --portmap --game --relay HOST:PORT
+//       The game's own session (coop_init, its coop thread) in a room with a pair being looked for, with the router mapping on: the thread
+//       does not end, when co-op is switched off, before the gateway's answer to the mapping's removal has been read.
+//   coop_direct_test --portmap --real [--on] --ports N --relay HOST:PORT     (built with libjuice)
+//       Three players on libjuice: each one's agents share one socket, so the router is asked once for each player, for the port of that
+//       socket, whatever the number of pairs; leaving asks the removal.
 //   coop_direct_test --lab alice|bob|carol --dir DIR --ports N --relay HOST:PORT     (built with libjuice; tests/test_coop_ice_nat.py)
 //       One player of the NAT lab, in a network namespace of its own: tests/test_coop_ice_nat.py starts three, behind two
 //       port-restricted routers and one that picks a new outside port for every destination, with the relay outside all of
@@ -1114,6 +1127,7 @@ static void check_hosted(void) {
     if (probe) coop_udp_close(probe);
     char server[64];
     snprintf(server, sizeof server, "127.0.0.1:%u", port);
+    printf("coop-direct-test: relay port %u\n", port);   // (the driver compares it with what a router mapping was asked for)
     setenv("HOS_COOP", "1", 1);
     setenv("HOS_COOP_HOST", "1", 1);
     setenv("HOS_COOP_SERVER", server, 1);
@@ -1159,6 +1173,128 @@ static void check_hosted(void) {
     CHECK(info(&bob, 1).tx_direct == 0 && info(&bob, 1).rx_direct == 0, "none of them over a pair");
     player_end(&bob);
     coop_shutdown();
+}
+
+// ---- --portmap
+
+// The router mapping of the direct paths' port (HOS_COOP_PORTMAP with HOS_COOP_PORTMAP_TEST_GATEWAY, which tests/test_coop_portmap_ice.py
+// sets for this process and answers as a gateway on loopback). The driver reads the gateway's side and this process tells it where the
+// run is: "PHASE name" and then a wait for its "go", "PORTS ..." for the local ports the agents are bound to.
+static void phase(const char *name) {
+    printf("PHASE %s\n", name);
+    fflush(stdout);
+    char line[32];
+    CHECK(fgets(line, sizeof line, stdin) && !strncmp(line, "go", 2), "the driver did not say go after phase %s", name);
+}
+
+static const uint8_t MAPPED_IP[4] = {8, 8, 4, 4};   // (the address the driver's gateway answers when it has one to offer)
+
+// Two players with the fake backend, whose agents each have a port of their own. The gateway answers 8.8.4.4 and the internal port plus
+// ext_add (offered: the address is public, so it is offered to the other player as one more candidate; the fake refuses to send to it).
+static void check_portmap(const char *server, int mode, int offered, unsigned ext_add) {
+    printf("coop-direct-test: the router mapping of the direct paths' port, the fake backend, coop_direct=%s%s\n", mode == COOP_DIRECT_ON ? "on" : "probe",
+           offered ? "" : ", no address to offer");
+    fake_reset();
+    g_ice = &coop_ice_fake;
+    g_give_up = 30000;   // (the pairs are held up below until the address has been offered: no give-up before that)
+    Player alice, bob;
+    player_start(&alice, "Alice", 0xA11CE, server, 0, 101, mode);
+    player_start(&bob, "Bob", 0xB0B, server, 0, 102, mode);
+    if (!alice.sess || !bob.sess) FAIL_RET("a session did not start");
+    coop_sess_command(alice.sess, COOP_CMD_CREATE, ROOM_SECRET);
+    CHECK(WAIT_FOR(view_of(&alice).state == COOP_JOINED, 30000), "Alice made the room");
+    coop_sess_command(bob.sess, COOP_CMD_JOIN, ROOM_SECRET);
+    CHECK(WAIT_FOR(in_room(&alice, 2) && in_room(&bob, 2), ROSTER_WAIT_MS), "both are in it");
+    const int a = view_of(&alice).self, b = view_of(&bob).self;
+
+    // in a room and nobody accepted anyone: no agent, so no port the router could be asked about
+    coop_sleep_ms(1500);
+    CHECK(fake_stats().opened == 0, "no agent was made (%u)", fake_stats().opened);
+    phase("room");
+
+    // accepted both ways, with the wire between them blocked: the agents open and gather; the router is asked for each one's port
+    // and, answering a public address, it is offered to the other player in the next CANDIDATES message
+    fake_wire_both(101, 102, FAKE_WIRE_BLOCK, 0);
+    give_consent(&alice, 1u << b);
+    give_consent(&bob, 1u << a);
+    CHECK(WAIT_FOR(fake_port(101) && fake_port(102), 20000), "both agents are open");
+    const uint16_t pa = fake_port(101), pb = fake_port(102);
+    printf("PORTS %u %u\n", pa, pb);
+    if (offered) {
+        CHECK(WAIT_FOR(fake_has_remote(102, COOP_CAND_SRFLX, MAPPED_IP, (uint16_t)(pa + ext_add)) && fake_has_remote(101, COOP_CAND_SRFLX, MAPPED_IP, (uint16_t)(pb + ext_add)), 20000),
+              "each was offered the other's mapped address, as a server-reflexive candidate with the router's own port");
+    } else {
+        coop_sleep_ms(2000);
+        CHECK(!fake_has_remote(102, COOP_CAND_SRFLX, MAPPED_IP, (uint16_t)(pa + ext_add)) && !fake_has_remote(101, COOP_CAND_SRFLX, MAPPED_IP, (uint16_t)(pb + ext_add)),
+              "no mapped address was offered");
+    }
+    phase("mapped");
+    fake_wire_both(101, 102, FAKE_WIRE_OPEN, 0);
+    CHECK(WAIT_FOR(is_direct(&alice, b, &bob, a), DIRECT_WAIT_MS), "with the wire open the pair comes up (Alice %d, Bob %d)", info(&alice, b).state, info(&bob, a).state);
+    const unsigned refused = fake_stats().external_refused;
+    CHECK(offered ? refused > 0 : refused == 0, "the agents %s the mapped address, which the fake never sends to (%u attempts)", offered ? "checked" : "had none to check", refused);
+    CHECK(fake_port(101) == pa && fake_port(102) == pb, "and the agents are the ones the router was asked about");
+    phase("direct");   // (the driver waits for each mapping's renewal: the gateway grants 8 s)
+
+    // Alice withdraws her acceptance: her agent closes at once, her mapping is asked removed; Bob's pair goes when she is silent
+    give_consent(&alice, 0);
+    CHECK(WAIT_FOR(fake_port(101) == 0, 5000), "Alice's agent is closed at once");
+    CHECK(fake_port(102) == pb, "Bob's is not (he finds out when she has gone silent)");
+    phase("withdrawn");
+    CHECK(WAIT_FOR(fake_stats().live == 0, 30000), "Bob's agent goes when she has (%u live)", fake_stats().live);
+    phase("released");
+
+    // accepted again: new agents, and the router is asked about their ports
+    give_consent(&alice, 1u << b);
+    CHECK(WAIT_FOR(is_direct(&alice, b, &bob, a), DIRECT_WAIT_MS), "accepted again, the pair comes back (Alice %d, Bob %d)", info(&alice, b).state, info(&bob, a).state);
+    printf("PORTS %u %u\n", fake_port(101), fake_port(102));
+    phase("again");
+
+    // the sessions end: every mapping is asked removed before they are gone
+    player_end(&bob);
+    player_end(&alice);
+    CHECK(WAIT_FOR(fake_stats().live == 0, 5000), "no agent is left open (%u)", fake_stats().live);
+    phase("ended");
+    CHECK(!log_count("8.8.4.4"), "the router's address is in no log line");
+}
+
+// The game's own session, which runs on the coop thread of host/coop.c (coop_init) and not on a thread of this file: a player in a room
+// with a pair being looked for, whose router mapping is asked removed when co-op is switched off, and the coop thread does not end
+// before the gateway's answer has been read (or 100 ms are over). The game accepts no loopback address, so its pair never comes up:
+// its agent is open and has its port, which is all the mapping needs.
+static void check_portmap_game(const char *server) {
+    printf("coop-direct-test: the router mapping of the direct paths' port, in the game's own session, switched off in a room\n");
+    fake_reset();
+    setenv("HOS_COOP", "1", 1);
+    setenv("HOS_COOP_SERVER", server, 1);
+    setenv("HOS_COOP_NAME", "Game", 1);
+    setenv("HOS_COOP_DIRECT", "probe", 1);
+    g_ice = &coop_ice_fake;
+    g_give_up = 30000;
+    coop_set_direct(&coop_path_ops, &coop_ice_fake);
+    Player alice;
+    player_start(&alice, "Alice", 0xA11CE, server, 0, 101, COOP_DIRECT_PROBE);
+    if (!alice.sess) FAIL_RET("Alice's session did not start");
+    coop_init();
+    coop_command(COOP_CMD_CREATE, ROOM_SECRET);   // (the game makes the room: member 1, so its agent is the controlling one and opens first)
+    CoopView gv;
+    CHECK(WAIT_FOR((coop_view_get(&gv), gv.state == COOP_JOINED), 30000), "the game's session made the room");
+    coop_sess_command(alice.sess, COOP_CMD_JOIN, ROOM_SECRET);
+    CHECK(WAIT_FOR(in_room(&alice, 2) && (coop_view_get(&gv), gv.n == 2), ROSTER_WAIT_MS), "Alice joined it");
+    coop_view_get(&gv);
+    coop_accept_members(&gv, 1u << 2);
+    give_consent(&alice, 1u << 1);
+    CHECK(WAIT_FOR(fake_port(24690) && fake_port(101), 20000), "both agents are open (the game's is labelled with the first port of its range)");
+    printf("PORTS %u %u\n", fake_port(101), fake_port(24690));
+    phase("up");
+    coop_configure(0, "Game", NULL);   // (the settings page's switch: the thread is asked to end and waited for, at most 400 ms)
+    CHECK(WAIT_FOR(log_count("direct paths: UDP mapping removal confirmed by the gateway") == 1, 1000),
+          "the game's mapping was asked removed and the answer read before its thread ended (Alice's, still held, is not what was counted)");
+    phase("off");
+    coop_shutdown();
+    player_end(&alice);
+    phase("ended");
+    CHECK(!log_count("8.8.4.4"), "the router's address is in no log line");
 }
 
 // ---- --real
@@ -1257,6 +1393,72 @@ static void check_real(const char *server, int mode) {
     PUT(stun.stop, 1);
     coop_thread_join(&stun.thread, 2000);
     coop_udp_close(stun.sock);
+}
+
+// ---- --portmap --real
+
+#ifdef __linux__
+// The distinct local ports of the UDP sockets bound in [first, first + 9], from /proc/net/udp and udp6: the socket of libjuice's one
+// registry for a player (the ranges are this run's own, nothing else binds in them).
+static unsigned bound_ports(unsigned first, uint16_t out[10]) {
+    static const char *const files[] = {"/proc/net/udp", "/proc/net/udp6"};
+    unsigned n = 0;
+    for (int f = 0; f < 2; f++) {
+        FILE *fp = fopen(files[f], "r");
+        char line[512];
+        while (fp && fgets(line, sizeof line, fp)) {
+            unsigned port;
+            if (sscanf(line, "%*s %*[0-9A-Fa-f]:%x", &port) != 1 || port < first || port >= first + 10) continue;
+            unsigned k = 0;
+            while (k < n && out[k] != port) k++;
+            if (k == n && n < 10) out[n++] = (uint16_t)port;
+        }
+        if (fp) fclose(fp);
+    }
+    return n;
+}
+#endif
+
+// Three players on libjuice: each one's agents share one socket (one port), so the router is asked once for each player, for that
+// socket's port, whatever the number of pairs; the mapping goes when the player leaves. The gateway of the driver answers a shared-
+// range address (not offered), so no check is ever addressed to a mapped address in this run.
+static void check_portmap_real(const char *server, int mode) {
+    printf("coop-direct-test: the router mapping of the direct paths' port, libjuice over loopback, three players, coop_direct=%s\n", mode == COOP_DIRECT_ON ? "on" : "probe");
+    if (!g_ports) FAIL_RET("--portmap --real needs --ports N (16 UDP ports a player from N)");
+    g_ice = &coop_ice_juice;
+    Player alice, bob, carol;
+    player_start(&alice, "Alice", 0xA11CE, server, 0, 1, mode);
+    player_start(&bob, "Bob", 0xB0B, server, 0, 2, mode);
+    player_start(&carol, "Carol", 0xCA201, server, 0, 3, mode);
+    if (!alice.sess || !bob.sess || !carol.sess) FAIL_RET("a session did not start");
+    coop_sess_command(alice.sess, COOP_CMD_CREATE, ROOM_SECRET);
+    CHECK(WAIT_FOR(view_of(&alice).state == COOP_JOINED, 30000), "Alice made the room");
+    coop_sess_command(bob.sess, COOP_CMD_JOIN, ROOM_SECRET);
+    CHECK(WAIT_FOR(in_room(&alice, 2) && in_room(&bob, 2), ROSTER_WAIT_MS), "Bob is in the room (member 2)");
+    coop_sess_command(carol.sess, COOP_CMD_JOIN, ROOM_SECRET);
+    CHECK(WAIT_FOR(in_room(&alice, 3) && in_room(&bob, 3) && in_room(&carol, 3), ROSTER_WAIT_MS), "all three are in it");
+    coop_sleep_ms(1500);
+    phase("room");   // nobody accepted anyone: no agent, no socket, nothing asked of the router
+    give_consent(&alice, (1u << 2) | (1u << 3));
+    give_consent(&bob, (1u << 1) | (1u << 3));
+    give_consent(&carol, (1u << 1) | (1u << 2));
+    CHECK(WAIT_FOR(is_direct(&alice, 2, &bob, 1) && is_direct(&alice, 3, &carol, 1) && is_direct(&bob, 3, &carol, 2), DIRECT_WAIT_MS), "all three pairs came up over libjuice");
+#ifdef __linux__
+    uint16_t pa[10], pb[10], pc[10];
+    const unsigned na = bound_ports(g_ports + 16, pa), nb = bound_ports(g_ports + 32, pb), nc = bound_ports(g_ports + 48, pc);
+    CHECK(na == 1 && nb == 1 && nc == 1, "each player's two agents share one UDP socket (%u, %u, %u ports bound)", na, nb, nc);
+    printf("PORTS %u %u %u\n", na ? pa[0] : 0, nb ? pb[0] : 0, nc ? pc[0] : 0);
+#endif
+    phase("direct");
+    coop_sess_command(alice.sess, COOP_CMD_LEAVE, "");
+    coop_sess_command(bob.sess, COOP_CMD_LEAVE, "");
+    coop_sess_command(carol.sess, COOP_CMD_LEAVE, "");
+    CHECK(WAIT_FOR(view_of(&alice).state == COOP_LEFT && view_of(&bob).state == COOP_LEFT && view_of(&carol).state == COOP_LEFT, 5000), "all left");
+    phase("left");   // every mapping is asked removed, in the steps that follow the leaving, with the sessions still there
+    player_end(&carol);
+    player_end(&bob);
+    player_end(&alice);
+    CHECK(!log_count("100.64"), "the router's address is in no log line");
 }
 
 // ---- --lab
@@ -1379,14 +1581,18 @@ int main(int argc, char **argv) {
     if (raise_timer) timeBeginPeriod(1);
 #endif
     const char *relay = NULL, *lab = NULL, *dir = NULL, *settings = NULL;
-    unsigned drop = 0;
-    int off = 0, fake = 0, real = 0, on = 0, hosted = 0, cpu = 0;
-    const char *usage = "usage: %s --off | --fake [--drop N] | --on [--drop N] | --hosted | --cpu | --settings on|probe|maybe|off|unset|tab | --real [--on] --ports N | --lab alice|bob|carol --dir DIR --ports N  --relay HOST:PORT\n";
+    unsigned drop = 0, ext_add = 1000;
+    int off = 0, fake = 0, real = 0, on = 0, hosted = 0, cpu = 0, portmap = 0, offer = 1, game = 0;
+    const char *usage = "usage: %s --off | --fake [--drop N] | --on [--drop N] | --hosted | --cpu | --settings on|probe|maybe|off|unset|tab | --real [--on] --ports N | --portmap [--game] [--on] [--offer 0|1] [--ext-add N] | --portmap --real [--on] --ports N | --lab alice|bob|carol --dir DIR --ports N  --relay HOST:PORT\n";
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--off")) off = 1;
         else if (!strcmp(argv[i], "--fake")) fake = 1;
         else if (!strcmp(argv[i], "--real")) real = 1;
         else if (!strcmp(argv[i], "--on")) on = 1;
+        else if (!strcmp(argv[i], "--portmap")) portmap = 1;
+        else if (!strcmp(argv[i], "--game")) game = 1;
+        else if (!strcmp(argv[i], "--offer") && i + 1 < argc) offer = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--ext-add") && i + 1 < argc) ext_add = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--hosted")) hosted = 1;
         else if (!strcmp(argv[i], "--cpu")) cpu = 1;
         else if (!strcmp(argv[i], "--relay") && i + 1 < argc) relay = argv[++i];
@@ -1400,18 +1606,21 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
-    if (!relay || (!off && !fake && !real && !on && !lab && !settings && !hosted && !cpu) || (lab && (!dir || (strcmp(lab, "alice") && strcmp(lab, "bob") && strcmp(lab, "carol"))))) {
+    if (!relay || (!off && !fake && !real && !on && !lab && !settings && !hosted && !cpu && !portmap) || (lab && (!dir || (strcmp(lab, "alice") && strcmp(lab, "bob") && strcmp(lab, "carol"))))) {
         fprintf(stderr, usage, argv[0]);
         return 2;
     }
     if (off) check_off(relay);
     if (fake) check_fake(relay, drop);
-    if (on && !real) check_on(relay, drop);
+    if (on && !real && !portmap) check_on(relay, drop);
+    if (portmap && game) check_portmap_game(relay);
+    else if (portmap && !real) check_portmap(relay, on ? COOP_DIRECT_ON : COOP_DIRECT_PROBE, offer, ext_add);
     if (settings) check_settings(relay, settings);
     if (hosted) check_hosted();
     if (cpu) check_cpu(relay);
 #ifdef COOP_TEST_JUICE
-    if (real) check_real(relay, on ? COOP_DIRECT_ON : COOP_DIRECT_PROBE);
+    if (real && portmap) check_portmap_real(relay, on ? COOP_DIRECT_ON : COOP_DIRECT_PROBE);
+    else if (real) check_real(relay, on ? COOP_DIRECT_ON : COOP_DIRECT_PROBE);
     if (lab) check_lab(relay, lab, dir);
 #else
     if (real || lab) {

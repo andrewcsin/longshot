@@ -2426,8 +2426,8 @@ void name_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const char* name, bool sel, bool 
     ui::text_mid(c, f, px * s, a.x + 20 * s, mid, sel ? ui::kInkBright : ui::kInk, shown.c_str());
 }
 /// A value cell: a choice with arrows at its ends (left, right: whether it can go that way), gold when selected
-void choice_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const std::string& value, bool sel, bool left, bool right, bool fixed = false) {
-    const float s = c.s, mid = (a.y + b.y) * 0.5f, in = 4 * s, px = 18 * s;
+void choice_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const std::string& value, bool sel, bool left, bool right, bool fixed = false, float text_px = 0) {
+    const float s = c.s, mid = (a.y + b.y) * 0.5f, in = 4 * s, px = text_px > 0 ? text_px : 18 * s;
     c.d->AddRectFilled(a, b, ui::kCellDark);
     c.d->AddRect(a, b, ui::kEdge, 0, std::max(1.0f, s));
     if (sel && !fixed) ui::gold(c, a + ImVec2(in, in), b - ImVec2(in, in));
@@ -3036,7 +3036,12 @@ void draw_coop_rows(ui::Ctx& c, float cx0, float cx1, float top, float bottom, i
             text_cell(c, va, vb, *f->field, selected, editing == f->field,
                       k == kCoopName ? "Random" : k == kCoopRelay ? "None" : "Type or paste the secret");
         } else if (k == kCoopSecret) {   // (masked until Enter shows it: a stream or a screenshot would give the room away)
-            choice_cell(c, va, vb, coop_secret_shown ? v.code : "******-******-******", selected, false, false);
+            const std::string secret = coop_secret_shown ? v.code : "******-******-******";
+            // (the maker reads it out or types it to the others: drawn smaller to fit the cell, down to 12 px, never cut or slid)
+            ImFont* const sf = selected ? c.f.strong : c.f.body;
+            const float spx = ui::fit_px(18 * s, 12 * s, 0.5f * s, vb.x - va.x - 8 * s - 16 * s,
+                                         [&](float size) { return ui::size_of(sf, size, secret.c_str()).x; });
+            choice_cell(c, va, vb, secret, selected, false, false, false, spx > 0 ? spx : 12 * s);
         } else if (k == kCoopRemove || k == kCoopWarp) {   // accepted friend, or the maker's removal target
             const MkwVkCoopMember* chosen = nullptr;
             const int n = k == kCoopWarp ? coop_friends(v, &chosen) : coop_removable(v, &chosen);

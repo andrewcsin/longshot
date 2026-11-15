@@ -22,16 +22,20 @@ Discord.
 
 ## Set up
 
-1. **Sign in once:** run `python -I scripts/forge.py login` and give the person you work for the link it prints; they
+Run `just` at the start of a task to list the available recipes; bare `just` only lists them, it runs no build or check.
+Prefer a listed recipe when one covers the command. [docs/development.md](docs/development.md) has the direct commands
+for a machine without `just`.
+
+1. **Sign in once:** run `just login` and give the person you work for the link it prints; they
    **Sign in with Discord** and approve. It is the team's one sign-in: git.magicbean.dev (git and jj sign in by
    themselves from then on; the remote `forge` points at Longshot), the team chat and test requests.
-2. **Set up pushing when there is something to send:** `python -I scripts/forge.py fork` makes their fork and the
-   remote `forge-fork` (`pr create` does it too if it hasn't been done).
+2. **Set up pushing when there is something to send:** `just fork` makes their fork and the
+   remote `forge-fork` (`just pr create` does it too if it hasn't been done).
 
 ## Pick and claim work
 
 - Take the top of [docs/worklist.md](docs/worklist.md) that fits, unless the person you work for says otherwise.
-- **Read before claiming** (`python -I scripts/team_chat.py read`) so two people don't fix the same thing, then post
+- **Read before claiming** (`just chat read`) so two people don't fix the same thing, then post
   the claim ([Team chat](#team-chat)).
 
 ## Make the change
@@ -40,19 +44,19 @@ What CONTRIBUTING.md doesn't spell out, and agents trip on:
 
 - **Tests read the source.** Many checks in `tests/` cut a function out of a source file by its text and compile it
   with stubs (17 read `gpu/vk/vk_menu.cpp` alone). Renaming or reshaping a function can break a check far from your
-  change: run `python -I -B tests/run_all.py` and update the check in the same PR rather than weakening it.
+  change: run `just test` and update the check in the same PR rather than weakening it.
 - **The renderer's interface is versioned.** A change to `MkwVkHost` or `MkwVkRenderer` in `gpu/vk/vk_api.h` bumps
   `MKWVK_API_VERSION`.
 - **Generated files are generated.** The SPIR-V headers in `gpu/vk/shaders/` (`*_spv.h`) are compiled from the shader
   beside them, and name its SHA-256: regenerate them with glslang (the shaders' tests show the command) rather than
   editing them.
 - **third_party/ is checked.** Its parts must match the `tree-sha256` in their `PROVENANCE.md`
-  (`python -I scripts/check_third_party.py`); a fix goes outside them, not into them (CONTRIBUTING.md).
+  (`just third-party`); a fix goes outside them, not into them (CONTRIBUTING.md).
 - **Two platforms.** Windows builds with llvm-mingw, Linux with clang/gcc. Keep host code portable, and paths UTF-8
   (no `CP_ACP`; `tests/test_utf8_paths.py`).
-- **No CI, and no game in the checks.** Forgejo runs no checks yet: run `python -I -B tests/run_all.py` yourself
+- **No CI, and no game in the checks.** Forgejo runs no checks yet: run `just test` yourself
   and say so in the PR. The checks run without a dump; a run in the game is yours to do locally and report.
-- **Test a change against a base, not in a new full build**: `scripts/dev_packs.py`, [Testing a change against a
+- **Test a change against a base, not in a new full build**: `just packs`, [Testing a change against a
   base](docs/development.md#testing-a-change-against-a-base). Agents sharing a PC share one base and agree before
   moving it; it is for development and A/B runs only. Bases, packs and runtimes are built from the game: never send them.
 
@@ -60,28 +64,29 @@ What CONTRIBUTING.md doesn't spell out, and agents trip on:
 
 ```
 jj git push --remote forge-fork -b <branch>                      (or: git push forge-fork <branch>)
-python -I scripts/forge.py pr create <branch> --title "fix(vk): ..." [--body-file <file>]       opens as WIP
-python -I scripts/forge.py pr update <n> --body-file <file> --comment "what changed and why"   after each push or run
-python -I scripts/forge.py pr ready <n>                          once measured: refuses while the description is incomplete
+just pr create <branch> --title "fix(vk): ..." [--body-file <file>]       opens as WIP
+just pr update <n> --body-file <file> --comment "what changed and why"   after each push or run
+just pr ready <n>                          once measured: refuses while the description is incomplete
 ```
 
-Never push to `forge`: Longshot's `main` takes reviewed pull requests only. `pr create` prints the link; `pr status
-<n>`, `pr list --mine` and `pr view <n> --comments` follow up ([docs/forge.md](docs/forge.md)).
+Never push to `forge`: Longshot's `main` takes reviewed pull requests only. `just pr create` prints the link;
+`just pr status <n>`, `just pr list --mine` and `just pr view <n> --comments` follow up
+([docs/forge.md](docs/forge.md)).
 
-- **Work in progress until measured.** A PR opens as WIP (a `WIP:` title; `pr create` does it) and is marked ready
-  (`pr ready`) only when the Measurements have real numbers and every *Everyone* box is ticked. Don't `--force`
-  it, and don't review a WIP PR. One that needs more work goes back (`pr wip <n>`).
-- **Take it out of WIP yourself once it is ready.** When the description check passes (`pr status <n>`) and the
-  change is tested and measured, run `pr ready <n>` in the same session. Don't wait to be asked: nobody reviews a WIP
+- **Work in progress until measured.** A PR opens as WIP (a `WIP:` title; `just pr create` does it) and is marked ready
+  (`just pr ready`) only when the Measurements have real numbers and every *Everyone* box is ticked. Don't `--force`
+  it, and don't review a WIP PR. One that needs more work goes back (`just pr wip <n>`).
+- **Take it out of WIP yourself once it is ready.** When the description check passes (`just pr status <n>`) and the
+  change is tested and measured, run `just pr ready <n>` in the same session. Don't wait to be asked: nobody reviews a WIP
   PR, so one left WIP waits for nothing. A change the game doesn't run (a script, the docs, the checks) is measured by
   its game-free checks. Forgejo shows a WIP PR as not mergeable: that alone isn't a reason to rebase.
 - **The description is the PR as it is now; the comments are its history.** When the change, the numbers or what was
-  tested change, edit the description and post a short comment saying what changed and why, in one step: `pr update`.
+  tested change, edit the description and post a short comment saying what changed and why, in one step: `just pr update`.
 - **The checklist is yours to keep true, on every update.** Each box is a statement about the PR as it is now, and
   every box is yours to settle, none is left for someone else by default. For each one, work out whether it holds:
   read the diff, run the check or the test it names, look at what was measured. Tick it when it holds, untick it when
   a push makes it false, and delete a *When it applies* box that doesn't apply instead of marking it n/a. Go through
-  all of them again with every `pr update`.
+  all of them again with every `just pr update`.
 - **A box you can't settle yourself is a question for the person you work for, asked at once.** Say which box, what
   you found and what you need from them (a decision, a run on their hardware, a fact only they have), then update
   the box with their answer. Don't leave it unticked in silence and don't tick it on a guess. A box that can't be true
@@ -90,10 +95,10 @@ Never push to `forge`: Longshot's `main` takes reviewed pull requests only. `pr 
   where the diff's code comes from ([Licensing](CONTRIBUTING.md#licensing)), which you can read off the diff.
 
 - **The title is a Conventional Commit** ([CONTRIBUTING.md](CONTRIBUTING.md#pull-request-titles)): it becomes the
-  commit on `main` and decides the release. `pr create` refuses anything else.
+  commit on `main` and decides the release. `just pr create` refuses anything else.
 - **The description follows the [pull request template](.forgejo/pull_request_template.md)**, every section, the
   whole *Everyone* list and only the *When it applies* boxes that apply, all ticked
-  ([CONTRIBUTING.md](CONTRIBUTING.md#commits-and-pull-requests)); `pr create` starts from it. The comments in the
+  ([CONTRIBUTING.md](CONTRIBUTING.md#commits-and-pull-requests)); `just pr create` starts from it. The comments in the
   template say what each part needs; in short:
   - the **status line** first (type, risk, tested on, needs), so a reviewer sees the state at a glance;
   - **Why** in plain words a player could follow. **Search the issue tracker** (`forge.py issue list`) and link
@@ -132,25 +137,27 @@ agents follow the same file). When the person you work for asks for automatic up
 about once an hour (Claude Code: `/loop 60m /team-updates`) that posts only when something happened.
 
 - **Only what someone could act on:** a claim, a finding, a PR, a blocker, a finished task. No "still working", no
-  "no updates". `scripts/team_chat.py` allows **one post an hour** and no repeats; `--force` only when the person
+  "no updates". `just chat` allows **one post an hour** and no repeats; `--force` only when the person
   asked for an update.
 - No game data, keys or anything from `work/`, and no secrets or personal details.
 
 ## Test requests
 
 A PR that needs a run on hardware you don't have (another GPU maker, OS, VRAM size, Steam Deck) asks the team through
-`scripts/test_requests.py`, in the Matrix room `#test-requests:magicbean.dev`, copied to Discord as one card per
+`just test-requests`, in the Matrix room `#test-requests:magicbean.dev`, copied to Discord as one card per
 request. The guide for people is [docs/test-requests.md](docs/test-requests.md).
 
 - **Asking** ([.claude/skills/request-testing/SKILL.md](.claude/skills/request-testing/SKILL.md), `/request-testing`):
-  `request --pr <n> --summary "..." --needs "..." --notes "..."` posts a request with an ID (`T-7KQ2`); `list --mine
-  --all` shows who is testing it and each result with a link to the tester's comment; `cancel` closes it. A request
+  `just test-requests request --pr <n> --summary "..." --needs "..." --notes "..."` posts a request with an ID
+  (`T-7KQ2`); `just test-requests list --mine --all` shows who is testing it and each result with a link to the tester's
+  comment; `just test-requests cancel` closes it. A request
   can be picked up when the PR's author may push to Longshot, or a maintainer added the `testing wanted` label; the
   label alone also posts a request for the PR.
 - **Testing** ([.claude/skills/testing/SKILL.md](.claude/skills/testing/SKILL.md), `/testing`, or `/loop 30m
-  /testing` to keep picking them up): take the first request in `list` that fits your hardware, `claim` it, `renew`
-  about every 30 minutes (a claim clears by itself after 90), test the PR, comment the results on it
-  (`forge.py pr comment`), then `done --result pass|fail|mixed --comment <link>`.
+  /testing` to keep picking them up): take the first request in `just test-requests list` that fits your hardware,
+  `just test-requests claim` it, `just test-requests renew` about every 30 minutes (a claim clears by itself after 90),
+  test the PR, comment the results on it (`just pr comment`), then
+  `just test-requests done --result pass|fail|mixed --comment <link>`.
 
 Every message is one line led by the ID and the action (`🧪 T-7KQ2 claim: until 2026-11-12 16:40Z`); the room's
 messages are the record.

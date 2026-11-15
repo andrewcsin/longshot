@@ -31,7 +31,8 @@ a file is game data, leave it out.
 
 ## Get started
 
-Five minutes, then a first build.
+Five minutes, then a first build. If you have `just`, running `just` (or `just --list`) is an optional index of the repository's commands;
+each recipe runs the same plain command documented here or in the development guide, so `just` is never required.
 
 1. **Clone:**
 
@@ -50,7 +51,7 @@ Five minutes, then a first build.
 2. **Sign in:**
 
    ```
-   python -I scripts/forge.py login
+   just login
    ```
 
    Click **Sign in with Discord** (or sign in with the email account you made on git.magicbean.dev) and approve. That
@@ -61,7 +62,7 @@ Five minutes, then a first build.
 3. **Check the game-free tests run** (no game needed):
 
    ```
-   python -I -B tests/run_all.py
+   just test
    ```
 
 4. **Build the game** from your own dump: [Development setup](#development-setup) below, then [Building](#building).
@@ -108,7 +109,7 @@ Where a step below needs files from the Builder, use the Windows builder of the 
    doesn't see packages installed there), then the pipeline's packages:
 
    ```powershell
-   python -m pip install -r requirements.txt
+   just deps
    ```
 
 2. Get [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (the `ucrt-x86_64` build) and set `LONGSHOT_MINGW` to its
@@ -125,15 +126,15 @@ Where a step below needs files from the Builder, use the Windows builder of the 
    | `third_party` | `third_party\` | its `.dll`, `.exe`, `.lib` and `.sha1` files, to the same places: `a64emit`, `lld-link`, `zbic` and SDL2 |
    | `work` | `work\` | hot-function list, link order, profile and icon (without them the game builds but runs slower) |
 
-4. Run everything with `python -I` from the repository root.
+4. Run the repository commands with `just` from the repository root (`just --list` lists them). The development guide retains the direct `python -I` forms.
 
 ### Linux
 
 Build the environment and the AppImage:
 
 ```sh
-scripts/linux/deps.sh       # LLVM, Python packages, FFmpeg with dav1d, SDL2, Vulkan headers
-scripts/linux/appimage.sh   # the AppImage, in build-linux/
+just linux-deps tools   # LLVM, Python packages, FFmpeg with dav1d, SDL2, Vulkan headers
+just linux-appimage     # the AppImage, in build-linux/
 ```
 
 The scripts expect Ubuntu 22.04: the AppImage carries that system's C library, so the game it builds runs on glibc
@@ -141,8 +142,8 @@ The scripts expect Ubuntu 22.04: the AppImage carries that system's C library, s
 `DOCKER=podman`):
 
 ```sh
-scripts/linux/docker.sh             # deps.sh, then appimage.sh, in scripts/linux/Dockerfile's Ubuntu 22.04
-scripts/linux/docker.sh shell       # a shell in that environment, with the checkout at /src
+just linux-docker             # deps.sh, then appimage.sh, in scripts/linux/Dockerfile's Ubuntu 22.04
+just linux-docker shell       # a shell in that environment, with the checkout at /src
 ```
 
 The container keeps its own `build-linux/docker-deps` and `build-linux/docker-vk-work` (parts built on the host link
@@ -161,7 +162,7 @@ builds (it prints NVIDIA's license notice and needs `--accept-nvidia-license` or
 ```powershell
 python -I scripts/ngx_sdk.py --platform windows C:\path\ngx-sdk
 $env:LONGSHOT_NGX_SDK = "C:\path\ngx-sdk"
-python -I nx2/make_game.py --nup "C:\path\your-game.nup" --out "C:\Games\Longshot-dlss"
+just build --nup "C:\path\your-game.nup" --out "C:\Games\Longshot-dlss"
 ```
 
 On Windows, NVIDIA's static `nvsdk_ngx_s.lib` is linked into `longshot_vk.dll` (with `gpu/vk/vk_ngx_msvc_rt.cpp` and
@@ -184,13 +185,13 @@ state on an external SSD, see [portable Builder setup](docs/windows-portable-bui
 
 | Command | What it does |
 |---|---|
-| `python -I nx2/make_game.py --nup "C:\path\your-game.nup" --out "C:\Games\Longshot" --language en-US` | A complete game folder from a `.nup`, in about 15 minutes on a 12-core desktop ([build times](docs/development.md#build-times)). |
-| `python -I nx2/make_game.py --romfs "C:\path\romfs" --exefs "C:\path\exefs" --out "C:\Games\Longshot"` | The same, from extracted folders. |
-| `python -I nx2/make_game.py --check --nup "C:\path\your-game.nup"` | Check the game and its version without building. |
+| `just build --nup "C:\path\your-game.nup" --out "C:\Games\Longshot" --language en-US` | A complete game folder from a `.nup`, in about 15 minutes on a 12-core desktop ([build times](docs/development.md#build-times)). |
+| `just build --romfs "C:\path\romfs" --exefs "C:\path\exefs" --out "C:\Games\Longshot"` | The same, from extracted folders. |
+| `just check-dump "C:\path\your-game.nup"` | Check the game and its version without building. |
 | `python -I nx2/dump.py --dump <folder with exefs/ and romfs/> --set` | Record the dump in `work/dump.txt`. |
 | `python -I nx2/lift.py --standalone --write` | Lift the game to C in `work/sa/gen`. |
-| `python -I nx2/build.py --standalone --jobs 4` | Compile `work/sa/build/longshot.exe` and `longshot_vk.dll`. |
-| `powershell -File scripts/run-vk.ps1 -Window -Seconds 120` | Run the standalone build and take screenshots in `work/runs/<name>/shots`. |
+| `just build-dev` | Compile `work/sa/build/longshot.exe` and `longshot_vk.dll`. |
+| `just run -Seconds 120` | Run the standalone build and take screenshots in `work/runs/<name>/shots`. |
 | `python -I scripts/prof.py <stacks file>` | Read a profile sampled with `HOS_PROFILE`, `HOS_SAMPLE` and `HOS_SAMPLE_FILE`. |
 
 Use a separate `--work` folder (or `OOT_WORK`) to keep more than one dump. The lifted C and every build stay local.
@@ -204,18 +205,19 @@ hot code at `-O1`, about a quarter less compile time; never use it for fps, timi
 They need no dump. One command runs them all:
 
 ```
-python -I -B tests/run_all.py
+just test
 ```
 
 It runs every `tests/test_*.py` and `nx2/test_*.py` in its own process, the C++ unit tests under `gpu/vk/tests` and a
 byte-compile of every tracked Python file, keeps going after a failure, and ends with a table and every failure's
-output. Name part of a path to run only matching checks (`tests/run_all.py ub_`). A check whose tool is missing (a
+output. Name part of a path to run only matching checks (`just check ub_`). A check whose tool is missing (a
 compiler, `spirv-val`, the SPIR-V or Vulkan headers, `zstandard`) is skipped and says so; `--strict` fails it instead.
 Checks that can't run everywhere say so in their own file (`RUN_ALL_SKIP`); `--no-skip` runs them anyway.
 
 Forgejo doesn't run these on pull requests or on `main` for now: CI runs only the light checks (the title, the
 description, workflow lint, the third-party notes), and a maintainer can start the full checks by hand (*Actions* >
-*CI* > *Run workflow*). So run them before you open a pull request and put their results in it.
+*CI* > *Run workflow*). So run them before you open a pull request and put their results in it. `just lint --check` is
+the read-only justfile-format and workflow-lint check for CI; it fails when either check fails (and needs `actionlint`).
 
 ### Checks that need your dump or a run
 
@@ -227,7 +229,7 @@ Slow and local; they need `work/dump.txt` from `nx2/dump.py --set`:
 | `python -I nx2/test_leaf.py --calls` | Whole functions and call trees, native against Unicorn. |
 | `python -I nx2/census.py --nx2` | The instruction census per module. |
 | `python -I nx2/lower_test.py work/lowfail` | Shader programs that failed to lower. |
-| `powershell -File scripts/run-vk.ps1 -Window` | An in-game run: screenshots, the flash detector, frame dumps and the profiler. |
+| `just run` | An in-game run: screenshots, the flash detector, frame dumps and the profiler. |
 
 Screenshots in `work/runs/<name>/shots` reach gigabytes and come from the game: look, then delete them. The switches
 for scripted input, screenshots, frame dumps and profiles are in the development guide's
@@ -261,7 +263,7 @@ for scripted input, screenshots, frame dumps and profiles are in the development
   the changes Hookshot and Longshot made to it). Add a new folder and a provenance note instead. CI checks it
   (`scripts/check_third_party.py`, `.forgejo/workflows/third-party.yml`): every part's files against the `tree-sha256`
   line its note ends with, a part with no note, and a pull request that changes a part without changing its note. For a
-  deliberate refresh from upstream, say so in the part's note and run `python -I scripts/check_third_party.py --update
+  deliberate refresh from upstream, say so in the part's note and run `just third-party --update
   <part>` in the same commit.
 - Treat local mkw-recomp and Eglantine checkouts as read-only references.
 - New switches use `RX_` in the renderer and `HOS_` in the runtime. A change that should have one (to A/B it, to turn
@@ -287,10 +289,10 @@ Run the check and review the affected image and written steps before updating it
 even an implementation-only header change needs a recorded decision to retain or recapture it.
 
 Every pull request uses the [pull request template](.forgejo/pull_request_template.md): its sections are the
-description, its checklist stays whole, and `forge.py pr ready` checks it before review.
+description, its checklist stays whole, and `just pr ready` checks it before review.
 
 Longshot's `main` takes reviewed pull requests only. You work on a branch, push it to your fork and open the pull
-request from there. Set up pushing once: `python -I scripts/forge.py fork` makes your fork and the remote
+request from there. Set up pushing once: `just fork` makes your fork and the remote
 `forge-fork` (`pr create` does it too if you haven't).
 
 ```
@@ -298,14 +300,14 @@ git fetch forge && git switch -c fix/arc-walls forge/main        jj: jj git fetc
 ... change, build, test, commit ...
 git push forge-fork fix/arc-walls                                 jj: jj bookmark create fix/arc-walls -r @;
                                                                       jj git push --remote forge-fork -b fix/arc-walls
-python -I scripts/forge.py pr create fix/arc-walls --title "fix(vk): walls missing on Intel Arc" --body-file pr.md
+just pr create fix/arc-walls --title "fix(vk): walls missing on Intel Arc" --body-file pr.md
 ```
 
 1. Name the branch for the change: `fix/...`, `linux/...`, `builder/...`, `docs/...`. One topic per pull request: a fix
    doesn't carry a refactor, and two unrelated fixes are two PRs.
 2. Write the title as a Conventional Commit ([below](#pull-request-titles)).
 3. Fill in the description from [the pull request template](.forgejo/pull_request_template.md): the web page puts it
-   in the box, and `forge.py pr create` starts from it when you give no `--body-file` (the type from the title, How to
+   in the box, and `just pr create` starts from it when you give no `--body-file` (the type from the title, How to
    reproduce only for a fix, the commits in the Measurements' columns). The comment under each heading says what a
    good answer looks like; in short:
    - the **status line** first: type, risk, where it was tested and where it still needs testing;
@@ -345,7 +347,7 @@ python -I scripts/forge.py pr create fix/arc-walls --title "fix(vk): walls missi
 7. When `main` moves, rebase onto it (`git rebase forge/main`, or `jj rebase -d main@forge`) and resolve conflicts in
    your branch; measure again, or say in the comment why the numbers still hold.
 
-A maintainer reviews and squash-merges it. `forge.py pr status <n>`, `pr list --mine` and `pr view <n> --comments`
+A maintainer reviews and squash-merges it. `just pr status <n>`, `pr list --mine` and `pr view <n> --comments`
 follow up from the command line ([docs/forge.md](docs/forge.md)).
 
 ### Measurements
@@ -407,7 +409,7 @@ the assembled view; the [website catalogue](https://longshot.magicbean.dev/teste
 
 A pull request is squash-merged, so its title becomes the commit on `main`, and that commit decides the next release
 and its changelog line. The title is a [Conventional Commit](https://www.conventionalcommits.org/): a type, an optional
-scope in parentheses, a colon, and a short description (`forge.py pr create` refuses anything else).
+scope in parentheses, a colon, and a short description (`just pr create` refuses anything else).
 
 | Type | For | Example |
 |---|---|---|

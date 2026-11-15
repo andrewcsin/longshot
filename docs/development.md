@@ -57,6 +57,24 @@ Run everything with `python -I` from this folder.
 | `python -I nx2/test_leaf.py [--count 3000 --states 4] [--calls]` | random whole functions (or call trees), Unicorn vs recompiled native code on the real image |
 | `python -I nx2/lift.py --standalone --write` then `python -I nx2/build.py --standalone --jobs 4` | the standalone game: `work/sa/build/longshot.exe` + `longshot_vk.dll` |
 | `powershell -File scripts/run-vk.ps1 [-Window] [-Seconds 120] [-Name x]` | a muted test run on Vulkan, with screenshots in `work/runs/<name>/shots` |
+| `python -m pip install -r requirements.txt` | the pipeline's build-time Python packages |
+| `python -I nx2/make_game.py [--check] --nup <file.nup> [--out <game folder>] [--language <code>]` | build a game folder, or only check the dump and its version |
+| `python -I scripts/check_third_party.py [--update <part>] [--base <commit>] [--upstream]` | third-party files against their notes, a base, or upstream |
+| `python -I scripts/forge.py login` | the team's one sign-in |
+| `python -I scripts/forge.py fork` | your fork and its `forge-fork` remote |
+| `python -I scripts/forge.py pr <create\|update\|status\|view\|ready\|wip\|comment\|checkout\|edit> [arguments]` | pull-request operations |
+| `scripts/linux/deps.sh [tools]` | the AppImage's dependencies, or the locked build tools with `tools` |
+| `scripts/linux/appimage.sh` | the AppImage in `build-linux/` |
+| `scripts/linux/docker.sh [shell]` | those Linux builds in the container, or a shell in it |
+| `python -I -B tests/run_all.py [--strict] [--shard K/N] [--write-times] [name ...]` | every game-free check, one path filter, a timed shard, or a strict run; `--write-times` records a full run's slow checks |
+| `python -I -B scripts/check_guide_screenshots.py [--review-sources]` | the guide's shared PNGs, optionally with their UI-source fingerprints |
+| `python -I scripts/check_windows_files.py [arguments]` | the Windows builder's ZIP as Windows files (under Wine or with llvm-readobj) |
+| `python -I scripts/check_pr_description.py [arguments]` | a pull request description against `.forgejo/pull_request_template.md` |
+| `actionlint -color -config-file .forgejo/actionlint.yaml .forgejo/workflows/*.yml` | the workflows as CI lints them (POSIX shell expansion) |
+| `just --fmt [--check] --unstable && actionlint -color -config-file .forgejo/actionlint.yaml .forgejo/workflows/*.yml` | format the justfile, then lint the workflows; `--check` makes both read-only and suitable for CI (POSIX shell expansion) |
+| `python -I scripts/team_chat.py <read\|post\|status> [arguments]` | the team's Matrix room |
+| `python -I scripts/test_requests.py <list\|show\|claim\|renew\|done\|request> [arguments]` | tests requested on someone else's hardware |
+| `python -I scripts/longshot_ctl.py [arguments]` | a scripted run through the game's control bridge ([control.md](control.md)) |
 | `python -I scripts/prof.py <stacks file>` | a profile sampled with `HOS_PROFILE=<seconds>` + `HOS_SAMPLE=<thread>` + `HOS_SAMPLE_FILE=<stacks file>` (the sampler runs only with `HOS_PROFILE` set), named from the linker maps |
 | `python -I scripts/tested_configurations.py [--output work/tested-configurations.md]` | Read the [tested configurations](tested-configurations.md), combining new run files with the frozen table; UTF-8 stdout by default, or a local Markdown file that is not committed |
 

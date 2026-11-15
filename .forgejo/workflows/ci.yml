@@ -275,16 +275,22 @@ jobs:
         uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # (the release's own binary, checked against its published SHA-256; shellcheck from the runner image checks the
-      # run: scripts)
-      - name: actionlint 1.7.12
+      # (the releases' own binaries, checked against their published SHA-256s; shellcheck from the runner image checks
+      # the run: scripts. just also checks its own file's formatting before actionlint runs)
+      - name: just 1.59.0 and actionlint 1.7.12
         env:
-          VERSION: 1.7.12
-          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          JUST_VERSION: 1.59.0
+          JUST_SHA256: 409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
+          curl -fsSL --retry 5 --retry-delay 10 -o "$RUNNER_TEMP/just.tar.gz" \
+            "https://github.com/casey/just/releases/download/$JUST_VERSION/just-${JUST_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          echo "$JUST_SHA256  $RUNNER_TEMP/just.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/just.tar.gz" -C "$RUNNER_TEMP" just
           curl -fsSL --retry 5 --retry-delay 10 -o "$RUNNER_TEMP/actionlint.tar.gz" \
-            "https://github.com/rhysd/actionlint/releases/download/v$VERSION/actionlint_${VERSION}_linux_amd64.tar.gz"
-          echo "$SHA256  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+            "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
-      - name: Lint the workflows
-        run: '"$RUNNER_TEMP/actionlint" -color -config-file .forgejo/actionlint.yaml .forgejo/workflows/*.yml'
+      - name: Check justfile formatting and lint the workflows
+        run: PATH="$RUNNER_TEMP:$PATH" just lint --check

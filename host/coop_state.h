@@ -305,6 +305,10 @@ int coop_sync_caught_up(const CoopSync *s);
 // everything merged is forgotten, the pools bind again (this game's own pool records stay: they are the room's), and
 // the acceptance is asked again with a new copy, since the room's progress holds what the last save brought.
 void coop_sync_rebind(CoopSync *s);
+// The same save was loaded again (Game Over's Try Again: the host decides it from the file the game read, host/oot_coop.c): what was merged is forgotten
+// as for any bind and learned again from the room and the game (the flags the load put back are handed out again, only raised), but this is not another
+// save: the acceptance, its terms, the copy of the save and the offer's number stand, and no copy is made again. coop_sync_rebind is another save.
+void coop_sync_reload(CoopSync *s);
 // A flag's local value: 1 for a flag that differs from its default, a count for an item. Values only grow the merged state.
 void coop_sync_local(CoopSync *s, int cat, uint32_t hash, uint32_t value, uint64_t now_ms);
 // A pool counter's local value and its cap (-1: none). Before the room is known and accepted it is only remembered;

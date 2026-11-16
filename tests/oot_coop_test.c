@@ -1078,23 +1078,17 @@ static void rl_files(int slot) {
     snprintf(path, sizeof path, "save:/slot_%02d/progress.sav", slot);
     hos_oot_coop_rom_open(path), hos_oot_coop_rom_open(path);
 }
-#ifdef OOT_COOP_SAVE_WRITTEN
 /* the game writes a file of the save folder (an autosave, the System menu's Save): host/nn_fs.c tells co-op of every one opened for writing */
 static void rl_written(int slot) {
     char path[64];
     snprintf(path, sizeof path, "save:/slot_%02d/progress.sav", slot);
     hos_oot_coop_save_written(path);
 }
-#endif
 /* the game loads a save: slot is the file it reads (none: no read of a save file was seen), written the file it writes meanwhile (none: -1), saved
    the play clock the save holds; the present is called with the clock standing, then the Bool clears and play starts at the next tick */
 static void rl_load(int slot, uint32_t saved, int written) {
     if (slot >= 0) rl_files(slot);
-#ifdef OOT_COOP_SAVE_WRITTEN
     if (written >= 0) rl_written(written);
-#else
-    (void)written;
-#endif
     st(RL.loading + B_CURRENT, 1, 1);
     const unsigned before = applies;
     for (int i = 0; i < 3; i++) rl_present();
@@ -1274,11 +1268,13 @@ static void check_try_again(Ctx *c) {
         rl_load(0, 5004, -1);
         rl_wait(6);
         const CoopOffer after = rl_offer();
-        CHECK(!after.accepted && !coop_sync_open(RL.one) && taken == taken_before && !(accepted_members & (1u << 2)) && !G.open);
+        CHECK(!after.accepted && !after.terms);                   /* no terms stand (the friend's identity stays accepted by the keep rule when only a rule moved) */
+        CHECK(!coop_sync_open(RL.one) && !G.open);
+        CHECK(taken == taken_before);
+        if (what == 1) CHECK(!(accepted_members & (1u << 2)));    /* another room starts everything anew */
         rl_settle();
     }
 
-#ifdef OOT_COOP_SAVE_WRITTEN
     /* the game's last save is the file it wrote last, not always the one it loaded (a save to another slot from the System menu): the files this
        game played in the room are one save, whichever of them Try Again reads; a file it never played, or one it wrote after reading it as another
        save's, is another */
@@ -1309,7 +1305,6 @@ static void check_try_again(Ctx *c) {
         CHECK(rl_new_offer(&then, copies));
         rl_settle();
     }
-#endif
 
     G.eng = NULL, apply_engine = NULL, G.bound = 0;
     st(0x84c9e090ULL, 0, 8);   /* (the event manager is not readable again: the next block reads that as an event playing) */

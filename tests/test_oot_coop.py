@@ -100,7 +100,7 @@ PIECES = [
     "static int accept_always(", "static int offer_of(", "static int key_accepted(", "static uint32_t shown_of(",
     "static void publish(", "static void offer_update(",
     "int hos_oot_coop_presence_play(",
-    "static struct {\n    SRWLOCK lock;\n    uint64_t lineage;", "static int slot_of(", "static void files_title(", "static void files_note(", "static int files_commit(",
+    "enum { SAVE_SLOTS", "static struct {\n    SRWLOCK lock;\n    uint64_t lineage;", "static int slot_of(", "static void files_title(", "static void files_note(", "static int files_commit(",
     "static void unbind(", "static void say_counts(", "static void bind_tables(", "static int player_in_world(",
     "static volatile int title_starts;", "void hos_oot_coop_rom_open(", "void hos_oot_coop_save_written(", "static int gate(", "typedef struct { Ctx *ctx; uint64_t mgr", "static int progress_write(",
     "static void gameplay_context_locked(", "static int start(", "static void copy_present(", "void hos_oot_coop_present(",
@@ -295,6 +295,7 @@ def main():
         print("the flags left out of the room are named in no other source (but the age)")
     with tempfile.TemporaryDirectory(prefix="longshot-oot-coop-") as temp:
         temp = Path(temp)
+
         tries = [["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"], []] if os.name != "nt" else [["-D_CRT_SECURE_NO_WARNINGS"]]
         extra, r = run_fixture(a, host, coop, temp, "oot_coop", tries, [a.case] if a.case != "all" else [])
         if extra is None:

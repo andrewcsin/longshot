@@ -9,7 +9,10 @@ The keep rules: a newcomer (silent, identified, accepted) and a leave move nobod
 the gameplay context's tickets, the chat's lines, the tab's accepted marks, on a copy as on a normal save); nothing is hidden in the
 frame between the session's publication of a roster and the consent callback. The withdraw rules: the rules, a permission, the key or the
 save take everyone; a newcomer nobody accepted is in no mask and its charter counts against nobody; the whole offer still gates what a
-game does or writes.
+game does or writes. The reload rules (Game Over's Try Again, the user's decision of 16 November): the same file loaded again with no title
+screen between keeps the acceptance, its terms, the offer's number and the copy, and the room hands back what the load lost; another file,
+a file nobody played, a load whose file was not seen and a title screen between are each another save, and a ticket for the world before the
+load ends with it.
 """
 import argparse
 import importlib.util
@@ -79,6 +82,38 @@ MUTATIONS = {
     "tab-per-member": ("coop_menu.c",
         "(out->accepted || offer.member[j].accepted) && offer.member[j].key[0]", "(out->accepted) && offer.member[j].key[0]", "menu",
         "the tab shows no friend as accepted while a newcomer waits"),
+    # the same save loaded again (Game Over's Try Again): the acceptance and the copy stand, nothing else does
+    "reload-new-save": ("coop_state.c",
+        "    // The same save again: nothing that says which save it is moves (save_gen, so the acceptance, its terms and the copy stand)\n    bound_again(s);",
+        "    s->save_gen++;\n    bound_again(s);", "sync",
+        "a reload of the same save is another save again (the acceptance and the copy are gone)"),
+    "reload-keeps-merged": ("coop_state.c",
+        "    // The same save again: nothing that says which save it is moves (save_gen, so the acceptance, its terms and the copy stand)\n    bound_again(s);",
+        "    s->bound_once = 1;", "sync",
+        "a reload forgets nothing: what the load lost is never handed back"),
+    "reload-any-file": ("oot_coop.c",
+        "    const int same = files.pending && files.same;\n    *slot", "    const int same = files.pending;\n    *slot", "oot",
+        "any file a load reads is the same save: another slot keeps the acceptance"),
+    "reload-unseen-file": ("oot_coop.c",
+        "    const int same = files.pending && files.same;\n    *slot", "    const int same = !files.pending || files.same;\n    *slot", "oot",
+        "a load whose file was not seen is the same save"),
+    "reload-across-title": ("oot_coop.c",
+        "    files.lineage = files.after = 0, files.pending = files.same = 0, files.slot = -1, files.bound_since_title = 0;",
+        "    files.pending = files.same = 0, files.slot = -1, files.bound_since_title = 0;", "oot",
+        "the title screen between does not end the save: Continue of the same file keeps the acceptance"),
+    "reload-write-after-read": ("oot_coop.c",
+        "        if (files.pending) files.after |= bit;\n        else files.lineage |= bit;",
+        "        files.lineage |= bit, files.same |= files.pending && files.slot == slot;", "oot",
+        "a file written after a load read it as another save's makes it the first save's"),
+    "reload-forgets-writes": ("oot_coop.c",
+        "        if (files.pending) files.after |= bit;\n        else files.lineage |= bit;", "        ;", "oot",
+        "the files the game wrote are not its save's: Try Again after a save to another slot is another save"),
+    "reload-keeps-tickets": ("oot_coop.c",
+        "    G.save_generation++;   /* (a ticket of the gameplay owner for the world before the load ends with it, the acceptance does not) */\n", "", "oot",
+        "a ticket for the world before the reload outlives it"),
+    "reload-write-unseen": ("nn_fs.c",
+        "    if (want_write) hos_oot_coop_save_written(g);", "    (void)hos_oot_coop_save_written;", "oot",
+        "the file thread does not tell co-op of a save the game wrote"),
 }
 
 

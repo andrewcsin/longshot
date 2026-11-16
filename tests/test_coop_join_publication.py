@@ -22,7 +22,7 @@ def main():
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
     source = (root / "host/oot_coop.c").read_text()
-    state = helper.piece(source, "static struct {")
+    state = helper.piece(source, "static struct {\n    int state;")   # (the one struct G is: the save-lineage struct of the same-save reload is another)
     ending = "} G = {.lock = SRWLOCK_INIT, .pub_lock = SRWLOCK_INIT};"
     assert state.count(ending) == 1
     state = state.replace("static struct {", "typedef struct {", 1).replace(

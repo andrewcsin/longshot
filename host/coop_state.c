@@ -2331,15 +2331,25 @@ void coop_sync_tick(CoopSync *s, uint64_t now, CoopSyncSendFn send, void *user) 
 
 // ---- the local game
 
-void coop_sync_rebind(CoopSync *s) {
-    // the merged state holds the last save's progress: forgotten, so that none of it reaches this save; the game
-    // reports its flags again and the room sends what it holds within a few digests. Another save than the first one
-    // played is a new offer: the room's progress holds what the last save brought
-    if (s->bound_once) s->save_gen++;
+// What a bind forgets, whichever save it is: the merged state holds the last bind's progress, so none of it reaches this one; the game reports its
+// flags again and the room sends what it holds within a few digests (a flag is handed out once per merged value, so what a reload put back is handed
+// out again).
+static void bound_again(CoopSync *s) {
     s->bound_once = 1;
     drop_state(s, 1);
     s->caught_up = 0;
     s->digest_to |= 1;
+}
+
+void coop_sync_rebind(CoopSync *s) {
+    // Another save than the first one played is a new offer: the room's progress holds what the last save brought
+    if (s->bound_once) s->save_gen++;
+    bound_again(s);
+}
+
+void coop_sync_reload(CoopSync *s) {
+    // The same save again: nothing that says which save it is moves (save_gen, so the acceptance, its terms and the copy stand)
+    bound_again(s);
 }
 
 void coop_sync_local(CoopSync *s, int cat, uint32_t hash, uint32_t value, uint64_t now) {

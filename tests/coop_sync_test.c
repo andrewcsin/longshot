@@ -1249,6 +1249,52 @@ static void check_save_switch(void) {
     printf("coop-sync-test: sync save switch: another save in the room is a new offer and a new copy\n");
 }
 
+// The same save loaded again in the same room (Game Over's Try Again: host/oot_coop.c decides it from the file the game read, coop_sync_reload): the load
+// puts the game back to its last save, and the room holds what came after it. The acceptance, its terms, the offer's number and the copy stand, no
+// copy is wanted again, and the room hands back what the load lost, only raised: the flags, and the pool's keys (the game's counter comes back to what
+// the pool holds: the load makes no key and spends none). Another save in the same place (coop_sync_rebind) is still a new offer.
+static void check_reload_same(void) {
+    Net net = {0};
+    static Game x, p;
+    game_init(&x, 1, 0x231), game_init(&p, 2, 0x232);
+    defaults(&x, 1), defaults(&p, 0);
+    for (int k = 0; k < 5; k++) x.f[k].value = 1;   // the last save: progress flags 1..5
+    net.games[0] = &x, net.games[1] = &p, net.present[0] = net.present[1] = 1;
+    uint64_t now = run(&net, (net_roster(&net, "RELD01", 1000), 1000), 4000);
+    for (int k = 5; k < 10; k++) x.f[k].value = 1;   // played on: flags 6..10 and two keys
+    flag_of(&x, KEYS_FOREST)->value = 2;
+    now = run(&net, now, 4000);
+    CHECK(value_of(&p, 10) == 1 && value_of(&p, KEYS_FOREST) == 2, "reload: the room holds what the game did after its save (%d, %d keys)", value_of(&p, 10),
+          value_of(&p, KEYS_FOREST));
+    CoopOffer then, after;
+    CHECK(coop_sync_offer(x.eng, &then, now) && then.accepted && then.terms && then.copy == 1 && coop_sync_open(x.eng), "reload: accepted and copied before");
+    // Try Again: the flags and the keys are the save's again and reported anew
+    for (int k = 5; k < 10; k++) x.f[k].value = 0;
+    flag_of(&x, KEYS_FOREST)->value = 0;
+    for (int k = 0; k < x.n; k++) x.f[k].reported = 0, x.f[k].known = 0;
+    coop_sync_reload(x.eng);
+    CHECK(coop_sync_offer(x.eng, &after, now) && after.accepted && after.token == then.token && after.terms == then.terms && !after.new_save && after.copy == 1 &&
+              coop_sync_open(x.eng) && !coop_sync_copy_wanted(x.eng),
+          "reload: the acceptance, its terms, the offer's number and the copy stand");
+    CHECK(coop_sync_member_accepted(x.eng, 2, p.session), "reload: the friend stays accepted");
+    now = run(&net, now, 8000);
+    CHECK(value_of(&x, 6) == 1 && value_of(&x, 10) == 1 && value_of(&x, KEYS_FOREST) == 2,
+          "reload: the room hands back what the load lost: the flags and the keys (flag 6 %d, flag 10 %d, %d keys)", value_of(&x, 6), value_of(&x, 10),
+          value_of(&x, KEYS_FOREST));
+    CHECK(value_of(&p, KEYS_FOREST) == 2 && value_of(&p, 10) == 1, "reload: the load made no key and spent none for the friend (%d keys)", value_of(&p, KEYS_FOREST));
+    CHECK(!x.lowered && !p.lowered && !x.applied_closed && !p.applied_closed, "reload: nothing lowered, nothing handed out while the room was not open to it");
+    // another save in the same place: a new offer, a new copy
+    x.ask = 1;
+    for (int k = 0; k < x.n; k++) x.f[k].value = 0, x.f[k].reported = 0, x.f[k].known = 0;
+    coop_sync_rebind(x.eng);
+    now = run(&net, now, 4000);
+    CHECK(coop_sync_offer(x.eng, &after, now) && !after.accepted && after.new_save && after.token != then.token && !coop_sync_open(x.eng),
+          "reload: another save is a new offer, not accepted");
+    game_free(&x), game_free(&p);
+    free(net.q);
+    printf("coop-sync-test: sync reload: the same save again keeps the acceptance and the copy, and the room hands back what the load lost\n");
+}
+
 // The rules' key is pinned when the player accepts: a member the relay marks as the maker later (a restart, a hostile
 // relay) changes nothing, the maker's own changes still hold, and a newcomer takes nobody's rules while the members
 // disagree about who made the room.
@@ -3963,6 +4009,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "consent-keep")) {   // only the consent checks (tests/test_coop_consent_keep.py breaks the engine on purpose)
         check_consent_keep();
         check_consent_keep_copy();
+        check_reload_same();
         return fails != 0;
     }
     if (argc > 1 && !strcmp(argv[1], "consent-relax")) {   // only the terms (tests/test_coop_consent_relax.py breaks the engine on purpose)
@@ -3994,6 +4041,7 @@ int main(int argc, char **argv) {
     check_offer_number();
     check_rules_wait();
     check_save_switch();
+    check_reload_same();
     check_maker_pinned();
     check_honest_base();
     check_fair_answers();

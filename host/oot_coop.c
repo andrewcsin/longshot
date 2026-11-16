@@ -48,7 +48,7 @@
    later (sync_on). Other switches (read at the first present): HOS_COOP_PROGRESS, _ITEMS,
    _SONGS, _QUEST (shared|own), HOS_COOP_KEYS, _RUPEES, _AMMO (pool|own) the rules a room this game makes uses,
    HOS_COOP_ACCEPT=always (every room's offer accepted: tests; the environment only, longshot_env.txt cannot set it),
-   HOS_COOP_TRACE (a line per value sent, received and applied), and for tests HOS_COOP_PROBE=1 (with or without co-op:
+   HOS_COOP_TRACE (a line per value sent, received and applied, and per save file the game read or wrote), and for tests HOS_COOP_PROBE=1 (with or without co-op:
    the table, its check against the getter and the gate logged; nothing written unless HOS_COOP_TEST_SET) and
    HOS_COOP_TEST_SET="hash=value@frame,..." (that flag set through the game's routine at that frame of play; the
    environment only). */
@@ -296,6 +296,7 @@ static struct {
     unsigned count[COOP_CAT_N];
     int bound, gate, slice, checked, refused;
     int loaded;             /* a save was loaded since the title screen last started (its clock runs too) */
+    unsigned binds;         /* the saves bound so far (the first is no other save's: a bind after it is the same save again or another one) */
     int looked;             /* the gate has looked at the game once since sync was switched on */
     int titles;             /* title_starts when last seen */
     int player;             /* the Player actor stands in the world (player_in_world) */
@@ -1835,6 +1836,70 @@ static void on_tick(uint64_t now, void *user) {
 
 /* ---- the game thread */
 
+/* Which save a load is. The play clock and the loading Bool say that a save was loaded; the file the load reads says which one. The title screen's Continue
+   reads the slot's progress.sav (the loader opens it twice: a trace of the game's files shows it), and Game Over's Try Again goes through the same load
+   module with the latest save's slot. host/nn_fs.c tells this layer, on the file thread, of every read of a file of the game (hos_oot_coop_rom_open: the
+   title screen's event flow too) and of every file opened for writing in the save folder (hos_oot_coop_save_written). The files of the save this game
+   plays in a room, the one it loaded and every one it wrote since (the game's latest save, the file Try Again reads, is the one written last, not always
+   the one loaded), are one save until the title screen comes back: a load that reads one of them is the same save again, and anything else (a file this
+   game did not play, a load whose file was not seen, a title screen between) is another save, a new offer. A file written after a load read it as another
+   save's belongs to that save and not to the one before. */
+enum { SAVE_SLOTS = 64 };
+static struct {
+    SRWLOCK lock;
+    uint64_t lineage;    /* the files (a bit per slot) of the save this game plays: what it loaded and what it wrote since */
+    uint64_t after;      /* the same once the load under way binds: a file read as another save's starts it, and what is written meanwhile joins it */
+    int pending, slot, same;   /* a load was seen since the last bind: the file it read last, and whether that file was in the lineage when it was read */
+    int bound_since_title;     /* a save was bound since the title screen last started */
+} files = {.lock = SRWLOCK_INIT};
+
+/* The slot of "save:/slot_07/progress.sav" (7); any other path, -1. */
+static int slot_of(const char *path) {
+    if (strncmp(path, "save:/slot_", 11)) return -1;
+    int n = 0, digits = 0;
+    for (path += 11; *path >= '0' && *path <= '9' && digits < 3; path++, digits++) n = n * 10 + (*path - '0');
+    return digits && !strcmp(path, "/progress.sav") && n < SAVE_SLOTS ? n : -1;
+}
+
+/* The title screen starts: no save is played any longer, and what was written or read before it belongs to no save of this game's. */
+static void files_title(void) {
+    AcquireSRWLockExclusive(&files.lock);
+    files.lineage = files.after = 0, files.pending = files.same = 0, files.slot = -1, files.bound_since_title = 0;
+    ReleaseSRWLockExclusive(&files.lock);
+}
+
+/* A file of the save folder was read (a load) or opened for writing: slot -1 is no save file. */
+static void files_note(int slot, int write) {
+    if (slot < 0) return;
+    const uint64_t bit = 1ull << slot;
+    AcquireSRWLockExclusive(&files.lock);
+    if (write) {
+        if (files.pending) files.after |= bit;
+        else files.lineage |= bit;
+    } else {
+        files.pending = 1, files.slot = slot, files.same = (files.lineage & bit) != 0;
+        files.after = files.same ? files.lineage : bit;
+    }
+    const int same = files.same, pending = files.pending;
+    ReleaseSRWLockExclusive(&files.lock);
+    if (TRACE_ON)   /* (HOS_COOP_TRACE=1: what the game read and wrote of its saves, which is what says whether a load is the same save) */
+        hos_log("coop: sync: the game %s the save file of slot %02d%s", write ? "wrote" : "read", slot,
+                write ? (pending ? " (a load waits to be bound)" : "") : same ? " (a file of the save played in the room)" : " (not a file of the save played in the room)");
+}
+
+/* A save is being bound (the game thread): 1 when it is the same save as the one bound before, with the file its load read in *slot (-1: none was seen).
+   The files of the save now played are settled here. */
+static int files_commit(int *slot) {
+    AcquireSRWLockExclusive(&files.lock);
+    const int same = files.pending && files.same;
+    *slot = files.pending ? files.slot : -1;
+    if (files.pending) files.lineage = files.after;
+    else if (files.bound_since_title) files.lineage = 0;   /* a bind with no load seen (the flags made anew): nothing is known of its files */
+    files.pending = files.same = 0, files.after = 0, files.bound_since_title = 1;
+    ReleaseSRWLockExclusive(&files.lock);
+    return same;
+}
+
 static void unbind(const char *why) {
     if (!G.bound) return;
     G.bound = 0;
@@ -1873,11 +1938,23 @@ static void bind_tables(Ctx *c, uint64_t mgr) {
         return;
     }
     const uint64_t now = coop_now_ms();
-    if (G.eng) coop_sync_schema(G.eng, G.schema), coop_sync_rebind(G.eng);
-    G.save_generation++;
+    int slot;
+    const int same = files_commit(&slot);
+    if (G.eng) {
+        coop_sync_schema(G.eng, G.schema);
+        if (same) coop_sync_reload(G.eng);   /* the same file again (Game Over's Try Again): the acceptance and the copy stand, what was merged is learned again */
+        else coop_sync_rebind(G.eng);
+        if (same)
+            hos_log("coop: sync: the same save was loaded again (slot %02d, no title screen between): the room's acceptance and the copy of the save stand; "
+                    "the room's values are applied again", slot);
+        else if (G.binds)
+            hos_log("coop: sync: another save was loaded (%s): the room's offer is new", slot < 0 ? "no save file was read" : "a file this game did not play in the room, or the title screen came between");
+    }
+    G.binds++;
+    G.save_generation++;   /* (a ticket of the gameplay owner for the world before the load ends with it, the acceptance does not) */
     meter_clear();   /* a size the room gave another save is not given to this one */
     ocarina_drop();  /* nor is the game's equipment asked for the ocarina the room gave another save */
-    publish_members();   /* another save must be accepted before its members count again */
+    publish_members();   /* another save must be accepted before its members count again; the same one keeps them */
     for (int i = 0; i < G.nflags; i++) {
         GFlag *f = &G.flags[i];
         f->last = raw_of(c, f);
@@ -1905,7 +1982,17 @@ static int player_in_world(Ctx *c) {
    Counted whether co-op is on or not: sync switched on later must know the title screen came back before it. */
 static volatile int title_starts;
 void hos_oot_coop_rom_open(const char *guest_path) {
-    if (strstr(guest_path, "/Event/EventFlow/TitleEvent.bfevfl")) __atomic_add_fetch(&title_starts, 1, __ATOMIC_RELAXED);
+    if (strstr(guest_path, "/Event/EventFlow/TitleEvent.bfevfl")) {
+        __atomic_add_fetch(&title_starts, 1, __ATOMIC_RELAXED);
+        files_title();
+    } else {
+        files_note(slot_of(guest_path), 0);
+    }
+}
+
+/* A file opened for writing in the save folder (host/nn_fs.c, once it is open): the game saved it, so a later load of it is a load of the save this game plays. */
+void hos_oot_coop_save_written(const char *guest_path) {
+    files_note(slot_of(guest_path), 1);
 }
 
 /* The game is being played: a save was loaded since the title screen, Link stands in the world, the clock runs, no save

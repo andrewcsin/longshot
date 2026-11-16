@@ -1147,7 +1147,8 @@ Read this before you join a room.
   (each by the name and the key fingerprint their game signed), the room's rules and the key that signs them, and asks
   you to accept. Until then your game takes nothing from the room. You accept players by their keys, not their names:
   a new player, a player whose game restarted, a second player with a name you know, other rules, rules signed by
-  another key, and another save loaded in the room are each a new offer. A player in the room whose game never says who
+  another key, and another save loaded in the room are each a new offer (the same save loaded again, Game Over's **Try Again**, is not: [a reload of the
+  same save](#a-reload-of-the-same-save-game-overs-try-again)). A player in the room whose game never says who
   it is keeps the room, as a whole, from being accepted (nothing durable moves while it is there, and Accept cannot take it);
   it gets nothing itself, and the players you already accepted are not affected (next point). Accepting every room without asking (`HOS_COOP_ACCEPT=always`, for
   tests) works only from the environment, never from `longshot_env.txt`.
@@ -1163,7 +1164,8 @@ Read this before you join a room.
   each start of the game is `first-<date-time>` and is kept until you delete it; later copies (another save loaded in
   the room, say) are `<date-time>`, of which the newest eight are kept. Times are UTC. A game closed in the middle of a
   copy (a crash, a kill) leaves it as a folder that starts with a dot, `.partial-<name>`: that is not a backup, and the
-  next copy removes it.
+  next copy removes it. Loading the same save again (Game Over's Try Again) makes no new copy: the one made when you
+  accepted still holds the file as it was before the room touched it.
 - **What the room can change in your save** is what its rules share. Values are applied through the game's own set
   routines, as if you had done it, and only raised: a flag can only be set to "done", an item count only raised and
   only up to 999, small keys only up to 15, a pooled counter only within its capacity; every value is checked against
@@ -1244,10 +1246,43 @@ ended after S s: the room's values (N) are set now`, or, at the cap, `coop: sync
 values (N) are set now, while it plays`. The magic meter's give and the sword kit's give already waited for the same test.
 
 What one room merged belongs to that room and that save: leaving the room, joining another or loading another save
-forgets it. A save loaded while in a room is a new offer, and the save is copied again first. Games merge only with
-the same schema (this layer's version, the game's build and the whole table of what is shared and up to which value).
-An area change within the same save (including an ordinary door or loading zone) keeps the accepted room and its
-existing backup. The gate uses total play time, not the counter that restarts in each area.
+forgets it. Another save loaded while in a room is a new offer, and the save is copied again first; the same save loaded
+again is not (next). Games merge only with the same schema (this layer's version, the game's build and the whole table
+of what is shared and up to which value). An area change within the same save (including an ordinary door or loading
+zone) keeps the accepted room and its existing backup. The gate uses total play time, not the counter that restarts in
+each area.
+
+### A reload of the same save (Game Over's Try Again)
+
+**Try Again keeps the room's acceptance.** It loads your last save again: the play
+clock goes back to the saved time, the game's loading flag is set and cleared, the scene is built again, and what you did
+since that save is gone from the game's own flags. It is the same save, so the offer stands as it was: the same number,
+the same terms (what Go to friend and the chat stand on), the players you accepted still accepted and shown, and **no new
+copy** of the save, because the one made when you accepted holds the file as it was before the room touched it. Nothing
+is applied while the game loads (the gate is closed until it plays again). Then the game reports its flags as the save
+has them, the engine forgets what it had merged (as at every bind) and learns it again from the other games within a few
+seconds, and the room hands back what the load lost: a flag is handed out once per merged value, so the flags the load
+put back are handed out again, only raised; a pooled counter (keys, rupees, ammunition) comes back to what the pool
+holds, so the load makes no key and spends none for the others. A Go to friend journey under way belongs to the world
+that was built before the load and ends with it (a new one can be asked for once the game plays); the acceptance does
+not. The log says it: `coop: sync: the same save was loaded again (slot NN, no title
+screen between): the room's acceptance and the copy of the save stand; the room's values are applied again`, then
+`coop: sync: took N values from the room (...)` as at any join.
+
+**What makes a load the same save.** The game does not say which save it loaded, so the files do. Loading a save reads
+its `slot_NN/progress.sav` (host/nn_fs.c tells co-op of every read of the game's files and of every file the game opens
+for writing in the save folder, `host/oot_coop.c`). The files of the save you play in a room are the one the game
+loaded and every one it wrote since, until the title screen comes back: the game's latest save, the file Try Again
+reads, is the one written last, which is not always the one loaded (a save to another slot from the System menu).
+A load that reads one of them with no title screen between is the same save again. Anything else is another save, a new
+offer and a new copy, as before: a file this game did not play in the room (the latest save is another slot), a load
+whose save file was not seen, a title screen between (Continue, New Game, the pause menu's Title Screen, even for the
+same slot), another room, other rules, a permission, another key. A file written right after a load read it as another
+save's belongs to that save and not to the one before it. The same rule covers the System menu's Load of a file of the
+save you are playing: the signals cannot tell it from Try Again, and it keeps the acceptance too. When a load is not
+taken for the same save the log says why (`coop: sync: another save was loaded (...): the room's offer is new`), and
+with `HOS_COOP_TRACE=1` it also says every save file the game read or wrote (`coop: sync: the game read the save file of
+slot NN (a file of the save played in the room)`).
 
 The table is part of the schema, so a change to which flags are shared (a flag added to the list of what stays each player's own, a
 rule that classifies another way) moves it: two games on builds that differ in that list do not merge, whatever the room, and nothing
@@ -1439,7 +1474,7 @@ from `coop_feature_rule`. Invalid or overflowing settings are refused, never tru
 
 | Switch | What it does |
 |---|---|
-| `HOS_COOP_TRACE=1` | Also a line per value sent, received and applied, and what the game shows for each flag that changed (with its getter's reading) |
+| `HOS_COOP_TRACE=1` | Also a line per value sent, received and applied, and what the game shows for each flag that changed (with its getter's reading), and a line per save file the game read or wrote (`the game read the save file of slot NN`: what says whether a load is [the same save](#a-reload-of-the-same-save-game-overs-try-again)) |
 | `HOS_COOP_ACCEPT=always` | Every room's offer accepted without asking (tests); the environment only |
 | `HOS_COOP_PROBE=1` | Once a save is played, the flag table as the runtime reads it, checked against the game's getter; nothing written. Co-op need not be on |
 | `HOS_COOP_TEST_SET=<hash>=<value>@<frame>,...` | That flag (hex hash) set through the game's own routine at that frame of play (tests); the environment only |
@@ -1451,7 +1486,8 @@ the title screen came back: progress is shared once a save is loaded`.
 
 `coop: sync: playing a save: N progress flags, ...` when a save is bound; `the flag table reads as the game's getter
 does (N flags checked)` before anything is shared; `room accepted (...)`, `the save as it was before this room is in
-<folder>`, `took N values from the room (...)` every 5 s while values arrive; `N values from the room were refused`; the three
+<folder>`, `took N values from the room (...)` every 5 s while values arrive; `N values from the room were refused`; `the same save
+was loaded again (slot NN, ...)` or `another save was loaded (...): the room's offer is new` at a bind after the first; the three
 `an event is playing` / `the event ended` / `an event has played for 300 s` lines of an event that held values back.
 
 ### Gameplay ownership
@@ -2413,3 +2449,9 @@ from, whether those files are marked, and what was done with it.
   `coop/host/src/game_items.cpp` and `lichii/hook/coop_hook.cpp`, carry no SPDX line either; a small accessor in `lichii/hook/coop_objects.cpp` is marked
   `GPL-3.0-or-later`). His project is licensed under the GNU General Public License version 3 (its `LICENSE` file), and many of its files are marked
   `SPDX-License-Identifier: GPL-3.0-or-later`; nothing here claims "or later" for a file that is not. It is used with his permission.
+
+- That Game Over's Try Again is the same save loaded again and not a save the player picked, so it needs no new offer: the finding is from the messages of two
+  commits of his project, `a8c86567` and `159a4fd7` (commit messages carry no SPDX notice, and nothing of the files they changed was read). Nothing of his code
+  was taken: what says here that a load is the same save (the files the game read and wrote, `host/oot_coop.c`) is ours and rests on other signals than his (his
+  module hooks the game's own load nodes). It comes from his project, which is licensed under the GNU General Public License version 3 (its `LICENSE` file) and
+  whose other files are marked `SPDX-License-Identifier: GPL-3.0-or-later`, used with his permission.

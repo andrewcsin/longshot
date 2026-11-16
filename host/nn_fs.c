@@ -275,6 +275,7 @@ void hos_fs_wait_writes(void) {
 }
 
 void hos_oot_coop_rom_open(const char *guest_path);   /* (oot_coop.c) */
+void hos_oot_coop_save_written(const char *guest_path);   /* (oot_coop.c) */
 int hos_save_copy(const char *folder, const char *prefix, int keep, char *out, size_t cap);   /* (oot_coop.h) */
 
 /* ---- (longshot) the save folder copied whole, never in the middle of a save ------------------------------------
@@ -671,6 +672,7 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     fh->in_save = in_save;
     snprintf(fh->path, sizeof fh->path, "%s", g);
     G64(ARG(0)) = new_handle(fh);
+    if (want_write) hos_oot_coop_save_written(g);   /* (longshot: co-op notes a save file the game wrote: the save it plays, host/oot_coop.c) */
     if (hos_trace || fs_trace()) hos_log("fs: OpenFile(%s)", g);
     RET(0);
 }

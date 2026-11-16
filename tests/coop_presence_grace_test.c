@@ -15,6 +15,10 @@ static uint64_t recomp_load8(Ctx *c, uint64_t address) { (void)c; return ld(addr
 #define CN_ENTRIES GRACE_CN_ENTRIES
 #define CN_TABLE GRACE_CN_TABLE
 #define CN_CAP GRACE_CN_CAP
+/* (which save a load reads, the file lineage of host/oot_coop.c's hos_oot_coop_rom_open, is tested by tests/oot_coop_test.c: this fixture is about the gate) */
+static void files_title(void) {}
+static void files_note(int slot, int write) { (void)slot, (void)write; }
+static int slot_of(const char *path) { (void)path; return -1; }
 #include "gate-body.h"
 #undef CN_COUNT
 #undef CN_ENTRIES

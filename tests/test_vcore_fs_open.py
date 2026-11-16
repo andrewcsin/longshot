@@ -78,6 +78,7 @@ static int save_writer_open(const char *path) {
 }
 static void save_writer_close(void) { save_active--; }
 static void hos_oot_coop_rom_open(const char *path) { (void)path; }
+static void hos_oot_coop_save_written(const char *path) { (void)path; }
 
 /* host_path: the mount's path (here, the build of a prompt file would run in it); -1 = not called */
 static int path_ok, path_writable, held_in_path, held_in_create, create_ok, blank;

@@ -16,8 +16,12 @@
    With co-op off it reads one value and returns. */
 void hos_oot_coop_present(Ctx *c);
 /* host/nn_fs.c, at every open of a file of the game's data on any thread: notes the start of the title screen, after
-   which sync waits for a save to be loaded. With co-op off it reads one value and returns. */
+   which sync waits for a save to be loaded, and the save file a load reads (slot_NN/progress.sav: which save it is). With
+   co-op off it reads one value and returns. */
 void hos_oot_coop_rom_open(const char *guest_path);
+/* host/nn_fs.c, at every file of the game opened for writing, once it is open: a save file written (slot_NN/progress.sav)
+   belongs to the save this game plays, so that a load of it (Game Over's Try Again reads the latest save) is the same save. */
+void hos_oot_coop_save_written(const char *guest_path);
 
 /* For the menu (any thread, never waiting on the game): the room's offer as the co-op thread last saw it (1 when there
    is one), the player's acceptance of the offer of that number (1 when taken or already accepted), the maker's remedies

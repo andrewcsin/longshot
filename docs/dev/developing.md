@@ -316,7 +316,7 @@ reports and A/B runs of a memory change ([memory budget](reference/architecture.
 | A shader edit without a rebuild | `RX_VK_SHADER_DIR=<folder>` loads `<folder>/<name>.spv` over a built-in shader (`glslangValidator -V <source> -o <folder>/<name>.spv`) |
 | A break of the memory-sync rules | `RX_VK_MEM_CHECK=1` ([the memory check](reference/architecture.md#the-memory-check)) |
 | The game's state while it runs | The control bridge's `status`, `watch` and `mem read` ([control bridge](reference/control-bridge.md#the-client)) |
-| Screenshots on a timer | `RX_VK_SHOTS=<dir>` every `RX_VK_SHOT_EVERY` presents (300) at `RX_VK_SHOT_W` x `RX_VK_SHOT_H` (1280x720) |
+| Screenshots on a timer | `RX_VK_SHOTS=<dir>` every `RX_VK_SHOT_EVERY` presents (300) at `RX_VK_SHOT_W` x `RX_VK_SHOT_H` (1280x720). In a headless run (no window) the Insert menu, the FPS counter and the control bridge's overlay panel ([`overlay`](reference/control-bridge.md#overlay-and-overlay_clear)) are drawn into those pictures only with `RX_VK_SHOT_MENU=1`; the bridge's `shot` never has them |
 
 `RX_VK_DUMP_FAILED=<dir>` writes the native code of every program that does not translate, for `nx2/lower_test.py`
 (game data: keep it local).

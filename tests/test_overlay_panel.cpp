@@ -1,0 +1,220 @@
+// tests/test_overlay_panel.py: gpu/vk/overlay_panel.h, the overlay panel's text store and its place beside the FPS counter
+// (gpu/vk/fps_stats.h column_height / column_box: the box the counter fills), at every level, corner, menu size and counter size
+#include "../gpu/vk/overlay_panel.h"
+
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <thread>
+
+#define CHECK(name, condition) do { if (!(condition)) { std::fprintf(stderr, "FAIL %s at line %d\n", name, __LINE__); return 1; } } while (0)
+#define CHECKF(name, condition, ...) do { if (!(condition)) { std::fprintf(stderr, "FAIL %s at line %d: ", name, __LINE__); std::fprintf(stderr, __VA_ARGS__); std::fprintf(stderr, "\n"); return 1; } } while (0)
+
+namespace fs = mkwvk::fps_stats;
+namespace op = mkwvk::overlay_panel;
+
+// ui::unit (gpu/vk/vk_ui.h; tests/test_overlay_panel.py checks the text is still this): pixels per point, and the margin
+static float unit(float h, int size, float* margin) {
+    if (size < 1 || size > 3) size = 2;
+    const float k = size == 1 ? 0.85f : size == 3 ? 1.3f : 1.0f;
+    *margin = h * (size == 3 ? 0.05f : 0.025f);
+    return h / 720.0f * k;
+}
+// vk_menu.cpp fps_scale: the counter's own size (the FPS counter size row: 0 follows the menu's)
+static float fps_scale(float menu_s, float h, int fps_size) {
+    if (fps_size < 1 || fps_size > 3) return menu_s;
+    static const float fixed[] = {1.0f, 1.5f, 2.0f};
+    return std::min(fixed[fps_size - 1], h / 720.0f * 1.3f);
+}
+// the column's height as draw_fps added it up before column_height was one function: the new one must agree to the pixel
+static float old_height(int level, float s, bool sub, bool ms, bool rt_lane, int dev_shown, int dev_rows, int foot) {
+    const float row = 17 * s, gh = 50 * s, lh = 16 * s;
+    float h = 32 * s + (sub ? row : 0);
+    if (level >= fs::kFrameTime && ms) h += row;
+    if (level >= fs::kGraph) h += 8 * s + gh + 4 * s;
+    if (level >= fs::kBreakdown) h += (rt_lane ? 36 * s + 6 * lh : 0) + 10 * s + 11 * lh + 12 * s;
+    if (level >= fs::kDev && dev_shown) h += 6 * s + dev_rows * lh;
+    if (foot) h += 6 * s + foot * lh;
+    return h;
+}
+
+int main() {
+    // ---- the text: what the bridge hands over, cleaned again, held under its own lock ----
+    {
+        op::Store st;
+        std::string got;
+        uint64_t seen = 0;
+        CHECK("fresh: nothing", !st.active() && !st.take(&seen, &got));
+        st.set("GOAL chest\n> go-near  82%");
+        CHECK("set: active, taken once", st.active() && st.take(&seen, &got) && got == "GOAL chest\n> go-near  82%");
+        CHECK("not taken twice", !st.take(&seen, &got));
+        st.set("GOAL chest\n> go-near  82%");
+        CHECK("the same text again is a change too (a new frame's panel)", st.take(&seen, &got));
+        st.set("a\x1b[31m b\r\nc\t");
+        CHECK("controls dropped again", st.take(&seen, &got) && got == "a[31m b\nc");
+        st.set("");
+        CHECK("empty clears", !st.active() && st.take(&seen, &got) && got.empty());
+        st.set("shown");
+        st.set(nullptr);
+        CHECK("null clears", !st.active() && st.take(&seen, &got) && got.empty());
+        st.set("shown");
+        st.set("bad \xff");
+        CHECK("not UTF-8: cleared, never drawn", !st.active() && st.take(&seen, &got) && got.empty());
+        std::string big(OVERLAY_TEXT_MAX, 'x');
+        st.set(big.c_str());
+        CHECK("2048 bytes", st.active() && st.take(&seen, &got) && got == big);
+        big += "y";
+        st.set(big.c_str());
+        CHECK("2049 bytes: cleared", !st.active() && st.take(&seen, &got) && got.empty());
+        std::string many;
+        for (int i = 0; i < OVERLAY_TEXT_LINES + 1; i++) many += i ? "\nl" : "l";
+        st.set(many.c_str());
+        CHECK("17 lines: cleared", !st.active() && st.take(&seen, &got) && got.empty());
+        st.set(" \n ");
+        CHECK("nothing to see: cleared", !st.active());
+        // (a writer and a reader: every text taken is one that was set, whole)
+        const std::string a(1500, 'a'), b = std::string(700, 'b') + "\n" + std::string(700, 'c');
+        std::atomic<bool> stop{false};
+        std::thread writer([&] {
+            for (int i = 0; !stop.load(); i++) st.set(i % 3 == 0 ? a.c_str() : i % 3 == 1 ? b.c_str() : "");
+        });
+        uint64_t s2 = 0;
+        int takes = 0;
+        bool whole = true;
+        for (int i = 0; i < 200000 && takes < 20000; i++) {
+            std::string t;
+            if (st.take(&s2, &t)) takes++, whole &= t == a || t == b || t.empty();
+        }
+        stop = true;
+        writer.join();
+        CHECK("a taken text is whole, one that was set", whole && takes > 0);
+    }
+
+    // ---- the counter's column: its height as one function, its box at its corner ----
+    {
+        for (int level = fs::kOff; level < fs::kLevels; level++)
+            for (float s : {0.6f, 1.0f, 1.5f, 2.6f})
+                for (int bits = 0; bits < 8; bits++)
+                    for (int dev : {0, 1, 7, 11})
+                        for (int foot : {0, 1, 4}) {
+                            const bool sub = bits & 1, ms = bits & 2, rt = bits & 4;
+                            const fs::ColumnRows rows{sub, ms, rt, dev ? 10 : 0, dev, foot};
+                            const float want = old_height(level, s, sub, ms, rt, dev ? 10 : 0, dev, foot);
+                            CHECKF("column height is draw_fps's", std::fabs(fs::column_height(level, s, rows) - want) < 1e-3f,
+                                   "level %d s %g bits %d dev %d foot %d: %g vs %g", level, s, bits, dev, foot,
+                                   fs::column_height(level, s, rows), want);
+                        }
+        const fs::Box tr = fs::column_box(0, 1280, 720, 18, 200, 100), tl = fs::column_box(1, 1280, 720, 18, 200, 100),
+                      br = fs::column_box(2, 1280, 720, 18, 200, 100), bl = fs::column_box(3, 1280, 720, 18, 200, 100),
+                      under = fs::column_box(0, 1280, 720, 18, 200, 100, 70);
+        CHECK("top right", tr.x0 == 1280 - 18 - 200 && tr.x1 == 1280 - 18 && tr.y0 == 18 && tr.y1 == 118);
+        CHECK("top left", tl.x0 == 18 && tl.x1 == 218 && tl.y0 == 18 && tl.y1 == 118);
+        CHECK("bottom right", br.x1 == 1262 && br.y1 == 720 - 18 && br.y0 == 720 - 18 - 100);
+        CHECK("bottom left", bl.x0 == 18 && bl.y1 == 702);
+        CHECK("under the banner: the top it was given (top corners)", under.y0 == 70 && under.y1 == 170);
+        CHECK("a corner out of range: the row's clamp", fs::column_box(9, 1280, 720, 18, 200, 100).x0 == 18 &&
+                                                          fs::column_box(-4, 1280, 720, 18, 200, 100).x1 == 1262);
+        // (the width: the widest of the lines; from the graph on the graph's own, with its scale's labels outside it)
+        CHECK("width at FPS: the number", std::fabs(fs::column_width(fs::kFps, 1, 80, 0, 0, 30) - 80) < 1e-3f);
+        CHECK("width: a longer line wins", std::fabs(fs::column_width(fs::kFrameTime, 1, 80, 120, 150, 30) - 150) < 1e-3f);
+        CHECK("width at the graph", std::fabs(fs::column_width(fs::kGraph, 2, 80, 0, 0, 60) - (208 * 2 + 5 * 2 + 60)) < 1e-3f);
+        CHECK("width at the Breakdown", std::fabs(fs::column_width(fs::kBreakdown, 1, 80, 0, 0, 30) - (280 + 5 + 30)) < 1e-3f);
+    }
+
+    // ---- where the panel goes: beside or under the counter, never over it, inside the window ----
+    {
+        struct Win { int w, h; bool wide_enough; };   // (wide_enough: 4:3 or wider, where the panel must always be found a place)
+        const Win wins[] = {{640, 360, true},   {1280, 720, true},  {1366, 768, true},  {1920, 1080, true}, {2560, 1440, true},
+                            {3840, 2160, true}, {1280, 800, true},  {2560, 1080, true}, {3440, 1440, true}, {5120, 1440, true},
+                            {1024, 768, true},  {960, 720, true},   {1280, 1024, true}, {800, 800, false},  {720, 1280, false}};
+        int checked = 0, shown = 0, beside = 0, stacked = 0, shrunk = 0, clipped = 0;
+        for (const Win& win : wins)
+            for (int size = 1; size <= 3; size++) {
+                float safe;
+                const float s = unit((float)win.h, size, &safe);
+                for (int fps_size = 0; fps_size <= 3; fps_size++) {
+                    const float cs = fps_scale(s, (float)win.h, fps_size);
+                    for (int level = fs::kOff; level < fs::kLevels; level++)
+                        for (int corner = 0; corner < 4; corner++)
+                            for (int lines : {1, 6, 14, 16}) {
+                                for (int variant = 0; variant < 3; variant++) {
+                                    // (variant 0 the usual rows, 1 every optional row on, 2 a Dev page of 11 rows and the footer)
+                                    const fs::ColumnRows rows{variant >= 1, variant >= 1, variant >= 1, variant == 2 ? 10 : 0,
+                                                              variant == 2 ? 11 : 0, variant == 2 ? 4 : 0};
+                                    fs::Box counter{};
+                                    const bool has_counter = level > fs::kOff;
+                                    if (has_counter) {
+                                        const float h = fs::column_height(level, cs, rows);
+                                        const float w = fs::column_width(level, cs, 100 * cs, variant ? 200 * cs : 0, variant ? 190 * cs : 0, 30 * cs);
+                                        counter = fs::column_box(corner, (float)win.w, (float)win.h, safe, w, h);
+                                    }
+                                    // (the widest panel the pilot sends: its lines at the width cap)
+                                    const op::Size size_px{(op::kMaxTextPt + 2 * op::kPad) * s,
+                                                           lines * op::kPx * op::kLineK * s + 2 * op::kPad * s};
+                                    const op::Placed p = op::place((float)win.w, (float)win.h, safe, corner,
+                                                                   has_counter ? &counter : nullptr, op::kGap * s, size_px,
+                                                                   op::kMinWidthPt * s);
+                                    checked++;
+                                    if (!p.shown) {
+                                        CHECKF("a panel is found a place at 4:3 and wider", !win.wide_enough,
+                                               "%dx%d menu %d counter size %d level %d corner %d lines %d variant %d", win.w, win.h,
+                                               size, fps_size, level, corner, lines, variant);
+                                        continue;
+                                    }
+                                    shown++, beside += p.beside, stacked += !p.beside, shrunk += p.k < 1, clipped += p.box.x1 - p.box.x0 < size_px.w * p.k - 0.5f;
+                                    const op::Box& b = p.box;
+                                    CHECKF("inside the window", b.x0 >= safe - 0.5f && b.y0 >= safe - 0.5f && b.x1 <= win.w - safe + 0.5f &&
+                                                                    b.y1 <= win.h - safe + 0.5f,
+                                           "%dx%d menu %d level %d corner %d: %g %g %g %g (safe %g)", win.w, win.h, size, level,
+                                           corner, b.x0, b.y0, b.x1, b.y1, safe);
+                                    CHECKF("a size it can be read at", p.k >= op::kMinK - 1e-4f && p.k <= 1.0f, "k %g", p.k);
+                                    CHECKF("not wider than it asked, not narrower than the least",
+                                           b.x1 - b.x0 <= size_px.w * p.k + 0.5f && b.x1 - b.x0 >= std::min(size_px.w * p.k, op::kMinWidthPt * s * p.k) - 0.5f,
+                                           "%g of %g", b.x1 - b.x0, size_px.w * p.k);
+                                    CHECKF("its height is its size", std::fabs(b.y1 - b.y0 - size_px.h * p.k) < 0.5f, "%g", b.y1 - b.y0);
+                                    if (has_counter) {
+                                        const float gap = op::kGap * s;
+                                        const bool apart = b.x0 >= counter.x1 + gap - 0.5f || b.x1 <= counter.x0 - gap + 0.5f ||
+                                                           b.y0 >= counter.y1 + gap - 0.5f || b.y1 <= counter.y0 - gap + 0.5f;
+                                        CHECKF("clear of the counter", apart,
+                                               "%dx%d menu %d counter size %d level %d corner %d lines %d variant %d: panel %g %g %g %g, counter %g %g %g %g",
+                                               win.w, win.h, size, fps_size, level, corner, lines, variant, b.x0, b.y0, b.x1, b.y1,
+                                               counter.x0, counter.y0, counter.x1, counter.y1);
+                                    } else {   // (no counter: the corner's own, at the safe edge)
+                                        const bool left = corner & 1, bottom = corner >= 2;
+                                        CHECK("no counter: in the corner", (left ? b.x0 == safe : std::fabs(b.x1 - (win.w - safe)) < 0.5f) &&
+                                                                              (bottom ? std::fabs(b.y1 - (win.h - safe)) < 0.5f : b.y0 == safe));
+                                    }
+                                }
+                            }
+                }
+            }
+        std::printf("checked %d layouts, %d placed (%d under the counter, %d beside it, %d smaller than asked, %d narrower than asked)\n",
+                    checked, shown, stacked, beside, shrunk, clipped);
+        CHECK("both places are used, and the sweep is not empty", checked > 10000 && stacked > 100 && beside > 100);
+        // the usual case, on the usual window: the panel of 14 lines beside the Breakdown, in full size, the counter's corner kept
+        float safe;
+        const float s = unit(1080, 2, &safe);
+        const fs::Box counter = fs::column_box(0, 1920, 1080, safe, fs::column_width(fs::kBreakdown, s, 100 * s, 0, 0, 30 * s),
+                                               fs::column_height(fs::kBreakdown, s, {false, true, true, 0, 0, 0}));
+        const op::Size sz{(op::kMaxTextPt + 2 * op::kPad) * s, 14 * op::kPx * op::kLineK * s + 2 * op::kPad * s};
+        const op::Placed p = op::place(1920, 1080, safe, 0, &counter, op::kGap * s, sz, op::kMinWidthPt * s);
+        CHECK("1080p Medium, Breakdown, top right: the panel beside it at full size", p.shown && p.beside && p.k == 1.0f &&
+                                                                                     p.box.x1 <= counter.x0 && p.box.y0 == safe);
+        const fs::Box small = fs::column_box(0, 1920, 1080, safe, fs::column_width(fs::kFps, s, 100 * s, 0, 0, 30 * s),
+                                             fs::column_height(fs::kFps, s, {false, false, false, 0, 0, 0}));
+        const op::Placed q = op::place(1920, 1080, safe, 0, &small, op::kGap * s, sz, op::kMinWidthPt * s);
+        CHECK("1080p Medium, FPS: the panel under the number, at the right edge", q.shown && !q.beside && q.box.y0 >= small.y1 &&
+                                                                                 std::fabs(q.box.x1 - (1920 - safe)) < 0.5f);
+        // (a counter taller than the window: the panel beside it, never over it)
+        const fs::Box tall = fs::column_box(1, 800, 600, 15, 300, 900);
+        const op::Placed r = op::place(800, 600, 15, 1, &tall, 8, {300, 200}, 150);
+        CHECK("a counter as tall as the window: beside it", r.shown && r.beside && r.box.x0 >= tall.x1 + 8 - 0.5f);
+        const op::Placed none = op::place(400, 300, 15, 1, &tall, 8, {300, 200}, 250);
+        CHECK("no room beside and none under: not shown", !none.shown);
+    }
+    std::puts("PASS: overlay_panel");
+    return 0;
+}

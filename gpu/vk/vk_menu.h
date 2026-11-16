@@ -166,6 +166,9 @@ int resolution_scale();       // (the fixed path's scale in 1/10000: the Resolut
 void menu_option_set(int id, int value);   // (from the game's side: 7 the mouse's sensitivity, the - and = keys)
 int menu_setting(int index, MkwVkSetting* out);   // (the control bridge, host/control.c: the rows with a value)
 int menu_setting_set(const char* key, int value, MkwVkSetting* out);
+/// (the control bridge's overlay command, host/control.c) The overlay panel's text, a short multi-line text drawn beside the FPS
+/// counter; "" clears it. Callable from the bridge's thread: it has a lock of its own, not the menu's. 1 taken
+int menu_overlay_text(const char* text);
 int menu_heart_protection();
 int menu_player_flight();
 int menu_free_camera();

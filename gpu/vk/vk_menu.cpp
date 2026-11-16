@@ -36,6 +36,7 @@
 #include "vk_menu.h"
 #include "vk_menu_hit.h"
 #include "vk_fps.h"    // (the FPS counter's levels and numbers)
+#include "overlay_panel.h"   // (the control bridge's overlay panel: its text and its place beside the FPS counter)
 #include "vk_draw.h"   // (pipeline_cache_save: Restart now keeps what was built)
 #include "vk_texture.h"   // (the FPS counter's Dev level: texture_count, texture_bytes, texture_stats)
 #include "oot_cheat_items.h"
@@ -1505,6 +1506,9 @@ char fps_gpu_busy_text[24] = "";              // (the GPU's share of the frame)
 bool fps_rt_on = false;                       // (a render thread was measured)
 char fps_built_text[16] = "", fps_left_text[16] = "";
 char fps_dev_text[fps_stats::kDevLines][32];   // (the Dev level's values, fps_texts)
+overlay_panel::Store pilot_store;   // (the control bridge's overlay panel: its text, under a lock of its own: menu_overlay_text)
+fps_stats::Box fps_box;             // (the box draw_fps filled in this frame, for the overlay panel to keep clear of)
+bool fps_box_drawn = false;         // (draw_fps drew the counter in this frame: fps_box is where)
 bool fps_vram_over = false;                    // (the VRAM line in red: past what the driver allows)
 /// The FPS counter's target frame time, ms: the Game frame rate cap row's (HOS_FPS_MAX over it, as host/nn_vi.c, which follows
 /// the row in play), or the display's refresh with V-Sync On and no frame generation when that is slower; 0 for none (Uncapped
@@ -3143,11 +3147,7 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
     const bool left = corner & 1, bottom = corner >= 2;
     // (the column's height, to anchor it at the bottom)
     const float row = 17 * s, gh = 50 * s, lh = 16 * s;
-    float h = 32 * s + (fps_sub[0] ? row : 0);
-    if (level >= fs::kFrameTime && fps_ms_text[0]) h += row;
-    if (level >= fs::kGraph) h += 8 * s + gh + 4 * s;
     const bool rt_lane = fps_render_thread_on();   // (no render thread, threaded rendering off: no lane, no legend section)
-    if (level >= fs::kBreakdown) h += (rt_lane ? 36 * s + 6 * lh : 0) + 10 * s + 11 * lh + 12 * s;   // (the render lane, the legend's rows)
     // (the Dev lines the details page leaves on, laid out by their width: VRAM on a row of its own, the rest two to a row while the
     // name and the value fit in half the column, a row of their own when not ("2089, 3.9 GB"). A line that went wide stays wide
     // until it fits with room to spare: its value changes every half second, and it would jump between the two)
@@ -3170,15 +3170,22 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
         }
         if (pending >= 0) dev_layout[dev_rows++] = {pending, -2};
     }
-    if (level >= fs::kDev && dev_shown) h += 6 * s + dev_rows * lh;
     // (the footer, under everything: the version, the CPU, the GPU and its driver, what the counter ran on: at Dev, or at every
     // level with Version and hardware at every level; the CPU and GPU lines row turns the last three off)
     const bool footer = level >= fs::kDev || opts.fps_version_always;
     const bool hw_lines = footer && opts.fps_dev_show[fs::kDevLines];
     const int foot = (footer ? 1 : 0) + (hw_lines ? 3 : 0);
-    if (foot) h += 6 * s + foot * lh;
+    // (the column as a box: its height from what it shows, its width the widest of its lines, the corner it sits in; published, so
+    // the overlay panel keeps clear of exactly this. fps_stats.h's functions: tests/test_overlay_panel.cpp sweeps them)
+    const bool ms_line = level >= fs::kFrameTime && fps_ms_text[0];
+    const float h = fs::column_height(level, s, {fps_sub[0] != 0, ms_line, rt_lane, dev_shown, dev_rows, foot});
+    const float ms_w = ms_line ? tab.width(fps_ms_text) + 10 * s + tab.width(fps_low_text) : 0;
+    const float colw = fs::column_width(level, s, nw + 4 * s + lw, sw, ms_w, lab.width("000.0"));
+    const fs::Box box = fs::column_box(corner, c.w, c.h, c.safe, colw, h,
+                                       under_banner && !tune_mode && page != 5 && !beside ? banner_h(c) + 10 * s : -1);
+    fps_box = box, fps_box_drawn = true;
     const float edge = left ? c.safe : c.w - c.safe;
-    const float top = bottom ? c.h - c.safe - h : under_banner && !tune_mode && page != 5 && !beside ? banner_h(c) + 10 * s : c.safe;
+    const float top = box.y0;
     // (x for a width at the column's edge)
     const auto at = [&](float w) { return left ? edge : edge - w; };
     // (the number's colour: at FPS the classic green whatever the rate, the counter as it always was; from Frame time on
@@ -3491,6 +3498,64 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
         dev_cell(d.b == -1 ? -1 : 0, d.a);
         if (d.b >= 0) dev_cell(1, d.b);
         by += lh;
+    }
+}
+
+/// The overlay panel (the control bridge's overlay command, docs/control.md; overlay_panel.h): a client's short text on a
+/// translucent plate, in the menu's font and size scale, in the corner the FPS counter position row chooses: under the counter
+/// (over it, from a bottom corner) or, where there is no room, beside it, never over it (overlay_panel::place); alone in the
+/// corner when the counter is Off. A line that starts with ">" (the client's choice) is gold. A line wider than the room is cut
+/// and ends in "...". The text is a client's, not a menu string: drawn as it came, through no translation (not ui::text)
+void draw_pilot_panel(ui::Ctx& c) {
+    static uint64_t seen = 0;
+    static std::string text;
+    pilot_store.take(&seen, &text);   // (copied when it changed since the last frame)
+    if (text.empty()) return;
+    struct Line { const char *b, *e; };
+    static std::vector<Line> lines;
+    lines.clear();
+    for (const char *p = text.c_str(), *end = p + text.size();;) {
+        const char* nl = (const char*)memchr(p, '\n', (size_t)(end - p));
+        lines.push_back({p, nl ? nl : end});
+        if (!nl) break;
+        p = nl + 1;
+    }
+    namespace op = overlay_panel;
+    ImFont* font = c.f.strong;
+    const float s = c.s, px = op::kPx * s, pitch = px * op::kLineK, pad = op::kPad * s;
+    const auto width = [&](float size, const char* b, const char* e) { return font->CalcTextSizeA(size, FLT_MAX, 0, b, e).x; };
+    float text_w = 0;
+    for (const Line& l : lines) text_w = std::max(text_w, std::min(width(px, l.b, l.e), op::kMaxTextPt * s));
+    const float n = (float)lines.size();
+    const op::Placed p = overlay_panel::place(c.w, c.h, c.safe, std::clamp(opts.fps_corner, 0, 3), fps_box_drawn ? &fps_box : nullptr,
+                                              op::kGap * s, {text_w + 2 * pad, n * pitch + 2 * pad}, op::kMinWidthPt * s);
+    if (!p.shown) return;   // (no room that keeps clear of the counter: nothing)
+    const float ps = px * p.k, pp = pitch * p.k, pd = pad * p.k, room = p.box.x1 - p.box.x0 - 2 * pd;
+    const float radius = 6 * s * p.k;
+    c.d->AddRectFilled(ImVec2(p.box.x0, p.box.y0), ImVec2(p.box.x1, p.box.y1), ui::rgba(22, 17, 11, 196), radius);
+    c.d->AddRect(ImVec2(p.box.x0, p.box.y0), ImVec2(p.box.x1, p.box.y1), ui::kBoxEdge, radius, 0, std::max(1.0f, s));
+    const float dots = width(ps, "...", nullptr);
+    float y = p.box.y0 + pd;
+    for (const Line& l : lines) {
+        const char* e = l.e;
+        bool cut = false;
+        if (width(ps, l.b, e) > room) {   // (the longest prefix that leaves room for the dots, on a character's edge)
+            cut = true;
+            size_t lo = 0, hi = (size_t)(l.e - l.b);
+            while (lo < hi) {
+                size_t mid = (lo + hi + 1) / 2;
+                while (mid > lo && ((unsigned char)l.b[mid] & 0xC0) == 0x80) mid--;
+                if (mid > lo && width(ps, l.b, l.b + mid) + dots <= room) lo = mid;
+                else hi = mid > lo ? mid - 1 : lo;
+            }
+            e = l.b + lo;
+        }
+        const char* first = l.b;
+        while (first < e && *first == ' ') first++;
+        const ImU32 col = first < l.e && *first == '>' ? ui::kGoldHi : ui::kInkBright;
+        c.d->AddText(font, ps, ImVec2(p.box.x0 + pd, y), col, l.b, e);
+        if (cut) c.d->AddText(font, ps, ImVec2(p.box.x0 + pd + width(ps, l.b, e), y), col, "...");
+        y += pp;
     }
 }
 
@@ -4236,6 +4301,11 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
     }
     menu_refresh = true;
     bridge_fill(i, out);
+    return 1;
+}
+
+int menu_overlay_text(const char* text) {   // (the bridge's thread: the panel's own lock, never the menu's, which menu_tick holds)
+    pilot_store.set(text);
     return 1;
 }
 
@@ -5015,7 +5085,8 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     const bool start = startup_on.load(std::memory_order_acquire);
     const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
-    if (!start && !fps && !open) {   // (nothing shows: no ImGui frame, no render pass)
+    const bool pilot = pilot_store.active() && !start;   // (the overlay panel's text: shown with the counter at any level, Off too)
+    if (!start && !fps && !open && !pilot) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {
@@ -5039,7 +5110,9 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     prebake(c);   // (the menu's glyphs at this size, before it opens: no hitch then)
     if (start) draw_startup(c);   // (under the menu)
     if (open) draw_menu(c);
+    fps_box_drawn = false;   // (this frame's counter box, if draw_fps draws one: the panel keeps clear of it)
     if (fps) draw_fps(c, open);
+    if (pilot && !open) draw_pilot_panel(c);   // (after the counter, under no open menu: the menu covers the whole window)
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
     ui::record(cmd, index, w, h);
 }
@@ -5047,11 +5120,14 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
 void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h) {
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool fps = opts.show_fps && !startup_on.load(std::memory_order_acquire);
-    if (!open && !fps) return;
+    const bool pilot = pilot_store.active() && !startup_on.load(std::memory_order_acquire);
+    if (!open && !fps && !pilot) return;
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
     if (open) draw_menu(c);
+    fps_box_drawn = false;
     if (fps) draw_fps(c, open);
+    if (pilot && !open) draw_pilot_panel(c);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
     ui::record_to(cmd, image, view, w, h);
 }

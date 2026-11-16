@@ -68,6 +68,43 @@ inline const char* corner_name(int v) {
     return t[std::clamp(v, 0, 3)];
 }
 
+/// (longshot) The counter's column as a box on the window: its height and width from what it shows, and where its corner puts
+/// it. vk_menu.cpp draw_fps lays itself out with these and publishes the box, so the overlay panel (overlay_panel.h) keeps clear
+/// of exactly what is drawn, and tests/test_overlay_panel.cpp sweeps the same functions
+struct Box { float x0 = 0, y0 = 0, x1 = 0, y1 = 0; };
+/// The rows past the number: the frame generation line (sub), the frame time and 1% low line (ms: only from Frame time on), the
+/// render thread's lane (Breakdown), the Dev level's lines shown and the rows they take, the footer's lines
+struct ColumnRows { bool sub = false, ms = false, rt_lane = false; int dev_shown = 0, dev_rows = 0, foot = 0; };
+/// Its height, s the counter's pixels per point
+inline float column_height(int level, float s, const ColumnRows& r) {
+    const float row = 17 * s, gh = 50 * s, lh = 16 * s;
+    float h = 32 * s + (r.sub ? row : 0);
+    if (level >= kFrameTime && r.ms) h += row;
+    if (level >= kGraph) h += 8 * s + gh + 4 * s;
+    if (level >= kBreakdown) h += (r.rt_lane ? 36 * s + 6 * lh : 0) + 10 * s + 11 * lh + 12 * s;   // (the render lane, the legend's rows)
+    if (level >= kDev && r.dev_shown) h += 6 * s + r.dev_rows * lh;
+    if (r.foot) h += 6 * s + r.foot * lh;
+    return h;
+}
+/// Its width: the widest of the number and "FPS" (head_w), the frame generation line (sub_w) and the frame time line (ms_w); from
+/// the graph on the graph's, wider with the Breakdown's lanes, and the scale's labels outside it on its inner side (label_w
+/// the widest, 5 points off the graph)
+inline float column_width(int level, float s, float head_w, float sub_w, float ms_w, float label_w) {
+    float w = std::max({head_w, sub_w, ms_w});
+    if (level >= kGraph) w = std::max(w, (level >= kBreakdown ? 280 : 208) * s + 5 * s + label_w);
+    return w;
+}
+/// The box a column of this size has in the corner (the FPS counter position row's), `safe` in from the window's edges; the top
+/// at top_under when that is not negative and the corner is a top one (under the menu's banner)
+inline Box column_box(int corner, float screen_w, float screen_h, float safe, float width, float height, float top_under = -1) {
+    corner = std::clamp(corner, 0, 3);
+    const bool left = corner & 1, bottom = corner >= 2;
+    Box b;
+    b.x0 = left ? safe : screen_w - safe - width, b.x1 = b.x0 + width;
+    b.y0 = bottom ? screen_h - safe - height : top_under >= 0 ? top_under : safe, b.y1 = b.y0 + height;
+    return b;
+}
+
 /// Where a frame's time went, on the thread that presents (the parts add up to the frame's time): the game's code (what
 /// is left), the renderer's recording and submitting, waits for the GPU (a recording slot, OoT's own poll for its frame's
 /// GPU work), and the wait for the frame's turn (the frame pacing, the game's own sleeps, vsync). (longshot) And the game's

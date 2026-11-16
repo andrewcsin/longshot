@@ -7565,6 +7565,7 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.shot = shot_ask;
     t.setting = menu_setting;
     t.setting_set = menu_setting_set;
+    t.overlay_text = menu_overlay_text;
     t.nvn_register_sampler = register_sampler_queued;
     t.nvn_set_texture_pool_size = set_texture_pool_size;
     t.nvn_texture_released = texture_released_of;

@@ -50,7 +50,7 @@ enum : uint32_t {
     OpVectorShuffle = 79, OpCompositeConstruct = 80, OpCompositeExtract = 81, OpCompositeInsert = 82, OpCopyObject = 83,
     OpTranspose = 84, OpSampledImage = 86, OpImageSampleImplicitLod = 87, OpImageSampleExplicitLod = 88, OpImageFetch = 95,
     OpImageRead = 98, OpImageWrite = 99, OpImage = 100, OpImageQuerySizeLod = 103, OpImageQuerySize = 104,
-    OpImageQueryLevels = 106, OpFMul = 133, OpNoLine = 317, OpModuleProcessed = 330, OpPhi = 245, OpLoopMerge = 246,
+    OpImageQueryLevels = 106, OpFAdd = 129, OpFMul = 133, OpNoLine = 317, OpModuleProcessed = 330, OpPhi = 245, OpLoopMerge = 246,
     OpSelectionMerge = 247, OpLabel = 248, OpBranch = 249, OpBranchConditional = 250, OpKill = 252, OpReturn = 253,
     OpReturnValue = 254, OpUnreachable = 255, OpTypeRayQueryKHR = 4472, OpRayQueryInitializeKHR = 4473,
     OpRayQueryTerminateKHR = 4474, OpRayQueryGenerateIntersectionKHR = 4475, OpRayQueryConfirmIntersectionKHR = 4476,
@@ -150,6 +150,7 @@ struct Lookup {
     uint32_t in_sample = 0, in_dir = 0, in_rough = 0, out = 0;           // (the four globals the call goes through)
     uint32_t in_metal = 0;   // (and a fifth: 1 for a program whose environment BRDF takes its F0 from the material)
     uint32_t in_mean = 0, sheen = 0;   // (a gem's sphere map: the map's mean, and the function called after its lookup; 0: none)
+    uint32_t in_normal = 0;            // (and the view-space normal its coordinate was made from, when the linker finds it)
     uint32_t t_sample = 0, t_rough = 0, t_void = 0;                       // (the types of two of them, and of the call)
     bool early_tests = false;   // (the module it goes into is given early fragment tests: for the build that stores debug pictures)
     std::vector<uint32_t> capabilities;
@@ -183,6 +184,7 @@ struct Lookup {
                 else if (name_is(a, count_, "rt_refl_in_metal")) in_metal = a[1];
                 else if (name_is(a, count_, "rt_refl_out")) out = a[1];
                 else if (name_is(a, count_, "rt_refl_in_mean")) in_mean = a[1];
+                else if (name_is(a, count_, "rt_refl_in_normal")) in_normal = a[1];
                 else if (name_is(a, count_, "rt_refl_main(", true)) entry = a[1];
                 else if (name_is(a, count_, "rt_refl_sheen(", true)) sheen = a[1];
                 break;
@@ -215,6 +217,7 @@ struct Lookup {
         t_sample = pointee[var_type[in_sample]], t_rough = pointee[var_type[in_rough]];
         if (!t_sample || !t_rough || pointee[var_type[out]] != t_sample) return why = "the lookup: its globals' types", false;
         if (!in_mean || pointee[var_type[in_mean]] != t_sample) in_mean = sheen = 0;   // (no gems: the rest as before)
+        if (!in_normal || pointee[var_type[in_normal]] != t_sample) in_mean = sheen = in_normal = 0;
         return why = "", ok = true;
     }
 };
@@ -246,6 +249,11 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, c
     std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> extracts;     // (a component of one: id -> (lookup, index))
     std::unordered_map<uint32_t, uint32_t> thirty_seen;                       // (lookup -> bits of its components times 30)
     std::unordered_set<uint32_t> thirties, images_2d, sampled_2d, values_2d;
+    // (the map's coordinate: (fma(0.5 x, cos t, -0.5 y sin t) + 0.5, fma(-0.5 y, cos t, ...) + 0.5), x and y the view-space
+    // normal's, t the material's turn: each fma's first operand is a component of the normal, before the turn)
+    std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> pairs, adds;   // (2-component constructs; sums)
+    std::unordered_map<uint32_t, uint32_t> fma_first;                         // (an fma -> its first operand)
+    std::unordered_set<uint32_t> halves;                                      // (float constants 0.5)
     uint32_t glsl = 0, frag_coord = 0;
     size_t entry_at = 0, entry_end = 0, last_capability_end = 0, last_decorate_end = 0, first_function = 0;
     bool fragment = false, early_tests = false, fixed_f0 = false;
@@ -294,6 +302,7 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, c
             if (count == 4 && ints.count(a[1])) constants[a[2]] = a[3];
             if (count == 4 && a[3] == 0x3d23d70a) f0_constants.insert(a[2]);
             if (count == 4 && a[3] == 0x41f00000 && !ints.count(a[1])) thirties.insert(a[2]);
+            if (count == 4 && a[3] == 0x3f000000 && !ints.count(a[1])) halves.insert(a[2]);
             break;
         case OpFunction:
             if (!first_function) first_function = at;
@@ -318,6 +327,13 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, c
         case OpExtInst:   // (fma(scale, 0.04, bias): the environment BRDF of a program whose F0 is the dielectrics' constant.
             // The light's Schlick term has 0.04 as its LAST operand, fma(x, 0.96, 0.04), and is in every program)
             if (count == 8 && a[4] == 50 && f0_constants.count(a[6])) fixed_f0 = true;
+            if (count == 8 && a[3] == glsl && a[4] == 50) fma_first[a[2]] = a[5];
+            break;
+        case OpCompositeConstruct:
+            if (count == 5) pairs[a[2]] = {a[3], a[4]};
+            break;
+        case OpFAdd:
+            if (count == 5) adds[a[2]] = {a[3], a[4]};
             break;
         case OpFMul:
             if (count == 5) muls[a[2]] = {a[3], a[4]}, mul_type[a[2]] = a[1];
@@ -444,6 +460,29 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, c
     }
     const uint32_t last_level = gems.empty() ? 0 : bound++;   // (a float constant 16: the map's last level, its mean)
     if (last_level) Out{globals}.op(OpConstant, {t_rough, last_level, 0x41800000u});
+    // (the normal's two components behind a lookup's coordinate, or 0 0 when its coordinate is not made so)
+    const auto normal_of = [&](uint32_t coord, uint32_t& x, uint32_t& y) {
+        const auto p = pairs.find(coord);
+        if (p == pairs.end()) return false;
+        uint32_t got[2];
+        const uint32_t parts[2] = {p->second.first, p->second.second};
+        for (int i = 0; i < 2; i++) {
+            const auto s = adds.find(parts[i]);
+            if (s == adds.end()) return false;
+            const uint32_t f = halves.count(s->second.second) ? s->second.first : halves.count(s->second.first) ? s->second.second : 0;
+            const auto m = fma_first.find(f);
+            if (!f || m == fma_first.end()) return false;
+            got[i] = m->second;
+        }
+        x = got[0], y = got[1];
+        return true;
+    };
+    const uint32_t zero = gems.empty() ? 0 : bound++, one = gems.empty() ? 0 : bound++, none = gems.empty() ? 0 : bound++;
+    if (zero) {
+        Out{globals}.op(OpConstant, {t_rough, zero, 0u});
+        Out{globals}.op(OpConstant, {t_rough, one, 0x3f800000u});
+        Out{globals}.op(OpConstantNull, {t_sample, none});
+    }
 
     out.clear();
     out.reserve(n + head.size() + decorations.size() + globals.size() + functions.size() + matches.size() * 16 + added.size());
@@ -473,6 +512,14 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, c
             out[out.size() - count + 2] = inner;
             o.op(OpImageSampleExplicitLod, {t_sample, mean, in[at + 3], in[at + 4], kLod, last_level});
             o.op(OpStore, {id[lk.in_mean], mean});
+            uint32_t nx = 0, ny = 0;
+            if (normal_of(in[at + 4], nx, ny) && mul_type.count(nx) && mul_type[nx] == t_rough && mul_type.count(ny) && mul_type[ny] == t_rough) {
+                const uint32_t normal = bound++;
+                o.op(OpCompositeConstruct, {t_sample, normal, nx, ny, zero, one});
+                o.op(OpStore, {id[lk.in_normal], normal});
+            } else {
+                o.op(OpStore, {id[lk.in_normal], none});
+            }
             o.op(OpStore, {id[lk.in_sample], inner});
             o.op(OpFunctionCall, {id[lk.t_void], bound++, id[lk.sheen]});
             o.op(OpLoad, {t_sample, result, id[lk.out]});

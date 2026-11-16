@@ -168,6 +168,7 @@ struct Tune {
     float sheen = env_float("RX_VK_RT_REFL_SHEEN", 1.0f, 0.0f, 16.0f);
     float sheen_tint = env_float("RX_VK_RT_REFL_SHEEN_TINT", 1.0f, 0.0f, 1.0f);
     float sheen_share = env_float("RX_VK_RT_REFL_SHEEN_SHARE", 1.0f, 0.0f, 1.0f);
+    int sheen_bits = env_int("RX_VK_RT_REFL_SHEEN_BITS", 0, 0, 7);   // (a test's: 1, 2 the normal's x, y turned over; 4 the facet's normal)
     static int view_of(const char* name) {
         static const char* const names[] = {"refl", "reflr", "reflh", "reflw", "reflt", "refln", "reflv"};
         for (int i = 0; i < 7; i++)
@@ -249,6 +250,7 @@ void read_ctl() {
         else if ((v = value("sheen"))) t.sheen = std::clamp((float)atof(v), 0.0f, 16.0f);
         else if ((v = value("sheentint"))) t.sheen_tint = std::clamp((float)atof(v), 0.0f, 1.0f);
         else if ((v = value("sheenshare"))) t.sheen_share = std::clamp((float)atof(v), 0.0f, 1.0f);
+        else if ((v = value("sheenbits"))) t.sheen_bits = std::clamp(atoi(v), 0, 7);
         else if ((v = value("bound"))) t.bound = std::clamp((float)atof(v), 0.0f, 64.0f), logf("vk: rt refl: flat hits bound at %.2f", t.bound);
         else if ((v = value("clock"))) {   // (a test's: the world clock set to that hour once, as the Cheats page does)
             static int asked = -1;
@@ -259,9 +261,9 @@ void read_ctl() {
         else if ((v = value("mask"))) t.mask = std::clamp(atoi(v), 1, 255);
     }
     logf("vk: rt refl: switches now: %s, share %d, view %d, strength %.2f, rough %.2f, metal %.2f / %d rays, length %.0f, rays %d, "
-         "cone %.2f, steps %d, stride %.0f, thickness %.3f, mask %d, dither %d, sun %.2f, ambient %.2f, sheen %.2f",
+         "cone %.2f, steps %d, stride %.0f, thickness %.3f, mask %d, dither %d, sun %.2f, ambient %.2f, sheen %.2f / bits %d",
          t.off ? "off" : "on", t.share, t.debug, t.strength, t.rough, t.metal_rough, t.metal_rays, t.length, t.rays, t.cone, t.steps,
-         t.stride, t.thickness, t.mask, t.dither, t.sun, t.ambient, t.sheen);
+         t.stride, t.thickness, t.mask, t.dither, t.sun, t.ambient, t.sheen, t.sheen_bits);
 }
 
 /// rt_refl_lookup.frag's frame block (std140; the matrices row major, as rt::View has them)
@@ -694,7 +696,7 @@ int prepare(VkCommandBuffer cmd, State& k, const NvnState& s, const Program& p) 
     fb.flags[0] = t.debug, fb.flags[1] = ray_mask(t.mask), fb.flags[2] = (int32_t)(now & 0xffff), fb.flags[3] = t.dither;
     fb.close[0] = t.close, fb.close[1] = t.near_far, fb.close[2] = t.glow, fb.close[3] = t.bound;
     fb.count[0] = t.rays, fb.count[1] = t.metal_rays, fb.count[2] = t.march_all, fb.count[3] = t.share;
-    fb.sheen[0] = t.sheen, fb.sheen[1] = t.sheen_tint, fb.sheen[2] = t.sheen_share;
+    fb.sheen[0] = t.sheen, fb.sheen[1] = t.sheen_tint, fb.sheen[2] = t.sheen_share, fb.sheen[3] = (float)t.sheen_bits;
     k.block_slot = k.block_slot % (kBlockSlots - 1) + 1;   // (1 .. kBlockSlots - 1: slot 0 is "off")
     k.block_offset = k.block_slot * kBlockStride;
     std::memcpy(k.block_at + k.block_offset, &fb, sizeof fb);

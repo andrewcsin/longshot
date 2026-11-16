@@ -72,6 +72,7 @@ float rt_refl_in_rough;
 float rt_refl_in_metal;   // (1: the program's environment BRDF takes F0 from the material (armour, water); 0: the fixed 0.04)
 vec4 rt_refl_out;
 vec4 rt_refl_in_mean;   // (rt_refl_sheen's: the sphere map's mean)
+vec4 rt_refl_in_normal;   // (and the view-space normal's x and y halved, as the map's coordinate was made from them; w 1, or 0 not found)
 
 // (interleaved gradient noise: a dither that the upscaler's own accumulation evens out)
 float rt_refl_noise(vec2 p, int frame) {
@@ -395,11 +396,15 @@ void rt_refl_main() {
 /// looked up where the view-space normal points, added to the lit sum as c5[106] x 30 x its colour. rt_refl_spirv.h calls
 /// this right after that lookup with its texel in rt_refl_in_sample and the texture's mean (its last level) in
 /// rt_refl_in_mean; what rt_refl_out holds after stands in for the texel. One ray, a mirror's (roughness 0), along the facet's
-/// own reflection: the facet's normal from its neighbours' places, as a cut gem's is flat. The answer is brought to the
+/// own reflection. Its normal is the one the program looks the map up by (its view-space normal, the gem's normal map in it,
+/// before the material's turn: rt_refl_in_normal), so the reflection turns smoothly with the gem; where the linker did not
+/// find it, the facet's normal from its neighbours' places (which jumps from one 2 x 2 quad to the next as the gem spins:
+/// the noise a moving rupee had). The answer is brought to the
 /// sphere map's scale: a hit of the scene's middle light (the kept picture's level times a middle albedo, rt_refl_level)
 /// comes out as the map's mean, so the gem is as bright on the whole as the map drew it; nothing hit: the game's texel.
 /// rf.sheen.x: that gain (0: the game's texel everywhere); y: how much the map's own colour tints the traced light; z: the
-/// traced answer's share against the game's texel
+/// traced answer's share against the game's texel; w: a test's bits, 1 the normal's x turned over, 2 its y, 4 the facet's
+/// normal from the neighbours instead
 void rt_refl_sheen() {
     const vec4 texel = rt_refl_in_sample;
     const vec2 uv = gl_FragCoord.xy * rf.size.zw;
@@ -407,6 +412,21 @@ void rt_refl_sheen() {
     const vec3 p = h.xyz / h.w;
     vec3 n = cross(dFdx(p), dFdy(p));
     const vec3 to_eye = rf.eye.xyz - p;
+    const int bits = int(rf.sheen.w);
+    if (rt_refl_in_normal.w > 0.5 && (bits & 4) == 0) {
+        // (the camera's axes in the world: where the screen's x and y go at one depth, and towards the eye)
+        const vec4 c0 = rf.inv_view_proj * vec4(0.0, 0.0, 0.5, 1.0), cx = rf.inv_view_proj * vec4(1.0, 0.0, 0.5, 1.0);
+        const vec4 cy = rf.inv_view_proj * vec4(0.0, 1.0, 0.5, 1.0);
+        const vec3 o0 = c0.xyz / c0.w, right = normalize(cx.xyz / cx.w - o0), up = normalize(cy.xyz / cy.w - o0);
+        vec3 back = normalize(cross(right, up));
+        if (dot(back, rf.eye.xyz - o0) < 0.0) back = -back;
+        vec2 v = vec2(2.0, -2.0) * rt_refl_in_normal.xy;   // (the map's v runs down: y up is its second component turned over)
+        if ((bits & 1) != 0) v.x = -v.x;
+        if ((bits & 2) != 0) v.y = -v.y;
+        const float vl = dot(v, v);
+        if (vl > 1.0) v *= inversesqrt(vl);
+        n = right * v.x + up * v.y + back * sqrt(max(1.0 - dot(v, v), 0.0));
+    }
     const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
     const float mean = dot(max(rt_refl_in_mean.rgb, vec3(0.0)), luma);
     const float level = dot(rt_refl_level(), luma) * 0.3;

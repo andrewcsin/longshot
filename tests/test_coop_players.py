@@ -83,6 +83,19 @@ MUTATIONS = {
     "follow-draws-the-raw-place": ('    actor_place(c, p, drawn.pos, drawn.yaw);', '    actor_place(c, p, at->pos, at->yaw);'),
     "follow-switch-ignored": ('P.follow = !follow || !env_value_off(follow);', 'P.follow = 1; (void)follow;'),
     "follow-switch-inverted": ('P.follow = !follow || !env_value_off(follow);', 'P.follow = follow && !env_value_off(follow);'),
+    # the event (a third item names a host file other than oot_coop_players.c)
+    "event-bound": ("if (!P.event_hold) P.event_hold = P.sample_live && now - P.me_ms <= COOP_PLAYERS_EVENT_START_MS ? 1 : 2;", "if (!P.event_hold) P.event_hold = 1;"),
+    "event-sample-live": ("P.sample_live = P.event_hold = 0;   /* (nothing is held across a stop", "P.event_hold = 0;   /* (nothing is held across a stop"),
+    "event-map": ("if (P.event_hold == 1 && (!map_now(c, map, sizeof map)[0] || strcmp(map, P.last_me.area))) P.event_hold = 2;", "(void)map;"),
+    "event-unknown": ("return !events ? -1 : rd64(c, events + 104) != 0;", "return !events ? 1 : rd64(c, events + 104) != 0;"),
+    "event-strip": ("    if (me->flags & COOP_POS_SLOW) me->flags &= (uint8_t)~COOP_POS_EVENT;\n", ""),
+    "label-body": ("const int event = body && coop_players_event(", "const int event = coop_players_event("),
+    "label-debounce": ("&& held >= COOP_PLAYERS_EVENT_LABEL_MS;", "&& 1;"),
+    "label-names-only": ("if (!name && !arrows && !(body && (pose.flags & COOP_POS_EVENT))) continue;", "if (!name && !arrows) continue;"),
+    "event-rate": ("(me->flags & COOP_POS_EVENT) ? COOP_PLAYERS_EVENT_MS :", "0 ? COOP_PLAYERS_EVENT_MS :", "coop_players.c"),
+    "event-carried-on": ("|| ((before->flags | newest->flags) & COOP_POS_EVENT))", ")", "coop_players.c"),
+    "event-delay": ("} else if (!((pos.flags | r->pose[r->head].flags) & COOP_POS_EVENT)) {", "} else {", "coop_players.c"),
+    "event-run": ("if ((pos.flags & COOP_POS_EVENT) && !was_held) r->event_ms = now_ms;", "if (pos.flags & COOP_POS_EVENT) r->event_ms = now_ms;", "coop_players.c"),
 }
 
 STEPS = """# seconds what
@@ -110,11 +123,16 @@ def main():
     a = p.parse_args()
     host = a.source_root.resolve() / "host"
     players = (host / "oot_coop_players.c").read_text(encoding="utf-8")
+    other = None   # (a mutation of another host file: its name and mutated text)
     if a.mutation:
-        old, new = MUTATIONS[a.mutation]
-        if players.count(old) != 1:
+        old, new, *file = MUTATIONS[a.mutation]
+        text = (host / file[0]).read_text(encoding="utf-8") if file else players
+        if text.count(old) != 1:
             raise SystemExit("mutation anchor missing or ambiguous: " + a.mutation)
-        players = players.replace(old, new, 1)
+        if file:
+            other = (file[0], text.replace(old, new, 1))
+        else:
+            players = text.replace(old, new, 1)
     marker = '#define PLAYERS_BUILD "'
     if players.count(marker) != 1:
         print("FAIL: %r is not once in host/oot_coop_players.c" % marker)
@@ -126,9 +144,13 @@ def main():
         steps = temp / "steps.txt"
         steps.write_text(STEPS, encoding="utf-8")
         exe = temp / "oot_coop_players_test.exe"
+        sources = {name: str(host / name) for name in ("coop_players.c", "coop_follow.c", "coop_pose_trace.c", "coop_proto.c", "coop_state.c")}
+        if other:   # (a copy with the one mutation; the headers still come from host/)
+            (temp / other[0]).write_text(other[1], encoding="utf-8")
+            sources[other[0]] = str(temp / other[0])
         base = [a.cc, "-std=gnu11", "-D_CRT_SECURE_NO_WARNINGS", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I" + str(host),
                 '-DOOT_COOP_PLAYERS_BODY="%s"' % body.as_posix(), str(ROOT / "tests" / "oot_coop_players_test.c"),
-                str(host / "coop_players.c"), str(host / "coop_follow.c"), str(host / "coop_pose_trace.c"), str(host / "coop_proto.c"), str(host / "coop_state.c"),
+                sources["coop_players.c"], sources["coop_follow.c"], sources["coop_pose_trace.c"], sources["coop_proto.c"], sources["coop_state.c"],
                 str(ROOT / "third_party" / "monocypher" / "monocypher.c"),
                 "-lm", "-o", str(exe)]
         tries = [["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"], []] if os.name != "nt" else [[]]

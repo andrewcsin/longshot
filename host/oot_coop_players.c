@@ -10,6 +10,10 @@
    (COOP_POS_SLOW), every 2 s and at once at a change; the title screen (no save: no map) and a load or map change
    (the last map) go out the same way from the present (hos_oot_coop_players_tick). A missing pose sends nothing:
    peers hold the existing body until their last-pose grace expires, without mistaking a stall for a map exit.
+   While this game's event manager plays an event (a cutscene, a conversation) Link is not sampled: the scene moves him. What goes out is the last place
+   and animation sampled before the event, with COOP_POS_EVENT, held (coop_players.h has the rate and the bound), so that the others see his body where
+   the scene began and a label over it. Only a place sampled in the update before the event, in the map the game is still in, is held; it goes through
+   place_hidden like every pose, which drops the flag where no place is disclosed. No event manager to ask is not a cutscene: nothing is said.
 
    Where it runs. Everything that calls the game runs in Link's own update (host/hos_main.c hos_oot_lift_player, the
    hook nx2/oot_patches.py patch_movement puts into f_82c415e0), on the guest thread that updates him, as the game's
@@ -197,6 +201,8 @@ static struct {
     Puppet puppet[COOP_MAX_MEMBERS + 1];
     CoopCadence cadence;    /* the game frames' time made even for every body (coop_follow.h): stepped once a frame, by whichever body comes first */
     int was_playing, was_in_room, shown_now;
+    int sample_live;        /* Link's last update that was not in an event read his place (a stop, a load or a failed read clears it); Link's update only */
+    int event_hold;         /* this game's event: 0 none, 1 the place sampled before it is sent held (COOP_POS_EVENT), 2 it has none to send; Link's update only */
     unsigned made, deleted, taken_away, failed;   /* actors made; removed here; found gone (the game removed them); requests that failed */
     int storage_failed;     /* retain startup allocation failure; never retry an allocation every frame */
     char own_map[COOP_POS_TEXT + 1];
@@ -310,9 +316,10 @@ static void health_read(Ctx *c, CoopPos *me) {
         maximum && life <= maximum) me->health_q = life, me->max_health_q = maximum;
 }
 
-static int event_playing(Ctx *c) {
+/* 1 when an event is playing, 0 when none, -1 when there is no event manager to ask: nothing is known then, nothing is sampled and nothing is said. */
+static int event_read(Ctx *c) {
     const uint64_t events = rd64(c, rd64(c, EVENTMGR_HOLDER));
-    return !events || rd64(c, events + 104) != 0;   /* (no event manager: nothing is known, nothing is done) */
+    return !events ? -1 : rd64(c, events + 104) != 0;
 }
 
 /* ---- calling the game from Link's update: the guest's registers as they were afterwards */
@@ -1073,8 +1080,8 @@ static void test_feed(const CoopPos *me, uint64_t now) {
    them (hos_oot_coop_players_last). */
 static void say_heard(int from, const CoopPos *p) {
     const char *state = !(p->flags & COOP_POS_LOADED) ? "the title screen" : p->flags & COOP_POS_IN_WORLD ? "in the world" : "a save is played, not in the world";
-    hos_log("coop: players: member %d says: %s, %s, %s Link%s", from, p->area[0] ? p->area : "no map", state, p->flags & COOP_POS_ADULT ? "adult" : "child",
-            p->flags & COOP_POS_SLOW ? ", its game shows nobody" : "");
+    hos_log("coop: players: member %d says: %s, %s, %s Link%s%s", from, p->area[0] ? p->area : "no map", state, p->flags & COOP_POS_ADULT ? "adult" : "child",
+            p->flags & COOP_POS_SLOW ? ", its game shows nobody" : "", p->flags & COOP_POS_EVENT ? ", its game plays an event" : "");
 }
 
 static void on_pos(int from, const uint8_t *bytes, size_t n, void *user) {
@@ -1129,7 +1136,8 @@ static void on_view(const CoopView *v, void *user) {
 
 /* ---- Link's update */
 
-/* Strip fields whose purpose the accepted charter did not permit, before packing either send path. */
+/* Strip fields whose purpose the accepted charter did not permit, before packing either send path. COOP_POS_EVENT goes with the place: it holds a
+   place, so where none is disclosed (SLOW) it is no flag. */
 static void place_hidden(CoopPos *me) {
     const int permissions = hos_oot_coop_presence();
     const int body = P.show && age_permitted(me->flags);
@@ -1141,10 +1149,11 @@ static void place_hidden(CoopPos *me) {
         me->flags |= COOP_POS_SLOW;
         memset(me->pos, 0, sizeof me->pos), me->yaw = 0;
     } else me->flags &= (uint8_t)~COOP_POS_SLOW;
+    if (me->flags & COOP_POS_SLOW) me->flags &= (uint8_t)~COOP_POS_EVENT;
 }
 
 static int sample_pose(Ctx *c, uint64_t actor, uint64_t now, CoopPos *me) {
-    if (event_playing(c) || !rd_ok(actor, A_SIZE)) return 0;
+    if (!rd_ok(actor, A_SIZE)) return 0;
     *me = (CoopPos){.flags = COOP_POS_IN_WORLD | COOP_POS_LOADED | (P.show ? 0 : COOP_POS_SLOW)};
     float rot[9];
     char file[NAME_MAX_LEN + 1];
@@ -1172,6 +1181,17 @@ static int sample_pose(Ctx *c, uint64_t actor, uint64_t now, CoopPos *me) {
     if (P.test) test_feed(me, now);
     place_hidden(me);
     return 1;
+}
+
+/* This game's event is playing (event_read says 1): whether the place sampled before it goes out, held. Decided at the event's first update and kept
+   for the event: the update before it read Link's place (sample_live: no stop, load or failed read between), at most COOP_PLAYERS_EVENT_START_MS before
+   (after a longer stall the place is not where the event began), in the map the game is in now (a load changes it). It ends when the game's map is
+   no longer the one that place is in, and nothing more is sent for the rest of that event. */
+static int event_place(Ctx *c, uint64_t now) {
+    char map[COOP_POS_TEXT + 1];
+    if (!P.event_hold) P.event_hold = P.sample_live && now - P.me_ms <= COOP_PLAYERS_EVENT_START_MS ? 1 : 2;
+    if (P.event_hold == 1 && (!map_now(c, map, sizeof map)[0] || strcmp(map, P.last_me.area))) P.event_hold = 2;
+    return P.event_hold == 1;
 }
 
 /* HOS_COOP_POSE_TRACE: the file is made at the first update in play and never before, so a game with co-op off, or at the title
@@ -1214,12 +1234,16 @@ static void update(Ctx *c, uint64_t actor) {
                                        "this game's body liveness grace expired";
         if (P.was_playing) remove_all(c, why, now, timeout ? 0 : AGAIN_MS);
         __atomic_store_n(&P.was_playing, 0, __ATOMIC_RELAXED);
+        P.sample_live = P.event_hold = 0;   /* (nothing is held across a stop: a load's arrival event begins somewhere else) */
         return;
     }
     __atomic_store_n(&P.was_playing, 1, __ATOMIC_RELAXED);
     if (P.pose.armed && !P.pose.state) pose_trace_begin(now);
     CoopPos me;
-    const int sampled = play == COOP_PRESENCE_ACTIVE && sample_pose(c, actor, now, &me);
+    const int event = play == COOP_PRESENCE_ACTIVE ? event_read(c) : 0;   /* (1 playing, -1 no event manager: nothing is sampled either way) */
+    const int sampled = play == COOP_PRESENCE_ACTIVE && !event && sample_pose(c, actor, now, &me);
+    const int hold = event == 1 && event_place(c, now);   /* this game's event: the place sampled before it, held */
+    if (!event) P.sample_live = sampled, P.event_hold = 0;
     uint8_t buf[COOP_MAX_MESSAGE];
     int reason[COOP_MAX_MEMBERS + 1], in_room;
     static CoopPos at[COOP_MAX_MEMBERS + 1];   /* Link's update holds game_lock */
@@ -1230,7 +1254,8 @@ static void update(Ctx *c, uint64_t actor) {
     const uint32_t accepted = P.show ? hos_oot_coop_shown() | P.forced : 0;
     if (!TryAcquireSRWLockExclusive(&P.lock)) return;
     if (sampled) P.last_me = me, P.me_ms = now;
-    const size_t n = sampled && age_permitted(me.flags) ? coop_players_send(&P.store, buf, sizeof buf, &me, now) : 0;
+    if (hold) me = P.last_me, me.flags |= COOP_POS_EVENT, place_hidden(&me);
+    const size_t n = (sampled || hold) && age_permitted(me.flags) ? coop_players_send(&P.store, buf, sizeof buf, &me, now) : 0;
     for (int id = 1; P.show && id <= COOP_MAX_MEMBERS; id++)
         reason[id] = coop_players_show_info(&P.store, id, accepted, P.last_me.area, now, &at[id], &P.place[id]);   /* (the place's poses and speed: the trace's record, and what the follower is carried by) */
     in_room = P.store.others > 0;
@@ -1364,7 +1389,7 @@ int hos_coop_overlay_snapshot(MkwVkCoopOverlay *out, int labels) {
     coop_feature_present(&rules, COOP_RULE_NAMES, &names);
     coop_feature_present(&rules, COOP_RULE_PRESENCE, &permissions);
     const int arrows = labels == 2 && (permissions & COOP_PRESENCE_ARROWS);
-    if (!names && !arrows) return 0;
+    /* (a mark exists when it has a name, an arrow or the cutscene label to show; with the maker's names off and no arrows the label is the whole mark) */
     if (!TryAcquireSRWLockExclusive(&P.game_lock)) return 0;
     const uint64_t now = coop_now_ms();
     for (int i = 0; i < offer.n && out->nmarks < HOS_COOP_MEMBERS; i++) {
@@ -1375,17 +1400,20 @@ int hos_coop_overlay_snapshot(MkwVkCoopOverlay *out, int labels) {
         if (!hos_oot_coop_players_snapshot(id, &pose, &age) || age >= COOP_PLAYERS_FRESH_MS ||
             now < P.me_ms || now - P.me_ms >= 500 || !(pose.flags & COOP_POS_IN_WORLD) ||
             (pose.flags & COOP_POS_SLOW) || !pose.area[0] || strcmp(pose.area, P.last_me.area)) continue;
-        const int name = names && age_permitted(pose.flags) && P.puppet[id].state == PP_SHOWN;
-        if (!name && !arrows) continue;
+        const int body = age_permitted(pose.flags) && P.puppet[id].state == PP_SHOWN;   /* a body of this game's to put the name or the label over */
+        const int name = names && body;
+        if (!name && !arrows && !(body && (pose.flags & COOP_POS_EVENT))) continue;
         if (!TryAcquireSRWLockExclusive(&P.lock)) continue;
         const int shown = coop_players_show(&P.store, id, 1u << id, P.last_me.area, now, &pose);
+        uint64_t held = 0;   /* the label: its newest pose holds, and has for COOP_PLAYERS_EVENT_LABEL_MS on this clock (a map change plays an event for a moment too) */
+        const int event = body && coop_players_event(&P.store, id, now, &held) && held >= COOP_PLAYERS_EVENT_LABEL_MS;
         ReleaseSRWLockExclusive(&P.lock);
-        if (shown != COOP_PLAYER_SHOWN) continue;
+        if (shown != COOP_PLAYER_SHOWN || (!name && !arrows && !event)) continue;
         MkwVkCoopMark *m = &out->mark[out->nmarks++];
         memset(m, 0, sizeof *m);
         memcpy(m->position, pose.pos, sizeof m->position);
         m->position[1] += pose.flags & COOP_POS_ADULT ? 1.9f : 1.3f;
-        m->flags = (uint8_t)((name ? HOS_COOP_MARK_NAME : 0) | (arrows ? HOS_COOP_MARK_ARROW : 0));
+        m->flags = (uint8_t)((name ? HOS_COOP_MARK_NAME : 0) | (arrows ? HOS_COOP_MARK_ARROW : 0) | (event ? HOS_COOP_MARK_EVENT : 0));
         if (names) coop_name_clean(m->name, sizeof m->name, (const uint8_t *)offer.member[i].name,
                                    strnlen(offer.member[i].name, sizeof offer.member[i].name));
     }

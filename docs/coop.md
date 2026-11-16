@@ -28,7 +28,7 @@ that does not work: see [Co-op version](#co-op-version).
 ## Co-op version
 
 Two players on builds that do not match cannot always play together: a message one build sends is not the one the other reads
-(r16's pose and r17's, which carries the outfit, refuse each other, and the body is not shown), and an older build cannot tell
+(r16's pose and r17's, which carries the outfit, refuse each other, and the body is not shown; so do r18's and r19's, which carries the cutscene flag), and an older build cannot tell
 its player why nothing shows. The **co-op version** is a number every build says to the others in the room,
 with the name of the test build it belongs to; a game whose number is not the other's refuses the pair, tells its player who
 has to update, and sends and takes nothing of that player's but the number itself. Nothing crosses between two games either until
@@ -41,10 +41,11 @@ each has the other's number and it matches its own, which takes the round trip o
 | 2 | r19 | BUILD carries the digest of the RomFS mods the game plays with, after the label (a build of version 1 reads the number and the label and ignores the rest), and two games of this version with other mods refuse each other ([Mods](#mods)). A game of version 1 and one of version 2 refuse each other as the older and the newer. |
 | 3 | r20 | The shared day and night: message kind 13 (CLOCK) and room rule 57 (`coop_clock`; [Shared day and night](#shared-day-and-night)). A game of version 2 (r19) knows neither the kind nor the rule, so a game of version 2 and one of version 3 refuse each other as the older and the newer: no CLOCK message and no charter with rule 57 reaches a build that cannot read it, and the refused game's player is told who has to update. The rule itself is still off unless the room's maker signs it. |
 | 4 | r21 | The flags the room shares: `unshared_flags` grew by 60 flags each game keeps to itself, the fight flags of the eight bosses are kept by each game and a beaten boss's end set is given whole ([A beaten boss](#a-beaten-boss)), and Game Over's Try Again keeps the room's acceptance ([Progress sync](#progress-sync)). No message changed, but the table is part of the schema the games compare: a build with another table drops this one's progress digests without a word, so a game of version 3 (r20) and one of version 4 refuse each other as the older and the newer, in words, and nothing crosses between them. |
+| 5 | r22 | The POS message, still version 4, gains the flag `COOP_POS_EVENT` (16): a pose sent while the sender's game plays an event (a cutscene or a conversation) with the place and the animation where it began, which the receiver shows still and labels (see [While a player is in a cutscene](#while-a-player-is-in-a-cutscene)). A pose with the flag needs a place (in the world, not slow), and a flag bit above it is no flag: the sender does not make such a pose and the parser refuses it (it took any bit before). r21 and r22 refuse each other (an r21 game would read the flag as nothing and show a held pose as a walking one), and each tells its player who has to update; no other message of the layers changed. |
 
 **When the number goes up.** By one, in the commit that changes a message of any layer or the way a layer reads one (a new
 version of POS, a new field in a charter, a new kind a layer needs the other to have): `COOP_VERSION` in `host/coop_proto.h`,
-a new `COOP_BUILD_LABEL` (the name of the test build players know the build by, `r22` for the next one, at most 15 characters of letters,
+a new `COOP_BUILD_LABEL` (the name of the test build players know the build by, `r23` for the next one, at most 15 characters of letters,
 digits and `. - _ +`), and a row of the table above, in that commit. A build that changes nothing the players say to each
 other keeps its number and may keep its label. `tests/test_coop_version.py` fails when the table does not end with the number and
 label the header sends, when two versions have the same label, and when the words below are not the ones the game says.
@@ -123,7 +124,7 @@ gate; ...`; and when a later number makes the pair match again `member <n> (<nam
 `tests/coop_version_test.c` with `tests/test_coop_version.py` (real sessions: the same version, a newer maker and a newer joiner, a
 game that sends no number as maker and as joiner, a number that arrives late, junk, a member that is never heard, a member that
 comes back in another session, three in a room; and the docs' table), `tests/coop_chat_test.c` (the notice),
-`tests/test_menu_coop_tab.py` (the tab's two lines and the interface's version 31) and `tests/coop_join_publication_test.c` (progress sync
+`tests/test_menu_coop_tab.py` (the tab's two lines and the interface's version 32) and `tests/coop_join_publication_test.c` (progress sync
 does not wait for a refused member). Checked against real games: the build with the gate against r16's, in both directions.
 
 ### Mods

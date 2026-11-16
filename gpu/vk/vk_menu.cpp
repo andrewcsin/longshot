@@ -4825,6 +4825,7 @@ void menu_set_gpu_count(int count) {
 }
 
 bool menu_chat_focus() { return chat_capture.load(std::memory_order_acquire); }
+const char* coop_cutscene_label() { return i18n::tr("in a cutscene"); }
 bool menu_is_open() { return open_now.load(std::memory_order_relaxed) || menu_chat_focus(); }
 double menu_target_ms() { return fps_target_ms(); }   // (the performance summary's: perf_report.cpp)
 int menu_fps_cap() { return fps_cap_now(); }          // (likewise: its fps_cap label)

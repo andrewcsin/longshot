@@ -218,8 +218,13 @@ void coop_blake2b(uint8_t *out, size_t outlen, const void *key, size_t klen, con
 // then); LOADED, a save is in play (since the title screen), also while it loads, changes map or pauses, when IN_WORLD
 // is clear and the area is the last map; neither, no save in play (the title screen; area ""); SLOW, the sender shows
 // nobody and sends only every COOP_PLAYERS_SLOW_MS and at each change of map or state (host/coop_players.h), with no
-// place: never shown. A message without IN_WORLD, or with SLOW, carries no place (zeros) and no animation
-enum { COOP_POS_ADULT = 1, COOP_POS_IN_WORLD = 2, COOP_POS_LOADED = 4, COOP_POS_SLOW = 8 };
+// place: never shown. A message without IN_WORLD, or with SLOW, carries no place (zeros) and no animation.
+// EVENT (co-op version 5, docs/coop.md "While a player is in a cutscene"): the sender's game is playing an event (a cutscene or a
+// conversation), and the place and the animation in the message are where it started and hold: the last sample before the event,
+// sent again every COOP_PLAYERS_EVENT_MS with the counter and the clock moving on. It carries a place, so a message with EVENT needs
+// IN_WORLD and not SLOW, and a game that discloses no place (host/oot_coop_players.c place_hidden) sends no EVENT either. Both the
+// packer and the parser refuse a message that breaks that, and a flag bit above EVENT: no other bit is read.
+enum { COOP_POS_ADULT = 1, COOP_POS_IN_WORLD = 2, COOP_POS_LOADED = 4, COOP_POS_SLOW = 8, COOP_POS_EVENT = 16 };
 enum { COOP_SWORD_NONE, COOP_SWORD_KOKIRI, COOP_SWORD_MASTER, COOP_SWORD_BIGGORON, COOP_SWORD_KNIFE, COOP_SWORD_COUNT };
 enum { COOP_SHIELD_NONE, COOP_SHIELD_DEKU, COOP_SHIELD_HYLIAN, COOP_SHIELD_MIRROR, COOP_SHIELD_COUNT };
 enum { COOP_HAND_SWORD = 1, COOP_HAND_SHIELD = 2, COOP_HAND_MASK = 3 };
@@ -300,7 +305,7 @@ int coop_path_parse(const uint8_t *p, size_t n, CoopPathMsg *m);        // 1 whe
 // owned by the session (host/coop.c): no layer sends or takes it. The relay forwards it and cannot read it, and never needs to know it.
 // The bytes after the kind, little endian:
 //   u8 format (COOP_BUILD_V1), u16 the co-op version, u8 label length (<= COOP_BUILD_LABEL_MAX), the label: the name of the test build
-//   players know this game by ("r21"), letters, digits and . - _ + only: it is shown to the other player, and nothing else of it is.
+//   players know this game by ("r22"), letters, digits and . - _ + only: it is shown to the other player, and nothing else of it is.
 //   then, from version 2 on, the digest of the RomFS mods this game plays with (below): u8 format (COOP_MODS_V1), u8 count, u8 shown, u64 whole,
 //   and for each of the first `shown` mods u8 name length, the name, u32 hash. A BUILD that ends after the label says nothing of mods: a game that is
 //   still hashing its mods sends it that way, and a game before version 2 never sent more.
@@ -315,8 +320,8 @@ int coop_path_parse(const uint8_t *p, size_t n, CoopPathMsg *m);        // 1 whe
 // (a relay and a client talk only when it is equal), this is what two players' games speak between them.
 // COOP_VERSION goes up by one whenever a message of any layer or the way a layer reads one changes, in the commit that changes it, with
 // a row in docs/coop.md's table and a new COOP_BUILD_LABEL: tests/test_coop_version.py checks the table ends with the pair below.
-enum { COOP_VERSION = 4, COOP_BUILD_V1 = 1, COOP_BUILD_LABEL_MAX = 15, COOP_VERSION_LINE = 72 };
-#define COOP_BUILD_LABEL "r21"
+enum { COOP_VERSION = 5, COOP_BUILD_V1 = 1, COOP_BUILD_LABEL_MAX = 15, COOP_VERSION_LINE = 72 };
+#define COOP_BUILD_LABEL "r22"
 #define COOP_BUILD_LAST_UNVERSIONED "r17"   // the newest build that sends no number: how an older one is named in words
 // What two numbers say of a pair of games, as the receiver sees it. SAME is 0: a view that nobody judged (a test's, a layer's own) refuses nobody.
 // PENDING: the other game's number has not come, and the wait for it is not over; NONE: it sends no number (an older build than the gate).

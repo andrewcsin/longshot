@@ -676,6 +676,7 @@ inline constexpr Entry kpt_BR[] = {
     {"Your own size, from Custom output size below.", "Um tamanho seu, de Tamanho de saída personalizado abaixo."},
     {"Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.", "O tamanho da sua tela: HUD e texto pixel a pixel, nada a escalar para a janela."},
     {"adult only", "só adulto"},
+    {"in a cutscene", "em uma cena"},
     {"the game folder", "do jogo"},
     {"your home folder", "pessoal"},
 };
@@ -1340,6 +1341,7 @@ inline constexpr Entry kes_419[] = {
     {"Your own size, from Custom output size below.", "Tu propio tamaño, de Tamaño de salida personalizado debajo."},
     {"Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.", "El tamaño de tu pantalla: el HUD y el texto píxel a píxel, nada que escalar a la ventana."},
     {"adult only", "solo adulto"},
+    {"in a cutscene", "en una cinemática"},
     {"the game folder", "la carpeta del juego"},
     {"your home folder", "tu carpeta personal"},
 };
@@ -2006,6 +2008,7 @@ inline constexpr Entry kes[] = {
     {"Your own size, from Custom output size below.", "Tu propio tamaño, de Tamaño de salida personalizado debajo."},
     {"Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.", "El tamaño de tu pantalla: el HUD y el texto píxel a píxel, nada que escalar a la ventana."},
     {"adult only", "solo adulto"},
+    {"in a cutscene", "en una cinemática"},
     {"the game folder", "la carpeta del juego"},
     {"your home folder", "tu carpeta personal"},
 };
@@ -2667,6 +2670,7 @@ inline constexpr Entry kfr[] = {
     {"Your own size, from Custom output size below.", "Votre propre taille, depuis Taille de sortie personnalisée ci-dessous."},
     {"Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.", "La taille de votre écran : HUD et texte au pixel près, rien à mettre à l'échelle dans la fenêtre."},
     {"adult only", "adulte seul"},
+    {"in a cutscene", "dans une cinématique"},
     {"the game folder", "le dossier du jeu"},
     {"your home folder", "votre dossier personnel"},
 };
@@ -3323,6 +3327,7 @@ inline constexpr Entry kde[] = {
     {"Your own size, from Custom output size below.", "Eigene Größe, aus Eigene Ausgabegröße unten."},
     {"Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.", "Die eigene Größe des Bildschirms: HUD und Text pixelgenau, nichts auf das Fenster zu skalieren."},
     {"adult only", "nur erwachsen"},
+    {"in a cutscene", "in einer Zwischensequenz"},
     {"the game folder", "dem Spielordner"},
     {"your home folder", "dem Benutzerordner"},
 };
@@ -3982,6 +3987,7 @@ inline constexpr Entry kit[] = {
     {"Your own size, from Custom output size below.", "La tua dimensione, da Dimensioni di uscita personalizzate qui sotto."},
     {"Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.", "La dimensione del tuo schermo: HUD e testo pixel per pixel, niente da scalare sulla finestra."},
     {"adult only", "solo adulto"},
+    {"in a cutscene", "in una scena d'intermezzo"},
     {"the game folder", "del gioco"},
     {"your home folder", "home"},
 };
@@ -4632,6 +4638,7 @@ inline constexpr Entry knl[] = {
     {"Your own size, from Custom output size below.", "Je eigen grootte, uit Aangepaste uitvoergrootte hieronder."},
     {"Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.", "De eigen grootte van je scherm: HUD en tekst pixel voor pixel, niets naar het venster te schalen."},
     {"adult only", "alleen volwassen"},
+    {"in a cutscene", "in een tussenfilmpje"},
     {"the game folder", "de spelmap"},
     {"your home folder", "je thuismap"},
 };
@@ -5291,6 +5298,7 @@ inline constexpr Entry kpl[] = {
     {"Your own size, from Custom output size below.", "Własny rozmiar, z Własny rozmiar wyjścia poniżej."},
     {"Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.", "Własny rozmiar ekranu: HUD i tekst piksel w piksel, nic do skalowania do okna."},
     {"adult only", "tylko dorosły"},
+    {"in a cutscene", "w przerywniku"},
     {"the game folder", "folderze gry"},
     {"your home folder", "folderze domowym"},
 };
@@ -5963,6 +5971,7 @@ inline constexpr Entry kru[] = {
     {"Your own size, from Custom output size below.", "Ваш собственный размер, из Свой размер вывода ниже."},
     {"Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.", "Собственный размер экрана: HUD и текст пиксель в пиксель, масштабировать под окно нечего."},
     {"adult only", "только взрослый"},
+    {"in a cutscene", "в катсцене"},
     {"the game folder", "папке игры"},
     {"your home folder", "домашней папке"},
 };
@@ -6629,6 +6638,7 @@ inline constexpr Entry kja[] = {
     {"Your own size, from Custom output size below.", "下のカスタム出力サイズで指定した、自分で決めたサイズです。"},
     {"Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.", "画面本来のサイズです。HUDと文字がドット・バイ・ドットになり、ウィンドウに合わせた拡大縮小はありません。"},
     {"adult only", "大人のみ"},
+    {"in a cutscene", "ムービー中"},
     {"the game folder", "ゲームフォルダー"},
     {"your home folder", "ホームフォルダー"},
 };
@@ -7299,6 +7309,7 @@ inline constexpr Entry kko[] = {
     {"Your own size, from Custom output size below.", "아래 사용자 지정 출력 크기에서 직접 지정한 크기입니다."},
     {"Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.", "화면 고유의 크기입니다. HUD와 텍스트가 픽셀 단위로 일치하며 창에 맞출 필요가 없습니다."},
     {"adult only", "어른 전용"},
+    {"in a cutscene", "컷신 중"},
     {"the game folder", "게임 폴더"},
     {"your home folder", "홈 폴더"},
 };
@@ -7965,6 +7976,7 @@ inline constexpr Entry kzh_Hans[] = {
     {"Your own size, from Custom output size below.", "你自己设定的尺寸，来自下面的自定义输出尺寸。"},
     {"Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.", "屏幕本身的尺寸：HUD和文字逐像素显示，无需缩放到窗口。"},
     {"adult only", "仅限成年"},
+    {"in a cutscene", "过场动画中"},
     {"the game folder", "游戏文件夹"},
     {"your home folder", "用户主文件夹"},
 };
@@ -8631,6 +8643,7 @@ inline constexpr Entry kzh_Hant[] = {
     {"Your own size, from Custom output size below.", "你自行設定的尺寸，來自下方的自訂輸出尺寸。"},
     {"Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.", "螢幕本身的尺寸：HUD和文字逐像素顯示，無需縮放到視窗。"},
     {"adult only", "僅限成年"},
+    {"in a cutscene", "過場動畫中"},
     {"the game folder", "遊戲資料夾"},
     {"your home folder", "使用者主資料夾"},
 };

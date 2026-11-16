@@ -65,6 +65,16 @@
 // not taken again (coop_pos_fresh), and below COOP_PLAYERS_FRESH_MS, so a member at the low rate never reads as stale;
 // one message in 2 s is a thirtieth of the full rate's
 #define COOP_PLAYERS_SLOW_MS 2000
+// While a game plays an event (a cutscene, a conversation) its POS carries COOP_POS_EVENT (coop_proto.h) with the place and the animation of the
+// last sample before the event, held: one message in COOP_PLAYERS_EVENT_MS (below COOP_PLAYERS_FRESH_MS, so the member never reads as stale, and
+// sparser than the full rate: a held pose says the same thing again), and one at once when the flag changes (the event's start, and the first
+// ordinary message after its end). The place is held only when it was sampled at most COOP_PLAYERS_EVENT_START_MS before the event's first update,
+// the bound the overlay already uses for this game's own place being current: Link's update samples at every frame, so an older sample means a
+// stall, or a load or a stop between, and the event began somewhere that place is not. A receiver puts a label over a body whose newest pose has
+// carried EVENT for COOP_PLAYERS_EVENT_LABEL_MS on its own clock: a change of map plays an event for a moment too, and must not flash it.
+#define COOP_PLAYERS_EVENT_MS 500
+#define COOP_PLAYERS_EVENT_START_MS 500
+#define COOP_PLAYERS_EVENT_LABEL_MS 1000
 #define COOP_PLAYERS_FAR 100000.0f   // metres from the origin: no map of the game is this large
 
 // Native presentation state is separate from the stricter progress/travel play gate.
@@ -80,6 +90,7 @@ typedef struct {
     double behind_from, behind_to;          // the delay at behind_at and the one it moves toward (ms)
     uint64_t behind_at;
     CoopPosSeen seen;                       // the sender's counter
+    uint64_t event_ms;                      // this clock: when the run of poses with COOP_POS_EVENT that the newest is part of began
 } CoopPlayerTrack;
 
 typedef struct {
@@ -99,12 +110,13 @@ typedef struct {
 // of a member no longer listed, or listed under another session, is dropped.
 void coop_players_roster(CoopPlayers *p, int self, const int *ids, const uint64_t *sessions, int n);
 // A POS from member from: 1 when taken, 0 when refused. A sender that starts or stops showing the others (COOP_POS_SLOW
-// changes) starts its kept places anew: its slow ones are too far apart to move between.
+// changes) starts its kept places anew: its slow ones are too far apart to move between. A pose with COOP_POS_EVENT does not enter the delay the
+// poses ask for, nor does the first one after it, and the body is not carried on from it or from the pose before it (coop_players_event).
 int coop_players_receive(CoopPlayers *p, int from, const uint8_t *bytes, size_t n, uint64_t now_ms);
 // This player's own position me (flags, area, pos, yaw, slots) as a POS into out, with its counter and time: its
 // length, or 0 when nobody else is in the room, it does not fit, or it is not yet time: one in COOP_PLAYERS_SEND_MS at
-// the full rate (me in the world, COOP_POS_SLOW clear), else one in COOP_PLAYERS_SLOW_MS; a change of the area or the
-// flags goes at once (but not within COOP_PLAYERS_SEND_MS of the last one).
+// the full rate (me in the world, COOP_POS_SLOW clear), one in COOP_PLAYERS_EVENT_MS while me carries COOP_POS_EVENT, else one in
+// COOP_PLAYERS_SLOW_MS; a change of the area or the flags goes at once (but not within COOP_PLAYERS_SEND_MS of the last one).
 size_t coop_players_send(CoopPlayers *p, uint8_t *out, size_t cap, CoopPos *me, uint64_t now_ms);
 
 enum {
@@ -153,3 +165,7 @@ const char *coop_players_why(int reason);
 // age_ms; 0 when nothing was heard from it, or it is no member of the room (or this player). Whether the player
 // accepted the member is the caller's to ask. out and age_ms may be NULL.
 int coop_players_last(const CoopPlayers *p, int id, uint64_t now_ms, CoopPos *out, uint64_t *age_ms);
+// 1 when member id's newest pose carries COOP_POS_EVENT, and for_ms (may be NULL) how long on this clock its poses have carried it without one that
+// does not (0 when it does not, or the member is unknown, itself, or not heard). A member shown with EVENT stays where it was told: no carrying on, no
+// motion between identical poses, and its poses (500 ms apart) say nothing of the link, so they do not enter the delay.
+int coop_players_event(const CoopPlayers *p, int id, uint64_t now_ms, uint64_t *for_ms);

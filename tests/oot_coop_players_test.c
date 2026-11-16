@@ -2677,6 +2677,16 @@ static void event_label(void) {
     st(events + 104, 0x1234, 8);
     play_for(600), they_are_at("Forest", 1, 2, 3, 0, held), play_for(100);
     CHECK(!hos_coop_overlay_snapshot(&overlay, 1));
+    fresh();   /* the log says it too (HOS_COOP_TRACE): a held pose is not the walking line again */
+    child_link();
+    setenv("HOS_COOP_PLAYERS", "1", 1), setenv("HOS_COOP_TRACE", "1", 1);
+    room(1), accepted = 1u << 2;
+    hos_oot_coop_players_start();
+    link_at("Forest", 0, 0, 0, 0);
+    they_are_at("Forest", 1, 2, 3, 0, COOP_POS_IN_WORLD);
+    CHECK(logged("member 2 says: Forest, in the world, child Link\n"));
+    they_are_at("Forest", 1, 2, 3, 0, held);
+    CHECK(logged("member 2 says: Forest, in the world, child Link, its game plays an event\n"));
     printf("coop players: the cutscene label: after %d ms of held poses, off at once by a pose that is not held, over a body in this map, alone with names off\n", COOP_PLAYERS_EVENT_LABEL_MS);
 }
 

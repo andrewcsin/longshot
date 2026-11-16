@@ -477,8 +477,14 @@ static int printable(const uint8_t *p, size_t n) {
 
 enum { POS_HEAD = 11 };   // version, pseq, t_ms, flags, area length
 
+// 1 when flags are ones a POS carries: the five bits coop_proto.h defines, and EVENT only with a place (IN_WORLD, not SLOW). No other bit is read.
+static int pos_flags_ok(unsigned flags) {
+    if (flags & ~(unsigned)(COOP_POS_ADULT | COOP_POS_IN_WORLD | COOP_POS_LOADED | COOP_POS_SLOW | COOP_POS_EVENT)) return 0;
+    return !(flags & COOP_POS_EVENT) || ((flags & COOP_POS_IN_WORLD) && !(flags & COOP_POS_SLOW));
+}
+
 size_t coop_pos_pack(uint8_t *out, size_t cap, const CoopPos *p) {
-    if (p->nslots > COOP_POS_SLOTS || (p->hands & ~COOP_HAND_MASK)) return 0;
+    if (p->nslots > COOP_POS_SLOTS || (p->hands & ~COOP_HAND_MASK) || !pos_flags_ok(p->flags)) return 0;
     if (p->health_q > p->max_health_q || p->max_health_q > COOP_POS_HEALTH_MAX) return 0;
     size_t alen = bounded_len(p->area, COOP_POS_TEXT), n = POS_HEAD + alen + 17 + 10;
     int slots = p->nslots;
@@ -507,7 +513,7 @@ size_t coop_pos_pack(uint8_t *out, size_t cap, const CoopPos *p) {
 }
 
 int coop_pos_parse(const uint8_t *p, size_t n, CoopPos *out) {
-    if (n < POS_HEAD || p[0] != COOP_POS_VERSION || p[10] > COOP_POS_TEXT || n < POS_HEAD + p[10] + 17u ||
+    if (n < POS_HEAD || p[0] != COOP_POS_VERSION || p[10] > COOP_POS_TEXT || n < POS_HEAD + p[10] + 17u || !pos_flags_ok(p[9]) ||
         !printable(p + POS_HEAD, p[10]))
         return 0;
     CoopPos r;

@@ -49,13 +49,13 @@ int coop_players_receive(CoopPlayers *p, int from, const uint8_t *bytes, size_t 
     // another session's, or from before a silence; or the sender starts or stops showing the others (its slow places are
     // seconds apart): not places to move between now
     if (fresh == 2 || (r->n && ((r->pose[r->head].flags ^ pos.flags) & (COOP_POS_SLOW | COOP_POS_ADULT)))) r->n = 0;
-    const int first = !r->n;
+    const int first = !r->n, was_held = !first && (r->pose[r->head].flags & COOP_POS_EVENT) != 0;
     const int32_t off = (int32_t)((uint32_t)now_ms - pos.t_ms);
     r->offset = first || off < r->offset ? off : r->offset == INT32_MAX ? INT32_MAX : r->offset + 1;
     if (first) {
         r->need_n = r->need_head = 0;
         r->behind_from = r->behind_to = COOP_PLAYERS_BEHIND_MS, r->behind_at = now_ms;
-    } else {
+    } else if (!((pos.flags | r->pose[r->head].flags) & COOP_POS_EVENT)) {   // (a held pose, and the first after one, come 500 ms or so apart: that says nothing of the link)
         // how old the newest pose got, in the sender's time, before this one came in: the gap between their stamps and how much
         // later this one arrived than the earliest did. The delay has to exceed it for the body never to run dry.
         int64_t late = (int64_t)off - r->offset, gap = (int32_t)(pos.t_ms - r->pose[r->head].t_ms);
@@ -79,6 +79,7 @@ int coop_players_receive(CoopPlayers *p, int from, const uint8_t *bytes, size_t 
     }
     r->head = (r->head + 1) % COOP_PLAYERS_HIST;
     r->pose[r->head] = pos, r->recv_ms[r->head] = now_ms;
+    if ((pos.flags & COOP_POS_EVENT) && !was_held) r->event_ms = now_ms;
     if (r->n < COOP_PLAYERS_HIST) r->n++;
     p->taken++;
     return 1;
@@ -105,7 +106,9 @@ size_t coop_players_send(CoopPlayers *p, uint8_t *out, size_t cap, CoopPos *me, 
         const uint64_t since = now_ms - p->sent_ms;
         const int full = (me->flags & COOP_POS_IN_WORLD) && !(me->flags & COOP_POS_SLOW);
         const int changed = me->flags != p->sent_flags || strcmp(me->area, p->sent_area);
-        const uint64_t wait = !full ? COOP_PLAYERS_SLOW_MS : all_apart(p, me, now_ms) ? COOP_PLAYERS_APART_MS : COOP_PLAYERS_SEND_MS;
+        // (a held pose says the same thing again: one in COOP_PLAYERS_EVENT_MS, not the full rate, and not the sparser one for a room that is elsewhere either)
+        const uint64_t wait = !full ? COOP_PLAYERS_SLOW_MS : (me->flags & COOP_POS_EVENT) ? COOP_PLAYERS_EVENT_MS :
+                              all_apart(p, me, now_ms) ? COOP_PLAYERS_APART_MS : COOP_PLAYERS_SEND_MS;
         if (since < COOP_PLAYERS_SEND_MS || (!changed && since < wait)) return 0;
     }
     // (the slots Link does not use come with no node: a receiver skips such a slot, so those past the last one with a node are not sent)
@@ -135,13 +138,14 @@ static void slope(const CoopPos *a, const CoopPos *b, int32_t span, float vel[3]
 }
 
 // The time shown is at or past the newest position: carry on from it at the speed of the last two, for at most
-// COOP_PLAYERS_EXTRAP_MS, in one map and age and from two near enough in time. past (ms, 0 or more) is how far.
+// COOP_PLAYERS_EXTRAP_MS, in one map and age and from two near enough in time, neither of them held (COOP_POS_EVENT: the body stays where it was
+// told, and a pose that is not held after one is a new place, not a speed). past (ms, 0 or more) is how far.
 static void carry_on(const CoopPlayerTrack *r, int32_t past, CoopPos *out, CoopPlaceInfo *info) {
     if (r->n < 2 || past < 0) return;
     const CoopPos *newest = &r->pose[r->head], *before = &r->pose[(r->head - 1 + COOP_PLAYERS_HIST) % COOP_PLAYERS_HIST];
     const int32_t span = (int32_t)(newest->t_ms - before->t_ms);
     if (span <= 0 || span > COOP_PLAYERS_EXTRAP_GAP_MS || strcmp(before->area, newest->area) || ((before->flags ^ newest->flags) & COOP_POS_ADULT) ||
-        !(before->flags & newest->flags & COOP_POS_IN_WORLD))
+        !(before->flags & newest->flags & COOP_POS_IN_WORLD) || ((before->flags | newest->flags) & COOP_POS_EVENT))
         return;
     const double ahead = past < COOP_PLAYERS_EXTRAP_MS ? past : COOP_PLAYERS_EXTRAP_MS;
     for (int i = 0; i < 3; i++) out->pos[i] = (float)(newest->pos[i] + ((double)newest->pos[i] - before->pos[i]) / span * ahead);
@@ -246,5 +250,14 @@ int coop_players_last(const CoopPlayers *p, int id, uint64_t now_ms, CoopPos *ou
     const CoopPlayerTrack *r = &p->r[id];
     if (out) *out = r->pose[r->head];
     if (age_ms) *age_ms = now_ms - r->recv_ms[r->head];
+    return 1;
+}
+
+int coop_players_event(const CoopPlayers *p, int id, uint64_t now_ms, uint64_t *for_ms) {
+    if (for_ms) *for_ms = 0;
+    if (!member_ok(id) || id == p->self || !p->listed[id] || !p->r[id].n) return 0;
+    const CoopPlayerTrack *r = &p->r[id];
+    if (!(r->pose[r->head].flags & COOP_POS_EVENT)) return 0;
+    if (for_ms) *for_ms = now_ms > r->event_ms ? now_ms - r->event_ms : 0;
     return 1;
 }

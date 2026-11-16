@@ -232,8 +232,11 @@ typedef struct MkwVkCoopFeature {
     const char *key, *name, *help;
 } MkwVkCoopFeature;
 
-/* (version 27) accepted same-map presentation; copied host values, no guest pointers. */
-enum { HOS_COOP_MARK_NAME = 1, HOS_COOP_MARK_ARROW = 2 };
+/* (version 27) accepted same-map presentation; copied host values, no guest pointers.
+   (version 33) HOS_COOP_MARK_EVENT: the member's game is playing an event (a cutscene, a conversation) and has been for a second: the renderer draws the
+   menu's localized label under the name box, or alone when the host sends no name (the maker's names off). The flag is what changed: a mark with it
+   is a mark to draw even with neither NAME nor ARROW. */
+enum { HOS_COOP_MARK_NAME = 1, HOS_COOP_MARK_ARROW = 2, HOS_COOP_MARK_EVENT = 4 };
 typedef struct MkwVkCoopMark {
     float position[3];
     uint8_t flags;

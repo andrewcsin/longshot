@@ -169,6 +169,7 @@ std::string device_name_text();   // (vk_main.cpp: the GPU the game runs on, as 
 void menu_tick();             // (each frame shown: the keys, while the game's window has the focus)
 bool menu_is_open();
 bool menu_chat_focus();   // field or finishing-key release fence; blocks game input and duel readiness
+const char* coop_cutscene_label();   // the co-op overlay's one localized text: the label under a friend whose game plays a cutscene (names stay literal data)
 /// (longshot) The game's scene tone mapped by PsychoV35: HDR set to Native on an HDR display, and the Tone mapper row so
 bool scene_tonemap_on();
 bool resolution_auto();       // (the game's dynamic resolution: Resolution Auto)

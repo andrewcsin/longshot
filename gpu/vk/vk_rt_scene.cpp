@@ -355,6 +355,7 @@ struct MeshEntry {
     uint64_t leaf_cut = 0;           // (that micromap's key in State::leaf_cuts; 0: whole triangles)
     bool leaf_omm = false;           // (its bottom level was made with that micromap)
     uint64_t captured = 0;           // (the frame it was: its count is read back a few frames on)
+    uint64_t noted = 0;              // (the last frame a draw of it was taken: what no frame took in a while is let go)
     bool cards = false;              // (its bottom level has an opacity micromap)
     hit::Region alpha;               // (or its cards' bits, rt::hit, where the device has none: made with the capture, kept as long as the bottom level)
     hit::Why alpha_why = hit::Why::kSolidMesh;   // (and why it has none: the census, RX_VK_RT_ALPHA_CENSUS)
@@ -435,6 +436,28 @@ const char* const reason_names[R_COUNT] = {"taken", "mesh shader", "indirect", "
 struct Dead {
     uint64_t frame;
     std::function<void()> free;
+};
+
+constexpr uint32_t kMeshSlots = 1024, kMeshSlotWords = 128;   // (a draw's count, then its first triangle's records)
+/// The mesh draws' slots in the counts buffer (1 to kMeshSlots - 1; 0 is none). A slot let go is given again once the frames that
+/// may still write or read it back are done (kMeshSlotQuiet), so a long session's areas never run out of them
+struct MeshSlots {
+    static constexpr uint64_t kMeshSlotQuiet = 8;
+    uint32_t next = 1;
+    std::vector<std::pair<uint64_t, uint32_t>> free;   // (the frame it was let go, the slot)
+    /// A slot for a draw seen at this frame, 0 when every one is taken
+    uint32_t take(uint64_t frame) {
+        for (size_t i = 0; i < free.size(); i++)
+            if (frame >= free[i].first + kMeshSlotQuiet) {
+                const uint32_t slot = free[i].second;
+                free[i] = free.back(), free.pop_back();
+                return slot;
+            }
+        return next < kMeshSlots ? next++ : 0;
+    }
+    void give(uint32_t slot, uint64_t frame) {
+        if (slot) free.push_back({frame, slot});
+    }
 };
 
 struct State {
@@ -601,7 +624,7 @@ struct State {
     VmaAllocation mesh_counts_memory = nullptr;
     uint32_t* mesh_counts_map = nullptr;
     uint64_t mesh_counts_address = 0;
-    uint32_t mesh_slots = 0;
+    MeshSlots mesh_slots;
     VkPipeline mesh = VK_NULL_HANDLE;
     VkPipelineLayout mesh_layout = VK_NULL_HANDLE;
     bool mesh_tried = false;
@@ -1654,7 +1677,6 @@ bool make_materials(State& S, VkCommandBuffer cmd) {
 }
 
 // ---- the mesh draws ------------------------------------------------------------------------------------------------------
-constexpr uint32_t kMeshSlots = 1024, kMeshSlotWords = 128;   // (a draw's count, then its first triangle's records)
 bool make_mesh(State& S) {
     if (S.mesh_tried) return S.mesh != VK_NULL_HANDLE;
     S.mesh_tried = true;
@@ -1785,6 +1807,11 @@ void drop_micromap(State& S, MeshEntry& e) {
     });
     e.mm = VK_NULL_HANDLE, e.mm_buffer = VK_NULL_HANDLE, e.mm_memory = nullptr;
 }
+/// A mesh draw's entry let go (its caller erases it): its bottom level, its micromap, and its count slot, given again later
+void let_mesh_go(State& S, MeshEntry& e) {
+    drop_blas(S, e.b), drop_micromap(S, e);
+    S.mesh_slots.give(e.slot, texture_frame_no()), e.slot = 0;
+}
 
 /// The cards' micro-triangles a triangle, as a subdivision level: 3 (64), RX_VK_RT_OMM_LEVEL up to 5 (1024)
 uint32_t mesh_omm_level() {
@@ -1840,13 +1867,11 @@ void capture_static_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     MeshPush mp{};
     if (!invert4(vp, mp.inv_vp)) return;
     const uint64_t pk = mix(p.key, 0x57a71c57ull), key = mix(pk, S.static_mesh_nth[pk]++);
+    const uint64_t frame = texture_frame_no();
     MeshEntry& e = S.meshes[key];
     if (e.pooled) return;   // (taken already)
-    if (!e.slot) {
-        if (S.mesh_slots + 1 >= kMeshSlots) return;
-        e.slot = ++S.mesh_slots;
-    }
-    const uint64_t frame = texture_frame_no();
+    if (!e.slot && !(e.slot = S.mesh_slots.take(frame))) return void(S.meshes.erase(key));   // (every slot taken: not kept)
+    e.noted = texture_frame_no();
     e.cascade = true, e.pooled = true, e.captured = frame, e.ccw = S.mesh_ccw, e.program = p.key, e.cap = 0;
     e.alpha_why = hit::Why::kPooled;   // (its cards, where it has any, are cut by micromaps alone: the pool's states are not the arena's bits)
     // (a card: as capture_mesh has it)
@@ -1933,12 +1958,11 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     } else {
         std::memcpy(vp, S.cam.vp, sizeof vp);
     }
-    MeshEntry& e = S.meshes[mix(pk, S.mesh_nth[pk]++)];
+    const uint64_t key = mix(pk, S.mesh_nth[pk]++);
+    MeshEntry& e = S.meshes[key];
     e.cascade = S.mesh_cascade;
-    if (!e.slot) {
-        if (S.mesh_slots + 1 >= kMeshSlots) return;
-        e.slot = ++S.mesh_slots;
-    }
+    if (!e.slot && !(e.slot = S.mesh_slots.take(texture_frame_no()))) return void(S.meshes.erase(key));   // (every slot taken: not kept)
+    e.noted = texture_frame_no();
     // (a draw's bottom level is built again every few frames only, each draw in its own frame of them: built every frame
     // Kokiri's 24 draws (116k triangles) cost 2.2 ms of GPU a frame, the scene part's largest cost by far, and the grass a
     // frame or three old is the same grass but for the wind's sway. RX_VK_RT_MESH_EVERY=1: every frame)
@@ -2496,8 +2520,7 @@ void let_statics_go(State& S) {
     for (const uint64_t key : S.static_mesh_keys) {
         const auto it = S.meshes.find(key);
         if (it == S.meshes.end()) continue;
-        drop_blas(S, it->second.b);
-        drop_micromap(S, it->second);
+        let_mesh_go(S, it->second);
         S.meshes.erase(it);
     }
     S.static_mesh_keys.clear(), S.static_mesh_nth.clear(), S.pool_reset = true;
@@ -4603,12 +4626,11 @@ void scene_xfb_end(VkCommandBuffer cmd) {
     const State::XfbPending x = xfb_pending;
     xfb_pending = {};
     if (!x.on || !x.begun) return;
-    MeshEntry& e = M.meshes[mix(x.pk, M.mesh_nth[x.pk]++)];
+    const uint64_t key = mix(x.pk, M.mesh_nth[x.pk]++);
+    MeshEntry& e = M.meshes[key];
     e.cascade = !x.leaf, e.ccw = x.ccw, e.program = x.pk, e.xfb = true, e.leaf = x.leaf, e.leaf_cut = x.leaf_cut;
-    if (!e.slot) {
-        if (M.mesh_slots + 1 >= kMeshSlots) return;
-        e.slot = ++M.mesh_slots;
-    }
+    if (!e.slot && !(e.slot = M.mesh_slots.take(texture_frame_no()))) return void(M.meshes.erase(key));   // (every slot taken: not kept)
+    e.noted = texture_frame_no();
     // (the corners it is sized for: the draw's own count, by steps, so a few particles more or less keep the bottom level's room)
     const uint32_t want = (x.corners + 3 * 256 - 1) / (3 * 256) * (3 * 256);
     if (want > e.cap || want * 2 < e.cap || e.cards) {
@@ -4804,9 +4826,19 @@ void scene_present() {
                 ++it;
             }
         }
+        // (a mesh draw no frame took or placed in a while: its entry and count slot go too, a static shadow map's own only
+        // its bottom level, kept by the batch until let_statics_go)
         for (auto it = S.meshes.begin(); it != S.meshes.end();) {
-            if (now - it->second.b.used > 120 && it->second.b.as) drop_blas(S, it->second.b), drop_micromap(S, it->second);
-            ++it;
+            MeshEntry& e = it->second;
+            if (now - std::max(e.b.used, e.noted) <= 120) {
+                ++it;
+            } else if (e.pooled) {
+                if (e.b.as) drop_blas(S, e.b), drop_micromap(S, e);
+                ++it;
+            } else {
+                let_mesh_go(S, e);
+                it = S.meshes.erase(it);
+            }
         }
         if (S.blas_bytes > budget) {
             std::vector<std::pair<uint64_t, const Geo*>> by_age;

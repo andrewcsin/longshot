@@ -2,11 +2,13 @@
 for the game's main.
 
 Longshot compiles the game's code ahead of time, so a patch to its instructions cannot be applied when the game runs: here
-the patch files of the mods that are on are read when the game is built (nx2/make_game.py), and the lift (nx2/image.py)
+the patch files of the mods are read when the game is built (nx2/make_game.py), and the lift (nx2/image.py)
 writes them into main's image before it relocates and translates it, as emulators and Atmosphere apply a patch file to the
 module before its dynamic linker runs. The code is then translated from the patched instructions, and image.bin holds the
-patched data. A new patch file, a changed one or a mod switched on or off applies at the next build; the game says so in
-the Insert menu's Mods tab (host/mods.c reads exefs_patches.txt, which this writes into the game folder).
+patched data. A new patch file or a changed one applies at the next build; the game says so in
+the Insert menu's Mods tab (host/mods.c reads exefs_patches.txt, which this writes into the game folder). A mod that is
+there at the build is switched on or off at a start, without a build: the patches of a mod that is off are built in too,
+and the code a mod changes is translated both ways (nx2/exefs_switch.py, which also says what is not switched).
 
 The mods are those host/mods.c finds: <mods>/<name>/exefs/*.ips and *.pchtxt, <mods> the game folder's "mods" folder (or
 HOS_MODS), a mod any folder up to four deep holding romfs, exefs or cheats, or a patch set as console packs lay it out:
@@ -880,17 +882,22 @@ def collect(exefs, game, log=print, user=None, mods=None):
     if not files:
         return []
     main = Main(nso.Nso(os.path.join(exefs, "main")))
-    out, written = [], []
+    import exefs_switch
+    out, raws, written = [], [], []
     for name, path, on, f in files:
         with open(os.path.join(patch_dir(path), f), "rb") as src:
             raw = src.read()
-        kind, note, writes = (("unaccepted", asks[name], {}) if name in asks else
-                              classify_file(main, f, raw) if on else ("off", "", {}))
-        out.append({"mod": name, "file": f, "hash": "%08x" % fnv32(raw), "kind": kind, "note": note, "on": on,
+        # (a mod that is off too: its patches are built in behind its switch, or left out as before: exefs_switch.plan; a mod
+        # whose code was not accepted is left out, on or off: phase B's rule, so it is never built in nor switched)
+        kind, note, writes = (("unaccepted", asks[name], {}) if name in asks else classify_file(main, f, raw))
+        out.append({"mod": name, "file": f, "hash": "%08x" % fnv32(raw), "kind": kind, "note": note, "on": on, "switch": None,
                     "writes": [[o, writes[o]] for o in sorted(writes)]})
-        written.append(parse_file(main, f, raw) if kind in ("code", "data", "empty") else None)
-        log("exefs: %-11s %s/exefs/%s%s" % (kind, name, f, (" (%s)" % note) if note else
-                                            (" (%d bytes)" % len(writes)) if writes else ""))
+        raws.append(raw)
+    exefs_switch.plan(main, out, [(o, len(b)) for o, b, _ in port_sites() if bytes(main.image[o:o + len(b)]) == b], log)
+    for f, raw in zip(out, raws):
+        written.append(parse_file(main, f["file"], raw) if f["kind"] in ("code", "data", "empty") else None)
+        log("exefs: %-11s %s/exefs/%s%s" % (f["kind"], f["mod"], f["file"], (" (%s)" % f["note"]) if f["note"] else
+                                            (" (%d bytes)" % len(f["writes"])) if f["writes"] else ""))
     # (overlaps first: it puts back the lower file's bytes, and may make an empty file code, which
     # make_returns must see; and it compares each file's own parse, not the RETs make_returns writes)
     overlaps(main, out, written, log)
@@ -914,6 +921,17 @@ def bytes_key(files):
     that changes nothing keeps the translation. Two lists that apply other bytes have other keys; "exefs-bytes-1" first, so it
     never equals another key's form"""
     import hashlib
+    if any(f.get("switch") is not None for f in files):
+        # (with switches, nx2/exefs_switch.py: the lift also depends on which file wrote a byte, in which order, and which
+        # switch it is of. Whether a switched mod is on is in it too: the lift builds a switch in for good, as on or as
+        # off, where more than exefs_switch.CAP of them touch one function. Still no names)
+        h = hashlib.sha1(b"exefs-switch-1\0", usedforsecurity=False)
+        for f in files:
+            if f["kind"] in ("code", "data"):
+                h.update(struct.pack("<hBI", -1 if f.get("switch") is None else f["switch"], bool(f["on"]), len(f["writes"])))
+                for o, b in f["writes"]:
+                    h.update(struct.pack("<IB", o, b))
+        return h.hexdigest()
     h = hashlib.sha1(b"exefs-bytes-1\0", usedforsecurity=False)
     for o, b in sorted(applied(files).items()):
         h.update(struct.pack("<IB", o, b))
@@ -957,12 +975,14 @@ def apply(modules, path=None, log=print):
     cave_end = 0
     text_off, text_size, text_name = main.segments[0]
     rodata = main.segments[1][0]
+    main.exefs_files, main.exefs_game = files, {}   # (nx2/exefs_switch.py: the files, and the game's own byte of each place)
     for f in files:
         if f["kind"] not in ("code", "data"):
             continue
         for off, b in f["writes"]:
             if off >= len(main.image):
                 raise SystemExit("exefs: %s/%s writes past main's image" % (f["mod"], f["file"]))
+            main.exefs_game.setdefault(off, main.image[off])
             main.image[off] = b
             n += 1
             if text_off + text_size <= off < rodata:

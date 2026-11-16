@@ -30,19 +30,20 @@ from a mod.
   line. Where two files write the same byte, the later one in the list wins.
 - **Code modules** (`exefs/subsdk0` to `subsdk9`, a mod's own compiled code) are built in the same way, at the next
   build, and only once their mod's warning is accepted (a module of a mod not accepted yet is not even read):
-  `nx2/exefs_modules.py` takes them by the same list, `nx2/image.py` loads them after the game's own modules (so
-  no address of the game moves), and they are translated with the game and started before it. This works for a module
+  `nx2/exefs_modules.py` takes them by the same list, `nx2/image.py` loads them after the game's own modules (so no
+  address of the game moves), and they are translated with the game and started before it. This works for a module
   that only adds code and reaches the game through a patch file's stubs, the game's functions and the system calls
   Longshot has. A module that installs its hooks by writing into the game's code while it runs (exlaunch and similar
-  frameworks), one that needs a system call Longshot lacks, and a broken or oversized file are left out; `exefs_patches.txt` has a
-  line for each patch file and each module, taken or left out with the reason. The Mods tab and the log report each
-  module from it as they report a patch file: built in, left out with the build's reason, waiting for a build, or not
-  built in while its mod is off or not accepted; a module built in stays in the game until the next build, also when
-  its mod is switched off. It is not a
-  native-module ABI: this loader does not load them. The game's own `main`, `rtld` or `sdk` replaced whole is never loaded,
-  since Longshot compiles the game's own code ahead of time, and the tab says so by the file's name. Two mods may ship a module under the same file name. Such a module
-  finds the game's `main` by `svcQueryMemory`'s regions, which answer module by module as the kernel does
-  (`HOS_QUERY_MEMORY_OLD=1`, for A/B, answers for the whole image as one region, and the module does not find the game).
+  frameworks), one that needs a system call Longshot lacks, and a broken or oversized file are left out;
+  `exefs_patches.txt` has a line for each patch file and each module, taken or left out with the reason. The Mods tab
+  and the log report each module from it as they report a patch file: built in, left out with the build's reason,
+  waiting for a build, or not built in while its mod is off or not accepted; a module built in stays in the game until
+  the next build, also when its mod is switched off. It is not a native-module ABI: this loader does not load them.
+  The game's own `main`, `rtld` or `sdk` replaced whole is never loaded, since Longshot compiles the game's own code
+  ahead of time, and the tab says so by the file's name. Two mods may ship a module under the same file name. Such a
+  module finds the game's `main` by `svcQueryMemory`'s regions, which answer module by module as the kernel does
+  (`HOS_QUERY_MEMORY_OLD=1`, for A/B, answers for the whole image as one region, and the module does not find the
+  game).
 - **Cheats** (`cheats/<build id>.txt`, the first 8 bytes of the code's build id in hex, any case) are listed on the Mods
   tab under their mod and switched there. Data cheats run every presented frame in a VM after Atmosphere's (opcodes 0 to
   A and C0 to C3); `{Master}` cheats are always on. A cheat that writes the game's code is listed as not supported.
@@ -127,6 +128,17 @@ of them with names of under 16 KB, at most 262,144 relocations (`DT_RELA`, `DT_J
 module of a few hundred KB has some 30 dynamic entries and a few thousand symbols and relocations. Then `.text` at a
 4-byte boundary and of whole instructions, `.text`, `.rodata` and `.data` in that order without overlapping, `DT_INIT`
 in `.text`, and the relocations of the kinds the build applies, inside the module.
+
+## Switching a code mod without a build
+
+Switching a mod with patches needs a restart, not a build, when the mod was in the `mods` folder as the game was
+built, on or off: for each such mod the build translates the code its patches change both ways (`nx2/exefs_switch.py`),
+and the game takes each mod's version when it starts (its log says which mods' patches are on). A mod added after the
+build, or a patch file changed since, still waits for a build. Not switched this way, and built in or left out as the
+mod was at the build: a mod that changes a place where Longshot itself hooks the game's code, and, where more than two
+mods change one function, the ones lowest in the list. `LONGSHOT_PATCH_SWITCH=0` at the build makes no switches (every
+switch then takes a build), `LONGSHOT_PATCH_SWITCH=on` only for the mods that are on, so that no code of a mod that is
+off is in the game ([build switches](build.md#build-switches)).
 
 ## Archives several mods have
 

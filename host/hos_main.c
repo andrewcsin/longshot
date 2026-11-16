@@ -2432,7 +2432,10 @@ static int game_main(int argc, char **argv) {
     memory_notice();
 #endif
     void hos_mods_init(const char *image_path);
+    void hos_patch_switch_offer(void), hos_patch_switch_apply(void);   /* mod_switch.c */
+    hos_patch_switch_offer();   /* (longshot) the mods' ExeFS patches the build made switchable: told to mods.c */
     hos_mods_init(image);   /* mods.c: <exe folder>\mods (RomFS files) */
+    hos_patch_switch_apply();   /* (and set as the mods are switched, before any of the game's code runs) */
     void hos_cheats_init(void);
     hos_cheats_init();   /* (hookshot) cheats.c: the cheats of the mods that are on */
 

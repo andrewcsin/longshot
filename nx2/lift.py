@@ -233,8 +233,11 @@ def main():
         if not a.no_polls:
             poll.install()
         gen = os.path.join(out_dir, "gen")
+        import exefs_switch   # (longshot) the mods' ExeFS patches switched at a start: the code they change, both ways
+        switch = exefs_switch.install(L, img)
         files = chunks.write(L, gen, os.path.join(a.work, "image"), a.rechunk and not a.standalone,
                              counters=[] if a.no_polls else [poll.stats], took=took, beside=report)
+        exefs_switch.write(switch, gen)   # (a64_switch.c: before the C is edited, chunks.edit_c edits it too)
         main_build = next((m["build_id"] for m in meta["modules"] if m["name"] == "main"), "")
         def tables():   # (the runtime tables and the standalone files: they read the image, not the lifted C)
             lines = []

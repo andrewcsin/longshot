@@ -220,13 +220,16 @@ void main() {
             // card: one over another, or over the ground, shows the ray its back, and the rule took those shadows away (the
             // broad-leaf plants at the Kokiri spawn lit 0.95 of their corner of the picture, the game's 0.87; without the
             // rule on them 0.88). So the cards and the foliage (vk_rt.h kCutout | kFoliage, and kCascade: since scene's a232c89
-            // the leaves the cascades draw, above and behind the view) are asked apart, every hit a hit)
+            // the leaves the cascades draw, above and behind the view) are asked apart, every hit a hit. So are the falling
+            // leaves (kBlocker): a leaf come down near the ground showed the ray from under it its back, nearer than the rule's
+            // 0.25 m, and lost its shadow as it landed, one turned the other way kept it)
             const uint sun_mask = (uint(u.mode.z) >> 8) & 0xffu;
-            bool dark = occluded(Os + N * u.extra.x, dir, u.shadow.y, sun_mask & ~0x1au);
-            if (!dark && (sun_mask & 0x1au) != 0u) {
+            const uint two_sided = 0x5au;   // (kCutout | kCascade | kFoliage | kBlocker)
+            bool dark = occluded(Os + N * u.extra.x, dir, u.shadow.y, sun_mask & ~two_sided);
+            if (!dark && (sun_mask & two_sided) != 0u) {
                 rayQueryEXT q;
                 rayQueryInitializeEXT(q, scene, RQ_OPAQUE |
-                                      gl_RayFlagsTerminateOnFirstHitEXT, sun_mask & 0x1au, Os + N * u.extra.x,
+                                      gl_RayFlagsTerminateOnFirstHitEXT, sun_mask & two_sided, Os + N * u.extra.x,
                                       u.extra2.x + u.extra2.y * z, dir, u.shadow.y);
                 RT_PROCEED(q);
                 dark = rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT;

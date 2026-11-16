@@ -648,7 +648,8 @@ struct State {
     uint64_t st_leaves = 0;   // (falling leaves' draws captured, leaf_note)
     // (the falling leaves: their captured triangles in an arena of their own, kept for the next frame's top level (they are
     // drawn after this frame's is built), and each leaf quad's opacity micromap, made once from the quad's coordinates and
-    // its texture's alpha, every captured triangle pointing at its quad's triangle (leaf_index: 0, 1, 0, 1, ...))
+    // its texture's alpha, every captured triangle pointing at its quad's own triangle (the cut's index stream: 0, 1, 0, 1 ...
+    // for a quad, 0 to n - 1 over and over for a leaf of n triangles))
     VkBuffer leaf_arena = VK_NULL_HANDLE;
     VmaAllocation leaf_arena_memory = nullptr;
     uint64_t leaf_arena_address = 0, leaf_arena_bytes = 0, leaf_arena_used = 0;
@@ -663,12 +664,11 @@ struct State {
         VmaAllocation memory = nullptr;
         uint64_t scratch = 0, retry = 0;
         bool built = false;
+        VkBuffer index = VK_NULL_HANDLE;   // (16-bit: captured triangle t points at the leaf's triangle t % prims)
+        VmaAllocation index_memory = nullptr;
+        uint64_t index_address = 0;
     };
     std::unordered_map<uint64_t, LeafCut> leaf_cuts;
-    VkBuffer leaf_index = VK_NULL_HANDLE;
-    VmaAllocation leaf_index_memory = nullptr;
-    uint64_t leaf_index_address = 0;
-    bool leaf_index_filled = false;
     uint64_t st_carried = 0;  // (draws carried from the frame before)
     uint64_t st_stale = 0;    // (kept notes let go: their streams written since noted, since the start)
     uint32_t gone_last = 0;   // (and in the frame before)
@@ -2244,8 +2244,8 @@ bool xfb_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, 
 
 constexpr uint64_t kLeafCorners = 3 * 100000;           // (the most corners a leaf draw may have)
 constexpr uint64_t kLeafIndexBytes = kLeafCorners / 3 * 2;  // (16-bit micromap indices, one a triangle)
-/// The falling leaves' arena (32 MB, RX_VK_RT_LEAF_MB) and the micromaps' index stream (0, 1, 0, 1 ... as 16-bit indices: a
-/// quad's two triangles over and over), once
+constexpr uint32_t kLeafPrims = 64;                          // (the most triangles a leaf (one instance) may have to be cut)
+/// The falling leaves' arena (32 MB, RX_VK_RT_LEAF_MB), once
 bool make_leaf(State& S) {
     if (S.leaf_tried) return S.leaf_arena != VK_NULL_HANDLE;
     S.leaf_tried = true;
@@ -2254,14 +2254,7 @@ bool make_leaf(State& S) {
                                         VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
                               S.leaf_arena, S.leaf_arena_memory, true))
         return S.leaf_arena = VK_NULL_HANDLE, false;
-    if (!create_device_buffer(kLeafIndexBytes, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
-                                                   VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                              S.leaf_index, S.leaf_index_memory)) {
-        destroy_buffer(S.leaf_arena, S.leaf_arena_memory);
-        S.leaf_index = VK_NULL_HANDLE;
-        return S.leaf_arena = VK_NULL_HANDLE, false;
-    }
-    S.leaf_arena_address = address_of(S.leaf_arena), S.leaf_arena_bytes = want, S.leaf_index_address = address_of(S.leaf_index);
+    S.leaf_arena_address = address_of(S.leaf_arena), S.leaf_arena_bytes = want;
     logf("vk: rt scene: the falling leaves are captured for the sun's rays (%llu MB)", (unsigned long long)(want >> 20));
     return true;
 }
@@ -2305,7 +2298,7 @@ void leaf_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d,
     // (the quad's cut, keyed by its coordinates, indices and texture; made once in scene_tlas)
     static const bool cuts = env_int("RX_VK_RT_LEAF_CUT", 1) != 0;
     uint64_t cut_key = 0;
-    if (cuts && omm_ok && fs && d.count <= 3 * 64) {
+    if (cuts && omm_ok && fs && d.count <= 3 * (int)kLeafPrims) {
         Cut k;
         for (int i = 0; i < s.nvattr && i < 16 && !k.format; i++) {
             const nvn_va_st a = attr(s, i);
@@ -4099,13 +4092,9 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     // (the falling leaves captured the frame before: their quads' micromaps first, once each, then placed with the frame's)
     static const uint32_t leaf_level = (uint32_t)std::clamp(env_int("RX_VK_RT_LEAF_CUT_LEVEL", 5), 3, 5);
     if (!S.leaf_now.empty()) {
-        if (S.leaf_index && !S.leaf_index_filled) {
-            vkCmdFillBuffer(cmd, S.leaf_index, 0, kLeafIndexBytes, 0x00010000u);   // (16-bit 0, 1, 0, 1 ...)
-            S.leaf_index_filled = true;
-        }
         const uint32_t words = (1u << (2 * leaf_level)) / 32;
         for (auto& [key, lc] : S.leaf_cuts) {
-            if (lc.built || frame < lc.retry || lc.prims != 2 || !make_omm(S) || !S.cut || !S.repeat) continue;
+            if (lc.built || frame < lc.retry || lc.prims < 1 || lc.prims > kLeafPrims || !make_omm(S) || !S.cut || !S.repeat) continue;
             lc.retry = frame + 120;
             // (its data and its triangle array each at a multiple of 256 bytes, VUID-vkCmdBuildMicromapsEXT-pInfos-07515: the
             // states from an aligned start, the array after them at the next multiple, the whole rounded up)
@@ -4146,6 +4135,21 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 }
             }
             if (omm_scratch_used + lc.scratch > S.omm_scratch_bytes) continue;
+            // (its index stream: captured triangle t is the leaf's triangle t % prims, as the capture keeps the draw's order,
+            // instance after instance. Written once, 64 KB at a time; the barriers before the cuts and the builds cover it)
+            if (!lc.index) {
+                if (!create_device_buffer(kLeafIndexBytes, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
+                                                               VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                          lc.index, lc.index_memory)) {
+                    lc.index = VK_NULL_HANDLE, lc.retry = frame + 600;
+                    continue;
+                }
+                lc.index_address = address_of(lc.index);
+                std::vector<uint16_t> pattern(kLeafIndexBytes / 2);
+                for (size_t t = 0; t < pattern.size(); t++) pattern[t] = (uint16_t)(t % lc.prims);
+                for (uint64_t at = 0; at < kLeafIndexBytes; at += 65536)
+                    vkCmdUpdateBuffer(cmd, lc.index, at, std::min<uint64_t>(65536, kLeafIndexBytes - at), (const uint8_t*)pattern.data() + at);
+            }
             CutJob j{};
             const uint64_t ua = ua0 + lc.c.offset;
             j.push.vertices = ua & ~3ull, j.push.vskew = (uint32_t)(ua & 3), j.push.indices = ia & ~3ull, j.push.iskew = (uint32_t)(ia & 3);
@@ -4207,15 +4211,15 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         const uint32_t prims = md.cap / 3;
         Build k{};
         k.b = nullptr;
-        // (a falling leaf's: its quad's micromap, built before, each triangle pointing at its quad's own (leaf_index))
+        // (a falling leaf's: its micromap, built before, each triangle pointing at its leaf's own (LeafCut::index))
         const auto lc = e.leaf && e.leaf_cut ? S.leaf_cuts.find(e.leaf_cut) : S.leaf_cuts.end();
-        const bool leaf_omm = lc != S.leaf_cuts.end() && lc->second.built && lc->second.mm && S.leaf_index_filled && prims <= kLeafIndexBytes / 2;
+        const bool leaf_omm = lc != S.leaf_cuts.end() && lc->second.built && lc->second.mm && lc->second.index && prims <= kLeafIndexBytes / 2;
         if (e.leaf && leaf_omm != e.leaf_omm) drop_blas(S, b), e.leaf_omm = leaf_omm;
         if (leaf_omm) {
             k.usage = {prims, leaf_level, VK_OPACITY_MICROMAP_FORMAT_2_STATE_EXT};
             k.cards = true;
             k.omm = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_TRIANGLES_OPACITY_MICROMAP_EXT};
-            k.omm.indexType = VK_INDEX_TYPE_UINT16, k.omm.indexBuffer.deviceAddress = S.leaf_index_address, k.omm.indexStride = 2;
+            k.omm.indexType = VK_INDEX_TYPE_UINT16, k.omm.indexBuffer.deviceAddress = lc->second.index_address, k.omm.indexStride = 2;
             k.omm.usageCountsCount = 1, k.omm.pUsageCounts = &k.usage, k.omm.micromap = lc->second.mm;
         }
         if (md.cards && !e.alpha) {   // (its micromap: made for that many triangles once, built again each frame from this frame's states)

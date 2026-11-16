@@ -5,7 +5,7 @@ particle buffers) over the lit scene, depth tested and not written, and in none 
 them no shadow. gpu/vk/vk_rt_scene.cpp's leaf_program names the programs (RX_VK_RT_LEAF_PROGS, 5bea5f63bbd3d665 by default;
 =none: none); leaf_note captures their draws by transform feedback into the leaves' own arena, kept for the next frame's top
 level (they are drawn after this frame's); each leaf quad gets one opacity micromap from its coordinates and its texture's
-alpha, every captured triangle pointing at its quad's (a 16-bit index stream 0, 1, 0, 1 ...); the instances are kBlocker,
+alpha, every captured triangle pointing at its leaf's own (a 16-bit index stream, t % the leaf's triangles); the instances are kBlocker,
 the bit only the sun's shadow rays take (vk_rt_mask.cpp's shadow_mask, and GI's own ray toward the sun), not the AO's,
 GI's bounces' or reflections'. This checks, from the source:
 
@@ -14,9 +14,11 @@ GI's bounces' or reflections'. This checks, from the source:
   - scene_note_draw hands a leaf program's scene draws to leaf_note;
   - a leaf's capture goes into the leaves' arena and to leaf_late, which begin_frame carries to the next frame (leaf_now)
     and scene_tlas places with the frame's mesh draws;
-  - the leaf's bottom level takes its quad's micromap through the 16-bit index stream (0x00010000 filled);
+  - the leaf's bottom level takes its micromap through its 16-bit index stream (t % the leaf's triangles, up to 64);
   - both placements give a leaf kBlocker;
-  - kBlocker is in the sun's mask and in none of the AO's, reflections' or GI bounces' masks.
+  - kBlocker is in the sun's mask and in none of the AO's, reflections' or GI bounces' masks;
+  - the sun's ray asks the leaves with the two-sided cards (every hit a hit), not through the back-face rule, which took a
+    landed leaf's shadow when its back faced the ground.
 
 Each check is run on broken copies too and must catch every one.
 
@@ -31,6 +33,7 @@ SCENE = ROOT / "gpu" / "vk" / "vk_rt_scene.cpp"
 MASK = ROOT / "gpu" / "vk" / "vk_rt_mask.cpp"
 REFL = ROOT / "gpu" / "vk" / "vk_rt_refl.cpp"
 GI = ROOT / "gpu" / "vk" / "shaders" / "rt_gi_trace.comp"
+AO = ROOT / "gpu" / "vk" / "shaders" / "rt_ao_trace.comp"
 
 NEEDED = [
     ("the default does not name the falling leaves' program", 'constexpr const char* LEAF_DEFAULT = "5bea5f63bbd3d665";'),
@@ -43,9 +46,11 @@ NEEDED = [
     ("a leaf's capture is not kept for the next frame", "M.leaf_late.push_back(md);"),
     ("begin_frame does not carry the leaves", "if (frame == S.frame + 1) S.leaf_now = std::move(S.leaf_late);"),
     ("scene_tlas does not place the carried leaves", "S.mesh_draws.insert(S.mesh_draws.end(), S.leaf_now.begin(), S.leaf_now.end());"),
-    ("the micromaps' index stream is not 0, 1, 0, 1", "vkCmdFillBuffer(cmd, S.leaf_index, 0, kLeafIndexBytes, 0x00010000u);"),
-    ("the leaf's bottom level does not take its quad's micromap by the index stream",
-     "k.omm.indexType = VK_INDEX_TYPE_UINT16, k.omm.indexBuffer.deviceAddress = S.leaf_index_address, k.omm.indexStride = 2;"),
+    ("the micromaps' index stream is not t % prims", "for (size_t t = 0; t < pattern.size(); t++) pattern[t] = (uint16_t)(t % lc.prims);"),
+    ("the index stream is not written", "vkCmdUpdateBuffer(cmd, lc.index, at, std::min<uint64_t>(65536, kLeafIndexBytes - at), (const uint8_t*)pattern.data() + at);"),
+    ("the leaf's bottom level does not take its micromap by its index stream",
+     "k.omm.indexType = VK_INDEX_TYPE_UINT16, k.omm.indexBuffer.deviceAddress = lc->second.index_address, k.omm.indexStride = 2;"),
+    ("a leaf of more than two triangles is not cut", "lc.prims < 1 || lc.prims > kLeafPrims"),
     ("a kept leaf is not kBlocker",
      "in.mask = e.leaf ? kBlocker : e.cascade ? (e.cards ? kCascade | kCaster : kCaster) : e.cards ? kFoliage : kOpaque;"),
     ("a built leaf is not kBlocker",
@@ -53,7 +58,7 @@ NEEDED = [
 ]
 
 
-def problems(scene, mask, refl, gi):
+def problems(scene, mask, refl, gi, ao):
     bad = [why for why, text in NEEDED if text not in scene]
     sm = re.search(r"shadow_mask = ([^;]*);", mask)
     am = re.search(r"float ao_mask = ([^,]*),", mask)
@@ -64,6 +69,11 @@ def problems(scene, mask, refl, gi):
     rm = re.search(r'env_int\("RX_VK_RT_REFL_MASK", \(int\)\(([^)]*)\)', refl)
     if not rm or "kBlocker" in rm.group(1):
         bad.append("the reflections' mask takes kBlocker")
+    # (a leaf is a two-sided card: the sun's ray from the ground under a landed leaf meets its back within the back-face
+    # rule's reach, so the leaves are asked with the cards, every hit a hit, not through occluded())
+    tm = re.search(r"const uint two_sided = (0x[0-9a-fA-F]+)u;", ao)
+    if not tm or not int(tm.group(1), 16) & 0x40 or "occluded(Os + N * u.extra.x, dir, u.shadow.y, sun_mask & ~two_sided)" not in ao:
+        bad.append("the sun's ray takes the leaves through the back-face rule")
     # (GI's bounce rays must not meet a leaf; its own ray toward the sun from a hit is a sun ray, and may)
     for mk, rest in re.findall(r"rayQueryInitializeEXT\([^,]*, [^,]*, (?:[^,]*, )?(0x[0-9a-fA-F]+), ([^;]*);", gi):
         if int(mk, 16) & 0x40 and "fb.sun.xyz" not in rest:
@@ -74,12 +84,15 @@ def problems(scene, mask, refl, gi):
 def main():
     scene, mask = SCENE.read_text(encoding="utf-8"), MASK.read_text(encoding="utf-8")
     refl, gi = REFL.read_text(encoding="utf-8"), GI.read_text(encoding="utf-8")
-    failed = problems(scene, mask, refl, gi)
+    ao = AO.read_text(encoding="utf-8")
+    failed = problems(scene, mask, refl, gi, ao)
     for why, text in NEEDED:
-        if not problems(scene.replace(text, "/* broken */", 1), mask, refl, gi):
+        if not problems(scene.replace(text, "/* broken */", 1), mask, refl, gi, ao):
             failed.append("the broken variant '%s' was not caught" % why)
-    if not problems(scene, mask.replace("float ao_mask = kOpaque", "float ao_mask = kBlocker | kOpaque", 1), refl, gi):
+    if not problems(scene, mask.replace("float ao_mask = kOpaque", "float ao_mask = kBlocker | kOpaque", 1), refl, gi, ao):
         failed.append("the broken variant 'AO takes kBlocker' was not caught")
+    if not problems(scene, mask, refl, gi, ao.replace("const uint two_sided = 0x5au;", "const uint two_sided = 0x1au;", 1)):
+        failed.append("the broken variant 'the leaves through the back-face rule' was not caught")
     if failed:
         print("FAIL: test_rt_leaf_casters\n  " + "\n  ".join(failed))
         return 1

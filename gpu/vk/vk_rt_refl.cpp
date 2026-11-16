@@ -157,6 +157,11 @@ struct Tune {
     // (a top level's hit lit flat is no brighter than this times the kept picture around its place: lit by the whole
     // picture's mean, a sun-facing pebble at a shaded water's edge came out white under a bright canopy; 0: no bound)
     float bound = env_float("RX_VK_RT_REFL_BOUND", 1.5f, 0.0f, 64.0f);
+    // (a top level's hit on a material that lights itself (an emission record: a lantern's glass; or a tinted record: a
+    // rupee's gem, which its program shades far brighter than its albedo lit flat) takes its colour from the kept picture
+    // where it is on it at the depth it has, as the screen-space hits do, though they are off: so a lantern's reflection is
+    // as bright as the lantern. Off it, or with this 0, such a hit is lit flat with its emission added)
+    bool own = env_int("RX_VK_RT_REFL_OWN", 1, 0, 1) != 0;
     static int view_of(const char* name) {
         static const char* const names[] = {"refl", "reflr", "reflh", "reflw", "reflt", "refln", "reflv"};
         for (int i = 0; i < 7; i++)
@@ -234,6 +239,7 @@ void read_ctl() {
         else if ((v = value("near"))) t.close = std::clamp((float)atof(v), 0.0f, 10.0f);
         else if ((v = value("nearfar"))) t.near_far = std::clamp((float)atof(v), 0.0f, 1.0f);
         else if ((v = value("glow"))) t.glow = std::clamp((float)atof(v), 0.0f, 1000.0f);
+        else if ((v = value("own"))) t.own = atoi(v) != 0;
         else if ((v = value("bound"))) t.bound = std::clamp((float)atof(v), 0.0f, 64.0f), logf("vk: rt refl: flat hits bound at %.2f", t.bound);
         else if ((v = value("clock"))) {   // (a test's: the world clock set to that hour once, as the Cheats page does)
             static int asked = -1;
@@ -670,6 +676,7 @@ int prepare(VkCommandBuffer cmd, State& k, const NvnState& s, const Program& p) 
     fb.size[0] = (float)v.width, fb.size[1] = (float)v.height, fb.size[2] = 1.0f / (float)v.width, fb.size[3] = 1.0f / (float)v.height;
     fb.sun[3] = v.sun_known && v.sun_shadows ? 1.0f : 0.0f;
     fb.sun_light[3] = !kept ? 0.0f : t.screen ? 2.0f : 1.0f;   // (the kept picture: 1 its light level only, 2 its colours too)
+    fb.ambient[3] = t.own ? 1.0f : 0.0f;
     fb.decode[0] = light.decode[0], fb.decode[1] = light.decode[1], fb.decode[2] = t.metal_rough, fb.decode[3] = 0.2f;
     fb.tune[0] = t.strength, fb.tune[1] = t.rough, fb.tune[2] = t.length, fb.tune[3] = t.cone;
     // (a world unit across the view at depth 1, in texels of the kept picture: the projection's [1][1] is 1 / tan(half fov))

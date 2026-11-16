@@ -4,7 +4,9 @@
 // is that mean when its chain is whole; else up to 8 x 8 samples of the smallest level it has. The view is the game's own
 // (an sRGB one: what comes out is linear). rgb: the mean albedo; a: the mean alpha, a cutout's coverage.
 // tint: the colour the draw multiplies its albedo by (its material block's first colour, a rupee's green or blue on a pale
-// gem texture), 1 when it has none.
+// gem texture), 1 when it has none; its w 2 for a tinted record: the emissions' block (the buffer's second 4096 records) gets
+// 0 0 0 2 by the same slot, no glow of its own but a program that shades itself brighter than its albedo lit flat shows (a
+// rupee's gem), so a reflection takes such a hit's colour from the kept picture where it is on it (rt_refl_lookup.frag).
 layout(local_size_x = 1) in;
 layout(binding = 0) uniform sampler2D albedo;
 layout(binding = 1, std430) buffer Materials { vec4 m[]; } materials;
@@ -19,4 +21,5 @@ void main() {
         for (int x = 0; x < grid.x; x++) sum += textureLod(albedo, (vec2(x, y) + 0.5) / vec2(grid), lod);
     const vec4 mean = sum / float(grid.x * grid.y);
     materials.m[pc.slot] = vec4(mean.rgb * pc.tint.rgb, mean.a);
+    if (pc.tint.w > 1.5 && uint(materials.m.length()) > 4096u + pc.slot) materials.m[4096u + pc.slot] = vec4(0.0, 0.0, 0.0, 2.0);
 }

@@ -133,7 +133,7 @@ and the Co-op tab, a notice and the log say why. Two players with no mods at all
 
 **What is compared.** The mods the game loaded from its `mods` folder (`host/mods.c`: a folder with a `romfs` below it, not one whose name starts with `-` or `_`),
 each by its name and a hash of its files: for each file below the mod's `romfs` folder in the order of its path (lower case, `/`) the path, the size and a
-hash of the bytes (BLAKE2b, 128 bits, Monocypher). A mod with no RomFS file is not one. The puppet pack the game makes for itself is not a mod, and an `exefs` folder
+hash of the bytes (BLAKE2b, 128 bits, Monocypher). A mod with no RomFS file is not one, and neither is one whose `romfs` folder is itself a link (the loader leaves it out, since the walk would cover the link's whole target); a folder below `romfs` that is a link is not followed. The puppet pack the game makes for itself is not a mod, and an `exefs` folder
 is left out here as it is in the loader. What a file manager leaves in a folder and no game asks for is left out of the hash, so that the same mod on another system is the same mod: `Thumbs.db`,
 `ehthumbs.db`, `desktop.ini`, `.DS_Store`, files whose name starts with `._` and a `__MACOSX` folder. Nothing of a file's bytes or of a path of this PC leaves the game: only names (the folder's name: its last folder below
 `mods`, at most 23 characters; a run of bytes a screen should not be given, such as a letter that is not ASCII, becomes one `?`, so that a folder named in UTF-8 on one PC and in a code page on another is one name, and a

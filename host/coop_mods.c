@@ -119,6 +119,8 @@ static int hash_file(const char *path, uint8_t *buf, uint8_t out[16], uint64_t *
 
 // The hash of one mod: for each file, the path, the size and the hash of its bytes. Counts files and bytes; the number of files that could not be read.
 static void hash_mod(const char *dir, uint8_t out[16], uint8_t *buf, uint64_t *files, uint64_t *bytes, unsigned *unreadable) {
+    const DWORD at = GetFileAttributesA(dir);   // (as host/mods.c's index_romfs: a romfs folder that is a link is left out, or the walk would cover the link's whole target)
+    if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_REPARSE_POINT)) return;
     FileList list = {0};
     walk(dir, "", 0, &list);
     if (list.n > 1) qsort(list.v, list.n, sizeof *list.v, rec_cmp);

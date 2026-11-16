@@ -28,7 +28,6 @@ bool screen_size(uint32_t* w, uint32_t* h) {
     *w = screen_w; *h = screen_h; return screen_w != 0;
 }
 bool host_screen_size(uint32_t* w, uint32_t* h) { return screen_size(w, h); }
-void logf(const char*, ...) {}
 struct { struct { unsigned width, height; } swap_extent; } dev;
 int upscaler() { return 0; }
 #include "upscaler_rows.h"

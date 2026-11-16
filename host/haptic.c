@@ -35,7 +35,7 @@
 #define HAPTIC_TEST_FREQ_LOW 180.0f
 #define HAPTIC_TEST_FREQ_HIGH 320.0f
 #define HAPTIC_DLL "renhdrum.dll"
-#define HAPTIC_ABI 0x000300u           /* RenHDrum's, whose ABI 0x000301 keeps */
+#define HAPTIC_ABI 0x000400u           /* RenHDrum's, whose ABI 0x000401 keeps */
 
 static volatile LONG g_mode = HOS_HAPTIC_AUTO;
 static volatile LONG g_strength = 100;
@@ -95,12 +95,12 @@ static float extra_scale(void) {   /* the Haptic strength row: 0 (Game's own) le
     return percent > 200 ? 2.0f : (float)percent / 100.0f;
 }
 /* The strength is one gain on the samples the DSP has already made, not a scale on the values handed
-   to it. RenHDrum's DSP takes the square root of every amplitude and then normalises the two bands
-   when their sum passes 1 (make_side in dualsense/haptics.rs), and it ends at
-   DUALSENSE_OUTPUT_CEILING. Scaling the inputs therefore went through that square root and, past about
-   100 %, the normalisation held the output at the ceiling: 150 % and 200 % came out exactly like the
-   game's own level, which is what a slider that "does nothing" is. Our own gain after the DSP is
-   linear, so every step of either row is a step in how hard the coils are driven. */
+   to it. RenHDrum's DSP applies its own power law and then normalises the two bands when their sum
+   passes 1 (make_side in dualsense/haptics.rs), and it ends at DUALSENSE_OUTPUT_CEILING. Scaling
+   the inputs therefore went through that curve and, past about 100 %, the normalisation held the
+   output at the ceiling: 150 % and 200 % came out exactly like the game's own level, which is what
+   a slider that "does nothing" is. Our own gain after the DSP is linear, so every step of either
+   row is a step in how hard the coils are driven. */
 static float strength_gain(void) {
     float gain = strength_scale() * extra_scale();
     if (gain > 3.0f) gain = 3.0f;
@@ -121,6 +121,7 @@ static struct {
     void (*dsp_destroy)(RenHdcDualSenseDsp *);
     int32_t (*dsp_set_half)(RenHdcDualSenseDsp *, bool is_right, float al, float fl, float ah, float fh);
     int32_t (*dsp_fill)(RenHdcDualSenseDsp *, float *out, size_t frames);
+    void (*set_nx2_mode)(int32_t mode);
 } rh;
 #define RH_BIND(field, name) \
     if (!(*(FARPROC *)&rh.field = GetProcAddress(m, name))) { missing = name; goto failed; }
@@ -159,15 +160,17 @@ static int load_renhdrum(void) {
     RH_BIND(dsp_destroy, "renhdrum_dualsense_dsp_destroy");
     RH_BIND(dsp_set_half, "renhdrum_dualsense_dsp_set_half_target");
     RH_BIND(dsp_fill, "renhdrum_dualsense_dsp_fill_f32");
+    RH_BIND(set_nx2_mode, "renhdrum_set_nx2_mode");
     {
         const uint32_t v = rh.version();
-        if (v != HAPTIC_ABI && v != 0x000301u) {
+        if (v != HAPTIC_ABI && v != 0x000401u) {
             note(HAPTIC_DLL " is version %u.%u.%u, this build wants %u.%u.%u: the standard rumble only",
                  (v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF, (HAPTIC_ABI >> 16) & 0xFF, (HAPTIC_ABI >> 8) & 0xFF, HAPTIC_ABI & 0xFF);
             hos_log("haptic: " HAPTIC_DLL " is version 0x%06x, expected 0x%06x: the standard rumble only", v, HAPTIC_ABI);
             FreeLibrary(m);
             return 0;
         }
+        rh.set_nx2_mode(2);   /* Switch 2 Mode 2 law: min(1, 3.5 * a^0.75) */
         hos_log("haptic: " HAPTIC_DLL " %u.%u.%u loaded", (v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
     }
     rh.module = m, rh.ok = 1;
@@ -518,7 +521,7 @@ void hos_haptic_push(int hand, const float value[4]) {
     if (status != HOS_HAPTIC_DS_USB) return;
     if (strength_gain() <= 0.0f) return;   /* Rumble strength Off: nothing at all */
     /* the game's own four values go to the DSP as they are: the strength is a gain on the samples it
-       makes (endpoint_pull), so it never passes through the DSP's square root and normalisation */
+       makes (endpoint_pull), so it never passes through the DSP's power law and normalisation */
     float al = value[0], ah = value[2];
     al = al < 0.0f ? 0.0f : al > 1.0f ? 1.0f : al;
     ah = ah < 0.0f ? 0.0f : ah > 1.0f ? 1.0f : ah;

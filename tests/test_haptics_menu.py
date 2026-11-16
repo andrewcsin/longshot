@@ -73,6 +73,8 @@ Options opts;
 %(tabs)s
 %(row)s
 int saves = 0, presets = 0;
+int debug_warning_choice = 0, output_pick = 0, monitor_pick = 0;
+bool debug_warning = false, menu_refresh = false;
 void save() { saves++; }
 void apply_pad_layout(int) {}
 int detect_pad_layout() { return opts.pad_layout; }
@@ -80,6 +82,13 @@ void apply_preset(int) { presets++; }
 void sync_preset_budgets(int) {}
 void env_release(const int*) {}
 void vram_budget_sync() {}
+bool output_forced() { return false; }
+void output_chosen() {}
+void monitor_chosen() {}
+bool framegen_by_dlss_offered() { return false; }
+int dlss_fg_most() { return 0; }
+int framegen_capped(int v, int) { return v; }
+void sync_transition_autosave() {}
 bool row_fixed(const int*) { return false; }
 int upscaler() { return 0; }
 namespace ur {
@@ -232,8 +241,10 @@ def back_end():
     check("LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR" in src and "LOAD_LIBRARY_SEARCH_SYSTEM32" in src,
           "haptic.c lets the DLL's own folder be searched beyond the game's")
     check("GetFileAttributesW" in src, "haptic.c no longer checks the DLL is there before loading it")
-    # (the ABI: 0x000300, and 0x000301 whose ABI it keeps; anything else is refused)
-    check("HAPTIC_ABI" in src and "0x000300" in src and "0x000301" in src, "haptic.c no longer checks the ABI version")
+    # (the ABI: 0x000400, and 0x000401 whose ABI it keeps; anything else is refused)
+    check("HAPTIC_ABI" in src and "0x000400" in src and "0x000401" in src, "haptic.c no longer checks the ABI version")
+    check("renhdrum_set_nx2_mode" in src and "set_nx2_mode(2)" in src,
+          "haptic.c no longer enables RenHDrum Switch 2 Mode 2")
     # (Rumble strength's Off stops every path, before the DSP is fed)
     push = definition(src, "void hos_haptic_push")
     check("strength_gain()" in push and "return" in push,

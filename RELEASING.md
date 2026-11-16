@@ -216,9 +216,9 @@ for Linux. A bump is a pull request that changes its line:
   - **`renhdrum.dll` travels in that same `third-party` archive.** It is not committed (`.gitignore` excludes `*.dll`),
     so a clean checkout has none; `third_party/renhdrum/renhdrum.dll.sha256` is the pin. Before assembling the archive,
     put the pinned copy in `third_party/renhdrum/` and check it:
-    `python -I scripts/renhdrum.py verify` (0 = the pinned bytes, the five exports `host/haptic.c` binds, and a static
+    `python -I scripts/renhdrum.py verify` (0 = the pinned bytes, the six exports `host/haptic.c` binds, and a static
     C runtime; anything else says which of those it is not). The copy comes from `scripts/renhdrum.py build --src
-    <RenHDrum at v0.3.0>` (it sets `RUSTFLAGS=-C target-feature=+crt-static` itself), or from a release that carried it.
+    <RenHDrum at v0.4.0>` (it sets `RUSTFLAGS=-C target-feature=+crt-static` itself), or from a release that carried it.
     `assemble third-party` then picks it up with the other prebuilt files (`PREBUILT_EXT`), and a build puts it beside
     the game (`nx2/build.py`, `nx2/make_game.py`). A release without it still works: the haptics row then says
     "Haptic backend unavailable" and every pad keeps the standard rumble.

@@ -1,7 +1,7 @@
 """The pinned renhdrum.dll: verify the one in third_party/renhdrum, or make one that can be verified.
 
     python -I scripts/renhdrum.py verify
-    python -I scripts/renhdrum.py build --src <a RenHDrum checkout at v0.3.0>
+    python -I scripts/renhdrum.py build --src <a RenHDrum checkout at v0.4.0>
     python -I scripts/renhdrum.py fetch <a url or a path to a renhdrum.dll>
 
 Why a script and not a note in the README: the DLL is not committed (the repository's .gitignore excludes `*.dll`, as it
@@ -24,7 +24,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HERE = os.path.join(ROOT, "third_party", "renhdrum")
 DLL = os.path.join(HERE, "renhdrum.dll")
 PIN = os.path.join(HERE, "renhdrum.dll.sha256")
-VERSION = 0x000300
+VERSION = 0x000400
 # (the DLL's own imports, as the static CRT leaves them: anything else means the VC++ Runtime is needed, which a player
 # may not have. host/haptic.c loads it with LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32, so a
 # missing runtime would only cost the haptics -- but a release should not lean on that)
@@ -179,9 +179,10 @@ def describe(path):
         print("  machine %#x: not x86-64" % machine)
     print("  imports: %s" % (", ".join(sorted(imports)) or "(none)"))
     wanted = ("renhdrum_version", "renhdrum_dualsense_dsp_create", "renhdrum_dualsense_dsp_destroy",
-              "renhdrum_dualsense_dsp_set_half_target", "renhdrum_dualsense_dsp_fill_f32")
+              "renhdrum_dualsense_dsp_set_half_target", "renhdrum_dualsense_dsp_fill_f32",
+              "renhdrum_set_nx2_mode")
     if exports:
-        print("  exports: %d names, the five host/haptic.c binds: %s"
+        print("  exports: %d names, the six host/haptic.c binds: %s"
               % (len(exports), ", ".join(n for n in wanted if n in exports) or "(none)"))
     else:
         print("  exports: (none)")
@@ -199,7 +200,7 @@ def describe(path):
         print("  the bytes are not the pinned ones: the shipped build is the one that was measured")
         ok = False
     if ok:
-        print("  usable: the pinned bytes, the five exports host/haptic.c binds, a static runtime")
+        print("  usable: the pinned bytes, the six exports host/haptic.c binds, a static runtime")
     return ok, exports
 
 
@@ -221,7 +222,7 @@ def cmd_verify(a):
     if not os.path.isfile(DLL):
         print("renhdrum: %s is not there." % shown(DLL))
         print("  The game runs without it (standard rumble only, `Haptic backend unavailable` in the menu).")
-        print("  To have the fine haptics: python -I scripts/renhdrum.py build --src <a RenHDrum checkout at v0.3.0>")
+        print("  To have the fine haptics: python -I scripts/renhdrum.py build --src <a RenHDrum checkout at v0.4.0>")
         print("  or python -I scripts/renhdrum.py fetch <a url or a path to a renhdrum.dll>")
         return 1
     ok, exports = describe(DLL)

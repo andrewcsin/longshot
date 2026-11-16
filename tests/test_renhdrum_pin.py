@@ -3,7 +3,7 @@
 The script's job is to tell a clean checkout whether the renhdrum.dll beside the sources is the one this repository was
 tested with, and whether host/haptic.c could use it at all. Both questions are answered from the file itself (its SHA-256,
 the exports it binds, the DLLs it imports), so a synthetic PE with one section is enough to check every path: a good
-copy passes; a copy whose imports name the VC++ Runtime fails and says why; a copy without the five exports fails and
+copy passes; a copy whose imports name the VC++ Runtime fails and says why; a copy without the six exports fails and
 names them; a copy whose bytes are not the pin's fails; no copy at all fails with what to do about it.
 """
 import contextlib
@@ -22,7 +22,8 @@ rh = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rh)
 
 EXPORTS = ("renhdrum_version", "renhdrum_dualsense_dsp_create", "renhdrum_dualsense_dsp_destroy",
-           "renhdrum_dualsense_dsp_set_half_target", "renhdrum_dualsense_dsp_fill_f32")
+           "renhdrum_dualsense_dsp_set_half_target", "renhdrum_dualsense_dsp_fill_f32",
+           "renhdrum_set_nx2_mode")
 
 
 def pe(imports=("kernel32.dll",), exports=EXPORTS, machine=0x8664, magic=0x20B):

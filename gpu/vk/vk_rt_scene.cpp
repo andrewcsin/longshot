@@ -1865,6 +1865,7 @@ void xfb_scan(State& S) {
         }
         std::unordered_map<uint64_t, VkShaderModule> made;
         std::unordered_map<uint64_t, const char*> why;   // (a wanted stage found and not made: what stopped it)
+        std::unordered_set<uint64_t> written;            // (RX_VK_RT_XFB=2: written once, never asked again)
         std::mutex mu;
         program_cache_each([&](const KeptProgram& k) {
             const uint64_t id = mix(k.key, k.variant);
@@ -1885,6 +1886,8 @@ void xfb_scan(State& S) {
                 if (xfb_mode() == 2) {   // (the test: written, never made)
                     xfb_dump(id, "from the cache file", st.second, spv);
                     stopped("written for the test (RX_VK_RT_XFB=2), not made");
+                    std::lock_guard lk(mu);
+                    written.insert(id);
                     break;
                 }
                 VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -1912,7 +1915,7 @@ void xfb_scan(State& S) {
                 m.module = it->second, m.done = true, got++;
                 continue;
             }
-            m.retry = frame + 180;
+            m.retry = frame + (written.count(id) ? 100000 : 180);   // (as scene_xfb_module's test path: not written again)
             const auto w = why.find(id);
             static std::atomic<int> told{0};
             if (told++ < 24)

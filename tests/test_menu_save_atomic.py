@@ -140,6 +140,7 @@ std::string first_save() {
     save();
     const std::string s = slurp(ini_path());
     CHECK(has(s, "game_frame_rate_cap=0\n") && has(s, "discord_app_id=1234567890\n") && has(s, "key_walk="));
+    CHECK(has(s, "aspect_ratio=1\n"));
     logged.clear();
     return s;
 }
@@ -189,8 +190,10 @@ int main(int argc, char** argv) {
     } else if (c == "success") {
         first_save();
         opts.fps_cap = 2;
+        opts.ultrawide = aspect_window_value();
         save();
         CHECK(has(slurp(ini_path()), "game_frame_rate_cap=2\n"));
+        CHECK(has(slurp(ini_path()), "aspect_ratio=2\n"));
         CHECK(names(dir).size() == 1 && names(dir)[0] == "longshot_options.ini");
         CHECK(logged.empty());
     } else if (c == "symlink") {
@@ -321,7 +324,7 @@ def main():
         print("SKIP: as root the read-only cases' modes do not hold")
         return
     src = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
-    fixture = FIXTURE.replace("@SAVE@", block(src, "void save() {"))
+    fixture = FIXTURE.replace("@SAVE@", block(src, "int aspect_window_value()") + "\n" + block(src, "void save() {"))
     failed = []
     with tempfile.TemporaryDirectory(prefix="menu-save-") as tmp:
         cpp = Path(tmp) / "menu_save.cpp"

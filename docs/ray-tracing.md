@@ -444,7 +444,10 @@ metre of the pixel's distance) of the ray's start fades to the game's lookup, so
 rims and seams (`RX_VK_RT_REFL_NEAR`, `RX_VK_RT_REFL_NEAR_FAR`). A hit lit flat is no brighter than 1.5 times the kept picture's light
 around its place (a coarse level of it; `RX_VK_RT_REFL_BOUND`, 0 no bound): lit by the whole picture's mean, a sun-facing
 pebble at the shaded edge of the Kokiri stream came out white under the bright canopy. The bound is on the light a hit
-takes; its own glow (a lantern's) is added after it. There are no screen-space hits, so
+takes; its own glow (a lantern's) is added after it. A hit on a material that lights itself (a glow record, or a tinted
+program such as a rupee's, marked in the emissions' block) takes its colour from the kept picture where its place was
+drawn at its depth, as a screen-space hit would, so a lantern or a rupee reflects as bright as the game draws it
+(`RX_VK_RT_REFL_OWN=0`: lit flat as the others); off the picture it is lit flat. There are no screen-space hits, so
 nothing that exists only on screen (Navi's glow, particles, a lamp's halo) shows in a reflection, and a hit does not
 change as it leaves the screen. The frame before's picture (kept after the fog's composite by `rt_refl_capture.comp`)
 only sets the light level of a hit. `RX_VK_RT_REFL_SCREEN=1` brings back the screen-space hits for comparison: a hit's
@@ -513,6 +516,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_XFB=1` | transform feedback capture on (the Lost Woods' falling leaves in; off by default until the Market's device lost is understood) |
 | `RX_VK_RT_REMEMBER=0` | static models out of the camera's view not kept as casters (interiors lose their roofs) |
 | `RX_VK_RT_EMISSION=0`, `RX_VK_RT_EMISSION_GAIN` | no emission records; their scale (1) |
+| `RX_VK_RT_REFL_OWN=0` | a self-lit hit lit flat instead of from the kept picture |
 | `RX_VK_RT_TINT=0`, `RX_VK_RT_TINT_PROGS=<key>,...` | no material tint; the programs whose albedo record takes its tint (the rupees') |
 | `RX_VK_RT_NEAR_DEDUPE=0` | a geometry placed once at its exact place only, not within 2 cm |
 | `RX_VK_RT_REMEMBER_SKINNED=0` | skinned objects out of the camera's view not kept |

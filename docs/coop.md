@@ -39,10 +39,11 @@ each has the other's number and it matches its own, which takes the round trip o
 | 0 | r17 and earlier | Builds that send no number (the builds before the gate: r14 to r17). Another game takes one for older than itself once it has heard it for five seconds and no number came. |
 | 1 | r18 | The number itself, and the first build that sends it. Its messages are r17's: the POS message is version 4, which carries the outfit (r16's is version 3: the two refuse each other's poses, which the tab showed as `Different build; body not shown.`); no other message of the layers changed. |
 | 2 | r19 | BUILD carries the digest of the RomFS mods the game plays with, after the label (a build of version 1 reads the number and the label and ignores the rest), and two games of this version with other mods refuse each other ([Mods](#mods)). A game of version 1 and one of version 2 refuse each other as the older and the newer. |
+| 3 | r20 | The shared day and night: message kind 13 (CLOCK) and room rule 57 (`coop_clock`; [Shared day and night](#shared-day-and-night)). A game of version 2 (r19) knows neither the kind nor the rule, so a game of version 2 and one of version 3 refuse each other as the older and the newer: no CLOCK message and no charter with rule 57 reaches a build that cannot read it, and the refused game's player is told who has to update. The rule itself is still off unless the room's maker signs it. |
 
 **When the number goes up.** By one, in the commit that changes a message of any layer or the way a layer reads one (a new
 version of POS, a new field in a charter, a new kind a layer needs the other to have): `COOP_VERSION` in `host/coop_proto.h`,
-a new `COOP_BUILD_LABEL` (the name of the test build players know the build by, `r19` for the next one, at most 15 characters of letters,
+a new `COOP_BUILD_LABEL` (the name of the test build players know the build by, `r21` for the next one, at most 15 characters of letters,
 digits and `. - _ +`), and a row of the table above, in that commit. A build that changes nothing the players say to each
 other keeps its number and may keep its label. `tests/test_coop_version.py` fails when the table does not end with the number and
 label the header sends, when two versions have the same label, and when the words below are not the ones the game says.
@@ -2176,6 +2177,11 @@ everybody accepts the changed terms. Each player may opt out locally: `coop_cloc
 `HOS_COOP_CLOCK_FOLLOW=0` (the environment wins), read again every five seconds; then this game neither follows nor leads, sends
 nothing and applies nothing. There is no menu row for the opt-out. The time of day goes into the save, so the clock writer is a
 durable writer: only on a normal save accepted in full (never on a temporary copy), through the gameplay owner's CLOCK slot.
+
+**Co-op version 3 (r20).** The clock adds message kind 13 and room rule 57, which a build before it cannot read, so it raises the co-op
+version ([Co-op version](#co-op-version)): a game of version 2 (r19) and one of version 3 refuse each other, in words, as the older and the
+newer, and nothing, kind 13 and a charter that carries rule 57 included, crosses between them. Two games of version 3 talk as before; a
+room whose maker never signs the rule never sends a CLOCK message.
 
 How it works (`host/coop_clock.h` has the numbers):
 

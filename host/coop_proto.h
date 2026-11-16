@@ -300,7 +300,7 @@ int coop_path_parse(const uint8_t *p, size_t n, CoopPathMsg *m);        // 1 whe
 // owned by the session (host/coop.c): no layer sends or takes it. The relay forwards it and cannot read it, and never needs to know it.
 // The bytes after the kind, little endian:
 //   u8 format (COOP_BUILD_V1), u16 the co-op version, u8 label length (<= COOP_BUILD_LABEL_MAX), the label: the name of the test build
-//   players know this game by ("r19"), letters, digits and . - _ + only: it is shown to the other player, and nothing else of it is.
+//   players know this game by ("r20"), letters, digits and . - _ + only: it is shown to the other player, and nothing else of it is.
 //   then, from version 2 on, the digest of the RomFS mods this game plays with (below): u8 format (COOP_MODS_V1), u8 count, u8 shown, u64 whole,
 //   and for each of the first `shown` mods u8 name length, the name, u32 hash. A BUILD that ends after the label says nothing of mods: a game that is
 //   still hashing its mods sends it that way, and a game before version 2 never sent more.
@@ -315,8 +315,8 @@ int coop_path_parse(const uint8_t *p, size_t n, CoopPathMsg *m);        // 1 whe
 // (a relay and a client talk only when it is equal), this is what two players' games speak between them.
 // COOP_VERSION goes up by one whenever a message of any layer or the way a layer reads one changes, in the commit that changes it, with
 // a row in docs/coop.md's table and a new COOP_BUILD_LABEL: tests/test_coop_version.py checks the table ends with the pair below.
-enum { COOP_VERSION = 2, COOP_BUILD_V1 = 1, COOP_BUILD_LABEL_MAX = 15, COOP_VERSION_LINE = 72 };
-#define COOP_BUILD_LABEL "r19"
+enum { COOP_VERSION = 3, COOP_BUILD_V1 = 1, COOP_BUILD_LABEL_MAX = 15, COOP_VERSION_LINE = 72 };
+#define COOP_BUILD_LABEL "r20"
 #define COOP_BUILD_LAST_UNVERSIONED "r17"   // the newest build that sends no number: how an older one is named in words
 // What two numbers say of a pair of games, as the receiver sees it. SAME is 0: a view that nobody judged (a test's, a layer's own) refuses nobody.
 // PENDING: the other game's number has not come, and the wait for it is not over; NONE: it sends no number (an older build than the gate).

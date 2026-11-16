@@ -169,18 +169,28 @@ def classify(module, have_svcs, defined):
     return "module", ""
 
 
-def collect(exefs, game, work=None, log=print):
+def collect(exefs, game, work=None, log=print, user=None):
     """The module files of the mods, each classified: [{mod, file, hash, sha1, kind, note, on, copy}] in the list's order.
     work: the supported ones are copied to <work>/exefs_modules/<copy> (the lift reads them there: a moved game folder
-    then changes nothing the lift sees)"""
+    then changes nothing the lift sees). user: as exefs_patches.collect has it; the list is the one that reads (mods.json,
+    exefs_patches.list_file), so modules and patch files follow one list"""
     import kit  # noqa: F401  (a64-kit on the path)
     import nso2  # noqa: F401  (DT_RELR)
     import nso
     root = exefs_patches.mods_root(game)
-    mods = exefs_patches.ordered(exefs_patches.find_mods(root), os.path.join(game, "longshot_mods.txt"))
+    said = []   # (which list, and why: as exefs_patches.collect says it, when a mod has module files)
+    listed = exefs_patches.list_file(game, user, None, said.append)
+    old, beside = os.path.join(game, exefs_patches.OLD_LIST_NAME), os.path.join(game, exefs_patches.LIST_NAME)
+    if os.environ.get("HOS_OPTIONS_FILE"):   # (a settings file of the run's own: the game folder's lists are the player's, not read)
+        old = beside = None
+    elif os.path.normcase(os.path.abspath(beside)) == os.path.normcase(os.path.abspath(listed)):
+        beside = None   # (the list is the game folder's)
+    mods = exefs_patches.ordered(exefs_patches.find_mods(root), listed, old, said.append, beside)
     found = [(name, path, on, f, f.lower() in REPLACED) for name, path, on in mods for part in module_files(path) for f in part]
     if not found:
         return []
+    for line in said:
+        log(line)
     have = host_svcs()
     names = []   # (the game's exports and host/'s functions: read once, and only for a module that imports something)
 
@@ -270,10 +280,11 @@ def entries(img, log=print):
 def main_cli():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--exefs", required=True)
-    p.add_argument("--game", required=True, help="the game folder (its mods folder and longshot_mods.txt)")
+    p.add_argument("--game", required=True, help="the game folder (its mods folder; mods.json when the game is started by itself)")
+    p.add_argument("--user", help="the user folder the game is started with (the launcher's --user): where mods.json is")
     p.add_argument("--work", help="where the supported modules are copied and exefs_modules.json is written")
     a = p.parse_args()
-    files = collect(a.exefs, a.game, a.work)
+    files = collect(a.exefs, a.game, a.work, user=a.user)
     if a.work:
         with open(os.path.join(a.work, "exefs_modules.json"), "w", encoding="utf-8") as o:   # (as nx2/make_game.py writes it)
             json.dump([f for f in files if f["kind"] == "module"], o)

@@ -78,6 +78,8 @@ struct Texture {
     uint64_t blocks_hash = 0;      // (longshot) decoded ASTC: its blocks' hash at its last whole upload, 0 when unknown (astc_reuse.h)
     bool freed_listed = false;     // (finalized by the game and listed by blocks_hash: its image may serve a new texture)
     bool reuse_retire = false;     // (its image served one: it goes at the next texture_frame unless used again first)
+    bool hash_pending = false;     // (its blocks on the hashing thread: blocks_hash comes at a texture_frame, if its storage was not written)
+    bool list_when_hashed = false; // (finalized before its hash came: listed then)
     uint32_t checked_epoch = 0;
     uint64_t upload_value = 0;   // (the submission its last upload was recorded in, and the parallel replay's segment
     uint64_t upload_seg = 0;     // that recorded it: one before it in the stream uploads it again)

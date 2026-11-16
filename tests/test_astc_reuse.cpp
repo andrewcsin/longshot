@@ -63,15 +63,30 @@ int main() {
     c.shape.width = 512;
     const auto shape_of = [](const Tex* x) { return x->shape; };
     expect(!freed.find(1, s, shape_of), "nothing listed: nothing found");
-    freed.list(5, &a), freed.list(5, &c), freed.list(9, &b);
+    expect(!freed.has_shape(s), "nothing listed: no shape");
+    freed.list(5, a.shape, &a), freed.list(5, c.shape, &c), freed.list(9, b.shape, &b);
+    expect(freed.has_shape(s) && freed.has_shape(c.shape), "the listed ones' shapes");
+    t = s, t.height = 512;
+    expect(!freed.has_shape(t), "a shape none listed has");
     expect(freed.find(5, s, shape_of) == &a, "the one with the hash and the shape");
     expect(freed.find(5, c.shape, shape_of) == &c, "the same hash, another shape: that one");
     expect(!freed.find(6, s, shape_of), "another hash: none");
-    freed.unlist(5, &a);
+    freed.unlist(5, a.shape, &a);
     expect(!freed.find(5, s, shape_of), "unlisted: not found");
+    expect(freed.has_shape(s), "another of that shape still listed: the shape stays");
     expect(freed.size() == 2, "the others stay");
-    freed.unlist(5, &a);
-    expect(freed.size() == 2, "unlisting twice changes nothing");
+    freed.unlist(5, a.shape, &a);
+    expect(freed.size() == 2 && freed.has_shape(s), "unlisting twice changes nothing");
+    freed.unlist(9, b.shape, &b);
+    expect(!freed.has_shape(s) && freed.has_shape(c.shape), "the last of a shape unlisted: the shape goes");
+
+    // (hashed at upload piece by piece through guest_bytes, or later in one go: the same storage, the same hash)
+    std::vector<uint8_t> big(astc_reuse::kPiece + 12345);
+    for (size_t i = 0; i < big.size(); i++) big[i] = (uint8_t)(i * 2246822519u >> 11);
+    astc_reuse::Hasher pieces;
+    pieces.add(big.data(), astc_reuse::kPiece), pieces.add(big.data() + astc_reuse::kPiece, 12345);
+    expect(astc_reuse::hash_storage(big.data(), big.size()) == (pieces.h | 1), "hash_storage cuts the storage as the upload does");
+    expect(astc_reuse::hash_storage(blocks.data(), blocks.size()) == (whole.h | 1), "one piece: its hash");
 
     if (failures) return 1;
     std::printf("astc_reuse: all passed\n");

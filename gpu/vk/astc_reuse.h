@@ -48,6 +48,15 @@ struct Hasher {
     void add(const uint8_t* p, uint64_t n) { h = xxh64(p, n, h ^ n), bytes += n; }
 };
 
+// A texture's storage goes in as pieces of this size (the last one shorter), wherever it is hashed: on the replay thread
+// through guest_bytes, or later on the hashing thread from the guest window, the same blocks give the same hash
+constexpr uint64_t kPiece = 64ull << 20;
+inline uint64_t hash_storage(const uint8_t* p, uint64_t n) {
+    Hasher h;
+    for (uint64_t at = 0; at < n; at += kPiece) h.add(p + at, n - at < kPiece ? n - at : kPiece);
+    return h.h | 1;
+}
+
 // What has to match besides the blocks for one image to stand for another: the image the decode made (its format, size,
 // levels, layers, the top levels left out, BC3 or RGBA8, resized for AMD) and the storage it was decoded from (NVN format,
 // the key's layout)
@@ -60,21 +69,32 @@ struct Shape {
                bc_resized == o.bc_resized;
     }
 };
+struct ShapeHash {
+    size_t operator()(const Shape& s) const {
+        const uint32_t v[10] = {s.format, s.width,      s.height, s.depth, s.levels, s.layers, s.skip, s.nvn_format,
+                                s.layout, (uint32_t)s.bc << 1 | (uint32_t)s.bc_resized};
+        return (size_t)xxh64((const uint8_t*)v, sizeof v, 0);
+    }
+};
 
-// The textures the game finalized whose image may serve again, by their blocks' hash. T is the cache's entry; one is in the
+// The textures the game finalized whose image may serve again, by their blocks' hash, and how many of each shape: a new
+// texture of a shape none has can take no image, and its blocks are not hashed for it. T is the cache's entry; one is in the
 // list at most once (listed and unlisted by its pointer)
 template <class T>
 class Freed {
 public:
-    void list(uint64_t hash, T* t) { by_hash.emplace(hash, t); }
-    void unlist(uint64_t hash, T* t) {
+    void list(uint64_t hash, const Shape& shape, T* t) { by_hash.emplace(hash, t), shapes[shape]++; }
+    void unlist(uint64_t hash, const Shape& shape, T* t) {
         auto [a, b] = by_hash.equal_range(hash);
         for (auto it = a; it != b; ++it)
             if (it->second == t) {
                 by_hash.erase(it);
+                auto s = shapes.find(shape);
+                if (s != shapes.end() && !--s->second) shapes.erase(s);
                 return;
             }
     }
+    bool has_shape(const Shape& shape) const { return shapes.count(shape) != 0; }
     // One listed with this hash whose shape is `shape` (shape_of(T*) gives each one's), or null
     template <class ShapeOf>
     T* find(uint64_t hash, const Shape& shape, ShapeOf shape_of) const {
@@ -87,6 +107,7 @@ public:
 
 private:
     std::unordered_multimap<uint64_t, T*> by_hash;
+    std::unordered_map<Shape, uint32_t, ShapeHash> shapes;
 };
 
 } // namespace astc_reuse

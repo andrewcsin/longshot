@@ -23,6 +23,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <exception>
 #include <list>
@@ -1635,56 +1636,174 @@ bool upload(Texture& tex, const Ranges* dirty) {
 }
 // ---- (longshot) decoded ASTC used again (astc_reuse.h): a new texture whose blocks and image are those of one the game
 // finalized takes that one's image by a GPU copy, and the old one goes at the next texture_frame ----
+// (longshot) only a texture of a shape a finalized one has is hashed at its upload, on the replay thread: no other can take an
+// image there. The rest are hashed on a thread of their own, for when the game finalizes them, and the hash kept if the CPU did
+// not write their storage meanwhile. Hashing all at upload took ~0.5 s of the replay thread over a tour, out of the upload
+// budget (more new textures left for a later frame)
 std::mutex reuse_mu;
 astc_reuse::Freed<Texture> freed;   // (reuse_mu)
 std::vector<Texture*> reuse_gone;   // (reuse_mu: the images that served one, for texture_frame)
-std::atomic<int64_t> st_reused{0}, st_reused_bytes{0}, st_reuse_retired{0}, st_reuse_hash_ns{0}, st_reuse_hash_bytes{0};
+std::atomic<int64_t> st_reused{0}, st_reused_bytes{0}, st_reuse_retired{0}, st_reuse_hash_ns{0}, st_reuse_hash_bytes{0},
+    st_reuse_later{0}, st_reuse_later_bytes{0}, st_reuse_later_kept{0}, st_reuse_later_written{0};
 astc_reuse::Shape reuse_shape(const Texture& t) {
     return {(uint32_t)t.format, t.width, t.height, t.depth, t.levels, t.layers, t.skip, (uint32_t)t.nvn_format, t.key_layout,
             t.bc, t.bc_resized};
 }
-/// (used again by its own address, or going: no longer one to copy from)
+// (the hashing thread's work: storage in the guest window, read there; a texture is only touched on the replay thread, by
+// texture_frame, if it is still the one the job was for)
+struct HashJob {
+    Texture* tex;
+    uint64_t seq;
+    const uint8_t* p;
+    uint64_t n;
+    uint32_t gen;
+    uint64_t hash;
+};
+std::mutex hash_mu;
+std::condition_variable hash_cv;
+std::deque<HashJob> hash_todo;                          // (hash_mu)
+std::vector<HashJob> hash_done;                         // (hash_mu)
+std::unordered_map<Texture*, uint64_t> hash_waiting;    // (hash_mu: a texture's job, until it comes back or the texture goes)
+uint64_t hash_seq = 0;
+void reuse_hash_queue(Texture& tex, const uint8_t* p, uint64_t n) {
+    static const bool started = [] {
+        std::thread([] {
+            helper_thread_start();
+            for (;;) {
+                HashJob j;
+                {
+                    std::unique_lock lk(hash_mu);
+                    hash_cv.wait(lk, [] { return !hash_todo.empty(); });
+                    j = hash_todo.front();
+                    hash_todo.pop_front();
+                }
+                j.hash = astc_reuse::hash_storage(j.p, j.n);
+                std::lock_guard lk(hash_mu);
+                hash_done.push_back(j);
+            }
+        }).detach();
+        return true;
+    }();
+    (void)started;
+    {
+        std::lock_guard lk(hash_mu);
+        const uint64_t seq = ++hash_seq;
+        hash_waiting[&tex] = seq;
+        hash_todo.push_back({&tex, seq, p, n, memory_generation(), 0});
+    }
+    hash_cv.notify_one();
+    tex.hash_pending = true;
+    st_reuse_later++, st_reuse_later_bytes += (int64_t)n;
+}
+/// A finalized texture of this shape's still there to take: its decoded ASTC from memory, not written by the GPU
+bool reuse_listable(const Texture& x) {
+    return x.astc && x.blocks_hash && x.uploaded && !x.gpu_written && !x.freed_listed && !x.reuse_retire;
+}
+bool texture_dirty(Texture& tex, uint32_t gen, Ranges& out);
+/// (texture_frame) the hashes that came back: kept where the storage was not written since its upload, and a texture the game
+/// finalized meanwhile listed
+void reuse_hash_frame() {
+    static std::vector<HashJob> done;
+    {
+        std::lock_guard lk(hash_mu);
+        if (hash_done.empty()) return;
+        done.swap(hash_done);
+        for (auto it = done.begin(); it != done.end();) {
+            auto w = hash_waiting.find(it->tex);
+            if (w == hash_waiting.end() || w->second != it->seq) it = done.erase(it);
+            else hash_waiting.erase(w), ++it;
+        }
+    }
+    static thread_local Ranges written;
+    for (const HashJob& j : done) {
+        Texture& t = *j.tex;
+        t.hash_pending = false;
+        const bool list = t.list_when_hashed;
+        t.list_when_hashed = false;
+        if (texture_dirty(t, j.gen, written)) {
+            st_reuse_later_written++;
+            continue;
+        }
+        t.blocks_hash = j.hash;
+        st_reuse_later_kept++;
+        if (list && reuse_listable(t)) {
+            std::lock_guard lk(reuse_mu);
+            freed.list(t.blocks_hash, reuse_shape(t), &t);
+            t.freed_listed = true;
+        }
+    }
+    done.clear();
+}
+/// (used again by its own address, uploaded again, or going: no longer one to copy from, and its hash, if one is coming, not
+/// its blocks')
 void reuse_drop(Texture& t) {
+    if (t.hash_pending) {
+        std::lock_guard lk(hash_mu);
+        hash_waiting.erase(&t);
+        t.hash_pending = t.list_when_hashed = false;
+    }
     if (!t.freed_listed && !t.reuse_retire) return;
     std::lock_guard lk(reuse_mu);
-    if (t.freed_listed) freed.unlist(t.blocks_hash, &t), t.freed_listed = false;
+    if (t.freed_listed) freed.unlist(t.blocks_hash, reuse_shape(t), &t), t.freed_listed = false;
     t.reuse_retire = false;
 }
 /// The game finalized `t`: its decoded ASTC from memory, of the same shape, listed to serve the same blocks made again elsewhere
+/// (or when its hash comes, if it is still being hashed)
 void reuse_released(const nvn_tex* t) {
     auto [a, b] = by_gpu.equal_range(t->gpu);
     for (auto it = a; it != b; ++it) {
         Texture* x = it->second;
-        if (!x->astc || !x->blocks_hash || !x->uploaded || x->gpu_written || x->freed_listed || x->reuse_retire) continue;
         if (x->d.format != t->d.format || x->d.width != t->d.width || x->d.height != t->d.height ||
             x->d.depth != t->d.depth || x->d.levels != t->d.levels || x->d.target != t->d.target)
             continue;
+        if (x->hash_pending) {
+            x->list_when_hashed = true;
+            continue;
+        }
+        if (!reuse_listable(*x)) continue;
         std::lock_guard lk(reuse_mu);
-        freed.list(x->blocks_hash, x);
+        freed.list(x->blocks_hash, reuse_shape(*x), x);
         x->freed_listed = true;
     }
 }
 /// A new decoded ASTC texture's blocks hashed (its first upload, whole), and the image of a finalized one with the same blocks
 /// and shape copied into it: true when it was. One uploaded again keeps no hash, and is not listed when finalized
 bool reuse_upload(Texture& tex, uint64_t total) {
+    const astc_reuse::Shape shape = reuse_shape(tex);
+    const bool can_take = !tex.sparse && tex.type == VK_IMAGE_TYPE_2D && tex.image;
+    if (tex.gpu < (1ull << 40)) {
+        bool now;
+        {
+            std::lock_guard lk(reuse_mu);
+            now = can_take && freed.has_shape(shape);
+        }
+        // (later only from live memory, as the upload reads it: not a storage the capture kept as it was at its submit, whose
+        // later writes came before this upload's generation. Such a one is hashed now)
+        uint64_t avail = 0;
+        const uint8_t* p = now ? nullptr : host->gpu_ptr(tex.gpu, &avail);
+        if (!now && p && avail >= total && !memory_has_shadow(tex.gpu, total)) {
+            reuse_hash_queue(tex, p, total);
+            return false;
+        }
+    }
     const auto t0 = std::chrono::steady_clock::now();
     static thread_local std::vector<uint8_t> scratch;
     astc_reuse::Hasher h;
-    for (uint64_t at = 0; at < total; at += 64ull << 20) {
-        const uint64_t n = std::min<uint64_t>(64ull << 20, total - at);
+    for (uint64_t at = 0; at < total; at += astc_reuse::kPiece) {
+        const uint64_t n = std::min<uint64_t>(astc_reuse::kPiece, total - at);
         h.add(guest_bytes(tex.gpu + at, n, scratch), n);
     }
     tex.blocks_hash = h.h | 1;
     st_reuse_hash_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
     st_reuse_hash_bytes += (int64_t)total;
-    if (tex.sparse || tex.type != VK_IMAGE_TYPE_2D || !tex.image) return false;
+    if (!can_take) return false;
     Texture* from;
     {
         std::lock_guard lk(reuse_mu);
         if (!freed.size()) return false;
-        from = freed.find(tex.blocks_hash, reuse_shape(tex), [](const Texture* t) { return reuse_shape(*t); });
+        from = freed.find(tex.blocks_hash, shape, [](const Texture* t) { return reuse_shape(*t); });
         if (!from || from == &tex || !from->image || !from->uploaded || from->gpu_written) return false;
-        freed.unlist(from->blocks_hash, from);
+        freed.unlist(from->blocks_hash, reuse_shape(*from), from);
         from->freed_listed = false, from->reuse_retire = true;
         reuse_gone.push_back(from);
     }
@@ -1849,7 +1968,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
         }
     }
     if (tex.astc) {
-        tex.blocks_hash = 0;
+        reuse_drop(tex), tex.blocks_hash = 0;
         if (!dirty && !tex.uploaded && reuse_upload(tex, total)) return up_route = UP_ASTC, true;
     }
     if (tex.astc && (up_route = UP_ASTC, upload_astc_gpu(tex, total, dirty))) return true;
@@ -5057,6 +5176,7 @@ void texture_frame(uint64_t completed) {
     frame_no++;
     drawn_writeback_frame();
     reuse_retire_frame();
+    reuse_hash_frame();
     {   // (staging arenas the GPU is done with, beyond 256 MB of them, and any over 64 MB: freed. A scene change stages
         // hundreds of MB to over a GB (the course maps, the terrain's ASTC arrays), and that host memory was kept)
         // (longshot: 128 where the driver allows 6.5 GB or less, device_policy.h staging_keep. On one with resizable BAR the arenas are VRAM: VMA puts a host-visible buffer the GPU
@@ -5522,9 +5642,12 @@ void texture_frame(uint64_t completed) {
              baked_n, (unsigned long long)(baked_b >> 10), (unsigned long long)(other_b >> 20),
              (unsigned long long)(recent_b >> 20));
         logf("vk: decoded ASTC used again: %lld textures (%lld MB) copied from ones the game finalized, not decoded; %lld of "
-             "those retired, %zu listed; %lld MB of blocks hashed in %lld ms", (long long)st_reused.load(),
+             "those retired, %zu listed; %lld MB of blocks hashed at upload in %lld ms; %lld textures (%lld MB) hashed "
+             "later, %lld kept, %lld written meanwhile", (long long)st_reused.load(),
              (long long)(st_reused_bytes.load() >> 20), (long long)st_reuse_retired.load(), freed.size(),
-             (long long)(st_reuse_hash_bytes.load() >> 20), (long long)(st_reuse_hash_ns.load() / 1000000));
+             (long long)(st_reuse_hash_bytes.load() >> 20), (long long)(st_reuse_hash_ns.load() / 1000000),
+             (long long)st_reuse_later.load(), (long long)(st_reuse_later_bytes.load() >> 20),
+             (long long)st_reuse_later_kept.load(), (long long)st_reuse_later_written.load());
         for (size_t i = 0; i < big.size() && i < 8; i++)
             logf("vk:   %llu MB: %#llx %ux%ux%u x%u levels %u NVN %#x%s%s, last used %llu presents ago",
                  (unsigned long long)(big[i]->bytes >> 20), (unsigned long long)big[i]->gpu, big[i]->width, big[i]->height,

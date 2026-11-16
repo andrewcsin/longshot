@@ -18,7 +18,12 @@ def check_source():
     src = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
     for needle in ('#include "astc_reuse.h"',
                    "if (!dirty && !tex.uploaded && reuse_upload(tex, total)) return up_route = UP_ASTC, true;",
-                   "freed.list(x->blocks_hash, x);",
+                   "freed.list(x->blocks_hash, reuse_shape(*x), x);",
+                   "now = can_take && freed.has_shape(shape);",
+                   "if (!now && p && avail >= total && !memory_has_shadow(tex.gpu, total)) {",
+                   "if (texture_dirty(t, j.gen, written)) {",
+                   "reuse_drop(tex), tex.blocks_hash = 0;",
+                   "reuse_hash_frame();",
                    "if (tex->freed_listed || tex->reuse_retire) reuse_drop(*tex);",
                    "if (tex->freed_listed || tex->reuse_retire) return false;",
                    "vkCmdCopyImage(cmd, from->image, VK_IMAGE_LAYOUT_GENERAL, tex.image, VK_IMAGE_LAYOUT_GENERAL",

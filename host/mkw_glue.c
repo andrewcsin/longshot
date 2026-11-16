@@ -14,6 +14,7 @@
 #ifndef _WIN32
 #include <dlfcn.h>
 #include <execinfo.h>
+#include <psapi.h>   /* (host/posix/psapi.h: the process's memory from /proc/self/status, for hos_process_memory) */
 #endif
 
 /* ---- the guest window ---------------------------------------------------------------------------------------
@@ -855,7 +856,15 @@ void hos_host_thread_register_self(const char *name) {   /* (hos_prof.c: names f
     wchar_t w[64];
     if (MultiByteToWideChar(CP_UTF8, 0, name, -1, w, 64)) SetThreadDescription(GetCurrentThread(), w);
 }
+/* (longshot) the process's private memory and its working set (HOS_COUNTERS: rx_backend.c host_counters), 0 when unknown.
+   Linux has no kernel32 to ask: host/posix/psapi.h reads /proc/self/status (private: the anonymous resident memory) */
 void hos_process_memory(uint64_t *private_bytes, uint64_t *working_set) {
+#ifndef _WIN32
+    PROCESS_MEMORY_COUNTERS_EX m;
+    memset(&m, 0, sizeof m);
+    m.cb = sizeof m;
+    if (!K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&m, sizeof m)) memset(&m, 0, sizeof m);
+#else
     typedef struct {
         DWORD cb, PageFaultCount;
         SIZE_T PeakWorkingSetSize, WorkingSetSize, QuotaPeakPagedPoolUsage, QuotaPagedPoolUsage,
@@ -868,6 +877,7 @@ void hos_process_memory(uint64_t *private_bytes, uint64_t *working_set) {
     memset(&m, 0, sizeof m);
     m.cb = sizeof m;
     if (!fn || !fn(GetCurrentProcess(), &m, sizeof m)) memset(&m, 0, sizeof m);
+#endif
     *private_bytes = m.PrivateUsage;
     *working_set = m.WorkingSetSize;
 }

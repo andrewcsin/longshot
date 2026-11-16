@@ -4,7 +4,8 @@ line of the memory and cache counters, the runtime's among them (MkwVkHost.host_
 counters_tick is cut out and run against stub counters through a clock: unset, it writes nothing and makes no file; set,
 its first line names the format, the build and the interval, and then one line per interval (not per present), each a
 JSON object with the runtime's members in it. host_counters is cut out and run: its members, wrapped in braces, are
-JSON. scripts/counters.py reads such a file: a table, two lines' difference, the levels that only grew (not the
+JSON. hos_process_memory (host/mkw_glue.c), the process's memory in that part, is cut out and run on this PC: above
+zero, Linux's from /proc too. scripts/counters.py reads such a file: a table, two lines' difference, the levels that only grew (not the
 counters "so far"), and refuses a file of another format. In the source: status_tick calls it, MkwVkHost has the member
 and MKWVK_API_VERSION is 25, and the runtime's table gives host_counters last. No game or GPU is needed.
 
@@ -84,6 +85,38 @@ int main(void) {
     return 0;
 }
 """
+
+
+PROCESS = r"""
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <windows.h>
+#ifndef _WIN32
+#include <psapi.h>
+#endif
+%PROCESS%
+int main(void) {
+    uint64_t priv = 0, ws = 0;
+    hos_process_memory(&priv, &ws);
+    printf("%llu %llu\n", (unsigned long long)priv, (unsigned long long)ws);
+    return 0;
+}
+"""
+
+
+def run_process_memory(cxx, tmp):
+    """hos_process_memory (host/mkw_glue.c), the private memory and working set in host_counters' line, run on this PC: both
+    above zero. On Linux it reads /proc through host/posix/psapi.h; before, it asked kernel32 there too and gave 0 and 0"""
+    src = (ROOT / "host" / "mkw_glue.c").read_text(encoding="utf-8")
+    c, exe = Path(tmp) / "process.c", Path(tmp) / "process.exe"
+    marker = "void hos_process_memory(uint64_t *private_bytes, uint64_t *working_set) {"
+    c.write_text(PROCESS.replace("%PROCESS%", function(src, marker)), encoding="utf-8")
+    posix = [] if os.name == "nt" else ["-D_GNU_SOURCE", "-I", str(ROOT / "host" / "posix")]
+    r = subprocess.run([cxx, "-x", "c", "-std=c11", *posix, str(c), "-o", str(exe)], capture_output=True, text=True)
+    assert r.returncode == 0, "hos_process_memory did not compile:\n" + r.stdout + r.stderr
+    priv, ws = map(int, subprocess.run([str(exe)], capture_output=True, text=True, check=True).stdout.split())
+    assert priv > 0 and ws > 0, ("hos_process_memory gave no memory", priv, ws)
 
 
 def run_tick(cxx, tmp):
@@ -173,6 +206,7 @@ def main():
     check_source()
     with tempfile.TemporaryDirectory(prefix="counters-") as tmp:
         run_host(a.cxx, tmp)
+        run_process_memory(a.cxx, tmp)
         path = run_tick(a.cxx, tmp)
         check_reader(path, tmp)
     print("HOS_COUNTERS: nothing unset; a line per interval, JSON, the runtime's part in it; counters.py reads it")

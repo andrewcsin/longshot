@@ -85,7 +85,7 @@ static void start(int i, uint16_t version, const char *label, int gate_off) {
         snprintf(s->build_label, sizeof s->build_label, "%s", label);
     }
     for (unsigned k = 0; k < KINDS; k++)
-        if (k == COOP_K_TEST || k == COOP_K_DIGEST || k == COOP_K_SECTION || k == COOP_K_BYE) coop_sess_on_message(s, (uint8_t)k, on_message, (void *)(uintptr_t)((unsigned)i << 8 | k));
+        if (k == COOP_K_TEST || k == COOP_K_DIGEST || k == COOP_K_SECTION || k == COOP_K_BYE || k == COOP_K_CLOCK) coop_sess_on_message(s, (uint8_t)k, on_message, (void *)(uintptr_t)((unsigned)i << 8 | k));
 }
 
 static void relay_packet(int i, uint8_t type, const void *payload, size_t n, uint32_t seq) {
@@ -639,6 +639,38 @@ static void mods_three(void) {
     room_end();
 }
 
+// The shared clock's message (kind 13, room rule 57) is version 3's (docs/coop.md, "Co-op version"): a build before it (version 2, r19) does not know the kind, so
+// a game of version 3 refuses the pair instead of telling it a clock, and neither game takes a CLOCK message of the other; two games of version 3 talk.
+static void clock_needs_its_version(void) {
+    CHECK(COOP_K_CLOCK == 13 && COOP_VERSION >= 3, "the clock's kind is %d and this build's co-op version is %d: kind 13 needs version 3", (int)COOP_K_CLOCK, (int)COOP_VERSION);
+    {
+        const uint16_t v[] = {3, 3};
+        const char *const l[] = {"r20", "r20"};
+        room(2, v, l);
+        run(3000);
+        say_all(0, COOP_K_CLOCK), say_all(1, COOP_K_CLOCK);
+        CHECK(got(1, 1, COOP_K_CLOCK) == 1 && got(0, 2, COOP_K_CLOCK) == 1, "two games of version 3 did not exchange the clock (%u, %u)", got(1, 1, COOP_K_CLOCK), got(0, 2, COOP_K_CLOCK));
+        room_end();
+    }
+    for (int maker_newer = 1; maker_newer >= 0; maker_newer--) {
+        const uint16_t v[] = {maker_newer ? 3 : 2, maker_newer ? 2 : 3};
+        const char *const l[] = {maker_newer ? "r20" : "r19", maker_newer ? "r19" : "r20"};
+        room(2, v, l);
+        run(3500);
+        const int newer = maker_newer ? 0 : 1, older = 1 - newer;
+        CoopView vn = view_of(newer), vo = view_of(older);
+        CHECK(peer(&vn, older + 1)->compat == COOP_COMPAT_OLDER && peer(&vo, newer + 1)->compat == COOP_COMPAT_NEWER, "version 3 and version 2 are not refused (%d, %d)", peer(&vn, older + 1)->compat, peer(&vo, newer + 1)->compat);
+        char want_n[96], want_o[96];
+        snprintf(want_n, sizeof want_n, "%s uses an older co-op version (r19).", names[older]);
+        snprintf(want_o, sizeof want_o, "%s uses a newer co-op version (r20).", names[newer]);
+        CHECK(!strcmp(vn.status, want_n) && !strcmp(vo.status, want_o), "the words of version 3 against version 2: '%s' | '%s'", vn.status, vo.status);
+        say_all(newer, COOP_K_CLOCK), say_all(older, COOP_K_CLOCK);
+        CHECK(got(older, newer + 1, COOP_K_CLOCK) == 0 && got(newer, older + 1, COOP_K_CLOCK) == 0, "a CLOCK message crossed between version 3 and version 2 (%u, %u)", got(older, newer + 1, COOP_K_CLOCK), got(newer, older + 1, COOP_K_CLOCK));
+        room_end();
+    }
+    puts("PASS version: the clock's kind crosses between two games of version 3 and not between version 3 and version 2");
+}
+
 int main(void) {
     same_version();
     newer_and_older(1);
@@ -656,6 +688,7 @@ int main(void) {
     mods_follow_process();
     mods_vs_version();
     mods_three();
+    clock_needs_its_version();
     if (fails) {
         fprintf(stderr, "coop_version: %d checks failed\n", fails);
         return 1;

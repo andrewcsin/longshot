@@ -116,6 +116,13 @@ def check_docs():
     labels = [r[1] for r in rows]
     if len(set(labels)) != len(labels):
         raise SystemExit("FAIL: docs/coop.md: two versions have the same label %r" % labels)
+    # the shared clock (message kind 13, room rule 57) is version 3, r20: a build that cannot read it refuses the pair instead of misreading it
+    clock = re.search(r"^\|\s*3\s*\|\s*r20\s*\|(.*)\|\s*$", section, re.M)
+    if number < 3 or len(rows) < 4 or rows[3][1] != "r20" or not clock:
+        raise SystemExit("FAIL: docs/coop.md: version 3 must be r20, the shared clock's row (got %r)" % rows)
+    for text in ("kind 13", "rule 57", "coop_clock", "version 2 (r19)", "refuse each other"):
+        if text not in clock.group(1):
+            raise SystemExit("FAIL: docs/coop.md: the row of version 3 (r20) does not say %r" % text)
     # the words, as the game says them (tests/coop_proto_test.c pins the game's side of the same strings)
     for text in ("PlayerX uses an older co-op version (r17 or earlier). Both players need the same Longshot test build: ask PlayerX to update to the newest one.",
                  "PlayerX uses a newer co-op version (r19). Both players need the same Longshot test build: update your game to the newest one."):

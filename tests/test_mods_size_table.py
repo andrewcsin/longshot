@@ -11,7 +11,10 @@ with the prompts' entries merged into it. On made-up tables, no game data:
   a file, two mods with tables (the one that sorts last is the base), a mod table that cannot be merged (served as it is, the
   game's own icons), no table of the prompts' (the mod's as it is, the icons kept), a mod with its own font (its font, the
   merged table), and, with the zstandard package, a table compressed as Clawshot writes it and one whose frame does not give
-  its size.
+  its size. The generated co-op players' files (coop-players/romfs, co-op on at start) beside a mod's table (a randomizer
+  seed's): their table's entries merged into the mod's (each file the larger, the mod's larger entries kept, then the prompts'),
+  every other generated file served whole; no merge, and the set left out, when the table cannot be merged or the mod also
+  replaces one of the other generated files; nothing indexed with co-op off.
 
 The documented, authored file-mod example in docs/dev/reference/mods.md also goes through the same Linux filesystem fixture:
 discovery, whole-path order, disabling and restart, default/HOS_MODS roots, case/slash lookup and an ExeFS folder
@@ -64,17 +67,20 @@ def restbl(hashed, named=(), name_size=160, magic=b"RESTBL"):
     return out + b"".join(n.encode().ljust(name_size, b"\0") + struct.pack("<I", s) for n, s in named)
 
 
+def table_entries(t):
+    """(name field's size, {CRC: size}, {path: size}) of a size table, read from its bytes"""
+    ns, nh, nn = struct.unpack_from("<III", t, 10)
+    hashed = dict(struct.unpack_from("<II", t, 22 + 8 * i) for i in range(nh))
+    at = 22 + 8 * nh
+    named = {t[at + (ns + 4) * i:at + (ns + 4) * i + ns].rstrip(b"\0").decode():
+             struct.unpack_from("<I", t, at + (ns + 4) * i + ns)[0] for i in range(nn)}
+    return ns, hashed, named
+
+
 def merged(a, b):
     """the table host/prompts.c should make of a mod's (a) and ours (b), from their entries: each the larger, sorted"""
-    def entries(t):
-        ns, nh, nn = struct.unpack_from("<III", t, 10)
-        hashed = dict(struct.unpack_from("<II", t, 22 + 8 * i) for i in range(nh))
-        at = 22 + 8 * nh
-        named = {t[at + (ns + 4) * i:at + (ns + 4) * i + ns].rstrip(b"\0").decode():
-                 struct.unpack_from("<I", t, at + (ns + 4) * i + ns)[0] for i in range(nn)}
-        return ns, hashed, named
-    ns, ah, an = entries(a)
-    _, bh, bn = entries(b)
+    ns, ah, an = table_entries(a)
+    _, bh, bn = table_entries(b)
     hashed = {k: max(ah.get(k, 0), bh.get(k, 0)) for k in set(ah) | set(bh)}
     named = {k: max(an.get(k, 0), bn.get(k, 0)) for k in set(an) | set(bn)}
     return restbl(sorted(hashed.items()), sorted(named.items(), key=lambda e: e[0].encode()), ns)
@@ -113,6 +119,18 @@ GAME = [(0x10, 100), (0x20, 200), (0x30, 300), (0x40, 400)], [("Collide/A", 50),
 OURS = restbl([(0x10, 100), (0x20, 200), (0x30, 900), (0x40, 400)], GAME[1])
 MOD_A = restbl([(0x10, 111), (0x20, 200), (0x30, 300), (0x40, 400)], GAME[1])
 MOD_B = restbl([(0x10, 100), (0x20, 250), (0x30, 300), (0x40, 400), (0x50, 500)], [("Collide/A", 50), ("Collide/B", 70)])
+# the generated co-op players' table (nx2/coop_players_assets.py: the game's with the entries of its files raised, and some added) and a
+# randomizer seed's (the game's entries, some grown: here 0x20 and 0x40 beyond the generated ones, 0x50 its own)
+GENERATED = restbl([(0x10, 1000), (0x20, 2000), (0x30, 300), (0x40, 400), (0x60, 777)], [("Collide/A", 50), ("Collide/B", 600)])
+SEED = restbl([(0x10, 100), (0x20, 3000), (0x30, 300), (0x40, 450), (0x50, 500)], [("Collide/A", 50), ("Collide/B", 70)])
+
+
+def generated_names():
+    """The generated files' RomFS paths: the rows of host/coop_players_assets.h, where a '*' is the version of the game's own file
+    (the size table: TABLE's; the RSDB tables: Product.111)"""
+    rows = re.findall(r'^COOP_PLAYER_ASSET\(\w+, \w+, "([^"]+)"\)$', (ROOT / "host/coop_players_assets.h").read_text(encoding="utf-8"), re.M)
+    check(len(rows) == 7, "the contract has %d rows, not 7" % len(rows))
+    return [TABLE if "ResourceSizeTable" in row else row.replace("*", "111") for row in rows]
 
 
 def merge_checks(cc, src, tmp):
@@ -335,8 +353,10 @@ int main(int argc, char **argv) {
 
     documented_example_checks(exe, tmp / "documented-example")
 
-    def case(name, mods, ours=OURS, opens=(TABLE, FONT)):
+    def case(name, mods, ours=OURS, opens=(TABLE, FONT), generated=None, coop=False):
         """a game folder with the prompts (the faces' font, ours as their table unless None) and mods {folder: {path: bytes}};
+        generated: the generated co-op players' table (a frame) when the game folder has their files too (coop-players/romfs, and
+        their names in the RomFS, the loader's sources), coop: HOS_COOP=1 (co-op on at start: the loader indexes them);
         the fixture opens each of opens: {path: what was served}, the merged table's content if served, the log"""
         top = tmp / name
         game = top / "game"
@@ -347,12 +367,23 @@ int main(int argc, char **argv) {
         (game / "prompts/External.bfotf").write_bytes(struct.pack("<I", 0x18029A7F) + bytes(28))   # (every face's: one font)
         if ours is not None:
             (game / "prompts/rsizetable.zs").write_bytes(frame(ours))
+        if generated is not None:
+            for rel in generated_names():
+                if rel != TABLE:
+                    (game / "romfs" / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (game / "romfs" / rel).write_bytes(b"the game's " + rel.encode())
+                (game / "coop-players/romfs" / rel).parent.mkdir(parents=True, exist_ok=True)
+                (game / "coop-players/romfs" / rel).write_bytes(generated if rel == TABLE else b"generated " + rel.encode())
         (top / "mods").mkdir()
         for folder, files in mods.items():
             for rel, data in files.items():
                 (top / "mods" / folder / "romfs" / rel).parent.mkdir(parents=True, exist_ok=True)
                 (top / "mods" / folder / "romfs" / rel).write_bytes(data)
         env = dict(os.environ, TEST_GAME_EXE=str(game / "longshot"), HOS_MODS=str(top / "mods"), TEST_ROMFS=str(game / "romfs"))
+        for key in ("HOS_COOP", "HOS_COOP_PLAYERS", "HOS_COOP_PLAYERS_ANIM"):
+            env.pop(key, None)
+        if coop:
+            env["HOS_COOP"] = "1"
         out = subprocess.run([str(exe), *opens], env=env, check=True, capture_output=True, text=True, timeout=60).stdout
         served = {}
         for line in out.splitlines():
@@ -361,7 +392,7 @@ int main(int argc, char **argv) {
                 what = what.replace("\\", "/")
                 served[rel] = what if what == "(the game's)" else os.path.relpath(what, top).replace("\\", "/")
         table = served.get(TABLE, "")
-        content = unframe((top / table).read_bytes()) if table == "game/cache/prompts/rsizetable.mod.zs" else None
+        content = unframe((top / table).read_bytes()) if table in ("game/cache/prompts/rsizetable.mod.zs", "game/cache/prompts/rsizetable.coop.zs") else None
         return served, content, out
 
     mod_file = "mods/%s/romfs/" + TABLE
@@ -406,6 +437,73 @@ int main(int argc, char **argv) {
     served, content, log = case("own-font", {"seed": {TABLE: frame(MOD_B), FONT: b"a mod's own font"}})
     check(served == {TABLE: "game/cache/prompts/rsizetable.mod.zs", FONT: mod_file.replace(TABLE, FONT) % "seed"}
           and content == merged(MOD_B, OURS), "a mod with its own font: %s" % served)
+    # The generated co-op players' files (coop-players/romfs, host/coop_players_assets.h), co-op on at start, beside a mod's size table.
+    # The generated ActorInfo and GameActorInfo are larger than the game's and the game drops a file larger than its entry in the table
+    # (the real abort at start with a randomizer seed): the generated entries are merged into the mod's table, as the prompts' are
+    gen_names = generated_names()
+    gen_others = [g for g in gen_names if g != TABLE]
+    seed_and_generated = merged(SEED, GENERATED)
+    gen_ns, gen_hashed, gen_named = table_entries(GENERATED)
+    merge_line = "coop: players: the generated files' sizes merged into the mod's resource size table (%d entries raised or added)"
+
+    def coop_case(name, mods, opens=None, **kw):
+        return case(name, mods, generated=frame(GENERATED), coop=True, opens=opens or (TABLE, FONT, *gen_others), **kw)
+
+    def served_whole(served, what):
+        wrong = {g: served.get(g) for g in gen_others if served.get(g) != "game/coop-players/romfs/" + g}
+        check(not wrong, "%s: the generated files are not all served whole from their folder: %s" % (what, wrong))
+
+    def left_out(served, what, kept=()):
+        wrong = {g: served.get(g) for g in gen_others if g not in kept and served.get(g) != "(the game's)"}
+        check(not wrong, "%s: generated files are served beside the mod's table: %s" % (what, wrong))
+
+    # no mod: the generated table is served, with the prompts' entry merged into it (unchanged)
+    served, content, log = coop_case("coop-none", {})
+    check(served[TABLE] == "game/cache/prompts/rsizetable.mod.zs" and content == merged(GENERATED, OURS), "co-op, no mod: %s" % served)
+    served_whole(served, "co-op, no mod")
+    check("locally built animation assets loaded" in log and "generated files' sizes merged" not in log, "co-op, no mod: its log:\n" + log)
+    # a seed: its table with the generated entries merged in (each file the larger of the two), then the prompts' entry; in either
+    # order of opening; every other generated file served whole, nothing left out, one line saying what was merged
+    for i, opens in enumerate(((TABLE, FONT, *gen_others), (FONT, *gen_others, TABLE))):
+        served, content, log = coop_case("coop-seed-%d" % i, {"seed": {TABLE: frame(SEED)}}, opens=opens)
+        check(served[TABLE] == "game/cache/prompts/rsizetable.mod.zs" and served[FONT] == "game/cache/prompts/External.bfotf.zs",
+              "co-op, a seed: %s\n%s" % (served, log))
+        served_whole(served, "co-op, a seed")
+        check(content == merged(seed_and_generated, OURS), "co-op, a seed: the table is not the seed's with the generated and the prompts' entries")
+        _, hashed, named = table_entries(content)
+        check(all(hashed.get(k, 0) >= v for k, v in gen_hashed.items()) and all(named.get(k, 0) >= v for k, v in gen_named.items()),
+              "co-op, a seed: an entry of the generated table is not in the merged one")
+        check((hashed[0x10], hashed[0x60], named["Collide/B"]) == (1000, 777, 600), "co-op, a seed: the generated entries did not go in")
+        check((hashed[0x20], hashed[0x40], hashed[0x50]) == (3000, 450, 500), "co-op, a seed: the seed's own larger entries were lowered")
+        check(log.count(merge_line % 3) == 1, "co-op, a seed: the merge line:\n" + log)   # (0x10, 0x60 and Collide/B went in)
+        check("1 entries raised or added" in log and "left out" not in log and "animation assets disabled" not in log, "co-op, a seed: its log:\n" + log)
+    # no prompts' table: the seed's with the generated entries merged in is what is served
+    served, content, log = coop_case("coop-seed-no-ours", {"seed": {TABLE: frame(SEED)}}, ours=None)
+    check(served[TABLE] == "game/cache/prompts/rsizetable.coop.zs" and served[FONT] == "game/cache/prompts/External.bfotf.zs"
+          and content == seed_and_generated, "co-op, a seed, no table of the prompts': %s" % served)
+    served_whole(served, "co-op, a seed, no table of the prompts'")
+    # two mods with tables: the one that sorts last is the base, as for the prompts
+    served, content, log = coop_case("coop-two", {"01-a": {TABLE: frame(MOD_A)}, "02-b": {TABLE: frame(SEED)}})
+    check(served[TABLE] == "game/cache/prompts/rsizetable.mod.zs" and content == merged(seed_and_generated, OURS), "co-op, two mods: %s" % served)
+    served_whole(served, "co-op, two mods")
+    # a table that cannot be merged: whole or nothing: the mod's as it is, no generated file served, the reason in the log
+    served, content, log = coop_case("coop-bad", {"bad": {TABLE: frame(b"NOT A TABLE" * 4)}})
+    check(served[TABLE] == mod_file % "bad", "co-op, a table that cannot be merged: %s" % served)
+    left_out(served, "co-op, a table that cannot be merged")
+    check("coop: players: animation assets disabled: a mod replaces " + TABLE.lower() in log
+          and "the generated sizes cannot be merged into it: not a resource size table as the game's" in log
+          and "the generated files are left out (6 of them)" in log, "co-op, a table that cannot be merged: its log:\n" + log)
+    # a mod that also replaces one of the other generated files: nothing is merged, the set is left out (its own file is the mod's)
+    actor = next(g for g in gen_others if g.startswith("RSDB/ActorInfo"))
+    served, content, log = coop_case("coop-seed-actor-info", {"seed": {TABLE: frame(SEED), actor: b"a mod's own ActorInfo"}})
+    check(served[actor] == "mods/seed/romfs/" + actor and served[TABLE] == "game/cache/prompts/rsizetable.mod.zs" and content == merged(SEED, OURS),
+          "co-op, a seed that has its own ActorInfo: %s" % served)
+    left_out(served, "co-op, a seed that has its own ActorInfo", kept=(actor,))
+    check("generated files' sizes merged" not in log and "the generated files are left out (5 of them)" in log, "co-op, own ActorInfo: its log:\n" + log)
+    # co-op off at start: nothing is indexed, nothing merged, the seed's table is the prompts' as before
+    served, content, log = case("coop-off", {"seed": {TABLE: frame(SEED)}}, generated=frame(GENERATED), opens=(TABLE, FONT, *gen_others))
+    check(content == merged(SEED, OURS) and "coop: players" not in log, "co-op off: %s\n%s" % (served, log))
+    left_out(served, "co-op off")
     # the texts' PC wording (host/texts.c): the build's file for a language it reworded and the game's own for one it did not;
     # a mod's own text file before ours; HOS_TEXTS=0
     text, other = "Mals/USen.Product.110.sarc.zs", "Mals/JPja.Product.110.sarc.zs"
@@ -438,7 +536,7 @@ int main(int argc, char **argv) {
     check(served == {text: "mods/seed/romfs/" + text, other: "(the game's)"}, "a mod's own texts: %s\n%s" % (served, log))
     served, log = texts_case("texts-off", off=True)
     check(served == {text: "(the game's)", other: "(the game's)"} and "HOS_TEXTS=0" in log, "HOS_TEXTS=0: %s\n%s" % (served, log))
-    n = 13
+    n = 13 + 8
     if zstandard:   # (Clawshot writes its table at level 19, with the frame's size: zstandard's default)
         served, content, log = case("level19", {"seed": {TABLE: zstandard.ZstdCompressor(level=19).compress(MOD_B)}})
         check(content == merged(MOD_B, OURS), "a compressed mod table: %s" % served)
@@ -446,9 +544,18 @@ int main(int argc, char **argv) {
         served, _, log = case("sizeless", {"seed": {TABLE: sizeless}})
         check(served == {TABLE: mod_file % "seed", FONT: "(the game's)"} and "not a zstd frame that gives its size" in log,
               "a frame without its size: %s" % served)
-        n += 2
+        served, content, log = coop_case("coop-level19", {"seed": {TABLE: zstandard.ZstdCompressor(level=19).compress(SEED)}})
+        check(content == merged(seed_and_generated, OURS), "co-op, a compressed seed table: %s" % served)
+        served_whole(served, "co-op, a compressed seed table")
+        served, _, log = coop_case("coop-sizeless", {"seed": {TABLE: zstandard.ZstdCompressor(level=3, write_content_size=False).compress(SEED)}})
+        check(served[TABLE] == mod_file % "seed" and "the generated sizes cannot be merged into it: not a zstd frame that gives its size" in log,
+              "co-op, a frame without its size: %s\n%s" % (served, log))
+        left_out(served, "co-op, a frame without its size")
+        n += 4
     print("ok: %d cases served as they should: no mod, a mod with a table, two table versions in both open orders, "
-          "one that grows a file without, two mods, a table that cannot be merged, no table of ours, a mod's own font, the texts' PC wording (ours, a mod's, off)%s"
+          "one that grows a file without, two mods, a table that cannot be merged, no table of ours, a mod's own font, the texts' PC wording (ours, a mod's, off), "
+          "and the generated co-op players' files beside a seed (no mod, a seed in both open orders, no table of the prompts', two mods, a table that cannot be merged, "
+          "a seed with its own ActorInfo, co-op off)%s"
           % (n, ", compressed and size-less frames" if zstandard else " (no zstandard: compressed frames not tried)"))
 
 

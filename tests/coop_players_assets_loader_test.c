@@ -34,6 +34,22 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) {  
     return 0;
 }
 
+/* prompts.c's merge of a mod's resource size table with the generated one's entries (mods.c asks it when a mod replaces only the table).
+   Its own work (zstd frames, the tables' entries) is tested over real folders in test_mods_size_table.py; here only what mods.c does with
+   the answer: TEST_MERGE is "ok" (the merged table is at TEST_MERGED_OUT, 8 entries went in) or the sentence it cannot give; nothing
+   in the environment: it cannot. Every call is printed, with the two tables it was given. */
+int hos_prompts_merge_sizes(const char *mod, const char *ours, char *out, size_t cap, int *raised, char *why, size_t why_cap) {
+    const char *mode = getenv("TEST_MERGE");
+    printf("MERGE\t%s\t%s\n", mod, ours);
+    if (mode && !strcmp(mode, "ok")) {
+        snprintf(out, cap, "%s", getenv("TEST_MERGED_OUT"));
+        *raised = 8;
+        return 1;
+    }
+    snprintf(why, why_cap, "%s", mode ? mode : "this fixture has no merge");
+    return 0;
+}
+
 void hos_mods_init(const char *image_path);
 int hos_coop_players_assets(void);
 int hos_mods_file(const char *rel, char *out, size_t cap);

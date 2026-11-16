@@ -31,6 +31,7 @@ spec.loader.exec_module(a)
 MODS_SOURCE = Path(os.environ.get('LONGSHOT_COOP_MODS_SOURCE', ROOT / 'host/mods.c'))
 MODS_REVISION = None
 CC = os.environ.get('CC') or shutil.which('gcc') or shutil.which('clang') or 'gcc'
+MERGED_TABLE = 'cache/prompts/rsizetable.coop.zs'   # (inside the game folder: where prompts.c's merge writes the generated sizes' merge)
 
 
 def block(text, marker):
@@ -130,12 +131,19 @@ def required_output_names(romfs, contract=ROOT / 'host/coop_players_assets.h'):
     return names
 
 
-def run_loader(exe, game, romfs, names=(), *, players='1', animation=None, ini=0, mods=None, coop=None, coop_ini=None, dirs=()):
+def run_loader(exe, game, romfs, names=(), *, players='1', animation=None, ini=0, mods=None, coop=None, coop_ini=None, dirs=(),
+               merge=None):
     """ini: the options file's coop_players (0 or 1), or None for a file with no such line (the default decides). coop and
     coop_ini: HOS_COOP in the environment and the file's coop line, None for neither (co-op off). dirs: RomFS folders whose mod
-    entries are listed too, as the game's directory listing gets them (read them back with listing(log))."""
+    entries are listed too, as the game's directory listing gets them (read them back with listing(log)). merge: what the
+    fixture's stand-in for prompts.c's size table merge answers: 'ok' (the merged table is game/MERGED_TABLE), or the sentence it
+    cannot give; None: it cannot (read the calls back with merges(log))."""
     env = os.environ.copy()
-    env.update(TEST_GAME_EXE=str(game / 'longshot.exe'), TEST_ROMFS=str(romfs), HOS_MODS=str(mods if mods is not None else game / 'mods'))
+    env.update(TEST_GAME_EXE=str(game / 'longshot.exe'), TEST_ROMFS=str(romfs), HOS_MODS=str(mods if mods is not None else game / 'mods'),
+               TEST_MERGED_OUT=str(game / MERGED_TABLE))
+    env.pop('TEST_MERGE', None)
+    if merge is not None:
+        env['TEST_MERGE'] = merge
     env.pop('TEST_PLAYERS_OPTION', None)
     env.pop('TEST_COOP_OPTION', None)
     if ini is not None:
@@ -169,6 +177,11 @@ def listing(log):
             _, folder, entry, is_dir = line.split('\t')
             found.setdefault(folder, []).append((entry, bool(int(is_dir))))
     return found
+
+
+def merges(log):
+    """[(the mod's table, the generated table)] of every call the loader made to the fixture's size table merge, in order"""
+    return [tuple(Path(p.replace('\\', '/')) for p in line.split('\t')[1:]) for line in log.splitlines() if line.startswith('MERGE\t')]
 
 
 def check_existing_assets(exe, folder, romfs, empty_mods):
@@ -644,7 +657,8 @@ class Loader(unittest.TestCase):
 
     def test_a_seed_shaped_mod_keeps_its_own_files_and_no_generated_table_mixes_in(self):
         """A randomizer seed (Clawshot's) replaces the resource size table, some RSDB tables and map files, and none of the generated
-        files but the size table. Its files stay; no generated table is served beside its size table (the real abort)."""
+        files but the size table. Its files stay; where the generated sizes cannot be merged into its table (the fixture's merge
+        refuses here), no generated table is served beside it (the real abort)."""
         size = next(n for n in self.required if n.startswith('System/Resource/'))
         kept = {}
         for name, blob in ((size, b'a size table'), ('RSDB/EventSetting.Product.999.rstbl.byml.zs', b'events'),
@@ -653,6 +667,118 @@ class Loader(unittest.TestCase):
             kept[name].parent.mkdir(parents=True, exist_ok=True)
             kept[name].write_bytes(blob)
         self.assert_set_left_out(kept, extra=set(kept) - self.required)
+
+    def size_name(self):
+        return next(n for n in sorted(self.required) if n.startswith('System/Resource/'))
+
+    def write_mod(self, mod, name, blob):
+        path = self.game / 'mods' / mod / 'romfs' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(blob)
+        return path
+
+    def assert_set_served_with_merged_table(self, files, log, size, extra=()):
+        """The game is given the merge for the size table and every other generated file from the generated folder, whole, listed
+        as for a set with no conflict; the log says once what was merged and that nothing was left out."""
+        self.assertEqual(files[size], self.game / MERGED_TABLE, log)
+        for name in sorted(self.required - {size}):
+            self.assertEqual(files[name], self.assets / name, name + '\n' + log)
+        listed = {(folder, entry) for folder, entries in listing(log).items() for entry, _ in entries}
+        self.assertEqual({(Path(n).parent.as_posix(), Path(n).name) for n in self.required - {size}} - listed, set(), log)
+        self.assertEqual(log.count("coop: players: the generated files' sizes merged into the mod's resource size table "
+                                   "(8 entries raised or added)"), 1, log)
+        self.assertNotIn('left out', log)
+        self.assertNotIn('animation assets disabled', log)
+
+    def test_a_mod_replacing_only_the_size_table_gets_the_generated_sizes_merged_in_and_the_set_is_served(self):
+        """The generated ActorInfo and GameActorInfo are larger than the game's, and the game drops a file larger than its entry in
+        the resource size table. A randomizer seed's table has the game's entries, so the generated entries are merged into it
+        (each file the larger of the two, as the button prompts' are) and the whole set is served: the other players animate."""
+        size = self.size_name()
+        table = self.write_mod('seed', size, b'a size table')
+        ready, files, log = run_loader(self.exe, self.game, self.romfs, self.required, dirs=self.folders(), merge='ok')
+        self.assertEqual(ready, 1, log)
+        self.assertEqual(merges(log), [(table, self.assets / size)], log)   # asked once: the mod's table, ours the generated one
+        self.assert_set_served_with_merged_table(files, log, size)
+
+    def test_a_seed_shaped_mod_keeps_its_own_files_and_the_whole_set_is_served_beside_the_merged_table(self):
+        size = self.size_name()
+        kept = {name: self.write_mod('seed', name, blob) for name, blob in (
+            (size, b'a size table'), ('RSDB/EventSetting.Product.999.rstbl.byml.zs', b'events'), ('Banc/Town/Town_Static.bcett.byml.zs', b'map'))}
+        names = self.required | set(kept)
+        ready, files, log = run_loader(self.exe, self.game, self.romfs, names, dirs=self.folders(), merge='ok')
+        self.assertEqual(ready, 1, log)
+        self.assertEqual(merges(log), [(kept[size], self.assets / size)], log)
+        for name, path in kept.items():
+            if name != size:
+                self.assertEqual(files[name], path, name)
+        self.assert_set_served_with_merged_table(files, log, size)
+
+    def test_the_merge_is_made_for_the_size_table_of_the_mod_that_wins(self):
+        size = self.size_name()
+        self.write_mod('01-first', size, b'the first size table')
+        second = self.write_mod('02-second', size, b'the second size table')
+        ready, files, log = run_loader(self.exe, self.game, self.romfs, self.required, dirs=self.folders(), merge='ok')
+        self.assertEqual(ready, 1, log)
+        self.assertEqual(merges(log), [(second, self.assets / size)], log)
+        self.assert_set_served_with_merged_table(files, log, size)
+
+    def test_no_merge_is_made_unless_a_mod_replaces_the_size_table(self):
+        for mods in ((), ('Pack/Actor/Unrelated.pack.zs',)):
+            with self.subTest(mods=mods):
+                for name in mods:
+                    self.write_mod('other', name, b'authored unrelated mod')
+                ready, files, log = run_loader(self.exe, self.game, self.romfs, self.required, dirs=self.folders(), merge='ok')
+                self.assertEqual(ready, 1, log)
+                self.assertEqual(merges(log), [], log)
+                self.assertNotIn("sizes merged", log)
+                for name in self.required:
+                    self.assertEqual(files[name], self.assets / name, name)
+
+    def test_a_mod_replacing_the_size_table_and_another_generated_file_is_not_merged(self):
+        size = self.size_name()
+        for other in sorted(self.required - {size}):
+            for table_mod, other_mod in (('1-table', '2-file'), ('2-table', '1-file')):   # (the table taken first, and taken last)
+                with self.subTest(also=other, mods=(table_mod, other_mod)):
+                    table = self.write_mod(table_mod, size, b'a size table')
+                    replaced = self.write_mod(other_mod, other, b'authored user replacement')
+                    try:
+                        log = self.assert_set_left_out({size: table, other: replaced}, merge='ok')
+                        self.assertEqual(merges(log), [], log)   # (a mod's own file of the set: nothing to merge for)
+                        self.assertIn('animation assets disabled: a mod replaces ' + other.lower(), log)
+                    finally:
+                        table.unlink()
+                        replaced.unlink()
+
+    def test_a_merge_that_cannot_be_made_leaves_the_set_out_and_says_why(self):
+        size = self.size_name()
+        table = self.write_mod('seed', size, b'not a size table')
+        reason = "not a resource size table as the game's"
+        log = self.assert_set_left_out({size: table}, merge=reason)
+        self.assertEqual(merges(log), [(table, self.assets / size)], log)
+        self.assertIn('animation assets disabled: a mod replaces ' + size.lower(), log)
+        self.assertIn('the generated sizes cannot be merged into it: ' + reason, log)
+        self.assertNotIn("sizes merged", log)
+
+    def test_an_incomplete_set_asks_for_no_merge(self):
+        size = self.size_name()
+        table = self.write_mod('seed', size, b'a size table')
+        missing = self.assets / next(n for n in sorted(self.required - {size}) if n.startswith('Pack/'))
+        blob = missing.read_bytes()
+        missing.unlink()
+        try:
+            log = self.assert_set_left_out({size: table}, merge='ok')
+            self.assertEqual(merges(log), [], log)
+            self.assertIn('missing or incomplete', log)
+        finally:
+            missing.write_bytes(blob)
+
+    def test_a_display_that_is_off_indexes_nothing_and_merges_nothing(self):
+        self.write_mod('seed', self.size_name(), b'a size table')
+        ready, files, log = run_loader(self.exe, self.game, self.romfs, self.required, players='0', merge='ok')
+        self.assertEqual(ready, 0, log)
+        self.assertEqual(merges(log), [], log)
+        self.assertNotIn('coop: players', log)
 
     def test_an_incomplete_set_is_served_by_none_of_its_files(self):
         for name in sorted(self.required):

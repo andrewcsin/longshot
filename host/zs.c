@@ -1,7 +1,8 @@
 /* (hookshot) The game's .zs files, for the runtime's own reads: a zstd frame, made with one of the game's dictionaries or
    with none. The dictionaries are the members of Pack/ZsDic.pack.zs (a SARC archive in a zstd frame of its own, made
    without one), read from the RomFS once, the first time a frame asks for one (its dictionary id). host/mods.c reads the
-   resource size tables with it (the game's and the mods'); nothing else does, so a game without mods never loads them.
+   resource size tables with it (the game's and the mods'), the packs mods serve and the archives several mods have
+   (merge_archives); nothing else does, so a game without mods never loads them.
    zstd's decoder is third_party/zstd (BSD), built into the executable (nx2/build.py) as into the Vulkan back end.
    hos_zs_write writes a frame of raw blocks, as host/prompts.c does: the game's decoder takes a frame made without its
    dictionary. */
@@ -87,14 +88,48 @@ static void read_dicts(void) {
     hos_log("zs: %d dictionaries", ndicts);
 }
 
-uint8_t *hos_zs_decode(const uint8_t *z, size_t zn, size_t *n, size_t limit) {
-    const unsigned id = ZSTD_getDictID_fromFrame(z, zn);
-    if (!id) return decode(z, zn, n, limit, NULL);
+/* the game's dictionary a frame names by its id, NULL when the game has none of that id */
+static const ZSTD_DDict *dict_of(unsigned id) {
     static volatile LONG once;
     if (InterlockedCompareExchange(&once, 1, 0) == 0) read_dicts();
     for (int i = 0; i < ndicts; i++)
-        if (dicts[i].id == id) return decode(z, zn, n, limit, dicts[i].dict);
+        if (dicts[i].id == id) return dicts[i].dict;
     return NULL;
+}
+
+uint8_t *hos_zs_decode(const uint8_t *z, size_t zn, size_t *n, size_t limit) {
+    const unsigned id = ZSTD_getDictID_fromFrame(z, zn);
+    if (!id) return decode(z, zn, n, limit, NULL);
+    const ZSTD_DDict *dict = dict_of(id);
+    return dict ? decode(z, zn, n, limit, dict) : NULL;
+}
+
+/* the first bytes a .zs file decompresses to, at most want of them into out: how many. For telling what a file is (an
+   archive: "SARC") without decompressing all of it: its first 256 KB are read, which hold the frame's first block (a block is
+   128 KB at most) */
+size_t hos_zs_head(const char *path, uint8_t *out, size_t want) {
+    enum { HEAD = 256 << 10 };
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    uint8_t *z = (uint8_t *)malloc(HEAD);
+    const size_t zn = z ? fread(z, 1, HEAD, f) : 0;
+    fclose(f);
+    const unsigned id = zn ? ZSTD_getDictID_fromFrame(z, zn) : 0;
+    const ZSTD_DDict *dict = id ? dict_of(id) : NULL;
+    ZSTD_DCtx *ctx = zn && (!id || dict) ? ZSTD_createDCtx() : NULL;
+    size_t got = 0;
+    if (ctx && (!dict || !ZSTD_isError(ZSTD_DCtx_refDDict(ctx, dict)))) {
+        ZSTD_inBuffer in = {z, zn, 0};
+        ZSTD_outBuffer o = {out, want, 0};
+        while (o.pos < want && in.pos < in.size) {
+            const size_t r = ZSTD_decompressStream(ctx, &o, &in);
+            if (ZSTD_isError(r) || !r) break;   /* (not a frame; the frame's end) */
+        }
+        got = o.pos;
+    }
+    if (ctx) ZSTD_freeDCtx(ctx);
+    free(z);
+    return got;
 }
 
 uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit) {

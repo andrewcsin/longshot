@@ -14,8 +14,9 @@ waits at a loading screen for ever. On made-up archives and tables, no game data
 - host/mods.c as it is (Windows' own file calls on Windows, host/posix's on Linux), over a game folder whose packs are
   compressed with a dictionary of Pack/ZsDic.pack.zs as the game's are (made up and trained here; needs the zstandard
   package, else that half is skipped): the merged table served for the game's has the grown members' entries, two mods
-  growing one pack take the served (lower) mod's members, a pack that cannot be read is named in the log, and the log line
-  counts the members and packs.
+  growing one pack are served one pack of both copies (host/mods.c merge_archives, tests/test_mods_archives.py) and its
+  members' entries are raised: the lower mod's member where both grew it, the other mod's where only that one did; a pack
+  that cannot be read is named in the log, and the log line counts the members and packs.
 
 python -I -B tests/test_mods_packs.py [--cc gcc]
 """
@@ -336,7 +337,7 @@ def mods_checks(cc, tmp, zstandard):
                                          D + "Plain.bgyml": 5600, D + "Bad.bgyml": 5700, PACK[:-3]: 40000, PLAIN_PACK[:-3]: 20000,
                                          BAD_PACK[:-3]: 20000})))
     m = game / "mods"
-    # 01 grows Grown and Two; 02 (lower: served) grows Grown more and leaves Two; 03 grows a member of a pack compressed
+    # 01 grows Grown and Two; 02 (lower) grows Grown more and leaves Two: one pack of both is served; 03 grows a member of a pack compressed
     # without a dictionary; 04 ships a pack whose frame names a dictionary the game does not have
     put(m / "01-first" / "romfs" / PACK, packer.compress(sarc(dict(orig, **{D + "Grown.bgyml": text(400),
                                                                           D + "Two.bgyml": text(900)}))))
@@ -353,19 +354,19 @@ def mods_checks(cc, tmp, zstandard):
     check("modcache" in served.replace("\\", "/"), "the merged table is not served:\n" + out)
     t = table_entries(unframe(Path(served).read_bytes()))
     e = lambda k: t.get(zlib.crc32(k.encode()), 0)   # noqa: E731
-    check(e(D + "Grown.bgyml") == grow(5352, 152, 600), "Grown, from the served (lower) mod's pack: %d" % e(D + "Grown.bgyml"))
-    check(e(D + "Two.bgyml") == 5500, "Two, grown only in the mod whose pack is not served: %d" % e(D + "Two.bgyml"))
+    check(e(D + "Grown.bgyml") == grow(5352, 152, 600), "Grown, the lower mod's where both grew it: %d" % e(D + "Grown.bgyml"))
+    check(e(D + "Two.bgyml") == grow(5500, 100, 900), "Two, grown only in the mod above: served too, so raised: %d" % e(D + "Two.bgyml"))
     check(e(D + "Same.bgyml") == 5400, "Same: %d" % e(D + "Same.bgyml"))
     check(e(D + "Plain.bgyml") == grow(5600, 100, 250), "a pack without a dictionary: %d" % e(D + "Plain.bgyml"))
     check(e(D + "Bad.bgyml") == 5700, "the pack that cannot be read: %d" % e(D + "Bad.bgyml"))
     check("mods: %s (04-bad) cannot be read as a pack (the mod's copy cannot be decompressed): its members keep the game's "
           "entries" % BAD_PACK in out,
           "the unreadable pack is not named:\n" + out)
-    check("2 for the members of 2 packs, served from modcache" in out and " of which packs " in out,
+    check("3 for the members of 2 packs, served from modcache" in out and " of which packs " in out,
           "the log line's count and its parts of the time:\n" + out)
-    check("mods: resource size table: %s in %s (02-second): entry 5352 -> %d" % (D + "Grown.bgyml", PACK, grow(5352, 152, 600))
+    check("mods: resource size table: %s in %s (merged): entry 5352 -> %d" % (D + "Grown.bgyml", PACK, grow(5352, 152, 600))
           in out, "the member's log line:\n" + out)
-    print("ok: host/mods.c: members of dictionary-compressed and plain packs raised from the served mod's pack, an "
+    print("ok: host/mods.c: members of dictionary-compressed and plain packs raised from the pack that is served, an "
           "unreadable pack named, the log's count")
 
 

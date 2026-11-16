@@ -224,6 +224,19 @@ inline float importance(const Emitter& e, const float eye[3]) {
     const float v = peak(e) * w / (d2 + w) * win * win;
     return std::isfinite(v) ? v : 0.0f;
 }
+/// The light's range for its colour: where the unwindowed fall-off (a flat pane's E = L A / (d^2 + A), else a sphere's C R^2 / d^2) has dropped to cutoff
+inline float range_of(const Emitter& e, const Tuning& t) {
+    const float p = peak(e);
+    const float reach = e.kind == kPane && e.flat ? std::sqrt(std::max(p * e.area / t.cutoff - e.area, 0.0f)) : e.radius * std::sqrt(p / t.cutoff);
+    return std::clamp(reach, 2.0f * e.radius, std::max(t.range_max, 2.0f * e.radius));
+}
+/// The live gain (the Ray tracing: lantern light row, rt_emitter_gain.h) on a light as the passes get it: its colour times `gain`, its range made again for that colour.
+/// The held light keeps the colour it was made with (at gain 1); 1 changes nothing
+inline void apply_gain(Emitter& e, float gain, const Tuning& t) {
+    if (gain == 1.0f) return;
+    for (float& c : e.colour) c *= gain;
+    e.range = range_of(e, t);
+}
 /// What becomes of a held light when the passes' list is made
 enum class Fate : uint8_t { kGiven, kLeftOut, kLamp, kMerged };
 inline const char* fate_name(Fate f) { return f == Fate::kGiven ? "yes" : f == Fate::kLeftOut ? "no (left out: no slot)" : f == Fate::kLamp ? "no (a game lamp is there)" : "no (merged)"; }
@@ -448,10 +461,11 @@ public:
     /// so that the pick does not change between equal frames), then the ones left out, then the ones with a game lamp (`lamps`: a bulb or a glass near one) and the
     /// merged ones. A bulb inside a glass's bounds stands for its lantern: the glass is merged into it and the bulb's ray stops outside the glass; two glasses
     /// of one place are one (the stronger stands)
-    Rank rank(const float eye[3], uint32_t slots, const std::vector<rt_lights::Lamp>& lamps, std::vector<Row>& rows) const {
+    Rank rank(const float eye[3], uint32_t slots, const std::vector<rt_lights::Lamp>& lamps, std::vector<Row>& rows, float gain = 1.0f, const Tuning& tuning = Tuning{}) const {
         rows.clear();
         rows.reserve(by_key_.size());
         for (const auto& kv : by_key_) rows.push_back({kv.second, 0.0f, Fate::kLeftOut});
+        for (Row& row : rows) apply_gain(row.e, gain, tuning);   // (before the ranking: a light's importance is for the colour and range it is given with)
         std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.e.key < b.e.key; });
         merge_glass(rows);
         Rank r;

@@ -140,7 +140,7 @@ def main():
     # 5b. the lights can be inspected: the full list, the programs' table, the marks; the glass and its stop
     report = (VK / "rt_emitters_report.h").read_text(encoding="utf-8")
     pick = function(part, "void pick(")
-    need("S.list.rank(eye, slots, lamps, rows)" in pick and "rt_emitters::format_list_head(" in pick and "rt_emitters::format_light(i++, r)" in pick and "list_due(list_every().load(), frame)" in pick and
+    need("S.list.rank(eye, slots, lamps, rows, gain_of(opts.rt_emitter_gain), tuning())" in pick and "rt_emitters::format_list_head(" in pick and "rt_emitters::format_light(i++, r)" in pick and "list_due(list_every().load(), frame)" in pick and
          'getenv("RX_VK_RT_EMITTER_LIST")' in part and "void set_list_every(" in part, "emitters: the full list is not told from the pick's ranking, every n-th frame")
     need("rt_emitters::format_program(row)" in part and "S.table.add(" in part and "S.last_rank" in part, "emitters: the status line's table of programs or the passes' list line is gone")
     need('"vk: rt emitters: list frame' in report and '"vk: rt emitters: light %u kind=%s' in report and '"vk: rt emitters: program %016llx' in report, "emitters: the report's lines changed")

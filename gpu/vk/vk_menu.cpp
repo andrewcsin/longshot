@@ -56,6 +56,8 @@
 #include "threaded_rendering.h"   // (the Threaded rendering row's rule, and the one gate over its Auto)
 #include "vk_menu_i18n.h"
 #include "vk_rt.h"   // (rt::mode: the F8 key does nothing with no Ray tracing row on)
+#include "vk_rt_emitters.h"   // (emitters::start_gain: the Ray tracing: lantern light row's start)
+#include "rt_emitter_gain.h"
 #include "rt_toggle.h"
 #include "rt_views.h"
 #include "display_modes.h"   // (the Aspect ratio and Output resolution rows: the screen's sizes and their shapes)
@@ -743,6 +745,8 @@ const char* tx_refl_rough(int v) {
 const char* tx_speed(int v) { return v ? "Real time" : "Per frame"; }
 /// Ray tracing: view's values (rt_views.h)
 const char* tx_rt_view(int v) { return rt::view_info(v).label; }
+/// Ray tracing: lantern light's values (rt_emitter_gain.h)
+const char* tx_rt_gain(int v) { return rt::gain_text(v); }
 const char* tx_text_speed(int v) {
     static const char* t[] = {"Normal", "2x", "4x", "Instant"};
     if ((unsigned)v >= sizeof t / sizeof t[0]) return t[0];
@@ -1362,6 +1366,10 @@ Row rows[] = {
      "through them. A part that is off is skipped, and so are the Lamps unless the game was started with RX_VK_RT_LIGHTS=1 and the "
      "Reflections unless with RX_VK_RT_VIEWS=1. "
      "Applies at once, and is Off again at every start (it is not saved).", nullptr, false, true},
+    {TAB_GRAPHICS, "Ray tracing: lantern light", &opts.rt_emitter_gain, 0, rt::kGainSteps, 1, tx_rt_gain,
+     "How strong the light of the lanterns' bulbs, glass and the window panes is, which the game gives no lamp of its own (they need RX_VK_RT_LIGHTS=1 at the start): "
+     "each step is a quarter more or less, x1 the original. F5 steps down and F6 up while the game runs. Applies at once, and is "
+     "RX_VK_RT_EMITTER_GAIN's nearest step (x1 unset) at every start (it is not saved).", nullptr, false, true},
     // (the rows to change when something is wrong, or on a card short of memory: last)
     {TAB_GRAPHICS, "GPU and memory", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     {TAB_GRAPHICS, "GPU device", &opts.gpu_device, 0, 8, 1, tx_gpu,
@@ -2063,7 +2071,8 @@ void save() {
                 // ultrawide= is kept, unless the row was changed in the menu)
                 const int v = saved_value(r.value);
                 fprintf(f, "%s=%d\n", ini_key(r), env_holds(&opts.output_res) && v == aspect_started ? ultrawide_read : aspect_follows_host(v) ? 1 : 0);
-            } else if (r.value && r.value != &opts.game_lang && r.value != &opts.rt_shown && r.value != &opts.rt_view) {   // (game_lang: language.txt's; rt_shown: On at every start; rt_view: Off at every start)
+            } else if (r.value && r.value != &opts.game_lang && r.value != &opts.rt_shown && r.value != &opts.rt_view &&
+                       r.value != &opts.rt_emitter_gain) {   // (game_lang: language.txt's; rt_shown: On at every start; rt_view: Off at every start; rt_emitter_gain: RX_VK_RT_EMITTER_GAIN's at every start)
                 fprintf(f, "%s=%d\n", ini_key(r), saved_value(r.value));
             }
         }
@@ -2850,14 +2859,14 @@ const char* key_name(int vk) {
     }
     return snprintf(b, sizeof b, "Key %d", vk), b;
 }
-// the keys a binding can take (Esc cancels, Insert and F1 are the menu's, F7 the Ray tracing: view key's, F8 the Ray tracing: show key's, Delete clears)
+// the keys a binding can take (Esc cancels, Insert and F1 are the menu's, F7 the Ray tracing: view key's, F8 the Ray tracing: show key's, F5 and F6 the Ray tracing: lantern light's, Delete clears)
 const std::vector<int>& bindable_keys() {
     static std::vector<int> k;
     if (k.empty()) {
         for (int c = 'A'; c <= 'Z'; c++) k.push_back(c);
         for (int c = '0'; c <= '9'; c++) k.push_back(c);
         for (int c = VK_F2; c <= VK_F12; c++)
-            if (c != VK_F8 && c != VK_F7) k.push_back(c);   // (F8 is the Ray tracing: show key, F7 the Ray tracing: view key)
+            if (c != VK_F8 && c != VK_F7 && c != VK_F6 && c != VK_F5) k.push_back(c);   // (F8 is the Ray tracing: show key, F7 the Ray tracing: view key, F6 and F5 the Ray tracing: lantern light's)
         for (int c = VK_NUMPAD0; c <= VK_NUMPAD0 + 9; c++) k.push_back(c);
         for (int c : {VK_SPACE, VK_SHIFT, VK_CONTROL, VK_MENU, VK_TAB, VK_RETURN, VK_BACK, VK_CAPITAL, VK_UP, VK_DOWN,
                       VK_LEFT, VK_RIGHT, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_ADD, VK_SUBTRACT, VK_MULTIPLY,
@@ -4521,6 +4530,7 @@ void menu_init() {
     if (done) return;
     done = true;
     for (auto& count : item_counts) count.store(-1, std::memory_order_relaxed);
+    opts.rt_emitter_gain = rt::step_of(rt::emitters::start_gain());   // (RX_VK_RT_EMITTER_GAIN's nearest step; the Ray tracing: lantern light row is not saved)
     bool has_options = false;
     bool has_output = false;   // (an output_res= line: the Output resolution chosen; none: hos_output_default, as the host)
     bool has_memory_budget = false;   // (a file from before memory_budget: its preset's)
@@ -5256,14 +5266,16 @@ void menu_tick() {
     fullscreen_tick();
     game_lang_tick();
     outputs_follow_screen();
-    enum { K_N = 19 };
+    enum { K_N = 21 };
     static bool held[K_N];
     static const int keys[K_N] = {VK_INSERT, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_ESCAPE, VK_F1,   // (F1: for keyboards without Insert)
                                   VK_RETURN, VK_DELETE, VK_BACK,
                                   'Q', 'E', VK_TAB,   // (the tabs: Q and E, Tab and Shift+Tab)
                                   VK_PRIOR, VK_NEXT, VK_HOME, VK_END,   // (the long lists: a page, the ends)
                                   VK_F8,   // (Ray tracing: show, rt_toggle.h)
-                                  VK_F7};   // (Ray tracing: view, rt_views.h)
+                                  VK_F7,   // (Ray tracing: view, rt_views.h)
+                                  VK_F5,   // (Ray tracing: lantern light down, rt_emitter_gain.h)
+                                  VK_F6};   // (Ray tracing: lantern light up)
     HWND fg = GetForegroundWindow();
     DWORD pid = 0;
     if (fg) GetWindowThreadProcessId(fg, &pid);
@@ -5322,6 +5334,9 @@ void menu_tick() {
         if (rt::mode()) logf("vk: rt: shown %s (F8)", opts.rt_shown ? "on" : "off");
     }
     if (press[18]) opts.rt_view = rt::next_view(opts.rt_view, rt::view_parts(rt::mode(), rt::lights_on()), rt::refl_views_linked());   // (F7: the next part's picture alone, rt_views.h; Off with no part on)
+    if (press[19] || press[20]) {   // (F5 and F6, any time the game has the focus, with the lamp list read: the lantern lights one step weaker or stronger, rt_emitter_gain.h; the log line is vk_rt_emitters.cpp pick's)
+        if (rt::lights_on()) opts.rt_emitter_gain = rt::gain_stepped(opts.rt_emitter_gain, press[19] ? -1 : 1);
+    }
     // (longshot) a DualShock 4's or DualSense's touchpad click is F1: it opens and closes the menu as the key does
     if (pad(HOS_PAD_TOUCHPAD)) press[6] = true;
     if (host && host->binding)   // (A and B as bound now: the Controls page or the Layout preset can change them)

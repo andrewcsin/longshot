@@ -21,7 +21,8 @@ reflect the scene; it applies at once ([Reflections](#reflections)).
 
 A last row, **Ray tracing: show** (Off, On), and the <kbd>F8</kbd> key flip between the ray-traced picture and the game's own
 while the game runs, for comparing them by eye ([Showing the game's own picture](#showing-the-games-own-picture)). For developers,
-**Ray tracing: view** and <kbd>F7</kbd> step through each part's own picture alone ([Viewing one part](#viewing-one-part)).
+**Ray tracing: view** and <kbd>F7</kbd> step through each part's own picture alone ([Viewing one part](#viewing-one-part)). **Ray tracing: lantern light**
+and <kbd>F5</kbd> (down) and <kbd>F6</kbd> (up) set the strength of our lanterns' lights, [Emitter lights](#emitter-lights).
 
 `RX_VK_RT=<bits>` sets all four for one run and replaces the rows: 1 AO, 2 sun shadows, 4 GI, 8 reflections (15: all
 four; `0`: all off, whatever the rows say).
@@ -679,6 +680,13 @@ wall lanterns have spot lamps of 16.5 with that hue; the bulbs next to them show
   or a pane's area), ties by key; a light with a game lamp of its own and a glass that a bulb stands for are not given, and the status line counts what the slots
   could not hold. The buffer is sent again when its bytes change. The game's lamp shadows inside its lit programs read the game's own list in the game's own buffer and do not know ours. In the Lamps picture
   each has its ray, which stops short of the light by its radius plus 0.1 m (it sits inside its housing; the game's lamps keep the lamp shadows' 0.15 m).
+- **The gain, live.** The row **Ray tracing: lantern light** (Graphics tab, after Ray tracing: view) and the keys <kbd>F5</kbd> (one step weaker) and <kbd>F6</kbd> (one step stronger)
+  scale every light of ours while the game runs, with the lamp list read (`RX_VK_RT_LIGHTS=1`; without it the keys do nothing). A step is a factor 1.25, from x0.018 to x55.5, the
+  middle step exactly x1, shown as `x0.64`. The held lights keep the colour they were made with (at gain 1); `pick` multiplies the colour by the gain and makes the range
+  again for it (the same rule as at gain 1) as it ranks and gives them to the passes (`apply_gain`, `rt_emitters_policy.h`), so a change needs no relight and no restart, and the log's
+  light list shows the lights as given. What the gain does not do: the dim and size rules that decide whether a light is made at all (they see the game's colour), and `colour_max`
+  (the light's colour at its surface is 100 at gain 1; a stronger gain goes past it). Each change is logged, `vk: rt emitters: gain now x0.64` (also once at the start). Not saved:
+  every start is `RX_VK_RT_EMITTER_GAIN`'s nearest step (x1 unset; the row cannot hold a value between steps, so a gain of 1.1 starts at x1, the nearer step by ratio). F5 and F6 cannot be bound to a game button.
 - **Switches.** `RX_VK_RT_EMITTERS=<0|1>` (on by default when `RX_VK_RT_LIGHTS` is on, and never without it), `RX_VK_RT_EMITTER_GAIN`,
   `RX_VK_RT_EMITTER_CUTOFF`, `RX_VK_RT_EMITTER_RANGE`, `RX_VK_RT_EMITTER_KEEP`, `RX_VK_RT_EMITTER_MAX`, `RX_VK_RT_BULB_RADIUS`, `RX_VK_RT_PANES=<0|1>` (1),
   `RX_VK_RT_PANE_SHARE` (0.5), `RX_VK_RT_GLOW` (below), `RX_VK_RT_ISLAND_GAP` (0.5), `RX_VK_RT_EMITTER_LIST=<n>`, `RX_VK_RT_SHOW_MARKS=<0|1>` (below), and `RX_VK_RT_SHOW_LAMPS=<all|game|emitters>`
@@ -939,6 +947,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 |---|---|
 | `RX_VK_RT=<bits>` | 1 AO, 2 sun shadows, 4 GI, 8 reflections, 16 lamp shadows; over the Graphics tab's rows. Read once |
 | <kbd>F8</kbd> (not a switch) | the Ray tracing: show row's key: the traced picture or the game's own, while the game runs |
+| <kbd>F5</kbd>, <kbd>F6</kbd> (not a switch) | the Ray tracing: lantern light row's keys: our lanterns' lights one step weaker or stronger (x1.25 a step), while the game runs |
 | <kbd>F7</kbd> (not a switch) | the Ray tracing: view row's key: the next picture alone (AO, Sun shadows, Lamps, GI, Reflections, then Off) |
 | `RX_VK_RT_DEBUG_GAIN=<x>` | the brightness of the scene part's debug picture (`tlas...`) and of the Ray tracing: view row's AO, Sun shadows and Lamps pictures (1 unset: a white pixel is 1.0; the game's exposure follows the picture) |
 | `RX_VK_RT_VIEWS=1` | links the reflections' picture-storing build of their lookup at the start (slower; `RX_VK_RT_DEBUG=refl...` does too), so that the Ray tracing: view row can show Reflections. Shows nothing by itself |
@@ -976,7 +985,8 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_LIGHTS=1` | reads the game's list of local lights each frame, on its own (no other part is needed; nothing uses it yet): [Local lights](#local-lights) |
 | `RX_VK_RT_LIGHTS_LOG=<n>` | every n-th frame with a list, a `vk: rt: lights:` line: the count and the first four lamps |
 | `RX_VK_RT_EMITTERS=<0\|1>` | our emitter lights (the lanterns' bulbs) join the lamp list of `rt::lights()`; on by default when `RX_VK_RT_LIGHTS` is on: [Emitter lights](#emitter-lights) |
-| `RX_VK_RT_EMITTER_GAIN=<x>`, `RX_VK_RT_EMITTER_CUTOFF=<x>`, `RX_VK_RT_EMITTER_RANGE=<m>`, `RX_VK_RT_EMITTER_KEEP=<n>`, `RX_VK_RT_EMITTER_MAX=<x>`, `RX_VK_RT_BULB_RADIUS=<m>` | the colour scale (1), the irradiance where a light's range ends (0.02), the longest range (30 m), the frames after which an undrawn light goes (0: held for the area), the colour a light has at its surface (100), a bulb light's radius (0.15 m) |
+| `RX_VK_RT_EMITTER_GAIN=<x>` | the Ray tracing: lantern light row's start, its nearest step (1: x1); the row and <kbd>F5</kbd> / <kbd>F6</kbd> change it while the game runs |
+| `RX_VK_RT_EMITTER_CUTOFF=<x>`, `RX_VK_RT_EMITTER_RANGE=<m>`, `RX_VK_RT_EMITTER_KEEP=<n>`, `RX_VK_RT_EMITTER_MAX=<x>`, `RX_VK_RT_BULB_RADIUS=<m>` | the irradiance where a light's range ends (0.02), the longest range (30 m), the frames after which an undrawn light goes (0: held for the area), the colour a light has at its surface (100), a bulb light's radius (0.15 m) |
 | `RX_VK_RT_PANES=<0\|1>`, `RX_VK_RT_PANE_SHARE=<x>` | the panes (lit surfaces that glow by a draw word) are lights of ours (1), and the part of their folded colour that is light (0.5) |
 | `RX_VK_RT_SHOW_LAMPS=<all\|game\|emitters>` | the Lamps picture shows the game's lamps and ours (`all`, the default), the game's alone, or ours alone |
 | `RX_VK_RT_CENSUS=<n>` | every n-th frame, a line for each distinct program the scene takes (vertex attributes, textures, the colour and alpha picks) and totals by class: [Census](#census) |

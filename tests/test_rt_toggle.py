@@ -88,9 +88,9 @@ def main():
          "the row follows the Ray tracing rows")
     need("r.value != &opts.rt_shown" in function(menu, "void save() {"), "the row is not saved: it is On at every start")
     tick = function(menu, "void menu_tick() {")
-    need(re.search(r"VK_END,\s*//[^\n]*\n\s*VK_F8,\s*//[^\n]*\n\s*VK_F7\};", tick) and "K_N = 19" in tick, "F8 is read with the menu's keys (F7, the view key's, after it)")
+    need(re.search(r"VK_END,\s*//[^\n]*\n\s*VK_F8,\s*//[^\n]*\n\s*VK_F7,\s*//", tick) and "K_N = 21" in tick, "F8 is read with the menu's keys (F7, the view key's, after it)")
     need("rt::flipped(rt::mode(), opts.rt_shown)" in tick and "if (rt::mode()) logf" in tick, "the key flips the row only with a part on")
-    need("if (c != VK_F8 && c != VK_F7)" in function(menu, "const std::vector<int>& bindable_keys()"), "F8 cannot be bound to a game button (nor F7, the view key)")
+    need("if (c != VK_F8 && c != VK_F7 && c != VK_F6 && c != VK_F5)" in function(menu, "const std::vector<int>& bindable_keys()"), "F8 cannot be bound to a game button (nor F7, the view key)")
     for path in (ROOT / "gpu" / "vk" / "vk_replay.cpp", ROOT / "host" / "display.c"):
         need("VK_F8" not in path.read_text(encoding="utf-8", errors="replace"), "F8 is used by " + path.name)
 

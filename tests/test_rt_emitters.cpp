@@ -552,6 +552,47 @@ int main() {
         CHECK("the buffer holds 64 records at most", rl::gpu_bytes_of(v, bytes) == 64 && bytes.size() == rl::kGpuHeadBytes + 64 * sizeof(rl::GpuLight));
     }
 
+    // the live gain (rt_emitter_gain.h): made at gain 1 and applied to a copy, a light's colour is the gain's times it and its range the one a light made at that gain has
+    {
+        re::Tuning one, twice;
+        twice.gain = 2.0f;
+        const re::BulbDraw b = bulb(0.4f, 0.3f, 0.2f);
+        re::Emitter made1, made2, live;
+        CHECK("a bulb made at gain 1", re::make_bulb(b, one, nullptr, 7, made1) == re::kTaken);
+        CHECK("a bulb made at gain 2", re::make_bulb(b, twice, nullptr, 7, made2) == re::kTaken);
+        live = made1;
+        re::apply_gain(live, 1.0f, one);
+        CHECK("gain 1 changes nothing", live.colour[0] == made1.colour[0] && live.range == made1.range);
+        re::apply_gain(live, 2.0f, one);
+        CHECK("the colour is the gain's times it", near(live.colour[0], made2.colour[0]) && near(live.colour[2], made2.colour[2]) && near(live.colour[0], 2.0f * made1.colour[0]));
+        CHECK("the range is the one a light made at that gain has", near(live.range, made2.range) && live.range > made1.range);
+        re::apply_gain(live, 0.25f, one);
+        CHECK("a weaker gain shortens the range and keeps its two radii at least", live.range < made1.range && live.range >= 2.0f * live.radius && near(live.colour[0], 0.5f * made1.colour[0]));
+        re::Emitter held = made1;   // (the held light is not changed by the rank: it works on its copy)
+        re::List list;
+        re::Stats stats;
+        list.note(1, made1, stats);
+        std::vector<re::Row> rows;
+        const float eye[3] = {0, 0, 1};
+        list.rank(eye, 4, {}, rows, 4.0f, one);
+        CHECK("rank gives the light with the gain", rows.size() == 1 && near(rows[0].e.colour[0], 4.0f * held.colour[0]));
+        list.rank(eye, 4, {}, rows);
+        CHECK("and the list is not changed by it", near(rows[0].e.colour[0], held.colour[0]));
+        // a flat pane's range follows its colour and area, as make_pane's
+        re::PaneDraw pd;
+        pd.rgb[0] = pd.rgb[1] = pd.rgb[2] = 1.0f;
+        const float a[3] = {0, 0, 0}, c[3] = {1, 0, 0}, d[3] = {0, 1, 0};
+        pd.surface.add(a, c, d);
+        pd.surface.add(c, d, a);
+        pd.surface.finish();
+        pd.textured = false;
+        re::Emitter p1, p2;
+        if (re::make_pane(pd, one, nullptr, 9, p1) == re::kTaken && re::make_pane(pd, twice, nullptr, 9, p2) == re::kTaken && p1.flat) {
+            re::apply_gain(p1, 2.0f, one);
+            CHECK("a flat pane at gain 2", near(p1.colour[0], p2.colour[0]) && near(p1.range, p2.range));
+        }
+    }
+
     // the switches
     {
         const auto tune = [](bool lights, const char* on, const char* gain = nullptr, const char* cutoff = nullptr, const char* range = nullptr, const char* keep = nullptr,

@@ -1,7 +1,7 @@
 // Emitter lights (docs/ray-tracing.md, Emitter lights): lights of our own for what the game draws as glowing and gives no lamp: the lanterns' bulbs (an
 // unlit ball the game blends into the scene, rt_emitters_policy.h has the rule and the numbers). They join the game's lamps in rt::lights()
 // (vk_rt_lights.cpp), as sphere records marked as ours, and are shown in the Ray tracing: view row's Lamps picture (RX_VK_RT_SHOW_LAMPS=emitters).
-// RX_VK_RT_EMITTERS=<0|1> (1 by default when RX_VK_RT_LIGHTS is on), RX_VK_RT_EMITTER_GAIN, _CUTOFF, _RANGE, _KEEP, _MAX, _LIST, RX_VK_RT_BULB_RADIUS, RX_VK_RT_GLOW.
+// RX_VK_RT_EMITTERS=<0|1> (1 by default when RX_VK_RT_LIGHTS is on), RX_VK_RT_EMITTER_GAIN (the start of the Ray tracing: lantern light row, F5 / F6), _CUTOFF, _RANGE, _KEEP, _MAX, _LIST, RX_VK_RT_BULB_RADIUS, RX_VK_RT_GLOW.
 #pragma once
 
 #include <vector>
@@ -15,6 +15,8 @@ namespace mkwvk::rt::emitters {
 /// The switches, read once
 const rt_emitters::Tuning& tuning();
 inline bool wanted() { return tuning().on; }
+/// RX_VK_RT_EMITTER_GAIN: the Ray tracing: lantern light row's start (1 unset), as a gain; tuning().gain is 1, the row's gain is applied in pick (rt_emitter_gain.h)
+float start_gain();
 
 /// A draw into the scene's colour (vk_rt_scene.cpp scene_note_draw, before it is recorded): a light when it is a bulb. Called with the switch on only
 void draw(const NvnState& s, const Program& p, const DrawArgs& d);

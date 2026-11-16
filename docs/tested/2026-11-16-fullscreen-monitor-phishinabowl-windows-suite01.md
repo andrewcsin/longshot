@@ -1,0 +1,3 @@
+| Date | Build | OS / desktop | GPU / driver | CPU / RAM | Settings | Where | Result |
+|---|---|---|---|---|---|---|---|
+| 2026-11-16 | ac778751 plus uncommitted fullscreen-monitor snapshot; comparison main 623a0ca3 | Windows 10 Pro, game-free | RTX 3080 / not exercised by fixtures | Ryzen 9 5900XT / 64 GB | LLVM 23.1.5; default platform skips; three concurrent checks | phishinabowl windows-suite01: tests/run_all.py, isolated topic/main controls | Initial 695 checks: 612 pass, 39 fail, 44 skip, 460 s. Every failure compared with main; focused selector corrections pass 21 applicable reruns; unchanged portable setup passes rerun. Remaining 29 failures reproduce on pinned main. Not a new full run after fixes or validation against latest main. |

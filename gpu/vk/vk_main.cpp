@@ -1604,6 +1604,17 @@ void mkwvk_close_asked(void) {
     dlss_fg_close();   // (NVIDIA DLSS Frame Generation through NGX: its feature let go before the process exits, vk_dlss.cpp)
 }
 
+// (longshot) the vk interface version this back end was built for, exported as a constant: scripts/stage_renderer.py and
+// host/rx_backend.c dev_dll_swap read it from the file, without loading it, before a renderer staged with HOS_DEV_DLL_SWAP
+// may take the old one's place (mkwvk_init refuses another version too, but only once the old file is gone)
+extern "C"
+#ifdef _WIN32
+__declspec(dllexport)
+#else
+__attribute__((visibility("default"), used))
+#endif
+const unsigned mkwvk_api_version = MKWVK_API_VERSION;
+
 extern "C"
 #ifdef _WIN32
 __declspec(dllexport)

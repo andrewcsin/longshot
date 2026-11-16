@@ -1826,9 +1826,11 @@ def main():
     if a.standalone and not vk_only and LINUX:
         exe = os.path.join(out, EXE)   # (+ longshot.map: crash offsets -> f_<guest address>)
         t = time.time()
-        # (--export-dynamic-symbol: the window's state, which the Vulkan back end's own Win32 calls read by name)
+        # (--export-dynamic-symbol: the window's state, which the Vulkan back end's own Win32 calls read by name; and the vk
+        # interface version, which scripts/stage_renderer.py reads from the file: host/rx_backend.c mkwvk_host_api_version)
         r = run_link([cc] + target() + ["-fuse-ld=lld", "-o", exe] + linker("-Map=" + exe + ".map") +
-                     ["-Wl,--gc-sections", "-Wl,--export-dynamic-symbol=hos_posix_*", "@" + rsp] + HOT_ORDER() +
+                     ["-Wl,--gc-sections", "-Wl,--export-dynamic-symbol=hos_posix_*",
+                      "-Wl,--export-dynamic-symbol=mkwvk_host_api_version", "@" + rsp] + HOT_ORDER() +
                      (["-fprofile-instr-generate"] if PGO == "gen" else []) +
                      (FFMPEG_LX[1] if FFMPEG_LX else []) + HOST_LIBS, exe)
         undefined = sorted({l.strip() for l in (r.stdout + r.stderr).splitlines() if "undefined symbol" in l})

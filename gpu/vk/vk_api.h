@@ -323,7 +323,10 @@ typedef struct MkwVkRenderer {
     void (*nvn_program_created)(const nvn_prog *p);
 } MkwVkRenderer;
 
-/* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */
+/* the DLL's entry: null when Vulkan is not usable (the executable then draws nothing). (longshot) It also exports
+   `const unsigned mkwvk_api_version` (gpu/vk/vk_main.cpp), the MKWVK_API_VERSION it was built for, and the executable
+   `mkwvk_host_api_version` (host/rx_backend.c): read from the files, without loading them, by scripts/stage_renderer.py
+   and dev_dll_swap. Neither is part of MkwVkHost or MkwVkRenderer */
 typedef const MkwVkRenderer *(*mkwvk_init_fn)(const MkwVkHost *host);
 #ifdef MKWVK_BUILDING
 #ifdef _WIN32

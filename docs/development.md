@@ -302,7 +302,7 @@ format, tone mapper, encoding and luminance changes reset the corresponding hist
 | `RX_VK_DEVICE=<n>` | The graphics card listed as `vk: device <n>` in the log, over the menu's GPU device |
 | `HOS_TRACE=1` | Every Horizon call logged, as `--trace` does |
 | `HOS_CV_SIGNAL_ALWAYS` (set) | SignalConditionVariable takes its lock and wakes even when no thread waits, as before it returned at once for no waiter (`host/nn_os_sync.c`); a control for a hang or a movie stutter |
-| `HOS_DEV_DLL_SWAP=1` | Development only: at start, a renderer staged beside the game as `longshot_vk.dll.new` (`.so.new` on Linux) by `scripts/stage_renderer.py` takes the old one's place before it is loaded, and the log says so (`rx: HOS_DEV_DLL_SWAP: ...`). Unset, nothing is looked for. [Trying a renderer change in place](#trying-a-renderer-change-in-place) |
+| `HOS_DEV_DLL_SWAP=1` | Development only: at start, a renderer staged beside the game as `longshot_vk.dll.new` (`.so.new` on Linux) by `scripts/stage_renderer.py` takes the old one's place before it is loaded, when it is built for this game's vk interface (`MKWVK_API_VERSION`); the old one is kept as `.old`, and the log says what happened (`rx: HOS_DEV_DLL_SWAP: ...`). Unset, nothing is looked for. [Trying a renderer change in place](#trying-a-renderer-change-in-place) |
 | `HOS_GPU_ALLOC_RETRY=0` | A model's material-block allocations from a full heap (the OptimizeChangeBank thread's two CPU buffers and two GPU-memory calls in f_804566e0) not tried in the heap's parents, as shipped (`host/oot_heap_retry.c`, issue 1697) |
 | `HOS_GPU_ALLOC_TEST_FAIL=<n>` or `<gpu>,<cpu>` | A test: the first n of those allocations of each kind (or that many of the GPU memory and of the CPU buffers) refused by the heap they name, as a full heap would, so the retry runs |
 | `HOS_VOICE_OPTION_FOLLOW=0` | The game's Voice Language option applied only when the game lists it as written, as shipped: a choice read from `option.sav` at the start can then stay unapplied, the voices in the text language's default (`host/oot_voice.c`, issue 430). For A/B |
@@ -897,19 +897,30 @@ alone, stage it beside the game, and start the game again with `HOS_DEV_DLL_SWAP
 RX_VK_ONLY=1 OOT_WORK=<work> python -I nx2/build.py --standalone      (the renderer alone, no lift)
 python -I scripts/stage_renderer.py <game folder>                       (from <work>/sa/build, or name the file)
 HOS_DEV_DLL_SWAP=1 <game folder>/longshot.exe                           (or the Insert menu's Restart, with it set)
+python -I scripts/stage_renderer.py --undo <game folder>                (if the new one is bad: the old one back)
 ```
 
 - **Checked against the game first.** `stage_renderer.py` stages the new renderer as `longshot_vk.dll.new`
-  (`longshot_vk.so.new` on Linux) only when it pairs with that folder's executable: on Linux, every symbol it leaves for
-  the loader (`nm -D --undefined-only`, apart from the C and C++ runtime's versioned ones) is one the executable exports;
-  on Windows, every function it imports from the executable is exported by it (`llvm-objdump -p`). A renderer from
-  another tree is refused with the missing symbols named, instead of failing at load (on Linux the game would never open
-  a window).
-- **At the next start** with `HOS_DEV_DLL_SWAP=1`, the game moves the staged file over the old renderer before loading it
-  (`host/rx_backend.c` `dev_dll_swap`); a restart waits for the old process to end, so nothing holds the old file. If the
-  move fails, the log names the error and the old renderer loads.
-- **The renderer only.** The game and the renderer must come from trees with the same `MKWVK_API_VERSION`; a change to
-  `host/`, the translator or anything the game is built from needs a full build or a [pack](#testing-a-change-against-a-base).
+  (`longshot_vk.so.new` on Linux) only when it pairs with that folder's executable. On both platforms the vk interface
+  versions must be the same: the renderer exports `mkwvk_api_version` and the executable `mkwvk_host_api_version`, the
+  `MKWVK_API_VERSION` each was built with, and the script reads both from the files without loading them (a PE export
+  table, an ELF file's dynamic symbols). A renderer or an executable from before these exports has none and is refused
+  too. On Linux, every symbol the renderer leaves for the loader (`nm -D --undefined-only`, apart from the C and C++
+  runtime's versioned ones) must also be one the executable exports; on Windows, every function it imports from the
+  executable must be exported by it (`llvm-objdump -p`: today the renderer imports none, so on Windows the version is
+  the check that matters). One that doesn't pair is refused with the reason named, instead of failing at load (on Linux
+  the game would never open a window; a renderer of another version draws nothing).
+- **At the next start** with `HOS_DEV_DLL_SWAP=1`, the game reads the staged file's `mkwvk_api_version` before anything
+  moves (`host/rx_backend.c` `dev_dll_swap`): one built for another vk interface, or with none, is left where it is and
+  the old renderer loads (the log says which version it has). Otherwise the old renderer is kept as
+  `longshot_vk.dll.old` (`.so.old`) and the staged file takes its place; a restart waits for the old process to end, so
+  nothing holds the old file. If a move fails, the log names the error, the old renderer is put back, and it loads.
+- **Undo:** a renderer that took the old one's place and turns out bad (it crashes, or draws wrong) is undone with
+  `python -I scripts/stage_renderer.py --undo <game folder>`, which moves `<renderer>.old` back over it (or rename the
+  file by hand). Only the last swap's old renderer is kept: the next swap keeps the one it replaces.
+- **The renderer only.** The game and the renderer must come from trees with the same `MKWVK_API_VERSION` (checked, as
+  above); a change to `host/`, the translator or anything the game is built from needs a full build or a
+  [pack](#testing-a-change-against-a-base).
 - **In place:** it replaces the folder's renderer. For an A/B, or to keep the folder as it was, use a pack and `rt`.
 
 ### Build times

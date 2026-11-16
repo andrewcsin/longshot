@@ -340,25 +340,144 @@ static void flush_early(void) {
     ReleaseSRWLockExclusive(&early_lock);
 }
 
+/* (longshot) the vk interface version this executable was built for, exported by name (and on Linux by
+   nx2/build.py's --export-dynamic-symbol), so scripts/stage_renderer.py can read it from the file, as it reads the
+   renderer's mkwvk_api_version (gpu/vk/vk_main.cpp) */
+#ifdef _WIN32
+__declspec(dllexport)
+#else
+__attribute__((visibility("default"), used))
+#endif
+const unsigned mkwvk_host_api_version = MKWVK_API_VERSION;
+
+/* (longshot) a file's exported 4-byte constant by name, read from the file without loading it: a PE file's export
+   table (a DLL or an EXE) or an ELF64 file's dynamic symbols, whichever the file is. -1 when it has none of that name
+   (a renderer from before mkwvk_api_version) or can't be read. scripts/stage_renderer.py exported_u32 reads the same */
+static int file_at(FILE *f, uint64_t off, void *out, size_t n) {
+    return off < 0x7fffffffull && !fseek(f, (long)off, SEEK_SET) && fread(out, 1, n, f) == n;   /* (fseek's long: 2 GB) */
+}
+static uint32_t le32(const unsigned char *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint64_t le64(const unsigned char *p) { return le32(p) | (uint64_t)le32(p + 4) << 32; }
+static long long pe_export_u32(FILE *f, const unsigned char *dos, const char *name) {
+    unsigned char h[24 + 240], s[40], d[40], b[64];
+    const uint32_t pe = le32(dos + 0x3c);
+    if (!file_at(f, pe, h, sizeof h) || memcmp(h, "PE\0\0", 4)) return -1;
+    const unsigned nsec = h[6] | h[7] << 8, opt = h[20] | h[21] << 8, magic = h[24] | h[25] << 8;
+    const unsigned dd = magic == 0x20b ? 24 + 112 : magic == 0x10b ? 24 + 96 : 0;
+    if (!dd || dd + 8 > sizeof h || nsec > 96) return -1;
+    const uint32_t exp_rva = le32(h + dd);
+    uint64_t sections = (uint64_t)pe + 24 + opt;
+    /* (an address in the image as a place in the file: the section that holds it. Its own index is sec_, so an rva the
+       caller writes with its i is the caller's i) */
+#define RVA_OFF(rva, out) do { (out) = 0; for (unsigned sec_ = 0; sec_ < nsec; sec_++) { \
+        if (!file_at(f, sections + 40ull * sec_, s, 40)) return -1; \
+        const uint32_t va = le32(s + 12), size = le32(s + 8) > le32(s + 16) ? le32(s + 8) : le32(s + 16); \
+        if ((rva) >= va && (rva) - va < size) { (out) = (uint64_t)(rva) - va + le32(s + 20); break; } } \
+        if (!(out)) return -1; } while (0)
+    uint64_t off;
+    if (!exp_rva) return -1;
+    RVA_OFF(exp_rva, off);
+    if (!file_at(f, off, d, 40)) return -1;
+    const uint32_t nnames = le32(d + 24), funcs = le32(d + 28), names = le32(d + 32), ords = le32(d + 36);
+    for (uint32_t i = 0; i < nnames && i < 65536; i++) {
+        uint64_t at;
+        RVA_OFF(names + 4 * i, at);
+        if (!file_at(f, at, b, 4)) return -1;
+        RVA_OFF(le32(b), at);
+        memset(b, 0, sizeof b);
+        if (!fseek(f, (long)at, SEEK_SET)) (void)!fread(b, 1, sizeof b - 1, f);
+        if (strcmp((const char *)b, name)) continue;
+        RVA_OFF(ords + 2 * i, at);
+        if (!file_at(f, at, b, 2)) return -1;
+        RVA_OFF(funcs + 4 * (b[0] | b[1] << 8), at);
+        if (!file_at(f, at, b, 4)) return -1;
+        RVA_OFF(le32(b), at);
+        return file_at(f, at, b, 4) ? (long long)le32(b) : -1;
+    }
+#undef RVA_OFF
+    return -1;
+}
+static long long elf_export_u32(FILE *f, const unsigned char *e, const char *name) {
+    const uint64_t shoff = le64(e + 0x28);
+    const unsigned shentsize = e[0x3a] | e[0x3b] << 8, shnum = e[0x3c] | e[0x3d] << 8;
+    unsigned char s[64], sym[24], b[64];
+    if (shentsize != 64 || shnum > 4096) return -1;
+    for (unsigned i = 0; i < shnum; i++) {
+        if (!file_at(f, shoff + 64ull * i, s, 64) || le32(s + 4) != 11) continue;   /* (SHT_DYNSYM) */
+        const uint64_t symoff = le64(s + 0x18), count = le64(s + 0x20) / 24;
+        unsigned char str[64];
+        if (!file_at(f, shoff + 64ull * le32(s + 0x28), str, 64)) return -1;
+        const uint64_t stroff = le64(str + 0x18);
+        for (uint64_t k = 0; k < count && k < (1u << 20); k++) {
+            if (!file_at(f, symoff + 24 * k, sym, 24)) return -1;
+            memset(b, 0, sizeof b);
+            if (!fseek(f, (long)(stroff + le32(sym)), SEEK_SET)) (void)!fread(b, 1, sizeof b - 1, f);
+            const unsigned shndx = sym[6] | sym[7] << 8;
+            if (strcmp((const char *)b, name) || !shndx || shndx >= shnum) continue;
+            unsigned char sec[64];
+            if (!file_at(f, shoff + 64ull * shndx, sec, 64) || le32(sec + 4) == 8) return -1;   /* (SHT_NOBITS: no bytes) */
+            const uint64_t value = le64(sym + 8), addr = le64(sec + 0x10);
+            if (value < addr) return -1;
+            return file_at(f, value - addr + le64(sec + 0x18), b, 4) ? (long long)le32(b) : -1;
+        }
+        return -1;
+    }
+    return -1;
+}
+static long long exported_u32(const char *path, const char *name) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    unsigned char h[64];
+    long long v = -1;
+    if (fread(h, 1, sizeof h, f) == sizeof h) {
+        if (h[0] == 'M' && h[1] == 'Z') v = pe_export_u32(f, h, name);
+        else if (!memcmp(h, "\x7f" "ELF", 4) && h[4] == 2 && h[5] == 1) v = elf_export_u32(f, h, name);   /* (64-bit, LE) */
+    }
+    fclose(f);
+    return v;
+}
+
 /* (longshot) HOS_DEV_DLL_SWAP=1, for development: a renderer staged beside the game as <its name>.new
    (scripts/stage_renderer.py: longshot_vk.dll.new, longshot_vk.so.new on Linux) takes the old one's place before it is
    loaded, so the game started again (scripts/longshot_ctl.py relaunch) runs the renderer built since, without a whole
    build of the game. The old process has ended by then (a restart waits for it: HOS_RESTART_OF), so nothing holds the
-   old file. Off, nothing is looked for: a release never swaps */
+   old file. Only a renderer built for this executable's vk interface (its exported mkwvk_api_version, read from the
+   file before anything is moved) is taken: another one is left where it is, and the old renderer loads. The old one
+   is kept as <its name>.old, so a bad .new is undone by moving it back (stage_renderer.py --undo). Off, nothing is
+   looked for: a release never swaps */
 static void dev_dll_swap(const char *path) {
     if (!env_on("HOS_DEV_DLL_SWAP")) return;
-    char real[MAX_PATH + 8], staged[MAX_PATH + 16];
+    char real[MAX_PATH + 8], staged[MAX_PATH + 16], old[MAX_PATH + 16];
     snprintf(real, sizeof real, "%s", path);
 #ifndef _WIN32
     const size_t n = strlen(real);   /* (the file LoadLibraryA's shim opens: host/posix/win32_posix.c) */
     if (n > 4 && !_stricmp(real + n - 4, ".dll")) memcpy(real + n - 4, ".so", 4);
 #endif
     snprintf(staged, sizeof staged, "%s.new", real);
+    snprintf(old, sizeof old, "%s.old", real);
     if (GetFileAttributesA(staged) == INVALID_FILE_ATTRIBUTES) return;
-    if (MoveFileExA(staged, real, MOVEFILE_REPLACE_EXISTING))
-        hos_log("rx: HOS_DEV_DLL_SWAP: %s took the old renderer's place", staged);
-    else
-        hos_log("rx: HOS_DEV_DLL_SWAP: %s could not replace %s (%lu): the old renderer loads", staged, real, GetLastError());
+    const long long version = exported_u32(staged, "mkwvk_api_version");
+    if (version != MKWVK_API_VERSION) {
+        if (version < 0)
+            hos_log("rx: HOS_DEV_DLL_SWAP: %s has no mkwvk_api_version (a renderer from before it, or not one): left as it is, "
+                    "the old renderer loads", staged);
+        else
+            hos_log("rx: HOS_DEV_DLL_SWAP: %s is built for vk interface %lld, this game for %u: left as it is, the old "
+                    "renderer loads", staged, version, MKWVK_API_VERSION);
+        return;
+    }
+    if (GetFileAttributesA(real) != INVALID_FILE_ATTRIBUTES && !MoveFileExA(real, old, MOVEFILE_REPLACE_EXISTING)) {
+        hos_log("rx: HOS_DEV_DLL_SWAP: %s could not be kept as %s (%lu): nothing swapped, the old renderer loads", real, old,
+                GetLastError());
+        return;
+    }
+    if (MoveFileExA(staged, real, MOVEFILE_REPLACE_EXISTING)) {
+        hos_log("rx: HOS_DEV_DLL_SWAP: %s took the old renderer's place (kept as %s)", staged, old);
+    } else {
+        const unsigned long error = GetLastError();
+        MoveFileExA(old, real, MOVEFILE_REPLACE_EXISTING);   /* (the old one back where it was) */
+        hos_log("rx: HOS_DEV_DLL_SWAP: %s could not replace %s (%lu): the old renderer loads", staged, real, error);
+    }
 }
 
 /* dll: longshot_vk.dll (longshot_vk.so on Linux), the Vulkan back end: one export */

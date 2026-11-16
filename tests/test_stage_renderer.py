@@ -6,14 +6,19 @@ loader (weak ones too, not the runtime's versioned ones), the names an executabl
 module and its exports. A renderer that needs a name the executable does not give is not staged, and the name is said;
 one that pairs is copied whole to <name>.new beside the executable (bin/ when the game has one). On Linux a real pair is
 built (an executable exporting some host functions, a shared object wanting them, weak and strong): the one missing is
-named. dev_dll_swap is cut out of host/rx_backend.c and run (Windows, and Linux over host/posix/win32_posix.c, where it
-swaps the .so): with the switch, a staged renderer takes the old one's place; without it, or with none staged, nothing
-changes.
+named. The vk interface versions, the renderer's exported mkwvk_api_version and the executable's
+mkwvk_host_api_version, are read from real files the compiler makes (a DLL and an EXE on Windows, a shared object and an
+executable on Linux), without loading them: one built for another version, or with no version, is not staged. dev_dll_swap
+is cut out of host/rx_backend.c with its file reader and run (Windows, and Linux over host/posix/win32_posix.c, where it
+swaps the .so): with the switch, a staged renderer of this game's version takes the old one's place and the old one is
+kept as .old (--undo puts it back); one of another version, or with none, is left where it is; without the switch, or
+with none staged, nothing changes.
 
     python -I -B tests/test_stage_renderer.py [--cc gcc]
 """
 import argparse
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -22,6 +27,7 @@ import tempfile
 from unittest import mock
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
+EXPORT = "#ifdef _WIN32\n__declspec(dllexport)\n#else\n__attribute__((visibility(\"default\"), used))\n#endif\n"
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -74,12 +80,89 @@ def check_readers():
     assert sr.pe_exports(OBJDUMP_EXE) == {"AmdPowerXpressRequestHighPerformance", "hos_log"}
 
 
+def api_version():
+    return int(re.search(r"#define MKWVK_API_VERSION (\d+)", (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")).group(1))
+
+
+def build_renderer(cc, d, name, version):
+    """a shared library exporting mkwvk_api_version = version (None: no such export), as the renderer does"""
+    c = Path(d) / (name + ".c")
+    body = (EXPORT + "const unsigned mkwvk_api_version = %d;\n" % version) if version is not None else ""
+    c.write_text(body + "int renderer_%s(void) { return 7; }\n" % name.replace(".", "_"), encoding="utf-8")
+    out = Path(d) / name
+    subprocess.run([cc, "-shared"] + ([] if os.name == "nt" else ["-fPIC"]) + [str(c), "-o", str(out)], check=True)
+    return out
+
+
+def build_game(cc, d, version):
+    """an executable exporting mkwvk_host_api_version = version, as host/rx_backend.c does (Linux: build.py's
+    --export-dynamic-symbol)"""
+    c = Path(d) / "game.c"
+    c.write_text(EXPORT + "const unsigned mkwvk_host_api_version = %d;\nint main(void) { return 0; }\n" % version,
+                 encoding="utf-8")
+    out = Path(d) / sr.EXE
+    subprocess.run([cc, str(c), "-o", str(out)] + ([] if os.name == "nt" else
+                                                   ["-Wl,--export-dynamic-symbol=mkwvk_host_api_version"]), check=True)
+    return out
+
+
+def check_versions(cc, tmp):
+    """the versions read from real files; a renderer of another version, or with none, not staged"""
+    d = Path(tmp) / "versions"
+    (d / "bin").mkdir(parents=True)
+    v = api_version()
+    exe = build_game(cc, d / "bin", v)
+    same, other, none = (build_renderer(cc, d, n, ver) for n, ver in
+                         (("same_" + sr.NAME, v), ("other_" + sr.NAME, v + 1), ("none_" + sr.NAME, None)))
+    assert sr.exported_u32(str(exe), "mkwvk_host_api_version") == v
+    assert sr.exported_u32(str(same), "mkwvk_api_version") == v
+    assert sr.exported_u32(str(other), "mkwvk_api_version") == v + 1
+    assert sr.exported_u32(str(none), "mkwvk_api_version") is None
+    (d / "not_a_binary").write_bytes(b"MZ, but no more of a PE file than this")
+    assert sr.exported_u32(str(d / "not_a_binary"), "mkwvk_api_version") is None
+    assert sr.version_problem(str(same), str(exe)) is None
+    assert "built for vk interface %d" % (v + 1) in sr.version_problem(str(other), str(exe))
+    assert "exports no mkwvk_api_version" in sr.version_problem(str(none), str(exe))
+    with mock.patch.object(sr, "missing", return_value=set()):
+        for renderer in (other, none):
+            try:
+                sr.stage(str(d), str(renderer))
+            except SystemExit as e:
+                assert "not staged" in str(e), e
+            else:
+                raise AssertionError("%s was staged" % renderer.name)
+        assert not list((d / "bin").glob("*.new"))
+        assert Path(sr.stage(str(d), str(same))).read_bytes() == same.read_bytes()
+    old_exe = build_game(cc, Path(tmp), v)   # (an executable from before the export: no mkwvk_host_api_version)
+    old_exe.write_bytes(old_exe.read_bytes().replace(b"mkwvk_host_api_version", b"mkwvk_hostXapi_version"))
+    assert "exports no mkwvk_host_api_version" in sr.version_problem(str(same), str(old_exe))
+    return same, other, none
+
+
+def check_undo(tmp):
+    game = Path(tmp) / "undo"
+    game.mkdir()
+    (game / sr.EXE).write_bytes(b"exe")
+    try:
+        sr.undo(str(game))
+    except SystemExit as e:
+        assert "no swap to undo" in str(e), e
+    else:
+        raise AssertionError("an undo with no .old")
+    (game / sr.NAME).write_bytes(b"bad new")
+    (game / (sr.NAME + ".old")).write_bytes(b"old")
+    assert sr.undo(str(game)) == str(game / sr.NAME)
+    assert (game / sr.NAME).read_bytes() == b"old" and not (game / (sr.NAME + ".old")).exists()
+
+
 def check_stage(tmp):
     game = Path(tmp) / "game"
     (game / "bin").mkdir(parents=True)
     (game / "bin" / sr.EXE).write_bytes(b"exe")
     renderer = Path(tmp) / sr.NAME
     renderer.write_bytes(b"the renderer built since")
+    no_version_check = mock.patch.object(sr, "version_problem", return_value=None)   # (the versions: check_versions)
+    no_version_check.start()
     with mock.patch.object(sr, "missing", return_value={"hos_gone", "hos_older"}):
         try:
             sr.stage(str(game), str(renderer))
@@ -97,6 +180,7 @@ def check_stage(tmp):
     (flat / sr.EXE).write_bytes(b"exe")
     with mock.patch.object(sr, "missing", return_value=set()):
         assert sr.stage(str(flat), str(renderer)) == str(flat / (sr.NAME + ".new"))
+    no_version_check.stop()
 
 
 def check_linux_pair(cc, tmp):
@@ -121,44 +205,53 @@ SWAP = r"""
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdint.h>
 #include "longshot_env.h"
+#include "vk_api.h"
 static void hos_log(const char *f, ...) { (void)f; }
 %SWAP%
 int main(int argc, char **argv) { (void)argc; dev_dll_swap(argv[1]); return 0; }
 """
 
 
-def check_swap(cc, tmp):
-    """dev_dll_swap itself. Windows: the Win32 calls it makes are the real ones. Linux: over host/posix/win32_posix.c,
-    as the game builds it; given the .dll's name, as load_vulkan is, it swaps the .so"""
+def check_swap(cc, tmp, same, other, none):
+    """dev_dll_swap itself, with the file reader it calls. Windows: the Win32 calls it makes are the real ones. Linux: over
+    host/posix/win32_posix.c, as the game builds it; given the .dll's name, as load_vulkan is, it swaps the .so"""
     src = (ROOT / "host" / "rx_backend.c").read_text(encoding="utf-8")
-    start = src.index("static void dev_dll_swap(const char *path) {")
-    fn = src[start:src.index("\n}\n", start) + 3]
+    start = src.index("static int file_at(FILE *f, uint64_t off, void *out, size_t n) {")
+    end = src.index("static void dev_dll_swap(const char *path) {")
+    fn = src[start:src.index("\n}\n", end) + 3]
     c, exe = Path(tmp) / "swap.c", Path(tmp) / "swap.exe"
     c.write_text(SWAP.replace("%SWAP%", fn), encoding="utf-8")
-    compat = str(ROOT / "gpu" / "vk" / "compat")
+    compat, vk = str(ROOT / "gpu" / "vk" / "compat"), str(ROOT / "gpu" / "vk")
     if os.name == "nt":
-        cmd = [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I", compat, str(c)]
+        cmd = [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I", compat, "-I", vk, str(c)]
     else:   # (the shim is built with the game's own warnings, not these: -w, as the other checks over it do)
-        cmd = [cc, "-std=gnu11", "-D_GNU_SOURCE", "-w", "-I", str(ROOT / "host" / "posix"), "-I", compat, str(c),
+        cmd = [cc, "-std=gnu11", "-D_GNU_SOURCE", "-w", "-I", str(ROOT / "host" / "posix"), "-I", compat, "-I", vk, str(c),
                str(ROOT / "host" / "posix" / "win32_posix.c"), "-lpthread", "-ldl"]
     subprocess.run(cmd + ["-o", str(exe)], check=True)
     game = Path(tmp) / "swapgame"
     game.mkdir()
     given = game / "longshot_vk.dll"
     dll = given if os.name == "nt" else game / "longshot_vk.so"
-    new = dll.with_name(dll.name + ".new")
+    new, kept = dll.with_name(dll.name + ".new"), dll.with_name(dll.name + ".old")
     env = {k: v for k, v in os.environ.items() if k != "HOS_DEV_DLL_SWAP"}
-    for switch, staged, want in ((None, True, "old"), ("0", True, "old"), ("1", False, "old"), ("1", True, "new")):
-        dll.write_bytes(b"old")
+    old = b"the old renderer"
+    # (the switch, what is staged, and whether it takes the old one's place)
+    for switch, staged, taken in ((None, same, False), ("0", same, False), ("1", None, False), ("1", same, True),
+                                  ("1", other, False), ("1", none, False)):
+        dll.write_bytes(old)
+        for f in (new, kept):
+            if f.exists():
+                f.unlink()
         if staged:
-            new.write_bytes(b"new")
-        elif new.exists():
-            new.unlink()
+            new.write_bytes(staged.read_bytes())
         e = dict(env, **({"HOS_DEV_DLL_SWAP": switch} if switch is not None else {}))
         subprocess.run([str(exe), str(given)], env=e, check=True)
-        assert dll.read_bytes().decode() == want, (switch, staged, dll.read_bytes())
-        assert new.exists() == (staged and want == "old"), (switch, staged)
+        case = (switch, staged and staged.name)
+        assert dll.read_bytes() == (same.read_bytes() if taken else old), case
+        assert new.exists() == (staged is not None and not taken), case   # (another version: left where it is)
+        assert kept.exists() == taken and (not taken or kept.read_bytes() == old), case   # (the old one kept as .old)
 
 
 def check_source():
@@ -167,6 +260,14 @@ def check_source():
     assert load.index("dev_dll_swap(path);") < load.index("LoadLibraryA(path)")
     fn = src[src.index("static void dev_dll_swap("):]
     assert fn.index('if (!env_on("HOS_DEV_DLL_SWAP")) return;') < fn.index("GetFileAttributesA(staged)")
+    # (the version read before anything moves, and the old renderer kept, not deleted)
+    assert fn.index('exported_u32(staged, "mkwvk_api_version")') < fn.index("MoveFileExA(real, old")
+    assert fn.index("MoveFileExA(real, old") < fn.index("MoveFileExA(staged, real")
+    assert "const unsigned mkwvk_host_api_version = MKWVK_API_VERSION;" in src
+    vk_main = (ROOT / "gpu" / "vk" / "vk_main.cpp").read_text(encoding="utf-8")
+    assert "const unsigned mkwvk_api_version = MKWVK_API_VERSION;" in vk_main
+    build = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")
+    assert '"-Wl,--export-dynamic-symbol=mkwvk_host_api_version"' in build
 
 
 def main():
@@ -177,11 +278,14 @@ def main():
     check_readers()
     with tempfile.TemporaryDirectory(prefix="stage-renderer-") as tmp:
         check_stage(tmp)
+        check_undo(tmp)
         if sr.LINUX and shutil.which("nm"):
             check_linux_pair(a.cc, tmp)
             print("linux: a real executable and shared object paired")
         if os.name == "nt" or sr.LINUX:
-            check_swap(a.cc, tmp)
+            built = check_versions(a.cc, tmp)
+            print("the vk interface versions read from a real %s and executable" % ("DLL" if os.name == "nt" else "shared object"))
+            check_swap(a.cc, tmp, *built)
             print("%s: dev_dll_swap run" % ("windows" if os.name == "nt" else "linux, over the POSIX shim"))
     print("stage_renderer: readers, staging, the swap under its switch only")
 

@@ -1623,11 +1623,14 @@ launcher would send. The sender's switches (`LONGSHOT_PERF_MAX_SENDS`, `LONGSHOT
 
 `mods.json` is the list of which mods are on and in which order (`host/mods.c`, `host/mods_list.c`; its shape and rules are
 in [mods.md](mods.md#the-list-modsjson)). It is wherever the options file is, by the same rule, so the launcher's user
-folder holds one list for every build. Keys the game does not know are kept when it writes the file, and a file that is
-not a list is never written over (it is kept as `mods.json.bad`). When the game is built, `make_game.py --user <folder>`
-tells the build the user folder; without it the build reads where the game last read the list (`modcache/mods_json.txt`
-in the game folder, which the game writes when the list is not in the game folder), else the game folder's. A game
-folder's `longshot_mods.txt`, the list of builds before this, is read once into `mods.json`.
+folder holds one list for every build; a game folder's list is copied there once when it has none, as the settings are
+(`carry_state`). The game writes only what the Mods tab changed in the run onto the file as it is then, so keys it does
+not know and what a launcher changed meanwhile are kept, and a file that is not a list is never written over (it is kept
+as `mods.json.bad`). When the game is built, `make_game.py --user <folder>` tells the build the user folder; without it
+the build reads where the game last read the list (`modcache/mods_json.txt` in the game folder, which the game writes
+when the list is not in the game folder; followed only to a file that is there), else the game folder's, and its log
+says which. A game folder's `longshot_mods.txt`, the list of builds before this, is read once into `mods.json` and
+renamed `longshot_mods.txt.imported`.
 
 The Mods tab keeps a file of its own beside it, `mods.json`: `"mods"`, an entry a mod in the list's order with its `id`
 (`local/<name>`) and `enabled`, and `"cheats"` for the cheats' switches. A mod the file doesn't name comes after the

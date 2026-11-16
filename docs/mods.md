@@ -64,25 +64,38 @@ the build (`nx2/exefs_patches.py`, for the mods' ExeFS patches) read it by the s
 
 - **Where:** beside the player's settings file, `longshot_options.ini` (`host/options_path.c`): the user folder the
   game is started with (`--user`, which the launcher passes), else the game folder; with `HOS_OPTIONS_FILE`, beside
-  that file. `host/mods.c` `state_file`. The build is given the game folder only: tell it the user folder
-  (`make_game.py --user <folder>`), or it reads where the game last read its list, which the game notes in
-  `modcache/mods_json.txt` whenever that is not the game folder (`exefs_patches.list_file`).
+  that file. `host/mods.c` `state_file`. When the user folder has no list and the game folder has one (the game was
+  started by itself before), the game copies it there once and says so in the log, as it does the settings; the game
+  folder's copy is left, and is the list whenever the game is started by itself.
+- **The build** is given the game folder only. Tell it the user folder (`make_game.py --user <folder>`: a launcher
+  should). Without that it reads where the game last read its list, which the game notes in `modcache/mods_json.txt`
+  whenever that is not the game folder; the build follows the note only when it holds a whole path to a file that is
+  there, and its log says which list it read and why (`exefs_patches.list_file`).
 - **`mods`:** the array's order is the list's order, and a mod lower in it wins a file two mods have. An entry's `id`
   is `local/` and the mod's path under the mods folder, with `/` between folders (`local/contents/demo-title/00-nested`),
-  until mods have manifests. `enabled` is `true` or `false`; without it the mod is on. A mod in the mods folder that no
-  entry names is on and comes after the named ones, by path, and gets an entry at the Mods tab's next change. An entry
-  whose mod is not there stays in the file, in its place.
+  until mods have manifests. It is the folders' names exactly as the disk has them: ids are compared byte for byte, on
+  Windows too, so `local/A` does not name a folder `a`. `enabled` is `true` or `false`; without it the mod is on. A
+  mod in the mods folder that no entry names is on and comes after the named ones, by path, and gets an entry at the
+  Mods tab's next change. An entry whose mod is not there stays in the file, in its place. An id twice: its first
+  entry is the mod's.
 - **`cheats`:** a cheat's key and `true` or `false`.
 - **What the game does not know is kept** when it writes the file: other keys beside `mods` and `cheats`, other keys
-  in an entry (they move with their mod), values as they are written. It reads the file again just before it writes,
-  so what a launcher wrote while the game ran is not lost; the order and the switches written are the Mods tab's.
+  in an entry (they move with their mod), values as they are written.
+- **The game writes only what the Mods tab changed in this run**, onto the file as it is at that moment: a switch the
+  tab changed is the tab's and every other switch stays the file's; the order is the tab's when the tab moved a mod,
+  else the file's. So a launcher's change while the game runs stays; a mod both changed takes the tab's, and a move
+  on the tab takes the whole order. The file is replaced whole (a new file moved over it). When it cannot be written
+  (another program has it open), the game tries again for a moment, then keeps the change, says so in the mod's note
+  on the tab, and writes it with the next change.
 - **Strict:** the file is one JSON object in UTF-8 (a byte order mark is allowed). `mods` is an array of objects, each
-  with one `id` that is a string; `cheats` is an object; neither is there twice. A file that breaks a rule is not a
-  list: nothing of it is used, every mod is on in the order out of the box, the log says why, and the file is left as
-  it is. The Mods tab's next change keeps it as `mods.json.bad` and writes a new list.
+  with one `id` that is a string; `cheats` is an object; neither is there twice; the file is under 1 MB. A file that
+  breaks a rule is not a list: nothing of it is used, every mod is on in the order out of the box, the log says why,
+  the mods' notes on the tab say so, and the file is left as it is. The Mods tab's next change keeps it as
+  `mods.json.bad` and writes a new list.
 - **Before `mods.json`:** `longshot_mods.txt` in the game folder (lines `on <name>`, `off <name>`,
-  `cheat <key> on`). When there is no `mods.json`, the game reads it once, writes `mods.json` from it, says so in the
-  log and leaves the old file alone; the build reads it too until then, and writes nothing.
+  `cheat <key> on`). When there is no `mods.json`, the game reads it once, writes `mods.json` from it, renames it
+  `longshot_mods.txt.imported` and says so in the log; nothing reads the renamed file. The build reads the old file
+  too until then, and writes and renames nothing.
 
 `host/mods_list.c` is the reader and writer. `tests/test_mods_list.py` runs it and the build's reader over the same
 files, on Windows and Linux, without the game.

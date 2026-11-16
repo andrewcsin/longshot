@@ -722,9 +722,15 @@ void display_main() {
             if (due < now) due = now;
             if (!timed && due > j.at + interval + s.step) due = j.at + interval + s.step;
             if (timed && due > now + 100000000) due = now;   // (a game frame time gone wrong: not held back)
-            take_early(s.shown - k, due);
-            now = now_ns();
-            if (due - now > 1000000) wait_until_near(due - now - 1000000);
+            // (the wait in steps of 2 ms at most while the next set may still be taken early: at 2x it comes while this set's
+            // game frame waits, and a look at the wait's start alone took none of 300 sets)
+            for (;;) {
+                take_early(s.shown - k, due);
+                now = now_ns();
+                if (due - now <= 1000000) break;
+                const bool may_take = held == 1 && s.line && s.ahead;
+                wait_until_near(may_take ? std::min<int64_t>(due - now - 1000000, 2000000) : due - now - 1000000);
+            }
             while (now_ns() < due) SwitchToThread();
             const int64_t t = now_ns();
             if (s.ahead) {

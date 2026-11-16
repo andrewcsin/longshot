@@ -16,7 +16,7 @@ the game's own frame rate. The real fixed_dues, pace_lead, pace_delay and fixed_
 
 The text checks: every fixed set with a frame before (blend) and a made frame gets its times, whatever Frame pacing says;
 display_main decides from the swapchain's mode, presents such a set ahead, takes the next one early (its copies before
-the game's next frame) where the swapchain holds both sets' images, and feeds back only a set whose first copy it waited
+the game's next frame; looked for every 2 ms of a wait) where the swapchain holds both sets' images, and feeds back only a set whose first copy it waited
 for and that did not follow a long game frame. vk_main.cpp asks for two sets' images where the swapchain does not wait.
 python -I -B tests/test_framegen_fixed_pace.py [--cxx g++]
 """
@@ -201,6 +201,9 @@ def check_sources(source, main_cpp):
     assert loop.index("pace_delay(") < present_loop, "display_main: the lateness is taken before the set's first present"
     assert present_loop < loop.index("take_early(s.shown - k, due);") < loop.index("wait_until_near("), \
         "display_main: the next set is taken while this one waits for its frames' times"
+    assert re.search(r"for \(;;\) \{\s*take_early\(s\.shown - k, due\);.*?std::min<int64_t>\(due - now - 1000000, 2000000\)",
+                     loop, re.S), \
+        "display_main: the wait looks for the next set every 2 ms at most (at 2x it comes during the game frame's wait)"
     early = block(display, "const auto take_early = [&](int left, int64_t until)", where="gpu/vk/vk_framegen.cpp")
     assert "dev.swap_spare.load(std::memory_order_relaxed) < (uint32_t)(left + shown)" in early, \
         "take_early: only where the swapchain holds this set's images still to present and all of the next one's"

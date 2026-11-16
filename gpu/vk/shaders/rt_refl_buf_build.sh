@@ -1,0 +1,17 @@
+#!/bin/sh
+# The reflection buffer's shaders (rt_refl_buf_lookup.frag, rt_refl_buf_count.comp: vk_rt_refl_buf.cpp) into their committed headers (run in this folder after changing one):
+#   sh rt_refl_buf_build.sh [path to glslangValidator]
+# Headers of their own, apart from #727's (rt_refl_build.sh, rt_alpha_build.sh: the committed ones are not made again; ours is not #727's).
+# rt_refl_buf_lookup.frag is not a program of its own: rt_refl_spirv.h links it into the game's lit fragment modules, so it is compiled for the same SPIR-V they are (1.6), with its names kept
+# (the linker finds its entry and globals by name). It has no ray query, so one build serves every device.
+G="${1:-glslangValidator}"
+
+# build <source> <header's name before _spv.h> <variable> <defines...>
+build() {
+    src="$1"; header="$2"; var="$3"; shift 3
+    "$G" -V --quiet --target-env vulkan1.3 "$@" --vn "$var" -o "${header}_spv.h" "$src" || exit 1
+    sed -i 's/\r$//' "${header}_spv.h"   # (a header made on Windows has CRLF line ends: the repository's are LF)
+}
+
+build rt_refl_buf_lookup.frag rt_refl_buf_lookup_frag RT_REFL_BUF_LOOKUP_FRAG_SPV
+build rt_refl_buf_count.comp rt_refl_buf_count_comp RT_REFL_BUF_COUNT_COMP_SPV

@@ -103,6 +103,7 @@
 #include "shaders/rt_refl_lookup_basic_views_frag_spv.h"
 #include "shaders/rt_refl_lookup_views_frag_spv.h"
 #include "vk_rt_hit.h"   // (the cut-outs' bits, where the device has no micromaps)
+#include "vk_rt_refl_buf.h"   // (ours, not #727's: the reflection buffer way, RX_VK_RT_REFL_WAY=buffer)
 
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
@@ -830,6 +831,7 @@ void new_frame(State& k, uint64_t now) {
 
 uint32_t refl_patch_fragment(std::vector<uint32_t>& spirv, bool after_gi) {
     if (!refl_on() || !scene_supported()) return 0;
+    if (reflbuf::wanted()) return reflbuf::patch_fragment(spirv, after_gi);   // (ours, not #727's: the buffer way's lookup, linked by this linker)
     // (the lookup's pixels share rays through quad swaps: a device without them in fragment shaders gets no reflections)
     static const bool quads = [] {
         VkPhysicalDeviceSubgroupProperties sp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
@@ -860,12 +862,14 @@ uint32_t refl_patch_fragment(std::vector<uint32_t>& spirv, bool after_gi) {
 }
 
 VkDescriptorSetLayout refl_set_layout() {
+    if (reflbuf::wanted()) return reflbuf::set_layout();   // (ours, not #727's: the buffer way's set)
     State& k = st();
     std::lock_guard lk(k.mu);
     return make_set_layout(k) ? k.set_layout : VK_NULL_HANDLE;
 }
 
 void refl_bind_set(VkCommandBuffer cmd, const Program& p, const DrawTargets& at) {
+    if (reflbuf::wanted()) return reflbuf::bind_set(cmd, p, at);   // (ours, not #727's: the buffer way's set)
     State& k = st();
     // (no lock: set_none is made before the first draw is recorded (refl_before_draw), and the frame's flags are the
     // recording thread's own)
@@ -926,6 +930,13 @@ void refl_before_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, 
     } else if (k.lit_started && !k.captured && !k.fog_before && !k.fog_seen && k.lit) {
         // (a map with no fog composite: the game has left the scene's target, the opaque world is lit)
         capture(cmd, k);
+    }
+    if (reflbuf::wanted()) {   // (ours, not #727's: the buffer way's frame work and this draw's class; what it needs of this file's state is handed over, it takes no lock of its own on it)
+        reflbuf::Frame fr;
+        fr.prepared = k.prepared && k.named.tlas, fr.into_scene = scene, fr.kept = k.kept_frame && now - k.kept_frame <= 2;
+        fr.tlas = k.named.tlas, fr.block = k.block, fr.block_offset = k.block_offset, fr.block_range = kBlockStride;
+        fr.kept_color = k.color.view, fr.kept_depth = k.depth.view, fr.materials = k.named.materials, fr.alpha_table = k.named.alpha_table, fr.alpha_bits = k.named.alpha_bits;
+        reflbuf::after_draw(cmd, s, p, at, fr);
     }
 }
 

@@ -629,6 +629,33 @@ material-`F0` class also takes cloth; the Temple of Time not reached yet. A debu
 picture (`RX_VK_RT_DEBUG=refl...`) links a build that stores from every lit pixel and is much slower: never time a run
 started with one.
 
+## Reflection buffer
+
+`RX_VK_RT_REFL_WAY=buffer` (read once at the start; unset or `inline`: #727's lookup, a ray query in every lit fragment) moves the reflections' rays out of the lit programs. Design:
+`work/rt/research/design-reflection-buffer.md`. The code is ours, not #727's: `gpu/vk/vk_rt_refl_buf.cpp` (`vk_rt_refl_buf.h`), the rules without Vulkan `rt_refl_buf_policy.h`, the shaders
+`shaders/rt_refl_buf_lookup.frag` and `rt_refl_buf_count.comp` (`shaders/rt_refl_buf_build.sh`, headers of its own: #727's are never made again), `tests/test_rt_refl_buf.py`. In #727's
+`vk_rt_refl.cpp` there are four hooks (`refl_patch_fragment`, `refl_set_layout`, `refl_bind_set`, the end of `refl_before_draw`), each marked `ours, not #727's`; nothing else of #727's knows it.
+
+- **The lookup** is linked into the lit programs by #727's own linker (`rt_refl_spirv.h`, unchanged) in place of `rt_refl_lookup.frag`, at the same place (right after the game's specular
+  environment lookup) with the same five globals. It has no ray, no quad operation and no march: after the same first steps as the inline lookup (the pixel's place from `gl_FragCoord`, the surface's
+  normal from its neighbours, the vector kept above it, the origin's offset, the roughness gate: past the limit nothing is stored and the game's lookup stays) it **stores a request** into two
+  storage images of the scene's size: `req0` RGBA32UI, the ray's origin (three float words) and the vector (octahedral, `packSnorm2x16`); `req1` RGBA8, the roughness, the flags byte (material F0,
+  blended draw, water program, draw writes depth, normal stored, valid) and the geometric normal. Each request carries its own fragment depth (the origin comes from `gl_FragCoord.z`), so the
+  water, which is not in the depth pre-pass, has all it needs. A pixel no lit fragment wrote is zero: no request. The module is given early fragment tests (as the guides' patch does), so only a
+  fragment that passes its draw's depth test stores.
+- **A blended draw stores too**, unlike the guides: the water is blended, drawn after the fog, and its request must replace the ground's below it. Draws into any other target bind the "off" set and
+  the lookup returns before the store, as #727's does (the frame block's slot 0 is zero).
+- **The set** is #727's reflection set slot (the number follows `after_gi` as before), our layout: #727's frame block (bound as it is: the limits, strength, decode and camera are the same words),
+  a block of ours (a class of draw a frame), the two request images, the buffer and the outcome image.
+- **Counters** (`vk: rt refl buffer:` status line, a few frames after each sampled frame: the first, then every 600): the lit draws of a frame by kind (opaque, opaque with depth write, blended,
+  of the water programs `51b56e5cab37da1f` and `77882e71868293d1`, into other targets), the requests of a sampled frame and how many are of each flag, and what each lookup's fragment did.
+  The lit programs cannot count (the linker has no atomics): on a sampled frame each fragment stores its outcome into an image and `rt_refl_buf_count.comp` counts it the frame after.
+- **The files' formats and the switches**: see the [Switches](#switches) table. A control-file word of #727's that acts on the lookup's block (`off`, `on`, `strength`, `rough`, `metal`, `length`,
+  `mask`, `rays`, `metalrays`, `cone`, `share`, `dither`, `sun`, `ambient`, `bound`, `near`, `nearfar`, `glow`, `own`, `screen`, `steps`, `stride`, `thickness`, `marchall`) still reaches the buffer way,
+  where the pass uses it; `view=` (the debug pictures) does nothing in it: they need #727's slower lookup build.
+- **A gem's sphere map** (the rupees, `RX_VK_RT_REFL_SHEEN`) is #727's hook in the inline lookup (`rt_refl_sheen`, linked where the program has a sphere-map lookup with a factor 30); our lookup has no such
+  function, so the linker leaves those lookups alone: a gem keeps the game's own texel in the buffer way.
+
 ## Local lights
 
 The game keeps its local lights (lamps, torches, the fairy) in one list that every lit draw is given: the first storage block of the
@@ -1297,6 +1324,8 @@ The spans nest (the loops contain `place` and the search), so they do not add up
 | Switch | What it does |
 |---|---|
 | `RX_VK_RT=<bits>` | 1 AO, 2 sun shadows, 4 GI, 8 reflections, 16 lamp shadows, 32 the lantern lights in the picture (needs 4 in the injected way only); over the Graphics tab's rows. Read once |
+| `RX_VK_RT_REFL_WAY=<inline\|buffer>` | the reflections' way: `inline` (the default: #727's lookup, a ray query in every lit fragment) or `buffer` (the [reflection buffer](#reflection-buffer): the lit programs store a request, one compute pass traces). Read once |
+| `RX_VK_RT_REFL_SIZE=<full\|half>`, `RX_VK_RT_REFL_BUF_VECTOR=<degrees>` | the buffer way's buffer size (the scene's, or half) and how far the vector of the request a lookup reads may be from its own before the answer is not taken (10) |
 | `RX_VK_RT_GUIDES=<0\|1>` | the [guide buffers](#guide-buffers): the shading normal, roughness, albedo and F0 the lit programs store (unset: on when the lantern lights' deferred way is wanted). Read once |
 | `RX_VK_RT_DI_WAY=<inject\|deferred>`, the control file's `diway=auto\|inject\|deferred` | the lantern lights' way in: injected into global illumination's added term (needs bit 4; no highlights, no normal maps), or deferred on the guides (default when they are on): [Lantern lights in the picture](#lantern-lights-in-the-picture) |
 | `RX_VK_RT_DI_CUT=<0..0.25>`, `RX_VK_RT_DI_FLOOR=<0..0.1>`, `RX_VK_RT_DI_SIZE`, the control file's `dicut=`, `difloor=`, `disize=` | the deferred way's relative cut (a light traces only if it weighs that share of the pixel's lights), floor (a pixel whose unshadowed light is under that share of its own colour takes none) and size, **over the Ray-traced lantern lights row's step while they are set** (Low: half, 0.10; Medium: half, 0.05; High: full, 0.05; Ultra: full, 0, floor 0; the floor 0.005 otherwise); 0 is every light traced |

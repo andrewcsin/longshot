@@ -1,0 +1,36 @@
+#version 460
+// The reflection buffer's counters (vk_rt_refl_buf.cpp, rt_refl_buf_policy.h kCnt*): on the frame after a sampled one, over the requests the lit programs stored and the outcome each lookup's
+// fragment stored (shaders/rt_refl_buf_lookup.frag: the linker has no atomics, so the fragments write an image and this pass counts it): the requests by their flags, and the lookups' outcomes
+// as a histogram from word 16. One atomic a counter a workgroup.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, rgba8) uniform readonly image2D req1;       // (the roughness, the flags byte over 255, the normal)
+layout(binding = 1, r8) uniform readonly image2D outcome;       // (the outcome over 255: 0, no fragment)
+layout(binding = 2, std430) buffer Counts { uint c[32]; } counts;
+layout(push_constant) uniform P { ivec2 size; } pc;
+
+const uint kFlagMetal = 1u, kFlagBlended = 2u, kFlagWater = 4u, kFlagDepthWrite = 8u, kFlagValid = 128u;   // (rt_refl_buf_policy.h)
+const uint kCntRequests = 0u, kCntMetal = 1u, kCntBlended = 2u, kCntWater = 3u, kCntDepthWrite = 4u, kOutcomeAt = 16u, kOutcomes = 9u;
+shared uint s_count[32];
+
+void main() {
+    const uint lid = gl_LocalInvocationIndex;
+    if (lid < 32u) s_count[lid] = 0u;
+    memoryBarrierShared();
+    barrier();
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (all(lessThan(g, pc.size))) {
+        const uint flags = uint(imageLoad(req1, g).y * 255.0 + 0.5);
+        if ((flags & kFlagValid) != 0u) {
+            atomicAdd(s_count[kCntRequests], 1u);
+            if ((flags & kFlagMetal) != 0u) atomicAdd(s_count[kCntMetal], 1u);
+            if ((flags & kFlagBlended) != 0u) atomicAdd(s_count[kCntBlended], 1u);
+            if ((flags & kFlagWater) != 0u) atomicAdd(s_count[kCntWater], 1u);
+            if ((flags & kFlagDepthWrite) != 0u) atomicAdd(s_count[kCntDepthWrite], 1u);
+        }
+        const uint what = uint(imageLoad(outcome, g).x * 255.0 + 0.5);
+        if (what > 0u && what < kOutcomes) atomicAdd(s_count[kOutcomeAt + what], 1u);
+    }
+    memoryBarrierShared();
+    barrier();
+    if (lid < 32u && s_count[lid] != 0u) atomicAdd(counts.c[lid], s_count[lid]);
+}

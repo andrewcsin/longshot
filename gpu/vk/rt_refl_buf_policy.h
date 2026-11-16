@@ -1,0 +1,180 @@
+// The reflection buffer's pure rules (vk_rt_refl_buf.cpp, shaders/rt_refl_buf_lookup.frag, shaders/rt_refl_buf_trace.comp, docs/ray-tracing.md, Reflection buffer): the switches, what a request
+// holds and how it is packed, the checks a lookup makes of what the buffer holds, the counters' words and the status line. Ours, not #727's. Nothing of Vulkan here, so that
+// tests/test_rt_refl_buf.py can build and run it without the game. The shaders have the same arithmetic written the same way (the test compares the text where it can).
+//
+// THE WAY (RX_VK_RT_REFL_WAY=inline|buffer, read once at the start): inline is #727's lookup, a ray query in every lit fragment (vk_rt_refl.cpp, rt_refl_lookup.frag); buffer is ours: the lit
+// programs store a REQUEST (the ray's origin, its vector, the roughness, flags) into storage images and read what a compute pass traced for the frame before from a buffer, one texel, by the
+// surface's own reprojection. Unset: inline, until the pass is measured.
+//
+// A REQUEST, stored by the lit fragment (one per pixel, only where the roughness is under its limit):
+//   req0  RGBA32UI  xyz: the ray's origin in the world (float bits), w: packSnorm2x16(octahedral(vector))
+//   req1  RGBA8     x: the roughness, y: the flags byte over 255 (below), zw: the geometric normal, octahedral, mapped from -1..1 to 0..1
+//   A pixel no lit fragment wrote has all of it 0: flags 0 is "no request". Each request carries its own fragment depth (the origin is the place from gl_FragCoord.z), so a draw
+//   that is not in the depth pre-pass (the water) has all it needs.
+// WHAT THE PASS WRITES for each request (the buffers' size: the scene's, or half of it):
+//   buf   RGBA16F  rgb: the radiance found times its share a, a: the share against the game's own lookup (0: nothing found)
+//   buf2  RGBA16F  x: the hit's distance, y: the reflecting surface's view depth in the camera the requests were stored in (0: no request here), zw: the request's vector, octahedral
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+namespace mkwvk::rt_refl_buf {
+
+// ---- the switches --------------------------------------------------------------------------------------------------------------------------------------------------------
+
+enum class Way : uint8_t { kInline, kBuffer };
+/// RX_VK_RT_REFL_WAY: `buffer`; anything else (and unset) is inline
+inline Way way_from(const char* text) { return text && !std::strcmp(text, "buffer") ? Way::kBuffer : Way::kInline; }
+inline const char* way_name(Way way) { return way == Way::kBuffer ? "buffer" : "inline"; }
+
+/// RX_VK_RT_REFL_SIZE: the pass's size against the scene's. full (the default): a thread a pixel, the quad sharing's rule; half: a thread a 2 x 2 block, the block's first pixel's request
+enum class Size : uint8_t { kFull, kHalf };
+inline Size size_from(const char* text) { return text && !std::strcmp(text, "half") ? Size::kHalf : Size::kFull; }
+inline int size_div(Size size) { return size == Size::kHalf ? 2 : 1; }
+inline const char* size_name(Size size) { return size == Size::kHalf ? "half" : "full"; }
+inline uint32_t size_of(uint32_t scene, int div) { return (scene + static_cast<uint32_t>(div) - 1) / static_cast<uint32_t>(div); }
+
+/// RX_VK_RT_REFL_BUF_VECTOR=<degrees>: how far the vector of the request the buffer answers may be from this pixel's before the answer is not taken (weight 1 up to half of it, 0 at it). The
+/// surface's reprojection is exact for the surface and not for its image: a camera that moves turns a mirror's vector, so the default is wide (10) and the counters say how often it bites
+constexpr float kVectorDegrees = 10.0f;
+inline float vector_degrees_from(const char* text) {
+    const double v = text && *text ? std::atof(text) : 0.0;
+    return v >= 0.5 && v <= 90.0 ? static_cast<float>(v) : kVectorDegrees;
+}
+/// The chord the vectors' difference is compared with: 2 sin(angle / 2)
+inline float chord_of(float degrees) { return 2.0f * std::sin(degrees * 0.017453292519943295f * 0.5f); }
+
+// ---- the request ---------------------------------------------------------------------------------------------------------------------------------------------------------
+
+/// The flags byte (req1.y * 255)
+enum : uint32_t {
+    kFlagMetal = 1,        // (the program's environment BRDF takes its F0 from the material: armour, water, glass, cloth)
+    kFlagBlended = 2,      // (the draw blends: the water, glass, translucents)
+    kFlagWater = 4,        // (the draw's program is one of the two water programs)
+    kFlagDepthWrite = 8,   // (the draw writes depth: the early fragment tests the store needs may then change what a discard does)
+    kFlagNormal = 16,      // (zw hold the geometric normal; else the camera's direction stands in)
+    kFlagValid = 128,      // (a request: all that is above is true)
+    kFlagDraw = kFlagBlended | kFlagWater | kFlagDepthWrite,   // (what a draw's class sets: the frame block's `kind`)
+};
+/// The classes of draw a frame block is made for: kFlagDraw's bits, as an index 0..7 (the bits shifted down one)
+constexpr uint32_t kClasses = 8;
+inline uint32_t class_index(uint32_t draw_flags) { return (draw_flags & kFlagDraw) >> 1; }
+inline uint32_t class_flags(uint32_t index) { return (index << 1) & kFlagDraw; }
+inline uint32_t draw_flags(bool blended, bool water, bool depth_write) {
+    return (blended ? kFlagBlended : 0u) | (water ? kFlagWater : 0u) | (depth_write ? kFlagDepthWrite : 0u);
+}
+/// The water programs (the program cache's keys: work/rt/research/design-reflection-buffer.md section 2, from Hookshot's census, confirmed in our cache)
+constexpr uint64_t kWaterA = 0x51b56e5cab37da1full, kWaterB = 0x77882e71868293d1ull;
+inline bool is_water(uint64_t key) { return key == kWaterA || key == kWaterB; }
+inline float flags_to_unorm(uint32_t flags) { return static_cast<float>(flags) / 255.0f; }
+inline uint32_t flags_of_unorm(float v) { return static_cast<uint32_t>(std::lround(std::min(std::max(v, 0.0f), 1.0f) * 255.0f)) & 0xffu; }
+
+/// Octahedral encoding of a unit vector into -1..1 (the shaders' oct_encode / oct_decode)
+struct Vec3 {
+    float x, y, z;
+};
+struct Vec2 {
+    float x, y;
+};
+inline Vec2 oct_encode(Vec3 v) {
+    const float s = std::fabs(v.x) + std::fabs(v.y) + std::fabs(v.z);
+    v = {v.x / s, v.y / s, v.z / s};
+    Vec2 e{v.x, v.y};
+    if (v.z < 0.0f) e = {(1.0f - std::fabs(v.y)) * (v.x >= 0.0f ? 1.0f : -1.0f), (1.0f - std::fabs(v.x)) * (v.y >= 0.0f ? 1.0f : -1.0f)};
+    return e;
+}
+inline Vec3 oct_decode(Vec2 e) {
+    Vec3 v{e.x, e.y, 1.0f - std::fabs(e.x) - std::fabs(e.y)};
+    if (v.z < 0.0f) v = {(1.0f - std::fabs(v.y)) * (v.x >= 0.0f ? 1.0f : -1.0f), (1.0f - std::fabs(v.x)) * (v.y >= 0.0f ? 1.0f : -1.0f), v.z};
+    const float l = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    return {v.x / l, v.y / l, v.z / l};
+}
+/// GLSL's packSnorm2x16 and unpackSnorm2x16
+inline uint32_t pack_snorm2x16(Vec2 e) {
+    const auto one = [](float v) { return static_cast<uint32_t>(static_cast<int32_t>(std::lround(std::min(std::max(v, -1.0f), 1.0f) * 32767.0f))) & 0xffffu; };
+    return one(e.x) | (one(e.y) << 16);
+}
+inline Vec2 unpack_snorm2x16(uint32_t w) {
+    const auto one = [](uint32_t h) { return std::max(static_cast<float>(static_cast<int16_t>(h & 0xffffu)) / 32767.0f, -1.0f); };
+    return {one(w), one(w >> 16)};
+}
+
+// ---- what a lookup checks of the buffer's answer --------------------------------------------------------------------------------------------------------------------------
+
+/// How a lookup's fragment came out: the outcome image's value (counted by the pass on a sampled frame). 0: no fragment
+constexpr uint32_t kOutNone = 0,
+                   kOutGate = 1,        // (the roughness is past its limit: no request, the game's lookup)
+                   kOutNoBuffer = 2,    // (the pass made no buffer this frame: the first frames, a resize, a camera cut)
+                   kOutOffScreen = 3,   // (the surface was not on the screen the buffer was made for)
+                   kOutNoRequest = 4,   // (the buffer's texel there holds no request)
+                   kOutDepth = 5,       // (its request was of a surface at another depth)
+                   kOutVector = 6,      // (its vector is too far from this pixel's)
+                   kOutTook = 7,        // (the buffer's answer was taken)
+                   kOutMiss = 8,        // (the buffer's answer is "nothing found": the game's lookup stays)
+                   kOutcomes = 9;
+/// The reflecting surface's depth in the buffer's camera against the one this pixel's place has there: the same surface (the global illumination's temporal test, rt_gi_temporal.comp)
+inline bool depth_agrees(float stored, float now) { return std::fabs(stored - now) <= 0.05f * now + 0.02f; }
+/// The weight of an answer whose vector is `chord` from this pixel's, for the tolerance `tol` (both chords): 1 up to half of it, 0 at it
+inline float vector_weight(float chord, float tol) {
+    const float t = std::min(std::max((chord - 0.5f * tol) / (0.5f * tol), 0.0f), 1.0f);
+    return 1.0f - t * t * (3.0f - 2.0f * t);
+}
+
+// ---- the counters --------------------------------------------------------------------------------------------------------------------------------------------------------
+
+/// One sampled frame in kSampleEvery has its counters made (the pass counts requests, the lookups store their outcome); read kReadBehind frames later
+constexpr uint32_t kSampleEvery = 600, kReadBehind = 5;
+/// The counters' buffer's words: the pass's, then the outcomes' histogram from kOutcomeAt
+constexpr uint32_t kCntRequests = 0,   // (requests: pixels that hold one)
+                   kCntMetal = 1, kCntBlended = 2, kCntWater = 3, kCntDepthWrite = 4,   // (of them, by flag)
+                   kCntRays = 5,       // (ray queries the pass made: leaders and pixels that trace their own, a cone's rays each)
+                   kCntTaken = 6,      // (requests that took their leader's answer: the quad sharing)
+                   kCntMissed = 7,     // (requests whose ray found nothing)
+                   kOutcomeAt = 16, kCntWords = 32;
+/// Whether this frame is a sampled one: the first frame the buffer is made for, then every kSampleEvery
+inline bool sampled(uint64_t now, uint64_t last_sample) { return !last_sample || now % kSampleEvery == 0; }
+
+struct Counts {
+    uint32_t w[kCntWords]{};
+};
+/// How many fragments of a sampled frame had a lookup that stored an outcome (every outcome but none)
+inline uint64_t fragments(const Counts& c) {
+    uint64_t n = 0;
+    for (uint32_t i = 1; i < kOutcomes; i++) n += c.w[kOutcomeAt + i];
+    return n;
+}
+
+/// What a frame's draws were (counted on the recording thread: the lit draws of programs the buffer way patched)
+struct Draws {
+    uint32_t opaque = 0, opaque_depth_write = 0, blended = 0, water = 0, other_target = 0;
+};
+
+/// `vk: rt refl buffer: way buffer, trace <full|half> (<w>x<h>); draws a frame: ...; sampled frame <n>: ...`
+inline std::string status_line(Size size, uint32_t width, uint32_t height, const Draws& d, uint64_t sample_frame, uint64_t pixels, const Counts& c, bool traced, float vector_deg) {
+    char buf[1400];
+    const auto o = [&](uint32_t k) { return static_cast<unsigned long long>(c.w[kOutcomeAt + k]); };
+    std::snprintf(buf, sizeof buf,
+                  "vk: rt refl buffer: way buffer, buffer at %s size (%ux%u), vector tolerance %.1f degrees; lit draws a frame: %u opaque, %u opaque with depth write, %u blended, %u of the water programs, "
+                  "%u into other targets; sampled frame %llu: %llu requests in %llu pixels (%u material F0, %u blended, %u by the water programs, %u from draws that write depth), each with its own fragment depth; "
+                  "the pass %s; lookups %llu: %llu took the buffer's answer (%llu of them found nothing), %llu gate (roughness past its limit), %llu no buffer, %llu off screen, %llu no request last frame, "
+                  "%llu depth disagreed, %llu vector disagreed",
+                  size_name(size), width, height, static_cast<double>(vector_deg), d.opaque, d.opaque_depth_write, d.blended, d.water, d.other_target, static_cast<unsigned long long>(sample_frame),
+                  static_cast<unsigned long long>(c.w[kCntRequests]), static_cast<unsigned long long>(pixels), c.w[kCntMetal], c.w[kCntBlended], c.w[kCntWater], c.w[kCntDepthWrite],
+                  traced ? "traced" : "counted the requests only",
+                  static_cast<unsigned long long>(fragments(c)), o(kOutTook) + o(kOutMiss), o(kOutMiss), o(kOutGate), o(kOutNoBuffer), o(kOutOffScreen), o(kOutNoRequest),
+                  o(kOutDepth), o(kOutVector));
+    std::string s = buf;
+    if (traced) {
+        std::snprintf(buf, sizeof buf, "; %u ray queries, %u requests took a neighbour's answer, %u found nothing", c.w[kCntRays], c.w[kCntTaken], c.w[kCntMissed]);
+        s += buf;
+    }
+    return s;
+}
+
+}  // namespace mkwvk::rt_refl_buf

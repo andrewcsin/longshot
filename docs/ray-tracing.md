@@ -1144,7 +1144,8 @@ that a cell the bake calls clear is never opaque (`tests/test_rt_alphax.py` prov
 | Switch | What |
 |---|---|
 | `RX_VK_RT_ALPHA_EXACT=0\|1` | with `RX_VK_RT_ALPHA=1`: on by default (the tree's shadow is the point, and it cannot be had without it; the build without it is unchanged). `0` builds the passes as before, with no table and no cost |
-| `RX_VK_RT_ALPHA_CTL=<file>` | the live words, read once a frame (read again when the file's text changed): `exact=0`, `exact=1` (or `off`, `on`), `lod=<bias>`, `lodnear=<metres>`, `lodmax=<level>`. With the file set the EXACT builds are used even from `RX_VK_RT_ALPHA_EXACT=0`, so that it can be switched on in a run; the builds' cost with the words off is the two descriptor sets and the extra code, not the fetches |
+| `RX_VK_RT_ALPHA_CTL=<file>` | the live words, read once a frame (read again when the file's text changed): `holes=0`, `holes=1`, `exact=0`, `exact=1` (or `off`, `on`), `lod=<bias>`, `lodnear=<metres>`, `lodmax=<level>`. With the file set the EXACT builds are used even from `RX_VK_RT_ALPHA_EXACT=0`, so that it can be switched on in a run; the builds' cost with the words off is the two descriptor sets and the extra code, not the fetches |
+| `RX_VK_RT_TERRAIN_HOLES=0\|1` (1), `RX_VK_RT_TERRAIN_HOLES_LEVEL` (4), `holes=0\|1` in the control file | with `RX_VK_RT_ALPHA=1`: the height-field ground is open where the game's map says hole ([the ground's holes](#the-grounds-holes-rx_vk_rt_terrain_holes)); `holes=0` places the patches whole again, live |
 | `RX_VK_RT_ALPHA_LOD` (0), `RX_VK_RT_ALPHA_LOD_NEAR` (24 m), `RX_VK_RT_ALPHA_LOD_MAX` (6) | the texture's level: `log2(1 + (the receiver's distance from the camera + the distance along the ray) / lodnear) + bias`, from 0 to the largest. Level 0 near the camera (the bake's own), one more level each time the distance doubles past `lodnear` |
 
 Which rays have it: the mask part's AO and sun-shadow rays (`rt_ao_trace.comp`, all four of its queries: AO, the sun's solid, foliage and cut-out passes), and the global illumination's
@@ -1166,6 +1167,39 @@ what tells them is their own program, as for the frame's cards (a card array tex
 (vertex-buffer) draws of the cascades whose program discards by a 2D colour texture were cut-outs (kCutout) already. `vk: rt alpha:` says every 600 frames how many caster and cascade-only
 instances a frame are copies of cut-outs, how many of them have the alpha and how many stay whole, how many have no texture to cut by (the solid world), and how many draw notes discard by
 something not read (no 2D colour texture): those stay whole.
+
+### The ground's holes (`RX_VK_RT_TERRAIN_HOLES`)
+
+The game discards the height-field ground where its map says hole (`max(red, green)` of the patch's map, the nearest texel, over 0.50186: the bytes 128 and over; read from the SPIR-V of the lit ground
+programs and of the holes' stages `9be36373b6c47567`, `58ad8db34a72f9ec` and `52338f7121fadc93`, the same words in all). A village's own ground (ordinary meshes) lies *below* the height field there and the
+game cuts the field open over it. In the top level a patch was the whole grid, so it lay over the village as a solid sheet: seen from below, a back face, 8 m from a point in the village, for the sun, and the
+village was in its shadow (Kakariko by night: the sun picture's mean 35, 62 without the patches). With `RX_VK_RT_ALPHA=1` (a device with no micromaps; #727's own path makes micromaps from the same note where
+there are) a patch is now open where the map is: `RX_VK_RT_TERRAIN_HOLES=0|1` (default 1; `holes=0|1` in the `RX_VK_RT_ALPHA_CTL` file, live) turns it off.
+
+*The note.* `holes_note` (the pre-pass's and the cascades' stage of the patch: the one with a discard and the map alone) gives the map's handle and the matrix from the world's (x, z) to its coordinate
+(`u = (x c9[20] + c9[22]) c9[32] + c9[34]`, `v = (z c9[20] + c9[23]) c9[32] + c9[35]`). It returned at once without micromaps; it is read now for the bits. Every copy of a patch is a note of its own: the
+camera's (opaque), the cascades' and the static shadow map's (blocker, caster), each with its own key.
+
+*The bits* (`vk_rt_holes.cpp`, `shaders/rt_terrain_holes.comp`). The patch's vertices are our own world positions (`rt_scene_terrain.comp`), so a triangle's map coordinates are the matrix applied to
+the interpolated corners: affine, exact. When a patch is built (its vertices are written again whenever the camera's distance moved its level-of-detail morph) a range of the cut-outs' bits arena is
+asked for its triangles (`hit::region_for`; level 4 by default, `RX_VK_RT_TERRAIN_HOLES_LEVEL` 3 to 5) and, right after the vertices are written (`holes::bake`, behind the scene's terrain
+dispatch), each micro-triangle's bit is set (solid) where the map is not a hole at **any of four places in it**, its centre and its three corners: the bits err towards solid by at most one
+micro-triangle. A patch not built this frame keeps its bits. An instance of a patch with bits is placed like a cut-out (`FORCE_NO_OPAQUE`, a record in the table), so every ray that tests bits is
+offered its triangles and passes over the open cells: the reflections' lookup, the lamp shadows, the Lamps view, the lantern lights' pass, the AO, the sun, the GI.
+
+*The exact test* (the EXACT builds: the sun's, the AO's and the GI's rays). The patch's exact record is a kind of its own beside the cut-outs' and the cards' (kind 4 of `rt_alpha_exact_math.h`): the
+map's slot in the bindless table, the threshold, the matrix. A candidate in a covered cell is placed in the world (the ray's origin plus its direction times the candidate's distance, a new
+argument of the EXACT builds' candidate loop alone: the other builds are what they were) and the map's texel at that place, the nearest, says solid or hole: no cell-size error at a hole's edge.
+
+*Status.* `vk: rt terrain holes:` says at the start the level and every 2400 patches noted (about every 600 frames) how many patches had no hole map in their note, how many were baked and kept, and
+those left solid by reason (the map texture is not there, no room in the arena, the pipeline, an empty list, the switch off); `vk: rt alpha exact:`'s line counts the terrain patches with an exact record.
+Blockers: a patch copy that is a kBlocker is also "far only" (see below) for a sun ray from a receiver within R of the camera; the rule is applied before the bits, as for every blocker.
+
+*Back faces.* A sun ray that starts under the height field where the map is *not* a hole (a cave, a tunnel's roof) meets the patch's back face and is blocked: the game's shadow map has the ground in
+it there, and what is under solid ground is dark. So back-face hits count; only the holes open them.
+
+*Cost and limits.* Every patch is no longer opaque (a candidate loop on each ground hit; the bake is one dispatch a patch built, 4 samples a micro-triangle: a patch of 938 triangles at level 4 is a
+million fetches). Holes of the map smaller than a micro-triangle that the four places miss stay solid in the bits-only rays (the exact rays look at the texel).
 
 ### Blockers
 

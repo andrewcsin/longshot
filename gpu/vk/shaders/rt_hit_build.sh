@@ -16,3 +16,5 @@ build() {
 build rt_hit_debug.comp rt_hit_debug_comp RT_HIT_DEBUG_COMP_SPV
 build rt_hit_debug.comp rt_hit_debug_alpha_comp RT_HIT_DEBUG_ALPHA_COMP_SPV -DALPHA
 build rt_hit_cardsuv.comp rt_hit_cardsuv_comp RT_HIT_CARDSUV_COMP_SPV
+# rt_terrain_holes.comp bakes a terrain patch's holes into bits (vk_rt_holes.cpp).
+build rt_terrain_holes.comp rt_terrain_holes_comp RT_TERRAIN_HOLES_COMP_SPV

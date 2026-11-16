@@ -40,6 +40,11 @@ struct Made {
     bool skinned = false;
     uint64_t frame = ~0ull;
 };
+struct MadeHoles {
+    float m[6] = {1, 0, 0, 1, 0, 0}, threshold = 0.5f;
+    uint32_t handle = 0, prims = 0;
+    uint64_t frame = ~0ull;
+};
 struct Dead {
     uint64_t frame;
     VkBuffer buffer;
@@ -54,6 +59,7 @@ struct State {
     std::string ctl_last;
     uint64_t frame = 0;
     std::unordered_map<uint64_t, Made> made;           // (by the cut-out draw's key)
+    std::unordered_map<uint64_t, MadeHoles> holes;     // (by a terrain patch's key)
     std::unordered_map<uint32_t, TexCopy> textures;    // (this frame's: node-based, so the copies' addresses stay)
     std::vector<rt_alphax::Rec> recs;                  // (by instance)
     std::vector<uint32_t> words;
@@ -62,7 +68,7 @@ struct State {
     uint32_t capacity = 0;
     std::vector<Dead> dead;
     // the log: instances placed since the last line
-    uint64_t st_frames = 0, st_static = 0, st_skinned = 0, st_cards = 0, st_why[kWhys]{};
+    uint64_t st_frames = 0, st_static = 0, st_skinned = 0, st_cards = 0, st_holes = 0, st_why[kWhys]{};
 };
 State& st() {
     static State& s = *new State;   // (never destroyed: the process leaves with the device alive)
@@ -86,6 +92,7 @@ bool decide(State& S) {
     if (S.ctl && !*S.ctl) S.ctl = nullptr;
     const bool asked = env_int("RX_VK_RT_ALPHA_EXACT", 1, 0, 1) != 0;
     S.tune.on = asked;
+    S.tune.holes = env_int("RX_VK_RT_TERRAIN_HOLES", 1, 0, 1) != 0;   // (the terrain patches' holes: vk_rt_holes.h; the control file's holes= is the live word)
     S.tune.lod_bias = std::clamp(env_float("RX_VK_RT_ALPHA_LOD", 0.0f), -8.0f, 12.0f);
     S.tune.lod_near = std::clamp(env_float("RX_VK_RT_ALPHA_LOD_NEAR", 24.0f), 0.1f, 100000.0f);
     S.tune.lod_max = std::clamp(env_float("RX_VK_RT_ALPHA_LOD_MAX", 6.0f), 0.0f, 16.0f);
@@ -147,7 +154,8 @@ void read_ctl(State& S) {
     S.ctl_told = true;
     S.ctl_last.assign(text, n);
     for (char* w = strtok(text, " \r\n\t"); w; w = strtok(nullptr, " \r\n\t"))
-        if (!rt_alphax::apply_word(S.tune, w)) logf("vk: rt alpha exact: the control file's word '%s' is not one of exact=0|1, on, off, lod=, lodnear=, lodmax=, blockernear=, blockertest=", w);
+        if (!rt_alphax::apply_word(S.tune, w)) logf("vk: rt alpha exact: the control file's word '%s' is not one of exact=0|1, on, off, lod=, lodnear=, lodmax=, blockernear=, blockertest=, holes=0|1", w);
+    logf("vk: rt alpha exact: terrain holes %s", S.tune.holes ? "on" : "off");
     logf("vk: rt alpha exact: switches now: %s, level of detail %.1f + log2(1 + distance / %.1f m), at most %.1f", S.tune.on ? "on" : "off", S.tune.lod_bias, S.tune.lod_near, S.tune.lod_max);
 }
 
@@ -174,6 +182,8 @@ void begin(uint64_t frame) {
     S.textures.clear(), S.recs.clear();
     if (frame % 64 == 0)
         for (auto it = S.made.begin(); it != S.made.end();) it = S.frame - it->second.frame > 600 ? S.made.erase(it) : std::next(it);
+    if (frame % 64 == 0)
+        for (auto it = S.holes.begin(); it != S.holes.end();) it = S.frame - it->second.frame > 600 ? S.holes.erase(it) : std::next(it);
     free_dead(S);
 }
 
@@ -208,6 +218,38 @@ bool place_cut(uint32_t instance, uint64_t key) {
     if (it->second.why != rt_alphax::Why::kExact) return false;
     S.recs[instance] = it->second.rec;
     return true;
+}
+
+void note_holes(uint64_t key, const float m[6], float threshold, uint32_t map_handle, uint32_t prims) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (!S.active) return;
+    MadeHoles& h = S.holes[key];
+    std::memcpy(h.m, m, sizeof h.m);
+    h.threshold = threshold, h.handle = map_handle, h.prims = prims, h.frame = S.frame;
+}
+
+bool place_holes(uint32_t instance, uint64_t key) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (!S.active) return false;
+    const auto it = S.holes.find(key);
+    if (it == S.holes.end() || it->second.frame != S.frame) return S.st_why[static_cast<size_t>(rt_alphax::Why::kOff)]++, false;
+    rt_alphax::Rec r = rt_alphax::none();
+    const rt_alphax::Why why = rt_alphax::make_holes(slot_of(S, it->second.handle), it->second.prims, it->second.threshold, it->second.m, &r);
+    S.st_why[static_cast<size_t>(why)]++;
+    if (why != rt_alphax::Why::kExact) return false;
+    if (S.recs.size() <= instance) S.recs.resize(static_cast<size_t>(instance) + 1, rt_alphax::none());
+    S.recs[instance] = r;
+    S.st_holes++;
+    return true;
+}
+
+bool holes_on() {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (!decide(S)) return env_int("RX_VK_RT_TERRAIN_HOLES", 1, 0, 1) != 0;   // (no control file and no exact test: the environment's switch alone)
+    return S.tune.holes;
 }
 
 bool place_card(uint32_t instance, uint64_t key, float threshold, bool outline) {
@@ -257,9 +299,9 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
     if (++S.st_frames % 600 == 0) {
         const double f = 600.0;
         char b[1400];
-        int n = snprintf(b, sizeof b, "vk: rt alpha exact: %s (bindless table %s): a frame had %.1f instances with an exact record (%.1f static, %.1f skinned, %.1f mesh cards)",
+        int n = snprintf(b, sizeof b, "vk: rt alpha exact: %s (bindless table %s): a frame had %.1f instances with an exact record (%.1f static, %.1f skinned, %.1f mesh cards, %.1f terrain patches)",
                          S.tune.on ? "on" : "off", bindless::usable() ? "ready" : "not ready", static_cast<double>(S.st_static + S.st_skinned + S.st_cards) / f,
-                         static_cast<double>(S.st_static) / f, static_cast<double>(S.st_skinned) / f, static_cast<double>(S.st_cards) / f);
+                         static_cast<double>(S.st_static) / f, static_cast<double>(S.st_skinned) / f, static_cast<double>(S.st_cards) / f, static_cast<double>(S.st_holes) / f);
         n += snprintf(b + n, sizeof b - n, " and %.1f that kept the bits alone (", static_cast<double>(S.st_why[1] + S.st_why[2] + S.st_why[3] + S.st_why[4] + S.st_why[5] + S.st_why[6]) / f);
         bool first = true;
         for (size_t w = 1; w < kWhys; w++) {
@@ -269,7 +311,7 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
         }
         logf("%s)", b);
         std::memset(S.st_why, 0, sizeof S.st_why);
-        S.st_static = S.st_skinned = S.st_cards = 0;
+        S.st_static = S.st_skinned = S.st_cards = S.st_holes = 0;
     }
 }
 

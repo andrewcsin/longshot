@@ -96,6 +96,7 @@
 #include "rt_scene_big_policy.h"   // (ours, not #727's: the biggest instances, the leave list, the sun probes: vk_rt_scene_big.h)
 #include "vk_rt_scene_big.h"
 #include "vk_rt_scene_who.h"
+#include "vk_rt_holes.h"   // (ours, not #727's: a terrain patch open at the game's holes, without micromaps)
 #include "vk_rt_omm.h"
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -2437,7 +2438,7 @@ void cut_note(const NvnState& s, const Program& p, Cut& c) {
 /// (floats 20, 22, 23 and 32, 34, 35). As a Cut: format kHoles, m the world's (x, z) to the map
 void holes_note(const NvnState& s, const Program& p, Cut& c) {
     static const bool on = env_int("RX_VK_RT_HOLES", 1) != 0;
-    if (!on || !omm_ok) return;
+    if (!on || (!omm_ok && !(scene_alpha() && holes::wanted()))) return;   // (ours, not #727's: the note is also read for the bits of vk_rt_holes.h)
     for (const Stage& st : p.stages) {
         if (st.nvn_stage != 1 || !st.info.uses_demote_to_helper_invocation) continue;
         if (!(st.info.constant_buffer_mask & (1u << 9)) || st.info.constant_buffer_used_sizes[9] < 36 * 4) return;
@@ -3669,13 +3670,16 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                     continue;
                 }
             }
+            const uint64_t hole_key = mix(gh ^ 0x7e44a1ull, nth[gh]);   // (ours, not #727's: this patch's range of hole bits, vk_rt_holes.h)
             Blas& b = S.skins[mix(gh ^ 0x7e44a1ull, nth[gh]++)];
             b.used = frame, b.vertices = sp.vertices;
             if (frame < b.retry) continue;
             const uint32_t prims = sp.count / 3;
             static const float identity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+            hit::Region hole_bits;   // (ours, not #727's: its holes as bits, where the device has no micromaps)
             if (b.built && b.params == ph) {   // (nothing moved it)
-                place(n, identity, b.address, false, false, 0, {}, n.c.format == kHoles ? hit::Why::kHoles : hit::Why::kNone);
+                if (n.c.format == kHoles && (scene_alpha() && holes::wanted())) hole_bits = holes::keep(hole_key, frame);
+                place(n, identity, b.address, false, false, 0, hole_bits, n.c.format == kHoles ? hit::Why::kHoles : hit::Why::kNone);
                 continue;
             }
             Build k{};
@@ -3767,6 +3771,13 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                     j.push.vertices = va + (uint64_t)g.base_vertex * g.stride + g.pos, j.push.result = S.arena_address + arena_used;
                     j.push.stride = g.stride / 4, j.push.count = b.vertices;
                     terrain_jobs.push_back(j);
+                    if (n.c.format == kHoles && (scene_alpha() && holes::wanted())) {   // (ours, not #727's: the patch's map as bits, baked after its vertices are written)
+                        holes::Map hm;
+                        std::memcpy(hm.m, n.c.m, sizeof hm.m), hm.threshold = n.c.threshold, hm.handle = n.c.tex;
+                        hole_bits = holes::patch(hole_key, hm, prims, b.vertices, S.arena_address + arena_used, sp.address, frame);
+                    } else if (n.terrain && (scene_alpha() && holes::wanted())) {
+                        holes::note_none();
+                    }
                     t.vertexData.deviceAddress = S.arena_address + arena_used;
                     t.indexData.deviceAddress = sp.address;
                     k.info.dstAccelerationStructure = b.as;
@@ -3801,7 +3812,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 waiting++;
             }
             if (!fresh && !b.built) continue;
-            place(n, identity, b.address, false, false, 0, {}, n.c.format == kHoles ? hit::Why::kHoles : hit::Why::kNone);
+            place(n, identity, b.address, false, false, 0, hole_bits, n.c.format == kHoles ? hit::Why::kHoles : hit::Why::kNone);
             continue;
         }
         Blas& b = S.blas[g];
@@ -4421,6 +4432,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         descriptors_disturbed();
         S.st_terrain += terrain_jobs.size(), S.st_terrain_tris += terrain_tris;
     }
+    if ((scene_alpha() && holes::wanted())) holes::bake(cmd);   // (ours, not #727's: the patches' holes as bits, from the vertices just written)
     if (!cut_jobs.empty()) {
         full_barrier(cmd, "barrier (rt scene: before the cutouts' opacity)");   // (the game's vertex streams as this frame has them)
         for (const CutJob& j : cut_jobs) {

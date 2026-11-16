@@ -52,8 +52,12 @@ struct Region {
     uint32_t offset = 0;
     uint64_t key = 0;       // (what the exact test finds the draw's record by, vk_rt_alphax.h: hit::cut's key, or a mesh draw's)
     uint8_t kind = 0;       // (kKindCut or kKindMesh: whose key it is; 0: none)
-    static constexpr uint8_t kKindCut = 1, kKindMesh = 2;
+    static constexpr uint8_t kKindCut = 1, kKindMesh = 2, kKindHoles = 3;   // (kKindHoles: a terrain patch, vk_rt_holes.h)
 };
+
+/// A range of the arena for bits that are not a cut-out draw's or a mesh draw's (a terrain patch's holes, vk_rt_holes.h), by the caller's key: kept while this is asked for each frame, made
+/// again when its triangle count or level change, a lower level when the arena has no room for the one asked. *data: the device address of its first word. Level 0: none
+Region region_for(uint64_t key, uint32_t prims, uint32_t level, uint64_t frame, uint64_t* data);
 
 /// RX_VK_RT_ALPHA_EXACT is on (vk_rt_alphax.h): the cards' coordinates are kept for the exact test (vk_rt_hitmesh.h)
 bool exact_wanted();

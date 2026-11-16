@@ -25,7 +25,7 @@ namespace rt_alphax {
 
 constexpr uint32_t kStride = 5;   // (uvec4s an instance's record takes in the table)
 constexpr uint32_t kHeader = 2;   // (uvec4s the table starts with: the live switch and the level of detail)
-constexpr uint32_t kKindNone = 0, kKindStatic = rt_hitrec::kKindTextured, kKindCard = rt_hitrec::kKindCard;
+constexpr uint32_t kKindNone = 0, kKindStatic = rt_hitrec::kKindTextured, kKindCard = rt_hitrec::kKindCard, kKindHoles = 4;   // (kKindHoles: a terrain patch, rt_terrain_holes_math.h)
 
 /// Why an instance that has bits has no exact record (it keeps the bits alone), for the status line
 enum class Why : uint8_t {
@@ -101,6 +101,19 @@ inline Why make_cut(const CutInputs& in, Rec* out) {
     return Why::kExact;
 }
 
+/// A terrain patch's record (kind 4): the map's slot, the hole threshold, and the matrix that takes the world's (x, z) to the map's coordinate (u = m0 x + m2 z + m4, v = m1 x + m3 z + m5, the
+/// layout the static draws' matrix has in the shader). prims: the patch's triangles (the shader's range check)
+inline Why make_holes(uint32_t map_slot, uint32_t prims, float threshold, const float m[6], Rec* out) {
+    *out = none();
+    for (int i = 0; i < 6; i++)
+        if (!std::isfinite(m[i])) return Why::kNoCoordinates;
+    if (map_slot == rt_hitrec::kNoSlot) return Why::kNoTexture;
+    out->prims = prims, out->flags = kKindHoles, out->slot = map_slot;
+    std::memcpy(&out->threshold, &threshold, 4);
+    std::memcpy(out->m, m, sizeof out->m);
+    return Why::kExact;
+}
+
 /// A mesh card draw's record (kind 3): the soup, its triangles, the card array's slot and the bake's threshold
 inline Why make_card(uint64_t soup, uint32_t prims, uint32_t slot, float threshold, Rec* out) {
     *out = none();
@@ -131,6 +144,7 @@ struct Tune {
     float lod_near = 24.0f;    // (metres: at this distance from the camera plus the distance along the ray the level is 1)
     float lod_max = 6.0f;
     bool blocker_mask_test = false;   // (blockertest=2, a control: the sun query's mask drops kBlocker in the shader, the picture the rule should come near)
+    bool holes = true;            // (holes=0|1: a terrain patch is open at the game's holes; off, it is placed solid whole, as it was: vk_rt_holes.h)
     float blocker_near = 50.0f;   // (metres: a blocker only the static shadow map draws counts for a sun ray whose receiver is further from the camera than this; 0: it counts everywhere)
 };
 
@@ -160,6 +174,7 @@ inline bool apply_word(Tune& t, const char* w) {
     else if ((v = value("lod"))) t.lod_bias = clamp(static_cast<float>(std::atof(v)), -8.0f, 12.0f);
     else if ((v = value("lodnear"))) t.lod_near = clamp(static_cast<float>(std::atof(v)), 0.1f, 100000.0f);
     else if ((v = value("lodmax"))) t.lod_max = clamp(static_cast<float>(std::atof(v)), 0.0f, 16.0f);
+    else if ((v = value("holes"))) t.holes = std::atoi(v) != 0;
     else if ((v = value("blockertest"))) t.blocker_mask_test = std::atoi(v) == 2;
     else if ((v = value("blockernear"))) t.blocker_near = clamp(static_cast<float>(std::atof(v)), 0.0f, 100000.0f);
     else return false;

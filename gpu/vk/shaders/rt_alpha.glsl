@@ -68,14 +68,23 @@ vec2 rt_decode_uv(uint format, uint lo, uint hi) {
 
 /// Whether a candidate in a cell the bits cover is solid by the game's texture (rt_alpha_exact_math.h's solid, the same steps): true wherever there is nothing to
 /// test it by, which is what the bits alone say. t: the candidate's distance along the ray
-bool rt_alpha_texel(uint instance, uint prim, vec2 bary, float t) {
+bool rt_alpha_texel(uint instance, uint prim, vec2 bary, float t, vec3 world) {
     const uvec4 head = rt_alpha_exact.rec[0];
     if ((head.x & 1u) == 0u) return true;
     const uint at = 2u + instance * 5u;
     if (at + 5u > uint(rt_alpha_exact.rec.length())) return true;
     const uvec4 a = rt_alpha_exact.rec[at], b = rt_alpha_exact.rec[at + 1u], c = rt_alpha_exact.rec[at + 2u];
     const uint kind = c.x & 15u;
-    if ((kind != 1u && kind != 3u) || c.y >= 0xffffu || prim >= b.z) return true;
+    if ((kind != 1u && kind != 3u && kind != 4u) || c.y >= 0xffffu || prim >= b.z) return true;
+    if (kind == 4u) {   // (a terrain patch: the map's texel at the candidate's own place, rt_terrain_holes_math.h: a hole where max(red, green) is over the threshold, the nearest texel, no level)
+        const uvec4 md = rt_alpha_exact.rec[at + 3u], me = rt_alpha_exact.rec[at + 4u];
+        const vec2 mu = vec2(uintBitsToFloat(md.x) * world.x + uintBitsToFloat(md.z) * world.z + uintBitsToFloat(me.x), uintBitsToFloat(md.y) * world.x + uintBitsToFloat(md.w) * world.z + uintBitsToFloat(me.y));
+        if (any(isnan(mu)) || any(isinf(mu)) || any(isnan(world)) || any(isinf(world))) return true;
+        const vec2 size = vec2(textureSize(sampler2DArray(rt_tex[nonuniformEXT(c.y)], rt_smp), 0).xy);
+        const vec2 centre = (clamp(floor(mu * size), vec2(0.0), size - 1.0) + 0.5) / size;   // (a texel's centre: the linear sampler returns the texel itself)
+        const vec4 texel = textureLod(sampler2DArray(rt_tex[nonuniformEXT(c.y)], rt_smp), vec3(centre, 0.0), 0.0);
+        return max(texel.r, texel.g) <= uintBitsToFloat(c.z);
+    }
     const vec3 w = vec3(1.0 - bary.x - bary.y, bary);
     vec2 uv;
     float layer = 0.0;
@@ -117,7 +126,16 @@ bool rt_alpha_texel(uint instance, uint prim, vec2 bary, float t) {
 bool rt_alpha_near = false;   // (the ray's receiver is within R of the camera: a far-only instance's candidates are passed over. Set by the sun ray's caller: rt_alpha_exact_math.h's receiver_near)
 #endif
 
-bool rt_alpha_solid(uint instance, uint prim, vec2 bary, uint seen, float t) {
+// (EXACT: a candidate's place in the world too, for a terrain patch's holes; the shaders without EXACT are what they were)
+#ifdef EXACT
+#define RT_WORLD_PARAM , vec3 world
+#define RT_WORLD_ARG(q, t) , rayQueryGetWorldRayOriginEXT(q) + rayQueryGetWorldRayDirectionEXT(q) * (t)
+#else
+#define RT_WORLD_PARAM
+#define RT_WORLD_ARG(q, t)
+#endif
+
+bool rt_alpha_solid(uint instance, uint prim, vec2 bary, uint seen, float t RT_WORLD_PARAM) {
 #ifdef EXACT
     // (a blocker only the static shadow map draws, for a near receiver: not a caster there, whatever the cap says; rt_alpha_exact_math.h's far_only_passes)
     if (instance < uint(rt_alpha_table.rec.length()) && (rt_alpha_table.rec[instance].w & 2u) != 0u && rt_alpha_near) return false;
@@ -130,7 +148,7 @@ bool rt_alpha_solid(uint instance, uint prim, vec2 bary, uint seen, float t) {
     if (at >= uint(rt_alpha_bits.w.length())) return true;
     if (((rt_alpha_bits.w[at] >> (micro & 31u)) & 1u) == 0u) return false;
 #ifdef EXACT
-    if ((r.w & 1u) != 0u) return rt_alpha_texel(instance, prim, bary, t);   // (the bits cover the cell: the texture says whether the point is solid)
+    if ((r.w & 1u) != 0u) return rt_alpha_texel(instance, prim, bary, t, world);   // (the bits cover the cell: the texture says whether the point is solid)
 #endif
     return true;
 }
@@ -139,7 +157,7 @@ bool rt_alpha_solid(uint instance, uint prim, vec2 bary, uint seen, float t) {
 #define RT_PROCEED(q) \
     for (uint rt_seen = 0u; rayQueryProceedEXT(q);) { \
         if (rt_alpha_solid(uint(rayQueryGetIntersectionInstanceIdEXT(q, false)), uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, false)), \
-                           rayQueryGetIntersectionBarycentricsEXT(q, false), rt_seen++, rayQueryGetIntersectionTEXT(q, false))) \
+                           rayQueryGetIntersectionBarycentricsEXT(q, false), rt_seen++, rayQueryGetIntersectionTEXT(q, false) RT_WORLD_ARG(q, rayQueryGetIntersectionTEXT(q, false)))) \
             rayQueryConfirmIntersectionEXT(q); \
     }
 #endif

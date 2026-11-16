@@ -1,0 +1,98 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+// A terrain patch's holes as baked bits, for the rays that test bits (vk_rt_holes.cpp, rt_terrain_holes_math.h): what rt_scene_cut.comp's HOLES build is to the micromaps, with the
+// bits of rt_hit_math.h in the arena of vk_rt_hit.cpp. The patch's vertices are positions of ours (three floats, the world's: rt_scene_terrain.comp wrote them this frame), its
+// triangles a list of 32-bit indices of ours; the map is the patch's (an array texture, its first layer, the nearest texel). A micro-triangle's bit is set (solid) where the map is not
+// a hole at any of four places in it: its centre and its three corners, so that the bits err towards solid and the exact test (shaders/rt_alpha.glsl, kind 4) takes the error away.
+layout(local_size_x = 64) in;
+layout(binding = 0) uniform sampler2DArray map;
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Words { uint w[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Floats { float f[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Out { uint w[]; };
+layout(push_constant) uniform P {
+    uint64_t vertices;   // (three floats a vertex)
+    uint64_t indices;    // (three 32-bit indices a triangle)
+    uint64_t data;       // (4^level / 32 words a triangle: its bits)
+    vec4 m0;             // (the map's coordinate: u = x m0.x + z m0.z + m1.x; v = x m0.y + z m0.w + m1.y)
+    vec2 m1;
+    float threshold;     // (a texel whose red or green is over it is a hole)
+    uint count;          // (triangles)
+    uint vertex_count;   // (vertices the stream holds)
+    uint level;          // (3 to 5)
+} pc;
+
+uint extract_even_bits(uint x) {
+    x &= 0x55555555u;
+    x = (x | (x >> 1)) & 0x33333333u;
+    x = (x | (x >> 2)) & 0x0f0f0f0fu;
+    x = (x | (x >> 4)) & 0x00ff00ffu;
+    x = (x | (x >> 8)) & 0x0000ffffu;
+    return x;
+}
+uint prefix_eor(uint x) {
+    x ^= x >> 1;
+    x ^= x >> 2;
+    x ^= x >> 4;
+    x ^= x >> 8;
+    return x;
+}
+/// The barycentrics (u, v) of micro-triangle `index`'s corners (a, b, c) at `level`: the same lines as rt_scene_cut.comp's centre_of, which gives their mean
+void corners_of(uint index, uint level, out vec2 a, out vec2 b, out vec2 c) {
+    const uint b0 = extract_even_bits(index), b1 = extract_even_bits(index >> 1);
+    const uint fx = prefix_eor(b0), fy = prefix_eor(b0 & ~b1);
+    const uint t = fy ^ b1;
+    const uint m = (1u << level) - 1u;
+    uint iu = ((fx & ~t) | (b0 & ~t) | (~b0 & ~fx & t)) & m;
+    uint iv = (fy ^ b0) & m;
+    const uint iw = ((~fx & ~t) | (b0 & ~t) | (~b0 & fx & t)) & m;
+    const bool upright = (((iu & 1u) ^ (iv & 1u) ^ (iw & 1u)) != 0u);
+    if (!upright) iu++, iv++;
+    const float s = 1.0 / float(1u << level);
+    const float d = upright ? s : -s;
+    a = vec2(float(iu), float(iv)) * s;
+    b = a + vec2(d, 0.0);
+    c = a + vec2(0.0, d);
+}
+
+/// Whether the map is not a hole at a world place (the nearest texel: the sampler's)
+bool solid_at(vec2 xz) {
+    const vec2 uv = vec2(xz.x * pc.m0.x + xz.y * pc.m0.z + pc.m1.x, xz.x * pc.m0.y + xz.y * pc.m0.w + pc.m1.y);
+    const vec4 t = textureLod(map, vec3(uv, 0.0), 0.0);
+    return max(t.r, t.g) <= pc.threshold;
+}
+
+void main() {
+    const uint t = gl_GlobalInvocationID.x;
+    if (t >= pc.count) return;
+    const uint words = (1u << (2u * pc.level)) / 32u;
+    Words ix = Words(pc.indices);
+    Floats vx = Floats(pc.vertices);
+    vec2 corner[3];
+    bool ok = true;
+    for (uint c = 0u; c < 3u; c++) {
+        const uint i = ix.w[t * 3u + c];
+        ok = ok && i < pc.vertex_count;
+        corner[c] = ok ? vec2(vx.f[i * 3u], vx.f[i * 3u + 2u]) : vec2(0.0);
+    }
+    ok = ok && !any(isnan(corner[0])) && !any(isnan(corner[1])) && !any(isnan(corner[2])) && !any(isinf(corner[0])) && !any(isinf(corner[1])) && !any(isinf(corner[2]));
+    Out d = Out(pc.data);
+    for (uint w = 0u; w < words; w++) {
+        uint bits = 0xffffffffu;   // (a triangle whose vertices do not read is solid whole: as it was)
+        if (ok) {
+            bits = 0u;
+            for (uint i = 0u; i < 32u; i++) {
+                vec2 a, b, c;
+                corners_of(w * 32u + i, pc.level, a, b, c);
+                const vec2 p[4] = vec2[4]((a + b + c) / 3.0, a, b, c);
+                bool solid = false;
+                for (uint k = 0u; k < 4u && !solid; k++) {
+                    const float w0 = 1.0 - p[k].x - p[k].y;
+                    solid = solid_at(w0 * corner[0] + p[k].x * corner[1] + p[k].y * corner[2]);
+                }
+                if (solid) bits |= 1u << i;
+            }
+        }
+        d.w[t * words + w] = bits;
+    }
+}

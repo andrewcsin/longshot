@@ -435,6 +435,28 @@ Region cut(const Source& s, uint64_t frame, Why* why) {
     return done(e.region, Why::kBits);
 }
 
+Region region_for(uint64_t key, uint32_t prims, uint32_t level, uint64_t frame, uint64_t* data) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (!make_once(S) || !prims || level < rt_hit::kMinLevel || level > rt_hit::kMaxLevel) return {};
+    MeshSet& m = S.meshes[key];   // (the mesh draws' sets of ranges, which the idle sweep in begin() lets go: a salted key does not meet theirs)
+    m.used = frame;
+    if (m.region && (m.region.prims != prims || (m.level ? m.region.level != m.level : m.region.level != level))) {
+        S.dead.push_back({S.frame, m.region.offset, m.region.prims * rt_hit::words_of(m.region.level), VK_NULL_HANDLE, nullptr});
+        m.region = {};
+    }
+    if (!m.region) {
+        uint32_t made = level, at = S.arena.alloc(prims * rt_hit::words_of(made));
+        while (at == rt_hit::Arena::kNone && made > rt_hit::kMinLevel) at = S.arena.alloc(prims * rt_hit::words_of(--made));
+        if (at == rt_hit::Arena::kNone) return {};
+        m.region = {made, prims, at};
+        m.level = made < level ? made : 0;
+    }
+    m.region.key = key, m.region.kind = Region::kKindHoles;
+    if (data) *data = S.bits_address + static_cast<uint64_t>(m.region.offset) * 4;
+    return m.region;
+}
+
 uint32_t mesh_level() {
     State& S = st();
     std::lock_guard lk(S.mu);
@@ -550,6 +572,8 @@ void place(uint32_t instance, const Region& r, bool far_only) {
     bool exact = false;   // (the exact test's record of the instance: vk_rt_alphax.h)
     if (r.kind == Region::kKindCut) {
         exact = alphax::place_cut(instance, r.key);
+    } else if (r.kind == Region::kKindHoles) {
+        exact = alphax::place_holes(instance, r.key);
     } else if (r.kind == Region::kKindMesh) {
         const auto m = S.meshes.find(r.key);
         if (m != S.meshes.end()) m->second.used = S.frame;   // (a static draw is baked once: placed, it is in use)

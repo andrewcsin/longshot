@@ -156,7 +156,7 @@ def main():
     need("(base & 3)" in hrec, "a buffer whose address is not a multiple of 4 is refused")
     # the build script and its headers
     build = (VK / "shaders" / "rt_hit_build.sh").read_text(encoding="utf-8")
-    need(build.count("\nbuild ") == 3, "rt_hit_build.sh builds 3 shaders: the debug picture's two variants and the cards' coordinates")
+    need(build.count("\nbuild ") == 4, "rt_hit_build.sh builds 4 shaders: the debug picture's two variants, the cards' coordinates and the patches' holes")
     for f in re.findall(r"^build \S+ (\S+) ", build, re.M):
         need((VK / "shaders" / (f + "_spv.h")).is_file(), "the header %s_spv.h is missing" % f)
         need(b"\r" not in (VK / "shaders" / (f + "_spv.h")).read_bytes(), "%s_spv.h has CRLF" % f)

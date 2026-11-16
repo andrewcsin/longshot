@@ -32,6 +32,20 @@ def load(name, path):
     return module
 
 
+ZSTD_MAGIC = bytes.fromhex("28b52ffd")
+
+
+def game_files(romfs):
+    """What the build and the game's start need from a romfs (make_game.ROMFS_NEEDED, #863), as authored stand-ins (the
+    .zs ones start as zstd); as tests/test_make_game_cache.py's game_files"""
+    (romfs / "Pack").mkdir(parents=True, exist_ok=True)
+    (romfs / "Pack" / "ZsDic.pack.zs").write_bytes(ZSTD_MAGIC + b"authored dictionary stand-in")
+    (romfs / "System" / "Resource").mkdir(parents=True, exist_ok=True)
+    heapdef = romfs / "System" / "HeapSize" / "Product.Nin_Ounce_NVN2.HeapDef.byml.zs"
+    heapdef.parent.mkdir(parents=True, exist_ok=True)
+    heapdef.write_bytes(ZSTD_MAGIC + b"authored heap definition stand-in")
+
+
 class ReachedGame(Exception):
     pass
 
@@ -128,6 +142,7 @@ class LinuxPreflightTests(unittest.TestCase):
             dest = Path(cmd[cmd.index("--extract") + 1])
             (dest / "exefs").mkdir(parents=True)
             (dest / "romfs").mkdir()
+            game_files(dest / "romfs")
             header = bytearray(0x60)
             header[:4] = b"NSO0"
             header[0x40:0x44] = bytes.fromhex(self.make.BUILD_ID)

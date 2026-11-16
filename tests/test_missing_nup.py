@@ -20,6 +20,20 @@ make_game = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(make_game)
 
 
+ZSTD_MAGIC = bytes.fromhex("28b52ffd")
+
+
+def game_files(romfs):
+    """What the build and the game's start need from a romfs (make_game.ROMFS_NEEDED, #863), as authored stand-ins (the
+    .zs ones start as zstd); as tests/test_make_game_cache.py's game_files"""
+    (romfs / "Pack").mkdir(parents=True, exist_ok=True)
+    (romfs / "Pack" / "ZsDic.pack.zs").write_bytes(ZSTD_MAGIC + b"authored dictionary stand-in")
+    (romfs / "System" / "Resource").mkdir(parents=True, exist_ok=True)
+    heapdef = romfs / "System" / "HeapSize" / "Product.Nin_Ounce_NVN2.HeapDef.byml.zs"
+    heapdef.parent.mkdir(parents=True, exist_ok=True)
+    heapdef.write_bytes(ZSTD_MAGIC + b"authored heap definition stand-in")
+
+
 class MissingNupTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="longshot-missing-nup-")
@@ -31,6 +45,7 @@ class MissingNupTests(unittest.TestCase):
         self.out, self.work = self.root / "output", self.root / "work"
         (self.out / "romfs").mkdir(parents=True)
         (self.out / "romfs/asset").write_bytes(b"authored asset")
+        game_files(self.out / "romfs")
         (self.out / ".longshot_exefs").mkdir()
         (self.out / ".longshot_exefs/main").write_bytes(b"authored code sentinel")
         (self.out / "user/save").mkdir(parents=True)

@@ -101,7 +101,6 @@ enum MenuTab {
     TAB_PAGE = TAB_FPS_DEV + 1   // (longshot: the Controls page's rows, above its grid; no tab shows them)
 };
 
-
 struct Row {
     MenuTab tab;
     const char* name;
@@ -138,7 +137,7 @@ const char* tx_fps_corner(int v) { return fps_stats::corner_name(v); }
 const char* tx_fps_size(int v) {   // (the FPS counter size row: Auto, then the Menu size row's names)
     static const char* t[] = {"Auto", "Small", "Medium", "Large"};
     return v >= 0 && v <= 3 ? t[v] : t[0];
-}   // (the FPS counter row: Off, FPS, Frame time, Graph, Breakdown)
+}
 const char* tx_profile(int v) { return v ? "Handheld" : "Docked"; }   // (opts.handheld: the Profile row)
 const char* tx_menu_shortcut(int v) {
     // (F1 is never turned off: the menu is always one key away. Esc as well, as a PC game's pause menu)
@@ -3591,7 +3590,8 @@ void draw_options(ui::Ctx& c) {
         hits.add(i ? cx - 10 * s : 0, 0, i ? c.w : cx + cw + 10 * s, hh, i ? menu_hit::kTabNext : menu_hit::kTabPrev, -1);
     }
     for (int i = 0; i < TAB_COUNT; i++) {
-        const bool shown = i == (cur_tab == TAB_MOTION ? TAB_CONTROLS : cur_tab == TAB_FPS_DEV ? TAB_GAMEPLAY : cur_tab);   // (the Motion page: under Controls; the FPS counter details: under Gameplay)
+        // (the Motion page: under Controls; the FPS counter details: under Gameplay)
+        const bool shown = i == (cur_tab == TAB_MOTION ? TAB_CONTROLS : cur_tab == TAB_FPS_DEV ? TAB_GAMEPLAY : cur_tab);
         if (shown || i == hover_tab) {
             c.d->AddRectFilled(ImVec2(x, 0), ImVec2(x + tw[i], hh - 3 * s), shown ? ui::kTabInset : ui::alpha(ui::kTabInset, 0.35f));
             if (shown) {
@@ -4370,6 +4370,17 @@ static std::string hardware_gpu_name(std::string t) {
     return t;
 }
 
+static_assert(sizeof opts.fps_dev_show / sizeof *opts.fps_dev_show == fps_stats::kDevLines + 1,
+              "a details page toggle for each Dev line and the CPU and GPU lines");
+
+/// The FPS counter's scale (pixels per point): the menu's with Auto; else a fixed one, Small, Medium and Large the counter's
+/// size in a 720p, 1080p and 1440p window at the Medium menu size, at most what Auto gives at the Large menu size
+float fps_scale(const ui::Ctx& c) {
+    if (opts.fps_size < 1 || opts.fps_size > 3) return c.s;
+    static const float fixed[] = {1.0f, 1.5f, 2.0f};
+    return std::min(fixed[opts.fps_size - 1], c.h / 720.0f * 1.3f);
+}
+
 /// The FPS counter, in the corner the FPS counter position row chooses (the safe area's; under the banner at the top right
 /// while the menu is open, unless it fits beside the menu's column on a very wide window). The number as it always looked:
 /// green outlined bold, "FPS" small beside it, the frame generation line under them, no plate (#1957, v2.0.14's paint_fps).
@@ -4379,14 +4390,6 @@ static std::string hardware_gpu_name(std::string t) {
 /// faint dashed line at the cap's frame time, red ticks over frames past twice it; the Breakdown, where the time goes
 /// stacked in the graph's columns, its legend with the values, the GPU's time and the stutters' causes (their columns get a
 /// red tick too). Dev adds the renderer's own numbers, and at the foot the version, the CPU, GPU and driver.
-/// The FPS counter's scale (pixels per point): the menu's with Auto; else a fixed one, Small, Medium and Large the counter's
-/// size in a 720p, 1080p and 1440p window at the Medium menu size, at most what Auto gives at the Large menu size
-float fps_scale(const ui::Ctx& c) {
-    if (opts.fps_size < 1 || opts.fps_size > 3) return c.s;
-    static const float fixed[] = {1.0f, 1.5f, 2.0f};
-    return std::min(fixed[opts.fps_size - 1], c.h / 720.0f * 1.3f);
-}
-
 void draw_fps(ui::Ctx& c, bool under_banner) {
     namespace fs = fps_stats;
     int level = fs::level_of(opts.show_fps);

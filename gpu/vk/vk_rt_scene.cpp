@@ -356,6 +356,7 @@ struct MeshEntry {
     uint64_t captured = 0;           // (the frame it was: its count is read back a few frames on)
     bool cards = false;              // (its bottom level has an opacity micromap)
     hit::Region alpha;               // (or its cards' bits, rt::hit, where the device has none: made with the capture, kept as long as the bottom level)
+    hit::Why alpha_why = hit::Why::kSolidMesh;   // (and why it has none: the census, RX_VK_RT_ALPHA_CENSUS)
     VkMicromapEXT mm = VK_NULL_HANDLE;
     VkBuffer mm_buffer = VK_NULL_HANDLE;
     VmaAllocation mm_memory = nullptr;
@@ -1809,6 +1810,7 @@ void capture_static_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     }
     const uint64_t frame = texture_frame_no();
     e.cascade = true, e.pooled = true, e.captured = frame, e.ccw = S.mesh_ccw, e.program = p.key, e.cap = 0;
+    e.alpha_why = hit::Why::kPooled;   // (its cards, where it has any, are cut by micromaps alone: the pool's states are not the arena's bits)
     // (a card: as capture_mesh has it)
     VkImageView alpha = VK_NULL_HANDLE;
     if (S.mesh_uv && S.mesh_tex && make_omm(S)) {
@@ -1975,6 +1977,7 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     MeshPush mp{};
     if (S.mesh_arena_used + bytes > S.mesh_arena_bytes || !invert4(vp, mp.inv_vp)) return;
     e.alpha = {};   // (made again below with this capture's triangles)
+    e.alpha_why = cards ? hit::Why::kNotBaked : S.mesh_uv ? hit::Why::kNoTexture : hit::Why::kSolidMesh;
     mp.records = records, mp.result = S.mesh_arena_address + S.mesh_arena_used, mp.count = S.mesh_counts_address + (uint64_t)e.slot * kMeshSlotWords * 4;
     mp.words = p.fallback_record_words, mp.cap = e.cap, mp.header = 8;
     mp.pos = 1;   // (the lines are in attribute order, the position's first: after the validity word)
@@ -1994,7 +1997,7 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
         hit::MeshBake mb;
         mb.records = records, mb.words = p.fallback_record_words, mb.uv = S.mesh_uv, mb.level = mesh_omm_level(), mb.prims = e.cap / 3;
         mb.threshold = shape ? S.mesh_threshold : alpha_threshold, mb.shape = shape, mb.alpha = alpha;
-        e.alpha = hit::mesh_bake(cmd, md.key, mb, frame);
+        e.alpha = hit::mesh_bake(cmd, md.key, mb, frame, &e.alpha_why);
         md.cards = (bool)e.alpha;
         if (md.cards) S.st_cards++;
     } else if (cards && S.omm_arena_used + obytes <= S.omm_arena_bytes) {
@@ -3173,14 +3176,15 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
 
 // ---- the top level ------------------------------------------------------------------------------------------------------
 /// An alpha-tested model's bits for the rays, where the device has no micromaps (vk_rt_hit.h): none for any other draw
-hit::Region cut_bits(const Note& n, uint64_t frame) {
+hit::Region cut_bits(const Note& n, uint64_t frame, hit::Why* why = nullptr) {
+    if (why) *why = n.mask != kCutout ? hit::Why::kNone : n.skinned ? hit::Why::kSkinned : hit::Why::kNotInFamily;
     if (!n.c.format || n.c.format == kHoles || n.skinned || n.terrain || !scene_alpha()) return {};
     hit::Source s;
     s.geometry = GeoHash{}(n.g), s.vbuf = n.g.vbuf, s.vsize = n.g.vsize, s.ibuf = n.g.ibuf, s.count = n.g.count, s.base_vertex = n.g.base_vertex;
     s.itype = n.g.itype, s.cbuf = n.c.buf, s.csize = n.c.size, s.cstride = n.c.stride, s.coffset = n.c.offset, s.cformat = n.c.format;
     s.ctexture = n.c.tex, s.threshold = n.c.threshold;
     std::memcpy(s.m, n.c.m, sizeof s.m);
-    return hit::cut(s, frame);
+    return hit::cut(s, frame, why);
 }
 
 VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
@@ -3273,7 +3277,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     // (kept_gen: not 0 for an instance not drawn this frame (remembered, of the static shadow map, carried, a skinned object
     // out of view); the logged frame names it)
     const auto place = [&](const Note& n, const float* m, uint64_t reference, bool cut = false, bool shown = false, uint32_t kept_gen = 0,
-                           const hit::Region& alpha = {}) {
+                           const hit::Region& alpha = {}, hit::Why why = hit::Why::kNone) {
         VkAccelerationStructureInstanceKHR in{};
         std::memcpy(in.transform.matrix, m, 48);
         const auto material = S.geo_material.find(GeoHash{}(n.g));
@@ -3300,6 +3304,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         in.accelerationStructureReference = reference;
         instances.push_back(in);
         hit::place(static_cast<uint32_t>(instances.size() - 1), alpha);
+        hit::tally(in.mask, alpha, why);
         if (S.log_frame)   // (a logged frame: every instance, to see what stays out of view)
             logf("vk: rt scene placed: prog %016llx %u idx mask %#x %s%s%s%s%s kept %u at %.2f %.2f %.2f geo %016llx vb %llx ib %llx bv %d rot %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f",
                  (unsigned long long)n.program, n.g.count, in.mask, n.skinned ? "skinned " : "", n.terrain ? "terrain " : "",
@@ -3558,7 +3563,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                      instances.size(), at >= own + carried ? " (static map)" : at >= own ? " (carried)" : "");
             if (!fresh && !b.built) continue;   // (one not skinned this frame keeps the pose it was last built with)
             static const float identity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-            place(n, identity, b.address);
+            place(n, identity, b.address, false, false, 0, {}, n.mask == kCutout ? hit::Why::kSkinned : hit::Why::kNone);
             continue;
         }
         if (n.terrain) {
@@ -3586,7 +3591,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             const uint32_t prims = sp.count / 3;
             static const float identity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
             if (b.built && b.params == ph) {   // (nothing moved it)
-                place(n, identity, b.address);
+                place(n, identity, b.address, false, false, 0, {}, n.c.format == kHoles ? hit::Why::kHoles : hit::Why::kNone);
                 continue;
             }
             Build k{};
@@ -3712,7 +3717,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 waiting++;
             }
             if (!fresh && !b.built) continue;
-            place(n, identity, b.address);
+            place(n, identity, b.address, false, false, 0, {}, n.c.format == kHoles ? hit::Why::kHoles : hit::Why::kNone);
             continue;
         }
         Blas& b = S.blas[g];
@@ -3850,7 +3855,9 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             if (r.frames == 1) r.n = n;
         }
         if (!placed.insert(h).second || !near_first(g, n.m, at >= own)) continue;
-        place(n, n.m, b.address, b.mm != VK_NULL_HANDLE && b.cut, b.shown, at >= own ? std::max<uint32_t>(b.gen, 1) : 0, cut_bits(n, frame));
+        hit::Why why;
+        const hit::Region bits = cut_bits(n, frame, &why);
+        place(n, n.m, b.address, b.mm != VK_NULL_HANDLE && b.cut, b.shown, at >= own ? std::max<uint32_t>(b.gen, 1) : 0, bits, why);
     }
     // (the static models the camera's pass has drawn and does not now: out of its view, they still stand and cast. The game
     // culls each pass to its own view, and indoors no cascade draws what is over the camera: inside the Temple of Time the
@@ -3891,8 +3898,9 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 if (placed.insert(it->first).second && near_first(g, r.n.m, true)) {
                     Note c = r.n;
                     c.cascade = true;   // (placed as what only a cascade drew, and the camera has shown: a caster)
-                    place(c, c.m, b->second.address, b->second.mm != VK_NULL_HANDLE && b->second.cut, true, std::max<uint32_t>(b->second.gen, 1),
-                          cut_bits(c, frame));
+                    hit::Why why;
+                    const hit::Region bits = cut_bits(c, frame, &why);
+                    place(c, c.m, b->second.address, b->second.mm != VK_NULL_HANDLE && b->second.cut, true, std::max<uint32_t>(b->second.gen, 1), bits, why);
                     S.st_remembered++;
                 }
             }
@@ -3945,7 +3953,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             }
             if (instances.size() < 60000) {
                 b.used = frame;   // (in use: not let go)
-                place(it->second, identity, b.address, false, false, UINT32_MAX);
+                place(it->second, identity, b.address, false, false, UINT32_MAX, {}, it->second.mask == kCutout ? hit::Why::kSkinned : hit::Why::kNone);
                 S.st_skin_kept++;
                 if (S.log_frame)
                     logf("vk: rt scene skin object: kept prog %016llx %u idx key %016llx seen %u unseen %llu at %.2f %.2f %.2f",
@@ -4174,6 +4182,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             in.accelerationStructureReference = b.address;
             instances.push_back(in);
             hit::place(static_cast<uint32_t>(instances.size() - 1), e.alpha);
+            hit::tally(in.mask, e.alpha, e.alpha_why);
             if (mesh_test_key && e.program == mesh_test_key) in.mask = (uint8_t)mesh_test_mask;
             if (debug_mode()) S.placed_now.push_back({e.program, (int32_t)md.cap, in.mask, 'g', {}});
             S.st_foliage++;
@@ -4284,6 +4293,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         in.accelerationStructureReference = b.address;
         instances.push_back(in);
         hit::place(static_cast<uint32_t>(instances.size() - 1), e.alpha);
+        hit::tally(in.mask, e.alpha, e.alpha_why);
         if (mesh_test_key && e.program == mesh_test_key) in.mask = (uint8_t)mesh_test_mask;
         if (debug_mode()) S.placed_now.push_back({e.program, (int32_t)md.cap, in.mask, 'g', {}});
         S.st_foliage++;

@@ -27,6 +27,22 @@ struct Source {
     float threshold = 0.5f;              // (alpha at or over it is opaque)
 };
 
+/// Why an instance of the top level has no bits (or that it has them), for the census of RX_VK_RT_ALPHA_CENSUS=1: the instance classes' lines say it
+enum class Why : uint8_t {
+    kNone,         // (not a draw that is cut: solid geometry, terrain without holes)
+    kBits,         // (it has bits)
+    kNotInFamily,  // (a cut-out whose program is not of the family cut_note reads: no coordinates, matrix or texture found)
+    kSkinned,      // (a skinned cut-out, RX_VK_RT_ALPHA_SKINNED=0)
+    kHoles,        // (a terrain patch's holes: a map of its own)
+    kNoTexture,    // (its alpha texture is not there yet, or its coordinates' memory is in no pool)
+    kWaiting,      // (the frame's budget of bakes is used: its turn comes)
+    kArenaFull,    // (no room for its bits)
+    kNotBaked,     // (not made: no pipeline, or more triangles than the scratch has room for)
+    kSolidMesh,    // (a mesh draw that is not cards: the solid world's trunks and rocks)
+    kPooled,       // (a mesh draw of the static shadow map: its triangles are solid)
+    kCount
+};
+
 /// A draw's bits in the arena: level 0 is none (the instance stays opaque, a whole triangle as it was)
 struct Region {
     uint32_t level = 0, prims = 0;
@@ -39,11 +55,14 @@ struct Region {
 void begin(uint64_t frame);
 /// The bits of a cut-out draw, baked when there are none or the memory they were made from was written since (the bake runs in flush(),
 /// before any ray of the frame). Level 0 when it cannot be had (no texture yet, no room, the budget of the frame used)
-Region cut(const Source& s, uint64_t frame);
+Region cut(const Source& s, uint64_t frame, Why* why = nullptr);
 /// An instance of this frame's top level, by its number in it, has these bits
 void place(uint32_t instance, const Region& r);
 /// The frame's bakes and the table of instances' records, recorded into cmd (outside a render pass), before the top level is built
 void flush(VkCommandBuffer cmd, uint32_t instances);
+
+/// The census: an instance of the top level placed, by its mask (vk_rt.h) and what it got. Counted only with RX_VK_RT_ALPHA_CENSUS=1
+void tally(uint8_t mask, const Region& r, Why why);
 
 /// A mesh-shader draw's cards (grass, ferns, leaves; vk_rt_scene.cpp capture_mesh): what rt_scene_omm.comp bakes from the draw's records
 struct MeshBake {
@@ -58,7 +77,8 @@ struct MeshBake {
 /// The bits of a mesh draw's cards, made now (recorded into cmd, outside a render pass) into a range of the arena that lasts as long as the draw is
 /// seen: the bottom level of such a draw lives longer than the arena the capture is written to. key: the draw's, as the scene keeps its
 /// bottom level. Level 0: none (no room), the draw's cards stay whole
-Region mesh_bake(VkCommandBuffer cmd, uint64_t key, const MeshBake& b, uint64_t frame);
+Region mesh_bake(VkCommandBuffer cmd, uint64_t key, const MeshBake& b, uint64_t frame, Why* why = nullptr);
+
 
 /// The ALPHA builds of the shaders (shaders/rt_alpha_build.sh), by the device's position fetch and whether the reflections' debug pictures are
 /// asked for: the SPIR-V of rt_refl_lookup.frag to be linked into the game's lit modules, and its words' count

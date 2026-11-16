@@ -110,6 +110,17 @@ inline void set_record(std::vector<Rec>& table, size_t instance, const Rec& r) {
     table[instance] = r;
 }
 
+/// The class of a top level instance by its mask (vk_rt.h: kCascade 0x08 comes always with kCaster 0x80), for the census: 0 opaque, 1 cutout, 2 skinned,
+/// 3 cascade, 4 foliage, 5 late, 6 blocker, 7 caster, 8 any other
+inline size_t class_of(uint32_t mask) {
+    if (mask & 0x08u) return 3;
+    constexpr uint32_t bits[] = {0x10u, 0x02u, 0x04u, 0x20u, 0x40u, 0x80u, 0x01u};
+    constexpr size_t classes[] = {4, 1, 2, 5, 6, 7, 0};
+    for (size_t i = 0; i < 7; i++)
+        if (mask & bits[i]) return classes[i];
+    return 8;
+}
+
 /// A first-fit allocator of words with coalescing, for the bits' arena: a bottom level's bits are kept as long as it is used and
 /// given back when it goes
 class Arena {

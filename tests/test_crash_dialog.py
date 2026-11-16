@@ -193,6 +193,17 @@ int main(int argc, char **argv) {
         snprintf(buf, sizeof buf, "%s", argv[2]);
         hos_crash_clean(buf, sizeof buf, (size_t)atoi(argv[3]), argv[4], argv[5], atoi(argv[6]), dev, argc > 7);
         printf("%s\n", buf);
+    } else if (!strcmp(cmd, "cleancap")) {   /* text cap device: in a buffer of exactly cap bytes, with a guard after them */
+        const size_t cap = (size_t)atoi(argv[3]);
+        unsigned char *buf = (unsigned char *)malloc(cap + 64);
+        memset(buf, 0x5a, cap + 64);
+        snprintf((char *)buf, cap, "%s", argv[2]);
+        const char *dev[1] = {argv[4]};
+        hos_crash_clean((char *)buf, cap, 300, "/h", "u", 0, dev, 1);
+        int kept = 1;
+        for (size_t i = cap; i < cap + 64; i++) kept &= buf[i] == 0x5a;
+        printf("%s|%s\n", kept && strlen((char *)buf) < cap ? "ok" : "overrun", (char *)buf);
+        free(buf);
     } else if (!strcmp(cmd, "json")) {
         char out[600];
         hos_crash_json(out, sizeof out, argv[2]);
@@ -595,6 +606,14 @@ def logic_checks(exe, menu, tmp, form):
                   "Z:\\home\\bob\\z deck My Mic\x01 ", 300, "/home/alice", "alice", 0, "My Mic").rstrip("\n")
     assert cleaned == "audio: output on <device> (3 devices) ~/x <user>'s PC %USERPROFILE%\\y ~\\z deck <device>", cleaned
     assert run(exe, "clean", "é" * 10, 4, "/h", "u", 0).rstrip("\n") == "éééé", "a character is never cut in two"
+    # (a device name inside <device> itself is found once, never again in what it became; a name that grows the text
+    # past its buffer cuts the end off, never a character in two, and writes nothing past it)
+    for dev in ("dev", "vice", "device"):
+        assert run(exe, "clean", f"a {dev} b {dev}", 300, "/h", "u", 0, dev).rstrip("\n") == "a <device> b <device>", dev
+        assert run(exe, "cleancap", f"{dev} {dev}", 4096, dev).rstrip("\n") == "ok|<device> <device>", dev
+    assert run(exe, "cleancap", " ".join(["dev"] * 8), 32, "dev").rstrip("\n") == "ok|<device> <device> <device>"
+    assert run(exe, "cleancap", "dev éééé", 15, "dev").rstrip("\n") == "ok|<device> éé"
+    assert run(exe, "cleancap", "audio in: Mi open (48000 Hz", 20, "zzz").rstrip("\n") == "ok|audio in: <device>"
     assert run(exe, "json", 'a"b\\c\nd\x02').rstrip("\n") == '"a\\"b\\\\c\\nd\\u0002"'
     issue = "https://g.example/o/r/issues/81"
     sent, again, link, text = run(exe, "answer", 201, '{"comment": "%s#issuecomment-5", "new": true}' % issue, issue).rstrip("\n").split("|", 3)

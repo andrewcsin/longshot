@@ -818,8 +818,36 @@ static inline int hos_crash_report_line(char *out, size_t cap, const char *line)
     out[o] = 0;
     return 1;
 }
-/* (the names a player gives their devices, as the log says them: host/nn_audio.c's output, host/nn_audio_in.c's microphone) */
-static inline void hos_crash_devices_out(char *s) {
+/* s[at, at + n) as with, in place in s's cap bytes: what no longer fits is cut off the end (never a UTF-8 character in two),
+   and with itself is left out when it does not fit. Where the text goes on after with (its end, or at when it was left out) */
+static inline size_t hos_crash_splice(char *s, size_t cap, size_t at, size_t n, const char *with) {
+    const size_t len = strlen(s), wn = strlen(with);
+    if (!cap || at > len) return len;
+    if (n > len - at) n = len - at;
+    if (at + wn + 1 > cap) {
+        s[at] = 0;
+        return at;
+    }
+    size_t tail = len - at - n;
+    const size_t room = cap - 1 - at - wn;
+    if (tail > room) {
+        tail = room;
+        while (tail && ((unsigned char)s[at + n + tail] & 0xC0) == 0x80) tail--;
+    }
+    memmove(s + at + wn, s + at + n, tail);
+    s[at + wn + tail] = 0;
+    memcpy(s + at, with, wn);
+    return at + wn;
+}
+/* (whether s[at] is inside a <device> already written there) */
+static inline int hos_crash_in_device(const char *s, size_t at) {
+    for (size_t back = 0; back < 8 && back <= at; back++)
+        if (!strncmp(s + at - back, "<device>", 8)) return 1;
+    return 0;
+}
+/* (the names a player gives their devices, as the log says them: host/nn_audio.c's output, host/nn_audio_in.c's microphone;
+   s has cap bytes) */
+static inline void hos_crash_devices_out(char *s, size_t cap) {
     static const char *const heads[] = {"audio: output on ", "audio in: "};
     for (int k = 0; k < 2; k++) {
         char *at = strstr(s, heads[k]);
@@ -842,9 +870,7 @@ static inline void hos_crash_devices_out(char *s) {
             }
         }
         if (!end || end == name) continue;
-        static const char device[] = "<device>";
-        memmove(name + 8, end, strlen(end) + 1);
-        memcpy(name, device, 8);
+        hos_crash_splice(s, cap, (size_t)(name - s), (size_t)(end - name), "<device>");
     }
 }
 static inline int hos_crash_word_char(unsigned char c) { return isalnum(c); }
@@ -925,21 +951,26 @@ static inline void hos_crash_homes_out(char *s, size_t cap, const char *user) {
     memcpy(s, out, o + 1);
     free(out);
 }
-/* A field or line as the report holds it, in place (s has cap bytes, at least 3x its text): no control characters, the device
-   names out, the home folder and user out (the menu's rules, then by shape), the spaces around it off, at most limit
-   characters (UTF-8's: a character is never cut in two) */
+/* A field or line as the report holds it, in place (s has cap bytes; text that grows past them is cut off the end): no
+   control characters, the device names out, the home folder and user out (the menu's rules, then by shape), the spaces
+   around it off, at most limit characters (UTF-8's: a character is never cut in two) */
 static inline void hos_crash_clean(char *s, size_t cap, size_t limit, const char *home, const char *user, int windows,
                                    const char *const *devices, int ndevices) {
+    if (!cap) return;
     size_t o = 0;
     for (const unsigned char *p = (const unsigned char *)s; *p; p++)
         if (!(*p < 0x20 && *p != '\t' && *p != '\n') && *p != 0x7f) s[o++] = (char)*p;
     s[o] = 0;
-    hos_crash_devices_out(s);
+    hos_crash_devices_out(s, cap);
+    /* (each name found from after the last one written: a name inside <device> itself, "dev" or "vice", is never found again) */
     for (int d = 0; d < ndevices; d++) {
         const size_t dn = strlen(devices[d]);
-        for (char *at; dn >= 3 && (at = strstr(s, devices[d]));) {
-            memmove(at + 8, at + dn, strlen(at + dn) + 1);
-            memcpy(at, "<device>", 8);
+        if (dn < 3) continue;
+        for (size_t from = 0; from < strlen(s);) {
+            const char *at = strstr(s + from, devices[d]);
+            if (!at) break;
+            const size_t i = (size_t)(at - s);
+            from = hos_crash_in_device(s, i) ? i + 1 : hos_crash_splice(s, cap, i, dn, "<device>");
         }
     }
     char *r = (char *)malloc(cap);

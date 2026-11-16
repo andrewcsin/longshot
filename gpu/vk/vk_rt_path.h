@@ -1,5 +1,5 @@
 // The path-traced mode (vk_rt_path.cpp, rt_pt_policy.h, shaders/rt_pt.comp, docs/ray-tracing.md, Path-traced mode; design: work/rt/research/design-path-traced-mode.md): RX_VK_RT bit 64. Ours, not #727's.
-// P0 (RX_VK_RT_PT=probe) measures; P1 (RX_VK_RT_PT=sun) draws the first picture. Three hook lines outside this file: vk_draw.cpp calls pt_note_draw beside the lamp list's note
+// P0 (RX_VK_RT_PT=probe) measures; P1 (RX_VK_RT_PT=sun, the default with the bit) draws the first picture. Three hook lines outside this file: vk_draw.cpp calls pt_note_draw beside the lamp list's note
 // (the light block and the environment cube are read from a lit draw's bindings), vk_rt_guides.cpp (ours) calls at_fog and after_draw (the fog's composite into the scene is where the pass runs,
 // the frame's first draw after it is where the fog is measured), and guides::on() wants the guides.
 #pragma once

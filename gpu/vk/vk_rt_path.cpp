@@ -12,7 +12,7 @@
 // WHAT IT READS FROM THE GAME: a lit draw's light block (the sun's colour, the hemisphere's) and scene block (the cube's decode) once a frame (note_draw, called from vk_draw.cpp), and the environment
 // cube the lit programs sample: the fragment stage's cube descriptor of that draw, resolved through the game's handle (as vk_rt_census.cpp does), viewed as a cube at the pass.
 //
-// SWITCHES: RX_VK_RT=64 (or any bits with it); RX_VK_RT_PT=probe|sun|off (unset: probe) and the words of rt_pt_policy.h Live (RX_VK_RT_PT_VIEW, _SUNGAIN, _SKY, _FACTOR, _CALPCT, _SKYLEVEL, _CONE, _CAP, _SETTLE, _LOG,
+// SWITCHES: RX_VK_RT=64 (or any bits with it); RX_VK_RT_PT=probe|sun|off and the words of rt_pt_policy.h Live (RX_VK_RT_PT_VIEW, _SUNGAIN, _SKY, _FACTOR, _CALPCT, _SKYLEVEL, _CONE, _CAP, _SETTLE, _LOG,
 // _SKYCOLOR), live through RX_VK_RT_PT_CTL (the file's words, once a frame; `reset` restarts the accumulation once).
 // STATUS LINE: `vk: rt path:` every frame for the first RX_VK_RT_PT_LOG frames the pass runs, then every 600.
 #include "vk_rt_path.h"

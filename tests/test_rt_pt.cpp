@@ -17,14 +17,14 @@ int main() {
     // the switch: bit 64, left as it is by the lantern lights' gate; the mode
     CHECK("the bit", pt::kBit == 64 && (64 & 32) == 0 && (64 & 4) == 0);
     CHECK("the lantern lights' gate keeps bit 64", mkwvk::rt_di::gate(64, nullptr, nullptr) == 64 && mkwvk::rt_di::gate(64 | 32, nullptr, nullptr) == (64 | 32) && mkwvk::rt_di::gate(64 | 32, "inject", nullptr) == 64);
-    CHECK("the mode: probe unless sun or off", pt::mode_from(nullptr) == pt::Mode::kProbe && pt::mode_from("probe") == pt::Mode::kProbe && pt::mode_from("off") == pt::Mode::kOff && pt::mode_from("0") == pt::Mode::kOff &&
+    CHECK("the mode: sun unless probe or off", pt::mode_from(nullptr) == pt::Mode::kSun && pt::mode_from("probe") == pt::Mode::kProbe && pt::mode_from("off") == pt::Mode::kOff && pt::mode_from("0") == pt::Mode::kOff &&
                                                   pt::mode_from("sun") == pt::Mode::kSun && pt::mode_from("1") == pt::Mode::kSun);
     CHECK("the views", pt::view_from("cover") == pt::View::kCover && pt::view_from("ratio") == pt::View::kRatio && pt::view_from("albedosun") == pt::View::kAlbedoSun && pt::view_from("sky") == pt::View::kSky &&
                            pt::view_from("visible") == pt::View::kVisible && pt::view_from("x") == pt::View::kNone && pt::view_from(nullptr) == pt::View::kNone);
 
     // the live words
     pt::Live l;
-    CHECK("the defaults", l.mode == pt::Mode::kProbe && l.sun == 1.0f && l.sky == 1.0f && l.factor == 0.0f && l.calpct == 0.25f && l.cap == 1024 && l.settle == 2 && l.log_frames == 60 && !l.reset);
+    CHECK("the defaults", l.mode == pt::Mode::kSun && l.sun == 1.0f && l.sky == 1.0f && l.factor == 0.0f && l.calpct == 0.25f && l.cap == 1024 && l.settle == 2 && l.log_frames == 60 && !l.reset);
     CHECK("mode words", pt::live_word(l, "probe") && l.mode == pt::Mode::kProbe && pt::live_word(l, "sun") && l.mode == pt::Mode::kSun && pt::live_word(l, "off") && l.mode == pt::Mode::kOff);
     CHECK("numbers", pt::live_word(l, "sungain=2") && l.sun == 2.0f && pt::live_word(l, "sky=0.5") && l.sky == 0.5f && pt::live_word(l, "factor=3.5") && l.factor == 3.5f && pt::live_word(l, "calpct=0.5") && l.calpct == 0.5f &&
                          pt::live_word(l, "skylevel=4") && l.sky_level == 4.0f && pt::live_word(l, "cone=1") && l.cone_deg == 1.0f && pt::live_word(l, "cap=0") && l.cap == 1 && pt::live_word(l, "settle=3") && l.settle == 3 &&

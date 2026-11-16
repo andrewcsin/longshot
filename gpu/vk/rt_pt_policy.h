@@ -3,7 +3,7 @@
 //
 // RX_VK_RT bit 64 turns the mode on; RX_VK_RT_PT chooses what it does: `probe` (P0: measurements only: the coverage of the guides by pixel, the factor between the game's light values and the
 // picture's, whether the fog is in the lit shaders or in the composite, the environment cube, views to take pictures of) or `sun` (P1: the first picture: primary visibility from the guides, the
-// sun with a shadow ray, the sky, accumulated while the camera stands, shown in place of the game's lighting for the covered pixels at the fog's composite). Unset with the bit: `probe` (the picture is `sun`).
+// sun with a shadow ray, the sky, accumulated while the camera stands, shown in place of the game's lighting for the covered pixels at the fog's composite). Unset with the bit: `sun`.
 #pragma once
 
 #include <algorithm>
@@ -21,11 +21,11 @@ namespace mkwvk::rt_pt {
 constexpr int kBit = 64;   // (RX_VK_RT: the path-traced mode)
 
 enum class Mode : uint8_t { kOff, kProbe, kSun };
-/// RX_VK_RT_PT: probe, sun; off / 0 turn it off; unset or anything else: the measurements (probe)
+/// RX_VK_RT_PT: probe, sun; off / 0 turn it off; unset or anything else: the picture (sun)
 inline Mode mode_from(const char* text) {
-    if (text && (!std::strcmp(text, "sun") || !std::strcmp(text, "1"))) return Mode::kSun;
+    if (text && !std::strcmp(text, "probe")) return Mode::kProbe;
     if (text && (!std::strcmp(text, "off") || !std::strcmp(text, "0"))) return Mode::kOff;
-    return Mode::kProbe;
+    return Mode::kSun;
 }
 inline const char* mode_name(Mode m) { return m == Mode::kProbe ? "probe" : m == Mode::kSun ? "sun" : "off"; }
 
@@ -41,7 +41,7 @@ inline View view_from(const char* name) {
 
 // ---- the live words (RX_VK_RT_PT_CTL, read once a frame; the same names are the environment's at the start: RX_VK_RT_PT_<WORD>) ----------------------------------------------------------
 struct Live {
-    Mode mode = Mode::kProbe;
+    Mode mode = Mode::kSun;
     View view = View::kNone;
     float sun = 1.0f;          // (the sun's gain, on top of the factor)
     float sky = 1.0f;          // (the sky's gain)

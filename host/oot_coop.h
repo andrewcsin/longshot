@@ -55,6 +55,10 @@ int oot_coop_kit_step(Ctx *c, OotCoopKitRun *run, const OotCoopKitWork *work);
 void oot_coop_kit_queue_trace(Ctx *c);
 extern volatile int hos_oot_coop_kit_active;
 void hos_oot_coop_kit_update(Ctx *c);
+/* The room's magic meter, from Link's update when hos_oot_coop_meter_wanted is set (a size the room gave that this game lacks): the game's own pickup of the
+   Magic Meter or Double Magic, given through the progress ticket, never on a temporary copy; docs/coop.md. */
+extern volatile int hos_oot_coop_meter_wanted;
+void hos_oot_coop_meter_update(Ctx *c);
 
 /* The other players in the world (host/oot_coop_players.c; docs/coop.md). _start: once, from co-op's start, whether
    co-op is on or not (the Co-op tab may switch it on later): registers the sole body writer on the supported build.

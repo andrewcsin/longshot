@@ -25,7 +25,8 @@
      start true and count down). Story, world and dungeon flags are one category: the game's flags carry no mark of which
      is which, and their names do not reach the runtime.
    - items: the item counts of the pouch struct (except the lists below), the capacity struct (wallet, bag and quiver
-     sizes), the magic meter's size, and the first-get struct's markers; the highest count wins.
+     sizes), the magic meter's size (not set: given by the game's own pickup from Link's update, mend_meter), and the first-get struct's markers; the highest
+     count wins.
    - songs: 13 first-get markers. quest: 11 pouch counts (medallions, stones, the stone of agony, the gerudo card).
    - keys: the small-key count of each dungeon (the dungeon struct's member); rupees: the wallet's count; ammunition: 7
      pouch counts. These three are counters the game spends: shared, they are pools (coop_state.h), else per player.
@@ -36,8 +37,8 @@
      player outside it); life, the magic in the meter, bottle contents, equipment worn, the time of day, Link's place and his age.
 
    Threads: the game's presenting thread reads and applies (hos_oot_coop_present), never waiting on the co-op thread (a
-   frame in which the engine is busy reads nothing); the co-op thread (host/coop.c's hooks) carries the engine's
-   messages, the offer, the acceptance and the copy of the save.
+   frame in which the engine is busy reads nothing); Link's update gives the magic meter the room has (hos_oot_coop_meter_update, under the same ticket);
+   the co-op thread (host/coop.c's hooks) carries the engine's messages, the offer, the acceptance and the copy of the save.
 
    Progress sync is on with co-op: from the first present when HOS_COOP=1 or coop=1 in the options file asks for it (as
    host/coop.c's session reads them), else from the session's first callback, when the Co-op tab switches co-op on
@@ -65,6 +66,7 @@
 #include "coop_state.h"
 #include "coop_gameplay.h"
 #include "oot_coop.h"
+#include "oot_inventory.h"
 #include "oot_coop_hits.h"
 #include "oot_coop_warp.h"
 #include "coop_chat.h"
@@ -230,6 +232,8 @@ static struct {
     unsigned mend_ocarina, ocarina_wait; /* presents left to equip the ocarina the room gave; presents a pushed name waits for the game's drain */
     int ocarina_pushed;                  /* a name was pushed: the next look says it showed */
     int mend_lift_rank;               /* the grade the room's strength item gives (1 Low to 3 High) */
+    int32_t meter_want;               /* the size the room's magic meter has and this game does not yet (0 none): given by the game's own pickup from Link's update */
+    unsigned meter_wait, meter_gives; /* updates of Link left before the next give (the game's drain shows the last one); gives made for this size */
     uint64_t applied_log_at;
     uint32_t schema;        /* of the table: games merge only with the same */
     int probed;
@@ -564,8 +568,7 @@ static int set_enum(Ctx *c, uint64_t mgr, uint32_t hash, uint32_t value) { retur
      ocarina that names, so the player who was given one by the room had it in the menu and nothing came out.
    All only raise, and a flag nobody gave to this game is left as its player has it. MEND_FRAMES presents wait for the
    game's drain to show what was set before the mend gives up.
-   The magic meter has no mend: its size (F_MAGIC_SIZE) is shared and arrives with no magic in it (docs/coop.md, "Known limits
-   of progress sync"); nothing here reads or writes the magic itself. */
+   The magic meter is not one of these mends: a set of its size does not fill it (below, mend_meter). */
 enum { MEND_FRAMES = 120 };
 
 static void mend_note(uint32_t hash, int32_t value) {
@@ -698,6 +701,73 @@ static int mend_ocarina(Ctx *c, uint64_t mgr) {
     G.ocarina_wait = OCARINA_WAIT, G.ocarina_pushed = 1;
     hos_log("coop: sync: Link's ocarina '%s' -> '%s' for the ocarina the room gave (through the game's String64 queue)", now, want);
     return 1;
+}
+
+/* The magic meter (PlayerStatus.MPMax is its size, PlayerStatus.MP the magic in it). The game writes the magic it holds back into MP at every frame,
+   behind any set from outside (in a solo game MP was set to 100 and 240 by the same drain, ours first, and read 240; a set of MP after a set of the size,
+   an add to PlayerStatus.MPEconomy from either thread and a set from Link's update changed nothing either): no set of MP lands, and a set of the size
+   alone leaves the bar empty. What changes the held magic is the game's own pickup (Pouch_AddByActorName, f_8112d570): the Magic Meter writes size and
+   magic together (240), but only while the size is 0 or less, so a size set by flag first blocks it; Double Magic always writes (480), also over a size
+   of 0 (a solo game filled the bar from 0 with each, and from 240 with Double Magic, within ten presents of the give from Link's update, also with
+   the items' own count already 1). So a size the room gave is not set by flag: progress_write notes it (meter_note) and Link's update
+   (hos_oot_coop_meter_update, the game thread, under the progress ticket) gives the item by name through the game's own give (oot_pouch_change): the
+   Magic Meter when the player has no meter and the room's is 240 or less, else Double Magic, so a room's 480 given to a player with none is Double
+   Magic at once. Only upward (apply_value refused a size the game has), once the game is idle (no event, room in its rings, the manager the one
+   bound) and never on a temporary copy (no ticket). A give waits METER_WAIT updates for the drain to show the size; a size that never shows is
+   asked at most METER_GIVES times and then given up. */
+enum { METER_WAIT = 20, METER_GIVES = 6, METER_SINGLE = 240 };
+static const char *const meter_items[2] = {"Item_FairyBless_MP", "Item_FairyBless_MPDouble"};
+
+/* No event is playing: [[0x84c9e090] + 104] (the event manager's current event) is 0, as the present reads it for the chat and the kit for its give. */
+static int events_idle(Ctx *c) {
+    const uint64_t holder = recomp_load64(c, 0x84c9e090ULL), events = rd_ok(holder, 8) ? recomp_load64(c, holder) : 0;
+    return rd_ok(events, 112) && !recomp_load64(c, events + 104);
+}
+
+static void meter_clear(void) {
+    G.meter_want = 0, G.meter_wait = 0, G.meter_gives = 0;
+    __atomic_store_n(&hos_oot_coop_meter_wanted, 0, __ATOMIC_RELEASE);
+}
+
+/* The room's size, as the progress writer took it (above what the game shows): wanted from now on, never lowered. */
+static void meter_note(int32_t value) {
+    if (value <= G.meter_want) return;
+    G.meter_want = value;
+    __atomic_store_n(&hos_oot_coop_meter_wanted, 1, __ATOMIC_RELEASE);
+    hos_log("coop: sync: the room's magic meter is %d: Link's game is given it by the game's own pickup, from Link's update", value);
+}
+
+/* One look from Link's update at the size: the game's pickup asked for the next item when the size is below what the room gave. 1 when the give was
+   called (its event status is not an error), else 0: waiting for the drain or for the game to be idle, done, or given up. */
+static int mend_meter(Ctx *c, uint64_t mgr) {
+    if (!G.meter_want) return 0;
+    const uint64_t size = entry_of(c, mgr, C_INT, INT_SIZE, F_MAGIC_SIZE);
+    if (!size) {   /* no such flag: left alone */
+        meter_clear();
+        return 0;
+    }
+    const int32_t now = (int32_t)recomp_load32(c, size + I_CURRENT);
+    if (now >= G.meter_want) {
+        if (G.meter_gives) hos_log("coop: sync: Link's magic meter is %d, as the room's meter needs (the game's own pickup filled it)", now);
+        meter_clear();
+        return 0;
+    }
+    if (G.meter_wait) {
+        G.meter_wait--;
+        return 0;
+    }
+    if (G.meter_gives >= METER_GIVES) {
+        hos_log("coop: sync: Link's magic meter stays %d after %u gives of the game's pickup; gave up (the room's meter is %d)", now, G.meter_gives, G.meter_want);
+        meter_clear();
+        return 0;
+    }
+    const uint64_t holder = recomp_load64(c, GAMEDATA_SLOT);
+    if (!rd_ok(holder, 8) || recomp_load64(c, holder) != mgr || !events_idle(c) || !ring_room(c, mgr, C_INT) || !ring_room(c, mgr, C_BOOL)) return 0;
+    const char *item = meter_items[now > 0 || G.meter_want > METER_SINGLE];
+    const int status = oot_pouch_change(c, item, 1);   /* (-1: the pouch is not ready and nothing happened) */
+    G.meter_gives++, G.meter_wait = METER_WAIT;
+    hos_log("coop: sync: Link's magic meter is %d, the room's %d: %s given through the game's own pickup (event status %d)", now, G.meter_want, item, status);
+    return status >= 0;
 }
 
 /* The table read both ways before a save is shared: CHECK_FLAGS Bool flags spread over the table and the scene-change
@@ -1615,6 +1685,7 @@ static void bind_tables(Ctx *c, uint64_t mgr) {
     const uint64_t now = coop_now_ms();
     if (G.eng) coop_sync_schema(G.eng, G.schema), coop_sync_rebind(G.eng);
     G.save_generation++;
+    meter_clear();   /* a size the room gave another save is not given to this one */
     publish_members();   /* another save must be accepted before its members count again */
     for (int i = 0; i < G.nflags; i++) {
         GFlag *f = &G.flags[i];
@@ -1738,12 +1809,13 @@ static void run_test_aid(Ctx *c, uint64_t mgr) {
 
 typedef struct { Ctx *ctx; uint64_t mgr; } ProgressWrite;
 
-/* Called only by the registered progress owner, with G.lock held. Native setters do not re-enter this engine. A request of
-   category COOP_CAT_N is not from the room: it asks the mends of the items the room gave (apply makes it, once a frame). */
+/* Called only by the registered progress owner, with G.lock held. Native setters do not re-enter this engine. A request of category COOP_CAT_N is not from
+   the room: it asks the mends of the items the room gave (apply makes it, once a frame), or, with the hash F_MAGIC_SIZE, the give of the room's magic meter
+   (Link's update makes it: hos_oot_coop_meter_update; never the present, which only notes the size). */
 static int progress_write(void *game, const void *payload) {
     const ProgressWrite *w = game;
     const CoopApply *a = payload;
-    if (a->cat == COOP_CAT_N) return mend_lift(w->ctx, w->mgr) + mend_ocarina(w->ctx, w->mgr);
+    if (a->cat == COOP_CAT_N) return a->hash == F_MAGIC_SIZE ? mend_meter(w->ctx, w->mgr) : mend_lift(w->ctx, w->mgr) + mend_ocarina(w->ctx, w->mgr);
     const GFlag *f = flag_by_hash(a->hash);
     int32_t value = 0;
     if (f && a->pool && int_pending(w->ctx, w->mgr, f->hash)) {
@@ -1751,6 +1823,10 @@ static int progress_write(void *game, const void *payload) {
         return 0;
     }
     if (!apply_value(f, a, f ? raw_of(w->ctx, f) : 0, &value)) return 0;
+    if (f->hash == F_MAGIC_SIZE) {   /* not set: a set of the size leaves the bar empty and blocks the Magic Meter's pickup; the game's own pickup gives it */
+        meter_note(value);
+        return 0;
+    }
     if (!set_flag(w->ctx, w->mgr, f->is_int, f->hash, value)) {
         coop_sync_untake(G.eng, a);
         G.ring_waits++;
@@ -1945,6 +2021,7 @@ static void probe(Ctx *c, uint64_t mgr) {
 }
 
 volatile int hos_oot_coop_kit_active;
+volatile int hos_oot_coop_meter_wanted;
 
 /* The isolated profile uses the existing native load gate, but never binds or
    scans progress. The central owner is the only way into its bounded writer. */
@@ -1996,6 +2073,25 @@ void hos_oot_coop_kit_update(Ctx *c) {
     CoopGameplayTicket ticket;
     if (coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_KIT, 0, view.session, &ticket))
         coop_gameplay_dispatch(&G.gameplay, &ticket, &G.kit_work, sizeof G.kit_work, c);
+    ReleaseSRWLockExclusive(&G.lock);
+}
+
+/* The room's magic meter, given by the game's own pickup (mend_meter) from Link's update, on the guest thread that runs it, like the kit and the body: the
+   same progress ticket as the present's writes (so never on a temporary copy, where no progress is shared, and never after consent was revoked) and the
+   save the ticket was published for. Only while a size is wanted: one read otherwise (host/hos_main.c reads the flag first). */
+void hos_oot_coop_meter_update(Ctx *c) {
+    if (!__atomic_load_n(&G.on, __ATOMIC_ACQUIRE) || !__atomic_load_n(&hos_oot_coop_meter_wanted, __ATOMIC_ACQUIRE) ||
+        !TryAcquireSRWLockExclusive(&G.lock)) return;
+    CoopView view;
+    coop_view_get(&view);
+    gameplay_revoke_locked(&view);
+    CoopGameplayTicket ticket;
+    if (G.bound && G.mgr && !coop_profile_active() &&
+        coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_PROGRESS, 0, view.session, &ticket)) {
+        ProgressWrite game = {c, G.mgr};
+        const CoopApply meter = {.cat = COOP_CAT_N, .hash = F_MAGIC_SIZE};
+        coop_gameplay_dispatch(&G.gameplay, &ticket, &meter, sizeof meter, &game);
+    }
     ReleaseSRWLockExclusive(&G.lock);
 }
 

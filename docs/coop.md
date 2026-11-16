@@ -1100,7 +1100,8 @@ game's flags is in the source.
   empty for the others); with progress `own`, keys are `own` too. A maker whose settings break this gets the nearest
   valid set, and the log says which.
 
-Never merged into your save by progress sync: where Link is, his health and the magic in the meter, the time of day, his age (a
+Never merged into your save by progress sync: where Link is, his health, the magic in the meter (a meter the room gave arrives full, below; after
+that each player's magic is his own), the time of day, his age (a
 child player stays a child when an adult joins),
 bottle contents and the equipment worn; heart containers and pieces and gold skulltula tokens (their pickups are flags of single objects this layer does
 not write, so a shared count would pay twice); items the game takes away again (the trade sequence, rented masks, the
@@ -1121,6 +1122,16 @@ player given one by the room had it in the menu and nothing came out). The name 
 Time over the Fairy Ocarina, never lowered, a name the game does not know left alone. A game that was never given such an item is
 left as it is.
 
+A magic meter the room gave arrives full. The game writes the magic Link holds back into `PlayerStatus.MP` at every frame, behind any set from
+outside, so a set of the magic never shows and a set of the meter's size alone leaves the bar empty (and blocks the Magic Meter's own pickup, which
+writes size and magic together only while the size is 0; Double Magic always writes, 480). So the size is not set like a flag: the sync notes the size
+the room gave and, from Link's update (the thread the kit and the body also act on), under the same ticket as the writes above, so never on a copy of
+the save where no progress is shared, asks the game for the pickup by name: the Magic Meter when Link has no meter and the room's is 240, Double
+Magic for any bigger size (a room's 480 given to a player with none is Double Magic at once, which fills the bar from a size of 0 too). The pickup
+sets the size and the magic together, as when Link picks it up himself, within a few presents. Only upward (a player's own bigger meter is left as
+it is), only while no event plays and the game's queues have room, and a size the game never shows is asked at most six times. The magic itself is
+never set; a player's own spending stays his own.
+
 ### Known limits of progress sync
 
 - **Two players taking the same chest** within the network delay (the other's flag arrives after the player's own pickup
@@ -1138,8 +1149,6 @@ left as it is.
   worker of the frame's module phase, and nothing orders them. A set that lands between a setter taking a ring slot and
   finishing (about twenty instructions) ends the game, one that lands just before the drain's exchange is lost. Making the
   sets from Link's update (as the body, kit and travel writers do) would close it.
-- **A shared magic meter arrives with its size and no magic** until the player refills it: the meter's size is shared, the
-  magic in it (`PlayerStatus.MP`) is each player's own and the sync does not set it, so the bar shows empty at first.
 
 ### The room's rules
 

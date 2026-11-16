@@ -21,6 +21,11 @@ flag database in a fake guest memory (a getter and setters stand in for the game
   or later, when the session first calls back (co-op switched on in the Co-op tab: its thread runs only then); the
   session's hooks registered at the first present whether co-op is on or not; switched on after the title screen came
   back, nothing read until a save is loaded; the read-only probe alone shares nothing;
+- the magic meter: a room's size is never set (neither is the magic: PlayerStatus.MP, which the game writes back at every frame); the progress writer
+  notes the size and Link's update (the mend's payload, run by hos_oot_coop_meter_update under the progress ticket, tested in
+  tests/test_coop_gameplay_progress.py) gives the game's own pickup by name: the Magic Meter for a room's 240 to a player with none, else Double Magic
+  (a room's 480 to a player with none: Double Magic at once, which fills from size 0), only upward, after each give a wait for the game's drain, at most six
+  gives, not while an event plays, a ring is full or the manager changed, and a rebind drops the size;
 - and the wiring: one call at the end of the present (host/nvn_native.c), the RomFS open hook and the save-writer
   bookkeeping in host/nn_fs.c, no direct write of the flag table (HOS_COOP_ACCEPT and HOS_COOP_TEST_SET refused from
   longshot_env.txt: tests/test_env_file.py).
@@ -63,7 +68,9 @@ PIECES = [
     "static uint32_t reg_of(", "static GFlag *flag_by_hash(", "static int int_pending(", "static int ring_room(", "static int apply_value(",
     "static int game_get_bool(", "static int call_set(", "static int set_flag(", "static int set_enum(", "enum { MEND_FRAMES", "static void mend_note(",
     "static int lift_rank(", "static int mend_lift_step(", "static int mend_lift(", "static int string_text(", "static int push_string(",
-    "static const char *const ocarina_names[2]", "enum { OCARINA_WAIT", "static int item_held(", "static int mend_ocarina(", "static int check_table(", "static uint32_t limit_fn(",
+    "static const char *const ocarina_names[2]", "enum { OCARINA_WAIT", "static int item_held(", "static int mend_ocarina(", "enum { METER_WAIT",
+    "static const char *const meter_items[2]", "static int events_idle(", "static void meter_clear(", "static void meter_note(", "static int mend_meter(",
+    "static int check_table(", "static uint32_t limit_fn(",
     "static int presentation_locked(", "static int kit_consent_locked(", "static void gameplay_revoke_locked(", "static void publish_members(", "static void publish_none(", "static void sync_on(", "static void on_view(",
     "static int accept_always(", "static int offer_of(", "static int key_accepted(", "static uint32_t shown_of(",
     "static void publish(", "static void offer_update(",
@@ -99,7 +106,7 @@ def piece(text, marker):
             return text[start:end]
 
 
-def wiring(fs, nvn, coop):
+def wiring(fs, nvn, coop, main):
     """The places outside host/oot_coop.c: what a test of the cut-out pieces cannot see."""
     present = nvn[nvn.index("NV(nvnQueuePresentTexture) {"):]
     present = present[:present.index("\n}\n")]
@@ -125,9 +132,19 @@ def wiring(fs, nvn, coop):
     assert not re.search(r"oot_gamedata_set_bool\s*\(", coop), "host/oot_coop.c never calls the debug tools' direct table write"
     # (f_8059af30 is the game's UInt ADD, not its assign (the assign is f_8059bcc0): nothing here may call it as a setter)
     assert "8059af30" not in coop.lower(), "host/oot_coop.c never calls the game's UInt add (f_8059af30) as if it assigned"
-    # (a shared magic meter arrives with its size and no magic: PlayerStatus.MP (0x76b18200) is neither read nor set here. The mend that
-    # set it logged "filled" 120 times in a pair run while the game's MP stayed 0; docs/coop.md, "Known limits of progress sync")
+    # (a shared magic meter: PlayerStatus.MP (0x76b18200) is neither read nor set here. The game writes the magic it holds back at every frame, behind
+    # any set from outside, so a set never shows (the old mend logged "filled" 120 times in a pair run while MP stayed 0) and neither does a set of the
+    # size alone. The size is given by the game's own pickup, from Link's update, under the progress ticket: docs/coop.md, "What is shared")
     assert "76b18200" not in coop.lower() and "mend_magic" not in coop, "host/oot_coop.c does not touch the magic meter's magic"
+    assert coop.count("oot_pouch_change(") == 1 and "oot_pouch_change(" in piece(coop, "static int mend_meter("), "the game's give runs in one place: the meter's mend"
+    assert "oot_pouch_change(" not in piece(coop, "static int progress_write("), "the present thread never gives an item"
+    update = piece(coop, "void hos_oot_coop_meter_update(")
+    assert "coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_PROGRESS" in update and "coop_gameplay_dispatch(" in update, "the meter's give goes through the progress ticket"
+    assert "coop_profile_active()" in update and "gameplay_revoke_locked(&view);" in update, "never on a temporary copy; consent revoked is seen first"
+    link = main[main.index("void hos_oot_lift_player(Ctx *c, uint64_t actor) {"):]
+    link = link[:link.index("\n}\n")]
+    assert "hos_oot_coop_meter_update(c);" in link and "__atomic_load_n(&hos_oot_coop_meter_wanted, __ATOMIC_ACQUIRE)" in link, "Link's update gives the meter, when one is wanted"
+    assert link.index("hos_oot_coop_meter_update(c);") < link.index("static SRWLOCK cheats_lock"), "before the debug tools' lock, as the kit's update"
     tick = coop[coop.index("static void on_tick("):]
     assert tick[:tick.index("\n}\n")].split("\n")[2].strip() == "sync_on();", "the session's tick switches sync on, as its view hook does"
     for marker in ("static void on_message(", "static void view_changed(", "static void publish(",
@@ -146,7 +163,7 @@ def main():
     host = a.source_root.resolve() / "host"
     coop = (host / "oot_coop.c").read_text(encoding="utf-8")
     try:
-        wiring((host / "nn_fs.c").read_text(encoding="utf-8"), (host / "nvn_native.c").read_text(encoding="utf-8"), coop)
+        wiring((host / "nn_fs.c").read_text(encoding="utf-8"), (host / "nvn_native.c").read_text(encoding="utf-8"), coop, (host / "hos_main.c").read_text(encoding="utf-8"))
     except AssertionError as e:
         print("FAIL: %s" % e)
         return 1

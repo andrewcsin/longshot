@@ -122,6 +122,15 @@ static void fake_push_string(Ctx *c) {
     }
     c->x[0] = 0, c->x[5] = 0xdead, c->x[30] = 0xbad;
 }
+/* the game's give by name (host/hos_main.c oot_pouch_change, which the magic meter's mend calls): what it is asked and the event status it
+   answers (2: given; -1: the pouch is not ready and nothing happened). The test makes the drain's effect itself, by writing the size's entry. */
+static struct { char name[40]; int delta; } pouch[16];
+static int npouch, pouch_status = 2;
+static int oot_pouch_change(Ctx *c, const char *name, int delta) {
+    (void)c;
+    if (npouch < 16) snprintf(pouch[npouch].name, sizeof pouch[npouch].name, "%s", name), pouch[npouch++].delta = delta;
+    return pouch_status;
+}
 static A64Fn a64_lookup(uint64_t addr) {
     return addr == 0x8022d9c0ull ? fake_get : addr == 0x806a2b20ull ? fake_set_bool : addr == 0x80183b70ull ? fake_set_int :
            addr == 0x80400980ull ? fake_set_enum : addr == 0x8378b9b0ull ? fake_push_string : NULL;
@@ -154,6 +163,7 @@ static uint32_t presented_members;
 void coop_presence_members(const CoopView *v, uint32_t members) { presented_members = v ? members : 0; }
 static int temporary_profile;
 static volatile int hos_oot_coop_kit_active;
+static volatile int hos_oot_coop_meter_wanted;   /* (host/oot_coop.c: 1 while the room's meter size waits for Link's update to give it) */
 int coop_profile_active(void) { return temporary_profile; }
 static int hos_oot_hits_active, hits_share;
 static void hos_oot_hits_start(void) {}
@@ -784,8 +794,8 @@ int main(int argc, char **argv) {
         CHECK(set_flag(&c, mgr, 0, plain[2], 1) && nsets == 5);
     }
 
-    /* ---- what the game does when the player gets an item himself, after the room gave the item: the lift grade (an Enum). The
-       magic meter has none: a shared meter arrives with its size and no magic, and nothing here asks the game to fill it */
+    /* ---- what the game does when the player gets an item himself, after the room gave the item: the lift grade (an Enum), and the magic
+       meter (the size is given by the game's own pickup, from Link's update: below) */
     {
         const uint64_t grade = add(3, F_LIFT_GRADE, 8, 0, (int32_t)lift_values[0], (int32_t)lift_values[0]);
         const uint32_t mp_hash = 0x76b18200u;                        /* PlayerStatus.MP, an Int: the magic in the meter (F_MAGIC_SIZE is its size) */
@@ -821,23 +831,88 @@ int main(int argc, char **argv) {
         st(grade + I_CURRENT, lift_values[0], 4);
         CHECK(mend_lift(&c, mgr) == 1 && !G.mend_lift && !G.mend_lift_rank && nsets == 4);
         CHECK(mend_lift(&c, mgr) == 0 && nsets == 4);
-        /* the room gives a meter (240, then doubled to 480) through the real progress writer: the game is given its size and, on every
-           present a mend would have run, never its magic (PlayerStatus.MP stays what the game has until the player refills it) */
-        nsets = 0;
+        /* ---- a shared magic meter. The game writes the magic it holds back into PlayerStatus.MP at every frame, behind any set from outside
+           (a solo game: MP 100 and 240 in one drain, ours first), so no set of the size or of the magic fills the bar; what changes the
+           held magic is the game's own pickup: the Magic Meter writes size and magic together while the size is 0, Double Magic always.
+           The present thread only notes the size the room gave; Link's update (mend_meter, under the progress ticket) gives the item. */
+        const uint64_t size = entry_of(&c, mgr, C_INT, INT_SIZE, F_MAGIC_SIZE);
+        const uint64_t events_holder = galloc(8), events = galloc(112);   /* the event manager: [[0x84c9e090] + 104] is the playing event */
+        st(0x84c9e090ull, events_holder, 8), st(events_holder, events, 8), st(events + 104, 0, 8);
         ProgressWrite w = {&c, mgr};
-        const CoopApply size240 = {0, COOP_CAT_ITEMS, F_MAGIC_SIZE, 240}, size480 = {0, COOP_CAT_ITEMS, F_MAGIC_SIZE, 480}, mend = {.cat = COOP_CAT_N};
-        CHECK(progress_write(&w, &size240) == 1 && nsets == 1 && sets[0].fn == 0x80183b70 && sets[0].hash == F_MAGIC_SIZE && sets[0].value == 240);
-        CHECK(!G.mend_lift && !G.mend_ocarina && !G.mend_lift_rank);
-        for (int i = 0; i <= MEND_FRAMES; i++) CHECK(progress_write(&w, &mend) == 0);
-        st(magic + I_CURRENT, 0, 4);
-        CHECK(progress_write(&w, &size480) == 1 && nsets == 2 && sets[1].hash == F_MAGIC_SIZE && sets[1].value == 480);
-        for (int i = 0; i <= MEND_FRAMES; i++) CHECK(progress_write(&w, &mend) == 0);
-        CHECK(nsets == 2 && ld(magic + I_CURRENT, 4) == 0);          /* the size twice, nothing else: no set of the magic */
-        mend_note(lift_items[0], 1);                                 /* a meter and a strength item: the grade is raised, the magic is not */
-        CHECK(G.mend_lift == MEND_FRAMES && progress_write(&w, &mend) == 1 && nsets == 3 && sets[2].hash == F_LIFT_GRADE);
-        for (int i = 0; i < nsets; i++) CHECK(sets[i].hash != mp_hash);
-        CHECK(ld(magic + I_CURRENT, 4) == 0);
-        G.mend_lift = 0, G.mend_lift_rank = 0;
+        const CoopApply size240 = {0, COOP_CAT_ITEMS, F_MAGIC_SIZE, 240}, size480 = {0, COOP_CAT_ITEMS, F_MAGIC_SIZE, 480};
+        const CoopApply meter = {.cat = COOP_CAT_N, .hash = F_MAGIC_SIZE}, mend = {.cat = COOP_CAT_N};
+        nsets = npouch = 0, pouch_status = 2, hos_oot_coop_meter_wanted = 0, logat = 0, logbuf[0] = 0;
+        G.meter_want = G.meter_wait = G.meter_gives = 0;
+        st(size + I_CURRENT, 0, 4);
+        /* a room's 240 to a player with no meter: not set (no flag set of the size, none of the magic), nothing given by the present; the
+           game thread is asked. The Magic Meter is given once and waited for, and the game's drain shows the size */
+        CHECK(progress_write(&w, &size240) == 0 && nsets == 0 && npouch == 0 && G.meter_want == 240 && hos_oot_coop_meter_wanted);
+        CHECK(progress_write(&w, &meter) == 1 && npouch == 1 && !strcmp(pouch[0].name, "Item_FairyBless_MP") && pouch[0].delta == 1);
+        CHECK(strstr(logbuf, "Item_FairyBless_MP"));
+        for (int i = 0; i < METER_WAIT; i++) CHECK(progress_write(&w, &meter) == 0);   /* waiting for the drain: no second give */
+        CHECK(npouch == 1 && G.meter_want == 240);
+        st(size + I_CURRENT, 240, 4);                                /* the pickup's size shows: done */
+        CHECK(progress_write(&w, &meter) == 0 && !G.meter_want && !G.meter_gives && npouch == 1 && strstr(logbuf, "meter is 240"));
+        CHECK(progress_write(&w, &meter) == 0 && npouch == 1);       /* nothing wanted: nothing asked */
+        /* a room's 480 to a player with 240: Double Magic */
+        CHECK(progress_write(&w, &size480) == 0 && G.meter_want == 480);
+        CHECK(progress_write(&w, &meter) == 1 && npouch == 2 && !strcmp(pouch[1].name, "Item_FairyBless_MPDouble"));
+        st(size + I_CURRENT, 480, 4);
+        CHECK(progress_write(&w, &meter) == 0 && !G.meter_want && npouch == 2);
+        /* only raised: a smaller or equal size than the player's is refused before it is noted, and a size the game shows at once is not given */
+        CHECK(progress_write(&w, &size240) == 0 && progress_write(&w, &size480) == 0 && !G.meter_want && npouch == 2 && !hos_oot_coop_meter_wanted);
+        st(size + I_CURRENT, 0, 4);
+        CHECK(progress_write(&w, &size480) == 0 && G.meter_want == 480);
+        CHECK(progress_write(&w, &size240) == 0 && G.meter_want == 480);   /* a lower one never lowers what is wanted */
+        st(size + I_CURRENT, 480, 4);                                /* the player's own pickup came first */
+        CHECK(progress_write(&w, &meter) == 0 && !G.meter_want && npouch == 2);
+        /* a room's 480 to a player with 0: Double Magic at once (it writes size and magic whatever the size is: a solo game filled the bar from
+           size 0 with it, and with the Magic Meter first and Double Magic after it; the Magic Meter's pickup only writes from size 0, so it is
+           asked only for a room's size it gives: 240 or less, to a player with none) */
+        st(size + I_CURRENT, 0, 4), npouch = 0;
+        CHECK(progress_write(&w, &size480) == 0 && G.meter_want == 480);
+        CHECK(progress_write(&w, &meter) == 1 && npouch == 1 && !strcmp(pouch[0].name, "Item_FairyBless_MPDouble") && pouch[0].delta == 1);
+        st(size + I_CURRENT, 480, 4);
+        CHECK(progress_write(&w, &meter) == 0 && !G.meter_want && npouch == 1);
+        st(size + I_CURRENT, 100, 4), npouch = 0;                    /* a size the Magic Meter would not write over (it needs 0): Double Magic */
+        CHECK(progress_write(&w, &size240) == 0 && G.meter_want == 240);
+        CHECK(progress_write(&w, &meter) == 1 && npouch == 1 && !strcmp(pouch[0].name, "Item_FairyBless_MPDouble"));
+        st(size + I_CURRENT, 240, 4);
+        CHECK(progress_write(&w, &meter) == 0 && !G.meter_want && npouch == 1);
+        /* what holds a give back: the pouch not ready (nothing happened: asked again after the wait), the game's rings with no room, an event
+           playing, the game's flags made anew (the present binds again) */
+        st(size + I_CURRENT, 0, 4), npouch = 0, pouch_status = -1;
+        CHECK(progress_write(&w, &size240) == 0 && progress_write(&w, &meter) == 0 && npouch == 1);
+        for (int i = 0; i < METER_WAIT; i++) CHECK(progress_write(&w, &meter) == 0);
+        pouch_status = 2;
+        CHECK(npouch == 1 && progress_write(&w, &meter) == 1 && npouch == 2 && G.meter_want == 240);
+        G.meter_wait = G.meter_gives = 0, npouch = 0;                /* (the size still shows 0) */
+        st(mgr + C_INT + CN_RING_CTR, 40, 4);
+        CHECK(progress_write(&w, &meter) == 0 && npouch == 0);
+        st(mgr + C_INT + CN_RING_CTR, 0, 4), st(mgr + C_BOOL + CN_RING_CTR, 40, 4);
+        CHECK(progress_write(&w, &meter) == 0 && npouch == 0);
+        st(mgr + C_BOOL + CN_RING_CTR, 0, 4), st(events + 104, 1, 8);
+        CHECK(progress_write(&w, &meter) == 0 && npouch == 0);
+        st(events + 104, 0, 8);
+        const uint64_t holder = ld(0x84c9e180ull, 8), kept = ld(holder, 8);
+        st(holder, mgr + 8, 8);
+        CHECK(progress_write(&w, &meter) == 0 && npouch == 0);
+        st(holder, kept, 8);
+        CHECK(progress_write(&w, &meter) == 1 && npouch == 1 && !strcmp(pouch[0].name, "Item_FairyBless_MP"));
+        /* a size the game never shows: the item is asked again after each wait, at most METER_GIVES times, then given up */
+        G.meter_wait = G.meter_gives = 0, npouch = 0, logat = 0, logbuf[0] = 0;
+        for (int i = 0; i < METER_GIVES * (METER_WAIT + 2); i++) progress_write(&w, &meter);
+        CHECK(npouch == METER_GIVES && !G.meter_want && !G.meter_gives && strstr(logbuf, "gave up"));
+        /* the lift grade's and the ocarina's mends are asked by another payload and never give the item; the item's payload never raises a grade */
+        st(size + I_CURRENT, 0, 4), npouch = 0, nsets = 0;
+        CHECK(progress_write(&w, &size240) == 0 && G.meter_want == 240);
+        mend_note(lift_items[0], 1);
+        CHECK(G.mend_lift == MEND_FRAMES && progress_write(&w, &mend) == 1 && nsets == 1 && sets[0].hash == F_LIFT_GRADE && npouch == 0);
+        CHECK(progress_write(&w, &meter) == 1 && npouch == 1 && nsets == 1);
+        for (int i = 0; i < nsets; i++) CHECK(sets[i].hash != mp_hash && sets[i].hash != F_MAGIC_SIZE);   /* never a set of the size or the magic */
+        CHECK(ld(magic + I_CURRENT, 4) == 0);                        /* the magic in the meter is the game's own to change */
+        G.mend_lift = 0, G.mend_lift_rank = 0, G.meter_want = G.meter_wait = G.meter_gives = 0, hos_oot_coop_meter_wanted = 0;
+        st(0x84c9e090ull, 0, 8);                                     /* (no event manager again: the chat's checks below start from an unknown one) */
     }
 
     /* ---- the ocarina the room gave: PlayerStatus.EquipOcarina, a String64 that is "" until Link gets an ocarina himself and names the
@@ -919,8 +994,10 @@ int main(int argc, char **argv) {
         bind_tables(&c, mgr);
         CHECK(!G.bound && G.refused);                             /* the same table: still refused */
         G.mgr = 0;                                                /* the game made its flags anew: checked again */
+        G.meter_want = 480, G.meter_wait = 5, G.meter_gives = 2, hos_oot_coop_meter_wanted = 1;   /* (a size the room gave the save before) */
         bind_tables(&c, mgr);
         CHECK(G.bound && !G.refused && G.nflags == 55 && strstr(logbuf, "the flag table reads as the game's getter does"));
+        CHECK(!G.meter_want && !G.meter_wait && !G.meter_gives && !hos_oot_coop_meter_wanted);   /* another save is never given it */
         G.bound = 0, lock_held = 1;
         bind_tables(&c, mgr);
         CHECK(!G.bound);                                          /* the co-op thread holds the engine: the next frame */

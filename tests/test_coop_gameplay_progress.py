@@ -15,6 +15,7 @@ FIXTURE = r'''
 #include "coop.h"
 #include "coop_state.h"
 #include "coop_gameplay.h"
+#include "oot_coop_kit.h"
 typedef struct { int unused; } Ctx;
 typedef struct { uint32_t hash; int cat, is_int; } GFlag;
 static GFlag flag = {123, COOP_CAT_ITEMS, 0};
@@ -24,7 +25,7 @@ int coop_profile_active(void) { return temporary; }
 static int TryAcquireSRWLockExclusive(int *lock) { (void)lock; assert(!locked); locked = 1; return 1; }
 static void ReleaseSRWLockExclusive(int *lock) { (void)lock; assert(locked); locked = 0; }
 static struct {
-    int lock, open, bound, gate, loaded, presence;
+    int lock, open, bound, gate, loaded, presence, on;
     CoopSync *eng;
     CoopView view;
     CoopGameplay gameplay;
@@ -33,8 +34,9 @@ static struct {
     uint64_t kit_session, kit_generation;
     unsigned applied[COOP_CAT_N], applied_total;
     unsigned ring_waits, mend_lift, mend_ocarina;
-    uint64_t ring_said;
-    int mend_lift_rank;
+    uint64_t ring_said, mgr;
+    int mend_lift_rank, meter_want;
+    OotCoopKitRun kit;
 } G;
 static CoopOffer current;
 static CoopView room;
@@ -75,9 +77,15 @@ static int int_pending(Ctx *ctx, uint64_t mgr, uint32_t hash) { (void)ctx; (void
 static int32_t raw_of(Ctx *ctx, const GFlag *f) { (void)ctx; (void)f; guest_calls++; return 0; }
 static int apply_value(const GFlag *f, const CoopApply *value, int32_t raw, int32_t *out) { (void)raw; *out = value->value; return f != NULL; }
 static int mends;
+static volatile int hos_oot_coop_kit_active, hos_oot_coop_meter_wanted;
 static void mend_note(uint32_t hash, int32_t value) { (void)hash; (void)value; }
+static void meter_note(int32_t value) { (void)value; }
 static int mend_lift(Ctx *ctx, uint64_t mgr) { (void)ctx; (void)mgr; if (!G.mend_lift) return 0; assert(locked); mends++; return 1; }
 static int mend_ocarina(Ctx *ctx, uint64_t mgr) { (void)ctx; (void)mgr; if (!G.mend_ocarina) return 0; assert(locked); mends += 100; return 1; }
+/* the meter's mend (the game's own pickup, given from Link's update): once, then nothing is wanted any more */
+static int mend_meter(Ctx *ctx, uint64_t mgr) {
+    (void)ctx; if (!G.meter_want) return 0; assert(locked && mgr == 1234); mends += 10000; G.meter_want = 0; hos_oot_coop_meter_wanted = 0; return 1;
+}
 static int set_flag(Ctx *ctx, uint64_t mgr, int integer, uint32_t hash, int32_t value) {
     (void)ctx; (void)mgr; (void)integer; assert(locked && hash == 123 && value == 1); writes++; guest_calls++; return 1;
 }
@@ -157,7 +165,31 @@ int main(void) {
     G.mend_lift = 5; apply(&ctx, 1234); assert(mends == 1 && !locked);
     G.mend_lift = 0; G.mend_ocarina = 5; apply(&ctx, 1234); assert(mends == 101 && !locked);   // an ocarina's name waits: asked through the same ticket
     G.gate = 0; G.mend_lift = 5; G.mend_ocarina = 5; apply(&ctx, 1234); assert(mends == 101 && !locked);   // no ticket (the game is not being played): none
-    puts("PASS: actual progress apply uses one registered writer; off, revoked queued ticket, revoked acceptance and invalid game context make no native calls");
+    // the room's meter size waits for Link's update (another thread than the present): the game's own pickup is asked through the same writer's
+    // ticket, the progress one, and only while it is held: not before a size is wanted, not with sync off, not on a temporary copy, not after consent
+    // was revoked, not for a save that is not bound
+    G.mend_lift = G.mend_ocarina = 0; G.gate = 1; G.on = 1; G.mgr = 1234; temporary = 0; current.accepted = current.presence_accepted = 1;
+    apply(&ctx, 1234); assert(G.gameplay.context.capabilities & COOP_GAMEPLAY_DURABLE && !locked);
+    const int base_mends = mends;
+    hos_oot_coop_meter_update(&ctx); assert(mends == base_mends && !locked);   // nothing wanted: the lock is not even tried
+    G.meter_want = 240; hos_oot_coop_meter_wanted = 1;
+    G.on = 0; hos_oot_coop_meter_update(&ctx); assert(mends == base_mends && !locked && G.meter_want == 240); G.on = 1;
+    G.mgr = 0; hos_oot_coop_meter_update(&ctx); assert(mends == base_mends && G.meter_want == 240); G.mgr = 1234;
+    G.bound = 0; hos_oot_coop_meter_update(&ctx); assert(mends == base_mends && G.meter_want == 240); G.bound = 1;
+    // (a copy: no progress is shared; the durable ticket does not survive it, and the present publishes it again once the save is a normal one)
+    temporary = 1; hos_oot_coop_meter_update(&ctx); assert(mends == base_mends && G.meter_want == 240 && !locked && !(G.gameplay.context.capabilities & COOP_GAMEPLAY_DURABLE));
+    temporary = 0; apply(&ctx, 1234); assert(G.gameplay.context.capabilities & COOP_GAMEPLAY_DURABLE);
+    hos_oot_coop_meter_update(&ctx); assert(mends == base_mends + 10000 && !G.meter_want && !hos_oot_coop_meter_wanted && !locked);   // asked once, with the manager
+    G.meter_want = 240; hos_oot_coop_meter_wanted = 1;
+    current.accepted = 0; hos_oot_coop_meter_update(&ctx);   // consent revoked since the last present: seen first, no ticket
+    assert(mends == base_mends + 10000 && G.meter_want == 240 && !G.gameplay.context.capabilities && !locked);
+    current.accepted = 1; hos_oot_coop_meter_update(&ctx); assert(mends == base_mends + 10000 && G.meter_want == 240);   // (the present publishes it again)
+    apply(&ctx, 1234); hos_oot_coop_meter_update(&ctx); assert(mends == base_mends + 20000 && !G.meter_want && !locked);
+    G.meter_want = 240; hos_oot_coop_meter_wanted = 1; G.gate = 0; apply(&ctx, 1234);   // the game is not being played: the present closed the context
+    hos_oot_coop_meter_update(&ctx); assert(mends == base_mends + 20000 && G.meter_want == 240 && !locked);
+    G.gate = 1; G.meter_want = 0; hos_oot_coop_meter_wanted = 0;
+    puts("PASS: actual progress apply uses one registered writer; off, revoked queued ticket, revoked acceptance and invalid game context make no native calls; "
+         "the meter's give from Link's update uses the same ticket and never runs on a temporary copy");
 }
 '''
 
@@ -171,9 +203,10 @@ def main():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     source = (args.source_root / "host/oot_coop.c").read_text()
-    markers = ["typedef struct { Ctx *ctx; uint64_t mgr; } ProgressWrite;", "static int progress_write(",
-               "static int presentation_locked(", "static int kit_consent_locked(",
-               "static void gameplay_context_locked(", "static void apply("]
+    # (the writer, the meter's hook and what they need of the engine, cut out of the source by their text)
+    markers = ["#define F_MAGIC_SIZE", "typedef struct { Ctx *ctx; uint64_t mgr; } ProgressWrite;", "static int progress_write(",
+               "static int presentation_locked(", "static int kit_consent_locked(", "static void gameplay_revoke_locked(",
+               "static void gameplay_context_locked(", "static void apply(", "void hos_oot_coop_meter_update("]
     production = "\n".join(module.piece(source, marker) for marker in markers)
     with tempfile.TemporaryDirectory(prefix="coop-progress-owner-") as name:
         folder = Path(name)

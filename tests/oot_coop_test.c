@@ -1486,6 +1486,34 @@ static CoopSync *scene_engine(const CoopRules *rules) {
     coop_sync_limits(e, limit_fn, NULL);
     return e;
 }
+/* A beaten boss's proof flags are never story scenes. Most of them are played-event flags (the death setting, the outro), which are on the list of scenes made from the game's
+   own files, and the rule Story scenes: Per player (the default) tells none of those to the room and takes none: a proof that is never whole is a boss set that is never given.
+   A proof flag is classified as shared progress (held for its set, boss_hold) whatever the list says; the control, a played-event flag on the list that is in no set, is a scene. */
+static void check_boss_proof_is_not_a_scene(void) {
+    const int before = failures;
+    static uint32_t list[BT_ALL * BT_PROOF + 1];
+    size_t n = 0;
+    for (int i = 0; i < BT_ALL; i++)
+        for (int k = 0; k < bt_n(boss_t[i].proof, BT_PROOF); k++) list[n++] = boss_t[i].proof[k].hash;
+    const uint32_t control = 0x13572468u;   /* a played-event flag of no boss's set */
+    list[n++] = control;
+    qsort(list, n, sizeof *list, cmp_u32);
+    const CoopScenes made = {.hash = list, .n = n, .events = (uint32_t)n + 3, .gated = 3, .files = 10, .stamp = coop_scenes_stamp(list, n)};
+    Sets s;
+    memset(&s, 0, sizeof s);
+    s.scenes = &made;
+    for (int i = 0; i < BT_ALL; i++) {
+        const BossT *b = &boss_t[i];
+        for (int k = 0; k < bt_n(b->proof, BT_PROOF); k++) {
+            const Class cl = classify(0, b->proof[k].hash, 8, 0, b->proof[k].def, &s);
+            CHECK_B(cl.cat == COOP_CAT_PROGRESS && !cl.scene, b);
+        }
+    }
+    const Class ctl = classify(0, control, 8, 0, 0, &s);
+    CHECK(ctl.cat == COOP_CAT_PROGRESS && ctl.scene == 1);
+    if (failures == before) puts("PASS: a beaten boss's proof flags are shared progress even when the list of story scenes names them (Per player would keep every boss's set from being whole)");
+}
+
 static void check_scenes(Ctx *c) {
     /* the table: three plain progress flags are on the list; a flag the table has no entry for, a song and a first-get marker are
        there too, and none of those is a scene (the classification decides what a flag is; the list only says which progress flags are scenes) */
@@ -2603,6 +2631,7 @@ int main(int argc, char **argv) {
 #endif
 
     check_boss_sets(&c);
+    check_boss_proof_is_not_a_scene();
     check_consent_publication();
     check_consent_keep_publication();
     check_consent_relax_publication();

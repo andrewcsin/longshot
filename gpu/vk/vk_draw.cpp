@@ -7600,15 +7600,43 @@ static void rt_capture_draw(VkCommandBuffer cmd, NvnState& s, Program& p, const 
 /// A draw captured by transform feedback for the ray tracing scene (vk_rt.h scene_xfb_wanted): the draw's own pipeline with
 /// the vertex module the scene part made of its vertex stage (build_graphics takes rt_xfb_vertex in its place), a state each
 static VkPipeline rt_xfb_pipeline(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, VkShaderModule m) {
+    struct Made {
+        VkPipeline pipeline = VK_NULL_HANDLE;   // (null: it could not be made, not tried again while it is kept)
+        uint64_t used = 0;
+    };
     static std::mutex mu;
-    static std::unordered_map<uint64_t, VkPipeline> made;   // (null: it could not be made, not tried again)
-    const uint64_t key = pipeline_key(p, s, at, topo) ^ ((uint64_t)(uintptr_t)m * 0x9e3779b97f4a7c15ull);
+    static std::unordered_map<uint64_t, Made> made;
+    static uint64_t swept = 0;
+    static int timed = 0;
+    // (a pipeline no capture asked for in kIdle frames goes, its frames long done. The scene part keeps a capture's vertex
+    // module twice as long (scene_present), so a module's handle is never made again while a pipeline keyed by it is here)
+    constexpr uint64_t kIdle = 900;
+    const uint64_t key = pipeline_key(p, s, at, topo) ^ ((uint64_t)(uintptr_t)m * 0x9e3779b97f4a7c15ull), frame = texture_frame_no();
     std::lock_guard lk(mu);
-    if (const auto it = made.find(key); it != made.end()) return it->second;
+    if (frame >= swept + 64) {
+        swept = frame;
+        for (auto it = made.begin(); it != made.end();) {
+            if (frame - it->second.used <= kIdle) {
+                ++it;
+                continue;
+            }
+            if (it->second.pipeline) vkDestroyPipeline(dev.device, it->second.pipeline, nullptr);
+            it = made.erase(it);
+        }
+    }
+    if (const auto it = made.find(key); it != made.end()) return it->second.used = frame, it->second.pipeline;
+    // (made here, on the recording thread, the first time a capture's state is seen: the first few say how long it took)
+    const auto t0 = std::chrono::steady_clock::now();
     rt_xfb_vertex = m;
     const VkPipeline pl = build_graphics(p, s, at, topo);
     rt_xfb_vertex = VK_NULL_HANDLE;
-    return made[key] = pl;
+    if (timed < 8) {
+        timed++;
+        logf("vk: rt scene: a capture's pipeline %s in %.2f ms (program %016llx)", pl ? "made" : "not made",
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), (unsigned long long)p.key);
+    }
+    made[key] = {pl, frame};
+    return pl;
 }
 /// The same indexed draw once more, nothing rasterized, its positions into the scene part's buffer
 static void rt_xfb_capture(VkCommandBuffer cmd, const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo,

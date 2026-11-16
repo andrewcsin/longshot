@@ -325,6 +325,7 @@ struct Strip {
     VkBuffer buffer = VK_NULL_HANDLE;
     VmaAllocation memory = nullptr;
     uint64_t address = 0, retry = 0;
+    uint64_t used = 0;       // (the last frame a patch of it was built: prune_caches)
     uint32_t count = 0, vertices = 0;
 };
 struct TerrainJob {
@@ -383,6 +384,7 @@ static_assert(sizeof(OmmPush) == 48, "rt_scene_omm.comp's push constants");
 constexpr uint32_t kMaterials = 4096;   // (records in the materials' buffer: 64 KB, one vkCmdUpdateBuffer)
 struct Material {
     uint32_t slot = 0;       // (0: not known, grey)
+    uint64_t used = 0;       // (the last frame a draw or an instance of it asked: prune_caches)
     // (the programs whose draw of it had no albedo, and the frame each is asked again: the pre-pass's program samples a
     // pattern to fade by and found nothing; held off as one, it kept the lighting's draw of the same frame from being asked)
     uint64_t prog[2]{}, retry[2]{};
@@ -533,7 +535,11 @@ struct State {
     };
     std::unordered_map<uint32_t, EmissionLast> emission_last;   // (by material slot: what its record was last written from)
     std::unordered_map<uint32_t, uint64_t> emission_owner;      // (by material slot: the geometry whose glow it holds)
-    std::unordered_map<uint64_t, float> glow_falloff;           // (glow_falloff's, by geometry, point and radius)
+    struct Glow {
+        float falloff;
+        uint64_t used;
+    };
+    std::unordered_map<uint64_t, Glow> glow_falloff;            // (glow_falloff's, by geometry, point and radius)
     VkPipeline emission = VK_NULL_HANDLE;
     VkPipelineLayout emission_layout = VK_NULL_HANDLE;
     bool emission_tried = false;
@@ -610,6 +616,7 @@ struct State {
         VkShaderModule module = VK_NULL_HANDLE;
         uint64_t retry = 0;        // (0: asked of the program cache, not answered yet; else the frame to ask again)
         bool done = false;
+        uint64_t used = 0;         // (the last frame a capture asked for it: prune_caches)
     };
     std::unordered_map<uint64_t, XfbModule> xfb_modules;   // (by program key and variant: its vertex stage with the position captured)
     std::mutex xfb_mu;
@@ -690,6 +697,7 @@ struct State {
         VkBuffer index = VK_NULL_HANDLE;   // (16-bit: captured triangle t points at the leaf's triangle t % prims)
         VmaAllocation index_memory = nullptr;
         uint64_t index_address = 0;
+        uint64_t used = 0;                 // (the last frame a leaf drew or was placed with it: prune_caches)
     };
     std::unordered_map<uint64_t, LeafCut> leaf_cuts;
     uint64_t st_carried = 0;  // (draws carried from the frame before)
@@ -1243,7 +1251,7 @@ float glow_falloff(State& S, const Geo& g, float radius, const float point[3]) {
     uint64_t key = GeoHash{}(g);
     for (int i = 0; i < 3; i++) key = mix(key, (uint64_t)(int64_t)std::llround(point[i] * 1000.0f));
     key = mix(key, (uint64_t)(int64_t)std::llround(radius * 10000.0f));
-    if (const auto it = S.glow_falloff.find(key); it != S.glow_falloff.end()) return it->second;
+    if (const auto it = S.glow_falloff.find(key); it != S.glow_falloff.end()) return it->second.used = texture_frame_no(), it->second.falloff;
     float result = -1;
     const uint32_t unit = g.half ? 2 : 4;
     if (g.stride >= 3 * unit && g.vsize >= g.stride && g.vsize <= (64ull << 20)) {
@@ -1270,7 +1278,7 @@ float glow_falloff(State& S, const Geo& g, float radius, const float point[3]) {
         }
         if (n) result = (float)(sum / n);
     }
-    S.glow_falloff[key] = result;
+    S.glow_falloff[key] = {result, texture_frame_no()};
     return result;
 }
 
@@ -1463,6 +1471,7 @@ void tinted_material(State& S, const NvnState& s, const Stage& fs, const Program
 void material_note(State& S, const NvnState& s, const Program& p, const Geo& g, bool ground = false) {
     const uint64_t gh = GeoHash{}(g), frame = texture_frame_no();
     Material& m = S.geo_material[gh];
+    m.used = texture_frame_no();
     const Stage* fs = nullptr;
     for (const Stage& st : p.stages)
         if (st.nvn_stage == 1) fs = &st;
@@ -2230,6 +2239,7 @@ void xfb_scan(State& S) {
         std::lock_guard lk(S.xfb_mu);
         for (const uint64_t id : want) {
             State::XfbModule& m = S.xfb_modules[id];
+            m.used = frame;
             const auto it = made.find(id);
             if (it != made.end()) {
                 m.module = it->second, m.done = true, got++;
@@ -2393,6 +2403,7 @@ void leaf_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d,
         if (k.format && (k.tex & 0xFFFFF) && d.ibuf) {
             cut_key = mix(mix(mix(mix(k.buf, k.offset), d.ibuf), k.tex), (uint64_t)d.count);
             State::LeafCut& lc = S.leaf_cuts[cut_key];
+            lc.used = texture_frame_no();
             if (!lc.prims) lc.c = k, lc.ibuf = d.ibuf, lc.itype = (uint32_t)d.itype, lc.prims = (uint32_t)d.count / 3, lc.base_vertex = (uint32_t)std::max(0, d.base_vertex);
         }
     }
@@ -3350,6 +3361,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         VkAccelerationStructureInstanceKHR in{};
         std::memcpy(in.transform.matrix, m, 48);
         const auto material = S.geo_material.find(GeoHash{}(n.g));
+        if (material != S.geo_material.end()) material->second.used = frame;
         const auto tinted = n.object ? S.object_material.find(mix(GeoHash{}(n.g), n.object)) : S.object_material.end();
         in.instanceCustomIndex = tinted != S.object_material.end() ? tinted->second : material != S.geo_material.end() ? material->second.slot : 0;
         if (n.terrain) {   // (a terrain patch: its map's material)
@@ -3651,6 +3663,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             }
             if (!placed.insert(ph).second || !make_terrain(S) || !make_skin(S)) continue;   // (the arena is the skinning's)
             Strip& sp = S.strips[g];
+            sp.used = frame;
             if (!sp.buffer) {
                 if (frame < sp.retry) continue;
                 if (!strip_make(g, n.restart, sp)) {
@@ -4282,6 +4295,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         k.b = nullptr;
         // (a falling leaf's: its micromap, built before, each triangle pointing at its leaf's own (LeafCut::index))
         const auto lc = e.leaf && e.leaf_cut ? S.leaf_cuts.find(e.leaf_cut) : S.leaf_cuts.end();
+        if (lc != S.leaf_cuts.end()) lc->second.used = frame;
         const bool leaf_omm = lc != S.leaf_cuts.end() && lc->second.built && lc->second.mm && lc->second.index && prims <= kLeafIndexBytes / 2;
         if (e.leaf && leaf_omm != e.leaf_omm) drop_blas(S, b), e.leaf_omm = leaf_omm;
         if (leaf_omm) {
@@ -4561,6 +4575,7 @@ VkShaderModule scene_xfb_module(const Program& p) {
     const uint64_t id = mix(p.key, p.variant), frame = texture_frame_no();
     std::lock_guard lk(S.xfb_mu);
     State::XfbModule& m = S.xfb_modules[id];
+    m.used = frame;
     if (m.done) return m.module;
     if (const auto fresh = S.xfb_fresh.find(id); fresh != S.xfb_fresh.end()) {   // (translated in this run: made here, at once)
         std::vector<uint32_t> spv = std::move(fresh->second);
@@ -4785,6 +4800,64 @@ void scene_after_draw(VkCommandBuffer cmd, const NvnState&, const Program& p, co
 }
 
 // ---- the frame's end ----------------------------------------------------------------------------------------------------
+/// What no frame asked for in `keep` frames goes (S.mu held, every 64 presents), as the bottom levels do: the terrain's strips,
+/// the materials by geometry, the glows' falloffs, the leaves' cuts, the capture's vertex modules (twice as long: vk_draw.cpp's
+/// rt_xfb_pipeline lets its pipelines go first, so a module's handle is not made again while a pipeline is keyed by it), and the
+/// skinned objects' keys of skins let go
+void prune_caches(State& S, uint64_t now, uint64_t keep) {
+    for (auto it = S.strips.begin(); it != S.strips.end();) {
+        if (now - it->second.used <= keep) {
+            ++it;
+            continue;
+        }
+        if (it->second.buffer) {
+            const VkBuffer buffer = it->second.buffer;
+            const VmaAllocation memory = it->second.memory;
+            later(S, [buffer, memory] { destroy_buffer(buffer, memory); });
+        }
+        it = S.strips.erase(it);
+    }
+    for (auto it = S.geo_material.begin(); it != S.geo_material.end();)
+        it = now - it->second.used > keep ? S.geo_material.erase(it) : std::next(it);
+    for (auto it = S.glow_falloff.begin(); it != S.glow_falloff.end();)
+        it = now - it->second.used > keep ? S.glow_falloff.erase(it) : std::next(it);
+    for (auto it = S.leaf_cuts.begin(); it != S.leaf_cuts.end();) {
+        State::LeafCut& lc = it->second;
+        if (now - lc.used <= keep) {
+            ++it;
+            continue;
+        }
+        const VkMicromapEXT mm = lc.mm;
+        const VkBuffer buffer = lc.buffer, index = lc.index;
+        const VmaAllocation memory = lc.memory, index_memory = lc.index_memory;
+        if (mm || buffer || index)
+            later(S, [mm, buffer, memory, index, index_memory] {
+                if (mm) mm_destroy(dev.device, mm, nullptr);
+                if (buffer) destroy_buffer(buffer, memory);
+                if (index) destroy_buffer(index, index_memory);
+            });
+        it = S.leaf_cuts.erase(it);
+    }
+    {
+        std::lock_guard xl(S.xfb_mu);
+        for (auto it = S.xfb_modules.begin(); it != S.xfb_modules.end();) {
+            if (now - it->second.used <= 2 * keep) {
+                ++it;
+                continue;
+            }
+            if (it->second.module) vkDestroyShaderModule(dev.device, it->second.module, nullptr);
+            it = S.xfb_modules.erase(it);
+        }
+    }
+    for (auto it = S.skin_keys.begin(); it != S.skin_keys.end();) {
+        auto& keys = it->second;
+        for (size_t i = 0; i < keys.size();)
+            if (!S.skins.count(keys[i])) keys[i] = keys.back(), keys.pop_back();
+            else i++;
+        it = keys.empty() ? S.skin_keys.erase(it) : std::next(it);
+    }
+}
+
 void scene_present() {
     if (!scene_supported()) return;
     State& S = st();
@@ -4809,6 +4882,7 @@ void scene_present() {
             return mb << 20;
         }();
         const uint64_t now = texture_frame_no();
+        prune_caches(S, now, keep);
         for (auto it = S.blas.begin(); it != S.blas.end();) {
             if (now - it->second.used > keep) {
                 drop_blas(S, it->second);

@@ -56,8 +56,9 @@ void begin(uint64_t frame);
 /// The bits of a cut-out draw, baked when there are none or the memory they were made from was written since (the bake runs in flush(),
 /// before any ray of the frame). Level 0 when it cannot be had (no texture yet, no room, the budget of the frame used)
 Region cut(const Source& s, uint64_t frame, Why* why = nullptr);
-/// An instance of this frame's top level, by its number in it, has these bits
-void place(uint32_t instance, const Region& r);
+/// An instance of this frame's top level, by its number in it, has these bits. False: it has none this frame (no bits, or the
+/// instances' table cannot hold it): the scene places it opaque
+bool place(uint32_t instance, const Region& r);
 /// The frame's bakes and the table of instances' records, recorded into cmd (outside a render pass), before the top level is built
 void flush(VkCommandBuffer cmd, uint32_t instances);
 

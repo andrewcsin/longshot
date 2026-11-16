@@ -3362,13 +3362,14 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         static const int terrain_mask = env_int("RX_VK_RT_TERRAIN_MASK", 0);
         if (terrain_mask && n.terrain) in.mask = (uint8_t)terrain_mask;
 
-        // (an instance with baked bits is not opaque: the rays that test them are offered its triangles, vk_rt_hit.h)
+        // (an instance with baked bits is not opaque: the rays that test them are offered its triangles, vk_rt_hit.h. One the
+        // instances' table cannot hold has none this frame, and stays opaque)
+        const bool bits = hit::place(static_cast<uint32_t>(instances.size()), alpha);
         in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
-                   (alpha ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) |
+                   (bits ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) |
                    (n.ccw ? 0 : VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR);
         in.accelerationStructureReference = reference;
         instances.push_back(in);
-        hit::place(static_cast<uint32_t>(instances.size() - 1), alpha);
         hit::tally(in.mask, alpha, why);
         if (S.log_frame)   // (a logged frame: every instance, to see what stays out of view)
             logf("vk: rt scene placed: prog %016llx %u idx mask %#x %s%s%s%s%s kept %u at %.2f %.2f %.2f geo %016llx vb %llx ib %llx bv %d rot %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f",
@@ -4263,12 +4264,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             static const int xfb_mask = env_int("RX_VK_RT_XFB_MASK", 0);
             if (xfb_mask && e.xfb) in.mask = (uint8_t)xfb_mask;
             in.instanceCustomIndex = e.material;
+            const bool bits = hit::place(static_cast<uint32_t>(instances.size()), e.alpha);   // (none past the instances' table)
             in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
-                       (e.alpha ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) |
+                       (bits ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) |
                        (e.ccw ? 0 : VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR);
             in.accelerationStructureReference = b.address;
             instances.push_back(in);
-            hit::place(static_cast<uint32_t>(instances.size() - 1), e.alpha);
             hit::tally(in.mask, e.alpha, e.alpha_why);
             if (mesh_test_key && e.program == mesh_test_key) in.mask = (uint8_t)mesh_test_mask;
             if (debug_mode()) S.placed_now.push_back({e.program, (int32_t)md.cap, in.mask, 'g', {}});
@@ -4378,12 +4379,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         static const int xfb_mask = env_int("RX_VK_RT_XFB_MASK", 0);
         if (xfb_mask && e.xfb) in.mask = (uint8_t)xfb_mask;
         in.instanceCustomIndex = e.material;
+        const bool bits = hit::place(static_cast<uint32_t>(instances.size()), e.alpha);   // (none past the instances' table)
         in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
-                   (e.alpha ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) |
+                   (bits ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) |
                    (e.ccw ? 0 : VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR);
         in.accelerationStructureReference = b.address;
         instances.push_back(in);
-        hit::place(static_cast<uint32_t>(instances.size() - 1), e.alpha);
         hit::tally(in.mask, e.alpha, e.alpha_why);
         if (mesh_test_key && e.program == mesh_test_key) in.mask = (uint8_t)mesh_test_mask;
         if (debug_mode()) S.placed_now.push_back({e.program, (int32_t)md.cap, in.mask, 'g', {}});

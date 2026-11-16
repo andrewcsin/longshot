@@ -146,7 +146,7 @@ struct State {
     // the log: since the last line, and a few said once
     uint64_t st_baked = 0, st_tris = 0, st_placed = 0, st_frames = 0, st_waiting = 0, st_rewritten = 0, st_retextured = 0;
     bool rebake = true;   // (RX_VK_RT_ALPHA_REBAKE=0: the bits stand when the textures were made again; only memory written makes them again)
-    bool told_full = false, told_texture = false;
+    bool told_full = false, told_texture = false, told_table = false;
     uint64_t st_mesh = 0;   // (mesh draws' bits made since the last line)
     // the census (RX_VK_RT_ALPHA_CENSUS=1): instances placed by class and what they got, and what was baked, since the last line
     bool census = false;
@@ -516,12 +516,34 @@ void tally(uint8_t mask, const Region& r, Why why) {
     if (S.census) S.cls[rt_hit::class_of(mask)][static_cast<size_t>(r ? Why::kBits : why)]++;
 }
 
-void place(uint32_t instance, const Region& r) {
-    if (!r) return;
+namespace {
+/// The instances' table grown to hold at least `need` records (S.mu held): the old one let go when the frames that read it are
+/// done. False when it cannot be made: the table stays as it was
+bool grow_table(State& S, uint32_t need) {
+    const uint32_t capacity = std::max<uint32_t>(kRecordsMin, need + need / 2);
+    VkBuffer table = VK_NULL_HANDLE;
+    VmaAllocation memory = nullptr;
+    if (!create_device_buffer(static_cast<uint64_t>(capacity) * sizeof(rt_hit::Rec), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                              table, memory)) {
+        if (!S.told_table) logf("vk: rt alpha: the instances' table was not made for %u instances: the instances past %u have no bits", need, S.table_capacity);
+        S.told_table = true;
+        return false;
+    }
+    S.dead.push_back({S.frame, 0, 0, S.table, S.table_memory});
+    S.table = table, S.table_memory = memory, S.table_capacity = capacity;
+    return true;
+}
+}   // namespace
+
+bool place(uint32_t instance, const Region& r) {
+    if (!r) return false;
     State& S = st();
     std::lock_guard lk(S.mu);
+    // (an instance the table cannot hold has no bits this frame: it stays opaque, and no ray reads a record past the table)
+    if (!S.ready || (instance >= S.table_capacity && !grow_table(S, instance + 1))) return false;
     rt_hit::set_record(S.records, instance, {r.offset, r.level, r.prims, 0});
     S.st_placed++;
+    return true;
 }
 
 void flush(VkCommandBuffer cmd, uint32_t instances) {
@@ -542,19 +564,10 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
         descriptors_disturbed();   // (the push constants are ours now: the next dispatch pushes all of its own again)
         S.jobs.clear();
     }
+    // (the table holds every instance place() gave bits; past it, none has any: their records are not written)
+    if (instances > S.table_capacity) grow_table(S, instances);
+    instances = std::min(instances, S.table_capacity);
     if (instances) {
-        if (instances > S.table_capacity) {   // (grown: the old one is let go when the frames that read it are done)
-            const uint32_t capacity = std::max<uint32_t>(kRecordsMin, instances + instances / 2);
-            VkBuffer table = VK_NULL_HANDLE;
-            VmaAllocation memory = nullptr;
-            if (!create_device_buffer(static_cast<uint64_t>(capacity) * sizeof(rt_hit::Rec),
-                                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, table, memory)) {
-                logf("vk: rt alpha: the instances' table was not made for %u instances", instances);
-                return;
-            }
-            S.dead.push_back({S.frame, 0, 0, S.table, S.table_memory});
-            S.table = table, S.table_memory = memory, S.table_capacity = capacity;
-        }
         S.records.resize(instances);
         full_barrier(cmd, "barrier (rt alpha: before the instances' table)");   // (the rays of the frames before have read it)
         for (uint32_t at = 0; at < instances; at += kRecordsMin) {   // (65536 bytes an update at most)

@@ -87,6 +87,13 @@ def main():
     need("mb.level = hit::mesh_level()" in scene and "mb.level = mesh_omm_level()" not in scene, "the mesh cards' bits are not baked at their own level")
     need("if (scene_alpha()) hit::begin(frame);" in scene, "begin is not behind scene_alpha()")
     need(scene.count("hit::flush(cmd, count);") == 1 and scene.count("FORCE_NO_OPAQUE_BIT_KHR") == 3 and scene.count("hit::place(") == 3, "the scene's hooks")
+    # an instance is not opaque only when place() kept its record: the table never holds fewer records than the instances that have bits
+    need(scene.count("(bits ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR") == 3 and scene.count("const bool bits = hit::place(static_cast<uint32_t>(instances.size()),") == 3,
+         "an instance is made not opaque without place() keeping its record")
+    place = re.search(r"bool place\(uint32_t instance, const Region& r\) \{(.*?)\n\}", hit, re.S)
+    need(place and "if (!S.ready || (instance >= S.table_capacity && !grow_table(S, instance + 1))) return false;\n    rt_hit::set_record(" in place.group(1),
+         "place() keeps a record the instances' table cannot hold")
+    need("instances = std::min(instances, S.table_capacity);" in hit, "flush writes records past the instances' table")
     # the levels, the census and the skinned cut-outs are behind the same switch and off or as before where they are not asked for
     need('env_int("RX_VK_RT_ALPHA_MESH_LEVEL", 5,' in hit, "RX_VK_RT_ALPHA_MESH_LEVEL's default is not 5")
     need('env_int("RX_VK_RT_ALPHA_CENSUS", 0, 0, 1)' in hit, "RX_VK_RT_ALPHA_CENSUS is not off by default")

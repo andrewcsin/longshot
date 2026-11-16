@@ -22,6 +22,8 @@ struct Folded {
     uint32_t assumed_pixel = 0;      // (the fragment position, derivatives, storage words and the like taken as 0)
     uint32_t missing_words = 0;      // (words the draw did not give: taken as 0)
     bool exact = false;              // (nothing was assumed: E's value is the colour of the draw)
+    float alpha = 1.0f;              // (the output's alpha, for a blend's weight: 1 when the program has no alpha that is not a literal)
+    bool alpha_exact = true;         // (nothing was assumed in the alpha either)
 };
 
 struct Folder {
@@ -74,6 +76,15 @@ inline Folded fold(const Emission& e, const WordReader& words, float texture_val
         f.out.v[c] = v == v ? v : 0.0f;
     }
     f.out.exact = !f.out.assumed_textures && !f.out.assumed_vertex && !f.out.assumed_pixel && !f.out.missing_words;
+    if (e.alpha != kNone) {
+        const Folded before = f.out;
+        const float a = f.go(e.alpha);
+        f.out.alpha = a == a ? a : 1.0f;
+        f.out.alpha_exact = f.out.assumed_textures == before.assumed_textures && f.out.assumed_vertex == before.assumed_vertex &&
+                            f.out.assumed_pixel == before.assumed_pixel && f.out.missing_words == before.missing_words;
+        f.out.assumed_textures = before.assumed_textures, f.out.assumed_vertex = before.assumed_vertex;   // (the colour's counts are the line's)
+        f.out.assumed_pixel = before.assumed_pixel, f.out.missing_words = before.missing_words;
+    }
     return f.out;
 }
 

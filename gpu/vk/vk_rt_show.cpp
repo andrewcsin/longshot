@@ -166,7 +166,7 @@ bool make_term(State& k) {
 /// more buffers), else the plain one, as vk_rt_mask.cpp make_rq_pipe picks the AO's (k.mu held, make_term made the sampler)
 bool make_lamps(State& k) {
     if (!make_term(k)) return false;
-    const std::vector<VkDescriptorType> base = {kStructure, kSampler, kStorage, kBuffer, kBuffer};   // (the lamp list, the materials' emission records)
+    const std::vector<VkDescriptorType> base = {kStructure, kSampler, kStorage, kBuffer};
     if (scene_alpha()) {
         std::vector<VkDescriptorType> b = base;
         b.push_back(kBuffer), b.push_back(kBuffer);
@@ -180,7 +180,7 @@ bool make_lamps(State& k) {
 struct Writes {
     VkWriteDescriptorSet w[8]{};
     VkDescriptorImageInfo image[8]{};
-    VkDescriptorBufferInfo buffer[4]{};
+    VkDescriptorBufferInfo buffer[3]{};
     VkWriteDescriptorSetAccelerationStructureKHR as{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
     VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;
     uint32_t n = 0, buffers = 0;
@@ -273,8 +273,6 @@ void draw_lamps(VkCommandBuffer cmd, State& k, Texture* color, const DrawTargets
     if (!tlas) return not_now(k, "no top level this frame");
     const Lights list = rt::lights(cmd);   // (the frame's lamps, uploaded into cmd when they changed: outside a render pass)
     if (!list.buffer) return not_now(k, "the game's lamp list is not here (RX_VK_RT_LIGHTS=1)");
-    const VkBuffer materials = scene_materials();   // (the lantern lights' masks: record 4096 + a slot)
-    if (!materials) return not_now(k, "the scene's materials are not here yet");
     const bool bits = scene_alpha();
     if (bits && (!hit::table() || !hit::bits())) return not_now(k, "the cut-outs' bits are not baked yet");
     const LampRules rules = lamp_rules();
@@ -300,7 +298,6 @@ void draw_lamps(VkCommandBuffer cmd, State& k, Texture* color, const DrawTargets
         w.sampled(k.point, depth);
         w.stored(scene);
         w.storage_buffer(list.buffer);
-        w.storage_buffer(materials);
         if (bits) w.storage_buffer(hit::table()), w.storage_buffer(hit::bits());
         w.run(cmd, k.lamps, at.width, at.height, &pc, sizeof pc);
     }

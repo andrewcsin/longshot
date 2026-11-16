@@ -380,16 +380,19 @@ inline Verdict emit_find(const uint32_t* frag, size_t frag_words, const uint32_t
     for (uint32_t c = 0; c < 3; c++) raw[c] = fl.output(0, c);
     if (out.fail.failed() || raw[0] == kNone || raw[1] == kNone || raw[2] == kNone) return refuse(out.fail.failed() ? out.fail.reason : rr::Reason::kVertexStore);
     for (const auto& s : fl.stores) out.outputs = std::max(out.outputs, (s.first >> 2) + 1);   // (the highest location written + 1)
+    uint32_t alpha_raw = kNone;
     {
         const rr::Fail keep = out.fail;
         const uint32_t alpha = fl.output(0, 3);
         out.alpha_read = alpha != kNone && !(ctx.pool.is_lit(alpha));
+        if (out.alpha_read) alpha_raw = alpha;
         out.fail = keep;
     }
     if (out.roles.keep_map)
         for (const auto& e : fl.memo) out.roles.id_map.push_back({static_cast<uint32_t>(e.first >> 3), static_cast<uint32_t>(e.first & 7), e.second});
     detail::Simplify simplify(ctx);
     for (uint32_t c = 0; c < 3; c++) out.colour[c] = simplify.go(raw[c]);
+    if (alpha_raw != kNone) out.alpha = simplify.go(alpha_raw);   // (for a blend's weight: rt_emit_eval.h; not part of the colour's leaves, shape or classes)
     an.resolve_varyings({out.colour[0], out.colour[1], out.colour[2]});
     // (an arm that could not be lifted and no select decided against)
     {

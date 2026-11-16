@@ -175,7 +175,7 @@ inline bool decode_block(const uint8_t* bytes, uint64_t size, std::vector<Lamp>&
     }, out);
 }
 
-/// GpuLight::origin: the game's own lamp, or a lantern light (a sphere record of ours: vk_rt_emitters.cpp)
+/// GpuLight::origin: the game's own lamp, or a light of ours (a sphere record: vk_rt_emitters.cpp)
 constexpr uint32_t kOriginGame = 0, kOriginEmitter = 1;
 
 /// One lamp as the shaders have it (shaders/rt_lights.glsl RtLight, std430: 80 bytes, five groups of 16)

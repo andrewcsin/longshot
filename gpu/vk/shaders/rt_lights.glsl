@@ -31,28 +31,13 @@ struct RtLight {
     float near_fade;   // (a spot or a volume type: the near fade distance; 0: none)
     vec2 cone;         // (a spot: the inner and the outer cone's cosines)
     float inv_radius;  // (a sphere: one over its radius)
-    uint origin;       // (RT_LIGHT_ORIGIN_GAME: a record of the game's list; RT_LIGHT_ORIGIN_EMITTER: a lantern light of ours, a sphere: rt_emitters_policy.h)
+    uint origin;       // (RT_LIGHT_ORIGIN_GAME: a record of the game's list; RT_LIGHT_ORIGIN_EMITTER: a light of ours, a sphere: rt_emitters_policy.h)
 };
 
 layout(std430, set = RT_LIGHTS_SET, binding = RT_LIGHTS_BINDING) readonly buffer RtLights {
     uvec4 rt_lights_head;   // (x: how many records follow, 64 at most; yzw: zero)
     RtLight rt_lights[];
 };
-
-// A lantern light (origin RT_LIGHT_ORIGIN_EMITTER, rt_emitters_policy.h) carries the colour it has before its material's mask (the most it can be);
-// the mask's mean is in the materials' second block (rt::scene_materials, record 4096 + the slot in quad.x, rgb times the CPU's scale, a: 1 when
-// written). A pass that binds that buffer defines RT_LIGHTS_MATERIALS_BINDING (before the include) and takes rt_light_colour(l) for the lamp's colour:
-// the record's rgb times the factor per channel (direction), 0 where the record is not written or the mask is dark. The game's own lamps: l.colour
-#ifdef RT_LIGHTS_MATERIALS_BINDING
-layout(std430, set = RT_LIGHTS_SET, binding = RT_LIGHTS_MATERIALS_BINDING) readonly buffer RtLightMaterials {
-    vec4 rt_light_materials[];
-};
-vec3 rt_light_colour(RtLight l) {
-    if (l.origin != RT_LIGHT_ORIGIN_EMITTER) return l.colour;
-    const vec4 e = rt_light_materials[4096u + min(uint(l.quad.x + 0.5), 4095u)];
-    return e.a > 0.5 ? max(e.rgb, vec3(0.0)) * l.direction : vec3(0.0);
-}
-#endif
 
 // The attenuation the lamp's colour is multiplied with, at distance d from it; cone_cos: the cosine between l.direction and the way from the
 // lamp to the point (only a spot reads it). Point and spot: high confidence (what the game's program computes). Sphere: the attenuation

@@ -98,6 +98,7 @@ struct Emission {
     uint32_t zero_ids = 0;                    // (module ids the dark evaluation knew to be 0: the light's sources and what only they make)
     uint32_t outputs = 0;                     // (colour attachments the fragment stage writes)
     uint32_t colour[3] = {kNone, kNone, kNone};   // (E's nodes per colour channel; the whole colour for an unlit program)
+    uint32_t alpha = kNone;                   // (the output's alpha, simplified like the colour: kNone when the program stores no alpha that is not a literal; a blend's weight)
     uint32_t alpha_read = 0;                  // (the output's alpha is not a literal)
     Leaves leaves;
     Dep dep = Dep::kSolid;

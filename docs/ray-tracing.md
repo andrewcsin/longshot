@@ -99,9 +99,9 @@ switch of the scene part's debug picture, 1 unset); the game's exposure follows 
   list not read (`RX_VK_RT_LIGHTS` off) the selector skips Lamps and says why once. On a device with no opacity micromaps and
   `RX_VK_RT_ALPHA=1` the rays test the cut-outs' baked bits in their loop, as the other passes' rays do (three builds of the
   lamps' shader, `rt_show_build.sh`, picked as the AO's rays' are).
-  The [lantern lights](#lantern-lights) are shown with the game's lamps, each with its ray, which stops short of the light by
+  Our [emitter lights](#emitter-lights) are shown with the game's lamps, each with its ray, which stops short of the light by
   its radius plus 0.1 m (it sits inside its own housing; the game's lamps keep the lamp shadows' 0.15 m);
-  `RX_VK_RT_SHOW_LAMPS=<all|game|emitters>` (read once; `all` by default) shows both, the game's lamps alone, or the lantern
+  `RX_VK_RT_SHOW_LAMPS=<all|game|emitters>` (read once; `all` by default) shows both, the game's lamps alone, or our
   lights alone, so that a developer can see them apart.
 
 The reflections' pictures need the build of their lookup that stores them (under early fragment tests, much slower),
@@ -633,68 +633,60 @@ C++, which the test checks on numbers. Nothing uses it yet: `RX_VK_RT_LIGHTS=1` 
 `(glow)` (a range under half a unit: an effect's glow, not a lamp) marks a lamp. A block that is not the list is logged once (`... is not
 the game's lamp list`).
 
-## Lantern lights
+## Emitter lights
 
-Most of a town's lanterns are glowing textures with no lamp attached in the game's list (which holds only a few spot lights): the warm light
-around them at night is the game's ambient. But their material describes a light. The lanterns' program family computes its glow from "a
-light inside the object" (read from its fragment stage; #727 uses it for its emission, `emission_note` in `vk_rt_scene.cpp`): a point
-`c5[56..58]` in the model's units, a radius `c5[72]` (clamped to 0.01 to 1), a power `c5[75]`, an intensity `c5[106]`, a colour from a
-table (`c5[4j+32..34]`, `j = c5[78]`) and a mask texture. A lantern light is a light made from that, for the passes that read the lamps
-(`gpu/vk/vk_rt_emitters.cpp`, rules with no Vulkan in `rt_emitters_policy.h`, `tests/test_rt_emitters.py`). It is not in the final
-picture: it is in `rt::lights()` and the Lamps picture so far.
+Most of a town's lanterns have no lamp in the game's list (it holds a few spot lights; the warm light around the rest at night is the game's
+ambient), and the lamp shadows and the passes that read the lamps see black there. An emitter light is a light of ours made of something the
+game draws as glowing: for the lanterns, the bulb. They join the game's lamps in `rt::lights()` and the Lamps picture; they are not in the
+final picture yet (`gpu/vk/vk_rt_emitters.cpp`, the rules with no Vulkan in `rt_emitters_policy.h`, `tests/test_rt_emitters.py`).
 
-- **Which draws.** A lit draw whose fragment stage is the family exactly as `emission_note` tells it (constant buffer 5 used at 65536
-  bytes or more, a texture index and a colour row in range, an intensity and a power above 0, a colour, the mask texture bound at
-  `c2 + 0x20 + 8k`, or `0x68` for k 6) and whose material has its slot (`material_note`, after `emission_note`; with `RX_VK_RT_EMISSION=0`
-  there is no emission record, so no light) records the glow by its geometry's hash. Anything else is counted by reason.
-- **Where it is.** Where the scene places that geometry: the hook in the top level's `place` gives each instance's matrix (3 x 4, row
-  major, the one its rays see), so one geometry drawn at several places is several lights and a lantern the scene keeps out of the camera's
-  view keeps its light. A lit draw's own constant blocks are not read for it: which binding is a draw's object block depends on its vertex
-  program, and the height field's patches and other families fill the same bindings with other numbers (the first runs put lights at
-  `0 111 -20`). Skinned draws and terrain patches are not placed. Draws the scene leaves out (instanced, mesh-shader, indirect...)
-  have no instance and so no light; the family's ones are counted by the scene's reason in the status line (`left out by the scene`) and
-  the first few told, so that a run settles whether the lanterns are among them.
-- **Its strength** is the game's own glow formula in the units of the game's lamp colours. The glow is `E = I * M * G * C`,
-  `G = falloff * P / r^2` (`I` the intensity, `P` the power, `r` the radius, `M` the mask texture's value): at the glass
-  `I * P * C / r^2 * M`, falling as `r^2 / d^2` beyond `r`, which is the sphere type's own inverse-square with a radius. A lamp record's
-  colour is an irradiance (the lit programs multiply it with the albedo and `N.L / pi`), the glow a radiance added to the output as it is,
-  and a sphere of radius `R` that shows the radiance `L` lights a surface at `d > R` with `pi * L * R^2 / d^2`. With `J = pi * gain *
-  I * P * C * s^2` (`s` the object's scale: the mean of the matrix's column lengths) the light is a **sphere of radius `R = max(r * s,
-  5 cm, sqrt(max(J) / colour_max))` and colour `J / R^2`**, before the mask. The far field `J / d^2` is the game's glow in world units; the
-  floor and the cap only bound the surface, so that a glow of radius 0.01 is a sphere of 18 cm and colour 100, not a point of colour 3142
-  (`colour_max` is `RX_VK_RT_EMITTER_MAX`, 100: the game's brightest lamp seen is 55).
-- **The mask.** `M` is the mask texture's mean, which only the GPU has: #727's emission job writes it, times its own scale `s727`, into the
-  materials' second block (record `4096 + slot`). The record the passes read carries the slot (`quad.x`) and, per channel, `colour /
-  s727` (`direction`), and a pass that binds that buffer (`RT_LIGHTS_MATERIALS_BINDING` in `rt_lights.glsl`; the Lamps picture does) takes
-  `rt_light_colour(l)`: the record times the factor, 0 where it is not written or the mask is dark. So a material whose mask is dark gives
-  no light. A pass without the buffer sees the colour before the mask, an upper bound.
-- **Its range** is the one number the game does not give (the glow has no range): where the sphere's unwindowed irradiance
-  `colour * R^2 / d^2` has fallen to `RX_VK_RT_EMITTER_CUTOFF` (0.02 of a unit lamp) but no further than `RX_VK_RT_EMITTER_RANGE`
-  (30 m) and no less than two radii. The game's window `clamp(1 - (d / range)^4)^2` then ends the light there (0.88 at half the range).
-  Neither number is the game's: they are choices, to be set by looking.
-- **The list.** The same lantern placed twice in a frame (a cascade's draw too) is one light (places within 5 cm are one, the stronger
-  values stand). Each light has the values of its glow's last lit draw (the lanterns flicker); a light not placed for
-  `RX_VK_RT_EMITTER_KEEP` frames (300) is dropped (an area change), a glow not drawn for 3600 frames forgotten (the family's draws come
-  in bursts); at most 256 lights are held (a light beyond that is counted and refused).
-- **Into the passes' lights.** `rt::lights(cmd)` gives the game's lamps first and then the lantern lights as sphere records marked as
-  ours (`RtLight.origin`, `RT_LIGHT_ORIGIN_EMITTER` in `rt_lights.glsl`), so a consumer can tell them apart; the list is 64 records
-  at most, and when the game's lamps would fill it the lantern lights keep at least 16 slots. The lights chosen are the ones nearest to
-  the camera's reach (how far the eye is outside a light's range, then the distance); the buffer is sent again whenever its bytes
-  change (the flicker, the camera's motion). The game's lamp shadows inside its lit programs read the game's own list in the game's own
-  buffer and do not know the lantern lights.
-- **Switches.** `RX_VK_RT_EMITTERS=<0|1>` (on by default when `RX_VK_RT_LIGHTS` is on, and never without it), `RX_VK_RT_EMITTER_GAIN`
-  (1: a scale of the colour), `RX_VK_RT_EMITTER_CUTOFF`, `RX_VK_RT_EMITTER_RANGE`, `RX_VK_RT_EMITTER_KEEP`, `RX_VK_RT_EMITTER_MAX`,
-  `RX_VK_RT_SHOW_LAMPS=<all|game|emitters>` (the Lamps picture), and `RX_VK_RT_EMITTERS_LOG=<n>` (off: the first n family draws, left-out
-  family draws and placed instances told in full, with the first 24 words of every constant buffer of the vertex stage and of each
-  binding `ubo[0][0..15]`, as floats: `vk: rt emitters: family draw: program ... cbuf ... words 0-23: ...`).
-- **The log.** The first 20 glows are told (`vk: rt emitters: glow of geometry <hash>, material slot <n>: c5 ...`) and the first twelve
-  placed instances (`vk: rt emitters: instance of geometry <hash> placed at <x y z> (matrix ...): light colour ... before the mask`);
-  then every 600 frames one line: `vk: rt emitters: frame <f>: <n> lit draws of the family (<n> taken as glows, <n> geometries known), <n>
-  instances placed (<n> new lights, <n> merged), refused: <reason> <n> ...; left out by the scene: <reason> <n> ...; <n> lights held (cap
-  256, <n> aged out); brightest (before the mask) colour <r g b> at <x y z> radius <r> range <m> slot <n>`.
+**The bulb** (read from the program cache's SPIR-V, `work/rt/research/emitters-notebook.md` has the readings and the numbers). The lanterns' bulb is a
+small ball (80 triangles, radius 5 cm) drawn by an unlit program (program `38cdd9d8563b16eb` in the census; a sibling, `59ec5d3f2d533912`, by day).
+Its fragment stage stores the four words `c3[12..15]` of the draw's constant block 3 as colour and alpha and nothing else (no texture, no storage
+block, no varying); the blend is source alpha / one minus source alpha into the scene's `B10G11R11` colour, so the player sees `rgb * alpha` over the
+scene, in a target that holds more than 1. Its vertex stage places the ball with the object block's matrix `c4[0..11]` alone and does **not** add
+the block's words 16 to 18, the origin the lit programs' vertex stages add (the census' `pos` for it did, and was wrong where those words held other
+numbers: the places 100 m and 101 m off, the z of 2539). The colour is the game's own strength of that lantern at this time of day: 6.7 at the Market's
+gate by night, 0.16 by day (the same lanterns are drawn by day, 52 of them), its hue 1 : 0.477 : 0.153 like the game's lantern lamps (the Market's
+wall lanterns have spot lamps of 16.5 with that hue; the bulbs next to them show 13.8 to 27), and it is the same value every frame, not a flicker.
 
-Not determined: the cutoff, the longest range and `colour_max` above (choices), and whether the lanterns at a given place are drawn by a
-path the scene takes at all (the log tells).
+- **Which draws.** A draw into the scene's colour and depth (`B10G11R11` and `D32F`, as the scene's own draws) that is blended, whose fragment program
+  the emission analysis (`rt_emit_spirv.h`) finds unlit with a colour of draw words alone (no texture, vertex or pixel term: `exact`) and whose blend
+  we know (source one: weight 1; source alpha with one or one minus source alpha: weight alpha); an indexed triangle list of at most 512 triangles
+  with a position stream whose bounds have a radius of at most 0.5 m. The rule names no program. The prefilter (no textures, no storage blocks,
+  no constant block 5 or 6) leaves a handful of programs, each read once.
+- **Where it is.** The centre of the ball's vertices through the object block's matrix with no origin added; a place more than 500 m from the camera
+  is no place. The first 20 new lights tell the block's words 16 to 18 too, so that a run settles the origin.
+- **Its strength**, in the game's lamp units: **colour `C = gain * rgb * weight`** (a lamp record's colour is an irradiance, and the game's own lantern
+  lamps have the size the bulbs show, with no factor: a factor of pi, which radiance to irradiance would give, makes them 3 times the game's),
+  a **sphere of radius `R = 15 cm`** (`RX_VK_RT_BULB_RADIUS`; the game's gate lamps are 10 cm), larger where `C` would pass `colour_max` (100: the game's
+  brightest lamp seen is 60): `R = 0.15 * sqrt(Cmax / 100)` and the colour scaled to 100, which keeps the far field `C R^2`. A bulb under 0.05 is a
+  lantern that is out (Kakariko's far ones at 0.04) and gives no light. The chosen numbers, none the game's: the gain (`RX_VK_RT_EMITTER_GAIN`, 1),
+  the radius, `colour_max` (`RX_VK_RT_EMITTER_MAX`), and the **range**: the distance where the sphere's irradiance `C R^2 / d^2` has fallen to
+  `RX_VK_RT_EMITTER_CUTOFF` (0.02), at most `RX_VK_RT_EMITTER_RANGE` (30 m), at least two radii. A bulb of 13.8 reaches 3.9 m, one of 100 reaches 28 m.
+- **One light a lantern.** Lights are by place (within 5 cm one), the latest values stand (the stronger of two draws of a frame). A bulb with a game
+  lamp of its own within 0.6 m (the spot or sphere lamps of the Market's wall lanterns and the gate's) is left out of the passes' list, and counted,
+  so that a lantern is lit once. The glow family of the earlier attempt (a lit material's `c5` glow parameters) is gone: it does not occur at all in
+  Kakariko at night, the Market and the Temple of Time (census: no `pixel:...point` family there), and elsewhere it found nothing the bulbs miss.
+- **How long.** A light is held for the area: the draws only come while a lantern is in view, and one behind the camera still lights the street. It
+  goes when the scene's camera jumps more than 30 m between two frames, when 120 frames pass with no scene (a loading screen), or, with
+  `RX_VK_RT_EMITTER_KEEP=<n>`, when it has not been drawn for n frames. 256 lights at most (the rest are counted and refused). Needs
+  `RX_VK_RT_REMEMBER` (on by default), whose block carries the camera hook.
+- **Into the passes' lights.** `rt::lights(cmd)` gives the game's lamps first and then ours as sphere records marked as ours (`RtLight.origin`,
+  `RT_LIGHT_ORIGIN_EMITTER` in `rt_lights.glsl`); the list is 64 records at most, and when the game's lamps would fill it ours keep at least 16 slots. Ours
+  are the ones nearest to the camera's reach (how far the eye is outside a light's range, then the distance); the buffer is sent again when its bytes
+  change. The game's lamp shadows inside its lit programs read the game's own list in the game's own buffer and do not know ours. In the Lamps picture
+  each has its ray, which stops short of the light by its radius plus 0.1 m (it sits inside its housing; the game's lamps keep the lamp shadows' 0.15 m).
+- **Switches.** `RX_VK_RT_EMITTERS=<0|1>` (on by default when `RX_VK_RT_LIGHTS` is on, and never without it), `RX_VK_RT_EMITTER_GAIN`,
+  `RX_VK_RT_EMITTER_CUTOFF`, `RX_VK_RT_EMITTER_RANGE`, `RX_VK_RT_EMITTER_KEEP`, `RX_VK_RT_EMITTER_MAX`, `RX_VK_RT_BULB_RADIUS`, and
+  `RX_VK_RT_SHOW_LAMPS=<all|game|emitters>` (the Lamps picture: both, the game's lamps alone, or ours alone).
+- **The log.** The first 20 new lights are told (`vk: rt emitters: new light <n> (a bulb of program <key>) at <x y z>: drawn colour ... alpha ... (blend src
+  <n> dst <n>), light colour ..., radius ... m, range ... m; the block's words 16-18 (not added) ...`), a change of area (`another area ...: <n> lights let
+  go`), and every 600 frames one line: `vk: rt emitters: frame <f>: <n> unlit draws looked at; bulb draws by program: <key> x<n> ...; <n> new lights, <n>
+  merged; not made: <reason> <n> ...; <n> lights held (cap 256; ...), <n> of them have a game lamp; brightest colour ... at ... radius ... range ...`.
+
+Not determined: the choices above; whether the bulb's colour is the strength a lamp at that lantern would have (the log's `has a game lamp` count and the
+Lamps picture next to the game's lamps tell); the windows' lights (below).
 
 ## Census
 
@@ -870,10 +862,9 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_ALPHA_MESH_LEVEL=<3..5>`, `RX_VK_RT_ALPHA_SKINNED=0`, `RX_VK_RT_ALPHA_CENSUS=1` | the mesh cards' bits' level (5), skinned cut-outs left whole (default: they have bits), and every 600 frames a census of the top level's instances by class and by why an instance has no bits: [Cut-outs without micromaps](#cut-outs-without-micromaps) |
 | `RX_VK_RT_LIGHTS=1` | reads the game's list of local lights each frame, on its own (no other part is needed; nothing uses it yet): [Local lights](#local-lights) |
 | `RX_VK_RT_LIGHTS_LOG=<n>` | every n-th frame with a list, a `vk: rt: lights:` line: the count and the first four lamps |
-| `RX_VK_RT_EMITTERS=<0\|1>` | lantern lights (made from the lanterns' glow) join the lamp list of `rt::lights()`; on by default when `RX_VK_RT_LIGHTS` is on: [Lantern lights](#lantern-lights) |
-| `RX_VK_RT_EMITTER_GAIN=<x>`, `RX_VK_RT_EMITTER_CUTOFF=<x>`, `RX_VK_RT_EMITTER_RANGE=<m>`, `RX_VK_RT_EMITTER_KEEP=<n>`, `RX_VK_RT_EMITTER_MAX=<x>` | the lantern lights' colour scale (1), the irradiance where their range ends (0.02), their longest range (30 m), the frames a light not placed is kept (300), their colour at the surface before the mask (100) |
-| `RX_VK_RT_EMITTERS_LOG=<n>` | the first n family draws, left-out family draws and placed lantern instances told in full with the words of their candidate blocks (off by default) |
-| `RX_VK_RT_SHOW_LAMPS=<all\|game\|emitters>` | the Lamps picture shows the game's lamps and the lantern lights (`all`, the default), the game's alone, or the lantern lights alone |
+| `RX_VK_RT_EMITTERS=<0\|1>` | our emitter lights (the lanterns' bulbs) join the lamp list of `rt::lights()`; on by default when `RX_VK_RT_LIGHTS` is on: [Emitter lights](#emitter-lights) |
+| `RX_VK_RT_EMITTER_GAIN=<x>`, `RX_VK_RT_EMITTER_CUTOFF=<x>`, `RX_VK_RT_EMITTER_RANGE=<m>`, `RX_VK_RT_EMITTER_KEEP=<n>`, `RX_VK_RT_EMITTER_MAX=<x>`, `RX_VK_RT_BULB_RADIUS=<m>` | the colour scale (1), the irradiance where a light's range ends (0.02), the longest range (30 m), the frames after which an undrawn light goes (0: held for the area), the colour a light has at its surface (100), a bulb light's radius (0.15 m) |
+| `RX_VK_RT_SHOW_LAMPS=<all\|game\|emitters>` | the Lamps picture shows the game's lamps and ours (`all`, the default), the game's alone, or ours alone |
 | `RX_VK_RT_CENSUS=<n>` | every n-th frame, a line for each distinct program the scene takes (vertex attributes, textures, the colour and alpha picks) and totals by class: [Census](#census) |
 | `RX_VK_RT_EMIT_CENSUS=<n>` | every n-th frame, a `vk: rt emit:` line (key=value words) for each distinct draw whose fragment program emits light of its own, and a summary: [Emission census](#emission-census) |
 | `RX_VK_RT_HIT=1` | the scene's instances get a record that says where a hit's texture coordinate and colour texture are, and the game's textures a bindless table; the views `RX_VK_RT_DEBUG=hitc` (primary rays shaded with each hit's colour texture, level 0, no light) and `hitu` (the coordinate as red and green) show them; `hitc` draws a lit program's whole base colour where the [recipe](#the-recipe-at-a-hit) is understood, and `hita` shows which instances have one. Nothing else changes. Off by default: [Textured hits](#textured-hits) |

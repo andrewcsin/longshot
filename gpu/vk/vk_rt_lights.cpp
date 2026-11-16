@@ -60,6 +60,8 @@ void log_lamps(const State& S, uint64_t frame) {
         const rt_lights::Lamp& l = S.lamps[i];
         at += std::snprintf(line + at, sizeof line - static_cast<size_t>(at), "%s %s (%u) at %.2f %.2f %.2f range %.2f colour %.2f %.2f %.2f", i ? ";" : " :",
                             rt_lights::type_name(l.type), l.type, l.place[0], l.place[1], l.place[2], l.range, l.colour[0], l.colour[1], l.colour[2]);
+        if ((l.type == rt_lights::kTypePoint || l.type == rt_lights::kTypeSpot) && at > 0 && static_cast<size_t>(at) < sizeof line)   // (the denominator: what a bulb's strength is compared with)
+            at += std::snprintf(line + at, sizeof line - static_cast<size_t>(at), " denominator %.3g %.3g %.3g", l.quad[0], l.quad[1], l.quad[2]);
         if (l.type == rt_lights::kTypeSpot && at > 0 && static_cast<size_t>(at) < sizeof line)
             at += std::snprintf(line + at, sizeof line - static_cast<size_t>(at), " cone %.3f %.3f exp %.2f", l.cone[0], l.cone[1], l.exponent);
         else if (l.type == rt_lights::kTypeSphere && at > 0 && static_cast<size_t>(at) < sizeof line)
@@ -137,7 +139,7 @@ Lights lights(VkCommandBuffer cmd) {
         game_n = plan.game;
         const View& v = view();
         const float eye[3] = {v.valid ? v.eye[0] : 0.0f, v.valid ? v.eye[1] : 0.0f, v.valid ? v.eye[2] : 0.0f};
-        emitters::pick(eye, plan.emitters, S.picked);
+        emitters::pick(eye, plan.emitters, S.lamps, S.picked);
     }
     for (uint32_t i = 0; i < game_n; i++) records.push_back(rt_lights::gpu_light(S.lamps[i]));
     records.insert(records.end(), S.picked.begin(), S.picked.end());

@@ -96,16 +96,47 @@ void analyse(Program_& pg, const std::vector<uint32_t>& code) {
     pg.ms = static_cast<double>(prof_now() - t0) / 1.0e6;
 }
 
-/// The draw's bounds: the object block's matrix (3 x 4, row by row, and at 0x40 the origin the vertex stage adds after it) applied to the
+void place(const Bounds& b, const float p[3], float out[3]) {
+    for (int r = 0; r < 3; r++) out[r] = b.m[4 * r] * p[0] + b.m[4 * r + 1] * p[1] + b.m[4 * r + 2] * p[2] + b.m[4 * r + 3];
+}
+float scale_of(const Bounds& b) {
+    float s = 0;
+    for (int r = 0; r < 3; r++) s = std::max(s, std::sqrt(b.m[4 * r] * b.m[4 * r] + b.m[4 * r + 1] * b.m[4 * r + 1] + b.m[4 * r + 2] * b.m[4 * r + 2]));
+    return s;
+}
+
+/// E folded with the draw's words: a word the program's block has no bytes for is missing (taken as 0, and counted)
+re::Folded fold_for(const NvnState& s, const Stage& fs, const re::Emission& e) {
+    const re::WordReader words = [&](uint32_t block, uint32_t word, uint32_t* bits) {
+        if (block >= fs.info.constant_buffer_used_sizes.size() || !(fs.info.constant_buffer_mask & (1u << block)) || (word + 1) * 4 > fs.info.constant_buffer_used_sizes[block])
+            return false;
+        *bits = stage_cbuf_word(s, fs, block, word * 4);
+        return true;
+    };
+    return re::fold(e, words);
+}
+
+std::string gate_text(const re::Emission& e) {
+    std::string g;
+    for (size_t i = 0; i < e.kills.size() && i < 3; i++) g += (i ? "+" : "") + std::to_string(e.kills[i].block) + ":" + std::to_string(e.kills[i].word);
+    return g.empty() ? "-" : g;
+}
+
+void roll(State& S, uint64_t frame) {
+    if (S.report.open && S.report.frame != frame) {
+        logf("%s", rt_emit::format_summary(S.report, kVerdicts).c_str());
+        S.report.open = false;
+        S.open_frame = 0;
+    }
+}
+
+}  // namespace
+
+/// The draw's bounds: the object block's matrix (3 x 4, row by row, and at 0x40 the origin the lit programs' vertex stages add after it; `add_origin`
+/// says whether it is added: the lit programs do, the bulbs' own does not) applied to the
 /// sphere around the position stream's vertices that the index range names (up to kSamples of them, evenly). false: not an indexed draw of
 /// triangles with a position attribute in RGB32F or RGBA16F, or the block is not there
-struct Bounds {
-    bool ok = false;
-    float centre[3] = {0, 0, 0}, radius = 0, m[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-    uint64_t key = 0;
-};
-
-Bounds bounds_of(const NvnState& s, const DrawArgs& d) {
+Bounds bounds_of(const NvnState& s, const DrawArgs& d, bool add_origin) {
     Bounds b;
     if (d.mesh || !d.indexed || d.count < 3 || (d.itype != 1 && d.itype != 2) || s.nvattr < 1 || !d.ibuf) return b;
     const nvn_va_st a = *reinterpret_cast<const nvn_va_st*>(&s.vattr[0]);
@@ -147,47 +178,40 @@ Bounds bounds_of(const NvnState& s, const DrawArgs& d) {
     for (const float f : block)
         if (!std::isfinite(f)) return b;
     std::memcpy(b.m, block, sizeof b.m);
-    b.m[3] += block[16], b.m[7] += block[17], b.m[11] += block[18];
+    std::memcpy(b.origin, block + 16, sizeof b.origin);
+    if (add_origin) b.m[3] += block[16], b.m[7] += block[17], b.m[11] += block[18];
     b.key = rt_emit::mix_key(vbuf, count, static_cast<uint32_t>(d.base_vertex));
     b.ok = true;
     return b;
 }
 
-void place(const Bounds& b, const float p[3], float out[3]) {
-    for (int r = 0; r < 3; r++) out[r] = b.m[4 * r] * p[0] + b.m[4 * r + 1] * p[1] + b.m[4 * r + 2] * p[2] + b.m[4 * r + 3];
-}
-float scale_of(const Bounds& b) {
-    float s = 0;
-    for (int r = 0; r < 3; r++) s = std::max(s, std::sqrt(b.m[4 * r] * b.m[4 * r] + b.m[4 * r + 1] * b.m[4 * r + 1] + b.m[4 * r + 2] * b.m[4 * r + 2]));
-    return s;
-}
-
-/// E folded with the draw's words: a word the program's block has no bytes for is missing (taken as 0, and counted)
-re::Folded fold_for(const NvnState& s, const Stage& fs, const re::Emission& e) {
-    const re::WordReader words = [&](uint32_t block, uint32_t word, uint32_t* bits) {
-        if (block >= fs.info.constant_buffer_used_sizes.size() || !(fs.info.constant_buffer_mask & (1u << block)) || (word + 1) * 4 > fs.info.constant_buffer_used_sizes[block])
-            return false;
-        *bits = stage_cbuf_word(s, fs, block, word * 4);
-        return true;
-    };
-    return re::fold(e, words);
-}
-
-std::string gate_text(const re::Emission& e) {
-    std::string g;
-    for (size_t i = 0; i < e.kills.size() && i < 3; i++) g += (i ? "+" : "") + std::to_string(e.kills[i].block) + ":" + std::to_string(e.kills[i].word);
-    return g.empty() ? "-" : g;
-}
-
-void roll(State& S, uint64_t frame) {
-    if (S.report.open && S.report.frame != frame) {
-        logf("%s", rt_emit::format_summary(S.report, kVerdicts).c_str());
-        S.report.open = false;
-        S.open_frame = 0;
+bool unlit_of(const NvnState& s, const Program& p, Unlit& out) {
+    const Stage* fs = fragment_of(p);
+    // (a cheap test first: the programs of the lanterns' bulbs read no texture and no storage block, and none of the lit programs' blocks)
+    if (!fs || !fs->info.texture_descriptors.empty() || !fs->info.storage_buffers_descriptors.empty() || fs->info.constant_buffer_used_sizes[5] ||
+        fs->info.constant_buffer_used_sizes[6])
+        return false;
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    auto it = S.programs.find(p.key);
+    if (it == S.programs.end()) {
+        if (S.programs.size() >= kProgramsMax) return false;
+        auto pg = std::make_unique<Program_>();
+        std::vector<uint32_t> code;
+        if (read_code(*fs, code)) analyse(*pg, code);
+        it = S.programs.emplace(p.key, std::move(pg)).first;
     }
+    const Program_& pg = *it->second;
+    if (!pg.read || pg.e.verdict != re::Verdict::kUnlit || pg.e.dep != re::Dep::kSolid) return false;
+    const re::Folded f = fold_for(s, *fs, pg.e);
+    out = {};
+    for (int c = 0; c < 3; c++) out.rgb[c] = f.v[c];
+    out.alpha = f.alpha, out.exact = f.exact, out.alpha_exact = f.alpha_exact;
+    out.src = static_cast<int>(s.blend[0].src_rgb), out.dst = static_cast<int>(s.blend[0].dst_rgb);
+    out.blended = (s.color.blend_en & 1) != 0;
+    out.shape = pg.e.shape;
+    return true;
 }
-
-}  // namespace
 
 void program(const Program& p, const std::vector<std::vector<uint32_t>>& spirv) {
     if (!on() || spirv.size() != p.stages.size()) return;
@@ -231,7 +255,7 @@ void draw(const NvnState& s, const Program& p, const DrawArgs& d, const DrawTarg
     const float top = std::max({f.v[0], f.v[1], f.v[2]});
     const bool blended = (s.color.blend_en & 1) != 0, hdr = top > 1.0f;
     if (emits ? !(top > 1.0e-4f) : !(blended || hdr)) return;
-    const Bounds b = bounds_of(s, d);
+    const Bounds b = bounds_of(s, d, true);
     uint64_t key = rt_emit::mix_key(p.key, b.ok ? b.key : 0, 0);
     rt_emit::Line l;
     l.frame = frame, l.prog = p.key, l.shape = pg.e.shape, l.kind = emits ? "lit" : "unlit", l.family = pg.e.family, l.dep = re::dep_text(pg.e.dep);

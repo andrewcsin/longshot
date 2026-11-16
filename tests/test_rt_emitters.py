@@ -1,10 +1,10 @@
-"""The lantern lights (gpu/vk/vk_rt_emitters.cpp, gpu/vk/rt_emitters_policy.h): the rules built as C++ and run on invented numbers
-(tests/test_rt_emitters.cpp: the family and its refusals, the light's place, colour, radius and range worked by hand, the list's dedupe, cap and
-ageing, the pick, the share of the passes' list), and, read from the sources, that the family is told as vk_rt_scene.cpp's emission_note tells it,
-that the object's matrix is read as the scene's instances take it, that the hook in #727's file is two lines (an include and one call behind the
-switch), that the lights join rt::lights() as marked sphere records and the game's lamp path (vk_rt_lamps.cpp, rt_lamp_visibility.frag) knows
-nothing of them, that the Lamps picture's shader has the policy's filter and stop, and that the switches and the log line are documented. No
-game, GPU or Vulkan.
+"""The emitter lights (gpu/vk/vk_rt_emitters.cpp, gpu/vk/rt_emitters_policy.h): the rules built as C++ and run on numbers read from the census logs
+(tests/test_rt_emitters.cpp: which unlit draws are bulbs and why others are not, the blend's weight, the light's colour, radius and range worked by hand,
+a game lamp near a bulb, the list's dedupe, cap, ageing and the area's end, the pick, the share of the passes' list), and, read from the sources, that a
+bulb's place is its own vertices through the object block's matrix with no origin added (the lit programs' vertex stages add words 16 to 18, the bulb's
+does not), that the census still adds it, that the hooks in #727's file are an include and two lines behind the switch, that the lights join rt::lights()
+as marked sphere records and the game's lamp path (vk_rt_lamps.cpp, rt_lamp_visibility.frag) knows nothing of them, that the Lamps picture's shader has the
+policy's filter and stop, and that the switches and the log lines are documented. No game, GPU or Vulkan.
 
 python -I -B tests/test_rt_emitters.py [--cxx g++]
 """
@@ -54,6 +54,7 @@ def main():
     policy = (VK / "rt_emitters_policy.h").read_text(encoding="utf-8")
     part = (VK / "vk_rt_emitters.cpp").read_text(encoding="utf-8")
     header = (VK / "vk_rt_emitters.h").read_text(encoding="utf-8")
+    census = (VK / "vk_rt_emit.cpp").read_text(encoding="utf-8")
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
     lights = (VK / "vk_rt_lights.cpp").read_text(encoding="utf-8")
     shaders = VK / "shaders"
@@ -62,48 +63,39 @@ def main():
     show = (VK / "vk_rt_show.cpp").read_text(encoding="utf-8")
     show_policy = (VK / "rt_show_policy.h").read_text(encoding="utf-8")
 
-    # 2. the family is emission_note's: the same words of constant buffer 5, the same ranges, the same size and the same mask texture
-    emission = function(scene, "void emission_note(")
-    need("constant_buffer_used_sizes[5] < 65536" in emission and "const uint32_t used = fs.info.constant_buffer_used_sizes[5];" in part and
-         "if (c5_used < 65536) return kNotFamily;" in policy, "emitters: the family is not told by constant buffer 5's used size of 65536 as emission_note tells it")
-    need("const float kf = w(79), jf = w(78), intensity = w(106), radius = std::clamp(w(72), 0.01f, 1.0f), power = w(75);" in emission and
-         "const float kf = word(79), jf = word(78), intensity = word(106), power = word(75);" in policy and "std::clamp(word(72), kRadiusMin, kRadiusMax)" in policy and
-         "kRadiusMin = 0.01f, kRadiusMax = 1.0f" in policy, "emitters: the glow's words are not emission_note's (79, 78, 106, 75, 72 clamped to 0.01 to 1)")
-    need("kf >= 0 && kf < 7 && jf >= 0 && jf < 64 && intensity > 0 && power > 0" in emission and "kf >= 0 && kf < 7 && jf >= 0 && jf < 64 && intensity > 0 && power > 0" in policy,
-         "emitters: the glow's ranges are not emission_note's")
-    need("g.colour[i] = word(4 * g.j + 32 + i), g.point[i] = word(56 + i);" in policy and "const float c[3] = {w(4 * j + 32), w(4 * j + 33), w(4 * j + 34)};" in emission and
-         "const float point[3] = {w(56), w(57), w(58)};" in emission, "emitters: the colour table's row and the point are not emission_note's")
-    need("td.cbuf_index == 2 && td.cbuf_offset == (k < 6 ? 0x20 + 8 * k : 0x68) && td.type == Shader::TextureType::Color2D" in emission and
-         "td.cbuf_index == 2 && td.cbuf_offset == rt_emitters::mask_offset(k) && td.type == Shader::TextureType::Color2D" in part and
-         "return k < 6 ? 0x20 + 8 * k : 0x68;" in policy, "emitters: the mask texture is not emission_note's (c2 + 0x20 + 8k, 0x68 for 6, Color2D)")
-    need("stage_cbuf_word(s, fs, 5, i * 4)" in part and "stage_cbuf_word(s, fs, 5, i * 4)" in emission, "emitters: c5 words are read as emission_note reads them")
+    # 2. the bulb: blended draws only, a program with nothing but draw words in its colour, the matrix of the object block without its origin
+    draw = function(part, "void draw(")
+    need("if (!(s.color.blend_en & 1)) return;" in draw and "emit::unlit_of(s, p, u)" in draw and "emit::bounds_of(s, d, false)" in draw and
+         "bounds_of(s, d, true)" in census, "emitters: a bulb's place is the bounds through the object block's matrix with no origin added (the census adds it)")
+    need("Bounds bounds_of(const NvnState& s, const DrawArgs& d, bool add_origin)" in census and "if (add_origin) b.m[3] += block[16], b.m[7] += block[17], b.m[11] += block[18];" in census and
+         "const nvn_p_bind_buf& object = s.ubo[0][1];" in census, "census: the object block is ubo[0][1], its words 16 to 18 added only when asked")
+    unlit = function(census, "bool unlit_of(")
+    need("pg.e.verdict != re::Verdict::kUnlit || pg.e.dep != re::Dep::kSolid" in unlit and "fs->info.texture_descriptors.empty()" in unlit and
+         "constant_buffer_used_sizes[5]" in unlit and "out.alpha = f.alpha" in unlit and "s.blend[0].src_rgb" in unlit, "emitters: the program test or what it reads of the draw changed")
+    need("alpha" in function(function(census, "bool unlit_of("), "bool unlit_of("), "census: the alpha is read")
+    need("if (e.alpha != kNone)" in (VK / "rt_emit_eval.h").read_text(encoding="utf-8") and "out.alpha = simplify.go(alpha_raw)" in (VK / "rt_emit_spirv.h").read_text(encoding="utf-8"),
+         "the analysis does not keep the output's alpha")
+    need("kBlendOne = 0x2, kBlendSrcAlpha = 0x5, kBlendOneMinusSrcAlpha = 0x6" in policy, "emitters: the blend factors are NVN's (gpu/render/nvn_api.h)")
+    nvn = (ROOT / "gpu" / "render" / "nvn_api.h").read_text(encoding="utf-8")
+    need("NVN_BLEND_FUNC_ONE = 0x2" in nvn and "NVN_BLEND_FUNC_SRC_ALPHA = 0x5" in nvn and "NVN_BLEND_FUNC_ONE_MINUS_SRC_ALPHA = 0x6" in nvn, "nvn_api.h's blend factors are not the policy's")
+    need("inline bool wanted() { return tuning().on; }" in header, "emitters: wanted() is not one load of the switch")
+    need("tuning_from(lights_on()," in part and "static const rt_emitters::Tuning t" in part, "emitters: the switches are not read once, with the lamp list's")
+    for name in ("RX_VK_RT_EMITTERS", "RX_VK_RT_EMITTER_GAIN", "RX_VK_RT_EMITTER_CUTOFF", "RX_VK_RT_EMITTER_RANGE", "RX_VK_RT_EMITTER_KEEP", "RX_VK_RT_EMITTER_MAX", "RX_VK_RT_BULB_RADIUS"):
+        need('getenv("%s")' % name in part, "emitters: " + name + " is not read")
 
-    # 3. the place is the scene's instance: no block of a draw is read for it (the height field's patches and other families fill the same bindings with
-    # other numbers: the first runs put lights at 0 111 -20), the matrix is the one the top level's instance gets, in the scene's own place lambda
-    need("ub_read" in part and "ub_read" in function(part, "void dump(") and part.count("ub_read") == 1, "emitters: a block is read outside the log's dump")
-    start = scene.index("const auto place = [&](const Note& n, const float* m, uint64_t reference,")
-    placing = scene[start:scene.index("S.st_masks[", start)]   # (the lambda's default argument has braces of its own)
-    need("std::memcpy(in.transform.matrix, m, 48);" in placing and
-         "if (emitters::wanted() && !n.terrain && !n.skinned) emitters::place(GeoHash{}(n.g), m);" in placing and
-         placing.index("std::memcpy(in.transform.matrix, m, 48);") < placing.index("emitters::place("),
-         "scene: the light's place is not the matrix of the instance the top level gets, for a static draw")
-    need("rt_emitters::make(k.glow, m, tuning(), k.slot, k.last_scale, e)" in function(part, "void place("), "emitters: place() does not make the light from the instance's matrix")
+    # 3. the hooks in the scene's file: an include and two lines behind the switch (the draw, the camera)
+    need(len(re.findall(r"(?<![\w])emitters::", scene)) == 4 and scene.count('#include "vk_rt_emitters.h"') == 1, "scene: more than the include and two hooks of the emitter lights")
+    need("    if (scene && emit::on()) emit::draw(s, p, d, at);" in scene and "    if (scene && emitters::wanted()) emitters::draw(s, p, d);" in scene and
+         scene.index("emit::draw(s, p, d, at);") < scene.index("emitters::draw(s, p, d);") < scene.index("if (!s.ds.dw && !lit) return;"),
+         "scene: the draw hook is not behind the scene's colour target test, after the census' and before the scene's own work")
+    need("        std::memcpy(S.remembered_eye, S.cam.eye, sizeof S.remembered_eye);\n        if (emitters::wanted()) emitters::camera(S.cam.eye, frame);" in scene,
+         "scene: the camera hook is not the line after the camera's last place is kept")
+    for gone in ("emitters::glow", "emitters::place", "emitters::refused"):
+        need(gone not in scene, "scene: the glow family's hook " + gone + " is back")
 
-    # 4. the hooks in the scene's file: an include and three lines behind the switch (the glow after emission_note, the placing, the draws the scene leaves)
-    need(len(re.findall(r"(?<![\w])emitters::", scene)) == 6 and scene.count('#include "vk_rt_emitters.h"') == 1, "scene: more than the include and three hooks of the lantern lights")
-    note = function(scene, "void material_note(")
-    need("    if (m.slot && fs) emission_note(S, s, *fs, m, gh, g);\n    if (emitters::wanted() && m.slot && fs) {" in note and
-         "emitters::glow(gh, s, p, *fs, m.slot, last != S.emission_last.end() ? last->second.scale : nullptr);" in note and "emitters::lit_draw" not in scene,
-         "scene: the glow's hook is not the lines after emission_note's call, with the last emission job's scale")
-    need("if (lit && why != R_TAKEN && emitters::wanted()) emitters::refused(s, p, reason_names[why], d.instances, d.count);" in function(scene, "const auto leave = [&](Reason why) {"),
-         "scene: the draws the scene leaves out are not reported to the lantern lights")
-    need("void glow(uint64_t geo, const NvnState& s, const Program& p, const Stage& fs, uint32_t slot, const float* last_scale);" in header and
-         "inline bool wanted() { return tuning().on; }" in header, "emitters: wanted() is not one load of the switch")
-    need('getenv("RX_VK_RT_EMITTERS")' in part and "static const rt_emitters::Tuning t" in part and "tuning_from(lights_on()," in part, "emitters: the switches are not read once, with the lamp list's")
-    need('getenv("RX_VK_RT_EMITTERS_LOG")' in part and "S.told_dump < log_most()" in part and "ubo[0][%u]" in part, "emitters: the block dump behind RX_VK_RT_EMITTERS_LOG")
-
-    # 5. into rt::lights(): marked sphere records, the game's lamps first, behind wanted(); no pass of the game's own lamp path knows them
-    need(len(re.findall(r"(?<![\w])emitters::", lights)) == 3 and "if (emitters::wanted()) {" in lights and "rt_emitters::plan(game_n, emitters::held())" in lights, "lights: the emitters are not added behind wanted() through the plan")
+    # 4. into rt::lights(): marked sphere records, the game's lamps first, behind wanted(); no pass of the game's own lamp path knows them
+    need(len(re.findall(r"(?<![\w])emitters::", lights)) == 3 and "if (emitters::wanted()) {" in lights and "rt_emitters::plan(game_n, emitters::held())" in lights and
+         "emitters::pick(eye, plan.emitters, S.lamps, S.picked);" in lights, "lights: the emitters are not added behind wanted() through the plan, with the game's lamps for the match")
     need("const uint32_t n = rt_lights::gpu_bytes_of(records, S.bytes);" in lights and "S.bytes != S.sent" in lights, "lights: the buffer is not sent when its bytes changed")
     need(re.search(r"vkCmdUpdateBuffer\(cmd, S\.buffer, 0, S\.bytes\.size\(\), S\.bytes\.data\(\)\);[^\n]*\n\s*full_barrier\(cmd,", lights), "lights: the upload is not followed by a full barrier")
     need("g.type = rt_lights::kTypeSphere" in policy and "g.origin = rt_lights::kOriginEmitter" in policy, "emitters: the record is not a sphere marked as ours")
@@ -111,13 +103,9 @@ def main():
          "const uint RT_LIGHT_ORIGIN_GAME = 0u;" in glsl and "const uint RT_LIGHT_ORIGIN_EMITTER = 1u;" in glsl, "the origin's values are not the shader's")
     for name in ("vk_rt_lamps.cpp", "shaders/rt_lamp_visibility.frag"):
         text = (VK / name).read_text(encoding="utf-8")
-        need("emitter" not in text, name + ": the lamp shadows' path knows nothing of the lantern lights")
-    need("l.colour = rt_light_colour(l);" in lamp_shader and "#define RT_LIGHTS_MATERIALS_BINDING 4" in lamp_shader and "w.storage_buffer(materials);" in function(show, "void draw_lamps(") and
-         "rt_light_materials[4096u + min(uint(l.quad.x + 0.5), 4095u)]" in glsl and "g.quad[0] = static_cast<float>(e.slot);" in policy,
-         "the Lamps picture does not take a lantern light's colour times its material's emission record")
-    need("emitters" not in (VK / "vk_rt_lamps.cpp").read_text(encoding="utf-8"), "the lamp shadows read the game's list in the game's buffer: no lantern lights there")
+        need("emitter" not in text, name + ": the lamp shadows' path knows nothing of our lights")
 
-    # 6. the Lamps picture: the filter and the stop are the policy's
+    # 5. the Lamps picture: the filter and the stop are the policy's
     need("static const rt_show::LampFilter which = rt_show::lamp_filter_from(getenv(\"RX_VK_RT_SHOW_LAMPS\"));" in show and
          "pc.flags = static_cast<int32_t>(rt_show::lamp_flags(rules.fairy, which));" in show, "show: RX_VK_RT_SHOW_LAMPS is not read once into the flags")
     need("const bool ours = l.origin == RT_LIGHT_ORIGIN_EMITTER;" in lamp_shader and "(uint(pc.flags) >> 1) & 3u" in lamp_shader and
@@ -126,16 +114,19 @@ def main():
          "return (fairy == 1 ? 1u : 0u) | static_cast<uint32_t>(filter) << 1;" in show_policy and
          "kShowAll = 0, kShowGame = 1, kShowEmitters = 2" in show_policy, "the lamps shader's filter is not the policy's")
     need("max(pc.stop.x, 1.0 / l.inv_radius + kEmitterMargin) : pc.stop.x;" in lamp_shader and "std::max(stop_x, radius + kEmitterShadowMargin)" in show_policy and
-         ("const float kEmitterMargin = %.1f;" % margin) in lamp_shader, "the lamps shader's stop for a lantern light is not the policy's, or the margin differs")
+         ("const float kEmitterMargin = %.1f;" % margin) in lamp_shader, "the lamps shader's stop for our light is not the policy's, or the margin differs")
     need("const uint count = min(rt_lights_head.x, 64u);" in lamp_shader, "the lamps shader's loop bound is the list's 64")
+    need("rt_light_colour" not in lamp_shader + glsl and "RT_LIGHTS_MATERIALS_BINDING" not in lamp_shader + glsl, "the glow family's mask machinery is back in the shaders")
 
-    # 7. the status line and the switches are written down
-    need('"vk: rt emitters: frame %llu:' in part and "kLogEvery = 600" in policy and "++S.frames >= rt_emitters::kLogEvery" in part, "emitters: the status line every 600 frames")
+    # 6. the status line and the switches are written down
+    need('"vk: rt emitters: frame %llu:' in part and "kLogEvery = 600" in policy and "++S.frames >= rt_emitters::kLogEvery" in part and "kLogNew = 20" in policy and
+         "S.told_new < rt_emitters::kLogNew" in part, "emitters: the status line every 600 frames and at most 20 lines of new lights")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
-    for name in ("RX_VK_RT_EMITTERS", "RX_VK_RT_EMITTER_GAIN", "RX_VK_RT_EMITTER_CUTOFF", "RX_VK_RT_EMITTER_RANGE", "RX_VK_RT_EMITTER_KEEP", "RX_VK_RT_EMITTER_MAX", "RX_VK_RT_EMITTERS_LOG", "RX_VK_RT_SHOW_LAMPS", "vk: rt emitters:"):
+    for name in ("RX_VK_RT_EMITTERS", "RX_VK_RT_EMITTER_GAIN", "RX_VK_RT_EMITTER_CUTOFF", "RX_VK_RT_EMITTER_RANGE", "RX_VK_RT_EMITTER_KEEP", "RX_VK_RT_EMITTER_MAX", "RX_VK_RT_BULB_RADIUS",
+                 "RX_VK_RT_SHOW_LAMPS", "vk: rt emitters:"):
         need("`%s" % name in docs, "docs/ray-tracing.md does not list " + name)
-    need("## Lantern lights" in docs, "docs/ray-tracing.md has no Lantern lights section")
-    print("PASS rt emitters: the rules on worked numbers, the family and the matrix as the scene's, the two hook lines, the marked records, the Lamps filter and stop, the switches documented")
+    need("## Lantern lights" in docs or "## Emitter lights" in docs, "docs/ray-tracing.md has no section on the emitter lights")
+    print("PASS rt emitters: the rules on worked numbers, the bulb's place without an origin, the two hook lines, the marked records, the Lamps filter and stop, the switches documented")
 
 
 if __name__ == "__main__":

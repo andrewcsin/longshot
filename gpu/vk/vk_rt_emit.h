@@ -22,6 +22,27 @@ inline bool on() { return every() != 0; }
 /// A draw into the scene's colour, before it is recorded. Only the sampled frames do anything
 void draw(const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at);
 
+/// A draw's bounds (the position stream's vertices the index range names, up to 384 of them, through the object block's matrix: block ubo[0][1]).
+/// `origin` is the block's words 16 to 18 as they were read, added to the matrix' place when `add_origin` is true. ok: an indexed triangle list
+/// with a position of RGB32F or RGBA16F and a block that is there
+struct Bounds {
+    bool ok = false;
+    float centre[3] = {0, 0, 0}, radius = 0, m[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}, origin[3] = {0, 0, 0};
+    uint64_t key = 0;
+};
+Bounds bounds_of(const NvnState& s, const DrawArgs& d, bool add_origin);
+
+/// What an unlit program with nothing but draw words in its colour gives a draw (rt_emit_spirv.h: verdict unlit, dependence solid): its colour
+/// folded with the draw's words, the alpha, and the blend state. false for any other program (a lit one, one with textures, storage blocks or
+/// a varying in its colour). Reads the program once, as the census does, with or without RX_VK_RT_EMIT_CENSUS
+struct Unlit {
+    float rgb[3] = {0, 0, 0}, alpha = 1.0f;
+    bool exact = false, alpha_exact = true, blended = false;
+    int src = 0, dst = 0;
+    uint64_t shape = 0;
+};
+bool unlit_of(const NvnState& s, const Program& p, Unlit& out);
+
 /// A program translated in this run (its code is in no file yet): read at once, so that a draw of it finds it
 void program(const Program& p, const std::vector<std::vector<uint32_t>>& spirv);
 

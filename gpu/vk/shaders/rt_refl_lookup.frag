@@ -50,6 +50,7 @@ layout(set = 7, binding = 0, std140, row_major) uniform ReflFrame {
     vec4 near;             // (x: metres, y: metres a metre of the pixel's distance: a top level's hit nearer than x + y * distance
                            //  fades to the game's lookup; z: the scale of a hit's emission; w: a top level's hit lit flat is no brighter
                            //  than this times the kept picture around it, 0 no bound)
+    vec4 sheen;            // (a gem's sphere map traced instead, rt_refl_sheen: x the gain, 0 none; y the map's tint; z the share)
 } rf;
 layout(set = 7, binding = 1) uniform accelerationStructureEXT rt_refl_tlas;
 layout(set = 7, binding = 2) uniform sampler2D rt_refl_color;   // (the frame before's lit picture, its levels blurrier)
@@ -70,6 +71,7 @@ vec3 rt_refl_in_dir;
 float rt_refl_in_rough;
 float rt_refl_in_metal;   // (1: the program's environment BRDF takes F0 from the material (armour, water); 0: the fixed 0.04)
 vec4 rt_refl_out;
+vec4 rt_refl_in_mean;   // (rt_refl_sheen's: the sphere map's mean)
 
 // (interleaved gradient noise: a dither that the upscaler's own accumulation evens out)
 float rt_refl_noise(vec2 p, int frame) {
@@ -389,4 +391,43 @@ void rt_refl_main() {
     rt_refl_out = vec4((own * (1.0 - w) + found.rgb * share) / s, 1.0);
 }
 
-void main() { rt_refl_main(); }
+/// A gem's mirror (the rupees' program, a5ab9e9efb5f0553): its shine is no environment lookup but a sphere map, a texture
+/// looked up where the view-space normal points, added to the lit sum as c5[106] x 30 x its colour. rt_refl_spirv.h calls
+/// this right after that lookup with its texel in rt_refl_in_sample and the texture's mean (its last level) in
+/// rt_refl_in_mean; what rt_refl_out holds after stands in for the texel. One ray, a mirror's (roughness 0), along the facet's
+/// own reflection: the facet's normal from its neighbours' places, as a cut gem's is flat. The answer is brought to the
+/// sphere map's scale: a hit of the scene's middle light (the kept picture's level times a middle albedo, rt_refl_level)
+/// comes out as the map's mean, so the gem is as bright on the whole as the map drew it; nothing hit: the game's texel.
+/// rf.sheen.x: that gain (0: the game's texel everywhere); y: how much the map's own colour tints the traced light; z: the
+/// traced answer's share against the game's texel
+void rt_refl_sheen() {
+    const vec4 texel = rt_refl_in_sample;
+    const vec2 uv = gl_FragCoord.xy * rf.size.zw;
+    const vec4 h = rf.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, gl_FragCoord.z * 2.0 - 1.0, 1.0);
+    const vec3 p = h.xyz / h.w;
+    vec3 n = cross(dFdx(p), dFdy(p));
+    const vec3 to_eye = rf.eye.xyz - p;
+    const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
+    const float mean = dot(max(rt_refl_in_mean.rgb, vec3(0.0)), luma);
+    const float level = dot(rt_refl_level(), luma) * 0.3;
+    const float s = rf.decode.x;
+    const float unit = rf.sheen.x * mean / max(level, 1e-6);   // (the scene's radiance to the map's scale)
+    const float nl = length(n);
+    if (nl > 0.0) n /= nl;
+    if (dot(n, to_eye) < 0.0) n = -n;
+    // (the reflection, z turned as the game's cube vectors are: rt_refl_main turns it back)
+    const vec3 r = reflect(-normalize(to_eye), n);
+    const bool usable = unit > 0.0 && s > 0.0 && nl > 0.0 && mean > 0.0 && level > 0.0 && rf.eye.w != 0.0 && h.w != 0.0;
+    // (the map's own colour over the traced light, its mean's hue: a green map keeps a green gem green. The texel goes in
+    // over the same scale and hue, so where nothing is hit the game's texel comes back as it was)
+    const vec3 hue = clamp(mix(vec3(1.0), rt_refl_in_mean.rgb / max(mean, 1e-6), clamp(rf.sheen.y, 0.0, 1.0)), vec3(0.1), vec3(10.0));
+    rt_refl_in_dir = r * vec3(1.0, 1.0, -1.0);
+    rt_refl_in_rough = 0.0;
+    rt_refl_in_metal = 0.0;
+    rt_refl_in_sample = vec4(usable ? texel.rgb / (unit * s * hue) : vec3(0.0), 1.0);
+    rt_refl_main();
+    const vec3 traced = rt_refl_out.rgb * s * unit;
+    rt_refl_out = usable ? vec4(mix(texel.rgb, traced * hue, clamp(rf.sheen.z, 0.0, 1.0)), texel.a) : texel;
+}
+
+void main() { rt_refl_main(); rt_refl_sheen(); }

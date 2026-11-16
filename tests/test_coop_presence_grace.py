@@ -5,6 +5,7 @@ import argparse
 import importlib.util
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -31,6 +32,8 @@ def main():
         "#define PLAYER_PTR", "#define F_PLAY_CLOCK", "#define F_LOADING", "enum {\n    C_BOOL",
         "static const uint32_t transition_flags[]", "static uint64_t entry_of(", "static void unbind(",
         "static int player_in_world(", "static volatile int title_starts;", "void hos_oot_coop_rom_open(", "static int gate("))
+    # (the gate's String64 sizes and the body adapter's have the same names in two files that this fixture compiles as one unit: the gate's get a prefix)
+    gate = re.sub(r"\bS64_(SIZE|TEXT)\b", r"GATE_S64_\1", gate)
     players = (source / "host/oot_coop_players.c").read_text()
     players = players[players.index('#define PLAYERS_BUILD "'):]
     with tempfile.TemporaryDirectory(prefix="coop-presence-grace-") as name:

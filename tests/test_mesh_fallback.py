@@ -125,6 +125,18 @@ def main():
     loop_head = epilogue[epilogue.index("ctx.OpLoopMerge(done, next"):]
     if "ctx.OpBranchConditional(more, body, done);" not in loop_head.split("\n")[1]:
         raise SystemExit("the epilogue loop's merge is not followed at once by its branch (spirv-val rejects anything between)")
+    # (the Soa layout's records, the default, the same: two loops, records then lines, not Strided's unrolled rounds)
+    lines = block(mesh, "void WriteFallbackLines(")
+    if "WriteFallbackLines(ctx, base, taken);" not in epilogue or "Strided(" in lines or \
+            "Loop(ctx, ctx.mesh_fallback_epilogue_word, LocalInvocation(ctx), taken" not in lines or \
+            "Loop(ctx, ctx.mesh_fallback_epilogue_line, ctx.u32_zero_value, ctx.Const(words), 1" not in lines:
+        raise SystemExit("the fallback's Soa records are written unrolled, not in a loop over records and one over their lines")
+    loop = block(mesh, "void Loop(")
+    if "spv::LoopControlMask::DontUnroll" not in loop or "AddLocalVariable" in loop or "AddLocalVariable" in lines or \
+            "ctx.mesh_fallback_epilogue_line = ctx.AddLocalVariable(" not in block(mesh, "void EmitMeshPrologue(EmitContext& ctx)"):
+        raise SystemExit("the Soa records' loops unroll, or their index is not declared in the entry block")
+    if "ctx.OpBranchConditional(more, block, done);" not in loop[loop.index("ctx.OpLoopMerge(done, next"):].split("\n")[1]:
+        raise SystemExit("the Soa loop's merge is not followed at once by its branch (spirv-val rejects anything between)")
     isbe = block(mesh, "Id EmitIsbeRead(")
     if "mesh_fallback_task_threads" not in isbe or "ctx.OpUMod" not in isbe:
         raise SystemExit("a fallback mesh workgroup takes its slot, not its meshlet within the task workgroup, as its index")

@@ -65,3 +65,11 @@ Record both players' exact Longshot builds, operating systems, whether you used 
 Keep `logs/longshot_log.txt` and the rotated logs from both sides: Copy and Return restart the game, so the relevant messages may be in an earlier log. Review logs before posting and remove private addresses or other personal details. Never attach room secrets, saves, `coop-keys`, game files or a whole user folder.
 
 Use [Report a problem](../reporting-and-contributing.md) for an individual bug, or post an agreed playtest result on [the playtest PR](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68). Do not include a screenshot with the room secret revealed.
+
+## Nightly feedback
+
+Check [the multiplayer PR](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68) to confirm which build to test: a Nightly label alone does not mean it includes multiplayer support. When testing an agreed Nightly, include its full version or tag and commit from **both players**, alongside the details in [Report a problem](#report-a-problem).
+
+Tell us what worked as well as what failed: making and joining the room, seeing your friend, chat, and returning to normal saves. Say whether you used temporary copies and which connection setup you used. If something worked in an earlier build, include that exact version and the steps that now give a different result; say when you have not compared them.
+
+File an individual bug through [Report a problem](../reporting-and-contributing.md), or share a session summary on [the multiplayer PR](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68). Review logs and pictures before attaching them, and keep room secrets, saves and private addresses out of your feedback.

@@ -454,6 +454,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | Ray-traced reflections | Off, On (after a restart; a GPU with ray tracing) | Off |
 | | Reflections: max roughness | Low, Medium, High, Max: how rough a surface may be and still reflect the scene (applies at once) | Medium |
 | | Ray-traced lamp shadows | Off, On (after a restart; a GPU with ray tracing): lamps, lanterns and torches cast shadows | Off |
+| | Ray-traced lantern lights | Off, On (after a restart; needs Ray-traced global illumination and a GPU with ray tracing): the lanterns' bulbs and glass and the windows' panes light the world with a traced shadow each (`RX_VK_RT` bit 32); **Ray tracing: lantern light** sets how strong | Off |
 | | Ray tracing: show | Off, On (applies at once, the same as <kbd>F8</kbd>; Off shows the game's own picture, for comparing; does nothing while the rows above are Off; not saved) | On |
 | | Ray tracing: view | For developers: Off, AO, Sun shadows, Lamps, GI, Reflections: one picture alone (AO and Sun shadows the traced term as grey, Lamps the game's lamps' direct light with their traced shadows; applies at once, <kbd>F7</kbd> steps through them; a part that is off is skipped, Lamps need `RX_VK_RT_LIGHTS=1` and Reflections `RX_VK_RT_VIEWS=1` at the start; not saved) | Off |
 | | Ray tracing: lantern light | x0.018 to x55.5 in steps of a quarter (x1 in the middle): the strength of the light of the lanterns' bulbs, glass and window panes (needs `RX_VK_RT_LIGHTS=1`; applies at once, <kbd>F5</kbd> steps down and <kbd>F6</kbd> up; not saved, every start is `RX_VK_RT_EMITTER_GAIN`'s nearest step; the default is x0.0859, chosen by eye in the Lamps view, to be validated again) | x0.0859 |
@@ -618,7 +619,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   the shade on top of its baked light, reflections of the scene where the game shows its environment map, and shadows from the lamps, lanterns and torches. Each needs
   a GPU with Vulkan ray queries and costs GPU time (about 2 to 5 ms a frame for the first four at 4K on an RTX 5090); the plants
   (grass, leaves) cast traced shadows too. `RX_VK_RT=<bits>` sets them for one
-  run (1 AO, 2 sun shadows, 4 GI, 8 reflections, 16 lamp shadows). **Ray tracing: show** or <kbd>F8</kbd> flips between the traced picture and
+  run (1 AO, 2 sun shadows, 4 GI, 8 reflections, 16 lamp shadows, 32 lantern lights, which need 4). **Ray tracing: show** or <kbd>F8</kbd> flips between the traced picture and
   the game's own while you play, to compare them by eye; it starts On every time.
 - **Upscaler Off** (`dlss=6` in `longshot_options.ini`) is for slow GPUs and for measuring: no DLSS, no FSR, and not the
   game's own network either, which otherwise runs on every frame (at the game's usual 3/4 share it scales the 3D up and

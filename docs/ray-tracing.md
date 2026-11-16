@@ -12,8 +12,8 @@ The code is in `gpu/vk`: `vk_rt.h` (the interface), `vk_rt_scene.cpp` (the accel
 
 ## Turning it on
 
-The Graphics tab has a **Ray tracing (Experimental)** section with five rows: Ray-traced ambient occlusion, Ray-traced sun shadows,
-Ray-traced global illumination, Ray-traced reflections and Ray-traced lamp shadows. Whether each is on is read once, at the
+The Graphics tab has a **Ray tracing (Experimental)** section with six rows: Ray-traced ambient occlusion, Ray-traced sun shadows,
+Ray-traced global illumination, Ray-traced reflections, Ray-traced lamp shadows and Ray-traced lantern lights (ours: [Lantern lights in the picture](#lantern-lights-in-the-picture); it needs global illumination on). Whether each is on is read once, at the
 start, so turning one on or off applies after a restart. The AO's row has quality steps in place of On: Low, Medium, High
 and Ultra, which apply at once ([The AO in the game's SSAO image](#the-ao-in-the-games-ssao-image)); the others are Off or
 On. A further row, **Reflections: max roughness** (Low, Medium, High, Max), sets how rough a surface may be and still
@@ -24,8 +24,8 @@ while the game runs, for comparing them by eye ([Showing the game's own picture]
 **Ray tracing: view** and <kbd>F7</kbd> step through each part's own picture alone ([Viewing one part](#viewing-one-part)). **Ray tracing: lantern light**
 and <kbd>F5</kbd> (down) and <kbd>F6</kbd> (up) set the strength of our lanterns' lights, [Emitter lights](#emitter-lights).
 
-`RX_VK_RT=<bits>` sets all four for one run and replaces the rows: 1 AO, 2 sun shadows, 4 GI, 8 reflections (15: all
-four; `0`: all off, whatever the rows say).
+`RX_VK_RT=<bits>` sets them for one run and replaces the rows: 1 AO, 2 sun shadows, 4 GI, 8 reflections (15: all
+four), 16 lamp shadows, 32 the lantern lights (ours; it needs bit 4: 32 alone is dropped and the log says so; 63: all); `0`: all off, whatever the rows say.
 
 The game draws its plants with mesh shaders, whose output can only be read back through the compute fallback: the
 plants are put in the structure by running that fallback for capture alone, in both mesh modes (see
@@ -64,7 +64,7 @@ and the key do nothing.
 | View | Picture | Switched while the game runs |
 |---|---|---|
 | AO, Sun shadows | the traced term alone, as grey, written over the scene's colour by a pass of our own (below) | yes; nothing is made at the start, nothing recorded unless shown |
-| Lamps | the direct light of the game's lamps on a white surface, each with its traced shadow (below) | yes; needs the lamp list read: `RX_VK_RT_LIGHTS=1` at the start |
+| Lamps | the direct light of the game's lamps on a white surface, each with its traced shadow (below) | yes; needs the lamp list read: `RX_VK_RT_LIGHTS=1` at the start (or bit 32, which reads it) |
 | GI | `gi`, the light the lit programs get, as `RX_VK_RT_GI_CTL`'s `view=gi` | yes; its pass and pictures exist whenever GI is on |
 | Reflections | `refl`, as `RX_VK_RT_REFL_CTL`'s `view=refl` | only with `RX_VK_RT_VIEWS=1` at the start |
 
@@ -638,8 +638,8 @@ the game's lamp list`).
 
 Most of a town's lanterns have no lamp in the game's list (it holds a few spot lights; the warm light around the rest at night is the game's
 ambient), and the lamp shadows and the passes that read the lamps see black there. An emitter light is a light of ours made of something the
-game draws as glowing: for the lanterns, the bulb. They join the game's lamps in `rt::lights()` and the Lamps picture; they are not in the
-final picture yet (`gpu/vk/vk_rt_emitters.cpp`, the rules with no Vulkan in `rt_emitters_policy.h`, `tests/test_rt_emitters.py`). Two kinds: the bulbs of the
+game draws as glowing: for the lanterns, the bulb. They are in the light grid and the Lamps picture, and in the final picture with the
+bit 32 ([Lantern lights in the picture](#lantern-lights-in-the-picture)) (`gpu/vk/vk_rt_emitters.cpp`, the rules with no Vulkan in `rt_emitters_policy.h`, `tests/test_rt_emitters.py`). Two kinds: the bulbs of the
 lanterns, and the panes (windows and other lit surfaces that glow by a draw word).
 
 **The bulb** (read from the program cache's SPIR-V, `work/rt/research/emitters-notebook.md` has the readings and the numbers). The lanterns' bulb is a
@@ -815,7 +815,39 @@ global list of `rt::lights(cmd)` that every pixel loops over. `rt_light_grid.h` 
   <c>), <u> cells of 8.0 m used, the most lights in one cell <x> (a cell holds 24), <v> cells overflowed and dropped <d> entries, table <t> buckets (load <l>, up to <p> probes), <i> indices, buffer
   <b> MB; <r> rebuilds since the last line, <ms> ms in all (the last <ms> ms)`.
 - **Switches.** `RX_VK_RT_GRID_CELL` (8 m), `RX_VK_RT_GRID_PER_CELL` (24), `RX_VK_RT_GRID_LIGHTS` (1024: also the most lights held), `RX_VK_RT_LIGHT_FADE` (0.5 s; 0 none).
-- **Later users.** The grid is what the direct lighting of the final picture and a sampled choice among many lights will read as well: a pixel's cell and its lights, whatever the camera does.
+- **Users.** The grid is what the direct lighting of the final picture ([Lantern lights in the picture](#lantern-lights-in-the-picture)) reads, and a sampled choice among many lights will: a pixel's cell and its lights, whatever the camera does.
+
+## Lantern lights in the picture
+
+`RX_VK_RT` bit **32** (the Graphics tab's **Ray-traced lantern lights** row, after Ray-traced lamp shadows; `RX_VK_RT=36` is GI and this) puts the lights we make ([Emitter lights](#emitter-lights): the lanterns' bulbs, glass and
+window panes, in the [light grid](#light-grid)) into the picture the player sees, as direct light with a traced shadow each. The code is `gpu/vk/vk_rt_di.cpp` (`vk_rt_di.h`), the rules without Vulkan
+`rt_di_policy.h`, the shaders `shaders/rt_di.comp` and `rt_di_up.comp` (made by `shaders/rt_di_build.sh`, four headers of ours, none of #727's touched), `tests/test_rt_di.py`.
+Until now these lights were in the Lamps picture only; the **Lamps (DI)** view stays as it is, and is how to see the lights alone.
+
+- **The way in** is global illumination's. The lit programs take `ambient = max(ambient * scale + added, 0)` and multiply that with the surface's own albedo ([The way in](#the-way-in)); `added` is
+  an image of the scene's size that `vk_rt_gi.cpp` fills (`rt_gi_upsample.comp`) and the programs sample. Our term is **added to that image**, by a pass that runs right after GI's upsample and before the first lit draw
+  samples it (one hook line in `compute()`, and one that makes the image exist when GI's own `RX_VK_RT_GI_ADD` is 0). So GI's temporal and a-trous filters never see it and never blur its shadows; the lit colour GI keeps for the next
+  frame's rays has it in, so the light bounces. Only the lights WE make are in it: the game's own lamps are lit by the game's programs (with our lamp shadows, bit 16), so the pass loops over the grid alone, never the game's list.
+- **The pass.** `rt_di.comp` at **half** the scene's size (texel `t` is the scene's texel `2t`, as GI's half-size texels are): the pixel's place in the world and its normal from the scene's depth exactly as the Lamps picture
+  makes them, then for each light of the grid cell it is in `rt_light_radiance` times one shadow ray, with the Lamps picture's own start, stop (outside the light's own radius or the bounds of the glass or pane it was made from, plus 0.1 m),
+  mask and cut-out rules (the lamp shadows' `LampRules`; three builds as for that picture: plain, OMM, ALPHA with the baked bits). `rt_di_up.comp` takes it to the scene's size with GI's own approach (each of the four texels by its
+  bilinear share and by how near the pixel's point lies to that texel's plane, plus a floor of 0.02) and adds it to the added image. At 4K the pass costs the Lamps picture's cost at a quarter of the pixels (about 6 to 8 ms at the Market's
+  door with the long ranges, measured for the picture at full size: so roughly 1.5 to 2 ms, plus the upsample, which was not measured). `RX_VK_RT_DI_SIZE=full` computes at the scene's size (no upsample's weights: the texel is the pixel's);
+  both passes have profile spans (`rt di: the lights' term`, `rt di: to the scene's size`: `RX_VK_PASS_TIMING=1`).
+- **Strength.** `rt_light_radiance` is `colour * attenuation * max(N.L, 0) / pi`, the game's own lamp term before the albedo, and GI's added term is in the same units ("irradiance over pi, before the albedo": `rt_gi_spirv.h`; the rays'
+  mean radiance goes in as it is). The game's physics alone would add the sum as it is (a factor 1). The Lamps picture shows **pi** times the sum into the scene's colour over a white surface (a pixel of 1.0 is a lamp's colour at full
+  attenuation straight on). The term is calibrated to that picture: it is **pi times the sum** (`rt_di_policy.h kInjectScale`), so a white, fully diffuse surface (albedo 1) has in the final picture, before the game's exposure,
+  what the Lamps picture shows for the same lights and gain; a surface of albedo a has a times it, and the game's own lamps would give 1 / pi of it (the lantern light gain, x0.0859 at the start, was chosen by eye in that picture).
+  The live **Ray tracing: lantern light** gain (F5 / F6) is in the lights' colours, so it acts on this term at once, as it does on the picture.
+- **Switches.** Bit 32 needs bit 4 (GI): the injection path is GI's patched lit programs and their set, which exist only with the bit, and a zero GI term without it would need #727's patch and set to run for nothing, more than a small change:
+  `RX_VK_RT=32` alone is dropped (logged once, `vk: rt di: RX_VK_RT bit 32 ... needs bit 4`) and so is the row without the GI row. Bit 32 reads the game's lamp list on its own (`RX_VK_RT_LIGHTS=1` is not needed, and the lantern lights
+  come with it). `RX_VK_RT_DI_SIZE=<half|full>` (half). In the lamp shadows' control file (`RX_VK_RT_LAMPS_CTL`, read once a frame, the other words are theirs): **`di=0|1`** turns the term off or on while the game runs (for pictures with and
+  without in one run), `disize=half|full` changes the size. With the **Ray tracing: show** row Off (F8) GI makes no light and neither does this. With `di=0` the pass does not run (and, where GI's own added strength is 0, the image is cleared once).
+- **Status line**, every 600 frames: `vk: rt di: on, half size (1920x1080), 4 lights in the grid; the term was added this frame; 598 of 600 frames since the last line had it`, or `the term was not added this frame (<why>)`: switched off
+  (`di=0`), GI made no frame (the game's own picture is shown, or there is no scene), no lights in the grid, no top level, a pipeline or image not made, the cut-outs' bits not baked yet. The first frame with the term logs one line with the strength.
+- **What the light lacks.** No normal maps (the normal is the depth buffer's, as in the Lamps picture; the guide buffers come later), no specular, no sphere's horizon term; the shadow ray goes to the light's centre (hard shadows). Only the lit
+  programs GI patches take it: those with the hemisphere ambient (about half of all). **Double counting is not solved**: the game's own baked glow around a lantern (its warm ambient, its bulb's halo) is still there under the new light.
+  A pixel whose depth does not agree with the structure's (leaf edges) is lit or shadowed by the structure's geometry.
 
 ## Census
 
@@ -964,6 +996,7 @@ GPU time a frame, 4K scene with DLAA, RTX 5090, `RX_VK_PASS_TIMING=1` and the lo
 | GI | 0.94 ms of passes (1 ray, 3 x 3 filter; 1.4 ms with 2 rays and 5 x 5); +1.9 ms on the frame with the structure at the old settings | Kokiri Forest |
 | Reflections | +1.6-1.8 ms; +0.8-1.0 ms | Lake Hylia; Kakariko and the Market |
 | Lamp shadows | not measured yet | |
+| Lantern lights in the picture | not measured yet (the pass at half size and its upsample; the Lamps picture at full size was 6 to 8 ms at the Market's door) | |
 
 The reflections run inside the game's lit passes, so the pass report cannot name them apart.
 
@@ -971,7 +1004,8 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 
 | Switch | What it does |
 |---|---|
-| `RX_VK_RT=<bits>` | 1 AO, 2 sun shadows, 4 GI, 8 reflections, 16 lamp shadows; over the Graphics tab's rows. Read once |
+| `RX_VK_RT=<bits>` | 1 AO, 2 sun shadows, 4 GI, 8 reflections, 16 lamp shadows, 32 the lantern lights in the picture (needs 4); over the Graphics tab's rows. Read once |
+| `RX_VK_RT_DI_SIZE=<half\|full>`, the control file's `di=0\|1`, `disize=half\|full` | the lantern lights in the picture: the size the pass is computed at (half), and while the game runs whether the term is added and at what size: see [Lantern lights in the picture](#lantern-lights-in-the-picture) |
 | <kbd>F8</kbd> (not a switch) | the Ray tracing: show row's key: the traced picture or the game's own, while the game runs |
 | <kbd>F5</kbd>, <kbd>F6</kbd> (not a switch) | the Ray tracing: lantern light row's keys: our lanterns' lights one step weaker or stronger (x1.25 a step), while the game runs |
 | <kbd>F7</kbd> (not a switch) | the Ray tracing: view row's key: the next picture alone (AO, Sun shadows, Lamps, GI, Reflections, then Off) |

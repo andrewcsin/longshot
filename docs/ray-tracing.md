@@ -239,6 +239,10 @@ A few programs colour a pale texture by a tint: the rupees' (`a5ab9e9efb5f0553`)
 `c5[32..34]` (green 0 0.29 0, blue 0.014 0.05 1), so their record, the texture's mean alone, was grey-white in reflections
 and GI. For the programs in `RX_VK_RT_TINT_PROGS` (the rupees' by default; `RX_VK_RT_TINT=0` none) the record is the mean
 times that tint, one record a geometry and object block, so a green and a blue rupee of the same geometry keep their own.
+Their program also adds `c5[106]` x 30 x a sphere map's colour (looked up by the view-space normal) to its lit sum, so a
+rupee is drawn far brighter than its albedo lit flat. Its emission record is `c5[106]` x 30 x that texture's mean (the
+program's second sRGB material texture; `RX_VK_RT_TINT_SHEEN=<c2 offset, hex>` names another, 0 none), so a reflection
+finds an off-screen rupee about as bright as an on-screen one.
 The same words mean other things in other programs (integers, or 0 0 0), so the tint is not read for every program. With position fetch a hit's
 triangle normal is `normalize(cross(...))` of its fetched corners (see the comment on `scene_position_fetch` in
 `vk_rt.h`): flat, no vertex normals.
@@ -520,6 +524,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_EMISSION=0`, `RX_VK_RT_EMISSION_GAIN`, `RX_VK_RT_EMISSION_DEFAULTS=1` | no emission records; their scale (1); records also for programs whose glow words are all defaults |
 | `RX_VK_RT_REFL_OWN=0` | a self-lit hit lit flat instead of from the kept picture |
 | `RX_VK_RT_TINT=0`, `RX_VK_RT_TINT_PROGS=<key>,...` | no material tint; the programs whose albedo record takes its tint (the rupees') |
+| `RX_VK_RT_TINT_SHEEN=<hex>` | the c2 offset of a tinted program's sphere map, its own light's texture (default its second sRGB one; 0: none) |
 | `RX_VK_RT_NEAR_DEDUPE=0` | a geometry placed once at its exact place only, not within 2 cm |
 | `RX_VK_RT_REMEMBER_SKINNED=0` | skinned objects out of the camera's view not kept |
 | `RX_VK_RT_STATIC_MAP=0`, `RX_VK_RT_STATIC_MESH=0` | the static shadow map's casters, or its mesh draws, not taken |

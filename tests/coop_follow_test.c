@@ -3,7 +3,9 @@
    and snap_test.cpp written again as C (the frame clock's age is not taken: co-op's poses are read inside Link's own update), then what co-op
    adds: one body's frame (coop_follow_body_frame), hostile numbers, and random walkers on frames of 7 to 60 a second against what the body
    would be drawn at without the follower. Exit 1 on a failure. tests/test_coop_follow.py compiles this and runs it against deliberately
-   broken copies of the engine (each breaks one rule and must fail). */
+   broken copies of the engine (each breaks one rule and must fail). Their two test files have no notice of their own: they come from
+   daurosk's project, which is licensed under the GPL version 3 (its LICENSE file) and whose other files are marked GPL-3.0-or-later,
+   used with his permission (docs/coop.md, "Credits and ports"). */
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
 #endif

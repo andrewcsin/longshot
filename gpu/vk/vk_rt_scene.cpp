@@ -3713,12 +3713,14 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, j.array ? S.mean_array : S.mean);
             S.st_mat[6]++;
             const VkDescriptorImageInfo ii{S.mips, views[i], VK_IMAGE_LAYOUT_GENERAL};
-            const VkDescriptorBufferInfo bi{S.materials, 0, (uint64_t)kMaterials * 16};
+            // (both blocks: a tinted record marks its emission's record as its program's own light, see rt_scene_mean.comp)
+            const VkDescriptorBufferInfo bi{S.materials, 0, (uint64_t)kMaterials * 32};
             VkWriteDescriptorSet w[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
             w[0].dstBinding = 0, w[0].descriptorCount = 1, w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w[0].pImageInfo = &ii;
             w[1].dstBinding = 1, w[1].descriptorCount = 1, w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[1].pBufferInfo = &bi;
             vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.mean_layout, 0, 2, w);
-            const struct { uint32_t slot, pad[3]; float tint[4]; } pc{j.slot, {}, {j.tint[0], j.tint[1], j.tint[2], 1}};
+            const bool tinted = j.tint[0] != 1.0f || j.tint[1] != 1.0f || j.tint[2] != 1.0f;
+            const struct { uint32_t slot, pad[3]; float tint[4]; } pc{j.slot, {}, {j.tint[0], j.tint[1], j.tint[2], tinted ? 2.0f : 1.0f}};
             vkCmdPushConstants(cmd, S.mean_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
             vkCmdDispatch(cmd, 1, 1, 1);
         }

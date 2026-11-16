@@ -36,7 +36,8 @@ layout(set = 7, binding = 0, std140, row_major) uniform ReflFrame {
     vec4 sun;              // (xyz: towards the sun; w: 1 when the sun lights this scene)
     vec4 sun_light;        // (rgb: the sun's share of the scene's mean light on a hit lit flat, for one facing it; w: the kept picture,
                            //  0 not usable, 1 for its light level only, 2 its colours too: screen-space hits)
-    vec4 ambient;          // (rgb: the ambient's share of it)
+    vec4 ambient;          // (rgb: the ambient's share of it; w: 1 = a top level's hit on a material that lights itself takes its
+                           //  colour from the kept picture where it is on it, as with screen-space hits; see rt_refl_trace)
     vec4 decode;           // (x: s, y: k of the game's decode rgb * pow(a, k) * s; z: the roughness limit of a program with a
                            //  material F0, where a rough reflection still weighs; w: the roughness from which such a pixel takes count.y rays)
     vec4 tune;             // (x: strength, y: the roughness past which the lookup is the game's, z: the ray's length, w: the cone's width)
@@ -191,9 +192,15 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
     const float width = 2.0 * t * rough * rough * rf.tune.w;
     const vec4 c = rf.prev_view_proj * vec4(at, 1.0);
     const float level = clamp(log2(max(width * rf.march.w / max(c.w, 0.05), 1.0)), 0.0, 8.0);
-    // (a march's hit is on the picture where the march found it; a top level's where its place was drawn, at its depth)
+    // (a march's hit is on the picture where the march found it; a top level's where its place was drawn, at its depth.
+    // Without screen-space hits a top level's hit still takes the picture's colour when its material lights itself: the
+    // emissions' record by the same record, w 1 for a glow (a lantern's glass), 2 for a tinted program's own shading (a
+    // rupee's gem); lit flat from the mean albedo either came out a fraction of what the game draws)
+    const uint glow = 4096u + min(record, 4095u);
+    const vec4 own_light = kind == 1 && uint(rt_refl_materials.m.length()) > glow ? rt_refl_materials.m[glow] : vec4(0.0);
+    const bool self_lit = rf.ambient.w > 0.5 && own_light.w > 0.5 && (own_light.w > 1.5 || dot(own_light.rgb, vec3(1.0)) > 0.0);
     const vec4 seen = kind == 2 ? vec4(textureLod(rt_refl_color, on_picture, level).rgb, 1.0)
-                    : rf.sun_light.w > 1.5 ? rt_refl_screen(at, level) : vec4(0.0);
+                    : rf.sun_light.w > 1.5 || self_lit ? rt_refl_screen(at, level) : vec4(0.0);
     vec3 light = seen.rgb;
     if (seen.a < 1.0) {
         // (not on the kept picture: the instance's mean albedo, lit; a march's hit has no instance: the picture's own mean)
@@ -229,8 +236,7 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
             }
             // (its own light: the materials' second block, by the same record, where the scene has one (the buffer's length
             // says: 4096 records more); rgb in the albedo's scale, so lit by the same level; zero for a material not emissive)
-            const uint glow = 4096u + min(record, 4095u);
-            if (uint(rt_refl_materials.m.length()) > glow) flat_light += rt_refl_materials.m[glow].rgb * rt_refl_level() * rf.near.z;
+            flat_light += own_light.rgb * rt_refl_level() * rf.near.z;
         } else {
             flat_light = rt_refl_level() * 0.3;
         }

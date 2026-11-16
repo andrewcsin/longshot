@@ -39,9 +39,15 @@ def problems(scene, mean):
     mm = re.search(r"bool make_mean\(State& S\) \{.*?\n\}", code, re.S)
     if not mm or "const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 32};" not in mm.group(0):
         bad.append("the mean's pipeline layout does not hold the tint (32 bytes)")
-    if not re.search(r"pc\{j\.slot, \{\}, \{j\.tint\[0\], j\.tint\[1\], j\.tint\[2\], 1\}\};\s*vkCmdPushConstants\(cmd, S\.mean_layout, "
+    if not re.search(r"pc\{j\.slot, \{\}, \{j\.tint\[0\], j\.tint\[1\], j\.tint\[2\], tinted \? 2\.0f : 1\.0f\}\};\s*vkCmdPushConstants\(cmd, S\.mean_layout, "
                      r"VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc\);", code):
         bad.append("the mean's dispatch does not push the job's tint")
+    # (a tinted record marks its emission record 0 0 0 2, a program that shades itself: the reflections take its colour from the
+    # kept picture where it is on it; the mean's descriptor covers both blocks for it)
+    if "materials.m[4096u + pc.slot] = vec4(0.0, 0.0, 0.0, 2.0);" not in shader or "pc.tint.w > 1.5" not in shader:
+        bad.append("rt_scene_mean.comp does not mark a tinted record's emission record")
+    if not re.search(r"const bool tinted = j\.tint\[0\] != 1\.0f \|\| j\.tint\[1\] != 1\.0f \|\| j\.tint\[2\] != 1\.0f;", code):
+        bad.append("the mean's dispatch does not tell a tinted job")
     m = re.search(r"bool material_tint\(.*?\n\}", code, re.S)
     if not m:
         bad.append("material_tint not found")

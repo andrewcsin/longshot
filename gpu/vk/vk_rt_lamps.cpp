@@ -66,7 +66,7 @@ namespace {
 
 float env_float(const char* name, float otherwise, float lo, float hi) {
     const char* e = getenv(name);
-    return std::clamp(e && *e ? (float)atof(e) : otherwise, lo, hi);
+    return std::clamp(e && *e ? static_cast<float>(atof(e)) : otherwise, lo, hi);
 }
 int env_int(const char* name, int otherwise, int lo, int hi) {
     const char* e = getenv(name);
@@ -98,7 +98,8 @@ bool off() { return tune().off || hidden(mode(), opts.rt_shown); }
 
 /// The rays' instance mask: without opacity micromaps the cut classes would hit as whole triangles, so they go
 uint32_t ray_mask(int mask) {
-    return rt_lamps::ray_mask((uint32_t)mask, scene_cuts(), (uint32_t)(kCutout | kFoliage | kCascade), (uint32_t)(kOpaque | kSkinned));
+    return rt_lamps::ray_mask(static_cast<uint32_t>(mask), scene_cuts(), static_cast<uint32_t>(kCutout | kFoliage | kCascade),
+                              static_cast<uint32_t>(kOpaque | kSkinned));
 }
 
 /// RX_VK_RT_LAMPS_CTL=<file>: the file's words over the switches, once a frame (a test's: nothing is read without it)
@@ -123,16 +124,16 @@ void read_ctl() {
         const char* v;
         if (!strcmp(w, "off")) t.off = true;
         else if (!strcmp(w, "on")) t.off = false;
-        else if ((v = value("bias"))) t.bias = std::clamp((float)atof(v), 0.0f, 10.0f);
-        else if ((v = value("biasview"))) t.bias_view = std::clamp((float)atof(v), 0.0f, 1.0f);
-        else if ((v = value("biasray"))) t.bias_ray = std::clamp((float)atof(v), 0.0f, 1.0f);
-        else if ((v = value("biasmax"))) t.bias_max = std::clamp((float)atof(v), 0.0f, 100.0f);
-        else if ((v = value("stop"))) t.stop = std::clamp((float)atof(v), 0.0f, 100.0f);
-        else if ((v = value("stopshare"))) t.stop_share = std::clamp((float)atof(v), 0.0f, 1.0f);
-        else if ((v = value("length"))) t.length = std::clamp((float)atof(v), 0.1f, 10000.0f);
+        else if ((v = value("bias"))) t.bias = std::clamp(static_cast<float>(atof(v)), 0.0f, 10.0f);
+        else if ((v = value("biasview"))) t.bias_view = std::clamp(static_cast<float>(atof(v)), 0.0f, 1.0f);
+        else if ((v = value("biasray"))) t.bias_ray = std::clamp(static_cast<float>(atof(v)), 0.0f, 1.0f);
+        else if ((v = value("biasmax"))) t.bias_max = std::clamp(static_cast<float>(atof(v)), 0.0f, 100.0f);
+        else if ((v = value("stop"))) t.stop = std::clamp(static_cast<float>(atof(v)), 0.0f, 100.0f);
+        else if ((v = value("stopshare"))) t.stop_share = std::clamp(static_cast<float>(atof(v)), 0.0f, 1.0f);
+        else if ((v = value("length"))) t.length = std::clamp(static_cast<float>(atof(v)), 0.1f, 10000.0f);
         else if ((v = value("mask"))) t.mask = std::clamp(atoi(v), 1, 255);
         else if ((v = value("fairy"))) t.fairy = std::clamp(atoi(v), 0, 2);
-        else if ((v = value("force"))) t.force = std::clamp((float)atof(v), -1.0f, 1.0f);
+        else if ((v = value("force"))) t.force = std::clamp(static_cast<float>(atof(v)), -1.0f, 1.0f);
         else if ((v = value("camera"))) t.camera = std::clamp(atoi(v), 0, 1);
     }
     logf("vk: rt lamps: switches now: %s, bias %.3f + %.4f per m of view + %.3f per m of ray, at most %.2f, stop %.3f + %.3f of the ray, "
@@ -152,7 +153,7 @@ struct FrameBlock {
 constexpr uint32_t kBlockSlots = 17, kBlockStride = 256, kSets = 16;
 static_assert(sizeof(FrameBlock) <= kBlockStride);
 
-constexpr int kReasons = (int)rt_lamp_spirv::Reason::kCount;
+constexpr int kReasons = static_cast<int>(rt_lamp_spirv::Reason::kCount);
 
 struct State {
     std::mutex mu;
@@ -237,17 +238,18 @@ bool make_once(State& k) {
     k.set_none = made[kSets];
     for (uint32_t i = 0; i < kSets; i++) k.sets[i] = made[i];
     void* at = nullptr;
-    if (!create_buffer((uint64_t)kBlockSlots * kBlockStride, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, k.block, k.block_memory, &at) || !at)
+    if (!create_buffer(static_cast<uint64_t>(kBlockSlots) * kBlockStride, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, k.block, k.block_memory, &at) || !at)
         return logf("vk: rt lamps: no frame block: off"), false;
-    k.block_at = (uint8_t*)at;
-    std::memset(k.block_at, 0, (size_t)kBlockSlots * kBlockStride);
+    k.block_at = static_cast<uint8_t*>(at);
+    std::memset(k.block_at, 0, static_cast<size_t>(kBlockSlots) * kBlockStride);
     write_set(k, k.set_none, VK_NULL_HANDLE);
     const Tune& t = tune();
     logf("vk: rt lamps: on: a ray from a lit pixel to each lamp that lights it, start %.3f m + %.4f per m of view + %.3f per m of ray (at most "
          "%.2f), stopping %.3f m short of the lamp, at most %.0f m, mask %d, fairy %s%s; the function is in %lld fragment modules (of %lld read from the "
          "program cache), device limit of %u bound sets",
-         t.bias, t.bias_view, t.bias_ray, t.bias_max, t.stop, t.length, (int)ray_mask(t.mask), t.fairy == 2 ? "OFF" : t.fairy ? "shadowed" : "unshadowed", t.force >= 0.0f ? ", FORCED" : "",
-         (long long)k.patched.load(), (long long)k.modules.load(), dev.props.limits.maxBoundDescriptorSets);
+         t.bias, t.bias_view, t.bias_ray, t.bias_max, t.stop, t.length, static_cast<int>(ray_mask(t.mask)),
+         t.fairy == 2 ? "OFF" : t.fairy ? "shadowed" : "unshadowed", t.force >= 0.0f ? ", FORCED" : "",
+         static_cast<long long>(k.patched.load()), static_cast<long long>(k.modules.load()), dev.props.limits.maxBoundDescriptorSets);
     return k.ready = true;
 }
 
@@ -281,14 +283,14 @@ int prepare(VkCommandBuffer cmd, State& k) {
     fb.eye[3] = 1.0f;
     fb.bias[0] = t.bias, fb.bias[1] = t.bias_view, fb.bias[2] = t.bias_ray, fb.bias[3] = t.bias_max;
     fb.stop[0] = t.stop, fb.stop[1] = t.stop_share, fb.stop[2] = t.length, fb.stop[3] = t.force;
-    fb.flags[0] = (int32_t)ray_mask(t.mask), fb.flags[1] = t.camera, fb.flags[2] = (int32_t)(now & 0xffff), fb.flags[3] = t.fairy;
+    fb.flags[0] = static_cast<int32_t>(ray_mask(t.mask)), fb.flags[1] = t.camera, fb.flags[2] = static_cast<int32_t>(now & 0xffff), fb.flags[3] = t.fairy;
     k.block_slot = k.block_slot % (kBlockSlots - 1) + 1;   // (1 .. kBlockSlots - 1: slot 0 is "off")
     k.block_offset = k.block_slot * kBlockStride;
     std::memcpy(k.block_at + k.block_offset, &fb, sizeof fb);
     if (k.told < 3) {
         k.told++;
         logf("vk: rt lamps: frame %llu: %ux%u, camera %.2f %.2f %.2f, mask %d, %u lit draws so far this frame",
-             (unsigned long long)now, v.width, v.height, v.eye[0], v.eye[1], v.eye[2], fb.flags[0], k.lit_draws);
+             static_cast<unsigned long long>(now), v.width, v.height, v.eye[0], v.eye[1], v.eye[2], fb.flags[0], k.lit_draws);
     }
     return 1;
 }
@@ -299,7 +301,7 @@ std::string refusals(const State& k) {
     for (int i = 1; i < kReasons; i++) {
         const long long n = k.refused[i].load();
         if (!n) continue;
-        snprintf(t, sizeof t, "%s%s: %lld", s.empty() ? "" : ", ", rt_lamp_spirv::reason_text((rt_lamp_spirv::Reason)i), n);
+        snprintf(t, sizeof t, "%s%s: %lld", s.empty() ? "" : ", ", rt_lamp_spirv::reason_text(static_cast<rt_lamp_spirv::Reason>(i)), n);
         s += t;
     }
     return s.empty() ? "none" : s;
@@ -309,7 +311,7 @@ void new_frame(State& k, uint64_t now) {
     k.frame = now;
     if (now % 600 == 0)
         logf("vk: rt lamps: status: prepared %d, %u lit draws with the patch (%u with the frame's set); patched %lld of %lld modules; left alone: %s",
-             (int)k.prepared, k.lit_draws, k.bound, (long long)k.patched.load(), (long long)k.modules.load(), refusals(k).c_str());
+             static_cast<int>(k.prepared), k.lit_draws, k.bound, static_cast<long long>(k.patched.load()), static_cast<long long>(k.modules.load()), refusals(k).c_str());
     k.lit_draws = k.bound = 0;
     k.asked = k.prepared = false;
     // (a few lit draws go into other full-size targets first, in Kakariko three of them: the frame before's count says which one
@@ -345,7 +347,7 @@ uint32_t lamps_patch_fragment(std::vector<uint32_t>& spirv, bool after_gi, uint3
     std::vector<uint32_t> out;
     rt_lamp_spirv::Reason why = rt_lamp_spirv::Reason::kFound;
     if (!rt_lamp_spirv::lamp_patch(spirv, out, visibility(), set, 0, &why)) {
-        k.refused[(int)why]++;
+        k.refused[static_cast<int>(why)]++;
         static std::atomic<bool> told{false};
         if (!visibility().ok && !told.exchange(true)) logf("vk: rt lamps: the function's module is not usable (%s): off", visibility().why);
         return 0;
@@ -353,8 +355,8 @@ uint32_t lamps_patch_fragment(std::vector<uint32_t>& spirv, bool after_gi, uint3
     spirv.swap(out);
     const int64_t n = ++k.patched;
     if (n == 1 || n == 100 || n % 4000 == 0)
-        logf("vk: rt lamps: the lamp shadow linked into %lld fragment modules (of %lld read from the program cache), set %u; left alone: %s", (long long)n,
-             (long long)k.modules.load(), set, refusals(k).c_str());
+        logf("vk: rt lamps: the lamp shadow linked into %lld fragment modules (of %lld read from the program cache), set %u; left alone: %s", static_cast<long long>(n),
+             static_cast<long long>(k.modules.load()), set, refusals(k).c_str());
     return set;
 }
 

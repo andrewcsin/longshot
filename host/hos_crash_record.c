@@ -219,6 +219,32 @@ static int join(char *out, size_t cap, const char *dir, const char *file) {
     if (a + b + 2 > cap) return 0;
     memcpy(out, dir, a); out[a] = '/'; memcpy(out + a + 1, file, b + 1); return 1;
 }
+#ifndef _WIN32
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE (1u << 0)
+#endif
+/* A folder with no hard links (exFAT and FAT, often a Steam Deck's SD card: link()
+   says EPERM): moved to dest, never over a file there. The kernel's no-replace
+   rename, else dest taken first with O_EXCL and the record moved over that empty
+   file. Plain OS calls (the crash path); errno EEXIST when dest is another's. */
+static int move_noreplace(const char *source, const char *dest) {
+#ifdef SYS_renameat2
+    if (syscall(SYS_renameat2, AT_FDCWD, source, AT_FDCWD, dest, RENAME_NOREPLACE) == 0) return 1;
+    if (errno != EINVAL && errno != ENOSYS && errno != EOPNOTSUPP) return 0;
+#endif
+    const int taken = open(dest, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (taken < 0) return 0;
+    close(taken);
+    if (rename(source, dest) == 0) return 1;
+    const int failed = errno;
+    unlink(dest);
+    errno = failed;
+    return 0;
+}
+static int no_hard_links(int error) {
+    return error == EPERM || error == EOPNOTSUPP || error == ENOTSUP;
+}
+#endif
 /* Publish only a complete, flushed record; never replace an older record, even
    when two games fail during the same second. Plain OS calls on the crash path. */
 static int publish(const char *source, const char *kind, uint64_t epoch, uint64_t pid) {
@@ -240,6 +266,7 @@ static int publish(const char *source, const char *kind, uint64_t epoch, uint64_
         if (GetLastError() != ERROR_ALREADY_EXISTS && GetLastError() != ERROR_FILE_EXISTS) return 0;
 #else
         if (link(source, dest) == 0) { unlink(source); return 1; }
+        if (no_hard_links(errno) && move_noreplace(source, dest)) return 1;
         if (errno != EEXIST) return 0;
 #endif
     }

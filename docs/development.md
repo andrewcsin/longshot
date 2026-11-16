@@ -315,7 +315,8 @@ The game keeps a local text record in `bug-reports/pending/crash-<UTC time>.txt`
 after an unhandled exception, Linux SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGABRT, the
 Windows heap-corruption/fail-fast codes already reported by the host, `hos_fatal`,
 or a fatal renderer exit (device loss has its own reason). A same-second collision
-adds the process id and a counter; an older record is never overwritten.
+adds the process id and a counter; an older record is never overwritten, on Linux
+drives without hard links (exFAT and FAT, a Steam Deck's SD card) as well.
 The existing `CRASH:` log lines remain unchanged. Nothing is uploaded or opened.
 Fatal-message collection runs in the shared host logger before its thread and level tags are
 added. Both ordinary and levelled host logging keep their existing formatting.

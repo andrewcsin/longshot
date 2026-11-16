@@ -130,7 +130,10 @@ inline float glow_scale(float intensity, float power, float radius, float fallof
 /// What the switches ask for
 struct Tuning {
     bool on = false;
-    float gain = 1.0f;          // RX_VK_RT_EMITTER_GAIN: the start of the Ray tracing: lantern light row; no light is made with it (apply_gain gives it)
+    // RX_VK_RT_EMITTER_GAIN: the start of the Ray tracing: lantern light row; no light is made with it (apply_gain gives it). The default is 1.25^-11 = 0.8^11, the row's step 7
+    // (rt_emitter_gain.h kGainDefaultStep): chosen by the owner by eye in the Lamps view at the door with the four lanterns on 2026-11-16, to be validated again once the
+    // lantern lights are part of the final picture. Not a measured value
+    float gain = 0.0858993459f;
     float cutoff = 0.02f;       // RX_VK_RT_EMITTER_CUTOFF
     float range_max = 30.0f;    // RX_VK_RT_EMITTER_RANGE (metres)
     uint32_t keep = 0;          // RX_VK_RT_EMITTER_KEEP (frames; 0: for the area)

@@ -8,6 +8,8 @@
 #include "../gpu/vk/rt_emitters_report.h"
 #include "../gpu/vk/rt_show_policy.h"
 
+#include "../gpu/vk/rt_emitter_gain.h"
+
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -15,6 +17,7 @@
 #define CHECK(name, condition) do { if (!(condition)) { std::fprintf(stderr, "FAIL %s at line %d\n", name, __LINE__); return 1; } } while (0)
 
 namespace re = mkwvk::rt_emitters;
+namespace rt = mkwvk::rt;
 namespace rl = mkwvk::rt_lights;
 namespace rs = mkwvk::rt_show;
 
@@ -601,7 +604,7 @@ int main() {
         const re::Tuning u = tune(true, nullptr, "2.5", "0.1", "12", "60", "40", "0.2");
         CHECK("the numbers", near(u.gain, 2.5f) && near(u.cutoff, 0.1f) && near(u.range_max, 12.0f) && u.keep == 60 && near(u.colour_max, 40.0f) && near(u.bulb_radius, 0.2f));
         const re::Tuning bad = tune(true, nullptr, "-1", "0", "nan", "x", "0", "9");
-        CHECK("bad numbers leave the defaults", near(bad.gain, 1.0f) && near(bad.cutoff, 0.02f) && near(bad.range_max, 30.0f) && bad.keep == 0 && near(bad.colour_max, 100.0f) &&
+        CHECK("bad numbers leave the defaults", near(bad.gain, rt::gain_of(rt::kGainDefaultStep)) && near(bad.gain, 0.0859f, 1e-3f) && near(bad.cutoff, 0.02f) && near(bad.range_max, 30.0f) && bad.keep == 0 && near(bad.colour_max, 100.0f) &&
               near(bad.bulb_radius, 0.15f));
         CHECK("RX_VK_RT_SHOW_LAMPS", rs::lamp_filter_from(nullptr) == rs::kShowAll && rs::lamp_filter_from("all") == rs::kShowAll && rs::lamp_filter_from("game") == rs::kShowGame &&
               rs::lamp_filter_from("emitters") == rs::kShowEmitters && rs::lamp_filter_from("Game") == rs::kShowAll && rs::lamp_filter_from("") == rs::kShowAll);

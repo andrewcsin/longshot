@@ -2161,6 +2161,7 @@ LIFT_ENV_NOT_OUTPUT = {   # (read by the lift's sources, and no change to what i
     "HOS_FMA_FAST": "the game's runtime (nx2/fma_soft.h, read by the generated C at play)",
     "HOS_MODS": "where make_game.py finds the mods (exefs_patches.collect); the lift reads the patches' list, whose hash is in the key",
     "HOS_OPTIONS_FILE": "where make_game.py finds mods.json (exefs_patches.list_file); the lift reads the patches' list, whose hash is in the key",
+    "LONGSHOT_PATCH_SWITCH": "which mods are switches (exefs_switch.plan, in make_game.py before the lift); the plan is in the patches' list, whose hash is in the key",
 }
 
 

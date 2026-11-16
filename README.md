@@ -701,8 +701,8 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   the last 4 seconds (red marks on the graph where they happened, the usual cause of a stutter). **Dev** adds the
   renderer's own numbers, for debugging and bug reports: video memory used of what the driver allows (red past it), the
   textures held and their memory, draws, dispatches and render passes a frame, draws skipped a frame (red when any),
-  texture uploads a second and the pipelines built since the start, and under the frame time three lines: the CPU, the
-  GPU and its driver.
+  texture uploads a second and the pipelines built since the start, and under the frame time four lines: the version (as
+  the menu's banner shows it), the CPU, the GPU and its driver.
 - **Volume** scales the game's whole sound, on top of the game's own sound settings and Windows' volume. Its steps
   follow a curve so they sound about even: 50% is a quarter of the level (-12 dB). **Mute in background** silences the
   game while another window has the focus; an overlay such as Steam's or Discord's does not count as another window

@@ -1207,7 +1207,7 @@ MENU_HINTS(hn_fps, 0, nullptr, "The frame rate. With frame generation on, the ga
            "And where each frame's time goes, as colours in the graph: the game, the renderer, its waits on the render thread "
            "and the GPU, pacing (frame rate cap, vsync); with threaded rendering, a lane for the render thread's time; the "
            "GPU's own time; red marks where shaders were built or draws left out.",
-           "And, for debugging, the CPU, GPU and driver, and the renderer's own numbers: video memory, textures, draws, "
+           "And, for debugging, the version, the CPU, GPU and driver, and the renderer's own numbers: video memory, textures, draws, "
            "dispatches and render passes a frame, draws skipped, texture uploads and pipelines built.")
 MENU_HINTS(hn_menu_size, 1, "Smaller, for a desk.", "The usual size.", "Larger, for a TV across the room.")
 MENU_HINTS(hn_speed, 0, "A step each frame: the game slows down whenever it runs below 60 fps.",
@@ -4352,7 +4352,7 @@ static std::string hardware_gpu_name(std::string t) {
 /// 4 s, a thin line over a soft fill, one column a frame span with its slowest frame (a stutter never falls between two), a
 /// faint dashed line at the cap's frame time, red ticks over frames past twice it; the Breakdown, where the time goes
 /// stacked in the graph's columns, its legend with the values, the GPU's time and the stutters' causes (their columns get a
-/// red tick too). Dev adds the CPU, GPU and driver under the frame time, and the renderer's own numbers.
+/// red tick too). Dev adds the version, the CPU, GPU and driver under the frame time, and the renderer's own numbers.
 /// The FPS counter's scale (pixels per point): the menu's with Auto; else a fixed one, Small, Medium and Large the counter's
 /// size in a 720p, 1080p and 1440p window at the Medium menu size, at most what Auto gives at the Large menu size
 float fps_scale(const ui::Ctx& c) {
@@ -4380,7 +4380,7 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
     const float row = 17 * s, gh = 50 * s, lh = 16 * s;
     float h = 32 * s + (fps_sub[0] ? row : 0);
     if (level >= fs::kFrameTime && fps_ms_text[0]) h += row;
-    if (level >= fs::kDev) h += 3 * lh;
+    if (level >= fs::kDev) h += 4 * lh;
     if (level >= fs::kGraph) h += 8 * s + gh + 4 * s;
     const bool rt_lane = fps_render_thread_on();   // (no render thread, threaded rendering off: no lane, no legend section)
     if (level >= fs::kBreakdown) h += (rt_lane ? 36 * s + 6 * lh : 0) + 10 * s + 11 * lh + 12 * s;   // (the render lane, the legend's rows)
@@ -4429,8 +4429,10 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
         tab.draw(c.d, x + mw + gap, y, soft, fps_low_text, s);
         y += row;
     }
-    if (level >= fs::kDev) {   // (Dev: the CPU, the GPU, its driver. A line too long for the column's width loses its end)
-        static std::string cpu, gpu, drv, fit[3];
+    if (level >= fs::kDev) {   // (Dev: the version, as the banner says it, the CPU, the GPU, its driver. A line too long for the
+        // column's width loses its end)
+        static std::string cpu, gpu, drv, fit[4];
+        static const std::string ver = std::string("Longshot ") + version_text(LONGSHOT_VERSION);
         static float fit_w = 0;
         if (gpu.empty()) cpu = hardware_cpu_name(bug_report::cpu_name()), gpu = hardware_gpu_name(device_name_text()), drv = driver_text(), fit_w = 0;
         if (fit_w != gw) {
@@ -4444,9 +4446,10 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
                 while (!t.empty() && t.back() == ' ') t.pop_back();
                 return t + "...";
             };
-            fit[0] = shorten(cpu.empty() ? "-" : cpu, gw);
-            fit[1] = shorten(gpu.empty() ? "-" : gpu, gw);
-            fit[2] = shorten(drv.empty() ? "-" : drv, gw);
+            fit[0] = shorten(ver, gw);
+            fit[1] = shorten(cpu.empty() ? "-" : cpu, gw);
+            fit[2] = shorten(gpu.empty() ? "-" : gpu, gw);
+            fit[3] = shorten(drv.empty() ? "-" : drv, gw);
         }
         for (const std::string& t : fit) lab.draw(c.d, at(lab.width(t.c_str())), y + 1 * s, soft, t.c_str(), s), y += lh;
     }

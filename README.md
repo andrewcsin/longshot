@@ -464,7 +464,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | Gameplay | FPS counter | Off, FPS, Frame time, Graph, Breakdown, Dev | Off |
 | | FPS counter position | Top right, Top left, Bottom right, Bottom left | Top right |
 | | FPS counter size | Auto, Small, Medium, Large | Auto |
-| | FPS counter details | Opens the FPS counter details page: Version at every level (Off, On; Off), then a line each of the Dev level (VRAM, Textures, Draws, Dispatches, Render passes, Draws skipped, Texture uploads, Pipelines built, GPU slot waits, Queue submits, Write-backs) and the CPU and GPU lines (Off, On; On) | Version off, every line on |
+| | FPS counter details | Opens the FPS counter details page: Version and hardware at every level (Off, On; Off), Limited by line (Off, On; Off), then a line each of the Dev level (VRAM, Textures, Draws, Dispatches, Render passes, Draws skipped, Texture uploads, Pipelines built, GPU slot waits, Queue submits, Write-backs) and the CPU and GPU lines (Off, On; On) | Version, hardware and Limited by off, every line on |
 | | Menu size | Small, Medium, Large | Medium |
 | | Game speed | Per frame, Real time | Real time |
 | | Field of view | 50% to 150%, in steps of 5; applies immediately during gameplay | 100% (original) |
@@ -690,8 +690,8 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   dashed line at the Game frame rate cap's frame time and a red mark over frames that took more than twice it; its
   scale follows the usual frame, so a spike is drawn at the top rather than flattening the rest. **Breakdown** draws
   each of the graph's frames as the parts its time went to, stacked, with their values under the graph, and under the
-  frame time a "Limited by" line: the largest of the game (with its wait for its main thread), the render thread (or the
-  renderer, with Threaded rendering off), the GPU and the frame rate cap; the values add up
+  frame time, when **FPS counter details** turns it on, a "Limited by" line: the largest of the game (with its wait for its
+  main thread), the render thread (or the renderer, with Threaded rendering off), the GPU and the frame rate cap; the values add up
   to the frame time: the game's own code (Game), the renderer's part on the game's thread (Renderer: handing
   over the frame's work, or all of its recording with Threaded rendering off), then the waits under
   Waiting on: with Threaded rendering, for the game's main thread to finish writing the frame (Game's main thread), for
@@ -706,8 +706,9 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   textures held and their memory, draws, dispatches and render passes a frame, draws skipped a frame (red when any),
   texture uploads a second, the pipelines built since the start, and the renderer's pressure a frame: its waits for a
   recording slot (the GPU behind), its queue submits (the driver's and the kernel's time) and the GPU's results written
-  back to the game's memory; at the counter's foot four lines: the version (as
-  the menu's banner shows it), the CPU, the GPU and its driver.
+  back to the game's memory (VRAM on a line of its own, the rest two to a line); at the counter's foot four lines: the
+  version (as the menu's banner shows it), the CPU, the GPU and its driver, at every level too with **FPS counter details**'
+  Version and hardware at every level. The details page turns each of the Dev level's lines on or off.
 - **Volume** scales the game's whole sound, on top of the game's own sound settings and Windows' volume. Its steps
   follow a curve so they sound about even: 50% is a quarter of the level (-12 dB). **Mute in background** silences the
   game while another window has the focus; an overlay such as Steam's or Discord's does not count as another window

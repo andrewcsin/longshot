@@ -1436,12 +1436,17 @@ Row rows[] = {
      "How large the FPS counter is drawn. Auto grows with the window, as the menu does; Small, Medium and Large keep one size "
      "whatever the window, the size Auto has in a 720p, 1080p and 1440p window.", nullptr, false, true},
     {TAB_GAMEPLAY, "FPS counter details", nullptr, 0, 0, 0, nullptr,   // (longshot: opens its page, the TAB_FPS_DEV rows)
-     "Which lines the FPS counter's Dev level shows, and whether the version shows at every level."},
+     "Which lines the FPS counter's Dev level shows, whether the version and hardware show at every level, and the Limited "
+     "by line."},
     // (longshot) the FPS counter details page: the version at every level, then each of the Dev level's lines (opts.fps_dev_show:
     // fps_stats.h's DevLine order, then the CPU, GPU and driver)
-    {TAB_FPS_DEV, "Version at every level", &opts.fps_version_always, 0, 1, 1, tx_onoff,
-     "The version, as this menu's banner shows it, at the foot of the FPS counter at every level, not only at Dev: for "
-     "screenshots and recordings.", nullptr, false, true},
+    {TAB_FPS_DEV, "Version and hardware at every level", &opts.fps_version_always, 0, 1, 1, tx_onoff,
+     "The version, as this menu's banner shows it, and the CPU, the GPU and its driver at the foot of the FPS counter at every "
+     "level, not only at Dev: for screenshots and recordings. The CPU and GPU lines row below still turns those off.", nullptr,
+     false, true},
+    {TAB_FPS_DEV, "Limited by line", &opts.fps_limited_by, 0, 1, 1, tx_onoff,
+     "From Breakdown on, a line under the frame time that names what holds the frame: the game, the render thread (the renderer "
+     "with Threaded rendering off), the GPU or the frame rate cap.", nullptr, false, true},
     {TAB_FPS_DEV, "VRAM line", &opts.fps_dev_show[0], 0, 1, 1, tx_onoff, kFpsDevLineHelp, nullptr, false, true},
     {TAB_FPS_DEV, "Textures line", &opts.fps_dev_show[1], 0, 1, 1, tx_onoff, kFpsDevLineHelp, nullptr, false, true},
     {TAB_FPS_DEV, "Draws line", &opts.fps_dev_show[2], 0, 1, 1, tx_onoff, kFpsDevLineHelp, nullptr, false, true},
@@ -4406,16 +4411,20 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
     const float row = 17 * s, gh = 50 * s, lh = 16 * s;
     float h = 32 * s + (fps_sub[0] ? row : 0);
     if (level >= fs::kFrameTime && fps_ms_text[0]) h += row;
-    if (level >= fs::kBreakdown && fps_limit >= 0) h += row;   // (what holds the frame)
+    if (level >= fs::kBreakdown && fps_limit >= 0 && opts.fps_limited_by) h += row;   // (what holds the frame: opt-in)
     if (level >= fs::kGraph) h += 8 * s + gh + 4 * s;
     const bool rt_lane = fps_render_thread_on();   // (no render thread, threaded rendering off: no lane, no legend section)
     if (level >= fs::kBreakdown) h += (rt_lane ? 36 * s + 6 * lh : 0) + 10 * s + 11 * lh + 12 * s;   // (the render lane, the legend's rows)
-    int dev_shown = 0;   // (the Dev lines the details page leaves on)
+    int dev_shown = 0, grid_shown = 0;   // (the Dev lines the details page leaves on: VRAM on a row of its own, the rest two to a row)
     for (int i = 0; i < fs::kDevLines; i++) dev_shown += opts.fps_dev_show[i] != 0;
-    if (level >= fs::kDev && dev_shown) h += 6 * s + dev_shown * lh;
-    // (the footer, under everything: the version, and at Dev the CPU, the GPU and its driver: what the counter ran on)
-    const bool hw_lines = level >= fs::kDev && opts.fps_dev_show[fs::kDevLines];
-    const int foot = (level >= fs::kDev || opts.fps_version_always ? 1 : 0) + (hw_lines ? 3 : 0);
+    for (int g : fs::kDevGrid) grid_shown += opts.fps_dev_show[g] != 0;
+    const int dev_rows = (opts.fps_dev_show[fs::kVram] ? 1 : 0) + (grid_shown + 1) / 2;
+    if (level >= fs::kDev && dev_shown) h += 6 * s + dev_rows * lh;
+    // (the footer, under everything: the version, the CPU, the GPU and its driver, what the counter ran on: at Dev, or at every
+    // level with Version and hardware at every level; the CPU and GPU lines row turns the last three off)
+    const bool footer = level >= fs::kDev || opts.fps_version_always;
+    const bool hw_lines = footer && opts.fps_dev_show[fs::kDevLines];
+    const int foot = (footer ? 1 : 0) + (hw_lines ? 3 : 0);
     if (foot) h += 6 * s + foot * lh;
     const float edge = left ? c.safe : c.w - c.safe;
     const float top = bottom ? c.h - c.safe - h : under_banner && !tune_mode && page != 5 && !beside ? banner_h(c) + 10 * s : c.safe;
@@ -4461,7 +4470,7 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
         tab.draw(c.d, x + mw + gap, y, soft, fps_low_text, s);
         y += row;
     }
-    if (level >= fs::kBreakdown && fps_limit >= 0) {   // (what holds the frame: its swatch in the parts' colours, the name beside it)
+    if (level >= fs::kBreakdown && fps_limit >= 0 && opts.fps_limited_by) {   // (what holds the frame: its swatch, the name beside it)
         static const ImU32 lim_col[fs::kLimits] = {ui::rgba(96, 160, 232), ui::rgba(168, 132, 230), ui::rgba(232, 72, 60),
                                                     ui::rgba(120, 120, 120)};
         const char* lim_name[fs::kLimits] = {"Game", rt_lane ? "Render thread" : "Renderer", "GPU", "Frame rate cap"};
@@ -4733,12 +4742,19 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
     // (Dev: the renderer's own numbers, for debugging; those the details page leaves on)
     c.d->AddLine(ImVec2(x0, std::floor(by + 3 * s) + 0.5f), ImVec2(x1, std::floor(by + 3 * s) + 0.5f), ui::rgba(255, 255, 255, 40), std::max(1.0f, s));
     by += 6 * s;
-    for (int i = 0; i < fs::kDevLines; i++) {
-        if (!opts.fps_dev_show[i]) continue;
+    const auto dev_cell = [&](int column, int i) {
         const bool alarm = (i == fs::kVram && fps_vram_over) || (i == fs::kSkipped && strcmp(fps_dev_text[i], "0") && strcmp(fps_dev_text[i], "-"));
-        cell(-1, 0, false, fs::dev_name(i), fps_dev_text[i], alarm ? red : ink);
-        by += lh;
+        cell(column, 0, false, fs::dev_short(i), fps_dev_text[i], alarm ? red : ink);
+    };
+    if (opts.fps_dev_show[fs::kVram]) dev_cell(-1, fs::kVram), by += lh;
+    int column = 0;
+    for (int g : fs::kDevGrid) {
+        if (!opts.fps_dev_show[g]) continue;
+        dev_cell(column, g);
+        if (column) by += lh;
+        column ^= 1;
     }
+    if (column) by += lh;
 }
 
 /// The start-up screen: the logo, the wordmark, what the start is doing, a bar, on a warm dark. A little below the middle; what

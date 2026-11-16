@@ -32,6 +32,15 @@ inline const char* dev_name(int i) {
                                     "Queue submits / frame", "Write-backs / frame"};
     return i >= 0 && i < kDevLines ? t[i] : "";
 }
+/// (longshot) the names in the Dev level's grid, two to a row: short, the details page's rows have the full ones
+inline const char* dev_short(int i) {
+    static const char* const t[] = {"VRAM", "Textures", "Draws", "Dispatches", "Passes", "Skipped", "Uploads", "Pipelines",
+                                    "Slot waits", "Submits", "Write-backs"};
+    return i >= 0 && i < kDevLines ? t[i] : "";
+}
+/// The grid's order after VRAM (which has a row of its own, its value is long): pairs that read together
+constexpr int kDevGrid[kDevLines - 1] = {kTextures, kUploads, kDraws, kDispatches, kPasses, kSkipped, kSlotWait, kQueueSubmit,
+                                         kWriteBack, kPipelines};
 inline double dev_gb(uint64_t bytes) { return bytes / (1024.0 * 1024.0 * 1024.0); }
 /// "5.2 of 7.8 GB": what the game uses of what the driver allows it (VK_EXT_memory_budget); without a budget, its own "5.2 GB"
 inline int vram_line(char* b, size_t n, uint64_t used, uint64_t allowed, bool known) {

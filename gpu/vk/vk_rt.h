@@ -218,7 +218,7 @@ inline bool lights_on() { return lights_mode() != 0; }
 /// scene's colour and D32F targets that has it; the draw's own targets are passed as vk_draw.cpp has them
 void lights_note_draw(const NvnState& s, const Program& p, uint32_t colours, VkFormat colour_format, VkFormat depth_format);
 /// The frame's list for a pass: a storage buffer of shaders/rt_lights.glsl's records (a uvec4 header whose x is the count, then up to
-/// 64 records of 64 bytes), uploaded into cmd when the list changed since the last call, with a barrier after. Call outside a render pass.
+/// 64 records of 80 bytes), uploaded into cmd when the list changed since the last call, with a barrier after. Call outside a render pass.
 /// buffer VK_NULL_HANDLE: no list seen yet, or the switch is off. frame: the frame the list was read in (older than the pass's own frame:
 /// the game gave none since). The buffer is the part's for the run, as the scene's materials are
 struct Lights {

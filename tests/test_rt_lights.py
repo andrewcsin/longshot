@@ -75,6 +75,15 @@ def main():
             raise SystemExit("rt_lights.glsl: RtLight.%s at %d, GpuLight's at %s" % (name, at, cpp.get(name)))
     if set(offsets) != {k for k in cpp if k != "size"}:
         raise SystemExit("rt_lights.glsl: RtLight's members %s are not GpuLight's %s" % (sorted(offsets), sorted(k for k in cpp if k != "size")))
+    if size % 16:
+        raise SystemExit("rt_lights.glsl: RtLight is %d bytes, not a multiple of 16" % size)
+    for fn in ("float rt_light_attenuation(RtLight l, float d, float cone_cos)", "vec3 rt_light_incident(RtLight l, vec3 position, out vec3 to_light)",
+               "vec3 rt_light_radiance(RtLight l, vec3 position, vec3 normal)"):
+        if fn not in glsl:
+            raise SystemExit("rt_lights.glsl: %s is missing" % fn)
+    for const, value in (("RT_LIGHT_POINT", "0u"), ("RT_LIGHT_SPOT", "1u"), ("RT_LIGHT_SPHERE", "2u"), ("RT_LIGHT_VOLUME", "100u")):
+        if "const uint %s = %s;" % (const, value) not in glsl:
+            raise SystemExit("rt_lights.glsl: the type %s is not %s" % (const, value))
     block = re.search(r"layout\(std430, set = RT_LIGHTS_SET, binding = RT_LIGHTS_BINDING\) readonly buffer RtLights \{\s*uvec4 rt_lights_head;[^\n]*\n\s*RtLight rt_lights\[\];", glsl)
     if not block or head_bytes != 16:
         raise SystemExit("rt_lights.glsl: the buffer block is not a uvec4 header (%d bytes) then RtLight[]" % head_bytes)
@@ -117,7 +126,7 @@ def main():
         raise SystemExit("vk_rt_lights.cpp: the buffer is not made as a storage buffer that can be updated")
     if not re.search(r"vkCmdUpdateBuffer\(cmd, S\.buffer, 0, S\.bytes\.size\(\), S\.bytes\.data\(\)\);[^\n]*\n\s*full_barrier\(cmd,", part):
         raise SystemExit("vk_rt_lights.cpp: the upload is not followed by a full barrier")
-    if head_bytes + most * 64 > 65536:
+    if head_bytes + most * size > 65536:
         raise SystemExit("the list is more than one vkCmdUpdateBuffer takes")
     if re.search(r"\bvk(?!Cmd(?:UpdateBuffer))\w*\(", re.sub(r"//[^\n]*", "", part).replace("create_device_buffer", "")):
         raise SystemExit("vk_rt_lights.cpp: a Vulkan call other than vkCmdUpdateBuffer")

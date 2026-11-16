@@ -519,17 +519,44 @@ started with one.
 ## Local lights
 
 The game keeps its local lights (lamps, torches, the fairy) in one list that every lit draw is given: the first storage block of the
-vertex stage, 16 bytes of header, then records of 96 bytes (its colour, one over its range, where it is, where it points, its kind, a
-number; 100 is the fairy). The layout was found by JayDeGoodz (pull request #815). `vk_rt_lights.cpp` reads it once a frame, at the first
-draw into the scene's targets that has it, so no pass of its own runs over the draws; `rt_lights_policy.h` decodes it (with no Vulkan in it, so
-`tests/test_rt_lights.py` runs it on invented blocks) and refuses a block that is not the list, or a record that is not a lamp (not
-finite, no colour, a range of nothing, a kind other than 0 and 2). A pass takes the frame's list with `rt::lights(cmd)`: a storage
-buffer of 64 lamps at most, uploaded when the list changed, laid out as `shaders/rt_lights.glsl` declares it. Nothing uses it yet:
-`RX_VK_RT_LIGHTS=1` reads it alone, so that it can be checked in the game first.
+vertex stage (the lit fragment programs read it as their storage block 1), 16 bytes of header, then records of 96 bytes. The block and
+its first layout were found by JayDeGoodz (pull request #815); what the words mean was read from the game's lit fragment programs (from the
+program cache, offline), where #815 guessed:
 
-`RX_VK_RT_LIGHTS_LOG=<n>` logs every n-th frame that has a list, one line: `vk: rt: lights: frame <f>: <k> lamps : #<number> kind <kind>
-at <x> <y> <z> range <r> colour <r> <g> <b>; ...` for the first four. `(fairy)` and `(glow)` (a range under half a unit: an effect's glow,
-not a lamp) mark a lamp. A block that is not the list is logged once (`... is not the game's lamp list`).
+| Word | Meaning |
+|---|---|
+| 0 (integer) | the light's type: 5 a record to skip, 0 a point light, 1 a spot, 2 a sphere, 100 and up the fairy (100) and volume lights |
+| 4 to 6 | colour, in the units of the sun's colour (nothing rescales it) |
+| 7 | one over the range: the window is `clamp(1 - (d / range)^4)^2` |
+| 8 to 10 | where it is |
+| 11 | a spot: the inner cone's cosine; a sphere: one over its radius |
+| 12 to 14 | a point light or a spot: the denominator `w12 + w13 d + w14 d^2` |
+| 15 | a spot: the outer cone's cosine |
+| 16 to 18 | a spot: the direction (light to scene) |
+| 19 | a spot: the exponent of the penumbra (#815's "kind" 2 is an exponent of 2) |
+| 21 | the near fade distance (a spot), factor `x^6 (7 - 6x)` with `x = d / w21`; for 100 and up the radius of its falloff |
+
+A point light's attenuation is the window over the denominator; a spot's adds the near fade and its cone (1 inside the inner cone,
+`((cos - outer) / (inner - outer))^exponent` between the cones, 0 outside); a sphere's is the window over `max(d / radius, 1)^2`; for 100 and
+up the point-like `window / (1 + max(d - w21, 0.001)^2)`, which is only one of three models the game picks through a table of run-time
+constants (which type picks which is not determined, and the two volume models are not carried). A sphere's horizon term and its light moved
+to the sphere's closest point use the view vector and are not carried either, nor the game's light mask (screen-space shadows on lamps),
+which does not belong at a ray's hit. The header and the 48 bytes after the records are not read by the lit programs, and the game caps the
+lamps one pixel loops over at a run-time value that is not known.
+
+`vk_rt_lights.cpp` reads the list once a frame, at the first draw into the scene's targets that has it, so no pass of its own runs over the
+draws; `rt_lights_policy.h` decodes it (with no Vulkan in it, so `tests/test_rt_lights.py` runs it on invented blocks) and refuses a block that
+is not the list, and a record that is not a light (type 5 or one the lit programs were not seen to handle, a word its type reads that is not
+finite, no colour, a range of nothing). A pass takes the frame's list with `rt::lights(cmd)`: a storage buffer of 64 lamps at most (80
+bytes each), uploaded when the list changed, laid out as `shaders/rt_lights.glsl` declares it, which also has `rt_light_attenuation`,
+`rt_light_incident` (the lamp's colour times the attenuation, and the direction to it) and `rt_light_radiance` (the game's diffuse light at a
+point: colour times attenuation times `max(N . L, 0) / pi`, to be multiplied with the albedo); `rt_lights_policy.h` has the same arithmetic in
+C++, which the test checks on numbers. Nothing uses it yet: `RX_VK_RT_LIGHTS=1` reads it alone, so that it can be checked in the game first.
+
+`RX_VK_RT_LIGHTS_LOG=<n>` logs every n-th frame that has a list, one line: `vk: rt: lights: frame <f>: <k> lamps : <type name> (<type>) at <x>
+<y> <z> range <r> colour <r> <g> <b>; ...` for the first four, with `cone <inner> <outer> exp <e>` for a spot and `radius <r>` for a sphere.
+`(glow)` (a range under half a unit: an effect's glow, not a lamp) marks a lamp. A block that is not the list is logged once (`... is not
+the game's lamp list`).
 
 ## Cost
 

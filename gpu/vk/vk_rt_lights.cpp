@@ -1,6 +1,6 @@
 // The game's local lights (lamps, torches, the fairy) for the ray tracing passes (docs/ray-tracing.md, Local lights). The game gives every
 // lit draw a list of them in one storage block (the vertex stage's first: rt_lights_policy.h has its layout, found by JayDeGoodz in pull
-// request #815, whose capture of it this takes over). It is read here once a frame, at the first draw into the scene's targets that has
+// request #815, whose capture of it this takes over, its words read from the lit programs). It is read here once a frame, at the first draw into the scene's targets that has
 // it: no pass of its own over the draws. The decoded lamps are kept; rt::lights(cmd) hands the frame's
 // list to a pass as a GPU buffer (shaders/rt_lights.glsl), uploaded when it changed.
 // RX_VK_RT_LIGHTS=1: the capture, on its own (no acceleration structures, no other part needed). RX_VK_RT_LIGHTS_LOG=<n>: every n-th frame
@@ -51,13 +51,17 @@ State& st() {
 constexpr uint32_t kTries = 64;   // (different blocks a frame may be refused before the capture gives up on the frame: some of the scene's draws are given another storage block)
 
 void log_lamps(const State& S, uint64_t frame) {
-    char line[768];
+    char line[1024];
     int at = std::snprintf(line, sizeof line, "vk: rt: lights: frame %llu: %zu lamps", (unsigned long long)frame, S.lamps.size());
     for (size_t i = 0; i < S.lamps.size() && i < 4 && at > 0 && static_cast<size_t>(at) < sizeof line; i++) {
         const rt_lights::Lamp& l = S.lamps[i];
-        at += std::snprintf(line + at, sizeof line - static_cast<size_t>(at), "%s #%u kind %u at %.2f %.2f %.2f range %.2f colour %.2f %.2f %.2f%s", i ? ";" : " :",
-                            l.number, l.kind, l.place[0], l.place[1], l.place[2], l.range, l.colour[0], l.colour[1], l.colour[2],
-                            l.fairy ? " (fairy)" : l.glow ? " (glow)" : "");
+        at += std::snprintf(line + at, sizeof line - static_cast<size_t>(at), "%s %s (%u) at %.2f %.2f %.2f range %.2f colour %.2f %.2f %.2f", i ? ";" : " :",
+                            rt_lights::type_name(l.type), l.type, l.place[0], l.place[1], l.place[2], l.range, l.colour[0], l.colour[1], l.colour[2]);
+        if (l.type == rt_lights::kTypeSpot && at > 0 && static_cast<size_t>(at) < sizeof line)
+            at += std::snprintf(line + at, sizeof line - static_cast<size_t>(at), " cone %.3f %.3f exp %.2f", l.cone[0], l.cone[1], l.exponent);
+        else if (l.type == rt_lights::kTypeSphere && at > 0 && static_cast<size_t>(at) < sizeof line)
+            at += std::snprintf(line + at, sizeof line - static_cast<size_t>(at), " radius %.3f", l.inv_radius > 0.0f ? 1.0f / l.inv_radius : 0.0f);
+        if (l.glow && at > 0 && static_cast<size_t>(at) < sizeof line) at += std::snprintf(line + at, sizeof line - static_cast<size_t>(at), " (glow)");
     }
     logf("%s", line);
 }
@@ -126,7 +130,7 @@ Lights lights(VkCommandBuffer cmd) {
             S.told_cut = true;
             logf("vk: rt: lights: %zu lamps in the list, the first %u go to the passes", S.lamps.size(), n);
         }
-        vkCmdUpdateBuffer(cmd, S.buffer, 0, S.bytes.size(), S.bytes.data());   // (4112 bytes at most: one update's most is 65536)
+        vkCmdUpdateBuffer(cmd, S.buffer, 0, S.bytes.size(), S.bytes.data());   // (5136 bytes at most: one update's most is 65536)
         full_barrier(cmd, "barrier (rt lights)");
         S.uploaded = S.version, S.uploaded_count = n;
     }

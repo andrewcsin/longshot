@@ -1,0 +1,3 @@
+| Date | Build | OS / desktop | GPU / driver | CPU / RAM | Settings | Where | Result |
+|---|---|---|---|---|---|---|---|
+| 2026-11-15 | audio runtime 05bc368136f26c9a8ad0f34ccc7e5d7e11b979ff; main a0be15b318936245b80bbf57286826af9c549152 | Windows 10 Pro 19045; host build | RTX 3080; driver 32.0.16.2124; not exercised by build | Ryzen 9 5900XT; 63.9 GiB usable RAM | llvm-mingw 20261104; pinned CPM headers; retained work; 12 jobs; automatic preparation disabled | windows-build05; refreshed dedicated audio test folder, backups retained | Exit 0 in 722.64 s; source hashes unchanged; static EXE/DLL inspection passed, AMD64 and no writable-executable sections; prior stopped attempts with incomplete tool paths are excluded |

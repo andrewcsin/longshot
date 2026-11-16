@@ -3402,7 +3402,9 @@ struct TlPool {
     Pool* p;
     uint64_t gen;
 };
-thread_local TlPool tl_pools[1024];   // (a parallel replay thread's: by 64 KB page, read without the lock)
+// (a parallel replay thread's: by 64 KB page, read without the lock. p may point at a retired pool's freed record
+// (RX_VK_REAP_RETIRED): it is dereferenced only after gen matches pools_gen, which retire_pool bumps)
+thread_local TlPool tl_pools[1024];
 
 Pool* pool_of(uint64_t guest, uint64_t size) {
     if (!size || size > UINT64_MAX - guest) return nullptr;
@@ -4149,9 +4151,13 @@ void cut_cpu_words(const Pool& p, std::vector<VkBufferCopy>& runs) {
 // ---- a pool remade larger (a 16 MB chunk the game's next pool runs past): the old one leaves the table but stays
 // alive, as this submission's bindings, its mirror syncs and its write-backs still use it. Erasing it left those
 // lists pointing into a freed map node: the write-back copied with garbage handles and the device was lost (the
-// daytime title scene, whose pools cross chunk ends). Retired pools are kept (a few, never reused). ----
+// daytime title scene, whose pools cross chunk ends). Retired pools are kept until they hold nothing (never reused). ----
 // (Extracted from the table, not erased: the node, and the Pool in it, stay where they were, so the mirror's lists and
 // a parallel replay thread's pool cache still point at a live one.)
+// (RX_VK_REAP_RETIRED=1: retired_pools_reap frees a record once it holds nothing, so every list that keeps a Pool* past
+// this submission must drop a retired one: mirror_wanted, sparse_wanted, last_pool and pool_cache here; dead_blocks at
+// mirror_free; mirror_synced and writebacks at memory_begin_submission, before the reap. tl_pools keeps a dangling
+// pointer, read only after its pools_gen check, which the increment below makes fail. A new such list goes here)
 std::deque<std::map<uint64_t, Pool>::node_type> retired_pools;
 
 void retire_pool(std::map<uint64_t, Pool>::iterator it) {
@@ -4883,7 +4889,8 @@ std::deque<DeadMirror> dead_mirrors;
 // DRM_IOCTL_AMDGPU_CS. Retired pools were never given back, so the pages it checked only grew with each pool merge: in Kokiri
 // Forest ~1.3 GB of imports, 15-45 ms a submission (3-4 fps on an RX 7800 XT with 11 ms of GPU time; issues 312, 413). Its
 // table entries went at its retirement, and its mirror goes before (mstate), so once the GPU is past retired_value nothing
-// reaches it. The node stays (pointers to it are kept elsewhere); only its buffer and memory go. RX_VK_KEEP_RETIRED=1: kept
+// reaches it. The node stays (pointers to it are kept elsewhere: retire_pool lists them) and only its buffer and memory go;
+// with RX_VK_REAP_RETIRED=1 retired_pools_reap frees the node later, once it holds nothing. RX_VK_KEEP_RETIRED=1: kept
 uint64_t st_retired_imports_freed = 0, st_retired_import_bytes_freed = 0;
 uint64_t dead_import_bytes = 0;   // (queued in dead_imports: still in the heap's use until the GPU is past them)
 void reap_mirrors() {   // (pools_mu held)

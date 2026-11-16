@@ -54,6 +54,7 @@ enum {
     SLOW_MS = 250, KIT_HOLD_MS = 600, SETTLE_MS = 300, PLACE_TIMEOUT_MS = 4000, RETRY_MS = 2000, HUD_MS = 250, TRACE_MS = 500,
     CONTACT_HOLD_MS = 1500,   /* the contact capability outlives a failed read of the other body by this long */
     SLOW_HOLD_MS = 1500,      /* the accepted players and the room's terms outlive a failed read by this long (a busy lock, a view a tick behind) */
+    PLAYING_HOLD_MS = 1500,   /* the game's play flag outlives a stall of its play clock by this long (the host closes it after 2.5 s without a tick) */
     QUEUE_TRACE_MS = 1000, QUEUE_TRACE_SAMPLES = 90,   /* HOS_COOP_PVP_TRACE: the game-data manager's pending-set rings, once a second in a room */
     SPAWN_TOLERANCE_MM = 750,
 };
@@ -87,6 +88,8 @@ static struct {
     uint64_t hud_at, trace_at, power_logged, queue_at, owner_at, drop_at;
     uint64_t contact_at, contact_lost_at, contact_say_at, interrupt_id;   /* the last good read of the other body, since when it fails, its log line, the match whose interruption was explained */
     int contact_lost_logged;
+    uint64_t play_at, play_lost_at, play_say_at;   /* the last update with the game's play flag on, since when it is off, its last line */
+    int play_lost_logged;
     char peer_text[96];          /* the text of a read that failed on the pose's age */
     uint64_t members_at, terms_at, held_since[2], held_say_at[2];   /* the last good read of the accepted players and of the room's terms; since when each failed, and its last line */
     uint32_t members_epoch;      /* the rules epoch the accepted players were read for */
@@ -411,6 +414,9 @@ static void hud(uint64_t now) {
     if (changed) hos_coop_chat_note("Duel", text);
 }
 
+/* A duel is running (preview to settling) or a Ready is placing Link: the only time a held read is worth a line. */
+static int duel_live(void) { return (D.pvp.has && D.pvp.duel.state >= COOP_DUEL_PREVIEW && D.pvp.duel.state <= COOP_DUEL_SETTLING) || D.arm; }
+
 void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components) {
     if (!hos_oot_coop_pvp_enabled()) return;
     if (!TryAcquireSRWLockExclusive(&D.update)) return;
@@ -527,6 +533,24 @@ void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components) {
         D.arm = 0;
     }
 
+    /* The game's play flag is the host's gate (host/oot_coop.c): it goes off when the game's play clock has not ticked for 2.5 s and on at the next
+       tick, so a game that stalled that long closes it for a moment (pvp2-f-02: one update with the flag off ended a round). Like the other reads it
+       is held PLAYING_HOLD_MS after it was last on and said; a flag off for longer is a real pause. An event or a load is read directly below and is
+       never held. */
+    const int flag = hos_oot_coop_playing();
+    if (flag) {
+        if (D.play_lost_logged) hos_log("coop: duel: the game's play flag is on again after %llu ms", (unsigned long long)(now - D.play_lost_at));
+        D.play_at = now, D.play_lost_at = 0, D.play_lost_logged = 0;
+    } else {
+        if (!D.play_lost_at) D.play_lost_at = now;
+        if (duel_live() && (!D.play_lost_logged || now - D.play_say_at >= 1000)) {
+            D.play_say_at = now, D.play_lost_logged = 1;
+            hos_log("coop: duel: the game's play flag is off: its play clock has not ticked lately (%llu ms since it was last on; the flag is kept for %d ms)",
+                    (unsigned long long)(D.play_at ? now - D.play_at : 0), PLAYING_HOLD_MS);
+        }
+    }
+    const int playing = flag || (D.play_at && now - D.play_at < PLAYING_HOLD_MS);
+
     /* the engine's context: receiver-owned facts only */
     CoopDuelContext ctx = {0};
     ctx.enabled = 1, ctx.diagnostic = 1;
@@ -534,7 +558,7 @@ void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components) {
     ctx.accepted = D.offer.token != 0 && peer_id > 0 && (D.members & (1u << peer_id)) != 0;
     ctx.temporary = coop_profile_active();
     ctx.menu_or_chat = rx_option(HOS_OPT_CHAT_FOCUS, 0) || rx_option(1, 0);
-    ctx.playing = hos_oot_coop_playing() && local_ok && !local.event && !local.loading;
+    ctx.playing = playing && local_ok && !local.event && !local.loading;
     ctx.self = D.terms_ok ? D.self : D.pvp.duel.context.self;
     ctx.offer = D.offer.token, ctx.epoch = D.offer.rules.epoch;
     ctx.save_generation = D.gen[0], ctx.area_generation = D.gen[1], ctx.kit_generation = D.gen[2];
@@ -597,7 +621,7 @@ void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components) {
         hos_log("coop: duel: interrupted with: %s; the other player's body: %s; native power %u (owner actor %u, Link %u, sword %u)", facts,
                 peer_ok ? "readable" : peer_why, power ? units : 0, owner, n.link_id, n.sword_id);
         hos_log("coop: duel: interrupted, the parts of playing: the game's flag %d, Link read %d, map and event read %d (event %d, loading %d)",
-                hos_oot_coop_playing(), read, local_ok, local.event, local.loading);
+                flag, read, local_ok, local.event, local.loading);
     }
     for (unsigned i = 0; i < nnote; i++) hos_log("%s", notes[i]);
     if (nout && peer_member > 0) send_out(out, nout, peer_member, now);

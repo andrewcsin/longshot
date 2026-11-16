@@ -87,6 +87,17 @@ MUTATIONS = {
     "consent-temporary": ("if (!coop_profile_active() || !D.offer.presence_accepted) return;", "if (!D.offer.presence_accepted) return;"),
     "consent-record": ('snprintf(D.consent_stamp, sizeof D.consent_stamp, "%s", stamp);', "(void)0;"),
     "consent-accept": ("if (!hos_oot_coop_kit_accept(stamp, D.offer.token)) return;", "(void)hos_oot_coop_kit_accept(stamp, D.offer.token);"),
+    "playing-hold": ("const int playing = flag || (D.play_at && now - D.play_at < PLAYING_HOLD_MS);", "const int playing = flag;"),
+    "playing-hold-forever": ("(D.play_at && now - D.play_at < PLAYING_HOLD_MS);", "(D.play_at != 0);"),
+    "playing-hold-all": ("ctx.playing = playing && local_ok && !local.event && !local.loading;",
+                         "ctx.playing = (playing && local_ok && !local.event && !local.loading) || (D.play_at && now - D.play_at < PLAYING_HOLD_MS);"),
+    "playing-event": ("ctx.playing = playing && local_ok && !local.event && !local.loading;", "ctx.playing = playing && local_ok && !local.loading;"),
+    "playing-loading": ("ctx.playing = playing && local_ok && !local.event && !local.loading;", "ctx.playing = playing && local_ok && !local.event;"),
+    "playing-say": ("if (duel_live() && (!D.play_lost_logged || now - D.play_say_at >= 1000)) {", "if (0) {"),
+    "playing-say-rate": ("if (duel_live() && (!D.play_lost_logged || now - D.play_say_at >= 1000)) {", "if (duel_live()) {"),
+    "playing-say-idle": ("if (duel_live() && (!D.play_lost_logged || now - D.play_say_at >= 1000)) {", "if ((!D.play_lost_logged || now - D.play_say_at >= 1000)) {"),
+    "playing-recovered": ("if (D.play_lost_logged) hos_log(\"coop: duel: the game's play flag is on again", "if (0) hos_log(\"coop: duel: the game's play flag is on again"),
+    "playing-reset": ("D.play_at = now, D.play_lost_at = 0, D.play_lost_logged = 0;", "D.play_at = now;"),
 }
 
 

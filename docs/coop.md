@@ -1736,6 +1736,13 @@ rules epoch drops what was held at once. While a duel runs or a Ready is pending
 could not be read: <reason> (<n> ms since the last good read; ...)` is one line a second and `... can be read again after <n> ms`
 ends it; with no duel, no Ready and no placement nothing is said.
 
+**The game's play flag is held too.** The host's flag that the game is being played (`gate()` in `host/oot_coop.c`) goes off when the
+game's play clock has not ticked for 2.5 s and on again at the next tick, so a game thread that stalled that long closed it for one
+update and ended a round in a real run (the clock took more than 2.5 s to go from one second to the next). The flag outlives that by 1.5 s; an event or a map load is
+read at every update and is never held, and a flag that stays off is a pause and ends the duel as before. While a duel runs or a Ready is
+pending, `coop: duel: the game's play flag is off: its play clock has not ticked lately (<n> ms since it was last on; ...)` is one line a
+second and `... is on again after <n> ms` ends it.
+
 **Not done.** Solid cover and a native ray test; a hit reaction, flinch or knock-back on the victim (the display and the log are the
 only feedback); ranged items, spins and jump attacks (slash nodes only); a measured sword reach; Windows and cross-play runs of the
 duel; per-sword balance (the damage percent and hearts are the only tuning). Ready places both Links at their spawns.

@@ -549,6 +549,41 @@ static void slow_reads_held(void) {
     CHECK(!D.members && !saw("could not be read"));
     puts("PASS: a room read that failed is held for 1.5 s and said (once a second, with its reason); a Ready and a running duel carry on; a loss that lasts ends them with every fact in the log");
 }
+static void playing_held(void) {
+    /* pvp2-f-02: one update in which hos_oot_coop_playing() was 0 ended a round. The host's play flag (host/oot_coop.c gate()) goes off when the
+       game's play clock has not ticked for 2.5 s and on again at the next tick, so a stalled game closes it for a moment. Like the other reads it is
+       held for 1.5 s after it was last on, and said; an event or a load is read directly and is never held; a flag that stays off is a real pause. */
+    reach_active();
+    log_n = 0; playing = 0; both(30); playing = 1; both(90);       /* ONE update with the flag off */
+    CHECK(D.pvp.duel.state == COOP_DUEL_ACTIVE && peer.duel.state == COOP_DUEL_ACTIVE && !saw("state Interrupted"));
+    CHECK(saw("the game's play flag is off") && saw("the game's play flag is on again after"));
+    log_n = 0; playing = 0; both(600);                             /* a stall that lasts a while */
+    CHECK(D.pvp.duel.state == COOP_DUEL_ACTIVE && peer.duel.state == COOP_DUEL_ACTIVE && !saw("state Interrupted"));
+    CHECK(saw("the game's play flag is off: its play clock has not ticked lately (") && saw("the flag is kept for 1500 ms"));
+    CHECK(log_count("the game's play flag is off") == 1);          /* said once, not at every update */
+    both(500); CHECK(log_count("the game's play flag is off") == 2 && D.pvp.duel.state == COOP_DUEL_ACTIVE);   /* and again a second on, still inside the 1.5 s */
+    playing = 1; log_n = 0; both(90);
+    CHECK(saw("the game's play flag is on again after") && D.pvp.duel.state == COOP_DUEL_ACTIVE);
+    log_n = 0; both(300); CHECK(!saw("play flag"));                 /* then quiet */
+    /* the flag held does not hide an event or a load: those are read directly */
+    log_n = 0; playing = 0; both(300); warp_event = 1; both(90);
+    CHECK(D.pvp.duel.state == COOP_DUEL_INTERRUPTED && saw("state Interrupted")); warp_event = 0; playing = 1;
+    reach_active(); warp_event = 1; both(90); CHECK(D.pvp.duel.state == COOP_DUEL_INTERRUPTED);   /* an event, with the flag on */
+    warp_event = 0; reach_active(); warp_loading = 1; both(90); CHECK(D.pvp.duel.state == COOP_DUEL_INTERRUPTED); warp_loading = 0;
+    /* off for good: once the 1.5 s ran out both games end, and the line carries the facts */
+    reach_active(); log_n = 0; playing = 0; both(2000);
+    CHECK(D.pvp.duel.state == COOP_DUEL_INTERRUPTED && saw("state Interrupted") && log_count("interrupted with:") == 1);
+    CHECK(saw("interrupted with: joined 1 accepted 1 offer 55 epoch 3 temporary 1 playing 0 menu_or_chat 0 self 0"));
+    CHECK(saw("interrupted, the parts of playing: the game's flag 0, Link read 1, map and event read 1 (event 0, loading 0)"));
+    both(90); CHECK(peer.duel.state == COOP_DUEL_INTERRUPTED);
+    log_n = 0; run(3000); CHECK(!saw("play flag"));                 /* nothing runs any more: no line, whatever the flag does */
+    /* a Ready that is placing Link when the flag drops goes out on the held flag */
+    reset_adapter(); tick(30); start_peer(); D.slow_at = 0; tick(30);
+    CHECK(hos_oot_coop_pvp_request()); tick(30); CHECK(D.arm == 2);
+    log_n = 0; playing = 0; run(600);
+    CHECK(D.pvp.has && sent_n == 1 && !saw("Ready refused") && saw("the game's play flag is off"));
+    puts("PASS: the game's play flag is held for 1.5 s and said (once a second); an event or a load ends the duel at once; a flag off for good ends both games with the facts in the log");
+}
 static void arena_and_cancel(void) {
     reset_adapter(); tick(30); start_peer(); D.slow_at = 0; tick(30);
     hos_oot_coop_pvp_request(); run(500); wire_to_peer(); peer_frame();
@@ -607,7 +642,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "off")) { off_and_unsupported(); }
     else {
         setenv("HOS_COOP_PVP_NATIVE", "1", 1);
-        switched_on(); native_reads(); refusals(); owners_before_ready(); arm_losses(); dropped_messages(); engine_refusal(); peer_readies_first(); a_duel(); body_unreadable(); slow_reads_held(); arena_and_cancel(); queue_trace(); kit_consent();
+        switched_on(); native_reads(); refusals(); owners_before_ready(); arm_losses(); dropped_messages(); engine_refusal(); peer_readies_first(); a_duel(); body_unreadable(); slow_reads_held(); playing_held(); arena_and_cancel(); queue_trace(); kit_consent();
     }
     printf("PASS: %u adapter fixture assertions (%s)\n", checks, argv[1]);
     return 0;

@@ -1954,8 +1954,13 @@ bool xfb_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, 
         d.instances < 1 || d.instances > 4096 || (uint64_t)d.count * (uint64_t)d.instances > 300000)
         return false;
     const Stage* vs = nullptr;
-    for (const Stage& st : p.stages)
+    for (const Stage& st : p.stages) {
+        // (the Xfb mode is the last stage before the rasterizer's: with a tessellation or geometry stage after the vertex
+        // stage, the patched vertex stage would not be)
+        if (st.vk_stage & (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT | VK_SHADER_STAGE_GEOMETRY_BIT))
+            return false;
         if (st.nvn_stage == 0) vs = &st;
+    }
     if (!vs || !(vs->info.constant_buffer_mask & (1u << 13)) || vs->info.constant_buffer_used_sizes[13] < 192) return false;
     const nvn_p_bind_buf& block = s.ubo[0][10];
     float c[48];

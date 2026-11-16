@@ -34,7 +34,7 @@ MUTATIONS = [
     ("folder-links-followed", "if (is_dir && (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;", ""),
     ("case-of-a-path-counts", "*q = *q == '\\\\' ? '/' : (*q >= 'A' && *q <= 'Z') ? (char)(*q - 'A' + 'a') : *q;", "*q = *q == '\\\\' ? '/' : *q;"),
     ("mod-without-files-counts", "if (files == before) continue;", "(void)before;"),
-    ("root-link-followed", "if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_REPARSE_POINT)) return;", ""),
+    ("root-link-followed", "if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_REPARSE_POINT)) return;", "(void)at;"),
     ("junk-counts", "if (junk(fd.cFileName, is_dir)) continue;", ""),
     ("one-read-only", "if (got < READ_BYTES) break;", "break;"),
     ("unreadable-is-empty", "n = UINT64_MAX, memset(h, 0, sizeof h);", "n = 0, memset(h, 0, sizeof h);"),

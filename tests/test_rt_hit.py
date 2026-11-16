@@ -78,7 +78,7 @@ def main():
          "scene_alpha() is not behind the switch and a device with no micromaps")
     need("if (!n.c.format || n.c.format == kHoles || n.skinned || n.terrain || !scene_alpha()) return {};" in scene, "cut_bits runs without the switch")
     need("if (scene_alpha()) hit::begin(frame);" in scene, "begin is not behind scene_alpha()")
-    need(scene.count("hit::flush(cmd, count);") == 1 and scene.count("FORCE_NO_OPAQUE_BIT_KHR") == 1, "the scene's hooks")
+    need(scene.count("hit::flush(cmd, count);") == 1 and scene.count("FORCE_NO_OPAQUE_BIT_KHR") == 3 and scene.count("hit::place(") == 3, "the scene's hooks")
     includes = re.findall(r'#include "([^"]+)"', hit)
     need(includes[-1] == "vk_work.h", "vk_rt_hit.cpp: vk_work.h is not the last include")
 

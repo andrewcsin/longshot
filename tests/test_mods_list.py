@@ -299,6 +299,9 @@ def build_entry(built, tmp):
     kept_returns = getattr(ep, "make_returns", None)   # (the returns' pass reads the image: no hooks here)
     if kept_returns is not None:
         ep.make_returns = lambda main, files, log=print: []
+    kept_parse = getattr(ep, "parse_file", None)   # (the overlaps' pass reads each applied file's bytes again)
+    if kept_parse is not None:
+        ep.parse_file = lambda main, name, raw: {}
     try:
         said = []
         want = [("c", True), ("a", False), ("b", True)]
@@ -324,6 +327,8 @@ def build_entry(built, tmp):
         ep.Main, ep.classify_file = kept[1], kept[2]
         if kept_returns is not None:
             ep.make_returns = kept_returns
+        if kept_parse is not None:
+            ep.parse_file = kept_parse
         if kept[3] is not None:
             os.environ["HOS_OPTIONS_FILE"] = kept[3]
     make = (ROOT / "nx2" / "make_game.py").read_text(encoding="utf-8")

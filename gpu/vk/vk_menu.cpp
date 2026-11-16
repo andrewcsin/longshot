@@ -26,6 +26,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <system_error>
 #include <vector>
 
@@ -4465,24 +4466,34 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
         int k = 0;
         for (int i = 0; i < kCols; i++)
             if (col[i].ms > 0) ms[k++] = col[i].ms;
-        // (up at once, down slowly, so the whole graph does not rescale with each frame that scrolls out)
+        // (up at once, down slowly, so the whole graph does not rescale with each frame that scrolls out: 0.5% a 60th of a second,
+        // whatever the frame rate the counter is drawn at)
         const double want = fs::graph_top(target, fs::typical_ms(ms, k));
-        topms = want >= topms ? want : std::max(want, topms * 0.995);
+        static int64_t decayed_at = 0;
+        const double ticks = decayed_at && now > decayed_at ? std::min(60.0, (now - decayed_at) / (fs::kSecond / 60.0)) : 1.0;
+        decayed_at = now;
+        topms = want >= topms ? want : std::max(want, topms * std::pow(0.995, ticks));
     }
     const bool parts = level >= fs::kBreakdown;
     const float x0 = at(gw), x1 = x0 + gw, gy0 = y + 8 * s, gy1 = gy0 + gh;
     const float cw = gw / kCols, py = (float)(gh / topms);
     const float thin = std::max(1.0f, 1.75f * s);
     const ImU32 line_col = ui::rgba(130, 240, 150), fill_top = ui::rgba(120, 225, 140, 80), fill_bot = ui::rgba(120, 225, 140, 0);
-    // (the floor: a faint line; the cap's frame time: a dashed one, its value at the inner end)
+    // (the floor: a faint line; the cap's frame time: a dashed one, its value at the inner end. The dashes are drawn last, over
+    // the columns and the line, with a dark line under them: in view over any part's colour)
     c.d->AddLine(ImVec2(x0, std::floor(gy1) + 0.5f), ImVec2(x1, std::floor(gy1) + 0.5f), ui::rgba(255, 255, 255, 60), std::max(1.0f, s));
+    const auto cap_line = [&](float ty) {
+        const float dash = 4 * s, gap = 3 * s, w = std::max(1.0f, 1.25f * s);
+        c.d->AddLine(ImVec2(x0, ty + w), ImVec2(x1, ty + w), ui::rgba(0, 0, 0, 140), w);
+        for (float x = x0; x < x1; x += dash + gap)
+            c.d->AddLine(ImVec2(x, ty), ImVec2(std::min(x + dash, x1), ty), ui::rgba(255, 255, 255, 230), w);
+    };
+    const float cap_y = target > 0 ? std::floor(gy1 - (float)target * py) + 0.5f : -1;   // (Uncapped without V-Sync: no line)
     {
         // (the scale's two values outside the graph, on its inner side: the cap's frame time at its line, the top at the top)
         char t[16];
-        if (target > 0) {   // (Uncapped without V-Sync: no line)
-            const float ty = std::floor(gy1 - (float)target * py) + 0.5f, dash = 4 * s, gap = 3 * s;
-            for (float x = x0; x < x1; x += dash + gap)
-                c.d->AddLine(ImVec2(x, ty), ImVec2(std::min(x + dash, x1), ty), ui::rgba(255, 255, 255, 110), std::max(1.0f, s));
+        if (target > 0) {
+            const float ty = cap_y;
             snprintf(t, sizeof t, "%.1f", target);
             lab.draw(c.d, left ? x1 + 5 * s : x0 - 5 * s - lab.width(t), ty - label * 0.55f, ui::rgba(235, 235, 235), t, s);
         }
@@ -4544,8 +4555,11 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
         c.d->AddPolyline(under, n, ui::rgba(0, 0, 0, 150), ImDrawFlags_None, thin + std::max(1.0f, s));
         c.d->AddPolyline(pts, n, line_col, ImDrawFlags_None, thin);
     }
+    if (cap_y > gy0) cap_line(cap_y);
     // (red ticks: spikes, frames past twice the cap's and half again the graph's usual (a steady slow stretch is not a row of
-    // them), and with the Breakdown the frames that built shaders or left draws out)
+    // them), and with the Breakdown the frames that built shaders or left draws out. A frame's tick is decided once, the first
+    // time a column shows it, and kept while it scrolls by: decided again at every drawing from the columns on screen, a frame
+    // near the line went on and off as others scrolled in and out and the scale settled)
     float usual = 0;
     {
         int k = 0;
@@ -4553,12 +4567,24 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
             if (col[i].ms > 0) usual += col[i].ms, k++;
         usual = k ? usual / k : 0;
     }
-    for (int i = 0; i < kCols; i++)
-        if ((col[i].ms > 2 * target && col[i].ms > 1.5f * usual) || col[i].ms > topms || (parts && mark[i])) {   // (no target: past half again the usual)
+    static std::unordered_map<int64_t, bool> spike_of;   // (a frame's at_ns: its tick)
+    if (spike_of.size() > 4 * kCols) {   // (the frames past the window's left end)
+        int64_t oldest = INT64_MAX;
+        for (int i = 0; i < kCols; i++)
+            if (col[i].ms > 0) oldest = std::min(oldest, col[i].at_ns);
+        for (auto it = spike_of.begin(); it != spike_of.end();) it = it->first < oldest ? spike_of.erase(it) : std::next(it);
+    }
+    for (int i = 0; i < kCols; i++) {
+        if (col[i].ms <= 0) continue;
+        auto [it, fresh] = spike_of.try_emplace(col[i].at_ns, false);
+        if (fresh)   // (no target: past half again the usual)
+            it->second = (col[i].ms > 2 * target && col[i].ms > 1.5f * usual) || col[i].ms > topms;
+        if (it->second || (parts && mark[i])) {
             const float cx = cx_of(i);
             c.d->AddCircleFilled(ImVec2(cx, gy0 - 3 * s), 2.2f * s, ui::rgba(0, 0, 0, 120));
             c.d->AddCircleFilled(ImVec2(cx, gy0 - 3 * s), 1.6f * s, ui::rgba(240, 100, 85));
         }
+    }
     c.d->PopClipRect();
     if (!parts) return;
     // (longshot) the render thread's lane: its frame in ms on the frame graph's scale (its own height), the work and the waits
@@ -4574,9 +4600,7 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
         {
             char t[16];
             if (target > 0) {
-                const float ty = std::floor(ry1 - (float)target * rpy) + 0.5f, dash = 4 * s, gap = 3 * s;
-                for (float x = x0; x < x1; x += dash + gap)
-                    c.d->AddLine(ImVec2(x, ty), ImVec2(std::min(x + dash, x1), ty), ui::rgba(255, 255, 255, 110), std::max(1.0f, s));
+                const float ty = std::floor(ry1 - (float)target * rpy) + 0.5f;
                 snprintf(t, sizeof t, "%.1f", target);
                 scale_label(t, ty, ui::rgba(235, 235, 235));
             }
@@ -4596,6 +4620,10 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
                 c.d->AddRectFilled(ImVec2(l, yt), ImVec2(r, yb), alpha(rt_col[k], 190));
                 yb = yt;
             }
+        }
+        if (target > 0) {   // (over the lane's columns, as the frame graph's)
+            const float ty = std::floor(ry1 - (float)target * rpy) + 0.5f;
+            if (ty > ry0) cap_line(ty);
         }
         c.d->PopClipRect();
     }

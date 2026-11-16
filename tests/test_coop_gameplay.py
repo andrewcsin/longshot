@@ -192,6 +192,43 @@ int main(void) {
     assert(calls == 9);   /* the first dispatch, the area's, six that no change ended, and the one with no offer */
     travel.travel_generation = UINT64_MAX;
     assert(!coop_gameplay_ticket(&travel, COOP_GAMEPLAY_TRAVEL, 2, 202, &ticket));
+    // Version 5: ten writer slots. SHOTS, EVENTS, DOWNED and one spare follow KIT, so no existing slot number moves.
+    assert(COOP_GAMEPLAY_VERSION == 5 && COOP_GAMEPLAY_WRITERS == 10);
+    assert(COOP_GAMEPLAY_PROGRESS == 0 && COOP_GAMEPLAY_BODIES == 1 && COOP_GAMEPLAY_WORLD == 2 && COOP_GAMEPLAY_CLOCK == 3);
+    assert(COOP_GAMEPLAY_TRAVEL == 4 && COOP_GAMEPLAY_KIT == 5);
+    assert(COOP_GAMEPLAY_SHOTS == 6 && COOP_GAMEPLAY_EVENTS == 7 && COOP_GAMEPLAY_DOWNED == 8 && COOP_GAMEPLAY_SPARE == 9);
+    {
+        // Every slot takes exactly one writer, with the one capability it was registered with; slot 10 does not exist.
+        static const unsigned caps[COOP_GAMEPLAY_WRITERS] = {
+            COOP_GAMEPLAY_DURABLE, COOP_GAMEPLAY_PRESENTATION, COOP_GAMEPLAY_DURABLE, COOP_GAMEPLAY_DURABLE,
+            COOP_GAMEPLAY_TEMPORARY, COOP_GAMEPLAY_TEMPORARY, COOP_GAMEPLAY_TEMPORARY, COOP_GAMEPLAY_DURABLE,
+            COOP_GAMEPLAY_TEMPORARY, COOP_GAMEPLAY_PRESENTATION};
+        CoopGameplay wide = {0};
+        CoopGameplayWriter w = {COOP_GAMEPLAY_VERSION, sizeof w, 0, 0, sizeof(int), write_state};
+        for (unsigned slot = 0; slot < COOP_GAMEPLAY_WRITERS; slot++) {
+            w.slot = slot, w.capability = caps[slot];
+            assert(coop_gameplay_register(&wide, &w));
+            assert(!coop_gameplay_register(&wide, &w));
+        }
+        w.slot = COOP_GAMEPLAY_WRITERS, w.capability = COOP_GAMEPLAY_DURABLE;
+        assert(!coop_gameplay_register(&wide, &w));
+        w.slot = COOP_GAMEPLAY_SPARE, w.version = 4;   // a writer built for version 4 (six slots) is refused on every slot
+        CoopGameplay old = {0};
+        assert(!coop_gameplay_register(&old, &w));
+        c = context(); c.capabilities = COOP_GAMEPLAY_DURABLE;
+        coop_gameplay_publish(&wide, &c);
+        for (unsigned slot = 0; slot < COOP_GAMEPLAY_WRITERS; slot++)
+            assert(coop_gameplay_ticket(&wide, slot, 2, 202, &ticket) == (caps[slot] == COOP_GAMEPLAY_DURABLE));
+        assert(!coop_gameplay_ticket(&wide, COOP_GAMEPLAY_WRITERS, 2, 202, &ticket));
+        c = context(); c.capabilities = COOP_GAMEPLAY_TEMPORARY;   // durable progression is not granted by a temporary copy
+        coop_gameplay_publish(&wide, &c);
+        for (unsigned slot = 0; slot < COOP_GAMEPLAY_WRITERS; slot++)
+            assert(coop_gameplay_ticket(&wide, slot, 2, 202, &ticket) == (caps[slot] == COOP_GAMEPLAY_TEMPORARY));
+        assert(coop_gameplay_ticket(&wide, COOP_GAMEPLAY_SHOTS, 2, 202, &ticket));
+        c.accepted_session[2] = 0;   // an accepted member gone: the SHOTS ticket dies like every other
+        coop_gameplay_publish(&wide, &c);
+        assert(!coop_gameplay_dispatch(&wide, &ticket, &payload, sizeof payload, &value));
+    }
     puts("PASS: owner off makes no guest calls; identity/room/rules/save/area revoke queued work; version/size fail closed; exactly one writer");
 }
 '''

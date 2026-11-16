@@ -5,9 +5,13 @@
 #include <stdint.h>
 #include <string.h>
 
-enum { COOP_GAMEPLAY_VERSION = 4, COOP_GAMEPLAY_MEMBERS = 8, COOP_GAMEPLAY_WRITERS = 6 };
+// Version 5 (in-process only, no wire effect): ten writer slots. PROGRESS..KIT keep their numbers; SHOTS, EVENTS, DOWNED and one spare follow. A slot
+// holds one writer with one capability and one fixed payload size (docs/coop.md, "Adding a layer"): SHOTS and DOWNED are meant for the temporary
+// capability, EVENTS (played room events, which reach the save) and WORLD (a broken pot, a killed enemy) for the durable one.
+enum { COOP_GAMEPLAY_VERSION = 5, COOP_GAMEPLAY_MEMBERS = 8, COOP_GAMEPLAY_WRITERS = 10 };
 enum { COOP_GAMEPLAY_PROGRESS, COOP_GAMEPLAY_BODIES, COOP_GAMEPLAY_WORLD, COOP_GAMEPLAY_CLOCK,
-       COOP_GAMEPLAY_TRAVEL, COOP_GAMEPLAY_KIT };
+       COOP_GAMEPLAY_TRAVEL, COOP_GAMEPLAY_KIT, COOP_GAMEPLAY_SHOTS, COOP_GAMEPLAY_EVENTS, COOP_GAMEPLAY_DOWNED,
+       COOP_GAMEPLAY_SPARE };
 enum { COOP_GAMEPLAY_PRESENTATION = 1, COOP_GAMEPLAY_TEMPORARY = 2, COOP_GAMEPLAY_DURABLE = 4,
        COOP_GAMEPLAY_CAPS = 7 };
 // terms: a number over the room's terms (the rules and permissions, the key that signs them, the save), which no member's arrival, acceptance or leave

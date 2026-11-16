@@ -1725,7 +1725,7 @@ member's ticket, that member's own generation (its binding). A newcomer, another
 whole offer's number (it covers the member list) and the charter's epoch (an admission) change nothing for it. The travel
 slot (Go to friend) is bound to what a journey needs: the temporary capability, the room session, the terms, this save and
 its friend's own generation; not the area (a journey crosses one), not the whole offer, not another member. Every other
-slot keeps the generation that moves with any change of the context. The context (`COOP_GAMEPLAY_VERSION` 4) carries
+slot keeps the generation that moves with any change of the context. The context (`COOP_GAMEPLAY_VERSION` 5) carries
 `terms`; `offer` and `rules_epoch` are set while the whole offer is accepted, and are required, and bind, only for the
 durable capability. Presentation, temporary effects and durable progression are separate
 capabilities, not permission to use one another's writers. This is trusted native code, not a sandbox or a plugin SDK.
@@ -2887,7 +2887,7 @@ Every new rule defaults to 0 and **absent means off**. Numbers in use today are 
 
 Presence bits (rule 99) in use: 1, 2, 4, 8, 16, 64. Reserved: 32 colours, 128 sounds, 256 Epona (`COOP_PRESENCE_SUPPORTED` widens with each).
 
-`coop_gameplay.h` version 4 has ten writer slots, each with one capability and one fixed payload size (in-process only, no wire effect):
+`coop_gameplay.h` version 5 has ten writer slots (version 4 had six), each with one capability and one fixed payload size (in-process only, no wire effect):
 
 | Slot | Writer | Capability |
 |---|---|---|

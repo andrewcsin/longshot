@@ -23,12 +23,13 @@ made-up archives and tables, no game data:
   and its members', a file that is no archive and an archive the game lacks stay the lowest mod's, a copy that cannot be
   read keeps the lowest mod's whole file and is named, a second start uses the archive made before, a changed mod file, a
   changed game file and an archive damaged (cut short, or in place without a change of size) make it again, a mod switched
-  off or moved in longshot_mods.txt changes what is in it, and no file of a mod or of the game is written.
+  off or moved in mods.json changes what is in it, and no file of a mod or of the game is written.
 
 python -I -B tests/test_mods_archives.py [--cc gcc]
 """
 import argparse
 import hashlib
+import json
 import os
 import random
 import shutil
@@ -496,6 +497,7 @@ int64_t hos_now_ns(void) { return 0; }
 int hos_regions(uint64_t (*out)[2], int cap) { (void)out; (void)cap; return 0; }
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
 int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
+const char *hos_options_file(void) { return ""; }   /* (host/options_path.c: no settings file, so mods.json is the game folder's) */
 const char *hos_romfs_dir;
 void hos_mods_init(const char *image_path);
 int hos_mods_romfs(const char *rel, char *out, size_t cap);
@@ -532,7 +534,7 @@ def build_mods(cc, tmp, exe):
         (src / f).write_bytes((ROOT / "host" / f).read_bytes())
     (src / "hos.h").write_text(HOS_H, encoding="utf-8")
     (tmp / "main.c").write_text(MODS_MAIN, encoding="utf-8")
-    sources = [str(src / "mods.c"), str(src / "zs.c"), str(ROOT / "host/restbl.c"), str(tmp / "main.c")]
+    sources = [str(src / "mods.c"), str(src / "zs.c"), str(ROOT / "host/restbl.c"), str(ROOT / "host/mods_list.c"), str(tmp / "main.c")]
     flags = ["-std=gnu11", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0", "-Wno-comment",
              "-I", str(ROOT / "host"), "-I", str(ZSTD)]
     if not WINDOWS:
@@ -548,7 +550,8 @@ def build_mods(cc, tmp, exe):
                                      "#include <limits.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n"
                                      "#include <string.h>\n#include <sys/stat.h>\n#include <unistd.h>\nstatic DWORD last_error;\n"
                                      + "\n".join(pieces) + "\nDWORD GetModuleFileNameA(HMODULE m, LPSTR out, DWORD cap) "
-                                     "{ (void)m; return (DWORD)snprintf(out, cap, \"%s\", getenv(\"TEST_GAME_EXE\")); }\n",
+                                     "{ (void)m; return (DWORD)snprintf(out, cap, \"%s\", getenv(\"TEST_GAME_EXE\")); }\n"
+                                     "void Sleep(DWORD ms) { usleep(ms * 1000); }\n",   # (host/mods.c waits before it tries a write again)
                                      encoding="utf-8")
         sources.append(str(tmp / "posix.c"))
         flags[1:1] = ["-D_GNU_SOURCE", "-I", str(ROOT / "host/posix")]
@@ -558,6 +561,12 @@ def build_mods(cc, tmp, exe):
 def put(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
+
+
+def write_list(game, mods):
+    """the Mods tab's list, mods.json in the game folder (no settings file here): (name, on) in the list's order"""
+    entries = [{"id": "local/" + name, "enabled": on} for name, on in mods]
+    (game / "mods.json").write_bytes(json.dumps({"mods": entries}, indent=2).encode("utf-8"))
 
 
 def same_path(served, path):
@@ -754,7 +763,7 @@ def mods_checks(built, tmp, zstandard):
           line_of(out4, "mods: %s: 2 mods' copies served as one archive" % LAYOUTS).endswith("made now"),
           "an archive damaged in place is served again:\n" + out4)
     # a mod switched off (the Mods tab's file): its changes are in no archive; the layouts and texts have one mod left
-    (game / "longshot_mods.txt").write_text("on 01-first\noff 02-second\non 03-third\n", encoding="utf-8")
+    write_list(game, [("01-first", True), ("02-second", False), ("03-third", True)])
     served5, notes5, out5 = start(*opens)
     got = as_dict(merged(served5, PACK, "the pack without 02-second"), "the pack without 02-second")
     check(got == dict(members, **{D + "Grown.bgyml": text(400), D + "Shared.bgyml": text(80, 7), D + "Third.bgyml": text(60, 14),
@@ -766,7 +775,7 @@ def mods_checks(built, tmp, zstandard):
     t = table_entries(unframe(Path(served5[TABLE]).read_bytes(), "the table"))
     check(t.get(zlib.crc32((D + "Two.bgyml").encode())) == 5500, "a mod switched off: Two's entry is still raised")
     # the order changed: the mod now lowest wins the member two changed
-    (game / "longshot_mods.txt").write_text("on 03-third\non 02-second\non 01-first\n", encoding="utf-8")
+    write_list(game, [("03-third", True), ("02-second", True), ("01-first", True)])
     served6, notes6, out6 = start(*opens)
     got = as_dict(merged(served6, PACK, "the pack, 01-first lowest"), "the pack, 01-first lowest")
     check(got[D + "Shared.bgyml"] == text(80, 7) and got[D + "Two.bgyml"] == text(900) and got[D + "Third.bgyml"] == text(60, 14),

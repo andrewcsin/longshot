@@ -374,6 +374,113 @@ static void place_velocity(void) {
            COOP_PLAYERS_VEL_MAX);
 }
 
+/* ---- a body in an event (COOP_POS_EVENT): the place says when it is a held pose's, so that the follower is told (CoopPlaceInfo.held)
+   Held: the place is a held pose, goes from one to the next place, or goes on from the first pose after the event for one more gap (a pose that is not held after a
+   held one is a new place, not a speed: nothing is carried on from it, and the sweep to it lands there). A body walking into the place of its event is not, nor is one
+   that walks on after the gap that follows the event. Whatever poses arrived since: the sweep is on while the time shown is behind them. */
+
+static void place_held(void) {
+    CoopPlayers p;
+    CoopPos at;
+    CoopPlaceInfo info;
+    const uint8_t FREE = COOP_POS_IN_WORLD, HELD = COOP_POS_IN_WORLD | COOP_POS_EVENT;
+    rig(&p);
+    /* a body walking 0.4 m a pose, 66 ms apart, each arriving 40 ms after it was sent: the time shown is the clock less 40 or 41 ms of offset less 100 ms of delay */
+    for (uint32_t i = 0; i < 3; i++) CHECK(rx(&p, i + 1, 1000 + 66 * i, 1040 + 66 * i, "Field", 0.4f * (float)i, 0, FREE));
+    CHECK(show(&p, 1220, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_BETWEEN && !info.held);
+    /* its event begins at the last place: a held pose, and one every 500 ms */
+    CHECK(rx(&p, 4, 1198, 1238, "Field", 0.8f, 0, HELD));
+    CHECK(show(&p, 1290, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_BETWEEN && !info.held);   /* on its way to the held place: as any walk */
+    CHECK(show(&p, 1345, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_NEWEST && info.held && at.pos[0] == 0.8f);
+    CHECK(show(&p, 1500, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.held && at.pos[0] == 0.8f && !info.vel[0]);
+    CHECK(rx(&p, 5, 1698, 1738, "Field", 0.8f, 0, HELD));
+    CHECK(show(&p, 1800, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_BETWEEN && info.held && at.pos[0] == 0.8f);
+    /* the event ends 144 ms after the last held pose, 40 m away, and the body walks on, a pose every 66 ms: the place goes there between the two poses, held */
+    CHECK(rx(&p, 6, 1842, 1882, "Field", 40.8f, 0, FREE));
+    CHECK(show(&p, 1890, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_BETWEEN && info.held && at.pos[0] > 10 && at.pos[0] < 20);
+    CHECK(rx(&p, 7, 1908, 1948, "Field", 41.0f, 0, FREE));
+    /* (the time shown is still behind the end's pose when the next one has come: the sweep from the last held pose goes on, held, whichever pose is the newest) */
+    CHECK(show(&p, 1960, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_BETWEEN && info.held && at.pos[0] > 30 && at.pos[0] < 40.8f);
+    /* and the first gap after the event's last pose, which the sweep lands in, is held too */
+    CHECK(show(&p, 2000, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_BETWEEN && info.held && at.pos[0] > 40.8f && at.pos[0] < 41.0f);
+    CHECK(rx(&p, 8, 1974, 2014, "Field", 41.2f, 0, FREE));
+    CHECK(show(&p, 2040, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_BETWEEN && info.held && at.pos[0] > 40.8f && at.pos[0] < 41.0f);
+    /* walking on: the next gap is a stream again, followed */
+    CHECK(show(&p, 2060, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_BETWEEN && !info.held && at.pos[0] > 41.0f && at.pos[0] < 41.2f);
+    CHECK(show(&p, 2300, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_EXTRAPOLATED && !info.held);
+    /* the event's last pose and no pose after it: the place stays there, held, however long (nothing is carried on from it) */
+    rig(&p);
+    CHECK(rx(&p, 1, 1000, 1040, "Field", 0, 0, FREE) && rx(&p, 2, 1066, 1106, "Field", 0.4f, 0, FREE) && rx(&p, 3, 1132, 1172, "Field", 0.8f, 0, HELD));
+    CHECK(rx(&p, 4, 1632, 1672, "Field", 0.8f, 0, HELD) && rx(&p, 5, 1776, 1816, "Field", 9, 0, FREE));
+    CHECK(show(&p, 1850, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_BETWEEN && info.held);
+    CHECK(show(&p, 2000, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_NEWEST && info.held && at.pos[0] == 9 && !info.vel[0]);
+    CHECK(show(&p, 2900, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_NEWEST && info.held && at.pos[0] == 9);
+    /* a held pose alone, or the oldest of those kept: held */
+    rig(&p);
+    CHECK(rx(&p, 1, 1000, 1040, "Field", 5, 5, HELD));
+    CHECK(show(&p, 1060, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_NEWEST && info.held && at.pos[0] == 5);
+    CHECK(rx(&p, 2, 1066, 1106, "Field", 9, 9, FREE));
+    CHECK(show(&p, 1110, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_OLDEST && info.held && at.pos[0] == 5);
+    /* no event, no hold: poses that are not held never say so (a stream, a stop, a pose alone) */
+    rig(&p);
+    CHECK(rx(&p, 1, 1000, 1040, "Field", 5, 5, FREE));
+    CHECK(show(&p, 1060, "Field", &at, &info) == COOP_PLAYER_SHOWN && !info.held);
+    CHECK(rx(&p, 2, 1066, 1106, "Field", 5, 5, FREE));
+    CHECK(show(&p, 1110, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_OLDEST && !info.held);
+    CHECK(show(&p, 1400, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_EXTRAPOLATED && !info.held);
+    printf("coop players on a link: the place says when it is a held pose's (an event), the way out of one and the gap after the place it ends at\n");
+}
+
+/* The end of an event through the one call the adapter makes, the body walking on at once (a pose every 66 ms, 0.2 m, from the event's last pose). The poses' own sweep
+   from the last held pose to the new place is the movement: told held (info.held) the follower carries and eases nothing, and the body is at the new place in the first
+   frame the time shown reaches the pose (the fold's follower, told no event, eased each step of the sweep that was past COOP_SNAP_M and under COOP_SNAP_WARP_M, and
+   drew 40 m at COOP_SNAP_EASE_SPEED: 2.7 s; and the sweep's last step, which lands in the first gap after the event, was eased for a quarter second more). far_m: how
+   far the event moved the player. */
+static void event_end_follower(float far_m) {
+    typedef struct { uint32_t pseq, stamp; uint64_t arrive; float x; uint8_t flags; } In;
+    In in[16] = {{1, 1000, 1040, 0.0f, COOP_POS_IN_WORLD}, {2, 1066, 1106, 0.4f, COOP_POS_IN_WORLD}, {3, 1132, 1172, 0.8f, COOP_POS_IN_WORLD},
+                 {4, 1198, 1238, 0.8f, COOP_POS_IN_WORLD | COOP_POS_EVENT}, {5, 1698, 1738, 0.8f, COOP_POS_IN_WORLD | COOP_POS_EVENT}};
+    size_t n = 5;
+    for (uint32_t i = 0; i < 10; i++, n++) in[n] = (In){6 + i, 1842 + 66 * i, 1882 + 66 * i, 0.8f + far_m + 0.2f * (float)i, COOP_POS_IN_WORLD};
+    CoopPlayers p;
+    rig(&p);
+    CoopFollowBody body;
+    coop_follow_body_reset(&body);
+    CoopCadence cadence = {0};
+    CoopFollowDrawn d;
+    size_t next = 0;
+    int ran_held = 0, eased = 0, back = 0, over = 0, held_frames = 0, big = 0;
+    uint64_t arrived = 0;
+    float last = 0, newest_x = 0;
+    for (uint64_t now = 1100; now <= 2600; now += 16) {
+        while (next < n && in[next].arrive <= now) {
+            CHECK(rx(&p, in[next].pseq, in[next].stamp, in[next].arrive, "Field", in[next].x, 0, in[next].flags));
+            newest_x = in[next++].x;
+        }
+        CoopPos at;
+        CoopPlaceInfo info;
+        if (show(&p, now, "Field", &at, &info) != COOP_PLAYER_SHOWN) continue;
+        coop_players_follow(&body, &cadence, &at, &info, NULL, info.held, now, &d);
+        if (info.held) held_frames++, ran_held += body.follow.have || body.turn.have;
+        eased += coop_smoother_easing(&body.smooth);
+        if (now > 1738) over += now < 2100 && at.pos[0] > newest_x + 1e-3f, back += at.pos[0] < last - 1e-4f;   /* (past 2100 a body that walks is carried on a little past its newest pose) */
+        if (arrived && fabsf(at.pos[0] - last) > COOP_SNAP_M) big++;
+        if (!arrived && at.pos[0] > 0.8f + far_m - 1e-3f) arrived = now;
+        last = at.pos[0];
+    }
+    /* never running and never easing while held; at the new place in the first frame the time shown reaches the pose (1842 and its offset and delay: 1983), with
+       nothing past the newest pose and nothing back, and small steps from then on, followed again */
+    CHECK(held_frames > 30 && !ran_held && !eased && !over && !back && !big && body.follow.have);
+    CHECK(arrived >= 1982 && arrived < 1982 + 16);
+}
+
+static void event_end(void) {
+    place_held();
+    event_end_follower(40.0f);
+    event_end_follower(12.0f);
+    printf("coop players on a link: the follower, told by the place that an event holds, carries and eases nothing, and a body is at the new place when the time shown reaches it\n");
+}
+
 /* ---- the one call the body adapter makes */
 
 static void follow_hook(void) {
@@ -541,6 +648,7 @@ int main(int argc, char **argv) {
     link_behaviour();
     delay_state();
     place_velocity();
+    event_end();
     follow_hook();
     follow_on_a_link();
     if (failures) {

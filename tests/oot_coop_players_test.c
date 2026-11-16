@@ -2742,6 +2742,75 @@ static void event_puppet(void) {
     printf("coop players: a friend's event: the body is placed at the same place and animation frame every update, and goes to the new place at its end without overshoot\n");
 }
 
+/* A friend's event and the follower (host/coop_follow.h). What the fold got wrong, and what this case states.
+   The adapter told the follower no event ever runs (coop_players_follow's `held` was a literal 0: the port's follower was made before the POS flag, and docs/coop.md
+   said "a body is not held during their cutscene yet"). So (1) at the event's place the follower still ran on the held poses, and (2) at the event's end, where
+   the receiver's place goes from the last held pose to the new one in the poses' own gap (40 m in 144 ms is 4.4 m a frame at 16 ms), every one of those steps
+   was past COOP_SNAP_M and under COOP_SNAP_WARP_M, which the smoother eases: each began a new ease, and the body was drawn at COOP_SNAP_EASE_SPEED (15 m/s, 0.24 m
+   a frame), 8 m on its way after the 40 frames event_puppet waits and 2.7 s from where it was for 40 m, behind a player that had long run on. Two smoothings, the
+   follower's over the poses' own sweep. The follower is told instead (host/coop_follow.h's `held`: "the player's event runs: a jump is a real teleport, drawn at
+   once"): from the held pose, along the sweep and over the gap of the first pose after the event (the sweep's last step lands there) it carries nothing and eases
+   nothing and the body is drawn where the poses say; the poses after that are followed afresh from where the body is, with no jump. far_m: how far the event moved
+   the player. */
+static void event_follow_run(float far_m) {
+    CoopPos theirs = {.flags = COOP_POS_IN_WORLD, .area = "Forest", .pos = {3, 5, 3}, .yaw = 1.0f, .nslots = 1, .slot = {{"Move", 7.0f}}};
+    fresh();
+    child_link();
+    setenv("HOS_COOP_PLAYERS", "1", 1), setenv("HOS_COOP_PLAYERS_ANIM", "1", 1);
+    assets_ready = 1;
+    room(1), accepted = 1u << 2, made_has_anim = 1;
+    hos_oot_coop_players_start();
+    link_at("Forest", 10, 5, 20, 0);
+    theirs_send(&theirs), frame(16);
+    game_makes();
+    frame(16);
+    for (int i = 0; i < 15; i++) {   /* it walks: followed, as ever */
+        theirs.pos[0] += 0.2f, theirs.slot[0].frame += 1;
+        theirs_send(&theirs), frame(COOP_PLAYERS_SEND_MS);
+    }
+    const CoopFollowBody *const body = &P.puppet[2].follow;
+    CHECK(P.puppet[2].state == PP_SHOWN && body->follow.have && !coop_smoother_easing(&body->smooth));
+    theirs.pos[0] += 0.2f, theirs.slot[0].frame += 1;
+    theirs.flags |= COOP_POS_EVENT;   /* its event begins: where it was, held */
+    const float fx = theirs.pos[0];
+    theirs_send(&theirs);
+    uint64_t sent_at = now_ms;
+    int running = 0, easing = 0, drifted = 0;
+    for (int i = 0; i < 100; i++) {   /* 1.6 s of the event, a held pose every 500 ms */
+        if (now_ms - sent_at >= COOP_PLAYERS_EVENT_MS) theirs_send(&theirs), sent_at = now_ms;
+        frame(16);
+        if (i < 20) continue;   /* (the body settles over the first 300 ms: the time shown is the delay behind the pose) */
+        running += body->follow.have || body->turn.have, easing += coop_smoother_easing(&body->smooth), drifted += mtx[3] != fx;
+    }
+    /* at the event's place the follower is not running: nothing carried, nothing eased, the body exactly where the pose says */
+    CHECK(!running && !easing && !drifted);
+    theirs_send(&theirs);   /* one more held pose; the event ends 144 ms later, far away */
+    for (int i = 0; i < 9; i++) frame(16);
+    theirs.flags &= (uint8_t)~COOP_POS_EVENT, theirs.pos[0] = fx + far_m, theirs.slot[0].frame = 3.0f;
+    theirs_send(&theirs);
+    /* it walks on at once, a pose every 4 frames (64 ms) and 0.2 m: the poses after the event's last arrive while the time shown is still on the way to it, as in play */
+    float sent_x = theirs.pos[0], prev = fx;
+    int arrived = -1, over = 0, back = 0, big = 0;
+    running = easing = 0;
+    for (int i = 0; i < 60; i++) {
+        if (i % 4 == 3) theirs.pos[0] += 0.2f, theirs.slot[0].frame += 1, sent_x = theirs.pos[0], theirs_send(&theirs);
+        frame(16);
+        if (arrived < 0 && mtx[3] > fx + far_m - 1e-3f) arrived = i;
+        else if (arrived >= 0) big += fabsf(mtx[3] - prev) > COOP_SNAP_M;
+        if (arrived < 0) running += body->follow.have || body->turn.have;
+        over += mtx[3] > sent_x + 1e-3f, back += mtx[3] < prev - 1e-4f, easing += coop_smoother_easing(&body->smooth), prev = mtx[3];
+    }
+    /* the body goes where the poses go, in the poses' own gap (9 frames) behind the delay (COOP_PLAYERS_BEHIND_MS, 7): at the new place by the 16th frame, never eased,
+       never past the newest pose, never back, the follower not running on the way, and after it a walk of small steps, followed again */
+    CHECK(arrived >= 0 && arrived <= 16 && !running && !easing && !over && !back && !big && body->follow.have && P.puppet[2].state == PP_SHOWN);
+    made_has_anim = 0;
+}
+static void event_follow(void) {
+    event_follow_run(40.0f);   /* a scene's warp: well past COOP_SNAP_WARP_M */
+    event_follow_run(12.0f);   /* through a door: the kind of jump the smoother eases when no event is known; the poses' sweep is this one's smoothing */
+    printf("coop players: a friend's event and the follower: told the event runs, it carries and eases nothing from the held pose to the place the event ends at, and follows afresh after it\n");
+}
+
 int main(int argc, char **argv) {
     messages();
     slow();
@@ -2766,6 +2835,7 @@ int main(int argc, char **argv) {
     event_sender();
     event_label();
     event_puppet();
+    event_follow();
     pose_trace(argc > 2 ? argv[2] : ".");
     if (failures) { fprintf(stderr, "%d checks failed\n", failures); return 1; }
     printf("coop players: all checks passed\n");

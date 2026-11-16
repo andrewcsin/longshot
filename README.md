@@ -474,6 +474,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
 | | Mute in background | Off, On | Off |
+| | Disable low health audio | Off, On | Off |
 | | Output device | Default or a named Windows playback device; applies live | Default |
 | | Speaker layout | Auto, Stereo, 5.1, Mono (layout changes after a restart; Mono/Stereo live on stereo output) | Auto |
 | | Microphone | Off, Default, or each microphone by name | Default |
@@ -759,6 +760,8 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   follow a curve so they sound about even: 50% is a quarter of the level (-12 dB). **Mute in background** silences the
   game while another window has the focus; an overlay such as Steam's or Discord's does not count as another window
   while the game was in front.
+- **Disable low health audio** On turns off the beeping and Link's red flashing while he is low on hearts, for more
+  immersion. The hearts in the corner still glow, and every other sound plays.
 - **Output device**, under Audio, selects a playback endpoint, with Default following
   the system output. Changes briefly restart the audio stream. A missing endpoint falls back to Default and is retried;
   its saved choice is retained. `HOS_AUDIO_DEVICE` overrides selection for that run without changing the saved choice.

@@ -7491,6 +7491,7 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_VOLUME) return opts.volume;
         if (id == HOS_OPT_AUDIO_OUTPUT) return opts.audio_output;
         if (id == HOS_OPT_MUTE_BACKGROUND) return opts.mute_background;
+        if (id == HOS_OPT_DISABLE_LOW_HEALTH_AUDIO) return opts.disable_low_health_audio;   // (host/oot_heart_alert.c)
         if (id == HOS_OPT_DISABLE_CAMERA_CENTERING) return opts.disable_camera_centering;
         if (id == HOS_OPT_TEXT_SIZE) return opts.text_size;
         if (id == HOS_OPT_CAMERA_SPEED) return opts.camera_speed;

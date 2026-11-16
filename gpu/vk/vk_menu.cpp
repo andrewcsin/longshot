@@ -1666,6 +1666,9 @@ Row rows[] = {
     {TAB_AUDIO, "Mute in background", &opts.mute_background, 0, 1, 1, tx_onoff,
      "Silences the game while another window has the focus. The sound comes back when you switch to the game.", nullptr,
      false, true},
+    // (host/oot_heart_alert.c: Link's update pulses at low health, the beep (HeartAlert) and his red flash; On skips the pulse)
+    {TAB_AUDIO, "Disable low health audio", &opts.disable_low_health_audio, 0, 1, 1, tx_onoff,
+     "Disables low health beeping and visual effect for more immersion.", nullptr, false, true},
     {TAB_AUDIO, "Output device", &output_pick, 0, 0, 1, tx_output_device,
      "Where the game plays sound. Changes apply without restarting the game.", hn_output_device, false, true},
     {TAB_AUDIO, "Speaker layout", &opts.audio_output, 0, 3, 1, tx_audio_output,

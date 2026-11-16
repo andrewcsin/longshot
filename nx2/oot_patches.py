@@ -262,6 +262,44 @@ def patch_camera_centering(source):
         '#include "a64.h"\n', '#include "a64.h"\nextern int hos_disable_camera_centering(void);\n', 1)
 
 
+# The Disable low health audio row (host/oot_heart_alert.c): Link's update, f_804caa80, pulses at low health in the block at
+# 0x804d24b8, entered from one branch: it restarts a state of Link's (+0x1860: 1, its timers -1.0) and plays the sound-link
+# trigger named at 0x84b6e110, HeartAlert (the beep, SE_Sys_HeartAlert), with f_8045fbd0, then joins the update at 0x804cd120.
+# With the row On the block is skipped, straight to that join, so no pulse starts: no beep, and no red flash on Link.
+HEART_ALERT_HEAD = "void f_804caa80(Ctx *__restrict A64_NOESC c) {\n"
+HEART_ALERT_LABEL = "L_804d24b8:;\n"
+HEART_ALERT_NAME = ("    c->x[1]=g_module_base + 0x804d2000ULL + (int64_t)74039296;\n"
+                    "    { uint64_t _a=c->x[1], _b=272ULL; uint64_t _r=_a+_b; c->x[1]=_r; }\n")
+HEART_ALERT_CALL = "c->x[30] = 0x804d24ecULL; f_8045fbd0(c);\n"
+HEART_ALERT_JOIN = "{ A64_POLL(c); goto L_804cd120; }\n"
+HEART_ALERT_HOOK = ("    if (hos_low_health_audio_disabled()) goto L_804cd120;   /* (nx2/oot_patches.py: the Disable low health audio row) */\n")
+HEART_ALERT_DECL = "extern int hos_low_health_audio_disabled(void);\n"
+
+
+def patch_heart_alert(source):
+    start = source.find(HEART_ALERT_HEAD)
+    if start < 0:
+        return None
+    end = source.find("\n}\n", start)
+    if end < 0:
+        return None
+    body = source[start:end]
+    if HEART_ALERT_LABEL + HEART_ALERT_HOOK in body:
+        return source
+    if body.count(HEART_ALERT_LABEL) != 1 or body.count("L_804cd120:;\n") != 1:
+        return None
+    at = body.index(HEART_ALERT_LABEL) + len(HEART_ALERT_LABEL)
+    block_end = body.find(HEART_ALERT_JOIN, at)
+    if block_end < 0:
+        return None
+    block = body[at:block_end]
+    # (the pulse's block: the name, then the call, and no other call in it)
+    if block.count(HEART_ALERT_NAME) != 1 or block.count(HEART_ALERT_CALL) != 1 or block.count("; f_") != 1:
+        return None
+    body = body[:at] + HEART_ALERT_HOOK + body[at:]
+    return (source[:start] + body + source[end:]).replace('#include "a64.h"\n', '#include "a64.h"\n' + HEART_ALERT_DECL, 1)
+
+
 MENU_FOCUS_HEAD = "void f_802ed660(Ctx *__restrict A64_NOESC c) {\n"
 
 
@@ -1169,6 +1207,11 @@ def patch_file(s, name, protect_hearts=False):
             out = out.replace(signature, signature + "    if (hos_oot_trace_save(c)) return;\n", 1)
             out = out.replace('#include "a64.h"\n', '#include "a64.h"\nextern int hos_oot_trace_save(Ctx *c);\n', 1)
             lines.append("oot_patches: save request trace in " + name)
+    beep = patch_heart_alert(out) if protect_hearts else None
+    if beep is not None:
+        out = beep
+        counts["low health audio"] += 1
+        lines.append("oot_patches: the Disable low health audio row's skip in " + name)
     opening = patch_opening(out) if protect_hearts else None
     if opening is not None:
         n = opening.count(OPENING_REQUEST) + opening.count(OPENING_TIMELINE) + opening.count(OPENING_QUERY)
@@ -1278,6 +1321,7 @@ def report(paths, counts, protect_hearts=False):
         done["free camera"] = 0
         done["mouse camera"] = 0
         done["disable camera centering"] = 0
+        done["low health audio"] = 0
         done["scene format"] = 0
         done["zstd stream hook"] = 0
         done["zstd frames hook"] = 0

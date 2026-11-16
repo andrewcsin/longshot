@@ -215,13 +215,10 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
             }
             // (the ambient: more from above than from below, as the game's hemisphere term)
             flat_light = albedo * rt_refl_level() * (rf.ambient.rgb * (0.75 + 0.25 * face.y) + rf.sun_light.rgb * sun);
-            // (its own light: the materials' second block, by the same record, where the scene has one (the buffer's length
-            // says: 4096 records more); rgb in the albedo's scale, so lit by the same level; zero for a material not emissive)
-            const uint glow = 4096u + min(record, 4095u);
-            if (uint(rt_refl_materials.m.length()) > glow) flat_light += rt_refl_materials.m[glow].rgb * rt_refl_level() * rf.near.z;
             // (no brighter than near.w times the kept picture around the hit's place, at a coarse level: the whole picture's
             // mean is the light of a middle surface, and under a bright canopy or haze a sun-facing hit at a shaded water's
-            // edge, a pebble a few centimetres off, came out white beside the dim pebbles the picture shows)
+            // edge, a pebble a few centimetres off, came out white beside the dim pebbles the picture shows. The bound is on
+            // the light the hit takes, not on its own: a lantern's glow over dark water stays a glow)
             const vec4 cl = rf.prev_view_proj * vec4(at, 1.0);
             if (rf.near.w > 0.0 && cl.w > 0.0) {
                 const vec2 around_at = clamp(vec2(cl.x, -cl.y) / cl.w * 0.5 + 0.5, vec2(0.0), vec2(1.0));
@@ -230,6 +227,10 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
                 const float own = dot(flat_light, luma);
                 if (own > most) flat_light *= most / own;
             }
+            // (its own light: the materials' second block, by the same record, where the scene has one (the buffer's length
+            // says: 4096 records more); rgb in the albedo's scale, so lit by the same level; zero for a material not emissive)
+            const uint glow = 4096u + min(record, 4095u);
+            if (uint(rt_refl_materials.m.length()) > glow) flat_light += rt_refl_materials.m[glow].rgb * rt_refl_level() * rf.near.z;
         } else {
             flat_light = rt_refl_level() * 0.3;
         }

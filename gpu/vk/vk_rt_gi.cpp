@@ -99,6 +99,7 @@
 
 #include "rt_gi_spirv.h"
 #include "vk_gprof.h"   // (RX_VK_PASS_TIMING: a span per pass, so the report names them)
+#include "rt_toggle.h"   // (the Ray tracing: show row and its key)
 #include "vk_menu.h"    // (menu_ask_cheat_action: the control file's clock=)
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -290,6 +291,8 @@ void read_ctl() {
          t.occlude, t.near_reach, t.length, t.rays, t.history, t.filter, t.self_reach);
 }
 bool gi_on() { return (mode() & kGI) != 0; }
+/// The game's own picture: the control file's off, or the Ray tracing: show row (rt_toggle.h)
+bool off() { return tune().off || hidden(mode(), opts.rt_shown); }
 
 /// rt_gi_*.comp's frame block (std140; the matrices row major, as rt::View has them)
 struct FrameBlock {
@@ -1057,7 +1060,7 @@ void gi_before_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, co
         if (lit && !k.computed) {
             k.computed = true;
             if (k.mask_key && k.mask_key != k.area_key) k.area_key = k.mask_key, area_by_mask(tune_now(), k.mask_key);
-            k.light_ok = !tune().off && compute(cmd, k);
+            k.light_ok = !off() && compute(cmd, k);
             probe_light_block(s, p);
         }
         if (lit && k.computed) {
@@ -1067,7 +1070,7 @@ void gi_before_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, co
         if (p.key == kFog) {
             k.fog_seen = true;
             if (!tune().inject && !k.computed) {   // (the composite way alone: no lit program asks for it earlier)
-                k.computed = true, k.light_ok = !tune().off && compute(cmd, k);
+                k.computed = true, k.light_ok = !off() && compute(cmd, k);
                 k.lit_started = true;
             }
             if (k.lit_started && !k.captured) capture(cmd, k, at.color[0], at.color_level[0], at.color_layer[0]);

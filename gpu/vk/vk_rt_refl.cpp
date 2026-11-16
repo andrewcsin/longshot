@@ -90,6 +90,7 @@
 
 #include "rt_refl_spirv.h"
 #include "vk_gprof.h"   // (RX_VK_PASS_TIMING: a span per pass, so the report names them)
+#include "rt_toggle.h"   // (the Ray tracing: show row and its key)
 #include "vk_menu.h"    // (menu_ask_cheat_action: the control file's clock=)
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -184,6 +185,8 @@ Tune& tune_now() {
 }
 const Tune& tune() { return tune_now(); }
 bool refl_on() { return (mode() & kRefl) != 0; }
+/// The game's own picture: the control file's off, or the Ray tracing: show row (rt_toggle.h)
+bool off() { return tune().off || hidden(mode(), opts.rt_shown); }
 
 /// The rays' instance mask: without opacity micromaps the cut classes would hit as whole triangles, so they go
 uint32_t ray_mask(int mask) {
@@ -725,7 +728,7 @@ int prepare(VkCommandBuffer cmd, State& k, const NvnState& s, const Program& p) 
 /// The lit scene kept for the next frame's rays (k.mu held): its colour with blurrier levels, its depth as a distance
 void capture(VkCommandBuffer cmd, State& k) {
     k.captured = true;
-    if (tune().off) return (void)(k.capture_why = "switched off");   // (no lit draw traces: nothing will read it)
+    if (off()) return (void)(k.capture_why = "switched off");   // (no lit draw traces: nothing will read it)
     const View& v = view();
     Texture* color = k.lit;
     Texture* depth = k.lit_depth && k.lit_depth->image && is_depth_format(k.lit_depth->format) ? k.lit_depth : v.depth;
@@ -908,7 +911,7 @@ void refl_before_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, 
     const bool scene = sized && at.color[0] == k.scene && at.color[0]->id == k.scene_id;
     if (scene) {
         if (lit && !k.asked) {
-            const int made = tune().off ? 0 : prepare(cmd, k, s, p);
+            const int made = off() ? 0 : prepare(cmd, k, s, p);
             if (made >= 0) k.asked = true, k.prepared = made > 0;
         }
         if (lit) k.lit_draws++;

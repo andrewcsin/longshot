@@ -19,6 +19,9 @@ once ([The AO in the game's SSAO image](#the-ao-in-the-games-ssao-image)); the o
 **Reflections: max roughness** (Low, Medium, High, Max), sets how rough a surface may be and still reflect the scene; it
 applies at once ([Reflections](#reflections)).
 
+A sixth row, **Ray tracing: show** (Off, On), and the <kbd>F8</kbd> key flip between the ray-traced picture and the game's own
+while the game runs, for comparing them by eye ([Showing the game's own picture](#showing-the-games-own-picture)).
+
 `RX_VK_RT=<bits>` sets all four for one run and replaces the rows: 1 AO, 2 sun shadows, 4 GI, 8 reflections (15: all
 four; `0`: all off, whatever the rows say).
 
@@ -32,6 +35,19 @@ The first start with GI or reflections on also compiles the lit programs' pipeli
 are changed. With every pipeline prepared before the title (`RX_VK_LOAD=start`) that is a long "Preparing shaders"
 window (about 3 minutes for GI alone was measured); with `RX_VK_LOAD=create` pipelines are compiled when first drawn,
 which shows as missing objects for the first seconds in each new place. The results stay in the pipeline cache.
+
+### Showing the game's own picture
+
+**Ray tracing: show** (Graphics tab, after the other Ray tracing rows) and <kbd>F8</kbd> (any time the game has the focus; the
+key cannot be bound to a game button) switch the effects that are on between the traced picture and the game's own, at once.
+On at every start: the row is not saved. With no Ray tracing row on (and no `RX_VK_RT`) the row and the key do nothing and
+cost nothing. Off, as the same part with its row off: AO and sun shadows write nothing into the light mask (the game's
+own SSAO and shadow values stay; the pass does not run, so after more than two frames hidden its history starts again, as after a loading screen, and the
+sun gate takes the return as a camera cut), global illumination makes no light (the lit programs sample the black texel, as
+`RX_VK_RT_GI_CTL`'s `off`), reflections trace nothing (every lookup is the game's, as `RX_VK_RT_REFL_CTL`'s `off`; the kept
+picture is made again on the first frame back, whose hits are lit flat). The acceleration structures keep being built, so
+showing the rays again takes one frame. The game's own work is never skipped when a row is on, so nothing has to be put back.
+`vk: rt: shown on|off` is logged at each change; there is no on-screen notice (the row shows it in the menu).
 
 ## Requirements
 
@@ -534,6 +550,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | Switch | What it does |
 |---|---|
 | `RX_VK_RT=<bits>` | 1 AO, 2 sun shadows, 4 GI, 8 reflections; over the Graphics tab's rows. Read once |
+| <kbd>F8</kbd> (not a switch) | the Ray tracing: show row's key: the traced picture or the game's own, while the game runs |
 | `RX_VK_MESH_SHADERS=compute` | the mesh-shader foliage in the structure ([development guide](development.md#the-gpu)) |
 | `RX_VK_RT_DEBUG=<view>` | a debug picture instead of a part's result. Scene: `tlas` (agreement with the game's depth), `tlasn`, `tlasd`, `tlasi`, `tlasf` (front faces), `tlasm` (materials), `tlase` (emission over the materials dimmed to a fifth), `tlasg` (hit normals), `tlass` / `tlasu` (what covers a point towards the sun / straight up). Mask: `worldpos`, `normal`, `depth`, `ao`, `shadow`, `ao_raw`, `shadow_raw`, `count`, `mask_r` to `mask_a`. GI: `gi`, `gi_raw`, `gi_normal`, `gi_frames`, `gi_hits`, `gi_scale`, `gi_added`. Reflections: `refl`, `reflr` (roughness), `reflh` (hit kinds), `reflw` (share), `reflt`, `refln`, `reflv` |
 | `RX_VK_RT_DEBUG_MASK=<mask>`, `RX_VK_RT_DEBUG_POINT=x,y`, `RX_VK_RT_DEBUG_FILE=<file>` | the scene views' instance mask; the point whose covering instance is logged; a file naming the view and mask, read every 30 presents |

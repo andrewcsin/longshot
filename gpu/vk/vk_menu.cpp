@@ -55,6 +55,8 @@
 #include "menu_restart.h"
 #include "threaded_rendering.h"   // (the Threaded rendering row's rule, and the one gate over its Auto)
 #include "vk_menu_i18n.h"
+#include "vk_rt.h"   // (rt::mode: the F8 key does nothing with no Ray tracing row on)
+#include "rt_toggle.h"
 #include "display_modes.h"   // (the Aspect ratio and Output resolution rows: the screen's sizes and their shapes)
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
@@ -1345,6 +1347,9 @@ Row rows[] = {
      "With Ray-traced reflections on: the roughest surface that still reflects the scene itself; rougher ones keep the game's "
      "environment map. Higher reflects on more surfaces (duller metal, stone, wet ground) for more GPU time: High and Max "
      "also trace rough metal with several rays. Low keeps them to water, glass and polished metal.", nullptr, false, true},
+    {TAB_GRAPHICS, "Ray tracing: show", &opts.rt_shown, 0, 1, 1, tx_onoff,
+     "For comparing: Off shows the game's own picture while the game runs, On the ray-traced one. F8 does the same. Applies at "
+     "once, does nothing while the rows above are all Off, and is On again at every start (it is not saved).", nullptr, false, true},
     // (the rows to change when something is wrong, or on a card short of memory: last)
     {TAB_GRAPHICS, "GPU and memory", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     {TAB_GRAPHICS, "GPU device", &opts.gpu_device, 0, 8, 1, tx_gpu,
@@ -2046,7 +2051,7 @@ void save() {
                 // ultrawide= is kept, unless the row was changed in the menu)
                 const int v = saved_value(r.value);
                 fprintf(f, "%s=%d\n", ini_key(r), env_holds(&opts.output_res) && v == aspect_started ? ultrawide_read : aspect_follows_host(v) ? 1 : 0);
-            } else if (r.value && r.value != &opts.game_lang) {   // (game_lang: language.txt's)
+            } else if (r.value && r.value != &opts.game_lang && r.value != &opts.rt_shown) {   // (game_lang: language.txt's; rt_shown: On at every start)
                 fprintf(f, "%s=%d\n", ini_key(r), saved_value(r.value));
             }
         }
@@ -2833,13 +2838,14 @@ const char* key_name(int vk) {
     }
     return snprintf(b, sizeof b, "Key %d", vk), b;
 }
-// the keys a binding can take (Esc cancels, Insert and F1 are the menu's, Delete clears)
+// the keys a binding can take (Esc cancels, Insert and F1 are the menu's, F8 the Ray tracing: show key's, Delete clears)
 const std::vector<int>& bindable_keys() {
     static std::vector<int> k;
     if (k.empty()) {
         for (int c = 'A'; c <= 'Z'; c++) k.push_back(c);
         for (int c = '0'; c <= '9'; c++) k.push_back(c);
-        for (int c = VK_F2; c <= VK_F12; c++) k.push_back(c);
+        for (int c = VK_F2; c <= VK_F12; c++)
+            if (c != VK_F8) k.push_back(c);   // (F8 is the Ray tracing: show key)
         for (int c = VK_NUMPAD0; c <= VK_NUMPAD0 + 9; c++) k.push_back(c);
         for (int c : {VK_SPACE, VK_SHIFT, VK_CONTROL, VK_MENU, VK_TAB, VK_RETURN, VK_BACK, VK_CAPITAL, VK_UP, VK_DOWN,
                       VK_LEFT, VK_RIGHT, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_ADD, VK_SUBTRACT, VK_MULTIPLY,
@@ -5222,12 +5228,13 @@ void menu_tick() {
     fullscreen_tick();
     game_lang_tick();
     outputs_follow_screen();
-    enum { K_N = 17 };
+    enum { K_N = 18 };
     static bool held[K_N];
     static const int keys[K_N] = {VK_INSERT, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_ESCAPE, VK_F1,   // (F1: for keyboards without Insert)
                                   VK_RETURN, VK_DELETE, VK_BACK,
                                   'Q', 'E', VK_TAB,   // (the tabs: Q and E, Tab and Shift+Tab)
-                                  VK_PRIOR, VK_NEXT, VK_HOME, VK_END};   // (the long lists: a page, the ends)
+                                  VK_PRIOR, VK_NEXT, VK_HOME, VK_END,   // (the long lists: a page, the ends)
+                                  VK_F8};   // (Ray tracing: show, rt_toggle.h)
     HWND fg = GetForegroundWindow();
     DWORD pid = 0;
     if (fg) GetWindowThreadProcessId(fg, &pid);
@@ -5281,6 +5288,10 @@ void menu_tick() {
         if (force) pad_last = !strcmp(force, "pad");
     }
     auto pad = [&](int p) { return listening != 1 && (pad_press >> p & 1) != 0; };
+    if (press[17]) {   // (F8, any time the game has the focus: the traced picture and the game's own, rt_toggle.h)
+        opts.rt_shown = rt::flipped(rt::mode(), opts.rt_shown);
+        if (rt::mode()) logf("vk: rt: shown %s (F8)", opts.rt_shown ? "on" : "off");
+    }
     // (longshot) a DualShock 4's or DualSense's touchpad click is F1: it opens and closes the menu as the key does
     if (pad(HOS_PAD_TOUCHPAD)) press[6] = true;
     if (host && host->binding)   // (A and B as bound now: the Controls page or the Layout preset can change them)

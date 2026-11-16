@@ -453,6 +453,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | Ray-traced global illumination | Off, On (after a restart; a GPU with ray tracing) | Off |
 | | Ray-traced reflections | Off, On (after a restart; a GPU with ray tracing) | Off |
 | | Reflections: max roughness | Low, Medium, High, Max: how rough a surface may be and still reflect the scene (applies at once) | Medium |
+| | Ray tracing: show | Off, On (applies at once, the same as <kbd>F8</kbd>; Off shows the game's own picture, for comparing; does nothing while the rows above are Off; not saved) | On |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | | Threaded rendering | Auto, On, Off (after a restart). Auto is On with 12 or more processor threads for the game | Auto |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
@@ -614,7 +615,8 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   the shade on top of its baked light, and reflections of the scene where the game shows its environment map. Each needs
   a GPU with Vulkan ray queries and costs GPU time (about 2 to 5 ms a frame for all four at 4K on an RTX 5090); the plants
   (grass, leaves) cast traced shadows too. `RX_VK_RT=<bits>` sets them for one
-  run (1 AO, 2 sun shadows, 4 GI, 8 reflections).
+  run (1 AO, 2 sun shadows, 4 GI, 8 reflections). **Ray tracing: show** or <kbd>F8</kbd> flips between the traced picture and
+  the game's own while you play, to compare them by eye; it starts On every time.
 - **Upscaler Off** (`dlss=6` in `longshot_options.ini`) is for slow GPUs and for measuring: no DLSS, no FSR, and not the
   game's own network either, which otherwise runs on every frame (at the game's usual 3/4 share it scales the 3D up and
   smooths its edges; at 100% a pass of the same kind still smooths them). In its place the 3D is stretched to the output

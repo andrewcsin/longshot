@@ -132,6 +132,7 @@
 #include <vector>
 
 #include "vk_dump.h"
+#include "rt_toggle.h"   // (the Ray tracing: show row and its key)
 #include "vk_menu.h"   // (opts.rt_ao: the AO's quality step)
 #include "vk_gprof.h"
 #include "vk_shader.h"
@@ -735,6 +736,16 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
     if (!k.tune_read) tune_env(base), k.tune = base, k.tune_read = true;
     if (tune_path && *tune_path && now - k.tune_frame >= 20) k.tune = base, tune_file(k.tune, tune_path), k.tune_frame = now;
     const Tune& t = k.tune;
+    if (hidden(mode(), opts.rt_shown)) {   // (the game's own mask: nothing written. The top level is still built, so showing the rays again is at once;
+        // the history is not read on the frame it comes back (pass_frame is old), and the sun gate takes it as a camera cut)
+        static uint64_t kept_frame = 0;
+        if (kept_frame == now) return;
+        kept_frame = now, k.sun_eye[0] = 1e30f;
+        end_pass(cmd);
+        scene_tlas(cmd);
+        descriptors_disturbed();
+        return;
+    }
     int bits = (t.bits >= 0 ? (int)t.bits : mode()) & (sun && k.view.sun_known ? kAO | kShadow : kAO);
     const int quality = ao_quality_of(t);
     if (quality <= 0) bits &= ~kAO;   // (Off: the game's own SSAO, which then is not left out: mask_ssao_stand_in)
@@ -1099,6 +1110,7 @@ bool mask_ssao_stand_in(uint64_t key, Texture* out, uint32_t level, uint32_t lay
         return false;
     State& k = st();
     if (k.tune.ao_into_ssao < 0.5f || k.tune.debug) return false;
+    if (hidden(mode(), opts.rt_shown)) return false;   // (the Ray tracing: show row Off: the game's own SSAO runs, as with the AO row off)
     const uint64_t now = texture_frame_no();
     if (!k.view.valid || k.combine_frame == now) return false;   // (after this frame's combine: not the SSAO it samples)
     const uint32_t w = std::max(1u, out->width >> level), h = std::max(1u, out->height >> level);
@@ -1116,6 +1128,9 @@ bool mask_ssao_stand_in(uint64_t key, Texture* out, uint32_t level, uint32_t lay
     return out_now;
 }
 void mask_after_dispatch(VkCommandBuffer, const NvnState&, const Program&) {}
-void mask_present() { free_dead(); }
+void mask_present() {
+    free_dead();
+    if (changed(opts.rt_shown)) logf("vk: rt: shown %s", opts.rt_shown ? "on" : "off");
+}
 
 } // namespace mkwvk::rt

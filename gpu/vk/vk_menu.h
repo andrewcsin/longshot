@@ -51,6 +51,8 @@ struct Options {
     // between 1 and 4 at once, Off and on after a restart; an options file from before options_version 7, the row's Off / On,
     // loads its On as 4, menu_init)
     int rt_ao = 0, rt_shadows = 0, rt_gi = 0, rt_refl = 0;
+    int rt_shown = 1;     // the Ray tracing: show row (rt_toggle.h): 1 the traced picture, 0 the game's own. Applied at once, with the F8 key;
+                          // not saved: every start shows ray tracing
     int realtime = 1;     // game time follows the clock (host/nn_vi.c); 0: per frame (slower frames, slower game)
     int handheld = 0;     // the game's handheld profile: ~4 fps, softer; read once, at the start (host/nn_applet.c)
     int ultrawide = 1;    // the Aspect ratio row. Saved as ultrawide=, read once, at the start (host/hos_main.c): 1 the monitor's own

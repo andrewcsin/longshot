@@ -77,7 +77,7 @@ int main(int argc, char** argv) {
 KEYBOARD = r'''
 enum {
     VK_INSERT = 0x2d, VK_UP = 0x26, VK_DOWN = 0x28, VK_LEFT = 0x25, VK_RIGHT = 0x27,
-    VK_ESCAPE = 0x1b, VK_F1 = 0x70, VK_RETURN = 0x0d, VK_DELETE = 0x2e, VK_BACK = 8,
+    VK_ESCAPE = 0x1b, VK_F1 = 0x70, VK_F8 = 0x77, VK_RETURN = 0x0d, VK_DELETE = 0x2e, VK_BACK = 8,
     VK_TAB = 9, VK_PRIOR = 0x21, VK_NEXT = 0x22, VK_HOME = 0x24, VK_END = 0x23
 };
 using HWND = int;

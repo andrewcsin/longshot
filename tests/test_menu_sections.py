@@ -22,7 +22,7 @@ GRAPHICS = [
     ("HDR", ["HDR", "HDR paper white", "HDR peak brightness", "HDR contrast", "HDR tone mapper"]),
     ("Detail", ["Anisotropic filtering"]),
     ("Ray tracing (Experimental)", ["Ray-traced ambient occlusion", "Ray-traced sun shadows", "Ray-traced global illumination",
-                     "Ray-traced reflections", "Reflections: max roughness"]),
+                     "Ray-traced reflections", "Reflections: max roughness", "Ray tracing: show"]),
     ("GPU and memory", ["GPU device", "Threaded rendering"]),
 ]
 

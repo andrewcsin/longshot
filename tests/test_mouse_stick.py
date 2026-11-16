@@ -111,8 +111,8 @@ def main():
         tmp = Path(tmp)
         (tmp / "t.c").write_text(BEFORE + cut + AFTER, encoding="utf-8")
         binary = tmp / "t.exe"
-        build = subprocess.run([args.cc, "-std=gnu11", "-include", ENV_ON_H, "-Wall", "-O1", "-g", str(tmp / "t.c"),
-                                "-o", str(binary), "-lm"], text=True, capture_output=True)
+        build = subprocess.run([args.cc, "-std=gnu11", "-include", ENV_ON_H, "-include", str(ROOT / "host" / "hos_fopen_write.h"),
+                                "-Wall", "-O1", "-g", str(tmp / "t.c"), "-o", str(binary), "-lm"], text=True, capture_output=True)
         if build.returncode:
             raise SystemExit("the cut of host/nn_hid.c does not compile:\n" + build.stderr)
         env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_MOUSE_")}

@@ -189,7 +189,8 @@ class PadLayoutTests(unittest.TestCase):
             (tmp / "hid.c").write_text(hid, encoding="utf-8")
             (tmp / "menu.cpp").write_text(fixture, encoding="utf-8")
             binary = tmp / ("t.exe" if sys.platform == "win32" else "t")
-            build = subprocess.run([cc, "-std=gnu11", "-Wall", "-Wno-unused-function", "-Wno-unused-variable", "-I", str(ROOT / "gpu" / "vk"),
+            build = subprocess.run([cc, "-std=gnu11", "-Wall", "-include", str(ROOT / "host" / "hos_fopen_write.h"),
+                                    "-Wno-unused-function", "-Wno-unused-variable", "-I", str(ROOT / "gpu" / "vk"),
                                     "-I", str(ROOT / "gpu"),
                                     "-c", str(tmp / "hid.c"), "-o", str(tmp / "hid.o")], text=True, capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr)

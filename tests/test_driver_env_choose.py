@@ -15,6 +15,7 @@ python -I -B tests/test_driver_env_choose.py [--cxx c++]
 """
 import argparse
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -72,7 +73,8 @@ def main():
     elif not (main_fn.index("load_longshot_env();") < main_fn.index("driver_env_choose();") < main_fn.index("hos_display_init()")):
         problems.append("driver_env_choose runs before longshot_env.txt is read or after the window may have loaded Vulkan")
     game = function(src, "static int game_main(int argc, char **argv) {")
-    if "driver_env_log();" not in game or game.index("driver_env_log();") < game.index("freopen(path"):
+    opened = re.search(r"freopen(?:_write)?\(path", game)   # (hos_freopen_write: not through a link at the log's name)
+    if "driver_env_log();" not in game or not opened or game.index("driver_env_log();") < opened.start():
         problems.append("game_main does not say what driver_env_choose did once its log is open")
     row = next((l for l in (ROOT / "gpu" / "vk" / "switches.def").read_text(encoding="utf-8").splitlines()
                 if l.startswith("SW(RX_VK_HALF_RATE_SHADING,")), "")

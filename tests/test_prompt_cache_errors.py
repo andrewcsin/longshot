@@ -90,7 +90,7 @@ def main():
         tmp = Path(tmp)
         c, exe = tmp / "cache.c", tmp / "cache"
         c.write_text(harness, encoding="utf-8")
-        subprocess.run([a.cc, "-std=c11", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(c),
+        subprocess.run([a.cc, "-std=c11", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-include", str(ROOT / "host" / "hos_fopen_write.h"), str(c),
                         "-o", str(exe)], check=True)
         game, out, key = tmp / "Common.bntx", tmp / "Common.bntx.zs", tmp / "Common.key"
         game.write_bytes(bytes(i * 7 & 0xFF for i in range(GAME)))

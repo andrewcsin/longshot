@@ -374,7 +374,7 @@ def main():
         cpp = Path(tmp) / "menu_save.cpp"
         cpp.write_text(fixture, encoding="utf-8")
         exe = Path(tmp) / "menu-save"
-        subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(cpp), "-o", str(exe)],
+        subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-include", str(ROOT / "host" / "hos_fopen_write.h"), str(cpp), "-o", str(exe)],
                        check=True)
         for case in a.cases:
             data = Path(tmp) / case

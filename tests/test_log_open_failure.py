@@ -97,7 +97,7 @@ def main():
         src = tmp / "fixture.c"
         src.write_text(FIXTURE.replace("{body}", text[start:end]), encoding="utf-8")
         exe = tmp / "fixture"
-        subprocess.run([a.cc, "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-Wall", "-Werror", str(src), "-o", str(exe)],
+        subprocess.run([a.cc, "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-Wall", "-Werror", "-include", str(ROOT / "host" / "hos_fopen_write.h"), str(src), "-o", str(exe)],
                        check=True)
         failed = 0
         for case in ("openable", "unopenable"):

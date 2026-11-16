@@ -1189,6 +1189,7 @@ def main():
         r = bytearray(states.SIZE)
         struct.pack_into("<QQ", r, 0, vs, fs)
         struct.pack_into("<I", r, 44, topo)
+        struct.pack_into("<I", r, 52, 1)   # (one sample: a pipeline the game can make, as pipeline_states.py asks of a list)
         return bytes(r)
 
     source(tour, a)

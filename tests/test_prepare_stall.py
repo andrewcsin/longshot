@@ -118,10 +118,6 @@ void prepare_left_workers_note() { left_noted = true; }
 void prepare_progress_log(const char*, size_t, size_t, std::chrono::steady_clock::time_point, std::chrono::steady_clock::time_point&) {}
 void ub_thread_off() {}
 void Sleep(unsigned ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
-// (host/hos_fopen_write.h's no-link write and hos_fopen_read.h's regular-file read: plain fopen here, as their windows.h would
-// clash with this Sleep)
-static FILE* hos_fopen_write(const char* path, const char* mode) { return fopen(path, mode); }
-static FILE* hos_fopen_read_binary(const char* path) { return fopen(path, "rb"); }
 std::vector<std::unique_ptr<PipeNote>> pipe_notes_read() {
     std::vector<std::unique_ptr<PipeNote>> v;
     v.push_back(std::make_unique<PipeNote>(PipeNote{1, 1, 0, 3, {}}));
@@ -327,11 +323,21 @@ def compile_run(cxx, name, code, tmp):
     subprocess.run(cmd, check=True, timeout=180)
     return exe
 
+# (host/hos_fopen_write.h's no-link write and hos_fopen_read.h's regular-file read: plain fopen here, as their windows.h would
+# clash with the fixture's Sleep. They take the place of crash_markers.h's include of the header)
+FOPEN_STAND_INS = r'''static FILE* hos_fopen_write(const char* path, const char* mode) { return fopen(path, mode); }
+static FILE* hos_fopen_read_binary(const char* path) { return fopen(path, "rb"); }
+'''
+
 
 def check_predict(cxx, tmp):
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     # (the unfinished-run marker is begun and ended through gpu/vk/crash_markers.h, as vk_draw.cpp includes it)
-    markers = '#include "%s"\n' % (ROOT / "gpu/vk/crash_markers.h").as_posix()
+    markers = (ROOT / "gpu/vk/crash_markers.h").read_text(encoding="utf-8")
+    include = '#include "../../host/hos_fopen_write.h"'
+    if include not in markers:
+        raise SystemExit("FAIL: gpu/vk/crash_markers.h no longer includes %s: update this check's stand-ins" % include)
+    markers = markers.replace(include, FOPEN_STAND_INS).replace("#pragma once", "")
     exe = compile_run(cxx, "predict", markers + PREDICT_HEAD + block(draw, "void predict_run(") + PREDICT_MAIN, tmp)
     env = dict(os.environ, RX_VK_PREDICT_STALL_S="1")
     for case, what in (("0", "every predicted pipeline built, the first alone"),

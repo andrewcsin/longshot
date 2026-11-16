@@ -1,10 +1,12 @@
 """Compile and run the GPU clock's rules (gpu/vk/gpu_clock.h; no game/GPU), and check that the renderer still uses them: the
 device's render node and power level read, the state asked through an amdgpu context of its own, once the device is made, and
-the Steam Deck told apart as the Quality preset Auto (this PC) tells it.
+the Steam Deck told apart as the Quality preset Auto (this PC) tells it. The rules are built twice: with the system's
+<drm/amdgpu_drm.h>, and with a copy of it that has no stable power states, as before Linux 5.18.
 
 python -I -B tests/test_gpu_clock.py [--cxx g++]
 """
 import argparse
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -66,16 +68,57 @@ def check_source():
     need("docs/development.md", (ROOT / "docs/development.md").read_text(encoding="utf-8"), ["`RX_VK_GPU_CLOCK=1`"])
 
 
+STABLE_PSTATE_DEFINE = re.compile(r"^#define\s+AMDGPU_CTX_(?:OP_(?:GET|SET)_STABLE_PSTATE|STABLE_PSTATE_\w+)\b.*$",
+                                  re.MULTILINE)
+
+
+def system_drm_dir(cxx):
+    """The folder of the <drm/amdgpu_drm.h> the compiler finds, or None"""
+    found = subprocess.run([cxx, "-std=c++20", "-x", "c++", "-M", "-"], input="#include <drm/amdgpu_drm.h>\n",
+                           capture_output=True, text=True)
+    if found.returncode:
+        return None
+    for path in found.stdout.replace("\\\n", " ").split():
+        if path.endswith("/drm/amdgpu_drm.h"):
+            return Path(path).parent
+    return None
+
+
+def old_header(drm_dir, into):
+    """A copy of the system's drm headers without the stable power states, as an amdgpu_drm.h from before Linux 5.18
+    (Ubuntu 22.04's linux-libc-dev 5.15) has them: the folder to put first on the include path"""
+    old = into / "old-drm-headers"
+    (old / "drm").mkdir(parents=True)
+    for header in drm_dir.glob("*.h"):
+        text = header.read_text(encoding="utf-8")
+        if header.name == "amdgpu_drm.h":
+            text = STABLE_PSTATE_DEFINE.sub("", text)
+            if "STABLE_PSTATE_PEAK" in text or "OP_SET_STABLE_PSTATE" in text:
+                raise SystemExit("test_gpu_clock.py: the stable power states were not taken out of the old header's copy")
+        (old / "drm" / header.name).write_text(text, encoding="utf-8")
+    return old
+
+
+def build_and_run(cxx, exe, extra=()):
+    subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", *extra,
+                    str(ROOT / "tests/test_gpu_clock.cpp"), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="g++")
     args = parser.parse_args()
     check_source()
     with tempfile.TemporaryDirectory(prefix="gpu-clock-") as tmp:
-        exe = Path(tmp) / "gpu-clock"
-        subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror",
-                        str(ROOT / "tests/test_gpu_clock.cpp"), "-o", str(exe)], check=True)
-        subprocess.run([str(exe)], check=True)
+        build_and_run(args.cxx, Path(tmp) / "gpu-clock")
+        # (the same with an amdgpu_drm.h from before the stable power states: the check must still build there)
+        drm_dir = system_drm_dir(args.cxx)
+        if drm_dir is None:
+            print("gpu clock: no <drm/amdgpu_drm.h> here, so no older one to make from it")
+            return
+        old = old_header(drm_dir, Path(tmp))
+        build_and_run(args.cxx, Path(tmp) / "gpu-clock-old-header", ["-isystem", str(old)])
 
 
 if __name__ == "__main__":

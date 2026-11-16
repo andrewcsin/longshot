@@ -63,44 +63,65 @@ int main() {
     {
         re::Glow g;
         re::classify(65536, C5(2.0f, 0.5f, 0.1f, 1.0f, 0.5f, 0.25f).word(), has_mask, g);
-        re::Tuning t;   // (gain 1, cutoff 0.02, range 30)
+        re::Tuning t;   // (gain 1, cutoff 0.02, range 30, colour_max 100)
+        t.colour_max = 1000.0f;
+        const float scale727[3] = {0.5f, 0.25f, 0.125f};
         re::Emitter e;
-        CHECK("made", re::make(g, kIdentity2, t, e));
-        // (place: the point 1 0 0 scaled by 2 and moved: 12 20 30. Radiance I P C / r^2 = 100 C = 100 50 25; the light's colour pi times that)
+        CHECK("made", re::make(g, kIdentity2, t, 7, scale727, e));
+        // (place: the point 1 0 0 scaled by 2 and moved: 12 20 30. J = pi * I * P * C * s^2 = pi * 1 * C * 4 = 12.566 6.283 3.142; the radius 0.1 * 2 =
+        // 0.2 is above the floor and above sqrt(12.566 / 1000) = 0.112: colour J / R^2 = 314.16 157.08 78.54, pi * I * P * C / r^2 as before)
         CHECK("place", near(e.place[0], 12.0f) && near(e.place[1], 20.0f) && near(e.place[2], 30.0f));
         CHECK("colour: pi * I * P * C / r^2", near(e.colour[0], 314.159265f) && near(e.colour[1], 157.0796f) && near(e.colour[2], 78.5398f));
         CHECK("radius: the model's times the object's scale", near(e.radius, 0.2f));
+        CHECK("the slot and the factor: colour / the emission scale", e.slot == 7 && near(e.factor[0], 314.159265f / 0.5f) && near(e.factor[1], 157.0796f / 0.25f) && near(e.factor[2], 78.5398f / 0.125f));
         // (range: R sqrt(314.159 / 0.02) = 0.2 * 125.33 = 25.066)
         CHECK("range: where the unwindowed irradiance falls to the cutoff", near(e.range, 25.0663f, 2e-3f));
+        const float no_scale[3] = {0, 0, 0};
+        re::make(g, kIdentity2, t, 7, no_scale, e);
+        CHECK("no emission record yet: no factor", e.factor[0] == 0.0f && e.factor[1] == 0.0f);
+        // (the default colour_max of 100: R = sqrt(12.566 / 100) = 0.3545 keeps J, colour 100 50 25)
+        t.colour_max = 100.0f;
+        re::make(g, kIdentity2, t, 7, scale727, e);
+        CHECK("a colour over colour_max gets a larger sphere with the same far field", near(e.radius, 0.35449f, 1e-4f) && near(e.colour[0], 100.0f, 1e-4f) &&
+              near(e.colour[0] * e.radius * e.radius, 12.566371f, 1e-4f));
+        t.colour_max = 1000.0f;
         t.gain = 2.0f;
-        re::make(g, kIdentity2, t, e);
-        CHECK("the gain scales the colour", near(e.colour[0], 628.3185f));
+        re::make(g, kIdentity2, t, 7, scale727, e);
+        CHECK("the gain scales J: the colour", near(e.colour[0], 628.3185f) && near(e.radius, 0.2f));
         t.gain = 1.0f, t.range_max = 10.0f;
-        re::make(g, kIdentity2, t, e);
+        re::make(g, kIdentity2, t, 7, scale727, e);
         CHECK("the range is cut at its most", near(e.range, 10.0f));
         t.range_max = 30.0f, t.cutoff = 1e6f;
-        re::make(g, kIdentity2, t, e);
+        re::make(g, kIdentity2, t, 7, scale727, e);
         CHECK("and is two radii at least", near(e.range, 0.4f));
         // (a quarter turn about z, scale 1: the point 1 0 0 goes to 0 1 0, and the origin is in the last column)
         const float turn[12] = {0, -1, 0, 5, 1, 0, 0, 6, 0, 0, 1, 7};
         t = re::Tuning{};
-        re::make(g, turn, t, e);
-        CHECK("a rotated object", near(e.place[0], 5.0f) && near(e.place[1], 7.0f) && near(e.place[2], 7.0f) && near(e.radius, 0.1f));
-        // (a small radius and a strong glow: the radiance is capped at 1000 a channel as #727's emission is)
-        re::Glow hot;
-        re::classify(65536, C5(100.0f, 1.0f, 0.01f, 1.0f, 0.0f, 0.0f).word(), has_mask, hot);
-        re::make(hot, kIdentity2, t, e);
-        CHECK("the radiance is capped", near(e.colour[0], 3141.59265f) && e.colour[1] == 0.0f);
+        re::make(g, turn, t, 7, scale727, e);
+        CHECK("a rotated object", near(e.place[0], 5.0f) && near(e.place[1], 7.0f) && near(e.place[2], 7.0f));
+        // (a degenerate radius: r = 0.01, I = P = C = 1, scale 1: J = pi; the radius is sqrt(pi / 100) = 0.177 and the colour 100, not pi / 1e-4 = 31416)
+        re::Glow tiny;
+        re::classify(65536, C5(1.0f, 1.0f, 0.01f, 1.0f, 1.0f, 1.0f).word(), has_mask, tiny);
+        const float unit[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+        re::make(tiny, unit, t, 7, scale727, e);
+        CHECK("a tiny radius is no point of 3142: the colour is capped, J kept", near(e.colour[0], 100.0f, 1e-4f) && near(e.radius, 0.17725f, 1e-4f) && e.range < 13.0f);
+        // (and a small glow is no smaller than 5 cm)
+        re::Glow dim;
+        re::classify(65536, C5(0.001f, 0.001f, 0.01f, 1.0f, 1.0f, 1.0f).word(), has_mask, dim);
+        re::make(dim, unit, t, 7, scale727, e);
+        CHECK("no light is under 5 cm", near(e.radius, 0.05f) && e.colour[0] < 1.0f);
         const float flat[12] = {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1};
-        CHECK("a matrix with no scale is no object", !re::make(g, flat, t, e));
+        CHECK("a matrix with no scale is no object", !re::make(g, flat, t, 7, scale727, e));
         const float huge[12] = {5e3f, 0, 0, 1, 0, 5e3f, 0, 1, 0, 0, 5e3f, 1};
-        CHECK("nor one of a scale of thousands", !re::make(g, huge, t, e));
+        CHECK("nor one of a scale of thousands", !re::make(g, huge, t, 7, scale727, e));
         const float nan_m[12] = {1, 0, 0, NAN, 0, 1, 0, 0, 0, 0, 1, 0};
-        CHECK("nor one that is not a number", !re::make(g, nan_m, t, e));
+        CHECK("nor one that is not a number", !re::make(g, nan_m, t, 7, scale727, e));
         // (the light on a wall one metre away, as a lamp record: colour * R^2 / d^2 = 314.16 * 0.04 inside the window)
-        re::make(g, kIdentity2, re::Tuning{}, e);
+        t.colour_max = 1000.0f;
+        re::make(g, kIdentity2, t, 7, scale727, e);
         const rl::GpuLight rec = re::gpu_light(e);
         CHECK("the record: a sphere marked as ours", rec.type == rl::kTypeSphere && rec.origin == rl::kOriginEmitter && near(rec.inv_radius, 5.0f) && near(rec.inv_range, 1.0f / 25.0663f, 1e-5f));
+        CHECK("the record carries the slot and the factors", rec.quad[0] == 7.0f && near(rec.direction[0], e.factor[0]) && near(rec.colour[0], e.colour[0]));
         const float wall[3] = {12.0f, 21.0f, 30.0f};
         float to[3];
         CHECK("the attenuation at 1 m is R^2 / d^2 under the window", near(rl::incident(rec, wall, to), 0.04f * (1.0f - std::pow(1.0f / 25.0663f, 4.0f)) * (1.0f - std::pow(1.0f / 25.0663f, 4.0f)), 1e-4f));
@@ -171,10 +192,10 @@ int main() {
         CHECK("off without the lamp list", !re::tuning_from(false, nullptr, nullptr, nullptr, nullptr, nullptr).on && !re::tuning_from(false, "1", nullptr, nullptr, nullptr, nullptr).on);
         CHECK("on by default with it", re::tuning_from(true, nullptr, nullptr, nullptr, nullptr, nullptr).on && re::tuning_from(true, "", nullptr, nullptr, nullptr, nullptr).on);
         CHECK("RX_VK_RT_EMITTERS=0 and 1", !re::tuning_from(true, "0", nullptr, nullptr, nullptr, nullptr).on && re::tuning_from(true, "1", nullptr, nullptr, nullptr, nullptr).on);
-        const re::Tuning t = re::tuning_from(true, nullptr, "2.5", "0.1", "12", "60");
-        CHECK("the numbers", near(t.gain, 2.5f) && near(t.cutoff, 0.1f) && near(t.range_max, 12.0f) && t.keep == 60);
-        const re::Tuning bad = re::tuning_from(true, nullptr, "-1", "0", "nan", "x");
-        CHECK("bad numbers leave the defaults", near(bad.gain, 1.0f) && near(bad.cutoff, 0.02f) && near(bad.range_max, 30.0f) && bad.keep == 300);
+        const re::Tuning t = re::tuning_from(true, nullptr, "2.5", "0.1", "12", "60", "40");
+        CHECK("the numbers", near(t.gain, 2.5f) && near(t.cutoff, 0.1f) && near(t.range_max, 12.0f) && t.keep == 60 && near(t.colour_max, 40.0f));
+        const re::Tuning bad = re::tuning_from(true, nullptr, "-1", "0", "nan", "x", "0");
+        CHECK("bad numbers leave the defaults", near(bad.gain, 1.0f) && near(bad.cutoff, 0.02f) && near(bad.range_max, 30.0f) && bad.keep == 300 && near(bad.colour_max, 100.0f));
         CHECK("RX_VK_RT_SHOW_LAMPS", rs::lamp_filter_from(nullptr) == rs::kShowAll && rs::lamp_filter_from("all") == rs::kShowAll && rs::lamp_filter_from("game") == rs::kShowGame &&
               rs::lamp_filter_from("emitters") == rs::kShowEmitters && rs::lamp_filter_from("Game") == rs::kShowAll && rs::lamp_filter_from("") == rs::kShowAll);
         CHECK("what each filter leaves out", !rs::lamp_skipped(rs::kShowAll, true) && !rs::lamp_skipped(rs::kShowAll, false) && rs::lamp_skipped(rs::kShowGame, true) &&

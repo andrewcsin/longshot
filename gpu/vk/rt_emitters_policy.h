@@ -9,26 +9,38 @@
 // So at the glass (falloff 1) the glow is I * P * C / r^2 (I = c5[106], P = c5[75]), the radiance the lantern's surface is shown with, and at a
 // point d > r from the light it falls as r^2 / d^2: the game's own sphere light (type 2: colour * window / max(d / R, 1)^2, R the sphere's radius).
 //
-// The light made from it (a sphere record, rt_lights_policy.h, marked as ours):
-//   radius  R = r * s, s the object's scale (the model's radius times the object's scale; the game scales its radius the same way)
-//   colour  = kRadianceToLight * gain * min(I * P * C / r^2, kRadianceMax)
+// The light made from it (a sphere record, rt_lights_policy.h, marked as ours). Write J for the glow's radiant intensity in world units, the number
+// a light's far field is made of: J = pi * gain * I * P * C * s^2 (a colour times metres squared), s the object's scale.
+//   radius  R = max(r * s, kMinRadius, sqrt(max(J) / colour_max))   (the model's radius times the object's scale, never under 5 cm, and a light
+//                                                                  whose surface colour would pass colour_max gets the larger sphere that keeps J)
+//   colour  = J / R^2 (unmasked: the most the light can be), times the mask's mean from the material's emission record (below)
 //   range   = clamp(R * sqrt(max(colour) / cutoff), 2 R, range_max)   (where the window cuts the light off)
 // Why that colour. A lamp record's colour is the irradiance the lit programs scale by the surface's albedo and N.L / pi (lit-shader-lamps.md: "diffuse
 // += colour * att * (N.L) * albedo / pi"), while the glow is a radiance added to the output as it is. A sphere of radius R that shows the radiance L
 // (the lantern's glass) lights a surface straight on at distance d > R with E = pi * L * R^2 / d^2, and the sphere type gives colour * R^2 / d^2:
-// colour = pi * L (kRadianceToLight). L is the glow at the glass, I * P * C / r^2 (the mask M is taken as 1: it is a texture, and the glass'
-// mean of it is what #727's emission measures per material; gain scales the whole light). The object's scale cancels in the colour: the game's
-// G is in the model's units, (r / d)^2 is the same in world units with R = r * s and the world distance. #727's emission caps its scale at 1000
-// per channel; so does the radiance here (kRadianceMax).
+// colour = pi * L (kRadianceToLight). L is the glow at the glass, I * P * C / r^2 times the mask's mean M (gain scales the whole light). The object's
+// scale cancels in a colour at the model's radius: the game's G is in the model's units, (r / d)^2 is the same in world units with R = r * s and
+// the world distance. A glow with a tiny radius (r = 0.01) would be a point of colour 1e4 and a range of metres; the rule above keeps its J, so
+// that its far field is the game's, and bounds what it is at the surface (colour_max, 100 by default: the game's brightest lamp seen is 55).
+// The mask M. The glow is the material's colour times a mask texture; #727's emission records the mask's mean times its own scale s727 (the CPU's
+// I * P / r^2 * falloff * 0.5 * gain * C) in the materials' second block (record 4096 + the material's slot, rt::scene_materials). The CPU does not
+// have the mean, so the record the passes read carries the slot (quad.x) and, for each channel, factor = colour / s727_last (direction): a pass
+// that has the materials buffer (rt_lights.glsl, RT_LIGHTS_MATERIALS_BINDING) makes the colour E * factor = M * colour, 0 where the record is not
+// written or the mask is dark. A pass without it sees the unmasked colour, an upper bound.
 // What the game does not give, chosen here and switchable: the range, where the light is cut off. The window clamp(1 - (d / range)^4)^2 must
 // end the light somewhere (the game's lamps carry their range in their record; the glow has none): the distance where the sphere's unwindowed
 // irradiance colour * R^2 / d^2 has fallen to `cutoff` (RX_VK_RT_EMITTER_CUTOFF, 0.02 of a unit lamp), but no further than range_max
 // (RX_VK_RT_EMITTER_RANGE, 30 m) and not under two radii. The window is 0.88 at half the range. Neither number is the game's.
 //
-// The list. A frame's lit draws of the family each give one light, by world place (the same lantern drawn twice, or in two of its parts, is one:
-// places within a 5 cm cell are one light and the stronger values stand); the list keeps them between frames so that a lantern drawn some
-// frames and not others (the camera's culling) does not blink, each carrying the values of the last draw (the lanterns flicker), drops a light
-// not drawn for `keep` frames (an area change), and holds kCap at most (a light beyond it is counted and refused).
+// Where it is. Not from a lit draw's own blocks (which of a draw's binding is its object's depends on its vertex program, and the height field's
+// patches and other families fill the same bindings with other numbers): from the scene's own top level. A lit draw of the family (the hook in
+// emission_note) records the glow by its geometry's hash; the scene's placing of that geometry's instances (the hook in scene_tlas' place) turns
+// each instance's matrix, the one its rays see, into a light. So a lantern the scene keeps (out of the camera's view) keeps its light, and one
+// geometry drawn at several places is several lights.
+//
+// The list. Lights are by world place (the same lantern placed twice, say by a cascade's draw too, is one: places within a 5 cm cell are one light
+// and the stronger values stand); each carries the values of the glow's last lit draw (the lanterns flicker); a light not placed for `keep`
+// frames is dropped, a glow not drawn for kGlowKeep frames forgotten, and kCap lights held at most (a light beyond it is counted and refused).
 #pragma once
 
 #include <algorithm>
@@ -45,7 +57,9 @@ namespace mkwvk::rt_emitters {
 constexpr uint32_t kCap = 256;             // (the lights the list holds)
 constexpr uint32_t kLogEvery = 600;        // (frames between status lines)
 constexpr float kRadianceToLight = 3.14159265f;   // (a radiance L of a sphere is the irradiance pi * L * R^2 / d^2 of a lamp's colour)
-constexpr float kRadianceMax = 1000.0f;    // (per channel, as #727's emission caps its scale)
+constexpr float kMinRadius = 0.05f;        // (metres: no light is smaller; a glow of radius 0.01 would be a point)
+constexpr uint64_t kGlowKeep = 3600;       // (frames a glow is kept after its last lit draw: the family's draws come in bursts)
+constexpr uint32_t kGlows = 4096;          // (glows held at most)
 constexpr float kRadiusMin = 0.01f, kRadiusMax = 1.0f;   // (the game's clamp of c5[72])
 constexpr float kCell = 0.05f;             // (metres: lights within a cell of each other are one)
 constexpr float kScaleMin = 1e-3f, kScaleMax = 1e3f;     // (an object's scale outside this is not a lantern's)
@@ -59,6 +73,7 @@ struct Tuning {
     float cutoff = 0.02f;       // RX_VK_RT_EMITTER_CUTOFF
     float range_max = 30.0f;    // RX_VK_RT_EMITTER_RANGE (metres)
     uint32_t keep = 300;        // RX_VK_RT_EMITTER_KEEP (frames)
+    float colour_max = 100.0f;  // RX_VK_RT_EMITTER_MAX (a light's colour at its surface, before the mask)
 };
 inline float positive(const char* text, float otherwise, float low, float high) {
     if (!text || !*text) return otherwise;
@@ -66,13 +81,14 @@ inline float positive(const char* text, float otherwise, float low, float high) 
     return std::isfinite(v) && v >= low && v <= high ? v : otherwise;
 }
 /// RX_VK_RT_EMITTERS: 0 or 1; unset (null or empty): on when the lamp list is read (RX_VK_RT_LIGHTS), else off. It never works without the list
-inline Tuning tuning_from(bool lights_on, const char* on, const char* gain, const char* cutoff, const char* range, const char* keep) {
+inline Tuning tuning_from(bool lights_on, const char* on, const char* gain, const char* cutoff, const char* range, const char* keep, const char* colour_max = nullptr) {
     Tuning t;
     t.on = lights_on && (on && *on ? std::atoi(on) != 0 : true);
     t.gain = positive(gain, t.gain, 0.0f, 1e4f);
     t.cutoff = positive(cutoff, t.cutoff, 1e-6f, 1e3f);
     t.range_max = positive(range, t.range_max, 0.1f, 1e4f);
     t.keep = static_cast<uint32_t>(positive(keep, static_cast<float>(t.keep), 1.0f, 1e6f));
+    t.colour_max = positive(colour_max, t.colour_max, 1e-3f, 1e6f);
     return t;
 }
 
@@ -111,10 +127,12 @@ inline uint32_t mask_offset(uint32_t k) { return k < 6 ? 0x20 + 8 * k : 0x68; }
 /// A light of the list
 struct Emitter {
     float place[3]{};           // (world)
-    float colour[3]{};          // (as a lamp record's: irradiance units)
+    float colour[3]{};          // (as a lamp record's, irradiance units, before the mask)
+    float factor[3]{};          // (colour / the emission record's scale: what the record's rgb is multiplied with)
+    uint32_t slot = 0;          // (the material's slot: the emission record 4096 + slot)
     float radius = 0, range = 0;   // (world, metres)
     uint64_t key = 0;
-    uint64_t seen = 0;          // (the frame of its last draw)
+    uint64_t seen = 0;          // (the frame of its last placing)
 };
 inline float peak(const Emitter& e) { return std::max({e.colour[0], e.colour[1], e.colour[2]}); }
 
@@ -137,28 +155,36 @@ inline uint64_t key_of(const float place[3]) {
     }
     return h;
 }
-/// The light for a glow on an object whose matrix is m (3 x 4 row major, the origin already added to its last column): false when the matrix is not usable
-inline bool make(const Glow& g, const float m[12], const Tuning& t, Emitter& out) {
+/// The light for a glow on an instance whose matrix is m (3 x 4 row major, as the scene places it): false when the matrix is not usable.
+/// `slot` and `last_scale`: the material's emission slot and the scale #727's last emission job for it had (the record's rgb is that times the mask's mean)
+inline bool make(const Glow& g, const float m[12], const Tuning& t, uint32_t slot, const float last_scale[3], Emitter& out) {
     const float s = scale_of(m);
     if (s == 0.0f) return false;
     Emitter e;
+    float j[3], jmax = 0.0f;
     for (int i = 0; i < 3; i++) {
         e.place[i] = m[4 * i] * g.point[0] + m[4 * i + 1] * g.point[1] + m[4 * i + 2] * g.point[2] + m[4 * i + 3];
         if (!std::isfinite(e.place[i])) return false;
-        const float radiance = std::min(g.intensity * g.power * std::max(g.colour[i], 0.0f) / (g.radius * g.radius), kRadianceMax);
-        e.colour[i] = kRadianceToLight * t.gain * radiance;
+        j[i] = kRadianceToLight * t.gain * g.intensity * g.power * std::max(g.colour[i], 0.0f) * s * s;
+        jmax = std::max(jmax, j[i]);
     }
-    e.radius = g.radius * s;
+    if (!(jmax > 0.0f) || !std::isfinite(jmax)) return false;
+    e.radius = std::max({g.radius * s, kMinRadius, std::sqrt(jmax / t.colour_max)});
+    for (int i = 0; i < 3; i++) {
+        e.colour[i] = j[i] / (e.radius * e.radius);
+        e.factor[i] = last_scale[i] > 0.0f ? e.colour[i] / last_scale[i] : 0.0f;
+    }
+    e.slot = slot;
     const float p = peak(e);
-    e.range = std::clamp(e.radius * std::sqrt(std::max(p, 0.0f) / t.cutoff), 2.0f * e.radius, std::max(t.range_max, 2.0f * e.radius));
+    e.range = std::clamp(e.radius * std::sqrt(p / t.cutoff), 2.0f * e.radius, std::max(t.range_max, 2.0f * e.radius));
     e.key = key_of(e.place);
     out = e;
-    return std::isfinite(e.range) && p > 0.0f;
+    return std::isfinite(e.range);
 }
 
 /// The counts of the status line, since the last one
 struct Stats {
-    uint64_t lit_draws = 0, verdicts[kVerdicts]{}, created = 0, merged = 0, aged = 0;
+    uint64_t lit_draws = 0, verdicts[kVerdicts]{}, created = 0, merged = 0, aged = 0, placed = 0;
 };
 
 /// The list: lights by key
@@ -232,7 +258,8 @@ private:
 /// The record the passes read for a light: a sphere of the light's radius and range, marked as ours (GpuLight::origin)
 inline rt_lights::GpuLight gpu_light(const Emitter& e) {
     rt_lights::GpuLight g{};
-    for (int i = 0; i < 3; i++) g.position[i] = e.place[i], g.colour[i] = e.colour[i];
+    for (int i = 0; i < 3; i++) g.position[i] = e.place[i], g.colour[i] = e.colour[i], g.direction[i] = e.factor[i];
+    g.quad[0] = static_cast<float>(e.slot);
     g.type = rt_lights::kTypeSphere, g.inv_range = 1.0f / e.range, g.inv_radius = 1.0f / e.radius, g.origin = rt_lights::kOriginEmitter;
     return g;
 }

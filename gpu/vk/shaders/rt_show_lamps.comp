@@ -11,6 +11,7 @@
 // list and shown the same way. A lantern's light is inside its own housing, so its ray stops short of it by the light's radius plus
 // kEmitterMargin (rt_show_policy.h; never less than the lamp shadows' own stop): a game lamp's ray stops as the lamp shadows' does. pc.flags
 // says which are shown (bits 1 and 2: 0 all, 1 the game's lamps only, 2 the lantern lights only: RX_VK_RT_SHOW_LAMPS).
+// A lantern light's colour is its colour before the mask times the mask's mean, from the materials' emission record (rt_lights.glsl, rt_light_colour).
 // The sum is shown times the gain, with a fixed scale: kScale = pi undoes rt_light_radiance's 1 / pi, so a pixel of 1.0 (times the
 // gain) is a lamp's colour at its full attenuation straight on to the surface. The sky is black.
 // Builds: as it is (the cut classes whole, Opaque rays), -DOMM (a device with opacity micromaps: the cut cards are cut in the
@@ -30,10 +31,11 @@ layout(binding = 1) uniform sampler2D scene_depth;
 layout(binding = 2, r11f_g11f_b10f) uniform writeonly image2D color;
 #define RT_LIGHTS_SET 0
 #define RT_LIGHTS_BINDING 3
+#define RT_LIGHTS_MATERIALS_BINDING 4   // (the lantern lights' mask: rt::scene_materials)
 #include "rt_lights.glsl"
 #ifdef ALPHA
-layout(binding = 4, std430) readonly buffer AlphaTable { uvec4 rec[]; } rt_alpha_table;
-layout(binding = 5, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bits;
+layout(binding = 5, std430) readonly buffer AlphaTable { uvec4 rec[]; } rt_alpha_table;
+layout(binding = 6, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bits;
 #include "rt_alpha.glsl"
 #else
 #define RT_FLAGS(flags) (flags)   // (rt_alpha.glsl is for the ALPHA build: the others are as they were)
@@ -99,9 +101,10 @@ void main() {
         if (dot(N, V) < 0.0) N = -N;
         const uint count = min(rt_lights_head.x, 64u);   // (rt_lights_policy.h kGpuMost)
         for (uint i = 0u; i < count; i++) {
-            const RtLight l = rt_lights[i];
+            RtLight l = rt_lights[i];
             if (!lamp_shown(l.type)) continue;
             const bool ours = l.origin == RT_LIGHT_ORIGIN_EMITTER;
+            l.colour = rt_light_colour(l);   // (a lantern light: its colour times its material's mask, from the emission record)
             const uint which = (uint(pc.flags) >> 1) & 3u;   // (rt_show_policy.h lamp_skipped)
             if ((which == 1u && ours) || (which == 2u && !ours)) continue;
             const vec3 e = rt_light_radiance(l, P, N);

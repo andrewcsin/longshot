@@ -177,11 +177,11 @@ def main():
     need(re.findall(r"binding = (\d+)", term) == ["0", "1", "2"] and "{kSampler, kSampler, kStorage}, 16," in show and
          "int32_t mode; float gain; } pc{" in show and 'static_assert(sizeof pc == 16, "rt_show_term.comp' in show,
          "show: the AO and sun pass's bindings (depth, mask, colour) and 16 bytes of push constants are the shader's")
-    need(re.findall(r"binding = (\d+)", lamp_shader) == ["0", "1", "2", "4", "5"] and "RT_LIGHTS_BINDING 3" in lamp_shader,
-         "show: the lamps shader's bindings: top level, depth, colour, the lamp list at 3, the cut-outs' table and bits at 4 and 5")
-    need("{kStructure, kSampler, kStorage, kBuffer}" in show and show.count("b.push_back(kBuffer)") == 2 and 'static_assert(sizeof pc == 128, "rt_show_lamps.comp' in show,
+    need(re.findall(r"binding = (\d+)", lamp_shader) == ["0", "1", "2", "5", "6"] and "RT_LIGHTS_BINDING 3" in lamp_shader and "RT_LIGHTS_MATERIALS_BINDING 4" in lamp_shader,
+         "show: the lamps shader's bindings: top level, depth, colour, the lamp list at 3, the materials at 4, the cut-outs' table and bits at 5 and 6")
+    need("{kStructure, kSampler, kStorage, kBuffer, kBuffer}" in show and show.count("b.push_back(kBuffer)") == 2 and 'static_assert(sizeof pc == 128, "rt_show_lamps.comp' in show,
          "show: the lamps pass's bindings and 128 bytes of push constants are the shader's")
-    order = ["w.structure(tlas);", "w.sampled(k.point, depth);", "w.stored(scene);", "w.storage_buffer(list.buffer);", "w.storage_buffer(hit::table())"]
+    order = ["w.structure(tlas);", "w.sampled(k.point, depth);", "w.stored(scene);", "w.storage_buffer(list.buffer);", "w.storage_buffer(materials);", "w.storage_buffer(hit::table())"]
     lamps_draw = function(show, "void draw_lamps(")
     need([lamps_draw.index(x) for x in order] == sorted(lamps_draw.index(x) for x in order), "show: the lamps pass writes its descriptors in the shader's order")
     need("scene_alpha()" in function(show, "bool make_lamps(") and "scene_cuts()" in function(show, "bool make_lamps(") and

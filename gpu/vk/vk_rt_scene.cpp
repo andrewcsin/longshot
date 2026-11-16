@@ -1411,7 +1411,6 @@ void tinted_material(State& S, const NvnState& s, const Stage& fs, const Program
 void material_note(State& S, const NvnState& s, const Program& p, const Geo& g, bool ground = false) {
     const uint64_t gh = GeoHash{}(g), frame = texture_frame_no();
     if (hrec::wanted()) hrec::lit_draw(gh, s, p);
-    if (emitters::wanted()) emitters::lit_draw(s, p);   // (a light for a lantern's glow: vk_rt_emitters.cpp)
     Material& m = S.geo_material[gh];
     const Stage* fs = nullptr;
     for (const Stage& st : p.stages)
@@ -1483,6 +1482,10 @@ void material_note(State& S, const NvnState& s, const Program& p, const Geo& g, 
     // (a tinted draw: its slot by its geometry and object block, the geometry's own record left as it is)
     if (float t[3]; fs && s.ubo[0][1].addr && material_tint(s, *fs, p.key, t)) return tinted_material(S, s, *fs, p, gh, t);
     if (m.slot && fs) emission_note(S, s, *fs, m, gh, g);
+    if (emitters::wanted() && m.slot && fs) {   // (a lantern's glow, for its light: vk_rt_emitters.cpp)
+        const auto last = S.emission_last.find(m.slot);
+        emitters::glow(gh, s, p, *fs, m.slot, last != S.emission_last.end() ? last->second.scale : nullptr);
+    }
     if (m.slot) return void(S.st_mat[1]++);
     if (!fs || fs->info.texture_descriptors.empty()) return void(S.st_mat[2]++);   // (no textures: a depth-only draw of it)
     int mine = m.prog[0] == p.key ? 0 : m.prog[1] == p.key ? 1 : -1;
@@ -2972,6 +2975,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         }
     }
     const auto leave = [&](Reason why) {
+        if (lit && why != R_TAKEN && emitters::wanted()) emitters::refused(s, p, reason_names[why], d.instances, d.count);   // (a lantern the scene leaves out)
         // (a caster of a cascade with a vertex rule not known here: by transform feedback, when its stage is of the family)
         if (static_map) return void(S.static_left[why]++);   // (not counted with the cascades': a batch of thousands, once an area)
         if (cascade && solid && !material_only && !late && (why == R_INSTANCED || why == R_FORMAT || why == R_LAYOUT) &&
@@ -3305,6 +3309,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         const auto material = S.geo_material.find(GeoHash{}(n.g));
         const auto tinted = n.object ? S.object_material.find(mix(GeoHash{}(n.g), n.object)) : S.object_material.end();
         in.instanceCustomIndex = tinted != S.object_material.end() ? tinted->second : material != S.geo_material.end() ? material->second.slot : 0;
+        if (emitters::wanted() && !n.terrain && !n.skinned) emitters::place(GeoHash{}(n.g), m);   // (a lantern's light where the scene places it)
         if (n.terrain) {   // (a terrain patch: its map's material)
             const auto g = S.ground_slot.find(n.ground);
             in.instanceCustomIndex = n.ground && g != S.ground_slot.end() ? g->second : 0;

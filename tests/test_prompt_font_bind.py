@@ -305,6 +305,7 @@ def check_text_code(cc, src, nfaces):
         re.search(r"static const uint16_t static_code\[3\] = \{[^}]*\};", src).group(0),
         *move_tables(src),
         *([block(src, "static unsigned stick_shows(")] if "static unsigned stick_shows(" in src else []),
+        *([block(src, "static int stick_of(")] if "static int stick_of(" in src else []),
         block(src, "static int text_code("),
         # (the arguments in their order: "face N" and "move U D L R" (the movement keys' first keys) from there on, else a code)
         "int main(int argc, char **argv) {",

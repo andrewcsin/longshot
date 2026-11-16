@@ -1205,10 +1205,14 @@ static int key_slot(int b, int k) {
     return s < 0 ? -1 : SLOT_BASE + s;
 }
 
+static int stick_of(unsigned c) {   /* the stick icon (stick_code's order) code c shows in a text, else -1 */
+    for (int i = 0; i < 15 && keyboard_built; i++)
+        if (c == stick_code[i] || c == STICK_KEYS + (unsigned)i || c == STICK_GAME + (unsigned)i) return i;
+    return -1;
+}
+
 static int text_code(unsigned c, int face, const int *bind) {   /* the code that shows c's button now, else -1 */
-    int b = -1, k = -1, stick = -1;
-    for (int i = 0; i < 15 && keyboard_built && stick < 0; i++)
-        if (c == stick_code[i] || c == STICK_KEYS + (unsigned)i || c == STICK_GAME + (unsigned)i) stick = i;
+    int b = -1, k = -1, stick = stick_of(c);
     for (int i = 0; i < HOS_SW_N && b < 0; i++)
         if (c == switch_code[i]) b = i;
     if (c >= SLOT_BASE && c < SLOT_BASE + SLOTS && (int)(c - SLOT_BASE) < nslots) b = slot_button[c - SLOT_BASE];
@@ -1270,8 +1274,9 @@ static void mark_box(uint64_t box, uint32_t bits) {
 }
 
 /* the boxes seen with a button's code: many are laid out once and never drawn through f_8152b670 again (the HUD's item
-   button and its R above, the stick hints at the bottom), so a change rewrites them itself (boxes_follow). Each kept with what
-   says it is still that box: its class (the word at +0) and its text's place (+0xf0); one that no longer has both is let go */
+   button and its R above), so a change rewrites them itself (boxes_follow). Each kept with what says it is still that box: its
+   class (the word at +0) and its text's place (+0xf0); one that no longer has both is let go. Not a box with the sticks' icons
+   alone (the hints at the bottom of the screen): rewritten so, the game draws them empty, so they keep the face they had */
 enum { BOXES = 1024 };
 static struct { uint64_t box, cls, text; } boxes[BOXES];
 static int nboxes, next_box;   /* (full: the oldest replaced) */
@@ -1282,10 +1287,12 @@ static int has_button_code(uint64_t box) {
     const uint64_t *text = (const uint64_t *)hos_guest_range(box + 0xf0, 8);
     const uint32_t *len = (const uint32_t *)hos_guest_range(box + 0x124, 4);
     const uint8_t *s = text && *text && len && *len >= 3 && *len <= 65536 ? (const uint8_t *)hos_guest_range(*text, *len) : NULL;
-    for (uint32_t i = 0; s && i + 2 < *len; i++)
-        if ((s[i] == 0xEE || s[i] == 0xEF) && (s[i + 1] & 0xC0) == 0x80 && (s[i + 2] & 0xC0) == 0x80 &&
-            text_code((unsigned)(s[i] & 0x0F) << 12 | (unsigned)(s[i + 1] & 0x3F) << 6 | (s[i + 2] & 0x3F), HOS_PROMPT_SWITCH, none) >= 0)
+    for (uint32_t i = 0; s && i + 2 < *len; i++) {
+        if ((s[i] != 0xEE && s[i] != 0xEF) || (s[i + 1] & 0xC0) != 0x80 || (s[i + 2] & 0xC0) != 0x80) continue;
+        const unsigned code = (unsigned)(s[i] & 0x0F) << 12 | (unsigned)(s[i + 1] & 0x3F) << 6 | (s[i + 2] & 0x3F);
+        if (stick_of(code) < 0 && text_code(code, HOS_PROMPT_SWITCH, none) >= 0)
             return 1;   /* (the Switch's face: text_code gives a code out for keys on the keyboard's alone) */
+    }
     return 0;
 }
 

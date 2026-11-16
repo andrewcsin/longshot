@@ -3,7 +3,7 @@ lays many text boxes out once and never draws them through f_8152b670 again (the
 stick hints at the bottom), so the hooks that rewrite a box's button codes never saw them after a change: they kept the face
 the game started with. Each box laid out or drawn with a button's code is now kept (remember_box), and a change rewrites the
 ones still there and marks them to be laid out and drawn anew (boxes_follow, from live_font). A box with no button code is not
-kept; one whose class (+0) or text (+0xf0) is no longer the same is let go, never written; a full list replaces its oldest.
+kept, nor one with a stick's icon alone (the hints at the bottom of the screen: rewritten so, the game draws them empty); one whose class (+0) or text (+0xf0) is no longer the same is let go, never written; a full list replaces its oldest.
 
 python -I -B tests/test_prompt_boxes_follow.py [--cc gcc]
 """
@@ -43,8 +43,12 @@ static uint8_t window[WINDOW];   /* (guest addresses: offsets into it, from 0x10
 static void *hos_guest_range(uint64_t a, uint64_t n) {
     return a >= 0x1000 && a < WINDOW && n <= WINDOW - a ? window + a : NULL;
 }
-/* (stand-ins: U+E040 is a button's code, shown now as U+E140; text_rewrite rewrites it in the box's text) */
-static int text_code(unsigned c, int face, const int *bind) { (void)face, (void)bind; return c == 0xE040 || c == 0xE140 ? 0xE140 : -1; }
+/* (stand-ins: U+E040 is a button's code, shown now as U+E140, U+E05E a stick's; text_rewrite rewrites a button's) */
+static int stick_of(unsigned c) { return c == 0xE05E ? 6 : -1; }
+static int text_code(unsigned c, int face, const int *bind) {
+    (void)face, (void)bind;
+    return c == 0xE040 || c == 0xE140 ? 0xE140 : c == 0xE05E ? 0xF8D6 : -1;
+}
 static int text_rewrite(uint64_t box) {
     uint8_t *s = (uint8_t *)hos_guest_range(*(uint64_t *)hos_guest_range(box + 0xf0, 8), 3);
     if (s[0] != 0xEE || s[1] != 0x81 || s[2] != 0x80) return 0;   /* (U+E040) */
@@ -73,8 +77,10 @@ int main(void) {
     box_at(0x3000, 0x777, "Move");             /* (no button code) */
     box_at(0x4000, 0x777, "\xEE\x81\x80");      /* (to be freed) */
     box_at(0x5000, 0x777, "\xEE\x81\x80");      /* (its text moved) */
-    remember_box(0x2000), remember_box(0x3000), remember_box(0x4000), remember_box(0x5000), remember_box(0x2000);
-    CHECK(nboxes == 3);   /* (no code: not kept; the same box once) */
+    box_at(0x6000, 0x777, "\xEE\x81\x9E");      /* (a stick's icon alone: U+E05E) */
+    remember_box(0x2000), remember_box(0x3000), remember_box(0x4000), remember_box(0x5000), remember_box(0x6000);
+    remember_box(0x2000);
+    CHECK(nboxes == 3);   /* (no button code, or a stick's icon alone: not kept; the same box once) */
     const uint64_t other = 0x999, moved = 0x5180;
     memcpy(window + 0x4000, &other, 8);
     memcpy(window + 0x50f0, &moved, 8);
@@ -122,8 +128,8 @@ def main():
                        check=True)
         out = subprocess.run([str(exe)], capture_output=True, text=True)
     check(out.returncode == 0 and out.stdout.strip() == "ok", (out.stderr or out.stdout).strip())
-    print("ok: the boxes with a button's code are kept and rewritten at a change, laid out and drawn anew; one with no code is "
-          "not kept, one gone or moved is let go untouched; a full list replaces its oldest")
+    print("ok: the boxes with a button's code are kept and rewritten at a change, laid out and drawn anew; one with no button code or "
+          "a stick's icon alone is not kept, one gone or moved is let go untouched; a full list replaces its oldest")
 
 
 if __name__ == "__main__":

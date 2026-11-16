@@ -1497,16 +1497,20 @@ def main():
     version = int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1))
     host_struct = between(api, "typedef struct MkwVkHost {", "} MkwVkHost;")
     members = [l.strip() for l in host_struct.splitlines() if l.strip().endswith(");") and "(*" in l]
-    if members[-7:] != ["const char *(*options_path)(void);", "void (*coop_view)(MkwVkCoopView *out);",
-                        "int (*coop_command)(int cmd, const char *text, uint32_t number);",
-                        "int (*coop_feature)(int index, MkwVkCoopFeature *out);",
-                        "int (*coop_overlay)(MkwVkCoopOverlay *out, int labels);",
-                        "int (*coop_feed)(MkwVkCoopFeed *out);",
-                        "int (*coop_chat)(int command, const char *text, uint32_t number);"]:
-        raise SystemExit("FAIL: vk_api.h: combined co-op callbacks must follow options_path in host initializer order")
+    # (the settings path, main's four playback callbacks (interface 24, appended after it), then the combined co-op callbacks)
+    if members[-11:] != ["const char *(*options_path)(void);", "int (*audio_output_count)(void);",
+                         "int (*audio_output_info)(int index, char *id, int id_capacity, char *name, int name_capacity);",
+                         "void (*audio_output_select)(const char *id);", "int (*audio_output_state)(void);",
+                         "void (*coop_view)(MkwVkCoopView *out);",
+                         "int (*coop_command)(int cmd, const char *text, uint32_t number);",
+                         "int (*coop_feature)(int index, MkwVkCoopFeature *out);",
+                         "int (*coop_overlay)(MkwVkCoopOverlay *out, int labels);",
+                         "int (*coop_feed)(MkwVkCoopFeed *out);",
+                         "int (*coop_chat)(int command, const char *text, uint32_t number);"]:
+        raise SystemExit("FAIL: vk_api.h: combined co-op callbacks must follow the playback callbacks, which follow options_path, in host initializer order")
     if version != 40:
         raise SystemExit("FAIL: vk_api.h: the members' path tag and HOS_COOP_CMD_DIRECT are API 30, the version gate's notice kind API 31")
-    need(backend, r"host_take_text, hos_options_file, hos_coop_menu_view, hos_coop_menu_command, hos_coop_menu_feature,\s*hos_coop_overlay_snapshot,\s*hos_coop_feed, hos_coop_chat_command,\s*\};",
+    need(backend, r"host_take_text, hos_options_file,\s*hos_audio_output_count, hos_audio_output_info, hos_audio_output_select, hos_audio_output_state,\s*hos_coop_menu_view, hos_coop_menu_command, hos_coop_menu_feature,\s*hos_coop_overlay_snapshot,\s*hos_coop_feed, hos_coop_chat_command,\s*\};",
          "rx_backend.c: vk_host does not end with the combined co-op callbacks")
     need(menu, r"TAB_DEBUG = 4,[^\n]*\n\s*TAB_COOP = 5,[^\n]*\n\s*TAB_COUNT = 6,", "vk_menu.cpp: the Co-op tab is not the strip's last")
     need(menu, r'tab_titles\[TAB_COUNT\] = \{"Graphics", "Audio", "Gameplay", "Controls", "Debug", "Co-op"\}', "vk_menu.cpp: no Co-op title")

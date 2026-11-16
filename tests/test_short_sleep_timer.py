@@ -71,7 +71,7 @@ typedef int SRWLOCK;
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 2
 #define TIMER_ALL_ACCESS 0x1F0003
 static int64_t now_ns = 1000;
-static int yields, timer_waits, sleeps, logged, threads, groups = 1, affinity_calls, core_yields, aways, backs;
+static int yields, timer_waits, sleeps, logged, threads, groups = 1, affinity_calls, core_yields, aways, backs, igpu;
 static int64_t timer_due;
 static int64_t hos_now_ns(void) { return now_ns; }
 enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL, HOS_CHAIN_SLEEP, HOS_CHAIN_AWAKE, HOS_CHAIN_PRESENT };
@@ -117,6 +117,7 @@ static void hos_log(const char *fmt, ...) { (void)fmt; logged++; }
 static void hos_vcore_yield(void) { core_yields++; }
 static int hos_vcore_away(void) { aways++; return 1; }
 static void hos_vcore_back(void) { backs++; }
+int rx_option(int id, int otherwise) { return id == 62 ? igpu : otherwise; }
 static void sleep_ns(int64_t ns, int guest);
 
 @PROCS@
@@ -168,10 +169,11 @@ static void pollers(int cap) {
 }
 
 int main(int argc, char **argv) {
-    CHECK(argc >= 3 && argc <= 5);
+    CHECK(argc >= 3 && argc <= 6);
     threads = atoi(argv[1]);
     if (argc >= 4) groups = atoi(argv[3]);   /* (processor groups: the mask is then one group's) */
-    const int cap = argc == 5 ? atoi(argv[4]) : 0;   /* (the game's threads that may yield at once; 0: no limit) */
+    const int cap = argc >= 5 ? atoi(argv[4]) : 0;   /* (the game's threads that may yield at once; 0: no limit) */
+    if (argc == 6) igpu = atoi(argv[5]);
     const int how = atoi(argv[2]);   /* 0: all yield, 1: the game's sleeps on the timer, 2: all on the timer */
     CHECK(how >= 0 && how <= 2);
     /* (the choice by itself, at its edge) */
@@ -226,6 +228,17 @@ def main():
     check("hos_sleep_logged((int64_t)ARG(0), c->x[30]);" in src, "nn::os::SleepThread no longer sleeps through hos_sleep_logged")
     check("hos_sleep_logged((int64_t)c->x[0]" in (ROOT / "host" / "hos_svc.c").read_text(encoding="utf-8"),
           "the kernel's SleepThread no longer sleeps through hos_sleep_logged")
+    # (rx_option(62, 0) in sleep_ns reads HOS_OPT_INTEGRATED_GPU = 62 from gpu/vk/vk_api.h and gpu/vk/vk_replay.cpp)
+    vk_api = re.sub(r"/\*.*?\*/|//[^\n]*", "", (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8"), flags=re.S)
+    vk_replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
+    check("enum { HOS_OPT_INTEGRATED_GPU = 62 };" in vk_api,
+          "gpu/vk/vk_api.h no longer defines enum { HOS_OPT_INTEGRATED_GPU = 62 };")
+    check("t.option =" in vk_replay, "gpu/vk/vk_replay.cpp has no t.option callback")
+    option_cb = re.sub(r"/\*.*?\*/|//[^\n]*", "", vk_replay.split("t.option =", 1)[1].split("};", 1)[0], flags=re.S)
+    check(re.search(r"if\s*\(\s*id\s*==\s*HOS_OPT_INTEGRATED_GPU\s*\)\s*"
+                    r"return\s+dev\.props\.deviceType\s*==\s*VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU\s*;",
+                    option_cb) is not None,
+          "gpu/vk/vk_replay.cpp t.option no longer answers HOS_OPT_INTEGRATED_GPU")
     env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}
 
     def build(tmp, name, **changed):
@@ -238,13 +251,13 @@ def main():
                         str(c), "-o", str(exe)], check=True)
         return exe
 
-    def run(exe, threads, asked, how, groups=1, cap=None, polled=None):
+    def run(exe, threads, asked, how, groups=1, cap=None, polled=None, igpu=0):
         e = dict(env) if asked is None else dict(env, HOS_SHORT_SLEEP_TIMER=asked)
         if polled is not None:
             e["HOS_SHORT_SLEEP_POLLERS"] = polled
         if cap is None:   # (the default limit where the game's short sleeps yield: a quarter of the processors)
             cap = threads // 4 if how == 0 and groups == 1 and threads > 6 and asked is None else 0
-        return subprocess.run([str(exe), str(threads), str(how), str(groups), str(cap)], env=e, capture_output=True, text=True)
+        return subprocess.run([str(exe), str(threads), str(how), str(groups), str(cap), str(igpu)], env=e, capture_output=True, text=True)
 
     def broken(tmp, name, part, old, new, case, what):
         check(old in parts[part], "%s no longer has the line the broken variant '%s' changes" % (part, name))
@@ -278,9 +291,21 @@ def main():
             check(r.returncode != 0 and "FAIL:" in r.stderr, "%d threads, %r passes as a limit of %d too" % (threads, polled, cap + 1))
         r = run(exe, 4, None, 1, polled="2")   # (where the game's sleeps wait on the timer, no limit applies)
         check(r.returncode == 0, "4 threads, HOS_SHORT_SLEEP_POLLERS=2: not the timer as without it\n" + r.stderr)
+        # integrated GPU on Windows (rx_option(62, 0) == 1): the game's short sleeps wait on the timer whatever the processors, unless HOS_SHORT_SLEEP_TIMER is set
+        for threads, asked, how in ((4, None, 1), (7, None, 1), (8, None, 1), (16, None, 1), (64, None, 1), (-1, None, 1),
+                                    (16, "0", 0), (16, "off", 0), (16, "", 0), (16, "1", 2), (16, "on", 2)):
+            r = run(exe, threads, asked, how, igpu=1)
+            check(r.returncode == 0, "iGPU, %d threads, HOS_SHORT_SLEEP_TIMER %r: not as in %d\n%s" % (threads, asked, how, r.stderr))
+            for other in {0, 1, 2} - {how}:
+                r = run(exe, threads, asked, other, igpu=1)
+                check(r.returncode != 0 and "FAIL:" in r.stderr, "iGPU, %d threads, %r passes as %d too" % (threads, asked, other))
         # broken variants: each must fail the case it breaks
         broken(tmp, "never", "@CHOICE@", "threads > 0 && threads <= SHORT_SLEEP_TIMER_THREADS ? 1 : 0", "threads < 0 ? 1 : 0",
                (4, None, 1), "all yielding on 4 threads passes: the processors are not looked at")
+        broken(tmp, "igpu-ignored", "@SLEEP@", 'if (!getenv("HOS_SHORT_SLEEP_TIMER") && rx_option(62, 0)) how = 1;', "",
+               (16, None, 1, 1, None, None, 1), "an integrated GPU yielding on 16 threads passes")
+        broken(tmp, "dgpu-forced", "@SLEEP@", "&& rx_option(62, 0)", "",
+               (16, None, 0), "a discrete GPU put on the timer on 16 threads passes")
         broken(tmp, "presence", "@CHOICE@", "env_value_off(asked) ? 0 : 2", "2",
                (4, "0", 0), "HOS_SHORT_SLEEP_TIMER=0 read by its presence passes")
         broken(tmp, "number", "@CHOICE@", "env_value_off(asked) ? 0 : 2", "atoi(asked) != 0 ? 2 : 0",

@@ -60,6 +60,9 @@ NOTED_BY = {
     "a buffer-to-texture copy": ("gpu/vk/vk_xfer.cpp", "copy_b2t: the ParLock of NOP_COPY_B2T and NOP_COPY_T2B "
                                  "(vk_replay.cpp)"),
     "a copy into a BC texture": ("gpu/vk/vk_xfer.cpp", "copy_t2t: the ParLock of NOP_COPY_T2T (vk_replay.cpp)"),
+    "rt mask: the AO into the game's SSAO image": ("gpu/vk/vk_rt_mask.cpp", "the AO's write in place of the game's SSAO: no "
+                                                   "ParLock needed, the parallel replay is off while ray tracing runs "
+                                                   "(vk_replay.cpp, rt::on)"),
     "a texture-to-texture copy": ("gpu/vk/vk_xfer.cpp", "copy_t2t: the ParLock of NOP_COPY_T2T (vk_replay.cpp)"),
 }
 

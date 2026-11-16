@@ -177,7 +177,7 @@ uint32_t ray_mask(int mask) {
 /// The Graphics tab's Reflections: max roughness row (vk_menu.h opts.rt_refl_rough), once a frame: a change sets the
 /// roughness limits of ordinary surfaces and of the material-F0 class (metal, glass); RX_VK_RT_REFL_ROUGH holds them instead
 void apply_menu() {
-    static const bool env = getenv("RX_VK_RT_REFL_ROUGH") || getenv("RX_VK_RT_REFL_METAL_ROUGH");
+    static const bool env = env_float("RX_VK_RT_REFL_ROUGH", -1.0f, -1.0f, 1.0f) >= 0.0f || env_float("RX_VK_RT_REFL_METAL_ROUGH", -1.0f, -1.0f, 1.0f) >= 0.0f;
     static int applied = -1;
     const int step = std::clamp(opts.rt_refl_rough, 0, 3);
     if (env || step == applied) return;

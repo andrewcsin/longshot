@@ -37,7 +37,7 @@ static const char *current_case = "";
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL: %s:%d (%s): %s\n", __FILE__, __LINE__, current_case, #x); failures++; } } while (0)
 /* doctest's Approx(b).epsilon(e), as their fixture means it */
 #define APPROX(a, b, e) (fabs((double)(a) - (double)(b)) < (e) * (1.0 + fmax(fabs((double)(a)), fabs((double)(b)))))
-#define NEAR(a, b, tol) do { const int64_t a_ = (int64_t)(a), b_ = (int64_t)(b); if (a_ < b_ - (int64_t)(tol) || a_ > b_ + (int64_t)(tol)) { \
+#define CHECK_NEAR(a, b, tol) do { const int64_t a_ = (int64_t)(a), b_ = (int64_t)(b); if (a_ < b_ - (int64_t)(tol) || a_ > b_ + (int64_t)(tol)) { \
         fprintf(stderr, "FAIL: %s:%d (%s): %s is %" PRId64 ", wanted %" PRId64 " +-%d\n", __FILE__, __LINE__, current_case, #a, a_, b_, (int)(tol)); failures++; } } while (0)
 
 #define S 1000000ull
@@ -46,7 +46,7 @@ static const char *current_case = "";
 
 #define UP COOP_DOWNED_STATE_UP
 #define DOWNED COOP_DOWNED_STATE_DOWNED
-#define OUT COOP_DOWNED_STATE_OUT
+#define ST_OUT COOP_DOWNED_STATE_OUT
 #define OFF COOP_DOWNED_GUARD_OFF
 #define LAST COOP_DOWNED_GUARD_LAST_STAND
 #define SHIELD COOP_DOWNED_GUARD_SHIELDED
@@ -446,7 +446,7 @@ static void up_guard(void) {
     team_set(&g, 1, &t);
     CHECK(g_step(&g, 0).guard == LAST);   /* far away still counts: they can come */
     t = mate(1);
-    t.state = OUT;
+    t.state = ST_OUT;
     team_set(&g, 1, &t);
     CHECK(g_step(&g, 0).guard == OFF);    /* out is not standing */
     t.state = 77;                          /* a state that is none of the three is not up */
@@ -532,18 +532,18 @@ static void bled_out(void) {
     g.rules = rules_on(10, ABSENT, ABSENT);
     g_down(&g);
     const CoopDownedOutput o = g_run(&g, 10 * S + FRAME);
-    CHECK(o.state == OUT);
+    CHECK(o.state == ST_OUT);
     CHECK(o.guard == OFF);
     CHECK(g_saw(&g, COOP_DOWNED_EVENT_BLED_OUT));
     CHECK(!g_saw(&g, COOP_DOWNED_EVENT_WIPED));
     CHECK(g.life == 0);
-    CHECK(IS_STATUS(g.sent[g.n_sent - 1], 0, OUT, 0, 0, 0));
+    CHECK(IS_STATUS(g.sent[g.n_sent - 1], 0, ST_OUT, 0, 0, 0));
 
     /* dead on the ground, the game over screen (no Link), then a continue */
     g_run(&g, 2 * S);
     g.has_life = 0;
     g_run(&g, 3 * S);
-    CHECK(coop_downed_now(&g.m) == OUT);
+    CHECK(coop_downed_now(&g.m) == ST_OUT);
     g.has_life = 1, g.life = 12;
     CHECK(g_step(&g, 0).state == UP);
     CHECK(g_saw(&g, COOP_DOWNED_EVENT_BACK));
@@ -558,7 +558,7 @@ static void out_again(void) {
     g.rules = rules_on(10, ABSENT, ABSENT);
     g_down(&g);
     g_run(&g, 10 * S);   /* the bleed-out's last frame: out, life written 0 */
-    CHECK(coop_downed_now(&g.m) == OUT);
+    CHECK(coop_downed_now(&g.m) == ST_OUT);
     g.life = 1;   /* the game put it back before it looked */
     int writes = 0;
     for (int i = 0; i < 20; i++) {   /* one second */
@@ -571,7 +571,7 @@ static void out_again(void) {
         }
     }
     CHECK(writes == 2);
-    CHECK(coop_downed_now(&g.m) == OUT);
+    CHECK(coop_downed_now(&g.m) == ST_OUT);
     g.life = 0;
     g_step(&g, 0);
     g.life = 20;   /* the fairy */
@@ -770,7 +770,7 @@ static void who_revives(void) {
         g_down(&g);
         CHECK(g_run_held(&g, S, 1).reviver == 0);
         t = mate(1);
-        t.state = OUT;
+        t.state = ST_OUT;
         team_set(&g, 1, &t);
         CHECK(g_run_held(&g, S, 1).reviver == 0);
         t = mate(1);
@@ -869,25 +869,25 @@ static void wipe(void) {
     g_step(&g, 0);
     g.team[0].state = DOWNED;
     CHECK(g_run(&g, 2 * S).state == DOWNED);   /* counted from the start again */
-    CHECK(g_run(&g, S + 2 * FRAME).state == OUT);
+    CHECK(g_run(&g, S + 2 * FRAME).state == ST_OUT);
     CHECK(g_saw(&g, COOP_DOWNED_EVENT_WIPED));
     CHECK(!g_saw(&g, COOP_DOWNED_EVENT_BLED_OUT));
     CHECK(g.life == 0);
-    CHECK(IS_STATUS(g.sent[g.n_sent - 1], 0, OUT, 0, 0, 0));
+    CHECK(IS_STATUS(g.sent[g.n_sent - 1], 0, ST_OUT, 0, 0, 0));
     /* nobody in the list at all is nobody up too */
     Game h;
     game_init(&h);
     g_down(&h);
     h.team_n = 0;
     CHECK(g_run(&h, 2 * S).state == DOWNED);
-    CHECK(g_run(&h, S + 2 * FRAME).state == OUT);
+    CHECK(g_run(&h, S + 2 * FRAME).state == ST_OUT);
     CHECK(g_saw(&h, COOP_DOWNED_EVENT_WIPED));
     /* a teammate who is up but on the title screen is not standing */
     Game k;
     game_init(&k);
     g_down(&k);
     k.team[0].in_game = 0;
-    CHECK(g_run(&k, 3 * S + 2 * FRAME).state == OUT);
+    CHECK(g_run(&k, 3 * S + 2 * FRAME).state == ST_OUT);
 }
 
 static void connection_drop(void) {
@@ -909,7 +909,7 @@ static void connection_drop(void) {
     g.team[0].state = DOWNED;
     CHECK(g_run(&g, 10 * S).state == DOWNED);
     CHECK(!g_saw(&g, COOP_DOWNED_EVENT_WIPED));
-    CHECK(g_run(&g, coop_downed_bleed_us(&g.rules)).state == OUT);
+    CHECK(g_run(&g, coop_downed_bleed_us(&g.rules)).state == ST_OUT);
     CHECK(g_saw(&g, COOP_DOWNED_EVENT_BLED_OUT));
     CHECK(!g_saw(&g, COOP_DOWNED_EVENT_WIPED));
     CHECK(g.life == 0);
@@ -954,7 +954,7 @@ static void game_kills(void) {
     g_down(&g);
     g.life = 0;
     const CoopDownedOutput o = g_step(&g, 0);
-    CHECK(o.state == OUT);
+    CHECK(o.state == ST_OUT);
     CHECK(!o.has_write_life);
     CHECK(g_saw(&g, COOP_DOWNED_EVENT_DIED));
     CHECK(!g_saw(&g, COOP_DOWNED_EVENT_BLED_OUT));
@@ -965,7 +965,7 @@ static void game_kills(void) {
     game_init(&h);
     g_down(&h);
     h.life = -3;
-    CHECK(g_step(&h, 0).state == OUT);
+    CHECK(g_step(&h, 0).state == ST_OUT);
 }
 
 static void load_time(void) {
@@ -1085,7 +1085,7 @@ static void statuses_valid(void) {
     g_down(&h);
     g_run(&h, 11 * S);
     for (size_t i = 0; i < h.n_sent; i++) CHECK(coop_downed_status_valid(&h.sent[i], h.self));
-    CHECK(h.sent[h.n_sent - 1].state == OUT);
+    CHECK(h.sent[h.n_sent - 1].state == ST_OUT);
 }
 
 /* ---- the roster */
@@ -1099,7 +1099,7 @@ static void roster(void) {
     CHECK(!coop_downed_roster_downed(&r, 2, &e));
     CoopDownedStatus s = ST(2, DOWNED, 300, 0, 0);
     CHECK(coop_downed_roster_set(&r, &s, 5 * S));
-    s = ST(3, OUT, 0, 0, 0);
+    s = ST(3, ST_OUT, 0, 0, 0);
     CHECK(coop_downed_roster_set(&r, &s, 5 * S));
     s = ST(0, DOWNED, 300, 0, 0);   /* no player: nothing */
     CHECK(!coop_downed_roster_set(&r, &s, 5 * S));
@@ -1108,7 +1108,7 @@ static void roster(void) {
     s = ST(9, DOWNED, 300, 0, 0);
     CHECK(!coop_downed_roster_set(&r, &s, 5 * S));
     CHECK(coop_downed_roster_state_of(&r, 2) == DOWNED);
-    CHECK(coop_downed_roster_state_of(&r, 3) == OUT);
+    CHECK(coop_downed_roster_state_of(&r, 3) == ST_OUT);
     CHECK(coop_downed_roster_state_of(&r, 0) == UP);
     CHECK(coop_downed_roster_state_of(&r, 200) == UP);
     CHECK(coop_downed_roster_state_of(&r, 9) == UP);
@@ -1235,11 +1235,11 @@ static void reviver_none(void) {
     coop_downed_reviver_frame(&r, S, 1, 1, ORIGIN, "spot00", 1, bad, 4, &o);
     CHECK(o.target == 0 && !o.has_send);
     const float nan3[3] = {nanf(""), 0, 0};
-    CoopDownedFallen far = fallen_at(2, "spot00", 1, 0, 0);
-    coop_downed_reviver_frame(&r, S, 1, 1, nan3, "spot00", 1, &far, 1, &o);
+    CoopDownedFallen far_one = fallen_at(2, "spot00", 1, 0, 0);
+    coop_downed_reviver_frame(&r, S, 1, 1, nan3, "spot00", 1, &far_one, 1, &o);
     CHECK(o.target == 0 && !o.has_send);
-    far = fallen_at(2, "spot00", INFINITY, 0, 0);
-    coop_downed_reviver_frame(&r, S, 1, 1, ORIGIN, "spot00", 1, &far, 1, &o);
+    far_one = fallen_at(2, "spot00", INFINITY, 0, 0);
+    coop_downed_reviver_frame(&r, S, 1, 1, ORIGIN, "spot00", 1, &far_one, 1, &o);
     CHECK(o.target == 0 && !o.has_send);
     /* a scene that does not end within its bytes is none: here both run on into a NUL (ours is a buffer a byte longer, theirs is
        followed by the 1.0f of the position, whose first byte is 0), so a copy that took them for a scene would find them equal */
@@ -1532,13 +1532,13 @@ static void messages(void) {
     const uint8_t self = 8;
     struct { CoopDownedStatus s; int ok; } cases[] = {
         {ST(0, UP, 0, 0, 0), 1},          {ST(0, DOWNED, 450, 0, 0), 1},    {ST(0, DOWNED, 450, 3, 200), 1},  {ST(0, DOWNED, 450, 3, 0), 1},
-        {ST(0, DOWNED, 0, 0, 0), 1},      {ST(0, OUT, 0, 0, 0), 1},         {ST(5, UP, 0, 0, 0), 1},          {ST(5, DOWNED, 2400, 6, 255), 1},
+        {ST(0, DOWNED, 0, 0, 0), 1},      {ST(0, ST_OUT, 0, 0, 0), 1},         {ST(5, UP, 0, 0, 0), 1},          {ST(5, DOWNED, 2400, 6, 255), 1},
         {ST(5, DOWNED, 2401, 6, 255), 0}, {ST(5, DOWNED, 65535, 0, 0), 0},  {ST(5, DOWNED, 450, 5, 1), 0},    {ST(0, DOWNED, 450, 8, 5), 0},
         {ST(5, DOWNED, 450, 8, 5), 1},    {ST(5, DOWNED, 450, 9, 5), 0},    {ST(5, DOWNED, 450, 255, 5), 0},  {ST(5, DOWNED, 450, 0, 5), 0},
-        {ST(0, UP, 1, 0, 0), 0},          {ST(0, UP, 0, 1, 0), 0},          {ST(0, UP, 0, 0, 1), 0},          {ST(0, OUT, 1, 0, 0), 0},
-        {ST(0, OUT, 0, 1, 0), 0},         {ST(0, OUT, 0, 0, 1), 0},         {ST(0, 3, 0, 0, 0), 0},           {ST(0, 255, 0, 0, 0), 0},
+        {ST(0, UP, 1, 0, 0), 0},          {ST(0, UP, 0, 1, 0), 0},          {ST(0, UP, 0, 0, 1), 0},          {ST(0, ST_OUT, 1, 0, 0), 0},
+        {ST(0, ST_OUT, 0, 1, 0), 0},         {ST(0, ST_OUT, 0, 0, 1), 0},         {ST(0, 3, 0, 0, 0), 0},           {ST(0, 255, 0, 0, 0), 0},
         {ST(9, UP, 0, 0, 0), 0},          {ST(255, UP, 0, 0, 0), 0},        {ST(self, UP, 0, 0, 0), 0},       {ST(self, DOWNED, 450, 0, 0), 0},
-        {ST(1, DOWNED, 450, 1, 9), 0},    {ST(8, OUT, 0, 0, 0), 0},
+        {ST(1, DOWNED, 450, 1, 9), 0},    {ST(8, ST_OUT, 0, 0, 0), 0},
     };
     for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
         if (coop_downed_status_valid(&cases[i].s, self) != cases[i].ok) {
@@ -1699,7 +1699,7 @@ static void hostile(void) {
             else in.team = team, in.team_n = n;
             CoopDownedOutput out;
             coop_downed_frame(&m, &in, &out);
-            CHECK(out.state == UP || out.state == DOWNED || out.state == OUT);
+            CHECK(out.state == UP || out.state == DOWNED || out.state == ST_OUT);
             CHECK(out.state == (CoopDownedState)coop_downed_now(&m));
             CHECK(out.guard == OFF || out.guard == LAST || out.guard == SHIELD);
             CHECK(out.progress >= 0.0f && out.progress <= 1.0f);
@@ -2069,10 +2069,10 @@ static void world_frame(World *w) {
             WCHECK(w, i, out.has_event && out.event == COOP_DOWNED_EVENT_BACK && p->life > 0);
             w->n_.back++;
         } else {
-            WCHECK(w, i, after == OUT && !out.has_event);
+            WCHECK(w, i, after == ST_OUT && !out.has_event);
         }
         if (after == UP) WCHECK(w, i, out.guard == (w->now < p->mercy_until ? SHIELD : (w->rules.on && p->connected && someone) ? LAST : OFF));
-        if (after == OUT) WCHECK(w, i, out.guard == OFF);
+        if (after == ST_OUT) WCHECK(w, i, out.guard == OFF);
         if (before != after) memset(p->hold_at, 0, sizeof p->hold_at);   /* a change of state forgets the holds, as the machine does */
         /* what is told */
         if (!p->connected) {
@@ -2214,11 +2214,11 @@ static void pair(void) {
     world_at(&w, 1, 20, 0, 0);   /* B is far */
     w.p[1].button = 1;
     while (world_state(&w, 0) == DOWNED && w.now < down_at + 60 * S) world_frame(&w);
-    CHECK(world_state(&w, 0) == OUT);
+    CHECK(world_state(&w, 0) == ST_OUT);
     CHECK(w.now >= down_at + 45 * S && w.now <= down_at + 45 * S + 2 * FRAME);
     CHECK(w.p[0].life == 0);
     world_run(&w, 200000);
-    CHECK(coop_downed_roster_state_of(&w.p[1].roster, 1) == OUT);
+    CHECK(coop_downed_roster_state_of(&w.p[1].roster, 1) == ST_OUT);
     CHECK(w.n_.revives == 1 && w.n_.bled == 1);
     CHECK(!w.fail);
 
@@ -2261,7 +2261,7 @@ static void trio(void) {
     world_run(&w, 200000);
     CHECK(world_state(&w, 0) == DOWNED);
     world_run(&w, 4 * S);
-    CHECK(world_state(&w, 0) == OUT && world_state(&w, 1) == OUT && world_state(&w, 2) == OUT);
+    CHECK(world_state(&w, 0) == ST_OUT && world_state(&w, 1) == ST_OUT && world_state(&w, 2) == ST_OUT);
     CHECK(w.n_.wiped == 3 && w.n_.bled == 0);
     CHECK(w.now < third + 6 * S);
     CHECK(!w.fail);

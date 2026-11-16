@@ -220,6 +220,11 @@ def check_lift_env():
                 with mock.patch.dict(os.environ, {name: "1"}):
                     check("%s in the environment %s the key" % (name, "changes" if changes else "leaves"),
                           (make_game.lift_key(exefs, work, env("a")) != key) == changes)
+            # (run() gives the lift the build's env over the shell's: the key holds the value the lift reads)
+            with mock.patch.dict(os.environ, {"A64_HOT_CHUNK": "0"}):
+                check("a variable the build sets, also set in the shell: the build's value is in the key",
+                      make_game.lift_key(exefs, work, env("a")) == key
+                      and make_game.lift_key(exefs, work, dict(env("a"), A64_HOT_CHUNK="2")) != key)
     read = re.compile(r"""(?:environ(?:\.get)?\(?\[?|getenv\(|env_on\(|env_int\()\s*["']([A-Z][A-Z0-9_]+)["']""")
     names = {}
     for f in make_game.lift_sources():

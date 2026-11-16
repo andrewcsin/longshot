@@ -1,0 +1,219 @@
+"""Game-free: where the button prompts find the game's layouts (host/prompts.c find_layouts), for a change while it runs. The
+layouts are served before the textures, so the search can run while the game is still unpacking them: their header is there
+before the rest. A copy is taken once it is unpacked whole (the file's last bytes there): the one with the most runs served,
+at once, also when the game changed some of them since; one with the header alone is not, while tries remain (looked at
+again in 2 s), also with no run served at all (the Switch face, the default controls); once the tries are out, the closest
+copy with the header, with the runs still there. Before, the first copy with the header was taken and every run served
+dropped: a new face or new controls changed the Talk ring and the ocarina hint only at the next start.
+
+python -I -B tests/test_prompt_layouts_found.py [--cc gcc]
+"""
+import argparse
+import subprocess
+import tempfile
+from pathlib import Path
+
+RUN_ALL_ARGS = ["--cc", "gcc"]
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def check(cond, what):
+    if not cond:
+        raise SystemExit("FAIL: " + what)
+
+
+def block(text, marker):
+    start = text.index(marker)
+    end = text.index("{", start) + 1
+    depth = 1
+    while depth:
+        depth += (text[end] == "{") - (text[end] == "}")
+        end += 1
+    return text[start:end]
+
+
+HARNESS = r'''
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define MAX_PATH 260
+static char said[256];
+static void hos_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vsnprintf(said, sizeof said, fmt, ap); va_end(ap); }
+enum { WINDOW = 1 << 22 };
+static uint8_t window[WINDOW];   /* (guest addresses: offsets into it, from 0x1000) */
+static void *hos_guest_range(uint64_t a, uint64_t n) {
+    return a >= 0x1000 && a < WINDOW && n <= WINDOW - a ? window + a : NULL;
+}
+static int64_t clock_ns;
+static int64_t hos_now_ns(void) { return clock_ns; }
+static int hos_regions(uint64_t (*out)[2], int cap) {   /* (two regions: 0x10000.. and 0x200000..) */
+    (void)cap;
+    out[0][0] = 0x10000, out[0][1] = 0x100000;
+    out[1][0] = 0x200000, out[1][1] = 0x300000;
+    return 2;
+}
+static struct { uint64_t data_len; struct { uint64_t lo; } l; } tex;   /* (the textures not served yet) */
+%(run)s
+%(live)s
+%(keep)s
+%(layout)s
+%(free)s
+static Live lay;
+static Layout lay_start;
+static uint8_t lay_head[32];
+static uint64_t lay_n;
+static uint8_t lay_tail[64];
+static size_t lay_tail_n;
+%(as_served)s
+%(run_here)s
+%(runs_as_served)s
+%(unpacked)s
+%(find)s
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%%d %%s\n", __LINE__, #x); return 1; } } while (0)
+enum { N = 4096, EARLY = 0x10000, LATE = 0x200000 };
+static uint8_t file[N];
+static const uint8_t ring[2] = {0xa0, 0x42};
+static int tries_left = 30;
+/* the runs served: runs of them, at 100, 200, 300 */
+static void serve(int runs) {
+    free(lay.ranges);
+    memset(&lay, 0, sizeof lay);
+    lay_start.n = (size_t)runs;
+    lay_start.runs = (Run *)calloc(3, sizeof(Run));
+    for (int r = 0; r < runs; r++) lay_start.runs[r].off = 100 * (r + 1), lay_start.runs[r].len = 2, lay_start.runs[r].data = ring;
+    memcpy(lay_head, file, sizeof lay_head);
+    memcpy(lay_tail, file + N - sizeof lay_tail, sizeof lay_tail);
+    lay_tail_n = sizeof lay_tail;
+    lay_n = N;
+    said[0] = 0;
+}
+/* a copy of the file at a: whole (with the runs served) or its header alone (the game still unpacking it) */
+static void copy(uint64_t a, int whole, int runs) {
+    memset(window + a, 0, N);
+    memcpy(window + a, file, whole ? N : sizeof lay_head);
+    if (whole)
+        for (int r = 0; r < runs; r++) memcpy(window + a + 100 * (r + 1), ring, 2);
+}
+static void tick(void) { clock_ns += 2000000001; tries_left--; find_layouts(); }
+int main(void) {
+    for (int i = 0; i < N; i++) file[i] = (uint8_t)(i * 7 + 1);
+    /* 1: the header alone at the first look: not taken; the copy whole at the next: taken, every run kept */
+    serve(3);
+    copy(EARLY, 0, 3);
+    tick();
+    CHECK(lay.base == 0);
+    copy(EARLY, 1, 3);
+    tick();
+    CHECK(lay.base == EARLY);
+    CHECK(lay.nranges == 3);
+    CHECK(lay.lo == EARLY && lay.hi == EARLY + N);
+    printf("ok\n");
+    return 0;
+}
+'''
+
+LATER = r'''
+int main(void) {
+    for (int i = 0; i < N; i++) file[i] = (uint8_t)(i * 7 + 1);
+    /* 2: the header alone in the first region, the copy whole in a later one: the whole one */
+    serve(3);
+    copy(EARLY, 0, 3);
+    copy(LATE, 1, 3);
+    tick();
+    CHECK(lay.base == LATE);
+    CHECK(lay.nranges == 3);
+    printf("ok\n");
+    return 0;
+}
+'''
+
+CHANGED = r'''
+int main(void) {
+    for (int i = 0; i < N; i++) file[i] = (uint8_t)(i * 7 + 1);
+    /* 3: unpacked whole, one run changed by the game since: taken at the first look, with the two runs still served */
+    serve(3);
+    copy(EARLY, 1, 3);
+    window[EARLY + 300] = 0x11;
+    tick();
+    CHECK(lay.base == EARLY);
+    CHECK(lay.nranges == 2);
+    CHECK(strstr(said, "1 of the layouts' 3 runs served") != NULL);
+    printf("ok\n");
+    return 0;
+}
+'''
+
+NONE = r'''
+int main(void) {
+    for (int i = 0; i < N; i++) file[i] = (uint8_t)(i * 7 + 1);
+    /* 4: no run served (the Switch face, the default controls), the header alone: not taken; unpacked: taken */
+    serve(0);
+    copy(EARLY, 0, 0);
+    tick();
+    CHECK(lay.base == 0);
+    copy(EARLY, 1, 0);
+    tick();
+    CHECK(lay.base == EARLY);
+    CHECK(lay.nranges == 0);
+    printf("ok\n");
+    return 0;
+}
+'''
+
+LAST = r'''
+int main(void) {
+    for (int i = 0; i < N; i++) file[i] = (uint8_t)(i * 7 + 1);
+    /* 5: never unpacked whole: the tries run out, then the copy with the header is taken with no run kept */
+    serve(3);
+    copy(EARLY, 0, 3);
+    for (int i = 0; i < 29; i++) tick();
+    CHECK(lay.base == 0);
+    tick();
+    CHECK(lay.base == EARLY);
+    CHECK(lay.nranges == 0);
+    CHECK(strstr(said, "3 of the layouts' 3 runs served are no longer as served") != NULL);
+    printf("ok\n");
+    return 0;
+}
+'''
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--cc", default="gcc")
+    a = p.parse_args()
+    src = (ROOT / "host" / "prompts.c").read_text(encoding="utf-8")
+    run = next(line for line in src.splitlines() if line.startswith("typedef struct { uint32_t off, len, idx;"))
+    live = src[src.index("typedef struct {\n    char path[MAX_PATH];"):src.index("} Live;") + len("} Live;")]
+    layout = src[src.index("typedef struct {\n    Run *runs;"):src.index("} Layout;") + len("} Layout;")]
+    parts = {
+        "run": run, "live": live, "layout": layout,
+        "keep": block(src, "static void keep_ranges("),
+        "free": block(src, "static void layout_free("),
+        "as_served": block(src, "static int run_as_served("),
+        "run_here": block(src, "static int run_here("),
+        "runs_as_served": block(src, "static size_t runs_as_served("),
+        "unpacked": block(src, "static int unpacked("),
+        "find": block(src, "static void find_layouts("),
+    }
+    check("unpacked(a, kept)" in parts["find"], "find_layouts does not ask whether a copy is unpacked")
+    first = HARNESS % parts
+    head = first[:first.index("int main(void) {")]
+    cases = (("found", first), ("later", head + LATER), ("changed", head + CHANGED), ("none", head + NONE), ("tries", head + LAST))
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, text in cases:
+            c, exe = Path(tmp) / (name + ".c"), Path(tmp) / name
+            c.write_text(text, encoding="utf-8")
+            subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(c), "-o", str(exe)],
+                           check=True)
+            out = subprocess.run([str(exe)], capture_output=True, text=True)
+            check(out.returncode == 0 and out.stdout.strip() == "ok", "%s: %s" % (name, (out.stderr or out.stdout).strip()))
+    print("ok: a copy still being unpacked is not taken (also with no run served), the whole one is, also in a later region "
+          "and with a run the game changed; once the tries are out, the copy with the header, the runs still there")
+
+
+if __name__ == "__main__":
+    main()

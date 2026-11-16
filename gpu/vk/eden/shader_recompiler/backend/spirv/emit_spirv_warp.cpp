@@ -243,6 +243,21 @@ Id EmitSubgroupGeMask(EmitContext& ctx) {
 
 Id EmitShuffleIndex(EmitContext& ctx, IR::Inst* inst, Id value, Id index, Id clamp,
                     Id segmentation_mask) {
+    const IR::Value lane{inst->Arg(1).Resolve()};
+    const IR::Value clamp_val{inst->Arg(2).Resolve()};
+    const IR::Value segment{inst->Arg(3).Resolve()};
+    if (StageSupportsSubgroups(ctx) && lane.IsImmediate() && segment.IsImmediate() &&
+        segment.U32() == 0) {
+        const u32 target_lane{lane.U32() & 31};
+        if (clamp_val.IsImmediate()) {
+            const bool in_bounds{target_lane <= (clamp_val.U32() & 31)};
+            SetInBoundsFlag(inst, in_bounds ? ctx.true_value : ctx.false_value);
+            return in_bounds ? BroadcastLane(ctx, value, target_lane) : value;
+        }
+        const Id in_range{ctx.OpSLessThanEqual(ctx.U1, ctx.Const(target_lane), clamp)};
+        SetInBoundsFlag(inst, in_range);
+        return ctx.OpSelect(ctx.U32[1], in_range, BroadcastLane(ctx, value, target_lane), value);
+    }
     const Id not_seg_mask{ctx.OpNot(ctx.U32[1], segmentation_mask)};
     const Id thread_id{EmitLaneId(ctx)};
     const Id min_thread_id{ComputeMinThreadId(ctx, thread_id, segmentation_mask)};
@@ -255,12 +270,6 @@ Id EmitShuffleIndex(EmitContext& ctx, IR::Inst* inst, Id value, Id index, Id cla
     SetInBoundsFlag(inst, in_range);
     if (!StageSupportsSubgroups(ctx)) {
         return value;
-    }
-    const IR::Value lane{inst->Arg(1).Resolve()};
-    const IR::Value segment{inst->Arg(3).Resolve()};
-    if (lane.IsImmediate() && segment.IsImmediate() && segment.U32() == 0) {
-        return ctx.OpSelect(ctx.U32[1], in_range, BroadcastLane(ctx, value, lane.U32() & 31),
-                            value);
     }
     const Id shuffled{
         ShuffleAbsolute(ctx, value, HostThreadId(ctx, src_thread_id), UseShuffleFallback(ctx))};

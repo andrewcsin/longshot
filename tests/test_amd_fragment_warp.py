@@ -95,6 +95,11 @@ def main():
         raise SystemExit("fragment-stage shuffles do not take the broadcast fallback")
     if warp.count("UseShuffleFallback(ctx)") < 3:
         raise SystemExit("absolute, relative and butterfly shuffles do not all take the fallback")
+    shfl_idx = warp[warp.index("Id EmitShuffleIndex("):warp.index("Id EmitShuffleUp(")]
+    if "clamp_val.IsImmediate()" not in shfl_idx or "BroadcastLane(ctx, value, target_lane)" not in shfl_idx:
+        raise SystemExit("EmitShuffleIndex lacks fast-path for immediate clamp and lane")
+    if shfl_idx.index("SetInBoundsFlag(inst, in_range);") > shfl_idx.index("if (!StageSupportsSubgroups(ctx))"):
+        raise SystemExit("EmitShuffleIndex must compute in_bounds before returning on !StageSupportsSubgroups(ctx)")
     # (not the quad swap: a program with quad shuffles alone has no lane id input nor ballot capability for it)
     quad = warp[warp.index("Id EmitQuadSwap("):]
     if "UseShuffleFallback(ctx)" in quad[:quad.index("\n}\n")]:

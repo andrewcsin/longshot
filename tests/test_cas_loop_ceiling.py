@@ -43,6 +43,8 @@ def main():
             raise SystemExit("%s leaves only on success" % name)
         if body.index(start) > body.index("OpLoopMerge"):
             raise SystemExit("%s sets its count inside the loop" % name)
+        if name == "the storage-buffer stores" and body.index("AddLabel(continue_label)") > body.index("AddLabel(endloop_label)"):
+            raise SystemExit("continue block must precede merge block in %s" % name)
     # (the global narrow stores: one loop body used twice, so the count is declared in the entry block and reset by each)
     marker = "// (longshot) 8- and 16-bit global stores:"
     if marker in source:
@@ -55,6 +57,14 @@ def main():
             raise SystemExit("the global stores do not reset their count before the loop")
         if "CasLoopDone(*this, tries_var, success)" not in loop:
             raise SystemExit("the global stores leave only on success")
+        if loop.index("AddLabel(continue_label)") > loop.index("AddLabel(end_label)"):
+            raise SystemExit("continue block must precede merge block in SPIR-V loop construct")
+    f32_marker = "// (longshot) RED/ATOM.E.ADD.F32 at an address no buffer was tracked to:"
+    if f32_marker in source:
+        f32_glob = block(source, f32_marker)
+        f32_loop = block(f32_glob, "const auto cas_loop{[&](Id pointer)")
+        if f32_loop.index("AddLabel(continue_label)") > f32_loop.index("AddLabel(end_label)"):
+            raise SystemExit("continue block must precede merge block in atomic_global_add_f32_func")
     # (ATOMG.CAS's own function is one compare-exchange that returns what it read, no loop: nothing to end)
     single = 0
     marker = "// (longshot) ATOMG.CAS's:"

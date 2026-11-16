@@ -26,9 +26,15 @@ def main():
     barrier_at = mesh.index("Barrier(ctx)", count_at)
     if not zero_at < count_at < barrier_at:
         raise SystemExit("the zeroing must come before the count and its barrier")
+    if mesh.count("Barrier(ctx)") != 1:
+        raise SystemExit("redundant barriers in mesh prologue (expected exactly 1 barrier after primitive count)")
     zero_fn = block(mesh, "const auto zero_all = [&]")
     if "If(ctx" in zero_fn or "OpBranch" in zero_fn or "OpSelectionMerge" in zero_fn:
         raise SystemExit("the zeroing branches: the prologue's entry block is a phi predecessor")
+    if "first == 0 ? invocation : ctx.OpIAdd" not in zero_fn:
+        raise SystemExit("zero_all does not optimize away OpIAdd with zero for first == 0")
+    if "first + ctx.mesh_threads <= count" not in zero_fn:
+        raise SystemExit("zero_all does not avoid clamping full chunks when first + threads <= count")
     if "Clamped(ctx," not in zero_fn:
         raise SystemExit("the zeroing stores are not clamped into their arrays")
     if "if (ctx.mesh_threads) {\n        const Id invocation{LocalInvocation(ctx)};\n        const auto zero_all = [&]" not in mesh:

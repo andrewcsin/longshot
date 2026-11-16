@@ -530,6 +530,7 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     if (Settings::values.resolution_info.active) {
         Optimization::RescalingPass(program);
     }
+    Optimization::ConstantPropagationPass(env, program);
     Optimization::DeadCodeEliminationPass(program);
     TightenOutputVertices(program);
     if (Settings::values.renderer_debug) {

@@ -1054,11 +1054,11 @@ void EmitContext::DefineWriteStorageCasLoopFunction(const Info& info) {
     const Id store_successful{OpIEqual(U1, expected_value, actual_value)};
     OpBranchConditional(CasLoopDone(*this, tries_var, store_successful), endloop_label, continue_label);
 
-    AddLabel(endloop_label);
-    OpReturn();
-
     AddLabel(continue_label);
     OpBranch(beginloop_label);
+
+    AddLabel(endloop_label);
+    OpReturn();
 
     OpFunctionEnd();
 
@@ -1543,10 +1543,10 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
             OpStore(expected_var, actual);
             const Id success{OpIEqual(U1, expected, actual)};
             OpBranchConditional(CasLoopDone(*this, tries_var, success), end_label, continue_label);
-            AddLabel(end_label);
-            OpReturn();
             AddLabel(continue_label);
             OpBranch(begin_label);
+            AddLabel(end_label);
+            OpReturn();
         }};
         define_body(&StorageDefinitions::U32, addr, storage_types.U32.element, 2,
                     [&](Id ssbo_pointer) { cas_loop(ssbo_pointer); }, false);
@@ -1595,10 +1595,10 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
             OpStore(expected_var, actual);
             const Id success{OpIEqual(U1, expected, actual)};
             OpBranchConditional(CasLoopDone(*this, tries_var, success), end_label, continue_label);
-            AddLabel(end_label);
-            OpReturnValue(OpBitcast(F32[1], actual));
             AddLabel(continue_label);
             OpBranch(begin_label);
+            AddLabel(end_label);
+            OpReturnValue(OpBitcast(F32[1], actual));
         }};
         const auto native_add{[&](Id pointer) {
             OpReturnValue(OpAtomicFAddEXT(F32[1], pointer, Const(static_cast<u32>(spv::Scope::Device)), u32_zero_value, value));

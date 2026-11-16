@@ -715,7 +715,8 @@ void EmitMeshPrologue(EmitContext& ctx) {
                 return;
             }
             for (u32 first = 0; first < count; first += ctx.mesh_threads) {
-                const Id at{Clamped(ctx, ctx.OpIAdd(ctx.U32[1], invocation, ctx.Const(first)), count)};
+                const Id index{first == 0 ? invocation : ctx.OpIAdd(ctx.U32[1], invocation, ctx.Const(first))};
+                const Id at{first + ctx.mesh_threads <= count ? index : Clamped(ctx, index, count)};
                 ctx.OpStore(SharedWord(ctx, array, at), ctx.u32_zero_value);
             }
         };
@@ -726,14 +727,15 @@ void EmitMeshPrologue(EmitContext& ctx) {
         // (a mesh program with no task reads its workgroup index from the payload: NVN's hardware puts it at byte 0)
         const Id invocation{LocalInvocation(ctx)};
         for (u32 first = 0; first < ctx.mesh_info.payload_words; first += ctx.mesh_threads) {
-            const Id at{Clamped(ctx, ctx.OpIAdd(ctx.U32[1], invocation, ctx.Const(first)),
-                               ctx.mesh_info.payload_words)};
+            const Id index{first == 0 ? invocation : ctx.OpIAdd(ctx.U32[1], invocation, ctx.Const(first))};
+            const Id at{first + ctx.mesh_threads <= ctx.mesh_info.payload_words
+                            ? index
+                            : Clamped(ctx, index, ctx.mesh_info.payload_words)};
             ctx.OpStore(SharedWord(ctx, ctx.mesh_payload, at), ctx.u32_zero_value);
         }
         if (ctx.mesh_info.payload_words) {
             ctx.OpStore(SharedWord(ctx, ctx.mesh_payload, ctx.u32_zero_value), WorkgroupId(ctx));
         }
-        Barrier(ctx);
     }
     // Every invocation stores the zero: no branch here, the entry block's label is a phi
     // predecessor for later blocks.

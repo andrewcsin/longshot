@@ -7,10 +7,14 @@
 namespace Shader::Backend::SPIRV {
 namespace {
 void MemoryBarrier(EmitContext& ctx, spv::Scope scope) {
+    const bool has_workgroup{ctx.stage == Stage::Compute || ctx.stage == Stage::Task ||
+                             ctx.stage == Stage::Mesh || ctx.mesh_fallback};
     const auto semantics{
-        spv::MemorySemanticsMask::AcquireRelease | spv::MemorySemanticsMask::UniformMemory |
-        spv::MemorySemanticsMask::WorkgroupMemory | spv::MemorySemanticsMask::AtomicCounterMemory |
-        spv::MemorySemanticsMask::ImageMemory};
+        has_workgroup
+            ? (spv::MemorySemanticsMask::AcquireRelease | spv::MemorySemanticsMask::UniformMemory |
+               spv::MemorySemanticsMask::ImageMemory | spv::MemorySemanticsMask::WorkgroupMemory)
+            : (spv::MemorySemanticsMask::AcquireRelease | spv::MemorySemanticsMask::UniformMemory |
+               spv::MemorySemanticsMask::ImageMemory)};
     ctx.OpMemoryBarrier(ctx.Const(static_cast<u32>(scope)), ctx.Const(static_cast<u32>(semantics)));
 }
 } // Anonymous namespace
@@ -28,9 +32,16 @@ void EmitBarrier(EmitContext& ctx) {
 // (longshot) The subgroup's invocations meet, and their workgroup (shared) memory accesses before it are visible to the ones after:
 // what the Switch's in-order warp gives a warp's stores and LDSM's reads of them without a BAR
 void EmitSubgroupBarrier(EmitContext& ctx) {
-    const auto scope{spv::Scope::Subgroup};
-    const auto memory_semantics{spv::MemorySemanticsMask::AcquireRelease | spv::MemorySemanticsMask::WorkgroupMemory};
-    ctx.OpControlBarrier(ctx.Const(static_cast<u32>(scope)), ctx.Const(static_cast<u32>(scope)),
+    const auto execution{spv::Scope::Subgroup};
+    const bool has_workgroup{ctx.stage == Stage::Compute || ctx.stage == Stage::Task ||
+                             ctx.stage == Stage::Mesh || ctx.mesh_fallback};
+    const auto memory{has_workgroup ? spv::Scope::Workgroup : spv::Scope::Subgroup};
+    const auto memory_semantics{
+        has_workgroup
+            ? (spv::MemorySemanticsMask::AcquireRelease | spv::MemorySemanticsMask::WorkgroupMemory)
+            : spv::MemorySemanticsMask::MaskNone};
+    ctx.OpControlBarrier(ctx.Const(static_cast<u32>(execution)),
+                         ctx.Const(static_cast<u32>(memory)),
                          ctx.Const(static_cast<u32>(memory_semantics)));
 }
 

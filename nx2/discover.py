@@ -29,6 +29,7 @@ import a64_lift
 import nx_image
 
 PARTS_PER_JOB = 3   # (parts are uneven: 3-9 s for a sixth of OoT; more parts than processes even them out)
+MIN_ENTRIES = 4000   # (fewer: the processes' start costs more than the walks)
 
 _view = None   # (a worker's lifter)
 
@@ -136,7 +137,7 @@ def discover(L, img_dir, jobs, max_insns=0, run=None):
     import image
     img = L.img
     if run is None and (jobs <= 1 or not chunks._no_fork() or type(L) is not a64_lift.Lifter
-                        or type(img) is not image.EdenImage or len(L.entries) < 4000):
+                        or type(img) is not image.EdenImage or len(L.entries) < MIN_ENTRIES):
         L.discover(max_insns=max_insns)
         return 1
     order = sorted(L.entries)

@@ -82,6 +82,7 @@
 #include "oot_coop_hits.h"
 #include "oot_coop_warp.h"
 #include "coop_chat.h"
+#include "coop_scenes.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -90,6 +91,13 @@ extern const char *hos_user_dir;                     /* (nn_fs.c) */
 #include "coop_profile.h"
 #include "coop_save.h"
 int hos_ini_option(const char *key, int otherwise);  /* (nn_applet.c: the options file) */
+/* (the story-scene list is made from the game's own files: the host's reads of the RomFS, nn_fs.c, and of its dictionary-compressed files, hos_zstd.c) */
+int hos_romfs_list(const char *rel, int (*each)(void *ctx, const char *name, int is_dir, uint64_t size), void *ctx);
+int hos_romfs_read(const char *rel, uint8_t **data, size_t *size);
+typedef struct HosZsReader HosZsReader;
+HosZsReader *hos_zs_reader_open(const uint8_t *pack, size_t n);
+int hos_zs_read(HosZsReader *r, const uint8_t *in, size_t n, uint8_t **out, size_t *out_n);
+void hos_zs_reader_close(HosZsReader *r);
 
 #define GAMEDATA_SLOT 0x84c9e180ULL   /* GameDataMgr's holder (host/hos_main.c OOT_GAMEDATA_SLOT), dereferenced twice */
 #define GET_BOOL_FN 0x8022d9c0ULL     /* GameDataMgr::GetBool(mgr, out, hash): 1 when found (oot_gamedata_bool) */
@@ -116,6 +124,7 @@ enum {
     CHECK_FLAGS = 24,       /* Bool flags read both ways (the table, the game's getter) before a save is shared */
     RING_MAX = 0xFFFFF,     /* the most slots a ring can have: the queue word counts the slots taken in 20 bits */
 };
+#define SCENE_UNSEEN INT32_MIN   /* a story-scene flag's "last value" while the room keeps it this player's own: no value the game shows */
 
 /* Struct and member hashes (MurmurHash3 of the names the game uses). */
 #define S_POUCH 0x3da094e3u      /* item counts, one struct per item */
@@ -400,6 +409,13 @@ static int boss_proof_of(uint32_t h, unsigned *bit) {
             if (boss_sets[b].proof[i].hash == h) return *bit = i, (int)b;
     return -1;
 }
+/* Story-scene flags (host/coop_scenes.h) that the game's own CODE reads, named there by their hashes, which no file of the game's data holds
+   (the list the data's names make cannot see them): the day clock's stepping, the opening, an actor's start state, a table of story progress,
+   the pause map's markers, a record of progress, Navi's hints. Something depends on each, as on the flags the data names, so they stay shared
+   whatever the room's rule for story scenes says. Found by reading the game's code for each played flag's hash, as a constant, as a member of
+   the played-flag struct and in one table of hashes; a read whose hash the code makes at run time is not found. */
+static const uint32_t code_read_scenes[] = {0x0dcdd8ed, 0x15b67d0e, 0x19984997, 0x1f1ea94d, 0x2e91309b, 0x42f2a2b5, 0x44ca113d, 0x47607f90, 0x48d0a2b4,
+                                            0x60992704, 0x6c763708, 0x78525c68, 0x78a420f6, 0xa8bf4fdd, 0xac8176c5, 0xace7885f, 0xe9235fd3, 0xf66ceb94};
 /* PlayerStatus.LiftGrade's values (the hashes of their names, None to High) and the strength items that give Low, Middle and
    High: the Goron's Bracelet, the Silver and the Golden Gauntlets (their counts). */
 static const uint32_t lift_values[] = {0xb6eede09, 0xd9e40095, 0xb6a1ccdf, 0x165af889};
@@ -426,7 +442,7 @@ static int in_list(const uint32_t *list, size_t n, uint32_t h) {
 
 typedef struct {
     uint32_t hash;
-    uint8_t is_int, cat, inv;
+    uint8_t is_int, cat, inv, scene;   /* scene: a story-scene flag (host/coop_scenes.h), progress that is each player's own unless the room shares scenes */
     uint8_t hud;            /* a dungeon's map, compass or boss key (Bool): the HUD screen shows what the room set only after the game's refresh of it (hud_note) */
     uint32_t max;           /* the highest register value the room may set: 1 for a Bool, KEY_MAX or INT_MAX_ITEM for an Int */
     int32_t last;           /* the raw value last reported */
@@ -450,7 +466,7 @@ static int hset_has(const HSet *s, uint32_t h) {
     return 0;
 }
 /* The struct memberships the classification asks about. */
-typedef struct { HSet first_get, pouch, keys, capacity, hud; } Sets;
+typedef struct { HSet first_get, pouch, keys, capacity, hud; const CoopScenes *scenes; } Sets;
 
 typedef struct { uint32_t hash; int32_t value; uint32_t frame; int done; } TestSet;
 enum { PUB_CONTRIBUTORS = 24 };
@@ -479,6 +495,7 @@ static struct {
     int *by_hash;           /* indices of flags in hash order */
     int nflags, npools, cap;
     unsigned count[COOP_CAT_N];
+    unsigned nscene;        /* of the progress flags, those that are story scenes */
     int bound, gate, slice, checked, refused;
     int loaded;             /* a save was loaded since the title screen last started (its clock runs too) */
     unsigned binds;         /* the saves bound so far (the first is no other save's: a bind after it is the same save again or another one) */
@@ -511,6 +528,15 @@ static struct {
     uint64_t boss_session, boss_save;              /* the room's session and the save generation what is held came in: another room or save forgets it */
     uint32_t schema;        /* of the table: games merge only with the same */
     int probed;
+
+    /* the story-scene list (host/coop_scenes.h): made once, on a thread of its own (scenes_work), then only read */
+    CoopScenes scenes_made;
+    int scenes_state;       /* SC_*: atomic */
+    char scenes_why[200];   /* why it could not be made (set before the state says so) */
+    int scenes_shared;      /* the room's rule, from the offer: scenes are everybody's (atomic) */
+    int scenes_said;        /* the failure has been said (the game thread's) */
+    unsigned schema_other_seen;
+    uint32_t schema_said[COOP_MAX_MEMBERS + 1];   /* the other schema last said for each member (the co-op thread's) */
 
     /* the co-op thread's (G.lock for what the game thread reads too): nothing from a room is applied before the player
        accepted what the room is (the engine's offer: identities, rules and their key, the save) and a copy of the save
@@ -639,17 +665,18 @@ static uint64_t member_entry(Ctx *c, uint64_t mgr, uint32_t s, uint32_t member) 
 
 /* ---- the classification (the header comment's rules): the category of a flag, -1 when it is not shared */
 
-typedef struct { int cat; uint8_t inv; uint32_t max, cap_member; } Class;
+typedef struct { int cat; uint8_t inv, scene; uint32_t max, cap_member; } Class;
 
 /* Bool (is_int 0) or Int flag hash with its entry's reset kinds and save file (Bool) and its default (Bool: inv = the
    default is true). cap_member: the capacity struct's member that caps a pool counter (0 none). */
 static Class classify(int is_int, uint32_t h, uint32_t reset, int32_t file, int default_true, const Sets *s) {
-    Class k = {-1, 0, 0, 0};
+    Class k = {-1, 0, 0, 0, 0};
     if (!is_int) {
         if (file != 0 || reset & RESET_TEMPORARY || !(reset & RESET_NEW_GAME) || COOP_FLAG_IN(heart_reward_flags, h) ||
             COOP_FLAG_IN(unshared_flags, h) || boss_own(h)) return k;
         k.cat = COOP_FLAG_IN(song_flags, h) ? COOP_CAT_SONGS : hset_has(&s->first_get, h) ? COOP_CAT_ITEMS : COOP_CAT_PROGRESS;
         k.inv = default_true != 0;
+        k.scene = k.cat == COOP_CAT_PROGRESS && coop_scenes_has(s->scenes, h) && !COOP_FLAG_IN(code_read_scenes, h);
     } else if (h == F_RUPEES) {
         k.cat = COOP_CAT_RUPEES, k.cap_member = CAP_RUPEES;
     } else if (hset_has(&s->keys, h)) {
@@ -693,7 +720,8 @@ static int cmp_by_hash(const void *a, const void *b) {
 static int build_table(Ctx *c, uint64_t mgr) {
     G.nflags = G.npools = 0;
     memset(G.count, 0, sizeof G.count);
-    Sets s;
+    Sets s = {.scenes = &G.scenes_made};
+    G.nscene = 0;
     HSet *sets[] = {&s.first_get, &s.pouch, &s.keys, &s.capacity, &s.hud};
     for (int i = 0; i < 5; i++) sets[i]->cap = 1024, sets[i]->h = calloc(1024, sizeof *sets[i]->h);
     uint64_t e;
@@ -724,7 +752,8 @@ static int build_table(Ctx *c, uint64_t mgr) {
             if (cl.cat < 0) continue;
             GFlag *f = add_flag();
             if (!f) break;
-            f->hash = h, f->is_int = (uint8_t)type, f->cat = (uint8_t)cl.cat, f->inv = cl.inv, f->addr = a, f->max = cl.max;
+            f->hash = h, f->is_int = (uint8_t)type, f->cat = (uint8_t)cl.cat, f->inv = cl.inv, f->scene = cl.scene, f->addr = a, f->max = cl.max;
+            G.nscene += cl.scene;
             f->cap_addr = cl.cap_member ? member_entry(c, mgr, S_CAPACITY, cl.cap_member) : 0;
             f->hud = !type && hset_has(&s.hud, h);
             G.count[cl.cat]++;
@@ -738,15 +767,15 @@ static int build_table(Ctx *c, uint64_t mgr) {
     if (!G.by_hash) return G.nflags = 0;
     for (int i = 0; i < G.nflags; i++) G.by_hash[i] = i;
     qsort(G.by_hash, (size_t)G.nflags, sizeof *G.by_hash, cmp_by_hash);
-    /* the schema: this layer's version, the game's build, and the table (every hash with its category, type and limit),
-       so that two builds that classify or limit differently do not merge (FNV-1a) */
+    /* the schema: this layer's version, the game's build, and the table (every hash with its category, type, limit and whether it is a
+       story scene), so that two builds that classify or limit differently, or that made another list of story scenes, do not merge (FNV-1a) */
     uint64_t sh = 0xcbf29ce484222325ull;
     /* wire-protocol constants: a later rename of the project must not change these */
     for (const char *p = "longshot-coop-sync/1 "; *p; p++) sh = (sh ^ (uint8_t)*p) * 0x100000001b3ull;
     for (const char *p = hos_main_build_id; *p; p++) sh = (sh ^ (uint8_t)*p) * 0x100000001b3ull;
     for (int i = 0; i < G.nflags; i++) {
         const GFlag *f = &G.flags[G.by_hash[i]];
-        const uint64_t row[2] = {f->hash | (uint64_t)f->cat << 32 | (uint64_t)f->is_int << 40, f->max};
+        const uint64_t row[2] = {f->hash | (uint64_t)f->cat << 32 | (uint64_t)f->is_int << 40 | (uint64_t)f->scene << 41, f->max};
         for (int b = 0; b < 16; b++) sh = (sh ^ (uint8_t)(row[b / 8] >> 8 * (b % 8))) * 0x100000001b3ull;
     }
     G.schema = (uint32_t)(sh ^ sh >> 32);
@@ -797,13 +826,16 @@ static int ring_room_n(Ctx *c, uint64_t mgr, unsigned base, uint32_t want) {
 }
 static int ring_room(Ctx *c, uint64_t mgr, unsigned base) { return ring_room_n(c, mgr, base, 1); }
 
+/* A story-scene flag is this game's own, not told to the engine and not taken from it, unless the room's rule shares scenes. */
+static int scene_held(const GFlag *f) { return f->scene && !__atomic_load_n(&G.scenes_shared, __ATOMIC_ACQUIRE); }
+
 /* What the game is given for apply a of flag f (the engine checked it against the limits already; this is the check of
    last resort): 1 and the value to set, 0 when it is refused. A flag of another category here, a Bool set to anything
    but "changed", a count above the flag's limit or below 0: refused. Values are only raised: a flag is set to the value
    it does not have by default, an Int written only above what the game shows, except a pool counter, whose value is
    the pool's (it may go down when another player spends, within 0 and the limit). */
 static int apply_value(const GFlag *f, const CoopApply *a, int32_t now, int32_t *out) {
-    if (!f || f->cat != a->cat || coop_cat_is_pool(f->cat) != (a->pool != 0)) return 0;
+    if (!f || f->cat != a->cat || coop_cat_is_pool(f->cat) != (a->pool != 0) || scene_held(f)) return 0;
     const int32_t v = a->value;
     if (!f->is_int) {
         if (a->pool || v != 1) return 0;
@@ -831,6 +863,25 @@ static int game_get_bool(Ctx *c, uint64_t mgr, uint32_t hash, int *value) {
     *value = (int)(recomp_load8(c, out) & 1);
     *c = saved;
     return found;
+}
+
+/* One flag of a slice, told to the engine when its value changed (G.lock held). A story-scene flag the room keeps this player's own is not
+   read at all and its last value is forgotten, so that the moment the rule shares scenes the value it has then is told, set or not. */
+static void scan_flag(Ctx *c, uint64_t mgr, GFlag *f, uint64_t now) {
+    if (scene_held(f)) {
+        f->last = SCENE_UNSEEN;
+        return;
+    }
+    const int32_t raw = raw_of(c, f);
+    if (raw == f->last) return;
+    f->last = raw;
+    coop_sync_local(G.eng, f->cat, f->hash, reg_of(f, raw), now);
+    if (TRACE_ON) {   /* (what the game shows now, a value of its own or one the room gave it, and its getter's reading) */
+        int got = -1;
+        const int found = f->is_int ? 0 : game_get_bool(c, mgr, f->hash, &got);
+        hos_log("coop: sync: the game shows %s %08x = %d%s", coop_cat_name(f->cat), f->hash, (int)raw,
+                f->is_int ? "" : found && got == raw ? " (its getter agrees)" : " (its getter DIFFERS)");
+    }
 }
 
 /* The game's own set routine of a container (base, its ring) with the registers it takes. 0, nothing called, when there is no
@@ -1793,6 +1844,7 @@ static void publish_none(void) {
     AcquireSRWLockExclusive(&G.lock);
     coop_gameplay_publish(&G.gameplay, NULL);
     G.kit_offer = 0;
+    __atomic_store_n(&G.scenes_shared, 0, __ATOMIC_RELEASE);   /* (no room: scenes are each player's own) */
     __atomic_store_n(&hos_oot_coop_kit_active, 0, __ATOMIC_RELEASE);
     if (G.eng && coop_profile_active()) coop_sync_presence_revoke(G.eng);
     __atomic_store_n(&G.presence, 0, __ATOMIC_RELEASE);
@@ -1804,6 +1856,13 @@ static void publish_none(void) {
         memset(&G.pub, 0, sizeof G.pub), G.pub_has = G.pub_maker = G.pub_ncontrib = 0, G.pub_contrib_at = 0;
     ReleaseSRWLockExclusive(&G.pub_lock);
     hos_oot_hits_room(NULL, 0);
+}
+
+/* The room's rule for story scenes, from the maker's signed rules: scenes are everybody's only when it says 1. A rule that is absent (an
+   older maker's rules) or 0 is each player's own: the absence of a rule never shares anything. */
+static int scenes_rule(const CoopRules *r) {
+    int v = 0;
+    return r && coop_feature_present(r, COOP_RULE_SCENES, &v) && v == 1;
 }
 
 /* The offer of the room (the co-op thread, G.lock held): accepted by the menu or the switch, logged when it changed and
@@ -1868,6 +1927,15 @@ static void offer_update(uint64_t now) {
                 "room's maker which key is theirs");
     G.said_disagree = !o.token && o.disagree;
     __atomic_store_n(&G.open, !coop_profile_active() && coop_sync_open(G.eng), __ATOMIC_RELEASE);
+    {   /* the rule for story scenes, as the offer carries it, said when it changes */
+        const int shared = has && scenes_rule(&o.rules);
+        if (shared != __atomic_load_n(&G.scenes_shared, __ATOMIC_RELAXED)) {
+            __atomic_store_n(&G.scenes_shared, shared, __ATOMIC_RELEASE);
+            if (has)
+                hos_log("coop: sync: story scenes: %s", shared ? "the room shares them: a scene one player watched counts as watched for everyone"
+                        : "each player's own: every player watches each scene in their own game; what a scene gives stays shared");
+        }
+    }
     publish(&o, has, now);
 }
 
@@ -2097,6 +2165,15 @@ static void say_stats(uint64_t now) {
         if (ign >> id & 1 && !(G.ignored_seen >> id & 1))
             hos_log("coop: sync: member %d sent values this game does not take; nothing more is taken from it while it stays in the room", id);
     G.rejected_seen = st.rejected, G.ignored_seen = ign;
+    if (st.schema_other != G.schema_other_seen) {
+        G.schema_other_seen = st.schema_other;
+        const int id = st.schema_other_member;
+        if (id >= 1 && id <= COOP_MAX_MEMBERS && G.schema_said[id] != st.schema_other_value) {
+            G.schema_said[id] = st.schema_other_value;
+            hos_log("coop: sync: member %d's progress table is not this game's (its schema %08x, this game's %08x): another build of the game or another "
+                    "list of story scenes. Nothing is merged with it and the room cannot be accepted while it is in it", id, st.schema_other_value, G.schema);
+        }
+    }
     if (st.own_key != G.own_key_seen && (!G.own_key_said || now - G.own_key_said >= 60000)) {
         G.own_key_said = now, G.own_key_seen = st.own_key;
         hos_log("coop: sync: member %d presents this game's own key for the room: another game holds a copy of this user folder's "
@@ -2162,6 +2239,106 @@ static void on_tick(uint64_t now, void *user) {
     offer_update(now);
     say_stats(now);
     ReleaseSRWLockExclusive(&G.lock);
+}
+
+/* ---- the story-scene list (host/coop_scenes.h)
+
+   Which saved flags only say "this scene was played" is not in the source: it is made from this PC's own game files, the EventSetting table's
+   events and the names other data of the game reads (a few thousand files, a few seconds), so on a thread of its own, once per game copy: the
+   result is kept in the user folder, keyed by the sizes of the files it was made from, and read back at the next start. The table is not
+   built, and so nothing shared, until the list is there. */
+enum { SC_NONE, SC_RUNNING, SC_READY, SC_FAILED };
+#define SCENES_CACHE "coop-scene-flags.bin"
+static CoopThread scenes_thread;
+
+typedef struct { HosZsReader *reader; } SceneFs;
+static int scenes_list(void *user, const char *rel, int (*each)(void *ctx, const char *name, int is_dir, uint64_t size), void *ctx) {
+    (void)user;
+    return hos_romfs_list(rel, each, ctx);
+}
+static int scenes_read(void *user, const char *rel, uint8_t **data, size_t *size) {
+    (void)user;
+    return hos_romfs_read(rel, data, size);
+}
+static int scenes_unzs(void *user, const char *rel, const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
+    (void)rel;
+    return ((SceneFs *)user)->reader && hos_zs_read(((SceneFs *)user)->reader, in, n, out, out_n);
+}
+
+/* The cache file, whole (at most 4 MiB), NULL when there is none. */
+static uint8_t *scenes_cache_read(const char *path, size_t *n) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    uint8_t *b = NULL;
+    if (!fseek(f, 0, SEEK_END)) {
+        const long size = ftell(f);
+        if (size > 0 && size <= (4 << 20) && !fseek(f, 0, SEEK_SET) && (b = malloc((size_t)size)) != NULL) {
+            if (fread(b, 1, (size_t)size, f) == (size_t)size) *n = (size_t)size;
+            else free(b), b = NULL;
+        }
+    }
+    fclose(f);
+    return b;
+}
+
+static void scenes_work(void *arg) {
+    (void)arg;
+    const uint64_t began = coop_now_ms();
+    char path[1100] = "", why[200] = "";
+    if (hos_user_dir && (size_t)snprintf(path, sizeof path, "%s/" SCENES_CACHE, hos_user_dir) >= sizeof path) path[0] = 0;
+    SceneFs fs = {NULL};
+    uint8_t *pack = NULL;
+    size_t pack_n = 0;
+    if (hos_romfs_read("Pack/ZsDic.pack.zs", &pack, &pack_n)) fs.reader = hos_zs_reader_open(pack, pack_n);
+    free(pack);
+    const CoopSceneFiles files = {&fs, scenes_list, scenes_read, scenes_unzs};
+    const uint32_t key = coop_scenes_key(&files);
+    CoopScenes made = {0};
+    int ok = 0, cached = 0;
+    if (key && path[0]) {
+        size_t n = 0;
+        uint8_t *b = scenes_cache_read(path, &n);
+        cached = ok = b && coop_scenes_unpack(b, n, key, &made);
+        free(b);
+    }
+    if (!ok) ok = coop_scenes_make(&files, &made, why, sizeof why);
+    hos_zs_reader_close(fs.reader);
+    if (ok && !cached && key && path[0]) {
+        uint8_t *b = NULL;
+        size_t n = 0;
+        if (coop_scenes_pack(&made, key, &b, &n) && !write_private(path, b, n))
+            hos_log("coop: sync: the list of story scenes could not be kept in %s: it is made again at each start", path);
+        free(b);
+    }
+    if (!ok) {
+        snprintf(G.scenes_why, sizeof G.scenes_why, "%s", why[0] ? why : "unknown");
+        __atomic_store_n(&G.scenes_state, SC_FAILED, __ATOMIC_RELEASE);
+        return;
+    }
+    if (cached)
+        hos_log("coop: sync: story scenes: %zu of this game's events are each player's own unless the room shares scenes (the list kept in %s, "
+                "made from this game's own files; list %08x)", made.n, path, made.stamp);
+    else
+        hos_log("coop: sync: story scenes: %zu of this game's %u events are each player's own unless the room shares scenes; the other %u are named by "
+                "other data of the game (a door, a person, a way that opens by them) and stay shared. Made from %u files of this game in %.1f s%s (list %08x)",
+                made.n, made.events, made.gated, made.files, (double)(coop_now_ms() - began) / 1000.0,
+                made.skipped ? "; some files could not be read, so those are not searched" : "", made.stamp);
+    G.scenes_made = made;
+    __atomic_store_n(&G.scenes_state, SC_READY, __ATOMIC_RELEASE);
+}
+
+/* 1 when the list is there, 0 while it is being made (started at the first call), -1 when it could not be. */
+static int scenes_ready(void) {
+    int state = __atomic_load_n(&G.scenes_state, __ATOMIC_ACQUIRE);
+    if (state == SC_READY) return 1;
+    if (state == SC_FAILED) return -1;
+    if (state == SC_NONE && __atomic_compare_exchange_n(&G.scenes_state, &state, SC_RUNNING, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) &&
+        !coop_thread_start(&scenes_thread, scenes_work, NULL)) {
+        snprintf(G.scenes_why, sizeof G.scenes_why, "no thread to make it on");
+        __atomic_store_n(&G.scenes_state, SC_FAILED, __ATOMIC_RELEASE);
+        return -1;
+    }
+    return 0;
 }
 
 /* ---- the game thread */
@@ -2238,13 +2415,22 @@ static void unbind(const char *why) {
 }
 
 static void say_counts(const char *what) {
-    hos_log("coop: sync: %s: %u progress flags, %u items, %u songs, %u quest items, %u key counters, %u rupee counter, %u "
-            "ammunition counters; the room's rules decide which are shared",
-            what, G.count[COOP_CAT_PROGRESS], G.count[COOP_CAT_ITEMS], G.count[COOP_CAT_SONGS], G.count[COOP_CAT_QUEST],
+    hos_log("coop: sync: %s: %u progress flags (%u of them story scenes: each player's own unless the room shares scenes), %u items, %u songs, "
+            "%u quest items, %u key counters, %u rupee counter, %u ammunition counters; the room's rules decide which are shared",
+            what, G.count[COOP_CAT_PROGRESS], G.nscene, G.count[COOP_CAT_ITEMS], G.count[COOP_CAT_SONGS], G.count[COOP_CAT_QUEST],
             G.count[COOP_CAT_KEYS], G.count[COOP_CAT_RUPEES], G.count[COOP_CAT_AMMO]);
 }
 
 static void bind_tables(Ctx *c, uint64_t mgr) {
+    const int scenes = scenes_ready();
+    if (scenes <= 0) {   /* the list of story scenes is being made (the next frame), or could not be: nothing is shared without it */
+        if (scenes < 0 && !G.scenes_said) {
+            G.scenes_said = 1;
+            hos_log("coop: sync: the list of story scenes could not be made from this game's files (%s); progress sync shares nothing "
+                    "(restart the game to try again: docs/coop.md, Story scenes)", G.scenes_why);
+        }
+        return;
+    }
     const uint64_t be = recomp_load64(c, mgr + C_BOOL + CN_ENTRIES), ie = recomp_load64(c, mgr + C_INT + CN_ENTRIES);
     if (!TryAcquireSRWLockExclusive(&G.lock)) return;   /* the co-op thread has the engine: the next frame */
     if (mgr != G.mgr || be != G.bool_entries || ie != G.int_entries || !G.nflags) {
@@ -2289,8 +2475,8 @@ static void bind_tables(Ctx *c, uint64_t mgr) {
     publish_members();   /* another save must be accepted before its members count again; the same one keeps them */
     for (int i = 0; i < G.nflags; i++) {
         GFlag *f = &G.flags[i];
-        f->last = raw_of(c, f);
-        if (G.eng && !coop_cat_is_pool(f->cat) && reg_of(f, f->last)) coop_sync_local(G.eng, f->cat, f->hash, reg_of(f, f->last), now);
+        f->last = scene_held(f) ? SCENE_UNSEEN : raw_of(c, f);
+        if (G.eng && !coop_cat_is_pool(f->cat) && f->last != SCENE_UNSEEN && reg_of(f, f->last)) coop_sync_local(G.eng, f->cat, f->hash, reg_of(f, f->last), now);
     }
     ReleaseSRWLockExclusive(&G.lock);
     G.bound = 1, G.frames = 0, G.slice = 0;
@@ -2550,19 +2736,7 @@ static void scan(Ctx *c, uint64_t mgr, uint64_t now) {
     const int from = nflat * G.slice / SLICES, to = nflat * (G.slice + 1) / SLICES;
     if (!G.eng || !TryAcquireSRWLockExclusive(&G.lock)) return;   /* the co-op thread has the engine: this frame reads nothing */
     G.slice = (G.slice + 1) % SLICES;
-    for (int i = from; i < to; i++) {
-        GFlag *f = &G.flags[i];
-        const int32_t raw = raw_of(c, f);
-        if (raw == f->last) continue;
-        f->last = raw;
-        coop_sync_local(G.eng, f->cat, f->hash, reg_of(f, raw), now);
-        if (TRACE_ON) {   /* (what the game shows now, a value of its own or one the room gave it, and its getter's reading) */
-            int got = -1;
-            const int found = f->is_int ? 0 : game_get_bool(c, mgr, f->hash, &got);
-            hos_log("coop: sync: the game shows %s %08x = %d%s", coop_cat_name(f->cat), f->hash, (int)raw,
-                    f->is_int ? "" : found && got == raw ? " (its getter agrees)" : " (its getter DIFFERS)");
-        }
-    }
+    for (int i = from; i < to; i++) scan_flag(c, mgr, &G.flags[i], now);
     for (int i = nflat; i < G.nflags; i++) {
         GFlag *f = &G.flags[i];
         f->last = raw_of(c, f);
@@ -2806,7 +2980,7 @@ static void copy_present(Ctx *c) {
     if (!open) __atomic_store_n(&hos_oot_coop_kit_active, 0, __ATOMIC_RELEASE);
     if (TryAcquireSRWLockExclusive(&G.lock)) {
         if (G.eng && open && (mgr != G.mgr || !G.nflags)) {
-            if (build_table(c, mgr)) {
+            if (scenes_ready() == 1 && build_table(c, mgr)) {
                 G.mgr = mgr;
                 coop_sync_schema(G.eng, G.schema);
                 G.save_generation++;

@@ -90,7 +90,7 @@ PIECES = [
     "#define F_OCARINA_TIME", "#define F_PLAY_CLOCK", "#define F_LOADING", "#define F_CURRENT_MAP", "#define BOSS_ASK", "#define CAP_RUPEES", "#define SCENE_UNSEEN",
     "static const uint32_t transition_flags[]", "static const uint32_t song_flags[]", "static const uint32_t heart_reward_flags[]",
     "static const uint32_t unshared_flags[]", "enum { BOSS_N", "typedef struct { uint32_t hash; uint8_t end; } BossFlag;", "typedef struct {\n    const char *name, *scene;",
-    "static const BossSet boss_sets[BOSS_N]", "static int boss_own(", "static int boss_proof_of(", "static const uint32_t lift_values[]", "static const uint32_t lift_items[]",
+    "static const BossSet boss_sets[BOSS_N]", "static int boss_own(", "static int boss_proof_of(", "static const uint32_t code_read_scenes[]", "static const uint32_t lift_values[]", "static const uint32_t lift_items[]",
     "static const uint32_t quest_counts[]", "static const uint32_t own_counts[]", "static const struct { uint32_t count, cap_member; } ammo[]",
     "static int in_list(", "#define COOP_FLAG_IN(", "typedef struct {\n    uint32_t hash;", "typedef struct { uint32_t *h; unsigned cap; } HSet;",
     "static void hset_add(", "static int hset_has(", "typedef struct { HSet first_get", "typedef struct { uint32_t hash; int32_t value; uint32_t frame;",
@@ -99,7 +99,7 @@ PIECES = [
     "typedef struct { uint64_t mgr; HSet *set; uint32_t want; } Walk;", "static void add_member(", "static void pick(",
     "static void add_nested(", "typedef struct { uint64_t mgr; uint32_t member; uint64_t flag; } FindMember;", "static void find_member(",
     "static void pick_hud(", "static void add_nested_hud(",
-    "static uint64_t member_entry(", "typedef struct { int cat; uint8_t inv; uint32_t max, cap_member; } Class;", "static Class classify(",
+    "static uint64_t member_entry(", "typedef struct { int cat; uint8_t inv, scene; uint32_t max, cap_member; } Class;", "static Class classify(",
     "static GFlag *add_flag(", "static int cmp_pool_last(", "static int cmp_by_hash(", "static int build_table(", "static int32_t raw_of(",
     "static uint32_t reg_of(", "static GFlag *flag_by_hash(", "static int int_pending(", "static int ring_room_n(", "static int ring_room(", "static int scene_held(", "static int apply_value(",
     "static int game_get_bool(", "static void scan_flag(", "static int call_set(", "static int set_flag(", "static int set_enum(", "enum { MEND_FRAMES", "static void mend_note(",
@@ -123,7 +123,7 @@ PIECES = [
 ]
 
 
-OPTIONAL_PIECES = {"#define SCENE_UNSEEN", "static int scene_held(", "static void scan_flag(", "static int scenes_rule(", "int hos_oot_coop_presence_play(", "static const uint32_t unshared_flags[]", "static int ring_room(", "#define S64_PUSH_FN", "#define F_EQUIP_OCARINA",
+OPTIONAL_PIECES = {"static const uint32_t code_read_scenes[]", "#define SCENE_UNSEEN", "static int scene_held(", "static void scan_flag(", "static int scenes_rule(", "int hos_oot_coop_presence_play(", "static const uint32_t unshared_flags[]", "static int ring_room(", "#define S64_PUSH_FN", "#define F_EQUIP_OCARINA",
                    "#define F_OCARINA_FAIRY", "#define F_OCARINA_TIME", "static int string_text(", "static int push_string(", "static const char *const ocarina_names[2]",
                    "enum { OCARINA_WAIT", "static int item_held(", "static int mend_ocarina(", "enum { EVENT_HOLD_MS", "static void events_forget(", "static int events_hold(",
                    "#define REFRESH_KIND_FN", "static int ocarina_known(", "static void ocarina_wish(", "static void ocarina_drop(", "static uint64_t link_equipment(", "static int mend_equip(",
@@ -237,7 +237,9 @@ def wiring(fs, nvn, coop, main):
     assert "coop-scene-flags.bin" in coop and "hos_user_dir" in work, "the cache is a file of the user folder"
     assert "scenes_ready()" in piece(coop, "static void bind_tables("), "the bind waits for the list"
     assert "scenes_ready()" in piece(coop, "static void copy_present("), "so does a temporary copy's table"
-    assert "HavePlayedEvent" not in coop and "Dm_" not in coop, "no name of the game's flags or events in oot_coop.c: coop_scenes.c reads them from the player's files"
+    # (the bosses' end sets name the played events of a beaten boss in comments: about twenty events, a set by design, docs "A beaten boss"; the story scenes' list is made from the player's files)
+    rest = coop.replace(piece(coop, "static const BossSet boss_sets[BOSS_N]"), "") if "static const BossSet boss_sets[BOSS_N]" in coop else coop
+    assert "HavePlayedEvent" not in rest and "Dm_" not in rest, "no name of the game's flags or events in oot_coop.c but the bosses' end sets: coop_scenes.c reads the story scenes' from the player's files"
 
 
 def left_out_flags_are_named_nowhere_else(root, host, coop):

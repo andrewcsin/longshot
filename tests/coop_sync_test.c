@@ -1212,9 +1212,9 @@ static void check_schema_mismatch(void) {
     CHECK(sc.schema_other > 0 && sc.schema_other_member == 2, "schema: C too, of B only (%u from member %d)", sc.schema_other, sc.schema_other_member);
     CoopOffer oa, ob;
     CHECK(coop_sync_offer(a.eng, &oa, now) && oa.unidentified == 1, "schema: A does not identify B (the other table): %d members unidentified", oa.unidentified);
-    CHECK(coop_sync_offer(b.eng, &ob, now) && ob.unidentified >= 1, "schema: and B is not offered a room of the others");
-    CHECK(coop_sync_flag(b.eng, COOP_CAT_PROGRESS, 5) == 0 && coop_sync_flag(c.eng, COOP_CAT_PROGRESS, 5) == 1 && c.f[4].value == 1 && b.f[4].value == 0,
-          "schema: nothing of A reaches B; C, with A's table, merges as before (B %u, C %u)", coop_sync_flag(b.eng, COOP_CAT_PROGRESS, 5), coop_sync_flag(c.eng, COOP_CAT_PROGRESS, 5));
+    CHECK(!coop_sync_offer(b.eng, &ob, now), "schema: B, which hears nobody's rules, is offered no room");
+    CHECK(coop_sync_flag(b.eng, COOP_CAT_PROGRESS, 5) == 0 && b.f[4].value == 0 && coop_sync_flag(a.eng, COOP_CAT_PROGRESS, 5) == 1,
+          "schema: nothing of A reaches B (%u, applied %d)", coop_sync_flag(b.eng, COOP_CAT_PROGRESS, 5), b.f[4].value);
     // the same table on both sides counts nothing
     Net same = {0};
     Game d, e;

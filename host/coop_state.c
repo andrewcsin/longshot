@@ -358,6 +358,9 @@ static const CoopFeatureRule feature_rules[] = {
      "Allow confirmed travel to an accepted friend's shared position. Unsupported places refuse; no forced travel."},
     {COOP_RULE_SOCIAL, "coop_social_permissions", 0, COOP_SOCIAL_CHAT, 0, "Room chat",
      "On: accepted players may exchange short text messages. Each player can mute a member locally."},
+    {COOP_RULE_SCENES, "coop_story_scenes", COOP_SCENES_EACH, COOP_SCENES_SHARED, COOP_SCENES_EACH, "Story scenes",
+     "Per player: each player watches every story scene in their own game; what a scene gives (items, doors, chests, bosses) stays shared. "
+     "Shared: a scene one player watched counts as watched for everyone."},
     // S10: a signed temporary kit. Hidden draft keys retain the generic received-rules preview;
     // the item-palette UI is separate. Defaults grant nothing.
     {32, "coop_loadout_age", 0, 1, 0},
@@ -1949,7 +1952,13 @@ static void send_digest(CoopSync *s, int to, CoopSyncSendFn send, void *user) {
 }
 
 static void on_digest(CoopSync *s, int from, const uint8_t *b, size_t n, uint64_t now) {
-    if (n < 5 + COOP_PK_LEN + 9 || (b[0] != COOP_K_DIGEST_VER && b[0] != 4) || get32(b + 1) != s->schema) return;
+    if (n < 5 + COOP_PK_LEN + 9 || (b[0] != COOP_K_DIGEST_VER && b[0] != 4)) return;
+    if (get32(b + 1) != s->schema) {
+        // another progress table (another build of the game, another list of story scenes): nothing is merged, and the game is told which
+        // member it was, so that it can say why that member is not identified. Not before either side knows its table (0 is "not yet").
+        if (s->schema && get32(b + 1)) s->st.schema_other++, s->st.schema_other_member = from, s->st.schema_other_value = get32(b + 1);
+        return;
+    }
     Peer *p = &s->peer[from];
     size_t at = 5;
     const uint8_t *pk = b + at;

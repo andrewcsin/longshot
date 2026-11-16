@@ -964,7 +964,7 @@ void coop_feature_init() {
         snprintf(f.help, sizeof f.help, "%s", d.help ? d.help :
                  "Rule for rooms this game makes. The maker signs it; each player must accept changed rules.");
         f.row = {TAB_RULES, f.name, &f.value, d.lo, d.hi, 1,
-                 d.id == 80 ? tx_room_mode : d.lo == 0 && d.hi == 1 ? tx_onoff : tx_feature, f.help, nullptr, false, true};
+                 d.id == 80 ? tx_room_mode : d.id == 66 ? tx_signed_category : d.lo == 0 && d.hi == 1 ? tx_onoff : tx_feature, f.help, nullptr, false, true};   // (66: Story scenes, Per player or Shared)
     }
 }
 int menu_row_count() { return (int)rows.size() + coop_feature_count + coop_terms_count; }
@@ -1174,7 +1174,7 @@ void coop_preview_refresh() {
                  coop_now.maker_key, coop_now.room_title, id == 80 && t.value == 1 ?
                  ". This build cannot start a fight. Ready is unavailable." : ". Accept pins these exact terms.");
         t.row = {TAB_RULES, t.name, &t.value, t.value, t.value, 1,
-                 category ? tx_signed_category : id == 80 ? tx_room_mode : tx_feature, t.help, nullptr, false, true};
+                 category || id == 66 ? tx_signed_category : id == 80 ? tx_room_mode : tx_feature, t.help, nullptr, false, true};
     }
 }
 

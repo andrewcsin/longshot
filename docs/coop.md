@@ -1260,6 +1260,12 @@ values stay queued. The log says it when values waited (the cap's line is writte
 ended after S s: the room's values (N) are set now`, or, at the cap, `coop: sync: an event has played for 300 s: the room's
 values (N) are set now, while it plays`. The magic meter's give and the sword kit's give already waited for the same test.
 
+The game sets a saved flag for every event it plays, a cutscene as well as a talk, and skips a scene whose flag is set. Shared
+like the others, such a flag would make every other game skip a scene one player watched, the moment it arrived. So these
+**story-scene flags stay each player's own**: every player watches each story scene in their own game, and what a scene gives
+(items, opened doors and chests, defeated bosses: other flags) is shared as before. A room rule can share them
+([Story scenes](#story-scenes)).
+
 What one room merged belongs to that room and that save: leaving the room, joining another or loading another save
 forgets it. Another save loaded while in a room is a new offer, and the save is copied again first; the same save loaded
 again is not (next). Games merge only with the same schema (this layer's version, the game's build and the whole table
@@ -1454,16 +1460,64 @@ flags, not part of a death setting: they are shared one by one as before.
 are out of it), and the games merge only with the same schema: a build before it and one after it exchange nothing, and say nothing to their players
 (a digest or a section of another schema is dropped; only the [co-op version](#co-op-version) gate says who has to update).
 
+### Story scenes
+
+The game plays everything story-related as events: a cutscene, a conversation, a chest's opening. For each event it plays it sets a
+saved Bool named after the event ("this event was played"); there is one for every event of the game's EventSetting table (more
+than two thousand). The game skips an event whose flag is set.
+
+The room rule **Story scenes** (`coop_story_scenes`, signed feature rule 66, on the Room rules page as *Story scenes: Per player /
+Shared*) decides what happens to those flags:
+
+- **Per player** (the default, and what a charter without the rule means): the played flags that no other data of the game
+  reads stay each player's own. They are not told to the room and a value that arrives for one is not taken, so every player
+  watches each story scene in their own game, when they reach it. What a scene gives is other flags (items, opened doors and
+  chests, defeated bosses, keys, songs, quest items) and those stay shared as the categories above say.
+- **Shared**: the played flags are progress like the others; a player who reaches a place after another has seen its scene skips it.
+
+**The flags that are never each player's own.** A played flag that other data of the game names is read by something, so it
+opens a way and stays shared whatever the rule says. In the game's own files that is a map's placement of a door, a person or an
+object that appears or changes after a scene; an AI schedule or a logic graph that moves a person or opens a gate; an actor pack
+that asks for it; another event's flow that goes on after a scene; a quest of the game's quest table that counts a scene as a step;
+the map's markers and a guide's hints. Such a flag reaches every game at once, as every flag did before this rule (see the limits
+below): the way is open for everyone, and a game given the flag skips that scene. The two kinds are told apart by the data, not by
+a list: a name's presence in a file of the folders scanned below is the whole test.
+
+**Where the list comes from.** Not from the source: no list of the game's played flags is in it, and none is distributed (the source names only the
+played events of the bosses' end sets, [A beaten boss](#a-beaten-boss), which are a set of their own).
+At the first start with co-op on, and again when a file of the folders scanned changes size, a thread of its own reads this PC's
+own game files (the rows of the EventSetting table; the folders that hold event flows, maps, logic graphs, AI schedules, actor
+packs and tables, which takes a few seconds) and keeps the result, hashes only, in `coop-scene-flags.bin` in the user folder
+(delete it to make it again). Progress sync starts when the list is there. The log says
+`story scenes: N of this game's M events are each player's own ...`. When the list cannot be made (a RomFS folder cannot be read, the
+table is missing or damaged) progress sync shares nothing and the log says why; a restart tries again. Windows has not run this.
+
+**Games that do not match.** The list is part of the progress schema (each flag's row says whether it is a story scene): a game
+whose list differs, because of another build or dump of the game, merges nothing with this one, and says which member it was
+(`member N's progress table is not this game's`) instead of leaving it unidentified in silence. The co-op version goes up with
+the feature (table at the top), so a game of an older build says who has to update, in words.
+
+**Changing the rule** in a running room is a change of the signed rules like any other: each player accepts it. Switched to
+Shared, every game tells the room the story-scene flags it has at that moment; switched to Per player, nothing more is told or
+taken and what was merged stays.
+
+**Tests.** `tests/test_coop_scenes.py` (the list from a made-up RomFS: the table of either byte order, the whole-name rule, the
+folders read and skipped, files that cannot be read or decoded, hostile tables, the cache file; and that the source holds no list),
+`tests/test_zs_reader.py` and `tests/test_coop_romfs_read.py` (the host's reads of the game's files), `tests/test_oot_coop.py`
+(the table, the schema, what is told and taken by the rule, the list awaited, the rule read from the offer),
+`tests/test_coop_story_rule.py` (the rule and its words on the page) and `tests/test_coop_sync.py` (digests of another table counted).
+
 ### Known limits of progress sync
 
 - **Two players taking the same chest** within the network delay (the other's flag arrives after the player's own pickup
   started) both get its item; a key chest adds two keys to the pool for one key. The sync cannot tell which pool gain belongs
   to which flag, so it does not take one back.
-- **A played-event flag arrives at once**, also in a room whose event the receiving game did not play. The room's own change
-  (a ladder that falls, a lift that lowers) is not made in a game that is already in the room, and the event cannot play there
-  again; leaving and entering the room makes it from the flag. Another co-op's players met a softlock this way (their issue
-  129). These flags are plain saved Bools like the other 11,000: no mark of the game tells them apart, and a list of about 400
-  hashes is game data that stays out of the source, so there is no rule for them yet.
+- **A played-event flag that opens a way arrives at once**, also in a game that did not play that event, with every setting of
+  [Story scenes](#story-scenes). The room's own change (a ladder that falls, a lift that lowers) is not made in a game that is
+  already in the room, and the event cannot play there again; leaving and entering the room makes it from the flag. Another
+  co-op's players met a softlock this way (their issue 129). The rule leaves the played flags of every other event each player's
+  own (the default), so only the flags that other data of the game reads are exposed to it. Not yet looked at: whether the
+  game's code, as opposed to its data, reads a played flag by its hash: a flag read only there is each player's own too.
 - **Navi's tutorial hints and two camera looks** (the saved flags named `NaviHelp...`, `NaviHint...` and two `FocusOn...`: 44 and 2 in
   the game's list) are shared like any flag; the other co-op leaves them out as one player's own. Not met in this co-op.
 - **A set can meet the game's drain.** Progress sets run on the presenting thread, the game's drain of the pending sets on a

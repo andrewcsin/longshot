@@ -1518,6 +1518,22 @@ static void check_scenes(Ctx *c) {
     CHECK(!scene_held(f7) && !scene_held(f8) && !scene_held(f3));
     G.scenes_shared = 0;
 
+    /* what the game's own code reads (a short list of numbers: the code names these flags by their hashes, which no file of the game's data
+       holds) stays shared whatever the list says: it is a scene's flag that something else depends on, as the names in the data are */
+    {
+        Sets s = {.scenes = &G.scenes_made};
+        uint32_t other = 0x12345678u;
+        CHECK(sizeof code_read_scenes / sizeof *code_read_scenes == 18);
+        for (size_t i = 0; i < sizeof code_read_scenes / sizeof *code_read_scenes; i++) {
+            const uint32_t both[] = {code_read_scenes[i], other};
+            set_scenes(both, 2);
+            CHECK(classify(0, code_read_scenes[i], 8, 0, 0, &s).cat == COOP_CAT_PROGRESS && !classify(0, code_read_scenes[i], 8, 0, 0, &s).scene);
+            CHECK(classify(0, other, 8, 0, 0, &s).scene == 1);
+            for (size_t j = 0; j < i; j++) CHECK(code_read_scenes[i] != code_read_scenes[j]);
+        }
+        set_scenes(on_list, sizeof on_list / sizeof *on_list);
+    }
+
     /* what is applied: a scene flag only when the room shares scenes; a flag of any other kind as before */
     {
         int32_t v = -7;

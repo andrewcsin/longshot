@@ -98,6 +98,10 @@ enum {
                               COOP_PRESENCE_ARROWS | COOP_PRESENCE_PLACE
 };
 enum { COOP_RULE_WARP = 64 };
+// Story scenes (host/coop_scenes.h): 0 each player (the default; absent is the same), 1 shared. The game sets a saved flag for every event it
+// plays; with 0 the ones that only say "this scene was played" stay each player's own, so every player watches each scene in their own game,
+// and what a scene gives (items, opened doors and chests, defeated bosses: other flags) is shared as before. With 1 they are shared too.
+enum { COOP_RULE_SCENES = 66, COOP_SCENES_EACH = 0, COOP_SCENES_SHARED = 1 };
 enum { COOP_RULE_SOCIAL = 101, COOP_SOCIAL_CHAT = 1 };
 enum { COOP_RULE_CLOCK = 57 };   // 0 off, 1 players in the same map follow the furthest-ahead clock (host/coop_clock.h)
 typedef struct {
@@ -354,6 +358,9 @@ typedef struct {
     int key_change_member;          // began, or the other key took the place; the member of the last of them
     unsigned key_moves;             // a key this player accepted identified as another member number or under another
     int key_move_member, key_move_from;   // name than before: the member it is now, the number it had (0 none)
+    unsigned schema_other;          // digests dropped because the sender's progress table is another one (its schema differs from this game's,
+    int schema_other_member;        // both known): the member of the last of them and its schema (another build of the game, or another
+    uint32_t schema_other_value;    // list of story scenes), never counted before this game knows its own
 } CoopSyncStats;
 void coop_sync_stats(const CoopSync *s, CoopSyncStats *out);
 // The merged value of a flag (0 when absent), and a pool's value (as this game counts it) and whether it is bound.

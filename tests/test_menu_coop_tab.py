@@ -352,13 +352,28 @@ static void check_rules_footer() {
         CHECK(!has_prompt(r, ui::kLeftRight, "Change"));
         CHECK(has_prompt(r, ui::kUpDown, "Choose") && has_prompt(r, ui::kBack, "Back"));
     }
-    room.accepted = 1, room.remedies = 1;   // the maker's editable draft still advertises its control
+    room.accepted = 1, room.terms = 5, room.remedies = 1;   // the maker's editable draft still advertises its control
     bool changed = false;
     coop_refresh(&changed);
     CHECK(!coop_rules_readonly && has_prompt(coop_feature_rows[0].row, ui::kLeftRight, "Change"));
     CHECK(has_prompt(coop_feature_rows[0].row, ui::kBack, "Back"));
     coop_rules_readonly = true, cur_tab = TAB_GAMEPLAY;
     CHECK(has_prompt(coop_feature_rows[0].row, ui::kLeftRight, "Change"));   // no unrelated footer changes
+    // A newcomer waits (the offer is not accepted as a whole, the terms are): the maker's own page is its draft, not the signed preview; a joiner's is
+    // the preview whatever it accepted, and the maker's before it accepted the terms
+    prepare_offer(); cur_tab = TAB_RULES;
+    room.remedies = 1, room.accepted = 0, room.terms = 5, room.version++;
+    coop_refresh(&changed);
+    CHECK(!coop_rules_readonly && !coop_terms_count && room.offer && !room.accepted && has_prompt(coop_feature_rows[0].row, ui::kLeftRight, "Change"));
+    CHECK(coop_row_shown(row(kCoopAccept), coop_now) && coop_row_shown(row(kCoopRules), coop_now));
+    room.terms = 0, room.version++; coop_refresh(&changed);
+    CHECK(coop_rules_readonly && coop_terms_count && !has_prompt(coop_terms[0].row, ui::kLeftRight, "Change"));   // the maker has not accepted the terms: the preview
+    room.terms = 5, room.remedies = 0, room.version++; coop_refresh(&changed);
+    CHECK(coop_rules_readonly && coop_terms_count);   // not the maker's game: the signed preview, with the terms accepted or not
+    room.remedies = 1, room.accepted = 1, room.terms = 5, room.version++; coop_refresh(&changed);
+    CHECK(!coop_rules_readonly);
+    room.terms = 0, room.version++; coop_refresh(&changed);
+    CHECK(coop_rules_readonly);   // (a whole offer without terms is no acceptance: the host never says so, and the page does not take it for one)
 }
 // ---- the rows' words say what is true (the first-visit review of the tab) ----
 static void check_texts() {
@@ -849,7 +864,7 @@ int main(int argc, char** argv) {
     CHECK(restarts == 1 && pipeline_saves == 1 && !open_now && asked[1].cmd == HOS_COOP_CMD_TEMP_SAVE);
     // Go to friend uses only accepted rows and binds both presses to the same identity and signed offer.
     room = MkwVkCoopView{};
-    room.state = HOS_COOP_STATE_JOINED, room.accepted = 1, room.offer = 44, room.rules_epoch = 3, room.n = 3;
+    room.state = HOS_COOP_STATE_JOINED, room.accepted = 1, room.terms = 77, room.offer = 44, room.rules_epoch = 3, room.n = 3;
     room.member[0].self = 1;
     room.member[1].id = 2, room.member[1].accepted = 1;
     std::snprintf(room.member[1].name, sizeof room.member[1].name, "Friend");
@@ -866,7 +881,20 @@ int main(int argc, char** argv) {
     coop_press(row(kCoopWarp));
     CHECK(!pending && n_asked == 1 && asked[0].cmd == HOS_COOP_CMD_GO_FRIEND && asked[0].number == 2 &&
           !std::strcmp(asked[0].text, "1111-2222-3333-4444"));
-    coop_press(row(kCoopWarp)); room.rules_epoch++; coop_press(row(kCoopWarp)); CHECK(!pending && n_asked == 1);
+    coop_press(row(kCoopWarp)); room.terms++; coop_press(row(kCoopWarp)); CHECK(!pending && n_asked == 1);   // the rules, a permission, the key or the save changed
+    coop_refresh(&changed);
+    // A newcomer (a new offer, the charter's epoch of an admission) between the presses, or the offer not accepted as a whole: the friend and the terms are the
+    // same, so is the journey
+    coop_press(row(kCoopWarp)); CHECK(pending && n_asked == 1);
+    room.offer++, room.rules_epoch++, room.accepted = 0, room.n = 4, room.member[3].id = 4, room.version++;
+    std::snprintf(room.member[3].key, sizeof room.member[3].key, "9999-aaaa-bbbb-cccc");
+    coop_refresh(&changed);
+    CHECK(pending == &row(kCoopWarp) && coop_row_shown(row(kCoopWarp), coop_now) && coop_friends(coop_now, &friend_row) == 1 && friend_row->id == 2);
+    coop_press(row(kCoopWarp));
+    CHECK(!pending && n_asked == 2 && asked[1].cmd == HOS_COOP_CMD_GO_FRIEND && asked[1].number == 2 && !std::strcmp(asked[1].text, "1111-2222-3333-4444"));
+    coop_press(row(kCoopWarp)); room.terms = 0; coop_refresh(&changed);   // no terms accepted: no row, and the arming is gone
+    CHECK(!pending && !coop_row_shown(row(kCoopWarp), coop_now) && n_asked == 2);
+    room.terms = 77, room.accepted = 1, room.n = 3, room.version++; n_asked = 1; coop_refresh(&changed);
     coop_refresh(&changed);
     coop_press(row(kCoopWarp)); room.member[1].accepted = 0; coop_refresh(&changed);
     CHECK(!pending && !coop_row_shown(row(kCoopWarp), coop_now) && n_asked == 1);
@@ -1171,22 +1199,30 @@ static void real(void) {
     sync_has = 1, sync_offer.token = 77, sync_offer.n = 1, sync_offer.member[0].id = 1;
     snprintf(sync_offer.member[0].key, sizeof sync_offer.member[0].key, "a9e0-31c7-6d58-f2b4");
     hos_coop_menu_view(&v);
-    CHECK(v.offer == 77 && !v.accepted && !strcmp(v.member[0].key, "a9e0-31c7-6d58-f2b4") && !v.member[0].accepted);
+    CHECK(v.offer == 77 && !v.accepted && !v.terms && !strcmp(v.member[0].key, "a9e0-31c7-6d58-f2b4") && !v.member[0].accepted);
     /* (the path layer's word for a member: not for one this player has not accepted, even when the layer has a state for it) */
     path_valid = 1, path_state[1].state = COOP_PATH_DIRECT, path_state[2].state = COOP_PATH_DIRECT;
     hos_coop_menu_view(&v);
     CHECK(!v.member[0].accepted && v.member[0].path == HOS_COOP_PATH_NONE && v.member[1].path == HOS_COOP_PATH_NONE);
     CHECK(!hos_coop_menu_command(HOS_COOP_CMD_ACCEPT, NULL, 78) && hos_coop_menu_command(HOS_COOP_CMD_ACCEPT, NULL, 77) && accepted_token == 77);
-    sync_offer.accepted = 1, sync_maker = 1;
+    sync_offer.accepted = 1, sync_offer.terms = 4242, sync_maker = 1;
     hos_coop_menu_view(&v);
-    CHECK(v.accepted && v.member[0].accepted && !v.member[1].accepted && v.remedies);
+    CHECK(v.accepted && v.terms == 4242 && v.member[0].accepted && !v.member[1].accepted && v.remedies);
     {   /* (a newcomer waits: the offer is not accepted as a whole, the friend this player accepted still shows accepted, the newcomer does not) */
         const CoopOffer whole = sync_offer;
         session.n = 3, session.member[2].id = 3, snprintf(session.member[2].name, sizeof session.member[2].name, "Zelda");
         sync_offer.accepted = 0, sync_offer.n = 2, sync_offer.member[0].accepted = 1, sync_offer.member[1].id = 3, sync_offer.member[1].heard = 1;
         snprintf(sync_offer.member[1].key, sizeof sync_offer.member[1].key, "7c1d-e842-3b90-a5f6");
         hos_coop_menu_view(&v);
-        CHECK(v.n == 3 && !v.accepted && v.offer == 77 && v.member[0].accepted && !v.member[2].accepted && !strcmp(v.member[2].key, "7c1d-e842-3b90-a5f6"));
+        CHECK(v.n == 3 && !v.accepted && v.terms == 4242 && v.offer == 77 && v.member[0].accepted && !v.member[2].accepted && !strcmp(v.member[2].key, "7c1d-e842-3b90-a5f6"));
+        sync_has = 0, sync_offer.token = 0;   /* (a member in its first seconds: no offer to show, the terms are the same) */
+        hos_coop_menu_view(&v);
+        CHECK(!v.offer && !v.accepted && v.terms == 4242 && v.member[0].accepted);
+        sync_has = 1, sync_offer.token = 77;
+        sync_offer.terms = 0;   /* (the terms not accepted: none, whatever the members say) */
+        hos_coop_menu_view(&v);
+        CHECK(!v.terms);
+        sync_offer.terms = 4242;
         sync_offer.member[0].accepted = 0;   /* (and a friend that was not accepted individually is not, whatever the others are) */
         hos_coop_menu_view(&v);
         CHECK(!v.member[0].accepted && !v.member[2].accepted);
@@ -1524,7 +1560,7 @@ def main():
                          "int (*coop_chat)(int command, const char *text, uint32_t number);"]:
         raise SystemExit("FAIL: vk_api.h: combined co-op callbacks must follow the playback callbacks and the microphone test, which follow options_path, in host initializer order")
     if version != 40:
-        raise SystemExit("FAIL: vk_api.h: the members' path tag and HOS_COOP_CMD_DIRECT are API 30, the version gate's notice kind API 31")
+        raise SystemExit("FAIL: vk_api.h: the members' path tag and HOS_COOP_CMD_DIRECT are API 30, the version gate's notice kind API 31, the view's terms number API 32")
     need(backend, r"host_take_text, hos_options_file,\s*hos_audio_output_count, hos_audio_output_info, hos_audio_output_select, hos_audio_output_state,\s*hos_mic_test,\s*hos_coop_menu_view, hos_coop_menu_command, hos_coop_menu_feature,\s*hos_coop_overlay_snapshot,\s*hos_coop_feed, hos_coop_chat_command,\s*\};",
          "rx_backend.c: vk_host does not end with the combined co-op callbacks")
     need(menu, r"TAB_DEBUG = 4,[^\n]*\n\s*TAB_COOP = 5,[^\n]*\n\s*TAB_COUNT = 6,", "vk_menu.cpp: the Co-op tab is not the strip's last")

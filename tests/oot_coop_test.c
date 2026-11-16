@@ -566,6 +566,136 @@ static void pair_up(CoopSync **out_one, CoopSync **out_two) {
     *out_one = e[0], *out_two = e[1];
 }
 
+/* ---- Go to friend between friends already accepted (the second step of the same decision): the temporary capability and A's journey to B rest on the
+   room's terms and on B, not on the whole offer. A newcomer (silent, identified, accepted by A), the maker admitting it, and a leave of another member move
+   none of it; the durable capability still waits for the whole offer; the terms and B's own binding still end the journey. */
+static int travel_write(void *game, const void *payload) { (void)game; (void)payload; return 1; }
+static int travel_works(const CoopGameplayTicket *t) { int op = 0; return coop_gameplay_dispatch(&G.gameplay, t, &op, sizeof op, NULL); }
+#define TEMPORARY_NOW() ((G.gameplay.context.capabilities & COOP_GAMEPLAY_TEMPORARY) != 0)
+#define DURABLE_NOW() ((G.gameplay.context.capabilities & COOP_GAMEPLAY_DURABLE) != 0)
+
+static void relax_engines(Mesh *m, int temporary, int warp) {
+    uint8_t seed[32] = {0};
+    CoopRules rules;
+    coop_rules_default(&rules);
+    CHECK(coop_feature_set(&rules, COOP_RULE_PRESENCE, COOP_PRESENCE_SUPPORTED) && coop_feature_set(&rules, COOP_RULE_WARP, warp));
+    for (int id = 1; id <= 3; id++) {
+        m->e[id] = coop_sync_new((uint64_t)id, 77);
+        seed[0] = (uint8_t)id, coop_sync_seed(m->e[id], seed);
+        char name[8];
+        snprintf(name, sizeof name, "P%d", id);
+        coop_sync_name(m->e[id], name);
+        coop_sync_temporary(m->e[id], temporary);
+        coop_sync_settings(m->e[id], &rules, id == 1);
+    }
+    m->present[1] = m->present[2] = 1;
+    mesh_roster(m);
+    mesh_run(m, 4000);
+    G.eng = m->e[1];
+    G.gameplay = (CoopGameplay){0};
+    G.kit_offer = G.kit_epoch = 0, G.kit_session = 0, G.kit_generation = 0;
+    G.bound = G.gate = G.loaded = 1, G.save_generation = G.area_generation = 1, G.presence = 0;
+    memset(&current_view, 0, sizeof current_view);
+    mesh_live(m);
+    G.view = current_view;
+}
+
+static void check_consent_relax_publication(void) {
+    Mesh m = {0};
+    relax_engines(&m, 0, 1);
+    const CoopGameplayWriter travel = {COOP_GAMEPLAY_VERSION, sizeof travel, COOP_GAMEPLAY_TRAVEL, COOP_GAMEPLAY_TEMPORARY, sizeof(int), travel_write};
+    CHECK(coop_gameplay_register(&G.gameplay, &travel));
+    CoopOffer o;
+    CHECK(coop_sync_offer(m.e[1], &o, now_ms) && coop_sync_accept(m.e[1], o.token));
+    coop_sync_copied(m.e[1], 1);
+    publish_members();
+    gameplay_context_locked();
+    CoopGameplayTicket tb, tc;
+    CHECK(TEMPORARY_NOW() && DURABLE_NOW() && G.gameplay.context.offer && G.gameplay.context.rules_epoch && G.gameplay.context.terms);
+    CHECK(coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_TRAVEL, 2, 202, &tb) && travel_works(&tb));
+
+    /* C appears: in the frame before the engine hears of it, then in the engine for a moment (the offer waits), silent for good, identified and waiting */
+    m.present[3] = 1, m.silent = 1u << 3;
+    mesh_live(&m);
+    gameplay_context_locked();
+    CHECK(TEMPORARY_NOW() && travel_works(&tb));
+    mesh_roster(&m);
+    G.view = current_view;
+    publish_members();   /* (the session thread's publication can only narrow: the durable capability and the offer's numbers go, the journey does not) */
+    CHECK(TEMPORARY_NOW() && travel_works(&tb) && !DURABLE_NOW() && !G.gameplay.context.offer && !G.gameplay.context.rules_epoch);
+    gameplay_context_locked();
+    CHECK(TEMPORARY_NOW() && travel_works(&tb) && !DURABLE_NOW() && !G.gameplay.context.offer);
+    mesh_run(&m, 2000);
+    publish_members();
+    gameplay_context_locked();
+    CHECK(TEMPORARY_NOW() && travel_works(&tb) && !DURABLE_NOW());
+    mesh_run(&m, 9000);
+    publish_members();
+    gameplay_context_locked();
+    CHECK(coop_sync_offer(m.e[1], &o, now_ms) && o.unidentified == 1 && !o.accepted && o.terms);
+    CHECK(TEMPORARY_NOW() && travel_works(&tb) && !DURABLE_NOW() && !G.gameplay.context.accepted_session[3]);
+    m.silent = 0;
+    mesh_run(&m, 4000);
+    publish_members();
+    gameplay_context_locked();
+    CHECK(coop_sync_offer(m.e[1], &o, now_ms) && !o.unidentified && !o.accepted && o.pending == 1 && o.terms == G.gameplay.context.terms);
+    CHECK(TEMPORARY_NOW() && travel_works(&tb) && !DURABLE_NOW());
+
+    /* A accepts C: the whole offer is accepted again, so is the durable capability (with its offer and epoch); B's ticket is not touched, nor by the maker admitting C */
+    CHECK(coop_sync_accept(m.e[1], o.token));
+    publish_members();
+    gameplay_context_locked();
+    CHECK(TEMPORARY_NOW() && DURABLE_NOW() && G.gameplay.context.offer == o.token && G.gameplay.context.accepted_session[3] == 303 && travel_works(&tb));
+    mesh_run(&m, 3000);
+    publish_members();
+    gameplay_context_locked();
+    CHECK(coop_sync_offer(m.e[1], &o, now_ms) && o.accepted && G.gameplay.context.rules_epoch == o.rules.epoch && travel_works(&tb));
+    CHECK(coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_TRAVEL, 3, 303, &tc) && travel_works(&tc));
+
+    /* C leaves: B's journey goes on (its offer's number moved, nothing else); C's own ticket ended with it */
+    m.present[3] = 0;
+    mesh_live(&m);
+    publish_members();
+    gameplay_context_locked();
+    CHECK(TEMPORARY_NOW() && travel_works(&tb) && !travel_works(&tc));
+    mesh_roster(&m);
+    G.view = current_view;
+    publish_members();
+    CHECK(TEMPORARY_NOW() && travel_works(&tb) && !travel_works(&tc) && !DURABLE_NOW());
+    gameplay_context_locked();
+    CHECK(TEMPORARY_NOW() && travel_works(&tb) && DURABLE_NOW());
+
+    /* B leaves: its journey ends, in the frame before the engine hears of it too; the capability stays for whoever else is accepted */
+    m.present[2] = 0;
+    mesh_live(&m);
+    publish_members();
+    CHECK(!travel_works(&tb) && !G.gameplay.context.accepted_session[2]);
+    gameplay_context_locked();
+    CHECK(!travel_works(&tb) && TEMPORARY_NOW());
+    mesh_roster(&m);
+    G.view = current_view;
+    publish_members();
+    gameplay_context_locked();
+    CHECK(!travel_works(&tb) && TEMPORARY_NOW() && G.presence);
+
+    /* the rules change: the terms are withdrawn, so is everything; accepted again with Go to friend off, the capability stays away */
+    CoopRules off;
+    coop_rules_default(&off);
+    CHECK(coop_feature_set(&off, COOP_RULE_PRESENCE, COOP_PRESENCE_SUPPORTED) && coop_feature_set(&off, COOP_RULE_WARP, 0));
+    coop_sync_settings(m.e[1], &off, 1);
+    mesh_run(&m, 3000);
+    publish_members();
+    CHECK(!G.gameplay.context.capabilities && !G.presence);
+    CHECK(coop_sync_offer(m.e[1], &o, now_ms) && coop_sync_accept(m.e[1], o.token));
+    publish_members();
+    gameplay_context_locked();
+    CHECK((G.gameplay.context.capabilities & COOP_GAMEPLAY_PRESENTATION) && !TEMPORARY_NOW() && G.presence);
+
+    G.eng = NULL;
+    for (int id = 1; id <= 3; id++) coop_sync_free(m.e[id]);
+    if (!failures) puts("PASS: Go to friend: the temporary capability and B's journey rest on the terms and on B: a newcomer, an admission and a leave of another move nothing; B's leave and the rules end it");
+}
+
 static void check_accept_log(int mode) {
     CoopSync *one = coop_sync_new(1, 77), *two = coop_sync_new(2, 77);
     uint8_t seed[32] = {1};
@@ -1432,6 +1562,7 @@ int main(int argc, char **argv) {
 
     check_consent_publication();
     check_consent_keep_publication();
+    check_consent_relax_publication();
     check_accept_log(COOP_ROOM_COOP);
     check_accept_log(COOP_ROOM_PVP_SETUP);
     if (failures) {

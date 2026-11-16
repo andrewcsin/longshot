@@ -95,7 +95,7 @@ static void reset(void) {
     view.member[1].id = 2, view.member[1].session = 202;
     const int ids[] = {1, 2}; const uint64_t sessions[] = {101, 202};
     coop_players_roster(&poses, 1, ids, sessions, 2);
-    offer.token = 12, offer.accepted = 1, offer.n = 1, offer.member[0].id = 2;
+    offer.token = 12, offer.accepted = 1, offer.terms = 5, offer.n = 1, offer.member[0].id = 2;
     snprintf(offer.member[0].key, sizeof offer.member[0].key, "1111-2222-3333-4444");
     coop_rules_default(&offer.rules);
     assert(coop_feature_set(&offer.rules, COOP_RULE_WARP, 1));
@@ -144,7 +144,10 @@ int main(void) {
     reset(); assert(!hos_oot_coop_warp_ask(1, "x")); says("another player");
     reset(); view.n = 1; refused("left");
     reset(); view.member[1].away = 1; refused("away");
-    reset(); offer.accepted = 0; refused("Accept");
+    reset(); offer.terms = 0; refused("Accept");   /* the room's terms are not accepted: the rules, a permission, the key or the save changed */
+    /* a newcomer waits (its offer is not accepted, or not even made yet: a member appeared less than five seconds ago): the terms and the friend are */
+    reset(); offer.accepted = 0; offer.pending = 1; assert(ask()); tick(1); assert(travels == 1 && W.phase == WARP_LOAD);
+    reset(); offer.accepted = 0; offer.token = 0; offer.unidentified = 1; assert(ask()); tick(1); assert(travels == 1 && W.phase == WARP_LOAD);
     reset(); accepted = 0; refused("identity");
     reset(); assert(!hos_oot_coop_warp_ask(2, "changed")); says("changed");
     reset(); memset(&poses.r[2], 0, sizeof poses.r[2]); refused("No current");
@@ -170,7 +173,12 @@ int main(void) {
     reset(); assert(ask()); context.capabilities = 0; publish(); cancel_check(0);
     reset(); assert(ask()); now += WARP_ASK_MS; cancel_check(0);
     // Between request and load: no rollback, no placement, no duplicate request.
-    reset(); start_travel(); context.rules_epoch++; publish(); cancel_check(1);
+    reset(); start_travel(); context.terms++; publish(); cancel_check(1);   /* the terms changed: the rules, a permission, the key or the save */
+    /* a newcomer arriving, being accepted or leaving, an admission and the whole offer being lost move nothing of this journey */
+    reset(); start_travel(); context.offer++; context.rules_epoch++; context.accepted_session[3] = 303; context.capabilities &= ~COOP_GAMEPLAY_DURABLE;
+    offer.accepted = 0; offer.pending = 1; publish(); tick(1); assert(W.active && W.phase == WARP_LOAD && travels == 1);
+    reset(); arrival(); context.offer++; context.rules_epoch += 3; context.accepted_session[3] = 303; offer.accepted = 0; offer.pending = 1; publish();
+    fresh(); tick(1); assert(placed == 1); tick(200); says("Arrived near"); assert(!W.active && travels == 1);
     // After load but before placement, including revoke/reaccept between updates.
     reset(); arrival(); coop_gameplay_publish(&owner, NULL); publish(); cancel_check(1);
     reset(); arrival(); view.state = COOP_LEFT; cancel_check(1);
@@ -187,7 +195,7 @@ int main(void) {
     // Same-area placement changes no map, including cancellation in that phase.
     reset(); snprintf(local.map, sizeof local.map, "Map_B"); assert(ask()); tick(1); assert(!travels && !placed);
     fresh(); tick(1); tick(200); says("Arrived near"); assert(!travels && placed == 1);
-    reset(); snprintf(local.map, sizeof local.map, "Map_B"); assert(ask()); tick(1); context.offer++; publish(); cancel_check(0);
+    reset(); snprintf(local.map, sizeof local.map, "Map_B"); assert(ask()); tick(1); context.terms++; publish(); cancel_check(0);
     reset(); arrival(); place_ok = 0; fresh(); cancel_check(1);
     reset(); arrival(); now += WARP_POSE_MS; tick(1); says("Travel cancelled after"); assert(!placed);
     reset(); arrival(); fresh(); busy = 1; tick(1); assert(!placed); busy = 0; tick(1); assert(placed == 1);

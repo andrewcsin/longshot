@@ -3837,11 +3837,137 @@ static void check_consent_keep_copy(void) {
     puts("coop-sync-test: consent keeps on a copy: a member's change moves only that member; the rules withdraw all for good");
 }
 
+// ---- What the terms alone grant (the second step of the same decision): CoopOffer.terms is the number over the room's terms this player accepted, the one
+// coop_sync_presence calls its terms, and it waits for nobody: Go to friend, the Room rules page and the sword-practice kit stand on it and on the friend they
+// use, not on the whole offer. It is 0 when this player did not accept the terms as they stand now, whatever the others do, and when the room is refused.
+static void check_consent_relax(void) {
+    const char *code = "CRELX1";
+    Net net = {0};
+    Game a, b, c, x;
+    game_init(&a, 1, 0xCE01), game_init(&b, 2, 0xCE02), game_init(&c, 3, 0xCE03), game_init(&x, 4, 0xCE04);
+    defaults(&a, 1), defaults(&b, 0), defaults(&c, 0), defaults(&x, 0);
+    net.games[0] = &a, net.games[1] = &b, net.games[2] = &c, net.games[3] = &x;
+    net.present[0] = net.present[1] = 1;
+    uint64_t now = run(&net, (net_roster(&net, code, 1000), 1000), 4000);
+    a.ask = b.ask = c.ask = x.ask = 1;   // from now on their players accept by hand
+    CoopOffer o;
+    CoopPresence pa = presence_of(a.eng, now), pb = presence_of(b.eng, now);
+    CHECK(coop_sync_offer(a.eng, &o, now) && o.accepted && o.terms && o.terms == pa.terms,
+          "relax: the offer carries the terms' number, the one the presentation is bound to (%08x, %08x)", o.terms, pa.terms);
+    const uint32_t terms = o.terms;
+    CHECK(coop_sync_offer(b.eng, &o, now) && o.terms && o.terms == pb.terms, "relax: B's the same (%08x, %08x)", o.terms, pb.terms);
+    const uint32_t termsb = o.terms;
+
+    // C appears: for 2 s the offer waits (no offer at all), then C is silent for good (unidentified); the terms are the same all along
+    net.present[2] = 1, net.mute[3] = 1;
+    now = run(&net, (net_roster(&net, code, now), now), 2000);
+    CHECK(!coop_sync_offer(a.eng, &o, now) && !o.token && o.terms == terms, "relax: a newcomer 2 s old leaves A's terms as they are (%08x)", o.terms);
+    now = run(&net, (net_roster(&net, code, now), now), 9000);
+    CHECK(coop_sync_offer(a.eng, &o, now) && o.unidentified == 1 && !o.accepted && o.terms == terms,
+          "relax: an unidentified newcomer takes the whole offer, not the terms (accepted %d, terms %08x)", o.accepted, o.terms);
+    // C says who it is: pending
+    net.mute[3] = 0;
+    now = run(&net, (net_roster(&net, code, now), now), 4000);
+    CHECK(coop_sync_offer(a.eng, &o, now) && o.pending == 1 && !o.accepted && o.terms == terms && coop_sync_offer(b.eng, &o, now) && o.terms == termsb,
+          "relax: an identified newcomer that waits leaves the terms of A and of B as they are (%08x)", o.terms);
+    // A accepts C, and the maker admits it to the pools (a new charter epoch): the terms are the same
+    coop_sync_offer(a.eng, &o, now);
+    CHECK(coop_sync_accept(a.eng, o.token), "relax: A accepts the room with C in it");
+    now = run(&net, now, 3000);
+    CHECK(coop_sync_offer(a.eng, &o, now) && o.accepted && o.terms == terms && o.rules.epoch > pa.rules.epoch,
+          "relax: an acceptance and an admission (epoch %u to %u) are not another terms (%08x)", pa.rules.epoch, o.rules.epoch, o.terms);
+    // B leaves, and comes back in another session (a new member for A): A's terms are the same
+    net.present[1] = 0;
+    now = run(&net, (net_roster(&net, code, now), now), 1000);
+    CHECK(coop_sync_offer(a.eng, &o, now) && o.terms == terms, "relax: a leave is not another terms (%08x)", o.terms);
+    b.session ^= 0x5a, net.present[1] = 1;
+    now = run(&net, (net_roster(&net, code, now), now), 4000);
+    CHECK(coop_sync_offer(a.eng, &o, now) && o.terms == terms, "relax: nor is a member's new session (%08x)", o.terms);
+
+    // a player that accepted nothing has no terms, whoever else did
+    net.present[3] = 1;
+    now = run(&net, (net_roster(&net, code, now), now), 9000);
+    CHECK(coop_sync_offer(x.eng, &o, now) && o.token && !o.accepted && !o.terms && !presence_of(x.eng, now).terms, "relax: D never accepted: no terms (%08x)", o.terms);
+    net.present[3] = 0;
+    now = run(&net, (net_roster(&net, code, now), now), 2000);
+
+    // the rules change: no terms for anybody, until each accepts them; the old rules back are another change
+    settings(&a, 1, COOP_MODE_OWN, COOP_MODE_OWN, COOP_MODE_OWN, COOP_MODE_OWN, COOP_MODE_OWN);
+    now = run(&net, now, 4000);
+    CHECK(coop_sync_offer(a.eng, &o, now) && !o.terms && coop_sync_offer(b.eng, &o, now) && !o.terms, "relax: a rules change takes the terms of everybody (%08x)", o.terms);
+    coop_sync_offer(b.eng, &o, now);
+    CHECK(coop_sync_accept(b.eng, o.token), "relax: B accepts the new rules");
+    now = run(&net, now, 1000);
+    CHECK(coop_sync_offer(b.eng, &o, now) && o.terms && o.terms != termsb && o.terms == presence_of(b.eng, now).terms, "relax: and has other terms (%08x)", o.terms);
+    settings(&a, 1, COOP_MODE_SHARED, COOP_MODE_POOL, COOP_MODE_OWN, COOP_MODE_OWN, COOP_MODE_SHARED);
+    now = run(&net, now, 4000);
+    CHECK(coop_sync_offer(b.eng, &o, now) && !o.terms, "relax: the old rules back are another change, not the old acceptance (%08x)", o.terms);
+
+    // a refusal of the room takes them too: the room mode off
+    CoopRules off;
+    coop_rules_default(&off);
+    CHECK(coop_feature_set(&off, COOP_RULE_ROOM_MODE, COOP_ROOM_OFF), "relax: the room mode can be set off");
+    coop_sync_settings(a.eng, &off, 1);
+    now = run(&net, now, 4000);
+    coop_sync_offer(a.eng, &o, now);
+    CHECK(o.refusal[0] && !o.terms, "relax: a refused room has no terms (%s, %08x)", o.refusal, o.terms);
+    game_free(&a), game_free(&b), game_free(&c), game_free(&x);
+    free(net.q);
+    puts("coop-sync-test: consent terms: a newcomer (waiting, silent, identified, accepted), a leave and an admission leave the terms; a rules change, no acceptance and a refusal have none");
+}
+
+// The same on a temporary copy: the terms are the see-and-talk acceptance's, withdrawn for good by anything that changes them.
+static void check_consent_relax_copy(void) {
+    const char *code = "CRELX2";
+    Net net = {0};
+    Game a, b, c;
+    game_init(&a, 1, 0xCF01), game_init(&b, 2, 0xCF02), game_init(&c, 3, 0xCF03);
+    defaults(&a, 1), defaults(&b, 0), defaults(&c, 0);
+    coop_sync_temporary(a.eng, 1), coop_sync_temporary(b.eng, 1), coop_sync_temporary(c.eng, 1);
+    net.games[0] = &a, net.games[1] = &b, net.games[2] = &c;
+    net.present[0] = net.present[1] = 1;
+    uint64_t now = run(&net, (net_roster(&net, code, 1000), 1000), 4000);
+    CoopOffer o;
+    CHECK(coop_sync_offer(a.eng, &o, now) && !o.terms, "copy relax: before A accepts to see and talk there are no terms (%08x)", o.terms);
+    CHECK(coop_sync_presence_accept(a.eng, o.token), "copy relax: A accepts to see and talk");
+    CoopPresence pa = presence_of(a.eng, now);
+    CHECK(coop_sync_offer(a.eng, &o, now) && o.terms && o.terms == pa.terms, "copy relax: and has the terms the presentation is bound to (%08x, %08x)", o.terms, pa.terms);
+    const uint32_t terms = o.terms;
+    // C appears: silent, then identified and waiting: the terms stay, the whole offer does not
+    net.present[2] = 1, net.mute[3] = 1;
+    now = run(&net, (net_roster(&net, code, now), now), 9000);
+    CHECK(coop_sync_offer(a.eng, &o, now) && o.unidentified == 1 && !o.presence_accepted && o.terms == terms,
+          "copy relax: an unidentified newcomer takes the whole offer, not the terms (%08x)", o.terms);
+    net.mute[3] = 0;
+    now = run(&net, (net_roster(&net, code, now), now), 4000);
+    CHECK(coop_sync_offer(a.eng, &o, now) && o.pending == 1 && !o.presence_accepted && o.terms == terms,
+          "copy relax: an identified newcomer too (pending %d, terms %08x)", o.pending, o.terms);
+    // C leaves, B leaves: the terms stay
+    net.present[2] = 0;
+    now = run(&net, (net_roster(&net, code, now), now), 1000);
+    CHECK(coop_sync_offer(a.eng, &o, now) && o.terms == terms, "copy relax: a leave is not another terms (%08x)", o.terms);
+    // the rules change withdraw them for good
+    settings(&a, 1, COOP_MODE_OWN, COOP_MODE_OWN, COOP_MODE_OWN, COOP_MODE_OWN, COOP_MODE_OWN);
+    now = run(&net, now, 4000);
+    CHECK(coop_sync_offer(a.eng, &o, now) && !o.terms, "copy relax: a rules change takes the terms (%08x)", o.terms);
+    settings(&a, 1, COOP_MODE_SHARED, COOP_MODE_POOL, COOP_MODE_OWN, COOP_MODE_OWN, COOP_MODE_SHARED);
+    now = run(&net, now, 4000);
+    CHECK(coop_sync_offer(a.eng, &o, now) && !o.terms, "copy relax: the old rules back do not bring them back (%08x)", o.terms);
+    game_free(&a), game_free(&b), game_free(&c);
+    free(net.q);
+    puts("coop-sync-test: consent terms on a copy: a newcomer and a leave leave the terms; a rules change withdraws them for good");
+}
+
 int main(int argc, char **argv) {
     fails = 0;
     if (argc > 1 && !strcmp(argv[1], "consent-keep")) {   // only the consent checks (tests/test_coop_consent_keep.py breaks the engine on purpose)
         check_consent_keep();
         check_consent_keep_copy();
+        return fails != 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "consent-relax")) {   // only the terms (tests/test_coop_consent_relax.py breaks the engine on purpose)
+        check_consent_relax();
+        check_consent_relax_copy();
         return fails != 0;
     }
     if (getenv("COOP_ADVERSARY")) {
@@ -3851,6 +3977,8 @@ int main(int argc, char **argv) {
     check_member_acceptance();
     check_consent_keep();
     check_consent_keep_copy();
+    check_consent_relax();
+    check_consent_relax_copy();
     check_algebra();
     check_rooms(0, 2, 1);
     check_rooms(30, 4, 1);

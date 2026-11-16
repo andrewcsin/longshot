@@ -139,6 +139,9 @@ int main(void) {
         assert(!coop_gameplay_ticket(&room, COOP_GAMEPLAY_BODIES, 2, 202, &friend2) && !coop_gameplay_ticket(&room, COOP_GAMEPLAY_PROGRESS, 0, 101, &strict));
         assert(kept > 0);
     }
+    /* The travel slot's ticket is bound to what a journey needs: the temporary capability, the room, the terms (the rules, the key, the save), this
+       save, and the friend's own binding. A newcomer, another member's acceptance, leave or restart, the whole offer's acceptance (the durable
+       capability, the offer's number and the charter's epoch that come with it) and the area change nothing for it. */
     CoopGameplay travel = {0};
     writer.slot = COOP_GAMEPLAY_TRAVEL, writer.capability = COOP_GAMEPLAY_TEMPORARY;
     assert(coop_gameplay_register(&travel, &writer));
@@ -146,23 +149,47 @@ int main(void) {
     assert(coop_gameplay_ticket(&travel, COOP_GAMEPLAY_TRAVEL, 2, 202, &ticket));
     c.area_generation++; coop_gameplay_publish(&travel, &c);
     assert(coop_gameplay_dispatch(&travel, &ticket, &payload, sizeof payload, &value));
-    for (int change = 0; change < 6; change++) {
+    for (int change = 0; change < 12; change++) {
         c = context(); c.capabilities |= COOP_GAMEPLAY_TEMPORARY; coop_gameplay_publish(&travel, &c);
         assert(coop_gameplay_ticket(&travel, COOP_GAMEPLAY_TRAVEL, 2, 202, &ticket));
         CoopGameplayContext altered = c;
+        int ends = 1;
         switch (change) {
-        case 0: altered.accepted_session[2]++; break;
+        case 0: altered.accepted_session[2]++; break;                        /* the friend's own binding */
         case 1: altered.room_session++; break;
-        case 2: altered.rules_epoch++; break;
+        case 2: altered.terms++; break;                                      /* the rules, a permission, the key or the save */
         case 3: altered.save_generation++; break;
-        case 4: altered.offer++; break;
-        default: altered.capabilities = 0; break;
+        case 4: altered.capabilities = 0; break;
+        case 5: altered.capabilities &= ~COOP_GAMEPLAY_TEMPORARY; break;     /* the temporary capability is gone, the others are not */
+        case 6: altered.offer++, ends = 0; break;                            /* the whole offer's number covers the member list: a newcomer */
+        case 7: altered.rules_epoch++, ends = 0; break;                      /* an admission */
+        case 8: altered.accepted_session[3] = 303, ends = 0; break;          /* another member is accepted */
+        case 9: altered.accepted_session[3] = 404, altered.accepted_session[4] = 505, ends = 0; break;
+        case 10: altered.capabilities &= ~COOP_GAMEPLAY_DURABLE, altered.offer = altered.rules_epoch = 0, ends = 0; break;   /* the whole offer is not accepted */
+        default: altered.area_generation++, ends = 0; break;
         }
         coop_gameplay_publish(&travel, &altered);
+        assert(coop_gameplay_dispatch(&travel, &ticket, &payload, sizeof payload, &value) == !ends);
+        if (!ends) continue;
         coop_gameplay_publish(&travel, &c);
-        assert(!coop_gameplay_dispatch(&travel, &ticket, &payload, sizeof payload, &value));
+        assert(!coop_gameplay_dispatch(&travel, &ticket, &payload, sizeof payload, &value));   /* reaccepting cannot revive it */
     }
-    assert(calls == 2);
+    /* a friend's binding that ended and came back is another binding */
+    c = context(); c.capabilities |= COOP_GAMEPLAY_TEMPORARY; coop_gameplay_publish(&travel, &c);
+    assert(coop_gameplay_ticket(&travel, COOP_GAMEPLAY_TRAVEL, 2, 202, &ticket));
+    c.accepted_session[2] = 0; coop_gameplay_publish(&travel, &c);
+    c.accepted_session[2] = 202; coop_gameplay_publish(&travel, &c);
+    assert(!coop_gameplay_dispatch(&travel, &ticket, &payload, sizeof payload, &value));
+    /* the temporary capability stands alone: no offer, no charter epoch, no durable capability */
+    c = context(); c.capabilities = COOP_GAMEPLAY_PRESENTATION | COOP_GAMEPLAY_TEMPORARY; c.offer = c.rules_epoch = 0; coop_gameplay_publish(&travel, &c);
+    assert(coop_gameplay_ticket(&travel, COOP_GAMEPLAY_TRAVEL, 2, 202, &ticket) && coop_gameplay_dispatch(&travel, &ticket, &payload, sizeof payload, &value));
+    c.terms = 0; coop_gameplay_publish(&travel, &c);
+    assert(!coop_gameplay_ticket(&travel, COOP_GAMEPLAY_TRAVEL, 2, 202, &ticket));   /* and it needs the terms */
+    c = context(); c.capabilities |= COOP_GAMEPLAY_TEMPORARY; c.offer = 0; coop_gameplay_publish(&travel, &c);
+    assert(!coop_gameplay_ticket(&travel, COOP_GAMEPLAY_TRAVEL, 2, 202, &ticket));   /* the durable one still needs its offer and epoch */
+    c = context(); c.capabilities |= COOP_GAMEPLAY_TEMPORARY; c.rules_epoch = 0; coop_gameplay_publish(&travel, &c);
+    assert(!coop_gameplay_ticket(&travel, COOP_GAMEPLAY_TRAVEL, 2, 202, &ticket));
+    assert(calls == 9);   /* the first dispatch, the area's, six that no change ended, and the one with no offer */
     travel.travel_generation = UINT64_MAX;
     assert(!coop_gameplay_ticket(&travel, COOP_GAMEPLAY_TRAVEL, 2, 202, &ticket));
     puts("PASS: owner off makes no guest calls; identity/room/rules/save/area revoke queued work; version/size fail closed; exactly one writer");

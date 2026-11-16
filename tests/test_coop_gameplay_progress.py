@@ -49,10 +49,12 @@ int coop_sync_offer(CoopSync *engine, CoopOffer *out, uint64_t now) { (void)engi
 int coop_sync_open(CoopSync *engine) { (void)engine; return current.accepted; }
 int coop_sync_member_accepted(const CoopSync *engine, int id, uint64_t session) { (void)engine; return id == 2 && session == 202 && current.accepted; }
 void coop_sync_temporary(CoopSync *engine, int active) { (void)engine; (void)active; }
-/* what the stubbed engine presents: the terms once the room is accepted (on a copy: once the player accepted to see and talk), and member 2 */
+/* what the stubbed engine presents: the terms once the player accepted them (the room: terms_on, while current.accepted is the whole offer, which a newcomer who
+   waits keeps at 0; on a copy: once the player accepted to see and talk), and member 2 */
+static int terms_on;
 int coop_sync_presence(CoopSync *engine, CoopPresence *out, uint64_t now) {
     (void)engine; (void)now; memset(out, 0, sizeof *out);
-    if (!(temporary ? current.presence_accepted : current.accepted)) return 0;
+    if (!(temporary ? current.presence_accepted : terms_on)) return 0;
     out->terms = 5, out->members = 1u << 2, out->session[2] = 202, out->rules = current.rules;
     return 1;
 }
@@ -100,6 +102,7 @@ int main(void) {
     room.member[0].id = 2; room.member[0].session = 202;
     G.view = room;
     current.token = 9; current.accepted = 1; current.rules.epoch = 3;
+    terms_on = 1;
     apply(&ctx, 1234); assert(takes == 1 && writes == 1 && !locked);
     assert(!G.presence);   // missing permission is not the registry default
     presence_rule_present = 1;
@@ -119,6 +122,13 @@ int main(void) {
     gameplay_context_locked(); assert(!(G.gameplay.context.capabilities & COOP_GAMEPLAY_TEMPORARY));
     warp_rule_value = 1;
     gameplay_context_locked(); assert(G.gameplay.context.capabilities & COOP_GAMEPLAY_TEMPORARY);
+    current.accepted = 0;   /* a newcomer waits: the terms are accepted, the whole offer is not: Go to friend's capability stays, the durable one goes */
+    gameplay_context_locked(); assert((G.gameplay.context.capabilities & COOP_GAMEPLAY_TEMPORARY) && !(G.gameplay.context.capabilities & COOP_GAMEPLAY_DURABLE) && G.presence);
+    assert(!G.gameplay.context.offer && !G.gameplay.context.rules_epoch);
+    current.accepted = 1;
+    gameplay_context_locked(); assert((G.gameplay.context.capabilities & COOP_GAMEPLAY_TEMPORARY) && (G.gameplay.context.capabilities & COOP_GAMEPLAY_DURABLE));
+    assert(G.gameplay.context.offer == current.token && G.gameplay.context.rules_epoch == current.rules.epoch);
+    terms_on = 0; gameplay_context_locked(); assert(!G.gameplay.context.capabilities); terms_on = 1;   /* the terms withdrawn take it all */
     warp_rule_value = 2;
     gameplay_context_locked(); assert(!(G.gameplay.context.capabilities & COOP_GAMEPLAY_TEMPORARY));
     warp_rule_present = warp_rule_value = 0;

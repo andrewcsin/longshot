@@ -720,6 +720,19 @@ static inline int hos_crash_stamp_address(const char *stamp, const char *key, ch
 static inline int hos_crash_send_offered(const char *record_name, int have_address, int sent_already) {
     return record_name && hos_crash_record_name(record_name, NULL) == 1 && have_address && !sent_already;
 }
+/* Whether the player chose to send crash reports without the window: the launcher's "Send crash reports automatically", a line
+   send=1 in the game folder's longshot_crash.ini (blanks around it allowed, as the launcher reads it). Any other line, or no
+   file: the window asks. A report that can't be sent then shows the window after all */
+static inline int hos_crash_auto_send(const char *ini) {
+    for (const char *p = ini; p && *p; p = strchr(p, '\n'), p = p ? p + 1 : NULL) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (strncmp(p, "send=1", 6)) continue;
+        const char *q = p + 6;
+        while (*q == ' ' || *q == '\t' || *q == '\r') q++;
+        if (!*q || *q == '\n') return 1;
+    }
+    return 0;
+}
 
 /* The report, as the relay (Longshot-api's telemetry/crash/report.go) takes it: {version, release, os, renderer, gpu, cpu, map,
    crash, log_tail, options}. The crash lines are the run's log's CRASH: lines from its exception on, without the rows of the

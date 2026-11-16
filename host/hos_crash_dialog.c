@@ -1355,6 +1355,37 @@ static int post_report(const Shown *s, const char *payload, char **body) {
     free(head), remove_utf8(headers), remove_utf8(answer);
     return status;
 }
+/* (a report sent: its answer kept in bug-reports/sent/<record>, so it is not offered or sent again) */
+static void keep_answer(const Shown *s, int status, const char *link) {
+    char path[PATH_MAX_UTF8], kept[HOS_CRASH_LINK_MAX + 64];
+    const int n = snprintf(kept, sizeof kept, "status: %d\nlink: %s\n", status, link);
+    if (sent_path(s, path, sizeof path, 1) && n > 0) write_text(path, kept, (size_t)n);
+}
+/* Report automatically with no window, as the player chose in the launcher (hos_crash_auto_send): the same report, posted
+   the same way. 1 when it was sent; 0 when it could not be made or sent, and the window shows it as it would have */
+static int send_quietly(const Shown *s) {
+    char ini[PATH_MAX_UTF8], payload[PATH_MAX_UTF8];
+    char *choice = join(ini, sizeof ini, s->dir, "longshot_crash.ini") ? read_text(ini, 4096, NULL) : NULL;
+    const int wanted = choice && hos_crash_auto_send(choice);
+    free(choice);
+    if (!wanted) return 0;
+    Buf json = {0}, shown = {0};
+    const char *why = NULL;
+    int sent = 0;
+    if (sending_path(s, ".json", payload, sizeof payload) && build_report(s, &json, &shown, &why) &&
+        write_text(payload, json.s, json.n)) {
+        char *body = NULL, result[700], link[HOS_CRASH_LINK_MAX + 1];
+        int again = 0;
+        const int status = post_report(s, payload, &body);
+        sent = hos_crash_answer(result, sizeof result, status, body, s->issue, link, sizeof link, &again);
+        free(body);
+        if (sent) keep_answer(s, status, link);
+        fprintf(stderr, "[hos crash] sent on its own (longshot_crash.ini): %s\n", sent ? link : result);
+        remove_utf8(payload);
+    }
+    free(json.s), free(shown.s);
+    return sent;
+}
 /* 1 when it was sent (Send is not offered again), 0 otherwise */
 static int send_report(const Shown *s) {
     char payload[PATH_MAX_UTF8];
@@ -1388,9 +1419,7 @@ static int send_report(const Shown *s) {
         sent = hos_crash_answer(result, sizeof result, status, body, s->issue, link, sizeof link, &again);
         free(body);
         if (sent) {
-            char path[PATH_MAX_UTF8], kept[HOS_CRASH_LINK_MAX + 64];
-            const int n = snprintf(kept, sizeof kept, "status: %d\nlink: %s\n", status, link);
-            if (sent_path(s, path, sizeof path, 1) && n > 0) write_text(path, kept, (size_t)n);
+            keep_answer(s, status, link);
             const char *const done[] = {"Open it", "Done"};
             if (box_serving("Longshot: sent", result, link[0] ? done : done + 1, link[0] ? 2 : 1) == 0 && link[0])
                 open_thing(link);
@@ -1405,6 +1434,8 @@ static int send_report(const Shown *s) {
 static void show(Shown *s) {
     char message[1400];
     find_addresses(s);
+    /* (the player's choice in the launcher: sent on its own, no window; one that can't be sent is shown as always) */
+    if (hos_crash_send_offered(s->record_name, s->reports[0] != 0, s->record_name && sent_already(s)) && send_quietly(s)) return;
     for (;;) {
         /* (Report automatically first when it can be: a crash record, the addresses in the stamp, not sent already) */
         const int offered = hos_crash_send_offered(s->record_name, s->reports[0] != 0, s->record_name && sent_already(s));

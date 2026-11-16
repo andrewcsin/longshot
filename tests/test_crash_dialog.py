@@ -170,6 +170,10 @@ int main(int argc, char **argv) {
         free(stamp);
     } else if (!strcmp(cmd, "offered")) {   /* record ("-": none) have_address sent_already */
         printf("%d\n", hos_crash_send_offered(strcmp(argv[2], "-") ? argv[2] : NULL, atoi(argv[3]), atoi(argv[4])));
+    } else if (!strcmp(cmd, "autosend")) {   /* a longshot_crash.ini file */
+        char *ini = slurp(argv[2]);
+        printf("%d\n", hos_crash_auto_send(ini ? ini : ""));
+        free(ini);
     } else if (!strcmp(cmd, "answer")) {   /* status body issue */
         char out[1000], link[600];
         int again = 0;
@@ -573,6 +577,12 @@ def logic_checks(exe, menu, tmp, form):
                ("crash-20261114T101112Z.txt", 1, 1): 0, ("-", 1, 0): 0, ("../crash-20261114T101112Z.txt", 1, 0): 0}
     for (name, have, sent), want in offered.items():
         assert int(run(exe, "offered", name, have, sent)) == want, (name, have, sent)
+    # (the launcher's Send crash reports automatically: send=1 on a line of its own in longshot_crash.ini, blanks around it)
+    ini = tmp / "longshot_crash.ini"
+    for text, want in (("send=1\n", 1), ("  send=1 \r\n", 1), ("x=2\nsend=1", 1), ("send=0\n", 0), ("send=10\n", 0),
+                       ("#send=1\n", 0), ("", 0)):
+        ini.write_text(text, encoding="utf-8")
+        assert int(run(exe, "autosend", ini)) == want, repr(text)
     # (the crash's lines as the relay's signature reads them: folders off the modules, the place's module in its characters,
     # the rows of the game's memory left out)
     for line, want in (("[hos Main] CRASH: exception 0xc0000005 (read 0x8, guest 0x8) at /usr/lib/libc.so.6+0xb5a22",
@@ -990,6 +1000,27 @@ esac
     _, got = game("crash", *log, folder=folder, extra={"CRASH_TEST_CURL": str(curl)})
     assert got[0][1].split("\n")[-1].startswith("Report manually|"), got[0]
     print("PASS: Report automatically: the game's own report shown, Show all of it, Send with curl, the answer, offered once")
+
+    # Send crash reports automatically (the launcher's choice, longshot_crash.ini send=1): the same report posted with no
+    # window at all; a busy server: the window as always, Report automatically still offered
+    for answer in ("sent", "busy"):
+        folder = home / ("auto-" + answer)
+        folder.mkdir()
+        (folder / "longshot_version.txt").write_text(stamp, encoding="utf-8")
+        (folder / "longshot_crash.ini").write_text("send=1\n", encoding="utf-8")
+        _, got = game("crash", *log, folder=folder, buttons="3", extra={"CRASH_TEST_CURL": str(curl), "CURL_ANSWER": answer})
+        calls = (folder / "curl-calls.txt").read_text(encoding="utf-8").splitlines()
+        assert calls == ["https://d.example/telemetry/crash"], "posted once, to the stamp's address: %s" % calls
+        report = json.loads((folder / "sent.json").read_text(encoding="utf-8"))
+        assert report["crash"][0].startswith("CRASH: exception 0xc0000005") and report["version"] == "vtest-1", report
+        if answer == "sent":
+            assert boxes(got) == [], "sent on its own: no window: %s" % got
+            assert list((folder / "bug-reports/sent").iterdir()), "the answer kept: not sent again"
+        else:
+            assert boxes(got) == ["Longshot closed unexpectedly"], got
+            assert got[0][1].split("\n")[-1].startswith("Report automatically|"), "not sent: the window offers it still"
+        assert not list((folder / "bug-reports/pending").glob("sending-*")), "the report's files go once it is done"
+    print("PASS: Send crash reports automatically: posted with no window; a report that can't be sent shows the window")
 
     # Report: what it holds, and what it never does
     folder = home / "Longshot report"

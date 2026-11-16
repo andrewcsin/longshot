@@ -29,6 +29,12 @@ Tab and the arrows pick a button, Enter presses it, Escape is the last; the whee
 longer than the window. Without the window (no SDL renderer, or a `longshot_vk` without `mkwvk_crash_page`), SDL's
 message box says the same, and on Windows without SDL, Windows' own.
 
+**Send crash reports automatically.** A player who ticks it in the launcher's Settings has a `longshot_crash.ini` in
+each game folder with the line `send=1` (`hos_crash_auto_send`). The helper then makes the same report as Report
+automatically and posts it the same way, with no window at all, and notes the answer in the log
+(`[hos crash] sent on its own`). A report that can't be sent (the server busy or not reached, or the report refused)
+shows the window as it would have, Report automatically still offered. Off, or with no file, the window asks.
+
 A report that was sent leaves its answer in `bug-reports/sent/<record>`, so Report automatically is not offered for it
 again. The report's own files in `bug-reports/pending/sending-*` are removed once the window is done.
 
@@ -41,6 +47,7 @@ The game sends its report itself: no launcher and no Python is needed.
 | `host/hos_crash_dialog.c` | the helper: it waits for the game, decides what the window says, builds the report from the run's log (`build_report`), and posts it with the system's `curl` (`post_report`: over https only, to the stamp's address, no redirect followed, at most 30 s; Windows 10 and 11 have `curl.exe` in System32). The pages go to the window through `mkwvk_crash_page`. What decides (the addresses, whether to offer it, the report's lines, the answer) is in `host/hos_crash_dialog.h` |
 | `gpu/vk/vk_crash_window.cpp` | the window, in `longshot_vk` (which has Dear ImGui and the fonts already): SDL's renderer, through the SDL the helper loaded (SDL3 or SDL2, by name), never Vulkan, as the crash may have been the GPU's: its software renderer, the pixels in memory. On X11, XWayland on a Wayland desktop, as SDL's Wayland driver has no software renderer without the GPU; Wayland only where X11 can't be had (and then SDL's message box), and `SDL_VIDEO_DRIVER` still chooses. `gpu/vk/crash_window_api.h` is what the helper calls |
 | `nx2/make_game.py` | writes `crash_reports=` and `crash_issue=` into `longshot_version.txt` from `nx2/addresses.ini`; either left out there, the window has no Report automatically. Also `source=`, for the release flag (below) |
+| `longshot_crash.ini` | in the game folder, written by the launcher: `send=1` for Send crash reports automatically (above) |
 | `nx2/addresses.ini` | `crash_reports` (Longshot-api's `https://data-services.magicbean.dev/telemetry/crash`) and `crash_issue` (#81, where Open it may go: only that issue or one of its comments) |
 
 The report is made from what is on disk, never from the crashed process:

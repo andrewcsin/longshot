@@ -1,18 +1,21 @@
 # Graphics illustration and microphone test review
 
 The Graphics illustration is recaptured from clean microphone-test topic
-`bc0997d444f951445653a7d7aa49f78471a18a7e` using `scripts/screenshots/capture_menu.py`.
+`5307877d06e189466c23fb1eb2a252dcfbb0c0d7`, rebased onto main `d76feb2d`, using `scripts/screenshots/capture_menu.py`.
 It renders the maintained menu, translations, ImGui and bundled Libertinus fonts through SDL's software renderer.
 No game, Vulkan device, microphone, saved settings, game assets or private paths are used. Capture size is
 1280×720, English, Medium menu scale, keyboard prompts, explicit synthetic capabilities and default options.
 This is a source-built UI example, not an official-binary or gameplay screenshot.
 
-The previous upstream illustration retained older Quality preset help about memory limits. The current help
+The earlier upstream illustration retained older Quality preset help about memory limits. The current help
 names scaling and Shadow resolution. The new image preserves the guide's first unscrolled Graphics view while
 showing current labels, help and navigation. Its illustrative Custom values are not recommendations. The PNG
 and both versions were visually reviewed; capture metadata records the actual compiler, SDL/libpng versions,
 complete compiler-discovered source dependencies and fixture hashes. Original capture provenance is retained
-in repository history; other launcher images and their source reviews are unchanged.
+in repository history; other launcher images and their source reviews are unchanged. The rebased capture also
+shows upstream's current Frame generation by row: Built-in FG, fixed when DLSS FG cannot run, replacing Auto.
+The Audio feature controls and explanations are unchanged, so the captioned bc0997d4 Audio screenshots remain
+valid historical feature illustrations. The new capture was visually inspected; no website layout or dimensions changed.
 
 The microphone feature adds Test microphone and Microphone gain in Audio, with the live read-only meter in
 their help boxes. Separate same-view before/after Audio captures and synthetic active/stopped Test/Gain views

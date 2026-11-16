@@ -38,6 +38,7 @@ each has the other's number and it matches its own, which takes the round trip o
 |---|---|---|
 | 0 | r17 and earlier | Builds that send no number (the builds before the gate: r14 to r17). Another game takes one for older than itself once it has heard it for five seconds and no number came. |
 | 1 | r18 | The number itself, and the first build that sends it. Its messages are r17's: the POS message is version 4, which carries the outfit (r16's is version 3: the two refuse each other's poses, which the tab showed as `Different build; body not shown.`); no other message of the layers changed. |
+| 2 | r19 | BUILD carries the digest of the RomFS mods the game plays with, after the label (a build of version 1 reads the number and the label and ignores the rest), and two games of this version with other mods refuse each other ([Mods](#mods)). A game of version 1 and one of version 2 refuse each other as the older and the newer. |
 
 **When the number goes up.** By one, in the commit that changes a message of any layer or the way a layer reads one (a new
 version of POS, a new field in a charter, a new kind a layer needs the other to have): `COOP_VERSION` in `host/coop_proto.h`,
@@ -122,6 +123,56 @@ game that sends no number as maker and as joiner, a number that arrives late, ju
 comes back in another session, three in a room; and the docs' table), `tests/coop_chat_test.c` (the notice),
 `tests/test_menu_coop_tab.py` (the tab's two lines and the interface's version 31) and `tests/coop_join_publication_test.c` (progress sync
 does not wait for a refused member). Checked against real games: the build with the gate against r16's, in both directions.
+
+### Mods
+
+Two players with other RomFS mods do not play the same game: a chest that gives one item in one game gives another in the other (a Clawshot seed is exactly
+such a mod), a text or a model differs, and progress one game shares means something else to the other. A room therefore refuses a pair whose loaded mods differ,
+in words that say who has which, as it refuses a pair on another co-op version: nothing crosses between the two games, progress sync does not know the other player,
+and the Co-op tab, a notice and the log say why. Two players with no mods at all, or with the same ones, notice nothing.
+
+**What is compared.** The mods the game loaded from its `mods` folder (`host/mods.c`: a folder with a `romfs` below it, not one whose name starts with `-` or `_`),
+each by its name and a hash of its files: for each file below the mod's `romfs` folder in the order of its path (lower case, `/`) the path, the size and a
+hash of the bytes (BLAKE2b, 128 bits, Monocypher). A mod with no RomFS file is not one. The puppet pack the game makes for itself is not a mod, and an `exefs` folder
+is left out here as it is in the loader. What a file manager leaves in a folder and no game asks for is left out of the hash, so that the same mod on another system is the same mod: `Thumbs.db`,
+`ehthumbs.db`, `desktop.ini`, `.DS_Store`, files whose name starts with `._` and a `__MACOSX` folder. Nothing of a file's bytes or of a path of this PC leaves the game: only names (the folder's name: its last folder below
+`mods`, at most 23 characters; a run of bytes a screen should not be given, such as a letter that is not ASCII, becomes one `?`, so that a folder named in UTF-8 on one PC and in a code page on another is one name, and a
+double quote becomes `'`), a 32-bit piece of each mod's hash and one 64-bit number for the whole. That number is the first eight bytes of BLAKE2b-128 over the domain
+`longshot co-op mods 1` and, for each mod by its full name (cleaned as above, in lower case, at most 255 characters), the name and the mod's 128-bit hash: **two games play with the same mods when it is the same**. The
+order of the folders does not matter beyond their names (the loader orders mods by name, so the names fix it), and a folder's case is not a difference.
+
+**When it is hashed.** Once, on a thread of its own, after the loader has found the mods (`host/coop_mods.c`), so that the game does not wait for it: a seed of 139 files takes a
+fraction of a second, a texture pack of several gigabytes takes as long as reading it does. The game's log says what was hashed:
+`mods: co-op digest: <n> mods, <f> files, <b> bytes hashed in <s> s, whole <16 hex digits>` (and `mods: co-op digest: 0 mods, whole ...` with no mods). Until then this game's mods
+are not known: its BUILD says the co-op version and no digest, the other game does not refuse it and does not take it for a build from before the gate, and nothing crosses either way
+until the digest is here (`coop_set_mods_pending`, set before co-op starts; `coop_set_mods`, when the thread is done). A game with no mods layer at all (a test, a build without
+`host/coop_mods.c`) is a game with no mods.
+
+**Where it travels.** After the label in BUILD (`host/coop_proto.h`): `u8 format (1), u8 count of mods, u8 mods listed, u64 whole`, and for each of the first twelve mods (by name) `u8 name
+length, name, u32 hash`; a BUILD that ends after the label has no digest (a game still hashing, or a malformed block, which is none), and what a later build appends after the block is ignored. It
+is sent as BUILD is: when the game joins or a member does, again 0.3, 1 and 2 seconds later, every 2 seconds, and at once when this game's digest changes. The relay forwards it sealed and does not read it.
+
+**The verdict.** Between two games of the same co-op version: the same `whole` is the same; another is `mods` (a refusal); a digest that is not known on either side is pending (nothing crosses, no words). Another co-op
+version is judged first and said as a version. A digest that changes while the room is open (the mods layer sets it again) opens or closes the pair at once, with a line in the log each way.
+
+**The words.** The first line says who has what, from the player's own side, and the second what to do:
+
+> Bob has "Clawshot-seed-17"; you have "Clawshot-seed-16". Both players need exactly the same mods, files included.
+
+The other shapes: `Bob has other files in "Clawshot-seed-16".` (the same mod, other files; `Bob has other files in 3 mods, such as "A".`), `Bob has "A", which you do not have.` (`Bob has 2 mods you do not have, such as "A".`),
+`Bob does not have your mod "A".` (`Bob does not have 2 of your mods, such as "A".`) and, when the lists the two games say agree and the digests do not (more than twelve mods, one of them
+beyond the listed ones), `Bob's mods are not the same as yours.` A mod is said to be missing from a game only when that game's whole list is listed. Each of the two lines is at most 72 characters for any names (a mod's name is cut to fit,
+with two dots); `tests/coop_proto_test.c` checks the widest. The Co-op tab shows the same two lines as for another version, the notice (Notices not Off) shows them for 8 seconds, and the log has
+`member <n> (<name>) has other mods than this game: the pair is refused, nothing crosses it. <both sentences>` and, when the mods match again, `member <n> (<name>) has the same mods as this game now: the pair is no longer refused`.
+
+**Other mods, other players.** The comparison is of this game's mods against each other player's, so in a room of three, two with the same seed go on and each refuses the third, naming its mod. Refusing does not end the room.
+
+**Credit.** Comparing each player's mods by a list of names and hashes follows the idea of daurosk's "Mods in co-op" (oot-remake-multiplayer 0.11.2, `lichii/hook/coop_mod_share.*`); no code was taken from it.
+Their game tells the player and plays on; Longshot refuses, because a shared chest or a shared text that means two things is worse than a room that does not start.
+
+**Tests.** `tests/coop_proto_test.c` (the digest's bytes, malformed and reduced blocks, the verdict, the words and their widths, a fuzz), `tests/coop_version_test.c` (real sessions: the same mods, two seeds, the same seed
+with other files, a game still hashing, the process's digest changing, another version with other mods, three in a room), `tests/coop_chat_test.c` (the notice), `tests/test_menu_coop_tab.py` (the tab) and
+`tests/test_coop_mods.py` (the hash of a real mods folder against an independent computation, and that it changes with every kind of change).
 
 ## Running a relay
 

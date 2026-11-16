@@ -103,6 +103,8 @@ typedef struct {
     uint16_t version;         // the number it said (when known)
     char label[COOP_BUILD_LABEL_MAX + 1];
     uint8_t known, compat;    // COOP_COMPAT_*
+    CoopMods mods;            // the digest of its RomFS mods that came with the number (known 0: none yet)
+    uint64_t said_whole, said_own;   // the digests (the member's, this game's) the words of a mods refusal were last said for
 } PeerBuild;
 typedef struct { CoopViewFn fn; void *user; } ViewHook;
 typedef struct { CoopTickFn fn; void *user; } TickHook;
@@ -248,6 +250,10 @@ struct CoopSess {
     uint64_t next_tx, last_connect_tx, last_rx, next_ping, next_stats, rename_at;
     uint16_t build_version;                     // this game's co-op version and the name of its build (coop_proto.h), what BUILD says
     char build_label[COOP_BUILD_LABEL_MAX + 1];
+    CoopMods mods;                              // the digest of the RomFS mods this game plays with, which BUILD carries: the process's (coop_set_mods), as of the last step
+    int mods_set;                               // tests: this session's digest is its own, whatever the process's is
+    const CoopMods *mods_seen;                  // the process's digest this session last took (coop_set_mods makes a new one each time): a pointer, never read through here
+    int mods_taken;                             // mods_seen means something (a process with no mods layer has the NULL one)
     int gate_off;                               // tests: this session plays a build from before the gate: it sends no BUILD, takes none and refuses nobody
     uint64_t build_at;                          // when BUILD goes next (0: now)
     unsigned build_sent;                        // BUILD sent since the roster last changed: the first few come close together
@@ -340,6 +346,35 @@ static int gate_open(const CoopSess *s, int id) {
 // What the gate holds back from a member that is not the same: everything but BUILD (the number must go on, so that the member that updates is
 // let in) and BYE.
 static int gate_kind(uint8_t kind) { return kind != COOP_K_BUILD && kind != COOP_K_BYE; }
+// The RomFS mods this game plays with (docs/coop.md, "Mods"): the process's digest, set by the game's mods layer. NULL is a game with no mods layer, which
+// is a game with no mods; the pending digest is one the layer has not finished (nothing crosses until it has); a digest it sets is never changed or freed, so
+// that a session may copy it while the layer sets the next.
+static const CoopMods mods_pending_digest;   // (known 0)
+static const CoopMods *volatile g_mods;
+void coop_set_mods_pending(void) { __atomic_store_n(&g_mods, &mods_pending_digest, __ATOMIC_RELEASE); }
+void coop_set_mods(const CoopMods *mods) {
+    CoopMods *copy = (CoopMods *)malloc(sizeof *copy);
+    if (!copy) {
+        hos_log("coop: out of memory: this game's mods stay unknown to the other players");
+        return;
+    }
+    *copy = *mods;
+    __atomic_store_n(&g_mods, copy, __ATOMIC_RELEASE);
+}
+// This session's own digest, as the process's is now. A change is said to everyone at once (BUILD carries it) and published (the verdicts follow it).
+static void mods_refresh(CoopSess *s) {
+    if (s->mods_set) return;
+    const CoopMods *now = __atomic_load_n(&g_mods, __ATOMIC_ACQUIRE);
+    if (s->mods_taken && now == s->mods_seen) return;
+    s->mods_taken = 1, s->mods_seen = now;
+    CoopMods digest;
+    if (now) digest = *now;
+    else coop_mods_empty(&digest);
+    if (digest.known == s->mods.known && digest.whole == s->mods.whole && digest.count == s->mods.count) return;
+    s->mods = digest;
+    s->build_at = 0, s->build_sent = 0, s->dirty = 1;
+}
+
 // A member nothing is known of: its number has not come (and it has not been heard), so its verdict is PENDING.
 static void build_forget(CoopSess *s, int id) {
     memset(&s->peer_build[id], 0, sizeof s->peer_build[id]);
@@ -695,22 +730,33 @@ static const CoopMemberInfo *member_of(const CoopSess *s, int id) {
 static void build_judge(CoopSess *s, int id, uint64_t now) {
     PeerBuild *b = &s->peer_build[id];
     const CoopMemberInfo *m = member_of(s, id);
+    mods_refresh(s);
     int verdict = COOP_COMPAT_PENDING;
     if (m && b->session == m->session) {   // (what is known is of the session the roster names now)
-        if (b->known) verdict = coop_build_judge(s->build_version, b->version);
-        else if (b->first_heard && now - b->first_heard >= BUILD_WAIT_MS) verdict = COOP_COMPAT_NONE;
+        if (b->known) {
+            verdict = coop_build_judge(s->build_version, b->version);
+            if (verdict == COOP_COMPAT_SAME) verdict = coop_mods_judge(&s->mods, &b->mods);   // (the same version: the mods: SAME, MODS, or PENDING until both digests are here)
+        } else if (b->first_heard && now - b->first_heard >= BUILD_WAIT_MS) verdict = COOP_COMPAT_NONE;
     }
-    if (verdict == b->compat) return;
+    // the words of a mods refusal change with the mods lists, not only with the verdict: said again when they do
+    const int mods_moved = verdict == COOP_COMPAT_MODS && b->compat == COOP_COMPAT_MODS && (b->said_whole != b->mods.whole || b->said_own != s->mods.whole);
+    if (verdict == b->compat && !mods_moved) return;
     const int was = b->compat;
     b->compat = (uint8_t)verdict;
     s->dirty = 1;
     const char *name = m ? m->name : "";
     CoopVersionWords w;
-    if (coop_version_words(verdict, name, b->label, &w)) {
+    if (verdict == COOP_COMPAT_MODS) {
+        b->said_whole = b->mods.whole, b->said_own = s->mods.whole;
+        coop_mods_words(&s->mods, &b->mods, name, &w);
+        say(s, "member %d (%s) has other mods than this game: the pair is refused, nothing crosses it. %s", id, name, w.full);
+    } else if (coop_version_words(verdict, name, b->label, &w)) {
         if (verdict == COOP_COMPAT_NONE) say(s, "member %d (%s) sends no co-op version, so it is a build from before the gate; this game's is %u (%s): the pair is refused, nothing crosses it. %s",
                                               id, name, s->build_version, s->build_label, w.full);
         else say(s, "member %d (%s) uses co-op version %u (%s), this game's is %u (%s): the pair is refused, nothing crosses it. %s",
                  id, name, b->version, b->label, s->build_version, s->build_label, w.full);
+    } else if (verdict == COOP_COMPAT_SAME && was == COOP_COMPAT_MODS) {
+        say(s, "member %d (%s) has the same mods as this game now: the pair is no longer refused", id, name);
     } else if (verdict == COOP_COMPAT_SAME && coop_compat_refused(was)) {
         say(s, "member %d (%s) uses co-op version %u (%s) now, as this game does: the pair is no longer refused", id, name, b->version, b->label);
     }
@@ -720,7 +766,8 @@ static void build_judge(CoopSess *s, int id, uint64_t now) {
 static void build_send(CoopSess *s) {
     CoopBuild b = {.version = s->build_version};
     copy_str(b.label, sizeof b.label, s->build_label);
-    uint8_t bytes[COOP_BUILD_LABEL_MAX + 4];
+    b.mods = s->mods;
+    uint8_t bytes[COOP_BUILD_BYTES];
     const size_t n = coop_build_pack(bytes, sizeof bytes, &b);
     if (n) send_sealed(s, COOP_DST_ALL, COOP_K_BUILD, bytes, n);
 }
@@ -729,6 +776,7 @@ static void build_send(CoopSess *s) {
 // is made good at once, not at the next two seconds), and the members judged again (the wait for one that sends none runs out in here).
 static void build_timers(CoopSess *s, uint64_t now) {
     if (s->gate_off) return;
+    mods_refresh(s);
     if (!s->build_at || now >= s->build_at) {
         static const uint32_t gaps[] = {300, 700, 1000};
         build_send(s);
@@ -747,9 +795,10 @@ static void build_receive(CoopSess *s, int from, const uint8_t *bytes, size_t n,
         return;
     }
     PeerBuild *p = &s->peer_build[from];
-    if (!p->known || p->version != b.version || strcmp(p->label, b.label)) s->dirty = 1;
+    if (!p->known || p->version != b.version || strcmp(p->label, b.label) || p->mods.known != b.mods.known || p->mods.whole != b.mods.whole) s->dirty = 1;
     p->known = 1, p->version = b.version;
     copy_str(p->label, sizeof p->label, b.label);
+    p->mods = b.mods;
     build_judge(s, from, now);
 }
 
@@ -2288,6 +2337,12 @@ static void view_rebuild(CoopSess *s) {
         v->member[i].compat = s->gate_off || v->member[i].id == s->self ? COOP_COMPAT_SAME : pb->compat;
         v->member[i].build_version = said ? pb->version : 0;
         copy_str(v->member[i].build, sizeof v->member[i].build, said ? pb->label : "");
+        v->member[i].mods_line1[0] = v->member[i].mods_line2[0] = 0;
+        CoopVersionWords mw;
+        if (v->member[i].compat == COOP_COMPAT_MODS && coop_mods_words(&s->mods, &pb->mods, v->member[i].name, &mw)) {   // (the words say who has which mods)
+            copy_str(v->member[i].mods_line1, sizeof v->member[i].mods_line1, mw.line1);
+            copy_str(v->member[i].mods_line2, sizeof v->member[i].mods_line2, mw.line2);
+        }
     }
     copy_str(v->status, sizeof v->status, s->status);
     const int noted = s->state == COOP_JOINED && s->note[0] && coop_now_ms() < s->note_until;
@@ -2296,7 +2351,7 @@ static void view_rebuild(CoopSess *s) {
     // (what the player must do about it is more than the news of the room, which the log has)
     for (int i = 0; in_room && !noted && i < v->n; i++) {
         CoopVersionWords w;
-        if (coop_version_words(v->member[i].compat, v->member[i].name, v->member[i].build, &w)) {
+        if (coop_peer_words(&v->member[i], &w)) {
             copy_str(v->status, sizeof v->status, w.line1);
             break;
         }

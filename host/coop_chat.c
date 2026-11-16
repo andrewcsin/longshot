@@ -41,6 +41,7 @@ static void history_clear(CoopChat *s) {
     memset(s->history, 0, sizeof s->history);
     memset(s->version_session, 0, sizeof s->version_session);
     memset(s->version_compat, 0, sizeof s->version_compat);
+    memset(s->version_words, 0, sizeof s->version_words);
     s->next = s->count = 0;
     if (!++s->generation) ++s->generation;
 }
@@ -146,13 +147,15 @@ void coop_chat_room(CoopChat *s, const CoopView *v, const CoopOffer *offer, uint
         const int id = peer->id;
         if (id < 1 || id > COOP_MAX_MEMBERS || id == v->self) continue;
         if (!coop_compat_refused(peer->compat)) {
-            s->version_session[id] = 0, s->version_compat[id] = 0;
+            s->version_session[id] = 0, s->version_compat[id] = 0, s->version_words[id] = 0;
             continue;
         }
-        if (s->version_session[id] == peer->session && s->version_compat[id] == peer->compat) continue;
-        s->version_session[id] = peer->session, s->version_compat[id] = peer->compat;
         CoopVersionWords words;
-        if (!coop_version_words(peer->compat, peer->name, peer->build, &words)) continue;
+        if (!coop_peer_words(peer, &words)) continue;
+        uint32_t text = 2166136261u;   /* (FNV-1a of the first line: the words that were said) */
+        for (const char *q = words.line1; *q; q++) text = (text ^ (uint8_t)*q) * 16777619u;
+        if (s->version_session[id] == peer->session && s->version_compat[id] == peer->compat && s->version_words[id] == text) continue;
+        s->version_session[id] = peer->session, s->version_compat[id] = peer->compat, s->version_words[id] = text;
         add_version_line(s, id, words.line1, now);
         add_version_line(s, id, words.line2, now);
     }

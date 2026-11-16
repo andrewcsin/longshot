@@ -13,6 +13,8 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "coop_path.h"
 #include "coop_proto.h"
@@ -42,7 +44,19 @@ typedef struct {
     uint8_t compat;
     uint16_t build_version;
     char build[COOP_BUILD_LABEL_MAX + 1];
+    // COOP_COMPAT_MODS (the same co-op version and other RomFS mods; docs/coop.md, "Mods"): the words for it, made from both games' digests (coop_peer_words)
+    char mods_line1[COOP_VERSION_LINE + 8], mods_line2[COOP_VERSION_LINE + 8];
 } CoopPeer;
+// The words a refused member is told, whichever the refusal is (the co-op version or the mods): 1 when the member is refused, else 0. All three places that
+// say it (the tab, the notice and the log) take it from here.
+static inline int coop_peer_words(const CoopPeer *p, CoopVersionWords *w) {
+    if (p->compat != COOP_COMPAT_MODS) return coop_version_words(p->compat, p->name, p->build, w);
+    memset(w, 0, sizeof *w);
+    snprintf(w->line1, sizeof w->line1, "%s", p->mods_line1[0] ? p->mods_line1 : "Mods are not the same as yours.");
+    snprintf(w->line2, sizeof w->line2, "%s", p->mods_line2[0] ? p->mods_line2 : "Both players need exactly the same mods, files included.");
+    snprintf(w->full, sizeof w->full, "%s %s", w->line1, w->line2);
+    return 1;
+}
 
 typedef struct {
     CoopState state;
@@ -168,6 +182,12 @@ void coop_download_members(const CoopView *view, uint32_t members);
 int coop_on_save_event(uint8_t kind, CoopEventFn fn, void *user);
 int coop_send_save_event(int member, uint8_t kind, const uint8_t transfer[16], uint64_t deadline_ms, const void *bytes, size_t n);
 void coop_cancel_save_events(const uint8_t transfer[16]);
+
+// The RomFS mods this game plays with, as every session says them to the others in BUILD (docs/coop.md, "Mods"): a game with no mods layer is a game with no
+// mods. host/hos_main.c marks the digest pending before co-op starts (coop_set_mods_pending: nothing crosses until it is known) and host/coop_mods.c sets it
+// when its thread has hashed the mods; both may be called from any thread. A session picks the change up at its next step and says BUILD again at once.
+void coop_set_mods_pending(void);
+void coop_set_mods(const CoopMods *mods);
 
 // "host", "host:port", "[v6]:port" or a bare IPv6 address into host (cap bytes) and port (default 24680). 0 when text is
 // empty or does not fit.

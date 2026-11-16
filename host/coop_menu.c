@@ -314,7 +314,7 @@ void hos_coop_menu_view(MkwVkCoopView *out) {
        the second is the save's own note when there is one: the status line holds who and which way the version differs) */
     for (int k = 0; k < v.n; k++) {
         CoopVersionWords words;
-        if (!coop_version_words(v.member[k].compat, v.member[k].name, v.member[k].build, &words)) continue;
+        if (!coop_peer_words(&v.member[k], &words)) continue;
         copy_text(out->status, sizeof out->status, words.line1);
         if (!out->save_note[0]) copy_text(out->save_note, sizeof out->save_note, words.line2);
         break;

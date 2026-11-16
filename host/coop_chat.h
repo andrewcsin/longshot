@@ -21,6 +21,7 @@ typedef struct {
     CoopChatPeer peer[COOP_MAX_MEMBERS + 1];
     uint64_t version_session[COOP_MAX_MEMBERS + 1];   /* the session and verdict (host/coop.c's co-op version gate) a refusal was last said for, */
     uint8_t version_compat[COOP_MAX_MEMBERS + 1];     /* by member id: said once, not at every roster */
+    uint32_t version_words[COOP_MAX_MEMBERS + 1];     /* and for the words themselves (a mods refusal says who has which mods, which can change while the verdict stays) */
     CoopChatLine history[COOP_CHAT_HISTORY];
 } CoopChat;
 void coop_chat_init(CoopChat *s);

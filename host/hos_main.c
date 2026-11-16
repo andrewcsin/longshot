@@ -2314,6 +2314,8 @@ static int game_main(int argc, char **argv) {
         const char *coop_invite_env_note(void);   /* host/coop_invite.c */
         const char *invite_note = coop_invite_env_note();   /* (HOS_COOP_INVITE: a whole invite code is this run's room and relay; the note holds no part of it) */
         if (invite_note) hos_log("coop: HOS_COOP_INVITE: %s", invite_note);
+        void coop_set_mods_pending(void);
+        coop_set_mods_pending();   /* (the RomFS mods are hashed after hos_mods_init, host/coop_mods.c: until then this game's mods are not known, and nothing crosses) */
         void coop_init(void);
         coop_init();   /* only after the native profile choice is settled */
     }
@@ -2424,6 +2426,8 @@ static int game_main(int argc, char **argv) {
     hos_mods_init(image);   /* mods.c: <exe folder>\mods (RomFS files) */
     void hos_cheats_init(void);
     hos_cheats_init();   /* (hookshot) cheats.c: the cheats of the mods that are on */
+    void hos_coop_mods_start(void);
+    hos_coop_mods_start();   /* coop_mods.c: what co-op says of these mods to the other players, hashed on a thread of its own */
 
     Ctx *c = hos_boot_main_thread(hos_main_stack_size);
     uint64_t sp = c->x[31];

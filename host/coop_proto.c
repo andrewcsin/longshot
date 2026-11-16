@@ -3,6 +3,7 @@
 #include "coop_proto.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../third_party/monocypher/monocypher.h"
@@ -658,6 +659,99 @@ static int build_label_char(uint8_t c) {
     return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '.' || c == '-' || c == '_' || c == '+';
 }
 
+// A name a screen may be given: printable ASCII (0x20 to 0x7E) and no double quote (words put a mod's name between two).
+static int mods_name_char(uint8_t c) { return c >= 0x20 && c < 0x7F && c != '"'; }
+
+// len bytes as a name a screen may be given, at most cap - 1 characters: a double quote is ', and a run of bytes that is not printable ASCII (a control
+// character, a letter of UTF-8 or of a code page) is one ?, so that a folder named in UTF-8 on one PC and in a code page on another has one name on both.
+static size_t mods_clean(char *out, size_t cap, const uint8_t *in, size_t len) {
+    size_t n = 0;
+    int run = 0;
+    for (size_t i = 0; i < len && n + 1 < cap; i++) {
+        if (in[i] == '"') out[n++] = '\'', run = 0;
+        else if (mods_name_char(in[i])) out[n++] = (char)in[i], run = 0;
+        else if (!run) out[n++] = '?', run = 1;
+    }
+    out[n] = 0;
+    return n;
+}
+
+size_t coop_mods_name(char *out, size_t cap, const char *name) {
+    if (!cap) return 0;
+    const char *last = name;
+    for (const char *q = name; *q; q++)
+        if ((*q == '/' || *q == '\\') && q[1]) last = q + 1;
+    size_t len = 0;
+    while (last[len] && last[len] != '/' && last[len] != '\\') len++;
+    size_t n = mods_clean(out, cap < COOP_MODS_NAME_MAX + 1 ? cap : COOP_MODS_NAME_MAX + 1, (const uint8_t *)last, len);
+    if (!n && cap > 1) out[n++] = '?', out[n] = 0;
+    return n;
+}
+
+void coop_mods_empty(CoopMods *out) { coop_mods_finish(out, NULL, 0); }
+
+static char lower_ascii(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
+// What a mod is by in the digest: its full name as the wire says it (mods_clean), in lower case, at most 255 characters. A folder's case, and the encoding
+// of a letter that is not ASCII, are not differences; the order of the mods is the order of these.
+static size_t mods_key(char out[256], const char *name) {
+    const size_t n = mods_clean(out, 256, (const uint8_t *)name, bounded_len(name, 1024));
+    for (size_t i = 0; i < n; i++) out[i] = lower_ascii(out[i]);
+    return n;
+}
+// By key; two mods with one key by their hashes, then by the bytes of their names, so that the order is the same on every PC.
+static int sum_cmp(const void *a, const void *b) {
+    const CoopModSum *x = (const CoopModSum *)a, *y = (const CoopModSum *)b;
+    char kx[256], ky[256];
+    mods_key(kx, x->name), mods_key(ky, y->name);
+    int c = strcmp(kx, ky);
+    if (!c) c = memcmp(x->hash, y->hash, sizeof x->hash);
+    return c ? c : strcmp(x->name, y->name);
+}
+
+void coop_mods_finish(CoopMods *out, CoopModSum *sums, size_t n) {
+    memset(out, 0, sizeof *out);
+    if (n > 1) qsort(sums, n, sizeof *sums, sum_cmp);
+    crypto_blake2b_ctx ctx;
+    crypto_blake2b_init(&ctx, 16);
+    crypto_blake2b_update(&ctx, (const uint8_t *)COOP_MODS_DOMAIN, strlen(COOP_MODS_DOMAIN));
+    for (size_t i = 0; i < n; i++) {
+        char key[256];
+        const size_t len = mods_key(key, sums[i].name);
+        const uint8_t l = (uint8_t)len;
+        crypto_blake2b_update(&ctx, &l, 1);
+        crypto_blake2b_update(&ctx, (const uint8_t *)key, len);
+        crypto_blake2b_update(&ctx, sums[i].hash, 16);
+    }
+    uint8_t h[16];
+    crypto_blake2b_final(&ctx, h);
+    out->known = 1;
+    out->whole = 0;
+    for (int i = 7; i >= 0; i--) out->whole = out->whole << 8 | h[i];
+    out->count = (uint8_t)(n > 255 ? 255 : n);
+    out->shown = (uint8_t)(n > COOP_MODS_MAX ? COOP_MODS_MAX : n);
+    for (unsigned i = 0; i < out->shown; i++) {
+        coop_mods_name(out->mod[i].name, sizeof out->mod[i].name, sums[i].name);
+        out->mod[i].hash = (uint32_t)sums[i].hash[0] | (uint32_t)sums[i].hash[1] << 8 | (uint32_t)sums[i].hash[2] << 16 | (uint32_t)sums[i].hash[3] << 24;
+    }
+}
+
+int coop_mods_judge(const CoopMods *mine, const CoopMods *theirs) {
+    if (!mine->known || !theirs->known) return COOP_COMPAT_PENDING;
+    return mine->whole == theirs->whole ? COOP_COMPAT_SAME : COOP_COMPAT_MODS;
+}
+
+// A digest that can be said as it is: no more listed than counted or than the limit, names that need no change.
+static int mods_sendable(const CoopMods *m) {
+    if (m->shown > m->count || m->shown > COOP_MODS_MAX) return 0;
+    for (unsigned i = 0; i < m->shown; i++) {
+        const size_t n = bounded_len(m->mod[i].name, COOP_MODS_NAME_MAX + 1);
+        if (!n || n > COOP_MODS_NAME_MAX) return 0;
+        for (size_t k = 0; k < n; k++)
+            if (!mods_name_char((uint8_t)m->mod[i].name[k])) return 0;
+    }
+    return 1;
+}
+
 size_t coop_build_pack(uint8_t *out, size_t cap, const CoopBuild *b) {
     const size_t n = bounded_len(b->label, COOP_BUILD_LABEL_MAX + 1);
     if (!b->version || n > COOP_BUILD_LABEL_MAX || cap < 4 + n) return 0;
@@ -667,7 +761,42 @@ size_t coop_build_pack(uint8_t *out, size_t cap, const CoopBuild *b) {
     put16(out + 1, b->version);
     out[3] = (uint8_t)n;
     memcpy(out + 4, b->label, n);
-    return 4 + n;
+    size_t at = 4 + n;
+    if (!b->mods.known) return at;
+    if (!mods_sendable(&b->mods)) return 0;
+    size_t need = 11;
+    for (unsigned i = 0; i < b->mods.shown; i++) need += 1 + bounded_len(b->mods.mod[i].name, COOP_MODS_NAME_MAX) + 4;
+    if (cap < at + need) return 0;
+    out[at++] = COOP_MODS_V1, out[at++] = b->mods.count, out[at++] = b->mods.shown;
+    put64(out + at, b->mods.whole), at += 8;
+    for (unsigned i = 0; i < b->mods.shown; i++) {
+        const size_t len = bounded_len(b->mods.mod[i].name, COOP_MODS_NAME_MAX);
+        out[at++] = (uint8_t)len;
+        memcpy(out + at, b->mods.mod[i].name, len), at += len;
+        put32(out + at, b->mods.mod[i].hash), at += 4;
+    }
+    return at;
+}
+
+// The digest after a BUILD's label, at p (n bytes left): 1 and *m when it is one, 0 when it is none, malformed or cut short.
+static int mods_parse(const uint8_t *p, size_t n, CoopMods *m) {
+    if (n < 11 || p[0] < COOP_MODS_V1) return 0;
+    const unsigned count = p[1], shown = p[2];
+    if (shown > count || shown > COOP_MODS_MAX) return 0;
+    CoopMods r;
+    memset(&r, 0, sizeof r);
+    r.known = 1, r.count = (uint8_t)count, r.shown = (uint8_t)shown, r.whole = get64(p + 3);
+    size_t at = 11;
+    for (unsigned i = 0; i < shown; i++) {
+        if (at >= n) return 0;
+        const size_t len = p[at++];
+        if (!len || len > COOP_MODS_NAME_MAX || at + len + 4 > n) return 0;
+        mods_clean(r.mod[i].name, sizeof r.mod[i].name, p + at, len);
+        at += len;
+        r.mod[i].hash = get32(p + at), at += 4;
+    }
+    *m = r;
+    return 1;
 }
 
 int coop_build_parse(const uint8_t *p, size_t n, CoopBuild *b) {
@@ -678,9 +807,11 @@ int coop_build_parse(const uint8_t *p, size_t n, CoopBuild *b) {
     if (!version) return 0;
     memset(b, 0, sizeof *b);
     b->version = (uint16_t)version;
+    int label_ok = 1;
     for (size_t i = 0; i < len; i++)
-        if (!build_label_char(p[4 + i])) return 1;   // the number stands; the text does not
-    memcpy(b->label, p + 4, len);
+        label_ok &= build_label_char(p[4 + i]);   // (the number stands; the text does not)
+    if (label_ok) memcpy(b->label, p + 4, len);
+    if (!mods_parse(p + 4 + len, n - 4 - len, &b->mods)) memset(&b->mods, 0, sizeof b->mods);
     return 1;
 }
 
@@ -708,5 +839,81 @@ int coop_version_words(int compat, const char *name, const char *label, CoopVers
                                                           "Both players need the same Longshot test build; update your game.");
     if (older) snprintf(out->full, sizeof out->full, "%s Both players need the same Longshot test build: ask %s to update to the newest one.", out->line1, who);
     else snprintf(out->full, sizeof out->full, "%s Both players need the same Longshot test build: update your game to the newest one.", out->line1);
+    return 1;
+}
+
+// ---- the words for two games with other mods
+
+static int mods_same_name(const char *a, const char *b) {
+    for (;; a++, b++) {
+        const char x = *a >= 'A' && *a <= 'Z' ? (char)(*a - 'A' + 'a') : *a, y = *b >= 'A' && *b <= 'Z' ? (char)(*b - 'A' + 'a') : *b;
+        if (x != y) return 0;
+        if (!x) return 1;
+    }
+}
+// The index of the entry of m that has this name, -1 when none of those listed has.
+static int mods_find(const CoopMods *m, const char *name) {
+    for (unsigned i = 0; i < m->shown; i++)
+        if (mods_same_name(m->mod[i].name, name)) return (int)i;
+    return -1;
+}
+// A name at most `max` characters: cut with two dots after what fits.
+static void mods_clip(char *out, size_t cap, const char *name, size_t max) {
+    const size_t n = bounded_len(name, COOP_MODS_NAME_MAX);
+    if (n <= max || max < 3) {
+        memcpy(out, name, n < cap - 1 ? n : cap - 1), out[n < cap - 1 ? n : cap - 1] = 0;
+        return;
+    }
+    memcpy(out, name, max - 2), out[max - 2] = out[max - 1] = '.', out[max] = 0;
+}
+
+// The sentence by what the listed mods say: each side has one the other has not; the same mod with other files; they have what you have not; they lack
+// what you have; or nothing to point at (the lists agree and the digests do not: a mod beyond the listed ones, or a mod's order).
+int coop_mods_words(const CoopMods *mine, const CoopMods *theirs, const char *name, CoopVersionWords *out) {
+    if (coop_mods_judge(mine, theirs) != COOP_COMPAT_MODS) return 0;
+    char who[COOP_NAME_MAX + 1];
+    const size_t wn = name ? bounded_len(name, COOP_NAME_MAX) : 0;
+    if (wn) memcpy(who, name, wn);
+    who[wn] = 0;
+    unsigned only_theirs = 0, only_mine = 0, changed = 0;
+    int first_theirs = -1, first_mine = -1, first_changed = -1;
+    for (unsigned i = 0; i < theirs->shown; i++) {
+        const int j = mods_find(mine, theirs->mod[i].name);
+        if (j < 0) {
+            if (!only_theirs++) first_theirs = (int)i;
+        } else if (mine->mod[j].hash != theirs->mod[i].hash) {
+            if (!changed++) first_changed = (int)i;
+        }
+    }
+    for (unsigned i = 0; i < mine->shown; i++)
+        if (mods_find(theirs, mine->mod[i].name) < 0 && !only_mine++) first_mine = (int)i;
+    // a mod is missing from a game only when the game's whole list is here: a mod beyond the listed ones may be the one
+    if (mine->shown != mine->count) only_theirs = 0;
+    if (theirs->shown != theirs->count) only_mine = 0;
+    const char *t = first_theirs >= 0 ? theirs->mod[first_theirs].name : "", *m = first_mine >= 0 ? mine->mod[first_mine].name : "";
+    const char *c = first_changed >= 0 ? theirs->mod[first_changed].name : "";
+    char a[COOP_MODS_NAME_MAX + 1], b[COOP_MODS_NAME_MAX + 1], line[256];
+    for (size_t k = COOP_MODS_NAME_MAX;; k--) {
+        mods_clip(a, sizeof a, only_theirs ? t : only_mine ? m : c, k);
+        mods_clip(b, sizeof b, m, k);
+        if (only_theirs && only_mine) snprintf(line, sizeof line, "%s has \"%s\"; you have \"%s\".", who, a, b);
+        else if (only_theirs) {
+            if (only_theirs == 1) snprintf(line, sizeof line, "%s has \"%s\", which you do not have.", who, a);
+            else snprintf(line, sizeof line, "%s has %u mods you do not have, such as \"%s\".", who, only_theirs, a);
+        } else if (only_mine) {
+            if (only_mine == 1) snprintf(line, sizeof line, "%s does not have your mod \"%s\".", who, a);
+            else snprintf(line, sizeof line, "%s does not have %u of your mods, such as \"%s\".", who, only_mine, a);
+        } else if (changed) {
+            if (changed == 1) snprintf(line, sizeof line, "%s has other files in \"%s\".", who, a);
+            else snprintf(line, sizeof line, "%s has other files in %u mods, such as \"%s\".", who, changed, a);
+        } else {
+            snprintf(line, sizeof line, "%s's mods are not the same as yours.", who);
+        }
+        if (strlen(line) <= COOP_VERSION_LINE || k <= 3) break;
+    }
+    const size_t ln = bounded_len(line, sizeof out->line1 - 1);   // (at most COOP_VERSION_LINE: the loop above cuts the names until it is)
+    memcpy(out->line1, line, ln), out->line1[ln] = 0;
+    snprintf(out->line2, sizeof out->line2, "Both players need exactly the same mods, files included.");
+    snprintf(out->full, sizeof out->full, "%s %s", out->line1, out->line2);
     return 1;
 }

@@ -300,10 +300,14 @@ int coop_path_parse(const uint8_t *p, size_t n, CoopPathMsg *m);        // 1 whe
 // owned by the session (host/coop.c): no layer sends or takes it. The relay forwards it and cannot read it, and never needs to know it.
 // The bytes after the kind, little endian:
 //   u8 format (COOP_BUILD_V1), u16 the co-op version, u8 label length (<= COOP_BUILD_LABEL_MAX), the label: the name of the test build
-//   players know this game by ("r18"), letters, digits and . - _ + only: it is shown to the other player, and nothing else of it is.
-// A later build only appends fields after the label; a parser takes the fields it knows and ignores the rest, and any format byte from 1
-// up, so that a game of this build can always read what a newer one says about itself. A message with no number (0), a label longer than
-// the limit or cut short is refused; a label with another character keeps its number and loses its text.
+//   players know this game by ("r19"), letters, digits and . - _ + only: it is shown to the other player, and nothing else of it is.
+//   then, from version 2 on, the digest of the RomFS mods this game plays with (below): u8 format (COOP_MODS_V1), u8 count, u8 shown, u64 whole,
+//   and for each of the first `shown` mods u8 name length, the name, u32 hash. A BUILD that ends after the label says nothing of mods: a game that is
+//   still hashing its mods sends it that way, and a game before version 2 never sent more.
+// A later build only appends fields after the label (and after the mods block); a parser takes the fields it knows and ignores the rest, and any
+// format byte from 1 up, so that a game of this build can always read what a newer one says about itself. A message with no number (0), a label
+// longer than the limit or cut short is refused; a label with another character keeps its number and loses its text; a mods block that is cut
+// short or does not hold what it says is none (the number and the label stand).
 // A game sends it to every member when it joins or a member joins and again every two seconds; the receiver judges the number against its
 // own (coop_build_judge), and until a member's number has matched its own nothing crosses between the two games but BUILD (and BYE).
 // Every build before the gate sends none: what a game that has been heard and sends no number is, is COOP_COMPAT_NONE (an older build), after a
@@ -311,30 +315,72 @@ int coop_path_parse(const uint8_t *p, size_t n, CoopPathMsg *m);        // 1 whe
 // (a relay and a client talk only when it is equal), this is what two players' games speak between them.
 // COOP_VERSION goes up by one whenever a message of any layer or the way a layer reads one changes, in the commit that changes it, with
 // a row in docs/coop.md's table and a new COOP_BUILD_LABEL: tests/test_coop_version.py checks the table ends with the pair below.
-enum { COOP_VERSION = 1, COOP_BUILD_V1 = 1, COOP_BUILD_LABEL_MAX = 15, COOP_VERSION_LINE = 72 };
-#define COOP_BUILD_LABEL "r18"
+enum { COOP_VERSION = 2, COOP_BUILD_V1 = 1, COOP_BUILD_LABEL_MAX = 15, COOP_VERSION_LINE = 72 };
+#define COOP_BUILD_LABEL "r19"
 #define COOP_BUILD_LAST_UNVERSIONED "r17"   // the newest build that sends no number: how an older one is named in words
 // What two numbers say of a pair of games, as the receiver sees it. SAME is 0: a view that nobody judged (a test's, a layer's own) refuses nobody.
 // PENDING: the other game's number has not come, and the wait for it is not over; NONE: it sends no number (an older build than the gate).
-enum { COOP_COMPAT_SAME, COOP_COMPAT_PENDING, COOP_COMPAT_OLDER, COOP_COMPAT_NEWER, COOP_COMPAT_NONE };
+// MODS: the co-op version is the same and the two games play with other RomFS mods (below).
+enum { COOP_COMPAT_SAME, COOP_COMPAT_PENDING, COOP_COMPAT_OLDER, COOP_COMPAT_NEWER, COOP_COMPAT_NONE, COOP_COMPAT_MODS };
+
+// ---- the mods digest (docs/coop.md, "Mods"): what a game says, in BUILD, of the RomFS mods it plays with, so that two players with other mods
+// are told so, in words, and who has which. It holds names and hashes of the mods and nothing of their files: a name is the folder's name (letters,
+// digits and what a screen may be given; the others are changed to ?), a hash covers a mod's files (their paths, sizes and bytes) and no path of this PC.
+// `whole` is the 64 bits of BLAKE2b-128 over COOP_MODS_DOMAIN and, for each mod by its full name in lower case, the name and the mod's 128-bit hash:
+// two games play with the same mods when it is the same, whatever the digests' lists say; the first COOP_MODS_MAX mods (by name) are listed with a
+// 32-bit hash each for the words (`count` is how many mods there are, at most 255, `shown` how many are listed).
+enum { COOP_MODS_V1 = 1, COOP_MODS_MAX = 12, COOP_MODS_NAME_MAX = 23, COOP_MODS_BLOCK_MAX = 11 + COOP_MODS_MAX * (1 + COOP_MODS_NAME_MAX + 4),
+       COOP_BUILD_BYTES = 4 + COOP_BUILD_LABEL_MAX + COOP_MODS_BLOCK_MAX };
+#define COOP_MODS_DOMAIN "longshot co-op mods 1"
+typedef struct {
+    char name[COOP_MODS_NAME_MAX + 1];
+    uint32_t hash;
+} CoopModEntry;
+typedef struct {
+    uint8_t known;     // 0: this game has not said (it is still hashing, or the message holds none)
+    uint8_t count, shown;
+    uint64_t whole;
+    CoopModEntry mod[COOP_MODS_MAX];
+} CoopMods;
+// One mod as the producer (host/coop_mods.c) has it: its full name as the loader has it (folders below the mods folder joined with '/') and its hash.
+typedef struct {
+    char name[256];
+    uint8_t hash[16];
+} CoopModSum;
+// The digest of n mods (sorted here by name, in place); n 0 is the digest of a game with no mods.
+void coop_mods_finish(CoopMods *out, CoopModSum *sums, size_t n);
+void coop_mods_empty(CoopMods *out);
+// A mod's name as the wire says it: the last folder of its name, at most COOP_MODS_NAME_MAX characters, a control character or a byte above 0x7E as ?, a
+// double quote as '. The length (at least 1: "?" for an empty name).
+size_t coop_mods_name(char *out, size_t cap, const char *name);
+// SAME when both digests are known and equal, MODS when they differ, PENDING when either is not known.
+int coop_mods_judge(const CoopMods *mine, const CoopMods *theirs);
 typedef struct {
     uint16_t version;
     char label[COOP_BUILD_LABEL_MAX + 1];
+    CoopMods mods;
 } CoopBuild;
-// 0 when the message is not sendable (no number, a label longer than the limit or with a character the receiver would drop) or does not fit cap.
+// 0 when the message is not sendable (no number, a label longer than the limit or with a character the receiver would drop, a digest that lists more mods than
+// it counts or than the limit or names one the receiver would change) or does not fit cap. A digest that is not known is left out.
 size_t coop_build_pack(uint8_t *out, size_t cap, const CoopBuild *b);
-// 1 when p is a BUILD (see above): *b has the number and the label ("" when it holds anything else than the allowed characters).
+// 1 when p is a BUILD (see above): *b has the number and the label ("" when it holds anything else than the allowed characters) and the digest (known 0 when
+// there is none or it is malformed; a name is changed as coop_mods_name does).
 int coop_build_parse(const uint8_t *p, size_t n, CoopBuild *b);
 // SAME, OLDER (theirs is lower than mine) or NEWER; NONE when theirs is 0.
 int coop_build_judge(unsigned mine, unsigned theirs);
 // 1 for the verdicts that refuse a pair (OLDER, NEWER, NONE): what a notice and the words are for. Until the verdict is SAME the layers above the
 // session are given nothing of the member and send it nothing (PENDING included).
-static inline int coop_compat_refused(int compat) { return compat == COOP_COMPAT_OLDER || compat == COOP_COMPAT_NEWER || compat == COOP_COMPAT_NONE; }
+static inline int coop_compat_refused(int compat) { return compat == COOP_COMPAT_OLDER || compat == COOP_COMPAT_NEWER || compat == COOP_COMPAT_NONE || compat == COOP_COMPAT_MODS; }
 // The words for a refused pair, as one player reads them: line1 and line2 are what the Co-op tab shows (each at most COOP_VERSION_LINE characters
 // for any name a game can have and any label), full is both sentences, for the log. name: the other player's (COOP_NAME_MAX bytes at most
 // are taken); label: its build's (NULL or "" for none; ignored for COOP_COMPAT_NONE, which is COOP_BUILD_LAST_UNVERSIONED and "or earlier").
-// 1, or 0 for a verdict that refuses nothing.
+// 1, or 0 for a verdict that refuses nothing or is not about the version (COOP_COMPAT_MODS: coop_mods_words).
 typedef struct {
     char line1[COOP_VERSION_LINE + 8], line2[COOP_VERSION_LINE + 8], full[224];
 } CoopVersionWords;
 int coop_version_words(int compat, const char *name, const char *label, CoopVersionWords *out);
+// The words for two games that play with other mods, as the player of `mine` reads them: line1 says what the other player (name) has that this one has not or
+// has otherwise ("Bob has "Clawshot-seed-17"; you have "Clawshot-seed-16"."), line2 what to do ("Both players need exactly the same mods, files included."),
+// each at most COOP_VERSION_LINE characters for any names (a mod's name is cut to fit, with two dots). 1 when both digests are known and differ, else 0.
+// A mod is named as missing only when the digest of the game it is missing from lists all its mods.
+int coop_mods_words(const CoopMods *mine, const CoopMods *theirs, const char *name, CoopVersionWords *out);

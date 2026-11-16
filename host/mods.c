@@ -1205,3 +1205,18 @@ void hos_mods_cheat_set(const char *key, int on) {
     cheat_switches[i].on = on;
     write_state();
 }
+
+/* coop_mods.c: the mods the loader indexed, by number in its order (0, 1, ...): those that were on at the start (the Mods tab's
+   switches and order apply at the next start: a mod switched off there is still served, and one switched on is not, until then), in
+   the list's order. The name (the folders below the mods folder, joined with '/') and the host path of its romfs folder (a mod with
+   only an exefs folder has a romfs path that is not there). 0 past the last. */
+int hos_mods_list(int index, char *name, size_t name_cap, char *romfs_dir, size_t dir_cap) {
+    if (index < 0) return 0;
+    for (int i = 0, n = 0; i < nmods; i++) {
+        if (!mods[i].start_enabled || n++ != index) continue;
+        snprintf(name, name_cap, "%s", mods[i].name);
+        snprintf(romfs_dir, dir_cap, "%s\\romfs", mods[i].path);
+        return 1;
+    }
+    return 0;
+}

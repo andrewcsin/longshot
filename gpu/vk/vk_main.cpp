@@ -1291,6 +1291,11 @@ void prepare_watchdog() {
                 cpu_then = cpu, cpu_then_ms = now;
                 prepare_cpu_busy.store(cpu_busy, std::memory_order_relaxed);
             }
+            // (whether a compile is under way, read before the progress below: a compile that ends moves the progress's time and
+            // then leaves the list (vk_draw.cpp ComputeTurn), so one that ended between the two reads is in the time read here.
+            // Read the other way round, a compile that ended between them left an old time and no compile under way, and a
+            // healthy run was stopped at the short limit)
+            const bool under_way = prepare_compiling();
             PrepareSeen at;
             {
                 std::lock_guard lk(prepare_seen_mu);
@@ -1301,7 +1306,7 @@ void prepare_watchdog() {
             const int faults = driver_faults();
             const bool left = prepare_left_workers();
             const bool risky = faults > 0 || left;   // (the driver may be stuck: the save too can wait for ever)
-            const bool compiling = at.part < 3 && cpu_busy && prepare_compiling();   // (a compile at work; one with no CPU is stuck)
+            const bool compiling = at.part < 3 && cpu_busy && under_way;   // (a compile at work; one with no CPU is stuck)
             const int64_t part_stall_s = !compiling ? stall_s : prepare_long_compiles() ? long_compile_stall_s : compile_stall_s;
             // (what it waits on: after a fault in the driver, most likely the driver; else the driver or the disk, a slow one
             // reading the caches)

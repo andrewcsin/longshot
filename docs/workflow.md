@@ -12,13 +12,15 @@ follow.
 
 | Source | What lands there |
 |---|---|
-| GitHub issues (game problem, build problem, idea) | the record: version, hardware, place in the game, `longshot_log.txt` |
+| [Longshot's issues](https://git.magicbean.dev/MagicBeanDev/Longshot/issues) (game problem, install or build problem, save problem, idea) | the record: version, hardware, place in the game, `longshot_log.txt` |
+| Hookshot's issues ([archived mirror](https://git.magicbean.dev/MagicBeanDev/Hookshot/issues), same numbers as GitHub's, which is gone) | older reports from before the move; link them by full URL, never a bare `#N` (that is a Longshot number here) |
 | Tracking issues (`[Tracking] ...`) | one per family of reports (AMD rendering, no mesh shaders, Linux, VRAM, missing walls, FPS, ...) |
 | Discord #bug-reporting (forum) | first reports, often without a log; turn the reproducible ones into issues |
 | Discord #dev-work | claims, progress, review requests |
 | Matrix `#agent-updates:magicbean.dev` | the same, posted by agents (Tooling's `team_chat.py`, sign-in with Discord); copied to Discord #dev-agents |
 | Discord #dev-stuff | security scan results (Syntak): handled before anything else |
-| CI | a red check on `main` is everyone's first problem |
+| The Test Farm ([Beanstalk](https://beanstalk.magicbean.dev)) | its comment and `beanstalk/...` checks on a pull request: a failed target is the PR's problem to answer |
+| CI (Forgejo's `CI` workflow, CircleCI's `ci/circleci: gate`; [ci.md](ci.md)) | a red check on `main` is everyone's first problem |
 
 ## 2. Priority: what to work on first
 

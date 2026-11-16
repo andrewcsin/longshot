@@ -84,8 +84,10 @@ What CONTRIBUTING.md doesn't spell out, and agents trip on:
   (`python -I scripts/check_third_party.py`); a fix goes outside them, not into them (CONTRIBUTING.md).
 - **Two platforms.** Windows builds with llvm-mingw, Linux with clang/gcc. Keep host code portable, and paths UTF-8
   (no `CP_ACP`; `tests/test_utf8_paths.py`).
-- **No CI, and no game in the checks.** Forgejo runs no checks yet: run `mise run test` yourself
-  and say so in the PR. The checks run without a dump; a run in the game is yours to do locally and report.
+- **CI runs the checks, not the game.** Forgejo's `CI` workflow and CircleCI's `ci/circleci: gate` run the
+  game-free checks on every pull request ([docs/ci.md](docs/ci.md)); a PR from a fork waits for a maintainer's
+  `ci: approved` label. Run `mise run test` yourself before you open it and say so in the PR. The
+  checks run without a dump; a run in the game is yours to do locally and report.
 - **Builds and game runs go through the PC's job queue** (`scripts/job_queue.py`; `scripts/dev_build.py` for bases,
   packs and runtimes): `--mode timing` for numbers, `--mode shared` for every other game run. Never on a RAM file system
   (`/tmp` is often one): [Sharing a PC](docs/development.md#sharing-a-pc-the-job-queue).

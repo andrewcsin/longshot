@@ -3,7 +3,10 @@
 The prioritized list of open work, scored as [docs/workflow.md](workflow.md) describes: **score = severity weight x
 reach x confidence** (S0 8, S1 5, S2 3, S3 1; reach 0-1 from `scripts/hardware_report.py` and the Steam survey;
 confidence 1.0 reproduced with a log, 0.7 two or more reporters with logs, 0.4 one report or no log). Work from the
-top of **Open**. A GitHub issue stays the full record; this list is the order.
+top of **Open**. The issue stays the full record; this list is the order. Rows from before the move name Hookshot's
+issues and pull requests by bare `#N`: those numbers are Hookshot's, not Longshot's, and Hookshot's GitHub repository is
+gone. A row you touch links them by full URL to the archived mirror, which keeps the same numbers
+(`https://git.magicbean.dev/MagicBeanDev/Hookshot/issues/993`).
 
 How to use it:
 

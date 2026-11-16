@@ -149,7 +149,7 @@ struct State {
     bool told_full = false, told_texture = false, told_table = false;
     uint64_t st_mesh = 0;   // (mesh draws' bits made since the last line)
     // the census (RX_VK_RT_ALPHA_CENSUS=1): instances placed by class and what they got, and what was baked, since the last line
-    bool census = false;
+    std::atomic<bool> census{false};   // (read without the lock by tally)
     uint64_t cls[kClasses][static_cast<size_t>(Why::kCount)]{};
     uint64_t st_micro = 0, st_mesh_tris = 0, st_mesh_micro = 0, st_fine = 0, st_tris_census = 0, st_census_frames = 0;
     uint64_t st_mesh_asked = 0, st_mesh_baked = 0, st_mesh_reused = 0;   // (captures asked for bits, and what the GPU decided: baked or the bits stood)
@@ -512,6 +512,7 @@ Region mesh_bake(VkCommandBuffer cmd, uint64_t key, const MeshBake& b, uint64_t 
 
 void tally(uint8_t mask, const Region& r, Why why) {
     State& S = st();
+    if (!S.census.load(std::memory_order_relaxed)) return;   // (no lock a placed instance while the census is off)
     std::lock_guard lk(S.mu);
     if (S.census) S.cls[rt_hit::class_of(mask)][static_cast<size_t>(r ? Why::kBits : why)]++;
 }

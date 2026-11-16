@@ -94,6 +94,7 @@ def main():
     need(place and "if (!S.ready || (instance >= S.table_capacity && !grow_table(S, instance + 1))) return false;\n    rt_hit::set_record(" in place.group(1),
          "place() keeps a record the instances' table cannot hold")
     need("instances = std::min(instances, S.table_capacity);" in hit, "flush writes records past the instances' table")
+    need("if (!S.census.load(std::memory_order_relaxed)) return;" in hit, "tally locks with the census off")
     # the levels, the census and the skinned cut-outs are behind the same switch and off or as before where they are not asked for
     need('env_int("RX_VK_RT_ALPHA_MESH_LEVEL", 5,' in hit, "RX_VK_RT_ALPHA_MESH_LEVEL's default is not 5")
     need('env_int("RX_VK_RT_ALPHA_CENSUS", 0, 0, 1)' in hit, "RX_VK_RT_ALPHA_CENSUS is not off by default")

@@ -6472,6 +6472,13 @@ struct OccGuard {
         occ_not_begun[why].fetch_add(1, std::memory_order_relaxed);
         pool = VK_NULL_HANDLE;
     }
+    /// the draw command is recorded and more follows that is not the game's (rt_xfb_capture, which ends the pass): its query
+    /// ends here, inside the pass it began in, and counts the game's draw alone
+    void end() {
+        if (!begun) return;
+        vkCmdEndQuery(cmd, pool, q);
+        begun = false, pool = VK_NULL_HANDLE;
+    }
     ~OccGuard() {
         if (begun) vkCmdEndQuery(cmd, pool, q);
         else drop(kOccReturned);
@@ -8076,7 +8083,13 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         FINE_SCOPE(FT_DRAWCALL);
         occ.issue();
         vkCmdDrawIndexed(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), 0, d.base_vertex, (uint32_t)d.base_instance);
-        if (rt::on() && rt::scene_xfb_wanted(p)) rt_xfb_capture(cmd, p, s, at, topo, d);
+        if (rt::on() && rt::scene_xfb_wanted(p)) {
+            // (the capture ends the pass: a query begun in it for the game's draw ends first, never across vkCmdEndRendering.
+            // RX_VK_DRAW_STATS's own query would straddle it the same way: no capture while it runs)
+            occ.end();
+            if (stats_query.cmd) rt::scene_xfb_drop();
+            else rt_xfb_capture(cmd, p, s, at, topo, d);
+        }
     } else {
         FINE_SCOPE(FT_DRAWCALL);
         occ.issue();

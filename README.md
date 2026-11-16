@@ -137,7 +137,7 @@ there is nothing else to install.
    rights, with a Start menu shortcut) or **Run portable**. To skip the question, take
    [the portable zip](https://longshot.magicbean.dev/download/launcher/windows-portable), unzip it and run
    `LongshotLauncher.exe`.
-2. Press **Build the game** and choose the **Stable** channel.
+2. Press **Build the game** and choose the **Release candidate** channel. There is no Stable release yet, so Stable shows "Not found" and you cannot continue.
 3. Pick your game. The launcher finds `.nup` files in your Downloads, Desktop and Documents folders; if yours isn't
    listed, point it at the file, or at the `romfs` and `exefs` folders. It checks the version while the builder downloads.
 4. Choose where the game goes (`Games\Longshot` in your user folder by default), its language and the options.
@@ -234,12 +234,12 @@ The launcher builds from one of three channels:
 
 | Channel | What it is | The launcher |
 |---|---|---|
-| **Stable** | The released version. Choose this to play. | [Windows](https://longshot.magicbean.dev/download/launcher/stable/windows) · [portable](https://longshot.magicbean.dev/download/launcher/stable/windows-portable) · [Linux](https://longshot.magicbean.dev/download/launcher/stable/linux) |
-| **Release candidate** | The next version, before it is released. | [Windows](https://longshot.magicbean.dev/download/launcher/rc/windows) · [portable](https://longshot.magicbean.dev/download/launcher/rc/windows-portable) · [Linux](https://longshot.magicbean.dev/download/launcher/rc/linux) |
+| **Stable** | The released version, once v3.0.0 is out. None is published yet, so the launcher shows "Not found". | [Windows](https://longshot.magicbean.dev/download/launcher/stable/windows) · [portable](https://longshot.magicbean.dev/download/launcher/stable/windows-portable) · [Linux](https://longshot.magicbean.dev/download/launcher/stable/linux) |
+| **Release candidate** | The version to play until v3.0.0 is released. Choose this. | [Windows](https://longshot.magicbean.dev/download/launcher/rc/windows) · [portable](https://longshot.magicbean.dev/download/launcher/rc/windows-portable) · [Linux](https://longshot.magicbean.dev/download/launcher/rc/linux) |
 | **Nightly** | Built from `main` after every change; the newest five stay on the releases page. Untested: it may break your saves or settings, so copy them first. | [Windows](https://longshot.magicbean.dev/download/launcher/nightly/windows) · [portable](https://longshot.magicbean.dev/download/launcher/nightly/windows-portable) · [Linux](https://longshot.magicbean.dev/download/launcher/nightly/linux) |
 
-A nightly launcher builds Longshot's nightlies by default; any launcher can build from any channel. To go back, build a
-version from the **Stable** channel.
+A nightly launcher builds Longshot's nightlies by default; any launcher can build from any channel. Until a Stable release
+exists, choose **Release candidate**. To leave a nightly, build a release candidate.
 
 ### Another way: RecompLauncher
 

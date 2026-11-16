@@ -35,11 +35,11 @@ The launcher builds from one of three channels:
 
 | Channel | What it is |
 |---|---|
-| **Stable** | The released version. Choose this to play. |
-| **Release candidate** | The next version, before it's released. |
+| **Stable** | The released version, once v3.0.0 is out. None is published yet. |
+| **Release candidate** | The version to play until v3.0.0 is released. Choose this. |
 | **Nightly** | Built after every change. Untested: it may break your saves or settings, so back them up first. |
 
-To go back to a released version, build one from the **Stable** channel. When you report a problem, say the exact
+Until a Stable release exists, choose **Release candidate**. To leave a nightly, build a release candidate. When you report a problem, say the exact
 version: it's on the launcher's home page, and on the first line of `longshot_log.txt`. [The versioning
 guide](versioning.md) explains the numbers.
 

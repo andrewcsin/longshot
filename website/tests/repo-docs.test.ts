@@ -32,7 +32,7 @@ test('the launcher download buttons get a channel picker, hidden until a script 
   for (const c of launcherChannels) assert(formatted.includes(`value="${c.value}"`), `Missing channel: ${c.name}`);
   assert.equal((formatted.match(/ checked>/g) || []).length, 0);
   assert(formatted.includes('The recommended channel is chosen when you download.'));
-  assert(formatted.includes('value="stable" data-note="For playing."> Stable <small></small>'));
+  assert(formatted.includes('value="stable" data-note="No release yet."> Stable <small></small>'));
   // (no blank line inside, so Markdown keeps it one HTML block)
   assert(!/data-launcher-channel[\s\S]*\n\n[\s\S]*class="download-buttons"/.test(formatted));
   assert(!formatInstallHub('## Elsewhere\n- [Other](/download/other)\n').includes('launcher-channel'));

@@ -28,7 +28,8 @@ For the full setup instructions, follow [the Windows steps](../README.md#on-wind
 
 ## 3. Build and play
 
-Press **Build** on the launcher’s welcome screen.
+Press **Build** on the launcher’s welcome screen. On the channel step, choose **Release candidate**. There is no Stable
+release yet, so Stable shows "Not found" and you cannot continue.
 
 <a href="images/guide/launcher-home.png">
 

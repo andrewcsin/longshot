@@ -38,8 +38,8 @@ function downloadButtons(body) {
 // (lib/launcher-channel.ts). Hidden until then, so without scripts the buttons keep the best channel there is.
 // No channel starts selected: the best-channel download route stays current even if metadata fails.
 export const launcherChannels = [
-  { value: 'stable', name: 'Stable', note: 'For playing.' },
-  { value: 'rc', name: 'Release candidate', note: 'The next version, to try before it is stable.' },
+  { value: 'stable', name: 'Stable', note: 'No release yet.' },
+  { value: 'rc', name: 'Release candidate', note: 'Choose this until v3.0.0 is released.' },
   { value: 'nightly', name: 'Nightly', note: 'Every change, untested: it may break your saves or settings, so copy them first.' },
 ];
 

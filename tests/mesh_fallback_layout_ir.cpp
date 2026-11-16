@@ -5,7 +5,8 @@
 // thread, so a device that runs the modules gets records to compare. tests/test_mesh_fallback_layout.py runs it.
 //
 //   mesh_fallback_layout_ir <folder>: writes <shape>-<layout>-mesh.spv and -vertex.spv for every shape and layout, and
-//   <shape>-default-*.spv, the layout left unset, and prints a line a module: its words and its stores
+//   <shape>-default-*.spv, RuntimeInfo's layout left unset (aos; the switch's own default, soa, is mesh_mode.h's), and
+//   prints a line a module: its words and its stores
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>

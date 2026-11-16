@@ -4,7 +4,8 @@ real SPIR-V back end, without game files or a GPU.
 tests/mesh_fallback_layout_ir.cpp emits each layout's mesh stage (a program that writes its stage buffer as a game's does) and
 generated vertex stage for the shapes the fallback's programs take. Every module passes spirv-val (SPIR-V 1.6; the vertex stages
 Vulkan 1.3 too: the mesh stages' workgroup arrays carry an ArrayStride that Vulkan 1.3's rules refuse, as every mesh fallback
-program on main does). The switch unset translates byte for byte as aos, the way main always did; soa changes every program.
+program on main does). RuntimeInfo's layout left unset (0) translates byte for byte as aos, the way main did before soa;
+soa changes every program. The switch unset is soa (mesh_rule::fb_layout, which the model checks).
 
 tests/mesh_fallback_layout_model.cpp models what each layout's workgroups write and what its draw reads, for random meshlets
 and past the area: every layout draws the meshlets' own primitives, in order, with the same corners first.
@@ -122,7 +123,7 @@ def main():
             for stage in ("mesh", "vertex"):
                 m = lambda layout: "%s-%s-%s.spv" % (shape, layout, stage)
                 if not same(m("default"), m("aos")):
-                    fails.append("%s: the switch unset is not aos's translation" % m("default"))
+                    fails.append("%s: RuntimeInfo's layout unset is not aos's translation" % m("default"))
                 if same(m("aos"), m("soa")):
                     fails.append("%s: soa translates as aos" % m("soa"))
         r = subprocess.run([str(model)], capture_output=True, text=True)

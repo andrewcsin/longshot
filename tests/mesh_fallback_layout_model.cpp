@@ -224,14 +224,15 @@ void RunCase(const char* name, const Program& p, const std::vector<Meshlet>& ms)
 int main(int argc, char** argv) {
     std::mt19937 rng{argc > 1 ? static_cast<u32>(std::atoi(argv[1])) : 640U};
     int cases = 0;
-    // (the switch: unset, empty or aos the records as they always were; soa; any case; anything else aos, and says so)
-    Check(mesh_rule::fb_layout(nullptr).mode == 0 && mesh_rule::fb_layout("").mode == 0, "RX_VK_MESH_FB_LAYOUT unset is not aos");
+    // (the switch: aos the records as they were before soa; unset, empty or soa line after line, the default; any case;
+    // anything else the default, and says so)
+    Check(mesh_rule::fb_layout(nullptr).mode == 1 && mesh_rule::fb_layout("").mode == 1, "RX_VK_MESH_FB_LAYOUT unset is not soa");
     Check(mesh_rule::fb_layout("aos").mode == 0 && mesh_rule::fb_layout("AoS").mode == 0, "aos");
     Check(mesh_rule::fb_layout("soa").mode == 1 && mesh_rule::fb_layout("SOA").mode == 1, "soa");
     for (const char* other : {"1", "2", "lines", "index", "soa ", "indexed"})
-        Check(mesh_rule::fb_layout(other).mode == 0 && std::string(mesh_rule::fb_layout(other).why).find("RX_VK_MESH_FB_LAYOUT") !=
+        Check(mesh_rule::fb_layout(other).mode == 1 && std::string(mesh_rule::fb_layout(other).why).find("RX_VK_MESH_FB_LAYOUT") !=
                                                             std::string::npos,
-              std::string("RX_VK_MESH_FB_LAYOUT=") + other + " is not aos, named");
+              std::string("RX_VK_MESH_FB_LAYOUT=") + other + " is not the default (soa), named");
     Check(MeshFallbackLayout::Aos == MeshFallbackLayout{0}, "aos is RuntimeInfo's 0");
     // (random programs and meshlets: triangles with and without per-primitive lines, lines, points; record widths 2 to 31)
     for (int i = 0; i < 60; i++) {

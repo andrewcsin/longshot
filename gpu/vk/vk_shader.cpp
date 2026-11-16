@@ -1223,8 +1223,8 @@ bool mesh_nocull_wanted(uint64_t code_key) {
 uint32_t mesh_fallback_layout() {
     static const uint32_t layout = [] {
         const mesh_rule::Choice c = mesh_rule::fb_layout(getenv("RX_VK_MESH_FB_LAYOUT"));
-        if (getenv("RX_VK_MESH_FB_LAYOUT"))
-            logf("vk: mesh fallback records: %s (%s)", c.mode == 1 ? "line after line (soa)" : "record after record (aos)", c.why);
+        // (once, on a GPU that translates a fallback program: which layout its records take, set or not)
+        logf("vk: mesh fallback records: %s (%s)", c.mode == 1 ? "line after line (soa)" : "record after record (aos)", c.why);
         return (uint32_t)c.mode;
     }();
     return layout;

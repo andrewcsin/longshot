@@ -10,7 +10,42 @@
 namespace mkwvk::rt::cost {
 
 /// RX_VK_RT_COST=1, read once
-bool on();
+bool on_read();
+inline bool on() {
+    static const bool v = on_read();
+    return v;
+}
+
+/// The ray tracing parts' hooks in the replay's draws and frames (vk_draw.cpp's draw(), scene_note_draw, vk_replay.cpp's present), each timed with the replay's clock while RX_VK_RT_COST=1:
+/// what they cost the replay thread a frame apart from the top level
+enum Hook : int {
+    kLights,        // (lights_note_draw: the game's lamp list)
+    kEmit,          // (emit::draw, the emission census)
+    kEmitters,      // (emitters::draw: a lantern's bulb a light of ours)
+    kSceneNote,     // (scene_note_draw: the draws' notes, the materials' lookups; of it the two above are apart)
+    kMaskNote,      // (mask_note_draw)
+    kGiNote,        // (gi_note_draw)
+    kMaskBefore,    // (mask_before_draw: the traced AO into the SSAO image)
+    kGuidesBefore,  // (guides_before_draw: the guide buffers' stores, the deferred lantern lights' pass)
+    kGiBefore,      // (gi_before_draw)
+    kReflBefore,    // (refl_before_draw)
+    kLampsBefore,   // (lamps_before_draw)
+    kBinds,         // (the four sets bound to a lit draw: gi, reflections, lamps, guides)
+    kAfter,         // (scene_after_draw, mask_after_draw, gi_after_draw: after the draw)
+    kXfb,           // (scene_xfb_wanted, asked of each draw)
+    kDispatch,      // (mask, gi and reflections after a compute dispatch)
+    kPresent,       // (scene_present, mask_present, gi_present: a frame's end)
+    kHookCount
+};
+void add(Hook h, int64_t ns);
+/// Runs f; with the switch on, times it into the hook
+template <class F>
+inline void timed(Hook h, F&& f) {
+    if (!on()) return void(f());
+    const int64_t t0 = prof_now();
+    f();
+    add(h, prof_now() - t0);
+}
 
 /// What a status period adds up (nanoseconds from prof_now(), counts, bytes)
 struct Acc {

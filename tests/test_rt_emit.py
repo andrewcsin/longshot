@@ -43,7 +43,7 @@ def main():
     # 3. the hooks in the scene: two lines, each behind emit::on(), and the include
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
     hooks = [line.strip() for line in scene.splitlines() if re.search(r"\bemit::(draw|program)\(", line)]
-    if len(hooks) != 2 or not all(re.match(r"if \((scene && )?emit::on\(\)\) emit::(draw|program)\(", h) for h in hooks):
+    if len(hooks) != 2 or not all(re.match(r"if \((scene && )?emit::on\(\)\) (cost::timed\(cost::kEmit, \[&\] \{ )?emit::(draw|program)\(", h) for h in hooks):
         raise SystemExit("vk_rt_scene.cpp: the emission census's hooks are not two lines behind emit::on(): %r" % hooks)
     if scene.count('#include "vk_rt_emit.h"') != 1:
         raise SystemExit("vk_rt_scene.cpp: vk_rt_emit.h is not included once")

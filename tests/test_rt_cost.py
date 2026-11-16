@@ -18,7 +18,8 @@ def need(ok, why):
 
 def main():
     cost = (VK / "vk_rt_cost.cpp").read_text(encoding="utf-8")
-    need('getenv("RX_VK_RT_COST")' in cost and "static const bool v" in cost, "RX_VK_RT_COST is read once")
+    header = (VK / "vk_rt_cost.h").read_text(encoding="utf-8")
+    need('getenv("RX_VK_RT_COST")' in cost and "static const bool v = on_read();" in header, "RX_VK_RT_COST is read once")
     need("atoi(e) != 0" in cost, "off unless set to a non-zero number")
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
     for want in ('#include "vk_rt_cost.h"', "cost::Span cost_total", "cost::Span cost_near", "cost::Span cost_place", "cost::Span cost_hooks",
@@ -27,6 +28,11 @@ def main():
     need("S.presents % 600 == 0) cost::report" in scene, "the report is every 600 presents")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     need("`RX_VK_RT_COST=<0\|1>`" in docs and "vk: rt scene cost" in docs, "docs/ray-tracing.md says the switch and the line")
+    draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
+    for hook in ("kLights", "kSceneNote", "kMaskNote", "kGiNote", "kMaskBefore", "kGuidesBefore", "kGiBefore", "kReflBefore", "kLampsBefore", "kBinds", "kAfter", "kXfb", "kDispatch"):
+        need("rt_cost::" + hook in draw, "vk_draw.cpp times " + hook)
+    need("rt_cost::kPresent" in (VK / "vk_replay.cpp").read_text(encoding="utf-8"), "vk_replay.cpp times the frame's end")
+    need("cost::kEmit" in scene and "cost::kEmitters" in scene, "scene_note_draw times the two lines it calls first")
     print("ok: test_rt_cost")
 
 

@@ -1,16 +1,35 @@
 // RX_VK_RT_COST (vk_rt_cost.h)
 #include "vk_rt_cost.h"
 
+#include <atomic>
+#include <algorithm>
 #include <cstdlib>
 
 namespace mkwvk::rt::cost {
 
-bool on() {
-    static const bool v = [] {
-        const char* e = getenv("RX_VK_RT_COST");
-        return e && *e && atoi(e) != 0;
-    }();
-    return v;
+bool on_read() {
+    const char* e = getenv("RX_VK_RT_COST");
+    return e && *e && atoi(e) != 0;
+}
+
+namespace {
+struct Hooks {
+    std::atomic<int64_t> ns[kHookCount];
+    std::atomic<uint64_t> calls[kHookCount];
+};
+Hooks& hooks() {
+    static Hooks& h = *new Hooks;
+    return h;
+}
+const char* const kHookNames[kHookCount] = {"the game's lamp list (lights_note_draw)", "the emission census (emit::draw)", "the emitter lights' look at a draw (emitters::draw)",
+                                            "scene_note_draw (the notes, the materials; the two above are inside it)", "mask_note_draw", "gi_note_draw", "mask_before_draw (the traced AO)",
+                                            "guides_before_draw", "gi_before_draw", "refl_before_draw", "lamps_before_draw", "the sets bound to a lit draw (gi, reflections, lamps, guides)",
+                                            "scene_after_draw, mask_after_draw, gi_after_draw", "scene_xfb_wanted", "mask, gi, refl after a dispatch", "scene_present, mask_present, gi_present"};
+}   // namespace
+
+void add(Hook h, int64_t ns) {
+    hooks().ns[h].fetch_add(ns, std::memory_order_relaxed);
+    hooks().calls[h].fetch_add(1, std::memory_order_relaxed);
 }
 
 void report(Acc& a) {
@@ -26,6 +45,18 @@ void report(Acc& a) {
              a.dist[c][2] / f, a.dist[c][3] / f, a.dist[c][4] / f, a.dist[c][5] / f);
     logf("vk: rt scene cost: kept instances a frame by frames since the camera drew them: static shadow map's %.1f, up to 60 %.1f, up to 600 %.1f, up to 3600 %.1f, older %.1f", a.age[0] / f,
          a.age[1] / f, a.age[2] / f, a.age[3] / f, a.age[4] / f);
+    // (the hooks of the replay's draws, apart from the top level: what ray tracing adds to the replay thread's `draw` and frame end, a frame's mean, largest first)
+    int order[kHookCount];
+    double total = 0;
+    int64_t ns[kHookCount];
+    for (int i = 0; i < kHookCount; i++) order[i] = i, ns[i] = hooks().ns[i].exchange(0), total += (double)ns[i] * ms;
+    std::sort(order, order + kHookCount, [&](int x, int y) { return ns[x] > ns[y]; });
+    logf("vk: rt scene cost: the ray tracing hooks outside the top level, %.3f ms a frame in all (scene_note_draw's two lines above it are inside it):", total);
+    for (int i = 0; i < kHookCount; i++) {
+        const uint64_t calls = hooks().calls[order[i]].exchange(0);
+        if (!calls) continue;
+        logf("vk: rt scene cost:   %-72s %.3f ms a frame, %.1f calls, %.2f us a call", kHookNames[order[i]], ns[order[i]] * ms, calls / f, (double)ns[order[i]] * 1e-3 / (double)calls);
+    }
     a = Acc{};
 }
 

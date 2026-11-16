@@ -44,6 +44,8 @@
 #include "upscaler_rows.h"    // (upscale_lod_bias: which upscalers draw the 3D smaller)
 #include "dlss_actor.h"
 #include "vk_rt.h"
+#include "vk_rt_cost.h"   // (ours, not #727's: RX_VK_RT_COST)
+namespace rt_cost = mkwvk::rt::cost;
 #include "vk_temporal.h"
 #include "vk_fsr3.h"          // (AMD FSR 3.1 in the gameplay upscale's place)
 #include "vk_fsr3_inputs.h"
@@ -7537,12 +7539,14 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         rt::DrawTargets at;
         ~RtGuard() {
             if (!cmd) return;
-            rt::scene_after_draw(cmd, *s, *p, *d, at);   // (the scene part's debug picture, RX_VK_RT_DEBUG=tlas)
-            rt::mask_after_draw(cmd, *s, *p, *d, at);
-            rt::gi_after_draw(cmd, *s, *p, *d, at);
+            rt_cost::timed(rt_cost::kAfter, [&] {   // (RX_VK_RT_COST: ours, not #727's)
+                rt::scene_after_draw(cmd, *s, *p, *d, at);   // (the scene part's debug picture, RX_VK_RT_DEBUG=tlas)
+                rt::mask_after_draw(cmd, *s, *p, *d, at);
+                rt::gi_after_draw(cmd, *s, *p, *d, at);
+            });
         }
     } rt_guard;
-    if (rt::lights_on()) rt::lights_note_draw(s, p, (uint32_t)at.n, at.n ? at.color_format[0] : VK_FORMAT_UNDEFINED, at.depth ? at.depth_format : VK_FORMAT_UNDEFINED);   // (vk_rt.h: the game's lamp list, RX_VK_RT_LIGHTS)
+    if (rt::lights_on()) rt_cost::timed(rt_cost::kLights, [&] { rt::lights_note_draw(s, p, (uint32_t)at.n, at.n ? at.color_format[0] : VK_FORMAT_UNDEFINED, at.depth ? at.depth_format : VK_FORMAT_UNDEFINED); });   // (vk_rt.h: the game's lamp list, RX_VK_RT_LIGHTS)
     if (rt::on()) {
         rt::DrawTargets& ra = rt_guard.at;
         for (int i = 0; i < 8; i++)
@@ -7550,10 +7554,10 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             ra.color_layer[i] = at.color_layer[i];
         ra.depth = at.depth, ra.depth_view = at.depth_view, ra.depth_format = at.depth_format;
         ra.depth_level = at.depth_level, ra.depth_layer = at.depth_layer, ra.n = at.n, ra.width = at.width, ra.height = at.height;
-        rt::scene_note_draw(s, p, d, ra);
-        rt::mask_note_draw(s, p, d, ra);
-        rt::gi_note_draw(s, p, d, ra);
-        rt::mask_before_draw(cmd, s, p, d, ra);   // (the traced AO into the game's SSAO image, before the combine samples it)
+        rt_cost::timed(rt_cost::kSceneNote, [&] { rt::scene_note_draw(s, p, d, ra); });   // (the four timed: RX_VK_RT_COST, ours, not #727's)
+        rt_cost::timed(rt_cost::kMaskNote, [&] { rt::mask_note_draw(s, p, d, ra); });
+        rt_cost::timed(rt_cost::kGiNote, [&] { rt::gi_note_draw(s, p, d, ra); });
+        rt_cost::timed(rt_cost::kMaskBefore, [&] { rt::mask_before_draw(cmd, s, p, d, ra); });   // (the traced AO into the game's SSAO image, before the combine samples it)
         rt_guard.cmd = cmd, rt_guard.s = &s, rt_guard.p = &p, rt_guard.d = &d;
     }
     // (after OoT's tree-shadow pass has drawn its mask: the mask evened out over frames, at this draw's end: mask_stabilize)
@@ -7654,7 +7658,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     static const bool barrier_every = env_on("RX_VK_BARRIER_EVERY_DRAW");   // (an experiment: a pass each)
     if (barrier_every) end_pass(cmd);
     reactive_scene_draw(cmd, p, s, at);
-    if (rt::on()) rt::guides_before_draw(cmd, p, rt_guard.at), rt::gi_before_draw(cmd, s, p, d, rt_guard.at), rt::refl_before_draw(cmd, s, p, d, rt_guard.at), rt::lamps_before_draw(cmd, p, rt_guard.at);   // (vk_rt.h: they may end the pass; ours, not #727's: the guide buffers' first, so the lantern lights' deferred pass at the fog's composite is in the lit colour GI keeps)
+    if (rt::on())   // (each timed: RX_VK_RT_COST, ours, not #727's)
+        rt_cost::timed(rt_cost::kGuidesBefore, [&] { rt::guides_before_draw(cmd, p, rt_guard.at); }), rt_cost::timed(rt_cost::kGiBefore, [&] { rt::gi_before_draw(cmd, s, p, d, rt_guard.at); }),
+            rt_cost::timed(rt_cost::kReflBefore, [&] { rt::refl_before_draw(cmd, s, p, d, rt_guard.at); }), rt_cost::timed(rt_cost::kLampsBefore, [&] { rt::lamps_before_draw(cmd, p, rt_guard.at); });   // (vk_rt.h: they may end the pass; ours, not #727's: the guide buffers' first, so the lantern lights' deferred pass at the fog's composite is in the lit colour GI keeps)
     uint16_t writes;
     {
         FINE_SCOPE(FT_HAZARD);
@@ -7773,10 +7779,13 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     } else {
         st_desc_reused++;
     }
-    if (p.rt_gi) rt::gi_bind_set(cmd, p, rt_guard.at);   // (vk_rt.h: its set 1, once its own set is bound)
-    if (p.rt_refl) rt::refl_bind_set(cmd, p, rt_guard.at);   // (and the traced reflection lookup's set)
-    if (p.rt_lamp) rt::lamps_bind_set(cmd, p, rt_guard.at);   // (and the lamp shadows')
-    if (p.rt_guide) rt::guides_bind_set(cmd, s, p, rt_guard.at);   // (ours, not #727's: and the guide buffers')
+    if (p.rt_gi || p.rt_refl || p.rt_lamp || p.rt_guide)   // (timed together: RX_VK_RT_COST, ours, not #727's)
+        rt_cost::timed(rt_cost::kBinds, [&] {
+            if (p.rt_gi) rt::gi_bind_set(cmd, p, rt_guard.at);   // (vk_rt.h: its set 1, once its own set is bound)
+            if (p.rt_refl) rt::refl_bind_set(cmd, p, rt_guard.at);   // (and the traced reflection lookup's set)
+            if (p.rt_lamp) rt::lamps_bind_set(cmd, p, rt_guard.at);   // (and the lamp shadows')
+            if (p.rt_guide) rt::guides_bind_set(cmd, s, p, rt_guard.at);   // (ours, not #727's: and the guide buffers')
+        });
     {
         FINE_SCOPE(FT_PUSHC);
         push_constants(cmd, p, &at);
@@ -8088,7 +8097,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         FINE_SCOPE(FT_DRAWCALL);
         occ.issue();
         vkCmdDrawIndexed(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), 0, d.base_vertex, (uint32_t)d.base_instance);
-        if (rt::on() && rt::scene_xfb_wanted(p)) {
+        if (rt::on() && [&] { bool w = false; rt_cost::timed(rt_cost::kXfb, [&] { w = rt::scene_xfb_wanted(p); }); return w; }()) {
             // (the capture ends the pass: a query begun in it for the game's draw ends first, never across vkCmdEndRendering.
             // RX_VK_DRAW_STATS's own query would straddle it the same way: no capture while it runs)
             occ.end();
@@ -10407,7 +10416,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         }
     }
     if (dump_on() && dump_ssbo_wanted(p.key)) dump_ssbos(cmd, p, "after");
-    if (rt::on()) rt::mask_after_dispatch(cmd, s, p), rt::gi_after_dispatch(cmd, s, p), rt::refl_after_dispatch(cmd, s, p);   // (vk_rt.h)
+    if (rt::on()) rt_cost::timed(rt_cost::kDispatch, [&] { rt::mask_after_dispatch(cmd, s, p), rt::gi_after_dispatch(cmd, s, p), rt::refl_after_dispatch(cmd, s, p); });   // (vk_rt.h)
     if (gprof_on()) {
         char label[96];
         snprintf(label, sizeof label, "dispatch %s prog %016llx", indirect ? "indirect" : "", (unsigned long long)p.key);

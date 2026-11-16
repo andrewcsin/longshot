@@ -30,6 +30,8 @@
 #include <unordered_set>
 
 #include "vk_rt.h"
+#include "vk_rt_cost.h"   // (ours, not #727's: RX_VK_RT_COST)
+namespace rt_cost = mkwvk::rt::cost;
 #include "vk_temporal.h"
 #include "vk_fsr3_inputs.h"   // (the camera jitter while AMD FSR 3.1 upscales)
 #include "status_line.h"
@@ -4271,7 +4273,7 @@ void do_present(const nvn_tex* t, const int crop[4]) {
     // present) the driver's sleep until the next frame should begin. AMD Anti-Lag 2 (vk_antilag.cpp) waits there as well: the
     // next frame's input stage
     temporal_idle();   // (DLSS, FSR: their video memory let go once not used for a while)
-    if (rt::on()) rt::scene_present(), rt::mask_present(), rt::gi_present();   // (vk_rt.h)
+    if (rt::on()) rt_cost::timed(rt_cost::kPresent, [] { rt::scene_present(), rt::mask_present(), rt::gi_present(); });   // (vk_rt.h)
     status_tick();   // (the status line, and the video-memory warning)
     reflex_present_begins();
     struct ReflexSleep { ~ReflexSleep() { FpsWait fw(fps_stats::kPace); reflex_sleep(); antilag_input(); } } reflex_sleep_after;

@@ -1428,6 +1428,17 @@ void material_note(State& S, const NvnState& s, const Program& p, const Geo& g, 
     const uint64_t gh = GeoHash{}(g), frame = texture_frame_no();
     if (hrec::wanted()) hrec::lit_draw(gh, s, p);
     Material& m = S.geo_material[gh];
+    // (ours, not #727's: a material assigned or changed for this geometry, or a tinted one for an object of it: the instance store writes its slots again)
+    const struct MaterialWatch {
+        State& S;
+        const Material& m;
+        uint64_t gh;
+        uint32_t slot;
+        size_t objects;
+        ~MaterialWatch() {
+            if (m.slot != slot || S.object_material.size() != objects) inst::store().material_changed(gh);
+        }
+    } material_watch{S, m, gh, m.slot, S.object_material.size()};
     const Stage* fs = nullptr;
     for (const Stage& st : p.stages)
         if (st.nvn_stage == 1) fs = &st;
@@ -2873,8 +2884,8 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     // with the mask part running most of the lighting's were not asked at all; a draw whose fragment stage has no textures
     // answers at once)
     const bool lit = scene;
-    if (scene && emit::on()) emit::draw(s, p, d, at);   // (RX_VK_RT_EMIT_CENSUS: the emission census, vk_rt_emit.cpp)
-    if (scene && emitters::wanted()) emitters::draw(s, p, d);   // (a lantern's bulb is a light of ours: vk_rt_emitters.cpp)
+    if (scene && emit::on()) cost::timed(cost::kEmit, [&] { emit::draw(s, p, d, at); });   // (the timed: ours, not #727's)   // (RX_VK_RT_EMIT_CENSUS: the emission census, vk_rt_emit.cpp)
+    if (scene && emitters::wanted()) cost::timed(cost::kEmitters, [&] { emitters::draw(s, p, d); });   // (a lantern's bulb is a light of ours: vk_rt_emitters.cpp)
     if (!s.ds.dw && !lit) return;
     static const bool cascades = env_int("RX_VK_RT_CASCADES", 1) != 0;
     const bool cascade = !scene && cascades && at.n == 0 && at.depth_format == VK_FORMAT_D16_UNORM;   // (one of the sun's)
@@ -3282,7 +3293,11 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     bool probe_store = false;            // (near_first of a candidate for a slot also looks at the stored instances)
     if (inst::was_reset()) {             // (the store was let go: the slots its notes name are not its now)
         for (Note& x : S.statics) x.inst = 0;
-        for (auto& kv : S.remembered) kv.second.inst = 0;
+        T.pending.clear(), T.dormant.clear();
+        for (auto& kv : S.remembered) {
+            kv.second.inst = 0;
+            if (persist) T.pending.push_back(kv.first);
+        }
     }
     std::vector<std::pair<uint64_t, inst::Near>> own_now;   // (RX_VK_RT_PERSIST=check: the frame's own placed instances)
     if (scene_alpha()) hit::begin(frame);
@@ -3999,6 +4014,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             Remembered& r = S.remembered[h];
             if (r.seen != frame) r.frames++, r.seen = frame;
             if (r.frames == 1) r.n = n;
+            if (persist && r.frames == 1) T.pending.push_back(h);   // (ours, not #727's: looked at each frame until it has a slot)
         }
         const bool stored = persist && n.inst && at >= own + carried;   // (ours, not #727's: a stored caster is written again in its slot, its place found before)
         probe_store = persist && at >= own + carried;
@@ -4039,7 +4055,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         for (int i = 0; i < 3; i++) jump += (S.cam.eye[i] - S.remembered_eye[i]) * (S.cam.eye[i] - S.remembered_eye[i]);
         std::memcpy(S.remembered_eye, S.cam.eye, sizeof S.remembered_eye);
         if (emitters::wanted()) emitters::camera(S.cam.eye, frame);   // (another area lets our lights go)
-        if (!(jump <= 30.0f * 30.0f)) S.remembered.clear(), S.skin_notes.clear(), T.release_kind(inst::kRemembered);   // (the last: ours, not #727's)
+        if (!(jump <= 30.0f * 30.0f)) S.remembered.clear(), S.skin_notes.clear(), T.release_kind(inst::kRemembered), T.pending.clear(), T.dormant.clear();   // (the last: ours, not #727's)
         const bool check = frame % 16 == 0 || (persist && !persist_check);   // (ours, not #727's: a slot is looked at once in 16 frames, and then it is checked)
         const int64_t cost_rem0 = cost_on ? prof_now() : 0;   // (ours, not #727's)
         // (ours, not #727's: the kept set's bound. RX_VK_RT_KEEP_BOUND=<m>: a remembered model farther from the camera than that has no slot until it is near again; RX_VK_RT_KEEP_AGE=<frames>: one the
@@ -4047,20 +4063,33 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         static const float keep_bound = (float)std::max(env_int("RX_VK_RT_KEEP_BOUND", 0), 0);
         static const int keep_age = std::max(env_int("RX_VK_RT_KEEP_AGE", 0), 0);
         uint32_t bound_sent = 0, bound_woken = 0, bound_aged = 0;
-        if (cost_on) S.cost.remembered_n += S.remembered.size();
-        for (auto it = S.remembered.begin(); it != S.remembered.end();) {
+        // (ours, not #727's: with the store the loop is over the models that need a look this frame: those with no slot, the stored ones whose turn it is, the dormant once in 16 frames)
+        std::vector<uint64_t> rem_work;
+        size_t rem_i = 0;
+        if (persist) T.remembered_work(frame, persist_check, rem_work);
+        if (cost_on) S.cost.remembered_n += persist ? rem_work.size() : S.remembered.size();
+        auto it = persist ? S.remembered.end() : S.remembered.begin();
+        const auto next_work = [&] {
+            while (rem_i < rem_work.size())
+                if ((it = S.remembered.find(rem_work[rem_i++])) != S.remembered.end()) return;
+            it = S.remembered.end();
+        };
+        const auto rem_next = [&] { persist ? next_work() : void(++it); };
+        const auto rem_erase = [&] { persist ? (void)(S.remembered.erase(it), next_work()) : void(it = S.remembered.erase(it)); };
+        if (persist) next_work();
+        while (it != S.remembered.end()) {
             Remembered& r = it->second;
             if (S.log_frame)
                 logf("vk: rt scene remembered: prog %016llx %u idx frames %u unseen %llu at %.2f %.2f %.2f", (unsigned long long)r.n.program,
                      r.n.g.count, r.frames, (unsigned long long)(frame - r.seen), r.n.m[3], r.n.m[7], r.n.m[11]);
             if (r.seen == frame) {
-                ++it;
+                rem_next();
                 continue;
             }
             if (persist && (keep_bound > 0 || keep_age > 0) && r.frames >= 8) {   // (ours, not #727's: the kept set's bound, RX_VK_RT_KEEP_BOUND and _KEEP_AGE)
                 if (keep_age > 0 && frame - r.seen > (uint64_t)keep_age) {   // (not drawn for so long: let go of whole)
                     if (r.inst && r.inst != kDormant) T.release(r.inst - 1);
-                    it = S.remembered.erase(it);
+                    rem_erase();
                     bound_aged++;
                     continue;
                 }
@@ -4068,7 +4097,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                     float d = 0;
                     for (int i = 0; i < 3; i++) d += (r.n.m[i * 4 + 3] - S.cam.eye[i]) * (r.n.m[i * 4 + 3] - S.cam.eye[i]);
                     if (r.inst == kDormant && d > keep_bound * keep_bound * 0.81f) {   // (it wakes 10 % inside the bound: no flicker at it)
-                        ++it;
+                        rem_next();
                         continue;
                     }
                     if (r.inst == kDormant) {
@@ -4078,13 +4107,13 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                         if (r.inst) T.release(r.inst - 1);
                         r.inst = kDormant;
                         bound_sent++;
-                        ++it;
+                        rem_next();
                         continue;
                     }
                 }
             }
             if (persist && r.inst && r.inst != kDormant && !T.due(r.inst - 1, frame, persist_check)) {   // (ours, not #727's)
-                ++it;
+                rem_next();
                 continue;
             }
             const Geo& g = r.n.g;
@@ -4095,7 +4124,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                        memory_written_since(guest_of(g.ibuf), (uint64_t)g.count << g.itype, b->second.gen);
             if (gone) {
                 if (r.inst) T.release(r.inst - 1);   // (ours, not #727's)
-                it = S.remembered.erase(it);
+                rem_erase();
                 continue;
             }
             if (r.frames >= 8 && (persist ? T.live() : 0) + instances.size() < 60000) {
@@ -4108,7 +4137,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                     if (persist && !stored) {
                         const uint32_t slot = T.alloc(it->first, inst::near_of(GeoHash{}(g), r.n.m), inst::kRemembered, &b->second, 60000, false);
                         if (slot == inst::kNoSlot) {
-                            ++it;
+                            rem_next();
                             continue;
                         }
                         r.inst = slot + 1;
@@ -4125,8 +4154,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                     S.st_remembered++;
                 }
             }
-            ++it;
+            rem_next();
         }
+        if (persist)   // (ours, not #727's: those still with no slot are looked at next frame, those let go of for the bound once in 16)
+            for (const uint64_t key : rem_work)
+                if (const auto f = S.remembered.find(key); f != S.remembered.end() && !(f->second.inst && f->second.inst != kDormant))
+                    (f->second.inst == kDormant ? T.dormant : T.pending).push_back(key);
         if (cost_on) S.cost.remembered += prof_now() - cost_rem0;   // (ours, not #727's)
         if (bound_sent || bound_woken || bound_aged) inst::note_dormant(bound_sent, bound_woken, bound_aged);   // (ours, not #727's)
         // (the skinned objects out of view: lanterns on their chains, a sign, a character standing by. Each drawn on 8 frames

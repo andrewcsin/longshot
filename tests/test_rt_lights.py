@@ -96,7 +96,7 @@ def main():
     # a counting reader), and the one hook in vk_draw.cpp is behind lights_on(), before the other parts are told of the draw
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
     hooks = [l for l in draw.splitlines() if "lights_note_draw" in l]
-    if len(hooks) != 1 or not hooks[0].strip().startswith("if (rt::lights_on()) rt::lights_note_draw("):
+    if len(hooks) != 1 or not hooks[0].strip().startswith("if (rt::lights_on()) rt_cost::timed(rt_cost::kLights, [&] { rt::lights_note_draw("):
         raise SystemExit("vk_draw.cpp: the lamp list's hook is not one line behind rt::lights_on(): %r" % hooks)
     if draw.index(hooks[0]) > draw.index("    if (rt::on()) {\n        rt::DrawTargets& ra = rt_guard.at;"):
         raise SystemExit("vk_draw.cpp: the lamp list's hook is after the other parts' hooks")

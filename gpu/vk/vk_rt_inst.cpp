@@ -64,6 +64,7 @@ void frame_begin(uint64_t frame, const char* forced) {
         S.told_forced = true;
         logf("vk: rt inst: the instance store is off while %s: the top level is made as before", forced);
     }
+    if (want && !S.active) S.reset = true;   // (starts: the scene seeds the list of remembered models with no slot)
     if (S.active && !want) {   // (on and not now: the tables and the array are the frame's again; the store starts over when it is back)
         S.store = Store{};
         S.again = true;
@@ -96,6 +97,7 @@ void gap() {
     State& S = st();
     S.again = true;
     S.store.release_kind(kRemembered);
+    S.store.pending.clear(), S.store.dormant.clear();
 }
 
 void upload(VkCommandBuffer cmd, VkBuffer buffer, const VkAccelerationStructureInstanceKHR* dyn, uint32_t ndyn) {

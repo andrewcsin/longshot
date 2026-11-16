@@ -100,7 +100,7 @@ def main():
     need(draw.count("guides_") == 3, "vk_draw.cpp: three hook calls (layout, before, bind) and no more")
     ensure = draw[draw.index("VkDescriptorSetLayout rt_sets[5]"):draw.index("pi.pushConstantRangeCount = 1")]
     need("if (p.rt_guide) rt_sets[rt_set_count++] = rt::guides_set_layout();" in ensure and ensure.index("rt::lamps_set_layout()") < ensure.index("rt::guides_set_layout()"), "vk_draw.cpp: the guides' set after the lamps'")
-    need(draw.index("rt::guides_before_draw(cmd, p, rt_guard.at), rt::gi_before_draw(") > 0, "vk_draw.cpp: the guides' before-draw hook goes first (the lantern lights' deferred pass at the fog's composite is in the lit colour GI keeps)")
+    need(draw.index("rt::guides_before_draw(cmd, p, rt_guard.at); }), rt_cost::timed(rt_cost::kGiBefore, [&] { rt::gi_before_draw(") > 0, "vk_draw.cpp: the guides' before-draw hook goes first (the lantern lights' deferred pass at the fog's composite is in the lit colour GI keeps)")
     need("if (p.rt_guide) rt::guides_bind_set(cmd, s, p, rt_guard.at);" in draw and draw.index("rt::lamps_bind_set(cmd, p, rt_guard.at)") < draw.index("rt::guides_bind_set("), "vk_draw.cpp: the guides' set bound after the others'")
     need("uint8_t rt_guide = 0;" in read(VK / "vk_shader.h"), "Program::rt_guide")
     gi = read(VK / "vk_rt_gi.cpp")

@@ -1251,6 +1251,13 @@ Kept out of it (the old path, one line in the log says which): `RX_VK_RT_HIT` (i
 `RX_VK_RT_DEBUG` (they list instances by number). Terrain patches and characters, mesh cards and falling leaves are placed each frame as before (they change, or are few); so are the frame's own draws.
 The census counters of `rt::hit` (`RX_VK_RT_ALPHA_CENSUS`) count the kept instances when they are written, not each frame.
 
+**Materials.** An instance's custom index is its geometry's material slot, which a lit draw assigns after the instance was first written (and, for a model the camera draws again, after
+its slot was last looked at). `material_note` watches its geometry: when its slot or the tinted objects' map changes, the store's slots of that geometry (kept by the geometry's hash)
+are marked to be written again at their next look, which is the next frame's whatever their turn. A slot hidden by a camera draw is looked at when it shows again.
+
+**What a frame walks.** The remembered models are not walked as a map any more: a frame looks at the list of those that have no slot yet (new, or refused), the stored ones whose turn it is (one in 16,
+one in 4 with bits; all with `check`) and, once in 16 frames, the dormant ones (`T.remembered_work`).
+
 **The kept set's bound** (`RX_VK_RT_KEEP_BOUND=<m>`, `RX_VK_RT_KEEP_AGE=<frames>`, both 0 = off, only with the store): a remembered model farther from the camera than the bound has no slot until the camera is within
 nine tenths of it again (the entry stays in the map; its bottom level is unpinned, so the budget may take it, and it is let go of whole then, as before), and one the camera has not drawn for the age is
 let go of. In the Market by day the kept casters are 94 % within 100 m and none is older than 3,600 frames, so a bound of 100 m takes about 6 % of them and the age none: the rule is for towns
@@ -1273,7 +1280,10 @@ frame's notes, carried draws and the static shadow map's casters; the near-dupli
 instances; the walk of the remembered models; `place` and, inside it, the hooks' records (`hit::place`, `hit::tally`, `hrec::place`); the instances' upload and flushes with the bytes they
 write; and how many notes, statics and remembered entries a frame looked at. Three more lines say the **kept** instances placed in a frame (the remembered models and the static map's casters)
 by class (casters 0x80, blockers 0x40, cutouts, others) and distance from the camera (under 25, 50, 100, 200, 400 m, farther), and by frames since the camera drew them: the numbers a bound
-on the kept set is chosen from. The spans nest (the loops contain `place` and the search), so they do not add up to the total; the clock is `prof_now()`, about 15 ns a read.
+on the kept set is chosen from. With the switch on a second set of lines names what ray tracing costs the replay thread outside the top level, a frame's mean in milliseconds, largest first, with calls and microseconds a call:
+the game's lamp list, the emission census, the emitter lights' look at each draw, `scene_note_draw`, `mask_note_draw`, `gi_note_draw`, the traced AO before the combine, the guide buffers', GI's,
+the reflections' and the lamps' before-draw hooks, the four sets bound to a lit draw, the three after-draw hooks, `scene_xfb_wanted`, the hooks after a compute dispatch, and the frame's end.
+The spans nest (the loops contain `place` and the search), so they do not add up to the total; the clock is `prof_now()`, about 15 ns a read.
 
 ## Switches
 

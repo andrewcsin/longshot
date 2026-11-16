@@ -141,6 +141,7 @@ public:
         near_map_.emplace(near_key(nr, 0, 0, 0), s);
         loose_map_.emplace(loose_key(nr, 0, 0, 0), s);
         by_blas_[blas].push_back(s);
+        by_gh_.emplace(nr.gh, s);
         live_++, count_[k]++;
         real_[s] = inactive(real_[s]);
         commit(s);
@@ -159,6 +160,7 @@ public:
             v.erase(std::remove(v.begin(), v.end(), s), v.end());
             if (v.empty()) by_blas_.erase(it);
         }
+        erase_from(by_gh_, m.nr.gh, s);
         if (m.hidden) hidden_--;
         cls_count_[m.cls] -= m.counted ? 1 : 0;
         live_--, count_[m.kind]--;
@@ -200,6 +202,12 @@ public:
         }
     }
     bool pinned(const void* blas) const { return by_blas_.count(blas) != 0; }
+    /// A geometry's material (the slot of its custom index, a tinted object's) was assigned or changed: its slots are written again at their next look,
+    /// which is the next frame's whatever their turn (a slot hidden by a camera draw is looked at when it shows)
+    void material_changed(uint64_t geometry_hash) {
+        const auto r = by_gh_.equal_range(geometry_hash);
+        for (auto it = r.first; it != r.second; ++it) meta_[it->second].urgent = true;
+    }
 
     /// Whether a slot is looked at this frame: every frame when `all`, one in 16 (one in 4 with alpha: the exact test's texture slot lives
     /// 8 frames) by its number otherwise, and at once when its bottom level changed
@@ -207,6 +215,17 @@ public:
         const Meta& m = meta_[s];
         return all || m.urgent || (m.alpha ? (s & 3) == (frame & 3) : (s & 15) == (frame & 15));
     }
+
+    /// The remembered models to look at this frame, by key: the ones with no slot yet (`pending`: new, or refused one), the stored ones whose turn it is (every one when `all`),
+    /// and, once in 16 frames or when `all`, the dormant. The lists they came from are emptied: the caller says which are still on them (keep_pending, keep_dormant)
+    void remembered_work(uint64_t frame, bool all, std::vector<uint64_t>& out) {
+        out.clear();
+        out.swap(pending);
+        for (uint32_t s = 0; s < hw_; s++)
+            if (meta_[s].kind == kRemembered && due(s, frame, all)) out.push_back(meta_[s].key);
+        if (all || frame % 16 == 0) out.insert(out.end(), dormant.begin(), dormant.end()), dormant.clear();
+    }
+    std::vector<uint64_t> pending, dormant;   // (keys of remembered models that have no slot: new ones, and those let go of for the bound)
 
     /// A candidate kept instance: is a stored one within the near-duplicate test of vk_rt_scene.cpp's near_first
     bool near_dup(const Near& c) const {
@@ -325,7 +344,7 @@ private:
     bool all_inst_ = false, all_tab_ = false;
     std::vector<uint32_t> free_, sup_now_, sup_prev_;
     std::unordered_map<uint64_t, uint32_t> index_;
-    std::unordered_multimap<uint64_t, uint32_t> near_map_, loose_map_;
+    std::unordered_multimap<uint64_t, uint32_t> near_map_, loose_map_, by_gh_;
     std::unordered_map<const void*, std::vector<uint32_t>> by_blas_;
 };
 

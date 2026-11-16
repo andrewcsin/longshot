@@ -103,7 +103,8 @@ def main():
 
     # 3. the hooks in the scene's file: an include and two lines behind the switch (the draw, the camera)
     need(len(re.findall(r"(?<![\w])emitters::", scene)) == 4 and scene.count('#include "vk_rt_emitters.h"') == 1, "scene: more than the include and two hooks of the emitter lights")
-    need("    if (scene && emit::on()) emit::draw(s, p, d, at);" in scene and "    if (scene && emitters::wanted()) emitters::draw(s, p, d);" in scene and
+    need("    if (scene && emit::on()) cost::timed(cost::kEmit, [&] { emit::draw(s, p, d, at); });" in scene and
+         "    if (scene && emitters::wanted()) cost::timed(cost::kEmitters, [&] { emitters::draw(s, p, d); });" in scene and
          scene.index("emit::draw(s, p, d, at);") < scene.index("emitters::draw(s, p, d);") < scene.index("if (!s.ds.dw && !lit) return;"),
          "scene: the draw hook is not behind the scene's colour target test, after the census' and before the scene's own work")
     need("        std::memcpy(S.remembered_eye, S.cam.eye, sizeof S.remembered_eye);\n        if (emitters::wanted()) emitters::camera(S.cam.eye, frame);" in scene,

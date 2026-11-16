@@ -7,7 +7,9 @@
 
    Dropped from their fixture: the host's ask and the /dbno chat command (the rules come signed here: the "rules" case), and the
    English notices (presentation, not ported); "every status the machine sends is one the codec takes" is "satisfies
-   coop_downed_status_valid".
+   coop_downed_status_valid". Their fixture has no notice of its own: it comes from daurosk's project, which is licensed under the GPL
+   version 3 (its LICENSE file) and whose other files are marked GPL-3.0-or-later, used with his permission (docs/coop.md, "Credits
+   and ports").
 
    The thread cases run real threads (a game thread against the frame) and, to put the interleavings that matter in order, a
    rendezvous inside the guard's step (COOP_DOWNED_RACE_POINT, defined by the driver for this fixture only). */

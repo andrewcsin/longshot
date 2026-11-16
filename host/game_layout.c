@@ -58,7 +58,8 @@ static const char *const made_again[] = {
     "prompts" SEP_S "Common.blarc.key", "prompts" SEP_S "External.bfotf.zs", "prompts" SEP_S "rsizetable.mod.zs",
 };
 
-static int done, moved, kept, dropped;
+static int done, moved, kept, dropped, copied, lost;
+static char lost_first[MAX_PATH];
 static unsigned long long dropped_bytes;
 static char kept_first[MAX_PATH];
 
@@ -99,6 +100,24 @@ static void move_as(const char *game, const char *name, const char *dir, const c
         }
     }
     if (!kept++) snprintf(kept_first, sizeof kept_first, "%s", from);
+}
+
+/* a record from to to, when it could not be renamed (cache/ that takes no rename, a file held without delete sharing): its
+   bytes into to.tmp, then that renamed to to, so that the game never reads half of one. The original stays, and the game reads
+   the copy. 1 when to is in place */
+static int copy_record(const char *from, const char *to) {
+    char tmp[MAX_PATH];
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", to) >= (int)sizeof tmp) return 0;
+    FILE *in = fopen(from, "rb"), *out = in ? fopen(tmp, "wb") : NULL;
+    int ok = in && out;
+    char buf[4096];
+    for (size_t n; ok && (n = fread(buf, 1, sizeof buf, in)) > 0;) ok = fwrite(buf, 1, n, out) == n;
+    ok = ok && in && !ferror(in);
+    if (in) fclose(in);
+    if (out && fclose(out)) ok = 0;
+    if (ok && MoveFileExA(tmp, to, 0)) return 1;
+    DeleteFileA(tmp);
+    return 0;
 }
 
 /* the game folder's files whose names start with old_pcache and end with suffix: each renamed into cache (rename: 1) or deleted */
@@ -145,7 +164,19 @@ void hos_game_layout(void) {
         char from[MAX_PATH], to[MAX_PATH];
         snprintf(from, sizeof from, "%s%s", cache, records[i]);
         snprintf(to, sizeof to, "%s%s", game, records[i]);
-        if (exists(from) && !exists(to) && MoveFileExA(from, to, 0)) moved++;
+        if (!exists(from) || exists(to)) continue;
+        if (MoveFileExA(from, to, 0)) {
+            moved++;
+            continue;
+        }
+        /* (it could not be renamed: the game reads only the game folder's now, so a record left in cache/ would be lost, and
+           a shader the driver faulted on asked of it again. Copied out instead; the one in cache/ goes when it can) */
+        if (copy_record(from, to)) {
+            copied++;
+            DeleteFileA(from);
+        } else if (!lost++) {
+            snprintf(lost_first, sizeof lost_first, "%s", from);
+        }
     }
     each_old_pcache(game, cache, ".bin", 1);
     move_as(game, "mkw_vk_pipelines.stamp", cache, "longshot_vk_pipelines.stamp", 1);   /* (which translator made them) */
@@ -169,4 +200,9 @@ void hos_game_layout_log(void) {
         hos_log("game folder: %d loose shader caches deleted, %llu MB: its cache folder has its own of each", dropped,
                 dropped_bytes >> 20);
     if (kept) hos_log("game folder: %d files stayed where they were (one of that name was there already): %s, ...", kept, kept_first);
+    if (copied)
+        hos_log("game folder: %d records of this PC could not be moved out of its cache folder: copied beside the game", copied);
+    if (lost)
+        hos_log("game folder: %d records of this PC could not be brought out of its cache folder, and the game does not read them "
+                "there: %s, ... (move them beside the game by hand)", lost, lost_first);
 }

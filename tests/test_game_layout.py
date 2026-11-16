@@ -8,7 +8,8 @@ its caches and logs in, loose beside the game, started once. No game: authored p
 - the button prompts an older build made in prompts/ are deleted (made again in cache/prompts); the build's own prompts stay;
 - the build's files, the settings and the saves stay where they are;
 - what the game decided on this PC (the driver's faults, a skipped preparation, the load mode's fallback) is no cache: it stays
-  beside the settings, and a build that put it in cache/ has it moved back out;
+  beside the settings, and a build that put it in cache/ has it moved back out, or copied out whole when cache/ takes no
+  rename (one that cannot be read either is named in the log);
 - a file already in cache/ or logs/ is never written over: a loose log stays, and the log says so; a loose cache, which could
   never move, is deleted (cache/ has its own), and the log says how much;
 - a second start changes nothing; the game in bin/ beside image.bin finds the folder above it.
@@ -135,6 +136,31 @@ def main():
         out = run(exe)
         for name in RECORDS:
             assert (game / name).read_text() == "in cache " + name and not (game / "cache" / name).exists(), name
+
+        # the same, with cache/ taking no rename (read-only here; on Windows a file held without delete sharing): each record
+        # is copied out, whole, so the game, which reads only the game folder's, still has the driver's faults it noted; the
+        # log says so. One that cannot even be read is named in the log, not lost in silence
+        game = tmp / "q" / "game"
+        exe = game_folder(game, built)
+        (game / "cache").mkdir()
+        faults = "AMD 2.0.300 0x1f2e3d4c5b6a7980\nAMD 2.0.300 0x0123456789abcdef\n"   # (keys the quarantine reads)
+        for name in RECORDS:
+            (game / name).unlink()
+            (game / "cache" / name).write_text(faults if name == "longshot_driver_faults.txt" else "in cache " + name)
+        (game / "cache" / "longshot_load_start.txt.waited").chmod(0)   # (unreadable: it cannot be copied either)
+        (game / "cache").chmod(0o555)
+        try:
+            out = run(exe)
+        finally:
+            (game / "cache").chmod(0o755)
+            (game / "cache" / "longshot_load_start.txt.waited").chmod(0o644)
+        assert (game / "longshot_driver_faults.txt").read_text() == faults, out   # (the quarantine's keys, whole)
+        for name in RECORDS[1:3]:
+            assert (game / name).read_text() == "in cache " + name, (name, out)
+        assert not list(game.glob("*.tmp")), list(game.glob("*.tmp"))
+        assert "3 records of this PC could not be moved out of its cache folder: copied beside the game" in out, out
+        assert not (game / "longshot_load_start.txt.waited").exists()
+        assert "1 records of this PC could not be brought out of its cache folder" in out and "longshot_load_start.txt.waited" in out, out
 
         # the game in bin/ beside image.bin: the folder above bin/ is the game folder, nothing goes into bin/
         game = tmp / "c" / "game"

@@ -264,7 +264,7 @@ dump, the runtime made game-neutral, the stage-1 tools checked on MKW's dump as 
   driver the caught fault left the program's compile unfinished inside it, and every later build of that program waited there
   forever: the pause-menu freeze of issue 996, seen in a full dump. On AMD one program's builds also go to the driver one at a
   time (RX_VK_DRIVER_FAULTS=2: on every driver); other drivers keep building a program's variants side by side.
-  The faults are kept per driver version in longshot_driver_faults.txt in the game folder's cache/.
+  The faults are kept per driver version in longshot_driver_faults.txt in the game folder, not in cache/.
 
 ## 11. Findings, 2026-11-06, day
 

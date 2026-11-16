@@ -319,7 +319,7 @@ line with the video memory in use against what the driver allows, and DLSS's det
 | **Starting** | |
 | The game opens and closes, or the log says "device lost" | Update your graphics driver. AMD cards have known crashes ([#708](https://github.com/NotRexed/Hookshot/issues/708), [#614](https://github.com/NotRexed/Hookshot/issues/614)). |
 | Windows, Intel: the game closes in the first scene, and the log names `igvk64.dll` | Set the Debug tab's **Intel shader compiles** row to **One at a time** (it is what **Auto**, the default, means on every Intel GPU but the Arc B-series) and update the graphics driver. See [Intel laptops](#intel-laptops). |
-| The build said "the GPU driver stopped responding", or the log says `the shaders' preparation was skipped at the build` | The game then builds every shader when it is first drawn, and stutters or leaves things out for a long time. Delete `longshot_prepare_skipped` from the game folder's `cache` folder so that the next start prepares them, or build again with **Prepare shaders now** ticked. |
+| The build said "the GPU driver stopped responding", or the log says `the shaders' preparation was skipped at the build` | The game then builds every shader when it is first drawn, and stutters or leaves things out for a long time. Delete `longshot_prepare_skipped` from the game folder (not `cache`) so that the next start prepares them, or build again with **Prepare shaders now** ticked. |
 | Linux: the game doesn't start, or the picture is broken | The game needs a Vulkan 1.3 driver, ideally with mesh shaders: `vulkaninfo \| grep mesh` should list `VK_EXT_mesh_shader`. Update Mesa or the NVIDIA driver. |
 | Linux: low-memory warning, or the whole desktop becomes unresponsive while loading | Close other programs and check `free -h`: the `Mem` and `Swap` rows are separate. Below 10 GiB of physical RAM the game warns even with plenty of swap; absence of that warning does not mean a run will fit. Do not keep retrying a load that locks up the PC. After restarting, keep the failed session's log before launching again, and check `journalctl -k -b -1` for an out-of-memory kill or a GPU reset (if the previous boot's journal was saved). |
 | **Graphics** | |
@@ -365,11 +365,11 @@ cache's data with no build under way on Intel ([#190](https://git.magicbean.dev/
 The build's shader preparation had stopped, so every run built its shaders in play, and the title ran at about 35 fps.
 It has not been tested on an Intel GPU yet. On such a PC:
 
-1. Build with **Prepare shaders now** ticked. If the game folder's `cache` folder has a `longshot_prepare_skipped` file
+1. Build with **Prepare shaders now** ticked. If the game folder has a `longshot_prepare_skipped` file
    from an earlier build, delete it first.
 2. Keep the Debug tab's **Intel shader compiles** row on **Auto** (the default: one at a time on these laptops) or **One
    at a time**. Side by side builds faster on a CPU with many cores, but Intel's driver can crash the game then.
-3. A shader the driver faulted on is listed in `longshot_driver_faults.txt` (in the `cache` folder) and left out, with
+3. A shader the driver faulted on is listed in `longshot_driver_faults.txt` (in the game folder, not `cache`) and left out, with
    its draws, on later starts on the same driver. After a driver update the list starts again; delete the file to try
    them all again sooner.
 4. Leave **ASTC as RGBA8** off: it is the [AMD texture workaround](#amd-texture-workaround), and its larger textures
@@ -1252,7 +1252,7 @@ renderer's own pipelines made at their first use (the movie's upscale, the textu
 write-back and late-page fixes) do wait for a compile under way. Whether the driver keeps working after a caught fault
 has not been tested. The first scene can still pause while shaders compile, especially when they were not prepared at
 the build. If a build's preparation stopped ("the GPU driver stopped responding"), the game leaves a
-`longshot_prepare_skipped` file in its `cache` folder and every start after that builds shaders only when first drawn.
+`longshot_prepare_skipped` file in the game folder and every start after that builds shaders only when first drawn.
 Build again with **Prepare shaders now** ticked, or delete that file, to prepare them with this fix.
 The Debug tab's **Intel shader compiles** row (Developer section, shown on Intel graphics on Windows) chooses: **One at
 a time**, the safe choice on a CPU with 4 cores or fewer; **Side by side**, faster builds on a CPU with many cores, but

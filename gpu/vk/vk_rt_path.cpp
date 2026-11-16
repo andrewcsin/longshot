@@ -1,0 +1,650 @@
+// The path-traced mode (vk_rt_path.h, rt_pt_policy.h, shaders/rt_pt.comp, rt_pt_median.comp, rt_pt_luma.comp, docs/ray-tracing.md, Path-traced mode; design: work/rt/research/design-path-traced-mode.md).
+// RX_VK_RT bit 64. Ours, not #727's.
+//
+// THE FRAME. A lit program stores the guides (vk_rt_guides.cpp); at the fog's composite into the scene (the opaque world is lit, nothing hazed yet) this pass runs over them:
+//   luma     (a frame that is logged) the scene's colour's mean luminance over the opaque world, before the composite;
+//   pass     rt_pt.comp: the pixels classed, the calibration's histograms, the views, and in `sun` mode the picture of the covered pixels, accumulated while the camera stands;
+//   median   rt_pt_median.comp: the factor between the game's light values and the picture's, from the histograms, kept for the frames after;
+// then the game's fog composite runs on our colour, and at the first draw into the scene after it
+//   luma     the mean again: where the fog is (in the lit shaders: the two agree; in the composite: they differ).
+// The lantern lights' deferred pass runs after this one and adds its light on top of the picture (there are no lights in the path mode yet: P2).
+//
+// WHAT IT READS FROM THE GAME: a lit draw's light block (the sun's colour, the hemisphere's) and scene block (the cube's decode) once a frame (note_draw, called from vk_draw.cpp), and the environment
+// cube the lit programs sample: the fragment stage's cube descriptor of that draw, resolved through the game's handle (as vk_rt_census.cpp does), viewed as a cube at the pass.
+//
+// SWITCHES: RX_VK_RT=64 (or any bits with it); RX_VK_RT_PT=probe|sun|off (unset: probe) and the words of rt_pt_policy.h Live (RX_VK_RT_PT_VIEW, _SUNGAIN, _SKY, _FACTOR, _CALPCT, _SKYLEVEL, _CONE, _CAP, _SETTLE, _LOG,
+// _SKYCOLOR), live through RX_VK_RT_PT_CTL (the file's words, once a frame; `reset` restarts the accumulation once).
+// STATUS LINE: `vk: rt path:` every frame for the first RX_VK_RT_PT_LOG frames the pass runs, then every 600.
+#include "vk_rt_path.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "rt_pt_policy.h"
+#include "vk_gprof.h"
+#include "vk_rt_hit.h"   // (the cut-outs' bits, where the device has no micromaps)
+#include "vk_shader.h"
+#include "vk_texture.h"
+
+#include "shaders/rt_pt_alpha_comp_spv.h"
+#include "shaders/rt_pt_comp_spv.h"
+#include "shaders/rt_pt_luma_comp_spv.h"
+#include "shaders/rt_pt_median_comp_spv.h"
+#include "shaders/rt_pt_omm_comp_spv.h"
+
+#include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
+
+namespace mkwvk {
+uint32_t stage_cbuf_word(const NvnState& s, const Stage& st, uint32_t index, uint32_t offset);   // (vk_shader.cpp)
+}
+
+namespace mkwvk::rt::path {
+namespace {
+
+namespace pol = mkwvk::rt_pt;
+
+constexpr uint64_t kFog = 0x1a7482c0ec9991eaull;   // (the fog's composite: the opaque scene is lit before its first draw)
+constexpr uint32_t kLightBlock = 0x4240, kSceneBlock = 0x3500;   // (the fragment stage's light block and the scene's block, by their sizes: docs/ray-tracing.md)
+constexpr uint32_t kCountersBytes = pol::kCntWords * 4, kFrameBytes = 256, kFrameSlots = 8;
+constexpr VkDescriptorType kSampler = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kStorage = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kBuffer = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                           kUniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kStructure = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+
+/// The writes of a push: at most kMaxWrites bindings, kMaxBuffers of them buffers. The main pass pushes 11 (13 with the cut-outs' tables), 5 of them buffers (3 + 2); a write past the arrays is refused
+/// and the pass does not run (the reflection buffer's push once overflowed these and the driver crashed)
+constexpr uint32_t kMaxWrites = 24, kMaxBuffers = 16;
+struct Writes {
+    VkWriteDescriptorSet w[kMaxWrites]{};
+    VkDescriptorImageInfo image[kMaxWrites]{};
+    VkDescriptorBufferInfo buffer[kMaxBuffers]{};
+    VkWriteDescriptorSetAccelerationStructureKHR as{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
+    VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;
+    bool overflow = false;
+    uint32_t n = 0, buffers = 0;
+    VkWriteDescriptorSet& next(VkDescriptorType type) {
+        if (n >= kMaxWrites) return overflow = true, w[kMaxWrites - 1];
+        VkWriteDescriptorSet& x = w[n];
+        x.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, x.dstBinding = n, x.descriptorCount = 1, x.descriptorType = type;
+        return n++, x;
+    }
+    void sampled(VkSampler s, VkImageView v) {
+        if (n >= kMaxWrites) return void(overflow = true);
+        image[n] = {s, v, VK_IMAGE_LAYOUT_GENERAL};
+        const uint32_t at = n;
+        next(kSampler).pImageInfo = &image[at];
+    }
+    void stored(VkImageView v) {
+        if (n >= kMaxWrites) return void(overflow = true);
+        image[n] = {VK_NULL_HANDLE, v, VK_IMAGE_LAYOUT_GENERAL};
+        const uint32_t at = n;
+        next(kStorage).pImageInfo = &image[at];
+    }
+    void buffer_of(VkDescriptorType type, VkBuffer b, VkDeviceSize offset, VkDeviceSize range) {
+        if (buffers >= kMaxBuffers || n >= kMaxWrites) return void(overflow = true);
+        buffer[buffers] = {b, offset, range};
+        next(type).pBufferInfo = &buffer[buffers++];
+    }
+    void storage_buffer(VkBuffer b, VkDeviceSize offset, VkDeviceSize range) { buffer_of(kBuffer, b, offset, range); }
+    void uniform_buffer(VkBuffer b, VkDeviceSize offset, VkDeviceSize range) { buffer_of(kUniform, b, offset, range); }
+    void structure(VkAccelerationStructureKHR a) {
+        if (n >= kMaxWrites) return void(overflow = true);
+        tlas = a, as.accelerationStructureCount = 1, as.pAccelerationStructures = &tlas;
+        next(kStructure).pNext = &as;
+    }
+};
+
+struct Pipe {
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    bool tried = false;
+};
+struct Image {
+    VkImage image = VK_NULL_HANDLE;
+    VmaAllocation memory = nullptr;
+    VkImageView view = VK_NULL_HANDLE;
+    uint32_t width = 0, height = 0;
+};
+
+/// The game's light block as a lit draw has it, and the environment cube it binds
+struct Light {
+    uint64_t frame = 0;
+    bool known = false;
+    float decode[2]{1.0f, 1.0f}, sun[3]{}, sky[3]{}, ground[3]{};
+    uint64_t cube_frame = 0;
+    Texture* cube = nullptr;
+    nvn_tex cube_nt{};
+    nvn_view cube_nv{};
+    bool cube_has_view = false;
+    uint32_t cube_id = 0;
+};
+/// The block of ours the pass reads (rt_pt.comp PtFrame, std140, row major): 176 bytes
+struct Frame {
+    float inv_view_proj[16];
+    float eye[4], sun[4], sun_col[4], sky_col[4], decode[4];
+    int32_t size[4], frame[4];
+};
+static_assert(sizeof(Frame) <= kFrameBytes);
+static_assert(sizeof(Frame) == 176, "rt_pt.comp's block");
+
+struct State {
+    std::mutex mu;
+    pol::Live live = pol::live_from_env();
+    std::string ctl_last;
+    // made once
+    bool tried = false, ready = false;
+    Pipe main, median, luma;
+    VkSampler point = VK_NULL_HANDLE, linear = VK_NULL_HANDLE;
+    VkBuffer counters = VK_NULL_HANDLE, calib = VK_NULL_HANDLE, frames = VK_NULL_HANDLE;
+    VmaAllocation counters_memory = nullptr, calib_memory = nullptr, frames_memory = nullptr;
+    uint8_t* counters_at = nullptr;
+    float* calib_at = nullptr;
+    uint8_t* frames_at = nullptr;
+    Image dummy_cube;       // (1 x 1, six faces: stands in for the game's cube)
+    VkImageView dummy_cube_view = VK_NULL_HANDLE;
+    Image accum;            // (RGBA32F, the scene's size)
+    uint32_t width = 0, height = 0;
+    std::vector<std::pair<Image, uint64_t>> dead;
+    // views of the game's textures, kept by the image's handle: all go when any texture does
+    struct Kept {
+        VkImage image;
+        uint32_t aspect;
+        VkImageView view;
+    };
+    std::vector<Kept> views;
+    uint64_t views_gen = 0;
+    std::vector<std::pair<VkImageView, uint64_t>> dead_views;
+    // the game's lighting as read
+    Light light;
+    // the frame
+    uint64_t frame = 0, fog_frame = 0, frames_run = 0, first_run = 0;
+    bool after_pending = false, luma_target_set = false;
+    Texture* luma_color = nullptr;
+    uint32_t luma_level = 0, luma_layer = 0;
+    uint64_t written[pol::kSlots]{};   // (the frame a slot was written in, 0: never)
+    uint32_t slot_now = 0;
+    // the accumulation
+    pol::Camera cam;
+    bool have_cam = false, need_clear = true, sun_dir_known = false;
+    uint32_t since_reset = 0, acc_frames = 0, held = 0;
+    uint32_t resets[6]{};
+    // the log
+    uint32_t told = 0;
+    bool told_cube = false, told_no_light = false;
+    const char* cube_why = "no lit draw has shown its bindings yet";
+};
+State& st() {
+    static State& s = *new State;   // (never destroyed: the game's threads may come while the process leaves)
+    return s;
+}
+
+bool scene_sized(const DrawTargets& at) {
+    const View& v = view();
+    return at.n && at.color[0] && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && v.valid && v.frame == texture_frame_no() && at.width == v.width && at.height == v.height;
+}
+
+void free_dead(State& k) {
+    const uint64_t now = texture_frame_no();
+    for (size_t i = 0; i < k.dead.size();) {
+        if (now - k.dead[i].second < 8) {
+            i++;
+            continue;
+        }
+        const Image& im = k.dead[i].first;
+        if (im.view) vkDestroyImageView(dev.device, im.view, nullptr);
+        destroy_image(im.image, im.memory);
+        k.dead.erase(k.dead.begin() + static_cast<ptrdiff_t>(i));
+    }
+    for (size_t i = 0; i < k.dead_views.size();) {
+        if (now - k.dead_views[i].second < 8) {
+            i++;
+            continue;
+        }
+        vkDestroyImageView(dev.device, k.dead_views[i].first, nullptr);
+        k.dead_views.erase(k.dead_views.begin() + static_cast<ptrdiff_t>(i));
+    }
+}
+
+/// A view of one of the game's textures (its colour or depth). Kept by the image's handle, so they all go when any texture does: a handle may then be another image's
+VkImageView game_view(State& k, const Texture* tex, VkImageAspectFlags aspect, uint32_t level, uint32_t layer) {
+    const uint64_t gen = texture_destroy_generation();
+    if (gen != k.views_gen) {
+        for (const State::Kept& v : k.views) k.dead_views.push_back({v.view, texture_frame_no()});
+        k.views.clear(), k.views_gen = gen;
+    }
+    for (const State::Kept& v : k.views)
+        if (v.image == tex->image && v.aspect == static_cast<uint32_t>(aspect)) return v.view;
+    VkImageViewCreateInfo vc{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vc.image = tex->image, vc.viewType = VK_IMAGE_VIEW_TYPE_2D, vc.format = tex->format;
+    vc.subresourceRange = {aspect, level, 1, layer, 1};
+    VkImageView view = VK_NULL_HANDLE;
+    if (vkCreateImageView(dev.device, &vc, nullptr, &view) != VK_SUCCESS) return VK_NULL_HANDLE;
+    k.views.push_back({tex->image, static_cast<uint32_t>(aspect), view});
+    return view;
+}
+
+bool make_image(VkCommandBuffer cmd, Image& im, VkFormat format, uint32_t width, uint32_t height, uint32_t layers, bool cube) {
+    VkImageCreateInfo ic{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ic.flags = cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
+    ic.imageType = VK_IMAGE_TYPE_2D, ic.format = format, ic.extent = {width, height, 1}, ic.mipLevels = 1, ic.arrayLayers = layers;
+    ic.samples = VK_SAMPLE_COUNT_1_BIT, ic.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ic.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (!create_image(ic, im.image, im.memory)) return false;
+    VkImageViewCreateInfo vc{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vc.image = im.image, vc.viewType = cube ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D, vc.format = format;
+    vc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers};
+    if (vkCreateImageView(dev.device, &vc, nullptr, &im.view) != VK_SUCCESS) return false;
+    im.width = width, im.height = height;
+    VkImageMemoryBarrier2 ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    ib.srcStageMask = VK_PIPELINE_STAGE_2_NONE, ib.srcAccessMask = VK_ACCESS_2_NONE;
+    ib.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    ib.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    ib.image = im.image, ib.subresourceRange = vc.subresourceRange;
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.imageMemoryBarrierCount = 1, di.pImageMemoryBarriers = &ib;
+    vkCmdPipelineBarrier2(cmd, &di);
+    const VkClearColorValue black{};
+    vkCmdClearColorImage(cmd, im.image, VK_IMAGE_LAYOUT_GENERAL, &black, 1, &vc.subresourceRange);
+    return true;
+}
+void let_go(State& k, Image& im) {
+    if (im.image) k.dead.push_back({im, texture_frame_no()});
+    im = Image{};
+}
+
+/// One compute pipeline with push descriptors and push constants, tried once (vk_rt_di_def.cpp make_pipe's way)
+bool make_pipe(Pipe& p, const uint32_t* code, size_t bytes, const std::vector<VkDescriptorType>& bindings, uint32_t push, const char* what) {
+    if (p.pipeline) return true;
+    if (p.tried) return false;
+    p.tried = true;
+    std::vector<VkDescriptorSetLayoutBinding> b;
+    for (size_t i = 0; i < bindings.size(); i++) b.push_back({static_cast<uint32_t>(i), bindings[i], 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+    li.bindingCount = static_cast<uint32_t>(b.size()), li.pBindings = b.data();
+    VkDescriptorSetLayout set{};
+    if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &set) != VK_SUCCESS) return logf("vk: rt path: the %s's set layout was not made", what), false;
+    const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, push};
+    VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pi.setLayoutCount = 1, pi.pSetLayouts = &set;
+    if (push) pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
+    if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &p.layout) != VK_SUCCESS) return logf("vk: rt path: the %s's layout was not made", what), false;
+    VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    mi.codeSize = bytes, mi.pCode = code;
+    VkShaderModule m{};
+    if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) return logf("vk: rt path: the %s's module was not made", what), false;
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
+    ci.layout = p.layout;
+    if (vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &p.pipeline) != VK_SUCCESS) p.pipeline = VK_NULL_HANDLE;
+    vkDestroyShaderModule(dev.device, m, nullptr);
+    if (!p.pipeline) logf("vk: rt path: the %s pipeline was not made", what);
+    return p.pipeline != VK_NULL_HANDLE;
+}
+void run(VkCommandBuffer cmd, const Pipe& p, const Writes& w, uint32_t width, uint32_t height, const void* push, uint32_t push_size) {
+    if (w.overflow) return;   // (never pushed: see kMaxWrites)
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
+    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, w.n, w.w);
+    if (push_size) vkCmdPushConstants(cmd, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_size, push);
+    vkCmdDispatch(cmd, (width + 7) / 8, (height + 7) / 8, 1);
+}
+
+/// The pass's pipeline for the device's cut-out build, and the two small ones (k.mu held; once)
+bool make_pipes(State& k) {
+    // (binding types in rt_pt.comp's order: the structure, the depth and the three guides, the scene's colour, the accumulation, the counters, the calibration, the cube, the block; the cut-outs' two tables)
+    std::vector<VkDescriptorType> b = {kStructure, kSampler, kSampler, kSampler, kSampler, kStorage, kStorage, kBuffer, kBuffer, kSampler, kUniform};
+    if (scene_alpha()) b.push_back(kBuffer), b.push_back(kBuffer);
+    const bool ok = scene_alpha()  ? make_pipe(k.main, RT_PT_ALPHA_COMP_SPV, sizeof RT_PT_ALPHA_COMP_SPV, b, 0, "pass, cut-outs by their bits")
+                    : scene_cuts() ? make_pipe(k.main, RT_PT_OMM_COMP_SPV, sizeof RT_PT_OMM_COMP_SPV, b, 0, "pass, micromaps")
+                                   : make_pipe(k.main, RT_PT_COMP_SPV, sizeof RT_PT_COMP_SPV, b, 0, "pass");
+    return ok && make_pipe(k.median, RT_PT_MEDIAN_COMP_SPV, sizeof RT_PT_MEDIAN_COMP_SPV, {kBuffer, kBuffer}, 16, "calibration") &&
+           make_pipe(k.luma, RT_PT_LUMA_COMP_SPV, sizeof RT_PT_LUMA_COMP_SPV, {kStorage, kSampler, kBuffer}, 16, "fog measurement");
+}
+
+bool make_once(VkCommandBuffer cmd, State& k) {
+    if (k.tried) return k.ready;
+    k.tried = true;
+    if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR) return logf("vk: rt path: no push descriptors: off"), false;
+    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    si.magFilter = si.minFilter = VK_FILTER_NEAREST;
+    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    if (vkCreateSampler(dev.device, &si, nullptr, &k.point) != VK_SUCCESS) return false;
+    si.magFilter = si.minFilter = VK_FILTER_LINEAR, si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR, si.maxLod = VK_LOD_CLAMP_NONE;
+    if (vkCreateSampler(dev.device, &si, nullptr, &k.linear) != VK_SUCCESS) return false;
+    void* at = nullptr;
+    if (!create_buffer(static_cast<uint64_t>(pol::kSlots) * kCountersBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, k.counters, k.counters_memory, &at) || !at) return false;
+    k.counters_at = static_cast<uint8_t*>(at);
+    std::memset(k.counters_at, 0, static_cast<size_t>(pol::kSlots) * kCountersBytes);
+    at = nullptr;
+    if (!create_buffer(64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, k.calib, k.calib_memory, &at) || !at) return false;
+    k.calib_at = static_cast<float*>(at);
+    std::memset(k.calib_at, 0, 64);
+    at = nullptr;
+    if (!create_buffer(static_cast<uint64_t>(kFrameSlots) * kFrameBytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, k.frames, k.frames_memory, &at) || !at) return false;
+    k.frames_at = static_cast<uint8_t*>(at);
+    std::memset(k.frames_at, 0, static_cast<size_t>(kFrameSlots) * kFrameBytes);
+    if (!make_pipes(k)) return false;
+    if (!make_image(cmd, k.dummy_cube, VK_FORMAT_R16G16B16A16_SFLOAT, 1, 1, 6, true)) return logf("vk: rt path: the stand-in cube was not made"), false;
+    k.dummy_cube_view = k.dummy_cube.view;
+    logf("vk: rt path: on (RX_VK_RT bit 64), mode %s: the guides' coverage by pixel, the calibration of the game's light values, the fog's place and the environment cube are measured (every frame for the first %d frames the pass runs, "
+         "then every %u: `vk: rt path:`); %s",
+         pol::mode_name(k.live.mode), k.live.log_frames, 600u,
+         k.live.mode == pol::Mode::kSun ? "the picture: the sun and the sky on the covered pixels, accumulated while the camera stands" : "no picture (probe)");
+    return k.ready = true;
+}
+
+bool make_sized(VkCommandBuffer cmd, State& k, uint32_t width, uint32_t height) {
+    if (k.width == width && k.height == height && k.accum.image) return true;
+    let_go(k, k.accum);
+    k.width = k.height = 0;
+    if (!make_image(cmd, k.accum, VK_FORMAT_R32G32B32A32_SFLOAT, width, height, 1, false)) {
+        let_go(k, k.accum);
+        return logf("vk: rt path: the accumulation image was not made (%ux%u)", width, height), false;
+    }
+    k.width = width, k.height = height, k.need_clear = true;
+    logf("vk: rt path: the accumulation image for a scene of %ux%u (RGBA32F: the running mean and the frames it holds)", width, height);
+    return true;
+}
+
+/// RX_VK_RT_PT_CTL's words (rt_pt_policy.h Live), once a frame: the file is read only when its text changed
+void read_ctl(State& k) {
+    static const char* const path = getenv("RX_VK_RT_PT_CTL");
+    if (!path || !*path) return;
+    char text[256]{};
+    FILE* f = fopen(path, "rb");
+    if (!f) return;
+    const size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    if (k.ctl_last == std::string(text, n)) return;
+    k.ctl_last.assign(text, n);
+    static const char* const gaps = " \r\n\t";
+    bool any = false;
+    for (char* w = strtok(text, gaps); w; w = strtok(nullptr, gaps)) any |= pol::live_word(k.live, w);
+    if (any)
+        logf("vk: rt path: switches now: %s, view %d, sun gain %.3f, sky gain %.3f, factor %.4g (0: measured; the factor's quantile %.2f), sky level %.1f, cone %.3f degrees, cap %d, settle %d, log %d",
+             pol::mode_name(k.live.mode), static_cast<int>(k.live.view), static_cast<double>(k.live.sun), static_cast<double>(k.live.sky), static_cast<double>(k.live.factor), static_cast<double>(k.live.calpct),
+             static_cast<double>(k.live.sky_level), static_cast<double>(k.live.cone_deg), k.live.cap, k.live.settle, k.live.log_frames);
+}
+
+/// The frame's camera as the mode keeps it
+pol::Camera camera_of(const View& v, const Light& l) {
+    pol::Camera c;
+    std::memcpy(c.view, v.view_mat, sizeof c.view);
+    for (int i = 0; i < 3; i++) c.eye[i] = v.eye[i], c.sun[i] = v.sun[i], c.sun_colour[i] = l.sun[i];
+    c.scale[0] = v.proj[0], c.scale[1] = v.proj[5];
+    c.width = v.width, c.height = v.height;
+    return c;
+}
+
+/// This frame's slot of the counters is cleared (k.mu held; outside a pass)
+void clear_slot(VkCommandBuffer cmd, State& k, uint32_t slot) {
+    vkCmdFillBuffer(cmd, k.counters, static_cast<VkDeviceSize>(slot) * kCountersBytes, kCountersBytes, 0);
+}
+
+/// The scene's colour's luminance over the opaque world into words `at` and `at + 1` of the slot (k.mu held)
+void luma_pass(VkCommandBuffer cmd, State& k, VkImageView scene, VkImageView depth, uint32_t slot, uint32_t at, const char* label) {
+    Writes w;
+    w.stored(scene);
+    w.sampled(k.point, depth);
+    w.storage_buffer(k.counters, static_cast<VkDeviceSize>(slot) * kCountersBytes, kCountersBytes);
+    const struct {
+        int32_t size[2];
+        uint32_t at, pad;
+    } pc{{static_cast<int32_t>(k.width), static_cast<int32_t>(k.height)}, at, 0};
+    GprofSpan timed(cmd, label);
+    run(cmd, k.luma, w, k.width, k.height, &pc, sizeof pc);
+}
+
+/// Whether this frame's counters are made and logged: every frame for the first log_frames frames the pass runs, then every 600
+bool sampled_frame(const State& k, uint64_t now) { return k.frames_run < static_cast<uint64_t>(k.live.log_frames) || now % 600 == 0; }
+
+/// A slot written kReadBehind frames ago is read and logged (k.mu held)
+void read_log(State& k, uint64_t now) {
+    if (!k.counters_at) return;
+    const uint32_t slot = static_cast<uint32_t>((now + pol::kSlots - pol::kReadBehind) % pol::kSlots);
+    if (!k.written[slot] || now - k.written[slot] != pol::kReadBehind) return;
+    invalidate_mapped(k.counters_memory, static_cast<uint64_t>(pol::kSlots) * kCountersBytes);
+    pol::Counts c;
+    std::memcpy(c.w, k.counters_at + static_cast<size_t>(slot) * kCountersBytes, sizeof c.w);
+    pol::Snapshot s;
+    s.frame = k.written[slot], s.frames_run = k.frames_run, s.mode = k.live.mode, s.width = k.width, s.height = k.height;
+    s.sun_known = k.light.known && k.sun_dir_known;
+    for (int i = 0; i < 3; i++) s.sun_colour[i] = k.light.sun[i], s.ambient[i] = k.light.sky[i];
+    s.decode[0] = k.light.decode[0], s.decode[1] = k.light.decode[1];
+    s.cube = k.light.cube_frame != 0 && k.light.cube_frame + 2 >= now;
+    s.cube_why = k.cube_why;
+    if (k.calib_at) invalidate_mapped(k.calib_memory, 64);
+    s.factor_knob = k.live.factor > 0.0f;
+    s.factor_used = s.factor_knob ? k.live.factor : (k.calib_at && k.calib_at[0] > 0.0f ? k.calib_at[0] : 1.0f);
+    s.accumulated = k.acc_frames, s.cap = static_cast<uint32_t>(k.live.cap), s.held = k.held;
+    std::memcpy(s.resets, k.resets, sizeof s.resets);
+    logf("%s", pol::status_line(s, c).c_str());
+    k.written[slot] = 0;
+}
+
+}  // namespace
+
+bool wanted() {
+    static const bool w = [] { return (mode() & pol::kBit) != 0 && pol::mode_from(getenv("RX_VK_RT_PT")) != pol::Mode::kOff; }();
+    return w;
+}
+
+void note_draw(const NvnState& s, const Program& p) {
+    if (!wanted()) return;
+    State& k = st();
+    const uint64_t now = texture_frame_no();
+    {
+        std::lock_guard lk(k.mu);
+        if (k.light.frame == now && k.light.cube_frame == now) return;
+    }
+    // the light block and the scene's block of a lit draw (vk_rt_refl.cpp read_light's reads)
+    const nvn_p_bind_buf& scene = s.ubo[1][0];
+    float decode[2]{};
+    if (!scene.addr || scene.size != kSceneBlock || !memory_read_as_submitted(scene.addr + 0x400, decode, sizeof decode)) return;
+    if (!std::isfinite(decode[0]) || !std::isfinite(decode[1]) || decode[0] <= 0.0f || decode[0] > 1e6f) return;
+    for (int i = 0; i < 16; i++) {
+        const nvn_p_bind_buf& b = s.ubo[1][i];
+        if (!b.addr || b.size != kLightBlock) continue;
+        float f[300]{};
+        if (!memory_read_as_submitted(b.addr, f, sizeof f)) return;
+        std::lock_guard lk(k.mu);
+        if (k.light.frame != now) {
+            k.light.known = true, k.light.frame = now, k.light.decode[0] = decode[0], k.light.decode[1] = decode[1];
+            for (int c = 0; c < 3; c++) {
+                const auto ok = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 1e6f) : 0.0f; };
+                k.light.sun[c] = ok(f[20 + c]), k.light.sky[c] = ok(f[292 + c]), k.light.ground[c] = ok(f[296 + c]);
+            }
+        }
+        // the environment cube: the fragment stage's cube descriptor of this draw
+        if (k.light.cube_frame != now) {
+            for (const Stage& st : p.stages) {
+                if (st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT) continue;
+                for (const auto& td : st.info.texture_descriptors) {
+                    if (td.type != Shader::TextureType::ColorCube) continue;
+                    const uint32_t handle = stage_cbuf_word(s, st, td.cbuf_index, td.cbuf_offset);
+                    nvn_tex nt{};
+                    nvn_view nv{};
+                    bool has_view = false;
+                    if (!(handle & 0xFFFFF) || !texture_of(static_cast<int>(handle & 0xFFFFF), &nt, &nv, &has_view)) {
+                        k.cube_why = "the cube's handle is not a registered texture";
+                        continue;
+                    }
+                    Texture* t = texture_get(&nt, false);
+                    if (!t || !t->image) {
+                        k.cube_why = "the cube's texture has no image";
+                        continue;
+                    }
+                    k.light.cube = t, k.light.cube_nt = nt, k.light.cube_nv = nv, k.light.cube_has_view = has_view, k.light.cube_frame = now, k.light.cube_id = t->id;
+                    if (!k.told_cube) {
+                        k.told_cube = true;
+                        logf("vk: rt path: the environment cube: texture #%u, %ux%u, %u faces/layers, %u levels, format %d (nvn %d), %s by the GPU, %s; the light block's decode s %.4g k %.4g, the sun's colour %.4g %.4g %.4g, "
+                             "the hemisphere's sky %.3g %.3g %.3g and ground %.3g %.3g %.3g",
+                             t->id, t->width, t->height, t->layers, t->levels, static_cast<int>(t->format), t->nvn_format, t->gpu_written ? "rendered" : "uploaded", t->cube ? "a cube" : "NOT a cube texture",
+                             static_cast<double>(decode[0]), static_cast<double>(decode[1]), static_cast<double>(k.light.sun[0]), static_cast<double>(k.light.sun[1]), static_cast<double>(k.light.sun[2]),
+                             static_cast<double>(k.light.sky[0]), static_cast<double>(k.light.sky[1]), static_cast<double>(k.light.sky[2]), static_cast<double>(k.light.ground[0]),
+                             static_cast<double>(k.light.ground[1]), static_cast<double>(k.light.ground[2]));
+                    }
+                    break;
+                }
+                if (k.light.cube_frame == now) break;
+            }
+        }
+        return;
+    }
+}
+
+void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& guides) {
+    if (!wanted()) return;
+    State& k = st();
+    std::lock_guard lk(k.mu);
+    const uint64_t now = texture_frame_no();
+    if (k.frame != now) {
+        k.frame = now;
+        free_dead(k);
+        read_ctl(k);
+        read_log(k, now);
+    }
+    if (k.live.mode == pol::Mode::kOff || !scene_supported() || !guides.valid) return;
+    Texture* color = at.n > 0 ? at.color[0] : nullptr;
+    const View& v = view();
+    if (!color || !color->image || !(color->usage & VK_IMAGE_USAGE_STORAGE_BIT) || !v.valid || v.frame != now || !v.depth || !v.depth->image || guides.width != v.width || guides.height != v.height ||
+        at.width != v.width || at.height != v.height)
+        return;
+    if (!k.light.known || k.light.frame + 2 < now) {
+        if (!k.told_no_light) k.told_no_light = true, logf("vk: rt path: the light block of a lit draw has not been read yet (no lit draw showed its blocks): the pass waits");
+        return;
+    }
+    struct Disturbed {   // (from here commands are recorded: the game's programs push their descriptors again after)
+        ~Disturbed() { descriptors_disturbed(); }
+    } disturbed;
+    end_pass(cmd);
+    if (!make_once(cmd, k) || !make_sized(cmd, k, v.width, v.height)) return;
+    const VkImageView scene = game_view(k, color, VK_IMAGE_ASPECT_COLOR_BIT, at.color_level[0], at.color_layer[0]);
+    const VkImageView depth = game_view(k, v.depth, VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0);
+    if (!scene || !depth) return;
+    const VkAccelerationStructureKHR tlas = scene_tlas(cmd);   // (its builds are recorded here; it ends with a barrier)
+    if (!tlas) return;
+    const bool bits = scene_alpha();
+    if (bits && (!hit::table() || !hit::bits())) return;
+
+    // the accumulation: why it restarts, and whether the picture shows
+    const pol::Camera cam = camera_of(v, k.light);
+    const pol::Reset why = !k.have_cam ? pol::Reset::kFirst : pol::reset_between(k.cam, cam, k.live.reset);
+    k.live.reset = false;
+    if (why != pol::Reset::kNone) k.since_reset = 0, k.acc_frames = 0, k.need_clear = true, k.resets[static_cast<int>(why)]++;
+    else k.since_reset++;
+    k.cam = cam, k.have_cam = true;
+    const bool show = k.live.mode == pol::Mode::kSun && pol::shows(k.since_reset, k.live.settle);
+    if (k.live.mode == pol::Mode::kSun && !show) k.held++;
+    const bool first_picture = show && k.need_clear;
+    if (show) k.need_clear = false;
+    if (k.frames_run == 0) k.first_run = now;
+
+    // the environment cube, viewed as a cube for this frame
+    VkImageView cube_view = VK_NULL_HANDLE;
+    if (k.light.cube_frame == now && k.light.cube && k.light.cube->image && k.light.cube->cube) {
+        VkFormat vf = VK_FORMAT_UNDEFINED;
+        cube_view = texture_view(k.light.cube, &k.light.cube_nt, k.light.cube_has_view ? &k.light.cube_nv : nullptr, VK_IMAGE_VIEW_TYPE_CUBE, ViewUse::Sample, &vf);
+        if (!cube_view) k.cube_why = "the cube could not be viewed as a cube";
+    } else if (k.light.cube_frame != now) {
+        k.cube_why = "no lit draw this frame bound a cube";
+    } else {
+        k.cube_why = "the texture is not a cube";
+    }
+
+    const bool sampled = sampled_frame(k, now);
+    const uint32_t slot = static_cast<uint32_t>(now % pol::kSlots);
+    clear_slot(cmd, k, slot);
+    full_barrier(cmd, "barrier (rt path: the lit colour and the guides, the counters cleared)");   // (the lit draws' colour and stores)
+    if (sampled) luma_pass(cmd, k, scene, depth, slot, pol::kCntFogBefore, "rt path: the colour's luminance before the fog");
+    {
+        Frame fr{};
+        std::memcpy(fr.inv_view_proj, v.inv_view_proj, sizeof fr.inv_view_proj);
+        k.sun_dir_known = v.sun_known;
+        for (int i = 0; i < 3; i++) fr.eye[i] = v.eye[i], fr.sun[i] = v.sun[i], fr.sun_col[i] = v.sun_known ? k.light.sun[i] : 0.0f;   // (no sun direction known this frame: no sun)
+        fr.sun[3] = k.live.cone_deg * 0.017453292519943295f, fr.sun_col[3] = k.live.sun;
+        const bool have_sky_colour = k.live.sky_color[0] > 0.0f || k.live.sky_color[1] > 0.0f || k.live.sky_color[2] > 0.0f;
+        for (int i = 0; i < 3; i++) fr.sky_col[i] = have_sky_colour ? k.live.sky_color[i] : k.light.sky[i];   // (no cube: the colour the knob says, else the game's ambient colour)
+        fr.sky_col[3] = k.live.sky;
+        fr.decode[0] = k.light.decode[0], fr.decode[1] = k.light.decode[1], fr.decode[2] = k.live.sky_level, fr.decode[3] = k.live.factor;
+        fr.size[0] = static_cast<int32_t>(v.width), fr.size[1] = static_cast<int32_t>(v.height), fr.size[2] = k.live.mode == pol::Mode::kSun ? 1 : 0, fr.size[3] = static_cast<int32_t>(k.live.view);
+        fr.frame[0] = first_picture ? 0 : static_cast<int32_t>(k.acc_frames), fr.frame[1] = k.live.cap, fr.frame[2] = (cube_view ? 1 : 0) | (show ? 2 : 0), fr.frame[3] = static_cast<int32_t>(now & 0xffff);
+        const uint32_t fslot = static_cast<uint32_t>(now % kFrameSlots);
+        std::memcpy(k.frames_at + static_cast<size_t>(fslot) * kFrameBytes, &fr, sizeof fr);
+        Writes w;
+        w.structure(tlas);
+        w.sampled(k.point, depth);
+        w.sampled(k.point, guides.normal);
+        w.sampled(k.point, guides.albedo);
+        w.sampled(k.point, guides.specular);
+        w.stored(scene);
+        w.stored(k.accum.view);
+        w.storage_buffer(k.counters, static_cast<VkDeviceSize>(slot) * kCountersBytes, kCountersBytes);
+        w.storage_buffer(k.calib, 0, 64);
+        w.sampled(k.linear, cube_view ? cube_view : k.dummy_cube_view);
+        w.uniform_buffer(k.frames, static_cast<VkDeviceSize>(fslot) * kFrameBytes, kFrameBytes);
+        if (bits) w.storage_buffer(hit::table(), 0, VK_WHOLE_SIZE), w.storage_buffer(hit::bits(), 0, VK_WHOLE_SIZE);
+        GprofSpan timed(cmd, show ? "rt path: the sun and the sky on the guides" : "rt path: the guides' coverage and the calibration");
+        run(cmd, k.main, w, v.width, v.height, nullptr, 0);
+    }
+    full_barrier(cmd, "barrier (rt path: the pass, before the calibration)");
+    {
+        Writes w;
+        w.storage_buffer(k.counters, static_cast<VkDeviceSize>(slot) * kCountersBytes, kCountersBytes);
+        w.storage_buffer(k.calib, 0, 64);
+        const struct {
+            float pct, knob;
+            uint32_t min_pixels, pad;
+        } pc{k.live.calpct, k.live.factor, pol::kMinPixels, 0};
+        GprofSpan timed(cmd, "rt path: the calibration");
+        Pipe& med = k.median;
+        if (!w.overflow) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, med.pipeline);
+            vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, med.layout, 0, w.n, w.w);
+            vkCmdPushConstants(cmd, med.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+            vkCmdDispatch(cmd, 1, 1, 1);
+        }
+    }
+    texture_written(color);   // (no reason: the lit draw that drew it noted its page map, under the ParLock or in the dry pass; this hook holds no ParLock)
+    full_barrier(cmd, "barrier (rt path: the colour and the calibration)");   // (the lantern lights' pass and the fog's composite read the colour, the next frame's pass the calibration)
+    if (show) k.acc_frames = std::min(k.acc_frames + 1, static_cast<uint32_t>(k.live.cap));
+    k.written[slot] = sampled ? now : 0;   // (only a sampled frame is logged: its luminance sums are made)
+    k.frames_run++;
+    // the fog's effect is measured at the first draw into the scene after the composite
+    k.after_pending = sampled, k.luma_color = color, k.luma_level = at.color_level[0], k.luma_layer = at.color_layer[0], k.fog_frame = now;
+}
+
+void after_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at) {
+    if (!wanted()) return;
+    State& k = st();
+    const uint64_t now = texture_frame_no();
+    if (!k.after_pending || k.fog_frame != now || p.key == kFog) return;
+    std::lock_guard lk(k.mu);
+    if (!k.after_pending || !k.ready || !scene_sized(at) || at.color[0] != k.luma_color) return;
+    k.after_pending = false;
+    const View& v = view();
+    const VkImageView scene = game_view(k, k.luma_color, VK_IMAGE_ASPECT_COLOR_BIT, k.luma_level, k.luma_layer);
+    const VkImageView depth = v.depth ? game_view(k, v.depth, VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0) : VK_NULL_HANDLE;
+    if (!scene || !depth) return;
+    struct Disturbed {
+        ~Disturbed() { descriptors_disturbed(); }
+    } disturbed;
+    end_pass(cmd);
+    full_barrier(cmd, "barrier (rt path: after the fog's composite)");
+    luma_pass(cmd, k, scene, depth, static_cast<uint32_t>(now % pol::kSlots), pol::kCntFogAfter, "rt path: the colour's luminance after the fog");
+    full_barrier(cmd, "barrier (rt path: the luminance after the fog)");
+}
+
+}  // namespace mkwvk::rt::path
+
+namespace mkwvk::rt {
+void pt_note_draw(const NvnState& s, const Program& p) { path::note_draw(s, p); }   // (vk_rt.h: the hook vk_draw.cpp calls)
+}  // namespace mkwvk::rt

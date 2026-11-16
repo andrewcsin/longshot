@@ -1165,6 +1165,42 @@ never changes a range (a lower gain makes every light dimmer by the same factor 
 -8 is 58 mired (17,300 K), kept between 1700 and 25,000 K. The colour is multiplied per channel by the blackbody's linear sRGB at that temperature over the one at 6500 K (Kim et al.'s Planckian locus in xy, Y = 1,
 through the XYZ to linear sRGB matrix), then scaled so its luminance (0.2126 R + 0.7152 G + 0.0722 B) is what it was: a warmer light is as bright as before. Step 0 is the identity.
 
+## Path-traced mode
+
+`RX_VK_RT` bit **64** (ours; `RX_VK_RT=64`, or any bits with it: the gate `rt_di::gate` leaves it as it is, so `vk_rt_scene.cpp` is untouched; no menu row yet) is the first two stages of the path-traced mode designed in
+`work/rt/research/design-path-traced-mode.md`. The code is `gpu/vk/vk_rt_path.cpp` (`vk_rt_path.h`), the rules without Vulkan `rt_pt_policy.h`, the shaders `shaders/rt_pt.comp` (three builds: plain, micromaps, the cut-outs' bits),
+`rt_pt_median.comp` and `rt_pt_luma.comp` (`shaders/rt_pt_build.sh`, headers of its own), `tests/test_rt_pt.py`. Hooks outside those: one marked line in `vk_draw.cpp` (`pt_note_draw`, beside the lamp list's note: a lit
+draw's light block and environment cube are read once a frame), the bit and two declarations in `vk_rt.h`, and in our `vk_rt_guides.cpp` the two calls (`path::at_fog`, `path::after_draw`) and the guides being on for it.
+
+- **Where it runs.** At the fog's composite of the world (`1a7482c0ec9991ea`), over the guide buffers, **before** the game's fog, exposure and tone map and **before the lantern lights' deferred pass**, which adds its light
+  on top of the picture (the path pass has no lamps yet: P2). The fog, the translucents and the water, the particles and the interface run on our colour. Needs the guides (they come on with the bit).
+- **P0, `RX_VK_RT_PT=probe`: measurements, no picture.** One status line, every frame for the first `RX_VK_RT_PT_LOG` (60) frames the pass runs and then every 600: `vk: rt path:`. The share of **pixels** (not stages) that are sky,
+  lit with no guide, normal and roughness only, or have every guide, and of those the four classes (F0 the constant with the channel order proven, the order a guess, a material's F0 read, a material's F0 not found).
+  **The calibration**: for each pixel with every guide that the sun lights (N.L over 0.3 and a shadow ray to the sun that is not blocked: the cut-outs are tested as the other passes' are) the ratio of the game's lit colour's
+  luminance to that of `albedo * sun colour * N.L / pi`, the game's own sun term in the light block's units; a histogram of its logarithm (96 bins of a quarter of a stop), one for each class, and the line gives p10, p25, p50, p75
+  and p90 of all and of each class: **one number (a narrow histogram), one a frame, or one a program (a class off the rest)**. The ratio holds the ambient and the highlights too, so it is high; the factor the picture uses is the
+  `calpct` quantile (25 %) of the ratios kept as a running average, in `rt_pt_median.comp` on the GPU, from the frames before (held until 2,000 pixels). **The fog**: the opaque world's mean luminance of the scene's colour just before
+  the composite and just after it (the first draw into the scene after it): if the fog is in the lit shaders the two agree (ratio 1); if the composite hazes it they differ. **The environment cube**: the fragment stage's cube descriptor
+  of a lit draw resolved through the game's handle (as the census does), its texture, size, faces, levels, format, whether the GPU renders it, and the decode `s`, `k` of the scene block; viewed as a cube for the pass, sampled with
+  `(x, y, -z)` and decoded `rgb * pow(a, k) * s` as the lit programs do. The line says `cube found` or `not found` and why.
+- **Views** (`RX_VK_RT_PT_VIEW` or the control file's `view=`; written over the scene's colour for the covered pixels, so the game's exposure and tone map run over them): `cover` (the guide coverage: sky dark, no guide magenta,
+  normal and roughness only yellow, green, cyan, blue, purple for the four classes of full guides), `ratio` (the calibration's ratio of each lit pixel: grey 0.5 is 1, white 2^6, black not lit or shadowed), `albedosun` (the guide's albedo under
+  the sun with no other light, in the picture's units with the factor: to be compared with the game's lit colour in the sun), `visible` (the sun's shadow ray), `sky` (the cube along the view rays).
+- **P1, `RX_VK_RT_PT=sun`: the picture** (the default with the bit is `probe`). For the covered pixels (every guide): the position from the depth, the guides' normal, roughness, albedo and F0; **the sun**, one shadow ray to a point of its disc
+  (`cone` 0.27 degrees), `albedo * sun * N.L / pi` and the game's GGX highlight (`rt_di_def.comp`'s functions) times the factor (`factor=` where set: the knob; else the measured one) and `sungain`; **the sky**, one
+  cosine-weighted ray from the surface which, if it escapes the top level, takes the environment cube's radiance (decoded, at level `skylevel` 2, times `sky`) or, with no cube, `skycolor` (the knob) else the game's hemisphere
+  colour (which is about 0 in play: say so); a ray that meets a surface brings nothing (no bounce yet: P3), so shadowed ground is dark where the baked ambient made it bright. **The game's baked ambient is dropped.**
+  The sum is **accumulated** in an RGBA32F running mean with its frame count (`cap` 1024 frames) and shown in the scene's colour for the covered pixels; every other pixel is left as the game drew it. Random numbers: the R2 sequence over
+  the frames, each pixel at its own offset.
+- **A still camera.** The accumulation restarts as a whole when the camera moves (the view matrix, the eye, the projection's scales, without the jitter), the sun's direction or colour changes, the size changes, or `reset` is asked
+  for; and the picture shows only after the camera has stood `settle` (2) frames: while it moves the picture is the game's own with our other parts as today. **Moving things in a still view ghost** (a per-pixel reset by depth and
+  guide change is P6). One path a pixel a frame at the scene's size; the frame rate while it accumulates is low.
+- **What the status line counts for P1**: pixels written, rays (the sun's and the sky's), sky rays that met a surface, the frames accumulated, frames the picture was held back, the resets by cause.
+- **Switches**: `RX_VK_RT_PT=probe|sun|off`, `RX_VK_RT_PT_VIEW`, `_SUNGAIN`, `_SKY`, `_FACTOR` (0: measured), `_CALPCT`, `_SKYLEVEL`, `_CONE`, `_CAP`, `_SETTLE`, `_LOG`, `_SKYCOLOR=r,g,b`; and the control file `RX_VK_RT_PT_CTL`
+  (its words once a frame: `probe`, `sun`, `off`, `reset`, `view=`, `sungain=`, `sky=`, `factor=`, `calpct=`, `skylevel=`, `skycolor=`, `cone=`, `cap=`, `settle=`, `log=`). Profile spans (`RX_VK_PASS_TIMING=1`): `rt path: ...`.
+- **Left out of P1 on purpose**: bounces (P3), the lamps, the grid's lights and emission (P2), reflections of the sky in smooth surfaces, water, glass and particles (the game's), pixels with no guide (the game's colour: mixed lighting at the seams),
+  per-pixel resets, any filter, the menu row.
+
 ## Census
 
 `RX_VK_RT_CENSUS=<n>` reads every n-th frame's draws into the scene and tells, once for each distinct program of a geometry class (static,
@@ -1413,6 +1449,7 @@ The spans nest (the loops contain `place` and the search), so they do not add up
 | `RX_VK_RT_REFL_WAY=<inline\|buffer>` | the reflections' way: `inline` (the default: #727's lookup, a ray query in every lit fragment) or `buffer` (the [reflection buffer](#reflection-buffer): the lit programs store a request, one compute pass traces). Read once |
 | `RX_VK_RT_REFL_SIZE=<full\|half>`, `RX_VK_RT_REFL_BUF_VECTOR=<degrees>`, `RX_VK_RT_REFL_BUF_VIRTUAL=<0\|1>`, `RX_VK_RT_REFL_BUF_SEARCH=<0..3>` | the buffer way's buffer size (the scene's, or half); how far the vector of the request a lookup reads may be from its own before the answer is not taken (10); the buffer read at the reflection's image a frame ago (1); the texels round it looked at for a request with a near vector (2). The control file takes `virtual=`, `search=`, `vector=` too |
 | `RX_VK_RT_REFL_HIT=<0\|1\|2>`, `RX_VK_RT_REFL_HIT_LIGHTS=<0\|1>` | the buffer way's pass: a hit's colour from the game's textures (needs `RX_VK_RT_HIT=1`; 1) and the light grid's lights at the hit (1); the control file's `hit=`, `hitlights=`, `hitrays=`, `hitsteps=`, `hitlod=` act at once |
+| `RX_VK_RT=64` (bit), `RX_VK_RT_PT=<probe\|sun\|off>`, `RX_VK_RT_PT_CTL=<file>` | the [path-traced mode](#path-traced-mode): P0 measures (the guides' coverage by pixel, the light units' factor, the fog's place, the environment cube), P1 draws the sun and the sky on the covered pixels, accumulated while the camera stands; the words and `RX_VK_RT_PT_*` switches are in its section |
 | `RX_VK_RT_GUIDES=<0\|1>` | the [guide buffers](#guide-buffers): the shading normal, roughness, albedo and F0 the lit programs store (unset: on when the lantern lights' deferred way is wanted). Read once |
 | `RX_VK_RT_DI_WAY=<inject\|deferred>`, the control file's `diway=auto\|inject\|deferred` | the lantern lights' way in: injected into global illumination's added term (needs bit 4; no highlights, no normal maps), or deferred on the guides (default when they are on): [Lantern lights in the picture](#lantern-lights-in-the-picture) |
 | `RX_VK_RT_DI_CUT=<0..0.25>`, `RX_VK_RT_DI_FLOOR=<0..0.1>`, `RX_VK_RT_DI_SIZE`, the control file's `dicut=`, `difloor=`, `disize=` | the deferred way's relative cut (a light traces only if it weighs that share of the pixel's lights), floor (a pixel whose unshadowed light is under that share of its own colour takes none) and size, **over the Ray-traced lantern lights row's step while they are set** (Low: half, 0.10; Medium: half, 0.05; High: full, 0.05; Ultra: full, 0, floor 0; the floor 0.005 otherwise); 0 is every light traced |

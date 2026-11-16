@@ -1,0 +1,31 @@
+#version 460
+// The path-traced mode's fog measurement (vk_rt_path.cpp, rt_pt_policy.h): the scene's colour's luminance summed over the opaque world (depth under 1), once just before the fog's composite and once just
+// after it. If the fog is in the game's lit shaders the composite leaves the colour as it is and the two means agree; if the composite hazes it, the later one differs. The sums are fixed point (kLumaScale) in
+// words push.at (the sum) and push.at + 1 (the pixels) of the counters.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, r11f_g11f_b10f) uniform readonly image2D scene;
+layout(binding = 1) uniform sampler2D scene_depth;
+layout(binding = 2, std430) buffer Counts { uint c[512]; } counts;
+layout(push_constant) uniform P { ivec2 size; uint at; uint pad; } pc;
+const float kLumaScale = 8.0, kLumaMax = 16.0;
+shared uint s_sum, s_n;
+void main() {
+    if (gl_LocalInvocationIndex == 0u) s_sum = 0u, s_n = 0u;
+    memoryBarrierShared();
+    barrier();
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (all(lessThan(g, pc.size)) && texelFetch(scene_depth, g, 0).r < 1.0) {
+        const vec3 c = imageLoad(scene, g).rgb;
+        const float l = min(dot(c, vec3(0.2126, 0.7152, 0.0722)), kLumaMax);
+        if (!isnan(l) && !isinf(l)) {
+            atomicAdd(s_sum, uint(l * kLumaScale * 256.0 + 0.5));
+            atomicAdd(s_n, 1u);
+        }
+    }
+    memoryBarrierShared();
+    barrier();
+    if (gl_LocalInvocationIndex == 0u) {
+        atomicAdd(counts.c[pc.at], s_sum >> 8u);
+        atomicAdd(counts.c[pc.at + 1u], s_n);
+    }
+}

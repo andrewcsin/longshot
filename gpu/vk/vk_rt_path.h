@@ -1,0 +1,22 @@
+// The path-traced mode (vk_rt_path.cpp, rt_pt_policy.h, shaders/rt_pt.comp, docs/ray-tracing.md, Path-traced mode; design: work/rt/research/design-path-traced-mode.md): RX_VK_RT bit 64. Ours, not #727's.
+// P0 (RX_VK_RT_PT=probe) measures; P1 (RX_VK_RT_PT=sun) draws the first picture. Three hook lines outside this file: vk_draw.cpp calls pt_note_draw beside the lamp list's note
+// (the light block and the environment cube are read from a lit draw's bindings), vk_rt_guides.cpp (ours) calls at_fog and after_draw (the fog's composite into the scene is where the pass runs,
+// the frame's first draw after it is where the fog is measured), and guides::on() wants the guides.
+#pragma once
+
+#include "vk_rt.h"
+#include "vk_rt_guides.h"
+
+namespace mkwvk::rt::path {
+
+/// RX_VK_RT bit 64, and the mode (RX_VK_RT_PT) is not `off`. One load after the first call
+bool wanted();
+/// At the fog's composite into the scene (vk_rt_guides.cpp guides_before_draw, before the lantern lights' deferred pass, which adds on top of the picture until the sun and the lights are one picture, P2),
+/// with this frame's guides: the pass runs, outside a render pass (ended here)
+void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& guides);
+/// Every draw's top (vk_rt_guides.cpp guides_before_draw): the first draw into the scene after the fog's composite is where the fog's effect on the colour is measured (outside a render pass: ended here)
+void after_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at);
+/// A lit draw's bindings: the light block (the sun's colour, the cube's decode) and the environment cube are read once a frame (called from vk_draw.cpp beside the lamp list's note)
+void note_draw(const NvnState& s, const Program& p);
+
+}  // namespace mkwvk::rt::path

@@ -1,0 +1,42 @@
+#version 460
+// The path-traced mode's calibration (vk_rt_path.cpp, rt_pt_policy.h): after rt_pt.comp, one workgroup over this frame's slot of the counters: the four classes' histograms added, the ratio at the
+// quantile push.pct taken (rt_pt_policy.h quantile: the first bin whose running sum reaches the share, its middle), and the factor the pass uses kept as an average in the logarithm
+// (rt_pt_policy.h smoothed: only where there are kMinPixels sunlit pixels at least). calib.v: 0 the factor, 1 the ratio measured this frame, 2 the pixels, 3.. the quantiles 0.1, 0.25, 0.5, 0.75, 0.9.
+layout(local_size_x = 96) in;
+layout(binding = 0, std430) readonly buffer Counts { uint c[512]; } counts;
+layout(binding = 1, std430) buffer Calib { float v[16]; } calib;
+layout(push_constant) uniform P { float pct; float knob; uint min_pixels; uint pad; } pc;
+const int kBins = 96, kClasses = 4;
+const float kLo = -16.0, kStep = 0.25, kAverage = 0.9;
+const uint kHistAt = 32u, kCntLit = 9u;
+shared uint s_bin[96];
+
+float ratio_of_bin(int bin) { return exp2(kLo + (float(bin) + 0.5) * kStep); }
+float quantile(float q, uint total) {
+    if (total == 0u) return 0.0;
+    const float want = clamp(q, 0.0, 1.0) * float(total);
+    uint sum = 0u;
+    for (int i = 0; i < kBins; i++) {
+        sum += s_bin[i];
+        if (float(sum) >= want && s_bin[i] != 0u) return ratio_of_bin(i);
+    }
+    return ratio_of_bin(kBins - 1);
+}
+void main() {
+    const uint i = gl_LocalInvocationIndex;
+    uint s = 0u;
+    for (int k = 0; k < kClasses; k++) s += counts.c[kHistAt + uint(k * kBins) + i];
+    s_bin[i] = s;
+    memoryBarrierShared();
+    barrier();
+    if (i != 0u) return;
+    uint total = 0u;
+    for (int b = 0; b < kBins; b++) total += s_bin[b];
+    const float measured = quantile(pc.pct, total);
+    float factor = calib.v[0];
+    if (total >= pc.min_pixels && measured > 0.0) factor = factor > 0.0 ? exp2(kAverage * log2(factor) + (1.0 - kAverage) * log2(measured)) : measured;
+    calib.v[0] = factor;
+    calib.v[1] = measured;
+    calib.v[2] = float(total);
+    calib.v[3] = quantile(0.1, total), calib.v[4] = quantile(0.25, total), calib.v[5] = quantile(0.5, total), calib.v[6] = quantile(0.75, total), calib.v[7] = quantile(0.9, total);
+}

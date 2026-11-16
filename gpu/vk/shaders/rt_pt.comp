@@ -1,0 +1,249 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+// The path-traced mode's pass (vk_rt_path.cpp, rt_pt_policy.h, docs/ray-tracing.md, Path-traced mode; design work/rt/research/design-path-traced-mode.md): at the fog's composite of the world, over the
+// guide buffers the lit draws stored (vk_rt_guides.cpp), before the game's fog, exposure and tone map. Ours, not #727's.
+//   P0 (mode 0, `probe`): measurements. Each pixel is classed (sky, a lit pixel with no guide, normal and roughness only, every guide in one of four classes), and for a pixel with every guide that the sun
+//      lights (N.L over kLitMin, a shadow ray to the sun not blocked) the ratio of the game's lit colour to what the game's own sun term gives for the guide's albedo (albedo * sun colour * N.L / pi, in the
+//      light block's units, rt_guide_policy.h) goes into a histogram of its logarithm, one for each class; the counts are written to a slot of the counters' buffer, read five frames later. Views
+//      (pc view): the coverage, the ratio, the albedo under the sun, the visibility, the sky cube along the view rays.
+//   P1 (mode 1, `sun`): the picture for the covered pixels (every guide): the sun, one shadow ray to a point of its disc (a cone of rb.sun.w), `albedo * sun * N.L / pi` and the game's own GGX highlight
+//      (rt_di_def.comp's fresnel, ggx, visibility: read in the world program's text), times the factor (the game's light values to the picture's units: the knob, or the one the median pass measured on
+//      the frames before: calib.v[0]); the sky: one cosine-weighted ray from the surface, which escapes to the game's environment cube (decoded rgb * pow(a, k) * s, sampled at a level) or, with no cube,
+//      to a colour; a ray that meets a surface brings nothing (no bounce yet: P3); the game's baked ambient is dropped. The sum is accumulated in a float image while the camera stands (a running mean
+//      with a count, held at a cap) and shown in the scene's colour in place of the game's lighting; every other pixel is left as the game drew it.
+// Builds: -DOMM (opacity micromaps: the cut-outs cut in the structure), -DALPHA (the cut-outs' bits in the ray's loop, rt_alpha.glsl), neither (as they are).
+#ifdef OMM
+#extension GL_EXT_opacity_micromap : require
+#define RAYS (gl_RayFlagsOpaqueEXT | gl_RayFlagsForceOpacityMicromap2StateEXT | gl_RayFlagsTerminateOnFirstHitEXT)
+#else
+#define RAYS RT_FLAGS(gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT)
+#endif
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform accelerationStructureEXT tlas;
+layout(binding = 1) uniform sampler2D scene_depth;
+layout(binding = 2) uniform sampler2D guide_normal;     // (RGBA16F: the shading normal, world space, unit length; the roughness, linear)
+layout(binding = 3) uniform sampler2D guide_albedo;     // (RGBA8: the diffuse albedo)
+layout(binding = 4) uniform sampler2D guide_specular;   // (RGBA8: F0; the flags byte over 255: rt_guide_policy.h kFlag*)
+layout(binding = 5, r11f_g11f_b10f) uniform image2D scene;   // (the scene's colour: read and written by the invocation of its pixel alone)
+layout(binding = 6, rgba32f) uniform image2D accum;     // (the running mean's rgb and the frames it holds)
+layout(binding = 7, std430) buffer Counts { uint c[512]; } counts;      // (this frame's slot: rt_pt_policy.h kCnt*, then the histograms from kHistAt)
+layout(binding = 8, std430) readonly buffer Calib { float v[16]; } calib;   // (v[0]: the factor the median pass measured)
+layout(binding = 9) uniform samplerCube sky_cube;       // (the game's environment cube, or a 1 x 1 stand-in: flags.z bit 0 says which)
+layout(binding = 10, std140, row_major) uniform PtFrame {
+    mat4 inv_view_proj;   // (this frame's, as drawn: a texel and its depth to the world)
+    vec4 eye;             // (xyz: the camera's place)
+    vec4 sun;             // (xyz: towards the sun, unit; w: the disc's half angle, radians)
+    vec4 sun_col;         // (rgb: the sun's colour as the light block has it; w: the sun's gain)
+    vec4 sky_col;         // (rgb: the sky's colour where there is no cube; w: the sky's gain)
+    vec4 decode;          // (x: s, y: k of the cube's decode rgb * pow(a, k) * s; z: the level the sky is sampled at; w: the factor's knob, 0: the measured one)
+    ivec4 size;           // (x, y: the scene's size; z: the mode, 0 probe, 1 sun; w: the view, rt_pt_policy.h View)
+    ivec4 frame;          // (x: frames since the accumulation was reset, 0: reset now; y: the accumulation's cap; z: bit 0 a cube, bit 1 show the picture; w: a seed)
+} pt;
+#ifdef ALPHA
+layout(binding = 11, std430) readonly buffer AlphaTable { uvec4 rec[]; } rt_alpha_table;
+layout(binding = 12, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bits;
+#include "rt_alpha.glsl"
+#else
+#define RT_FLAGS(flags) (flags)   // (rt_alpha.glsl is for the ALPHA build: the others are as they were)
+#define RT_PROCEED(q) while (rayQueryProceedEXT(q)) {}
+#endif
+
+// (rt_pt_policy.h: the histogram's bins, the counters' words)
+const int kBins = 96, kClasses = 4;
+const float kLo = -16.0, kStep = 0.25, kLitMin = 0.3, kLumaScale = 8.0, kLumaMax = 16.0;
+const uint kCntPixels = 0u, kCntSky = 1u, kCntNone = 2u, kCntShading = 3u, kCntFull = 4u, kCntClass0 = 5u, kCntLit = 9u, kCntShadowed = 10u, kCntWritten = 11u, kCntPaths = 12u, kCntSkyHit = 13u, kHistAt = 32u;
+const float kPi = 3.14159265359;
+const uint kMaskSun = 0x9fu;   // (the sun's and the sky's rays' instance mask: the inline reflection's sun ray's, rt_refl_lookup.frag)
+
+shared uint s_cnt[16];
+shared uint s_hist[kClasses * kBins];
+
+vec3 world_of(ivec2 g, float depth) {
+    const vec2 uv = (vec2(g) + 0.5) / vec2(pt.size.xy);
+    const vec4 w = pt.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth * 2.0 - 1.0, 1.0);
+    return w.xyz / w.w;
+}
+float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+uint hash(uvec2 p) {
+    uint h = p.x * 1597334677u ^ p.y * 3812015801u;
+    h ^= h >> 15, h *= 0x2c1b3c6du, h ^= h >> 12, h *= 0x297a2d39u, h ^= h >> 15;
+    return h;
+}
+/// A point of the unit square for this pixel and frame: the R2 sequence over the frames, each pixel at its own offset (Cranley-Patterson)
+vec2 square(ivec2 g, uint salt) {
+    const uint h = hash(uvec2(g) ^ uvec2(uint(pt.frame.w) + salt * 0x9e3779b9u));
+    const vec2 offset = vec2(float(h & 0xffffu), float(h >> 16)) * (1.0 / 65536.0);
+    return fract(offset + float(pt.frame.x) * vec2(0.7548776662, 0.5698402910));
+}
+void basis(vec3 n, out vec3 t, out vec3 b) {
+    t = normalize(cross(abs(n.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), n));
+    b = cross(n, t);
+}
+/// 1 when nothing stands between from and infinity along dir (an instance of the sun's mask)
+bool escapes(vec3 from, vec3 dir) {
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, tlas, RAYS, kMaskSun, from, 0.0, dir, 100000.0);
+    RT_PROCEED(q);
+    return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT;
+}
+
+// ---- the game's sun highlight (rt_di_def.comp: fresnel, ggx, visibility, read in the world program's text, lit-shader-lamps.md Q2) ----
+vec3 fresnel(vec3 f0, float v_dot_h) { return f0 + (1.0 - f0) * exp2(v_dot_h * (-5.55472994 * v_dot_h - 6.98316002)); }
+float ggx(float n_dot_h, float alpha) {
+    const float d = fma(fma(alpha * alpha, n_dot_h, -n_dot_h), n_dot_h, 1.0);
+    const float r = alpha / max(d, 1e-6);
+    return r * r * (1.0 / kPi);
+}
+float visibility(float n_dot_l, float n_dot_v, float roughness) {
+    const float k = (0.5 * roughness + 0.5) * (0.5 * roughness + 0.5) * 0.5;
+    return max(0.0, (1.0 / fma(1.0 - k, n_dot_l, k)) * 0.25 * (1.0 / fma(1.0 - k, n_dot_v, k)));
+}
+
+/// The sky's radiance along a direction: the game's cube (the shader's own coordinate, (x, y, -z), and decode) or the colour
+vec3 sky_radiance(vec3 dir) {
+    if ((pt.frame.z & 1) != 0) {
+        const vec4 t = textureLod(sky_cube, vec3(dir.x, dir.y, -dir.z), pt.decode.z);
+        return t.rgb * pow(abs(t.a), pt.decode.y) * pt.decode.x * pt.sky_col.w;
+    }
+    return pt.sky_col.rgb * pt.sky_col.w;
+}
+
+/// The coverage view's colours (rt_guide_policy.h cover_colour, raised to 2.2 as the guide views are)
+vec3 cover_colour(int cover) {
+    vec3 c = cover == 0 ? vec3(0.08) : cover == 1 ? vec3(1.0, 0.0, 1.0) : cover == 2 ? vec3(1.0, 0.85, 0.0) : cover == 3 ? vec3(0.0, 0.75, 0.0) : cover == 4 ? vec3(0.0, 0.75, 0.75)
+           : cover == 5 ? vec3(0.1, 0.3, 1.0) : vec3(0.6, 0.3, 0.8);
+    return pow(c, vec3(2.2));
+}
+
+void main() {
+    const uint lid = gl_LocalInvocationIndex;
+    if (lid < 16u) s_cnt[lid] = 0u;
+    for (uint i = lid; i < uint(kClasses * kBins); i += 64u) s_hist[i] = 0u;
+    memoryBarrierShared();
+    barrier();
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (all(lessThan(g, pt.size.xy))) {
+        atomicAdd(s_cnt[kCntPixels], 1u);
+        const float d = texelFetch(scene_depth, g, 0).r;
+        const int view = pt.size.w;
+        const bool picture = pt.size.z == 1 && (pt.frame.z & 2) != 0;
+        if (d >= 1.0) {
+            atomicAdd(s_cnt[kCntSky], 1u);
+            if (view == 1) imageStore(scene, g, vec4(cover_colour(0), 1.0));
+            if (view == 4) {
+                const vec3 dir = normalize(world_of(g, 1.0) - pt.eye.xyz);
+                imageStore(scene, g, vec4(pow(sky_radiance(dir), vec3(1.0 / 2.2)), 1.0));
+            }
+            if (picture) imageStore(accum, g, vec4(0.0));
+        } else {
+            const vec4 sp = texelFetch(guide_specular, g, 0);
+            const uint flags = uint(sp.a * 255.0 + 0.5);
+            const vec4 nr = texelFetch(guide_normal, g, 0);
+            const float nlen = length(nr.xyz);
+            const bool full = (flags & 3u) == 3u && nlen > 0.5 && nlen < 1.5;
+            int cover = 1;   // (rt_guide_policy.h Cover: 1 none, 2 normal and roughness only, 3 every guide, 4 order guess, 5 material F0, 6 material F0 not found)
+            int cls = 0;
+            if (full) {
+                if ((flags & 20u) == 0u) cover = 6, cls = 3;   // (neither F0 fixed (4) nor F0 read (16): the approximate class)
+                else if ((flags & 16u) != 0u) cover = 5, cls = 2;
+                else if ((flags & 8u) != 0u) cover = 4, cls = 1;
+                else cover = 3, cls = 0;
+                atomicAdd(s_cnt[kCntFull], 1u);
+                atomicAdd(s_cnt[kCntClass0 + uint(cls)], 1u);
+            } else if ((flags & 1u) != 0u) {
+                cover = 2;
+                atomicAdd(s_cnt[kCntShading], 1u);
+            } else {
+                atomicAdd(s_cnt[kCntNone], 1u);
+            }
+            if (view == 1) imageStore(scene, g, vec4(cover_colour(cover), 1.0));
+            if (!full) {
+                if (picture) imageStore(accum, g, vec4(0.0));   // (not ours: the game's colour stays, and the pixel's memory restarts when it is covered again)
+                if (view == 4) imageStore(scene, g, vec4(0.0, 0.0, 0.0, 1.0));
+            } else {
+                const vec3 P = world_of(g, d);
+                const vec3 N = nr.xyz / nlen;
+                const vec3 albedo = texelFetch(guide_albedo, g, 0).rgb;
+                const vec3 Vv = pt.eye.xyz - P;
+                const float dist = length(Vv);
+                const vec3 V = Vv / max(dist, 1e-6);
+                const float rough = clamp(nr.w, 0.0, 1.0);
+                const vec3 L = normalize(pt.sun.xyz);
+                const float n_dot_l = dot(N, L);
+                const vec3 from = P + N * (0.01 + 0.002 * dist);
+                // the sun: one ray to a point of its disc
+                float vis = 0.0;
+                if (n_dot_l > 0.0) {
+                    vec3 t, b;
+                    basis(L, t, b);
+                    const vec2 xi = square(g, 1u);
+                    const float phi = 6.2831853 * xi.y, r = tan(pt.sun.w) * sqrt(xi.x);
+                    vis = escapes(from, normalize(L + t * (r * cos(phi)) + b * (r * sin(phi)))) ? 1.0 : 0.0;
+                    atomicAdd(s_cnt[kCntPaths], 1u);
+                }
+                const vec3 sun_term = albedo * pt.sun_col.rgb * (n_dot_l / kPi);   // (the game's own sun term in the light block's units, before the factor)
+                if (n_dot_l > kLitMin) {
+                    if (vis > 0.0) {
+                        // the calibration: the game's lit colour against that term
+                        const float game = luma(imageLoad(scene, g).rgb), pred = luma(sun_term);
+                        if (pred > 1e-9 && game > 0.0 && !isnan(game) && !isinf(game)) {
+                            const int bin = clamp(int(floor((log2(game / pred) - kLo) / kStep)), 0, kBins - 1);
+                            atomicAdd(s_hist[cls * kBins + bin], 1u);
+                            atomicAdd(s_cnt[kCntLit], 1u);
+                        }
+                    } else {
+                        atomicAdd(s_cnt[kCntShadowed], 1u);
+                    }
+                }
+                const float factor = pt.decode.w > 0.0 ? pt.decode.w : (calib.v[0] > 0.0 ? calib.v[0] : 1.0);
+                if (view == 2) {
+                    const float pred = luma(sun_term);
+                    const float ratio = vis > 0.0 && n_dot_l > kLitMin && pred > 1e-9 ? luma(imageLoad(scene, g).rgb) / pred : 0.0;
+                    imageStore(scene, g, vec4(vec3(ratio > 0.0 ? clamp(0.5 + 0.08 * log2(ratio), 0.0, 1.0) : 0.0), 1.0));   // (grey 0.5 is ratio 1, white 2^6, black none)
+                } else if (view == 3) {
+                    imageStore(scene, g, vec4(sun_term * vis * factor * pt.sun_col.w, 1.0));   // (what the game's sun term gives for the guide's albedo, in the picture's units: to be compared with the game's own lit colour)
+                } else if (view == 5) {
+                    imageStore(scene, g, vec4(vec3(pow(vis, 2.2)), 1.0));
+                } else if (view == 4) {
+                    imageStore(scene, g, vec4(0.0, 0.0, 0.0, 1.0));
+                }
+                if (picture) {
+                    // the picture: the sun's diffuse and highlight, the sky's diffuse
+                    vec3 colour = sun_term * vis * factor * pt.sun_col.w;
+                    if (vis > 0.0) {
+                        const vec3 H = normalize(L + V);
+                        const float n_dot_h = max(dot(N, H), 0.0), v_dot_h = max(dot(V, H), 0.0), n_dot_v = max(dot(N, V), 0.0);
+                        const float alpha = rough * rough;
+                        colour += pt.sun_col.rgb * fresnel(sp.rgb, v_dot_h) * (ggx(n_dot_h, alpha) * visibility(n_dot_l, n_dot_v, rough) * n_dot_l) * factor * pt.sun_col.w;
+                    }
+                    {
+                        vec3 t, b;
+                        basis(N, t, b);
+                        const vec2 xi = square(g, 2u);
+                        const float phi = 6.2831853 * xi.y, r = sqrt(xi.x);
+                        const vec3 dir = normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + N * sqrt(max(1.0 - xi.x, 0.0)));
+                        atomicAdd(s_cnt[kCntPaths], 1u);
+                        if (escapes(from, dir)) colour += albedo * sky_radiance(dir);
+                        else atomicAdd(s_cnt[kCntSkyHit], 1u);
+                    }
+                    if (!any(isnan(colour)) && !any(isinf(colour))) {
+                        const vec4 old = imageLoad(accum, g);
+                        const uint n = pt.frame.x == 0 || old.a <= 0.0 ? 0u : uint(old.a + 0.5);
+                        const uint n_new = min(n + 1u, uint(pt.frame.y));
+                        const vec3 mean = n == 0u ? colour : mix(old.rgb, colour, 1.0 / float(n_new));
+                        imageStore(accum, g, vec4(mean, float(n_new)));
+                        imageStore(scene, g, vec4(max(mean, vec3(0.0)), 1.0));
+                        atomicAdd(s_cnt[kCntWritten], 1u);
+                    }
+                }
+            }
+        }
+    }
+    memoryBarrierShared();
+    barrier();
+    if (lid < 16u && s_cnt[lid] != 0u) atomicAdd(counts.c[lid], s_cnt[lid]);
+    for (uint i = lid; i < uint(kClasses * kBins); i += 64u)
+        if (s_hist[i] != 0u) atomicAdd(counts.c[kHistAt + i], s_hist[i]);
+}

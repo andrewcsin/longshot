@@ -34,6 +34,7 @@
 #include "rt_lamps_policy.h"   // (SceneVotes)
 #include "vk_menu.h"
 #include "vk_rt_di.h"          // (the deferred pass at the fog's composite)
+#include "vk_rt_path.h"        // (the path-traced mode: its pass at the fog's composite, ahead of the lantern lights')
 #include "vk_shader.h"
 #include "vk_texture.h"
 
@@ -260,7 +261,7 @@ bool on() {
     static const bool v = [] {
         if (!rt::on()) return false;
         const rt_guide::Ask ask = rt_guide::ask_from(getenv("RX_VK_RT_DI_WAY"));
-        const bool consumer = (mode() & kDI) != 0 && rt_guide::deferred_wanted(ask);
+        const bool consumer = ((mode() & kDI) != 0 && rt_guide::deferred_wanted(ask)) || (mode() & kPath) != 0;   // (the path-traced mode is a consumer too)
         return rt_guide::guides_from(getenv("RX_VK_RT_GUIDES"), consumer);
     }();
     return v;
@@ -344,6 +345,7 @@ void guides_bind_set(VkCommandBuffer cmd, const NvnState& s, const Program& p, c
 /// fog's composite is where the deferred lantern lights go in
 void guides_before_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at) {
     if (!guides::on()) return;
+    path::after_draw(cmd, p, at);   // (ours: the path-traced mode measures the fog's effect at the first draw into the scene after the composite)
     const bool fog = p.key == kFog;
     if (!p.rt_guide && !fog && !p.rt_gi && !p.rt_refl && !p.rt_lamp) return;
     State& k = st();
@@ -362,6 +364,7 @@ void guides_before_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets
     // (the fog's composite into the scene: the opaque world is lit; the lantern lights' deferred pass, with this frame's guides, before it. The lock is not held: it asks for the images)
     if (!scene_sized(at) || at.color[0] != k.scene || at.color[0]->id != k.scene_id) return;
     const guides::Images im = guides::frame_images();
+    path::at_fog(cmd, at, im);   // (the path-traced mode's pass first: the lantern lights' deferred pass adds on top of its picture)
     di::deferred_at_fog(cmd, at, im);
 }
 

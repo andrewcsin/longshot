@@ -1,0 +1,135 @@
+"""The path-traced mode (RX_VK_RT bit 64; gpu/vk/rt_pt_policy.h, vk_rt_path.cpp, shaders/rt_pt.comp, rt_pt_median.comp, rt_pt_luma.comp): the pure rules built as C++ and run (tests/test_rt_pt.cpp), that
+the shaders say what the policy says (bins, counters' words, flags), that the host's block and its descriptor writes fit, that the hooks outside our files are few, marked and where the design says, that the
+headers are made by our script, and that the switches and the status line are documented. No game, GPU or Vulkan.
+
+python -I -B tests/test_rt_pt.py [--cxx g++]
+"""
+import argparse
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+
+RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+
+ROOT = Path(__file__).resolve().parents[1]
+VK = ROOT / "gpu" / "vk"
+SH = VK / "shaders"
+
+
+def need(ok, why):
+    if not ok:
+        raise SystemExit("FAIL: " + why)
+
+
+def read(path):
+    return path.read_text(encoding="utf-8")
+
+
+def function(text, marker):
+    start = text.index(marker)
+    depth = 0
+    for at in range(text.index("{", start), len(text)):
+        depth += text[at] == "{"
+        depth -= text[at] == "}"
+        if depth == 0:
+            return text[start:at + 1]
+    raise SystemExit("unterminated: " + marker)
+
+
+def build_and_run(cxx, source, extra=()):
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "t.exe"
+        r = subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-O1", *extra, str(source), "-o", str(exe)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        need(not r.returncode, "%s did not build:\n%s" % (source.name, r.stdout))
+        r = subprocess.run([str(exe)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        need(not r.returncode and "ok" in r.stdout.split(), "%s failed:\n%s%s" % (source.name, r.stderr, r.stdout))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cxx", default="g++")
+    args = parser.parse_args()
+
+    build_and_run(args.cxx, ROOT / "tests" / "test_rt_pt.cpp")
+
+    policy = read(VK / "rt_pt_policy.h")
+    host = read(VK / "vk_rt_path.cpp")
+    main_cs = read(SH / "rt_pt.comp")
+    median = read(SH / "rt_pt_median.comp")
+    luma = read(SH / "rt_pt_luma.comp")
+    script = read(SH / "rt_pt_build.sh")
+
+    # 1. the shaders say what the policy says
+    need("const int kBins = 96, kClasses = 4;" in main_cs and "const int kBins = 96, kClasses = 4;" in median and "kBins = 96, kClasses = 4;" in policy, "the histograms' shape")
+    need("const float kLo = -16.0, kStep = 0.25, kLitMin = 0.3, kLumaScale = 8.0, kLumaMax = 16.0;" in main_cs and "kLo = -16.0f, kStep = 0.25f, kLitMin = 0.3f;" in policy and "kLumaScale = 8.0f, kLumaMax = 16.0f;" in policy,
+         "the bins' range, the lit threshold and the luminance's fixed point")
+    need("const float kLo = -16.0, kStep = 0.25, kAverage = 0.9;" in median and "kAverage = 0.9f" in policy and "exp2(kAverage * log2(factor) + (1.0 - kAverage) * log2(measured))" in median, "the median pass's average is the policy's")
+    need("const uint kCntPixels = 0u, kCntSky = 1u, kCntNone = 2u, kCntShading = 3u, kCntFull = 4u, kCntClass0 = 5u, kCntLit = 9u, kCntShadowed = 10u, kCntWritten = 11u, kCntPaths = 12u, kCntSkyHit = 13u, kHistAt = 32u;" in main_cs,
+         "the pass's counters' words")
+    for text in ("kCntPixels = 0,", "kCntSky,", "kCntNone,", "kCntShading,", "kCntFull,", "kCntClass0, kCntClass1, kCntClass2, kCntClass3,", "kCntLit,", "kCntShadowed,", "kCntWritten,", "kCntPaths,", "kCntSkyHit,",
+                 "kCntFogBefore = 16", "kHistAt = 32,", "kCntWords = 512,"):
+        need(text in policy, "the policy's words: " + text)
+    need("const uint kHistAt = 32u, kCntLit = 9u;" in median and "uint c[512]" in main_cs and "uint c[512]" in median and "uint c[512]" in luma, "the median pass and the counters' size")
+    need("cover = 6, cls = 3" in main_cs and "cover = 5, cls = 2" in main_cs and "cover = 4, cls = 1" in main_cs and "cover = 3, cls = 0" in main_cs and "(flags & 20u) == 0u" in main_cs,
+         "the pass's classes are class_of_flags'")
+    need("float luma(vec3 c)" in main_cs and "0.2126, 0.7152, 0.0722" in main_cs and "0.2126, 0.7152, 0.0722" in luma, "the luminance")
+    for text in ("fresnel(vec3 f0, float v_dot_h) { return f0 + (1.0 - f0) * exp2(v_dot_h * (-5.55472994 * v_dot_h - 6.98316002)); }", "const float d = fma(fma(alpha * alpha, n_dot_h, -n_dot_h), n_dot_h, 1.0);",
+                 "const float k = (0.5 * roughness + 0.5) * (0.5 * roughness + 0.5) * 0.5;"):
+        need(text in main_cs and text in read(SH / "rt_di_def.comp"), "the game's sun highlight is rt_di_def.comp's: " + text)
+    need("pow(abs(t.a), pt.decode.y) * pt.decode.x" in main_cs and "vec3(dir.x, dir.y, -dir.z)" in main_cs, "the cube's lookup and decode are the lit programs'")
+    need("0x9fu" in main_cs, "the sun's and the sky's rays' mask is the inline reflection's sun ray's")
+
+    # 2. the block and the writes
+    block = main_cs[main_cs.index("uniform PtFrame {"):main_cs.index("} pt;")]
+    need(block.count("mat4") == 1 and block.count("vec4") == 7 and block.count("ivec4") == 2, "the pass's block: a matrix, five vectors, two integer vectors (176 bytes)")
+    need("static_assert(sizeof(Frame) == 176" in host and "float inv_view_proj[16];" in function(host, "struct Frame {") and "float eye[4], sun[4], sun_col[4], sky_col[4], decode[4];" in function(host, "struct Frame {") and
+         "int32_t size[4], frame[4];" in function(host, "struct Frame {"), "the host's block is the shader's")
+    need("kMaxWrites = 24, kMaxBuffers = 16" in host and "bool overflow = false;" in host and "if (w.overflow) return;" in function(host, "void run(") and "if (!w.overflow)" in host, "a push past the writes' arrays is refused")
+    # (the main pass: 11 writes, 13 with the cut-outs' tables; buffers 3 + 2; both under the arrays)
+    pushed = function(host, "void at_fog(")
+    need(pushed.count("w.structure(") + pushed.count("w.sampled(") + pushed.count("w.stored(") + pushed.count("w.storage_buffer(") + pushed.count("w.uniform_buffer(") <= 15, "the main pass (13 with the cut-outs' tables) and the calibration (2) push at most 15 writes between them, each in its own push")
+    need("std::vector<VkDescriptorType> b = {kStructure, kSampler, kSampler, kSampler, kSampler, kStorage, kStorage, kBuffer, kBuffer, kSampler, kUniform};" in host, "the main pass's binding types are the shader's order")
+    need(re.search(r"binding = 0\) uniform accelerationStructureEXT", main_cs) and "binding = 9) uniform samplerCube" in main_cs and "binding = 10, std140, row_major) uniform PtFrame" in main_cs and "binding = 11, std430" in main_cs, "the bindings")
+    need("vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT" in host and "Shader::TextureType::ColorCube" in host, "the cube is the fragment stage's cube descriptor")
+
+    # 3. the headers: ours, by our script, from the sources named
+    for src, header, var in (("rt_pt.comp", "rt_pt_comp", "RT_PT_COMP_SPV"), ("rt_pt.comp", "rt_pt_omm_comp", "RT_PT_OMM_COMP_SPV"), ("rt_pt.comp", "rt_pt_alpha_comp", "RT_PT_ALPHA_COMP_SPV"),
+                             ("rt_pt_median.comp", "rt_pt_median_comp", "RT_PT_MEDIAN_COMP_SPV"), ("rt_pt_luma.comp", "rt_pt_luma_comp", "RT_PT_LUMA_COMP_SPV")):
+        need("build %s %s %s" % (src, header, var) in script, "rt_pt_build.sh makes " + header)
+        h = (SH / (header + "_spv.h")).read_bytes()
+        need(chr(13).encode() not in h and var.encode() in h, header + "_spv.h: LF line ends, the variable named")
+    for other in re.findall(r"^build (\S+) (\S+) ", script, re.M):
+        need(other[1].startswith("rt_pt"), "rt_pt_build.sh makes only the headers of the names it owns")
+    need("-DOMM" in script and "-DALPHA" in script, "the cut-out builds")
+
+    # 4. the hooks outside our files: few, marked, where the design says
+    draw = read(VK / "vk_draw.cpp")
+    need(draw.count("pt_note_draw") == 1 and "if (rt::pt_on()) rt::pt_note_draw(s, p);   // (ours, not #727's" in draw, "vk_draw.cpp: one hook line, marked")
+    need(draw.index("rt::lights_note_draw(s, p,") < draw.index("rt::pt_note_draw(s, p)"), "vk_draw.cpp: beside the lamp list's note")
+    h = read(VK / "vk_rt.h")
+    need("kPath = 64" in h and "inline bool pt_on()" in h and "void pt_note_draw(const NvnState& s, const Program& p);" in h and h.count("ours, not #727's") >= 3, "vk_rt.h: the bit, pt_on, pt_note_draw, marked")
+    scene = read(VK / "vk_rt_scene.cpp")
+    need("rt_pt" not in scene and "path::" not in scene, "vk_rt_scene.cpp is untouched: the gate is rt_di::gate's, which leaves bit 64 as it is")
+    guides = read(VK / "vk_rt_guides.cpp")
+    need(guides.count("path::at_fog(") == 1 and guides.count("path::after_draw(") == 1 and guides.index("path::at_fog(") < guides.index("di::deferred_at_fog(cmd, at, im)"), "vk_rt_guides.cpp: the path pass before the lantern lights'")
+    need("(mode() & kPath) != 0" in function(guides, "bool on()"), "the guides are on for the path-traced mode")
+    for name in ("vk_rt_refl.cpp", "vk_rt_gi.cpp", "vk_progcache.cpp", "vk_api.h"):
+        need("rt_pt" not in read(VK / name) and "path::" not in read(VK / name), name + " is untouched")
+
+    # 5. the order at the fog's composite, the mode's rules in the host
+    body = function(host, "void at_fog(")
+    need(body.index("end_pass(cmd);") < body.index("scene_tlas(cmd)") and body.index("clear_slot(") < body.index("run(cmd, k.main") < body.index("vkCmdDispatch(cmd, 1, 1, 1)"), "at_fog: the pass, then the calibration, outside a render pass")
+    need("k.live.mode == pol::Mode::kSun && pol::shows(k.since_reset, k.live.settle)" in body and "pol::reset_between(k.cam, cam, k.live.reset)" in body, "the picture shows when the camera has stood; a move resets")
+    need("first_picture ? 0" in body, "the first frame of the picture starts the mean again (the image holds the frames before the reset)")
+    need("RX_VK_RT_PT_CTL" in host and "pol::live_word(k.live, w)" in function(host, "void read_ctl("), "the control file")
+    need("(mode() & pol::kBit) != 0" in function(host, "bool wanted()") and 'getenv("RX_VK_RT_PT")' in function(host, "bool wanted()"), "the bit and the switch, read once")
+
+    # 6. documented
+    doc = read(ROOT / "docs" / "ray-tracing.md")
+    for word in ("## Path-traced mode", "RX_VK_RT_PT", "RX_VK_RT_PT_CTL", "vk: rt path:", "rt_pt_build.sh", "probe", "calibration", "the environment cube", "the fog"):
+        need(word in doc, "docs/ray-tracing.md: " + word)
+
+
+if __name__ == "__main__":
+    main()

@@ -30,6 +30,7 @@ namespace rt {
 /// 16 lamp shadows, 32 the lantern lights in the picture (ours, not #727's: needs 4; 63: all; 0: off), else the Graphics tab's Ray tracing rows (all off by default)
 enum : int { kAO = 1, kShadow = 2, kGI = 4 };
 enum : int { kDI = 32 };   // (ours, not #727's: vk_rt_di.cpp, rt_di_policy.h)
+enum : int { kPath = 64 };   // (ours, not #727's: vk_rt_path.cpp, rt_pt_policy.h: the path-traced mode; the gate is rt_di::gate's, which leaves it as it is)
 int mode();
 inline bool on() { return mode() != 0; }
 /// RX_VK_RT_DEBUG=<name>: a part's own debug picture instead of its result (each part names its own: "ao", "shadow", "gi",
@@ -249,6 +250,11 @@ void lamps_before_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets&
 /// After a draw's own descriptors are bound, for a program with Program::rt_lamp: its set
 void lamps_bind_set(VkCommandBuffer cmd, const Program& p, const DrawTargets& at);
 
+
+// ---- vk_rt_path.cpp (ours, not #727's) --------------------------------------------------------------------------------------
+/// RX_VK_RT bit 64 (the path-traced mode: rt_pt_policy.h): a lit draw's light block and environment cube are read once a frame (vk_draw.cpp calls pt_note_draw beside the lamp list's note)
+inline bool pt_on() { return (mode() & kPath) != 0; }
+void pt_note_draw(const NvnState& s, const Program& p);
 
 // ---- vk_rt_guides.cpp (ours, not #727's) -----------------------------------------------------------------------------------
 // The guide buffers: the shading normal, the roughness, the diffuse albedo and F0 the lit programs store beside their colour (rt_guide_policy.h, docs/ray-tracing.md, Guide buffers)

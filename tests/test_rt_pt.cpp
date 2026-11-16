@@ -1,0 +1,99 @@
+// The path-traced mode's rules (gpu/vk/rt_pt_policy.h), run on invented values. tests/test_rt_pt.py builds and runs this. No Vulkan, no game.
+#include "../gpu/vk/rt_di_policy.h"
+#include "../gpu/vk/rt_pt_policy.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+#define CHECK(name, condition) do { if (!(condition)) { std::fprintf(stderr, "FAIL %s at line %d\n", name, __LINE__); return 1; } } while (0)
+
+namespace pt = mkwvk::rt_pt;
+namespace gd = mkwvk::rt_guide;
+
+static bool near(float a, float b, float tol = 1e-4f) { return std::fabs(a - b) <= tol * (1.0f + std::fabs(a) + std::fabs(b)); }
+
+int main() {
+    // the switch: bit 64, left as it is by the lantern lights' gate; the mode
+    CHECK("the bit", pt::kBit == 64 && (64 & 32) == 0 && (64 & 4) == 0);
+    CHECK("the lantern lights' gate keeps bit 64", mkwvk::rt_di::gate(64, nullptr, nullptr) == 64 && mkwvk::rt_di::gate(64 | 32, nullptr, nullptr) == (64 | 32) && mkwvk::rt_di::gate(64 | 32, "inject", nullptr) == 64);
+    CHECK("the mode: probe unless sun or off", pt::mode_from(nullptr) == pt::Mode::kProbe && pt::mode_from("probe") == pt::Mode::kProbe && pt::mode_from("off") == pt::Mode::kOff && pt::mode_from("0") == pt::Mode::kOff &&
+                                                  pt::mode_from("sun") == pt::Mode::kSun && pt::mode_from("1") == pt::Mode::kSun);
+    CHECK("the views", pt::view_from("cover") == pt::View::kCover && pt::view_from("ratio") == pt::View::kRatio && pt::view_from("albedosun") == pt::View::kAlbedoSun && pt::view_from("sky") == pt::View::kSky &&
+                           pt::view_from("visible") == pt::View::kVisible && pt::view_from("x") == pt::View::kNone && pt::view_from(nullptr) == pt::View::kNone);
+
+    // the live words
+    pt::Live l;
+    CHECK("the defaults", l.mode == pt::Mode::kProbe && l.sun == 1.0f && l.sky == 1.0f && l.factor == 0.0f && l.calpct == 0.25f && l.cap == 1024 && l.settle == 2 && l.log_frames == 60 && !l.reset);
+    CHECK("mode words", pt::live_word(l, "probe") && l.mode == pt::Mode::kProbe && pt::live_word(l, "sun") && l.mode == pt::Mode::kSun && pt::live_word(l, "off") && l.mode == pt::Mode::kOff);
+    CHECK("numbers", pt::live_word(l, "sungain=2") && l.sun == 2.0f && pt::live_word(l, "sky=0.5") && l.sky == 0.5f && pt::live_word(l, "factor=3.5") && l.factor == 3.5f && pt::live_word(l, "calpct=0.5") && l.calpct == 0.5f &&
+                         pt::live_word(l, "skylevel=4") && l.sky_level == 4.0f && pt::live_word(l, "cone=1") && l.cone_deg == 1.0f && pt::live_word(l, "cap=0") && l.cap == 1 && pt::live_word(l, "settle=3") && l.settle == 3 &&
+                         pt::live_word(l, "log=5") && l.log_frames == 5);
+    CHECK("out of range words keep the value", pt::live_word(l, "sky=-1") && l.sky == 0.5f && pt::live_word(l, "calpct=7") && l.calpct == 0.5f);
+    CHECK("the sky colour and the view", pt::live_word(l, "skycolor=0.1,0.2,0.3") && l.sky_color[1] == 0.2f && pt::live_word(l, "view=ratio") && l.view == pt::View::kRatio);
+    CHECK("reset is a request", pt::live_word(l, "reset") && l.reset);
+    CHECK("others' words are not ours", !pt::live_word(l, "strength=1") && !pt::live_word(l, "hit=1") && !pt::live_word(l, "view") && !pt::live_word(l, ""));
+
+    // the histogram: bins, the middle of a bin, quantiles
+    CHECK("the bins' range", pt::bin_of(1.0f) == 64 && pt::bin_of(1e-30f) == 0 && pt::bin_of(1e30f) == pt::kBins - 1 && pt::bin_of(std::exp2(pt::kLo + 0.01f)) == 0);
+    CHECK("a bin's middle is in the bin", pt::bin_of(pt::ratio_of_bin(10)) == 10 && pt::bin_of(pt::ratio_of_bin(70)) == 70 && near(pt::ratio_of_bin(64), std::exp2(0.125f)));
+    uint32_t h[pt::kBins]{};
+    CHECK("an empty histogram has no quantile", pt::quantile(h, 0.5f) == 0.0f);
+    h[60] = 50, h[64] = 100, h[70] = 50;
+    uint64_t n = 0;
+    CHECK("the median and the quartiles", pt::quantile(h, 0.5f, &n) == pt::ratio_of_bin(64) && n == 200 && pt::quantile(h, 0.1f) == pt::ratio_of_bin(60) && pt::quantile(h, 0.9f) == pt::ratio_of_bin(70) &&
+                                              pt::quantile(h, 0.25f) == pt::ratio_of_bin(60) && pt::quantile(h, 0.26f) == pt::ratio_of_bin(64) && pt::quantile(h, 1.0f) == pt::ratio_of_bin(70));
+    CHECK("the factor is held until there are pixels, and averaged in the logarithm", pt::smoothed(2.0f, 8.0f, 10) == 2.0f && pt::smoothed(0.0f, 8.0f, 5000) == 8.0f && near(pt::smoothed(2.0f, 8.0f, 5000), std::exp2(0.9f * 1.0f + 0.1f * 3.0f)) &&
+                                                                          pt::smoothed(2.0f, 0.0f, 5000) == 2.0f);
+    CHECK("the guide classes", pt::class_of_flags(gd::kFlagShading | gd::kFlagAlbedo | gd::kFlagF0Fixed) == 0 && pt::class_of_flags(gd::kFlagShading | gd::kFlagAlbedo | gd::kFlagF0Fixed | gd::kFlagOrderGuess) == 1 &&
+                                   pt::class_of_flags(gd::kFlagShading | gd::kFlagAlbedo | gd::kFlagF0Read) == 2 && pt::class_of_flags(gd::kFlagShading | gd::kFlagAlbedo) == 3 &&
+                                   pt::class_of_flags(gd::kFlagShading) == -1 && pt::class_of_flags(0) == -1);
+
+    // the camera and the resets
+    pt::Camera a;
+    a.view[0] = a.view[5] = a.view[10] = a.view[15] = 1.0f, a.eye[0] = 100.0f, a.scale[0] = 1.2f, a.scale[1] = 2.1f, a.sun[1] = 1.0f, a.sun_colour[0] = 12.7f, a.width = 1707, a.height = 960;
+    pt::Camera b = a;
+    CHECK("a camera that stands does not reset", pt::reset_between(a, b, false) == pt::Reset::kNone);
+    b.view[3] += 1e-7f;
+    CHECK("a float's rounding does not reset", pt::reset_between(a, b, false) == pt::Reset::kNone);
+    b = a, b.eye[0] += 0.05f;
+    CHECK("a move does", pt::reset_between(a, b, false) == pt::Reset::kCamera);
+    b = a, b.view[2] = 0.01f;
+    CHECK("a turn does", pt::reset_between(a, b, false) == pt::Reset::kCamera);
+    b = a, b.scale[1] = 2.0f;
+    CHECK("a zoom does", pt::reset_between(a, b, false) == pt::Reset::kCamera);
+    b = a, b.sun[0] = 0.1f;
+    CHECK("the sun's turn does", pt::reset_between(a, b, false) == pt::Reset::kSun);
+    b = a, b.sun_colour[0] = 14.0f;
+    CHECK("the sun's colour does", pt::reset_between(a, b, false) == pt::Reset::kSun);
+    b = a, b.width = 1280;
+    CHECK("a resize does", pt::reset_between(a, b, false) == pt::Reset::kSize && pt::reset_between(a, a, true) == pt::Reset::kAsked);
+    CHECK("the picture shows after the settling frames", !pt::shows(0, 2) && !pt::shows(1, 2) && pt::shows(2, 2) && pt::shows(0, 0));
+    CHECK("the running mean's step", pt::step_of(1, 1024) == 1.0f && pt::step_of(4, 1024) == 0.25f && pt::step_of(5000, 1024) == 1.0f / 1024.0f && pt::step_of(0, 8) == 1.0f);
+
+    // the counters' words
+    CHECK("the words are apart", pt::kCntSkyHit < pt::kCntFogBefore && pt::kCntFogAfterN < pt::kHistAt && pt::kHistAt + pt::kClasses * pt::kBins <= pt::kCntWords && pt::kReadBehind < pt::kSlots);
+    CHECK("the luminance sums' fixed point", pt::kLumaScale == 8.0f && pt::kLumaMax == 16.0f);
+
+    // the status line
+    pt::Counts c;
+    c.w[pt::kCntPixels] = 1000000, c.w[pt::kCntSky] = 100000, c.w[pt::kCntNone] = 50000, c.w[pt::kCntShading] = 20000, c.w[pt::kCntFull] = 830000, c.w[pt::kCntClass0] = 600000, c.w[pt::kCntClass1] = 130000,
+    c.w[pt::kCntClass2] = 80000, c.w[pt::kCntClass3] = 20000, c.w[pt::kCntLit] = 300000, c.w[pt::kCntShadowed] = 60000, c.w[pt::kCntWritten] = 830000, c.w[pt::kCntPaths] = 1660000, c.w[pt::kCntSkyHit] = 90000;
+    c.w[pt::kCntFogBefore] = 1000 * 8, c.w[pt::kCntFogBeforeN] = 100, c.w[pt::kCntFogAfter] = 900 * 8, c.w[pt::kCntFogAfterN] = 100;
+    c.w[pt::kHistAt + 64] = 300000;
+    pt::Snapshot s;
+    s.frame = 600, s.frames_run = 77, s.mode = pt::Mode::kSun, s.width = 1707, s.height = 960, s.factor_used = 0.0654f, s.accumulated = 40, s.cap = 1024, s.held = 3, s.cube = true, s.sun_known = true;
+    s.sun_colour[0] = 12.7f, s.decode[0] = 1.0f, s.decode[1] = 1.0f, s.resets[1] = 1, s.resets[2] = 2;
+    const std::string line = pt::status_line(s, c);
+    for (const char* word : {"vk: rt path: sun, 1707x960", "frame 600", "10.0 % sky", "5.0 % lit with no guide", "2.0 % normal and roughness only", "83.0 % full guides", "60.0 % F0 0.04", "13.0 % order a guess",
+                             "8.0 % a material's F0", "2.0 % a material's F0 not found", "sun read (colour 12.7", "cube found", "300000 sunlit unshadowed full-guide pixels (60000 shadowed)", "factor used 0.0654 (measured)",
+                             "mean luminance 10 before the composite, 9 after (ratio 0.9000", "830000 pixels written", "1660000 rays", "90000 sky rays met a surface", "accumulated 40 of at most 1024", "3 frames held back",
+                             "first 1, camera 2"})
+        CHECK(word, line.find(word) != std::string::npos);
+    s.cube = false, s.cube_why = "no lit draw this frame bound a cube", s.factor_knob = true, s.mode = pt::Mode::kProbe;
+    const std::string line2 = pt::status_line(s, c);
+    CHECK("the cube's reason and the knob", line2.find("cube not found") != std::string::npos && line2.find("no lit draw this frame bound a cube") != std::string::npos && line2.find("(the knob)") != std::string::npos &&
+                                                line2.find("vk: rt path: probe,") != std::string::npos);
+    std::printf("ok\n");
+    return 0;
+}

@@ -64,6 +64,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "rt_look.h"
 #include "rt_lights_policy.h"
 
 namespace mkwvk::rt_emitters {
@@ -225,6 +226,28 @@ inline float weight(const Emitter& e) { return is_pane(e) && e.flat ? e.area : e
 /// or place, nor whether it is made or given). The held light keeps the colour it was made with
 inline void apply_gain(Emitter& e, float gain) {
     for (float& c : e.colour) c *= gain;
+}
+/// A flat pane's range for its colour: where the unwindowed E = L A / (d^2 + A) has fallen to cutoff, at least two radii, at most range_max (make_pane's rule)
+inline float flat_range(const Emitter& e, const Tuning& t) {
+    const float reach = std::sqrt(std::max(peak(e) * e.area / t.cutoff - e.area, 0.0f));
+    return std::clamp(reach, 2.0f * e.radius, std::max(t.range_max, 2.0f * e.radius));
+}
+/// The look settings' (rt_look.h) say on a light's RANGE: a window's range follows its own strength (the window light row: the rule above for the colour it is given with, so a
+/// window turned up reaches further and one turned down less), then every light's range is scaled by the Light reach row (not under the radius). The lantern light and the warmth
+/// never change a range. The values at their defaults change nothing
+inline void apply_range(Emitter& e, const rt::look::EmitterValues& v, const Tuning& t) {
+    if (e.kind == kWindow && v.window != 1.0f && e.flat) {
+        Emitter lit = e;
+        for (float& c : lit.colour) c *= v.window;
+        e.range = flat_range(lit, t);
+    }
+    if (v.reach != 1.0f) e.range = std::max(e.range * v.reach, e.radius);
+}
+/// The look settings' say on a light's COLOUR as the passes get it: the lantern light's gain (a window's times the window light's too), then the warmth (its luminance kept), then
+/// `fade` (the light's fade in or out). Nothing else of the light changes
+inline void apply_colour(Emitter& e, const rt::look::EmitterValues& v, float fade) {
+    apply_gain(e, (e.kind == kWindow ? v.lantern * v.window : v.lantern) * fade);
+    rt::look::tint(e.colour, v.warmth);
 }
 /// What becomes of a held light when the grid is made: it is entered, or a game lamp is there, or another light stands for it
 enum class Fate : uint8_t { kGiven, kLamp, kMerged };

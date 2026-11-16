@@ -56,8 +56,7 @@
 #include "threaded_rendering.h"   // (the Threaded rendering row's rule, and the one gate over its Auto)
 #include "vk_menu_i18n.h"
 #include "vk_rt.h"   // (rt::mode: the F8 key does nothing with no Ray tracing row on)
-#include "vk_rt_emitters.h"   // (emitters::start_gain: the Ray tracing: lantern light row's start)
-#include "rt_emitter_gain.h"
+#include "rt_look.h"
 #include "rt_toggle.h"
 #include "rt_views.h"
 #include "display_modes.h"   // (the Aspect ratio and Output resolution rows: the screen's sizes and their shapes)
@@ -745,8 +744,6 @@ const char* tx_refl_rough(int v) {
 const char* tx_speed(int v) { return v ? "Real time" : "Per frame"; }
 /// Ray tracing: view's values (rt_views.h)
 const char* tx_rt_view(int v) { return rt::view_info(v).label; }
-/// Ray tracing: lantern light's values (rt_emitter_gain.h)
-const char* tx_rt_gain(int v) { return rt::gain_text(v); }
 const char* tx_text_speed(int v) {
     static const char* t[] = {"Normal", "2x", "4x", "Instant"};
     if ((unsigned)v >= sizeof t / sizeof t[0]) return t[0];
@@ -1371,10 +1368,37 @@ Row rows[] = {
      "Reflections unless with RX_VK_RT_VIEWS=1. Normal, Roughness, Albedo, F0 and Guide coverage are the buffers the lit programs store for the lantern lights' highlights (a pixel with none is black; "
      "the coverage shows what each has: green all, yellow no albedo, magenta none); they are skipped unless the guides are on. "
      "Applies at once, and is Off again at every start (it is not saved).", nullptr, false, true},
-    {TAB_GRAPHICS, "Ray tracing: lantern light", &opts.rt_emitter_gain, 0, rt::kGainSteps, 1, tx_rt_gain,
-     "How strong the light of the lanterns' bulbs, glass and the window panes is, which the game gives no lamp of its own (they need RX_VK_RT_LIGHTS=1 at the start): "
-     "each step is a quarter more or less, x1 the original. F5 steps down and F6 up while the game runs. Applies at once, and is "
-     "RX_VK_RT_EMITTER_GAIN's nearest step (x0.21 unset, chosen by eye) at every start (it is not saved).", nullptr, false, true},
+    // (ours: the look settings, rt_look.h: one entry row, and under it the rows it opens, closed at every start (look_open). Their steps, texts and defaults are kSettings';
+    // the options file's keys are ini_key's, from the names)
+    {TAB_GRAPHICS, "Ray tracing: look settings", nullptr, 0, 0, 0, nullptr,
+     "What the ray tracing looks like, to tune by eye while playing: opens the rows below (Enter again, or Esc, closes them). F4 chooses a setting, F5 steps it down and F6 up, "
+     "with the menu closed too: its name and value show on the screen for a moment. Saved, and each applies at once.", nullptr, false, true},
+    {TAB_GRAPHICS, "Lantern light", &opts.rt_look[rt::look::kLantern], 0, 36, 1, rt::look::row_text<rt::look::kLantern>,
+     "How strong the light of the lanterns' bulbs and glass is, which the game gives no lamp of its own (needs RX_VK_RT_LIGHTS=1 at the start). Each step is a quarter more or "
+     "less; x1 is the light as the game's own lamps give it. RX_VK_RT_EMITTER_GAIN sets it for a run.", nullptr, false, true},
+    {TAB_GRAPHICS, "Window light", &opts.rt_look[rt::look::kWindow], 0, 41, 1, rt::look::row_text<rt::look::kWindow>,
+     "A strength of its own for the light of windows, times the Lantern light. The windows' own colour is weak: turn it up, and the light reaches further with it. Each step is "
+     "a quarter. RX_VK_RT_LOOK_WINDOW sets it for a run.", nullptr, false, true},
+    {TAB_GRAPHICS, "Light reach", &opts.rt_look[rt::look::kReach], 0, 12, 1, rt::look::row_text<rt::look::kReach>,
+     "How far every lantern and window light reaches: a scale on their range, x0.25 to x4. Makes no light brighter, only wider or narrower. RX_VK_RT_LOOK_REACH sets it for a run.",
+     nullptr, false, true},
+    {TAB_GRAPHICS, "Light warmth", &opts.rt_look[rt::look::kWarmth], 0, 16, 1, rt::look::row_text<rt::look::kWarmth>,
+     "Moves the colour of every lantern and window light towards warm (orange) or cool (blue), by a blackbody's colour; the light is as bright as before. RX_VK_RT_LOOK_WARMTH sets it "
+     "for a run, in steps from 0.", nullptr, false, true},
+    {TAB_GRAPHICS, "Sun shadow softness", &opts.rt_look[rt::look::kSunSoft], 0, 7, 1, rt::look::row_text<rt::look::kSunSoft>,
+     "How soft the ray-traced sun shadows' edges are: the sun's angular radius in degrees (0 is a hard edge, the real sun is 0.27). Needs Ray-traced sun shadows. "
+     "RX_VK_RT_SUN_SOFT sets it for a run, and wins over this row.", nullptr, false, true},
+    {TAB_GRAPHICS, "Sun shadow smoothing", &opts.rt_look[rt::look::kSunSmooth], 0, 3, 1, rt::look::row_text<rt::look::kSunSmooth>,
+     "How much the ray-traced shadows and occlusion are smoothed over space and time: Off, Light, Normal, Strong. Smoother is calmer and a little slower to follow what moves. "
+     "RX_VK_RT_FILTER and RX_VK_RT_HISTORY win over this row.", nullptr, false, true},
+    {TAB_GRAPHICS, "Ambient occlusion strength", &opts.rt_look[rt::look::kAo], 0, 8, 1, rt::look::row_text<rt::look::kAo>,
+     "How dark the ray-traced ambient occlusion makes the corners and creases: x1 as it is shipped. Needs Ray-traced ambient occlusion. RX_VK_RT_AO_STRENGTH sets it for a run, and "
+     "wins over this row.", nullptr, false, true},
+    {TAB_GRAPHICS, "Bounce light strength", &opts.rt_look[rt::look::kBounce], 0, 8, 1, rt::look::row_text<rt::look::kBounce>,
+     "How strong the light that bounces off lit surfaces onto the others is (global illumination): 0 none, x1 as it is shipped. Needs Ray-traced global illumination. "
+     "RX_VK_RT_GI_STRENGTH sets it for a run, and wins over this row.", nullptr, false, true},
+    {TAB_GRAPHICS, "Highlights", &opts.rt_look[rt::look::kHighlights], 0, 20, 1, rt::look::row_text<rt::look::kHighlights>,
+     "How strong the lantern lights' shine on glossy surfaces is, against their diffuse light (x0 none). RX_VK_RT_DI_SPECULAR sets it for a run.", nullptr, false, true},
     // (the rows to change when something is wrong, or on a card short of memory: last)
     {TAB_GRAPHICS, "GPU and memory", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     {TAB_GRAPHICS, "GPU device", &opts.gpu_device, 0, 8, 1, tx_gpu,
@@ -1841,9 +1865,18 @@ bool intel_compiler_row() {
 }
 bool laptop_row() { return dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; }   // (Set up for a weak laptop)
 bool is_laptop_row(const Row& r) { return !r.value && r.tab == TAB_DEBUG && !strcmp(r.name, "Set up for a weak laptop"); }
+bool look_open = false;   // (ours: the look rows under Ray tracing: look settings are shown; closed at every start)
+bool is_look_value(const int* v) {
+    for (int i = 0; i < rt::look::kCount; i++)
+        if (v == &opts.rt_look[i]) return true;
+    return false;
+}
+int look_selected = rt::look::kLantern;   // (the look setting F5 and F6 step: F4 chooses; the lantern light at the start)
+std::atomic<int64_t> look_notice_until{0};   // (prof_now, ns: the screen shows the setting's line until then)
+bool is_look_entry(const Row& r) { return r.tab == TAB_GRAPHICS && !r.value && !strcmp(r.name, "Ray tracing: look settings"); }
 bool row_shown(int i) {
     const int* v = rows[i].value;
-    return ((rows[i].cheat < 0 && v != &opts.damage_taken) || cheats_on()) && (v != &opts.reflex || reflex_available()) &&
+    return (!is_look_value(v) || look_open) && ((rows[i].cheat < 0 && v != &opts.damage_taken) || cheats_on()) && (v != &opts.reflex || reflex_available()) &&
            (v != &opts.antilag || antilag_available()) && (v != &opts.intel_compiles || intel_compiler_row()) &&
            (v != &opts.intel_quick || intel_compiler_row()) &&
            (!is_laptop_row(rows[i]) || laptop_row()) &&
@@ -1867,6 +1900,16 @@ int tab_row_to_global(int t, int local_idx) {
         }
     }
     return 0;
+}
+
+/// (ours) Opens the look rows, the one F5 and F6 step selected, or closes them, the entry row selected
+void look_toggle() {
+    look_open = !look_open;
+    for (int i = 0, local = 0; i < kRows; i++) {
+        if (rows[i].tab != TAB_GRAPHICS || !row_shown(i)) continue;
+        if (look_open ? rows[i].value == &opts.rt_look[look_selected] : is_look_entry(rows[i])) tab_selected[TAB_GRAPHICS] = local;
+        local++;
+    }
 }
 
 std::atomic<bool> open_now{false};
@@ -1894,7 +1937,7 @@ struct EnvOverride {
     int* value;
     int saved, forced;
 };
-EnvOverride env_overrides[16];
+EnvOverride env_overrides[32];   // (the look rows' switches too)
 int env_override_count = 0;
 void env_override(int* value, int v) {
     for (int i = 0; i < env_override_count; i++)
@@ -2076,8 +2119,7 @@ void save() {
                 // ultrawide= is kept, unless the row was changed in the menu)
                 const int v = saved_value(r.value);
                 fprintf(f, "%s=%d\n", ini_key(r), env_holds(&opts.output_res) && v == aspect_started ? ultrawide_read : aspect_follows_host(v) ? 1 : 0);
-            } else if (r.value && r.value != &opts.game_lang && r.value != &opts.rt_shown && r.value != &opts.rt_view &&
-                       r.value != &opts.rt_emitter_gain) {   // (game_lang: language.txt's; rt_shown: On at every start; rt_view: Off at every start; rt_emitter_gain: RX_VK_RT_EMITTER_GAIN's at every start)
+            } else if (r.value && r.value != &opts.game_lang && r.value != &opts.rt_shown && r.value != &opts.rt_view) {   // (game_lang: language.txt's; rt_shown: On at every start; rt_view: Off at every start; the look rows are saved, with their keys: ini_key)
                 fprintf(f, "%s=%d\n", ini_key(r), saved_value(r.value));
             }
         }
@@ -2864,14 +2906,14 @@ const char* key_name(int vk) {
     }
     return snprintf(b, sizeof b, "Key %d", vk), b;
 }
-// the keys a binding can take (Esc cancels, Insert and F1 are the menu's, F7 the Ray tracing: view key's, F8 the Ray tracing: show key's, F5 and F6 the Ray tracing: lantern light's, Delete clears)
+// the keys a binding can take (Esc cancels, Insert and F1 are the menu's, F7 the Ray tracing: view key's, F8 the Ray tracing: show key's, F4 to F6 the look settings', Delete clears)
 const std::vector<int>& bindable_keys() {
     static std::vector<int> k;
     if (k.empty()) {
         for (int c = 'A'; c <= 'Z'; c++) k.push_back(c);
         for (int c = '0'; c <= '9'; c++) k.push_back(c);
         for (int c = VK_F2; c <= VK_F12; c++)
-            if (c != VK_F8 && c != VK_F7 && c != VK_F6 && c != VK_F5) k.push_back(c);   // (F8 is the Ray tracing: show key, F7 the Ray tracing: view key, F6 and F5 the Ray tracing: lantern light's)
+            if (c != VK_F8 && c != VK_F7 && c != VK_F6 && c != VK_F5 && c != VK_F4) k.push_back(c);   // (F8 is the Ray tracing: show key, F7 the Ray tracing: view key, F4 to F6 the look settings' keys)
         for (int c = VK_NUMPAD0; c <= VK_NUMPAD0 + 9; c++) k.push_back(c);
         for (int c : {VK_SPACE, VK_SHIFT, VK_CONTROL, VK_MENU, VK_TAB, VK_RETURN, VK_BACK, VK_CAPITAL, VK_UP, VK_DOWN,
                       VK_LEFT, VK_RIGHT, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_ADD, VK_SUBTRACT, VK_MULTIPLY,
@@ -3472,6 +3514,7 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
         text_cell(c, va, vb, *f->field, selected, editing == f->field, "None");
     } else if (!r.value) {
         if (pending == &r) choice_cell(c, va, vb, "Press again to confirm", selected, false, false);
+        else if (is_look_entry(r)) choice_cell(c, va, vb, look_open ? "Open" : "Closed", selected, false, false);   // (ours: the look settings' entry)
         else if (is_share_row(r)) choice_cell(c, va, vb, share_value.empty() ? "Save" : share_value, selected, false, false);   // (an action, not a page)
         else if (&r == &rows[kBugReportRow]) choice_cell(c, va, vb, bug_report_cell(), selected, false, false);   // (how the last report went)
         else {
@@ -4535,7 +4578,6 @@ void menu_init() {
     if (done) return;
     done = true;
     for (auto& count : item_counts) count.store(-1, std::memory_order_relaxed);
-    opts.rt_emitter_gain = rt::step_of(rt::emitters::start_gain());   // (RX_VK_RT_EMITTER_GAIN's nearest step; the Ray tracing: lantern light row is not saved)
     bool has_options = false;
     bool has_output = false;   // (an output_res= line: the Output resolution chosen; none: hos_output_default, as the host)
     bool has_memory_budget = false;   // (a file from before memory_budget: its preset's)
@@ -4648,6 +4690,8 @@ void menu_init() {
     menu_debug_rows(opts.descriptor_reuse, opts.sampler_cache);   // (the Debug rows that apply in play: what was loaded)
     fps_level_now.store(fps_stats::level_of(opts.show_fps), std::memory_order_relaxed);
     output_field_show();   // (longshot: Custom output size, the size of the player's own, as the file has it)
+    for (int i = 0; i < rt::look::kCount; i++)   // (ours: a look row's switch for this run, its nearest step, over the file's; the file keeps the player's: env_override)
+        if (int step; rt::look::step_from_env(i, getenv(rt::look::kSettings[i].env ? rt::look::kSettings[i].env : ""), &step)) env_override(&opts.rt_look[i], step);
     // (the environment over the saved rows, for this run only: env_override, save)
     if (const char* e = getenv("RX_VK_FRAMEGEN_MULT")) env_override(&opts.framegen, std::min(std::max(atoi(e), 2), 8));
     if (const char* e = getenv("RX_VK_PACE")) env_override(&opts.pace, !env_value_off(e));
@@ -4953,7 +4997,7 @@ void menu_option_set(int id, int value) {
 // The settings rows (a value, not a heading or a debug tool, shown on this PC: row_shown), found by their key in
 // longshot_options.ini (ini_key), which stays the same while rows come and go or are renamed. The bridge calls these from
 // its own thread: menu_mu keeps them apart from menu_tick (the present's thread) and from menu_option_set (the game's)
-bool bridge_row(int i) { return rows[i].value && !rows[i].heading && rows[i].cheat < 0 && row_shown(i); }
+bool bridge_row(int i) { return rows[i].value && !rows[i].heading && rows[i].cheat < 0 && (row_shown(i) || is_look_value(rows[i].value)); }   // (ours: the look rows exist whether or not their group is open)
 void bridge_fill(int i, MkwVkSetting* out) {
     static const char* const tabs[] = {"graphics", "audio", "gameplay", "controls", "debug", "motion", "controls"};
     static_assert(sizeof tabs / sizeof tabs[0] == TAB_PAGE + 1, "a name for each MenuTab");
@@ -5271,7 +5315,7 @@ void menu_tick() {
     fullscreen_tick();
     game_lang_tick();
     outputs_follow_screen();
-    enum { K_N = 21 };
+    enum { K_N = 22 };
     static bool held[K_N];
     static const int keys[K_N] = {VK_INSERT, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_ESCAPE, VK_F1,   // (F1: for keyboards without Insert)
                                   VK_RETURN, VK_DELETE, VK_BACK,
@@ -5279,8 +5323,9 @@ void menu_tick() {
                                   VK_PRIOR, VK_NEXT, VK_HOME, VK_END,   // (the long lists: a page, the ends)
                                   VK_F8,   // (Ray tracing: show, rt_toggle.h)
                                   VK_F7,   // (Ray tracing: view, rt_views.h)
-                                  VK_F5,   // (Ray tracing: lantern light down, rt_emitter_gain.h)
-                                  VK_F6};   // (Ray tracing: lantern light up)
+                                  VK_F5,   // (the look settings: the selected one down, rt_look.h)
+                                  VK_F6,   // (the selected one up)
+                                  VK_F4};  // (the next look setting selected)
     HWND fg = GetForegroundWindow();
     DWORD pid = 0;
     if (fg) GetWindowThreadProcessId(fg, &pid);
@@ -5339,9 +5384,14 @@ void menu_tick() {
         if (rt::mode()) logf("vk: rt: shown %s (F8)", opts.rt_shown ? "on" : "off");
     }
     if (press[18]) opts.rt_view = rt::next_view(opts.rt_view, rt::view_parts(rt::mode(), rt::lights_on(), rt::guides_on()), rt::refl_views_linked());   // (F7: the next part's picture alone, rt_views.h; Off with no part on)
-    if (press[19] || press[20]) {   // (F5 and F6, any time the game has the focus, with the lamp list read: the lantern lights one step weaker or stronger, rt_emitter_gain.h; the log line is vk_rt_emitters.cpp pick's)
-        if (rt::lights_on()) opts.rt_emitter_gain = rt::gain_stepped(opts.rt_emitter_gain, press[19] ? -1 : 1);
+    if ((press[19] || press[20] || press[21]) && (rt::mode() || rt::lights_on())) {   // (ours, rt_look.h: F4 the next look setting, F5 and F6 the selected one down and up, any time the game has the focus, with a ray tracing part on; Alt+F4 is the window's)
+        const bool alt = mine && (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+        if (press[21] && !alt) look_selected = rt::look::next_setting(look_selected);
+        else if (press[19] || press[20]) opts.rt_look[look_selected] = rt::look::stepped(look_selected, opts.rt_look[look_selected], press[19] ? -1 : 1);
+        if (!alt) look_notice_until.store(prof_now() + rt::look::kNoticeNs);
     }
+    for (int i = 0; i < rt::look::kCount; i++)   // (ours: each change of a look setting, by key or row, in the log)
+        if (rt::look::changed(i, opts.rt_look[i])) logf("vk: rt look: %s now %s", rt::look::kSettings[i].name, rt::look::text(i, opts.rt_look[i]));
     // (longshot) a DualShock 4's or DualSense's touchpad click is F1: it opens and closes the menu as the key does
     if (pad(HOS_PAD_TOUCHPAD)) press[6] = true;
     if (host && host->binding)   // (A and B as bound now: the Controls page or the Layout preset can change them)
@@ -5710,6 +5760,7 @@ void menu_tick() {
         const bool tune_toggle = tune_release || pad(HOS_PAD_WEST);
         if (tune_toggle && listening == 0) tune_mode = !tune_mode, changed = true;
         if (press[5] && cur_tab == TAB_MOTION) cur_tab = TAB_CONTROLS, press[5] = false, changed = true;   // (back)
+        if (press[5] && look_open && cur_tab == TAB_GRAPHICS && is_look_value(rows[tab_row_to_global(cur_tab, tab_selected[cur_tab])].value)) look_toggle(), press[5] = false, changed = true;   // (ours: back from the look rows)
         if (press[5] && pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: cancelled)
         else if (press[5] && cur_tab == TAB_MOTION) cur_tab = TAB_CONTROLS, press[5] = false, changed = true;   // (back)
         else if (press[5] && restart_ask()) page = 5, ask_sel = 0, changed = true;   // (the restart question first)
@@ -5759,6 +5810,7 @@ void menu_tick() {
                 }
             }
         } else if (r.cheat >= 0) cheat_press(r.cheat, press, changed);   // (a debug tool: on the Debug tab itself)
+        else if (press[7] && is_look_entry(r)) look_toggle(), press[7] = false, changed = true;   // (ours: the look settings' rows open and close)
         else if (press[7] && is_motion_row(r)) cur_tab = TAB_MOTION, tab_selected[TAB_MOTION] = 0, press[7] = false, changed = true;
         else if (press[7] && is_share_row(r)) share_pipeline_list(), press[7] = false, changed = true;
         else if (press[7] && is_laptop_row(r)) weak_laptop_apply(), press[7] = false, changed = true;
@@ -5816,11 +5868,26 @@ void menu_tick() {
     }
 }
 
+/// (ours) The look setting a key changed, for a moment, at the bottom of the screen: its name and value, and what the keys do (rt_look.h). The text is drawn as the FPS counter's is
+bool look_notice_on() { return look_notice_until.load() != 0 && prof_now() < look_notice_until.load(); }
+void draw_look_notice(ui::Ctx& c) {
+    char line[64];
+    rt::look::line(look_selected, opts.rt_look[look_selected], line, sizeof line);
+    const char* keys = "F4 next setting   F5 less   F6 more";
+    const float s = c.s, big = 24 * s, small = 13 * s, pad = 14 * s;
+    const ImVec2 lw = ui::size_of(c.f.strong, big, line), kw = ui::size_of(c.f.strong, small, keys);
+    const float w = std::max(lw.x, kw.x) + 2 * pad, h = lw.y + kw.y + 2 * pad, x = (c.w - w) * 0.5f, y = c.h - c.safe - h - 40 * s;
+    c.d->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), ui::rgba(8, 5, 2, 190), 8 * s);
+    c.d->AddText(c.f.strong, big, ImVec2(x + (w - lw.x) * 0.5f, y + pad), ui::kInkBright, line);
+    c.d->AddText(c.f.strong, small, ImVec2(x + (w - kw.x) * 0.5f, y + pad + lw.y), ui::kSoft, keys);
+}
+
 void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     const bool start = startup_on.load(std::memory_order_acquire);
     const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
-    if (!start && !fps && !open) {   // (nothing shows: no ImGui frame, no render pass)
+    const bool note = !start && look_notice_on();   // (ours: a look setting's line, for a moment after its key)
+    if (!start && !fps && !open && !note) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {
@@ -5845,6 +5912,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     if (start) draw_startup(c);   // (under the menu)
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
+    if (note) draw_look_notice(c);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
     ui::record(cmd, index, w, h);
 }
@@ -5852,11 +5920,13 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
 void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h) {
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool fps = opts.show_fps && !startup_on.load(std::memory_order_acquire);
-    if (!open && !fps) return;
+    const bool note = look_notice_on();   // (ours)
+    if (!open && !fps && !note) return;
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
+    if (note) draw_look_notice(c);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
     ui::record_to(cmd, image, view, w, h);
 }

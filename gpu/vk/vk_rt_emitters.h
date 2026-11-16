@@ -15,9 +15,6 @@ namespace mkwvk::rt::emitters {
 /// The switches, read once
 const rt_emitters::Tuning& tuning();
 inline bool wanted() { return tuning().on; }
-/// RX_VK_RT_EMITTER_GAIN: the Ray tracing: lantern light row's start (1 unset), as a gain; tuning().gain is 1, the row's gain is applied in pick (rt_emitter_gain.h)
-float start_gain();
-
 /// A draw into the scene's colour (vk_rt_scene.cpp scene_note_draw, before it is recorded): a light when it is a bulb. Called with the switch on only
 void draw(const NvnState& s, const Program& p, const DrawArgs& d);
 

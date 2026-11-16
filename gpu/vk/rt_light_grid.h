@@ -35,6 +35,7 @@
 #include "rt_emitters_policy.h"
 
 namespace mkwvk::rt_grid {
+namespace rt_look = ::mkwvk::rt::look;
 
 constexpr float kCell = 8.0f;                 // (metres: RX_VK_RT_GRID_CELL)
 constexpr uint32_t kPerCell = 24;             // (lights a cell holds at most: RX_VK_RT_GRID_PER_CELL)
@@ -265,6 +266,15 @@ public:
     /// The lights now made (one a light, any order), the live gain, and the seconds since the last call: fades move, the set is compared with the grid's, the grid is rebuilt when it
     /// changed, the lights' words are made again when a colour changed. A light beyond the capacity (the first ones by key stay) is not entered
     void update(const std::vector<rt_emitters::Emitter>& now, float gain, double dt) {
+        rt_look::EmitterValues v;
+        v.lantern = gain;
+        update(now, v, dt);
+    }
+    /// The same with the look settings (rt_look.h): the window light and the light reach move the lights' RANGES (the grid is rebuilt when they change, so that the cells follow),
+    /// the lantern light, the window light and the warmth their colours
+    void update(const std::vector<rt_emitters::Emitter>& lights, const rt_look::EmitterValues& look, double dt, const rt_emitters::Tuning& tuning = {}) {
+        std::vector<rt_emitters::Emitter> now = lights;
+        for (rt_emitters::Emitter& e : now) rt_emitters::apply_range(e, look, tuning);
         std::unordered_map<uint64_t, size_t> at;
         for (size_t i = 0; i < entries_.size(); i++) at[entries_[i].e.key] = i;
         for (Entry& e : entries_) e.leaving = true;
@@ -297,13 +307,14 @@ public:
             entries_.resize(p_.capacity);
             dirty = true;
         }
+        if (!rt_look::same_ranges(look, look_)) dirty = true, look_ = look;   // (a window light or reach moved: the cells are made again for the new ranges)
         for (const Entry& e : entries_) {
             if (e.entered_range <= 0.0f || e.e.range > e.entered_range) dirty = true;
             const float dx = e.e.place[0] - e.entered_place[0], dy = e.e.place[1] - e.entered_place[1], dz = e.e.place[2] - e.entered_place[2];
             if (dx * dx + dy * dy + dz * dz > kMoved * kMoved) dirty = true;
         }
         if (dirty || !built_) rebuild();
-        words(gain);
+        words(look);
     }
     /// The lights' words (capacity * 20 reserved, the first count * 20 used), and a number that changes when they do
     const std::vector<uint32_t>& lights() const { return lights_; }
@@ -339,17 +350,18 @@ private:
         lights_.clear();   // (the numbers changed: the words are made again)
     }
     /// The records: GpuLight's words, the colour times the gain and the fade; the region has the capacity's size
-    void words(float gain) {
+    void words(const rt_look::EmitterValues& look) {
         std::vector<uint32_t> w(static_cast<size_t>(p_.capacity) * kLightWords, 0u);
         for (size_t i = 0; i < entries_.size(); i++) {
             rt_emitters::Emitter e = entries_[i].e;
-            rt_emitters::apply_gain(e, gain * entries_[i].fade);
+            rt_emitters::apply_colour(e, look, entries_[i].fade);
             const rt_lights::GpuLight g = rt_emitters::gpu_light(e);
             std::memcpy(&w[i * kLightWords], &g, sizeof g);
         }
         if (w != lights_) lights_ = std::move(w), lights_version_++;
     }
     Params p_;
+    rt_look::EmitterValues look_;
     std::vector<Entry> entries_;
     Built grid_;
     bool built_ = false;

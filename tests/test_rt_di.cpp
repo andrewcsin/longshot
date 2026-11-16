@@ -76,7 +76,9 @@ int main() {
     CHECK("diway=inject", di::apply_text("diway=inject", live) && live.ask == gd::Ask::kInject && di::way_of(live, true) == gd::Way::kInject);
     CHECK("diway=deferred", di::apply_text("diway=deferred", live) && live.ask == gd::Ask::kDeferred && di::way_of(live, true) == gd::Way::kDeferred && di::way_of(live, false) == gd::Way::kInject);
     CHECK("diway=auto", di::apply_text("diway=auto", live) && live.ask == gd::Ask::kAuto);
+    CHECK("the strength is the look row's until dispec= is set, and dispec= is over it after", !live.spec_named && di::spec_now(live, 2.5f) == 2.5f);
     CHECK("dispec=0.5", di::apply_text("dispec=0.5", live) && live.spec == 0.5f);
+    CHECK("dispec= is over the row", live.spec_named && di::spec_now(live, 2.5f) == 0.5f);
     CHECK("dispec=bad leaves it", !di::apply_text("dispec=-2", live) && live.spec == 0.5f);
     CHECK("a file of the lamp shadows' words changes nothing of ours", !di::apply_text("off bias=0.1 marks=1 list=5 stop=0.2\r\n", live) && live.enabled && live.size == di::kHalf);
     CHECK("ours among theirs", di::apply_text("marks=1\tdi=0  bias=0.04\ndisize=full diway=inject dispec=2", live) && !live.enabled && live.size == di::kFull && live.ask == gd::Ask::kInject && live.spec == 2.0f);

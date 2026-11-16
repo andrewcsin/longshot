@@ -56,8 +56,8 @@ struct Options {
                           // not saved: every start shows ray tracing
     int rt_view = 0;      // the Ray tracing: view row (rt_views.h): 0 the normal picture, else one picture (AO, Sun shadows, Lamps, GI, Reflections)
                           // alone. Applied at once, with the F7 key; not saved: every start is Off
-    int rt_emitter_gain = 11;   // the Ray tracing: lantern light row (rt_emitter_gain.h): a step of 0 to 36, 18 the gain 1 (rt::kGainMid), 11 x0.21 (kGainDefaultStep). Applied at once, with the F5 and
-                                // F6 keys; not saved: every start is RX_VK_RT_EMITTER_GAIN's nearest step (menu_init)
+    int rt_look[9] = {11, 10, 6, 8, 3, 2, 4, 4, 10};   // the look settings' steps (rt_look.h kSettings: Lantern light, Window light, Light reach, Light warmth, Sun shadow softness, Sun shadow
+                          // smoothing, Ambient occlusion strength, Bounce light strength, Highlights; the defaults are kSettings'). Applied at once, with F4 to F6; saved, each under its key
     int realtime = 1;     // game time follows the clock (host/nn_vi.c); 0: per frame (slower frames, slower game)
     int handheld = 0;     // the game's handheld profile: ~4 fps, softer; read once, at the start (host/nn_applet.c)
     int ultrawide = 1;    // the Aspect ratio row. Saved as ultrawide=, read once, at the start (host/hos_main.c): 1 the monitor's own

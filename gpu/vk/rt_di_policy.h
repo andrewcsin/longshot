@@ -91,14 +91,17 @@ struct Live {
     rt_guide::Ask ask = rt_guide::Ask::kAuto;     // (`diway=auto|inject|deferred`; RX_VK_RT_DI_WAY at the start)
     float spec = 1.0f;                            // (`dispec=<x>`: the highlights' strength against the diffuse term's; RX_VK_RT_DI_SPECULAR at the start)
     int fallback = 1;                             // (`difallback=0|1`: a pixel with no guide, or none of its albedo, is lit from the depth's normal and its own lit colour's hue; RX_VK_RT_DI_FALLBACK)
+    bool spec_named = false;                      // (`dispec=` was set: it wins over the Highlights look row, rt_look.h, which is where the strength lives)
     float mid = kMidReflectance;                  // (`dimid=<x>`: that hue's reflectance, 0 to 1; RX_VK_RT_DI_MID)
 };
+/// The highlights' strength the pass uses: the control file's `dispec=` while it is set (a test's tool), else the Highlights look row's `row` (rt::look::highlights())
+inline float spec_now(const Live& live, float row) { return live.spec_named ? live.spec : row; }
 /// One word of the file: true when it is one of ours (`di=0|1`, `disize=half|full|1|2`, `diway=inject|deferred|auto`, `dispec=<x>`) and applied. Anything else is the lamp shadows'
 inline bool apply_word(const char* word, Live& live) {
     if (!std::strncmp(word, "di=", 3)) return live.enabled = std::atoi(word + 3) != 0, true;
     if (!std::strncmp(word, "disize=", 7)) return live.size = size_ask_from(word + 7), true;
     if (!std::strncmp(word, "diway=", 6)) return live.ask = rt_guide::ask_from(word + 6), true;
-    if (!std::strncmp(word, "dispec=", 7)) return live.spec = rt_guide::specular_from(word + 7, live.spec), true;
+    if (!std::strncmp(word, "dispec=", 7)) return live.spec = rt_guide::specular_from(word + 7, live.spec), live.spec_named = true, true;
     if (!std::strncmp(word, "difallback=", 11)) return live.fallback = fallback_from(word + 11, live.fallback), true;
     if (!std::strncmp(word, "dimid=", 6)) return live.mid = mid_from(word + 6, live.mid), true;
     return false;

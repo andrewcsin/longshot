@@ -59,6 +59,7 @@ bool upscaler_shown(int n) { return n > 1; }
 bool model_shown(bool available) { return available; }
 }
 '''
+    source += 'bool look_open = false;\nbool is_look_value(const int*) { return false; }\n'   # (the look rows: rt_look.h, none here)
     for name in ("bool cheats_on(", "bool is_laptop_row(", "bool row_shown(", "int tab_row_count(", "int tab_row_to_global(",
                  "int menu_damage_taken("):
         source += block(menu, name) + '\n'

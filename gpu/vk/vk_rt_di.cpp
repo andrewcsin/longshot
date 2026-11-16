@@ -44,6 +44,7 @@
 #include "vk_menu.h"
 #include "vk_rt_di_def.h"   // (the deferred way)
 #include "vk_rt_emitters.h"  // (how many lights the grid holds)
+#include "vk_rt_look.h"      // (the Highlights look row: the highlights' strength)
 #include "vk_rt_hit.h"       // (the cut-outs' bits, where the device has no micromaps)
 #include "vk_rt_show.h"      // (LampRules: the lamp shadows' ray rules, which the Lamps picture traces with and so does this)
 #include "vk_shader.h"
@@ -77,7 +78,7 @@ struct Image {
 
 struct State {
     std::mutex mu;
-    rt_di::Live live{true, rt_di::size_ask_from(getenv("RX_VK_RT_DI_SIZE")), rt_guide::ask_from(getenv("RX_VK_RT_DI_WAY")), rt_guide::specular_from(getenv("RX_VK_RT_DI_SPECULAR")),
+    rt_di::Live live{true, rt_di::size_ask_from(getenv("RX_VK_RT_DI_SIZE")), rt_guide::ask_from(getenv("RX_VK_RT_DI_WAY")), 1.0f,   // (the highlights: the Highlights look row's, spec_now; RX_VK_RT_DI_SPECULAR sets that row for the run)
                       rt_di::fallback_from(getenv("RX_VK_RT_DI_FALLBACK")), rt_di::mid_from(getenv("RX_VK_RT_DI_MID"))};
     Pipe trace, up;
     VkSampler point = VK_NULL_HANDLE;
@@ -93,6 +94,8 @@ struct State {
     uint32_t frames = 0, added_frames = 0, lights = 0;
     bool told = false, told_deferred = false;
 };
+/// The highlights' strength now: `dispec=` while set, else the look row
+float spec_of(const State& k) { return rt_di::spec_now(k.live, look::highlights()); }
 State& st() {
     static State& s = *new State;   // (never destroyed: the game's threads may come while the process leaves)
     return s;
@@ -353,7 +356,7 @@ void read_ctl(State& k) {
     last.assign(text, n);
     if (rt_di::apply_text(last, k.live))
         logf("vk: rt di: switches now: %s, %s way, %s size, highlights x%.2f", k.live.enabled ? "on" : "off", rt_guide::way_name(way_now(k)), rt_di::size_name(rt_di::size_div(k.live.size, way_now(k))),
-             static_cast<double>(k.live.spec));
+             static_cast<double>(spec_of(k)));
 }
 
 }  // namespace
@@ -390,12 +393,12 @@ void deferred_at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::I
     const int div = rt_di::size_div(k.live.size, rt_guide::Way::kDeferred);
     if (!k.live.enabled) k.why = rt_di::Why::kOff;
     else if (hidden(mode(), opts.rt_shown)) k.why = rt_di::Why::kNoFog;   // (the game's own picture is shown: F8)
-    else k.why = def::run(cmd, at, guides, div, k.live.spec, k.live.fallback, k.live.mid, &k.lights);
+    else k.why = def::run(cmd, at, guides, div, spec_of(k), k.live.fallback, k.live.mid, &k.lights);
     if (k.why == rt_di::Why::kNone && !k.told_deferred) {
         k.told_deferred = true;
         logf("vk: rt di: the lantern lights are in the picture, the deferred way: %u lights in the grid, the pass at %s size, added to the scene's colour at the fog's composite for every pixel with a "
              "guide; strength x%.4f (pi times the Lamps view's units), highlights x%.2f",
-             k.lights, rt_di::size_name(div), static_cast<double>(rt_di::kInjectScale), static_cast<double>(k.live.spec));
+             k.lights, rt_di::size_name(div), static_cast<double>(rt_di::kInjectScale), static_cast<double>(spec_of(k)));
     }
 }
 
@@ -414,7 +417,7 @@ void present() {
     const int div = rt_di::size_div(k.live.size, way);
     const guides::Images im = guides::frame_images();
     const bool deferred = way == rt_guide::Way::kDeferred && im.valid;
-    logf("%s", rt_di::status_line(k.live.enabled, way, div, deferred ? im.width : k.width, deferred ? im.height : k.height, k.lights, k.live.spec, last, k.added_frames, k.frames,
+    logf("%s", rt_di::status_line(k.live.enabled, way, div, deferred ? im.width : k.width, deferred ? im.height : k.height, k.lights, spec_of(k), last, k.added_frames, k.frames,
                                  way == rt_guide::Way::kDeferred ? def::pixels() : rt_di::Pixels{}).c_str());
     k.frames = k.added_frames = 0;
 }

@@ -115,7 +115,7 @@ def main():
     need("return rt::view_info(v).label;" in function(menu, "const char* tx_rt_view("), "the row's texts are the views' labels")
     need("r.value != &opts.rt_view" in function(menu, "void save() {"), "the row is not saved: it is Off at every start")
     tick = function(menu, "void menu_tick() {")
-    need(re.search(r"VK_F8,\s*//[^\n]*\n\s*VK_F7,\s*//", tick) and "K_N = 21" in tick, "F7 is read with the menu's keys, after F8's place")
+    need(re.search(r"VK_F8,\s*//[^\n]*\n\s*VK_F7,\s*//", tick) and "K_N = 22" in tick, "F7 is read with the menu's keys, after F8's place")
     need("if (press[18]) opts.rt_view = rt::next_view(opts.rt_view, rt::view_parts(rt::mode(), rt::lights_on(), rt::guides_on()), rt::refl_views_linked());" in tick,
          "the key steps the row, with the lamp list's bit")
     need("c != VK_F8 && c != VK_F7" in function(menu, "const std::vector<int>& bindable_keys()"), "F7 cannot be bound to a game button")

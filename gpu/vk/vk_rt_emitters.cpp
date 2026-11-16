@@ -11,10 +11,10 @@
 #include <unordered_map>
 
 #include "rt_emit_islands.h"
-#include "rt_emitter_gain.h"
+#include "rt_look.h"
 #include "rt_emitters_report.h"
 #include "rt_light_grid.h"
-#include "vk_menu.h"   // (opts.rt_emitter_gain: the Ray tracing: lantern light row)
+#include "vk_menu.h"   // (opts.rt_look: the look settings, rt_look.h)
 #include "vk_rt_emit.h"
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -125,14 +125,12 @@ void count_program(State& S, uint64_t key) {
 }  // namespace
 
 const rt_emitters::Tuning& tuning() {
-    // (its gain is not the lights': they are made at 1 and pick applies the Ray tracing: lantern light row's, so a change needs no relight; it is the row's start, start_gain)
+    // (its gain is not the lights': they are made at 1 and the look settings (rt_look.h) are applied when they are given to the passes, so a change needs no relight; the switch is the lantern light row's start)
     static const rt_emitters::Tuning t = rt_emitters::tuning_from(lights_on(), getenv("RX_VK_RT_EMITTERS"), getenv("RX_VK_RT_EMITTER_GAIN"), getenv("RX_VK_RT_EMITTER_CUTOFF"),
                                                             getenv("RX_VK_RT_EMITTER_RANGE"), getenv("RX_VK_RT_EMITTER_KEEP"), getenv("RX_VK_RT_EMITTER_MAX"),
                                                             getenv("RX_VK_RT_BULB_RADIUS"), getenv("RX_VK_RT_PANE_SHARE"), getenv("RX_VK_RT_PANES"), getenv("RX_VK_RT_GLOW"), getenv("RX_VK_RT_ISLAND_GAP"));
     return t;
 }
-
-float start_gain() { return tuning().gain; }
 
 namespace {
 
@@ -295,7 +293,6 @@ void camera(const float eye[3], uint64_t frame) {
 
 void grid_frame(const std::vector<rt_lights::Lamp>& lamps, GridFrame& io) {
     State& S = st();
-    if (gain_changed(opts.rt_emitter_gain)) logf("vk: rt emitters: gain now %s", gain_text(opts.rt_emitter_gain));
     const uint64_t frame = texture_frame_no();
     std::vector<rt_emitters::Row> rows;
     bool due = false;
@@ -308,7 +305,7 @@ void grid_frame(const std::vector<rt_lights::Lamp>& lamps, GridFrame& io) {
             std::vector<rt_emitters::Emitter> eligible;
             S.list.eligible(lamps, eligible, &S.last_rank);
             S.lamped = S.last_rank.lamped;
-            S.book.update(eligible, gain_of(opts.rt_emitter_gain), dt);
+            S.book.update(eligible, look::emitter_values(opts.rt_look), dt, tuning());
             due = rt_emitters::list_due(list_every().load(), frame);
             if (due) S.list.rank(lamps, rows);
         }

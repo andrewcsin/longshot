@@ -137,6 +137,7 @@
 #include "vk_rt_scene_who.h"   // (ours, not #727's)
 #include "vk_rt_show.h"  // (the Ray tracing: view row's own pictures)
 #include "vk_menu.h"   // (opts.rt_ao: the AO's quality step)
+#include "rt_look.h"   // (ours: the look rows' values, the AO strength, the sun shadows' softness and smoothing)
 #include "vk_gprof.h"
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -748,7 +749,16 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
     if (P.pass_frame == now) return;   // (once a frame: the first combine is the scene's)
     static Tune base;
     static const char* const tune_path = getenv("RX_VK_RT_TUNE");
-    if (!k.tune_read) tune_env(base), k.tune = base, k.tune_read = true;
+    // (ours, rt_look.h: the look rows are the lowest layer, over #727's own values and under the switches and the tune file; a row at its default adds nothing, so the values are #727's)
+    static look::MaskValues look_seen;
+    const look::MaskValues lv = look::mask_values(opts.rt_look);
+    if (!k.tune_read || memcmp(&lv, &look_seen, sizeof lv) != 0) {
+        look_seen = lv, base = Tune{};
+        if (lv.ao_strength >= 0.0f) base.ao_strength = lv.ao_strength;
+        if (lv.sun_soft >= 0.0f) base.sun_soft = lv.sun_soft;
+        if (lv.filter >= 0.0f) base.filter = lv.filter, base.history = lv.history;
+        tune_env(base), k.tune = base, k.tune_read = true, k.tune_frame = 0;
+    }
     if (tune_path && *tune_path && now - k.tune_frame >= 20) k.tune = base, tune_file(k.tune, tune_path), k.tune_frame = now;
     const Tune& t = k.tune;
     if (const char* v = view_name(kViewPartMask)) k.tune.debug = debug_of(v);   // (the Ray tracing: view row, rt_views.h)

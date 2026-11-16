@@ -102,6 +102,7 @@
 #include "rt_toggle.h"   // (the Ray tracing: show row and its key)
 #include "rt_views.h"    // (the Ray tracing: view row and its key)
 #include "vk_menu.h"    // (menu_ask_cheat_action: the control file's clock=)
+#include "rt_look.h"    // (ours: the Bounce light strength row)
 #include "vk_shader.h"
 #include "vk_texture.h"
 
@@ -149,6 +150,7 @@ struct Tune {
     int kernel = env_int("RX_VK_RT_GI_KERNEL", 3, 3, 5);   // (the filter's kernel: 5 x 5 or 3 x 3 taps)
     float length = env_float("RX_VK_RT_GI_LENGTH", 8.0f, 0.1f, 1000.0f);
     float strength = env_float("RX_VK_RT_GI_STRENGTH", 1.0f, 0.0f, 64.0f);
+    bool strength_named = getenv("RX_VK_RT_GI_STRENGTH") != nullptr;   // (ours, rt_look.h: the switch's or the control file's strength is over the Bounce light strength row)
     float add = env_float("RX_VK_RT_GI_ADD", 2.0f, 0.0f, 64.0f);
     float replace = env_float("RX_VK_RT_GI_REPLACE", 0.0f, 0.0f, 1.0f);
     float occlude = env_float("RX_VK_RT_GI_OCCLUDE", 0.0f, 0.0f, 1.0f);
@@ -264,7 +266,7 @@ void read_ctl() {
         if (!strcmp(w, "off")) t.off = true;
         else if (!strcmp(w, "on")) t.off = false;
         else if (!strncmp(w, "view=", 5)) t.debug = Tune::view_of(w + 5);
-        else if (!strncmp(w, "strength=", 9)) t.strength = std::clamp((float)atof(w + 9), 0.0f, 64.0f);
+        else if (!strncmp(w, "strength=", 9)) t.strength = std::clamp((float)atof(w + 9), 0.0f, 64.0f), t.strength_named = true;
         else if (!strncmp(w, "replace=", 8)) t.replace = std::clamp((float)atof(w + 8), 0.0f, 1.0f);
         else if (!strncmp(w, "occlude=", 8)) t.occlude = std::clamp((float)atof(w + 8), 0.0f, 1.0f);
         else if (!strncmp(w, "region=", 7)) t.region = std::clamp(atoi(w + 7), 3, 9);
@@ -719,7 +721,7 @@ bool compute(VkCommandBuffer cmd, State& k) {
     fb.size[0] = (float)v.width, fb.size[1] = (float)v.height, fb.size[2] = 1.0f / (float)v.width, fb.size[3] = 1.0f / (float)v.height;
     fb.half_size[0] = (float)hw, fb.half_size[1] = (float)hh, fb.half_size[2] = 1.0f / (float)hw, fb.half_size[3] = 1.0f / (float)hh;
     fb.ray[0] = t.length, fb.ray[1] = t.thickness, fb.ray[2] = t.ceiling, fb.ray[3] = t.fallback;
-    fb.tune[0] = t.strength, fb.tune[1] = t.history, fb.tune[2] = before ? 1.0f : 0.0f, fb.tune[3] = t.replace;
+    fb.tune[0] = look::gi_strength(opts.rt_look, t.strength, t.strength_named), fb.tune[1] = t.history, fb.tune[2] = before ? 1.0f : 0.0f, fb.tune[3] = t.replace;
     fb.depth_k[0] = v.proj[10], fb.depth_k[1] = v.proj[11], fb.depth_k[2] = t.near_reach, fb.depth_k[3] = t.occlude;
     fb.count[0] = t.rays, fb.count[1] = t.steps, fb.count[2] = (int32_t)(now & 0xffff), fb.count[3] = t.cache;
     for (int i = 0; i < 3; i++) fb.sun[i] = v.sun[i];

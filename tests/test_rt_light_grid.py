@@ -70,7 +70,7 @@ def main():
          "out.grid = S.grid_buffer" in lights, "lights(): the grid's upload is not the layout's")
     need("rt_emitters::plan(" not in lights and "emitters::pick(" not in lights and "view()" not in lights, "lights(): the lights we make are still chosen for the camera")
     need("view()" not in emitters[emitters.index("void grid_frame("):emitters.index("uint64_t grid_bytes()")], "grid_frame reads the camera")
-    need("S.book.update(eligible, gain_of(opts.rt_emitter_gain), dt);" in emitters and "S.list.eligible(lamps, eligible, &S.last_rank);" in emitters, "grid_frame: the book is not fed the eligible lights with the live gain")
+    need("S.book.update(eligible, look::emitter_values(opts.rt_look), dt, tuning());" in emitters and "S.list.eligible(lamps, eligible, &S.last_rank);" in emitters, "grid_frame: the book is not fed the eligible lights with the live gain")
     need("S.grid_frame != frame" in emitters, "grid_frame: not once a frame")
     need("w.storage_buffer(list.grid);" in show and "kBuffer, kBuffer};" in show, "show: the grid's buffer is not bound after the game's lamps")
 

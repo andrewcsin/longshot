@@ -23,7 +23,8 @@ GRAPHICS = [
     ("Detail", ["Anisotropic filtering"]),
     ("Ray tracing (Experimental)", ["Ray-traced ambient occlusion", "Ray-traced sun shadows", "Ray-traced global illumination",
                      "Ray-traced reflections", "Reflections: max roughness", "Ray-traced lamp shadows", "Ray-traced lantern lights", "Ray tracing: show", "Ray tracing: view",
-                     "Ray tracing: lantern light"]),
+                     "Ray tracing: look settings", "Lantern light", "Window light", "Light reach", "Light warmth", "Sun shadow softness", "Sun shadow smoothing",
+                     "Ambient occlusion strength", "Bounce light strength", "Highlights"]),
     ("GPU and memory", ["GPU device", "Threaded rendering"]),
 ]
 

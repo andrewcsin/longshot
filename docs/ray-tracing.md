@@ -21,8 +21,9 @@ reflect the scene; it applies at once ([Reflections](#reflections)).
 
 A last row, **Ray tracing: show** (Off, On), and the <kbd>F8</kbd> key flip between the ray-traced picture and the game's own
 while the game runs, for comparing them by eye ([Showing the game's own picture](#showing-the-games-own-picture)). For developers,
-**Ray tracing: view** and <kbd>F7</kbd> step through each part's own picture alone ([Viewing one part](#viewing-one-part)). **Ray tracing: lantern light**
-and <kbd>F5</kbd> (down) and <kbd>F6</kbd> (up) set the strength of our lanterns' lights, [Emitter lights](#emitter-lights).
+**Ray tracing: view** and <kbd>F7</kbd> step through each part's own picture alone ([Viewing one part](#viewing-one-part)). **Ray tracing: look settings**
+opens a sub menu of the look settings (the strength, reach and warmth of our lights, the sun shadows' softness and smoothing, the occlusion and the bounce light), and <kbd>F4</kbd>,
+<kbd>F5</kbd> (down) and <kbd>F6</kbd> (up) choose and step them while the game runs: [Look settings](#look-settings).
 
 `RX_VK_RT=<bits>` sets them for one run and replaces the rows: 1 AO, 2 sun shadows, 4 GI, 8 reflections (15: all
 four), 16 lamp shadows, 32 the lantern lights (ours; in the injected way, `RX_VK_RT_DI_WAY=inject`, it needs bit 4: 32 alone is dropped and the log says so; the deferred way, the default, takes the [guide buffers](#guide-buffers) and needs no other bit; 63: all); `0`: all off, whatever the rows say.
@@ -715,10 +716,7 @@ wall lanterns have spot lamps of 16.5 with that hue; the bulbs next to them show
   are not ranked for the camera: they are in the **light grid** ([Light grid](#light-grid)), where which lights reach a surface depends on where the surface is. A light with a game lamp of its
   own and a glass that a bulb stands for are not entered. The game's lamp shadows inside its lit programs read the game's own list in the game's own buffer and do not know ours. In the Lamps picture
   each has its ray, which stops short of the light by its radius plus 0.1 m (it sits inside its housing; the game's lamps keep the lamp shadows' 0.15 m).
-- **The gain, live.** The row **Ray tracing: lantern light** (Graphics tab, after Ray tracing: view) and the keys <kbd>F5</kbd> (one step weaker) and <kbd>F6</kbd> (one step stronger)
-  scale every light of ours while the game runs, with the lamp list read (`RX_VK_RT_LIGHTS=1`; without it the keys do nothing). A step is a factor 1.25, from x0.018 to x55.5, the
-  middle step exactly x1, shown as `x0.64`. The held lights keep the colour they were made with, and the light grid's lights have the colour times the gain (`apply_gain`, `rt_emitters_policy.h`; the lights' words only, never the grid): a brightness control and nothing else, so a change needs no relight and no restart. Range, radius, place and kind are the ones at gain 1, the lights are ranked at gain 1 (the same lights get the slots at any gain), and which lights are made is the game's colour's doing (the dim, size and `colour_max` rules never see the gain); a weaker light reaches as far, only dimmer, and a stronger one past `colour_max` stays as far as before. The log's light list shows the colours as given. Each change is logged, `vk: rt emitters: gain now x0.64` (also once at the start). Not saved:
-  every start is `RX_VK_RT_EMITTER_GAIN`'s nearest step (the row cannot hold a value between steps, so a gain of 1.1 starts at x1, the nearer step by ratio). Unset it is 1.25^-7, **x0.21**: chosen by the owner by eye on 2026-11-16 in the final picture (the lantern lights added through GI's term, the Market's door with four lanterns, by night), where x0.262 and above looked overbright to him; it replaced x0.0859, chosen in the Lamps view on a white surface. Not a measured value: the game's own baked glow around the lanterns is under it. F5 and F6 cannot be bound to a game button.
+- **The gain, live.** The lantern light is the first of the [look settings](#look-settings) (row **Lantern light**, <kbd>F5</kbd> and <kbd>F6</kbd> by default, `RX_VK_RT_EMITTER_GAIN` for a run, x0.21 at the start): a factor 1.25 a step, from x0.018 to x55.5, the middle step exactly x1. The held lights keep the colour they were made with (at gain 1, no `* t.gain` is left in the making); the light grid's lights have the colour times the gain (`apply_colour`, `rt_emitters_policy.h`; the lights' words only, never the grid), so a change needs no relight and no restart. The gain scales the colour and nothing else: a light's range, radius, place and kind, and which lights are made, are those at gain 1, so a lower gain makes every light dimmer by the same factor. It does not apply `colour_max` (the light's colour at its surface is 100 at gain 1; a stronger gain goes past it).
 - **Switches.** `RX_VK_RT_EMITTERS=<0|1>` (on by default when `RX_VK_RT_LIGHTS` is on, and never without it), `RX_VK_RT_EMITTER_GAIN`,
   `RX_VK_RT_EMITTER_CUTOFF`, `RX_VK_RT_EMITTER_RANGE`, `RX_VK_RT_EMITTER_KEEP`, `RX_VK_RT_EMITTER_MAX`, `RX_VK_RT_BULB_RADIUS`, `RX_VK_RT_PANES=<0|1>` (1),
   `RX_VK_RT_PANE_SHARE` (0.5), `RX_VK_RT_GLOW` (below), `RX_VK_RT_ISLAND_GAP` (0.5), `RX_VK_RT_EMITTER_LIST=<n>`, `RX_VK_RT_SHOW_MARKS=<0|1>` (below), and `RX_VK_RT_SHOW_LAMPS=<all|game|emitters>`
@@ -972,7 +970,7 @@ The two terms of the deferred way:
   generalised to the guide's F0, `D` the GGX with `alpha = roughness^2` and its 1 / pi, `Vis` the Schlick-GGX of the game, `k = (roughness + 1)^2 / 8`, with the 1 / 4 (`rt_di_policy.h fresnel, ggx, visibility, lobe`: the C++ the shader repeats). A lantern is a
   sphere or a pane, not a point: its **angular size widens the lobe** as Karis' sphere light does (Real Shading in UE4, 2013: `alpha' = saturate(alpha + radius / (3 distance))`, the lobe's energy kept by `(alpha / alpha')^2`; the constant is from memory of the paper and
   not checked against it; the radius is the sphere's, or `sqrt(area / pi)` of a pane). **Its scale is the diffuse term's pi** (`rt_di_policy.h deferred_specular`): the game's lamps give the diffuse with 1 / pi of what the injected way adds, and the specular as it is, so
-  taking pi on both keeps the game's ratio of the two; the calibration of the diffuse term is the owner's, by eye, and the highlight's is that ratio. `RX_VK_RT_DI_SPECULAR=<x>` (1) and `dispec=<x>` in the control file scale the highlights alone, so they can be judged apart (0: none).
+  taking pi on both keeps the game's ratio of the two; the calibration of the diffuse term is the owner's, by eye, and the highlight's is that ratio. `RX_VK_RT_DI_SPECULAR=<x>` (1) sets the **Highlights** look row ([Look settings](#look-settings)), which is where the strength lives, for the run, and `dispec=<x>` in the control file, while it is set, is over the row; both scale the highlights alone, so they can be judged apart (0: none).
   No Fresnel-weighted diffuse, no multiple scattering, no specular occlusion; the highlight is not in the Lamps view.
 
 - **The fallback** (`RX_VK_RT_DI_FALLBACK=0|1`, 1; `difallback=`): a pixel of the surface that has no guide, or no albedo, is not left dark beside a lit wall. It is lit **diffuse only, no highlight**, with the normal the guide has (a normal and roughness
@@ -1009,7 +1007,7 @@ cut-outs' baked bits (`RX_VK_RT_ALPHA=1`), plain; the ray's start, stop, mask an
   mean radiance goes in as it is). The game's physics alone would add the sum as it is (a factor 1). The Lamps picture shows **pi** times the sum into the scene's colour over a white surface (a pixel of 1.0 is a lamp's colour at full
   attenuation straight on). The term is calibrated to that picture: it is **pi times the sum** (`rt_di_policy.h kInjectScale`), so a white, fully diffuse surface (albedo 1) has in the final picture, before the game's exposure,
   what the Lamps picture shows for the same lights and gain; a surface of albedo a has a times it, and the game's own lamps would give 1 / pi of it (the lantern light gain, x0.21 at the start, was chosen by eye in the final picture, not in this one: x0.0859 was chosen here).
-  The live **Ray tracing: lantern light** gain (F5 / F6) is in the lights' colours, so it acts on this term at once, as it does on the picture.
+  The live look settings of the lights ([Look settings](#look-settings): the lantern and window light, the warmth, the reach) are in the lights' colours and ranges, so they act on this term at once, as they do on the picture.
 - **What this way lacks.** No normal maps (the normal is the depth buffer's, as in the Lamps picture), no specular, no sphere's horizon term; the shadow ray goes to the light's centre (hard shadows). Only the lit
   programs GI patches take it: those with the hemisphere ambient (about half of all), which is why the deferred way exists. **Double counting is not solved** in either way: the game's own baked glow around a lantern (its warm ambient, its bulb's halo) is still there under the new light.
   A pixel whose depth does not agree with the structure's (leaf edges) is lit or shadowed by the structure's geometry.
@@ -1023,6 +1021,49 @@ cut-outs' baked bits (`RX_VK_RT_ALPHA=1`), plain; the ray's start, stop, mask an
 - **Status line**, every 600 frames: `vk: rt di: on, deferred way, full size (2560x1440), 4 lights in the grid, highlights x1.00; the term was added this frame; 598 of 600 frames since the last line had it; 1234567 pixels with every guide, 4321 lit by the fallback (no guide, or no albedo: ...), 89 with none and not lit (the sky left out)`, or `the term was
   not added this frame (<why>)`: switched off (`di=0`), global illumination made no frame (the injected way), no fog composite into the scene (the deferred), no guide buffers this frame, no lights in the grid, no top level, a pipeline or image not made, the cut-outs' bits not
   baked yet. The pixel counts are the pass's own, a few frames old (the sky left out: a pixel counts as lit by the fallback where depth is below 1 and the flags say none or no albedo, and as not lit where the fallback is off). The first frame with the term logs one line with the strength.
+
+## Look settings
+
+What the ray tracing looks like is a player's to tune by eye, so these settings are rows of the Graphics tab, saved in the options file and live: a change is at once in the picture, with no restart and no
+relight. They are defined once, in `gpu/vk/rt_look.h` (`kSettings`: the name, the options file's key, the switch, the steps, the default and where it applies); the rows, the keys, the on-screen line, the
+log, the options file's keys and this table come from it, and `tests/test_rt_look.py` pins them against each other. In the menu they are under one row of the Ray tracing section, **Ray tracing: look
+settings** (Enter opens or closes them, as does Esc from one of them; closed at every start). The menu has no sub menu apart from the Motion page of the Controls tab, which is a page of its own with
+its own tab bookkeeping; a collapsible group is what its rows already do (`row_shown` hides rows, the selection is a place on the tab), so the look rows are that, one `row_shown` condition, and no tab,
+page or scroll slot is added. The Ray tracing section itself keeps the rows that switch parts on and off, **Ray tracing: show** and **view**, and that entry.
+
+**Keys.** <kbd>F4</kbd> chooses the next setting (the Lantern light at the start), <kbd>F5</kbd> steps the chosen one down and <kbd>F6</kbd> up, whether or not the menu or its look rows are open, any time the
+game has the focus and a ray tracing part is on (Alt+F4 stays the window's). The setting's name and value are drawn at the bottom of the screen for 2.5 seconds, as the FPS counter draws its text (`draw_look_notice`
+in `vk_menu.cpp`, in the same Dear ImGui pass), and logged: `vk: rt look: <name> now <value>` (each setting once at the start too). The row the keys last chose is the one highlighted when the look rows are
+opened next. The three keys cannot be bound to a game button. The control bridge (`option get` and `option set`, by the row's key) lists and sets the look rows whether or not the group is open: the group is what the menu shows, not what exists.
+
+**Saved.** Each setting is saved under its key (the row's name in lower case with underscores, as every row's, so it does not depend on where the row sits) as its step number; an environment switch sets it for one run
+without being saved (the options file keeps the player's own value until the row is changed in the menu).
+
+**Over #727's own tune.** The settings that reach #727's tune (Sun shadow softness and smoothing, Ambient occlusion strength and Bounce light strength) are its lowest layer: its own switches and files name the same thing win over a row, and a row at its default changes nothing of
+its values. The mask part's tune is made from #727's defaults, then the rows, then `RX_VK_RT_*` and `RX_VK_RT_TUNE`'s file (made again when a row changes); global illumination's strength is the row's unless
+`RX_VK_RT_GI_STRENGTH` or the control file's `strength=` names it.
+
+| Row | Switch | Steps and default | What it does |
+|---|---|---|---|
+| Lantern light | `RX_VK_RT_EMITTER_GAIN` | x0.018 to x55.5, a factor 1.25 a step, x1 the middle; **x0.21** (chosen by the owner by eye on 2026-11-16 in the final picture) | the colour of the lights of kinds bulb, glass and pane; never a range |
+| Window light | `RX_VK_RT_LOOK_WINDOW` | x0.107 to x1008, a factor 1.25 a step; x1 | the colour of the lights of kind window, times the Lantern light; and their **range** (below) |
+| Light reach | `RX_VK_RT_LOOK_REACH` | x0.25 to x4, a factor 2^(1/3) a step (three double it); x1 | every light's range, not under its radius |
+| Light warmth | `RX_VK_RT_LOOK_WARMTH` (steps from 0) | 8 steps either side, 12 mired a step; Neutral | every light's colour along a blackbody, its luminance kept (below) |
+| Sun shadow softness | `RX_VK_RT_SUN_SOFT` | 0, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2 degrees; 0.5 (#727's `SUN_SOFT`) | the sun's angular radius: the penumbra's width |
+| Sun shadow smoothing | none (`RX_VK_RT_FILTER`, `RX_VK_RT_HISTORY` win) | Off (`FILTER` 0, `HISTORY` 1), Light (1, 6), Normal (2, 12: #727's), Strong (3, 24); Normal | the a-trous filter's steps and the frames joined: both of the mask part's smoothing in one row |
+| Ambient occlusion strength | `RX_VK_RT_AO_STRENGTH` | x0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3; x1 (#727's `AO_STRENGTH`) | how dark the traced occlusion is |
+| Bounce light strength | `RX_VK_RT_GI_STRENGTH` | x0, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4; x1 (GI's `strength`) | how strong the bounce light is |
+| Highlights | `RX_VK_RT_DI_SPECULAR` | x0.107 to x9.3, a factor 1.25 a step; x1 | the lantern lights' specular strength against the diffuse term's: the deferred pass (`vk_rt_di.cpp`) asks `mkwvk::rt::look::highlights()` (`vk_rt_look.h`) every frame, the control file's `dispec=` over it while set |
+
+**The window's range follows its strength.** A window's own colour is weak (about 0.46 where a lantern's is 100), and its range is made from it (`make_pane`: where the unwindowed `E = L A / (d^2 + A)` has
+fallen to the cutoff, 4 to 5 m). With the Window light at `w` the range is the same rule for the colour `w` times as strong (`flat_range`, `apply_range`), at most `RX_VK_RT_EMITTER_RANGE` (30 m) and at least two
+radii: a window at x100 reaches about 10 times as far, up to the cap, one at x0.1 about a third; x1 is the range as made. It is a function of the setting, so nothing pops: the grid is rebuilt when the Window
+light or the Light reach changes (`Book::update` takes the look values and compares the ranges), a rebuild on a key press being a few milliseconds, and the lights' words are made again. The Lantern light
+never changes a range (a lower gain makes every light dimmer by the same factor and nothing else); the reach scales every range after the window rule.
+
+**The warmth's curve.** A step moves the light's colour temperature along the blackbody locus by 12 mired (a mired is 1,000,000 / kelvin): neutral is 6500 K (about 154 mired), so +8 steps is 250 mired (4000 K) and
+-8 is 58 mired (17,300 K), kept between 1700 and 25,000 K. The colour is multiplied per channel by the blackbody's linear sRGB at that temperature over the one at 6500 K (Kim et al.'s Planckian locus in xy, Y = 1,
+through the XYZ to linear sRGB matrix), then scaled so its luminance (0.2126 R + 0.7152 G + 0.0722 B) is what it was: a warmer light is as bright as before. Step 0 is the identity.
 
 ## Census
 
@@ -1191,11 +1232,11 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_DI_WAY=<inject\|deferred>`, the control file's `diway=auto\|inject\|deferred` | the lantern lights' way in: injected into global illumination's added term (needs bit 4; no highlights, no normal maps), or deferred on the guides (default when they are on): [Lantern lights in the picture](#lantern-lights-in-the-picture) |
 | `RX_VK_RT_DI_FALLBACK=<0\|1>`, `RX_VK_RT_DI_MID=<x>`, the control file's `difallback=`, `dimid=` | the deferred way's fallback for a pixel with no guide or no albedo: the depth's normal and the hue of its own lit colour at a mid reflectance (1, 0.5) |
 | `RX_VK_RT_VIEW_GAMMA=<x>`, `RX_VK_RT_VIEW_DETAIL=<degrees>` | the guide views' display encode undone (2.2) and the Normal-map detail view's white angle (30) |
-| `RX_VK_RT_DI_SPECULAR=<x>`, the control file's `dispec=<x>` | the lantern lights' highlights' strength against the diffuse term's (1; 0: none; deferred way only) |
+| `RX_VK_RT_DI_SPECULAR=<x>`, the control file's `dispec=<x>` | the lantern lights' highlights' strength against the diffuse term's (1; 0: none; deferred way only): the first sets the Highlights look row for the run (its nearest step), the second is over the row while it is set |
 | `RX_VK_RT_DI_SIZE=<half\|full>`, the control file's `di=0\|1`, `disize=half\|full` | the lantern lights in the picture: the size the pass is computed at (half), and while the game runs whether the term is added and at what size: see [Lantern lights in the picture](#lantern-lights-in-the-picture) |
 | `RX_VK_RT_SCENE_BIG=<n>`, `RX_VK_RT_SCENE_LEAVE=<key>,...`, `RX_VK_RT_SCENE_CTL=<file>`, `RX_VK_RT_SCENE_WHO=x,y;...` | the n largest instances of the top level and the n largest above the camera told every 600 frames with the passes that drew them; a test that leaves named geometries out, and the sun probes: what the mask part's sun ray meets at points of the picture; the live file's `leave=<key>,mesh,nobox,class:<mask>,...` / `leave=` / `who=`: see [Big geometry](#big-geometry-rx_vk_rt_scene_big) |
 | <kbd>F8</kbd> (not a switch) | the Ray tracing: show row's key: the traced picture or the game's own, while the game runs |
-| <kbd>F5</kbd>, <kbd>F6</kbd> (not a switch) | the Ray tracing: lantern light row's keys: our lanterns' lights one step weaker or stronger (x1.25 a step), while the game runs |
+| <kbd>F4</kbd>, <kbd>F5</kbd>, <kbd>F6</kbd> (not a switch) | the look settings' keys: F4 chooses the next setting, F5 and F6 step it down and up, while the game runs ([Look settings](#look-settings)) |
 | <kbd>F7</kbd> (not a switch) | the Ray tracing: view row's key: the next picture alone (AO, Sun shadows, Lamps, GI, Reflections, the guide buffers' Normal, Roughness, Albedo, F0, Guide coverage, then Off) |
 | `RX_VK_RT_DEBUG_GAIN=<x>` | the brightness of the scene part's debug picture (`tlas...`) and of the Ray tracing: view row's AO, Sun shadows and Lamps pictures (1 unset: a white pixel is 1.0; the game's exposure follows the picture; also the guide pictures') |
 | `RX_VK_RT_VIEWS=1` | links the reflections' picture-storing build of their lookup at the start (slower; `RX_VK_RT_DEBUG=refl...` does too), so that the Ray tracing: view row can show Reflections. Shows nothing by itself |
@@ -1233,7 +1274,8 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_LIGHTS=1` | reads the game's list of local lights each frame, on its own (no other part is needed; nothing uses it yet): [Local lights](#local-lights) |
 | `RX_VK_RT_LIGHTS_LOG=<n>` | every n-th frame with a list, a `vk: rt: lights:` line: the count and the first four lamps |
 | `RX_VK_RT_EMITTERS=<0\|1>` | our emitter lights (the lanterns' bulbs) join the lamp list of `rt::lights()`; on by default when `RX_VK_RT_LIGHTS` is on: [Emitter lights](#emitter-lights) |
-| `RX_VK_RT_EMITTER_GAIN=<x>` | the Ray tracing: lantern light row's start, its nearest step (unset: x0.21, chosen by eye on 2026-11-16 in the final picture); the row and <kbd>F5</kbd> / <kbd>F6</kbd> change it while the game runs |
+| `RX_VK_RT_EMITTER_GAIN=<x>` | the Lantern light look setting for the run, its nearest step (unset: x0.21, chosen by eye on 2026-11-16 in the final picture); the row and <kbd>F5</kbd> / <kbd>F6</kbd> change it while the game runs |
+| `RX_VK_RT_LOOK_WINDOW=<x>`, `RX_VK_RT_LOOK_REACH=<x>`, `RX_VK_RT_LOOK_WARMTH=<steps>`, `RX_VK_RT_DI_SPECULAR=<x>` | the Window light, Light reach, Light warmth and Highlights look settings for the run, each its nearest step ([Look settings](#look-settings)) |
 | `RX_VK_RT_EMITTER_CUTOFF=<x>`, `RX_VK_RT_EMITTER_RANGE=<m>`, `RX_VK_RT_EMITTER_KEEP=<n>`, `RX_VK_RT_EMITTER_MAX=<x>`, `RX_VK_RT_BULB_RADIUS=<m>` | the irradiance where a light's range ends (0.02), the longest range (30 m), the frames after which an undrawn light goes (0: held for the area), the colour a light has at its surface (100), a bulb light's radius (0.15 m) |
 | `RX_VK_RT_PANES=<0\|1>`, `RX_VK_RT_PANE_SHARE=<x>` | the panes (lit surfaces that glow by a draw word) are lights of ours (1), and the part of their folded colour that is light (0.5) |
 | `RX_VK_RT_SHOW_LAMPS=<all\|game\|emitters>` | the Lamps picture shows the game's lamps and ours (`all`, the default), the game's alone, or ours alone |

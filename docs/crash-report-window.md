@@ -35,9 +35,12 @@ and on Windows without SDL, Windows' own.
 
 **Send crash reports automatically.** A player who ticks it in the launcher's Settings has a `longshot_crash.ini` in
 each game folder with the line `send=1` (`hos_crash_auto_send`). The helper then makes the same report as Report
-automatically and posts it the same way, with no window at all, and notes the answer in the log
-(`[hos crash] sent on its own`). A report that can't be sent (the server busy or not reached, or the report refused)
-shows the window as it would have, Report automatically still offered. Off, or with no file, the window asks.
+automatically and posts it the same way, with no window at all, and adds the answer at the end of the crashed run's log
+(`[hos crash] sent on its own (longshot_crash.ini): <the link, or why not>`; the game has ended, so the helper writes it
+there itself). A report sent so keeps a copy of what went, as it went, beside its answer in `bug-reports/sent/` (`crash-<when>.json` for the record
+`crash-<when>.txt`). A report
+that can't be sent (the server busy or not reached, or the report refused) shows the window as it would have, Report
+automatically still offered. Off, or with no file, the window asks.
 
 A report that was sent leaves its answer in `bug-reports/sent/<record>`, so Report automatically is not offered for it
 again. The report's own files in `bug-reports/pending/sending-*` are removed once the window is done.

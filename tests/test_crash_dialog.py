@@ -1045,12 +1045,21 @@ esac
         assert calls == ["https://d.example/telemetry/crash"], "posted once, to the stamp's address: %s" % calls
         report = json.loads((folder / "sent.json").read_text(encoding="utf-8"))
         assert report["crash"][0].startswith("CRASH: exception 0xc0000005") and report["version"] == "vtest-1", report
+        run_log = (folder / "logs/longshot_log.txt").read_text(encoding="utf-8")
         if answer == "sent":
             assert boxes(got) == [], "sent on its own: no window: %s" % got
             assert list((folder / "bug-reports/sent").iterdir()), "the answer kept: not sent again"
+            copies = list((folder / "bug-reports/sent").glob("*.json"))
+            assert len(copies) == 1 and json.loads(copies[0].read_text(encoding="utf-8")) == report, \
+                "a copy of what was sent kept beside its answer: %s" % copies
+            assert "[hos crash] sent on its own (longshot_crash.ini): https://g.example/o/r/issues/81#issuecomment-5\n" in run_log, \
+                "the answer in the run's log"
         else:
             assert boxes(got) == ["Longshot closed unexpectedly"], got
             assert got[0][1].split("\n")[-1].startswith("Report automatically|"), "not sent: the window offers it still"
+            assert "[hos crash] sent on its own (longshot_crash.ini): Not sent: the crash server is busy" in run_log, \
+                "not sent: that in the run's log too"
+            assert not list((folder / "bug-reports").glob("sent/*.json")), "nothing sent: no copy"
         assert not list((folder / "bug-reports/pending").glob("sending-*")), "the report's files go once it is done"
     print("PASS: Send crash reports automatically: posted with no window; a report that can't be sent shows the window")
 

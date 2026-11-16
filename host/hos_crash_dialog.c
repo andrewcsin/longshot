@@ -1356,6 +1356,23 @@ static int post_report(const Shown *s, const char *payload, char **body) {
     free(head), remove_utf8(headers), remove_utf8(answer);
     return status;
 }
+/* (bug-reports/sent/<record>.json, <record> without its .txt: a copy of the report sent on its own, as it went) */
+static int sent_copy_path(const Shown *s, char *out, size_t cap) {
+    char answer[PATH_MAX_UTF8];
+    if (!sent_path(s, answer, sizeof answer, 1)) return 0;
+    const size_t n = strlen(answer);
+    if (n > 4 && !strcmp(answer + n - 4, ".txt")) answer[n - 4] = 0;
+    const int k = snprintf(out, cap, "%s.json", answer);
+    return k > 0 && (size_t)k < cap;
+}
+/* (a line at the end of the run's log, the helper's own: the game has ended, so the log is no longer written by it. Nothing
+   when the run's log was not found) */
+static void note_in_log(const Shown *s, const char *line) {
+    FILE *f = s->log->path[0] ? open_utf8(s->log->path, "ab") : NULL;
+    if (!f) return;
+    fprintf(f, "%s\n", line);
+    fclose(f);
+}
 /* (a report sent: its answer kept in bug-reports/sent/<record>, so it is not offered or sent again) */
 static void keep_answer(const Shown *s, int status, const char *link) {
     char path[PATH_MAX_UTF8], kept[HOS_CRASH_LINK_MAX + 64];
@@ -1380,8 +1397,16 @@ static int send_quietly(const Shown *s) {
         const int status = post_report(s, payload, &body);
         sent = hos_crash_answer(result, sizeof result, status, body, s->issue, link, sizeof link, &again);
         free(body);
-        if (sent) keep_answer(s, status, link);
-        fprintf(stderr, "[hos crash] sent on its own (longshot_crash.ini): %s\n", sent ? link : result);
+        /* (what went, kept beside its answer, and the answer in the run's log: with no window, the player can still see both) */
+        char copy[PATH_MAX_UTF8], line[sizeof result + sizeof link + 64];
+        if (sent) {
+            keep_answer(s, status, link);
+            if (sent_copy_path(s, copy, sizeof copy)) write_text(copy, json.s, json.n);
+        }
+        snprintf(line, sizeof line, "[hos crash] sent on its own (longshot_crash.ini): %s", sent ? link : result);
+        for (char *p = line; *p; p++)
+            if (*p == '\n' || *p == '\r') *p = ' ';
+        note_in_log(s, line);
         remove_utf8(payload);
     }
     free(json.s), free(shown.s);

@@ -55,8 +55,8 @@ download is genuine.
 
 1. **Let the launcher run as a program.** In your file manager, open its **Properties** and turn on "Allow executing
    file as program", or run `chmod +x LongshotLauncher-*-x86_64.AppImage`.
-2. **Check your system.** Linux needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or newer), and Longshot's Linux
-   AppImage needs a CPU with **AVX2**.
+2. **Check your system.** Linux needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or newer). A CPU without AVX2
+   builds and plays too: the game and its renderer are built for your processor.
 
 [Search Linux reports](https://longshot.magicbean.dev/progress/#problem-search?q=linux)
 
@@ -146,7 +146,8 @@ the driver's limit itself.
 
 1. **Match the preset to your card.** In the menu's **Graphics** tab, pick the **Quality preset** for your graphics
    memory: Minimum (4GB), Low (6GB), Balanced (8GB) and so on. If the log says
-   `vk: over the driver's video-memory allowance`, choose a lower one.
+   `vk: over the driver's video-memory allowance`, choose a lower one: its smaller render resolution needs less video
+   memory. How much the textures may use comes from the card and is not a setting.
 2. **Walk through the same spot twice** once the shaders are prepared. Note whether the slowdown clears the second time,
    or lasts until you restart.
 3. **Compare fairly.** Turn off **Frame generation**, so the FPS counts the game's own frames, and keep the resolution,
@@ -223,16 +224,22 @@ means a guess, not a known virus.
 
 ## Still stuck?
 
-1. **Make a bug report.** Open the menu (<kbd>F1</kbd>), go to **Gameplay** and choose **Bug report**. It saves a folder
+1. **After a crash, click Report.** When Longshot closes unexpectedly, at the start or while you play, a window says what
+   happened and, where it can tell, why (update the graphics driver: Longshot needs Vulkan 1.3; out of memory; build
+   the game again). **Report** copies a report to your clipboard (the error, your PC's hardware and the end of the log,
+   with your home folder and user name taken out; no saves or game files) and opens the issue form in your browser:
+   paste it into the form's `longshot_log.txt` box, then say what you were doing. The game sends nothing itself.
+   **Open the log folder** shows the logs. The report is also saved in the game folder's `bug-reports/pending` folder.
+2. **Make a bug report.** Open the menu (<kbd>F1</kbd>), go to **Gameplay** and choose **Bug report**. It saves a folder
    in `bug-reports` in the game folder with the log, a picture and `report.txt`, which ends with a link that opens the
    report form already filled in. Your home folder and user name are taken out.
-2. **Or find the log yourself,** if the game doesn't get that far: `longshot_log.txt` in the game folder's `logs` folder is the last
+3. **Or find the log yourself,** if the game doesn't get that far: `longshot_log.txt` in the game folder's `logs` folder is the last
    run, and `longshot_log.1.txt` to `.4.txt` the four before it. On Linux, `longshot_startup.log` has the startup
    errors.
-3. **Search the reports.** [Someone may have had it already](https://longshot.magicbean.dev/progress/#problem-search),
+4. **Search the reports.** [Someone may have had it already](https://longshot.magicbean.dev/progress/#problem-search),
    with a workaround.
-4. **Ask on [Discord](https://discord.gg/magicbean).** The team and other players are there.
-5. **Report it** with the [report form](https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new): your version,
+5. **Ask on [Discord](https://discord.gg/magicbean).** The team and other players are there.
+6. **Report it** with the [report form](https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new): your version,
    where you were in the game, your graphics card and driver, the log and a screenshot.
    [What to include](reporting-and-contributing.md) has the details.
 

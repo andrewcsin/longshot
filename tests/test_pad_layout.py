@@ -45,6 +45,7 @@ HID = r"""
 #include <string.h>
 #include <stdint.h>
 #include "vk_api.h"
+#include "../../host/hold_toggle.h"
 typedef long LONG;
 typedef unsigned long DWORD;
 typedef int SRWLOCK;
@@ -63,6 +64,7 @@ static void ReleaseSRWLockShared(SRWLOCK *p) { (void)p; }
 #define VK_SHIFT 0x10
 #define VK_CONTROL 0x11
 #define VK_MENU 0x12
+#define VK_CAPITAL 0x14
 #define VK_SPACE 0x20
 #define VK_LEFT 0x25
 #define VK_UP 0x26
@@ -73,7 +75,7 @@ static LONG InterlockedExchange(volatile LONG *p, LONG v) { LONG o = *p; *p = v;
 static LONG InterlockedCompareExchange(volatile LONG *p, LONG v, LONG c) { LONG o = *p; if (o == c) *p = v; return o; }
 static void Sleep(int ms) { (void)ms; }
 static void hos_log(const char *f, ...) { (void)f; }
-static DWORD hos_game_path_a(char *b, DWORD n) { (void)b, (void)n; return 0; }   /* (no options file: the defaults) */
+static const char *hos_options_file(void) { return ""; }   /* (no options file: the defaults; host/options_path.c) */
 /* TABLE */
 """
 

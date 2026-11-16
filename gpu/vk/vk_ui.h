@@ -50,6 +50,7 @@ struct Ctx {
     float safe;   // (the margin kept clear at each edge, pixels)
     bool pad;     // (a controller was the last input: its buttons in the prompts)
     int confirm_dot = 3, back_dot = 1;   // (the face buttons that confirm and go back: vk_menu_keys.h dot, 3 the bottom, 1 the right)
+    int paste_dot = 0;   // (longshot: the one that pastes into a text field, vk_menu_keys.h paste)
 };
 
 inline ImVec2 size_of(ImFont* font, float px, const char* t, float wrap = 0) {
@@ -76,21 +77,25 @@ inline float text(Ctx& c, ImFont* font, float px, ImVec2 p, ImU32 col, const cha
     return font->CalcTextSizeA(px, FLT_MAX, wrap, t).x;
 }
 /// Text wrapped at wrap pixels, its lines 1.3 em apart (ImGui's own wrap sets them 1 em apart: too tight for reading); its
-/// height. draw false: measured only
+/// height. Explicit newlines and blank lines are kept. draw false: measured only
 inline float para(Ctx& c, ImFont* font, float px, ImVec2 p, ImU32 col, const char* t, float wrap, bool draw = true) {
     t = i18n::tr(t);
     const char* end = t + strlen(t);
     float y = 0;
     while (t < end) {
-        const char* cut = font->CalcWordWrapPosition(px, t, end, wrap);
+        if (*t == '\n') { y += px * 1.3f; t++; continue; } // an explicit blank line
+        const char* line_end = strchr(t, '\n');
+        if (!line_end) line_end = end;
+        const char* cut = font->CalcWordWrapPosition(px, t, line_end, wrap);
         if (cut == t) {   // (a word wider than the line: a letter at least, a whole UTF-8 one)
             cut = t + 1;
-            while (cut < end && ((unsigned char)*cut & 0xC0) == 0x80) cut++;
+            while (cut < line_end && ((unsigned char)*cut & 0xC0) == 0x80) cut++;
         }
         if (draw) c.d->AddText(font, px, ImVec2(p.x, p.y + y), col, t, cut);
         y += px * 1.3f;
         t = cut;
-        while (t < end && (*t == ' ' || *t == '\n')) t++;
+        while (t < line_end && *t == ' ') t++;
+        if (t == line_end && t < end) t++; // the rendered line already accounts for this newline
     }
     return y > 0 ? y - px * 0.3f : 0;
 }
@@ -172,7 +177,7 @@ inline void glow(Ctx& c, ImVec2 a0, ImVec2 b0) {
 inline void gold(Ctx& c, ImVec2 a0, ImVec2 b0) { c.d->AddRectFilledMultiColor(a0, b0, kGoldHi, kGoldHi, kGold, kGold); }
 
 // ---- the button prompts: the keys, or a controller's buttons by position (any layout: the dot lit) ----
-enum Glyph { kUpDown, kLeftRight, kTabs, kConfirm, kBack, kKey, kCompact };
+enum Glyph { kUpDown, kLeftRight, kTabs, kConfirm, kBack, kKey, kCompact, kPaste, kAddChar, kRemoveChar };
 struct Prompt {
     Glyph g;
     const char* what;
@@ -220,14 +225,18 @@ inline float glyph(Ctx& c, float px, ImVec2 p, const Prompt& pr, bool draw) {
             return w + 3 * s + key(p.x + w + 3 * s, "E");
         }
         case kConfirm: return key(p.x, "Enter");
+        case kPaste: return key(p.x, "Ctrl+V");
+        case kAddChar: return key(p.x, "Ins");
+        case kRemoveChar: return key(p.x, "Del");
         default: return key(p.x, "Esc");
         }
     }
     const float r = hh * 0.5f;
     const ImVec2 m(p.x + r, my);
-    if (pr.g == kTabs) {   // (the shoulder buttons)
+    if (pr.g == kTabs || pr.g == kAddChar || pr.g == kRemoveChar) {   // (the shoulder buttons)
         float x = p.x;
         for (const char* l : {"L", "R"}) {
+            if ((pr.g == kAddChar && *l == 'L') || (pr.g == kRemoveChar && *l == 'R')) continue;
             const float w = hh * 1.25f;
             if (draw) {
                 c.d->AddRectFilled(ImVec2(x, p.y + 2 * s), ImVec2(x + w, p.y + hh - 2 * s), cap, (hh - 4 * s) * 0.5f);
@@ -246,7 +255,7 @@ inline float glyph(Ctx& c, float px, ImVec2 p, const Prompt& pr, bool draw) {
         c.d->AddRectFilled(m - ImVec2(len, arm), m + ImVec2(len, arm), v ? dim : ink, arm * 0.5f);
         c.d->AddRectFilled(m - ImVec2(arm, arm), m + ImVec2(arm, arm), ink);
     } else {   // (the face buttons, four dots: the bottom one confirms, the right one goes back)
-        const int lit = pr.g == kConfirm ? c.confirm_dot : c.back_dot;   // (0 top, 1 right, 2 left, 3 bottom)
+        const int lit = pr.g == kConfirm ? c.confirm_dot : pr.g == kPaste ? c.paste_dot : c.back_dot;   // (0 top, 1 right, 2 left, 3 bottom)
         const ImVec2 at[4] = {m + ImVec2(0, -r * 0.5f), m + ImVec2(r * 0.5f, 0), m + ImVec2(-r * 0.5f, 0), m + ImVec2(0, r * 0.5f)};
         for (int i = 0; i < 4; i++) {
             if (i == lit) c.d->AddCircleFilled(at[i], r * 0.27f, ink);

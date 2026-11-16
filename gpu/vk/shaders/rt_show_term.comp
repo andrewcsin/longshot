@@ -1,0 +1,33 @@
+#version 460
+// The traced AO and the traced sun visibility as a picture of their own, grey over the scene's colour (vk_rt_show.cpp: the Ray
+// tracing: view row's AO and Sun shadows). The mask part's own debug pictures (RX_VK_RT_DEBUG=ao, shadow) are written into the game's
+// light mask, which the game then lights the scene with, so they show up lit, with the characters' and the glowing materials' own
+// terms on top. This reads the light mask as it is after the mask part wrote its terms into it (what the lit programs are given) and
+// writes the term alone: white 1 (open, lit), black 0 (occluded, in shadow), times the gain.
+//   mode 0, AO:          the mask's r. The traced AO as the lighting takes it (strength, power and deep occlusion applied: rt_ao_apply.comp
+//                        and rt_ao_ssao.comp), after the game's combine has sampled it
+//   mode 1, Sun shadows: the mask's g * b * a, the product the sun's light is multiplied with. With the traced shadow in all three
+//                        channels (the mask part's default with a top level and traced foliage) it is the traced visibility alone; where
+//                        a channel stays the game's own (the cascades' g, the characters' b) their shadows are in it too, as in the picture
+// The sky (the depth buffer's 1) is white, as the mask part's own pictures show it. Nothing is lit or tone mapped here: the game's
+// exposure, tone map and upscale run over the picture after, as over RX_VK_RT_DEBUG=tlas (docs/ray-tracing.md).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D scene_depth;
+layout(binding = 1) uniform sampler2D light_mask;
+layout(binding = 2, r11f_g11f_b10f) uniform writeonly image2D color;
+layout(push_constant) uniform P {
+    ivec2 size;
+    int mode;
+    float gain;   // (RX_VK_RT_DEBUG_GAIN)
+} pc;
+
+void main() {
+    const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, pc.size))) return;
+    float term = 1.0;
+    if (texelFetch(scene_depth, px, 0).r < 1.0) {
+        const vec4 m = texelFetch(light_mask, px, 0);
+        term = pc.mode == 0 ? m.r : m.g * m.b * m.a;
+    }
+    imageStore(color, px, vec4(vec3(clamp(term, 0.0, 1.0)) * pc.gain, 1.0));
+}

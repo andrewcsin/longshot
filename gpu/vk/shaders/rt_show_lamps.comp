@@ -1,0 +1,105 @@
+#version 460
+#extension GL_EXT_ray_query : require
+// The game's lamps' direct light on a white diffuse surface, each lamp with its traced shadow, as a picture over the scene's colour
+// (vk_rt_show.cpp: the Ray tracing: view row's Lamps). For each pixel: its place in the world and its normal from the scene's depth, as
+// rt_ao_trace.comp makes them (lines 138 to 149 of it, copied: the mask part's way); for each lamp of the game's list (rt_lights.glsl)
+// that the lamp shadows would trace (rt_show_policy.h lamp_shown: points, spots and spheres, and the fairy, type 100, only with
+// RX_VK_RT_LAMPS_FAIRY=1; the volume types above 100 are not traced and not shown), rt_light_radiance times the visibility of one ray
+// from the pixel to the lamp against the scene's top level, with the lamp shadows' own start, stop and instance mask
+// (shaders/rt_lamp_visibility.frag, which this copies: the ray starts along itself, stops short of the lamp, takes the first hit).
+// The sum is shown times the gain, with a fixed scale: kScale = pi undoes rt_light_radiance's 1 / pi, so a pixel of 1.0 (times the
+// gain) is a lamp's colour at its full attenuation straight on to the surface. The sky is black.
+// Builds: as it is (the cut classes whole, Opaque rays), -DOMM (a device with opacity micromaps: the cut cards are cut in the
+// structure, and the capability must be declared), -DALPHA (a device with neither and RX_VK_RT_ALPHA=1: the cut-outs' baked bits are
+// tested in the ray's loop, rt_alpha.glsl). vk_rt_show.cpp picks, as vk_rt_mask.cpp's make_rq_pipe does.
+#extension GL_GOOGLE_include_directive : require
+#ifdef OMM
+#extension GL_EXT_opacity_micromap : require
+#define RAYS (gl_RayFlagsOpaqueEXT | gl_RayFlagsForceOpacityMicromap2StateEXT | gl_RayFlagsTerminateOnFirstHitEXT)
+#else
+#define RAYS RT_FLAGS(gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT)
+#endif
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform accelerationStructureEXT tlas;
+layout(binding = 1) uniform sampler2D scene_depth;
+layout(binding = 2, r11f_g11f_b10f) uniform writeonly image2D color;
+#define RT_LIGHTS_SET 0
+#define RT_LIGHTS_BINDING 3
+#include "rt_lights.glsl"
+#ifdef ALPHA
+layout(binding = 4, std430) readonly buffer AlphaTable { uvec4 rec[]; } rt_alpha_table;
+layout(binding = 5, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bits;
+#include "rt_alpha.glsl"
+#else
+#define RT_FLAGS(flags) (flags)   // (rt_alpha.glsl is for the ALPHA build: the others are as they were)
+#define RT_PROCEED(q) while (rayQueryProceedEXT(q)) {}
+#endif
+
+layout(push_constant) uniform P {
+    layout(row_major) mat4 inv_vp;   // (clip to world, row major as rt::view() has it: world = M * clip)
+    vec4 eye;                        // (xyz: the camera's place)
+    vec4 bias;                       // (the lamp shadows': x metres, y per metre from the camera, z per metre of the ray, w the most)
+    vec4 stop;                       // (x: metres short of the lamp, y: share of the ray short of it, z: the longest ray; w: the gain)
+    ivec2 size;
+    uint mask;                       // (the rays' instance mask, as the lamp shadows' rays have it)
+    int fairy;                       // (RX_VK_RT_LAMPS_FAIRY: 1 the fairy is shadowed, so shown)
+} pc;
+
+const float kScale = 3.14159265;     // (rt_show_policy.h kLampScale)
+
+float depth_at(ivec2 p) { return texelFetch(scene_depth, clamp(p, ivec2(0), pc.size - 1), 0).r; }
+/// A texel (its centre) and its depth, to the world (rt_ao_common.glsl world_of)
+vec3 world_of(vec2 texel, float depth) {
+    const vec2 uv = (texel + 0.5) / vec2(pc.size);
+    const vec4 w = pc.inv_vp * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth * 2.0 - 1.0, 1.0);
+    return w.xyz / w.w;
+}
+
+/// rt_show_policy.h lamp_shown
+bool lamp_shown(uint type) { return type <= RT_LIGHT_SPHERE || (type == 100u && pc.fairy == 1); }
+
+/// 1 when nothing stands between the pixel's place and the lamp, as rt_lamp_visibility.frag's rt_lamp_main finds it (the same arithmetic)
+float lamp_visible(vec3 from, vec3 to) {
+    const vec3 d = to - from;
+    const float len = length(d);
+    if (!(len > 0.001) || !(len < 100000.0)) return 1.0;   // (not a number, or no distance)
+    const vec3 dir = d / len;
+    const float start = min(pc.bias.x + pc.bias.y * distance(from, pc.eye.xyz) + pc.bias.z * len, pc.bias.w);
+    const float end = min(len - pc.stop.x - pc.stop.y * len, pc.stop.z);
+    if (!(end > start)) return 1.0;
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, tlas, RAYS, pc.mask, from, start, dir, end);
+    RT_PROCEED(q);
+    return rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT ? 0.0 : 1.0;
+}
+
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.size))) return;
+    vec3 total = vec3(0.0);
+    const float d = depth_at(g);
+    if (d < 1.0) {
+        const vec3 P = world_of(vec2(g), d);
+        // (the normal, as rt_ao_trace.comp has it: across each axis, the neighbour whose depth is nearer this texel's is on the same
+        // surface more often; turned towards the camera)
+        const float dl = depth_at(g - ivec2(1, 0)), dr = depth_at(g + ivec2(1, 0));
+        const float du = depth_at(g - ivec2(0, 1)), dd = depth_at(g + ivec2(0, 1));
+        const vec3 ex = abs(dl - d) < abs(dr - d) ? P - world_of(vec2(g - ivec2(1, 0)), dl) : world_of(vec2(g + ivec2(1, 0)), dr) - P;
+        const vec3 ey = abs(du - d) < abs(dd - d) ? P - world_of(vec2(g - ivec2(0, 1)), du) : world_of(vec2(g + ivec2(0, 1)), dd) - P;
+        vec3 N = cross(ey, ex);
+        const float nl = length(N);
+        const vec3 V = normalize(pc.eye.xyz - P);
+        N = nl > 1e-12 ? N / nl : V;
+        if (dot(N, V) < 0.0) N = -N;
+        const uint count = min(rt_lights_head.x, 64u);   // (rt_lights_policy.h kGpuMost)
+        for (uint i = 0u; i < count; i++) {
+            const RtLight l = rt_lights[i];
+            if (!lamp_shown(l.type)) continue;
+            const vec3 e = rt_light_radiance(l, P, N);
+            if (dot(e, e) <= 0.0) continue;   // (no light reaches the pixel: no ray)
+            total += e * lamp_visible(P, l.position);
+        }
+    }
+    imageStore(color, g, vec4(total * (kScale * pc.stop.w), 1.0));
+}

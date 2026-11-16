@@ -75,9 +75,14 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      # (llvm-objdump and llvm-readobj below read the Windows files; Wine starts them)
-      - name: Wine
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends wine64 xvfb xauth
+      # (llvm-objdump and llvm-readobj below read the Windows files; Wine starts them. Wine's apt, about 30 s, runs in the
+      # background beside the build steps that do not need it, and "Wine, installed" waits for it before the first that does.
+      # Detached (setsid, every descriptor elsewhere), so this step ends at once; its status is written last, whole, by mv)
+      - name: Wine (installed in the background)
+        run: |
+          setsid nohup bash -c 'sudo apt-get update && sudo apt-get install -y --no-install-recommends wine64 xvfb xauth
+            echo $? > "$1.tmp" && mv "$1.tmp" "$1.status"' wine "$RUNNER_TEMP/wine-apt" \
+            > "$RUNNER_TEMP/wine-apt.log" 2>&1 < /dev/null &
 
       - name: llvm-mingw version
         id: llvm
@@ -156,6 +161,14 @@ jobs:
         run: >-
           python -I scripts/check_windows_files.py --objdump "$LLVM_MINGW/bin/llvm-objdump"
           --readobj "$LLVM_MINGW/bin/llvm-readobj" "dist/LongshotBuilder-$TAG-windows-x64.zip"
+      # (the background install the Wine step started: its log, then its status; one that never ends stops here in 10 minutes)
+      - name: Wine, installed
+        run: |
+          for _ in $(seq 600); do [ -f "$RUNNER_TEMP/wine-apt.status" ] && break; sleep 1; done
+          cat "$RUNNER_TEMP/wine-apt.log"
+          [ -f "$RUNNER_TEMP/wine-apt.status" ] || { echo "::error::Wine's install did not end in 10 minutes"; exit 1; }
+          status=$(cat "$RUNNER_TEMP/wine-apt.status")
+          [ "$status" = 0 ] || { echo "::error::Wine's install failed ($status)"; exit 1; }
       # (the setup's --play of an empty folder and the builder's --cli with no Python: each says why it stops, with no
       # window and nothing downloaded. A sign that they load and their imports and .NET resolve, not a test of what
       # they do. Wine's mscoree must stay on: its loader maps .NET's IL assemblies through it. Gecko is not wanted)

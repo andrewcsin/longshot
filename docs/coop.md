@@ -1337,15 +1337,17 @@ not write, so a shared count would pay twice); items the game takes away again (
 knife that breaks, amiibo items); the flags a boss fight itself sets, which stay each game's own for all eight dungeon bosses (where one
 player stands in the fight, the door that shuts behind whoever went in, the arena's floor and lighting, the played events of the fight's
 start, its intro and its warp: shared, they would shut the boss door on a player who is still outside, as another co-op's players found
-in the Deku Tree; what the end of a beaten boss sets is another thing, given as one set: [A beaten boss](#a-beaten-boss)); fifty-five more
+in the Deku Tree; what the end of a beaten boss sets is another thing, given as one set: [A beaten boss](#a-beaten-boss)); sixty more
 saved flags that a game sets and clears again as its player moves,
 fights and fails, because a flag the game sets and clears again is not progress: where one player stands in a dungeon room (28 flags
 a room's area sensors set true and false, as "Link is left of the Song of Time block" or the Spirit Temple's room 02 position flags),
 seven of the same kind (the Water Temple's Dark Link room: where Link stands, that the fight is on, which side of the door; two
 rooms' sides and the Bottom of the Well's water source), the records of a failed or reset try (the Deku Tree's room K failure, three
-Fire Temple switch-was-reset flags, a Ganon's Castle candle) and fifteen unnamed room flags that are one player's own (the refill of
+Fire Temple switch-was-reset flags, a Ganon's Castle candle), fifteen unnamed room flags that are one player's own (the refill of
 a pot or grass that comes back for the player who has no bombs, arrows or sticks, a gossip stone's fairy, a record that a player
-walked in). Shared, one player's "Link stands here" would land in the other games: in the other co-op, one player's song event took
+walked in) and five that the game's own logic sets and clears (Malon's in the market and at the castle, the Kokiri guards of the forest
+and the Lost Woods and the one at the forest's exit: shared, a game that cleared one itself would get the 1 back at its next load).
+Shared, one player's "Link stands here" would land in the other games: in the other co-op, one player's song event took
 the other Link's side of the Song of Time block. What a room sets both ways for everyone (switches, fires, air walls, lifts) stays
 shared. Each one's name is beside its hash in `unshared_flags` (`host/oot_coop.c`); flags the game resets itself at a scene change, a new day or a load are left out too.
 
@@ -2506,14 +2508,17 @@ These come from files of his with no notice of their own at either commit; each 
 What was taken from daurosk's project in these is a finding about the game, not code; each bullet says which of his files or commits it is
 from, whether those files are marked, and what was done with it.
 
-- **The flags a game sets and clears again** (the 55 saved flags beside the boss six and the age that `unshared_flags` in
+- **The flags a game sets and clears again** (the 60 saved flags beside the boss six and the age that `unshared_flags` in
   `host/oot_coop.c` keeps out of the room, with a comment beside each hash; the groups are in [What is shared](#what-is-shared)).
   Which flags are one player's own comes from daurosk's oot-remake-multiplayer. From his `lichii/hook/coop_dungeon.cpp`, which is marked
   `SPDX-License-Identifier: GPL-3.0-or-later` at every commit named here: the 28 places a room's area sensors set true and false
   (commits `0e79bc50` and `72aa31d7`), the five records of a failed or reset try (`74e2eca2`, his issue 149) and the 15 unnamed room
   flags that are one player's own (`00a7936e`). From his `docs/dungeon.md` (`36f2cc48`), which has no notice of its own: the words he
   leaves out of his shared list as "one player alone" (`IsPlayerIn`, `InBattle`, `DoorSide`, `RightSide`, `InTheWater`), which led to
-  seven more flags of the Water Temple's Dark Link room and other sides in the player's own flag list. These come from his project,
+  seven more flags of the Water Temple's Dark Link room and other sides in the player's own flag list. From his `docs/flags.md` ("Every
+  one-way story flag", his 0.11.2 commit `c89e3103`), which has no notice of its own: the five flags the game's own logic sets and clears
+  again (Malon's appearance in the market and at the castle, the Kokiri guards of the forest and the Lost Woods and the forest exit's), which his
+  story sharing keeps out for that reason. These come from his project,
   which is licensed under the GNU General Public License version 3 (its `LICENSE` file) and whose other files are marked
   GPL-3.0-or-later, used with his permission. Nothing of his code was taken: the names are the game's, each hash is the game's own
   MurmurHash3 of its name (the test hashes every name again), each flag was checked against the player's own game data to be a saved

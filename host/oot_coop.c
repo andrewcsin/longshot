@@ -37,9 +37,10 @@
      heart reward flags (their pickups are mostly per-object flags this layer does not write, so a shared count would
      pay a piece twice); the flags a boss fight itself sets (where one player stands in it, the door, the arena's lighting, the
      intro's and the warp's played events: shared, they would shut the boss door on a player outside it; six of them in unshared_flags,
-     the rest in boss_sets) and 55 more flags that are one player's own (saved Bools a game sets and clears again as its player moves,
+     the rest in boss_sets) and 60 more flags that are one player's own (saved Bools a game sets and clears again as its player moves,
      fights and fails: the places a room's areas set, the Water Temple's Dark Link room, the records of a failed try, a refill's
-     respawn; unshared_flags); life, the magic in the meter, bottle contents, equipment worn, the time of day, Link's place and his age.
+     respawn, Malon's and the Kokiri guards' that the game's own logic sets and clears; unshared_flags); life, the magic in the meter,
+     bottle contents, equipment worn, the time of day, Link's place and his age.
    - a beaten boss: the one place where a set of flags is shared as a set (boss_sets below; docs/coop.md, "A beaten boss"). The
      flags the game's own end of a boss fight sets are the boss's end set: its proof (the saved Bools of the death flow) is
      carried by the room like any progress, but a game takes it as a whole (progress_write holds each proof flag back) and the
@@ -153,10 +154,10 @@ static const uint32_t heart_reward_flags[] = {0x6b8fc751, 0x1d1793e9, 0xb5127e75
    STARTS true, so an adult is "changed from its default"): shared, it made every child player adult at the accept while the
    map stayed the child's (bw-after-burst-apart: B's log "applied progress cea220d3 = 0", its state "age adult" in
    KokiriForest_Child), and a player's age is his own to change (the Temple of Time's event, the Debug tab's age row). */
-/* And a flag the game sets and clears again is not progress. Fifty-five more saved Bools, each about ONE player: where he stands (a
+/* And a flag the game sets and clears again is not progress. Sixty more saved Bools, each about ONE player: where he stands (a
    room graph's area or sensor nodes set the flag as Link comes and goes and clear it as he leaves, and only that player's own event
-   reads it, no room graph), what his own game is fighting, that his try failed or was reset, or the refill of a pot that comes back
-   for the player who has none. Shared, one player's "Link stands here" lands in the others' games (the other co-op's report 108: one
+   reads it, no room graph), what his own game is fighting, that his try failed or was reset, the refill of a pot that comes back
+   for the player who has none, or what the game's own logic sets and clears (Malon's, the Kokiri guards'). Shared, one player's "Link stands here" lands in the others' games (the other co-op's report 108: one
    player's Song of Time event took the other Link's side of the block). They are saved Bools like the rest, reset 8, file 0, default
    0 in the game's list, so classify would share every one and no mark of the game tells them apart: they are listed, by the hash
    of the name the game uses (docs/coop.md names the groups and credits the project whose findings they are, and tests/oot_coop_test.c
@@ -228,6 +229,14 @@ static const uint32_t unshared_flags[] = {
     0x47c1b028,   /* Shadow Temple: a refill respawn */
     0x695215f6,   /* Shadow Temple: a refill respawn */
     0x186adf43,   /* Spirit Temple: a refill respawn */
+    /* flags the game's own logic sets AND clears again (5): Malon's appearance in the market and at the castle, the Kokiri guards of the
+       forest, the Lost Woods and the forest exit. A 1 raised in one game stays in the room's registers (the merge only raises), and a game
+       that cleared it itself gets it back when its register is filled from the room at its next load */
+    0x291f87b2,   /* IsMalonAppear_Market */
+    0xfd1b310e,   /* IsMalonAppear_HyruleCastleSecondTime */
+    0xc6724c2e,   /* KokiriForest_Npc_Kokiri_Blocker */
+    0xa1eb22e6,   /* LostWood_Npc_Kokiri_Blocker */
+    0xf0fde374,   /* KokiriForest_Npc_Kokiri_007_Child_Blocker */
 };
 
 /* A boss that was beaten is one set for the room (docs/coop.md, "A beaten boss"). What the game's own end of a boss fight sets (read from the player's

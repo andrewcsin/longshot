@@ -383,8 +383,11 @@ static const uint32_t own_state[] = {0xcea220d3};
    Ganon's Castle candle), read by no graph;
    PG_ROOM: 15 saved Bools of a room graph's unnamed gimmicks (members of the game's struct "AutogenGameDataLogicNode": the game's list
    keeps the hash and the name of the struct, no name of its own) that are one player's own: a pot or grass that comes back for the player
-   who has no bombs, arrows or sticks, a gossip stone's fairy, a walked-in record. */
-enum { PG_PLACE, PG_SIDE, PG_TRY, PG_ROOM, PG_GROUPS };
+   who has no bombs, arrows or sticks, a gossip stone's fairy, a walked-in record;
+   PG_BOTH: 5 saved Bools (start false, reset 8, file 0) that the game's own logic sets AND clears again: Malon's appearance in the market and
+   at the castle, the Kokiri guards of the forest and the Lost Woods, the forest exit's Kokiri (the other co-op's story list keeps exactly
+   these out): a 1 raised in one game stays in the room, and a game that cleared it itself gets it back at its next load. */
+enum { PG_PLACE, PG_SIDE, PG_TRY, PG_ROOM, PG_BOTH, PG_GROUPS };
 typedef struct { int group; const char *name; uint32_t hash; } PerGame;
 static const PerGame per_game[] = {
     {PG_PLACE, "ForestTemple_IsInFallingCeilingRoom", 0xece4e747},
@@ -442,6 +445,11 @@ static const PerGame per_game[] = {
     {PG_ROOM, NULL, 0x47c1b028},   /* ShadowTemple: a refill respawn */
     {PG_ROOM, NULL, 0x695215f6},   /* ShadowTemple: a refill respawn */
     {PG_ROOM, NULL, 0x186adf43},   /* SpiritTemple: a refill respawn */
+    {PG_BOTH, "IsMalonAppear_Market", 0x291f87b2},
+    {PG_BOTH, "IsMalonAppear_HyruleCastleSecondTime", 0xfd1b310e},
+    {PG_BOTH, "KokiriForest_Npc_Kokiri_Blocker", 0xc6724c2e},
+    {PG_BOTH, "LostWood_Npc_Kokiri_Blocker", 0xa1eb22e6},
+    {PG_BOTH, "KokiriForest_Npc_Kokiri_007_Child_Blocker", 0xf0fde374},
 };
 #define PER_GAME_N (sizeof per_game / sizeof per_game[0])
 
@@ -490,7 +498,7 @@ static void check_per_game_flags(Ctx *c) {
         CHECK_FLAG(!COOP_FLAG_IN(unshared_flags, control_of(f->hash)) && !COOP_FLAG_IN(unshared_flags, member_of(f->hash)), f);
         for (size_t j = 0; j < PER_GAME_N; j++) CHECK_FLAG(per_game[j].hash != control_of(f->hash) && per_game[j].hash != member_of(f->hash), f);
     }
-    CHECK(counts[PG_PLACE] == 28 && counts[PG_SIDE] == 7 && counts[PG_TRY] == 5 && counts[PG_ROOM] == 15);
+    CHECK(counts[PG_PLACE] == 28 && counts[PG_SIDE] == 7 && counts[PG_TRY] == 5 && counts[PG_ROOM] == 15 && counts[PG_BOTH] == 5);
     const size_t nlist = sizeof unshared_flags / sizeof *unshared_flags;
     CHECK(nlist == sizeof boss_area / sizeof *boss_area + sizeof own_state / sizeof *own_state + PER_GAME_N);
     for (size_t i = 0; i < nlist; i++) {
@@ -577,7 +585,7 @@ static void check_per_game_flags(Ctx *c) {
         CHECK_FLAG(schema_of(old, nrows + 1) != schema, &per_game[i]);
     }
     if (failures == failed_before)
-        printf("PASS: %u flags of what one player's game owns (places, sides, failed tries, room Bools) are not shared, their controls are, and the schema moves\n", (unsigned)PER_GAME_N);
+        printf("PASS: %u flags of what one player's game owns (places, sides, failed tries, room Bools, flags the game sets and clears itself) are not shared, their controls are, and the schema moves\n", (unsigned)PER_GAME_N);
 }
 
 static int discard_message(int member, uint8_t kind, const uint8_t *bytes, size_t size, void *user) {
@@ -1483,6 +1491,12 @@ int main(int argc, char **argv) {
        is "changed from its default": shared, it made every child player adult at the accept (B's log of reports/BandwidthUx-files/
        sessions/bw-after-burst-apart: "applied progress cea220d3 = 0", the map still KokiriForest_Child) */
     for (size_t i = 0; i < sizeof own_state / sizeof *own_state; i++) add(0, own_state[i], 8, 0, 1, 1);
+    /* flags the game's own logic sets AND clears (daurosk's list of five, the group PG_BOTH: all saved Bools that start false, reset 8,
+       file 0): the Malon flags of the market and the castle, the Kokiri guards of the forest and the Lost Woods, the forest exit's Kokiri.
+       Shared by "changed from the default", a 1 once raised in one game stays in the room and comes back to a game that cleared it
+       itself at its next load (the register is dropped and filled again from the room) */
+    for (size_t i = 0; i < PER_GAME_N; i++)
+        if (per_game[i].group == PG_BOTH) add(0, per_game[i].hash, 8, 0, 0, 0);
     add(0, F_LOADING, 1, -1, 0, 0);
     for (int i = 0; i < 4; i++) add(0, transition_flags[i], 1, -1, 0, 0);
     const uint64_t e_pouch = add(1, I_POUCH, 8, 0, 0, 3);
@@ -1528,6 +1542,8 @@ int main(int argc, char **argv) {
         CHECK(!flag_by_hash(boss_area[i]));
     for (size_t i = 0; i < sizeof own_state / sizeof *own_state; i++)   /* what a player's own game owns: his age is not the group's */
         CHECK(!flag_by_hash(own_state[i]));
+    for (size_t i = 0; i < PER_GAME_N; i++)   /* what the game sets and clears itself is not progress */
+        if (per_game[i].group == PG_BOTH) CHECK(!flag_by_hash(per_game[i].hash));
     GFlag *f;
     if ((f = must(plain[0]))) CHECK(f->cat == COOP_CAT_PROGRESS && !f->is_int && f->max == 1 && !f->inv);
     if ((f = must(B_INV))) CHECK(f->cat == COOP_CAT_PROGRESS && f->inv && reg_of(f, 1) == 0 && reg_of(f, 0) == 1);

@@ -253,7 +253,7 @@ inline bool is_int_op(Op o) { return (o >= Op::kIAdd && o <= Op::kBfx) || (o >= 
 /// The value of an interior node's operation on values (a float's arithmetic; `bits` 1 and 2 are for comparisons of words)
 inline float apply(Op op, uint8_t bits, float a, float b, float c) {
     const auto cmp = [&](auto lt, auto eq) -> float {
-        if (bits == 0) return op == Op::kLt ? a < b : op == Op::kLe ? a <= b : op == Op::kGt ? a > b : op == Op::kGe ? a >= b : op == Op::kEq ? a == b : a != b;
+        if (bits == 0 || bits == 3) return op == Op::kLt ? a < b : op == Op::kLe ? a <= b : op == Op::kGt ? a > b : op == Op::kGe ? a >= b : op == Op::kEq ? a == b : a != b;
         return op == Op::kEq ? eq : op == Op::kNe ? !eq : op == Op::kLt ? lt : op == Op::kLe ? (lt || eq) : op == Op::kGt ? (!lt && !eq) : !lt;
     };
     switch (op) {
@@ -315,7 +315,7 @@ inline float apply(Op op, uint8_t bits, float a, float b, float c) {
     }
     case Op::kLt: case Op::kLe: case Op::kGt: case Op::kGe: case Op::kEq: case Op::kNe: {
         if (bits == 0) return cmp(false, false);
-        if (bits == 3) return a != a || b != b ? 1.0f : cmp(false, false);        // (unordered: true when either is NaN)
+        if (bits == 3) return a != a || b != b ? 1.0f : cmp(false, false);        // (unordered: true when either is NaN, else the float compare: cmp takes bits 3 as 0)
         if (bits == 4) return a == a && b == b && a != b;                         // (ordered not-equal: false when either is NaN)
         const uint32_t x = as_bits(a), y = as_bits(b);
         const bool lt = bits == 1 ? x < y : static_cast<int32_t>(x) < static_cast<int32_t>(y);

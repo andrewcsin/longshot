@@ -4,6 +4,7 @@
 // and the normal map found, and every near miss refused with its reason.
 //   clang++ -std=c++20 -Wall -Wextra -Werror -I.. rt_roles_spirv_test.cpp -o rt_roles_spirv_test && rt_roles_spirv_test
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -490,7 +491,22 @@ void test_refusals() {
 
 }   // namespace
 
+/// apply() on the comparisons the translator writes as the unordered ones (bits 3: OpFUnord*, true when either operand is NaN, else the float compare) and the ordered
+/// not-equal (bits 4): they once took bits 3 for a compare of words and answered the same for every number
+void test_unordered_compares() {
+    using rr::Op;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const auto at = [](Op op, uint8_t bits, float a, float b) { return rr::detail::apply(op, bits, a, b, 0.0f); };
+    check(at(Op::kGe, 3, 0.0f, 1.0f) == 0.0f && at(Op::kGe, 3, 1.0f, 0.0f) == 1.0f && at(Op::kGe, 3, 1.0f, 1.0f) == 1.0f && at(Op::kGe, 3, nan, 1.0f) == 1.0f, "unordered >=");
+    check(at(Op::kLt, 3, 0.0f, 1.0f) == 1.0f && at(Op::kLt, 3, 1.0f, 0.0f) == 0.0f && at(Op::kLt, 3, 1.0f, 1.0f) == 0.0f && at(Op::kLt, 3, 1.0f, nan) == 1.0f, "unordered <");
+    check(at(Op::kGt, 3, 0.0f, 1.0f) == 0.0f && at(Op::kGt, 3, 2.0f, 1.0f) == 1.0f && at(Op::kLe, 3, 2.0f, 1.0f) == 0.0f && at(Op::kLe, 3, 1.0f, 1.0f) == 1.0f, "unordered > and <=");
+    check(at(Op::kEq, 3, 2.0f, 2.0f) == 1.0f && at(Op::kEq, 3, 2.0f, 3.0f) == 0.0f && at(Op::kEq, 3, nan, nan) == 1.0f && at(Op::kNe, 3, 2.0f, 2.0f) == 0.0f, "unordered == and !=");
+    check(at(Op::kNe, 4, 1.0f, 2.0f) == 1.0f && at(Op::kNe, 4, 2.0f, 2.0f) == 0.0f && at(Op::kNe, 4, nan, 2.0f) == 0.0f, "ordered !=");
+    check(at(Op::kGe, 0, nan, 1.0f) == 0.0f && at(Op::kGe, 0, 2.0f, 1.0f) == 1.0f, "ordered >= (false on NaN)");
+}
+
 int main() {
+    test_unordered_compares();
     test_texture_alone();
     test_tint_and_matrix();
     test_vertex_colour_and_lerp();

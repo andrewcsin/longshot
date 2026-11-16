@@ -30,6 +30,7 @@ DRIVER = r'''#define _CRT_SECURE_NO_WARNINGS 1
 #include <map>
 #include <mutex>
 #include <utility>
+#include "wrote_regions.h"   // (the real one: the reader asks it first)
 static int fails;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); fails++; } } while (0)
 static void logf(const char*, ...) {}
@@ -114,7 +115,7 @@ def main():
         cpp, exe = Path(tmp) / "intervals.cpp", Path(tmp) / "intervals.exe"
         cpp.write_text(code, encoding="utf-8")
         subprocess.run([a.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-variable",
-                        str(cpp), "-o", str(exe)], check=True)
+                        "-I", str(ROOT / "gpu" / "vk"), str(cpp), "-o", str(exe)], check=True)
         r = subprocess.run([str(exe)], capture_output=True, text=True)
         if r.returncode:
             raise SystemExit("FAIL: a GPU buffer write is missed by the textures it wrote:\n" + r.stdout + r.stderr)

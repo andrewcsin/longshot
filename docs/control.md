@@ -561,6 +561,24 @@ exists but its game is missing it refuses: the root executable is the Builder la
 arguments (the image is positional), on both platforms; see [the runtime parser](../host/hos_main.c) and
 [the game's command line](../README.md#running-the-game-from-the-command-line).
 
+### A/B runs
+
+`ab NAME` measures a live switch ([gpu/vk/vk_live.h](../gpu/vk/vk_live.h); `option get` lists them, tab `live`) in
+one session: it flips it every `--every` seconds, `--rounds` times each way, and prints each value's frame rate, 1%
+low, GPU time and draws (the game's own `vk: live:` log lines), and how much the halves of one value differ. A half
+the game loaded, opened a menu or changed map in is left out. A switch starts as its variable says, as it would were it
+not live (`RX_VK_OCC_QUERIES`, the first, is on unless set to 0, and `RX_VK_OCC_FIXED` still wins over it).
+
+`ab NAME --restart GAME_DIR --values A,B` is for a switch that needs a restart: one launch a value, A B then B A
+(`--rounds` each way), each a run as `launch` makes (under `--root`, by default a new folder in `work/control-runs`,
+with launch's `--save`, `--repo-save`, `--slot`, `--user`, `--profile`, `--headless` and `--env`), taken into play,
+to `--teleport`, left `--settle` seconds, measured `--every` seconds and stopped through its owner.
+
+```
+python -I scripts/longshot_ctl.py ab RX_VK_OCC_QUERIES --every 10 --rounds 4
+python -I scripts/longshot_ctl.py ab RX_VK_PRECOMPILE --restart ~/Games/Longshot --values 0,1 --teleport 3 --profile test --repo-save NAME
+```
+
 ### Sessions
 
 The default profile keeps the existing window, audio, inherited environment and save-location choices. A launch now

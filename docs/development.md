@@ -219,7 +219,9 @@ when another queue's queries came in the middle of its run (the queries are numb
 game's queues), and when the slot was reported into again before the count came. Work held back at an event wait has
 its reports written as 4096 at once, so the game never reads an older count there before the replay gets to it.
 `RX_VK_OCC_QUERIES=0` turns this off (every report reads 4096, as before), as does setting `RX_VK_OCC_FIXED=<n>`
-(every report reads n, whatever `RX_VK_OCC_QUERIES` says); the render thread (`RX_VK_ASYNC=1`) keeps the queries, and
+(every report reads n, whatever `RX_VK_OCC_QUERIES` says or the control bridge asks: it is a live switch, so
+`longshot_ctl.py ab RX_VK_OCC_QUERIES` measures it in one session, [docs/control.md](control.md#ab-runs)); the render
+thread (`RX_VK_ASYNC=1`) keeps the queries, and
 the game, a frame ahead of it, reads counts a frame older;
 `RX_VK_OCC_QUERIES=2` counts the runs with colour draws too (a query around a real draw cost ~0.9 ms of GPU time a
 frame in the Market on an RTX 3090, for a few more objects left out).

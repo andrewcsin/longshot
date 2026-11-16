@@ -1,3 +1,0 @@
-| Date | Build | OS / desktop | GPU / driver | CPU / RAM | Settings | Where | Result |
-|---|---|---|---|---|---|---|---|
-| 2026-11-15 | audio topic ca70a6b82831f78c8147e558b1d59fd55e94b827; base main 3dec76818058c2c3eb66b4aca302962b79d96305 | Ubuntu 26.04.1; native Linux; game-free | RX Vega M GH; RADV Mesa 26.0.8; not exercised | Intel i7-8809G; 32 GB RAM | Four workers; clean ca70a6b8; default platform skips | linux-final02; full game-free suite; selected failed checks compared with pinned main 3dec7681 | 605 passed, 24 failed, 17 skipped; 651.21 s; source hashes unchanged; all failed names reproduced in main controls, no topic-only or untested failure names; not proof of identical causes |

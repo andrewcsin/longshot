@@ -1,3 +1,0 @@
-| Date | Build | OS / desktop | GPU / driver | CPU / RAM | Settings | Where | Result |
-|---|---|---|---|---|---|---|---|
-| 2026-11-15 | audio runtime 05bc368136f26c9a8ad0f34ccc7e5d7e11b979ff; main a0be15b318936245b80bbf57286826af9c549152 | Ubuntu 26.04.1; native Linux game-free checks | RX Vega M GH; RADV Mesa 26.0.8; not exercised | Intel i7-8809G; 32 GB RAM | Isolated Python and LLVM 23.1.6; four workers; default platform skips | linux-rebased03; full topic suite and selected failed checks against clean pinned main | Topic 623 passed, 19 failed, 17 skipped in 924.63 s; main 0 passed, 19 failed, 0 skipped in 82.27 s; source hashes unchanged; no topic-only or untested failure names; matching names do not prove identical causes |

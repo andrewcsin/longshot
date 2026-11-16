@@ -1151,16 +1151,14 @@ and preference modules together against synthetic settings files, without enumer
 
 Explicit playback changes are applied by `output_route_update()` on the audio thread before `render_frame()` mixes its
 next PCM frame. Recovery in `output_frame()` can still reopen a sink after mixing; it drops that frame only when the
-reopened sink has another channel count. A same-layout recovery keeps the frame. This recovery rule and its sentinel
-regressions are adapted from [PR 448](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/448), authored by jarynclouatre,
-pinned at `4093570fe98e3d47a061412cdec04243310cf534`. The selector's tests also cover explicit pre-mix switching and
-same-layout no-device recovery. These are game-free fixtures, not evidence of real-device playback on the adapted branch.
+reopened sink has another channel count. A same-layout recovery keeps the frame. The game-free checks are
+`tests/test_audio_output_recovery.py` and `tests/test_audio_output_errors.py`.
 
-`tests/test_audio_output_recovery.py --cc gcc --source /path/to/host/nn_audio.c` runs a recovery-only native control
-against either source without selector-only API requirements. Its shared device spies and six cases compile on Windows
-and Linux: pinned main aa95d35f fails upmix, downmix and no-device layout-change recovery at the frame-drop assertion;
-the topic passes those cases and the same-layout/ordinary-output positive controls. This is synthetic ring-buffer proof,
-not actual device playback; the production output section under test is not rewritten.
+A failed named-device retry leaves the working fallback stream and its queued audio intact. A stalled named stream
+falls back without consuming the default device's six-reopen budget. Named retries back off from 3 to 60 seconds;
+only 30 seconds of successfully submitted and returned audio blocks reset that backoff. An open handle, failed write
+or healthy fallback does not establish that the named device plays. Explicitly changing the chosen device resets its
+retry state. Device discovery refreshes when the menu opens, rather than polling on the render thread.
 
 | Key | Values |
 |---|---|

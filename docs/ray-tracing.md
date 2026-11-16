@@ -619,9 +619,10 @@ the lamp: a lantern is a sphere of radius 0.1 in the game's list and sits inside
 reflections' (opaque, cut-out, skinned, foliage, the world outside the view); the cut-out classes are left out where the device has no opacity
 micromaps. Nothing is traced for a draw that is not into the scene's colour, and with the Ray tracing: show row Off the answer is 1.
 
-Switches: `RX_VK_RT_LAMPS_BIAS`, `_BIAS_VIEW`, `_BIAS_RAY`, `_BIAS_MAX`, `_STOP`, `_STOP_SHARE`, `_LENGTH`, `_MASK`; `RX_VK_RT_LAMPS_FAIRY=<0|1>` (0: the fairy that follows the player keeps the game's own
+Switches: `RX_VK_RT_LAMPS_BIAS`, `_BIAS_VIEW`, `_BIAS_RAY`, `_BIAS_MAX`, `_STOP`, `_STOP_SHARE`, `_LENGTH`, `_MASK`; `RX_VK_RT_LAMPS_FAIRY=<0|1|2>` (0: the fairy that follows the player keeps the game's own
 unshadowed light, as the volume-shaped lights do; 1: she is shadowed too; she is left out by default because a light that follows the player puts the
-shadows of everything around the player over the lanterns' own); `RX_VK_RT_LAMPS_FORCE=<0-1>`
+shadows of everything around the player over the lanterns' own; 2, a test: her light is off where the patch is, to judge the other lamps' shadows
+without it); `RX_VK_RT_LAMPS_FORCE=<0-1>`
 (a test: every patched lamp's light times this, no ray: 0 darkens them all, which shows the patch is in the picture); `RX_VK_RT_LAMPS_CAMERA=1`
 (a test: positions are taken as camera-relative); `RX_VK_RT_LAMPS_CTL=<file>` the same while the game runs (`off`, `on`, `bias=`, `biasview=`,
 `biasray=`, `biasmax=`, `stop=`, `stopshare=`, `length=`, `mask=`, `fairy=`, `force=`, `camera=`). The log: `vk: rt lamps: on ...` at the start, `the lamp

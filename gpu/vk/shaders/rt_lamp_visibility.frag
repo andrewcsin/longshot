@@ -11,8 +11,9 @@
 // them, 0 when something is. No noise, no history, a sharp shadow edge: the lamp is a point (a lantern's glass is a sphere of radius
 // 0.1, a spot a point too). Returns 1 without a ray when
 //   - the record's type is 5 (a skipped record: the game adds nothing for it and neither does this);
-//   - the type is 100, the fairy, and lf.flags.w bit 0 is not set (her light stays the game's own, unshadowed: a light that follows
-//     the player would otherwise put the shadows of everything around the player over the lanterns' own);
+//   - the type is 100, the fairy, and lf.flags.w is not 1 (her light stays the game's own, unshadowed: a light that follows
+//     the player would otherwise put the shadows of everything around the player over the lanterns' own). lf.flags.w = 2, a test,
+//     returns 0 for her instead: her light is off, so that the other lamps' shadows can be judged without it;
 //   - the type is above 100: a volume-shaped light, not a point, so there is no one place to trace to;
 //   - the frame says off (lf.eye.w == 0: a draw that is not into the scene's colour, the Ray tracing: show row set to the game's
 //     own picture, a frame with no top level) or the position is not a number;
@@ -42,7 +43,7 @@ layout(set = 7, binding = 0, std140) uniform LampFrame {
     vec4 eye;      // (xyz: the camera in the world; w: 1 for a draw into the scene's colour with the part on, 0 anything else: the answer is 1)
     vec4 bias;     // (x: metres, y: metres a metre of the surface's distance from the camera, z: metres a metre of the ray's length, w: the most)
     vec4 stop;     // (x: metres short of the lamp, y: share of the ray's length short of it, z: the longest ray, w: >= 0 forces the answer)
-    ivec4 flags;   // (x: the rays' instance mask, y: 1 camera-relative positions, z: the frame's number, w: bit 0 = the fairy (type 100) is shadowed too)
+    ivec4 flags;   // (x: the rays' instance mask, y: 1 camera-relative positions, z: the frame's number, w: the fairy (type 100): 0 the game's own light, 1 shadowed too, 2 off)
 } lf;
 layout(set = 7, binding = 1) uniform accelerationStructureEXT rt_lamp_tlas;
 
@@ -54,7 +55,10 @@ float rt_lamp_out;
 void rt_lamp_main() {
     rt_lamp_out = 1.0;
     if (rt_lamp_in_type == 5u || lf.eye.w == 0.0) return;
-    if (rt_lamp_in_type == 100u && (lf.flags.w & 1) == 0) return;
+    if (rt_lamp_in_type == 100u && lf.flags.w != 1) {
+        if (lf.flags.w == 2) rt_lamp_out = 0.0;   // (a test: her light off, to judge the other lamps' shadows without it)
+        return;
+    }
     if (rt_lamp_in_type > 100u) return;
     if (lf.stop.w >= 0.0) {
         rt_lamp_out = lf.stop.w;

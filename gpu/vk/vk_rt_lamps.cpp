@@ -30,14 +30,14 @@
 //   RX_VK_RT_LAMPS_MASK=<n>        the rays' instance mask (151, as the reflections': vk_rt.h's kOpaque | kCutout | kSkinned |
 //                                  kFoliage | kCaster; the cut classes (kCutout, kFoliage, kCascade) are taken out where the device has no
 //                                  opacity micromaps, as for the sun's and the reflections' rays: a cut card would shadow whole)
-//   RX_VK_RT_LAMPS_FAIRY=<0|1>     the fairy that follows the player (record type 100) is shadowed too (0): her light stays the game's
+//   RX_VK_RT_LAMPS_FAIRY=<0|1|2>   the fairy that follows the player (record type 100) is shadowed too (0): her light stays the game's
 //                                  own, unshadowed, as every volume-shaped light's (types above 100); shadowed, she puts the shadows of
-//                                  everything around the player over the lanterns' own
+//                                  everything around the player over the lanterns' own. 2, a test: her light is off where the patch is
 //   RX_VK_RT_LAMPS_FORCE=<0-1>     a test: every lamp's light multiplied by this, no ray (0: all lamps dark where the patch is, 1: as the
 //                                  game): the proof that the patch is in the picture
 //   RX_VK_RT_LAMPS_CAMERA=1        a test: positions are camera-relative, the camera is added to both before the ray
 //   RX_VK_RT_LAMPS_CTL=<file>      the same while the game runs: the file is read once a frame, its words are off | on, bias=, biasview=,
-//                                  biasray=, biasmax=, stop=, stopshare=, length=, mask=, fairy=<0|1>, force=<0-1 or -1 none>, camera=<0|1>
+//                                  biasray=, biasmax=, stop=, stopshare=, length=, mask=, fairy=<0|1|2>, force=<0-1 or -1 none>, camera=<0|1>
 // Off and free without the bit: no module is changed, no set made, and each hook is one load.
 #include "vk_rt.h"
 
@@ -82,7 +82,7 @@ struct Tune {
     float stop_share = env_float("RX_VK_RT_LAMPS_STOP_SHARE", 0.0f, 0.0f, 1.0f);
     float length = env_float("RX_VK_RT_LAMPS_LENGTH", 100.0f, 0.1f, 10000.0f);
     int mask = env_int("RX_VK_RT_LAMPS_MASK", kOpaque | kCutout | kSkinned | kFoliage | kCaster, 1, 255);
-    int fairy = env_int("RX_VK_RT_LAMPS_FAIRY", 0, 0, 1);
+    int fairy = env_int("RX_VK_RT_LAMPS_FAIRY", 0, 0, 2);
     float force = env_float("RX_VK_RT_LAMPS_FORCE", -1.0f, -1.0f, 1.0f);
     int camera = env_int("RX_VK_RT_LAMPS_CAMERA", 0, 0, 1);
     bool off = false;
@@ -131,7 +131,7 @@ void read_ctl() {
         else if ((v = value("stopshare"))) t.stop_share = std::clamp((float)atof(v), 0.0f, 1.0f);
         else if ((v = value("length"))) t.length = std::clamp((float)atof(v), 0.1f, 10000.0f);
         else if ((v = value("mask"))) t.mask = std::clamp(atoi(v), 1, 255);
-        else if ((v = value("fairy"))) t.fairy = std::clamp(atoi(v), 0, 1);
+        else if ((v = value("fairy"))) t.fairy = std::clamp(atoi(v), 0, 2);
         else if ((v = value("force"))) t.force = std::clamp((float)atof(v), -1.0f, 1.0f);
         else if ((v = value("camera"))) t.camera = std::clamp(atoi(v), 0, 1);
     }
@@ -145,7 +145,7 @@ struct FrameBlock {
     float eye[4];     // (xyz: the camera; w: 1 when this draw traces)
     float bias[4];    // (x, per metre of view, per metre of ray, most)
     float stop[4];    // (x metres, y share, z the longest ray, w the forced answer or -1)
-    int32_t flags[4]; // (the mask, camera-relative, the frame, 1 the fairy is shadowed too)
+    int32_t flags[4]; // (the mask, camera-relative, the frame, the fairy: 0 the game's own light, 1 shadowed too, 2 off)
 };
 // (a slot a frame, in turn: a frame's is read after later ones are written. Slot 0 stays zero: "off", for every draw that is not
 // into the scene's colour)
@@ -246,7 +246,7 @@ bool make_once(State& k) {
     logf("vk: rt lamps: on: a ray from a lit pixel to each lamp that lights it, start %.3f m + %.4f per m of view + %.3f per m of ray (at most "
          "%.2f), stopping %.3f m short of the lamp, at most %.0f m, mask %d, fairy %s%s; the function is in %lld fragment modules (of %lld read from the "
          "program cache), device limit of %u bound sets",
-         t.bias, t.bias_view, t.bias_ray, t.bias_max, t.stop, t.length, (int)ray_mask(t.mask), t.fairy ? "shadowed" : "unshadowed", t.force >= 0.0f ? ", FORCED" : "",
+         t.bias, t.bias_view, t.bias_ray, t.bias_max, t.stop, t.length, (int)ray_mask(t.mask), t.fairy == 2 ? "OFF" : t.fairy ? "shadowed" : "unshadowed", t.force >= 0.0f ? ", FORCED" : "",
          (long long)k.patched.load(), (long long)k.modules.load(), dev.props.limits.maxBoundDescriptorSets);
     return k.ready = true;
 }

@@ -1290,8 +1290,10 @@ static void mark_box(uint64_t box, uint32_t bits) {
 }
 
 /* the boxes laid out with a button's code: many are laid out once and never drawn through f_8152b670 again (the HUD's item
-   button and its R above), so a change rewrites them itself (boxes_follow). The sticks' codes stay: rewritten so, the game
-   draws them empty (the hints at the bottom of the screen keep the face they had), and a box with them alone is not kept. Each
+   button and its R above), so a change rewrites them itself (boxes_follow). Not a box in a bar of hints (its parent pane,
+   +0xe0, with its word at +0x10 set: the Move and Change View hints, the ocarina's Play a note): laid out again on its own,
+   the game draws it empty, so it keeps the face it had until the bar is shown anew. The sticks' codes stay too, for the same
+   reason, and a box with them alone is not kept. Each
    kept with what says it is still that box (its class, at +0; its status's place, +8; its text's, +0xf0; its length; a hash of
    the text as last laid out or rewritten): one that no longer has all of them is let go, never written. Full: the one seen
    longest ago replaced */
@@ -1305,6 +1307,11 @@ static uint64_t text_hash(const uint8_t *s, uint32_t n) {   /* (FNV-1a) */
     uint64_t h = 0xcbf29ce484222325ull;
     for (uint32_t i = 0; i < n; i++) h = (h ^ s[i]) * 0x100000001b3ull;
     return h;
+}
+
+static int in_bar(const uint64_t *w) {   /* (w: the box's words to +0xf8) */
+    const uint64_t *parent = w[0xe0 / 8] ? (const uint64_t *)hos_guest_range(w[0xe0 / 8], 0x18) : NULL;
+    return parent && parent[2];
 }
 
 static int has_button_code(const uint8_t *s, uint32_t n) {
@@ -1321,7 +1328,7 @@ static void remember_box(uint64_t box) {
     const uint64_t *w = (const uint64_t *)hos_guest_range(box, 0xf8);   /* (its class, status and text's place) */
     uint32_t n;
     const uint8_t *s = w ? box_text(box, &n) : NULL;
-    const int keep = s && has_button_code(s, n);
+    const int keep = s && !in_bar(w) && has_button_code(s, n);
     AcquireSRWLockExclusive(&box_lock);
     int i = 0;
     while (i < nboxes && boxes[i].box != box) i++;
@@ -1346,8 +1353,8 @@ static void boxes_follow(void) {
         uint32_t n = 0;
         const uint8_t *s = w ? box_text(boxes[i].box, &n) : NULL;
         if (!s || w[0] != boxes[i].cls || w[1] != boxes[i].status || w[0xf0 / 8] != boxes[i].text || n != boxes[i].len ||
-            text_hash(s, n) != boxes[i].hash)
-            continue;   /* (gone, or another object or text there) */
+            text_hash(s, n) != boxes[i].hash || in_bar(w))
+            continue;   /* (gone, or another object or text there, or in a bar now) */
         if (text_rewrite(boxes[i].box, 0)) {
             mark_box(boxes[i].box, 0x20000 | 0x100000), laid++;
             boxes[i].hash = text_hash(s, n);

@@ -3,8 +3,8 @@ lays many text boxes out once and never draws them through f_8152b670 again (the
 the hooks that rewrite a box's button codes never saw them after a change: they kept the face the game started with. Each box
 laid out with a button's code is now kept (remember_box, from the layout hook), and a change rewrites the ones still there
 and marks them to be laid out and drawn anew (boxes_follow, from live_font). The sticks' codes stay as they are (rewritten,
-the game draws the hints at the bottom of the screen empty), and a box with them alone is not kept, nor one with no button
-code; one laid out again with none is let go. A box whose class (+0), status (+8), text (+0xf0), length or text bytes are no
+the game draws the hints at the bottom of the screen empty), and a box with them alone is not kept, nor one in a bar of hints (its parent's word at +0x10 set: laid out
+again on its own, the game draws it empty), nor one with no button code; one laid out again with none is let go. A box whose class (+0), status (+8), text (+0xf0), length or text bytes are no
 longer the same is let go, never written; a full list replaces the box seen longest ago.
 
 python -I -B tests/test_prompt_boxes_follow.py [--cc gcc]
@@ -59,7 +59,7 @@ static int text_code(unsigned c, int face, const int *bind) {
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%%d %%s\n", __LINE__, #x); return 1; } } while (0)
 /* a box at a: class cls, its status word at a + 0x200 (bits, allows), its text at a + 0x100 */
 static void box_at(uint64_t a, uint64_t cls, const char *text) {
-    memset(window + a, 0, 0x300);
+    memset(window + a, 0, 0x280);
     memcpy(window + a, &cls, 8);
     const uint64_t status = a + 0x200, at = a + 0x100;
     memcpy(window + a + 8, &status, 8);
@@ -84,9 +84,13 @@ int main(void) {
     box_at(0x7000, 0x777, A L);      /* (a button's and a stick's) */
     box_at(0x8000, 0x777, A "ab");   /* (its text changed later: freed, the bytes another's) */
     box_at(0x9000, 0x777, A);        /* (laid out again with no button code) */
-    for (uint64_t a = 0x2000; a <= 0x9000; a += 0x1000) remember_box(a);
+    box_at(0xa000, 0x777, A);        /* (in a bar of hints: its parent's word at +0x10 set) */
+    const uint64_t bar = 0xa280, bar_word = 0x1;
+    memcpy(window + 0xa0e0, &bar, 8);
+    memcpy(window + bar + 0x10, &bar_word, 8);
+    for (uint64_t a = 0x2000; a <= 0xa000; a += 0x1000) remember_box(a);
     remember_box(0x2000);
-    CHECK(nboxes == 6 && !kept(0x3000) && !kept(0x6000));   /* (no button code, a stick's alone: not kept; once each) */
+    CHECK(nboxes == 6 && !kept(0x3000) && !kept(0x6000) && !kept(0xa000));   /* (no button code, a stick's alone, in a bar) */
     box_at(0x9000, 0x777, "Move");
     remember_box(0x9000);
     CHECK(nboxes == 5 && !kept(0x9000));
@@ -140,7 +144,7 @@ def main():
         block(src, "static uint8_t *box_text("), block(src, "static int code_at("), block(src, "static int text_rewrite("),
         block(src, "static void mark_box("),
         src[start:src.index("static uint64_t text_hash(", start)],
-        block(src, "static uint64_t text_hash("), block(src, "static int has_button_code("),
+        block(src, "static uint64_t text_hash("), block(src, "static int in_bar("), block(src, "static int has_button_code("),
         block(src, "static void remember_box("), block(src, "static void boxes_follow("),
     ])
     check("remember_box(box);" in block(src, "void hos_prompts_text_layout("), "the layout hook does not keep its box")
@@ -156,7 +160,7 @@ def main():
         out = subprocess.run([str(exe)], capture_output=True, text=True)
     check(out.returncode == 0 and out.stdout.strip() == "ok", (out.stderr or out.stdout).strip())
     print("ok: the boxes laid out with a button's code are kept and rewritten at a change, laid out and drawn anew, the "
-          "sticks' codes as they were; one with no button code or a stick's alone is not kept, one laid out again with none "
+          "sticks' codes as they were; one with no button code, a stick's alone or in a bar of hints is not kept, one laid out again with none "
           "is let go, one gone, moved or with another text is let go untouched; a full list replaces the one seen longest ago")
 
 

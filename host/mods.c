@@ -73,6 +73,11 @@ static Entry *find(const char *key) {
         if (!strcmp(table[i].key, key)) return &table[i];
     }
 }
+/* a host path inside the generated co-op players' folder (coop_assets_root, set when it was indexed) */
+static int in_coop_assets(const char *host) {
+    const size_t n = strlen(coop_assets_root);
+    return n && host && !strncmp(host, coop_assets_root, n) && (!host[n] || host[n] == '\\' || host[n] == '/');
+}
 
 /* ---- the mods: the folders under root, in the list's order (a mod: a folder holding romfs, exefs or cheats) */
 typedef struct {
@@ -115,8 +120,7 @@ static void put(const char *key, const char *host, const char *rel, uint64_t siz
     if (!table[i].key) {
         table[i].key = _strdup(key), table_n++;
     } else {
-        if (coop_assets_ready && !table[i].is_dir &&
-            !strncmp(table[i].host, coop_assets_root, strlen(coop_assets_root))) {
+        if (coop_assets_ready && !table[i].is_dir && in_coop_assets(table[i].host)) {
             coop_assets_ready = 0;
             hos_log("coop: players: animation assets disabled: a mod replaces %s; rebuild compatible actor tables first", key);
         }
@@ -231,6 +235,38 @@ static int index_romfs(const char *host_dir, const char *rel, int depth, int mod
     } while (FindNextFileA(f, &fd));
     FindClose(f);
     return files;
+}
+
+/* The generated files are served whole or not at all. They are a set: the generated ActorInfo and GameActorInfo are larger than
+   the game's, and the game drops a file larger than its entry in the resource size table, so the generated size table (their
+   entries raised) has to come with them. A mod that replaces the table (a randomizer seed always does: it grows files too) left the
+   rest of the set served beside the mod's table, whose entries are the game's: the game dropped the larger tables at start and
+   aborted (nn::diag::detail::AbortImpl, from the loader that waits for the boot resources). So when the set cannot be used (a
+   mod replaces one of its files, or one is missing) none of it is: its entries leave the table, whatever else is in it stays. */
+static void leave_out_coop_assets(void) {
+    if (coop_assets_ready || !coop_assets_root[0] || !table_cap) return;
+    Entry *old = table;
+    const size_t cap = table_cap;
+    table = (Entry *)calloc(cap, sizeof *table);
+    table_n = 0;
+    int left_out = 0;
+    for (size_t i = 0; i < cap; i++) {
+        if (!old[i].key) continue;
+        if (in_coop_assets(old[i].host)) {
+            left_out += !old[i].is_dir;
+            free(old[i].key);
+            free(old[i].host);
+            free(old[i].rel);
+            continue;
+        }
+        size_t j = hash_str(old[i].key) & (cap - 1);
+        while (table[j].key) j = (j + 1) & (cap - 1);
+        table[j] = old[i];
+        table_n++;
+    }
+    free(old);
+    if (left_out)
+        hos_log("coop: players: the generated files are left out (%d of them): the set is used whole or not at all, the other players are shown standing", left_out);
 }
 
 static int coop_assets_complete(void) {
@@ -891,9 +927,7 @@ static void find_sizes(void) {
 
 static void mod_text(Mod *m);
 
-/* hos_main.c, once the image is loaded (image_path: unused; ExeFS patches are applied when the game is built) */
-void hos_mods_init(const char *image_path) {
-    (void)image_path;
+static void index_assets_and_mods(void) {
     /* Generated locally by make_game.py, never shipped. Index first: user mods still win.
        A mod replacing one of these files disables animated actors rather than mixing actor tables. Indexed when the
        display was asked for (HOS_COOP_PLAYERS, or coop_players=1), or when nothing says no (the display is on by default)
@@ -911,6 +945,8 @@ void hos_mods_init(const char *image_path) {
             index_romfs(coop_assets_root, "", 0, -1);
             coop_assets_ready = coop_assets_complete();
             hos_log("coop: players: locally built animation assets %s", coop_assets_ready ? "loaded" : "missing or incomplete");
+        } else {
+            coop_assets_root[0] = 0;   /* (no folder to look in: nothing was indexed, nothing to leave out) */
         }
     }
     char game_dir[MAX_PATH];
@@ -962,6 +998,13 @@ void hos_mods_init(const char *image_path) {
     }
     for (int i = 0; i < nmods; i++) mod_text(&mods[i]);
     hos_log("mods: %d mods from %s: %zu RomFS entries", nmods, root_dir, table_n);
+}
+
+/* hos_main.c, once the image is loaded (image_path: unused; ExeFS patches are applied when the game is built) */
+void hos_mods_init(const char *image_path) {
+    (void)image_path;
+    index_assets_and_mods();
+    leave_out_coop_assets();   /* (after the mods: one that replaces a file of the set takes the rest of it out) */
 }
 
 /* nn_fs.c: the mod file for a RomFS path ("UI/x.zs", no mount, no leading slash), or 0 */

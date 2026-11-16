@@ -4961,21 +4961,26 @@ struct ShotAsk {
     int64_t after = -1;
     void (*done)(void* ctx, int64_t present, int ok) = nullptr;
     void* ctx = nullptr;
+    bool shape = false;   // (the bug report's picture: the screen's shape fitted into kShotW x kShotH, not squeezed into it)
 };
 std::mutex shot_ask_mu;
 std::deque<ShotAsk> shot_asks;   // (shot_ask_mu)
-struct { bool on; uint64_t value; int64_t present; ShotAsk ask; } shot_asked{};   // (replay_mu: the one being read back)
+// (replay_mu: the one being read back, and the size it was copied at)
+struct { bool on; uint64_t value; int64_t present; ShotAsk ask; uint32_t w, h; } shot_asked{};
 VkImage ask_image = VK_NULL_HANDLE;
 VmaAllocation ask_image_alloc = nullptr, ask_buf_alloc = nullptr;
 VkBuffer ask_buf = VK_NULL_HANDLE;
 void* ask_map = nullptr;
 
-int shot_ask(const char* path, int64_t after, void (*done)(void*, int64_t, int), void* ctx) {
+int shot_ask_as(const char* path, int64_t after, void (*done)(void*, int64_t, int), void* ctx, bool shape) {
     if (!path || !*path || !done) return 0;
     std::lock_guard lk(shot_ask_mu);
     if (shot_asks.size() >= 16) return 0;
-    shot_asks.push_back({path, after, done, ctx});
+    shot_asks.push_back({path, after, done, ctx, shape});
     return 1;
+}
+int shot_ask(const char* path, int64_t after, void (*done)(void*, int64_t, int), void* ctx) {
+    return shot_ask_as(path, after, done, ctx, false);   // (the control bridge's: kShotW x kShotH, docs/control.md)
 }
 bool shot_ask_init() {
     if (ask_image) return true;
@@ -5013,33 +5018,49 @@ void shot_ask_record(VkCommandBuffer cmd, VkImage src, uint32_t sw, uint32_t sh,
         a.done(a.ctx, presents, 0);
         return;
     }
+    // (the bug report's picture: the frame's shape as the screen shows it, by the display aspect the window's present bars
+    // by, else the frame's own, fitted into the shot's size at its corner: 1280x536 at 21:9. Squeezed into 1280x720, as
+    // the control bridge's shots are, a 21:9 screen's HUD looked tall and thin in the picture though not on the screen, #1133)
+    PresentRect to{0, 0, kShotW, kShotH};
+    if (a.shape) {
+        const PresentAspect aspect{host && host->aspect_ratio ? host->aspect_ratio() : 0.0f};
+        const PresentRect fit = present_rect(sw, sh, crop, kShotW, kShotH, aspect);
+        to = {0, 0, fit.w, fit.h};
+    }
     image_barrier(cmd, ask_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    blit_crop(cmd, src, sw, sh, crop, ask_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, kShotW, kShotH);
+    blit_crop_to_rect(cmd, src, sw, sh, crop, ask_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, to);
     image_barrier(cmd, ask_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    const VkBufferImageCopy c{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {kShotW, kShotH, 1}};
+    const VkBufferImageCopy c{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {to.w, to.h, 1}};   // (rows of to.w)
     vkCmdCopyImageToBuffer(cmd, ask_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ask_buf, 1, &c);
-    capture_host_read_barrier(cmd, ask_buf, (VkDeviceSize)kShotW * kShotH * 4);
+    capture_host_read_barrier(cmd, ask_buf, (VkDeviceSize)to.w * to.h * 4);
     shot_asked.on = true, shot_asked.value = value, shot_asked.present = presents, shot_asked.ask = std::move(a);
+    shot_asked.w = to.w, shot_asked.h = to.h;
 }
 /// (do_present, replay_mu) the shot being read back, once the GPU is past it: never waited for
 void shot_ask_take() {
     if (!shot_asked.on || completed() < shot_asked.value) return;
-    invalidate_mapped(ask_buf_alloc, (uint64_t)kShotW * kShotH * 4);   // (non-coherent host memory: what the GPU wrote)
-    auto px = std::make_shared<std::vector<uint8_t>>((const uint8_t*)ask_map, (const uint8_t*)ask_map + (size_t)kShotW * kShotH * 4);
+    const uint32_t w = shot_asked.w, h = shot_asked.h;   // (shot_ask_record's: kShotW x kShotH, or the picture's own shape)
+    invalidate_mapped(ask_buf_alloc, (uint64_t)w * h * 4);   // (non-coherent host memory: what the GPU wrote)
+    auto px = std::make_shared<std::vector<uint8_t>>((const uint8_t*)ask_map, (const uint8_t*)ask_map + (size_t)w * h * 4);
     ShotAsk a = std::move(shot_asked.ask);
     const int64_t at = shot_asked.present;
     shot_asked.on = false;
-    std::thread([px, a, at] {
+    std::thread([px, a, at, w, h] {
         // (through a file of its own and a rename: whoever is told the path never reads half a picture)
         const std::string part = a.path + ".part";
-        bool ok = write_png(part.c_str(), px->data(), kShotW, kShotH);
+        bool ok = write_png(part.c_str(), px->data(), w, h);
         if (ok) {
             std::remove(a.path.c_str());
             ok = std::rename(part.c_str(), a.path.c_str()) == 0;
         }
         if (!ok) std::remove(part.c_str());
-        logf("vk: present %lld %s %s (the control bridge)", (long long)at, ok ? "written to" : "could not be written to",
-             a.path.c_str());
+        // (the control bridge's line is a client's to match, as it is: tests/test_longshot_ctl.py; the report's says its size)
+        if (a.shape)
+            logf("vk: present %lld %s %s (the bug report's picture, %ux%u)", (long long)at,
+                 ok ? "written to" : "could not be written to", a.path.c_str(), w, h);
+        else
+            logf("vk: present %lld %s %s (the control bridge)", (long long)at, ok ? "written to" : "could not be written to",
+                 a.path.c_str());
         a.done(a.ctx, at, ok ? 1 : 0);
     }).detach();
 }
@@ -5475,7 +5496,9 @@ void do_present(const nvn_tex* t, const int crop[4]) {
 
 } // namespace
 
-int shot_ask_next(const char* path, void (*done)(void* ctx, int64_t present, int ok), void* ctx) { return shot_ask(path, -1, done, ctx); }
+int shot_ask_next(const char* path, void (*done)(void* ctx, int64_t present, int ok), void* ctx) {
+    return shot_ask_as(path, -1, done, ctx, true);   // (the bug report's picture, in the screen's shape: shot_ask_record)
+}
 
 // (longshot) RX_VK_FRAMELOG=<file>: every frame shown, the game's and the made ones, as they go to the screen, 320x180, while
 // <file>.go exists (scripts/framelog.py finds the flashes). Taken at the last step and written on a thread of its own, so

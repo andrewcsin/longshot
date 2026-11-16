@@ -475,8 +475,9 @@ PFN_vkGetInstanceProcAddr instance_proc();   // vk_main.cpp
 /// (longshot, the Insert menu's Bug report) The device the game runs on and its driver, as the issue form asks them: "NVIDIA
 /// GeForce RTX 4090, NVIDIA 580.95.05" (vk_main.cpp; the log has only the driver's packed number)
 std::string device_report_text();
-/// (longshot, the Insert menu's Bug report: its picture) A PNG of the next present, as the control bridge's shots are taken
-/// (vk_replay.cpp shot_ask: an image and a buffer of their own, copied from the game's frame, read back once the GPU is past it)
+/// (longshot, the Insert menu's Bug report: its picture) A PNG of the next present in the screen's shape, fitted into the
+/// shots' size, where the control bridge's shots fill it (vk_replay.cpp shot_ask_as: an image and a buffer of their own,
+/// copied from the game's frame, read back once the GPU is past it)
 int shot_ask_next(const char* path, void (*done)(void* ctx, int64_t present, int ok), void* ctx);
 
 bool create_swapchain(uint32_t width, uint32_t height);

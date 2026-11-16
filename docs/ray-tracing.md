@@ -340,6 +340,42 @@ triangle normal is `normalize(cross(...))` of its fetched corners (see the comme
 Open: textured hits (a UV a hit and an array of the albedo textures; only the cutout family's UV stream is known),
 alpha-tested parts of skinned characters (whole triangles) and the wind's sway.
 
+### Big geometry (`RX_VK_RT_SCENE_BIG`)
+
+A shadow the game's own shadow maps do not have can come from geometry of the top level that the sun should not stop on: a flat sheet of mist or cloud, a plane the game draws with depth for an
+effect, a blocker of a kind nobody looked at. Where the village is dark by night and the instances of the opaque class are many, nothing says which one. These switches name them in one run, with no
+camera aimed at them, and leave them out to prove the cause. They read the game's memory on the CPU and make no Vulkan call; nothing here runs unless one is set.
+
+- **`RX_VK_RT_SCENE_BIG=<n>`** (off; up to 64): every 600 frames, after the scene's status lines, `vk: rt scene big:` tells the frame's top level (its instances, how many have a box, the camera's place, how
+  many the leave list took out since the last line), then **the n largest instances by extent** (the diagonal of the box in the world) and **the n largest above the camera** (their lowest point
+  higher than the eye; y is up). Each is one line: `#<rank> geo <key> prog <program> mask 0x<m> (<names>) tris <n> [mesh-shader] [terrain] [skinned] x<copies>, extent <e>, box x a..b y c..d z e..f`, then how the
+  scene placed it (from a cascade note, carried late, shown by the camera, kept: not drawn this frame), and what the geometry's draws were: `passes <pre-pass|late|lit|cascade|static map joined by +>, <n> draws;`
+  then up to six distinct draws as `[<pass> prog <program> blend <0|1> dw <depth write> dt <depth test>]`. The passes are: **pre-pass** a draw into the scene's colour and depth that writes depth before the
+  frame's top level was built (the camera's pre-pass; the lit draws that write depth again are the same geometry and place); **late** one that writes depth after it; **lit** a draw into the scene's colour that is
+  not either (blended, or no depth write, or another target of the scene's size: the lit programs' draws); **cascade** a draw of one of the sun's three cascades; **static map** one of the static shadow map's.
+  `geo` is the key of the geometry (the `geo` of the logged frame's placed lines, `RX_VK_RT_SCENE_LOG`); of a mesh-shader draw the key of its draw (`prog` is its program, whose draws' passes are told, as a mesh
+  draw's geometry is not known before the GPU captures it). `mask` is the class the scene gave the instance (see [Instance masks](#instance-masks)); two draws of one key at two places are two instances
+  (`x<copies>` is how many).
+- The box is read once for each geometry key, from up to 192 of the indices of its draw and the vertices they name (the same sampling as `emit::bounds_of`, the matrix of the instance applied to the box of the
+  geometry). Terrain patches, skinned draws and mesh-shader draws have none (their vertices are made on the GPU): they are told by their triangle counts and the line says `box not read`; they are not ranked by extent; a third list tells the n of them with the most triangles.
+- **`RX_VK_RT_SCENE_LEAVE=<key>[,<key>...]`** (a test) leaves those geometries out of the top level; a key is hex (`0x` allowed), `prog:<key>` leaves every geometry whose draws include that program (a depth draw's
+  or a lit one's). By kind, to bisect when no key is known: **`mesh`** every mesh-shader instance, **`nobox`** every instance whose box is not read (terrain, skinned and mesh-shader draws, and any that do not read),
+  **`class:<mask>`** every instance whose class has any bit of the mask (`0x` for hex: `class:0x40` the blockers, `class:0x80` the casters, `class:0x01` the opaque class; the class is the one the report prints). **`RX_VK_RT_SCENE_CTL=<file>`** does the same while the game runs, read every 30 presents: `leave=<key>,...` replaces the list, `leave=` clears it (the other words in the file are not ours,
+  and the scene's picture file `RX_VK_RT_DEBUG_FILE` is not touched). A change is logged: `vk: rt scene big: the control file now leaves <n> geometries and <m> programs out of the top level`. What was left
+  out is counted in the next `vk: rt scene big:` line. To prove a cause: take the keys of the sheets from the lines above the camera, put `leave=<key>,<key>` in the file, and look at the village.
+- **Sun probes: `RX_VK_RT_SCENE_WHO=x,y;x,y;...`** (up to eight points of the picture, 0 to 1, x to the right and y down; the control file's `who=<points>`, `who=` clears) ask, for each point, what the mask part's
+  sun ray meets, and name it. Every 120 frames, in the mask part's pass, right after its rays, a pass of ours (`shaders/rt_scene_who.comp`, `vk_rt_scene_who.cpp`) takes the parameters block of that very
+  pass and does for each point what its sun ray does: the surface the camera sees there from the scene's depth, its normal from the neighbours' depths, the start offset (`bias`, the shadow's bias scale, the normal
+  offset, the lift), the length (`SHADOW_DIST`), the sun's direction and the sun instance mask (`SHADOW_MASK`), with the same two queries: the solid world (the mask without kCutout, kCascade and kFoliage; a
+  back face within the back-face distance of the start is passed) and the cards, foliage and cascades (from the start they have). Two differences: the ray goes to the centre of the sun's disc, and
+  **every candidate is taken as solid**: the cut-outs' bits and the blockers' far-only rule are not looked at, because the question is about opaque geometry (a blocker near the receiver, which the real ray
+  may pass, is a hit here). The answer is read back a few frames later and told, one line a point: `vk: rt scene who: point 0.40,0.30 at <x y z> (view depth <z> m): lit`, or `... shadowed after <d> m by
+  instance <n> triangle <t> (solid-world query, front face): geo <key> prog <program> mask ... passes ...` (the line of the report, for that instance in that frame's top level, with its box where it has one), and a
+  second line when the other query hits too. `the sky`: no surface there. The probes need `RX_VK_RT_SCENE_BIG`, `RX_VK_RT_SCENE_LEAVE` or `RX_VK_RT_SCENE_CTL` or this switch to keep the frame's instance list, and a
+  traced mask part (RX_VK_RT bit 2 with a top level).
+- **How they were used.** Where the traced sun shadow darkened a village the game's own maps lit, ranking by extent named nothing, but a probe at a dark point named the geometry in one run (the line said
+  `shadowed after ... by instance N ... terrain` with the terrain patches' `geo` key), and `leave=<that key>` lit the village again: the probe's line names the geometry, the leave list proves it.
+
 ## AO and sun shadows
 
 `vk_rt_mask.cpp` rewrites the game's light mask right after the draw that completes it.
@@ -1006,6 +1042,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 |---|---|
 | `RX_VK_RT=<bits>` | 1 AO, 2 sun shadows, 4 GI, 8 reflections, 16 lamp shadows, 32 the lantern lights in the picture (needs 4); over the Graphics tab's rows. Read once |
 | `RX_VK_RT_DI_SIZE=<half\|full>`, the control file's `di=0\|1`, `disize=half\|full` | the lantern lights in the picture: the size the pass is computed at (half), and while the game runs whether the term is added and at what size: see [Lantern lights in the picture](#lantern-lights-in-the-picture) |
+| `RX_VK_RT_SCENE_BIG=<n>`, `RX_VK_RT_SCENE_LEAVE=<key>,...`, `RX_VK_RT_SCENE_CTL=<file>`, `RX_VK_RT_SCENE_WHO=x,y;...` | the n largest instances of the top level and the n largest above the camera told every 600 frames with the passes that drew them; a test that leaves named geometries out, and the sun probes: what the mask part's sun ray meets at points of the picture; the live file's `leave=<key>,mesh,nobox,class:<mask>,...` / `leave=` / `who=`: see [Big geometry](#big-geometry-rx_vk_rt_scene_big) |
 | <kbd>F8</kbd> (not a switch) | the Ray tracing: show row's key: the traced picture or the game's own, while the game runs |
 | <kbd>F5</kbd>, <kbd>F6</kbd> (not a switch) | the Ray tracing: lantern light row's keys: our lanterns' lights one step weaker or stronger (x1.25 a step), while the game runs |
 | <kbd>F7</kbd> (not a switch) | the Ray tracing: view row's key: the next picture alone (AO, Sun shadows, Lamps, GI, Reflections, then Off) |

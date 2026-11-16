@@ -1,0 +1,97 @@
+#version 460
+// The sun probes (vk_rt_scene_who.cpp, RX_VK_RT_SCENE_WHO, docs/ray-tracing.md Big geometry): for up to eight points of the picture, the ray the mask part's sun shadow traces
+// (rt_ao_trace.comp: the same parameters block, the same surface from the depth, the same start offset, length and instance mask, the sun's centre and not a point of its disc),
+// and what it hits: the instance's number in the top level, its triangle and the distance. Every candidate is taken as solid, the cut-outs' bits and the blockers' far-only rule
+// are not looked at (the question is about opaque geometry): the ray flag Opaque, no micromaps. The two queries of the mask part's ray are asked apart, as it asks them: the solid
+// world (the mask without kCutout, kCascade and kFoliage, with its back-face rule) and the cards (those three, from the start the cards have).
+// Out (16 words a probe): 0 the frame's stamp (written last), 1 status (1 sky, 2 no sun, 3 lit, 4 shadowed), 2 the solid query's instance + 1 (0: none), 3 its triangle, 4 its distance
+// (float), 5 1 for a front face, 6 the cards' query's instance + 1, 7 its triangle, 8 its distance, 9 to 11 the surface's place (floats), 12 its view depth (float)
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+#include "rt_ao_common.glsl"
+
+layout(local_size_x = 8) in;
+layout(binding = 1) uniform sampler2D scene_depth;
+layout(binding = 2) uniform accelerationStructureEXT scene;
+layout(binding = 3, std430) buffer Out { uint w[]; } outb;
+layout(push_constant) uniform P {
+    vec4 pt[4];     // (the points: x, y, x, y in each)
+    uint count;
+    uint frame;
+} pc;
+
+float depth_at(ivec2 p) { return texelFetch(scene_depth, depth_texel(clamp(p, ivec2(0), u.size_frame.xy - 1), textureSize(scene_depth, 0)), 0).r; }
+
+void main() {
+    const uint i = gl_LocalInvocationIndex;
+    if (i >= pc.count) return;
+    const uint at = i * 16u;
+    for (uint k = 1u; k < 16u; k++) outb.w[at + k] = 0u;
+    const vec4 v = pc.pt[i >> 1];
+    const vec2 p = (i & 1u) != 0u ? v.zw : v.xy;
+    const ivec2 g = clamp(ivec2(p * vec2(u.size_frame.xy)), ivec2(0), u.size_frame.xy - 1);
+    const float d = depth_at(g);
+    if (d >= 1.0) {
+        outb.w[at + 1u] = 1u;
+        outb.w[at] = pc.frame;
+        return;
+    }
+    // (the surface and its normal as rt_ao_trace.comp has them)
+    const vec3 P0 = world_of(vec2(g), d);
+    const float z = view_depth(d);
+    const float dl = depth_at(g - ivec2(1, 0)), dr = depth_at(g + ivec2(1, 0));
+    const float du = depth_at(g - ivec2(0, 1)), dd = depth_at(g + ivec2(0, 1));
+    const vec3 ex = abs(dl - d) < abs(dr - d) ? P0 - world_of(vec2(g - ivec2(1, 0)), dl) : world_of(vec2(g + ivec2(1, 0)), dr) - P0;
+    const vec3 ey = abs(du - d) < abs(dd - d) ? P0 - world_of(vec2(g - ivec2(0, 1)), du) : world_of(vec2(g + ivec2(0, 1)), dd) - P0;
+    vec3 N = cross(ey, ex);
+    const float nl = length(N);
+    const vec3 V = normalize(u.eye.xyz - P0);
+    N = nl > 1e-12 ? N / nl : V;
+    if (dot(N, V) < 0.0) N = -N;
+    outb.w[at + 9u] = floatBitsToUint(P0.x), outb.w[at + 10u] = floatBitsToUint(P0.y), outb.w[at + 11u] = floatBitsToUint(P0.z), outb.w[at + 12u] = floatBitsToUint(z);
+    if (u.sun.w < 0.5) {
+        outb.w[at + 1u] = 2u;
+        outb.w[at] = pc.frame;
+        return;
+    }
+    const float bias = max(0.002, z * u.ao2.y);
+    const vec3 L = u.sun.xyz;
+    const float ndl = dot(N, L);
+    const vec3 Os = P0 + N * (bias * u.shadow.w * (1.0 + u.shadow2.w * (1.0 - clamp(ndl, 0.0, 1.0))));
+    const vec3 from = Os + N * u.extra.x;
+    const uint sun_mask = (uint(u.mode.z) >> 8) & 0xffu;
+    bool dark = false;
+    // (the solid world: the nearest hit, a back face within u.extra.w of the start is the surface the ray started under, the ray goes on from behind it; as `occluded`)
+    float t0 = 0.0;
+    for (int k = 0; k < 3; k++) {
+        rayQueryEXT q;
+        rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, sun_mask & ~0x1au, from, t0, L, u.shadow.y);
+        while (rayQueryProceedEXT(q)) {}
+        if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) break;
+        const float t = rayQueryGetIntersectionTEXT(q, true);
+        const bool front = rayQueryGetIntersectionFrontFaceEXT(q, true);
+        if (front || t > u.extra.w || k == 2) {
+            dark = true;
+            outb.w[at + 2u] = uint(rayQueryGetIntersectionInstanceIdEXT(q, true)) + 1u;
+            outb.w[at + 3u] = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
+            outb.w[at + 4u] = floatBitsToUint(t);
+            outb.w[at + 5u] = front ? 1u : 0u;
+            break;
+        }
+        t0 = t + 0.002;
+    }
+    // (the cards and the foliage and the cascades' leaves: from the start the mask part gives them, every hit a hit)
+    if ((sun_mask & 0x1au) != 0u) {
+        rayQueryEXT q;
+        rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, sun_mask & 0x1au, from, u.extra2.x + u.extra2.y * z, L, u.shadow.y);
+        while (rayQueryProceedEXT(q)) {}
+        if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+            dark = true;
+            outb.w[at + 6u] = uint(rayQueryGetIntersectionInstanceIdEXT(q, true)) + 1u;
+            outb.w[at + 7u] = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
+            outb.w[at + 8u] = floatBitsToUint(rayQueryGetIntersectionTEXT(q, true));
+        }
+    }
+    outb.w[at + 1u] = dark ? 4u : 3u;
+    outb.w[at] = pc.frame;
+}

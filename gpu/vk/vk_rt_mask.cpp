@@ -134,6 +134,7 @@
 #include "vk_dump.h"
 #include "rt_toggle.h"   // (the Ray tracing: show row and its key)
 #include "rt_views.h"    // (the Ray tracing: view row and its key)
+#include "vk_rt_scene_who.h"   // (ours, not #727's)
 #include "vk_rt_show.h"  // (the Ray tracing: view row's own pictures)
 #include "vk_menu.h"   // (opts.rt_ao: the AO's quality step)
 #include "vk_gprof.h"
@@ -948,6 +949,7 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
         if (traced && p.textures) alphax::bind_textures(cmd, p.layout);
         vkCmdDispatch(cmd, gx, gy, 1);
     }
+    if (traced) who::run(cmd, up.buffer, k.depth_view, tlas, pw, ph);   // (ours, not #727's: the sun probes, vk_rt_scene_who.h: this ray's answer at a few points, told)
     full_barrier(cmd, "rt mask");
     {   // (joined with the frames before)
         GprofSpan span(cmd, "rt mask: history");

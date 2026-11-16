@@ -93,6 +93,9 @@
 #include "vk_rt_hit.h"
 #include "vk_rt_census.h"
 #include "vk_rt_hitrec.h"
+#include "rt_scene_big_policy.h"   // (ours, not #727's: the biggest instances, the leave list, the sun probes: vk_rt_scene_big.h)
+#include "vk_rt_scene_big.h"
+#include "vk_rt_scene_who.h"
 #include "vk_rt_omm.h"
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -3025,6 +3028,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     };
     if (d.mesh && static_map && !p.fallback) S.static_mesh++;   // (counted once: the capture's own pass is the fallback's)
     if (d.mesh) {
+        if (big::wanted()) big::drew(p.key, p.key, rt_big::pass_of(static_map, cascade, material_only, late), (s.color.blend_en & 1) != 0, s.ds.dw, s.ds.dt, (uint32_t)d.count, true);   // (ours, not #727's: vk_rt_scene_big.h)
         // (RX_VK_RT_MESH_TEST: what that program's draws are, said forty times)
         static const uint64_t test_key = getenv("RX_VK_RT_MESH_TEST") ? strtoull(getenv("RX_VK_RT_MESH_TEST"), nullptr, 16) : 0;
         static std::atomic<int> told{0};
@@ -3144,6 +3148,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     if (d.prim == NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP) {   // (the height field ground)
         Note t;
         if (S.notes.size() >= 32768 || !terrain_note(s, p, d, t)) return leave(R_PRIM);
+        if (big::wanted()) big::drew(GeoHash{}(t.g), p.key, rt_big::pass_of(static_map, cascade, material_only, late), (s.color.blend_en & 1) != 0, s.ds.dw, s.ds.dt, (uint32_t)d.count, false);   // (ours, not #727's)
         if (lit) material_note(S, s, p, t.g, true);
         if (census::on()) for (const Stage& st : p.stages) if (st.nvn_stage == 1) census::note(s, p, {census::kTerrain, kOpaque, lit, cascade, {}, ground_map(s, st)});
         if (!solid || late || material_only) return;   // (the ground is in the pre-pass)
@@ -3174,6 +3179,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     n.g.vbuf = vbuf, n.g.vsize = vsize, n.g.ibuf = d.ibuf, n.g.stride = stride, n.g.pos = pos.offset;
     n.g.count = d.count - d.count % 3, n.g.base_vertex = d.base_vertex, n.g.itype = (uint8_t)d.itype, n.g.half = half;
     n.object = s.ubo[0][1].addr;
+    if (big::wanted()) big::drew(GeoHash{}(n.g), p.key, rt_big::pass_of(static_map, cascade, material_only, late), (s.color.blend_en & 1) != 0, s.ds.dw, s.ds.dt, (uint32_t)d.count, false);   // (ours, not #727's: what drew this geometry, vk_rt_scene_big.h)
     if (lit) material_note(S, s, p, n.g);
     if (census::on()) census::note(s, p, {skinned(s) >= 0 ? census::kSkinned : census::kStatic, cutout ? kCutout : skinned(s) >= 0 ? kSkinned : kOpaque, lit, cascade, census::colour_of(S.geo_material, S.slot_mean, GeoHash{}(n.g))});
     if (!solid || material_only) return;
@@ -3251,6 +3257,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     if (S.tlas_frame == frame) return S.tlas_ok ? S.tlas : VK_NULL_HANDLE;
     if (S.frame != frame || S.notes.empty()) return VK_NULL_HANDLE;   // (nothing noted yet: a later call of the frame may have it)
     S.tlas_frame = frame, S.tlas_ok = false;
+    big::frame(S.cam.eye, S.cam.valid);   // (ours, not #727's: the frame's list of the biggest instances starts again)
     if (scene_alpha()) hit::begin(frame);
     if (hrec::wanted()) hrec::begin(frame);
     const auto t0 = std::chrono::steady_clock::now();
@@ -3353,6 +3360,15 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         // (RX_VK_RT_TERRAIN_MASK=<mask>, a test: the height-field ground under a mask of its own, to see it apart)
         static const int terrain_mask = env_int("RX_VK_RT_TERRAIN_MASK", 0);
         if (terrain_mask && n.terrain) in.mask = (uint8_t)terrain_mask;
+        if (big::wanted()) {   // (ours, not #727's: the biggest instances told, the leave list: vk_rt_scene_big.h)
+            big::Placed bp;
+            bp.key = GeoHash{}(n.g), bp.program = n.program, bp.mask = in.mask, bp.tris = (uint32_t)n.g.count / 3;
+            bp.has_geom = true, bp.g = {n.g.vbuf, n.g.vsize, n.g.ibuf, n.g.stride, n.g.pos, n.g.count, n.g.base_vertex, n.g.itype, n.g.half};
+            std::memcpy(bp.m, m, sizeof bp.m);
+            bp.terrain = n.terrain, bp.skinned = n.skinned, bp.cascade = n.cascade, bp.late = n.late, bp.shown = shown, bp.kept = kept_gen != 0;
+            const big::Verdict verdict = big::place(bp);
+            if (verdict == big::Verdict::kLeft) return;
+        }
 
         // (an instance with baked bits is not opaque: the rays that test them are offered its triangles, vk_rt_hit.h)
         // (ours, not #727's: a blocker is not opaque either: a sun ray from a receiver near the camera is offered it and passes it, rt_alpha.glsl's far-only flag; docs/ray-tracing.md, Blockers)
@@ -4231,6 +4247,14 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         S.leaf_now.clear();
     }
     const size_t frame_draws = S.mesh_draws.size();
+    // (ours, not #727's: a mesh draw's instance told or left out, as the others', vk_rt_scene_big.h; true: left out)
+    const auto mesh_big = [&](const MeshDraw& md, const MeshEntry& e, VkAccelerationStructureInstanceKHR& in) {
+        if (!big::wanted()) return false;
+        big::Placed bp;
+        bp.key = md.key, bp.program = e.program, bp.mask = in.mask, bp.tris = md.cap / 3, bp.mesh = true, bp.cascade = e.cascade, bp.kept = md.kept;
+        const big::Verdict verdict = big::place(bp);
+        return verdict == big::Verdict::kLeft;
+    };
     for (size_t mi = 0; mi < frame_draws + pooled.size(); mi++) {   // (the frame's mesh draws: their triangles are in the mesh arena already)
         const MeshDraw& md = mi < frame_draws ? S.mesh_draws[mi] : pooled[mi - frame_draws];
         MeshEntry& e = S.meshes[md.key];
@@ -4251,6 +4275,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                        (e.alpha ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) |
                        (e.ccw ? 0 : VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR);
             in.accelerationStructureReference = b.address;
+            if (mesh_big(md, e, in)) continue;   // (ours, not #727's)
             instances.push_back(in);
             hit::place(static_cast<uint32_t>(instances.size() - 1), e.alpha);
             hit::tally(in.mask, e.alpha, e.alpha_why);
@@ -4363,6 +4388,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                    (e.alpha ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) |
                    (e.ccw ? 0 : VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR);
         in.accelerationStructureReference = b.address;
+        if (mesh_big(md, e, in)) continue;   // (ours, not #727's)
         instances.push_back(in);
         hit::place(static_cast<uint32_t>(instances.size() - 1), e.alpha);
         hit::tally(in.mask, e.alpha, e.alpha_why);
@@ -4899,6 +4925,8 @@ void scene_present() {
         std::memset(S.st_cascade_left, 0, sizeof S.st_cascade_left);
         std::memset(S.st_reasons, 0, sizeof S.st_reasons);
     }
+    big::present(S.presents);   // (ours, not #727's: the leave list's control file every 30 presents, the biggest instances told every 600)
+    who::present();   // (ours, not #727's: the sun probes' answers, vk_rt_scene_who.h)
 }
 
 } // namespace mkwvk::rt

@@ -899,6 +899,39 @@ def collect(exefs, game, log=print, user=None, mods=None):
     return out
 
 
+def applied(files):
+    """{offset: byte} that apply() writes into main: the code and data files' writes, in the list's order, the later winning"""
+    out = {}
+    for f in files:
+        if f["kind"] in ("code", "data"):
+            out.update((o, b) for o, b in f["writes"])
+    return out
+
+
+def bytes_key(files):
+    """The SHA-1 of what the lift applies (applied): the lift's output depends on these bytes and on nothing else in the files'
+    list (mods' and files' names, notes, files that are off or for another version), so a renamed mod folder or a switched mod
+    that changes nothing keeps the translation. Two lists that apply other bytes have other keys; "exefs-bytes-1" first, so it
+    never equals another key's form"""
+    import hashlib
+    h = hashlib.sha1(b"exefs-bytes-1\0", usedforsecurity=False)
+    for o, b in sorted(applied(files).items()):
+        h.update(struct.pack("<IB", o, b))
+    return h.hexdigest()
+
+
+def lift_env(files, path):
+    """(nx2/make_game.py) the lift's environment for these files: the JSON at path that apply() reads, and its key
+    ($OOT_EXEFS_PATCHES_SHA1, in the lift's key): {} when none applies (no file, as a build without mods)"""
+    if not applied(files):
+        if os.path.exists(path):
+            os.remove(path)
+        return {}
+    with open(path, "w", encoding="utf-8") as o:
+        json.dump(files, o)
+    return {ENV: path, ENV + "_SHA1": bytes_key(files)}
+
+
 def write_list(files, path):
     """exefs_patches.txt in the game folder: what the build applied, a line a file (host/mods.c exefs_status); a mod's files
     that were left out as its code was not accepted too ("unaccepted", the note says why)"""

@@ -3201,22 +3201,14 @@ def main(a=None):
         env["RX_VK_PGO"] = vk_profile
 
     # (hookshot) the mods' ExeFS patches (nx2/exefs_patches.py): the lift writes them into main before it translates it, so they
-    # are part of its key; none (no mods, or none with ExeFS patches for this version): the lift and its key as without mods
+    # are part of its key, by the bytes it applies (a renamed mod keeps the translation); none (no mods, or none with ExeFS patches
+    # for this version that change a byte): the lift and its key as without mods
     import exefs_patches
     patch_files = exefs_patches.collect(exefs, out, user=getattr(a, "user", None),   # (mods.json: exefs_patches.list_file)
                                         mods=getattr(a, "mods", None))
-    patches_json = os.path.join(work, "exefs_patches.json")
-    applied = [f for f in patch_files if f["kind"] in ("code", "data")]
-    if applied:
-        # (only the files applied: the key follows the bytes put into the game, not the mods that are off, left out or not
-        # accepted, nor mods.json, where the player's acceptance is kept)
-        with open(patches_json, "w", encoding="utf-8") as f:
-            json.dump(applied, f)
-        env[exefs_patches.ENV] = patches_json
-        with open(patches_json, "rb") as f:
-            env[exefs_patches.ENV + "_SHA1"] = hashlib.sha1(f.read(), usedforsecurity=False).hexdigest()
-    elif os.path.exists(patches_json):
-        os.remove(patches_json)
+    # (the key follows the bytes put into the game (bytes_key), not the mods that are off, left out or not accepted, nor
+    # mods.json, where the player's acceptance is kept)
+    env.update(exefs_patches.lift_env(patch_files, os.path.join(work, "exefs_patches.json")))
     # (longshot) the mods' code modules (nx2/exefs_modules.py): the lift loads them after the game's own, so they are part of its
     # key the same way; they are listed with the patch files (a line a file, kind "module")
     import exefs_modules

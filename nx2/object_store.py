@@ -17,6 +17,7 @@ make_game.py build): an object only the store holds (one link, or every object w
 used for LONGSHOT_OBJ_STORE_DAYS (14), and the oldest go first while those come to more than LONGSHOT_OBJ_STORE_GB (8). An
 object used in the last hour is never taken, so a build that is fetching it keeps it.
 """
+import math
 import os
 import shutil
 import time
@@ -129,7 +130,8 @@ def forget(store, keys):
 
 def _number(name, default):
     try:
-        return max(0.0, float(os.environ.get(name, "") or default))
+        value = float(os.environ.get(name, "") or default)
+        return default if math.isnan(value) else max(0.0, value)
     except ValueError:
         return default
 

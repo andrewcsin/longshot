@@ -17,10 +17,10 @@ constexpr uint32_t kStatic = rt_hitrec::kStatic, kSkinned = rt_hitrec::kSkinned,
 
 /// RX_VK_RT_HIT, read once: 1 on, 0 off (the default)
 bool wanted();
-/// RX_VK_RT_DEBUG's view for the textured hits: 12 for hitc, 13 hitu, 14 hitp, 15 hitc0, 16 hitv, 17 hitb (the scene's debug_mode numbering), else 0
+/// RX_VK_RT_DEBUG's view for the textured hits: 12 for hitc, 13 hitu, 14 hitp, 15 hitc0, 16 hitv, 17 hitb, 18 hita (the scene's debug_mode numbering), else 0
 int mode_of(const char* view);
 /// Whether a debug_mode number is one of those views
-inline bool is_mode(int dm) { return dm >= 12 && dm <= 17; }
+inline bool is_mode(int dm) { return dm >= 12 && dm <= 18; }
 
 /// A draw's texture coordinate stream (vertex attribute 8, in a format rt_hitrec_math.h reads): format 0 when it has none
 struct Uv {

@@ -11,6 +11,7 @@
 
 #include "vk_rt_bindless.h"
 #include "vk_rt_hit.h"
+#include "vk_rt_recipe.h"
 #include "vk_texture.h"
 
 #include "shaders/rt_hit_debug_alpha_comp_spv.h"
@@ -29,7 +30,9 @@ int env_int(const char* name, int unset, int low, int high) {
     return e && *e ? std::clamp(atoi(e), low, high) : unset;
 }
 
-constexpr uint32_t kRecordsMin = 1024;   // (64 bytes each: one vkCmdUpdateBuffer's worth)
+constexpr uint32_t kRecordsMin = 1024;                                           // (records a new table is sized for at least)
+constexpr uint32_t kRecordsPerUpdate = 65536 / sizeof(rt_hitrec::Rec);          // (vkCmdUpdateBuffer takes 65536 bytes at most)
+constexpr uint32_t kResidsPerUpdate = 65536 / sizeof(rt_hitrec::Resid);
 constexpr uint64_t kDeadFrames = 8;      // (frames a buffer is kept after it was let go: the recordings that named it are done)
 constexpr uint32_t kProbesMax = 8, kProbeWords = 8, kCounters = 16 + kProbesMax * kProbeWords;   // (the counters, then what each probe's pixel hit)
 
@@ -48,6 +51,15 @@ struct Lit {
     Uv uv, vcol;                 // (attribute 12, an RGBA8 colour, when the draw has one and its fragment stage loads three components of it: else format 0)
     float m[6] = {1, 0, 0, 1, 0, 0};
     bool m_ok = false;       // (m is the vertex stage's uniform words 0 to 5, and a usable matrix)
+    recipe::Use use;         // (the recipe of the program: its residual, textures' handles and the attributes it reads)
+    Uv streams[4];           // (the lit draw's own streams of those attributes, by recipe::Use::stream_loc: format 0 when it has none a record can read)
+};
+/// A game texture borrowed for a recipe's sample: the copies the bindless table's slot_for is asked by (the table keeps what it was asked by the address, for the frame)
+struct TexCopy {
+    nvn_tex tex;
+    nvn_view view;
+    bool has_view = false, ok = false;
+    uint32_t slot = rt_hitrec::kNoSlot;
 };
 
 struct State {
@@ -61,6 +73,10 @@ struct State {
     VmaAllocation table_memory = nullptr;
     uint32_t table_capacity = 0;
     std::vector<Dead> dead;
+    std::unordered_map<uint32_t, TexCopy> textures;   // (this frame's: a texture's bindless slot by its id; node-based, so the copies' addresses stay)
+    VkBuffer resids = VK_NULL_HANDLE;                 // (the residuals' table: recipe::kTableEntries of rt_hitrec::Resid)
+    VmaAllocation resids_memory = nullptr;
+    bool resids_tried = false;
     bool prepared_asked = false;
     // the debug picture
     bool tried = false, ready = false, told_refused = false;
@@ -131,7 +147,21 @@ void free_dead(State& S) {
     }
 }
 
+/// The bindless slot of the game texture a handle names, borrowed once a frame (kNoSlot: it cannot be)
+uint32_t slot_of(State& S, uint32_t handle) {
+    const uint32_t id = handle & 0xFFFFF;
+    if (!id || !bindless::ready()) return rt_hitrec::kNoSlot;
+    const auto [it, fresh] = S.textures.try_emplace(id);
+    TexCopy& t = it->second;
+    if (fresh) {
+        t.ok = texture_of(static_cast<int>(id), &t.tex, &t.view, &t.has_view);
+        if (t.ok) t.slot = bindless::slot_for(&t.tex, &t.view, t.has_view, S.frame);
+    }
+    return t.slot;
+}
+
 void set_record(State& S, uint32_t instance, const rt_hitrec::Rec& r) {
+    recipe::note_record(rt_hitrec::rstate_of(r), rt_hitrec::rwhy_of(r));
     if (S.records.size() <= instance) S.records.resize(static_cast<size_t>(instance) + 1, rt_hitrec::no_texture(rt_hitrec::kWhyNoRecord, 0));
     S.records[instance] = r;
     S.st_records[std::min(rt_hitrec::kind_of(r), 2u)]++;
@@ -147,8 +177,8 @@ bool wanted() {
 }
 
 int mode_of(const char* view) {
-    static const char* const views[] = {"hitc", "hitu", "hitp", "hitc0", "hitv", "hitb"};   // (debug_mode numbers 12 to 17)
-    for (int i = 0; wanted() && i < 6; i++)
+    static const char* const views[] = {"hitc", "hitu", "hitp", "hitc0", "hitv", "hitb", "hita"};   // (debug_mode numbers 12 to 18)
+    for (int i = 0; wanted() && i < 7; i++)
         if (!strcmp(view, views[i])) return 12 + i;
     return 0;
 }
@@ -160,6 +190,19 @@ static Uv vcol_of(const NvnState& s) {
     const nvn_va_st a = *reinterpret_cast<const nvn_va_st*>(&s.vattr[12]);
     const uint32_t stream = a.stream & 15;
     if (a.fmt != NVN_FORMAT_RGBA8 || !s.vbuf[stream].address || !s.vstream[stream].stride || s.vstream[stream].divisor || s.vbuf[stream].size < static_cast<uint64_t>(a.offset) + 4)
+        return u;
+    u.buffer = s.vbuf[stream].address, u.size = s.vbuf[stream].size, u.stride = s.vstream[stream].stride, u.offset = a.offset, u.format = a.fmt;
+    return u;
+}
+
+/// A draw's stream of any vertex attribute whose format a recipe's residual reads (a coordinate's or an RGBA8 colour), format 0 when it has none
+static Uv stream_of(const NvnState& s, uint32_t loc) {
+    Uv u;
+    if (s.nvattr <= static_cast<int>(loc) || loc >= 32) return u;
+    const nvn_va_st a = *reinterpret_cast<const nvn_va_st*>(&s.vattr[loc]);
+    const uint32_t stream = a.stream & 15;
+    if (!rt_hitrec::stream_format_ok(a.fmt) || !s.vbuf[stream].address || !s.vstream[stream].stride || s.vstream[stream].divisor ||
+        s.vbuf[stream].size < static_cast<uint64_t>(a.offset) + rt_hitrec::uv_bytes(a.fmt))
         return u;
     u.buffer = s.vbuf[stream].address, u.size = s.vbuf[stream].size, u.stride = s.vstream[stream].stride, u.offset = a.offset, u.format = a.fmt;
     return u;
@@ -181,7 +224,8 @@ void begin(uint64_t frame) {
     State& S = st();
     std::lock_guard lk(S.mu);
     S.frame = frame;
-    S.records.clear(), S.addresses.clear();
+    S.records.clear(), S.addresses.clear(), S.textures.clear();
+    recipe::begin(frame);
     for (auto it = S.lit.begin(); it != S.lit.end();)   // (a geometry no lit draw has been seen of for 600 frames is let go)
         it = frame - it->second.frame > 600 ? S.lit.erase(it) : std::next(it);
     free_dead(S);
@@ -207,6 +251,8 @@ void lit_draw(uint64_t geo, const NvnState& s, const Program& p) {
                 l.m_ok = rt_hitrec::matrix_usable(l.m);
             }
         }
+        l.use = recipe::use_of(s, p, S.frame);   // (the program's recipe, folded with this draw's words)
+        for (uint32_t k = 0; k < l.use.nstreams; k++) l.streams[k] = stream_of(s, l.use.stream_loc[k]);
         S.lit[geo] = l;
     }
     if (S.told.size() >= 400 || !S.told.insert(p.key).second) return;
@@ -257,6 +303,18 @@ void place(uint32_t instance, const Draw& d) {
             in.vcol_address = guest_address(S, l->vcol.buffer, l->vcol.size);
         }
     }
+    if (in.has_uv && l) {   // (the recipe: its textures' slots, its attributes' streams in the buffer the coordinate's is, as this recording binds them, and the discard's compare)
+        const recipe::Use& u = l->use;
+        rt_hitrec::Inputs::Recipe& k = in.recipe;
+        k.state = u.state, k.why = u.why, k.resid = u.resid, k.guess = u.guess, k.nsamples = u.nsamples, k.nstreams = u.nstreams;
+        if (u.resid != rt_hitrec::kNoResid && !recipe::current(u)) k.state = rt_hitrec::kRFallback, k.why = rt_recipe::kPlStale, k.resid = rt_hitrec::kNoResid;
+        for (uint32_t i = 0; i < u.nsamples; i++) k.slot[i] = slot_of(S, u.handle[i]);
+        for (uint32_t i = 0; i < u.nstreams; i++) {
+            const Uv& st = l->streams[i];
+            if (st.format && st.buffer == d.uv.buffer) k.stream[i] = {guest_address(S, st.buffer, st.size), st.size, st.stride, st.offset, st.format};
+        }
+        if (u.alpha) k.alpha = true, k.alpha_slot = slot_of(S, u.alpha_handle), k.alpha_chan = u.alpha_chan, k.alpha_cmp = u.alpha_cmp, k.alpha_desc = u.alpha_desc, k.alpha_ref = u.alpha_ref;
+    }
     set_record(S, instance, rt_hitrec::make(in));
 }
 
@@ -285,9 +343,22 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
     }
     S.records.resize(instances, rt_hitrec::no_texture(rt_hitrec::kWhyNoRecord, 0));
     full_barrier(cmd, "barrier (rt hit: before the instances' records)");   // (the rays of the frames before have read them)
-    for (uint32_t at = 0; at < instances; at += kRecordsMin) {   // (65536 bytes an update at most)
-        const uint32_t n = std::min<uint32_t>(kRecordsMin, instances - at);
+    for (uint32_t at = 0; at < instances; at += kRecordsPerUpdate) {   // (65536 bytes an update at most)
+        const uint32_t n = std::min<uint32_t>(kRecordsPerUpdate, instances - at);
         vkCmdUpdateBuffer(cmd, S.table, static_cast<uint64_t>(at) * sizeof(rt_hitrec::Rec), static_cast<uint64_t>(n) * sizeof(rt_hitrec::Rec), &S.records[at]);
+    }
+    if (!S.resids_tried) {   // (the residuals' table: made once, at its full size, so that its binding never changes)
+        S.resids_tried = true;
+        if (!create_device_buffer(static_cast<uint64_t>(recipe::kTableEntries) * sizeof(rt_hitrec::Resid), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, S.resids,
+                                  S.resids_memory))
+            S.resids = VK_NULL_HANDLE, logf("vk: rt hit: the residuals' table was not made: the recipes are not drawn");
+    }
+    if (S.resids) {   // (the entries made or changed since: after the barrier above, as the records are)
+        const recipe::Dirty d = recipe::take_dirty();
+        for (uint32_t at = d.first; at < d.last; at += kResidsPerUpdate) {
+            const uint32_t n = std::min<uint32_t>(kResidsPerUpdate, d.last - at);
+            vkCmdUpdateBuffer(cmd, S.resids, static_cast<uint64_t>(at) * sizeof(rt_hitrec::Resid), static_cast<uint64_t>(n) * sizeof(rt_hitrec::Resid), d.table + at);
+        }
     }
     if (++S.st_frames % 600 == 0) {
         const bindless::Stats b = bindless::stats();
@@ -305,6 +376,7 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
              static_cast<unsigned long long>(b.full));
         logf("vk: rt hit: %llu instances had a vertex colour stream in another buffer than their coordinate's, left out", static_cast<unsigned long long>(S.st_vcol_other));
         S.st_vcol_other = 0;
+        recipe::log_stats();
         std::memset(S.st_records, 0, sizeof S.st_records), std::memset(S.st_why, 0, sizeof S.st_why), std::memset(S.st_class, 0, sizeof S.st_class);
     }
 }
@@ -320,16 +392,18 @@ bool make_debug(State& S) {
         return false;
     }
     const bool alpha = scene_alpha();
-    VkDescriptorSetLayoutBinding b[7] = {{0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+    // (0 to 4: the picture's; 7: the residuals' table, always; 5 and 6 only with scene_alpha(): rt::hit's table and bits. The layout lists them in this order)
+    VkDescriptorSetLayoutBinding b[8] = {{0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
                                          {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
                                          {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
                                          {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
                                          {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-                                         {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},   // (5 and 6: rt::hit's table and bits,
-                                         {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};  // with scene_alpha() only)
+                                         {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                                         {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                                         {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-    li.bindingCount = alpha ? 7 : 5, li.pBindings = b;
+    li.bindingCount = alpha ? 8 : 6, li.pBindings = b;
     if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &S.set) != VK_SUCCESS) return false;
     const VkDescriptorSetLayout sets[2] = {S.set, bindless::layout()};
     const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 128};
@@ -362,7 +436,7 @@ bool make_debug(State& S) {
         flush_mapped(S.counters_memory, kCounters * 4);
     }
     S.ready = S.pipeline && S.counters_map;
-    logf("vk: rt hit: the textured hit picture (RX_VK_RT_DEBUG=hitc | hitu | hitp | hitc0 | hitv | hitb, texture level 0, %u slots, %s) %s", slots, alpha ? "cut-outs tested in the loop" : "whole triangles",
+    logf("vk: rt hit: the textured hit picture (RX_VK_RT_DEBUG=hitc | hitu | hitp | hitc0 | hitv | hitb | hita, texture level 0, %u slots, %s) %s", slots, alpha ? "cut-outs tested in the loop" : "whole triangles",
          S.ready ? "ready" : "not made");
     return S.ready;
 }
@@ -396,22 +470,27 @@ void debug(VkCommandBuffer cmd, VkAccelerationStructureKHR tlas, VkSampler point
            uint32_t height) {
     State& S = st();
     std::lock_guard lk(S.mu);
-    if (!make_debug(S) || !bindless::usable() || !S.table || !tlas || !point || !depth || !color) return;
+    if (!make_debug(S) || !bindless::usable() || !S.table || !S.resids || !tlas || !point || !depth || !color) return;
     const bool alpha = scene_alpha();
     const VkDescriptorImageInfo di{point, depth, VK_IMAGE_LAYOUT_GENERAL}, ci{VK_NULL_HANDLE, color, VK_IMAGE_LAYOUT_GENERAL};
-    const VkDescriptorBufferInfo bi[4] = {{S.counters, 0, kCounters * 4}, {S.table, 0, VK_WHOLE_SIZE}, {hit::table(), 0, VK_WHOLE_SIZE}, {hit::bits(), 0, VK_WHOLE_SIZE}};
+    const VkDescriptorBufferInfo bi[5] = {{S.counters, 0, kCounters * 4}, {S.table, 0, VK_WHOLE_SIZE}, {hit::table(), 0, VK_WHOLE_SIZE}, {hit::bits(), 0, VK_WHOLE_SIZE},
+                                          {S.resids, 0, VK_WHOLE_SIZE}};
     VkWriteDescriptorSetAccelerationStructureKHR wa{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
     wa.accelerationStructureCount = 1, wa.pAccelerationStructures = &tlas;
-    VkWriteDescriptorSet w[7]{};
-    for (uint32_t i = 0; i < 7; i++) w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, w[i].dstBinding = i, w[i].descriptorCount = 1;
+    // (the writes in the layout's order: bindings 0 to 4, 7, then 5 and 6 with scene_alpha())
+    const uint32_t order[8] = {0, 1, 2, 3, 4, 7, 5, 6};
+    const uint32_t count = alpha ? 8 : 6;
+    VkWriteDescriptorSet w[8]{};
+    for (uint32_t i = 0; i < count; i++) w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, w[i].dstBinding = order[i], w[i].descriptorCount = 1;
     w[0].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, w[0].pNext = &wa;
     w[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w[1].pImageInfo = &di;
     w[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, w[2].pImageInfo = &ci;
-    for (uint32_t i = 3; i < 7; i++) w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[i].pBufferInfo = &bi[i - 3];
+    const uint32_t buffer_of[8] = {0, 0, 0, 0, 1, 4, 2, 3};   // (the writes' buffers: counters, records, the residuals' table, rt::hit's table and bits)
+    for (uint32_t i = 3; i < count; i++) w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[i].pBufferInfo = &bi[buffer_of[i]];
     VkDescriptorSet set = bindless::set();
     full_barrier(cmd, "barrier (rt hit: before the textured hit picture)");   // (the scene's colour and depth, the records, drawn before)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.pipeline);
-    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.layout, 0, alpha ? 7 : 5, w);
+    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.layout, 0, count, w);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.layout, 1, 1, &set, 0, nullptr);
     descriptors_disturbed();   // (the next dispatch pushes and binds all of its own again)
     vkCmdPushConstants(cmd, S.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 128, pc);

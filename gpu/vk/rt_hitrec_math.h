@@ -18,6 +18,8 @@
 #include <cstring>
 #include <limits>
 
+#include "rt_recipe_shim.h"
+
 namespace rt_hitrec {
 
 // ---- the game's texture coordinate formats (NVN's ids; shaders/rt_hit_debug.comp decodes the same five) --------------------------------------
@@ -25,8 +27,11 @@ constexpr uint32_t kRG8 = 0x0d, kRG16F = 0x11, kRG16 = 0x12, kRG16SN = 0x13, kRG
 
 /// A format a coordinate is read in
 inline bool uv_format_ok(uint32_t f) { return f == kRG8 || f == kRG16F || f == kRG16 || f == kRG16SN || f == kRG32F; }
+constexpr uint32_t kRGBA8 = 0x25;   // (NVN_FORMAT_RGBA8: a vertex colour, unorm)
+/// A format a residual's vertex attribute is read in: a coordinate's, or an RGBA8 colour
+inline bool stream_format_ok(uint32_t f) { return uv_format_ok(f) || f == kRGBA8; }
 /// The bytes a coordinate takes in a vertex (0: not a format of ours)
-inline uint32_t uv_bytes(uint32_t f) { return f == kRG8 ? 2u : f == kRG32F ? 8u : uv_format_ok(f) ? 4u : 0u; }
+inline uint32_t uv_bytes(uint32_t f) { return f == kRG8 ? 2u : f == kRG32F ? 8u : uv_format_ok(f) || f == kRGBA8 ? 4u : 0u; }
 
 inline float half_to_float(uint32_t h) {
     const uint32_t e = (h >> 10) & 31u, m = h & 1023u;
@@ -98,7 +103,9 @@ enum Why : uint32_t {
 constexpr uint32_t kNoSlot = 0xffffu;
 
 /// One instance of the top level. std430: shaders/rt_hit_debug.comp's HitRec. Textured (kind 1): the coordinate of vertex v of the hit triangle is the
-/// format at vertex_address + (base_vertex + index) * stride, the indices at index_address, 16 or 32 bits; then u' = m0 u + m2 v + m4, v' = m1 u + m3 v + m5
+/// format at vertex_address + (base_vertex + index) * stride, the indices at index_address, 16 or 32 bits; then u' = m0 u + m2 v + m4, v' = m1 u + m3 v + m5.
+/// From `resid` on, the draw's recipe (docs/ray-tracing.md, "The recipe at a hit"): the residual of its base colour (an entry of the table of residuals, Resid)
+/// and what it reads that is the draw's own: up to four vertex attribute streams and the bindless slots of up to four textures
 struct Rec {
     uint32_t index[2];    // (the draw's first index, a device address, low word first; 0: none)
     uint32_t vertex[2];   // (the stream's first byte of the coordinate at vertex 0 of the stream: its address + the coordinate's place; 0: none)
@@ -115,8 +122,45 @@ struct Rec {
     uint32_t vcol[2];     // (attribute 12 of the stream's vertex 0, an RGBA8 colour: its address; read when kXVcol is set)
     uint32_t vcol_stride; // (bytes from a vertex's colour to the next's)
     uint32_t vcol_vertices;   // (vertices whose colour may be read: v < vcol_vertices, v counted as for the coordinate, base_vertex added)
+    uint32_t resid;       // 96: the entry of the table of residuals (kNoResid: none; the recipe's state, rflags, says why)
+    uint32_t rflags;      // 100: bits 0..3 the state (kRNone .. kRRefused), bit 4 the channel order is the analyser's guess, bit 5 the discard's compare is recorded, bits 8..15 why
+    uint32_t sfmt;        // 104: the formats of streams 0..3, 8 bits each
+    uint32_t spare2;      // 108
+    uint32_t s_addr[4][2];   // 112: stream k's first byte at vertex 0 (its address + the attribute's offset), low word first
+    uint32_t s_stride[4];    // 144
+    uint32_t s_count[4];     // 160: vertices of stream k that may be read (as `vertices` is for the coordinate)
+    uint32_t rslot[4];       // 176: the bindless slots of the residual's textures 0..3
+    uint32_t alpha_slot;     // 192: the slot of the texture the recipe's discard compares (kNoSlot: none, or the table cannot borrow it)
+    uint32_t alpha_info;     // 196: bits 0..1 the channel, bits 4..9 the comparison (shaders/rt_recipe_eval.glsl's RR_LT .. RR_NE; the fragment is discarded when channel <cmp> ref), bit 16: ref is known
+    float alpha_ref;         // 200
+    uint32_t alpha_desc;     // 204: the descriptor, constant block << 16 | offset
 };
-static_assert(sizeof(Rec) == 96 && alignof(Rec) == 4, "shaders/rt_hit_debug.comp's HitRec (std430: four uvec2, eleven uints, six floats)");
+static_assert(sizeof(Rec) == 208 && alignof(Rec) == 4, "shaders/rt_hit_debug.comp's HitRec (std430: eight uvec2, thirty-seven uints, six floats and one more: see the test's offsets)");
+
+/// A residual as the table of residuals keeps it (std430: shaders/rt_hit_debug.comp's Resid): what a program's recipe and a draw's words make, shared by every
+/// instance whose draw made the same (rt_recipe_fold.h's pack)
+struct Resid {
+    uint32_t op[48];      // 0: 24 ops of two words: shaders/rt_recipe_eval.glsl
+    uint32_t meta;        // 192: the number of ops, and bits 8..31 the registers of the three channels
+    uint32_t smeta;       // 196: bits 0..7 the stream of sample k (2 bits each), bits 8..11 the number of streams, bits 12..14 the number of samples
+    float m[24];          // 200: the coordinate matrices of samples 0..3, six floats each (u' = m0 u + m2 v + m4, v' = m1 u + m3 v + m5)
+    uint32_t spare[2];    // 296
+};
+static_assert(sizeof(Resid) == 304 && alignof(Resid) == 4, "shaders/rt_hit_debug.comp's Resid");
+constexpr uint32_t kNoResid = 0xffffffffu;
+
+// rflags: the recipe's state at an instance (docs/ray-tracing.md, "The recipe at a hit")
+constexpr uint32_t kRNone = 0;       // (no recipe was asked for: no lit draw of the geometry was seen, or the recipe's switch is off)
+constexpr uint32_t kRExact = 1;      // (a residual that is the base colour's tree with the draw's words, as the leaves are)
+constexpr uint32_t kRApprox = 2;     // (the same with a per-pixel subtree replaced by its neutral value)
+constexpr uint32_t kRFallback = 3;   // (the program is understood and this draw's residual is not made or not usable: today's picture, and why)
+constexpr uint32_t kRRefused = 4;    // (the analyser refused the program: today's picture, and why)
+constexpr uint32_t kRGuess = 16, kRAlpha = 32;
+constexpr uint32_t kPlStream = 52, kPlSlot = 53;   // (rt_recipe_fold.h's Why: the same numbers, checked there)
+inline uint32_t rflags_of(uint32_t state, uint32_t why, bool guess, bool alpha) { return (state & 15u) | (guess ? kRGuess : 0u) | (alpha ? kRAlpha : 0u) | ((why & 255u) << 8); }
+inline uint32_t rstate_of(const Rec& r) { return r.rflags & 15u; }
+inline uint32_t rwhy_of(const Rec& r) { return (r.rflags >> 8) & 255u; }
+inline bool has_residual(const Rec& r) { return (rstate_of(r) == kRExact || rstate_of(r) == kRApprox) && r.resid != kNoResid; }
 
 // xflags: the base colour's parts beyond the colour texture that the record carries (docs/ray-tracing.md, Textured hits)
 constexpr uint32_t kXVcol = 1;     // (the lit draw's fragment stage loads attribute 12's x, y and z, which is an RGBA8 colour in the draw's vertices: vcol is the stream)
@@ -176,16 +220,64 @@ struct Inputs {
     bool has_vcol = false;        // (the draw has the colour stream below, and its fragment stage loads three components of it)
     uint64_t vcol_address = 0, vcol_bytes = 0;   // (attribute 12's stream: its first byte, as this recording binds it, and the bound size; 0: in no buffer)
     uint32_t vcol_stride = 0, vcol_offset = 0;
+    // the recipe (rt_recipe_fold.h's Folded, and what the scene knows of the draw's streams and textures)
+    struct Stream {
+        uint64_t address = 0, bytes = 0;   // (the attribute's stream: its first byte as this recording binds it, and the bound size; 0: in no buffer)
+        uint32_t stride = 0, offset = 0, format = 0;
+    };
+    struct Recipe {
+        uint32_t state = kRNone, why = 0, resid = kNoResid;
+        bool guess = false, alpha = false;
+        uint32_t nstreams = 0, nsamples = 0;
+        Stream stream[4];
+        uint32_t slot[4] = {kNoSlot, kNoSlot, kNoSlot, kNoSlot};
+        uint32_t alpha_slot = kNoSlot, alpha_chan = 0, alpha_cmp = 0, alpha_desc = 0;
+        float alpha_ref = std::numeric_limits<float>::quiet_NaN();
+    } recipe;
 };
 inline Rec no_texture(uint32_t why, uint32_t cls) {
     Rec r{};
     r.flags = flags_of(0, false, 0, why, cls);
     r.slot = kNoSlot;
+    r.resid = kNoResid;
+    for (uint32_t& s : r.rslot) s = kNoSlot;
+    r.alpha_slot = kNoSlot;
     return r;
 }
 /// A draw's record: textured when everything is there; the coordinate alone (kind 2) when the colour texture is missing; else kind 0, with the first
 /// reason that applies
 inline Rec make_base(const Inputs& in);
+/// The recipe's part of a record whose geometry is there: the residual when every stream it reads and every texture it samples can be read (else the state
+/// falls back, saying which), and the discard's compare either way
+inline void apply_recipe(Rec& r, const Inputs::Recipe& k) {
+    if (k.state == kRNone) return;
+    uint32_t state = k.state, why = k.why;
+    if (state == kRExact || state == kRApprox) {
+        Rec t = r;
+        t.resid = k.resid;
+        for (uint32_t s = 0; s < k.nstreams && state != kRFallback; s++) {
+            const Inputs::Stream& st = k.stream[s];
+            const uint32_t n = stream_format_ok(st.format) && st.address ? safe_vertices(st.address, st.bytes, st.stride, st.offset, uv_bytes(st.format)) : 0u;
+            if (!n || (st.address & 3)) {
+                state = kRFallback, why = kPlStream;
+                break;
+            }
+            const uint64_t va = st.address + st.offset;
+            t.s_addr[s][0] = static_cast<uint32_t>(va), t.s_addr[s][1] = static_cast<uint32_t>(va >> 32), t.s_stride[s] = st.stride, t.s_count[s] = n;
+            t.sfmt |= (st.format & 255u) << (8 * s);
+        }
+        for (uint32_t s = 0; s < k.nsamples && state != kRFallback; s++) {
+            if (k.slot[s] == kNoSlot) state = kRFallback, why = kPlSlot;
+            t.rslot[s] = k.slot[s];
+        }
+        if (state != kRFallback) r = t;
+    }
+    r.rflags = rflags_of(state, state == kRExact || state == kRApprox ? 0u : why, k.guess, k.alpha);
+    if (k.alpha) {
+        r.alpha_slot = k.alpha_slot, r.alpha_desc = k.alpha_desc, r.alpha_ref = k.alpha_ref;
+        r.alpha_info = (k.alpha_chan & 3u) | (k.alpha_cmp & 63u) << 4 | (k.alpha_ref == k.alpha_ref ? 1u << 16 : 0u);
+    }
+}
 inline Rec make(const Inputs& in) {
     Rec r = make_base(in);
     if (kind_of(r) != kKindNone) {
@@ -195,6 +287,7 @@ inline Rec make(const Inputs& in) {
             if (n) r.vcol[0] = static_cast<uint32_t>(va), r.vcol[1] = static_cast<uint32_t>(va >> 32), r.vcol_stride = in.vcol_stride, r.vcol_vertices = n, r.xflags |= kXVcol;
         }
         if (in.matrix_from_lit) r.xflags |= kXMatrix;
+        apply_recipe(r, in.recipe);
     }
     r.program[0] = static_cast<uint32_t>(in.program), r.program[1] = static_cast<uint32_t>(in.program >> 32);
     return r;
@@ -207,7 +300,7 @@ inline Rec make_base(const Inputs& in) {
     const uint32_t prims = safe_prims(in.index_address, in.index_unit, in.count);
     const uint32_t vertices = safe_vertices(in.vertex_address, in.vertex_bytes, in.stride, in.offset, uv_bytes(in.format));
     if (!prims || !vertices) return no_texture(kWhyAddress, in.cls);
-    Rec r{};
+    Rec r = no_texture(0, in.cls);
     const uint64_t ia = in.index_address, va = in.vertex_address + in.offset;
     r.index[0] = static_cast<uint32_t>(ia), r.index[1] = static_cast<uint32_t>(ia >> 32);
     r.vertex[0] = static_cast<uint32_t>(va), r.vertex[1] = static_cast<uint32_t>(va >> 32);
@@ -261,6 +354,64 @@ inline bool hit_uv(const Rec& r, uint32_t prim, float b1, float b2, Read&& read,
     out->u = r.m[0] * u + r.m[2] * v + r.m[4];
     out->v = r.m[1] * u + r.m[3] * v + r.m[5];
     return std::isfinite(out->u) && std::isfinite(out->v);
+}
+
+/// A vertex attribute's four components from the words at its address (the shader's decode: the coordinate formats' two components, or an RGBA8 colour's four)
+inline void decode_stream(uint32_t format, uint32_t lo, uint32_t hi, float v[4]) {
+    v[0] = v[1] = v[2] = v[3] = 0.0f;
+    if (format == kRGBA8) {
+        for (uint32_t k = 0; k < 4; k++) v[k] = static_cast<float>((lo >> (8 * k)) & 0xffu) / 255.0f;
+        return;
+    }
+    const Uv uv = decode_uv(format, lo, hi);
+    v[0] = uv.u, v[1] = uv.v;
+}
+
+/// A hit's base colour by the record's residual, in a memory of words, as the shader does it (rt_hit_debug.comp's hit_recipe): the indices, the corners'
+/// streams the residual reads, the barycentrics b1, b2 of the corners 1 and 2, each sample's coordinate through its matrix, `texel(slot, u, v, channel)`,
+/// and the ops (shaders/rt_recipe_eval.glsl, the same text). False: a read out of range, or not finite
+template <class Read, class Texel>
+inline bool hit_recipe(const Rec& r, const Resid& res, uint32_t prim, float b1, float b2, Read&& read, Texel&& texel, float out[3]) {
+    if (!has_residual(r) || prim >= r.prims) return false;
+    const uint32_t unit = wide_of(r) ? 4u : 2u, nstreams = (res.smeta >> 8) & 15u, nsamples = (res.smeta >> 12) & 7u;
+    if (nstreams > 4 || nsamples > 4) return false;
+    const uint64_t ia = r.index[0] | static_cast<uint64_t>(r.index[1]) << 32;
+    const auto at = [&](uint64_t a, uint32_t n) {
+        const uint32_t lo = read(a & ~3ull), s = static_cast<uint32_t>(a & 3u) * 8u;
+        return s && s / 8u + n > 4u ? (lo >> s) | (read((a & ~3ull) + 4) << (32u - s)) : lo >> s;
+    };
+    float corner[4][3][4] = {};
+    for (uint32_t k = 0; k < 3; k++) {
+        uint32_t index = at(ia + (static_cast<uint64_t>(prim) * 3 + k) * unit, unit);
+        if (!wide_of(r)) index &= 0xffffu;
+        const uint64_t v = static_cast<uint64_t>(r.base_vertex) + index;
+        for (uint32_t s = 0; s < nstreams; s++) {
+            if (v >= r.s_count[s]) return false;
+            const uint32_t format = (r.sfmt >> (8 * s)) & 255u;
+            const uint64_t a = (r.s_addr[s][0] | static_cast<uint64_t>(r.s_addr[s][1]) << 32) + v * r.s_stride[s];
+            const uint32_t lo = at(a, format == kRG8 ? 2u : 4u), hi = format == kRG32F ? at(a + 4, 4u) : 0u;
+            decode_stream(format, lo, hi, corner[s][k]);
+        }
+    }
+    const float w0 = 1.0f - b1 - b2;
+    float sv[4][4] = {};
+    for (uint32_t s = 0; s < nstreams; s++)
+        for (uint32_t c = 0; c < 4; c++) sv[s][c] = w0 * corner[s][0][c] + b1 * corner[s][1][c] + b2 * corner[s][2][c];
+    float smp[16] = {}, vtx[16] = {};
+    for (uint32_t s = 0; s < nstreams; s++)
+        for (uint32_t c = 0; c < 4; c++) vtx[s * 4 + c] = sv[s][c];
+    for (uint32_t s = 0; s < nsamples; s++) {
+        const uint32_t stream = (res.smeta >> (2 * s)) & 3u;
+        const float* m = res.m + 6 * s;
+        const float u = m[0] * sv[stream][0] + m[2] * sv[stream][1] + m[4], v = m[1] * sv[stream][0] + m[3] * sv[stream][1] + m[5];
+        if (!std::isfinite(u) || !std::isfinite(v) || r.rslot[s] == kNoSlot) return false;
+        for (uint32_t c = 0; c < 4; c++) smp[s * 4 + c] = texel(r.rslot[s], u, v, c);
+    }
+    rt_recipe::gl::uvec2 ops[24];
+    for (uint32_t k = 0; k < 24; k++) ops[k].x = res.op[2 * k], ops[k].y = res.op[2 * k + 1];
+    const rt_recipe::gl::vec3 c = rt_recipe::gl::rr_run(ops, res.meta & 255u, res.meta >> 8, smp, vtx);
+    out[0] = c.x, out[1] = c.y, out[2] = c.z;
+    return true;
 }
 
 }   // namespace rt_hitrec

@@ -101,7 +101,7 @@ def main():
     shader = (VK / "shaders" / "rt_hit_debug.comp").read_text(encoding="utf-8")
     struct_body = re.search(r"struct HitRec \{(.*?)\};", shader, re.S).group(1)
     glsl, glsl_size = std430_offsets(struct_body)
-    need(int(re.search(r"size Rec (\d+)", out).group(1)) == glsl_size == 96 and glsl_size % 16 == 0, "the record is not 96 bytes (a multiple of 16) in both")
+    need(int(re.search(r"size Rec (\d+)", out).group(1)) == glsl_size == 208 and glsl_size % 16 == 0, "the record is not 208 bytes (a multiple of 16) in both")
     for name in ("index", "vertex", "stride", "vertices", "prims", "base_vertex", "flags", "slot", "program", "xflags", "vcol", "vcol_stride", "vcol_vertices"):
         need(int(re.search(r"offset %s (\d+)" % name, out).group(1)) == glsl[name], "the record's %s is at another offset in the shader (C++ %s, GLSL %s)" %
              (name, re.search(r"offset %s (\d+)" % name, out).group(1), glsl[name]))
@@ -127,7 +127,8 @@ def main():
                  "layout(constant_id = 0) const uint kSlots"):
         need(text in shader, "rt_hit_debug.comp: " + text)
     need(len(re.findall(r"Words\(", shader)) == 2, "rt_hit_debug.comp reads memory by an address somewhere other than value_at")
-    need(len(re.findall(r"value_at\(", shader)) == 5, "rt_hit_debug.comp: the reads by value_at are the index, the coordinate, its second half and the vertex colour")
+    need(len(re.findall(r"value_at\(", shader)) == 8, "rt_hit_debug.comp: the reads by value_at are the index, the coordinate, its second half and the vertex colour, and the recipe's: "
+         "the indices, a stream's value and its second half")
     need("v >= uint64_t(r.vcol_vertices)" in shader and "(r.xflags & kXVcol) != 0u" in shader, "the shader bounds the vertex colour by the record's count and reads it only when the record says so")
     xf = list(map(int, re.search(r"xflags (\d+) (\d+)", out).groups()))
     need(xf == [1, 2] and "const uint kXVcol = 1u;" in shader, "the record's extra flags")
@@ -140,11 +141,11 @@ def main():
     need("textureLod(sampler2DArray(rt_tex[nonuniformEXT(slot)], rt_smp), vec3(pc.mode == 14 ? raw : uv, 0.0), 0.0)" in shader, "the shader samples level 0 of layer 0, non-uniformly indexed")
     hrec = (VK / "vk_rt_hitrec.cpp").read_text(encoding="utf-8")
     bind = (VK / "vk_rt_bindless.cpp").read_text(encoding="utf-8")
-    for i, ty in enumerate(("ACCELERATION_STRUCTURE_KHR", "COMBINED_IMAGE_SAMPLER", "STORAGE_IMAGE", "STORAGE_BUFFER", "STORAGE_BUFFER", "STORAGE_BUFFER", "STORAGE_BUFFER")):
+    for i, ty in enumerate(("ACCELERATION_STRUCTURE_KHR", "COMBINED_IMAGE_SAMPLER", "STORAGE_IMAGE", "STORAGE_BUFFER", "STORAGE_BUFFER", "STORAGE_BUFFER", "STORAGE_BUFFER", "STORAGE_BUFFER")):
         need(re.search(r"\{%d, VK_DESCRIPTOR_TYPE_%s, 1, VK_SHADER_STAGE_COMPUTE_BIT" % (i, ty), hrec), "vk_rt_hitrec.cpp: binding %d is not %s" % (i, ty))
     need("{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, n, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}" in bind and "{1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, &s.sampler}" in bind,
          "vk_rt_bindless.cpp: the table's bindings")
-    need("li.bindingCount = alpha ? 7 : 5" in hrec and "uint32_t constants[2 + kProbesMax] = {bindless::capacity()," in hrec and "entries[i] = {i, i * 4, 4};" in hrec and "bindless::capacity()" in hrec,
+    need("li.bindingCount = alpha ? 8 : 6" in hrec and "uint32_t constants[2 + kProbesMax] = {bindless::capacity()," in hrec and "entries[i] = {i, i * 4, 4};" in hrec and "bindless::capacity()" in hrec,
          "the push set's binding count and the specialisation constant (the shader's kSlots is the layout's count)")
     need("PARTIALLY_BOUND_BIT" in bind and "UPDATE_AFTER_BIND_BIT" in bind and "UPDATE_UNUSED_WHILE_PENDING_BIT" in bind and "UPDATE_AFTER_BIND_POOL_BIT" in bind, "the table's flags")
     for feature in ("descriptorBindingPartiallyBound", "descriptorBindingSampledImageUpdateAfterBind", "descriptorBindingUpdateUnusedWhilePending", "runtimeDescriptorArray",
@@ -168,7 +169,7 @@ def main():
 
     # 5. nothing without the switch
     need('env_int("RX_VK_RT_HIT", 0, 0, 1)' in hrec, "RX_VK_RT_HIT is not off by default")
-    need("for (int i = 0; wanted() && i < 6; i++)" in hrec and '{"hitc", "hitu", "hitp", "hitc0", "hitv", "hitb"}' in hrec, "the views are not behind the switch")
+    need("for (int i = 0; wanted() && i < 7; i++)" in hrec and '{"hitc", "hitu", "hitp", "hitc0", "hitv", "hitb", "hita"}' in hrec, "the views are not behind the switch")
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
     lines = scene.splitlines()
     calls = [i for i, line in enumerate(lines) if "hrec::" in line]

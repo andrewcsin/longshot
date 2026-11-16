@@ -3,10 +3,8 @@
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_EXT_nonuniform_qualifier : require
+#extension GL_GOOGLE_include_directive : require   // (rt_recipe_eval.glsl, and under ALPHA rt_alpha.glsl)
 // (-DALPHA for a device with no opacity micromaps and RX_VK_RT_ALPHA=1: the cut-outs' bits are tested in the ray's loop, rt_alpha.glsl)
-#ifdef ALPHA
-#extension GL_GOOGLE_include_directive : require
-#endif
 // RX_VK_RT_HIT=1 with RX_VK_RT_DEBUG=hitc | hitu | hitp | hitc0 | hitv | hitb (vk_rt_hitrec.cpp): a copy of rt_scene_debug.comp's camera and primary ray (the camera as the scene's
 // own debug picture reads it, its depth for the sky), where the hit is shaded by what the hit record says of its texture and no light at all.
 //   mode 11 (hitc): the hit's colour texture at the hit's texture coordinate, mip level 0 (no filtering across levels: a distant wall is
@@ -16,6 +14,10 @@
 //   mode 14 (hitc0): hitc with the coordinate as the vertex stream has it, without the record's matrix
 //   mode 15 (hitv): the vertex colour (attribute 12 as the record has it), dark grey where the record has none
 //   mode 16 (hitb): hitc times the vertex colour: the base colour as far as the record knows it
+//   mode 17 (hita): the state of the instance's recipe as a colour (docs/ray-tracing.md, "The recipe at a hit"): green exact (teal: the channel order is the analyser's guess),
+//                   yellow approximate (amber when guessed), magenta fell back to the old picture, red the analyser refused the program, dark grey no recipe
+//   hitc (mode 11) is the residual of the recipe where the record has one (a draw's base colour: its textures at their own coordinates, the vertex attributes, the
+//   draw's words folded in), else the old picture, the one colour texture at the record's coordinate
 //   A hit with no texture is a flat marker colour by the reason (markers below); a ray that misses where the game drew is dark blue, in the sky black
 // What a hit's shader follows. The record of the instance (rt_hitrec_math.h's Rec, by the instance's number in the top level) names the indices and
 // the coordinates' stream by device address; every read is bounded by the record's counts (primitives, vertices), which the scene made so that no word
@@ -38,7 +40,7 @@ layout(binding = 2, r11f_g11f_b10f) uniform writeonly image2D color;
 // 12 textured hits of static models, 13 of characters, 14 hits with a vertex colour, 15 hits whose coordinate has a matrix; then eight words a probe from 16: the instance + 1 (0: no hit), the triangle, the program's key (low, high),
 // the record's flags, its slot, two more
 layout(binding = 3, std430) buffer Counters { uint n[80]; } counters;
-struct HitRec {   // (rt_hitrec_math.h's Rec: 64 bytes)
+struct HitRec {   // (rt_hitrec_math.h's Rec: 208 bytes)
     uvec2 index;          // 0: the draw's first index, a device address
     uvec2 vertex;         // 8: the coordinate of the stream's vertex 0, a device address
     uint stride;          // 16
@@ -54,8 +56,28 @@ struct HitRec {   // (rt_hitrec_math.h's Rec: 64 bytes)
     uvec2 vcol;           // 80: attribute 12 (RGBA8) of the stream's vertex 0, a device address
     uint vcol_stride;     // 88
     uint vcol_vertices;   // 92
+    uint resid;           // 96: the residual's entry in the table of residuals (0xffffffff: none)
+    uint rflags;          // 100: the recipe's state (bits 0..3), 16: the channel order is a guess, 32: the discard's compare is recorded, bits 8..15 why
+    uint sfmt;            // 104: the formats of streams 0..3, 8 bits each
+    uint spare2;          // 108
+    uvec2 s_addr[4];      // 112: stream k's first byte at vertex 0, a device address
+    uint s_stride[4];     // 144
+    uint s_count[4];      // 160: vertices of stream k that may be read
+    uint rslot[4];        // 176: the bindless slots of the residual's textures
+    uint alpha_slot;      // 192: the recipe's discard (recorded, not used by this picture)
+    uint alpha_info;      // 196
+    float alpha_ref;      // 200
+    uint alpha_desc;      // 204
 };
 layout(binding = 4, std430) readonly buffer HitRecs { HitRec rec[]; } hits;
+struct Resid {   // (rt_hitrec_math.h's Resid: 304 bytes)
+    uint op[48];          // 0: 24 ops of two words (rt_recipe_eval.glsl)
+    uint meta;            // 192: the number of ops, and bits 8..31 the registers of the three channels
+    uint smeta;           // 196: bits 0..7 the stream of sample k (2 bits each), 8..11 the number of streams, 12..14 the number of samples
+    float m[24];          // 200: the coordinate matrices of samples 0..3
+    uint spare[2];        // 296
+};
+layout(binding = 7, std430) readonly buffer Resids { Resid res[]; } resids;   // (binding 7 in both builds: 5 and 6 are the ALPHA build's)
 #ifdef ALPHA
 layout(binding = 5, std430) readonly buffer AlphaTable { uvec4 rec[]; } rt_alpha_table;
 layout(binding = 6, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bits;
@@ -66,6 +88,7 @@ layout(binding = 6, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bit
 #endif
 layout(set = 1, binding = 0) uniform texture2DArray rt_tex[];   // (the bindless table: vk_rt_bindless.cpp)
 layout(set = 1, binding = 1) uniform sampler rt_smp;
+#include "rt_recipe_eval.glsl"
 layout(push_constant) uniform P {
     layout(row_major) mat4 inv_vp;   // (clip to world, row major as the game keeps its matrices: world = M * clip)
     vec4 eye;                        // (xyz: the camera's place)
@@ -150,6 +173,79 @@ uint hit_uv(uint instance, uint prim, vec2 bary, out vec2 uv, out vec2 raw, out 
     return kTextured;
 }
 
+const uint kRExact = 1u, kRApprox = 2u, kRFallback = 3u, kRRefused = 4u, kRGuess = 16u;   // (rt_hitrec_math.h's rflags)
+
+/// A vertex attribute's four components from the address of its value at a vertex (rt_hitrec_math.h's decode_stream): a coordinate's two, or an RGBA8 colour's four
+vec4 stream_value(uint64_t address, uint format) {
+    const uint lo = value_at(address, format == 0x0du ? 2u : 4u);
+    if (format == 0x25u) return unpackUnorm4x8(lo);
+    const uint hi = format == 0x16u ? value_at(address + 4ul, 4u) : 0u;
+    return vec4(decode_uv(format, lo, hi), 0.0, 0.0);
+}
+
+/// A hit's base colour by the instance's residual (rt_hitrec_math.h's hit_recipe): the corners' attributes the residual reads, each texture at its coordinate through
+/// its matrix (level 0), the ops of rt_recipe_eval.glsl. False: the instance has no residual, or a read is out of the record's range, or the colour is not finite
+bool hit_recipe(uint instance, uint prim, vec2 bary, out vec3 colour) {
+    colour = vec3(0.0);
+    if (instance >= uint(hits.rec.length())) return false;
+    const HitRec r = hits.rec[instance];
+    const uint state = r.rflags & 15u;
+    if ((state != kRExact && state != kRApprox) || r.resid >= uint(resids.res.length()) || prim >= r.prims) return false;
+    const uint meta = resids.res[r.resid].meta, smeta = resids.res[r.resid].smeta;
+    const uint nstreams = (smeta >> 8u) & 15u, nsamples = (smeta >> 12u) & 7u;
+    if (nstreams > 4u || nsamples > 4u) return false;
+    const bool wide = (r.flags & 16u) != 0u;
+    const uint unit = wide ? 4u : 2u;
+    const uint64_t ia = packUint2x32(r.index);
+    uint64_t v[3];
+    for (uint k = 0u; k < 3u; k++) {
+        uint index = value_at(ia + uint64_t(prim * 3u + k) * uint64_t(unit), unit);
+        if (!wide) index &= 0xffffu;
+        v[k] = uint64_t(r.base_vertex) + uint64_t(index);
+    }
+    const vec3 w = vec3(1.0 - bary.x - bary.y, bary);
+    vec4 sv[4] = vec4[4](vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+    float vtx[16] = float[16](0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    for (uint s = 0u; s < nstreams; s++) {
+        const uint format = (r.sfmt >> (8u * s)) & 255u;
+        const uint64_t base = packUint2x32(r.s_addr[s]);
+        vec4 c[3];
+        for (uint k = 0u; k < 3u; k++) {
+            if (v[k] >= uint64_t(r.s_count[s])) return false;
+            c[k] = stream_value(base + v[k] * uint64_t(r.s_stride[s]), format);
+        }
+        sv[s] = w.x * c[0] + w.y * c[1] + w.z * c[2];
+        for (uint k = 0u; k < 4u; k++) vtx[s * 4u + k] = sv[s][k];
+    }
+    float smp[16] = float[16](0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    for (uint s = 0u; s < nsamples; s++) {
+        const uint slot = r.rslot[s];
+        if (slot >= kSlots) return false;
+        const vec4 a = sv[(smeta >> (2u * s)) & 3u];
+        const uint mi = 6u * s;
+        const vec2 uv = vec2(resids.res[r.resid].m[mi] * a.x + resids.res[r.resid].m[mi + 2u] * a.y + resids.res[r.resid].m[mi + 4u],
+                             resids.res[r.resid].m[mi + 1u] * a.x + resids.res[r.resid].m[mi + 3u] * a.y + resids.res[r.resid].m[mi + 5u]);
+        if (any(isnan(uv)) || any(isinf(uv))) return false;
+        const vec4 t = textureLod(sampler2DArray(rt_tex[nonuniformEXT(slot)], rt_smp), vec3(uv, 0.0), 0.0);
+        for (uint k = 0u; k < 4u; k++) smp[s * 4u + k] = t[k];
+    }
+    uvec2 ops[24];
+    for (uint k = 0u; k < 24u; k++) ops[k] = uvec2(resids.res[r.resid].op[2u * k], resids.res[r.resid].op[2u * k + 1u]);
+    colour = rr_run(ops, meta & 255u, meta >> 8u, smp, vtx);
+    return !(any(isnan(colour)) || any(isinf(colour)));
+}
+
+/// hita: the recipe's state of an instance as a colour
+vec3 recipe_marker(uint rflags) {
+    const uint state = rflags & 15u;
+    const bool guess = (rflags & kRGuess) != 0u;
+    if (state == kRExact) return guess ? vec3(0.0, 0.55, 0.55) : vec3(0.0, 1.0, 0.0);
+    if (state == kRApprox) return guess ? vec3(0.8, 0.45, 0.0) : vec3(1.0, 1.0, 0.0);
+    if (state == kRFallback) return vec3(1.0, 0.0, 1.0);
+    if (state == kRRefused) return vec3(1.0, 0.0, 0.0);
+    return vec3(0.15);
+}
+
 /// The marker colour of a hit without a texture, by why (rt_hitrec_math.h's Why)
 vec3 marker(uint why) {
     switch (why) {
@@ -218,7 +314,9 @@ void main() {
         bool has_uv, has_vcol;
         uvec4 info;
         const uint instance = uint(rayQueryGetIntersectionInstanceIdEXT(q, true)), prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
-        const uint why = hit_uv(instance, prim, rayQueryGetIntersectionBarycentricsEXT(q, true), uv, raw, vcol, has_vcol, slot, cls, has_uv, info);
+        const vec2 bary = rayQueryGetIntersectionBarycentricsEXT(q, true);
+        const uint why = hit_uv(instance, prim, bary, uv, raw, vcol, has_vcol, slot, cls, has_uv, info);
+        const uint rflags = instance < uint(hits.rec.length()) ? hits.rec[instance].rflags : 0u;
         for (uint i = 0u; i < min(kProbes, 8u); i++)
             if (probe_pixel(i) == px) {
                 const uint at = 16u + 8u * i;
@@ -236,7 +334,10 @@ void main() {
         if (pc.mode == 13) c = hash_colour(info.xy);
         else if (pc.mode == 12) c = has_uv ? vec3(fract(uv), 0.0) : marker(why);
         else if (pc.mode == 15) c = has_uv ? (has_vcol ? vcol : vec3(0.2)) : marker(why);
-        else if (why == kTextured) {
+        else if (pc.mode == 17) c = recipe_marker(rflags);
+        else if (pc.mode == 11 && hit_recipe(instance, prim, bary, c)) {
+            // (hitc: the residual's colour, which hit_recipe has written)
+        } else if (why == kTextured) {
             // (11 hitc: the texture at the coordinate with the matrix; 14 hitc0: at the coordinate as the stream has it; 16 hitb: hitc times the vertex colour)
             c = textureLod(sampler2DArray(rt_tex[nonuniformEXT(slot)], rt_smp), vec3(pc.mode == 14 ? raw : uv, 0.0), 0.0).rgb;
             if (pc.mode == 16) c *= vcol;

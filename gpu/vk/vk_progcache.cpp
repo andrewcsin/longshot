@@ -43,6 +43,7 @@
 #include "prepare_workers.h"
 #include "vk_programs.h"
 #include "vk_rt.h"   // (gi_patch_fragment)
+#include "vk_rt_recipe.h"   // (RX_VK_RT_HIT: the lit programs' base colour recipes)
 
 namespace mkwvk {
 
@@ -393,6 +394,7 @@ void program_cache_save(const Program& p, const std::vector<std::vector<uint32_t
     if (spirv.size() == p.stages.size())
         for (size_t k = 0; k < p.stages.size(); k++) p.stages[k].phis = fallback_size::spirv_phis(spirv[k].data(), spirv[k].size());
     if (rt::on()) rt::scene_program_translated(p, spirv);
+    if (rt::recipe::wanted()) rt::recipe::program_translated(p, spirv);   // (RX_VK_RT_HIT: the modules the recipe's analysis reads at the program's first lit draw)
     disk_init();
     if (!disk_on || spirv.size() != p.stages.size()) return;
     std::vector<uint8_t> o;

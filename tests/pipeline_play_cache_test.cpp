@@ -56,11 +56,9 @@ VkPipelineCache pcache = nullptr;
 bool pcache_no_save = false;   // (pcache_init sets this in the renderer)
 std::atomic<size_t> pcache_saved_size{0};
 std::string pcache_dir, pcache_path;
-bool pcache_no_save = false;   // (vk_draw.cpp pcache_init: the file not read, RX_VK_PCACHE_LOAD or pcache_load.h; the no-save case)
 // (vk_draw.cpp's ordinary save, pipeline_cache_save, extracted unmodified after the play caches: the no-save-periodic case. What the
 // builds count towards a save, and the cache's data size last read or written)
 std::atomic<int64_t> pcache_built_since_save{0};
-std::atomic<size_t> pcache_saved_size{0};
 thread_local bool pcache_save_between = false;   // (vk_draw.cpp: a save run between two serial builds, Intel; not here)
 std::atomic<bool> pcache_save_owed{false};
 std::atomic<int> creates{0}, destroys{0}, merges{0}, compiles{0}, failed_moves{0};

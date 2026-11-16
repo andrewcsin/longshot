@@ -84,7 +84,8 @@ def main():
     need("if (traced && p.textures) b.exact(alphax::table());" in mask and "if (traced && p.textures) alphax::bind_textures(cmd, p.layout);" in mask, "vk_rt_mask.cpp: the records and the set are bound")
     gic = read(VK / "vk_rt_gi.cpp")
     need("exact_code ? 3 : 2" in gic and "if (p.textures) alphax::bind_textures(cmd, p.layout);" in gic and "w.exact(alphax::table())" in gic, "vk_rt_gi.cpp: the build's twelve bindings and the table's set")
-    need("VkWriteDescriptorSet w[12]{};" in gic, "GI's writes have room for twelve")
+    need("VkWriteDescriptorSet w[kWrites]{};" in gic and "constexpr uint32_t kWrites = 24;" in gic and "static_assert(9 + 2 + 1 + gihit::Frame::kBindings <= kWrites" in gic,
+         "GI's writes have room for the twelve of the exact build and the six of the hit pass (24)")
     alphax = read(VK / "vk_rt_alphax.cpp")
     need("vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 1, 1, &set, 0, nullptr);" in alphax, "the table is set 1")
     # nothing without the switches

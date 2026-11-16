@@ -38,6 +38,13 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_EXT_nonuniform_qualifier : require
 #endif
+#ifdef GIHIT   // (ours, not #727's: the hit's colour from the game's textures and the light grid's lights at the hit, rt_gi_hit.glsl; the bindless table is set 1)
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_samplerless_texture_functions : require
+#endif
 layout(local_size_x = 8, local_size_y = 8) in;
 // ---- frame block: the same in every rt_gi_*.comp and vk_rt_gi.cpp's FrameBlock (std140) ----
 layout(binding = 0, std140, row_major) uniform Frame {
@@ -76,6 +83,29 @@ layout(binding = 6) uniform accelerationStructureEXT tlas;
 layout(binding = 7, std430) readonly buffer Materials { vec4 material[4096]; };
 // (rt_gi_cache.comp: what each place shone with when the camera last saw it, by its cell in the world)
 layout(binding = 8, std430) readonly buffer Cache { vec4 cell[]; };
+#ifdef GIHIT   // (ours, not #727's: the bindings after this build's own: 9 (the plain build), 11 (ALPHA), 12 (ALPHA with the exact test))
+#ifdef EXACT
+#define HB 12
+#elif defined(ALPHA)
+#define HB 11
+#else
+#define HB 9
+#endif
+layout(binding = HB + 2, std140) uniform HitExtra {
+    vec4 hit;      // (x: the hit's colour from the game's textures: 0 off, 1 on, 2 on without the one-texture guess; y: the most ops of a residual it runs; z: the texture's level bias; w: the bindless table's slots)
+    vec4 lights;   // (x: 1 = the light grid's lights at the hit; y: how many of them get a shadow ray, the heaviest first; z: the scale to the picture's units, rt_di_policy.h kInjectScale; w: 1 on a frame that counts)
+    vec4 bias;     // (the lamp shadows' ray rules, vk_rt_show.h LampRules: x metres, y per metre from the camera, z per metre of the ray, w the most)
+    vec4 stop;     // (x: metres short of the lamp, y: share of the ray short of it, z: the longest ray)
+    uvec4 misc;    // (x: the rays' instance mask of the lamp shadows)
+} hx;
+layout(binding = HB + 5, std430) buffer GiHitCounts { uint c[16]; } gi_counts;   // (0 hits shaded, 1..8 by where the colour came from (rt_refl_src + 1), 9 with a light near, 10 shadow rays)
+#define RT_LIGHTS_SET 0
+#define RT_LIGHTS_BINDING (HB + 3)
+#define RT_GRID_BINDING (HB + 4)
+#include "rt_lights.glsl"
+#include "rt_refl_buf_hit.glsl"
+#define RT_BINDLESS_DECLARED   // (rt_alpha.glsl's EXACT part declares the same table: once)
+#endif
 #ifdef ALPHA
 layout(binding = 9, std430) readonly buffer AlphaTable { uvec4 rec[]; } rt_alpha_table;
 layout(binding = 10, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bits;
@@ -87,6 +117,13 @@ layout(binding = 11, std430) readonly buffer AlphaExact { uvec4 rec[]; } rt_alph
 #define RT_FLAGS(flags) (flags)   // (rt_alpha.glsl is for the ALPHA builds: the other builds are what they were)
 #define RT_PROCEED(q) while (rayQueryProceedEXT(q)) {}
 #endif
+#ifdef GIHIT   // (ours, not #727's)
+#ifdef OMM
+#define GI_RAYS (gl_RayFlagsOpaqueEXT | gl_RayFlagsForceOpacityMicromap2StateEXT)
+#else
+#define GI_RAYS RT_FLAGS(gl_RayFlagsOpaqueEXT)
+#endif
+#endif
 vec4 remembered(vec3 at, vec3 n) {
     const vec3 an = abs(n);
     const uint f = an.x >= an.y && an.x >= an.z ? (n.x < 0.0 ? 0u : 1u) : an.y >= an.z ? (n.y < 0.0 ? 2u : 3u) : (n.z < 0.0 ? 4u : 5u);
@@ -96,6 +133,10 @@ vec4 remembered(vec3 at, vec3 n) {
     const vec4 v = cell[s];
     return vec4(v.rgb, v.a == tag ? 1.0 : 0.0);
 }
+#endif
+
+#ifdef GIHIT
+#include "rt_gi_hit.glsl"   // (ours, not #727's: after the frame block and the ray flags it reads)
 #endif
 
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
@@ -223,6 +264,13 @@ void main() {
         float hit_t = march(origin, dir, reach, jitter, hit);
         bool back = false;
         vec3 tint = vec3(1.0);
+#ifdef GIHIT   // (ours, not #727's: where the top level's hit is, for its record)
+        uint gh_instance = 0u, gh_prim = 0u;
+        vec2 gh_bary = vec2(0.0);
+        float gh_area = 0.0;
+        bool gh_tlas = false;
+        vec3 gh_mean = vec3(0.5);
+#endif
         vec3 looks = -dir;    // (the way the hit surface looks, for the remembered light: its face where it is known)
 #ifdef TLAS
         if (hit_t < 0.0 && traced) {
@@ -230,6 +278,11 @@ void main() {
             // (a surface met from behind: it covers the ray, and the light the screen shows on its front is not this side's)
             back = !rayQueryGetIntersectionFrontFaceEXT(q, true);
             tint = clamp(material[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true) & 4095].rgb * 2.0, vec3(0.0), vec3(2.0));
+#ifdef GIHIT
+            gh_tlas = true, gh_mean = tint * 0.5;
+            gh_instance = uint(rayQueryGetIntersectionInstanceIdEXT(q, true)), gh_prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
+            gh_bary = rayQueryGetIntersectionBarycentricsEXT(q, true);
+#endif
 #ifdef FETCH
             // (the hit's own face: which way it looks, for the remembered light and for the sun below)
             {
@@ -237,6 +290,9 @@ void main() {
                 rayQueryGetIntersectionTriangleVertexPositionsEXT(q, true, tri);
                 const mat3 turn = mat3(rayQueryGetIntersectionObjectToWorldEXT(q, true));
                 vec3 face = normalize(cross(turn * (tri[1] - tri[0]), turn * (tri[2] - tri[0])));
+#ifdef GIHIT
+                gh_area = 0.5 * length(cross(turn * (tri[1] - tri[0]), turn * (tri[2] - tri[0])));
+#endif
                 if (dot(face, dir) > 0.0) face = -face;
                 looks = face;
             }
@@ -248,8 +304,15 @@ void main() {
           vec3 light = vec3(0.0);
           if (!back) {
             // (a level up the picture: one texel of it is a ray's whole answer, and a bright one alone is a firefly)
+#ifdef GIHIT   // (ours, not #727's: a top level's hit takes its tint after, from its record where it has one)
+            const vec4 seen = radiance_of(hit, 1.0, gh_tlas ? vec3(1.0) : tint);
+            const vec3 gh_blur = seen.rgb;
+            light = gh_tlas && seen.a < 0.5 ? gh_blur * tint : gh_blur;
+            vec3 gh_lit = vec3(0.0);
+#else
             const vec4 seen = radiance_of(hit, 1.0, tint);
             light = seen.rgb;
+#endif
 #ifdef TLAS
             // (a hit the frame before did not show: what that place shone with when the camera last saw it, if it ever did,
             // in place of the guess. Asked a little in front of the surface, where rt_gi_cache.comp put it)
@@ -258,6 +321,9 @@ void main() {
                 const vec4 kept = remembered(hit + looks * 0.125, looks);
                 if (kept.a > 0.5) light = kept.rgb, known = true;
             }
+#ifdef GIHIT   // (ours, not #727's: neither the screen nor the memory knows the hit: its own colour for the guess, and the grid's lights on it)
+            if (!known && gh_tlas && (hx.hit.x != 0.0 || hx.lights.x != 0.0)) light = gi_hit(gh_blur, gh_instance, gh_prim, gh_bary, hit, looks, hit_t, gh_area, gh_mean, gh_lit);
+#endif
 #ifdef FETCH
             // (and with neither, the guess weighed by whether the sun reaches the hit: the guess stands for a surface in
             // middling light, so one facing the sun unshadowed sends up to twice that, one in shadow or turned away under
@@ -279,6 +345,9 @@ void main() {
                 }
                 light *= 0.4 + 1.6 * lit;
             }
+#endif
+#ifdef GIHIT
+            light += gh_lit;   // (ours, not #727's: the lights' term is not the sun's guess)
 #endif
 #endif
           }

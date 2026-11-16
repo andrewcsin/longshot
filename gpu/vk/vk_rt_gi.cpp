@@ -118,6 +118,7 @@
 #include "vk_rt_hit.h"   // (the cut-outs' bits, where the device has no micromaps)
 #include "vk_rt_alphax.h"   // (ours, not #727's: and their exact test in the game's texture)
 #include "vk_rt_di.h"   // (ours, not #727's: the lantern lights added to the added term)
+#include "vk_rt_gi_hit.h"   // (ours, not #727's: RX_VK_RT_GI_HIT, the hit's colour and our lights)
 #include "shaders/rt_gi_upsample_comp_spv.h"
 
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
@@ -290,6 +291,7 @@ void read_ctl() {
         else if (!strncmp(w, "forget=", 7)) t.forget = std::max(0, atoi(w + 7));
         else if (!strncmp(w, "history=", 8)) t.history = std::clamp((float)atof(w + 8), 1.0f, 255.0f);
         else if (!strncmp(w, "filter=", 7)) t.filter = std::clamp(atoi(w + 7), 0, 6);
+        else if (gihit::ctl_word(w)) {}   // (ours, not #727's: hit=, hitlights=, hitrays=, hitops=, hitlod=)
     }
     logf("vk: rt gi: switches now: %s, view %d, strength %.2f (region %d), add %.2f less %.2f of its mean, occlude %.2f, near %.1f, "
          "length %.1f, rays %d, history %.0f, filter %d, self %.2f", t.off ? "off" : "on", t.debug, t.strength, t.region, t.add, t.replace,
@@ -332,6 +334,8 @@ struct State {
     VkDescriptorSet set_none = VK_NULL_HANDLE, set_light = VK_NULL_HANDLE;
     VkSampler nearest = VK_NULL_HANDLE, linear = VK_NULL_HANDLE;
     Pipe trace, trace_rq, temporal, atrous, upsample, capture, apply, cache, stable;
+    Pipe trace_hit;                 // (ours, not #727's: trace_rq with the hit's colour and the grid's lights, RX_VK_RT_GI_HIT: made when first wanted)
+    bool hit_pipe_tried = false, hit_exact = false;
     Image light_before, lit_before, added_before;   // (RX_VK_RT_GI_STABLE: the frame before's filtered light, lit colour, added term)
     VkBuffer sums = VK_NULL_HANDLE;    // (RX_VK_RT_GI_STABLE: kStableSlots slots of 2 vec4 a workgroup, host-visible)
     VmaAllocation sums_memory = nullptr;
@@ -479,6 +483,25 @@ bool make_pipe(Pipe& p, const uint32_t* code, size_t bytes, const std::vector<Vk
     return p.pipeline != VK_NULL_HANDLE;
 }
 
+/// (ours, not #727's) The ray query pass with the hit's colour and the grid's lights, for the build this device and scene need (the bindings are trace_rq's, then rt::gihit's six). False: not made, said
+bool make_hit_pipe(State& k) {
+    if (k.trace_hit.pipeline) return true;
+    if (k.hit_pipe_tried) return false;
+    k.hit_pipe_tried = true;
+    const VkDescriptorType U = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, B = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    const bool alpha = scene_alpha(), exact = alpha && alphax::variants(), fetch = scene_position_fetch(), full = scene_cuts() && fetch;
+    size_t words = 0;
+    const uint32_t* code = gihit::shader(alpha, exact, full, fetch, &words);
+    std::vector<VkDescriptorType> b = {U, S, S, S, I, I, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, B, B};
+    if (alpha) b.insert(b.end(), exact ? 3 : 2, B);
+    for (int i = 0; i < gihit::Frame::kBindings; i++) b.push_back(gihit::binding_types()[i]);
+    if (!code || !make_pipe(k.trace_hit, code, words * 4, b, 0, true)) return logf("vk: rt gi hit: the pass's pipeline was not made: the bounce light's rays are as they were"), false;
+    k.hit_exact = exact;
+    logf("vk: rt gi hit: the pass's pipeline is made (%s%s%s)", exact ? "cut-outs by their bits and the exact test" : alpha ? "cut-outs by their bits" : full ? "micromaps and position fetch" : "the plain top level",
+         fetch && !full ? ", position fetch" : "", gihit::lite() && exact && fetch ? ", without the recipe" : "");
+    return true;
+}
+
 /// The lighting programs' set 1 (k.mu held): made on its own, as a program's layout may be made before any draw
 bool make_set_layout(State& k) {
     if (k.set_layout) return true;
@@ -624,14 +647,19 @@ bool make_sized(VkCommandBuffer cmd, State& k, uint32_t width, uint32_t height) 
     return true;
 }
 
+// (the most one pass pushes: the nine of the ray query pass, two for the cut-outs' bits, one for the exact test, six for the hit's colour and lights (rt::gihit::Frame): 18. Counted: an overflow of
+// these arrays was a bug of the reflection buffer's pass)
+constexpr uint32_t kWrites = 24;
+static_assert(9 + 2 + 1 + gihit::Frame::kBindings <= kWrites, "the pass's descriptor writes fit Writes' arrays");
 struct Writes {
-    VkWriteDescriptorSet w[12]{};
-    VkDescriptorImageInfo image[12]{};
+    VkWriteDescriptorSet w[kWrites]{};
+    VkDescriptorImageInfo image[kWrites]{};
     VkDescriptorBufferInfo buffer{};
     VkWriteDescriptorSetAccelerationStructureKHR as{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
     VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;
     uint32_t n = 0;
     VkWriteDescriptorSet& next(VkDescriptorType type) {
+        if (n >= kWrites) n = kWrites - 1, logf("vk: rt gi: more descriptor writes than the pass has room for");   // (never: the static_assert above counts them)
         VkWriteDescriptorSet& x = w[n];
         x.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, x.dstBinding = n, x.descriptorCount = 1, x.descriptorType = type;
         return n++, x;
@@ -672,6 +700,12 @@ struct Writes {
     }
     void exact(VkBuffer b) { exact_buffer = {b, 0, VK_WHOLE_SIZE}, next(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).pBufferInfo = &exact_buffer; }   // (ours, not #727's)
     VkDescriptorBufferInfo exact_buffer{};
+    VkDescriptorBufferInfo hit_buffers[gihit::Frame::kBindings]{};   // (ours, not #727's: the hit's records, residuals, block, lights, grid and counters)
+    void hit(const gihit::Frame& f) {
+        hit_buffers[0] = {f.records, 0, VK_WHOLE_SIZE}, hit_buffers[1] = {f.resids, 0, VK_WHOLE_SIZE}, hit_buffers[2] = {f.extra, f.extra_offset, 256};
+        hit_buffers[3] = {f.lights, 0, f.lights_range}, hit_buffers[4] = {f.grid, 0, f.grid_range}, hit_buffers[5] = {f.counts, 0, VK_WHOLE_SIZE};
+        for (int i = 0; i < gihit::Frame::kBindings; i++) next(gihit::binding_types()[i]).pBufferInfo = &hit_buffers[i];
+    }
     void run(VkCommandBuffer cmd, const Pipe& p, uint32_t width, uint32_t height, const void* push = nullptr, uint32_t push_size = 0) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, n, w);
@@ -746,11 +780,14 @@ bool compute(VkCommandBuffer cmd, State& k) {
     VkDeviceSize materials_size = 0;
     const VkBuffer materials = tlas ? scene_materials(&materials_size) : VK_NULL_HANDLE;
     if (!materials) tlas = VK_NULL_HANDLE;   // (the ray query pass reads them: without them, the depth buffer alone)
+    // (ours, not #727's: the hit's colour and the grid's lights, RX_VK_RT_GI_HIT: the pipeline and every buffer it binds, or the pass as it was, said once)
+    gihit::Frame hit_frame;
+    const bool hit_use = tlas && k.trace_rq.pipeline && gihit::wanted() && gihit::prepare(cmd, now, hit_frame) && make_hit_pipe(k);
     k.turn ^= 1u;
     const uint32_t cur = k.turn, old = cur ^ 1u;
     full_barrier(cmd);   // (the depth pre-pass's writes, and the frame before's passes)
     {
-        GprofSpan timed(cmd, tlas ? "rt gi: rays (top level + depth)" : "rt gi: rays (depth)");
+        GprofSpan timed(cmd, hit_use ? "rt gi: rays (top level + depth, hit colour and lights)" : tlas ? "rt gi: rays (top level + depth)" : "rt gi: rays (depth)");
         Writes w;
         w.block(k.block, block_at);
         w.sampled(k.nearest, depth);
@@ -760,9 +797,11 @@ bool compute(VkCommandBuffer cmd, State& k) {
         w.stored(k.raw.view);
         if (tlas) w.structure(tlas), w.materials(materials, materials_size), w.cells(k.cells);
         if (tlas && scene_alpha()) w.alpha(hit::table(), hit::bits());
-        if (tlas && k.trace_rq.textures) w.exact(alphax::table());
-        w.run(cmd, tlas ? k.trace_rq : k.trace, hw, hh);
+        if (tlas && (hit_use ? k.hit_exact : k.trace_rq.textures)) w.exact(alphax::table());
+        if (hit_use) w.hit(hit_frame);   // (ours, not #727's)
+        w.run(cmd, hit_use ? k.trace_hit : tlas ? k.trace_rq : k.trace, hw, hh);
     }
+    gihit::after(now);   // (ours, not #727's: its counters, its status line)
     full_barrier(cmd);
     {
         GprofSpan timed(cmd, "rt gi: history");

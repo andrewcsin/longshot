@@ -557,6 +557,36 @@ Open: Link's house and the open Hyrule Field were not checked; a lamp raises its
 remakes the images and loses the history; GI and AO were not tuned together (`RX_VK_RT_GI_STRENGTH` below 1 if
 both darken a crease too much).
 
+### The bounce light's hit: the game's colour and our lights (`RX_VK_RT_GI_HIT`)
+
+A ray of the bounce light that ends on the top level brings back the frame before's picture at the hit where it showed the place, else the camera's memory of what that place shone with, else a guess: the picture's
+blurred colour times the instance's **mean albedo**, weighed by whether the sun reaches it. Only the guess is touched here, and only for a hit whose instance the top level has (a ray the depth march
+ends has no instance): with `RX_VK_RT_GI_HIT=1` (off by default; it needs `RX_VK_RT_HIT=1`, which makes the instances' records, and the bindless table) the guess takes
+- **the hit's own base colour** in place of the mean albedo, from the instance's record (`rt_refl_buf_hit.glsl`, the reflection buffer's include, the same file: the program's recipe run over the
+  triangle's attributes, or the one texture at the coordinate, a mesh card, the ground), the texture's level chosen for a wide cone (a diffuse bounce: half a metre of footprint a metre of ray); and
+- **the lights of our world light grid at the hit** (`rt_lights.glsl`, as `rt_di_def.comp` walks them): for each light of the cell that reaches it (N.L > 0), the heaviest get a shadow ray, the diffuse term
+  `albedo * incident * (N.L / pi) * visibility` in the picture's units (`rt_di::kInjectScale`) is added to the hit's light after the sun's weight, so a lantern's light bounces. **One shadow ray a hit** is the
+  default (`RX_VK_RT_GI_HITRAYS`, 0 to 4): GI traces one ray a pixel at half size and filters, and a leak through a wall is worse than a light missing. The lights are not looked at for a hit
+  the picture or the memory shows: their light is in that colour already.
+
+How it sits: `rt_gi_trace.comp` has the blocks under `#ifdef GIHIT` (marked ours); the builds of `rt_gi_hit_build.sh` are headers of ours (`rt_gi_trace_hit_*_comp_spv.h`), one for each build the scene needs
+(the plain top level, micromaps with position fetch, ALPHA, ALPHA with position fetch, the exact test, the exact test with position fetch, and that without the recipe); #727's headers are never made
+again (`tests/test_rt_gi_hit.py` builds both and compares the words). `vk_rt_gi_hit.cpp` picks the build, holds the block, the counters and the control words; `vk_rt_gi.cpp` has the hook lines. The pass
+is used when everything it binds exists; otherwise the pass is as it was and the log says once what is missing (`vk: rt gi hit: ... is missing`), and again when it changes. The pass binds six buffers
+after the build's own (the records, the residuals, the block, the lights' list, the grid, the counters); a lights' list or grid the frame has none of is a zeroed buffer of ours, never null.
+
+| Switch | What |
+|---|---|
+| `RX_VK_RT_GI_HIT=0\|1\|2\|lite` | off (default); on; on without the one-texture guess; on without the recipe (the exact-test build with position fetch only) |
+| `RX_VK_RT_GI_HITLIGHTS=0\|1`, `RX_VK_RT_GI_HITRAYS=<0..4>`, `RX_VK_RT_GI_HITOPS=<n>`, `RX_VK_RT_GI_HITLOD=<x>` | the lights at the hit (1), the shadow rays a hit (1), the most ops of a residual (128), the texture's level bias (0) |
+| `RX_VK_RT_GI_CTL`: `hit=0\|1\|2`, `hitlights=0\|1`, `hitrays=<n>`, `hitops=<n>`, `hitlod=<x>` | the same, live (the pipeline stays: the block says what the shader does); each change is logged |
+
+`vk: rt gi hit:` says every 600 frames of its use, over the frames that counted (one in 16): the hits shaded here (a frame's mean) by where their colour came from (no record, an exact recipe, an approximate one,
+the one texture, a card, the ground, a record that could not be used, the colour off), the hits with a light of the grid near and the shadow rays cast. **The cost** is the open question a measurement answers:
+the reflection pass measured about 2.5 ms more at 457,000 rays with its hit variant, suspected to be its large local arrays (the recipe's 128 registers and 24 samples, which the shared include keeps as it is).
+GI traces fewer rays and runs the hit part for a few of them; the arrays of rt_gi_hit.glsl are 4 floats and 4 uints; `lite` leaves the recipe out of the code altogether to tell whether it is the recipe. With
+`RX_VK_RT_HIT=1` the instance store is off (the records hold addresses of the recording, `docs/ray-tracing.md`, Persistent instances): the top level's CPU time is the old one.
+
 ## Reflections
 
 ### The specular environment lookup
@@ -1371,6 +1401,7 @@ The spans nest (the loops contain `place` and the search), so they do not add up
 | `RX_VK_RT_DI_SIZE=<half\|full>`, the control file's `di=0\|1`, `disize=half\|full` | the lantern lights in the picture: the size the pass is computed at (half), and while the game runs whether the term is added and at what size: see [Lantern lights in the picture](#lantern-lights-in-the-picture) |
 | `RX_VK_RT_KEEP_BOUND=<m>`, `RX_VK_RT_KEEP_AGE=<frames>` | with the instance store: remembered models farther from the camera than that have no slot, and those not drawn for that long are let go of. 0 (off) |
 | `RX_VK_RT_PERSIST=0\|1\|check` | the [persistent instances](#persistent-instances-rx_vk_rt_persist): the models the camera drew and the static shadow map's casters keep a slot in the top level, written when they change. `1` (the default) the store, `0` the old path exactly, `check` the store and its comparison with the old rules each frame, logged. Read once |
+| `RX_VK_RT_GI_HIT=0\|1\|2\|lite`, `RX_VK_RT_GI_HITLIGHTS`, `RX_VK_RT_GI_HITRAYS`, `RX_VK_RT_GI_HITOPS`, `RX_VK_RT_GI_HITLOD` | the bounce light's hit: [the game's colour and our lights](#the-bounce-lights-hit-the-games-colour-and-our-lights-rx_vk_rt_gi_hit). Off |
 | `RX_VK_RT_COST=<0\|1>` | where the top level's CPU time goes, and the kept instances by distance, class and age: [Where the top level's CPU time goes](#where-the-top-levels-cpu-time-goes-rx_vk_rt_cost1). Off |
 | `RX_VK_RT_SCENE_BIG=<n>`, `RX_VK_RT_SCENE_LEAVE=<key>,...`, `RX_VK_RT_SCENE_CTL=<file>`, `RX_VK_RT_SCENE_WHO=x,y;...` | the n largest instances of the top level and the n largest above the camera told every 600 frames with the passes that drew them; a test that leaves named geometries out, and the sun probes: what the mask part's sun ray meets at points of the picture; the live file's `leave=<key>,mesh,nobox,class:<mask>,...` / `leave=` / `who=`: see [Big geometry](#big-geometry-rx_vk_rt_scene_big) |
 | <kbd>F8</kbd> (not a switch) | the Ray tracing: show row's key: the traced picture or the game's own, while the game runs |

@@ -41,8 +41,10 @@ uint rt_alpha_micro(vec2 bary, uint level) {
 
 /// Whether a candidate triangle is solid: the instance's number, the triangle's, the point's barycentrics, the candidates seen before
 #ifdef EXACT
+#ifndef RT_BINDLESS_DECLARED   // (ours: a shader that includes rt_refl_buf_hit.glsl has declared the same table)
 layout(set = 1, binding = 0) uniform texture2DArray rt_tex[];   // (the bindless table: vk_rt_bindless.cpp, as rt_hit_debug.comp's)
 layout(set = 1, binding = 1) uniform sampler rt_smp;
+#endif
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer RtWords { uint w[]; };
 float rt_alpha_dist = 0.0;   // (metres from the camera to the ray's origin: set by the shader that knows it)
 

@@ -35,9 +35,9 @@ mod does not undo progress already saved with it, and this loader does not creat
   The last mod supplying a path wins. Use distinct numbered names at the same level (`01-...`, `02-...`) when you
   need an obvious order. Avoid names that differ only by case: their order is not defined.
 - That is the order out of the box. The Insert menu's Mods tab can move a mod in the list and switch it off; it keeps
-  both in `longshot_mods.txt` beside the executable. At a start the mods that file names come first, in its order
-  and with its switches, and the others follow by path, on. The mod lower in the list still wins. Without that file
-  nothing changes from the rule above.
+  both in `mods.json` (below). At a start the mods that file names come first, in its order and with its switches,
+  and the others follow by path, on. The mod lower in the list still wins. Without that file nothing changes from the
+  rule above.
 - RomFS lookup normalizes slashes and case. Do not ship two file paths that differ only by case; which is indexed
   last within one mod is not defined. Use the game's exact spelling for portable files and directory listings.
 - Directory links inside a mod's RomFS, including a linked `romfs` root, are not followed. File links are supported;
@@ -50,6 +50,42 @@ mod does not undo progress already saved with it, and this loader does not creat
 entries through `hos_mods_dir_extras`. A missing replacement falls back to the game's file. A directory cannot be
 opened as a replacement file. The testing-only `HOS_FS_OVERLAY` can override this selection; leave it unset when
 checking a mod's order.
+
+## The list: `mods.json`
+
+One file says which mods are on and in which order. The Mods tab writes it, a launcher may write it, and the game and
+the build (`nx2/exefs_patches.py`, for the mods' ExeFS patches) read it by the same rules:
+
+```json
+{ "mods": [ { "id": "local/02-override", "enabled": true },
+            { "id": "local/01-example", "enabled": false } ],
+  "cheats": { "cheat_0badf00d": true } }
+```
+
+- **Where:** beside the player's settings file, `longshot_options.ini` (`host/options_path.c`): the user folder the
+  game is started with (`--user`, which the launcher passes), else the game folder; with `HOS_OPTIONS_FILE`, beside
+  that file. `host/mods.c` `state_file`. The build is given the game folder only: tell it the user folder
+  (`make_game.py --user <folder>`), or it reads where the game last read its list, which the game notes in
+  `modcache/mods_json.txt` whenever that is not the game folder (`exefs_patches.list_file`).
+- **`mods`:** the array's order is the list's order, and a mod lower in it wins a file two mods have. An entry's `id`
+  is `local/` and the mod's path under the mods folder, with `/` between folders (`local/contents/demo-title/00-nested`),
+  until mods have manifests. `enabled` is `true` or `false`; without it the mod is on. A mod in the mods folder that no
+  entry names is on and comes after the named ones, by path, and gets an entry at the Mods tab's next change. An entry
+  whose mod is not there stays in the file, in its place.
+- **`cheats`:** a cheat's key and `true` or `false`.
+- **What the game does not know is kept** when it writes the file: other keys beside `mods` and `cheats`, other keys
+  in an entry (they move with their mod), values as they are written. It reads the file again just before it writes,
+  so what a launcher wrote while the game ran is not lost; the order and the switches written are the Mods tab's.
+- **Strict:** the file is one JSON object in UTF-8 (a byte order mark is allowed). `mods` is an array of objects, each
+  with one `id` that is a string; `cheats` is an object; neither is there twice. A file that breaks a rule is not a
+  list: nothing of it is used, every mod is on in the order out of the box, the log says why, and the file is left as
+  it is. The Mods tab's next change keeps it as `mods.json.bad` and writes a new list.
+- **Before `mods.json`:** `longshot_mods.txt` in the game folder (lines `on <name>`, `off <name>`,
+  `cheat <key> on`). When there is no `mods.json`, the game reads it once, writes `mods.json` from it, says so in the
+  log and leaves the old file alone; the build reads it too until then, and writes nothing.
+
+`host/mods_list.c` is the reader and writer. `tests/test_mods_list.py` runs it and the build's reader over the same
+files, on Windows and Linux, without the game.
 
 ## Resource sizes and prompts
 

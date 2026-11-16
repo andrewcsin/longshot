@@ -1564,8 +1564,16 @@ launcher would send. The sender's switches (`LONGSHOT_PERF_MAX_SENDS`, `LONGSHOT
 `LONGSHOT_PERF_KEEP_SENT`, `LONGSHOT_PERF_URL`) are read from the launcher's environment, not `longshot_env.txt`:
 [performance statistics, Switches](performance-statistics.md#switches).
 
-The Mods tab keeps a file of its own beside it, `longshot_mods.txt` (`host/mods.c`): one line a mod in the list's order,
-`on <name>` or `off <name>`, and `cheat <key> on` or `off` for the cheats. A mod the file doesn't name comes after the
+`mods.json` is the list of which mods are on and in which order (`host/mods.c`, `host/mods_list.c`; its shape and rules are
+in [mods.md](mods.md#the-list-modsjson)). It is wherever the options file is, by the same rule, so the launcher's user
+folder holds one list for every build. Keys the game does not know are kept when it writes the file, and a file that is
+not a list is never written over (it is kept as `mods.json.bad`). When the game is built, `make_game.py --user <folder>`
+tells the build the user folder; without it the build reads where the game last read the list (`modcache/mods_json.txt`
+in the game folder, which the game writes when the list is not in the game folder), else the game folder's. A game
+folder's `longshot_mods.txt`, the list of builds before this, is read once into `mods.json`.
+
+The Mods tab keeps a file of its own beside it, `mods.json`: `"mods"`, an entry a mod in the list's order with its `id`
+(`local/<name>`) and `enabled`, and `"cheats"` for the cheats' switches. A mod the file doesn't name comes after the
 named ones, by name, and is on; with no file the order is the folders' names'. `nx2/exefs_patches.py` reads the same
 file when the game is built, for the mods whose ExeFS patches go in. Two more files are written, not edited:
 `exefs_patches.txt` (the build: the patch files it applied, which the Mods tab compares with the mods' folders) and

@@ -227,7 +227,7 @@ Before updating, copy your saves somewhere safe: the `user` folder in the game f
 | `longshot_options.ini`: the menu's choices and your controls | `image.bin` and the shader list |
 | `longshot_env.txt` | `language.txt`, written again with the game's language |
 | | `texts`: the texts reworded for a PC, made again |
-| `mods`, and `longshot_mods.txt` (the Mods tab's order and switches) | `exefs_patches.txt`, written again with the ExeFS patches the build applied |
+| `mods`, and `mods.json` (the mods' order and switches), wherever it is | `exefs_patches.txt`, written again with the ExeFS patches the build applied |
 
 Without the launcher: from a clone, `git pull`, then `python -I nx2/make_game.py --update <game folder>`; a builder
 does the same with `--cli --update <game folder>`.
@@ -263,6 +263,7 @@ The build reads your game and never changes it.
 | The launcher, each version's builder and its tools (`toolchains`), the build files (`work`) | `%LOCALAPPDATA%\LongshotLauncher` (the installed program in `%LOCALAPPDATA%\Programs\LongshotLauncher`; the portable one's data in `LongshotLauncher-data` beside it) | `~/.local/share/longshot/launcher` (the portable AppImage's in `<AppImage>.home` beside it) |
 | A builder without the launcher (`--cli`) and its tools | `%LOCALAPPDATA%\LongshotBuilder` | `~/.local/share/longshot/builder` and `~/.cache/longshot-builder` |
 | The in-game menu's choices and your controls | `longshot_options.ini` in `%APPDATA%\Longshot` when the launcher starts the game, the same for every version (a portable launcher's in `LongshotLauncher-data\user`); in the game folder when you start the game yourself | `longshot_options.ini` in the game folder |
+| Which [mods](#mods) are on, and their order | `mods.json` beside `longshot_options.ini` | `mods.json` in the game folder |
 | The shader and pipeline caches, and the logs | `cache` and `logs` in the game folder | `cache` and `logs` in the game folder |
 
 - **Caches and logs:** the game keeps its shader and pipeline caches in the game folder's `cache` folder (several GB, made
@@ -974,8 +975,11 @@ The Insert menu's **Mods** tab (shown when there are mods) lists them in their o
 switch the selected one, Enter picks it up and Up and Down move it. When two mods have the same file, the one lower in
 the list wins; out of the box the list is in the order of the mods' paths under `mods` (ignoring case), so `01-...`,
 `02-...` still set it. The order and
-the switches are kept in `longshot_mods.txt` in the game folder and apply at the next start (closing the menu offers the
-restart). The log (`longshot_log.txt`) names each mod and the files read from it.
+the switches are kept in `mods.json` and apply at the next start (closing the menu offers the restart). `mods.json` is
+beside `longshot_options.ini` ([Where the files go](#where-the-files-go)): in the game folder when you start the game
+yourself, in `%APPDATA%\Longshot` when the launcher starts it, so an update or another version keeps your list. A game
+folder's `longshot_mods.txt` from an earlier build is read into it once and then left alone. The log
+(`longshot_log.txt`) names the list's file, each mod and the files read from it.
 
 One of the game's texts names the console: the hint for playing the ocarina by microphone says to use its built-in one.
 The build rewords it for a PC ("your microphone") in your own text files, in each of the game's languages, into the game
@@ -997,7 +1001,8 @@ not the first table found in the mod. Other versions' tables do not change the p
 built, so a new patch, a changed one or a mod with patches switched on or off takes effect after the next build (build
 the same folder again in Longshot Builder, or `nx2/make_game.py --update <folder>`). The Mods tab says when a mod's
 patches wait for a build. A patch file is for this game when its name (IPS) or its `@nsobid` line (pchtxt) is the code's
-build id, `E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348`; others are left out. `exefs_patches.txt` in the game folder lists
+build id, `E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348`; others are left out. The build takes the mods' order and switches from the same `mods.json` as the game (the one the
+game last started with; `make_game.py --user <folder>` names the user folder's). `exefs_patches.txt` in the game folder lists
 what the build applied. Bytes a patch writes into a word that the game's loader relocates (a pointer in its data) are
 left out, and the file's line there says how many.
 

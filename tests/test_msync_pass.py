@@ -2,8 +2,8 @@
 
 A mirror sync copied a capture buffer's pages into the pool's mirror as copy regions; with the switch on (the default) they
 go as chunks of the write-back diff's pass (shaders/wb_diff.comp), whose shadow is the destination itself, so the pass is
-a copy. Cuts msync_pass_add, wbd_split, WbdChunk and msync_pass_on out of the source as they are, over fake buffer
-addresses and fake memory, and checks:
+a copy. Cuts msync_pass_add, wbd_split, WbdChunk and msync_pass_on out of the source as they are (tests/srccut.py), over
+fake buffer addresses and fake memory, and checks:
 - applying the chunks as the shader does (the source's words to the destination) gives the destination the copy regions
   give it, byte for byte, nothing outside them touched: page runs and partial pages, the source and the destination alike
   or not within 16 bytes, runs past 64 KB;
@@ -49,6 +49,9 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from srccut import block, between   # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -58,34 +61,9 @@ SHADER = ROOT / "gpu" / "vk" / "shaders" / "wb_diff.comp"
 SWITCH = "RX_VK_MSYNC_PASS"
 
 
-def block(text, marker):
-    """The definition that starts at marker, through its closing brace (a declaration of the same name, ending at its ';'
-    before any '{', is passed over)"""
-    start = text.find(marker)
-    while start >= 0 and text.find(';', start) < text.find('{', start):
-        start = text.find(marker, start + 1)
-    if start < 0:
-        raise SystemExit(f"FAIL: no definition of {marker.strip(' {(')} in the source (the mirror syncs' pass is not there)")
-    end = text.index('{', start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == '{') - (text[end] == '}')
-        end += 1
-    return text[start:end]
-
-
 def code(text):
     """text with its comments left out (// to the end of the line, /* to */): a check reads the code, not a comment"""
     return re.sub(r'/\*.*?\*/|//[^\n]*', '', text, flags=re.S)
-
-
-def region(text, first, last):
-    """The source from first up to last, last left out (the definitions between them, as they are)"""
-    start, end = text.find(first), text.find(last)
-    if start < 0 or end < start:
-        raise SystemExit(f"FAIL: no {first.strip(' {(')} before {last.strip(' {(')} in the source (the mirror syncs' pass "
-                         "is not there)")
-    return text[start:end]
 
 
 FIXTURE = r'''
@@ -534,7 +512,7 @@ def text_checks(text, shader):
                       "as the copies' are")
     loop = 'for (const auto& [buf, rs] : cap_runs) {'   # (the runs the pass takes: their chunks flushed right after it)
     at = sync.find(loop)
-    end = at + len(block(sync[at:], loop)) if at >= 0 else -1
+    end = at + len(block(sync[at:], loop, unique=False)) if at >= 0 else -1
     if (not taken or not at < taken.start() < end or re.search(r'\breturn\b', sync[at:end])
             or not re.match(r'\s*if \(!msync_batching\)\s*msync_pass_flush\(\);', sync[end:])):
         errors.append("mirror_sync: the chunks of the runs the pass takes are not flushed right after its loop over the "
@@ -542,7 +520,7 @@ def text_checks(text, shader):
                       "reach the mirror")
     pre = code(block(text, 'void memory_sync_mirrors_before_segments()'))
     hold = re.search(r'[;{}]\s*msync_batching = true;\s*(for \([^;{]*\) \{)', pre)   # (the hold, then its loop at once)
-    pools = block(pre[hold.start(1):], hold.group(1)) if hold else ''
+    pools = block(pre[hold.start(1):], hold.group(1), unique=False) if hold else ''
     after = pre[hold.start(1) + len(pools):] if hold else ''
     if (not hold or 'mirror_sync(' not in pools or re.search(r'\breturn\b', pools)
             or not re.match(r'\s*msync_batching = false;\s*msync_pass_flush\(\);', after)
@@ -553,14 +531,15 @@ def text_checks(text, shader):
     grow = code(block(text, 'void sparse_grow_all(const std::vector<Pool*>& pools) {'))   # (a barrier in a comment records nothing)
     copies = [m.start() for m in re.finditer(r'\bvkCmdCopyBuffer(?:2(?:KHR)?)?\s*\(', grow)]   # (every copy it records)
     loop, branch = 'for (Got& g : gots) {', 'if (!fill.empty()) {'
-    loops = [(m.start(), m.start() + len(block(grow[m.start():], loop))) for m in re.finditer(re.escape(loop), grow)]
+    loops = [(m.start(), m.start() + len(block(grow[m.start():], loop, unique=False)))
+             for m in re.finditer(re.escape(loop), grow)]
     around = [(a, e) for a, e in loops if copies and a < copies[0] and copies[-1] < e]
     a, e = around[0] if around else (0, 0)
     gate = re.match(r'\s*if \((\w+) && msync_pass_on\(\)\)\s*full_barrier\(up\b', grow[e:]) if around else None
     flag = gate.group(1) if gate else ''
     sets = re.search(re.escape(branch) + r'\s*' + re.escape(flag) + r' = true;', grow[a:e]) if gate else None
     b0 = a + sets.start() if sets else 0
-    b1 = b0 + len(block(grow[b0:], branch)) if sets else 0
+    b1 = b0 + len(block(grow[b0:], branch, unique=False)) if sets else 0
     why = None
     if not around:
         why = f'no loop over the pools ({loop}) holds every copy'
@@ -581,7 +560,7 @@ def text_checks(text, shader):
                       f"{why} (the fill copies into the mirror, the copies' barrier orders copies only, and a sync's "
                       "dispatch after it in the same uploads reads and writes those bytes)")
     pc = re.compile(r'const struct \{[^}]*\}\s*pc\{')
-    flush = block(text, 'void msync_pass_flush(')
+    flush = block(text, 'void msync_pass_flush() {')
     end = block(text, 'void memory_end_submission(')
     ours, theirs = pc.findall(flush), pc.findall(end)
     norm = lambda s: re.sub(r'\s+', ' ', s)
@@ -609,9 +588,9 @@ def main():
                .replace('@WBD_CHUNK@', block(text, 'struct WbdChunk'))
                .replace('@MSYNC_COPY@', block(text, 'struct MsyncCopy'))
                .replace('@PASS_ADD@', block(text, 'bool msync_pass_add(Pool& p, VkBuffer buf, const std::vector<VkBufferCopy>& rs) {'))
-               .replace('@MSYNC_BLOCKS@', region(text, 'struct MsyncBlock {', 'MsyncBlock* msync_block_get('))
+               .replace('@MSYNC_BLOCKS@', between(text, 'struct MsyncBlock {', 'MsyncBlock* msync_block_get('))
                .replace('@BLOCK_GET@', block(text, 'MsyncBlock* msync_block_get('))
-               .replace('@PASS_FLUSH@', block(text, 'void msync_pass_flush(')))
+               .replace('@PASS_FLUSH@', block(text, 'void msync_pass_flush() {')))
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / 'msync_pass.cpp'
         exe = Path(tmp) / 'msync_pass.exe'

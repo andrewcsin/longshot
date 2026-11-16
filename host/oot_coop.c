@@ -111,7 +111,6 @@ enum {
 #define S_CAPACITY 0xf80f8077u   /* wallet, bomb bag, quiver, seed bag, stick and nut capacities */
 #define F_RUPEES 0xa77921d7u
 #define F_MAGIC_SIZE 0x12d63a97u
-#define F_MAGIC_NOW 0x76b18200u  /* Int: the magic in the meter (F_MAGIC_SIZE is its size) */
 #define F_LIFT_GRADE 0x59979321u /* Enum: what Link can lift: None, Low, Middle, High */
 #define F_EQUIP_OCARINA 0xb72cd3fcu /* String64: PlayerStatus.EquipOcarina, the ocarina D-pad Left takes out ("" until Link has one) */
 #define F_OCARINA_FAIRY 0xb7df60f1u /* Int: PouchData.Item_Ocarina_Fairy.StockNum */
@@ -227,10 +226,10 @@ static struct {
     unsigned applied[COOP_CAT_N], applied_total;
     unsigned ring_waits;    /* sets kept for a later frame: the game's ring had no room */
     uint64_t ring_said;
-    unsigned mend_lift, mend_magic;   /* presents left to raise the lift grade / fill the meter after the room gave the item */
+    unsigned mend_lift;               /* presents left to raise the lift grade after the room gave the item */
     unsigned mend_ocarina, ocarina_wait; /* presents left to equip the ocarina the room gave; presents a pushed name waits for the game's drain */
     int ocarina_pushed;                  /* a name was pushed: the next look says it showed */
-    int mend_lift_rank, mend_magic_to;/* the grade the room's strength item gives (1 Low to 3 High); the size of the meter it gave */
+    int mend_lift_rank;               /* the grade the room's strength item gives (1 Low to 3 High) */
     uint64_t applied_log_at;
     uint32_t schema;        /* of the table: games merge only with the same */
     int probed;
@@ -561,11 +560,12 @@ static int set_enum(Ctx *c, uint64_t mgr, uint32_t hash, uint32_t value) { retur
    gave (mend_note), once the game's own value was set:
    - the Goron's Bracelet and the gauntlets raise PlayerStatus.LiftGrade, an Enum (what Link can lift). Without it every bomb
      Link takes out of the bag is deleted at once (the other co-op's players met that with a shared bracelet);
-   - a magic meter, new or doubled, fills: its size (F_MAGIC_SIZE) is shared, the magic in it is each player's own;
    - an ocarina names itself in PlayerStatus.EquipOcarina, a String64 ("" until Link gets one himself): D-pad Left takes out the
      ocarina that names, so the player who was given one by the room had it in the menu and nothing came out.
    All only raise, and a flag nobody gave to this game is left as its player has it. MEND_FRAMES presents wait for the
-   game's drain to show what was set before the mend gives up. */
+   game's drain to show what was set before the mend gives up.
+   The magic meter has no mend: its size (F_MAGIC_SIZE) is shared and arrives with no magic in it (docs/coop.md, "Known limits
+   of progress sync"); nothing here reads or writes the magic itself. */
 enum { MEND_FRAMES = 120 };
 
 static void mend_note(uint32_t hash, int32_t value) {
@@ -575,7 +575,6 @@ static void mend_note(uint32_t hash, int32_t value) {
             G.mend_lift = MEND_FRAMES;
             if (G.mend_lift_rank < i + 1) G.mend_lift_rank = i + 1;
         }
-    if (hash == F_MAGIC_SIZE) G.mend_magic = MEND_FRAMES, G.mend_magic_to = value;
     if (hash == F_OCARINA_FAIRY || hash == F_OCARINA_TIME) G.mend_ocarina = MEND_FRAMES;
 }
 
@@ -615,24 +614,6 @@ static int mend_lift(Ctx *c, uint64_t mgr) {
     if (G.mend_lift) G.mend_lift--;
     if (!G.mend_lift) G.mend_lift_rank = 0;
     return set;
-}
-
-/* The magic meter filled to the size the room gave. 1 when a set was made. */
-static int mend_magic(Ctx *c, uint64_t mgr) {
-    if (!G.mend_magic) return 0;
-    G.mend_magic--;
-    const uint64_t magic = entry_of(c, mgr, C_INT, INT_SIZE, F_MAGIC_NOW);
-    if (!magic) {
-        G.mend_magic = 0;
-        return 0;
-    }
-    if ((int32_t)recomp_load32(c, magic + I_CURRENT) >= G.mend_magic_to) {   /* full already (or filled by the set below) */
-        G.mend_magic = 0;
-        return 0;
-    }
-    if (!set_flag(c, mgr, 1, F_MAGIC_NOW, G.mend_magic_to)) return 0;
-    hos_log("coop: sync: the magic meter the room gave is filled to %d", G.mend_magic_to);
-    return 1;
 }
 
 /* The text of a String64 flag of the manager: 1 and the text in out, 0 when the flag is not there or its text is not plain
@@ -1762,7 +1743,7 @@ typedef struct { Ctx *ctx; uint64_t mgr; } ProgressWrite;
 static int progress_write(void *game, const void *payload) {
     const ProgressWrite *w = game;
     const CoopApply *a = payload;
-    if (a->cat == COOP_CAT_N) return mend_lift(w->ctx, w->mgr) + mend_magic(w->ctx, w->mgr) + mend_ocarina(w->ctx, w->mgr);
+    if (a->cat == COOP_CAT_N) return mend_lift(w->ctx, w->mgr) + mend_ocarina(w->ctx, w->mgr);
     const GFlag *f = flag_by_hash(a->hash);
     int32_t value = 0;
     if (f && a->pool && int_pending(w->ctx, w->mgr, f->hash)) {
@@ -1846,7 +1827,7 @@ static void apply(Ctx *c, uint64_t mgr) {
     // Revocation cannot race a native write after a receive-time-only check.
     for (int i = 0; i < n; i++)
         coop_gameplay_dispatch(&G.gameplay, &ticket, &a[i], sizeof a[i], &game);
-    if (allowed && (G.mend_lift || G.mend_magic || G.mend_ocarina)) {   /* what the items the room gave still need (a lift grade, a full meter, an ocarina's name) */
+    if (allowed && (G.mend_lift || G.mend_ocarina)) {   /* what the items the room gave still need (a lift grade, an ocarina's name) */
         const CoopApply mend = {.cat = COOP_CAT_N};
         coop_gameplay_dispatch(&G.gameplay, &ticket, &mend, sizeof mend, &game);
     }

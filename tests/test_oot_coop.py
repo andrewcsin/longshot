@@ -47,7 +47,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PIECES = [
     "#define GAMEDATA_SLOT", "#define GET_BOOL_FN", "#define SET_BOOL_FN", "#define SET_INT_FN", "#define SET_ENUM_FN", "#define PLAYER_PTR", "#define S64_PUSH_FN",
     "enum {\n    C_BOOL", "#define S_POUCH", "#define M_STOCK", "#define S_FIRST_GET", "#define S_DUNGEON", "#define M_SMALL_KEYS",
-    "#define S_CAPACITY", "#define F_RUPEES", "#define F_MAGIC_SIZE", "#define F_MAGIC_NOW", "#define F_LIFT_GRADE", "#define F_EQUIP_OCARINA", "#define F_OCARINA_FAIRY",
+    "#define S_CAPACITY", "#define F_RUPEES", "#define F_MAGIC_SIZE", "#define F_LIFT_GRADE", "#define F_EQUIP_OCARINA", "#define F_OCARINA_FAIRY",
     "#define F_OCARINA_TIME", "#define F_PLAY_CLOCK", "#define F_LOADING", "#define CAP_RUPEES",
     "static const uint32_t transition_flags[]", "static const uint32_t song_flags[]", "static const uint32_t heart_reward_flags[]",
     "static const uint32_t unshared_flags[]", "static const uint32_t lift_values[]", "static const uint32_t lift_items[]",
@@ -62,14 +62,14 @@ PIECES = [
     "static GFlag *add_flag(", "static int cmp_pool_last(", "static int cmp_by_hash(", "static int build_table(", "static int32_t raw_of(",
     "static uint32_t reg_of(", "static GFlag *flag_by_hash(", "static int int_pending(", "static int ring_room(", "static int apply_value(",
     "static int game_get_bool(", "static int call_set(", "static int set_flag(", "static int set_enum(", "enum { MEND_FRAMES", "static void mend_note(",
-    "static int lift_rank(", "static int mend_lift_step(", "static int mend_lift(", "static int mend_magic(", "static int string_text(", "static int push_string(",
+    "static int lift_rank(", "static int mend_lift_step(", "static int mend_lift(", "static int string_text(", "static int push_string(",
     "static const char *const ocarina_names[2]", "enum { OCARINA_WAIT", "static int item_held(", "static int mend_ocarina(", "static int check_table(", "static uint32_t limit_fn(",
     "static int presentation_locked(", "static int kit_consent_locked(", "static void gameplay_revoke_locked(", "static void publish_members(", "static void publish_none(", "static void sync_on(", "static void on_view(",
     "static int accept_always(", "static int offer_of(", "static int key_accepted(", "static uint32_t shown_of(",
     "static void publish(", "static void offer_update(",
     "int hos_oot_coop_presence_play(",
     "static void unbind(", "static void say_counts(", "static void bind_tables(", "static int player_in_world(",
-    "static volatile int title_starts;", "void hos_oot_coop_rom_open(", "static int gate(",
+    "static volatile int title_starts;", "void hos_oot_coop_rom_open(", "static int gate(", "typedef struct { Ctx *ctx; uint64_t mgr; } ProgressWrite;", "static int progress_write(",
     "static void gameplay_context_locked(", "static int start(", "static void copy_present(", "void hos_oot_coop_present(",
 ]
 
@@ -125,6 +125,9 @@ def wiring(fs, nvn, coop):
     assert not re.search(r"oot_gamedata_set_bool\s*\(", coop), "host/oot_coop.c never calls the debug tools' direct table write"
     # (f_8059af30 is the game's UInt ADD, not its assign (the assign is f_8059bcc0): nothing here may call it as a setter)
     assert "8059af30" not in coop.lower(), "host/oot_coop.c never calls the game's UInt add (f_8059af30) as if it assigned"
+    # (a shared magic meter arrives with its size and no magic: PlayerStatus.MP (0x76b18200) is neither read nor set here. The mend that
+    # set it logged "filled" 120 times in a pair run while the game's MP stayed 0; docs/coop.md, "Known limits of progress sync")
+    assert "76b18200" not in coop.lower() and "mend_magic" not in coop, "host/oot_coop.c does not touch the magic meter's magic"
     tick = coop[coop.index("static void on_tick("):]
     assert tick[:tick.index("\n}\n")].split("\n")[2].strip() == "sync_on();", "the session's tick switches sync on, as its view hook does"
     for marker in ("static void on_message(", "static void view_changed(", "static void publish(",

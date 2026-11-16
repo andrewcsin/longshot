@@ -784,17 +784,18 @@ int main(int argc, char **argv) {
         CHECK(set_flag(&c, mgr, 0, plain[2], 1) && nsets == 5);
     }
 
-    /* ---- what the game does when the player gets an item himself, after the room gave the item: the lift grade (an Enum) and
-       the magic meter */
+    /* ---- what the game does when the player gets an item himself, after the room gave the item: the lift grade (an Enum). The
+       magic meter has none: a shared meter arrives with its size and no magic, and nothing here asks the game to fill it */
     {
         const uint64_t grade = add(3, F_LIFT_GRADE, 8, 0, (int32_t)lift_values[0], (int32_t)lift_values[0]);
-        const uint64_t magic = add(1, F_MAGIC_NOW, 8, 0, 0, 0), silver = add(1, lift_items[1], 8, 0, 0, 0);
+        const uint32_t mp_hash = 0x76b18200u;                        /* PlayerStatus.MP, an Int: the magic in the meter (F_MAGIC_SIZE is its size) */
+        const uint64_t magic = add(1, mp_hash, 8, 0, 0, 0), silver = add(1, lift_items[1], 8, 0, 0, 0);
         add(1, lift_items[0], 8, 0, 0, 0), add(1, lift_items[2], 8, 0, 0, 0);
         nsets = 0;
-        G.mend_lift = G.mend_magic = 0, G.mend_lift_rank = G.mend_magic_to = 0;
+        G.mend_lift = G.mend_ocarina = 0, G.mend_lift_rank = 0;
         mend_note(I_POUCH, 3);                                       /* another item: nothing to do */
         mend_note(lift_items[0], 0);                                 /* a strength item at 0: nothing was given */
-        CHECK(!G.mend_lift && !G.mend_magic && !mend_lift(&c, mgr) && !mend_magic(&c, mgr) && nsets == 0);
+        CHECK(!G.mend_lift && !mend_lift(&c, mgr) && nsets == 0);
         mend_note(lift_items[0], 1);   /* the room gave the bracelet (the game's own count shows 0 until its drain) */
         CHECK(G.mend_lift == MEND_FRAMES && G.mend_lift_rank == 1);
         CHECK(mend_lift(&c, mgr) == 1 && nsets == 1 && sets[0].fn == 0x80400980 && sets[0].mgr == mgr && sets[0].hash == F_LIFT_GRADE &&
@@ -820,18 +821,23 @@ int main(int argc, char **argv) {
         st(grade + I_CURRENT, lift_values[0], 4);
         CHECK(mend_lift(&c, mgr) == 1 && !G.mend_lift && !G.mend_lift_rank && nsets == 4);
         CHECK(mend_lift(&c, mgr) == 0 && nsets == 4);
-        mend_note(F_MAGIC_SIZE, 240);                                /* the room gave the meter (240): it is filled, once */
-        CHECK(G.mend_magic == MEND_FRAMES && G.mend_magic_to == 240);
-        CHECK(mend_magic(&c, mgr) == 1 && nsets == 5 && sets[4].fn == 0x80183b70 && sets[4].hash == F_MAGIC_NOW && sets[4].value == 240);
-        st(magic + I_CURRENT, 240, 4);
-        CHECK(mend_magic(&c, mgr) == 0 && !G.mend_magic && nsets == 5);
-        mend_note(F_MAGIC_SIZE, 480);                                /* doubled: filled to 480, as the game does on getting it */
-        st(magic + I_CURRENT, 100, 4);
-        CHECK(mend_magic(&c, mgr) == 1 && nsets == 6 && sets[5].value == 480);
-        st(magic + I_CURRENT, 480, 4);
-        CHECK(mend_magic(&c, mgr) == 0 && !G.mend_magic);
-        mend_note(F_MAGIC_SIZE, 0);                                  /* nothing given */
-        CHECK(!G.mend_magic && mend_magic(&c, mgr) == 0 && nsets == 6);
+        /* the room gives a meter (240, then doubled to 480) through the real progress writer: the game is given its size and, on every
+           present a mend would have run, never its magic (PlayerStatus.MP stays what the game has until the player refills it) */
+        nsets = 0;
+        ProgressWrite w = {&c, mgr};
+        const CoopApply size240 = {0, COOP_CAT_ITEMS, F_MAGIC_SIZE, 240}, size480 = {0, COOP_CAT_ITEMS, F_MAGIC_SIZE, 480}, mend = {.cat = COOP_CAT_N};
+        CHECK(progress_write(&w, &size240) == 1 && nsets == 1 && sets[0].fn == 0x80183b70 && sets[0].hash == F_MAGIC_SIZE && sets[0].value == 240);
+        CHECK(!G.mend_lift && !G.mend_ocarina && !G.mend_lift_rank);
+        for (int i = 0; i <= MEND_FRAMES; i++) CHECK(progress_write(&w, &mend) == 0);
+        st(magic + I_CURRENT, 0, 4);
+        CHECK(progress_write(&w, &size480) == 1 && nsets == 2 && sets[1].hash == F_MAGIC_SIZE && sets[1].value == 480);
+        for (int i = 0; i <= MEND_FRAMES; i++) CHECK(progress_write(&w, &mend) == 0);
+        CHECK(nsets == 2 && ld(magic + I_CURRENT, 4) == 0);          /* the size twice, nothing else: no set of the magic */
+        mend_note(lift_items[0], 1);                                 /* a meter and a strength item: the grade is raised, the magic is not */
+        CHECK(G.mend_lift == MEND_FRAMES && progress_write(&w, &mend) == 1 && nsets == 3 && sets[2].hash == F_LIFT_GRADE);
+        for (int i = 0; i < nsets; i++) CHECK(sets[i].hash != mp_hash);
+        CHECK(ld(magic + I_CURRENT, 4) == 0);
+        G.mend_lift = 0, G.mend_lift_rank = 0;
     }
 
     /* ---- the ocarina the room gave: PlayerStatus.EquipOcarina, a String64 that is "" until Link gets an ocarina himself and names the

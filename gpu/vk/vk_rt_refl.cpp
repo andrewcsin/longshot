@@ -91,6 +91,7 @@
 #include "rt_refl_spirv.h"
 #include "vk_gprof.h"   // (RX_VK_PASS_TIMING: a span per pass, so the report names them)
 #include "rt_toggle.h"   // (the Ray tracing: show row and its key)
+#include "rt_views.h"    // (the Ray tracing: view row and its key)
 #include "vk_menu.h"    // (menu_ask_cheat_action: the control file's clock=)
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -367,7 +368,7 @@ rt_refl_spirv::Lookup alpha_lookup(bool views) {
 const rt_refl_spirv::Lookup& lookup() {
     // (with a debug picture asked for at the start, the build that stores them, under early fragment tests; the pictures
     // cannot be switched on later by RX_VK_RT_REFL_CTL in a run started without one)
-    static const bool views = Tune::view_of(debug_view()) != 0;
+    static const bool views = Tune::view_of(debug_view()) != 0 || views_switch();   // (RX_VK_RT_VIEWS=1: linked, shown only by the Ray tracing: view row, rt_views.h)
     // (and the build with the opacity micromap and position fetch extensions only on a device where the scene has both)
     static const bool full = scene_cuts() && scene_position_fetch();
 #define RT_REFL_BUILD(name, early) rt_refl_spirv::Lookup(name, sizeof name / 4, early)
@@ -820,6 +821,7 @@ void new_frame(State& k, uint64_t now) {
     free_dead(k);
     apply_menu();
     read_ctl();
+    if (const char* v = view_name(kViewPartRefl)) tune_now().debug = Tune::view_of(v);   // (the Ray tracing: view row, rt_views.h)
 }
 
 } // namespace

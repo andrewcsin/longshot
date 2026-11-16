@@ -53,6 +53,8 @@ struct Options {
     int rt_ao = 0, rt_shadows = 0, rt_gi = 0, rt_refl = 0, rt_lamps = 0;
     int rt_shown = 1;     // the Ray tracing: show row (rt_toggle.h): 1 the traced picture, 0 the game's own. Applied at once, with the F8 key;
                           // not saved: every start shows ray tracing
+    int rt_view = 0;      // the Ray tracing: view row (rt_views.h): 0 the normal picture, else one part's own picture (AO, Sun shadows, GI, Reflections)
+                          // alone. Applied at once, with the F7 key; not saved: every start is Off
     int realtime = 1;     // game time follows the clock (host/nn_vi.c); 0: per frame (slower frames, slower game)
     int handheld = 0;     // the game's handheld profile: ~4 fps, softer; read once, at the start (host/nn_applet.c)
     int ultrawide = 1;    // the Aspect ratio row. Saved as ultrawide=, read once, at the start (host/hos_main.c): 1 the monitor's own

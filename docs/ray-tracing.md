@@ -20,7 +20,8 @@ On. A further row, **Reflections: max roughness** (Low, Medium, High, Max), sets
 reflect the scene; it applies at once ([Reflections](#reflections)).
 
 A last row, **Ray tracing: show** (Off, On), and the <kbd>F8</kbd> key flip between the ray-traced picture and the game's own
-while the game runs, for comparing them by eye ([Showing the game's own picture](#showing-the-games-own-picture)).
+while the game runs, for comparing them by eye ([Showing the game's own picture](#showing-the-games-own-picture)). For developers,
+**Ray tracing: view** and <kbd>F7</kbd> step through each part's own picture alone ([Viewing one part](#viewing-one-part)).
 
 `RX_VK_RT=<bits>` sets all four for one run and replaces the rows: 1 AO, 2 sun shadows, 4 GI, 8 reflections (15: all
 four; `0`: all off, whatever the rows say).
@@ -48,6 +49,31 @@ sun gate takes the return as a camera cut), global illumination makes no light (
 picture is made again on the first frame back, whose hits are lit flat). The acceleration structures keep being built, so
 showing the rays again takes one frame. The game's own work is never skipped when a row is on, so nothing has to be put back.
 `vk: rt: shown on|off` is logged at each change; there is no on-screen notice (the row shows it in the menu).
+
+### Viewing one part
+
+For a developer who wants to check one part alone: **Ray tracing: view** (Graphics tab, after Ray tracing: show) and
+<kbd>F7</kbd> (any time the game has the focus; the key cannot be bound to a game button) step, while the game runs, through
+Off (the normal picture), AO, Sun shadows, GI and Reflections. Each shows that part's own debug picture, the one
+`RX_VK_RT_DEBUG` names `ao`, `shadow`, `gi` and `refl`, in place of the traced picture. Off at every start (the row is not saved),
+applied at once, and `vk: rt: view now <name>` is logged at each change. A part that is off (its `RX_VK_RT` bit not set) is
+skipped by the key, and the menu moves on over it. With Ray tracing: show Off no view is shown, and with no part on the row
+and the key do nothing.
+
+| View | Picture | Switched while the game runs |
+|---|---|---|
+| AO, Sun shadows | the mask part's `ao` and `shadow`, read from the pass's settings every frame | yes; nothing is made at the start for them |
+| GI | `gi`, the light the lit programs get, as `RX_VK_RT_GI_CTL`'s `view=gi` | yes; its pass and pictures exist whenever GI is on |
+| Reflections | `refl`, as `RX_VK_RT_REFL_CTL`'s `view=refl` | only with `RX_VK_RT_VIEWS=1` at the start |
+
+The reflections' pictures need the build of their lookup that stores them (under early fragment tests, much slower),
+which is linked into the game's lit programs at the start: `RX_VK_RT_VIEWS=1` links it without showing anything, so that the
+selector can reach Reflections; never time a run with it. Without it (and without a `RX_VK_RT_DEBUG=refl...`, which links it as
+before) the selector skips Reflections and says why once in the log. `RX_VK_RT_DEBUG=<view>` still works as it did and is the
+view shown at the start; when it names `ao`, `shadow`, `gi` or `refl` (and the part is on) the row starts there, else the
+selector leaves the part's own setting alone (also `RX_VK_RT_TUNE`'s `DEBUG` and the control files' `view=`) until the row or key is used, from
+when it sets every part's picture. Another view of `RX_VK_RT_DEBUG`, the scene's `tlas...`, is not the selector's and Off does not clear it.
+A further view is a line of the table in `gpu/vk/rt_views.h` and its part's one hook line.
 
 ## Requirements
 
@@ -652,6 +678,8 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 |---|---|
 | `RX_VK_RT=<bits>` | 1 AO, 2 sun shadows, 4 GI, 8 reflections, 16 lamp shadows; over the Graphics tab's rows. Read once |
 | <kbd>F8</kbd> (not a switch) | the Ray tracing: show row's key: the traced picture or the game's own, while the game runs |
+| <kbd>F7</kbd> (not a switch) | the Ray tracing: view row's key: the next part's own picture alone (AO, Sun shadows, GI, Reflections, then Off) |
+| `RX_VK_RT_VIEWS=1` | links the reflections' picture-storing build of their lookup at the start (slower; `RX_VK_RT_DEBUG=refl...` does too), so that the Ray tracing: view row can show Reflections. Shows nothing by itself |
 | `RX_VK_MESH_SHADERS=compute` | the mesh-shader foliage in the structure ([development guide](development.md#the-gpu)) |
 | `RX_VK_RT_DEBUG=<view>` | a debug picture instead of a part's result. Scene: `tlas` (agreement with the game's depth), `tlasn`, `tlasd`, `tlasi`, `tlasf` (front faces), `tlasm` (materials), `tlase` (emission over the materials dimmed to a fifth), `tlasg` (hit normals), `tlass` / `tlasu` (what covers a point towards the sun / straight up). Mask: `worldpos`, `normal`, `depth`, `ao`, `shadow`, `ao_raw`, `shadow_raw`, `count`, `mask_r` to `mask_a`. GI: `gi`, `gi_raw`, `gi_normal`, `gi_frames`, `gi_hits`, `gi_scale`, `gi_added`. Reflections: `refl`, `reflr` (roughness), `reflh` (hit kinds), `reflw` (share), `reflt`, `refln`, `reflv` |
 | `RX_VK_RT_DEBUG_MASK=<mask>`, `RX_VK_RT_DEBUG_POINT=x,y`, `RX_VK_RT_DEBUG_FILE=<file>` | the scene views' instance mask; the point whose covering instance is logged; a file naming the view and mask, read every 30 presents |

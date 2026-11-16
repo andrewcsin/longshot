@@ -100,6 +100,7 @@
 #include "rt_gi_spirv.h"
 #include "vk_gprof.h"   // (RX_VK_PASS_TIMING: a span per pass, so the report names them)
 #include "rt_toggle.h"   // (the Ray tracing: show row and its key)
+#include "rt_views.h"    // (the Ray tracing: view row and its key)
 #include "vk_menu.h"    // (menu_ask_cheat_action: the control file's clock=)
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -952,6 +953,7 @@ void new_frame(State& k, uint64_t now) {
     k.lit = nullptr;
     free_dead(k);
     read_ctl();
+    if (const char* v = view_name(kViewPartGI)) tune_now().debug = Tune::view_of(v);   // (the Ray tracing: view row, rt_views.h)
 }
 
 /// RX_VK_RT_GI_PROBE=<frames>: every that many frames, the fragment stage's light block of the first lit draw (the 0x4240

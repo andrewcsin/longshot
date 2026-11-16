@@ -133,6 +133,7 @@
 
 #include "vk_dump.h"
 #include "rt_toggle.h"   // (the Ray tracing: show row and its key)
+#include "rt_views.h"    // (the Ray tracing: view row and its key)
 #include "vk_menu.h"   // (opts.rt_ao: the AO's quality step)
 #include "vk_gprof.h"
 #include "vk_shader.h"
@@ -736,6 +737,7 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
     if (!k.tune_read) tune_env(base), k.tune = base, k.tune_read = true;
     if (tune_path && *tune_path && now - k.tune_frame >= 20) k.tune = base, tune_file(k.tune, tune_path), k.tune_frame = now;
     const Tune& t = k.tune;
+    if (const char* v = view_name(kViewPartMask)) k.tune.debug = debug_of(v);   // (the Ray tracing: view row, rt_views.h)
     if (hidden(mode(), opts.rt_shown)) {   // (the game's own mask: nothing written. The top level is still built, so showing the rays again is at once;
         // the history is not read on the frame it comes back (pass_frame is old), and the sun gate takes it as a camera cut)
         static uint64_t kept_frame = 0;
@@ -1131,6 +1133,7 @@ void mask_after_dispatch(VkCommandBuffer, const NvnState&, const Program&) {}
 void mask_present() {
     free_dead();
     if (changed(opts.rt_shown)) logf("vk: rt: shown %s", opts.rt_shown ? "on" : "off");
+    views_present();   // (the Ray tracing: view row, rt_views.h)
 }
 
 } // namespace mkwvk::rt

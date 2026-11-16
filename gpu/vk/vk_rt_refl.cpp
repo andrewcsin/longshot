@@ -46,11 +46,13 @@
 //   RX_VK_RT_REFL_DITHER=<0|1|2>   the dither of the march's start and of the cone's rays: 1 a pattern fixed to the pixel (the
 //                                  default: steady frame to frame, with or without a temporal upscaler), 2 moved every frame
 //                                  (for an upscaler's history to even out), 0 none
-//   RX_VK_RT_REFL_SHARE=<0-2>      neighbours share their rays (2): 1 pairs side by side, 2 the 2 x 2 quad. One ray a pixel:
+//   RX_VK_RT_REFL_SHARE=<0-3>      neighbours share their rays (2): 1 pairs side by side, 2 the 2 x 2 quad. One ray a pixel:
 //                                  the quad's first pixel traces, the others on the same surface (vector and distance close)
 //                                  take its answer: a quarter of the rays. Several (the material-F0 class's cone): each traces
 //                                  its own and the quad's answers are averaged, a filter for the cone's grain. 0: every pixel
-//                                  its own rays
+//                                  its own rays. A pixel takes the quad's answer only when its vector is within two pixels'
+//                                  angle of the first pixel's (rippled water traces its own); 3: the quad with the wide test
+//                                  it had (vectors within 18 degrees), which drew rippled water as 2 x 2 tiles, for comparison
 //   RX_VK_RT_REFL_RES=<1-4>        the kept picture's size: the scene's over this (2: a quarter of the pixels to copy and
 //                                  march over; the rippled water shows no difference against 1)
 //   RX_VK_RT_REFL_MASK=<n>         the rays' instance mask (151: rt::kOpaque | rt::kCutout | rt::kSkinned | rt::kFoliage | rt::kCaster
@@ -135,7 +137,7 @@ struct Tune {
     int rays = env_int("RX_VK_RT_REFL_RAYS", 1, 1, 16);
     int steps = env_int("RX_VK_RT_REFL_STEPS", 16, 0, 256);
     int march_all = env_int("RX_VK_RT_REFL_MARCH_ALL", 0, 0, 1);
-    int share = env_int("RX_VK_RT_REFL_SHARE", 2, 0, 2);
+    int share = env_int("RX_VK_RT_REFL_SHARE", 2, 0, 3);
     int dither = env_int("RX_VK_RT_REFL_DITHER", 1, 0, 2);
     int res = env_int("RX_VK_RT_REFL_RES", 2, 1, 4);
     int mask = env_int("RX_VK_RT_REFL_MASK", (int)(kOpaque | kCutout | kSkinned | kFoliage | kCaster), 1, 255);
@@ -224,7 +226,7 @@ void read_ctl() {
         else if ((v = value("rays"))) t.rays = std::clamp(atoi(v), 1, 16);
         else if ((v = value("steps"))) t.steps = std::clamp(atoi(v), 0, 256);
         else if ((v = value("marchall"))) t.march_all = std::clamp(atoi(v), 0, 1);
-        else if ((v = value("share"))) t.share = std::clamp(atoi(v), 0, 2);
+        else if ((v = value("share"))) t.share = std::clamp(atoi(v), 0, 3);
         else if ((v = value("screen"))) t.screen = atoi(v) != 0;
         else if ((v = value("near"))) t.close = std::clamp((float)atof(v), 0.0f, 10.0f);
         else if ((v = value("nearfar"))) t.near_far = std::clamp((float)atof(v), 0.0f, 1.0f);

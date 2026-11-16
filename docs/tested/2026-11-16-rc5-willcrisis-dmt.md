@@ -1,0 +1,3 @@
+| Date | Build | OS / desktop | GPU / driver | CPU / RAM | Settings | Where | Result |
+|---|---|---|---|---|---|---|---|
+| 2026-11-16 | v3.0.0-rc.5 (source 92d0b2e1), built by the Longshot Launcher (nightly-70) | Anatase (Fedora-based), kernel 7.3.4, Steam Gaming Mode (gamescope, Flatpak Steam), 1920x1080 fullscreen | ROG Ally X: Ryzen Z1 Extreme iGPU, RADV PHOENIX, Mesa 26.2.6 | Ryzen Z1 Extreme, 24 GB (15.3 GB visible), 30 W | 1920x1080 output, FSR 3.1 67%, built-in FG 3x, pacing on, Threaded rendering Off; `HOS_GUEST_MEMFD=1`, `RX_VK_VRAM_MB=3072`, `RX_VK_READBACK_LATE=newest,3980` | Death Mountain Trail, walking, about 2 min (run dmt, 09:58 local) | 32.3 fps median (p10 30.7, p90 35.1), the same as rc.4 at this spot with these settings |

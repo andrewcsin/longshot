@@ -11,7 +11,7 @@ RomFS with a synthetic RESTBL table and synthetic .zs files: no game data) and m
 - mods.json (tests/test_mods_list.py has the file's other rules, on Windows too): the menu's moves and switches written
   at once, the next start's order and switches read from it (a
   mod switched off serves nothing), "changed since the start" is 0 when moved back;
-- ExeFS patch files against the build's exefs_patches.txt: built in, or waiting for the next build;
+- ExeFS patch files against the build's exefs_patches.txt: built in (with the note of a built file), or waiting for the next build;
 - with no mods folder nothing is served and nothing is written.
 
 python -I -B tests/test_mods_sizes.py [--cc gcc]
@@ -108,6 +108,7 @@ int main(int argc, char **argv) {
         CHECK(strstr(detail, "RomFS: 2 files (2 replace the game's, 0 added)"));
         CHECK(strstr(detail, "ExeFS: 2 patch files, some built into the game"));
         CHECK(strstr(note, "1 ExeFS patch file is not in the game yet"));
+        CHECK(strstr(note, "ExeFS: 3 of its bytes are taken by 02-second lower in the list (main+19A0-19A2)."));   /* (a built file's note) */
         CHECK(hos_mod_info(1, &name, &detail, &note, &on) && !strcmp(name, "02-second") && !*note);
         CHECK(!hos_mod_info(3, &name, &detail, &note, &on));
         CHECK(hos_mods_changed() == 0);
@@ -226,7 +227,8 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
         h = 0x811C9DC5
         for b in b"@nsobid-00\n":
             h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
-        (game / "exefs_patches.txt").write_text("# list\n01-first\tbuilt.pchtxt\t%08x\tcode\t\n" % h, encoding="utf-8")
+        (game / "exefs_patches.txt").write_text("# list\n01-first\tbuilt.pchtxt\t%08x\tcode\t3 of its bytes are taken by 02-second "
+                                                "lower in the list (main+19A0-19A2)\n" % h, encoding="utf-8")
 
         def run(mode, root):
             r = subprocess.run([str(exe), str(root), mode], capture_output=True, text=True, timeout=60)

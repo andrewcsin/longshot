@@ -88,6 +88,7 @@
 #include "rt_budget.h"
 #include "vk_rt_hit.h"
 #include "vk_rt_census.h"
+#include "vk_rt_hitrec.h"
 #include "vk_rt_omm.h"
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -300,6 +301,7 @@ struct Note {
     bool ccw = false;        // (the draw's front face is counter-clockwise)
     bool cascade = false;    // (drawn into one of the sun's cascades, not the scene)
     bool late = false;       // (drawn after its frame's top level was built: carried)
+    hrec::Uv tex_uv;         // (its texture coordinate stream, RX_VK_RT_HIT: vk_rt_hitrec.h)
     std::vector<uint8_t> palette;   // (a skinned draw carried from the frame before: its bones as they were then)
     Skin k;
     TerrainPush t;           // (a terrain patch's: all but the addresses)
@@ -2535,7 +2537,7 @@ void dump_spirv(std::unordered_set<uint64_t> keys) {
 // ---- the debug picture --------------------------------------------------------------------------------------------------
 int debug_mode_of(const char* v) {   // (0: none; 100: the top level built, no picture)
     return !strcmp(v, "tlas") ? 1 : !strcmp(v, "tlasn") ? 2 : !strcmp(v, "tlasd") ? 3 : !strcmp(v, "tlasi") ? 4 : !strcmp(v, "tlasf") ? 5
-           : !strcmp(v, "tlasm") ? 6 : !strcmp(v, "tlasg") ? 7 : !strcmp(v, "tlasu") ? 8 : !strcmp(v, "tlass") ? 9 : !strcmp(v, "tlase") ? 11 : !strcmp(v, "build") ? 100 : 0;
+           : !strcmp(v, "tlasm") ? 6 : !strcmp(v, "tlasg") ? 7 : !strcmp(v, "tlasu") ? 8 : !strcmp(v, "tlass") ? 9 : !strcmp(v, "tlase") ? 11 : !strcmp(v, "build") ? 100 : hrec::mode_of(v);
 }
 int debug_mode() {
     static const int m = debug_mode_of(debug_view());
@@ -3169,6 +3171,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     n.program = p.key;
     n.mask = cutout ? kCutout : n.skinned ? kSkinned : kOpaque, n.ccw = ccw, n.cascade = cascade;
     if (cutout && (!n.skinned || skinned_bits())) cut_note(s, p, n.c);
+    if (hrec::wanted()) n.tex_uv = hrec::uv_of(s);
     if (late) {
         // (a skinned one's palette as it is now: the game may write that memory again before the next frame's top level)
         if (n.skinned) {
@@ -3209,6 +3212,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     if (S.frame != frame || S.notes.empty()) return VK_NULL_HANDLE;   // (nothing noted yet: a later call of the frame may have it)
     S.tlas_frame = frame, S.tlas_ok = false;
     if (scene_alpha()) hit::begin(frame);
+    if (hrec::wanted()) hrec::begin(frame);
     const auto t0 = std::chrono::steady_clock::now();
     struct Timed {
         State& S;
@@ -3318,6 +3322,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         instances.push_back(in);
         hit::place(static_cast<uint32_t>(instances.size() - 1), alpha);
         hit::tally(in.mask, alpha, why);
+        if (hrec::wanted())   // (where a hit's coordinate and colour texture are: vk_rt_hitrec.h; the cut family's matrix where cut_note found one)
+            hrec::place(static_cast<uint32_t>(instances.size() - 1),
+                        {n.tex_uv, n.g.ibuf, n.g.count, n.g.base_vertex, n.g.itype, n.skinned ? hrec::kSkinned : n.terrain ? hrec::kTerrain : hrec::kStatic,
+                         n.c.format && n.c.format != kHoles ? n.c.m : nullptr, census::colour_of(S.geo_material, S.slot_mean, GeoHash{}(n.g))});
         if (S.log_frame)   // (a logged frame: every instance, to see what stays out of view)
             logf("vk: rt scene placed: prog %016llx %u idx mask %#x %s%s%s%s%s kept %u at %.2f %.2f %.2f geo %016llx vb %llx ib %llx bv %d rot %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f",
                  (unsigned long long)n.program, n.g.count, in.mask, n.skinned ? "skinned " : "", n.terrain ? "terrain " : "",
@@ -4201,6 +4209,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             instances.push_back(in);
             hit::place(static_cast<uint32_t>(instances.size() - 1), e.alpha);
             hit::tally(in.mask, e.alpha, e.alpha_why);
+            if (hrec::wanted()) hrec::mesh(static_cast<uint32_t>(instances.size() - 1));
             if (mesh_test_key && e.program == mesh_test_key) in.mask = (uint8_t)mesh_test_mask;
             if (debug_mode()) S.placed_now.push_back({e.program, (int32_t)md.cap, in.mask, 'g', {}});
             S.st_foliage++;
@@ -4312,6 +4321,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         instances.push_back(in);
         hit::place(static_cast<uint32_t>(instances.size() - 1), e.alpha);
         hit::tally(in.mask, e.alpha, e.alpha_why);
+        if (hrec::wanted()) hrec::mesh(static_cast<uint32_t>(instances.size() - 1));
         if (mesh_test_key && e.program == mesh_test_key) in.mask = (uint8_t)mesh_test_mask;
         if (debug_mode()) S.placed_now.push_back({e.program, (int32_t)md.cap, in.mask, 'g', {}});
         S.st_foliage++;
@@ -4435,6 +4445,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         vkCmdUpdateBuffer(cmd, S.instances, (uint64_t)at * sizeof instances[0], (uint64_t)n * sizeof instances[0], &instances[at]);
     }
     hit::flush(cmd, count);   // (the cut-outs' bits made, and the instances' table written, as the instances were)
+    if (hrec::wanted()) hrec::flush(cmd, count);
     full_barrier(cmd, "barrier (rt scene: before the top level)");   // (the bottom levels built, the instances written; the scratch free again)
     ti.dstAccelerationStructure = S.tlas;
     ti.scratchData.deviceAddress = S.scratch_address;
@@ -4686,6 +4697,7 @@ void scene_after_draw(VkCommandBuffer cmd, const NvnState&, const Program& p, co
     static const uint32_t cull = getenv("RX_VK_RT_DEBUG_MASK") ? (uint32_t)strtoul(getenv("RX_VK_RT_DEBUG_MASK"), nullptr, 0) & 0xff : 0xff;
     pc.mask = S.debug_now.load(std::memory_order_relaxed) >= 0 ? S.debug_mask.load(std::memory_order_relaxed) : cull;
     end_pass(cmd);
+    if (dm == 12 || dm == 13) return hrec::debug(cmd, tlas, S.point, dv, cv, &pc, at.width, at.height);   // (RX_VK_RT_HIT: vk_rt_hitrec.h)
     GprofSpan gp(cmd, "rt scene: the debug picture");
     VkWriteDescriptorSetAccelerationStructureKHR wa{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
     wa.accelerationStructureCount = 1, wa.pAccelerationStructures = &tlas;

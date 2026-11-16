@@ -680,6 +680,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_LIGHTS=1` | reads the game's list of local lights each frame, on its own (no other part is needed; nothing uses it yet): [Local lights](#local-lights) |
 | `RX_VK_RT_LIGHTS_LOG=<n>` | every n-th frame with a list, a `vk: rt: lights:` line: the count and the first four lamps |
 | `RX_VK_RT_CENSUS=<n>` | every n-th frame, a line for each distinct program the scene takes (vertex attributes, textures, the colour and alpha picks) and totals by class: [Census](#census) |
+| `RX_VK_RT_HIT=1` | the scene's instances get a record that says where a hit's texture coordinate and colour texture are, and the game's textures a bindless table; the views `RX_VK_RT_DEBUG=hitc` (primary rays shaded with each hit's colour texture, level 0, no light) and `hitu` (the coordinate as red and green) show them. Nothing else changes. Off by default: [Textured hits](#textured-hits) |
 | `RX_VK_RT_OMM=0`, `RX_VK_RT_FETCH=0`, `RX_VK_RT_CUT=0`, `RX_VK_RT_HOLES=0` | no micromaps, no position fetch, alpha-tested models whole, the ground whole |
 | `RX_VK_RT_CUTOUT`, `RX_VK_RT_SUN_CUTOUT=1` | the scene's rule for what is a cutout (1 default; 0 alpha to coverage only, 2 any discard); the sun's rays meet the alpha-tested cards by their coverage (off by default) |
 
@@ -716,3 +717,33 @@ late, blocker, caster; a frame's mean), how many were placed and how many of the
 `no texture yet`, `waiting` (the frame's budget of bakes), `arena full`, `not baked`, `solid mesh` (a mesh draw that is not cards), `static map's`. A second line
 says the triangles and micro-triangles baked in those frames (cut-outs, mesh cards) and the arena's fill. The scene's own line's "cut by a micromap" counts
 the mesh draws captured (not kept) this frame that have cards, not the instances with bits.
+
+## Textured hits
+
+Stage 2 of making the rays' hits textured (`RX_VK_RT_HIT=1`, off by default; with it off nothing is made, bound or recorded). Two things are made, and one
+debug picture reads them; the AO, sun, global illumination and reflection passes are as they were.
+
+**The record** (`rt_hitrec_math.h`, `vk_rt_hitrec.cpp`): one 64-byte record for each instance of the top level, in a buffer indexed by the instance's number
+(`rayQueryGetIntersectionInstanceIdEXT`, as `rt::hit`'s table is; `instanceCustomIndex` is untouched). For a static or skinned draw it names, by device
+address, the game's own index buffer (the bottom level was built from it, so the primitive number is the triangle's number in it) and the stream of vertex
+attribute 8, the texture coordinate of every static and skinned program the [census](#census) found (RG16, RG16F, RG16SN, RG32F, RG8), with its stride,
+the number of triangles and vertices a shader may read, the draw's base vertex, the coordinate's 2 x 3 matrix (the one `cut_note` finds for the cut family
+with `RX_VK_RT_ALPHA=1`, else the identity) and the colour texture's slot: the texture the scene's colour rule already picked for the geometry (the
+first sRGB-view 2D texture of the lit program, `material_note`). The height-field ground and the mesh-shader cards are recorded as having no texture.
+Every address is of a range `gpu_buffer_bind` found in one buffer, whose address is a multiple of 4; the shader reads 32-bit words of it only, and the
+counts in the record are chosen so that no word it reads ends after the range (`rt_hitrec_math.h`'s header; proven in `tests/test_rt_hitrec.py`).
+
+**The bindless table** (`vk_rt_bindless.cpp`): a descriptor set of its own (set 1 of the pass that reads it): binding 0 an array of sampled 2D_ARRAY views (a
+plain 2D texture is one layer of an array), binding 1 the sampler (linear, repeating). Partially bound and updatable after bind, so a slot is written with
+no wait. The scene asks every frame for the textures its instances use; a texture is borrowed, never caused: the slot is given only for a texture that is
+resident (uploaded, not rendered by the GPU, not sparse, not a cube), and asking never uploads one. A slot is keyed by the texture and the view it resolved
+to, so a view made again gets another slot; a slot nothing used for more than 8 frames is let go and written as a 1x1 white dummy, and is never written while
+a frame that could read it is in flight. A device without the descriptor indexing features (or with fewer than 256 descriptors) is refused with one log line,
+and the view then draws nothing (the game's own picture stays).
+
+**The views.** `RX_VK_RT_DEBUG=hitc` shades each primary ray's hit with its colour texture at the hit's coordinate, mip level 0, no lighting (the game's
+exposure and tone map run over it, as over the other scene views); `hitu` shows the coordinate as red (u) and green (v), each repeating. A hit with no texture
+is a flat marker colour: orange terrain, cyan mesh-shader cards, magenta no coordinate in a format read, yellow no colour texture known for the geometry, red
+the colour texture cannot be borrowed now, violet a stream or the indices not readable, white a coordinate out of range, grey no record; a ray that misses
+where the game drew is dark blue, in the sky black. `hitu` shows the coordinate wherever it is known, even where the texture is not. A line every 120 frames
+tells the shares: hits with a texture, without (by reason), misses. With `RX_VK_RT_ALPHA=1` the view's rays test the cut-outs' bits as the other views do.

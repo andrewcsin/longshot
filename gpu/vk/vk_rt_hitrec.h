@@ -1,0 +1,54 @@
+// Textured ray hits, stage 2 of docs/ray-tracing.md's Textured hits (RX_VK_RT_HIT=1, off by default; nothing here runs or is made without it): for
+// each instance of the scene's top level a record (rt_hitrec_math.h's Rec) that says where a hit's texture coordinate and colour texture are, kept in a
+// buffer the ray's shader reads by the instance's number (as rt::hit's table is, vk_rt_hit.h), and the bindless table of the game's textures the
+// records name (vk_rt_bindless.h). The one reader so far is a debug picture, RX_VK_RT_DEBUG=hitc (primary rays shaded with each hit's colour texture at its
+// coordinate) or hitu (the coordinate as red and green): no pass of the normal picture changes. Static and skinned geometry is recorded (the game's own index
+// buffer and its attribute 8, the coordinate every program of the census has); the height-field ground and the mesh-shader cards are recorded as having
+// no texture, with the reason.
+#pragma once
+
+#include "rt_hitrec_math.h"
+#include "vk_rt.h"
+#include "vk_rt_census.h"
+
+namespace mkwvk::rt::hrec {
+
+constexpr uint32_t kStatic = rt_hitrec::kStatic, kSkinned = rt_hitrec::kSkinned, kTerrain = rt_hitrec::kTerrain, kMesh = rt_hitrec::kMesh;
+
+/// RX_VK_RT_HIT, read once: 1 on, 0 off (the default)
+bool wanted();
+/// RX_VK_RT_DEBUG's view for the textured hits: 12 for hitc, 13 for hitu (the scene's debug_mode numbering), else 0
+int mode_of(const char* view);
+
+/// A draw's texture coordinate stream (vertex attribute 8, in a format rt_hitrec_math.h reads): format 0 when it has none
+struct Uv {
+    uint64_t buffer = 0, size = 0;       // (the stream's GPU address and bound size)
+    uint32_t stride = 0, offset = 0, format = 0;
+};
+Uv uv_of(const NvnState& s);
+
+/// What the scene knows of an instance's draw
+struct Draw {
+    Uv uv;
+    uint64_t ibuf = 0;                   // (the first index, a GPU address)
+    int32_t count = 0, base_vertex = 0;  // (indices; added to each index)
+    uint8_t itype = 0;                   // (1: 16-bit indices, 2: 32-bit)
+    uint32_t cls = kStatic;
+    const float* m = nullptr;            // (the coordinate's 2 x 3 matrix where the scene knows one, else identity)
+    census::Pick colour;                 // (the scene's colour texture for the geometry, null when none)
+};
+
+/// The top level's frame starts (scene_tlas): last frame's records are forgotten, idle texture slots go
+void begin(uint64_t frame);
+/// Instance number `instance` of this frame's top level
+void place(uint32_t instance, const Draw& d);
+/// ... is a mesh-shader card draw: no texture, said so
+void mesh(uint32_t instance);
+/// The frame's records written to the table's buffer and the bindless table made ready, recorded into cmd (outside a render pass), before the top level is built
+void flush(VkCommandBuffer cmd, uint32_t instances);
+/// The debug picture (mode 12 or 13): the camera's primary rays over the scene's colour. pc: the scene's debug push constants (128 bytes, vk_rt_scene.cpp).
+/// Records into cmd (outside a render pass)
+void debug(VkCommandBuffer cmd, VkAccelerationStructureKHR tlas, VkSampler point, VkImageView depth, VkImageView color, const void* pc, uint32_t width,
+           uint32_t height);
+
+}   // namespace mkwvk::rt::hrec

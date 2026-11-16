@@ -266,7 +266,8 @@ def check_lift_env():
             for name, changes in (("RX_VK_NO_PROGRAM_CACHE", False), ("RX_MARCH", False), ("SUYU_RECOMP_STRICT", True),
                                   ("RX_TARGET", True), ("A64_NO_VFPX", True), ("A64_VECFP", True),
                                   ("OOT_EXEFS_PATCHES_SHA1", True), ("OOT_EXEFS_PATCHES", False), ("HOS_MODS", False),
-                                  ("HOS_OPTIONS_FILE", False)):
+                                  ("HOS_OPTIONS_FILE", False),
+                                  ("OOT_EXEFS_MODULES_SHA1", True), ("OOT_EXEFS_MODULES", False)):
                 with mock.patch.dict(os.environ, {name: "1"}):
                     check("%s in the environment %s the key" % (name, "changes" if changes else "leaves"),
                           (make_game.lift_key(exefs, work, env("a")) != key) == changes)

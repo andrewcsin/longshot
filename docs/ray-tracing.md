@@ -13,7 +13,7 @@ The code is in `gpu/vk`: `vk_rt.h` (the interface), `vk_rt_scene.cpp` (the accel
 ## Turning it on
 
 The Graphics tab has a **Ray tracing (Experimental)** section with six rows: Ray-traced ambient occlusion, Ray-traced sun shadows,
-Ray-traced global illumination, Ray-traced reflections, Ray-traced lamp shadows and Ray-traced lantern lights (ours: [Lantern lights in the picture](#lantern-lights-in-the-picture); it needs global illumination on). Whether each is on is read once, at the
+Ray-traced global illumination, Ray-traced reflections, Ray-traced lamp shadows and Ray-traced lantern lights (ours: [Lantern lights in the picture](#lantern-lights-in-the-picture); in its deferred way, the default, it needs only a GPU with ray tracing; injected, it needs global illumination on). Whether each is on is read once, at the
 start, so turning one on or off applies after a restart. The AO's row has quality steps in place of On: Low, Medium, High
 and Ultra, which apply at once ([The AO in the game's SSAO image](#the-ao-in-the-games-ssao-image)); the others are Off or
 On. A further row, **Reflections: max roughness** (Low, Medium, High, Max), sets how rough a surface may be and still
@@ -25,7 +25,7 @@ while the game runs, for comparing them by eye ([Showing the game's own picture]
 and <kbd>F5</kbd> (down) and <kbd>F6</kbd> (up) set the strength of our lanterns' lights, [Emitter lights](#emitter-lights).
 
 `RX_VK_RT=<bits>` sets them for one run and replaces the rows: 1 AO, 2 sun shadows, 4 GI, 8 reflections (15: all
-four), 16 lamp shadows, 32 the lantern lights (ours; it needs bit 4: 32 alone is dropped and the log says so; 63: all); `0`: all off, whatever the rows say.
+four), 16 lamp shadows, 32 the lantern lights (ours; in the injected way, `RX_VK_RT_DI_WAY=inject`, it needs bit 4: 32 alone is dropped and the log says so; the deferred way, the default, takes the [guide buffers](#guide-buffers) and needs no other bit; 63: all); `0`: all off, whatever the rows say.
 
 The game draws its plants with mesh shaders, whose output can only be read back through the compute fallback: the
 plants are put in the structure by running that fallback for capture alone, in both mesh modes (see
@@ -919,7 +919,7 @@ images as they are, come later (`work/rt/research/design-guide-buffers.md` has t
 - **The frame.** At the first patched lit draw into the scene's colour (the target most such draws of the frame before went into, as the lamp shadows find it): the pass is ended, the images made for the scene's size if they are not (a resize makes new ones and
   lets the old go 8 frames on), cleared, a barrier. From there a patched draw into the scene that does not blend binds the images; any other draw of a patched program binds a **scratch set** of three images of one texel, whose stores land in the one texel nobody reads.
   With the guides off nothing is patched, no set is made and every hook is one load: the pipelines are the ones they were.
-- **Switch**: `RX_VK_RT_GUIDES=<0|1>`. Unset, on when a consumer wants them (the lantern lights' deferred way, the next change; none yet: off); with `1`, any `RX_VK_RT` bit makes them and the views show them. Read once (the modules are
+- **Switch**: `RX_VK_RT_GUIDES=<0|1>`. Unset, on when a consumer wants them: the lantern lights' deferred way (`RX_VK_RT_DI_WAY` is not `inject`) with bit 32; with `1`, any `RX_VK_RT` bit makes them and the views show them. Read once (the modules are
   patched when they are made). A device with no stores from fragment shaders, or too few bound descriptor sets (a program with all four parts' sets and ours needs 5; the limit is 4 at least and 32 on every desktop driver), leaves its programs as they are
   and says so once.
 - **Views**: **Normal** (x, y, z times 0.5 plus 0.5), **Roughness** (grey), **Albedo**, **F0** (grey times 10: 0.04 shows 0.4), **Guide coverage**: sky dark grey, a surface with **no guide magenta**, normal and roughness only (no albedo found) yellow,
@@ -937,11 +937,41 @@ images as they are, come later (`work/rt/research/design-guide-buffers.md` has t
 
 ## Lantern lights in the picture
 
-`RX_VK_RT` bit **32** (the Graphics tab's **Ray-traced lantern lights** row, after Ray-traced lamp shadows; `RX_VK_RT=36` is GI and this) puts the lights we make ([Emitter lights](#emitter-lights): the lanterns' bulbs, glass and
-window panes, in the [light grid](#light-grid)) into the picture the player sees, as direct light with a traced shadow each. The code is `gpu/vk/vk_rt_di.cpp` (`vk_rt_di.h`), the rules without Vulkan
-`rt_di_policy.h`, the shaders `shaders/rt_di.comp` and `rt_di_up.comp` (made by `shaders/rt_di_build.sh`, four headers of ours, none of #727's touched), `tests/test_rt_di.py`.
-Until now these lights were in the Lamps picture only; the **Lamps (DI)** view stays as it is, and is how to see the lights alone.
+`RX_VK_RT` bit **32** (the Graphics tab's **Ray-traced lantern lights** row, after Ray-traced lamp shadows; `RX_VK_RT=32` is the lights alone, `=36` with global illumination) puts the lights we make ([Emitter lights](#emitter-lights): the lanterns' bulbs, glass and
+window panes, in the [light grid](#light-grid)) into the picture the player sees, as direct light with a traced shadow each: a diffuse term, and in the deferred way a specular highlight. The code is `gpu/vk/vk_rt_di.cpp` (`vk_rt_di.h`; the way, the control file,
+the status line, the injected way), `vk_rt_di_def.cpp` (the deferred way), the rules without Vulkan `rt_di_policy.h`, the shaders `shaders/rt_di.comp` and `rt_di_up.comp` (the injected way; made by `shaders/rt_di_build.sh`) and `rt_di_def.comp`
+and `rt_di_def_up.comp` (the deferred; `shaders/rt_di_def_build.sh`; headers of ours, none of #727's touched), `tests/test_rt_di.py`. The **Lamps (DI)** view stays as it is, and is how to see the lights alone.
 
+**Two ways, never both.** The way is chosen once a frame (`rt_di_policy.h way_of`): the control file's `diway=` over `RX_VK_RT_DI_WAY` over the [guides](#guide-buffers) being on. Where the way is the deferred one the injected pass does not run, and the
+other way round; what the injected way left in global illumination's added image is cleared when the way changes while the game runs.
+- **Deferred** (`RX_VK_RT_DI_WAY=deferred`, and the default whenever the guides are on, i.e. unless `RX_VK_RT_DI_WAY=inject` or `RX_VK_RT_GUIDES=0`): a compute pass **after the lit draws**, at the fog's composite of the world (`1a7482c0ec9991ea`: where global
+  illumination's `RX_VK_RT_GI_WAY=composite` adds to the colour; the scene's colour before the game's fog, exposure and post-processing), and before global illumination keeps the lit colour for its next frame's rays, so the light bounces as the injected way's does. For
+  every pixel **with a guide** it walks the lights of the grid cell the pixel's world position is in, traces the injected way's own shadow ray for each, and adds to the scene's HDR colour
+  `kInjectScale * ( albedo * sum(incident * N.L / pi * vis) + spec * sum(incident * lobe * vis) )` with the guide's normal, roughness and F0. A pixel without a guide gets **nothing**. It needs no global illumination: **bit 32 needs bit 4 only in the injected way**,
+  so `RX_VK_RT=32` alone is on where the deferred way is possible (the guides not switched off, the way not asked to be `inject`), and the Graphics tab's row no longer needs the global illumination row.
+- **Injected** (`RX_VK_RT_DI_WAY=inject`; the only way without the guides): the lights are added to the term global illumination hands the lit programs, as before ([The injected way](#the-injected-way)): the depth's flat normal, no highlight, only the lit
+  programs with the hemisphere ambient (about half), and bit 4.
+
+The two terms of the deferred way:
+- **Diffuse**: `albedo * (colour * attenuation) * (N.L / pi) * vis * pi`, N the guide's shading normal, the sum over the cell's lights, `vis` the shadow ray. **The calibration is the injected way's**: `rt_light_radiance` times `kInjectScale` (pi: the Lamps view's units, the
+  derivation in `rt_di_policy.h` and `work/rt/research/di-notebook.md`) is added to the lit programs' ambient, which they multiply with the albedo and nothing else, so on a surface both ways serve, with the same normal, the same lights and the same gain, the deferred
+  diffuse equals the injected term (`rt_di_policy.h deferred_diffuse == lit`, checked by `tests/test_rt_di.cpp`). The live gain (**Ray tracing: lantern light**, F5 / F6, x0.21 at the start) is in the lights' colours, so it scales both terms.
+- **Specular**: the game's own lamp specular, read in the world program's text (`work/rt/shaders/1a8719e2daaab273`; `lit-shader-lamps.md` Q2): `colour * attenuation * F * D * Vis * N.L`, `F` Schlick's with the game's exponent `0.04 + 0.96 * 2^((-5.55473 v.h - 6.98316) v.h)`
+  generalised to the guide's F0, `D` the GGX with `alpha = roughness^2` and its 1 / pi, `Vis` the Schlick-GGX of the game, `k = (roughness + 1)^2 / 8`, with the 1 / 4 (`rt_di_policy.h fresnel, ggx, visibility, lobe`: the C++ the shader repeats). A lantern is a
+  sphere or a pane, not a point: its **angular size widens the lobe** as Karis' sphere light does (Real Shading in UE4, 2013: `alpha' = saturate(alpha + radius / (3 distance))`, the lobe's energy kept by `(alpha / alpha')^2`; the constant is from memory of the paper and
+  not checked against it; the radius is the sphere's, or `sqrt(area / pi)` of a pane). **Its scale is the diffuse term's pi** (`rt_di_policy.h deferred_specular`): the game's lamps give the diffuse with 1 / pi of what the injected way adds, and the specular as it is, so
+  taking pi on both keeps the game's ratio of the two; the calibration of the diffuse term is the owner's, by eye, and the highlight's is that ratio. `RX_VK_RT_DI_SPECULAR=<x>` (1) and `dispec=<x>` in the control file scale the highlights alone, so they can be judged apart (0: none).
+  No Fresnel-weighted diffuse, no multiple scattering, no specular occlusion; the highlight is not in the Lamps view.
+
+**Pass and size.** `rt_di_def.comp` at the **scene's size** by default (`RX_VK_RT_DI_SIZE=full`, `disize=full`: normal maps and highlights are per pixel; it writes the scene's colour, `r11g11b10f` read and written by each pixel's own invocation), or at **half**
+size (`RX_VK_RT_DI_SIZE=half`): a half-size texel's sums (the diffuse irradiance, the highlight, and the pixel's plane) and `rt_di_def_up.comp` with global illumination's plane-aware weights, as the injected way's upsample (`rt_di_up.comp`), the diffuse sum
+multiplied with each pixel's **own** albedo from the guide at the scene's size, the highlight as the half-size pass found it. The injected way's size stays half unless `RX_VK_RT_DI_SIZE=full`. Three builds of the trace, as the Lamps view's: opacity micromaps, the
+cut-outs' baked bits (`RX_VK_RT_ALPHA=1`), plain; the ray's start, stop, mask and cut-out rules are the Lamps picture's (`lamp_visible` is that picture's, line for line, which the test compares). The pass counts the pixels it lit and the pixels of the surface with no guide
+(the sky left out) into a host-visible buffer, a slot a frame, read back five frames on. Profile spans (`RX_VK_PASS_TIMING=1`): `rt di: deferred, the lights on the guides`, `rt di: deferred, to the scene's size` (half only).
+
+### The injected way
+
+`rt_di.comp` and `rt_di_up.comp`, as they were (the text below is that way's; bit 4 is what it needs):
 - **The way in** is global illumination's. The lit programs take `ambient = max(ambient * scale + added, 0)` and multiply that with the surface's own albedo ([The way in](#the-way-in)); `added` is
   an image of the scene's size that `vk_rt_gi.cpp` fills (`rt_gi_upsample.comp`) and the programs sample. Our term is **added to that image**, by a pass that runs right after GI's upsample and before the first lit draw
   samples it (one hook line in `compute()`, and one that makes the image exist when GI's own `RX_VK_RT_GI_ADD` is 0). So GI's temporal and a-trous filters never see it and never blur its shadows; the lit colour GI keeps for the next
@@ -957,15 +987,19 @@ Until now these lights were in the Lamps picture only; the **Lamps (DI)** view s
   attenuation straight on). The term is calibrated to that picture: it is **pi times the sum** (`rt_di_policy.h kInjectScale`), so a white, fully diffuse surface (albedo 1) has in the final picture, before the game's exposure,
   what the Lamps picture shows for the same lights and gain; a surface of albedo a has a times it, and the game's own lamps would give 1 / pi of it (the lantern light gain, x0.21 at the start, was chosen by eye in the final picture, not in this one: x0.0859 was chosen here).
   The live **Ray tracing: lantern light** gain (F5 / F6) is in the lights' colours, so it acts on this term at once, as it does on the picture.
-- **Switches.** Bit 32 needs bit 4 (GI): the injection path is GI's patched lit programs and their set, which exist only with the bit, and a zero GI term without it would need #727's patch and set to run for nothing, more than a small change:
-  `RX_VK_RT=32` alone is dropped (logged once, `vk: rt di: RX_VK_RT bit 32 ... needs bit 4`) and so is the row without the GI row. Bit 32 reads the game's lamp list on its own (`RX_VK_RT_LIGHTS=1` is not needed, and the lantern lights
-  come with it). `RX_VK_RT_DI_SIZE=<half|full>` (half). In the lamp shadows' control file (`RX_VK_RT_LAMPS_CTL`, read once a frame, the other words are theirs): **`di=0|1`** turns the term off or on while the game runs (for pictures with and
-  without in one run), `disize=half|full` changes the size. With the **Ray tracing: show** row Off (F8) GI makes no light and neither does this. With `di=0` the pass does not run (and, where GI's own added strength is 0, the image is cleared once).
-- **Status line**, every 600 frames: `vk: rt di: on, half size (1920x1080), 4 lights in the grid; the term was added this frame; 598 of 600 frames since the last line had it`, or `the term was not added this frame (<why>)`: switched off
-  (`di=0`), GI made no frame (the game's own picture is shown, or there is no scene), no lights in the grid, no top level, a pipeline or image not made, the cut-outs' bits not baked yet. The first frame with the term logs one line with the strength.
-- **What the light lacks.** No normal maps (the normal is the depth buffer's, as in the Lamps picture; the guide buffers come later), no specular, no sphere's horizon term; the shadow ray goes to the light's centre (hard shadows). Only the lit
-  programs GI patches take it: those with the hemisphere ambient (about half of all). **Double counting is not solved**: the game's own baked glow around a lantern (its warm ambient, its bulb's halo) is still there under the new light.
+- **What this way lacks.** No normal maps (the normal is the depth buffer's, as in the Lamps picture), no specular, no sphere's horizon term; the shadow ray goes to the light's centre (hard shadows). Only the lit
+  programs GI patches take it: those with the hemisphere ambient (about half of all), which is why the deferred way exists. **Double counting is not solved** in either way: the game's own baked glow around a lantern (its warm ambient, its bulb's halo) is still there under the new light.
   A pixel whose depth does not agree with the structure's (leaf edges) is lit or shadowed by the structure's geometry.
+
+### Switches and the control file
+
+- `RX_VK_RT_DI_WAY=<inject|deferred>` (unset: deferred when the guides are on), `RX_VK_RT_DI_SIZE=<half|full>` (the deferred way's full, the injected way's half), `RX_VK_RT_DI_SPECULAR=<x>` (1, the highlights' strength, 0 to 16), `RX_VK_RT_GUIDES=<0|1>` ([Guide buffers](#guide-buffers)).
+- In the lamp shadows' control file (`RX_VK_RT_LAMPS_CTL`, read once a frame, the other words are theirs): **`di=0|1`** turns the term off or on while the game runs (for pictures with and without in one run), **`diway=auto|inject|deferred`** changes the way (the injected way
+  needs bit 4: without it the term is not added and the status line says why), `disize=half|full` the size, `dispec=<x>` the highlights. With the **Ray tracing: show** row Off (F8) the term is not added in either way. With `di=0` the pass does not run (and, where GI's own
+  added strength is 0, the injected way's image is cleared once). `vk: rt di: switches now: ...` is logged at each change.
+- **Status line**, every 600 frames: `vk: rt di: on, deferred way, full size (2560x1440), 4 lights in the grid, highlights x1.00; the term was added this frame; 598 of 600 frames since the last line had it; 1234567 pixels with a guide, 89 without (the sky left out)`, or `the term was
+  not added this frame (<why>)`: switched off (`di=0`), global illumination made no frame (the injected way), no fog composite into the scene (the deferred), no guide buffers this frame, no lights in the grid, no top level, a pipeline or image not made, the cut-outs' bits not
+  baked yet. The pixel counts are the pass's own, a few frames old (the sky left out: a pixel counts as without a guide where depth is below 1 and the flags say none or no albedo). The first frame with the term logs one line with the strength.
 
 ## Census
 
@@ -1129,8 +1163,10 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 
 | Switch | What it does |
 |---|---|
-| `RX_VK_RT=<bits>` | 1 AO, 2 sun shadows, 4 GI, 8 reflections, 16 lamp shadows, 32 the lantern lights in the picture (needs 4); over the Graphics tab's rows. Read once |
-| `RX_VK_RT_GUIDES=<0\|1>` | the [guide buffers](#guide-buffers): the shading normal, roughness, albedo and F0 the lit programs store (unset: off until a consumer exists; `1`: the views show them). Read once |
+| `RX_VK_RT=<bits>` | 1 AO, 2 sun shadows, 4 GI, 8 reflections, 16 lamp shadows, 32 the lantern lights in the picture (needs 4 in the injected way only); over the Graphics tab's rows. Read once |
+| `RX_VK_RT_GUIDES=<0\|1>` | the [guide buffers](#guide-buffers): the shading normal, roughness, albedo and F0 the lit programs store (unset: on when the lantern lights' deferred way is wanted). Read once |
+| `RX_VK_RT_DI_WAY=<inject\|deferred>`, the control file's `diway=auto\|inject\|deferred` | the lantern lights' way in: injected into global illumination's added term (needs bit 4; no highlights, no normal maps), or deferred on the guides (default when they are on): [Lantern lights in the picture](#lantern-lights-in-the-picture) |
+| `RX_VK_RT_DI_SPECULAR=<x>`, the control file's `dispec=<x>` | the lantern lights' highlights' strength against the diffuse term's (1; 0: none; deferred way only) |
 | `RX_VK_RT_DI_SIZE=<half\|full>`, the control file's `di=0\|1`, `disize=half\|full` | the lantern lights in the picture: the size the pass is computed at (half), and while the game runs whether the term is added and at what size: see [Lantern lights in the picture](#lantern-lights-in-the-picture) |
 | `RX_VK_RT_SCENE_BIG=<n>`, `RX_VK_RT_SCENE_LEAVE=<key>,...`, `RX_VK_RT_SCENE_CTL=<file>`, `RX_VK_RT_SCENE_WHO=x,y;...` | the n largest instances of the top level and the n largest above the camera told every 600 frames with the passes that drew them; a test that leaves named geometries out, and the sun probes: what the mask part's sun ray meets at points of the picture; the live file's `leave=<key>,mesh,nobox,class:<mask>,...` / `leave=` / `who=`: see [Big geometry](#big-geometry-rx_vk_rt_scene_big) |
 | <kbd>F8</kbd> (not a switch) | the Ray tracing: show row's key: the traced picture or the game's own, while the game runs |

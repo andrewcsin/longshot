@@ -12,9 +12,17 @@
 // depth pre-pass, before the first lit draw (vk_rt_gi.cpp compute, one hook line). The lit colour global illumination keeps for the next frame's rays has the term in it, so the light bounces too.
 // No normal maps (the normal is the depth buffer's, as in the Lamps picture), no specular, and the light adds to what the game's baked glow around a lantern already shows (not solved).
 //
-// SWITCHES (all need RX_VK_RT's bit 32, which needs bit 4):
-//   RX_VK_RT_DI_SIZE=<half|full>   the size of the pass (half)
-//   RX_VK_RT_LAMPS_CTL=<file>      the lamp shadows' control file, read once a frame also here: `di=<0|1>` the term is added or not, `disize=<half|full>`
+// TWO WAYS (the second is ours, vk_rt_di_def.cpp, added with the guide buffers, vk_rt_guides.cpp): the INJECTED way above, and the DEFERRED way, a pass on the guide buffers at the fog's
+// composite that adds the light to the scene's colour for every pixel with a guide: the diffuse term with the shading normal (the normal map in it) and the albedo, and a specular highlight.
+// This file decides the way once a frame (rt_di_policy.h way_of: the control file's `diway=` over RX_VK_RT_DI_WAY over the guides being on); the other does not run: the two never both add.
+// Only the injected way needs global illumination (bit 4).
+//
+// SWITCHES (all need RX_VK_RT's bit 32, which needs bit 4 only for the injected way):
+//   RX_VK_RT_DI_WAY=<inject|deferred>  the way (deferred when the guides are on: RX_VK_RT_GUIDES, which is on when this is not `inject`)
+//   RX_VK_RT_DI_SIZE=<half|full>       the size of the pass (the deferred way's full, the injected way's half)
+//   RX_VK_RT_DI_SPECULAR=<x>           the highlights' strength against the diffuse term's (1; the deferred way only)
+//   RX_VK_RT_LAMPS_CTL=<file>          the lamp shadows' control file, read once a frame also here: `di=<0|1>` the term is added or not, `disize=<half|full>`, `diway=<auto|inject|deferred>`,
+//                                      `dispec=<x>`
 // Bit 32 reads the game's lamp list on its own (RX_VK_RT_LIGHTS=1 is not needed). With the Ray tracing: show row Off (F8) global illumination makes no light and neither does this.
 #include "vk_rt_di.h"
 
@@ -29,7 +37,10 @@
 #include <vector>
 
 #include "rt_di_policy.h"
+#include "rt_toggle.h"      // (the Ray tracing: show row: the deferred way adds nothing while the game's own picture is shown)
 #include "vk_gprof.h"        // (RX_VK_PASS_TIMING: a span per pass, so the report names them)
+#include "vk_menu.h"
+#include "vk_rt_di_def.h"   // (the deferred way)
 #include "vk_rt_emitters.h"  // (how many lights the grid holds)
 #include "vk_rt_hit.h"       // (the cut-outs' bits, where the device has no micromaps)
 #include "vk_rt_show.h"      // (LampRules: the lamp shadows' ray rules, which the Lamps picture traces with and so does this)
@@ -64,7 +75,7 @@ struct Image {
 
 struct State {
     std::mutex mu;
-    rt_di::Live live{true, rt_di::size_div_from(getenv("RX_VK_RT_DI_SIZE"))};
+    rt_di::Live live{true, rt_di::size_ask_from(getenv("RX_VK_RT_DI_SIZE")), rt_guide::ask_from(getenv("RX_VK_RT_DI_WAY")), rt_guide::specular_from(getenv("RX_VK_RT_DI_SPECULAR"))};
     Pipe trace, up;
     VkSampler point = VK_NULL_HANDLE;
     bool sampler_tried = false;
@@ -77,7 +88,7 @@ struct State {
     bool ran = false;                  // (inject was called this frame)
     rt_di::Why why = rt_di::Why::kNone;
     uint32_t frames = 0, added_frames = 0, lights = 0;
-    bool told = false;
+    bool told = false, told_deferred = false;
 };
 State& st() {
     static State& s = *new State;   // (never destroyed: the game's threads may come while the process leaves)
@@ -250,6 +261,9 @@ void clear_term(VkCommandBuffer cmd, State& k, const Frame& f) {
     vkCmdClearColorImage(cmd, f.added_image, VK_IMAGE_LAYOUT_GENERAL, &black, 1, &all);
 }
 
+/// The way this frame goes: the control file's (RX_VK_RT_DI_WAY at the start) over the guides being on
+rt_guide::Way way_now(const State& k) { return rt_di::way_of(k.live, guides_on()); }
+
 /// The two passes (k.mu held); why not, or kNone
 rt_di::Why run(VkCommandBuffer cmd, State& k, const Frame& f) {
     using rt_di::Why;
@@ -258,7 +272,7 @@ rt_di::Why run(VkCommandBuffer cmd, State& k, const Frame& f) {
     if (!f.view || !f.view->valid || !f.depth || !f.added_view || !f.added_image) return Why::kNoViews;
     const View& v = *f.view;
     if (!make_pipes(k)) return Why::kNoPipe;
-    if (!make_images(cmd, k, v.width, v.height, k.live.div)) return Why::kNoImages;
+    if (!make_images(cmd, k, v.width, v.height, rt_di::size_div(k.live.size, rt_di::Way::kInject))) return Why::kNoImages;
     const VkAccelerationStructureKHR tlas = scene_tlas(cmd);   // (its builds are recorded here; it ends with a full barrier)
     if (!tlas) return Why::kNoTlas;
     const Lights list = rt::lights(cmd);   // (the frame's lamps and the grid, uploaded into cmd when they changed)
@@ -268,7 +282,7 @@ rt_di::Why run(VkCommandBuffer cmd, State& k, const Frame& f) {
     const bool bits = scene_alpha();
     if (bits && (!hit::table() || !hit::bits())) return Why::kNoBits;
     const LampRules rules = lamp_rules();
-    const int div = k.live.div;
+    const int div = rt_di::size_div(k.live.size, rt_di::Way::kInject);
     {
         struct {
             float inv_vp[16], eye[4], bias[4], stop[4];
@@ -322,7 +336,7 @@ rt_di::Why run(VkCommandBuffer cmd, State& k, const Frame& f) {
     return Why::kNone;
 }
 
-/// RX_VK_RT_LAMPS_CTL=<file>: the file's `di=` and `disize=` words, once a frame (nothing is read without the file). The lamp shadows' reader takes the others
+/// RX_VK_RT_LAMPS_CTL=<file>: the file's `di=`, `disize=`, `diway=` and `dispec=` words, once a frame (nothing is read without the file). The lamp shadows' reader takes the others
 void read_ctl(State& k) {
     static const char* const path = getenv("RX_VK_RT_LAMPS_CTL");
     if (!path || !*path) return;
@@ -335,7 +349,8 @@ void read_ctl(State& k) {
     if (last == std::string(text, n)) return;
     last.assign(text, n);
     if (rt_di::apply_text(last, k.live))
-        logf("vk: rt di: switches now: %s, %s size", k.live.enabled ? "on" : "off", rt_di::size_name(k.live.div));
+        logf("vk: rt di: switches now: %s, %s way, %s size, highlights x%.2f", k.live.enabled ? "on" : "off", rt_guide::way_name(way_now(k)), rt_di::size_name(rt_di::size_div(k.live.size, way_now(k))),
+             static_cast<double>(k.live.spec));
 }
 
 }  // namespace
@@ -346,7 +361,7 @@ bool wants_added() {
     if (!wanted()) return false;
     State& k = st();
     std::lock_guard lk(k.mu);
-    return k.live.enabled;
+    return k.live.enabled && way_now(k) == rt_guide::Way::kInject;   // (the deferred way does not touch the added image)
 }
 
 void inject(VkCommandBuffer cmd, const Frame& frame) {
@@ -354,9 +369,31 @@ void inject(VkCommandBuffer cmd, const Frame& frame) {
     State& k = st();
     std::lock_guard lk(k.mu);
     free_dead(k);
+    if (way_now(k) != rt_guide::Way::kInject) {   // (the deferred way adds the light after the lit draws: never both. What the injected way left in the added image goes)
+        clear_term(cmd, k, frame);
+        return;
+    }
     k.ran = true;
     k.why = run(cmd, k, frame);
     if (k.why != rt_di::Why::kNone) clear_term(cmd, k, frame);
+}
+
+void deferred_at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& guides) {
+    if (!wanted()) return;
+    State& k = st();
+    std::lock_guard lk(k.mu);
+    if (way_now(k) != rt_guide::Way::kDeferred) return;
+    k.ran = true;
+    const int div = rt_di::size_div(k.live.size, rt_guide::Way::kDeferred);
+    if (!k.live.enabled) k.why = rt_di::Why::kOff;
+    else if (hidden(mode(), opts.rt_shown)) k.why = rt_di::Why::kNoFog;   // (the game's own picture is shown: F8)
+    else k.why = def::run(cmd, at, guides, div, k.live.spec, &k.lights);
+    if (k.why == rt_di::Why::kNone && !k.told_deferred) {
+        k.told_deferred = true;
+        logf("vk: rt di: the lantern lights are in the picture, the deferred way: %u lights in the grid, the pass at %s size, added to the scene's colour at the fog's composite for every pixel with a "
+             "guide; strength x%.4f (pi times the Lamps view's units), highlights x%.2f",
+             k.lights, rt_di::size_name(div), static_cast<double>(rt_di::kInjectScale), static_cast<double>(k.live.spec));
+    }
 }
 
 void present() {
@@ -365,12 +402,17 @@ void present() {
     State& k = st();
     std::lock_guard lk(k.mu);
     read_ctl(k);
-    const rt_di::Why last = k.ran ? k.why : k.live.enabled ? rt_di::Why::kNoGi : rt_di::Why::kOff;
+    const rt_guide::Way way = way_now(k);
+    const rt_di::Why last = k.ran ? k.why : k.live.enabled ? (way == rt_guide::Way::kInject ? rt_di::Why::kNoGi : rt_di::Why::kNoFog) : rt_di::Why::kOff;
     k.frames++;
     if (last == rt_di::Why::kNone) k.added_frames++;
     k.ran = false;
     if (k.frames < kLogEvery) return;
-    logf("%s", rt_di::status_line(k.live.enabled, k.live.div, k.width, k.height, k.lights, last, k.added_frames, k.frames).c_str());
+    const int div = rt_di::size_div(k.live.size, way);
+    const guides::Images im = guides::frame_images();
+    const bool deferred = way == rt_guide::Way::kDeferred && im.valid;
+    logf("%s", rt_di::status_line(k.live.enabled, way, div, deferred ? im.width : k.width, deferred ? im.height : k.height, k.lights, k.live.spec, last, k.added_frames, k.frames,
+                                 way == rt_guide::Way::kDeferred ? def::pixels() : rt_di::Pixels{}).c_str());
     k.frames = k.added_frames = 0;
 }
 

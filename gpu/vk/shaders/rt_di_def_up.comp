@@ -1,0 +1,61 @@
+#version 460
+// The lantern lights, the deferred way, pass 2 of 2 for the half-size pass (vk_rt_di_def.cpp, docs/ray-tracing.md, Lantern lights in the picture): the sums of pass 1 (rt_di_def.comp, built
+// without FULL) taken to the scene's size and added to the scene's colour. Global illumination's approach as rt_di_up.comp has it (rt_gi_upsample.comp's weights): for each of the scene's
+// pixels the four texels of the pass around it, each by its bilinear share and by how near the pixel's own world point lies to that texel's plane (its normal and depth, pass 1's gbuf), plus
+// a floor of 0.02, so a pixel none of them fits blends them rather than taking one at random. The diffuse sum is multiplied with THIS pixel's albedo (the guide's, at the scene's size),
+// the highlight sum is as the half-size pass found it (a normal map's detail and a sharp highlight are what the full-size way is for). A pixel with no guide gets nothing.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D term_diffuse;     // (pass 1's: rgb, the pass's size)
+layout(binding = 1) uniform sampler2D term_specular;
+layout(binding = 2) uniform sampler2D gbuf;             // (pass 1's: the normal and the depth, 1 where it had no guide or the sky; the pass's size)
+layout(binding = 3) uniform sampler2D scene_depth;
+layout(binding = 4) uniform sampler2D guide_albedo;     // (the scene's size)
+layout(binding = 5) uniform sampler2D guide_specular;   // (its alpha: the flags byte over 255)
+layout(binding = 6, r11f_g11f_b10f) uniform image2D scene;   // (the scene's colour: read and written by the invocation of its pixel alone)
+
+layout(push_constant) uniform P {
+    layout(row_major) mat4 inv_vp;   // (clip to world)
+    ivec2 size;                      // (the scene's)
+    int div;                         // (the scene's size over the pass's: 2 half)
+    float scale;                     // (rt_di_policy.h kInjectScale)
+    float spec;                      // (the highlights' strength)
+    float pad0, pad1, pad2;
+} pc;
+
+vec3 world_of(vec2 texel, float depth) {
+    const vec2 uv = (texel + 0.5) / vec2(pc.size);
+    const vec4 w = pc.inv_vp * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth * 2.0 - 1.0, 1.0);
+    return w.xyz / w.w;
+}
+
+void main() {
+    const ivec2 f = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(f, pc.size))) return;
+    const float d = texelFetch(scene_depth, f, 0).r;
+    if (d >= 1.0) return;
+    const uint flags = uint(texelFetch(guide_specular, f, 0).a * 255.0 + 0.5);
+    if ((flags & 3u) != 3u) return;   // (no guide: nothing)
+    const vec3 p = world_of(vec2(f), d);
+    const float reach = length(world_of(vec2(f) + vec2(1.0, 0.0), d) - p) * float(pc.div) + 0.005;   // (a pass texel's footprint on the pixel's plane)
+    const ivec2 hs = (pc.size + (pc.div - 1)) / pc.div;
+    const ivec2 base = f / pc.div;
+    const vec2 fr = vec2(f - base * pc.div) / float(pc.div);
+    vec3 sum_d = vec3(0.0), sum_s = vec3(0.0), nearest_d = vec3(0.0), nearest_s = vec3(0.0);
+    float weight = 0.0, nearest_off = 1e30;
+    for (int i = 0; i < 4; i++) {
+        const ivec2 q = min(base + ivec2(i & 1, i >> 1), hs - 1);
+        const vec4 nq = texelFetch(gbuf, q, 0);
+        if (nq.w >= 1.0) continue;
+        const vec3 pq = world_of(vec2(q * pc.div), nq.w);
+        const float off = abs(dot(nq.xyz, p - pq)) / reach;
+        const vec3 vd = texelFetch(term_diffuse, q, 0).rgb, vs = texelFetch(term_specular, q, 0).rgb;
+        if (off < nearest_off) nearest_off = off, nearest_d = vd, nearest_s = vs;
+        // (rt_gi_upsample.comp's weights: the bilinear share, by the plane's nearness, and a floor so that no pixel takes one texel at random)
+        const float w = ((i & 1) != 0 ? fr.x : 1.0 - fr.x) * ((i >> 1) != 0 ? fr.y : 1.0 - fr.y) * (exp(-off * off) + 0.02);
+        sum_d += vd * w, sum_s += vs * w, weight += w;
+    }
+    const vec3 ed = weight > 1e-4 ? sum_d / weight : nearest_d, es = weight > 1e-4 ? sum_s / weight : nearest_s;
+    const vec3 albedo = texelFetch(guide_albedo, f, 0).rgb;
+    const vec3 lit = imageLoad(scene, f).rgb + pc.scale * (albedo * max(ed, vec3(0.0)) + pc.spec * max(es, vec3(0.0)));
+    if (!any(isnan(lit)) && !any(isinf(lit))) imageStore(scene, f, vec4(max(lit, vec3(0.0)), 1.0));
+}

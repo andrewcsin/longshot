@@ -4,6 +4,7 @@
 #pragma once
 
 #include "vk_rt.h"
+#include "vk_rt_guides.h"
 
 namespace mkwvk::rt::di {
 
@@ -23,7 +24,11 @@ struct Frame {
 /// The pass and its upsample, recorded into cmd outside a render pass (its descriptors disturbed by the caller's guard), after the upsample of global illumination
 void inject(VkCommandBuffer cmd, const Frame& frame);
 
-/// Once a frame, at the game's present (vk_rt_gi.cpp gi_present): the control file is read, the status line comes every 600 frames
+/// The deferred way (ours, vk_rt_di_def.cpp): called by the guide buffers' hook (vk_rt_guides.cpp guides_before_draw) at the fog's composite into the scene, with this frame's guides: when the
+/// way is the deferred one, the lantern lights are added to the scene's colour for every pixel with a guide, outside a render pass (ended here). Nothing when the way is the injected one
+void deferred_at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& guides);
+
+/// Once a frame, at the game's present (vk_rt_gi.cpp gi_present): the control file is read, the status line comes every 600 frames (and the guide buffers')
 void present();
 
 }  // namespace mkwvk::rt::di

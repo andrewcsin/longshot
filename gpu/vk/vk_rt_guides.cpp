@@ -16,7 +16,7 @@
 // guide": nothing is last frame's), and a barrier. From there each patched lit draw into the scene binds the real set (unless it blends); any other draw of a patched program binds the
 // scratch set, whose stores land in one texel nobody reads (the patch holds the store's place inside the image's size).
 //
-// SWITCH. RX_VK_RT_GUIDES=<0|1>: unset, off until a consumer exists (the lantern lights' deferred way, the next change). Off: no module is patched, no set made, each hook is one load.
+// SWITCH. RX_VK_RT_GUIDES=<0|1>: unset, on when the lantern lights' deferred way is wanted (RX_VK_RT_DI_WAY is not `inject`). Off: no module is patched, no set made, each hook is one load.
 // STATUS LINE every 600 frames: `vk: rt guides:` (rt_guide_policy.h status_line).
 #include "vk_rt_guides.h"
 
@@ -28,10 +28,12 @@
 #include <utility>
 #include <vector>
 
+#include "rt_di_policy.h"
 #include "rt_guide_policy.h"
 #include "rt_guide_spirv.h"
 #include "rt_lamps_policy.h"   // (SceneVotes)
 #include "vk_menu.h"
+#include "vk_rt_di.h"          // (the deferred pass at the fog's composite)
 #include "vk_shader.h"
 #include "vk_texture.h"
 
@@ -40,6 +42,7 @@
 namespace mkwvk::rt {
 namespace {
 
+constexpr uint64_t kFog = 0x1a7482c0ec9991eaull;   // (the fog's composite: the opaque scene is lit before its first draw; the deferred pass runs just before it)
 constexpr uint32_t kLogEvery = 600, kSets = 16;
 constexpr int kReasons = static_cast<int>(rt_guide_spirv::Reason::kCount);
 constexpr VkFormat kFormats[rt_guide::kBindings] = {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM};
@@ -256,7 +259,9 @@ namespace guides {
 bool on() {
     static const bool v = [] {
         if (!rt::on()) return false;
-        return rt_guide::guides_from(getenv("RX_VK_RT_GUIDES"), false);   // (no consumer yet: the lantern lights' deferred way is the next change)
+        const rt_guide::Ask ask = rt_guide::ask_from(getenv("RX_VK_RT_DI_WAY"));
+        const bool consumer = (mode() & kDI) != 0 && rt_guide::deferred_wanted(ask);
+        return rt_guide::guides_from(getenv("RX_VK_RT_GUIDES"), consumer);
     }();
     return v;
 }
@@ -330,20 +335,29 @@ void guides_bind_set(VkCommandBuffer cmd, const NvnState& s, const Program& p, c
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, p.rt_guide, 1, &set, 0, nullptr);
 }
 
-/// Before a draw is recorded (the pass may be open: ended here when something is recorded). The images are made and cleared before the first patched lit draw into the scene
+/// Before a draw is recorded (the pass may be open: ended here when something is recorded). The images are made and cleared before the first patched lit draw into the scene; the
+/// fog's composite is where the deferred lantern lights go in
 void guides_before_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at) {
     if (!guides::on()) return;
-    if (!p.rt_guide && !p.rt_gi && !p.rt_refl && !p.rt_lamp) return;
+    const bool fog = p.key == kFog;
+    if (!p.rt_guide && !fog && !p.rt_gi && !p.rt_refl && !p.rt_lamp) return;
     State& k = st();
-    std::lock_guard lk(k.mu);
-    const uint64_t now = texture_frame_no();
-    if (k.frame != now) new_frame(k, now);
-    if (!p.rt_guide) {
-        if (scene_sized(at) && at.color[0] == k.scene && at.color[0]->id == k.scene_id) k.without++;   // (a program the other parts patched, with no guides)
-    } else if (make_once(cmd, k) && scene_sized(at)) {
-        k.votes.count(at.color[0], at.color[0]->id);
-        if (at.color[0] == k.scene && at.color[0]->id == k.scene_id && k.cleared_frame != now && prepare(cmd, k)) k.cleared_frame = now;
+    {
+        std::lock_guard lk(k.mu);
+        const uint64_t now = texture_frame_no();
+        if (k.frame != now) new_frame(k, now);
+        if (!p.rt_guide) {
+            if (!fog && scene_sized(at) && at.color[0] == k.scene && at.color[0]->id == k.scene_id) k.without++;   // (a program the other parts patched, with no guides)
+        } else if (make_once(cmd, k) && scene_sized(at)) {
+            k.votes.count(at.color[0], at.color[0]->id);
+            if (at.color[0] == k.scene && at.color[0]->id == k.scene_id && k.cleared_frame != now && prepare(cmd, k)) k.cleared_frame = now;
+        }
+        if (!fog) return;
     }
+    // (the fog's composite into the scene: the opaque world is lit; the lantern lights' deferred pass, with this frame's guides, before it. The lock is not held: it asks for the images)
+    if (!scene_sized(at) || at.color[0] != k.scene || at.color[0]->id != k.scene_id) return;
+    const guides::Images im = guides::frame_images();
+    di::deferred_at_fog(cmd, at, im);
 }
 
 /// Once a frame, at the game's present (vk_rt_di.cpp present, which gi_present calls): the status line every 600 frames

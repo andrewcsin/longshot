@@ -1,0 +1,172 @@
+#version 460
+#extension GL_EXT_ray_query : require
+// The lantern lights, the DEFERRED way, pass 1 (vk_rt_di_def.cpp, rt_di_policy.h, docs/ray-tracing.md, Lantern lights in the picture): a pass on the guide buffers (vk_rt_guides.cpp) after
+// the lit draws, at the fog's composite and before the game's fog, exposure and post-processing. For every pixel with a guide (the shading normal with the normal map in it, the roughness,
+// the diffuse albedo and F0 the lit programs stored: rt_guide_policy.h) it walks the lights of the grid cell the pixel's world position is in (the lights WE make: the game's own lamps are
+// lit by the game's programs), traces the shadow ray of rt_di.comp for each (the Lamps picture's ray: the same start, stop, mask and cut-out rules) and adds to the scene's colour
+//     kInjectScale * ( albedo * sum(incident * (N.L / pi) * vis)  +  spec * sum(incident * lobe * vis) )
+// the first the injected way's term (rt_di.comp: rt_light_radiance times kInjectScale, which the lit programs then multiply with the albedo: the same, with the guide's normal in place of the
+// depth's), the second the game's own lamp specular (F * D * Vis * N.L: rt_di_policy.h lobe), its D widened by the light's size (Karis' sphere light), at the same scale. The live gain is
+// in the lights' colours (incident). A pixel without a guide gets nothing. Counts of the pixels with and without a guide (the sky left out) go to a buffer for the status line.
+// Builds: -DFULL writes the scene's colour itself (the default: the pass is at the scene's size); without it the pass is at half size and writes the diffuse and specular sums and the pixel's
+// plane for rt_di_def_up.comp. -DOMM and -DALPHA are the cut-outs' builds as rt_di.comp's: rt_di_def_build.sh.
+#extension GL_GOOGLE_include_directive : require
+#ifdef OMM
+#extension GL_EXT_opacity_micromap : require
+#define RAYS (gl_RayFlagsOpaqueEXT | gl_RayFlagsForceOpacityMicromap2StateEXT | gl_RayFlagsTerminateOnFirstHitEXT)
+#else
+#define RAYS RT_FLAGS(gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT)
+#endif
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform accelerationStructureEXT tlas;
+layout(binding = 1) uniform sampler2D scene_depth;
+layout(binding = 2) uniform sampler2D guide_normal;     // (RGBA16F: the shading normal, world space, unit length; the roughness, linear)
+layout(binding = 3) uniform sampler2D guide_albedo;     // (RGBA8: the diffuse albedo)
+layout(binding = 4) uniform sampler2D guide_specular;   // (RGBA8: F0; the flags byte over 255: rt_guide_policy.h kFlag*)
+layout(binding = 5, std430) buffer Counts { uint cnt[4]; } counts;   // (pixels with a guide, pixels with none: the sky left out)
+#define RT_LIGHTS_SET 0
+#define RT_LIGHTS_BINDING 6                                         // (the game's list: declared by rt_lights.glsl, not read here)
+#define RT_GRID_BINDING 7
+#include "rt_lights.glsl"
+#ifdef FULL
+layout(binding = 8, r11f_g11f_b10f) uniform image2D scene;          // (the scene's colour: read and written by the invocation of its pixel alone)
+#define ALPHA_TABLE_BINDING 9
+#define ALPHA_BITS_BINDING 10
+#else
+layout(binding = 8, rgba16f) uniform writeonly image2D term_diffuse;    // (the pass's size: the sum of incident * N.L / pi * visibility)
+layout(binding = 9, rgba16f) uniform writeonly image2D term_specular;   // (the sum of incident * lobe * visibility)
+layout(binding = 10, rgba32f) uniform writeonly image2D gbuf;           // (the pixel's normal and depth, for the upsample's plane test)
+#define ALPHA_TABLE_BINDING 11
+#define ALPHA_BITS_BINDING 12
+#endif
+#ifdef ALPHA
+layout(binding = ALPHA_TABLE_BINDING, std430) readonly buffer AlphaTable { uvec4 rec[]; } rt_alpha_table;
+layout(binding = ALPHA_BITS_BINDING, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bits;
+#include "rt_alpha.glsl"
+#else
+#define RT_FLAGS(flags) (flags)   // (rt_alpha.glsl is for the ALPHA build: the others are as they were)
+#define RT_PROCEED(q) while (rayQueryProceedEXT(q)) {}
+#endif
+
+layout(push_constant) uniform P {
+    layout(row_major) mat4 inv_vp;   // (clip to world, row major as rt::view() has it: world = M * clip)
+    vec4 eye;                        // (xyz: the camera's place; w: the highlights' strength, RX_VK_RT_DI_SPECULAR)
+    vec4 bias;                       // (the lamp shadows': x metres, y per metre from the camera, z per metre of the ray, w the most)
+    vec4 stop;                       // (x: metres short of the lamp, y: share of the ray short of it, z: the longest ray; w: the scale, rt_di_policy.h kInjectScale)
+    ivec2 size;                      // (the scene's)
+    uint mask;                       // (the rays' instance mask, as the lamp shadows' rays have it)
+    int div;                         // (the scene's size over the pass's: 1 full, 2 half)
+} pc;
+
+const float kEmitterMargin = 0.1;    // (rt_show_policy.h kEmitterShadowMargin)
+const float kInvPi = 0.31830988618;  // (rt_di_policy.h kInvPi)
+
+float depth_at(ivec2 p) { return texelFetch(scene_depth, clamp(p, ivec2(0), pc.size - 1), 0).r; }
+/// A texel (its centre) and its depth, to the world (rt_ao_common.glsl world_of)
+vec3 world_of(vec2 texel, float depth) {
+    const vec2 uv = (texel + 0.5) / vec2(pc.size);
+    const vec4 w = pc.inv_vp * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth * 2.0 - 1.0, 1.0);
+    return w.xyz / w.w;
+}
+
+/// rt_show_policy.h lamp_shown (no fairy: the game's lamps are not here)
+bool lamp_shown(uint type) { return type <= RT_LIGHT_SPHERE || type == RT_LIGHT_AREA; }
+
+/// 1 when nothing stands between the pixel's place and the lamp, as rt_lamp_visibility.frag's rt_lamp_main finds it (the same arithmetic as rt_show_lamps.comp)
+float lamp_visible(vec3 from, vec3 to, float stop_x) {
+    const vec3 d = to - from;
+    const float len = length(d);
+    if (!(len > 0.001) || !(len < 100000.0)) return 1.0;   // (not a number, or no distance)
+    const vec3 dir = d / len;
+    const float start = min(pc.bias.x + pc.bias.y * distance(from, pc.eye.xyz) + pc.bias.z * len, pc.bias.w);
+    const float end = min(len - stop_x - pc.stop.y * len, pc.stop.z);
+    if (!(end > start)) return 1.0;
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, tlas, RAYS, pc.mask, from, start, dir, end);
+    RT_PROCEED(q);
+    return rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT ? 0.0 : 1.0;
+}
+
+// ---- the game's lamp specular (rt_di_policy.h: fresnel, ggx, visibility, widened, lobe; read in the world program's text, lit-shader-lamps.md Q2) ----
+vec3 fresnel(vec3 f0, float v_dot_h) { return f0 + (1.0 - f0) * exp2(v_dot_h * (-5.55472994 * v_dot_h - 6.98316002)); }
+float ggx(float n_dot_h, float alpha) {
+    const float d = fma(fma(alpha * alpha, n_dot_h, -n_dot_h), n_dot_h, 1.0);
+    const float r = alpha / max(d, 1e-6);
+    return r * r * kInvPi;
+}
+float visibility(float n_dot_l, float n_dot_v, float roughness) {
+    const float k = (0.5 * roughness + 0.5) * (0.5 * roughness + 0.5) * 0.5;
+    return max(0.0, (1.0 / fma(1.0 - k, n_dot_l, k)) * 0.25 * (1.0 / fma(1.0 - k, n_dot_v, k)));
+}
+float widened(float alpha, float radius_over_distance) { return min(1.0, alpha + radius_over_distance / 3.0); }
+
+/// One light's two terms at the pixel P of the guide's normal N, view vector V, roughness and F0 (flags: the light is traced for its shadow; 0 nothing reaches the pixel: no ray)
+void lamp_terms(RtLight l, vec3 P, vec3 N, vec3 V, float rough, vec3 f0, inout vec3 diffuse, inout vec3 spec) {
+    if (!lamp_shown(l.type)) return;
+    vec3 to_light;
+    const vec3 inc = rt_light_incident(l, P, to_light);
+    const float n_dot_l = dot(N, to_light);
+    if (!(n_dot_l > 0.0) || dot(inc, inc) <= 0.0) return;   // (no light reaches the pixel: no ray)
+    const bool ours = l.origin == RT_LIGHT_ORIGIN_EMITTER;
+    const float stop_x = ours && l.inv_radius > 0.0 ? max(pc.stop.x, max(1.0 / l.inv_radius, l.quad.y) + kEmitterMargin) : pc.stop.x;   // (rt_show_policy.h emitter_stop)
+    const float vis = lamp_visible(P, l.position, stop_x);
+    if (vis <= 0.0) return;
+    diffuse += inc * (n_dot_l * kInvPi) * vis;
+    // (the lobe: the highlight of a light the size of its sphere or pane, the game's terms, F per channel)
+    const float dist = max(length(l.position - P), 1e-3);
+    const float radius = l.inv_radius > 0.0 ? 1.0 / l.inv_radius : l.type == RT_LIGHT_AREA ? sqrt(max(l.quad.x, 0.0) * kInvPi) : 0.0;
+    const vec3 H = normalize(to_light + V);
+    const float n_dot_h = max(dot(N, H), 0.0), v_dot_h = max(dot(V, H), 0.0), n_dot_v = max(dot(N, V), 0.0);
+    const float alpha = rough * rough, wide = widened(alpha, radius / dist);
+    const float normalise = wide > 0.0 ? (alpha / wide) * (alpha / wide) : 1.0;
+    const float lobe = ggx(n_dot_h, wide) * normalise * visibility(n_dot_l, n_dot_v, rough) * n_dot_l;
+    spec += inc * fresnel(f0, v_dot_h) * lobe * vis;
+}
+
+shared uint s_with, s_without;
+
+void main() {
+    const ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 pass_size = (pc.size + (pc.div - 1)) / pc.div;
+    const bool inside = all(lessThan(t, pass_size));
+    if (gl_LocalInvocationIndex == 0u) s_with = 0u, s_without = 0u;
+    barrier();
+    if (inside) {
+        const ivec2 g = min(t * pc.div, pc.size - 1);   // (the pass's texel i is the scene's texel div * i, as global illumination's half-size texels are)
+        const float d = depth_at(g);
+        vec3 diffuse = vec3(0.0), spec = vec3(0.0), albedo = vec3(0.0);
+        vec4 geometry = vec4(0.0, 0.0, 0.0, 1.0);   // (no guide, or the sky: depth 1, which pass 2 takes no light from)
+        if (d < 1.0) {
+            const vec4 sp = texelFetch(guide_specular, g, 0);
+            const uint flags = uint(sp.a * 255.0 + 0.5);
+            const vec4 nr = texelFetch(guide_normal, g, 0);
+            const float nlen = length(nr.xyz);
+            if ((flags & 3u) == 3u && nlen > 0.5 && nlen < 1.5) {   // (rt_guide_policy.h usable: the normal, the roughness and the albedo were written)
+                const vec3 N = nr.xyz / nlen, P = world_of(vec2(g), d), V = normalize(pc.eye.xyz - P);
+                albedo = texelFetch(guide_albedo, g, 0).rgb;
+                geometry = vec4(N, d);
+                const uvec2 cell = rt_grid_cell(P);
+                for (uint j = 0u; j < cell.y; j++) lamp_terms(rt_grid_light(rt_grid[cell.x + j]), P, N, V, clamp(nr.w, 0.0, 1.0), sp.rgb, diffuse, spec);
+                atomicAdd(s_with, 1u);
+            } else {
+                atomicAdd(s_without, 1u);
+            }
+        }
+#ifdef FULL
+        if (geometry.w < 1.0) {
+            const vec3 lit = imageLoad(scene, g).rgb + pc.stop.w * (albedo * diffuse + pc.eye.w * spec);
+            if (!any(isnan(lit)) && !any(isinf(lit))) imageStore(scene, g, vec4(max(lit, vec3(0.0)), 1.0));
+        }
+#else
+        imageStore(term_diffuse, t, vec4(diffuse, 1.0));
+        imageStore(term_specular, t, vec4(spec, 1.0));
+        imageStore(gbuf, t, geometry);
+#endif
+    }
+    barrier();
+    if (gl_LocalInvocationIndex == 0u) {
+        if (s_with != 0u) atomicAdd(counts.cnt[0], s_with);
+        if (s_without != 0u) atomicAdd(counts.cnt[1], s_without);
+    }
+}

@@ -1,5 +1,5 @@
 """The lantern lights in the final picture (RX_VK_RT bit 32; gpu/vk/rt_di_policy.h, vk_rt_di.cpp, shaders/rt_di.comp and rt_di_up.comp): the pure rules built as C++ and run
-(tests/test_rt_di.cpp: the bit's gating, the lamp list, the calibration against the Lamps view, the size, the control file's words, the status line), that the passes' shaders
+(tests/test_rt_di.cpp: the bit's gating, the lamp list, the calibration against the Lamps view, the size, the way, the control file's words, the highlight's arithmetic, the status line), that the passes' shaders
 have the Lamps picture's ray rules and loop over the light grid alone (the game's own lamps are lit by the game's programs), that the hooks in #727's files are few and marked
 and sit where the design says (after global illumination's upsample, before the lit draws), that the shaders' headers are made by our script from the sources named, and that the
 bit, the row, the control words and the switches are documented. No game, GPU or Vulkan.
@@ -120,7 +120,7 @@ def main():
     need("r.value != &opts.rt_di" not in function(menu, "void save() {"), "the row is saved like the other bits' rows")
 
     # 6. the control words, the switch, the status line: read, applied and logged as the file says
-    need('getenv("RX_VK_RT_LAMPS_CTL")' in cpp and "rt_di::apply_text(last, k.live)" in cpp and '"vk: rt di: switches now: %s, %s size"' in cpp, "the control file's words are read once a frame and a change is logged")
+    need('getenv("RX_VK_RT_LAMPS_CTL")' in cpp and "rt_di::apply_text(last, k.live)" in cpp and '"vk: rt di: switches now: %s, %s way, %s size, highlights x%.2f"' in cpp, "the control file's words are read once a frame and a change is logged")
     need('getenv("RX_VK_RT_DI_SIZE")' in cpp, "the size's switch")
     need('GprofSpan timed(cmd, "rt di: the lights\' term");' in cpp and 'GprofSpan timed(cmd, "rt di: to the scene\'s size");' in cpp, "both passes have a profile span")
     need("kLogEvery = 600" in cpp and "rt_di::status_line(" in cpp, "the status line comes every 600 frames")

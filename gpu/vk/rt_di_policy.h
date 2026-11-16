@@ -10,18 +10,26 @@
 #include <cstring>
 #include <string>
 
+#include "rt_guide_policy.h"
 #include "rt_show_policy.h"
 
 namespace mkwvk::rt_di {
 
 constexpr int kBit = 32, kGiBit = 4;   // (RX_VK_RT: the lantern lights in the picture; and global illumination, whose term they are added to)
 
-/// The bits in use: bit 32 needs bit 4. The lantern lights reach the lit programs through global illumination's added term (rt_gi_spirv.h: `ambient * scale + added`), which only
-/// exists with the GI bit (the programs are patched, their set made and the passes run for it); with the GI bit off a zero term would need #727's patch and set to run for
-/// something that makes no light, which is more than a small change. So bit 32 alone is not on (di::present says so once)
-inline int gate(int mode) { return (mode & kBit) != 0 && (mode & kGiBit) == 0 ? mode & ~kBit : mode; }
-/// Bit 32 was asked for and is refused for want of bit 4
-inline bool refused(int mode) { return (mode & kBit) != 0 && (mode & kGiBit) == 0; }
+/// The bits in use: bit 32 needs bit 4 where the lights go in the INJECTED way. Injected, they reach the lit programs through global illumination's added term (rt_gi_spirv.h:
+/// `ambient * scale + added`), which only exists with the GI bit (the programs are patched, their set made and the passes run for it); with the GI bit off a zero term would need #727's
+/// patch and set to run for something that makes no light, which is more than a small change. The DEFERRED way (vk_rt_di_def.cpp) is a pass on the guide buffers after the lit draws
+/// and needs no GI: bit 32 stands alone where that way is possible, i.e. the guides are not switched off (RX_VK_RT_GUIDES=0) and the way is not asked to be `inject`
+/// (RX_VK_RT_DI_WAY). So bit 32 alone is not on only when it could only be injected (di::present says so once)
+inline bool deferred_possible(const char* way, const char* guides) {
+    return rt_guide::deferred_wanted(rt_guide::ask_from(way)) && rt_guide::guides_from(guides, true);
+}
+inline int gate(int mode, const char* way, const char* guides) { return (mode & kBit) != 0 && (mode & kGiBit) == 0 && !deferred_possible(way, guides) ? mode & ~kBit : mode; }
+inline int gate(int mode) { return gate(mode, std::getenv("RX_VK_RT_DI_WAY"), std::getenv("RX_VK_RT_GUIDES")); }
+/// Bit 32 was asked for and is refused: it could only be injected, and bit 4 is off
+inline bool refused(int mode, const char* way, const char* guides) { return (mode & kBit) != 0 && (mode & kGiBit) == 0 && !deferred_possible(way, guides); }
+inline bool refused(int mode) { return refused(mode, std::getenv("RX_VK_RT_DI_WAY"), std::getenv("RX_VK_RT_GUIDES")); }
 
 /// The game's lamp list (RX_VK_RT_LIGHTS) is read when its switch says so or bit 32 is on: the lights we make are in `rt::lights()` and the grid only with it
 inline bool lamp_list_wanted(bool switch_on, int mode) { return switch_on || (mode & kBit) != 0; }
@@ -42,26 +50,40 @@ inline float lamps_view(float radiance_sum, float debug_gain = 1.0f) { return rt
 /// What a surface of albedo `albedo` has of the term in the picture before the game's exposure: the lit programs multiply the added term with the albedo
 inline float lit(float albedo, float radiance_sum) { return albedo * injected(radiance_sum); }
 
-/// The size the pass is computed at, as a divisor of the scene's size: 2 (half, the default) or 1 (full). RX_VK_RT_DI_SIZE=<half|full|2|1>; the control file's `disize=`
+/// The size the pass is computed at, as a divisor of the scene's size: 2 (half) or 1 (full). RX_VK_RT_DI_SIZE=<half|full|2|1>; the control file's `disize=`. Unset: the deferred way
+/// is at full size (a normal map's detail and a highlight are per pixel), the injected way at half (what it was)
 enum : int { kHalf = 2, kFull = 1 };
 inline int size_div_from(const char* text) {
     if (!text || !*text) return kHalf;
     if (!std::strcmp(text, "full") || !std::strcmp(text, "1")) return kFull;
     return kHalf;   // ("half", "2", unset, or anything else)
 }
+/// The size asked for: 0 none (the way's own), else kHalf or kFull
+inline int size_ask_from(const char* text) {
+    if (!text || !*text) return 0;
+    if (!std::strcmp(text, "full") || !std::strcmp(text, "1")) return kFull;
+    if (!std::strcmp(text, "half") || !std::strcmp(text, "2")) return kHalf;
+    return 0;
+}
+using rt_guide::Way;
+inline int size_div(int ask, Way way) { return ask ? ask : way == Way::kDeferred ? kFull : kHalf; }
 inline const char* size_name(int div) { return div == kFull ? "full" : "half"; }
 /// The pass's size for a scene's: rounded up, as global illumination's half-size passes are
 inline uint32_t size_of(uint32_t scene, int div) { return div <= 1 ? scene : (scene + static_cast<uint32_t>(div) - 1) / static_cast<uint32_t>(div); }
 
 /// What the control file says while the game runs (RX_VK_RT_LAMPS_CTL, the lamp shadows' file: its words are read there too and the others ignored here)
 struct Live {
-    bool enabled = true;    // (`di=0|1`: the term is added or not; the passes do not run when it is not)
-    int div = kHalf;        // (`disize=half|full`)
+    bool enabled = true;                          // (`di=0|1`: the term is added or not; the passes do not run when it is not)
+    int size = 0;                                 // (`disize=half|full`: 0 until asked, then the way's own is not used)
+    rt_guide::Ask ask = rt_guide::Ask::kAuto;     // (`diway=auto|inject|deferred`; RX_VK_RT_DI_WAY at the start)
+    float spec = 1.0f;                            // (`dispec=<x>`: the highlights' strength against the diffuse term's; RX_VK_RT_DI_SPECULAR at the start)
 };
-/// One word of the file: true when it is one of ours (`di=0|1`, `disize=half|full|1|2`) and applied. Anything else is the lamp shadows'
+/// One word of the file: true when it is one of ours (`di=0|1`, `disize=half|full|1|2`, `diway=inject|deferred|auto`, `dispec=<x>`) and applied. Anything else is the lamp shadows'
 inline bool apply_word(const char* word, Live& live) {
     if (!std::strncmp(word, "di=", 3)) return live.enabled = std::atoi(word + 3) != 0, true;
-    if (!std::strncmp(word, "disize=", 7)) return live.div = size_div_from(word + 7), true;
+    if (!std::strncmp(word, "disize=", 7)) return live.size = size_ask_from(word + 7), true;
+    if (!std::strncmp(word, "diway=", 6)) return live.ask = rt_guide::ask_from(word + 6), true;
+    if (!std::strncmp(word, "dispec=", 7)) return live.spec = rt_guide::specular_from(word + 7, live.spec), true;
     return false;
 }
 /// The file's whole text (words split by blanks, as the lamp shadows' reader splits them): whether anything of ours changed
@@ -73,11 +95,46 @@ inline bool apply_text(const std::string& text, Live& live) {
         apply_word(text.substr(at, end == std::string::npos ? std::string::npos : end - at).c_str(), live);
         at = end == std::string::npos ? end : text.find_first_not_of(gaps, end);
     }
-    return live.enabled != before.enabled || live.div != before.div;
+    return live.enabled != before.enabled || live.size != before.size || live.ask != before.ask || live.spec != before.spec;
 }
 
+/// The way a frame goes: the control file's `diway=` (RX_VK_RT_DI_WAY at the start) over the guides being on (rt_guide_policy.h way_of); the injected way also needs bit 4, which the caller says
+inline Way way_of(const Live& live, bool guides_on) { return rt_guide::way_of(live.ask, guides_on); }
+
+// ---- the deferred way's arithmetic (shaders/rt_di_def.comp has the same, written the same way) -----------------------------------------------------------------
+// A pixel with a guide gets, from each light of its cell with the traced visibility vis, in the units of the lit programs' light before the albedo (rt_light_incident: colour times
+// attenuation; the live gain is in the colour):
+//     colour += kInjectScale * ( albedo * incident * (N.L / pi) * vis  +  spec_strength * incident * lobe * vis )
+// the first the injected term (rt_light_radiance times kInjectScale, then times the albedo in the lit program), so a surface both ways serve gets the same with the same normal; the
+// second the game's own specular term of a lamp (lit-shader-lamps.md Q2, read in the world program's text: `colour * att * F * D * Vis * N.L`, D of alpha = roughness^2 with its 1/pi, Vis
+// of Schlick-GGX with k = (roughness + 1)^2 / 8 and the 1/4, F Schlick's with the game's exponent), at the same scale: the game's lamps would give both with 1 / pi of it, and the
+// injected diffuse is pi times the game's, so the highlight keeps the game's ratio of the two by taking pi too.
+constexpr float kInvPi = 0.31830988618f;
+inline float fresnel(float f0, float v_dot_h) { return f0 + (1.0f - f0) * std::exp2(v_dot_h * (-5.55472994f * v_dot_h - 6.98316002f)); }
+inline float ggx(float n_dot_h, float alpha) {
+    const float d = std::fma(std::fma(alpha * alpha, n_dot_h, -n_dot_h), n_dot_h, 1.0f), r = alpha / std::max(d, 1e-6f);
+    return r * r * kInvPi;
+}
+/// Vis = G / (4 N.L N.V), G the Schlick-GGX of the game (k = (roughness + 1)^2 / 8), the way the program has it: 1 / (k + N.L (1 - k)) / 4 / (k + N.V (1 - k)), at least 0
+inline float visibility(float n_dot_l, float n_dot_v, float roughness) {
+    const float k = (0.5f * roughness + 0.5f) * (0.5f * roughness + 0.5f) * 0.5f;
+    return std::max(0.0f, (1.0f / std::fma(1.0f - k, n_dot_l, k)) * 0.25f * (1.0f / std::fma(1.0f - k, n_dot_v, k)));
+}
+/// A sphere light's angular size widens the lobe (Karis, Real Shading in UE4, 2013: alpha' = saturate(alpha + radius / (3 distance)), the lobe's energy kept by (alpha / alpha')^2); a point
+/// (radius 0) is alpha as it was. radius_over_distance: the light's radius over its distance from the pixel
+inline float widened(float alpha, float radius_over_distance) { return std::min(1.0f, alpha + radius_over_distance / 3.0f); }
+/// The specular lobe of one light: F * D * Vis * N.L (the light's colour, attenuation and visibility not in it), with the lobe widened by the light's size
+inline float lobe(float n_dot_l, float n_dot_v, float n_dot_h, float v_dot_h, float roughness, float f0, float radius_over_distance) {
+    const float alpha = roughness * roughness, wide = widened(alpha, radius_over_distance), normalise = wide > 0.0f ? (alpha / wide) * (alpha / wide) : 1.0f;
+    return fresnel(f0, v_dot_h) * ggx(n_dot_h, wide) * normalise * visibility(n_dot_l, n_dot_v, roughness) * n_dot_l;
+}
+/// The diffuse term of the deferred way for a white-light sum of rt_light_radiance times visibility: what the injected way adds to the pixel's colour (before the game's exposure)
+inline float deferred_diffuse(float albedo, float radiance_sum) { return albedo * injected(radiance_sum); }
+/// The highlight's term for a sum of incident * lobe * visibility
+inline float deferred_specular(float lobe_sum, float strength) { return strength * lobe_sum * kInjectScale; }
+
 /// Why a frame has no term from the pass, or null when it has one (the status line's words)
-enum class Why : uint8_t { kNone, kOff, kNoGi, kNoLights, kNoDevice, kNoPipe, kNoTlas, kNoList, kNoImages, kNoViews, kNoBits };
+enum class Why : uint8_t { kNone, kOff, kNoGi, kNoLights, kNoDevice, kNoPipe, kNoTlas, kNoList, kNoImages, kNoViews, kNoBits, kNoGuides, kNoFog };
 inline const char* why_text(Why w) {
     switch (w) {
     case Why::kNone: return nullptr;
@@ -91,18 +148,29 @@ inline const char* why_text(Why w) {
     case Why::kNoImages: return "its images were not made";
     case Why::kNoViews: return "no view of the scene's depth";
     case Why::kNoBits: return "the cut-outs' bits are not baked yet";
+    case Why::kNoGuides: return "no guide buffers this frame (no patched lit draw into the scene)";
+    case Why::kNoFog: return "no fog composite into the scene this frame (the game's own picture is shown, or there is no scene)";
     }
     return "?";
 }
 
-/// The status line (every 600 frames): `vk: rt di: on|off, <half|full> size (<w>x<h>), <n> lights in the grid; the term was added this frame | was not added this frame (<why>);
-/// <a> of <f> frames since the last line had it`
-inline std::string status_line(bool enabled, int div, uint32_t width, uint32_t height, uint32_t lights, Why last, uint32_t added_frames, uint32_t frames) {
-    char buf[512];
-    int at = std::snprintf(buf, sizeof buf, "vk: rt di: %s, %s size (%ux%u), %u lights in the grid; ", enabled ? "on" : "off", size_name(div), size_of(width, div), size_of(height, div), lights);
+/// What the deferred pass counted on the frame it last read back (a few frames old): the scene's pixels (sky left out) with a guide the pass lit and without one
+struct Pixels {
+    bool known = false;
+    uint64_t with = 0, without = 0;
+};
+
+/// The status line (every 600 frames): `vk: rt di: on|off, <inject|deferred> way, <half|full> size (<w>x<h>), <n> lights in the grid, highlights x<s>; the term was added this frame | was
+/// not added this frame (<why>); <a> of <f> frames since the last line had it; <p> pixels with a guide, <q> without (the sky left out; counted by the pass, a few frames old)`
+inline std::string status_line(bool enabled, Way way, int div, uint32_t width, uint32_t height, uint32_t lights, float spec, Why last, uint32_t added_frames, uint32_t frames, const Pixels& px) {
+    char buf[720];
+    int at = std::snprintf(buf, sizeof buf, "vk: rt di: %s, %s way, %s size (%ux%u), %u lights in the grid, highlights x%.2f; ", enabled ? "on" : "off", rt_guide::way_name(way), size_name(div),
+                           size_of(width, div), size_of(height, div), lights, static_cast<double>(spec));
     if (const char* why = why_text(last)) at += std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "the term was not added this frame (%s)", why);
     else at += std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "the term was added this frame");
-    std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "; %u of %u frames since the last line had it (RX_VK_PASS_TIMING=1 times the pass: rt di)", added_frames, frames);
+    at += std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "; %u of %u frames since the last line had it", added_frames, frames);
+    if (px.known) at += std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "; %llu pixels with a guide, %llu without (the sky left out)", static_cast<unsigned long long>(px.with), static_cast<unsigned long long>(px.without));
+    std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), " (RX_VK_PASS_TIMING=1 times the pass: rt di)");
     return buf;
 }
 

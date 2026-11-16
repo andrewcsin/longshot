@@ -2060,11 +2060,11 @@ bool xfb_patch(std::vector<uint32_t>& w) {
 
 /// The asked programs' vertex stages read from the program cache, patched and made modules: on a thread of its own (the cache
 /// is read whole). A program not kept yet is asked again 180 frames on
-/// RX_VK_RT_XFB: 0 (the default) no capture; 1 the capture; 2 a test that makes the capturing vertex stages' SPIR-V and
+/// RX_VK_RT_XFB: 0 no capture; 1 (the default) the capture; 2 a test that makes the capturing vertex stages' SPIR-V and
 /// writes it, before and after the patch, into RX_VK_RT_XFB_DUMP (a folder; else the log names them only), and never makes
 /// a module of it or draws with it: for spirv-val, without the draws that lost the device (11-16)
 int xfb_mode() {
-    static const int m = env_int("RX_VK_RT_XFB", 0);
+    static const int m = env_int("RX_VK_RT_XFB", 1);
     return m;
 }
 void xfb_dump(uint64_t id, const char* source, const std::vector<uint32_t>& before, const std::vector<uint32_t>& after) {

@@ -47,8 +47,12 @@ void destroy_buffer(VkBuffer b, VmaAllocation a) {
 void logf(const char*, ...) {}
 enum LogLevel : int { log_error, log_warn, log_info, log_debug, log_trace };
 void logf_at(LogLevel, const char*, ...) {}
-// (texture_frame's: Linux memory pressure is on, and it has just begun; the cases set them)
-bool linux_pressed = false, linux_entered_pressure = false;
+// (texture_frame's: Linux memory pressure is on, and it has just begun; VRAM is near what the driver allows. The cases
+// set them)
+bool linux_pressed = false, linux_entered_pressure = false, pool_pressed = false;
+// (staging()'s count of every arena it makes, and their time: the log's "staging ... made so far")
+std::atomic<uint64_t> st_arena_makes{0};
+std::atomic<int64_t> st_arena_make_ns{0};
 
 /* ACTUAL */
 
@@ -80,6 +84,7 @@ int run(int argc, char** argv) {
         for (int i = 0; i < 20; i++) frame({1 * MB});
         if (off) require(makes >= 8, "RX_VK_STAGING_BURST_S=0: an arena made every second frame, as before");
         else require(makes == 2 && destroys == 0, "two arenas made for 20 frames in a row, none given back between");
+        require(st_arena_makes.load() == makes, "every arena made is counted, for the log's line");
     } else if (test == "settles") {
         for (int i = 0; i < 20; i++) frame({1 * MB});
         for (int i = 0; i < 70; i++) frame({});   // (2.3 s with nothing staged)
@@ -119,6 +124,24 @@ int run(int argc, char** argv) {
         linux_entered_pressure = true;
         frame({});
         require(arenas.empty(), "the pressure begins: the idle arenas go at once");
+    } else if (test == "short") {
+        // VRAM near what the driver allows (over 90% of it, or Linux memory pressure on an integrated GPU): the rule is off,
+        // and what stays is what the card keeps between loads, as before the rule. On a card of 6.5 GB or less the arenas are
+        // VRAM behind the BAR: the 192 MB more would come off what a load's textures need
+        pool_pressed = true;
+        frame({60 * MB, 60 * MB, 60 * MB, 60 * MB, 60 * MB, 60 * MB});
+        require(arenas.size() == 6, "six arenas for six pieces of 60 MB");
+        frame({});
+        require(held() == 64 * MB, "VRAM short: 64 MB kept, not a burst's 256 MB");
+        for (int i = 0; i < 20; i++) frame({1 * MB});
+        require(makes >= 14, "VRAM short: an arena made every second frame, as before the rule");
+        pool_pressed = false;   // (room again: the rule is back)
+        const unsigned before = makes;
+        for (int i = 0; i < 20; i++) frame({1 * MB});
+        require(makes <= before + 1, "room again: two arenas take turns, none made every second frame");
+        frame({60 * MB, 60 * MB, 60 * MB, 60 * MB, 60 * MB, 60 * MB});
+        frame({});
+        require(held() == 256 * MB, "room again: at most 256 MB of the arenas just used are kept");
     } else {
         require(false, "a known case");
     }

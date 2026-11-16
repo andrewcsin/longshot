@@ -284,9 +284,9 @@ void read_counts(State& k, uint64_t now) {
     const uint32_t slot = static_cast<uint32_t>((now + kSlots - kReadBehind) % kSlots);
     if (!k.written[slot] || now - k.written[slot] != kReadBehind) return;
     invalidate_mapped(k.counts_memory, static_cast<uint64_t>(kSlots) * kSlotStride);
-    uint32_t c[2];
+    uint32_t c[3];
     std::memcpy(c, k.counts_at + static_cast<size_t>(slot) * kSlotStride, sizeof c);
-    k.pixels = {true, c[0], c[1]};
+    k.pixels = {true, c[0], c[1], c[2]};
     k.written[slot] = 0;
 }
 
@@ -298,7 +298,7 @@ rt_di::Pixels pixels() {
     return k.pixels;
 }
 
-rt_di::Why run(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& guides, int div, float spec, uint32_t* lights) {
+rt_di::Why run(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& guides, int div, float spec, int fallback, float mid, uint32_t* lights) {
     using rt_di::Why;
     State& k = st();
     std::lock_guard lk(k.mu);
@@ -333,7 +333,7 @@ rt_di::Why run(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images&
     const LampRules rules = lamp_rules();
     if (!make_counts(k)) return Why::kNoImages;
     const uint32_t slot = static_cast<uint32_t>(now % kSlots);
-    vkCmdFillBuffer(cmd, k.counts, static_cast<VkDeviceSize>(slot) * kSlotStride, 16, 0);
+    vkCmdFillBuffer(cmd, k.counts, static_cast<VkDeviceSize>(slot) * kSlotStride, 16, 0);   // (cnt[0..2]: with every guide, with none and not lit, lit by the fallback)
     k.written[slot] = now;
     full_barrier(cmd, "barrier (rt di: the deferred way, before: the lit colour and the guides)");   // (the lit draws' colour and stores, the counter's clear)
     {
@@ -349,7 +349,7 @@ rt_di::Why run(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images&
         std::memcpy(pc.bias, rules.bias, sizeof pc.bias), std::memcpy(pc.stop, rules.stop, sizeof rules.stop);
         pc.stop[3] = rt_di::kInjectScale;
         pc.size[0] = static_cast<int32_t>(v.width), pc.size[1] = static_cast<int32_t>(v.height);
-        pc.mask = rules.mask, pc.div = half ? div : 1;
+        pc.mask = rules.mask, pc.div = rt_di::pack_div(half ? div : 1, fallback, mid);
         GprofSpan timed(cmd, "rt di: deferred, the lights on the guides");
         Writes w;
         w.structure(tlas);
@@ -371,11 +371,13 @@ rt_di::Why run(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images&
             float inv_vp[16];
             int32_t size[2];
             int32_t div;
-            float scale, spec, pad[3];
+            float scale, spec, mid;
+            int32_t fallback;
+            float pad;
         } pc{};
         static_assert(sizeof pc == 96, "rt_di_def_up.comp's push constants");
         std::memcpy(pc.inv_vp, v.inv_view_proj, sizeof pc.inv_vp);
-        pc.size[0] = static_cast<int32_t>(v.width), pc.size[1] = static_cast<int32_t>(v.height), pc.div = div, pc.scale = rt_di::kInjectScale, pc.spec = spec;
+        pc.size[0] = static_cast<int32_t>(v.width), pc.size[1] = static_cast<int32_t>(v.height), pc.div = div, pc.scale = rt_di::kInjectScale, pc.spec = spec, pc.mid = mid, pc.fallback = fallback;
         GprofSpan timed(cmd, "rt di: deferred, to the scene's size");
         Writes w;
         w.sampled(k.point, k.term_diffuse.view);

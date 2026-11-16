@@ -20,7 +20,7 @@ namespace mkwvk::rt {
 enum ViewPart : int { kViewPartNone = -1, kViewPartMask, kViewPartGI, kViewPartRefl, kViewPartShow };
 
 /// The selector's views in stepping order (the last five are ours, not #727's: the guide buffers, vk_rt_guides.cpp, drawn by vk_rt_show.cpp)
-enum RtView : int { kViewOff, kViewAO, kViewShadow, kViewLamps, kViewGI, kViewRefl, kViewNormal, kViewRoughness, kViewAlbedo, kViewF0, kViewCoverage, kViewCount };
+enum RtView : int { kViewOff, kViewAO, kViewShadow, kViewLamps, kViewGI, kViewRefl, kViewNormal, kViewNormalDetail, kViewRoughness, kViewAlbedo, kViewF0, kViewCoverage, kViewCount };
 
 /// The bit view_parts adds to the parts' bits when the game's lamp list is read (above the RX_VK_RT bits, 1 to 16)
 constexpr int kViewListed = 32;
@@ -49,6 +49,7 @@ inline const ViewInfo& view_info(int view) {
         {"GI", "gi", 4, kViewPartGI, kViewPartGI},
         {"Reflections", "refl", 8, kViewPartRefl, kViewPartRefl},
         {"Normal", "", kViewGuideBuffers, kViewPartShow, kViewPartNone},
+        {"Normal-map detail", "", kViewGuideBuffers, kViewPartShow, kViewPartNone},
         {"Roughness", "", kViewGuideBuffers, kViewPartShow, kViewPartNone},
         {"Albedo", "", kViewGuideBuffers, kViewPartShow, kViewPartNone},
         {"F0", "", kViewGuideBuffers, kViewPartShow, kViewPartNone},
@@ -96,12 +97,13 @@ inline int view_from_debug(const char* name) {
 }
 
 /// The view RX_VK_RT_VIEW names at the start, for a test or a developer (the row is moved to it once, as the key would): a
-/// view's debug name (ao, shadow, gi, refl), or sun, or lamps, or (ours) normal, roughness, albedo, f0, guides. Anything else is Off
+/// view's debug name (ao, shadow, gi, refl), or sun, or lamps, or (ours) normal, normaldetail, roughness, albedo, f0, guides. Anything else is Off
 inline int view_from_switch(const char* name) {
     if (!name || !*name) return kViewOff;
     if (!std::strcmp(name, "sun")) return kViewShadow;
     if (!std::strcmp(name, "lamps")) return kViewLamps;
     if (!std::strcmp(name, "normal")) return kViewNormal;
+    if (!std::strcmp(name, "normaldetail")) return kViewNormalDetail;
     if (!std::strcmp(name, "roughness")) return kViewRoughness;
     if (!std::strcmp(name, "albedo")) return kViewAlbedo;
     if (!std::strcmp(name, "f0")) return kViewF0;

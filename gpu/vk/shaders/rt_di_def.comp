@@ -7,7 +7,9 @@
 //     kInjectScale * ( albedo * sum(incident * (N.L / pi) * vis)  +  spec * sum(incident * lobe * vis) )
 // the first the injected way's term (rt_di.comp: rt_light_radiance times kInjectScale, which the lit programs then multiply with the albedo: the same, with the guide's normal in place of the
 // depth's), the second the game's own lamp specular (F * D * Vis * N.L: rt_di_policy.h lobe), its D widened by the light's size (Karis' sphere light), at the same scale. The live gain is
-// in the lights' colours (incident). A pixel without a guide gets nothing. Counts of the pixels with and without a guide (the sky left out) go to a buffer for the status line.
+// in the lights' colours (incident). A pixel without a guide (or without its albedo) is lit by a FALLBACK when pc.div's bits 8..9 say so (rt_di_policy.h fallback): the normal from the
+// depth (the injected way's, turned towards the camera) or the guide's own where it has one, the albedo the hue of the pixel's own lit colour at a fixed mid reflectance (pc.div's bits
+// 16..23: mid * 255), diffuse only, no highlight. Counts of the pixels with a guide, with none and no fallback, and lit by the fallback (the sky left out) go to a buffer for the status line.
 // Builds: -DFULL writes the scene's colour itself (the default: the pass is at the scene's size); without it the pass is at half size and writes the diffuse and specular sums and the pixel's
 // plane for rt_di_def_up.comp. -DOMM and -DALPHA are the cut-outs' builds as rt_di.comp's: rt_di_def_build.sh.
 #extension GL_GOOGLE_include_directive : require
@@ -56,8 +58,12 @@ layout(push_constant) uniform P {
     vec4 stop;                       // (x: metres short of the lamp, y: share of the ray short of it, z: the longest ray; w: the scale, rt_di_policy.h kInjectScale)
     ivec2 size;                      // (the scene's)
     uint mask;                       // (the rays' instance mask, as the lamp shadows' rays have it)
-    int div;                         // (the scene's size over the pass's: 1 full, 2 half)
+    int div;                         // (bits 0..7 the scene's size over the pass's: 1 full, 2 half; bits 8..9 the fallback's mode, 0 none, 1 depth normal and hue; bits 16..23 its mid reflectance times 255)
 } pc;
+
+int pass_div() { return pc.div & 255; }
+uint fallback_mode() { return (uint(pc.div) >> 8) & 3u; }
+float fallback_mid() { return float((uint(pc.div) >> 16) & 255u) / 255.0; }
 
 const float kEmitterMargin = 0.1;    // (rt_show_policy.h kEmitterShadowMargin)
 const float kInvPi = 0.31830988618;  // (rt_di_policy.h kInvPi)
@@ -124,38 +130,70 @@ void lamp_terms(RtLight l, vec3 P, vec3 N, vec3 V, float rough, vec3 f0, inout v
     spec += inc * fresnel(f0, v_dot_h) * lobe * vis;
 }
 
-shared uint s_with, s_without;
+/// The normal from the scene's depth, as rt_di.comp has it (across each axis the neighbour whose depth is nearer this texel's), turned towards the camera
+vec3 depth_normal(ivec2 g, float d, vec3 P, vec3 V) {
+    const float dl = depth_at(g - ivec2(1, 0)), dr = depth_at(g + ivec2(1, 0)), du = depth_at(g - ivec2(0, 1)), dd = depth_at(g + ivec2(0, 1));
+    const vec3 ex = abs(dl - d) < abs(dr - d) ? P - world_of(vec2(g - ivec2(1, 0)), dl) : world_of(vec2(g + ivec2(1, 0)), dr) - P;
+    const vec3 ey = abs(du - d) < abs(dd - d) ? P - world_of(vec2(g - ivec2(0, 1)), du) : world_of(vec2(g + ivec2(0, 1)), dd) - P;
+    vec3 N = cross(ey, ex);
+    const float nl = length(N);
+    N = nl > 1e-12 ? N / nl : V;
+    return dot(N, V) < 0.0 ? -N : N;
+}
+
+/// The albedo of a pixel with none: the hue of its own lit colour (its luminance taken out) at the mid reflectance, a grey of that where it is too dark to have a hue
+vec3 hue_albedo(vec3 lit) {
+    const float luma = dot(lit, vec3(0.2126, 0.7152, 0.0722));
+    const vec3 hue = clamp(lit / max(luma, 1e-4), vec3(0.0), vec3(3.0));
+    return min(mix(vec3(1.0), hue, smoothstep(0.002, 0.02, luma)) * fallback_mid(), vec3(1.0));
+}
+
+shared uint s_with, s_without, s_fallback;
 
 void main() {
     const ivec2 t = ivec2(gl_GlobalInvocationID.xy);
-    const ivec2 pass_size = (pc.size + (pc.div - 1)) / pc.div;
+    const int div = pass_div();
+    const ivec2 pass_size = (pc.size + (div - 1)) / div;
     const bool inside = all(lessThan(t, pass_size));
-    if (gl_LocalInvocationIndex == 0u) s_with = 0u, s_without = 0u;
+    if (gl_LocalInvocationIndex == 0u) s_with = 0u, s_without = 0u, s_fallback = 0u;
     barrier();
     if (inside) {
-        const ivec2 g = min(t * pc.div, pc.size - 1);   // (the pass's texel i is the scene's texel div * i, as global illumination's half-size texels are)
+        const ivec2 g = min(t * div, pc.size - 1);   // (the pass's texel i is the scene's texel div * i, as global illumination's half-size texels are)
         const float d = depth_at(g);
         vec3 diffuse = vec3(0.0), spec = vec3(0.0), albedo = vec3(0.0);
-        vec4 geometry = vec4(0.0, 0.0, 0.0, 1.0);   // (no guide, or the sky: depth 1, which pass 2 takes no light from)
+        vec4 geometry = vec4(0.0, 0.0, 0.0, 1.0);   // (no light for this texel, or the sky: depth 1, which pass 2 takes no light from)
         if (d < 1.0) {
             const vec4 sp = texelFetch(guide_specular, g, 0);
             const uint flags = uint(sp.a * 255.0 + 0.5);
             const vec4 nr = texelFetch(guide_normal, g, 0);
             const float nlen = length(nr.xyz);
-            if ((flags & 3u) == 3u && nlen > 0.5 && nlen < 1.5) {   // (rt_guide_policy.h usable: the normal, the roughness and the albedo were written)
-                const vec3 N = nr.xyz / nlen, P = world_of(vec2(g), d), V = normalize(pc.eye.xyz - P);
-                albedo = texelFetch(guide_albedo, g, 0).rgb;
-                geometry = vec4(N, d);
-                const uvec2 cell = rt_grid_cell(P);
-                for (uint j = 0u; j < cell.y; j++) lamp_terms(rt_grid_light(rt_grid[cell.x + j]), P, N, V, clamp(nr.w, 0.0, 1.0), sp.rgb, diffuse, spec);
-                atomicAdd(s_with, 1u);
-            } else {
-                atomicAdd(s_without, 1u);
+            const bool normal_ok = (flags & 1u) != 0u && nlen > 0.5 && nlen < 1.5;
+            // kind 0: every guide (rt_guide_policy.h usable: the normal, the roughness and the albedo); 1: the fallback; 2: nothing
+            const uint kind = (flags & 3u) == 3u && normal_ok ? 0u : fallback_mode() != 0u ? 1u : 2u;
+            if (kind == 0u) atomicAdd(s_with, 1u);
+            else if (kind == 1u) atomicAdd(s_fallback, 1u);
+            else atomicAdd(s_without, 1u);
+            if (kind != 2u) {
+                const vec3 P = world_of(vec2(g), d);
+                const uvec2 cell = rt_grid_cell(P);   // (a pixel whose cell holds no light stops here: no more reads, no store)
+                if (cell.y > 0u) {
+                    const vec3 V = normalize(pc.eye.xyz - P);
+                    const vec3 N = kind == 0u || normal_ok ? nr.xyz / nlen : depth_normal(g, d, P, V);
+                    geometry = vec4(N, d);
+                    albedo = kind == 0u ? texelFetch(guide_albedo, g, 0).rgb : vec3(0.0);
+#ifdef FULL
+                    if (kind == 1u) albedo = hue_albedo(imageLoad(scene, g).rgb);
+#endif
+                    const float rough = kind == 0u ? clamp(nr.w, 0.0, 1.0) : 1.0;
+                    for (uint j = 0u; j < cell.y; j++) lamp_terms(rt_grid_light(rt_grid[cell.x + j]), P, N, V, rough, kind == 0u ? sp.rgb : vec3(0.04), diffuse, spec);
+                    if (kind == 1u) spec = vec3(0.0);   // (a fallback pixel has diffuse light only)
+                }
             }
         }
 #ifdef FULL
-        if (geometry.w < 1.0) {
-            const vec3 lit = imageLoad(scene, g).rgb + pc.stop.w * (albedo * diffuse + pc.eye.w * spec);
+        const vec3 added = pc.stop.w * (albedo * diffuse + pc.eye.w * spec);
+        if (geometry.w < 1.0 && dot(added, added) > 0.0) {
+            const vec3 lit = imageLoad(scene, g).rgb + added;
             if (!any(isnan(lit)) && !any(isinf(lit))) imageStore(scene, g, vec4(max(lit, vec3(0.0)), 1.0));
         }
 #else
@@ -168,5 +206,6 @@ void main() {
     if (gl_LocalInvocationIndex == 0u) {
         if (s_with != 0u) atomicAdd(counts.cnt[0], s_with);
         if (s_without != 0u) atomicAdd(counts.cnt[1], s_without);
+        if (s_fallback != 0u) atomicAdd(counts.cnt[2], s_fallback);
     }
 }

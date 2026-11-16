@@ -107,16 +107,24 @@ int main() {
     CHECK("the lobe grows with F0", di::lobe(0.8f, 0.8f, 0.99f, 0.7f, 0.3f, 0.5f, 0.0f) > di::lobe(0.8f, 0.8f, 0.99f, 0.7f, 0.3f, 0.04f, 0.0f));
     CHECK("the highlight's scale is the diffuse term's (pi), times the strength", di::deferred_specular(1.0f, 1.0f) == di::kInjectScale && di::deferred_specular(0.5f, 2.0f) == di::kInjectScale && di::deferred_specular(1.0f, 0.0f) == 0.0f);
     CHECK("the game's diffuse and specular keep their ratio: a white diffuse surface N.L 1 against its peak", near(di::deferred_diffuse(1.0f, 1.0f * 1.0f * di::kInvPi) / di::deferred_specular(1.0f, 1.0f), di::kInvPi * di::kInjectScale / di::kInjectScale));
+    // the fallback: a pixel with no guide or no albedo
+    CHECK("the fallback at the start: on, mid reflectance 0.5", di::Live().fallback == 1 && di::Live().mid == 0.5f && di::kMidReflectance == 0.5f);
+    CHECK("the fallback's switch", di::fallback_from(nullptr) == 1 && di::fallback_from("0") == 0 && di::fallback_from("1") == 1 && di::fallback_from("2") == 1 && di::fallback_from("") == 1);
+    CHECK("the mid reflectance's switch", di::mid_from(nullptr) == 0.5f && di::mid_from("0.25") == 0.25f && di::mid_from("0") == 0.5f && di::mid_from("2") == 0.5f && di::mid_from("1") == 1.0f);
+    CHECK("the packing into the shader's word: the divisor, the fallback, the mid", di::pack_div(1, 1, 0.5f) == (1 | 1 << 8 | 128 << 16) && di::pack_div(2, 0, 1.0f) == (2 | 255 << 16) && (di::pack_div(2, 1, 0.5f) & 255) == 2 &&
+                                                                                 ((di::pack_div(1, 1, 0.5f) >> 8) & 3) == 1 && ((di::pack_div(1, 1, 0.5f) >> 16) & 255) == 128);
+    di::Live fb;
+    CHECK("difallback= and dimid=", di::apply_text("difallback=0 dimid=0.3", fb) && fb.fallback == 0 && std::fabs(fb.mid - 0.3f) < 1e-6f && !di::apply_text("difallback=0 dimid=0.3", fb) && !di::apply_text("dimid=7", fb) && std::fabs(fb.mid - 0.3f) < 1e-6f);
     // the status line
     di::Pixels none;
     const std::string on = di::status_line(true, gd::Way::kInject, di::kHalf, 3840, 2160, 4, 1.0f, di::Why::kNone, 590, 600, none);
     CHECK("the line starts as the log's", on.rfind("vk: rt di: on, inject way, half size (1920x1080), 4 lights in the grid, highlights x1.00; ", 0) == 0);
     CHECK("the line says the term was added", on.find("the term was added this frame") != std::string::npos && on.find("590 of 600 frames") != std::string::npos && on.find("pixels with a guide") == std::string::npos);
     di::Pixels px;
-    px.known = true, px.with = 1234567, px.without = 89;
+    px.known = true, px.with = 1234567, px.without = 89, px.fallback = 4321;
     const std::string def = di::status_line(true, gd::Way::kDeferred, di::kFull, 2560, 1440, 4, 0.5f, di::Why::kNone, 598, 600, px);
     CHECK("the deferred line: way, size, highlights, the pixels", def.rfind("vk: rt di: on, deferred way, full size (2560x1440), 4 lights in the grid, highlights x0.50; ", 0) == 0 &&
-                                                                  def.find("1234567 pixels with a guide, 89 without") != std::string::npos);
+                                                                  def.find("1234567 pixels with every guide, 4321 lit by the fallback") != std::string::npos && def.find("89 with none and not lit") != std::string::npos);
     const std::string off = di::status_line(false, gd::Way::kInject, di::kFull, 2560, 1440, 0, 1.0f, di::Why::kOff, 0, 600, none);
     CHECK("off, full size, and why not", off.find("vk: rt di: off, inject way, full size (2560x1440), 0 lights in the grid, highlights x1.00; ") == 0 && off.find("was not added this frame (switched off (di=0))") != std::string::npos);
     const di::Why all[] = {di::Why::kOff, di::Why::kNoGi, di::Why::kNoLights, di::Why::kNoDevice, di::Why::kNoPipe, di::Why::kNoTlas, di::Why::kNoList, di::Why::kNoImages, di::Why::kNoViews, di::Why::kNoBits,

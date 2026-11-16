@@ -3,7 +3,8 @@
 // without FULL) taken to the scene's size and added to the scene's colour. Global illumination's approach as rt_di_up.comp has it (rt_gi_upsample.comp's weights): for each of the scene's
 // pixels the four texels of the pass around it, each by its bilinear share and by how near the pixel's own world point lies to that texel's plane (its normal and depth, pass 1's gbuf), plus
 // a floor of 0.02, so a pixel none of them fits blends them rather than taking one at random. The diffuse sum is multiplied with THIS pixel's albedo (the guide's, at the scene's size),
-// the highlight sum is as the half-size pass found it (a normal map's detail and a sharp highlight are what the full-size way is for). A pixel with no guide gets nothing.
+// the highlight sum is as the half-size pass found it (a normal map's detail and a sharp highlight are what the full-size way is for). A pixel with no guide gets, where the fallback is
+// on (pc.fallback 1), the diffuse sums of the texels around it (their normal from the depth, rt_di_def.comp) times the hue of its own lit colour at the mid reflectance, and no highlight.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D term_diffuse;     // (pass 1's: rgb, the pass's size)
 layout(binding = 1) uniform sampler2D term_specular;
@@ -19,8 +20,16 @@ layout(push_constant) uniform P {
     int div;                         // (the scene's size over the pass's: 2 half)
     float scale;                     // (rt_di_policy.h kInjectScale)
     float spec;                      // (the highlights' strength)
-    float pad0, pad1, pad2;
+    float mid;                       // (the fallback's mid reflectance)
+    int fallback;                    // (the fallback's mode: 0 none, 1 depth normal and hue)
+    float pad;
 } pc;
+
+vec3 hue_albedo(vec3 lit) {   // (rt_di_def.comp's)
+    const float luma = dot(lit, vec3(0.2126, 0.7152, 0.0722));
+    const vec3 hue = clamp(lit / max(luma, 1e-4), vec3(0.0), vec3(3.0));
+    return min(mix(vec3(1.0), hue, smoothstep(0.002, 0.02, luma)) * pc.mid, vec3(1.0));
+}
 
 vec3 world_of(vec2 texel, float depth) {
     const vec2 uv = (texel + 0.5) / vec2(pc.size);
@@ -34,7 +43,8 @@ void main() {
     const float d = texelFetch(scene_depth, f, 0).r;
     if (d >= 1.0) return;
     const uint flags = uint(texelFetch(guide_specular, f, 0).a * 255.0 + 0.5);
-    if ((flags & 3u) != 3u) return;   // (no guide: nothing)
+    const bool guided = (flags & 3u) == 3u;
+    if (!guided && pc.fallback == 0) return;   // (no guide and no fallback: nothing)
     const vec3 p = world_of(vec2(f), d);
     const float reach = length(world_of(vec2(f) + vec2(1.0, 0.0), d) - p) * float(pc.div) + 0.005;   // (a pass texel's footprint on the pixel's plane)
     const ivec2 hs = (pc.size + (pc.div - 1)) / pc.div;
@@ -55,7 +65,8 @@ void main() {
         sum_d += vd * w, sum_s += vs * w, weight += w;
     }
     const vec3 ed = weight > 1e-4 ? sum_d / weight : nearest_d, es = weight > 1e-4 ? sum_s / weight : nearest_s;
-    const vec3 albedo = texelFetch(guide_albedo, f, 0).rgb;
-    const vec3 lit = imageLoad(scene, f).rgb + pc.scale * (albedo * max(ed, vec3(0.0)) + pc.spec * max(es, vec3(0.0)));
+    const vec3 here = imageLoad(scene, f).rgb;
+    const vec3 albedo = guided ? texelFetch(guide_albedo, f, 0).rgb : hue_albedo(here);
+    const vec3 lit = here + pc.scale * (albedo * max(ed, vec3(0.0)) + (guided ? pc.spec * max(es, vec3(0.0)) : vec3(0.0)));
     if (!any(isnan(lit)) && !any(isinf(lit))) imageStore(scene, f, vec4(max(lit, vec3(0.0)), 1.0));
 }

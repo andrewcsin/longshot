@@ -238,7 +238,7 @@ void tell(State& k, int view, const Texture* color, const DrawTargets& at) {
 void draw_guide(VkCommandBuffer cmd, State& k, int view, Texture* color, const DrawTargets& at, const View& v) {
     const guides::Images g = guides::frame_images();
     if (!g.valid || g.width != at.width || g.height != at.height) return not_now(k, "no guide buffers this frame (no patched lit draw into the scene yet)");
-    if (!make_term(k) || !make_pipe(k.guide, RT_GUIDE_VIEW_COMP_SPV, sizeof RT_GUIDE_VIEW_COMP_SPV, {kSampler, kSampler, kSampler, kSampler, kStorage}, 20, "guide picture"))
+    if (!make_term(k) || !make_pipe(k.guide, RT_GUIDE_VIEW_COMP_SPV, sizeof RT_GUIDE_VIEW_COMP_SPV, {kSampler, kSampler, kSampler, kSampler, kStorage}, 112, "guide picture"))
         return not_now(k, "its pipeline was not made");
     const VkImageView scene = game_view(k, color, VK_IMAGE_ASPECT_COLOR_BIT, at.color_level[0], at.color_layer[0]);
     const VkImageView depth = game_view(k, v.depth, VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0);
@@ -256,9 +256,17 @@ void draw_guide(VkCommandBuffer cmd, State& k, int view, Texture* color, const D
         w.sampled(k.point, g.specular);
         w.sampled(k.point, depth);
         w.stored(scene);
-        const struct { int32_t size[2]; int32_t mode; float gain, f0_scale; } pc{{static_cast<int32_t>(at.width), static_cast<int32_t>(at.height)}, view - kViewNormal, gain(),
-                                                                              rt_guide::kF0ViewScale};
-        static_assert(sizeof pc == 20, "rt_guide_view.comp's push constants");
+        static const float view_gamma = rt_guide::view_gamma_from(getenv("RX_VK_RT_VIEW_GAMMA")), white = rt_guide::detail_white_from(getenv("RX_VK_RT_VIEW_DETAIL"));
+        struct {
+            float inv_vp[16], eye[4];
+            int32_t size[2];
+            int32_t mode;
+            float gain, f0_scale, gamma, range, pad;
+        } pc{};
+        static_assert(sizeof pc == 112, "rt_guide_view.comp's push constants");
+        std::memcpy(pc.inv_vp, v.inv_view_proj, sizeof pc.inv_vp), std::memcpy(pc.eye, v.eye, 12);
+        pc.size[0] = static_cast<int32_t>(at.width), pc.size[1] = static_cast<int32_t>(at.height), pc.mode = view - kViewNormal;
+        pc.gain = gain(), pc.f0_scale = rt_guide::kF0ViewScale, pc.gamma = view_gamma, pc.range = white * 0.017453292519943295f;
         w.run(cmd, k.guide, at.width, at.height, &pc, sizeof pc);
     }
     texture_written(color);   // (no reason: as above)

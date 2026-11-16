@@ -1,16 +1,28 @@
 #version 460
 // The Ray tracing: view row's guide pictures (vk_rt_show.cpp, rt_views.h, rt_guide_policy.h, docs/ray-tracing.md, Guide buffers): one of the guide buffers the game's lit programs stored
 // (vk_rt_guides.cpp) written over the scene's colour, as the other views are, after the fog's composite of the world. A pixel no patched program drew shows black (the sky: the
-// coverage view's dark grey). mode 0 the shading normal (x, y, z times 0.5 plus 0.5), 1 the roughness (grey), 2 the albedo, 3 F0 (grey, times rt_guide_policy.h kF0ViewScale: 0.04 shows
-// 0.4), 4 the coverage (rt_guide_policy.h cover_of / cover_colour: sky dark grey, a surface with no guide magenta, the normal and roughness only yellow, every guide green, with
-// the albedo's channel order a guess cyan, a material's F0 read out blue, a material's F0 not found purple). The game's exposure follows the picture: gain scales it (RX_VK_RT_DEBUG_GAIN).
+// coverage view's dark grey). mode 0 the shading normal (x, y, z times 0.5 plus 0.5), 1 the NORMAL-MAP DETAIL: the angle between the shading normal and the geometric normal the scene's depth
+// gives (the injected way's: across each axis the neighbour nearer in depth), both turned towards the camera, as a grey of angle / pc.range (30 degrees is white: a flat wall is black, a brick's
+// relief grey, a creased cloth bright), 2 the roughness (grey), 3 the albedo, 4 F0 (grey, times rt_guide_policy.h kF0ViewScale: 0.04 shows 0.4), 5 the coverage (rt_guide_policy.h cover_of /
+// cover_colour: sky dark grey, a surface with no guide magenta, the normal and roughness only yellow, every guide green, with the albedo's channel order a guess cyan, a material's F0 read
+// out blue, a material's F0 not found purple).
+// The picture is written into the scene's LINEAR colour, which the game then exposes, tone maps and encodes for the display: a value written as it is comes out lifted (the normal's 0.5 grey
+// as about 0.73 and more) and washed out. So each value is raised to pc.gamma (2.2: the display's encode undone; RX_VK_RT_VIEW_GAMMA, 1 writes it as it was) before the gain: what the
+// colour is then, after the game's own curve, is close to the value written, whatever the exposure (auto exposure still scales a whole picture).
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D guide_normal;     // (RGBA16F: normal, roughness)
 layout(binding = 1) uniform sampler2D guide_albedo;     // (RGBA8)
 layout(binding = 2) uniform sampler2D guide_specular;   // (RGBA8: F0, the flags byte over 255)
 layout(binding = 3) uniform sampler2D scene_depth;
 layout(binding = 4, r11f_g11f_b10f) uniform writeonly image2D scene;
-layout(push_constant) uniform P { ivec2 size; int mode; float gain; float f0_scale; } pc;
+layout(push_constant) uniform P {
+    layout(row_major) mat4 inv_vp;   // (clip to world: the detail view's geometric normal)
+    vec4 eye;                        // (xyz: the camera's place)
+    ivec2 size;
+    int mode;
+    float gain, f0_scale, gamma, range;   // (gamma: the display's encode undone; range: the detail's white, radians)
+    float pad;
+} pc;
 
 // rt_guide_policy.h: the flags
 const uint kFlagShading = 1u, kFlagAlbedo = 2u, kFlagF0Fixed = 4u, kFlagOrderGuess = 8u, kFlagF0Read = 16u;
@@ -24,22 +36,50 @@ vec3 cover_colour(uint flags, bool sky) {
     return (flags & kFlagOrderGuess) != 0u ? vec3(0.0, 0.75, 0.75) : vec3(0.0, 0.75, 0.0);
 }
 
+float depth_at(ivec2 p) { return texelFetch(scene_depth, clamp(p, ivec2(0), pc.size - 1), 0).r; }
+vec3 world_of(vec2 texel, float depth) {
+    const vec2 uv = (texel + 0.5) / vec2(pc.size);
+    const vec4 w = pc.inv_vp * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth * 2.0 - 1.0, 1.0);
+    return w.xyz / w.w;
+}
+/// rt_di.comp's normal from the depth, turned towards the camera
+vec3 depth_normal(ivec2 g, float d, vec3 P, vec3 V) {
+    const float dl = depth_at(g - ivec2(1, 0)), dr = depth_at(g + ivec2(1, 0)), du = depth_at(g - ivec2(0, 1)), dd = depth_at(g + ivec2(0, 1));
+    const vec3 ex = abs(dl - d) < abs(dr - d) ? P - world_of(vec2(g - ivec2(1, 0)), dl) : world_of(vec2(g + ivec2(1, 0)), dr) - P;
+    const vec3 ey = abs(du - d) < abs(dd - d) ? P - world_of(vec2(g - ivec2(0, 1)), du) : world_of(vec2(g + ivec2(0, 1)), dd) - P;
+    vec3 N = cross(ey, ex);
+    const float nl = length(N);
+    N = nl > 1e-12 ? N / nl : V;
+    return dot(N, V) < 0.0 ? -N : N;
+}
+
 void main() {
     const ivec2 f = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(f, pc.size))) return;
-    const bool sky = texelFetch(scene_depth, f, 0).r >= 1.0;
+    const float d = depth_at(f);
+    const bool sky = d >= 1.0;
     const vec4 sp = texelFetch(guide_specular, f, 0);
     const uint flags = uint(sp.a * 255.0 + 0.5);
     const bool shading = (flags & kFlagShading) != 0u;
     vec3 c = vec3(0.0);
-    if (pc.mode == 4) {
+    if (pc.mode == 5) {
         c = cover_colour(flags, sky);
     } else if (!sky && shading) {
         const vec4 nr = texelFetch(guide_normal, f, 0);
-        if (pc.mode == 0) c = nr.xyz * 0.5 + 0.5;
-        else if (pc.mode == 1) c = vec3(nr.w);
-        else if (pc.mode == 2) c = (flags & kFlagAlbedo) != 0u ? texelFetch(guide_albedo, f, 0).rgb : vec3(0.0);
-        else c = sp.rgb * pc.f0_scale;
+        if (pc.mode == 0) {
+            c = nr.xyz * 0.5 + 0.5;
+        } else if (pc.mode == 1) {
+            const vec3 P = world_of(vec2(f), d), V = normalize(pc.eye.xyz - P);
+            vec3 N = nr.xyz;
+            N = dot(N, V) < 0.0 ? -N : N;
+            c = vec3(acos(clamp(dot(N, depth_normal(f, d, P, V)), -1.0, 1.0)) / pc.range);
+        } else if (pc.mode == 2) {
+            c = vec3(nr.w);
+        } else if (pc.mode == 3) {
+            c = (flags & kFlagAlbedo) != 0u ? texelFetch(guide_albedo, f, 0).rgb : vec3(0.0);
+        } else {
+            c = sp.rgb * pc.f0_scale;
+        }
     }
-    imageStore(scene, f, vec4(c * pc.gain, 1.0));
+    imageStore(scene, f, vec4(pow(clamp(c, vec3(0.0), vec3(1.0)), vec3(pc.gamma)) * pc.gain, 1.0));
 }

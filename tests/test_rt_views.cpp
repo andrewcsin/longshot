@@ -18,7 +18,8 @@ int main() {
     const int every = all | listed;   // (every part on and the game's lamp list read)
 
     // the table: the order the key steps in, the parts' bits and debug names
-    CHECK("eleven views: the six, and ours: Normal, Roughness, Albedo, F0, Guide coverage", rt::kViewCount == 11 && rt::kViewNormal == rt::kViewRefl + 1 && rt::kViewCoverage == rt::kViewCount - 1);
+    CHECK("twelve views: the six, and ours: Normal, Normal-map detail, Roughness, Albedo, F0, Guide coverage", rt::kViewCount == 12 && rt::kViewNormal == rt::kViewRefl + 1 && rt::kViewNormalDetail == rt::kViewNormal + 1 &&
+                                                                                                           rt::kViewCoverage == rt::kViewCount - 1);
     CHECK("labels", !std::strcmp(rt::view_info(rt::kViewOff).label, "Off") && !std::strcmp(rt::view_info(rt::kViewAO).label, "AO") &&
                     !std::strcmp(rt::view_info(rt::kViewShadow).label, "Sun shadows") && !std::strcmp(rt::view_info(rt::kViewLamps).label, "Lamps") &&
                     !std::strcmp(rt::view_info(rt::kViewGI).label, "GI") && !std::strcmp(rt::view_info(rt::kViewRefl).label, "Reflections"));
@@ -42,7 +43,8 @@ int main() {
     const int guides = rt::kViewGuideBuffers;
     CHECK("the guides' bit is above the list's and every RX_VK_RT bit", guides == 64 && guides > listed && rt::view_parts(0, false, true) == guides && rt::view_parts(15, true, true) == (15 | listed | guides) &&
                                                                          rt::view_parts(15, false, false) == 15);
-    CHECK("labels of the guide views", !std::strcmp(rt::view_info(rt::kViewNormal).label, "Normal") && !std::strcmp(rt::view_info(rt::kViewRoughness).label, "Roughness") &&
+    CHECK("labels of the guide views", !std::strcmp(rt::view_info(rt::kViewNormal).label, "Normal") && !std::strcmp(rt::view_info(rt::kViewNormalDetail).label, "Normal-map detail") &&
+                                       !std::strcmp(rt::view_info(rt::kViewRoughness).label, "Roughness") &&
                                        !std::strcmp(rt::view_info(rt::kViewAlbedo).label, "Albedo") && !std::strcmp(rt::view_info(rt::kViewF0).label, "F0") &&
                                        !std::strcmp(rt::view_info(rt::kViewCoverage).label, "Guide coverage"));
     for (int g = rt::kViewNormal; g <= rt::kViewCoverage; g++) {
@@ -54,17 +56,17 @@ int main() {
     CHECK("the others are no guide views", !rt::is_guide_view(rt::kViewOff) && !rt::is_guide_view(rt::kViewRefl) && !rt::is_guide_view(rt::kViewCount) && !rt::is_guide_view(-1));
     {
         int at = rt::kViewOff;
-        for (int want : {rt::kViewNormal, rt::kViewRoughness, rt::kViewAlbedo, rt::kViewF0, rt::kViewCoverage, rt::kViewOff, rt::kViewNormal}) {
+        for (int want : {rt::kViewNormal, rt::kViewNormalDetail, rt::kViewRoughness, rt::kViewAlbedo, rt::kViewF0, rt::kViewCoverage, rt::kViewOff, rt::kViewNormal}) {
             at = rt::next_view(at, guides, unlinked);
-            CHECK("the guides alone: the key steps through the five and back to Off", at == want);
+            CHECK("the guides alone: the key steps through the six and back to Off", at == want);
         }
         at = rt::kViewOff;
-        for (int want : {rt::kViewAO, rt::kViewShadow, rt::kViewLamps, rt::kViewGI, rt::kViewRefl, rt::kViewNormal, rt::kViewRoughness, rt::kViewAlbedo, rt::kViewF0, rt::kViewCoverage, rt::kViewOff}) {
+        for (int want : {rt::kViewAO, rt::kViewShadow, rt::kViewLamps, rt::kViewGI, rt::kViewRefl, rt::kViewNormal, rt::kViewNormalDetail, rt::kViewRoughness, rt::kViewAlbedo, rt::kViewF0, rt::kViewCoverage, rt::kViewOff}) {
             at = rt::next_view(at, every | guides, linked);
             CHECK("everything on: the guides follow the reflections", at == want);
         }
     }
-    CHECK("RX_VK_RT_VIEW names them", rt::view_from_switch("normal") == rt::kViewNormal && rt::view_from_switch("roughness") == rt::kViewRoughness && rt::view_from_switch("albedo") == rt::kViewAlbedo &&
+    CHECK("RX_VK_RT_VIEW names them", rt::view_from_switch("normal") == rt::kViewNormal && rt::view_from_switch("normaldetail") == rt::kViewNormalDetail && rt::view_from_switch("roughness") == rt::kViewRoughness && rt::view_from_switch("albedo") == rt::kViewAlbedo &&
                                       rt::view_from_switch("f0") == rt::kViewF0 && rt::view_from_switch("guides") == rt::kViewCoverage && rt::view_from_switch("coverage") == rt::kViewCoverage);
     CHECK("RX_VK_RT_DEBUG does not", rt::view_from_debug("normal") == rt::kViewOff && rt::view_from_debug("f0") == rt::kViewOff && rt::view_from_debug("guides") == rt::kViewOff);
     {

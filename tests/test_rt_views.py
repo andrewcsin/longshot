@@ -68,12 +68,12 @@ def main():
     need("kAO = 1, kShadow = 2, kGI = 4" in rt_h and "kRefl = 8" in rt_h, "the table's RX_VK_RT bits (1, 2, 4, 8) are the parts'")
     table = re.search(r'kViews\[kViewCount\] = \{(.*?)\};', header, re.S).group(1)
     rows = re.findall(r'\{"([^"]*)", "([^"]*)", (\w+), (\w+), (\w+)\}', table)
-    ours = ["Normal", "Roughness", "Albedo", "F0", "Guide coverage"]   # (the guide buffers' views, ours: vk_rt_guides.cpp, drawn by our pass)
+    ours = ["Normal", "Normal-map detail", "Roughness", "Albedo", "F0", "Guide coverage"]   # (the guide buffers' views, ours: vk_rt_guides.cpp, drawn by our pass)
     need([r[0] for r in rows] == ["Off", "AO", "Sun shadows", "Lamps", "GI", "Reflections"] + ours, "the views, in the order the key steps")
-    need([r[2] for r in rows] == ["0", "1", "2", "kViewListed", "4", "8"] + ["kViewGuideBuffers"] * 5, "the views' bits (the lamps': the game's lamp list being read; the guides': the guide buffers on)")
-    need([r[3] for r in rows] == ["kViewPartNone", "kViewPartShow", "kViewPartShow", "kViewPartShow", "kViewPartGI", "kViewPartRefl"] + ["kViewPartShow"] * 5,
+    need([r[2] for r in rows] == ["0", "1", "2", "kViewListed", "4", "8"] + ["kViewGuideBuffers"] * 6, "the views' bits (the lamps': the game's lamp list being read; the guides': the guide buffers on)")
+    need([r[3] for r in rows] == ["kViewPartNone", "kViewPartShow", "kViewPartShow", "kViewPartShow", "kViewPartGI", "kViewPartRefl"] + ["kViewPartShow"] * 6,
          "each view's part (AO, Sun shadows, Lamps and the guides' are drawn by our pass)")
-    need([r[4] for r in rows] == ["kViewPartNone", "kViewPartMask", "kViewPartMask", "kViewPartNone", "kViewPartGI", "kViewPartRefl"] + ["kViewPartNone"] * 5,
+    need([r[4] for r in rows] == ["kViewPartNone", "kViewPartMask", "kViewPartMask", "kViewPartNone", "kViewPartGI", "kViewPartRefl"] + ["kViewPartNone"] * 6,
          "the part that draws what RX_VK_RT_DEBUG names (the mask part's own pictures of ao and shadow stand at the start)")
     need("kViewListed = 32" in header and "kLamp = 16" in rt_h, "the lamp list's bit is above the RX_VK_RT bits")
     mask_names = names_of(mask, "static const char* const names[] = {\"\", \"worldpos\"")

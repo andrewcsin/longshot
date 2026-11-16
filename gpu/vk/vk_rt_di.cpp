@@ -21,8 +21,10 @@
 //   RX_VK_RT_DI_WAY=<inject|deferred>  the way (deferred when the guides are on: RX_VK_RT_GUIDES, which is on when this is not `inject`)
 //   RX_VK_RT_DI_SIZE=<half|full>       the size of the pass (the deferred way's full, the injected way's half)
 //   RX_VK_RT_DI_SPECULAR=<x>           the highlights' strength against the diffuse term's (1; the deferred way only)
+//   RX_VK_RT_DI_FALLBACK=<0|1>         a pixel with no guide or no albedo is lit from the depth's normal and the hue of its own lit colour (1; rt_di_policy.h fallback)
+//   RX_VK_RT_DI_MID=<x>                that fallback's reflectance (0.5)
 //   RX_VK_RT_LAMPS_CTL=<file>          the lamp shadows' control file, read once a frame also here: `di=<0|1>` the term is added or not, `disize=<half|full>`, `diway=<auto|inject|deferred>`,
-//                                      `dispec=<x>`
+//                                      `dispec=<x>`, `difallback=<0|1>`, `dimid=<x>`
 // Bit 32 reads the game's lamp list on its own (RX_VK_RT_LIGHTS=1 is not needed). With the Ray tracing: show row Off (F8) global illumination makes no light and neither does this.
 #include "vk_rt_di.h"
 
@@ -75,7 +77,8 @@ struct Image {
 
 struct State {
     std::mutex mu;
-    rt_di::Live live{true, rt_di::size_ask_from(getenv("RX_VK_RT_DI_SIZE")), rt_guide::ask_from(getenv("RX_VK_RT_DI_WAY")), rt_guide::specular_from(getenv("RX_VK_RT_DI_SPECULAR"))};
+    rt_di::Live live{true, rt_di::size_ask_from(getenv("RX_VK_RT_DI_SIZE")), rt_guide::ask_from(getenv("RX_VK_RT_DI_WAY")), rt_guide::specular_from(getenv("RX_VK_RT_DI_SPECULAR")),
+                      rt_di::fallback_from(getenv("RX_VK_RT_DI_FALLBACK")), rt_di::mid_from(getenv("RX_VK_RT_DI_MID"))};
     Pipe trace, up;
     VkSampler point = VK_NULL_HANDLE;
     bool sampler_tried = false;
@@ -387,7 +390,7 @@ void deferred_at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::I
     const int div = rt_di::size_div(k.live.size, rt_guide::Way::kDeferred);
     if (!k.live.enabled) k.why = rt_di::Why::kOff;
     else if (hidden(mode(), opts.rt_shown)) k.why = rt_di::Why::kNoFog;   // (the game's own picture is shown: F8)
-    else k.why = def::run(cmd, at, guides, div, k.live.spec, &k.lights);
+    else k.why = def::run(cmd, at, guides, div, k.live.spec, k.live.fallback, k.live.mid, &k.lights);
     if (k.why == rt_di::Why::kNone && !k.told_deferred) {
         k.told_deferred = true;
         logf("vk: rt di: the lantern lights are in the picture, the deferred way: %u lights in the grid, the pass at %s size, added to the scene's colour at the fog's composite for every pixel with a "

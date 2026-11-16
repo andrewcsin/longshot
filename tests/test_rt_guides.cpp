@@ -19,6 +19,12 @@ int main() {
     CHECK("the kinds", gd::kind_of(gd::kFlagShading) == gd::Kind::kShadingOnly && gd::kind_of(gd::kFlagShading | gd::kFlagAlbedo) == gd::Kind::kFull && gd::kind_of(gd::kFlagAlbedo) == gd::Kind::kNone);
     CHECK("the deferred pass takes normal, roughness and albedo", gd::usable(3) && gd::usable(7) && gd::usable(27) && !gd::usable(1) && !gd::usable(2) && !gd::usable(5));
     CHECK("an alpha out of range is held", gd::flags_of_alpha(-1.0f) == 0 && gd::flags_of_alpha(2.0f) == 255);
+    // the views' display encode and the normal-map detail's range
+    CHECK("the view's gamma", gd::kViewGamma == 2.2f && gd::view_gamma_from(nullptr) == 2.2f && gd::view_gamma_from("1") == 1.0f && gd::view_gamma_from("0.5") == 2.2f && gd::view_gamma_from("9") == 2.2f);
+    CHECK("a normal's 0.5 grey written to the linear colour comes out as 0.5 after the display's encode", near(std::pow(std::pow(0.5f, gd::kViewGamma), 1.0f / gd::kViewGamma), 0.5f));
+    CHECK("the detail's white", gd::detail_white_from(nullptr) == 30.0f && gd::detail_white_from("45") == 45.0f && gd::detail_white_from("0") == 30.0f);
+    CHECK("the detail's value: flat 0, white at the white angle, clamped", gd::detail_value(0.0f, 30.0f) == 0.0f && near(gd::detail_value(0.5235988f, 30.0f), 1.0f, 1e-4f) && near(gd::detail_value(0.2617994f, 30.0f), 0.5f, 1e-4f) &&
+                                                                         gd::detail_value(2.0f, 30.0f) == 1.0f);
     // the sets
     CHECK("the set after the others'", gd::set_index(false, 0, 0) == 1 && gd::set_index(true, 0, 0) == 2 && gd::set_index(true, 2, 3) == 4 && gd::set_index(false, 0, 1) == 2);
     CHECK("sets fit", gd::sets_fit(4, 5) && !gd::sets_fit(4, 4) && gd::sets_fit(0, 1));

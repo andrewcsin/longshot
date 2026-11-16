@@ -45,9 +45,11 @@ def main():
     for text in ("-5.55472994 * v_dot_h - 6.98316002", "(0.5 * roughness + 0.5) * (0.5 * roughness + 0.5) * 0.5", "alpha = rough * rough", "radius_over_distance / 3.0", "(alpha / wide) * (alpha / wide)"):
         need(text in trace, "the deferred pass has the game's specular: " + text)
     need("-5.55472994f * v_dot_h - 6.98316002f" in read(VK / "rt_di_policy.h") and "0.5f * roughness + 0.5f" in read(VK / "rt_di_policy.h"), "the policy's specular is the shader's")
-    need("pc.stop.w * (albedo * diffuse + pc.eye.w * spec)" in trace and "pc.scale * (albedo * max(ed, vec3(0.0)) + pc.spec * max(es, vec3(0.0)))" in read(SH / "rt_di_def_up.comp"),
+    need("pc.stop.w * (albedo * diffuse + pc.eye.w * spec)" in trace and "pc.scale * (albedo * max(ed, vec3(0.0)) + (guided ? pc.spec * max(es, vec3(0.0)) : vec3(0.0)))" in read(SH / "rt_di_def_up.comp"),
          "both passes add the diffuse sum times the albedo and the highlight times its strength, at kInjectScale")
-    need("(flags & 3u) == 3u" in trace and "(flags & 3u) != 3u" in read(SH / "rt_di_def_up.comp"), "a pixel without the normal, roughness and albedo gets nothing")
+    need("(flags & 3u) == 3u" in trace and "(flags & 3u) == 3u" in read(SH / "rt_di_def_up.comp"), "a pixel without the normal, roughness and albedo gets nothing")
+    need("if (cell.y > 0u) {" in trace and "dot(added, added) > 0.0" in trace, "a pixel with no light in its cell reads no more and writes nothing")
+    need("fallback_mode()" in trace and "hue_albedo(" in trace and "if (kind == 1u) spec = vec3(0.0);" in trace and "depth_normal(g, d, P, V)" in trace, "the fallback: the depth's normal, the hue's albedo, diffuse only")
     need("barrier();" in trace and "atomicAdd(counts.cnt[0], s_with)" in trace, "the counts are made a workgroup at a time")
     cpp_di = read(VK / "vk_rt_di_def.cpp")
     need("pc.stop[3] = rt_di::kInjectScale;" in cpp_di and "pc.eye[3] = spec;" in cpp_di and "rules.bias" in cpp_di and "lamp_rules()" in cpp_di, "the pass gets the lamp shadows' rules, the scale and the highlights' strength")

@@ -71,12 +71,27 @@ inline const char* size_name(int div) { return div == kFull ? "full" : "half"; }
 /// The pass's size for a scene's: rounded up, as global illumination's half-size passes are
 inline uint32_t size_of(uint32_t scene, int div) { return div <= 1 ? scene : (scene + static_cast<uint32_t>(div) - 1) / static_cast<uint32_t>(div); }
 
+/// The fallback for a pixel with no guide (or none of its albedo): the deferred pass lights it from the normal the depth gives (the injected way's), the albedo the hue of the pixel's own lit
+/// colour (its luminance taken out) at a fixed MID reflectance (0.5: what a surface that took the light and gave half of it back looks like: neither black nor white), diffuse only, no highlight.
+/// Without it such a pixel (a character of a program with no cube lookup, a translucent) stays dark beside a lit wall. RX_VK_RT_DI_FALLBACK=<0|1> (1), RX_VK_RT_DI_MID=<x> (0.5)
+constexpr float kMidReflectance = 0.5f;
+inline int fallback_from(const char* text, int otherwise = 1) { return text && *text ? (std::atoi(text) != 0 ? 1 : 0) : otherwise; }
+inline float mid_from(const char* text, float otherwise = kMidReflectance) {
+    if (!text || !*text) return otherwise;
+    const double v = std::atof(text);
+    return v > 0.0 && v <= 1.0 ? static_cast<float>(v) : otherwise;
+}
+/// The shader's packing of those two into the pass's `div` word (the push constants are full at 128 bytes): bits 0..7 the divisor, 8..9 the fallback, 16..23 the mid reflectance times 255
+inline int pack_div(int div, int fallback, float mid) { return (div & 255) | ((fallback & 3) << 8) | (static_cast<int>(std::lround(std::min(std::max(mid, 0.0f), 1.0f) * 255.0f)) << 16); }
+
 /// What the control file says while the game runs (RX_VK_RT_LAMPS_CTL, the lamp shadows' file: its words are read there too and the others ignored here)
 struct Live {
     bool enabled = true;                          // (`di=0|1`: the term is added or not; the passes do not run when it is not)
     int size = 0;                                 // (`disize=half|full`: 0 until asked, then the way's own is not used)
     rt_guide::Ask ask = rt_guide::Ask::kAuto;     // (`diway=auto|inject|deferred`; RX_VK_RT_DI_WAY at the start)
     float spec = 1.0f;                            // (`dispec=<x>`: the highlights' strength against the diffuse term's; RX_VK_RT_DI_SPECULAR at the start)
+    int fallback = 1;                             // (`difallback=0|1`: a pixel with no guide, or none of its albedo, is lit from the depth's normal and its own lit colour's hue; RX_VK_RT_DI_FALLBACK)
+    float mid = kMidReflectance;                  // (`dimid=<x>`: that hue's reflectance, 0 to 1; RX_VK_RT_DI_MID)
 };
 /// One word of the file: true when it is one of ours (`di=0|1`, `disize=half|full|1|2`, `diway=inject|deferred|auto`, `dispec=<x>`) and applied. Anything else is the lamp shadows'
 inline bool apply_word(const char* word, Live& live) {
@@ -84,6 +99,8 @@ inline bool apply_word(const char* word, Live& live) {
     if (!std::strncmp(word, "disize=", 7)) return live.size = size_ask_from(word + 7), true;
     if (!std::strncmp(word, "diway=", 6)) return live.ask = rt_guide::ask_from(word + 6), true;
     if (!std::strncmp(word, "dispec=", 7)) return live.spec = rt_guide::specular_from(word + 7, live.spec), true;
+    if (!std::strncmp(word, "difallback=", 11)) return live.fallback = fallback_from(word + 11, live.fallback), true;
+    if (!std::strncmp(word, "dimid=", 6)) return live.mid = mid_from(word + 6, live.mid), true;
     return false;
 }
 /// The file's whole text (words split by blanks, as the lamp shadows' reader splits them): whether anything of ours changed
@@ -95,7 +112,7 @@ inline bool apply_text(const std::string& text, Live& live) {
         apply_word(text.substr(at, end == std::string::npos ? std::string::npos : end - at).c_str(), live);
         at = end == std::string::npos ? end : text.find_first_not_of(gaps, end);
     }
-    return live.enabled != before.enabled || live.size != before.size || live.ask != before.ask || live.spec != before.spec;
+    return live.enabled != before.enabled || live.size != before.size || live.ask != before.ask || live.spec != before.spec || live.fallback != before.fallback || live.mid != before.mid;
 }
 
 /// The way a frame goes: the control file's `diway=` (RX_VK_RT_DI_WAY at the start) over the guides being on (rt_guide_policy.h way_of); the injected way also needs bit 4, which the caller says
@@ -154,10 +171,11 @@ inline const char* why_text(Why w) {
     return "?";
 }
 
-/// What the deferred pass counted on the frame it last read back (a few frames old): the scene's pixels (sky left out) with a guide the pass lit and without one
+/// What the deferred pass counted on the frame it last read back (a few frames old): the scene's pixels (sky left out) it lit with a guide, lit by the fallback (no guide or no albedo), and
+/// left unlit (no guide and no fallback)
 struct Pixels {
     bool known = false;
-    uint64_t with = 0, without = 0;
+    uint64_t with = 0, without = 0, fallback = 0;
 };
 
 /// The status line (every 600 frames): `vk: rt di: on|off, <inject|deferred> way, <half|full> size (<w>x<h>), <n> lights in the grid, highlights x<s>; the term was added this frame | was
@@ -169,7 +187,9 @@ inline std::string status_line(bool enabled, Way way, int div, uint32_t width, u
     if (const char* why = why_text(last)) at += std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "the term was not added this frame (%s)", why);
     else at += std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "the term was added this frame");
     at += std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "; %u of %u frames since the last line had it", added_frames, frames);
-    if (px.known) at += std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "; %llu pixels with a guide, %llu without (the sky left out)", static_cast<unsigned long long>(px.with), static_cast<unsigned long long>(px.without));
+    if (px.known)
+        at += std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "; %llu pixels with every guide, %llu lit by the fallback (no guide, or no albedo: the depth's normal, the hue of their own light), %llu with none and not lit (the sky left out)",
+                            static_cast<unsigned long long>(px.with), static_cast<unsigned long long>(px.fallback), static_cast<unsigned long long>(px.without));
     std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), " (RX_VK_PASS_TIMING=1 times the pass: rt di)");
     return buf;
 }

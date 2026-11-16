@@ -129,6 +129,19 @@ inline void cover_colour(Cover c, float out[3]) {
 }
 /// The F0 view's scale (F0 times it: 0.04 shows as 0.4)
 constexpr float kF0ViewScale = 10.0f;
+/// The guide views are written into the scene's LINEAR colour, which the game exposes, tone maps and encodes for the display after: each value is raised to this power first (the encode's
+/// undone: a normal's 0.5 grey would come out about 0.73), RX_VK_RT_VIEW_GAMMA (1 writes it as it was). And the normal-map detail view's white, in degrees (RX_VK_RT_VIEW_DETAIL)
+constexpr float kViewGamma = 2.2f, kDetailWhiteDegrees = 30.0f;
+inline float view_gamma_from(const char* text) {
+    const double v = text && *text ? std::atof(text) : 0.0;
+    return v >= 1.0 && v <= 4.0 ? static_cast<float>(v) : kViewGamma;
+}
+inline float detail_white_from(const char* text) {
+    const double v = text && *text ? std::atof(text) : 0.0;
+    return v >= 1.0 && v <= 90.0 ? static_cast<float>(v) : kDetailWhiteDegrees;
+}
+/// The detail view's value for the angle between the shading normal and the depth's (radians): 0 flat to 1 at the white angle
+inline float detail_value(float radians, float white_degrees) { return std::min(std::max(radians / (white_degrees * 0.017453292519943295f), 0.0f), 1.0f); }
 
 // ---- the status line ----------------------------------------------------------------------------------------------------------------------------------------------------
 

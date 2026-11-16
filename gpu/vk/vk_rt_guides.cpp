@@ -311,6 +311,11 @@ uint32_t guides_patch_fragment(std::vector<uint32_t>& spirv, bool after_gi, uint
     spirv.swap(out);
     count_modules(k, r.flags);
     const int64_t n = k.full.load() + k.shading.load();
+    static std::atomic<bool> told_pipelines{false};
+    if (!told_pipelines.exchange(true))
+        logf("vk: rt guides: the guides change the module of every lit program, so all the lit pipelines are made again (the pipeline cache is keyed by the shader's own code, so patched and unpatched ones never mix, "
+             "and switching RX_VK_RT_GUIDES back and forth makes each set once). On the first start with them, with the default pipeline loading (RX_VK_LOAD not start), the lit objects are drawn only as their "
+             "pipelines are ready: for about a minute the picture has holes where the game's sky shows through, and they fill in; RX_VK_LOAD=start prepares them before the title instead (a long 'Preparing shaders').");
     if (n == 1 || n == 100 || n % 4000 == 0)
         logf("vk: rt guides: the stores added to %lld fragment modules (of %lld read from the program cache), set %u; %lld with the normal and roughness only; left alone: %s", static_cast<long long>(n),
              static_cast<long long>(k.modules.load()), set, static_cast<long long>(k.shading.load()), refusals(k).c_str());

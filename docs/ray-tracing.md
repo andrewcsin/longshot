@@ -1216,6 +1216,12 @@ draw's light block and environment cube are read once a frame), the bit and two 
   normal** (the blurriest level, decoded) and the light block's hemisphere colours and ambient scale: the baked probe, not the cube, is the game's ambient where the sun does not reach, so the picture's shadows are dark until the bounce (P3)
   and the sky carry what the baked probe did; the **fog's two samples are both taken after our pass** (just before and just after the composite), so the composite's effect is measured on the same image; `over 0.999` and `0.9999`
   count the far pixels where the sky's own pixels may be though their depth is not 1.
+- **P3: one bounce** (`bounce=1`, the default; `RX_VK_RT_PT_BOUNCE`, `_BOUNCEGAIN`, `_BOUNCEAMB`, `_HIT`): the cosine-weighted ray of the sky term, where it meets a surface, brings **that surface's own light**: its colour (with
+  `RX_VK_RT_HIT=1` the game's own from the hit records: the program's residual, a mesh card's or the ground's texture, the one colour texture; else the instance's mean albedo, as the reflections' flat hits have it) lit by the sun (a ray to a
+  point of its disc) and one reservoir light (a ray), plus `bounceamb` times the cube's diffuse light along its normal (0 by default); the primary's diffuse is its albedo times that. A ray that escapes still takes the sky. So shadowed
+  ground is lit by what the sun lights. **Rays a pixel a frame: 5** (the sun's, one light's, the bounce ray, the hit's sun and the hit's light), plus the hit's colour's reads. A hit's radiance is held at 32 (a fire fly's cap). The hit
+  path needs the records, the residuals and the bindless table: **every object is checked before it is taken**, and anything missing makes the bounce use the mean albedo (said once, again when the reason changes; the status line says
+  which). `bounce=0` is P2's pass.
 - **Left out of P1 on purpose**: bounces (P3), the lamps, the grid's lights and emission (P2), reflections of the sky in smooth surfaces, water, glass and particles (the game's), pixels with no guide (the game's colour: mixed lighting at the seams),
   per-pixel resets, any filter, the menu row.
 

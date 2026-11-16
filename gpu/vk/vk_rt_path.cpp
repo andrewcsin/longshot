@@ -32,12 +32,22 @@
 #include "rt_pt_policy.h"
 #include "vk_gprof.h"
 #include "vk_rt_emitters.h"   // (how many lights the grid holds)
+#include "vk_rt_bindless.h"   // (the game's textures a bounce hit's colour is made of)
 #include "vk_rt_hit.h"   // (the cut-outs' bits, where the device has no micromaps)
+#include "vk_rt_hitrec.h"   // (the records and the residuals: RX_VK_RT_HIT=1)
 #include "vk_rt_show.h"   // (LampRules: the shadow rays of the lights are the Lamps picture's)
 #include "vk_shader.h"
 #include "vk_texture.h"
 
 #include "shaders/rt_pt_alpha_comp_spv.h"
+#include "shaders/rt_pt_bounce_alpha_comp_spv.h"
+#include "shaders/rt_pt_bounce_alpha_fetch_comp_spv.h"
+#include "shaders/rt_pt_bounce_comp_spv.h"
+#include "shaders/rt_pt_bounce_full_comp_spv.h"
+#include "shaders/rt_pt_hit_alpha_comp_spv.h"
+#include "shaders/rt_pt_hit_alpha_fetch_comp_spv.h"
+#include "shaders/rt_pt_hit_comp_spv.h"
+#include "shaders/rt_pt_hit_full_comp_spv.h"
 #include "shaders/rt_pt_comp_spv.h"
 #include "shaders/rt_pt_luma_comp_spv.h"
 #include "shaders/rt_pt_median_comp_spv.h"
@@ -145,7 +155,10 @@ struct State {
     std::string ctl_last;
     // made once
     bool tried = false, ready = false;
-    Pipe main, median, luma;
+    Pipe main, bounce, hit, median, luma;
+    bool hit_told = false;
+    const char* hit_why = "";
+    bool hit_in_use = false, bounce_used = false;
     VkSampler point = VK_NULL_HANDLE, linear = VK_NULL_HANDLE;
     VkBuffer counters = VK_NULL_HANDLE, calib = VK_NULL_HANDLE, frames = VK_NULL_HANDLE, dummy = VK_NULL_HANDLE;
     VmaAllocation counters_memory = nullptr, calib_memory = nullptr, frames_memory = nullptr, dummy_memory = nullptr;
@@ -270,7 +283,7 @@ void let_go(State& k, Image& im) {
 }
 
 /// One compute pipeline with push descriptors and push constants, tried once (vk_rt_di_def.cpp make_pipe's way)
-bool make_pipe(Pipe& p, const uint32_t* code, size_t bytes, const std::vector<VkDescriptorType>& bindings, uint32_t push, const char* what) {
+bool make_pipe(Pipe& p, const uint32_t* code, size_t bytes, const std::vector<VkDescriptorType>& bindings, uint32_t push, const char* what, VkDescriptorSetLayout second = VK_NULL_HANDLE) {
     if (p.pipeline) return true;
     if (p.tried) return false;
     p.tried = true;
@@ -283,7 +296,8 @@ bool make_pipe(Pipe& p, const uint32_t* code, size_t bytes, const std::vector<Vk
     if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &set) != VK_SUCCESS) return logf("vk: rt path: the %s's set layout was not made", what), false;
     const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, push};
     VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pi.setLayoutCount = 1, pi.pSetLayouts = &set;
+    const VkDescriptorSetLayout sets[2] = {set, second};
+    pi.setLayoutCount = second ? 2 : 1, pi.pSetLayouts = sets;
     if (push) pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &p.layout) != VK_SUCCESS) return logf("vk: rt path: the %s's layout was not made", what), false;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -298,10 +312,11 @@ bool make_pipe(Pipe& p, const uint32_t* code, size_t bytes, const std::vector<Vk
     if (!p.pipeline) logf("vk: rt path: the %s pipeline was not made", what);
     return p.pipeline != VK_NULL_HANDLE;
 }
-void run(VkCommandBuffer cmd, const Pipe& p, const Writes& w, uint32_t width, uint32_t height, const void* push, uint32_t push_size) {
+void run(VkCommandBuffer cmd, const Pipe& p, const Writes& w, uint32_t width, uint32_t height, const void* push, uint32_t push_size, VkDescriptorSet second = VK_NULL_HANDLE) {
     if (w.overflow) return;   // (never pushed: see kMaxWrites)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
     vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, w.n, w.w);
+    if (second) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 1, 1, &second, 0, nullptr);
     if (push_size) vkCmdPushConstants(cmd, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_size, push);
     vkCmdDispatch(cmd, (width + 7) / 8, (height + 7) / 8, 1);
 }
@@ -317,6 +332,34 @@ bool make_pipes(State& k) {
                                    : make_pipe(k.main, RT_PT_COMP_SPV, sizeof RT_PT_COMP_SPV, b, 0, "pass");
     return ok && make_pipe(k.median, RT_PT_MEDIAN_COMP_SPV, sizeof RT_PT_MEDIAN_COMP_SPV, {kBuffer, kBuffer}, 16, "calibration") &&
            make_pipe(k.luma, RT_PT_LUMA_COMP_SPV, sizeof RT_PT_LUMA_COMP_SPV, {kStorage, kSampler, kBuffer}, 16, "fog measurement");
+}
+
+/// The pass with the bounce (P3), made when first wanted (k.mu held): the four builds the reflection buffer's pass has (FULL: micromaps and position fetch; plain; the cut-outs' bits with and without position
+/// fetch), with the hit's colour from the game's textures (the bindless table is set 1) when `with_hit`
+bool make_bounce_pipe(State& k, bool with_hit) {
+    Pipe& p = with_hit ? k.hit : k.bounce;
+    if (p.pipeline) return true;
+    if (p.tried) return false;
+    std::vector<VkDescriptorType> b = {kStructure, kSampler, kSampler, kSampler, kSampler, kStorage, kStorage, kBuffer, kBuffer, kSampler, kUniform, kBuffer, kBuffer, kBuffer};
+    if (scene_alpha()) b.push_back(kBuffer), b.push_back(kBuffer);
+    if (with_hit) b.push_back(kBuffer), b.push_back(kBuffer);   // (the records, the residuals)
+    VkDescriptorSetLayout second = VK_NULL_HANDLE;
+    if (with_hit && !(second = bindless::layout())) return p.tried = true, false;
+    const bool fetch = scene_position_fetch();
+    const uint32_t* code;
+    size_t bytes;
+    const char* what;
+#define PT_PICK(name, text) code = name, bytes = sizeof name, what = text
+    if (scene_alpha()) {
+        if (fetch) with_hit ? (PT_PICK(RT_PT_HIT_ALPHA_FETCH_COMP_SPV, "pass with the bounce and the hit's colour, cut-outs by their bits, position fetch"), 0) : (PT_PICK(RT_PT_BOUNCE_ALPHA_FETCH_COMP_SPV, "pass with the bounce, cut-outs by their bits, position fetch"), 0);
+        else with_hit ? (PT_PICK(RT_PT_HIT_ALPHA_COMP_SPV, "pass with the bounce and the hit's colour, cut-outs by their bits"), 0) : (PT_PICK(RT_PT_BOUNCE_ALPHA_COMP_SPV, "pass with the bounce, cut-outs by their bits"), 0);
+    } else if (scene_cuts() && fetch) {
+        with_hit ? (PT_PICK(RT_PT_HIT_FULL_COMP_SPV, "pass with the bounce and the hit's colour, micromaps and position fetch"), 0) : (PT_PICK(RT_PT_BOUNCE_FULL_COMP_SPV, "pass with the bounce, micromaps and position fetch"), 0);
+    } else {
+        with_hit ? (PT_PICK(RT_PT_HIT_COMP_SPV, "pass with the bounce and the hit's colour"), 0) : (PT_PICK(RT_PT_BOUNCE_COMP_SPV, "pass with the bounce"), 0);
+    }
+#undef PT_PICK
+    return make_pipe(p, code, bytes, b, 0, what, second);
 }
 
 bool make_once(VkCommandBuffer cmd, State& k) {
@@ -432,7 +475,7 @@ void read_log(State& k, uint64_t now) {
     s.sun_known = k.light.known && k.sun_dir_known;
     for (int i = 0; i < 3; i++) s.sun_colour[i] = k.light.sun[i], s.ambient[i] = k.light.sky[i], s.ground[i] = k.light.ground[i];
     s.ambient_scale = k.light.ambient_scale, s.lights = k.live.lights, s.cands = k.live.cands, s.game_lamps = k.game_lamps, s.grid_lights = k.grid_lights, s.di_aside = k.di_aside, s.grid = k.lights_grid, s.list = k.lights_list;
-    s.bounce = k.live.bounce;
+    s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
     s.decode[0] = k.light.decode[0], s.decode[1] = k.light.decode[1];
     s.cube = k.light.cube_frame != 0 && k.light.cube_frame + 2 >= now;
     s.cube_why = k.cube_why;
@@ -556,10 +599,35 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     const bool have_list = list.buffer && list.count > 0, have_grid = list.grid != VK_NULL_HANDLE;
     k.game_lamps = list.count, k.grid_lights = have_grid ? emitters::in_grid() : 0, k.lights_grid = have_grid, k.lights_list = have_list;
     const VkBuffer materials = scene_materials();
+    // P3: the bounce, and the hit's colour from the game's textures where the records exist (RX_VK_RT_HIT=1). Every object the pass pushes must exist before the hit path is taken (a null one took AMD's driver
+    // down once): anything missing and the bounce uses the instances' mean albedo; the bounce's own pipeline missing and the pass is P2's. Said once, again when the reason changes
+    bool use_bounce = false, use_hit = false;
+    VkBuffer records = VK_NULL_HANDLE, resids = VK_NULL_HANDLE;
+    if (k.live.mode == pol::Mode::kSun && k.live.bounce && materials) {
+        const char* why = nullptr;
+        if (k.live.hit == 0) why = "hit=0";
+        else if (!hrec::wanted()) why = "the instances' records are made only with RX_VK_RT_HIT=1";
+        else if (!bindless::ready()) why = bindless::missing();
+        else if (!bindless::usable()) why = "the bindless table is not ready yet";
+        else if (!bindless::set() || !bindless::layout()) why = "the bindless table's set";
+        else if (!(records = hrec::table()) || !(resids = hrec::resids())) why = "no records yet (no frame has made them)";
+        else if (!make_bounce_pipe(k, true)) why = "the pipeline with the hit's colour was not made";
+        else use_hit = true;
+        use_bounce = use_hit || make_bounce_pipe(k, false);
+        if (use_hit && (!records || !resids)) use_hit = false;
+        if (!use_bounce) why = "the bounce's pipeline was not made: the pass is P2's";
+        if (!use_hit && (!k.hit_told || std::strcmp(k.hit_why, why ? why : "") != 0)) {
+            k.hit_told = true, k.hit_why = why ? why : "";
+            logf("vk: rt path: the bounce %s: its hits are lit from the instances' mean albedo, not the game's textures (%s)", use_bounce ? "runs" : "does not run", why ? why : "");
+        }
+        if (use_hit && !k.hit_in_use) k.hit_in_use = true, logf("vk: rt path: the bounce takes a hit's colour from the game's textures (mode %d, at most %d ops, level bias %.1f)", k.live.hit, k.live.hit_steps, static_cast<double>(k.live.hit_lod));
+    }
+    k.hit_in_use = use_hit;
+    k.bounce_used = use_bounce;
 
     // the accumulation: why it restarts, and whether the picture shows
     pol::Camera cam = camera_of(v, k.light);
-    cam.lights = (k.live.lights ? 1u : 0u) | (k.game_lamps << 1) | (k.grid_lights << 12);
+    cam.lights = (k.live.lights ? 1u : 0u) | (k.game_lamps << 1) | (k.grid_lights << 12) | (k.bounce_used ? 1u << 31 : 0u);
     const pol::Reset why = !k.have_cam ? pol::Reset::kFirst : pol::reset_between(k.cam, cam, k.live.reset);
     k.live.reset = false;
     if (why != pol::Reset::kNone) k.since_reset = 0, k.acc_frames = 0, k.need_clear = true, k.resets[static_cast<int>(why)]++;
@@ -602,6 +670,8 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         std::memcpy(fr.bias, rules.bias, sizeof fr.bias), std::memcpy(fr.stop, rules.stop, sizeof rules.stop);
         fr.lunit[0] = rt_di::kInjectScale, fr.lunit[1] = k.live.bounce_ambient, fr.lunit[2] = k.live.bounce_gain, fr.lunit[3] = k.live.light_gain;
         fr.lights[0] = k.live.lights && (have_list || have_grid) ? k.live.cands : 0, fr.lights[1] = (have_grid ? 1 : 0) | (have_list ? 2 : 0), fr.lights[2] = static_cast<int32_t>(rules.mask), fr.lights[3] = static_cast<int32_t>(list.count);
+        fr.hit[0] = use_hit ? static_cast<float>(k.live.hit) : 0.0f, fr.hit[1] = static_cast<float>(k.live.hit_steps), fr.hit[2] = k.live.hit_lod, fr.hit[3] = static_cast<float>(bindless::capacity());
+        fr.bounce[0] = use_bounce ? 1.0f : 0.0f, fr.bounce[1] = 2.0f / (std::max(std::fabs(v.proj[5]), 1e-3f) * static_cast<float>(v.height)), fr.bounce[2] = 300.0f, fr.bounce[3] = 1.0f;
         fr.frame[0] = first_picture ? 0 : static_cast<int32_t>(k.acc_frames), fr.frame[1] = k.live.cap, fr.frame[2] = (cube_view ? 1 : 0) | (show ? 2 : 0), fr.frame[3] = static_cast<int32_t>(now & 0xffff);
         const uint32_t fslot = static_cast<uint32_t>(now % kFrameSlots);
         std::memcpy(k.frames_at + static_cast<size_t>(fslot) * kFrameBytes, &fr, sizeof fr);
@@ -621,8 +691,9 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         w.storage_buffer(have_grid ? list.grid : k.dummy, 0, have_grid ? VK_WHOLE_SIZE : kDummyBytes);
         w.storage_buffer(materials ? materials : k.dummy, 0, materials ? VK_WHOLE_SIZE : kDummyBytes);
         if (bits) w.storage_buffer(hit::table(), 0, VK_WHOLE_SIZE), w.storage_buffer(hit::bits(), 0, VK_WHOLE_SIZE);
-        GprofSpan timed(cmd, show ? "rt path: the sun and the sky on the guides" : "rt path: the guides' coverage and the calibration");
-        run(cmd, k.main, w, v.width, v.height, nullptr, 0);
+        if (use_hit) w.storage_buffer(records, 0, VK_WHOLE_SIZE), w.storage_buffer(resids, 0, VK_WHOLE_SIZE);
+        GprofSpan timed(cmd, use_hit ? "rt path: the sun, the lights, the sky and a bounce (the game's textures)" : use_bounce ? "rt path: the sun, the lights, the sky and a bounce" : show ? "rt path: the sun, the lights and the sky on the guides" : "rt path: the guides' coverage and the calibration");
+        run(cmd, use_hit ? k.hit : use_bounce ? k.bounce : k.main, w, v.width, v.height, nullptr, 0, use_hit ? bindless::set() : VK_NULL_HANDLE);
     }
     full_barrier(cmd, "barrier (rt path: the pass, before the calibration)");
     {

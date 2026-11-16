@@ -100,9 +100,27 @@ def main():
         need("build %s %s %s" % (src, header, var) in script, "rt_pt_build.sh makes " + header)
         h = (SH / (header + "_spv.h")).read_bytes()
         need(chr(13).encode() not in h and var.encode() in h, header + "_spv.h: LF line ends, the variable named")
+    for name in ("bounce", "bounce_full", "bounce_alpha", "bounce_alpha_fetch", "hit", "hit_full", "hit_alpha", "hit_alpha_fetch"):
+        var = "RT_PT_%s_COMP_SPV" % name.upper()
+        need("build rt_pt.comp rt_pt_%s_comp %s" % (name, var) in script, "rt_pt_build.sh makes the " + name + " build")
+        h = (SH / ("rt_pt_%s_comp_spv.h" % name)).read_bytes()
+        need(chr(13).encode() not in h and var.encode() in h, "the " + name + " header: LF line ends, the variable named")
+    need("-DBOUNCE -DHIT -DALPHA -DFETCH" in script and "-DBOUNCE -DFULL" in script, "the bounce's builds")
     for other in re.findall(r"^build (\S+) (\S+) ", script, re.M):
         need(other[1].startswith("rt_pt"), "rt_pt_build.sh makes only the headers of the names it owns")
     need("-DOMM" in script and "-DALPHA" in script, "the cut-out builds")
+
+    # 3b. P3: the bounce: marked blocks, one ray, the hit's colour from the reflection buffer's file, every object checked before the hit path
+    hit_glsl = read(SH / "rt_refl_buf_hit.glsl")
+    need(main_cs.count("#ifdef BOUNCE") >= 2 and "bounce_radiance(" in main_cs and "RAYS_NEAREST, kMaskSun, from, 0.0, dir, pt.bounce.z" in main_cs and "rt_refl_hit_albedo(inst, prim, bary, Hp, width, area, albedo, src)" in main_cs,
+         "the bounce: a nearest-hit ray and the hit's colour")
+    need("#define hx pt" in main_cs and '#include "rt_refl_buf_hit.glsl"' in main_cs and "binding = HB + 0, std430" in hit_glsl and "#define HB 16" in main_cs and "#define HB 14" in main_cs, "the hit's file is the reflection buffer's, its bindings follow the alpha tables'")
+    need("if (l > 32.0) out_radiance *= 32.0 / l;" in main_cs and "lights_reservoir(Hp, Hn, -dir, 1.0, vec3(0.04), false, g, 16u, factor, diffuse_l, highlight_l, rays, had);" in main_cs, "a hit has the sun and one reservoir light, a fire fly's cap")
+    body3 = function(host, "void at_fog(")
+    for what in ("hrec::wanted()", "bindless::ready()", "bindless::usable()", "bindless::set()", "bindless::layout()", "hrec::table()", "hrec::resids()", "make_bounce_pipe(k, true)"):
+        need(what in body3[body3.index("bool use_bounce = false"):body3.index("k.hit_in_use = use_hit;")], "the hit path is not taken until it exists: " + what)
+    need("if (use_hit) w.storage_buffer(records, 0, VK_WHOLE_SIZE), w.storage_buffer(resids, 0, VK_WHOLE_SIZE);" in body3 and "use_hit ? bindless::set() : VK_NULL_HANDLE" in body3, "the records and the bindless set go with the hit pipeline only")
+    need(host.count("PT_PICK(") >= 9, "the bounce's eight builds are picked")
 
     # 4. the hooks outside our files: few, marked, where the design says
     draw = read(VK / "vk_draw.cpp")
@@ -120,7 +138,7 @@ def main():
 
     # 5. the order at the fog's composite, the mode's rules in the host
     body = function(host, "void at_fog(")
-    need(body.index("end_pass(cmd);") < body.index("scene_tlas(cmd)") and body.index("clear_slot(") < body.index("run(cmd, k.main") < body.index("vkCmdDispatch(cmd, 1, 1, 1)"), "at_fog: the pass, then the calibration, outside a render pass")
+    need(body.index("end_pass(cmd);") < body.index("scene_tlas(cmd)") and body.index("clear_slot(") < body.index("run(cmd, use_hit ? k.hit : use_bounce ? k.bounce : k.main") < body.index("vkCmdDispatch(cmd, 1, 1, 1)"), "at_fog: the pass, then the calibration, outside a render pass")
     need("k.live.mode == pol::Mode::kSun && pol::shows(k.since_reset, k.live.settle)" in body and "pol::reset_between(k.cam, cam, k.live.reset)" in body, "the picture shows when the camera has stood; a move resets")
     need("first_picture ? 0" in body, "the first frame of the picture starts the mean again (the image holds the frames before the reset)")
     need("RX_VK_RT_PT_CTL" in host and "pol::live_word(k.live, w)" in function(host, "void read_ctl("), "the control file")

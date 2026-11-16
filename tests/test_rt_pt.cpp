@@ -24,6 +24,7 @@ int main() {
 
     // the live words
     pt::Live l;
+    CHECK("the bounce is on by default, with the hit's colour", l.bounce && l.hit == 1 && l.bounce_gain == 1.0f && l.bounce_ambient == 0.0f);
     CHECK("the defaults", l.mode == pt::Mode::kSun && l.sun == 1.0f && l.sky == 1.0f && l.factor == 0.0f && l.calpct == 0.25f && l.cap == 1024 && l.settle == 2 && l.log_frames == 60 && !l.reset);
     CHECK("mode words", pt::live_word(l, "probe") && l.mode == pt::Mode::kProbe && pt::live_word(l, "sun") && l.mode == pt::Mode::kSun && pt::live_word(l, "off") && l.mode == pt::Mode::kOff);
     CHECK("numbers", pt::live_word(l, "sungain=2") && l.sun == 2.0f && pt::live_word(l, "sky=0.5") && l.sky == 0.5f && pt::live_word(l, "factor=3.5") && l.factor == 3.5f && pt::live_word(l, "calpct=0.5") && l.calpct == 0.5f &&

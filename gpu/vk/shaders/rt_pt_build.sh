@@ -17,3 +17,13 @@ build rt_pt.comp rt_pt_omm_comp RT_PT_OMM_COMP_SPV -DOMM
 build rt_pt.comp rt_pt_alpha_comp RT_PT_ALPHA_COMP_SPV -DALPHA
 build rt_pt_median.comp rt_pt_median_comp RT_PT_MEDIAN_COMP_SPV
 build rt_pt_luma.comp rt_pt_luma_comp RT_PT_LUMA_COMP_SPV
+# P3, the bounce (-DBOUNCE: a surface the sky term's ray meets is lit and sends its light back; -DFETCH gives it its triangle's normal): as the reflection buffer's pass has them, FULL (micromaps and position fetch), plain,
+# ALPHA with and without position fetch; and each with the hit's colour from the game's textures (-DHIT: rt_refl_buf_hit.glsl, the bindless table in set 1)
+build rt_pt.comp rt_pt_bounce_comp RT_PT_BOUNCE_COMP_SPV -DBOUNCE
+build rt_pt.comp rt_pt_bounce_full_comp RT_PT_BOUNCE_FULL_COMP_SPV -DBOUNCE -DFULL
+build rt_pt.comp rt_pt_bounce_alpha_comp RT_PT_BOUNCE_ALPHA_COMP_SPV -DBOUNCE -DALPHA
+build rt_pt.comp rt_pt_bounce_alpha_fetch_comp RT_PT_BOUNCE_ALPHA_FETCH_COMP_SPV -DBOUNCE -DALPHA -DFETCH
+build rt_pt.comp rt_pt_hit_comp RT_PT_HIT_COMP_SPV -DBOUNCE -DHIT
+build rt_pt.comp rt_pt_hit_full_comp RT_PT_HIT_FULL_COMP_SPV -DBOUNCE -DHIT -DFULL
+build rt_pt.comp rt_pt_hit_alpha_comp RT_PT_HIT_ALPHA_COMP_SPV -DBOUNCE -DHIT -DALPHA
+build rt_pt.comp rt_pt_hit_alpha_fetch_comp RT_PT_HIT_ALPHA_FETCH_COMP_SPV -DBOUNCE -DHIT -DALPHA -DFETCH

@@ -59,7 +59,7 @@ struct Live {
     int cands = 4;             // (the reservoir's candidates, 1..8)
     float light_gain = 1.0f;   // (the lights' gain, on top of their units)
     // P3: the bounce
-    bool bounce = false;       // (the sky term's ray, where it meets a surface, brings that surface's light)
+    bool bounce = true;        // (the sky term's ray, where it meets a surface, brings that surface's light)
     float bounce_gain = 1.0f;  // (the bounce's gain)
     float bounce_ambient = 0.0f;   // (the share of the sky's ambient a bounce hit has besides the sun and the lights: 0 none)
     int hit = 1;               // (the hit's colour from the game's textures: 0 off, 1 on, 2 on without the one-texture guess; needs RX_VK_RT_HIT=1)

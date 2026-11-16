@@ -84,6 +84,16 @@ layout(binding = 15, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bi
 #define RT_PROCEED(q) while (rayQueryProceedEXT(q)) {}
 #endif
 
+#ifdef HIT
+#ifdef ALPHA
+#define HB 16
+#else
+#define HB 14
+#endif
+#define hx pt   // (rt_refl_buf_hit.glsl reads its mode and limits from `hx.hit`: this pass's block has them as `pt.hit`)
+#include "rt_refl_buf_hit.glsl"
+#endif
+
 // (rt_pt_policy.h: the histogram's bins, the counters' words)
 const int kBins = 96, kClasses = 4;
 const float kLo = -16.0, kStep = 0.25, kLitMin = 0.3, kLumaScale = 8.0, kLumaMax = 16.0;
@@ -245,6 +255,55 @@ void lights_reservoir(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool spec, i
     }
 }
 
+#ifdef BOUNCE
+/// The light a bounce hit sends back, in the picture's units: its colour (the game's, from the records, else the instance's mean albedo) lit by the sun (one ray to a point of its disc) and one light of the
+/// reservoir (one ray), plus the share of the sky's ambient `pt.lunit.y` along its normal; the primary's diffuse is its own albedo times this. t: the ray's length; from: its start; dir: its direction
+vec3 bounce_radiance(uint record, vec3 from, vec3 dir, float t, vec3 corner_normal, float area, uint inst, uint prim, vec2 bary, ivec2 g, float factor, float eye_dist) {
+    const vec3 Hp = from + dir * t;
+    vec3 Hn = -dir;
+    if (dot(corner_normal, corner_normal) > 0.0) Hn = corner_normal * (dot(corner_normal, dir) > 0.0 ? -1.0 : 1.0);
+    vec3 albedo = materials.m[min(record, 4095u)].rgb * pt.bounce.w;
+    uint src = 0u;
+#ifdef HIT
+    rt_refl_src = 7u;
+    if (pt.hit.x != 0.0) {
+        const float width = (eye_dist + t) * pt.bounce.y;   // (the footprint of a pixel at the hit)
+        albedo = rt_refl_hit_albedo(inst, prim, bary, Hp, width, area, albedo, src);
+    }
+    atomicAdd(s_cnt[src == 1u || src == 2u ? kCntHitRecord : (src >= 3u && src <= 5u) ? kCntHitTexture : kCntHitMean], 1u);
+#else
+    atomicAdd(s_cnt[kCntHitMean], 1u);
+#endif
+    atomicAdd(s_cnt[kCntBounceHit], 1u);
+    const vec3 start = Hp + Hn * (0.01 + 0.002 * (eye_dist + t));
+    const vec3 L = normalize(pt.sun.xyz);
+    const float nl = dot(Hn, L);
+    vec3 radiance = vec3(0.0);
+    if (nl > 0.0) {
+        vec3 tt, bb;
+        basis(L, tt, bb);
+        const vec2 xi = square(g, 3u);
+        const float phi = 6.2831853 * xi.y, r = tan(pt.sun.w) * sqrt(xi.x);
+        atomicAdd(s_cnt[kCntBounceSun], 1u);
+        if (escapes(start, normalize(L + tt * (r * cos(phi)) + bb * (r * sin(phi))))) radiance += pt.sun_col.rgb * (nl / kPi) * factor * pt.sun_col.w;
+    }
+    vec3 diffuse_l, highlight_l;
+    uint rays;
+    bool had;
+    lights_reservoir(Hp, Hn, -dir, 1.0, vec3(0.04), false, g, 16u, factor, diffuse_l, highlight_l, rays, had);
+    atomicAdd(s_cnt[kCntBounceLight], rays);
+    radiance += diffuse_l;
+    if (pt.lunit.y > 0.0 && (pt.frame.z & 1) != 0) {
+        const vec4 c = textureLod(sky_cube, vec3(Hn.x, Hn.y, -Hn.z), 7.0);
+        radiance += c.rgb * pow(abs(c.a), pt.decode.y) * pt.decode.x * pt.sky_col.w * pt.lunit.y;
+    }
+    vec3 out_radiance = albedo * radiance;
+    const float l = luma(out_radiance);
+    if (l > 32.0) out_radiance *= 32.0 / l;   // (a fire fly's cap: one path a pixel, a hit on a light's surface)
+    return out_radiance;
+}
+#endif
+
 void main() {
     const uint lid = gl_LocalInvocationIndex;
     if (lid < 32u) s_cnt[lid] = 0u;
@@ -390,8 +449,36 @@ void main() {
                             const float phi = 6.2831853 * xi.y, r = sqrt(xi.x);
                             const vec3 dir = normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + N * sqrt(max(1.0 - xi.x, 0.0)));
                             atomicAdd(s_cnt[kCntPaths], 1u);
-                            if (escapes(from, dir)) colour += albedo * sky_radiance(dir);
-                            else atomicAdd(s_cnt[kCntSkyHit], 1u);
+#ifdef BOUNCE
+                            if (pt.bounce.x > 0.0) {
+                                rayQueryEXT q;
+                                rayQueryInitializeEXT(q, tlas, RAYS_NEAREST, kMaskSun, from, 0.0, dir, pt.bounce.z);
+                                RT_PROCEED(q);
+                                if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+                                    colour += albedo * sky_radiance(dir);
+                                } else {
+                                    atomicAdd(s_cnt[kCntSkyHit], 1u);
+                                    const float t = rayQueryGetIntersectionTEXT(q, true);
+                                    vec3 face = vec3(0.0);
+                                    float area = 0.0;
+#ifdef FETCH
+                                    vec3 corner[3];
+                                    rayQueryGetIntersectionTriangleVertexPositionsEXT(q, true, corner);
+                                    const mat3 turn = mat3(rayQueryGetIntersectionObjectToWorldEXT(q, true));
+                                    const vec3 cr = cross(turn * (corner[1] - corner[0]), turn * (corner[2] - corner[0]));
+                                    if (dot(cr, cr) > 0.0) face = normalize(cr), area = 0.5 * length(cr);
+#endif
+                                    const vec3 hit_out = bounce_radiance(uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)), from, dir, t, face, area,
+                                                                         uint(rayQueryGetIntersectionInstanceIdEXT(q, true)), uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true)),
+                                                                         rayQueryGetIntersectionBarycentricsEXT(q, true), g, factor, dist);
+                                    colour += albedo * pt.lunit.z * hit_out;
+                                }
+                            } else
+#endif
+                            {
+                                if (escapes(from, dir)) colour += albedo * sky_radiance(dir);
+                                else atomicAdd(s_cnt[kCntSkyHit], 1u);
+                            }
                         }
                         if (!any(isnan(colour)) && !any(isinf(colour))) {
                             const vec4 old = imageLoad(accum, g);

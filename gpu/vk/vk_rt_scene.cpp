@@ -2338,6 +2338,13 @@ void leaf_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d,
     (void)frame;
 }
 
+/// RX_VK_RT_ALPHA_SKINNED=0: the skinned cut-outs (hair, straps) stay whole. A skinned draw's triangles and their coordinates are the model's,
+/// whatever the pose, and its bottom level is built from the draw's own index buffer: the bits made for the draw are the bits of every pose
+bool skinned_bits() {
+    static const bool on = env_int("RX_VK_RT_ALPHA_SKINNED", 1) != 0;
+    return on && scene_alpha();
+}
+
 /// An alpha-tested draw's cut, when its program is of the family rt_scene_cut.comp's header tells of
 void cut_note(const NvnState& s, const Program& p, Cut& c) {
     static const bool on = env_int("RX_VK_RT_CUT", 1) != 0;
@@ -3157,7 +3164,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     n.m[3] += block[16], n.m[7] += block[17], n.m[11] += block[18];
     n.program = p.key;
     n.mask = cutout ? kCutout : n.skinned ? kSkinned : kOpaque, n.ccw = ccw, n.cascade = cascade;
-    if (cutout && !n.skinned) cut_note(s, p, n.c);
+    if (cutout && (!n.skinned || skinned_bits())) cut_note(s, p, n.c);
     if (late) {
         // (a skinned one's palette as it is now: the game may write that memory again before the next frame's top level)
         if (n.skinned) {
@@ -3177,8 +3184,10 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
 // ---- the top level ------------------------------------------------------------------------------------------------------
 /// An alpha-tested model's bits for the rays, where the device has no micromaps (vk_rt_hit.h): none for any other draw
 hit::Region cut_bits(const Note& n, uint64_t frame, hit::Why* why = nullptr) {
-    if (why) *why = n.mask != kCutout ? hit::Why::kNone : n.skinned ? hit::Why::kSkinned : hit::Why::kNotInFamily;
-    if (!n.c.format || n.c.format == kHoles || n.skinned || n.terrain || !scene_alpha()) return {};
+    if (why) *why = hit::Why::kNone;   // (a draw that is not a cut-out needs none)
+    if (n.mask != kCutout || !scene_alpha()) return {};
+    if (why) *why = n.skinned && !skinned_bits() ? hit::Why::kSkinned : hit::Why::kNotInFamily;
+    if (!n.c.format || n.c.format == kHoles || (n.skinned && !skinned_bits()) || n.terrain) return {};
     hit::Source s;
     s.geometry = GeoHash{}(n.g), s.vbuf = n.g.vbuf, s.vsize = n.g.vsize, s.ibuf = n.g.ibuf, s.count = n.g.count, s.base_vertex = n.g.base_vertex;
     s.itype = n.g.itype, s.cbuf = n.c.buf, s.csize = n.c.size, s.cstride = n.c.stride, s.coffset = n.c.offset, s.cformat = n.c.format;
@@ -3563,7 +3572,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                      instances.size(), at >= own + carried ? " (static map)" : at >= own ? " (carried)" : "");
             if (!fresh && !b.built) continue;   // (one not skinned this frame keeps the pose it was last built with)
             static const float identity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-            place(n, identity, b.address, false, false, 0, {}, n.mask == kCutout ? hit::Why::kSkinned : hit::Why::kNone);
+            // (a skinned cut-out's triangles and their coordinates do not change with the pose: the bits made for the draw serve every pose)
+            hit::Why why;
+            const hit::Region bits = cut_bits(n, frame, &why);
+            place(n, identity, b.address, false, false, 0, bits, why);
             continue;
         }
         if (n.terrain) {
@@ -3953,7 +3965,9 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             }
             if (instances.size() < 60000) {
                 b.used = frame;   // (in use: not let go)
-                place(it->second, identity, b.address, false, false, UINT32_MAX, {}, it->second.mask == kCutout ? hit::Why::kSkinned : hit::Why::kNone);
+                hit::Why why;
+                const hit::Region bits = cut_bits(it->second, frame, &why);
+                place(it->second, identity, b.address, false, false, UINT32_MAX, bits, why);
                 S.st_skin_kept++;
                 if (S.log_frame)
                     logf("vk: rt scene skin object: kept prog %016llx %u idx key %016llx seen %u unseen %llu at %.2f %.2f %.2f",

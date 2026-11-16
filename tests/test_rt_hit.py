@@ -76,14 +76,33 @@ def main():
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
     need("bool scene_alpha() { return scene_supported() && !omm_ok && dev.null_descriptor && dev.push_descriptor && hit::wanted(); }" in scene,
          "scene_alpha() is not behind the switch and a device with no micromaps")
-    need("if (!n.c.format || n.c.format == kHoles || n.skinned || n.terrain || !scene_alpha()) return {};" in scene, "cut_bits runs without the switch")
+    need("if (n.mask != kCutout || !scene_alpha()) return {};" in scene, "cut_bits runs without the switch")
+    need("if (!n.c.format || n.c.format == kHoles || (n.skinned && !skinned_bits()) || n.terrain) return {};" in scene, "cut_bits: the draws that have no bits")
+    # skinned cut-outs: noted and baked behind the switch (default on), their bits placed at the three places a skinned instance is placed at; the hit record's matrix is as it was
+    need('env_int("RX_VK_RT_ALPHA_SKINNED", 1) != 0;\n    return on && scene_alpha();' in scene, "skinned_bits is not behind RX_VK_RT_ALPHA_SKINNED and scene_alpha()")
+    need("if (cutout && (!n.skinned || skinned_bits())) cut_note(s, p, n.c);" in scene, "a skinned cut-out is not noted for its bits")
+    need("n.c.format && n.c.format != kHoles && !n.skinned ? n.c.m : nullptr" in scene, "the hit record's matrix of a skinned draw changed")
+    need(scene.count("cut_bits(") == 5, "cut_bits is called at its definition and four places (static, remembered, skinned, a skinned object kept)")
+    need("hit::tally(in.mask, alpha, why);" in scene and scene.count("hit::tally(in.mask, e.alpha, e.alpha_why);") == 2, "the census's tallies")
+    need("e.alpha_why = hit::Why::kPooled;" in scene, "the static shadow map's mesh draws are not named in the census")
+    need("mb.level = hit::mesh_level()" in scene and "mb.level = mesh_omm_level()" not in scene, "the mesh cards' bits are not baked at their own level")
     need("if (scene_alpha()) hit::begin(frame);" in scene, "begin is not behind scene_alpha()")
     need(scene.count("hit::flush(cmd, count);") == 1 and scene.count("FORCE_NO_OPAQUE_BIT_KHR") == 3 and scene.count("hit::place(") == 3, "the scene's hooks")
+    # the levels, the census and the skinned cut-outs are behind the same switch and off or as before where they are not asked for
+    need('env_int("RX_VK_RT_ALPHA_MESH_LEVEL", 5,' in hit, "RX_VK_RT_ALPHA_MESH_LEVEL's default is not 5")
+    need('env_int("RX_VK_RT_ALPHA_CENSUS", 0, 0, 1)' in hit, "RX_VK_RT_ALPHA_CENSUS is not off by default")
+    need("if (S.census) S.cls[" in hit, "the census counts without its switch")
+    need("pick_level(S.level, S.level_forced," in hit and 'getenv("RX_VK_RT_ALPHA_LEVEL")' in hit, "the cut-outs' level is not picked by the draw, or RX_VK_RT_ALPHA_LEVEL no longer forces it")
+    need("j.push.level = e.region.level" in hit, "the bake is not at the range's own level")
+    need("mp.header = 8 | m.region.level << 16" in hit, "the mesh bake is not at the range's own level")
+    need("while (at == rt_hit::Arena::kNone && made > rt_hit::kMinLevel)" in hit, "a mesh draw's bits do not fall back to a coarser level when the arena is full")
+    need('env_int("RX_VK_RT_ALPHA_MB", 128, 4, 1024)' in hit, "the arena's default size")
     includes = re.findall(r'#include "([^"]+)"', hit)
     need(includes[-1] == "vk_work.h", "vk_rt_hit.cpp: vk_work.h is not the last include")
 
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
-    for name in ("RX_VK_RT_ALPHA", "RX_VK_RT_ALPHA_LEVEL", "RX_VK_RT_ALPHA_MB", "RX_VK_RT_ALPHA_TRIS", "RX_VK_RT_ALPHA_REBAKE"):
+    for name in ("RX_VK_RT_ALPHA", "RX_VK_RT_ALPHA_LEVEL", "RX_VK_RT_ALPHA_MB", "RX_VK_RT_ALPHA_TRIS", "RX_VK_RT_ALPHA_REBAKE", "RX_VK_RT_ALPHA_MESH_LEVEL",
+                 "RX_VK_RT_ALPHA_CENSUS", "RX_VK_RT_ALPHA_SKINNED"):
         need("`%s" % name in docs, "docs/ray-tracing.md does not list %s" % name)
     print("PASS rt hit: the bird curve's inverse by exhaustion (levels 3-5), the shader's copy, the record, the bindings, the plain builds, nothing without RX_VK_RT_ALPHA")
 

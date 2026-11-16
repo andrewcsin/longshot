@@ -545,8 +545,9 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_NEAR_DEDUPE=0` | a geometry placed once at its exact place only, not within 2 cm |
 | `RX_VK_RT_REMEMBER_SKINNED=0` | skinned objects out of the camera's view not kept |
 | `RX_VK_RT_STATIC_MAP=0`, `RX_VK_RT_STATIC_MESH=0` | the static shadow map's casters, or its mesh draws, not taken |
-| `RX_VK_RT_ALPHA=1` | on a device with no opacity micromaps, the cut-outs' opacity is baked into a buffer (the micromaps' bake, level 4) and tested in the rays' candidate loop: fences, plant cards and leaves have their shapes in the AO, sun shadows, global illumination and reflections. Off by default. Skinned cut-outs, mesh-shader cards and terrain holes stay whole triangles: [Cut-outs without micromaps](#cut-outs-without-micromaps) |
-| `RX_VK_RT_ALPHA_LEVEL=<3..5>`, `RX_VK_RT_ALPHA_MB=<n>`, `RX_VK_RT_ALPHA_TRIS=<n>`, `RX_VK_RT_ALPHA_REBAKE=0` | the bits' subdivision level (4), the arena's size (64 MB), triangles baked a frame at most (200000), and not baking again when textures were made again (default: bits are made again when their texture is another) |
+| `RX_VK_RT_ALPHA=1` | on a device with no opacity micromaps, the cut-outs' opacity is baked into a buffer (the micromaps' bake, level 4 or 5) and tested in the rays' candidate loop: fences, plant cards and leaves have their shapes in the AO, sun shadows, global illumination and reflections. Off by default. Terrain holes stay whole triangles: [Cut-outs without micromaps](#cut-outs-without-micromaps) |
+| `RX_VK_RT_ALPHA_LEVEL=<3..5>`, `RX_VK_RT_ALPHA_MB=<n>`, `RX_VK_RT_ALPHA_TRIS=<n>`, `RX_VK_RT_ALPHA_REBAKE=0` | the cut-outs' bits' subdivision level (4, and 5 for a draw of up to 4096 triangles while the arena is under 5/8 full; set, it is for every draw), the arena's size (128 MB), triangles baked a frame at most (200000), and not baking again when textures were made again (default: bits are made again when their texture is another) |
+| `RX_VK_RT_ALPHA_MESH_LEVEL=<3..5>`, `RX_VK_RT_ALPHA_SKINNED=0`, `RX_VK_RT_ALPHA_CENSUS=1` | the mesh cards' bits' level (5), skinned cut-outs left whole (default: they have bits), and every 600 frames a census of the top level's instances by class and by why an instance has no bits: [Cut-outs without micromaps](#cut-outs-without-micromaps) |
 | `RX_VK_RT_OMM=0`, `RX_VK_RT_FETCH=0`, `RX_VK_RT_CUT=0`, `RX_VK_RT_HOLES=0` | no micromaps, no position fetch, alpha-tested models whole, the ground whole |
 | `RX_VK_RT_CUTOUT`, `RX_VK_RT_SUN_CUTOUT=1` | the scene's rule for what is a cutout (1 default; 0 alpha to coverage only, 2 any discard); the sun's rays meet the alpha-tested cards by their coverage (off by default) |
 
@@ -559,6 +560,27 @@ With `RX_VK_RT_ALPHA=1`, on a device without `VK_EXT_opacity_micromap`, the alph
 by that same shader into a buffer of ours (`vk_rt_hit.cpp`; 4^level bits a triangle, set: opaque) instead of a micromap. Their instances are
 `FORCE_NO_OPAQUE`, the rays of the `ALPHA` shader builds (`shaders/rt_alpha_build.sh`, `rt_alpha.glsl`) have no Opaque flag, and each candidate hit is
 confirmed where the micro-triangle its barycentrics fall in is opaque (`rt_hit::micro_of`, the inverse of the micromap's order, proven in
-`tests/test_rt_hit.py`), passed over where it is not; past 24 candidates the rest are confirmed. The instance's number in the top level keys a 16-byte
-table. The reflection lookup gets two more bindings (6, 7) in its set. Not covered: skinned cut-outs, mesh-shader cards, the terrain's holes, cut-out
-families whose attribute 8 `cut_note` does not read (whole triangles as before).
+`tests/test_rt_hit.py`), passed over where it is not; past 64 candidates the rest are confirmed (a sun ray through a canopy of cards meets dozens: at 24
+the canopy went dark where the cards lay thick). The instance's number in the top level keys a 16-byte
+table. The reflection lookup gets two more bindings (6, 7) in its set, and the lamp shadows' function two (2, 3) in its own.
+
+What has bits, and at what level:
+
+| Instances | Bits | Level |
+|---|---|---|
+| static cut-outs (`kCutout`: the cut family of attribute 8) | per (geometry, coordinates, texture, threshold) | 5 for a draw of up to 4096 triangles while the arena is under 5/8 full, else 4 (`RX_VK_RT_ALPHA_LEVEL` set: that for all) |
+| the camera's mesh cards (`kFoliage`) and the cascades' (`kCascade`), captured or kept from a frame before | per draw, made again at each capture, kept as long as the draw is seen | `RX_VK_RT_ALPHA_MESH_LEVEL` (5; 4^5 = 1024 micro-triangles a triangle, the micromaps' own is 3 = 64), a coarser one when the arena has no room |
+| skinned cut-outs (hair, straps) | per draw, as the static ones: their triangles and coordinates are the model's, whatever the pose, and the bottom level is built from the draw's own index buffer | as the static ones; `RX_VK_RT_ALPHA_SKINNED=0`: whole |
+
+Not covered, whole triangles as before: terrain holes; cut-out families whose attribute 8 `cut_note` does not read (and skinned programs whose coordinates
+are not attribute 8 in the family's layout); mesh draws of the static shadow map (they are the solid world's: the trunks and rocks, and their cards, where
+any, are cut by micromaps alone); a cascade's instanced draws and those of a position format the scene does not take (left out of the top level
+altogether: no shadow from them). The alpha texture is the first 2D (array) texture of the fragment stage by constant buffer offset, as `#727`'s rule has
+it; where the recipe (`RX_VK_RT_HIT=1`) says the discard compares another texture, or a channel other than `a`, the bits are of the wrong one (not seen in
+the Market's census: the cut-outs' alpha texture is their colour texture).
+
+`RX_VK_RT_ALPHA_CENSUS=1` (off): every 600 frames, `vk: rt alpha census:` says, for each class of instance (opaque, cutout, skinned, cascade, foliage,
+late, blocker, caster; a frame's mean), how many were placed and how many of them had bits, and for the rest why: `not in the cut family`, `skinned`,
+`no texture yet`, `waiting` (the frame's budget of bakes), `arena full`, `not baked`, `solid mesh` (a mesh draw that is not cards), `static map's`. A second line
+says the triangles and micro-triangles baked in those frames (cut-outs, mesh cards) and the arena's fill. The scene's own line's "cut by a micromap" counts
+the mesh draws captured (not kept) this frame that have cards, not the instances with bits.

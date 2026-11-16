@@ -26,7 +26,10 @@
    files inside it. At the start one archive is made of the copies, each file inside it from the mod that changed it (the
    lowest of them where several did: the log and the Mods tab say so), kept in modcache/archives in the game folder and made
    again only when one of the copies, the game's own or the mods' order changes (merge_archives, restbl.h restbl_sarc_merge).
-   The mods' own files are only read. A copy that cannot be read as an archive: the lowest mod's whole file, as before.
+   The mods' own files are only read. A copy that cannot be read as an archive: the lowest mod's whole file, as before; the
+   same when the one archive would be larger than the copies it is made of together, or than 256 MiB (a mod's file cannot make
+   Longshot write more than it read). An archive made before is served again only when the file has the hash its record
+   gives.
    (hookshot) ExeFS patches are applied when the game is built (nx2/exefs_patches.py: the code is compiled ahead of time from
    the patched instructions, their data writes are in image.bin). The build lists what it applied in exefs_patches.txt in the
    game folder; a patch file the list does not have with the same contents waits for the next build, and the menu says so.
@@ -733,8 +736,8 @@ static void exefs_status(const char *game_dir) {
 }
 
 /* ---- (longshot) an archive several mods have: one archive made of their copies (restbl.h restbl_sarc_merge) */
-#define ARCHIVE_MAX (256u << 20)   /* (the largest archive read, decompressed: the game's largest is 24 MiB) */
-#define MERGE_RECORD "longshot archive merge 1"   /* (a record's first line: another number when what is made changes) */
+#define ARCHIVE_MAX (256u << 20)   /* (the largest archive read, and made, decompressed: the game's largest is 24 MiB) */
+#define MERGE_RECORD "longshot archive merge 2"   /* (a record's first line: another number when what is made changes) */
 #define MERGE_LINES 16   /* (the files several mods changed that the log names, an archive) */
 
 static uint8_t *file_bytes(const char *path, size_t *n) {
@@ -770,40 +773,53 @@ static uint64_t hash_bytes(uint64_t h, const void *data, size_t n) {
     return h;
 }
 
-/* the files several copies changed, as lines "clash <the copy that lost> <the one that won> <file>": for the log and the record */
-typedef struct { char *text; size_t n, cap; int count; } Clashes;
+/* the files inside an archive that a copy changed and another copy's change took the place of: for the log and the record.
+   A name is any bytes up to a NUL, so it is kept without control characters (a line break in a name must not make a line of
+   its own in the record or the log) and cut at MERGE_NAME bytes; the copies' numbers are kept as numbers, never read back out
+   of text the names are in */
+#define MERGE_NAME 160
+typedef struct { int loser, winner; char name[MERGE_NAME]; } Clash;
+typedef struct { Clash v[MERGE_LINES]; int n, count; } Clashes;
 static void clash_add(const char *member, int loser, int winner, void *ctx) {
     Clashes *c = (Clashes *)ctx;
     if (c->count++ >= MERGE_LINES) return;
-    const size_t need = strlen(member) + 48;
-    if (c->n + need > c->cap) {
-        char *grown = (char *)realloc(c->text, (c->cap + need) * 2);
-        if (!grown) return;
-        c->text = grown, c->cap = (c->cap + need) * 2;
-    }
-    c->n += (size_t)snprintf(c->text + c->n, c->cap - c->n, "clash %d %d %s\n", loser, winner, member);
+    Clash *k = &c->v[c->n++];
+    k->loser = loser, k->winner = winner;
+    snprintf(k->name, sizeof k->name, "%s", member);
+    for (char *p = k->name; *p; p++)
+        if ((unsigned char)*p < 0x20 || *p == 0x7f) *p = '?';
 }
 
-/* the record of a merge (<archive>.txt beside it): the key of what it was made of, the archive's size in bytes (0: none was
-   made, the lowest mod's own file holds everything), its files, each copy's counts, the clashes */
-static void record_write(const char *path, uint64_t key, long long bytes, int members, const RestblCopy *c, int nc, const Clashes *cl) {
-    FILE *f = fopen(path, "wb");
-    if (!f) return;
-    fprintf(f, MERGE_RECORD "\nkey %016llx\nbytes %lld\nmembers %d\n", (unsigned long long)key, bytes, members);
+/* the record of a merge (<archive>.txt beside it): the key of what it was made of, the archive file's size and hash (size 0:
+   none was made, the lowest mod's own file holds everything), its files, each copy's counts, the clashes. Written whole or not
+   at all (through <record>.new): 1 when it is there */
+static int record_write(const char *path, uint64_t key, long long bytes, uint64_t hash, int members, const RestblCopy *c, int nc,
+                        const Clashes *cl) {
+    char tmp[MAX_PATH + 16];
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return 0;
+    fprintf(f, MERGE_RECORD "\nkey %016llx\nbytes %lld\nhash %016llx\nmembers %d\n", (unsigned long long)key, bytes,
+            (unsigned long long)hash, members);
     for (int i = 0; i < nc; i++) fprintf(f, "copy %d %d %d\n", c[i].used, c[i].lost, c[i].dropped);
     fprintf(f, "clashes %d\n", cl->count);
-    if (cl->n) fwrite(cl->text, 1, cl->n, f);
-    fclose(f);
+    for (int i = 0; i < cl->n; i++) fprintf(f, "clash %d %d %s\n", cl->v[i].loser, cl->v[i].winner, cl->v[i].name);
+    const int failed = ferror(f);
+    if (fclose(f) || failed) return 0;
+    return MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING) != 0;
 }
-/* 1 when the record at path is of this key and these nc copies: the archive's size, its files, the counts, the clashes */
-static int record_read(const char *path, uint64_t key, long long *bytes, int *members, RestblCopy *c, int nc, Clashes *cl) {
+/* 1 when the record at path is of this key and these nc copies: the archive's size and hash, its files, the counts, the
+   clashes (those that name a copy there is: the record is a file anybody can have changed) */
+static int record_read(const char *path, uint64_t key, long long *bytes, uint64_t *hash, int *members, RestblCopy *c, int nc,
+                       Clashes *cl) {
     char *text = read_text(path);
     if (!text) return 0;
-    unsigned long long k = 0;
+    unsigned long long k = 0, h = 0;
     int ok = 0, at = 0, copies = 0, total = 0;
     if (!strncmp(text, MERGE_RECORD "\n", sizeof MERGE_RECORD) &&
-        sscanf(text + sizeof MERGE_RECORD, "key %llx\nbytes %lld\nmembers %d\n%n", &k, bytes, members, &at) == 3 && at && k == key) {
-        ok = 1;
+        sscanf(text + sizeof MERGE_RECORD, "key %llx\nbytes %lld\nhash %llx\nmembers %d\n%n", &k, bytes, &h, members, &at) == 4 && at &&
+        k == key && *bytes >= 0) {
+        ok = 1, *hash = h;
         for (const char *line = text + sizeof MERGE_RECORD + at; *line;) {
             const char *end = strchr(line, '\n');
             if (!end) break;
@@ -816,7 +832,7 @@ static int record_read(const char *path, uint64_t key, long long *bytes, int *me
                 int loser = -1, winner = -1, name = 0;
                 if (sscanf(line, "clash %d %d %n", &loser, &winner, &name) == 2 && name && name <= end - line && loser >= 0 &&
                     loser < nc && winner >= 0 && winner < nc) {
-                    char member[512];
+                    char member[MERGE_NAME];
                     snprintf(member, sizeof member, "%.*s", (int)(end - line - name), line + name);
                     clash_add(member, loser, winner, cl);
                 }
@@ -830,11 +846,25 @@ static int record_read(const char *path, uint64_t key, long long *bytes, int *me
     return ok;
 }
 
+/* 1 with the hash of the file at path; with want_bytes >= 0 only when it is that size */
+static int file_hash(const char *path, long long want_bytes, long long *bytes, uint64_t *hash) {
+    size_t n = 0;
+    uint8_t *b = want_bytes < 0 || file_size(path) == want_bytes ? file_bytes(path, &n) : NULL;
+    if (!b) return 0;
+    *bytes = (long long)n, *hash = hash_bytes(0xcbf29ce484222325ull, b, n);
+    free(b);
+    return 1;
+}
+
 typedef struct { int merged, cached, kept, unreadable; } MergeCount;
 
 /* the archive at e, which the mods of u[0..nu) have too (those above e's mod, in the list's order): one archive of all the
    copies in modcache/archives, served for it (e->merged). Left as it is (e's mod's whole file) when the game has no such
-   archive, a copy cannot be read, nothing of the mods above would be in it, or the archive cannot be written */
+   archive, a copy cannot be read, nothing of the mods above would be in it, the archive would be over ARCHIVE_MAX or larger
+   than the copies it is made of together, or it cannot be written.
+   An archive made before is served again only when its record is of the same copies AND the file has the size and the hash
+   the record gives: what is served is always an archive this code wrote whole, of ARCHIVE_MAX at most, so the size table's
+   step can read it back (pack_members) */
 static void merge_one(Entry *e, const Under *u, int nu, MergeCount *count) {
     char game[MAX_PATH], path[MAX_PATH], record[MAX_PATH + 8];
     uint8_t magic[4];
@@ -850,12 +880,13 @@ static void merge_one(Entry *e, const Under *u, int nu, MergeCount *count) {
     size_t *zn = (size_t *)calloc((size_t)nc + 1, sizeof *zn);
     int *who = (int *)calloc((size_t)nc, sizeof *who);
     RestblCopy *copies = (RestblCopy *)calloc((size_t)nc, sizeof *copies);
-    Clashes clashes = {0};
+    Clashes *clashes = (Clashes *)calloc(1, sizeof *clashes);
     uint8_t *out = NULL;
     size_t out_n = 0, game_n = 0;
-    int bad = -2, members = 0, made = 0, cached = 0;   /* (bad: the copy that cannot be read, nc the game's, -2 none) */
-    long long bytes = 0;
-    if (!z || !plain || !zn || !who || !copies) goto done;
+    int bad = -2, undecoded = 0, members = 0, made = 0, cached = 0;   /* (bad: the copy that cannot be read, nc the game's, -2 none) */
+    long long bytes = 0, has_bytes = 0;
+    uint64_t hash = 0, has_hash = 0;
+    if (!z || !plain || !zn || !who || !copies || !clashes) goto done;
     uint64_t key = hash_bytes(hash_bytes(0xcbf29ce484222325ull, MERGE_RECORD, sizeof MERGE_RECORD), e->key, strlen(e->key) + 1);
     for (int i = 0; i <= nc; i++) {   /* (what the archive is made of: each copy's bytes, in the list's order, then the game's) */
         char host[MAX_PATH];
@@ -869,45 +900,52 @@ static void merge_one(Entry *e, const Under *u, int nu, MergeCount *count) {
         const uint64_t size = zn[i];
         key = hash_bytes(hash_bytes(key, &size, sizeof size), z[i], zn[i]);
     }
-    if (bad == -2 && record_read(record, key, &bytes, &members, copies, nc, &clashes) && (!bytes || file_size(path) == bytes)) {
+    if (bad == -2 && record_read(record, key, &bytes, &hash, &members, copies, nc, clashes) &&
+        (!bytes || (file_hash(path, bytes, &has_bytes, &has_hash) && has_hash == hash))) {
         cached = 1, made = bytes > 0;
     } else if (bad == -2) {
-        clashes.n = 0, clashes.count = 0;
+        clashes->n = 0, clashes->count = 0;
         for (int i = 0; i <= nc; i++) {
             size_t n = 0;
             plain[i] = hos_zs_decode(z[i], zn[i], &n, ARCHIVE_MAX);
             free(z[i]), z[i] = NULL;
             if (!plain[i]) {
-                bad = i;
+                bad = i, undecoded = 1;
                 break;
             }
             if (i < nc) copies[i].p = plain[i], copies[i].n = n;
             else game_n = n;
         }
         int which = -1;
-        const int r = bad == -2 ? restbl_sarc_merge(plain[nc], game_n, copies, nc, &out, &out_n, &members, &which, clash_add, &clashes)
+        const int r = bad == -2 ? restbl_sarc_merge(plain[nc], game_n, copies, nc, ARCHIVE_MAX, &out, &out_n, &members, &which,
+                                                    clash_add, clashes)
                                 : RESTBL_UNREADABLE;
         if (r == RESTBL_UNREADABLE && bad == -2) bad = which < 0 ? nc : which;
         if (r == RESTBL_TOO_LARGE)
-            hos_log("mods: %s: the mods' copies do not fit one archive: %s's whole file is served", e->rel, mods[e->mod].name);
+            hos_log("mods: %s: one archive of the mods' copies would be too large (over %u MiB, or larger than the copies "
+                    "together) or hold too many files: %s's whole file is served", e->rel, ARCHIVE_MAX >> 20, mods[e->mod].name);
         if (r == RESTBL_MERGED || r == RESTBL_NOTHING) {
             char dir[MAX_PATH];
             CreateDirectoryA(cache_dir, NULL);
             snprintf(dir, sizeof dir, "%sarchives", cache_dir);
             CreateDirectoryA(dir, NULL);
-            made = r == RESTBL_MERGED && hos_zs_write(path, out, out_n);
+            /* (the archive, then its record with the hash of the file as it is on disk: a record never stands for another
+               archive than the one beside it) */
+            made = r == RESTBL_MERGED && hos_zs_write(path, out, out_n) && file_hash(path, -1, &has_bytes, &has_hash);
             if (r == RESTBL_MERGED && !made) {
                 hos_log("mods: cannot write %s: %s's whole file is served", path, mods[e->mod].name);
             } else {
-                if (!made) clashes.n = 0, clashes.count = 0;
-                record_write(record, key, made ? file_size(path) : 0, members, copies, nc, &clashes);
+                if (!made) clashes->n = 0, clashes->count = 0, has_bytes = 0, has_hash = 0;
+                record_write(record, key, has_bytes, has_hash, members, copies, nc, clashes);   /* (not written: made again next time) */
             }
         }
     }
     if (bad != -2) {
         count->unreadable++;
-        hos_log("mods: %s: %s's copy cannot be read as an archive: the copies are not made one, %s's whole file is served", e->rel,
-                bad == nc ? "the game" : mods[who[bad]].name, mods[e->mod].name);
+        hos_log("mods: %s: %s's copy %s: the copies are not made one, %s's whole file is served", e->rel,
+                bad == nc ? "the game" : mods[who[bad]].name,
+                undecoded ? "cannot be decompressed (its frame gives no size, names a dictionary the game does not have, or holds too much)"
+                          : "cannot be read as an archive", mods[e->mod].name);
     } else if (made) {
         char list[512];
         size_t k = 0;
@@ -923,23 +961,20 @@ static void merge_one(Entry *e, const Under *u, int nu, MergeCount *count) {
         hos_log("mods: %s: %d mods' copies served as one archive, each file inside it from the mod that changed it (%s); %d files "
                 "in it%s, %s", e->rel, nc, list, members, copies[nu].dropped ? ", some of the game's left out as the lowest mod has it" : "",
                 cached ? "as made before" : "made now");
-        for (const char *line = clashes.n ? clashes.text : ""; *line;) {
-            int loser, winner, at = 0;
-            const char *end = strchr(line, '\n');
-            if (!end) break;
-            if (sscanf(line, "clash %d %d %n", &loser, &winner, &at) == 2 && at && at <= end - line)
-                hos_log("mods: %s: %.*s is changed by both %s and %s: %s's is used (lower in the list)", e->rel, (int)(end - line - at),
-                        line + at, mods[who[loser]].name, mods[who[winner]].name, mods[who[winner]].name);
-            line = end + 1;
+        for (int i = 0; i < clashes->n; i++) {
+            const Clash *c = &clashes->v[i];
+            if (c->loser < 0 || c->loser >= nc || c->winner < 0 || c->winner >= nc) continue;
+            hos_log("mods: %s: %s is changed by both %s and %s: %s's is used (lower in the list)", e->rel, c->name,
+                    mods[who[c->loser]].name, mods[who[c->winner]].name, mods[who[c->winner]].name);
         }
-        if (clashes.count > MERGE_LINES)
-            hos_log("mods: %s: and %d more files changed by several mods", e->rel, clashes.count - MERGE_LINES);
+        if (clashes->count > MERGE_LINES)
+            hos_log("mods: %s: and %d more files changed by several mods", e->rel, clashes->count - MERGE_LINES);
     } else {
         count->kept++;   /* (nothing of the mods above would be in it, or it could not be made: the lowest mod's own file) */
     }
 done:
     for (int i = 0; z && plain && i <= nc; i++) free(z[i]), free(plain[i]);
-    free(z), free(plain), free(zn), free(who), free(copies), free(clashes.text), free(out);
+    free(z), free(plain), free(zn), free(who), free(copies), free(clashes), free(out);
 }
 
 static int under_cmp(const void *a, const void *b) {
@@ -972,6 +1007,7 @@ static void merge_archives(void) {
 
 /* (the members of the packs mods serve: restbl_pack_raise) */
 #define PACK_MAX (256u << 20)   /* (the largest pack read, decompressed; TOTK's largest is 24 MiB) */
+typedef char merged_archive_fits_pack_max[ARCHIVE_MAX <= PACK_MAX ? 1 : -1];   /* (a merged pack is read back here: pack_members) */
 typedef struct { const char *pack, *mod; int *lines; } PackNote;
 static void pack_note(const char *key, uint32_t was, uint32_t now, void *ctx) {
     PackNote *pn = (PackNote *)ctx;

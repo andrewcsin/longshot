@@ -5,19 +5,25 @@ different files inside one archive both shipped the whole archive, the lowest mo
 made-up archives and tables, no game data:
 
 - restbl_sarc_merge alone: copies that changed different members (both served), the same member (the last copy's, said, and
-  not said when both made the same change), members added, a member the last copy leaves out (left out) and one a copy above
-  it leaves out (kept), three copies, a name an archive holds four times (the layout archives' shape), a member that is an
-  archive itself (taken whole), copies that give nothing (nothing is made), archives that cannot be read (the game's, a
-  copy's: not a SARC archive, cut short, a member without a name, another hash key, a wrong hash, big-endian), more members
-  than an archive can hold, and that each member keeps the alignment its own archive gave it;
-- host/mods.c as it is (Windows' own file calls on Windows, host/posix's on Linux), over a game folder whose archives are
-  compressed with a dictionary of Pack/ZsDic.pack.zs as the game's are (made up and trained here; needs the zstandard
-  package, else that half is skipped): three mods with one pack and two with a layout and a text archive are served one
-  archive each from modcache/archives with every mod's change in it, the member two mods changed is the lower mod's and the
-  log and the Mods tab's line say so, the merged size table has the archive's own entry and its members', a file that is no
-  archive and an archive the game lacks stay the lowest mod's, a copy that cannot be read keeps the lowest mod's whole file
-  and is named, a second start uses the archive made before, a changed mod file and a damaged archive make it again, a mod
-  switched off or moved in longshot_mods.txt changes what is in it, and no file of a mod or of the game is written.
+  not said when both made the same change; every copy that lost a change counted), members added, a member the last copy
+  leaves out (left out) and one a copy above it leaves out (kept), three copies, a name an archive holds four times (the
+  layout archives' shape) and its nodes' order, a member that is an archive itself (taken whole), a name above ASCII,
+  copies that give nothing (nothing is made), archives that cannot be read (the game's, a copy's: not a SARC archive, cut
+  short, a name that does not end inside it, a member without a name, another hash key, a wrong hash, big-endian), more
+  members than an archive can hold, a copy whose members share bytes (never larger than what it is made of), the limit it
+  is given, a small archive staying small, and that each member keeps the alignment its own archive gave it, up to 0x2000;
+- host/mods.c as it is (Windows' own file calls on Windows, host/posix's on Linux), over game folders of two mods: a member
+  name with line breaks that both mods changed is one line in the log and in the record and the game starts; a copy whose
+  nodes share one member's bytes makes no archive larger than the copies (the lowest mod's file as before); an archive
+  that cannot be written leaves the lowest mod's file and is made at the next start;
+- and over a game folder whose archives are compressed with a dictionary of Pack/ZsDic.pack.zs as the game's are (made up
+  and trained here; needs the zstandard package, else that part is skipped): three mods with one pack and two with a layout
+  and a text archive are served one archive each from modcache/archives with every mod's change in it, the member two mods
+  changed is the lower mod's and the log and the Mods tab's line say so, the merged size table has the archive's own entry
+  and its members', a file that is no archive and an archive the game lacks stay the lowest mod's, a copy that cannot be
+  read keeps the lowest mod's whole file and is named, a second start uses the archive made before, a changed mod file, a
+  changed game file and an archive damaged (cut short, or in place without a change of size) make it again, a mod switched
+  off or moved in longshot_mods.txt changes what is in it, and no file of a mod or of the game is written.
 
 python -I -B tests/test_mods_archives.py [--cc gcc]
 """
@@ -25,6 +31,7 @@ import argparse
 import hashlib
 import os
 import random
+import shutil
 import struct
 import subprocess
 import sys
@@ -120,6 +127,38 @@ def read_sarc(p, what):
     return out
 
 
+def node_at(arc, name):
+    """the offset of name's node in the archive's node table"""
+    count, = struct.unpack_from("<H", arc, 0x1A)
+    names = 0x20 + 16 * count + 8
+    for i in range(count):
+        s = names + (struct.unpack_from("<I", arc, 0x20 + 16 * i + 4)[0] & 0xFFFFFF) * 4
+        if arc[s:arc.index(b"\0", s)] == name.encode():
+            return 0x20 + 16 * i
+    raise SystemExit("test_mods_archives: no node " + name)
+
+
+def shared(members, big, dups):
+    """an archive of members in which every name of dups is a node of its own over the bytes of the member `big`: members
+    that share one range of the data, which a merge that copies each member out would write once a node"""
+    arc = bytearray(sarc(dict(members, **{n: b"" for n in dups})))
+    lo_hi = arc[node_at(arc, big) + 8:node_at(arc, big) + 16]
+    for n in dups:
+        arc[node_at(arc, n) + 8:node_at(arc, n) + 16] = lo_hi
+    return bytes(arc)
+
+
+def unterminated(names):
+    """an archive of empty members cut right after the last byte of its last name: that name has no NUL inside the archive"""
+    arc = bytearray(sarc({n: b"" for n in names}))
+    count, = struct.unpack_from("<H", arc, 0x1A)
+    table = 0x20 + 16 * count + 8
+    ends = [arc.index(b"\0", table + (struct.unpack_from("<I", arc, 0x20 + 16 * i + 4)[0] & 0xFFFFFF) * 4) for i in range(count)]
+    cut = arc[:max(ends)]
+    struct.pack_into("<II", cut, 8, len(cut), len(cut))   # (its size, and the data's start: the end, no data)
+    return bytes(cut)
+
+
 def as_dict(nodes, what):
     names = [n[0] for n in nodes]
     check(len(set(names)) == len(names), what + ": a name comes twice")
@@ -190,14 +229,15 @@ static uint8_t *load(const char *path, size_t *n) {
     fseek(f, 0, SEEK_END);
     long k = ftell(f);
     fseek(f, 0, SEEK_SET);
-    uint8_t *b = (uint8_t *)malloc((size_t)k + 1);
+    uint8_t *b = (uint8_t *)calloc(1, (size_t)k + 16);   /* (zeros after it: a name read past the end would look ended) */
     *n = fread(b, 1, (size_t)k, f);
     fclose(f);
     return b;
 }
 static void clash(const char *member, int loser, int winner, void *ctx) { (void)ctx; printf("clash %d %d %s\n", loser, winner, member); }
-int main(int argc, char **argv) {   /* out base copy...: the merge, its counts, the archive into out */
+int main(int argc, char **argv) {   /* out base copy...: the merge (TEST_LIMIT: its limit), its counts, the archive into out */
     if (argc < 4) return 2;
+    const size_t limit = getenv("TEST_LIMIT") ? (size_t)strtoull(getenv("TEST_LIMIT"), NULL, 0) : (size_t)256 << 20;
     size_t bn = 0, on = 0;
     uint8_t *bb = load(argv[2], &bn), *ob = NULL;
     static RestblCopy copies[8];
@@ -206,7 +246,7 @@ int main(int argc, char **argv) {   /* out base copy...: the merge, its counts, 
     for (int i = 0; i < nc; i++)
         if (!(copies[i].p = load(argv[3 + i], &copies[i].n))) return 3;
     int members = -1, bad = -9;
-    const int r = restbl_sarc_merge(bb, bn, copies, nc, &ob, &on, &members, &bad, clash, NULL);
+    const int r = restbl_sarc_merge(bb, bn, copies, nc, limit, &ob, &on, &members, &bad, clash, NULL);
     printf("result %d %d %d\n", r, bad, members);
     for (int i = 0; i < nc; i++) printf("copy %d %d %d\n", copies[i].used, copies[i].lost, copies[i].dropped);
     if ((r == RESTBL_MERGED) != (ob != NULL)) return 4;
@@ -226,8 +266,9 @@ def alone_checks(cc, tmp):
     subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "host"), str(tmp / "alone.c"),
                     str(ROOT / "host/restbl.c"), "-o", str(exe)], check=True)
 
-    def run(base, *copies):
+    def run(base, *copies, limit=None):
         """the merge of copies (each the archive's bytes) against base: the result's parts, and the archive's nodes"""
+        env = dict(os.environ, TEST_LIMIT=str(limit)) if limit is not None else None
         (tmp / "b").write_bytes(base)
         paths = []
         for i, c in enumerate(copies):
@@ -236,7 +277,7 @@ def alone_checks(cc, tmp):
         out_path = tmp / "out"
         if out_path.exists():
             out_path.unlink()
-        out = subprocess.run([str(exe), str(out_path), str(tmp / "b"), *paths], capture_output=True, text=True, timeout=120)
+        out = subprocess.run([str(exe), str(out_path), str(tmp / "b"), *paths], env=env, capture_output=True, text=True, timeout=120)
         check(out.returncode == 0, "the restbl_sarc_merge harness failed (exit %d)\n%s%s" % (out.returncode, out.stdout, out.stderr))
         res = {"copies": [], "clashes": []}
         for line in out.stdout.splitlines():
@@ -295,8 +336,20 @@ def alone_checks(cc, tmp):
             sarc(dict(base, **{"Dir/B.bin": b"2", "Dir/C.bin": b"2"})), sarc(dict(base, **{"Dir/C.bin": b"3", "Other/D.txt": b"3"})))
     check(r["result"] == MERGED and as_dict(r["nodes"], "three copies") ==
           {"Dir/A.bin": b"1", "Dir/B.bin": b"2", "Dir/C.bin": b"3", "Other/D.txt": b"3"}, "three copies: the members")
-    check(r["clashes"] == [("Dir/B.bin", 0, 1), ("Dir/C.bin", 0, 1), ("Dir/C.bin", 1, 2)] and
+    check(r["clashes"] == [("Dir/B.bin", 0, 1), ("Dir/C.bin", 0, 2), ("Dir/C.bin", 1, 2)] and
           r["copies"] == [(1, 2, 0), (1, 1, 0), (2, 0, 0)], "three copies: the counts %s" % r)
+    # every copy whose change is not what the archive gets has lost it: two above with the same change, the last with another;
+    # and a change the last copy makes too is not lost
+    other = sarc(dict(base, **{"Dir/B.bin": b"so that an archive is made"}))
+    r = run(sarc(base), sarc(dict(base, **{"Dir/A.bin": b"same"})), sarc(dict(base, **{"Dir/A.bin": b"same", "Dir/B.bin": b"B"})),
+            sarc(dict(base, **{"Dir/A.bin": b"other"})))
+    check(r["clashes"] == [("Dir/A.bin", 0, 2), ("Dir/A.bin", 1, 2)] and r["copies"] == [(0, 1, 0), (1, 1, 0), (1, 0, 0)],
+          "two copies with one change, a third with another: %s" % {k: r[k] for k in ("clashes", "copies")})
+    r = run(sarc(base), sarc(dict(base, **{"Dir/A.bin": b"X"})), sarc(dict(base, **{"Dir/A.bin": b"Y"})), other,
+            sarc(dict(base, **{"Dir/A.bin": b"X"})))
+    check(r["clashes"] == [("Dir/A.bin", 1, 3)] and r["copies"] == [(0, 0, 0), (0, 1, 0), (1, 0, 0), (1, 0, 0)] and
+          as_dict(r["nodes"], "X, Y, X")["Dir/A.bin"] == b"X", "a change the last copy makes too is not lost: %s" %
+          {k: r[k] for k in ("clashes", "copies")})
 
     # a name four times (the layout archives): the four taken together, in their order
     def four(d):
@@ -309,6 +362,15 @@ def alone_checks(cc, tmp):
           sorted(["One.buil"] * 4 + ["Two.buil"] * 4 + ["Three.buil"] * 2 + ["New.buil"] * 4), "a name four times: %s" % names)
     check(all(c == {"One.buil": b"first" * 9, "Two.buil": b"2" * 44, "Three.buil": b"3" * 55, "New.buil": b"new"}[n]
               for n, c, _, _ in r["nodes"]) and r["copies"] == [(2, 0, 0), (1, 0, 0)], "a name four times: the bytes, the counts %s" % r)
+    # one name's nodes keep their archive's order (here with different bytes each, so that the order shows)
+    numbered = lambda d: [(n, c + b"%d" % k) for n, c in d.items() for k in range(4)]   # noqa: E731
+    r = run(sarc(numbered(lay), align=16), sarc(numbered(dict(lay, **{"One.buil": b"first"})), align=16),
+            sarc(numbered(dict(lay, **{"Two.buil": b"second"})), align=16))
+    order = {n: [c for m, c, _, _ in r["nodes"] if m == n] for n in lay}
+    check(r["result"] == MERGED and order == {"One.buil": [b"first%d" % k for k in range(4)],
+                                              "Two.buil": [b"second%d" % k for k in range(4)],
+                                              "Three.buil": [b"3" * 55 + b"%d" % k for k in range(4)]},
+          "one name's nodes are not in their archive's order: %s" % order)
 
     # a member that is an archive itself: taken whole from the last copy that changed it
     inner = {"In/X.bin": b"x", "In/Y.bin": b"y"}
@@ -338,7 +400,18 @@ def alone_checks(cc, tmp):
     added_wrong[0x20 + 16 * sorted(added, key=name_hash).index("New/N.bin")] ^= 1
     big_endian = bytearray(sarc(dict(base, **{"Dir/B.bin": b"second"})))
     big_endian[6:8] = b"\xfe\xff"
+    # a name above ASCII: its hash is not checked against the name (the tools differ), but against the game's for that name
+    accent = dict(base, **{"Dir/é.bin": b"e" * 9})
+    r = run(sarc(accent), sarc(dict(accent, **{"Dir/é.bin": b"first"})), sarc(dict(accent, **{"Dir/A.bin": b"second"})))
+    check(r["result"] == MERGED and as_dict(r["nodes"], "a name above ASCII") ==
+          dict(accent, **{"Dir/é.bin": b"first", "Dir/A.bin": b"second"}), "a name above ASCII: %s" % r)
+    accent_other = bytearray(sarc(dict(accent, **{"Dir/é.bin": b"first"})))
+    accent_other[node_at(accent_other, "Dir/é.bin") + 1] ^= 1   # (hashed another way than the game's copy)
     for what, b, copies, bad in (
+            ("a name that does not end inside the archive", sarc({"Dir/A.bin": b"a", "Zz/Last.bin": b"z"}),
+             [unterminated(["Dir/A.bin", "Zz/Last.bin"]), sarc({"Dir/A.bin": b"second", "Zz/Last.bin": b"z"})], 0),
+            ("a name above ASCII hashed another way than the game's", sarc(accent),
+             [bytes(accent_other), sarc(dict(accent, **{"Dir/A.bin": b"second"}))], 0),
             ("the game's is not a SARC archive", b"SARX" + bytes(64), [good, good], -1),
             ("a copy is not a SARC archive", sarc(base), [good, bytes(64)], 1),
             ("a copy cut short", sarc(base), [good[:-30], sarc(dict(base, **{"Dir/B.bin": b"second"}))], 0),
@@ -357,6 +430,23 @@ def alone_checks(cc, tmp):
             sarc(dict(many, **{"P/%05d" % i: b"p" for i in range(20000)})))
     check(r["result"] == TOO_LARGE and r["raw"] is None, "80,000 members: %s" % {k: r[k] for k in ("result", "bad", "members")})
 
+    # never larger than what it is made of: a copy whose 300 extra nodes all name one member's 64 KiB would be written out
+    # 300 times (19 MiB of an archive of 70 KB)
+    heavy = dict(base, **{"Big.bin": bytes(65536)})
+    r = run(sarc(heavy), sarc(dict(heavy, **{"Dir/A.bin": b"first"})), shared(heavy, "Big.bin", ["Dup/%03d" % i for i in range(300)]))
+    check(r["result"] == TOO_LARGE and r["raw"] is None, "members that share one range: %s" % {k: r[k] for k in ("result", "bad", "members")})
+    # and never over the limit it is given
+    two = (sarc(base), sarc(dict(base, **{"Dir/A.bin": b"first" * 30})), sarc(dict(base, **{"Dir/B.bin": b"second"})))
+    size = len(run(*two)["raw"])
+    check(run(*two, limit=size)["result"] == MERGED and run(*two, limit=size - 1)["result"] == TOO_LARGE,
+          "the limit of %d bytes: %s, and of one less: %s" % (size, run(*two, limit=size)["result"], run(*two, limit=size - 1)["result"]))
+    # a small archive stays small: one member changed, one added; within 256 bytes of the same members laid out afresh
+    one = {"One.bin": b"1" * 600}
+    r = run(sarc(one), sarc({"One.bin": b"2" * 600}), sarc(dict(one, **{"Two.bin": b"t" * 50})))
+    afresh = len(sarc({"One.bin": b"2" * 600, "Two.bin": b"t" * 50}))
+    check(r["result"] == MERGED and len(r["raw"]) <= afresh + 256, "a small archive merged is %d bytes (%d laid out afresh)" %
+          (len(r["raw"] or b""), afresh))
+
     # each member keeps the alignment its own archive gave it, from the archive's start and from its data's start
     def low(v, cap=0x2000):
         return min(v & -v, cap) if v else cap
@@ -372,15 +462,27 @@ def alone_checks(cc, tmp):
     checked = 0
     for name, content, at, rel in r["nodes"]:   # (a member's own archive: the game's when it is as the game's, else the last copy with it)
         s_at, s_rel = next(p[(name, content)] for p in (places[0], places[2], places[1]) if (name, content) in p)
-        check(at % low(s_at) == 0 and rel % low(s_rel) == 0 and at % 8 == 0,
+        check(at % low(s_at) == 0 and (not s_rel or rel % low(s_rel) == 0) and at % 8 == 0,
               "%s is at 0x%x (0x%x in its data): in its own archive at 0x%x (0x%x)" % (name, at, rel, s_at, s_rel))
         checked += low(s_rel) >= 0x100 and s_rel != 0
     check(checked >= 2, "the alignment case has no member aligned to 0x100 or more past its data's start")
     check(dict((n, c) for n, c, _, _ in r["nodes"])["Tex/Big.bin"] == b"U" * 5000, "the alignment case: the bytes")
-    check(len(r["raw"]) < len(c0) + len(c1) + 0x8000, "the merged archive's size: %d of %d and %d" % (len(r["raw"]), len(c0), len(c1)))
-    print("ok: restbl_sarc_merge: different members, the same member (said), the same change (not said), members added and "
-          "left out, three copies, a name four times, a nested archive whole, nothing to make, 9 unreadable archives, too "
-          "many members, each member's alignment kept")
+    check(len(r["raw"]) <= max(len(c0), len(c1)) + 0x2000, "the merged archive's size: %d of %d and %d" % (len(r["raw"]), len(c0), len(c1)))
+    # the most a member's alignment counts for is 0x2000: two members 0x4000 apart in their archive lie on multiples of 0x2000
+    # in the merged one (not only of 0x1000), and 0x2000 apart (not 0x4000). (The two with the lowest hashes are the small
+    # ones, so that neither wide one is the data's first member, whose offset from the data's start says nothing.)
+    near_a, near_b, far_a, far_b = sorted(("Cap/%d.bin" % i for i in range(4)), key=name_hash)
+    far = {near_a: b"a" * 20, near_b: b"b" * 30, far_a: b"F" * 16, far_b: b"G" * 16}
+    wide = {far_a: 0x4000, far_b: 0x4000}
+    r = run(sarc(far, aligns=wide), sarc(dict(far, **{near_a: b"first"}), aligns=wide),
+            sarc(dict(far, **{near_b: b"second"}), aligns=wide))
+    rels = sorted(rel for n, _, _, rel in r["nodes"] if n in wide)
+    check(r["result"] == MERGED and all(rel % 0x2000 == 0 for rel in rels) and rels[1] - rels[0] == 0x2000 and rels[1] <= 0x4000,
+          "members 0x4000 apart in their archive are at %s in the merged archive's data" % [hex(x) for x in rels])
+    print("ok: restbl_sarc_merge: different members, the same member (said), the same change (not said), every copy that "
+          "lost a change counted, members added and left out, three copies, a name four times and its nodes' order, a "
+          "nested archive whole, names above ASCII, nothing to make, 11 unreadable archives, too many members, members that "
+          "share bytes, the limit, a small archive stays small, each member's alignment kept up to 0x2000")
 
 
 # ---- host/mods.c over folders
@@ -397,6 +499,7 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
 const char *hos_romfs_dir;
 void hos_mods_init(const char *image_path);
 int hos_mods_romfs(const char *rel, char *out, size_t cap);
+int hos_mods_file(const char *rel, char *out, size_t cap);
 int hos_mods_count(void);
 int hos_mod_info(int i, const char **name, const char **detail, const char **note, int *enabled);
 int main(int argc, char **argv) {
@@ -406,6 +509,7 @@ int main(int argc, char **argv) {
         char out[4096] = "";
         const int r = hos_mods_romfs(argv[i], out, sizeof out);
         printf("open %s: %s\n", argv[i], r ? out : "(the game's)");
+        printf("file %s: %s\n", argv[i], hos_mods_file(argv[i], out, sizeof out) ? out : "(none)");
     }
     for (int i = 0; i < hos_mods_count(); i++) {
         const char *name, *detail, *note;
@@ -468,16 +572,48 @@ def line_of(out, start):
     return lines[0]
 
 
+def path_hash(rel):
+    """the 16 hex digits host/mods.c names a path's archive by in modcache/archives (FNV-1a of the path in lower case)"""
+    h = 0xCBF29CE484222325
+    for c in rel.lower().encode():
+        h = ((h ^ c) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return "%016x" % h
+
+
 def tree(top):
     """{path: sha256} of every file under top"""
     return {str(p.relative_to(top)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(top.rglob("*")) if p.is_file()}
 
 
-def mods_checks(cc, tmp, zstandard):
+def start_in(exe, game, *opens):
+    """a start of the game in a game folder: {path: what is served for it}, the Mods tab's notes {mod: note}, the log,
+    {path: what hos_mods_file gives for it}"""
+    env = dict(os.environ, HOS_MODS=str(game / "mods"), TEST_ROMFS=str(game / "romfs"), TEST_GAME_EXE=str(exe))
+    r = subprocess.run([str(exe), *opens], env=env, cwd=game, capture_output=True, text=True, timeout=120)
+    check(r.returncode == 0, "the mods fixture failed (exit %d)\n%s%s" % (r.returncode, r.stdout, r.stderr))
+    served, notes, files = {}, {}, {}
+    for line in r.stdout.splitlines():
+        if line.startswith(("open ", "file ")):
+            rel, _, where = line[5:].partition(": ")
+            (served if line.startswith("open ") else files)[rel] = where
+        elif line.startswith("mod "):
+            name, _, note = line[4:].partition(": ")
+            notes[name] = note
+    return served, notes, r.stdout, files
+
+
+def merged(served, rel, what):
+    """the archive served for rel, which has to be one of modcache/archives: its nodes"""
+    where = served[rel].replace("\\", "/")
+    check("/modcache/archives/" in where and where.endswith("-" + rel.rsplit("/", 1)[1]), "%s: %s is served %s" % (what, rel, where))
+    return read_sarc(unframe(Path(served[rel]).read_bytes(), what), what)
+
+
+def mods_checks(built, tmp, zstandard):
     game = tmp / "game"
-    exe = game / ("longshot.exe" if WINDOWS else "longshot")
-    game.mkdir()
-    build_mods(cc, tmp, exe)
+    exe = game / built.name
+    game.mkdir(parents=True)
+    shutil.copy2(built, exe)
     # a dictionary trained on made-up text, in Pack/ZsDic.pack.zs as the game keeps its own (a SARC in a frame without one)
     rnd = random.Random(11)
     words = [bytes(rnd.choice(b"abcdefghijklmnop") for _ in range(rnd.randint(3, 9))) for _ in range(60)]
@@ -524,31 +660,17 @@ def mods_checks(cc, tmp, zstandard):
         sarc(dict(bad, **{D + "Bad.bgyml": text(800)}))))
     # 03: the pack only: changes Third, adds a member
     put(m / "03-third/romfs" / PACK, pack(dict(members, **{D + "Third.bgyml": text(60, 14), D + "Added.bgyml": text(120)})))
-    env = dict(os.environ, HOS_MODS=str(m), TEST_ROMFS=str(romfs), TEST_GAME_EXE=str(exe))
     before = (tree(m), tree(romfs))
 
     def start(*opens):
-        """a start of the game: {path: what is served for it}, the Mods tab's notes {mod: note}, the log"""
-        r = subprocess.run([str(exe), *opens], env=env, cwd=game, capture_output=True, text=True, timeout=120)
-        check(r.returncode == 0, "the mods fixture failed (exit %d)\n%s%s" % (r.returncode, r.stdout, r.stderr))
-        served, notes = {}, {}
-        for line in r.stdout.splitlines():
-            if line.startswith("open "):
-                rel, _, where = line[5:].partition(": ")
-                served[rel] = where
-            elif line.startswith("mod "):
-                name, _, note = line[4:].partition(": ")
-                notes[name] = note
-        return served, notes, r.stdout
-
-    def merged(served, rel, what):
-        """the archive served for rel, which has to be one of modcache/archives: its nodes"""
-        where = served[rel].replace("\\", "/")
-        check("/modcache/archives/" in where and where.endswith("-" + rel.rsplit("/", 1)[1]), "%s: %s is served %s" % (what, rel, where))
-        return read_sarc(unframe(Path(served[rel]).read_bytes(), what), what)
+        return start_in(exe, game, *opens)[:3]
 
     opens = (PACK, LAYOUTS, TEXTS, TEXTURES, BAD_PACK, NEW_PACK, TABLE)
-    served, notes, out = start(*opens)
+    served, notes, out, files = start_in(exe, game, *opens)
+    check(all(files[rel] == served[rel] for rel in opens if rel != TABLE) and files[TABLE] == "(none)",
+          "hos_mods_file gives another file than is served: %s" % files)
+    check(not [f.name for f in (game / "modcache/archives").iterdir() if f.name.endswith(".new")],
+          "a half-written file is left in modcache/archives")
     # the pack of three mods: each one's change, the lower mod's where two changed one member
     got = as_dict(merged(served, PACK, "the pack"), "the pack")
     want = dict(members, **{D + "Grown.bgyml": text(400), D + "Two.bgyml": text(900), D + "Shared.bgyml": text(80, 12),
@@ -572,8 +694,9 @@ def mods_checks(cc, tmp, zstandard):
         check(same_path(served[rel], m / "02-second/romfs" / rel), "%s: %s is served %s" % (why, rel, served[rel]))
     # a copy that cannot be read: the lowest mod's whole file, named
     check(same_path(served[BAD_PACK], m / "02-second/romfs" / BAD_PACK), "the pack with an unreadable copy is served %s" % served[BAD_PACK])
-    check("log: mods: %s: 02-second's copy cannot be read as an archive: the copies are not made one, 02-second's whole file is "
-          "served" % BAD_PACK in out, "the unreadable copy is not named:\n" + out)
+    check("log: mods: %s: 02-second's copy cannot be decompressed (its frame gives no size, names a dictionary the game does not "
+          "have, or holds too much): the copies are not made one, 02-second's whole file is served" % BAD_PACK in out,
+          "the unreadable copy is not named:\n" + out)
     check("log: mods: archives several mods have: 3 served as one archive of the mods' copies (0 as made before), 1 as the lowest "
           "mod's own file (1 of them: a copy cannot be read)" in out, "the log's count:\n" + out)
     # the Mods tab's lines: what is merged, what a lower mod takes inside it, what is still taken whole
@@ -622,6 +745,14 @@ def mods_checks(cc, tmp, zstandard):
     served4, _, out4 = start(*opens)
     check(Path(served4[PACK]).read_bytes() == first_files[PACK] and "(2 as made before)" in out4,
           "a damaged archive is not made again:\n" + out4)
+    # and one damaged without a change of its size (40 bytes of its node table): made again too
+    spoiled = bytearray(first_files[LAYOUTS])
+    spoiled[60:100] = b"\xaa" * 40
+    Path(served[LAYOUTS]).write_bytes(spoiled)
+    served4, _, out4 = start(*opens)
+    check(Path(served4[LAYOUTS]).read_bytes() == first_files[LAYOUTS] and "(2 as made before)" in out4 and
+          line_of(out4, "mods: %s: 2 mods' copies served as one archive" % LAYOUTS).endswith("made now"),
+          "an archive damaged in place is served again:\n" + out4)
     # a mod switched off (the Mods tab's file): its changes are in no archive; the layouts and texts have one mod left
     (game / "longshot_mods.txt").write_text("on 01-first\noff 02-second\non 03-third\n", encoding="utf-8")
     served5, notes5, out5 = start(*opens)
@@ -644,11 +775,96 @@ def mods_checks(cc, tmp, zstandard):
           notes6["02-second"].endswith("1 file inside them is taken by a mod lower in the list."),
           "the order changed: %s\n%s" % (notes6["02-second"], out6))
     check(same_path(served6[BAD_PACK], m / "01-first/romfs" / BAD_PACK) and
-          "02-second's copy cannot be read as an archive: the copies are not made one, 01-first's whole file is served" in out6,
+          "02-second's copy cannot be decompressed" in out6 and "the copies are not made one, 01-first's whole file is served" in out6,
           "the order changed: the pack with an unreadable copy:\n" + out6)
     check((tree(m), tree(romfs)) == before, "a start changed a file of a mod or of the game")
-    print("ok: host/mods.c: a second start uses the archives made before; a changed mod file and a damaged archive make "
-          "one again; a mod switched off and a changed order change what is in it; the mods' and the game's files untouched")
+    # the game's own file changed (an update): the archive made of it is made again, the others are not. Here the game gains
+    # a text neither mod has: the lowest mod leaves it out, so it is left out
+    put(romfs / TEXTS, raw_frame(sarc(dict(texts, **{"Msg/C.msbt": text(40, 20)}), align=16)))
+    before = (tree(m), tree(romfs))
+    served7, _, out7 = start(*opens)
+    line = line_of(out7, "mods: %s: 2 mods' copies served as one archive" % TEXTS)
+    check(line.endswith("made now") and "some of the game's left out as the lowest mod has it" in line and
+          line_of(out7, "mods: %s: 3 mods' copies served as one archive" % PACK).endswith("as made before") and
+          as_dict(merged(served7, TEXTS, "the texts"), "the texts") == {"Msg/A.msbt": text(95, 15), "Msg/B.msbt": text(75, 13)},
+          "the game's file changed: the archive is not made again:\n" + out7)
+    check((tree(m), tree(romfs)) == before, "a start changed a file of a mod or of the game")
+    print("ok: host/mods.c: a second start uses the archives made before; a changed mod file, a changed game file and an "
+          "archive damaged (cut, or in place) make one again; a mod switched off and a changed order change what is in it; "
+          "the mods' and the game's files untouched")
+
+# ---- game folders of their own (frames without a dictionary): what a mod's file must not be able to do
+SMALL = {D + "X.bgyml": b"x" * 40, D + "Y.bgyml": b"y" * 50}
+
+
+def fresh(built, tmp, name, game_pack, first, second):
+    """a game folder whose pack two mods have, 01-up above 02-low: the folder, its executable"""
+    g = tmp / name
+    put(g / "romfs" / PACK, raw_frame(game_pack))
+    put(g / "mods/01-up/romfs" / PACK, raw_frame(first))
+    put(g / "mods/02-low/romfs" / PACK, raw_frame(second))
+    shutil.copy2(built, g / built.name)
+    return g, g / built.name
+
+
+def names_check(built, tmp):
+    """a member's name with line breaks, changed by both mods: the game starts (the log used to read the copies' numbers
+    back out of text with the name in it, and took a line of the name for one of its own: a read outside its array), the
+    name is one line in the log and in the record, and the record still fits at the next start"""
+    evil = "Evil\nclash 7 1 x\ncopy 5 5 5"
+    g, x = fresh(built, tmp, "names", sarc(SMALL), sarc(dict(SMALL, **{D + "X.bgyml": b"X" * 40, evil: b"one"})),
+                 sarc(dict(SMALL, **{evil: b"two two"})))
+    for again in (0, 1):
+        served, notes, out, _ = start_in(x, g, PACK)
+        got = as_dict(merged(served, PACK, "the pack with a line break in a name"), "the pack with a line break in a name")
+        check(got == dict(SMALL, **{D + "X.bgyml": b"X" * 40, evil: b"two two"}), "a name with line breaks: the pack's members")
+        check("log: mods: %s: Evil?clash 7 1 x?copy 5 5 5 is changed by both 01-up and 02-low: 02-low's is used (lower in the list)" % PACK
+              in out and not [line for line in out.splitlines() if line.startswith(("clash ", "copy "))] and
+              line_of(out, "mods: %s: 2 mods' copies served as one archive" % PACK).endswith("as made before" if again else "made now"),
+              "a name with line breaks, start %d:\n%s" % (again + 1, out))
+        record = Path(served[PACK] + ".txt").read_text(encoding="utf-8").splitlines()
+        check(len([line for line in record if line.startswith("copy ")]) == 2 and
+              [line for line in record if line.startswith("clash ")] == ["clash 0 1 Evil?clash 7 1 x?copy 5 5 5"],
+              "a name with line breaks makes lines of its own in the record: %s" % record)
+
+
+def shared_bytes_check(built, tmp):
+    """a copy whose 300 extra nodes all name one member's 64 KiB (a file of a few KB): no archive of 19 MiB is made of it
+    in modcache, the lowest mod's own file is served and sized as before"""
+    heavy = dict(SMALL, **{D + "Big.bgyml": bytes(65536)})
+    g, x = fresh(built, tmp, "shared", sarc(heavy), sarc(dict(heavy, **{D + "X.bgyml": b"X" * 40})),
+                 shared(heavy, D + "Big.bgyml", [D + "Dup%03d.bgyml" % i for i in range(300)]))
+    served, notes, out, _ = start_in(x, g, PACK)
+    made = sum(f.stat().st_size for f in (g / "modcache").rglob("*") if f.is_file()) if (g / "modcache").exists() else 0
+    check(same_path(served[PACK], g / "mods/02-low/romfs" / PACK) and made < 4096 and
+          "log: mods: %s: one archive of the mods' copies would be too large" % PACK in out and
+          "02-low's whole file is served" in out and notes["01-up"] == "1 of its files are taken by a mod lower in the list.",
+          "members that share bytes: %s, %d bytes in modcache\n%s" % (served[PACK], made, out))
+
+
+def unwritable_check(built, tmp):
+    """the archive cannot be written (a folder is where it goes): the lowest mod's file, and no record that says the archive
+    is not needed: the next start, with the folder gone, makes it"""
+    g, x = fresh(built, tmp, "unwritable", sarc(SMALL), sarc(dict(SMALL, **{D + "X.bgyml": b"X" * 40})),
+                 sarc(dict(SMALL, **{D + "Y.bgyml": b"Y" * 50})))
+    blocked = g / "modcache/archives" / ("%s-%s" % (path_hash(PACK), PACK.rsplit("/", 1)[1]))
+    blocked.mkdir(parents=True)
+    served, notes, out, _ = start_in(x, g, PACK)
+    check(same_path(served[PACK], g / "mods/02-low/romfs" / PACK) and "log: mods: cannot write " in out and
+          not Path(str(blocked) + ".txt").exists(), "an archive that cannot be written: %s\n%s" % (served[PACK], out))
+    blocked.rmdir()
+    served, notes, out, _ = start_in(x, g, PACK)
+    check(as_dict(merged(served, PACK, "the pack, writable again"), "the pack, writable again") ==
+          {D + "X.bgyml": b"X" * 40, D + "Y.bgyml": b"Y" * 50} and "made now" in out, "the archive is not made once it can be:\n" + out)
+
+
+def hostile_checks(built, tmp):
+    names_check(built, tmp)
+    shared_bytes_check(built, tmp)
+    unwritable_check(built, tmp)
+    print("ok: host/mods.c: a member name with line breaks is one line in the log and the record; members that share bytes "
+          "make no archive larger than the copies; an archive that cannot be written leaves the lowest mod's file and is made "
+          "at the next start")
 
 
 def main():
@@ -661,13 +877,16 @@ def main():
         if sys.platform == "darwin":
             print("SKIP: host/mods.c's file calls are Windows' or host/posix's (Linux)")
             return
+        (tmp / "fixture").mkdir()
+        built = tmp / "fixture" / ("longshot.exe" if WINDOWS else "longshot")
+        build_mods(a.cc, tmp / "fixture", built)
+        hostile_checks(built, tmp / "hostile")
         try:
             import zstandard
         except ImportError:
-            print("SKIP: host/mods.c over folders needs the zstandard package (a dictionary like the game's)")
+            print("SKIP: host/mods.c over dictionary-compressed archives needs the zstandard package (a dictionary like the game's)")
             return
-        (tmp / "mods").mkdir()
-        mods_checks(a.cc, tmp / "mods", zstandard)
+        mods_checks(built, tmp / "mods", zstandard)
     print("PASS: an archive several mods have, served as one")
 
 

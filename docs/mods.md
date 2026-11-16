@@ -54,7 +54,11 @@ Mods tab), members a mod adds included, and a member of the game's left out only
 member that is itself an archive is taken whole. When a copy, or the game's own, cannot be read as such an archive,
 the last mod's whole file is served as before and the log names the copy. The archive is made again when a copy, the
 order or the game's file changes; mod files are only read. `tests/test_mods_archives.py` checks this on made-up
-archives. Files that are not archives (a `.byml` table, a `.bntx` texture file) are not merged.
+archives. Files that are not archives (a `.byml` table, a `.bntx` texture file) are not merged. The same fallback holds
+when the one archive would be larger than the copies together or than 256 MiB. Every copy is compared with THIS game
+version's archive: a mod's copy made from another version's archive counts each member that version differs in as that
+mod's change, as it does when the mod is used alone. The merged archive is a few percent larger than the copies
+(padding: each member keeps the alignment its own archive gave it) and is kept uncompressed.
 
 `hos_mods_romfs` selects the winning file; `host/nn_fs.c` uses it for read-only mounts and adds mod-only directory
 entries through `hos_mods_dir_extras`. A missing replacement falls back to the game's file. A directory cannot be

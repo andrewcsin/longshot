@@ -67,19 +67,24 @@ int restbl_pack_raise(Restbl *t, const Restbl *base, const uint8_t *mod, size_t 
      them taken together, in their order;
    - a copy changed a member when its bytes differ from the game's, or the game has none of that name (added);
    - copies are in the mods' order, the last one the lowest in the list: where several changed one member the last of
-     them wins it, clash(member, the copy that lost, the copy that won, ctx) says so, and the loser's `lost` counts it. Two
-     copies with the same bytes for a member do not clash;
+     them wins it. Every copy whose change of that member is not the bytes the archive gets has it counted in its `lost`,
+     and clash(member, that copy, the copy that won, ctx) says so. Two copies with the same bytes for a member do not
+     clash;
    - a member the game has and the LAST copy leaves out is left out (as that copy alone would be served), `dropped` counts
      them; one that only a copy above it leaves out stays;
    - each member is placed at an offset that is a multiple of the power of two its offset in its own archive was (at least
-     8, at most 8 KiB), counted from the archive's start and from its data's start, so whatever alignment its archive gave
-     it is kept; the nodes are in the order of their hashes, as the game's tools write them.
+     8, at most 8 KiB), counted from the archive's start and from its data's start (the data's first member: from the
+     archive's start only), so whatever alignment its archive gave it is kept; the nodes are in the order of their hashes,
+     as the game's tools write them;
+   - the result is never larger than `limit` bytes, nor than the game's archive and the copies together (a copy whose
+     members share bytes would otherwise be written out many times over).
    `used` of a copy: the members of the merged archive that are its own changes.
    Returns RESTBL_MERGED with the archive (malloc'd) in *out, *out_n and its members' count in *members;
    RESTBL_NOTHING when no copy above the last gives a member (the last copy as it is holds everything: nothing is made);
    RESTBL_UNREADABLE when the game's (*bad = -1) or a copy's (*bad = its index) is not a SARC archive this can take (not
    little-endian, a member outside it, a member without a name, another hash key than the game's, a hash that is not its
-   name's); RESTBL_TOO_LARGE when the result cannot be a SARC archive (over 65,535 members or 4 GiB) or memory ran out */
+   name's); RESTBL_TOO_LARGE when the result would be over `limit` or larger than what it is made of, cannot be a SARC
+   archive (over 65,535 members or 4 GiB), or memory ran out */
 enum { RESTBL_MERGED = 1, RESTBL_NOTHING = 0, RESTBL_UNREADABLE = -1, RESTBL_TOO_LARGE = -2 };
 typedef struct {
     const uint8_t *p;        /* in: the copy, decompressed */
@@ -87,5 +92,5 @@ typedef struct {
     int used, lost, dropped; /* out */
 } RestblCopy;
 typedef void RestblClash(const char *member, int loser, int winner, void *ctx);
-int restbl_sarc_merge(const uint8_t *base, size_t base_n, RestblCopy *copies, int ncopies, uint8_t **out, size_t *out_n,
-                      int *members, int *bad, RestblClash *clash, void *ctx);
+int restbl_sarc_merge(const uint8_t *base, size_t base_n, RestblCopy *copies, int ncopies, size_t limit, uint8_t **out,
+                      size_t *out_n, int *members, int *bad, RestblClash *clash, void *ctx);

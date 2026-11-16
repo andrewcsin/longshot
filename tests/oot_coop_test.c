@@ -156,7 +156,7 @@ static const char *test_getenv(const char *name) {
 #define getenv test_getenv
 static int ini_coop;
 static int hos_ini_option(const char *key, int otherwise) { return !strcmp(key, "coop") ? ini_coop : otherwise; }
-static struct { int msg, view, tick, remove, players, players_ticks, tick_loaded, tick_open, clock; CoopViewFn view_fn; } hooks;
+static struct { int msg, view, tick, remove, players, players_ticks, tick_loaded, tick_open, clock, world, world_ticks, world_open; CoopViewFn view_fn; } hooks;
 int coop_on_message(uint8_t kind, CoopMsgFn fn, void *user) { (void)kind, (void)user; hooks.msg += fn != NULL; return 1; }
 int coop_on_view(CoopViewFn fn, void *user) { (void)user; hooks.view++, hooks.view_fn = fn; return 1; }
 int coop_on_tick(CoopTickFn fn, void *user) { (void)user; hooks.tick += fn != NULL; return 1; }
@@ -198,6 +198,8 @@ void hos_oot_coop_clock_start(void) { hooks.clock++; }   /* (host/oot_coop_clock
 /* (the same layer's tick: each present that read the flags, with the gate's answer) */
 void hos_oot_coop_players_tick(int loaded, int open) { hooks.players_ticks++, hooks.tick_loaded = loaded, hooks.tick_open = open; }
 void hos_oot_coop_warp_present(Ctx *c) { (void)c; }
+void hos_oot_coop_world_start(void) { hooks.world++; }   /* (host/oot_coop_world.c: the shared world's breakables: started once, ticked at each present) */
+void hos_oot_coop_world_tick(int open) { hooks.world_ticks++, hooks.world_open = open; }
 static int rules_said, views, scans, applies, probes;
 static void read_rules(CoopRules *r, int say) { coop_rules_default(r); rules_said += say; }
 static void read_test_aid(void) {}
@@ -2772,6 +2774,7 @@ int main(int argc, char **argv) {
         CHECK(hooks.players == 1);   /* the other players' layer too: its own switch decides, co-op may come on later */
         CHECK(hooks.clock == 1);   /* the shared day and night's start too, once: its own rule and the room decide, not co-op being on */
         CHECK(!hooks.players_ticks);   /* (co-op off: no room to tell anything) */
+        CHECK(hooks.world == 1);       /* the shared world's adapter too: the room's rule and the opt-out decide, co-op may come on later */
         /* the session's thread runs (co-op switched on in the tab) and calls back: sync is on, the settings said once */
         view.state = COOP_LEFT;
         if (hooks.view_fn) hooks.view_fn(&view, NULL), hooks.view_fn(&view, NULL);
@@ -2779,10 +2782,12 @@ int main(int argc, char **argv) {
         TICK(), hos_oot_coop_present(&c);                        /* the first look: the save's clock appears */
         CHECK(!G.bound && G.loaded);
         CHECK(hooks.players_ticks == 1 && hooks.tick_loaded == 1 && !hooks.tick_open);   /* the layer hears the gate: loaded, not in play */
+        CHECK(hooks.world_ticks == 1 && !hooks.world_open);                              /* the shared world too: not played, so it stops and forgets */
         TICK(), hos_oot_coop_present(&c);
         CHECK(G.bound && scans == 1 && applies == 0);            /* the save in play is read; nothing is set while the event manager does not read (the chat's feed, the kit's give and the meter's give treat that as unsafe too) */
         CHECK(hooks.view == 1);
         CHECK(hooks.players_ticks == 2 && hooks.tick_loaded == 1 && hooks.tick_open == 1);
+        CHECK(hooks.world_ticks == 2 && hooks.world_open == 1);
         CHECK(!chat_safe); /* unknown event manager hides the feed */
         const uint64_t chat_holder = galloc(8), chat_events = galloc(112);
         st(0x84c9e090ULL, chat_holder, 8), st(chat_holder, chat_events, 8);

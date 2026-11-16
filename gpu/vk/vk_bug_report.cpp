@@ -302,7 +302,9 @@ std::string redact(const std::string& line, const std::string& home, const std::
 // MAC addresses, the user's and the PC's name as whole words and a set password, secret or token removed. Translated from PowerShell
 // regular expressions to scanners over a line (a log is up to 10 MB and the report is written on a thread of its own: no
 // std::regex), with these changes: an invite code (host/coop_invite.h) and a room's secret are removed by their shape whatever
-// follows; the names a line may not be mangled by are listed; IPv6 is read by a parser and not by a pattern.
+// follows; a bearer credential is removed after "Bearer "; a name that only has "token", "secret" or "password" inside it (an item's, a
+// limit's: Item_Token_Gold, max_tokens) keeps a plain count, as the log's inventory probe writes them; the names a line may not be mangled
+// by are listed; IPv6 is read by a parser and not by a pattern.
 namespace {
 
 bool is_word(unsigned char c) { return std::isalnum(c) || c == '_' || c >= 0x80; }
@@ -485,10 +487,77 @@ size_t text_end(const std::string& s) {
     return e;
 }
 
+// A count is not a secret: "Item_Token_Gold=0" is how many gold skulltula tokens the game has, which the cheats inventory probe logs
+// for every item (host/hos_main.c: -1 for one it does not find). Only a plain whole number is a count: an optional minus sign and one to
+// three digits, blanks around it apart. Nobody's password or token has that shape, and only a name that does not end in password, secret
+// or token (name_ends_in_secret_word) may keep a count for its value.
+bool is_count(const std::string& s, size_t from, size_t to) {
+    while (from < to && (s[from] == ' ' || s[from] == '\t')) from++;
+    while (to > from && (s[to - 1] == ' ' || s[to - 1] == '\t')) to--;
+    if (from < to && s[from] == '-') from++;
+    if (to - from < 1 || to - from > 3) return false;
+    for (; from < to; from++)
+        if (!is_digit(s[from])) return false;
+    return true;
+}
+
+// Whether the name low[a, b) (lower case) ends in password, secret or token, so that the name says what its value is: token, access_token,
+// coop_secret, authToken, server_password, token2, secret_1 (numbers and marks after the word do not matter). A name with letters after
+// the word only has it as a qualifier of something else (Item_Token_Gold, max_tokens, tokenizer, secret_key, password_hash): its value is
+// removed all the same, except that a count stays (is_count). The value of a name that ends in the word is removed whatever it is.
+bool name_ends_in_secret_word(const std::string& low, size_t a, size_t b) {
+    while (b > a && !(low[b - 1] >= 'a' && low[b - 1] <= 'z')) b--;
+    for (const char* word : {"password", "secret", "token"}) {
+        const size_t n = std::strlen(word);
+        if (b - a >= n && low.compare(b - n, n, word) == 0) return true;
+    }
+    return false;
+}
+
+// A bearer credential, the token after "Bearer " in an Authorization header, a curl line or a dumped request: the whole word Bearer, a
+// blank, then eight or more characters of a token's alphabet (RFC 6750: letters, digits and - . _ ~ + / =) that are not a plain word
+// (a digit or a mark in them, or twenty letters or more): "the bearer of bad tidings" stays. The word Bearer stays, the token becomes (removed).
+std::string remove_bearer(const std::string& s) {
+    std::string low = s;
+    for (char& c : low) c = (char)lower((unsigned char)c);
+    size_t i = low.find("bearer");
+    if (i == std::string::npos) return s;
+    const size_t end = text_end(s);
+    std::string out;
+    size_t copied = 0;
+    for (; i != std::string::npos && i < end; i = low.find("bearer", i)) {
+        const size_t after = i + 6;
+        size_t v = after;
+        while (v < end && (s[v] == ' ' || s[v] == '\t')) v++;
+        if ((i > 0 && is_word(s[i - 1])) || v == after) {   // (a whole word with a blank after it)
+            i = after;
+            continue;
+        }
+        size_t e = v;
+        bool letters = true;
+        for (; e < end; e++) {
+            const unsigned char c = s[e];
+            if (!c || !(std::isalnum(c) || std::strchr("-._~+/=", c))) break;
+            letters = letters && std::isalpha(c);
+        }
+        if (e - v < 8 || (letters && e - v < 20)) {
+            i = after;
+            continue;
+        }
+        out.append(s, copied, v - copied);
+        out += "(removed)";
+        copied = e;
+        i = e;
+    }
+    out.append(s, copied, std::string::npos);
+    return out;
+}
+
 // A secret, password or token a line sets: "password = x", "--password x", "PASS_TOKEN=x" ... the value becomes (removed); a name with
 // nothing after it stays (a reader sees that none was set). A name set at the start of the line (or after the log's "[thread] ") takes
-// the rest of the line, as an options file's does; anywhere else only the word after the '=' (an environment on one line).
-std::string remove_set_secrets(const std::string& s) {
+// the rest of the line, as an options file's does; anywhere else only the word after the '=' (an environment on one line). A name that
+// does not end in the word keeps a count for its value (is_count): "inventory probe: Item_Token_Gerudo=0 Item_Token_Gold=0".
+std::string remove_named_secrets(const std::string& s) {
     std::string low = s;
     for (char& c : low) c = (char)lower((unsigned char)c);
     if (low.find("password") == std::string::npos && low.find("secret") == std::string::npos && low.find("token") == std::string::npos) return s;
@@ -543,6 +612,10 @@ std::string remove_set_secrets(const std::string& s) {
         } else {
             while (e < end && s[e] != ' ' && s[e] != '\t') e++;
         }
+        if (!name_ends_in_secret_word(low, a, b) && is_count(s, v, e)) {   // (Item_Token_Gold=0: an item's count, no token)
+            i = e;
+            continue;
+        }
         out.append(s, copied, v - copied);
         out += "(removed)";
         copied = e;
@@ -551,6 +624,9 @@ std::string remove_set_secrets(const std::string& s) {
     out.append(s, copied, std::string::npos);
     return out;
 }
+
+// Everything a line sets or carries that is a credential: a bearer credential, and the value of a name that says password, secret or token.
+std::string remove_set_secrets(const std::string& s) { return remove_named_secrets(remove_bearer(s)); }
 
 // An invite code or a room's secret, by its shape. The secret alone is three groups of six symbols, XXXXXX-XXXXXX-XXXXXX in the
 // words that say how it looks (all X: not a secret).

@@ -9,8 +9,11 @@ Masks to lines and writes reports from a made-up game folder in a made-up home f
   an address stays; the same address (in any case or form) is the same word and the words are numbered by first appearance per kind;
 - hardware addresses in the three forms, and only when whole;
 - a password, secret or token a line sets (as an option, on a command line, in an environment on one line) is "(removed)", one that sets
-  nothing stays; an invite code and a room's secret are removed by their shape, an e-mail address and the words that say what a secret looks
-  like are not touched; the lines the co-op log really has are untouched;
+  nothing stays; a name that only has the word inside it (Item_Token_Gold, max_tokens: letters follow the word) keeps a plain count of up
+  to three digits (the cheats inventory probe's `Item_Token_Gerudo=0 Item_Token_Gold=0`) and nothing else, and a name that ends in the word
+  (token, access_token, coop_secret) never keeps its value; a bearer credential after "Bearer " is removed; an invite code and a room's
+  secret are removed by their shape, an e-mail address and the words that say what a secret looks like are not touched; the lines the
+  co-op log really has are untouched;
 - the user's name (five letters or more) and the PC's (four or more) as whole words, neither when it is a common word, the longer name first;
 - against an independent implementation (the original regular expressions, in Python's re and ipaddress): 20,000 lines made of addresses
   in every notation, versions, times, hardware addresses, words and marks give the same text;
@@ -308,6 +311,39 @@ SECRETS = [
     ("coop: room H7K… created (member 1)", "coop: room H7K… created (member 1)"),
     ("map: Hyrule_Field-Day BCDFGH-234567", "map: Hyrule_Field-Day BCDFGH-234567"),
 ]
+COUNTS = [   # (a count in a name that has "token" in it is no token: what the cheats inventory probe logs, host/hos_main.c, stays)
+    ("[hos host] cheats: inventory probe: Item_Token_Gerudo=0 Item_Token_Gold=0 Item_DekuSeed=30",
+     "[hos host] cheats: inventory probe: Item_Token_Gerudo=0 Item_Token_Gold=0 Item_DekuSeed=30"),
+    ("cheats: inventory probe: Item_Token_Gold=-1 Item_Token_Gold=100 Item_Token_Gold = 7", "cheats: inventory probe: Item_Token_Gold=-1 Item_Token_Gold=100 Item_Token_Gold = 7"),
+    ("Item_Token_Gold=5", "Item_Token_Gold=5"),   # (the first word of an options file's line takes the rest of the line: a count is all of it)
+    ("Gold Skulltula Tokens=12 max_tokens=512 --max-tokens 256", "Gold Skulltula Tokens=12 max_tokens=512 --max-tokens 256"),
+    ("cheats: inventory probe: Item_Token_Gold=0 password=hunter2 Item_Token_Gerudo=1", "cheats: inventory probe: Item_Token_Gold=0 password=(removed) Item_Token_Gerudo=1"),
+    ("cheats: inventory probe: Item_Token_Gold=0 Item_Token_Gerudo=0 join H7K3WM-BCDFGH-234567-4477@relay.example.org:24680",
+     "cheats: inventory probe: Item_Token_Gold=0 Item_Token_Gerudo=0 join (invite code removed)"),
+]
+CREDENTIALS = [   # (what is a credential all the same: the value goes, whatever it looks like)
+    ("token=abc123", "token=(removed)"),
+    ("[hos net] token = abc123 retry", "[hos net] token = (removed)"),   # (a line that starts with it: the rest of the line)
+    ("[hos net] retry with token=abc123 now", "[hos net] retry with token=(removed) now"),
+    ("[hos coop] coop_secret=H7K3WM-BCDFGH-234567 relay up", "[hos coop] coop_secret=(removed)"),   # (a line that starts with it: the rest of the line)
+    ("[hos coop] coop: room set, coop_secret=H7K3WM-BCDFGH-234567 relay up", "[hos coop] coop: room set, coop_secret=(removed) relay up"),
+    ("x access_token=abc123 refresh_token=def456 authToken=ghi789 y", "x access_token=(removed) refresh_token=(removed) authToken=(removed) y"),
+    ("x token=0 Token=7 secret=1 password=0 y", "x token=(removed) Token=(removed) secret=(removed) password=(removed) y"),   # (a name that is one: no count is kept)
+    ("x token2=abc secret_1=5 server_password=12 y", "x token2=(removed) secret_1=(removed) server_password=(removed) y"),
+    ("x --password 123 --token 5 y", "x --password (removed) --token (removed) y"),
+    ("x Item_Token_Gold=abc123 Item_Token_Gerudo=1234 Item_Token_Gold=0x10 Item_Token_Gold=-1234 Item_Token_Gold=\"7\" y",
+     "x Item_Token_Gold=(removed) Item_Token_Gerudo=(removed) Item_Token_Gold=(removed) Item_Token_Gold=(removed) Item_Token_Gold=(removed) y"),
+    ("x secret_key=abc123 token_value=xyz password_hash=ab12 tokenizer=bpe max_tokens=lots y",
+     "x secret_key=(removed) token_value=(removed) password_hash=(removed) tokenizer=(removed) max_tokens=(removed) y"),
+    ("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.e30.Zm9vYmFy", "Authorization: Bearer (removed)"),
+    ("[hos net] GET /api HTTP/1.1 authorization: bearer eyJhbGciOiJIUzI1NiJ9.e30.Zm9vYmFy Host: x", "[hos net] GET /api HTTP/1.1 authorization: bearer (removed) Host: x"),
+    ("curl -H \"Authorization: Bearer abc123def456\" https://x", "curl -H \"Authorization: Bearer (removed)\" https://x"),
+    ("Authorization: Bearer abcdefghijklmnopqrstuvwxyz", "Authorization: Bearer (removed)"),
+    ("the bearer of bad tidings, a Bearer token, Bearer, bearer-of and Bearer 12", "the bearer of bad tidings, a Bearer token, Bearer, bearer-of and Bearer 12"),   # (not credentials)
+    ("xbearer eyJhbGciOiJIUzI1NiJ9.e30 and pallbearer abc123def456", "xbearer eyJhbGciOiJIUzI1NiJ9.e30 and pallbearer abc123def456"),   # (Bearer is a whole word)
+    ("H7K3WM-BCDFGH-234567-4477@relay.example.org:24680", "(invite code removed)"),
+    ("HOS_COOP_ROOM=h7k3wm-bcdfgh-234567 Item_Token_Gold=0", "HOS_COOP_ROOM=(secret removed) Item_Token_Gold=0"),
+]
 REAL_LINES = [   # (lines the co-op code and docs/coop.md's tables have: nothing to mask, unchanged)
     "coop: on, as Link; the relay from HOS_COOP_SERVER",
     "coop: connecting to the relay", "coop: the relay answered in 41 ms", "coop: room H7K… created (member 1)",
@@ -321,6 +357,7 @@ REAL_LINES = [   # (lines the co-op code and docs/coop.md's tables have: nothing
     "[hos MainThread] vk: pipeline cache /run/media/<user>/SD/Longshot/mkw_vk_pipelines.bin (1 KB)",
     "[hos host] vk: device NVIDIA GeForce RTX 4090, driver 580.95.05, Vulkan 1.4.312", "[hos host] 12:34:56.789 fs: mounted content -> ~/Games/Longshot/romfs",
     "[hos host] CRASH: exception 0xc0000005 (read 0x0, guest 0x0) at longshot+0x1234",
+    "[hos host] cheats: inventory probe: Item_Token_Gerudo=0 Item_Token_Gold=0 Item_DekuSeed=30 Item_Bottle=-1",
 ]
 HOSTING = [   # (lines that name addresses: the real forms, then what they become)
     ("coop: hosting: players on this network can try 192.168.1.5:24680", "coop: hosting: players on this network can try <lan-1>:24680"),
@@ -353,6 +390,11 @@ def tables(exe):
     got = run_lines(exe, "masks", "", "", [r[0] for r in SECRETS])
     for (line, want), answer in zip(SECRETS, got):
         check(answer == escape(want), "secrets: %r became %r, not %r" % (line, answer, want))
+    wrong = []   # (all of these at once: one run tells which of the rules is off)
+    for what, table in (("counts", COUNTS), ("credentials", CREDENTIALS)):
+        got = run_lines(exe, "masks", "", "", [r[0] for r in table])
+        wrong += ["%s: %r became %r, not %r" % (what, line, answer, escape(want)) for (line, want), answer in zip(table, got) if answer != escape(want)]
+    check(not wrong, "%d lines of the counts and credentials tables are off:\n  %s" % (len(wrong), "\n  ".join(wrong)))
     got = run_lines(exe, "masks", "alice1", "mooki-desktop", REAL_LINES)
     for line, answer in zip(REAL_LINES, got):
         check(answer == escape(line), "a line of the co-op log was changed: %r -> %r" % (line, answer))
@@ -362,8 +404,8 @@ def tables(exe):
     for user, pc, line, want in NAMES:
         (answer,) = run_lines(exe, "masks", user, pc, [line])
         check(answer == escape(want), "names (%r, %r): %r became %r, not %r" % (user, pc, line, answer, want))
-    print("tables: %d address lines, %d secret lines, %d lines of the co-op log, %d hosting lines, %d name lines: as expected" %
-          (len(KINDS), len(SECRETS), len(REAL_LINES), len(HOSTING), len(NAMES)))
+    print("tables: %d address lines, %d secret lines, %d counts, %d credentials, %d lines of the co-op log, %d hosting lines, %d name lines: as expected" %
+          (len(KINDS), len(SECRETS), len(COUNTS), len(CREDENTIALS), len(REAL_LINES), len(HOSTING), len(NAMES)))
 
 
 def random_line(rng):
@@ -437,13 +479,18 @@ def fuzz(exe):
     rng = random.Random(7)
     pieces = ["alicer", "bobsbox", "password", "secret", "token", "=", ":", "-", "--", " ", "\t", "\\", "@", "[", "]", "(", ")", ".", "::", "%", "H7K3WM", "BCDFGH",
               "234567", "4477", "relay.example.org", ":24680", "192.168.1.5", "fe80::1", "aa:bb:cc:dd:ee:ff", "x", "<user>", "<lan-1>", "(removed)", "é", "\x80",
-              "\0", "1", "99", "255", "v", "XXXXXX-XXXXXX-XXXXXX"]
+              "\0", "1", "99", "255", "v", "XXXXXX-XXXXXX-XXXXXX", "Item_Token_Gold", "Bearer ", "bearer\t", "eyJhbGciOiJIUzI1NiJ9.e30", "token_", "-1", "123", "1234"]
     lines = ["".join(rng.choice(pieces) for _ in range(rng.randint(0, 60))) for _ in range(100000)]
     lines += ["".join(rng.choice(pieces) for _ in range(rng.randint(2000, 6000))) for _ in range(40)]
     lines.append("@" * 100000)
     lines.append("1." * 50000)
     lines.append(":" * 100000)
     lines.append("password " * 20000)
+    lines.append("Item_Token_Gold=1 " * 20000)
+    lines.append("Bearer " * 20000)
+    lines.append("Bearer " + "a1" * 150000)
+    lines.append("token" * 60000 + "=1")
+    lines.append("a_Token_" * 40000 + "=12")
     lines.append("A" * 300000 + "@x")
     out = subprocess.run([str(exe), "masks"], input="U\talicer\tbobsbox\n" + "".join("M\t%s\n" % escape(l) for l in lines),
                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
@@ -497,7 +544,9 @@ def report(exe, tmp):
         "[hos host] net: adapter aa:bb:cc:dd:ee:ff on mooki-desktop for alice1 at 192.168.1.5\n"
         "[hos coop] coop: join H7K3WM-BCDFGH-234567-4477@relay.example.org:24680 password = hunter2\n"
         "[hos Main] map: KokiriForest_Child (child)\n"
-        "[hos host] FATAL: connect to 203.0.113.9:24680 failed for alice1\n", encoding="utf-8")
+        "[hos host] FATAL: connect to 203.0.113.9:24680 failed for alice1\n"
+        "[hos host] cheats: inventory probe: Item_Token_Gerudo=0 Item_Token_Gold=0 Item_DekuSeed=30\n"
+        "[hos coop] coop: api Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.e30.Zm9vYmFy token=tk4f9z\n", encoding="utf-8")
     last_log.write_text(
         "[hos host] longshot v2.0.14\n"
         "[hos coop] coop: the relay is 198.51.100.7:24680\n"
@@ -510,7 +559,7 @@ def report(exe, tmp):
     files = {p.name: p.read_text(encoding="utf-8", errors="replace") for p in folder.iterdir()}
     check({"report.txt", "longshot_log.txt", "longshot_log.1.txt"} <= set(files), "the folder holds %s" % sorted(files))
     private = [r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", r"fe80", r"(?i)\b[0-9a-f]{2}([:-])[0-9a-f]{2}(\1[0-9a-f]{2}){4}\b", "(?i)mooki-desktop", r"(?i)\balice1\b",
-               r"hunter2", r"H7K3WM", r"BCDFGH", r"relay\.example", r"198\.51", r"203\.0"]
+               r"hunter2", r"H7K3WM", r"BCDFGH", r"relay\.example", r"198\.51", r"203\.0", r"eyJhbGci", r"tk4f9z"]
     for name, text in files.items():
         for pattern in private:
             hit = next((l for l in text.splitlines() if re.search(pattern, l)), None)
@@ -521,6 +570,8 @@ def report(exe, tmp):
     check("players on the internet can try <public-1>:45678" in now[5] and "the relay is <public-1>:24680" in now[6], "the public word: %s" % now[5:7])
     check("adapter <mac> on <pc> for <user> at <lan-1>" in now[7], "the adapter line: " + now[7])
     check("join (invite code removed) password = (removed)" in now[8], "the join line: " + now[8])
+    check("cheats: inventory probe: Item_Token_Gerudo=0 Item_Token_Gold=0 Item_DekuSeed=30" in now[11], "the item counts were taken out: " + now[11])
+    check("coop: api Authorization: Bearer (removed) token=(removed)" in now[12], "the bearer and the token are not removed: " + now[12])
     check("the relay is <public-2>:24680" in last[1], "a second public address is the second word: " + last[1])
     check("try <lan-1>:24680 and <lan-3>:24680" in last[2], "the same lan address, and another: " + last[2])
     check("peer <public-1>:45678 mac <mac> host <pc>" in last[3], "the other log's peer is the same public word: " + last[3])

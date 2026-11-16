@@ -2,7 +2,7 @@
 
 Play alongside friends, each running Longshot on their own PC with their own copy of the game and their own save. Co-op connects your games through a **room**: a private session for up to eight players, reached through a relay.
 
-> **Experimental playtest.** Multiplayer is off by default and is being prepared for a future release, targeting 3.1.0. It is not yet a feature to expect in your regular download. These guides describe the current playtest; controls and availability can change. Start with the [playtest instructions](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/355) to find the agreed build.
+> **Experimental playtest.** Multiplayer is off by default and is being prepared for a future release, targeting 3.1.0. It is not yet a feature to expect in your regular download. These guides describe the current playtest; controls and availability can change. Start with the [playtest instructions](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68) to find the agreed build.
 
 ## Your first session
 
@@ -38,4 +38,4 @@ Optional direct connections can carry messages between accepted friends, with th
 
 Invite codes, automatic UPnP port opening, shared time of day and shared enemies are follow-up work, not features this guide promises. An official relay has not been confirmed. The Co-op tab's layout and build-mismatch messages are also changing.
 
-For the latest availability and test results, see the [co-op plan](https://git.magicbean.dev/MagicBeanDev/Longshot/issues/463) and [current playtest](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/355). The planned multiplayer release is being assembled in [the multiplayer PR](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68); a target version is not a release date.
+For the latest availability and test results, see the [co-op plan](https://git.magicbean.dev/MagicBeanDev/Longshot/issues/463) and [multiplayer PR and playtest instructions](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68). A target version is not a release date.

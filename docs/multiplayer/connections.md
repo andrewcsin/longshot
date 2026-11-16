@@ -15,7 +15,7 @@ Direct connections do not create a relay-free room. Keep a reachable relay avail
 
 ## Host from your game
 
-With the game closed, set `coop_host=1` in `longshot_options.ini` in the game folder. Start the agreed test build, leave **Relay** empty for the default UDP port **24680**, then choose **Make a room**. This setting hosts a relay when you make a room; it is not needed to join someone else's room.
+With the game closed, find `longshot_options.ini` using [Where the files go](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/README.md#where-the-files-go), then set `coop_host=1`. Its location depends on your operating system and how you start the game. Start the agreed test build, leave **Relay** empty for the default UDP port **24680**, then choose **Make a room**. This setting hosts a relay when you make a room; it is not needed to join someone else's room.
 
 For a friend on your home network, use the address reported in the game's hosting log message. Share that address and the room secret privately. Your friend must not use `127.0.0.1`: that address points back to their own PC.
 
@@ -33,7 +33,7 @@ python -I scripts/coop_relay.py --port 24680
 
 Each player enters that machine's address and port in **Relay**. The same firewall and network reachability requirements apply. No game copy or save is needed on the relay machine.
 
-This script belongs to the co-op branch; do not assume it is in a normal release checkout. For operator options and limits, use the [relay reference](https://git.magicbean.dev/mooki/Longshot/src/branch/coop-playtest-r9/docs/coop.md#running-a-relay). This guide does not supply a public server address or ask you to open a public relay.
+Use a source checkout that includes multiplayer support and matches your agreed test build. For operator options and limits, use the [relay reference](https://git.magicbean.dev/mooki/Longshot/src/commit/2574634645ea0d7380171dd53c7ca6e410a9f7d8/docs/coop.md#running-a-relay). This guide does not supply a public server address or ask you to open a public relay.
 
 ## Optional direct connections
 
@@ -64,4 +64,4 @@ Record both players' exact Longshot builds, operating systems, whether you used 
 
 Keep `logs/longshot_log.txt` and the rotated logs from both sides: Copy and Return restart the game, so the relevant messages may be in an earlier log. Review logs before posting and remove private addresses or other personal details. Never attach room secrets, saves, `coop-keys`, game files or a whole user folder.
 
-Use [Report a problem](../reporting-and-contributing.md) for an individual bug, or post an agreed playtest result on [the playtest PR](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/355). Do not include a screenshot with the room secret revealed.
+Use [Report a problem](../reporting-and-contributing.md) for an individual bug, or post an agreed playtest result on [the playtest PR](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68). Do not include a screenshot with the room secret revealed.

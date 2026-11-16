@@ -1,6 +1,6 @@
 # Protect your save
 
-> **Experimental playtest.** Use this guide with the agreed [co-op test build](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/355). Begin on a temporary copy, especially for your first session.
+> **Experimental playtest.** Use this guide with the agreed [co-op test build](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68). Begin on a temporary copy, especially for your first session.
 
 A **temporary save** is a local copy that Longshot starts separately from your normal saves. Playing in it does not replace or rename your normal save folder, and returning does not copy your progress back.
 
@@ -33,7 +33,7 @@ This is a separate decision from a first see-and-talk session. Review the room r
 
 Before applying room progress to a normal save, Longshot makes a backup under `coop-backup`, beside your `save` folder. Sharing waits for that backup; if the backup fails, room progress is not applied. **A backup is a recovery copy, not the isolation of a temporary session.**
 
-Do not manually overwrite a save while the game is running. For recovery from a normal-save session, follow the playtest's [backup recovery instructions](https://git.magicbean.dev/mooki/Longshot/src/branch/coop-playtest-r9/docs/coop.md#going-back-to-your-save-from-before-a-session). For ordinary save locations and backups, see [Updates & saves](../updates-and-saves.md).
+Do not manually overwrite a save while the game is running. For recovery from a normal-save session, follow the playtest's [backup recovery instructions](https://git.magicbean.dev/mooki/Longshot/src/commit/2574634645ea0d7380171dd53c7ca6e410a9f7d8/docs/coop.md#going-back-to-your-save-from-before-a-session). For ordinary save locations and backups, see [Updates & saves](../updates-and-saves.md).
 
 ## Keep private files private
 

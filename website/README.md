@@ -186,4 +186,6 @@ sharing and temporary-copy restrictions must remain distinct.
 `docs/multiplayer/README.md` is the unpublished source/review ledger. It records
 pinned references and the features waiting for author confirmation or follow-up
 implementation. No co-op runtime or download is added by publishing these pages.
-Keep the preview language until the agreed release and UI are verified.
+Keep this documentation WIP until multiplayer PR #68 is merged: merging the website PR
+publishes the section and header link automatically. Follow the ledger's publication
+checks and keep the preview language until the agreed release and UI are verified.

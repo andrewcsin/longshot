@@ -1,6 +1,6 @@
 # Make or join a room
 
-> **Experimental playtest.** Both players need the same agreed [test build](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/355). Menu positions and some wording are still changing; use the named actions below rather than a row number.
+> **Experimental playtest.** Both players need the same agreed [test build](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68). Menu positions and some wording are still changing; use the named actions below rather than a row number.
 
 Before connecting, [start and verify a temporary save copy](saves.md). Agree on [which relay to use](connections.md) and a private way to share the room secret. The relay address and room secret serve different purposes: the address reaches the server; the secret identifies and unlocks your room.
 

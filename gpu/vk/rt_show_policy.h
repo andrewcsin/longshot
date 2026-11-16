@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 
 namespace mkwvk::rt_show {
 
@@ -30,5 +31,22 @@ constexpr float kLampScale = 3.14159265f;
 
 /// A lamp's term at a pixel for the picture, from rt_light_radiance's value and the visibility of the ray (1 clear, 0 blocked)
 inline float lamp_term(float radiance, float visibility) { return radiance * visibility * kLampScale; }
+
+/// Which lamps the Lamps picture shows (RX_VK_RT_SHOW_LAMPS, read once): the game's and the lantern lights (rt_emitters_policy.h) together (the default),
+/// the game's alone, or the lantern lights alone
+enum LampFilter : int { kShowAll = 0, kShowGame = 1, kShowEmitters = 2 };
+inline LampFilter lamp_filter_from(const char* text) {
+    if (text && std::strcmp(text, "game") == 0) return kShowGame;
+    if (text && std::strcmp(text, "emitters") == 0) return kShowEmitters;
+    return kShowAll;   // ("all", unset, or anything else)
+}
+/// Whether the filter leaves a lamp out; `emitter`: it is a lantern light (RtLight.origin)
+inline bool lamp_skipped(LampFilter filter, bool emitter) { return (filter == kShowGame && emitter) || (filter == kShowEmitters && !emitter); }
+/// The shader's flags word (rt_show_lamps.comp's pc.flags): bit 0 the fairy is shown, bits 1 and 2 the filter
+inline uint32_t lamp_flags(int fairy, LampFilter filter) { return (fairy == 1 ? 1u : 0u) | static_cast<uint32_t>(filter) << 1; }
+/// A lantern light's ray stops this far (metres) short of the light beyond its radius: the light is inside its housing, which the radius of its glow may
+/// not cover. The lamp shadows' own stop (0.15 m) is the least, for the game's lamps it is all. Chosen here, not the game's
+constexpr float kEmitterShadowMargin = 0.1f;
+inline float emitter_stop(float stop_x, float radius) { return std::max(stop_x, radius + kEmitterShadowMargin); }
 
 }  // namespace mkwvk::rt_show

@@ -175,6 +175,9 @@ inline bool decode_block(const uint8_t* bytes, uint64_t size, std::vector<Lamp>&
     }, out);
 }
 
+/// GpuLight::origin: the game's own lamp, or a lantern light (a sphere record of ours: vk_rt_emitters.cpp)
+constexpr uint32_t kOriginGame = 0, kOriginEmitter = 1;
+
 /// One lamp as the shaders have it (shaders/rt_lights.glsl RtLight, std430: 80 bytes, five groups of 16)
 struct GpuLight {
     float position[3], inv_range;
@@ -182,7 +185,8 @@ struct GpuLight {
     uint32_t type;
     float direction[3], exponent;
     float quad[3], near_fade;
-    float cone[2], inv_radius, pad;
+    float cone[2], inv_radius;
+    uint32_t origin;   // (kOriginGame: a record of the game's list; kOriginEmitter: a lantern light of ours, rt_emitters_policy.h)
 };
 static_assert(sizeof(GpuLight) == 80, "RtLight in rt_lights.glsl is 80 bytes");
 /// The buffer's header (shaders/rt_lights.glsl: uvec4 {count, 0, 0, 0}), then the records
@@ -264,6 +268,15 @@ inline float diffuse_scale(const GpuLight& g, const float p[3], const float n[3]
     const float a = incident(g, p, to_light);
     const float n_dot_l = std::max(n[0] * to_light[0] + n[1] * to_light[1] + n[2] * to_light[2], 0.0f);
     return a * n_dot_l * 0.31830988618f;
+}
+
+/// The buffer's bytes for records already made (the game's lamps and ours): the header and kGpuMost of them at most. Returns the records in it
+inline uint32_t gpu_bytes_of(const std::vector<GpuLight>& lights, std::vector<uint8_t>& out) {
+    const uint32_t n = (uint32_t)(lights.size() < kGpuMost ? lights.size() : kGpuMost);
+    out.assign(kGpuHeadBytes + (size_t)n * sizeof(GpuLight), 0);
+    std::memcpy(out.data(), &n, sizeof n);
+    if (n) std::memcpy(out.data() + kGpuHeadBytes, lights.data(), (size_t)n * sizeof(GpuLight));
+    return n;
 }
 
 /// The buffer's bytes for a list: its header and records, kGpuMost lamps at most (the first ones). Returns the lamps in it

@@ -309,10 +309,10 @@ int main() {
     // the record's layout, for tests/test_rt_lights.py to compare with the shader's
     std::printf("size RtLight %zu\n", sizeof(rl::GpuLight));
     std::printf("offset position %zu\noffset inv_range %zu\noffset colour %zu\noffset type %zu\noffset direction %zu\noffset exponent %zu\n"
-                "offset quad %zu\noffset near_fade %zu\noffset cone %zu\noffset inv_radius %zu\noffset pad %zu\n",
+                "offset quad %zu\noffset near_fade %zu\noffset cone %zu\noffset inv_radius %zu\noffset origin %zu\n",
                 offsetof(rl::GpuLight, position), offsetof(rl::GpuLight, inv_range), offsetof(rl::GpuLight, colour), offsetof(rl::GpuLight, type),
                 offsetof(rl::GpuLight, direction), offsetof(rl::GpuLight, exponent), offsetof(rl::GpuLight, quad), offsetof(rl::GpuLight, near_fade),
-                offsetof(rl::GpuLight, cone), offsetof(rl::GpuLight, inv_radius), offsetof(rl::GpuLight, pad));
+                offsetof(rl::GpuLight, cone), offsetof(rl::GpuLight, inv_radius), offsetof(rl::GpuLight, origin));
     std::printf("head %u max %u\n", rl::kGpuHeadBytes, rl::kGpuMost);
     std::printf("ok\n");
     return 0;

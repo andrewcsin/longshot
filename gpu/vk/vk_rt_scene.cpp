@@ -87,6 +87,7 @@
 #include "vk_gprof.h"
 #include "rt_budget.h"
 #include "vk_rt_emit.h"
+#include "vk_rt_emitters.h"   // (the lantern lights: material_note's hook)
 #include "vk_rt_hit.h"
 #include "vk_rt_census.h"
 #include "vk_rt_hitrec.h"
@@ -1410,6 +1411,7 @@ void tinted_material(State& S, const NvnState& s, const Stage& fs, const Program
 void material_note(State& S, const NvnState& s, const Program& p, const Geo& g, bool ground = false) {
     const uint64_t gh = GeoHash{}(g), frame = texture_frame_no();
     if (hrec::wanted()) hrec::lit_draw(gh, s, p);
+    if (emitters::wanted()) emitters::lit_draw(s, p);   // (a light for a lantern's glow: vk_rt_emitters.cpp)
     Material& m = S.geo_material[gh];
     const Stage* fs = nullptr;
     for (const Stage& st : p.stages)

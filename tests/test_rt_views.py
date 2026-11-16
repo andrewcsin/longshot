@@ -200,7 +200,7 @@ def main():
 
     # (the shaders' rules are the policy's, which the C++ test above runs)
     need("const float kScale = 3.14159265;" in lamp_shader and "constexpr float kLampScale = 3.14159265f;" in policy, "the lamps' scale: pi, in the shader and the policy")
-    need("bool lamp_shown(uint type) { return type <= RT_LIGHT_SPHERE || (type == 100u && pc.fairy == 1); }" in lamp_shader and
+    need("bool lamp_shown(uint type) { return type <= RT_LIGHT_SPHERE || (type == 100u && (pc.flags & 1) == 1); }" in lamp_shader and
          "return type <= kTypeSphere || (type == kTypeFairy && fairy == 1);" in policy and "kTypeSphere = 2, kTypeFairy = 100" in policy,
          "the lamps shown: the policy's rule is the shader's (points, spots, spheres, the fairy when she is shadowed too)")
     need("term = pc.mode == 0 ? m.r : m.g * m.b * m.a;" in term and "return std::min(std::max(mask_g * mask_b * mask_a, 0.0f), 1.0f);" in policy,
@@ -219,7 +219,8 @@ def main():
     lamp_frag = (shaders / "rt_lamp_visibility.frag").read_text(encoding="utf-8")
     for line in ("const float start = min(lf.bias.x + lf.bias.y * from_camera + lf.bias.z * len, lf.bias.w);",
                  "const float end = min(len - lf.stop.x - lf.stop.y * len, lf.stop.z);", "if (!(end > start)) return;"):
-        mine = line.replace("lf.", "pc.").replace("from_camera", "distance(from, pc.eye.xyz)")
+        # (the stop's metres are an argument: a lantern light's is its radius and margin, a game lamp's pc.stop.x as it was: tests/test_rt_emitters.py)
+        mine = line.replace("lf.stop.x", "stop_x").replace("lf.", "pc.").replace("from_camera", "distance(from, pc.eye.xyz)")
         need(line in lamp_frag and (mine in lamp_shader or line.replace("return;", "return 1.0;") in lamp_shader or mine.replace("return;", "return 1.0;") in lamp_shader),
              "the lamps picture's ray is the lamp shadows': " + line)
     need("const LampRules rules = lamp_rules();" in show and "LampRules lamp_rules() {" in function(lamps_cpp, "LampRules lamp_rules() {") and

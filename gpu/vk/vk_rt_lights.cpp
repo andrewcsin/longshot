@@ -7,6 +7,7 @@
 // with a list, one `vk: rt: lights:` line with the count and the first lamps. Off, the draw hook is one load (lights_on).
 #include "vk_rt.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include "rt_lights_policy.h"
+#include "vk_rt_emitters.h"
 #include "vk_shader.h"
 #include "vk_texture.h"
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
@@ -41,7 +43,8 @@ struct State {
     VmaAllocation memory = nullptr;
     uint64_t uploaded = ~0ull;           // (the version in the buffer)
     uint32_t uploaded_count = 0;
-    std::vector<uint8_t> bytes;
+    std::vector<uint8_t> bytes, sent;    // (the bytes made this call, and the ones in the buffer)
+    std::vector<rt_lights::GpuLight> records, picked;
 };
 State& st() {
     static State s;
@@ -124,15 +127,29 @@ Lights lights(VkCommandBuffer cmd) {
         }
         S.uploaded = ~0ull;
     }
-    if (S.uploaded != S.version) {
-        const uint32_t n = rt_lights::gpu_bytes(S.lamps, S.bytes);
-        if (S.lamps.size() > n && !S.told_cut) {
+    // (the game's lamps, and the lantern lights that matter most to the camera in the slots the lamps leave: vk_rt_emitters.h. The buffer is sent when its
+    // bytes changed: the lanterns flicker, and the nearest ones change as the camera moves)
+    uint32_t game_n = static_cast<uint32_t>(std::min<size_t>(S.lamps.size(), rt_lights::kGpuMost));
+    std::vector<rt_lights::GpuLight>& records = S.records;
+    records.clear();
+    if (emitters::wanted()) {
+        const rt_emitters::Plan plan = rt_emitters::plan(game_n, emitters::held());
+        game_n = plan.game;
+        const View& v = view();
+        const float eye[3] = {v.valid ? v.eye[0] : 0.0f, v.valid ? v.eye[1] : 0.0f, v.valid ? v.eye[2] : 0.0f};
+        emitters::pick(eye, plan.emitters, S.picked);
+    }
+    for (uint32_t i = 0; i < game_n; i++) records.push_back(rt_lights::gpu_light(S.lamps[i]));
+    records.insert(records.end(), S.picked.begin(), S.picked.end());
+    const uint32_t n = rt_lights::gpu_bytes_of(records, S.bytes);
+    if (S.uploaded == ~0ull || S.bytes != S.sent) {
+        if (S.lamps.size() > game_n && !S.told_cut) {
             S.told_cut = true;
-            logf("vk: rt: lights: %zu lamps in the list, the first %u go to the passes", S.lamps.size(), n);
+            logf("vk: rt: lights: %zu lamps in the list, the first %u go to the passes", S.lamps.size(), game_n);
         }
         vkCmdUpdateBuffer(cmd, S.buffer, 0, S.bytes.size(), S.bytes.data());   // (5136 bytes at most: one update's most is 65536)
         full_barrier(cmd, "barrier (rt lights)");
-        S.uploaded = S.version, S.uploaded_count = n;
+        S.sent = S.bytes, S.uploaded = S.version, S.uploaded_count = n;
     }
     out.buffer = S.buffer, out.count = S.uploaded_count, out.frame = S.frame;
     return out;

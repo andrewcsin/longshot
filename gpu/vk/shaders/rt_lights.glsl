@@ -17,6 +17,9 @@ const uint RT_LIGHT_SPOT = 1u;      // (a spot: the direction, cones, exponent a
 const uint RT_LIGHT_SPHERE = 2u;    // (inv_radius is its)
 const uint RT_LIGHT_VOLUME = 100u;  // (100 and up: the fairy (100) and volume lights; the model is not determined, see rt_light_attenuation)
 
+const uint RT_LIGHT_ORIGIN_GAME = 0u;
+const uint RT_LIGHT_ORIGIN_EMITTER = 1u;
+
 struct RtLight {
     vec3 position;
     float inv_range;   // (one over the range: the record's word 7; the window is clamp(1 - (d * inv_range)^4)^2)
@@ -28,7 +31,7 @@ struct RtLight {
     float near_fade;   // (a spot or a volume type: the near fade distance; 0: none)
     vec2 cone;         // (a spot: the inner and the outer cone's cosines)
     float inv_radius;  // (a sphere: one over its radius)
-    float pad;
+    uint origin;       // (RT_LIGHT_ORIGIN_GAME: a record of the game's list; RT_LIGHT_ORIGIN_EMITTER: a lantern light of ours, a sphere: rt_emitters_policy.h)
 };
 
 layout(std430, set = RT_LIGHTS_SET, binding = RT_LIGHTS_BINDING) readonly buffer RtLights {

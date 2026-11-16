@@ -280,7 +280,7 @@ void draw_lamps(VkCommandBuffer cmd, State& k, Texture* color, const DrawTargets
         float inv_vp[16], eye[4], bias[4], stop[4];
         int32_t size[2];
         uint32_t mask;
-        int32_t fairy;
+        int32_t flags;
     } pc{};
     static_assert(sizeof pc == 128, "rt_show_lamps.comp's push constants");
     std::memcpy(pc.inv_vp, v.inv_view_proj, sizeof pc.inv_vp), std::memcpy(pc.eye, v.eye, 12);
@@ -288,7 +288,8 @@ void draw_lamps(VkCommandBuffer cmd, State& k, Texture* color, const DrawTargets
     // (a list the game did not give this frame is the frame before's: the picture is black, as for a frame with no lamps)
     pc.stop[3] = list.frame == texture_frame_no() ? gain() : 0.0f;
     pc.size[0] = static_cast<int32_t>(at.width), pc.size[1] = static_cast<int32_t>(at.height);
-    pc.mask = rules.mask, pc.fairy = rules.fairy;
+    static const rt_show::LampFilter which = rt_show::lamp_filter_from(getenv("RX_VK_RT_SHOW_LAMPS"));   // (all, game or emitters)
+    pc.mask = rules.mask, pc.flags = static_cast<int32_t>(rt_show::lamp_flags(rules.fairy, which));
     full_barrier(cmd, "barrier (rt show: before the picture)");   // (the scene's colour and depth, drawn before)
     {
         GprofSpan timed(cmd, "rt show: lamps picture");

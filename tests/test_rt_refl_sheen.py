@@ -9,6 +9,8 @@ source:
 
   - the linker tells the lookup by the constant 30 (0x41f00000, a float) on all three of its components;
   - it samples the map's last level (16.0, 0x41800000) for its mean, and calls the lookup's rt_refl_sheen after;
+  - it hands over the view-space normal the map's coordinate is made from (each fma's first operand), and rt_refl_sheen
+    takes it (the facet's normal from the neighbours jumped from quad to quad as a rupee spun: noise);
   - rt_refl_sheen traces with roughness 0, puts the texel in over the same scale it takes the answer out by, and
     falls back to the texel when unusable;
   - the frame block's sheen words are in the shader and filled by vk_rt_refl.cpp (RX_VK_RT_REFL_SHEEN, ctl sheen=).
@@ -43,6 +45,8 @@ def problems(link, frag, refl):
         bad.append("the linker does not take the map's mean at its last level")
     if "o.op(OpFunctionCall, {id[lk.t_void], bound++, id[lk.sheen]});" not in lc:
         bad.append("the linker does not call rt_refl_sheen")
+    if "o.op(OpCompositeConstruct, {t_sample, normal, nx, ny, zero, one});" not in lc or "o.op(OpStore, {id[lk.in_normal], none});" not in lc:
+        bad.append("the linker does not hand over the map's view-space normal (or nothing where it is not found)")
     if 'name_is(a, count_, "rt_refl_sheen(", true)) sheen = a[1];' not in lc:
         bad.append("the lookup does not find rt_refl_sheen by name")
     m = re.search(r"void rt_refl_sheen\(\) \{.*?\n\}", fc, re.S)
@@ -56,11 +60,13 @@ def problems(link, frag, refl):
             bad.append("rt_refl_sheen's texel does not go in over the scale the answer comes out by")
         if ": texel;" not in body:
             bad.append("rt_refl_sheen does not fall back to the texel")
+        if "rt_refl_in_normal.w > 0.5 && (bits & 4) == 0" not in body or "vec2(2.0, -2.0) * rt_refl_in_normal.xy" not in body:
+            bad.append("rt_refl_sheen does not take the map's own normal")
         if "rt_refl_main();" not in body:
             bad.append("rt_refl_sheen does not trace")
     if "vec4 sheen;" not in fc or "float sheen[4];" not in rc:
         bad.append("the frame block has no sheen words")
-    if "fb.sheen[0] = t.sheen, fb.sheen[1] = t.sheen_tint, fb.sheen[2] = t.sheen_share;" not in rc:
+    if "fb.sheen[0] = t.sheen, fb.sheen[1] = t.sheen_tint, fb.sheen[2] = t.sheen_share" not in rc:
         bad.append("vk_rt_refl.cpp does not fill the sheen words")
     if 'env_float("RX_VK_RT_REFL_SHEEN", 1.0f' not in rc or 'value("sheen")' not in rc:
         bad.append("no RX_VK_RT_REFL_SHEEN or ctl sheen=")
@@ -74,9 +80,11 @@ def main():
         ("any constant", "a[3] == 0x41f00000 && !ints.count(a[1])) thirties.insert(a[2]);", "true) thirties.insert(a[2]);", "link"),
         ("one component enough", "if (bits == 7) gems", "if (bits) gems", "link"),
         ("no call", "o.op(OpFunctionCall, {id[lk.t_void], bound++, id[lk.sheen]});", ";", "link"),
+        ("no normal handed over", "o.op(OpCompositeConstruct, {t_sample, normal, nx, ny, zero, one});", ";", "link"),
+        ("the facet's normal always", "rt_refl_in_normal.w > 0.5 && (bits & 4) == 0", "false", "frag"),
         ("rough ray", "rt_refl_in_rough = 0.0;", "rt_refl_in_rough = 0.5;", "frag"),
         ("texel not scaled", "texel.rgb / (unit * s * hue)", "texel.rgb", "frag"),
-        ("block not filled", "fb.sheen[0] = t.sheen, fb.sheen[1] = t.sheen_tint, fb.sheen[2] = t.sheen_share;", ";", "refl"),
+        ("block not filled", "fb.sheen[0] = t.sheen, fb.sheen[1] = t.sheen_tint, fb.sheen[2] = t.sheen_share", "fb.sheen[0] = 0", "refl"),
     ]:
         assert old in files[which], name
         broken = dict(files)

@@ -24,6 +24,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -103,6 +104,50 @@ class LiftKey(unittest.TestCase):
             self.assertNotEqual(keys(changed)[1], patched[1])
             self.assertNotEqual(patched[0], plain[0])
             self.assertNotEqual(patched[1], plain[1])
+
+    def test_switch_plan_in_the_key(self):
+        # (nx2/exefs_switch.py: the lifted C follows the plan, which mods are switches and whether a mod that is off is in it;
+        # LONGSHOT_PATCH_SWITCH decides that plan before the lift and is in the key only through it, OOT_EXEFS_PATCHES_SHA1)
+        import exefs_switch
+        with tempfile.TemporaryDirectory(prefix="exefs-key-") as tmp:
+            exefs, work = os.path.join(tmp, "exefs"), os.path.join(tmp, "work")
+            for d in (exefs, work):
+                os.makedirs(d)
+            open(os.path.join(exefs, "main"), "wb").write(b"made up")
+            base = {"OOT_WORK": work, "OOT_EXEFS": exefs}
+            path = os.path.join(work, "exefs_patches.json")
+
+            def key(files, switch=None):
+                files = copy.deepcopy(files)
+                with unittest.mock.patch.dict(os.environ, {} if switch is None else {exefs_switch.ENV: switch}):
+                    if switch is None:
+                        os.environ.pop(exefs_switch.ENV, None)
+                    exefs_switch.plan(None, files, [], log=lambda *_: None)
+                    env = dict(base, **ep.lift_env(files, path))
+                return make_game.lift_key(exefs, work, env)
+            off = f("Off", {0x2f20: 6}, on=False)
+            unset = key([A, B])
+            self.assertNotEqual(key([A, B], "0"), unset)                      # (no switch: the C as before)
+            self.assertEqual(key([A, B], "0"), key([A, B], "off"))
+            renamed = copy.deepcopy([A, B])
+            renamed[0]["mod"], renamed[1]["file"] = "Characters (renamed)", "q.pchtxt"
+            self.assertEqual(key(renamed), unset)
+            changed = copy.deepcopy([A, B])
+            changed[0]["writes"][0][1] = 0x55
+            self.assertNotEqual(key(changed), unset)
+            self.assertNotEqual(key([A, B, off]), unset)                     # (a mod that is off joins the plan)
+            self.assertNotEqual(key([A, B, off], "on"), key([A, B, off]))    # (=on: it stays out of it)
+            self.assertEqual(key([A, B, off], "on"), unset)
+            self.assertEqual(key([A, B, off], "0"), key([A, B], "0"))
+            # (the variable alone, the files' list the same: no change; make_game.LIFT_ENV_NOT_OUTPUT says why)
+            files = copy.deepcopy([A, B])
+            exefs_switch.plan(None, files, [], log=lambda *_: None)
+            env = dict(base, **ep.lift_env(files, path))
+            with unittest.mock.patch.dict(os.environ, {exefs_switch.ENV: "0"}):
+                self.assertEqual(make_game.lift_key(exefs, work, env), unset)
+            self.assertIn(exefs_switch.ENV, make_game.LIFT_ENV_NOT_OUTPUT)
+            self.assertTrue(make_game.lift_reads_env("A64_MARK_EACH"))       # (nx2/chunks.py, exefs_switch.py: hashed by its prefix)
+            self.assertTrue(make_game.lift_reads_env(ep.ENV + "_SHA1"))
 
     def test_make_game_uses_it(self):
         text = (ROOT / "nx2/make_game.py").read_text(encoding="utf-8")

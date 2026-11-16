@@ -68,7 +68,8 @@ const char* tr(const char* s) {
 }
 struct Draw {
     ImVec2 clip_a,clip_b;
-    void AddText(ImFont*,float,ImVec2,ImU32,const char*,const char*) {}
+    float text_bottom=0;
+    void AddText(ImFont*,float px,ImVec2 p,ImU32,const char*,const char*) { text_bottom=std::max(text_bottom,p.y+px); }
     void AddRectFilled(ImVec2,ImVec2,ImU32,float=0) {}
     void AddLine(ImVec2,ImVec2,ImU32,float) {}
     void PushClipRect(ImVec2 a,ImVec2 b,bool) { clip_a=a;clip_b=b; }
@@ -128,6 +129,17 @@ int main() {
     assert(mic_meter_status(15)=="Microphone par défaut utilisé");
     i18n::translated=false;
     ImFont font;Draw draw;ui::Ctx c{1,{&font,&font,&font},&draw};
+    // A long translated paragraph must reduce only as needed and use the same size for measuring and drawing.
+    const std::string long_help(600, 'x');
+    const float available=ui::para(c,c.f.body,16.f,ImVec2(),0,long_help.c_str(),260.f,false);
+    const float fitted=mic_help_font_size(c,long_help.c_str(),260.f,available);
+    assert(fitted >= 14.f && fitted < 18.f);
+    assert(ui::para(c,c.f.body,fitted,ImVec2(),0,long_help.c_str(),260.f,false) <= available);
+    assert(mic_help_font_size(c,"Short help.",260.f,600.f)==18.f);
+    assert(mic_help_font_size(c,long_help.c_str(),260.f,1.f)==14.f); // readable lower bound
+    mic_testing=true;mic_test_state=11;
+    help_box(c,0,330,100,"Test microphone",long_help.c_str(),nullptr,nullptr,0,false,0,650,true);
+    assert(draw.text_bottom <= draw.clip_b.y); // rendered final line survives the bounded box, not just measurement
     for(float scale : {.75f,1.f,1.5f}) for(float width : {260.f,380.f,600.f}) {
         c.s=scale;
         mic_testing=false;meter_calls=0;
@@ -149,6 +161,7 @@ int main() {
     helpers = '\n'.join(block(menu, signature) for signature in
                         ('bool mic_help_row(', 'std::string mic_help_text(', 'std::string mic_meter_label(',
                          'std::string mic_meter_status(', 'float mic_meter_height('))
+    helpers += '\n' + block(menu, 'float mic_help_font_size(')
     for token, value in (('@PARA@', block(ui, 'inline float para(')), ('@EXPLANATION@', help_constant),
                          ('@HELPERS@', helpers), ('@DRAW_METER@', block(menu, 'void mic_help_meter(ui::Ctx& c, ImVec2 a, ImVec2 b) {')),
                          ('@HELP_BOX@', block(menu, 'void help_box('))):

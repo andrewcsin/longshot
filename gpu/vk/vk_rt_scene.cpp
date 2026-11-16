@@ -429,7 +429,8 @@ struct State {
     std::vector<Note> statics;
     std::vector<size_t> statics_gone;   // (statics whose memory was written since noted: erased before the next frame's pass)
     std::unordered_set<uint64_t> static_keys;
-    uint64_t static_frame = 0;   // (the frame of the last such draw: a new batch after a pause is another area's)
+    uint64_t static_frame = 0;   // (the frame of the last such draw: a new batch after a pause and a loading screen is another area's)
+    bool static_merge = false;   // (the batch now is the same area's map drawn again in part: joins the set, no mesh captures)
     uint64_t static_left[R_COUNT]{}, static_draws = 0, static_mesh = 0;   // (the batch's draws: all, mesh draws, left out by reason)
     // (the static shadow map's mesh draws: captured once when the area loads into a pool that lasts the area)
     VkBuffer pool = VK_NULL_HANDLE;
@@ -2508,8 +2509,23 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     } else if (static_map) {
         // (the static shadow map's draws come while the area loads, thousands in a frame or two and no scene yet: the area's
         // whole static world as the sun sees it, what the camera never shows and no cascade reaches (a mound's shade by
-        // Link's house, a cliff's across Kakariko's terraces). Kept until the next batch: another area's)
-        if (frame > S.static_frame + 30 && !S.statics.empty()) {
+        // Link's house, a cliff's across Kakariko's terraces). Kept until another area's batch.
+        // A batch after a pause is another area's only past a loading screen (gap_from: the last scene before frames with
+        // none, after the batch before). Without one it is the same area's map drawn again in part (the Market: 1572 casters,
+        // then 3, 3 and 33 at a time; Kakariko: 1830, then 289): its casters join the set (static_keys: the same caster
+        // once), and its mesh draws are not captured again (their keys are counted, not their geometry: twice in the pool).
+        // Past 30000 casters the set starts again as before
+        // (decided again at each batch's first draw, an empty set included: a new area's batch after a set let go whole by its
+        // streams' writes is no part)
+        if (frame > S.static_frame + 30)
+            S.static_merge = !S.statics.empty() && S.gap_from <= S.static_frame && S.statics.size() < 25000;
+        if (frame > S.static_frame + 30 && S.static_merge) {
+            static std::atomic<int> told{0};
+            if (told++ < 24)
+                logf("vk: rt scene: the static shadow map is drawn again in part (no loading screen since): its casters join the "
+                     "%zu kept", S.statics.size());
+            std::memset(S.static_left, 0, sizeof S.static_left), S.static_draws = S.static_mesh = 0;
+        } else if (frame > S.static_frame + 30 && (!S.statics.empty() || !S.static_mesh_keys.empty())) {
             logf("vk: rt scene: the static shadow map is drawn again: %zu casters of the area before let go", S.statics.size());
             S.statics.clear(), S.static_keys.clear(), S.statics_gone.clear();
             std::memset(S.static_left, 0, sizeof S.static_left), S.static_draws = S.static_mesh = 0;
@@ -2598,7 +2614,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         if (take && static_map) {
             // (one of the static shadow map's: captured once, for the area: capture_static_mesh. RX_VK_RT_STATIC_MESH=0: not)
             static const bool static_meshes = env_int("RX_VK_RT_STATIC_MESH", 1) != 0;
-            take = static_meshes && block != 0;
+            take = static_meshes && block != 0 && !S.static_merge;   // (a part drawn again: its mesh draws are in the pool already)
         } else if (take && cascade) {
             size_t which = 0;
             while (which < S.cascade_blocks.size() && S.cascade_blocks[which] != block) which++;

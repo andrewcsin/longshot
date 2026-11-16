@@ -11,6 +11,9 @@
 // cache (vk_progcache.cpp, after gi's and the reflections'): a module can carry all three. Nothing of the shader translator is
 // touched, so its stamp and every kept program stay as they are. A module of no lamp loop (about half of them), of another light
 // kind or of a shape the recogniser does not know is left as it is, and counted by the reason.
+// On a device with no opacity micromaps and RX_VK_RT_ALPHA=1 the function is its ALPHA build (rt_alpha.glsl): its set has two storage
+// buffers more, rt::hit's table and bits (bindings 2 and 3, as the reflections' 6 and 7), the rays take the cut classes and the loop
+// confirms a candidate only where the baked bits say solid. A frame in which the buffers are not made yet traces nothing.
 // What the function reads is a descriptor set of those programs (lamps_set_layout, lamps_bind_set: the set after gi's and the
 // reflections', at most the device's maxBoundDescriptorSets; a program that would need more is left alone): the frame's block
 // (the camera, the ray's offsets, the mask) and the scene's top level. For a draw into anything but the scene's colour, and while
@@ -29,10 +32,12 @@
 //   RX_VK_RT_LAMPS_LENGTH=<m>      the longest ray (100): a lamp further from a pixel than this is not shadowed
 //   RX_VK_RT_LAMPS_MASK=<n>        the rays' instance mask (151, as the reflections': vk_rt.h's kOpaque | kCutout | kSkinned |
 //                                  kFoliage | kCaster; the cut classes (kCutout, kFoliage, kCascade) are taken out where the device has no
-//                                  opacity micromaps, as for the sun's and the reflections' rays: a cut card would shadow whole)
-//   RX_VK_RT_LAMPS_CUTS=1          a test, for such a device: the cut classes stay in the mask. What the scene has as cut-outs casts then
-//                                  (the characters' hair and straps, the lanterns' housings, banners, fences: their bodies are kSkinned
-//                                  and cast either way), and a cut card shadows whole
+//                                  opacity micromaps, as for the sun's and the reflections' rays: a cut card would shadow whole; they stay
+//                                  where the rays test the cut-outs' baked bits, RX_VK_RT_ALPHA=1: the foliage, the fences, the lanterns'
+//                                  housings and the characters' hair cast then)
+//   RX_VK_RT_LAMPS_CUTS=1          a test, for a device with neither: the cut classes stay in the mask. What the scene has as cut-outs
+//                                  casts then (the characters' hair and straps, the lanterns' housings, banners, fences: their bodies are
+//                                  kSkinned and cast either way), and a cut card shadows whole
 //   RX_VK_RT_LAMPS_FAIRY=<0|1|2>   the fairy that follows the player (record type 100) is shadowed too (0): her light stays the game's
 //                                  own, unshadowed, as every volume-shaped light's (types above 100); shadowed, she puts the shadows of
 //                                  everything around the player over the lanterns' own. 2, a test: her light is off where the patch is
@@ -56,9 +61,11 @@
 #include "rt_lamps_policy.h"
 #include "rt_toggle.h"   // (the Ray tracing: show row and its key)
 #include "vk_menu.h"
+#include "vk_rt_hit.h"
 #include "vk_shader.h"
 #include "vk_texture.h"
 
+#include "shaders/rt_lamp_visibility_alpha_frag_spv.h"
 #include "shaders/rt_lamp_visibility_basic_frag_spv.h"
 #include "shaders/rt_lamp_visibility_frag_spv.h"
 
@@ -101,9 +108,9 @@ bool lamps_on() { return (mode() & kLamp) != 0; }
 bool off() { return tune().off || hidden(mode(), opts.rt_shown); }
 
 /// The rays' instance mask: without opacity micromaps the cut classes would hit as whole triangles, so they go (kept by the test
-/// switch RX_VK_RT_LAMPS_CUTS)
+/// switch RX_VK_RT_LAMPS_CUTS, and where the rays test the cut-outs' baked bits themselves: rt::scene_alpha())
 uint32_t ray_mask(int mask) {
-    return rt_lamps::ray_mask(static_cast<uint32_t>(mask), scene_cuts() || tune().cuts != 0, static_cast<uint32_t>(kCutout | kFoliage | kCascade),
+    return rt_lamps::ray_mask(static_cast<uint32_t>(mask), scene_cuts() || tune().cuts != 0, scene_alpha(), static_cast<uint32_t>(kCutout | kFoliage | kCascade),
                               static_cast<uint32_t>(kOpaque | kSkinned));
 }
 
@@ -175,6 +182,7 @@ struct State {
     uint32_t set_turn = 0;
     VkDescriptorSet set_scene = VK_NULL_HANDLE;
     VkAccelerationStructureKHR named_tlas = VK_NULL_HANDLE;   // (what set_scene holds)
+    VkBuffer named_table = VK_NULL_HANDLE, named_bits = VK_NULL_HANDLE;   // (and, in the ALPHA build, its two storage buffers)
     // the frame
     uint64_t frame = ~0ull;
     bool asked = false, prepared = false;
@@ -192,37 +200,47 @@ State& st() {
     return s;
 }
 
+/// The function tests the cut-outs' baked bits in its rays' loop (a device with no micromaps, RX_VK_RT_ALPHA=1): its set has two
+/// storage buffers more, rt::hit::table() and rt::hit::bits()
+bool alpha_build() { return !scene_cuts() && scene_alpha(); }
+
 /// The function's compiled module: the build with the opacity micromap extension on a device that has it (the scene cuts cards with
-/// it), the plain one otherwise: a module with that capability is invalid on a device without the extension
+/// it), the one with the baked bits where the device has none and they are asked for, the plain one otherwise: a module with that
+/// capability is invalid on a device without the extension
 const rt_lamp_spirv::Visibility& visibility() {
     static const rt_lamp_spirv::Visibility full(RT_LAMP_VISIBILITY_FRAG_SPV, sizeof RT_LAMP_VISIBILITY_FRAG_SPV / 4);
+    static const rt_lamp_spirv::Visibility alpha(RT_LAMP_VISIBILITY_ALPHA_FRAG_SPV, sizeof RT_LAMP_VISIBILITY_ALPHA_FRAG_SPV / 4);
     static const rt_lamp_spirv::Visibility basic(RT_LAMP_VISIBILITY_BASIC_FRAG_SPV, sizeof RT_LAMP_VISIBILITY_BASIC_FRAG_SPV / 4);
-    return scene_cuts() ? full : basic;
+    return scene_cuts() ? full : alpha_build() ? alpha : basic;
 }
 
 /// The lit programs' set of ours (k.mu held): made on its own, as a program's layout may be made before any draw
 bool make_set_layout(State& k) {
     if (k.set_layout) return true;
     const VkShaderStageFlags f = VK_SHADER_STAGE_FRAGMENT_BIT;
-    const VkDescriptorSetLayoutBinding b[rt_lamp_spirv::kBindings] = {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, f, nullptr},
-                                                                     {1, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, f, nullptr}};
+    const VkDescriptorSetLayoutBinding b[rt_lamp_spirv::kAlphaBindings] = {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, f, nullptr},
+                                                                          {1, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, f, nullptr},
+                                                                          {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, f, nullptr},
+                                                                          {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, f, nullptr}};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = rt_lamp_spirv::kBindings, li.pBindings = b;
+    li.bindingCount = alpha_build() ? rt_lamp_spirv::kAlphaBindings : rt_lamp_spirv::kBindings, li.pBindings = b;
     return vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &k.set_layout) == VK_SUCCESS;
 }
 
-/// A set's two bindings written. A null top level is the device's null descriptor (a ray then meets nothing): make_once refuses a
-/// device without it
-void write_set(State& k, VkDescriptorSet set, VkAccelerationStructureKHR tlas) {
+/// A set's bindings written: the block and the top level, and in the ALPHA build the table and the bits. A null top level (or buffer)
+/// is the device's null descriptor (a ray then meets nothing, a record reads zero): make_once refuses a device without it
+void write_set(State& k, VkDescriptorSet set, VkAccelerationStructureKHR tlas, VkBuffer table, VkBuffer bits) {
     const VkDescriptorBufferInfo block{k.block, 0, sizeof(FrameBlock)};
     VkWriteDescriptorSetAccelerationStructureKHR as{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
     as.accelerationStructureCount = 1, as.pAccelerationStructures = &tlas;
-    VkWriteDescriptorSet w[2]{};
-    w[0].sType = w[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    w[0].dstSet = w[1].dstSet = set;
-    w[0].dstBinding = 0, w[0].descriptorCount = 1, w[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, w[0].pBufferInfo = &block;
-    w[1].dstBinding = 1, w[1].descriptorCount = 1, w[1].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, w[1].pNext = &as;
-    vkUpdateDescriptorSets(dev.device, 2, w, 0, nullptr);
+    const VkDescriptorBufferInfo alpha_table{table, 0, VK_WHOLE_SIZE}, alpha_bits{bits, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet w[rt_lamp_spirv::kAlphaBindings]{};
+    for (VkWriteDescriptorSet& x : w) x.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, x.dstSet = set, x.descriptorCount = 1;
+    w[0].dstBinding = 0, w[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, w[0].pBufferInfo = &block;
+    w[1].dstBinding = 1, w[1].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, w[1].pNext = &as;
+    w[2].dstBinding = 2, w[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[2].pBufferInfo = &alpha_table;
+    w[3].dstBinding = 3, w[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[3].pBufferInfo = &alpha_bits;
+    vkUpdateDescriptorSets(dev.device, alpha_build() ? rt_lamp_spirv::kAlphaBindings : rt_lamp_spirv::kBindings, w, 0, nullptr);
 }
 
 /// The pool, the sets and the block (k.mu held)
@@ -232,9 +250,10 @@ bool make_once(State& k) {
     if (!dev.null_descriptor) return logf("vk: rt lamps: no null descriptors on this device: off"), false;
     if (!make_set_layout(k)) return logf("vk: rt lamps: the set layout was not made: off"), false;
     const uint32_t sets = kSets + 1;
-    const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, sets}, {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, sets}};
+    const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, sets}, {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, sets},
+                                          {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * sets}};
     VkDescriptorPoolCreateInfo pc{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pc.maxSets = sets, pc.poolSizeCount = 2, pc.pPoolSizes = sizes;
+    pc.maxSets = sets, pc.poolSizeCount = alpha_build() ? 3 : 2, pc.pPoolSizes = sizes;
     if (vkCreateDescriptorPool(dev.device, &pc, nullptr, &k.pool) != VK_SUCCESS) return logf("vk: rt lamps: no descriptor pool: off"), false;
     VkDescriptorSetLayout layouts[kSets + 1];
     VkDescriptorSet made[kSets + 1]{};
@@ -249,13 +268,14 @@ bool make_once(State& k) {
         return logf("vk: rt lamps: no frame block: off"), false;
     k.block_at = static_cast<uint8_t*>(at);
     std::memset(k.block_at, 0, static_cast<size_t>(kBlockSlots) * kBlockStride);
-    write_set(k, k.set_none, VK_NULL_HANDLE);
+    write_set(k, k.set_none, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE);   // (a ray meets nothing: and the block says off)
     const Tune& t = tune();
     logf("vk: rt lamps: on: a ray from a lit pixel to each lamp that lights it, start %.3f m + %.4f per m of view + %.3f per m of ray (at most "
-         "%.2f), stopping %.3f m short of the lamp, at most %.0f m, mask %d, fairy %s%s; the function is in %lld fragment modules (of %lld read from the "
+         "%.2f), stopping %.3f m short of the lamp, at most %.0f m, mask %d, fairy %s%s, cut-outs %s; the function is in %lld fragment modules (of %lld read from the "
          "program cache), device limit of %u bound sets",
          t.bias, t.bias_view, t.bias_ray, t.bias_max, t.stop, t.length, static_cast<int>(ray_mask(t.mask)),
          t.fairy == 2 ? "OFF" : t.fairy ? "shadowed" : "unshadowed", t.force >= 0.0f ? ", FORCED" : "",
+         scene_cuts() ? "by micromaps" : alpha_build() ? "by baked bits" : "none (the cut classes are out of the rays)",
          static_cast<long long>(k.patched.load()), static_cast<long long>(k.modules.load()), dev.props.limits.maxBoundDescriptorSets);
     return k.ready = true;
 }
@@ -279,10 +299,13 @@ int prepare(VkCommandBuffer cmd, State& k) {
     if (!make_once(k)) return 0;
     const VkAccelerationStructureKHR tlas = scene_tlas(cmd);   // (its builds are recorded here; it ends with a full barrier)
     if (!tlas) return 0;
-    if (tlas != k.named_tlas || !k.set_scene) {
+    // (the ALPHA build reads the table and the bits, made by the top level's flush just now: before the first, no ray this frame)
+    const VkBuffer table = alpha_build() ? hit::table() : VK_NULL_HANDLE, bits = alpha_build() ? hit::bits() : VK_NULL_HANDLE;
+    if (alpha_build() && (!table || !bits)) return 0;
+    if (tlas != k.named_tlas || table != k.named_table || bits != k.named_bits || !k.set_scene) {
         k.set_turn = (k.set_turn + 1) % kSets;
-        k.set_scene = k.sets[k.set_turn], k.named_tlas = tlas;
-        write_set(k, k.set_scene, tlas);
+        k.set_scene = k.sets[k.set_turn], k.named_tlas = tlas, k.named_table = table, k.named_bits = bits;
+        write_set(k, k.set_scene, tlas, table, bits);
     }
     const Tune& t = tune();
     FrameBlock fb{};

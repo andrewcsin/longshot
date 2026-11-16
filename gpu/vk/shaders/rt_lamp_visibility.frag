@@ -29,6 +29,9 @@
 // The instance mask is lf.flags.x (vk_rt.h's classes; the cut-out classes only where the device has opacity micromaps, as for the
 // sun's and the reflections' rays: the part takes them out otherwise). lf.stop.w >= 0 forces the answer (a test: 0 black, 1 as the
 // game, in between): the patch's own proof in the game. lf.flags.y = 1: positions are camera-relative, the camera is added to both.
+// The ALPHA build (a device with no opacity micromaps, RX_VK_RT_ALPHA=1, rt_alpha.glsl): the cut classes are in the mask, and the ray's
+// loop confirms a candidate only where the instance's baked bits say solid (bindings 2 and 3: the instances' table and the bits), so
+// that a leaf card or a character's discarding program casts what its alpha leaves. The first confirmed candidate still ends the ray.
 // The set's number below (7) is a placeholder: rt_lamp_spirv.h writes the program's free set over it.
 #version 460
 #extension GL_EXT_ray_query : require
@@ -36,6 +39,9 @@
 #extension GL_EXT_opacity_micromap : require
 #define RAYS (gl_RayFlagsOpaqueEXT | gl_RayFlagsForceOpacityMicromap2StateEXT | gl_RayFlagsTerminateOnFirstHitEXT)
 #else
+#ifdef ALPHA   // (the build for a device with no micromaps: the cut-outs' baked bits are tested in the ray's loop, rt_alpha.glsl)
+#extension GL_GOOGLE_include_directive : require
+#endif
 #define RAYS (gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT)
 #endif
 
@@ -46,6 +52,14 @@ layout(set = 7, binding = 0, std140) uniform LampFrame {
     ivec4 flags;   // (x: the rays' instance mask, y: 1 camera-relative positions, z: the frame's number, w: the fairy (type 100): 0 the game's own light, 1 shadowed too, 2 off)
 } lf;
 layout(set = 7, binding = 1) uniform accelerationStructureEXT rt_lamp_tlas;
+#ifdef ALPHA
+layout(set = 7, binding = 2, std430) readonly buffer AlphaTable { uvec4 rec[]; } rt_alpha_table;
+layout(set = 7, binding = 3, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bits;
+#include "rt_alpha.glsl"
+#else
+#define RT_FLAGS(flags) (flags)   // (rt_alpha.glsl is for the ALPHA build: the other builds are what they were)
+#define RT_PROCEED(q) while (rayQueryProceedEXT(q)) {}
+#endif
 
 vec3 rt_lamp_in_pos;
 vec3 rt_lamp_in_surface;
@@ -75,8 +89,8 @@ void rt_lamp_main() {
     const float end = min(len - lf.stop.x - lf.stop.y * len, lf.stop.z);
     if (!(end > start)) return;
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, rt_lamp_tlas, RAYS, uint(lf.flags.x), from, start, dir, end);
-    while (rayQueryProceedEXT(q)) {}
+    rayQueryInitializeEXT(q, rt_lamp_tlas, RT_FLAGS(RAYS), uint(lf.flags.x), from, start, dir, end);
+    RT_PROCEED(q)
     if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) rt_lamp_out = 0.0;
 }
 

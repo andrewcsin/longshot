@@ -642,12 +642,27 @@ found nothing wrong in the 10,777 distinct modules of each of the four orders; t
 One ray from the surface to the lamp, any hit, no noise, no history. There is no normal in the loop, so the ray starts along itself: `bias +
 bias_view * (metres from the camera) + bias_ray * (the ray's length)` (0.04 m, 0.003, 0.01), at most 0.6 m, and stops `stop` (0.15 m) short of
 the lamp: a lantern is a sphere of radius 0.1 in the game's list and sits inside its housing. Rays are at most 100 m. The instance mask is the
-reflections' (opaque, cut-out, skinned, foliage, the world outside the view); the cut-out classes are left out where the device has no opacity
-micromaps. Nothing is traced for a draw that is not into the scene's colour, and with the Ray tracing: show row Off the answer is 1.
+reflections' (opaque, cut-out, skinned, foliage, the world outside the view); what the rays hit of the cut-out classes depends on the device:
+
+| Device | The function | The cut classes (cut-out, foliage, cascade) |
+|---|---|---|
+| opacity micromaps | the FULL build | in the mask, cut by the game's alpha in the structure |
+| none, `RX_VK_RT_ALPHA=1` | the ALPHA build (`rt_alpha.glsl`, as the reflections' lookup) | in the mask, cut by the baked bits tested in the ray's loop |
+| none, no `RX_VK_RT_ALPHA` | the basic build | left out of the mask (a cut card would shadow whole), so the foliage, the fences, the lanterns' housings and the characters' hair and straps cast no lamp shadow (the characters' bodies are skinned instances and cast); `RX_VK_RT_LAMPS_CUTS=1` puts them back, cards whole |
+
+In the ALPHA build the function's set has two storage buffers more, bindings 2 and 3 (the instances' table and the bits, `rt::hit::table()` and `bits()`,
+as the reflections' 6 and 7): the instance has no Opaque flag in the ray, each candidate is confirmed where its micro-triangle is opaque and passed over where
+it is not, and the first confirmed candidate ends the ray (terminate on first hit); past 24 candidates the rest are confirmed. What is not baked (skinned
+cut-outs such as the characters' hair, mesh-shader cards, the terrain's holes: [Cut-outs without micromaps](#cut-outs-without-micromaps)) is in the mask and
+hits as a whole triangle. The "off" set holds null descriptors, and a frame in which the two buffers are not made yet traces nothing (the answer is 1).
+The two buffers are written into the frame's set again when either is made again. Offline, as for the basic function: the ALPHA function was linked into
+every recognised stage (23,826 of 24,173) alone, after gi's patch, and after the reflections' ALPHA lookup (with and without position fetch) with and without gi's,
+and the independent checker passed all 10,777 distinct modules of each of the six runs (its bindings check wants the two storage buffers at the next two bindings). Nothing is traced for a draw that is not into the scene's colour, and with the Ray tracing: show row Off the answer is 1.
 
 Switches: `RX_VK_RT_LAMPS_BIAS`, `_BIAS_VIEW`, `_BIAS_RAY`, `_BIAS_MAX`, `_STOP`, `_STOP_SHARE`, `_LENGTH`, `_MASK`; `RX_VK_RT_LAMPS_CUTS=1` (a test, for a
-device with no opacity micromaps: the cut classes stay in the rays' mask, so what the scene has as cut-outs casts too (the characters' hair and
-straps, the lanterns' housings, banners, fences; the characters' bodies are skinned instances and cast either way), and a cut card shadows whole); `RX_VK_RT_LAMPS_FAIRY=<0|1|2>` (0: the fairy that follows the player keeps the game's own
+device with no opacity micromaps and no `RX_VK_RT_ALPHA`: the cut classes stay in the rays' mask, so what the scene has as cut-outs casts too (the
+characters' hair and straps, the lanterns' housings, banners, fences; the characters' bodies are skinned instances and cast either way), and a cut
+card shadows whole); `RX_VK_RT_LAMPS_FAIRY=<0|1|2>` (0: the fairy that follows the player keeps the game's own
 unshadowed light, as the volume-shaped lights do; 1: she is shadowed too; she is left out by default because a light that follows the player puts the
 shadows of everything around the player over the lanterns' own; 2, a test: her light is off where the patch is, to judge the other lamps' shadows
 without it); `RX_VK_RT_LAMPS_FORCE=<0-1>`
@@ -655,7 +670,7 @@ without it); `RX_VK_RT_LAMPS_FORCE=<0-1>`
 (a test: positions are taken as camera-relative); `RX_VK_RT_LAMPS_CTL=<file>` the same while the game runs (`off`, `on`, `bias=`, `biasview=`,
 `biasray=`, `biasmax=`, `stop=`, `stopshare=`, `length=`, `mask=`, `fairy=`, `force=`, `camera=`). The log: `vk: rt lamps: on ...` at the start, `the lamp
 shadow linked into N fragment modules (of M ...); left alone: <reason>: n, ...` at modules 1, 100 and every 4000, a status line every 600
-frames. A program that would need more descriptor sets than the device binds keeps the game's lamps (logged once).
+frames. The `on:` line says how the cut-outs are cut: by micromaps, by baked bits, or not (the cut classes out of the rays). A program that would need more descriptor sets than the device binds keeps the game's lamps (logged once).
 
 ## Cost
 

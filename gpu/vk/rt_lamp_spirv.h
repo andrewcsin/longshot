@@ -720,7 +720,11 @@ inline bool lamp_find(const uint32_t* words, size_t count, LampSite& out, const 
 // insertion is a block of instructions before the lamp path's last terminator plus the edit of three phi operands, which the
 // reflection's replace-a-result walk does not have. Shared, by include: shape_of / ids_of / one_of_a_kind / Out.
 
-constexpr uint32_t kBindings = 2;   // (rt_lamp_visibility.frag's: the frame's block, the top level)
+constexpr uint32_t kBindings = 2;        // (rt_lamp_visibility.frag's: the frame's block, the top level)
+constexpr uint32_t kAlphaBindings = 4;   // (the ALPHA build's: and the instances' table and the cut-outs' bits, two storage buffers, as
+                                         //  rt_refl_spirv.h's last two. Nothing here is specific to them: every global of the function and
+                                         //  every decoration is linked, the set is rewritten and the binding moved, so a build without them
+                                         //  links as it did)
 constexpr uint32_t kPlaceholderSet = 7;
 
 /// shaders/rt_lamp_visibility.frag's module, read once

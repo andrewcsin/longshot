@@ -12,6 +12,8 @@
 
 #include "rt_lamp_spirv.h"
 #include "rt_lamps_policy.h"
+#include "shaders/rt_lamp_visibility_alpha_frag_spv.h"
+#include "shaders/rt_lamp_visibility_basic_frag_spv.h"
 #include "shaders/rt_lamp_visibility_frag_spv.h"
 
 namespace {
@@ -341,6 +343,45 @@ void rewrite_tests(int& bad) {
     for (const Ins& i : a) if (i.op == 15) ep_a = i.w.size();
     for (const Ins& i : b) if (i.op == 15) ep_b = i.w.size();
     expect(ep_b > ep_a, "the entry point's interface lists the new variables");
+    // (the ALPHA build: the same patch, and the function's two storage buffers too, at the program's set and the next two bindings)
+    {
+        const rt_lamp_spirv::Visibility alpha(RT_LAMP_VISIBILITY_ALPHA_FRAG_SPV, sizeof RT_LAMP_VISIBILITY_ALPHA_FRAG_SPV / 4);
+        const rt_lamp_spirv::Visibility basic(RT_LAMP_VISIBILITY_BASIC_FRAG_SPV, sizeof RT_LAMP_VISIBILITY_BASIC_FRAG_SPV / 4);
+        expect(alpha.ok && basic.ok, "the ALPHA and basic builds are read");
+        std::vector<uint32_t> out_alpha, out_basic;
+        Reason why_alpha = Reason::kNoLampLoop;
+        const bool linked = alpha.ok && rt_lamp_spirv::lamp_patch(in, out_alpha, alpha, 3, 5, &why_alpha);
+        expect(linked && why_alpha == Reason::kFound, "the fixture is patched with the ALPHA build");
+        expect(basic.ok && rt_lamp_spirv::lamp_patch(in, out_basic, basic, 3, 5), "and with the basic build (a function without the buffers links as it did)");
+        if (linked && !out_basic.empty()) {
+            const std::vector<Ins> c = read(out_alpha), d = read(out_basic);
+            // (every variable at set 3, by binding, with its storage class)
+            const auto placed_at = [](const std::vector<Ins>& mod) {
+                std::vector<std::pair<uint32_t, uint32_t>> v;   // (binding, storage class)
+                for (const Ins& i : mod) {
+                    if (!(i.op == 71 && i.w.size() == 4 && i.w[2] == 34 && i.w[3] == 3)) continue;
+                    uint32_t binding = ~0u, storage = 0;
+                    for (const Ins& j : mod) {
+                        if (j.op == 71 && j.w.size() == 4 && j.w[1] == i.w[1] && j.w[2] == 33) binding = j.w[3];
+                        if (j.op == 59 && j.w[2] == i.w[1]) storage = j.w[3];
+                    }
+                    v.push_back({binding, storage});
+                }
+                std::sort(v.begin(), v.end());
+                return v;
+            };
+            const auto with = placed_at(c), without = placed_at(d);
+            expect(with.size() == 4 && with[0].first == 5 && with[1].first == 6 && with[2].first == 7 && with[3].first == 8,
+                   "the ALPHA build's variables are at set 3, bindings 5 to 8");
+            expect(with.size() == 4 && with[2].second == 12 && with[3].second == 12, "its bindings 7 and 8 (2 and 3 in the function) are storage buffers");
+            expect(without.size() == 2 && without[0].first == 5 && without[1].first == 6, "the basic build's are the two as before");
+            size_t storage_c = 0, storage_d = 0;
+            for (const Ins& i : c) storage_c += i.op == 59 && i.w[3] == 12;
+            for (const Ins& i : d) storage_d += i.op == 59 && i.w[3] == 12;
+            expect(storage_c == storage_d + 2, "two storage buffers more than the basic build's (and than the fixture's own)");
+            expect(count(c, 29) == count(d, 29) + 2, "two runtime arrays more (the table's and the bits', not shared with the module's)");
+        }
+    }
     // (a second patch is refused and leaves its output as it is; so does a module that is not the shape, and an older SPIR-V)
     std::vector<uint32_t> again{7};
     expect(!rt_lamp_spirv::lamp_patch(out, again, vis, 3, 5, &why) && why == Reason::kPatched && again == std::vector<uint32_t>{7}, "a second patch is refused");
@@ -361,9 +402,12 @@ void rewrite_tests(int& bad) {
     expect(rt_lamps::set_index(false, 0) == 1 && rt_lamps::set_index(true, 0) == 2 && rt_lamps::set_index(false, 1) == 2 && rt_lamps::set_index(true, 2) == 3,
            "the set after gi's and the reflections'");
     expect(rt_lamps::sets_fit(3, 4) && !rt_lamps::sets_fit(4, 4) && rt_lamps::sets_fit(1, 4), "a program's sets fit the device's limit");
-    expect(rt_lamps::ray_mask(0x97, true, 0x1a, 0x05) == 0x97 && rt_lamps::ray_mask(0x97, false, 0x1a, 0x05) == 0x85 &&
-               rt_lamps::ray_mask(0x1a, false, 0x1a, 0x05) == 0x05,
+    expect(rt_lamps::ray_mask(0x97, true, false, 0x1a, 0x05) == 0x97 && rt_lamps::ray_mask(0x97, false, false, 0x1a, 0x05) == 0x85 &&
+               rt_lamps::ray_mask(0x1a, false, false, 0x1a, 0x05) == 0x05,
            "the rays' mask loses the cut classes without micromaps, and falls back to the solids");
+    expect(rt_lamps::ray_mask(0x97, false, true, 0x1a, 0x05) == 0x97 && rt_lamps::ray_mask(0x1a, false, true, 0x1a, 0x05) == 0x1a &&
+               rt_lamps::ray_mask(0x97, true, true, 0x1a, 0x05) == 0x97,
+           "the rays' mask keeps the cut classes where the rays test the baked bits themselves");
     // (the scene's target: Kakariko's frame, three lit draws into another full-size target before the scene's hundreds)
     int first = 0, scene = 0, others[4]{};
     rt_lamps::SceneVotes votes;

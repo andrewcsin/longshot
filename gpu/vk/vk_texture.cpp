@@ -1439,11 +1439,9 @@ bool upload_unswizzle_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uin
         for (uint32_t layer = 0; layer < tex.layers; layer++) {
             const uint64_t src_off = g.offset + (uint64_t)layer * tex.L.layer_size;
             if (src_off >= total) continue;
+            const auto runs = dirty_runs(g, rg, src_off, g.swizzled, tex.bpb, dirty, false, nullptr);
             uint64_t taken = 0;
-            const auto runs = dirty_runs(g, rg, src_off, g.swizzled, tex.bpb, dirty, false, &taken);
-            if (runs.empty()) continue;
-            st_bytes += (int64_t)taken;
-            if (moved) *moved += taken;
+            uint32_t done = 0;   // (rows below it already counted: dispatches of runs closer than 32 rows overlap)
             for (const auto& [row0, nrow] : runs) {
                 const auto [first, blocks] = unswizzle_band(g, rg, row0, nrow);
                 if (!blocks) continue;
@@ -1451,7 +1449,14 @@ bool upload_unswizzle_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uin
                 pc.destination[0] = 0, pc.destination[1] = (int32_t)first, pc.destination[2] = (int32_t)layer;
                 vkCmdPushConstants(cmd, unsw_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
                 vkCmdDispatch(cmd, (g.tw + 31) / 32, (blocks + 31) / 32, 1);
+                // (counted as dispatched: whole groups of 32 rows, cut at the level's height. With GOB blocks of 8 or
+                // 16 rows that is more than the band, rows unswizzled again from memory nobody wrote)
+                const uint32_t end = std::min(g.th, first + (blocks + 31) / 32 * 32);
+                if (end > std::max(first, done)) taken += (uint64_t)g.tw * (end - std::max(first, done)) * tex.bpb;
+                done = std::max(done, end);
             }
+            st_bytes += (int64_t)taken;
+            if (moved) *moved += taken;
         }
     }
     full_barrier(cmd);

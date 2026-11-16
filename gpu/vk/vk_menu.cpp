@@ -1127,7 +1127,7 @@ bool coop_row_shown(const Row& r, const MkwVkCoopView& v) {
     case kCoopRules: return makers || v.rules_epoch || !coop_in_room(v);
     case kCoopTemp: return v.temporary_save || !coop_in_room(v);
     case kCoopChat:
-    case kCoopMute: return v.accepted != 0;
+    case kCoopMute: return v.terms != 0;   // (chat follows the terms, as the chat key does: a newcomer who waits does not hide the rows)
     case kCoopDuel: return v.state == HOS_COOP_STATE_JOINED && v.duel_diagnostic;
     case kCoopKit: return v.temporary_save && v.accepted && v.kit_token[0];
     default: return true;

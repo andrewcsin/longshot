@@ -205,7 +205,7 @@ static const Row& row(int kind) {
 static int selected_kind() { return coop_kind(rows[tab_row_to_global(TAB_COOP, tab_selected[TAB_COOP])]); }
 static void set_room(int state, const char* code, uint32_t offer, int accepted) {
     room = MkwVkCoopView{};
-    room.state = state, room.offer = offer, room.accepted = accepted, room.version = (uint32_t)(state * 10 + offer + accepted);
+    room.state = state, room.offer = offer, room.accepted = accepted, room.terms = accepted ? 5 : 0, room.version = (uint32_t)(state * 10 + offer + accepted);   // (an acceptance of the whole offer is always with the terms, as the host's view has it)
     std::snprintf(room.code, sizeof room.code, "%s", code);
     bool changed = false;
     coop_refresh(&changed);
@@ -366,8 +366,10 @@ static void check_rules_footer() {
     coop_refresh(&changed);
     CHECK(!coop_rules_readonly && !coop_terms_count && room.offer && !room.accepted && has_prompt(coop_feature_rows[0].row, ui::kLeftRight, "Change"));
     CHECK(coop_row_shown(row(kCoopAccept), coop_now) && coop_row_shown(row(kCoopRules), coop_now));
+    CHECK(coop_row_shown(row(kCoopChat), coop_now) && coop_row_shown(row(kCoopMute), coop_now));   // chat follows the terms (as the chat key does): the rows show while a newcomer waits
     room.terms = 0, room.version++; coop_refresh(&changed);
     CHECK(coop_rules_readonly && coop_terms_count && !has_prompt(coop_terms[0].row, ui::kLeftRight, "Change"));   // the maker has not accepted the terms: the preview
+    CHECK(!coop_row_shown(row(kCoopChat), coop_now) && !coop_row_shown(row(kCoopMute), coop_now));   // and no chat rows before the terms are accepted
     room.terms = 5, room.remedies = 0, room.version++; coop_refresh(&changed);
     CHECK(coop_rules_readonly && coop_terms_count);   // not the maker's game: the signed preview, with the terms accepted or not
     room.remedies = 1, room.accepted = 1, room.terms = 5, room.version++; coop_refresh(&changed);
@@ -734,7 +736,7 @@ int main(int argc, char** argv) {
         coop_refresh(&changed);
         CHECK(shows({kCoopName, kCoopRelay, kCoopSecret, kCoopAccept, kCoopLeave}) && selected_kind() == kCoopSecret);
     }
-    room.accepted = 1, room.version++;
+    room.accepted = 1, room.terms = 5, room.version++;
     {
         bool changed = false;
         coop_refresh(&changed);

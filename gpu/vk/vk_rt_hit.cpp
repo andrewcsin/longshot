@@ -244,7 +244,10 @@ bool make_pipeline(State& S) {
             flush_mapped(S.state_memory, static_cast<uint64_t>(kStateSlots) * kStateBytes);
         }
         if (hs) vkDestroyShaderModule(dev.device, hs, nullptr);
-        if (!S.hash_pipe || !S.state_map) S.hash_pipe = VK_NULL_HANDLE, S.state_map = nullptr;   // (every capture bakes, as before)
+        if (!S.hash_pipe || !S.state_map) {   // (every capture bakes, as before; what was made of the hash goes)
+            unmake(S.hash_pipe), unmake(S.hash_layout), unmake(S.state, S.state_memory);
+            S.state_map = nullptr, S.state_address = 0;
+        }
     }
     ci.layout = S.mesh_layout;
     for (const bool shape : {false, true}) {
@@ -259,7 +262,18 @@ bool make_pipeline(State& S) {
     return true;
 }
 
-/// Everything that is made once (S.mu held), when the first top level of a run asks. False: no bits, the scene is as it was
+/// Everything make_once made, destroyed (S.mu held): what a failed step left behind, the part off
+void unmake_all(State& S) {
+    unmake(S.pipeline), unmake(S.mesh_card), unmake(S.mesh_shape), unmake(S.hash_pipe);
+    unmake(S.layout), unmake(S.mesh_layout), unmake(S.hash_layout);
+    unmake(S.sampler), unmake(S.mesh_sampler);
+    if (S.set) vkDestroyDescriptorSetLayout(dev.device, S.set, nullptr), S.set = VK_NULL_HANDLE;
+    unmake(S.bits, S.bits_memory), unmake(S.scratch, S.scratch_memory), unmake(S.table, S.table_memory), unmake(S.state, S.state_memory);
+    S.state_map = nullptr, S.state_address = S.bits_address = S.scratch_address = 0, S.table_capacity = 0;
+}
+
+/// Everything that is made once (S.mu held), when the first top level of a run asks. False: no bits, the scene is as it was,
+/// and nothing of the part is kept
 bool make_once(State& S) {
     if (S.tried) return S.ready;
     S.tried = true;
@@ -271,13 +285,13 @@ bool make_once(State& S) {
     S.tris_a_frame = static_cast<uint64_t>(env_int("RX_VK_RT_ALPHA_TRIS", 200000, 1000, 4000000));
     S.rebake = env_int("RX_VK_RT_ALPHA_REBAKE", 1, 0, 1) != 0;
     const uint64_t bytes = static_cast<uint64_t>(env_int("RX_VK_RT_ALPHA_MB", 128, 4, 1024)) << 20;
-    if (!make_pipeline(S)) return logf("vk: rt alpha: the bake's pipeline was not made: off"), false;
+    if (!make_pipeline(S)) return unmake_all(S), logf("vk: rt alpha: the bake's pipeline was not made: off"), false;
     if (!create_device_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, S.bits, S.bits_memory, true) ||
         !create_device_buffer(kScratchBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, S.scratch,
                               S.scratch_memory, true) ||
         !create_device_buffer(static_cast<uint64_t>(kRecordsMin) * sizeof(rt_hit::Rec), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                               S.table, S.table_memory))
-        return logf("vk: rt alpha: its buffers were not made (%llu MB of bits): off", static_cast<unsigned long long>(bytes >> 20)), false;
+        return unmake_all(S), logf("vk: rt alpha: its buffers were not made (%llu MB of bits): off", static_cast<unsigned long long>(bytes >> 20)), false;
     S.bits_address = address_of(S.bits), S.scratch_address = address_of(S.scratch), S.table_capacity = kRecordsMin;
     S.arena.reset(static_cast<uint32_t>(bytes / 4));
     logf("vk: rt alpha: on: the cut-outs' opacity baked at level %u (%u words a triangle)%s, the mesh cards' at level %u, into %llu MB, at most %llu "

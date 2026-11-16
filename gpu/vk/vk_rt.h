@@ -34,6 +34,32 @@ inline bool on() { return mode() != 0; }
 /// "normal", "tlas", ...); "" when unset
 const char* debug_view();
 
+/// A descriptor set layout needed only while the pipeline layouts that take it are made (a pipeline layout keeps what it needs
+/// of it): destroyed when the maker returns, whichever way
+struct TempSetLayout {
+    VkDescriptorSetLayout set = VK_NULL_HANDLE;
+    TempSetLayout() = default;
+    TempSetLayout(const TempSetLayout&) = delete;
+    TempSetLayout& operator=(const TempSetLayout&) = delete;
+    ~TempSetLayout() {
+        if (set) vkDestroyDescriptorSetLayout(dev.device, set, nullptr);
+    }
+};
+/// What a part's maker made before a later step failed, destroyed, each handle set back to none
+inline void unmake(VkPipeline& p) {
+    if (p) vkDestroyPipeline(dev.device, p, nullptr), p = VK_NULL_HANDLE;
+}
+inline void unmake(VkPipelineLayout& l) {
+    if (l) vkDestroyPipelineLayout(dev.device, l, nullptr), l = VK_NULL_HANDLE;
+}
+inline void unmake(VkSampler& s) {
+    if (s) vkDestroySampler(dev.device, s, nullptr), s = VK_NULL_HANDLE;
+}
+inline void unmake(VkBuffer& b, VmaAllocation& m) {
+    if (b) destroy_buffer(b, m);
+    b = VK_NULL_HANDLE, m = nullptr;
+}
+
 /// A draw's targets, as vk_draw.cpp's Targets has them (that struct is private to it)
 struct DrawTargets {
     Texture* color[8]{};

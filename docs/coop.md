@@ -2176,11 +2176,13 @@ working after load, not just icons. This slice adds no game, Windows-runtime or 
 ## Credits and ports
 
 Some of co-op's game-free state machines are translated from the co-op of daurosk's oot-remake-multiplayer
-(<https://github.com/daurosk/oot-remake-multiplayer>, GPL-3.0; the tested release is 0.11.1, commit 866b2b86). The author
-gave permission to use it. Each file keeps its own notice, and one row below says what was taken from which file, in the
-commit that took it. Their transport, their host and server, their time authority and their game tables are not taken: what
-replaces each is in the section of the feature.
+(<https://github.com/daurosk/oot-remake-multiplayer>; the tested release is 0.11.1, commit 866b2b86), used with the author's
+permission. His repository is licensed under the GNU General Public License version 3 (its `LICENSE` file), and many of its files
+are marked `SPDX-License-Identifier: GPL-3.0-or-later`. The two files taken here are marked so in his project, at 866b2b86 and in 0.11.2
+(dbb31c81), and each of ours keeps that line: they are GPL-3.0-or-later as marked there. Each file keeps its own notice, and one row
+below says what was taken from which file, in the commit that took it. Their transport, their host and server, their time authority and
+their game tables are not taken: what replaces each is in the section of the feature.
 
 | Our file | Their file at 866b2b86 | Their notice on it | What was taken |
 |---|---|---|---|
-| `host/coop_clock.h`, `host/coop_clock.c` | `lichii/hook/coop_time_sync.h`, `lichii/hook/coop_time_sync.cpp` | `SPDX-License-Identifier: GPL-3.0-or-later` (kept in both of ours) | the guards of the shared clock and their numbers, translated to C: a clock must be seen to run for two seconds before it may lead or be set, no set in an event, quiet three seconds after a set of its own and five after a load, no more tries after a set that did not take |
+| `host/coop_clock.h`, `host/coop_clock.c` | `lichii/hook/coop_time_sync.h`, `lichii/hook/coop_time_sync.cpp` | `SPDX-License-Identifier: GPL-3.0-or-later` in both, at 866b2b86 and at dbb31c81 (kept in both of ours) | the guards of the shared clock and their numbers, translated to C: a clock must be seen to run for two seconds before it may lead or be set, no set in an event, quiet three seconds after a set of its own and five after a load, no more tries after a set that did not take |

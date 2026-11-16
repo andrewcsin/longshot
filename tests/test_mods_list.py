@@ -80,6 +80,8 @@ const char *hos_romfs_dir;   /* (no game RomFS: no size table to merge) */
 uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit) { (void)path; (void)n; (void)limit; return NULL; }
 uint64_t hos_zs_content_size(const char *path) { (void)path; return 0; }
 int hos_zs_write(const char *path, const uint8_t *data, size_t n) { (void)path; (void)data; (void)n; return 0; }
+uint8_t *hos_zs_decode(const uint8_t *z, size_t zn, size_t *n, size_t limit) { (void)z; (void)zn; (void)n; (void)limit; return NULL; }
+size_t hos_zs_head(const char *path, uint8_t *out, size_t want) { (void)path; (void)out; (void)want; return 0; }
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
 int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
 void hos_mods_init(const char *image_path);

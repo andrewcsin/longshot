@@ -21,7 +21,7 @@ GRAPHICS = [
     ("Screen", ["Fullscreen", "V-Sync", "Window scaling filter", "Ultrawide menus"]),
     ("HDR", ["HDR", "HDR paper white", "HDR peak brightness", "HDR contrast", "HDR tone mapper"]),
     ("Detail", ["Anisotropic filtering"]),
-    ("Ray tracing", ["Ray-traced ambient occlusion", "Ray-traced sun shadows", "Ray-traced global illumination",
+    ("Ray tracing (Experimental)", ["Ray-traced ambient occlusion", "Ray-traced sun shadows", "Ray-traced global illumination",
                      "Ray-traced reflections", "Reflections: max roughness"]),
     ("GPU and memory", ["GPU device", "Threaded rendering"]),
 ]

@@ -1326,7 +1326,7 @@ Row rows[] = {
      "Keeps textures sharp on surfaces seen at a slant, such as the ground ahead: higher is sharper in the distance, for a "
      "little GPU time. Game's is the console's own (1x or 2x).", nullptr, false, true},
     // (vk_rt.h: each part read once, at the start, as RX_VK_RT's bits; the game's own effect where it is off)
-    {TAB_GRAPHICS, "Ray tracing", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
+    {TAB_GRAPHICS, "Ray tracing (Experimental)", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     {TAB_GRAPHICS, "Ray-traced ambient occlusion", &opts.rt_ao, 0, 4, 1, tx_ao_quality,
      "Contact shadows in corners, under characters and plants, traced against the scene in place of the game's screen-space "
      "occlusion. Ultra traces every pixel with all its rays; High halves the rays, Medium traces at half the resolution and "

@@ -38,14 +38,17 @@ public:
             return kFull;
         }
         auto& u = used_[key] = {slot, frame};
-        if (by_slot_.size() <= slot) by_slot_.resize(capacity_, nullptr);
+        if (by_slot_.size() <= slot) by_slot_.resize(capacity_, nullptr), given_.resize(capacity_, 0);
         by_slot_[slot] = &u;   // (the map's nodes stay where they are until erased)
+        given_[slot]++;
         if (fresh) *fresh = true;
         return static_cast<int>(slot);
     }
-    /// A slot is in use at `frame`, by a record that names it and need not ask for its key (a kept instance's): false when no key holds it
-    bool touch(uint32_t slot, uint64_t frame) {
-        if (slot >= by_slot_.size() || !by_slot_[slot]) return false;
+    /// How many times the slot has been given to a key: a record that names a slot keeps this with it, and a slot let go and given again to another texture is not its slot any more
+    uint32_t given(uint32_t slot) const { return slot < given_.size() ? given_[slot] : 0; }
+    /// A slot is in use at `frame`, by a record that names it and need not ask for its key (a kept instance's): false when no key holds it, or (`incarnation` not 0) it was given again since
+    bool touch(uint32_t slot, uint64_t frame, uint32_t incarnation = 0) {
+        if (slot >= by_slot_.size() || !by_slot_[slot] || (incarnation && given_[slot] != incarnation)) return false;
         by_slot_[slot]->used = std::max(by_slot_[slot]->used, frame);
         return true;
     }
@@ -82,6 +85,7 @@ private:
     uint32_t capacity_, next_ = 0;
     std::unordered_map<uint64_t, Used> used_;
     std::vector<Used*> by_slot_;
+    std::vector<uint32_t> given_;   // (by slot: how many keys it has had)
     std::vector<uint32_t> free_;
 };
 

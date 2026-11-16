@@ -41,7 +41,7 @@ def main():
     need("RX_VK_RT_HIT is on" not in scene and "RX_VK_RT_SCENE_BIG, _LEAVE, _CTL or _WHO is on" in scene and "RX_VK_RT_DEBUG is on" in scene, "what keeps the store off is named: the debug views and the lists by number, no longer the hit records")
     need("!hrec::keep_row(s, frame)) T.make_urgent(s);" in scene and "hrec::place(row," in scene and "inst_base + static_cast<uint32_t>(instances.size() - 1), md.key" in scene, "the records are kept on their turn and placed by the instance's row")
     hrec = (VK / "vk_rt_hitrec.cpp").read_text(encoding="utf-8")
-    need("inst::kept_rows()" in hrec and "inst::table_runs(&all)" in hrec and "gpu_pools_generation()" in hrec and "recipe::use_raw(m.entry, m.gen, frame)" in hrec and "bindless::touch(slot, frame)" in hrec,
+    need("inst::kept_rows()" in hrec and "inst::table_runs(&all)" in hrec and "gpu_pools_generation()" in hrec and "recipe::use_raw(m.entry, m.gen, frame)" in hrec and "bindless::touch(slots[i], frame, m.slots[i]" in hrec and "lit->second.frame = frame" in hrec,
          "hrec keeps the store's rows, writes the ones that changed and looks after what a record names")
     need("inst::store().material_changed(geo)" in hrec, "a lit draw that changes what a geometry's records are made of tells the store")
     inst_cpp = (VK / "vk_rt_inst.cpp").read_text(encoding="utf-8")

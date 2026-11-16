@@ -221,11 +221,16 @@ uint32_t slot_for(const nvn_tex* t, const nvn_view* v, bool has_view, uint64_t f
     return answer;
 }
 
-bool touch(uint32_t slot, uint64_t frame) {
+bool touch(uint32_t slot, uint64_t frame, uint32_t incarnation) {
     State& s = st();
     std::lock_guard lk(s.mu);
     if (!s.ok || !s.prepared || (slot < s.held.size() && s.held[slot].stale)) return false;
-    return s.slots.touch(slot, frame);
+    return s.slots.touch(slot, frame, incarnation);
+}
+uint32_t incarnation(uint32_t slot) {
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    return s.slots.given(slot);
 }
 
 void frame(uint64_t now) {

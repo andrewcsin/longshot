@@ -1360,7 +1360,8 @@ one in 4 with bits; all with `check`) and, once in 16 frames, the dormant ones (
 them; a record is made when the slot is written (`hrec::place`, at its look: one in 16 frames) and kept by what it names, each looked after on its **turn, one in 4 frames** (inside the 8 a bindless slot lives; all of
 them with `check`), `hrec::keep_row`:
 - **the bindless slots** it names (the colour's, the residual's six, the alpha's, the ground's map) are kept in use (`bindless::touch`: a slot nothing used for 8 frames is let go and given again, and a record
-  naming it would then show another texture). The table remembers what each slot was given for (the texture and the view) and, when textures have been destroyed since the last frame, asks for them again: a
+  naming it would then show another texture). A record keeps with it **how many times each slot had been given** when it was made, and a touch of a slot given again since (a loading screen of more than 8 frames
+  lets every slot go, the new area's textures take their numbers, and a kept caster's row still named them) is refused: the record is made again. The table remembers what each slot was given for (the texture and the view) and, when textures have been destroyed since the last frame, asks for them again: a
   slot whose texture or view is not the one it was given for is **stale**, a touch of it is refused, the record is made again and the slot is let go by the idle rule as before;
 - **the residual's entry** in the table of residuals (kept as long as a lit draw asks for it, else given to another residual when the table is full) is used this frame by its generation (`recipe::use_raw`);
   one given away makes the record to be made again (which falls back to the one texture, as the old path did for a geometry no lit draw has been seen of lately). The entry a record was made from is
@@ -1368,6 +1369,9 @@ them with `check`), `hrec::keep_row`:
   another residual, which the check showed in the Market after a teleport, where the new area's residuals take the table's entries the old area's draws held;
 - **the addresses** of the game's index and vertex streams (as a recording binds them) are the pools' state when the record was made: `gpu_pools_generation()` (a pool made, replaced or let go) is kept with the
   row, and a row made under another is made again at its next look. A mirror made for a pool that had none changes the address and is not told by it: the look one in 16 frames makes it again;
+- **the lit draw's values the record was made from** (the program, the coordinate's matrix, the streams) are one set for a geometry, the last textured lit draw of it, whichever instance drew it: that was the old
+  path's rule and is kept (a model placed twice with other tilings has the last drawn's matrix in both records). A kept record keeps the set alive (its age, 600 frames, is run only against geometry with no record
+  kept), and a set let go tells the store, so the records of it are made again without it, as the old rules make them;
 - **what the lit draw told** (`hrec::lit_draw`: the program, the coordinate's stream, the recipe's words, the ground's entry) is hashed when a lit draw of the geometry differs from the one before's, and the store's
   slots of that geometry are made again (as a late material does): a model the camera draws lit, and then leaves, takes its new record.
 The records of the frame's own instances (the camera's draws, characters, the ground, the cards) are made each frame as before. `RX_VK_RT_PERSIST=check` compares each stored record with the one `hrec::expected`

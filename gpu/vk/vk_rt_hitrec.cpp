@@ -101,7 +101,8 @@ struct State {
     std::vector<rt_hitrec::Rec> records;
     struct RowMeta {   // (a record of a kept instance and what it was made from: the residual entry's generation, the pools' generation at that time)
         uint32_t gen = 0, entry = rt_hitrec::kNoResid;
-        uint64_t pools = 0;
+        uint64_t pools = 0, geo = 0;   // (the pools' generation; the geometry's hash, whose lit draw's values the record was made from: kept in use while the record is)
+        uint32_t slots[8] = {};       // (how many times each bindless slot the record names had been given when it was made, see keep_row)
     };
     std::vector<RowMeta> meta;   // (by row, as `records`)
     bool table_new = false;      // (the table was made new this frame: every row is written)
@@ -274,8 +275,14 @@ void begin(uint64_t frame) {
     S.addresses.clear(), S.textures.clear();
     recipe::begin(frame);
     cards_begin(frame);
-    for (auto it = S.lit.begin(); it != S.lit.end();)   // (a geometry no lit draw has been seen of for 600 frames is let go)
-        it = frame - it->second.frame > 600 ? S.lit.erase(it) : std::next(it);
+    for (auto it = S.lit.begin(); it != S.lit.end();) {   // (a geometry no lit draw has been seen of for 600 frames is let go)
+        if (frame - it->second.frame <= 600) {
+            ++it;
+            continue;
+        }
+        inst::store().material_changed(it->first);   // (ours, not #727's: the instance store's records of it are made again, without the lit draw's values, as the old rules make them)
+        it = S.lit.erase(it);
+    }
     free_dead(S);
     if (bindless::ready()) bindless::frame(frame);
 }
@@ -514,7 +521,11 @@ static void make_row(uint32_t instance, const Draw& d, bool quiet, rt_hitrec::Re
     }
     set_record(S, instance, made);
     if (S.meta.size() <= instance) S.meta.resize(static_cast<size_t>(instance) + 1);
-    S.meta[instance] = {gen, entry, gpu_pools_generation()};
+    State::RowMeta& meta = S.meta[instance];
+    meta = {gen, entry, gpu_pools_generation(), d.geo, {}};
+    const uint32_t slots[8] = {made.slot, made.rslot[0], made.rslot[1], made.rslot[2], made.rslot[3], made.rslot45 & 0xffffu, made.rslot45 >> 16, made.alpha_slot};
+    for (int i = 0; i < 8; i++)
+        if (slots[i] != rt_hitrec::kNoSlot) meta.slots[i] = bindless::incarnation(slots[i]);
 }
 
 void place(uint32_t instance, const Draw& d) { make_row(instance, d, false, nullptr); }
@@ -535,8 +546,10 @@ bool keep_row(uint32_t row, uint64_t frame) {
     // (the textures' slots in the bindless table: kept in use as long as the record names them, where a slot nothing used for 8 frames is let go and given again. False: no key holds the slot any more, or
     // its texture or view is not the one it was given for)
     const uint32_t slots[8] = {r.slot, r.rslot[0], r.rslot[1], r.rslot[2], r.rslot[3], r.rslot45 & 0xffffu, r.rslot45 >> 16, r.alpha_slot};
-    for (const uint32_t slot : slots)
-        if (slot != rt_hitrec::kNoSlot && !bindless::touch(slot, frame)) return false;
+    for (int i = 0; i < 8; i++)
+        if (slots[i] != rt_hitrec::kNoSlot && !bindless::touch(slots[i], frame, m.slots[i] ? m.slots[i] : 0xffffffffu)) return false;
+    // (the lit draw's values the record was made from stay while the record does: the age that lets a geometry's go, 600 frames, is not run against a kept record)
+    if (const auto lit = S.lit.find(m.geo); lit != S.lit.end()) lit->second.frame = frame;
     // (the residual's entry of the table: kept as long as the record names it, an entry nothing used for 2 frames is given to another residual when the table is full)
     if (m.entry != rt_hitrec::kNoResid && !recipe::use_raw(m.entry, m.gen, frame)) return false;
     return true;

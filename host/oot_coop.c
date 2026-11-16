@@ -941,13 +941,14 @@ static int send_fn(int member, uint8_t kind, const uint8_t *bytes, size_t n, voi
 }
 
 
-/* G.lock held. What may be shown now, which is presentation only: not a save write, inventory change, travel or download. 0: nothing (co-op is off, the
-   live view is not joined or is of another room session than the engine was told, or the room's terms are not accepted: the rules, a permission, the key
-   that signs them, the save, the room's mode, or on a copy the acceptance). Otherwise 1, plus 2 when the whole offer is accepted as well, which the durable
-   and temporary capabilities need: a member that just appeared, one not yet identified or one nobody accepted leaves the 1 as it is (the engine's presence
-   does not depend on who else is in the room).
-   *o: the engine's offer, its unidentified and disagree counted as they concern the members shown. *members: the members this player accepted that the LIVE
-   roster lists in the session the engine accepted them in. A roster the engine has not heard yet (the frames between the session's publication and
+/* G.lock held. What may be shown now, which is presentation only: not a save write, inventory change or download. 0: nothing (co-op is off, the live view is
+   not joined or is of another room session than the engine was told, or the room's terms are not accepted: the rules, a permission, the key that signs them,
+   the save, the room's mode, or on a copy the acceptance). Otherwise 1, plus 2 when the whole offer is accepted as well, which the durable capability needs
+   (and the offer's numbers in the context, and a copy's kit): a member that just appeared, one not yet identified or one nobody accepted leaves the 1 as it
+   is (the engine's presence does not depend on who else is in the room), and Go to friend (the temporary capability of a normal save) stands on the terms and
+   on the one friend, not on the 2.
+   *o: the engine's offer, its terms, unidentified and disagree counted as they concern the members shown. *members: the members this player accepted that the
+   LIVE roster lists in the session the engine accepted them in. A roster the engine has not heard yet (the frames between the session's publication and
    view_changed) only changes who is in it: a newcomer is not, a member that left is not, the others are. *terms: what presentation is bound to. */
 static int presentation_locked(const CoopView *v, CoopOffer *o, uint32_t *members, uint32_t *terms) {
     *members = *terms = 0;
@@ -960,7 +961,7 @@ static int presentation_locked(const CoopView *v, CoopOffer *o, uint32_t *member
         const int id = v->member[i].id;
         if (id >= 1 && id <= COOP_MAX_MEMBERS && (p.members >> id & 1) && p.session[id] == v->member[i].session) *members |= 1u << id;
     }
-    o->rules = p.rules, o->unidentified = 0, o->disagree = p.disagree;
+    o->rules = p.rules, o->terms = p.terms, o->unidentified = 0, o->disagree = p.disagree;
     *terms = p.terms;
     return 1 | (offered && (coop_profile_active() ? o->presence_accepted : o->accepted && coop_sync_open(G.eng)) ? 2 : 0);
 }
@@ -1008,9 +1009,11 @@ int hos_oot_coop_kit_accept(const char *stamp, uint32_t token) {
 }
 
 /* The engine owns consent; the session gets only current member/session bindings (G.lock held). The session thread may only narrow what the game thread
-   granted: everything when the room's terms or this player's own room are not the ones it was given for, the durable and temporary capabilities (and the kit
-   consent) when the whole offer is not accepted as it was, and the binding of a member that is no longer accepted: a newcomer or a member that left takes
-   nothing from the others.
+   granted: everything when the room's terms or this player's own room are not the ones it was given for; the durable capability and the offer's numbers when
+   the whole offer is not accepted as it was (a newcomer, a member that left, an admission); on a copy the temporary capability (the kit's) and the kit
+   consent when the whole offer is not accepted as it was or this copy load's consent is not what it was; and the binding of a member that is no longer
+   accepted. A newcomer or a member that left takes nothing from the others, and nothing of what stands on the terms and one friend (bodies, labels, chat,
+   Go to friend on a normal save).
    Read the live view, not G.view: a roster and a removal can arrive in the same receive batch before on_view. */
 static void gameplay_revoke_locked(const CoopView *v) {
     CoopGameplayContext c = G.gameplay.context;
@@ -1023,11 +1026,11 @@ static void gameplay_revoke_locked(const CoopView *v) {
         c = (CoopGameplayContext){0};
         drop_kit = 1;
     } else {
-        const unsigned strict = c.capabilities & (COOP_GAMEPLAY_DURABLE | COOP_GAMEPLAY_TEMPORARY);
-        int valid = (present & 2) && o.token == c.offer && o.rules.epoch == c.rules_epoch;
-        if (valid && coop_profile_active() && ((strict & COOP_GAMEPLAY_DURABLE) ||
-            ((strict & COOP_GAMEPLAY_TEMPORARY) && !kit_consent_locked(v, &o)))) valid = 0;
-        if (strict && !valid) c.capabilities &= ~strict, c.offer = c.rules_epoch = 0, drop_kit = 1;
+        const int whole = (present & 2) && o.token == c.offer && o.rules.epoch == c.rules_epoch;
+        const unsigned drop = (!whole || coop_profile_active() ? COOP_GAMEPLAY_DURABLE : 0) |
+                              (coop_profile_active() && (!whole || !kit_consent_locked(v, &o)) ? COOP_GAMEPLAY_TEMPORARY : 0);
+        if (!whole) c.offer = c.rules_epoch = 0;
+        if (c.capabilities & drop) c.capabilities &= ~drop, drop_kit = 1;
         if (G.kit_offer && !((present & 2) && kit_consent_locked(v, &o))) drop_kit = 1;
         for (int id = 1; id <= COOP_GAMEPLAY_MEMBERS; id++)
             if (c.accepted_session[id] && !(members & (1u << id))) c.accepted_session[id] = 0;
@@ -1216,7 +1219,7 @@ static int offer_of(CoopOffer *o, uint64_t now) {
     if (has && !coop_profile_active() && status != OOT_KIT_OFF) {
         snprintf(o->refusal, sizeof o->refusal, "%s", status < 0 ? "Unsupported or incompatible temporary kit." :
                  "This kit needs Temporary save. Leave, make a copy, then join again.");
-        o->accepted = 0;
+        o->accepted = 0, o->terms = 0;
         return 0;
     }
     for (int i = 0; i < o->n; i++)
@@ -1899,17 +1902,18 @@ static void gameplay_context_locked(void) {
         (present = presentation_locked(&view, &offer, &members, &terms))) {
         context.version = COOP_GAMEPLAY_VERSION, context.size = sizeof context;
         /* presentation is granted with the room's terms; what a game does or writes needs the whole offer as well, so a member nobody accepted yet holds those
-           (and only those) back */
+           (and only those) back: the durable capability, the offer's numbers that bind it, and a copy's kit. Go to friend (the temporary capability of a normal
+           save) stands on the terms and on the friend it uses, not on the whole offer. */
         context.capabilities = temporary || !(present & 2) ? 0 : COOP_GAMEPLAY_DURABLE;
         if (coop_feature_present(&offer.rules, COOP_RULE_PRESENCE, &presence) &&
             (presence & (COOP_PRESENCE_BODIES | COOP_PRESENCE_HEALTH | COOP_PRESENCE_ARROWS | COOP_PRESENCE_PLACE)))
             context.capabilities |= COOP_GAMEPLAY_PRESENTATION;
         int warp = 0;
-        if ((present & 2) && ((!temporary && coop_feature_present(&offer.rules, COOP_RULE_WARP, &warp) && warp == 1) ||
-                              (temporary && kit_consent_locked(&view, &offer))))
+        if ((!temporary && coop_feature_present(&offer.rules, COOP_RULE_WARP, &warp) && warp == 1) ||
+            ((present & 2) && temporary && kit_consent_locked(&view, &offer)))
             context.capabilities |= COOP_GAMEPLAY_TEMPORARY;
         context.terms = terms;
-        if (context.capabilities & (COOP_GAMEPLAY_DURABLE | COOP_GAMEPLAY_TEMPORARY)) context.offer = offer.token, context.rules_epoch = offer.rules.epoch;
+        if (present & 2) context.offer = offer.token, context.rules_epoch = offer.rules.epoch;
         context.room_session = view.session;
         context.save_generation = G.save_generation, context.area_generation = G.area_generation;
         for (int i = 0; i < view.n && i < COOP_MAX_MEMBERS; i++) {

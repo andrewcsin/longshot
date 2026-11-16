@@ -962,15 +962,19 @@ was accepted as; on a copy the session the presence acceptance recorded) and `pr
 accepted in. A newcomer, an unidentified member and a member nobody accepted are in no mask, and the room's other members
 are not held back by them: `coop_sync_offer` still makes the whole offer (`accepted` is the terms and every member,
 `pending` counts the identified members that are not accepted, `member[].accepted` is each member's own state, which the
-Co-op tab shows beside each name).
+Co-op tab shows beside each name) and carries the terms' number too (`CoopOffer.terms`, the number `presence.terms` is, 0
+when the terms are not accepted): the one thing the game side reads when something stands on the terms and on one friend,
+not on the whole offer.
 
 `presentation_locked` (`host/oot_coop.c`) is the one gate: nothing is shown when co-op is off, the live view is not joined or
 carries another room session than the one the engine was told, or the engine's terms are 0. It no longer compares the
 session's view version with the engine's copy: the members are the engine's mask intersected with the **live** roster by
-`(id, session)`. It returns the presentation (1) and whether the whole offer is accepted too (2): the durable and temporary
-capabilities (progress writer, Go to friend, the kit) need the 2; bodies, labels, chat and notices, and hit observations
-need only the 1. The session thread may only narrow the context it published (`gameplay_revoke_locked`): everything when the
-terms or this player's own room changed, the strict capabilities when the whole offer is no longer accepted as it was, and a
+`(id, session)`. It returns the presentation (1) and whether the whole offer is accepted too (2): the durable capability
+(the progress writer, with the offer's number and the charter's epoch the context then carries) and the duel's readiness
+need the 2; bodies, labels, chat and notices, hit observations and **Go to friend** (the temporary capability on a normal save) need only the
+1; a copy's sword-practice kit (the temporary capability there) still needs the 2. The session thread may only
+narrow the context it published (`gameplay_revoke_locked`): everything when the terms or this player's own room changed,
+the durable capability and the offer's numbers when the whole offer is no longer accepted as it was, a copy's kit with it, and a
 member's binding when that member is no longer accepted.
 
 On a temporary copy the same holds with its own acceptance: **Accept to see and talk** records the terms and the session of
@@ -1181,8 +1185,10 @@ Read this before you join a room.
   game that started again is another player (another key) and waits. A change of the rules, of a permission (names,
   presence, chat, Go to friend, ...), of the key that signs them or of the save you play still takes everyone from
   everybody until you accept again. What still waits for the room as a whole, everybody present identified and accepted:
-  progress and pools (and the copy of your save they wait for), Go to friend, the sword-practice kit, downloads; the
-  tab's **Accept** takes the whole offer.
+  progress and pools (and the copy of your save they wait for), the sword-practice kit and downloads; the tab's **Accept** takes the
+  whole offer. Go to friend between friends you accepted and the maker's own Room rules page do not wait (see their sections): while
+  a newcomer waits you can travel to a friend you accepted, and the maker can still change a rule (which withdraws everyone's
+  acceptance, as ever).
 
 ### Going back to your save from before a session
 
@@ -1344,13 +1350,17 @@ changed category/feature rules or pool resets (or both). The preview carries a l
 and removal sets, separate from the pool epoch: admitting an already-visible player is a member change even when
 every displayed name and key stays the same. These observations only explain cancellation; they do not replace or
 relax consent. Other changes not exposed in the preview ask you to review both. Read-only rules show no left/right
-**Change** footer; the maker's editable draft keeps it. The maker may edit its local Room rules after accepting;
-saving asks the existing engine to sign the changed draft and everyone must accept it again.
+**Change** footer; the maker's editable draft keeps it. The maker may edit its local Room rules once it has accepted the room's
+terms, also while a newcomer waits to be accepted (the page reads the terms' number the view carries, not whether the whole
+offer is accepted: before that, and in a game that did not make the room, it is the signed preview); saving asks the existing
+engine to sign the changed draft and everyone must accept it again, so the change withdraws everyone's acceptance as ever.
 PvP Accept help and the acceptance log describe setup only:
 no progress is shared and no fight starts. Co-op keeps its progress-sharing help and copy/apply log wording.
 The normal copy-before-progress rule remains in force. Joining, accepting and readiness are separate decisions.
 The host/renderer view uses API 28 for the combined membership revision, pool epoch and temporary-profile status
-(27 is the terms-only view; 26 was the earlier temporary-profile view). Both binaries must use the matching interface.
+(27 is the terms-only view; 26 was the earlier temporary-profile view). API 32 adds the view's `terms` number (the room's terms this
+player accepted, 0 when not), which the maker's Room rules page and Go to friend read instead of the whole
+offer's `accepted`. Both binaries must use the matching interface.
 
 The first Accept stays armed across menu frames while you read the signed terms, including moving between their rows.
 Back returns to the same Accept row for confirmation. Selecting a different room action, closing the menu or receiving
@@ -1426,10 +1436,12 @@ sessions. Revocation closes the capability and advances its generation; reaccept
 queued work from before the revocation. A **presentation** writer (bodies) is bound to what presentation needs only: the
 presentation generation (the room's terms, the room session, this save and this area, the capability itself) and, for a
 member's ticket, that member's own generation (its binding). A newcomer, another member's acceptance, leave or restart, the
-whole offer's number (it covers the member list) and the charter's epoch (an admission) change nothing for it; every other
-slot keeps the generation that moves with any change of the context, and the travel slot its own. The context
-(`COOP_GAMEPLAY_VERSION` 4) carries `terms`; `offer` and `rules_epoch` are required, and bind, only for the durable and
-temporary capabilities. Presentation, temporary effects and durable progression are separate
+whole offer's number (it covers the member list) and the charter's epoch (an admission) change nothing for it. The travel
+slot (Go to friend) is bound to what a journey needs: the temporary capability, the room session, the terms, this save and
+its friend's own generation; not the area (a journey crosses one), not the whole offer, not another member. Every other
+slot keeps the generation that moves with any change of the context. The context (`COOP_GAMEPLAY_VERSION` 4) carries
+`terms`; `offer` and `rules_epoch` are set while the whole offer is accepted, and are required, and bind, only for the
+durable capability. Presentation, temporary effects and durable progression are separate
 capabilities, not permission to use one another's writers. This is trusted native code, not a sandbox or a plugin SDK.
 
 The progress adapter is a durable writer: it checks the current accepted room and completed backup, then dispatches a bounded
@@ -2108,6 +2120,11 @@ Current-build two-game pictures, physical controls, Windows and multi-player rea
 In the Co-op tab, choose **Go to friend**, select an accepted friend with Left/Right, and press Enter/A twice.
 The maker must enable **Go to friend** (`coop_warp=1`, signed rule64, default0) in Room rules and everybody must
 accept the changed terms. This does not pull another player or change anybody's age, equipment or inventory.
+A newcomer who waits to be accepted (silent for its first seconds, not identified, or identified and not yet accepted) does
+not stop it: the row and the journey stand on the room's terms you accepted and on the friend you chose, not on the
+whole offer, so you can still travel to a friend you accepted, and a newcomer arriving or being accepted, another member
+leaving, or the maker admitting someone to the pools between the two presses or during a journey changes nothing for it. The
+friend's own leave or new game, and a change of the rules, a permission, the key that signs them or the save, still end it.
 This action is only available on normal saves. See-and-talk consent on a copy never authorizes travel.
 It uses the precise position already shared by the accepted presence feature and the friend's local body-display
 choice; it does not enable extra position disclosure. Both builds must support the same pose format.
@@ -2135,9 +2152,11 @@ late placement from cancelled work. The native map change, once accepted, still 
 Use the game's own exits, or choose Go to friend again once the target is fresh and you can move safely.
 Local experimental teleport event/starter overrides refuse this action instead of altering its native request.
 
-The single travel writer uses the gameplay owner's temporary capability. Only this writer's ticket survives an
-area-only boundary; changes to consent, room/session, rules, save or capabilities retire it permanently, even if
-the same terms are immediately accepted again. Other writers' tickets still expire on every area generation.
+The single travel writer uses the gameplay owner's temporary capability. Its ticket is bound to the room session, the terms,
+this save, the capability and its friend's own binding: it survives an area boundary (a journey crosses one), a newcomer, the
+whole offer's acceptance and another member's leave; changes to consent, room/session, rules, save, capabilities or the
+friend's binding retire it permanently, even if the same terms are immediately accepted again.
+Other writers' tickets still expire on every area generation.
 No network packet requests travel or chooses a native entrance, event, actor or memory address.
 An accepted secret holder can still lie about a pose: invite trusted friends. A valid coordinate is not proof of
 safe ground; collision, environmental hazards and the current-head first arrival remain two-game proof requirements.

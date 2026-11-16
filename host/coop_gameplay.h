@@ -11,8 +11,8 @@ enum { COOP_GAMEPLAY_PROGRESS, COOP_GAMEPLAY_BODIES, COOP_GAMEPLAY_WORLD, COOP_G
 enum { COOP_GAMEPLAY_PRESENTATION = 1, COOP_GAMEPLAY_TEMPORARY = 2, COOP_GAMEPLAY_DURABLE = 4,
        COOP_GAMEPLAY_CAPS = 7 };
 // terms: a number over the room's terms (the rules and permissions, the key that signs them, the save), which no member's arrival, acceptance or leave
-// changes: what presentation is bound to. offer and rules_epoch (the whole offer's number, which covers the member list, and the charter's epoch) are
-// needed, and bind, only for the durable and temporary capabilities.
+// changes: what presentation and the temporary capability's journeys (Go to friend) are bound to. offer and rules_epoch (the whole offer's
+// number, which covers the member list, and the charter's epoch) are set while the whole offer is accepted, and are needed, and bind, only for the durable capability.
 typedef struct {
     uint32_t version, size;
     uint32_t capabilities, offer, rules_epoch, terms;
@@ -24,8 +24,9 @@ typedef struct {
     uint32_t version, size, slot, capability, payload_size;
     CoopGameplayWrite write;
 } CoopGameplayWriter;
-// generation: every change of the context. travel_generation: every change but the area's. presence_generation: a change of what presentation is bound to
-// (the presentation capability, the room's session, the terms, the save and the area). member_generation[m]: a change of member m's own binding.
+// generation: every change of the context. travel_generation: a change of what a journey is bound to (the temporary capability, the room's session, the
+// terms, the save: not the area, the whole offer, the other members). presence_generation: a change of what presentation is bound to (the presentation
+// capability, the room's session, the terms, the save and the area). member_generation[m]: a change of member m's own binding.
 typedef struct {
     CoopGameplayContext context;
     CoopGameplayWriter writer[COOP_GAMEPLAY_WRITERS];
@@ -51,26 +52,24 @@ static inline int coop_gameplay_context_valid(const CoopGameplayContext *context
     return context && context->version == COOP_GAMEPLAY_VERSION && context->size == sizeof *context &&
            !(context->capabilities & ~COOP_GAMEPLAY_CAPS) && context->room_session && context->save_generation &&
            context->area_generation && context->terms &&
-           (!(context->capabilities & (COOP_GAMEPLAY_TEMPORARY | COOP_GAMEPLAY_DURABLE)) || (context->offer && context->rules_epoch));
+           (!(context->capabilities & COOP_GAMEPLAY_DURABLE) || (context->offer && context->rules_epoch));
 }
 
 static inline void coop_gameplay_publish(CoopGameplay *owner, const CoopGameplayContext *context) {
     CoopGameplayContext closed = {0};
     if (!coop_gameplay_context_valid(context)) context = &closed;
     if (memcmp(&owner->context, context, sizeof *context)) {
-        // A locally confirmed journey crosses one area boundary. Only its ticket survives area-only changes;
-        // consent, capabilities, save, room and accepted sessions still cancel it, including revoke/reaccept.
-        CoopGameplayContext same_area = owner->context;
-        same_area.area_generation = context->area_generation;
-        if (memcmp(&same_area, context, sizeof *context) && owner->travel_generation != UINT64_MAX)
-            owner->travel_generation++;
         // A presentation ticket is bound to what presentation needs only (the room's terms, this save and area, its own member's binding): another
-        // member's arrival, acceptance or leave, the whole offer's number and the charter's epoch change nothing for it.
+        // member's arrival, acceptance or leave, the whole offer's number and the charter's epoch change nothing for it. A travel ticket (Go to friend; a
+        // locally confirmed journey crosses one area boundary) is bound to what a journey needs: the temporary capability, the room, the terms, this save, and
+        // its own friend's binding. Only these end it, including revoke and reaccept; the area, a newcomer and the whole offer's acceptance do not.
         const CoopGameplayContext *old = &owner->context;
         unsigned wrapped = 0;
-        if (((old->capabilities ^ context->capabilities) & COOP_GAMEPLAY_PRESENTATION) || old->room_session != context->room_session ||
-            old->terms != context->terms || old->save_generation != context->save_generation || old->area_generation != context->area_generation)
+        const int terms_moved = old->room_session != context->room_session || old->terms != context->terms || old->save_generation != context->save_generation;
+        if (((old->capabilities ^ context->capabilities) & COOP_GAMEPLAY_PRESENTATION) || terms_moved || old->area_generation != context->area_generation)
             wrapped |= !++owner->presence_generation;
+        if ((((old->capabilities ^ context->capabilities) & COOP_GAMEPLAY_TEMPORARY) || terms_moved) && owner->travel_generation != UINT64_MAX)
+            owner->travel_generation++;
         for (unsigned m = 1; m <= COOP_GAMEPLAY_MEMBERS; m++)
             if (old->accepted_session[m] != context->accepted_session[m]) wrapped |= !++owner->member_generation[m];
         owner->context = *context;
@@ -88,11 +87,11 @@ static inline int coop_gameplay_permitted(const CoopGameplay *owner, unsigned sl
     return member ? session && owner->context.accepted_session[member] == session : session == owner->context.room_session;
 }
 
-// The generations a ticket of this slot and member is valid for: a presentation writer's are the presentation generation and, for a member, its own;
-// the travel slot's is its own; every other slot's is the generation of every change of the context. (permitted checked the slot.)
+// The generations a ticket of this slot and member is valid for: a presentation writer's are the presentation generation and, for a member, its own; the
+// travel slot's are its own and, for a member, its own; every other slot's is the generation of every change of the context. (permitted checked the slot.)
 static inline uint64_t coop_gameplay_bound(const CoopGameplay *owner, unsigned slot, unsigned member, uint64_t *member_generation) {
     const int presentation = owner->writer[slot].capability == COOP_GAMEPLAY_PRESENTATION;
-    *member_generation = presentation && member ? owner->member_generation[member] : 0;
+    *member_generation = (presentation || slot == COOP_GAMEPLAY_TRAVEL) && member ? owner->member_generation[member] : 0;
     return slot == COOP_GAMEPLAY_TRAVEL ? owner->travel_generation : presentation ? owner->presence_generation : owner->generation;
 }
 

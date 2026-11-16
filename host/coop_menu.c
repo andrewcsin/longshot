@@ -125,6 +125,7 @@ static void demo_view(MkwVkCoopView *v) {
             phase = 6;
         }
         v->accepted = g_demo.accepted;
+        v->terms = g_demo.accepted ? kDemoOffer : 0;   /* (a made-up room's terms are the whole offer's) */
         v->remedies = g_demo.made;
     }
     v->version = (uint32_t)(g_demo.asks << 8 | g_demo.state << 4 | phase);
@@ -283,6 +284,7 @@ void hos_coop_menu_view(MkwVkCoopView *out) {
             }
         }
     }
+    out->terms = offer.terms;   /* (the terms alone, whoever else waits: also while the offer is not accepted as a whole, or not made yet) */
     if (has) {
         out->offer = offer.token, out->accepted = out->temporary_save ? offer.presence_accepted : offer.accepted;
         out->unidentified = offer.unidentified;

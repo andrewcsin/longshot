@@ -1485,6 +1485,23 @@ static int presence_matches(CoopSync *s, const CoopOffer *o) {
     return 1;
 }
 
+// The terms' number when this player holds the room's terms accepted as they stand, whoever else is in the room, else 0: outside a room or before the rules
+// are known, when the room is refused, on a copy before the player accepted to see and talk (or after anything withdrew it), and on a normal save before the
+// terms were accepted, when the room is not Co-op, or before the copy of the save was made. What coop_sync_presence and CoopOffer.terms say.
+static uint32_t terms_granted(CoopSync *s) {
+    if (!s->in_room || !s->have_room) return 0;
+    char refusal[96] = "";
+    int mode = COOP_ROOM_OFF;
+    refusal_text(s, refusal);
+    if (refusal[0] || !coop_feature_present(&s->room, COOP_RULE_ROOM_MODE, &mode)) return 0;
+    if (s->temporary) {
+        if (!presence_terms_ok(s)) return 0;
+    } else if (!terms_accepted(s) || mode != COOP_ROOM_COOP || s->copy != 1 || s->copy_gen != s->save_gen) {
+        return 0;
+    }
+    return terms_number(s);
+}
+
 // ---- the offer
 int coop_sync_offer(CoopSync *s, CoopOffer *o, uint64_t now) {
     memset(o, 0, sizeof *o);
@@ -1524,6 +1541,7 @@ int coop_sync_offer(CoopSync *s, CoopOffer *o, uint64_t now) {
     o->maker_moved = s->maker && s->maker != s->self && s->peer[s->maker].ident && s->peer[s->maker].kid != s->ch.kid;
     o->new_save = s->accepted && s->save_gen != s->acc_save_gen;
     o->copy = s->copy_gen == s->save_gen ? s->copy : 0;
+    o->terms = terms_granted(s);   // (before the offer waits for a member or refuses one: it does not depend on who else is in the room)
     // the members this player consented to, one by one, under the terms it accepted: what the Co-op tab shows beside each name. A newcomer is pending
     // until its own acceptance, and moves nobody else
     if (!o->refusal[0]) {
@@ -1641,21 +1659,14 @@ int coop_sync_presence(CoopSync *s, CoopPresence *out, uint64_t now) {
     memset(out, 0, sizeof *out);
     if (now > s->now) s->now = now;
     if (!s->in_room || !s->have_room) return 0;
-    char refusal[96] = "";
-    int mode = COOP_ROOM_OFF;
-    refusal_text(s, refusal);
-    if (refusal[0] || !coop_feature_present(&s->room, COOP_RULE_ROOM_MODE, &mode)) return 0;
-    if (s->temporary) {
-        if (!presence_terms_ok(s)) return 0;
-    } else if (!terms_accepted(s) || mode != COOP_ROOM_COOP || s->copy != 1 || s->copy_gen != s->save_gen) {
-        return 0;
-    }
+    const uint32_t terms = terms_granted(s);
+    if (!terms) return 0;
     for (int id = 1; id <= COOP_MAX_MEMBERS; id++)
         if (member_consented(s, id)) out->members |= 1u << id, out->session[id] = s->peer[id].session;
     out->disagree = charter_differs(s, out->members);
     out->rules = s->room;
     out->rules.maker = (uint8_t)member_of_kid(s, s->ch.kid);
-    out->terms = terms_number(s);
+    out->terms = terms;
     return 1;
 }
 

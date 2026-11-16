@@ -191,9 +191,11 @@ int main(void) {
     temporary = 0; apply(&ctx, 1234); assert(G.gameplay.context.capabilities & COOP_GAMEPLAY_DURABLE);
     hos_oot_coop_meter_update(&ctx); assert(mends == base_mends + 10000 && !G.meter_want && !hos_oot_coop_meter_wanted && !locked);   // asked once, with the manager
     G.meter_want = 240; hos_oot_coop_meter_wanted = 1;
-    current.accepted = 0; hos_oot_coop_meter_update(&ctx);   // consent revoked since the last present: seen first, no ticket
+    current.accepted = 0; hos_oot_coop_meter_update(&ctx);   // the whole offer's acceptance withdrawn since the last present: seen first, no durable ticket (the terms stand: only the temporary capability stays)
+    assert(mends == base_mends + 10000 && G.meter_want == 240 && !(G.gameplay.context.capabilities & COOP_GAMEPLAY_DURABLE) && !locked);
+    terms_on = 0; hos_oot_coop_meter_update(&ctx);   // the terms withdrawn too: nothing at all, still no ticket
     assert(mends == base_mends + 10000 && G.meter_want == 240 && !G.gameplay.context.capabilities && !locked);
-    current.accepted = 1; hos_oot_coop_meter_update(&ctx); assert(mends == base_mends + 10000 && G.meter_want == 240);   // (the present publishes it again)
+    terms_on = 1; current.accepted = 1; hos_oot_coop_meter_update(&ctx); assert(mends == base_mends + 10000 && G.meter_want == 240);   // (the present publishes it again)
     apply(&ctx, 1234); hos_oot_coop_meter_update(&ctx); assert(mends == base_mends + 20000 && !G.meter_want && !locked);
     G.meter_want = 240; hos_oot_coop_meter_wanted = 1; G.gate = 0; apply(&ctx, 1234);   // the game is not being played: the present closed the context
     hos_oot_coop_meter_update(&ctx); assert(mends == base_mends + 20000 && G.meter_want == 240 && !locked);

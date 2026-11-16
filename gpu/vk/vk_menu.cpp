@@ -1044,11 +1044,11 @@ int coop_removable(const MkwVkCoopView& v, const MkwVkCoopMember** chosen) {
 
 int coop_friend_at = 0, coop_friend_pending = 0;
 char coop_friend_key[24] = "";
-uint32_t coop_friend_offer = 0, coop_friend_epoch = 0;
+uint32_t coop_friend_terms = 0;   // (the terms the first press saw: the rules, a permission, the key and the save; not the offer, which every newcomer moves)
 int coop_friends(const MkwVkCoopView& v, const MkwVkCoopMember** chosen) {
     int n = 0;
     *chosen = nullptr;
-    if (v.state != HOS_COOP_STATE_JOINED || !v.accepted) return 0;
+    if (v.state != HOS_COOP_STATE_JOINED || !v.terms) return 0;   // (a friend this player accepted, under terms it accepted: while a newcomer waits too)
     for (int i = 0; i < v.n && i < HOS_COOP_MEMBERS; i++)
         n += !v.member[i].self && v.member[i].accepted && v.member[i].key[0];
     for (int i = 0, k = 0; n && i < v.n && i < HOS_COOP_MEMBERS; i++)
@@ -1059,7 +1059,7 @@ int coop_friends(const MkwVkCoopView& v, const MkwVkCoopMember** chosen) {
 bool coop_friend_matches(const MkwVkCoopView& v) {
     const MkwVkCoopMember* chosen = nullptr;
     return coop_friends(v, &chosen) && chosen && !chosen->away && chosen->id == coop_friend_pending &&
-           !strcmp(chosen->key, coop_friend_key) && v.offer == coop_friend_offer && v.rules_epoch == coop_friend_epoch;
+           !strcmp(chosen->key, coop_friend_key) && v.terms == coop_friend_terms;
 }
 /// A Co-op row's kind (kCoop*); -1 any other row
 int coop_kind(const Row& r) {
@@ -1143,7 +1143,7 @@ const char* coop_path_tag(const MkwVkCoopMember& m) {
 /// the room the player is in, read only, or the rules of the rooms this game makes
 const char* coop_rules_title() { return coop_rules_readonly ? "Room rules, signed by the maker" : "Room rules for rooms you make"; }
 void coop_preview_refresh() {
-    coop_rules_readonly = coop_in_room(coop_now) && (!coop_now.remedies || !coop_now.accepted);
+    coop_rules_readonly = coop_in_room(coop_now) && (!coop_now.remedies || !coop_now.terms);   // (the maker's page is its draft once it accepted the terms, whoever waits)
     coop_terms_count = 0;
     if (!coop_rules_readonly || !coop_now.rules_epoch) return;
     static const char* const names[] = {"Progress", "Items", "Songs", "Quest items", "Small keys", "Rupees", "Ammunition"};
@@ -1941,7 +1941,7 @@ void coop_press(const Row& r) {
         if (pending != &r || !coop_friend_matches(coop_now)) {
             pending = &r, coop_friend_pending = friend_now->id;
             snprintf(coop_friend_key, sizeof coop_friend_key, "%s", friend_now->key);
-            coop_friend_offer = coop_now.offer, coop_friend_epoch = coop_now.rules_epoch;
+            coop_friend_terms = coop_now.terms;
             return;
         }
         MkwVkCoopView fresh{};

@@ -200,7 +200,10 @@ void coop_sync_name(CoopSync *s, const char *name);   // this player's name, sig
 // (the members and disagree are filled in), and while a member that just appeared is not identified yet. accepted: this
 // player accepted that member, one by one, under the terms it accepted (the rules, the key that signs them, the save): what the
 // tab shows beside each name; pending counts the identified members that are not. The offer as a whole is accepted when the
-// terms and every member are, but a member's acceptance does not wait for the others': see coop_sync_presence.
+// terms and every member are, but a member's acceptance does not wait for the others': see coop_sync_presence. terms is the room's terms alone, the number
+// coop_sync_presence calls its terms (0: this player did not accept the terms as they stand, the room is refused, or its mode or the copy of the save rules
+// it out): set whoever else is in the room, also while an offer waits for a member that just appeared (token 0) and while one is not identified or not
+// accepted. What stands on the terms and on one friend, not on the whole offer (Go to friend, the sword-practice kit, the maker's Room rules page), reads it.
 typedef struct {
     int id, heard, maker, removed, accepted;
     char name[COOP_NAME_MAX + 1];   // the name it signed; "" until heard (the game side shows the relay's)
@@ -209,6 +212,7 @@ typedef struct {
 } CoopOfferMember;
 typedef struct {
     uint32_t token;     // the offer's number, random for each start of the game; 0: none
+    uint32_t terms;     // the terms' number (see above); 0: none accepted now
     int accepted;       // the player accepted this offer (values are applied once the copy is made: copy)
     int presence_accepted; // temporary-copy see/talk consent only; never ordinary acceptance or a completed backup
     int n;              // the other members

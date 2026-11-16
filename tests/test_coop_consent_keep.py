@@ -59,7 +59,7 @@ MUTATIONS = {
         "context.capabilities = temporary ? 0 : COOP_GAMEPLAY_DURABLE;", "oot",
         "a newcomer nobody accepted no longer holds the durable capability back"),
     "chat-unidentified": ("oot_coop.c",
-        "    o->rules = p.rules, o->unidentified = 0, o->disagree = p.disagree;", "    o->rules = p.rules, o->disagree = p.disagree;", "oot",
+        "    o->rules = p.rules, o->terms = p.terms, o->unidentified = 0, o->disagree = p.disagree;", "    o->rules = p.rules, o->terms = p.terms, o->disagree = p.disagree;", "oot",
         "an unidentified newcomer turns the chat off for the friends"),
     "revoke-closes-all": ("oot_coop.c",
         "            if (c.accepted_session[id] && !(members & (1u << id))) c.accepted_session[id] = 0;",

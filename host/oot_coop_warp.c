@@ -77,7 +77,8 @@ static const char *member_now(int id, const char *key) {
     if (!member) return "That player left the room.";
     if (member->away) return "That player is away.";
     CoopOffer offer;
-    if (!hos_oot_coop_offer(&offer) || !offer.accepted) return "Accept this room and its rules first.";
+    (void)hos_oot_coop_offer(&offer);   /* the published offer: its terms and members stand also while a member who just appeared leaves no offer to accept */
+    if (!offer.terms) return "Accept this room and its rules first.";
     int on = 0;
     if (!coop_feature_present(&offer.rules, COOP_RULE_WARP, &on) || on != 1) return "Go to friend is off in this room.";
     if (!coop_member_accepted(id)) return "That player's identity is not accepted.";

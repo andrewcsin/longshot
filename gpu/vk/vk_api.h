@@ -207,6 +207,10 @@ typedef struct MkwVkCoopView {
     int32_t duel_diagnostic;
     char duel_terms[192], duel_note[160], duel_digest[65], duel_score[160];
     char kit_token[64];   /* API29: exact offer/epoch/session/copy-generation confirmation, empty when unavailable */
+    /* (version 32) the number over the room's terms this player accepted (the rules, a permission, the key that signs them, the save; on a copy see and
+       talk), 0 when not: it moves with those and nothing else, so it stays while a member who just appeared, one that waits for acceptance or one that left
+       changes offer and accepted. The maker's Room rules page and Go to friend and its row stand on it and not on accepted. */
+    uint32_t terms;
 } MkwVkCoopView;
 /* what the tab asks (coop_command's cmd): make a room, join one (text: its secret as typed), leave it, accept the offer
    (number: its offer), the player's name and the relay ("host[:port]") as the fields set them (text; number 1: the field's

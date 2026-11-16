@@ -47,7 +47,7 @@ The environment (`env`):
     builds) with romfs/ and .longshot_exefs/ (never read from anywhere else, never copied off the PC)
   - make_game.py lift_key hashes every A64_, OOT_ and RX_ variable but four compile-only ones: one set by hand gives the
     build its own translation (no other build's from the store). This says which it saw, and drops OOT_STATUS_* (an older
-    queue's, naming the job) and the queue's own LONGSHOT_JOB*.
+    queue's, naming the job) and the queue's own LONGSHOT_JOB and LONGSHOT_JOB_* (LONGSHOT_JOBS, the compilers at once, stays).
 """
 import argparse
 import hashlib
@@ -356,7 +356,8 @@ def environment(quiet=False):
         py = find_python(c, dirs.get("python"))
     else:
         py = find_python(c)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("OOT_STATUS_", "LONGSHOT_JOB"))}
+    # (the queue's own names: job_queue.py job_env; LONGSHOT_JOBS is the build's and stays)
+    env = {k: v for k, v in os.environ.items() if k != "LONGSHOT_JOB" and not k.startswith(("OOT_STATUS_", "LONGSHOT_JOB_"))}
     env.update(tc if WINDOWS else toolchain(py, c))
     ngx, ngx_lib = launcher_ngx_sdk()
     if "LONGSHOT_NGX_SDK" not in env and os.path.isfile(os.path.join(ngx, "lib", ngx_lib)):

@@ -54,7 +54,7 @@ summary carries no ID, so two summaries can't be tied to one player.
   - Before each summary the game reads the tick again: unticked while it runs, it stops measuring and writes nothing more.
   - At most 48 summaries wait in `perf_pending/`: past that the game writes none, so a player who never opens the
     launcher doesn't fill the disk.
-  - The map and the movies' totals come from the host (`hos_perf_info`, `MkwVkHost::perf_info`, API 24). Movie pictures
+  - The map and the movies' totals come from the host (`hos_perf_info`, `MkwVkHost::perf_info`, API 25, after the playback callbacks). Movie pictures
     are counted as the game takes them, so a movie still playing at a summary counts too.
 - **The launcher** (LongshotLauncher, with `nx2/perf_report.py`): it shows the tick, and at its start runs
   `nx2/perf_report.py <folder> --send` in a process of its own, so Play, which closes the launcher at once, doesn't cut a
